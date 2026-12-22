@@ -21,6 +21,7 @@ use crate::fmt::{
     self as rpt_fmt, Characteristic, FmtContext, FmtError, Label, OutcomeText, UncertaintyText, ValueRecord, ValueText,
 };
 use crate::tmpl::slot::Outcome;
+use crate::tmpl::starter::is_starter_payload;
 use fid_canon::CValue;
 use fid_gdt::chars::record::EvaluationBasis;
 use fid_kdec::Outcome as DecOutcome;
@@ -634,6 +635,9 @@ impl BlockKind for TableBlockKind {
     }
 
     fn validate(&self, payload: &CanonicalJson) -> Result<(), PayloadError> {
+        if is_starter_payload(TABLE_KIND_ID, payload.value()) {
+            return Ok(());
+        }
         TablePayload::from_value(payload.value()).map(|_| ()).map_err(|e| match e {
             TableError::InvalidBlockPayload(p) => p,
             TableError::ColumnUnknown(_) => PayloadError::new("/columns", "column_unknown"),

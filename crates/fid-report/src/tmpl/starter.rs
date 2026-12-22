@@ -16,7 +16,9 @@ use crate::doc::TemplateRef;
 use crate::tmpl::format::{parse_template, Template, TemplateError, TemplateId};
 use crate::tmpl::slot::validate_template;
 use crate::tmpl::ver::{BuiltinRegistry, VerError};
+use fid_canon::CValue;
 use fid_project::Uuid;
+use std::collections::BTreeMap;
 
 /// Built-in starter version number (version 1, unlocked).
 pub const STARTER_VERSION: u32 = 1;
@@ -102,6 +104,28 @@ pub const STARTER_LABELS: &[(&str, &str)] = &[
 /// Looks up the English source text for a starter catalog key.
 pub fn lookup_label(key: &str) -> Option<&'static str> {
     STARTER_LABELS.binary_search_by_key(&key, |(k, _)| *k).ok().and_then(|idx| STARTER_LABELS.get(idx).map(|(_, v)| *v))
+}
+
+/// Whether `payload` has the short form in which the starters keep a text block (`{"text": <key>}`) or a table
+/// block (`{"columns": [{"key", "title_key"}], "heading_key"?, "section"?, "starter_id"}`). Every text in it is
+/// a key of [`STARTER_LABELS`], so nobody can write a text of their own in this form.
+pub fn is_starter_payload(kind: &str, payload: &CValue) -> bool {
+    let label = |v: Option<&CValue>| matches!(v, Some(CValue::Str(key)) if lookup_label(key).is_some());
+    let token = |v: Option<&CValue>| matches!(v, Some(CValue::Str(t)) if !t.is_empty() && t.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'));
+    let CValue::Obj(o) = payload else { return false };
+    let only = |o: &BTreeMap<String, CValue>, keys: &[&str]| o.keys().all(|k| keys.contains(&k.as_str()));
+    match kind {
+        "text" => only(o, &["text"]) && label(o.get("text")),
+        "table" => {
+            let column = |c: &CValue| matches!(c, CValue::Obj(c) if only(c, &["key", "title_key"]) && token(c.get("key")) && label(c.get("title_key")));
+            only(o, &["columns", "heading_key", "section", "starter_id"])
+                && matches!(o.get("columns"), Some(CValue::Arr(columns)) if columns.iter().all(column))
+                && matches!(o.get("starter_id"), Some(CValue::Str(name)) if resolve_starter_name(name).is_some())
+                && (!o.contains_key("heading_key") || label(o.get("heading_key")))
+                && (!o.contains_key("section") || token(o.get("section")))
+        }
+        _ => false,
+    }
 }
 
 /// Resolves a starter logical name (such as `tmpl:char-table`) to its [`TemplateId`].

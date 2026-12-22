@@ -43,14 +43,16 @@ use crate::fmt::{
     LimitSet, LimitUnit, LocaleError, LocaleRules, OutcomeText, SiValue, UnitOverride, ValueKind, ValueRecord,
     ValueText,
 };
-use crate::tmpl::format::{parse_template, serialise as serialise_template, Template, TemplateId};
+use crate::tmpl::format::{
+    parse_template, serialise as serialise_template, Template, TemplateBlock, TemplateId, TemplateJson, TemplatePage,
+};
 use crate::tmpl::starter::{lookup_label as starter_lookup_label, resolve_starter_name};
 use crate::tmpl::ver::{BuiltinRegistry, ObjectRead};
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue};
 use fid_io_res::trans::model::TranscriptionRecord;
 use fid_kdec::{Catalog as RuleCatalog, Decision, EvidenceBasis, NotDecidableReason, Outcome as DecOutcome, RuleRef};
 use fid_kunc::uec::RecordTable;
-use fid_kunc::UncertaintyStatement;
+use fid_kunc::{EvidenceClass, StatementParts, Uec0Reason, UncertaintyStatement};
 use fid_num::fmt::{FormatterId, Unit};
 use fid_num::kdec::Decimal;
 use fid_project::Uuid;
@@ -1023,6 +1025,18 @@ struct LoadedResult {
     kernel_version: Option<String>,
 }
 
+/// Why the record has no uncertainty.
+fn uec0_reason(record: &BTreeMap<String, CValue>) -> Uec0Reason {
+    let stated = match record.get("uncertainty") {
+        Some(CValue::Obj(u)) => match u.get("uec0_reason") {
+            Some(CValue::Str(s)) => Uec0Reason::from_wire(s),
+            _ => None,
+        },
+        _ => None,
+    };
+    stated.unwrap_or(Uec0Reason::UMissing)
+}
+
 fn load_result(
     rid: Uuid,
     seq: u64,
@@ -1035,16 +1049,26 @@ fn load_result(
     let vf = rv.values().first().ok_or(GenError::StoreInvalid("result has no value field"))?;
     let empty_table = RecordTable::default();
     let src_records = journal.source_records().unwrap_or(&empty_table);
+    let stored = match journal.entity(&rid, seq) {
+        AtHead::Committed(j) => match parse_with_limits(&j.bytes, 1024 * 1024, 32) {
+            Ok(CValue::Obj(o)) => o,
+            _ => BTreeMap::new(),
+        },
+        _ => BTreeMap::new(),
+    };
     let statement = match vf.statement() {
         Some(sd) => {
             let sb = lookup.statement(&sd).map_err(|f| map_lookup_fault(block_id, &rid.to_string(), f))?;
             UncertaintyStatement::parse_canonical_verified(sb.as_bytes(), src_records)
                 .map_err(|_| GenError::StoreInvalid("statement verify"))?
         }
-        None => {
-            // UEC-0: construct canonical UEC-0 statement bytes without touching floats.
-            return Err(GenError::StoreInvalid("result_missing_statement"));
+        // A record of class UEC-0 needs no statement, since there is nothing to state but the reason.
+        None if rv.evidence().class().as_str() == EvidenceClass::Uec0.wire() => {
+            let mut parts = StatementParts::new(EvidenceClass::Uec0);
+            parts.uec0_reason = Some(uec0_reason(&stored));
+            UncertaintyStatement::new(parts).map_err(|_| GenError::StoreInvalid("uec0 statement"))?
         }
+        None => return Err(GenError::StoreInvalid("result_missing_statement")),
     };
     let ev = rv.evidence();
     let rule = match ev.rule() {
@@ -1082,14 +1106,8 @@ fn load_result(
     let interpretation = InterpretationStatus::of_result(&rv);
 
     // Optional kernel_version extracted from the stored canonical record bytes.
-    let kernel_version = match journal.entity(&rid, seq) {
-        AtHead::Committed(j) => parse_with_limits(&j.bytes, 1024 * 1024, 32).ok().and_then(|v| match v {
-            CValue::Obj(o) => match o.get("kernel_version") {
-                Some(CValue::Str(s)) => Some(s.clone()),
-                _ => None,
-            },
-            _ => None,
-        }),
+    let kernel_version = match stored.get("kernel_version") {
+        Some(CValue::Str(s)) => Some(s.clone()),
         _ => None,
     };
 
@@ -1439,7 +1457,7 @@ pub fn generate(
                     }
                     let pages = generate_from_template(
                         tmpl,
-                        Some(report.id()),
+                        Some(report),
                         &resolve_ctx,
                         &fmt_ctx,
                         ctx,
@@ -1697,6 +1715,50 @@ fn resolve_authored_block(
     }
 }
 
+/// A report that was made from a template and may have been edited since: its own pages, in which every block
+/// that is still the template's has the slot of the template.
+struct Edited<'a> {
+    template: Template,
+    /// The blocks that somebody added or changed. They are filled in as they stand in the report.
+    own: BTreeMap<BlockId, &'a Block>,
+}
+
+impl<'a> Edited<'a> {
+    fn of(report: &'a Report, template: &Template) -> Result<Edited<'a>, GenError> {
+        let of_template: BTreeMap<BlockId, &TemplateBlock> =
+            template.pages.iter().flat_map(|p| &p.blocks).map(|b| (b.id, b)).collect();
+        let mut own = BTreeMap::new();
+        let mut pages = Vec::with_capacity(report.pages().len());
+        for page in report.pages() {
+            let mut blocks = Vec::with_capacity(page.blocks().len());
+            for block in page.blocks() {
+                let same = |b: &&&TemplateBlock| {
+                    b.kind == *block.kind()
+                        && b.kind_version == block.kind_version()
+                        && b.payload.value() == block.payload().value()
+                };
+                if let Some(b) = of_template.get(&block.id()).filter(same) {
+                    blocks.push((*b).clone());
+                    continue;
+                }
+                own.insert(block.id(), block);
+                // The payload of a report may have what a template must not have, so it stays out of here.
+                blocks.push(TemplateBlock {
+                    id: block.id(),
+                    kind: block.kind().clone(),
+                    kind_version: block.kind_version(),
+                    payload: TemplateJson::new(&obj([]), "").map_err(|_| GenError::StoreInvalid("empty payload"))?,
+                    slot: None,
+                    repeat_header_rows: 0,
+                    continuation_block: None,
+                });
+            }
+            pages.push(TemplatePage { id: page.id(), blocks });
+        }
+        Ok(Edited { template: Template { pages, ..template.clone() }, own })
+    }
+}
+
 /// Authored and expanded charts use the same series contract and FMT evidence.
 fn generated_payload(
     rb: &ResolvedBlock,
@@ -1716,7 +1778,7 @@ fn generated_payload(
 #[allow(clippy::too_many_arguments)]
 fn generate_from_template(
     template: &Template,
-    report_id: Option<ReportId>,
+    report: Option<&Report>,
     resolve_ctx: &ResolveContext<'_>,
     fmt_ctx: &FmtContext<'_>,
     ctx: &GenContext<'_>,
@@ -1731,12 +1793,18 @@ fn generate_from_template(
     warnings: &mut Vec<GenWarning>,
     observed_kernel_version: &mut Option<String>,
 ) -> Result<Vec<ResolvedPage>, GenError> {
+    let report_id = report.map(Report::id);
+    let edited = report.map(|r| Edited::of(r, template)).transpose()?;
+    let own = edited.as_ref().map(|e| &e.own);
+    let template = edited.as_ref().map_or(template, |e| &e.template);
     let expanded = expand(template, resolve_ctx, model, journal, ctx.query_provider)?;
     // Map template block ID -> (kind, kind_version, payload value) for fast O(log N) lookup.
     let mut tmpl_blocks: BTreeMap<BlockId, (&BlockKindId, u32, &CValue)> = BTreeMap::new();
     for p in &template.pages {
         for b in &p.blocks {
-            if b.kind.as_str() == CHART_KIND_ID
+            if own.is_some_and(|own| own.contains_key(&b.id)) {
+                // Checked and filled in as a block of the report.
+            } else if b.kind.as_str() == CHART_KIND_ID
                 || (b.kind.as_str() == VIEW_KIND_ID && ViewPayload::is_pinned(b.payload.value()))
             {
                 let payload = CanonicalJson::new(b.payload.value())
@@ -1783,6 +1851,27 @@ fn generate_from_template(
             match eb.role {
                 Role::Copy => {
                     let payload = match kind.as_str() {
+                        _ if own.is_some_and(|own| own.contains_key(&eb.source_block)) => {
+                            let block = own
+                                .and_then(|own| own.get(&eb.source_block))
+                                .ok_or(GenError::StoreInvalid("block of the report missing"))?;
+                            resolve_authored_block(
+                                block,
+                                report_id,
+                                resolve_ctx,
+                                fmt_ctx,
+                                ctx,
+                                journal,
+                                seq,
+                                lookup,
+                                rule_catalog,
+                                kinds,
+                                resolvers,
+                                formatters,
+                                warnings,
+                                observed_kernel_version,
+                            )?
+                        }
                         "text" | "header" | "footer" => resolve_starter_or_text_payload(
                             eb.id,
                             src_payload,
@@ -2259,9 +2348,9 @@ pub struct GenerateReportParams {
     #[fid(description = "Optional unit override ('authored' or 'si').")]
     pub units: Option<String>,
     #[fid(description = "Optional ordered list of stage IDs (UUIDs).")]
-    pub stages: Vec<String>,
+    pub stages: Option<Vec<String>>,
     #[fid(description = "Optional ordered list of run IDs (UUIDs).")]
-    pub runs: Vec<String>,
+    pub runs: Option<Vec<String>>,
 }
 
 /// Parameters of `report.save_report@1` (W2, D0).
@@ -2405,12 +2494,12 @@ pub fn generate_report(
         None => None,
         Some(u) => Some(UnitOverrideMode::parse(u).ok_or(GenError::BadParams("invalid_units"))?),
     };
-    let mut stages = Vec::with_capacity(params.stages.len());
-    for s in &params.stages {
+    let mut stages = Vec::new();
+    for s in params.stages.iter().flatten() {
         stages.push(parse_canonical_uuid(s).ok_or(GenError::BadParams("invalid_stage_id"))?);
     }
-    let mut runs = Vec::with_capacity(params.runs.len());
-    for r in &params.runs {
+    let mut runs = Vec::new();
+    for r in params.runs.iter().flatten() {
         runs.push(parse_canonical_uuid(r).ok_or(GenError::BadParams("invalid_run_id"))?);
     }
 
@@ -2567,12 +2656,12 @@ pub fn invoke_generate_cli(args: &[&str], env: &mut GenerateCmdEnv<'_>) -> Resul
             }
             "--stage" => {
                 let val = args.get(i + 1).ok_or(GenError::BadParams("missing_stage_arg"))?;
-                params.stages.push((*val).to_string());
+                params.stages.get_or_insert_default().push((*val).to_string());
                 i += 2;
             }
             "--run" => {
                 let val = args.get(i + 1).ok_or(GenError::BadParams("missing_run_arg"))?;
-                params.runs.push((*val).to_string());
+                params.runs.get_or_insert_default().push((*val).to_string());
                 i += 2;
             }
             _ => return Err(GenError::BadParams("unknown_cli_flag")),
