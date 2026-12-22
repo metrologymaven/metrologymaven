@@ -12,7 +12,6 @@ claimed_by:
 satisfies: [REQ-AUTO.MCP-009, REQ-AUTO.MCP-011, REQ-AUTO.MCP-013]
 covers: []
 depends_on: [AUTO.MCP.PROJ, AUTO.SURF.JOBS, CORE.BUS]
-built_in: [fid-mcp]
 side_effect: R0
 determinism: N
 cli: [fid mcp]
@@ -58,6 +57,7 @@ The MCP server runtime: the stdio transport, revision 2026-07-28 per request and
 - **REQ-AUTO.MCP.SESS-013** When a long-running command is called by revision 2026-07-28 and no extension says otherwise, the server shall answer the request with its final result, after progress notifications if the client supplied a progress token.
 - **REQ-AUTO.MCP.SESS-014** When a client opens `subscriptions/listen`, the server shall acknowledge it with the notification types it honours, which are none; if 16 are open, then it shall answer a further one with -32602.
 - **REQ-AUTO.MCP.SESS-015** When a client cancels a call by revision 2026-07-28 whose command the bus runs as a job, the server shall request cancellation of that job.
+- **REQ-AUTO.MCP.SESS-016** If a cancelled call committed a change or filed a request all the same, then the next tool result shall carry a warning that names its command and its journal entry or request.
 
 ## Acceptance criteria
 
@@ -92,6 +92,7 @@ Recorded JSON-RPC transcripts under `fixtures/mcp/` (project-authored); fake bus
 
 ## Open questions
 
+- **Not marked `built_in` (2026-12-22).** REQ-003 promises a handshake client `accepted` within 1 s for a long-running command. A headless `fid mcp` answers with the final result only, because the bus in the process runs the command inside the send and reports no job (D-070 point 7). It holds for a bus that reports jobs. Either the bus runs such commands as jobs, or the requirement is limited to those.
 - **AC-10 evidence** (2026-12-22, by hand, debug build). Each client listed tools and completed a call that the server answers itself and one that the bus runs. 2026-07-28: the official Python client 2.4.0 (`fixtures/mcp/interop.py`) and TypeScript client 2.6.0. 2025-11-25: the same two when told to. 2025-06-18: the official TypeScript SDK 1.17.0, whose newest revision that is.
 - **Conformance:** `make_modern.py --schema` checks the expected answers of AC-6 against the published JSON Schema (13 of 13). The schema is not kept in this repository.
 - A command inside the bus cannot be interrupted, so a cancelled one that has begun still commits to the agent's branch. That needs a cancellation token in `CORE.BUS`.

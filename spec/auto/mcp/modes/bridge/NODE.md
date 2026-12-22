@@ -17,7 +17,6 @@ determinism: N
 cli: [fid mcp --bridge]
 mcp: []
 journal: []
-built_in: [fid-mcp, fid-compose]
 updated: 2026-11-17
 ---
 
@@ -77,6 +76,7 @@ updated: 2026-11-17
 
 ## Open questions
 
+- **Not marked `built_in` (2026-12-22):** REQ-006 has no implementation and no test.
 - **REQ-006 is for whoever starts the server in an app.** `fid_compose::app::AppSessions` belongs to one open project and has no way to change it, so the app has to stop the server before it switches. No app starts one yet, so there is nothing to test.
 - REQ-003 needs the control-channel `hello` reply to carry the app's manifest digest; `AUTO.CTRL.WIRE` lists protocol versions only. If WIRE does not add it, the bridge can call `registry.get_manifest_digest`-style R0 query instead (owner `CORE.REG`).
 
