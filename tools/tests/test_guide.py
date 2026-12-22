@@ -908,6 +908,173 @@ console.log(JSON.stringify(all));
         for p in strict_paths:
             self.assertEqual(got[p]["csp"], strict, p)
 
+    def test_ac11_full_site_audit_search_index_and_sitemap(self) -> None:
+        """Audits every built HTML page (32+), /sitemap/, search-index.json integrity, and Ctrl+K URL safety."""
+        proc = subprocess.run([sys.executable, str(ROOT / "site" / "build.py")], cwd=ROOT,
+                              capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+        all_html = sorted(DIST.rglob("*.html"))
+        self.assertGreaterEqual(len(all_html), 32, f"expected >= 32 built HTML pages, found {len(all_html)}")
+
+        seen_titles: set[str] = set()
+        sitemap_xml = (DIST / "sitemap.xml").read_text(encoding="utf-8")
+        # Pages that intentionally print D-053 commercial text or seeds/ filenames are checked structurally only.
+        vocab_exempt = {"company/index.html", "status/index.html", "apps/inspect/index.html",
+                        "apps/probe/index.html", "apps/network/index.html"}
+
+        for p in all_html:
+            rel = p.relative_to(DIST).as_posix()
+            raw = p.read_text(encoding="utf-8")
+            self.assertLess(len(raw.encode("utf-8")), 500_000, f"{rel} exceeds 500 KB budget")
+            self.assertIsNone(re.search(r"<style\b", raw, re.I), f"{rel} contains <style>")
+            for tm in re.finditer(_TAG, raw):
+                names = re.sub(r"\"[^\"]*\"|'[^']*'", "", tm.group(2))
+                self.assertIsNone(re.search(r"(?<![\w-])style\s*=", names, re.I), f"{rel} has inline style= on <{tm.group(1)}>")
+            if not rel.startswith("guide/"):
+                self.assertIsNone(re.search(r"<script\b", raw, re.I), f"non-guide page {rel} must have zero <script>")
+            mt = re.search(r"<title>(.*?)</title>", raw, re.S)
+            self.assertIsNotNone(mt, f"{rel} missing <title>")
+            title_txt = html.unescape(mt.group(1)).strip() if mt else ""
+            self.assertTrue(title_txt, f"{rel} empty <title>")
+            self.assertNotIn(title_txt, seen_titles, f"duplicate <title> {title_txt!r} on {rel}")
+            seen_titles.add(title_txt)
+            self.assertIsNotNone(re.search(r"<h1\b[^>]*>.+?</h1>", raw, re.S), f"{rel} missing non-empty <h1>")
+            self.assertIn('<nav class="foot-cols" aria-label="Site directory">', raw, f"{rel} missing semantic <nav> footer directory")
+            if rel != "404.html":
+                url_path = "/" if rel == "index.html" else "/" + rel.removesuffix("index.html")
+                self.assertIn(f"https://metrologymaven.io{url_path}</loc>", sitemap_xml, f"{rel} missing in sitemap.xml")
+            if rel not in vocab_exempt:
+                plain = html.unescape(re.sub(r"<[^>]+>", " ", re.sub(r"<(script|style)\b[^>]*>.*?</\1>", " ", raw, flags=re.S | re.I)))
+                self.assertEqual(_check_vocab_hygiene(plain, f"site/dist/{rel}", self.incumbents), [])
+
+        self.assertEqual(_third_party_loads(DIST), [])
+
+        # Verify /sitemap/ page count parity and 43-tab/8-discipline WORKBENCH_DIRECTORY parity with site/src/workbench.js.
+        sm_html = (DIST / "sitemap" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("search-index.json", sm_html)
+        self.assertIn("sitemap.xml", sm_html)
+        self.assertIn(f"<span>{len(all_html)} PAGES</span>", sm_html, "/sitemap/ page count drifted from built HTML count")
+        site_str = str(ROOT / "site")
+        if site_str not in sys.path:
+            sys.path.insert(0, site_str)
+        import pages_public  # noqa: E402
+        dir_groups = [{"label": lbl, "tabs": [tid for tid, _ in tabs]} for lbl, tabs in pages_public.WORKBENCH_DIRECTORY]
+        dir_tabs = [tid for g in dir_groups for tid in g["tabs"]]
+        self.assertEqual(len(dir_tabs), 43)
+        self.assertEqual(len(set(dir_tabs)), 43)
+
+        # Verify homepage shows all 8 disciplines, live crate counts, and zero stale "32" crate count.
+        home_html = (DIST / "index.html").read_text(encoding="utf-8")
+        self.assertNotIn("32 Metrology Maven", home_html)
+        for href in ("guide/workbench/#dsse", "guide/workbench/#msa", "guide/workbench/#thread",
+                     "crates/", "formats/", "trust/", "mcp/", "glossary/", "sitemap/"):
+            self.assertIn(href, home_html, f"homepage missing link to {href}")
+
+        # Verify /guide/workbench/ carries relative data-search-index="../../search-index.json".
+        wb_html = (DIST / "guide" / "workbench" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('data-search-index="../../search-index.json"', wb_html)
+        self.assertNotIn("Backed by 32 pure-Rust crates", wb_html)
+
+        # Verify build-time search-index.json schema, manifest inclusion, and every URL/fragment resolves.
+        idx_path = DIST / "search-index.json"
+        self.assertTrue(idx_path.exists(), "missing site/dist/search-index.json")
+        manifest = json.loads((DIST / "build-manifest.json").read_text(encoding="utf-8"))
+        self.assertIn("search-index.json", manifest["files"])
+        idx = json.loads(idx_path.read_text(encoding="utf-8"))
+        self.assertEqual(idx["schema"], "search-index/v1")
+        items = idx["items"]
+        self.assertGreaterEqual(len(items), 65)
+        idx_urls = {it["url"] for it in items}
+        for t in self.topics:
+            self.assertIn(f"guide/{t['slug']}/", idx_urls)
+        for g in pages_public.GLOSSARY_TERMS:
+            self.assertIn(f"glossary/#{g['id']}", idx_urls)
+        self.assertIn("sitemap/", idx_urls)
+
+        html_cache: dict[Path, str] = {}
+        for it in items:
+            u = it["url"]
+            self.assertTrue(it.get("title") and it.get("kind"), f"incomplete search entry {it!r}")
+            self.assertFalse(u.startswith("/") or u.startswith(".//") or "://" in u or ".." in u, f"non-relative search URL {u!r}")
+            path_part, _, frag = u.partition("#")
+            clean_path = "" if path_part in ("", "./") else path_part.removeprefix("./")
+            self.assertFalse(clean_path.startswith("/"), f"malformed search-index URL {u!r}")
+            target = DIST / "index.html" if clean_path == "" else (DIST / clean_path.rstrip("/") / "index.html")
+            self.assertTrue(target.is_file(), f"broken search-index URL {u!r} -> {target}")
+            if frag:
+                if target not in html_cache:
+                    html_cache[target] = target.read_text(encoding="utf-8")
+                self.assertIn(f'id="{frag}"', html_cache[target], f"broken fragment #{frag} in {target}")
+
+        # Verify Node checks: WORKBENCH_DIRECTORY == TAB_CATEGORIES, worker.js CSP, and hardened workbench-ux.js URL resolver.
+        node = shutil.which("node")
+        if node is None:
+            if REQUIRE_WASM:
+                self.fail("node is required for Wave 14 search-index & CSP checks (FID_GUIDE_REQUIRE_WASM=1)")
+            self.skipTest("node not found; Wave 14 Node checks SKIPPED")
+
+        node_script = r"""
+const { TAB_CATEGORIES } = require("./site/src/workbench.js");
+const { isSafeRelativeUrl, resolveSearchEntryUrl } = require("./site/src/workbench-ux.js");
+const dirGroups = JSON.parse(process.argv[1]);
+const jsGroups = TAB_CATEGORIES.filter((c) => Array.isArray(c.tabs)).map((c) => ({ label: c.label, tabs: c.tabs }));
+if (JSON.stringify(jsGroups) !== JSON.stringify(dirGroups)) {
+  throw new Error("WORKBENCH_DIRECTORY diverges from TAB_CATEGORIES: " + JSON.stringify({ jsGroups, dirGroups }));
+}
+const hostile = [
+  "", " javascript:alert(1)", "javascript:alert(1)", "//evil.com/x", "https://evil.com/",
+  "/root-escape/", "../escape/", "a/../b", "%2e%2e/secret/", "%2E%2E/secret/", ".%2e/secret/",
+  "a/%2e%2e/%2e%2e/secret/", ".//evil.com", "././javascript:alert(1)", "foo\\bar",
+  "ok\x00bad", "foo bar", "foo\u0085bar",
+];
+function runChecks(mode) {
+  const rHome = resolveSearchEntryUrl("./", "../../search-index.json?v=1/2");
+  const rCrates = resolveSearchEntryUrl("crates/", "../../search-index.json");
+  const rGloss = resolveSearchEntryUrl("glossary/#dsse-envelope", "../../search-index.json");
+  if (!rHome || rHome.url !== "../../" || rHome.displayUrl !== "/") throw new Error(mode + " bad home: " + JSON.stringify(rHome));
+  if (!rCrates || rCrates.url !== "../../crates/" || rCrates.displayUrl !== "/crates/") throw new Error(mode + " bad crates");
+  if (!rGloss || rGloss.url !== "../../glossary/#dsse-envelope" || rGloss.displayUrl !== "/glossary/#dsse-envelope") throw new Error(mode + " bad glossary");
+  if (resolveSearchEntryUrl("crates/", "https://evil.com/search-index.json") !== null) {
+    throw new Error(mode + " accepted unsafe searchIdxUrl");
+  }
+  for (const bad of hostile) {
+    if (resolveSearchEntryUrl(bad, "../../search-index.json") !== null) {
+      throw new Error(mode + " accepted hostile URL: " + JSON.stringify(bad));
+    }
+  }
+  const rRootIdx = resolveSearchEntryUrl("crates/", "/mirror/site/search-index.json");
+  if (!rRootIdx || rRootIdx.url !== "/mirror/site/crates/" || rRootIdx.displayUrl !== "/crates/") {
+    throw new Error(mode + " bad root-relative searchIdxUrl: " + JSON.stringify(rRootIdx));
+  }
+  if (!isSafeRelativeUrl("../../search-index.json") || !isSafeRelativeUrl("/crates/") ||
+      !isSafeRelativeUrl("/search-index.json") || isSafeRelativeUrl(".//evil.com") ||
+      isSafeRelativeUrl("..//evil.com") || isSafeRelativeUrl("javascript:1") ||
+      isSafeRelativeUrl("../../javascript:alert(1)") || isSafeRelativeUrl("foo bar") || isSafeRelativeUrl("foo\u0085bar")) {
+    throw new Error(mode + " isSafeRelativeUrl check failed");
+  }
+}
+runChecks("node");
+// Also test with browser window.location under /mirror/site/guide/workbench/
+global.window = { location: { href: "https://metrologymaven.io/mirror/site/guide/workbench/", origin: "https://metrologymaven.io" } };
+runChecks("browser-mirror");
+delete global.window;
+console.log("Wave 14 Node + mirror-browser checks ok");
+"""
+        nproc = subprocess.run([node, "-e", node_script, json.dumps(dir_groups)], cwd=ROOT,
+                               capture_output=True, text=True, check=False)
+        self.assertEqual(nproc.returncode, 0, nproc.stdout + nproc.stderr)
+
+        strict_paths = ["/sitemap/", "/search-index.json"]
+        wproc = subprocess.run([node, "-e", _WORKER_CSP_JS, str(ROOT / "site" / "worker.js"),
+                                json.dumps(strict_paths)], capture_output=True, text=True, check=False)
+        self.assertEqual(wproc.returncode, 0, wproc.stdout + wproc.stderr)
+        got = json.loads(wproc.stdout)
+        strict = ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'none'; "
+                  "frame-ancestors 'none'; base-uri 'none'")
+        for p in strict_paths:
+            self.assertEqual(got[p]["csp"], strict, p)
+
 
 if __name__ == "__main__":
     unittest.main()
