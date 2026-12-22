@@ -50,7 +50,7 @@ Manual readings must cite the gauge they were taken with. The gauge register its
 - **REQ-RPT.BALLOON.GAUGE-003** The library shall report the maximum supported decimal places in a unit as the smallest integer d ≥ 0 for which 10^−d of that unit is not larger than the gauge resolution expressed in that unit, computed with exact rational unit factors; where one of the two units is a whole multiple of the other and the resolution has at most nine decimals in the requested unit, it is instead the number of those decimals.
 - **REQ-RPT.BALLOON.GAUGE-004** The library shall report uncertainty class UEC-0 for a gauge's readings unless the gauge links an instrument model that `UNC.INST.SCHEMA` reports as accepted, in which case it shall report the model reference and the class that UNC assigns to it.
 - **REQ-RPT.BALLOON.GAUGE-005** The library shall report whether the gauge is retired, so that entry can refuse new readings with a retired gauge while past readings still resolve.
-- **REQ-RPT.BALLOON.GAUGE-006** `report.check_gauge@1` shall be side-effect class R0 and return, for a gauge ID, a date and an optional unit, the status, calibration status, maximum decimals and uncertainty class.
+- **REQ-RPT.BALLOON.GAUGE-006** `report.check_gauge@1` shall be side-effect class R0 and return, for a gauge ID, a date and an optional unit, the status, calibration status, maximum decimals, uncertainty class and the digest of the state of the entry that the answer rests on.
 
 ## Acceptance criteria
 

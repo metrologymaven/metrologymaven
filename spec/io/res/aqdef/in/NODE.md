@@ -47,6 +47,8 @@ updated: 2026-11-17
 - **REQ-IO.RES.AQDEF.IN-003** K-fields not in the subset table shall be kept as untrusted raw text on the transcription record and counted in the import report as `kfield_unmapped`.
 - **REQ-IO.RES.AQDEF.IN-004** The reader shall run under `IO.REG.LIMITS` with a 64 KiB line cap and fail with `malformed` naming the line for any line that is not a valid K-field or value line.
 - **REQ-IO.RES.AQDEF.IN-005** Value texts shall be stored exactly as written in the file, after decimal-mark normalisation recorded in the report.
+- **REQ-IO.RES.AQDEF.IN-006** Where a file states times of readings, the import shall give a time to a reading only if its place is certain, and otherwise leave the reading without a time and say how many times were not used, why, and how many values have none.
+- **REQ-IO.RES.AQDEF.IN-007** If a file has several parts and values before the first of them, then the import shall give no value a part and say so.
 
 ## Acceptance criteria
 
