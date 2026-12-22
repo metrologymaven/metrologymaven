@@ -1,10 +1,11 @@
 //! The reader: classify, index the link entities, build the items, link presentations.
 
+use crate::callouts::{blocks, lines, plain, raw, told};
 use crate::names::{self, Class};
 use crate::{
-    LooseKind, PmiBound, PmiClass, PmiError, PmiGraph, PmiItem, PmiKind, PmiLoose, PmiNote, PmiOptions, PmiPlacement,
-    PmiPlane, PmiRadius, PmiRelation, PmiText, PmiValue, ValueUnit, IDENT_COST, INDEX_COST, ITEM_COST, LINK_COST,
-    PARAM_COST, VALUE_COST,
+    CalloutKind, LooseKind, PmiBound, PmiCallout, PmiClass, PmiError, PmiGraph, PmiItem, PmiKind, PmiLoose, PmiNote,
+    PmiOptions, PmiPlacement, PmiPlane, PmiRadius, PmiRelation, PmiText, PmiValue, ValueUnit, IDENT_COST, INDEX_COST,
+    ITEM_COST, LINK_COST, PARAM_COST, VALUE_COST,
 };
 use fid_io_step::{defined_unit, DefinedUnit, Instance, P21File, Param, StepHeaderInfo, StepText};
 use std::collections::{BTreeMap, BTreeSet};
@@ -79,7 +80,8 @@ pub fn read_pmi_with(file: &P21File, header: &StepHeaderInfo, opts: &PmiOptions)
         }
     }
     let loose = ctx.loose(&items)?;
-    let texts = ctx.texts()?;
+    let (mut texts, mut callouts) = ctx.texts()?;
+    ctx.callouts(&items, &mut callouts, &mut texts)?;
     let proposed_context = crate::context::propose(file, header, ctx.meter)?;
     let unit = |c: Option<u64>| {
         let c = c.and_then(|c| header.contexts.get(&c));
@@ -97,6 +99,7 @@ pub fn read_pmi_with(file: &P21File, header: &StepHeaderInfo, opts: &PmiOptions)
     Ok(PmiGraph {
         products: idx.products,
         texts,
+        callouts,
         loose,
         items,
         radii,
@@ -163,6 +166,14 @@ fn req_ref(inst: &Instance, root: &str, i: usize, reason: &'static str) -> Resul
         _ => Err(malformed(inst.number, reason)),
     }
 }
+
+/// Whether a name is this one, in any case and with or without spaces around it.
+fn is_named(p: Option<&Param>, name: &str) -> bool {
+    matches!(p, Some(Param::Str(t)) if t.len() <= 256 && raw(t).trim().eq_ignore_ascii_case(name))
+}
+
+/// Texts by the entity they are tied to, and the texts of callouts.
+type Texts = (BTreeMap<u64, Vec<PmiText>>, Vec<PmiCallout>);
 
 /// The entity numbers of a list of qualifiers.
 fn references(p: Option<&Param>, entity: u64) -> Result<Vec<u64>, PmiError> {
@@ -365,7 +376,9 @@ struct Index {
     products: BTreeMap<u64, u64>,
     /// The properties that have a text, and what they are of.
     text_of: BTreeMap<u64, u64>,
-    /// Such a property and its representation.
+    /// The properties that check a callout, and what they are of.
+    callout_of: BTreeMap<u64, u64>,
+    /// A property and its representation.
     text_in: Vec<(u64, u64)>,
     /// Datum target to its shape representations.
     shapes: BTreeMap<u64, Vec<u64>>,
@@ -394,6 +407,7 @@ impl Index {
             same: BTreeMap::new(),
             products: BTreeMap::new(),
             text_of: BTreeMap::new(),
+            callout_of: BTreeMap::new(),
             text_in: Vec::new(),
             shapes: BTreeMap::new(),
             unit_ctx: BTreeMap::new(),
@@ -439,10 +453,12 @@ impl Index {
                         idx.products.insert(n, *of);
                     }
                     let name = attr(inst, "PROPERTY_DEFINITION", 0);
-                    if matches!(name, Some(Param::Str(t)) if t.to_untrusted().as_display().to_string() == names::TEXT_PROPERTY)
-                    {
+                    if is_named(name, names::TEXT_PROPERTY) {
                         meter.charge(INDEX_COST)?;
                         idx.text_of.insert(n, *of);
+                    } else if is_named(name, names::VALIDATION_PROPERTY) {
+                        meter.charge(INDEX_COST)?;
+                        idx.callout_of.insert(n, *of);
                     }
                 }
             } else if has(inst, "SHAPE_DEFINITION_REPRESENTATION") {
@@ -1120,16 +1136,19 @@ impl Ctx<'_> {
         Ok(())
     }
 
-    /// The texts that properties tie to entities (REQ-IO.CAD.PMI.READ-018).
-    fn texts(&mut self) -> Result<BTreeMap<u64, Vec<PmiText>>, PmiError> {
+    /// The texts that properties tie to entities (REQ-IO.CAD.PMI.READ-018), and those of callouts
+    /// (REQ-IO.CAD.PMI.READ-020), which do not have their items yet.
+    fn texts(&mut self) -> Result<Texts, PmiError> {
         let (idx, file) = (self.idx, self.file);
         let mut found: BTreeMap<u64, Vec<StepText>> = BTreeMap::new();
+        let mut callouts = Vec::new();
         for (property, rep) in &idx.text_in {
             self.meter.step(1)?;
-            if !idx.text_of.contains_key(property) {
+            let callout = idx.callout_of.get(property);
+            if callout.is_none() && !idx.text_of.contains_key(property) {
                 continue;
             }
-            let texts = found.entry(*property).or_default();
+            let mut texts = Vec::new();
             let Some(Param::List(list)) = file.data.get(rep).and_then(|r| attr(r, "REPRESENTATION", 1)) else {
                 continue;
             };
@@ -1150,18 +1169,111 @@ impl Ctx<'_> {
                 }
                 let item = item.filter(|i| has(i, "DESCRIPTIVE_REPRESENTATION_ITEM"));
                 let text = item.and_then(|i| declared(i, "DESCRIPTIVE_REPRESENTATION_ITEM", 0, 1));
-                if let Some(Param::Str(t)) = text {
+                if let (Some(on), Some(Param::Str(t))) = (callout, text) {
+                    let name =
+                        item.and_then(|i| match i.parts.iter().find(|(n, _)| n.as_str() == "REPRESENTATION_ITEM") {
+                            Some((_, p)) => p.first(),
+                            None => declared(i, "DESCRIPTIVE_REPRESENTATION_ITEM", 0, 0),
+                        });
+                    let what = match name {
+                        n if is_named(n, names::CALLOUT_TEXT) => CalloutKind::Text,
+                        n if is_named(n, names::CALLOUT_DATUMS) => CalloutKind::Datums,
+                        _ => continue,
+                    };
+                    self.meter.charge(ITEM_COST.saturating_add(len64(t.len())))?;
+                    callouts.push(PmiCallout { entity: *property, on: *on, about: Vec::new(), what, text: t.clone() });
+                } else if let Some(Param::Str(t)) = text {
                     self.meter.charge(ITEM_COST.saturating_add(len64(t.len())))?;
                     texts.push(t.clone());
                 }
             }
+            if callout.is_none() {
+                found.entry(*property).or_default().extend(texts);
+            }
         }
+        callouts.sort_by_key(|c| c.entity);
         let mut out: BTreeMap<u64, Vec<PmiText>> = BTreeMap::new();
         for (&entity, &of) in &idx.text_of {
             self.meter.charge(ITEM_COST)?;
             out.entry(of).or_default().push(PmiText { entity, texts: found.remove(&entity).unwrap_or_default() });
         }
-        Ok(out)
+        Ok((out, callouts))
+    }
+
+    /// Finds what the callouts are about. Words that are about shape aspects only become texts of
+    /// these aspects.
+    fn callouts(
+        &mut self,
+        items: &BTreeMap<u64, PmiItem>,
+        callouts: &mut [PmiCallout],
+        texts: &mut BTreeMap<u64, Vec<PmiText>>,
+    ) -> Result<(), PmiError> {
+        if callouts.is_empty() {
+            return Ok(());
+        }
+        let file = self.file;
+        let mut shown: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
+        for (def, targets) in &self.idx.assocs {
+            for t in targets.iter().filter(|_| items.contains_key(def)) {
+                self.meter.step(1)?;
+                self.meter.charge(INDEX_COST)?;
+                shown.entry(*t).or_default().insert(*def);
+            }
+        }
+        let mut labels = BTreeSet::new();
+        for d in items.values().filter(|i| i.kind == PmiKind::Datum) {
+            self.meter.step(1)?;
+            let label = file.data.get(&d.entity).and_then(|i| declared(i, "DATUM", 0, 4));
+            if let Some(Param::Str(t)) = label.filter(|p| matches!(p, Param::Str(t) if t.len() <= 8)) {
+                self.meter.charge(INDEX_COST)?;
+                labels.insert(plain(&raw(t)));
+            }
+        }
+        for c in callouts {
+            let on = file.data.get(&c.on).filter(|i| has(i, names::ITEM_WITHIN));
+            let on = match on.and_then(|i| declared(i, names::ITEM_WITHIN, 0, 2)) {
+                Some(Param::Ref(item)) => *item,
+                _ => c.on,
+            };
+            let presented = items.get(&on).filter(|i| i.kind == PmiKind::Presentation);
+            let about: BTreeSet<u64> = match (presented, shown.get(&on)) {
+                (Some(p), more) => p.refs.iter().chain(more.into_iter().flatten()).copied().collect(),
+                (None, _) if items.contains_key(&on) => BTreeSet::from([on]),
+                (None, more) => more.cloned().unwrap_or_default(),
+            };
+            let count = len64(about.len());
+            self.meter.step(count)?;
+            self.meter.charge(LINK_COST.saturating_mul(count))?;
+            c.about = about.into_iter().collect();
+            let aspects = c.about.iter().filter(|n| {
+                items.get(n).is_some_and(|i| matches!(i.kind, PmiKind::ShapeAspect | PmiKind::DatumFeature))
+            });
+            if c.what != CalloutKind::Text || c.about.is_empty() || aspects.count() < c.about.len() {
+                continue;
+            }
+            self.meter.step(len64(c.text.len()))?;
+            let text = raw(&c.text);
+            let words = told(&text);
+            let known = plain(&words);
+            if blocks(&text).iter().any(|b| b.tag == Some("DTM")) || labels.contains(&known) {
+                continue;
+            }
+            for n in &c.about {
+                self.meter.charge(ITEM_COST.saturating_add(len64(words.len())))?;
+                let at = texts.entry(*n).or_default();
+                self.meter.step(len64(at.len()))?;
+                let there = |t: &PmiText| {
+                    t.texts.iter().map(StepText::len).fold(0usize, usize::saturating_add)
+                        <= words.len().saturating_mul(4)
+                        && plain(&lines(&t.texts)) == known
+                };
+                if !at.iter().any(there) {
+                    at.push(PmiText { entity: c.entity, texts: vec![StepText::new(&words)] });
+                }
+            }
+        }
+        texts.retain(|_, t| !t.is_empty());
+        Ok(())
     }
 
     /// The parts of dimensions that no item uses (REQ-IO.CAD.PMI.READ-017).

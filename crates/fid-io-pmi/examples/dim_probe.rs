@@ -150,6 +150,7 @@ fn probe(path: &str, all: bool) -> Result<(), String> {
             show(&t.remarks);
         }
     }
+    println!("  callouts that agree: {}", dims.callouts.len() + datums.callouts.len() + tolerances.callouts.len());
     let left = fid_io_pmi::texts::texts_left(&graph, &dims, &datums, &tolerances);
     println!("  texts told nowhere: {}", left.len());
     for t in &left {

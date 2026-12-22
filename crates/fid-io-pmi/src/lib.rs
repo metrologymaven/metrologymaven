@@ -24,6 +24,7 @@
 //! structurally impossible reference is a typed [`PmiError::Malformed`]; nothing panics.
 //! Output is deterministic (D0): items in ascending entity number, lists sorted.
 
+pub mod callouts;
 pub mod context;
 pub mod dat;
 pub mod dim;
@@ -393,6 +394,31 @@ pub struct PmiText {
     pub texts: Vec<StepText>,
 }
 
+/// What a validation property says about a callout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CalloutKind {
+    /// Its whole text.
+    Text,
+    /// The labels of its datums.
+    Datums,
+}
+
+/// The text of a callout, which the file has to check what was read (REQ-IO.CAD.PMI.READ-020).
+/// Untrusted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PmiCallout {
+    /// The entity number of the property.
+    pub entity: u64,
+    /// What the property names: an item, or a presentation of items.
+    pub on: u64,
+    /// The PMI items it is about, by entity number.
+    pub about: Vec<u64>,
+    /// What it says.
+    pub what: CalloutKind,
+    /// The text.
+    pub text: StepText,
+}
+
 /// The PMI graph of one file.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PmiGraph {
@@ -412,6 +438,8 @@ pub struct PmiGraph {
     pub products: BTreeMap<u64, u64>,
     /// The texts that the file ties to an entity, which need not be an item, by its number.
     pub texts: BTreeMap<u64, Vec<PmiText>>,
+    /// The texts of callouts, by the entity number of the property.
+    pub callouts: Vec<PmiCallout>,
     /// Parts of dimensions that no item uses, by entity number.
     pub loose: Vec<PmiLoose>,
     /// Every PMI-related instance, by entity number.

@@ -1,11 +1,12 @@
 //! The texts of the drawing that a file has as data, and where they are told
 //! (REQ-IO.CAD.PMI.TOL-012 and -014).
 
+use crate::callouts::{self, lines, plain, raw, REMARK};
 use crate::dat::{own, DatMapOut, ASPECT};
 use crate::dim::{text_of, texts_as, word, DimMapOut, Remark};
 use crate::read::Meter;
 use crate::tol::TolMapOut;
-use crate::{PmiError, PmiGraph, PmiKind, INDEX_COST};
+use crate::{CalloutKind, PmiError, PmiGraph, PmiKind, INDEX_COST};
 use fid_io_reg::UntrustedText;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -84,28 +85,71 @@ pub struct TextLeft {
 }
 
 /// Every text of the file that is in no remark of the results, by the entity it is tied to
-/// (REQ-IO.CAD.PMI.TOL-014). Texts of spaces only are left out.
+/// (REQ-IO.CAD.PMI.TOL-014), also those of callouts that were not found to agree with everything
+/// they are about. Texts of spaces only, and callouts that repeat another text, are left out.
 pub fn texts_left(graph: &PmiGraph, dims: &DimMapOut, datums: &DatMapOut, tolerances: &TolMapOut) -> Vec<TextLeft> {
     let mut told: BTreeSet<u64> = BTreeSet::new();
-    let mut add = |remarks: &[Remark]| {
-        told.extend(remarks.iter().filter(|r| matches!(r.what, "text" | "text_on_these_faces")).map(|r| r.entity));
+    let mut words: BTreeSet<String> = BTreeSet::new();
+    // Dimensions, datums and tolerances: a callout about two of them has to be told or found right for each.
+    let mut by_kind: [BTreeSet<u64>; 3] =
+        [&dims.callouts, &datums.callouts, &tolerances.callouts].map(|l| l.iter().copied().collect());
+    let mut add = |kind: usize, remarks: &[Remark]| {
+        for r in remarks {
+            if matches!(r.what, "text" | "text_on_these_faces") {
+                told.insert(r.entity);
+                words.insert(plain(&r.text.as_display().to_string().replace("\\u{a}", " ")));
+            } else if r.what == REMARK {
+                by_kind.get_mut(kind).map(|k| k.insert(r.entity));
+            }
+        }
     };
-    dims.characteristics.iter().for_each(|d| add(&d.remarks));
-    dims.basics.iter().chain(&dims.untoleranced).for_each(|d| add(&d.remarks));
+    dims.characteristics.iter().for_each(|d| add(0, &d.remarks));
+    dims.basics.iter().chain(&dims.untoleranced).for_each(|d| add(0, &d.remarks));
     for d in &datums.datums {
-        add(&d.remarks);
-        d.targets.iter().for_each(|t| add(&t.remarks));
+        add(1, &d.remarks);
+        d.targets.iter().for_each(|t| add(1, &t.remarks));
     }
-    datums.systems.iter().for_each(|s| add(&s.remarks));
-    tolerances.tolerances.iter().for_each(|t| add(&t.remarks));
+    datums.systems.iter().for_each(|s| add(1, &s.remarks));
+    tolerances.tolerances.iter().for_each(|t| add(2, &t.remarks));
     let mut out = Vec::new();
+    let mut listed: BTreeSet<u64> = BTreeSet::new();
+    let from_callouts: BTreeSet<u64> = graph.callouts.iter().map(|c| c.entity).collect();
     for (&on, properties) in &graph.texts {
         for p in properties.iter().filter(|p| !told.contains(&p.entity)) {
-            let text = p.texts.iter().map(word).collect::<Vec<_>>().join(" ");
+            let text = lines(&p.texts);
+            listed.insert(p.entity);
+            let new = words.insert(plain(&text));
+            if from_callouts.contains(&p.entity) && !new {
+                continue;
+            }
             if p.texts.is_empty() || !text.trim().is_empty() {
                 let text = (!p.texts.is_empty()).then(|| UntrustedText::from_string(text));
                 out.push(TextLeft { entity: p.entity, on, text });
             }
+        }
+    }
+    let labels: BTreeSet<&str> = datums.datums.iter().map(|d| d.label.as_str()).collect();
+    for c in graph.callouts.iter().filter(|c| c.what == CalloutKind::Text) {
+        let kind = |n: &u64| match graph.items.get(n).map(|i| i.kind) {
+            Some(PmiKind::Dimension) => Some(0),
+            Some(PmiKind::Datum | PmiKind::DatumTarget) => Some(1),
+            Some(PmiKind::Tolerance) => Some(2),
+            _ => None,
+        };
+        let mut kinds: BTreeSet<usize> = c.about.iter().filter_map(kind).collect();
+        let text = raw(&c.text);
+        // A frame at a datum feature is no text about the datum.
+        if kinds.is_empty() || callouts::blocks(&text).iter().any(|b| b.tag == Some("DTM")) {
+            kinds.insert(1);
+        }
+        let fine = |k: &usize| by_kind.get(*k).is_some_and(|k| k.contains(&c.entity));
+        if told.contains(&c.entity) || listed.contains(&c.entity) || kinds.iter().all(fine) {
+            continue;
+        }
+        let text = callouts::told(&text);
+        let known = plain(&text);
+        if !known.is_empty() && !labels.contains(known.as_str()) && words.insert(known) {
+            out.push(TextLeft { entity: c.entity, on: c.on, text: Some(UntrustedText::from_string(text)) });
         }
     }
     out

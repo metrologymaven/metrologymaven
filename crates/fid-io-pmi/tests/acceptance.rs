@@ -503,3 +503,39 @@ fn ac13_texts_members_and_other_forms_of_a_face() {
     let turned = text.replace("#42,#20,#32)", "#42,#20,#33)").replace("#40=", "#33=ORIENTED_FACE('',*,#32,.F.);\n#40=");
     assert_eq!(&*read_text(&turned).unwrap().radii[&33].lexeme, "10.");
 }
+
+#[test]
+fn ac14_texts_of_callouts() {
+    let text = std::fs::read_to_string(dir().join("../dim/dia_pm.stp")).unwrap();
+    let made = |shows: &[u64], name: &str, item: &str| {
+        let links: String =
+            shows.iter().map(|n| format!("#16{n}=DRAUGHTING_MODEL_ITEM_ASSOCIATION('','',#{n},$,#159);\n")).collect();
+        let more = format!(
+            "#90=PROPERTY_DEFINITION('{name}','',#158);\n#91=PROPERTY_DEFINITION_REPRESENTATION(#90,#92);\n\
+             #92=REPRESENTATION('',(#93,#94),#12);\n#93=DESCRIPTIVE_REPRESENTATION_ITEM('{item}','TXT\\\\wBOTH');\n\
+             #94=DESCRIPTIVE_REPRESENTATION_ITEM('font','other');\n\
+             #158=CHARACTERIZED_ITEM_WITHIN_REPRESENTATION('','',#159,$);\n#159=DRAUGHTING_CALLOUT('',());\n{links}#60="
+        );
+        read_text(&text.replacen("#60=", &more, 1)).unwrap()
+    };
+    let names = [
+        ("pmi validation property", "equivalent unicode string"),
+        ("PMI Validation Property ", " Equivalent Unicode String"),
+    ];
+    for (name, item) in names {
+        let g = made(&[60, 42], name, item);
+        assert_eq!(g.callouts.len(), 1);
+        let c = &g.callouts[0];
+        assert_eq!(
+            (c.entity, c.on, c.about.as_slice(), c.what),
+            (90, 158, &[42, 60][..], fid_io_pmi::CalloutKind::Text)
+        );
+        assert!(g.texts.is_empty());
+        let g = made(&[42], name, item);
+        assert_eq!((g.callouts[0].about.as_slice(), g.texts[&42].len(), g.texts[&42][0].entity), (&[42][..], 1, 90));
+    }
+    assert!(made(&[60], "pmi validation", "equivalent unicode string").callouts.is_empty());
+    assert!(made(&[60], "pmi validation property", "unicode").callouts.is_empty());
+    let semantic = text.replacen("#60=", "#90=PROPERTY_DEFINITION(' Semantic Text ','',#42);\n#60=", 1);
+    assert_eq!(read_text(&semantic).unwrap().texts[&42].len(), 1);
+}

@@ -82,7 +82,7 @@
 #15238 Diameter 0.25 in deviations 0.0 in .. 0.003 in
 #15285 DistanceBetween 0.3 in deviations -0.02 in .. 0.02 in
 #15344 Diameter 0.25 in deviations 0.0 in .. 0.003 in
-#15389 Diameter 0.25 in deviations -0.001 in .. 0.003 in
+#15389 Diameter 0.25 in deviations -0.001 in .. 0.003 in ?differs_from_callout ?callout_says_more
 #15466 DistanceBetween 0.2999999999 in deviations -0.02 in .. 0.02 in
 #15545 DistanceBetween 0.2999999999 in deviations -0.02 in .. 0.02 in
 #15607 Diameter 0.875 in deviations -0.02 in .. 0.02 in
@@ -170,8 +170,8 @@
 #8765 Thickness 0.5 in deviations -0.05 in .. 0.05 in
 #8864 Diameter 0.4 in deviations -0.01 in .. 0.01 in
 #8885 Thickness 0.3125 in deviations -0.02 in .. 0.02 in
-#8982 Diameter 0.415 in deviations -0.008 in .. 0.008 in
-#9022 Thickness 0.5 in deviations -0.02 in .. 0.02 in ?differs_from_model
+#8982 Diameter 0.415 in deviations -0.008 in .. 0.008 in ?callout_says_more
+#9022 Thickness 0.5 in deviations -0.02 in .. 0.02 in ?differs_from_model ?callout_says_more
 #9112 Diameter 0.5625 in deviations -0.008 in .. 0.008 in
 #9195 Radius 0.5 in deviations -0.02 in .. 0.02 in
 #9432 Radius 0.125 in deviations -0.02 in .. 0.02 in
@@ -265,23 +265,23 @@
 #296 Diameter 2.5 mm deviations -0.15 mm .. 0.15 mm
 #297 Diameter 6 mm deviations -0.15 mm .. 0.15 mm
 #298 Diameter 6 mm deviations -0.15 mm .. 0.15 mm
-#299 Diameter 10 mm deviations -0.25 mm .. 0.25 mm ?face_of_other_size
+#299 Diameter 10 mm deviations -0.25 mm .. 0.25 mm ?face_of_other_size ?callout_says_more
 #300 Thickness 2 mm deviations -0.25 mm .. 0.25 mm
-#301 Diameter 5.5 mm deviations -0.2 mm .. 0.2 mm
+#301 Diameter 5.5 mm deviations -0.2 mm .. 0.2 mm ?callout_says_more
 #302 Thickness 35 mm deviations -1 mm .. 1 mm
-#303 Diameter 10 mm deviations -0.25 mm .. 0.25 mm
+#303 Diameter 10 mm deviations -0.25 mm .. 0.25 mm ?callout_says_more
 #304 Thickness 10 mm deviations -0.2 mm .. 0.2 mm
-#307 Diameter 10 mm deviations -0.25 mm .. 0.25 mm ?face_of_other_size
+#307 Diameter 10 mm deviations -0.25 mm .. 0.25 mm ?face_of_other_size ?callout_says_more
 #308 Thickness 10 mm deviations -0.2 mm .. 0.2 mm
 #310 Diameter 3.5 mm deviations -0.2 mm .. 0.2 mm
-#311 Diameter 5.5 mm deviations -0.2 mm .. 0.2 mm
+#311 Diameter 5.5 mm deviations -0.2 mm .. 0.2 mm ?callout_says_more
 #312 Thickness 27.5 mm deviations -1 mm .. 1 mm
 #319 Diameter 7 mm deviations -0.25 mm .. 0.25 mm
-#313 Diameter 3 mm untoleranced
+#313 Diameter 3 mm untoleranced ?callout_says_more
 #314 Thickness 6 mm untoleranced
-#315 Diameter 3 mm untoleranced
+#315 Diameter 3 mm untoleranced ?callout_says_more
 #316 Thickness 6 mm untoleranced
-#317 Diameter 3 mm untoleranced
+#317 Diameter 3 mm untoleranced ?callout_says_more
 #318 Thickness 6 mm untoleranced
 #305 unsupported fit_zone_unknown
 #306 unsupported fit_zone_unknown

@@ -268,6 +268,11 @@ fn ac6_composite_frames() {
     let (_, o) = both(&with(&text, &[("'composite'", "'precedence'")]));
     let said = (120, "relationship", "#100 to #110 precedence".to_string());
     assert!(o.tolerances.len() == 2 && o.tolerances.iter().all(|t| remarks(&t.remarks) == [said.clone()]));
+    assert!(o.tolerances.iter().all(|t| doubts(t) == ["relationship_unknown"]));
+    for name in ["' Composite'", "'composite '", "'COMPOSITE'"] {
+        let t = only(&with(&text, &[("'composite'", name)]));
+        assert_eq!((t.segments.len(), t.doubts.len(), t.remarks.len()), (2, 0, 0), "{name}");
+    }
     let same = with(&text, &[("LENGTH_MEASURE(0.2)", "LENGTH_MEASURE(0.6)")]);
     assert_eq!(doubts(&only(&same)), ["lower_segment_larger"]);
 }
@@ -359,6 +364,19 @@ fn ac8_ac9_doubts() {
     let changed = with(&text, &[("#101=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.1),#10);\n", inch)]);
     assert_eq!(doubts(&only(&changed)), ["unit_not_of_dimensions"]);
     assert_eq!(doubts(&only(&with(&changed, &[("MEASURE(0.01),#10)", "MEASURE(0.01),#13)")]))), none);
+    // One more dimension in each unit: the unit of most counts, and with as many of each every one is doubted.
+    let more = |unit: &str, n: u32| {
+        format!(
+            "#{n}0=DIMENSIONAL_SIZE(#43,'diameter');\n\
+             #{n}1=(LENGTH_MEASURE_WITH_UNIT()MEASURE_REPRESENTATION_ITEM()MEASURE_WITH_UNIT(LENGTH_MEASURE(8.),{unit})REPRESENTATION_ITEM('nominal value'));\n\
+             #{n}2=SHAPE_DIMENSION_REPRESENTATION('',(#{n}1),#12);\n#{n}3=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#{n}0,#{n}2);\n"
+        )
+    };
+    let equal = with(&changed, &[("#200=", &(more("#10", 21) + "#200="))]);
+    assert_eq!(doubts(&only(&equal)), ["unit_not_of_dimensions"]);
+    let most = with(&equal, &[("#200=", &(more("#13", 22) + "#200="))]);
+    assert_eq!(doubts(&only(&most)), ["unit_not_of_dimensions"]);
+    assert_eq!(doubts(&only(&with(&most, &[("MEASURE(0.01),#10)", "MEASURE(0.01),#13)")]))), none);
     let no_datum = [("GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE((#90))", "")];
     assert_eq!(doubt(&no_datum), none);
     assert_eq!(doubt(&[no_datum[0], ("POSITION", "PERPENDICULARITY")]), ["datum_missing"]);
@@ -562,6 +580,16 @@ fn ac11_the_files_of_nist() {
             got += &format!("#{} {} unsupported {}\n", u.entity, u.kind.as_str(), u.cause);
         }
     }
+    // One dimension of ftc_09 put right does not silence the doubt about all tolerances.
+    let path = Path::new(&folder).join("nist_ftc_09_asme1_ap242-e1.stp");
+    let text = String::from_utf8_lossy(&std::fs::read(path).unwrap()).into_owned();
+    let count = |text: &str| {
+        let (_, o) = both(text);
+        let doubted = o.tolerances.iter().filter(|t| doubts(t).contains(&"unit_not_of_dimensions")).count();
+        (o.tolerances.len(), doubted)
+    };
+    assert_eq!(count(&text), (29, 29));
+    assert_eq!(count(&one_in_mm(&text)), (29, 29));
     if let Ok(out) = std::env::var("FID_NIST_PMI_OUT") {
         std::fs::write(out, &got).unwrap();
     }
@@ -634,7 +662,7 @@ fn ac15_texts_and_frames_that_nothing_ties() {
             (vec![(140, "text", "L1<#h>L2".to_string())], vec!["text_at_feature"])
         );
     }
-    assert_eq!(doubts(&only(&with(&position, &[("#103=", &text(40))]))).len(), 0);
+    assert_eq!(doubts(&only(&with(&position, &[("#103=", &text(40))]))), ["text_at_datum"]);
     let second = |datums: &str| {
         let more = "#110=POSITION_TOLERANCE('','',#101,#43);\n#103=";
         let complex = format!("(GEOMETRIC_TOLERANCE('','',#101,#43)GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE(({datums}))POSITION_TOLERANCE())");
@@ -748,7 +776,7 @@ fn ac15_no_text_is_left_untold() {
         // Datums and systems have remarks of their own.
         let told = matches!(on, 50 | 90);
         assert_eq!(left(&t), if told { vec![] } else { vec![(140, on, Some("ALL SURFACES".into()))] }, "{on}");
-        assert_eq!(doubts(&only(&t)).len(), 0, "{on}");
+        assert_eq!(doubts(&only(&t)), if told { vec!["text_at_datum"] } else { vec![] }, "{on}");
     }
     // Another aspect with the same face, and one with a face more.
     let other = |faces: &str, said: &str| {
@@ -777,4 +805,159 @@ fn ac15_no_text_is_left_untold() {
         .replace("(#143),#12", "(#144),#12")
         .replace("#143=", "#144=COMPOUND_REPRESENTATION_ITEM('',LIST_REPRESENTATION_ITEM((#143,#144)));\n#143=");
     assert_eq!(remarks(&only(&with(&text, &[("#103=", &compound)])).remarks), [(140, "text", "L1".to_string())]);
+}
+
+/// What a validation property says about entity `on`, before `#103`.
+fn callout(on: u64, text: &str) -> String {
+    format!(
+        "#150=PROPERTY_DEFINITION('pmi validation property','',#{on});\n\
+         #151=PROPERTY_DEFINITION_REPRESENTATION(#150,#152);\n#152=REPRESENTATION('',(#153,#154),#12);\n\
+         #153=DESCRIPTIVE_REPRESENTATION_ITEM('equivalent unicode string','{text}');\n\
+         #154=INTEGER_REPRESENTATION_ITEM('number of annotations',1);\n#103="
+    )
+}
+
+/// The non-ASCII characters as a STEP file has them.
+fn coded(text: &str) -> String {
+    let one = |c: char| if c.is_ascii() { c.to_string() } else { format!("\\X2\\{:04X}\\X0\\", u32::from(c)) };
+    text.replace('\\', "\\\\").chars().map(one).collect()
+}
+
+const MORE: &str = "callout_says_more";
+const DIFFERS: &str = "differs_from_callout";
+
+#[test]
+fn ac19_a_callout_is_compared_and_never_taken_over() {
+    let text = file("tol/position_mmc_abc.stp");
+    let t = |on: u64, said: &str| only(&with(&text, &[("#103=", &callout(on, &coded(said)))]));
+    let good = "FCF\\w⌖\\w⌀0.1Ⓜ\\wA\\wB\\wC";
+    assert_eq!((doubts(&t(100, good)), t(100, good).remarks), (vec![], vec![]));
+    let same = ["FCF\\w\\w⌀.10Ⓜ\\wA\\wB\\wC", "FCF\\w⌖\\w⌀ 0.100 Ⓜ\\wA\\wB\\wC"];
+    let differs = [
+        "FCF\\w⌓\\w⌀0.1Ⓜ\\wA\\wB\\wC",
+        "FCF\\w⌖\\w⌀0.12Ⓜ\\wA\\wB\\wC",
+        "FCF\\w⌖\\w0.1Ⓜ\\wA\\wB\\wC",
+        "FCF\\w⌖\\wS⌀0.1Ⓜ\\wA\\wB\\wC",
+        "FCF\\w⌖\\w⌀0.1\\wA\\wB\\wC",
+        "FCF\\w⌖\\w⌀0.1Ⓛ\\wA\\wB\\wC",
+        "FCF\\w⌖\\w⌀0.1ⓂⓅ5\\wA\\wB\\wC",
+        "FCF\\w⌖\\w⌀0.1ⓂⒻ\\wA\\wB\\wC",
+        "FCF\\w⌖\\w⌀0.1Ⓜ\\wA\\wC\\wB",
+        "FCF\\w⌖\\w⌀0.1Ⓜ\\wA\\wB",
+        "FCF\\w⌖\\w⌀0.1Ⓜ\\wA-B\\wC",
+        "FCF\\w⌖\\w⌀0.1Ⓜ\\wA\\wBⓂ\\wC",
+        "FCF\\w⌖\\w⌀0.1Ⓜ/25\\wA\\wB\\wC",
+    ];
+    let more = [
+        "FCF\\w⌖\\w⌀0.1Ⓜ\\wA\\wB\\wC\\n⌀0.05Ⓜ\\wA",
+        "FCF\\w⌖\\w⌀0.1Ⓜ\\wA\\wB\\wC\\xTXT\\w2X INDIVIDUALLY",
+        "FCF\\w⌖\\w⌀0.1Ⓜ MAX\\wA\\wB\\wC",
+        "FCF\\w⌗\\w⌀0.1Ⓜ\\wA\\wB\\wC",
+        "FCF\\w⌖\\w⌀0.1Ⓜ\\wA[x]\\wB\\wC",
+        "AAS\\w\\x\\nFCF\\w⌖\\w⌀0.1Ⓜ\\wA\\wB\\wC",
+        "BOTH SIDES",
+    ];
+    let all = [(&same[..], vec![]), (&differs[..], vec![DIFFERS]), (&more[..], vec![MORE])];
+    for (said, want) in all {
+        for s in said {
+            let t = t(100, s);
+            assert_eq!(doubts(&t), want, "{s}");
+            assert_eq!(t.remarks.iter().filter(|r| r.what == "callout").count(), want.len(), "{s}");
+            assert_eq!(t.segments[0].value.quantity.text(), "0.1");
+        }
+    }
+    // A long text is told and not compared.
+    assert_eq!(doubts(&t(100, &format!("{good}{}", " ".repeat(5000)))), [MORE]);
+    // Beside a text that the result has already it says nothing new.
+    let known =
+        callout(100, &coded(&format!("{good}\\xTXT\\wEACH\\nLINE"))).replace("#103=", &text_on(43, "Each /n line"));
+    let known = only(&with(&text, &[("#103=", &known)]));
+    assert_eq!(doubts(&known), ["text_at_feature"]);
+    assert_eq!(remarks(&known.remarks), [(140, "text", "Each\\u{a}line".to_string())]);
+}
+
+#[test]
+fn ac19_callouts_of_presentations_and_composite_frames() {
+    let shown = |on: &[u64], text: &str| {
+        let links: String =
+            on.iter().map(|n| format!("#16{n}=DRAUGHTING_MODEL_ITEM_ASSOCIATION('','',#{n},$,#159);\n")).collect();
+        "#158=CHARACTERIZED_ITEM_WITHIN_REPRESENTATION('','',#159,$);\n#159=DRAUGHTING_CALLOUT('',());\n".to_string()
+            + &links
+            + &callout(158, &coded(text))
+                .replace("'pmi validation property'", "' PMI Validation Property '")
+                .replace("'equivalent unicode string'", "'Equivalent Unicode String '")
+    };
+    let text = file("tol/composite.stp");
+    let made = |on: &[u64], said: &str| {
+        let part = shown(on, said);
+        let part = part.strip_suffix("#103=").unwrap();
+        with(&text, &[("#100=", &format!("{part}#100="))])
+    };
+    let t = |on: &[u64], said: &str| doubts(&only(&made(on, said)));
+    let both_rows = "FCF\\w⌖\\w⌀0.5\\wA\\wB\\wC\\n⌀0.2\\wA";
+    let none: [&str; 0] = [];
+    assert_eq!(t(&[100, 110], both_rows), none);
+    // Tied to the first segment or to the second only.
+    assert_eq!(t(&[100], both_rows), none);
+    assert_eq!(t(&[110], both_rows), none);
+    assert_eq!(t(&[100, 110], "FCF\\w⌖\\w⌀0.5\\wA\\wB\\wC\\n⌀0.25\\wA"), [DIFFERS]);
+    assert_eq!(t(&[100, 110], &format!("{both_rows}\\n⌀0.1\\wA")), [MORE]);
+    let left = |text: &str| {
+        let g = graph(text);
+        let (dims, datums) = (map_dimensions(&g, &DIGEST).unwrap(), map_datums(&g, &DIGEST).unwrap());
+        let tolerances = map_tolerances(&g, &datums, &DIGEST).unwrap();
+        texts_left(&g, &dims, &datums, &tolerances).len()
+    };
+    assert_eq!(left(&made(&[100, 110], both_rows)), 0);
+    assert_eq!(left(&made(&[100, 110], "BOTH SIDES")), 0);
+    // About nothing, and about a tolerance that is not taken over.
+    assert_eq!(left(&made(&[], both_rows)), 1);
+    let refused = with(&made(&[100, 110], both_rows), &[("(#91))POS", "(#999))POS")]);
+    assert_eq!(left(&refused), 1);
+    // Words on an aspect alone are a text of the aspect.
+    assert_eq!(t(&[43], "TXT\\nBOTH SIDES"), ["text_at_feature"]);
+    assert_eq!(t(&[43], "TXT\\nA"), none);
+    // The list of datums.
+    let list = |said: &str| {
+        let part = callout(110, said).replace("equivalent unicode string", "datum references");
+        doubts(&only(&with(&text, &[("#100=", &format!("{}#100=", part.strip_suffix("#103=").unwrap()))])))
+    };
+    assert_eq!(list("A"), none);
+    for wrong in ["none", "B", "A,B", "A-B", ""] {
+        assert_eq!(list(wrong), [DIFFERS], "{wrong}");
+    }
+}
+
+#[test]
+fn ac18_texts_at_datums_and_contradictions() {
+    let text = file("tol/position_mmc_abc.stp");
+    let at_c = with(&text, &[("#103=", &text_on(42, "4X INDIVIDUALLY"))]);
+    assert_eq!(doubts(&only(&at_c)), ["text_at_datum"]);
+    let without_c = with(&at_c, &[("#81,#82)", "#81)")]);
+    assert_eq!(doubts(&only(&without_c)), [""; 0]);
+    let unequal = file("tol/profile_unequal.stp");
+    let of = |t: &str, changes: &[(&str, &str)]| doubts(&only(&with(t, changes)));
+    let shift = "LENGTH_MEASURE(0.1)";
+    assert_eq!(of(&unequal, &[(shift, "LENGTH_MEASURE(0.4)")]), [""; 0]);
+    assert_eq!(of(&unequal, &[(shift, "LENGTH_MEASURE(0.41)")]), ["displacement_beyond_zone"]);
+    let max = |value: &str, unit: &str| {
+        let part = format!(
+            "#130=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE({value}),#{unit});\n\
+             #131=(CONVERSION_BASED_UNIT('INCH',#132)LENGTH_UNIT()NAMED_UNIT(#133));\n\
+             #132=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#10);\n\
+             #133=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);\n#103="
+        );
+        let name = format!("GEOMETRIC_TOLERANCE_WITH_MODIFIERS((.{MMC}.))");
+        let with_max = format!("GEOMETRIC_TOLERANCE_WITH_MAXIMUM_TOLERANCE(#130){name}");
+        of(&text, &[("#103=", &part), (&name, &with_max)])
+    };
+    assert_eq!(max("0.2", "10"), [""; 0]);
+    assert_eq!(max("0.05", "10"), ["maximum_below_tolerance"]);
+    assert_eq!(max("0.2", "131"), ["units_differ"]);
+}
+
+/// The file with one dimension of 8 inch (#9252) put right to 8 mm.
+fn one_in_mm(text: &str) -> String {
+    let (before, after) = text.split_once("#9252=").unwrap();
+    format!("{before}#9252={}", with(after, &[("#8506", "#12")]))
 }

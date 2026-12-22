@@ -183,6 +183,14 @@ pub const ATTRIBUTES: &[(&str, usize, usize)] = &[
 pub const DIMENSION_SHAPE: &str = "SHAPE_DIMENSION_REPRESENTATION";
 /// The name of a property that has a text of the drawing.
 pub const TEXT_PROPERTY: &str = "semantic text";
+/// The name of a property that checks what was read.
+pub const VALIDATION_PROPERTY: &str = "pmi validation property";
+/// The name of the text of a callout in such a property.
+pub const CALLOUT_TEXT: &str = "equivalent unicode string";
+/// The name of the list of its datums.
+pub const CALLOUT_DATUMS: &str = "datum references";
+/// A property of an item in a drawing.
+pub const ITEM_WITHIN: &str = "CHARACTERIZED_ITEM_WITHIN_REPRESENTATION";
 /// The names of the values of a dimension.
 pub const VALUE_NAMES: &[&str] = &["lower limit", "nominal value", "upper limit"];
 

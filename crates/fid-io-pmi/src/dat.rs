@@ -4,6 +4,7 @@
 //! boxes, as the file has them, and names every other datum item with the reason. What a modifier
 //! means is not decided here. The tables are provisional ([`INTERPRETATION`]).
 
+use crate::callouts::{self, raw};
 use crate::dim::{
     authored, charge_texts, counted, entity_id, is_qualifier, joined, model, number, param, product, ref_of, refuse,
     text_of, texts_of, tie_remarks, types, unit_of, unknown, word, Ask, AuthoredValue, Refused, Remark, DIMENSION_COST,
@@ -137,6 +138,8 @@ pub enum DatumDoubt {
     FaceOfTwoDatums,
     /// A feature or a datum belongs to another product than what names it.
     OtherProduct,
+    /// The text of a callout has another label.
+    DiffersFromCallout,
 }
 
 impl DatumDoubt {
@@ -160,6 +163,7 @@ impl DatumDoubt {
             DatumDoubt::DatumTwice => "datum_twice",
             DatumDoubt::FaceOfTwoDatums => "face_of_two_datums",
             DatumDoubt::OtherProduct => "other_product",
+            DatumDoubt::DiffersFromCallout => "differs_from_callout",
         }
     }
 }
@@ -362,6 +366,8 @@ pub struct DatMapOut {
     pub systems: Vec<MappedSystem>,
     /// What could not be taken over.
     pub unsupported: Vec<UnsupportedDatum>,
+    /// The callouts that have the labels of these datums, by the entity number of the property.
+    pub callouts: Vec<u64>,
 }
 
 fn is_size_feature(item: &PmiItem) -> bool {
@@ -438,7 +444,7 @@ fn relationships(item: &PmiItem, out: &mut Vec<Remark>) {
         let usual = |t: &&StepText| !matches!(word(t).as_str(), "datum feature" | "datum target");
         let texts = [("name", r.name.as_ref()), ("description", r.description.as_ref().filter(usual))];
         if !r.followed {
-            let said: Vec<String> = texts.iter().filter_map(|(_, t)| t.map(|t| format!(" {}", word(t)))).collect();
+            let said: Vec<String> = texts.iter().filter_map(|(_, t)| t.map(|t| format!(" {}", raw(t)))).collect();
             let text = UntrustedText::from_string(format!("#{} to #{}{}", r.relating, r.related, said.concat()));
             out.push(Remark { entity: r.entity, what: "relationship", text });
             continue;
@@ -516,7 +522,7 @@ fn target(
         let text = match (&n.name, &n.text) {
             (None, None) => joined(&n.types),
             (Some(t), None) | (None, Some(t)) => t.to_untrusted(),
-            (Some(name), Some(t)) => UntrustedText::from_string(format!("{}: {}", word(name), word(t))),
+            (Some(name), Some(t)) => UntrustedText::from_string(format!("{}: {}", raw(name), raw(t))),
         };
         let what = if n.measure.is_some() { "qualifier" } else { "other_geometry" };
         remarks.push(Remark { entity: n.entity, what, text });
@@ -1066,5 +1072,15 @@ pub fn map_datums_with(graph: &PmiGraph, file: &Digest, opts: &PmiOptions) -> Re
         report(&mut refused, item, r);
     }
     let unsupported = refused.into_values().collect();
-    Ok(DatMapOut { file: *file, state: STATE, interpretation: INTERPRETATION, datums, systems, unsupported })
+    let mut out = DatMapOut {
+        file: *file,
+        state: STATE,
+        interpretation: INTERPRETATION,
+        datums,
+        systems,
+        unsupported,
+        callouts: Vec::new(),
+    };
+    callouts::datums(graph, &mut out, &mut meter)?;
+    Ok(out)
 }

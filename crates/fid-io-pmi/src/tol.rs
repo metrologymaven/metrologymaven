@@ -5,10 +5,12 @@
 //! made by [`MappedTolerance::characteristic`], which takes the answers to what the file does not
 //! say. The tables are provisional ([`INTERPRETATION`]).
 
+use crate::callouts::{self, raw};
 use crate::dat::{own, say, usable, BoxMember, DatMapOut, DatumBox, MappedSystem, ASPECT};
 use crate::dim::{
     authored, charge_texts, entity_id, is_qualifier, joined, model, param, ref_of, refuse, text_of, tie_remarks, types,
-    unknown, word, About, Ask, AuthoredValue, Refused, Remark, DIMENSION_COST, FACE_COST, INTERPRETATION, STATE,
+    unit_of, unknown, word, About, Ask, AuthoredValue, Refused, Remark, DIMENSION_COST, FACE_COST, INTERPRETATION,
+    STATE,
 };
 use crate::read::Meter;
 use crate::texts::FaceTexts;
@@ -115,7 +117,7 @@ pub const ZONES: &[(&str, ZoneForm)] = &[
 /// What looks wrong in the file and was kept (REQ-IO.CAD.PMI.TOL-007 and -008).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ToleranceDoubt {
-    /// A value has a length unit that no dimension of the file has.
+    /// A value has another length unit than most values of the dimensions.
     UnitNotOfDimensions,
     /// A value has a unit at least a hundred times larger than that of the geometry.
     UnitBeyondPart,
@@ -137,6 +139,20 @@ pub enum ToleranceDoubt {
     TextAtFeature,
     /// Another tolerance has the same kind, faces and datums, and nothing ties the two.
     SecondFrameAlike,
+    /// A relationship of an unknown name ties the tolerance to another.
+    RelationshipUnknown,
+    /// The file has a text at a datum of the tolerance, which can limit it.
+    TextAtDatum,
+    /// The maximum is below the value.
+    MaximumBelowTolerance,
+    /// The displacement of an unequal zone is larger than the zone.
+    DisplacementBeyondZone,
+    /// Two lengths of the frame have different units.
+    UnitsDiffer,
+    /// The text of a callout has another kind, value, sign, modifier or datum.
+    DiffersFromCallout,
+    /// The text of a callout says something that no tolerance has.
+    CalloutSaysMore,
 }
 
 impl ToleranceDoubt {
@@ -154,6 +170,13 @@ impl ToleranceDoubt {
             ToleranceDoubt::DatumSystemDoubted => "datum_system_doubted",
             ToleranceDoubt::TextAtFeature => "text_at_feature",
             ToleranceDoubt::SecondFrameAlike => "second_frame_alike",
+            ToleranceDoubt::RelationshipUnknown => "relationship_unknown",
+            ToleranceDoubt::TextAtDatum => "text_at_datum",
+            ToleranceDoubt::MaximumBelowTolerance => "maximum_below_tolerance",
+            ToleranceDoubt::DisplacementBeyondZone => "displacement_beyond_zone",
+            ToleranceDoubt::UnitsDiffer => "units_differ",
+            ToleranceDoubt::DiffersFromCallout => "differs_from_callout",
+            ToleranceDoubt::CalloutSaysMore => "callout_says_more",
         }
     }
 }
@@ -306,6 +329,8 @@ pub struct TolMapOut {
     pub unsupported: Vec<UnsupportedTolerance>,
     /// Zones, forms, projected zones and relationships that no tolerance uses.
     pub unused: Vec<UnsupportedTolerance>,
+    /// The callouts that say the same as these tolerances, by the entity number of the property.
+    pub callouts: Vec<u64>,
 }
 
 fn has(item: &PmiItem, name: &str) -> bool {
@@ -330,8 +355,14 @@ struct Companions<'g> {
     upper: BTreeMap<u64, BTreeSet<u64>>,
     /// Tolerance to its relationships of another name.
     relations: BTreeMap<u64, Vec<&'g PmiItem>>,
-    /// The length units of the values of dimensions and of their limits.
-    units: BTreeSet<StepLengthUnit>,
+    /// How many values of dimensions and of their limits have each length unit.
+    units: BTreeMap<StepLengthUnit, usize>,
+    /// The unit that most of them have; none if two are equally frequent.
+    unit: Option<StepLengthUnit>,
+    /// The datums, and what establishes them, that have a text of the drawing.
+    texts_at: BTreeSet<u64>,
+    /// The ends of relationships with an unknown name.
+    unknown_relations: BTreeSet<u64>,
     /// Everything of the kinds above that is used.
     used: BTreeSet<u64>,
 }
@@ -350,7 +381,10 @@ impl<'g> Companions<'g> {
             if matches!(item.kind, PmiKind::DimensionRepresentation | PmiKind::ToleranceValue) {
                 meter.step(u64::try_from(item.values.len()).unwrap_or(u64::MAX))?;
                 let unit = |v: &PmiValue| if let ValueUnit::Length(u) = v.unit { Some(u) } else { None };
-                out.units.extend(item.values.iter().filter_map(unit));
+                for u in item.values.iter().filter_map(unit) {
+                    let n = out.units.entry(u).or_default();
+                    *n = n.saturating_add(1);
+                }
             }
             let about = matches!(item.kind, PmiKind::ToleranceZone | PmiKind::ToleranceRelation);
             if item.kind == PmiKind::Tolerance || !(about || item.class == PmiClass::Unsupported) {
@@ -373,12 +407,15 @@ impl<'g> Companions<'g> {
                 let end = |i| ref_of(param(item, RELATION, i)).filter(|r| tolerance(r));
                 let (Some(upper), Some(lower)) = (end(2), end(3)) else { continue };
                 out.used.insert(item.entity);
-                if text_of(param(item, RELATION, 0)).map(word).as_deref() == Some("composite") {
+                let name = text_of(param(item, RELATION, 0)).map(raw).unwrap_or_default();
+                if name.trim().eq_ignore_ascii_case("composite") {
                     out.lower.entry(upper).or_default().insert(lower);
                     out.upper.entry(lower).or_default().insert(upper);
                     if text_of(param(item, RELATION, 1)).is_none_or(StepText::is_empty) {
                         continue;
                     }
+                } else {
+                    out.unknown_relations.extend([upper, lower]);
                 }
                 out.relations.entry(upper).or_default().push(item);
                 out.relations.entry(lower).or_default().push(item);
@@ -387,6 +424,9 @@ impl<'g> Companions<'g> {
                 out.projections.entry(z).or_default().push(item);
             }
         }
+        let most = out.units.values().copied().max();
+        let mut frequent = out.units.iter().filter(|(_, n)| Some(**n) == most).map(|(u, _)| *u);
+        out.unit = frequent.next().filter(|_| frequent.next().is_none());
         let zones: BTreeSet<u64> = out.zones.values().flatten().map(|z| z.entity).collect();
         for zone in zones {
             for p in out.projections.get(&zone).into_iter().flatten() {
@@ -398,6 +438,24 @@ impl<'g> Companions<'g> {
         }
         Ok(out)
     }
+}
+
+/// The datums and datum systems that have a text of the drawing (REQ-IO.CAD.PMI.TOL-016).
+fn datums_with_texts(datums: &DatMapOut, meter: &mut Meter) -> Result<BTreeSet<u64>, PmiError> {
+    let mut out = BTreeSet::new();
+    let text = |r: &Remark| matches!(r.what, "text" | "text_on_these_faces");
+    for d in &datums.datums {
+        meter.step(u64::try_from(d.remarks.len().saturating_add(d.targets.len())).unwrap_or(u64::MAX))?;
+        if d.remarks.iter().chain(d.targets.iter().flat_map(|t| &t.remarks)).any(text) {
+            meter.charge(INDEX_COST)?;
+            out.insert(d.entity);
+        }
+    }
+    for s in datums.systems.iter().filter(|s| s.remarks.iter().any(text)) {
+        meter.charge(INDEX_COST)?;
+        out.insert(s.entity);
+    }
+    Ok(out)
 }
 
 /// The zone that a zone definition is about.
@@ -719,9 +777,9 @@ fn draft<'g>(
     }
     for r in with.relations.get(&n).into_iter().flatten() {
         let end = |i| ref_of(param(r, RELATION, i)).unwrap_or(0);
-        let name = text_of(param(r, RELATION, 0)).map(word).unwrap_or_default();
+        let name = text_of(param(r, RELATION, 0)).map(raw).unwrap_or_default();
         let description = text_of(param(r, RELATION, 1)).filter(|t| !t.is_empty());
-        let description = description.map_or_else(String::new, |t| format!(": {}", word(t)));
+        let description = description.map_or_else(String::new, |t| format!(": {}", raw(t)));
         let text = UntrustedText::from_string(format!("#{} to #{} {name}{description}", end(2), end(3)));
         remarks.push(Remark { entity: r.entity, what: "relationship", text });
     }
@@ -767,10 +825,11 @@ fn draft<'g>(
     if about.has_text {
         doubts.push(ToleranceDoubt::TextAtFeature);
     }
-    let projected = with.zones.get(&n).into_iter().flatten().filter_map(|z| with.projections.get(&z.entity)).flatten();
-    for v in item.values.iter().chain(projected.flat_map(|p| &p.values)) {
+    let projections =
+        || with.zones.get(&n).into_iter().flatten().filter_map(|z| with.projections.get(&z.entity)).flatten();
+    for v in item.values.iter().chain(projections().flat_map(|p| &p.values)) {
         if let ValueUnit::Length(u) = v.unit {
-            if !with.units.is_empty() && !with.units.contains(&u) {
+            if !with.units.is_empty() && with.unit != Some(u) {
                 doubts.push(ToleranceDoubt::UnitNotOfDimensions);
             }
             let body = graph.body_units.iter().map(|b| b.factor_m()).reduce(f64::max);
@@ -824,8 +883,31 @@ fn draft<'g>(
     );
     match system_entity.and_then(|s| system(datums, s)) {
         None if needs_datum => doubts.push(ToleranceDoubt::DatumMissing),
-        Some(s) if !s.doubts.is_empty() => doubts.push(ToleranceDoubt::DatumSystemDoubted),
-        _ => {}
+        Some(s) => {
+            if !s.doubts.is_empty() {
+                doubts.push(ToleranceDoubt::DatumSystemDoubted);
+            }
+            let named = s.boxes.iter().flat_map(|b| &b.members).map(|m| m.datum);
+            if named.chain([s.entity]).any(|n| with.texts_at.contains(&n)) {
+                doubts.push(ToleranceDoubt::TextAtDatum);
+            }
+        }
+        None => {}
+    }
+    if with.unknown_relations.contains(&n) {
+        doubts.push(ToleranceDoubt::RelationshipUnknown);
+    }
+    let whole = magnitude.quantity.si().abs();
+    if segment.max_tolerance.as_ref().is_some_and(|m| m.quantity().si() < whole) {
+        doubts.push(ToleranceDoubt::MaximumBelowTolerance);
+    }
+    if displacement.as_ref().is_some_and(|d| d.quantity.si().abs() > whole * (1.0 + 1e-9)) {
+        doubts.push(ToleranceDoubt::DisplacementBeyondZone);
+    }
+    let first = magnitude.quantity.unit();
+    let lengths = item.values.iter().chain(projections().flat_map(|p| &p.values));
+    if lengths.filter(|v| matches!(v.unit, ValueUnit::Length(_))).any(|v| unit_of(v.unit) != Some(first)) {
+        doubts.push(ToleranceDoubt::UnitsDiffer);
     }
     let segment = MappedSegment { entity: n, segment, value: magnitude, displacement, system: system_entity };
     Ok(Draft { kind, segment, definition, faces, remarks, doubts })
@@ -975,7 +1057,8 @@ pub fn map_tolerances_with(
     opts: &PmiOptions,
 ) -> Result<TolMapOut, PmiError> {
     let mut meter = Meter::new(opts);
-    let with = Companions::of(graph, &mut meter)?;
+    let mut with = Companions::of(graph, &mut meter)?;
+    with.texts_at = datums_with_texts(datums, &mut meter)?;
     let by_face = FaceTexts::of(graph, &mut meter)?;
     let mut tolerances = Vec::new();
     let mut unsupported: BTreeMap<u64, UnsupportedTolerance> = BTreeMap::new();
@@ -1047,5 +1130,19 @@ pub fn map_tolerances_with(
         unused.push(UnsupportedTolerance { entity, kind, because: r.because, cause: r.cause, name: r.name });
     }
     let unsupported = unsupported.into_values().collect();
-    Ok(TolMapOut { file: *file, state: STATE, interpretation: INTERPRETATION, tolerances, unsupported, unused })
+    let mut out = TolMapOut {
+        file: *file,
+        state: STATE,
+        interpretation: INTERPRETATION,
+        tolerances,
+        unsupported,
+        unused,
+        callouts: Vec::new(),
+    };
+    callouts::tolerances(graph, datums, &mut out, &mut meter)?;
+    for t in &mut out.tolerances {
+        t.doubts.sort_unstable();
+        t.doubts.dedup();
+    }
+    Ok(out)
 }

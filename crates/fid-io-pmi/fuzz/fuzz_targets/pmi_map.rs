@@ -51,7 +51,7 @@ fuzz_target!(|data: &[u8]| {
             };
             assert!(t.tolerances.iter().all(|t| t.characteristic(&o, &answers).is_ok()));
             if let Ok(d) = map_dimensions_with(&graph, &digest, &opts) {
-                let all = graph.texts.values().map(Vec::len).sum::<usize>();
+                let all = graph.texts.values().map(Vec::len).sum::<usize>() + graph.callouts.len();
                 assert!(fid_io_pmi::texts::texts_left(&graph, &d, &o, &t).len() <= all);
             }
         }

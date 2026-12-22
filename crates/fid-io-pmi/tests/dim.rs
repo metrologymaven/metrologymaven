@@ -1010,3 +1010,55 @@ fn ac18_a_roughness_is_no_lost_limit() {
     let alone = text.replace("#82=SURFACE_TEXTURE_REPRESENTATION('',(#81),#12);\n", "");
     assert_eq!(lost(&alone), [(81, "value", "not_named", 81, "3.2 mm; maximum".to_string())]);
 }
+
+/// The dimension of a fixture with the text of a callout about it: its doubts, and whether the
+/// text is a remark.
+fn with_callout(fixture: &str, text: &str) -> (Vec<&'static str>, bool) {
+    let one = |c: char| if c.is_ascii() { c.to_string() } else { format!("\\X2\\{:04X}\\X0\\", u32::from(c)) };
+    let coded: String = text.replace('\\', "\\\\").chars().map(one).collect();
+    let more = format!(
+        "#150=PROPERTY_DEFINITION('pmi validation property','',#60);\n\
+         #151=PROPERTY_DEFINITION_REPRESENTATION(#150,#152);\n#152=REPRESENTATION('',(#153),#12);\n\
+         #153=DESCRIPTIVE_REPRESENTATION_ITEM('equivalent unicode string','{coded}');\n#60="
+    );
+    let o = map(&file(fixture).replacen("#60=", &more, 1));
+    let (remarks, doubts) = match (o.characteristics.first(), o.basics.first().or(o.untoleranced.first())) {
+        (Some(m), _) => (&m.remarks, &m.doubts),
+        (_, Some(p)) => (&p.remarks, &p.doubts),
+        _ => panic!("{o:?}"),
+    };
+    assert_eq!(o.callouts, if doubts.is_empty() { vec![150] } else { vec![] }, "{text}");
+    (doubts.iter().map(|d| d.as_str()).collect(), remarks.iter().any(|r| r.what == "callout"))
+}
+
+#[test]
+fn a_callout_is_compared_with_the_dimension() {
+    let (differs, more) = ("differs_from_callout", "callout_says_more");
+    let pm = "dim/dia_pm.stp";
+    let cases: &[(&str, &str, &[&str])] = &[
+        (pm, "DIM\\w⌀20. \\u+.1\\n-.05\\u", &[]),
+        (pm, "DIM\\w4X ⌀20.00 +0.10 -0.05", &[]),
+        (pm, "DIM\\w20 +0.1/-0.05", &[]),
+        (pm, "DIM\\w⌀20 ±0.1", &[differs, more]),
+        (pm, "DIM\\w⌀20 +0.1 -0", &[differs, more]),
+        (pm, "DIM\\w⌀20 -0.1 +0.05", &[differs, more]),
+        (pm, "DIM\\w⌀20", &[differs]),
+        (pm, "DIM\\w⌀25 +0.1 -0.05", &[differs, more]),
+        (pm, "DIM\\wR20 +0.1 -0.05", &[differs]),
+        (pm, "DIM\\w[⌀20] +0.1 -0.05", &[differs]),
+        (pm, "DIM\\w(⌀20 +0.1 -0.05)", &[differs]),
+        (pm, "DIM\\w⌀20 +0.1 -0.05 THRU", &[more]),
+        (pm, "DIM\\w⌀20 +0.1 -0.05 ↧35 ±1", &[more]),
+        (pm, "DIM\\w2 XM20 x 0.5-6g", &[more]),
+        (pm, "TXT\\wBOTH ENDS", &[differs, more]),
+        ("dim/fit_h7.stp", "DIM\\w⌀20 H7", &[]),
+        ("dim/fit_h7.stp", "DIM\\w⌀20 H8", &[differs, more]),
+        ("dim/fit_h7.stp", "DIM\\w⌀20", &[differs]),
+        ("dim/basic_only.stp", "DIM\\w[25.]", &[]),
+        ("dim/basic_only.stp", "DIM\\w25", &[]),
+        ("dim/basic_only.stp", "DIM\\w25 ±0.2", &[more]),
+    ];
+    for (fixture, text, want) in cases {
+        assert_eq!(with_callout(fixture, text), (want.to_vec(), !want.is_empty()), "{fixture} {text}");
+    }
+}

@@ -8,6 +8,7 @@
 //! The tables hold the words that an independent exporter writes [unverified: against the CAx-IF
 //! recommended practices], so the mapping is provisional ([`INTERPRETATION`]).
 
+use crate::callouts::{self, lines};
 use crate::dat::own;
 use crate::names::{ATTRIBUTES, SIZE_AND_DATUM, TOLERANCE_TYPES};
 use crate::read::Meter;
@@ -189,6 +190,10 @@ pub enum Doubt {
     FeaturesOfTwoProducts,
     /// Too many planes to compare the value with the model.
     ModelNotCompared,
+    /// The text of a callout has another value, limit or sign.
+    DiffersFromCallout,
+    /// The text of a callout says something that no dimension has.
+    CalloutSaysMore,
 }
 
 impl Doubt {
@@ -212,6 +217,8 @@ impl Doubt {
             Doubt::ShortNumberInRadians => "short_number_in_radians",
             Doubt::FeaturesOfTwoProducts => "features_of_two_products",
             Doubt::ModelNotCompared => "model_not_compared",
+            Doubt::DiffersFromCallout => "differs_from_callout",
+            Doubt::CalloutSaysMore => "callout_says_more",
         }
     }
 }
@@ -323,6 +330,8 @@ pub struct DimMapOut {
     pub unsupported: Vec<UnsupportedDimension>,
     /// Tolerances, limits, fits and values that belong to no dimension of the file.
     pub unused: Vec<UnusedValue>,
+    /// The callouts that say the same as these dimensions, by the entity number of the property.
+    pub callouts: Vec<u64>,
 }
 
 pub(crate) struct Refused {
@@ -1403,8 +1412,7 @@ pub(crate) fn texts_as(
         for t in &property.texts {
             charge_text(t, meter)?;
         }
-        let texts: Vec<String> = property.texts.iter().map(word).collect();
-        let text = if texts.is_empty() { "not read".to_string() } else { texts.join(" ") };
+        let text = if property.texts.is_empty() { "not read".to_string() } else { lines(&property.texts) };
         if !text.trim().is_empty() {
             meter.charge(REMARK_COST)?;
             out.push(Remark { entity: property.entity, what, text: UntrustedText::from_string(text) });
@@ -1525,6 +1533,7 @@ pub fn map_dimensions_with(graph: &PmiGraph, file: &Digest, opts: &PmiOptions) -
         untoleranced: Vec::new(),
         unsupported: Vec::new(),
         unused: unused(graph, &mut meter)?,
+        callouts: Vec::new(),
     };
     let mut pairs = MAX_FILE_PAIRS;
     let by_face = FaceTexts::of(graph, &mut meter)?;
@@ -1555,5 +1564,6 @@ pub fn map_dimensions_with(graph: &PmiGraph, file: &Digest, opts: &PmiOptions) -
             }
         }
     }
+    callouts::dimensions(graph, &mut out, &mut meter)?;
     Ok(out)
 }

@@ -729,3 +729,25 @@ fn ac13_shared_faces_products_and_projected_lengths() {
     ];
     assert_eq!(of(&unit).1, ["unit_by_factor"]);
 }
+
+#[test]
+fn a_label_in_a_callout_is_compared() {
+    let made = |on: u64, label: &str| {
+        let more = format!(
+            "#150=PROPERTY_DEFINITION('pmi validation property','',#{on});\n\
+             #151=PROPERTY_DEFINITION_REPRESENTATION(#150,#152);\n#152=REPRESENTATION('',(#153),#12);\n\
+             #153=DESCRIPTIVE_REPRESENTATION_ITEM('equivalent unicode string','DTM\\\\w{label}');\n#50="
+        );
+        map(&with(&file("dat/abc_drf.stp"), &[("#50=", &more)]))
+    };
+    for on in [40, 50] {
+        let o = made(on, "A");
+        assert!(o.datums.iter().all(|d| d.doubts.is_empty() && d.remarks.is_empty()) && o.callouts == [150]);
+        let o = made(on, "B");
+        assert_eq!(
+            (doubts(&o.datums[0].doubts), o.datums[0].remarks[0].what),
+            (vec!["differs_from_callout"], "callout")
+        );
+        assert!(o.callouts.is_empty() && o.datums[1].doubts.is_empty());
+    }
+}
