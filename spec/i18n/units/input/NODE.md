@@ -9,6 +9,7 @@ phase: P1a
 size: S
 owners: []
 claimed_by:
+built_in: [fid-cli, fid-compose]
 satisfies: [REQ-I18N.UNITS-006]
 covers: []
 depends_on: [I18N.UNITS.PREF, CORE.BUS.UNIT]
