@@ -243,7 +243,9 @@ fn render_mesh(map: &CameraMap, mesh: &Mesh, view: &ViewState, out: &mut Buffer)
     let mut caps = BTreeMap::new();
     let mut neighbours: BTreeMap<[u32; 2], Vec<Point>> = BTreeMap::new();
     // Whether the triangles at an edge face the viewer, by the place of its ends.
-    let mut fronts: BTreeMap<[[u64; 3]; 2], Vec<bool>> = BTreeMap::new();
+    // With it the direction along the edge, and whether the triangle has any area.
+    type Side = (bool, bool, bool);
+    let mut fronts: BTreeMap<[[u64; 3]; 2], Vec<Side>> = BTreeMap::new();
     let place = |v: Vertex| v.position.map(|x| (x + 0.).to_bits());
     let lines = matches!(mesh.mode, MeshDisplayMode::ShadedEdges | MeshDisplayMode::HiddenLine);
     if lines || mesh.mode == MeshDisplayMode::Shaded {
@@ -258,8 +260,9 @@ fn render_mesh(map: &CameraMap, mesh: &Mesh, view: &ViewState, out: &mut Buffer)
                 k.sort();
                 neighbours.entry(k).or_default().push(n);
                 let mut at = [place(v[i]), place(v[(i + 1) % 3])];
+                let along = at[0] < at[1];
                 at.sort();
-                fronts.entry(at).or_default().push(front);
+                fronts.entry(at).or_default().push((front, along, n != [0.; 3]));
             }
         }
     }
@@ -301,7 +304,11 @@ fn render_mesh(map: &CameraMap, mesh: &Mesh, view: &ViewState, out: &mut Buffer)
             key.sort();
             let mut at = [place(v[(i + 1) % 3]), place(v[(i + 2) % 3])];
             at.sort();
-            let turns = fronts.get(&at).is_some_and(|f| f.len() == 2 && f[0] != f[1]);
+            let turns = fronts.get(&at).is_some_and(|f| match f.as_slice() {
+                // Two triangles of one orientation and some area.
+                [(a, one, true), (b, other, true)] => a != b && one != other,
+                _ => false,
+            });
             if turns && t.paint != Paint::Lit && mesh.mode != MeshDisplayMode::HiddenLine {
                 return true;
             }
