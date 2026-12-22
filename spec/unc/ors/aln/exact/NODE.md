@@ -17,6 +17,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
+built_in: [fid-ors-gen]
 updated: 2026-12-22
 ---
 
