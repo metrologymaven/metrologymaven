@@ -187,6 +187,44 @@ class Videos(unittest.TestCase):
             kept[self.root / "edit.toml"].replace(b"start_s = 0", b"start_s = 3")))
         self.assertIn("whole segment", rehashed_only)
 
+    def test_a_file_from_the_separate_encoder_needs_a_fitting_record(self) -> None:
+        import json
+        media, track = self.root / "media.webm", self.root / "viewtrack/animation.json"
+        shown = json.loads(track.read_text(encoding="utf-8"))
+        shutil.rmtree(self.root / "segments")
+        record = self.root / "encoding.json"
+        right = {
+            "format": "video-encoding@1",
+            "encoder": {"name": "rav1e", "version": "0.8.1", "quantizer": 60},
+            "input": {"manifest": f"sha256:{sha(track)}", "frame_count": 300, "fps": 30,
+                      "frames_sha256": videos.digest("\n".join(f["image"] for f in shown["frames"]).encode())},
+            "output": {"sha256": f"sha256:{sha(media)}", "bytes": media.stat().st_size},
+            "compared": {"decoder": "dav1d 1.4.1", "min_psnr_db": "45.10", "mean_psnr_db": "47.00", "worst_block": "6.00",
+                         "worst_frame": 3, "limit_min_psnr_db": "40.00", "limit_worst_block": "12.00"},
+        }
+        record.write_text(json.dumps(right), encoding="utf-8")
+        self.review()
+        shown = videos.load()
+        self.assertEqual([v["slug"] for v in shown], [SLUG])
+        page = dict(videos.pages(shown, plain_page, lambda *a: "", {}))[f"/videos/{SLUG}/"]
+        self.assertIn("Every frame comes from Metrology Maven", page)
+        self.assertIn("rav1e 0.8.1, a separate tool", page)
+        self.assertNotIn("the recorded segment, and the camera", page)
+        for part, key, value in [
+                ("encoder", "name", "ffmpeg"), ("encoder", "version", "0.8.2"), ("output", "sha256", "sha256:" + "0" * 64),
+                ("output", "bytes", 5), ("input", "manifest", "sha256:" + "0" * 64), ("input", "frame_count", 299),
+                ("input", "frames_sha256", "sha256:" + "0" * 64), ("compared", "min_psnr_db", "39.99"),
+                ("compared", "worst_block", "12.01"), ("compared", "worst_block", "nan"),
+                ("compared", "limit_worst_block", "90.00"), ("compared", "decoder", "none")]:
+            wrong = json.loads(json.dumps(right))
+            wrong[part][key] = value
+            record.write_text(json.dumps(wrong), encoding="utf-8")
+            self.review()
+            self.assertEqual(videos.load(), [], (part, key, value))
+        record.write_text("{}", encoding="utf-8")
+        self.review()
+        self.assertEqual(videos.load(), [])
+
     def test_a_payload_is_left_out_only_when_it_is_too_large(self) -> None:
         journal = self.root / "journal/entries.jsonl"
         fields, _ = videos.front((self.root / "video.md").read_text(encoding="utf-8"))
@@ -303,7 +341,7 @@ class Videos(unittest.TestCase):
             self.assertIn(word, " ".join(self.gaps()))
             f.write_bytes(kept)
 
-        renewed(self.root / "media.webm", lambda _: b"junk", "not the recorded segment")
+        renewed(self.root / "media.webm", lambda _: b"junk", "not the file that the edit list names")
         renewed(self.root / "about.json", lambda b: b.replace(b'"count": "59"', b'"count": "58"'), "about.json")
         renewed(self.root / "poster.png", lambda b: b + b"x", "poster")
         renewed(self.root / "viewtrack/animation.json", lambda b: b.replace(b'"59"', b'"58"'), "frame manifest")
