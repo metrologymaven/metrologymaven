@@ -95,6 +95,11 @@ const PROJECT_OPERATIONS: &[&str] = &[
     "report.add_page@1",
     "report.apply_template@1",
     "report.create_report@1",
+    // An export keeps the filled-in report, which later exports name by its digest.
+    "report.export_csv@1",
+    "report.export_html@1",
+    "report.export_pdf@1",
+    "report.export_spreadsheet@1",
     "report.remove_block@1",
     "report.remove_page@1",
     "report.save_template@1",

@@ -34,6 +34,7 @@ mod quality;
 mod quality_io;
 mod reads;
 mod refdata;
+mod reporting;
 pub mod scan;
 mod sources;
 pub mod uncertainty;

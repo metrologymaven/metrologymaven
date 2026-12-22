@@ -1,0 +1,383 @@
+//! Reports of an open project: `report.generate_report@1`, and its exports as PDF, HTML, CSV and XLSX.
+//!
+//! A report is filled in at the current head ([`data`]) and gets a last part ([`about`]) that says what the
+//! file of an import states, which alignment was used, which program and journal head it comes from, and
+//! whether anyone signed it. An export journals the filled-in report, so its digest names the same report
+//! later, and its file is moved to its name only after that entry is in the journal.
+
+mod about;
+mod data;
+mod scans;
+
+use crate::interop::{bad, fields, get, root_set, text, who, Fields, Reply, TreeSnapshot};
+use crate::ProjectParts;
+use data::Data;
+use fid_bus::{
+    error::{BusError, Detail, InternalReason, PreconditionReason},
+    handler::{
+        Event, EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet, PreparedFile,
+        StateView, ValidParams,
+    },
+    policy::fs::{self, Roots},
+};
+use fid_canon::CValue::{self, Arr, Bool, Null, Obj, Str};
+use fid_io_reg::{Principal, RootId};
+use fid_project::Uuid;
+use fid_registry::{CommandDef, DefError};
+use fid_report::bind::{
+    generate_report, GenerateCmdEnv, GenerateReportParams, MemoryScratch, ResolvedReport, ResolverRegistry,
+};
+use fid_report::doc::{show_report, ShowReport};
+use fid_report::fmt::{Catalog, DefaultDecimals};
+use fid_report_out::sheet::{command::ExportResult, csv, xlsx};
+use fid_report_out::{commands, html, pdf, ExportReceipt, ExportSink};
+use fid_report_pdf::layout::{LayoutWarning, Setup};
+use fid_types::Digest;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+/// `inspection` member of the events of an export.
+const OUTPUT: &str = "report_output";
+/// Most bytes of a filled-in report in the journal, below the 16 MiB of a command payload.
+const MAX_REPORT_BYTES: usize = 12 << 20;
+/// The version of the program, as `fid --version` gives it.
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+pub(crate) fn obj<const N: usize>(pairs: [(&str, CValue); N]) -> CValue {
+    Obj(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+}
+fn head(view: &dyn StateView) -> Digest {
+    Digest::from_bytes(view.head().0)
+}
+fn flag(o: &Fields, key: &str) -> bool {
+    o.get(key) == Some(&Bool(true))
+}
+fn number(n: usize) -> CValue {
+    CValue::Num(n as f64)
+}
+/// The ID of a command without its major version, as its definition has it.
+fn trimmed(command: &str) -> &str {
+    command.trim_end_matches("@1")
+}
+fn si() -> CValue {
+    Str("si".to_owned())
+}
+
+/// What to export and where to.
+#[derive(Clone, Copy)]
+struct Request<'a> {
+    report: &'a ResolvedReport,
+    root: &'a str,
+    name: &'a str,
+    overwrite: bool,
+    si: bool,
+}
+
+/// The files of an export, and unless it is a dry run its journal event and the step that gives them their
+/// names.
+struct Written {
+    files: Vec<ExportReceipt>,
+    warnings: Vec<LayoutWarning>,
+    prepared: Option<(CValue, Box<dyn PreparedFile>)>,
+}
+
+struct Host {
+    def: CommandDef,
+    roots: Arc<Roots>,
+    tree: Option<TreeSnapshot>,
+    scan: Option<Arc<crate::scan::Host>>,
+    namespace: Uuid,
+    project: Uuid,
+}
+
+struct Placed<T, E>(T, fn(T) -> Result<(), E>);
+impl<T: Send, E: std::fmt::Display> PreparedFile for Placed<T, E> {
+    fn place(self: Box<Self>) -> Result<(), BusError> {
+        let Placed(file, place) = *self;
+        place(file).map_err(|e| BusError::Internal(InternalReason::Storage, Detail::new(&e.to_string())))
+    }
+    /// Dropping it removes the temporary files.
+    fn discard(self: Box<Self>) {}
+}
+fn placed<T: Send + 'static, E: std::fmt::Display + 'static>(
+    file: T,
+    place: fn(T) -> Result<(), E>,
+) -> Box<dyn PreparedFile> {
+    Box::new(Placed(file, place))
+}
+
+/// Parameters of `report.generate_report@1`, whose schema the bus has checked.
+fn generate_params(args: &Fields) -> Result<GenerateReportParams, BusError> {
+    let one = |key: &str| match args.get(key) {
+        Some(Str(s)) => Some(s.clone()),
+        _ => None,
+    };
+    let many = |key: &str| match args.get(key) {
+        Some(Arr(items)) => items
+            .iter()
+            .map(|item| match item {
+                Str(s) => Ok(s.clone()),
+                _ => Err(bad(format!("expected text in {key}"))),
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(Some),
+        _ => Ok(None),
+    };
+    Ok(GenerateReportParams {
+        report: one("report"),
+        template: one("template"),
+        head: one("head"),
+        locale: one("locale"),
+        units: one("units"),
+        stages: many("stages")?,
+        runs: many("runs")?,
+    })
+}
+
+impl Host {
+    fn generate(
+        &self,
+        view: &dyn StateView,
+        ctx: &HandlerCtx,
+        params: &GenerateReportParams,
+    ) -> Result<ResolvedReport, BusError> {
+        if params.head.as_deref().is_some_and(|head| head != self::head(view).as_str()) {
+            return Err(BusError::Precondition(
+                PreconditionReason::False,
+                Detail::new("a report can only be filled in at the current head; leave out head"),
+            ));
+        }
+        let state = self.tree.as_ref().ok_or_else(|| bad("no project tree"))?(view)?;
+        let data = Data::read(view, state.tree(), self.namespace, self.project)?;
+        let book = crate::inspection::book(self.project, view)?;
+        let (resolvers, catalog, mut scratch) = (ResolverRegistry::new(), Catalog::english(), MemoryScratch::new());
+        let mut env = GenerateCmdEnv {
+            backend: &book.backend,
+            builtins: &book.builtins,
+            kinds: &book.kinds,
+            resolvers: &resolvers,
+            model: &data.model,
+            journal: &data,
+            catalog: &catalog,
+            default_decimals: DefaultDecimals::initial(),
+            kernel_version: VERSION.to_owned(),
+            metadata: &data.metadata,
+            query_provider: None,
+            field_sources: vec![],
+            custom_locales: BTreeMap::new(),
+            scratch: &mut scratch,
+        };
+        let report = generate_report(params, &mut env).map_err(|e| bad(format!("{}: {e}", e.code())))?;
+        let comparisons = match &self.scan {
+            Some(host) => scans::read(host, view, ctx.cancel())?,
+            None => vec![],
+        };
+        let of = match params.report.as_deref().map(Uuid::parse) {
+            Some(Ok(id)) => {
+                let shown = show_report(&book.backend, &book.kinds, &ShowReport { report: id })
+                    .map_err(|e| bad(e.to_string()))?;
+                Some((id, shown.title().untrusted_value().as_str().to_owned()))
+            }
+            _ => None,
+        };
+        about::add(report, of, &data, &comparisons, view, self.namespace)
+    }
+
+    /// The report that `resolved` names, and its content if the journal does not have it yet.
+    fn resolve(
+        &self,
+        view: &dyn StateView,
+        ctx: &HandlerCtx,
+        resolved: &str,
+    ) -> Result<(ResolvedReport, CValue), BusError> {
+        if Digest::parse(resolved).is_err() {
+            let params = GenerateReportParams { report: Some(resolved.to_owned()), ..Default::default() };
+            let report = self.generate(view, ctx, &params)?;
+            let content = report.to_content_value();
+            return Ok((report, content));
+        }
+        for (_, event) in view.project_events().iter().rev() {
+            let Ok(body) = fields(event.body()) else { continue };
+            if body.get("inspection") != Some(&Str(OUTPUT.to_owned())) {
+                continue;
+            }
+            let data = fields(get(body, "data")?)?;
+            if text(data, "report")? == resolved && get(data, "content")? != &Null {
+                let bytes = fid_canon::to_canonical_bytes(get(data, "content")?)
+                    .map_err(|_| bad("report.resolved_invalid: the stored report"))?;
+                let report = ResolvedReport::from_cas_bytes(&bytes).map_err(|e| bad(format!("{}: {e}", e.code())))?;
+                if report.digest.as_str() != resolved {
+                    return Err(bad("report.resolved_invalid: the stored report has another digest"));
+                }
+                return Ok((report, Null));
+            }
+        }
+        Err(BusError::Precondition(
+            PreconditionReason::False,
+            Detail::new("report.resolved_not_found: no earlier export wrote a report with this digest"),
+        ))
+    }
+
+    fn export(&self, view: &dyn StateView, ctx: &HandlerCtx, args: &Fields, dry: bool) -> Reply {
+        let (report, content) = self.resolve(view, ctx, text(args, "resolved")?)?;
+        let given = text(args, "root")?;
+        let id = given.trim_start_matches("root:").trim_start_matches('/');
+        let (root, overwrite) = (format!("root://{id}"), flag(args, "overwrite"));
+        let name = text(args, "name").or_else(|_| text(args, "base"))?;
+        // The policy of the bus: the folder is approved for exports and takes this kind of file.
+        let first = if self.def.id == trimmed(csv::EXPORT_CSV) { format!("{name}-meta.json") } else { name.to_owned() };
+        match fs::resolve(ctx.principal(), &self.def, "root", &format!("root:{id}/{first}"), &self.roots) {
+            Err(BusError::Policy(fid_bus::error::PolicyReason::WouldOverwrite, _)) if overwrite => {}
+            checked => drop(checked?),
+        }
+        let roots = root_set(&self.roots)?;
+        // Every folder in the settings of this computer is a local one.
+        let local: BTreeSet<RootId> = self.roots.iter().filter_map(|r| RootId::new(r.id().as_str())).collect();
+        let sink = ExportSink::new(&roots, &local);
+        let request = Request { report: &report, root: &root, name, overwrite, si: args.get("units") == Some(&si()) };
+        let dry = dry || flag(args, "preview");
+        if !dry && content != Null && report.to_content_canonical_bytes().map_or(true, |b| b.len() > MAX_REPORT_BYTES) {
+            return Err(bad("limit_exceeded: the report is too large for one journal entry"));
+        }
+        let written = self.write(&request, &sink, who(ctx), dry)?;
+        let result = self.result(&report, &written, dry)?;
+        let Some((event, file)) = written.prepared else {
+            return Ok(HandlerOutcome::with_result(vec![], Some(result)));
+        };
+        let data = obj([("report", Str(report.digest.as_str().to_owned())), ("content", content), ("export", event)]);
+        let kind = format!("{}@{}", self.def.id, self.def.major);
+        let event = Event::new(EventType::new(&kind)?, obj([("inspection", Str(OUTPUT.to_owned())), ("data", data)]));
+        let mut outcome = HandlerOutcome::with_result(vec![event], Some(result));
+        outcome.prepared.push(file);
+        Ok(outcome)
+    }
+
+    /// The files of the export under temporary names, or in a dry run only what they would be.
+    fn write(&self, to: &Request<'_>, sink: &ExportSink<'_>, who: Principal, dry: bool) -> Result<Written, BusError> {
+        let Request { report, root, name, overwrite, si } = *to;
+        let setup = Setup::default();
+        let plan = |(receipt, warnings)| Written { files: vec![receipt], warnings, prepared: None };
+        let id = self.def.id.as_str();
+        if id == trimmed(pdf::EXPORT_PDF) {
+            let request = pdf::PdfRequest { report, setup: &setup, root, name, overwrite };
+            if dry {
+                return pdf::check(&request, sink, who).map(plan).map_err(bad);
+            }
+            let file = pdf::prepare(&request, sink, who).map_err(bad)?;
+            let (files, warnings) = (vec![file.receipt().clone()], file.warnings().to_vec());
+            let event = file.event();
+            return Ok(Written { files, warnings, prepared: Some((event, placed(file, |f| f.place().map(drop)))) });
+        }
+        if id == trimmed(html::EXPORT_HTML) {
+            let request = html::HtmlRequest { report, root, name, overwrite };
+            if dry {
+                return html::check(&request, sink, who).map(plan).map_err(bad);
+            }
+            let file = html::prepare(&request, sink, who).map_err(bad)?;
+            let (files, warnings) = (vec![file.receipt().clone()], file.warnings().to_vec());
+            let event = file.event();
+            return Ok(Written { files, warnings, prepared: Some((event, placed(file, |f| f.place().map(drop)))) });
+        }
+        if id == trimmed(csv::EXPORT_CSV) {
+            let request = csv::CsvRequest { report, root, base: name, overwrite, si };
+            let files = csv::check(&request, sink, who).map_err(bad)?;
+            if dry {
+                return Ok(Written { files, warnings: vec![], prepared: None });
+            }
+            let staged = csv::prepare(&request, sink, who).map_err(bad)?;
+            let event = staged.event();
+            let prepared = Some((event, placed(staged, |f| f.place().map(drop))));
+            return Ok(Written { files, warnings: vec![], prepared });
+        }
+        let request = xlsx::XlsxRequest { report, root, name, overwrite, si };
+        let files = vec![xlsx::check(&request, sink, who).map_err(bad)?];
+        if dry {
+            return Ok(Written { files, warnings: vec![], prepared: None });
+        }
+        let staged = xlsx::prepare(&request, sink, who).map_err(bad)?;
+        let event = staged.event();
+        Ok(Written { files, warnings: vec![], prepared: Some((event, placed(staged, |f| f.place().map(drop)))) })
+    }
+
+    fn result(&self, report: &ResolvedReport, written: &Written, dry_run: bool) -> Result<CValue, BusError> {
+        let sheets = ExportResult { report: report.digest, dry_run, files: written.files.clone() }.to_value();
+        if matches!(self.def.id.as_str(), id if id == trimmed(csv::EXPORT_CSV) || id == trimmed(xlsx::EXPORT_SPREADSHEET))
+        {
+            return Ok(sheets);
+        }
+        let Arr(files) = get(fields(&sheets)?, "files")? else { return Err(bad("no file")) };
+        let shown = written.warnings.iter().take(commands::MAX_WARNINGS).map(commands::warning_value).collect();
+        Ok(obj([
+            ("report", Str(report.digest.as_str().to_owned())),
+            ("dry_run", Bool(dry_run)),
+            ("file", files.first().cloned().ok_or_else(|| bad("no file"))?),
+            ("warnings", Arr(shown)),
+            ("warning_count", number(written.warnings.len())),
+        ]))
+    }
+
+    fn run(&self, view: &dyn StateView, ctx: &HandlerCtx, args: &Fields, dry: bool) -> Reply {
+        if self.def.id != "report.generate_report" {
+            return self.export(view, ctx, args, dry);
+        }
+        let report = self.generate(view, ctx, &generate_params(args)?)?;
+        let from = &report.provenance;
+        let result = obj([
+            ("digest", Str(report.digest.as_str().to_owned())),
+            ("head", Str(from.head.digest().as_str().to_owned())),
+            ("locale", Str(from.locale.clone())),
+            ("locale_release", Str(from.locale_release.clone())),
+            ("page_count", number(report.pages.len())),
+            ("warning_count", number(report.warnings.len())),
+        ]);
+        Ok(HandlerOutcome::with_result(vec![], Some(result)))
+    }
+}
+
+impl Handler for Host {
+    fn run(&self, _: &dyn StateView, _: &ValidParams, _: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        Err(HandlerError::Refused(bad("reports require the extended bus")))
+    }
+    fn run_extended(
+        &self,
+        view: &dyn StateView,
+        params: &ValidParams,
+        ctx: &HandlerCtx,
+        caps: &ExecCaps<'_, '_>,
+    ) -> Result<HandlerOutcome, HandlerError> {
+        if ctx.cancel().is_cancelled() {
+            return Err(HandlerError::Cancelled);
+        }
+        Host::run(self, view, ctx, fields(params.value())?, caps.dry_run()).map_err(HandlerError::Refused)
+    }
+}
+
+fn register(
+    set: &mut HandlerSet,
+    parts: &ProjectParts,
+    defs: Result<Vec<CommandDef>, DefError>,
+) -> Result<(), BusError> {
+    for def in defs.map_err(|e| BusError::Internal(InternalReason::InvariantViolated, Detail::new(&e.to_string())))? {
+        let host = Host {
+            def: def.clone(),
+            roots: Arc::clone(&parts.free.roots),
+            tree: parts.tree.clone(),
+            scan: parts.scan.clone(),
+            namespace: parts.namespace,
+            project: parts.project,
+        };
+        set.register(def, Box::new(host))?;
+    }
+    Ok(())
+}
+
+/// `report.generate_report@1` of `fid-report`.
+pub(crate) fn generate(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
+    register(set, parts, fid_registry_build::report_generation_defs())
+}
+
+/// The exports of `fid-report-out`: a whole report, and its tables.
+pub(crate) fn exports(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
+    register(set, parts, commands::command_defs())?;
+    register(set, parts, fid_report_out::sheet::command_defs())
+}

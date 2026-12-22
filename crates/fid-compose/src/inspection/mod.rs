@@ -31,6 +31,7 @@ use fid_registry::{CommandDef, DefError};
 use fid_report::{doc, style, tmpl::ver};
 use fid_report_forms::{layout::FormNumericFormatter, ppap};
 pub use kernel::GeometryInputs;
+pub(crate) use reports::book;
 pub use results::CatalogHost;
 use std::{collections::BTreeMap, fmt, sync::Arc};
 
@@ -188,6 +189,7 @@ pub(crate) fn compound(s: &mut HandlerSet, p: &ProjectParts) -> Result<(), BusEr
 pub(crate) fn report(s: &mut HandlerSet, p: &ProjectParts) -> Result<(), BusError> {
     register(s, p, doc::command_defs(), reports::dispatch)?;
     register(s, p, ver::command_defs(), reports::dispatch)?;
+    crate::reporting::generate(s, p)?;
     register(s, p, style::commands::command_defs(), reports::dispatch)
 }
 pub(crate) fn forms(s: &mut HandlerSet, p: &ProjectParts) -> Result<(), BusError> {
@@ -203,6 +205,21 @@ fn own_catalog(a: &Adapter, v: &dyn StateView, args: &V, c: &HandlerCtx, dry_run
         ));
     }
     results::dispatch(a, v, args, c, dry_run)
+}
+/// How many solved alignments the project has at the head of `view`.
+pub(crate) fn alignments(view: &dyn StateView) -> Result<usize, BusError> {
+    let mut solved = std::collections::BTreeSet::new();
+    for entry in history(view, "alignment") {
+        let entry = entry?;
+        if let (Some(ITERATIVE | VECTOR), Some(id)) = (text(entry, "command"), text(entry, "entity")) {
+            solved.insert(id);
+        }
+        let deleted = field(entry, "result").and_then(|result| field(result, "deleted"));
+        if let Ok(V::Arr(ids)) = deleted {
+            solved.retain(|id| !ids.contains(&V::Str((*id).into())));
+        }
+    }
+    Ok(solved.len())
 }
 fn alignment(a: &Adapter, v: &dyn StateView, args: &V, c: &HandlerCtx, _: bool) -> Reply {
     let mut ws = a.inputs.alignments.clone();
