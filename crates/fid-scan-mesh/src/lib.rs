@@ -22,7 +22,10 @@ pub use op::{
 pub use quality::{mesh_quality, AngleStats, MeshQualityReport, QualityError, DEFAULT_DEGENERATE_AREA};
 
 pub mod decim;
+pub mod defects;
 pub mod edit;
+mod exact;
 pub mod holes;
+pub mod repair;
 pub mod select;
 pub mod smooth;

@@ -188,3 +188,36 @@ fn refusals_leave_no_trace() {
     assert!(p.journal.is_empty());
     assert_eq!(p.elements.len(), 2);
 }
+
+/// SCAN.MESHOP.REPAIR.DETECT: a read, so nothing is written.
+#[test]
+fn a_defect_check_reports_and_journals_nothing() {
+    let mut p = start();
+    let clean = |v: &fid_canon::CValue, kind: &str| num(field(field(v, kind), "count"));
+    let flags = ["--mesh", &id(1).to_string(), "--json"].map(String::from);
+    let run = |p: &mut Project, flags: &[String]| {
+        p.invoke_cli("mesh", "check-defects", &flags.iter().map(String::as_str).collect::<Vec<_>>())
+    };
+    let report = run(&mut p, &flags).unwrap();
+    for kind in ["self_intersections", "nonmanifold_edges", "degenerates", "winding_inconsistencies"] {
+        assert_eq!(clean(&report, kind), 0.);
+    }
+    // Two spheres through each other.
+    let sphere = shape(&p, id(1));
+    let mut points: Vec<[f64; 3]> = (0..sphere.vertex_count()).map(|i| sphere.vertex(i).unwrap()).collect();
+    let n = points.len() as u64;
+    points.extend(points.clone().iter().map(|q| [q[0] + 0.03, q[1], q[2]]));
+    let mut t: Vec<[u64; 3]> = sphere.triangles().collect();
+    t.extend(t.clone().iter().map(|t| t.map(|v| v + n)));
+    p.elements.insert(id(2), mesh(Mesh::from_points(FRAME, &points, &t).unwrap()));
+    let flags = ["--mesh", &id(2).to_string(), "--max-locations", "3"].map(String::from);
+    let report = run(&mut p, &flags).unwrap();
+    let found = field(&report, "self_intersections");
+    assert!(num(field(found, "count")) > 100.);
+    assert_eq!(list(field(found, "locations")).len(), 3);
+    for l in list(field(found, "locations")) {
+        // The spheres meet in the plane x = 0.015.
+        assert!((num(&list(field(l, "point"))[0]) - 0.015).abs() < 0.003);
+    }
+    assert!(p.journal.is_empty());
+}

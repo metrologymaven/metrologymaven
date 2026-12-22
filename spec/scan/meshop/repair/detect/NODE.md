@@ -72,6 +72,7 @@ Finds every defect that breaks downstream operations and says where it is: self-
 
 - **Revise for D-035 (accepted 2026-11-17):** use KRN.NUM.PRED for all orientation and intersection sign tests.
 - Exact predicates are assumed from `KRN.NUM`, which has no predicates child yet (see `SCAN.MESHOP.CUT`).
+- Built 2026-12-22 except AC-4: the exact signs are error-free expansions in `fid_scan_mesh::exact`, because KRN.NUM.PRED is not built. Corners with identical coordinates count as common, so the seams of a triangle soup are not intersections. Edges and fans are those of SCAN.POLY.QUAL, so a duplicate inside a surface also shows as non-manifold edges. The fixtures are planted in the tests; the 10⁸-triangle benchmark of REQ-005 has not been run, so the leaf is not marked built.
 
 ## Children
 

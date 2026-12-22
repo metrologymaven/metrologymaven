@@ -12,7 +12,7 @@ pub struct Spec {
 }
 impl Spec {
     pub fn definition(&self) -> std::result::Result<CommandDef, DefError> {
-        let read = self.id == "compare.surface_bin";
+        let read = matches!(self.id, "compare.surface_bin" | "mesh.check_defects");
         definition(
             self.id,
             self.title,
@@ -182,9 +182,15 @@ pub fn cli(spec: &Spec, flags: &[&str]) -> Result<CValue> {
         if let Some(k) = alias {
             key = k.into();
         }
+        // `--no-<flag>` turns a flag off.
+        let mut on = flag != "--no-sharp-edges";
+        if let Some(name) = key.strip_prefix("no_").filter(|k| spec.kind(k) == Ok("boolean")) {
+            on = false;
+            key = name.into();
+        }
         let kind = spec.kind(&key)?;
         let value = match kind {
-            "boolean" => CValue::Bool(flag != "--no-sharp-edges"),
+            "boolean" => CValue::Bool(on),
             "ids" => {
                 let mut ids = vec![];
                 while iter.peek().is_some_and(|s| !s.starts_with("--")) {

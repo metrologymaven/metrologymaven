@@ -66,6 +66,15 @@ impl Project {
         }
     }
 }
+pub(super) fn hole_row(h: &fid_scan_mesh::holes::flat::Hole) -> CValue {
+    obj([
+        ("loop_id", CValue::Num(h.id as f64)),
+        ("perimeter_m", CValue::Num(h.perimeter)),
+        ("area_m2", CValue::Num(h.area)),
+        ("triangles", CValue::Num(h.triangles as f64)),
+        ("shape", text(h.shape.name())),
+    ])
+}
 fn invalid() -> Error {
     Error::new("scan.mesh.invalid_parameter")
 }
@@ -113,18 +122,7 @@ pub(super) fn run(p: &Project, id: &str, a: &Args) -> Result<Pending> {
             }
         };
         let (out, holes) = fill(input, &Params { action: Action::Fill { which, shape }, selection })?;
-        let reports = holes
-            .iter()
-            .map(|h| {
-                obj([
-                    ("loop_id", CValue::Num(h.id as f64)),
-                    ("perimeter_m", CValue::Num(h.perimeter)),
-                    ("area_m2", CValue::Num(h.area)),
-                    ("triangles", CValue::Num(h.triangles as f64)),
-                    ("shape", text(h.shape.name())),
-                ])
-            })
-            .collect();
+        let reports = holes.iter().map(hole_row).collect();
         (out, obj([("holes", CValue::Arr(reports))]))
     } else {
         let action = match id {

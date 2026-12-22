@@ -9,6 +9,7 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
+built_in: [fid-scan-mesh]
 satisfies: [REQ-SCAN.MESHOP.REPAIR-005, REQ-SCAN.MESHOP.REPAIR-006]
 covers: []
 depends_on: [SCAN.MESHOP.REPAIR.DETECT, SCAN.MESHOP.PROV]

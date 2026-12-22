@@ -11,6 +11,7 @@ mod mesh;
 mod poly;
 mod recompute;
 mod record;
+mod repair;
 mod sect;
 mod select;
 mod thk;
@@ -64,6 +65,7 @@ fn specs() -> impl Iterator<Item = &'static Spec> {
         .chain(cut::SPECS)
         .chain(select::SPECS)
         .chain(decim::SPECS)
+        .chain(repair::SPECS)
 }
 pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
     specs().map(Spec::definition).collect()
@@ -278,6 +280,8 @@ impl Project {
             select::run(self, spec.id, a)
         } else if decim::SPECS.iter().any(|s| s.id == spec.id) {
             decim::run(self, spec.id, a)
+        } else if repair::SPECS.iter().any(|s| s.id == spec.id) {
+            repair::run(self, spec.id, a)
         } else if spec.id.starts_with("mesh.") {
             mesh::run(self, spec.id, a)
         } else {

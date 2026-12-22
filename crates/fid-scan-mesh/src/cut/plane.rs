@@ -21,6 +21,7 @@
 //! in the order of their sources. A box clip runs the six half-space clips on this same form, so it
 //! equals six separate clips bit for bit (REQ-004).
 use crate::edit::{dot, edge, norm, scale, sub, vertices, Result, Tri, BAD, V};
+use crate::exact::Sum;
 use crate::{
     MeshOp, MeshOpBuilder, MeshOpError, MeshOpOutput, OpParams, ParamsWriter, Registered, TriRef, VerifiedMeshView,
 };
@@ -54,15 +55,12 @@ impl CutPlane {
         if near.abs() > 1e-14 * size {
             return near.total_cmp(&0.);
         }
-        let mut sum = Vec::with_capacity(12);
+        let mut sum = Sum::default();
         for i in 0..3 {
-            for (a, b) in [(n[i], x[i]), (-n[i], p[i])] {
-                let (hi, lo) = two_product(a, b);
-                grow(&mut sum, lo);
-                grow(&mut sum, hi);
-            }
+            sum.add_product(n[i], x[i]);
+            sum.add_product(0. - n[i], p[i]);
         }
-        sum.last().map_or(Ordering::Equal, |v| if *v > 0. { Ordering::Greater } else { Ordering::Less })
+        sum.sign()
     }
 
     fn write(&self, w: &mut ParamsWriter) -> Result<()> {
@@ -73,38 +71,6 @@ impl CutPlane {
         }
         Ok(())
     }
-}
-
-fn two_sum(a: f64, b: f64) -> (f64, f64) {
-    let s = a + b;
-    let t = s - a;
-    (s, (a - (s - t)) + (b - t))
-}
-fn two_product(a: f64, b: f64) -> (f64, f64) {
-    let split = |v: f64| {
-        let c = 134_217_729. * v;
-        let hi = c - (c - v);
-        (hi, v - hi)
-    };
-    let p = a * b;
-    let ((ah, al), (bh, bl)) = (split(a), split(b));
-    (p, ((ah * bh - p) + ah * bl + al * bh) + al * bl)
-}
-/// Adds `v` to a non-overlapping expansion in ascending magnitude, leaving out zeros.
-fn grow(e: &mut Vec<f64>, v: f64) {
-    let mut q = v;
-    let mut out = Vec::with_capacity(e.len() + 1);
-    for &x in e.iter() {
-        let (s, r) = two_sum(q, x);
-        if r != 0. {
-            out.push(r);
-        }
-        q = s;
-    }
-    if q != 0. {
-        out.push(q);
-    }
-    *e = out;
 }
 
 /// A mesh between two clips.
