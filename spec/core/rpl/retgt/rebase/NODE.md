@@ -41,6 +41,7 @@ When a human promotes a branch whose target has moved on, `CORE.JRN.BR` needs th
 - **REQ-CORE.RPL.RETGT.REBASE-006** If the path holds an entry that D-124 (3) excludes, then the engine shall run nothing and return `refused` naming the first such entry and the reason.
 - **REQ-CORE.RPL.RETGT.REBASE-007** When a step gives another result on the target than on the source, the engine shall report that step as `DIVERGENT` and go on.
 - **REQ-CORE.RPL.RETGT.REBASE-008** When cancelled, the engine shall stop before the next step or the next 1,024 entries of the search and return `cancelled` without a result.
+- **REQ-CORE.RPL.RETGT.REBASE-010** The result shall list the undos, redos, new branches and requests for a promotion on the path, none of which the engine runs.
 - **REQ-CORE.RPL.RETGT.REBASE-009** If the path holds more than 10,000 entries, then the engine shall return `limit` and run nothing.
 
 ## Acceptance criteria
@@ -48,7 +49,7 @@ When a human promotes a branch whose target has moved on, `CORE.JRN.BR` needs th
 - **AC-1** Given fixture `fixtures/core/rpl/retgt/rebase/diverged` (branch `agent/1` with 6 entries after A, `main` with 3 entries after A that touch other elements), when rebased, then the result has 6 drafts, each outcome `IDENTICAL` or `EQUIVALENT`, and both heads are unchanged.
 - **AC-2** (error path) Given `fixtures/core/rpl/retgt/rebase/conflict` where `main` deleted an element that `agent/1` step 3 edits, then the result is `conflict` at step 3 with 2 drafts.
 - **AC-3** Given S already a descendant of T, then the result has the same drafts as a plain re-execution of S's suffix (BR would fast-forward instead; this checks the function is total).
-- **AC-4** (REQ-006) Given a path with an entry of each kind that D-124 (3) excludes, one at a time, then the result is `refused` with that entry and no command runs.
+- **AC-4** (REQ-006) Given a path with an entry of each kind that D-124 (3) excludes, one at a time, then the result is `refused` with that entry and no command runs. (REQ-010) Given a path with an undone command, its undo, a new branch and a request for a promotion, then all other commands run, the undone one does not, and the result lists the three others.
 - **AC-5** (REQ-007) Given `fixtures/core/rpl/retgt/rebase/changed`, where `main` changed a value that step 2 of `agent/1` reads, then step 2 is `DIVERGENT` with two different digests, the other steps are `IDENTICAL`, and there is no conflict.
 - **AC-6** (REQ-008, REQ-009) Given a cancel at any step or during the search, then the result is `cancelled`; given 10,001 entries on the path, it is `limit` and no command runs.
 - **AC-7** Through the composed program: given a project with a branch whose target has moved on, when rebased, then every table and file of the project is unchanged, new elements keep their IDs, and an ID that is on the target already is a `conflict`.
@@ -56,8 +57,8 @@ When a human promotes a branch whose target has moved on, `CORE.JRN.BR` needs th
 ## Design
 
 - **Registry command(s):** none; library called by `CORE.JRN.BR` through an injected `Rebaser` trait.
-- **Data structures:** `RebaseResult { source, target, ancestor, steps: Vec<RebaseStep { source_entry, command, draft: EntryDraft, outcome, before, after }>, conflict: Option<Conflict { step, source_entry, command, code, why }> }`. `RebaseResult::digest` covers all of it but the drafts (D-124, 6).
-- **Algorithm:** ancestor by walking logical parents from both heads with visited sets in ordered maps; check the whole path (REQ-006); then give each entry to an injected `Target`, which holds the scratch state at T, runs the command there and moves on. Results are compared by digest: equal is `IDENTICAL`, anything else `DIVERGENT`, as `CORE.RPL.CLASS` has it for outputs without values.
+- **Data structures:** `RebaseResult { source, target, ancestor, steps: Vec<RebaseStep { source_entry, command, draft: EntryDraft, outcome, before, after }>, left_out: Vec<LeftOut { source_entry, what }>, conflict: Option<Conflict { step, source_entry, command, code, why }> }`. `RebaseResult::digest` covers all of it but the drafts (D-124, 6).
+- **Algorithm:** ancestor by walking logical parents from both heads with visited sets in ordered maps; check the whole path (REQ-006); then give each entry to an injected `Target`, which holds the scratch state at T, runs the command there and moves on. Results are compared by digest: equal is `IDENTICAL`, anything else `DIVERGENT` (D-124, 5).
 - **Errors:** `damaged` (an entry on the way is missing, or the parents form a cycle), `refused`, `limit`, `cancelled`, `failed` (the program or the disk, which says nothing about the branch). A `conflict` is a result and no error.
 - **Determinism:** D0.
 - **Performance budget:** ancestor search over 100,000 entries in < 100 ms [unverified until measured].
