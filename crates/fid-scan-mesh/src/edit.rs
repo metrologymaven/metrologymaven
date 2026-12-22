@@ -168,6 +168,9 @@ impl Plan {
         for (i, &p) in self.vertices.iter().enumerate() {
             if used[i] {
                 ids[i] = out.add_vertex(p)?;
+                if i < mesh.vertex_count() as usize {
+                    out.stands_for(0, i as u64, ids[i])?;
+                }
             }
         }
         for (i, t) in mesh.triangles().enumerate() {

@@ -14,6 +14,8 @@ repository.workspace = true
 # and fid-kci (its portable FIPS 180-4 SHA-256 for the derived-mesh and record digests,
 # SCAN.MESHOP.PROV).
 [dependencies]
+fid-geo-dist = { path = "../fid-geo-dist" }
+fid-geo-index = { path = "../fid-geo-index" }
 fid-geo-sel = { path = "../fid-geo-sel" }
 fid-geo-types = { path = "../fid-geo-types" }
 fid-kci = { path = "../fid-kci" }
