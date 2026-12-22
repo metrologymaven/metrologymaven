@@ -52,9 +52,11 @@ const USAGE: &str = "usage: cargo xtask layers [--workspace <dir>] [--map <layer
        \n                     cargo xtask rel sbom --plan <package-plan.json> [--workspace <dir>] --native <toml> \
                      --out <dir> [--artefacts <dir>] [--commit-time <YYYY-MM-DDThh:mm:ssZ>]
        \n                     cargo xtask rel keys-check [--keys <dir>] [--doc <KEYS.md>] [--date <YYYY-MM-DD>]
-       \n                     cargo xtask rel pkg-linux | rel pkg-win | rel pkg-mac --plan <package-plan.json> --bin <dir> --out <dir> \
+       \n                     cargo xtask rel pkg-linux --plan <package-plan.json> --bin <dir> --out <dir> \
                      [--workspace <dir>] [--registration <toml>] [--results <dir>] \
-                     [--commit-time <YYYY-MM-DDThh:mm:ssZ>] [--arch <arch>] [--package <id>] [--toolset wix3|wixl]";
+                     [--commit-time <YYYY-MM-DDThh:mm:ssZ>] [--arch <arch>] [--package <id>] [--toolset wix3|wixl]\n                            \
+                     cargo xtask rel pkg-win (same options)\n                            \
+                     cargo xtask rel pkg-mac (same options)";
 const APPS_POLICY_USAGE: &str = "usage: cargo xtask apps-policy --workspace <dir> --registry-manifests <dir> \
                                  --apps-status <json> [--config apps-policy.toml]";
 const KERNEL_ALLOW_USAGE: &str =
