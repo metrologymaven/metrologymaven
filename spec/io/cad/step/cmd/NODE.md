@@ -32,7 +32,7 @@ The user-facing `import.cad_step@1` command: it stores the original STEP bytes a
 **In:**
 - `import.cad_step@1` (W2) on the `IO.REG.ENV` format-command skeleton: `source`, `unit?`, `stage?`, `dry_run?`
 - Storing the source bytes in CORE.STO.CAS and linking every created body to the blob's SHA-256
-- Running `CadWorker::load_step`, rebuilding GEO bodies, parts and instances from validated records, deriving UUIDv5 IDs from (blob digest, entity number). Until the worker is there, the same reader runs inside the program under the conditions of [D-118](../../../../../decisions/D-118-step-reader-inside-the-program-first.md)
+- Running `CadWorker::load_step`, rebuilding GEO bodies, parts and instances from validated records, deriving UUIDv5 IDs from (blob digest, entity number). Until the worker is there, the same reader runs inside the program under the conditions of [D-121](../../../../../decisions/D-121-step-reader-inside-the-program-first.md)
 - How a body stands in the project (Design)
 - An answer that a person understands without the format: name of the part, bodies, faces, extent and unit
 - `StepImportReport`: schema, units, bodies, faces, edges, instances, approximations, skipped entities, omitted faces, validation defects, sandbox level
@@ -94,7 +94,7 @@ Fixtures from sibling leaves under `fixtures/io/cad/step/`; STEP corpus manifest
 
 - `import.cad_step@1` has no `pmi` flag: PMI import is `import.cad_pmi@1` (`IO.CAD.PMI.CMD`), which can import geometry and PMI in one command. This reverses the IO.CAD.PMI Interfaces note ("run as part of `import.cad_step@1` when `pmi=true`") to avoid a dependency cycle; recorded in IO.CAD.PMI.
 
-- Requirement CMD-002 (the worker) is open until `IO.CAD.WORKER` is built (D-118). The node gets no `built_in:` before that.
+- Requirement CMD-002 (the worker) is open until `IO.CAD.WORKER` is built (D-121). The node gets no `built_in:` before that.
 
 ## Children
 

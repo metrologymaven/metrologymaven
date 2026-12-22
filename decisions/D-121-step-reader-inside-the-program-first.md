@@ -1,5 +1,5 @@
 ---
-id: D-118
+id: D-121
 title: The STEP reader runs inside the program first
 status: accepted
 raised_by: IO.CAD.STEP.CMD
@@ -8,7 +8,7 @@ decide_by:
 updated: 2026-12-22
 ---
 
-# D-118: The STEP reader runs inside the program first
+# D-121: The STEP reader runs inside the program first
 
 **Status: ACCEPTED 2026-12-22 by the coordinating session (D-052). It narrows nothing: REQ-IO.CAD-010 stays as it is and stays open.**
 
