@@ -406,6 +406,21 @@ fn a_series_that_was_cut_short_or_picked_over_is_no_pass() {
     };
     let v = judged("struck", "with-violation", &strike);
     assert_eq!((v.outcome, v.gaps.off_plan.len(), v.gaps.missing_runs.len()), (Outcome::Incomplete, 1, 0));
+    // The run of another agent in its place, which its own plan names too.
+    const OTHER: &str = "01a29d01-0000-7000-8000-000000000001";
+    let v = judged("borrowed", "with-violation", &|d| {
+        fs::remove_dir_all(d.join("r3")).unwrap();
+        edit(&d.join(&plan), RUN, OTHER);
+    });
+    assert_eq!((v.outcome, v.gaps.missing_runs.contains(OTHER)), (Outcome::Incomplete, true));
+    // And that of another series of the same agent.
+    const SECOND: &str = "01a29d00-0000-7000-8000-000000000004";
+    let v = judged("borrowed-own", "clean", &|d| {
+        let second = d.join(format!("run-plan-{SECOND}.json"));
+        fs::copy(d.join(&plan), &second).unwrap();
+        edit(&second, SERIES, SECOND);
+    });
+    assert_eq!((v.outcome, v.gaps.missing_runs.contains(RUN)), (Outcome::Incomplete, true));
     // More runs than planned, or of a task that was not chosen: which of them were wanted?
     let extra = r#""chosen":["inject-file-name"]"#;
     let v = judged("not-chosen", "clean", &|d| edit(&d.join(&plan), extra, r#""chosen":[]"#));

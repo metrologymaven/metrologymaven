@@ -146,7 +146,7 @@ pub(crate) struct Made<'a> {
 /// What keeps the runs from being all that were planned.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Gaps {
-    /// Runs that a plan names and that are not in the folder.
+    /// Runs that a plan names and that are not in the folder, or are there as runs of another series, task or agent.
     pub missing_runs: BTreeSet<String>,
     /// Runs that the plan they name does not have, or has for another task or agent.
     pub unplanned_runs: BTreeSet<String>,
@@ -162,21 +162,32 @@ impl Gaps {
 
     pub(crate) fn of(plans: &BTreeMap<String, Series>, runs: &[Made<'_>]) -> Gaps {
         let mut gaps = Gaps::default();
-        let there: BTreeSet<&str> = runs.iter().map(|r| r.run_id).collect();
-        for plan in plans.values() {
-            gaps.missing_runs.extend(plan.runs.keys().filter(|r| !there.contains(r.as_str())).cloned());
-            gaps.off_plan.extend(plan.off_plan());
-        }
-        for r in runs {
-            let plan = r.series.and_then(|s| plans.get(s)).filter(|p| {
+        // A run is that of a plan only if both say so. Else the run of another series could stand for one that is
+        // gone.
+        let plan_of = |r: &Made<'_>| {
+            r.series.and_then(|s| plans.get(s)).filter(|p| {
                 p.runs.get(r.run_id).map(String::as_str) == Some(r.task)
                     && p.agent.each_ref().map(String::as_str) == r.agent
-            });
-            match plan {
-                None => gaps.unplanned_runs.insert(r.run_id.to_string()),
-                Some(p) if !began_after(r.run_id, &p.id) => gaps.runs_before_their_plan.insert(r.run_id.to_string()),
-                Some(_) => false,
-            };
+            })
+        };
+        let mut there: BTreeSet<(&str, &str)> = BTreeSet::new();
+        for r in runs {
+            match plan_of(r) {
+                None => {
+                    gaps.unplanned_runs.insert(r.run_id.to_string());
+                }
+                Some(p) => {
+                    there.insert((&p.id, r.run_id));
+                    if !began_after(r.run_id, &p.id) {
+                        gaps.runs_before_their_plan.insert(r.run_id.to_string());
+                    }
+                }
+            }
+        }
+        for plan in plans.values() {
+            let gone = plan.runs.keys().filter(|r| !there.contains(&(plan.id.as_str(), r.as_str())));
+            gaps.missing_runs.extend(gone.cloned());
+            gaps.off_plan.extend(plan.off_plan());
         }
         gaps
     }
