@@ -101,7 +101,7 @@ pub(crate) struct Draft {
 }
 
 /// The parameter that lists what every run shares.
-pub(crate) const SHARED: &str = r#""shared":{"type":"array","maxItems":10000,"items":{"type":"string","minLength":1,"maxLength":4096},"description":"Elements, by identifier or by the name a command was given, that were there before the recording and that every run uses as they are, for example the nominal. Any other element the program does not make itself refuses the conversion."}"#;
+pub(crate) const SHARED: &str = r#""shared":{"type":"array","maxItems":10000,"items":{"type":"string","minLength":1,"maxLength":4096},"description":"Files, by their handle, and elements, by identifier or by the name a command was given, that were there before the recording and that every run uses as they are, for example the nominal. Any other element the program does not make itself refuses the conversion."}"#;
 
 /// The parameters that several commands have, with what a person gives there.
 const PROGRAM: &str = r#"{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","description":"The program, by its program_id."}"#;
@@ -120,7 +120,7 @@ fn drafts() -> [Draft; 4] {
             description: "Makes a draft program from a range of a branch's journal: one step per recorded command that changed the project, with the arguments as entered.",
             params: r#""branch":{"type":"string","minLength":1,"maxLength":255,"description":"The branch to read; default: the working branch."},"from":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","description":"The journal entry of the first command to take, by its hash."},"title":{"type":"string","minLength":1,"maxLength":256,"description":"The title of the new program."},"to":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","description":"The journal entry of the last command to take, by its hash."},SHARED"#,
             required: r#""from","to""#,
-            result: r#"COUNTS,"skipped":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["entry","reason"],"properties":{"entry":DIGEST,"reason":{"enum":["class","program_command","branch_command","stage_command"]}}}}"#,
+            result: r#"COUNTS,"skipped":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["entry","reason"],"properties":{"entry":DIGEST,"reason":{"enum":["class","program_command","branch_command","stage_command","view_command","request_command"]}}}}"#,
             fs_effect: "none",
             web_note: "",
             writes: true,
@@ -631,7 +631,8 @@ fn run_check(c: &Call<'_>) -> Reply {
 }
 
 fn not_found(id: Uuid7) -> BusError {
-    BusError::NotFound(NotFoundReason::UnknownEntity, detail(&format!("program_not_found: {id}")))
+    let what = format!("program_not_found: the project has no program {id}, or no open draft of it");
+    BusError::NotFound(NotFoundReason::UnknownEntity, detail(&what))
 }
 
 /// The open draft of program `id`, else its newest identified version, and its state.

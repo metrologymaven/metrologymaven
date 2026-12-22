@@ -1796,9 +1796,9 @@ impl crate::sources::RevisionSource for ProjectState {
         };
         let history = fold(&past.store, payloads_of(&past.store, &path)?)?;
         let held = history.held(past.namespace, Arc::clone(&past.base))?;
-        let geometry = Arc::clone(&held.geometry);
+        let (geometry, tree) = (Arc::clone(&held.geometry), Arc::clone(&held.tree));
         let view = Box::new(ProjectView::new(held, Digest(head.to_bytes())));
-        Ok(crate::sources::Revision { view, geometry })
+        Ok(crate::sources::Revision { view, tree, geometry })
     }
 }
 

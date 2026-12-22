@@ -33,6 +33,17 @@ fn descriptor(fields: &str) -> OperatorDescriptor {
     OperatorDescriptor::from_object(&o, &fid_registry::Catalogue::geo_frame().unwrap()).unwrap()
 }
 
+/// A warning is apart from the prompt, so that a screen can show it first.
+#[test]
+fn a_form_has_the_warning_of_its_step() {
+    let text = r#"{"format":"operator-v1","prompt":"Turn the part.","warning":"Keep 1 m away.","fields":[]}"#;
+    let CValue::Obj(o) = json(text) else { panic!() };
+    let d = OperatorDescriptor::from_object(&o, &fid_registry::Catalogue::geo_frame().unwrap()).unwrap();
+    let form = fid_kiosk::form::Form::new(&d);
+    assert_eq!((form.prompt(), form.warning()), ("Turn the part.", Some("Keep 1 m away.")));
+    assert_eq!(fid_kiosk::form::Form::new(&descriptor("")).warning(), None);
+}
+
 // ------------------------------------------------------------------ sizes and status
 
 #[test]
