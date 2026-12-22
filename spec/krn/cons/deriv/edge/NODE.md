@@ -69,7 +69,8 @@ Extracts curves that bound nominal faces: a B-rep edge (exact curve plus a polyl
 - Whether the exact curve reference is stored in the element or only its identity (edge ID plus body digest) depends on `GEO.CAD.TOPO`'s stable IDs; this leaf stores identity plus parameter range.
 - Built so far (`fid-construct::deriv_edge`, `fid-construct-cmd::nominal`): the three variants and the command, on CAD bodies that the host loads and on meshes imported into the project. Not flagged built: exact replay (AC-5) is open, and the `fid` program itself loads no CAD body yet, so from the command line only the mesh variant can run.
 - The chordal bound is proven by the geometry of each kind of curve (for NURBS by the control points of the piece), not sampled: a curve can cross its chord at every sample.
-- The side of the face is measured for each loop, and a loop stored the wrong way round is turned; where it cannot be measured the result says so (`left_checked`).
+- The side of the face is measured for each loop of a face that does not close on itself (plane, open NURBS, torus patch), and a loop stored the wrong way round is turned. On a cylinder, a cone and a sphere `GEO.CAD.TOPO.TRIM` tells inside from outside by the direction of the loops, so nothing independent is measured: the stored direction stands and `left_checked` is false.
+- The work ends as soon as the result is sure to have more points than an element holds (50 000), and it can be cancelled between two pieces of a curve.
 - Mesh edges of more than two triangles are returned as a third kind, `non_manifold`, and edges beside a triangle without area are counted in `undecided`: REQ-003 names neither.
 - An edge without a curve in space, only with a curve in the parameter plane of its face, is refused (`no_curve`).
 - Measured on x86-64: the edges of a mesh of 1 M triangles take 0.56 s, over the budget of 0.4 s; 200 straight edges 14 ms.

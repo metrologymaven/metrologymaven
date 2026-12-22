@@ -67,6 +67,9 @@ The orthogonal-distance least-squares paraboloid of revolution, used for antenna
 ## Open questions
 
 - Phase P1b; SpatialAnalyzer users need paraboloids in P3 at the latest [unverified].
+- **Built, not flagged (2026-12-22).** `fid-fit` module `ls_parab` with the command `fit.ls_paraboloid@1`. AC-1 and AC-3 have tests (`tests/ls_parab.rs`, `fid-compose/tests/fit_more.rs`) against a reference made in 60-digit Decimal; of AC-4 the digests are pinned and the replay in exact mode is open (`TRUST.REPLAY.RUN`). AC-2 waits for a frozen release of reference data (`UNC.RDL.FREEZE`).
+- **Budget missed.** On x86-64 100 000 points take 2.1 s and a million 14 s, measured on a loaded machine. The starts run on at most 4 096 of the points, and one solve on all of them follows. The fit cannot be cancelled while it runs: the `Fit` contract (`KRN.LSQ.TRAIT`) has no way to ask for that.
+- The limits 0.05 for the relative uncertainty of the focal length and 5 mrad for that of the axis are choices of this project [unverified].
 
 ## Children
 

@@ -67,6 +67,7 @@ The orthogonal-distance least-squares torus (fillets around a shaft, O-ring groo
 ## Open questions
 
 - **Built, not flagged (2026-12-22).** `fid-fit` module `ls_torus` with the command `fit.ls_torus@1`. AC-1 and AC-3 have tests (`tests/ls_torus.rs`, `fid-compose/tests/fit_more.rs`) against a reference made in 60-digit Decimal; of AC-4 the digests are pinned and the replay in exact mode is open (`TRUST.REPLAY.RUN`). AC-2 waits for a frozen release of reference data (`UNC.RDL.FREEZE`).
+- The starts, what each gave, the coverage and the uncertainties (REQ-004) stand in the member `search` of the value.
 - **Starts that disagree.** For a tube that is seen from one side, such as a fillet, several of the eight starts, which are tilted by up to 15 degrees, end in a dent with a root mean square some 100 times the least one. That is no other answer. `local_optimum_only` is set when a start ends elsewhere within twice the least root mean square; what every start gave stands in the report.
 - **Weak axis.** As for the cone, a fit whose axis is uncertain by more than 1 mrad from the noise of the points is refused by the trait and the command.
 - **Speed.** On a machine with other work 1000 points take 2.4 s, 10 000 take 4.8 s and 100 000 take 15 s, with 8 starts; the budget (500 000 points in 2 s) is far off. The start of `KRN.LSQ.INIT` is made from at most 256 points, because it costs some 5 ms for each of them.
