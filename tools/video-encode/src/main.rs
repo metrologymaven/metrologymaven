@@ -9,7 +9,7 @@ use video_encode::{
 
 const USAGE: &str = "video-encode encode --manifest FILE --frames DIR --fps N --out DIR
 video-encode verify --manifest FILE --frames DIR --media FILE --record FILE";
-const FORMAT: &str = "video-encoding@1";
+const FORMAT: &str = "video-encoding@2";
 
 fn text(s: &str) -> V {
     V::Str(s.to_owned())
@@ -20,6 +20,10 @@ fn object<const N: usize>(fields: [(&str, V); N]) -> V {
 /// Two decimals: more would only be the noise of another decoder build.
 fn rounded(v: f64) -> V {
     text(&format!("{v:.2}"))
+}
+
+fn blocks(values: [f64; 3]) -> V {
+    V::Obj(check::BLOCK_NAMES.iter().zip(values).map(|(k, v)| ((*k).to_owned(), rounded(v))).collect())
 }
 
 /// Everything about a finished file that can be found out again from the file and the frames.
@@ -55,13 +59,32 @@ fn record(media: &[u8], frames: &Frames, fps: u32) -> Result<V> {
                 ("decoder", text(&m.decoder)),
                 ("min_psnr_db", rounded(m.min_psnr_db)),
                 ("mean_psnr_db", rounded(m.mean_psnr_db)),
-                ("worst_block", rounded(m.worst_block)),
-                ("worst_frame", V::Num(m.worst_frame as f64)),
+                ("worst_blocks", blocks(m.worst)),
                 ("limit_min_psnr_db", rounded(check::MIN_PSNR_DB)),
-                ("limit_worst_block", rounded(check::MAX_BLOCK)),
+                ("limit_blocks", blocks(check::MAX_BLOCKS)),
             ]),
         ),
     ]))
+}
+
+/// Writes both files or neither.
+fn both(paths: &[PathBuf; 2], bytes: [&[u8]; 2]) -> Result<()> {
+    let mut made: Vec<&PathBuf> = vec![];
+    for (path, bytes) in paths.iter().zip(bytes) {
+        let file = std::fs::OpenOptions::new().write(true).create_new(true).open(path);
+        let done = file.and_then(|mut f| {
+            made.push(path);
+            std::io::Write::write_all(&mut f, bytes)?;
+            f.sync_all()
+        });
+        if let Err(e) = done {
+            for p in made {
+                let _ = std::fs::remove_file(p);
+            }
+            return Err(format!("{}: {e}", path.display()));
+        }
+    }
+    Ok(())
 }
 
 fn run() -> Result<String> {
@@ -83,16 +106,19 @@ fn run() -> Result<String> {
             if !given.is_empty() {
                 return Err(USAGE.into());
             }
+            // Found out before the long work: nothing may be there, and the folder must be.
+            let paths = ["media.webm", "encoding.json"].map(|name| out.join(name));
+            if let Some(p) = paths.iter().find(|p| p.symlink_metadata().is_ok()) {
+                return Err(format!("{} exists", p.display()));
+            }
+            if !out.is_dir() {
+                return Err(format!("{} is not a folder", out.display()));
+            }
             let media = encode::encode(&frames, fps)?;
             // A file that does not show its frames is never written.
             let record = record(&media, &frames, fps)?;
             let record = to_canonical_bytes(&record).map_err(|_| "record")?;
-            for (name, bytes) in [("media.webm", &media), ("encoding.json", &record)] {
-                let path = out.join(name);
-                let made = std::fs::OpenOptions::new().write(true).create_new(true).open(&path);
-                made.and_then(|mut f| std::io::Write::write_all(&mut f, bytes))
-                    .map_err(|e| format!("{}: {e}", path.display()))?;
-            }
+            both(&paths, [&media, &record])?;
             Ok(String::from_utf8_lossy(&record).into_owned())
         }
         "verify" => {

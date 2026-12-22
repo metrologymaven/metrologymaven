@@ -139,54 +139,24 @@ pub fn write(track: &Track, blocks: &[Block]) -> Vec<u8> {
     file
 }
 
-/// What [`read`] finds in a file.
-pub struct File {
-    pub width: u32,
-    pub height: u32,
-    pub blocks: Vec<Block>,
-}
-
-/// Reads a file that [`write`] made. Anything else is refused: one video track, no lacing, and no
-/// element that this subset does not have.
-pub fn read(file: &[u8]) -> crate::Result<File> {
+/// The coded pictures of a file. Says nothing about the rest of it: whoever needs that builds the file
+/// again with [`write`] and compares.
+pub fn read(file: &[u8]) -> crate::Result<Vec<Block>> {
     parse(file).ok_or_else(|| "not a WebM file as this tool writes it".into())
 }
-fn parse(file: &[u8]) -> Option<File> {
+fn parse(file: &[u8]) -> Option<Vec<Block>> {
     let top = children(file)?;
-    let [(0x1A45_DFA3, _), (0x1853_8067, body)] = top.as_slice() else { return None };
-    let body = children(body)?;
-    let entry = only(&children(only(&body, 0x1654_AE6B)?)?, 0xAE)?;
-    let entry = children(entry)?;
-    if only(&entry, 0x86)? != b"V_AV1" {
-        return None;
-    }
-    let video = children(only(&entry, 0xE0)?)?;
-    let side = |name: u32| u32::try_from(number(only(&video, name)?)?).ok();
     let mut blocks = Vec::new();
-    for (name, data) in &body {
-        match name {
-            0x1549_A966 | 0x1654_AE6B | 0x1C53_BB6B => continue,
-            0x1F43_B675 => {}
-            _ => return None,
-        }
+    for (_, data) in children(only(&top, 0x1853_8067)?)?.iter().filter(|(name, _)| *name == 0x1F43_B675) {
         let cluster = children(data)?;
         let start = number(only(&cluster, 0xE7)?)?;
-        for (name, b) in &cluster {
-            match (name, b) {
-                (0xE7, _) => {}
-                (0xA3, [0x81, hi, lo, flags, data @ ..]) if hi & 0x80 == 0 && flags & 0x7F == 0 => {
-                    let offset = u64::from(u16::from_be_bytes([*hi, *lo]));
-                    blocks.push(Block {
-                        time_ms: start.checked_add(offset)?,
-                        key: flags & 0x80 != 0,
-                        data: data.to_vec(),
-                    });
-                }
-                _ => return None,
-            }
+        for (_, b) in cluster.iter().filter(|(name, _)| *name == 0xA3) {
+            let [0x81, hi @ 0..=0x7F, lo, flags, data @ ..] = b else { return None };
+            let offset = u64::from(u16::from_be_bytes([*hi, *lo]));
+            blocks.push(Block { time_ms: start.checked_add(offset)?, key: flags & 0x80 != 0, data: data.to_vec() });
         }
     }
-    Some(File { width: side(0xB0)?, height: side(0xBA)?, blocks })
+    Some(blocks)
 }
 fn only<'a>(list: &[(u32, &'a [u8])], name: u32) -> Option<&'a [u8]> {
     let mut hits = list.iter().filter(|(n, _)| *n == name);

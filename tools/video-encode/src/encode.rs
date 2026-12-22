@@ -9,21 +9,19 @@ use rav1e::prelude::*;
 
 pub const ENCODER: &str = "rav1e";
 pub const VERSION: &str = "0.8.1";
-/// Of 255, smaller is better. At 60 the worst block of a real video came to 11.8 of the 12 that the check
-/// allows, so the quality was raised and not the limit.
-pub const QUANTIZER: usize = 36;
+/// Of 255, smaller is better. When the limits of the check were not met, this was lowered and the
+/// limits were not raised.
+pub const QUANTIZER: usize = 16;
 pub const SPEED: u8 = 6;
 pub const TILES: usize = 4;
 
-/// Encodes every frame at a constant rate, the first as the only key frame that is asked for.
-pub fn encode(frames: &Frames, fps: u32) -> Result<Vec<u8>> {
+fn context(width: u32, height: u32, fps: u32) -> Result<Context<u8>> {
     if !(1..=60).contains(&fps) {
         return Err("fps is 1 to 60".into());
     }
-    let (w, h) = (frames.width as usize, frames.height as usize);
     let mut enc = EncoderConfig {
-        width: w,
-        height: h,
+        width: width as usize,
+        height: height as usize,
         time_base: Rational::new(1, fps.into()),
         bit_depth: 8,
         chroma_sampling: ChromaSampling::Cs420,
@@ -40,17 +38,36 @@ pub fn encode(frames: &Frames, fps: u32) -> Result<Vec<u8>> {
     };
     enc.set_key_frame_interval(0, 0);
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    Config::new().with_encoder_config(enc).with_threads(threads).new_context().map_err(|e| format!("{ENCODER}: {e}"))
+}
+
+/// When a picture is shown, in milliseconds.
+pub fn time_ms(i: u64, fps: u32) -> u64 {
+    i * 1000 / u64::from(fps)
+}
+
+/// What the head of the file says of `count` pictures. The check builds it again and compares.
+pub fn track(width: u32, height: u32, fps: u32, count: usize) -> Result<Track> {
+    let codec_private = context(width, height, fps)?.container_sequence_header();
+    Ok(Track { width, height, codec_private, duration_ms: time_ms(count as u64, fps) })
+}
+
+/// Encodes every frame at a constant rate, the first as the only key frame that is asked for.
+pub fn encode(frames: &Frames, fps: u32) -> Result<Vec<u8>> {
+    let mut ctx = context(frames.width, frames.height, fps)?;
+    let (w, h) = (frames.width as usize, frames.height as usize);
     let say = |e: &dyn std::fmt::Display| format!("{ENCODER}: {e}");
-    let mut ctx: Context<u8> =
-        Config::new().with_encoder_config(enc).with_threads(threads).new_context().map_err(|e| say(&e))?;
-    let time = |i: u64| i * 1000 / u64::from(fps);
     let mut blocks = Vec::with_capacity(frames.len());
     let mut drain = |ctx: &mut Context<u8>| loop {
         match ctx.receive_packet() {
             Ok(p) => {
                 // The container carries no temporal delimiters.
                 let data = p.data.strip_prefix(&[0x12, 0x00]).unwrap_or(&p.data).to_vec();
-                blocks.push(Block { time_ms: time(p.input_frameno), key: p.frame_type == FrameType::KEY, data });
+                blocks.push(Block {
+                    time_ms: time_ms(p.input_frameno, fps),
+                    key: p.frame_type == FrameType::KEY,
+                    data,
+                });
             }
             Err(EncoderStatus::Encoded) => {}
             Err(EncoderStatus::NeedMoreData | EncoderStatus::LimitReached) => return Ok(()),
@@ -76,11 +93,6 @@ pub fn encode(frames: &Frames, fps: u32) -> Result<Vec<u8>> {
     if blocks.len() != frames.len() || !blocks.first().is_some_and(|b| b.key) {
         return Err("the encoder did not return every frame".into());
     }
-    let track = Track {
-        width: frames.width,
-        height: frames.height,
-        codec_private: ctx.container_sequence_header(),
-        duration_ms: time(frames.len() as u64),
-    };
+    let track = track(frames.width, frames.height, fps, frames.len())?;
     Ok(webm::write(&track, &blocks))
 }

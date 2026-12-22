@@ -23,10 +23,10 @@ cargo test --locked --manifest-path tools/video-encode/Cargo.toml
 
 ## What the check proves
 
-- Every frame file has the SHA-256 that the frame manifest gives, and the journal of the project names that manifest.
-- The video has exactly one picture for every frame, at its time and in order. Every decoded picture is nearer to its own frame than to the frames beside it.
-- Every picture is its frame up to the loss of the compression: at least 40 dB peak signal-to-noise ratio over the whole picture, and no 8 by 8 block of brightness that differs by more than 12 of 255 steps on average. The second limit is there for small things. The tests change one digit of a legend in one frame, and the check finds it.
+- Every frame file has the SHA-256 that the frame manifest gives. Whether a journal names that manifest is not looked at here; the site build checks it.
+- The video has exactly one picture for every frame, at its time and in order: every block of the file holds one picture that is shown and nothing else, and the file has not a byte more than this tool writes. Every decoded picture is nearer to its own frame than to the frames beside it.
+- Every picture is its frame up to the loss of the compression: at least 40 dB peak signal-to-noise ratio over the whole picture, and in no small block a mean difference above 12 of 255 steps of brightness (8 by 8 pixels), 20 steps of brightness (4 by 4 pixels) or 8 steps of either colour (8 by 8 pixels). The tests change one digit of a legend in one frame, exchange two of its colours, and remove a decimal point and a line one pixel thick. The check finds each of them.
 
-It does not prove that a difference below these limits is absent, and nothing about who ran it. `encoding.json` is a statement until somebody repeats step 3. The encoder settings in it cannot be read back from the video; step 3 checks that they are those of this version of the tool.
+It does not prove that a difference below these limits is absent: a mark of a pixel or two with little contrast can be lost. It proves nothing about who ran it. `encoding.json` is a statement until somebody repeats step 3. The encoder settings in it cannot be read back from the video; step 3 checks that they are those of this version of the tool.
 
 The coded bytes may differ on another computer. The record names the file that was made, not a file that everybody will get.

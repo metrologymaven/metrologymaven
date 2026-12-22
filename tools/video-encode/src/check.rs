@@ -1,9 +1,15 @@
 //! Does the finished file show the frames? It is decoded by `dav1d`, a decoder by other people that
 //! shares no code with the encoder, and every decoded picture is compared with its own frame.
 //!
-//! The limits were set before the first real video was measured. A whole-picture average alone would
-//! not notice one changed digit in a legend, so the worst small block of every picture has a limit too.
+//! Nothing in the file is left unread. The container is built again from the coded pictures and must be
+//! the same bytes, and every block must hold exactly one picture that is shown and nothing else, so a
+//! player shows what the decoder decodes, when it should.
+//!
+//! The limits were set before real videos were measured with them. A whole-picture average would not
+//! notice one changed digit in a legend or two colours exchanged, so small blocks of brightness and of
+//! colour have limits of their own.
 use crate::{
+    encode::{time_ms, track},
     frames::{yuv420, Frames},
     webm, Result,
 };
@@ -11,65 +17,127 @@ use std::{io::Read, path::Path, process::Stdio};
 
 /// Least peak signal-to-noise ratio of any picture, over its three planes, in decibels.
 pub const MIN_PSNR_DB: f64 = 40.;
-/// Most mean difference of any 8 by 8 block of brightness, in steps of 255.
-pub const MAX_BLOCK: f64 = 12.;
-const BLOCK: usize = 8;
+/// Most mean difference of any block, in steps of 255: brightness in 8 by 8 pixels, brightness in
+/// 4 by 4, and either colour plane in 4 by 4 of its samples, which are 8 by 8 pixels.
+pub const MAX_BLOCKS: [f64; 3] = [12., 20., 8.];
+pub const BLOCK_NAMES: [&str; 3] = ["brightness_8x8", "brightness_4x4", "colour_8x8"];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Measured {
     pub decoder: String,
     pub min_psnr_db: f64,
     pub mean_psnr_db: f64,
-    pub worst_block: f64,
-    /// Frame with the worst block, from 0.
-    pub worst_frame: usize,
+    /// The worst block of each kind in [`MAX_BLOCKS`].
+    pub worst: [f64; 3],
 }
 
-/// Difference of two pictures: (PSNR in dB, worst mean block difference in brightness).
-pub fn compare(a: &[u8], b: &[u8], width: usize, height: usize) -> Option<(f64, f64)> {
-    if a.len() != b.len() || a.len() < width * height || a.is_empty() {
+/// Most mean difference of any `side` by `side` block of a plane.
+fn worst_block(a: &[u8], b: &[u8], width: usize, side: usize) -> f64 {
+    let mut worst = 0f64;
+    for (a, b) in a.chunks(width * side).zip(b.chunks(width * side)) {
+        let mut sums = vec![(0u64, 0u64); width.div_ceil(side)];
+        for (a, b) in a.chunks(width).zip(b.chunks(width)) {
+            for ((sum, n), (p, q)) in sums.iter_mut().zip(a.chunks(side).zip(b.chunks(side))) {
+                *sum += p.iter().zip(q).map(|(p, q)| u64::from(p.abs_diff(*q))).sum::<u64>();
+                *n += p.len() as u64;
+            }
+        }
+        worst = sums.iter().fold(worst, |w, (sum, n)| w.max(*sum as f64 / (*n).max(1) as f64));
+    }
+    worst
+}
+
+/// Difference of two pictures as [`yuv420`] lays them out: PSNR in dB, and the worst blocks.
+pub fn compare(a: &[u8], b: &[u8], width: usize, height: usize) -> Option<(f64, [f64; 3])> {
+    let (luma, cw) = (width.checked_mul(height)?, width.div_ceil(2));
+    let chroma = cw.checked_mul(height.div_ceil(2))?;
+    if luma == 0 || a.len() != b.len() || a.len() != luma + 2 * chroma {
         return None;
     }
     let square: u64 = a.iter().zip(b).map(|(x, y)| u64::from(x.abs_diff(*y)).pow(2)).sum();
     // Equal pictures count as one step in one place, so that every value is finite.
     let psnr = 10. * (255. * 255. * a.len() as f64 / square.max(1) as f64).log10();
-    let mut worst = 0f64;
-    for y in (0..height).step_by(BLOCK) {
-        for x in (0..width).step_by(BLOCK) {
-            let (right, below) = ((x + BLOCK).min(width), (y + BLOCK).min(height));
-            let sum: u64 = (y..below)
-                .map(|row| {
-                    let span = row * width + x..row * width + right;
-                    a[span.clone()].iter().zip(&b[span]).map(|(p, q)| u64::from(p.abs_diff(*q))).sum::<u64>()
-                })
-                .sum();
-            worst = worst.max(sum as f64 / ((right - x) * (below - y)) as f64);
+    let ((ya, ca), (yb, cb)) = (a.split_at(luma), b.split_at(luma));
+    let colour = ca.chunks(chroma).zip(cb.chunks(chroma)).map(|(a, b)| worst_block(a, b, cw, 4)).fold(0., f64::max);
+    Some((psnr, [worst_block(ya, yb, width, 8), worst_block(ya, yb, width, 4), colour]))
+}
+
+/// Whether a block holds one temporal unit as this tool writes it: headers and coded pictures only,
+/// each with its size, and exactly one picture that is shown.
+fn one_picture(mut data: &[u8]) -> bool {
+    let mut shown = 0;
+    while let Some((&head, rest)) = data.split_first() {
+        // No extension byte, a size field, reserved and forbidden bits clear.
+        if head & 0x87 != 0x02 {
+            return false;
         }
+        let (mut size, mut read) = (0usize, 0);
+        for (i, b) in rest.iter().take(4).enumerate() {
+            size |= usize::from(b & 0x7F) << (7 * i);
+            read = i + 1;
+            if b & 0x80 == 0 {
+                break;
+            }
+        }
+        let Some(body) = rest.get(read..).and_then(|r| r.get(..size)) else { return false };
+        match head >> 3 {
+            // Sequence header.
+            1 => {}
+            // Frame header, or a frame with its tiles. The first bits say whether a picture that is
+            // already decoded is shown, else the type in two bits and whether this one is shown.
+            3 | 6 => match body.first() {
+                Some(b) => shown += usize::from(b & 0x80 != 0 || b & 0x10 != 0),
+                None => return false,
+            },
+            // Tiles of the frame header before them.
+            4 => {}
+            _ => return false,
+        }
+        data = &rest[read + size..];
     }
-    Some((psnr, worst))
+    shown == 1
 }
 
 /// Decodes `media` and compares it with the frames. An error says what is wrong with the file.
 pub fn check(media: &[u8], frames: &Frames, fps: u32, scratch: &Path) -> Result<Measured> {
-    let file = webm::read(media)?;
-    if (file.width, file.height) != (frames.width, frames.height) {
-        return Err("the video has another size than the frames".into());
-    }
-    let times = (0..frames.len() as u64).map(|i| i * 1000 / u64::from(fps));
-    if !file.blocks.iter().map(|b| b.time_ms).eq(times) {
+    let blocks = webm::read(media)?;
+    let times = (0..frames.len() as u64).map(|i| time_ms(i, fps));
+    if !blocks.iter().map(|b| b.time_ms).eq(times) {
         return Err("the video does not have one picture for every frame at its time".into());
+    }
+    let track = track(frames.width, frames.height, fps, frames.len())?;
+    if webm::write(&track, &blocks) != media {
+        return Err("the video file says something else, or holds more, than this tool writes".into());
+    }
+    if let Some(i) = blocks.iter().position(|b| !one_picture(&b.data)) {
+        return Err(format!("block {i} is not one picture and nothing else"));
     }
     // The coded stream alone, each picture behind a delimiter, as the decoder reads it.
     let mut stream = Vec::with_capacity(media.len());
-    for b in &file.blocks {
+    for b in &blocks {
         stream.extend([0x12, 0x00]);
         stream.extend(&b.data);
     }
-    let input = scratch.join(format!("video-encode-{}.obu", std::process::id()));
+    let folder = Scratch::new(scratch)?;
+    let input = folder.0.join("video.obu");
     std::fs::write(&input, stream).map_err(|e| format!("{}: {e}", input.display()))?;
-    let out = decoded(&input, frames);
-    let _ = std::fs::remove_file(&input);
-    out
+    decoded(&input, frames)
+}
+
+/// A new folder that is removed again. Creating it fails if anything of that name is there, a link too.
+struct Scratch(std::path::PathBuf);
+impl Scratch {
+    fn new(within: &Path) -> Result<Self> {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let path = within.join(format!("video-encode-{}-{now}", std::process::id()));
+        std::fs::create_dir(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(Self(path))
+    }
+}
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 fn decoded(input: &Path, frames: &Frames) -> Result<Measured> {
@@ -98,13 +166,8 @@ fn decoded(input: &Path, frames: &Frames) -> Result<Measured> {
 fn pictures(pipe: &mut impl Read, frames: &Frames, version: String) -> Result<Measured> {
     let (w, h) = (frames.width as usize, frames.height as usize);
     let size = w * h + 2 * w.div_ceil(2) * h.div_ceil(2);
-    let mut out = Measured {
-        decoder: format!("dav1d {version}"),
-        min_psnr_db: f64::INFINITY,
-        mean_psnr_db: 0.,
-        worst_block: 0.,
-        worst_frame: 0,
-    };
+    let mut out =
+        Measured { decoder: format!("dav1d {version}"), min_psnr_db: f64::INFINITY, mean_psnr_db: 0., worst: [0.; 3] };
     let plane = |i: usize| yuv420(&frames.rgba(i)?, w, h).ok_or_else(|| "frame size".to_owned());
     let mut before: Option<Vec<u8>> = None;
     let mut now = plane(0)?;
@@ -112,11 +175,11 @@ fn pictures(pipe: &mut impl Read, frames: &Frames, version: String) -> Result<Me
     for i in 0..frames.len() {
         pipe.read_exact(&mut got).map_err(|_| format!("the video ends before frame {i}"))?;
         let next = if i + 1 < frames.len() { Some(plane(i + 1)?) } else { None };
-        let (psnr, block) = compare(&got, &now, w, h).ok_or("frame size")?;
-        if psnr < MIN_PSNR_DB || block > MAX_BLOCK {
+        let (psnr, blocks) = compare(&got, &now, w, h).ok_or("frame size")?;
+        if psnr < MIN_PSNR_DB || blocks.iter().zip(MAX_BLOCKS).any(|(b, max)| *b > max) {
             return Err(format!(
-                "picture {i} is not its frame: {psnr:.1} dB (at least {MIN_PSNR_DB}), \
-                 worst block {block:.1} (at most {MAX_BLOCK})"
+                "picture {i} is not its frame: {psnr:.1} dB (at least {MIN_PSNR_DB}), worst blocks {blocks:.1?} \
+                 (at most {MAX_BLOCKS:?}: {BLOCK_NAMES:?})"
             ));
         }
         // Neighbours are alike. The picture must be nearest to its own frame, or the order is wrong.
@@ -127,9 +190,7 @@ fn pictures(pipe: &mut impl Read, frames: &Frames, version: String) -> Result<Me
         }
         out.min_psnr_db = out.min_psnr_db.min(psnr);
         out.mean_psnr_db += psnr / frames.len() as f64;
-        if block > out.worst_block {
-            (out.worst_block, out.worst_frame) = (block, i);
-        }
+        out.worst = std::array::from_fn(|k| out.worst[k].max(blocks[k]));
         before = next.map(|n| std::mem::replace(&mut now, n));
     }
     if pipe.read(&mut got).map_err(|e| e.to_string())? != 0 {

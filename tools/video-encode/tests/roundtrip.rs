@@ -165,16 +165,20 @@ fn the_record_is_what_the_check_finds() {
     let verify = || run(&["verify", "--media", media.to_str().unwrap(), "--record", record.to_str().unwrap()]);
     assert_eq!(verify(), (true, String::new()));
     let text = std::fs::read_to_string(&record).unwrap();
-    for (from, to) in [
-        ("\"quantizer\":36", "\"quantizer\":37"),
-        ("\"limit_min_psnr_db\":\"40.00\"", "\"limit_min_psnr_db\":\"30.00\""),
-    ] {
+    for (from, to) in
+        [("\"speed\":6", "\"speed\":7"), ("\"limit_min_psnr_db\":\"40.00\"", "\"limit_min_psnr_db\":\"30.00\"")]
+    {
         assert!(text.contains(from), "{text}");
         std::fs::write(&record, text.replace(from, to)).unwrap();
         assert!(!verify().0);
     }
     std::fs::write(&record, &text).unwrap();
     assert!(verify().0);
+    // An old record in the folder, or no folder: said at once, and no half of the pair is left.
+    std::fs::remove_file(&media).unwrap();
+    assert!(run(&["encode", "--fps", "30", "--out", to]).1.contains("exists"));
+    assert!(!media.exists());
+    assert!(run(&["encode", "--fps", "30", "--out", "/nowhere"]).1.contains("not a folder"));
     for wrong in [&["encode"][..], &["encode", "--fps", "x", "--out", "."], &["other"], &["verify", "--x", "y"]] {
         assert!(!run(wrong).0);
     }
@@ -206,7 +210,7 @@ fn planes_match_the_bt709_definition_within_one_code() {
 fn hostile_files_are_refused_without_a_panic() {
     let c = capture("hostile", &all()[..2]);
     let media = encode(&c.frames(), 30).unwrap();
-    assert_eq!(webm::read(&media).unwrap().blocks.len(), 2);
+    assert_eq!(webm::read(&media).unwrap().len(), 2);
     for cut in 0..media.len().min(600) {
         assert!(webm::read(&media[..cut]).is_err());
     }
@@ -217,5 +221,92 @@ fn hostile_files_are_refused_without_a_panic() {
             let _ = webm::read(&m);
         }
     }
+    std::fs::remove_dir_all(c.dir).unwrap();
+}
+
+/// A legend in small: two swatches of about the same brightness, a decimal point and a thin line.
+fn legend(swapped: bool, point: bool, line: bool) -> Vec<u8> {
+    let mut p = picture(0, 1);
+    let mut fill = |x: std::ops::Range<usize>, y: std::ops::Range<usize>, c: [u8; 3]| {
+        for y in y {
+            for x in x.clone() {
+                p[4 * (y * W + x)..][..3].copy_from_slice(&c);
+            }
+        }
+    };
+    let (tan, blue) = ([0xed, 0xca, 0xa3], [0xae, 0xce, 0xf1]);
+    fill(16..40, 40..56, if swapped { blue } else { tan });
+    fill(16..40, 56..72, if swapped { tan } else { blue });
+    if point {
+        fill(50..52, 48..50, [240, 240, 240]);
+    }
+    if line {
+        fill(60..100, 50..51, [150, 150, 150]);
+    }
+    p
+}
+/// What an average over the picture does not see: a deviation with the wrong sign has the colours of
+/// two swatches exchanged, and one tenth is not one when its point is gone.
+#[test]
+fn exchanged_colours_and_missing_small_marks_are_found() {
+    let tmp = std::env::temp_dir();
+    let right = capture("legend", &vec![legend(false, true, true); 3]);
+    let media = encode(&right.frames(), 30).unwrap();
+    eprintln!("{:?}", check::check(&media, &right.frames(), 30, &tmp).unwrap());
+    for (i, wrong) in
+        [legend(true, true, true), legend(false, false, true), legend(false, true, false)].into_iter().enumerate()
+    {
+        let other = capture(&format!("legend-{i}"), &vec![wrong; 3]);
+        let media = encode(&other.frames(), 30).unwrap();
+        let said = check::check(&media, &right.frames(), 30, &tmp).unwrap_err();
+        assert!(said.contains("picture 0 is not its frame"), "{i}: {said}");
+        std::fs::remove_dir_all(other.dir).unwrap();
+    }
+    std::fs::remove_dir_all(right.dir).unwrap();
+}
+
+/// Files that decode to the right pictures, but that a player shows otherwise, or that carry more.
+#[test]
+fn the_container_says_what_is_shown_and_nothing_else() {
+    let c = capture("container", &all()[..12]);
+    let frames = c.frames();
+    let media = encode(&frames, 30).unwrap();
+    let tmp = std::env::temp_dir();
+    let said = |m: &[u8]| check::check(m, &frames, 30, &tmp).unwrap_err();
+    check::check(&media, &frames, 30, &tmp).unwrap();
+    let track = |f: fn(&mut webm::Track)| {
+        let mut t = video_encode::encode::track(W as u32, H as u32, 30, 12).unwrap();
+        f(&mut t);
+        t
+    };
+    let blocks = webm::read(&media).unwrap();
+    let padding = |n: usize| [vec![0x7A, n as u8 + 1], vec![0; n], vec![0x80]].concat();
+    // A frozen video: every picture after the first in the second block, and padding in the others.
+    let mut frozen = blocks.clone();
+    let rest: Vec<u8> = blocks[1..].iter().flat_map(|b| b.data.clone()).collect();
+    for b in &mut frozen[2..] {
+        b.data = padding(4);
+    }
+    frozen[1].data = rest;
+    assert!(said(&webm::write(&track(|_| ()), &frozen)).contains("not one picture"));
+    let mut hidden = blocks.clone();
+    hidden[3].data.extend(padding(100));
+    assert!(said(&webm::write(&track(|_| ()), &hidden)).contains("not one picture"));
+    for change in [
+        (|t| t.duration_ms *= 4) as fn(&mut webm::Track),
+        |t| t.codec_private[1] ^= 1,
+        |t| t.codec_private.push(0),
+        |t| t.width += 2,
+    ] {
+        assert!(said(&webm::write(&track(change), &blocks)).contains("something else"));
+    }
+    // Bytes that no player needs, anywhere in the file.
+    for at in 0..400 {
+        let mut m = media.clone();
+        m[at] ^= 0x10;
+        assert!(check::check(&m, &frames, 30, &tmp).is_err(), "byte {at}");
+    }
+    let more = [media.clone(), vec![0xEC, 0x81, 0]].concat();
+    assert!(said(&more).contains("something else"));
     std::fs::remove_dir_all(c.dir).unwrap();
 }
