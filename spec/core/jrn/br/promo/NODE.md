@@ -9,8 +9,6 @@ phase: P0
 size: M
 owners: []
 claimed_by:
-built_in: [fid-journal, fid-journal-cmd]
-built_pr: 366
 satisfies: [REQ-CORE.JRN.BR-003, REQ-CORE.JRN.BR-004, REQ-CORE.JRN.BR-005, REQ-CORE.JRN.BR-006, REQ-CORE.JRN.BR-007]
 covers: []
 depends_on: [CORE.JRN.BR.NAME, CORE.JRN.BR.DIFF, CORE.JRN.CHAIN.APPEND, CORE.REG.DEF]
@@ -75,6 +73,7 @@ Moves work from a source branch onto a target branch. A fast-forward moves the t
 
 ## Open questions
 
+- **Not marked `built_in` (2026-12-22).** The code is in `fid-journal`, `fid-journal-cmd` and `fid-compose`, but nobody can promote through `fid`: the command is `human_only`, and no presence provider is shipped that could confirm a person ([D-072](../../../../../decisions/D-072-who-counts-as-a-person.md)). AC-1 passes only with a provider of the tests, and writes one command entry instead of the `head_move` it names; a rebased or protected promotion is refused.
 - **Revise for D-035 (accepted 2026-11-17):** in the Lean profile, the `AssertionCheck` for protected-branch promotion is satisfied by CORE.BUS.PRIN's `HumanPresence` confirmation; TRUST.ESIG is the Regulated path.
 - `CORE.RPL.RETGT` (REQ-CORE.RPL.RETGT-005) implements `Rebaser`, and `TRUST` implements `AssertionCheck`; both are wired by the app at start-up. A `depends_on` would create a cycle (`CORE.RPL` depends on `CORE.JRN`; `TRUST` is a higher layer), so none is declared.
 - **Build choices (maintainer decisions for the build, pinned in `fid_journal::promote`):** every call is bound to `source_head`, `target_head` and `diff` (SHA-256 of the canonical `journal.diff_branch@1` result it was approved against) and refused with `conflict/expected_head_mismatch` if either head moved (compare-and-swap on both heads, replacing REQ-007's "use the named source head") or `conflict/expected_digest_mismatch` if the diff differs, so a promotion cannot be replayed. Each command emits one event (`BranchPromoted`, `ProtectedBranchPromoted`, `PromotionRequested`, reserved to their commands in `fid_registry::RESERVED_EFFECTS`) instead of the Design's `HeadMoved`/`PromotedEntry`, because one registry effect has one owning command and one event lands whole. Source equal to target, a target in the `agent/` namespace, nothing to promote, or `promote_protected_branch` into an unprotected target are `precondition/false`. The fold accepts each event only from its command's handler and only with `source_head`/`target_head` equal to the logical heads before its entry (which the replay of the verified journal supplies), so a replay or a made-up or stale head is refused; promotions need a human principal on an entry of the target branch, requests an entry of the source branch, and no event may target an `agent/` branch.
