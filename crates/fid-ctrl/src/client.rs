@@ -46,8 +46,8 @@ use crate::auth::{client_proof, verify_server_proof, AuthError, Nonce, Proof, AU
 use crate::discovery::{self, Discovery, TrustedDir};
 use crate::frame::{Frame, LineReader};
 use crate::msg::{
-    reply_limit, Reply, ReplyBody, HELLO_OP, MAX_ID, MAX_MESSAGE_BYTES, MAX_SCREENSHOT_REPLY_BYTES, PROTOCOL_VERSIONS,
-    SCREENSHOT_OP,
+    reply_limit, Reply, ReplyBody, HELLO_OP, MANIFEST_DIGEST, MAX_ID, MAX_MESSAGE_BYTES, MAX_SCREENSHOT_REPLY_BYTES,
+    PROTOCOL_VERSIONS, SCREENSHOT_OP,
 };
 use crate::token::TokenFile;
 use fid_canon::{to_canonical_bytes, CValue};
@@ -497,16 +497,47 @@ impl CtrlClient {
 
     /// An authenticated ping (REQ-AUTO.CTRL.CLIENT-005): a `hello` on the authenticated
     /// connection, which the server answers without running any registry command. Returns the
-    /// round-trip time. Replies to other requests read meanwhile are kept for
-    /// [`BusTransport::recv`].
+    /// round-trip time.
     pub fn ping(&mut self, timeout: Duration) -> Result<Duration, ClientError> {
+        let start = Instant::now();
+        self.hello_again(timeout).map(|_| start.elapsed())
+    }
+
+    /// The digest of the registry manifest the app runs, as the app tells it on the authenticated
+    /// connection; `None` from an app that does not.
+    pub fn manifest_digest(&mut self, timeout: Duration) -> Result<Option<String>, ClientError> {
+        Ok(self.hello_again(timeout)?.remove(MANIFEST_DIGEST).and_then(|v| match v {
+            CValue::Str(s) if s.len() == 71 && s.starts_with("sha256:") => Some(s),
+            _ => None,
+        }))
+    }
+
+    /// A `hello` on the authenticated connection: the event of the answer.
+    fn hello_again(&mut self, timeout: Duration) -> Result<BTreeMap<String, CValue>, ClientError> {
+        let o = self.ask(HELLO_OP, hello_params(), timeout)?;
+        match str_field(&o, "kind") {
+            Some("hello") if str_field(&o, "instance_id") == Some(self.discovery.instance_id.as_str()) => Ok(o),
+            Some("hello") => Err(ClientError::InstanceMismatch),
+            Some("error") => Err(handshake_error(&o)),
+            _ => Err(ClientError::Protocol("unexpected hello reply")),
+        }
+    }
+
+    /// Sends the request `op`, one that is answered with a single event such as `commands.list`, and
+    /// waits for that event. Replies to other requests read meanwhile are kept for
+    /// [`BusTransport::recv`].
+    pub fn ask(
+        &mut self,
+        op: &str,
+        params: CValue,
+        timeout: Duration,
+    ) -> Result<BTreeMap<String, CValue>, ClientError> {
         if self.closed {
             return Err(ClientError::Transport("connection closed".into()));
         }
         let id = self.take_id().ok_or(ClientError::Protocol("request IDs exhausted"))?;
-        let line = request_line(self.version, id, HELLO_OP, hello_params()).ok_or(ClientError::Protocol("encode"))?;
-        let start = Instant::now();
-        let deadline = start + timeout;
+        let line = request_line(self.version, id, op, params).ok_or(ClientError::Protocol("encode"))?;
+        let deadline = Instant::now() + timeout;
         if let Err(e) = self.writer.write_all(&line).and_then(|()| self.writer.flush()) {
             // Queues what was received and `Disconnected` for `recv`.
             self.mark_closed();
@@ -532,18 +563,7 @@ impl CtrlClient {
                         }
                         continue;
                     }
-                    let rtt = start.elapsed();
-                    let Some(o) = event_obj(&reply) else {
-                        return Err(ClientError::Protocol("ping reply is not an event"));
-                    };
-                    return match str_field(o, "kind") {
-                        Some("hello") if str_field(o, "instance_id") == Some(self.discovery.instance_id.as_str()) => {
-                            Ok(rtt)
-                        }
-                        Some("hello") => Err(ClientError::InstanceMismatch),
-                        Some("error") => Err(handshake_error(o)),
-                        _ => Err(ClientError::Protocol("unexpected ping reply")),
-                    };
+                    return event_obj(&reply).cloned().ok_or(ClientError::Protocol("the reply is not an event"));
                 }
                 Ok(Inbound::Closed) | Err(RecvTimeoutError::Disconnected) => {
                     self.mark_closed();

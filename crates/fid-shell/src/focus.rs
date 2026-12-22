@@ -447,6 +447,7 @@ mod tests {
     #[test]
     fn context_action_strip_requires_active_lifecycle_and_deduplicates_commands() -> Result<(), ShellError> {
         let projection = Projection {
+            guides: Vec::new(),
             manifest_digest: fid_types::Digest::from_bytes([0x10; 32]),
             commands: vec![
                 test_surface_projection("probe.deprecated@1", "Deprecated", &["gui"], Some("deprecated"))?,

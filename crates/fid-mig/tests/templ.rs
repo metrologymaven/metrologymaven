@@ -370,7 +370,7 @@ fn exercise_labels(
         id: id(8).to_string(),
         value: SiValue::new(0.001),
         basis: fid_gdt::chars::record::EvaluationBasis::Points,
-        decision: &decision,
+        decision: (&decision).into(),
         statement: &st,
         acceptance: None,
         transcription: None,

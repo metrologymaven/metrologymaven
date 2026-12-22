@@ -254,7 +254,7 @@ fn outcome_of(step: &StepComparison, table: &dyn ToleranceTable, notes: &mut Vec
 }
 
 /// Aggregates step outcomes (REQ-007): any Divergent, else any NotReplayable,
-/// else any Equivalent, else Identical. An empty replay is Identical.
+/// else any Equivalent, else Identical. Without a step nothing was compared, which is NotReplayable.
 pub fn aggregate(outcomes: &[ReplayOutcome]) -> ReplayOutcome {
-    outcomes.iter().copied().max().unwrap_or(ReplayOutcome::Identical)
+    outcomes.iter().copied().max().unwrap_or(ReplayOutcome::NotReplayable)
 }

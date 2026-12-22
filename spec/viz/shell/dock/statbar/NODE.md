@@ -19,7 +19,7 @@ mcp: []
 journal: []
 built_in: [fid-shell, fid-view-cmd]
 built_pr: 752
-updated: 2026-12-08
+updated: 2026-12-22
 ---
 
 # VIZ.SHELL.DOCK.STATBAR: Status bar as provenance strip
@@ -67,7 +67,7 @@ A status bar that always tells the user what they are looking at: kernel manifes
 
 ## Open questions
 
-- None.
+- D-069 (proposed) lets a host show a brief bar when a details panel holds every field of REQ-001. The full bar stays the default of `StatusBar`.
 
 ## Children
 

@@ -53,6 +53,8 @@ pub(crate) fn snapshot(view: &dyn StateView, initial: &Store) -> Result<Store, B
         let kind = event.type_id().as_str();
         if kind == "ViewportLayoutSet" {
             fid_view::interaction::fold_layout(&mut store, event)?;
+        } else if kind == fid_view::edit::STATE_EVENT {
+            fid_view::edit::fold_state(&mut store, event)?;
         } else if kind.starts_with("NamedView") {
             store.fold_operation(kind, event.body(), Digest::from_bytes(entry.0)).map_err(domain)?;
         }
@@ -80,8 +82,7 @@ impl Handler for Adapter {
         }
         let mut store = snapshot(state, &self.initial)?;
         let mut allocate = || {
-            let (ms, bits) =
-                self.ids.lock().map_err(|_| named::Error::InvalidId)?.draw_v7().map_err(|_| named::Error::InvalidId)?;
+            let (ms, bits) = fid_project_cmd::lock_source(&self.ids).draw_v7().map_err(|_| named::Error::InvalidId)?;
             uuid_v7(ms, &bits).map_err(|_| named::Error::InvalidId)
         };
         let mut ctx = named::Context { store: &mut store, refs: &Document(state), allocate: &mut allocate };

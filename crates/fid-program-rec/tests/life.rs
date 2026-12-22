@@ -217,11 +217,22 @@ struct World {
     checker: Checker,
 }
 
+/// Records `who` as the author of a step of `p`, or under the program's ID of its header.
+fn wrote(prov: &mut ProvenanceStore, p: &Program, step: Uuid7, who: &Principal, entry: u64) {
+    let content = *step_contents(p).unwrap().get(&step).unwrap();
+    prov.record_authorship(Target::Step { program: p.program_id, step }, content, who, entry);
+}
+
 impl World {
+    /// A person wrote the header of every program.
     fn new(project: Project) -> World {
+        let mut prov = ProvenanceStore::new();
+        for p in &project.programs {
+            wrote(&mut prov, p, p.program_id, &principal_as(&mut SessionTable::new(), PrincipalKind::Human, "bob"), 0);
+        }
         World {
             store: LifeStore::new(),
-            prov: ProvenanceStore::new(),
+            prov,
             project,
             log: Log::default(),
             inbox: Inbox::default(),
@@ -737,12 +748,13 @@ fn journal_failure_changes_nothing() {
     let mut w = World::new(Project { programs: vec![minimal()], scripts: vec![(script_id(), hello())] });
     let alice = cli_session(&mut table, "alice", true);
     w.log.fail = true;
+    let before = w.prov.clone();
     let e = w.cli(&alice, MAIN, &args("program", "register", &ex.s("program"), &ex.s("minimal_digest"))).unwrap_err();
     assert_eq!(e.code(), "journal");
     let e = w.cli(&alice, MAIN, &args("script", "register", "hello", &ex.s("script_digest"))).unwrap_err();
     assert_eq!(e.code(), "journal");
     assert_eq!(w.store, LifeStore::new());
-    assert_eq!(w.prov, ProvenanceStore::new());
+    assert_eq!(w.prov, before);
 }
 
 // ------------------------------------------------------------------ AC-4 and the check gate
@@ -752,11 +764,7 @@ fn agent_world(table: &mut SessionTable, ex: &Expected) -> (World, Principal) {
     let mut w = World::new(Project { programs: vec![p.clone()], scripts: Vec::new() });
     let human = principal_as(table, PrincipalKind::Human, "bob");
     let agent = principal_as(table, PrincipalKind::Agent, "claude-client");
-    let contents = step_contents(&p).unwrap();
-    let mut author = |s: Uuid7, who: &Principal, entry: u64| {
-        let t = Target::Step { program: p.program_id, step: s };
-        w.prov.record_authorship(t, *contents.get(&s).unwrap(), who, entry);
-    };
+    let mut author = |s: Uuid7, who: &Principal, entry: u64| wrote(&mut w.prov, &p, s, who, entry);
     author(ex.step("H1"), &human, 1);
     author(ex.step("A1"), &agent, 2);
     author(ex.step("A2"), &agent, 3);
@@ -1104,8 +1112,9 @@ fn multi_version_lineage_replays_from_the_journal_alone() {
     // The edit path records who wrote the new step (AUTO.REC.ADOPT); here, the person.
     let ed = edited();
     let step = *ed.step_ids().last().unwrap();
-    let content = *step_contents(&ed).unwrap().get(&step).unwrap();
-    w.prov.record_authorship(Target::Step { program: ed.program_id, step }, content, &alice, 50);
+    for s in [ed.program_id, step] {
+        wrote(&mut w.prov, &ed, s, &alice, 102);
+    }
     w.cli(&alice, MAIN, &args("program", "register", &p, &e)).unwrap();
     w.cli(&alice, MAIN, &args("program", "release", &p, &e)).unwrap();
     w.cli(&alice, MAIN, &args("program", "deprecate", &p, &d)).unwrap();

@@ -13,13 +13,32 @@ pub struct DisplayFrame {
     pub view: ViewState,
     pub labels: Vec<ProposalLabel>,
     pub table: IdTable,
+    /// The deviation fields whose colour maps the scene shows.
+    pub fields: Arc<[MappedField]>,
+    /// The entities that the view hides, with their types.
+    pub hidden: Arc<BTreeMap<Uuid, String>>,
+    /// What the scan commands of the project made, in order.
+    pub made: Arc<[Made]>,
 }
 
+/// What a frame holds besides the drawn layers.
+#[derive(Clone)]
+pub(super) struct Extras {
+    pub table: IdTable,
+    pub fields: Arc<[MappedField]>,
+    pub hidden: Arc<BTreeMap<Uuid, String>>,
+    pub made: Arc<[Made]>,
+}
+
+/// What a drawn revision depends on: its head and the state of the view.
+pub(super) type Drawn = (Digest, ViewState);
+
 struct Published {
+    drawn: Drawn,
     session: interaction::Session,
     actor: PrincipalKind,
     client: String,
-    table: IdTable,
+    extras: Extras,
     frame: Arc<DisplayFrame>,
 }
 
@@ -29,7 +48,7 @@ fn compose(
     client: &str,
     viewport: &str,
     now: Duration,
-    mut table: IdTable,
+    Extras { mut table, fields, hidden, made }: Extras,
 ) -> Result<Arc<DisplayFrame>, BusError> {
     let context = Context {
         store: &session.store,
@@ -46,7 +65,7 @@ fn compose(
             table.register(Some(Identity::Derived(DerivedId { source, op: ViewOp::Ghost }))).ok().map(|rid| rid.get())
         })
         .map_err(|e| invalid(&format!("{e:?}")))?;
-    Ok(Arc::new(DisplayFrame { scene, view, labels, table }))
+    Ok(Arc::new(DisplayFrame { scene, view, labels, table, fields, hidden, made }))
 }
 
 type Surfaces = BTreeMap<(Uuid, String), Published>;
@@ -69,11 +88,7 @@ impl std::fmt::Debug for Displays {
 }
 impl Displays {
     /// Called only on installation of a committed layout or head move.
-    pub(crate) fn retain_open(
-        &self,
-        namespace: Uuid,
-        open: &std::collections::BTreeSet<String>,
-    ) -> Result<(), BusError> {
+    pub(crate) fn retain_open(&self, namespace: Uuid, open: &BTreeSet<String>) -> Result<(), BusError> {
         let mut surfaces = self.surfaces.lock().map_err(|_| invalid("ViewportUnavailable"))?;
         surfaces.retain(|(ns, id), _| *ns != namespace || open.contains(id));
         Ok(())
@@ -87,17 +102,25 @@ impl Displays {
         let count = item.session.highlights.count(viewport);
         item.session.highlights.tick(now);
         if item.session.highlights.count(viewport) != count {
-            item.frame = compose(&mut item.session, item.actor, &item.client, viewport, now, item.table.clone())?;
+            item.frame = compose(&mut item.session, item.actor, &item.client, viewport, now, item.extras.clone())?;
         }
         Ok(Some(Arc::clone(&item.frame)))
     }
 
+    /// The scene that a viewport shows, without its highlights, if it was drawn from the same
+    /// revision and view. To highlight something else then reads nothing again.
+    pub(super) fn drawn(&self, namespace: Uuid, viewport: &str, drawn: &Drawn) -> Option<(Scene, Extras)> {
+        let surfaces = self.surfaces.lock().ok()?;
+        let shown = surfaces.get(&(namespace, viewport.to_owned())).filter(|s| s.drawn == *drawn)?;
+        Some((shown.session.working.clone(), shown.extras.clone()))
+    }
+
     pub(super) fn publish(
         &self,
-        namespace: Uuid,
-        viewport: &str,
+        (namespace, viewport): (Uuid, &str),
+        drawn: Drawn,
         mut session: interaction::Session,
-        table: IdTable,
+        extras: Extras,
         params: &CValue,
         ctx: &HandlerCtx,
     ) -> Result<CValue, BusError> {
@@ -118,9 +141,9 @@ impl Displays {
         }
         let now = self.epoch.elapsed();
         let result = session.invoke_mcp("view_highlight", params, actor, client, now)?;
-        let frame = compose(&mut session, actor, client, viewport, now, table.clone())?;
+        let frame = compose(&mut session, actor, client, viewport, now, extras.clone())?;
         surfaces.retain(|(ns, id), _| *ns != namespace || session.store.viewports.contains_key(id));
-        surfaces.insert(key, Published { session, actor, client: client.to_owned(), table, frame });
+        surfaces.insert(key, Published { drawn, session, actor, client: client.to_owned(), extras, frame });
         Ok(result)
     }
 }

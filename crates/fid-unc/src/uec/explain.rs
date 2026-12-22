@@ -70,6 +70,8 @@ pub struct MethodFacts {
     pub lpu_validated_by_mc: Option<bool>,
     #[fid(description = "The verdict on the linearity of the model.")]
     pub nonlinearity: Option<String>,
+    #[fid(description = "What is doubtful about the inputs. All but reaches_below_zero hold back a release.")]
+    pub marks: Vec<String>,
 }
 
 /// The answer of `unc.explain_result@1`.
@@ -108,6 +110,7 @@ impl MethodFacts {
         let mut o = BTreeMap::from([
             ("claimed".to_owned(), CValue::Bool(self.claimed)),
             ("k_assumed".to_owned(), CValue::Bool(self.k_assumed)),
+            ("marks".to_owned(), CValue::Arr(self.marks.iter().map(|m| text(m)).collect())),
             ("method".to_owned(), text(&self.method)),
             ("model".to_owned(), text(&self.model)),
             ("proposal".to_owned(), CValue::Bool(self.proposal)),
@@ -219,6 +222,7 @@ pub(super) fn explain(result: &str, in_force: &InForce, top: u32) -> Result<Expl
         model: format!("{}@{}#{}", model.id, model.semver, model.digest),
         lpu_validated_by_mc: statement.lpu_validated_by_mc(),
         nonlinearity: statement.nonlinearity().map(|n| n.verdict.wire().to_owned()),
+        marks: statement.marks().iter().map(|m| m.wire().to_owned()).collect(),
     });
     let mut rows: Vec<_> = statement.contributors().iter().collect();
     // Shares are finite and not below zero, so every pair has an order.

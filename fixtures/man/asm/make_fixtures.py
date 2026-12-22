@@ -204,18 +204,63 @@ def call(name, algorithm, of, constraints, seed):
     return canonical(doc).decode("ascii")
 
 
-HEAD = "# KRN.MAN.ASM: calls of every registered algorithm and four refused ones. Written by make_fixtures.py. CC-BY-4.0.\n"
+# The operators of uncertainty models: parameters, one value for each port, and the answer worked out here
+# (the sum with rational numbers; the other two with the operations of their cards in Python).
+T0 = 293.15
+OPERATORS = [
+    ("linear", "unc.op.linear@1.0.0",
+     {"terms": [{"factor": bits(1), "port": "indication", "unit": "si:m"},
+                {"factor": bits(-1), "port": "deviation", "unit": "si:m"},
+                {"factor": bits(-2.3e-6), "port": "t", "unit": "si:K"}], "unit": "si:m"},
+     [0.025, 2.3e-6, 0.5]),
+    ("thermal", "unc.contrib.thermal@1.0.0", {"length": bits(0.1)}, [11.5e-6, 295.15]),
+    ("thermal-scale", "unc.contrib.thermal@1.0.0", {"length": bits(1)}, [23e-6, 298.15, 8e-6, 291.15]),
+    ("stylus", "unc.contrib.stylus_radius@1.0.0",
+     {"coverage_factor": bits(2), "form_range": bits(6e-7), "orientation": bits(-2), "u_fit": bits(1e-7),
+      "u_ref_expanded": bits(4e-7)}, [7.5e-7]),
+    # Refused: a value is missing, and it is not read as zero.
+    ("linear-one-missing", "unc.op.linear@1.0.0",
+     {"terms": [{"factor": bits(1), "port": "a", "unit": "si:m"},
+                {"factor": bits(1), "port": "b", "unit": "si:m"}], "unit": "si:m"}, [0.025]),
+]
+REFUSED["linear-one-missing"] = ("algorithm_failed", "input_count")
+
+
+def answer_of(name, params, x):
+    number = lambda h: struct.unpack(">d", bytes.fromhex(h))[0]  # noqa: E731
+    if name == "linear":
+        exact = sum(Q(number(t["factor"])) * Q(v) for t, v in zip(params["terms"], x))
+        return exact.numerator / exact.denominator
+    if name.startswith("thermal"):
+        r = x[0] * (x[1] - T0)
+        if len(x) == 4:
+            r -= x[2] * (x[3] - T0)
+        return number(params["length"]) * r
+    return number(params["orientation"]) * x[0]
+
+
+def operator_call(algorithm, params, x):
+    inputs = [{"bytes": struct.pack("<d", v).hex(), "sha256": sha(struct.pack("<d", v))} for v in x]
+    return canonical({"algorithm": algorithm, "inputs": inputs, "params": canonical(params).hex()}).decode("ascii")
+
+
+def rows():
+    return [(c[0], call(*c)) for c in CASES] + [(n, operator_call(a, p, x)) for n, a, p, x in OPERATORS]
+
+
+HEAD = "# KRN.MAN.ASM: calls of every registered algorithm and five refused ones. Written by make_fixtures.py. CC-BY-4.0.\n"
 
 
 def calls():
-    return HEAD + "".join("%s\t%s\n" % (c[0], call(*c)) for c in CASES)
+    return HEAD + "".join("%s\t%s\n" % row for row in rows())
 
 
 def check_golden(text):
     """The calls are those of calls-v1.txt, and the digests of each answer are right."""
-    rows = [r.split("\t") for r in text.splitlines() if not r.startswith("#")]
-    assert [(r[0], r[2]) for r in rows] == [(c[0], call(*c)) for c in CASES], "golden-v1.txt has other calls"
-    for name, where, asked, code, answer in rows:
+    golden = [r.split("\t") for r in text.splitlines() if not r.startswith("#")]
+    assert [(r[0], r[2]) for r in golden] == rows(), "golden-v1.txt has other calls"
+    operators = {n: (p, x) for n, _, p, x in OPERATORS}
+    for name, where, asked, code, answer in golden:
         asked, got = json.loads(asked), json.loads(answer)
         assert where == "any" and code == ("1" if name in REFUSED else "0"), name
         if name in REFUSED:
@@ -224,7 +269,11 @@ def check_golden(text):
         out = bytes.fromhex(got["output"])
         assert got["output_digest"] == sha(out) and got["params_digest"] == sha(bytes.fromhex(asked["params"])), name
         assert got["input_digests"] == [i["sha256"] for i in asked["inputs"]], name
-        assert got["algorithm"] == asked["algorithm"] == json.loads(out)["algorithm"], name
+        assert got["algorithm"] == asked["algorithm"], name
+        if name in operators:
+            assert out == struct.pack("<d", answer_of(name, *operators[name])), name
+            continue
+        assert asked["algorithm"] == json.loads(out)["algorithm"], name
         assert got.get("seed") == asked.get("seed"), name
         assert len(json.loads(out)["residuals"]) == N, name
 
@@ -238,7 +287,7 @@ def main():
         check_golden((HERE / "golden-v1.txt").read_text("ascii"))
     else:
         path.write_bytes(data)
-    print("ok: %d calls" % len(CASES))
+    print("ok: %d calls" % len(rows()))
 
 
 if __name__ == "__main__":

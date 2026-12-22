@@ -89,6 +89,10 @@ impl Results for Project {
             limits_differ: false,
         })
     }
+    fn result_beside(&self, characteristic: &str, _: &ResultFacts) -> Result<ResultFacts, ResultsError> {
+        self.result(characteristic)
+    }
+
     fn result(&self, _: &str) -> Result<ResultFacts, ResultsError> {
         Err(ResultsError::ResultNotFound)
     }
@@ -263,20 +267,28 @@ fn a_release_needs_a_person_for_the_model_and_for_the_map() {
 fn people_answer_for_every_map_that_could_be_behind_a_statement() {
     let mut w = World::new();
     let digest = model("1.0.0", false).digest();
-    let answered = |w: &World| w.bindings.answers_for(&w.models, "DIM-1", &digest);
+    let answered = |w: &World| w.bindings.answers_for(&w.models, "DIM-1", &digest, None);
     let (good, other) = (bind("1.0.0", "\"DIM-1\"", "DIM-1.value"), bind("1.0.0", "\"DIM-1\"", "C-2.value"));
     assert!(!answered(&w), "never bound");
     w.person(BIND_MODEL, &good).unwrap();
-    assert!(answered(&w) && !w.bindings.answers_for(&w.models, "C-2", &digest));
+    assert!(answered(&w) && !w.bindings.answers_for(&w.models, "C-2", &digest, None));
     w.on(PrincipalKind::Script, "main", BIND_MODEL, &other).unwrap();
     assert!(!answered(&w));
     w.person(BIND_MODEL, &good).unwrap();
     assert!(!answered(&w), "the map of the script was in force once");
     w.person(BIND_MODEL, &other).unwrap();
     assert!(answered(&w));
+    // A statement that names its binding is asked for that one only.
+    let named = |w: &World, id: &str| w.bindings.answers_for(&w.models, "DIM-1", &digest, Some(id));
+    let ids: Vec<String> = w.bindings.history("DIM-1").iter().map(|b| b.id.clone()).collect();
+    assert!(ids.len() == 4 && ids.iter().all(|id| named(&w, id)) && !named(&w, "unknown"));
+    let third = bind("1.0.0", "\"DIM-1\"", "model");
+    w.on(PrincipalKind::Script, "main", BIND_MODEL, &third).unwrap();
+    let last = w.bindings.get("DIM-1").unwrap().id.clone();
+    assert!(!answered(&w) && !named(&w, &last) && ids.iter().all(|id| named(&w, id)));
     // The model of an agent needs its own answer.
     w.person(BIND_MODEL, &bind("1.1.0", "\"DIM-1\"", "DIM-1.value")).unwrap();
-    assert!(!w.bindings.answers_for(&w.models, "DIM-1", &model("1.1.0", false).digest()));
+    assert!(!w.bindings.answers_for(&w.models, "DIM-1", &model("1.1.0", false).digest(), None));
 }
 
 #[test]
@@ -507,6 +519,10 @@ fn an_input_never_comes_from_another_plan() {
                 limits_differ: false,
             })
         }
+        fn result_beside(&self, characteristic: &str, _: &ResultFacts) -> Result<ResultFacts, ResultsError> {
+            self.result(characteristic)
+        }
+
         fn result(&self, _: &str) -> Result<ResultFacts, ResultsError> {
             Err(ResultsError::ResultNotFound)
         }

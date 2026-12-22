@@ -203,7 +203,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             title: "Create report",
             description: "Creates a report with a new UUIDv7 ID and one empty page.",
             params: object(
-                &["title", "project"],
+                &["title"],
                 obj([
                     (
                         "title",
@@ -214,7 +214,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                             ("description", text("Report title; at most 4096 bytes of UTF-8, no NUL.")),
                         ]),
                     ),
-                    ("project", id("The open project.")),
+                    ("project", id("The project ID; the open project if absent.")),
                 ]),
             ),
             result: summary,

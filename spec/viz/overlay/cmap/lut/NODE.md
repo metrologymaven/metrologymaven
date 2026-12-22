@@ -37,8 +37,8 @@ The GPU side of colour maps, which only looks up colours. In stepped mode each v
 ## Requirements
 
 - **REQ-VIZ.OVERLAY.CMAP.LUT-001** In stepped mode, the colour of each vertex or point shall be the LUT entry at its kernel-supplied bin index, and no shader in the pass shall read deviation values.
-- **REQ-VIZ.OVERLAY.CMAP.LUT-002** In continuous mode, points whose kernel bin index is below-range or above-range shall be drawn with the end colour and the hatch pattern, regardless of their f32 display value.
-- **REQ-VIZ.OVERLAY.CMAP.LUT-003** No-data points (kernel no-data bin) shall be drawn in the palette's neutral no-data colour.
+- **REQ-VIZ.OVERLAY.CMAP.LUT-002** In continuous mode, points whose kernel bin index is below-range or above-range and whose value is not the edge itself shall be drawn with the end colour and the hatch pattern, regardless of their f32 display value (D-094: a kernel bin holds its upper edge, and a value at an edge is not beyond the range).
+- **REQ-VIZ.OVERLAY.CMAP.LUT-003** No-data points (kernel no-data bin) shall be drawn in the no-data colour of D-094, which differs from every colour of every shipped palette by at least 15 (CIE 1976) in normal, protan, deutan and tritan vision, and never in a colour of the palette.
 - **REQ-VIZ.OVERLAY.CMAP.LUT-004** On the probe set of fixture points, every probed pixel's colour shall equal the LUT entry for that point's kernel bin within the oracle tolerance, in both the GPU path and the CPU oracle.
 
 ## Acceptance criteria
@@ -46,7 +46,7 @@ The GPU side of colour maps, which only looks up colours. In stepped mode each v
 - **AC-1** Given fixture `fixtures/viz/devfield-10k` with `cmap-5bin` bins from the kernel, when rendered headlessly and probed at 500 known point pixels (`VIZ.RENDER.ORACLE` probe API), then every pixel equals the LUT entry of the point's bin.
 - **AC-2** Given the shader manifest, then the stepped pass's inputs contain the bin buffer and LUT and no value buffer.
 - **AC-3** Given continuous mode and points whose f32 copy lies inside range but whose kernel bin is above-range (edge-rounding case in the fixture), then they are drawn hatched as above-range.
-- **AC-4** Given no-data points, then they show the no-data colour.
+- **AC-4** Given no-data points, then they show the no-data colour of D-094, and a test compares that colour with every shipped palette in the four kinds of vision.
 
 ## Design
 
@@ -69,6 +69,8 @@ The GPU side of colour maps, which only looks up colours. In stepped mode each v
 ## Open questions
 
 - None blocking.
+- REQ-002 was changed with D-094, so that points and surfaces look the same at an edge.
+- REQ-003 and AC-4 were changed with D-094. They asked for the palette's neutral colour, which is the colour of the band around zero.
 
 ## Children
 

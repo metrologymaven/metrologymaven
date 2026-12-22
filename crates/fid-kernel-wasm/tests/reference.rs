@@ -12,7 +12,8 @@ fn reference_table_without_the_feature_is_the_kernels() {
     if cfg!(feature = "test-algorithms") {
         assert!(!reference.ids().is_empty());
     } else {
-        assert!(reference.ids().iter().all(|id| id.module == "fit"));
+        // The fits, and the operators of uncertainty models. No test algorithm.
+        assert!(reference.ids().iter().all(|id| ["fit", "unc"].contains(&id.module.as_str())));
         assert_eq!(respond(Some(&reference), CALL), (EXIT_KERNEL_ERROR, br#"{"error":"unknown_algorithm"}"#.to_vec()));
     }
     assert_eq!(respond(None, b"{}"), (EXIT_BAD_INPUT, br#"{"error":"malformed_call"}"#.to_vec()));

@@ -69,6 +69,7 @@ Renders an `operator-v1` descriptor's prompt, optional image and fields of type 
 ## Open questions
 
 - None blocking.
+- Partial build (2026-12-22): `fid-kiosk` module `steps::form` is `form`. AC-1 and AC-3 have passing tests; the prompt is handed on unchanged and marked untrusted. Open: images (AC-4), and what a window draws (AC-2, AC-5).
 
 ## Children
 

@@ -78,16 +78,45 @@ fn the_path_is_not_opened_again() {
 #[test]
 fn the_settings_of_this_computer() {
     let base = machine_base().unwrap();
-    assert!(matches!(checked(None, &base, true, ROOT), Ok(Some(_))), "{}: {:?}", base.display(), read());
+    let passed = checked(None, &base, true, sys::ADMINISTRATOR);
+    assert!(matches!(passed, Ok(Some(_))), "{}: {:?}", base.display(), read());
 }
 
-/// Until D-101 is built there, the answer is a refusal, also if there is no file.
-#[cfg(not(unix))]
+/// While the switch is off, the answer is a refusal, also if there is no file. When it is on, a computer
+/// without settings gives none and no refusal.
+#[cfg(windows)]
 #[test]
 fn the_settings_of_this_computer() {
-    let e = read().unwrap_err();
-    assert!(matches!(e, MachineSettingsRefused::NotChecked(_)), "{e}");
-    assert!(e.to_string().contains("is not used on Windows yet"), "{e}");
+    let (answer, file) = (read(), machine_config_dir().unwrap());
+    if !READ_ON_WINDOWS {
+        assert_eq!(answer, Err(MachineSettingsRefused::NotOnWindowsYet));
+    } else if !file.exists() && sys::former_file().is_none_or(|f| !f.exists()) {
+        assert_eq!(answer, Ok((file, None)));
+    }
+}
+
+/// The guide says what this version does on Windows.
+#[test]
+fn the_guide_and_the_switch_agree() {
+    let guide = include_str!("../../../../../docs/cli/first-project.md");
+    let not_yet = "Project folders cannot be approved on Windows yet";
+    assert_eq!(guide.contains(not_yet), !READ_ON_WINDOWS);
+    let e = MachineSettingsRefused::NotOnWindowsYet.to_string();
+    assert!(e.starts_with(not_yet) && e.ends_with("See docs/cli/first-project.md."), "{e}");
+}
+
+/// A file in the first folder has no say, but is not passed over in silence if there is no other.
+#[test]
+fn a_file_in_the_former_place_is_named() {
+    let t = Temp::new("former");
+    let (old, new) = (t.0.join("old.json"), t.file());
+    assert_eq!(check_former_place(None, &new), Ok(()));
+    assert_eq!(check_former_place(Some(old.clone()), &new), Ok(()));
+    std::fs::write(&old, OTHER).unwrap();
+    let e = check_former_place(Some(old.clone()), &new).unwrap_err();
+    assert_eq!(e, MachineSettingsRefused::FormerPlace(old.clone(), new.clone()));
+    let text = format!("{} is not used: the machine settings belong in {}. See", old.display(), new.display());
+    assert!(e.to_string().starts_with(&text), "{e}");
 }
 
 #[cfg(unix)]

@@ -2531,6 +2531,38 @@ fn network_permits_egress_invariants_and_system_hardening() {
     );
     assert_eq!(dialog_prompts.load(Ordering::SeqCst), 1, "bad destination must refuse before prompting");
 
+    // 6b. If the destinations cannot be read, the refusal gives the reason (D-101), for a send and for its
+    //     preview, and still prompts nobody.
+    struct RefusedDests;
+    impl fid_bus::DestinationsSource for RefusedDests {
+        fn load(&self) -> Result<fid_bus::Destinations, fid_bus::DestinationsError> {
+            Err(fid_bus::Destinations::from_value(&json("7")).unwrap_err())
+        }
+    }
+    let why = fid_bus::DestinationsSource::load(&RefusedDests).unwrap_err().to_string();
+    let prompts = Arc::new(AtomicUsize::new(0));
+    bus.set_egress(fid_bus::EgressConfig {
+        store: Arc::clone(&store),
+        destinations: Arc::new(RefusedDests),
+        transports: fid_bus::OwnedTransports {
+            network_root: Some(Arc::new(CountingTransport(Arc::clone(&transport_calls)))),
+            https: None,
+        },
+        approval_dialog: Some(Arc::new(CountingDialog {
+            prompts: Arc::clone(&prompts),
+            os_user: OsUser::new("alice").unwrap(),
+        })),
+    });
+    for dry_run in [false, true] {
+        let mut send = send_inv.clone();
+        send.dry_run = dry_run;
+        let call = Call { sessions: &sessions, channel: &gui, view: &v2, roots: &NoRoots };
+        let e = bus.execute(&call, &send).unwrap_err();
+        assert_eq!((e.code().to_string().as_str(), e.reason()), ("policy", "bad_destination"));
+        assert!(e.detail().as_untrusted_str().contains(&why), "{e:?}");
+    }
+    assert_eq!((prompts.load(Ordering::SeqCst), transport_calls.load(Ordering::SeqCst)), (0, 0));
+
     // 7. Pre-supplied EgressApproval via `execute_with_egress` works on dry_run (0 transport calls)
     //    and real send (1 transport call), and passing EgressApproval to a non-X1 command refuses.
     struct StaticDests(fid_bus::Destinations);
@@ -3061,6 +3093,53 @@ fn rebuild_hooks_accepts_agent_session_header_on_main_and_rejects_forged_coedite
     assert_eq!(branch_hook.branches().unwrap(), live_before, "failed rebuild must leave live BranchHook untouched");
 }
 
+/// A channel whose user asks to stop when the commit stage begins.
+struct StopsAtCommit<'a> {
+    channel: &'a TestChannel,
+    source: Arc<fid_bus::CancelSource>,
+}
+
+impl Channel for StopsAtCommit<'_> {
+    fn kind(&self) -> ChannelKind {
+        self.channel.kind()
+    }
+    fn authenticated_identity(&self) -> Option<Identity> {
+        self.channel.authenticated_identity()
+    }
+    fn session(&self) -> &SessionKey {
+        self.channel.session()
+    }
+    fn cancel(&self) -> fid_bus::CancelToken {
+        self.source.token()
+    }
+}
+
+struct AtCommit(Arc<fid_bus::CancelSource>);
+
+impl StageProbe for AtCommit {
+    fn enter(&self, stage: Stage) -> Result<(), BusError> {
+        if stage == Stage::Commit {
+            self.0.cancel();
+        }
+        Ok(())
+    }
+}
+
+/// A request to stop that comes after the handler still stops a project write. (What was already
+/// sent is recorded all the same: `egress_send_cancelled_outcome_commits_as_done`.)
+#[test]
+fn a_cancel_after_the_handler_commits_nothing() {
+    let mut h = harness("late-cancel");
+    let source = Arc::new(fid_bus::CancelSource::new());
+    h.bus.set_probe(Arc::new(AtCommit(Arc::clone(&source))));
+    let channel = StopsAtCommit { channel: &h.gui, source };
+    let view = View { head: h.head() };
+    let call = Call { sessions: &h.sessions, channel: &channel, view: &view, roots: &NoRoots };
+    assert_err(h.bus.execute(&call, &write("a", 1)), "cancelled", "requested");
+    assert_eq!(h.calls.load(Ordering::SeqCst), 1, "the handler ran");
+    assert_eq!(h.tail(), None);
+}
+
 struct CancellingTransport(Arc<AtomicUsize>);
 
 impl fid_bus::Transport for CancellingTransport {
@@ -3132,7 +3211,11 @@ fn egress_send_cancelled_outcome_commits_as_done() {
     });
 
     let mut sessions = SessionTable::new();
+    // A stop that comes after the send does not lose its record.
+    let source = Arc::new(fid_bus::CancelSource::new());
+    bus.set_probe(Arc::new(AtCommit(Arc::clone(&source))));
     let gui = channel(&mut sessions, "gui", "alice");
+    let gui = StopsAtCommit { channel: &gui, source };
     let dlg = CountingDialog { prompts: Arc::new(AtomicUsize::new(0)), os_user: OsUser::new("alice").unwrap() };
     let approval =
         fid_bus::EgressApproval::ask(&sessions, &gui, &dlg, &mut OneClock, art_digest, dests.lookup("share").unwrap())

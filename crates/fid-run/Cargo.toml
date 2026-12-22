@@ -16,6 +16,8 @@ fid-canon = { path = "../fid-canon" }
 # The journal's entry origin (kind, command, class, branch, adding stage) and `main`
 # (CORE.JRN.BR.NAME). Layer model; default features only (no storage).
 fid-journal = { path = "../fid-journal" }
+# The derived ID of a run's stage (CORE.PRJ.CONT.ID). Layer model.
+fid-project = { path = "../fid-project" }
 # Program documents, step IDs and part-family binding checks (AUTO.PROG.FMT, AUTO.PROG.FAMILY).
 # Layer services.
 fid-program = { path = "../fid-program" }
@@ -28,7 +30,7 @@ fid-types = { path = "../fid-types" }
 # Streaming SHA-256 of input datasets; the sha2 0.10 already in the lock (fid-canon, fid-io-reg).
 sha2 = "0.10"
 
-[dev-dependencies]
+# The CSV dialect of a batch's table (IO.RES.CSV). Layer services.
 fid-io-res = { path = "../fid-io-res" }
 
 [lints]

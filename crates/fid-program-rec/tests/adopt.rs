@@ -221,11 +221,12 @@ fn author(store: &mut ProvenanceStore, p: &Program, s: Uuid7, who: &Principal, e
     store.record_authorship(step(p, s), content(p, s), who, entry);
 }
 
-/// The AC-1 starting state: S1 by a person, S2 and S3 by an agent (entries 1, 2, 3).
+/// The AC-1 starting state: the header and S1 by a person, S2 and S3 by an agent (entries 1, 2, 3).
 fn mixed_store(table: &mut SessionTable, ex: &Expected, p: &Program) -> ProvenanceStore {
     let human = principal_as(table, PrincipalKind::Human, "bob");
     let agent = principal_as(table, PrincipalKind::Agent, "claude-client");
     let mut store = ProvenanceStore::new();
+    author(&mut store, p, p.program_id, &human, 0);
     author(&mut store, p, ex.step("S1"), &human, 1);
     author(&mut store, p, ex.step("S2"), &agent, 2);
     author(&mut store, p, ex.step("S3"), &agent, 3);
@@ -483,7 +484,7 @@ fn ac4_agent_edit_drops_adoption() {
     author(&mut store, &p, ex.step("S2"), &agent, 101);
     assert_eq!(store.unadopted_steps(&p), vec![ex.step("S2")]);
     // The agent's edit adds a record; it removes none.
-    assert_eq!((store.authorships().len(), store.adoptions().len()), (4, 2));
+    assert_eq!((store.authorships().len(), store.adoptions().len()), (5, 2));
     // A person editing S3 keeps it adopted; a person editing S2 settles it.
     author(&mut store, &p, ex.step("S3"), &human, 102);
     assert_eq!(store.unadopted_steps(&p), vec![ex.step("S2")]);
@@ -501,6 +502,8 @@ fn authorship_in_the_gap_before_its_content_commit() {
     let seen = draft();
     let landed = edited();
     let s3 = ex.step("S3");
+    let header = landed.program_id;
+    assert_eq!(content(&seen, header), content(&landed, header), "only a step's content differs");
     assert_ne!(content(&seen, s3), content(&landed, s3));
     let mut table = SessionTable::new();
     let mut store = mixed_store(&mut table, &ex, &seen);
@@ -541,6 +544,43 @@ fn order_is_the_journal_entry_not_arrival() {
     )
     .unwrap();
     assert_eq!(store.unadopted_steps(&p), vec![ex.step("S2"), ex.step("S3")]);
+}
+
+/// Decision D-080: what a program says outside its steps has an author too. Each change below by an
+/// agent leaves the steps adopted and the program itself unadopted, and a person's adoption of the
+/// program by its ID settles it. No change inside a step touches the header.
+#[test]
+fn the_header_and_the_step_order_need_adoption() {
+    let ex = Expected::load();
+    let mut p = draft();
+    p.params.push(BTreeMap::from([("default".to_owned(), CValue::Str("tight".into()))]));
+    let mut table = SessionTable::new();
+    let human = principal_as(&mut table, PrincipalKind::Human, "alice");
+    let agent = principal_as(&mut table, PrincipalKind::Agent, "claude-client");
+    type Change = fn(&mut Program);
+    let changes: [(&str, Change); 6] = [
+        ("default", |p| drop(p.params[0].insert("default".into(), CValue::Str("loose".into())))),
+        ("variant", |p| p.variants = Some(vec![BTreeMap::new()])),
+        ("variable", |p| p.variables.push(fid_program::VarDecl { name: "v".into(), ty: "integer".into() })),
+        ("element", |p| drop(p.meta.insert("recorded_elements".into(), CValue::Obj(BTreeMap::new())))),
+        ("order", |p| p.main.reverse()),
+        ("deletion", |p| drop(p.main.pop())),
+    ];
+    for (what, change) in changes {
+        let mut store = mixed_store(&mut table, &ex, &p);
+        for s in std::iter::once(p.program_id).chain(p.step_ids()) {
+            author(&mut store, &p, s, &human, 10);
+        }
+        assert!(store.unadopted_steps(&p).is_empty());
+        let mut changed = p.clone();
+        change(&mut changed);
+        author(&mut store, &changed, changed.program_id, &agent, 20);
+        assert_eq!(store.unadopted_steps(&changed), [changed.program_id], "{what}");
+        let (id, digest) = (changed.program_id.to_string(), changed.digest().unwrap());
+        let args = cli_args(&id, &id, digest.as_str());
+        run_cli(&human, &mut store, &OneProgram(changed.clone()), &mut Log::default(), &args).unwrap();
+        assert!(store.unadopted_steps(&changed).is_empty(), "{what}");
+    }
 }
 
 // ------------------------------------------------------------------ AC-5
@@ -668,7 +708,8 @@ fn unknown_provenance_is_unadopted() {
     let ex = Expected::load();
     let p = draft();
     let mut store = ProvenanceStore::new();
-    assert_eq!(store.unadopted_steps(&p), p.step_ids());
+    let whole: Vec<_> = std::iter::once(p.program_id).chain(p.step_ids()).collect();
+    assert_eq!(store.unadopted_steps(&p), whole);
     let script = ScriptId::new("never-seen").unwrap();
     assert!(store.unadopted_script(&script, &Digest::parse(&ex.s("script_v1")).unwrap()));
 

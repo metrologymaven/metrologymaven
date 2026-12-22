@@ -21,13 +21,15 @@ pub const MAX_MESSAGE_ELEMENTS: usize = 262_144;
 /// Maximum exact IEEE 754 safe integer magnitude (`2^53 - 1`) accepted for numeric IDs/tokens.
 const MAX_SAFE_INT: i64 = (1_i64 << 53) - 1;
 
-/// Standard JSON-RPC 2.0 error codes plus MCP `-32002` (not initialized).
+/// Standard JSON-RPC 2.0 error codes, `-32002` for a handshake client that has not finished its
+/// handshake (never sent by revision 2026-07-28), and the version error of that revision.
 pub const ERR_PARSE: i32 = -32700;
 pub const ERR_INVALID_REQUEST: i32 = -32600;
 pub const ERR_METHOD_NOT_FOUND: i32 = -32601;
 pub const ERR_INVALID_PARAMS: i32 = -32602;
 pub const ERR_INTERNAL: i32 = -32603;
 pub const ERR_NOT_INITIALIZED: i32 = -32002;
+pub const ERR_UNSUPPORTED_VERSION: i32 = -32022;
 
 /// Validated JSON-RPC 2.0 request ID (string or finite exact safe integer).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -170,9 +172,22 @@ pub(crate) fn ok_response(id: &RequestId, result: CValue) -> CValue {
 
 /// Builds a JSON-RPC 2.0 error response `{"error": {"code": ..., "message": ...}, "id": ..., "jsonrpc": "2.0"}`.
 pub(crate) fn error_response(id: Option<&RequestId>, code: i32, message: impl Into<String>) -> CValue {
+    error_with_data(id, code, message, None)
+}
+
+/// [`error_response`] with the member `data`.
+pub(crate) fn error_with_data(
+    id: Option<&RequestId>,
+    code: i32,
+    message: impl Into<String>,
+    data: Option<CValue>,
+) -> CValue {
     let mut err = BTreeMap::new();
     err.insert("code".to_string(), CValue::Num(f64::from(code)));
     err.insert("message".to_string(), CValue::Str(message.into()));
+    if let Some(data) = data {
+        err.insert("data".to_string(), data);
+    }
 
     let mut o = BTreeMap::new();
     o.insert("error".to_string(), CValue::Obj(err));
