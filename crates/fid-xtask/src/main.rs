@@ -181,6 +181,9 @@ fn main() -> ExitCode {
         Some("rel") if args.get(1).map(String::as_str) == Some("pkg-linux") => {
             fid_xtask::rel::pkg_linux::cli(&args[2..])
         }
+        Some("rel") if matches!(args.get(1).map(String::as_str), Some("promote-check" | "manifest" | "feed")) => {
+            fid_xtask::rel::channel::cli(&args[1..])
+        }
         Some("rel") if args.get(1).map(String::as_str) == Some("pkg-mac") => fid_xtask::rel::pkg_mac::cli(&args[2..]),
         Some("rel") if args.get(1).map(String::as_str) == Some("pkg-win") => fid_xtask::rel::pkg_win::cli(&args[2..]),
         _ => {
@@ -209,6 +212,7 @@ fn main() -> ExitCode {
             eprintln!("{}", fid_xtask::qual::vex::USAGE);
             eprintln!("{}", fid_xtask::qual::vuln_scan::USAGE);
             eprintln!("{}", fid_xtask::rel::gates::USAGE);
+            eprintln!("{}", fid_xtask::rel::channel::USAGE);
             eprintln!("{}", fid_xtask::rel::notes::USAGE);
             eprintln!("{}", fid_xtask::fmt::USAGE);
             eprintln!("{}", fid_xtask::lint_gate::USAGE);
