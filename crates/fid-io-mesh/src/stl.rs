@@ -998,8 +998,11 @@ impl Reader for StlReader {
             }
         }
 
-        let entity_name =
-            if decoded.header_text.len() == 0 { UntrustedText::new("stl-mesh") } else { decoded.header_text.clone() };
+        // The header of a binary file says which program wrote it, not what the part is.
+        let entity_name = match decoded.encoding {
+            StlEncoding::Ascii => decoded.header_text.clone(),
+            StlEncoding::Binary => UntrustedText::new(""),
+        };
         let payload = encode_staged_mesh_payload(&decoded.built.mesh);
         sink.add_entity(STL_ELEMENT_TYPE, &entity_name, &payload, Position::byte(0), report)?;
         Ok(())

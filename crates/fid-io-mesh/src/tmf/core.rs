@@ -14,6 +14,8 @@ pub const IDENTITY: Transform = [1., 0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0.]
 #[derive(Clone, Debug)]
 pub struct Item {
     pub object: u32,
+    /// The name of the object, or of the nearest one that holds it. Untrusted, empty when none has one.
+    pub name: Arc<str>,
     pub geometry: Arc<BuiltMesh>,
     /// Build transform and outward-to-inward component transforms, translations in m.
     pub frames: Vec<Transform>,
@@ -36,6 +38,7 @@ struct Component {
 }
 #[derive(Default)]
 struct Object {
+    name: Arc<str>,
     mesh: Option<Arc<BuiltMesh>>,
     parts: Vec<Component>,
 }
@@ -203,8 +206,10 @@ pub(super) fn read(data: &[u8], caller: Option<LengthUnit>, replace: bool, budge
                     ("model", "build") if resources && !built => built = true,
                     ("resources", "object") => {
                         current = object_id(&e, "id")?;
-                        budget.charge_alloc(256, at)?;
-                        if objects.insert(current, Object::default()).is_some() {
+                        let name = attr(&e, "name").unwrap_or_default().trim();
+                        budget.charge_alloc(256 + name.len() as u64, at)?;
+                        let object = Object { name: name.into(), ..Object::default() };
+                        if objects.insert(current, object).is_some() {
                             return Err("malformed".into());
                         }
                     }
@@ -280,8 +285,8 @@ pub(super) fn read(data: &[u8], caller: Option<LengthUnit>, replace: bool, budge
     let mut items: Vec<Item> = Vec::new();
     let mut placed = 0;
     for root in &build {
-        let mut pending = vec![(root, vec![], BTreeSet::new())];
-        while let Some((link, mut frames, mut visited)) = pending.pop() {
+        let mut pending = vec![(root, vec![], BTreeSet::new(), Arc::<str>::from(""))];
+        while let Some((link, mut frames, mut visited, mut name)) = pending.pop() {
             if frames.len() >= 64 {
                 return Err(Error::limit("depth"));
             }
@@ -291,6 +296,9 @@ pub(super) fn read(data: &[u8], caller: Option<LengthUnit>, replace: bool, budge
             let obj = objects.get(&link.object).ok_or("malformed")?;
             budget.charge_elements(1, Position::byte(0))?;
             frames.push(link.frame);
+            if !obj.name.is_empty() {
+                name = Arc::clone(&obj.name);
+            }
             if let Some(mesh) = &obj.mesh {
                 // A few objects that hold each other several times stand for any number of items.
                 placed += frames.len();
@@ -298,14 +306,14 @@ pub(super) fn read(data: &[u8], caller: Option<LengthUnit>, replace: bool, budge
                     return Err(Error::limit("elements"));
                 }
                 budget.charge_alloc(160 + frames.len() as u64 * 96, Position::byte(0))?;
-                items.push(Item { object: link.object, geometry: Arc::clone(mesh), frames });
+                items.push(Item { object: link.object, name, geometry: Arc::clone(mesh), frames });
             } else {
                 if obj.parts.is_empty() {
                     return Err("malformed".into());
                 }
                 budget.charge_alloc((256 + frames.len() as u64 * 192) * obj.parts.len() as u64, Position::byte(0))?;
                 for part in obj.parts.iter().rev() {
-                    pending.push((part, frames.clone(), visited.clone()));
+                    pending.push((part, frames.clone(), visited.clone(), Arc::clone(&name)));
                 }
             }
         }

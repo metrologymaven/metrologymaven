@@ -1847,8 +1847,7 @@ impl Reader for PlyReader {
             }
         }
 
-        let name = if type_id == PLY_POINT_SET_ELEMENT_TYPE { "ply-point-set" } else { "ply-mesh" };
-        sink.add_entity(type_id, &UntrustedText::new(name), &payload, Position::byte(0), report)?;
+        sink.add_entity(type_id, &UntrustedText::new(""), &payload, Position::byte(0), report)?;
         Ok(())
     }
 }

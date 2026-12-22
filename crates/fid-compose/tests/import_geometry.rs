@@ -702,3 +702,49 @@ fn an_export_without_a_unit_says_which_one_it_wrote() {
     }
     fs::remove_dir_all(base).unwrap();
 }
+
+/// An element is called what the file calls it, or else after the file. Its ID does not depend on that.
+#[test]
+fn imported_elements_have_readable_names() {
+    let base = start("import-names");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io");
+    let (points, triangles) = block(SIZE, 1);
+    fs::write(base.join("in/housing.stl"), stl(&points, &triangles)).unwrap();
+    fs::write(base.join("in/housing.ply"), ply(&points, &triangles)).unwrap();
+    fs::write(base.join("in/plain.obj"), "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
+    fs::write(base.join("in/named.obj"), "o Cover\nv 0 0 0\nv 1 0 0\nv 0 2 0\nf 1 2 3\n").unwrap();
+    let solid = "solid Left rib\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 3 0\nendloop\nendfacet\nendsolid\n";
+    fs::write(base.join("in/rib.stl"), solid).unwrap();
+    for (from, to) in [
+        ("mesh/tmf/names.3mf", "parts.3mf"),
+        ("mesh/tmf/two_items_transformed.3mf", "pair.3mf"),
+        ("cloud/las/cmd/small_mm.las", "hall.las"),
+        ("cloud/e57/read/two_scans.e57", "two.e57"),
+    ] {
+        fs::copy(fixtures.join(from), base.join("in").join(to)).unwrap();
+    }
+    let mm = ("unit", s("mm"));
+    let names = |command: &str, file: &str, unit: bool| -> Vec<String> {
+        let mut params = vec![("source", s(&format!("root:src/{file}")))];
+        params.extend(unit.then(|| mm.clone()));
+        let made = commit(&base, command, &params);
+        let listed = call(&base, "project.list_elements@1", &[]).result.unwrap();
+        let name = |id: &V| {
+            let V::Str(id) = id else { panic!("{id:?}") };
+            let row = list(&listed, "elements").iter().find(|e| text_at(e, &["id"]).as_ref() == Some(id)).unwrap();
+            text_at(row, &["name"]).or_else(|| text_at(row, &["name", "text"])).unwrap()
+        };
+        list(&made, "elements").iter().map(name).collect()
+    };
+    assert_eq!(names("import.mesh_stl@1", "housing.stl", true), ["housing.stl"]);
+    assert_eq!(names("import.mesh_stl@1", "rib.stl", true), ["Left rib"]);
+    assert_eq!(names("import.mesh_ply@1", "housing.ply", true), ["housing.ply"]);
+    assert_eq!(names("import.mesh_obj@1", "plain.obj", true), ["plain.obj"]);
+    assert_eq!(names("import.mesh_obj@1", "named.obj", true), ["Cover"]);
+    assert_eq!(names("import.mesh_3mf@1", "parts.3mf", false), ["parts.3mf", "Bolt M8 1", "Bolt M8 2", "Bracket"]);
+    assert_eq!(names("import.mesh_3mf@1", "pair.3mf", false), ["pair.3mf 1", "pair.3mf 2"]);
+    assert_eq!(names("import.cloud_las@1", "hall.las", false), ["hall.las"]);
+    let scans = names("import.cloud_e57@1", "two.e57", false);
+    assert!(scans.len() == 2 && scans[0] != scans[1] && scans.iter().all(|n| !n.is_empty()), "{scans:?}");
+    fs::remove_dir_all(base).unwrap();
+}

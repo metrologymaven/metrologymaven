@@ -179,7 +179,18 @@ impl import::Reader for Codec {
         if model.ignored_extensions > 0 {
             report.count(&TypeName::new("mesh.ignored_extension").map_err(|_| bad("type"))?, model.ignored_extensions);
         }
-        for (i, item) in model.items.iter().enumerate() {
+        let mut times = std::collections::BTreeMap::<&str, u64>::new();
+        for item in &model.items {
+            *times.entry(&item.name).or_default() += 1;
+        }
+        let mut seen = std::collections::BTreeMap::<&str, u64>::new();
+        for item in &model.items {
+            // An object that is placed several times has a number for each place.
+            let nth = seen.entry(&item.name).or_default();
+            *nth += 1;
+            let several = !item.name.is_empty() && times.get(&*item.name).is_some_and(|n| *n > 1);
+            let name = if several { format!("{} {nth}", item.name) } else { item.name.to_string() };
+            let name = UntrustedText::new(&name);
             // Each occurrence owns a frame chain. The payload embeds the
             // untransformed object mesh in metres, not a world-space copy.
             let at = Position::byte(0);
@@ -198,7 +209,7 @@ impl import::Reader for Codec {
             bytes.extend(crate::stl::encode_staged_mesh_payload(&item.geometry.mesh));
             report.count(&TypeName::new("mesh.vertex").map_err(|_| bad("type"))?, item.geometry.counts.vertices);
             report.count(&TypeName::new("mesh.face").map_err(|_| bad("type"))?, item.geometry.counts.faces);
-            sink.add_entity("geo.mesh", &UntrustedText::new(&format!("3mf-{}-{i}", item.object)), &bytes, at, report)?;
+            sink.add_entity("geo.mesh", &name, &bytes, at, report)?;
         }
         Ok(())
     }
@@ -320,7 +331,7 @@ pub fn export_ids(p: &export::ExportParams) -> &[String] {
 pub fn item_of(source: crate::staged::Staged) -> TmfResult<Item> {
     match source.into_built() {
         crate::BuiltGeometry::Mesh(mesh) => {
-            Ok(Item { object: 1, geometry: std::sync::Arc::new(mesh), frames: vec![IDENTITY] })
+            Ok(Item { object: 1, name: "".into(), geometry: std::sync::Arc::new(mesh), frames: vec![IDENTITY] })
         }
         crate::BuiltGeometry::PointSet(_) => Err("mesh_required".into()),
     }
@@ -358,5 +369,5 @@ pub fn decode_item(mut bytes: &[u8], budget: &mut Budget) -> TmfResult<Item> {
         crate::SourcePrecision::F64,
         budget,
     )?;
-    Ok(Item { object, frames, geometry: std::sync::Arc::new(geometry) })
+    Ok(Item { object, name: "".into(), frames, geometry: std::sync::Arc::new(geometry) })
 }

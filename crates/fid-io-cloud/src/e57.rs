@@ -358,6 +358,11 @@ fn cartesian([range, azimuth, elevation]: [f64; 3]) -> Result<[f64; 3], &'static
     Ok([flat * num(f::cos(azimuth))?, flat * num(f::sin(azimuth))?, range * num(f::sin(elevation))?])
 }
 
+/// What a scan without a name is called: the number is the one that selects it.
+fn unnamed(file: &str, index: usize) -> String {
+    format!("{file} scan {index}").trim_start().to_string()
+}
+
 fn code(name: &'static str) -> Result<Code, IoError> {
     Code::new(name).map_err(|_| IoError::Malformed { at: Position::byte(0), reason: "report_code" })
 }
@@ -470,7 +475,7 @@ impl Reader for E57Reader {
             let named = scan.name.as_ref().map(|n| n.raw()).filter(|n| !n.is_empty());
             let entity = Entity {
                 place: Some(index as u64),
-                name: UntrustedText::new(named.map_or_else(|| format!("scan {index}"), str::to_string).as_str()),
+                name: UntrustedText::new(&named.map_or_else(|| unnamed(sink.file_label(), index), str::to_string)),
                 labels: None,
                 meta: CloudMeta {
                     pose,

@@ -48,3 +48,9 @@ levels = range(2, 64)
 chain = ''.join(f'<object id="{i}"><components>' + f'<component objectid="{i - 1}"/>' * (2 if i < 24 else 1)
                 + '</components></object>' for i in levels)
 make('component_bomb', extra=chain, build='<item objectid="63"/>')
+
+# An object without a name, a named one placed twice, and a named group of the first.
+named = mesh.replace('id="1"', 'id="2" name="Bolt M8"')
+group = '<object id="3" name="Bracket"><components><component objectid="1"/></components></object>'
+make('names', extra=named + group,
+     build=''.join(f'<item objectid="{i}"/>' for i in (1, 2, 2, 3)))

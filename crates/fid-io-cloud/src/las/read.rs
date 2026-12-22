@@ -224,7 +224,7 @@ impl Reader for LasPoints {
         };
         doc::stage(points, sink, report, |_| Entity {
             place: None,
-            name: UntrustedText::new("points"),
+            name: UntrustedText::new(""),
             labels: None,
             meta: meta.clone(),
         })?;

@@ -324,7 +324,7 @@ impl Reader for AsciiReader {
         if total == 0 {
             return Err(IoError::Malformed { at: end, reason: "no_points" });
         }
-        let name = UntrustedText::new(if role == Role::Nominal { "nominal points" } else { "measured points" });
+        let name = UntrustedText::new("");
         doc::stage(points, sink, report, |_| Entity {
             place: None,
             name: name.clone(),

@@ -423,6 +423,35 @@ pub struct StagedEntity {
     pub payload: Digest,
     /// Its place in the file, which its ID comes from.
     pub index: u64,
+    /// Whether the file has no name for it, so that its name is that of the file.
+    unnamed: bool,
+}
+
+/// The name of the file at `source`, as the name of an element. Characters that a name cannot hold are
+/// left out. Empty when nothing is left.
+fn file_label(source: &str) -> String {
+    let name = std::path::Path::new(source).file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
+    let kept: String = name.chars().filter(|c| !fid_types::text::is_forbidden_char(*c)).take(MAX_LABEL_CHARS).collect();
+    // A name that is not in NFC loses the characters outside ASCII.
+    match ElementName::new(&kept) {
+        Ok(_) => kept,
+        Err(_) => kept.chars().filter(char::is_ascii).collect(),
+    }
+}
+
+/// Room for a space and a number after the name of a file.
+const MAX_LABEL_CHARS: usize = MAX_NAME_CHARS - 24;
+
+/// Numbers the elements that are called after the file, when there are several.
+fn number_unnamed(entities: &mut [StagedEntity]) -> Result<(), ImportError> {
+    if entities.iter().filter(|e| e.unnamed).count() < 2 {
+        return Ok(());
+    }
+    for (i, e) in entities.iter_mut().filter(|e| e.unnamed).enumerate() {
+        let name = format!("{} {}", e.name.as_untrusted_str(), i.saturating_add(1));
+        e.name = ElementName::new(&name).map_err(|_| ImportError::Internal("numbered name"))?;
+    }
+    Ok(())
 }
 
 /// A fault injected for the conformance kit and tests (feature `test-hooks`): the real
@@ -507,6 +536,7 @@ pub struct StageSink<'s, 'b> {
     cancel: Option<&'s AtomicBool>,
     hooks: Hooks,
     cancelled: bool,
+    file_label: String,
 }
 
 impl fmt::Debug for StageSink<'_, '_> {
@@ -516,6 +546,11 @@ impl fmt::Debug for StageSink<'_, '_> {
 }
 
 impl<'s> StageSink<'s, '_> {
+    /// The name of the file without its folder, for what the file itself gives no name.
+    pub fn file_label(&self) -> &str {
+        &self.file_label
+    }
+
     /// The caller's requested length unit, for readers that materialise SI geometry before staging.
     pub fn caller_unit(&self) -> Option<LengthUnit> {
         self.caller_unit
@@ -544,7 +579,8 @@ impl<'s> StageSink<'s, '_> {
     /// The payload goes to the store (hashed only on a dry run). The entity and its texts and
     /// payload are charged to the budget first ([`entity_cost`], one element). A name that
     /// cannot be an element name keeps the entity under `unnamed-<index>`, with a report
-    /// warning holding the position, the reason and the original text.
+    /// warning holding the position, the reason and the original text. An empty name says that the
+    /// file has none: the entity is called after the file, with a number when there are several.
     ///
     /// The ID of the entity comes from its position among those staged. A reader that can leave
     /// something out of the import uses [`Self::add_entity_at`].
@@ -588,8 +624,12 @@ impl<'s> StageSink<'s, '_> {
         }
         let kind =
             TypeName::new(type_id).map_err(|_| IoError::Malformed { at, reason: "entity type is not a type name" })?;
+        let unnamed = name.raw().trim().is_empty() && !self.file_label.is_empty();
+        let after_file = UntrustedText::new(&self.file_label);
+        let name = if unnamed { &after_file } else { name };
         let placeholder = format!("{PLACEHOLDER_PREFIX}{n}");
-        let text = len64(name.raw().len().max(placeholder.len())).saturating_add(len64(type_id.len()));
+        let text =
+            len64(name.raw().len().saturating_add(24).max(placeholder.len())).saturating_add(len64(type_id.len()));
         let budget = self.src.budget_mut();
         budget.charge_elements(1, at)?;
         budget.charge_alloc(entity_cost(text, size), at)?;
@@ -607,7 +647,7 @@ impl<'s> StageSink<'s, '_> {
             None => content_address(payload).ok_or(IoError::Malformed { at, reason: "payload address" })?,
         };
         self.entities.try_reserve(1).map_err(|_| IoError::Io { kind: io::ErrorKind::OutOfMemory, at })?;
-        self.entities.push(StagedEntity { type_id: type_id.to_string(), name: element_name, payload, index });
+        self.entities.push(StagedEntity { type_id: type_id.to_string(), name: element_name, payload, index, unnamed });
         report.count(&kind, 1);
         if self.hooks.cancel_after(len64(self.entities.len())) {
             self.cancelled = true;
@@ -1430,6 +1470,7 @@ fn prepare_with<R: Reader + ?Sized>(
         cancel: env.cancel,
         hooks: env.hooks,
         cancelled: false,
+        file_label: file_label(&params.source),
     };
     let r = reader.read(&options, &mut sink, &mut report);
     if sink.cancelled || is_set(env.cancel) {
@@ -1443,7 +1484,8 @@ fn prepare_with<R: Reader + ?Sized>(
         Err(e @ (IoError::LimitExceeded { .. } | IoError::Io { .. })) => return Err(e.into()),
         Err(e) => return Err(ImportError::Reader(e)),
     }
-    let StageSink { src, blobs, entities, parts, report_only, declared_unit, format_version, declared, .. } = sink;
+    let StageSink { src, blobs, mut entities, parts, report_only, declared_unit, format_version, declared, .. } = sink;
+    number_unnamed(&mut entities)?;
     let dry_run = params.dry_run || report_only;
     let blobs = blobs.filter(|_| !dry_run);
     let (digest, mut budget) = finished(env, src.finish())?;
@@ -1769,6 +1811,19 @@ impl<R: Reader> ImportRun for ImportCommand<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_name_of_a_file_is_an_element_name() {
+        assert_eq!(file_label("root://in/a/part 1.stl"), "part 1.stl");
+        assert_eq!(file_label("/home/me/Gehäuse.ply"), "Gehäuse.ply");
+        // A control character, a direction override, and an accent that is not composed.
+        assert_eq!(file_label("root://in/a\u{7}b\u{202e}c.stl"), "abc.stl");
+        assert_eq!(file_label("root://in/e\u{301}.stl"), "e.stl");
+        let long = file_label(&"x".repeat(5000));
+        assert_eq!(long.len(), MAX_LABEL_CHARS);
+        assert!(ElementName::new(&format!("{long} {MAX_IMPORT_ENTITIES}")).is_ok());
+        assert_eq!(file_label(""), "");
+    }
 
     #[test]
     fn staged_entity_cost_covers_its_size() {
