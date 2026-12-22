@@ -51,7 +51,12 @@ fn rim(v: Varying, n: vec3f) -> f32 {
     let d=-(v.local+camera.eye_offset.xyz);
     let to_eye=vec3f(dot(d,camera.right.xyz),dot(d,camera.up.xyz),-dot(d,camera.forward.xyz));
     let facing=select(n.z,dot(n,normalize(to_eye)),camera.screen.z>0.);
-    return smoothstep(0.5,3.,abs(facing)/max(fwidthFine(facing),0.0000001));
+    // Smoothed normals can turn away in the middle of a face that does not: the face itself must be
+    // seen nearly edge-on.
+    let face=normalize(cross(dpdxFine(v.local),dpdyFine(v.local)));
+    let eye=select(-camera.forward.xyz,normalize(d),camera.screen.z>0.);
+    let line=smoothstep(0.5,3.,abs(facing)/max(fwidthFine(facing),0.0000001));
+    return select(line,1.,abs(dot(face,eye))>0.2);
 }
 fn shade(v: Varying) -> vec4f {
     let mode=v.info.z;
@@ -69,10 +74,10 @@ fn shade(v: Varying) -> vec4f {
     rgb*=select(1.,0.2,hatch);
     // Bit 5: no data, chequered.
     let blank=(v.info.w&32u)!=0u && (u32(v.pos.x)/4u+u32(v.pos.y)/4u)%2u==0u;
-    rgb=select(rgb,vec3f(0.8),blank);
+    rgb=select(rgb,vec3f(0.11697067),blank); // NO_DATA_SECOND of fid-view-state
     let lit=select(rgb*(0.35+0.65*max(0.,n.z)),rgb,unlit);
     switch mode {
-        case 0u: {rgb=lit;}
+        case 0u: {rgb=mix(vec3f(0.02),lit,min(edge,select(1.,rim(v,n),unlit)));}
         case 1u: {rgb=mix(vec3f(0.02),lit,min(edge,select(1.,rim(v,n),unlit)));}
         case 2u: {rgb=mix(rgb,vec3f(0.),edge);}
         case 3u: {rgb=mix(vec3f(0.02),vec3f(0.89),edge);}

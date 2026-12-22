@@ -10,7 +10,7 @@ use crate::DesktopError;
 use crate::{names, triad};
 use fid_bus_api::PortKind;
 use fid_canon::CValue;
-use fid_compose::{DisplayFrame, Displays, HostError, InProcessHost, KeyRow, ProjectRef, NO_DATA_COLOUR};
+use fid_compose::{DisplayFrame, Displays, HostError, InProcessHost, KeyRow, ProjectRef, NO_DATA_COLOURS};
 use fid_geo_frame::{FrameId, FrameTree};
 use fid_render::scene::idtab::Slot;
 use fid_shell::{
@@ -132,8 +132,8 @@ struct ViewportText {
     running: MessageId,
     wait: MessageId,
     cancel: MessageId,
-    /// Title, above, at, below, between, with a count, no value.
-    key: [MessageId; 7],
+    /// Title, above, at, below, up to, between, with a count, no value.
+    key: [MessageId; 8],
 }
 
 /// An open project, its panels and its camera. It draws nothing on a screen itself:
@@ -977,8 +977,9 @@ impl Session {
                         let how = if r.hatched { Pattern::Hatched } else { Pattern::Plain };
                         samples.extend(hex(r.colour).map(|c| (format!("viz.viewport/{id}_bin_{i}"), (c, how))));
                     }
-                    let none = hex(NO_DATA_COLOUR).map(|c| (c, Pattern::NoData));
-                    samples.extend(none.map(|s| (format!("viz.viewport/{id}_no_data"), s)));
+                    if let [Some(first), Some(second)] = NO_DATA_COLOURS.map(hex) {
+                        samples.insert(format!("viz.viewport/{id}_no_data"), (first, Pattern::NoData(second)));
+                    }
                 }
             }
             panels.insert(meta.id, PanelContent { title, nodes, scroll, samples });
@@ -1678,6 +1679,7 @@ fn viewport_panel(chrome: Arc<Mutex<ViewportChrome>>) -> Result<PanelDecl, Deskt
             msg("desktop.key.above")?,
             msg("desktop.key.at")?,
             msg("desktop.key.below")?,
+            msg("desktop.key.up_to")?,
             msg("desktop.key.between")?,
             msg("desktop.key.count")?,
             msg("desktop.key.no_data")?,
@@ -1752,7 +1754,7 @@ fn hex([r, g, b]: [u8; 3]) -> Option<Rgb8> {
 }
 
 fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d, id: &str) {
-    let [title, above, at, below, between, counted, no_data] = &text.key;
+    let [title, above, at, below, up_to, between, counted, no_data] = &text.key;
     let title = ui.message(
         title,
         &Args::new().with_text("scan", &key.scan).with_text("name", &key.name).with_text("unit", key.unit),
@@ -1773,7 +1775,9 @@ fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d, id: &str) {
                 args
             };
             let range = match (&row.from, &row.to) {
-                (None, _) => below,
+                // A kernel bin holds its upper edge; what is beyond a ramp does not.
+                (None, _) if row.hatched => below,
+                (None, _) => up_to,
                 (_, None) => above,
                 (Some(a), Some(b)) if a == b => at,
                 _ => between,

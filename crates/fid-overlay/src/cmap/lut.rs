@@ -1,6 +1,6 @@
 //! Colour-map display streams. The kernel alone supplies classifications.
 //! The renderer uploads these bytes to the sRGB texture on the point pass.
-use super::spec::{to_band_set, Catalogue, ColorMapSpec, Mode, Palette};
+use super::spec::{to_band_set, Catalogue, ColorMapSpec, Mode};
 use fid_render::lod::{
     attr::{Attributes, Material},
     raster::Chunk,
@@ -30,8 +30,7 @@ fn decode(s: &str) -> Result<Rgba> {
 }
 
 /// One LUT and a verified binding to one specific field and set of bands.
-/// Palette catalogue v1 has a neutral centre but no separate no-data token.
-/// Use the CVD centre consistently for all ramps, including sequential ones.
+/// The last entry is the colour of points without data, which no palette has (D-094).
 pub struct Lut {
     palette: Vec<Rgba>,
     count: u16,
@@ -51,12 +50,11 @@ impl Lut {
         {
             return Err(Error::InvalidPalette);
         }
-        let cvd = catalogue.colours(&Palette { id: "pal.step.cvd".into(), version: 1 }).ok_or(Error::InvalidPalette)?;
-        let neutral = decode(cvd.get(cvd.len() / 2).ok_or(Error::InvalidPalette)?)?;
+        let [r, g, b] = super::shade::NO_DATA_POINT;
         let count = palette.len() as u16;
         let first = *palette.first().ok_or(Error::InvalidPalette)?;
         let last = *palette.last().ok_or(Error::InvalidPalette)?;
-        palette.extend([first, last, neutral]);
+        palette.extend([first, last, [r, g, b, 255]]);
         Ok(Self { palette, count, mode: input.mode, bands: bands.digest(), field, edges: bands.boundaries().to_vec() })
     }
     pub fn swatches(&self) -> &[Rgba] {

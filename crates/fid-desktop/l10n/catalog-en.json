@@ -22,6 +22,7 @@
     "desktop.key.missing": "Enlarge the view to see every colour key",
     "desktop.key.no_data": "No value: {count} points",
     "desktop.key.title": "{scan}: {name} ({unit})",
+    "desktop.key.up_to": "Up to {to}",
     "desktop.kind.alignment": "Alignment",
     "desktop.kind.cad": "CAD body",
     "desktop.kind.cloud": "Point cloud",

@@ -105,7 +105,7 @@ pub fn sphere(eye: Point) -> Mesh {
         for i in 0..48_u32 {
             // Each pole is one point.
             let at = |i: u32, j: u32| if j == 0 || j == 24 { j * 48 } else { j * 48 + i % 48 };
-            let (paint, colour) = if j < 4 { (Paint::NoData, [0.53, 0., 0.53]) } else { (Paint::Flat, [0.91; 3]) };
+            let (paint, colour) = if j < 4 { (Paint::NoData, [0.; 3]) } else { (Paint::Flat, [0.91; 3]) };
             let faces = [[at(i, j), at(i, j + 1), at(i + 1, j + 1)], [at(i, j), at(i + 1, j + 1), at(i + 1, j)]];
             // The two rows at the poles have one triangle for each step.
             for (corners, _) in faces.into_iter().zip([j < 23, j > 0]).filter(|(_, real)| *real) {

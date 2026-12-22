@@ -5,7 +5,7 @@ use fid_types::Digest;
 pub use fid_view_state::draw::MeshDisplayMode;
 use fid_view_state::draw::{cross, dot, sub, unit, Mesh, Point, Triangle};
 use fid_view_state::state::{Camera, Projection};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ShadeStats {
@@ -91,6 +91,15 @@ impl EdgeCache {
         }
         let mut edges = BTreeMap::new();
         let mut normals = Vec::with_capacity(mesh.triangles.len());
+        // A crease has a vertex for each side at one place, so neighbours are found by place.
+        let mut places: HashMap<[u64; 3], u32> = HashMap::with_capacity(mesh.vertices.len());
+        let place: Vec<u32> = mesh
+            .vertices
+            .iter()
+            .zip(0..)
+            .map(|(v, i)| *places.entry(v.position.map(|x| (x + 0.).to_bits())).or_insert(i))
+            .collect();
+        let mut sides: HashMap<[u32; 2], (usize, usize)> = HashMap::with_capacity(mesh.triangles.len() * 2);
         let mut beside = vec![[u32::MAX; 3]; mesh.triangles.len()];
         for (at, t) in mesh.triangles.iter().enumerate() {
             let [a, b, c] = mesh.triangle(t).ok_or(Error::MeshTooLarge)?.map(|v| v.position);
@@ -100,20 +109,21 @@ impl EdgeCache {
                 let mut pair = [t.corners[i], t.corners[(i + 1) % 3]];
                 pair.sort();
                 let side = (at, (i + 2) % 3);
-                let e = edges.entry(pair).or_insert((normal, 0usize, false, side));
-                if e.1 == 1 {
-                    let other = e.3;
+                let mut here = pair.map(|v| place.get(v as usize).copied().unwrap_or(v));
+                here.sort();
+                if let Some(other) = sides.remove(&here) {
                     beside[at][side.1] = u32::try_from(other.0).unwrap_or(u32::MAX);
                     beside[other.0][other.1] = u32::try_from(at).unwrap_or(u32::MAX);
+                } else {
+                    sides.insert(here, side);
                 }
+                let e = edges.entry(pair).or_insert((normal, 0usize, false));
                 e.1 += 1;
                 e.2 |= dot(e.0, normal) <= 30f64.to_radians().cos();
             }
         }
-        let features = edges
-            .into_iter()
-            .filter_map(|(pair, (_, count, sharp, _))| (count == 1 || sharp).then_some(pair))
-            .collect();
+        let features =
+            edges.into_iter().filter_map(|(pair, (_, count, sharp))| (count == 1 || sharp).then_some(pair)).collect();
         Ok(slot.or_insert(Edges { features, normals, beside }))
     }
 }

@@ -113,11 +113,12 @@ pub(super) fn prepare(
         }
         let mode = mesh.mode;
         let lines = matches!(mode, MeshDisplayMode::ShadedEdges | MeshDisplayMode::HiddenLine);
-        let edges = if lines { Some(edges.edges_at(place, mesh)?) } else { None };
-        let features = edges.map(|e| e.features.as_slice()).unwrap_or_default();
-        // Unlit colours show no shape, so the outline is drawn too.
+        // Unlit colours show no shape, so their outline is drawn, with the other lines or alone.
         let unlit = mesh.triangles.iter().any(|t| t.paint != Paint::Lit);
-        let outline = edges.filter(|_| unlit).map(|e| e.outline(mesh, &view.camera)).unwrap_or_default();
+        let outlined = unlit && matches!(mode, MeshDisplayMode::Shaded | MeshDisplayMode::ShadedEdges);
+        let edges = if lines || outlined { Some(edges.edges_at(place, mesh)?) } else { None };
+        let features = edges.filter(|_| lines).map(|e| e.features.as_slice()).unwrap_or_default();
+        let outline = edges.filter(|_| outlined).map(|e| e.outline(mesh, &view.camera)).unwrap_or_default();
         let mut verts = Vec::new();
         let mut current = centre;
         for (at, t) in mesh.triangles.iter().enumerate() {

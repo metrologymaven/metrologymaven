@@ -423,7 +423,7 @@ fn the_colour_key_shows_the_edges_and_counts_of_the_kernel_bins() {
     let ranges: Vec<&str> = texts.iter().map(|t| t.split(':').next().unwrap()).collect();
     assert_eq!(
         ranges,
-        ["Below -0.5000", "-0.5000 to -0.2000", "-0.2000 to 0.2000", "0.2000 to 0.5000", "Above 0.5000"]
+        ["Up to -0.5000", "-0.5000 to -0.2000", "-0.2000 to 0.2000", "0.2000 to 0.5000", "Above 0.5000"]
     );
     let count =
         |t: &str| -> u64 { t.split(": ").nth(1).unwrap().split(' ').next().unwrap().replace(',', "").parse().unwrap() };

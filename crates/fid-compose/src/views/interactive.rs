@@ -4,6 +4,7 @@ use super::*;
 use fid_geo_cmd::{geometry::bus::GeometryHost, TreeEntry};
 use fid_geo_types::GeometryElement;
 use fid_journal_cmd::BranchSource;
+use fid_overlay::cmap::shade::{Pattern, Shade, NEIGHBOUR_COLOUR};
 use fid_pick::{Frame, Target, Targets};
 use fid_render::{
     headless::{render_offscreen, Options},
@@ -31,7 +32,7 @@ mod colour;
 mod display;
 mod document;
 mod points;
-pub use colour::{KeyRow, Made, MappedField, NO_DATA_COLOUR};
+pub use colour::{KeyRow, Made, MappedField};
 pub use display::{DisplayFrame, Displays};
 
 struct Interactive {
@@ -68,18 +69,15 @@ fn samples(element: &GeometryElement) -> u64 {
     }
 }
 
-/// The colour of a body, and of a body beside one with a colour map: a muted violet, far from the
-/// colours of every shipped palette in any light, so that it is not read as a deviation (linear
-/// RGB).
+/// The colour of a body (linear RGB). Beside a mapped one it has `NEIGHBOUR_COLOUR`.
 const BODY: [f32; 3] = [0.3, 0.65, 0.9];
-pub(crate) const BESIDE_MAP: [f32; 3] = [0.352, 0.216, 0.392];
 
 fn scene(targets: &Targets, colours: &colour::Colours) -> Result<(Scene, IdTable), BusError> {
     let mut table = IdTable::new();
     let mut scene = Scene::default();
     for (&entity, t) in targets {
         let rid = table.register(Some(Identity::Entity(entity))).map_err(|_| invalid("TooManyEntities"))?.get();
-        let colour = if colours.is_empty() { BODY } else { BESIDE_MAP };
+        let colour = if colours.is_empty() { BODY } else { colour::rgb(NEIGHBOUR_COLOUR) };
         // A field measured on other samples than these is not drawn on them.
         let samples = samples(&t.geometry);
         let mapped = colours.get(&entity).filter(|c| c.len() as u64 == samples);
@@ -88,9 +86,9 @@ fn scene(targets: &Targets, colours: &colour::Colours) -> Result<(Scene, IdTable
             Ok(Sprite {
                 id: [rid, u32::try_from(i).map_err(|_| invalid("TooManyPoints"))?],
                 position: position.ok_or_else(|| invalid("InvalidGeometry"))?,
-                colour: tint(i).map_or(colour, colour::Sample::point),
+                colour: tint(i).map_or(colour, colour::point),
                 // A point is too small for a pattern, so one without data is larger.
-                size_px: if tint(i).is_some_and(|s| s.paint == Paint::NoData) { 11 } else { 5 },
+                size_px: if tint(i).is_some_and(|s| s.pattern == Pattern::NoData) { 11 } else { 5 },
             })
         };
         match &t.geometry {
@@ -118,12 +116,12 @@ fn scene(targets: &Targets, colours: &colour::Colours) -> Result<(Scene, IdTable
                         });
                     }
                     // A triangle has one colour: that of its worst corner.
-                    let worst = colour::Sample::worst(c.iter().filter_map(|&at| tint(u64::from(at))));
+                    let worst = Shade::worst(c.iter().filter_map(|&at| tint(u64::from(at))));
                     triangles.push(Triangle {
                         corners: shown,
                         id: [rid, narrow(i as u64)?],
-                        colour: worst.map_or(colour, |s| s.colour),
-                        paint: worst.map_or(Paint::Lit, |s| s.paint),
+                        colour: worst.map_or(colour, |s| colour::rgb(s.colour)),
+                        paint: worst.map_or(Paint::Lit, colour::paint),
                     });
                 }
                 scene.meshes.push(Mesh {

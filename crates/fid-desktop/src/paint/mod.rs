@@ -86,7 +86,8 @@ pub enum Pattern {
     Plain,
     /// Beyond the range of the map.
     Hatched,
-    NoData,
+    /// Chequered with this second colour.
+    NoData(Rgb8),
 }
 
 /// The content of one panel.

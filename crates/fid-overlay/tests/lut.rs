@@ -25,6 +25,8 @@ use std::collections::BTreeSet;
 mod common;
 use common::TestDispatch;
 
+/// The colour that no palette has (D-094), not the band around zero.
+const NO_DATA_RGBA: [u8; 4] = [0x30, 0x30, 0x30, 255];
 const FIVE: &str = include_str!("../../../fixtures/viz/devfield-10k/cmap-5bin.json");
 fn setup(values: &[f64], status: &[DevStatus], continuous: bool) -> (Lut, Binned) {
     let catalogue = Catalogue::shipped(Resolution::FiveStepCvd).unwrap();
@@ -72,7 +74,7 @@ fn stepped_500_kernel_probes_match_reference_swatches_and_gpu() {
     let swatches =
         [[1, 70, 140, 255], [103, 163, 224, 255], [245, 245, 245, 255], [225, 153, 86, 255], [135, 61, 2, 255]];
     assert_eq!(lut.swatches()[..5], swatches);
-    let expected = |i: usize| if bins.bins[i] == NO_DATA { swatches[2] } else { swatches[bins.bins[i] as usize] };
+    let expected = |i: usize| if bins.bins[i] == NO_DATA { NO_DATA_RGBA } else { swatches[bins.bins[i] as usize] };
     let view = ortho(640, 640);
     let sprites = positions
         .iter()
@@ -145,7 +147,7 @@ fn rounded_values_never_override_kernel_outliers_or_no_data() {
         .unwrap();
     let palette = lut.swatches();
     for (i, &base) in
-        [palette[palette.len() - 2], palette[0], palette[palette.len() - 2], [245, 245, 245, 255]].iter().enumerate()
+        [palette[palette.len() - 2], palette[0], palette[palette.len() - 2], NO_DATA_RGBA].iter().enumerate()
     {
         let mut dark = 0;
         let mut solid = 0;

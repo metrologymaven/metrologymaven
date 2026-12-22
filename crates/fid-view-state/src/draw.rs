@@ -33,9 +33,12 @@ pub enum Paint {
     Flat = 1,
     /// Data beyond the range of its colour map: hatched with a darker line.
     Hatched = 3,
-    /// No data: a chequer of the colour and a light grey, which no colour vision takes for a band.
+    /// No data: a chequer of the colour and [`NO_DATA_SECOND`].
     NoData = 5,
 }
+
+/// The second colour of the chequer of [`Paint::NoData`], in each linear channel (sRGB `0x60`).
+pub const NO_DATA_SECOND: f32 = 0.116_970_67;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Vertex {

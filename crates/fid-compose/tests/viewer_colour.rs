@@ -81,8 +81,9 @@ fn a_mapped_field_colours_the_measured_points_by_kernel_bins() {
     let frame = shown(&mut port);
     let legend = &frame.fields[0];
     assert_eq!((legend.element, legend.field.to_string()), (id, field.clone()));
-    assert_eq!((legend.swatches.len(), legend.no_data), (5, 0));
-    assert_eq!(legend.counts, [12, 36, 48, 36, 12]);
+    assert_eq!(legend.no_data, 0);
+    let counts: Vec<_> = legend.bands.iter().filter_map(|b| b.count).collect();
+    assert_eq!(counts, [12, 36, 48, 36, 12]);
     let mapped = colours(&frame);
     // The deviations run from -0.55 mm to +0.55 mm in steps of 0.1 mm, one step per column.
     let bin = |x: usize| mapped[x];
@@ -138,7 +139,7 @@ fn missing_and_extreme_values_look_like_nothing_else() {
         call(port, "view.highlight@1", &[("viewport", text("main")), ("mode", text("clear"))]);
         displays.frame(namespace, "main").unwrap().unwrap()
     };
-    let is_none = |c: [f32; 3]| c[1] == 0. && c[0] > 0.4 && c[0] == c[2];
+    let is_none = |c: [f32; 3]| c == [0.; 3];
     // The field mapped last is shown, whichever of the two IDs is the higher one.
     for (first, second) in [(0, 1), (1, 0)] {
         for field in [first, second] {

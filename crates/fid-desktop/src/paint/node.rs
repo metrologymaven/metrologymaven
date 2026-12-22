@@ -121,7 +121,7 @@ impl Painter<'_> {
                     match pattern {
                         Pattern::Plain => {}
                         Pattern::Hatched => self.hatch(sample, slot),
-                        Pattern::NoData => self.chequer(sample, slot),
+                        Pattern::NoData(second) => self.chequer(sample, *second, slot),
                     }
                     self.canvas.frame(sample, d.unit.max(1.), edge, slot);
                 }
@@ -143,9 +143,8 @@ impl Painter<'_> {
         }
     }
 
-    /// Light squares, as the 3D view draws them.
-    fn chequer(&mut self, rect: Rect, clip: Rect) {
-        let ink = self.colour(UiStyleToken::BorderSubtle);
+    /// Squares of the second colour, as the 3D view draws them in every theme.
+    fn chequer(&mut self, rect: Rect, ink: Rgb8, clip: Rect) {
         for y in (0..rect.h as u32).step_by(4) {
             for x in (0..rect.w as u32).step_by(4).filter(|x| (x / 4 + y / 4) % 2 == 0) {
                 let square = Rect::new(rect.x + x as f32, rect.y + y as f32, 4., 4.).intersect(rect);
