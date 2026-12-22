@@ -44,10 +44,14 @@ pub(crate) struct Lineage {
     taken: BTreeMap<Uuid, BTreeSet<Version>>,
     /// The content that a named frame has now.
     frames: BTreeMap<Uuid, Version>,
+    /// Every frame whose maker is known, also those that are gone.
+    made: BTreeSet<Uuid>,
     /// The definitions that an alignment was recalled from: its own, and the one that named its parent.
     recalled: BTreeMap<Uuid, BTreeSet<Version>>,
     /// Which save stands behind the name of a definition now.
     defined: BTreeMap<String, Version>,
+    /// The names for which an agent has taken away an alignment that stood for them, and that choice.
+    narrowed: BTreeMap<String, Version>,
 }
 
 impl Lineage {
@@ -127,6 +131,9 @@ impl Workspace {
         let accepted = actor.is_some_and(|a| a.kind == PrincipalKind::Human);
         self.lineage.put((key, made), Content { accepted, behind, ..Content::default() });
         self.lineage.frames.insert(key, (key, made));
+        if actor.is_some() {
+            self.lineage.made.insert(key);
+        }
     }
 
     /// A deletion moved the frame `key`, by which `more` went into its place. What was adopted before stays so.
@@ -149,6 +156,13 @@ impl Workspace {
     pub(crate) fn frame_accepted(&self, key: Uuid) -> bool {
         let content = self.version(key).and_then(|v| self.lineage.contents.get(&v));
         content.is_some_and(|c| c.accepted)
+    }
+
+    /// Whether a frame that nobody stands behind went into the content of `key`, also one that is gone.
+    pub(crate) fn took_unadopted_frame(&self, key: Uuid) -> bool {
+        let mut found = BTreeMap::new();
+        self.lineage.blockers(self.version(key), |_| true, &mut found);
+        found.iter().any(|(k, b)| b.proposed && self.lineage.made.contains(k))
     }
 
     /// What went into the result `key`. For a frame its content says that, and who has adopted it.
@@ -212,12 +226,41 @@ impl Workspace {
         let saved = value_digest(&obj([("definition", text(made.digest.as_str())), ("saved_by", by)]))?;
         self.lineage.put((made.source, saved), Content { accepted, numbers, ..Content::default() });
         self.lineage.defined.insert(made.name.clone(), (made.source, saved));
+        // Who gives a name again has chosen what stands for it.
+        self.lineage.narrowed.remove(&made.name);
+        Ok(())
+    }
+
+    /// The names had the alignments `before` standing for them until `actor` did something. A recall takes the one
+    /// that stands for the name of its parent, so an agent that takes one of several away has chosen the parent.
+    pub(crate) fn narrowed_by(
+        &mut self,
+        before: &BTreeMap<String, BTreeSet<Uuid>>,
+        actor: Option<&Actor<'_>>,
+    ) -> R<()> {
+        let Some(actor) = actor.filter(|a| a.kind != PrincipalKind::Human) else { return Ok(()) };
+        let now = if before.is_empty() { BTreeMap::new() } else { self.standing() };
+        for (name, stood) in before {
+            // Where none is left the next one has a maker of its own.
+            let fewer = now.get(name).is_some_and(|n| !stood.is_subset(n));
+            let Some(was) = self.lineage.defined.get(name).copied().filter(|_| fewer) else { continue };
+            let by = V::Obj(actor.members().into_iter().collect());
+            let choice = value_digest(&obj([("saved", text(was.1.as_str())), ("narrowed_by", by)]))?;
+            let numbers = BTreeSet::from([was]);
+            self.lineage.put((was.0, choice), Content { numbers, ..Content::default() });
+            self.lineage.narrowed.insert(name.clone(), (was.0, choice));
+        }
         Ok(())
     }
 
     /// The save behind the definition `name`.
     pub(crate) fn saved(&self, name: &str) -> R<Version> {
         self.lineage.defined.get(name).copied().ok_or_else(missing)
+    }
+
+    /// Who chose what stands for the name `name` of a parent.
+    pub(crate) fn parent_named(&self, name: &str) -> R<Version> {
+        self.lineage.narrowed.get(name).copied().map_or_else(|| self.saved(name), Ok)
     }
 
     /// `key` was recalled from the definitions `from`. Whether nobody stands behind one of them.

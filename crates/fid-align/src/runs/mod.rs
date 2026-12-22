@@ -375,7 +375,8 @@ impl Workspace {
         if doubt.coarse {
             result.insert("coarse".into(), V::Bool(true));
         }
-        // A frame of an earlier version does not say who made it, and neither did the runs of that version.
+        // A frame of an earlier version does not say who made it, and neither did the runs of that version. Its journal
+        // keeps the bytes it had.
         let known = |k: Uuid| self.behind(k).iter().all(|f| self.frame(*f).is_none_or(|f| f.creator.is_some()));
         if lock.is_some_and(|k| self.frame_unadopted(k) && known(k)) {
             result.insert("lock_frame_adopted".into(), V::Bool(false));

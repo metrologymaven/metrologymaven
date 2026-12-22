@@ -326,7 +326,9 @@ impl Workspace {
         event.extend(actor.map(|a| ("actor".to_string(), V::Obj(a.members().into_iter().collect()))));
         self.journal.push(to_canonical_bytes(&V::Obj(event)).map_err(graph)?);
         self.saved_by(&made, actor)?;
+        let before = self.standing();
         self.definitions.insert(name.into(), made);
+        self.narrowed_by(&before, actor)?;
         Ok(result)
     }
 
@@ -347,8 +349,21 @@ impl Workspace {
     /// The saves that decide what a recall of `d` does: its own, and unless the caller names a parent, that of the
     /// definition that names the parent.
     fn chosen(&self, d: &AlignmentDefinition, parent: Option<Uuid>) -> R<BTreeSet<Version>> {
-        let named = d.parent.iter().filter(|_| parent.is_none());
-        [&d.name].into_iter().chain(named).map(|n| self.saved(n)).collect()
+        let named = d.parent.iter().filter(|_| parent.is_none()).map(|n| self.parent_named(n));
+        std::iter::once(self.saved(&d.name)).chain(named).collect()
+    }
+
+    /// The alignments that stand for each definition.
+    pub(crate) fn standing(&self) -> BTreeMap<String, BTreeSet<Uuid>> {
+        let mut out = BTreeMap::<_, BTreeSet<_>>::new();
+        if !self.definitions.is_empty() {
+            for key in self.model.iter().map(crate::Alignment::id) {
+                if let Ok(name) = self.definition_of(key) {
+                    out.entry(name).or_default().insert(key);
+                }
+            }
+        }
+        out
     }
 
     /// The alignments that stand for the definition `name`.

@@ -222,9 +222,10 @@ impl Workspace {
         Ok(self.blockers(key).into_values().collect())
     }
 
-    /// Whether a frame that nobody stands behind has a part in the place of the frame `key`.
+    /// Whether a frame that nobody stands behind has a part in the place of the frame `key`, also one that is gone.
     pub fn frame_unadopted(&self, key: Uuid) -> bool {
-        self.behind(key).into_iter().any(|k| self.frame(k).is_some() && !self.frame_accepted(k))
+        self.took_unadopted_frame(key)
+            || self.behind(key).into_iter().any(|k| self.frame(k).is_some() && !self.frame_accepted(k))
     }
 
     /// What a read shows of the provenance of `key`, an alignment or a frame.
@@ -241,7 +242,8 @@ impl Workspace {
             let state = match &f.creator {
                 _ if custody.adopted.is_some() => "adopted",
                 Some((_, PrincipalKind::Human)) => "human",
-                _ if self.frame_accepted(key) => "adopted",
+                // Moved since it was adopted, and by nothing that nobody stands behind.
+                _ if self.frame_accepted(key) && !self.gives_unadopted(key) => "adopted",
                 Some(_) => "proposed",
                 None => "not_known",
             };
