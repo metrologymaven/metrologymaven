@@ -243,7 +243,7 @@ fn without_paths(row: &mut ListedValue) {
     let text = |s: &str| CValue::Str(s.to_string());
     row.locked_by = None;
     for detail in row.ignored.iter_mut().flatten().filter_map(|i| i.detail.as_mut()) {
-        "the machine settings file is not used; an administrator can see why".clone_into(detail);
+        crate::managed::FOR_AN_AGENT.clone_into(detail);
     }
     if row.key == ROOTS_KEY {
         let CValue::Arr(roots) = &mut row.value.0 else { return };
@@ -582,6 +582,6 @@ mod tests {
         without_paths(&mut row);
         assert_eq!(row.locked_by, None);
         let detail = row.ignored.unwrap().remove(0).detail.unwrap();
-        assert!(detail.contains("is not used") && !detail.contains("ada"), "{detail}");
+        assert!(detail.contains("not used") && !detail.contains("ada"), "{detail}");
     }
 }

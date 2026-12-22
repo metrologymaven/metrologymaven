@@ -319,3 +319,16 @@ fn a_file_that_the_journal_does_not_agree_with_is_named() {
     assert_eq!((&shown()["consent"], &shown()["reason"]), (&CValue::Bool(false), &s("journal_unreadable")));
     assert_eq!(row(), (CValue::Num(75.0), Some(s("unreadable"))));
 }
+
+/// D-101: why the machine settings are not used can name the folder of a person, and an agent is not told.
+#[test]
+fn an_agent_is_not_told_why_the_machine_settings_are_not_used() {
+    let why = "/etc/fiducial is not used: it is a link to /home/ada/cfg.";
+    for (kind, told) in [(PortKind::Mcp, false), (PortKind::Cli, true)] {
+        let h = host(plain_host(), kind, fid_bus::policy::fs::Roots::refused(why));
+        let e = send(&mut tracker(h.into_transport()), "project.list_templates@1", obj(&[])).error.unwrap();
+        assert_eq!(e.message.contains("ada"), told, "{e:?}");
+        assert_eq!(e.message.contains("a person can see why"), !told, "{e:?}");
+        assert!(e.message.contains("not used"), "{e:?}");
+    }
+}

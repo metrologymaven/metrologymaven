@@ -25,6 +25,11 @@ use crate::host::HostError;
 /// The code of the [`HostError`] when a machine file that is not used stops the program.
 pub const MACHINE_SETTINGS_ERROR: &str = "machine_settings";
 
+/// What an agent is told instead of the reason, which can say where a link leads: to it no folder of a
+/// person is named (D-101).
+pub(crate) const FOR_AN_AGENT: &str =
+    "The machine settings are not used; a person can see why with `fid settings list-values`.";
+
 /// The commands that run although the machine file is not used.
 const READS: [&str; 4] =
     ["doctor.run_check@1", "doctor.show_report@1", "settings.list_values@1", "settings.show_privacy@1"];
@@ -72,9 +77,8 @@ impl Stop {
     }
 
     fn text(&self, port: PortKind) -> String {
-        // The reason can say where a link leads, and an agent is not told where the folders of a person are.
         let why = match port {
-            PortKind::Mcp => "The machine settings file is not used; an administrator can see why.",
+            PortKind::Mcp => FOR_AN_AGENT,
             PortKind::Cli | PortKind::Python | PortKind::Control => &self.0,
         };
         format!("{why} Until that is mended no command runs but fid settings list-values; nothing was run")

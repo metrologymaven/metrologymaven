@@ -378,6 +378,8 @@ impl InProcessHost {
         roots: Roots,
         composition: Composition,
     ) -> Result<InProcessHost, HostError> {
+        let hidden = kind == PortKind::Mcp && roots.refusal().is_some();
+        let roots = if hidden { Roots::refused(crate::managed::FOR_AN_AGENT) } else { roots };
         let mut composition = composition.with_roots(roots.clone());
         composition.set_port(kind);
         let no_project = composition.no_project_bus().map_err(|e| HostError::bus(&e))?;
