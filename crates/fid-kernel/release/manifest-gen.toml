@@ -152,3 +152,18 @@ card = "../../fid-fit/cards/fit.sphere.mc@1.0.0.toml"
 id = "fit.sphere.mz@1.0.0"
 crate = "fid-fit"
 card = "../../fid-fit/cards/fit.sphere.mz@1.0.0.toml"
+
+[[algorithm]]
+id = "unc.contrib.stylus_radius@1.0.0"
+crate = "fid-kunc"
+card = "../../fid-kunc/cards/unc.contrib.stylus_radius@1.0.0.toml"
+
+[[algorithm]]
+id = "unc.contrib.thermal@1.0.0"
+crate = "fid-kunc"
+card = "../../fid-kunc/cards/unc.contrib.thermal@1.0.0.toml"
+
+[[algorithm]]
+id = "unc.op.linear@1.0.0"
+crate = "fid-kunc"
+card = "../../fid-kunc/cards/unc.op.linear@1.0.0.toml"
