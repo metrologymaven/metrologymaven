@@ -18,5 +18,8 @@ fid-geo-frame = { path = "../fid-geo-frame" }
 fid-io-reg = { path = "../fid-io-reg" }
 fid-types = { path = "../fid-types" }
 
+[dev-dependencies]
+fid-canon = { path = "../fid-canon" }
+
 [lints]
 workspace = true

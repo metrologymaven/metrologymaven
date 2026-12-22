@@ -701,7 +701,8 @@ impl Ctx<'_> {
             match kind {
                 PmiKind::Tolerance => todo.push(req_ref(ai, "GEOMETRIC_TOLERANCE", 3, "tolerance_target")?),
                 PmiKind::Dimension if has_any(ai, names::SIZES) => {
-                    todo.push(req_ref(ai, "DIMENSIONAL_SIZE", 0, "dimension_aspect")?)
+                    let i = if ai.parts.len() == 1 && has(ai, names::SIZE_AND_DATUM) { 4 } else { 0 };
+                    todo.push(req_ref(ai, "DIMENSIONAL_SIZE", i, "dimension_aspect")?)
                 }
                 PmiKind::Dimension => {
                     todo.push(req_ref(ai, "SHAPE_ASPECT_RELATIONSHIP", 2, "dimension_aspect")?);

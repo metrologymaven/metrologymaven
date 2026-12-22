@@ -1,0 +1,288 @@
+# Dimensions of the AP242 files of the NIST MBE PMI project as this program maps them (AC-13 of IO.CAD.PMI.DIM).
+# Compared with NIST's drawings and indexes by hand on 2026-12-22; README.md has the result per file.
+# '== <file> <digest>', then one line per dimension.
+== nist_ctc_01_asme1_ap242-e1.stp sha256:85a5752da05f53c456ca3a9e038c90358e1d5a3141d1f0d6e5f0970f2356e821
+#33 AngleBetween 60.0 deg deviations -0.5 deg .. 0.5 deg
+#120 Diameter 35 mm deviations -0.2 mm .. 0 mm
+#121 Diameter 35 mm deviations 0 mm .. 0.2 mm
+#122 Diameter 20 mm deviations -0.1 mm .. 0.05 mm
+#123 Diameter 20 mm deviations -0.05 mm .. 0.1 mm
+#124 Diameter 35 mm limits 34.8 mm .. 35.2 mm
+#125 Diameter 35 mm limits 34.8 mm .. 35.2 mm
+#128 Diameter 25 mm deviations -0.15 mm .. 0.15 mm
+#24 DistanceBetween - untoleranced
+#25 DistanceBetween - untoleranced
+#126 Diameter - untoleranced
+#127 Diameter - untoleranced
+== nist_ctc_02_asme1_ap242-e2.stp sha256:99a0a2079ddeb64d05c2432cbe931fa17c89da60d8b0bcb0b11bd0ed94fa2e68
+#403 Diameter 100 mm deviations -0.15 mm .. 0.15 mm
+#404 Diameter 52 mm deviations -0.15 mm .. 0.15 mm
+#405 Diameter 12 mm deviations -0.05 mm .. 0.05 mm
+#406 Diameter 12 mm deviations -0.05 mm .. 0.05 mm
+#407 Diameter 22 mm deviations -0.1 mm .. 0.1 mm
+#408 Diameter 22 mm deviations -0.1 mm .. 0.1 mm
+#409 Diameter 40 mm deviations -0.15 mm .. 0.15 mm
+== nist_ctc_03_asme1_ap242-e2.stp sha256:196b665776e759282f80fc8fb27d7bceb995df77cf78b7ce48347535a4d6cb5f
+#263 Diameter 0.438000000001753 in deviations -0.00500000000002 in .. 0.00500000000002 in
+#264 Diameter 0.438000000001753 in deviations -0.00500000000002 in .. 0.00500000000002 in
+#265 Diameter 0.6250000000025 in deviations -0.00500000000002 in .. 0.00500000000002 in
+#266 Diameter 0.438000000001752 in deviations -0.00500000000002 in .. 0.00500000000002 in
+#267 Diameter 2.000000000008 in deviations -0.01000000000004 in .. 0.01000000000004 in
+#268 Diameter 1.500000000006 in deviations -0.00500000000002 in .. 0.00500000000002 in
+#270 Thickness 0.82000000000328 in deviations -0.06 in .. 0.06 in
+#271 Diameter 1.06500000000426 in deviations -0.003 in .. 0.003 in
+#97 DistanceBetween 0.750000000002999 in untoleranced
+#269 Diameter - untoleranced
+== nist_ctc_04_asme1_ap242-e1.stp sha256:20b43b54ce25d4ed17cff794084c406e831c687f5b62471d3371eef33669e355
+#19037 Diameter 6.65 mm deviations -0.12 mm .. 0.12 mm
+#19384 Diameter 14.0 mm deviations -0.1 mm .. 0.1 mm
+#19475 Diameter 20.0 mm deviations -0.2 mm .. 0.2 mm
+#19540 DistanceBetween 20.0 mm deviations -0.2 mm .. 0.2 mm
+#19921 Angle 90.0 deg deviations -1.0 deg .. 1.0 deg
+#20208 Diameter 20.0 mm deviations -0.3 mm .. 0.3 mm
+#18992 DistanceBetween 75.0 mm basic
+#20325 Diameter 10.0 mm basic
+#18938 unsupported no_geometry
+#20263 unsupported no_geometry
+== nist_ctc_05_asme1_ap242-e1.stp sha256:59bbc09a34621c03106e4c1b2a5bc909fdb67463117c16c4965ee7a6fe5c1521
+#888 Diameter 10 in deviations -0.001 in .. 0.001 in
+#941 DistanceBetween 5 in deviations -0.008 in .. 0.008 in
+#942 unsupported no_geometry
+#943 unsupported no_geometry
+#944 unsupported no_geometry
+#945 unsupported no_geometry
+== nist_ftc_06_asme1_ap242-e2.stp sha256:b87afb7f25adc0d44d12e182209d50f0b085b533c0742fb8ffd58f4c87403447
+#149 DistanceBetween 0.500000000002 in deviations -0.02 in .. 0.02 in
+#150 DistanceBetween 0.56250000000225 in deviations -0.02000000000008 in .. 0.02000000000008 in
+#151 DistanceBetween 0.309999999999999 in deviations -0.02 in .. 0.02 in
+#152 DistanceBetween 12.000000000048 in deviations -0.01000000000004 in .. 0.01000000000004 in
+#153 DistanceBetween 0.500000000002 in deviations -0.008000000000032 in .. 0.008000000000032 in
+#154 DistanceBetween 0.500000000002 in deviations -0.008000000000032 in .. 0.008000000000032 in
+#157 DistanceBetween 0.500000000002 in deviations -0.0500000000002 in .. 0.0500000000002 in
+#158 DistanceBetween 0.500000000002 in deviations -0.0500000000002 in .. 0.0500000000002 in
+#270 Radius 0.500000000002 in deviations -0.02000000000008 in .. 0.02000000000008 in
+#271 Diameter 0.562500000002249 in deviations -0.008000000000032 in .. 0.008000000000032 in
+#272 SphericalDiameter 1.250000000005 in deviations -0.0080000000000001 in .. 0.0080000000000001 in
+#273 Diameter 0.812500000003249 in deviations -0.02000000000008 in .. 0.02000000000008 in
+#274 Diameter 0.280999999999999 in deviations -0.008000000000032 in .. 0.008000000000032 in
+#275 Diameter 0.399999999999999 in deviations -0.01 in .. 0.01 in
+#276 Diameter 0.415000000001661 in deviations -0.008000000000032 in .. 0.008000000000032 in
+#277 Diameter 0.6250000000025 in deviations -0.02000000000008 in .. 0.02000000000008 in
+#279 Radius 0.1250000000005 in deviations -0.02 in .. 0.02 in
+#280 Diameter 0.250000000000999 in deviations -0.008000000000032 in .. 0.008000000000032 in
+#281 Diameter 0.250000000001001 in deviations -0.008000000000032 in .. 0.008000000000032 in
+#278 SphericalRadius 0.500000000002 in untoleranced
+#155 unsupported no_geometry
+#156 unsupported no_geometry
+#282 unsupported no_geometry
+#283 unsupported no_geometry
+== nist_ftc_07_asme1_ap242-e2.stp sha256:aa8115c12e12a99cc439477cbfd222916f9ec629fbb3c9002b18e0c264c9a892
+#15130 Diameter 0.25 in deviations 0.0 in .. 0.003 in
+#15178 DistanceBetween 0.3 in deviations -0.02 in .. 0.02 in
+#15238 Diameter 0.25 in deviations 0.0 in .. 0.003 in
+#15285 DistanceBetween 0.3 in deviations -0.02 in .. 0.02 in
+#15344 Diameter 0.25 in deviations 0.0 in .. 0.003 in
+#15389 Diameter 0.25 in deviations -0.001 in .. 0.003 in
+#15466 DistanceBetween 0.2999999999 in deviations -0.02 in .. 0.02 in
+#15545 DistanceBetween 0.2999999999 in deviations -0.02 in .. 0.02 in
+#15607 Diameter 0.875 in deviations -0.02 in .. 0.02 in
+#15653 Diameter 0.875 in deviations -0.01 in .. 0.01 in
+#15699 Diameter 0.173 in deviations -0.001 in .. 0.005 in
+#15745 Diameter 0.5938 in deviations -0.002 in .. 0.012 in
+#15791 Diameter 0.281 in deviations -0.001 in .. 0.006 in
+#15883 Diameter 0.4375 in deviations -0.01 in .. 0.01 in
+#15939 DistanceBetween 0.3 in deviations -0.02 in .. 0.02 in
+#16004 Diameter 0.5938 in deviations -0.002 in .. 0.012 in
+#16188 Radius 0.017 in limits 0.012 in .. 0.022 in
+== nist_ftc_08_asme1_ap242-e1-tg.stp sha256:841a9ac51a32fe25b872f283b0b8770c77fee4e34adc8499f88a6e1bafd8e578
+== nist_ftc_08_asme1_ap242-e2.stp sha256:7b9283b4288d152fd181d76c39285d7c79fbba34fda1e14a41ac4a983f6d68b3
+#535 Diameter 0.2375 in deviations -0.001 in .. 0.005 in
+#536 Diameter 0.2375 in deviations -0.001 in .. 0.005 in
+#537 Diameter 0.2375 in deviations -0.001 in .. 0.005 in
+#538 Diameter 0.213 in deviations -0.001 in .. 0.005 in
+#539 Diameter 0.25 in deviations -0.001 in .. 0.006 in
+#540 Diameter 0.228 in deviations -0.001 in .. 0.005 in
+#541 Diameter 0.242 in deviations -0.001 in .. 0.005 in
+#542 Diameter 0.242 in deviations -0.001 in .. 0.005 in
+#543 Diameter 0.228 in deviations -0.001 in .. 0.005 in
+#60 DistanceBetween 1.1 in untoleranced
+== nist_ftc_09_asme1_ap242-e1.stp sha256:f1215fe15a78085a9fa78dd81714caf774b59071be92580b04ebfdc19f52a1bd
+#8504 Diameter 0.234000 in deviations -0.008000 in .. 0.008000 in
+#8539 Diameter 0.234000 in deviations -0.008000 in .. 0.008000 in
+#8595 Diameter 0.234000 in deviations -0.008000 in .. 0.008000 in
+#8661 Diameter 0.250000 in deviations 0.000000 in .. 0.003000 in
+#8727 Diameter 0.250000 in deviations 0.000000 in .. 0.003000 in
+#8885 DistanceBetween 0.030000 in deviations -0.010000 in .. 0.010000 in
+#8918 DistanceBetween 0.030000 in deviations -0.010000 in .. 0.010000 in
+#8946 Diameter 0.250000 in deviations -0.008000 in .. 0.008000 in
+#8989 DistanceBetween 0.375000 in deviations -0.008000 in .. 0.008000 in
+#9032 DistanceBetween 1.500000 in deviations -0.012000 in .. 0.012000 in
+#9062 Diameter 0.375000 in deviations -0.008000 in .. 0.008000 in
+#9094 DistanceBetween 0.140000 in deviations -0.008000 in .. 0.008000 in
+#9157 Diameter 0.156000 in deviations -0.008000 in .. 0.008000 in
+#9251 Diameter 8.000000 in deviations -0.200000 in .. 0.200000 in
+#9314 Diameter 0.281000 in deviations -0.008000 in .. 0.008000 in
+#9367 Diameter 0.156000 in deviations -0.008000 in .. 0.008000 in
+#9397 Diameter 0.750000 in deviations -0.008000 in .. 0.008000 in
+#9429 Diameter 0.221000 in deviations -0.008000 in .. 0.008000 in
+#9482 Diameter 0.156000 in deviations -0.008000 in .. 0.008000 in
+#9535 DistanceBetween 0.250000 in deviations -0.010000 in .. 0.010000 in
+#9586 DistanceBetween 1.000000 in deviations -0.020000 in .. 0.020000 in
+#9192 unsupported no_geometry
+== nist_ftc_10_asme1_ap242-e2.stp sha256:9d7711f48e81831c5d1838fdac5c11c0de1aa9b61f3c1d67930a7638b3b25e69
+#19787 Diameter 6.0 mm deviations -0.15 mm .. 0.15 mm
+#19817 Diameter 6.0 mm deviations -0.15 mm .. 0.15 mm
+#19847 Diameter 6.0 mm deviations -0.15 mm .. 0.15 mm
+#19877 Diameter 2.5 mm deviations -0.15 mm .. 0.15 mm
+#19899 DistanceBetween 5.0 mm deviations -0.2 mm .. 0.2 mm
+#19923 DistanceBetween 15.0 mm deviations -0.2 mm .. 0.2 mm
+#19954 Diameter 10.0 mm deviations -0.25 mm .. 0.25 mm
+#19998 DistanceBetween 10.0 mm deviations -0.2 mm .. 0.2 mm
+#20047 Diameter 5.5 mm deviations -0.2 mm .. 0.2 mm
+#20088 Diameter 5.5 mm deviations -0.08 mm .. 0.08 mm
+#20206 Diameter 10.0 mm deviations -0.25 mm .. 0.25 mm
+#20251 DistanceBetween 2.0 mm deviations -0.15 mm .. 0.15 mm
+#20321 DistanceBetween 35.0 mm deviations -1.0 mm .. 1.0 mm
+#20370 Diameter 3.5 mm deviations -0.2 mm .. 0.2 mm
+#20401 Diameter 5.5 mm deviations -0.2 mm .. 0.2 mm
+#20442 Diameter 5.5 mm deviations -0.08 mm .. 0.08 mm
+#20491 DistanceBetween 27.5 mm deviations -1.0 mm .. 1.0 mm
+#20540 Diameter 10.0 mm deviations -0.25 mm .. 0.25 mm
+#20584 DistanceBetween 10.0 mm deviations -0.2 mm .. 0.2 mm
+#20713 Diameter 7.0 mm deviations -0.25 mm .. 0.25 mm
+#20119 unsupported fit_code_unknown
+#20148 unsupported fit_code_unknown
+#20177 unsupported fit_code_unknown
+#20632 unsupported no_geometry
+#20659 unsupported no_geometry
+#20686 unsupported no_geometry
+== nist_ftc_11_asme1_ap242-e2.stp sha256:20a92edf514ae0989d556f9c7b9f065aed741cfbb361b7fe4cb7938a1eb5c232
+#51 DistanceBetween 1.925 mm deviations -0.08 mm .. 0.08 mm
+#112 Radius 1.5 mm deviations -0.04 mm .. 0.04 mm
+#113 Radius - limits - .. 0.1 mm
+#110 CurveLength 197.920337176157 mm untoleranced
+#109 unsupported qualifier_unknown
+#111 unsupported qualifier_unknown
+== nist_stc_06_asme1_ap242-e3.stp sha256:71777c28da76da0e8a667e4cbe792d5f72c09b5c56440c9744d3d50ca96ecc8d
+#8621 Diameter 0.8125 in deviations -0.02 in .. 0.02 in
+#8654 Thickness 0.5625 in deviations -0.02 in .. 0.02 in
+#8744 Diameter 0.25 in deviations -0.008 in .. 0.008 in
+#8765 Thickness 0.5 in deviations -0.05 in .. 0.05 in
+#8864 Diameter 0.4 in deviations -0.01 in .. 0.01 in
+#8885 Thickness 0.3125 in deviations -0.02 in .. 0.02 in
+#8982 Diameter 0.415 in deviations -0.008 in .. 0.008 in
+#9022 Thickness 0.5 in deviations -0.02 in .. 0.02 in
+#9112 Diameter 0.5625 in deviations -0.008 in .. 0.008 in
+#9195 Radius 0.5 in deviations -0.02 in .. 0.02 in
+#9432 Radius 0.125 in deviations -0.02 in .. 0.02 in
+#9501 DistanceBetween 0.4999784176 in deviations -0.008 in .. 0.008 in
+#9588 DistanceBetween 0.4999784176 in deviations -0.008 in .. 0.008 in
+#9670 DistanceBetween 12.0 in deviations -0.01 in .. 0.01 in
+#11201 SphericalDiameter 1.25 in deviations -0.008 in .. 0.008 in
+#11272 Diameter 0.281 in deviations -0.008 in .. 0.008 in
+#9270 SphericalRadius 0.5 in untoleranced
+== nist_stc_07_asme1_ap242-e3.stp sha256:2dddf9b8894bc241f7ffddf3dc4502baa3d49c374e8784039d14b86473d54832
+#14028 Diameter 0.25 in deviations 0 in .. 0.003 in
+#14030 Diameter 0.25 in deviations 0 in .. 0.003 in
+#14717 Diameter 0.25 in deviations 0 in .. 0.003 in
+#14760 Diameter 0.25 in deviations -0.001 in .. 0.003 in
+#14808 Diameter 0.875 in deviations -0.02 in .. 0.02 in
+#14854 Diameter 0.173 in deviations -0.001 in .. 0.005 in
+#14897 Diameter 0.5938 in deviations -0.002 in .. 0.012 in
+#14941 Diameter 0.281 in deviations -0.001 in .. 0.006 in
+#14989 Diameter 0.4375 in deviations -0.01 in .. 0.01 in
+#15037 Radius 0.017 in limits 0.012 in .. 0.022 in
+#15077 Radius 0.017 in limits 0.012 in .. 0.022 in
+#15117 Radius 0.017 in limits 0.012 in .. 0.022 in
+#15157 Radius 0.017 in limits 0.012 in .. 0.022 in
+#15197 Radius 0.017 in limits 0.012 in .. 0.022 in
+#15237 Radius 0.017 in limits 0.012 in .. 0.022 in
+#15277 Radius 0.017 in limits 0.012 in .. 0.022 in
+#15317 Radius 0.017 in limits 0.012 in .. 0.022 in
+#15357 Radius 0.017 in limits 0.012 in .. 0.022 in
+#15397 Radius 0.017 in limits 0.012 in .. 0.022 in
+#15437 Radius 0.017 in limits 0.012 in .. 0.022 in
+#15477 Radius 0.017 in limits 0.012 in .. 0.022 in
+#15517 Radius 0.017 in limits 0.012 in .. 0.022 in
+#15557 Radius 0.017 in limits 0.012 in .. 0.022 in
+#15597 Radius 0.017 in limits 0.012 in .. 0.022 in
+#15637 Radius 0.017 in limits 0.012 in .. 0.022 in
+#15677 Radius 0.017 in limits 0.012 in .. 0.022 in
+#15717 Radius 0.017 in limits 0.012 in .. 0.022 in
+#15757 Radius 0.017 in limits 0.012 in .. 0.022 in
+#15797 Radius 0.017 in limits 0.012 in .. 0.022 in
+#15837 Radius 0.017 in limits 0.012 in .. 0.022 in
+#15877 Radius 0.017 in limits 0.012 in .. 0.022 in
+#15917 Radius 0.017 in limits 0.012 in .. 0.022 in
+#15957 Radius 0.017 in limits 0.012 in .. 0.022 in
+#15997 Radius 0.017 in limits 0.012 in .. 0.022 in
+#16037 Radius 0.017 in limits 0.012 in .. 0.022 in
+#16077 Radius 0.017 in limits 0.012 in .. 0.022 in
+#16117 Radius 0.017 in limits 0.012 in .. 0.022 in
+#16157 Radius 0.017 in limits 0.012 in .. 0.022 in
+#16197 Radius 0.017 in limits 0.012 in .. 0.022 in
+#16237 Radius 0.017 in limits 0.012 in .. 0.022 in
+#16277 Radius 0.017 in limits 0.012 in .. 0.022 in
+#16317 DistanceBetween 0.3 in deviations -0.02 in .. 0.02 in
+#16368 DistanceBetween 0.3 in deviations -0.02 in .. 0.02 in
+#16419 DistanceBetween 0.3 in deviations -0.02 in .. 0.02 in
+#16470 DistanceBetween 0.3 in deviations -0.02 in .. 0.02 in
+== nist_stc_08_asme1_ap242-e3.stp sha256:64f24b914910ce8e20c9e4bd59637b4fd155715c7c7b51689466534ed7db1442
+#166 Diameter 0.237500000000001 in deviations -0.001000000000004 in .. 0.00500000000002 in
+#167 Diameter 0.237500000000001 in deviations -0.001000000000004 in .. 0.00500000000002 in
+#168 Diameter 0.237500000000001 in deviations -0.001000000000004 in .. 0.00500000000002 in
+#169 Diameter 0.213000000000852 in deviations -0.001000000000004 in .. 0.00500000000002 in
+#170 Diameter 0.250000000001 in deviations -0.001000000000004 in .. 0.006000000000024 in
+#171 Diameter 0.228000000000912 in deviations -0.001 in .. 0.005 in
+#172 Diameter 0.242000000000969 in deviations -0.001 in .. 0.005 in
+== nist_stc_09_asme1_ap242-e3.stp sha256:737423afcb223b87d92a4ea7646a97d8d55fb21cc24ba2fb72b952336bcf1fad
+#7689 CurveLength 0.375 in deviations -0.008 in .. 0.008 in
+#7742 CurveLength 0.25 in deviations -0.01 in .. 0.01 in
+#7768 Diameter 0.25 in deviations -0.008 in .. 0.008 in
+#7806 Diameter 0.25 in deviations 0.0 in .. 0.003 in
+#7830 Diameter 0.375 in deviations -0.008 in .. 0.008 in
+#7865 Diameter 0.315 in deviations -0.008 in .. 0.008 in
+#7889 Diameter 0.75 in deviations -0.008 in .. 0.008 in
+#7915 Diameter 0.221 in deviations -0.008 in .. 0.008 in
+#7954 Diameter 0.156 in deviations -0.008 in .. 0.008 in
+#7992 Diameter 0.25 in deviations 0.0 in .. 0.003 in
+#8035 Diameter 0.156 in deviations -0.008 in .. 0.008 in
+#8074 Diameter 0.281 in deviations -0.008 in .. 0.008 in
+#8125 CurveLength 1.5 in deviations -0.012 in .. 0.012 in
+#8178 CurveLength 1.0 in deviations -0.02 in .. 0.02 in
+#8243 CurveLength 0.14 in deviations -0.008 in .. 0.008 in
+#8350 CurveLength 0.03 in deviations -0.01 in .. 0.01 in
+#8396 Diameter 0.234 in deviations -0.008 in .. 0.008 in
+#8431 Diameter 0.234 in deviations -0.008 in .. 0.008 in
+#8466 Diameter 0.234 in deviations -0.008 in .. 0.008 in
+#8604 CurveLength 0.03 in deviations -0.01 in .. 0.01 in
+#8285 CurveLength 0.281 in untoleranced
+#8555 CurveLength 0.281 in untoleranced
+== nist_stc_10_asme1_ap242-e2.stp sha256:fba4f46cab1ce1402362038036884631b4a41afe1c9efc5681d358c39db7ed5f
+#105 DistanceBetween 5 mm deviations -0.2 mm .. 0.2 mm
+#106 DistanceBetween 15 mm deviations -0.2 mm .. 0.2 mm
+#295 Diameter 6 mm deviations -0.15 mm .. 0.15 mm
+#296 Diameter 2.5 mm deviations -0.15 mm .. 0.15 mm
+#297 Diameter 6 mm deviations -0.15 mm .. 0.15 mm
+#298 Diameter 6 mm deviations -0.15 mm .. 0.15 mm
+#299 Diameter 10 mm deviations -0.25 mm .. 0.25 mm
+#300 Thickness 2 mm deviations -0.25 mm .. 0.25 mm
+#301 Diameter 5.5 mm deviations -0.2 mm .. 0.2 mm
+#302 Thickness 35 mm deviations -1 mm .. 1 mm
+#303 Diameter 10 mm deviations -0.25 mm .. 0.25 mm
+#304 Thickness 10 mm deviations -0.2 mm .. 0.2 mm
+#307 Diameter 10 mm deviations -0.25 mm .. 0.25 mm
+#308 Thickness 10 mm deviations -0.2 mm .. 0.2 mm
+#310 Diameter 3.5 mm deviations -0.2 mm .. 0.2 mm
+#311 Diameter 5.5 mm deviations -0.2 mm .. 0.2 mm
+#312 Thickness 27.5 mm deviations -1 mm .. 1 mm
+#319 Diameter 7 mm deviations -0.25 mm .. 0.25 mm
+#313 Diameter 3 mm untoleranced
+#314 Thickness 6 mm untoleranced
+#315 Diameter 3 mm untoleranced
+#316 Thickness 6 mm untoleranced
+#317 Diameter 3 mm untoleranced
+#318 Thickness 6 mm untoleranced
+#305 unsupported fit_zone_unknown
+#306 unsupported fit_zone_unknown
+#309 unsupported fit_zone_unknown

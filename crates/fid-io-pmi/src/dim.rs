@@ -8,6 +8,7 @@
 //! The tables hold the words that an independent exporter writes [unverified: against the CAx-IF
 //! recommended practices], so the mapping is provisional ([`INTERPRETATION`]).
 
+use crate::names::SIZE_AND_DATUM;
 use crate::read::Meter;
 use crate::{PmiClass, PmiError, PmiGraph, PmiItem, PmiKind, PmiNote, PmiOptions, PmiValue, ValueUnit};
 use fid_gdt::chars::dprof::CharId;
@@ -180,7 +181,7 @@ impl Doubt {
 pub struct Remark {
     /// The entity that says it.
     pub entity: u64,
-    /// What it is: `value_format`, `other_geometry`, `modifier`, `angle_selection`, `name`, `description` or `fit_source`.
+    /// What it is: `designed`, `direction`, `datum_feature`, `value_format`, `other_geometry`, `modifier`, `angle_selection`, `name`, `description` or `fit_source`.
     pub what: &'static str,
     /// The words of the file.
     pub text: UntrustedText,
@@ -381,7 +382,11 @@ fn dimension_types(item: &PmiItem) -> usize {
             || n.starts_with("DIMENSIONAL_LOCATION_WITH_")
             || n == "EXTERNALLY_DEFINED_DIMENSION_DEFINITION"
     };
-    item.types.iter().filter(|t| is(t.as_str())).count()
+    let count = item.types.iter().filter(|t| is(t.as_str())).count();
+    // The complex form of a size with a datum feature has the size as a part of its own.
+    let both = |a: &str, b: &str| [a, b].iter().all(|n| item.types.iter().any(|t| t.as_str() == *n));
+    let twice = both(SIZE_AND_DATUM, "DIMENSIONAL_SIZE") || both(DIRECTED, "DIMENSIONAL_LOCATION");
+    count.saturating_sub(usize::from(twice))
 }
 
 fn is_dimension(item: &PmiItem) -> bool {
@@ -407,9 +412,13 @@ fn ref_of(p: Option<&Param>) -> Option<u64> {
     }
 }
 
+/// A location that runs from its first to its second feature.
+const DIRECTED: &str = "DIRECTED_DIMENSIONAL_LOCATION";
+
 /// The two features of a dimension between two, and its description; `None` for a size.
 fn between(item: &PmiItem) -> Option<([Option<u64>; 2], Option<&StepText>)> {
-    let name = ["DIMENSIONAL_LOCATION", "ANGULAR_LOCATION"].into_iter().find(|n| param(item, n, 0).is_some())?;
+    let name =
+        ["DIMENSIONAL_LOCATION", DIRECTED, "ANGULAR_LOCATION"].into_iter().find(|n| param(item, n, 0).is_some())?;
     let feature = |i| ref_of(param(item, name, i));
     Some(([feature(2), feature(3)], text_of(param(item, name, 1))))
 }
@@ -428,8 +437,11 @@ fn kind(item: &PmiItem) -> Result<QifKind, Refused> {
     }
     let (table, name) = if has("DIMENSIONAL_SIZE") {
         (SIZE_KINDS, text_of(param(item, "DIMENSIONAL_SIZE", 1)))
+    } else if has(SIZE_AND_DATUM) {
+        (SIZE_KINDS, text_of(param(item, SIZE_AND_DATUM, 5)))
     } else {
-        (LOCATION_KINDS, text_of(param(item, "DIMENSIONAL_LOCATION", 0)))
+        let part = if has(DIRECTED) { DIRECTED } else { "DIMENSIONAL_LOCATION" };
+        (LOCATION_KINDS, text_of(param(item, part, 0)))
     };
     let Some(name) = name else { return unknown(item.entity, "kind_unknown", types(item)) };
     match table.iter().find(|(n, _)| *n == word(name)) {
@@ -534,11 +546,19 @@ const TIE: &str = "MEASURE_QUALIFICATION";
 const FORMAT: &str = "VALUE_FORMAT_TYPE_QUALIFIER";
 
 fn is_qualifier(n: &PmiNote) -> bool {
-    !has_type(n, TIE) && !has_type(n, FORMAT)
+    !has_type(n, TIE) && !has_type(n, FORMAT) && !is_design(n)
+}
+
+/// The value is the one that the design states, which every value here is.
+fn is_design(n: &PmiNote) -> bool {
+    has_type(n, "TYPE_QUALIFIER") && n.text.as_ref().is_some_and(|t| word(t) == "designed")
 }
 
 /// The number formats, and the name and description of what ties a qualifier to a value.
 fn tie_remarks(notes: &[PmiNote], out: &mut Vec<Remark>) {
+    for n in notes.iter().filter(|n| is_design(n)) {
+        out.push(Remark { entity: n.entity, what: "designed", text: UntrustedText::new("designed") });
+    }
     for n in notes.iter().filter(|n| has_type(n, FORMAT)) {
         let text = n.text.as_ref().map_or_else(|| joined(&n.types), StepText::to_untrusted);
         out.push(Remark { entity: n.entity, what: "value_format", text });
@@ -700,6 +720,13 @@ fn own_remarks(item: &PmiItem) -> Vec<Remark> {
         if let Some(Param::Enum(e)) = param(item, part, selection) {
             add("angle_selection", UntrustedText::new(e.as_str()));
         }
+    }
+    let has = |n: &str| item.types.iter().any(|t| t.as_str() == n);
+    if let (true, Some(([Some(a), Some(b)], _))) = (has(DIRECTED), between(item)) {
+        add("direction", UntrustedText::from_string(format!("from #{a} to #{b}")));
+    }
+    if has(SIZE_AND_DATUM) {
+        add("datum_feature", types(item));
     }
     if let Some(t) = between(item).and_then(|(_, t)| t).filter(|t| !t.is_empty()) {
         add("description", t.to_untrusted());

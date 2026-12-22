@@ -49,6 +49,8 @@ pub const SUPPORTED: &[(&str, PmiKind)] = &[
     ("DIMENSIONAL_CHARACTERISTIC_REPRESENTATION", PmiKind::DimensionRepresentation),
     ("DIMENSIONAL_LOCATION", PmiKind::Dimension),
     ("DIMENSIONAL_SIZE", PmiKind::Dimension),
+    ("DIMENSIONAL_SIZE_WITH_DATUM_FEATURE", PmiKind::Dimension),
+    ("DIRECTED_DIMENSIONAL_LOCATION", PmiKind::Dimension),
     ("FLATNESS_TOLERANCE", PmiKind::Tolerance),
     ("GENERAL_DATUM_REFERENCE", PmiKind::DatumReference),
     ("GEOMETRIC_TOLERANCE", PmiKind::Tolerance),
@@ -87,7 +89,10 @@ pub const EXTRA_RELATED: &[&str] = &[
 ];
 
 /// Dimensions of one feature; the others are between two.
-pub const SIZES: &[&str] = &["ANGULAR_SIZE", "DIMENSIONAL_SIZE"];
+pub const SIZES: &[&str] = &["ANGULAR_SIZE", "DIMENSIONAL_SIZE", SIZE_AND_DATUM];
+/// A size that is a datum feature too. Written as one part it has the four attributes of a shape
+/// aspect before those of the size.
+pub const SIZE_AND_DATUM: &str = "DIMENSIONAL_SIZE_WITH_DATUM_FEATURE";
 
 /// Shape-aspect names whose members (related aspects of a `SHAPE_ASPECT_RELATIONSHIP`)
 /// contribute their geometry.
@@ -181,6 +186,10 @@ fn kind_of(names: &[&Ident]) -> PmiKind {
                 kinds.push(k);
             }
         }
+    }
+    // One instance is a size and a datum feature; the datum mapping finds it by its type.
+    if names.iter().any(|n| n.as_str() == SIZE_AND_DATUM) {
+        kinds.retain(|k| *k != PmiKind::DatumFeature);
     }
     if kinds.len() > 1 {
         kinds.retain(|k| *k != PmiKind::ShapeAspect);

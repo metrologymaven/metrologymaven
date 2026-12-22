@@ -344,6 +344,8 @@ KIND.update({
     "DIMENSIONAL_SIZE": "dimension",
     "DIMENSIONAL_LOCATION": "dimension",
     "ANGULAR_SIZE": "dimension",
+    "DIMENSIONAL_SIZE_WITH_DATUM_FEATURE": "dimension",
+    "DIRECTED_DIMENSIONAL_LOCATION": "dimension",
     "ANGULAR_LOCATION": "dimension",
     "TOLERANCE_ZONE": "tolerance_zone",
     "TOLERANCE_ZONE_FORM": "tolerance_zone",

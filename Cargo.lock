@@ -2348,6 +2348,7 @@ dependencies = [
 name = "fid-io-pmi"
 version = "0.0.1"
 dependencies = [
+ "fid-canon",
  "fid-gdt",
  "fid-geo-frame",
  "fid-io-reg",

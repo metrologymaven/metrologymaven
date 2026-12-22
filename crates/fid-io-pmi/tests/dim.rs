@@ -288,11 +288,8 @@ const DIAMETER: &str = "#60=DIMENSIONAL_SIZE(#42,'diameter');";
 #[test]
 fn ac9_no_dimension_is_missing() {
     for other in [
-        "DIRECTED_DIMENSIONAL_LOCATION('linear distance','',#40,#41)",
         "DIMENSIONAL_SIZE_WITH_PATH(#42,'diameter',#40)",
-        "DIMENSIONAL_SIZE_WITH_DATUM_FEATURE('','',#21,.T.,#42,'diameter')",
         "DIMENSIONAL_LOCATION_WITH_PATH('linear distance','',#40,#41,#42)",
-        "(DATUM_FEATURE()DIMENSIONAL_SIZE(#42,'diameter')DIMENSIONAL_SIZE_WITH_DATUM_FEATURE()SHAPE_ASPECT('','',#21,.T.))",
     ] {
         let r = refused(&dia(DIAMETER, &format!("#60={other};")));
         assert_eq!(r.0, "type_not_supported", "{other}");
@@ -638,4 +635,73 @@ fn ac12_number_formats_and_curves_beside_a_face() {
     assert_eq!((refused(&side).0, refused(&side).1), ("no_geometry", 41));
     let note = plain(&["theoretical"]).replace("('','theo", "('dimensional note','theo");
     assert!(map(&note).basics[0].remarks.is_empty());
+}
+
+#[test]
+fn ac12_directed_locations_datum_sizes_and_designed_values() {
+    let text = file("dim/distance_between.stp");
+    let m = only(&text.replace("=DIMENSIONAL_LOCATION(", "=DIRECTED_DIMENSIONAL_LOCATION("));
+    assert_eq!((kind(&m), m.sides), (QifKind::DistanceBetween, Some([vec![30], vec![31]])));
+    assert_eq!(remarks(&m.remarks), [(60, "direction", "from #40 to #41".into())]);
+    // The feature is the dimension itself, with a usage of its own.
+    let usage = ("#42,#20,#32);", "#60,#20,#32);");
+    for form in [
+        "DIMENSIONAL_SIZE_WITH_DATUM_FEATURE('','',#21,.T.,#60,'diameter')",
+        "(DATUM_FEATURE()DIMENSIONAL_SIZE(#60,'diameter')DIMENSIONAL_SIZE_WITH_DATUM_FEATURE()SHAPE_ASPECT('','',#21,.T.))",
+    ] {
+        let m = only(&dia(DIAMETER, &format!("#60={form};")).replace(usage.0, usage.1));
+        assert_eq!((kind(&m), m.faces.as_slice()), (QifKind::Diameter, &[32][..]), "{form}");
+        assert_eq!(limits(&m), (some("-0.05 mm"), some("0.1 mm"), false));
+        assert_eq!((m.remarks.len(), m.remarks[0].what), (1, "datum_feature"));
+    }
+    let tie = "#80=TYPE_QUALIFIER('designed');\n#81=MEASURE_QUALIFICATION('','',#71,(#80));\n#72=";
+    let m = only(&dia("#72=", tie));
+    assert_eq!((limits(&m).1, remarks(&m.remarks)), (some("0.1 mm"), vec![(80, "designed", "designed".into())]));
+}
+
+/// One line per dimension: its list, kind, value and limits, or why it is unsupported.
+fn lines(o: &DimMapOut) -> Vec<String> {
+    let value = |v: &Option<fid_io_pmi::dim::AuthoredValue>| v.as_ref().map_or("-".into(), |v| q(&v.quantity));
+    let mut out = Vec::new();
+    for m in &o.characteristics {
+        let l = match &m.characteristic.parts().dimension.as_ref().unwrap().limits {
+            ToleranceLimits::Fit(f) => format!("fit {}{}", f.form.as_str(), f.grade.as_str()),
+            _ => {
+                let (lower, upper, size) = limits(m);
+                let [lower, upper] = [lower, upper].map(|l| l.unwrap_or("-".into()));
+                format!("{} {lower} .. {upper}", if size { "limits" } else { "deviations" })
+            }
+        };
+        out.push(format!("#{} {:?} {} {l}", m.entity, kind(m), value(&m.value)));
+    }
+    out.extend(o.basics.iter().map(|p| format!("#{} {:?} {} basic", p.entity, p.kind, value(&p.value))));
+    out.extend(o.untoleranced.iter().map(|p| format!("#{} {:?} {} untoleranced", p.entity, p.kind, value(&p.value))));
+    out.extend(o.unsupported.iter().map(|u| format!("#{} unsupported {}", u.entity, u.cause)));
+    out
+}
+
+#[test]
+#[ignore = "needs the AP242 files of NIST in the folder FID_NIST_PMI (fixtures/io/cad/pmi/nist/README.md)"]
+fn ac13_the_files_of_nist() {
+    let folder = std::env::var("FID_NIST_PMI").expect("FID_NIST_PMI names the folder");
+    let expected = file("nist/expected.txt");
+    let mut got = String::from(expected.split_inclusive('\n').take_while(|l| l.starts_with('#')).collect::<String>());
+    let mut names: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().path()).collect();
+    names.retain(|p| p.file_name().unwrap().to_string_lossy().contains("_ap242-"));
+    names.sort();
+    assert_eq!(names.len(), 17);
+    for path in names {
+        let bytes = std::fs::read(&path).unwrap();
+        let mut budget = Budget::new(Principal::Script, &LimitRequest::default()).unwrap();
+        let p21 = parse_with(&bytes, &mut budget, &ParseOptions::default()).unwrap();
+        let header = resolve_header(&p21, &HeaderOptions::default()).unwrap();
+        let digest = Digest::from_bytes(fid_canon::digest_bytes(&bytes).0);
+        let o = map_dimensions(&read_pmi(&p21, &header).unwrap(), &digest).unwrap();
+        got += &format!("== {} {}\n", path.file_name().unwrap().to_string_lossy(), digest.as_str());
+        got.extend(lines(&o).into_iter().map(|l| l + "\n"));
+    }
+    if let Ok(out) = std::env::var("FID_NIST_PMI_OUT") {
+        std::fs::write(out, &got).unwrap();
+    }
+    assert!(got == expected, "other dimensions than in expected.txt; FID_NIST_PMI_OUT=<file> writes them");
 }
