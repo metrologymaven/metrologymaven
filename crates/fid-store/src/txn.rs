@@ -39,7 +39,7 @@
 //! WAL discards the uncommitted transaction on the next open (REQ-005).
 
 use crate::cas::{self, Address, BlobStore, CasError, PutOpts, Stored};
-use crate::layout::{OpenMode, ProjectLocation, StoreError, StoreWarning, VerifiedFolder, BLOBS_DIR};
+use crate::layout::{OpenMode, ProjectLocation, ReadOnlyCause, StoreError, StoreWarning, VerifiedFolder, BLOBS_DIR};
 use crate::schema::{self, Database, SchemaError, MUTABLE_TABLES, TABLES};
 use crate::Locked;
 use fid_types::Digest;
@@ -369,12 +369,12 @@ impl Store {
         let (location, lock) = ProjectLocation::open_at(folder, mode)?;
         let store = if folder.read_only() {
             if location.writer_present()? {
-                return Err(StoreError::ReadOnlyUnavailable.into());
+                return Err(StoreError::ReadOnlyUnavailable(ReadOnlyCause::Writer).into());
             }
             let db = schema::open_read_immutable(&location)?;
             let blobs = BlobStore::open_existing(&location.root().join(BLOBS_DIR))?;
             if location.writer_present()? {
-                return Err(StoreError::ReadOnlyUnavailable.into());
+                return Err(StoreError::ReadOnlyUnavailable(ReadOnlyCause::Writer).into());
             }
             Store {
                 location,

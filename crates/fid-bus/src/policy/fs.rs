@@ -685,6 +685,13 @@ impl Roots {
         root.ok_or_else(|| policy(PolicyReason::BadRoot, "the root is not configured"))
     }
 
+    /// Whether `value` is a handle that names an export root. Looks at nothing below the root, so a
+    /// refusal that depends on it says nothing about what is there.
+    pub fn names_export_root(&self, value: &str) -> bool {
+        let root = FileHandle::parse(value).ok().and_then(|h| self.get(&h.root));
+        root.is_some_and(|r| r.kind == RootKind::Export)
+    }
+
     /// The root with this ID.
     pub fn get(&self, id: &RootId) -> Option<&Root> {
         self.roots.get(id)

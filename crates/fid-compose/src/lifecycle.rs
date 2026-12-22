@@ -52,6 +52,9 @@ use crate::sources::{FreeParts, ProjectParts};
 
 /// The file of the recent projects, beside the user's settings file.
 pub const RECENT_FILE: &str = "recent-projects.json";
+/// The projects that the user was told are on a drive of an unknown kind, beside [`RECENT_FILE`]: a line
+/// each, of the UUID of the project and the name of the file system.
+pub(crate) const DRIVES_FILE: &str = "unknown-drives.txt";
 /// Longest recent-projects file read: 100 entries of a handle, a label, an ID and a time.
 const MAX_RECENT_BYTES: u64 = 1024 * 1024;
 /// Longest wait for another process that writes the list.
@@ -80,16 +83,54 @@ pub(crate) struct LifeParts {
 /// What the user of this process has to know and no answer says. The host and the handlers add to it, and
 /// the front end shows it ([`crate::host::HostTransport::take_warnings`]).
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Warnings(Arc<Mutex<Vec<String>>>);
+pub(crate) struct Warnings(Arc<Mutex<Found>>);
+
+#[derive(Debug, Default)]
+struct Found {
+    /// Each text, with its line in [`DRIVES_FILE`] if it is shown only once per project.
+    texts: Vec<(String, Option<String>)>,
+    drives: Option<PathBuf>,
+}
 
 impl Warnings {
-    pub fn lock_taken(&self, found: &[StoreWarning]) {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).extend(found.iter().map(life::lock_warning));
+    /// Where the lines of [`DRIVES_FILE`] are. Without it, every process warns.
+    pub fn remember_in(&self, path: PathBuf) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).drives = Some(path);
     }
 
-    pub fn take(&self) -> Vec<String> {
-        std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    /// Adds what was found when the project with this UUID was locked.
+    pub fn lock_taken(&self, uuid: &str, found: &[StoreWarning]) {
+        let texts = found.iter().map(|w| {
+            let once = match w {
+                StoreWarning::UnknownDrive(name) => Some(format!("{uuid} {}", name.escape_default())),
+                StoreWarning::StaleLockTaken(_) => None,
+            };
+            (life::lock_warning(w), once)
+        });
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).texts.extend(texts);
     }
+
+    /// What to show now. A text that is shown once per project counts as shown from here on.
+    pub fn take(&self) -> Vec<String> {
+        let mut found = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let texts = std::mem::take(&mut found.texts);
+        let is_new = |line: &str| !found.drives.as_deref().is_some_and(|path| known_drive(path, line));
+        texts.into_iter().filter(|(_, once)| once.as_deref().is_none_or(is_new)).map(|(text, _)| text).collect()
+    }
+}
+
+/// Whether `line` is in the file at `path`. If not, adds it; a file that is too long starts again. Best
+/// effort: if the file cannot be read or written, the user is warned once more.
+fn known_drive(path: &Path, line: &str) -> bool {
+    let small = std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() <= MAX_RECENT_BYTES);
+    if small && std::fs::read_to_string(path).is_ok_and(|all| all.lines().any(|l| l == line)) {
+        return true;
+    }
+    let _ = path.parent().map(std::fs::create_dir_all);
+    let mut file = std::fs::OpenOptions::new();
+    let file = if small { file.append(true) } else { file.write(true).truncate(true) };
+    let _ = file.create(true).open(path).and_then(|mut f| f.write_all(format!("{line}\n").as_bytes()));
+    false
 }
 
 impl fmt::Debug for LifeParts {
@@ -238,7 +279,7 @@ impl Lifecycle {
             return Ok(HandlerOutcome::events_only(Vec::new()));
         }
         let mut touched = RecentProjects::new();
-        let (made, _) = life::make_project(
+        let (made, published) = life::make_project(
             ctx.principal(),
             &self.roots,
             &mut touched,
@@ -248,6 +289,7 @@ impl Lifecycle {
             self.manifests()?,
         )?;
         caps.set_committed(made.head);
+        self.parts.warnings.lock_taken(published.uuid(), published.warnings());
         self.keep(&touched);
         let record = IdentityRecord::create(made.project, made.namespace).map_err(failed)?;
         Ok(HandlerOutcome::with_result(vec![event(PROJECT_IDENTIFIED, record.to_value())?], Some(made.to_value())))
@@ -255,9 +297,9 @@ impl Lifecycle {
 
     fn open(&self, params: &CValue, ctx: &HandlerCtx, caps: &ExecCaps<'_, '_>) -> Result<HandlerOutcome, BusError> {
         let handle = text(params, "source").unwrap_or_default();
-        let folder = resolve_folder(ctx.principal(), &self.def, "source", handle, &self.roots)?;
         let agent = ctx.principal().kind() == PrincipalKind::Agent;
-        if agent && !folder.is_read_only() {
+        // Before looking for the folder: the refusal is the same whether it exists or not.
+        if agent && self.roots.names_export_root(handle) {
             return Err(BusError::Policy(
                 PolicyReason::AgentWriteForbidden,
                 Detail::new(
@@ -266,6 +308,7 @@ impl Lifecycle {
                 ),
             ));
         }
+        let folder = resolve_folder(ctx.principal(), &self.def, "source", handle, &self.roots)?;
         if caps.dry_run() {
             folder.open_project()?;
             return Ok(HandlerOutcome::events_only(Vec::new()));
@@ -280,7 +323,7 @@ impl Lifecycle {
             Arc::new(SystemClock),
             self.manifests()?,
         )?;
-        self.parts.warnings.lock_taken(session.store().lock_warnings());
+        self.parts.warnings.lock_taken(session.store().location().uuid(), session.store().lock_warnings());
         drop(session);
         // The list is of what the user opened.
         if !agent {
@@ -343,6 +386,9 @@ impl Lifecycle {
             &|| {},
         )?;
         caps.set_committed(saved.entry);
+        if let Some(copy) = &saved.published {
+            self.parts.warnings.lock_taken(copy.uuid(), copy.warnings());
+        }
         self.keep(&touched);
         let from = SourceRef { project: saved.source_project, head: saved.source_head };
         let copy = IdentityRecord::copy(saved.project, saved.namespace, from).map_err(failed)?;
@@ -408,4 +454,36 @@ pub(crate) fn free(set: &mut HandlerSet, parts: &FreeParts) -> Result<(), BusErr
 pub(crate) fn project(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     free(set, &parts.free)?;
     register(set, &OF_A_PROJECT, &parts.free)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unknown_drive_is_told_once_per_project() {
+        let base = std::env::temp_dir().join(format!("fid-compose-drives-{}", std::process::id()));
+        let drives = base.join("user").join(DRIVES_FILE);
+        // As each process does it.
+        let told = |uuid: &str, name: &str| {
+            let w = Warnings::default();
+            w.remember_in(drives.clone());
+            w.lock_taken(uuid, &[StoreWarning::UnknownDrive(name.to_owned())]);
+            w.take().len()
+        };
+        assert_eq!([told("p", "gocryptfs"), told("p", "gocryptfs"), told("q", "gocryptfs")], [1, 0, 1]);
+        assert_eq!([told("p", "a\np"), told("p", "new"), told("p", "gocryptfs")], [1, 1, 0]);
+        // A file that cannot be used: the warning comes again.
+        std::fs::remove_file(&drives).unwrap();
+        std::fs::create_dir(&drives).unwrap();
+        assert_eq!([told("p", "gocryptfs"), told("p", "gocryptfs")], [1, 1]);
+        // Without a place to remember, and for the lock of a crashed program, every time.
+        let w = Warnings::default();
+        for _ in 0..2 {
+            w.lock_taken("p", &[StoreWarning::UnknownDrive("gocryptfs".to_owned())]);
+            assert_eq!(w.take().len(), 1);
+        }
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 }
