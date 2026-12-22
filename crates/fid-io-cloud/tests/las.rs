@@ -257,6 +257,56 @@ fn a_file_that_contradicts_itself_needs_the_unit() {
     assert!((points(&read(&bench, &plan).1)[0][2] - wanted).abs() < 1e-12);
 }
 
+/// A unit that this program does not know is no licence for a third one.
+#[test]
+fn an_unknown_unit_beside_a_known_one_allows_only_the_known_one() {
+    let command = import_command().unwrap();
+    let mut bench = Bench::new("unknown", &[&command]);
+    let text = Vlr::new(USER_LASF_PROJECTION, WKT_CRS, b"wkt", wkt(METRE, METRE).into_bytes()).unwrap();
+    bench.put("clarke.las", &made([text, keys(&[[3076, 9005]])], vec![0; N]));
+    let mut p = params("clarke.las");
+    let e = bench.prepare(&command, &p).unwrap_err();
+    assert!(e.code() == "unit_required" && e.to_string().contains("EPSG unit 9005"), "{e}");
+    for unit in [LengthUnit::Mm, LengthUnit::Ft] {
+        p.unit = Some(unit);
+        let e = bench.prepare(&command, &p).unwrap_err();
+        assert!(e.code() == "unit_conflict" && e.to_string().contains("only the unit m"), "{e}");
+    }
+    assert!(bench.blobs.blobs.is_empty());
+    p.unit = Some(LengthUnit::M);
+    assert!(report(&bench.prepare(&command, &p).unwrap()).contains("units_contradict"));
+}
+
+/// The survey foot is no unit of the project, but a file may be in it.
+#[test]
+fn the_us_survey_foot_can_be_given() {
+    let command = import_command().unwrap();
+    let mut bench = Bench::new("survey", &[&command]);
+    let text = Vlr::new(USER_LASF_PROJECTION, WKT_CRS, b"wkt", wkt(METRE, METRE).into_bytes()).unwrap();
+    bench.put("both.las", &made([text, keys(&[[3076, 9003]])], vec![0; N]));
+    bench.put("none.las", &small(None));
+    bench.put("metre.las", &small(Some(&wkt(METRE, METRE))));
+    let e = bench.prepare(&command, &params("both.las")).unwrap_err();
+    assert!(e.code() == "unit_required" && e.to_string().contains("us_survey_foot"), "{e}");
+    let given = |file: &str, unit| {
+        let mut p = params(file);
+        p.options = obj([("us_survey_foot", CValue::Bool(true))]);
+        p.unit = unit;
+        p
+    };
+    for file in ["both.las", "none.las"] {
+        let plan = bench.prepare(&command, &given(file, None)).unwrap();
+        let wanted = f64::from(steps()[0][2]) * 0.001 * 1200.0 / 3937.0;
+        assert!((points(&read(&bench, &plan).1)[0][2] - wanted).abs() < 1e-12, "{file}");
+        let record = String::from_utf8(plan.event().to_json().unwrap()).unwrap();
+        assert!(record.contains("US survey foot of 1200/3937 m"), "{record}");
+    }
+    // Not beside another unit, and not against the file.
+    for p in [given("none.las", Some(LengthUnit::Ft)), given("metre.las", None)] {
+        assert_eq!(bench.prepare(&command, &p).unwrap_err().code(), "unit_conflict");
+    }
+}
+
 /// The other half of the units: a system for the heights, and nothing about their unit.
 #[test]
 fn heights_without_a_unit_are_reported() {

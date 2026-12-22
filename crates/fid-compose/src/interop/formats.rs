@@ -110,8 +110,33 @@ fn import(host: &Host, _: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
         "import.cad_step@1" => Box::new(fid_io_cad::step::import_command().map_err(import_refused)?),
         other => return Err(failure(format!("no reader for {other}"))),
     };
-    let plan = command.prepare(&env, &params, Some(&mut blobs)).map_err(import_refused)?;
+    let plan = command.prepare(&env, &params, Some(&mut blobs)).map_err(|e| match e.code() {
+        "format_unknown" if generic => unknown_format(&reg, &params),
+        _ => import_refused(e),
+    })?;
     staged(&plan, &blobs)
+}
+
+/// Many files do not say what they are. The refusal names the formats of files with that extension,
+/// or all of them when the caller named one that does not exist.
+fn unknown_format(reg: &fid_io_reg::Registry, params: &ImportParams) -> BusError {
+    let extension = fid_io_reg::detect::extension_of(&params.source).filter(|_| params.format.is_none());
+    let fits = |d: &&fid_io_reg::FormatDescriptor| extension.as_ref().is_none_or(|e| d.extensions().contains(e));
+    let found = reg.list(Direction::Import, OriginFilter::Any).into_iter().filter(fits).map(|d| d.id().as_str());
+    let command = |id: &str| fid_io_formats::OWN_COMMAND_ONLY.iter().find(|(f, _)| *f == id).map(|(_, c)| *c);
+    let (other, own): (Vec<&str>, Vec<&str>) = found.partition(|id| command(id).is_some());
+    let mut ways = Vec::new();
+    if !own.is_empty() {
+        ways.push(format!("give the format: {}", own.join(" or ")));
+    }
+    if !other.is_empty() {
+        ways.push(format!("use {}", other.into_iter().filter_map(command).collect::<Vec<_>>().join(" or ")));
+    }
+    let why = match &params.format {
+        Some(format) => format!("there is no format {}", format.as_str()),
+        None => "the file does not say what it is".into(),
+    };
+    bad(format!("format_unknown: {why}; {}", ways.join(", or ")))
 }
 
 /// A result file needs more than a reader: name the command that has it.

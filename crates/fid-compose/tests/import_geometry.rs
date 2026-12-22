@@ -338,7 +338,24 @@ fn a_table_a_scanner_file_and_a_las_file_become_clouds() {
     let source = cloud_fixture(&base, "ascii/nominal_10.csv");
     let options = obj(&[("role", s("nominal")), ("map", s("label=id,x=x,y=y,z=z"))]);
     let nominal = commit(&base, "import.cloud_ascii@1", &[("source", source), ("unit", s("mm")), ("options", options)]);
-    commit(&base, "export.cloud_ascii@1", &in_mm(&imported(&nominal), "names.csv"));
+    // They are what was designed. A comparison that takes them as measured would find a perfect part.
+    let points = imported(&nominal);
+    assert_eq!(text_at(&list(&nominal, "created")[0], &["role"]).as_deref(), Some("nominal"));
+    let params = [
+        ("actual", s(&points)),
+        ("nominal", s(&points)),
+        ("alignment", s(&points)),
+        ("method", s("shortest")),
+        ("max_distance", V::Num(0.001)),
+        ("max_angle", V::Num(3.0)),
+    ];
+    for command in ["compare.surface_cad@1", "compare.surface_actual@1"] {
+        let mut params = params.to_vec();
+        params[1].0 = if command.contains("cad") { "nominal" } else { "reference" };
+        let said = refusal(call(&base, command, &params));
+        assert!(said.contains("nominal_as_actual") && said.contains("were imported as nominal"), "{command}: {said}");
+    }
+    commit(&base, "export.cloud_ascii@1", &in_mm(&points, "names.csv"));
     let written = fs::read_to_string(base.join("names.csv")).unwrap();
     let given = fs::read_to_string(base.join("in/nominal_10.csv")).unwrap();
     assert_eq!(written.lines().skip(1).map(|l| l.split(',').next().unwrap()).collect::<Vec<_>>(), {
@@ -436,6 +453,21 @@ fn the_listings_name_the_formats_and_a_result_table_names_its_own_command() {
     fs::write(base.join("in/table.csv"), "a,b\n1,2\n").unwrap();
     let params = [("source", s("root:src/table.csv")), ("format", s("results-csv"))];
     assert!(refusal(call(&base, "import.file@1", &params)).contains("import.results_csv@1"));
+    // A file that does not say what it is: the answer names the formats of its extension.
+    fs::write(base.join("in/part.obj"), "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
+    fs::write(base.join("in/points.txt"), "1 2 3\n").unwrap();
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/mesh/tmf/cube_mm.3mf");
+    fs::copy(from, base.join("in/cube.3mf")).unwrap();
+    for (file, wanted) in [
+        ("part.obj", "give the format: mesh-obj"),
+        ("points.txt", "give the format: cloud-ascii"),
+        ("cube.3mf", "give the format: mesh-3mf"),
+        ("table.csv", "give the format: cloud-ascii, or use import.results_csv@1"),
+    ] {
+        let answer = call(&base, "import.file@1", &[("source", s(&format!("root:src/{file}"))), ("unit", s("mm"))]);
+        let said = refusal(answer);
+        assert!(said.contains("format_unknown") && said.contains(wanted), "{file}: {said}");
+    }
     fs::remove_dir_all(base).unwrap();
 }
 
@@ -732,6 +764,7 @@ fn imported_elements_have_readable_names() {
     fs::write(base.join("in/rib.stl"), solid).unwrap();
     for (from, to) in [
         ("mesh/tmf/names.3mf", "parts.3mf"),
+        ("mesh/tmf/names_taken.3mf", "taken.3mf"),
         ("mesh/tmf/two_items_transformed.3mf", "pair.3mf"),
         ("cloud/las/cmd/small_mm.las", "hall.las"),
         ("cloud/e57/read/two_scans.e57", "two.e57"),
@@ -759,6 +792,8 @@ fn imported_elements_have_readable_names() {
     assert_eq!(names("import.mesh_obj@1", "plain.obj", true), ["plain.obj"]);
     assert_eq!(names("import.mesh_obj@1", "named.obj", true), ["Cover"]);
     assert_eq!(names("import.mesh_3mf@1", "parts.3mf", false), ["parts.3mf", "Bolt M8 1", "Bolt M8 2", "Bracket"]);
+    // A number is not given when another object is called that already.
+    assert_eq!(names("import.mesh_3mf@1", "taken.3mf", false), ["Bolt 2", "Bolt 3", "Bolt 1"]);
     assert_eq!(names("import.mesh_3mf@1", "pair.3mf", false), ["pair.3mf 1", "pair.3mf 2"]);
     assert_eq!(names("import.cloud_las@1", "hall.las", false), ["hall.las"]);
     let scans = names("import.cloud_e57@1", "two.e57", false);

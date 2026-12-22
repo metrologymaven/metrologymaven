@@ -913,11 +913,11 @@ fn report_digest(report: &ExportReport) -> Result<Digest, ExportError> {
     Ok(Digest::from_bytes(Sha256::digest(&bytes).into()))
 }
 
-/// The report location of a target text, as given (normal form for a handle).
+/// The report location of a target text: a handle in its normal form, or the file name of a raw path.
 fn location_of(target: &str) -> Result<Location, ExportError> {
     let loc = match RootHandle::parse(target) {
         Ok(h) => Location::handle(h),
-        Err(_) => Location::human_path(target),
+        Err(_) => Location::file_of(target),
     };
     loc.map_err(|_: ReportError| ExportError::BadParams("target: not a representable location"))
 }

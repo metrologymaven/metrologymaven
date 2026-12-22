@@ -463,6 +463,10 @@ fn ac5_an_agent_with_a_raw_path_gets_raw_path_forbidden() {
     let event = out.journal().cloned().unwrap();
     assert!(event.target.as_handle().is_none());
     assert_eq!(ExportEvent::from_json(&event.to_json().unwrap()).unwrap(), event);
+    // Of the path that a person gives, the record keeps the name of the file (D-110).
+    let record = String::from_utf8(event.to_json().unwrap()).unwrap();
+    assert!(record.contains(r#""target":"file:a.ftp""#), "{record}");
+    assert!(!record.contains(t.out().to_str().unwrap()), "{record}");
     fs::remove_file(t.out().join("a.ftp")).unwrap();
     assert_eq!(generic(&w).replay(&human, &event, &src).unwrap(), ReplayOutcome::NotReplayable);
 }

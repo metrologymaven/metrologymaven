@@ -350,6 +350,9 @@ impl Projection<'_> {
                 let (key, _) = valued::current_value(view, &handle, POINT_SET_TYPE, &stage)?;
                 bindings.insert(s.clone(), text(key.as_str()));
             } else if let Some(found) = assets::reference(view, &handle, Some(&stage))? {
+                if member(params, "actual") == Some(value) {
+                    self.host.assets.measured(&found)?;
+                }
                 bindings.insert(s.clone(), found.to_value());
             }
         }

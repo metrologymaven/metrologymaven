@@ -278,3 +278,33 @@ fn columns_that_are_not_read_are_named_without_headings_too() {
     let shown = report(&plan);
     assert!(shown.contains("rows_with_more_columns"), "{shown}");
 }
+
+/// A PTS file begins with the number of its points.
+#[test]
+fn the_first_line_of_a_pts_file_is_the_number_of_points() {
+    let command = import_command().unwrap();
+    let mut bench = Bench::new("pts", &[&command]);
+    let rows = "1.5 2 3 -120 10 20 30\n4 5 6 -80 40 50 60\n";
+    let read_as = |bench: &mut Bench, text: String| {
+        bench.put("scan.pts", text.as_bytes());
+        let given = [("role", text_of("actual")), ("map", text_of("x=0,y=1,z=2,intensity=3,r=4,g=5,b=6"))];
+        bench.prepare(&command, &params("scan.pts", LengthUnit::M, given))
+    };
+    let plan = read_as(&mut bench, format!("2\r\n{rows}")).unwrap();
+    assert_eq!(points(&read(&bench, &plan).1), [[1.5, 2.0, 3.0], [4.0, 5.0, 6.0]]);
+    assert!(!report(&plan).contains("point_count_differs"), "{}", report(&plan));
+    // A file that was cut off has fewer points than it says.
+    let plan = read_as(&mut bench, format!("3\n{rows}")).unwrap();
+    assert!(report(&plan).contains("point_count_differs") && report(&plan).contains("3 points"), "{}", report(&plan));
+    // Without a mapping the columns are asked for, not taken from the count.
+    let no_map = params("scan.pts", LengthUnit::M, [("role", text_of("actual"))]);
+    assert_eq!(bench.prepare(&command, &no_map).unwrap_err().code(), "mapping_required");
+    // Several scans in one file are not run together.
+    let e = read_as(&mut bench, format!("2\n{rows}1\n7 8 9 0 1 2 3\n")).unwrap_err();
+    assert!(e.to_string().contains("several_scans"), "{e}");
+    // One column is no table, whatever is in it.
+    assert!(read_as(&mut bench, "2\n3\n".into()).is_err());
+}
+fn text_of(s: &str) -> CValue {
+    text(s)
+}

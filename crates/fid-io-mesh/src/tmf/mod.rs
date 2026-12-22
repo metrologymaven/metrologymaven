@@ -181,17 +181,7 @@ impl import::Reader for Codec {
         if model.ignored_extensions > 0 {
             report.count(&TypeName::new("mesh.ignored_extension").map_err(|_| bad("type"))?, model.ignored_extensions);
         }
-        let mut times = std::collections::BTreeMap::<&str, u64>::new();
-        for item in &model.items {
-            *times.entry(&item.name).or_default() += 1;
-        }
-        let mut seen = std::collections::BTreeMap::<&str, u64>::new();
-        for item in &model.items {
-            // An object that is placed several times has a number for each place.
-            let nth = seen.entry(&item.name).or_default();
-            *nth += 1;
-            let several = !item.name.is_empty() && times.get(&*item.name).is_some_and(|n| *n > 1);
-            let name = if several { format!("{} {nth}", item.name) } else { item.name.to_string() };
+        for (item, name) in model.items.iter().zip(names(&model.items)) {
             let name = UntrustedText::new(&name);
             // Each occurrence owns a frame chain. The payload embeds the
             // untransformed object mesh in metres, not a world-space copy.
@@ -215,6 +205,30 @@ impl import::Reader for Codec {
         }
         Ok(())
     }
+}
+/// The names of the items. An object that is placed several times has a number for each place, but not
+/// one that would make it the name of another object.
+fn names(items: &[Item]) -> Vec<String> {
+    let mut times = std::collections::BTreeMap::<&str, u64>::new();
+    for item in items {
+        *times.entry(&item.name).or_default() += 1;
+    }
+    let mut numbers = std::collections::BTreeMap::<&str, u64>::new();
+    let numbered = items.iter().map(|item| {
+        let own = item.name.to_string();
+        if own.is_empty() || times.get(own.as_str()).is_none_or(|n| *n < 2) {
+            return own;
+        }
+        let number = numbers.entry(&item.name).or_default();
+        loop {
+            *number += 1;
+            let numbered = format!("{own} {number}");
+            if !times.contains_key(numbered.as_str()) {
+                return numbered;
+            }
+        }
+    });
+    numbered.collect()
 }
 impl export::Writer for Codec {
     type Source = [Item];

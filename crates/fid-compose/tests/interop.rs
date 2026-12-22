@@ -182,8 +182,9 @@ fn dfq_history_keeps_part_identity_and_links_by_id_then_name_after_reopen() {
     write("C1", "Bore", 1, "3.500");
     assert!(import(false).error.is_some());
     assert!(journal_headers(&base.join("p")).is_empty());
-    let created = import(true);
-    assert_eq!(created.outcome, Outcome::Committed, "{created:?}");
+    let first = import(true);
+    assert_eq!(first.outcome, Outcome::Committed, "{first:?}");
+    assert!(created(&first.result.unwrap(), "results.").len() > 1);
     let one = export("one.dfq");
     assert!(one.lines().any(|l| l == "K1001 P1"), "{one}");
     assert!(one.contains("K0001/1/1 3.500"));

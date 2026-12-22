@@ -37,14 +37,24 @@ impl LasPoints {
     }
 }
 
-fn chosen(v: &CValue) -> Result<Option<Vec<AttributeId>>, &'static str> {
+/// The option for the one common unit of LAS files that no unit parameter has.
+pub(super) const SURVEY_FOOT: &str = "us_survey_foot";
+
+#[derive(Default)]
+struct Chosen {
+    attributes: Option<Vec<AttributeId>>,
+    survey_foot: bool,
+}
+
+fn chosen(v: &CValue) -> Result<Chosen, &'static str> {
     let CValue::Obj(o) = v else { return Err("options must be an object") };
-    let mut found = None;
+    let mut found = Chosen::default();
     for (key, value) in o {
-        let ("attributes", CValue::Arr(items)) = (key.as_str(), value) else {
-            return Err("unknown option of a LAS import");
-        };
-        found = Some(super::write::attributes(items)?);
+        match (key.as_str(), value) {
+            ("attributes", CValue::Arr(items)) => found.attributes = Some(super::write::attributes(items)?),
+            (SURVEY_FOOT, CValue::Bool(yes)) => found.survey_foot = *yes,
+            _ => return Err("unknown option of a LAS import"),
+        }
     }
     Ok(found)
 }
@@ -63,9 +73,34 @@ fn code(name: &'static str) -> Result<Code, IoError> {
 
 /// The unit of the coordinates: what the file says, and what the caller says only where the file says
 /// nothing that is understood.
-fn unit(said: Declared, sink: &mut StageSink<'_, '_>, report: &mut ReportBuilder) -> Result<FileUnit, IoError> {
-    let caller = sink.caller_unit();
+fn unit(
+    said: Declared,
+    survey_foot: bool,
+    sink: &mut StageSink<'_, '_>,
+    report: &mut ReportBuilder,
+) -> Result<FileUnit, IoError> {
+    let caller = match (sink.caller_unit(), survey_foot) {
+        (Some(unit), true) => {
+            let why = format!("{SURVEY_FOOT} and the unit {} cannot both be right", unit.symbol());
+            return Err(sink.reject("unit_conflict", None, [why]));
+        }
+        (None, true) => Some(FileUnit::SurveyFoot),
+        (given, false) => given.map(FileUnit::Known),
+    };
     let mut refuse = |code, help: String| Err(sink.reject(code, None, [help]));
+    // How the caller gives one of the units that the file names.
+    let by_name = |units: &[Option<FileUnit>]| {
+        let list: Vec<String> = units
+            .iter()
+            .flatten()
+            .map(|u| match u {
+                FileUnit::Known(u) => format!("the unit {}", u.symbol()),
+                FileUnit::SurveyFoot => format!("the option {SURVEY_FOOT} for the US survey foot"),
+            })
+            .collect();
+        list.join(" or ")
+    };
+    let declares = matches!(said, Declared::Unit(..));
     let found = match (said, caller) {
         (Declared::Angles, _) => {
             return refuse("coordinates_not_lengths", "the coordinates are longitude and latitude, not lengths".into());
@@ -74,25 +109,27 @@ fn unit(said: Declared, sink: &mut StageSink<'_, '_>, report: &mut ReportBuilder
             let help = "the file has more than one length unit, and an import has one. Convert it to one unit first";
             return refuse("units_mixed", format!("{help}: {text}"));
         }
-        (Declared::Contradictory(text, _), None) => {
-            return refuse("unit_required", format!("give the unit. The file contradicts itself: {text}"));
+        (Declared::Contradictory(text, units), None) => {
+            let choice = by_name(&units);
+            let choice = if choice.is_empty() { "the unit".into() } else { choice };
+            return refuse("unit_required", format!("give {choice}. The file contradicts itself: {text}"));
         }
         (Declared::Contradictory(text, units), Some(given)) => {
-            // One of the two is right, not a third.
-            if !units.iter().any(|u| u.is_none_or(|u| u == FileUnit::Known(given))) {
-                return Err(IoError::UnitConflict);
+            // One of the two is right, not a third. A unit that is not known here cannot be given.
+            if units.iter().any(Option::is_some) && !units.contains(&Some(given)) {
+                let choice = by_name(&units);
+                return refuse("unit_conflict", format!("only {choice} can be given. The file says {text}"));
             }
             report.warn(&code("units_contradict")?, None, &UntrustedText::new(&text));
-            return Ok(FileUnit::Known(given));
+            given
         }
         (Declared::Unsupported(text), _) => {
             return refuse("unit_unsupported", format!("convert the file to a common unit first: it is in {text}"));
         }
-        (Declared::Unit(FileUnit::SurveyFoot, _), Some(given)) => {
-            let help = "leave the unit out: the file is in the US survey foot of 1200/3937 m";
-            return refuse("unit_conflict", format!("{help}, not in {}", given.symbol()));
+        (Declared::Unit(unit, _), Some(given)) if unit != given => {
+            let help = "leave the unit out: the file is in";
+            return refuse("unit_conflict", format!("{help} {}, not in {}", unit.name(), given.name()));
         }
-        (Declared::Unit(FileUnit::Known(unit), _), Some(given)) if unit != given => return Err(IoError::UnitConflict),
         (Declared::Unit(unit, doubt), _) => {
             if let Some(text) = doubt {
                 report.warn(&code("vertical_unit_assumed")?, None, &UntrustedText::new(&text));
@@ -107,12 +144,14 @@ fn unit(said: Declared, sink: &mut StageSink<'_, '_>, report: &mut ReportBuilder
         }
         (Declared::Unread(text), Some(given)) => {
             report.warn(&code("declared_unit_not_understood")?, None, &UntrustedText::new(&text));
-            return Ok(FileUnit::Known(given));
+            given
         }
-        (Declared::Nothing, Some(given)) => return Ok(FileUnit::Known(given)),
+        (Declared::Nothing, Some(given)) => given,
         (Declared::Nothing, None) => return Err(IoError::UnitRequired),
     };
     match found {
+        // The caller's own word is in the record as such.
+        FileUnit::Known(unit) if sink.caller_unit() == Some(unit) && !declares => {}
         FileUnit::Known(unit) => sink.declare_unit(unit),
         // The units of the project have no survey foot. The points are stored in metres.
         FileUnit::SurveyFoot => {
@@ -161,7 +200,7 @@ impl Reader for LasPoints {
                 sink.declare("coordinate_system", UntrustedText::new(&wkt_text(text.as_bytes())));
             }
         }
-        let unit = unit(declared(&known), sink, report)?;
+        let unit = unit(declared(&known), wanted.survey_foot, sink, report)?;
         let factor = |v: f64| unit.metres(v);
         for (key, text) in [
             ("version", format!("{}.{}", header.version_major, header.version_minor)),
@@ -178,8 +217,8 @@ impl Reader for LasPoints {
             AttributeId::Timestamp => format.gps_at().is_some(),
             _ => false,
         };
-        let picked = |id: &AttributeId| has(*id) && wanted.as_ref().is_none_or(|w| w.contains(id));
-        if let Some(missing) = wanted.iter().flatten().find(|id| !has(**id)) {
+        let picked = |id: &AttributeId| has(*id) && wanted.attributes.as_ref().is_none_or(|w| w.contains(id));
+        if let Some(missing) = wanted.attributes.iter().flatten().find(|id| !has(**id)) {
             return Err(sink.reject("attribute_missing", None, [missing.as_str().into()]));
         }
         let channels = AttributeId::ALL.into_iter().filter(picked).fold(ChannelSet::EMPTY, |s, a| s.with(a.channel()));

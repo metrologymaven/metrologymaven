@@ -647,6 +647,14 @@ fn ac7_replay() {
     let h = env(&reg, &roots, &tree, Principal::Human);
     let raw = cmd.prepare(&h, &ImportParams::new(&tmp.raw_path("ok.ftp")), None).unwrap();
     assert_eq!(cmd.replay(&h, raw.event(), raw.events()).unwrap(), ReplayOutcome::NotReplayable);
+    // Of the path that a person gives, the record keeps the name of the file (D-110).
+    let record = String::from_utf8(raw.event().to_json().unwrap()).unwrap();
+    let report = String::from_utf8(fid_canon::to_canonical_bytes(&raw.report().to_cvalue()).unwrap()).unwrap();
+    let folder = tmp.raw_path("");
+    for text in [&record, &report] {
+        assert!(text.contains(r#""source":"file:ok.ftp""#) && !text.contains(folder.trim_matches('/')), "{text}");
+    }
+    assert_eq!(&ImportEvent::from_json(record.as_bytes()).unwrap(), raw.event());
 }
 
 // ---------------------------------------------------------------------------------------

@@ -375,6 +375,20 @@ fn hostile_files_are_refused() {
     }
 }
 
+/// The refusal of one scan says what to do, too.
+#[test]
+fn a_scan_without_its_data_says_what_to_do() {
+    let command = import_command().unwrap();
+    let mut bench = Bench::new("one", &[&command]);
+    let same = FieldKind::Integer { minimum: Some(5), maximum: Some(5) };
+    let fields = vec![("cartesianX", same), ("cartesianY", same), ("cartesianZ", same)];
+    let columns = (0..3).map(|_| FieldColumn::I64(vec![5; 10])).collect();
+    bench
+        .put("one.e57", &file_with(&[Made { name: "b", pose: None, fields, columns }], |s| s.points.records = 1 << 40));
+    let e = bench.prepare(&command, &params("one.e57")).unwrap_err().to_string();
+    assert!(e.contains("more_points_than_data") && e.contains("export it again") && e.contains("in 1 scan,"), "{e}");
+}
+
 /// Each scan alone claims no more points than the file could hold, but all of them together do.
 #[test]
 fn many_scans_without_data_are_refused_together() {

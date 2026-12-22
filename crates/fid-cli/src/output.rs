@@ -122,7 +122,8 @@ fn internal(json: bool, stderr: &mut dyn Write, command_id: &str, msg: &str) -> 
 ///
 /// Lines: `<command_id>: <outcome>`, then `journal entry: <hash>` when committed,
 /// `error[<code>]: <message>` when failed, `job:` / `request:` when present, what the report of
-/// an import or export says, one thing on a line, and the result as canonical JSON. Control characters in text from the bus are replaced.
+/// an import or export says, one thing on a line, and the result as canonical JSON. Characters
+/// that are not seen are written as escapes.
 pub fn render_human(env: &Envelope) -> String {
     let mut s = format!("{}: {}\n", sanitize(&env.command_id), sanitize(env.outcome.as_str()));
     if let Some(h) = &env.journal_entry_hash {
@@ -140,7 +141,7 @@ pub fn render_human(env: &Envelope) -> String {
     if let Some(r) = &env.result {
         report_lines(r, &mut s);
         if let Ok(b) = to_canonical_bytes(r) {
-            s.push_str(&format!("result: {}\n", sanitize(&String::from_utf8_lossy(&b))));
+            s.push_str(&format!("result: {}\n", visible_json(&String::from_utf8_lossy(&b))));
         }
     }
     s
@@ -151,7 +152,7 @@ pub fn render_human(env: &Envelope) -> String {
 fn report_lines(result: &CValue, out: &mut String) {
     let CValue::Obj(report) = result else { return };
     let text = |v: Option<&CValue>| match v {
-        Some(CValue::Str(s)) => sanitize(s),
+        Some(CValue::Str(s)) => untrusted(s),
         Some(CValue::U64(n)) => n.to_string(),
         _ => String::new(),
     };
@@ -204,13 +205,15 @@ const NAMED: usize = 20;
 
 /// The new elements of an import with the IDs that the next command needs, and that command.
 fn created_lines(made: &[CValue], out: &mut String) {
-    let field = |item: &CValue, key: &str| match item {
+    let raw = |item: &CValue, key: &str| match item {
         CValue::Obj(o) => match o.get(key) {
-            Some(CValue::Str(s)) => sanitize(s),
+            Some(CValue::Str(s)) => s.clone(),
             _ => String::new(),
         },
         _ => String::new(),
     };
+    let field = |item: &CValue, key: &str| untrusted(&raw(item, key));
+    let designed = |item: &CValue| raw(item, "role") == "nominal";
     for item in made.iter().take(NAMED) {
         let kind = field(item, "type");
         let kind = match kind.as_str() {
@@ -223,7 +226,9 @@ fn created_lines(made: &[CValue], out: &mut String) {
             "results.transcribed_result" => "result",
             other => other,
         };
-        out.push_str(&format!("created {kind} \"{}\" (ID {})\n", field(item, "name"), field(item, "id")));
+        let role = if designed(item) { "nominal " } else { "" };
+        let name = quoted(&raw(item, "name"));
+        out.push_str(&format!("created {role}{kind} {name} (ID {})\n", field(item, "id")));
     }
     if made.len() > NAMED {
         out.push_str(&format!("created: {} more, with their IDs under --json\n", made.len() - NAMED));
@@ -235,7 +240,8 @@ fn created_lines(made: &[CValue], out: &mut String) {
              --method shortest --max-distance \"1 mm\" --max-angle \"45 deg\""
         )
     };
-    let next = made.iter().find_map(|item| {
+    // Points of the design are neither a scan nor a CAD body.
+    let next = made.iter().filter(|item| !designed(item)).find_map(|item| {
         let id = field(item, "id");
         match field(item, "type").as_str() {
             "geo.mesh" | "geo.point_set" => Some(compare(&id, "CAD_BODY")),
@@ -249,8 +255,46 @@ fn created_lines(made: &[CValue], out: &mut String) {
     }
 }
 
-/// Replaces control characters (including newlines and escape sequences) so untrusted
-/// text cannot forge extra lines or drive the terminal.
+/// Whether a character is not seen, or changes how the text around it is shown.
+fn hidden(c: char) -> bool {
+    c.is_control() || fid_types::text::is_forbidden_char(c)
+}
+
+/// Writes hidden characters (newlines, escape sequences, marks that turn the direction of text) as
+/// `\u{..}`, so that no text can forge a line or drive the terminal.
 fn sanitize(s: &str) -> String {
-    s.chars().map(|c| if c.is_control() { '\u{fffd}' } else { c }).collect()
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if hidden(c) {
+            out.push_str(&format!("\\u{{{:x}}}", u32::from(c)));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The same for text of a file, where `\` is written twice: what is shown stands for one text only.
+fn untrusted(s: &str) -> String {
+    sanitize(&s.replace('\\', "\\\\"))
+}
+
+/// The same in quotes, which the text cannot end.
+fn quoted(s: &str) -> String {
+    format!("\"{}\"", untrusted(s).replace('"', "\\\""))
+}
+
+/// Canonical JSON with its hidden characters as JSON escapes. They only occur inside of strings.
+fn visible_json(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if hidden(c) {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                out.push_str(&format!("\\u{unit:04x}"));
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }

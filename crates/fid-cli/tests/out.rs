@@ -357,14 +357,14 @@ fn a_report_has_a_line_for_each_thing() {
         lines[..8],
         [
             "import.cloud_las@1: computed",
-            "created point cloud \"scan\u{fffd}1\" (ID the-id)",
+            "created point cloud \"scan\\u{a}1\" (ID the-id)",
             "created other.kind \"b\" (ID the-id)",
             "next: fid compare surface-cad --actual the-id --nominal CAD_BODY --alignment ALIGNMENT --method shortest \
              --max-distance \"1 mm\" --max-angle \"45 deg\"",
             "cloud.point: 997",
             "left out[degenerate]: mesh.face, line 7",
             "left out: 4 more",
-            "warning[withheld_points_skipped]: 3\u{fffd}error[x]: no",
+            "warning[withheld_points_skipped]: 3\\u{a}error[x]: no",
         ]
     );
     assert!(lines.len() == 9 && lines[8].starts_with("result: {"), "{text}");
@@ -402,4 +402,49 @@ fn guided_fixes_preserve_diagnostics_and_use_the_check_status() {
         assert_eq!(st(&obj(&body)["manifest_digest"]), "manifest");
         assert_eq!(st(&obj(&body)["catalogue_digest"]), "catalogue");
     }
+}
+
+fn report(created: Vec<CValue>, warning: &str) -> Envelope {
+    let s = |t: &str| CValue::Str(t.into());
+    let obj = |f: Vec<(&str, CValue)>| CValue::Obj(f.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
+    let warning = obj(vec![("code", s("w")), ("detail", obj(vec![("text", s(warning))])), ("pos", CValue::Null)]);
+    let mut env = Envelope::bare("import.cloud_ascii@1", Outcome::Computed);
+    env.result = Some(obj(vec![("created", CValue::Arr(created)), ("warnings", CValue::Arr(vec![warning]))]));
+    env
+}
+fn cloud(name: &str, role: Option<&str>) -> CValue {
+    let fields = [("id", Some("the-id")), ("name", Some(name)), ("role", role), ("type", Some("geo.point_set"))];
+    CValue::Obj(fields.into_iter().filter_map(|(k, v)| Some((k.into(), CValue::Str(v?.into())))).collect())
+}
+
+/// Reference points are not a measurement, so nothing offers them as one.
+#[test]
+fn reference_points_are_not_offered_as_a_measurement() {
+    let text = render_human(&report(vec![cloud("points", Some("nominal"))], "x"));
+    assert!(text.contains("created nominal point cloud \"points\" (ID the-id)\n"), "{text}");
+    assert!(!text.contains("next:") && !text.contains("--actual"), "{text}");
+    // The measured one of two is offered.
+    let both = [cloud("points", Some("nominal")), cloud("scan", Some("actual"))];
+    let text = render_human(&report(both.into(), "x"));
+    assert!(text.contains("\nnext: fid compare surface-cad --actual the-id "), "{text}");
+    assert!(render_human(&report(vec![cloud("scan", None)], "x")).contains("\nnext: "));
+}
+
+/// Text of a file cannot turn the line around, hide in it, or stand for the ID after the name.
+#[test]
+fn hidden_characters_and_quotes_of_a_file_are_shown() {
+    let hidden = ['\u{202e}', '\u{2066}', '\u{200b}', '\u{2028}', '\u{feff}', '\u{1b}', '\u{85}'];
+    let all: String = hidden.iter().collect();
+    let forged = "good\" (ID 0000)";
+    let mut env = report(vec![cloud(&format!("{forged}{all}\\"), None)], &all);
+    env.error = Envelope::failed("x.y@1", ErrorCode::NotFound, &all, None).error;
+    let text = render_human(&env);
+    assert!(!text.contains(hidden), "{text:?}");
+    let shown = r"\u{202e}\u{2066}\u{200b}\u{2028}\u{feff}\u{1b}\u{85}";
+    assert!(text.contains(&format!("warning[w]: {shown}\n")), "{text}");
+    assert!(text.contains(&format!("]: {shown}\n")), "{text}");
+    assert!(text.contains(&format!("created point cloud \"good\\\" (ID 0000){shown}\\\\\" (ID the-id)\n")), "{text}");
+    // The result is still the same JSON.
+    let json = text.lines().find_map(|l| l.strip_prefix("result: ")).unwrap();
+    assert_eq!(Some(fid_canon::parse(json.as_bytes()).unwrap()), env.result);
 }

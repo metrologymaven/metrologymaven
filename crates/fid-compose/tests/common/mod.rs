@@ -25,7 +25,33 @@ use std::time::Duration;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
-/// A fresh, empty temporary folder (canonical, without a Windows verbatim prefix).
+/// The elements of the imports of a project, by command, after checking that each names the
+/// provenance record of its import: "as imported from <file>" is said from that alone.
+pub fn imports_with_their_origin(dir: &Path) -> BTreeMap<String, usize> {
+    let store = Store::open(dir, OpenMode::Write).unwrap();
+    let mut found = BTreeMap::new();
+    let journal = fid_journal::Journal::on_store(&store, "record").unwrap();
+    let read = journal.for_each_verified_entry::<()>(|entry| {
+        let Some(CValue::Arr(events)) = entry.payload.values.get(&fid_journal::Field::Events) else { return Ok(()) };
+        for event in events {
+            let event = fid_bus::handler::Event::from_value(event.clone()).unwrap();
+            let CValue::Obj(body) = event.body() else { panic!() };
+            if !event.type_id().as_str().starts_with("import.") {
+                continue;
+            }
+            let origin = text_at(&body["record"], &["provenance_sha256"]).unwrap();
+            let CValue::Arr(tree) = &body["tree"] else { panic!() };
+            let made: Vec<_> = tree.iter().filter(|e| text_at(e, &["type"]).is_some()).collect();
+            for element in &made {
+                assert_eq!(text_at(element, &["meta", "provenance", "provenance_sha256"]).as_ref(), Some(&origin));
+            }
+            *found.entry(event.type_id().as_str().to_string()).or_default() += made.len();
+        }
+        Ok(())
+    });
+    read.unwrap().unwrap();
+    found
+}
 /// What an import says it made: the names, after checking that each has the ID and the kind that the
 /// project has for it. The next command is written with these alone.
 pub fn created(result: &CValue, kind: &str) -> Vec<String> {
@@ -36,6 +62,7 @@ pub fn created(result: &CValue, kind: &str) -> Vec<String> {
     assert!(!made.is_empty() && of("type").iter().all(|t| t.starts_with(kind)), "{result:?}");
     of("name")
 }
+/// A fresh, empty temporary folder (canonical, without a Windows verbatim prefix).
 pub fn temp_dir(name: &str) -> PathBuf {
     let raw = std::env::temp_dir().join(format!(
         "fid-compose-{name}-{}-{}",

@@ -189,6 +189,14 @@ pub fn result_schema() -> CValue {
             obj([
                 ("id", obj([("type", text("string")), ("format", text("uuid"))])),
                 ("name", obj([("type", text("string")), ("x-untrusted", CValue::Bool(true))])),
+                (
+                    "role",
+                    obj([
+                        ("type", text("string")),
+                        ("enum", strs(["actual", "nominal"])),
+                        ("description", text("Whether points were measured or designed, when the import said it.")),
+                    ]),
+                ),
                 ("type", obj([("type", text("string")), ("pattern", text(TYPE_NAME_PATTERN))])),
             ]),
         ),

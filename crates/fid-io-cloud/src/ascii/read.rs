@@ -145,6 +145,11 @@ fn comment(line: &str) -> Option<&str> {
 fn is_row(line: &str) -> bool {
     !line.trim().is_empty() && comment(line).is_none()
 }
+/// The number in a line that has nothing else.
+fn whole_number(line: &str) -> Option<u64> {
+    let text = line.trim();
+    text.bytes().all(|b| b.is_ascii_digit()).then(|| text.parse().ok()).flatten()
+}
 /// Comments before the table that are kept to be compared with its rows.
 const EARLY_COMMENTS: usize = 100;
 
@@ -183,9 +188,28 @@ impl Reader for AsciiReader {
                 early.push((line.to_string(), at));
             }
         }
-        let Some((first, first_at)) = held else {
+        let Some((mut first, mut first_at)) = held else {
             return Err(IoError::Malformed { at: start, reason: "no_points" });
         };
+        // A PTS file begins with the number of its points, alone in a line.
+        let count = whole_number(&first);
+        if count.is_some() {
+            loop {
+                let Some((line, at)) = lines.next(sink)? else {
+                    return Err(IoError::Malformed { at: first_at, reason: "no_points" });
+                };
+                if whole_number(line).is_some() {
+                    return Err(IoError::Malformed { at, reason: "too_few_columns" });
+                }
+                if is_row(line) {
+                    (first, first_at) = (line.to_string(), at);
+                    break;
+                }
+                if comment(line).is_some() && early.len() < EARLY_COMMENTS {
+                    early.push((line.to_string(), at));
+                }
+            }
+        }
         let delimiter = given.delimiter.unwrap_or_else(|| Delimiter::of_row(&first, given.decimal_comma));
         split(&first, delimiter, &mut fields).map_err(|reason| IoError::Malformed { at: first_at, reason })?;
         let is_number = |s: &Cow<'_, str>| plain(&s.replace(',', ".")).is_some();
@@ -271,6 +295,10 @@ impl Reader for AsciiReader {
             commented(line, *at, report)?;
         }
         let mut take = |line: &str, at: Position, sink: &mut StageSink<'_, '_>, report: &mut ReportBuilder| {
+            if count.is_some() && whole_number(line).is_some() {
+                let help = "the file has the number of points of a second scan here. Make one file of each scan";
+                return Err(sink.reject("several_scans", Some(at), [help.into()]));
+            }
             let mut fields = Vec::new();
             match split(line, delimiter, &mut fields).and_then(|()| row.point(&fields)) {
                 Ok((p, a)) => {
@@ -323,6 +351,10 @@ impl Reader for AsciiReader {
         let total = points.points(scan);
         if total == 0 {
             return Err(IoError::Malformed { at: end, reason: "no_points" });
+        }
+        if let Some(count) = count.filter(|n| *n != total) {
+            let detail = format!("the first line says {count} points, and {total} were read");
+            report.warn(&code("point_count_differs")?, None, &UntrustedText::new(&detail));
         }
         let name = UntrustedText::new("");
         doc::stage(points, sink, report, |_| Entity {

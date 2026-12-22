@@ -54,3 +54,7 @@ named = mesh.replace('id="1"', 'id="2" name="Bolt M8"')
 group = '<object id="3" name="Bracket"><components><component objectid="1"/></components></object>'
 make('names', extra=named + group,
      build=''.join(f'<item objectid="{i}"/>' for i in (1, 2, 2, 3)))
+
+# One name placed twice, and another object that is called what the first of the two would be.
+bolt = mesh.replace('id="1"', 'id="2" name="Bolt"') + mesh.replace('id="1"', 'id="3" name="Bolt 1"')
+make('names_taken', extra=bolt, build=''.join(f'<item objectid="{i}"/>' for i in (2, 2, 3)))

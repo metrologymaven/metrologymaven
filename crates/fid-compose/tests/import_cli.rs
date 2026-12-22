@@ -9,7 +9,7 @@
 
 mod common;
 
-use common::{created, new_project, temp_dir, text_at};
+use common::{created, imports_with_their_origin, new_project, temp_dir, text_at};
 use fid_canon::CValue as V;
 use fid_surface::{Envelope, Outcome};
 use std::fs;
@@ -201,6 +201,10 @@ fn the_program_imports_every_format() {
     let line = text.lines().find(|l| l.starts_with("created mesh \"block\" (ID ")).unwrap_or_else(|| panic!("{text}"));
     let id = line.split_once("(ID ").unwrap().1.trim_end_matches(')');
     assert!(text.contains(&format!("\nnext: fid compare surface-cad --actual {id} --nominal CAD_BODY")), "{text}");
+    let origins = imports_with_their_origin(&m.base.join("p"));
+    let of = |command: &str| origins.get(&format!("import.{command}@1")).copied().unwrap_or(0);
+    let all = ["mesh_ply", "mesh_obj", "mesh_3mf", "cloud_las", "cloud_ascii", "file"].map(of);
+    assert_eq!((all, of("mesh_stl"), of("cloud_e57"), of("cad_step")), ([1; 6], 3, 2, 3), "{origins:?}");
     // A file without a unit is not guessed at.
     fs::write(m.base.join("in/other.stl"), block_stl([1.0; 3], 0.0)).unwrap();
     let (code, refused) = m.run(&["import", "mesh-stl", "--source", "root:src/other.stl"], None);

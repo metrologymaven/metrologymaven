@@ -447,8 +447,18 @@ fn number_unnamed(entities: &mut [StagedEntity]) -> Result<(), ImportError> {
     if entities.iter().filter(|e| e.unnamed).count() < 2 {
         return Ok(());
     }
-    for (i, e) in entities.iter_mut().filter(|e| e.unnamed).enumerate() {
-        let name = format!("{} {}", e.name.as_untrusted_str(), i.saturating_add(1));
+    // A number is not given when another element is called that already.
+    let taken: BTreeSet<String> =
+        entities.iter().filter(|e| !e.unnamed).map(|e| e.name.as_untrusted_str().to_string()).collect();
+    let mut number = 0u64;
+    for e in entities.iter_mut().filter(|e| e.unnamed) {
+        let name = loop {
+            number = number.saturating_add(1);
+            let name = format!("{} {number}", e.name.as_untrusted_str());
+            if !taken.contains(&name) {
+                break name;
+            }
+        };
         e.name = ElementName::new(&name).map_err(|_| ImportError::Internal("numbered name"))?;
     }
     Ok(())
@@ -1211,7 +1221,7 @@ fn confine(principal: Principal, source: &str) -> Result<(), ImportError> {
 fn location_of(source: &str) -> Result<Location, ImportError> {
     let loc = match RootHandle::parse(source) {
         Ok(h) => Location::handle(h),
-        Err(_) => Location::human_path(source),
+        Err(_) => Location::file_of(source),
     };
     loc.map_err(|_: ReportError| ImportError::BadParams("source: not a representable location"))
 }

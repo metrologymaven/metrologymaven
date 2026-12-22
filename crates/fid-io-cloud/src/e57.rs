@@ -381,10 +381,15 @@ fn room(scans: &[ScanDesc], given: &Given, sink: &mut StageSink<'_, '_>) -> Resu
     if fits(points, bytes) {
         return Ok(());
     }
-    let claim = format!("{points} points in {chosen} scans, for a file of {file} bytes");
+    let scans = if chosen == 1 { "1 scan" } else { &format!("{chosen} scans") };
+    let claim = format!("{points} points in {scans}, for a file of {file} bytes");
     let mut details = vec!["reason: more_points_than_data".to_string(), claim];
     if let Some(index) = single.filter(|_| chosen > 1) {
         details.push(format!("choose single scans, by number: options.scans = [\"{index}\"]"));
+    } else {
+        details.push(
+            "the file is damaged or was not written to its end: export it again from the scanner software".into(),
+        );
     }
     Err(sink.reject("malformed", None, details))
 }

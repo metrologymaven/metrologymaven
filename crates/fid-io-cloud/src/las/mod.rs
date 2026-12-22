@@ -38,7 +38,22 @@ fn options<const N: usize>(props: [(&str, CValue); N]) -> CValue {
 
 /// Registers the import and the export format.
 pub fn register(reg: &mut Registry) -> Result<(), DetectError> {
-    let import = options([("attributes", attributes("The attributes to import; all that the file has by default."))]);
+    let import = options([
+        ("attributes", attributes("The attributes to import; all that the file has by default.")),
+        (
+            read::SURVEY_FOOT,
+            obj([
+                ("type", text("boolean")),
+                (
+                    "description",
+                    text(
+                        "The coordinates are in the US survey foot of 1200/3937 m, which `unit` cannot name. For a \
+                         file that does not say its unit, or contradicts itself about it. Default false.",
+                    ),
+                ),
+            ]),
+        ),
+    ]);
     let export = options([
         ("attributes", attributes("The attributes to write; all that LAS can hold by default.")),
         (
@@ -63,13 +78,11 @@ pub fn register(reg: &mut Registry) -> Result<(), DetectError> {
     for (schema, direction, signatures) in
         [(import, Direction::Import, vec![signature()?]), (export, Direction::Export, Vec::new())]
     {
-        // An import knows a compressed file by its extension too, and says why it refuses it.
-        let extensions = if direction == Direction::Import { vec!["las", "laz"] } else { vec!["las"] };
         reg.register(FormatDescriptor::new(
             FormatId::new(FORMAT).map_err(|_| DetectError::Invalid { field: "format", reason: "LAS" })?,
             VersionRange::new("1", "*")?,
             signatures,
-            extensions.into_iter().map(String::from).collect(),
+            vec!["las".into()],
             schema,
             Phase::new(1).ok_or(DetectError::Invalid { field: "phase", reason: "LAS" })?,
             Origin::FirstParty,
