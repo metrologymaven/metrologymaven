@@ -1,9 +1,9 @@
 //! Native adapters. A command is resolved and computed against immutable inputs,
 //! then committed with its complete output set and one canonical journal entry.
 mod args;
+mod around;
 mod cloud;
 mod compare;
-mod cover;
 mod cut;
 mod decim;
 mod edge;
@@ -13,9 +13,8 @@ mod help;
 mod index;
 pub use index::Indexes;
 mod label;
-pub use label::{frame_text, Against, Judged, Label, PointResult};
+pub use label::{frame_text, Judged, Label, PointResult};
 mod mesh;
-mod nearby;
 mod overlap_view;
 mod pair;
 mod params;
@@ -31,8 +30,11 @@ mod scans;
 mod sect;
 mod select;
 mod thk;
+mod told;
+pub use told::{Told, AGAINST};
 pub mod trace;
 pub use args::{cli as parse_flags, Args, Spec};
+pub use around::{Allowed, Around, Excluded};
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue};
 use fid_geo_cmd::{
     derive_id,
@@ -44,7 +46,6 @@ use fid_registry::{CommandDef, DefError};
 pub use fid_scan_cloud::process::normals::Normals;
 use fid_types::{CommandId, Digest};
 use fid_uuid::Uuid;
-pub use nearby::{gap_limit, Allowed, Excluded, Outside};
 pub use place::Displacement;
 pub use point::{FieldPlace, Probe, POINT_RESULT};
 pub use poly::reconstruct_chunks;

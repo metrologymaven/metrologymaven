@@ -45,7 +45,6 @@ pub(crate) mod points;
 const DOMAIN: &str = "scan@1";
 const OPERATION: &str = "ProjectOperation";
 const PREVIEW: &str = "compare.surface_preview@1";
-const SURFACE_CAD: &str = "compare.surface_cad@1";
 const SURFACE_ACTUAL: &str = "compare.surface_actual@1";
 /// The points stay where they were measured.
 const NONE: &str = "none";
@@ -496,8 +495,8 @@ impl Projection<'_> {
         let Some(V::Str(s)) = member(params, "alignment").filter(|v| **v != text(NONE)) else { return Ok(()) };
         let handle = Uuid::parse(s).map_err(|_| invalid())?;
         let Some(&pose) = self.poses.get(&handle) else { return Ok(()) };
-        let frame = |key: &str| -> Result<FrameRef, HandlerError> {
-            match self.project.elements.get(&id(params, key)?) {
+        let frame = |id: Uuid| -> Result<FrameRef, HandlerError> {
+            match self.project.elements.get(&id) {
                 Some(Element::Cloud(c)) => Ok(c.data.frame()),
                 Some(Element::Cad { frame, .. }) => Ok(*frame),
                 Some(Element::Mesh(m)) => Ok(m.frame()),
@@ -505,9 +504,13 @@ impl Projection<'_> {
                 _ => Err(invalid()),
             }
         };
-        let nominal = if member(params, "nominal").is_some() { "nominal" } else { "reference" };
-        let to = self.frame_of_points(params).map_or_else(|| frame(nominal), Ok)?;
-        let alignment = Element::Alignment { from: frame("actual")?, to, pose };
+        let nominal = || match id(params, "opposite_faces") {
+            Ok(faces) => self.project.selections.get(&faces).map(|s| s.target).ok_or_else(invalid),
+            Err(_) => id(params, "nominal").or_else(|_| id(params, "reference")).or_else(|_| id(params, "fixed")),
+        };
+        let to = self.frame_of_points(params).map_or_else(|| frame(nominal()?), Ok)?;
+        let actual = id(params, "actual").or_else(|_| id(params, "source")).or_else(|_| id(params, "moving"))?;
+        let alignment = Element::Alignment { from: frame(actual)?, to, pose };
         self.project.elements.insert(handle, alignment);
         Ok(())
     }
@@ -871,6 +874,13 @@ fn deleted_with(body: &V) -> Vec<Uuid> {
     }
 }
 
+/// Whether a call places a scan on a nominal. Every such command asks for an alignment in the same way, so that
+/// none compares a scan where it happens to lie without a word.
+fn places(command: &str, params: &V) -> bool {
+    let both = member(params, "actual").is_some() && member(params, "nominal").is_some();
+    both || points::places(command, params)
+}
+
 /// What a call that places points is evaluated in.
 struct Evaluated {
     /// The parameters with the alignment that applies, or `none`.
@@ -892,7 +902,7 @@ impl Command {
         let asked = match member(params, "alignment") {
             Some(V::Str(s)) => Some(s.as_str()),
             Some(_) => return Err(invalid()),
-            None if self.id == SURFACE_CAD || points::places(&self.id, params) => None,
+            None if places(&self.id, params) => None,
             // Two scans of one setup share their frame. The active alignment would move only one of them.
             None if self.id == SURFACE_ACTUAL => Some(NONE),
             None => return Ok(None),
@@ -911,8 +921,8 @@ impl Command {
             let record = obj([("alignment", text(&id.to_string())), ("chosen", text("given"))]);
             return Ok(Some(Evaluated { params: params.clone(), bound: None, record }));
         }
-        let placed =
-            if asked == Some(NONE) { None } else { self.poses.placed(view, ctx, handle, id(params, "actual").ok())? };
+        let actual = id(params, "actual").or_else(|_| id(params, "source")).ok();
+        let placed = if asked == Some(NONE) { None } else { self.poses.placed(view, ctx, handle, actual)? };
         Ok(Some(match placed {
             Some(p) => Evaluated {
                 params: with(&p.id.to_string()),

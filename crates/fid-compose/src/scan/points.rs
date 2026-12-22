@@ -1,6 +1,6 @@
 //! The comparison points of `fid-scan-cpt` on the bus of the project (SCAN.CMP.CPT REQ-024).
 //!
-//! The project keeps no governing specs yet, so a point is compared with its limits and gets no record.
+//! The project keeps no governing specs yet, so a point is compared and described and gets no record.
 //! The event of the crate, with the identities that were drawn, is kept whole in the operation of the
 //! project and is what replay runs again.
 use super::*;
@@ -27,10 +27,14 @@ pub(super) fn places(command: &str, params: &V) -> bool {
     command.strip_suffix("@1") == Some(EVALUATE.id) && member(params, "actual").is_some()
 }
 
-/// What the alignment says against itself.
-fn in_doubt(alignment: Option<&V>) -> bool {
-    let warnings = alignment.and_then(|a| member(a, "warnings"));
-    matches!(warnings, Some(V::Arr(w)) if !w.is_empty())
+/// What is known against the alignment, by its codes.
+fn doubts(alignment: Option<&V>) -> Option<Vec<String>> {
+    let alignment = alignment?;
+    if member(alignment, "alignment") == Some(&V::Null) {
+        return Some(vec!["not_aligned".to_owned()]);
+    }
+    let Some(V::Arr(warnings)) = member(alignment, "warnings") else { return Some(Vec::new()) };
+    Some(warnings.iter().filter_map(|w| if let V::Str(w) = w { Some(w.clone()) } else { None }).collect())
 }
 
 impl Projection<'_> {
@@ -44,12 +48,13 @@ impl Projection<'_> {
         let none = format!(r#"{{"entries":[],"schema":"{JOURNAL_SCHEMA}"}}"#);
         let journal = JournalExtract::load(none.as_bytes()).map_err(|_| invalid())?;
         let own = PlanId::parse(DEFAULT_PLAN).ok_or_else(invalid)?;
+        let doubts = doubts(alignment);
         let env = Env {
             table: None,
             register: &RegisterView::none(&journal),
             statements: &BTreeMap::new(),
             plans: &std::iter::once(own).chain(plan).collect::<BTreeSet<_>>(),
-            alignment_in_doubt: in_doubt(alignment),
+            pose_doubts: doubts.as_deref(),
         };
         // The bus keeps what an agent does on a branch of its own, so all here is of one branch.
         let mut state = State::on_one_branch(std::mem::take(&mut self.project), std::mem::take(&mut self.points));

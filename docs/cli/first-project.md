@@ -117,7 +117,7 @@ fid compare point-create --nominal <nominal> --position 15mm --position 15mm --p
 fid compare point-evaluate --points <point> --actual <scan>
 ```
 
-`comparison` says whether the value lies within the limits. This is no decision that the part is good: `decision` is `NOT_DECIDABLE`, because decisions on scans are not released yet. `speaks_against` lists what is known against the place, each with a sentence, for example a gap in the scan beside it. Read it before you rely on a value within the limits. The search radius should be at least five times the distance between the points of the scan; else the program sees gaps between them.
+`comparison` says whether the value lies within the limits. `statement` says in words what was measured there: how many points of the face lie within and outside the limits, how many the program cannot attribute, and how large a defect could have been missed, for example "All 212 measured points of this face are within the limits. A defect smaller than about 0.6 mm could be missed." This is no decision that the part is good: a scan samples a surface, and nobody knows what lies between its points. `speaks_against` lists why not to rely on the value. To miss less, scan with points closer together.
 
 A report has the comparison and the places:
 
@@ -126,7 +126,7 @@ fid report apply-template --template tmpl:deviation-summary --title "First scan"
 fid report export-pdf --resolved <report_id> --root root:work --name first-scan.pdf
 ```
 
-The PDF is in the folder of step 1. It names the places outside their limits first. The table `Places on scans` has the value, the limits, that nothing was decided and why, and what speaks against each place.
+The PDF is in the folder of step 1. It names the places outside their limits first. The table `Places on scans` has the value, the limits, this statement and what speaks against the value.
 
 Results are in metres. `--help` after each command says what it needs and what to do with what it made.
 

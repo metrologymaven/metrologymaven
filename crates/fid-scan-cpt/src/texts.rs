@@ -12,11 +12,11 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "compare.point_evaluate",
-        "Reads comparison points on a scan (--actual) and compares each value with its limits. comparison says \
-         whether the value lies within them. This is no decision: decisions on scans are not released yet. \
-         speaks_against lists what was found against the place, such as a gap in the scan beside it; look at it \
-         before a value within the limits is called good. Without --alignment the active alignment is used. \
-         Points on a thickness or an edge take no --actual.",
+        "Reads comparison points on a scan (--actual) and compares each value with its limits. statement says how \
+         many points of the face were measured around the place, how many of them are outside the limits, what \
+         nobody can attribute, and how large a defect could have been missed. speaks_against lists why not to rely \
+         on a value. None of this decides whether the part conforms. Without --alignment the active alignment is \
+         used. Points on a thickness or an edge take no --actual.",
     ),
     (
         "compare.edge_create_points",
@@ -35,7 +35,6 @@ const PARAMS: &[(&str, &str)] = &[
     ("actual", "The scan to read, a cloud or a mesh; needed for points on a nominal."),
     ("at", "Places x, y, z on the scan, one after the other."),
     ("component", "What is compared: trim, where the edge ends, or normal, how far it is off the face."),
-    ("decision_rule", "The rule that is to decide, such as dr:simple-acceptance@1. Nothing is decided yet."),
     ("direction", "The direction x, y, z out of the material at the place, of length 1."),
     ("edge_comparison", "The result of compare edge-trim."),
     ("excluded", "Measured points to leave out, as element:first-last, separated by commas."),
@@ -45,7 +44,10 @@ const PARAMS: &[(&str, &str)] = &[
     ("frame", "An alignment whose axes are used instead of those of the nominal."),
     ("indices", "The points of the field, by their numbers, counted from 0."),
     ("lower", "The smallest value that is allowed."),
-    ("max_angle", "The largest angle between the directions of the nominal and the scan. Default: 45 degrees."),
+    (
+        "max_angle",
+        "The largest angle between the directions of the nominal and the scan, up to 60 degrees. Default: 45.",
+    ),
     ("max_offset", "How far the given position may be off the nominal. Default: 0.1 mm."),
     ("name", "A name for the point."),
     ("nominal", "The nominal that the place is on, a CAD body or a mesh."),

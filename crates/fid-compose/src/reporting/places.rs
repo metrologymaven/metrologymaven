@@ -6,15 +6,22 @@ use super::scans::millimetres;
 use fid_bus::error::BusError;
 use fid_canon::CValue;
 use fid_project::Uuid;
-use fid_scan_cmd::{Judged, PointResult, Project};
+use fid_scan_cmd::{PointResult, Project};
 use std::collections::BTreeMap;
 
 /// The head of the table.
-pub(super) const HEADER: [&str; 6] =
-    ["Place", "Value", "Limits", "Compared with the limits", "Decision", "What speaks against it"];
+pub(super) const HEADER: [&str; 6] = [
+    "Place",
+    "Value",
+    "Limits",
+    "Compared with the limits",
+    "What was measured there",
+    "What speaks against the value",
+];
 /// What has to be read with the table.
-pub(super) const NOTE: &str = "The comparison with the limits leaves out the uncertainty, so it is not a decision. \
-                               Read what speaks against a place before you rely on a value inside its limits.";
+pub(super) const NOTE: &str =
+    "A scan samples a surface, so no place is decided. The comparison with the limits leaves \
+                               out the uncertainty.";
 /// Most places that are named in one line.
 const NAMED: usize = 5;
 
@@ -42,16 +49,6 @@ fn compared(of: &PointResult) -> Option<Place> {
     })
 }
 
-/// The decision in words, with the reason when there is none.
-fn decision(of: &Judged) -> String {
-    let Some(reason) = of.reason.as_deref().filter(|_| of.decision == "NOT_DECIDABLE") else {
-        return of.decision.clone();
-    };
-    let known = of.against.iter().find(|a| a.reason == reason).map(|a| a.means.as_str());
-    let why = known.or_else(|| fid_types::reason_text(reason)).unwrap_or(fid_types::UNKNOWN_REASON);
-    format!("not decided: {why}")
-}
-
 impl Points {
     /// Takes over what `project` has.
     pub fn fill(&mut self, project: &Project) {
@@ -65,7 +62,10 @@ impl Points {
     fn against(&self, id: &Uuid, of: &PointResult) -> String {
         let outdated = self.states.get(id).filter(|state| **state != "current");
         let outdated = outdated.map(|_| "the alignment has changed since, so evaluate the place again".to_owned());
-        let all = outdated.into_iter().chain(of.judged.against.iter().map(|a| a.means.clone())).chain(of.note.clone());
+        let all = outdated
+            .into_iter()
+            .chain(of.judged.told.reasons().map(|(_, means, _)| means.to_owned()))
+            .chain(of.note.clone());
         let all: Vec<String> = all.collect();
         if all.is_empty() {
             "nothing was found".to_owned()
@@ -90,7 +90,7 @@ impl Points {
                 bold(number(&value)),
                 cell(&format!("min {}, max {}", lower?, upper?)),
                 bold(cell(place.map_or("nothing to compare", Place::words))),
-                cell(&decision(&of.judged)),
+                cell(&of.judged.told.words()),
                 cell(&self.against(id, of)),
             ])
         };

@@ -21,7 +21,6 @@ use fid_uuid::Uuid;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub type V3 = [f64; 3];
-pub const RULE: &str = "--decision-rule dr:simple-acceptance@1";
 pub const SCAN_FRAME: FrameRef = FrameRef::from_bytes([2; 16]);
 
 pub fn read(name: &str) -> Vec<u8> {
@@ -54,20 +53,11 @@ pub fn table() -> DmtTable {
 
 impl World {
     /// `plan-1` hands a governing spec to its characteristics, `plan-2` has none.
-    /// With the decisions that are not released, to test the rules behind them.
     pub fn new(project: Project) -> World {
-        World::of(project, State::with_unreleased_decisions)
-    }
-    /// As the program is.
-    #[allow(dead_code)]
-    pub fn released(project: Project) -> World {
-        World::of(project, State::new)
-    }
-    fn of(project: Project, state: fn(Project, GdtState) -> State) -> World {
         let v = fid_canon::parse(&read("dprof/vocabulary.json")).unwrap();
         let vocabulary = KeyVocabulary::new(list(field(&v, "keys")).iter().map(string)).unwrap();
         let (specs, dprof) = load_project(&read("spec/plan_asme.fidproj"), &vocabulary).unwrap();
-        let state = state(project, GdtState::new(specs, dprof));
+        let state = State::new(project, GdtState::new(specs, dprof));
         let journal = format!(r#"{{"entries":[],"schema":"{JOURNAL_SCHEMA}"}}"#);
         World {
             first: state.clone(),
@@ -88,7 +78,7 @@ impl World {
             register: &self.register,
             statements: &self.statements,
             plans: &self.plans,
-            alignment_in_doubt: false,
+            pose_doubts: None,
         };
         let words: Vec<&str> = line.split_whitespace().collect();
         let out = self.state.invoke_cli(&env, &mut self.ids, who, &words)?;
@@ -122,7 +112,7 @@ impl World {
             register: &self.register,
             statements: &self.statements,
             plans: &self.plans,
-            alignment_in_doubt: false,
+            pose_doubts: None,
         };
         let mut again = self.first.clone();
         for event in &self.state.journal {
@@ -166,14 +156,43 @@ pub fn same(q: V3) -> V3 {
 
 pub const EVALUATE: &str = "compare point-evaluate --points";
 
+/// The codes of what speaks against relying on a place, without what holds for all of these tests.
+pub fn against(row: &V) -> Vec<String> {
+    let one = |v: &V| {
+        assert!(string(field(v, "means")).contains(' '), "{v:?}");
+        string(field(v, "reason")).to_owned()
+    };
+    list(field(row, "speaks_against")).iter().map(one).filter(|c| c != "no_uncertainty").collect()
+}
+/// Whether the value is within its limits (`IN`, `OUT` or `NONE` without a value), and the first code against it.
 pub fn verdict(report: &V, point: &str) -> (String, Option<String>) {
     let r = row(report, point);
-    let reason = if let V::Str(s) = field(r, "reason") { Some(s.clone()) } else { None };
-    (string(field(r, "decision")).to_owned(), reason)
+    let place = match field(field(r, "comparison"), "inside") {
+        V::Bool(true) => "IN",
+        V::Bool(false) => "OUT",
+        _ => "NONE",
+    };
+    (place.to_owned(), against(r).into_iter().next())
 }
 
 pub fn said(outcome: &str, reason: &str) -> (String, Option<String>) {
     (outcome.into(), Some(reason.into()))
+}
+/// Whether the value is within the limits and `code` speaks against it.
+pub fn says(report: &V, point: &str, code: &str) -> bool {
+    verdict(report, point).0 == "IN" && against(row(report, point)).contains(&code.to_owned())
+}
+/// Nothing speaks against a value within the limits.
+pub fn clean() -> (String, Option<String>) {
+    ("IN".into(), None)
+}
+/// The size of a defect that could be missed there, in millimetres.
+pub fn could_miss(row: &V) -> f64 {
+    if let V::Num(size) = field(field(row, "statement"), "could_miss") {
+        size * 1e3
+    } else {
+        f64::INFINITY
+    }
 }
 
 /// A flat 20 mm plate of 0.25 mm cells, `out(x, y)` above its nominal.

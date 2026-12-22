@@ -4,8 +4,6 @@ use fid_gdt::chars::cmds::{CharEvent, CreateEnv, CreateRequest};
 use fid_gdt::chars::model::CharacteristicInput;
 use fid_gdt::chars::qpid::QpidAssigner;
 
-const RELEASED: &str = "released";
-const NOT_RELEASED: &str = "not_released";
 const MAX_BYTES: usize = 64 << 20;
 
 fn inputs(list: &[(Uuid, Digest)]) -> CValue {
@@ -75,12 +73,9 @@ pub(crate) fn creation(
     ]))
 }
 
-/// `decides` is recorded, because a result stays what it was: when decisions are released, a point that was
-/// evaluated before that stays undecided until somebody evaluates it again.
-pub(crate) fn evaluation(who: Principal, params: &CValue, done: &eval::Evaluated, decides: bool) -> Result<Vec<u8>> {
+pub(crate) fn evaluation(who: Principal, params: &CValue, done: &eval::Evaluated) -> Result<Vec<u8>> {
     canonical(&obj([
         ("command", text(&format!("{}@1", EVALUATE.id))),
-        ("decisions", text(if decides { RELEASED } else { NOT_RELEASED })),
         ("inputs", inputs(&done.inputs)),
         ("params", params.clone()),
         ("points", CValue::Arr(done.items.iter().map(eval::Item::journalled).collect())),
@@ -95,8 +90,6 @@ pub(crate) struct Recorded {
     pub principal: Principal,
     pub params: CValue,
     pub created: Vec<CharEvent>,
-    /// Whether decisions were released when points were evaluated; `None` for another command.
-    pub decides: Option<bool>,
 }
 
 impl Recorded {
@@ -111,14 +104,7 @@ impl Recorded {
             Some(CValue::Arr(list)) => list.iter().map(|v| CharEvent::from_value(v).ok()).collect::<Option<_>>()?,
             Some(_) => return None,
         };
-        let decides = match string("decisions") {
-            Some(RELEASED) => Some(true),
-            Some(NOT_RELEASED) => Some(false),
-            Some(_) => return None,
-            None => None,
-        };
         Some(Recorded {
-            decides,
             command: string("command")?.to_owned(),
             principal: [Principal::Human, Principal::Agent, Principal::Script]
                 .into_iter()

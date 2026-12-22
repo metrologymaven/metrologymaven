@@ -86,14 +86,14 @@ pub fn cli(p: &mut Project, line: &str) -> Result<(Vec<Uuid>, V), Error> {
 }
 
 /// Members whose numbers are neither lengths nor angles.
-const PLAIN: &str = "above added_points added_triangles actual_points b below bin bins boundary_edges cell \
+const PLAIN: &str = "above added_points added_triangles actual_points b below beside_or_behind bin bins boundary_edges cell \
     components components_removed condition_number count created degenerate_triangles degenerates_removed \
     discarded duplicates_removed edge_limited edge_limited_count excluded fins_removed flipped fraction ids index \
-    indices input_points invalid inverted_triangles inward kept labels layers leverage loop_id n negated_normals \
-    negative no_data_count no_match nonmanifold_edges normal of output_points persistence point points \
-    points_far_from_mesh positive relocated removed removed_points removed_triangles rings scan_id share \
+    indices input_points invalid inverted_triangles inward kept labels layers left_out left_out_outside_limits leverage loop_id n negated_normals \
+    negative no_data_count no_match nonmanifold_edges normal of other_faces output_points outside_limits persistence point points \
+    points_far_from_mesh positive relocated removed removed_points removed_triangles rings scan_id scan_in_doubt share \
     shared_scan_ids skipped_triangles t triangles triangles_after triangles_before triangles_removed u \
-    unscored_cells v valid vertices vertices_split welded_vertices within";
+    unscored_cells v valid vertices vertices_split welded_vertices within within_limits";
 
 /// Whether the result of a command line has the members that its schema requires, and every number in it
 /// is a length by the schema, says its unit in its name, or is known to have none.
@@ -134,7 +134,7 @@ pub fn quantities(defs: &[fid_registry::CommandDef], words: &[&str], result: &V)
     walk(&id, "", result, Some(schema));
     // Only `fid-scan-cpt` can decide anything about a scan, and its own tests look at that.
     let bytes = String::from_utf8(fid_canon::to_canonical_bytes(result).unwrap()).unwrap();
-    assert!(id.starts_with("compare.point_evaluate") || !bytes.contains("CONFORMS"), "{id}: {bytes}");
+    assert!(!bytes.contains("CONFORMS"), "{id}: {bytes}");
 }
 pub fn field<'a>(v: &'a V, k: &str) -> &'a V {
     let V::Obj(o) = v else { panic!("{k} of {v:?}") };

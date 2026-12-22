@@ -72,6 +72,14 @@ impl<'a> Args<'a> {
     pub fn id(&self, k: &str) -> Result<Uuid> {
         Uuid::parse(self.string(k)?).map_err(|_| bad())
     }
+    /// The alignment, unless there is none or `none` is given.
+    pub fn alignment(&self) -> Result<Option<Uuid>> {
+        match self.0.get("alignment") {
+            None => Ok(None),
+            Some(v) if *v == text("none") => Ok(None),
+            Some(_) => self.id("alignment").map(Some),
+        }
+    }
     pub fn ids(&self, k: &str) -> Result<Vec<Uuid>> {
         let CValue::Arr(arr) = self.get(k)? else { return Err(bad()) };
         arr.iter()

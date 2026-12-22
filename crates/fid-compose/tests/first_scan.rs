@@ -183,13 +183,18 @@ fn a_first_scan_with_only_the_program() {
         assert_eq!(inner(inner(row, "comparison"), "inside"), &V::Bool(within), "{row:?}");
         assert_eq!(text(row, "decision"), "NOT_DECIDABLE");
         let against: Vec<String> = items(row, "speaks_against").iter().map(|a| text(a, "reason")).collect();
-        assert_eq!(against, ["no_governing_spec", "u_missing"], "{row:?}");
+        let want = if within {
+            vec!["no_governing_spec", "no_uncertainty"]
+        } else {
+            vec!["points_outside_limits", "no_governing_spec", "no_uncertainty"]
+        };
+        assert_eq!(against, want, "{row:?}");
     }
     // The start of the best-fit is only near, and that speaks against a place that was read with it.
     let near = ["compare", "point-evaluate", "--points", &flat, "--actual", &scan, "--alignment", &start];
     let near = run(&near);
     let against = items(&items(&near, "points")[0], "speaks_against");
-    assert!(against.iter().any(|a| text(a, "reason") == "doubtful_registration"), "{near:?}");
+    assert!(against.iter().any(|a| text(a, "reason") == "pose_in_doubt"), "{near:?}");
     run(&["compare", "point-add-label", "--source", &bump]);
 
     // The report has the comparison and both places with what is known against them.
@@ -207,9 +212,10 @@ fn a_first_scan_with_only_the_program() {
         "Places on scans",
         "Top at 15.000, 15.000, 20.000 mm",
         "above the upper limit",
-        "not decided: no decision rule was set",
+        "All ",
+        " measured points of this face are within the limits. A defect smaller than about ",
         "no standard is named that says how the value has to be measured; no uncertainty was evaluated",
-        "so it is not a decision",
+        "A scan samples a surface, so no place is decided.",
     ] {
         assert!(shown.contains(text), "{text}: {shown}");
     }

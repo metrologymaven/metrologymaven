@@ -66,7 +66,7 @@ fn a_shared_index_changes_no_answer() {
             .collect();
         let read = p.read_probes(id(2), None, FRAME, &probes).unwrap();
         let bits: Vec<_> = read.iter().map(|v| v.map(|v| v.map(f64::to_bits))).collect();
-        (bits, p.outside(id(2), None, id(1), &allowed, &[]).unwrap())
+        (bits, p.around(id(2), None, id(1), &allowed, &[]).unwrap())
     };
     let with = |cloud: &Element| {
         let mut p = Project::default();

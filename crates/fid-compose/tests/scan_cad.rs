@@ -76,7 +76,11 @@ fn a_scan_is_compared_with_the_cad_body_of_the_project() {
 
     // A section along the steps: the top is 0.02 mm high everywhere, the bottom fits.
     let definition = text("single:y=0.01");
-    let section = [("definition", definition), ("actual", id(2)), ("nominal", id(1))];
+    let without = [("definition", definition), ("actual", id(2)), ("nominal", id(1))];
+    // Every command that puts a scan on a nominal asks by which alignment.
+    let refusal = format!("{:?}", send(&mut t, "compare.section_create@1", obj(&without)));
+    assert!(refusal.contains("no_active_alignment"), "{refusal}");
+    let section = [&without[..], &[("alignment", text("none"))]].concat();
     let made = commit(&mut t, "compare.section_create@1", &section);
     let compare = [("section", element(&made)), ("spacing", V::Num(5e-4)), ("max_distance", V::Num(1e-4))];
     let compared = commit(&mut t, "compare.section_compare@1", &compare);
@@ -172,7 +176,6 @@ fn comparison_points_are_read_on_the_project_bus() {
             ("search_radius", V::Num(6e-3)),
             ("lower", V::Num(-1e-5)),
             ("upper", V::Num(upper)),
-            ("decision_rule", text("dr:simple-acceptance@1")),
         ]
     };
     let mut points = Vec::new();
@@ -192,10 +195,12 @@ fn comparison_points_are_read_on_the_project_bus() {
         assert!((number(row, "value") - EXCESS).abs() < 1e-12, "{row:?}");
         assert_eq!(at(at(row, "comparison"), "inside"), &V::Bool(inside));
         assert_eq!((at(row, "decision"), at(row, "record")), (&text("NOT_DECIDABLE"), &V::Null));
-        assert_eq!(at(row, "reason"), &text("decision_not_released"));
+        assert_eq!(at(row, "reason"), &text("sampled_only"));
         let V::Arr(against) = at(row, "speaks_against") else { panic!() };
         let codes: Vec<&V> = against.iter().map(|a| at(a, "reason")).collect();
-        assert_eq!(codes, [&text("no_governing_spec"), &text("u_missing")], "{row:?}");
+        let out = if inside { None } else { Some("points_outside_limits") };
+        let want: Vec<V> = out.into_iter().chain(["no_governing_spec", "no_uncertainty"]).map(text).collect();
+        assert!(codes.into_iter().eq(&want), "{row:?}");
     }
     // Not with the axes of another frame, and not in a plan that is not there.
     for extra in [("frame", id(3)), ("plan", text("other"))] {

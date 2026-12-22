@@ -16,13 +16,15 @@
 //! nominal direction or along the axis, positive where material lies outside the nominal. The other
 //! two kinds copy the value that the comparison or the field holds, bit for bit.
 //!
-//! # Records and decisions
+//! # Statements and records
 //!
-//! The record goes through the builder of `GDT.CHAR.RECORD`. The operator chain is the one the
-//! mapping table gives for the characteristic `deviation`, or `thickness` for a wall. This crate
-//! decides nothing: the rule named on the point is run by `UNC.DEC` with the uncertainty statement the
-//! caller has for the characteristic, or UEC-0 without one, which gives `NOT_DECIDABLE(u_missing)`. A
-//! point without a match has no record; the report lists it as `NOT_DECIDABLE(no_match)`.
+//! No place on a scan is decided (D-130): a scan samples a surface. Each gets its value, a comparison with
+//! its limits, a statement of what was measured around it and how large a defect could have been missed
+//! ([`fid_scan_cmd::Around`]), and a list of what speaks against relying on the value.
+//!
+//! The record goes through the builder of `GDT.CHAR.RECORD`, with the outcome `NOT_DECIDABLE(sampled_only)`. The
+//! operator chain is the one the mapping table gives for the characteristic `deviation`, or `thickness` for
+//! a wall. A point without a governing spec or without a value has no record.
 //!
 //! # State
 //!
@@ -72,7 +74,6 @@ pub const CREATE: Spec = Spec {
         ("lower", "number"),
         ("search_radius", "number"),
         ("max_angle?", "number"),
-        ("decision_rule?", "string"),
         ("name?", "string"),
     ],
 };
@@ -98,7 +99,6 @@ pub const EDGE_POINTS: Spec = Spec {
         ("component", "trim|normal"),
         ("upper", "number"),
         ("lower", "number"),
-        ("decision_rule?", "string"),
     ],
 };
 pub const THICKNESS_POINTS: Spec = Spec {
@@ -112,7 +112,6 @@ pub const THICKNESS_POINTS: Spec = Spec {
         ("indices?", "numbers"),
         ("lower", "number"),
         ("upper", "number"),
-        ("decision_rule?", "string"),
     ],
 };
 /// The plan of a point that names none.
@@ -154,8 +153,6 @@ pub enum Error {
     Char(CharError),
     Chain(CommandError),
     Record(RecordError),
-    /// The decision rule could not be named or run; the code is `UNC.DEC`'s.
-    Decision(String),
 }
 
 impl Error {
@@ -171,7 +168,6 @@ impl Error {
             Error::Char(e) => e.code(),
             Error::Chain(e) => e.code(),
             Error::Record(e) => e.code(),
-            Error::Decision(_) => "scan.cmp.bad_decision_rule",
         }
     }
 }
@@ -180,7 +176,7 @@ impl fmt::Display for Error {
         f.write_str(self.code())?;
         match self {
             Error::Parameter(s) | Error::NoChain(s) => write!(f, ": {s}"),
-            Error::NotAPoint(s) | Error::Stale(s) | Error::Decision(s) => write!(f, ": {s}"),
+            Error::NotAPoint(s) | Error::Stale(s) => write!(f, ": {s}"),
             Error::Scan(e) => write!(f, ": {}", e.detail),
             Error::Char(e) => write!(f, ": {e}"),
             Error::Chain(e) => write!(f, ": {e}"),
@@ -216,14 +212,10 @@ pub struct Env<'a> {
     /// Uncertainty statements by characteristic, from UNC. A characteristic without one is UEC-0.
     pub statements: &'a BTreeMap<CharId, UncertaintyStatement>,
     pub plans: &'a dyn PlanIndex,
-    /// The alignment that places the scan on the nominal has a warning.
-    pub alignment_in_doubt: bool,
+    /// What is known against the alignment that places the scan on the nominal, by its codes; `None` when the
+    /// host does not follow alignments.
+    pub pose_doubts: Option<&'a [String]>,
 }
-
-/// Whether the program decides if a place of a scan conforms. While this is false every place is
-/// `NOT_DECIDABLE` with reason `decision_not_released`, whatever was measured. This is the only switch: no
-/// parameter, setting or environment variable changes it.
-const DECISIONS_RELEASED: bool = false;
 
 /// What the commands change.
 #[derive(Clone)]
@@ -235,8 +227,6 @@ pub struct State {
     pub results: ResultStore,
     /// The events, canonical bytes.
     pub journal: Vec<Vec<u8>>,
-    /// Whether a place of a scan gets a decision at all ([`DECISIONS_RELEASED`]).
-    pub(crate) decides: bool,
     /// The host keeps the work of agents apart, so all of this state is of one branch.
     one_branch: bool,
 }
@@ -257,7 +247,7 @@ pub(crate) fn hash(bytes: &[u8]) -> Digest {
 impl State {
     pub fn new(project: Project, gdt: GdtState) -> State {
         let (results, journal) = (ResultStore::new(), Vec::new());
-        State { project, gdt, results, journal, decides: DECISIONS_RELEASED, one_branch: false }
+        State { project, gdt, results, journal, one_branch: false }
     }
     /// The state of a host that has branches of its own, such as a project on the bus. Points and results of an
     /// agent are kept here like those of a person; the events still name who asked.
@@ -272,13 +262,6 @@ impl State {
             who
         }
     }
-    /// A state that decides although decisions are not released, for the tests of the rules behind them. No
-    /// program may use it (`tests/released.rs`).
-    #[doc(hidden)]
-    pub fn with_unreleased_decisions(project: Project, gdt: GdtState) -> State {
-        State { decides: true, ..State::new(project, gdt) }
-    }
-
     /// `fid <group> <sub> <flags>`; the source gives the clock and random bits of new identities.
     pub fn invoke_cli(
         &mut self,
@@ -341,7 +324,7 @@ impl State {
     }
 
     fn commit_evaluation(&mut self, who: Principal, params: &CValue, done: eval::Evaluated) -> Result<CValue> {
-        let bytes = event::evaluation(who, params, &done, self.decides)?;
+        let bytes = event::evaluation(who, params, &done)?;
         let entry = hash(&bytes);
         let mut records = Vec::new();
         for item in &done.items {
@@ -375,12 +358,6 @@ impl State {
             return ReplayOutcome::NotReplayable;
         };
         let mut next = self.clone();
-        match (e.decides, spec.id == EVALUATE.id) {
-            (None, false) => {}
-            // A decision that this program would not give is none.
-            (Some(decides), true) if self.decides || !decides => next.decides = decides,
-            _ => return ReplayOutcome::NotReplayable,
-        }
         let mut run = || -> Result<()> {
             let a = Args::new(spec, &e.params)?;
             if spec.id == EVALUATE.id {
@@ -394,7 +371,6 @@ impl State {
             Ok(())
         };
         if run().is_ok() && next.journal.last().map(Vec::as_slice) == Some(recorded) {
-            next.decides = self.decides;
             *self = next;
             ReplayOutcome::Identical
         } else {
