@@ -178,6 +178,8 @@ struct Waiting {
     /// The form of the command is kept, to come back if the command fails.
     form: bool,
     cancelled: bool,
+    /// The widget that asked for it.
+    near: Option<String>,
 }
 
 /// Gives the heads of the branches of the project.
@@ -908,14 +910,18 @@ impl Session {
 
     /// Says something at the place where the person just acted.
     fn say(&self, text: &str) {
-        lock(&self.notice).said = Some(text.into());
+        let mut notice = lock(&self.notice);
+        notice.said = Some(text.into());
+        notice.count += 1;
     }
     /// Ends it. Returns whether there was something.
     pub(crate) fn end_notice(&mut self) -> bool {
-        std::mem::take(&mut *lock(&self.notice)).said.is_some()
+        let mut notice = lock(&self.notice);
+        notice.near = None;
+        notice.said.take().is_some()
     }
     /// What a person asked for did not work: it is said where they are, and the problems panel has why.
-    fn fail(&self, code: &str, detail: &str) {
+    pub(crate) fn fail(&self, code: &str, detail: &str) {
         self.report(code, detail);
         self.say(&names::say(self.text.as_ref(), "desktop.not_done", &Args::new()));
     }
@@ -943,7 +949,10 @@ impl Session {
                 if self.dialog.is_none() {
                     let name = CommandId::parse(&reply.command_id).map(|c| self.dialogs.title(&c, self.text.as_ref()));
                     let args = Args::new().with_text("name", name.unwrap_or_default());
-                    self.say(&names::say(self.text.as_ref(), "desktop.not_done_named", &args));
+                    // After a fault of the program itself nobody knows, and a second import would be wrong.
+                    let unsure = reply.error.as_ref().is_some_and(|e| e.code == ErrorCode::InternalError);
+                    let id = if unsure { "desktop.not_certain" } else { "desktop.not_done_named" };
+                    self.say(&names::say(self.text.as_ref(), id, &args));
                 }
                 // After a fault inside the bus the entry may be written or not: read the project.
                 if reply.error.as_ref().is_some_and(|e| e.code == ErrorCode::InternalError) {
@@ -997,7 +1006,9 @@ impl Session {
     pub(crate) fn wait_for(&mut self, ticket: u64, command: &str, what: What, form: bool) {
         // A command that was submitted has a valid name.
         let Ok(command) = CommandId::parse(command) else { return };
-        self.waiting.push_back(Waiting { ticket, command, since: Instant::now(), what, form, cancelled: false });
+        let near = lock(&self.notice).near.clone();
+        let since = Instant::now();
+        self.waiting.push_back(Waiting { ticket, command, since, what, form, cancelled: false, near });
         self.show_running();
     }
 
@@ -1006,6 +1017,14 @@ impl Session {
         !self.waiting.is_empty()
     }
 
+    /// The same for what a person just asked for, who is told so.
+    pub(crate) fn must_wait(&mut self) -> bool {
+        let busy = self.is_busy();
+        if busy {
+            self.say(&names::say(self.text.as_ref(), "desktop.busy", &Args::new()));
+        }
+        busy
+    }
     /// Whether a command runs, so that nothing else can be started. The window then says so.
     pub(crate) fn is_busy(&mut self) -> bool {
         let busy = self.is_closing() || self.waiting.iter().any(|w| w.what == What::Command);
@@ -1128,6 +1147,10 @@ impl Session {
             self.dialogs.close();
         }
         if !stopped {
+            if failed {
+                // It belongs to what asked for it, whatever was pressed meanwhile.
+                lock(&self.notice).near.clone_from(&waited.near);
+            }
             self.after(reply);
         }
         // A name that was refused comes back to be corrected.
@@ -1695,8 +1718,8 @@ impl Session {
         let look = Look { tokens, scale, focus, hover: self.hover.as_deref() };
         let top = panels.remove(&panel(RAIL_PANEL_ID)?).map(|p| p.nodes).unwrap_or_default();
         let dialog = self.dialog.as_ref().and_then(|id| panels.get_key_value(id));
-        let near = lock(&self.notice).near;
-        let notice = panels.get_key_value(&panel(NOTICE_PANEL_ID)?).map(|(id, content)| (id, content, near));
+        let near = lock(&self.notice).near.clone();
+        let notice = panels.get_key_value(&panel(NOTICE_PANEL_ID)?).map(|(id, content)| (id, content, near.as_deref()));
         let dock = self.dock.primary_tree();
         let layers = Layers { dock, panels: &panels, top: &top, status: Some(&status), dialog, notice };
         let mut frame = paint_window(fonts, look, size, layers)?;
@@ -1728,7 +1751,7 @@ impl Session {
     pub fn set_hover(&mut self, hit: Option<&Hit>) -> bool {
         let id = hit.and_then(|h| match &h.target {
             Target::Widget { id, .. } | Target::Expand(id) => Some(id.clone()),
-            Target::Tab(_) | Target::Outside | Target::Locked(_) | Target::Notice => None,
+            Target::Tab(_) | Target::Outside | Target::Locked { .. } | Target::Notice => None,
         });
         let changed = self.hover != id;
         self.hover = id;
@@ -1789,13 +1812,16 @@ impl Session {
     /// Acts on a press on a region of the window.
     pub fn press(&mut self, hit: &Hit, mode: SelectMode) -> Result<(), DesktopError> {
         self.end_notice();
-        lock(&self.notice).near = (hit.rect.w > 0.).then_some(hit.rect);
+        lock(&self.notice).near = match &hit.target {
+            Target::Widget { id, .. } | Target::Locked { id, .. } => Some(id.clone()),
+            _ => None,
+        };
         if let Some(panel) = &hit.panel {
             self.dock.focus(panel)?;
         }
         let id = match &hit.target {
             Target::Tab(_) | Target::Notice => return Ok(()),
-            Target::Locked(why) => {
+            Target::Locked { why, .. } => {
                 self.say(why);
                 self.remark("locked", why);
                 return Ok(());
@@ -1823,7 +1849,7 @@ impl Session {
             _ => None,
         };
         if let Some(part) = id.strip_prefix(&format!("{}/", dialog::FORM)) {
-            if part == "action/submit" && self.is_busy() {
+            if part == "action/submit" && self.must_wait() {
                 return Ok(());
             }
             let done = self.later(|s| s.dialogs.press_form(part, &mut s.bus, s.text.as_ref()));
@@ -1839,7 +1865,7 @@ impl Session {
             self.press_start(&part);
         } else if id.starts_with(dialog::PALETTE) {
             if let Some(command) = command {
-                if self.is_busy() {
+                if self.must_wait() {
                     return Ok(());
                 }
                 let done = self.later(|s| s.dialogs.run(&command, &mut s.bus));
@@ -1914,12 +1940,12 @@ impl Session {
             }
             let ids = CValue::Arr(vec![CValue::Str(entity.into())]);
             let args = BTreeMap::from([("ids".into(), ids), ("visible".into(), CValue::Bool(true))]);
-            if !self.is_busy() {
+            if !self.must_wait() {
                 self.later(|s| s.submit("project.set_visibility@1", CValue::Obj(args)))?;
             }
             return Ok(());
         }
-        if self.is_busy() || self.refuse_write() {
+        if self.must_wait() || self.refuse_write() {
             return Ok(());
         }
         let reply = self.later(|s| {
@@ -1950,7 +1976,7 @@ impl Session {
             shapes.iter().filter(|id| !visible && self.saved_off.contains(*id)).cloned().map(CValue::Str).collect();
         let change: Vec<&str> =
             shapes.iter().filter(|id| hidden.contains(*id) != visible).map(String::as_str).collect();
-        if (change.is_empty() && saved.is_empty()) || self.is_busy() || self.refuse_write() {
+        if (change.is_empty() && saved.is_empty()) || self.must_wait() || self.refuse_write() {
             return Ok(());
         }
         // A saved flag is changed first; the next press shows what the view itself hides.
@@ -1991,7 +2017,7 @@ impl Session {
             }
             Some(_) if name.contains("/fix_") => {
                 drop(results);
-                if self.is_busy() || self.refuse(command.as_ref()) {
+                if self.must_wait() || self.refuse(command.as_ref()) {
                     return Ok(());
                 }
                 self.worker.later(self.background);
@@ -2026,7 +2052,7 @@ impl Session {
 
     /// Runs a fix or replay action of the problems panel or the Why? panel.
     fn press_action(&mut self, id: &str, command: Option<CommandId>) {
-        if command.is_none() || self.is_busy() || self.refuse(command.as_ref()) {
+        if command.is_none() || self.must_wait() || self.refuse(command.as_ref()) {
             return;
         }
         self.worker.later(self.background);
@@ -2119,7 +2145,7 @@ impl Session {
         }
     }
     pub fn open_palette(&mut self) {
-        if self.is_busy() {
+        if self.must_wait() {
             return;
         }
         self.close_dialog();
@@ -2130,7 +2156,7 @@ impl Session {
     }
     /// Opens the form of a command with some of its arguments filled in.
     pub fn open_form(&mut self, command: &CommandId, args: &BTreeMap<String, CValue>) {
-        if self.is_busy() {
+        if self.must_wait() {
             return;
         }
         self.close_dialog();
@@ -2169,7 +2195,7 @@ impl Session {
         if key == Key::Tab {
             return self.focus_next(mods.shift);
         }
-        if key == Key::Enter && self.is_busy() {
+        if key == Key::Enter && self.must_wait() {
             return;
         }
         if self.dialog() == Some(FILES_PANEL_ID) {
@@ -2349,7 +2375,7 @@ impl Session {
         }
     }
     pub(crate) fn finish_rename(&mut self) {
-        if self.is_busy() {
+        if self.must_wait() {
             return;
         }
         self.naming = lock(&self.tree).renaming().map(|(id, name)| (id.to_string(), name.to_string()));

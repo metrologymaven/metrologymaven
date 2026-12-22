@@ -123,7 +123,9 @@ fn main() -> ExitCode {
         }
         Err(e) => {
             eprintln!("fid-desktop: {e}");
-            if let DesktopError::System(said) = &e {
+            // A test of the package waits for the end, and nobody reads a message there.
+            let is_test = std::env::args().any(|a| a == "--exit-after-first-frame");
+            if let (DesktopError::System(said), false) = (&e, is_test) {
                 fid_desktop::system::show(said);
             }
             ExitCode::FAILURE

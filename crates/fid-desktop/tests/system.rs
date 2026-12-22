@@ -13,12 +13,12 @@ impl Drop for Screen {
         let _ = std::fs::remove_dir_all(&self.2);
     }
 }
-fn screen(n: u32) -> Screen {
+fn screen(n: u32, more: &[&str]) -> Screen {
     let folder = std::env::temp_dir().join(format!("fid-desktop-system-{}-{n}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     let name = format!(":{}", 6000 + std::process::id() % 5000 + n);
     let mut server = Command::new("Xvfb");
-    server.args([&name, "-screen", "0", "1280x800x24"]).stdout(Stdio::null()).stderr(Stdio::null());
+    server.args([&name, "-screen", "0", "1280x800x24"]).args(more).stdout(Stdio::null()).stderr(Stdio::null());
     let server = server.spawn().expect("AC-17 needs a virtual display: install Xvfb");
     std::thread::sleep(std::time::Duration::from_secs(1));
     Screen(server, name, folder)
@@ -42,7 +42,7 @@ fn no_fault(out: &Output) {
 
 #[test]
 fn without_a_screen_a_sentence_says_so() {
-    for display in [None, Some(":59999")] {
+    for display in [None, Some(":59000"), Some(":99999"), Some("nothing")] {
         let mut run = program();
         run.envs(display.map(|d| ("DISPLAY", d)));
         let out = run.output().unwrap();
@@ -54,6 +54,15 @@ fn without_a_screen_a_sentence_says_so() {
 }
 
 #[test]
+fn a_screen_server_that_lacks_something_is_named() {
+    let screen = screen(2, &["-extension", "RANDR"]);
+    let out = program().env("DISPLAY", &screen.1).output().unwrap();
+    no_fault(&out);
+    let said = text(&out.stderr);
+    assert!(out.status.code() == Some(1) && said.contains("lacks what it needs: RANDR."), "{said}");
+}
+
+#[test]
 fn it_says_its_version_without_a_screen() {
     let out = program().arg("--version").output().unwrap();
     assert!(out.status.success() && out.stderr.is_empty());
@@ -62,9 +71,11 @@ fn it_says_its_version_without_a_screen() {
 
 #[test]
 fn it_can_end_with_its_first_picture_also_without_a_graphics_driver() {
-    let screen = screen(1);
+    let screen = screen(1, &[]);
     for driver in [None, Some("/nonexistent")] {
         let mut run = program();
+        // A Wayland session that has ended leaves its name behind.
+        run.envs(driver.map(|_| ("WAYLAND_DISPLAY", "wayland-77")));
         run.env("DISPLAY", &screen.1).arg("--exit-after-first-frame");
         // Settings and recent projects of whoever runs the test stay out of it.
         run.env("HOME", &screen.2).env("XDG_CONFIG_HOME", &screen.2).env("XDG_DATA_HOME", &screen.2);

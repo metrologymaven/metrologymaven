@@ -339,7 +339,7 @@ fn a_project_opened_to_look_at_says_so_and_stays_as_it_is() {
     look.activate(&fix);
     look.activate(&format!("viz.tree/{scan}/visibility"));
     let shown = still(&mut look, &mut View3d::cpu(), [1000, 700]);
-    let greyed = |h: &&fid_desktop::paint::Hit| matches!(h.target, fid_desktop::paint::Target::Locked(_));
+    let greyed = |h: &&fid_desktop::paint::Hit| matches!(h.target, fid_desktop::paint::Target::Locked { .. });
     let hit = shown.frame.hits.iter().find(greyed).unwrap().clone();
     let told = |s: &mut Session| {
         let ax = seen_all(s);
@@ -354,7 +354,10 @@ fn a_project_opened_to_look_at_says_so_and_stays_as_it_is() {
         let shown = still(s, &mut View3d::cpu(), [1000, 700]);
         keep(name, &shown);
         let ax = s.ax_tree(&shown.frame).unwrap();
-        let said = ax.get_str("viz.notice/said").map(|n| (n.name.clone(), format!("{n:?}").contains("Assertive")));
+        let said = ax
+            .iter()
+            .find(|n| n.id.as_str().starts_with("viz.notice/said"))
+            .map(|n| (n.name.clone(), format!("{n:?}").contains("Assertive")));
         (said, shown.frame.bounds.get("viz.notice").copied(), shown.frame)
     };
     look.press(&hit, fid_shell::SelectMode::Replace).unwrap();
@@ -373,6 +376,26 @@ fn a_project_opened_to_look_at_says_so_and_stays_as_it_is() {
     assert!(notice(&mut look, "look-notice-keys").0.is_some());
     assert!(look.key(Key::Char('f'), Mods::default()));
     assert!(notice(&mut look, "look-notice-gone").0.is_none());
+    // The same again is a new message to a screen reader, and Escape ends it.
+    let id = |s: &mut Session| {
+        let shown = still(s, &mut View3d::cpu(), [1000, 700]);
+        let ax = s.ax_tree(&shown.frame).unwrap();
+        ax.iter().find(|n| n.id.as_str().starts_with("viz.notice/said")).map(|n| n.id.to_string())
+    };
+    look.press(&hit, fid_shell::SelectMode::Replace).unwrap();
+    let first = id(&mut look).unwrap();
+    look.press(&hit, fid_shell::SelectMode::Replace).unwrap();
+    assert_ne!(id(&mut look).unwrap(), first);
+    look.open_palette();
+    look.press(&hit, fid_shell::SelectMode::Replace).unwrap();
+    look.key(Key::Escape, Mods::default());
+    assert!(id(&mut look).is_none() && look.dialog().is_some(), "only the message goes");
+    look.close_dialog();
+    // In a window that is lower than the place of the control the box is in view all the same.
+    look.press(&hit, fid_shell::SelectMode::Replace).unwrap();
+    let low = still(&mut look, &mut View3d::cpu(), [600, 330]);
+    let at = low.frame.bounds.get("viz.notice").unwrap();
+    assert!(at.y >= 0. && at.bottom() <= 330. && at.right() <= 600., "{at:?}");
     // So is what the bus refuses.
     look.submit("journal.undo@1", obj(&[])).unwrap();
     let said = notice(&mut look, "look-notice-bus").0.unwrap().0;

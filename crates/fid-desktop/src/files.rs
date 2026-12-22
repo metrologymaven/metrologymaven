@@ -377,7 +377,7 @@ impl Session {
     /// Shows the files that can be imported. A version without the command that lists them goes on to
     /// the search for the import commands, whose forms take a handle.
     pub fn open_files(&mut self) {
-        if self.is_busy() {
+        if self.must_wait() {
             return;
         }
         if !self.lists_files() {
@@ -512,7 +512,9 @@ impl Session {
         let Some((command, handle)) = chosen else { return };
         // The form runs at once when the file is all that it needs, and otherwise asks for the rest.
         self.open_form(&command, &BTreeMap::from([("source".to_string(), CValue::Str(handle))]));
-        self.key(crate::input::Key::Enter, Default::default());
+        if self.dialog() == Some(crate::dialog::FORM) {
+            self.key(crate::input::Key::Enter, Default::default());
+        }
         self.replaced = Some(Replaced::Unseen);
     }
 }

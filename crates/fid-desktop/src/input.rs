@@ -42,6 +42,10 @@ impl Session {
     pub fn key(&mut self, key: Key, mods: Mods) -> bool {
         // The next action ends what was said about the last one.
         let ended = self.end_notice();
+        // Escape is meant for what lies on top, and not for the form under it.
+        if ended && key == Key::Escape {
+            return true;
+        }
         self.act_on_key(key, mods) || ended
     }
     fn act_on_key(&mut self, key: Key, mods: Mods) -> bool {
@@ -116,7 +120,7 @@ impl Session {
             Key::Char('z' | 'Z' | 'y' | 'Y') => "journal.redo@1",
             _ => return false,
         };
-        if !self.is_busy() && !self.refuse_write() {
+        if !self.must_wait() && !self.refuse_write() {
             let _ = self.later(|s| s.submit(command, CValue::Obj(BTreeMap::new())));
         }
         true

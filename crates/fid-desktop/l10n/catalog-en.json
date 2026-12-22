@@ -2,6 +2,7 @@
   "format": "fid-i18n-catalog@1",
   "locale": "en",
   "messages": {
+    "desktop.busy": "Something is still running. Wait until it has ended, or cancel it in the 3D view.",
     "desktop.details.alignment": "Alignment: {value}",
     "desktop.details.alignment_current": "{name}, and it still holds",
     "desktop.details.alignment_outdated": "{name}, but it has changed since. Compare again",
@@ -171,6 +172,7 @@
     "desktop.made.thinned": "Thinned",
     "desktop.no_rename": "{name} is made by a command and has no name of its own to change",
     "desktop.note": "{text}",
+    "desktop.not_certain": "It is not certain whether {name} was done. Look before you do it again. Problems says why.",
     "desktop.not_done": "This could not be done. Problems says why.",
     "desktop.not_done_named": "{name} was not done. Problems says why.",
     "desktop.notice.title": "Message",

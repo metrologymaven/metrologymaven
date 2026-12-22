@@ -51,6 +51,7 @@ png = "0.18"
 [target.'cfg(target_os = "linux")'.dependencies]
 wayland-sys = { version = "0.31", default-features = false, features = ["client", "dlopen"] }
 x11-dl = "2.21"
+x11rb = "0.13"
 xkbcommon-dl = { version = "0.4.2", features = ["x11"] }
 
 [dev-dependencies]

@@ -30,8 +30,8 @@ pub enum Target {
     Tab(PanelId),
     /// The window around an open dialog.
     Outside,
-    /// An action that cannot run now, with the reason in words.
-    Locked(String),
+    /// An action that cannot run now, with the reason in words, and its widget.
+    Locked { why: String, id: String },
     /// What the window says about the last action. Nothing under it takes the pointer.
     Notice,
 }
@@ -147,7 +147,7 @@ pub struct Layers<'a> {
     /// A panel over the others. While it is open, nothing under it takes the pointer.
     pub dialog: Option<(&'a PanelId, &'a PanelContent)>,
     /// What is said about the last action, over everything else, and the control that was pressed.
-    pub notice: Option<(&'a PanelId, &'a PanelContent, Option<Rect>)>,
+    pub notice: Option<(&'a PanelId, &'a PanelContent, Option<&'a str>)>,
 }
 
 /// Sizes in physical pixels.
@@ -244,7 +244,11 @@ impl Painter<'_> {
         }
         self.bounds.insert(node.widget_id.clone(), seen);
         if let (true, Some(why)) = (node.ax.disabled, &node.ax.description) {
-            self.hits.push(Hit { panel: self.panel.clone(), target: Target::Locked(why.clone()), rect: seen });
+            self.hits.push(Hit {
+                panel: self.panel.clone(),
+                target: Target::Locked { why: why.clone(), id: node.widget_id.clone() },
+                rect: seen,
+            });
         } else if node.interactive && !node.ax.disabled && !node.is_viewport_slot {
             self.hits.push(Hit {
                 panel: self.panel.clone(),
@@ -355,11 +359,11 @@ impl Painter<'_> {
     }
 
     /// A box right below the control that was pressed, or above it where there is no room.
-    fn notice(&mut self, id: &PanelId, content: &PanelContent, near: Option<Rect>, window: Rect) {
+    fn notice(&mut self, id: &PanelId, content: &PanelContent, near: Option<&str>, window: Rect) {
         let d = self.dims;
         let w = (420. * d.unit).min(window.w - 4. * d.pad).max(0.).round();
-        // The keys act on what has the focus.
-        let near = near.or_else(|| self.look.focus.and_then(|id| self.bounds.get(id)).copied());
+        // The keys act on what has the focus. A control that is gone or scrolled away has no place.
+        let near = [near, self.look.focus].into_iter().flatten().find_map(|id| self.bounds.get(id).copied());
         let near = near.unwrap_or(Rect::new((window.w - w) / 2., d.row, w, d.row));
         let x = near.x.min(window.right() - w - 2. * d.pad).max(2. * d.pad).round();
         let kept = (self.canvas.clone(), self.hits.clone(), self.bounds.clone());
@@ -368,7 +372,8 @@ impl Painter<'_> {
         (self.canvas, self.hits, self.bounds) = kept;
         let below = near.bottom() + 4. * d.unit;
         let above = (near.y - h - 4. * d.unit).max(0.);
-        let rect = Rect::new(x, if below + h <= window.bottom() { below } else { above }.round(), w, h);
+        let y = if below + h <= window.bottom() { below } else { above };
+        let rect = Rect::new(x, y.min(window.bottom() - h).max(0.).round(), w, h);
         let (edge, under) = (self.colour(UiStyleToken::BorderStrong), self.colour(UiStyleToken::SurfaceRaised));
         self.canvas.fill(rect.inset(-2. * d.unit), edge, window);
         self.canvas.fill(rect, under, window);

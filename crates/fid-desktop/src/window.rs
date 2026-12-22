@@ -76,6 +76,8 @@ struct App {
     fonts: Fonts,
     shown: Option<Shown>,
     frame: Option<Frame>,
+    /// A picture was given to the window system.
+    presented: bool,
     /// Counts the paintings, so that the panels are sent to the GPU once each.
     painted: u64,
     /// The panels must be painted again.
@@ -93,8 +95,16 @@ struct App {
 /// Opens the window and runs until it is closed.
 pub fn run(session: Session, options: Options) -> Result<(), DesktopError> {
     let fault = |e: &dyn std::fmt::Display| DesktopError::Window(e.to_string());
-    crate::system::ready()?;
-    let events = EventLoop::<Wake>::with_user_event().build();
+    let screen = crate::system::ready()?;
+    let mut builder = EventLoop::<Wake>::with_user_event();
+    #[cfg(target_os = "linux")]
+    if screen == crate::system::Screen::X11 {
+        // By itself it takes Wayland when a setting names one, also one that has ended.
+        winit::platform::x11::EventLoopBuilderExtX11::with_x11(&mut builder);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = screen;
+    let events = builder.build();
     // The library puts places of its own source before the cause.
     let cause = |e: &dyn std::fmt::Display| e.to_string().rsplit(": ").next().unwrap_or_default().to_string();
     let events = events.map_err(|e| crate::system::no_screen(&cause(&e)))?;
@@ -113,6 +123,7 @@ pub fn run(session: Session, options: Options) -> Result<(), DesktopError> {
         fonts: Fonts::bundled()?,
         shown: None,
         frame: None,
+        presented: false,
         painted: 0,
         dirty: true,
         mods: Mods::default(),
@@ -207,8 +218,11 @@ impl App {
                 if let Some(graph) = self.view.graph() {
                     let targets = self.view.targets().zip(slot);
                     let over = slot.map(|s| self.session.over_view(s, scale)).unwrap_or_default();
-                    if let Err(e) = gpu.show((graph.device(), graph.queue()), &frame, self.painted, targets, over) {
-                        return self.leave_gpu(&e);
+                    match gpu.show((graph.device(), graph.queue()), &frame, self.painted, targets, over) {
+                        Ok(true) => self.presented = true,
+                        // The window system was busy: the picture comes with the next try.
+                        Ok(false) => shown.window.request_redraw(),
+                        Err(e) => return self.leave_gpu(&e),
                     }
                 }
                 self.frame = Some(frame);
@@ -216,6 +230,7 @@ impl App {
             Output::Cpu(cpu) => {
                 let still = still::compose(&mut self.session, &mut self.view, &mut self.fonts, size, scale)?;
                 cpu.show(&still)?;
+                self.presented = true;
                 self.frame = Some(still.frame);
             }
             Output::None => {}
@@ -341,7 +356,7 @@ impl App {
                     }
                     self.session.report(e.code(), &e.to_string());
                     self.touch();
-                } else if let Some(since) = self.options.until_first.filter(|_| self.frame.is_some()) {
+                } else if let Some(since) = self.options.until_first.filter(|_| self.presented) {
                     // Who starts it so may not read what it says.
                     let said = format!("first frame after {} ms", since.elapsed().as_millis());
                     let _ = std::io::Write::write_all(&mut std::io::stdout(), format!("{said}\n").as_bytes());
@@ -358,7 +373,7 @@ impl App {
             WindowEvent::MouseInput { state, button, .. } => {
                 // A fault of one action is shown and the application goes on.
                 if let Err(e) = self.button(button, state) {
-                    self.session.report(e.code(), &e.to_string());
+                    self.session.fail(e.code(), &e.to_string());
                     self.touch();
                 }
             }

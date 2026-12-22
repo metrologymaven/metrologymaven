@@ -56,7 +56,7 @@ impl Pointer {
     /// Whether a click here would do something.
     pub fn over_widget(&self, frame: &Frame) -> bool {
         let hit = frame.hit(self.at[0] as f32, self.at[1] as f32);
-        hit.is_some_and(|h| !matches!(h.target, Target::Outside | Target::Locked(_) | Target::Notice))
+        hit.is_some_and(|h| !matches!(h.target, Target::Outside | Target::Locked { .. } | Target::Notice))
     }
 
     pub fn moved(&mut self, to: [f64; 2], mods: Mods, session: &mut Session, frame: &Frame) -> Redraw {
@@ -66,7 +66,7 @@ impl Pointer {
             press.last = to;
             let pan = press.button != Button::Left || mods.shift;
             session.drag(if pan { Drag::Pan } else { Drag::Orbit }, dx, dy);
-            return Redraw::View;
+            return if session.end_notice() { Redraw::All } else { Redraw::View };
         }
         if session.set_hover(frame.hit(to[0] as f32, to[1] as f32)) {
             Redraw::All
@@ -90,12 +90,13 @@ impl Pointer {
     ) -> Result<Redraw, DesktopError> {
         let Some(press) = self.press.take_if(|p| p.button == button) else { return Ok(Redraw::Nothing) };
         let far = (press.at[0] - self.at[0]).hypot(press.at[1] - self.at[1]) > CLICK_SLOP;
-        // The second half of a double click would act on a line that the first one put there.
-        if far || button != Button::Left || press.late || session.just_replaced() {
-            return Ok(Redraw::Nothing);
-        }
         // The next action ends what was said about the last one.
         let ended = session.end_notice();
+        let nothing = if ended { Redraw::All } else { Redraw::Nothing };
+        // The second half of a double click would act on a line that the first one put there.
+        if far || button != Button::Left || press.late || session.just_replaced() {
+            return Ok(nothing);
+        }
         let mode = match mods {
             Mods { command: true, .. } => SelectMode::Toggle,
             Mods { shift: true, .. } => SelectMode::Extend,
@@ -106,10 +107,10 @@ impl Pointer {
                 session.pick(view, at, mode)?;
                 return Ok(Redraw::All);
             }
-            return Ok(if ended { Redraw::All } else { Redraw::Nothing });
+            return Ok(nothing);
         }
         let Some(hit) = frame.hit(self.at[0] as f32, self.at[1] as f32) else {
-            return Ok(if ended { Redraw::All } else { Redraw::Nothing });
+            return Ok(nothing);
         };
         let mode = if matches!(hit.target, Target::Widget { .. }) { mode } else { SelectMode::Replace };
         session.press(hit, mode)?;

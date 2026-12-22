@@ -3,26 +3,47 @@
 //! missing. So they are asked for before that, and a sentence says which one and how to install it.
 use crate::DesktopError;
 
-/// Whether a window can be opened here, as far as that can be told before.
-pub fn ready() -> Result<(), DesktopError> {
+/// The window system to open on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    X11,
+    Wayland,
+    /// Of Windows or macOS, where there is one only.
+    Own,
+}
+
+/// Finds the window system that a window can be opened on, as far as that can be told before.
+pub fn ready() -> Result<Screen, DesktopError> {
     #[cfg(target_os = "linux")]
     {
-        let set = |name: &str| std::env::var(name).is_ok_and(|v| !v.is_empty());
-        // The windowing library decides in the same order.
-        let screen = if set("WAYLAND_DISPLAY") || set("WAYLAND_SOCKET") {
-            linux::Screen::Wayland
-        } else if set("DISPLAY") {
-            linux::Screen::X11
-        } else {
-            return Err(no_screen(""));
-        };
+        let value = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
         let release = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
-        let missing = linux::missing(screen, &linux::is_there);
-        if !missing.is_empty() {
-            return Err(DesktopError::System(linux::sentence(&missing, &release)));
+        let wayland = value("WAYLAND_SOCKET").is_some()
+            || value("WAYLAND_DISPLAY").is_some_and(|name| linux::answers(&name, value("XDG_RUNTIME_DIR")));
+        let x11 = value("DISPLAY").is_some();
+        // A setting can be left over from a session that has ended, and then the other one is right.
+        let mut said = None;
+        for screen in [(Screen::Wayland, wayland), (Screen::X11, x11)].into_iter().filter(|s| s.1).map(|s| s.0) {
+            let missing = linux::missing(screen, &linux::is_there);
+            let lacks = if missing.is_empty() {
+                if screen == Screen::X11 {
+                    linux::check_server().err()
+                } else {
+                    None
+                }
+            } else {
+                Some(DesktopError::System(linux::sentence(&missing, &release)))
+            };
+            match lacks {
+                None => return Ok(screen),
+                // The last one that was tried is the one that a person can do something about.
+                Some(why) => said = Some(why),
+            }
         }
+        Err(said.unwrap_or_else(|| no_screen("")))
     }
-    Ok(())
+    #[cfg(not(target_os = "linux"))]
+    Ok(Screen::Own)
 }
 
 /// There is no screen, or it does not answer.
@@ -37,7 +58,7 @@ pub(crate) fn no_screen(detail: &str) -> DesktopError {
 }
 
 /// Shows a message to a person who started the program from a menu and sees no terminal. A program of the
-/// desktop does that, since this one cannot open a window. Returns whether one did.
+/// desktop does that, since this one cannot open a window; nobody waits for it. Returns whether one started.
 pub fn show(message: &str) -> bool {
     use std::io::IsTerminal;
     if !cfg!(target_os = "linux") || std::io::stderr().is_terminal() {
@@ -53,16 +74,52 @@ pub fn show(message: &str) -> bool {
     let quiet = std::process::Stdio::null;
     ways.into_iter().any(|(program, args)| {
         let mut run = std::process::Command::new(program);
-        run.args(args).stdin(quiet()).stdout(quiet()).stderr(quiet()).status().is_ok_and(|s| s.success())
+        run.args(args).stdin(quiet()).stdout(quiet()).stderr(quiet()).spawn().is_ok()
     })
 }
 
 #[cfg(target_os = "linux")]
 mod linux {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum Screen {
-        X11,
-        Wayland,
+    use super::{no_screen, DesktopError, Screen};
+    use x11rb::protocol::xproto::ConnectionExt;
+
+    /// Whether a Wayland session listens under this name.
+    pub fn answers(name: &str, folder: Option<String>) -> bool {
+        let path = match folder {
+            _ if name.starts_with('/') => std::path::PathBuf::from(name),
+            Some(folder) => std::path::Path::new(&folder).join(name),
+            None => return false,
+        };
+        std::os::unix::net::UnixStream::connect(path).is_ok()
+    }
+
+    /// What the windowing library takes for granted in an X server; without one it ends the program.
+    const EXTENSIONS: [&str; 3] = ["RANDR", "XInputExtension", "XKEYBOARD"];
+
+    /// Whether the X server answers and can do what the window needs.
+    pub fn check_server() -> Result<(), DesktopError> {
+        // Its ports begin at 6000, and the library adds without a look at the largest one.
+        let name = std::env::var("DISPLAY").unwrap_or_default();
+        let number = name.rsplit(':').next().and_then(|n| n.split('.').next()).and_then(|n| n.parse::<u32>().ok());
+        if number.is_none_or(|n| n > u32::from(u16::MAX) - 6000) {
+            return Err(no_screen(&format!("DISPLAY is {name}")));
+        }
+        let (server, _) = x11rb::connect(None).map_err(|e| no_screen(&e.to_string()))?;
+        let mut lacks = Vec::new();
+        for name in EXTENSIONS {
+            let asked = server.query_extension(name.as_bytes()).map_err(|e| no_screen(&e.to_string()))?;
+            if !asked.reply().map_err(|e| no_screen(&e.to_string()))?.present {
+                lacks.push(name);
+            }
+        }
+        if lacks.is_empty() {
+            return Ok(());
+        }
+        Err(DesktopError::System(format!(
+            "The window of Metrology Maven cannot open, because the screen server lacks what it needs: {}. An \
+             old server for remote screens can be the cause: use a newer one, or the screen of this computer.",
+            lacks.join(", ")
+        )))
     }
 
     /// A library and its package in Debian, Fedora and Arch and what is made from them.
@@ -142,7 +199,7 @@ mod linux {
             }
             None => "Install with the package manager of this computer, or ask its administrator to.".into(),
         };
-        format!("The window of Metrology Maven cannot open, because {what} missing: {files}. {how}")
+        format!("The window of Metrology Maven cannot open, because {what} missing or too old: {files}. {how}")
     }
 
     #[cfg(test)]
@@ -155,7 +212,7 @@ mod linux {
             let one = missing(X11, &without(&["libxkbcommon-x11.so.0", "libwayland-client.so.0"]));
             assert_eq!(
                 sentence(&one, "NAME=\"Ubuntu\"\nID=ubuntu\nID_LIKE=debian\n"),
-                "The window of Metrology Maven cannot open, because a system library is missing: \
+                "The window of Metrology Maven cannot open, because a system library is missing or too old: \
                  libxkbcommon-x11.so.0. Install with: sudo apt install libxkbcommon-x11-0"
             );
             let two = missing(X11, &without(&["libX11.so.6", "libX11-xcb.so.1"]));
