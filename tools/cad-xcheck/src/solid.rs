@@ -133,7 +133,7 @@ pub fn signed_distance(r: &mut Report, part: &Part) -> Res<()> {
             }
             other => {
                 let tag = match part.shape {
-                    Shape::Round(..) if x.abs() < 1e-5 => " beside a sphere's pole [O8]",
+                    Shape::Round(..) if x.abs() < 1e-5 => " beside a sphere's pole",
                     Shape::Dome(..) => " beside a trimmed B-spline [O9]",
                     _ => "",
                 };

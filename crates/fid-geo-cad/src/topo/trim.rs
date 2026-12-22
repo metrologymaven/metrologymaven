@@ -192,7 +192,9 @@
 //!   (beyond: [`TrimError::OutsideDomain`]), so `D` stays below `2^-30 Lp P`.
 //!
 //! **Lipschitz bounds** `Lu >= |Su|`, `Lv >= |Sv|`: plane 1, 1; cylinder `r`, 1; cone
-//! `max |r0 + v tan a|` over the piece's end `v`, `hypot(1, tan a)`; sphere `r`, `r`; torus
+//! `max |r0 + v tan a|` over the piece's end `v`, `hypot(1, tan a)`; sphere
+//! `r (pi/2 - min |v| + 2^-50)` over the piece, at most `r` (`cos v <= pi/2 - |v|`; without it the
+//! search next to a pole would halve a line that is one point), and `r`; torus
 //! `R + r`, `r`; NURBS `2 p (w_max / w_min) diam / dmin` per direction (`p` the degree, `diam`
 //! the diagonal of the control points' bounding box, `dmin` the least positive
 //! `knot[i + p] - knot[i]`): `S_u = p sum_i N_{i,p-1} sum_j M_j (w_ij (P_ij - S) -
@@ -238,6 +240,8 @@ use exact::Shifted;
 pub const DEFAULT_FLATTEN_TOL_M: f64 = DEFAULT_TOL_M / 4.0;
 /// Initial chords of a flattened NURBS pcurve.
 pub const FLATTEN_INITIAL: usize = 16;
+/// Added to `pi/2 - |v|` as a bound of `cos v`: `2^-50`, for the rounding of `v` and of `pi/2`.
+const POLE_COS: f64 = 1.0 / 1_125_899_906_842_624.0;
 /// Largest distance in space between the two uses of a seam or slit when one of them is
 /// imported (metres) \[unverified as a survey of CAD writers\].
 pub const SEAM_GAP_M: f64 = 1e-5;
@@ -1762,6 +1766,16 @@ fn piece(index: &TrimIndex, s: Surf<'_>, seg: &TrimSeg, s0: f64, s1: f64) -> Res
         Some((r0, ta)) => {
             let (v0, v1) = (at(seg, s0)[1], at(seg, s1)[1]);
             larger(abs(r0 + v0 * ta), abs(r0 + v1 * ta))
+        }
+        None if index.sphere => {
+            let (v0, v1) = (at(seg, s0)[1], at(seg, s1)[1]);
+            let nearest = if (v0 < 0.0) != (v1 < 0.0) { 0.0 } else { 0.0 - larger(0.0 - abs(v0), 0.0 - abs(v1)) };
+            let cos = (FRAC_PI_2 - nearest) + POLE_COS;
+            if cos < 1.0 {
+                index.lip[0] * cos
+            } else {
+                index.lip[0]
+            }
         }
         None => index.lip[0],
     };

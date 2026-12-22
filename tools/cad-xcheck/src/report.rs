@@ -49,7 +49,6 @@ struct Row {
 /// shows up as a stale entry.
 pub const KNOWN: &[(&str, &str)] = &[
     ("O4", "ours: a normal is made up from rounding noise at a rational pole"),
-    ("O8", "ours: refused beside a corner that is a sphere's pole (Trim Budget)"),
     ("O9", "ours: a B-spline face search that does not converge refuses the body, even when it cannot win"),
     ("O10", "ours: no sign beyond a cone's apex, no mesh of a pointed cone (documented gaps)"),
     ("S1", "springrep: nearest point on an ellipse beside its major axis"),

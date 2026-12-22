@@ -471,3 +471,24 @@ fn beside_a_sharp_corner() {
     }
     assert!(bad.is_empty(), "{} faults, first {}", bad.len(), bad[0]);
 }
+
+/// O8: beside the poles of the corner spheres of a rounded block, where three faces and a
+/// pole's degenerate edge meet.
+#[test]
+fn beside_the_pole_of_a_corner_sphere() {
+    let shape = Shape::Round(20.0, 14.0, 9.0, 3.0);
+    let mut rng = Rng::new("dist-poles");
+    let places: Vec<Place> = [IDENTITY, SKEW].into_iter().chain(turns(10)).collect();
+    let mut points = || {
+        let mut out = vec![[16.999992385749145, -10.999990259806866, -9.000000784666982]];
+        for k in 0..8 {
+            let s = |bit: usize| if k >> bit & 1 == 0 { -1.0 } else { 1.0 };
+            let pole = [17.0 * s(0), 11.0 * s(1), 9.0 * s(2)];
+            for size in [3e-5, 1e-5, 1e-6] {
+                out.push(pole.map(|v| v + rng.within(-size, size)));
+            }
+        }
+        out
+    };
+    none(shape, &faults(shape, &places, &mut points));
+}
