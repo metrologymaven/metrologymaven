@@ -58,7 +58,7 @@ Reads the STEP header to decide whether the file's schema is accepted, and resol
 - **AC-4** (error path) Given `fixtures/io/cad/step/hdr/no_unit.stp` without `unit`, then `unit_required`; with `unit=mm`, success and `unit_overridden: true` in provenance.
 - **AC-5** Given `fixtures/io/cad/step/hdr/parametric.stp` (one model context in mm and two parametric contexts of pcurves, as most CAD systems write them), then the header resolves with one context and `parametric = 2`, also when `unit=mm` is given.
 - **AC-6** Given `fixtures/io/cad/step/hdr/mm_conversion.stp`, in which the millimetre is a conversion of 1 over the SI millimetre as several CAD systems write it, then the unit is mm without a warning; given two contexts of different units, each keeps its own.
-- **AC-7** (error path) Given a unit named foot with the factor 0.30481, then `step_unit_contradiction` with both; given a unit with an unknown name and 10 mm, then cm with the warning `length_unit_by_factor`; given an unknown name with 914.4 mm or with the factor of the US survey foot, then `step_unit_unsupported`.
+- **AC-7** (error path) Given a unit named foot with the factor 0.30481, then `step_unit_contradiction` with both; given a unit with an unknown name and 10 mm, then cm with the warning `length_unit_by_factor`; given an unknown name with 914.4 mm then `step_unit_unsupported`; given the factor of the US survey foot or inch under any name, then `step_unit_unsupported` with a sentence that names that unit.
 
 ## Design
 
