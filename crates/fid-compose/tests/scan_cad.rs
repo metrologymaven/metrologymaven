@@ -1,5 +1,5 @@
 //! Scan commands against a nominal CAD body of the project's geometry, over the project bus
-//! (`SCAN.CMP.FIELD`, `SCAN.SECT.CUT`).
+//! (`SCAN.CMP.FIELD`, `SCAN.SECT.CUT`), and labels on what they find (`SCAN.CMP.LABEL`).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod common;
 #[path = "../../fid-scan-cmd/tests/synth/mod.rs"]
@@ -115,4 +115,41 @@ fn a_damaged_cad_body_is_refused() {
     assert_eq!(answer.outcome, Outcome::Failed);
     assert!(format!("{answer:?}").contains("body_corrupt"), "{answer:?}");
     assert_eq!(journal_headers(&dir).len(), 0);
+}
+
+#[test]
+fn deviations_are_labelled_on_the_project_bus() {
+    let base = temp_dir("scan-labels");
+    let dir = new_project(&base);
+    let id = |k| text(&Uuid::from_u128(k).to_string());
+    let mut t = session(&base, true);
+    let surface = [
+        ("actual", id(2)),
+        ("nominal", id(1)),
+        ("alignment", text("none")),
+        ("method", text("normal")),
+        ("max_distance", V::Num(1e-4)),
+        ("max_angle", V::Num(0.5)),
+    ];
+    let field = element(&commit(&mut t, "compare.surface_cad@1", &surface));
+    let at = V::Arr([WIDTH / 2., DEPTH / 2., STEPS[0] + EXCESS].map(V::Num).to_vec());
+    let one = [("source", field.clone()), ("at", at), ("snap", V::Num(0.001))];
+    let label = commit(&mut t, "compare.point_add_label@1", &one);
+    let report = crate::at(&label, "report");
+    assert!((number(report, "value") - EXCESS).abs() < 1e-12);
+    let frame = Uuid::from_bytes(FRAME.to_bytes()).to_string();
+    assert_eq!((crate::at(report, "frame"), crate::at(report, "quantity")), (&text(&frame), &text("deviation")));
+    let search = [("field", field), ("count", V::Num(4.)), ("separation", V::Num(0.005))];
+    let extremes = [("extremes", element(&commit(&mut t, "compare.extreme_search@1", &search)))];
+    let labels = commit(&mut t, "compare.point_add_labels_extremes@1", &extremes);
+    let V::Arr(made) = crate::at(&labels, "outputs") else { panic!() };
+    assert!(made.len() >= 4, "{}", made.len());
+    drop(t);
+    // They are there again when the project is opened, with the same content.
+    let mut t = session(&base, true);
+    assert_eq!(commit(&mut t, "compare.point_add_label@1", &one), label);
+    assert_eq!(commit(&mut t, "compare.point_add_labels_extremes@1", &extremes), labels);
+    let missing = [("source", id(9)), one[1].clone()];
+    assert_eq!(send(&mut t, "compare.point_add_label@1", obj(&missing)).outcome, Outcome::Failed);
+    assert_eq!(journal_headers(&dir).len(), 6);
 }

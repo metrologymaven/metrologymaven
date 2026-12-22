@@ -195,6 +195,8 @@ fn a_point_on_a_cad_face_reads_the_same() {
         for k in 0..3 {
             assert!((anchor[k] - (want[k] + 0.03 * along[k] + 0.04 * up[k])).abs() < 1e-12, "{anchor:?}");
         }
+        let drawn = p.label(label.0[0]).unwrap();
+        assert_eq!((drawn.frame, drawn.quantity.as_str(), drawn.note), (FRAME, "deviation", None));
         replays(&p, w.state.project.clone());
         assert!(cli(&mut p, &format!("compare point-add-label --source {point} --at 0,0,0")).is_err());
         // A later evaluation gives the label another source digest.

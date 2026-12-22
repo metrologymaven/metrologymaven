@@ -108,11 +108,77 @@ fn search(p: &Project, a: &Args) -> Result<Pending> {
     Ok(Pending { inputs, outputs: vec![Record::element("extremes", id, value.clone())?], report: value, effect: None })
 }
 
-fn label_value(anchor: &[f64], field: Digest, hit: Option<(u64, f64)>, limited: bool) -> CValue {
+/// What a label shows and where: all that a drawing or a report needs of it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Label {
+    /// The place it points to, in metres, in `frame`.
+    pub anchor: [f64; 3],
+    pub frame: fid_geo_types::FrameRef,
+    /// The value in metres; `None` where there was none, which is shown as such and not as zero.
+    pub value: Option<f64>,
+    /// `deviation` or `thickness`.
+    pub quantity: String,
+    /// The field or comparison point it was read from and the digest that had.
+    pub source: Uuid,
+    pub source_digest: Digest,
+    /// The wall may be thicker there than the value says (D-095).
+    pub edge_limited: bool,
+    /// What must be shown with the value, for example that points were left out.
+    pub note: Option<String>,
+}
+
+impl Project {
+    /// The label `id`; `None` for any other element.
+    pub fn label(&self, id: Uuid) -> Option<Label> {
+        let r = self.record(id, "label")?;
+        let string = |k: &str| if let Some(CValue::Str(s)) = r.get(k) { Some(s.as_str()) } else { None };
+        let Some(CValue::Arr(at)) = r.get("anchor") else { return None };
+        let at: Vec<f64> = at.iter().filter_map(|v| if let CValue::Num(x) = v { Some(*x) } else { None }).collect();
+        Some(Label {
+            anchor: at.try_into().ok()?,
+            frame: fid_geo_types::FrameRef::from_bytes(*Uuid::parse(string("frame")?).ok()?.as_bytes()),
+            value: if let Some(CValue::Num(v)) = r.get("value") { Some(*v) } else { None },
+            quantity: string("quantity")?.to_owned(),
+            source: r.source,
+            source_digest: Digest::parse(string("source_digest")?).ok()?,
+            edge_limited: r.get("edge_limited") == Some(&CValue::Bool(true)),
+            note: string("points_left_out").map(str::to_owned),
+        })
+    }
+    /// Every label with its ID, in the order of the IDs.
+    pub fn labels(&self) -> impl Iterator<Item = (Uuid, Label)> + '_ {
+        self.elements.keys().filter_map(|id| Some((*id, self.label(*id)?)))
+    }
+
+    /// What the values of a field are and the frame of its places.
+    fn field_kind(&self, id: Uuid) -> Result<[(&'static str, CValue); 2]> {
+        let (quantity, source) = match self.elements.get(&id) {
+            Some(Element::Thickness { source, .. }) => ("thickness", *source),
+            Some(Element::Field { actual, .. }) => ("deviation", *actual),
+            _ => return Err(missing()),
+        };
+        Ok([("frame", frame_text(self.frame_of(source)?)), ("quantity", text(quantity))])
+    }
+}
+/// A frame as its ID is written.
+pub fn frame_text(frame: fid_geo_types::FrameRef) -> CValue {
+    text(&Uuid::from_bytes(frame.to_bytes()).to_string())
+}
+
+fn label_value(
+    [frame, quantity]: [(&'static str, CValue); 2],
+    anchor: &[f64],
+    field: Digest,
+    hit: Option<(u64, f64)>,
+    limited: bool,
+) -> CValue {
     obj([
         ("edge_limited", CValue::Bool(limited)),
         ("anchor", sect::numbers(anchor)),
+        frame,
+        quantity,
         ("point", hit.map_or(CValue::Null, |(i, _)| CValue::Num(i as f64))),
+        ("points_left_out", CValue::Null),
         ("source_digest", text(field.as_str())),
         ("status", text(if hit.is_some() { DevStatus::Valid } else { DevStatus::NoMatch }.as_str())),
         ("value", hit.map_or(CValue::Null, |(_, v)| CValue::Num(v))),
@@ -131,6 +197,9 @@ fn label(p: &Project, a: &Args) -> Result<Pending> {
         let status = if value == CValue::Null { DevStatus::NoMatch } else { DevStatus::Valid };
         let value = obj([
             ("anchor", member("position")?),
+            ("edge_limited", CValue::Bool(false)),
+            ("frame", member("frame")?),
+            ("quantity", member("quantity")?),
             ("point", CValue::Null),
             ("points_left_out", member("points_left_out")?),
             ("source_digest", text(r.digest().as_str())),
@@ -159,7 +228,7 @@ fn label(p: &Project, a: &Args) -> Result<Pending> {
         });
     }
     let limited = hit.is_some_and(|(i, _)| field.marked.is_some_and(|m| m.get(i as usize) == Some(&true)));
-    let value = label_value(&at, field.digest, hit, limited);
+    let value = label_value(p.field_kind(id)?, &at, field.digest, hit, limited);
     let inputs = vec![id, field.source];
     Ok(Pending { inputs, outputs: vec![Record::element("label", id, value.clone())?], report: value, effect: None })
 }
@@ -181,7 +250,7 @@ fn labels(p: &Project, a: &Args) -> Result<Pending> {
             };
             let at: Vec<f64> = at.iter().filter_map(|v| if let CValue::Num(x) = v { Some(*x) } else { None }).collect();
             let v = field.values.get(*i as usize).ok_or_else(invalid)?;
-            let value = label_value(&at, field.digest, Some((*i as u64, *v)), false);
+            let value = label_value(p.field_kind(found.source)?, &at, field.digest, Some((*i as u64, *v)), false);
             outputs.push(Record::element("label", found.source, value)?);
         }
     }

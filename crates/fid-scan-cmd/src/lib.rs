@@ -11,6 +11,7 @@ mod group;
 mod index;
 pub use index::Indexes;
 mod label;
+pub use label::{frame_text, Label};
 mod mesh;
 mod nearby;
 mod overlap_view;

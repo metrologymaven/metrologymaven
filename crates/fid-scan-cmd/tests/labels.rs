@@ -131,6 +131,15 @@ fn labels_copy_field_values_and_follow_their_field() {
     let line = format!("compare point-add-label --source {f} --at 0.05,0.05,0.0053 --snap 0.0005");
     let (_, far) = cli(&mut p, &line).unwrap();
     assert_eq!((string(field(&far, "status")), field(&far, "value")), ("NO_MATCH", &V::Null));
+    // What a drawing reads. A label without a value has none, not zero.
+    let shown: Vec<_> = p.labels().collect();
+    assert_eq!(shown.len(), 2);
+    assert!(p.label(f).is_none() && p.label(id(77)).is_none());
+    let drawn = p.label(label[0]).unwrap();
+    assert_eq!((drawn.anchor, drawn.frame, drawn.value), ([0.0502, 0.0499, 0.0003], FRAME, Some(want)));
+    assert_eq!((drawn.quantity.as_str(), drawn.source, drawn.source_digest), ("deviation", f, p.elements[&f].digest()));
+    assert_eq!((drawn.edge_limited, drawn.note), (false, None));
+    assert!(shown.iter().any(|(_, l)| l.value.is_none() && l.anchor == [0.05, 0.05, 0.0053]));
     // Halfway between two points the lower index is read.
     let line = format!("compare point-add-label --source {f} --at 0.0005,0,0");
     let (_, tie) = cli(&mut p, &line).unwrap();
@@ -165,4 +174,12 @@ fn six_extremes_give_six_labels() {
     let found = cli(&mut p, &format!("compare extreme-search --field {f} --count 3 --separation 0.01")).unwrap().0[0];
     let (made, report) = cli(&mut p, &format!("compare point-add-labels-extremes --extremes {found}")).unwrap();
     assert_eq!((made.len(), num(field(&report, "labels"))), (6, 6.));
+    let values: Vec<f64> = made.iter().map(|k| p.label(*k).unwrap().value.unwrap()).collect();
+    assert_eq!(values.iter().filter(|v| **v > 0.).count(), 3);
+    // Of a thickness as well, with its own name.
+    let line = format!("compare thickness-wall --source {} --max-thickness 5mm", id(1));
+    let wall = cli(&mut p, &line).unwrap().0[0];
+    let of = cli(&mut p, &format!("compare point-add-label --source {wall} --at 0.1,0.1,0 --snap 2mm")).unwrap().0[0];
+    let l = p.label(of).unwrap();
+    assert_eq!((l.quantity.as_str(), l.frame, l.source), ("thickness", FRAME, wall));
 }

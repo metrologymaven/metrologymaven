@@ -269,7 +269,8 @@ fn leaving_points_out_is_said_and_leaves_enough() {
     let text = String::from_utf8(w.record(&report, &point).canonical_json().to_vec()).unwrap();
     assert!(text.contains("points_left_out") && text.contains("left out by a person"), "{text}");
     // And the label that shows the value.
-    let label = cli(&mut w.state.project, &format!("compare point-add-label --source {point}")).unwrap().1;
+    let (made, label) = cli(&mut w.state.project, &format!("compare point-add-label --source {point}")).unwrap();
+    assert!(w.state.project.label(made[0]).unwrap().note.unwrap().contains("left out by a person"));
     assert_eq!(string(field(&label, "points_left_out")), format!("after 1 of {of} points were left out by a person"));
 }
 

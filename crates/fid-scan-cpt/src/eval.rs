@@ -42,6 +42,10 @@ pub(crate) struct Item {
     /// The element that holds the latest result: the characteristic's own ID.
     pub element: Uuid,
     pub position: [f64; 3],
+    /// The frame of the position; `None` when the element it is of is gone.
+    pub frame: Option<fid_geo_types::FrameRef>,
+    /// `deviation` or `thickness`.
+    pub quantity: &'static str,
     pub value: Option<f64>,
     /// All but the journal entry.
     pub record: Option<ResultRecordBuilder<Interpreted>>,
@@ -109,7 +113,9 @@ impl Item {
     pub fn latest(&self, record: Option<Digest>) -> CValue {
         obj([
             ("char", text(self.char.as_str())),
+            ("frame", self.frame.map_or(CValue::Null, fid_scan_cmd::frame_text)),
             ("points_left_out", self.left_out.map_or(CValue::Null, |l| text(&l.note()))),
+            ("quantity", text(self.quantity)),
             ("position", CValue::Arr(self.position.iter().map(|x| CValue::Num(*x)).collect())),
             ("record", record.map_or(CValue::Null, |d| text(d.as_str()))),
             ("value", optional(self.value)),
@@ -226,6 +232,15 @@ impl Asked {
             "thickness"
         } else {
             "deviation"
+        }
+    }
+    fn frame(&self, p: &Project) -> Option<fid_geo_types::FrameRef> {
+        match &self.point.source {
+            Source::Surface { frame, .. } => Some(*frame),
+            Source::Edge { comparison, .. } => {
+                p.record(*comparison, "edge_comparison").and_then(|r| p.frame_of(r.source).ok())
+            }
+            Source::Thickness { field, .. } => p.scalar(*field).and_then(|f| p.frame_of(f.source).ok()),
         }
     }
     fn measurand(&self) -> String {
@@ -451,6 +466,8 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
             char: q.id.clone(),
             element: q.element,
             position: q.point.position,
+            frame: q.frame(&s.project),
+            quantity: q.characteristic(),
             value,
             record: None,
             outcome: "NOT_DECIDABLE".into(),
