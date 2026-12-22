@@ -182,6 +182,10 @@ pub(crate) fn verify(
     let exists = metadata(&segments)?.is_some_and(|m| m.is_dir());
     let attached = journal.map(journal_segments).transpose()?.unwrap_or_default();
     let encoding = video_encoded::record(root)?;
+    // A package that says its file was encoded from frames is about that file and nothing else.
+    if file(&root.join(video_encoded::RECORD))? && edits.cuts.is_empty() {
+        findings.push(Finding::new(EDIT, "encoding_not_whole"));
+    }
     let mut compared = None;
     let mut cache = BTreeMap::new();
     for (cut, id) in &edits.cuts {

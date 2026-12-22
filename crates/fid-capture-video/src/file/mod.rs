@@ -45,8 +45,11 @@ fn one_picture(block: &Block, first: bool, header: &[u8]) -> bool {
         }
     }
     let (mut shown, mut key) = (0, false);
+    // Whether tiles may follow: those of the frame header just before them.
+    let mut tiles = false;
     while !data.is_empty() {
         let Some((kind, unit, body)) = unit(data) else { return false };
+        let behind = std::mem::replace(&mut tiles, matches!(kind, 3 | 4));
         match kind {
             // Frame header, or a frame with its tiles. The first bits say whether a picture that is
             // already decoded is shown, else the type in two bits and whether this one is shown.
@@ -58,7 +61,7 @@ fn one_picture(block: &Block, first: bool, header: &[u8]) -> bool {
                 None => return false,
             },
             // Tiles of the frame header before them.
-            4 => {}
+            4 if behind => {}
             _ => return false,
         }
         data = data.get(unit.len()..).unwrap_or_default();

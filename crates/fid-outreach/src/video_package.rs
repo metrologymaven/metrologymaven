@@ -146,8 +146,9 @@ fn report(mut findings: Vec<Finding>, compared: Option<Compared>, json: bool) ->
             let what = if full {
                 "every picture was compared with its whole frame"
             } else {
-                "reduced check: every picture was compared with a small picture of its frame. The comparison with \
-                 the whole frames was made at recording, which encoding.json states and this check cannot repeat"
+                "reduced check: every picture was compared with the small one in reference.png, which came with the \
+                 video from the same person. That the comparison with the whole frames was made at recording is \
+                 what encoding.json states. This check cannot repeat it"
             };
             writeln!(out, "{what} ({program})").map_err(io_error)?;
         }

@@ -42,8 +42,9 @@ fn against(shown: &[Vec<u8>]) -> Result<f64, Fault> {
 #[test]
 fn the_grid_lies_on_whole_colour_samples_of_every_size() {
     assert_eq!(grid().size(), [48, 27]);
-    assert_eq!(Grid::new(1920, 1080).unwrap().size(), [96, 54]);
-    assert_eq!(Grid::new(1080, 1920).unwrap().size(), [96, 171]);
+    assert_eq!(Grid::new(1920, 1080).unwrap().size(), [192, 108]);
+    assert_eq!(Grid::new(1920, 1080).unwrap().small(), [384, 108]);
+    assert_eq!(Grid::new(1080, 1920).unwrap().size(), [135, 240]);
     assert_eq!(Grid::new(16, 16).unwrap().size(), [2, 2]);
     assert!(Grid::new(0, 5).is_none() && Grid::new(usize::MAX - 1, 4).is_none());
     assert!(Grid::new(321, 180).is_none() && Grid::new(320, 181).is_none());
@@ -64,7 +65,7 @@ fn only_the_right_frames_in_the_right_order_pass() {
     let right = all();
     assert!(against(&right).unwrap() <= 1.5);
     let differs = |shown: Vec<Vec<u8>>, why: &str| {
-        let Err(Fault::Differs(said)) = against(&shown) else { panic!("{why}") };
+        let Err(Fault::Differs(said) | Fault::Short(said)) = against(&shown) else { panic!("{why}") };
         assert!(said.contains(why), "{said}");
     };
     differs([&right[..4], &right[5..]].concat(), "picture 4 is not");
@@ -84,7 +85,7 @@ fn only_the_right_frames_in_the_right_order_pass() {
     differs(other, "picture 8 is not");
 }
 
-/// What it finds, and where it is blind. A cell has 8 by 8 pixels here and 20 by 20 in a video of
+/// What it finds, and where it is blind. A cell has 8 by 8 pixels here and 10 by 10 in a video of
 /// 1920 by 1080, so this is about the share of a cell.
 #[test]
 fn the_smallest_change_that_is_found() {
@@ -98,8 +99,8 @@ fn the_smallest_change_that_is_found() {
     };
     // A whole cell: five of 255 steps of grey are found, two are not.
     assert!(!changed(64, 5) && changed(64, 2));
-    // One pixel in sixteen has to change by a quarter of the range.
-    assert!(!changed(4, 80) && changed(4, 30));
+    // One pixel in sixteen: thirty steps are found, twenty are not.
+    assert!(!changed(4, 30) && changed(4, 20));
 }
 
 #[test]
@@ -111,4 +112,37 @@ fn a_reference_that_does_not_fit_is_no_result() {
         assert!(matches!(with(small, count), Err(Fault::Reference(_))), "{count}");
     }
     assert!(grid().reduce(&[0; 8]).is_none());
+}
+
+/// A pattern that evens out within a cell changes no mean. The spread shows it.
+#[test]
+fn a_fine_pattern_that_evens_out_is_found() {
+    let textured = |step: u8| {
+        let mut shown = all();
+        for y in 170..200 {
+            for x in 40..340 {
+                let up = (x + y) % 2 == 0;
+                for v in &mut shown[7][4 * (y * W + x)..][..3] {
+                    *v = if up { *v + step } else { *v - step };
+                }
+            }
+        }
+        against(&shown)
+    };
+    assert!(matches!(textured(20), Err(Fault::Differs(_))));
+    assert!(textured(2).is_ok());
+}
+
+/// A size that a player reads in another way than the check hides what is behind it.
+#[test]
+fn a_size_has_one_way_to_be_written() {
+    use fid_capture_video::file::obu::unit;
+    let body = [7u8; 200];
+    let with = |size: &[u8]| [&[0x22], size, &body[..]].concat();
+    assert_eq!(unit(&with(&[0xC8, 0x01])).map(|(kind, all, at)| (kind, all.len(), at)), Some((4, 203, 3)));
+    assert_eq!(unit(&with(&[0x05])).map(|(_, all, _)| all.len()), Some(7));
+    for size in [&[0xC8, 0x81, 0x00][..], &[0x85, 0x00], &[0x85, 0x80, 0x80, 0x80, 0x00], &[0x85, 0x80, 0x80, 0x80]] {
+        assert!(unit(&with(size)).is_none(), "{size:x?}");
+    }
+    assert!(unit(&[]).is_none() && unit(&[0x22]).is_none() && unit(&[0x22, 0x80]).is_none());
 }

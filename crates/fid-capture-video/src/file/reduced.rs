@@ -2,17 +2,19 @@
 //! only the published file can compare its decoded pictures with them.
 //!
 //! The cells of the grid lie on whole colour samples, so that averages of either side cover the same
-//! pixels. What a comparison finds is a difference in the mean of a cell, so a change that a cell
-//! evens out passes. The full comparison of `tools/video-encode` has no such gap, but needs the frames.
+//! pixels. A cell has the mean of its brightness and colours, and how far its brightness is spread about
+//! the mean, so that a fine pattern that evens out is seen too. A change that leaves both as they were
+//! passes. The full comparison of `tools/video-encode` looks at every pixel, but needs the frames.
 use super::planes::yuv420;
 use std::io::Read;
 
 /// Most cells in a row.
-const COLUMNS: usize = 96;
+const COLUMNS: usize = 192;
 /// Least side of a cell in colour samples, so 8 pixels: in less, the loss of the compression does not even
 /// out.
 const SIDE: usize = 4;
-/// Most difference of a mean from the reference, in steps of 255, of brightness or of either colour.
+/// Most difference from the reference in steps of 255: of the mean brightness, of the mean of either
+/// colour, and of the mean distance of the brightness from its own mean.
 /// Set before a video was measured.
 pub const LIMIT: f64 = 3.;
 
@@ -26,8 +28,8 @@ pub struct Grid {
     y: Vec<usize>,
 }
 
-/// Mean brightness and colours of a cell.
-type Cell = [f64; 3];
+/// Mean brightness, mean colours and spread of the brightness of a cell.
+type Cell = [f64; 4];
 
 impl Grid {
     /// `None` for a picture without pixels, one too large to count, and one with an odd side: its last
@@ -72,14 +74,55 @@ impl Grid {
         sums.into_iter().map(|s| s.into_iter().map(|(sum, n)| sum as f64 / n.max(1) as f64).collect()).collect()
     }
 
-    /// The small picture of a frame: three bytes for each cell, row by row.
+    /// The mean distance of the brightness from the mean of its cell.
+    fn spread(&self, plane: &[u8], means: &[f64]) -> Vec<f64> {
+        let [columns, rows] = self.size();
+        let (width, height) = (self.width, self.height);
+        let mut sums = vec![(0f64, 0u64); columns * rows];
+        let edge = |e: &usize, end: usize| (e * 2).min(end);
+        for (r, y) in self.y.windows(2).enumerate() {
+            let [top, bottom] = [y.first(), y.last()].map(|e| e.map_or(0, |e| edge(e, height)));
+            for line in plane.chunks(width).take(bottom).skip(top) {
+                for (c, x) in self.x.windows(2).enumerate() {
+                    let [left, right] = [x.first(), x.last()].map(|e| e.map_or(0, |e| edge(e, width)));
+                    let at = r * columns + c;
+                    let (Some(run), Some(mean), Some((sum, n))) =
+                        (line.get(left..right), means.get(at), sums.get_mut(at))
+                    else {
+                        continue;
+                    };
+                    *sum += run.iter().map(|v| (f64::from(*v) - mean).abs()).sum::<f64>();
+                    *n += run.len() as u64;
+                }
+            }
+        }
+        sums.into_iter().map(|(sum, n)| sum / n.max(1) as f64).collect()
+    }
+
+    /// Columns and rows of the small picture: the colours on the left and the spread on the right.
+    pub fn small(&self) -> [usize; 2] {
+        let [columns, rows] = self.size();
+        [2 * columns, rows]
+    }
+
+    /// The small picture of a frame: three bytes for each cell, row by row. On the left the mean colour, on
+    /// the right the spread of the brightness as a grey.
     pub fn reduce(&self, rgba: &[u8]) -> Option<Vec<u8>> {
         if rgba.len() != self.width * self.height * 4 {
             return None;
         }
         let means = self.means(rgba, [self.width, self.height], 2, 4);
         let [r, g, b, _] = means.as_slice() else { return None };
-        Some(r.iter().zip(g).zip(b).flat_map(|((r, g), b)| [r, g, b].map(|v| v.round() as u8)).collect())
+        let planes = yuv420(rgba, self.width, self.height)?;
+        let light = planes.get(..self.width * self.height)?;
+        let own = self.means(light, [self.width, self.height], 2, 1).pop()?;
+        let spread = self.spread(light, &own);
+        let colours: Vec<[u8; 3]> =
+            r.iter().zip(g).zip(b).map(|((r, g), b)| [*r, *g, *b].map(|v| v.round() as u8)).collect();
+        let greys: Vec<[u8; 3]> = spread.iter().map(|v| [v.round() as u8; 3]).collect();
+        let [columns, _] = self.size();
+        let rows = colours.chunks(columns).zip(greys.chunks(columns));
+        Some(rows.flat_map(|(a, b)| [a, b].concat()).flatten().collect())
     }
 
     /// The cells of a decoded picture, as [`yuv420`] lays it out.
@@ -88,21 +131,28 @@ impl Grid {
         let (y, colour) = planes.split_at_checked(self.width * self.height)?;
         let (cb, cr) = colour.split_at_checked(cw * ch).filter(|(_, cr)| cr.len() == cw * ch)?;
         let one = |plane, size, scale| self.means(plane, size, scale, 1).pop();
-        let (y, cb, cr) = (one(y, [self.width, self.height], 2)?, one(cb, [cw, ch], 1)?, one(cr, [cw, ch], 1)?);
-        Some(y.into_iter().zip(cb).zip(cr).map(|((y, cb), cr)| [y, cb, cr]).collect())
+        let (light, cb, cr) = (one(y, [self.width, self.height], 2)?, one(cb, [cw, ch], 1)?, one(cr, [cw, ch], 1)?);
+        let spread = self.spread(y, &light);
+        let all = light.into_iter().zip(cb).zip(cr).zip(spread);
+        Some(all.map(|(((y, cb), cr), spread)| [y, cb, cr, spread]).collect())
     }
-}
 
-/// The coded values of the cells of a small picture.
-fn cells(small: &[u8]) -> Option<Vec<Cell>> {
-    let one = |c: &[u8]| {
-        let [r, g, b] = c else { return None };
-        // A picture of one colour, so all its samples are that colour.
-        let planes = yuv420(&[*r, *g, *b, 255].repeat(4), 2, 2)?;
-        let [y, _, _, _, cb, cr] = planes.as_slice() else { return None };
-        Some([*y, *cb, *cr].map(f64::from))
-    };
-    small.chunks(3).map(one).collect()
+    /// The cells of a small picture.
+    fn cells(&self, small: &[u8]) -> Option<Vec<Cell>> {
+        let [columns, _] = self.size();
+        let mut out = Vec::new();
+        for row in small.chunks(6 * columns) {
+            let (colours, greys) = row.split_at_checked(3 * columns)?;
+            for (c, grey) in colours.chunks(3).zip(greys.chunks(3)) {
+                let [r, g, b] = c else { return None };
+                // A picture of one colour, so all its samples are that colour.
+                let planes = yuv420(&[*r, *g, *b, 255].repeat(4), 2, 2)?;
+                let [y, _, _, _, cb, cr] = planes.as_slice() else { return None };
+                out.push([*y, *cb, *cr, *grey.first()?].map(f64::from));
+            }
+        }
+        Some(out)
+    }
 }
 
 fn apart(a: &[Cell], b: &[Cell]) -> impl Iterator<Item = f64> {
@@ -118,6 +168,8 @@ fn squares(a: &[Cell], b: &[Cell]) -> f64 {
 pub enum Fault {
     /// The pictures are not those of the reference.
     Differs(String),
+    /// There were fewer pictures than frames. That is the fault of the file or of the decoder.
+    Short(String),
     /// The reference does not fit the video, so nothing was compared.
     Reference(String),
 }
@@ -126,17 +178,18 @@ pub enum Fault {
 /// pictures of all frames in order. Returns the largest difference that was found.
 pub fn compare(pipe: &mut impl Read, grid: &Grid, reference: &[u8], count: usize) -> Result<f64, Fault> {
     let bad = |why: &str| Fault::Reference(why.to_owned());
-    let [columns, rows] = grid.size();
+    let [columns, rows] = grid.small();
     let each = columns * rows * 3;
     if count == 0 || reference.len() != each * count {
         return Err(bad("the reference does not have one small picture for every frame"));
     }
-    let known = reference.chunks(each).map(cells).collect::<Option<Vec<_>>>().ok_or_else(|| bad("reference"))?;
+    let known =
+        reference.chunks(each).map(|s| grid.cells(s)).collect::<Option<Vec<_>>>().ok_or_else(|| bad("reference"))?;
     let (w, h) = (grid.width, grid.height);
     let mut picture = vec![0; w * h + 2 * w.div_ceil(2) * h.div_ceil(2)];
     let mut worst = 0f64;
     for (i, own) in known.iter().enumerate() {
-        pipe.read_exact(&mut picture).map_err(|_| Fault::Differs(format!("the video ends before frame {i}")))?;
+        pipe.read_exact(&mut picture).map_err(|_| Fault::Short(format!("the video ends before frame {i}")))?;
         let got = grid.decoded(&picture).ok_or_else(|| bad("picture size"))?;
         let off = apart(&got, own).fold(0., f64::max);
         if off > LIMIT {

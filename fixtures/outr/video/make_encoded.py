@@ -119,7 +119,7 @@ def check(tool: str, outreach: str) -> None:
                                      capture_output=True, text=True)
                 said = json.loads(run.stdout)
                 codes = [f["code"] for f in said["findings"]]
-                good = said.get("compared") == level and codes == ([] if pictures is right else ["picture_mismatch"])
+                good = (said.get("compared"), codes) == ((level, []) if pictures is right else (None, ["picture_mismatch"]))
                 failed |= not good
                 print("ok  " if good else "BAD ", level, name, codes, run.stderr.strip())
     sys.exit(failed)

@@ -9,8 +9,8 @@ It needs [`dav1d`](https://code.videolan.org/videolan/dav1d) on the path, a deco
 fid capture render-animation ... --project root:work/part
 fid capture export-media --root exports --items all --project root:work/part
 
-# 2. Encode. Writes media.webm, encoding.json and reference.png (every frame as
-#    96 by 54 cells, all in one picture), and none of them if the check fails.
+# 2. Encode. Writes media.webm, encoding.json and reference.png (every frame in
+#    small, 192 by 108 cells, all in one picture), and none of them if the check fails.
 cargo run --release --locked --manifest-path tools/video-encode/Cargo.toml -- \
   encode --manifest EXPORT/<16 digits>.animation.json --frames EXPORT --fps 30 --out PACKAGE
 

@@ -13,12 +13,8 @@ use fid_capture_video::file::{
 };
 use fid_types::{CommandId, Digest};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdout, Command, Stdio};
-use std::sync::{
-    mpsc::{channel, RecvTimeoutError, Sender},
-    Arc, Mutex, PoisonError,
-};
-use std::thread::JoinHandle;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
 pub(crate) const RECORD: &str = "encoding.json";
@@ -46,7 +42,8 @@ pub(crate) struct Encoding {
     fps: u64,
 }
 
-/// A comparison that was made: whether of whole pictures, and the digest of the program that it needed.
+/// A comparison that every picture passed: whether of whole pictures, and the digest of the program that it
+/// needed.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Compared {
     pub full: bool,
@@ -200,15 +197,13 @@ pub(crate) fn check(
             return Ok(None);
         }
     };
-    let program = hash_file(program).ok();
-    let made = |program| Compared { full: full.is_some(), program };
-    let code = match (result, program) {
-        (Ok(()), Some(program)) => return Ok(Some(made(program))),
+    let code = match (result, hash_file(program)) {
+        (Ok(()), Ok(program)) => return Ok(Some(Compared { full: full.is_some(), program })),
         (Err(code), _) => code,
-        (Ok(()), None) => "comparison_not_run",
+        (Ok(()), Err(_)) => "comparison_not_run",
     };
     findings.push(Finding::new("edit.toml", code).at("operation", cut.index));
-    Ok(program.filter(|_| code != "comparison_not_run").map(made))
+    Ok(None)
 }
 
 /// Decodes the file and compares every picture with the small one of its frame.
@@ -230,28 +225,65 @@ fn reduced(
         "picture_mismatch"
     })?;
     let folder = tempfile::tempdir().map_err(|_| NOT_RUN)?;
-    let input = folder.path().join("video.obu");
+    let (input, complaints) = (folder.path().join("video.obu"), folder.path().join("complaints"));
     std::fs::write(&input, stream(&blocks)).map_err(|_| NOT_RUN)?;
     let mut command = quiet(decoder).ok_or(NOT_RUN)?;
     command.args(["-q", "--muxer", "yuv", "-i"]).arg(&input).args(["-o", "-"]).stdout(Stdio::piped());
-    let child = command.spawn().map_err(|_| NOT_RUN)?;
-    let guard = Guard::new(child, timeout);
-    let mut pipe = guard.pipe().ok_or(NOT_RUN)?;
-    let result = compare(&mut pipe, &grid, &small, count);
-    drop(pipe);
-    // A decoder that was stopped, or that failed, has proved nothing about the file.
-    let ended = guard.end();
+    command.stderr(std::fs::File::create(&complaints).map_err(|_| NOT_RUN)?);
+    let mut child = command.spawn().map_err(|_| NOT_RUN)?;
+    let mut pipe = child.stdout.take().ok_or(NOT_RUN)?;
+    // Read in a thread of its own: whatever holds the pipe open, this ends when the time is over.
+    let start = Instant::now();
+    let (done, wait) = channel();
+    std::thread::spawn(move || {
+        let result = compare(&mut pipe, &grid, &small, count);
+        drop(pipe);
+        let _ = done.send(result);
+    });
+    let result = wait.recv_timeout(timeout).ok();
+    let status = ended(&mut child, start, if result.is_some() { timeout } else { Duration::ZERO });
+    let (Some(result), Some(status)) = (result, status) else {
+        say("the decoder did not end in time");
+        return Err(NOT_RUN);
+    };
+    let complaints = std::fs::read(&complaints).map_err(|_| NOT_RUN)?;
     match result {
-        Ok(worst) if ended == Some(true) => {
-            say(&format!("no cell is off by more than {worst:.2} (at most {LIMIT})"));
-            Ok(())
-        }
-        Err(Fault::Differs(why)) if ended.is_some() => {
+        // A picture was there and is another one, whatever became of the decoder.
+        Err(Fault::Differs(why)) => {
             say(&why);
             Err("picture_mismatch")
         }
         Err(Fault::Reference(_)) => Err("reference_mismatch"),
-        _ => Err(NOT_RUN),
+        // A decoder that failed has shown nothing about the file, whatever it wrote before.
+        _ if !status.success() => Err(NOT_RUN),
+        // It ends well even when it could not decode a picture that is not shown. A player stops there.
+        _ if !complaints.is_empty() => {
+            say(&format!("the decoder says: {}", String::from_utf8_lossy(&complaints).trim()));
+            Err("picture_mismatch")
+        }
+        Err(Fault::Short(why)) => {
+            say(&why);
+            Err("picture_mismatch")
+        }
+        Ok(worst) => {
+            say(&format!("no cell is off by more than {worst:.2} (at most {LIMIT})"));
+            Ok(())
+        }
+    }
+}
+
+/// Waits for a program until `timeout` after `start`, then stops it. `None` when it had to be stopped.
+fn ended(child: &mut Child, start: Instant, timeout: Duration) -> Option<ExitStatus> {
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) if start.elapsed() < timeout => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
     }
 }
 
@@ -259,7 +291,7 @@ fn reduced(
 fn small_pictures(path: &Path, grid: &Grid, count: usize) -> Option<Vec<u8>> {
     let bytes = read_bounded(path, MEDIA_LIMIT).ok()?;
     let mut reader = png::Decoder::new(std::io::Cursor::new(bytes)).read_info().ok()?;
-    let [columns, rows] = grid.size();
+    let [columns, rows] = grid.small();
     let info = reader.info();
     let form = (info.width as usize, info.height as usize, info.color_type, info.bit_depth);
     if form != (columns, rows.checked_mul(count)?, png::ColorType::Rgb, png::BitDepth::Eight) {
@@ -284,38 +316,6 @@ fn quiet(program: &Path) -> Option<Command> {
     Some(command)
 }
 
-/// A decoder that is stopped when its time is over, so that reading from it always ends.
-struct Guard {
-    child: Arc<Mutex<Child>>,
-    done: Sender<()>,
-    watch: JoinHandle<bool>,
-}
-impl Guard {
-    fn new(child: Child, timeout: Duration) -> Self {
-        let child = Arc::new(Mutex::new(child));
-        let (done, wait) = channel();
-        let stopped = Arc::clone(&child);
-        let watch = std::thread::spawn(move || {
-            let late = matches!(wait.recv_timeout(timeout), Err(RecvTimeoutError::Timeout));
-            if late {
-                let _ = stopped.lock().unwrap_or_else(PoisonError::into_inner).kill();
-            }
-            late
-        });
-        Self { child, done, watch }
-    }
-    fn pipe(&self) -> Option<ChildStdout> {
-        self.child.lock().unwrap_or_else(PoisonError::into_inner).stdout.take()
-    }
-    /// Whether it ended well. `None` when its time was over.
-    fn end(self) -> Option<bool> {
-        let _ = self.done.send(());
-        let late = self.watch.join().unwrap_or(true);
-        let status = self.child.lock().unwrap_or_else(PoisonError::into_inner).wait();
-        (!late).then(|| status.is_ok_and(|s| s.success()))
-    }
-}
-
 struct Run<'a> {
     program: &'a Path,
     manifest: &'a Path,
@@ -337,18 +337,6 @@ impl Run<'_> {
         for (key, path) in files {
             command.arg(key).arg(path);
         }
-        let start = Instant::now();
-        let mut child = command.spawn().ok()?;
-        loop {
-            match child.try_wait() {
-                Ok(Some(status)) => return status.code(),
-                Ok(None) if start.elapsed() < timeout => std::thread::sleep(Duration::from_millis(20)),
-                _ => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return None;
-                }
-            }
-        }
+        ended(&mut command.spawn().ok()?, Instant::now(), timeout)?.code()
     }
 }

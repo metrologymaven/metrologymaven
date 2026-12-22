@@ -27,12 +27,15 @@ pub const BLOCK_NAMES: [&str; 3] = ["brightness_8x8", "brightness_4x4", "colour_
 pub enum Fault {
     /// The file does not show the frames, or says something else.
     Differs(String),
+    /// Fewer pictures came than there are frames, by the fault of the file or of the decoder. Never the
+    /// answer of [`check`], which finds out whose fault it was.
+    Short(String),
     /// The comparison could not be made: a frame or the decoder is missing, for example.
     NotRun(String),
 }
 impl std::fmt::Display for Fault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (Self::Differs(why) | Self::NotRun(why)) = self;
+        let (Self::Differs(why) | Self::Short(why) | Self::NotRun(why)) = self;
         f.write_str(why)
     }
 }
@@ -96,7 +99,7 @@ pub fn check(media: &[u8], frames: &Frames, fps: u32, scratch: &Path) -> Result<
     let folder = Scratch::new(scratch)?;
     let input = folder.0.join("video.obu");
     std::fs::write(&input, stream(&blocks)).map_err(|e| format!("{}: {e}", input.display()))?;
-    decoded(&input, frames)
+    decoded(&input, &folder.0.join("complaints"), frames)
 }
 
 /// A new folder that is removed again. Creating it fails if anything of that name is there, a link too.
@@ -115,7 +118,7 @@ impl Drop for Scratch {
     }
 }
 
-fn decoded(input: &Path, frames: &Frames) -> Result<Measured, Fault> {
+fn decoded(input: &Path, complaints: &Path, frames: &Frames) -> Result<Measured, Fault> {
     let say = |e: &dyn std::fmt::Display| format!("dav1d, which this check needs: {e}");
     let version = std::process::Command::new("dav1d").arg("--version").output().map_err(|e| say(&e))?;
     let text = [version.stdout, version.stderr].concat();
@@ -125,15 +128,26 @@ fn decoded(input: &Path, frames: &Frames) -> Result<Measured, Fault> {
         .arg(input)
         .args(["-o", "-"])
         .stdout(Stdio::piped())
+        .stderr(std::fs::File::create(complaints).map_err(|e| say(&e))?)
         .spawn()
         .map_err(|e| say(&e))?;
     let mut pipe = child.stdout.take().ok_or("no output")?;
     let result = pictures(&mut pipe, frames, version);
     drop(pipe);
     let status = child.wait().map_err(|e| say(&e))?;
-    let measured = result?;
+    let measured = match result {
+        // Too few pictures from a decoder that failed say nothing about the file.
+        Err(Fault::Short(_)) if !status.success() => return Err(Fault::NotRun(say(&status))),
+        Err(Fault::Short(why)) => return differs(why),
+        result => result?,
+    };
+    // It ends well even when it could not decode a picture that is not shown, and a player stops there.
+    let said = crate::frames::read_file(complaints)?;
+    if !said.is_empty() {
+        return differs(format!("dav1d says: {}", String::from_utf8_lossy(&said).trim()));
+    }
     if !status.success() {
-        return differs(say(&status));
+        return Err(Fault::NotRun(say(&status)));
     }
     Ok(measured)
 }
@@ -148,7 +162,7 @@ fn pictures(pipe: &mut impl Read, frames: &Frames, version: String) -> Result<Me
     let mut now = plane(0)?;
     let mut got = vec![0; size];
     for i in 0..frames.len() {
-        pipe.read_exact(&mut got).map_err(|_| Fault::Differs(format!("the video ends before frame {i}")))?;
+        pipe.read_exact(&mut got).map_err(|_| Fault::Short(format!("the video ends before frame {i}")))?;
         let next = if i + 1 < frames.len() { Some(plane(i + 1)?) } else { None };
         let (psnr, blocks) = compare(&got, &now, w, h).ok_or("frame size")?;
         if psnr < MIN_PSNR_DB || blocks.iter().zip(MAX_BLOCKS).any(|(b, max)| *b > max) {

@@ -98,7 +98,7 @@ impl Frames {
         for i in 0..self.len() {
             all.extend(grid.reduce(&self.rgba(i)?).ok_or("frame size")?);
         }
-        let [columns, rows] = grid.size();
+        let [columns, rows] = grid.small();
         let mut out = Vec::new();
         let mut encoder = png::Encoder::new(&mut out, columns as u32, (rows * self.len()) as u32);
         encoder.set_color(png::ColorType::Rgb);

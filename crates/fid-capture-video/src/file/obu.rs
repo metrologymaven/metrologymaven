@@ -8,14 +8,14 @@ pub fn unit(data: &[u8]) -> Option<(u8, &[u8], usize)> {
     if head & 0x87 != 0x02 {
         return None;
     }
-    let (mut size, mut read) = (0usize, 0);
-    for (i, b) in rest.iter().take(4).enumerate() {
-        size |= usize::from(b & 0x7F) << (7 * i);
-        read = i + 1;
-        if b & 0x80 == 0 {
-            break;
-        }
+    // The size, seven bits a byte, in as few bytes as it needs. A longer form, or one that goes on after
+    // the fourth byte, would be read in another way by a player than here, and what is behind it too.
+    let read = 1 + rest.iter().take(4).position(|b| b & 0x80 == 0)?;
+    let bytes = rest.get(..read)?;
+    if read > 1 && bytes.last() == Some(&0) {
+        return None;
     }
+    let size = bytes.iter().enumerate().fold(0, |size, (i, b)| size | usize::from(b & 0x7F) << (7 * i));
     let body = 1 + read;
     Some((head >> 3, data.get(..body + size)?, body))
 }

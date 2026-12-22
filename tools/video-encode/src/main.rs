@@ -180,7 +180,7 @@ fn main() -> ExitCode {
             eprintln!("video-encode: {why}");
             match why {
                 Fault::Differs(_) => ExitCode::from(1),
-                Fault::NotRun(_) => ExitCode::from(2),
+                Fault::Short(_) | Fault::NotRun(_) => ExitCode::from(2),
             }
         }
     }

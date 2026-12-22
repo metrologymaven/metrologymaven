@@ -397,3 +397,40 @@ fn the_expected_headers_are_those_of_the_encoder() {
         assert_eq!(encode::codec_private(w, 1080, 24).unwrap(), file::track(w, 1080, 24, 2).codec_private);
     }
 }
+
+/// Pictures that are not shown leave the decoded numbers as they are. A player can still take colours
+/// from what is hidden beside them, or stop at one that is broken.
+#[test]
+fn nothing_hides_beside_the_pictures() {
+    use file::obu::unit;
+    let c = capture("hidden", &all()[..6]);
+    let frames = c.frames();
+    let media = encode(&frames, 30).unwrap();
+    let blocks = webm::read(&media).unwrap();
+    let track = file::track(W as u32, H as u32, 30, 6);
+    let header = sequence_header(W as u32, H as u32);
+    let real = blocks[0].data[header.len()..].to_vec();
+    let (kind, _, at) = unit(&real).unwrap();
+    assert_eq!(kind, 6);
+    let with = |hidden: &[u8]| {
+        let mut b = blocks.clone();
+        b[0].data = [&header[..], hidden, &real].concat();
+        check::check(&webm::write(&track, &b), &frames, 30, &std::env::temp_dir()).unwrap_err()
+    };
+    // Another header in the tail of a tile group whose size a player reads on into a fifth byte.
+    let mut other = header.clone();
+    let last = other.len() - 3;
+    other[last] ^= 0x10;
+    let tiles = [&[0x22, 0x80 | (other.len() + 1) as u8, 0x80, 0x80, 0x80, 0x00][..], &other].concat();
+    assert!(with(&tiles).to_string().contains("not one picture"));
+    // Tiles without a frame, and a longer form of a small size.
+    assert!(with(&[0x22, 0x02, 1, 2]).to_string().contains("not one picture"));
+    assert!(with(&[0x32, 0x82, 0x00, 0, 0]).to_string().contains("not one picture"));
+    // A frame that is not shown and cannot be decoded. The decoder goes on after it and ends well.
+    let mut broken = real.clone();
+    broken[at] &= !0x10;
+    broken[at + 20..].iter_mut().for_each(|b| *b = b.wrapping_mul(31) ^ 0x5A);
+    let said = with(&broken);
+    assert!(matches!(&said, check::Fault::Differs(why) if why.contains("dav1d")), "{said:?}");
+    std::fs::remove_dir_all(c.dir).unwrap();
+}

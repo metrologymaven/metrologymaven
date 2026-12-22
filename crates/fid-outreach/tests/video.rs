@@ -379,6 +379,9 @@ fn rec_an_encoded_file_belongs_to_the_journal_and_is_published_whole() -> Test {
     assert_eq!(after("edit.toml", &|s| Some(s + title))?, ["encoding_not_whole"]);
     assert_eq!(after("edit.toml", &|s| Some(s.replace("end_s = 2", "end_s = 1.5")))?, ["encoding_not_whole"]);
     assert_eq!(after("edit.toml", &|s| Some(s.replace("start_s = 0", "start_s = 0.5")))?, ["encoding_not_whole"]);
+    // Without a cut there is nothing to compare, and that is not right either.
+    let only = |_| Some(format!("version = 1\n{title}"));
+    assert_eq!(after("edit.toml", &only)?, ["encoding_not_whole"]);
     // The full form of an entry: what the software made is in its events, what was asked for is not proof.
     let full = |place: &str, s: String| {
         let digest = s.split('"').find(|p| p.starts_with("sha256:")).unwrap_or_default().to_owned();
@@ -469,17 +472,22 @@ fn rec_the_reduced_check_finds_wrong_pictures_and_says_that_it_is_the_reduced_on
         ("exchanged", &exchanged),
         ("coloured", &coloured),
     ] {
-        // Whatever the decoder says of itself, the pictures are wrong.
-        for status in ["0", "1"] {
-            let (exit, report) = run(shown, status, "60")?;
-            assert!(exit == 1 && report.contains("picture_mismatch"), "{what}: {report}");
-        }
+        let (exit, report) = run(shown, "0", "60")?;
+        assert!(exit == 1 && report.contains("picture_mismatch") && !report.contains("compared"), "{what}: {report}");
     }
     // A decoder that fails or does not end has shown nothing, also when its pictures are right.
     for (status, timeout) in [("1", "60"), ("sleep", "1")] {
         let (exit, report) = run(&right, status, timeout)?;
         assert!(exit == 1 && report.contains("comparison_not_run") && !report.contains("compared_by"), "{report}");
     }
+    // One that says nothing useful and ends well, and one that fails without a picture.
+    let (exit, report) = run(&[], "0", "60")?;
+    assert!(exit == 1 && report.contains("picture_mismatch") && !report.contains("compared"), "{report}");
+    assert!(run(&right[..3], "1", "60")?.1.contains("comparison_not_run"));
+    // Complaints of a decoder that ends well.
+    fs::write(dir.path().join("complain"), "Error decoding frame")?;
+    assert!(run(&right, "0", "60")?.1.contains("picture_mismatch"));
+    fs::remove_file(dir.path().join("complain"))?;
     let nowhere = dir.path().join("nowhere");
     let (_, report) = encoded("video-edl", &root, &["--decoder".as_ref(), nowhere.as_os_str()])?;
     assert!(report.contains("comparison_not_run"), "{report}");
