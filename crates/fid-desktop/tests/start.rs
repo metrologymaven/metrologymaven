@@ -128,3 +128,63 @@ fn without_an_approved_folder_the_start_screen_says_who_can_help() {
     assert!(name(&ax, "no_place").unwrap().starts_with("No folder for projects is set up"));
     assert!(name(&ax, "create").is_none());
 }
+
+/// The list of files with a stand-in for the command that gives it, over a real import.
+#[test]
+fn a_file_is_chosen_from_a_list_and_imported() {
+    let base = Project::new("files");
+    let parts = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/aln/bfit/icp");
+    let mut session = base.with_part(parts);
+    let row = |name: &str, kind: &str, size: f64| {
+        let handle = format!("root:part/{name}");
+        let kind = if kind.is_empty() { fid_canon::CValue::Null } else { s(kind) };
+        let size = fid_canon::CValue::Num(size);
+        obj(&[
+            ("name", s(name)),
+            ("handle", s(&handle)),
+            ("kind", kind),
+            ("size", size),
+            ("modified", s("2026-12-22T09:00:00Z")),
+        ])
+    };
+    let mut rows =
+        vec![row("notes.txt", "", 12.), row("old.stl", "mesh-stl", 1500.), row("wedge.3mf", "mesh-3mf", 2e6)];
+    rows.extend((0..10).map(|i| row(&format!("more{i}.3mf"), "mesh-3mf", 1.)));
+    session.set_file_lister(Box::new(move |folder| {
+        assert_eq!(folder, "root:part");
+        Ok(obj(&[("files", fid_canon::CValue::Arr(rows.clone()))]))
+    }));
+    // The first step of the workflow leads here.
+    let shown = still(&mut session, &mut View3d::cpu(), [1000, 700]);
+    let ax = session.ax_tree(&shown.frame).unwrap();
+    let step = ax.iter().find(|n| n.name.contains("Import") && n.id.panel_id() == "viz.rail").unwrap().id.to_string();
+    session.activate(&step);
+    assert_eq!(session.dialog(), Some(fid_desktop::files::FILES_PANEL_ID));
+    let shown = still(&mut session, &mut View3d::cpu(), [1000, 700]);
+    keep("files", &shown);
+    let ax = session.ax_tree(&shown.frame).unwrap();
+    let line = |id: &str| ax.get_str(&format!("viz.files/{id}")).map(|n| n.name.clone()).unwrap_or_default();
+    assert_eq!(line("file_0"), "notes.txt (12 B): not a kind of file that is known here");
+    assert_eq!(line("file_1"), "old.stl (2 kB): this version cannot import files of the kind mesh-stl");
+    assert_eq!(line("file_2"), "wedge.3mf (2 MB, changed 2026-12-22)");
+    assert!(!line("next").is_empty() && line("file_8").is_empty());
+    // What cannot be read does nothing; what can is imported at once.
+    session.activate("viz.files/file_1");
+    assert_eq!(session.dialog(), Some(fid_desktop::files::FILES_PANEL_ID));
+    session.activate("viz.files/file_2");
+    assert_eq!((session.dialog(), session.tree().len()), (None, 1));
+
+    // An empty folder says how files get there, and a refusal is said.
+    let mut answers = vec![Err("refused".to_string()), Ok(obj(&[("files", fid_canon::CValue::Arr(vec![]))]))];
+    session.set_file_lister(Box::new(move |_| answers.pop().unwrap()));
+    session.open_files();
+    let shown = still(&mut session, &mut View3d::cpu(), [1000, 700]);
+    let ax = session.ax_tree(&shown.frame).unwrap();
+    assert!(ax.get_str("viz.files/empty").unwrap().name.starts_with("There are no files here. Copy"));
+    session.activate("viz.files/folder_0");
+    let shown = still(&mut session, &mut View3d::cpu(), [1000, 700]);
+    let ax = session.ax_tree(&shown.frame).unwrap();
+    assert_eq!(ax.get_str("viz.files/problem").unwrap().name, "The files in part could not be listed. Detail: refused");
+    session.key(Key::Escape, Mods::default());
+    assert_eq!(session.dialog(), None);
+}

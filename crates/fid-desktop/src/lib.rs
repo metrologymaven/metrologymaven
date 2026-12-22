@@ -17,6 +17,7 @@ pub mod a11y;
 pub mod details;
 pub mod dialog;
 pub mod error;
+pub mod files;
 pub mod input;
 mod names;
 pub mod paint;

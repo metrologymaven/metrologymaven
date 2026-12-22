@@ -271,10 +271,7 @@ impl Session {
             Ok(mut session) => {
                 session.set_theme(self.theme_id);
                 if chosen.import {
-                    session.open_palette();
-                    "import".chars().for_each(|c| {
-                        session.key(Key::Char(c), Default::default());
-                    });
+                    session.open_files();
                 }
                 Some(session)
             }

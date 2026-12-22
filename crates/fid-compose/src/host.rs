@@ -421,8 +421,14 @@ impl InProcessHost {
 
     /// The names of the folders in which projects can be made, as they were approved.
     pub fn export_roots(&self) -> Vec<String> {
-        let made_in = |r: &&fid_bus::policy::fs::Root| r.kind() == fid_bus::policy::fs::RootKind::Export;
-        self.roots.iter().filter(made_in).map(|r| r.id().as_str().to_string()).collect()
+        self.roots_of(fid_bus::policy::fs::RootKind::Export)
+    }
+    /// The names of the folders from which files can be imported.
+    pub fn import_roots(&self) -> Vec<String> {
+        self.roots_of(fid_bus::policy::fs::RootKind::Import)
+    }
+    fn roots_of(&self, kind: fid_bus::policy::fs::RootKind) -> Vec<String> {
+        self.roots.iter().filter(|r| r.kind() == kind).map(|r| r.id().as_str().to_string()).collect()
     }
 
     /// Whether a project is open.

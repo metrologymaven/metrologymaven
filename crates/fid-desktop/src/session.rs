@@ -2,6 +2,7 @@
 //! (REQ-VIZ.SHELL.DOCK.WINDOW-001, -002, -006, -008).
 use crate::details::{self, Selected, DETAILS_PANEL_ID};
 use crate::dialog::{self, Dialogs, Step};
+use crate::files::FILES_PANEL_ID;
 use crate::input::{Key, Mods};
 use crate::paint::{paint_window, Fonts, Frame, Hit, Layers, Look, PanelContent, Pattern, Rect, Target};
 use crate::start::START_PANEL_ID;
@@ -247,13 +248,15 @@ pub struct Session {
     /// The commands of its widgets.
     commands: BTreeMap<WidgetId, CommandId>,
     hover: Option<String>,
-    dialogs: Dialogs,
+    pub(crate) dialogs: Dialogs,
     /// The dialog over the window, which takes every key and press while it is open.
     dialog: Option<PanelId>,
     pub(crate) theme_id: ThemeId,
     /// The start screen, and how what is chosen there is opened.
     pub(crate) start: Arc<Mutex<crate::start::Start>>,
     pub(crate) opener: Option<crate::start::Opener>,
+    pub(crate) files: Arc<Mutex<crate::files::Files>>,
+    pub(crate) lister: Option<crate::files::Lister>,
     why: Arc<Mutex<WhyPanel>>,
     rail: Arc<Mutex<WorkflowRail>>,
     read_only: bool,
@@ -329,6 +332,7 @@ impl Session {
         let catalogue = fid_registry_build::workspace_catalogue().map_err(|e| fault("catalogue", &e))?;
         let manifest = fid_registry_build::build_workspace(&catalogue).map_err(|e| fault("manifest", &e))?;
         let (displays, namespace) = (host.displays(), host.project_namespace());
+        let files = crate::files::Files::of(host.import_roots());
         let dialogs = Dialogs::new(&manifest.bytes, &catalogue)?;
         let (port, worker) = WorkerPort::start(host.into_port()).map_err(|e| fault("thread", &e))?;
         let bus = ShellBus::new(Box::new(port)).with_manifest_bytes(&manifest.bytes)?;
@@ -356,6 +360,8 @@ impl Session {
         why.set_branch(Some(fid_compose::WORKING_BRANCH.into()));
         let why = Arc::new(Mutex::new(why));
         dock.register(WhyPanel::panel_decl(Arc::clone(&why))?)?;
+        let files = Arc::new(Mutex::new(files));
+        dock.register(crate::files::panel(Arc::clone(&files))?)?;
         let start = Arc::new(Mutex::new(crate::start::Start::default()));
         dock.register(crate::start::panel(Arc::clone(&start))?)?;
         for panel in dialogs.panels()? {
@@ -408,6 +414,8 @@ impl Session {
             dialog: None,
             start,
             opener: None,
+            files,
+            lister: None,
             why,
             rail,
             read_only: false,
@@ -1558,6 +1566,9 @@ impl Session {
             }
             let done = self.later(|s| s.dialogs.press_form(part, &mut s.bus, s.text.as_ref()));
             self.dialog_step(done);
+        } else if let Some(part) = id.strip_prefix("viz.files/") {
+            let part = part.to_string();
+            self.press_files(&part);
         } else if let Some(part) = id.strip_prefix("viz.start/") {
             let part = part.to_string();
             self.press_start(&part);
@@ -1571,8 +1582,11 @@ impl Session {
             }
         } else if let Some(step) = id.strip_prefix("viz.rail/").and_then(|p| p.split('/').next()) {
             let start = lock(&self.rail).start_of(step).cloned();
-            if let Some(start) = start {
-                self.open_form(&start, &BTreeMap::new());
+            match start {
+                // The first step brings in a file of any kind.
+                Some(start) if start.as_str().starts_with("import.") => self.open_files(),
+                Some(start) => self.open_form(&start, &BTreeMap::new()),
+                None => {}
             }
         } else if id.starts_with(PROBLEMS_PANEL_ID) || id.starts_with(WHY_PANEL_ID) {
             self.press_action(id, command);
@@ -1886,6 +1900,16 @@ impl Session {
         }
         if self.dialog() == Some(START_PANEL_ID) {
             return self.start_key(key);
+        }
+        if self.dialog() == Some(FILES_PANEL_ID) {
+            match key {
+                Key::Escape => self.close_dialog(),
+                Key::Enter | Key::Char(' ') => {
+                    self.press_focused();
+                }
+                _ => {}
+            }
+            return;
         }
         let in_palette = self.dialog() == Some(dialog::PALETTE);
         let done = self.later(|s| {

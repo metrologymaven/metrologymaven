@@ -44,6 +44,8 @@ pub(crate) struct Dialogs {
     context: MapPredContext,
     selection: StaticSelectionSource,
     generation: u64,
+    /// The commands of this version.
+    known: std::collections::BTreeSet<CommandId>,
 }
 
 use crate::session::lock;
@@ -58,6 +60,7 @@ impl Dialogs {
         let shell = |e: &dyn std::fmt::Display| DesktopError::Shell(e.to_string());
         let commands = fid_surface::project(manifest).map_err(|e| shell(&e))?.commands;
         let names = commands.iter().filter_map(|c| c.command_id.name().split('.').next());
+        let known = commands.iter().map(|c| c.command_id.clone()).collect();
         let scope = PaletteScope::for_namespaces(names).with_include_cli(true);
         let index = PaletteIndex::from_manifest_bytes(manifest, &scope).map_err(|e| shell(&e))?;
         Ok(Self {
@@ -68,6 +71,7 @@ impl Dialogs {
             context: MapPredContext::open_doc_empty_selection(),
             selection: StaticSelectionSource::new(),
             generation: 0,
+            known,
         })
     }
 
@@ -90,6 +94,11 @@ impl Dialogs {
             }),
         };
         Ok([CommandPalette::panel_decl(Arc::clone(&self.palette), PALETTE_ROWS)?, form])
+    }
+
+    /// Whether this version has a command.
+    pub fn knows(&self, command: &CommandId) -> bool {
+        self.known.contains(command)
     }
 
     /// What is selected and whether the project can change, for preconditions and pickers.
