@@ -202,12 +202,6 @@ fn a_seeded_consensus_is_the_same_again() {
                 more.push(("plane_normal", nums(&[0.0, 0.0, 1.0])));
             }
             let envelope = send(&mut t, "fit.reject_outliers@1", obj(&more));
-            // Points all over space have no least-squares sphere or circle to start from.
-            if envelope.outcome != Outcome::Committed {
-                let (code, shown) = refused(envelope);
-                assert!(code == ErrorCode::PreconditionFailed && !shown.contains("no_consensus"), "{shown}");
-                continue;
-            }
             let result = fitted(envelope);
             let value = stored(&mut t, &text_at(&result, &["element"]).unwrap());
             let kept = whole(&kept[2..]);
@@ -217,7 +211,7 @@ fn a_seeded_consensus_is_the_same_again() {
         }
     }
     drop(t);
-    assert!(made.len() >= 4, "{}", made.len());
+    assert!(made.len() == 10, "{}", made.len());
     let mut t = open(&base, OpenMode::Write);
     for (more, digest) in made {
         assert_eq!(member(&fitted(send(&mut t, "fit.reject_outliers@1", obj(&more))), &["digest"]), digest);

@@ -7,7 +7,7 @@
 //! | `policy` | the policy with all its parameters, `algorithm`, and `max_excluded_fraction` |
 //! | `max_iterations`, `iterations`, `stop` | how long the run could go on, and why it ended |
 //! | `point_count`, `excluded`, `excluded_count`, `excluded_digest`, `status` | the points of the input, and those that were left out |
-//! | `impact` | null when none was; else the fit of all points, `before`, and what the exclusion changed |
+//! | `impact` | null when none was; else the fit of all points, `before`, and what the exclusion changed. When that fit was refused, `before` is null and `refused` says with which error |
 //! | `record_digest` | the digest of the record (`fid_filter::disclose::ExclusionRecord::encode`) |
 //!
 //! `residuals`, and the points that a certificate names, are those of the kept points in their order.
@@ -172,22 +172,26 @@ fn run_error(e: &RunError) -> BusError {
     match e {
         RunError::Fit(e) => fit_error(e),
         RunError::Policy(e) => policy_error(e),
-        RunError::Disclose(e) => crate::internal(&e.to_string()),
+        RunError::Disclose(_) | RunError::Cancelled => crate::internal(&e.to_string()),
     }
 }
 
 impl Rejection {
-    /// Runs `c` under the policy: what it found, and the member `rejection`.
+    /// Runs `c` under the policy: what it found, and the member `rejection`; `None` when it was cancelled.
     pub(crate) fn run(
         &self,
         c: &FitCommand,
         pts: &PointsView<'_>,
         params: &FitParams,
         extra: &Extra,
-    ) -> Result<(Found, CValue), BusError> {
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Option<(Found, CValue)>, BusError> {
         let Runner::Plain(fit) = c.fit else { return Err(schema("the fit has options of its own")) };
-        let o = reject_outliers(fit, pts, (params, extra.seed), &self.spec, self.max_iterations, None)
-            .map_err(|e| run_error(&e))?;
+        let settings = (&self.spec, self.max_iterations);
+        let o = match reject_outliers(fit, pts, (params, extra.seed), settings, None, cancelled) {
+            Err(RunError::Cancelled) => return Ok(None),
+            r => r.map_err(|e| run_error(&e))?,
+        };
         let run = (self.max_iterations, o.iterations, o.stop);
         let first = value(&self.spec, run, &o.record).ok_or_else(|| crate::internal("no form of the record"))?;
         // A value has no -0, so the record is that of the numbers in the value.
@@ -195,7 +199,8 @@ impl Rejection {
         let feature = feature_value(&o.fit.feature).ok_or_else(|| crate::internal("no form of the feature"))?;
         let after = (feature_of(Some(&feature)).map_err(bad)?, o.fit.stats);
         let rejection = again(c.primitive, &first, after).map_err(bad)?;
-        Ok((Found { result: o.fit, flag: o.local_optimum_only, outline: None, tangent: None }, rejection))
+        let found = Found { result: o.fit, flag: o.local_optimum_only, outline: None, tangent: None };
+        Ok(Some((found, rejection)))
     }
 }
 
@@ -240,9 +245,10 @@ fn value(
     (max_iterations, iterations, stop): (u32, u32, StopCondition),
     r: &ExclusionRecord,
 ) -> Option<CValue> {
-    let impact = match r.impact() {
-        None => CValue::Null,
-        Some(i) => {
+    let impact = match (r.impact(), r.refused_before()) {
+        (None, None) => CValue::Null,
+        (None, Some((code, _))) => obj([("before", CValue::Null), ("refused", crate::text(code))]),
+        (Some(i), _) => {
             let (feature, stats) = i.before();
             let d = i.stats_delta();
             let before = obj([("feature", feature_value(feature)?), ("stats", stats_value(stats))]);
@@ -348,6 +354,17 @@ fn again(p: Primitive, v: &CValue, after: FitSnapshot) -> Result<CValue, TreeErr
     if points != after.1.n + excluded.len() {
         return Err(wrong("the kept and the excluded points are not all points"));
     }
+    let params = spec.encode().map_err(|e| refused(&e))?;
+    let run = (most, done, stop);
+    if let Some(CValue::Obj(i)) = o.get("impact") {
+        if i.contains_key("refused") {
+            let i = exactly(o.get("impact"), "impact", &["before", "refused"])?;
+            let alone = (text(i, "refused")?, after);
+            let record = ExclusionRecord::without_before(algorithm, params, points, excluded, status, alone);
+            let record = record.map_err(|e| refused(&e))?;
+            return value(&spec, run, &record).ok_or_else(|| wrong("the record has no form"));
+        }
+    }
     let impact = match o.get("impact") {
         Some(CValue::Null) => None,
         i => {
@@ -356,9 +373,8 @@ fn again(p: Primitive, v: &CValue, after: FitSnapshot) -> Result<CValue, TreeErr
             Some(((feature_of(b.get("feature"))?, stats_of(b)?), after))
         }
     };
-    let params = spec.encode().map_err(|e| refused(&e))?;
     let record = ExclusionRecord::new(algorithm, params, points, excluded, status, impact).map_err(|e| refused(&e))?;
-    value(&spec, (most, done, stop), &record).ok_or_else(|| wrong("the record has no form"))
+    value(&spec, run, &record).ok_or_else(|| wrong("the record has no form"))
 }
 
 /// Checks the member `rejection` of a stored fit of a `p` with this feature and these statistics.
@@ -460,9 +476,9 @@ fn rejection_schema() -> CValue {
     let changed = ["max", "mean", "min", "rms", "std_dev"];
     let stats = object(&changed, changed.iter().map(|k| (*k, saying(length(), "After minus before."))).collect());
     let impact = object(
-        &["before", "opposed_directions", "stats_delta"],
+        &["before"],
         vec![
-            ("before", saying(before, "The fit of all points.")),
+            ("before", saying(nullable(before), "The fit of all points; null when it was refused.")),
             (
                 "opposed_directions",
                 saying(
@@ -470,6 +486,7 @@ fn rejection_schema() -> CValue {
                     "Directions that the exclusion turned to the other side: their numbers differ by the sign, not by a tilt.",
                 ),
             ),
+            ("refused", described("string", "The error with which the fit of all points was refused, as happens when many of them belong to something else.")),
             ("stats_delta", stats),
         ],
     );
@@ -500,7 +517,7 @@ fn rejection_schema() -> CValue {
             ("policy", saying(policy, "The policy with its parameters, those omitted in the call too.")),
             ("record_digest", digest("The digest of the exclusion record.")),
             ("status", described("string", "`decided`, or `zero_scale` when the residuals have no spread to judge by, so that no point was left out.")),
-            ("stop", one_of(&StopCondition::ALL.map(StopCondition::code), "`fixed_point`: another round leaves out the same points. `iteration_limit`: that was not reached, and the result can still change.")),
+            ("stop", one_of(&StopCondition::ALL.map(StopCondition::code), "`fixed_point`: another round leaves out the same points. `cycle`: the policy goes round between several sets of points, and the result is one of several; another `k` or policy may settle. `iteration_limit`: neither was reached, and the result can still change.")),
         ],
     )
 }

@@ -96,7 +96,8 @@ fn state(points: &[[f64; 3]]) -> State {
 
 fn run(state: &State, more: &[(&str, CValue)]) -> Result<CValue, BusError> {
     let params = [&[("element", s(POINTS)), ("id", s(FEATURE)), ("name", s("f"))], more].concat();
-    run_rejecting(state, &obj(&params), Uuid::parse(NS).unwrap(), &mut source()).map(|made| made.body)
+    let made = run_rejecting(state, &obj(&params), Uuid::parse(NS).unwrap(), &mut source(), &|| false)?;
+    Ok(made.unwrap().body)
 }
 
 /// Sixty points on a tube of 25 mm radius with up to 5 um of form, and two that stand 1 mm out of it.
@@ -176,7 +177,7 @@ fn the_value_is_the_outcome_of_the_kernel() {
     let policy = OutlierPolicy::NSigma { k: 3.0, side: Side::Both };
     let spec = PolicySpec { policy, max_excluded_fraction: 0.25, target: Primitive::Cylinder };
     let params = FitParams::new(Method::LeastSquares);
-    let o = reject_outliers(&CylinderLs, &pts, (&params, None), &spec, 10, None).unwrap();
+    let o = reject_outliers(&CylinderLs, &pts, (&params, None), (&spec, 10), None, &|| false).unwrap();
     assert_eq!(at(&value, &["output_digest"]), s(value_digest(&encode(&o.fit).unwrap()).as_str()));
     let r = at(&value, &["rejection"]);
     assert_eq!(at(&r, &["record_digest"]), s(value_digest(&o.record.encode().unwrap()).as_str()));
@@ -210,6 +211,35 @@ fn a_seeded_policy_names_its_seed() {
     assert_eq!(run(&state, &given).unwrap(), body);
     let e = run(&state, &given[..6]).unwrap_err();
     assert!(e.reason() == "schema" && e.detail().as_untrusted_str().contains("seed must be given"), "{e:?}");
+}
+
+/// A ball with many points elsewhere: its own fit refuses it, the policy does not, and the value says that
+/// there was no fit of all points.
+#[test]
+fn a_ball_that_only_the_policy_can_fit() {
+    let points: Vec<[f64; 3]> = (0..120)
+        .map(|i| {
+            let k = f64::from(i);
+            let (z, a) = ((k * 0.414_213_56).fract(), k * 2.399_963);
+            if i % 3 == 0 {
+                return [0.03 * (k * 0.31).fract(), 0.03 * (k * 0.73).fract(), 0.03 * (k * 0.17).fract()];
+            }
+            let w = (1.0 - z * z).sqrt();
+            [0.0125 * w * a.cos(), 0.0125 * w * a.sin(), 0.0125 * z]
+        })
+        .collect();
+    let ransac = [("iterations", n(500.0)), ("min_inliers", n(60.0)), ("threshold_m", n(1e-6)), ("seed", n(7.0))];
+    let half = [("max_excluded_fraction", n(0.5))];
+    let state = state(&points);
+    let body = run(&state, &[&call("fit.sphere.ls", "ransac")[..], &ransac, &half].concat()).unwrap();
+    let value = value_of(&body).unwrap().1;
+    assert!((number(value, &["feature", "r"]) - 0.0125).abs() < 1e-12);
+    let impact = at(value, &["rejection", "impact"]);
+    assert_eq!(at(&impact, &["before"]), CValue::Null);
+    assert!(matches!(at(&impact, &["refused"]), CValue::Str(s) if s == "coplanar" || s == "insufficient_coverage"));
+    let changed = set(value, &["rejection", "impact", "refused"], s("collinear"));
+    let body = set(&set(&body, &["digest"], s(&digest(&changed))), &["value"], changed);
+    assert!(value_of(&body).is_err());
 }
 
 #[test]

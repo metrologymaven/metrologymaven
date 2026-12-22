@@ -36,6 +36,10 @@ pub const VERSION: (u32, u32, u32) = (1, 0, 0);
 /// Part of the size of a sample below which it is flat (rule 2) [unverified].
 pub const FLAT: f64 = 1e-9;
 
+/// Most distances of one run, rounds times points: about a minute. More is refused
+/// (`iterations`, `too_much_work`).
+pub const MAX_WORK: u64 = 10_000_000_000;
+
 /// What [`Ransac`] can look for.
 pub const TARGETS: [Primitive; 6] =
     [Primitive::Line2, Primitive::Line3, Primitive::Plane, Primitive::Circle2, Primitive::Circle3, Primitive::Sphere];
@@ -200,12 +204,27 @@ impl Ransac {
 
     /// The agreeing points of the winning round, by rules 1 to 5.
     pub fn consensus(&self, pts: &PointsView<'_>) -> Result<Vec<u32>, PolicyError> {
+        self.consensus_until(pts, &|| false)?.ok_or(PolicyError::NoConsensus)
+    }
+
+    /// [`Ransac::consensus`], or `None` as soon as `cancelled` says so; it is asked before every round.
+    pub(crate) fn consensus_until(
+        &self,
+        pts: &PointsView<'_>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Option<Vec<u32>>, PolicyError> {
+        if u64::from(self.iterations) * pts.len() as u64 > MAX_WORK {
+            return Err(wrong("iterations", "too_much_work"));
+        }
         let all = self.seen(pts)?;
         if all.len() < self.sample_size() {
             return Err(PolicyError::NoConsensus);
         }
         let mut best: Vec<(u32, f64)> = Vec::new();
         for round in 0..self.iterations {
+            if cancelled() {
+                return Ok(None);
+            }
             let sample: Vec<V3> = self.draw(round, all.len())?.into_iter().map(|i| all[i]).collect();
             let Some(model) = self.solve(&sample)? else { continue };
             let mut agree = Vec::new();
@@ -223,7 +242,19 @@ impl Ransac {
         if best.len() < self.min_inliers as usize {
             return Err(PolicyError::NoConsensus);
         }
-        Ok(best.into_iter().map(|(i, _)| i).collect())
+        Ok(Some(best.into_iter().map(|(i, _)| i).collect()))
+    }
+
+    /// Every point but the agreeing ones.
+    pub(crate) fn others(&self, pts: &PointsView<'_>, kept: Vec<u32>) -> Result<ExclusionMask, PolicyError> {
+        let mut kept = kept.into_iter().peekable();
+        let mut out = Vec::new();
+        for i in 0..pts.len() as u32 {
+            if kept.next_if_eq(&i).is_none() {
+                out.push(i);
+            }
+        }
+        ExclusionMask::new(pts.len(), out)
     }
 }
 
@@ -251,14 +282,6 @@ impl PolicyMethod for Ransac {
         if nominal_dist.is_some() {
             return Err(PolicyError::NominalDistances { required: false });
         }
-        let kept = self.consensus(pts)?;
-        let mut kept = kept.into_iter().peekable();
-        let mut out = Vec::new();
-        for i in 0..pts.len() as u32 {
-            if kept.next_if_eq(&i).is_none() {
-                out.push(i);
-            }
-        }
-        ExclusionMask::new(pts.len(), out)
+        self.others(pts, self.consensus(pts)?)
     }
 }

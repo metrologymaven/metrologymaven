@@ -399,19 +399,21 @@ pub fn run_fit(
     namespace: Uuid,
     source: &mut dyn ObservationSource,
 ) -> Result<TreeEvent, BusError> {
-    run_with(c, None, view, members_of(call)?, namespace, source)
+    let made = run_with(c, None, view, members_of(call)?, namespace, source)?;
+    made.ok_or_else(|| internal("a fit was cancelled that nobody can cancel"))
 }
 
-/// Runs the fit that `call` names under its outlier policy ([`reject`]).
+/// Runs the fit that `call` names under its outlier policy ([`reject`]); `None` when `cancelled` said so.
 pub fn run_rejecting(
     view: &dyn StateView,
     call: &CValue,
     namespace: Uuid,
     source: &mut dyn ObservationSource,
-) -> Result<TreeEvent, BusError> {
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Option<TreeEvent>, BusError> {
     let o = members_of(call)?;
     let (c, rejection) = reject::read(o)?;
-    run_with(c, Some(&rejection), view, o, namespace, source)
+    run_with(c, Some((&rejection, cancelled)), view, o, namespace, source)
 }
 
 fn members_of(call: &CValue) -> Result<&BTreeMap<String, CValue>, BusError> {
@@ -423,12 +425,12 @@ fn members_of(call: &CValue) -> Result<&BTreeMap<String, CValue>, BusError> {
 
 fn run_with(
     c: &FitCommand,
-    rejection: Option<&reject::Rejection>,
+    rejection: Option<(&reject::Rejection, &dyn Fn() -> bool)>,
     view: &dyn StateView,
     o: &BTreeMap<String, CValue>,
     namespace: Uuid,
     source: &mut dyn ObservationSource,
-) -> Result<TreeEvent, BusError> {
+) -> Result<Option<TreeEvent>, BusError> {
     let Some(CValue::Str(element)) = o.get("element") else { return Err(schema("element must be a UUID")) };
     let element = Uuid::parse(element).map_err(|_| schema("element must be a UUID"))?;
     let mut params = fit_params(c, o)?;
@@ -442,7 +444,10 @@ fn run_with(
     let pts = PointsView::new(&xyz, None).map_err(|e| fit_error(&e))?;
     let (found, rejected) = match rejection {
         None => (c.run(&pts, &params, &extra).map_err(|e| fit_error(&e))?, None),
-        Some(r) => r.run(c, &pts, &params, &extra).map(|(found, v)| (found, Some(v)))?,
+        Some((r, cancelled)) => match r.run(c, &pts, &params, &extra, cancelled)? {
+            Some((found, v)) => (found, Some(v)),
+            None => return Ok(None),
+        },
     };
     let mut value = result_value(c, &pts, &found, (&params, &extra), &element, &input)?;
     if let (CValue::Obj(all), Some(v)) = (&mut value, rejected) {
@@ -450,7 +455,7 @@ fn run_with(
     }
 
     let place = Place::of_call(&BusView(view), o, stage, namespace, source).map_err(tree_error)?;
-    place.event(FEATURE_FITTED, value).map_err(tree_error)
+    place.event(FEATURE_FITTED, value).map(Some).map_err(tree_error)
 }
 
 // ------------------------------------------------------------------ what the event means
@@ -537,7 +542,11 @@ impl Handler for FitHandler {
             self.source.lock().map_err(|_| HandlerError::Failed(Detail::new("observation source lock poisoned")))?;
         let made = match &self.command {
             Some(c) => run_fit(c, view, params.value(), self.namespace, &mut *source)?,
-            None => run_rejecting(view, params.value(), self.namespace, &mut *source)?,
+            None => {
+                let cancelled = || ctx.cancel().is_cancelled();
+                run_rejecting(view, params.value(), self.namespace, &mut *source, &cancelled)?
+                    .ok_or(HandlerError::Cancelled)?
+            }
         };
         let result = result_of(&made.body)?;
         Ok((vec![Event::new(EventType::new(&made.event_type)?, made.body)], Some(result)))
