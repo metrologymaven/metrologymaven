@@ -34,7 +34,7 @@ class Part:
             shape=BRepAlgoAPI_Cut(shape,c).Shape()
         s.doc=TDocStd_Document(TCollection_ExtendedString('XmlXCAF'))
         XCAFApp_Application.GetApplication_s().InitDocument(s.doc)
-        # Without this OCCT writes the tolerances of a part in millimetres as metres.
+        # OCCT writes the values of geometric tolerances as metres all the same (README.md).
         XCAFDoc_DocumentTool.SetLengthUnit_s(s.doc,1.,UnitsMethods_LengthUnit_Millimeter)
         s.st=XCAFDoc_DocumentTool.ShapeTool_s(s.doc.Main()); s.dt=XCAFDoc_DocumentTool.DimTolTool_s(s.doc.Main())
         s.root=s.st.AddShape(shape,False); s.f={}
