@@ -374,7 +374,7 @@ fn trait_fails_closed() {
 /// summary (`to_fit_result`), never returned unflagged.
 #[test]
 fn flagged_fits_fail_closed() {
-    let (c, r) = outcomes().iter().find(|(c, _)| c.name == "env-360-0").unwrap();
+    let (_, r) = outcomes().iter().find(|(c, _)| c.name == "env-360-0").unwrap();
     let m = r.as_ref().unwrap();
     assert!(to_fit_result(m.clone()).is_ok());
     for (lo, sus) in [(true, false), (false, true), (true, true)] {
