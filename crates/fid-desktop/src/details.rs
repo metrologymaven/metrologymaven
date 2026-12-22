@@ -13,6 +13,8 @@ pub const DETAILS_PANEL_ID: &str = "viz.details";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Selected {
     pub row: TreeRowModel,
+    /// What the tree calls it.
+    pub label: String,
     pub made: Option<Made>,
     /// The names of what it was made from.
     pub from: Vec<String>,
@@ -45,7 +47,15 @@ pub(crate) fn panel(shown: Shown, status: Arc<Mutex<StatusBar>>) -> Result<Panel
 
 fn element(ui: &mut PanelUi, selected: &Selected) {
     let type_name = say(ui.ui_text(), kind(&selected.row.kind), &Args::new());
-    let mut lines = vec![("name", selected.row.name.clone()), ("type", type_name)];
+    // The stored name first: a label of the tree is no name.
+    let mut lines = Vec::new();
+    if !selected.row.name.is_empty() {
+        lines.push(("name", selected.row.name.clone()));
+    }
+    if selected.label != selected.row.name {
+        lines.push(("shown_as", selected.label.clone()));
+    }
+    lines.push(("type", type_name));
     if let Some(made) = &selected.made {
         lines.push(("command", made.command.clone()));
         if !selected.from.is_empty() {

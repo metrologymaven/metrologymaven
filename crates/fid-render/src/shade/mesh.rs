@@ -18,6 +18,8 @@ pub struct ShadeStats {
 #[derive(Default)]
 pub struct EdgeCache {
     entries: BTreeMap<Digest, Edges>,
+    /// The digests of the meshes of a scene that its owner has numbered.
+    known: Option<(u64, BTreeMap<usize, Digest>)>,
 }
 
 /// The edges of a mesh that do not depend on the view.
@@ -57,8 +59,29 @@ impl EdgeCache {
         self.edges(mesh).map(|e| e.features.as_slice())
     }
 
+    /// Says that the next meshes are those of revision `scene`, in order. Meshes of the same
+    /// revision are not read again to find their edges.
+    pub fn follow(&mut self, scene: Option<u64>) {
+        if scene.is_none() || self.known.as_ref().map(|(n, _)| *n) != scene {
+            self.known = scene.map(|n| (n, BTreeMap::new()));
+        }
+    }
+
+    /// The edges of the mesh at a place in the scene that [`EdgeCache::follow`] named.
+    pub fn edges_at(&mut self, at: usize, mesh: &Mesh) -> Result<&Edges, Error> {
+        let known = self.known.as_ref().and_then(|(_, known)| known.get(&at)).copied();
+        let key = known.unwrap_or_else(|| mesh.digest());
+        if let Some((_, known)) = &mut self.known {
+            known.insert(at, key);
+        }
+        self.find(key, mesh)
+    }
+
     pub fn edges(&mut self, mesh: &Mesh) -> Result<&Edges, Error> {
-        let key = mesh.digest();
+        self.find(mesh.digest(), mesh)
+    }
+
+    fn find(&mut self, key: Digest, mesh: &Mesh) -> Result<&Edges, Error> {
         if self.entries.len() >= 32 && !self.entries.contains_key(&key) {
             self.entries.pop_first();
         }

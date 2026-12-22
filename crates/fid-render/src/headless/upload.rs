@@ -94,7 +94,7 @@ pub(super) fn prepare(
     edges: &mut EdgeCache,
 ) -> Result<Draw, HeadlessError> {
     let mut draw = Draw { batches: vec![], caps: vec![], stats: ShadeStats::default(), points: 0, transparent: false };
-    for mesh in &scene.meshes {
+    for (place, mesh) in scene.meshes.iter().enumerate() {
         draw.stats.tri_total += mesh.triangles.len() as u64;
         let alpha = opacity(view, mesh.entity);
         if alpha == 0.0 || mesh.triangles.is_empty() {
@@ -113,7 +113,7 @@ pub(super) fn prepare(
         }
         let mode = mesh.mode;
         let lines = matches!(mode, MeshDisplayMode::ShadedEdges | MeshDisplayMode::HiddenLine);
-        let edges = if lines { Some(edges.edges(mesh)?) } else { None };
+        let edges = if lines { Some(edges.edges_at(place, mesh)?) } else { None };
         let features = edges.map(|e| e.features.as_slice()).unwrap_or_default();
         // Unlit colours show no shape, so the outline is drawn too.
         let unlit = mesh.triangles.iter().any(|t| t.paint != Paint::Lit);

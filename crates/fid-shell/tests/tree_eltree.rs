@@ -156,26 +156,23 @@ fn a_refresh_reads_every_page_and_names_the_groups() {
             uid(parent)
         )
     };
-    let path = format!(
-        r#"{{"group_path":[{{"id":"{}","name":{{"text":"Outer","untrusted":true}}}},{{"id":"{}","name":{{"text":"Inner","untrusted":true}}}}]}}"#,
-        uid(1),
-        uid(2)
-    );
+    // As `project.describe_element@1` answers: the names of the groups, without their IDs.
+    let path = r#"{"group_path":[{"text":"Outer","untrusted":true},{"text":"Inner","untrusted":true}]}"#;
     let (mut port, calls) = bus(vec![
         computed(&format!(r#"{{"elements":[{}],"next":"more"}}"#, item(3, 2, "current"))),
-        computed(&format!(r#"{{"elements":[{},{}],"next":null}}"#, item(4, 2, "stale"), item(5, 9, "current"))),
-        computed(&path),
+        computed(&format!(r#"{{"elements":[{},{}],"next":null}}"#, item(4, 2, "outdated"), item(5, 9, "current"))),
+        computed(path),
         computed(r#"{"group_path":[]}"#),
     ]);
     let mut tree = ElementTree::default();
     tree.refresh(&mut port).unwrap();
-    assert_eq!(shown(&tree), ["Outer", "Inner", "e3", "e4", "e5"]);
+    assert_eq!(shown(&tree), ["Outer / Inner", "e3", "e4", "e5"]);
     assert_eq!(tree.row(&uid(4)).unwrap().status, ResultOutcome::Stale);
     assert_eq!(calls.lock().unwrap()[1].1, json(r#"{"page_token":"more"}"#));
     // A failed read leaves the rows as they were.
     let (mut port, _) = bus(vec![computed("{}")]);
     assert_eq!(tree.refresh(&mut port).unwrap_err().code(), "malformed_result");
-    assert_eq!(tree.len(), 5);
+    assert_eq!(tree.len(), 4);
 }
 
 #[test]

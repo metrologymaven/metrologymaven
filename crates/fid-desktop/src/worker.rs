@@ -1,5 +1,5 @@
 //! The bus of the open project on a thread of its own, so that a long command does not stop the
-//! window (REQ-VIZ.SHELL.DOCK.WINDOW-004). Every call goes through the one thread, in order.
+//! window (D-068). Every call goes through the one thread, in order.
 //!
 //! [`WorkerPort`] answers a call as any port does. When the session has asked with
 //! [`Worker::later`], the next call gets a ticket at once and its reply comes with
@@ -27,6 +27,8 @@ type Wake = Box<dyn Fn() + Send>;
 #[derive(Default)]
 struct Shared {
     later: AtomicBool,
+    /// The session is gone: what has not begun does not begin.
+    closing: AtomicBool,
     next: AtomicU64,
     /// The ticket of the call that runs, held while a call is cancelled, so that a cancel never
     /// meets the call after it.
@@ -117,7 +119,7 @@ fn work(mut port: HostPort, inbox: &Receiver<Order>, shared: &Shared, stopped: &
             }
             Order::Later(ticket, call) => {
                 *lock(&shared.running) = Some(ticket);
-                let dropped = lock(&shared.dropped).contains(&ticket);
+                let dropped = shared.closing.load(Ordering::Acquire) || lock(&shared.dropped).contains(&ticket);
                 let reply = if dropped { ApiReply::Failed(stopped.clone()) } else { port.call(&call) };
                 *lock(&shared.running) = None;
                 lock(&shared.dropped).retain(|t| *t != ticket);
@@ -164,9 +166,14 @@ impl BusPort for WorkerPort {
 impl Drop for WorkerPort {
     /// Ends the thread and releases the project. A command that still runs is asked to stop.
     fn drop(&mut self) {
+        self.shared.closing.store(true, Ordering::Release);
         self.orders = None;
-        self.shared.canceller.cancel();
         if let Some(thread) = self.thread.take() {
+            // A call that is just about to begin misses a single request.
+            while !thread.is_finished() {
+                self.shared.canceller.cancel();
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
             let _ = thread.join();
         }
     }

@@ -194,6 +194,8 @@ pub struct ElementTree {
     anchor: Option<String>,
     focus: Option<String>,
     filter: String,
+    /// What rows are called where their stored name says too little, by entity ID.
+    labels: BTreeMap<String, String>,
     /// The indexes of the shown rows, in order.
     shown: Vec<usize>,
     offset: usize,
@@ -259,14 +261,38 @@ fn query(bus: &mut ShellBus, id: &str, args: CValue) -> Result<CValue, TreeError
     }
 }
 
-/// The status of an element slot: a stale slot is stale, and an element is not a decision, so any
-/// other state is not evaluated, which shows no chip.
+/// The status of an element slot (`CORE.PRJ.TREE`). An element is not a decision, so one that is
+/// current or not computed shows no chip.
 fn status_of(state: &str) -> ResultOutcome {
-    if state == "stale" {
-        ResultOutcome::Stale
-    } else {
-        ResultOutcome::NotEvaluated
+    match state {
+        "outdated" => ResultOutcome::Stale,
+        "failed" => ResultOutcome::NotDecidable,
+        _ => ResultOutcome::NotEvaluated,
     }
+}
+
+/// One row for each group, below the nearest group above it that is known. The names of groups in
+/// between, whose IDs no command gives, are part of its name.
+fn group_rows(paths: &BTreeMap<String, Vec<String>>) -> Vec<TreeRowModel> {
+    let above = |path: &[String]| {
+        (1..path.len()).rev().find_map(|n| {
+            let mut same = paths.iter().filter(|(_, p)| p.as_slice() == &path[..n]);
+            // Two groups of the same name in the same place cannot be told apart.
+            same.next().filter(|_| same.next().is_none()).map(|(id, _)| (id.clone(), n))
+        })
+    };
+    let row = |(id, path): (&String, &Vec<String>)| {
+        let (parent, known) = above(path).map_or((None, 0), |(id, n)| (Some(id), n));
+        TreeRowModel {
+            entity_id: id.clone(),
+            parent,
+            kind: "group".into(),
+            name: path.get(known..).unwrap_or_default().join(" / "),
+            status: ResultOutcome::NotEvaluated,
+            visible: true,
+        }
+    };
+    paths.iter().map(row).collect()
 }
 
 impl ElementTree {
@@ -280,6 +306,7 @@ impl ElementTree {
             anchor: None,
             focus: None,
             filter: String::new(),
+            labels: BTreeMap::new(),
             shown: Vec::new(),
             offset: 0,
             max_rows: 64,
@@ -314,36 +341,23 @@ impl ElementTree {
                 None => break,
             }
         }
-        // The list names the group of each element by ID only. One element of each group gives
-        // the names on its path; a group without elements is not listed by any command.
-        let mut groups: BTreeMap<String, TreeRowModel> = BTreeMap::new();
-        let mut asked = BTreeSet::new();
+        // The list names the group of each element by its ID, and a description gives the names of
+        // the groups above, without their IDs. So a group is known when an element stands in it.
+        let mut paths: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for row in &rows {
-            let Some(parent) = &row.parent else { continue };
-            if !asked.insert(parent.clone()) {
-                continue;
-            }
+            let Some(parent) = row.parent.as_ref().filter(|p| !paths.contains_key(*p)) else { continue };
             let detail = query(bus, DESCRIBE_CMD, params([("id", CValue::Str(row.entity_id.clone()))]))?;
             let Some(CValue::Arr(path)) = member(&detail, "group_path") else { return Err(malformed("group_path")) };
-            let mut above: Option<String> = None;
-            for step in path {
-                let id = string(step, "id").ok_or_else(|| malformed("group_path"))?.to_string();
-                let name = member(step, "name").map(|n| match n {
-                    CValue::Str(s) => s.as_str(),
-                    other => string(other, "text").unwrap_or_default(),
-                });
-                groups.entry(id.clone()).or_insert_with(|| TreeRowModel {
-                    entity_id: id.clone(),
-                    parent: above.clone(),
-                    kind: "group".into(),
-                    name: name.unwrap_or_default().to_string(),
-                    status: ResultOutcome::NotEvaluated,
-                    visible: true,
-                });
-                above = Some(id);
-            }
+            let name = |step: &CValue| match step {
+                CValue::Str(s) => Some(s.clone()),
+                marked => string(marked, "text").map(str::to_string),
+            };
+            let names: Option<Vec<String>> = path.iter().map(name).collect();
+            paths.insert(parent.clone(), names.ok_or_else(|| malformed("group_path"))?);
         }
-        let mut all: Vec<TreeRowModel> = groups.into_values().collect();
+        // The top of the project has no name and no row.
+        paths.retain(|_, path| !path.is_empty());
+        let mut all = group_rows(&paths);
         all.append(&mut rows);
         Ok(all)
     }
@@ -428,6 +442,18 @@ impl ElementTree {
         Ok(())
     }
 
+    /// Calls rows by other words than their stored names, which stay as they are for a rename.
+    pub fn set_labels(&mut self, labels: BTreeMap<String, String>) {
+        self.labels = labels;
+        self.reflow();
+    }
+    /// What a row is called in the panel.
+    pub fn label(&self, id: &str) -> Option<&str> {
+        let row = &self.node(id).ok()?.row;
+        let stored = if row.name.is_empty() { &row.kind } else { &row.name };
+        Some(self.labels.get(id).unwrap_or(stored))
+    }
+
     /// Rebuilds the list of shown rows.
     fn reflow(&mut self) {
         let mut out = Vec::with_capacity(self.nodes.len());
@@ -445,7 +471,9 @@ impl ElementTree {
             let wanted = self.filter.to_lowercase();
             let mut keep = vec![false; self.nodes.len()];
             for (i, node) in self.nodes.iter().enumerate() {
-                if !node.row.name.to_lowercase().contains(&wanted) && !node.row.kind.contains(&wanted) {
+                let label = self.label(&node.row.entity_id).unwrap_or_default();
+                let names = [label, node.row.name.as_str(), node.row.kind.as_str()];
+                if !names.iter().any(|n| n.to_lowercase().contains(&wanted)) {
                     continue;
                 }
                 let mut at = Some(i);
@@ -662,12 +690,14 @@ impl ElementTree {
         self.renaming = None;
     }
     /// Submits the name typed so far. Nothing is sent when the name did not change.
+    /// A name that is refused stays in its field, to be corrected.
     pub fn commit_rename(&mut self, bus: &mut ShellBus) -> Result<Option<Envelope>, TreeError> {
-        let Some((id, name)) = self.renaming.take() else { return Ok(None) };
-        if self.node(&id)?.row.name == name {
-            return Ok(None);
+        let Some((id, name)) = self.renaming.clone() else { return Ok(None) };
+        let sent = if self.node(&id)?.row.name == name { None } else { Some(self.rename(bus, &id, &name)?) };
+        if sent.as_ref().is_none_or(|reply| reply.outcome != Outcome::Failed) {
+            self.renaming = None;
         }
-        self.rename(bus, &id, &name).map(Some)
+        Ok(sent)
     }
 
     /// Renames one element or group.
@@ -765,7 +795,7 @@ impl ElementTree {
 
     fn render_row(&self, ui: &mut PanelUi, node: &Node, place: AxPositionMeta) {
         let id = node.row.entity_id.as_str();
-        let name = if node.row.name.is_empty() { node.row.kind.as_str() } else { node.row.name.as_str() };
+        let name = self.label(id).unwrap_or_default();
         let expanded = (!node.children.is_empty()).then(|| self.open.contains(id) || !self.filter.is_empty());
         let selected = self.selected.contains(id);
         let state = if node.badge.is_some() { "read-only" } else { "editable" };
@@ -791,8 +821,8 @@ impl ElementTree {
                     None,
                 );
             }
-            // A field and an alignment have no shape of their own to hide.
-            if matches!(node.row.kind.as_str(), "scan.field" | "scan.alignment") {
+            // Nothing of these is drawn, so there is nothing to hide.
+            if matches!(node.row.kind.as_str(), "scan.field" | "scan.alignment" | "scan.cad") {
                 return;
             }
             let eye = msg(if node.row.visible { "tree.action.hide" } else { "tree.action.show" });

@@ -115,6 +115,7 @@ impl View3d {
             let [r, g, b] = key.clear.map(linear);
             let opts = Options { quality: Quality::REPORT, read_ids: false, ..Options::default() };
             self.drawn = None;
+            renderer.follow_scene(Some(revision));
             renderer.draw(scene, view, size, opts, wgpu::Color { r, g, b, a: 1. }).map_err(render)?;
             self.metrics.passes += 1;
             self.drawn = Some(key);
@@ -184,6 +185,7 @@ impl View3d {
                     let [r, g, b] = key.clear.map(linear);
                     let opts = Options { quality: Quality::REPORT, read_ids: false, ..Options::default() };
                     self.drawn = None;
+                    renderer.follow_scene(Some(revision));
                     let image = renderer
                         .render_over(scene, view, size, opts, wgpu::Color { r, g, b, a: 1. })
                         .map_err(render)?;

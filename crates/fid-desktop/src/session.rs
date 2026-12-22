@@ -74,8 +74,8 @@ struct ViewportChrome {
     keys: Vec<Key3d>,
     /// The viewport is too small for a key.
     key_missing: bool,
-    /// The command that runs, and for how many seconds.
-    running: Option<(String, u64)>,
+    /// What runs, for how many seconds, and whether it can be cancelled.
+    running: Option<(String, u64, bool)>,
     /// Something was asked for that must wait for that command.
     wait: bool,
 }
@@ -105,6 +105,9 @@ struct Waiting {
     form: bool,
     cancelled: bool,
 }
+
+/// The most characters of an answer that the window shows.
+const MAX_RESULT_CHARS: usize = 400;
 
 /// How the pointer moves the camera.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,6 +192,8 @@ pub struct Session {
     /// The part of the width of the viewport that the colour key covers.
     key_share: f64,
     details: details::Shown,
+    /// The new name of an element while the bus decides about it.
+    naming: Option<(String, String)>,
 }
 
 impl std::fmt::Debug for Session {
@@ -310,6 +315,7 @@ impl Session {
             uncovered: BTreeSet::new(),
             key_share: 0.,
             details,
+            naming: None,
         };
         session.look_along(StdView::Isometric);
         session.refresh();
@@ -346,9 +352,13 @@ impl Session {
     /// Gives the tree and the workflow bar the rows of the project as the view shows them.
     fn place_rows(&mut self) {
         let Some(rows) = &self.listed else { return };
-        let rows = self.with_view(rows.clone());
+        let (rows, labels) = self.with_view(rows.clone());
         lock(&self.rail).update(&rows);
-        let set = lock(&self.tree).set_rows(rows);
+        let set = {
+            let mut tree = lock(&self.tree);
+            tree.set_labels(labels);
+            tree.set_rows(rows)
+        };
         if let Err(e) = set {
             self.out_of_date(e.code(), &e.to_string());
         }
@@ -381,15 +391,15 @@ impl Session {
 
     /// The rows with what the viewport does not show marked, and one for each element that scan
     /// commands made, which the element list does not have.
-    fn with_view(&self, rows: Vec<TreeRowModel>) -> Vec<TreeRowModel> {
-        let Some(frame) = &self.frame else { return rows };
-        let mut rows = names::with_made(rows, &frame.made, self.text.as_ref());
+    fn with_view(&self, rows: Vec<TreeRowModel>) -> (Vec<TreeRowModel>, BTreeMap<String, String>) {
+        let Some(frame) = &self.frame else { return (rows, BTreeMap::new()) };
+        let (mut rows, labels) = names::with_made(rows, &frame.made, self.text.as_ref());
         let hidden: BTreeSet<String> = frame.hidden.keys().map(ToString::to_string).collect();
         for row in &mut rows {
             let id = &row.entity_id;
             row.visible &= !hidden.contains(id) && (!self.behind.contains(id) || self.uncovered.contains(id));
         }
-        rows
+        (rows, labels)
     }
 
     /// Gives each colour key the names that its scan and its field have in the tree.
@@ -400,10 +410,10 @@ impl Session {
             let of = |id: &str| {
                 let row = tree.row(id)?;
                 let above = row.parent.as_deref().and_then(|p| tree.row(p)).filter(|p| p.kind != "group");
-                Some(above.map_or_else(|| row.name.clone(), |p| p.name.clone()))
+                tree.label(&above.unwrap_or(row).entity_id).map(str::to_string)
             };
-            if let Some((scan, row)) = of(&key.element).zip(tree.row(&key.field)) {
-                (key.scan, key.name) = (scan, row.name.clone());
+            if let Some((scan, name)) = of(&key.element).zip(tree.label(&key.field)) {
+                (key.scan, key.name) = (scan, name.to_string());
             }
         }
     }
@@ -467,7 +477,9 @@ impl Session {
     /// Takes the scene of the frame, without what would cover a coloured surface.
     fn take_scene(&mut self) {
         let Some(frame) = &self.frame else { return };
-        let ids = |of: fn(&fid_compose::MappedField) -> Uuid| frame.fields.iter().map(|f| of(f).to_string()).collect();
+        // A coloured surface that the view hides has no colours to cover.
+        let shown = || frame.fields.iter().filter(|f| !frame.hidden.contains_key(&f.element));
+        let ids = |of: fn(&fid_compose::MappedField) -> Uuid| shown().map(|f| of(f).to_string()).collect();
         self.behind = names::behind(&frame.made, &ids(|f| f.element), &ids(|f| f.field));
         self.uncovered.retain(|id| self.behind.contains(id));
         let mut scene = frame.scene.clone();
@@ -553,8 +565,28 @@ impl Session {
         match reply.outcome {
             Outcome::Committed => self.refresh(),
             Outcome::Failed => self.note(reply),
-            _ => {}
+            _ => self.say_result(reply),
         }
+    }
+
+    /// Says what a command answered that changed nothing in the project.
+    fn say_result(&self, reply: &Envelope) {
+        let Ok(command) = CommandId::parse(&reply.command_id) else { return };
+        let args = Args::new().with_text("name", self.dialogs.title(&command, self.text.as_ref()));
+        let (id, args) = match &reply.request_id {
+            Some(request) => ("desktop.requested", args.with_text("id", request)),
+            None => {
+                let whole =
+                    reply.result.as_ref().and_then(|r| fid_canon::to_canonical_bytes(r).ok()).unwrap_or_default();
+                let whole = String::from_utf8_lossy(&whole);
+                let mut short: String = whole.chars().take(MAX_RESULT_CHARS).collect();
+                if short.len() < whole.len() {
+                    short.push_str("...");
+                }
+                ("desktop.done", args.with_text("result", short))
+            }
+        };
+        self.tell(ProblemSeverity::Info, "result", &names::say(self.text.as_ref(), id, &args));
     }
 
     // ------------------------------------------------------------------ commands that take time
@@ -579,14 +611,14 @@ impl Session {
     }
 
     /// Whether a command runs, so that nothing else can be started. The window then says so.
-    fn is_busy(&mut self) -> bool {
+    pub(crate) fn is_busy(&mut self) -> bool {
         let busy = self.waiting.iter().any(|w| !w.view);
         lock(&self.chrome).wait |= busy;
         busy
     }
 
     /// Runs a part of the session whose first command may take time.
-    fn later<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
+    pub(crate) fn later<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
         self.worker.later(self.background);
         let done = run(self);
         self.worker.later(false);
@@ -606,7 +638,7 @@ impl Session {
             } else {
                 self.dialogs.title(&w.command, self.text.as_ref())
             };
-            (name, w.since.elapsed().as_secs())
+            (name, w.since.elapsed().as_secs(), !w.view)
         });
         let mut chrome = lock(&self.chrome);
         let news = chrome.running != shown;
@@ -665,15 +697,20 @@ impl Session {
         }
         // What was typed is not lost: the form comes back, with what the bus says about it.
         if waited.form && failed && self.dialog.is_none() {
-            if !stopped {
-                self.dialogs.refused(reply, self.text.as_ref());
-            }
+            self.dialogs.refused(reply, self.text.as_ref());
             self.show_dialog(dialog::FORM);
         } else if waited.form && self.dialog.is_none() {
             self.dialogs.close();
         }
         if !stopped {
             self.after(reply);
+        }
+        // A name that was refused comes back to be corrected.
+        if let Some((id, name)) = self.naming.take().filter(|_| failed) {
+            let mut tree = lock(&self.tree);
+            if tree.begin_rename(&id).is_ok() {
+                tree.set_rename_text(&name);
+            }
         }
     }
 
@@ -876,9 +913,9 @@ impl Session {
         *lock(&self.details) = row.map(|row| {
             let mut made = self.frame.iter().flat_map(|f| f.made.iter());
             let made = made.rfind(|m| m.element.to_string() == row.entity_id).cloned();
-            let name = |id: &Uuid| tree.row(&id.to_string()).map_or_else(|| id.to_string(), |r| r.name.clone());
+            let name = |id: &Uuid| tree.label(&id.to_string()).map_or_else(|| id.to_string(), str::to_string);
             let from = made.iter().flat_map(|m| &m.from).map(name).collect();
-            Selected { row: row.clone(), made, from }
+            Selected { row: row.clone(), label: tree.label(&row.entity_id).unwrap_or_default().to_string(), made, from }
         });
     }
 
@@ -1117,7 +1154,10 @@ impl Session {
             return Ok(());
         }
         let hidden = self.frame.as_ref().is_some_and(|f| f.hidden.keys().any(|id| id.to_string() == entity));
-        if self.behind.contains(entity) && !hidden {
+        if self.behind.contains(entity) && hidden {
+            // Shown by the view and kept back by the colours it would cover: one press does both.
+            self.uncovered.insert(entity.to_string());
+        } else if self.behind.contains(entity) {
             self.uncover(&[entity.to_string()], !self.uncovered.contains(entity));
             return Ok(());
         }
@@ -1216,7 +1256,9 @@ impl Session {
             lock(&self.why).activate_fix(index, Some(&palette), None, text.as_ref(), &mut self.bus)
         } else {
             // viz.problems/<row>/fix_<n>_<command>
-            let Some((key, _)) = id.strip_prefix("viz.problems/").and_then(|p| p.split_once("/fix_")) else { return };
+            let Some((key, _)) = id.strip_prefix("viz.problems/").and_then(|p| p.split_once("/fix_")) else {
+                return self.worker.later(false);
+            };
             let done = lock(&self.problems).activate_fix_by_key(
                 key,
                 fix_number(id),
@@ -1345,11 +1387,9 @@ impl Session {
 
     fn dialog_step(&mut self, done: Result<Step, DesktopError>) {
         match done {
-            Ok(Step::Stay) => {
-                if self.dialog() == Some(dialog::FORM) && self.form().is_some_and(|f| f.last_envelope().is_none()) {
-                    self.dialogs.check(self.text.as_ref());
-                }
-            }
+            // An edit answers what was wrong before, so the form is judged again.
+            Ok(Step::Stay) if self.dialog() == Some(dialog::FORM) => self.dialogs.check(self.text.as_ref()),
+            Ok(Step::Stay | Step::Refused) => {}
             Ok(Step::Close) => self.close_dialog(),
             Ok(Step::Form) => {
                 if let Some(id) = self.dialog.take() {
@@ -1445,7 +1485,9 @@ impl Session {
                     lock(&self.tree).set_rename_text(value);
                     true
                 } else {
-                    self.dialogs.set_text(widget, value)
+                    let set = self.dialogs.set_text(widget, value);
+                    self.dialogs.check(self.text.as_ref());
+                    set
                 }
             }
             _ => false,
@@ -1454,7 +1496,16 @@ impl Session {
 
     pub(crate) fn begin_rename(&mut self) {
         let mut tree = lock(&self.tree);
-        if let Some(id) = tree.focused().map(str::to_string) {
+        let focused = tree.focused().map(str::to_string);
+        // The project stores no name for what a scan command made.
+        let listed = |id: &str| self.listed.iter().flatten().any(|r| r.entity_id == id);
+        if let Some(id) = focused.as_deref().filter(|id| !listed(id)) {
+            let args = Args::new().with_text("name", tree.label(id).unwrap_or_default());
+            let said = names::say(self.text.as_ref(), "desktop.no_rename", &args);
+            drop(tree);
+            return self.tell(ProblemSeverity::Info, "rename", &said);
+        }
+        if let Some(id) = focused {
             if let Err(e) = tree.begin_rename(&id) {
                 drop(tree);
                 self.report(e.code(), &e.to_string());
@@ -1465,7 +1516,11 @@ impl Session {
         if self.is_busy() {
             return;
         }
+        self.naming = lock(&self.tree).renaming().map(|(id, name)| (id.to_string(), name.to_string()));
         let done = self.later(|s| lock(&s.tree).commit_rename(&mut s.bus));
+        if !matches!(&done, Ok(Some(reply)) if Worker::ticket(reply).is_some()) {
+            self.naming = None;
+        }
         match done {
             Ok(Some(reply)) => self.after(&reply),
             Ok(None) => {}
@@ -1660,11 +1715,13 @@ fn draw_viewport(ui: &mut PanelUi, text: &ViewportText, chrome: &ViewportChrome)
             let state = if on { "pressed" } else { "enabled" };
             ui.ax_button_described(name, label.clone(), None, None, None, ink, under, state);
         }
-        if let Some((name, seconds)) = &chrome.running {
+        if let Some((name, seconds, can_cancel)) = &chrome.running {
             let seconds = UiNumber::Count(i64::try_from(*seconds).unwrap_or(i64::MAX));
             let args = Args::new().with_text("name", name).with_ui_number("seconds", seconds);
             let line = ui.message(if chrome.wait { &text.wait } else { &text.running }, &args);
-            ui.button("cancel", text.cancel.clone(), None, "enabled");
+            if *can_cancel {
+                ui.button("cancel", text.cancel.clone(), None, "enabled");
+            }
             ui.text("running", line, UiStyleToken::TextPrimary, raised);
         }
         if chrome.cpu {

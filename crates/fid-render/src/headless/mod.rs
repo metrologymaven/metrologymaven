@@ -119,6 +119,11 @@ impl Renderer {
     pub fn targets(&self) -> Option<&FrameTargets> {
         self.targets.as_ref()
     }
+    /// Numbers the scene of the next calls, so that an unchanged scene is not read again to find its
+    /// edges. The caller gives another number whenever the scene changes; `None` reads every scene.
+    pub fn follow_scene(&mut self, revision: Option<u64>) {
+        self.edge_cache.follow(revision);
+    }
     /// Draws into the targets, over `clear`, and reads nothing back.
     pub fn draw(
         &mut self,

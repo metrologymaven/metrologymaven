@@ -289,7 +289,7 @@ fn a_long_command_leaves_the_window_free_and_can_be_cancelled() {
     });
     let entries = project.entries();
     let command = CommandId::parse("mesh.polygonize_cloud@1").unwrap();
-    let args = [("cloud", s(&oriented)), ("resolution", V::Num(0.0002)), ("max_gap", V::Num(0.003))];
+    let args = [("cloud", s(&oriented)), ("resolution", V::Num(0.0001)), ("max_gap", V::Num(0.003))];
     let args: BTreeMap<String, V> = args.map(|(k, v)| (k.to_string(), v)).into();
     session.open_form(&command, &args);
     see(&mut session, "long-form");
@@ -316,6 +316,10 @@ fn a_long_command_leaves_the_window_free_and_can_be_cancelled() {
     let stopped = start.elapsed();
     println!("returned after {took:?}, stopped after {stopped:?}");
     assert!(woken.load(std::sync::atomic::Ordering::SeqCst) > 0);
+    // The form is back as it was typed, and can be changed and run.
+    session.accessible_action(&format!("{FORM}/{command}/max_gap"), accesskit::Action::SetValue, Some("0.004"));
+    assert!(session.form().unwrap().can_submit());
+    session.accessible_action(&format!("{FORM}/{command}/max_gap"), accesskit::Action::SetValue, Some("0.003"));
     // The form is back as it was typed, the project is as it was, and one line says so.
     assert_eq!(session.dialog(), Some(FORM));
     assert_eq!(
@@ -358,6 +362,52 @@ fn a_refused_command_in_the_background_brings_its_form_back() {
     assert_eq!(session.problems().len(), 1);
 }
 
+/// Undo waits for the command that runs: it neither blocks the window nor undoes it unseen.
+#[test]
+fn undo_does_not_overtake_a_running_command() {
+    let project = Project::new("undo-wait");
+    let mut session = project.open(OpenMode::Write);
+    let cloud = points(&mut session, "Scan", sheet(90, |x, _| (x * 3.).round() / 100.));
+    let entries = project.entries();
+    session.run_in_background(|| {});
+    session.open_form(
+        &CommandId::parse("cloud.estimate_normals@1").unwrap(),
+        &BTreeMap::from([("cloud".into(), s(&cloud)), ("k".into(), V::Num(30.))]),
+    );
+    session.key(Key::Enter, Mods::default());
+    let start = std::time::Instant::now();
+    session.key(Key::Char('z'), COMMAND);
+    assert!(session.is_waiting() && start.elapsed().as_millis() < 100, "{:?}", start.elapsed());
+    session.finish();
+    assert_eq!(project.entries(), entries + 1);
+    // Now it runs, beside the window like any command.
+    session.key(Key::Char('z'), COMMAND);
+    assert!(session.is_waiting());
+    session.finish();
+    assert_eq!(project.entries(), entries + 2);
+}
+
+/// A command that waits behind a view must not begin after the window is closed.
+#[test]
+fn closing_drops_a_command_that_has_not_begun() {
+    let project = Project::new("closed-queue");
+    let mut session = project.open(OpenMode::Write);
+    let cloud = points(&mut session, "Scan", sheet(90, |x, _| (x * 3.).round() / 100.));
+    let entries = project.entries();
+    for _ in 0..5 {
+        session.run_in_background(|| {});
+        session.activate(&format!("viz.tree/{cloud}"));
+        session.open_form(
+            &CommandId::parse("cloud.estimate_normals@1").unwrap(),
+            &BTreeMap::from([("cloud".into(), s(&cloud)), ("k".into(), V::Num(6.))]),
+        );
+        session.key(Key::Enter, Mods::default());
+        drop(session);
+        assert_eq!(project.entries(), entries);
+        session = project.open(OpenMode::Write);
+    }
+}
+
 #[test]
 fn closing_while_a_command_runs_releases_the_project() {
     let project = Project::new("closed");
@@ -372,8 +422,8 @@ fn closing_while_a_command_runs_releases_the_project() {
     session.key(Key::Enter, Mods::default());
     assert!(session.is_waiting());
     drop(session);
-    // The lock is free again, and the project is whole: with the entry, or without it.
+    // The lock is free again, and what was asked to stop has changed nothing.
     let session = project.open(OpenMode::Write);
-    assert!((entries..=entries + 1).contains(&project.entries()));
+    assert_eq!(project.entries(), entries);
     assert!(session.problems().is_empty());
 }

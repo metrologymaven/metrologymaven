@@ -454,8 +454,9 @@ fn derived_elements_have_names_and_places_and_do_not_cover_the_colours() {
     let mut tree = Vec::new();
     for id in &ids {
         let row = session.tree().row(id).unwrap().clone();
-        let parent = row.parent.and_then(|p| Some(session.tree().row(&p)?.name.clone()));
-        tree.push((parent, row.name, row.visible));
+        let parent = row.parent.and_then(|p| Some(session.tree().label(&p)?.to_string()));
+        let label = session.tree().label(id).unwrap().to_string();
+        tree.push((parent, label, row.visible));
     }
     let row = |parent: Option<&str>, name: &str, visible| (parent.map(str::to_string), name.to_string(), visible);
     let want = [
@@ -497,7 +498,7 @@ fn derived_elements_have_names_and_places_and_do_not_cover_the_colours() {
     let shown = still(&mut session, &mut view, [1280, 800]);
     let ax = session.ax_tree(&shown.frame).unwrap();
     let line = |id: &str| ax.get_str(&format!("viz.details/{id}")).unwrap().name.clone();
-    assert_eq!(line("name"), "Name: Deviation from Nominal");
+    assert_eq!(line("shown_as"), "Shown as: Deviation from Nominal");
     assert_eq!(line("command"), "Made by: compare.surface_actual@1");
     assert_eq!(line("from"), "Made from: Surface, With oriented normals");
     assert_eq!(line("id"), format!("ID: {field}"));
@@ -667,4 +668,109 @@ fn a_part_within_tolerance_stands_out_from_the_background() {
         }
         assert!(seen > 15 && lines * 20 >= seen * 19, "{theme:?}: {lines} of {seen}");
     }
+}
+
+/// The group of an element comes from the bus of a real project, which names groups without IDs.
+#[test]
+fn a_project_with_groups_can_be_read() {
+    let project = Project::new("groups");
+    let mut session = project.open(OpenMode::Write);
+    let cloud = points(&mut session, "Scan", sheet(4, |_, _| 0.));
+    let group = |session: &mut fid_desktop::Session, name: &str, within: Option<&str>| {
+        let mut params = vec![("name", s(name))];
+        params.extend(within.map(|w| ("parent", s(w))));
+        let reply = session.submit("project.create_group@1", obj(&params)).unwrap();
+        let V::Obj(o) = reply.result.clone().unwrap_or_else(|| panic!("{reply:?}")) else { panic!("{reply:?}") };
+        let V::Str(id) = &o["group"] else { panic!("{o:?}") };
+        id.clone()
+    };
+    let outer = group(&mut session, "Datums", None);
+    let inner = group(&mut session, "Bores", Some(&outer));
+    commit(&mut session, "project.move_element@1", &[("ids", V::Arr(vec![s(&cloud)])), ("to", s(&inner))]);
+    drop(session);
+    let mut session = project.open(OpenMode::Write);
+    assert!(session.problems().is_empty());
+    let shown = |s: &fid_desktop::Session| -> Vec<String> {
+        let tree = s.tree();
+        tree.shown().map(|id| tree.label(id).unwrap().to_string()).collect()
+    };
+    assert_eq!(shown(&session), ["Datums / Bores", "Scan"]);
+    assert_eq!(session.scene().0.points.len(), 1);
+    // With an element of its own the outer group is known, and holds the inner one.
+    let other = points(&mut session, "Other", sheet(3, |_, _| 1.));
+    commit(&mut session, "project.move_element@1", &[("ids", V::Arr(vec![s(&other)])), ("to", s(&outer))]);
+    assert_eq!(shown(&session).iter().filter(|n| *n == "Datums" || *n == "Bores").count(), 2);
+    assert_eq!(session.tree().row(&inner).unwrap().parent.as_deref(), Some(outer.as_str()));
+}
+
+#[test]
+fn no_two_rows_look_alike_and_a_stored_name_stays_what_it_is() {
+    let project = Project::new("same-names");
+    let mut session = project.open(OpenMode::Write);
+    let ids = ["Plane", "Plane", "Plane 1"].map(|name| points(&mut session, name, sheet(3, |_, _| 0.)));
+    let labels: std::collections::BTreeSet<String> =
+        ids.iter().map(|id| session.tree().label(id).unwrap().to_string()).collect();
+    assert_eq!(labels.len(), 3, "{labels:?}");
+    assert!(labels.contains("Plane 1"));
+    assert_eq!(session.tree().label(&ids[2]), Some("Plane 1"));
+    // A rename starts from the stored name, and the details show it.
+    session.activate(&format!("viz.tree/{}", ids[0]));
+    let shown = still(&mut session, &mut View3d::cpu(), [1280, 800]);
+    let ax = session.ax_tree(&shown.frame).unwrap();
+    assert_eq!(ax.get_str("viz.details/name").unwrap().name, "Name: Plane");
+    assert!(ax.get_str("viz.details/shown_as").is_some());
+    session.key(Key::F2, Mods::default());
+    assert_eq!(session.tree().renaming().map(|(_, text)| text.to_string()), Some("Plane".into()));
+    session.key(Key::Escape, Mods::default());
+    // What a command made has no stored name to change.
+    let normals = commit(&mut session, "cloud.estimate_normals@1", &[("cloud", s(&ids[0])), ("k", V::Num(4.))]);
+    session.activate(&format!("viz.tree/{normals}"));
+    session.key(Key::F2, Mods::default());
+    assert!(session.tree().renaming().is_none());
+    assert_eq!(session.problems().len(), 1);
+    drop(session);
+    // A name that is refused stays to be corrected, at once or in the background.
+    for background in [false, true] {
+        let mut session = project.open(OpenMode::Read);
+        if background {
+            session.run_in_background(|| {});
+        }
+        session.activate(&format!("viz.tree/{}", ids[0]));
+        session.finish();
+        session.key(Key::F2, Mods::default());
+        session.key(Key::Char('s'), Mods::default());
+        session.key(Key::Enter, Mods::default());
+        session.finish();
+        assert_eq!(session.problems().len(), 1, "{background}");
+        assert_eq!(session.tree().renaming().map(|(_, text)| text.to_string()), Some("Planes".into()));
+    }
+}
+
+#[test]
+fn hiding_a_coloured_surface_shows_what_it_covered_and_one_press_shows_a_hidden_source() {
+    let (_project, mut session) = project_with_map("covered");
+    let shown = |s: &fid_desktop::Session| (s.scene().0.meshes.len(), s.scene().0.points.len());
+    let mesh = session.scene().0.meshes[0].entity.to_string();
+    session.activate(&format!("viz.tree/{mesh}/visibility"));
+    assert_eq!(shown(&session), (0, 6));
+    // One of its sources is hidden while it can be seen; with the colours back one press shows it.
+    let source = session.scene().0.points[0].0.to_string();
+    session.activate(&format!("viz.tree/{source}/visibility"));
+    session.activate(&format!("viz.tree/{mesh}/visibility"));
+    assert_eq!(shown(&session), (1, 0));
+    session.activate(&format!("viz.tree/{source}/visibility"));
+    assert_eq!(shown(&session), (1, 1));
+    assert!(session.tree().row(&source).unwrap().visible);
+}
+
+#[test]
+fn a_command_that_only_answers_says_what() {
+    let project = Project::new("answers");
+    let mut session = project.open(OpenMode::Write);
+    points(&mut session, "Scan", sheet(3, |_, _| 0.));
+    session.submit("project.list_elements@1", obj(&[])).unwrap();
+    assert_eq!(session.problems().len(), 1);
+    let shown = still(&mut session, &mut View3d::cpu(), [1280, 800]);
+    let ax = session.ax_tree(&shown.frame).unwrap();
+    assert!(ax.iter().any(|n| n.name.contains("elements") && n.name.contains("Scan")));
 }

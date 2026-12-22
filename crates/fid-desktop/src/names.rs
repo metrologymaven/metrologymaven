@@ -46,59 +46,72 @@ fn made_up(row: &TreeRowModel) -> bool {
     row.name.is_empty() || numbers.is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit() || b == b'-'))
 }
 
-/// The rows of the project: those that are listed, and one for each element of `made`. Rows with
-/// the same name in the same place are numbered, so no two of them look alike.
-pub(crate) fn with_made(mut rows: Vec<TreeRowModel>, made: &[Made], text: &dyn UiText) -> Vec<TreeRowModel> {
-    for row in rows.iter_mut().filter(|r| r.kind != "group" && made_up(r)) {
-        row.name = say(text, kind(&row.kind), &Args::new());
+/// The rows of the project: those that are listed, and one for each element of `made`, which has
+/// no stored name. With them come the labels: the words for a name that is missing or made up, and
+/// numbers where rows in the same place would look alike.
+pub(crate) fn with_made(
+    mut rows: Vec<TreeRowModel>,
+    made: &[Made],
+    text: &dyn UiText,
+) -> (Vec<TreeRowModel>, BTreeMap<String, String>) {
+    let mut labels: BTreeMap<String, String> = BTreeMap::new();
+    for row in &rows {
+        let words = row.kind != "group" && made_up(row);
+        let label = if words { say(text, kind(&row.kind), &Args::new()) } else { row.name.clone() };
+        labels.insert(row.entity_id.clone(), label);
     }
-    number(&mut rows, text);
-    let mut names: BTreeMap<String, String> = rows.iter().map(|r| (r.entity_id.clone(), r.name.clone())).collect();
+    number(&rows, &mut labels, text);
     // The element that a chain of commands started from.
-    let mut start: BTreeMap<String, String> = names.keys().map(|id| (id.clone(), id.clone())).collect();
+    let mut start: BTreeMap<String, String> = labels.keys().map(|id| (id.clone(), id.clone())).collect();
     let mut extra = Vec::new();
     for m in made {
         let id = m.element.to_string();
-        if names.contains_key(&id) {
+        if labels.contains_key(&id) {
             continue;
         }
         let from: Vec<String> = m.from.iter().map(ToString::to_string).collect();
         let parent = from.first().and_then(|f| start.get(f)).cloned();
-        let other = from.get(1).and_then(|f| names.get(start.get(f).unwrap_or(f)));
-        let name = match (m.kind, other) {
+        let other = from.get(1).and_then(|f| labels.get(start.get(f).unwrap_or(f)));
+        let label = match (m.kind, other) {
             ("scan.field", Some(other)) => say(text, "desktop.made.field", &Args::new().with_text("name", other)),
             ("scan.alignment", Some(other)) => say(text, "desktop.made.aligned", &Args::new().with_text("name", other)),
             _ => say(text, what(m), &Args::new()),
         };
         start.insert(id.clone(), parent.clone().unwrap_or_else(|| id.clone()));
-        names.insert(id.clone(), name.clone());
+        labels.insert(id.clone(), label);
         extra.push(TreeRowModel {
             entity_id: id,
             parent,
             kind: m.kind.into(),
-            name,
+            name: String::new(),
             status: ResultOutcome::NotEvaluated,
             visible: true,
         });
     }
-    number(&mut extra, text);
+    number(&extra, &mut labels, text);
     rows.extend(extra);
-    rows
+    (rows, labels)
 }
 
-fn number(rows: &mut [TreeRowModel], text: &dyn UiText) {
-    let place = |r: &TreeRowModel| (r.parent.clone(), r.name.clone());
-    let mut seen: BTreeMap<_, (usize, usize)> = BTreeMap::new();
-    for row in rows.iter() {
-        seen.entry(place(row)).or_default().0 += 1;
-    }
+/// Numbers the labels that are the same in one place. A number that would make a label another row
+/// has already is left out.
+fn number(rows: &[TreeRowModel], labels: &mut BTreeMap<String, String>, text: &dyn UiText) {
+    let mut places: BTreeMap<Option<&String>, BTreeMap<String, Vec<&String>>> = BTreeMap::new();
     for row in rows {
-        let Some((all, at)) = seen.get_mut(&place(row)).filter(|(all, _)| *all > 1) else { continue };
-        *at += 1;
-        let _ = all;
-        let n = UiNumber::Count(i64::try_from(*at).unwrap_or(i64::MAX));
-        let args = Args::new().with_text("name", &row.name).with_ui_number("number", n);
-        row.name = say(text, "desktop.made.numbered", &args);
+        let label = labels.get(&row.entity_id).cloned().unwrap_or_default();
+        places.entry(row.parent.as_ref()).or_default().entry(label).or_default().push(&row.entity_id);
+    }
+    for place in places.values() {
+        let taken: BTreeSet<&String> = place.keys().collect();
+        for (name, ids) in place.iter().filter(|(_, ids)| ids.len() > 1) {
+            let numbered = (1..).map(|n| {
+                let args = Args::new().with_text("name", name).with_ui_number("number", UiNumber::Count(n));
+                say(text, "desktop.made.numbered", &args)
+            });
+            for (id, label) in ids.iter().zip(numbered.filter(|label| !taken.contains(label))) {
+                labels.insert((*id).clone(), label);
+            }
+        }
     }
 }
 

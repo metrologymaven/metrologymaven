@@ -77,7 +77,9 @@ impl Session {
             _ => return false,
         };
         // A refusal shows in the problems panel.
-        let _ = self.submit(command, CValue::Obj(BTreeMap::new()));
+        if !self.is_busy() {
+            let _ = self.later(|s| s.submit(command, CValue::Obj(BTreeMap::new())));
+        }
         true
     }
 

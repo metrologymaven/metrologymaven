@@ -29,6 +29,8 @@ pub(crate) enum Step {
     Close,
     /// The palette closed for a form.
     Form,
+    /// The form is wrong or was refused, and says why.
+    Refused,
     /// The bus answered; the dialog is done.
     Done(Box<Envelope>),
 }
@@ -203,7 +205,7 @@ impl Dialogs {
         Ok(match sent.map_err(|e| DesktopError::Shell(e.to_string()))? {
             FormSubmitOutcome::Submitted(reply) => Step::Done(Box::new(reply)),
             // The form shows what is wrong with it and stays open.
-            _ => Step::Stay,
+            _ => Step::Refused,
         })
     }
 

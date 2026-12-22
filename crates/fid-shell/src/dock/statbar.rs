@@ -609,7 +609,8 @@ impl StatusBar {
         self
     }
 
-    /// Shows in the bar only what a person acts on: the units, slow graphics and a recording. The
+    /// Shows in the bar only what a person acts on: the units, slow graphics, points left
+    /// out by the detail budget and a recording. The
     /// panel of [`StatusBar::panel_decl`] and [`StatusBar::render_ui`] keep every field, so a host
     /// that sets this must offer them elsewhere (D-069).
     pub fn set_brief(&mut self, brief: bool) {
@@ -1228,6 +1229,10 @@ impl StatusBar {
         }
         if self.render_detail.as_ref().is_some_and(|d| d.degraded) {
             self.render_tier_widget(ui);
+        }
+        // What is drawn is less than what there is (REQ-002).
+        if self.valid_counts().is_some_and(|c| c.is_points_reduced()) {
+            self.render_counts_widgets(ui);
         }
         if self.model.recording.active {
             self.render_recording_widget(ui, false);
