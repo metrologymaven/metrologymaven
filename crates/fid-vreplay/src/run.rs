@@ -324,7 +324,7 @@ const NOT_REPLAYABLE: Outcome = Outcome::NotReplayable(NotReplayableCause::Other
 /// What a value counts as for the package.
 pub fn value_outcome(v: &value::Judged) -> Outcome {
     match (&v.answer, v.later) {
-        (Answer::Other { .. }, _) | (Answer::Same { .. }, Some(_)) => Outcome::Divergent,
+        (Answer::Other { .. } | Answer::Contradiction { .. }, _) | (Answer::Same { .. }, Some(_)) => Outcome::Divergent,
         (Answer::Same { .. }, None) => Outcome::Identical,
         (Answer::Cannot(_), _) => NOT_REPLAYABLE,
     }

@@ -1,0 +1,70 @@
+{
+ "another-kernel": {
+  "first_diff": null,
+  "package": "NOT_REPLAYABLE",
+  "reason": "KERNEL_UNAVAILABLE",
+  "trial": [
+   "IDENTICAL",
+   null
+  ],
+  "value": "NOT_REPLAYABLE"
+ },
+ "changed": {
+  "first_diff": "feature.r",
+  "package": "DIVERGENT",
+  "reason": null,
+  "trial": [
+   "DIVERGENT",
+   "feature.r"
+  ],
+  "value": "DIVERGENT"
+ },
+ "later": {
+  "first_diff": null,
+  "package": "DIVERGENT",
+  "reason": null,
+  "value": "DIVERGENT"
+ },
+ "newer": {
+  "first_diff": null,
+  "package": "NOT_REPLAYABLE",
+  "reason": "NEWER_FORM",
+  "value": "NOT_REPLAYABLE"
+ },
+ "same": {
+  "first_diff": null,
+  "package": "IDENTICAL",
+  "reason": null,
+  "trial": [
+   "IDENTICAL",
+   null
+  ],
+  "value": "IDENTICAL"
+ },
+ "unnamed": {
+  "first_diff": null,
+  "package": "NOT_REPLAYABLE",
+  "reason": "KERNEL_UNNAMED",
+  "trial": [
+   "IDENTICAL",
+   null
+  ],
+  "value": "NOT_REPLAYABLE"
+ },
+ "unnamed-changed": {
+  "first_diff": null,
+  "package": "NOT_REPLAYABLE",
+  "reason": "KERNEL_UNNAMED",
+  "trial": [
+   "DIVERGENT",
+   "feature.r"
+  ],
+  "value": "NOT_REPLAYABLE"
+ },
+ "with-record": {
+  "first_diff": null,
+  "package": "NOT_REPLAYABLE",
+  "reason": null,
+  "value": "IDENTICAL"
+ }
+}

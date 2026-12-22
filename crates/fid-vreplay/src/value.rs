@@ -25,8 +25,8 @@
 //! [`Reason`]. A member that is not known is never passed over: it could say how the value came to be.
 
 use crate::select::{
-    as_obj, bad, canonical, checked_line, get, get_arr, get_digest, get_str, is_algorithm_id, lines, parse_json,
-    parse_salt, sha256, Obj, SelectError, SEGMENT_PATH,
+    as_obj, bad, canonical, checked_line, get, get_digest, get_str, is_algorithm_id, lines, parse_json, parse_salt,
+    sha256, Obj, SelectError, SEGMENT_PATH,
 };
 use fid_canon::CValue;
 use fid_types::Digest;
@@ -172,8 +172,12 @@ pub enum Answer {
     Same {
         unchecked: Vec<String>,
     },
-    /// The value is another one than the kernel's, or the package contradicts itself: the first thing that differs.
+    /// The kernel calculates another value: the first member that differs.
     Other {
+        what: String,
+    },
+    /// The package contradicts itself, so the kernel was not asked: what does not fit.
+    Contradiction {
         what: String,
     },
     Cannot(Reason),
@@ -203,11 +207,12 @@ pub struct Judgement {
 /// Why there is no call: the value contradicts something, or it cannot be calculated again.
 enum Stop {
     Other(String),
+    Contradiction(String),
     Cannot(Reason),
 }
 
-fn other(what: &str) -> Stop {
-    Stop::Other(what.to_string())
+fn contradiction(what: &str) -> Stop {
+    Stop::Contradiction(what.to_string())
 }
 
 fn newer(what: &str) -> Stop {
@@ -399,7 +404,7 @@ impl<'a> Segment<'a> {
             // Points that are made after the value are not those it was calculated from.
             let after = !made.is_empty();
             let missing = Stop::Cannot(Reason::PointsMissing);
-            return Ok(Err(if after { other("input: the points were made later") } else { missing }));
+            return Ok(Err(if after { contradiction("input: the points were made later") } else { missing }));
         };
         let (_, events) = self.entry(index)?;
         let events = events.unwrap_or_default();
@@ -416,7 +421,11 @@ impl<'a> Segment<'a> {
             .iter()
             .filter(|((e, _), _)| e == element)
             .any(|(_, sets)| sets.iter().any(|(i, _)| *i > index && *i < before));
-        Ok(Err(if changed { Stop::Cannot(Reason::PointsMissing) } else { other("input: these are other points") }))
+        Ok(Err(if changed {
+            Stop::Cannot(Reason::PointsMissing)
+        } else {
+            contradiction("input: these are other points")
+        }))
     }
 }
 
@@ -614,7 +623,7 @@ fn compare(value: &Obj, output: &[u8]) -> Result<(), Stop> {
         same(key, g, value.get(key), whole_numbers(key)).map_err(Stop::Other)?;
     }
     if text(value, "output_digest") != Some(sha256(output).as_str()) {
-        return Err(other("output_digest"));
+        return Err(Stop::Other("output_digest".into()));
     }
     Ok(())
 }
@@ -636,13 +645,13 @@ fn call_of(
         .filter_map(|e| body_of(e, FEATURE_FITTED))
         .filter(|b| text(b, "id") == Some(&row.element) && text(b, "stage") == Some(&row.stage))
         .collect();
-    let [body] = made.as_slice() else { return Ok(Err(other("entry: it does not make this value"))) };
+    let [body] = made.as_slice() else { return Ok(Err(contradiction("entry: it does not make this value"))) };
     *name = text(body, "name").map(str::to_string);
     let said = text(body, "digest");
     let Some(CValue::Obj(value)) = body.get("value") else { return Ok(Err(newer("value"))) };
     let digest = sha256(&canonical(m, &CValue::Obj(value.clone()))?);
     if said != Some(digest.as_str()) || digest != row.digest {
-        return Ok(Err(other("digest")));
+        return Ok(Err(contradiction("digest")));
     }
     let header = as_obj(m, get(m, &line, "header", "shape")?, "header")?;
     Ok(call_from(segment, index, value, header)?.map(|c| (c, value.clone())))
@@ -655,7 +664,6 @@ fn call_from(
     header: &Obj,
 ) -> Result<Result<Call, Stop>, SelectError> {
     let m = SEGMENT_PATH;
-    let listed = get_arr(m, as_obj(m, get(m, header, "command", "shape")?, "command")?, "algorithms", "shape")?;
     let kernel = get_digest(m, as_obj(m, get(m, header, "manifests", "shape")?, "manifests")?, "kernel", "shape")?;
     // Two layers of `Result`: a package that cannot be read, and a value about which something can be said.
     macro_rules! say {
@@ -678,14 +686,11 @@ fn call_from(
     if !is_algorithm_id(algorithm) {
         return Ok(Err(newer("algorithm")));
     }
-    if !listed.iter().any(|a| matches!(a, CValue::Str(a) if a == algorithm)) {
-        return Ok(Err(other("algorithm: the entry does not name it")));
-    }
     let params = say!(part(value, "params"));
     let encoded = say!(params_bytes(params));
     let digest = sha256(&canonical(SEGMENT_PATH, &CValue::Obj(params.clone()))?);
     if text(value, "params_digest") != Some(digest.as_str()) {
-        return Ok(Err(other("params_digest")));
+        return Ok(Err(contradiction("params_digest")));
     }
     let seed = match value.get("seed") {
         Some(CValue::Null) => None,
@@ -733,6 +738,7 @@ pub fn judge(rows: &[u8], segment: &[u8], kernel: &mut dyn Kernel) -> Result<Jud
                 unchecked: value.into_keys().filter(|k| NOT_OF_THE_KERNEL.contains(&k.as_str())).collect(),
             },
             Err(Stop::Other(what)) => Answer::Other { what },
+            Err(Stop::Contradiction(what)) => Answer::Contradiction { what },
             Err(Stop::Cannot(reason)) => Answer::Cannot(reason),
         };
         let later = segment.later(index, &row);

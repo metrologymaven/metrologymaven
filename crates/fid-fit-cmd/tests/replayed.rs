@@ -124,10 +124,10 @@ impl Journal {
         Journal { lines: Vec::new() }
     }
 
-    fn add(&mut self, events: &[(&str, &CValue)], algorithms: &[&str]) {
+    fn add(&mut self, events: &[(&str, &CValue)]) {
         let events = CValue::Arr(events.iter().map(|(t, b)| obj(&[("body", (*b).clone()), ("type", s(t))])).collect());
         let command = obj(&[
-            ("algorithms", CValue::Arr(algorithms.iter().map(|a| s(a)).collect())),
+            ("algorithms", CValue::Arr(Vec::new())),
             ("args_commit", commitment(&CValue::Null)),
             ("events_commit", commitment(&events)),
             ("outputs", CValue::Arr(Vec::new())),
@@ -146,9 +146,8 @@ impl Journal {
     /// The point set and one fit of it.
     fn of(points: &CValue, fit: &CValue) -> Journal {
         let mut j = Journal::new();
-        j.add(&[(POINT_SET_CREATED, points)], &[]);
-        let CValue::Str(algorithm) = at(&mut fit.clone(), "value.algorithm").clone() else { panic!() };
-        j.add(&[(FEATURE_FITTED, fit)], &[&algorithm]);
+        j.add(&[(POINT_SET_CREATED, points)]);
+        j.add(&[(FEATURE_FITTED, fit)]);
         j
     }
 
@@ -415,7 +414,10 @@ fn ac3_a_changed_number_is_found_and_named() {
     next(at(j.event(0), "value.points.3.0"));
     j.seal(0);
     let mut kernel = Native::default();
-    assert_eq!(one(j.judged(&mut kernel)).answer, Answer::Other { what: "input: these are other points".into() });
+    assert_eq!(
+        one(j.judged(&mut kernel)).answer,
+        Answer::Contradiction { what: "input: these are other points".into() }
+    );
     assert!(kernel.calls.is_empty());
 }
 
@@ -438,7 +440,7 @@ fn ac4_what_does_not_fit_together() {
     ] {
         let mut kernel = Native::default();
         let got = one(j.judged_as(&row, &mut kernel));
-        assert_eq!(got.answer, Answer::Other { what: says.into() });
+        assert_eq!(got.answer, Answer::Contradiction { what: says.into() });
         assert!(kernel.calls.is_empty());
     }
     let nowhere = one(j.judged_as(&with("entry", digest(&CValue::Null)), &mut Native::default()));
@@ -457,19 +459,16 @@ fn ac4_what_does_not_fit_together() {
     assert_eq!(quiet(&k), Answer::Cannot(Reason::PointsMissing));
     let mut later = k.event(0).clone();
     *at(&mut later, "id") = s(OTHER);
-    k.add(&[(POINT_SET_CREATED, &later)], &[]);
-    assert_eq!(quiet(&k), Answer::Other { what: "input: the points were made later".into() });
-    // An algorithm that the entry does not name, and a digest of the parameters that is not theirs.
-    let mut k = cylinder();
-    *at(&mut k.lines[1], "header.command.algorithms.0") = s("fit.plane.ls@1.0.0");
-    assert_eq!(quiet(&k), Answer::Other { what: "algorithm: the entry does not name it".into() });
+    k.add(&[(POINT_SET_CREATED, &later)]);
+    assert_eq!(quiet(&k), Answer::Contradiction { what: "input: the points were made later".into() });
+    // A digest of the parameters that is not theirs.
     let mut k = cylinder();
     k.seal(1);
     *at(k.event(1), "value.params_digest") = digest(&CValue::Null);
     *at(k.event(1), "digest") = digest(at(k.event(1), "value"));
     let events = at(&mut k.lines[1], "payload.events").clone();
     *at(&mut k.lines[1], "header.command.events_commit") = commitment(&events);
-    assert_eq!(quiet(&k), Answer::Other { what: "params_digest".into() });
+    assert_eq!(quiet(&k), Answer::Contradiction { what: "params_digest".into() });
 }
 
 /// AC-5: events that are not those of the commitment say nothing, and those of the points neither.
@@ -499,14 +498,14 @@ fn ac6_a_later_value() {
     let set = |stage: &CValue, digest: CValue| {
         obj(&[("digest", digest), ("element", s(FEATURE)), ("stage", stage.clone()), ("state", s("current"))])
     };
-    j.add(&[("Renamed", &obj(&[("id", s(FEATURE)), ("name", s("g"))]))], &[]);
-    j.add(&[("ElementSlotSet", &set(&s(OTHER), digest(&CValue::Null)))], &[]);
+    j.add(&[("Renamed", &obj(&[("id", s(FEATURE)), ("name", s("g"))]))]);
+    j.add(&[("ElementSlotSet", &set(&s(OTHER), digest(&CValue::Null)))]);
     assert_eq!(one(j.judged(&mut Native::default())).later, None);
-    j.add(&[("ElementSlotSet", &set(&stage, digest(&CValue::Null)))], &[]);
+    j.add(&[("ElementSlotSet", &set(&stage, digest(&CValue::Null)))]);
     let got = one(j.judged(&mut Native::default()));
     assert_eq!(got.later.map(|h| h.to_string()), Some(j.hash(4)));
     assert!(matches!(got.answer, Answer::Same { .. }), "the old value is what the kernel calculated");
-    j.add(&[("ElementSlotSet", &set(&stage, value))], &[]);
+    j.add(&[("ElementSlotSet", &set(&stage, value))]);
     let judgement = j.judged(&mut Native::default());
     assert_eq!(judgement.until.map(|h| h.to_string()), Some(j.hash(5)));
     assert_eq!(one(judgement).later, None);

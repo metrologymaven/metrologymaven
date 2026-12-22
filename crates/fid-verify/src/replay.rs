@@ -391,6 +391,11 @@ fn value_report(v: &Judged, trial: bool) -> ReplayedValue {
     };
     let (first_diff, reason, detail) = match (&v.answer, v.later) {
         (Answer::Other { what }, _) => (Some(what.clone()), None, Some(cause.to_string())),
+        (Answer::Contradiction { what }, _) => (
+            Some(what.clone()),
+            Some("CONTRADICTION".to_string()),
+            Some("The package contradicts itself, so nothing was calculated.".to_string()),
+        ),
         (Answer::Cannot(why), _) => (None, Some(why.code().to_string()), Some(why.sentence())),
         (Answer::Same { .. }, Some(_)) => (
             None,
@@ -572,8 +577,10 @@ impl ReplayedValues {
         let of = |outcome: ReplayStatus| self.values.iter().filter(|v| v.outcome == outcome).count();
         let all = count(self.values.len(), "value", "values");
         let same = of(ReplayStatus::Identical);
-        let _ =
-            writeln!(o, "values      {same} of {all} are what the kernel calculates from the points in the journal");
+        let _ = writeln!(
+            o,
+            "values      {same} of {all} calculated again from the points in the journal, with the same result"
+        );
         let _ = writeln!(
             o,
             "            {} differ, {} not calculated again",
