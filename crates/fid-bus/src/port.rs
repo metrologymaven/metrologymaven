@@ -179,6 +179,9 @@ pub trait CallParts: Send + Sync {
     /// roots of one call on `channel`.
     #[allow(clippy::type_complexity)]
     fn inputs(&self, channel: &dyn Channel) -> Result<(Box<dyn StateView>, Box<dyn PredContext>), BusError>;
+
+    /// The session of `channel` is over: what was kept for it alone may go.
+    fn end_session(&self, _channel: &dyn Channel) {}
 }
 
 /// One composed [`Bus`] as ports use it: the bus, its per-call parts and, for a bus over a
@@ -549,7 +552,9 @@ impl BusPort for LocalPort {
 impl Drop for LocalPort {
     fn drop(&mut self) {
         self.pending = None;
-        if let Some(LocalChannel { key, .. }) = self.channel.take() {
+        if let Some(channel) = self.channel.take() {
+            self.bus.parts.end_session(&channel);
+            let LocalChannel { key, .. } = channel;
             let mut table = self.host.sessions.write().unwrap_or_else(PoisonError::into_inner);
             table.end_session(key);
         }

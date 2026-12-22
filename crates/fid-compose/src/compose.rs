@@ -1474,6 +1474,17 @@ impl CallParts for ProjectState {
         let view = ProjectView { held: cell.held.clone(), head };
         Ok((Box::new(view), Box::new(NoRoots)))
     }
+
+    /// An agent branch belongs to one session, so its state is not needed any more; it can be made
+    /// again from the journal. What fails here only keeps memory.
+    fn end_session(&self, channel: &dyn Channel) {
+        let Some(sessions) = &self.sessions else { return };
+        let branch = sessions.router.agent_branch_of(channel.session()).ok().flatten();
+        if let (Some(branch), Ok(mut cell)) = (branch, self.cell.lock()) {
+            cell.agents.remove(branch.as_str());
+        }
+        let _ = sessions.router.close_session(channel.session());
+    }
 }
 
 /// One call's view: the containers, the element tree, the values by digest and the branch head.
