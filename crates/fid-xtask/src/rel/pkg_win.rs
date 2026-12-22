@@ -237,7 +237,10 @@ impl Writer<'_> {
             self.component(depth, format!("c{n}"), path, &body);
         }
         for (name, sub) in &f.folders {
-            let _ = writeln!(self.out, "{pad}<Directory Id=\"d{}\" Name=\"{name}\">", self.folders);
+            // On a removal Windows Installer knows the folders that have files of the package, wherever they
+            // are, and takes others for the usual ones. So what is undone then names the folder of the program.
+            let id = if *name == "bin" && depth == 6 { "BinDir".to_string() } else { format!("d{}", self.folders) };
+            let _ = writeln!(self.out, "{pad}<Directory Id=\"{id}\" Name=\"{name}\">");
             self.folders += 1;
             self.folder(sub, depth + 1);
             let _ = writeln!(self.out, "{pad}</Directory>");
@@ -284,7 +287,7 @@ impl Writer<'_> {
             let system = if scope == "machine" { "yes" } else { "no" };
             let _ = writeln!(
                 body,
-                "              <Environment Id=\"path_{scope}\" Name=\"PATH\" Value=\"[ProgramDir]bin\" \
+                "              <Environment Id=\"path_{scope}\" Name=\"PATH\" Value=\"[BinDir]\" \
                  Action=\"set\" Part=\"last\" Permanent=\"no\" System=\"{system}\"/>"
             );
         }
@@ -380,7 +383,7 @@ fn compile(b: &Build, e: &Entry, payload: &Tree, source: &str) -> Result<(), Str
                 for ((scope, _), prefix) in SCOPES.iter().zip(["=-", "=-*"]) {
                     sql.push(format!(
                         "INSERT INTO `Environment` (`Environment`, `Name`, `Value`, `Component_`) VALUES \
-                         ('path_{scope}', '{prefix}PATH', '[~];[ProgramDir]bin', 'scope_{scope}')"
+                         ('path_{scope}', '{prefix}PATH', '[~];[BinDir]', 'scope_{scope}')"
                     ));
                 }
                 for (action, at) in [("RemoveEnvironmentStrings", 3300), ("WriteEnvironmentStrings", 5200)] {
@@ -469,7 +472,7 @@ mod tests {
             "<Property Id=\"FID_SHORTCUTS\" Value=\"1\" Secure=\"yes\"/>",
             " Version=\"1.4.0\" ",
             "<Directory Id=\"INSTALLDIR\" Name=\"Fiducial\">",
-            "Name=\"PATH\" Value=\"[ProgramDir]bin\" Action=\"set\" Part=\"last\" Permanent=\"no\" System=\"no\"/>",
+            "Name=\"PATH\" Value=\"[BinDir]\" Action=\"set\" Part=\"last\" Permanent=\"no\" System=\"no\"/>",
         ] {
             assert!(text.contains(want), "{want}\n{text}");
         }
