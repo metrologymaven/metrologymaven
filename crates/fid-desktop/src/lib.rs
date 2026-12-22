@@ -28,6 +28,7 @@ mod triad;
 pub mod view3d;
 pub mod window;
 mod worker;
+mod worst;
 
 pub use error::DesktopError;
 pub use session::Session;

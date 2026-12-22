@@ -6,7 +6,7 @@ use fid_geo_frame::units::LengthUnit;
 use fid_num::fmt::{format, FormatSpec, FormatterId, Precision, Unit};
 use fid_overlay::cmap::{
     rebin::Command as _,
-    shade::{shade_field, KeyBand, Limits, Pattern, Shade, NO_DATA_POINT},
+    shade::{shade_field, Class, KeyBand, Limits, Pattern, Shade, NO_DATA_POINT},
     spec::{to_band_set, Catalogue, ColorMapSpec, Resolution},
 };
 use fid_view::draw::{cross, dot, sub, unit, Paint, Point, Rgb};
@@ -29,6 +29,10 @@ pub struct MappedField {
     pub samples: u64,
     /// The tolerance limits that the colours show.
     pub limits: Limits,
+    /// Samples outside those limits; none when no tolerance was given.
+    pub outside: Option<u64>,
+    /// The highest and the lowest deviation and their places.
+    pub extremes: Vec<Extreme>,
 }
 
 /// One line of the key of a colour map. The edges are texts of the kernel's formatter
@@ -60,6 +64,11 @@ impl MappedField {
             _ => Unit::Mm,
         };
         FormatSpec { formatter: FormatterId::LENGTH_V1, unit, precision: Precision::Decimals(4), limits: None }
+    }
+
+    /// The deviation of an extreme as text in the display unit.
+    pub fn text(&self, value: f64) -> Result<String, BusError> {
+        format(value, &self.format()).map(|t| t.value).map_err(|_| invalid("InvalidColourMap"))
     }
 
     /// The limits as texts in the display unit; none when no tolerance was given.
@@ -177,6 +186,9 @@ pub(super) fn of(snapshot: &Snapshot, ctx: &HandlerCtx) -> Result<Mapped, BusErr
         let shading = shade_field(spec, &catalogue, &binned, field.values(), Limits::default())
             .map_err(|_| invalid("InvalidColourMap"))?;
         let samples = shading.samples.len() as u64;
+        let extremes = extreme::find(field.values(), &shading.samples);
+        let outside = shading.samples.iter().filter(|s| s.class == Class::OutsideLimits).count() as u64;
+        let outside = shading.limits.are_known().then_some(outside);
         out.colours.insert(*actual, shading.samples);
         out.fields.retain(|f| f.element != *actual);
         out.fields.push(MappedField {
@@ -187,6 +199,8 @@ pub(super) fn of(snapshot: &Snapshot, ctx: &HandlerCtx) -> Result<Mapped, BusErr
             no_data: shading.no_data,
             samples,
             limits: shading.limits,
+            outside,
+            extremes,
         });
     }
     Ok(out)

@@ -96,7 +96,8 @@ impl Painter<'_> {
         let mut lines = vec![list];
         lines.extend(&list.children);
         let widest = lines.iter().map(|n| self.fonts.width(Face::Regular, d.font, &n.label).ceil()).fold(0., f32::max);
-        let size = [widest + side + 3. * d.pad, lines.len() as f32 * d.line + d.pad];
+        let tall = |n: &UiNode| if is_button(n) { d.row } else { d.line };
+        let size = [widest + side + 3. * d.pad, lines.iter().map(|n| tall(n)).sum::<f32>() + d.pad];
         // Beside the keys that are there already.
         let left = self.beside_keys.max(slot.x);
         let at = Rect::new(left + d.pad, slot.bottom() - size[1] - d.pad, size[0], size[1]);
@@ -110,8 +111,14 @@ impl Painter<'_> {
         self.canvas.fill(at, under, slot);
         self.place(list, at, slot);
         let ink = self.colour(UiStyleToken::TextPrimary);
+        let mut y = at.y + d.pad / 2.;
         for (i, node) in lines.into_iter().enumerate() {
-            let row = Rect::new(at.x + d.pad, at.y + d.pad / 2. + i as f32 * d.line, at.w - 2. * d.pad, d.line);
+            let row = Rect::new(at.x + d.pad, y, at.w - 2. * d.pad, tall(node));
+            y += row.h;
+            if is_button(node) {
+                self.leaf_node(node, row, slot);
+                continue;
+            }
             let mut text = row;
             if i > 0 {
                 self.place(node, row, slot);

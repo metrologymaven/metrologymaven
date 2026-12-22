@@ -31,9 +31,11 @@ use std::{
 mod colour;
 mod display;
 mod document;
+mod extreme;
 mod points;
 pub use colour::{KeyRow, Made, MappedField};
 pub use display::{DisplayFrame, Displays};
+pub use extreme::Extreme;
 
 struct Interactive {
     tool: String,
@@ -242,7 +244,12 @@ impl Interactive {
         let count = |id: &Uuid| mapped.colours.get(id).map(|c| c.len() as u64);
         let drawn =
             |f: &MappedField| targets.get(&f.element).is_none_or(|t| Some(samples(&t.geometry)) == count(&f.element));
-        let fields: Vec<_> = mapped.fields.iter().filter(|f| drawn(f)).cloned().collect();
+        let mut fields: Vec<_> = mapped.fields.iter().filter(|f| drawn(f)).cloned().collect();
+        for field in &mut fields {
+            if let Some(target) = targets.get(&field.element) {
+                extreme::place(field, &target.geometry);
+            }
+        }
         let made = mapped.made.clone().into();
         Ok((working, display::Extras { table, fields: fields.into(), hidden: hidden.into(), made }))
     }

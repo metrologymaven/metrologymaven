@@ -894,3 +894,50 @@ fn a_reader_follows_a_writer() {
     assert_eq!(reader.tree().len(), 2);
     assert!(reader.problems().is_empty());
 }
+
+/// The worst places of a deviation are named in the key; a click turns the view to them and marks
+/// them, also when they are on the far side.
+#[test]
+fn the_key_leads_to_the_worst_places() {
+    let (project, mut session) = project_with_map("worst");
+    let entries = project.entries();
+    let mut view = View3d::cpu();
+    let shown = still(&mut session, &mut view, [1280, 800]);
+    let ax = session.ax_tree(&shown.frame).unwrap();
+    let name = |id: &str| ax.get_str(&format!("viz.viewport/key_{id}")).unwrap().name.clone();
+    assert!(name("highest").starts_with("Highest "), "{}", name("highest"));
+    assert!(name("lowest").starts_with("Lowest "), "{}", name("lowest"));
+    // No command gives limits yet, so nothing is counted against them.
+    assert!(ax.get_str("viz.viewport/key_outside").is_none());
+    let slot = shown.frame.viewports[0].rect;
+    let middle = |s: &fid_desktop::still::Still| {
+        let (x, y) = ((slot.x + slot.w / 2.) as usize, (slot.y + slot.h / 2.) as usize);
+        (y - 25..y + 25).flat_map(|y| s.rgba[(y * 1280 + x - 25) * 4..(y * 1280 + x + 25) * 4].to_vec()).collect()
+    };
+    // From below, where no coloured side is seen.
+    session.drag(Drag::Orbit, 0., -400.);
+    session.settle();
+    for button in ["key_highest", "key_lowest"] {
+        // A real click: what the painter put there is what is hit.
+        let id = format!("viz.viewport/{button}");
+        let shown = still(&mut session, &mut view, [1280, 800]);
+        let at = shown.frame.bounds.iter().find(|(w, _)| w.as_str() == id).unwrap().1;
+        let hit = shown.frame.hit(at.x + at.w / 2., at.y + at.h / 2.).unwrap().clone();
+        let before: Vec<u8> = middle(&shown);
+        session.press(&hit, SelectMode::Replace).unwrap();
+        let shown = still(&mut session, &mut view, [1280, 800]);
+        keep(button, &shown);
+        let after: Vec<u8> = middle(&shown);
+        assert!(before != after);
+        // The ring in both its tones, around the middle of the view.
+        for tone in [[0, 0, 0, 255], [255; 4]] {
+            assert!(after.chunks(4).filter(|p| **p == tone).count() > 20, "{button}: {tone:?}");
+        }
+    }
+    // It goes with the next look at the whole part, and nothing was written.
+    session.activate("viz.viewport/fit");
+    let shown = still(&mut session, &mut view, [1280, 800]);
+    let after: Vec<u8> = middle(&shown);
+    assert_eq!(after.chunks(4).filter(|p| **p == [0, 0, 0, 255]).count(), 0);
+    assert_eq!(project.entries(), entries);
+}

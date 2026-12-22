@@ -7,11 +7,11 @@ use crate::paint::{paint_window, Fonts, Frame, Hit, Layers, Look, PanelContent, 
 use crate::view3d::View3d;
 use crate::worker::{Worker, WorkerPort};
 use crate::DesktopError;
-use crate::{names, triad};
+use crate::{names, triad, worst};
 use fid_bus_api::PortKind;
 use fid_canon::CValue;
 use fid_compose::{
-    DisplayFrame, Displays, HostError, InProcessHost, KeyRow, ProjectRef, MAP_BACKGROUND, NO_DATA_COLOURS,
+    DisplayFrame, Displays, Extreme, HostError, InProcessHost, KeyRow, ProjectRef, MAP_BACKGROUND, NO_DATA_COLOURS,
 };
 use fid_geo_frame::{FrameId, FrameTree};
 use fid_render::scene::idtab::Slot;
@@ -27,9 +27,9 @@ use fid_store::OpenMode;
 use fid_surface::{Envelope, ErrorCode, Outcome};
 use fid_types::{CommandId, Digest};
 use fid_uuid::Uuid;
-use fid_view::draw::{dot, sub, MeshDisplayMode, Scene};
-use fid_view::nav::{BoundingSphere, CameraController, StdView};
-use fid_view::state::{default_view_state, ViewState};
+use fid_view::draw::{dot, sub, unit, MeshDisplayMode, Point, Scene};
+use fid_view::nav::{fit_camera, BoundingSphere, CameraController, StdView};
+use fid_view::state::{default_view_state, Camera, ViewState};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -99,7 +99,14 @@ struct Key3d {
     surface: bool,
     /// The tolerance limits, or none when none were given.
     limits: Option<[Option<String>; 2]>,
+    /// How many of all samples are outside the limits, when there are any.
+    outside: Option<[u64; 2]>,
+    /// The highest and the lowest deviation as text, and their places.
+    extremes: Vec<(String, Extreme)>,
 }
+
+/// The buttons of a key that show an extreme, after the ID of the key.
+const EXTREMES: [&str; 2] = ["_highest", "_lowest"];
 
 /// What a call is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,6 +181,8 @@ struct ViewportText {
     key: [MessageId; 8],
     /// No tolerance, a tolerance, and how a triangle is coloured.
     limits: [MessageId; 3],
+    /// The count outside the limits, the highest and the lowest deviation.
+    worst: [MessageId; 3],
 }
 
 /// An open project, its panels and its camera. It draws nothing on a screen itself:
@@ -239,6 +248,8 @@ pub struct Session {
     looked: Instant,
     /// The view is marked as old only because that look failed.
     unseen: bool,
+    /// The place in the 3D view that has a ring.
+    mark: Option<Point>,
     /// The mapped elements that were left out of the last highlight.
     unlit: BTreeSet<String>,
     /// The last answer of a command, whole.
@@ -368,6 +379,7 @@ impl Session {
             head: None,
             looked: Instant::now(),
             unseen: false,
+            mark: None,
             unlit: BTreeSet::new(),
             answer: None,
         };
@@ -657,9 +669,14 @@ impl Session {
                     no_data: f.no_data,
                     surface,
                     limits,
+                    outside: f.outside.map(|n| [n, f.samples]),
+                    extremes: f.extremes.iter().filter_map(|e| Some((f.text(e.value).ok()?, e.clone()))).collect(),
                 });
             }
         }
+        // A ring stays only on a place that a key still names.
+        let named = |at: &Point| keys.iter().flat_map(|k| &k.extremes).any(|(_, e)| e.at == *at);
+        self.mark = self.mark.filter(named);
         chrome.keys = keys;
         chrome.empty = self.scene.meshes.is_empty() && self.scene.points.is_empty();
         self.revision += 1;
@@ -897,13 +914,48 @@ impl Session {
         BoundingSphere::from_points(&meshes.chain(points).collect::<Vec<_>>())
     }
 
+    /// Turns the view to the extreme that a button of a key names, and marks its place.
+    fn show_extreme(&mut self, button: &str) {
+        let place = {
+            let chrome = lock(&self.chrome);
+            let of = |(k, key): (usize, &Key3d)| {
+                let at = EXTREMES.iter().position(|e| button == format!("{}{e}", key_id(k)))?;
+                key.extremes.get(at).map(|(_, e)| e.clone())
+            };
+            chrome.keys.iter().enumerate().find_map(of)
+        };
+        let (Some(place), Some(bounds)) = (place, self.bounds()) else { return };
+        let (now, view_port) = (self.camera.live, self.view_port());
+        let towards = unit(sub(now.eye_m, now.target_m));
+        let from = worst::eye_direction(&self.scene, place.at, place.facing, towards, bounds.radius_m);
+        // The present view, seen from there: the up direction is Z, or Y when the eye looks along Z.
+        let up = if from == towards {
+            now.up
+        } else if from[2].abs() > 0.99 {
+            [0., 1., 0.]
+        } else {
+            [0., 0., 1.]
+        };
+        let eye_m = std::array::from_fn(|k| place.at[k] + from[k]);
+        let turned = Camera { eye_m, target_m: place.at, up, ..now };
+        // Near enough to see the spot, far enough to see where on the part it is.
+        let around = BoundingSphere { center_m: place.at, radius_m: bounds.radius_m * 0.35 };
+        self.camera.fit_bounds(around, view_port, false);
+        if let Some(anim) = &mut self.camera.anim {
+            anim.end = fit_camera(&turned, around, view_port);
+        }
+        self.mark = Some(place.at);
+    }
+
     pub fn fit(&mut self) {
+        self.mark = None;
         if let Some(bounds) = self.bounds() {
             self.camera.fit_bounds(bounds, self.view_port(), false);
             self.fill_view();
         }
     }
     pub fn look_along(&mut self, view: StdView) {
+        self.mark = None;
         let (tree, world) = (FrameTree::new(), None::<FrameId>);
         self.camera.apply_std_view(view, &tree, world, self.bounds(), self.view_port(), false);
         self.fill_view();
@@ -1142,8 +1194,22 @@ impl Session {
         self.answer.clone()
     }
 
+    /// The images that lie over the 3D view at a place of the window: the axes, and the ring around a
+    /// place that was asked for.
+    pub(crate) fn over_view(&self, slot: Rect, scale: f32) -> Vec<(Rect, Vec<u8>)> {
+        let ring = self.mark.and_then(|at| {
+            let [x, y] = worst::pixel(&self.camera.live, at, [slot.w.into(), slot.h.into()])?;
+            let side = (36. * scale).round();
+            let corner = |from: f32, v: f64| (from + v as f32 - side / 2.).round();
+            let at = Rect::new(corner(slot.x, x), corner(slot.y, y), side, side);
+            let inside = at.x >= slot.x && at.y >= slot.y && at.right() <= slot.right() && at.bottom() <= slot.bottom();
+            inside.then(|| (at, worst::ring(side as u32)))
+        });
+        ring.into_iter().chain(self.triad(slot, scale)).collect()
+    }
+
     /// The directions of the project's axes, as an image in the corner of a 3D view.
-    pub(crate) fn triad(&self, slot: Rect, scale: f32) -> Option<(Rect, Vec<u8>)> {
+    fn triad(&self, slot: Rect, scale: f32) -> Option<(Rect, Vec<u8>)> {
         let tokens = self.theme.active_tokens()?;
         let side = (80. * scale).round();
         let room = slot.w > side * 4. && slot.h > side * 2.;
@@ -1364,7 +1430,7 @@ impl Session {
                 let all: Vec<String> = self.behind.iter().cloned().collect();
                 return self.uncover(&all, self.uncovered.is_empty());
             }
-            _ => return,
+            _ => return self.show_extreme(name),
         };
         lock(&self.chrome).mode = mode;
         self.restyle();
@@ -1949,6 +2015,7 @@ fn viewport_panel(chrome: Arc<Mutex<ViewportChrome>>) -> Result<PanelDecl, Deskt
             msg("desktop.key.no_data")?,
         ],
         limits: [msg("desktop.key.no_limits")?, msg("desktop.key.limits")?, msg("desktop.key.worst")?],
+        worst: [msg("desktop.key.outside")?, msg("desktop.key.highest")?, msg("desktop.key.lowest")?],
         modes: [
             ("shaded", MeshDisplayMode::Shaded, msg("desktop.view.mode_shaded")?),
             ("edges", MeshDisplayMode::ShadedEdges, msg("desktop.view.mode_edges")?),
@@ -2073,8 +2140,17 @@ fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d, id: &str) {
             }
         };
         line(ui, &format!("{id}_limits"), label);
+        if let Some([count, all]) = key.outside {
+            let args = Args::new().with_ui_number("count", whole(count)).with_ui_number("all", whole(all));
+            line(ui, &format!("{id}_outside"), ui.message(&text.worst[0], &args));
+        }
         if key.surface {
             line(ui, &format!("{id}_worst"), ui.message(&text.limits[2], &Args::new()));
+        }
+        // In a cloud a nearer point can hide a worse one, and a small spot is easy to miss.
+        for (((value, _), name), message) in key.extremes.iter().zip(EXTREMES).zip(&text.worst[1..]) {
+            let label = ui.message(message, &Args::new().with_text("value", value));
+            ui.button(&format!("{id}{name}"), label, None, "enabled");
         }
     });
 }

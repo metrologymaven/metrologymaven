@@ -42,7 +42,7 @@ pub fn compose(
             return compose(session, view, fonts, size, scale);
         }
         let mut under = under;
-        if let Some((at, image)) = session.triad(slot.rect, scale) {
+        for (at, image) in session.over_view(slot.rect, scale) {
             let (left, top) = ((at.x - slot.rect.x) as usize, (at.y - slot.rect.y) as usize);
             for (row, line) in image.chunks_exact(at.w as usize * 4).enumerate() {
                 let start = ((top + row) * w as usize + left) * 4;

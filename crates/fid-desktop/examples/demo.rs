@@ -6,7 +6,8 @@
 //! again the next time.
 //!
 //! For pictures: `--scale PERCENT`, `--select NAME` selects a row of the tree by its label, and
-//! `--running` starts a command that takes a while. A headless picture has the size in `--size`
+//! `--running` starts a command that takes a while. `--press ID` presses a widget, for example
+//! `viz.viewport/key_highest`. A headless picture has the size in `--size`
 //! times the scale.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #[path = "../tests/common/mod.rs"]
@@ -53,6 +54,10 @@ fn main() {
         };
         session.activate(&format!("viz.tree/{id}"));
     }
+    let press = value("--press");
+    if let Some(widget) = press.filter(|_| value("--headless").is_none()) {
+        session.activate(&widget);
+    }
     if args.iter().any(|a| a == "--running") {
         start_long(&mut session);
     }
@@ -60,7 +65,11 @@ fn main() {
     if let Some(path) = value("--headless") {
         let mut view = if cpu { View3d::cpu() } else { View3d::new(&WgpuSource::new()) };
         let size = size.map(|v| (v as f32 * scale).round() as u32);
-        let frame = scaled(&mut session, &mut view, size, scale);
+        let mut frame = scaled(&mut session, &mut view, size, scale);
+        if let Some(widget) = value("--press") {
+            session.activate(&widget);
+            frame = scaled(&mut session, &mut view, size, scale);
+        }
         return fid_desktop::still::write_png(path.as_ref(), &frame).unwrap();
     }
     run(session, Options { size, scale, cpu }).unwrap();

@@ -126,7 +126,7 @@ impl GpuPresenter {
         frame: &Frame,
         number: u64,
         targets: Option<(&FrameTargets, Rect)>,
-        corner: Option<(Rect, Vec<u8>)>,
+        over: Vec<(Rect, Vec<u8>)>,
     ) -> Result<(), DesktopError> {
         let device = graph_device;
         let output = match self.surface.get_current_texture() {
@@ -155,14 +155,15 @@ impl GpuPresenter {
         }
         let Some((panels, _)) = &self.panels else { return Ok(()) };
         let panels = panels.create_view(&Default::default());
-        let corner = corner.map(|(at, image)| {
+        let over = over.into_iter().map(|(at, image)| {
             let size = wgpu::Extent3d { width: at.w as u32, height: at.h as u32, depth_or_array_layers: 1 };
-            let texture = picture(device, "axes", size);
+            let texture = picture(device, "over the view", size);
             let layout =
                 wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(size.width * 4), rows_per_image: None };
             queue.write_texture(texture.as_image_copy(), &image, layout, size);
             (texture.create_view(&Default::default()), at)
         });
+        let over: Vec<_> = over.collect();
         let into = output.texture.create_view(&Default::default());
         let mut encoder = device.create_command_encoder(&Default::default());
         {
@@ -203,7 +204,7 @@ impl GpuPresenter {
             if let Some((targets, slot)) = targets {
                 put(targets.colour_view(), srgb, slot);
             }
-            if let Some((image, at)) = &corner {
+            for (image, at) in &over {
                 put(image, painted, *at);
             }
             put(&panels, painted, frame.canvas.bounds());
