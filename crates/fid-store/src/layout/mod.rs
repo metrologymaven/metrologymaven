@@ -218,6 +218,8 @@ pub enum StoreError {
     },
     /// The folder is a project without this part, which cannot be made again.
     PartMissing(&'static str),
+    /// This part of the project is there without its content. Only a creation starts from an empty database.
+    PartEmpty(&'static str),
     /// The folder has a `project.db`, but its `format` file was changed or damaged, and how.
     FormatInvalid(String),
     /// This file, a rollback journal, lies beside the database. The store does not leave one, so another
@@ -272,7 +274,7 @@ impl StoreError {
             StoreError::PathTooLong { .. } => "path_too_long",
             StoreError::NotAProject(_) => "not_a_project",
             StoreError::NotPermitted { .. } => "not_permitted",
-            StoreError::PartMissing(_) => "part_missing",
+            StoreError::PartMissing(_) | StoreError::PartEmpty(_) => "part_missing",
             StoreError::FormatInvalid(_) => "format_invalid",
             StoreError::LeftoverJournal(_) => "leftover_journal",
             StoreError::NotEmpty => "not_empty",
@@ -317,6 +319,11 @@ impl fmt::Display for StoreError {
                 f,
                 "part_missing: {part} is not there; perhaps the project was not copied completely. Nothing was changed"
             ),
+            StoreError::PartEmpty(part) => write!(
+                f,
+                "part_missing: {part} is empty; perhaps the project was not copied completely, or is still being \
+                 copied. Nothing was changed"
+            ),
             StoreError::FormatInvalid(why) => {
                 write!(f, "format_invalid: the file `format` of the project is not as the program writes it: {why}")
             }
@@ -324,7 +331,8 @@ impl fmt::Display for StoreError {
                 f,
                 "leftover_journal: the file {name} is beside the database, and fid does not leave one there. Another \
                  program has written to the project, or was interrupted while it did. Whether the database is sound \
-                 is not known. Nothing was changed; keep that file together with the project"
+                 is not known. Nothing was changed; keep that file together with the project. Use an earlier copy \
+                 of the project, or let that program repair a copy of this one and run `journal verify-chain` for it"
             ),
             StoreError::NotEmpty => write!(f, "not_empty: a project is created in an empty folder"),
             StoreError::InvalidName(n) => write!(f, "invalid_name: {n:?}"),
@@ -436,6 +444,9 @@ fn part_error(e: io::Error, part: &'static str, write: bool) -> StoreError {
     }
 }
 
+/// What a folder without `format` and `project.db` may still be if it has a folder `blobs`.
+pub const PERHAPS_COPIED: &str = ", but a folder `blobs` as in a project; perhaps a project was not copied completely";
+
 /// Reads and checks the `format` file of the project in `dir`.
 fn read_format(dir: &sys::Dir) -> Result<(u32, String), StoreError> {
     let has_database = || dir.is_file(DB_FILE).unwrap_or(false);
@@ -445,7 +456,8 @@ fn read_format(dir: &sys::Dir) -> Result<(u32, String), StoreError> {
             return Err(StoreError::PartMissing(FORMAT_PART))
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            return Err(StoreError::NotAProject(format!("no {FORMAT_FILE} file")))
+            let rest = if dir.sub(BLOBS_DIR, false).is_ok() { PERHAPS_COPIED } else { "" };
+            return Err(StoreError::NotAProject(format!("no {FORMAT_FILE} file{rest}")));
         }
         Err(e) if e.kind() == io::ErrorKind::InvalidData && has_database() => {
             return Err(StoreError::FormatInvalid("too large".to_owned()))
@@ -468,6 +480,11 @@ pub struct ProjectLocation {
     uuid: String,
     layout_version: u32,
     dir: sys::Dir,
+    /// Made by this process, which has still to put the schema into the empty database. A project that is
+    /// opened with an empty one is an incomplete copy.
+    created: bool,
+    /// The empty folders that a write open makes again once the project has passed its checks.
+    absent: Vec<&'static str>,
 }
 
 /// The write lock of a project. Dropping it clears the holder record and releases the OS lock.
@@ -503,7 +520,8 @@ impl ProjectLocation {
     /// Each other cause has its own error too: a part that the user may not open is `not_permitted`, a
     /// part that is not there `part_missing`, and only a folder with neither `format` nor `project.db` is
     /// `not_a_project`. `tmp/` and `kernels/` are empty in a sound project of this build, and some copying
-    /// programs leave out empty folders: `Write` makes them again, and `Read` does without them.
+    /// programs leave out empty folders: `Read` does without them, and [`crate::Store::open_locked`] makes
+    /// them again once the database has passed its checks. Until then no file of the folder changes but `lock`.
     pub fn open(path: &Path, mode: OpenMode) -> Result<(ProjectLocation, Option<Locked>), StoreError> {
         let root = absolute_checked(path)?;
         let dir = sys::Dir::open(&root, false).map_err(|e| part_error(e, FOLDER, false))?;
@@ -524,20 +542,35 @@ impl ProjectLocation {
                 },
             }
         }
-        let loc = ProjectLocation { root, uuid, layout_version, dir };
-        match mode {
-            OpenMode::Read => Ok((loc, None)),
-            OpenMode::Write => {
-                let mut locked = acquire_on_local_disk(&loc.dir)?;
-                for d in absent {
-                    loc.dir.sub(d, true).map_err(|e| part_error(e, FOLDER, true))?;
-                    if d == KERNELS_DIR {
-                        locked.warnings.push(StoreWarning::KernelsMade);
-                    }
-                }
-                Ok((loc, Some(locked)))
+        // Before the lock is taken, which makes the file `lock` where a copy does not have it yet. Whoever
+        // opens the database learns the other faults of the file.
+        match dir.file_len(DB_FILE) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(StoreError::PartMissing(DB_PART)),
+            Ok(Some(0)) => return Err(StoreError::PartEmpty(DB_PART)),
+            _ => {}
+        }
+        let loc = ProjectLocation { root, uuid, layout_version, dir, created: false, absent };
+        let locked = match mode {
+            OpenMode::Read => None,
+            OpenMode::Write => Some(acquire_on_local_disk(&loc.dir)?),
+        };
+        Ok((loc, locked))
+    }
+
+    /// Whether this process created the project, so that its database is still to be filled.
+    pub(crate) fn created(&self) -> bool {
+        self.created
+    }
+
+    /// Makes the empty folders again that the project does not have. For a project that passed its checks.
+    pub(crate) fn make_absent(&self, locked: &mut Locked) -> Result<(), StoreError> {
+        for d in &self.absent {
+            self.dir.sub(d, true).map_err(|e| part_error(e, FOLDER, true))?;
+            if *d == KERNELS_DIR && !locked.warnings.contains(&StoreWarning::KernelsMade) {
+                locked.warnings.push(StoreWarning::KernelsMade);
             }
         }
+        Ok(())
     }
 
     /// Fails with `not_permitted` if the operating system does not let the user read the file `name` of the
@@ -714,7 +747,7 @@ fn lay_out(root: PathBuf, dir: sys::Dir) -> Result<ProjectLocation, StoreError> 
     let uuid = new_uuid();
     // Written last: a folder without `format` is not a project.
     dir.write_file(FORMAT_FILE, format_text(LAYOUT_VERSION, &uuid).as_bytes())?;
-    Ok(ProjectLocation { root, uuid, layout_version: LAYOUT_VERSION, dir })
+    Ok(ProjectLocation { root, uuid, layout_version: LAYOUT_VERSION, dir, created: true, absent: Vec::new() })
 }
 
 #[cfg(test)]

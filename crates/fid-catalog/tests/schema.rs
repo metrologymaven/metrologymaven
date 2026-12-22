@@ -873,7 +873,8 @@ fn a_non_empty_rollback_journal_is_refused() {
     let (_t, p) = new_catalog("journal");
     let j = PathBuf::from(format!("{}-journal", p.display()));
     std::fs::write(&j, b"leftover").unwrap();
-    assert_refused_unchanged(&p, "stats.catalog_corrupt");
+    // It proves no damage.
+    assert_refused_unchanged(&p, "stats.catalog_io");
 }
 
 #[test]

@@ -220,10 +220,11 @@ fn ac1_new_project_is_version_1_with_two_triggers_on_each_append_only_table() {
 
 #[test]
 fn the_v1_fixture_schema_matches_the_compiled_ddl() {
-    let (_t, root) = new_project("same");
+    let t = TempDir::new("same");
+    let root = t.0.join("p");
     {
-        let (loc, lock) = ProjectLocation::open(&root, OpenMode::Write).unwrap();
-        open_write_with(&loc, &lock.unwrap(), &plan(&PLAN_V1)).unwrap();
+        let (loc, lock) = ProjectLocation::create(&root).unwrap();
+        open_write_with(&loc, &lock, &plan(&PLAN_V1)).unwrap();
     }
     let ours = raw(&root);
     let (_t2, theirs) = pristine("same-fx");
@@ -603,13 +604,22 @@ fn foreign_database_and_empty_schema_meta_are_schema_invalid() {
 }
 
 #[test]
-fn read_open_of_a_new_project_is_version_0_and_writes_nothing() {
-    let (_t, root) = new_project("read0");
-    let (loc, _) = ProjectLocation::open(&root, OpenMode::Read).unwrap();
-    let db = open_read(&loc).unwrap();
-    assert_eq!(db.version(), SchemaVersion(0));
-    drop(db);
+fn only_the_creator_of_a_project_fills_its_empty_database() {
+    let t = TempDir::new("read0");
+    let root = t.0.join("p");
+    let (loc, lock) = ProjectLocation::create(&root).unwrap();
+    // Also through a location that was opened while the project was not empty yet.
+    std::fs::write(root.join(DB_FILE), b"x").unwrap();
+    let (other, _) = ProjectLocation::open(&root, OpenMode::Read).unwrap();
+    std::fs::write(root.join(DB_FILE), b"").unwrap();
+    for mode in [OpenMode::Read, OpenMode::Write] {
+        assert_eq!(ProjectLocation::open(&root, mode).unwrap_err().code(), "part_missing");
+    }
+    assert_eq!(open_read(&other).unwrap_err().code(), "part_missing");
+    assert_eq!(open_write(&other, &lock).unwrap_err().code(), "part_missing");
     assert_eq!(std::fs::metadata(root.join(DB_FILE)).unwrap().len(), 0);
+    assert_eq!(open_write(&loc, &lock).unwrap().version(), SchemaVersion(LATEST));
+    assert_eq!(open_write(&other, &lock).unwrap().version(), SchemaVersion(LATEST));
 }
 
 // ---------------------------------------------------------------- CORE.STO.LAYOUT behaviour

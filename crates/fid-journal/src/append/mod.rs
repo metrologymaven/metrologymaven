@@ -100,7 +100,7 @@ use crate::ledger::{
 };
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue, Digest, MAX_DEPTH};
 use fid_store::cas::{address_of, Address, BlobStore, CasError, CHUNK_SIZE};
-use fid_store::{Locked, ProjectLocation, Store, Txn, TxnError, Value};
+use fid_store::{Locked, ProjectLocation, Store, StoreWarning, Txn, TxnError, Value};
 use fid_types::Digest as StoreDigest;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -684,6 +684,11 @@ impl Journal {
     /// The project.
     pub fn location(&self) -> &ProjectLocation {
         self.store.location()
+    }
+
+    /// What was found when the project was opened for writing.
+    pub fn lock_warnings(&self) -> &[StoreWarning] {
+        self.store.lock_warnings()
     }
 
     /// The project's blob store (callers put referenced blobs here before appending).

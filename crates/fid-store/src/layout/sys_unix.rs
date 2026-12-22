@@ -180,6 +180,13 @@ impl Dir {
         }
     }
 
+    /// The length of the regular file `name`, or `None` if it is something else.
+    pub(super) fn file_len(&self, name: &str) -> io::Result<Option<u64>> {
+        let st = rfs::statat(&self.fd, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        let regular = FileType::from_raw_mode(st.st_mode) == FileType::RegularFile;
+        Ok(regular.then(|| u64::try_from(st.st_size).unwrap_or(0)))
+    }
+
     /// Whether `name` is a regular file; a link is not, whatever it leads to.
     pub(super) fn is_file(&self, name: &str) -> io::Result<bool> {
         let st = rfs::statat(&self.fd, name, AtFlags::SYMLINK_NOFOLLOW)?;

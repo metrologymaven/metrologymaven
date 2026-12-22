@@ -106,7 +106,9 @@ use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::Dir;
 use fid_canon::CValue;
 use fid_registry::{CommandDef, FsEffect};
-use fid_store::layout::{CopyTarget, FolderId, VerifiedFolder, COPY_PREFIX, DB_FILE, FORMAT_FILE, FORMAT_TAG};
+use fid_store::layout::{
+    CopyTarget, FolderId, VerifiedFolder, BLOBS_DIR, COPY_PREFIX, DB_FILE, FORMAT_FILE, FORMAT_TAG, PERHAPS_COPIED,
+};
 use fid_store::settings::{resolve as resolve_settings, Scope, SettingWarning, SettingsRegistry, Sources};
 use fid_store::StoreError;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -2030,7 +2032,10 @@ impl FolderTarget {
             Err(e) if e.kind() == io::ErrorKind::NotFound && has_database => {
                 return Err(refusal(StoreError::PartMissing(part)))
             }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(invalid("there is none")),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let rest = opened.symlink_metadata(BLOBS_DIR).is_ok_and(|m| m.is_dir());
+                return Err(invalid(&format!("there is none{}", if rest { PERHAPS_COPIED } else { "" })));
+            }
             // Looking at an entry needs a permission on the folder, not on the file.
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied && !is_escape(&e) => {
                 return Err(may_not_read("the project folder"))

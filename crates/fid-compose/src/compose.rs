@@ -679,8 +679,8 @@ impl OpenedProject {
         path: &Path,
     ) -> Result<OpenedProject, crate::HostError> {
         let id = location.folder_id().map_err(|e| crate::HostError::from_store(&e))?;
-        let lock_warnings = lock.warnings().to_vec();
         let journal = Journal::open(location, lock, RECORD_STREAM).map_err(|e| crate::HostError::from_journal(&e))?;
+        let lock_warnings = journal.lock_warnings().to_vec();
         journal.location().check_identity(id).map_err(|e| crate::HostError::from_store(&e))?;
         let scan = Store::open(path, OpenMode::Read).map_err(store_error)?;
         scan.location().check_identity(id).map_err(|e| crate::HostError::from_store(&e))?;

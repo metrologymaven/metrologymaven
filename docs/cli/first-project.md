@@ -133,12 +133,12 @@ If that computer no longer exists, if it is this one under an older name, or if 
 
 | The message contains | What it means | What to do |
 |---|---|---|
-| `not_a_project` | Nothing in the folder is of a project. | Check the name of the folder. |
+| `not_a_project` | The folder has neither a file `format` nor a `project.db`. | Check the name of the folder. If the message names a folder `blobs`, a project may not have been copied completely: copy it again. |
 | `not_permitted` | The operating system does not let you open the part that the message names. The project itself may be sound. | Ask the owner of the folder for access. |
-| `part_missing` | A part of the project is not there. | Copy the whole project again. |
+| `part_missing` | A part of the project is not there, or `project.db` is empty. | If the project is still being copied, wait. If not, copy the whole project again. |
 | `format_invalid` | Another program changed the file `format`. | Copy the file `format` again from where the project came from. |
-| `leftover_journal` | Another program wrote to the database, or was interrupted while it did. Whether the project is damaged is not known. | Close that program. Keep the file with the project. |
+| `leftover_journal` | Another program wrote to the database, or was interrupted while it did. Whether the project is damaged is not known. | Close that program and keep the file with the project. Use an earlier copy of the project. If there is none, copy the folder, let that program repair the copy, and run `fid journal verify-chain` for it. |
 | `read_only_unavailable` | You may read the project but not write in its folder, and reading needs a small file there. | Copy the project to a folder of your own. |
-| `schema_invalid` | `fid` read the database, and it is damaged or was changed by another program. | Use a copy of the project. |
+| `schema_invalid` | `fid` read the database, and it is damaged, was changed by another program or was not copied completely. | Copy the whole project again, or use an earlier copy. |
 
-The empty folders `tmp` and `kernels` may be missing after a copy. `fid` makes them again when it writes to the project.
+The empty folders `tmp` and `kernels` may be missing after a copy. `fid` makes them again when it opens the project for writing. It says so for `kernels`: this version puts nothing there, but if a later version did, those files are missing after the copy.

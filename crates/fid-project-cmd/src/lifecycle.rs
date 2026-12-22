@@ -566,12 +566,10 @@ pub fn lock_warning(w: &StoreWarning) -> String {
             "the folder {name}, beside the project, is named like a copy that was not finished, but something in it \
              is not from fid. It was left as it is. If nobody needs it, delete it"
         ),
-        StoreWarning::KernelsMade => {
-            "the project had no folder `kernels`, and an empty one was made. A copying program \
-                                      may leave out empty folders; if the project was copied, compare it with the \
-                                      original"
-                .to_owned()
-        }
+        StoreWarning::KernelsMade => "the project had no folder `kernels`, and an empty one was made. This \
+                                      version puts nothing there. If a later version did, its files are missing \
+                                      now: compare the project with the original"
+            .to_owned(),
     }
 }
 
@@ -598,6 +596,7 @@ fn store_error_to_bus(e: StoreError) -> BusError {
         | StoreError::RenameUnsupported
         | StoreError::NotPermitted { .. }
         | StoreError::PartMissing(_)
+        | StoreError::PartEmpty(_)
         | StoreError::FormatInvalid(_)
         | StoreError::LeftoverJournal(_) => BusError::Precondition(PreconditionReason::False, d(e)),
         other => BusError::Internal(InternalReason::Storage, d(other)),

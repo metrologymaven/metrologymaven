@@ -394,7 +394,7 @@ impl Store {
         Ok(store)
     }
 
-    fn finish_open(location: ProjectLocation, lock: Option<Locked>, mode: OpenMode) -> Result<Store, TxnError> {
+    fn finish_open(location: ProjectLocation, mut lock: Option<Locked>, mode: OpenMode) -> Result<Store, TxnError> {
         let db = match (mode, lock.as_ref()) {
             (OpenMode::Write, Some(l)) => schema::open_write(&location, l)?,
             (OpenMode::Write, None) => return Err(StoreError::LockLost.into()),
@@ -407,6 +407,9 @@ impl Store {
             OpenMode::Write => BlobStore::for_project(&location)?,
             OpenMode::Read => BlobStore::open_existing(&location.root().join(BLOBS_DIR))?,
         };
+        if let Some(lock) = &mut lock {
+            location.make_absent(lock)?;
+        }
         Ok(Store {
             location,
             lock,

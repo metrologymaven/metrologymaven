@@ -173,6 +173,12 @@ impl Dir {
         Ok(true)
     }
 
+    /// The length of the file `name`, or `None` if it is something else.
+    pub(super) fn file_len(&self, name: &str) -> io::Result<Option<u64>> {
+        let meta = fs::symlink_metadata(self.path.join(name))?;
+        Ok(meta.is_file().then(|| meta.len()))
+    }
+
     /// Whether `name` is a file; a link is not, whatever it leads to.
     pub(super) fn is_file(&self, name: &str) -> io::Result<bool> {
         Ok(fs::symlink_metadata(self.path.join(name))?.is_file())

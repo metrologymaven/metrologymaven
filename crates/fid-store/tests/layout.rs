@@ -6,6 +6,7 @@ use fid_store::layout::{
     is_network_windows_path, is_store_name, is_uuid, lock_text, parse_format, parse_lock_info, parse_storage_writers,
     path_chars, user_cache_dir, windows_verbatim, Drive, CREATED_ENTRIES, MAX_PATH_CHARS,
 };
+use fid_store::schema::open_write;
 use fid_store::{Area, HexName, LockInfo, OpenMode, ProjectLocation, Store, StoreError, StoreWarning};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -45,8 +46,7 @@ fn hex(s: &str) -> HexName {
 fn new_project(tag: &str) -> (TempDir, PathBuf) {
     let t = TempDir::new(tag);
     let root = t.0.join("p");
-    let (_loc, lock) = ProjectLocation::create(&root).unwrap();
-    drop(lock);
+    drop(Store::create(&root).unwrap());
     (t, root)
 }
 
@@ -140,6 +140,8 @@ fn ac1_create_makes_exactly_the_layout() {
     assert_eq!(std::fs::metadata(root.join("project.db")).unwrap().len(), 0);
     assert!(lock.warnings().is_empty());
     assert_eq!(lock.info().pid, std::process::id());
+    // Only a filled database opens again.
+    drop(open_write(&loc, &lock).unwrap());
     drop(lock);
     // A clean release clears the holder record.
     assert_eq!(std::fs::read(root.join("lock")).unwrap(), b"");
@@ -237,6 +239,57 @@ fn each_refusal_of_an_open_names_its_cause() {
             assert!(e.to_string().starts_with(code), "{e}");
         }
         assert_eq!(contents(&root), before, "{code}");
+    }
+}
+
+/// Only a creation starts from an empty database. In every other project it is a copy that did not end, and
+/// a schema made there would hide that, perhaps while another program still copies. No open changes a file,
+/// and none makes a folder, before the database has passed its checks.
+#[test]
+fn a_project_that_was_not_copied_completely_is_refused_and_left_as_it_is() {
+    let sqlite = |path: &Path, sql: &str| {
+        std::fs::remove_file(path).unwrap();
+        rusqlite::Connection::open(path).unwrap().execute_batch(sql).unwrap();
+    };
+    let (_t, sound) = stored_project("sound");
+    let pages = std::fs::metadata(sound.join("project.db")).unwrap().len() / 4096;
+    assert!(pages > 3, "the case of this test: {pages}");
+    let cut = |len: u64| move |p: &Path| std::fs::File::options().write(true).open(p).unwrap().set_len(len).unwrap();
+    type Change<'a> = Box<dyn Fn(&Path) + 'a>;
+    let mut cases: Vec<(&str, &str, Change<'_>)> = vec![
+        ("part_missing", "empty", Box::new(cut(0))),
+        (
+            "part_missing",
+            "empty, with a log",
+            Box::new(|p| {
+                cut(0)(p);
+                std::fs::write(p.with_file_name("project.db-wal"), [7u8; 5000]).unwrap();
+            }),
+        ),
+        ("part_missing", "no tables", Box::new(|p| sqlite(p, "PRAGMA journal_mode=DELETE; PRAGMA user_version=1"))),
+        ("part_missing", "no tables, WAL", Box::new(|p| sqlite(p, "PRAGMA journal_mode=WAL; PRAGMA user_version=1"))),
+        ("schema_invalid", "of another program", Box::new(|p| sqlite(p, "CREATE TABLE theirs (x)"))),
+        ("schema_invalid", "cut in the first page", Box::new(cut(700))),
+        ("schema_invalid", "cut in a page", Box::new(cut(4096 * 2 + 100))),
+    ];
+    for n in 1..pages {
+        cases.push(("schema_invalid", "cut at a page", Box::new(cut(4096 * n))));
+    }
+    for (code, what, change) in cases {
+        let (_t, root) = stored_project("hollow");
+        change(&root.join("project.db"));
+        for d in ["tmp", "kernels"] {
+            std::fs::remove_dir(root.join(d)).unwrap();
+        }
+        let before = contents(&root);
+        for mode in [OpenMode::Read, OpenMode::Write] {
+            let e = Store::open(&root, mode).unwrap_err();
+            assert_eq!(e.code(), code, "{what}, {mode:?}: {e}");
+            assert!(e.to_string().contains("not copied completely"), "{e}");
+            let now = contents(&root);
+            assert!(now.keys().eq(before.keys()), "{what}, {mode:?}: {:?}", now.keys());
+            assert!(now == before, "{what}, {mode:?}: a file has other content");
+        }
     }
 }
 
@@ -503,6 +556,8 @@ fn ac4_project_at_a_1024_character_path() {
         lock.write_file(Area::Blobs, &[hex("ab")], &hex(&digest), b"long path blob").unwrap();
         lock.write_file(Area::Tmp, &[], &hex("0123"), b"tmp").unwrap();
         assert_eq!(loc.read_file(Area::Blobs, &[hex("ab")], &hex(&digest), 1024).unwrap(), b"long path blob");
+        // A database for the layout, which does not read it: SQLite does not take a path of this length.
+        std::fs::write(root.join("project.db"), b"content").unwrap();
     }
     let (loc, lock) = ProjectLocation::open(&root, OpenMode::Write).unwrap();
     let lock = lock.unwrap();
@@ -548,6 +603,7 @@ fn ac5_session_100_creates_only_safe_names() {
     let t = TempDir::new("ac5");
     let root = t.0.join("p");
     let (loc, lock) = ProjectLocation::create(&root).unwrap();
+    drop(open_write(&loc, &lock).unwrap());
     let mut lock = Some(lock);
     let mut written = Vec::new();
     let mut puts = 0;
@@ -758,7 +814,7 @@ fn symlinked_area_is_refused() {
     // A writer that already holds the lock must not follow a link swapped in later.
     let (_loc, lock) = ProjectLocation::open(&root, OpenMode::Write).unwrap();
     let lock = lock.unwrap();
-    std::fs::remove_dir(root.join("blobs")).unwrap();
+    std::fs::remove_dir_all(root.join("blobs")).unwrap();
     std::os::unix::fs::symlink(&outside, root.join("blobs")).unwrap();
     let err = lock.write_file(Area::Blobs, &[], &hex("ab"), b"x").unwrap_err();
     assert_eq!(err.code(), "symlink_refused", "{err:?}");

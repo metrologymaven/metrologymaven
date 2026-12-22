@@ -230,7 +230,11 @@ impl fmt::Display for SchemaError {
                 write!(f, "migration_failed: {from} -> {to}: {detail}")
             }
             SchemaError::WalUnavailable(why) => write!(f, "wal_unavailable: {why}"),
-            SchemaError::SchemaInvalid(why) => write!(f, "schema_invalid: {why}"),
+            SchemaError::SchemaInvalid(why) => write!(
+                f,
+                "schema_invalid: the database is damaged, was changed by another program or was not copied \
+                 completely: {why}"
+            ),
             SchemaError::HardeningFailed(why) => write!(f, "hardening_failed: {why}"),
             SchemaError::PathUnsupported(_) => {
                 write!(f, "path_unsupported: the path of the database cannot be given to SQLite")
@@ -304,8 +308,8 @@ impl Database {
 }
 
 /// Opens `project.db` of a project for writing with this build's [`PLAN`]: checks the
-/// schema, sets WAL, then migrates forward to [`LATEST`] (creating the v1 schema in a new
-/// project).
+/// schema, sets WAL, then migrates forward to [`LATEST`]. Only in a project that this process has
+/// created does it start from an empty database; in every other one that is `part_missing`.
 pub fn open_write(loc: &ProjectLocation, lock: &Locked) -> Result<Database, SchemaError> {
     open_write_with(loc, lock, &PLAN)
 }
@@ -316,7 +320,8 @@ pub fn open_write_with(loc: &ProjectLocation, lock: &Locked, plan: &MigrationPla
     lock.verify()?;
     let (mut conn, root) = connect(loc, OpenMode::Write)?;
     // Nothing is written before the file has passed these checks.
-    let found = checked_version(&conn, plan, true)?;
+    let checked = check_untouched(loc, &root, plan, OpenMode::Write)?;
+    let found = filled(checked_version(&conn, plan, !checked)?, loc)?;
     // SQLite has now opened any -wal/-shm; check them again (see check_companions).
     check_companions(&root)?;
     set_wal(&conn)?;
@@ -336,7 +341,8 @@ pub fn open_read(loc: &ProjectLocation) -> Result<Database, SchemaError> {
 pub fn open_read_with(loc: &ProjectLocation, plan: &MigrationPlan) -> Result<Database, SchemaError> {
     plan.validate()?;
     let (conn, root) = connect(loc, OpenMode::Read)?;
-    let version = checked_version(&conn, plan, true).map_err(|e| match e {
+    let checked = check_untouched(loc, &root, plan, OpenMode::Read)?;
+    let version = checked_version(&conn, plan, !checked).map_err(|e| match e {
         SchemaError::Sqlite(e)
             if matches!(e.sqlite_error_code(), Some(ErrorCode::CannotOpen | ErrorCode::ReadOnly))
                 && !loc.may_write_folder() =>
@@ -345,6 +351,7 @@ pub fn open_read_with(loc: &ProjectLocation, plan: &MigrationPlan) -> Result<Dat
         }
         e => e,
     })?;
+    let version = filled(version, loc)?;
     check_companions(&root)?;
     Ok(Database { conn, version, mode: OpenMode::Read })
 }
@@ -383,15 +390,64 @@ pub fn open_read_immutable(loc: &ProjectLocation) -> Result<Database, SchemaErro
         return Err(StoreError::NotRegularFile.into());
     }
     loc.check_permitted(DB_FILE, DB_PART, false)?;
-    let uri = immutable_uri(&path).ok_or(StoreError::ReadOnlyUnavailable(ReadOnlyCause::Path))?;
+    let conn = connect_immutable(&path)?.ok_or(StoreError::ReadOnlyUnavailable(ReadOnlyCause::Path))?;
+    let version = filled(checked_version(&conn, &PLAN, true)?, loc)?;
+    Ok(Database { conn, version, mode: OpenMode::Read })
+}
+
+/// A connection that reads the database file at the canonical `path` alone, takes no lock and makes no
+/// file; `None` for a path that SQLite cannot be given that way.
+fn connect_immutable(path: &Path) -> Result<Option<Connection>, SchemaError> {
+    let Some(uri) = immutable_uri(path) else { return Ok(None) };
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
         | OpenFlags::SQLITE_OPEN_NO_MUTEX
         | OpenFlags::SQLITE_OPEN_NOFOLLOW
         | OpenFlags::SQLITE_OPEN_URI;
     let conn = Connection::open_with_flags(uri, flags).map_err(without_path)?;
     harden(&conn)?;
-    let version = checked_version(&conn, &PLAN, true)?;
-    Ok(Database { conn, version, mode: OpenMode::Read })
+    Ok(Some(conn))
+}
+
+/// Refuses an empty database of a project that this process did not create.
+fn filled(version: SchemaVersion, loc: &ProjectLocation) -> Result<SchemaVersion, SchemaError> {
+    match version {
+        SchemaVersion(0) if !loc.created() => Err(StoreError::PartEmpty(DB_PART).into()),
+        version => Ok(version),
+    }
+}
+
+/// The checks of an open, on a connection that makes no file: the first read of any other one makes a
+/// `-wal` and a `-shm`, also beside a database that is then refused. True if the file has passed them
+/// and nobody can have written to it meanwhile, so that they need not run again. False if this way is not
+/// open: a log has content, a writer is there (only a write open holds the project's lock), or the path
+/// cannot be given to SQLite; the caller's connection then decides.
+fn check_untouched(
+    loc: &ProjectLocation,
+    root: &Path,
+    plan: &MigrationPlan,
+    mode: OpenMode,
+) -> Result<bool, SchemaError> {
+    let path = root.join(DB_FILE);
+    let state = || {
+        let log = match std::fs::symlink_metadata(root.join(format!("{DB_FILE}-wal"))) {
+            Ok(m) => m.len(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(_) => return None,
+        };
+        if log != 0 || (mode == OpenMode::Read && loc.writer_present().unwrap_or(true)) {
+            return None;
+        }
+        let file = std::fs::symlink_metadata(&path).ok()?;
+        Some((file.len(), file.modified().ok()?))
+    };
+    let (false, Some(before)) = (loc.created(), state()) else { return Ok(false) };
+    let Some(conn) = connect_immutable(&path)? else { return Ok(false) };
+    let found = checked_version(&conn, plan, true).and_then(|version| filled(version, loc));
+    drop(conn);
+    if state() != Some(before) {
+        return Ok(false);
+    }
+    found.map(|_| true)
 }
 
 /// `file:` URI of a canonical absolute path with `mode=ro&immutable=1`. Every byte but

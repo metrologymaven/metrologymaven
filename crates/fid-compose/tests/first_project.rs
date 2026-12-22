@@ -445,6 +445,8 @@ fn a_project_that_does_not_open_says_why() {
         ("rm -r $p/blobs", false, "part_missing: the folder `blobs`".to_owned()),
         ("rm $p/project.db", false, "part_missing: the file `project.db`".to_owned()),
         ("rm $p/format", false, "part_missing: the file `format`".to_owned()),
+        (": > $p/project.db", false, "part_missing: the file `project.db` of the project is empty".to_owned()),
+        ("truncate -s 8192 $p/project.db; rm -r $p/kernels", false, "schema_invalid: ".to_owned()),
         ("echo x > $p/format", false, "format_invalid: ".to_owned()),
         ("rm -r $p/*", false, "not_a_project: ".to_owned()),
         ("echo x > $p/project.db-journal", false, "leftover_journal: the file project.db-journal".to_owned()),
@@ -472,7 +474,12 @@ fn a_project_that_does_not_open_says_why() {
             assert!(work.join(&name).join("tmp").is_dir(), "{change}");
             continue;
         }
-        for (project, args) in [(None, &open[..]), (Some(&*handle), &["project", "create-part", "--label", "No"])] {
+        let part = (Some(&*handle), &["project", "create-part", "--label", "No"][..]);
+        let mut uses = vec![(None, &open[..]), part];
+        if cause.contains("project.db` of the project is empty") || cause.starts_with("schema_invalid") {
+            uses.push((Some(&*handle), &["project", "list-elements"]));
+        }
+        for (project, args) in uses {
             let (_, said) = pc.refused(project, args);
             assert!(said.contains(cause.as_str()), "{change}, {args:?}: {said}");
         }

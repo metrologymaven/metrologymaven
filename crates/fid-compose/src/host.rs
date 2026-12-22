@@ -47,7 +47,9 @@ use fid_bus::principal::{
 use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, ChannelInfo, PortKind, PrincipalKind};
 use fid_journal::JournalError;
 use fid_store::settings::{user_config_dir, FileStore, Scope, Sources};
-use fid_store::{LockInfo, OpenMode, ProjectLocation, Store, StoreError, TxnError, VerifiedFolder};
+use fid_store::{
+    CopyTarget, FolderId, LockInfo, OpenMode, ProjectLocation, Store, StoreError, TxnError, VerifiedFolder,
+};
 use fid_surface::inproc::InProcTransport;
 use fid_surface::jobs::{BusEvent, BusRequest, BusTransport, SendError, SystemKeySource};
 use std::collections::BTreeSet;
@@ -640,9 +642,7 @@ impl ScopedPort {
             .filter(|p| p.is_absolute())
             .ok_or_else(|| HostError::Internal("user settings directory unavailable".into()))?;
         if !root.try_exists().map_err(|e| HostError::Internal(e.to_string()))? {
-            let parent = root.parent().ok_or_else(|| HostError::Internal("invalid settings directory".into()))?;
-            std::fs::create_dir_all(parent).map_err(|e| HostError::Internal(e.to_string()))?;
-            drop(Store::create(root).map_err(|e| HostError::Internal(e.to_string()))?);
+            create_settings_store(root)?;
         }
         let opened = OpenedProject::open(root, OpenMode::Write)?;
         let settings = self.composition.compose_project(opened).map_err(|e| HostError::bus(&e))?;
@@ -771,5 +771,37 @@ impl BusTransport for HostTransport {
 
     fn recv(&mut self) -> Option<BusEvent> {
         self.transport.recv()
+    }
+}
+
+/// Creates the store of the user's settings at `root`, whole or not at all: an interrupted creation in the
+/// folder itself would leave a store without a schema, which no later start opens.
+fn create_settings_store(root: &Path) -> Result<(), HostError> {
+    struct Target<'a> {
+        parent: PathBuf,
+        id: FolderId,
+        name: &'a str,
+    }
+    impl CopyTarget for Target<'_> {
+        fn parent_path(&self) -> &Path {
+            &self.parent
+        }
+        fn parent_id(&self) -> FolderId {
+            self.id
+        }
+        fn target_name(&self) -> &str {
+            self.name
+        }
+    }
+    let internal = |e: std::io::Error| HostError::Internal(e.to_string());
+    let named = root.parent().zip(root.file_name().and_then(|n| n.to_str()));
+    let (parent, name) = named.ok_or_else(|| HostError::Internal("invalid settings directory".into()))?;
+    std::fs::create_dir_all(parent).map_err(internal)?;
+    let parent = parent.canonicalize().map_err(internal)?;
+    let id = FolderId::of_path(&parent).map_err(internal)?;
+    match Store::create_into(&Target { parent, id, name }, |_| Ok(())) {
+        // Another process has just made it.
+        Ok(_) | Err(TxnError::Store(StoreError::NotEmpty)) => Ok(()),
+        Err(e) => Err(HostError::Internal(e.to_string())),
     }
 }

@@ -714,7 +714,14 @@ impl Store {
         // 4. format, open with every check, then the caller's finish.
         let uuid = new_uuid();
         dir.write_file(FORMAT_FILE, format_text(LAYOUT_VERSION, &uuid).as_bytes()).map_err(StoreError::from)?;
-        let loc = ProjectLocation { root: temp_path.clone(), uuid, layout_version: LAYOUT_VERSION, dir };
+        let loc = ProjectLocation {
+            root: temp_path.clone(),
+            uuid,
+            layout_version: LAYOUT_VERSION,
+            dir,
+            created: false,
+            absent: Vec::new(),
+        };
         let copy = Store::open_locked(loc, lock)?;
         let ok: String = copy.read(|c| c.query_row("PRAGMA integrity_check", [], |r| r.get(0)))?;
         if ok != "ok" {
