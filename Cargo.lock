@@ -1787,7 +1787,6 @@ dependencies = [
  "fid-geo-types",
  "fid-kci",
  "fid-num",
- "fid-scan-poly",
  "fid-store",
  "fid-types",
 ]

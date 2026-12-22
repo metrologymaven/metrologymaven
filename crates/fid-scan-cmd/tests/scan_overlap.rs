@@ -1,24 +1,22 @@
 //! SCAN.POLY.MULTI.OVLP AC-3: overlap detection gives identical results for chunked and
 //! in-memory inputs. It lives here, not in `fid-scan-poly`, because that kernel crate may not
-//! depend on GEO.OOC (layer model); this crate's tests may depend on the kernel crate.
+//! depend on GEO.OOC (layer model); this crate has the chunked view ([`ChunkedScan`]).
 //!
 //! The scans are the SCAN.POLY.MULTI.OVLP fixtures (`fixtures/scan/poly/*.ovlp.txt`, written
 //! by the independent reference `fixtures/scan/poly/make_ovlp_fixtures.py`). Each non-empty
-//! scan is chunked with `to_chunks` at several chunk sizes and viewed through a test adapter
-//! over the GEO.OOC `ChunkedIndex` (radius queries across chunks) and the chunk cache (point
-//! attributes by original index). The validity flags of SCAN.CLOUD.NORM stay an in-memory
-//! column. `to_chunks` refuses an empty cloud, so an empty scan stays in memory. Results are
-//! compared with the in-memory views' result as whole values, for all-chunked and for mixed
-//! inputs, and with the reference's expected per-point sets and statuses.
+//! scan is chunked with `to_chunks` at several chunk sizes. `to_chunks` refuses an empty cloud,
+//! so an empty scan stays in memory. Results are compared with the in-memory views' result as
+//! whole values, for all-chunked and for mixed inputs, with a cache that holds every chunk and
+//! with one that holds few, and with the reference's expected per-point sets and statuses.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use fid_geo_index::Neighbour;
 use fid_geo_ooc::{
-    to_chunks, ChunkCache, ChunkManifest, ChunkedIndex, LayoutParams, MemStore, Provenance, QueryConfig, QueryError,
+    load_cost, to_chunks, ChunkCache, ChunkManifest, ChunkedIndex, LayoutParams, MemStore, Provenance, QueryConfig,
     DEFAULT_CACHE_BUDGET,
 };
 use fid_geo_types::{AttributeSet, FrameRef, PointBuffer, PointCloud};
-use fid_scan_poly::{detect_overlap, MemoryScan, OverlapMap, PointStatus, PolyError, ScanPoint, ScanView};
+use fid_scan_cmd::ChunkedScan;
+use fid_scan_poly::{detect_overlap, MemoryScan, OverlapMap, PointStatus, PolyError, ScanView};
 
 const FIX: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/scan/poly/");
 
@@ -65,69 +63,14 @@ fn cloud(pts: &[Row]) -> (PointCloud, Vec<bool>) {
     (c, pts.iter().map(|p| p.2).collect())
 }
 
-/// A chunked scan: radius queries through `ChunkedIndex`, attributes through the chunk cache.
-struct ChunkedScan<'a> {
-    manifest: &'a ChunkManifest,
+fn view<'a>(
+    m: &'a ChunkManifest,
     store: &'a MemStore,
     cache: &'a ChunkCache,
-    index: ChunkedIndex<'a, MemStore>,
     valid: &'a [bool],
-    /// Original index to (chunk position, index inside the chunk).
-    locate: Vec<(usize, usize)>,
-}
-
-fn view_err(e: QueryError) -> PolyError {
-    match e {
-        QueryError::Index(e) => PolyError::Index(e),
-        e => PolyError::View { code: e.code() },
-    }
-}
-
-impl<'a> ChunkedScan<'a> {
-    fn new(
-        manifest: &'a ChunkManifest,
-        store: &'a MemStore,
-        cache: &'a ChunkCache,
-        valid: &'a [bool],
-        provenance: Provenance,
-    ) -> ChunkedScan<'a> {
-        let index = ChunkedIndex::new(manifest, store, cache, QueryConfig::default(), provenance).unwrap();
-        let mut locate = vec![(usize::MAX, usize::MAX); manifest.n_points as usize];
-        for pos in 0..manifest.chunks.len() {
-            let h = cache.get(store, manifest, pos).unwrap();
-            for (l, &i) in h.index.iter().enumerate() {
-                locate[i as usize] = (pos, l);
-            }
-        }
-        assert!(locate.iter().all(|e| e.0 != usize::MAX), "every original index is in a chunk");
-        ChunkedScan { manifest, store, cache, index, valid, locate }
-    }
-}
-
-impl ScanView for ChunkedScan<'_> {
-    fn frame(&self) -> FrameRef {
-        self.manifest.frame
-    }
-
-    fn point_count(&self) -> u64 {
-        self.manifest.n_points
-    }
-
-    fn point(&self, i: u64) -> Result<ScanPoint, PolyError> {
-        let &(pos, l) = self.locate.get(i as usize).ok_or(PolyError::Inconsistent)?;
-        let h = self.cache.get(self.store, self.manifest, pos).map_err(|e| PolyError::View { code: e.code() })?;
-        let position = h.points.point(l as u64).ok_or(PolyError::Inconsistent)?;
-        let normal = if self.valid[i as usize] {
-            Some(h.attrs.normal_at(l as u64).ok_or(PolyError::Inconsistent)?)
-        } else {
-            None
-        };
-        Ok(ScanPoint { position, normal })
-    }
-
-    fn radius(&self, x: [f64; 3], r: f64) -> Result<Vec<Neighbour>, PolyError> {
-        self.index.radius(x, r).map_err(view_err)
-    }
+    provenance: Provenance,
+) -> Result<ChunkedScan<'a, MemStore>, PolyError> {
+    ChunkedScan::new(m, store, cache, valid, QueryConfig::default(), provenance)
 }
 
 fn in_memory(clouds: &[(PointCloud, Vec<bool>)], d: f64) -> OverlapMap {
@@ -176,14 +119,15 @@ fn ac3_chunked_and_in_memory_results_are_identical() {
             if max == 8 && case == "two_sheets_overlap" {
                 assert!(manifests.iter().flatten().all(|m| m.chunks.len() > 16), "{case}: the scans are split");
             }
-            let cache = ChunkCache::new(DEFAULT_CACHE_BUDGET);
-            let chunked: Vec<Option<ChunkedScan<'_>>> = manifests
+            // With the smallest chunks, a cache of a few chunks: points are read again and again.
+            let largest = manifests.iter().flatten().flat_map(|m| m.chunks.iter().map(|c| load_cost(m.channels, c)));
+            let few = 4 * largest.map(Option::unwrap).max().unwrap();
+            let cache = ChunkCache::new(if max == 8 { few } else { DEFAULT_CACHE_BUDGET });
+            let chunked: Vec<Option<ChunkedScan<'_, MemStore>>> = manifests
                 .iter()
                 .zip(&stores)
                 .zip(&clouds)
-                .map(|((m, st), (_, v))| {
-                    m.as_ref().map(|m| ChunkedScan::new(m, st, &cache, v, Provenance::TrustedWriter))
-                })
+                .map(|((m, st), (_, v))| m.as_ref().map(|m| view(m, st, &cache, v, Provenance::TrustedWriter).unwrap()))
                 .collect();
             let memory: Vec<MemoryScan<'_>> = clouds.iter().map(|(cl, v)| MemoryScan::new(cl, v).unwrap()).collect();
 
@@ -220,10 +164,39 @@ fn unverified_chunked_scan_fails_closed_with_its_code() {
     let store = MemStore::new();
     let m = to_chunks(&clouds[1].0, &store, &LayoutParams { max_chunk_points: 8 }).unwrap();
     let cache = ChunkCache::new(DEFAULT_CACHE_BUDGET);
-    let un = ChunkedScan::new(&m, &store, &cache, &clouds[1].1, Provenance::Untrusted);
+    let un = view(&m, &store, &cache, &clouds[1].1, Provenance::Untrusted).unwrap();
     let mem = MemoryScan::new(&clouds[0].0, &clouds[0].1).unwrap();
     let e = detect_overlap(&[&mem, &un], c.d).unwrap_err();
-    let direct = un.index.radius([0.0; 3], c.d).unwrap_err();
+    let index = ChunkedIndex::new(&m, &store, &cache, QueryConfig::default(), Provenance::Untrusted).unwrap();
+    let direct = index.radius([0.0; 3], c.d).unwrap_err();
     assert_eq!(e, PolyError::View { code: direct.code() });
     assert_eq!(e.code(), "scan.poly.view");
+}
+
+/// The refusals of the in-memory view, and those of a damaged store or manifest.
+#[test]
+fn bad_inputs_are_refused_with_their_codes() {
+    let c = load("normals_mix");
+    let (points, valid) = cloud(&c.scans[0]);
+    let store = MemStore::new();
+    let layout = LayoutParams { max_chunk_points: 8 };
+    let m = to_chunks(&points, &store, &layout).unwrap();
+    let cache = ChunkCache::new(DEFAULT_CACHE_BUDGET);
+    let trusted = Provenance::TrustedWriter;
+    let short = view(&m, &store, &cache, &valid[1..], trusted).unwrap_err();
+    assert_eq!(short, MemoryScan::new(&points, &valid[1..]).unwrap_err());
+
+    let bare = PointCloud::new(frame(), points.buffer().clone(), AttributeSet::default()).unwrap();
+    let bare_m = to_chunks(&bare, &store, &layout).unwrap();
+    let all = vec![true; valid.len()];
+    assert_eq!(view(&bare_m, &store, &cache, &all, trusted).unwrap_err(), MemoryScan::new(&bare, &all).unwrap_err());
+    assert!(view(&bare_m, &store, &cache, &vec![false; valid.len()], trusted).is_ok());
+
+    // A store without the chunks.
+    let other = ChunkCache::new(DEFAULT_CACHE_BUDGET);
+    let gone = view(&m, &MemStore::new(), &other, &valid, trusted).map(|_| ()).unwrap_err();
+    assert_eq!(gone.code(), "scan.poly.view");
+
+    let ok = view(&m, &store, &cache, &valid, trusted).unwrap();
+    assert_eq!(ok.point(m.n_points).unwrap_err(), PolyError::Inconsistent);
 }
