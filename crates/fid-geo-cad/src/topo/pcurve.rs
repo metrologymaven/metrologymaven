@@ -50,8 +50,9 @@
 //! pole that are not singular give way to it. (A NURBS edge curve is searched only when the pole
 //! is no farther from a sample than two neighbouring samples are from each other.) An end of the
 //! curve within `tol_m` of the apex, whose inversion is `NonUnique` because rounding put it on the
-//! axis, is the apex. A curve that passes a pole farther than `tol_m` away but within some
-//! micrometres may still need more than [`MAX_DEPTH`] and fail.
+//! axis, is the apex. A curve that passes a pole farther than `tol_m` away is bisected towards it:
+//! its azimuth turns by nearly half a period within a few times the distance at which it passes,
+//! which can be a millionth of the curve and takes many levels but few segments.
 //!
 //! **Unwrapping.** On a periodic direction with period `P` a sample's coordinate `c` is moved
 //! to `c + P * floor((r - c) / P + 0.5)` with the reference `r` the left neighbour's coordinate,
@@ -69,10 +70,11 @@
 //! **Refinement.** Segments are processed left to right from a stack. A segment `(L, R)` is
 //! accepted when the surface image of its uv midpoint `(A + R) * 0.5` lies within `tol_m` of
 //! `C((t_L + t_R) * 0.5)`; otherwise the midpoint parameter is sampled, inverted and the two
-//! halves are processed, left first. Bisection stops at depth [`MAX_DEPTH`] = 12 below the
-//! 16 initial segments, so a polyline has at most 16 x 2^12 = [`MAX_SEGMENTS`] = 2^16
-//! segments; a segment that still fails there fails the coedge ([`FailReason::Tolerance`],
-//! REQ-003) with `best_deviation_m` the largest distance measured so far.
+//! halves are processed, left first. Bisection stops at depth [`MAX_DEPTH`] = 32 below the
+//! 16 initial segments, or earlier when the midpoint parameter is one of the ends. A segment that
+//! still fails there, or one beyond the [`MAX_SEGMENTS`] = 2^16 of a polyline, fails the coedge
+//! ([`FailReason::Tolerance`], REQ-003) with `best_deviation_m` the largest distance measured so
+//! far.
 //!
 //! **Loops and charts.** Coedges of a loop are processed from the first coedge with an
 //! imported pcurve (else the first coedge) cyclically, so derived coedges continue the chart
@@ -118,8 +120,8 @@ pub const DEFAULT_TOL_M: f64 = 1e-8;
 /// Uniform samples of the edge range before refinement.
 pub const INITIAL_SAMPLES: usize = 17;
 /// Bisection depth below the 16 initial segments.
-pub const MAX_DEPTH: u32 = 12;
-/// REQ-003: most segments of a derived polyline (16 x 2^MAX_DEPTH).
+pub const MAX_DEPTH: u32 = 32;
+/// REQ-003: most segments of a derived polyline.
 pub const MAX_SEGMENTS: usize = 65_536;
 /// REQ-005: parameters at which an imported pcurve is compared with its edge curve.
 pub const DISAGREEMENT_SAMPLES: usize = 33;
@@ -774,6 +776,10 @@ fn sweep(
             continue;
         }
         let best = larger(out.max_dev, dm);
+        // The accepted segments and those still to come.
+        if out.t.len() + stack.len() >= MAX_SEGMENTS {
+            return Err(Fail { reason: FailReason::Tolerance, best });
+        }
         if r.depth >= MAX_DEPTH || tm == l_t || tm == r.t {
             return Err(Fail { reason: FailReason::Tolerance, best });
         }
@@ -1074,7 +1080,7 @@ mod tests {
         assert_eq!(reduce(-p, p), 0.0);
         assert_eq!(grid(0.0, 1.0, 16, 16), 1.0);
         assert_eq!(grid(0.0, 1.0, 8, 16), 0.5);
-        assert_eq!(MAX_SEGMENTS, 16 << MAX_DEPTH);
+        assert_eq!(MAX_SEGMENTS, 1 << 16);
         assert_eq!(SING2, 2f64.powi(-80));
     }
 }

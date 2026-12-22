@@ -218,11 +218,6 @@ fn undecidable_faces_never_guess() {
     assert!(idx.segments().is_empty());
     // The tolerance and domain are still checked first.
     assert!(matches!(classify_uv(&idx, 0.09, 0.07, 0.0), Err(TrimError::BadTolerance { .. })));
-    let miss = fixture_index("sphere_pole_miss", "f-hemisphere");
-    assert!(matches!(
-        classify_uv(&miss, 1.0, 0.0, 1e-7),
-        Err(TrimError::Undecidable(Undecidable::PcurveFailed { .. }))
-    ));
     // Two circles that wind the same way bound nothing.
     let mut script = load("torus_tubes.json");
     if let J::Obj(m) = &mut script {
@@ -260,7 +255,7 @@ fn a_tube_between_two_circles() {
 /// outside. It passes both poles, on samples or between them.
 #[test]
 fn a_hemisphere_through_both_poles() {
-    for name in ["sphere_meridian", "sphere_pole_straddle"] {
+    for name in ["sphere_meridian", "sphere_pole_straddle", "sphere_pole_miss"] {
         let ix = fixture_index(name, "f-hemisphere");
         for k in 0..64 {
             let u = (f64::from(k) + 0.5) * TAU / 64.0;

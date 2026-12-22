@@ -239,6 +239,20 @@ fn seams_through_poles_in_special_positions() {
     check_few(Shape::HalfCone(5.0, 9.0));
 }
 
+/// A circle beside a pole, from nothing to 0.3 mm (at 1e-5 mm to some micrometres it was refused).
+#[test]
+fn balls_cut_beside_a_pole() {
+    for tilt in [FRAC_PI_2, FRAC_PI_6] {
+        for miss in [0.0, 1e-6, 1.1e-5, 1e-4, 1e-3, 1e-2, 0.3] {
+            for m in [miss, -miss] {
+                check_few(Shape::Cut(17.0, 17.0 * tilt.cos() + m, tilt, 0.0));
+            }
+        }
+    }
+    check_few(Shape::Cut(17.0, 17.0 - 1e-4, 0.0, 0.0));
+    check_few(Shape::Cut(17.0, 17.0 - 1.0, PI, 0.0));
+}
+
 /// Two uses of a seam whose ends lie together, but of which one goes the other way round the
 /// pole: neither a slit nor a seam.
 #[test]

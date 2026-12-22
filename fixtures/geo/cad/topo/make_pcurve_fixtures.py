@@ -90,7 +90,8 @@ TAU = 6.283185307179586
 FRAC_PI_2 = 1.5707963267948966
 TOL = 1e-8
 INITIAL = 17
-MAX_DEPTH = 12
+MAX_DEPTH = 32
+MAX_SEGMENTS = 65536
 SAMPLES_DIS = 33
 SING2 = 2.0 ** -80
 
@@ -243,8 +244,8 @@ def fixtures():
         sphere(0.1, "sphere_pole_straddle", "the great circle with range [0.1, 0.1 + 2 pi]: no uniform sample "
                                             "hits a pole, so the poles become samples of their own"),
         sphere(0.1, "sphere_pole_miss", "the circle in the plane y = 1e-7 m with range [0.1, 0.1 + 2 pi]: it "
-                                        "misses both poles by more than the tolerance and by less than the "
-                                        "smallest step, so refinement cannot converge there (REQ-003)", 1e-7),
+                                        "misses both poles by ten times the tolerance, where the azimuth turns by "
+                                        "nearly half a period within a millionth of the curve", 1e-7),
         slit(),
         cone(),
         torus(),
@@ -544,7 +545,7 @@ def m_sweep(S, C, rng, reversed_, ref):
             turned |= bool(stack) and any(lsing[i] and periods[i] is not None for i in range(2))
             continue
         best = larger(out.max_dev, dm)
-        if r.depth >= MAX_DEPTH or tm == lt or tm == r.t:
+        if len(out.t) + len(stack) >= MAX_SEGMENTS or r.depth >= MAX_DEPTH or tm == lt or tm == r.t:
             raise Fail("Tolerance", best)
         try:
             m = m_sample(S, C, tm, r.depth + 1)
@@ -938,7 +939,7 @@ def o_sweep(S, C, rng, reversed_, ref):
             L = {"t": r["t"], "q": r["q"], "uv": ruv, "sing": r["sing"]}
             turned = turned or bool(stack) and any(z and p is not None for z, p in zip(r["sing"], periods))
             continue
-        if r["depth"] >= MAX_DEPTH or tm == L["t"] or tm == r["t"]:
+        if len(ts) + len(stack) >= MAX_SEGMENTS or r["depth"] >= MAX_DEPTH or tm == L["t"] or tm == r["t"]:
             raise OFail("Tolerance", max(max_dev, dm))
         m = sample(tm)
         assert clear(m["d"], tol, "midpoint sample distance")

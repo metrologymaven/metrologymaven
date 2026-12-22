@@ -347,6 +347,12 @@ pub fn special_positions(r: &mut Report) -> Res<()> {
         Shape::Slit(17.0, -PI, FRAC_PI_2),
         Shape::Pin(530.0, 600.0, PI / 6.0, 0.0),
     ];
+    // Cut beside a pole: a circle 1e-4 mm from it and more, and one round it.
+    for miss in [0.0, 1e-4, 1e-2] {
+        shapes.push(Shape::Cut(17.0, miss, FRAC_PI_2, 0.0));
+        shapes.push(Shape::Cut(17.0, 17.0 * (PI / 6.0).cos() + miss, PI / 6.0, 0.0));
+    }
+    shapes.push(Shape::Cut(17.0, 16.99, 0.0, 0.0));
     for tilt in angles {
         for lean in angles {
             shapes.extend([Shape::Ball(17.0, tilt, lean), Shape::Pin(5.0, 12.0, tilt, lean)]);

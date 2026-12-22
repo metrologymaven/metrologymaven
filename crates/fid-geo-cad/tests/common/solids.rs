@@ -151,6 +151,9 @@ pub enum Shape {
     /// Ball on z whose only edge is an arc of its meridian y = 0, between two angles from +x
     /// towards +z (radians). Beyond a right angle the arc runs through a pole.
     Slit(f64, f64, f64),
+    /// Ball cut off above a height, by one circle and without a seam: radius, height, and the tilt
+    /// and lean of the ball's surface axis. The circle passes the pole at `r cos(tilt)`.
+    Cut(f64, f64, f64, f64),
     /// The half `y >= 0` of a pointed cone: bottom radius, height. No seam; two edges and both
     /// ends of the round face meet at the apex.
     HalfCone(f64, f64),
@@ -179,6 +182,15 @@ impl Shape {
             Shape::Cylinder(r, h) => r * q + h * d[2].max(0.0),
             Shape::Cone(r, t, h) => (r * q).max(t * q + h * d[2]),
             Shape::Sphere(r) | Shape::Ball(r, ..) | Shape::Whole(r) | Shape::Slit(r, ..) => r,
+            Shape::Cut(r, h, ..) => {
+                // The farthest point of the ball, or else of the circle.
+                let rim = (r * r - h * h).sqrt();
+                if r * d[2] <= h {
+                    r
+                } else {
+                    rim * q + h * d[2]
+                }
+            }
             Shape::HalfCone(r, h) => (r * if d[1] > 0.0 { q } else { d[0].abs() }).max(h * d[2]),
             Shape::Torus(m, r) => m * q + r,
             Shape::Fillet4(a, b, c, r, _) => {
@@ -235,6 +247,18 @@ impl Shape {
             Shape::Cylinder(r, h) => polygon([rho, z], &[[0.0, 0.0], [r, 0.0], [r, h], [0.0, h]]),
             Shape::Cone(r, t, h) => polygon([rho, z], &[[0.0, 0.0], [r, 0.0], [t, h], [0.0, h]]),
             Shape::Sphere(r) | Shape::Ball(r, ..) | Shape::Whole(r) | Shape::Slit(r, ..) => len(p) - r,
+            Shape::Cut(r, h, ..) => {
+                let (l, rim) = (len(p), (r * r - h * h).sqrt());
+                if l <= r && z <= h {
+                    (l - r).max(z - h)
+                } else if l > 0.0 && z * r <= h * l && l > r {
+                    l - r
+                } else if rho <= rim {
+                    z - h
+                } else {
+                    (rho - rim).hypot(z - h)
+                }
+            }
             Shape::HalfCone(r, h) => {
                 let cone = polygon([rho, z], &[[0.0, 0.0], [r, 0.0], [0.0, h]]);
                 if y < 0.0 {
@@ -327,6 +351,7 @@ impl Shape {
             Shape::Sphere(r) => b.ball(r, [0.0, 0.0])?,
             Shape::Ball(r, tilt, lean) => b.ball(r, [tilt, lean])?,
             Shape::Slit(r, from, to) => b.slit(r, [from, to])?,
+            Shape::Cut(r, h, tilt, lean) => b.cut_ball(r, h, [tilt, lean])?,
             Shape::HalfCone(r, h) => b.half_cone(r, h, 0.0, 0.0)?,
             Shape::Whole(r) => {
                 let s = b.leaning_sphere([0.0; 3], r, [0.0, 0.0])?;
@@ -711,6 +736,17 @@ impl Topo {
         let arc = self.arc([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0], r, range, s, n)?;
         let sf = self.leaning_sphere([0.0; 3], r, [0.0, 0.0])?;
         self.face(sf, Same, &[vec![(arc, Same), (arc, Reversed)]], None);
+        Ok(())
+    }
+
+    fn cut_ball(&mut self, r: f64, h: f64, axis: [f64; 2]) -> Res<()> {
+        let (o, z, x) = ([0.0, 0.0, h], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let rim = (r * r - h * h).sqrt();
+        let v = self.vertex([rim, 0.0, h]);
+        let c = self.arc(o, z, x, rim, [0.0, TAU], v, v)?;
+        self.plane(o, z, x, &[vec![(c, Same)]])?;
+        let sf = self.leaning_sphere([0.0; 3], r, axis)?;
+        self.face(sf, Same, &[vec![(c, Reversed)]], None);
         Ok(())
     }
 

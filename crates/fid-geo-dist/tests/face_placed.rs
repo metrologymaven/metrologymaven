@@ -492,3 +492,36 @@ fn beside_the_pole_of_a_corner_sphere() {
     };
     none(shape, &faults(shape, &places, &mut points));
 }
+
+/// Balls cut by a plane that passes beside a pole of their surface, from nothing to 0.3 mm away,
+/// and with a small flat round it. A circle that misses a pole by 1e-5 mm to some micrometres was
+/// refused: its azimuth turns by half a period within a millionth of its length.
+#[test]
+fn balls_cut_beside_a_pole() {
+    let r = 17.0;
+    let mut shapes = Vec::new();
+    for tilt in [FRAC_PI_2, FRAC_PI_6] {
+        for miss in [0.0, 1e-7, 1e-6, 9e-6, 1.1e-5, 1e-4, 1e-3, 1e-2, 0.3] {
+            for lean in [0.0, 0.7] {
+                shapes.extend([miss, -miss].map(|m| Shape::Cut(r, r * tilt.cos() + m, tilt, lean)));
+            }
+        }
+    }
+    for tilt in [0.0, PI] {
+        shapes.extend([1e-4, 1e-2, 1.0, 30.0].map(|cut| Shape::Cut(r, r - cut, tilt, 0.0)));
+    }
+    let places: Vec<Place> = [IDENTITY, SKEW].into_iter().chain(turns(3)).collect();
+    let mut rng = Rng::new("dist-cut");
+    for shape in shapes {
+        let Shape::Cut(_, _, tilt, lean) = shape else { unreachable!() };
+        let pole = [tilt.sin() * lean.cos(), tilt.sin() * lean.sin(), tilt.cos()].map(|x| x * r);
+        let mut points = || {
+            let mut out: Vec<[f64; 3]> = (0..12).map(|_| rng.point(shape.local_box(), 5.0)).collect();
+            for size in [1.0, 1e-2, 1e-3, 1e-4] {
+                out.extend((0..3).map(|_| pole.map(|x| x + rng.within(-size, size))));
+            }
+            out
+        };
+        none(shape, &faults(shape, &places, &mut points));
+    }
+}

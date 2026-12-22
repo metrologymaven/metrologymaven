@@ -398,12 +398,26 @@ fn pole_between_samples_is_a_sample() {
     assert_eq!(p.charts[0].loop_periods, vec![Some([0, 0])]);
 }
 
+/// The circle misses both poles by ten times the tolerance. It was refused at the depth limit.
 #[test]
-fn pole_missed_between_samples_fails_at_the_depth_limit() {
+fn a_pole_missed_between_samples_is_resolved() {
     let (body, p) = check_fixture("sphere_pole_miss");
+    let Ok(TrimCurve::Derived { uv, t, .. }) = &p.curves[coedge(&body, "c-meridian").index()] else {
+        panic!("{:?}", p.curves)
+    };
+    assert!(t.len() < 2000, "{}", t.len());
+    assert!(uv.windows(2).all(|w| (w[1][0] - w[0][0]).abs() < core::f64::consts::FRAC_PI_2));
+    assert_eq!(p.charts[0].loop_periods, vec![Some([0, 0])]);
+}
+
+/// REQ-003: a tolerance that no 2^16 segments reach.
+#[test]
+fn the_number_of_segments_is_bounded() {
+    let body = build("sphere_pole_miss");
+    let p = derive_pcurves(&body, 1e-14).unwrap();
     match &p.curves[coedge(&body, "c-meridian").index()] {
         Err(PcurveError::PcurveFailed { reason: FailReason::Tolerance, best_deviation_m, .. }) => {
-            assert!(*best_deviation_m > DEFAULT_TOL_M)
+            assert!(*best_deviation_m > 1e-14)
         }
         r => panic!("{r:?}"),
     }

@@ -1,5 +1,5 @@
 {
- "description": "the circle in the plane y = 1e-7 m with range [0.1, 0.1 + 2 pi]: it misses both poles by more than the tolerance and by less than the smallest step, so refinement cannot converge there (REQ-003)",
+ "description": "the circle in the plane y = 1e-7 m with range [0.1, 0.1 + 2 pi]: it misses both poles by ten times the tolerance, where the azimuth turns by nearly half a period within a millionth of the curve",
  "license": "CC-BY-4.0",
  "body_id": "5fe05fe05fe05fe05fe05fe05fe05fe0",
  "vertices": [

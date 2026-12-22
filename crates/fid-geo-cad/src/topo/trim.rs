@@ -19,7 +19,7 @@
 //!   the spec's Design): the 17 parameters `t0 + ((t1 - t0) k) / 16` (`k = 16`: `t1`), then a
 //!   left-to-right stack; a chord `(L, R)` is accepted when the surface image of its uv midpoint
 //!   lies within `tol_m / 4` of the surface image of the pcurve at `(t_L + t_R) * 0.5`;
-//!   otherwise that parameter is inserted, at most `MAX_DEPTH` = 12 levels deep
+//!   otherwise that parameter is inserted, at most `FLATTEN_DEPTH` = 12 levels deep
 //!   ([`Undecidable::Flatten`] beyond). [`TrimIndex::build`] flattens at
 //!   [`DEFAULT_FLATTEN_TOL_M`]; [`classify_uv`] re-flattens a face that has NURBS pcurves when
 //!   `tol_m / 4` differs. A point classified Inside or Outside is farther than `tol_m` from the
@@ -229,7 +229,7 @@ use super::geom::{Curve2, SurfaceDef};
 use super::model::{Body, CoedgeIx, FaceIx, LoopIx, Sense};
 use super::pcurve::{
     dist3, floor, grid, hypot, larger, pcurve_point, FaceChart, FailReason, PcurveError, Pcurves, Surf, TrimCurve,
-    DEFAULT_TOL_M, MAX_DEPTH,
+    DEFAULT_TOL_M,
 };
 
 pub mod exact;
@@ -242,6 +242,8 @@ pub const DEFAULT_FLATTEN_TOL_M: f64 = DEFAULT_TOL_M / 4.0;
 pub const FLATTEN_INITIAL: usize = 16;
 /// Added to `pi/2 - |v|` as a bound of `cos v`: `2^-50`, for the rounding of `v` and of `pi/2`.
 const POLE_COS: f64 = 1.0 / 1_125_899_906_842_624.0;
+/// Bisection depth of an imported NURBS pcurve below its initial segments.
+const FLATTEN_DEPTH: u32 = 12;
 /// Largest distance in space between the two uses of a seam or slit when one of them is
 /// imported (metres) \[unverified as a survey of CAD writers\].
 pub const SEAM_GAP_M: f64 = 1e-5;
@@ -703,7 +705,7 @@ fn flatten(
     let at = |t: f64| pcurve_point(p, t).map_err(|_| Undecidable::ImportedEval { coedge });
     let fail = Undecidable::Flatten { coedge };
     let n = FLATTEN_INITIAL;
-    let mut stack: Vec<(f64, [f64; DIM], u32)> = Vec::with_capacity(n + 2 * MAX_DEPTH as usize + 1);
+    let mut stack: Vec<(f64, [f64; DIM], u32)> = Vec::with_capacity(n + 2 * FLATTEN_DEPTH as usize + 1);
     // Push right to left so the left-most chord is processed first.
     for k in 0..n {
         let j = if reversed { k } else { n - k };
@@ -726,7 +728,7 @@ fn flatten(
             left = (tr, uvr);
             continue;
         }
-        if depth >= MAX_DEPTH || tm == left.0 || tm == tr {
+        if depth >= FLATTEN_DEPTH || tm == left.0 || tm == tr {
             return Err(fail);
         }
         stack.push((tr, uvr, depth + 1));
