@@ -51,11 +51,14 @@ Renders the shared envelope for the terminal: exactly one envelope on stdout und
 - **REQ-AUTO.CLI.OUT-006** When `--json` or `--si` is given, the CLI shall write the numbers of a result as the command gave them, in SI.
 - **REQ-AUTO.CLI.OUT-007** If neither the result schema, nor a unit beside the number, nor the name of its member says what a number is, then the CLI shall show it unchanged.
 - **REQ-AUTO.CLI.OUT-008** Without `--json`, when standard output is a terminal, the CLI shall show a result as lines of "what: value" and each list of objects as a table, by one rule for all commands; when it is a pipe or a file, the CLI shall write the text of REQ-004 with the result as one line of JSON.
-- **REQ-AUTO.CLI.OUT-009** A table shall have the names of the entries first, shall leave out digests, and shall leave out IDs unless nothing else names the entries or `--show-ids` is given; entries that have the same name shall have their ID; if it leaves out an ID, the CLI shall say how to see it. A single answer shall have its IDs whole.
-- **REQ-AUTO.CLI.OUT-010** If a table is wider than the terminal, then the CLI shall say once below it what is the same for all entries, and if it is still too wide, show each entry as a block of lines.
-- **REQ-AUTO.CLI.OUT-011** When a command has made something at a terminal, the last line shall be a command that takes the ID of that thing, if there is one, as it is typed.
-- **REQ-AUTO.CLI.OUT-012** A refusal of a path shall name the approved folders by their handles, and a refusal of a command that a person has to confirm shall say how to confirm it, or that this program cannot ask a person yet.
-- **REQ-AUTO.CLI.OUT-013** No text of a result shall make a line, a column or a control sequence of its own at a terminal.
+- **REQ-AUTO.CLI.OUT-009** A table shall have the names of the entries first and shall leave out IDs and digests, unless `--show-ids` is given; entries without a name, or with the name of another entry, shall have their ID. If a table leaves out an ID or a digest, the CLI shall say how to see it. Wherever an ID or a digest is shown, it shall be whole.
+- **REQ-AUTO.CLI.OUT-010** If a table is wider than the terminal, then the CLI shall say once below it what is the same for all entries, and if it is still too wide, show each entry as a block of lines. What does not fit in a cell shall be shown below the table under the names of its entries, never only counted.
+- **REQ-AUTO.CLI.OUT-011** When a command has made something at a terminal, the last line shall be a command that takes the ID of that thing, if there is one that runs without a person who confirms it, as it is typed, with the `--project` that was typed. No command shall be proposed for an ID that was given in the call, or after a command that takes something away.
+- **REQ-AUTO.CLI.OUT-012** A refusal of a path or of a folder that is not approved shall name the approved folders by their handles, and a refusal of a command that a person has to confirm shall say how to confirm it, or that this program cannot ask a person yet.
+- **REQ-AUTO.CLI.OUT-013** No text of a result shall make a line, a column, a control sequence or a sign that does not show at a terminal: each line of a longer text shall have a mark before it, and a text with several blanks together shall stand in quotation marks.
+- **REQ-AUTO.CLI.OUT-014** If nothing was written because the call was a dry run, whether by the flag or by a parameter of the command, then the CLI shall say so and shall not say that it is done; if the dry run does not know what it would write, the CLI shall say that.
+- **REQ-AUTO.CLI.OUT-015** When an answer at a terminal has a number that is not whole and has no unit, the CLI shall say that such numbers are as stored, in SI.
+- **REQ-AUTO.CLI.OUT-016** When a list goes on in another page, the CLI shall say so at a terminal, with the flag and the token that get it.
 
 ## Acceptance criteria
 
@@ -69,9 +72,13 @@ Renders the shared envelope for the terminal: exactly one envelope on stdout und
 - **AC-8** Given the `fid` program and a point set typed in mm, then the readable text of its value has the typed numbers with mm, and with `--si` metres.
 - **AC-9** Given a list of two named elements, when it is shown at a terminal, then it is a table with the names first, lengths in mm and no ID, and the last line names `--show-ids`; with `--show-ids` the IDs are whole.
 - **AC-10** Given the same list at a narrow terminal, then the column with one value for all is said once below, and at a narrower one each element is a block.
-- **AC-11** Given the `fid` program at a terminal, when a part is created, then its ID is whole and the last line is `fid project create-revision --part <that ID> --label <label>`; in a pipe the result is one line of JSON.
-- **AC-12** (error path) Given a name with a line break, an escape sequence and a mark that turns the text, then none of them reaches the terminal.
-- **AC-13** (error path) Given a raw path of a script, then the refusal names the approved folders as `root:` handles; given `--confirm-human` where nobody can be asked, then the refusal says that.
+- **AC-11** Given the `fid` program at a terminal, when a part is created, then its ID is whole and the last line is `fid project create-revision --part <that ID> --label <label>`; when a revision is created, the part is not proposed again; in a pipe the result is one line of JSON.
+- **AC-12** (error path) Given a name with a line break, an escape sequence, a mark that turns the text, one that does not show, or a row of blanks, then none of them reaches the terminal as such; given a text of three lines, each has the mark.
+- **AC-13** (error path) Given a raw path in a call that no person has confirmed, or a folder that is not approved, then the refusal names the approved folders as `root:` handles; given `--confirm-human` where nobody can be asked, then the refusal says that.
+- **AC-14** (error path) Given a committed answer with `dry_run: true`, then the first line is "Dry run: nothing was written."; given a dry run without events, the next line says that the command does not say what it would write.
+- **AC-15** Given a radius of 0.0127 without a unit, also as its bits, then it is shown as 0.0127 and a line says that it is in metres as stored; given whole numbers and lengths in mm only, there is no such line.
+- **AC-16** Given a list with the token of a next page, then a line has `--page-token` and the token, and no line proposes it as the next command.
+- **AC-17** Given `fid settings list-values` at a terminal, then the approved folders are listed below the table under `bus.fs_roots`.
 
 ## Design
 
