@@ -44,6 +44,7 @@ updated: 2026-12-15
 - **REQ-CORE.BUS.PIPE.STAGE-007** When a W-class invocation lists R1 result digests in `consumed_r1`, the bus shall copy them into the entry's input digests.
 - **REQ-CORE.BUS.PIPE.STAGE-008** When `dry_run` is set, the bus shall run every stage up to and including the effects check, return the events it would commit, and commit nothing.
 - **REQ-CORE.BUS.PIPE.STAGE-015** Where a handler declares that its answer holds for a dry run, the bus shall return that answer with the events; otherwise it shall return none, because the answer can name IDs that the real run would not give.
+- **REQ-CORE.BUS.PIPE.STAGE-016** When the parameters of a command that can write have `dry_run` with the value true, the bus shall treat the call as one with the flag `dry_run`, for every command; a value that is neither true nor false shall be a `validation` error.
 - **REQ-CORE.BUS.PIPE.STAGE-012** When `dry_run` is set, a handler of class W1, W2, W3 or X1 shall have no effect but the events and the result it returns.
 - **REQ-CORE.BUS.PIPE.STAGE-009** When `run_handlers_as_system` is called by a `system` principal, the bus shall run validate, precondition, handler and effects check for each listed command against the given state view and return the events without committing; any other principal shall get a `policy` error.
 - **REQ-CORE.BUS.PIPE.STAGE-010** The bus shall add no more than 1 ms median overhead per R0 command, measured over 10,000 calls of a no-op R0 command on reference hardware [unverified until measured].
