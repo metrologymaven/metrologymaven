@@ -4,6 +4,7 @@ use crate::store::Rules;
 use crate::DecError;
 use fid_kdec::rule::{DecError as RuleError, DecisionRule, RuleParams, RuleRef};
 use fid_kdec::Catalog;
+use fid_unc::model_store::AuthorKind;
 use fid_unc::results::{Basis, Characteristic, Dialect, ResultFacts};
 
 /// The tag of the dialect defaults.
@@ -95,8 +96,8 @@ impl RuleBook {
 pub struct Resolution {
     /// The rule, with the level that gave it. `None`: the result cannot be decided.
     pub rule: Option<(RuleRef, Level)>,
-    /// The rule was chosen by an agent or a script, and no person has adopted it.
-    pub proposal: bool,
+    /// Who chose it for the characteristic or the plan.
+    pub author_kind: Option<AuthorKind>,
 }
 
 /// The rule for `result`.
@@ -111,10 +112,10 @@ pub fn resolve_for(rules: &Rules, characteristic: &Characteristic, transcribed: 
         (rules.plan_default(&characteristic.id), Level::PlanDefault),
     ] {
         if let Some(b) = binding {
-            return Ok(Resolution { rule: Some((b.rule.clone(), level)), proposal: b.is_proposal() });
+            return Ok(Resolution { rule: Some((b.rule.clone(), level)), author_kind: Some(b.author_kind) });
         }
     }
-    let chosen = |rule: RuleRef, level| Resolution { rule: Some((rule, level)), proposal: false };
+    let chosen = |rule: RuleRef, level| Resolution { rule: Some((rule, level)), author_kind: None };
     if let Some(rule) = rules.tenant_default() {
         return Ok(chosen(rule.clone(), Level::TenantDefault));
     }
@@ -125,6 +126,6 @@ pub fn resolve_for(rules: &Rules, characteristic: &Characteristic, transcribed: 
     };
     Ok(match fixed {
         Some((rule, level)) => chosen(RuleRef::parse(rule)?, level),
-        None => Resolution { rule: None, proposal: false },
+        None => Resolution { rule: None, author_kind: None },
     })
 }

@@ -214,7 +214,7 @@ const CERT: &str = r#"{"char":"C-001","U":"0.004","k":"2","unit":"mm","source":"
 fn decl_ac1_a_declaration_is_a_uec1_statement_with_its_author() {
     let mut w = World::default();
     let r = w.declare(CERT).unwrap();
-    assert_eq!((text(&r, "class"), at(&r, "proposal")), ("UEC-1", &CValue::Bool(false)));
+    assert_eq!((text(&r, "class"), text(&r, "by"), text(&r, "author_kind")), ("UEC-1", "alice", "human"));
     let declared = w.declarations.get("C-001").unwrap();
     let s = &declared.statement;
     assert_eq!((s.class(), s.method(), s.unit()), (EvidenceClass::Uec1, Some(Method::Declared), Some("si:m")));
@@ -279,12 +279,13 @@ fn an_angle_in_degrees_and_a_name_with_spaces() {
 }
 
 #[test]
-fn decl_ac4_what_an_agent_or_a_script_declares_is_a_proposal() {
+fn decl_ac4_what_an_agent_or_a_script_declares_names_it() {
     for (kind, branch) in [(PrincipalKind::Agent, AGENT_BRANCH), (PrincipalKind::Script, MAIN)] {
         let mut w = World::default();
         let r = w.run(&principal(kind, "helper"), branch, DECLARE_UNCERTAINTY, CERT).unwrap();
-        assert_eq!(at(&r, "proposal"), &CValue::Bool(true));
+        assert_eq!((text(&r, "by"), text(&r, "author_kind")), ("helper", kind.as_str()));
         let p = w.declarations.get("C-001").unwrap().statement.provenance().clone();
+        // The stored form keeps the member that tells a statement of no person from one of a person.
         assert!(p.proposal && p.adopted_by.is_none());
         let other = if branch == MAIN { AGENT_BRANCH } else { MAIN };
         let refused = w.run(&principal(kind, "helper"), other, DECLARE_UNCERTAINTY, CERT).unwrap_err();
@@ -435,39 +436,48 @@ fn a_declaration_never_replaces_an_evaluated_uncertainty() {
     }
 }
 
-/// D-118: a declaration of a script takes the place of nothing that a person declared or that was calculated. It is
-/// shown beside it.
+/// D-118 rule 1 with D-072: the last declaration counts, whoever made it. What it took the place of stays visible with
+/// its author, and a much smaller uncertainty says so.
 #[test]
-fn a_declared_proposal_pushes_nothing_aside() {
+fn a_declaration_counts_the_same_whoever_makes_it() {
     let mut w = World::default();
     let bot = principal(PrincipalKind::Script, "bot");
     let of = |c: &str, u: &str| format!(r#"{{"char":"{c}","U":"{u}","unit":"um","source":"s"}}"#);
-    let script = |w: &mut World, c: &str| w.run(&bot, MAIN, DECLARE_UNCERTAINTY, &of(c, "0.1")).unwrap();
-    // Without anything else a proposal is what there is.
-    assert_eq!(at(&script(&mut w, "C-R0"), "in_force"), &CValue::Bool(true));
+    let script = |w: &mut World, c: &str, u: &str| w.run(&bot, MAIN, DECLARE_UNCERTAINTY, &of(c, u)).unwrap();
+    let warned = |v: &CValue| if let CValue::Arr(all) = at(v, "warnings") { !all.is_empty() } else { panic!() };
     let first = w.declare(&of("C-R0", "5")).unwrap();
-    assert!(!text(&first, "supersedes").is_empty());
-    let second = script(&mut w, "C-R0");
-    assert_eq!(at(&second, "in_force"), &CValue::Bool(false));
-    let CValue::Obj(o) = &second else { panic!() };
-    assert!(!o.contains_key("supersedes"));
+    assert!(!warned(&first));
+    let second = script(&mut w, "C-R0", "0.1");
+    assert_eq!(text(&second, "supersedes"), text(&first, "statement_digest"));
     let e = w.read(EXPLAIN_RESULT, r#"{"result":"R0"}"#).unwrap();
-    assert_eq!((text(at(&e, "method"), "U"), text(at(&e, "proposed"), "U")), ("5e-6", "1e-7"));
-    // The 3 um that a program calculated which is not released stays as well.
-    script(&mut w, "C-R3");
+    for (answer, before) in [(&second, at(&second, "replaced")), (&e, at(&e, "replaced"))] {
+        assert!(warned(answer));
+        assert_eq!((text(before, "U"), text(before, "by"), text(before, "author_kind")), ("5e-6", "alice", "human"));
+    }
+    let method = at(&e, "method");
+    assert_eq!((text(method, "U"), text(method, "by"), text(method, "author_kind")), ("1e-7", "bot", "script"));
+    // Not every smaller one: 3 um after 5 um is a normal change, and a larger one never is a reason.
+    w.declare(&of("C-R0", "5")).unwrap();
+    assert!(!warned(&script(&mut w, "C-R0", "3")) && !warned(&script(&mut w, "C-R0", "30")));
+    // The k counts: 5 um with k = 10 has half the standard uncertainty of 2.1 um with k = 2.
+    w.declare(&of("C-R1", "2.1")).unwrap();
+    let k = r#"{"char":"C-R1","U":"5","k":"10","unit":"um","source":"s"}"#;
+    assert!(warned(&w.declare(k).unwrap()));
+    // What a program calculated that is not released gives way, and what one evaluated goes before; both are shown.
+    script(&mut w, "C-R3", "0.1");
     let e = w.read(EXPLAIN_RESULT, r#"{"result":"R3"}"#).unwrap();
-    assert_eq!((text(at(&e, "method"), "U"), text(at(&e, "proposed"), "U")), ("3e-6", "1e-7"));
-    // The events alone give the same, and a person ends the matter.
+    assert_eq!((text(at(&e, "method"), "U"), text(at(&e, "calculated_not_used"), "U")), ("1e-7", "3e-6"));
+    assert!(warned(&e));
+    script(&mut w, "C-R2", "0.1");
+    let e = w.read(EXPLAIN_RESULT, r#"{"result":"R2"}"#).unwrap();
+    assert_eq!((text(at(&e, "method"), "method"), text(at(&e, "declared_not_used"), "U")), ("MCM", "1e-7"));
+    assert!(!warned(&e));
     let (outcome, again) = replay(&Declarations::default(), &catalogue(), &w.journal.events);
     assert_eq!((outcome, &again), (ReplayOutcome::Identical, &w.declarations));
-    w.declare(&of("C-R0", "2")).unwrap();
-    let e = w.read(EXPLAIN_RESULT, r#"{"result":"R0"}"#).unwrap();
-    let CValue::Obj(o) = &e else { panic!() };
-    assert!(text(at(&e, "method"), "U") == "2e-6" && !o.contains_key("proposed"));
 }
 
-/// Earlier versions let a script's declaration take the place of a person's, so the next one named that as superseded.
-/// Such journals still load, and by the rules of today: person, script, person; and person, script, script.
+/// Two earlier versions wrote other chains: each named the one before, or what a script declared after a person named
+/// none and the next one named that of the person. Such journals still load, and the last declaration counts.
 #[test]
 fn journals_of_earlier_versions_still_load() {
     let of = |u: &str| format!(r#"{{"char":"C-R0","U":"{u}","unit":"um","source":"s"}}"#);
@@ -480,45 +490,52 @@ fn journals_of_earlier_versions_still_load() {
             true => w.declare(&of("2")).unwrap(),
             false => w.run(&bot, MAIN, DECLARE_UNCERTAINTY, &of("0.2")).unwrap(),
         };
-        // Each event as it was written then: it names the one before.
-        let mut before: Option<fid_types::Digest> = None;
-        let mut old = Vec::new();
-        for bytes in &w.journal.events {
-            let CValue::Obj(mut event) = parse(bytes).unwrap() else { panic!() };
-            let CValue::Obj(statement) = &event["statement"] else { panic!() };
-            let made = to_canonical_bytes(&CValue::Obj(statement.clone())).unwrap();
-            let mut parts = UncertaintyStatement::parse_canonical(&made).unwrap().to_parts();
-            parts.provenance.supersedes = before;
-            let made = UncertaintyStatement::new(parts).unwrap();
-            before = Some(made.digest());
-            event.insert("statement".into(), parse(made.canonical_json()).unwrap());
-            old.push(to_canonical_bytes(&CValue::Obj(event)).unwrap());
+        for beside in [false, true] {
+            let (mut before, mut of_person): (Option<fid_types::Digest>, Option<fid_types::Digest>) = (None, None);
+            let mut old = Vec::new();
+            for bytes in &w.journal.events {
+                let CValue::Obj(mut event) = parse(bytes).unwrap() else { panic!() };
+                let CValue::Obj(statement) = &event["statement"] else { panic!() };
+                let made = to_canonical_bytes(&CValue::Obj(statement.clone())).unwrap();
+                let mut parts = UncertaintyStatement::parse_canonical(&made).unwrap().to_parts();
+                let person = !parts.provenance.proposal;
+                parts.provenance.supersedes = match (beside, person) {
+                    (false, _) => before,
+                    (true, true) => of_person,
+                    (true, false) => None,
+                };
+                let made = UncertaintyStatement::new(parts).unwrap();
+                before = Some(made.digest());
+                of_person = if person { before } else { of_person };
+                event.insert("statement".into(), parse(made.canonical_json()).unwrap());
+                old.push(to_canonical_bytes(&CValue::Obj(event)).unwrap());
+            }
+            let (outcome, state) = replay(&Declarations::default(), &catalogue(), &old);
+            assert_eq!(outcome, ReplayOutcome::Identical, "{last_is_a_person} {beside}");
+            let u = state.get("C-R0").unwrap().statement.expanded().unwrap().value;
+            assert_eq!(u, if last_is_a_person { 2e-6 } else { 2e-7 });
+            // One that names a statement nobody made before is still refused.
+            if last_is_a_person || !beside {
+                old.swap(0, 2);
+                assert_eq!(replay(&Declarations::default(), &catalogue(), &old).0, ReplayOutcome::Divergent);
+            }
         }
-        let (outcome, state) = replay(&Declarations::default(), &catalogue(), &old);
-        assert_eq!(outcome, ReplayOutcome::Identical, "{last_is_a_person}");
-        let u = |s: &UncertaintyStatement| s.expanded().unwrap().value;
-        let in_force = u(&state.get("C-R0").unwrap().statement);
-        let proposed = state.proposed("C-R0").map(u);
-        assert_eq!((in_force, proposed), if last_is_a_person { (2e-6, None) } else { (5e-6, Some(2e-7)) });
-        // Anything else is still refused.
-        old.swap(1, 2);
-        assert_eq!(replay(&Declarations::default(), &catalogue(), &old).0, ReplayOutcome::Divergent);
     }
 }
 
-/// A script's 0.1 um goes before the uncertainty that the results file claims, which is shown beside it. A person who
-/// declares one has seen the file.
+/// A declaration goes before the uncertainty that the results file claims, which is shown beside it.
 #[test]
-fn a_proposal_does_not_hide_a_claimed_uncertainty() {
+fn a_declaration_does_not_hide_a_claimed_uncertainty() {
     let of = r#"{"char":"C-R1","U":"0.1","unit":"um","source":"s"}"#;
-    let mut w = World::default();
     let claimed = Project.result("R1").unwrap().statement.unwrap();
     assert!(claimed.is_claimed());
-    w.run(&principal(PrincipalKind::Script, "bot"), MAIN, DECLARE_UNCERTAINTY, of).unwrap();
-    let now = |w: &World| w.declarations.in_force(&Project.result("R1").unwrap()).unwrap();
-    assert_eq!((now(&w).statement.expanded().unwrap().value, now(&w).not_used), (1e-7, Some(claimed)));
-    w.declare(of).unwrap();
-    assert_eq!(now(&w).not_used, None);
+    for kind in [PrincipalKind::Script, PrincipalKind::Human] {
+        let mut w = World::default();
+        w.run(&principal(kind, "someone"), MAIN, DECLARE_UNCERTAINTY, of).unwrap();
+        let now = w.declarations.in_force(&Project.result("R1").unwrap()).unwrap();
+        assert_eq!((now.statement.expanded().unwrap().value, &now.replaced), (1e-7, &Some(claimed.clone())));
+        assert!(now.not_used.is_none() && now.much_smaller());
+    }
 }
 
 /// 1 in is 0.0254 m exactly; a limit in degrees has no exact decimal.

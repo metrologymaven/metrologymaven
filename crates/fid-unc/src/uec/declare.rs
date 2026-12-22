@@ -2,7 +2,7 @@
 
 use super::{token, UecError};
 use crate::model_store::AuthorKind;
-use crate::results::{Quantity, ResultFacts};
+use crate::results::{Quantity, ResultFacts, Results};
 use fid_bus::unit::{normalise, AuthoredLiteral};
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
 use fid_kci::kci::sha256_digest;
@@ -13,7 +13,7 @@ use fid_num::kdec::Decimal;
 use fid_registry::QuantityCatalogue;
 use fid_replay::ReplayOutcome;
 use fid_types::Digest;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Longest source text, in characters.
 pub const MAX_SOURCE_CHARS: usize = 2000;
@@ -250,43 +250,50 @@ pub struct InForce {
     pub coverage_p: Option<f64>,
     /// For a declaration, that nobody gave its coverage factor.
     pub k_assumed: bool,
-    /// For a declaration, the calculated uncertainty that it goes before: a proposal, or one of a program that is
-    /// not released (D-108). For a declared proposal also one that the results file claims. Whoever shows the declared one
-    /// has to show this one too, so that nobody picks the smaller of two without a word.
+    /// For a declaration, the calculated uncertainty that it goes before, one of a program that is not released (D-108).
     pub not_used: Option<UncertaintyStatement>,
-    /// What an agent or a script declared after that, which nobody answers for.
-    pub proposed: Option<UncertaintyStatement>,
+    /// For a calculated uncertainty, the declaration that it goes before.
+    pub declared_not_used: Option<UncertaintyStatement>,
+    /// The uncertainty that it took the place of: an earlier one, or that of the results file.
+    pub replaced: Option<UncertaintyStatement>,
 }
 
-/// Whether nobody answers for `statement` yet.
-pub(crate) fn is_open(statement: &UncertaintyStatement) -> bool {
-    statement.provenance().proposal && statement.provenance().adopted_by.is_none()
+/// The standard uncertainty that a statement gives or that its `U` and `k` stand for.
+fn standard(s: &UncertaintyStatement) -> Option<f64> {
+    s.u_std().or_else(|| s.expanded().map(|e| e.value / e.k))
 }
+
+impl InForce {
+    /// Whether this uncertainty is less than half of one that it goes before: more than a new evaluation usually
+    /// changes. It says so and blocks nothing, whoever stated it (D-118 rule 1).
+    pub fn much_smaller(&self) -> bool {
+        let others = [&self.replaced, &self.not_used, &self.declared_not_used].into_iter().flatten();
+        let mut others = others.filter(|o| o.unit() == self.statement.unit()).filter_map(standard);
+        standard(&self.statement).is_some_and(|u| others.any(|other| 2.0 * u < other))
+    }
+
+    /// The sentence for [`Self::much_smaller`].
+    pub fn warnings(&self) -> Vec<String> {
+        self.much_smaller().then(|| MUCH_SMALLER_TEXT.to_owned()).into_iter().collect()
+    }
+}
+
+/// What [`InForce::warnings`] says.
+const MUCH_SMALLER_TEXT: &str = "This uncertainty is less than half of another one of the same result, which is shown with who stated it. Look at why before you rely on it.";
 
 /// The declarations of one branch, rebuilt from its committed events.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Declarations {
-    /// The last declaration that a person answers for, or the last one if there is none.
+    /// The last declaration.
     by_characteristic: BTreeMap<String, Declared>,
-    /// The last proposal since then.
-    proposed: BTreeMap<String, UncertaintyStatement>,
+    /// Every declaration of a characteristic, by its digest.
+    history: BTreeMap<String, BTreeSet<Digest>>,
     /// Every statement there was, also those that were superseded: a decision or a report names them.
     all: BTreeMap<Digest, UncertaintyStatement>,
 }
 
 impl Declarations {
-    /// The last proposal for `characteristic` since a person declared something.
-    pub fn proposed(&self, characteristic: &str) -> Option<&UncertaintyStatement> {
-        self.proposed.get(characteristic)
-    }
-
-    /// Whether a declaration like `new` takes the place of the one in force: a proposal does not take that of one
-    /// that a person answers for.
-    pub(super) fn replaces(&self, characteristic: &str, open: bool) -> bool {
-        !open || self.get(characteristic).is_none_or(|d| is_open(&d.statement))
-    }
-
-    /// The declaration in force for `characteristic`: a proposal only if no person has declared anything.
+    /// The declaration in force for `characteristic`: the last one, whoever made it (D-072).
     pub fn get(&self, characteristic: &str) -> Option<&Declared> {
         self.by_characteristic.get(characteristic)
     }
@@ -295,19 +302,14 @@ impl Declarations {
     pub fn restore(&mut self, event: &DeclareEvent) -> Result<(), UecError> {
         let before = self.get(event.characteristic()).map(|d| d.statement.digest());
         let supersedes = event.statement.provenance().supersedes;
-        let replaces = self.replaces(event.characteristic(), is_open(&event.statement));
-        // Earlier versions let a proposal name the declaration of a person as superseded, and the next one name that
-        // proposal. It is none the less.
-        let proposed = self.proposed(event.characteristic()).map(|p| p.digest());
-        if supersedes != before && supersedes != proposed && (replaces || supersedes.is_some()) {
-            return Err(UecError::BadEvent("the superseded statement is not the one in force"));
+        // Before D-072 the declaration of a script or an agent could stand beside that of a person. It then named none
+        // as superseded, or the next one named an earlier one than the last.
+        let beside = supersedes.is_none() && event.statement.provenance().proposal;
+        let known = self.history.get(event.characteristic());
+        let earlier = supersedes.is_some_and(|d| known.is_some_and(|all| all.contains(&d)));
+        if supersedes != before && !beside && !earlier {
+            return Err(UecError::BadEvent("the superseded statement is no earlier one of the characteristic"));
         }
-        if !replaces {
-            self.all.insert(event.statement.digest(), event.statement.clone());
-            self.proposed.insert(event.characteristic().to_owned(), event.statement.clone());
-            return Ok(());
-        }
-        self.proposed.remove(event.characteristic());
         let coverage_p = event.authored.coverage_p.as_deref().map(|p| above_zero(p, "coverage_p")).transpose()?;
         let declared = Declared {
             statement: event.statement.clone(),
@@ -316,59 +318,69 @@ impl Declarations {
             k_assumed: event.authored.k_assumed,
         };
         self.all.insert(event.statement.digest(), event.statement.clone());
+        self.history.entry(event.characteristic().to_owned()).or_default().insert(event.statement.digest());
         self.by_characteristic.insert(event.characteristic().to_owned(), declared);
         Ok(())
     }
 
-    /// The statement of `result`: its own evaluated one, unless that is a proposal or of a program that is not
-    /// released and a person declared another one, else the declaration for its characteristic, else its own claimed one, else UEC-0 with the reason of the project.
+    /// The statement of `result`: its own evaluated one, unless that is of a program that is not released and there is a
+    /// declaration, else the declaration for its characteristic, else its own claimed one, else UEC-0 with the reason of
+    /// the project. Who made it does not matter (D-072).
     pub fn statement_of(&self, result: &ResultFacts) -> Result<UncertaintyStatement, UecError> {
         self.in_force(result).map(|f| f.statement)
     }
 
     /// The uncertainty of `result`, by the same rule.
     pub fn in_force(&self, result: &ResultFacts) -> Result<InForce, UecError> {
+        // An earlier declaration is found here, an earlier calculated one by whoever has the results
+        // ([`Self::in_force_with`]).
+        let replaced = |s: &UncertaintyStatement| s.provenance().supersedes.and_then(|d| self.all.get(&d).cloned());
         let plain = |s: &UncertaintyStatement| InForce {
             statement: s.clone(),
             coverage_p: None,
             k_assumed: false,
             not_used: None,
-            proposed: self.proposed(&result.characteristic.id).cloned(),
+            declared_not_used: None,
+            replaced: replaced(s),
         };
-        // What a program that is not released calculated decides nothing, so it is no reason to pass over what a
-        // person states (D-108 rule 4).
+        // What a program that is not released calculated decides nothing, so it is no reason to pass over what somebody
+        // states (D-108 rule 4).
         let evaluated = |s: &UncertaintyStatement| {
             s.class() != EvidenceClass::Uec0 && !s.is_claimed() && !s.marks().contains(&Mark::KernelUnreleased)
         };
-        // Nobody answers for a proposal yet, so it does not push aside what a person states.
         let declared = self.get(&result.characteristic.id);
-        let stated = declared.is_some_and(|d| !is_open(&d.statement));
-        if let Some(own) = result.statement.as_ref().filter(|s| evaluated(s) && !(stated && is_open(s))) {
-            return Ok(plain(own));
-        }
-        // Nor does a declared proposal push aside what was calculated, whoever calculated it.
-        let calculated = |s: &&UncertaintyStatement| s.class() != EvidenceClass::Uec0 && !s.is_claimed();
-        if let (Some(own), Some(d), false) = (result.statement.as_ref().filter(calculated), declared, stated) {
-            return Ok(InForce { proposed: Some(d.statement.clone()), ..plain(own) });
+        if let Some(own) = result.statement.as_ref().filter(|s| evaluated(s)) {
+            let declared_not_used = declared.map(|d| d.statement.clone());
+            return Ok(InForce { declared_not_used, ..plain(own) });
         }
         if let Some(declared) = declared {
+            let of_file = result.statement.clone().filter(|s| s.class() != EvidenceClass::Uec0);
+            let (claimed, calculated) = of_file.map_or((None, None), |s| match s.is_claimed() {
+                true => (Some(s), None),
+                false => (None, Some(s)),
+            });
             return Ok(InForce {
                 statement: declared.statement.clone(),
                 coverage_p: declared.coverage_p,
                 k_assumed: declared.k_assumed,
-                proposed: self.proposed(&result.characteristic.id).cloned(),
-                // What a file claims is another statement of somebody. A person who declares one goes before it, but a
-                // proposal must not hide it.
-                not_used: result
-                    .statement
-                    .clone()
-                    .filter(|s| s.class() != EvidenceClass::Uec0 && !(s.is_claimed() && stated)),
+                not_used: calculated,
+                declared_not_used: None,
+                replaced: replaced(&declared.statement).or(claimed),
             });
         }
         if let Some(own) = &result.statement {
             return Ok(plain(own));
         }
         Ok(plain(&not_evaluated(result.missing)?))
+    }
+
+    /// [`Self::in_force`], with an earlier calculated uncertainty that the one in force took the place of.
+    pub fn in_force_with(&self, result: &ResultFacts, results: &dyn Results) -> Result<InForce, UecError> {
+        let mut out = self.in_force(result)?;
+        if let (None, Some(earlier)) = (&out.replaced, out.statement.provenance().supersedes) {
+            out.replaced = results.stored_statement(&earlier).map_err(UecError::Project)?;
+        }
+        Ok(out)
     }
 
     /// The statement with this digest, if one was declared or it says that nothing was evaluated.

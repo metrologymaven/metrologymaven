@@ -336,14 +336,14 @@ fn an_attached_statement_ends_with_its_results() {
     assert_eq!(attached.of("R-1", "", &stored(own, own)), Ok(None));
     // The same file in another stage is another measurement.
     assert_eq!(attached.of("R-1", "another", &stored(own, other)), Ok(None));
-    // A proposal does not push aside what a person attached, whichever came last. (Without a principal it counts as
-    // answered for here.)
-    let proposal = event.clone();
+    // The last one counts, whoever attached it (D-072).
+    let first = event.clone();
     event.statement = statement(&auto(&w));
-    let answered = event.statement.clone();
+    let last = event.statement.clone();
     attached.restore(event);
-    attached.restore(proposal);
-    assert_eq!(attached.of("R-1", "", &stored(own, other)), Ok(Some(&answered)));
+    assert_eq!(attached.of("R-1", "", &stored(own, other)), Ok(Some(&last)));
+    attached.restore(first);
+    assert_eq!(attached.of("R-1", "", &stored(own, other)), Ok(Some(&made)));
     // A decision names a statement by its digest, also after another one took its place.
     assert_eq!(attached.by_digest(&made.digest()), Some(&made));
     // What cannot be read stops its own result only.

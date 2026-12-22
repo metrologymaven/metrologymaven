@@ -26,7 +26,7 @@ use fid_rdl::selftest::{
 };
 use fid_rdl::{ListParams, RdlError, RdlStore, ReleaseError, ShowParams, LIST_DATASET, SHOW_DATASET};
 use fid_registry::CommandDef;
-use fid_types::{Digest, PrincipalKind};
+use fid_types::Digest;
 use fid_unc::model_store::{bind_release_manifest, ReleaseManifestSource, RunningKernel};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -316,7 +316,6 @@ impl ReleaseFiles for Directory<'_> {
 
 fn freeze_error(e: &FreezeError) -> BusError {
     match e {
-        FreezeError::PrincipalNotHuman => BusError::Policy(PolicyReason::HumanOnly, Detail::new(&e.to_string())),
         FreezeError::CandidateName => invalid(e),
         FreezeError::Release(r) => match r {
             ReleaseError::InvalidName
@@ -407,8 +406,7 @@ impl Releases {
                 .collect(),
             cancelled: &|| ctx.cancel().is_cancelled(),
         };
-        let mut call =
-            FreezeCtx { human: ctx.principal().kind() == PrincipalKind::Human, inputs, journal: &mut journal };
+        let mut call = FreezeCtx { inputs, journal: &mut journal };
         let done = freeze::freeze_release(&mut call, params).map_err(|e| match e {
             FreezeError::Cancelled => HandlerError::Cancelled,
             // What the bus refuses to open is its own refusal. For a file that is not there the text of

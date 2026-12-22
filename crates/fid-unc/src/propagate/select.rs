@@ -20,7 +20,7 @@
 //! **The policy `est-policy@1`.** The value of a result is that of the model at the measured values and never the
 //! mean of the trials. The bias is disclosed and corrects nothing.
 //!
-//! **The statement** names no principal, so that a person can attach what an agent calculated
+//! **The statement** names no principal, so that one can attach what another one calculated
 //! ([`super::attach`]). The sources that a model names are claims, and a project has no records that confirm them,
 //! so the class is UEC-1 and every source is marked as unverified. A run that has not converged makes no statement.
 //!
@@ -525,7 +525,7 @@ pub struct SelectResult {
     #[fid(description = "The uncertainty that the result has now.")]
     pub in_force: Option<InForceRow>,
     #[fid(
-        description = "A calculated uncertainty that was not used, because a declared one goes before what a version that is not released calculated, and one that a person declared before a proposal."
+        description = "A calculated uncertainty that was not used, because a declared one goes before what a version that is not released calculated."
     )]
     pub calculated_not_used: Option<InForceRow>,
     #[fid(description = "The seed.")]
@@ -582,7 +582,7 @@ impl Selection {
 /// REQ-007: without a model the result is not evaluated, which is an answer and no failure.
 fn without_model(ctx: &PropagateCtx<'_>, result: &str, seed: u32) -> Result<SelectResult, PropagateError> {
     let facts = ctx.results.result(result).map_err(PropagateError::Project)?;
-    let now = ctx.declarations.in_force(&facts).map_err(|e| PropagateError::Inputs(e.into()))?;
+    let now = ctx.declarations.in_force_with(&facts, ctx.results).map_err(|e| PropagateError::Inputs(e.into()))?;
     let statement = not_evaluated(Uec0Reason::ModelMissing).map_err(|e| PropagateError::Inputs(e.into()))?;
     Ok(SelectResult {
         result: facts.id,

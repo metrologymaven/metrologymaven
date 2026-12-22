@@ -171,14 +171,11 @@ pub fn change(
 
 /// The event of `decide.adopt_rule@1`.
 pub fn adopt(rules: &Rules, binding: &str, author: Author) -> Result<DecEvent, DecError> {
-    if author.kind != AuthorKind::Human {
-        return Err(DecError::PrincipalNotHuman);
-    }
     let found = rules.binding(binding).ok_or(DecError::BindingNotFound)?;
     if !found.is_proposal() {
         return Err(DecError::NotAProposal);
     }
-    Ok(DecEvent::Adopt { binding: binding.to_owned(), by: author.by, branch: author.branch })
+    Ok(DecEvent::Adopt { binding: binding.to_owned(), author_kind: author.kind, by: author.by, branch: author.branch })
 }
 
 /// The event of `decide.set_default_rule@1`. If results are decided otherwise because of it, it needs
@@ -191,9 +188,6 @@ pub fn set_default(
     reason: Option<&str>,
     author: Author,
 ) -> Result<DecEvent, DecError> {
-    if author.kind != AuthorKind::Human {
-        return Err(DecError::PrincipalNotHuman);
-    }
     let rule = book.named(rule)?.rule_ref();
     let previous = rules.tenant_default().cloned();
     if previous.as_ref() == Some(&rule) {
@@ -209,5 +203,5 @@ pub fn set_default(
         None if marks.is_empty() => None,
         None => return Err(DecError::ReasonRequired),
     };
-    Ok(DecEvent::Default { previous, rule, change, by: author.by, branch: author.branch })
+    Ok(DecEvent::Default { previous, rule, change, author_kind: author.kind, by: author.by, branch: author.branch })
 }

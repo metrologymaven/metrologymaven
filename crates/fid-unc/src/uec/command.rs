@@ -2,8 +2,9 @@
 
 use super::declare::{statement, Authored, Declarations, DeclareEvent};
 use super::explain::{explain, Explanation, DEFAULT_TOP, MAX_TOP};
-use super::UecError;
+use super::{InForce, UecError};
 use crate::model_store::AuthorKind;
+use crate::propagate::InForceRow;
 use crate::results::{Results, MAX_ID_BYTES};
 use fid_bus::principal::Principal;
 use fid_canon::CValue;
@@ -76,12 +77,16 @@ pub struct DeclareResult {
     pub statement_digest: String,
     #[fid(description = "SHA-256 of the statement it replaces.", pattern = Digest::PATTERN)]
     pub supersedes: Option<String>,
-    #[fid(description = "True when the author is no person, so a person must declare it before a release.")]
-    pub proposal: bool,
+    #[fid(description = "Who declared it.")]
+    pub by: String,
+    #[fid(description = "What the author is: human, agent or script.")]
+    pub author_kind: String,
+    #[fid(description = "The declaration that it takes the place of.")]
+    pub replaced: Option<InForceRow>,
     #[fid(
-        description = "False when a person has declared another uncertainty for the characteristic. That one stays, and this one is shown beside it."
+        description = "What to look at before relying on it, for example that it is much smaller than the one before."
     )]
-    pub in_force: bool,
+    pub warnings: Vec<String>,
 }
 
 const RESULT_DOC: &str = "The ID of the result, or of a characteristic that has exactly one result.";
@@ -126,7 +131,7 @@ fn authorise(principal: &Principal, def: &CommandDef) -> Result<(), UecError> {
     id = "unc.declare_uncertainty",
     major = 1,
     title = "Declare uncertainty",
-    description = "States an expanded uncertainty for a characteristic, with its coverage factor and where it comes from. Its results without an evaluated uncertainty then carry a UEC-1 statement with method DECLARED, which stays marked as claimed. An earlier declaration is superseded, not removed. What an agent or a script declares is a proposal.",
+    description = "States an expanded uncertainty for a characteristic, with its coverage factor and where it comes from. Its results without an evaluated uncertainty then carry a UEC-1 statement with method DECLARED, which stays marked as claimed. An earlier declaration is superseded, not removed. The statement names who declared it, and counts the same whoever that is. If it is much smaller than the one before, the answer says so.",
     side_effect = W2,
     mcp_projection = Exposed,
     determinism = D0,
@@ -158,21 +163,30 @@ pub fn declare_uncertainty(ctx: &mut UecCtx<'_>, params: DeclareParams) -> Resul
         coverage_p: params.coverage_p,
         source: params.source,
     };
-    let in_force = ctx.declarations.replaces(&authored.characteristic, kind != AuthorKind::Human);
-    let before = ctx.declarations.get(&authored.characteristic).filter(|_| in_force);
-    let supersedes = before.map(|d| d.statement.digest());
+    let before = ctx.declarations.get(&authored.characteristic).cloned();
+    let supersedes = before.as_ref().map(|d| d.statement.digest());
     let statement = statement(&authored, characteristic.quantity, ctx.catalogue, &by, kind, supersedes)?;
     let event = DeclareEvent { authored, statement, author_kind: kind, by, branch: ctx.branch.to_owned() };
     event.to_canonical_bytes()?;
     ctx.journal.commit(&event).map_err(UecError::Journal)?;
     ctx.declarations.restore(&event)?;
+    let now = InForce {
+        statement: event.statement.clone(),
+        coverage_p: None,
+        k_assumed: false,
+        not_used: None,
+        declared_not_used: None,
+        replaced: before.map(|d| d.statement),
+    };
     Ok(DeclareResult {
         characteristic: event.characteristic().to_owned(),
         class: event.statement.class().wire().to_owned(),
         statement_digest: event.statement.digest().as_str().to_owned(),
         supersedes: supersedes.map(|d| d.as_str().to_owned()),
-        proposal: event.statement.provenance().proposal,
-        in_force,
+        warnings: now.warnings(),
+        replaced: now.replaced.as_ref().map(InForceRow::of),
+        author_kind: event.author_kind.as_str().to_owned(),
+        by: event.by,
     })
 }
 
@@ -180,7 +194,7 @@ pub fn declare_uncertainty(ctx: &mut UecCtx<'_>, params: DeclareParams) -> Resul
     id = "unc.show_statement",
     major = 1,
     title = "Show uncertainty statement",
-    description = "Returns the uncertainty statement of a result, or the one with a digest, as it is stored: class, method, numbers, model, sources and who answers for it. A result without one gives a UEC-0 statement with the reason and no number.",
+    description = "Returns the uncertainty statement of a result, or the one with a digest, as it is stored: class, method, numbers, model, sources and who stated it. A result without one gives a UEC-0 statement with the reason and no number.",
     side_effect = R0,
     mcp_projection = Exposed,
     determinism = D0,
@@ -230,7 +244,7 @@ pub fn show_statement(ctx: &mut UecCtx<'_>, params: ShowParams) -> Result<Statem
 pub fn explain_result(ctx: &mut UecCtx<'_>, params: ExplainParams) -> Result<Explanation, UecError> {
     authorise(ctx.principal, &__fid_command_explain_result().def)?;
     let result = ctx.results.result(&params.result)?;
-    let in_force = ctx.declarations.in_force(&result)?;
+    let in_force = ctx.declarations.in_force_with(&result, ctx.results)?;
     let mut out = explain(&result.id, &in_force, params.top.unwrap_or(DEFAULT_TOP))?;
     let files = ctx.results.same_value_from(&result)?;
     out.same_value_from = files.iter().map(|d| d.as_str().to_owned()).collect();
@@ -280,12 +294,16 @@ pub fn dispatch(ctx: &mut UecCtx<'_>, command: &str, params: &CValue) -> Result<
             let mut out = BTreeMap::from([
                 ("characteristic".to_owned(), text(r.characteristic)),
                 ("class".to_owned(), text(r.class)),
-                ("proposal".to_owned(), CValue::Bool(r.proposal)),
-                ("in_force".to_owned(), CValue::Bool(r.in_force)),
+                ("by".to_owned(), text(r.by)),
+                ("author_kind".to_owned(), text(r.author_kind)),
+                ("warnings".to_owned(), CValue::Arr(r.warnings.into_iter().map(text).collect())),
                 ("statement_digest".to_owned(), text(r.statement_digest)),
             ]);
             if let Some(s) = r.supersedes {
                 out.insert("supersedes".to_owned(), text(s));
+            }
+            if let Some(before) = &r.replaced {
+                out.insert("replaced".to_owned(), before.to_value());
             }
             Ok(CValue::Obj(out))
         }

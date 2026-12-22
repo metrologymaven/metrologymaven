@@ -208,7 +208,7 @@ wire_enum! {
     PrincipalKind {
         /// A person.
         Human => "human",
-        /// An agent. Its statements are proposals (CONSTITUTION C5).
+        /// An agent. Its statements have `proposal` set, which holds nothing back (D-072).
         Agent => "agent",
         /// A script, or a command line that no person confirmed. Its statements are proposals:
         /// nobody has answered for them yet.
@@ -355,9 +355,9 @@ pub struct Provenance {
     pub principal: Option<String>,
     /// Kind of that principal; set exactly when `principal` is set.
     pub principal_kind: Option<PrincipalKind>,
-    /// True when the statement is a proposal that needs human adoption.
+    /// True when no person stated it. It is a fact about the author and holds nothing back (D-072).
     pub proposal: bool,
-    /// The person who adopted a proposal.
+    /// Who adopted it.
     pub adopted_by: Option<String>,
     /// Digest of the statement this one supersedes.
     pub supersedes: Option<Digest>,

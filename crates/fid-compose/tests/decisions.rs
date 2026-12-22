@@ -165,7 +165,7 @@ fn an_imported_result_gets_an_uncertainty_a_rule_and_a_decision() {
 
     for id in ["C01", "C02"] {
         let r = p.done(true, "unc.declare_uncertainty@1", &declare(id, "0.004", "mm"));
-        assert!(!flag(&r, "proposal"));
+        assert_eq!(text(&r, "author_kind"), "human");
     }
     let statement = p.done(false, "unc.show_statement@1", &[("result", s("C01"))]);
     assert_eq!((text(&statement, "class"), text(&statement, "method")), ("UEC-1".into(), "DECLARED".into()));
@@ -201,26 +201,26 @@ fn an_imported_result_gets_an_uncertainty_a_rule_and_a_decision() {
     assert_eq!(text(&p.decide("C01"), "reason"), "label_only");
 }
 
+/// D-072: a rule and an uncertainty by a script are enough for a decision that can be released, and it names the script.
 #[test]
-fn what_a_script_chooses_waits_for_a_person() {
+fn what_a_script_chooses_counts_and_names_it() {
     let p = Project::new("decide-script");
-    assert!(flag(&p.done(false, "unc.declare_uncertainty@1", &declare("C01", "4", "um")), "proposal"));
+    let declared = p.done(false, "unc.declare_uncertainty@1", &declare("C01", "4", "um"));
+    assert_eq!(text(&declared, "author_kind"), "script");
     let r = p.done(false, "decide.change_rule@1", &change(&["C01"], Some("nightly")));
-    assert!(flag(&r, "proposal"));
+    assert_eq!(text(&r, "author_kind"), "script");
     let CValue::Obj(o) = &r else { panic!() };
     let CValue::Arr(bindings) = &o["bindings"] else { panic!() };
     let binding = text(&bindings[0], "binding");
     let d = p.decide("C01");
-    assert_eq!(text(&d, "outcome"), "CONFORMS");
-    assert!(!flag(&d, "releasable"));
-    let adopt = [("binding", s(&binding))];
-    assert_eq!(refused(p.script("decide.adopt_rule@1", &adopt)).0, ErrorCode::PolicyRefused);
-    p.done(true, "decide.adopt_rule@1", &adopt);
-    // The uncertainty is still that of the script.
-    assert!(!flag(&p.decide("C01"), "releasable"));
-    let again = p.done(true, "unc.declare_uncertainty@1", &declare("C01", "4", "um"));
-    assert!(!text(&again, "supersedes").is_empty());
-    assert!(flag(&p.decide("C01"), "releasable"));
+    assert_eq!((text(&d, "outcome"), text(&d, "rule_author_kind")), ("CONFORMS".into(), "script".into()));
+    assert!(flag(&d, "releasable"));
+    // Adopting it is a record that nothing waits for.
+    p.done(false, "decide.adopt_rule@1", &[("binding", s(&binding))]);
+    let again = p.done(true, "unc.declare_uncertainty@1", &declare("C01", "1", "um"));
+    assert_eq!(text(&again, "supersedes"), text(&declared, "statement_digest"));
+    let CValue::Obj(d) = p.decide("C01") else { panic!() };
+    assert_eq!((text(&d["replaced"], "author_kind"), text(&d["replaced"], "U")), ("script".into(), "4e-6".into()));
 }
 
 #[test]
@@ -248,9 +248,10 @@ fn a_wrong_call_changes_nothing_and_says_why() {
     assert!(why.contains("result_ambiguous"), "{why}");
 }
 
-/// `UNC.DEC.BIND` AC-6: an agent learns of binding and changing a rule, not of what people do.
+/// `UNC.DEC.BIND` AC-6: an agent learns of every command of the domain but the one that sets the default, whose class the
+/// bus keeps from it.
 #[test]
-fn an_agent_is_not_told_of_the_commands_for_people() {
+fn what_an_agent_is_told_of() {
     let transport = host(plain_host(), PortKind::Mcp, Roots::default()).into_transport();
     let listed = send(&mut tracker(transport), "registry.list_commands@1", obj(&[("domain", s("decide"))]));
     let CValue::Obj(o) = listed.result.unwrap() else { panic!() };
@@ -258,7 +259,7 @@ fn an_agent_is_not_told_of_the_commands_for_people() {
     let names: Vec<String> = rows.iter().map(|r| text(r, "id")).collect();
     let has = |n: &str| names.iter().any(|id| id.contains(n));
     assert!(has("decide.bind_rule") && has("decide.change_rule"), "{names:?}");
-    assert!(!has("decide.adopt_rule") && !has("decide.set_default_rule"), "{names:?}");
+    assert!(has("decide.adopt_rule") && !has("decide.set_default_rule"), "{names:?}");
 }
 
 /// The case of the review: 10.0079 mm against 10.01 mm with u = 2 um. For k = 2 the guard band ends

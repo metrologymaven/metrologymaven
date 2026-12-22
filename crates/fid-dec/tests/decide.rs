@@ -179,7 +179,7 @@ struct World {
     rules: Rules,
     journal: Journal,
     ids: u32,
-    unanswered: bool,
+    unconnected: bool,
     declarations: Declarations,
 }
 
@@ -222,9 +222,9 @@ impl World {
             Ok(format!("binding-{ids}"))
         };
         let branch = if kind == PrincipalKind::Agent { AGENT_BRANCH } else { MAIN };
-        let unanswered = self.unanswered;
+        let unconnected = self.unconnected;
         let mut ctx = DecCtx {
-            model_answered: &|_, _, binding| !unanswered && binding.is_none_or(|b| b == ANSWERED),
+            model_connected: &|_, _, binding| !unconnected && binding.is_none_or(|b| b == ANSWERED),
             principal: &principal(kind),
             branch,
             results: &Project,
@@ -413,7 +413,7 @@ fn bind_ac1_two_characteristics_are_bound_in_one_event() {
     let r = w.person(BIND_RULE, &bind(r#"["E-2","E-1"]"#, SIMPLE)).unwrap();
     let rows: Vec<_> = arr(&r, "bindings").iter().map(|b| (text(b, "characteristic"), text(b, "binding"))).collect();
     assert_eq!(rows, [("E-1", "binding-1"), ("E-2", "binding-2")]);
-    assert!(!yes(&r, "proposal") && arr(&r, "marked_results").is_empty());
+    assert!(text(&r, "author_kind") == "human" && arr(&r, "marked_results").is_empty());
     for id in ["E-1", "E-2"] {
         assert_eq!(w.rules.of_characteristic(id).unwrap().rule.to_string(), SIMPLE);
     }
@@ -474,11 +474,11 @@ fn bind_ac3_a_change_marks_every_result_in_one_event() {
 
 /// REQ-UNC.DEC.DEFAULT-007 and 008: the decision is made and flagged, and cannot be released.
 #[test]
-fn what_nobody_answers_for_is_flagged_and_not_released() {
+fn what_nobody_can_follow_is_flagged_and_not_released() {
     let flags = |d: &CValue| {
         arr(d, "flags")
             .iter()
-            .filter(|f| matches!(f, CValue::Str(f) if f == "model_not_answered_for" || f == "limits_differ"))
+            .filter(|f| matches!(f, CValue::Str(f) if f == "model_not_connected" || f == "limits_differ"))
             .cloned()
             .collect::<Vec<_>>()
     };
@@ -489,11 +489,11 @@ fn what_nobody_answers_for_is_flagged_and_not_released() {
     assert!(yes(&d, "releasable") && flags(&d).is_empty());
     let d = w.decide("L-1");
     assert_eq!((text(&d, "outcome"), yes(&d, "releasable"), flags(&d)), ("CONFORMS", false, flag("limits_differ")));
-    w.unanswered = true;
+    w.unconnected = true;
     let d = w.decide("F-1");
     assert_eq!(
         (text(&d, "outcome"), yes(&d, "releasable"), flags(&d)),
-        ("CONFORMS", false, flag("model_not_answered_for"))
+        ("CONFORMS", false, flag("model_not_connected"))
     );
     // A declared uncertainty has no model.
     assert!(flags(&w.decide_as("D-1", SIMPLE)).is_empty());
@@ -508,7 +508,7 @@ fn marks_of_the_uncertainty_hold_back_a_release() {
         let d = w.decide(id);
         let flags: Vec<String> =
             arr(&d, "flags").iter().map(|f| if let CValue::Str(f) = f { f.clone() } else { panic!() }).collect();
-        let known = |f: &String| Mark::from_wire(f).is_some() || f == "model_not_answered_for";
+        let known = |f: &String| Mark::from_wire(f).is_some() || f == "model_not_connected";
         (text(&d, "outcome").to_owned(), yes(&d, "releasable"), flags.into_iter().filter(known).collect::<Vec<_>>())
     };
     w.person(CHANGE_RULE, &format!(r#"{{"chars":["M-1","M-2","M-3"],"rule":"{SIMPLE}","reason":"x"}}"#)).unwrap();
@@ -516,7 +516,7 @@ fn marks_of_the_uncertainty_hold_back_a_release() {
     let all = ["correlation_not_declared", "reaches_below_zero", "value_uncertainty_unknown"];
     assert_eq!(of(&mut w, "M-1"), (conforms(), false, all.map(str::to_owned).to_vec()));
     assert_eq!(of(&mut w, "M-2"), (conforms(), true, vec!["reaches_below_zero".to_owned()]));
-    assert_eq!(of(&mut w, "M-3"), (conforms(), false, vec!["model_not_answered_for".to_owned()]));
+    assert_eq!(of(&mut w, "M-3"), (conforms(), false, vec!["model_not_connected".to_owned()]));
 }
 
 /// A Monte Carlo statement for 9 um: the interval from 8.2 um to 9.6 um covers 95 %.
@@ -614,37 +614,42 @@ fn an_uncertainty_of_an_unreleased_program_decides_nothing() {
     assert!(at(&w.decide_as("M-2", SIMPLE), "notice").is_none());
 }
 
+/// D-072: a rule that an agent or a script chose counts like one of a person, and the record and the answer name who it
+/// was.
 #[test]
-fn bind_ac5_a_rule_an_agent_or_a_script_bound_waits_for_a_person() {
+fn bind_ac5_a_rule_counts_the_same_whoever_bound_it() {
     for kind in [PrincipalKind::Agent, PrincipalKind::Script] {
         let mut w = World::default();
-        let params = format!(r#"{{"chars":["F-1"],"rule":"{SIMPLE}","reason":"proposal"}}"#);
-        assert!(yes(&w.run(kind, CHANGE_RULE, &params).unwrap(), "proposal"));
+        let params = format!(r#"{{"chars":["F-1"],"rule":"{SIMPLE}","reason":"nightly"}}"#);
+        let r = w.run(kind, CHANGE_RULE, &params).unwrap();
+        assert_eq!((text(&r, "author_kind"), text(&r, "by")), (kind.as_str(), principal(kind).id().as_str()));
         let d = w.decide("F-1");
-        assert_eq!(text(&d, "outcome"), "CONFORMS");
-        assert!(!yes(&d, "releasable"));
+        assert_eq!((text(&d, "outcome"), text(&d, "rule_author_kind")), ("CONFORMS", kind.as_str()));
+        assert!(yes(&d, "releasable"));
+        assert_eq!(w.run(kind, ADOPT_RULE, r#"{"binding":"b"}"#).unwrap_err().code(), "binding_not_found");
         let adopt = r#"{"binding":"binding-1"}"#;
-        assert_eq!(w.run(kind, ADOPT_RULE, adopt).unwrap_err().code(), "principal_not_human");
-        assert_eq!(
-            w.run(kind, SET_DEFAULT_RULE, &format!(r#"{{"rule":"{SIMPLE}"}}"#)).unwrap_err().code(),
-            "principal_not_human"
-        );
-        assert_eq!(w.person(ADOPT_RULE, r#"{"binding":"b"}"#).unwrap_err().code(), "binding_not_found");
-        w.person(ADOPT_RULE, adopt).unwrap();
-        assert!(yes(&w.decide("F-1"), "releasable"));
+        w.run(kind, ADOPT_RULE, adopt).unwrap();
         assert_eq!(w.person(ADOPT_RULE, adopt).unwrap_err().code(), "not_a_proposal");
         assert_eq!(w.journal.events.len(), 2);
+        let replayed = |events: &[RecordedEntry]| replay(&Rules::default(), &book(), events).0;
+        assert_eq!(replayed(&w.journal.events), ReplayOutcome::Identical);
+        // It says that it was no person.
+        let mut forged = w.journal.events.clone();
+        forged[1].principal_kind = PrincipalKind::Human;
+        assert_eq!(replayed(&forged), ReplayOutcome::Divergent);
+        // The bus still refuses this class to everybody but a person; nothing here does.
+        let default = w.run(kind, SET_DEFAULT_RULE, &format!(r#"{{"rule":"{SIMPLE}"}}"#)).unwrap_err();
+        assert_eq!(default.to_string(), "policy_refused: class_forbidden");
     }
 }
 
 #[test]
-fn bind_ac6_people_only_commands_are_not_on_mcp() {
+fn bind_ac6_what_is_on_mcp() {
     for def in command_defs() {
         let id = format!("{}@{}", def.id, def.major);
-        let never = [ADOPT_RULE, SET_DEFAULT_RULE].contains(&id.as_str());
-        assert_eq!(def.mcp_projection == Projection::Never, never, "{id}");
+        assert_eq!(def.mcp_projection == Projection::Never, id == SET_DEFAULT_RULE, "{id}");
         assert_eq!(def.side_effect == SideEffect::A0, id == SET_DEFAULT_RULE, "{id}");
-        assert_eq!(def.human_only, id == ADOPT_RULE, "{id}");
+        assert!(!def.human_only, "{id}");
     }
 }
 
@@ -739,7 +744,7 @@ fn a_change_too_large_for_one_event_is_refused() {
     }
     let (mut rules, mut journal) = (Rules::default(), Journal::default());
     let mut ctx = DecCtx {
-        model_answered: &|_, _, _| true,
+        model_connected: &|_, _, _| true,
         principal: &principal(PrincipalKind::Human),
         branch: MAIN,
         results: &Many,
@@ -825,7 +830,7 @@ fn an_agent_chooses_rules_on_its_own_branch_only() {
     ] {
         let (mut rules, mut journal) = (Rules::default(), Journal::default());
         let mut ctx = DecCtx {
-            model_answered: &|_, _, _| true,
+            model_connected: &|_, _, _| true,
             principal: &principal(kind),
             branch,
             results: &Project,

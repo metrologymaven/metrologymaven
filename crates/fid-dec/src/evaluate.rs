@@ -19,7 +19,7 @@ use fid_num::kdec::Decimal;
 use fid_registry::FidSchema;
 use fid_types::Digest;
 use fid_unc::propagate::InForceRow;
-use fid_unc::results::{shortest, Basis, ResultFacts, Si};
+use fid_unc::results::{shortest, Basis, ResultFacts, Results, Si};
 use fid_unc::uec::{Declarations, InForce};
 use std::collections::BTreeMap;
 
@@ -100,7 +100,7 @@ pub struct DecisionView {
     pub resolved_from: Option<String>,
     #[fid(description = "True when the call named the rule to try it. Such a decision is never stored.")]
     pub what_if: bool,
-    #[fid(description = "False while no person has adopted the rule or the uncertainty.")]
+    #[fid(description = "Whether a release can rest on it: it is decided under the rule in force, and nothing that is flagged holds it back. Who chose the rule or stated the uncertainty does not matter; the answer names both.")]
     pub releasable: bool,
     #[fid(description = NUMBER)]
     pub value: Option<String>,
@@ -143,13 +143,19 @@ pub struct DecisionView {
     )]
     pub notice: Option<String>,
     #[fid(
-        description = "A calculated uncertainty that was not used, because a declared one goes before what a version that is not released calculated, and one that a person declared before a proposal."
+        description = "A calculated uncertainty that was not used, because a declared one goes before what a version that is not released calculated."
     )]
     pub calculated_not_used: Option<InForceRow>,
+    #[fid(description = "A declared uncertainty that was not used, because a calculated one goes before it.")]
+    pub declared_not_used: Option<InForceRow>,
+    #[fid(description = "The uncertainty that the one in force took the place of, with who stated it.")]
+    pub replaced: Option<InForceRow>,
+    #[fid(description = "What to look at before relying on the uncertainty, one sentence each.")]
+    pub warnings: Vec<String>,
     #[fid(
-        description = "An uncertainty that an agent or a script declared and nobody answers for. It is not used while there is another one."
+        description = "What chose the rule for the characteristic or its plan: human, agent or script. Missing for a default."
     )]
-    pub proposed: Option<InForceRow>,
+    pub rule_author_kind: Option<String>,
     #[fid(description = "rule_changed_after_measurement: every change of the rule since the result exists.")]
     pub rule_changes: Vec<RuleChange>,
     #[fid(
@@ -234,6 +240,7 @@ impl DecisionView {
                 ("p", &self.p),
                 ("reason", &self.reason),
                 ("resolved_from", &self.resolved_from),
+                ("rule_author_kind", &self.rule_author_kind),
                 ("rule", &self.rule),
                 ("source_status", &self.source_status),
                 ("unit", &self.unit),
@@ -244,9 +251,13 @@ impl DecisionView {
         if let Some(c) = &self.calculated_not_used {
             o.insert("calculated_not_used".to_owned(), c.to_value());
         }
-        if let Some(p) = &self.proposed {
-            o.insert("proposed".to_owned(), p.to_value());
+        if let Some(d) = &self.declared_not_used {
+            o.insert("declared_not_used".to_owned(), d.to_value());
         }
+        if let Some(r) = &self.replaced {
+            o.insert("replaced".to_owned(), r.to_value());
+        }
+        o.insert("warnings".to_owned(), texts(&self.warnings));
         if let Some(r) = &self.risk {
             let mut risk = BTreeMap::from([("flags".to_owned(), texts(&r.flags))]);
             put(&mut risk, &[("specific_consumer", &r.specific_consumer), ("specific_producer", &r.specific_producer)]);
@@ -285,9 +296,9 @@ pub fn terms(rule: &DecisionRule) -> Vec<String> {
     out
 }
 
-/// Whether people answer for the model with this digest, and for the binding that connected it to the
-/// characteristic, if the statement names one: characteristic, model, binding.
-pub type ModelAnswered<'a> = dyn Fn(&str, &Digest, Option<&str>) -> bool + 'a;
+/// Whether the model with this digest and the binding that the statement names, if it names one, connect the
+/// characteristic in this project: characteristic, model, binding.
+pub type ModelConnected<'a> = dyn Fn(&str, &Digest, Option<&str>) -> bool + 'a;
 
 /// What the decisions rest on.
 pub struct Inputs<'a> {
@@ -298,7 +309,9 @@ pub struct Inputs<'a> {
     /// The declared uncertainties.
     pub declarations: &'a Declarations,
     /// It is asked for an evaluated uncertainty.
-    pub model_answered: &'a ModelAnswered<'a>,
+    pub model_connected: &'a ModelConnected<'a>,
+    /// The results, for an earlier uncertainty of one.
+    pub results: &'a dyn Results,
 }
 
 fn limit(si: &Option<Si>) -> Option<Decimal> {
@@ -312,6 +325,12 @@ pub const COVERAGE_UNKNOWN: &str = "coverage_unknown";
 /// The flag of a decision about a characteristic that several files have, when nobody has said for which
 /// part they are. Its uncertainty and its rule may be those of another part, so it cannot be released.
 pub const PART_UNCLEAR: &str = "part_unclear";
+/// The flag of a decision whose uncertainty is evaluated under a model that nothing in this project connects to the
+/// characteristic. Nobody can follow it then, so it cannot be released.
+pub const MODEL_NOT_CONNECTED: &str = "model_not_connected";
+/// The flag of a decision whose uncertainty is less than half of another one of the result
+/// ([`DecisionView::warnings`]). It does not hold back a release.
+pub const MUCH_SMALLER: &str = "uncertainty_much_smaller";
 /// The flag of a decision about a characteristic whose rule was changed when it had results
 /// ([`DecisionView::characteristic_changes`]). It does not hold back a release.
 pub const RULE_CHANGED: &str = "rule_changed_after_results";
@@ -397,7 +416,9 @@ pub fn evaluate(
     what_if: Option<&DecisionRule>,
     with_risk: bool,
 ) -> Result<(DecisionView, Option<DecisionRule>), DecError> {
-    let InForce { statement, coverage_p, k_assumed, not_used, proposed } = inputs.declarations.in_force(result)?;
+    let now = inputs.declarations.in_force_with(result, inputs.results)?;
+    let warnings = now.warnings();
+    let InForce { statement, coverage_p, k_assumed, not_used, declared_not_used, replaced } = now;
     let measured = result.value.as_ref().ok().map(|v| v.nearest);
     let guard = guard_uncertainty(&statement, coverage_p, measured)?;
     let resolution = resolve(inputs.rules, result)?;
@@ -423,15 +444,13 @@ pub fn evaluate(
         }
         _ => None,
     };
-    let provenance = statement.provenance();
-    let answered = !provenance.proposal || provenance.adopted_by.is_some();
-    // A claimed uncertainty was not computed by its model, so there is no binding to answer for.
+    // A claimed uncertainty was not computed by its model, so there is no binding.
     let computed = statement.class() != fid_kunc::EvidenceClass::Uec0 && !statement.is_claimed();
     let ask =
-        |m: &fid_kunc::ModelRef| (inputs.model_answered)(&result.characteristic.id, &m.digest, statement.binding());
-    let model_answered = !computed || statement.model().is_some_and(ask);
-    if !model_answered {
-        flags.push("model_not_answered_for".to_owned());
+        |m: &fid_kunc::ModelRef| (inputs.model_connected)(&result.characteristic.id, &m.digest, statement.binding());
+    let model_connected = !computed || statement.model().is_some_and(ask);
+    if !model_connected {
+        flags.push(MODEL_NOT_CONNECTED.to_owned());
     }
     let limits_differ = result.characteristic.limits_differ;
     if limits_differ {
@@ -451,6 +470,9 @@ pub fn evaluate(
     }
     if not_used.is_some() {
         flags.push("calculated_not_used".to_owned());
+    }
+    if !warnings.is_empty() {
+        flags.push(MUCH_SMALLER.to_owned());
     }
     if statement.expanded().is_none() && matches!(guard, GuardU::Known { .. }) {
         flags.push(U_FROM_INTERVAL.to_owned());
@@ -494,9 +516,7 @@ pub fn evaluate(
             && !not_above
             && !(normal_assumed && rule.as_ref().is_some_and(|r| r.kind() == RuleKind::ConformanceProbability))
             && !limits_differ
-            && model_answered
-            && !resolution.proposal
-            && answered
+            && model_connected
             && decision.outcome().is_decided(),
         value: result.value.as_ref().ok().map(|v| shortest(v.nearest)),
         limits_checked: (matches!(result.basis, Basis::Transcribed { .. }) && (lower.is_some() || upper.is_some()))
@@ -518,7 +538,10 @@ pub fn evaluate(
         interpretation: PROVISIONAL.to_owned(),
         notice: fid_unc::propagate::notice_of(&statement),
         calculated_not_used: not_used.as_ref().map(InForceRow::of),
-        proposed: proposed.as_ref().map(InForceRow::of),
+        declared_not_used: declared_not_used.as_ref().map(InForceRow::of),
+        replaced: replaced.as_ref().map(InForceRow::of),
+        warnings,
+        rule_author_kind: resolution.author_kind.map(|k| k.as_str().to_owned()),
         risk,
         source_status: match &result.basis {
             Basis::Transcribed { status } => status.clone(),
