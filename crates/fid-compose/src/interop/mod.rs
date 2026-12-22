@@ -218,6 +218,7 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
                 by_id,
                 by_name,
                 create_missing: false,
+                file: None,
             };
             command::prepare(&host.id, &env, &Obj(values), input, Some(&mut blobs))
         }

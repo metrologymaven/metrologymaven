@@ -166,6 +166,8 @@ pub fn prepare<'a>(
     };
     let mut params = ImportParams::from_value(&Obj(generic), false)?;
     params.source = io_handle(&params.source);
+    let source = field(values, "source").map_err(diagnostic)?;
+    input.file = source.and_then(|s| s.rsplit(['/', '\\', ':']).next()).filter(|name| !name.is_empty());
     let command = import_command(input, table).map_err(diagnostic)?;
     command.prepare(env, &params, blobs)
 }

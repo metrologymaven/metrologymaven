@@ -445,6 +445,23 @@ fn both_line_ends_are_read_unless_the_map_insists() {
     assert!(why.contains("builtin_map"), "{why}");
 }
 
+/// In the tree a result is called like its characteristic and its part, and the import like its file. A name
+/// that hides something does not get there.
+#[test]
+fn imported_results_have_the_names_of_the_file() {
+    let lab = Lab::new("stats-names");
+    let row = |part: &str, char: &str| format!("{part};{char};25.0;mm;;;");
+    lab.import("lot 7.csv", &table([row("P1", "C01"), row("P2", "bore\u{202e}")]));
+    let dfq = "K0100 1\nK1001 P9\nK1900 source_software=V\nK2001/1 A\nK2142/1 mm\nK0001/1 1\nK0001/1 2\n";
+    fs::write(lab.0.join("in/s.dfq"), dfq).unwrap();
+    lab.ok("import.results_aqdef@1", &[("source", s("root:src/s.dfq")), ("create_missing", CValue::Bool(true))]);
+    let all = format!("{:?}", lab.ok("project.list_elements@1", &[]));
+    for name in ["lot 7.csv", "C01, part P1", "A, part P9, 2", "s.dfq"] {
+        assert!(all.contains(&format!("Str({name:?})")), "{name}: {all}");
+    }
+    assert!(!all.contains('\u{202e}') && !all.contains("202e"), "{all}");
+}
+
 /// Times and nominals come from the file. A chart in the order of time says so, and one that is not, too.
 #[test]
 fn the_times_of_a_file_give_the_order() {

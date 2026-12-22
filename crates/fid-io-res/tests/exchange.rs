@@ -24,6 +24,7 @@ fn input() -> Input<'static> {
         by_id: BTreeSet::new(),
         by_name: BTreeMap::new(),
         create_missing: true,
+        file: None,
     }
 }
 #[test]

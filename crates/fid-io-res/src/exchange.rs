@@ -49,6 +49,22 @@ pub struct Input<'a> {
     pub by_id: BTreeSet<String>,
     pub by_name: BTreeMap<String, String>,
     pub create_missing: bool,
+    /// Name of the file, without its folder. The record of the import is called like it.
+    pub file: Option<&'a str>,
+}
+
+/// What people call a result: its characteristic as the file states it, then the part, then the number of the
+/// reading in a series. The element keeps its ID beside it.
+fn result_name(r: &crate::trans::model::TranscribedResult) -> String {
+    let mut name = r.characteristic().raw().to_owned();
+    if let Some(part) = r.part() {
+        name.push_str(", part ");
+        name.push_str(part.raw());
+    }
+    if let Some(n) = r.source_occurrence() {
+        name.push_str(&format!(", {n}"));
+    }
+    name
 }
 impl Input<'_> {
     pub(crate) fn link(&self, id: Option<&str>, name: Option<&str>) -> Result<String> {
@@ -159,6 +175,9 @@ impl import::Reader for Reader<'_> {
         if let Some(s) = self.input.software {
             o.insert("source_software".into(), CValue::Str(s.into()));
         }
+        if let Some(s) = self.input.file {
+            o.insert("file".into(), CValue::Str(s.into()));
+        }
         if let Some(s) = self.input.version {
             o.insert("source_version".into(), CValue::Str(s.into()));
         }
@@ -237,7 +256,7 @@ impl import::Reader for Reader<'_> {
         let record = batch.transcription.record();
         sink.add_entity(
             "results.transcription_record",
-            &UntrustedText::new(&record.id().to_string()),
+            &UntrustedText::new(&self.input.file.map_or_else(|| record.id().to_string(), str::to_owned)),
             &record.to_canonical_json().map_err(|e| malformed(e.code()))?,
             Position::byte(0),
             report,
@@ -245,7 +264,7 @@ impl import::Reader for Reader<'_> {
         for result in batch.transcription.results() {
             sink.add_entity(
                 "results.transcribed_result",
-                &UntrustedText::new(&result.id().to_string()),
+                &UntrustedText::new(&result_name(result)),
                 &result.to_canonical_json().map_err(|e| malformed(e.code()))?,
                 Position::byte(0),
                 report,
