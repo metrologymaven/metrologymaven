@@ -46,7 +46,7 @@ pub const SPECS: &[Spec] = &[
     Spec {
         id: "compare.surface_bin",
         title: "Assign CPU tolerance bins with area fractions",
-        fields: &[("field", "id"), ("bands", "numbers"), ("selection?", "id")],
+        fields: &[("field", "id"), ("bands", "numbers"), ("selection?", "id"), ("summary_only?", "boolean")],
     },
 ];
 fn invalid() -> Error {
@@ -136,7 +136,10 @@ fn bin(p: &Project, a: &Args, cancel: &dyn Fn() -> bool) -> Result<Pending> {
     let binned =
         p.compare_surface_bin(id, scalar.digest, &bands, selected, cancel).map_err(|e| Error::new(e.code()))?;
     let bytes = binned.canonical_json().map_err(|e| Error::new(e.code()))?;
-    let report = fid_canon::parse_with_limits(&bytes, bytes.len(), 8).map_err(|_| invalid())?;
+    let mut report = fid_canon::parse_with_limits(&bytes, bytes.len(), 8).map_err(|_| invalid())?;
+    if let (true, CValue::Obj(members)) = (a.flag("summary_only"), &mut report) {
+        members.remove("bins");
+    }
     Ok(Pending { inputs: vec![], outputs: vec![], report, effect: None })
 }
 /// The faces of a body that `mask` selects, or all of them, as a target for closest points.
@@ -277,10 +280,16 @@ pub(super) fn surface_field(
 ) -> Result<Pending> {
     let actual = a.id("actual")?;
     let is_actual = id == "compare.surface_actual";
-    let nominal = a.id(if is_actual { "reference" } else { "nominal" })?;
+    let role = if is_actual { "reference" } else { "nominal" };
+    let nominal = a.id(role)?;
+    let refused = |why: String| Error::with("scan.cmp.invalid_parameter", why);
     let mut inputs = a.inputs(actual)?;
     inputs.push(nominal);
-    let element = p.elements.get(&actual).ok_or_else(invalid)?;
+    let missing = |flag: &str, id: Uuid| refused(format!("--{flag}: the project has no scan or part {id}"));
+    let element = p.elements.get(&actual).ok_or_else(|| missing("actual", actual))?;
+    if !p.elements.contains_key(&nominal) {
+        return Err(missing(role, nominal));
+    }
     let stale = "scan.cmp.stale_selection";
     let selected = p.selection(a, "actual_selection", actual, stale, Rows::Points)?;
     let target_sel = p.selection(a, "nominal_selection", nominal, stale, Rows::Faces)?;
@@ -380,9 +389,15 @@ pub(super) fn surface_field(
             Ok((field, far))
         },
     )?;
+    if actual == nominal {
+        return Err(refused(format!("--actual and --{role} are the same element")));
+    }
     let stats = field.stats().map_err(|e| Error::new(e.code()))?;
     let report = obj([
         ("valid", CValue::Num(stats.valid as f64)),
+        ("min", sect::optional(stats.min)),
+        ("max", sect::optional(stats.max)),
+        ("mean", sect::optional(stats.mean)),
         ("excluded", CValue::Num(stats.excluded as f64)),
         ("no_match", CValue::Num(stats.no_match as f64)),
         ("not_judged", not_judged(far, farthest)),

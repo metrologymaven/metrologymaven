@@ -139,6 +139,8 @@ pub struct Judged {
     /// In metres.
     pub lower: f64,
     pub upper: f64,
+    /// Whether the value lies within these limits: a comparison, never a decision.
+    pub inside: Option<bool>,
     /// `CONFORMS`, `NONCONFORMS`, `NOT_DECIDABLE` and what else a decision rule gives.
     pub decision: String,
     /// Why it is not decidable, and what a user can do about it.
@@ -161,6 +163,7 @@ impl Judged {
             characteristic: string("char")?,
             lower: number("lower")?,
             upper: number("upper")?,
+            inside: if let Some(CValue::Bool(b)) = r.get("inside") { Some(*b) } else { None },
             decision: string("decision")?,
             reason: string("reason"),
             help: string("help"),
@@ -291,7 +294,7 @@ fn labels(p: &Project, a: &Args) -> Result<Pending> {
     if found.get("field_digest") != Some(&text(field.digest.as_str())) {
         return Err(Error::new("scan.cmp.stale_extremes"));
     }
-    let mut outputs = Vec::new();
+    let (mut outputs, mut placed) = (Vec::new(), Vec::new());
     for side in ["positive", "negative"] {
         let Some(CValue::Arr(list)) = found.get(side) else { return Err(invalid()) };
         for e in list {
@@ -302,9 +305,11 @@ fn labels(p: &Project, a: &Args) -> Result<Pending> {
             let at: Vec<f64> = at.iter().filter_map(|v| if let CValue::Num(x) = v { Some(*x) } else { None }).collect();
             let v = field.values.get(*i as usize).ok_or_else(invalid)?;
             let value = label_value(p.field_kind(found.source)?, &at, field.digest, Some((*i as u64, *v)), false);
+            placed.push(obj([("anchor", sect::numbers(&at)), ("value", CValue::Num(*v))]));
             outputs.push(Record::element("label", found.source, value)?);
         }
     }
-    let report = obj([("labels", CValue::Num(outputs.len() as f64))]);
+    // In the order of the outputs.
+    let report = obj([("labels", CValue::Num(outputs.len() as f64)), ("placed", CValue::Arr(placed))]);
     Ok(Pending { inputs: vec![id, found.source], outputs, report, effect: None })
 }
