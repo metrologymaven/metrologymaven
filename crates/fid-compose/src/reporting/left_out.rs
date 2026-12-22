@@ -127,8 +127,11 @@ pub(super) fn lines(all: &[LeftOut], values: bool) -> Vec<String> {
     let kinds = all.chunk_by(|a, b| rank(a) == rank(b));
     kinds
         .filter_map(|of| {
-            let names = names(of.iter().map(|l| (Some(l.name()), l.stage())), of.len());
-            of.first().map(|first| first.said(&names, of.len()))
+            let first = of.first()?;
+            let several =
+                if first.value() || matches!(first, LeftOut::Removed(..)) { "values" } else { "of this name" };
+            let names = names(of.iter().map(|l| (Some(l.name()), l.stage())), of.len(), several);
+            Some(first.said(&names, of.len()))
         })
         .collect()
 }
@@ -160,6 +163,7 @@ mod tests {
             LeftOut::Feature(s("Top")),
             LeftOut::Outdated(s("Height"), None),
             LeftOut::Feature(s("Hole")),
+            LeftOut::Feature(s("Hole")),
             LeftOut::Outdated(s("Width"), Some(s("Op 20"))),
             LeftOut::NoValue(s("Angle"), None),
             LeftOut::Removed(s("Bore"), Some(s("Op 30"))),
@@ -176,7 +180,7 @@ mod tests {
             said[2..],
             [
                 "1 value is not in this report because its stage was removed: Bore (Op 30).",
-                "The positions, directions and sizes of 2 features are not in this report: Top, Hole.",
+                "The positions, directions and sizes of 3 features are not in this report: Top, Hole (2 of this name).",
                 "1 point set is not in this report: Top points."
             ]
         );

@@ -282,8 +282,13 @@ fn claim(status: &str) -> String {
 }
 
 /// The names of `rows` in their order, each with its note. Rows of the same name are one. `all` is how many
-/// rows there are, if `rows` has only the first ones.
-pub(super) fn names<'a>(rows: impl Iterator<Item = (Option<&'a str>, Option<String>)>, all: usize) -> String {
+/// rows there are, if `rows` has only the first ones. After the number of rows of a name stands
+/// `several`.
+pub(super) fn names<'a>(
+    rows: impl Iterator<Item = (Option<&'a str>, Option<String>)>,
+    all: usize,
+    several: &str,
+) -> String {
     let mut found: Vec<(Option<&str>, usize, BTreeSet<String>)> = vec![];
     for (name, note) in rows {
         let at = found.iter().position(|(n, ..)| *n == name).unwrap_or(found.len());
@@ -299,7 +304,7 @@ pub(super) fn names<'a>(rows: impl Iterator<Item = (Option<&'a str>, Option<Stri
     let mut names: Vec<String> = vec![];
     for (name, times, notes) in found.into_iter().take(MAX_NAMES) {
         listed += times;
-        let times = (times > 1).then(|| format!("{times} values"));
+        let times = (times > 1).then(|| format!("{times} {several}"));
         let more = notes.len().checked_sub(MAX_NAMES).filter(|n| *n > 0).map(|n| format!("{n} more"));
         let notes: Vec<String> = times.into_iter().chain(notes.into_iter().take(MAX_NAMES)).chain(more).collect();
         let notes = if notes.is_empty() { String::new() } else { format!(" ({})", notes.join(", ")) };
@@ -335,7 +340,7 @@ fn first_facts(all: &[Value], files: &[SourceFile]) -> Vec<String> {
     let mut line = |rows: Vec<&Value>, [one, more]: [&str; 2], note: &dyn Fn(&Value) -> Option<String>| {
         if !rows.is_empty() {
             let values = how_many(rows.len(), lines.is_empty());
-            let names = names(rows.iter().map(|i| (Some(i.name.as_str()), note(i))), rows.len());
+            let names = names(rows.iter().map(|i| (Some(i.name.as_str()), note(i))), rows.len(), "values");
             lines.push(format!("{values} {}: {names}.", if rows.len() == 1 { one } else { more }));
         }
     };
@@ -390,7 +395,8 @@ fn first_facts(all: &[Value], files: &[SourceFile]) -> Vec<String> {
     let skipped: usize = files.iter().map(|f| f.skipped_count).sum();
     if skipped > 0 {
         let rows = files.iter().flat_map(|f| &f.skipped);
-        let names = names(rows.map(|row| (row.characteristic.as_deref(), says(row.status.as_deref()))), skipped);
+        let names =
+            names(rows.map(|row| (row.characteristic.as_deref(), says(row.status.as_deref()))), skipped, "values");
         let were = if skipped == 1 { "was not imported and is" } else { "were not imported and are" };
         lines.push(format!("{} {were} missing here: {names}.", count(skipped, "row")));
     }
@@ -415,7 +421,7 @@ fn first_facts(all: &[Value], files: &[SourceFile]) -> Vec<String> {
             "have a unit or a number that the other tables cannot show, so they are only in the tables of the source \
              file and not counted as outcomes"
         };
-        let names = names(hidden.iter().map(|i| (Some(i.name.as_str()), None)), hidden.len());
+        let names = names(hidden.iter().map(|i| (Some(i.name.as_str()), None)), hidden.len(), "values");
         lines.push(format!("{} {what}: {names}.", count(hidden.len(), "value")));
     }
     lines

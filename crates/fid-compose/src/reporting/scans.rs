@@ -307,7 +307,15 @@ mod tests {
         let codes = ["coarse_alignment", "poor_fit", "actual_not_an_input", "alignment_without_inputs", "new_doubt"];
         let shown = alignment(ID, Some(&behind(false, true)), &from[..1], &codes.map(str::to_owned));
         assert!(shown.starts_with("OUTDATED: "), "{shown}");
-        for said in ["Only proposed", "a rough one", "fit badly", "another scan", "numbers only", "know: new_doubt"] {
+        for said in [
+            "An agent or a script made or changed it",
+            "has not been adopted",
+            "a rough one",
+            "fit badly",
+            "another scan",
+            "numbers only",
+            "know: new_doubt",
+        ] {
             assert!(shown.contains(said), "{said}: {shown}");
         }
     }

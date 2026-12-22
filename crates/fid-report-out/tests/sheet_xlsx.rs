@@ -316,8 +316,9 @@ fn the_last_sheet_is_the_metadata_record() {
     assert_eq!(to_canonical_bytes(&record["renderer"]).unwrap(), br#"{"id":"xlsx","version":"1.2.0"}"#);
 }
 
-/// The notes that a table can have for each row change nothing for a table that has none. The digest is the one
-/// of the file before there were such notes.
+/// The notes that a table can have for each row change nothing for a table that has none. The digest was that
+/// of the file before there were such notes. Since then only the version of the renderer in the sheet of the metadata
+/// has changed, to 1.2.0.
 #[test]
 fn a_table_without_notes_of_its_rows_stays_as_it_was() {
     let mut report = bracket();
@@ -328,5 +329,5 @@ fn a_table_without_notes_of_its_rows_stays_as_it_was() {
         [{"kind":"text","text":"Depth"},{"kind":"value","value":{"canonical":"12.5","display":"12.5","formatter":"fmt.length@1","labels":[],"markers":[],"side":"not_applicable","unit":"mm"}},{"kind":"text","text":""}]]}"#;
     block.payload = parse(plain.as_bytes()).unwrap();
     let digest = fid_types::Digest::from_bytes(fid_canon::digest_bytes(&workbook(&report, false).unwrap()).0);
-    assert_eq!(digest.as_str(), "sha256:f88cad04da9312ce96dc6d68cc170c0e6099942dee177b68d6d8e4823e5beae2");
+    assert_eq!(digest.as_str(), "sha256:a71b78fc7ae001cbabd1f3579717cc1ba71e13c4200279caa75ef62674e108ed");
 }
