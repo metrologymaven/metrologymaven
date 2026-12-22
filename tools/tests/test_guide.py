@@ -488,23 +488,29 @@ if (single.exitCode !== 0 || !single.response.ok || single.response.result.canon
         wb_html = wb_html_path.read_text(encoding="utf-8")
         self.assertLess(len(wb_html.encode("utf-8")), 500_000)
 
-        # Only the same-origin workbench.js script tag is permitted.
+        # Only same-origin workbench*.js script tags are permitted.
         for m in re.finditer(r"<script\b([^>]*)>", wb_html, re.I):
             attrs = m.group(1)
-            self.assertIn('src="../../workbench.js"', attrs, f"disallowed script tag on workbench page: <script{attrs}>")
+            self.assertRegex(attrs, r'src="\.\./\.\./workbench(?:-[a-z0-9]+)?\.js"',
+                             f"disallowed script tag on workbench page: <script{attrs}>")
+
+        wb_scripts = sorted((ROOT / "site" / "src").glob("workbench*.js"))
+        self.assertGreaterEqual(len(wb_scripts), 2)
+        for js_path in wb_scripts:
+            src_txt = js_path.read_text(encoding="utf-8")
+            self.assertIsNone(re.search(r"\.style\.", src_txt), f"{js_path.name} must not write inline styles")
+            self.assertIsNone(re.search(r"\binnerHTML\b", src_txt), f"{js_path.name} must not use innerHTML")
+            js_strings = " ".join(
+                re.findall(r'"([^"\\]{4,})"', src_txt) + re.findall(r"`([^`\\]{4,})`", src_txt)
+            )
+            self.assertEqual(_check_vocab_hygiene(js_strings, f"site/src/{js_path.name}", self.incumbents), [])
 
         js_src = (ROOT / "site" / "src" / "workbench.js").read_text(encoding="utf-8")
-        self.assertIsNone(re.search(r"\.style\.", js_src), "workbench.js must not write inline styles")
         init = js_src[js_src.index("async function initWorkbench()"):]
         order = [init.index(k) for k in ("verifyWasmDigest(", "WebAssembly.compile(", "runKernelWasm(compiled",
                                          "wasmModule = compiled")]
         self.assertEqual(order, sorted(order), "initWorkbench must verify the digest, compile, probe, then go live")
 
-        # Vocab hygiene on workbench.js string & template literals plus rendered workbench HTML prose.
-        js_strings = " ".join(
-            re.findall(r'"([^"\\]{4,})"', js_src) + re.findall(r"`([^`\\]{4,})`", js_src)
-        )
-        self.assertEqual(_check_vocab_hygiene(js_strings, "site/src/workbench.js", self.incumbents), [])
         wb_text = re.sub(r"<[^>]+>", " ", re.sub(r"<(script|style)\b[^>]*>.*?</\1>", " ", wb_html, flags=re.S | re.I))
         self.assertEqual(_check_vocab_hygiene(wb_text, "site/dist/guide/workbench/index.html", self.incumbents), [])
 
@@ -548,6 +554,10 @@ if (single.exitCode !== 0 || !single.response.ok || single.response.result.canon
                     ],
                 },
             },
+            {"op": "workbench.mesh_inspect", "params": {"preset": "defective_bracket"}},
+            {"op": "workbench.section_slice", "params": {"preset": "flange_ring", "mode": "parallel", "axis": "z", "count": 4}},
+            {"op": "workbench.edge_analyze", "params": {"profile": "machined_burr", "burr_mm": 0.18, "theta_deg": 30}},
+            {"op": "workbench.cloud_mesh", "params": {"preset": "wing_panel", "smoothing": True}},
         ]
         native_digests = []
         for req in wb_requests:

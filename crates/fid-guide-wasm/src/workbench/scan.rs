@@ -27,14 +27,15 @@ use fid_types::Digest;
 use crate::json_helpers::{
     c_bool, c_f64, c_str, c_u64, c_usize, c_vec_f64, opt_bool, opt_f64, opt_str, parse_points3d,
 };
+use crate::workbench::mesh_io::{parse_mesh_base64, parse_mesh_bytes, ParsedMesh};
 use crate::workbench::unit_scale_m;
 use crate::LabError;
 
 const MAX_SCAN_POINTS: usize = 600;
 
 struct CadScene {
-    id: &'static str,
-    title: &'static str,
+    id: String,
+    title: String,
     /// Vertices in SI metres.
     verts_m: Vec<[f64; 3]>,
     /// Consistently outward-oriented closed manifold triangles.
@@ -51,8 +52,24 @@ struct CadScene {
 
 /// Runs `workbench.scan_compare` (BEFORE deviation field -> SE(3) ICP -> AFTER deviation field).
 pub fn scan_compare(params: &BTreeMap<String, CValue>) -> Result<CValue, LabError> {
-    let preset = opt_str(params, "preset")?.unwrap_or("stepped_block");
-    let scene = build_scene(preset)?;
+    let scene = if let Some(b64) = opt_str(params, "cad_mesh_base64")?.filter(|s| !s.trim().is_empty()) {
+        let unit = opt_str(params, "cad_unit")?.unwrap_or("mm");
+        let name = opt_str(params, "cad_file_name")?.unwrap_or("Uploaded CAD Mesh");
+        if name.len() > 128 {
+            return Err(LabError::new("param_out_of_range", "`cad_file_name` exceeds 128 bytes"));
+        }
+        scene_from_parsed(parse_mesh_base64(b64, unit, name)?)?
+    } else if let Some(txt) = opt_str(params, "cad_mesh_text")?.filter(|s| !s.trim().is_empty()) {
+        let unit = opt_str(params, "cad_unit")?.unwrap_or("mm");
+        let name = opt_str(params, "cad_file_name")?.unwrap_or("Uploaded CAD Mesh");
+        if name.len() > 128 {
+            return Err(LabError::new("param_out_of_range", "`cad_file_name` exceeds 128 bytes"));
+        }
+        scene_from_parsed(parse_mesh_bytes(txt.as_bytes(), unit, name)?)?
+    } else {
+        let preset = opt_str(params, "preset")?.unwrap_or("stepped_block");
+        build_scene(preset)?
+    };
 
     let metric_str = opt_str(params, "metric")?.unwrap_or("point_to_plane");
     let metric = match metric_str {
@@ -107,7 +124,12 @@ pub fn scan_compare(params: &BTreeMap<String, CValue>) -> Result<CValue, LabErro
     let bvh = PrimitiveBvh::build_triangles(frame, &tri_corners, &tri_ids, 1)
         .map_err(|e| LabError::new("bvh_error", format!("{e:?}")))?;
     let mesh_target = MeshTarget::new(&mesh, &bvh).map_err(|e| LabError::new("target_error", format!("{e:?}")))?;
-    let sign_target = SignTarget::new(mesh_target).map_err(|e| LabError::new("sign_error", format!("{e:?}")))?;
+    let sign_target = SignTarget::new(mesh_target).map_err(|e| {
+        LabError::new(
+            "sign_error",
+            format!("CAD mesh must be a closed watertight manifold for signed deviation ({e:?}); inspect defects in the Mesh Quality tab"),
+        )
+    })?;
 
     // Build unaligned measured cloud: either user-supplied XYZ points or preset surface transformed
     // by the requested initial fixture misalignment.
@@ -642,8 +664,8 @@ fn build_stepped_block() -> Result<CadScene, LabError> {
     }
 
     Ok(CadScene {
-        id: "stepped_block",
-        title: "Stepped Aerospace Housing (60 × 44 × 22 mm)",
+        id: "stepped_block".to_string(),
+        title: "Stepped Aerospace Housing (60 × 44 × 22 mm)".to_string(),
         verts_m,
         tris,
         edges,
@@ -769,13 +791,82 @@ fn build_tapered_rib() -> Result<CadScene, LabError> {
     }
 
     Ok(CadScene {
-        id: "tapered_rib",
-        title: "Tapered Machined Rib (76 × 38 × 24 mm)",
+        id: "tapered_rib".to_string(),
+        title: "Tapered Machined Rib (76 × 38 × 24 mm)".to_string(),
         verts_m,
         tris,
         edges,
         surface_pts_m: pts,
         default_misalign: [-0.70, 0.55, -0.35, -1.8, 1.4, -2.2],
+        default_tol_um: 30.0,
+    })
+}
+
+/// Converts a user-uploaded STL/OBJ `ParsedMesh` into a `CadScene`, deterministically sampling
+/// up to 200 synthetic surface points along triangle faces when no custom scan cloud is supplied.
+fn scene_from_parsed(parsed: ParsedMesh) -> Result<CadScene, LabError> {
+    let (edges, _, _) = parsed.classify_edges(1800);
+    let n_tris = parsed.tris.len();
+    let mut surface_pts_m = Vec::with_capacity(200);
+    let target = 180usize;
+    let per_tri = if n_tris > 0 { target.div_ceil(n_tris).clamp(1, 16) } else { 1 };
+    let stride = if n_tris > target { n_tris / target } else { 1 };
+    let bary: [[f64; 3]; 16] = [
+        [1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0],
+        [0.60, 0.20, 0.20],
+        [0.20, 0.60, 0.20],
+        [0.20, 0.20, 0.60],
+        [0.45, 0.45, 0.10],
+        [0.45, 0.10, 0.45],
+        [0.10, 0.45, 0.45],
+        [0.72, 0.14, 0.14],
+        [0.14, 0.72, 0.14],
+        [0.14, 0.14, 0.72],
+        [0.50, 0.30, 0.20],
+        [0.30, 0.50, 0.20],
+        [0.20, 0.50, 0.30],
+        [0.20, 0.30, 0.50],
+        [0.30, 0.20, 0.50],
+        [0.50, 0.20, 0.30],
+    ];
+    for (ti, t) in parsed.tris.iter().enumerate().step_by(stride.max(1)) {
+        let (Ok(ia), Ok(ib), Ok(ic)) = (usize::try_from(t[0]), usize::try_from(t[1]), usize::try_from(t[2])) else {
+            continue;
+        };
+        let (Some(&a), Some(&b), Some(&c)) = (parsed.verts_m.get(ia), parsed.verts_m.get(ib), parsed.verts_m.get(ic))
+        else {
+            continue;
+        };
+        let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        let nx = e1[1] * e2[2] - e1[2] * e2[1];
+        let ny = e1[2] * e2[0] - e1[0] * e2[2];
+        let nz = e1[0] * e2[1] - e1[1] * e2[0];
+        let nlen = d0_sqrt(nx * nx + ny * ny + nz * nz)?;
+        let normal = if nlen > 1e-18 { [nx / nlen, ny / nlen, nz / nlen] } else { [0.0, 0.0, 1.0] };
+        for (bi, &[w0, w1, w2]) in bary.iter().take(per_tri).enumerate() {
+            if surface_pts_m.len() >= 220 {
+                break;
+            }
+            let err = 18e-6 * d0_sin((ti * 7 + bi * 3) as f64)?;
+            surface_pts_m.push([
+                w0 * a[0] + w1 * b[0] + w2 * c[0] + normal[0] * err,
+                w0 * a[1] + w1 * b[1] + w2 * c[1] + normal[1] * err,
+                w0 * a[2] + w1 * b[2] + w2 * c[2] + normal[2] * err,
+            ]);
+        }
+        if surface_pts_m.len() >= 220 {
+            break;
+        }
+    }
+    Ok(CadScene {
+        id: "uploaded_cad".to_string(),
+        title: parsed.title,
+        verts_m: parsed.verts_m,
+        tris: parsed.tris,
+        edges,
+        surface_pts_m,
+        default_misalign: [0.55, -0.45, 0.30, 1.2, -0.9, 1.8],
         default_tol_um: 30.0,
     })
 }

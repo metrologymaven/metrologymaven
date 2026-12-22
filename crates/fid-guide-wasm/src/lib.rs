@@ -13,8 +13,8 @@ use std::collections::BTreeMap;
 
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue};
 
-/// Largest accepted stdin payload (1 MiB, supporting local Result Package ZIP verification).
-pub const MAX_REQUEST_BYTES: usize = 1024 * 1024;
+/// Largest accepted stdin payload (1.5 MiB, supporting local Result Package ZIPs and STL/OBJ meshes).
+pub const MAX_REQUEST_BYTES: usize = 1536 * 1024;
 /// Maximum JSON nesting depth accepted by the request parser.
 pub const MAX_REQUEST_DEPTH: usize = 32;
 
@@ -43,7 +43,7 @@ impl LabError {
 /// Dispatches one bounded JSON request into `(exit_code, canonical_json_bytes)`.
 pub fn dispatch(input: &[u8]) -> (u8, Vec<u8>) {
     if input.len() > MAX_REQUEST_BYTES {
-        return (EXIT_BAD_INPUT, error_bytes("oversized_request", "request exceeds 1 MiB limit"));
+        return (EXIT_BAD_INPUT, error_bytes("oversized_request", "request exceeds 1.5 MiB limit"));
     }
     let root = match parse_with_limits(input, MAX_REQUEST_BYTES, MAX_REQUEST_DEPTH) {
         Ok(v) => v,
@@ -73,6 +73,10 @@ pub fn dispatch(input: &[u8]) -> (u8, Vec<u8>) {
         "workbench.scan_compare" => workbench::scan::scan_compare(params),
         "workbench.form_fit" => workbench::form_spc::form_fit(params),
         "workbench.spc_analyze" => workbench::form_spc::spc_analyze(params),
+        "workbench.mesh_inspect" => workbench::mesh_scan::mesh_inspect(params),
+        "workbench.section_slice" => workbench::mesh_scan::section_slice(params),
+        "workbench.edge_analyze" => workbench::mesh_scan::edge_analyze(params),
+        "workbench.cloud_mesh" => workbench::mesh_scan::cloud_mesh(params),
         _ => Err(LabError::new("unknown_op", format!("unsupported lab operation `{op}`"))),
     };
 

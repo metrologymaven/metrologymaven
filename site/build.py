@@ -757,19 +757,24 @@ def workbench_page(d):
 <div class="card"><h3>2. 3D Scan-to-CAD + SE(3) ICP</h3><p>Signed mesh deviation fields (<code>fid-scan-cmp</code>) paired with deterministic point-to-plane and point-to-point ICP alignment and DoF locks (<code>fid-align-solve</code>).</p></div>
 <div class="card"><h3>3. Minimum-Zone Form &amp; SPC</h3><p>Paste 2D/3D CMM coordinates to compare LSQ vs exact minimum-zone roundness, flatness and cylindricity (<code>fid-fit</code>) with ISO 14253-1 guard bands (<code>fid-kdec</code>), plus Cp/Cpk and Nelson/Western Electric run rules (<code>fid-stats</code>).</p></div>
 <div class="card"><h3>4. Zero-Upload Package Verifier</h3><p>Drop any Result Package <code>.zip</code> to run fail-closed SHA-256 member, RFC 8785 manifest, in-toto statement and journal hash-chain verification locally via <code>fid-pkg</code>.</p></div>
+<div class="card"><h3>5. STL / OBJ Mesh Audit</h3><p>Drop any binary/ASCII <code>.stl</code> or <code>.obj</code> mesh to inspect watertightness, Euler characteristic, open loops, non-manifold edges and slivers via <code>fid-scan-mesh</code>.</p></div>
+<div class="card"><h3>6. 3D Cross-Section Slicer + DXF</h3><p>Slice meshes with single, parallel or radial planes via <code>fid-scan-sect</code> and export 2D contours directly as CAD R12 <code>.dxf</code> or <code>.csv</code>.</p></div>
+<div class="card"><h3>7. Trim-Edge &amp; Burr Lab (D-028)</h3><p>Compare Projected Silhouette vs Tangency Break edge estimators across rounded, chamfered and burred sheet edges via <code>fid-scan-edge</code>.</p></div>
+<div class="card"><h3>8. Point-Cloud → Mesh Polygonizer</h3><p>Triangulate 3D point clouds via tangent-plane Delaunay fans and manifold stitching (<code>fid-scan-poly</code>), then download <code>.stl</code> or <code>.obj</code>.</p></div>
 </div>
 </div>
 </section>
 <section class="sheet" aria-labelledby="wb-cli-h">
 {fcf("CLI", "REPRODUCE", "BIT-EXACT D0")}
 <h2 id="wb-cli-h">Run the exact same binary natively from the command line</h2>
-<p class="muted">Every JSON result, PDF byte and Result Package SHA-256 produced in your browser matches the native Rust executable bit for bit (determinism class D0).</p>
+<p class="muted">Every JSON result, PDF byte, DXF contour and Result Package SHA-256 produced in your browser matches the native Rust executable bit for bit (determinism class D0).</p>
 <pre><code>echo '{{"op":"workbench.inspect_part","params":{{"preset":"manifold_pass"}}}}' | cargo run -q -p fid-guide-wasm
-echo '{{"op":"workbench.scan_compare","params":{{"preset":"stepped_block","metric":"point_to_plane"}}}}' | cargo run -q -p fid-guide-wasm</code></pre>
-<p class="muted">Backed by pure-Rust crates: <code>fid-fit</code>, <code>fid-gps</code>, <code>fid-kdec</code>, <code>fid-num</code>, <code>fid-canon</code>, <code>fid-pkg</code>, <code>fid-report-pdf</code>, <code>fid-scan-cmp</code>, <code>fid-align-solve</code>, <code>fid-stats</code>. Want step-by-step math explanations? Open the <a href="/guide/">Executable Field Guide →</a></p>
+echo '{{"op":"workbench.mesh_inspect","params":{{"preset":"defective_bracket"}}}}' | cargo run -q -p fid-guide-wasm
+echo '{{"op":"workbench.section_slice","params":{{"preset":"flange_ring","mode":"parallel","axis":"z","count":4}}}}' | cargo run -q -p fid-guide-wasm</code></pre>
+<p class="muted">Backed by pure-Rust crates: <code>fid-fit</code>, <code>fid-gps</code>, <code>fid-kdec</code>, <code>fid-num</code>, <code>fid-canon</code>, <code>fid-pkg</code>, <code>fid-report-pdf</code>, <code>fid-scan-cmp</code>, <code>fid-scan-mesh</code>, <code>fid-scan-sect</code>, <code>fid-scan-edge</code>, <code>fid-scan-poly</code>, <code>fid-align-solve</code>, <code>fid-stats</code>. Want step-by-step math explanations? Open the <a href="/guide/">Executable Field Guide →</a></p>
 </section>"""
-    return page("/guide/workbench/", "Live Workbench", "Zero-upload browser metrology workbench: 3D inspection, deterministic PDF & AS9102 reports, SE(3) ICP scan-to-CAD, minimum-zone form, SPC capability and Result Package verification.", body, d,
-                extra_head='<script src="/workbench.js" defer></script>\n')
+    return page("/guide/workbench/", "Live Workbench", "Zero-upload browser metrology workbench: 3D inspection, deterministic PDF & AS9102 reports, STL/OBJ mesh audit, SE(3) ICP scan-to-CAD, DXF cross-sections, edge burr analysis, point-cloud polygonization, minimum-zone form, SPC and package verification.", body, d,
+                extra_head='<script src="/workbench.js" defer></script>\n<script src="/workbench-scan3d.js" defer></script>\n')
 
 
 def not_found(d):

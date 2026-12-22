@@ -1868,6 +1868,7 @@ dependencies = [
  "fid-align-solve",
  "fid-canon",
  "fid-fit",
+ "fid-geo-cad",
  "fid-geo-dist",
  "fid-geo-frame",
  "fid-geo-index",
@@ -1880,6 +1881,10 @@ dependencies = [
  "fid-pkg",
  "fid-report-pdf",
  "fid-scan-cmp",
+ "fid-scan-edge",
+ "fid-scan-mesh",
+ "fid-scan-poly",
+ "fid-scan-sect",
  "fid-stats",
  "fid-types",
 ]

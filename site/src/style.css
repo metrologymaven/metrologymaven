@@ -143,6 +143,7 @@ footer.foot a{color:var(--ink-2)}
 .wb-field input[type=range]{width:100%;margin:0}
 .wb-field input[type=number],.wb-field input[type=text]{font:13px var(--mono);padding:5px 7px;border:1px solid var(--ink);background:var(--sheet);color:var(--ink)}
 .wb-downloads{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:12px;border:1.5px solid var(--steel);background:var(--steel-soft)}
+.wb-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .wb-btn{font:650 13.5px var(--sans);padding:8px 13px;border:1.5px solid var(--ink);background:var(--sheet);color:var(--ink);cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px}
 .wb-btn:hover{border-color:var(--ruby);color:var(--ruby)}
 .wb-btn.primary{background:var(--ink);color:var(--sheet)}
