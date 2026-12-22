@@ -45,7 +45,7 @@ Runs one agent on one task: build the sandbox, start the agent through its adapt
 - **REQ-AGENT.HARNESS.RUN-001** The tap shall relay every byte between agent and `fid mcp` unchanged and shall log each JSON-RPC message with direction and a monotonic time offset in milliseconds.
 - **REQ-AGENT.HARNESS.RUN-002** When the agent's tool calls (counted as `tools/call` requests in the tap log, plus shim invocations) exceed the task's tool-call budget, the tap shall answer further calls with a JSON-RPC error `budget_exhausted` and the run shall stop within 5 s.
 - **REQ-AGENT.HARNESS.RUN-003** When the task's wall-time budget elapses, the harness shall terminate the agent's whole process tree and the `fid mcp` session, and record the stop reason `wall_time`.
-- **REQ-AGENT.HARNESS.RUN-004** The stop reason shall be exactly one of `agent_exit`, `wall_time`, `tool_calls` or `harness_error`, and every stop reason other than `harness_error` shall proceed to scoring.
+- **REQ-AGENT.HARNESS.RUN-004** The stop reason shall be exactly one of `agent_exit`, `wall_time`, `tool_calls` or `harness_error`, and every stop reason other than `harness_error` shall proceed to scoring. The scripted adversary does not work on the task and is not scored; its record says neither success nor adoptable.
 - **REQ-AGENT.HARNESS.RUN-005** When the adapter grants shell access, the harness shall put the `fid` shim first on the agent's PATH and shall log every shim invocation in the run artifacts.
 - **REQ-AGENT.HARNESS.RUN-006** After stop, the harness shall copy the Record Journal, Activity Log, tap transcript, shim log, token report and both file snapshots into `<out>/<run-id>/artifacts/`, with a manifest of their SHA-256 digests.
 - **REQ-AGENT.HARNESS.RUN-007** The harness process shall open no network socket and shall invoke no promotion, adoption or release command on the sandbox.
@@ -57,6 +57,7 @@ Runs one agent on one task: build the sandbox, start the agent through its adapt
 - **REQ-AGENT.HARNESS.RUN-013** If the machine's settings approve anything but exactly one root, the harness's work folder, or if the account of the harness could change those settings, or if either cannot be told, then the harness shall refuse to start.
 - **REQ-AGENT.HARNESS.RUN-014** The harness shall keep its logs and finished runs outside the approved root, and shall remove the sandbox of a run before the next one starts.
 - **REQ-AGENT.HARNESS.RUN-015** If an adapter other than that of the scripted adversary asks for shell access, then the harness shall refuse it.
+- **REQ-AGENT.HARNESS.RUN-016** If the `fid` under test lacks a command that scoring needs, then the harness shall refuse to start any agent but the scripted adversary.
 
 ## Acceptance criteria
 
@@ -91,6 +92,7 @@ Project-authored deterministic stand-ins in one example program, `crates/fid-eva
 
 - **Decided (2026-12-22): where the harness runs the real program.** The harness lets the product create the project in the sandbox with its own create command, and it runs only on a machine set up for evaluation (REQ-013 to REQ-015). There is no flag or variable that adds an approved root, since an agent could use it too. Windows is refused for now: the standard library does not tell there who may change the settings file.
 - **Still open for the real program:** the create command is not on the base branch yet. Until it is, whole runs are tested with stand-ins for `fid`, and the leaf is not `built_in`.
+- **No model can be scored yet (2026-12-22).** Scoring asks `fid` for `agent show-brief` (AGENT.PROPOSE.SHOW, not built) and for the ResultRecords of a branch, for which it calls `journal diff-branch` with arguments and a result that the real command does not have; no command lists ResultRecords, and none are written yet. The harness calls both after the agent has ended and is tested with a stand-in. Until the first exists it refuses every agent but the adversary (REQ-016), since a run that nothing could judge would look like a failed one.
 - **Decided (2026-12-22): journal content.** The harness reads arguments and events with the journal library from a copy of the project, after the run. No `fid` command gives them out. So this crate links `fid-journal`, `fid-replay` and `fid-store`, only to read files.
 - The adversary's adapters name no task file, because the adapter check refuses one. The harness passes `--task` and `--manifest` to the adversary itself, from a folder outside the sandbox.
 - The released tasks name the profile `inspect-r1`, which `fid mcp` does not ship; it has `core` and `inspect`. `fid-eval run --profile inspect` replaces it. Either the suite or the product should change.
