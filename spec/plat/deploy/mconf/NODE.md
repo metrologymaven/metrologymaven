@@ -48,6 +48,9 @@ Lets an administrator lock settings for everybody on a computer, for example tel
 - **REQ-PLAT.DEPLOY.MCONF-005** If somebody who is no administrator can change the file or a folder on the way to it, or one of them is a link, then the file shall not be used and every command but those of REQ-007 shall be refused with that reason.
 - **REQ-PLAT.DEPLOY.MCONF-006** `settings.list_values@1` shall show for each locked key its value, the source `managed`, and to anyone but an agent the path and SHA-256 of the file.
 - **REQ-PLAT.DEPLOY.MCONF-007** While REQ-004 or REQ-005 refuses commands, the help, the version, `fid doctor`, `fid canon`, `fid ctrl`, `settings.list_values@1` and `settings.show_privacy@1` shall still run, and each row of the listing shall say why the file is not used, because each setting can be locked in it.
+- **REQ-PLAT.DEPLOY.MCONF-008** If a file `policy.toml` is in the folder of the machine settings, then the settings shall not be used, and the refusal shall say that the rules belong in `locked` of `settings.json` and that `policy.toml` has to be removed.
+- **REQ-PLAT.DEPLOY.MCONF-009** When the folder `fiducial` does not exist, the layer shall lock nothing, whoever the system folder belongs to; if the folder or the file exists and its owner is unknown in this container, then the refusal shall say so.
+- **REQ-PLAT.DEPLOY.MCONF-010** The refusal of a file or folder with a wrong owner or wrong permissions shall name the commands that correct them, on systems that have such commands.
 
 ## Acceptance criteria
 
@@ -59,6 +62,9 @@ Lets an administrator lock settings for everybody on a computer, for example tel
 - **AC-6** Given a file, or a folder on the way to it, that others can change, or a link in its place, when a command runs, then it is refused with that reason, and the settings can still be listed.
 - **AC-7** Given AC-1's file, when the settings are listed, then the row names the SHA-256 of the bytes of the file.
 - **AC-8** Given a file of a format that this version does not know, or of format 1 with a table `locked`, when a command runs, then it is refused with a message that says so.
+- **AC-9** (error path) Given `policy.toml` beside a good `settings.json`, or alone in the folder, when a command runs, then it is refused with a message that names both files.
+- **AC-10** Given a container that does not know the owner of `/etc`, when a command runs without the folder `fiducial`, then it runs; with the folder it is refused, and the message says that the container does not show the owner.
+- **AC-11** Given each kind of file that is not used, when an agent calls each command of the program, then no answer has the reason, or a path other than the fixed one.
 
 ## Design
 
