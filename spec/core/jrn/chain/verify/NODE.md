@@ -44,6 +44,7 @@ The two read commands over the physical journal. `journal.verify_chain@1` recomp
 
 - **REQ-CORE.JRN.CHAIN.VERIFY-008** (D-076) While the payload of an entry is present, verification shall fail with kind `blob` unless the blobs in the rows of role `source` of the entry are exactly those that its replay record names.
 - **REQ-CORE.JRN.CHAIN.VERIFY-009** (D-077) When verification succeeds, the result shall report the sequence of the last checkpoint of the journal, if there is one, and the number of verified entries after it; a failed verification shall report neither.
+- **REQ-CORE.JRN.CHAIN.VERIFY-011** If an entry is the first that does not verify and a newer version of the program wrote it (`CORE.JRN.ENTRY` REQ-022), then the failure of a verification and the refusal of a listing shall say so in words, and the refusal shall be `precondition/false`, not damage.
 - **REQ-CORE.JRN.CHAIN.VERIFY-010** (D-077) Verification shall check every checkpoint of the journal, whatever their number, in memory that does not grow with it.
 
 ## Acceptance criteria
@@ -56,6 +57,7 @@ The two read commands over the physical journal. `journal.verify_chain@1` recomp
 
 - **AC-6** (D-076) Given an entry whose record names two sources, when one of its `source` rows is removed together with its blob, renamed to `ref`, or joined by a row that the record does not name, then verification fails with kind `blob` at that entry; given the payload removed, then the rows are not compared.
 - **AC-7** (D-077) Given a journal with 65,537 checkpoints, then verification is `ok`, counts them all and reports the last one with the entries after it; with the last of them naming another head, then it fails with kind `checkpoint`.
+- **AC-8** (error path) Given a journal whose last entry has schema version 6 and the hash of its own header, when it is verified and listed, then the failure is at that entry with the reason `unknown_version` and a `note` that a newer version of the program wrote it, and the listing is refused with `precondition/false` and the same words; with the version changed and the old `hash`, then the failure is `hash_mismatch` without a note and the listing is refused with `internal/invariant_violated`.
 
 ## Design
 
