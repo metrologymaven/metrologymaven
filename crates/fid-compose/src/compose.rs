@@ -1509,6 +1509,9 @@ impl GeometryHost for ProjectState {
     }
 }
 
+/// What a call sees of the project, and what its predicates see.
+type CallInputs = (Box<dyn StateView>, Box<dyn PredContext>);
+
 impl CallParts for ProjectState {
     fn inputs(&self, _channel: &dyn Channel) -> Result<(Box<dyn StateView>, Box<dyn PredContext>), BusError> {
         self.view_of_head()
@@ -1517,7 +1520,7 @@ impl CallParts for ProjectState {
 
 impl ProjectState {
     /// The inputs of a call: the state at the head of the branch.
-    fn view_of_head(&self) -> Result<(Box<dyn StateView>, Box<dyn PredContext>), BusError> {
+    fn view_of_head(&self) -> Result<CallInputs, BusError> {
         let mut cell = self.cell.lock().map_err(|_| poisoned())?;
         if cell.pending > 0 {
             return Err(BusError::Conflict(
