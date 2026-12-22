@@ -113,6 +113,27 @@ impl Cloud {
     }
 }
 
+/// Whether everything is at least three times as large as all but a few of its points: one in a thousand on
+/// each side of each axis.
+pub(super) fn strays(points: &[Point]) -> bool {
+    let every = (points.len() / 8192).max(1);
+    let (mut all, mut most) = (0f64, 0f64);
+    for k in 0..3 {
+        let of = || points.iter().map(|p| p[k]).filter(|v| v.is_finite());
+        let (low, high) = of().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(v), b.max(v)));
+        let mut sample: Vec<f64> = of().step_by(every).collect();
+        sample.sort_by(f64::total_cmp);
+        let cut = sample.len().div_ceil(1000);
+        let (Some(a), Some(b)) = (sample.get(cut), sample.len().checked_sub(cut + 1).and_then(|i| sample.get(i)))
+        else {
+            return false;
+        };
+        all = all.max(high - low);
+        most = most.max(b - a);
+    }
+    points.len() >= 1000 && all > 3. * most
+}
+
 /// Points all over a sphere. A flight passes its middle nearer than its ends, so its ends keep the distance
 /// that the sphere needs.
 pub(super) fn around(centre: Point, radius: f64) -> impl Iterator<Item = Point> {
@@ -380,6 +401,13 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_stray_point_is_noticed_and_a_long_part_is_not() {
+        let part: Vec<Point> = (0..5000).map(|i| [f64::from(i) * 1e-4, f64::from(i % 7) * 1e-3, 0.]).collect();
+        assert!(!strays(&part) && !strays(&part[..500]) && !strays(&[]));
+        assert!(strays(&[part, vec![[0., 0., 5.]]].concat()));
     }
 
     #[test]

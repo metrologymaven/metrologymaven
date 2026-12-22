@@ -67,6 +67,8 @@ pub struct Legend {
     pub facts: Facts,
     /// What is doubtful about the values as a whole, such as a rough alignment. Drawn below the title.
     pub notes: Vec<String>,
+    /// Said below the facts, for example what a mark means.
+    pub remarks: Vec<String>,
 }
 
 /// How many samples a reader has to look for, and how far the furthest is from nominal.
@@ -103,11 +105,11 @@ impl Facts {
     fn counts(&self, unit: LengthUnit, no_data: bool) -> Result<Vec<String>, Error> {
         let of = |n: u64| format!("{} of {} points", grouped(n), grouped(self.total));
         let mut out = vec![match self.outside {
-            Some(n) => format!("{} outside the limits", of(n)),
+            Some(n) => format!("{} beyond the limits", of(n)),
             None => format!("{} beyond the scale", of(self.beyond)),
         }];
         if no_data && self.no_data > 0 {
-            out.push(format!("{} without data", of(self.no_data)));
+            out.push(format!("{} without a value", of(self.no_data)));
         }
         out.push(match self.largest {
             Some(metres) => {
@@ -157,7 +159,7 @@ pub fn fact_lines(all: &[(String, Facts, LengthUnit)]) -> Result<Vec<String>, Er
     let mut counts = Vec::new();
     for (name, facts, unit) in all {
         if all.len() > 1 {
-            counts.push(format!("Element {name}:"));
+            counts.push(format!("{name}:"));
         }
         counts.extend(facts.counts(*unit, true)?);
     }
@@ -180,6 +182,19 @@ pub(crate) fn edge(metres: &str, unit: LengthUnit) -> Result<String, Error> {
         "cm" => 2,
         "mm" => 3,
         "um" => 6,
+        // Inches are no power of ten of the metre. An edge that was typed in inches comes out as it was typed,
+        // any other to a millionth, as the kernel rounds it.
+        "in" => {
+            let metres = Decimal::parse(metres).and_then(|d| d.to_f64()).map_err(|_| Error::Unit)?;
+            let (text, _) = length(metres, unit)?;
+            let short = text.trim_end_matches('0').trim_end_matches('.');
+            let above = !short.starts_with('-') && short.contains(|c| ('1'..='9').contains(&c));
+            return Ok(match short {
+                "" | "0" | "-0" => "0".to_owned(),
+                _ if above => format!("+{short}"),
+                _ => short.to_owned(),
+            });
+        }
         _ => return Err(Error::Unit),
     };
     let value = Decimal::parse(metres).and_then(|d| d.shift10(places)).map_err(|_| Error::Unit)?;
@@ -251,6 +266,7 @@ impl Legend {
             content: Digest::from_bytes(digest_bytes(&content).0),
             facts: Facts::of(&shading.samples, shading.limits, surface),
             notes: Vec::new(),
+            remarks: Vec::new(),
         })
     }
 
@@ -294,6 +310,9 @@ impl Legend {
         ]);
         if !self.notes.is_empty() {
             out.insert("notes".into(), V::Arr(self.notes.iter().map(|n| text(n)).collect()));
+        }
+        if !self.remarks.is_empty() {
+            out.insert("remarks".into(), V::Arr(self.remarks.iter().map(|n| text(n)).collect()));
         }
         V::Obj(out)
     }
@@ -549,7 +568,8 @@ pub struct Layout<'a> {
 }
 impl<'a> Layout<'a> {
     pub fn new(legend: &'a Legend, pen: &Pen, view: &ViewState) -> Result<Self, Error> {
-        let all = legend.facts.lines(legend.unit)?;
+        let mut all = legend.facts.lines(legend.unit)?;
+        all.extend(legend.remarks.iter().cloned());
         let laid = |size: f64| -> Result<_, Error> {
             let notes = lines(&legend.notes, pen, size, inner_width(size))?;
             let facts = lines(&all, pen, size * 0.9, inner_width(size))?;
@@ -614,7 +634,7 @@ impl<'a> Layout<'a> {
         // The chequer of the part, drawn in the same way.
         panel.painted([inner, y + step * 0.15, size * 1.7, step * 0.7], linear(NO_DATA_COLOURS[0]), Paint::NoData);
         let base = y + step / 2. + label * 0.35;
-        pen.write(&mut panel, "no data", [inner + size * 2.4, base], label, PLAIN)?;
+        pen.write(&mut panel, "No value", [inner + size * 2.4, base], label, PLAIN)?;
         pen.write(&mut panel, &grouped(legend.no_data), [right, base], label, count)?;
         y += step + size * 0.3;
         for line in &self.facts {

@@ -69,8 +69,12 @@ fn ac4_a_path_shows_the_saved_cameras_exactly() {
     assert_eq!((frames.len(), &frames[0], &frames[9]), (10, &front, &iso));
     for (i, f) in frames.iter().enumerate() {
         let t = i as f64 / 9.;
-        let (a, b) = (front.camera.eye_m, iso.camera.eye_m);
-        close(f.camera.eye_m, std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t), 1e-12);
+        let (a, b) = (front.camera.target_m, iso.camera.target_m);
+        close(f.camera.target_m, std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t), 1e-12);
+        // The distance changes evenly, so the camera never passes nearer than its ends are.
+        let far = |c: &fid_view_state::state::Camera| dot(sub(c.target_m, c.eye_m), sub(c.target_m, c.eye_m)).sqrt();
+        let want = far(&front.camera) + (far(&iso.camera) - far(&front.camera)) * t;
+        assert!((far(&f.camera) - want).abs() < 1e-12);
         f.digest().unwrap();
         // The view directions turn at a constant rate.
         if (1..9).contains(&i) {

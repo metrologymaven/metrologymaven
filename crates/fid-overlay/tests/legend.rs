@@ -81,7 +81,10 @@ fn rows_are_the_committed_edges_and_the_kernel_counts() {
     let um = FIVE.replace("\"0.0005\"", "\"5.0e-4\"").replace("\"mm\"", "\"um\"");
     assert_eq!(legend_of(&um, &um, FIELD).unwrap().rows[0].lower.as_deref(), Some("+500"));
     let inch = FIVE.replace("\"mm\"", "\"in\"");
-    assert_eq!(legend_of(&inch, &inch, FIELD), Err(Error::Unit));
+    // 0.5 mm and 0.2 mm are no short number of inches: rounded to a millionth, as the kernel does.
+    let l = legend_of(&inch, &inch, FIELD).unwrap();
+    assert_eq!((l.unit.symbol(), l.rows[1].lower.as_deref()), ("in", Some("+0.007874")));
+    assert_eq!(l.rows[1].upper.as_deref(), Some("+0.019685"));
 }
 
 #[test]
@@ -215,25 +218,25 @@ fn the_facts_say_what_a_picture_can_hide() {
     let shading = shade_field(&spec, &catalogue, &bins(&spec, FIELD), &values(), known).unwrap();
     let facts = Facts::of(&shading.samples, known, false);
     let lines = facts.lines(spec.input().display_unit).unwrap();
-    assert_eq!(lines, ["5 of 1 244 points outside the limits", "Largest deviation 1.0000 mm"]);
+    assert_eq!(lines, ["5 of 1 244 points beyond the limits", "Largest deviation 1.0000 mm"]);
     let none = Facts::of(&[], Limits::default(), false).lines(spec.input().display_unit).unwrap();
     assert_eq!(none, ["No tolerance given", "0 of 0 points beyond the scale", "No point has a value"]);
     // Without a legend the points without data are counted here, and several elements have their names.
     let (mm, m) = (spec.input().display_unit, fid_geo_frame::LengthUnit::M);
     let one = (String::from("0190a3b2"), l.facts.clone(), mm);
     let two = (String::from("0190a3b3"), Facts { surface: false, largest: Some(0.00004), ..l.facts.clone() }, m);
-    assert_eq!(fact_lines(std::slice::from_ref(&one)).unwrap()[2], "5 of 1 244 points without data");
+    assert_eq!(fact_lines(std::slice::from_ref(&one)).unwrap()[2], "5 of 1 244 points without a value");
     assert_eq!(
         fact_lines(&[one, two]).unwrap(),
         [
             "No tolerance given",
-            "Element 0190a3b2:",
+            "0190a3b2:",
             "2 of 1 244 points beyond the scale",
-            "5 of 1 244 points without data",
+            "5 of 1 244 points without a value",
             "Largest deviation 1.0000 mm",
-            "Element 0190a3b3:",
+            "0190a3b3:",
             "2 of 1 244 points beyond the scale",
-            "5 of 1 244 points without data",
+            "5 of 1 244 points without a value",
             "Largest deviation 0.0000400 m",
             "A triangle shows its worst corner",
         ]
@@ -293,4 +296,28 @@ fn a_long_band_does_not_run_into_its_count() {
     let both = pen.width("+0.0666667 to +0.333333", px(&l), false).unwrap() + pen.width("0", px(&l), false).unwrap();
     let room = legend::text_px(&view) * (16.5 - 1.8 - 2.4);
     assert!(px(&l) < px(&short) && both < room, "{both} of {room}");
+}
+
+/// A map in inches has a legend like any other. The edges are read as they were typed, though a metre is not
+/// a decimal number of inches.
+#[test]
+fn a_legend_in_inches() {
+    // 0.001 and 0.005 inch on both sides.
+    let inches = FIVE
+        .replace("\"mm\"", "\"in\"")
+        .replace("\"-0.0005\"", "\"-0.000127\"")
+        .replace("\"-0.0002\"", "\"-0.0000254\"")
+        .replace("\"0.0002\"", "\"0.0000254\"")
+        .replace("\"0.0005\"", "\"0.000127\"");
+    let l = legend_of(&inches, &inches, FIELD).unwrap();
+    let edges: Vec<_> = l.rows.iter().map(|r| (r.lower.as_deref(), r.upper.as_deref())).collect();
+    let want = [
+        (Some("+0.005"), None),
+        (Some("+0.001"), Some("+0.005")),
+        (Some("-0.001"), Some("+0.001")),
+        (Some("-0.005"), Some("-0.001")),
+        (None, Some("-0.005")),
+    ];
+    assert_eq!(edges, want);
+    assert_eq!(l.unit.symbol(), "in");
 }

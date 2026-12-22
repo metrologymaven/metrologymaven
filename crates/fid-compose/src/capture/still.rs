@@ -46,6 +46,7 @@ impl Screenshot {
         };
         let with = [overlays.flag("legend")?, overlays.flag("labels")?];
         let mut subject = self.0.subject(args.text("field")?, with, state, ctx, &mut None)?;
+        subject.look_for_strays();
         let store = self.0.views(state)?;
         let mut view =
             self.0.view(args.text("view")?.unwrap_or("main"), &store, std::slice::from_ref(&subject), size, false)?;

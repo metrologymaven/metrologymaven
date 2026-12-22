@@ -86,14 +86,13 @@ impl Labels {
     ) -> Result<Self, Refusal> {
         let pen = Pen::new()?;
         let mut contents = Vec::new();
-        for (id, label) in project.labels().filter(|(_, l)| l.source == field) {
+        for (id, mut label) in project.labels().filter(|(_, l)| l.source == field) {
+            // Pictures show no decision before the decisions at comparison points are accepted: the value stays.
+            // A label on a comparison has none today, so this only keeps it that way.
+            label.judged = None;
             let Some(source) = source(id, &label, place) else { continue };
             let number = if label.quantity == "deviation" { Field::Deviation } else { Field::Actual };
-            let mut fields = vec![number];
-            if label.judged.is_some() {
-                fields = vec![Field::Name, number, Field::Tolerance, Field::Status];
-            }
-            let template = Template::new(fields).map_err(|_| legend::Error::Stale)?;
+            let template = Template::new(vec![number]).map_err(|_| legend::Error::Stale)?;
             contents.push(resolve(&source, &template, unit, &pen)?);
         }
         Ok(Self { contents, pen, placed: None })
@@ -113,6 +112,20 @@ impl Labels {
         let column = widest + 1.5 * size;
         let fits = !self.contents.is_empty() && wide - left - 2. * column >= wide * LEAST_PART;
         Ok(if fits { column } else { 0. })
+    }
+    /// Whether a label that is shown has its point behind a surface.
+    pub fn any_behind(&self) -> bool {
+        self.placed.iter().flat_map(Placed::shown).any(|(c, _)| c.behind)
+    }
+    /// How many labels have no place in the picture, and how many show no text.
+    pub fn counts(&self) -> V {
+        let count = |n: usize| V::Num(n as f64);
+        let of = |f: fn(&Placed) -> usize| count(self.placed.as_ref().map_or(0, f));
+        obj([
+            ("all", count(self.contents.len())),
+            ("covered", of(|p| p.covered().count())),
+            ("hidden", of(|p| p.hidden().count())),
+        ])
     }
     /// Finds a place for every label in this view, beside the text that takes `left` pixels. Says what is not
     /// in the picture.
@@ -181,7 +194,9 @@ impl Labels {
     }
 }
 const LABELS_ID: Uuid = Uuid::from_u128(0x4c61_6265_6c73_8000_8000_0000_0000_0001);
-const FAR: &str = "on the far side";
+const FAR: &str = "behind the surface";
+/// The key of the open mark.
+pub(super) const OPEN_MARK: &str = "Open mark: point behind the surface";
 
 /// Whether a surface lies between `p` and the eye (Möller and Trumbore). The surface that `p` lies on does
 /// not count: a hit nearer to it than a thousandth of the way.
@@ -273,6 +288,6 @@ mod tests {
         l.value = None;
         let c = says(&l);
         assert_eq!(c.state, Some(DisplayState::Stale), "out of date holds without a value too");
-        assert!(c.lines.iter().all(|l| l.numbers.is_empty()) && c.lines.iter().any(|l| l.words == "no value"), "{c:?}");
+        assert!(c.lines.iter().all(|l| l.numbers.is_empty()) && c.lines.iter().any(|l| l.words == "No value"), "{c:?}");
     }
 }

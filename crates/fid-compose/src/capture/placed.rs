@@ -182,9 +182,9 @@ pub(super) fn of_all(
     state: &dyn StateView,
     ctx: &HandlerCtx,
 ) -> Result<(Vec<String>, V), HandlerError> {
-    // Of several fields of one element the last ID is shown, as `views::interactive::colour` chooses.
+    // Of several fields of one element the one whose map was set last is shown, as `views::interactive::colour` chooses.
     let mut shown = BTreeMap::new();
-    for id in snapshot.color_maps.keys() {
+    for id in &snapshot.map_order {
         if let Some(Element::Field { actual, .. }) = snapshot.project.elements.get(id) {
             shown.insert(*actual, *id);
         }

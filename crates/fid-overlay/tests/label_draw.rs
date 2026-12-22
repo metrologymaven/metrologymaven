@@ -150,7 +150,7 @@ fn a_value_beyond_its_limit_is_seen_to_be_beyond() {
 /// AC-4, and whatever else a label was asked for and does not have.
 #[test]
 fn what_is_missing_is_said() {
-    for (reading, words) in [(Reading::NoMatch, "no value"), (Reading::Missing, "source missing")] {
+    for (reading, words) in [(Reading::NoMatch, "No value"), (Reading::Missing, "Source missing")] {
         let s = Source { reading, state: Some(DisplayState::Conforms), ..source(3) };
         for fields in [vec![Field::Name], vec![Field::Deviation], Field::ALL.to_vec()] {
             let c = say(&s, &fields);
@@ -303,6 +303,14 @@ fn half_a_number_is_never_shown() {
     };
     // The covered box adds its panel and its line, and not one letter.
     assert!(triangles(&over) < triangles(&one) + 40 && triangles(&apart) > triangles(&one) + 200);
+    // Over the edge of the picture is reported and has no text either. Its number would be cut.
+    let edge = at([(0.95, 0.5), (0.5, 0.5)]);
+    assert_eq!((edge.covered().collect::<Vec<_>>(), edge.hidden().count()), (vec![Uuid::from_u128(1)], 0));
+    // A point that is not in the picture has no label and no line, wherever its box was put.
+    let mut away = two.clone();
+    away[0].anchor_m = [10., 0., 0.];
+    let away = Placed::new(away, &|_| Some((0.4, 0.4)), &pen, &view, 20., vec![], None).unwrap();
+    assert_eq!(away.hidden().collect::<Vec<_>>(), [Uuid::from_u128(1)]);
     // Outside the picture is not shown.
     assert_eq!(at([(1., 0.5), (0.5, 0.5)]).hidden().collect::<Vec<_>>(), [Uuid::from_u128(1)]);
 }

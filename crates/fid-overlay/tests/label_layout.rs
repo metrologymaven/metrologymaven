@@ -145,6 +145,19 @@ fn a_few_labels_hide_no_point_and_cross_no_line() {
     }
 }
 
+/// A point just beside the part: the box in the first column would cover it.
+#[test]
+fn a_box_does_not_hide_its_own_point() {
+    let (mut items, mut space) = scene(1, 1);
+    let part = Rect { x: 890., y: 200., w: 680., h: 680. };
+    space.part = Some(part);
+    for x in [880., 850., 800., 1580., 1620.] {
+        items[0].anchor = [x, 500.];
+        let a = place(&items, &space)[0].unwrap();
+        assert!(!(x > a.x && x < a.x + a.w && 500. > a.y && 500. < a.y + a.h), "{x}: {a:?}");
+    }
+}
+
 #[test]
 fn a_point_that_is_not_in_the_picture_has_no_label() {
     let (mut items, space) = scene(3, 1);

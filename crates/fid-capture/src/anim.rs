@@ -180,7 +180,7 @@ fn between(a: &Camera, b: &Camera, t: f64) -> Option<Camera> {
         f::sqrt(dot(d, d)).ok()
     };
     let reach = mix(length(a)?, length(b)?);
-    let eye_m: Point = std::array::from_fn(|i| mix(a.eye_m[i], b.eye_m[i]));
+    let target_m: Point = std::array::from_fn(|i| mix(a.target_m[i], b.target_m[i]));
     let projection = match (a.projection, b.projection) {
         (Projection::Perspective { fov_y_rad: p }, Projection::Perspective { fov_y_rad: q }) => {
             Projection::Perspective { fov_y_rad: mix(p, q) }
@@ -191,8 +191,9 @@ fn between(a: &Camera, b: &Camera, t: f64) -> Option<Camera> {
         _ => return None,
     };
     Some(Camera {
-        eye_m,
-        target_m: std::array::from_fn(|i| eye_m[i] - back[i] * reach),
+        // On an arc around what is looked at: a straight line would pass it much nearer.
+        eye_m: std::array::from_fn(|i| target_m[i] + back[i] * reach),
+        target_m,
         up,
         projection,
         near_m: mix(a.near_m, b.near_m),
@@ -201,8 +202,8 @@ fn between(a: &Camera, b: &Camera, t: f64) -> Option<Camera> {
 }
 
 /// `frames` frames per pair of neighbours. Every saved view is shown exactly, and once: the first
-/// pair has it at both ends, each later one only at its end. Positions move linearly and
-/// orientations by spherical interpolation; clips, visibility and the rest change at a saved view.
+/// pair has it at both ends, each later one only at its end. What is looked at and its
+/// distance move linearly and orientations by spherical interpolation; clips, visibility and the rest change at a saved view.
 pub fn path(views: &[ViewState], frames: u32) -> Result<Vec<ViewState>, AnimError> {
     if views.len() < 2 || frames < 2 {
         return Err(AnimError::InvalidPath);

@@ -45,10 +45,11 @@ fn linear(c: u8) -> f32 {
 }
 
 /// The colours of every element that a mapped field measures. When several fields measure one
-/// element, the field with the highest ID wins.
+/// element, the one whose colour map was set last is shown.
 pub(crate) fn of(snapshot: &Snapshot, cancelled: &dyn Fn() -> bool) -> Result<Colours, BusError> {
     let mut out = Colours::new();
-    for (id, spec) in &snapshot.color_maps {
+    for id in &snapshot.map_order {
+        let Some(spec) = snapshot.color_maps.get(id) else { continue };
         let Some(Element::Field { actual, field }) = snapshot.project.elements.get(id) else { continue };
         let resolution = if spec.input().edges_m.len() == 4 { Resolution::FiveStepCvd } else { Resolution::Native };
         let catalogue = Catalogue::shipped(resolution).map_err(|_| invalid("UnknownPalette"))?;

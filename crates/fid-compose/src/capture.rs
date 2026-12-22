@@ -21,7 +21,7 @@ use crate::{
 use fid_bus::{
     error::{BusError, Detail, InternalReason, PolicyReason, PreconditionReason, ValidationReason},
     handler::{
-        Event, EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet, StateView,
+        EntityId, Event, EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet, StateView,
         ValidParams,
     },
 };
@@ -46,6 +46,7 @@ use fid_overlay::{
         shade::{shade_field, Limits, Shade, MAP_BACKGROUND},
         spec::{self, Catalogue, Mode, Resolution},
     },
+    label::draw::written,
     legend::{self, Facts, Legend, NotePanel, Pen},
 };
 use fid_pick::Target;
@@ -201,6 +202,8 @@ struct Subject {
     about: BTreeMap<String, V>,
     /// Whether it shows a colour map.
     mapped: bool,
+    /// Said in the answer of the command and not in the picture.
+    hints: Vec<String>,
     /// The labels on what it shows, when they are asked for.
     labels: Option<labels::Labels>,
 }
@@ -224,6 +227,13 @@ impl Subject {
         corners.chain(self.scene.points.iter().flat_map(|(_, p)| p.iter().map(|s| s.position))).collect()
     }
 
+    /// Says it when a few points far from all the others decide how small everything is.
+    fn look_for_strays(&mut self) {
+        if framing::strays(&self.points()) {
+            self.hints.push("a few points far from the part make it small in the picture".to_owned());
+        }
+    }
+
     /// Pixels on the left that the legend or the notes take.
     fn reserved(&self, size: [u32; 2]) -> f64 {
         if self.legend.is_none() && self.notes.is_none() {
@@ -243,12 +253,13 @@ impl Subject {
     }
 
     /// What the picture says to be doubtful, for the answer of the command.
-    fn said(&self) -> &[String] {
-        match (&self.legend, &self.notes) {
+    fn said(&self) -> impl Iterator<Item = &String> {
+        let drawn: &[String] = match (&self.legend, &self.notes) {
             (Some((legend, _)), _) => &legend.notes,
             (None, Some(notes)) => &notes.said,
             _ => &[],
-        }
+        };
+        drawn.iter().chain(&self.hints)
     }
 
     /// Finds the places of the labels in this view, and says in the picture which are not shown.
@@ -258,16 +269,24 @@ impl Subject {
         let Some(labels) = &mut self.labels else { return Ok(()) };
         let missing = labels.place(view, &self.scene, &points, left)?;
         self.about.insert("labels".into(), labels.record());
+        self.about.insert("label_counts".into(), labels.counts());
+        if labels.any_behind() {
+            match (&mut self.legend, &mut self.notes) {
+                (Some((legend, _)), _) => legend.remarks.push(labels::OPEN_MARK.to_owned()),
+                (None, Some(notes)) => notes.facts.push(labels::OPEN_MARK.to_owned()),
+                (None, None) => {}
+            }
+        }
         if let Some(why) = missing {
             match (&mut self.legend, &mut self.notes) {
-                (Some((legend, _)), _) => {
-                    legend.notes.push(why);
-                    self.about.insert("legend".into(), legend.to_value());
-                    self.about.insert("legend_digest".into(), text(legend.digest()?.as_str()));
-                }
+                (Some((legend, _)), _) => legend.notes.push(why),
                 (None, Some(notes)) => notes.said.push(why),
                 (None, None) => {}
             }
+        }
+        if let Some((legend, _)) = &self.legend {
+            self.about.insert("legend".into(), legend.to_value());
+            self.about.insert("legend_digest".into(), text(legend.digest()?.as_str()));
         }
         Ok(())
     }
@@ -293,6 +312,7 @@ impl Subject {
             let panel = NotePanel::new(said, facts, pen, view)?;
             let mesh = panel.draw(pen, view, LEGEND_ID, &mut self.ids)?;
             self.scene.meshes.push(mesh);
+            self.about.insert("facts".into(), V::Arr(facts.iter().map(|f| text(f)).collect()));
         }
         if let Some(labels) = &self.labels {
             self.scene.meshes.extend(labels.draw(view, &mut self.ids)?);
@@ -370,7 +390,30 @@ fn field_subject(
         });
         None
     };
-    Ok(Subject { scene, ids, colormap: Some(map.digest()), legend, notes, about, mapped: true, labels })
+    Ok(Subject {
+        scene,
+        ids,
+        colormap: Some(map.digest()),
+        legend,
+        notes,
+        about,
+        mapped: true,
+        hints: Vec::new(),
+        labels,
+    })
+}
+
+/// What a viewer knows an element by: its name in the project.
+fn name_of(id: &Uuid, state: &dyn StateView) -> String {
+    let id = id.to_string();
+    let entity = EntityId::new(&id).ok().and_then(|id| state.entity(&id));
+    match entity.map(|e| e.body) {
+        Some(V::Obj(body)) => match body.get("name") {
+            Some(V::Str(name)) => name.clone(),
+            _ => id.chars().take(8).collect(),
+        },
+        _ => id.chars().take(8).collect(),
+    }
 }
 
 /// The notes of all parts, each once.
@@ -480,16 +523,25 @@ impl Shared {
             for (id, shades) in colours.iter().filter(shown) {
                 let surface = scene.meshes.iter().any(|m| m.entity == *id);
                 let of = |field: &&Uuid| matches!(snapshot.project.elements.get(field), Some(Element::Field { actual, .. }) if actual == id);
-                // Of several fields of one element the last ID is shown (`views::interactive::colour`).
-                let field = snapshot.color_maps.keys().rfind(of).and_then(|f| snapshot.color_maps.get(f));
+                // Of several fields of one element the one whose map was set last is shown.
+                let field = snapshot.map_order.iter().rfind(of).and_then(|f| snapshot.color_maps.get(f));
                 let unit = field.ok_or_else(|| missing("unknown_color_map"))?.input().display_unit;
-                let name = id.to_string().chars().take(8).collect();
-                facts.push((name, Facts::of(shades, Limits::default(), surface), unit));
+                facts.push((*id, name_of(id, state), Facts::of(shades, Limits::default(), surface), unit));
             }
-            let facts = legend::fact_lines(&facts).map_err(Refusal::from)?;
-            notes = Some(Notes { said, facts, pen: Pen::new().map_err(Refusal::from)? });
+            let pen = Pen::new().map_err(Refusal::from)?;
+            // Two elements of one name are told apart by the beginning of their IDs.
+            let twice = |name: &str| facts.iter().filter(|(_, n, ..)| n == name).count() > 1;
+            let named = facts.iter().map(|(id, name, facts, unit)| {
+                let mut shown = written(name, &pen, *id);
+                if twice(name) && !shown.ends_with(']') {
+                    shown = format!("{shown} [{}]", id.to_string().chars().take(8).collect::<String>());
+                }
+                (shown, facts.clone(), *unit)
+            });
+            let facts = legend::fact_lines(&named.collect::<Vec<_>>()).map_err(Refusal::from)?;
+            notes = Some(Notes { said, facts, pen });
         }
-        Ok(Subject { scene, ids, colormap: None, legend: None, notes, about, mapped, labels: None })
+        Ok(Subject { scene, ids, colormap: None, legend: None, notes, about, mapped, hints: Vec::new(), labels: None })
     }
 
     /// A viewport, a saved view, or `fit:<standard view>`: everything shown fills the part of the
@@ -607,6 +659,7 @@ impl Animation {
             .iter()
             .map(|f| self.0.subject(*f, [legend, false], state, ctx, &mut read))
             .collect::<Result<Vec<_>, _>>()?;
+        parts.iter_mut().for_each(Subject::look_for_strays);
         // Frame of the sequence at which each field begins: equal parts, to the frame.
         let begin = |part: usize| part * count as usize / fields.len();
         let store = self.0.views(state)?;
@@ -982,7 +1035,10 @@ mod tests {
         let map = include_str!("../../../fixtures/viz/devfield-10k/cmap-5bin.json");
         maps.set_colormap_json(&field.to_string(), map.as_bytes()).unwrap();
         let map = maps.get(&field.to_string()).unwrap().clone();
-        (Snapshot { project, color_maps: [(field, map)].into(), chunks: BTreeMap::new() }, field)
+        (
+            Snapshot { project, color_maps: [(field, map)].into(), map_order: vec![field], chunks: BTreeMap::new() },
+            field,
+        )
     }
 
     /// The colours and patterns of the triangles.

@@ -122,7 +122,7 @@ const NAME: usize = 40;
 
 /// A name in letters that the font has. One that is not written as it is gets `mark`, so that
 /// two of them can still be told apart.
-fn written(text: &str, pen: &Pen, mark: Uuid) -> String {
+pub fn written(text: &str, pen: &Pen, mark: Uuid) -> String {
     let mut out: String = text.chars().take(NAME).map(|c| if pen.has(c) { c } else { '?' }).collect();
     if text.chars().nth(NAME).is_some() {
         out.truncate(out.char_indices().nth(NAME - 3).map_or(out.len(), |(i, _)| i));
@@ -179,7 +179,7 @@ pub fn resolve(source: &Source, template: &Template, unit: LengthUnit, pen: &Pen
         }
         gone => {
             lines.extend(name.filter(|_| template.fields().contains(&Field::Name)));
-            let why = if *gone == Reading::Missing { "source missing" } else { "no value" };
+            let why = if *gone == Reading::Missing { "Source missing" } else { "No value" };
             lines.push(words(Field::Deviation, why.to_owned()));
             // Without a value nothing can have been decided. That it is out of date still holds.
             state = state.filter(|s| *s == DisplayState::Stale);
@@ -428,7 +428,8 @@ pub struct Placed {
     contents: Vec<Content>,
     at: Vec<Option<Rect>>,
     anchors: Vec<[f64; 2]>,
-    /// Boxes that a person put under another one. Their text is left out: half a number is a wrong number.
+    /// Boxes that a person put under another one or over the edge of the picture. Their text is left out: half
+    /// a number is a wrong number.
     covered: Vec<bool>,
 }
 impl Placed {
@@ -463,19 +464,24 @@ impl Placed {
             items.push(Item { id: c.id, rank, anchor, size: measure(c, pen, size)?, pinned });
         }
         let mut at = place(&items, &Space { free, taken, part, gap: size });
-        // A pinned box can lie outside the picture, or its point behind the camera: then it is not shown.
+        // A pinned box can lie outside the picture, or its point can: then it is not shown.
         let picture = Rect { x: 0., y: 0., w, h };
         for (at, item) in at.iter_mut().zip(&items) {
-            if !item.anchor[0].is_finite() || at.is_some_and(|r| !r.overlaps(&picture)) {
+            let [x, y] = item.anchor;
+            let seen = x >= 0. && y >= 0. && x <= w && y <= h;
+            if !seen || at.is_some_and(|r| !r.overlaps(&picture)) {
                 *at = None;
             }
         }
         let later = |i: usize| at.iter().skip(i + 1).flatten();
-        let covered = at.iter().enumerate().map(|(i, r)| r.is_some_and(|r| later(i).any(|o| o.overlaps(&r))));
+        let covered = at
+            .iter()
+            .enumerate()
+            .map(|(i, r)| r.is_some_and(|r| !r.inside(&picture) || later(i).any(|o| o.overlaps(&r))));
         let covered = covered.collect();
         Ok(Self { size, contents, at, anchors: items.into_iter().map(|i| i.anchor).collect(), covered })
     }
-    /// The labels that a person put under others, so that they show no text.
+    /// The labels that a person put under others or over the edge, so that they show no text.
     pub fn covered(&self) -> impl Iterator<Item = Uuid> + '_ {
         self.contents.iter().zip(&self.covered).filter(|(_, c)| **c).map(|(c, _)| c.id)
     }

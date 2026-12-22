@@ -198,7 +198,7 @@ pub fn place(items: &[Item], space: &Space) -> Vec<Option<Rect>> {
                 continue;
             }
             let end = at.nearest(item.anchor);
-            let covers = items.iter().any(|o| o.id != item.id && around.holds(o.anchor))
+            let covers = items.iter().any(|o| around.holds(o.anchor))
                 || boxes.iter().any(|b| passes(item.anchor, end, b))
                 || leaders.iter().any(|(a, b)| passes(*a, *b, &at) || cross(item.anchor, end, *a, *b));
             if !covers {
@@ -241,10 +241,9 @@ fn untangle(items: &[Item], space: &Space, at: &mut [Option<Rect>]) {
             let end = own.nearest(item.anchor);
             // Under or hidden by the two boxes, whoever it belongs to.
             for (n, r) in [(i, a), (j, b)] {
-                if n != k {
-                    let wrong = usize::from(r.holds(item.anchor)) + usize::from(passes(item.anchor, end, r));
-                    sum += much * wrong as f64;
-                }
+                let own_line = n != k && passes(item.anchor, end, r);
+                let wrong = usize::from(r.holds(item.anchor)) + usize::from(own_line);
+                sum += much * wrong as f64;
             }
             if k == i || k == j {
                 let [dx, dy] = [end[0] - item.anchor[0], end[1] - item.anchor[1]];

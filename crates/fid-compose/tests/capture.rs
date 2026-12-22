@@ -1023,3 +1023,32 @@ fn a_screenshot_has_the_labels_of_its_field() {
     assert!(format!("{e:?}").contains("labels need field"), "{e:?}");
     std::fs::remove_dir_all(base).unwrap();
 }
+
+/// Of several comparisons of one element the one whose colours were set last is shown, as in the window. A
+/// picture without a legend states the unit of that one, and its manifest has the same words.
+#[test]
+#[ignore = "draws: needs a Vulkan adapter, run with --ignored"]
+fn the_map_that_was_set_last_is_the_one_that_is_shown() {
+    let base = temp_dir("capture-last");
+    let dir = new_project(&base);
+    let (_, _, fields) = compared(&base);
+    // The first one again after the second: what counts is the order of the commands, not of the elements.
+    for (i, unit) in [(0, "um"), (1, "mm"), (0, "um"), (2, "mm")] {
+        let spec = obj(&[
+            ("mode", text("stepped")),
+            ("edges_m", V::Arr(["-0.0005", "-0.0001", "0.0001", "0.0005"].map(text).to_vec())),
+            ("display_unit", text(unit)),
+            ("palette", obj(&[("id", text("pal.step.cvd")), ("version", n(1.))])),
+            ("out_of_range", text("clamp_hatch")),
+        ]);
+        done(&base, "view.set_colormap@1", obj(&[("field", text(&fields[i].0)), ("spec", spec)]));
+        let e = send(&mut files(&base), SHOT, picture(None, false));
+        assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+        let m = fid_canon::parse(&object(&dir, &text_at(&e.result.unwrap(), &["manifest_digest"]).unwrap())).unwrap();
+        let facts = words(find(&m, "facts").unwrap());
+        let largest = facts.iter().find(|l| l.contains("argest")).unwrap_or_else(|| panic!("{facts:?}"));
+        assert!(largest.contains(&format!(" {unit}")), "{i}: {facts:?}");
+        assert_eq!(find(&m, "alignments").map(|a| format!("{a:?}").contains(&fields[i].0)), Some(true), "{i}: {m:?}");
+    }
+    std::fs::remove_dir_all(base).unwrap();
+}
