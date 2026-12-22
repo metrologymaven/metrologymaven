@@ -2,6 +2,7 @@
 //! the digest of the file that was made.
 use crate::{
     frames::{yuv420, Frames},
+    obu::unit,
     webm::{self, Block, Track},
     Result,
 };
@@ -50,6 +51,31 @@ pub fn time_ms(i: u64, fps: u32) -> u64 {
 pub fn track(width: u32, height: u32, fps: u32, count: usize) -> Result<Track> {
     let codec_private = context(width, height, fps)?.container_sequence_header();
     Ok(Track { width, height, codec_private, duration_ms: time_ms(count as u64, fps) })
+}
+
+/// The sequence header that this encoder writes for such a video, with its size. It says how a player
+/// turns the numbers into colours, and it depends on the settings only. So a grey picture yields it.
+pub fn sequence_header(width: u32, height: u32, fps: u32) -> Result<Vec<u8>> {
+    let mut ctx = context(width, height, fps)?;
+    let say = |e: EncoderStatus| format!("{ENCODER}: {e}");
+    let mut picture = ctx.new_frame();
+    for plane in picture.planes.iter_mut() {
+        plane.data_origin_mut().fill(128);
+    }
+    ctx.send_frame(picture).map_err(say)?;
+    ctx.flush();
+    let packet = loop {
+        match ctx.receive_packet() {
+            Err(EncoderStatus::Encoded) => {}
+            other => break other.map_err(say)?,
+        }
+    };
+    let data = packet.data.strip_prefix(&[0x12, 0x00]).unwrap_or(&packet.data);
+    let (kind, header, _) = unit(data).ok_or("sequence header")?;
+    if kind != 1 {
+        return Err("the encoder did not start with a sequence header".into());
+    }
+    Ok(header.to_vec())
 }
 
 /// Encodes every frame at a constant rate, the first as the only key frame that is asked for.

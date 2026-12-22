@@ -3,6 +3,7 @@
 pub mod check;
 pub mod encode;
 pub mod frames;
+pub mod obu;
 pub mod webm;
 
 /// Why something was not done. The text is for a person.

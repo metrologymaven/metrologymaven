@@ -9,8 +9,9 @@
 //! notice one changed digit in a legend or two colours exchanged, so small blocks of brightness and of
 //! colour have limits of their own.
 use crate::{
-    encode::{time_ms, track},
+    encode::{sequence_header, time_ms, track},
     frames::{yuv420, Frames},
+    obu::unit,
     webm, Result,
 };
 use std::{io::Read, path::Path, process::Stdio};
@@ -62,30 +63,28 @@ pub fn compare(a: &[u8], b: &[u8], width: usize, height: usize) -> Option<(f64, 
     Some((psnr, [worst_block(ya, yb, width, 8), worst_block(ya, yb, width, 4), colour]))
 }
 
-/// Whether a block holds one temporal unit as this tool writes it: headers and coded pictures only,
-/// each with its size, and exactly one picture that is shown.
-fn one_picture(mut data: &[u8]) -> bool {
+/// Whether a block holds one temporal unit as this tool writes it: coded pictures only, each with its
+/// size, and exactly one picture that is shown. The first block, and each other that is marked as a key
+/// frame, begins with `header`. A sequence header anywhere else, or another one, is refused: a player
+/// takes the colours from it, and the decoder of this check hands out the numbers without them.
+fn one_picture(block: &webm::Block, first: bool, header: &[u8]) -> bool {
+    if first && !block.key {
+        return false;
+    }
+    let mut data = block.data.as_slice();
+    if block.key {
+        match data.strip_prefix(header) {
+            Some(rest) => data = rest,
+            None => return false,
+        }
+    }
     let mut shown = 0;
-    while let Some((&head, rest)) = data.split_first() {
-        // No extension byte, a size field, reserved and forbidden bits clear.
-        if head & 0x87 != 0x02 {
-            return false;
-        }
-        let (mut size, mut read) = (0usize, 0);
-        for (i, b) in rest.iter().take(4).enumerate() {
-            size |= usize::from(b & 0x7F) << (7 * i);
-            read = i + 1;
-            if b & 0x80 == 0 {
-                break;
-            }
-        }
-        let Some(body) = rest.get(read..).and_then(|r| r.get(..size)) else { return false };
-        match head >> 3 {
-            // Sequence header.
-            1 => {}
+    while !data.is_empty() {
+        let Some((kind, unit, body)) = unit(data) else { return false };
+        match kind {
             // Frame header, or a frame with its tiles. The first bits say whether a picture that is
             // already decoded is shown, else the type in two bits and whether this one is shown.
-            3 | 6 => match body.first() {
+            3 | 6 => match unit.get(body) {
                 Some(b) => shown += usize::from(b & 0x80 != 0 || b & 0x10 != 0),
                 None => return false,
             },
@@ -93,7 +92,7 @@ fn one_picture(mut data: &[u8]) -> bool {
             4 => {}
             _ => return false,
         }
-        data = &rest[read + size..];
+        data = data.get(unit.len()..).unwrap_or_default();
     }
     shown == 1
 }
@@ -109,7 +108,8 @@ pub fn check(media: &[u8], frames: &Frames, fps: u32, scratch: &Path) -> Result<
     if webm::write(&track, &blocks) != media {
         return Err("the video file says something else, or holds more, than this tool writes".into());
     }
-    if let Some(i) = blocks.iter().position(|b| !one_picture(&b.data)) {
+    let header = sequence_header(frames.width, frames.height, fps)?;
+    if let Some((i, _)) = blocks.iter().enumerate().find(|(i, b)| !one_picture(b, *i == 0, &header)) {
         return Err(format!("block {i} is not one picture and nothing else"));
     }
     // The coded stream alone, each picture behind a delimiter, as the decoder reads it.

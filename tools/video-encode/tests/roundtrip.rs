@@ -310,3 +310,51 @@ fn the_container_says_what_is_shown_and_nothing_else() {
     assert!(said(&more).contains("something else"));
     std::fs::remove_dir_all(c.dir).unwrap();
 }
+
+/// Files that decode to the right numbers, but that tell a player to show other colours.
+#[test]
+fn only_the_expected_sequence_header_is_taken() {
+    // The second half is another scene, so the encoder starts anew there.
+    let mut pictures = all()[..12].to_vec();
+    for p in &mut pictures[6..] {
+        p.chunks_exact_mut(4).for_each(|p| p[..3].iter_mut().for_each(|c| *c = 255 - *c));
+    }
+    let c = capture("header", &pictures);
+    let frames = c.frames();
+    let media = encode(&frames, 30).unwrap();
+    let tmp = std::env::temp_dir();
+    check::check(&media, &frames, 30, &tmp).unwrap();
+    let blocks = webm::read(&media).unwrap();
+    let keys: Vec<_> = blocks.iter().enumerate().filter(|(_, b)| b.key).map(|(i, _)| i).collect();
+    eprintln!("key frames: {keys:?}");
+    let track = video_encode::encode::track(W as u32, H as u32, 30, 12).unwrap();
+    let refused = |what: &str, change: &dyn Fn(&mut Vec<webm::Block>)| {
+        let mut b = blocks.clone();
+        change(&mut b);
+        assert!(b != blocks, "{what}");
+        let said = check::check(&webm::write(&track, &b), &frames, 30, &tmp).unwrap_err();
+        assert!(said.contains("not one picture"), "{what}: {said}");
+    };
+    let header = video_encode::encode::sequence_header(W as u32, H as u32, 30).unwrap();
+    assert!(blocks[0].data.starts_with(&header));
+    // Description present, primaries 1, transfer 13, matrix 1, limited range.
+    let bits: Vec<bool> = header.iter().flat_map(|b| (0..8).rev().map(move |k| b >> k & 1 == 1)).collect();
+    let text = "1_00000001_00001101_00000001_0".replace('_', "");
+    let want: Vec<bool> = text.chars().map(|c| c == '1').collect();
+    let at = bits.windows(want.len()).position(|w| w == want).unwrap();
+    for (what, bit) in [("primaries", at + 8), ("transfer", at + 16), ("matrix", at + 24), ("range", at + 25)] {
+        refused(what, &|b| b[0].data[bit / 8] ^= 0x80 >> (bit % 8));
+        for key in &keys[1..] {
+            refused(what, &|b| b[*key].data[bit / 8] ^= 0x80 >> (bit % 8));
+        }
+    }
+    for bit in 0..header.len() * 8 {
+        refused("any bit", &|b| b[0].data[bit / 8] ^= 0x80 >> (bit % 8));
+    }
+    refused("none", &|b| drop(b[0].data.drain(..header.len())));
+    refused("two", &|b| b[0].data.splice(0..0, header.clone()).for_each(drop));
+    refused("in a later block", &|b| b[3].data.splice(0..0, header.clone()).for_each(drop));
+    refused("a mark that says key frame", &|b| b[3].key = true);
+    refused("a key frame without its mark", &|b| b[0].key = false);
+    std::fs::remove_dir_all(c.dir).unwrap();
+}
