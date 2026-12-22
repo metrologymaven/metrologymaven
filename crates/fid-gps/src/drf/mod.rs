@@ -6,6 +6,7 @@
 //! [`targets`], the datum target coverage check (`GDT.DRF.COMMON.COVER`).
 
 pub mod build;
+pub mod check;
 pub mod cyl_sim;
 pub mod nominal;
 pub mod plane_sim;
