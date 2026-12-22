@@ -1,6 +1,7 @@
 //! ALN.RPS.LOCK AC-1 to AC-5 on `fixtures/aln/rps/body-rps6`, whose pose is planted by `make_body_rps6.py`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod common;
 use fid_align::{
     rps_run::{Actor, Cloud, Sources},
     runs::LOCKS_CMD,
@@ -88,7 +89,7 @@ fn six_locks_are_met_and_the_pose_is_the_planted_one() {
     assert_eq!(again.journal(), w.journal());
     // AC-5: the event in every byte, computed on x86-64 and checked on aarch64 too.
     assert_eq!(
-        fid_canon::digest_bytes(&w.journal()[0]).to_string(),
+        fid_canon::digest_bytes(&common::unnamed(&w.journal()[0])).to_string(),
         "sha256:f24782fe99afa3a381cecb682064bf0035e3a7f4e2fa1d15c8f2369b15e7a663"
     );
 

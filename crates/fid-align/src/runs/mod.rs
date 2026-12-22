@@ -358,6 +358,21 @@ impl Workspace {
         sources: &Sources,
         actor: Actor<'_>,
     ) -> R<V> {
+        let (asked, params) = crate::names::split(params)?;
+        let name = self.new_name(asked.as_deref(), command, None)?;
+        self.run_named(command, key, &params, sources, actor, Some(&name))
+    }
+
+    /// The same with `name` apart from the parameters. An event of an earlier version has none.
+    pub(crate) fn run_named(
+        &mut self,
+        command: &str,
+        key: Option<Uuid>,
+        params: &V,
+        sources: &Sources,
+        actor: Actor<'_>,
+        name: Option<&str>,
+    ) -> R<V> {
         let V::Obj(p) = params else { return Err(invalid()) };
         let above = optional(p.get("parent"))?;
         let parent =
@@ -427,8 +442,9 @@ impl Workspace {
             ("result".into(), result.clone()),
             ("alignment".into(), alignment.to_value()),
         ]);
+        event.extend(name.map(|n| ("name".to_string(), text(n))));
         event.extend(actor.members());
-        let bytes = to_canonical_bytes(&V::Obj(event)).map_err(graph)?;
+        let bytes = to_canonical_bytes(&V::Obj(event.clone())).map_err(graph)?;
         let mut stage = self.clone();
         let edges = stage.edges_of(&alignment)?;
         store_new(&mut stage.model, &mut stage.edges, &mut stage.reports, &alignment, &edges, &solved.report)
@@ -440,9 +456,12 @@ impl Workspace {
         stage.custody.insert(key, crate::Custody { session: actor.session, ..Default::default() });
         stage.recipes.insert(key, Recipe { command: command.into(), params: p.clone(), place });
         stage.runs.insert(key, (command.into(), p.clone(), result.clone()));
+        stage.takes_name(key, &event, command)?;
         stage.made(key, lock);
         stage.journal.push(bytes);
         *self = stage;
+        let mut result = result;
+        self.answer_name(key, &mut result);
         Ok(result)
     }
 
@@ -481,6 +500,7 @@ impl Workspace {
             .insert(key, crate::Custody { session: crate::adopt::recorded(&o)?.session, ..Default::default() });
         stage.recipes.insert(key, Recipe { command: command.into(), params: p.clone(), place });
         stage.runs.insert(key, (command.into(), p.clone(), field(&o, "result")?.clone()));
+        stage.takes_name(key, &o, command)?;
         // The frame has its name still: this is where the run was in the journal.
         let lock = self.lock_frame_of(p)?.map(|l| l.0);
         stage.made(key, lock);
@@ -521,6 +541,7 @@ impl Workspace {
         o.insert("root_transform".into(), root.map_or(V::Null, |t| shown(&t)));
         o.insert("custody".into(), self.shown_custody(key));
         o.insert("active".into(), V::Bool(self.active == Some(key)));
+        o.insert("name".into(), self.name_value(key));
         o.insert("recalled_from".into(), self.recalled_from(key).cloned().unwrap_or(V::Null));
         Ok(out)
     }
@@ -534,6 +555,7 @@ impl Workspace {
         };
         let mut out = vec![
             ("active".to_string(), V::Bool(self.active == Some(key))),
+            ("name".into(), self.name_value(key)),
             ("custody".into(), self.shown_custody(key)),
             ("coarse".into(), V::Bool(self.is_coarse(key))),
             ("poor_fit".into(), V::Bool(self.is_poor_fit(key))),
@@ -590,7 +612,7 @@ impl Workspace {
         match e {
             AlignError::ParentUnusable(id) => {
                 let why = self.why_unusable(id).unwrap_or_default();
-                EditError::with(e.code(), text(&format!("the parent {id} cannot be used: {why}")))
+                EditError::with(e.code(), text(&format!("the parent {} cannot be used: {why}", self.called(id))))
             }
             e => aligned(e),
         }
@@ -647,12 +669,13 @@ impl Workspace {
         let V::Obj(o) = fid_canon::parse(event).map_err(graph)? else { return Err(invalid()) };
         let actor = crate::adopt::recorded(&o)?;
         let mut stage = self.clone();
-        let result = stage.run_solver(
+        let result = stage.run_named(
             string(field(&o, "command")?)?,
             Some(id(field(&o, "entity")?)?),
             field(&o, "params")?,
             sources,
             actor,
+            o.get("name").map(string).transpose()?,
         )?;
         if stage.journal.last().map(Vec::as_slice) != Some(event) {
             return Err(EditError::new("replay_mismatch"));
@@ -825,14 +848,15 @@ impl AlignmentSolver for Recipes {
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let bad = || DefError::Json("align");
     let V::Obj(mut o) = fid_canon::parse(include_bytes!("defs.json")).map_err(|_| bad())? else { return Err(bad()) };
-    let (Some(V::Obj(common)), Some(V::Arr(runs)), Some(V::Arr(plain))) =
-        (o.remove("common"), o.remove("commands"), o.remove("plain"))
+    let (Some(V::Obj(common)), Some(V::Obj(asked)), Some(V::Arr(runs)), Some(V::Arr(plain))) =
+        (o.remove("common"), o.remove("common_params"), o.remove("commands"), o.remove("plain"))
     else {
         return Err(bad());
     };
     let none = Fields::new();
-    let all = runs.into_iter().map(|c| (c, &common)).chain(plain.into_iter().map(|c| (c, &none)));
-    all.map(|(c, common)| definition(c, common).ok_or_else(bad).and_then(CommandDef::from_value)).collect()
+    let all = runs.into_iter().map(|c| (c, &common, &asked)).chain(plain.into_iter().map(|c| (c, &none, &none)));
+    all.map(|(c, common, asked)| definition(c, common, asked).ok_or_else(bad).and_then(CommandDef::from_value))
+        .collect()
 }
 
 /// The definition of the command named `id`.
@@ -841,7 +865,7 @@ pub(crate) fn command_def(id: &str) -> Result<CommandDef, DefError> {
 }
 
 /// A command as it stands in `defs.json`, with what every command here has in common.
-fn definition(command: V, common: &Fields) -> Option<V> {
+fn definition(command: V, common: &Fields, asked: &Fields) -> Option<V> {
     let V::Obj(mut c) = command else { return None };
     let (Some(V::Obj(mut params)), Some(V::Obj(mut result)), Some(required)) =
         (c.remove("params"), c.remove("result"), c.remove("required"))
@@ -856,6 +880,7 @@ fn definition(command: V, common: &Fields) -> Option<V> {
     for (k, v) in common {
         result.entry(k.clone()).or_insert_with(|| v.clone());
     }
+    params.extend(asked.clone());
     // The stopping criteria describe themselves, with the default the solver uses.
     for c in STOP_CRITERIA_DECL {
         if let Some(V::Obj(p)) = params.get_mut(c.name) {

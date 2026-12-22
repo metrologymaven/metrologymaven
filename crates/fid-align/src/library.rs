@@ -453,11 +453,15 @@ impl Workspace {
     /// Runs what [`Workspace::plan_recall`] planned as the alignment `key`; without one nothing is stored.
     pub fn recall(&mut self, plan: &Recall, key: Option<Uuid>, sources: &Sources, actor: Actor<'_>) -> R<V> {
         let mut stage = self.clone();
-        let (command, params) = (plan.command.as_str(), &plan.params);
+        let command = plan.command.as_str();
+        let params = &plan.params;
+        let V::Obj(asked) = &plan.asked else { return Err(invalid()) };
+        let name = asked.get("new_name").map(string).transpose()?;
+        let name = &stage.new_name(name, command, Some(string(field(asked, "name")?)?))?;
         let run = if runs::is_run(command) {
-            stage.run_solver(command, key, params, sources, actor)?
+            stage.run_named(command, key, params, sources, actor, Some(name))?
         } else {
-            stage.run_rps(command, key, params, sources, actor)?
+            stage.run_rps_named(command, key, params, sources, actor, name)?
         };
         let Some(key) = key else { return Ok(obj([("recalled_from", plan.link.clone()), ("run", run)])) };
         let a = stage.model.get(&key).ok_or_else(missing)?;
@@ -481,6 +485,7 @@ impl Workspace {
         *self = stage;
         let V::Obj(mut result) = result else { return Err(invalid()) };
         result.insert("run".into(), run);
+        result.insert("name".into(), self.name_value(key));
         Ok(V::Obj(result))
     }
 

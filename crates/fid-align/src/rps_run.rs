@@ -434,11 +434,25 @@ impl Workspace {
     /// For live execution, supply the UUID assigned by the project's observation
     /// source. A preview needs no ID. The stored transform is parent-relative.
     pub fn run_rps(&mut self, cmd: &str, key: Option<Uuid>, v: &V, sources: &Sources, actor: Actor<'_>) -> R<V> {
+        let (asked, params) = crate::names::split(v)?;
+        let name = self.new_name(asked.as_deref(), cmd, None)?;
+        self.run_rps_named(cmd, key, &params, sources, actor, &name)
+    }
+    /// The same with `name` apart from the parameters.
+    pub(crate) fn run_rps_named(
+        &mut self,
+        cmd: &str,
+        key: Option<Uuid>,
+        v: &V,
+        sources: &Sources,
+        actor: Actor<'_>,
+        name: &str,
+    ) -> R<V> {
         if let V::Obj(p) = v {
             let parent = optional(p.get("parent"))?.map(|k| usable_parent(&self.model, &self.edges, k));
             parent.transpose().map_err(|e| self.no_parent(e))?;
         }
-        let mut result = self.run_recorded(cmd, key, v, sources, actor, false)?;
+        let mut result = self.run_recorded(cmd, key, v, sources, actor, (false, Some(name)))?;
         // Not in the event, which older projects have without it.
         if let (V::Obj(p), V::Obj(o)) = (v, &mut result) {
             // The numbers are texts in the written form only, which is what a transform is read from.
@@ -453,10 +467,9 @@ impl Workspace {
                 None => local,
             };
             o.insert("root_transform".into(), transform_value(&root));
-            // The name that the result has with all other methods.
-            if let Some(key) = &key {
-                o.insert("alignment".into(), id_value(key));
-            }
+        }
+        if let Some(key) = key {
+            self.answer_name(key, &mut result);
         }
         Ok(result)
     }
@@ -467,7 +480,8 @@ impl Workspace {
         v: &V,
         sources: &Sources,
         actor: Actor<'_>,
-        earlier: bool,
+        // Whether by the earlier algorithm, and the name when the event has one.
+        (earlier, name): (bool, Option<&str>),
     ) -> R<V> {
         let V::Obj(p) = v else { return Err(invalid()) };
         let alg = algorithm(cmd, earlier)?;
@@ -522,8 +536,9 @@ impl Workspace {
             ("params".into(), v.clone()),
             ("result".into(), result.clone()),
         ]);
+        event.extend(name.map(|n| ("name".to_string(), text(n))));
         event.extend(actor.members());
-        let bytes = to_canonical_bytes(&V::Obj(event)).map_err(w::graph)?;
+        let bytes = to_canonical_bytes(&V::Obj(event.clone())).map_err(w::graph)?;
         let mut stage = self.clone();
         let edges = stage.edges_of(&a)?;
         store_new(&mut stage.model, &mut stage.edges, &mut stage.reports, &a, &edges, prep.output.report())
@@ -535,6 +550,7 @@ impl Workspace {
         stage.states.insert(key, ElementState::Current);
         stage.custody.insert(key, crate::Custody { session: actor.session, ..Default::default() });
         stage.runs.insert(key, (cmd.into(), p.clone(), result.clone()));
+        stage.takes_name(key, &event, cmd)?;
         stage.made(key, None);
         stage.journal.push(bytes);
         *self = stage;
@@ -556,7 +572,7 @@ impl Workspace {
             field(&event, "params")?,
             sources,
             actor,
-            earlier,
+            (earlier, event.get("name").map(string).transpose()?),
         )?;
         if stage.journal.last().map(Vec::as_slice) != Some(bytes) {
             return Err(EditError::new("replay_mismatch"));

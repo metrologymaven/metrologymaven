@@ -206,6 +206,7 @@ pub struct Workspace {
     pub(crate) journal: Vec<Vec<u8>>,
     pub(crate) runs: BTreeMap<Uuid, (String, Fields, V)>,
     pub(crate) recipes: BTreeMap<Uuid, crate::runs::Recipe>,
+    pub(crate) names: BTreeMap<Uuid, String>,
     pub(crate) definitions: BTreeMap<String, crate::library::AlignmentDefinition>,
     /// The definition an alignment was recalled from, `{name, digest}`.
     pub(crate) recalled: BTreeMap<Uuid, V>,
@@ -742,6 +743,7 @@ impl Workspace {
                 let report = x.report().id;
                 self.model.remove(&d);
                 self.runs.remove(&d);
+                self.names.remove(&d);
                 self.recipes.remove(&d);
                 self.recalled.remove(&d);
                 self.custody.remove(&d);

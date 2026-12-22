@@ -46,6 +46,7 @@ mod lineage;
 pub mod marks;
 pub mod matrix;
 pub mod model;
+pub mod names;
 pub mod pairs;
 pub mod residuals;
 pub mod rps321;
@@ -54,6 +55,7 @@ pub mod runs;
 pub mod scope;
 pub mod solver;
 mod store;
+pub mod words;
 pub mod workspace;
 
 pub use active::{AlignmentStamp, SET_ACTIVE};

@@ -87,6 +87,8 @@ fn refused(base: &Path, command: &str, params: &[(&str, V)], code: &str) {
     let before = journal_headers(&base.join("p")).len();
     let env = call(base, command, params);
     assert!(env.error.is_some() && format!("{env:?}").contains(code), "{code}: {env:?}");
+    // In words, and not only a code or an ID.
+    assert!(env.error.as_ref().unwrap().message.split_whitespace().count() > 7, "{env:?}");
     assert_eq!(journal_headers(&base.join("p")).len(), before);
 }
 /// The project in the root `work`, files to import in the root `src`.
@@ -554,6 +556,21 @@ fn the_active_alignment_and_a_comparison() {
     assert!((num(at(&apart, &["translation_length"])) - 2f64.sqrt()).abs() < 1e-15);
     assert!((num(at(&apart, &["rotation_angle"])) - std::f64::consts::FRAC_PI_2).abs() < 1e-15);
     assert_eq!(journal_headers(&base.join("p")).len(), before + 3, "a comparison journals nothing");
+
+    // Names as typed and as the list shows them.
+    let given = ["align", "set-matrix", "--form", "matrix4", "--order", "row_major", "--length-unit", "mm"];
+    let more = ["--direction", "data_to_reference", "--matrix", "1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1"];
+    let named = [&given[..], &more, &["--name", "Part 7"]].concat();
+    assert_eq!(text_at(&ran(&base, &named), &["name"]).as_deref(), Some("Part 7"));
+    let (exit, again) = typed(&base, &named);
+    let message = again.error.unwrap().message;
+    assert!(exit != ExitCode::Success && message.contains("name_exists: Part 7: this name is taken"), "{message}");
+    let list = ran(&base, &["align", "list-alignments"]);
+    let list = if let V::Arr(rows) = &list { rows.clone() } else { arr(at(&list, &["alignments"])).to_vec() };
+    let names: Vec<_> = list.iter().map(|r| text_at(r, &["name"]).unwrap()).collect();
+    assert_eq!(names, ["Matrix 1", "Matrix 2", "Matrix 3", "Matrix 4", "Part 7"]);
+    let taken = [("mode", s("nested")), ("name", s("Part 7"))];
+    refused(&base, "align.create_frame@1", &taken, "frame_name_exists");
 
     // The pointer goes with the alignment it names.
     done(&base, "align.delete_alignment@1", &[("alignment", s(&second))]);

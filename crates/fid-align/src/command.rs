@@ -283,6 +283,7 @@ fn summary_schema() -> CValue {
                 ("parent", obj([("type", strs(&["string", "null"]))])),
                 ("status", status_schema("Alignment status.")),
                 ("active", obj([("type", text("boolean"))])),
+                ("name", obj([("type", strs(&["string", "null"])), ("description", text("The name in the project."))])),
                 ("coarse", obj([("type", text("boolean"))])),
                 ("poor_fit", obj([("type", text("boolean"))])),
                 (

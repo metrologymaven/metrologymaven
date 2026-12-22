@@ -2,6 +2,7 @@
 //! `fixtures/aln/datum/elem`, whose pose is planted by `make_elements.py`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod common;
 use fid_align::{
     rps_run::{Actor, Feature, Sources},
     runs::ELEMENTS_CMD,
@@ -269,7 +270,7 @@ fn the_command_records_the_degrees_of_freedom() {
     again.replay_run(&w.journal()[0], &sources).unwrap();
     assert_eq!(again.journal(), w.journal());
     assert_eq!(
-        digest_bytes(&w.journal()[0]).to_string(),
+        digest_bytes(&common::unnamed(&w.journal()[0])).to_string(),
         "sha256:bb3645b3d7a33fa02617bb2f6144bbfd57ae25ef868a7cf763ead9fd3030b4aa"
     );
 

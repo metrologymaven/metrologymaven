@@ -61,7 +61,13 @@ pub(super) fn refusal(e: &EditError) -> BusError {
         V::Str(s) => format!(": {s}"),
         v => to_canonical_bytes(v).map_or_else(|_| String::new(), |b| format!(": {}", String::from_utf8_lossy(&b))),
     };
-    let detail = Detail::new(&format!("{}{why}", e.code));
+    let next = match fid_align::words::words(&e.code) {
+        Some(words) => format!(": {words}"),
+        // A detail in words says it already.
+        None if why.split_whitespace().count() > 5 => String::new(),
+        None => ": the command cannot go on with this. Called with `--help` it says what each parameter takes".into(),
+    };
+    let detail = Detail::new(&format!("{}{why}{next}", e.code));
     match e.code.as_str() {
         "not_found" | "element_not_found" | "element_missing" => {
             BusError::NotFound(NotFoundReason::UnknownEntity, detail)
@@ -198,9 +204,12 @@ impl Command {
                 let open = |s| matches!(s, AlignmentStatus::Ambiguous | AlignmentStatus::NotConverged);
                 if let Some(id) = named.filter(|id| ws.model.get(id).is_some_and(|a| open(a.status()))) {
                     let why = ws.why_unusable(id).unwrap_or_default();
-                    let why = format!("alignment_not_usable: {id} cannot be the active alignment: {why}");
+                    let why = format!("alignment_not_usable: {} cannot be the active alignment: {why}", ws.called(id));
                     return Err(BusError::Precondition(PreconditionReason::False, Detail::new(&why)).into());
                 }
+            }
+            if let Some(name) = text(&params, "name").filter(|_| command == "align.create_frame@1") {
+                ws.free_for_a_frame(name).map_err(refused)?;
             }
             self.elements.clouds(view, ctx, &params, &mut ws)?;
             let creates = matches!(command, "align.create_frame@1" | "align.create_group@1");

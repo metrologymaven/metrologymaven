@@ -3,6 +3,7 @@
 //! ALN.XFM.MATRIX). The project tests are in `fid-compose/tests/alignment.rs`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod common;
 use fid_align::{
     rps_run::{Actor, Cloud, Feature, Sources, Surface},
     runs::{self, BESTFIT_CMD, PICK_PAIRS},
@@ -149,7 +150,7 @@ fn exact_replay_restore_and_reports_on_demand() {
     }
     assert_eq!(replayed.journal(), live.journal());
     // The same bytes on another platform: written on x86-64, checked on aarch64 too.
-    let written = live.journal().concat();
+    let written: Vec<u8> = live.journal().iter().flat_map(|e| common::unnamed(e)).collect();
     assert_eq!(
         fid_canon::digest_bytes(&written).to_string(),
         "sha256:492535a4a7fbb0df82225b34566577a5ef62225551fdf5c04339f5b31903e4f9"

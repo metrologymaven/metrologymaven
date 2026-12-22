@@ -50,11 +50,17 @@ enum Loaded {
     Cad(Box<fid_geo_cad::Body>, FrameRef),
 }
 
+/// `code`, what it is about, and the words of the alignment commands for it.
+fn worded(code: &str, about: &str) -> String {
+    let parts = [Some(code), Some(about).filter(|a| !a.is_empty()), fid_align::words::words(code)];
+    parts.into_iter().flatten().collect::<Vec<_>>().join(": ")
+}
+
 fn broken(why: &str) -> BusError {
     BusError::Internal(InternalReason::InvariantViolated, Detail::new(why))
 }
 fn unknown(key: &str) -> BusError {
-    BusError::NotFound(NotFoundReason::UnknownEntity, Detail::new(&format!("element_not_found: {key}")))
+    BusError::NotFound(NotFoundReason::UnknownEntity, Detail::new(&worded("element_not_found", key)))
 }
 
 /// How far the points of a fit reach from the place of the feature.
@@ -148,8 +154,9 @@ impl Elements {
                 }
                 e @ GeometryElement::Mesh(m) => (digest(e), Loaded::Mesh(m.clone())),
                 GeometryElement::CadBody(_) => {
-                    let (reference, body) = load_body(&geometry.tree, geometry.source.as_ref(), *id)
-                        .map_err(|e| BusError::Precondition(PreconditionReason::False, Detail::new(e.code)))?;
+                    let (reference, body) = load_body(&geometry.tree, geometry.source.as_ref(), *id).map_err(|e| {
+                        BusError::Precondition(PreconditionReason::False, Detail::new(&worded(e.code, "")))
+                    })?;
                     (fid_geo_cad::body_digest(&body), Loaded::Cad(Box::new(body), reference.frame()))
                 }
             }));
@@ -192,11 +199,11 @@ impl Elements {
         let tree = self.tree(view)?;
         let (digest, loaded) = if let Some(element) = tree.tree().element(&id) {
             let digest = at.or_else(|| current(tree.tree(), &id)).ok_or_else(|| {
-                let why = format!("element {id} has no current value in the active stage");
+                let why = format!("element {id} has no current value in the active stage; run what makes it again, or choose another element");
                 BusError::Precondition(PreconditionReason::False, Detail::new(&why))
             })?;
             let why = || {
-                let why = format!("element_unsupported: {id} is of type {}", element.type_id());
+                let why = worded("element_unsupported", &format!("{id} is of type {}", element.type_id()));
                 BusError::Precondition(PreconditionReason::False, Detail::new(&why))
             };
             (digest, value(view, &digest)?.ok_or_else(why)?)
@@ -215,7 +222,12 @@ impl Elements {
             Loaded::Mesh(mesh) => {
                 let all: Vec<u64> = (0..mesh.triangle_count()).collect();
                 let bvh = PrimitiveBvh::build(&mesh, &all, 1).map_err(|_| {
-                    BusError::Precondition(PreconditionReason::False, Detail::new("the mesh has no searchable surface"))
+                    BusError::Precondition(
+                        PreconditionReason::False,
+                        Detail::new(
+                            "the mesh has no surface to search, because it has no usable triangle; import it again",
+                        ),
+                    )
                 })?;
                 let (frame, points) = (mesh.frame(), mesh.vertices_to_point_set());
                 sources.points.insert(id, Arc::new(Cloud { digest, points }));
@@ -307,7 +319,8 @@ impl Elements {
                 (_, Some(id), None) => Ok(V::Str(id.to_string())),
                 (_, None, _) => Err(unknown("no member of the group has this name")),
                 _ => {
-                    let why = "ambiguous_name: more than one member of the group has this name; give the ID";
+                    let why = "ambiguous_name: more than one member of the group has this name; give the ID, which \
+                               `fid project list-elements` shows";
                     Err(BusError::Validation(ValidationReason::BadReference, Detail::new(why)))
                 }
             }
@@ -332,11 +345,14 @@ impl Elements {
             (Some(id), None) => Ok(*id),
             (None, _) if all.is_empty() => Err(unknown("no element has this name")),
             (None, _) => {
-                let why = "element_not_current: an element has this name, but no current value in the active stage";
+                let why =
+                    "element_not_current: an element has this name, but no current value in the active stage; run \
+                           what makes it again";
                 Err(BusError::Precondition(PreconditionReason::False, Detail::new(why)))
             }
             _ => {
-                let why = "ambiguous_name: more than one element has this name; give the ID";
+                let why = "ambiguous_name: more than one element has this name; give the ID, which \
+                           `fid project list-elements` shows";
                 Err(BusError::Validation(ValidationReason::BadReference, Detail::new(why)))
             }
         }

@@ -462,6 +462,12 @@
         "dry_run": {
           "type": "boolean",
           "description": "Leave it out, or false: true is refused. To try the command without keeping anything, make the call itself a dry run (`--dry-run` on the command line)."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "The name of the new alignment, which no other alignment or named frame of the project has: 1 to 256 bytes. Without it the alignment is called after its method, with the next number, such as Best fit 2."
         }
       }
     },
@@ -586,6 +592,13 @@
         "alignment": {
           "type": "string",
           "description": "The new alignment, by ID; the same as `id`. In a dry run nothing is stored under it."
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The name of the new alignment in the project."
         }
       }
     },
@@ -661,6 +674,12 @@
         "dry_run": {
           "type": "boolean",
           "description": "Leave it out, or false: true is refused. To try the command without keeping anything, make the call itself a dry run (`--dry-run` on the command line)."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "The name of the new alignment, which no other alignment or named frame of the project has: 1 to 256 bytes. Without it the alignment is called after its method, with the next number, such as Best fit 2."
         }
       }
     },
@@ -785,6 +804,13 @@
         "alignment": {
           "type": "string",
           "description": "The new alignment, by ID; the same as `id`. In a dry run nothing is stored under it."
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The name of the new alignment in the project."
         }
       }
     },

@@ -371,3 +371,17 @@ fn a_definition_does_not_bring_the_parent_of_its_source() {
     let blocks = |n: u8| w.release_block(key(n)).unwrap().iter().map(|b| b.alignment).collect::<Vec<_>>();
     assert_eq!((blocks(1), blocks(2)), (vec![key(8)], vec![]));
 }
+
+/// A recalled alignment is called after the saved method, or as the call says.
+#[test]
+fn a_recalled_alignment_is_called_after_the_method() {
+    let run = &Run::new(1);
+    let mut w = saved(run);
+    let name = |v: V| at(&v, "name").clone();
+    assert_eq!(name(recall(&mut w, run, 2, r#"{"name":"block321"}"#).unwrap()), V::Str("block321 1".into()));
+    let asked = r#"{"name":"block321","new_name":"Part 7"}"#;
+    assert_eq!(name(recall(&mut w, run, 3, asked).unwrap()), V::Str("Part 7".into()));
+    assert_eq!(recall(&mut w, run, 4, asked).unwrap_err().code, "name_exists");
+    let again = replay_all(&w, &run.sources);
+    assert_eq!([1, 2, 3].map(|n| again.alignment_name(key(n)).unwrap()), ["3-2-1 alignment 1", "block321 1", "Part 7"]);
+}
