@@ -11,8 +11,10 @@ use fid_ctrl::{Config, ExecHost, MemoryLog, Server};
 use fid_mcp::modes::select::AppClosedAction;
 use fid_store::settings::{FileStore, Scope, Sources};
 use fid_store::OpenMode;
-use fid_surface::jobs::{BusEvent, BusRequest, KeySource, Purpose, SystemKeySource};
-use fid_surface::Outcome;
+use fid_surface::jobs::{
+    BusEvent, BusRequest, BusTransport, InstantClock, KeySource, Purpose, SendError, State, SystemKeySource, Tracker,
+};
+use fid_surface::{ErrorCode, Outcome};
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -148,6 +150,47 @@ fn calls_over_a_real_bus_are_accepted_at_once_and_a_waiting_one_is_cancelled() {
     }
     drop((session, sessions, guard));
     assert_eq!(journal_headers(&dir).len(), CALLS - 1);
+}
+
+/// The catalog of the user covers other projects. The sessions of the app are on the bus of its
+/// project, which has the handlers, and are agents all the same.
+#[test]
+fn the_catalog_is_closed_to_the_control_channel_too() {
+    let base = temp_dir("bridge-catalog");
+    let dir = new_project(&base);
+    let (bus, guard) = Composition::workspace()
+        .unwrap()
+        .compose_project(OpenedProject::open(&dir, OpenMode::Write).unwrap())
+        .unwrap()
+        .into_parts();
+    let sessions = AppSessions::new(confirming_host(), bus);
+    let mut t = Tracker::new(Sent(sessions.open().unwrap()), InstantClock::new(), SystemKeySource::new());
+    for (command, params) in [
+        ("stats.query_results@1", obj(&[])),
+        ("stats.reindex_catalog@1", obj(&[])),
+        ("stats.save_query_catalog@1", obj(&[("name", s("Mine"))])),
+        ("stats.register_catalog@1", obj(&[("project", s("root://projects/p"))])),
+    ] {
+        let command = fid_types::CommandId::parse(command).unwrap();
+        let id = t.submit(command.clone(), params, Duration::from_secs(60)).unwrap();
+        while !matches!(t.state(id), Some(State::Finished(_)) | None) {
+            t.pump(&mut ());
+        }
+        let e = t.take(id).unwrap().envelope;
+        assert_eq!((e.outcome, e.error.unwrap().code), (Outcome::Failed, ErrorCode::RootEscape), "{command}");
+    }
+    drop((t, sessions, guard));
+}
+
+struct Sent(Box<dyn fid_ctrl::ExecSession>);
+
+impl BusTransport for Sent {
+    fn send(&mut self, r: &BusRequest) -> Result<(), SendError> {
+        self.0.send(r)
+    }
+    fn recv(&mut self) -> Option<BusEvent> {
+        self.0.recv()
+    }
 }
 
 /// BRIDGE AC-2, SELECT AC-3: with no app, and with both flags, nothing is served.
