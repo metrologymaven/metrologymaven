@@ -249,7 +249,7 @@ impl Lifecycle {
             return Err(BusError::Policy(
                 PolicyReason::AgentWriteForbidden,
                 Detail::new(
-                    "opening a project for writing takes its lock and writes to `main`; an agent opens a project of \
+                    "opening a project for writing takes its lock, and its commands write to `main`; an agent opens a project of \
                      an import root, for reading",
                 ),
             ));
@@ -282,11 +282,11 @@ impl Lifecycle {
                 let failed = |e: fid_journal::JournalError| {
                     BusError::Internal(InternalReason::Storage, Detail::new(&e.to_string()))
                 };
-                match (journal.tail().map_err(failed)?, journal.last_checkpoint().map_err(failed)?) {
+                match (journal.tail().map_err(failed)?, journal.sealed(Reason::Close).map_err(failed)?) {
                     // Nothing was ever recorded, so there is nothing to seal.
                     (None, _) => false,
                     // The newest entry is sealed already, and closing changes nothing.
-                    (Some(t), Some(c)) if c.checkpoint.head == t.hash && c.checkpoint.reason == Reason::Close => true,
+                    (_, Some(_)) => true,
                     _ => journal.checkpoint(Reason::Close).map(|_| true).map_err(failed)?,
                 }
             }

@@ -266,6 +266,11 @@ impl<'s> JournalRef<'s> {
         self.core().heads()
     }
 
+    /// The checkpoint for `reason` that seals the newest entry ([`Journal::sealed`]).
+    pub fn sealed(&self, reason: crate::checkpoint::Reason) -> Result<Option<crate::Checkpoint>, JournalError> {
+        self.core().sealed(reason)
+    }
+
     /// `journal.verify_chain@1` over this stream of the lent store ([`Journal::verify_chain`]).
     pub fn verify(&self, opts: &VerifyOptions) -> Result<VerifyReport, ReadError> {
         self.core().check_poison().map_err(|e| ReadError::Storage(e.to_string()))?;

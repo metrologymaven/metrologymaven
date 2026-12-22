@@ -51,7 +51,7 @@
 //! - **Atomicity and durability (REQ-003, REQ-004).** Each request checks its referenced
 //!   blobs with [`fid_store::Txn::check_blob`] (`missing_blob`, naming the missing blob or
 //!   chunk; a stored blob that does not hash to its address is `missing_blob` too) and stages
-//!   its payload blob and its `entries` and `entry_blobs` rows into the batch's
+//!   its payload blob, its `entries` and `entry_blobs` rows and the `heads` row of its branch into the batch's
 //!   [`fid_store::Txn`]. [`fid_store::Txn::commit`] then checks every referenced blob again,
 //!   puts the payload blobs with `durable: true`, flushes the already-stored referenced blobs
 //!   (file, fan-out directories and `sha256/`), and runs `BEGIN IMMEDIATE`, the inserts and
@@ -1826,6 +1826,13 @@ impl Core<'_> {
                 ],
             );
         }
+        // The head cache follows in the same transaction, so that no later question has to repair it: whoever
+        // only reads a project leaves it as it is.
+        txn.upsert(
+            "heads",
+            &[("branch", Value::Text(branch_name.clone()))],
+            &[("entry_hash", Value::Text(staged.hash.clone()))],
+        );
         if let Some(idem) = idem {
             let result_val = match &idem.result_json {
                 Some(b) => Value::Blob(b.clone()),

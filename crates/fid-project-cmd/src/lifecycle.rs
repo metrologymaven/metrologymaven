@@ -1410,7 +1410,8 @@ pub fn open_project(
             RECORD_STREAM,
             MAIN,
             make_time(&*clock, 0),
-            to_journal_principal(principal),
+            // The program, not whoever opens it (D-077, 3).
+            PrincipalDraft { kind: fid_types::PrincipalKind::System, identity: text("fid"), on_behalf_of: None },
             AiAssistance::None,
             manifests,
             SessionInfo { session_id: sess_id, app_version: env!("CARGO_PKG_VERSION").to_owned() },
@@ -1442,7 +1443,9 @@ pub fn open_project(
 pub fn close_project(session: ProjectSession) -> Result<CloseResult, BusError> {
     let sealed = match session.read_only {
         true => None,
-        false => session.latest_close_checkpoint()?.filter(|c| session.head().is_ok_and(|head| head == c.head)),
+        false => Journal::on_store_with_clock(&session.store, RECORD_STREAM, Arc::clone(&session.clock))
+            .and_then(|jr| jr.sealed(CheckpointReason::Close))
+            .map_err(journal_error_to_bus)?,
     };
     let checkpoint = if session.read_only || sealed.is_some() {
         sealed
