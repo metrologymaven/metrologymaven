@@ -8,6 +8,7 @@
          machine with: msiexec /i <msi> ALLUSERS=1 MSIINSTALLPERUSER="" -->
     <Property Id="ALLUSERS" Value="2" Secure="yes"/>
     <Property Id="MSIINSTALLPERUSER" Value="1" Secure="yes"/>
+@PROPERTIES@
     <Property Id="FULLVERSION" Value="@VERSION@"/>
     <Property Id="ARPURLINFOABOUT" Value="@HOMEPAGE@"/>
     <Property Id="ARPNOMODIFY" Value="1"/>
@@ -21,7 +22,7 @@
 @DIRECTORIES@
           </Directory>
         </Directory>
-      </Directory>
+      </Directory>@MENU@
     </Directory>
     <Feature Id="Main" Title="@TITLE@" Level="1">
 @REFERENCES@
