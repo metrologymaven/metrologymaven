@@ -9,6 +9,7 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
+built_in: [fid-xtask]
 satisfies: [REQ-PLAT.DEPLOY.SILENT-001, REQ-PLAT.DEPLOY.SILENT-002, REQ-PLAT.DEPLOY.SILENT-003, REQ-PLAT.DEPLOY.SILENT-004, REQ-PLAT.DEPLOY.SILENT-005, REQ-PLAT.DEPLOY.SILENT-007]
 covers: []
 depends_on: []
@@ -76,7 +77,10 @@ Fixture MSIs built in CI from tiny test sources (one shows a dialog, one deletes
 
 ## Open questions
 
-- `platform/silent-contract.toml` exists with the commands for Windows, their log switch and the four exit codes, and `docs/deploy/silent-install.md` is made from it (`PLAT.DEPLOY.SILENT.UNIX`). `packaging/windows/smoke.ps1` and `upgrade.ps1` already check in CI on Windows Server 2025: a silent install, upgrade and removal for a user and for the machine, exit codes 0 and 1603, no leftovers, and that projects, user settings and `settings.json` of the machine stay. Missing: the test for a window, a log with the version, `INSTALLDIR`, `policy.toml`, the two broken fixtures, and Windows Server 2022.
+- As built: the test is `packaging/windows/silent.ps1`, not a subcommand of `xtask`; it gets the commands, options and exit codes from `cargo xtask plat-deploy silent-contract --msi-json`. `silent-jobs` lists the jobs `windows-<version>-x86_64-silent-msi` in the form of `plat-matrix jobs`; the release workflow that lets them block a release does not exist yet.
+- As built: a window counts when its process is `msiexec` or was started by it, looked for every 50 ms. The test with a package that shows one proves that the machine can show it.
+- Passed on 2026-12-22 on Windows Server 2025 and 2022, which stand in for Windows 11 and 10 (`platform/ci-runners.toml`). Exit codes 3010 and 1618 are from the documentation of Windows Installer and were not seen [unverified].
+- Without `INSTALLDIR`, an upgrade goes to the usual folder also when the version before was elsewhere. An uninstall finds the folder by itself.
 
 ## Children
 
