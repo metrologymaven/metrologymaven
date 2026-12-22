@@ -17,7 +17,7 @@ determinism: D0
 cli: [fid stats save-dataset, fid stats list-dataset]
 mcp: [stats_save_dataset, stats_list_dataset]
 journal: [stats.save_dataset@1]
-updated: 2026-11-17
+updated: 2026-12-22
 ---
 
 # RPT.STATS.DSET.DEF: Data-set definition and save
@@ -50,6 +50,12 @@ Defines the `DataSetDef` object (which results go into a statistic, in which ord
 - **REQ-RPT.STATS.DSET.DEF-005** The definition shall store no result values and no computed statistics.
 - **REQ-RPT.STATS.DSET.DEF-006** When `stats.list_dataset@1` runs, the system shall return every saved definition's ID, name, source kind and definition digest, ordered by name and then ID.
 - **REQ-RPT.STATS.DSET.DEF-007** The definition name shall be typed as untrusted text (C6), limited to 200 characters, and a longer name shall fail with `stats.dataset_invalid`.
+- **REQ-RPT.STATS.DSET.DEF-008** `stats.save_dataset@1` shall take a definition either as one value (`def`) or as single options (`name`, `id`, `runs`, `stages`, `query`, `chars`, `order`, `rows_are`), and both forms of one definition shall store the same definition with the same digest.
+- **REQ-RPT.STATS.DSET.DEF-009** If `def` and a single option are given together, or neither `def` nor `name`, then the save shall fail with a sentence that names what to give, and nothing shall be journaled.
+- **REQ-RPT.STATS.DSET.DEF-010** Where the single options leave `order` out, the system shall take `run-time` if every value of the selection has a time that can be compared and no two pieces of one characteristic have the same one.
+- **REQ-RPT.STATS.DSET.DEF-011** If the single options leave `order` out and the condition of REQ-010 does not hold, then the save shall fail with `stats.order_unknown`, say why the order is not known and name the orders to choose from, and nothing shall be journaled.
+- **REQ-RPT.STATS.DSET.DEF-012** If the single options leave `rows_are` out and a file of the selection has several values of a characteristic without saying whether they are of several pieces (D-104), then the save shall fail with `stats.rows_unclear`, and nothing shall be journaled.
+- **REQ-RPT.STATS.DSET.DEF-013** The result of a save shall list every choice that the caller did not state and the system took (`defaults`), each with its value and the reason.
 
 ## Acceptance criteria
 
@@ -58,11 +64,13 @@ Defines the `DataSetDef` object (which results go into a statistic, in which ord
 - **AC-3** (digest order) Given two definitions equal except that their user-exclusion lists were entered in different orders, when both digests are computed, then they are identical.
 - **AC-4** (error path) Given a definition naming run ID `00000000-0000-7000-8000-000000000000`, which is not in the project, when the save runs, then it fails with `stats.dataset_invalid` naming `source.runs` and nothing is journaled.
 - **AC-5** (replay) Given the journal from AC-1, when replayed in exact mode, then the outcome is `IDENTICAL`.
+- **AC-6** (two forms) Given the options of AC-1 and the same definition as `def`, when both are saved, then both definitions have the same content apart from their IDs, and saved under one ID they have the same digest.
+- **AC-7** (order) Given results that each state a time of their own, when a data set is saved without `order`, then its order is `run-time` and `defaults` says so and why; given results without times, with times of which some state their zone and some do not, or with two parts of one time, then the save fails with `stats.order_unknown`.
 
 ## Design
 
 - **Registry commands:**
-  - `stats.save_dataset@1(def: DataSetDef) -> DataSetRef`, W2. Agents write to an agent branch (CONSTITUTION §3).
+  - `stats.save_dataset@1(def: DataSetDef | options) -> DataSetRef + defaults`, W2. The options are those of REQ-008; `runs` and `chars` are lists, are `all` when left out, and take the one word `all` too. There is no default for `name`. Agents write to an agent branch (CONSTITUTION §3).
   - `stats.list_dataset@1() -> Vec<DataSetSummary>`, R0.
 - **Data structures:**
   - `DataSetDef { id: DataSetId, schema: 1, name: UntrustedText, source: DataSetSource, chars: CharSelection, order: OrderKey, user_exclusions: Vec<UserExclusion> }`
@@ -73,7 +81,7 @@ Defines the `DataSetDef` object (which results go into a statistic, in which ord
   - `DataSetSummary { id, name, source_kind, def_digest }`
 - **Storage:** an element type `stats.dataset_def` registered with the project's element-type registry (CORE.PRJ), journaled through the command bus.
 - **Algorithm:** validate references against the project (runs, stages, characteristics) and the catalog (saved query exists); canonicalise with `fid-canon` (CORE.JRN.CANON); digest with SHA-256.
-- **Errors:** `stats.dataset_invalid{field, id}`, `stats.dataset_not_found`.
+- **Errors:** `stats.dataset_invalid{field, id}`, `stats.dataset_not_found`, `stats.order_unknown`, `stats.rows_unclear`.
 - **Determinism:** D0; no floating-point arithmetic.
 - **Performance budget:** save and list under 50 ms for 1 000 definitions [unverified until measured].
 - **Crate:** `fid-stats-cmd` (L2 RPT command crate).
@@ -102,7 +110,9 @@ Defines the `DataSetDef` object (which results go into a statistic, in which ord
 
 - Where a definition lives when the user works only against the catalog, with no project open, is undecided; this leaf assumes a project is always open (the Report app could keep a statistics project).
 - Matching characteristics across projects in a catalog source relies on the characteristic key that `RPT.CATALOG.QUERY` defines.
-- **Not marked built (2026-12-22):** the project handlers exist. The criterion writes options (`--name`, `--runs`) that the program does not have; it takes the definition as `--def '{..}'`.
+- A definition is named by its ID in every other command. Whether they also accept its name where only one definition has it is open; characteristics, parts and stages already go by their names.
+- **Not marked built (2026-12-22):** the project handlers exist, the single options do not yet.
+- `def` keeps its behaviour: it has to state the order, and a definition whose rows are unclear can be saved and is refused when it is read. A file of definitions is written before the results exist.
 
 ## Children
 

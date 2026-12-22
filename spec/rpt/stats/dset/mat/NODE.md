@@ -17,7 +17,7 @@ determinism: D0
 cli: [fid stats compute-dataset]
 mcp: [stats_compute_dataset]
 journal: [stats.compute_dataset@1]
-updated: 2026-11-17
+updated: 2026-12-22
 ---
 
 # RPT.STATS.DSET.MAT: Data-set materialisation, ordering and digest
@@ -65,7 +65,7 @@ Turns a `DataSetDef` into a `DataSet`: per characteristic, the ordered list of u
 
 ## Design
 
-- **Registry command:** `stats.compute_dataset@1(dataset: DataSetId | DataSetDef) -> DataSet`, R1 (scratch result; Activity Log only while recording or inside a Command Program, CONSTITUTION §3).
+- **Registry command:** `stats.compute_dataset@1(dataset: DataSetId | def: DataSetDef) -> DataSet`, R1 (exactly one of the two; a parameter that takes an ID or an object cannot be typed on a command line; scratch result; Activity Log only while recording or inside a Command Program, CONSTITUTION §3).
 - **Data structures:**
   - `DataSet { def_digest, digest, sources: Vec<SourceHead{project, journal_head}>, catalog_snapshot: Option<SnapshotId>, order: OrderKey, chars: Vec<CharData> }`
   - `CharData { char: CharId, unit: Unit, entries: Vec<Entry>, excluded: Vec<(RecordId, ExclusionReason)> }`
@@ -93,7 +93,7 @@ Turns a `DataSetDef` into a `DataSet`: per characteristic, the ordered list of u
 
 > In crate `fid-stats-cmd` (layer L2, RPT; may depend on CORE, `fid-canon`, the GDT ResultRecord types and the RPT catalog query API), implement data-set materialisation.
 >
-> **Command:** `stats.compute_dataset@1(dataset: DataSetId | DataSetDef) -> DataSet`, class R1, CLI `fid stats compute-dataset`, MCP `stats_compute_dataset`, `--json`.
+> **Command:** `stats.compute_dataset@1(dataset: DataSetId | def: DataSetDef) -> DataSet`, class R1, CLI `fid stats compute-dataset`, MCP `stats_compute_dataset`, `--json`.
 >
 > **Behaviour:** resolve candidates from project runs and stages or from a saved catalog query; for each candidate call `auto_exclusion` (module DSET.EXCL) and record the first automatic reason; else apply a `USER` exclusion from the definition; else keep it as an `Entry { record, piece: (project, run), key, value, unit, outcome }`. Every candidate appears exactly once. Order entries by key (`STAGE`: stage position then run start time; `RUN_TIME`: UTC start time; `PART_SEQUENCE`: part sequence number), then record-ID bytes; order characteristics by ID. Record the source journal heads and catalog snapshot. Digest = SHA-256 of RFC 8785 canonical JSON (`fid-canon`) of {def digest, ordered entries with values as IEEE 754 bit patterns, exclusions sorted by record ID}. Fail with `stats.dataset_too_large` above a configurable limit (default 10 000 000). Expose `trait DataSetReader` for the statistics modules.
 >
