@@ -4,19 +4,26 @@
 //! a later one of the same alignment. What is doubtful about the alignment is drawn into the picture
 //! and written into the manifest: a picture travels without the project it was made from.
 use super::{missing, text};
-use crate::{inspection::align::Poses, scan::Snapshot, scan_mesh::pose_of};
+use crate::{
+    inspection::align::Poses,
+    scan::Snapshot,
+    scan_mesh::{active_stage, pose_of},
+};
 use fid_align::runs::{COARSE_WARNING, POOR_FIT};
-use fid_bus::handler::{HandlerCtx, HandlerError, StateView};
+use fid_bus::{
+    error::BusError,
+    handler::{EntityId, HandlerCtx, HandlerError, StateView},
+};
 use fid_canon::CValue as V;
-use fid_geo_cmd::scan_def::obj;
+use fid_geo_cmd::{scan_def::obj, valued::current_value};
 use fid_geo_frame::Rigid;
 use fid_project::Uuid;
 use fid_scan_cmd::Element;
 use std::collections::BTreeMap;
 
 const SCAN_TO_SCAN: &str = "compare.surface_actual@1";
-pub(super) const CHANGED: &str = "field_outdated: the measured element has changed since this field was computed; \
-                                  compare again";
+pub(super) const CHANGED: &str = "field_outdated: in the active stage, the scan or what it was compared with is not \
+                                  what this field was computed from; compare again or go back to its stage";
 
 /// The provenance of a field whose points stayed where they were measured.
 const IDENTITY: &str = "identity";
@@ -51,11 +58,39 @@ fn words(warning: &str) -> String {
     }
 }
 
-/// Whether the elements still are what `field` was computed from.
-pub(super) fn is_current(field: Uuid, snapshot: &Snapshot) -> bool {
+/// The body of the entry that made `field`.
+fn made_by(field: Uuid, state: &dyn StateView) -> Option<&V> {
+    let id = field.to_string();
+    let made = |body: &V| match part(body, "project_outputs") {
+        Some(V::Arr(out)) => out.iter().any(|o| matches!(part(o, "element"), Some(V::Str(e)) if *e == id)),
+        _ => false,
+    };
+    state.project_events().iter().rev().map(|(_, e)| e.body()).find(|b| made(b))
+}
+
+/// Whether what was measured and what it was compared with still are what `field` was computed from: the
+/// elements that the picture is made of, and the values that the active stage has now.
+pub(super) fn is_current(field: Uuid, snapshot: &Snapshot, state: &dyn StateView) -> Result<bool, BusError> {
     let elements = &snapshot.project.elements;
-    let Some(Element::Field { actual, field }) = elements.get(&field) else { return false };
-    elements.get(actual).is_some_and(|e| e.digest() == field.provenance().actual_digest)
+    let Some(Element::Field { actual, field: values }) = elements.get(&field) else { return Ok(false) };
+    if elements.get(actual).is_none_or(|e| e.digest() != values.provenance().actual_digest) {
+        return Ok(false);
+    }
+    let Some(V::Obj(bindings)) = made_by(field, state).and_then(|b| part(b, "bindings")) else { return Ok(true) };
+    for (id, then) in bindings {
+        // An alignment is bound by its pose, which is not a text; `of` looks after that.
+        let V::Str(then) = then else { continue };
+        let entity = state.entity(&EntityId::new(id)?);
+        let (Ok(id), Some(entity)) = (Uuid::parse(id), entity) else { return Ok(false) };
+        let stage = active_stage(state, snapshot.project.namespace)?;
+        match current_value(state, &id, entity.kind, &stage) {
+            Ok((now, _)) if now.as_str() == then => {}
+            // Another value, or none in this stage.
+            Ok(_) | Err(BusError::Precondition(..)) => return Ok(false),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(true)
 }
 
 /// The alignment that the comparison `field` was made in; `None` when that has been deleted.
@@ -70,12 +105,7 @@ pub(super) fn of(
         return Err(missing("unknown_field").into());
     };
     let name = values.provenance().alignment_id.as_str();
-    let id = field.to_string();
-    let made = |body: &V| match part(body, "project_outputs") {
-        Some(V::Arr(out)) => out.iter().any(|o| matches!(part(o, "element"), Some(V::Str(e)) if *e == id)),
-        _ => false,
-    };
-    let body = state.project_events().iter().rev().map(|(_, e)| e.body()).find(|b| made(b));
+    let body = made_by(field, state);
     if name == IDENTITY {
         // Two scans of one setup share their frame, so nothing is doubtful about them.
         let shared = matches!(body.and_then(|b| part(b, "command")), Some(V::Str(c)) if c == SCAN_TO_SCAN);
@@ -149,8 +179,8 @@ pub(super) fn of_all(
             }
             None => (vec!["alignment deleted".to_owned()], obj([("state", text("deleted"))])),
         };
-        if !is_current(field, snapshot) {
-            said.push("scan changed since the comparison".to_owned());
+        if !is_current(field, snapshot, state)? {
+            said.push("data changed since the comparison".to_owned());
         }
         for note in said {
             if !notes.contains(&note) {

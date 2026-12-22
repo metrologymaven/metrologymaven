@@ -187,11 +187,20 @@ impl Legend {
     }
 }
 
-/// The digest of samples: where each one is shown, its value and its status. The digests of pieces are
-/// hashed again, so the memory it takes does not grow with the scan.
-pub fn samples<E>(all: impl IntoIterator<Item = Result<([f64; 3], f64, DevStatus), E>>) -> Result<Digest, E> {
-    const PIECE: usize = 33 * 4096;
-    let (mut piece, mut digests) = (Vec::with_capacity(PIECE), Vec::new());
+/// The digest of what is shown: where each sample is, its value and its status, and the corners of the
+/// triangles between them. The digests of pieces are hashed again, so the memory it takes is small.
+pub fn samples<E>(
+    all: impl IntoIterator<Item = Result<([f64; 3], f64, DevStatus), E>>,
+    triangles: impl IntoIterator<Item = [u64; 3]>,
+) -> Result<Digest, E> {
+    const PIECE: usize = 1 << 17;
+    let (mut piece, mut digests) = (Vec::new(), Vec::new());
+    let mut close = |piece: &mut Vec<u8>, least: usize| {
+        if piece.len() >= least {
+            digests.extend(digest_bytes(piece).0);
+            piece.clear();
+        }
+    };
     for sample in all {
         let (at, value, status) = sample?;
         for x in at.into_iter().chain([value]) {
@@ -199,12 +208,15 @@ pub fn samples<E>(all: impl IntoIterator<Item = Result<([f64; 3], f64, DevStatus
             piece.extend((x + 0.).to_le_bytes());
         }
         piece.push(status as u8);
-        if piece.len() >= PIECE {
-            digests.extend(digest_bytes(&piece).0);
-            piece.clear();
-        }
+        close(&mut piece, PIECE);
     }
-    digests.extend(digest_bytes(&piece).0);
+    // The end of the samples, always, so that none can be taken for a triangle.
+    close(&mut piece, 0);
+    for corner in triangles.into_iter().flatten() {
+        piece.extend(corner.to_le_bytes());
+        close(&mut piece, PIECE);
+    }
+    close(&mut piece, 0);
     Ok(Digest::from_bytes(digest_bytes(&digests).0))
 }
 

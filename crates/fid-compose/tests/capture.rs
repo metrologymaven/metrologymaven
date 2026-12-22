@@ -710,6 +710,37 @@ fn a_field_whose_alignment_is_deleted_is_not_drawn() {
     std::fs::remove_dir_all(base).unwrap();
 }
 
+/// The next part is measured in a stage of its own. A field of the first part is not a statement about
+/// what lies in that stage.
+#[test]
+fn a_field_of_another_stage_is_not_drawn() {
+    let base = temp_dir("capture-stage");
+    let dir = new_project(&base);
+    let made = |command: &str, key: &str, params: V| text_at(&done(&base, command, params), &[key]).unwrap();
+    let part = made("project.create_part@1", "part", obj(&[("label", text("Block"))]));
+    let revision = obj(&[("part", text(&part)), ("label", text("A"))]);
+    let revision = made("project.create_revision@1", "revision", revision);
+    let plan = made("project.create_plan@1", "plan", obj(&[("revision", text(&revision))]));
+    let run = obj(&[("plan", text(&plan)), ("revision", text(&revision))]);
+    let run = made("project.create_run@1", "run", run);
+    let stage = |label: &str| made("project.add_stage@1", "stage", obj(&[("run", text(&run)), ("label", text(label))]));
+    let stages = [stage("1"), stage("2")];
+    let go = |n: usize| done(&base, "project.set_active_stage@1", obj(&[("stage", text(&stages[n]))]));
+    go(0);
+    let (_, _, [(field, _), ..]) = compared(&base);
+    let said = notes(&base, &[("field", text(&field))]);
+    go(1);
+    let before = journal_headers(&dir).len();
+    let e = send(&mut files(&base), SHOT, picture(Some(&field), true));
+    assert!(format!("{e:?}").contains("field_outdated"), "{e:?}");
+    assert_eq!(journal_headers(&dir).len(), before);
+    // A picture of the whole project is still made, and says it.
+    assert!(notes(&base, &[]).contains(&"data changed since the comparison".to_owned()));
+    go(0);
+    assert_eq!(notes(&base, &[("field", text(&field))]), said);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
 /// Every kind of doubt, by dry runs: they compute the notes without an adapter.
 #[test]
 fn what_is_doubtful_about_an_alignment_is_said() {

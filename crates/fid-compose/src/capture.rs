@@ -273,9 +273,6 @@ fn field_subject(
         .project
         .compare_surface_bin(id, field.digest(), &bands, None, &|| ctx.cancel().is_cancelled())
         .map_err(|e| refuse(e.code()))?;
-    if !placed::is_current(id, state) {
-        return Err(refuse(CHANGED));
-    }
     let place = |p: Point| Transform::Rigid(placed.pose).apply_point(&p).map_err(|_| refuse("InvalidGeometry"));
     let samples = field.values().iter().zip(field.statuses()).enumerate().map(|(i, (&value, &status))| {
         let at = match state.project.mesh(*actual) {
@@ -284,7 +281,9 @@ fn field_subject(
         };
         Ok::<_, Refusal>((place(at.ok_or_else(|| refuse("InvalidGeometry"))?)?, value, status))
     });
-    let mut legend = Legend::new(map, &catalogue, &binned, field.digest(), legend::samples(samples)?)?;
+    let mesh = state.project.mesh(*actual);
+    let triangles = mesh.iter().flat_map(|m| m.mesh().triangles());
+    let mut legend = Legend::new(map, &catalogue, &binned, field.digest(), legend::samples(samples, triangles)?)?;
     let colours = BandColours::of(&legend);
     let colour = |bin| colours.at(bin).ok_or_else(|| refuse("scan.cmp.bad_band_set"));
 
@@ -444,6 +443,9 @@ impl Shared {
             };
             let field = Uuid::parse(field).map_err(|_| bad("unknown_field"))?;
             let placed = placed::of(field, snapshot, &self.poses, state, ctx)?.ok_or_else(|| missing(DELETED))?;
+            if !placed::is_current(field, snapshot, state)? {
+                return Err(missing(CHANGED).into());
+            }
             return Ok(field_subject(field, with_legend, snapshot, placed, ctx)?);
         }
         if with_legend {

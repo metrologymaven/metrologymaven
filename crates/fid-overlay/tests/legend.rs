@@ -160,3 +160,23 @@ fn notes_are_broken_into_lines_and_belong_to_the_content() {
         assert!((a - without.0).abs() < 1e-9 && (b - without.1).abs() < 1e-9, "{a} {b} {without:?}");
     }
 }
+
+#[test]
+fn the_content_digest_covers_all_that_is_shown() {
+    type Sample = ([f64; 3], f64, DevStatus);
+    let of = |all: &[Sample], triangles: &[[u64; 3]]| {
+        legend::samples(all.iter().map(|s| Ok::<_, ()>(*s)), triangles.iter().copied()).unwrap()
+    };
+    let all: Vec<Sample> = (0..5000).map(|i| ([f64::from(i), 0., 1.], 0.001, DevStatus::Valid)).collect();
+    let plain = of(&all, &[[0, 1, 2], [0, 2, 3]]);
+    assert_eq!(of(&all, &[[0, 1, 2], [0, 2, 3]]), plain);
+    let mut seen =
+        vec![plain, of(&all, &[]), of(&all, &[[0, 1, 3], [1, 2, 3]]), of(&all[1..], &[[0, 1, 2], [0, 2, 3]])];
+    let changes: [fn(&mut Sample); 3] = [|s| s.0[1] = 1e-9, |s| s.1 = 0.002, |s| s.2 = DevStatus::NoMatch];
+    for change in changes {
+        let mut other = all.clone();
+        change(&mut other[4999]);
+        seen.push(of(&other, &[[0, 1, 2], [0, 2, 3]]));
+    }
+    assert_eq!(seen.iter().collect::<BTreeSet<_>>().len(), seen.len());
+}
