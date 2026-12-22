@@ -1,7 +1,7 @@
 ---
 id: D-127
 title: How a calculated value of a project gets into a package and is calculated again
-status: open
+status: accepted
 raised_by: TRUST.REPLAY.RUN build
 blocks: [TRUST.PKG.CONTENT.SELECT]
 decide_by: 2027-01-31
@@ -39,6 +39,20 @@ So the replay's assumption that an output digest of the entry is that of the ker
 | **A. The verifier derives the kernel call from the event in the entry** | Nothing new is stored, and old projects can be exported. The value that is checked is the one the project has | The verifier has to know the form of each event (at first two: `PointSetCreated`, `FeatureFitted`), and a change of the form has to be a new version there too |
 | B. The exporter writes the kernel calls into the package | The verifier stays small | The exporter then says what was calculated. A wrong or dishonest one shows a call that can be repeated beside a value that comes from elsewhere: exactly the gap |
 | C. The journal keeps the canonical bytes of input and output for each call | Simple to replay, no translation | New storage for every fit (a point set twice, the output about 25 bytes for each point more), a new form of the entry, nothing for old projects |
+
+## Decision
+
+Option A as proposed below. Accepted on 2026-12-22 by the coordinating session under D-052, with these conditions, which win where the proposal says otherwise:
+
+1. **The kernel's name in the entries** is decided by D-128. Until it is there, only the trial option can compare.
+2. **Uncertainty and decision.** A record with one is `NOT_REPLAYABLE` in the first step, its values reported one by one. The first lines for a person say that uncertainty and decision were not calculated again: "3 of 3 values identical" must not read as "the decision was checked".
+3. **`--kernel <file>`** is for trials. The report says that the project did not name this kernel, the first line and the exit state say so too, and such a run never ends in the result of an attested replay. It is no parameter of the MCP tool.
+4. **The element's name** comes from the project. The report says that the calculation does not check it.
+5. **A later change of the element.** The segment has to reach to the head of the branch that the package was made from. If it does not, the report says up to which entry it looked: a later value could be hidden otherwise.
+6. **Native against WASM** is a hypothesis: for every kernel of the reference set and for 1,000 random point sets for each of the four least-squares fits, both give the same bits, on Linux x86-64 now and on Windows, macOS and ARM in CI later. Until it is measured, a `DIVERGENT` names another processor or build as a possible cause.
+7. **The cone's angle** is not in the first list of measurands.
+8. **`values.json`** is a file of its own.
+9. A person picks "the values of this report", not entry hashes (TRUST.PKG.CONTENT.SELECT).
 
 ## Proposal
 
@@ -103,8 +117,6 @@ Adversarial tests: the value changed in the event (2 finds it), the value and it
 
 The replay keeps its assumption for the packages of its fixtures only. `OUTPUT_CHANGED` must not be read as a finding about a real project; there is no way to make such a package yet.
 
-## What I am not sure of
+## What is not known
 
 - Whether the native build and the WASM module give the same bits for every fit. For the 27 reference calls they do, on Linux x86-64.
-- Whether `values.json` should be one file with `records.json`. Two files keep the records readable for programs that know nothing of this.
-- Whether the angle of a cone belongs to the first list: its formula needs a function that has to give the same bits everywhere.
