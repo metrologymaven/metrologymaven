@@ -17,7 +17,6 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-built_in: [fid-policy, fid-compose]
 updated: 2026-11-16
 ---
 
