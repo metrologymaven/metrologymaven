@@ -81,7 +81,7 @@ pub fn three(items: CValue, d: &str) -> CValue {
     coordinates(3.0, items, d)
 }
 
-fn coordinates(len: f64, items: CValue, d: &str) -> CValue {
+pub(crate) fn coordinates(len: f64, items: CValue, d: &str) -> CValue {
     obj([
         ("type", text("array")),
         ("items", items),
@@ -137,6 +137,7 @@ pub fn residual(p: Primitive) -> &'static str {
         Primitive::Rectangle => "the distance of a point from the rectangle in the plane, positive outside of it",
         Primitive::Cylinder => "the distance of a point from the cylinder, positive outside of it",
         Primitive::Cone => "the distance of a point from the cone, positive outside of it",
+        Primitive::Polyline => "the distance of a point from the placed curve in the plane, positive outside of a closed one and to the left of an open one (u to the right, v up)",
         _ => "the distance of a point from the sphere, positive outside of it",
     }
 }
@@ -207,7 +208,8 @@ fn params_schema(c: &FitCommand) -> CValue {
 fn result_schema(c: &FitCommand) -> CValue {
     let p = c.primitive;
     // These are given in space, though they are fitted in a plane.
-    let flat = c.plane && !matches!(p, Primitive::Ellipse | Primitive::Slot | Primitive::Rectangle);
+    let flat =
+        c.plane && !matches!(p, Primitive::Ellipse | Primitive::Slot | Primitive::Rectangle | Primitive::Polyline);
     let (n, place) = if flat { (2.0, " Two coordinates in `frame`.") } else { (3.0, "") };
     let sign = "The last component of a size of at least 0.4375 is positive, whatever the side of the material.";
     let part = |key: &'static str| match key {
@@ -227,6 +229,10 @@ fn result_schema(c: &FitCommand) -> CValue {
         "n" => three(ratio(), &format!("Unit normal. {sign}")),
         "p" => coordinates(n, length(), &format!("The point of it at the centroid of the points.{place}")),
         "r" => saying(length(), "Radius."),
+        "vertices" => saying(
+            obj([("type", text("array")), ("items", three(length(), "A corner."))]),
+            "The placed curve, corner by corner; a closed one ends where it begins.",
+        ),
         _ => obj([("type", text("string")), ("const", text(p.slug())), ("description", text("The kind of feature."))]),
     };
     let keys = feature_keys(p);
@@ -379,13 +385,13 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     rows.extend(more::rows().map_err(|e| bad(e.to_string()))?);
     let mut defs: Vec<CommandDef> = commands()
         .map(|c| {
-            let (feature, method) = (c.primitive.slug(), c.method.slug());
+            let (feature, method) = (c.feature(), c.method.slug());
             let row = rows.iter().find(|r| r.algorithm.feature == feature && r.algorithm.method == method);
             def(c, row.ok_or_else(|| bad(format!("no row for {method} {feature}")))?)
         })
         .collect::<Result<_, _>>()?;
     let algorithm = |c: &FitCommand| {
-        let (feature, method) = (c.primitive.slug(), c.method.slug());
+        let (feature, method) = (c.feature(), c.method.slug());
         rows.iter().find(|r| r.algorithm.feature == feature && r.algorithm.method == method)
     };
     let mut algorithms: Vec<String> = reject::fits().filter_map(algorithm).map(|r| r.algorithm.to_string()).collect();

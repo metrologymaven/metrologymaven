@@ -63,6 +63,7 @@ pub mod mic_cyl;
 pub mod mic_tr;
 pub mod mz_circ;
 pub mod mz_cone;
+pub mod mz_curve;
 pub mod mz_cyl;
 pub mod mz_ell;
 pub mod mz_flat;

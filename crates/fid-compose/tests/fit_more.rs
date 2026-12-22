@@ -316,7 +316,7 @@ fn planted_zones_of_cones_and_outlines() {
     };
     let up = ("plane_normal", nums(&[0.0, 0.0, 1.0]));
     let mut made = Vec::new();
-    for set in ["mz-cone-v1", "mz-plan-v1", "mz-ell-v1"] {
+    for set in ["mz-cone-v1", "mz-plan-v1", "mz-ell-v1", "mz-curve-v1"] {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/fit").join(set).join("cases.txt");
         for case in std::fs::read_to_string(path).unwrap().split("case ").skip(1) {
             let lines: Vec<(&str, &str)> = case.lines().filter_map(|l| l.split_once(' ')).collect();
@@ -330,6 +330,7 @@ fn planted_zones_of_cones_and_outlines() {
                 "cone" => ("mz_cone", "half_angle"),
                 "slot" => ("mz_slot", "width"),
                 "rect" => ("mz_rectangle", "corner_radius"),
+                "curve" => ("mz_curve2d", ""),
                 _ => ("mz_ellipse", ""),
             };
             let mut more: Vec<_> = fixed.map(|x| (key, x)).into_iter().collect();
@@ -337,6 +338,12 @@ fn planted_zones_of_cones_and_outlines() {
                 more.push(up.clone());
             }
             more.extend(of("corner").map(|c| ("corner", s(c))));
+            if let Some(corners) = of("nominal") {
+                let corners: Vec<[f64; 3]> = hex(corners).chunks_exact(2).map(|p| [p[0], p[1], 0.0]).collect();
+                let nominal = given(&mut t, &format!("{name} nominal"), &corners);
+                more.extend([("nominal", s(&nominal)), ("closed", CValue::Bool(of("closed") == Some("1")))]);
+                more.push(("gate", CValue::Num(1e-3)));
+            }
             let before = journal_headers(&dir).len();
             let result = fitted(fit(&mut t, command, &id, &more));
             assert_eq!(journal_headers(&dir).len(), before + 1, "{name}");
@@ -346,12 +353,18 @@ fn planted_zones_of_cones_and_outlines() {
             let sharp = of("corner") == Some("sharp");
             let words = if sharp { "proven to be the best one" } else { "not proven to be the best one" };
             assert_eq!(member(&result, &["optimum"]), s(words), "{name}");
+            if command == "mz_curve2d" {
+                let place = hex(of("ref").unwrap());
+                let mut got = numbers(&member(&result, &["place", "shift"]));
+                got.extend(numbers(&member(&result, &["place", "turn"])));
+                assert!(got.iter().zip(&place).all(|(a, b)| (a - b).abs() < 1e-9), "{name}: {got:?} {place:?}");
+            }
             let again = fitted(fit(&mut t, command, &id, &more));
             assert_eq!(member(&again, &["digest"]), member(&result, &["digest"]), "{name}");
             made.push((command, id, more));
         }
     }
-    assert_eq!(made.len(), 24);
+    assert_eq!(made.len(), 29);
     let before = journal_headers(&dir).len();
     // A sixth of the cone, and no more than two thirds asked for.
     let sector: Vec<[f64; 3]> = (0..200)

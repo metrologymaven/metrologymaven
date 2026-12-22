@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Planted minimum zones for KRN.MZ.EXT.CONE, .PLAN and .ELL (CC-BY-4.0 project data).
+"""Planted minimum zones for KRN.MZ.EXT.CONE, .PLAN, .ELL and .CURVE (CC-BY-4.0 project data).
 
-Writes cases.txt in fixtures/fit/mz-cone-v1, mz-plan-v1 and mz-ell-v1. Nothing here runs the Rust code:
+Writes cases.txt in fixtures/fit/mz-cone-v1, mz-plan-v1, mz-ell-v1 and mz-curve-v1. Nothing here runs the Rust code:
 stdlib only, every value in Decimal at 60 digits, never with the platform libm.
 
 1. A nominal shape is drawn. Places on it are known with their normal, so a point at the signed distance
@@ -18,10 +18,15 @@ stdlib only, every value in Decimal at 60 digits, never with the platform libm.
    equal multipliers of alternating sign, balance every change for k >= 3, so the width is w.
 5. Every coordinate is rounded once to binary64, which moves the answer by some 1e-17 m at these sizes
    (1e-15 m for the cases a metre away).
+6. A curve is a list of corners that are rounded first. Two outlines: a wing section of 50 mm with a blunt
+   end, and a cam; and one open arc. The script checks with every piece that the distance of each point is
+   what was planted.
 
 Lines (hex = 16 lowercase hex digits of an IEEE-754 double):
   case <name>
-  kind cone | slot | rect | ellipse
+  kind cone | slot | rect | ellipse | curve
+  nominal <x y per corner>         curve: where it is given
+  closed 0 | 1                     curve
   points <x y z per point>
   fixed <hex>                      given half-angle, slot width or corner radius (optional)
   corner sharp | fixed | free      rectangle
@@ -30,7 +35,7 @@ Lines (hex = 16 lowercase hex digits of an IEEE-754 double):
   contacts <index:side ...>        ascending; side 0 outside (only with full 1)
   ref <hex ...>                    cone: axis 3, foot of the centroid's place on the axis 3, half-angle;
                                    slot: centre 2, direction 2, length, width; rect: the same and corner
-                                   radius; ellipse: centre 2, direction 2, a, b
+                                   radius; ellipse: centre 2, direction 2, a, b; curve: shift 2, turn
   end
 """
 
@@ -198,6 +203,81 @@ class Ellipse(Outline):
         return self.c + [self.cs, self.sn, self.a, self.b]
 
 
+class Curve(Outline):
+    """A nominal of straight pieces, turned about the origin and shifted."""
+
+    def __init__(self, rng, far, corners, closed, turn):
+        self.kind = "curve"
+        self.closed = closed
+        self.corners = [[dec(float(x)) for x in c] for c in corners]
+        self.turn = dec(turn)
+        self.sn, self.cs = sin_cos(self.turn)
+        self.c = [far * (2 * u01(rng) - 1) for _ in range(2)]
+        n = len(corners)
+        self.pieces = [(self.corners[i], self.corners[(i + 1) % n]) for i in range(n if closed else n - 1)]
+        area = sum(a[0] * b[1] - a[1] * b[0] for a, b in self.pieces)
+        # Outward for a closed curve, to the left for an open one.
+        self.flip = D(-1) if closed and area > 0 else D(1)
+
+    def normal(self, a, b):
+        d = unit([b[0] - a[0], b[1] - a[1], D(0)])
+        return [-d[1] * self.flip, d[0] * self.flip]
+
+    def place(self, rng, segment=None):
+        a, b = self.pieces[rng.randrange(len(self.pieces)) if segment is None else segment % len(self.pieces)]
+        t = D("0.1") + D("0.8") * u01(rng)
+        return [a[i] + t * (b[i] - a[i]) for i in range(2)], self.normal(a, b)
+
+    def changes(self, place, fixed):
+        f, n = place
+        return [-n[0], -n[1], -(n[1] * f[0] - n[0] * f[1]) * 50]
+
+    def check(self, place, e):
+        x = [a + e * b for a, b in zip(*place)]
+        least = None
+        for a, b in self.pieces:
+            d = [b[0] - a[0], b[1] - a[1]]
+            t = ((x[0] - a[0]) * d[0] + (x[1] - a[1]) * d[1]) / (d[0] ** 2 + d[1] ** 2)
+            t = min(max(t, D(0)), D(1))
+            r = ((x[0] - a[0] - t * d[0]) ** 2 + (x[1] - a[1] - t * d[1]) ** 2).sqrt()
+            least = r if least is None or r < least else least
+        if abs(least - abs(e)) > D("1e-40"):
+            raise SystemExit("a point is nearer to another piece")
+
+    def ref(self):
+        return self.c + [self.turn]
+
+
+def wing():
+    """Clockwise from the blunt end: the lower side to the nose and back on the upper one."""
+    def half(x):
+        return D("0.12") * 5 * (D("0.2969") * x.sqrt() - D("0.1260") * x - D("0.3516") * x**2 + D("0.2843") * x**3 - D("0.1015") * x**4)
+
+    xs = [(1 - sin_cos(PI * k / 2 / 40)[1]) for k in range(41)]
+    lower = [[x, -half(x) + D("0.04") * x * (1 - x)] for x in reversed(xs)]
+    upper = [[x, half(x) + D("0.04") * x * (1 - x)] for x in xs[1:]]
+    return [[D("0.05") * a for a in c] for c in lower + upper]
+
+
+def cam():
+    out = []
+    for k in range(180):
+        t = 2 * PI * k / 180
+        sn, cs = sin_cos(t)
+        lift = D("0.004") * (1 + cs) ** 3 / 8 + D("0.0005") * sin_cos(2 * t)[0]
+        r = D("0.015") + lift
+        out.append([r * cs, r * sn])
+    return out
+
+
+def arc():
+    out = []
+    for k in range(60):
+        sn, cs = sin_cos(PI * k / 59)
+        out.append([D("0.03") * cs, D("0.012") * sn * (1 + cs / 4)])
+    return out
+
+
 def point(shape, place, e):
     f, n = place[0], place[1]
     x = [a + e * b for a, b in zip(f, n)]
@@ -206,6 +286,8 @@ def point(shape, place, e):
 
 def case(name, kind, shape, points, w, full, contacts=(), fixed=None, corner=None):
     out = [f"case {name}", f"kind {kind}"]
+    if kind == "curve":
+        out += ["nominal " + " ".join(hx(x) for c in shape.corners for x in c), f"closed {int(shape.closed)}"]
     out.append("points " + " ".join(hx(x) for p in points for x in p))
     if fixed is not None:
         out.append(f"fixed {hx(fixed)}")
@@ -232,7 +314,10 @@ def planted(name, kind, shape, rng, n, w, fixed=None, corner=None, full=True):
     points = [(point(shape, p, w / 2 if x > 0 else -w / 2), k) for k, (p, x) in enumerate(zip(places, m))]
     for k in range(n):
         p = shape.place(rng) if isinstance(shape, (Cone, Ellipse)) else shape.place(rng, k)
-        points.append((point(shape, p, D("0.4") * w * (2 * u01(rng) - 1)), None))
+        e = D("0.4") * w * (2 * u01(rng) - 1)
+        if kind == "curve":
+            shape.check(p, e)
+        points.append((point(shape, p, e), None))
     rng.shuffle(points)
     contacts = [(i, 0 if m[k] > 0 else 1) for i, (_, k) in enumerate(points) if k is not None]
     return case(name, kind, shape, [p for p, _ in points], w, full, contacts, fixed, corner)
@@ -296,7 +381,20 @@ def ellipses():
     return out
 
 
+def curves():
+    out = []
+    for k, (name, corners, closed, n, w, far, turn) in enumerate([
+        ("wing", wing(), True, 200, "1e-5", D("0.002"), "0.03"), ("wing", wing(), True, 320, "2e-6", D(1), "2.2"),
+        ("cam", cam(), True, 360, "2e-5", D("0.001"), "-0.4"), ("cam", cam(), True, 180, "1e-6", D("0.5"), "-3"),
+        ("arc", arc(), False, 118, "1e-5", D("0.001"), "0.05"),
+    ]):
+        rng = random.Random(f"mz-curve-v1/{k}")
+        out.append(planted(f"{name}-{k}", "curve", Curve(rng, far, corners, closed, turn), rng, n, w))
+    return out
+
+
 if __name__ == "__main__":
     write("mz-cone-v1", cones())
     write("mz-plan-v1", outlines())
     write("mz-ell-v1", ellipses())
+    write("mz-curve-v1", curves())

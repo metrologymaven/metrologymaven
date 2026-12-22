@@ -173,7 +173,8 @@ fn name(c: &FitCommand) -> String {
 /// proves the result, and that a second call gives again.
 #[test]
 fn every_fit_makes_its_feature() {
-    for c in &MORE {
+    // The one with a given curve needs a second point set: see `placed_curves`.
+    for c in MORE.iter().filter(|c| !c.curve()) {
         let state = state(&near(c.primitive));
         let body = fit(c, &state, &required(c)).unwrap_or_else(|e| panic!("{}: {e:?}", name(c)));
         let (_, value) = value_of(&body).unwrap_or_else(|e| panic!("{}: {e}", name(c)));
@@ -439,7 +440,7 @@ fn the_definitions_follow_the_rows() {
     for (c, d) in commands().zip(&defs) {
         names.push(d.id.to_string());
         titles.push(d.title.clone());
-        let of = |method: &str| format!("fit.{}.{method}@1.0.0", c.primitive.slug());
+        let of = |method: &str| format!("fit.{}.{method}@1.0.0", c.feature());
         let algorithms: Vec<String> = d.algorithms.iter().map(ToString::to_string).collect();
         if c.tangent() {
             assert_eq!(algorithms, ["tan_minimax", "tan_l2", "tan_l1"].map(of));
@@ -480,6 +481,7 @@ fn the_definitions_follow_the_rows() {
             "fit.mz_ellipse",
             "fit.mz_slot",
             "fit.mz_rectangle",
+            "fit.mz_curve2d",
             "fit.mc_circle2",
             "fit.mc_sphere",
             "fit.mc_cylinder",
@@ -681,4 +683,64 @@ fn zones_of_cones_and_outlines() {
     assert!(fid_fit_cmd::shape::check(value).is_ok());
     assert!(forged(["outline", "one_segment"], CValue::Bool(!one)).contains("one_segment"));
     assert!(forged(["certificate", "gap"], n(1e-3)).contains("optimum"));
+}
+
+/// KRN.MZ.EXT.CURVE: the options of a call, and values that lie about the place. The curve is that through
+/// the points themselves, so the zone is a matter of rounding; `fid-compose/tests/fit_more.rs` has others.
+#[test]
+fn placed_curves() {
+    let c = command(Method::MinimumZone, Primitive::Polyline);
+    let oval: Vec<[f64; 3]> = (0..60)
+        .map(|i| {
+            let a = std::f64::consts::TAU * f64::from(i) / 60.0;
+            [0.03 * a.cos() + 0.002 * (2.0 * a).cos(), 0.02 * a.sin(), 1e-6 * f64::from(i % 3)]
+        })
+        .collect();
+    let st = state(&oval);
+    let call = |more: &[(&str, CValue)]| {
+        let mut all = vec![("plane_normal", CValue::Arr(vec![n(0.0), n(0.0), n(1.0)]))];
+        all.extend([("nominal", s(POINTS)), ("closed", CValue::Bool(true)), ("gate", n(1e-3))]);
+        all.retain(|(k, _)| !more.iter().any(|(l, _)| k == l));
+        all.extend(more.iter().filter(|(_, v)| *v != CValue::Null).cloned());
+        fit(c, &st, &all)
+    };
+    for placement in ["free", "fixed"] {
+        let body = call(&[("placement", s(placement)), ("seed", n(3.0))]).unwrap();
+        let (_, value) = value_of(&body).unwrap();
+        assert_eq!(at(value, &["algorithm"]), s("fit.curve2d.mz@1.0.0"));
+        let (width, covered) = (number(value, &["zone_width"]), number(value, &["place", "covered"]));
+        // The corners are 2 to 3 mm apart, and 1 mm about each is covered.
+        assert!(width < 1e-14 && (0.7..0.8).contains(&covered), "{width:e} {covered}");
+        let CValue::Arr(corners) = at(value, &["feature", "vertices"]) else { panic!() };
+        assert!(corners.len() == 61 && corners[0] == corners[60]);
+        assert_eq!(at(value, &["params", "curve", "nominal", "digest"]), at(value, &["input", "digest"]));
+        // Moved by hand, open, and hardly covered.
+        for (path, x) in [
+            (vec!["place", "covered"], n(0.1)),
+            (vec!["place", "turn"], s("a bit")),
+            (vec!["params", "curve", "placement"], s("somewhere")),
+            (vec!["feature", "vertices"], CValue::Arr(corners[..60].to_vec())),
+        ] {
+            let mut v = value.clone();
+            let mut o = &mut v;
+            for k in &path {
+                let CValue::Obj(m) = o else { panic!() };
+                o = m.get_mut(*k).unwrap();
+            }
+            *o = x;
+            assert!(fid_fit_cmd::shape::check(&v).is_err(), "{path:?}");
+        }
+    }
+    for (more, says) in [
+        (("closed", CValue::Null), "closed must be true or false"),
+        (("gate", CValue::Null), "gate must be given"),
+        (("gate", n(0.0)), "curve.gate"),
+        (("nominal", s("the drawing")), "nominal must be a UUID"),
+        (("placement", s("loose")), "placement must be free or fixed"),
+        (("min_covered", n(1.5)), "curve.min_coverage"),
+        (("gate", n(1e-5)), "insufficient_coverage"),
+    ] {
+        let e = call(std::slice::from_ref(&more)).unwrap_err();
+        assert!(e.detail().as_untrusted_str().contains(says), "{more:?}: {e:?}");
+    }
 }

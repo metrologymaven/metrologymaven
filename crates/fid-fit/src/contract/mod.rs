@@ -74,10 +74,18 @@ pub struct FitResult {
     pub algorithm: AlgorithmId,
 }
 
+/// The feature segment of the algorithms that place a given curve in its plane. The curve itself, placed, is
+/// their feature: a [`Primitive::Polyline`] that nobody fitted.
+pub const CURVE2D: &str = "curve2d";
+
+fn makes(a: &AlgorithmId, p: Primitive) -> bool {
+    a.module == "fit" && (a.feature == p.slug() || a.feature == CURVE2D && p == Primitive::Polyline)
+}
+
 impl FitResult {
     /// Builds a result: canonicalises the feature and computes the residual statistics.
     /// [`FitError::InvalidParams`] (`algorithm`) when the algorithm ID's feature segment is
-    /// not the feature's primitive or its module is not `fit`; [`FitError::Num`] for an empty
+    /// not the feature's primitive ([`CURVE2D`] makes a polyline) or its module is not `fit`; [`FitError::Num`] for an empty
     /// or non-finite residual list.
     pub fn assemble(
         feature: &FittedFeature,
@@ -86,7 +94,7 @@ impl FitResult {
         certificate: Option<Certificate>,
         algorithm: AlgorithmId,
     ) -> Result<FitResult, FitError> {
-        if algorithm.module != "fit" || algorithm.feature != feature.primitive().slug() {
+        if !makes(&algorithm, feature.primitive()) {
             return Err(FitError::InvalidParams { field: "algorithm" });
         }
         let feature = feature.canonical()?;
@@ -103,7 +111,7 @@ impl FitResult {
         certificate: Option<Certificate>,
         algorithm: AlgorithmId,
     ) -> Result<FitResult, FitError> {
-        if algorithm.module != "fit" || algorithm.feature != feature.primitive().slug() {
+        if !makes(&algorithm, feature.primitive()) {
             return Err(FitError::InvalidParams { field: "algorithm" });
         }
         let feature = feature.canonical()?;

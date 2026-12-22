@@ -65,6 +65,11 @@ The form-only zone of a planar profile: given a nominal curve in a plane (a poly
 
 ## Open questions
 
+- **Built, not flagged (2026-12-22).** `fid-fit` module `mz_curve` with the command `fit.mz_curve2d@1`. AC-1 to AC-3 have tests (`tests/mz_ext.rs`, `fid-fit-cmd/tests/more.rs`, `fid-compose/tests/fit_more.rs`): planted widths come out within 2e-15 m and places within 1e-12 m. Of AC-4 the digests are pinned and the replay in exact mode is open (`TRUST.REPLAY.RUN`).
+- **How the nominal is given.** The project has no element for a planar curve yet. The command takes a point set whose points in their order are the corners, projected onto the plane of the fit, and `closed`. The feature that it makes is the placed curve, a polyline.
+- **No proof of the best place.** As `KRN.MZ.EXT.CONE`. A symmetric nominal has several places that are as good; the one with the least turn is preferred, and the value does not say that there are others.
+- **Not checked.** A nominal that crosses itself has no sides; the fit does not look for that.
+- **Speed.** With 2000 corners 10 000 points take 0.43 s and 50 000 take 1.5 s, so the budget (20 000 points in 0.4 s) is not met.
 - Nominal curves given as splines (not polylines) would need `GEO.NURBS.EVAL` foot points; this leaf takes polylines only, and the bus discretises spline nominals at a recorded chordal tolerance.
 
 ## Children

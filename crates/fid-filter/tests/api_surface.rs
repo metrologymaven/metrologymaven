@@ -126,6 +126,7 @@ const ALLOWED: &[(&str, &str)] = &[
     ("fid-fit/src/axis_span/mod.rs::mcc_axis_span", "a bound on the axis of a fit over the same points; removes none"),
     ("fid-fit/src/mic_cyl/mod.rs::fit_mic_cylinder", "MIC cylinder fit: every point is a row or checked"),
     ("fid-fit/src/mz_cone.rs::fit_mz_cone", "MZ cone fit: the width is measured over every point"),
+    ("fid-fit/src/mz_curve/mod.rs::fit_mz_curve", "MZ place of a curve: the width is measured over every point"),
     ("fid-fit/src/mz_ell.rs::fit_mz_ellipse", "MZ ellipse fit: the width is measured over every point"),
     ("fid-fit/src/mz_plan/mod.rs::fit_mz_rectangle", "MZ rectangle fit: the width is measured over every point"),
     ("fid-fit/src/mz_plan/mod.rs::fit_mz_slot", "MZ slot fit: the width is measured over every point"),

@@ -17,7 +17,7 @@ use fid_geo_cmd::valued::digest_of;
 use fid_project::{TreeError, Uuid};
 use fid_types::Digest;
 
-use crate::{commands, more, num, nums};
+use crate::{commands, more, num, nums, FitCommand};
 
 pub type Members = BTreeMap<String, CValue>;
 
@@ -100,6 +100,9 @@ fn parts(p: Primitive) -> Option<Parts> {
 
 /// The members of a feature of kind `p`.
 pub fn feature_keys(p: Primitive) -> Vec<&'static str> {
+    if p == Primitive::Polyline {
+        return vec!["kind", "vertices"];
+    }
     let (vectors, sizes) = parts(p).unwrap_or((&[], &[]));
     vectors.iter().map(|(k, _)| *k).chain(["kind"]).chain(sizes.iter().copied()).collect()
 }
@@ -125,10 +128,25 @@ pub fn feature_value(f: &FittedFeature) -> Option<CValue> {
         FittedFeature::Slot { c, n, d, length, width } | FittedFeature::Rectangle { c, n, d, length, width } => {
             vec![("c", nums(c)), ("d", nums(d)), ("length", num(*length)), ("n", nums(n)), ("width", num(*width))]
         }
+        FittedFeature::Polyline { vertices } => {
+            vec![("vertices", CValue::Arr(vertices.iter().map(|v| nums(v)).collect()))]
+        }
         _ => return None,
     };
     members.push(("kind", crate::text(f.primitive().slug())));
     Some(CValue::Obj(members.into_iter().map(|(k, v)| (k.to_string(), v)).collect()))
+}
+
+fn corner(v: &CValue) -> Option<[f64; 3]> {
+    match v {
+        CValue::Arr(a) => match a[..] {
+            [CValue::Num(x), CValue::Num(y), CValue::Num(z)] => {
+                Some([x, y, z]).filter(|p| p.iter().all(|x| x.is_finite()))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// The feature that [`feature_value`] wrote, number by number, or what is wrong with it.
@@ -139,6 +157,13 @@ pub fn feature_of(v: Option<&CValue>) -> Result<FittedFeature, TreeError> {
         _ => return Err(wrong("there is no feature")),
     };
     let kind = Primitive::parse(kind).ok_or_else(unknown)?;
+    if kind == Primitive::Polyline {
+        let o = exactly(v, "feature", &feature_keys(kind))?;
+        let Some(CValue::Arr(all)) = o.get("vertices") else { return Err(wrong("vertices is not a list")) };
+        let vertices = all.iter().map(corner).collect::<Option<Vec<_>>>();
+        let vertices = vertices.filter(|v| v.len() > 1).ok_or_else(|| wrong("vertices is not a list of corners"))?;
+        return Ok(FittedFeature::Polyline { vertices });
+    }
     let (_, sizes) = parts(kind).ok_or_else(unknown)?;
     let o = exactly(v, "feature", &feature_keys(kind))?;
     for key in sizes {
@@ -201,12 +226,14 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
         return Err(wrong("it must have exactly the keys of a fit, and has no algorithm"));
     }
     let algorithm = AlgorithmId::parse(text(all, "algorithm")?).map_err(|_| wrong("algorithm is not an ID"))?;
-    if (algorithm.module.as_str(), algorithm.feature.as_str()) != ("fit", kind) {
+    // A placed curve is a polyline that nobody fitted, and its algorithm says so.
+    let made = |c: &&FitCommand| c.primitive.slug() == kind && c.feature() == algorithm.feature;
+    if algorithm.module != "fit" || !commands().any(|c| made(&c)) {
         return Err(wrong("the algorithm makes features of another kind"));
     }
     // The three variants of a tangential command have a method segment each.
     let method = if algorithm.method.starts_with("tan_") { "tan" } else { algorithm.method.as_str() };
-    let known = commands().find(|c| c.primitive.slug() == kind && c.method.slug() == method);
+    let known = commands().find(|c| made(c) && c.method.slug() == method);
     let command = known.ok_or_else(|| wrong("the algorithm is not one of a command"))?;
 
     let mut keys = vec![
@@ -259,6 +286,9 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
     if command.half_angle() {
         keys.push("half_angle");
     }
+    if command.curve() {
+        keys.push("curve");
+    }
     if command.tangent() {
         keys.push("tangent");
     }
@@ -275,6 +305,9 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
         if !matches!(feature, FittedFeature::Cone { half_angle, .. } if half_angle == given) {
             return Err(wrong("the half-angle is not the given one"));
         }
+    }
+    if command.curve() {
+        crate::curve::check(&feature, o, params)?;
     }
     if command.outline() {
         crate::outline::check(command, &feature, o, params)?;

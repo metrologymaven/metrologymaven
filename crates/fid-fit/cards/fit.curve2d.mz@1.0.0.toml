@@ -1,0 +1,18 @@
+# Spec card (KRN.MZ.EXT.CURVE). Cite designators and clause numbers only; never paste standards text.
+id = "fit.curve2d.mz@1.0.0"
+title = "Minimum zone of a planar profile about its nominal"
+method = "The place of a given curve (straight from corner to corner, open or closed) in its plane at which the largest distance of the points from it is least; the zone is the even band about the placed curve that holds every point, twice that distance wide. It is form alone, without datums. Each point belongs to the nearest piece, ties by the lower number. Start: the least-squares place, from the curve as it is given and from 24 directions with the centres on each other, chosen on 256 points. Sequential linear programming on the part of the points that is farthest out: each program lowers the largest first-order distance within a step limit, points outside the band join, and the step is taken when the largest distance falls. Parameters: shift and turn. Seven more seeded starts about the first. Four contacts are certified against every point (KRN.SOLV.CERT) as a strict local minimum. With a fixed place nothing is searched and the zone about the curve as given is measured."
+applicability = "At least 4 points near a curve that does not cross itself and cannot move along itself, covering min_coverage of its length within the given gate. A smooth nominal has to be cut into pieces short enough for the tolerance."
+references = [
+  "Conn, A. R., Gould, N. I. M. and Toint, Ph. L. (2000). Trust-Region Methods. SIAM [unverified chapter].",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "Another place can have a narrower zone: nothing rules it out. Starts that end at different widths set local_optimum_only.",
+  "A symmetric curve has several places that are as good: the one with the least turn from the given place is preferred, and the points do not tell which is the right one.",
+  "A curve that can move along itself, such as a line or a circle: ill_conditioned.",
+  "Points on a part of the curve only: insufficient_coverage.",
+  "A curve that crosses itself has no sides: it is not looked for, and the signs are wrong there.",
+]
+validation = "Planted zones of fixtures/fit/mz-curve-v1 (make_mz_ext_fixtures.py): a wing section, a cam and an open arc, shifted by up to 1 m and turned by up to 3 rad, with four contacts whose multipliers are at least 0.02 of their sum in 60-digit Decimal; width within 2e-15 m, shift within 1e-12 m, turn within 2e-11 rad. The distance against every piece looked at alone. No reference data of a national institute and no published definition of this zone is known [unverified]: reference basis none."

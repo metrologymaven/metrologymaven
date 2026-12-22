@@ -687,11 +687,14 @@ pub(crate) fn check_bounds<S: Surface>(s: &S, slopes: usize) {
     for wide in [0.0, 1e-9, 1e-4] {
         let x: Vec<f64> = (0..n).map(|_| 0.02 * u()).collect();
         let b: Vec<Interval> = x.iter().map(|x| Interval::new(x - wide, x + wide).unwrap()).collect();
-        let mut seen = 0;
+        let (mut seen, mut open) = (0, 0);
         for i in 0..s.points() as u32 {
             // Beyond the centres of curvature of an ellipse there are no bounds.
             let Ok(d) = s.at_box(i, &b) else { continue };
-            assert!(d.hi() - d.lo() <= 30.0 * wide + 1e-14, "{i} {wide}: {d:?}");
+            // Where the side of the surface is open the bounds are even about 0.
+            let even = d.lo() == -d.hi();
+            open += usize::from(even);
+            assert!(even || d.hi() - d.lo() <= 30.0 * wide + 1e-14, "{i} {wide}: {d:?}");
             let g = s.slope_box(i, &b).unwrap();
             seen += usize::from(g.is_some());
             for _ in 0..8 {
@@ -718,6 +721,6 @@ pub(crate) fn check_bounds<S: Surface>(s: &S, slopes: usize) {
                 }
             }
         }
-        assert!(seen >= slopes, "{seen}");
+        assert!(seen >= slopes && 50 * open <= s.points(), "{seen} {open}");
     }
 }

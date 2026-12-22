@@ -41,6 +41,7 @@
 //! digest in every stage. [`shape::check`] says what a value has to look like.
 
 mod axis;
+mod curve;
 pub mod defs;
 pub mod more;
 mod outline;
@@ -106,6 +107,8 @@ enum Runner {
     Outline,
     /// A tangential plane or line, as the outline fits.
     Tangent,
+    /// A given curve that is placed.
+    Curve,
 }
 
 impl fmt::Debug for FitCommand {
@@ -437,10 +440,13 @@ fn run_with(
     let Some(CValue::Str(element)) = o.get("element") else { return Err(schema("element must be a UUID")) };
     let element = Uuid::parse(element).map_err(|_| schema("element must be a UUID"))?;
     let mut params = fit_params(c, o)?;
-    let extra = more::read(c, o, &mut params)?;
+    let mut extra = more::read(c, o, &mut params)?;
     let tree_error = |e: TreeError| to_bus_error(&e);
 
     let stage = StageListing::read(&BusView(view), namespace).map_err(tree_error)?.active_stage;
+    if c.curve() {
+        extra.curve = Some(curve::Profile::read(view, o, &stage)?);
+    }
     let (input, value) = valued::current_value(view, &element, POINT_SET_TYPE, &stage)?;
     let points = points_of(value).map_err(|e| internal(&e.to_string()))?;
     let xyz: Vec<f64> = points.iter().flatten().copied().collect();
@@ -486,7 +492,14 @@ fn translate(body: &CValue) -> Result<Vec<TreeEvent>, TreeError> {
 
 /// Registers the element types and the event with the element tree.
 pub fn register_types(registry: &mut ElementTypeRegistry) -> Result<(), TreeError> {
-    let more = [Primitive::Cylinder, Primitive::Cone, Primitive::Ellipse, Primitive::Slot, Primitive::Rectangle];
+    let more = [
+        Primitive::Cylinder,
+        Primitive::Cone,
+        Primitive::Ellipse,
+        Primitive::Slot,
+        Primitive::Rectangle,
+        Primitive::Polyline,
+    ];
     for p in FITS.iter().map(|c| c.primitive).chain(more) {
         let schema = obj([("type", text("object")), ("description", text("The value of KRN.LSQ.CMD."))]);
         registry.register(ElementTypeDef::new(&element_type(p), schema, p.slug())?)?;
@@ -519,9 +532,17 @@ fn result_of(body: &CValue) -> Result<CValue, BusError> {
     for k in ["algorithm", "diagnostics", "feature", "output_digest", "stats"] {
         out.insert(k.to_string(), get(value, k));
     }
-    for k in
-        ["axis_bound", "certificate", "frame", "local_optimum_only", "off_plane", "outline", "tangent", "zone_width"]
-    {
+    for k in [
+        "axis_bound",
+        "certificate",
+        "frame",
+        "local_optimum_only",
+        "off_plane",
+        "outline",
+        "place",
+        "tangent",
+        "zone_width",
+    ] {
         if let Some(v) = value.get(k) {
             out.insert(k.to_string(), v.clone());
         }

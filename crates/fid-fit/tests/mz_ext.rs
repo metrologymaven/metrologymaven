@@ -1,4 +1,4 @@
-//! Acceptance criteria of the spec nodes KRN.MZ.EXT.CONE, .PLAN and .ELL that need no command: planted
+//! Acceptance criteria of the spec nodes KRN.MZ.EXT.CONE, .PLAN, .ELL and .CURVE that need no command: planted
 //! zones from `fixtures/fit/make_mz_ext_fixtures.py`, refusals, and random parts against a random walk with
 //! distances of its own.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::result_large_err)]
@@ -10,6 +10,7 @@ use fid_fit::contract::{encode, Fit, FitError, FitParams, FittedFeature, Method,
 use fid_fit::ls_rect::Corner;
 use fid_fit::ls_slot::SlotOptions;
 use fid_fit::mz_cone::{fit_mz_cone, ConeMz, MzCone, MzConeOptions};
+use fid_fit::mz_curve::{fit_mz_curve, Curve2dMz, CurveOptions, MzCurve, Nominal, Placement};
 use fid_fit::mz_ell::{fit_mz_ellipse, EllipseMz, MzEllipse, MzEllipseOptions};
 use fid_fit::mz_plan::{fit_mz_rectangle, fit_mz_slot, MzOutline, RectangleMz, SlotMz};
 use fid_testkit::Sha256Hasher;
@@ -17,6 +18,7 @@ use fid_testkit::Sha256Hasher;
 const CONES: &str = include_str!("../../../fixtures/fit/mz-cone-v1/cases.txt");
 const OUTLINES: &str = include_str!("../../../fixtures/fit/mz-plan-v1/cases.txt");
 const ELLIPSES: &str = include_str!("../../../fixtures/fit/mz-ell-v1/cases.txt");
+const CURVES: &str = include_str!("../../../fixtures/fit/mz-curve-v1/cases.txt");
 /// Largest difference of a width from the planted one, metres. The leaves ask for 1e-8 and 1e-9.
 const TOL: f64 = 2e-15;
 /// The same of a place, a length or an angle that the contacts fix.
@@ -74,6 +76,16 @@ fn outline(c: &Case) -> MzOutline {
 fn ellipse(c: &Case) -> MzEllipse {
     let xyz = hex(&c["points"]);
     fit_mz_ellipse(&PointsView::new(&xyz, None).unwrap(), &mz(), &MzEllipseOptions::default(), Some(8)).unwrap()
+}
+
+fn nominal(c: &Case) -> Nominal {
+    let corners = hex(&c["nominal"]).chunks_exact(2).map(|p| [p[0], p[1]]).collect();
+    Nominal { corners, closed: c["closed"] == "1" }
+}
+
+fn curve(c: &Case) -> MzCurve {
+    let xyz = hex(&c["points"]);
+    fit_mz_curve(&PointsView::new(&xyz, None).unwrap(), &mz(), &nominal(c), &CurveOptions::new(1e-3), Some(2)).unwrap()
 }
 
 fn close(name: &str, got: &[f64], want: &[f64], tol: f64) {
@@ -171,6 +183,44 @@ fn planted_ellipses() {
         let s = sign(&d, &r[2..4]);
         close(name, &d.map(|x| s * x), &r[2..4], 20.0 * PLACE);
         close(name, &[m.a, m.b], &r[4..], PLACE);
+    }
+}
+
+/// AC-1 of the curve, and AC-2: the nominal where it is given.
+#[test]
+fn planted_curves() {
+    for c in cases(CURVES) {
+        let (m, name) = (curve(&c), &c["case"]);
+        common(&c, m.width, m.start_width, &m.critical_points, m.certificate.is_some(), &m.residuals);
+        assert!(!m.local_optimum_only && m.agreed == m.starts && m.starts == 8 && m.coverage > 0.9, "{name}");
+        let r = hex(&c["ref"]);
+        close(name, &m.shift, &r[..2], PLACE);
+        close(name, &[m.turn], &r[2..], 20.0 * PLACE);
+        // The placed corners are the turned and shifted ones, and one more where the curve is closed.
+        let FittedFeature::Polyline { vertices } = &m.feature else { panic!() };
+        let given = nominal(&c);
+        assert_eq!(vertices.len(), given.corners.len() + usize::from(given.closed));
+        let (sn, cs) = r[2].sin_cos();
+        for (v, p) in given.corners.iter().zip(vertices) {
+            let want = [cs * v[0] - sn * v[1] + r[0], sn * v[0] + cs * v[1] + r[1], 0.0];
+            close(name, p, &want, PLACE);
+        }
+        let xyz = hex(&c["points"]);
+        let fixed = CurveOptions { placement: Placement::Fixed, min_coverage: 0.0, ..CurveOptions::new(1e-3) };
+        let m = fit_mz_curve(&PointsView::new(&xyz, None).unwrap(), &mz(), &given, &fixed, None).unwrap();
+        assert!((m.shift, m.turn, m.starts) == ([0.0; 2], 0.0, 0) && m.certificate.is_none(), "{name}");
+        let n = given.corners.len();
+        let far = xyz.chunks_exact(3).fold(0.0, |far: f64, p| {
+            let least = (0..n - usize::from(!given.closed)).fold(f64::INFINITY, |least: f64, i| {
+                let (a, b) = (given.corners[i], given.corners[(i + 1) % n]);
+                let d = [b[0] - a[0], b[1] - a[1]];
+                let t = ((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / (d[0] * d[0] + d[1] * d[1]);
+                let t = t.clamp(0.0, 1.0);
+                least.min((p[0] - a[0] - t * d[0]).hypot(p[1] - a[1] - t * d[1]))
+            });
+            far.max(least)
+        });
+        assert!((m.width - 2.0 * far).abs() < 1e-15, "{name}: {} {far}", m.width);
     }
 }
 
@@ -407,6 +457,51 @@ fn refusals() {
     let e = fit_mz_rectangle(&open, &mz(), Corner::Sharp).unwrap_err();
     assert!(matches!(e, FitError::UnderSampled { .. }), "{e}");
 
+    // AC-3 of the curve: a tenth of the wing, half of it asked for.
+    let all = cases(CURVES);
+    let (xyz, given) = (hex(&all[0]["points"]), nominal(&all[0]));
+    let some = PointsView::new(&xyz, None).unwrap();
+    let near = CurveOptions { placement: Placement::Fixed, ..CurveOptions::new(2e-4) };
+    let tenth: Vec<f64> = given.corners[36..45]
+        .windows(2)
+        .flat_map(|w| {
+            (0..20).flat_map(|k| {
+                let t = f64::from(k) / 19.0;
+                [w[0][0] + t * (w[1][0] - w[0][0]), w[0][1] + t * (w[1][1] - w[0][1]), 0.0]
+            })
+        })
+        .collect();
+    for options in [near, CurveOptions::new(2e-4)] {
+        let e = fit_mz_curve(&PointsView::new(&tenth, None).unwrap(), &mz(), &given, &options, None).unwrap_err();
+        assert!(matches!(e, FitError::InsufficientCoverage { coverage, .. } if coverage < 0.2), "{e}");
+    }
+    for (options, field) in [
+        (CurveOptions::new(0.0), "curve.gate"),
+        (CurveOptions { min_coverage: 1.5, ..near }, "curve.min_coverage"),
+        (CurveOptions { starts: 256, ..near }, "curve.starts"),
+    ] {
+        let e = fit_mz_curve(&some, &mz(), &given, &options, None).unwrap_err();
+        assert_eq!(e, FitError::InvalidParams { field });
+    }
+    // A circle turns in itself.
+    let round = Nominal {
+        corners: (0..720)
+            .map(|i| {
+                let a = TAU * f64::from(i) / 720.0;
+                [0.02 * a.cos(), 0.02 * a.sin()]
+            })
+            .collect(),
+        closed: true,
+    };
+    let ring: Vec<f64> = (0..100)
+        .flat_map(|i| {
+            let a = 0.0628 * f64::from(i);
+            [0.02 * a.cos(), 0.02 * a.sin() + 1e-3, 0.0]
+        })
+        .collect();
+    let e = fit_mz_curve(&PointsView::new(&ring, None).unwrap(), &mz(), &round, &CurveOptions::new(1e-3), None);
+    assert!(e.is_err() || e.is_ok_and(|m| m.width < 1e-6));
+
     // The parameters.
     let ls = FitParams::new(Method::LeastSquares);
     let mut weights = mz();
@@ -454,20 +549,24 @@ fn output_bits() {
                     let options = SlotOptions { width: fixed(&c), ..Default::default() };
                     SlotMz { options }.fit(&pts, &mz(), None)
                 }
+                "curve" => {
+                    Curve2dMz { nominal: nominal(&c), options: CurveOptions::new(1e-3) }.fit(&pts, &mz(), Some(2))
+                }
                 _ => fid_fit::mz_plan::to_fit_result(outline(&c)),
             };
             h.update(&encode(&r.unwrap()).unwrap());
         }
         h.finish().to_string()
     };
-    let got = [CONES, OUTLINES, ELLIPSES].map(digest);
+    let got = [CONES, OUTLINES, ELLIPSES, CURVES].map(digest);
     assert_eq!(got, PINS);
 }
 
-const PINS: [&str; 3] = [
+const PINS: [&str; 4] = [
     "sha256:895c0e8c78b7610f479c022a1d8d1b2f8f743067f8fc70ad6026a3c3e7ac4b10",
     "sha256:3c1c499636b44f176e788bc1bf6c08ac1d7cf651dac7977e0651c748cdbca309",
     "sha256:fa5f6a6b26def8c9d4169599cc804f7dced6dd32039efb2736ef30794787f84d",
+    "sha256:7486d6680f84752fbaab51fc43daa35e9306dc064158911abb7df2a821071421",
 ];
 
 /// `cargo test --release -p fid-fit --test mz_ext -- --ignored --nocapture`
@@ -499,6 +598,24 @@ fn time() {
         clock("ellipse", &oval, &|p| fit_mz_ellipse(p, &mz(), &MzEllipseOptions::default(), None).unwrap().iterations);
         clock("slot", &slot, &|p| fit_mz_slot(p, &mz(), &SlotOptions::default()).unwrap().iterations);
         clock("sharp", &sharp, &|p| fit_mz_rectangle(p, &mz(), Corner::Sharp).unwrap().iterations);
+        // A cam of 2000 corners.
+        let cam = |a: f64| 0.02 + 0.003 * a.cos() + 0.001 * (2.0 * a).sin();
+        let corners: Vec<[f64; 2]> = (0..2000)
+            .map(|i| {
+                let a = TAU * f64::from(i) / 2000.0;
+                [cam(a) * a.cos(), cam(a) * a.sin()]
+            })
+            .collect();
+        let near: Vec<f64> = (0..n)
+            .flat_map(|_| {
+                let a = TAU * u();
+                let r = cam(a) + 1e-5 * (u() - 0.5);
+                [r * (a + 0.02).cos() + 1e-3, r * (a + 0.02).sin(), 0.0]
+            })
+            .collect();
+        let nominal = Nominal { corners, closed: true };
+        let options = CurveOptions::new(1e-3);
+        clock("curve", &near, &|p| fit_mz_curve(p, &mz(), &nominal, &options, None).unwrap().iterations);
         clock("free", &round, &|p| fit_mz_rectangle(p, &mz(), Corner::Free).unwrap().iterations);
     }
 }
