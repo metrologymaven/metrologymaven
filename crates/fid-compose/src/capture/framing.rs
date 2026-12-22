@@ -17,7 +17,8 @@ const TURN_STEP: f64 = 15.;
 pub(super) fn turn(angle: f64, count: u32) -> (f64, u32) {
     let frames = f64::from(count.max(1));
     let passed = (angle * (frames - 1.) / frames).clamp(-360., 360.);
-    let steps = (passed.abs() / TURN_STEP).ceil().max(1.);
+    // Never few: a part far from the axis bows out of a short arc too.
+    let steps = (passed.abs() / TURN_STEP).ceil().max(8.);
     if frames <= steps + 1. {
         (angle, count)
     } else {
@@ -49,11 +50,18 @@ impl Cloud {
                 (k(f64::min, low), k(f64::max, high))
             })
         };
-        let (low, high) = ends(&points);
         let side = if points.len() < 4096 { 1 } else { Self::SIDE };
+        // Boundaries with about as many points between any two of them, from a sample, so that a stray point far
+        // away does not push all the others into one box.
+        let every = (points.len() / 4096).max(1);
+        let bounds: [Vec<f64>; 3] = std::array::from_fn(|k| {
+            let mut sample: Vec<f64> = points.iter().step_by(every).map(|p| p[k]).collect();
+            sample.sort_by(f64::total_cmp);
+            (1..side).filter_map(|i| sample.get(i * sample.len() / side).copied()).collect()
+        });
         let cell = |p: &Point| {
-            let k = |i: usize| (((p[i] - low[i]) / (high[i] - low[i]) * side as f64) as usize).min(side - 1);
-            (k(0) * side + k(1)) * side + k(2)
+            let [a, b, c]: [usize; 3] = std::array::from_fn(|k| bounds[k].partition_point(|b| *b <= p[k]));
+            (a * side + b) * side + c
         };
         // Where each box begins, and then every point into its box.
         let mut begin = vec![0usize; side * side * side + 1];
@@ -317,13 +325,17 @@ mod tests {
         let (size, reserved) = ([1280, 720], 370.);
         let axis = Axis::new([0.; 3], [0., 0., 1.]).unwrap();
         for case in 0..400 {
-            let angles =
-                [30., 45., 90., -90., 180., 270., 300., 359., 360., 720., 1080., 1440., 2160., 2880., -3240., 3600.];
+            let angles = [
+                5., 15., 15.1, -14., 30., 45., 90., -90., 180., 270., 300., 359., 360., 720., 1080., 1440., 2160.,
+                2880., -3240., 3600.,
+            ];
             let angle = angles[case % angles.len()];
             let count = [1, 2, 7, 24, 25, 26, 60, 181][case / angles.len() % 8];
             // A bar or a plate beside the axis, which is where a turn makes a difference.
             let half = [0.1 * next().abs() + 0.001, 0.1 * next().abs() + 0.001, 0.1 * next().abs() + 0.001];
-            let centre = [0.2 * next(), 0.2 * next(), 0.1 * next()];
+            // Some lie far from the axis, where even a short turn is a long way.
+            let off = if case % 3 == 0 { 5. } else { 0.2 };
+            let centre = [off * next(), off * next(), 0.1 * next()];
             let corner =
                 |c: usize| std::array::from_fn(|i| centre[i] + if c >> i & 1 == 1 { half[i] } else { -half[i] });
             let points: Vec<Point> = (0..8).map(corner).collect();
@@ -352,6 +364,10 @@ mod tests {
         let points: Vec<Point> = (0..20_000).map(|_| [next(), 0.3 * next(), 0.]).collect();
         let cloud = Cloud::of(points.iter().copied().chain([[f64::NAN; 3], [f64::INFINITY, 0., 0.]]));
         assert!(cloud.cells.len() > 100);
+        // A stray point far away leaves the others in as many boxes.
+        let stray = Cloud::of(points.iter().copied().chain([[1e3; 3]]));
+        let fullest = stray.cells.iter().map(|c| c.to - c.from).max().unwrap();
+        assert!(fullest < 2000, "{fullest}");
         for _ in 0..200 {
             let d = [next(), next(), next()];
             let far = |p: Point| dot(p, d) / (2. + p[0]);
