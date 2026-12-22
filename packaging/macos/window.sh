@@ -20,6 +20,12 @@ app="$HOME/Applications/$name"
 cp -R "$mount/$name" "$app"
 plutil -lint "$app/Contents/Info.plist"
 [ -s "$app/Contents/Resources/$(plutil -extract CFBundleIconFile raw "$app/Contents/Info.plist").icns" ]
+[ -s "$app/Contents/Resources/licences/THIRD-PARTY.txt" ]
+# A package that lacks a licence text says so beside the app and in it.
+if [ -e "$mount/NOT-FOR-RELEASE.txt" ] || [ -e "$app/Contents/Resources/licences/NOT-FOR-RELEASE.txt" ]; then
+    cmp "$mount/NOT-FOR-RELEASE.txt" "$app/Contents/Resources/licences/NOT-FOR-RELEASE.txt"
+    cat "$mount/NOT-FOR-RELEASE.txt"
+fi
 echo "installed: $(du -sh "$app" | cut -f1) $name"
 
 exe="$app/Contents/MacOS/$program"
