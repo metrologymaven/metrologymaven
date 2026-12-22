@@ -85,7 +85,7 @@ Compares two measured parts characteristic by characteristic: either two pieces 
 
 - A "reference part" is taken to be any run the user names. A persistent reference designation (stored per part number) would be a W2 command and is not specified yet.
 - The difference has no uncertainty attached (it is not a ResultRecord); whether UNC should propagate one is open.
-- **Not marked built (2026-12-22):** the commands `stats.compare_parts@1`, `stats.compare_reference@1` have no project handler, so a user cannot run them: `crates/fid-compose/src/sources.rs` lists them in `UNWIRED` (no project data-set reader adapter). The library functions and their tests exist.
+- **Not marked built (2026-12-22):** the project handlers exist. The criteria use fixture projects with native results, which cannot be imported; they are shown in the library, and the commands on imported files.
 
 ## Children
 

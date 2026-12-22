@@ -45,7 +45,7 @@ Computes centre lines and control limits for X̄-R, X̄-s and individuals/moving
 - **REQ-RPT.STATS.SPC.LIM-003** For `XBAR_R`, the limits shall be: X̄ chart centre = grand mean, limits = grand mean ± A2·R̄; R chart centre = R̄, LCL = D3·R̄, UCL = D4·R̄.
 - **REQ-RPT.STATS.SPC.LIM-004** For `XBAR_S`, the limits shall be: X̄ chart centre = grand mean, limits = grand mean ± A3·s̄; s chart centre = s̄, LCL = B3·s̄, UCL = B4·s̄.
 - **REQ-RPT.STATS.SPC.LIM-005** For `IMR`, the limits shall be: I chart centre = mean of the individuals, limits = mean ± E2·MR̄; MR chart centre = MR̄, LCL = 0, UCL = D4(2)·MR̄.
-- **REQ-RPT.STATS.SPC.LIM-006** Each `ControlLimits` shall record the chart type, subgroup size, number of used subgroups, the constants table ID, version and review status, the algorithm ID `stats.spc.limits@1.0.0`, the kernel version, the data-set digest, and the used and excluded subgroups with reasons.
+- **REQ-RPT.STATS.SPC.LIM-006** Each `ControlLimits` shall record the chart type, subgroup size, number of used subgroups, the constants table ID, version and review status, the algorithm ID `stats.spc.limits@2.0.0`, the kernel version, the data-set digest, and the used and excluded subgroups with reasons.
 - **REQ-RPT.STATS.SPC.LIM-007** If fewer used subgroups exist than the configured minimum (default 20 [unverified]; individuals: 20 values [unverified]), then the limits shall be `INSUFFICIENT_DATA` and no number shall be produced.
 - **REQ-RPT.STATS.SPC.LIM-008** If any value is non-finite, then the command shall fail with `stats.non_finite` naming the record ID.
 - **REQ-RPT.STATS.SPC.LIM-009** The method documentation shall cite the limit formulas by published reference or standard designator and clause only (for example Shewhart, 1931, or ISO 7870-2 [unverified edition and clause]), and shall embed no standards text.
@@ -79,7 +79,7 @@ Computes centre lines and control limits for X̄-R, X̄-s and individuals/moving
 
 > In crate `fid-stats` (kernel graph, KNP-1: no FMA, `fid-num` reductions and sqrt, no std HashMap/HashSet, no I/O, NaN is an error), implement `subgroup_stats(values, groups)` (per-subgroup mean, range, two-pass sample standard deviation; grand mean, R̄, s̄; for individuals the moving ranges |x_i − x_(i−1)| and MR̄) and `limits(stats, chart, constants)` for `XbarR` (centre grand mean, ± A2·R̄; R chart D3·R̄, R̄, D4·R̄), `XbarS` (± A3·s̄; s chart B3·s̄, s̄, B4·s̄) and `Imr` (mean ± E2·MR̄; MR chart 0, MR̄, D4(2)·MR̄). Constants come from `constants(n)` (module SPC.CONST) and the result records table ID, version and review status.
 >
-> In the same crate, register the command descriptor `stats.compute_limits@1(dataset, char, chart, subgrouping, min_subgroups?) -> ControlLimits` (R1; CLI `fid stats compute-limits`, MCP `stats_compute_limits`, `--json`). Read the data set only through the `DataSetReader` trait (module DSET.MAT; use a test stub). Subgroup with `subgroup()` (module SPC.SUB). Fewer used subgroups than the minimum (default 20, configurable) -> `INSUFFICIENT_DATA` with no number. Record algorithm ID `stats.spc.limits@1.0.0`, kernel version, data-set digest, used and excluded subgroups.
+> In the same crate, register the command descriptor `stats.compute_limits@1(dataset, char, chart, subgrouping, min_subgroups?) -> ControlLimits` (R1; CLI `fid stats compute-limits`, MCP `stats_compute_limits`, `--json`). Read the data set only through the `DataSetReader` trait (module DSET.MAT; use a test stub). Subgroup with `subgroup()` (module SPC.SUB). Fewer used subgroups than the minimum (default 20, configurable) -> `INSUFFICIENT_DATA` with no number. Record algorithm ID `stats.spc.limits@2.0.0`, kernel version, data-set digest, used and excluded subgroups.
 >
 > **Tests:** AC-1 to AC-6 above with fixtures `fixtures/rpt/stats/spc_xbar_r_25x5` and `spc_imr_30`, plus a cross-target digest test.
 >
@@ -88,7 +88,7 @@ Computes centre lines and control limits for X̄-R, X̄-s and individuals/moving
 ## Open questions
 
 - **Expert choice (flagged):** the default minimum number of subgroups (20 here [unverified]) and whether R̄-based or s̄-based limits are the default for n ≥ 10 [unverified].
-- **Not marked built (2026-12-22):** the command `stats.compute_limits@1` has no project handler, so a user cannot run it: `crates/fid-compose/src/sources.rs` lists it in `UNWIRED` (no project data-set reader adapter). The library functions and their tests exist. The criterion that asks for equal digests on ARM64 and wasm32 has been run on x86-64 only.
+- **Not marked built (2026-12-22):** the project handler exists and its lines are checked against the worked example. Equal digests on ARM64 and wasm32 are not shown: the tests ran on x86-64 only.
 - **Limits of zero width.** Repeated equal readings, for example from a gauge that is too coarse, give a dispersion of zero and three equal limits. `stats.compute_limits@1` returns them without a warning (`crates/fid-stats/src/limits.rs`). They cannot be frozen, and a control chart over them fails with `stats.bad_lines`.
 
 ## Children

@@ -102,7 +102,7 @@ Defines the `DataSetDef` object (which results go into a statistic, in which ord
 
 - Where a definition lives when the user works only against the catalog, with no project open, is undecided; this leaf assumes a project is always open (the Report app could keep a statistics project).
 - Matching characteristics across projects in a catalog source relies on the characteristic key that `RPT.CATALOG.QUERY` defines.
-- **Not marked built (2026-12-22):** the commands `stats.save_dataset@1`, `stats.list_dataset@1` have no project handler, so a user cannot run them: `crates/fid-compose/src/sources.rs` lists them in `UNWIRED` (no project data-set store adapter). The library functions and their tests exist.
+- **Not marked built (2026-12-22):** the project handlers exist. The criterion writes options (`--name`, `--runs`) that the program does not have; it takes the definition as `--def '{..}'`.
 
 ## Children
 

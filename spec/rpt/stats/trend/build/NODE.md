@@ -92,7 +92,7 @@ The `stats.build_chart@1` command: from a data set and a characteristic it build
 ## Open questions
 
 - The specification limits (LSL, USL) of a characteristic are read from the GDT characteristic model; a single accessor for them (shared with `RPT.STATS.CAP`) should be offered by GDT. Until then this leaf depends on `GDT.CHAR` as a whole.
-- **Not marked built (2026-12-22):** the command `stats.build_chart@1` has no project handler, so a user cannot run it: `crates/fid-compose/src/sources.rs` lists it in `UNWIRED` (no project data-set reader adapter). The library functions and their tests exist. The criterion that asks for equal digests on ARM64 and wasm32 has been run on x86-64 only.
+- **Not marked built (2026-12-22):** the project handler exists. Nominal lines need a nominal, which no import hands over. Equal digests on ARM64 and wasm32 are not shown: the tests ran on x86-64 only.
 
 ## Children
 

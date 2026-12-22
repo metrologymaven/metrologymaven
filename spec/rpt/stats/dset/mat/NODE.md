@@ -105,7 +105,7 @@ Turns a `DataSetDef` into a `DataSet`: per characteristic, the ordered list of u
 
 - Piece identity as (project, run) assumes one part instance per run. If a run can measure several part instances (fixtures with many parts), the piece ID needs a part-instance field from `CORE.PRJ`.
 - Run start time and part sequence number are assumed to be run metadata in `CORE.PRJ.CONT`; confirm field names when that node is a leaf.
-- **Not marked built (2026-12-22):** the command `stats.compute_dataset@1` has no project handler, so a user cannot run it: `crates/fid-compose/src/sources.rs` lists it in `UNWIRED` (no project data-set reader adapter). The library functions and their tests exist. The criterion that asks for equal digests on ARM64 and wasm32 has been run on x86-64 only.
+- **Not marked built (2026-12-22):** the project handler exists, for projects and for saved catalog queries. Pieces, order and exclusions of transcribed results follow D-104. A `STALE` entry is shown in the library only. Equal digests on ARM64 and wasm32 are not shown: the tests ran on x86-64 only.
 - **Records that no selection reaches (2026-12-22).** A record of a characteristic that the data set has no column for is refused with `stats.dataset_invalid`. Records without a stage are listed in `without_stage`, here and in the results of `stats.compute_summary@1`, `stats.compute_capability@1` and `stats.open_dashboard@1`. The list is not part of the digest. Whether they should be exclusions with a reason of their own is open.
 
 ## Children

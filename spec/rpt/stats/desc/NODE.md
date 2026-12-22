@@ -83,7 +83,7 @@ Computes the descriptive statistics of each characteristic over a data set: coun
 
 ## Open questions
 
-- **Not marked built (2026-12-22):** the command `stats.compute_summary@1` has no project handler, so a user cannot run it: `crates/fid-compose/src/sources.rs` lists it in `UNWIRED` (no project data-set reader adapter). The library functions and their tests exist. The criterion that asks for equal digests on ARM64 and wasm32 has been run on x86-64 only.
+- **Not marked built (2026-12-22):** the project handler exists and its values are checked against the worked example. Equal digests on ARM64 and wasm32 are not shown: the tests ran on x86-64 only.
 - **Extra check with the NIST StRD univariate files.** D-038 does not let the repository redistribute them, so AC-1 does not name them. `nist_strd_univariate_local` in `crates/fid-stats/tests/summary.rs` is ignored by default and reads a local copy.
 - On that local copy all nine datasets met the tolerances of AC-1 on 2026-12-22 (x86-64), except the standard deviation of NumAcc4: rounding its observations to binary64 alone moves it by 5.59e-9, so no kernel can reach 1e-9 there. The test allows 5.6e-9.
 

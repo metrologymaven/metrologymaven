@@ -57,7 +57,7 @@ The `stats.compute_capability@1` command: for each characteristic of a data set 
 ## Design
 
 - **Registry command:** `stats.compute_capability@1(dataset: DataSetId, subgrouping: Option<SubgroupMode>, estimator: Option<EstimatorId>, min_n: Option<u64>) -> Vec<CapabilityIndex>`, R1.
-- **Data structures:** `CapabilityIndex { char, unit, lsl: Option<f64>, usl: Option<f64>, overall: IndexPair, within: Within::{NotRequested, Pair(IndexPair)}, status: Option<NoTolerance>, dataset_digest, used, excluded, constants: Option<TableRef>, algorithm: "stats.cap.capability@1.0.0", kernel_version }`.
+- **Data structures:** `CapabilityIndex { char, unit, lsl: Option<f64>, usl: Option<f64>, overall: IndexPair, within: Within::{NotRequested, Pair(IndexPair)}, status: Option<NoTolerance>, dataset_digest, used, excluded, constants: Option<TableRef>, algorithm: "stats.cap.capability@2.0.0", kernel_version }`.
 - **Algorithm:** materialise (DSET.MAT); per characteristic, `summary` (DESC) for μ and s; `subgroup` (SPC.SUB) and `within_sigma` (CAP.SIGMA) when requested; `capability` (CAP.INDEX) for each family. Limits from the GDT characteristic model.
 - **Errors:** `stats.estimator_mismatch`, `stats.dataset_not_found`, `stats.non_finite`, `stats.mixed_units`.
 - **Determinism:** D0.
@@ -72,7 +72,7 @@ The `stats.compute_capability@1` command: for each characteristic of a data set 
 
 > In crate `fid-stats-cmd` (layer L2, RPT), implement `stats.compute_capability@1(dataset, subgrouping?, estimator?, min_n? = 25) -> Vec<CapabilityIndex>`, class R1; CLI `fid stats compute-capability`, MCP `stats_compute_capability`, `--json`.
 >
-> Per characteristic: read LSL/USL from the GDT characteristic model (neither -> `NO_TOLERANCE`); P indices from `fid_stats::summary` mean and sample s with estimator `overall_sd@1`; C indices only when subgrouping and estimator are given (`fid_stats::subgroup`, `fid_stats::within_sigma`), else `NOT_REQUESTED`; both through `fid_stats::capability` with `min_n` (C family counts values in used subgroups). Record data-set digest, used and excluded records with reasons, limits, estimator IDs, constants table reference, algorithm ID `stats.cap.capability@1.0.0` and kernel version.
+> Per characteristic: read LSL/USL from the GDT characteristic model (neither -> `NO_TOLERANCE`); P indices from `fid_stats::summary` mean and sample s with estimator `overall_sd@1`; C indices only when subgrouping and estimator are given (`fid_stats::subgroup`, `fid_stats::within_sigma`), else `NOT_REQUESTED`; both through `fid_stats::capability` with `min_n` (C family counts values in used subgroups). Record data-set digest, used and excluded records with reasons, limits, estimator IDs, constants table reference, algorithm ID `stats.cap.capability@2.0.0` and kernel version.
 >
 > **Tests:** AC-1 to AC-5 above with `fixtures/rpt/stats/cap_project_50`.
 >
@@ -82,7 +82,7 @@ The `stats.compute_capability@1` command: for each characteristic of a data set 
 
 - Specification limits come from the GDT characteristic model; a single accessor (shared with `RPT.STATS.TREND.BUILD`) should be offered by GDT. Until then this leaf depends on `GDT.CHAR` as a whole.
 - Whether to require a stability check (for example no rule violations) before printing Cp/Cpk is an expert question [unverified].
-- **Not marked built (2026-12-22):** the command `stats.compute_capability@1` has no project handler, so a user cannot run it: `crates/fid-compose/src/sources.rs` lists it in `UNWIRED` (no project data-set reader adapter). The library functions and their tests exist. The criterion that asks for equal digests on ARM64 and wasm32 has been run on x86-64 only.
+- **Not marked built (2026-12-22):** the project handler exists and its indices are checked against values computed with 60 digits. Equal digests on ARM64 and wasm32 are not shown: the tests ran on x86-64 only.
 
 ## Children
 

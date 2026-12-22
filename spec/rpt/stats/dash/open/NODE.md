@@ -83,7 +83,7 @@ The `stats.open_dashboard@1` command: it materialises the dashboard's data set o
 ## Open questions
 
 - Chart axis tick labels are drawn by VIZ and are not values of record; only reference-line values are formatted here. Confirm with the VIZ owners.
-- **Not marked built (2026-12-22):** the command `stats.open_dashboard@1` has no project handler, so a user cannot run it: `crates/fid-compose/src/sources.rs` lists it in `UNWIRED` (no project dashboard store adapter). The library functions and their tests exist. The criterion that asks for equal digests on ARM64 and wasm32 has been run on x86-64 only.
+- **Not marked built (2026-12-22):** the project handler exists. Equal digests on ARM64 and wasm32 are not shown: the tests ran on x86-64 only.
 - **What the tiles do not say.** Since 2026-12-22 a capability row has a `basis`: n, excluded count, estimator and the review status of the constants. A summary row has n and the count of excluded results. No tile says when a method itself has not been reviewed (`crates/fid-stats-cmd/src/view.rs`, `evaluate`).
 - A tile has one status only if all of its cells share it. Else each cell has its own, and a chart lists the characteristics that it leaves out under `not_shown`.
 - The view lists under `without_stage` the records that name no stage, when the data set selects stages.

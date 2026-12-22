@@ -43,5 +43,6 @@ Readings with an automatic reason, such as `NOT_DECIDABLE` or `NO_VALUE`, are no
 
 ## Consequences
 
-- The code does not follow this rule yet. The change touches `subgroup()` and the moving ranges in `fid-stats`, the order in which `RPT.STATS.DSET.MAT` hands over the exclusions, and the data for `RPT.STATS.SPC.LIM`, `RPT.STATS.SPC.CHART` and `RPT.STATS.CAP.CMD`. The algorithm IDs of the limits and of the capability indices then need a new version.
+- Applied on 2026-12-22 in `subgroup_with_gaps` of `fid-stats` and in the data set, limits, chart and capability commands. Their algorithm IDs are at version 2.0.0. Without an exclusion the numbers are those of version 1.0.0.
+- Not covered: a run rule over several points still counts the points on both sides of an excluded reading as consecutive.
 - The requirements and criteria of `RPT.STATS.SPC.SUB` change in the same pull request as the code, so that the leaf never claims what the program does not do.

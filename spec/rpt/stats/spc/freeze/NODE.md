@@ -88,7 +88,7 @@ Lets a user fix the control limits of a characteristic and chart type at a momen
 
 - Frozen limits live in the project. Limits shared across projects through the catalog (for example per part number) are not covered and would need `RPT.CATALOG`.
 - Whether freezing should be `human_only` under the Regulated profile (it sets the basis for judging later parts) needs a maintainer view; agent-authored freezes already land on an agent branch.
-- **Not marked built (2026-12-22):** the commands `stats.freeze_limits@1`, `stats.unfreeze_limits@1` have no project handler, so a user cannot run them: `crates/fid-compose/src/sources.rs` lists them in `UNWIRED` (no project frozen-limits store adapter). The library functions and their tests exist.
+- **Not marked built (2026-12-22):** the project handlers exist; limits are kept in the journal with all their numbers. The replay criteria are shown in the library only.
 - **Limits of zero width.** Repeated equal readings, for example from a gauge that is too coarse, give a dispersion of zero and three equal limits. `stats.compute_limits@1` returns them, a control chart over them fails with `stats.bad_lines`, and since 2026-12-22 they cannot be frozen (REQ-007). An earlier version of this note said that later pieces would be flagged as out of control. That was wrong: the chart failed.
 
 ## Children
