@@ -3,7 +3,7 @@
 #![no_main]
 
 use fid_gdt::chars::model::enums::ReferencedComponent;
-use fid_io_pmi::{dat::map_datums_with, dim::map_dimensions_with, read_pmi_with, PmiKind, PmiOptions};
+use fid_io_pmi::{dat::map_datums_with, dim::map_dimensions_with, read_pmi_with, PmiItem, PmiKind, PmiOptions};
 use fid_io_step::{resolve_header, HeaderOptions};
 use fid_types::Digest;
 use libfuzzer_sys::fuzz_target;
@@ -33,9 +33,18 @@ fuzz_target!(|data: &[u8]| {
         }
         for s in &o.systems {
             assert!(found.insert(s.entity));
+            found.extend(s.boxes.iter().map(|b| b.entity));
+            found.extend(s.boxes.iter().flat_map(|b| &b.members).map(|m| m.entity));
             assert_eq!(s.references(ReferencedComponent::Nominal).len(), s.boxes.len());
         }
         let kinds = [PmiKind::Datum, PmiKind::DatumFeature, PmiKind::DatumTarget, PmiKind::DatumSystem];
         assert!(of(&kinds).is_subset(&found));
+        // Modifiers with a value are entities without a place of their own in the result.
+        let is = |i: &PmiItem, name: &str| i.types.iter().any(|t| t.as_str() == name);
+        assert!(graph.items.values().all(|i| {
+            let reference = i.kind == PmiKind::DatumReference && !is(i, "DATUM_REFERENCE_MODIFIER_WITH_VALUE");
+            let size = i.kind == PmiKind::Dimension && is(i, "DIMENSIONAL_SIZE_WITH_DATUM_FEATURE");
+            !(reference || size) || found.contains(&i.entity)
+        }));
     }
 });

@@ -372,6 +372,12 @@ d[103] = simple("SHAPE_ASPECT_RELATIONSHIP", "", "datum feature", Ref(100), Ref(
 d[104] = simple("SHAPE_ASPECT_RELATIONSHIP", "", "other", Ref(100), Ref(53))
 d[105] = simple("DATUM", "", "", Ref(40), Enum("F"), "B")
 d[106] = simple("SHAPE_ASPECT_RELATIONSHIP", "", "datum feature", Ref(100), Ref(105))
+# A group with the first target and another aspect as members: it gives the target nothing.
+d[110] = simple("COMPOSITE_GROUP_SHAPE_ASPECT", "", "", Ref(40), Enum("T"))
+d[111] = sar(110, 70)
+d[112] = sar(110, 101)
+# The feature of A is tied to the second target by a relationship with a text.
+d[113] = simple("SHAPE_ASPECT_RELATIONSHIP", "near", "", Ref(50), Ref(71))
 FIXTURES["datum_targets.stp"] = ("A datum with a group as its feature and two targets.", d)
 
 # ---------------------------------------------------------------- oracle rules
@@ -599,7 +605,8 @@ def oracle(data):
     pairs = set()
     usages = {}
     assocs = []
-    fwd, rev, same = {}, {}, {}
+    fwd, rev, same, under = {}, {}, {}, {}
+    ties = []
     for n in sorted(data):
         if n in classes:
             continue
@@ -617,6 +624,11 @@ def oracle(data):
             a = attr(inst, "SHAPE_ASPECT_RELATIONSHIP", 2).n
             b = attr(inst, "SHAPE_ASPECT_RELATIONSHIP", 3).n
             fwd.setdefault(a, []).append(b)
+            lies = "FEATURE_FOR_DATUM_TARGET_RELATIONSHIP" in names
+            if lies:
+                under.setdefault(b, []).append(a)
+            ties.append((n, a, b, lies, [t for t in (attr(inst, "SHAPE_ASPECT_RELATIONSHIP", i) for i in (0, 1))
+                                         if isinstance(t, str) and t]))
             if attr(inst, "SHAPE_ASPECT_RELATIONSHIP", 1) == "datum feature":
                 same.setdefault(a, []).append(b)
             rev.setdefault(b, []).append(a)
@@ -631,7 +643,7 @@ def oracle(data):
         items[n] = {"class": c[0], "kind": c[1] if len(c) > 1 else "presentation",
                     "reason": c[2] if len(c) > 2 else "-", "types": data[n].names(),
                     "links": set(), "unresolved": set(), "refs": set(), "presented_by": set(), "values": [],
-                    "defined_by": set(), "placements": [], "notes": set()}
+                    "defined_by": set(), "placements": [], "notes": set(), "relations": []}
 
     def value(item, m, ctx_given, ctx):
         if any(v[0] == m for v in item["values"]):
@@ -693,7 +705,7 @@ def oracle(data):
                     elif is_measure(data[x.n]):
                         value(item, x.n, True, ctx)
         if c[1] in ("datum", "datum_target"):
-            item["defined_by"] |= set(rev.get(n, []))
+            item["defined_by"] |= set((rev if c[1] == "datum" else under).get(n, []))
         if c[1] == "datum_target":
             for q in sorted(data):
                 if data[q].names() != ["SHAPE_DEFINITION_REPRESENTATION"]:
@@ -711,6 +723,24 @@ def oracle(data):
                         item["notes"].add(x.n)
                     else:
                         item["placements"].append("{}:{}:{}:{}".format(x.n, where, rctx.n, ctx_units[rctx.n][0]))
+        if c[1] in ("datum", "datum_target", "datum_feature"):
+            kind = lambda x: classes.get(x, ("",))[1:]
+            for tie, a, b, lies, texts in ties:
+                if c[1] == "datum":
+                    if n not in (a, b) or (a == n and kind(b) == ("datum",)):
+                        continue
+                    used = b == n
+                elif c[1] == "datum_target":
+                    if n not in (a, b) or (a == n and kind(b) == ("datum",)):
+                        continue
+                    used = b == n and lies
+                else:
+                    if a != n or kind(b) == ("datum",):
+                        continue
+                    used = kind(b) != ("datum_target",) and (
+                        any(x in COMPOSITE for x in inst.names()) or "datum feature" in texts)
+                if texts or not used:
+                    item["relations"].append("{}:{}>{}:{}{}".format(tie, a, b, "+" if used else "-", "/".join(texts)))
         if c[1] in GEOMETRY_KINDS:
             seen = set()
             todo = [n]
@@ -742,7 +772,7 @@ def oracle(data):
                 elif ca[1] == "datum_feature":
                     todo.extend(x for x in same.get(a, []) if classes.get(x, ("",))[1:] != ("datum",))
                 if ca[1] in ("datum", "datum_target"):
-                    todo.extend(rev.get(a, []))
+                    todo.extend((rev if ca[1] == "datum" else under).get(a, []))
 
     def link(p, dfn):
         items[p]["refs"].add(dfn)
@@ -843,9 +873,10 @@ def expected(name, text, data):
     out = ["== " + name]
     for n in sorted(items):
         it = items[n]
-        more = " defined_by={} placements={} other={}".format(
-            fmt_set(it["defined_by"]), ";".join(it["placements"]) or "-", fmt_set(it["notes"])
-        ) if it["kind"] in ("datum", "datum_target") else ""
+        more = " defined_by={} placements={} other={} relations={}".format(
+            fmt_set(it["defined_by"]), ";".join(it["placements"]) or "-", fmt_set(it["notes"]),
+            ";".join(it["relations"]) or "-"
+        ) if it["kind"] in ("datum", "datum_target", "datum_feature") and it["class"] == "semantic" else ""
         vals = ";".join(fmt_value(v) for v in it["values"]) if it["values"] else "-"
         out.append("item {} class={} kind={} reason={} types={} links={} unresolved={} refs={} presented_by={} "
                    "values={}{}".format(n, it["class"], it["kind"], it["reason"], "+".join(it["types"]),

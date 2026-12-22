@@ -5,8 +5,9 @@
 //! means is not decided here. The tables are provisional ([`INTERPRETATION`]).
 
 use crate::dim::{
-    authored, charge_texts, entity_id, is_qualifier, joined, model, number, param, ref_of, refuse, text_of, types,
-    unit_of, unknown, word, Ask, AuthoredValue, Refused, Remark, DIMENSION_COST, FACE_COST, INTERPRETATION, STATE,
+    authored, charge_texts, entity_id, is_qualifier, joined, model, number, param, ref_of, refuse, text_of,
+    tie_remarks, types, unit_of, unknown, word, Ask, AuthoredValue, Refused, Remark, DIMENSION_COST, FACE_COST,
+    INTERPRETATION, STATE,
 };
 use crate::names::{MODIFIER_WITH_VALUE, SIZE_AND_DATUM};
 use crate::read::Meter;
@@ -107,14 +108,24 @@ pub enum DatumDoubt {
     NoFeature,
     /// The datum has more than one datum feature.
     SeveralFeatures,
+    /// A feature of the datum is that of another datum too.
+    FeatureOfTwoDatums,
+    /// The file ties faces to the datum itself that are not those of its feature.
+    FacesBesideFeature,
     /// A datum feature, or a part of it, leads to no face or edge.
     FeatureWithoutFace,
     /// A target of the datum is unsupported, so the ones listed are not all.
     TargetUnsupported,
     /// Two targets of the datum have one number.
     TargetNumberTwice,
-    /// A target has a position and no face or edge.
+    /// All or a part of what a target lies on leads to no face or edge.
     TargetWithoutFace,
+    /// A target that is no area of a face has no position.
+    TargetWithoutPosition,
+    /// A size of the form of the target is not given.
+    SizeMissing,
+    /// The position is in another representation context than the geometry of the part.
+    PositionInOtherContext,
     /// A size is zero or less.
     SizeNotPositive,
     /// A system names one datum twice.
@@ -128,10 +139,15 @@ impl DatumDoubt {
             DatumDoubt::LabelOfTwoDatums => "label_of_two_datums",
             DatumDoubt::NoFeature => "no_feature",
             DatumDoubt::SeveralFeatures => "several_features",
+            DatumDoubt::FeatureOfTwoDatums => "feature_of_two_datums",
+            DatumDoubt::FacesBesideFeature => "faces_beside_feature",
             DatumDoubt::FeatureWithoutFace => "feature_without_face",
             DatumDoubt::TargetUnsupported => "target_unsupported",
             DatumDoubt::TargetNumberTwice => "target_number_twice",
             DatumDoubt::TargetWithoutFace => "target_without_face",
+            DatumDoubt::TargetWithoutPosition => "target_without_position",
+            DatumDoubt::SizeMissing => "size_missing",
+            DatumDoubt::PositionInOtherContext => "position_in_other_context",
             DatumDoubt::SizeNotPositive => "size_not_positive",
             DatumDoubt::DatumTwice => "datum_twice",
         }
@@ -152,6 +168,8 @@ pub struct DatumFeature {
 pub struct TargetPlacement {
     /// The entity number.
     pub entity: u64,
+    /// The representation context it is given in.
+    pub context: Option<u64>,
     /// The coordinates of its point.
     pub point: [AuthoredValue; 3],
     /// The direction of its axis as the file spells it.
@@ -188,6 +206,9 @@ pub struct MappedDatum {
     pub entity: u64,
     /// The label.
     pub label: DatumLabel,
+    /// The faces and edges that the file ties to the datum itself, except those of its features
+    /// and targets.
+    pub faces: Vec<u64>,
     /// The datum features.
     pub features: Vec<DatumFeature>,
     /// The datum targets.
@@ -310,6 +331,8 @@ pub struct UnsupportedDatum {
     pub because: u64,
     /// The stable reason.
     pub cause: &'static str,
+    /// The label, if it is a datum that has one.
+    pub label: Option<UntrustedText>,
     /// The word or type of the file that has no row in the tables.
     pub name: Option<UntrustedText>,
 }
@@ -331,6 +354,10 @@ pub struct DatMapOut {
     pub unsupported: Vec<UnsupportedDatum>,
 }
 
+fn is_size_feature(item: &PmiItem) -> bool {
+    item.types.iter().any(|t| t.as_str() == SIZE_AND_DATUM)
+}
+
 fn is_datum_item(item: &PmiItem) -> bool {
     match item.kind {
         PmiKind::DatumFeature
@@ -338,7 +365,9 @@ fn is_datum_item(item: &PmiItem) -> bool {
         | PmiKind::DatumTarget
         | PmiKind::DatumSystem
         | PmiKind::DatumReference => true,
-        PmiKind::Tolerance | PmiKind::Dimension => false,
+        PmiKind::Tolerance => false,
+        // A size that is a datum feature as well. The dimensions list it too.
+        PmiKind::Dimension => is_size_feature(item),
         _ => {
             item.class == PmiClass::Unsupported
                 && item.types.iter().any(|t| t.as_str().split('_').any(|w| w == "DATUM"))
@@ -377,6 +406,28 @@ fn say(item: &PmiItem, known: &str, out: &mut Vec<Remark>) {
     }
 }
 
+/// The relationships that lead to an item or give it no geometry, as far as they say something.
+fn relationships(item: &PmiItem, out: &mut Vec<Remark>) {
+    for r in &item.relations {
+        let usual = |t: &&StepText| !matches!(word(t).as_str(), "datum feature" | "datum target");
+        let texts = [("name", r.name.as_ref()), ("description", r.description.as_ref().filter(usual))];
+        if !r.followed {
+            let said: Vec<String> = texts.iter().filter_map(|(_, t)| t.map(|t| format!(" {}", word(t)))).collect();
+            let text = UntrustedText::from_string(format!("#{} to #{}{}", r.relating, r.related, said.concat()));
+            out.push(Remark { entity: r.entity, what: "relationship", text });
+            continue;
+        }
+        for (what, t) in texts {
+            out.extend(t.map(|t| Remark { entity: r.entity, what, text: t.to_untrusted() }));
+        }
+    }
+}
+
+/// Whether something the item stands on leads to no geometry.
+fn has_gap(item: &PmiItem) -> bool {
+    item.link_gaps.iter().any(|g| item.links.binary_search(g).is_err())
+}
+
 /// The faces and edges of an item. Other geometry becomes a remark.
 fn faces(item: &PmiItem, out: &mut Vec<Remark>) -> Vec<u64> {
     let (other, faces): (Vec<u64>, Vec<u64>) = item.links.iter().partition(|l| item.link_gaps.binary_search(l).is_ok());
@@ -388,7 +439,13 @@ fn faces(item: &PmiItem, out: &mut Vec<Remark>) -> Vec<u64> {
     faces
 }
 
-fn target(item: &PmiItem, label: &DatumLabel, owners: &[u64], file: &Digest) -> Result<MappedTarget, Refused> {
+fn target(
+    graph: &PmiGraph,
+    item: &PmiItem,
+    label: &DatumLabel,
+    owners: &[u64],
+    file: &Digest,
+) -> Result<MappedTarget, Refused> {
     usable(item)?;
     let n = item.entity;
     if let [_, second, ..] = owners {
@@ -411,6 +468,7 @@ fn target(item: &PmiItem, label: &DatumLabel, owners: &[u64], file: &Digest) -> 
     let mut remarks = Vec::new();
     let mut doubts = Vec::new();
     say(item, form, &mut remarks);
+    relationships(item, &mut remarks);
     let mut found: BTreeMap<usize, AuthoredValue> = BTreeMap::new();
     for v in &item.values {
         let name = v.name.as_ref().map(word);
@@ -426,19 +484,34 @@ fn target(item: &PmiItem, label: &DatumLabel, owners: &[u64], file: &Digest) -> 
             return refuse(v.measure, "several_values");
         }
     }
-    for n in &item.notes {
-        let text = n.text.as_ref().or(n.name.as_ref()).map_or_else(|| joined(&n.types), StepText::to_untrusted);
-        let what = if n.measure.is_some() && is_qualifier(n) { "qualifier" } else { "other_geometry" };
+    tie_remarks(&item.notes, &mut remarks);
+    for n in item.notes.iter().filter(|n| n.measure.is_none() || is_qualifier(n)) {
+        let text = match (&n.name, &n.text) {
+            (None, None) => joined(&n.types),
+            (Some(t), None) | (None, Some(t)) => t.to_untrusted(),
+            (Some(name), Some(t)) => UntrustedText::from_string(format!("{}: {}", word(name), word(t))),
+        };
+        let what = if n.measure.is_some() { "qualifier" } else { "other_geometry" };
         remarks.push(Remark { entity: n.entity, what, text });
     }
-    let placement = match item.placements.as_slice() {
+    // Only the usual name, or none, makes a placement the position of the target.
+    let (positions, others): (Vec<_>, Vec<_>) =
+        item.placements.iter().partition(|p| p.name.as_ref().is_none_or(|t| word(t) == "orientation"));
+    for p in others {
+        let text = p.name.as_ref().map_or_else(|| UntrustedText::new(""), StepText::to_untrusted);
+        remarks.push(Remark { entity: p.entity, what: "placement", text });
+    }
+    let placement = match positions.as_slice() {
         [] => None,
         [p] => {
             let Some(unit) = unit_of(p.unit) else { return refuse(p.entity, "unit_unresolved") };
             let [x, y, z] = &p.location;
             let point = [number(x, unit, p.entity)?, number(y, unit, p.entity)?, number(z, unit, p.entity)?];
             let (axis, ref_direction) = (p.axis.clone(), p.ref_direction.clone());
-            Some(TargetPlacement { entity: p.entity, point, axis, ref_direction })
+            if p.unit_ctx.is_none_or(|c| !graph.body_contexts.contains(&c)) && !graph.body_contexts.is_empty() {
+                doubts.push(DatumDoubt::PositionInOtherContext);
+            }
+            Some(TargetPlacement { entity: p.entity, context: p.unit_ctx, point, axis, ref_direction })
         }
         [_, second, ..] => return refuse(second.entity, "several_positions"),
     };
@@ -452,13 +525,27 @@ fn target(item: &PmiItem, label: &DatumLabel, owners: &[u64], file: &Digest) -> 
         return refuse(n, "no_geometry");
     }
     let faces = faces(item, &mut remarks);
-    if faces.is_empty() && placement.is_some() {
+    if (faces.is_empty() && placement.is_some()) || has_gap(item) {
         doubts.push(DatumDoubt::TargetWithoutFace);
+    }
+    if placement.is_none() && *form != "area" {
+        doubts.push(DatumDoubt::TargetWithoutPosition);
+    }
+    if found.len() < names.len() {
+        doubts.push(DatumDoubt::SizeMissing);
     }
     doubts.sort_unstable();
     doubts.dedup();
     let sizes = found.into_iter().filter_map(|(i, v)| names.get(i).map(|n| (*n, v))).collect();
     Ok(MappedTarget { entity: n, target, form, sizes, placement, faces, remarks, doubts })
+}
+
+/// The label of a datum as the file has it.
+fn label_of(item: &PmiItem) -> Option<&StepText> {
+    if item.kind != PmiKind::Datum {
+        return None;
+    }
+    text_of(own(item, "DATUM", 0, ASPECT))
 }
 
 /// Collects the unsupported items, each once.
@@ -467,7 +554,8 @@ type Refusals = BTreeMap<u64, UnsupportedDatum>;
 fn report(out: &mut Refusals, item: &PmiItem, r: Refused) {
     let Refused { because, cause, name } = r;
     let kind = item.kind;
-    out.entry(item.entity).or_insert(UnsupportedDatum { entity: item.entity, kind, because, cause, name });
+    let label = label_of(item).map(StepText::to_untrusted);
+    out.entry(item.entity).or_insert(UnsupportedDatum { entity: item.entity, kind, because, cause, label, name });
 }
 
 fn datum(
@@ -477,33 +565,51 @@ fn datum(
     owners: &BTreeMap<u64, Vec<u64>>,
     refused: &mut Refusals,
 ) -> Result<MappedDatum, Refused> {
-    usable(item)?;
+    if item.class != PmiClass::Semantic {
+        return unknown(item.entity, "type_not_supported", types(item));
+    }
+    // What is undefined below a target is the fault of that target alone.
+    let parts = || item.defined_by.iter().filter_map(|p| graph.items.get(p));
+    let of_target =
+        |m: &u64| parts().any(|p| p.kind == PmiKind::DatumTarget && p.link_unresolved.binary_search(m).is_ok());
+    if let Some(&missing) = item.link_unresolved.iter().find(|m| !of_target(m)) {
+        return refuse(missing, "reference_undefined");
+    }
     let n = item.entity;
-    let Some(text) = text_of(own(item, "DATUM", 0, ASPECT)) else { return refuse(n, "label_unknown") };
+    let Some(text) = label_of(item) else { return refuse(n, "label_unknown") };
     let Ok(label) = DatumLabel::parse(&word(text)) else {
         return unknown(n, "label_unknown", text.to_untrusted());
     };
     let mut out = MappedDatum {
         entity: n,
         label,
+        faces: Vec::new(),
         features: Vec::new(),
         targets: Vec::new(),
         remarks: Vec::new(),
         doubts: Vec::new(),
     };
     say(item, out.label.as_str(), &mut out.remarks);
+    relationships(item, &mut out.remarks);
+    // The links of a datum are its own and those of its parts.
+    out.faces = faces(item, &mut Vec::new());
+    out.faces.retain(|f| !parts().any(|p| p.links.binary_search(f).is_ok()));
     // Whatever establishes the datum has to be known before a target of it is reported.
     let mut targets = Vec::new();
     for &by in &item.defined_by {
         let Some(part) = graph.items.get(&by) else { return refuse(by, "feature_unknown") };
-        let is_size = part.types.iter().any(|t| t.as_str() == SIZE_AND_DATUM);
         if part.kind == PmiKind::DatumTarget {
             targets.push(part);
-        } else if part.kind == PmiKind::DatumFeature || is_size {
+        } else if part.kind == PmiKind::DatumFeature || is_size_feature(part) {
             usable(part)?;
             say(part, out.label.as_str(), &mut out.remarks);
+            relationships(part, &mut out.remarks);
+            if owners.get(&by).is_some_and(|o| o.len() > 1) {
+                out.doubts.push(DatumDoubt::FeatureOfTwoDatums);
+            }
             let faces = faces(part, &mut out.remarks);
-            if faces.is_empty() || part.link_gaps.iter().any(|g| part.links.binary_search(g).is_err()) {
+            // Some exporters tie the face to the datum and leave the feature without one.
+            if (faces.is_empty() && out.faces.is_empty()) || (!faces.is_empty() && has_gap(part)) {
                 out.doubts.push(DatumDoubt::FeatureWithoutFace);
             }
             out.features.push(DatumFeature { entity: by, faces });
@@ -513,7 +619,7 @@ fn datum(
     }
     for part in targets {
         let owners = owners.get(&part.entity).map(Vec::as_slice).unwrap_or_default();
-        match target(part, &out.label, owners, file) {
+        match target(graph, part, &out.label, owners, file) {
             Ok(t) => out.targets.push(t),
             Err(r) => {
                 out.doubts.push(DatumDoubt::TargetUnsupported);
@@ -523,6 +629,9 @@ fn datum(
     }
     if item.defined_by.is_empty() {
         out.doubts.push(DatumDoubt::NoFeature);
+    }
+    if !out.faces.is_empty() && out.features.iter().any(|f| !f.faces.is_empty()) {
+        out.doubts.push(DatumDoubt::FacesBesideFeature);
     }
     if out.features.len() > 1 {
         out.doubts.push(DatumDoubt::SeveralFeatures);
@@ -569,7 +678,11 @@ fn modifier(graph: &PmiGraph, n: u64, p: &Param) -> Result<DatumModifier, Refuse
 fn modifiers(graph: &PmiGraph, item: &PmiItem) -> Result<Vec<DatumModifier>, Refused> {
     let n = item.entity;
     let list = match own(item, "GENERAL_DATUM_REFERENCE", 1, ASPECT) {
-        None | Some(Param::Unset) => return Ok(Vec::new()),
+        // The attribute is there and says that there are none.
+        Some(Param::Unset) if item.raw.len() > 1 || item.raw.iter().all(|(_, p)| p.len() == ASPECT + 2) => {
+            return Ok(Vec::new())
+        }
+        None | Some(Param::Unset) => return refuse(n, "reference_incomplete"),
         Some(Param::List(list)) => list,
         Some(_) => return refuse(n, "modifier_unknown"),
     };
@@ -687,7 +800,10 @@ fn parts_of(item: &PmiItem, meter: &mut Meter) -> Result<Vec<u64>, PmiError> {
             return Ok(item.defined_by.clone());
         }
         PmiKind::DatumSystem => own(item, "DATUM_SYSTEM", 0, ASPECT).into_iter().collect(),
-        _ => [0, 1].into_iter().filter_map(|i| own(item, "GENERAL_DATUM_REFERENCE", i, ASPECT)).collect(),
+        PmiKind::DatumReference => {
+            [0, 1].into_iter().filter_map(|i| own(item, "GENERAL_DATUM_REFERENCE", i, ASPECT)).collect()
+        }
+        _ => Vec::new(),
     };
     while let Some(p) = todo.pop() {
         meter.step(1)?;
@@ -753,19 +869,30 @@ fn charge_system(graph: &PmiGraph, item: &PmiItem, meter: &mut Meter) -> Result<
         };
         i.raw.iter().flat_map(|(_, p)| p).fold(0, |a, p| a.saturating_add(size(p)))
     };
+    // An entity that stands as a modifier.
+    let with_modifiers = |i: &PmiItem, meter: &mut Meter| -> Result<(), PmiError> {
+        charge(i, meter)?;
+        meter.charge(MEMBER_COST.saturating_mul(lists(i)))?;
+        let Some(Param::List(list)) = own(i, "GENERAL_DATUM_REFERENCE", 1, ASPECT) else { return Ok(()) };
+        for m in list {
+            meter.step(1)?;
+            if let Some(m) = ref_of(Some(m)).and_then(|m| graph.items.get(&m)) {
+                charge(m, meter)?;
+            }
+        }
+        Ok(())
+    };
     // More boxes than ranks are refused before any is read.
     let boxes = match own(item, "DATUM_SYSTEM", 0, ASPECT) {
         Some(Param::List(list)) if list.len() <= RANKS.len() => list.as_slice(),
         _ => &[],
     };
     for b in boxes.iter().filter_map(|p| graph.items.get(&ref_of(Some(p))?)) {
-        charge(b, meter)?;
-        meter.charge(MEMBER_COST.saturating_mul(lists(b)))?;
+        with_modifiers(b, meter)?;
         for e in common(own(b, "GENERAL_DATUM_REFERENCE", 0, ASPECT)).unwrap_or_default() {
             meter.step(1)?;
             if let Some(e) = ref_of(Some(e)).and_then(|e| graph.items.get(&e)) {
-                charge(e, meter)?;
-                meter.charge(MEMBER_COST.saturating_mul(lists(e)))?;
+                with_modifiers(e, meter)?;
             }
         }
     }
@@ -804,14 +931,15 @@ pub fn map_datums_with(graph: &PmiGraph, file: &Digest, opts: &PmiOptions) -> Re
             Err(r) => report(&mut refused, item, r),
         }
     }
-    let mut uses: BTreeMap<DatumLabel, u32> = BTreeMap::new();
-    for d in &datums {
-        let n = uses.entry(d.label.clone()).or_default();
+    // The labels of all datums, also of those that were refused.
+    let mut uses: BTreeMap<String, u32> = BTreeMap::new();
+    for label in items(PmiKind::Datum).filter_map(label_of) {
+        let n = uses.entry(word(label)).or_default();
         *n = n.saturating_add(1);
     }
     let mut labels = Labels::new();
     for d in &mut datums {
-        let twice = uses.get(&d.label).is_some_and(|n| *n > 1);
+        let twice = uses.get(d.label.as_str()).is_some_and(|n| *n > 1);
         if twice {
             d.doubts.insert(0, DatumDoubt::LabelOfTwoDatums);
         }
@@ -842,7 +970,7 @@ pub fn map_datums_with(graph: &PmiGraph, file: &Digest, opts: &PmiOptions) -> Re
         }
         charge(item, &mut meter)?;
         let cause = match item.kind {
-            PmiKind::DatumFeature => "feature_without_datum",
+            PmiKind::DatumFeature | PmiKind::Dimension => "feature_without_datum",
             PmiKind::DatumTarget => "target_without_datum",
             _ => "reference_without_system",
         };

@@ -6,7 +6,7 @@ use fid_gdt::chars::model::fcf::{CompoundMember, DatumPrecedence, DatumReference
 use fid_gdt::chars::model::Wire;
 use fid_gdt::drf::datum::TargetKind;
 use fid_io_pmi::dat::{map_datums, map_datums_with, DatMapOut, DatumModifier, MappedDatum, FORMS, MODIFIERS};
-use fid_io_pmi::dim::{Ask, AuthoredValue, Remark};
+use fid_io_pmi::dim::{map_dimensions, Ask, AuthoredValue, Remark};
 use fid_io_pmi::{read_pmi, PmiBound, PmiError, PmiKind, PmiOptions};
 use fid_io_reg::{Budget, LimitRequest, Principal};
 use fid_io_step::{parse_with, resolve_header, HeaderOptions, ParseOptions};
@@ -282,6 +282,14 @@ fn ac8_what_looks_wrong_is_named_and_kept() {
     assert_eq!(o.datums.iter().map(|d| doubts(&d.doubts).len()).collect::<Vec<_>>(), [1, 1, 0]);
     assert_eq!((systems(&o), doubts(&o.systems[0].doubts)), (vec!["A|A|C".into()], vec!["label_of_two_datums"]));
     // A datum without a feature: its feature belongs to B, which then has two.
+    // The label is counted also where the other datum is unsupported.
+    let o = map(&with(&abc, &[(".F.,'B')", ".F.,'A')"), ("#41=DATUM_FEATURE", "#41=SHAPE_ASPECT")]));
+    assert_eq!(doubts(&o.datums[0].doubts), ["label_of_two_datums"]);
+    let label = o.unsupported.iter().find(|u| u.entity == 51).unwrap().label.as_ref().unwrap();
+    assert_eq!(label.as_display().to_string(), "A");
+    let o = map(&with(&abc, &[("#41,#51);", "#40,#51);")]));
+    assert_eq!(doubts(&o.datums[0].doubts), ["feature_of_two_datums"]);
+    assert_eq!(doubts(&o.datums[1].doubts), ["feature_of_two_datums"]);
     let o = map(&with(&abc, &[("#40,#50);", "#40,#51);")]));
     assert_eq!(o.datums.iter().map(features).collect::<Vec<_>>(), ["A ", "B 40:[30] 41:[31]", "C 42:[32]"]);
     assert_eq!(
@@ -298,9 +306,45 @@ fn ac8_what_looks_wrong_is_named_and_kept() {
     assert_eq!((o.datums[0].targets.len(), doubts(&o.datums[0].doubts)), (3, vec!["target_number_twice"]));
     let o = map(&with(&targets, &[("LENGTH_MEASURE(5.)", "LENGTH_MEASURE(0.)")]));
     assert_eq!(doubts(&o.datums[0].targets[2].doubts), ["target_without_face", "size_not_positive"]);
+    // On a face, without its representation or with an incomplete one.
+    let on = "#200=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#120,#20,#32);\n#5=";
+    let o = map(&with(&targets, &[("#5=", on), ("#126=SHAPE_DEFINITION_REPRESENTATION(#125,#124);\n", "")]));
+    let t = &o.datums[0].targets[2];
+    assert_eq!(
+        (target(t), doubts(&t.doubts)),
+        ("A3 rectangle on [32]".into(), vec!["target_without_position", "size_missing"])
+    );
+    // Two aspects under a target, one of them without geometry.
+    let two = "#200=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#201,#20,#32);\n#201=SHAPE_ASPECT('','',#21,.T.);\n\
+               #202=SHAPE_ASPECT('','',#21,.T.);\n#203=FEATURE_FOR_DATUM_TARGET_RELATIONSHIP('','',#201,#100);\n\
+               #204=FEATURE_FOR_DATUM_TARGET_RELATIONSHIP('','',#202,#100);\n#5=";
+    let o = map(&with(&targets, &[("#5=", two)]));
+    let t = &o.datums[0].targets[0];
+    assert_eq!((t.faces.as_slice(), doubts(&t.doubts)), (&[32][..], vec!["target_without_face"]));
+    let other = "#200=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#10,#11))REPRESENTATION_CONTEXT('other',''));\n#5=";
+    let o = map(&with(&targets, &[("#5=", other), ("(#103),#12)", "(#103),#200)")]));
+    let t = &o.datums[0].targets[0];
+    assert_eq!(t.placement.as_ref().unwrap().context, Some(200));
+    assert_eq!(doubts(&t.doubts), ["target_without_face", "position_in_other_context"]);
     let o = map(&with(&targets, &[("'rectangle'", "'circular curve'")]));
     assert_eq!((o.datums[0].targets.len(), doubts(&o.datums[0].doubts)), (2, vec!["target_unsupported"]));
     assert_eq!(refused(&o), [(120, "target_form_unknown", 120, "circular curve".into())]);
+}
+
+/// Files of CAD systems tie a face to the datum and leave its feature without one.
+#[test]
+fn ac1_a_face_of_the_datum_itself() {
+    let abc = file("dat/abc_drf.stp");
+    let usage = "#70=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#40,#20,#30);";
+    let to_datum = usage.replace("#40", "#50");
+    let o = map(&with(&abc, &[(usage, &to_datum)]));
+    let a = &o.datums[0];
+    assert_eq!((features(a), a.faces.as_slice(), doubts(&a.doubts)), ("A 40:[]".into(), &[30][..], vec![]));
+    let both = format!("{usage}\n#79=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#50,#20,#32);");
+    let o = map(&with(&abc, &[(usage, &both)]));
+    let a = &o.datums[0];
+    assert_eq!((features(a), a.faces.as_slice()), ("A 40:[30]".into(), &[32][..]));
+    assert_eq!(doubts(&a.doubts), ["faces_beside_feature"]);
 }
 
 /// Each case: a change, and what is unsupported after it.
@@ -353,6 +397,19 @@ fn ac8_nothing_is_missing() {
         ("#82=DATUM_REFERENCE_COMPARTMENT('','',#21,", "#82=DATUM_REFERENCE_COMPARTMENT('','',#42,"),
     ];
     assert_eq!(why(&abc, &stray), [(42, "feature_without_datum", 42)]);
+    // A target whose number is a reference to a feature that belongs to nothing.
+    let lone = "#200=DATUM_FEATURE('','',#21,.T.);\n#5=";
+    let got = why(&targets, &[("#5=", lone), ("'point',#21,.T.,'1')", "'point',#21,.T.,#200)")]);
+    assert_eq!(got, [(100, "target_number_unknown", 100), (200, "feature_without_datum", 200)]);
+    // A size that is a datum feature, of no datum.
+    let size = "#91=DIMENSIONAL_SIZE_WITH_DATUM_FEATURE('','',#21,.T.,#91,'diameter');\n#90=";
+    assert_eq!(why(&abc, &[("#90=", size)]), [(91, "feature_without_datum", 91)]);
+    // What is undefined below a target is the fault of that target alone.
+    let missing = "#200=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#100,#20,#999);\n#5=";
+    assert_eq!(why(&targets, &[("#5=", missing)]), [(100, "reference_undefined", 999)]);
+    // A box without the attribute for its modifiers.
+    let got = why(&abc, &[(".F.,#51,$)", ".F.,#51)")]);
+    assert!(got.contains(&(90, "reference_incomplete", 81)), "{got:?}");
     // Types that the reader does not model.
     let got = why(&abc, &[("#90=", "#91=DATUM_REFERENCE(1,#50);\n#92=COMMON_DATUM('','',#21,.F.,'A-B');\n#90=")]);
     assert_eq!(got, [(91, "type_not_supported", 91), (92, "type_not_supported", 92)]);
@@ -396,6 +453,20 @@ fn ac8_ac9_what_else_the_file_says() {
         remarks(&a.targets[2].remarks),
         [(120, "name", "Target.3".into()), (6, "other_geometry", "DIRECTION".into())]
     );
+    // A placement of another name is no position; both texts of an entry; a relationship.
+    let more = "#200=AXIS2_PLACEMENT_3D('movable direction',#102,$,$);\n\
+                #201=DESCRIPTIVE_REPRESENTATION_ITEM('movable','yes');\n\
+                #202=SHAPE_ASPECT_RELATIONSHIP('partial','half',#40,#100);\n#5=";
+    let text = with(&file("dat/targets.stp"), &[("(#103),", "(#103,#200,#201),"), ("#5=", more)]);
+    let o = map(&text);
+    let expected = [
+        (202, "relationship", "#40 to #100 partial half".to_string()),
+        (201, "other_geometry", "movable: yes".into()),
+        (200, "placement", "movable direction".into()),
+    ];
+    assert_eq!(remarks(&o.datums[0].targets[0].remarks), expected);
+    assert_eq!(target(&o.datums[0].targets[0]), "A1 point at 1.5/2/0 on []");
+    assert_eq!(remarks(&o.datums[0].remarks), expected[..1]);
     // A size that is a datum feature, and every item as a complex instance.
     let text = with(
         &file("dat/abc_drf.stp"),
@@ -423,28 +494,33 @@ fn ac8_ac9_what_else_the_file_says() {
 
 #[test]
 fn ac9_the_files_of_an_independent_exporter() {
-    let cases: [(&str, &[&str], usize); 7] = [
-        ("position_mmc_abc", &["A|B|C"], 3),
-        ("position_mmb", &["A|B(MAXIMUM_MATERIAL_REQUIREMENT)"], 2),
-        ("common_datum", &["A-B"], 2),
-        ("profile_free_state", &["A"], 1),
-        ("common_mmb", &["A(MAXIMUM_MATERIAL_REQUIREMENT)-B(MAXIMUM_MATERIAL_REQUIREMENT)|C"], 3),
+    // The faces of the block by the point and direction of their surfaces in the file.
+    let (z0, y0, x0, hole1, hole2) = (373, 137, 17, 459, 486);
+    let cases: [(&str, &str, &[u64]); 7] = [
+        ("position_mmc_abc", "A|B|C", &[z0, y0, x0]),
+        ("position_mmb", "A|B(MAXIMUM_MATERIAL_REQUIREMENT)", &[z0, hole2]),
+        ("common_datum", "A-B", &[hole1, hole2]),
+        ("profile_free_state", "A", &[z0]),
+        (
+            "common_mmb",
+            "A(MAXIMUM_MATERIAL_REQUIREMENT)-B(MAXIMUM_MATERIAL_REQUIREMENT)|C",
+            &[hole1, hole2, z0],
+        ),
         (
             "datum_modifiers",
-            &["A(PLANE,CONTACTING_FEATURE)|B(ANY_CROSS_SECTION,DEGREE_OF_FREEDOM_CONSTRAINT_X,DEGREE_OF_FREEDOM_CONSTRAINT_W)|C"],
-            3,
+            "A(PLANE,CONTACTING_FEATURE)|B(ANY_CROSS_SECTION,DEGREE_OF_FREEDOM_CONSTRAINT_X,DEGREE_OF_FREEDOM_CONSTRAINT_W)|C",
+            &[z0, hole2, x0],
         ),
-        ("datum_targets", &["A|B"], 2),
+        ("datum_targets", "A|B", &[z0, y0]),
     ];
-    for (name, expected, count) in cases {
+    for (name, expected, faces) in cases {
         let o = map(&file(&format!("occt/{name}.stp")));
-        assert_eq!((systems(&o), o.datums.len()), (expected.iter().map(|s| s.to_string()).collect(), count), "{name}");
+        assert_eq!((systems(&o), o.datums.len()), (vec![expected.to_string()], faces.len()), "{name}");
         assert!(o.unsupported.is_empty(), "{name}: {:?}", o.unsupported);
-        for d in &o.datums {
+        for (d, face) in o.datums.iter().zip(faces) {
             assert!(d.doubts.is_empty(), "{name}: {d:?}");
-            // Each datum was put on one face, a target on the face it lies on.
-            assert!(d.features.iter().all(|f| f.faces.len() == 1));
-            assert_eq!(d.features.is_empty(), !d.targets.is_empty());
+            let all = d.features.iter().map(|f| &f.faces).chain(d.targets.iter().map(|t| &t.faces));
+            assert!(all.clone().count() > 0 && all.clone().all(|f| f.as_slice() == [*face]), "{name}: {d:?}");
         }
     }
     let o = map(&file("occt/datum_targets.stp"));
@@ -452,8 +528,6 @@ fn ac9_the_files_of_an_independent_exporter() {
         o.datums[0].targets.iter().map(|t| target(t).split(" on ").next().unwrap().to_string()).collect();
     let rectangle = "A2 rectangle target length 10 mm target width 5 mm at 50/30/0";
     assert_eq!(targets, ["A1 point at 10/10/0", rectangle, "A3 circle target diameter 8 mm at 90/50/0"]);
-    let faces: Vec<_> = o.datums[0].targets.iter().map(|t| t.faces.clone()).collect();
-    assert!(faces[0].len() == 1 && faces.iter().all(|f| *f == faces[0]), "{faces:?}");
 }
 
 #[test]
@@ -471,6 +545,13 @@ fn ac10_many_datums_on_one_large_feature() {
     let e = map_as(text.as_bytes(), digest, &small).unwrap_err();
     assert_eq!(e, PmiError::LimitExceeded { bound: PmiBound::Alloc, value: 1 << 20 });
     assert_eq!(map_as(text.as_bytes(), digest, &PmiOptions::default()).unwrap().datums.len(), 103);
+    // One box with long type names in many systems, which are refused for it.
+    let long: String = (0..100).map(|n| format!("X{n}_{}()", "A".repeat(4000))).collect();
+    let long = format!("#600=(DATUM_REFERENCE_COMPARTMENT(){long});\n");
+    let many: String = (2000..2100).map(|n| format!("#{n}=DATUM_SYSTEM('','',#21,.F.,(#600));\n")).collect();
+    let text = with(&file("dat/abc_drf.stp"), &[("#90=", &(long + &many + "#90="))]);
+    let half = PmiOptions { max_alloc_bytes: 200 << 20, ..PmiOptions::default() };
+    assert!(map_as(text.as_bytes(), digest, &half).is_err());
     // One box with many elements in many systems.
     let elements: Vec<String> = (1000..1500).map(|n| format!("#{n}")).collect();
     let mut more: String =
@@ -483,11 +564,69 @@ fn ac10_many_datums_on_one_large_feature() {
     assert_eq!(map_as(text.as_bytes(), digest, &PmiOptions::default()).unwrap().systems.len(), 101);
 }
 
+/// The invariants of the fuzz target, on the fixtures with one to three places changed.
+#[test]
+fn ac12_changed_files_neither_panic_nor_lose_an_item() {
+    let names = ["dat/targets", "dat/common_ab_mmb", "read/datum_targets", "read/datums_dims", "dim/dia_pm"];
+    let mut seed = 20_261_222_u64;
+    let mut next = |below: usize| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        usize::try_from(seed >> 33).unwrap() % below
+    };
+    let mut mapped = 0;
+    for round in 0..4000 {
+        let text = file(&format!("{}.stp", names[round % names.len()]));
+        let (head, data) = text.split_at(text.find("DATA;").unwrap());
+        let mut tokens: Vec<&str> = data.split_inclusive([',', '(', ')', ';']).collect();
+        for _ in 0..=next(3) {
+            let (at, from) = (next(tokens.len()), next(tokens.len()));
+            // The file stays readable: the same delimiter, and no entity number goes.
+            let same = tokens[at].chars().last() == tokens[from].chars().last();
+            if same && !tokens[at].contains('=') && !tokens[from].contains('=') {
+                tokens[at] = tokens[from];
+            }
+        }
+        let changed = head.to_string() + &tokens.concat();
+        let Ok(p21) = fid_io_step::parse(changed.as_bytes()) else { continue };
+        let Ok(header) = resolve_header(&p21, &HeaderOptions::default()) else { continue };
+        let Ok(graph) = read_pmi(&p21, &header) else { continue };
+        let digest = Digest::from_bytes([1; 32]);
+        let (dims, dats) = (map_dimensions(&graph, &digest).unwrap(), map_datums(&graph, &digest).unwrap());
+        let mut found: Vec<u64> = dims.characteristics.iter().map(|d| d.entity).collect();
+        found.extend(dims.basics.iter().chain(&dims.untoleranced).map(|d| d.entity));
+        found.extend(dims.unsupported.iter().map(|d| d.entity));
+        found.extend(dats.unsupported.iter().map(|u| u.entity));
+        for d in &dats.datums {
+            found.push(d.entity);
+            found.extend(d.features.iter().map(|f| f.entity).chain(d.targets.iter().map(|t| t.entity)));
+        }
+        for s in &dats.systems {
+            found.push(s.entity);
+            found.extend(s.boxes.iter().flat_map(|b| b.members.iter().map(|m| m.entity).chain([b.entity])));
+        }
+        for i in graph.items.values() {
+            let modifier = i.types.iter().any(|t| t.as_str() == "DATUM_REFERENCE_MODIFIER_WITH_VALUE");
+            let kinds = [
+                PmiKind::Dimension,
+                PmiKind::Datum,
+                PmiKind::DatumFeature,
+                PmiKind::DatumTarget,
+                PmiKind::DatumSystem,
+                PmiKind::DatumReference,
+            ];
+            assert!(modifier || !kinds.contains(&i.kind) || found.contains(&i.entity), "#{} of\n{changed}", i.entity);
+        }
+        mapped += 1;
+    }
+    assert!(mapped > 1000, "{mapped}");
+}
+
 fn lines(o: &DatMapOut) -> Vec<String> {
     let said = |d: &[fid_io_pmi::dat::DatumDoubt]| d.iter().map(|d| format!(" ?{}", d.as_str())).collect::<String>();
     let mut out = Vec::new();
     for d in &o.datums {
-        out.push(format!("#{} datum {}{}", d.entity, features(d).trim_end(), said(&d.doubts)));
+        let own = if d.faces.is_empty() { String::new() } else { format!(" itself:{:?}", d.faces) };
+        out.push(format!("#{} datum {}{own}{}", d.entity, features(d).trim_end(), said(&d.doubts)));
         out.extend(d.targets.iter().map(|t| format!("#{} target {}{}", t.entity, target(t), said(&t.doubts))));
     }
     out.extend(o.systems.iter().zip(systems(o)).map(|(s, t)| format!("#{} system {t}{}", s.entity, said(&s.doubts))));

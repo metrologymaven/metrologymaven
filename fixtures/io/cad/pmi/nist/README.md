@@ -47,9 +47,9 @@ By one agent, by eye: `ctc_*` and `stc_*` with the drawings, `ftc_*` with the fe
 
 ## Datums compared with what NIST drew (2026-12-22)
 
-By the same agent. The systems of `ftc_*` were compared by a script with the frames in the text of NIST's feature indexes, including the modifier M; those of `ctc_*` and `stc_*` by eye with the drawings. Nobody has repeated it. That the faces are the drawn ones was not checked.
+By the same agent; a second one compared labels, targets, order, common datums, modifiers and faces of all files with their text through a parser of its own, but not with the drawings. The systems of `ftc_*` were compared by a script with the frames in the text of NIST's feature indexes, including the modifier M; those of `ctc_*` and `stc_*` by eye with the drawings. That the faces are the drawn ones was not checked.
 
-| File | Datums | Targets | Different systems | Systems as drawn | Datums whose feature has no face in the file |
+| File | Datums | Targets | Different systems | Systems as drawn | Datums whose face is tied to the datum, not to its feature |
 |---|---|---|---|---|---|
 | ctc_01 | 3 | 0 | 2 | 2 | 0 |
 | ctc_02 | 10 | 9 | 14 | 14 | 1 (D) |
@@ -72,5 +72,6 @@ By the same agent. The systems of `ftc_*` were compared by a script with the fra
 
 - No drawn system is missing, and none is in a file that is not drawn (`ftc_08` tg has no data of PMI at all).
 - **Unsupported:** the targets G1 and H1 of `ftc_06`, circular lines, for which `GDT.DRF.DATUM` has no kind.
-- **Not in the file:** that L1 and L2 of `ftc_10` are movable; the faces of nine datum features, whose entities nothing ties to geometry.
+- **Not data:** that L1 and L2 of `ftc_10` are movable; the file says it only in the text of a note.
+- **Faces of the datum:** four files leave nine datum features without a face and tie the face to the datum itself. The first version of the mapper reported these nine as without a face, and this page said that the file has none; the review found it.
 - Three files (`ftc_08`, `ftc_11`, `stc_10`) tie a datum feature to its face through a second aspect (`IO.CAD.PMI.READ`, REQ-012).

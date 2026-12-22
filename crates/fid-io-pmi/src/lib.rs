@@ -33,7 +33,7 @@ mod read;
 pub use read::{read_pmi, read_pmi_with};
 
 use fid_io_step::{AngleUnit, Ident, Param, StepLengthUnit, StepText};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 /// Default limit on the number of graph items.
@@ -238,6 +238,8 @@ pub struct PmiNote {
 pub struct PmiPlacement {
     /// The entity number.
     pub entity: u64,
+    /// Its name, if it has one. Text of the file: untrusted.
+    pub name: Option<StepText>,
     /// The coordinates of its point.
     pub location: [Box<str>; 3],
     /// The direction of its axis, if the file has one.
@@ -248,6 +250,24 @@ pub struct PmiPlacement {
     pub unit_ctx: Option<u64>,
     /// The length unit of that context.
     pub unit: ValueUnit,
+}
+
+/// A relationship of a datum, a datum feature or a datum target that adds no geometry or has
+/// texts (REQ-IO.CAD.PMI.READ-013). Its texts are text of the file: untrusted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PmiRelation {
+    /// The entity number.
+    pub entity: u64,
+    /// The relating side.
+    pub relating: u64,
+    /// The related side.
+    pub related: u64,
+    /// Whether geometry was taken along it.
+    pub followed: bool,
+    /// The name, if it has one.
+    pub name: Option<StepText>,
+    /// The description, if it has one.
+    pub description: Option<StepText>,
 }
 
 /// One graph item.
@@ -279,6 +299,8 @@ pub struct PmiItem {
     /// For a datum, the features and targets that establish it; for a datum target, the shape
     /// aspects it lies on; sorted.
     pub defined_by: Vec<u64>,
+    /// Relationships of a datum, a datum feature or a datum target that say something else.
+    pub relations: Vec<PmiRelation>,
     /// The positions in the shape representation of a datum target.
     pub placements: Vec<PmiPlacement>,
     /// Numeric values in parameter order.
@@ -294,6 +316,8 @@ pub struct PmiItem {
 pub struct PmiGraph {
     /// Optional suggestion for operator review, never an adopted interpretation.
     pub proposed_context: Option<context::ProposedSpecContext>,
+    /// The contexts of the representations that the usages take geometry from.
+    pub body_contexts: BTreeSet<u64>,
     /// Every PMI-related instance, by entity number.
     pub items: BTreeMap<u64, PmiItem>,
 }

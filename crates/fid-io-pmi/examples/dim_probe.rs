@@ -5,7 +5,7 @@
 //! `cargo run -p fid-io-pmi --example dim_probe -- [-v] FILE...`
 
 use fid_io_pmi::dat::map_datums;
-use fid_io_pmi::dim::map_dimensions;
+use fid_io_pmi::dim::{map_dimensions, AuthoredValue, Remark};
 use fid_io_pmi::{read_pmi, PmiClass, PmiGraph};
 use fid_io_reg::{Budget, LimitRequest, Principal};
 use fid_io_step::{parse_with, resolve_header, HeaderOptions, ParseOptions};
@@ -33,6 +33,12 @@ fn unsupported_types(graph: &PmiGraph) -> BTreeMap<String, usize> {
         *out.entry(names.join("+")).or_insert(0) += 1;
     }
     out
+}
+
+fn show(remarks: &[Remark]) {
+    for r in remarks {
+        println!("        remark #{} {}: {}", r.entity, r.what, r.text.as_display());
+    }
 }
 
 fn probe(path: &str, all: bool) -> Result<(), String> {
@@ -85,9 +91,22 @@ fn probe(path: &str, all: bool) -> Result<(), String> {
     }
     if all {
         for d in &o.datums {
-            println!("    #{} {} {:?} {:?}", d.entity, d.label, d.features, d.doubts);
+            let features: Vec<_> = d.features.iter().map(|f| format!("#{} {:?}", f.entity, f.faces)).collect();
+            println!("    #{} {} itself {:?} {} {:?}", d.entity, d.label, d.faces, features.join(", "), d.doubts);
+            show(&d.remarks);
             for t in &d.targets {
-                println!("      #{} {} {} {:?} {:?} {:?}", t.entity, t.target.id(), t.form, t.sizes, t.faces, t.doubts);
+                let value = |v: &AuthoredValue| format!("{} {}", v.quantity.text(), v.quantity.unit().symbol());
+                let sizes: String = t.sizes.iter().map(|(n, v)| format!(" {n} {}", value(v))).collect();
+                let at = t.placement.as_ref().map(|p| p.point.each_ref().map(value));
+                println!(
+                    "      #{} {} {}{sizes} at {at:?} {:?} {:?}",
+                    t.entity,
+                    t.target.id(),
+                    t.form,
+                    t.faces,
+                    t.doubts
+                );
+                show(&t.remarks);
             }
         }
         for s in &o.systems {
@@ -95,6 +114,7 @@ fn probe(path: &str, all: bool) -> Result<(), String> {
             let boxes: Vec<_> =
                 s.boxes.iter().map(|b| b.members.iter().map(one).collect::<Vec<_>>().join("-")).collect();
             println!("    #{} {} {:?}", s.entity, boxes.join(" | "), s.doubts);
+            show(&s.remarks);
         }
     }
     Ok(())

@@ -6,9 +6,10 @@
 
 use fid_io_pmi::{
     read_pmi, read_pmi_with, PmiBound, PmiClass, PmiError, PmiGraph, PmiItem, PmiKind, PmiOptions, PmiPlacement,
-    PmiValue, UnsupportedReason, ValueUnit, IDENT_COST, INDEX_COST, ITEM_COST, LINK_COST, PARAM_COST, VALUE_COST,
+    PmiRelation, PmiValue, UnsupportedReason, ValueUnit, IDENT_COST, INDEX_COST, ITEM_COST, LINK_COST, PARAM_COST,
+    VALUE_COST,
 };
-use fid_io_step::{parse, resolve_header, HeaderOptions, Ident, Param, StepLengthUnit};
+use fid_io_step::{parse, resolve_header, HeaderOptions, Ident, Param, StepLengthUnit, StepText};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -77,7 +78,8 @@ fn line(i: &PmiItem) -> String {
 
 /// What only datums and their targets have: what establishes them, positions and other entries.
 fn datum(i: &PmiItem) -> String {
-    if !matches!(i.kind, PmiKind::Datum | PmiKind::DatumTarget) || i.class != PmiClass::Semantic {
+    if !matches!(i.kind, PmiKind::Datum | PmiKind::DatumTarget | PmiKind::DatumFeature) || i.class != PmiClass::Semantic
+    {
         return String::new();
     }
     let triple = |t: &[Box<str>; 3]| t.join("/");
@@ -89,7 +91,15 @@ fn datum(i: &PmiItem) -> String {
     let placements: Vec<_> = i.placements.iter().map(placement).collect();
     let placements = if placements.is_empty() { "-".into() } else { placements.join(";") };
     let other: Vec<_> = i.notes.iter().filter(|n| n.measure.is_none()).map(|n| n.entity).collect();
-    format!(" defined_by={} placements={placements} other={}", list(&i.defined_by), list(&other))
+    let said = |t: &Option<StepText>| t.as_ref().map(|t| t.to_untrusted().as_display().to_string());
+    let relation = |r: &PmiRelation| {
+        let texts: Vec<_> = [said(&r.name), said(&r.description)].into_iter().flatten().collect();
+        let sign = if r.followed { '+' } else { '-' };
+        format!("{}:{}>{}:{sign}{}", r.entity, r.relating, r.related, texts.join("/"))
+    };
+    let relations: Vec<_> = i.relations.iter().map(relation).collect();
+    let relations = if relations.is_empty() { "-".into() } else { relations.join(";") };
+    format!(" defined_by={} placements={placements} other={} relations={relations}", list(&i.defined_by), list(&other))
 }
 
 /// `expected.txt` blocks: fixture name to its lines.

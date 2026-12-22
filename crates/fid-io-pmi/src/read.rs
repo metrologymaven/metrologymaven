@@ -2,8 +2,8 @@
 
 use crate::names::{self, Class};
 use crate::{
-    PmiBound, PmiClass, PmiError, PmiGraph, PmiItem, PmiKind, PmiNote, PmiOptions, PmiPlacement, PmiValue, ValueUnit,
-    IDENT_COST, INDEX_COST, ITEM_COST, LINK_COST, PARAM_COST, VALUE_COST,
+    PmiBound, PmiClass, PmiError, PmiGraph, PmiItem, PmiKind, PmiNote, PmiOptions, PmiPlacement, PmiRelation, PmiValue,
+    ValueUnit, IDENT_COST, INDEX_COST, ITEM_COST, LINK_COST, PARAM_COST, VALUE_COST,
 };
 use fid_io_step::{defined_unit, DefinedUnit, Instance, P21File, Param, StepHeaderInfo, StepText};
 use std::collections::{BTreeMap, BTreeSet};
@@ -37,12 +37,13 @@ pub fn read_pmi_with(file: &P21File, header: &StepHeaderInfo, opts: &PmiOptions)
                         ctx.representation(rep, &mut item)?;
                     }
                 }
-                if matches!(kind, PmiKind::Datum | PmiKind::DatumTarget) {
-                    for &by in idx.rev.get(&n).into_iter().flatten() {
+                if let Some(by) = idx.defining(kind, n) {
+                    for &by in by {
                         ctx.meter.step(1)?;
                         ctx.push(&mut item.defined_by, by)?;
                     }
                 }
+                ctx.relations(inst, &mut item)?;
                 if kind.has_geometry() {
                     ctx.closure(n, &mut item)?;
                 }
@@ -70,7 +71,7 @@ pub fn read_pmi_with(file: &P21File, header: &StepHeaderInfo, opts: &PmiOptions)
         }
     }
     let proposed_context = crate::context::propose(file, header, ctx.meter)?;
-    Ok(PmiGraph { items, proposed_context })
+    Ok(PmiGraph { items, body_contexts: idx.body_contexts, proposed_context })
 }
 
 /// Allocation and work accounting.
@@ -134,6 +135,11 @@ fn references(p: Option<&Param>, entity: u64) -> Result<Vec<u64>, PmiError> {
     let Some(Param::List(list)) = p else { return Err(malformed(entity, "value_qualifier")) };
     let one = |p: &Param| if let Param::Ref(r) = p { Ok(*r) } else { Err(malformed(entity, "value_qualifier")) };
     list.iter().map(one).collect()
+}
+
+/// The description of a relationship that leads from a datum feature to the aspect it is.
+fn is_same_feature(p: Option<&Param>) -> bool {
+    matches!(p, Some(Param::Str(t)) if t.to_untrusted().as_display().to_string() == names::SAME_FEATURE)
 }
 
 /// Neither a face nor an edge.
@@ -231,6 +237,12 @@ struct Index {
     /// Shape-aspect relationships, relating to related and back.
     fwd: BTreeMap<u64, Vec<u64>>,
     rev: BTreeMap<u64, Vec<u64>>,
+    /// Datum target to the aspects it lies on.
+    under: BTreeMap<u64, Vec<u64>>,
+    /// Datum, datum feature or datum target to all its relationships.
+    relations: BTreeMap<u64, Vec<u64>>,
+    /// Contexts of the representations that usages name.
+    body_contexts: BTreeSet<u64>,
     /// Datum feature to the aspects that it is.
     same: BTreeMap<u64, Vec<u64>>,
     /// Datum target to its shape representations.
@@ -250,6 +262,9 @@ impl Index {
             assocs: Vec::new(),
             fwd: BTreeMap::new(),
             rev: BTreeMap::new(),
+            under: BTreeMap::new(),
+            relations: BTreeMap::new(),
+            body_contexts: BTreeSet::new(),
             same: BTreeMap::new(),
             shapes: BTreeMap::new(),
             unit_ctx: BTreeMap::new(),
@@ -283,7 +298,7 @@ impl Index {
             if idx.classes.contains_key(&n) {
                 continue;
             }
-            if has(inst, "PROPERTY_DEFINITION") {
+            if has_any(inst, &["PROPERTY_DEFINITION", "PRODUCT_DEFINITION_SHAPE"]) {
                 if let Some(Param::Ref(of)) = attr(inst, "PROPERTY_DEFINITION", 2) {
                     if idx.classes.get(of) == Some(&Class::Supported(PmiKind::DatumTarget)) {
                         meter.charge(INDEX_COST)?;
@@ -326,15 +341,40 @@ impl Index {
                 if has_any(inst, names::ASSOCIATION_NAMES) {
                     idx.assocs.push((def, items));
                 } else {
+                    let rep = match attr(inst, names::USAGE_ROOT, 3) {
+                        Some(Param::Ref(r)) => file.data.get(r),
+                        _ => None,
+                    };
+                    if let Some(Param::Ref(c)) = rep.and_then(|r| attr(r, "REPRESENTATION", 2)) {
+                        if idx.body_contexts.insert(*c) {
+                            meter.charge(INDEX_COST)?;
+                        }
+                    }
                     idx.usages.entry(def).or_default().extend(items);
                 }
             } else if has_any(inst, names::RELATIONSHIPS) {
                 let a = req_ref(inst, "SHAPE_ASPECT_RELATIONSHIP", 2, "relationship_relating")?;
                 let b = req_ref(inst, "SHAPE_ASPECT_RELATIONSHIP", 3, "relationship_related")?;
                 meter.charge(INDEX_COST.saturating_mul(2))?;
-                let said = attr(inst, "SHAPE_ASPECT_RELATIONSHIP", 1);
-                let same = matches!(said, Some(Param::Str(t)) if t.to_untrusted().as_display().to_string() == names::SAME_FEATURE);
-                if same && idx.classes.get(&a) == Some(&Class::Supported(PmiKind::DatumFeature)) {
+                let same = is_same_feature(attr(inst, "SHAPE_ASPECT_RELATIONSHIP", 1));
+                let is_feature = |n: u64| match idx.classes.get(&n) {
+                    Some(Class::Supported(PmiKind::DatumFeature)) => true,
+                    Some(Class::Supported(_)) => file.data.get(&n).is_some_and(|i| has(i, names::SIZE_AND_DATUM)),
+                    _ => false,
+                };
+                let known = [a, b].map(|n| is_feature(n) || idx.is_datum_or_target(n));
+                let feature = is_feature(a);
+                for (n, known) in [a, b].into_iter().zip(known) {
+                    if known {
+                        meter.charge(INDEX_COST)?;
+                        idx.relations.entry(n).or_default().push(inst.number);
+                    }
+                }
+                if has(inst, names::FEATURE_FOR_TARGET) {
+                    meter.charge(INDEX_COST)?;
+                    idx.under.entry(b).or_default().push(a);
+                }
+                if same && feature {
                     meter.charge(INDEX_COST)?;
                     idx.same.entry(a).or_default().push(b);
                 }
@@ -364,12 +404,28 @@ impl Index {
         }
         for (property, rep) in shapes {
             meter.step(1)?;
-            if let Some(&target) = properties.get(&property) {
+            // The property of a target, or the target itself.
+            let direct =
+                Some(&property).filter(|p| idx.classes.get(p) == Some(&Class::Supported(PmiKind::DatumTarget)));
+            if let Some(&target) = properties.get(&property).or(direct) {
                 meter.charge(INDEX_COST)?;
                 idx.shapes.entry(target).or_default().push(rep);
             }
         }
         Ok(idx)
+    }
+
+    fn is_datum_or_target(&self, n: u64) -> bool {
+        matches!(self.classes.get(&n), Some(Class::Supported(PmiKind::Datum | PmiKind::DatumTarget)))
+    }
+
+    /// What establishes a datum, or what a datum target lies on.
+    fn defining(&self, kind: PmiKind, n: u64) -> Option<&Vec<u64>> {
+        match kind {
+            PmiKind::Datum => self.rev.get(&n),
+            PmiKind::DatumTarget => self.under.get(&n),
+            _ => None,
+        }
     }
 
     fn is_presentation(&self, n: u64) -> bool {
@@ -444,6 +500,7 @@ impl Ctx<'_> {
             refs: Vec::new(),
             presented_by: Vec::new(),
             defined_by: Vec::new(),
+            relations: Vec::new(),
             placements: Vec::new(),
             values: Vec::new(),
             notes: Vec::new(),
@@ -610,7 +667,10 @@ impl Ctx<'_> {
                     self.note(xi, None, None, item)?;
                 }
             } else if let Some(p) = self.placement(xi, ctx, item)? {
-                item.placements.push(p);
+                // Two representations can share one position.
+                if !item.placements.contains(&p) {
+                    item.placements.push(p);
+                }
             } else {
                 let own = usize::from(xi.parts.len() == 1);
                 self.note(xi, attr(xi, "DESCRIPTIVE_REPRESENTATION_ITEM", own), None, item)?;
@@ -620,6 +680,48 @@ impl Ctx<'_> {
             self.note(ri, None, None, item)?;
         }
         self.meter.release(charged);
+        Ok(())
+    }
+
+    /// The relationships of a datum, feature or target that give no geometry or have texts
+    /// (REQ-IO.CAD.PMI.READ-013).
+    fn relations(&mut self, inst: &Instance, item: &mut PmiItem) -> Result<(), PmiError> {
+        let (idx, file, n) = (self.idx, self.file, inst.number);
+        let group = has_any(inst, names::COMPOSITE_ASPECTS);
+        for entity in idx.relations.get(&n).into_iter().flatten() {
+            self.meter.step(1)?;
+            let Some(ri) = file.data.get(entity) else { continue };
+            let end = |i| match attr(ri, "SHAPE_ASPECT_RELATIONSHIP", i) {
+                Some(Param::Ref(r)) => Some(*r),
+                _ => None,
+            };
+            let said = |i| match attr(ri, "SHAPE_ASPECT_RELATIONSHIP", i) {
+                Some(Param::Str(t)) if !t.is_empty() => Some(t),
+                _ => None,
+            };
+            let (Some(relating), Some(related)) = (end(2), end(3)) else { continue };
+            let datum = |n: u64| matches!(idx.classes.get(&n), Some(Class::Supported(PmiKind::Datum)));
+            // The datum lists what leads to it; a group is not asked for by its members.
+            if (relating == n && datum(related))
+                || (related == n && item.kind != PmiKind::Datum && !idx.is_datum_or_target(n))
+            {
+                continue;
+            }
+            let followed = match item.kind {
+                PmiKind::Datum => related == n,
+                PmiKind::DatumTarget => related == n && has(ri, names::FEATURE_FOR_TARGET),
+                _ if idx.is_datum_or_target(related) => false,
+                _ => group || is_same_feature(attr(ri, "SHAPE_ASPECT_RELATIONSHIP", 1)),
+            };
+            let (name, description) = (said(0), said(1));
+            if followed && name.is_none() && description.is_none() {
+                continue;
+            }
+            let texts = [name, description].into_iter().flatten().fold(0u64, |a, t| a.saturating_add(len64(t.len())));
+            self.meter.charge(ITEM_COST.saturating_add(texts))?;
+            let (name, description) = (name.cloned(), description.cloned());
+            item.relations.push(PmiRelation { entity: *entity, relating, related, followed, name, description });
+        }
         Ok(())
     }
 
@@ -652,8 +754,20 @@ impl Ctx<'_> {
         let (Some(Some(location)), Some(axis), Some(ref_direction)) = (point, axis, side) else { return Ok(None) };
         let unit = ctx.and_then(|c| self.header.contexts.get(&c));
         let unit = unit.map_or(ValueUnit::Unresolved, |u| ValueUnit::Length(u.length_unit));
-        self.meter.charge(ITEM_COST)?;
-        Ok(Some(PmiPlacement { entity: inst.number, location, axis, ref_direction, unit_ctx: ctx, unit }))
+        let name = match params.first() {
+            Some(Param::Str(t)) if !t.is_empty() => Some(t),
+            _ => None,
+        };
+        self.meter.charge(ITEM_COST.saturating_add(name.map_or(0, |t| len64(t.len()))))?;
+        Ok(Some(PmiPlacement {
+            entity: inst.number,
+            name: name.cloned(),
+            location,
+            axis,
+            ref_direction,
+            unit_ctx: ctx,
+            unit,
+        }))
     }
 
     /// Three numbers as the file spells them.
@@ -797,11 +911,9 @@ impl Ctx<'_> {
             let members = if has_any(ai, names::COMPOSITE_ASPECTS) { idx.fwd.get(&a) } else { idx.same.get(&a) };
             self.meter.step(members.map_or(0, |m| len64(m.len())))?;
             // A group that is a datum feature is tied to its datum in the same way as to its members.
-            let is_member =
-                |m: &&u64| !matches!(idx.classes.get(m), Some(Class::Supported(PmiKind::Datum | PmiKind::DatumTarget)));
+            let is_member = |m: &&u64| !idx.is_datum_or_target(**m);
             let member_count = members.map_or(0, |m| m.iter().filter(is_member).count());
-            let datum = matches!(kind, PmiKind::Datum | PmiKind::DatumTarget);
-            let features = if datum { idx.rev.get(&a) } else { None };
+            let features = idx.defining(*kind, a);
             let own = match kind {
                 PmiKind::Tolerance => 1,
                 PmiKind::Dimension if has_any(ai, names::SIZES) => 1,

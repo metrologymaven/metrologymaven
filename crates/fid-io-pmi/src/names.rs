@@ -100,7 +100,9 @@ pub const SIZE_AND_DATUM: &str = "DIMENSIONAL_SIZE_WITH_DATUM_FEATURE";
 pub const MODIFIER_WITH_VALUE: &str = "DATUM_REFERENCE_MODIFIER_WITH_VALUE";
 
 /// Entities that tie one shape aspect to another. The attributes sit in the first part named here.
-pub const RELATIONSHIPS: &[&str] = &["SHAPE_ASPECT_RELATIONSHIP", "FEATURE_FOR_DATUM_TARGET_RELATIONSHIP"];
+pub const RELATIONSHIPS: &[&str] = &["SHAPE_ASPECT_RELATIONSHIP", FEATURE_FOR_TARGET];
+/// The relationship that gives a datum target (related) the aspect it lies on (relating).
+pub const FEATURE_FOR_TARGET: &str = "FEATURE_FOR_DATUM_TARGET_RELATIONSHIP";
 
 /// How a relationship is described that leads from a datum feature to the aspect it is.
 pub const SAME_FEATURE: &str = "datum feature";

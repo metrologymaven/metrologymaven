@@ -17,7 +17,7 @@
 #109 target B4 point at -240.220482806649/75.4438858032227/-280.048731333421 on [] ?target_without_face
 #127 datum C
 #105 target C1 point at 0/9.777815458/-280 on [] ?target_without_face
-#128 datum D 79:[] ?feature_without_face
+#128 datum D 79:[] itself:[2514]
 #129 datum E 75:[3145, 3146]
 #130 datum F 76:[3133, 3134]
 #131 datum G 80:[2550, 2552, 2554, 2555]
@@ -43,8 +43,8 @@
 #85 datum B 91:[1342, 1343]
 #86 datum A 94:[1419, 1426]
 #87 datum C 92:[1340, 1341]
-#88 datum D 95:[] ?feature_without_face
-#89 datum E 93:[] ?feature_without_face
+#88 datum D 95:[] itself:[1399]
+#89 datum E 93:[] itself:[1441]
 #90 datum F 96:[1378, 1379]
 #73 system A
 #74 system A|B
@@ -79,11 +79,11 @@
 #968 system D
 #969 system A-B
 == nist_ftc_06_asme1_ap242-e2.stp sha256:b87afb7f25adc0d44d12e182209d50f0b085b533c0742fb8ffd58f4c87403447
-#288 datum D 141:[] ?feature_without_face
+#288 datum D 141:[] itself:[3184]
 #289 datum B 143:[3197, 3282]
-#290 datum C 144:[] ?feature_without_face
-#291 datum A 140:[] ?feature_without_face
-#292 datum E 145:[] ?feature_without_face
+#290 datum C 144:[] itself:[3220]
+#291 datum A 140:[] itself:[3221]
+#292 datum E 145:[] itself:[3356]
 #293 datum F 142:[3339, 3340, 3345, 3346, 3351, 3352, 3358, 3359]
 #294 datum H ?target_unsupported
 #295 datum G ?target_unsupported
@@ -217,10 +217,10 @@
 #14631 system D|B|C
 #14644 system E|B|C
 == nist_stc_08_asme1_ap242-e3.stp sha256:64f24b914910ce8e20c9e4bd59637b4fd155715c7c7b51689466534ed7db1442
-#235 datum A 446:[] ?feature_without_face
+#235 datum A 446:[] itself:[3022]
 #236 datum B 447:[3058, 3059]
 #237 datum C 448:[3056, 3057]
-#238 datum D 449:[] ?feature_without_face
+#238 datum D 449:[] itself:[2926]
 #239 datum E 450:[3082, 3083, 3084, 3085, 3086, 3087, 3088, 3089, 3090, 3091, 3092, 3093, 3094, 3095, 3096, 3097, 3098, 3099, 3100, 3101]
 #240 datum G 451:[3102, 3103, 3104, 3105]
 #241 datum J 453:[3110, 3111, 3112, 3113]

@@ -184,7 +184,7 @@ impl Doubt {
 pub struct Remark {
     /// The entity that says it.
     pub entity: u64,
-    /// What it is, for a dimension: `designed`, `direction`, `datum_feature`, `value_format`, `other_geometry`, `modifier`, `angle_selection`, `name`, `description` or `fit_source`.
+    /// What it is, for a dimension: `designed`, `direction`, `datum_feature`, `value_format`, `other_geometry`, `modifier`, `angle_selection`, `name`, `description` or `fit_source`; beside a datum also `qualifier`, `placement` or `relationship`.
     pub what: &'static str,
     /// The words of the file.
     pub text: UntrustedText,
@@ -565,7 +565,7 @@ fn is_design(n: &PmiNote) -> bool {
 }
 
 /// The number formats, and the name and description of what ties a qualifier to a value.
-fn tie_remarks(notes: &[PmiNote], out: &mut Vec<Remark>) {
+pub(crate) fn tie_remarks(notes: &[PmiNote], out: &mut Vec<Remark>) {
     for n in notes.iter().filter(|n| is_design(n)) {
         out.push(Remark { entity: n.entity, what: "designed", text: UntrustedText::new("designed") });
     }
@@ -967,9 +967,21 @@ pub(crate) fn charge_texts(item: &PmiItem, meter: &mut Meter) -> Result<(), PmiE
         charge(n.name.as_ref())?;
         charge(n.text.as_ref())?;
     }
+    for r in &item.relations {
+        charge(r.name.as_ref())?;
+        charge(r.description.as_ref())?;
+    }
+    item.placements.iter().try_for_each(|p| charge(p.name.as_ref()))?;
     item.values.iter().try_for_each(|v| charge(v.name.as_ref()))?;
     let params = item.raw.iter().flat_map(|(_, p)| p);
-    params.filter_map(|p| text_of(Some(p))).try_for_each(|t| charge(Some(t)))
+    params.filter_map(|p| text_of(Some(p))).try_for_each(|t| charge(Some(t)))?;
+    // A result can repeat the type names, and looking for a part goes through all of them.
+    for t in item.types.iter().chain(item.notes.iter().flat_map(|n| &n.types)) {
+        meter.step(1)?;
+        let bytes = u64::try_from(t.as_str().len()).unwrap_or(u64::MAX);
+        meter.charge(TEXT_COST.saturating_mul(bytes).saturating_add(TEXT_COST))?;
+    }
+    Ok(())
 }
 
 /// Maps every dimension of `graph` within the default bounds. `file` is the SHA-256 of the file
@@ -1005,6 +1017,9 @@ pub fn map_dimensions_with(graph: &PmiGraph, file: &Digest, opts: &PmiOptions) -
             }
         }
         charge_texts(item, &mut meter)?;
+        if let Some(other) = with.unsupported.get(&item.entity).and_then(|o| graph.items.get(o)) {
+            charge_texts(other, &mut meter)?;
+        }
         match map(graph, &with, file, item) {
             Ok(Mapped::Characteristic(m)) => out.characteristics.push(*m),
             Ok(Mapped::Basic(b)) => out.basics.push(b),
