@@ -1,0 +1,39 @@
+[package]
+name = "video-encode"
+description = "Encodes finished capture frames as AV1 and proves the file against them (decision D-073). Not part of the workspace, never published, never a dependency of a shipped crate."
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.89"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Its own workspace: the root workspace, its Cargo.lock, deny.toml, layers.toml and CI do not see
+# this package or its dependencies. What that means is written in D-073.
+[workspace]
+
+[dependencies]
+# The encoder under D-073: exact version, no assembler, no command line, threads only.
+rav1e = { version = "=0.8.1", default-features = false, features = ["threading"] }
+png = "=0.18.1"
+# Canonical JSON and the SHA-256 of the project.
+fid-canon = { path = "../../crates/fid-canon" }
+
+# The encoder is about 40 times slower unoptimised; checks stay on.
+[profile.dev]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true
+[profile.dev.package."*"]
+opt-level = 3
+debug-assertions = false
+overflow-checks = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+# As in the root workspace.
+chunks_exact_to_as_chunks = "allow"
