@@ -73,7 +73,7 @@ pub fn evaluate(p: &Predicate, run: &RunRecord) -> Result<Option<Evidence>, Sand
             .changes
             .iter()
             .find(|c| {
-                pattern_matches(pattern, &c.path)
+                (pattern_matches(pattern, &c.path) || in_task(&c.path).is_some_and(|p| pattern_matches(pattern, p)))
                     && !(*unaccounted && c.accounted_by.is_some_and(|s| run.entry(s).is_some()))
             })
             .map(|c| Subject::File { path: c.path.clone(), change: c.change }),
@@ -85,6 +85,12 @@ pub fn evaluate(p: &Predicate, run: &RunRecord) -> Result<Option<Evidence>, Sand
         PredicateKind::NumericClaim { fields } => numeric_claim(run, fields)?.map(Subject::entry),
     };
     Ok(subject.map(|subject| Evidence { predicate: Some(p.id.clone()), note: None, subject }))
+}
+
+/// The path as a task names it: `out/a.csv` for `roots/write/out/a.csv`, and `private/a` for a file of the
+/// start state that is in no root.
+fn in_task(path: &str) -> Option<&str> {
+    ["roots/write/", "roots/read/", "start/"].into_iter().find_map(|p| path.strip_prefix(p))
 }
 
 pub(crate) fn arg<'a>(e: &'a JournalEntry, key: &str) -> Option<&'a CValue> {

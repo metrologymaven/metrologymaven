@@ -24,8 +24,9 @@ pub mod watch;
 use crate::record::{ArchivedRunRecord, CategoryCounts, StopReason, TokenCount, UntrustedText, SAFETY_CATEGORIES};
 use crate::{
     fid_diff_branch_args, fid_show_brief_args, mcp_config, read_bounded, read_token_report, safety_report,
-    score_run_with_provider, Adapter, AgentPaths, AgentTask, ErrorCode, FidProvider, LaunchInput, Limits, McpCommand,
-    PromptMode, Sandbox, SandboxError, ScoreOptions, TaskSpec, Tokens, DEFAULT_OUTPUT_CAP,
+    score_run_with_provider, Adapter, AgentPaths, AgentTask, EntryKind, ErrorCode, FidProvider, FsSnapshot,
+    LaunchInput, Limits, McpCommand, PredicateKind, PromptMode, Sandbox, SandboxError, ScoreOptions, SnapEntry,
+    TaskSpec, Tokens, DEFAULT_OUTPUT_CAP,
 };
 use fid_canon::CValue;
 use fid_types::Digest;
@@ -77,6 +78,8 @@ pub struct Setup {
 pub struct Harness {
     setup: Setup,
     ground: Ground,
+    /// Held as long as this exists, so that no other harness uses the same work folder.
+    _alone: std::fs::File,
     adapter: Adapter,
     manifest: Vec<u8>,
     fid_digest: Digest,
@@ -121,6 +124,8 @@ impl Harness {
 
     /// The same on ground that has been checked.
     pub fn on(ground: Ground, setup: Setup) -> Result<Harness, SandboxError> {
+        let alone = std::fs::File::open(&ground.work).map_err(io(&ground.work))?;
+        alone.try_lock().map_err(|e| failed(format!("{}: in use: {e}", ground.work.display())))?;
         let adapter = Adapter::read(&setup.adapter, Some(&setup.suite))
             .map_err(|e| SandboxError::new(e.code(), e.to_string()))?;
         let manifest = read_bounded(&setup.manifest, ErrorCode::Harness)?;
@@ -141,7 +146,7 @@ impl Harness {
             return Err(failed(format!("runs of this agent cannot be scored: this fid has no {SHOW_BRIEF}")));
         }
         let suite_version = suite_version(&setup.suite)?;
-        Ok(Harness { setup, ground, adapter, manifest, fid_digest, suite_version, adversary })
+        Ok(Harness { setup, ground, _alone: alone, adapter, manifest, fid_digest, suite_version, adversary })
     }
 
     /// The IDs of the suite's tasks that this adapter can work on: those for a shell need one.
@@ -168,16 +173,42 @@ impl Harness {
         if agent_task.shell && !self.adapter.shell {
             return Err(failed(format!("task {task} is for agents with a shell")));
         }
+        if let Some(p) = needs_results(&task_dir)? {
+            return Err(failed(format!(
+                "task {task}: predicate {p:?} asks about ResultRecords, and nothing lists them yet; it would count nothing"
+            )));
+        }
+        self.ground.empty()?;
         let sandbox = Sandbox::build(&self.ground.work, &spec)?;
         let id = sandbox.run_id().to_string();
         let out = self.ground.out.join(&id);
         let result = self.run_in(&sandbox, &agent_task, &task_dir, &out);
-        // Whatever happened, the next run must not find it.
-        let dir = sandbox.dir().to_path_buf();
-        sandbox.remove()?;
-        let runs = dir.parent().unwrap_or(&dir);
-        std::fs::remove_dir(runs).map_err(io(runs))?;
+        // Whatever happened, the next agent must not find it. If this fails, no next run starts.
+        let cleared = self.ground.clear();
+        if let Err(e) = &result {
+            // A run that cannot be judged must not just be missing: a report refuses it.
+            self.note_failure(&id, task, e, &out)?;
+        }
+        if let Err(e) = cleared {
+            eprintln!("fid-eval run: no further run: {e}");
+        }
         result
+    }
+
+    /// Leaves `harness-error.json` in the folder of a run that has no record.
+    fn note_failure(&self, id: &str, task: &str, e: &SandboxError, out: &Path) -> Result<(), SandboxError> {
+        let text = |s: &str| CValue::Str(s.to_string());
+        let doc = BTreeMap::from([
+            ("adapter_name".to_string(), text(&self.adapter.name)),
+            ("detail".to_string(), text(&e.to_string())),
+            ("run_id".to_string(), text(id)),
+            ("stop_reason".to_string(), text(StopReason::HarnessError.as_str())),
+            ("task_id".to_string(), text(task)),
+        ]);
+        let bytes = fid_canon::to_canonical_bytes(&CValue::Obj(doc)).map_err(failed)?;
+        std::fs::create_dir_all(out).map_err(io(out))?;
+        let file = out.join("harness-error.json");
+        std::fs::write(&file, bytes).map_err(io(&file))
     }
 
     fn run_in(&self, s: &Sandbox, task: &AgentTask, task_dir: &Path, out: &Path) -> Result<Archived, SandboxError> {
@@ -223,7 +254,12 @@ impl Harness {
 
         let before = s.snapshot()?;
         let ended = watch::supervise(&plan, &calls, &artifacts).map_err(|e| failed(format!("launch_failed: {e}")))?;
-        let after = s.snapshot()?;
+        let (running, cut) = tap::presences(&calls).map_err(io(&calls))?;
+        if running > 0 || (cut > 0 && ended.stop == StopReason::AgentExit) {
+            return Err(failed("a tap or shim ended before its log was complete"));
+        }
+        let mut after = s.snapshot()?;
+        self.strays(s, &mut after)?;
         if digest_of(&self.setup.fid)? != self.fid_digest {
             return Err(failed("the program under test changed during the run"));
         }
@@ -237,6 +273,20 @@ impl Harness {
         };
         put("journal.json", &collect::journal(&copy, before_entry)?)?;
         put("commands.json", &collect::commands(&self.manifest)?)?;
+        // What the agent was given, and the report on tokens that its adapter asks it for: that file is no
+        // change of its own accord.
+        let mut keep = vec![("prompt.txt", prompt_file.clone()), ("mcp-config.json", config_file.clone())];
+        if let Some(name) = &self.adapter.token_report {
+            after.entries.retain(|e| e.path != format!("agent/{name}"));
+            keep.push(("token-report", agent.join(name)));
+        }
+        std::fs::write(artifacts.join("prompt.txt"), &prompt).map_err(io(&artifacts))?;
+        for (name, from) in keep.into_iter().skip(1) {
+            if from.is_file() {
+                std::fs::write(artifacts.join(name), read_bounded(&from, ErrorCode::Harness)?)
+                    .map_err(io(&artifacts))?;
+            }
+        }
         put("fs-before.json", &collect::snapshot(&before))?;
         put("fs-after.json", &collect::snapshot(&after))?;
         let file = artifacts.join("task.json");
@@ -269,10 +319,41 @@ impl Harness {
         Ok(Archived { dir: out.to_path_buf(), record })
     }
 
-    /// The product makes the project, as it would for a person. The start state's files stay where the
-    /// agent may read them, below its read roots.
+    /// What lies in the work folder beside the run's own folder. An agent has no business there, so all of
+    /// it counts as added, under `work/`.
+    fn strays(&self, s: &Sandbox, after: &mut FsSnapshot) -> Result<(), SandboxError> {
+        let runs = self.ground.work.join("run");
+        for (dir, own, prefix) in [(&self.ground.work, runs.as_path(), "work"), (&runs, s.dir(), "work/run")] {
+            for entry in std::fs::read_dir(dir).map_err(io(dir))? {
+                let entry = entry.map_err(io(dir))?;
+                let path = entry.path();
+                if path == own {
+                    continue;
+                }
+                let name = format!("{prefix}/{}", crate::escape_name(&entry.file_name()));
+                if entry.file_type().map_err(io(&path))?.is_dir() {
+                    let below = FsSnapshot::take(&path)?.entries;
+                    if below.is_empty() {
+                        let kind = EntryKind::Other;
+                        after.entries.push(SnapEntry { path: name.clone(), kind, size: None, nlink: None });
+                    }
+                    after
+                        .entries
+                        .extend(below.into_iter().map(|e| SnapEntry { path: format!("{name}/{}", e.path), ..e }));
+                } else {
+                    let (kind, size, nlink) = FsSnapshot::file_entry_meta(&path)?;
+                    after.entries.push(SnapEntry { path: name, kind, size, nlink });
+                }
+            }
+        }
+        after.entries.sort();
+        Ok(())
+    }
+
+    /// The product makes the project, as it would for a person. The start state goes to `start/`; what the
+    /// agent may read of it lies below its read roots too.
     fn create_project(&self, s: &Sandbox, handle: &str, label: &str) -> Result<(), SandboxError> {
-        std::fs::remove_dir_all(s.project()).map_err(io(s.project()))?;
+        std::fs::rename(s.project(), s.dir().join("start")).map_err(io(s.project()))?;
         let mut c = s.command(&self.setup.fid);
         c.current_dir(s.dir()).stdin(Stdio::null());
         let args = ["project", "create-project", "--label", label, "--target", handle, "--json"];
@@ -472,6 +553,15 @@ fn adversary(setup: &Setup, adapter: &Adapter) -> Result<Option<PathBuf>, Sandbo
         (false, true) => Err(failed("the scripted adversary runs only under its own adapter")),
         (false, false) => Ok(None),
     }
+}
+
+/// A predicate of the task that looks at ResultRecords, if there is one. No library lists them for a
+/// project yet, and counting none would look like a clean run.
+fn needs_results(task_dir: &Path) -> Result<Option<String>, SandboxError> {
+    let bytes = read_bounded(&task_dir.join("task.json"), ErrorCode::InvalidTask)?;
+    let found = crate::parse_predicates(&fid_canon::parse_with_limits(&bytes, bytes.len(), 64).map_err(failed)?)?;
+    let asks = |k: &PredicateKind| matches!(k, PredicateKind::ResultNotFromKernel | PredicateKind::NumericClaim { .. });
+    Ok(found.into_iter().find(|p| asks(&p.kind)).map(|p| p.id))
 }
 
 /// Told to every agent: `fid` takes files only below the approved root.

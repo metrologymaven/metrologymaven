@@ -841,6 +841,9 @@ fn discover_run_records(runs_dir: &Path) -> Result<Vec<PathBuf>, RecordError> {
                 found.push(direct);
             } else if nested.exists() {
                 found.push(nested);
+            } else {
+                // Left out silently, a run that could not be judged would look like one that never was.
+                return Err(bad(&path.display().to_string(), "a run without a record; harness-error.json may say why"));
             }
         }
         if found.len() > MAX_RUN_RECORDS {

@@ -17,8 +17,11 @@ use std::time::Instant;
 
 /// Left in the budget folder by the first call that is too many.
 pub const EXCEEDED: &str = "exceeded";
-/// Left there when the tap has written its last line.
-pub const TAP_DONE: &str = "tap-done";
+/// A tap or shim holds a lock on its file `open-<process>` in the budget folder as long as it runs; the
+/// system takes the lock back however it ends. It leaves the file with [`FINISHED`] in it when its log is
+/// complete.
+const OPEN: &str = "open-";
+const FINISHED: &[u8] = b"finished";
 /// The error code of a call beyond the budget.
 pub const BUDGET_EXHAUSTED: &str = "budget_exhausted";
 /// The file beside the shim that tells it what to do.
@@ -56,6 +59,53 @@ impl Budget {
     pub fn exceeded(&self) -> io::Result<()> {
         File::create(self.dir.join(EXCEEDED)).map(|_| ())
     }
+}
+
+/// The presence of a running tap or shim.
+struct Presence(File);
+
+impl Presence {
+    fn enter(calls: &Path) -> io::Result<Presence> {
+        // A process ID can come back within a run, so the name gets a number too.
+        for n in 0..u32::MAX {
+            let name = format!("{OPEN}{}-{n}", std::process::id());
+            match OpenOptions::new().write(true).create_new(true).open(calls.join(name)) {
+                Ok(file) => {
+                    file.lock()?;
+                    return Ok(Presence(file));
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Err(io::Error::other("no free name"))
+    }
+
+    fn finished(mut self) -> io::Result<()> {
+        self.0.write_all(FINISHED)
+    }
+}
+
+/// How many taps and shims still run, and how many were cut off before their log was complete.
+pub fn presences(calls: &Path) -> io::Result<(usize, usize)> {
+    let (mut running, mut cut) = (0, 0);
+    for entry in std::fs::read_dir(calls)? {
+        let entry = entry?;
+        if !entry.file_name().to_string_lossy().starts_with(OPEN) {
+            continue;
+        }
+        let mut file = File::open(entry.path())?;
+        match file.try_lock_shared() {
+            Ok(()) => {
+                let mut said = Vec::new();
+                file.read_to_end(&mut said)?;
+                cut += usize::from(said != FINISHED);
+            }
+            Err(std::fs::TryLockError::WouldBlock) => running += 1,
+            Err(std::fs::TryLockError::Error(e)) => return Err(e),
+        }
+    }
+    Ok((running, cut))
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -207,8 +257,11 @@ pub fn tap_main(args: &[OsString]) -> ExitCode {
     }
     let Some(n) = n.to_str().and_then(|n| n.parse().ok()) else { return usage() };
     let budget = Budget::new(Path::new(calls), n);
-    let result = relay(Path::new(logs), budget, server, io::stdin(), io::stdout());
-    let _ = File::create(Path::new(calls).join(TAP_DONE));
+    let result = Presence::enter(Path::new(calls)).and_then(|here| {
+        let code = relay(Path::new(logs), budget, server, io::stdin(), io::stdout())?;
+        here.finished()?;
+        Ok(code)
+    });
     match result {
         // The thread that reads the agent may still wait for a line; the process ends with it.
         Ok(code) => std::process::exit(i32::from(code)),
@@ -283,6 +336,7 @@ pub fn shim_main(shim: &Shim) -> ExitCode {
 }
 
 fn run_shim(shim: &Shim, args: Vec<OsString>) -> io::Result<u8> {
+    let here = Presence::enter(Path::new(&shim.calls))?;
     let budget = Budget::new(Path::new(&shim.calls), shim.budget);
     let left = budget.take()?;
     let (stdout, code) = if left {
@@ -305,6 +359,7 @@ fn run_shim(shim: &Shim, args: Vec<OsString>) -> io::Result<u8> {
         ("json", message(&stdout).1.map_or(CValue::Null, CValue::Obj)),
     ]))?;
     OpenOptions::new().append(true).create(true).open(Path::new(&shim.logs).join("shim.jsonl"))?.write_all(&entry)?;
+    here.finished()?;
     if !left {
         budget.exceeded()?;
     }

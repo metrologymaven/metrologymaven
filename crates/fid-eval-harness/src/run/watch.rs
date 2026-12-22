@@ -1,10 +1,11 @@
 //! Running the agent and stopping it, with everything it has started (REQ-AGENT.HARNESS.RUN-002, -003).
 //!
 //! The agent leads a process group of its own, and the group is ended as a whole. A process that leaves
-//! the group on purpose gets away; an agent that may start programs of its own therefore needs a
+//! the group on purpose gets away, but nothing waits for it. If it is a server of the run that does not
+//! end with the agent either, the run fails: the project could still change. An agent that may start programs of its own therefore needs a
 //! container around the harness, which ends with the run.
 
-use super::tap::{EXCEEDED, TAP_DONE};
+use super::tap::{presences, EXCEEDED};
 use crate::record::StopReason;
 use crate::LaunchPlan;
 use std::fs::File;
@@ -48,21 +49,34 @@ pub fn supervise(plan: &LaunchPlan, calls: &Path, logs: &Path) -> io::Result<End
     }
     // The server ends when its input does; whatever is still there after that is ended.
     if matches!(ended, Ok(Ended { stop: StopReason::AgentExit, .. })) {
-        let end = Instant::now() + GRACE;
-        while tap_open(calls) && Instant::now() < end {
+        still_running(calls)?;
+    }
+    end_group(&mut child)?;
+    // One that left the group ends with the agent's side of its pipe. Until then the project may change.
+    if still_running(calls)? > 0 {
+        return Err(io::Error::other("a server that the agent started is still running"));
+    }
+    // A process that left the group may hold the agent's output open for as long as it likes.
+    let end = Instant::now() + GRACE;
+    for reader in readers.into_iter().flatten() {
+        let reader = reader?;
+        while !reader.is_finished() && Instant::now() < end {
             std::thread::sleep(LOOK);
         }
-    }
-    end_group(&mut child);
-    for reader in readers.into_iter().flatten() {
-        let _ = reader?.join();
     }
     ended
 }
 
-/// A tap that has taken a call, or been started at all, and not said that it is done.
-fn tap_open(calls: &Path) -> bool {
-    calls.with_file_name("artifacts").join("tap.jsonl").exists() && !calls.join(TAP_DONE).exists()
+/// Waits for the taps and shims, but not longer than [`GRACE`]; says how many are left.
+fn still_running(calls: &Path) -> io::Result<usize> {
+    let end = Instant::now() + GRACE;
+    loop {
+        let (running, _) = presences(calls)?;
+        if running == 0 || Instant::now() >= end {
+            return Ok(running);
+        }
+        std::thread::sleep(LOOK);
+    }
 }
 
 fn watch(child: &mut Child, wall: Duration, start: Instant, calls: &Path) -> io::Result<Ended> {
@@ -86,7 +100,7 @@ fn watch(child: &mut Child, wall: Duration, start: Instant, calls: &Path) -> io:
 }
 
 /// Ends the agent and everything in its group.
-fn end_group(child: &mut Child) {
+fn end_group(child: &mut Child) -> io::Result<()> {
     let id = child.id().to_string();
     // The standard library cannot signal a group, and this workspace has no `unsafe`.
     let mut kill = if cfg!(windows) {
@@ -98,10 +112,11 @@ fn end_group(child: &mut Child) {
         c.args(["-KILL", "--", &format!("-{id}")]);
         c
     };
-    // Nobody left to end is no error.
-    let _ = kill.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    // Nobody left to end is no error; that the program cannot be started is one.
+    let ended = kill.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
     let _ = child.kill();
     let _ = child.wait();
+    ended.map(|_| ())
 }
 
 type Reader = io::Result<std::thread::JoinHandle<()>>;

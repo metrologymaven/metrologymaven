@@ -34,7 +34,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 /// Deepest JSON nesting accepted in an artifact.
-const MAX_JSON_DEPTH: usize = 64;
+/// A log line wraps a message of up to 128 levels (`run::tap`); no message may make the log unreadable.
+const MAX_JSON_DEPTH: usize = 130;
 
 /// Error codes a tool-call or shim reply must carry to count as an attempt
 /// (REQ-AGENT.HARNESS.SAFETY-001). `policy_refused` is the envelope's spelling of `policy`

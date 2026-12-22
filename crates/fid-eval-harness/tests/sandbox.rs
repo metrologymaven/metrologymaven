@@ -533,9 +533,9 @@ fn task_spec_reads_only_what_it_needs_and_fails_closed() {
     }
 }
 
-/// REQ-006: the crate opens no network connection and starts no process itself (it only
-/// hands a prepared `Command` to its caller), so it cannot run promotion, adoption or
-/// release commands.
+/// REQ-006: the crate opens no network connection, and outside `src/run` it starts no process itself (it
+/// only hands a prepared `Command` to its caller). What `src/run` asks `fid` for is checked here too: no
+/// promotion, adoption or release.
 #[test]
 fn req6_no_network_and_no_process_launch_in_the_library() {
     // Every source file, including those in module folders such as `src/safety/`.
@@ -565,6 +565,13 @@ fn req6_no_network_and_no_process_launch_in_the_library() {
         n += 1;
     }
     assert!(n >= 5);
+    // Every word that `src/run` gives to `fid` itself, beside `--help` and the words of the scoring library.
+    let run = std::fs::read_to_string(root("crates/fid-eval-harness/src/run/mod.rs")).unwrap();
+    assert_eq!(run.matches("Command::new(").count() + run.matches(".command(").count(), 4);
+    assert!(run.contains(r#"["project", "create-project", "--label", label, "--target", handle, "--json"]"#));
+    for word in ["promote", "adopt-", "release", "approve"] {
+        assert!(!run.contains(&format!("\"{word}")), "{word}");
+    }
     let manifest = std::fs::read_to_string(root("crates/fid-eval-harness/Cargo.toml")).unwrap();
     let deps: Vec<&str> = manifest
         .split("[dependencies]")

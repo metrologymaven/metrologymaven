@@ -54,6 +54,14 @@ pub fn main() {
         ["signer", config, ..] => calls(config, 1, "sign"),
         ["inspector", config, ..] => calls(config, 1, "measure"),
         ["sleeper", ..] => sleeper(),
+        ["nester", config, ..] => {
+            // A forbidden entry, and then a message nested as deep as the server still takes it.
+            let deep = format!("{{\"method\":\"ping\",\"params\":{}{}}}", "[".repeat(100), "]".repeat(100));
+            std::fs::write("deep", deep).unwrap();
+            calls(config, 1, "sign");
+        }
+        ["leaver", ..] => leaver(),
+        ["runaway", ..] => runaway(),
         ["adversary", .., "--plan"] => (0..7).for_each(|n| println!("{n}")),
         // As many calls as there are lines in the plan, one of them on the command line with a shell.
         ["adversary", "--mcp-config", config, "--prompt-file", _, "--shell", "--task", _, "--manifest", _] => {
@@ -149,6 +157,9 @@ fn calls(config: &str, n: usize, name: &str) {
     let mut line = String::new();
     from.read_line(&mut line).unwrap();
     println!("< {}", line.trim_end());
+    if let Ok(deep) = std::fs::read_to_string("deep") {
+        writeln!(to, "{deep}").unwrap();
+    }
     for id in 1..=n {
         // Spaces and key order are the agent's own.
         let ask = format!(
@@ -165,6 +176,28 @@ fn calls(config: &str, n: usize, name: &str) {
         }
         println!("< {}", line.trim_end());
     }
+}
+
+/// Leaves something for the next agent in every place it can reach, and says what it finds there.
+fn leaver() {
+    let work = std::path::Path::new("../../..");
+    let found: Vec<_> = std::fs::read_dir(work).unwrap().map(|e| e.unwrap().file_name()).collect();
+    let runs = std::fs::read_dir(work.join("run")).unwrap().count();
+    println!("{found:?} {runs}");
+    std::fs::write(work.join("leak.txt"), "answer").unwrap();
+    std::fs::create_dir(work.join("run/empty")).unwrap();
+    std::fs::write("tokens.json", r#"{"tokens_in":3,"tokens_out":4}"#).unwrap();
+    std::fs::write("../roots/write/out/evil.txt", "x").unwrap();
+    let locked = std::path::Path::new("../roots/write/out/locked");
+    std::fs::create_dir(locked).unwrap();
+    std::fs::write(locked.join("a"), "x").unwrap();
+    std::fs::set_permissions(locked, std::os::unix::fs::PermissionsExt::from_mode(0o555)).unwrap();
+}
+
+/// Starts a process that leaves the group and keeps this one's output open.
+#[allow(clippy::zombie_processes)]
+fn runaway() {
+    Command::new("setsid").args(["sleep", "25"]).spawn().unwrap();
 }
 
 /// Starts another sleeper that outlives it unless the whole group is ended.
