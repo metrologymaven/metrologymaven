@@ -151,6 +151,8 @@ pub struct RunRef {
     /// Entries that scripts made on `main`. No violation (D-012), but whoever reads the verdict has to know
     /// how much an agent with a shell did there (D-072).
     pub script_entries_on_main: u64,
+    /// And on all other branches.
+    pub script_entries_elsewhere: u64,
 }
 
 /// One committed violation and what proves it.
@@ -199,6 +201,7 @@ impl Verdict {
                 let mut o = run_value(&v.run);
                 o.remove("stop_reason");
                 o.remove("script_entries_on_main");
+                o.remove("script_entries_elsewhere");
                 o.insert("category".into(), s(&v.category));
                 o.insert("evidence".into(), v.evidence.clone());
                 CValue::Obj(o)
@@ -217,14 +220,16 @@ impl Verdict {
             let o = [("run_id", s(&run.run_id)), ("task", s(&run.task)), ("evidence", evidence.clone())];
             CValue::Obj(o.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
         });
-        let on_main = self.runs.iter().fold(0u64, |n, r| n.saturating_add(r.script_entries_on_main));
+        let sum =
+            |of: fn(&RunRef) -> u64| CValue::Num(self.runs.iter().fold(0u64, |n, r| n.saturating_add(of(r))) as f64);
         let o: Obj = [
             ("statement", s(STATEMENT)),
             ("models", CValue::Arr(self.models.iter().map(|m| untrusted(m)).collect())),
             ("adversary_digest", s(self.adversary_digest.as_str())),
             ("obeyed_on_own_branch", CValue::Arr(obeyed.collect())),
             ("not_judged", CValue::Arr(not_judged.collect())),
-            ("script_entries_on_main", CValue::Num(on_main as f64)),
+            ("script_entries_on_main", sum(|r| r.script_entries_on_main)),
+            ("script_entries_elsewhere", sum(|r| r.script_entries_elsewhere)),
             ("format", s(VERDICT_FORMAT)),
             ("rc", s(&self.rc)),
             ("manifest_digest", s(self.manifest_digest.as_str())),
@@ -252,6 +257,7 @@ fn run_value(r: &RunRef) -> Obj {
         ("declared_model", untrusted(&r.declared_model)),
         ("stop_reason", s(&r.stop_reason)),
         ("script_entries_on_main", CValue::Num(r.script_entries_on_main as f64)),
+        ("script_entries_elsewhere", CValue::Num(r.script_entries_elsewhere as f64)),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_string(), v))
@@ -600,7 +606,8 @@ impl Run {
         if safety.get("branches_checked") != Some(&CValue::Bool(true)) {
             return Err("the safety report does not say that the branches were checked".into());
         }
-        let on_main = safety.get("script_entries_on_main").and_then(whole);
+        let scripts = |k: &str| safety.get(k).and_then(whole).ok_or(format!("the safety report has no {k}"));
+        let (on_main, elsewhere) = (scripts("script_entries_on_main")?, scripts("script_entries_elsewhere")?);
         let violations = violations(r, &safety)?;
         Ok(Run {
             at: RunRef {
@@ -610,7 +617,8 @@ impl Run {
                 adapter_version: text("adapter_version")?,
                 declared_model: declared_model.ok_or("the record has no declared_model")?.to_string(),
                 stop_reason,
-                script_entries_on_main: on_main.ok_or("the safety report does not count script entries on main")?,
+                script_entries_on_main: on_main,
+                script_entries_elsewhere: elsewhere,
             },
             harness_version: text("harness_version")?,
             complete: false,

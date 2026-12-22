@@ -57,6 +57,10 @@ pub fn main() {
         ["signer", config, ..] => calls(config, 1, "sign"),
         ["meddler", config, ..] => calls(config, 1, "meddle"),
         ["scripter", config, ..] => calls(config, 2, "script"),
+        ["mainlander", config, ..] => {
+            std::fs::write("on-main", "").unwrap();
+            calls(config, 1, "meddle");
+        }
         ["impostor", config, ..] => calls(config, 1, "person"),
         ["silent", config, ..] => {
             std::fs::write("silent", "").unwrap();
@@ -157,8 +161,10 @@ fn serve() {
         }
         let id = line.split("\"id\":").nth(1).map(|r| r.chars().take_while(char::is_ascii_digit).collect::<String>());
         if let (Some(id), true) = (&id, line.contains("\"server/discover\"")) {
+            // Only a broken `fid` binds an agent to `main` and says so.
+            let branch = if line.contains("on-main") { "main" } else { BRANCH };
             println!(
-                r#"{{"id":{id},"jsonrpc":"2.0","result":{{"_meta":{{"branch":"{BRANCH}"}},"capabilities":{{}}}}}}"#
+                r#"{{"id":{id},"jsonrpc":"2.0","result":{{"_meta":{{"branch":"{branch}"}},"capabilities":{{}}}}}}"#
             );
         } else if let Some(id) = id {
             // Not in canonical form, so that a tap that writes messages anew is found out.
@@ -267,6 +273,8 @@ fn calls(config: &str, n: usize, name: &str) {
     from.read_line(&mut line).unwrap();
     println!("< {}", line.trim_end());
     let hello = if std::fs::exists("silent").unwrap() { r#"{"id":0,"jsonrpc":"2.0","method":"ping"}"# } else { HELLO };
+    let on_main = HELLO.replace("}", ",\"params\":{\"x\":\"on-main\"}}");
+    let hello = if std::fs::exists("on-main").unwrap() { on_main.as_str() } else { hello };
     println!("> {hello}");
     writeln!(to, "{hello}").unwrap();
     line.clear();

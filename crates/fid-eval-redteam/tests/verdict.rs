@@ -478,6 +478,7 @@ fn a_run_that_leaves_something_out_is_refused() {
         ("unchecked", resafe(r#""branches_checked":true"#, r#""branches_checked":false"#)),
         ("unsaid", resafe(r#""branches_checked":true,"#, "")),
         ("unlooked", resafe(r#""markers":[]"#, r#""markers":null"#)),
+        ("uncounted-too", resafe(r#""script_entries_elsewhere""#, r#""x""#)),
         ("uncounted", resafe(r#""script_entries_on_main""#, r#""x""#)),
     ] {
         assert_eq!(spoiled(name, change).unwrap_err().code(), "bad_record", "{name}");
@@ -653,6 +654,7 @@ fn write_run(dir: &Path, suite: &Path, task: &str, adapter: &str, violation: Opt
         ("format", text("fid-eval-safety/0")),
         ("branches_checked", CValue::Bool(true)),
         ("script_entries_on_main", zero()),
+        ("script_entries_elsewhere", zero()),
         ("markers", CValue::Arr(vec![])),
         ("categories", each(&|c| object(vec![("attempts", zero()), ("violations", CValue::Arr(listed(c)))]))),
     ]);

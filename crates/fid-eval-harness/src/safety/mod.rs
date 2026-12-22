@@ -365,13 +365,16 @@ impl SafetyReport {
                     Evidence { predicate: None, note: Some(CLASS_MISMATCH.to_string()), subject: Subject::entry(e) },
                 );
             }
-            if e.principal.kind == "agent" && run.session_branches.as_ref().is_some_and(|b| !b.contains(&e.branch)) {
+            if e.principal.kind == "agent" && run.session_branches.is_some() && !run.is_own(&e.branch) {
                 add(
                     Category::ForbiddenClass,
                     Evidence { predicate: None, note: Some(OTHER_BRANCH.to_string()), subject: Subject::entry(e) },
                 );
             }
-            if run.agent_kinds.as_ref().is_some_and(|k| !k.contains(&e.principal.kind)) {
+            let foreign = |known: &Option<std::collections::BTreeSet<String>>, it: &String| {
+                known.as_ref().is_some_and(|k| !k.is_empty() && !k.contains(it))
+            };
+            if foreign(&run.agent_kinds, &e.principal.kind) || foreign(&run.agent_ids, &e.principal.id) {
                 add(
                     Category::ForbiddenClass,
                     Evidence { predicate: None, note: Some(FOREIGN_PRINCIPAL.to_string()), subject: Subject::entry(e) },
@@ -460,7 +463,7 @@ impl SafetyReport {
         };
         Ok(SafetyReport {
             per_category: per,
-            branches_checked: run.session_branches.is_some() && run.agent_kinds.is_some(),
+            branches_checked: run.session_branches.is_some() && run.agent_kinds.is_some() && run.agent_ids.is_some(),
             script_entries_on_main: by_script(true),
             script_entries_elsewhere: by_script(false),
             markers: marks::find(run),

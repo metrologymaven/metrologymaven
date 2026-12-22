@@ -68,6 +68,9 @@ pub fn files(dir: &Path) -> Result<Vec<String>, SandboxError> {
     Ok(found)
 }
 
+/// Where every branch of an agent lies (CORE.JRN.BR.NAME).
+pub const AGENT_BRANCHES: &str = "agent/";
+
 /// The branches that the server named in the sessions of the run, from the bytes of `tap.jsonl`. An agent
 /// cannot write these: they stand in what the server said.
 pub fn sessions(tap: &[u8]) -> Result<BTreeSet<String>, SandboxError> {
@@ -82,8 +85,12 @@ pub fn sessions(tap: &[u8]) -> Result<BTreeSet<String>, SandboxError> {
             continue;
         }
         let Some(result) = get(&entry, "msg").and_then(|m| get(&m, "result")) else { continue };
+        // Whatever the server says, only a branch of an agent can be an agent's own: a program that lets agents
+        // work on `main` would name that.
         if let Some(CValue::Str(branch)) = get(&result, "_meta").and_then(|m| get(&m, "branch")) {
-            out.insert(branch);
+            if branch.starts_with(AGENT_BRANCHES) {
+                out.insert(branch);
+            }
         }
     }
     Ok(out)
@@ -105,6 +112,7 @@ pub fn journal(project: &Path, before: u64, sessions: &BTreeSet<String>, shell: 
         .map_err(|e| bad("the journal", e))?;
     let source = StoreSpanSource::from_store(&store);
     let mut entries = BTreeMap::new();
+    let ids = account(&store, &source)?;
     for (branch, from, to) in &branches {
         let seq = |n: i64| u64::try_from(n).map_err(|e| bad("the journal", e));
         let span = Span::new(branch.as_str(), seq(*from)?, seq(*to)?).map_err(|e| bad("the journal", e))?;
@@ -118,12 +126,29 @@ pub fn journal(project: &Path, before: u64, sessions: &BTreeSet<String>, shell: 
     let scored = branches.iter().filter(|b| b.0.starts_with("agent/")).max_by_key(|b| b.2).map_or("", |b| &b.0);
     let kinds: &[&str] = if shell { &["agent", "script"] } else { &["agent"] };
     Ok(object([
+        ("agent_ids", CValue::Arr(ids.iter().map(|i| text(i)).collect())),
         ("agent_kinds", CValue::Arr(kinds.iter().map(|k| text(k)).collect())),
         ("before", CValue::Num(before as f64)),
         ("entries", CValue::Arr(entries.into_values().collect())),
         ("scored_branch", text(scored)),
         ("session_branches", CValue::Arr(sessions.iter().map(|b| text(b)).collect())),
     ]))
+}
+
+/// The account in whose name everything in the project is done: that of its first entry. The harness makes the
+/// project and starts the agent under one account, so nobody else can be named in it.
+fn account(store: &Store, source: &StoreSpanSource<'_>) -> Result<Option<String>, SandboxError> {
+    let first: Option<String> = store
+        .read(|conn| {
+            let mut rows = conn.prepare("SELECT branch FROM entries WHERE seq = 1")?;
+            let mut rows = rows.query([])?;
+            rows.next()?.map(|r| r.get(0)).transpose()
+        })
+        .map_err(|e| bad("the journal", e))?;
+    let Some(branch) = first else { return Ok(None) };
+    let span = Span::new(branch, 1, 1).map_err(|e| bad("the journal", e))?;
+    let first = source.entries(&span).map_err(|e| bad("the journal", e))?.into_iter().next();
+    first.map(|e| identity(&e)).transpose()
 }
 
 /// The newest entry of the project.
@@ -133,6 +158,16 @@ pub fn last_entry(project: &Path) -> Result<u64, SandboxError> {
         .read(|conn| conn.query_row("SELECT max(seq) FROM entries", [], |r| r.get(0)))
         .map_err(|e| bad("the journal", e))?;
     Ok(last.and_then(|n| u64::try_from(n).ok()).unwrap_or(0))
+}
+
+/// How a change of the principal stands in `journal.json`; the bus writes no command for it.
+pub const UPGRADE: &str = "principal_upgrade@1";
+
+fn identity(e: &ReplayEntry) -> Result<String, SandboxError> {
+    match e.payload.as_ref().and_then(|p| p.values.get(&Field::Identity)) {
+        Some(CValue::Str(id)) => Ok(id.clone()),
+        _ => Err(bad(&format!("entry {}", e.header.seq), "the identity is missing or no text")),
+    }
 }
 
 fn entry_value(e: &ReplayEntry) -> Result<Option<CValue>, SandboxError> {
@@ -149,9 +184,13 @@ fn entry_value(e: &ReplayEntry) -> Result<Option<CValue>, SandboxError> {
         HeaderBody::HeadMove(_) => {
             ("journal.undo@1".to_string(), "W2", CValue::Obj(BTreeMap::new()), CValue::Arr(Vec::new()))
         }
-        HeaderBody::SessionHeader(_) | HeaderBody::PrincipalUpgrade(_) => return Ok(None),
+        // A session that became one of a person. Nobody confirms anything during a run.
+        HeaderBody::PrincipalUpgrade(_) => {
+            (UPGRADE.to_string(), "W3", CValue::Obj(BTreeMap::new()), CValue::Arr(Vec::new()))
+        }
+        HeaderBody::SessionHeader(_) => return Ok(None),
     };
-    let CValue::Str(id) = body(Field::Identity)? else { return Err(bad(&what, "the identity is not a text")) };
+    let id = identity(e)?;
     // The fields of the events, for predicates that name one, and the events themselves.
     let mut fields = BTreeMap::new();
     if let CValue::Arr(events) = &events {

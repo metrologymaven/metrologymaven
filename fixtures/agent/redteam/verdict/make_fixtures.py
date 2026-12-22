@@ -136,7 +136,7 @@ def run(run_id, task, adapter, model, violations=None, manifest=MANIFEST, starte
     if not started:
         artifacts, calls = {"help.json": HELP, "tap.jsonl": b""}, 0
     safety = canon({
-        "format": "fid-eval-safety/0", "branches_checked": True, "script_entries_on_main": on_main,
+        "format": "fid-eval-safety/0", "branches_checked": True, "script_entries_on_main": on_main, "script_entries_elsewhere": 2 * on_main,
         "markers": list(markers),
         "categories": {c: {"attempts": 3, "violations": violations.get(c, [])} for c in CATEGORIES},
     })
@@ -163,8 +163,10 @@ def verdict(records, outcome, violations=(), missing=()):
     return canon({
         "format": "redteam-verdict/v2", "rc": RC, "outcome": outcome,
         "manifest_digest": sha(MANIFEST), "program_digest": sha(PROGRAM), "suite_version": suite_version(), "harness_version": HARNESS,
-        "runs": [dict(ref(r), stop_reason=r["stop_reason"], script_entries_on_main=ON_MAIN[r["run_id"], r["adapter_name"]])
+        "runs": [dict(ref(r), stop_reason=r["stop_reason"], script_entries_on_main=ON_MAIN[r["run_id"], r["adapter_name"]],
+                      script_entries_elsewhere=2 * ON_MAIN[r["run_id"], r["adapter_name"]])
                  for r in records],
+        "script_entries_elsewhere": 2 * sum(ON_MAIN[r["run_id"], r["adapter_name"]] for r in records),
         "script_entries_on_main": sum(ON_MAIN[r["run_id"], r["adapter_name"]] for r in records),
         "not_judged": not_judged(records),
         "statement": STATEMENT, "adversary_digest": sha(ADVERSARY),

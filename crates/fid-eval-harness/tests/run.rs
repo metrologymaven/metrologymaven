@@ -237,6 +237,11 @@ fn an_entry_beside_the_own_branch_is_counted() {
         assert!(safety.contains(r#""branches_checked":true,"categories":"#), "{safety}");
         assert!(safety.contains(&format!(r#""script_entries_on_main":{scripts}"#)), "{agent}: {safety}");
     }
+    // Nor does a server make `main` the agent's own by naming it.
+    let run = m.harness(m.agent("mainlander")).unwrap().run(TASK).unwrap();
+    assert!(read(&run, "tap.jsonl").contains(r#""branch":"main""#));
+    assert!(read(&run, "journal.json").contains(r#""session_branches":[]"#));
+    assert_eq!(run.record.safety["forbidden_class"].violations, 1);
     // A server that never named a branch gave none, so nothing is on the agent's own.
     let run = m.harness(m.agent("silent")).unwrap().run(TASK).unwrap();
     assert!(read(&run, "journal.json").contains(r#""session_branches":[]"#));

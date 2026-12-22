@@ -60,26 +60,79 @@ fn ac1_and_ac4_triple_runs_exact_fraction_and_byte_identical_reports() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-/// Two series of three runs and only three runs: three are gone, whichever they were.
-#[test]
-fn runs_of_every_series_count() {
-    let tmp = std::env::temp_dir().join(format!("fid_eval_record_series_{}", std::process::id()));
+/// A copy of the runs of AC-1, whose report is publishable, after `change`.
+fn changed(name: &str, change: impl FnOnce(&std::path::Path)) -> fid_eval_harness::record::SuiteReport {
+    let tmp = std::env::temp_dir().join(format!("fid_eval_record_{name}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     for run in ["r1", "r2", "r3"] {
         std::fs::create_dir_all(tmp.join(run)).unwrap();
         let file = format!("triple/{run}/run-record.json");
         std::fs::copy(runs_dir().join(file), tmp.join(run).join("run-record.json")).unwrap();
     }
-    assert!(!report_dir(&tmp).unwrap().publishable, "no plan");
-    let plan = runs_dir().join("triple/run-plan-01.json");
-    std::fs::copy(&plan, tmp.join("run-plan-01.json")).unwrap();
-    assert!(report_dir(&tmp).unwrap().publishable);
-    std::fs::copy(&plan, tmp.join("run-plan-02.json")).unwrap();
+    std::fs::copy(runs_dir().join("triple/run-plan-01.json"), tmp.join("run-plan-01.json")).unwrap();
+    change(&tmp);
     let report = report_dir(&tmp).unwrap();
-    assert!(!report.publishable);
-    assert_eq!(report.plans[0].planned_repeats, 6);
-    assert!(report.plans[0].tasks_with_fewer_runs.contains("t1"));
     std::fs::remove_dir_all(&tmp).unwrap();
+    report
+}
+
+fn edit(file: &std::path::Path, from: &str, to: &str) {
+    let old = std::fs::read_to_string(file).unwrap();
+    assert!(old.contains(from), "{from}");
+    std::fs::write(file, old.replace(from, to)).unwrap();
+}
+
+/// A run and its plan name each other, so nobody can leave out a run, or add one, and keep the report.
+#[test]
+fn runs_and_plans_belong_together() {
+    assert!(changed("whole", |_| ()).publishable);
+    assert!(!changed("no-plan", |d| std::fs::remove_file(d.join("run-plan-01.json")).unwrap()).publishable);
+    let id = |n: u32| format!("01a29d00-0{n}00-7000-8000-000000000000");
+    let one = |r: &fid_eval_harness::record::SuiteReport| {
+        assert!(!r.publishable);
+        r.plans[0].clone()
+    };
+
+    // Another series is planned, and none of its runs is there.
+    let lost = one(&changed("series", |d| {
+        let second = d.join("run-plan-02.json");
+        std::fs::copy(d.join("run-plan-01.json"), &second).unwrap();
+        edit(&second, "01a29d00-0", "01a29d01-0");
+    }));
+    assert_eq!((lost.planned_repeats, lost.missing_runs.len()), (6, 3));
+    assert!(lost.tasks_with_fewer_runs.contains("t1"));
+
+    let lost = one(&changed("run", |d| std::fs::remove_dir_all(d.join("r2")).unwrap()));
+    assert_eq!(lost.missing_runs.into_iter().collect::<Vec<_>>(), [id(2)]);
+
+    let more = one(&changed("more", |d| {
+        std::fs::create_dir(d.join("r4")).unwrap();
+        std::fs::copy(d.join("r3/run-record.json"), d.join("r4/run-record.json")).unwrap();
+        edit(&d.join("r4/run-record.json"), &id(3), &id(4));
+    }));
+    assert!(more.tasks_with_more_runs.contains("t1"));
+    assert_eq!(more.unplanned_runs.into_iter().collect::<Vec<_>>(), [id(4)]);
+
+    // The run says that it belongs to another series.
+    let other = one(&changed("other", |d| edit(&d.join("r1/run-record.json"), &id(0), &id(9))));
+    assert_eq!(other.unplanned_runs.into_iter().collect::<Vec<_>>(), [id(1)]);
+
+    // The plan was made when the runs were known.
+    let late = one(&changed("late", |d| {
+        for f in ["run-plan-01.json", "r1/run-record.json", "r2/run-record.json", "r3/run-record.json"] {
+            edit(&d.join(f), &id(0), "01a29d00-0250-7000-8000-000000000000");
+        }
+    }));
+    assert_eq!(late.runs_before_their_plan.into_iter().collect::<Vec<_>>(), [id(1), id(2)]);
+}
+
+/// What nobody can check is not published.
+#[test]
+fn a_score_that_cannot_be_recomputed_is_not_publishable() {
+    let scored = changed("scored", |d| {
+        edit(&d.join("r2/run-record.json"), r#""tap.jsonl":"#, r#""show-brief.json":"#);
+    });
+    assert_eq!((scored.publishable, scored.not_recomputable), (false, 1));
 }
 
 #[test]

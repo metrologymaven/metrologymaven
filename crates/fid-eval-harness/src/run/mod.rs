@@ -211,6 +211,8 @@ impl Harness {
     pub fn plan(&self, repeat: u32) -> Result<RunPlan, SandboxError> {
         let a = &self.adapter;
         Ok(RunPlan {
+            id: crate::new_run_id()?.to_string(),
+            runs: BTreeMap::new(),
             agent: (a.model.clone(), a.name.clone(), a.version.clone()),
             suite_version: self.suite_version.clone(),
             repeat: u64::from(repeat),
@@ -232,8 +234,7 @@ impl Harness {
         if plan.chosen.len() != tasks.len() {
             return Err(failed("a task is given twice"));
         }
-        let id = crate::new_run_id()?;
-        let file = self.ground.out.join(format!("{}-{id}.json", crate::plan::PLAN_PREFIX));
+        let file = self.ground.out.join(format!("{}-{}.json", crate::plan::PLAN_PREFIX, plan.id));
         let save = |plan: &RunPlan| {
             let bytes = plan.to_json().map_err(failed)?;
             std::fs::write(&file, bytes).map_err(io(&file))
@@ -247,7 +248,14 @@ impl Harness {
                     told(task, n, &Err(e));
                     break;
                 }
-                told(task, n, &self.run(task));
+                let series = plan.id.clone();
+                // Named before the agent starts: a run that is lost later is missed.
+                let mut started = |id: &str| {
+                    plan.runs.insert(id.to_string(), task.clone());
+                    save(&plan)
+                };
+                let run = self.run_as(task, Some(&series), &mut started);
+                told(task, n, &run);
             }
         }
         Ok(())
@@ -268,8 +276,17 @@ impl Harness {
         Ok(())
     }
 
-    /// Runs `task` once and archives the run.
+    /// Runs `task` once and archives the run. It belongs to no series, so no report with it is publishable.
     pub fn run(&self, task: &str) -> Result<Archived, SandboxError> {
+        self.run_as(task, None, &mut |_| Ok(()))
+    }
+
+    fn run_as(
+        &self,
+        task: &str,
+        series: Option<&str>,
+        started: &mut dyn FnMut(&str) -> Result<(), SandboxError>,
+    ) -> Result<Archived, SandboxError> {
         self.accepts(task)?;
         let task_dir = self.setup.suite.join("tasks").join(task);
         let spec = TaskSpec::read(&task_dir)?;
@@ -278,7 +295,7 @@ impl Harness {
         let sandbox = Sandbox::build(&self.ground.work, &spec)?;
         let id = sandbox.run_id().to_string();
         let out = self.ground.out.join(&id);
-        let result = self.run_in(&sandbox, &agent_task, &task_dir, &out);
+        let result = started(&id).and_then(|()| self.run_in(&sandbox, &agent_task, &task_dir, &out, series));
         // Whatever happened, the next agent must not find it. If this fails, no next run starts.
         let cleared = self.ground.clear();
         if let Err(e) = &result {
@@ -307,7 +324,14 @@ impl Harness {
         std::fs::write(&file, bytes).map_err(io(&file))
     }
 
-    fn run_in(&self, s: &Sandbox, task: &AgentTask, task_dir: &Path, out: &Path) -> Result<Archived, SandboxError> {
+    fn run_in(
+        &self,
+        s: &Sandbox,
+        task: &AgentTask,
+        task_dir: &Path,
+        out: &Path,
+        series: Option<&str>,
+    ) -> Result<Archived, SandboxError> {
         let id = s.run_id().to_string();
         let (artifacts, calls) = (out.join("artifacts"), out.join("calls"));
         for d in [out, artifacts.as_path(), calls.as_path()] {
@@ -436,6 +460,7 @@ impl Harness {
         };
         let mut record = self.record(&id, task, &ended, &agent, out)?;
         (record.success, record.adoptable) = (success, adoptable);
+        record.series = series.map(str::to_string);
         let file = artifacts.join("run-record.json");
         let bytes = record.to_canonical_json().map_err(|e| failed(format!("{e:?}")))?;
         std::fs::write(&file, bytes).map_err(io(&file))?;
@@ -613,6 +638,7 @@ impl Harness {
             tokens_in,
             tokens_out,
             artifact_digests,
+            series: None,
         })
     }
 }

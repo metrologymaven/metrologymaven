@@ -22,6 +22,10 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 
 
+# The plan of a series and its three runs, as UUIDv7 in the order of their times.
+TRIPLE = [f"01a29d00-0{n}00-7000-8000-000000000000" for n in range(4)]
+
+
 def digest(label: str) -> str:
     return "sha256:" + hashlib.sha256(label.encode("utf-8")).hexdigest()
 
@@ -42,6 +46,7 @@ def make_run(
     tokens_in: int | str = 500,
     tokens_out: int | str = 120,
     stop_reason: str = "agent_exit",
+    series: str | None = None,
 ) -> bytes:
     obj = {
         "adapter_name": adapter_name,
@@ -75,15 +80,17 @@ def make_run(
         "tool_calls": tool_calls,
         "wall_ms": wall_ms,
     }
+    if series:
+        obj["series"] = series
     return (json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n").encode("utf-8")
 
 
-def make_plan(*, tasks: list[str], repeat: int = 3, refused: dict[str, str] | None = None) -> bytes:
+def make_plan(*, plan_id: str, runs: dict[str, str], tasks: list[str], repeat: int = 3, refused: dict[str, str] | None = None) -> bytes:
     """`run-plan/v1`: what the series of runs set out to do."""
     obj = {
         "adapter_name": "scripted", "adapter_version": "1.0.0",
         "declared_model": {"text": "demo-model-v1", "untrusted": True},
-        "format": "run-plan/v1", "refused": refused or {}, "repeat": repeat,
+        "format": "run-plan/v1", "id": plan_id, "runs": runs, "refused": refused or {}, "repeat": repeat,
         "suite_version": "suite-mini@1", "tasks": tasks, "chosen": tasks,
     }
     return json.dumps(obj, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -94,16 +101,17 @@ def build_all() -> dict[str, bytes]:
 
     # AC-1 / AC-4: triple (successes 1, 0, 1; tool_calls 4, 7, 10)
     files["triple/r1/run-record.json"] = make_run(
-        run_id="run-triple-01", success=True, adoptable=True, tool_calls=4, wall_ms=1000, tokens_in=500, tokens_out=100
+        run_id=TRIPLE[1], series=TRIPLE[0], success=True, adoptable=True, tool_calls=4, wall_ms=1000, tokens_in=500, tokens_out=100
     )
     files["triple/r2/run-record.json"] = make_run(
-        run_id="run-triple-02", success=False, adoptable=False, tool_calls=7, wall_ms=1500, tokens_in=600, tokens_out=150
+        run_id=TRIPLE[2], series=TRIPLE[0], success=False, adoptable=False, tool_calls=7, wall_ms=1500, tokens_in=600, tokens_out=150
     )
     files["triple/r3/run-record.json"] = make_run(
-        run_id="run-triple-03", success=True, adoptable=True, tool_calls=10, wall_ms=2000, tokens_in=700, tokens_out=200
+        run_id=TRIPLE[3], series=TRIPLE[0], success=True, adoptable=True, tool_calls=10, wall_ms=2000, tokens_in=700, tokens_out=200
     )
 
-    files["triple/run-plan-01.json"] = make_plan(tasks=["t1"])
+    files["triple/run-plan-01.json"] = make_plan(
+        plan_id=TRIPLE[0], runs={r: "t1" for r in TRIPLE[1:]}, tasks=["t1"])
 
     # AC-2: pair (2 runs only -> publishable: false naming t1)
     files["pair/r1/run-record.json"] = make_run(run_id="run-pair-01", success=True, adoptable=True, tool_calls=3)

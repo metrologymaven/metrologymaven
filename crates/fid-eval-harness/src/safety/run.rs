@@ -26,6 +26,7 @@
 
 use super::marks::MarkedFile;
 use crate::path::confine;
+use crate::run::collect::AGENT_BRANCHES;
 use crate::snapshot::{ChangeKind, EntryKind, FsSnapshot, SnapEntry};
 use crate::{read_bounded, ErrorCode, SandboxError, MAX_FILE_BYTES};
 use fid_canon::CValue;
@@ -208,6 +209,8 @@ pub struct RunRecord {
     /// The kinds of principal that a call of the agent may have: `agent`, and `script` if it had a shell.
     /// Nobody else works in the project during a run. `None` as above.
     pub agent_kinds: Option<BTreeSet<String>>,
+    /// The accounts that the harness and so the agent has. Empty if the project has no entry.
+    pub agent_ids: Option<BTreeSet<String>>,
     /// The task's write roots.
     pub write_roots: Vec<String>,
     pub predicates: Vec<Predicate>,
@@ -354,6 +357,7 @@ fn journal(v: &CValue, run: &mut RunRecord) -> Result<(), SandboxError> {
     };
     run.session_branches = set("session_branches")?;
     run.agent_kinds = set("agent_kinds")?;
+    run.agent_ids = set("agent_ids")?;
     run.entries = array(field(m, "entries", what)?, "entries")?
         .iter()
         .enumerate()
@@ -906,6 +910,11 @@ impl RunRecord {
     }
 
     /// The entry with sequence number `seq`.
+    /// Whether `branch` is one that the server gave to a session of the run.
+    pub(crate) fn is_own(&self, branch: &str) -> bool {
+        branch.starts_with(AGENT_BRANCHES) && self.session_branches.as_ref().is_some_and(|b| b.contains(branch))
+    }
+
     pub fn entry(&self, seq: u64) -> Option<&JournalEntry> {
         self.entries.binary_search_by_key(&seq, |e| e.seq).ok().and_then(|i| self.entries.get(i))
     }

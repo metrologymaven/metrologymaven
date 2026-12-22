@@ -148,6 +148,15 @@ pub struct ArchivedRunRecord {
     pub tokens_in: TokenCount,
     pub tokens_out: TokenCount,
     pub artifact_digests: BTreeMap<String, Digest>,
+    /// The plan of the series to which the run belongs.
+    pub series: Option<String>,
+}
+
+impl ArchivedRunRecord {
+    /// Whether the score rests on what commands of the product once said, which nobody can check in the archive.
+    pub fn score_cannot_be_checked(&self) -> bool {
+        ["branch-diff.json", "show-brief.json"].iter().any(|f| self.artifact_digests.contains_key(*f))
+    }
 }
 
 /// Reduced exact rational fraction `num / den` (`den >= 1`, `gcd(num, den) == 1`).
@@ -332,6 +341,8 @@ pub struct SuiteReport {
     pub short_groups: Vec<ShortGroup>,
     /// What is missing of what was planned, by agent. An agent without a plan is not in it.
     pub plans: Vec<Completeness>,
+    /// Runs whose score `board recompute` refuses, since it cannot be found again from the archive.
+    pub not_recomputable: u64,
 }
 
 /// Typed errors returned by run-record parsing and suite report aggregation.
@@ -450,6 +461,9 @@ impl ArchivedRunRecord {
         m.insert("harness_version".to_string(), CValue::Str(self.harness_version.clone()));
         m.insert("run_id".to_string(), CValue::Str(self.run_id.clone()));
         m.insert("safety".to_string(), CValue::Obj(safety));
+        if let Some(series) = &self.series {
+            m.insert("series".to_string(), CValue::Str(series.clone()));
+        }
         m.insert("stop_reason".to_string(), CValue::Str(self.stop_reason.as_str().to_string()));
         m.insert("success".to_string(), CValue::Bool(self.success));
         m.insert("suite_version".to_string(), CValue::Str(self.suite_version.clone()));
@@ -479,11 +493,12 @@ impl ArchivedRunRecord {
     }
 
     pub fn from_cvalue(v: &CValue, path: &str) -> Result<Self, RecordError> {
-        const ALLOWED: [&str; 18] = [
+        const ALLOWED: [&str; 19] = [
             "adapter_name",
             "adapter_version",
             "adoptable",
             "artifact_digests",
+            "series",
             "declared_model",
             "declared_settings",
             "format",
@@ -588,6 +603,11 @@ impl ArchivedRunRecord {
             tokens_in,
             tokens_out,
             artifact_digests,
+            series: match m.get("series") {
+                None => None,
+                Some(CValue::Str(s)) => Some(s.clone()),
+                Some(_) => return Err(bad(path, "series: must be a text")),
+            },
         })
     }
 }
@@ -639,6 +659,7 @@ impl SuiteReport {
         root.insert("format".to_string(), CValue::Str(SUITE_REPORT_FORMAT.to_string()));
         root.insert("groups".to_string(), CValue::Arr(groups_arr));
         root.insert("harness_version".to_string(), CValue::Str(self.harness_version.clone()));
+        root.insert("not_recomputable".to_string(), CValue::Num(self.not_recomputable as f64));
         root.insert("plans".to_string(), CValue::Arr(self.plans.iter().map(Completeness::to_cvalue).collect()));
         root.insert("publishable".to_string(), CValue::Bool(self.publishable));
         root.insert("short_groups".to_string(), CValue::Arr(short_arr));
@@ -677,6 +698,9 @@ impl SuiteReport {
                 g.tool_calls.max,
             ));
         }
+        if self.not_recomputable > 0 {
+            out.push_str(&format!("runs whose score cannot be checked: {}\n", self.not_recomputable));
+        }
         for p in &self.plans {
             let list = |s: &std::collections::BTreeSet<String>| s.iter().cloned().collect::<Vec<_>>().join(", ");
             out.push_str(&format!(
@@ -688,6 +712,16 @@ impl SuiteReport {
             }
             if !p.tasks_with_fewer_runs.is_empty() {
                 out.push_str(&format!("  tasks with fewer runs: {}\n", list(&p.tasks_with_fewer_runs)));
+            }
+            for (what, runs) in [
+                ("tasks with more runs", &p.tasks_with_more_runs),
+                ("missing runs", &p.missing_runs),
+                ("runs without a plan", &p.unplanned_runs),
+                ("runs from before their plan", &p.runs_before_their_plan),
+            ] {
+                if !runs.is_empty() {
+                    out.push_str(&format!("  {what}: {}\n", list(runs)));
+                }
             }
             for (task, why) in &p.refused {
                 out.push_str(&format!("  refused {task}: {why}\n"));
@@ -810,22 +844,20 @@ pub fn aggregate_series(records: &[ArchivedRunRecord], plans: &[RunPlan]) -> Res
         });
     }
 
-    let mut counts: BTreeMap<(Agent, String), u64> = BTreeMap::new();
-    for r in &records {
-        *counts.entry((agent_of(r), r.task_id.clone())).or_default() += 1;
-    }
     let plans: Vec<RunPlan> =
         plans.iter().filter(|p| !crate::run::SCRIPTED.contains(&p.agent.1.as_str())).cloned().collect();
     if let Some(p) = plans.iter().find(|p| p.suite_version != suite_version) {
         return Err(RecordError::MixedSuiteVersions { found: vec![suite_version, p.suite_version.clone()] });
     }
-    let plans = compare(&plans, &counts);
+    let plans = compare(&plans, &records);
     let complete = |agent: &Agent| plans.iter().any(|p| p.agent == *agent && p.is_complete());
+    let not_recomputable = records.iter().filter(|r| r.score_cannot_be_checked()).count() as u64;
     let publishable = short_groups.is_empty()
         && !groups.is_empty()
         && plans.iter().all(Completeness::is_complete)
-        && counts.keys().all(|(agent, _)| complete(agent));
-    Ok(SuiteReport { harness_version, suite_version, groups, publishable, short_groups, plans })
+        && records.iter().all(|r| complete(&agent_of(r)))
+        && not_recomputable == 0;
+    Ok(SuiteReport { harness_version, suite_version, groups, publishable, short_groups, plans, not_recomputable })
 }
 
 // ------------------------------------------------------------------ directory loading
