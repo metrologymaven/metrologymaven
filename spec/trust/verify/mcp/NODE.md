@@ -5,6 +5,7 @@ level: 3
 parent: TRUST.VERIFY
 kind: feature
 status: leaf
+built_in: [fid-verify]
 phase: P1a
 size: M
 owners: []
@@ -84,7 +85,7 @@ Lets an agent verify a Result Package without the full app: `fid-verify mcp --ro
 ## Open questions
 
 - Resolved at build: a handle is `root:<number>/<path>` in one text, the form of AUTO.SURF, whose folders have names instead of numbers. So the parameters are those of the command line.
-- **Built 2026-12-22.** `verify_replay` was added with `TRUST.REPLAY.RUN`, so AC-1 is met. Its parameter `rep1_table` is not offered: a file in a folder could loosen the bounds.
+- **Built 2026-12-22.** AC-5 was run with `unshare --net` (all tests of `tests/mcp.rs`); CI does the same for the program (TRUST.VERIFY.CLI). `verify_replay` was added with `TRUST.REPLAY.RUN`, so AC-1 is met. Its parameter `rep1_table` is not offered: a file in a folder could loosen the bounds.
 - **What the equality of REQ-005 leaves out:** the marks of REQ-004. A text is unmarked only if the result schema has it as a fixed word, or as an ID and it is a digest or a UUID. The schemas give no pattern for many fields that hold only numbers or digests, so these are marked too.
 - **Audit of AC-3:** outside the folder lies a pipe without a writer. A server that opened it would never answer, and the test fails after 60 s. That ordinary files outside are not opened either was seen in a review with `strace`, by hand.
 - **What an answer says first (REQ-008, after a review):** `verify_check_signature` alone said that both signatures are valid and trusted, although a file of the package was changed. That is true, and easily taken for a pass. The first line has the finding under a name of its own; only the full check has a `verdict`. An answer that was too large still has it, with the codes of the limitations. The counts beside the finding (`results_linked=1_of_3`, `files_intact=11_of_12`) are there because a chain can be `VALID` while the results name other entries of it.
