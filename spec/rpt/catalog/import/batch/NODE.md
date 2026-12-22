@@ -59,14 +59,14 @@ updated: 2026-12-22
 - **AC-5** (error path) Given a symbolic link in the folder, then it is faulty; given a subfolder, then it is read only with `recursive`; given an agent with a raw path, then it is refused.
 - **AC-6** (replay) Given the journal after AC-1, when it is read again, then the state of the project is the same.
 - **AC-7** Given two tables with the same headings, one with other headings and no map, when the command runs, then nothing is journaled and the answer has two readings and the command; when that command runs, then the three files are imported.
-- **AC-8** (error path) Given tables with the same headings in millimetres and in inch, with limits and with allowed deviations, when the shown readings are stored with `skip_faulty`, then only the files that were counted for them are imported; when one of the tables has changed since, then nothing is.
+- **AC-8** (error path) Given tables with the same headings in millimetres and in inch, with limits and with allowed deviations, also after an earlier import with other columns, when the shown readings are stored with `skip_faulty`, then only the files that were counted for them are imported; when one of the tables has changed since, then nothing is.
 
 ## Design
 
 - **Registry command:** `stats.import_history@1(folder, recursive=false, map?, builtin_map?, sheet?, reading?: [String], unit?, stage?, source_software?, source_version?, skip_faulty=false) -> { dry_run, readings, imported, results, units_filled, duplicates, changed, faulty, ignored, left, next }`, W2, reads files. Characteristics that the project does not have are created.
 - **Events:** the import events of the readers (`import.results_csv@1`, `import.results_aqdef@1`), one for each file.
 - **Algorithm:** list → order → hash, set duplicates and changed files aside → read every other file → stop if one is faulty → prepare the events in order until the entry is full → commit.
-- **Readings:** tables are grouped by their headings, and the first in the order of the names says how a group is read. `file=` of a reading is made of the marks of all tables of its group, so that no table can be added, changed or removed between showing and storing. A person can take `file=` out.
+- **Readings:** tables are grouped by their headings, and the first in the order of the names says how a group is read. `file=` of a reading is made of the marks of all tables of its group, so that no table can be added, changed or removed between showing and storing. Showing and storing decide by the same function, from the files and the shown reading alone, which tables belong to it. Where a person takes `file=` out, every table with the headings is read by the reading, and nothing is recognised or compared.
 - **Errors:** `reading_of_another_file`, `reading_headings_missing`, `stats.import_faulty` with the files, `stats.import_too_many`, errors of the root policy.
 - **Determinism:** D0; IDs are those of the ordinary imports.
 - **Crates:** `fid-catalog` (`import::batch`: definition, order, sorting out, next command), `fid-compose` (files and events).
