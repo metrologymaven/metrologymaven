@@ -25,6 +25,14 @@ $ErrorActionPreference = 'Stop'
 $log = New-Object System.Collections.Generic.List[string]
 function Fail($m) { throw $m }
 try {
+    # A process started with other credentials inherits the folders of the user who started it.
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $env:USERPROFILE = (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid").ProfileImagePath
+    $env:LOCALAPPDATA = Join-Path $env:USERPROFILE 'AppData\Local'
+    $env:APPDATA = Join-Path $env:USERPROFILE 'AppData\Roaming'
+    $env:TEMP = $env:TMP = Join-Path $env:LOCALAPPDATA 'Temp'
+    New-Item -ItemType Directory -Force $env:TEMP | Out-Null
+    $log.Add("$([Environment]::UserName): $env:USERPROFILE")
     $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators')
     if ($Scope -eq 'user') {
         if ($admin) { Fail 'the test user is an administrator' }
@@ -35,7 +43,6 @@ try {
     }
     # A profile made a moment ago has no Documents folder yet.
     $project = Join-Path $env:USERPROFILE 'Documents\fixture-project'
-    $log.Add("$([Environment]::UserName): $env:USERPROFILE, $env:LOCALAPPDATA")
     New-Item -ItemType Directory -Force $project | Out-Null
     Set-Content (Join-Path $project 'format') 'a project'
     $settings = Join-Path $env:APPDATA 'Fiducial'
