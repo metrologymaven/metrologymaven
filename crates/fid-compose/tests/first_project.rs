@@ -424,6 +424,17 @@ fn a_person_who_connects_an_agent_is_told_the_next_step() {
     let (_, out, _) =
         pc.mcp(&["--project", "root:work/part"], &[HELLO, READY, &enable, &numbered(&group, 3), &numbered(&attach, 4)]);
     assert_eq!(out.matches(r#""outcome":"committed""#).count(), 2, "{out}");
+
+    // A client that shows `brief` as an object only is told its members, in the definition and, all at once, in the
+    // refusal.
+    let describe = call("tools_describe_tool", r#"{"command":"agent.attach_brief@1"}"#);
+    let empty = call("agent_attach_brief", r#"{"branch":"agent/fid-mcp/1","brief":{"goal":"g"}}"#);
+    let (_, out, _) = pc
+        .mcp(&["--project", "root:work/part"], &[HELLO, READY, &enable, &numbered(&describe, 3), &numbered(&empty, 4)]);
+    let members = "assumptions, claimed_characteristics, client, confidence, confidence_reasons, goal, model, rationale, skills_used";
+    assert!(out.contains(&format!("an object with all of these members: {members}.")), "{out}");
+    let missing = members.replace("goal, ", "").replace(", ", "`, `");
+    assert!(out.contains(&format!("required members are missing: `{missing}`")), "{out}");
 }
 
 /// D-101, point 3: a value of the setting that is not valid stops the program with the reason, without the value. A
