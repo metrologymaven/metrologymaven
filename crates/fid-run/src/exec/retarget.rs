@@ -39,37 +39,13 @@
 use crate::prepare::RunPlan;
 use fid_canon::CValue;
 use fid_program::Uuid7;
-use fid_types::{CommandId, SideEffect};
+use fid_types::CommandId;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The stop code of the guard.
 pub const NOT_RETARGETABLE: &str = "not_retargetable";
 
-/// One dynamic execution of a step: its ID and the iteration counts of the loops around it,
-/// outermost first (`AUTO.PROG.INTERP.ENGINE`).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct StepKey {
-    /// The step's ID in the program.
-    pub step_id: Uuid7,
-    /// Iteration counts of the enclosing loops, outermost first; empty outside any loop.
-    pub iteration_path: Vec<u32>,
-}
-
-impl StepKey {
-    /// A step outside any loop.
-    pub fn top(step_id: Uuid7) -> StepKey {
-        StepKey { step_id, iteration_path: Vec::new() }
-    }
-}
-
-/// What a step about to run will do, as the interpreter knows it before invoking it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StepInfo {
-    /// The command an `invoke` step issues (`None` for an operator step).
-    pub command: Option<CommandId>,
-    /// The command's side-effect class, from the registry (`None` for an operator step).
-    pub class: Option<SideEffect>,
-}
+pub use fid_program::interp::{StepInfo, StepKey};
 
 /// What a committed step returned, handed to [`StepGate::after_step`].
 #[derive(Debug, Clone, PartialEq)]
@@ -100,6 +76,12 @@ pub trait StepGate {
 
     /// Called after `key` committed. The default does nothing.
     fn after_step(&mut self, _key: &StepKey, _result: &StepResult) {}
+
+    /// Whether the gate decides steps that move a machine (class M1). A run with no such gate stops
+    /// at one (`motion_unavailable`, `AUTO.RUN.EXEC.CMD`). The default does not.
+    fn handles_motion(&self) -> bool {
+        false
+    }
 
     /// Called before the run is finalised `succeeded`. The default allows it.
     fn before_end(&self) -> GateDecision {

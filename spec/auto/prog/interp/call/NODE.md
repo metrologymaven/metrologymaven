@@ -9,6 +9,7 @@ phase: P1b
 size: S
 owners: []
 claimed_by:
+built_in: [fid-program]
 satisfies: [REQ-AUTO.PROG.INTERP-002, REQ-AUTO.PROG.INTERP-007]
 covers: []
 depends_on: [AUTO.PROG.FMT, AUTO.PROG.EXPR.EVAL, AUTO.SURF.JOBS, CORE.BUS]
@@ -17,7 +18,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-22
 ---
 
 # AUTO.PROG.INTERP.CALL: Step invocation through the bus and outcome handling
@@ -77,6 +78,7 @@ Fake bus and fake tracker from `fid-surface` tests; `fixtures/manifest/prog-demo
 ## Open questions
 
 - Per-step error handling (`on_error: stop | continue | goto <label>`) is not in FMT; this leaf always stops. Adding it is an additive FMT change plus an `error` edge in `AUTO.PROG.FLOW`.
+- Build notes (`fid-program::interp::call`): the `StepBus` port takes the full invocation; `TrackedBus` is the port over the `AUTO.SURF.JOBS` tracker, whose requests carry no principal or branch (the authenticated channel gives both), and the 32-byte key goes on the wire as a version 8 UUID of its first 16 bytes. The performance budget is not measured.
 
 ## Children
 

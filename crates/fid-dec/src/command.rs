@@ -158,7 +158,7 @@ pub struct ChangeParams {
     pub plan: Option<String>,
     #[fid(description = RULE_DOC, min_length = 1, max_length = MAX_RULE_BYTES)]
     pub rule: String,
-    #[fid(description = "Why the rule changes. Needed; it is kept with every result the change concerns.", max_length = MAX_REASON_CHARS, untrusted = true)]
+    #[fid(description = "Why the rule changes. Needed; it is kept with every result the change concerns. Whoever reads the decision sees this text, agents included.", max_length = MAX_REASON_CHARS, untrusted = true)]
     pub reason: Option<String>,
 }
 
@@ -174,7 +174,7 @@ pub struct AdoptParams {
 pub struct SetDefaultParams {
     #[fid(description = RULE_DOC, min_length = 1, max_length = MAX_RULE_BYTES)]
     pub rule: String,
-    #[fid(description = "Why the default changes. Needed as soon as results are decided otherwise because of it; it is kept with each.", max_length = MAX_REASON_CHARS, untrusted = true)]
+    #[fid(description = "Why the default changes. Needed as soon as results are decided otherwise because of it; it is kept with each. Whoever reads the decision sees this text, agents included.", max_length = MAX_REASON_CHARS, untrusted = true)]
     pub reason: Option<String>,
 }
 

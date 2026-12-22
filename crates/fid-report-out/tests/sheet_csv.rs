@@ -129,7 +129,7 @@ fn ac1_the_bracket_report_gives_the_expected_files() {
     let CValue::Obj(event) = event else { panic!() };
     assert_eq!(event["files"], CValue::Arr(receipts.iter().map(ExportReceipt::to_value).collect()));
     assert_eq!(event["report"], CValue::Str(report.digest.as_str().to_owned()));
-    let renderer = [("id", "csv"), ("version", "1.0.0")].map(|(k, v)| (k.to_owned(), CValue::Str(v.into())));
+    let renderer = [("id", "csv"), ("version", "1.1.0")].map(|(k, v)| (k.to_owned(), CValue::Str(v.into())));
     assert_eq!(event["renderer"], CValue::Obj(renderer.into()));
     assert_eq!(
         (&event["type"], &event["overwrite"]),

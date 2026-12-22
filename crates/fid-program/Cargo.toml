@@ -26,6 +26,12 @@ fid-num = { path = "../fid-num" }
 # tests/family.rs. Layer kernel; already in the lock (was a dev-dependency).
 fid-geo-frame = { path = "../fid-geo-frame" }
 
+# AUTO.PROG.INTERP.CALL: the invocation tracker of the surfaces (AUTO.SURF.JOBS), which decides
+# `not_run` and `no_reply`. Layer services; already in the lock.
+fid-surface = { path = "../fid-surface" }
+# AUTO.PROG.EDIT.VIEWS: UUIDv5 block IDs. Layer model; already in the lock.
+fid-uuid = { path = "../fid-uuid" }
+
 [dev-dependencies]
 # Test-only: counting global allocator for the peak-memory test (tests/alloc_peak.rs).
 # The workspace forbids `unsafe`, so the test cannot implement GlobalAlloc itself.

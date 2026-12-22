@@ -73,6 +73,9 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 # Declaration macros (CORE.REG.DEF.MACRO): proc-macro crate used through fid-registry.
 "fid-registry-macros" = "model"
 "fid-store" = "model"
+# Windows ACL shim for the control-channel token file (AUTO.CTRL.AUTH) and the machine settings that
+# fid-store reads (CORE.STO.SET, D-101): the named `unsafe` exception. Depends on no workspace crate.
+"fid-ctrl-acl" = "model"
 # PLAT.GPU.POLICY schemas and validators, below the tool layer for PLAT.GPU.DETECT (fid-platform re-exports them).
 "fid-gpu-policy" = "model"
 # PLAT.MATRIX.FILE and PLAT.HW.PROFILE schemas, below the tool layer for PLAT.DOCTOR.LOOKUP (fid-platform re-exports them).
@@ -194,8 +197,6 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-qif" = "services"
 "fid-qif-model" = "services"
 "fid-ctrl" = "services"
-# Windows ACL shim for the control-channel token file (AUTO.CTRL.AUTH): the named `unsafe` exception.
-"fid-ctrl-acl" = "services"
 # Key store contract (TRUST.SIGN.KEYSTORE.TRAIT): KeyStore trait, test backend and conformance suite
 # over fid-sign-core and fid-canon (model).
 "fid-keystore" = "services"
@@ -211,6 +212,9 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 # Composition root (AUTO.SURF.COMPOSE): links the bus, the store, the handler crates and the
 # surfaces, and builds the `fid` executable; above fid-cli (app), never linked by a surface.
 "fid-compose" = "app"
+# Desktop application (VIZ.SHELL.DOCK.PAINT, VIZ.SHELL.DOCK.WINDOW, D-068): a second composition root,
+# beside fid-compose, that hands the shell its bus port and presents its panels in an OS window.
+"fid-desktop" = "app"
 "fid-slice" = "app"
 "fid-kernel-wasm" = "app"
 "fid-xtask" = "tool"
@@ -265,6 +269,8 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 # Capture (VIZ.CAPTURE.REC.POLICY first): recording-policy keys and fail-closed evaluation over fid-store
 # settings (model); viewer because screenshots and video will need fid-render.
 "fid-capture" = "viewer"
+# Kiosk logic without a UI toolkit (VIZ.KIOSK): over fid-program (services) and fid-overlay (viewer).
+"fid-kiosk" = "viewer"
 # App manifest schema, validation and start-up loader (ECO.APPS.MANIFEST.SCHEMA): shared app
 # machinery below the `app` crates; over fid-registry and fid-store (model).
 "fid-app-manifest" = "viewer"

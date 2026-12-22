@@ -331,9 +331,11 @@ python fixtures/plat/matrix/make_policy_rows_fixtures.py --check
 python fixtures/profile/gates/make_fixtures.py --check
 python fixtures/profile/make_fixtures.py --check
 python fixtures/program/check/make_fixtures.py --check
+python fixtures/program/edit/make_fixtures.py --check
 python fixtures/program/eval/make_cases.py --check
 python fixtures/program/expr/make_cases.py --check
 python fixtures/program/flow/make_fixtures.py --check
+python fixtures/program/interp/make_fixtures.py --check
 python fixtures/program/retarget/make_fixtures.py --check
 python fixtures/program/types/make_fixtures.py --check
 python fixtures/projects/make_min_project.py --check
@@ -374,6 +376,7 @@ python fixtures/rel/guide/make_fixtures.py --check
 python fixtures/rel/notices/make_fixtures.py --check
 python fixtures/rel/runbook/make_fixtures.py --check
 python fixtures/rel/sbom/make_fixtures.py --check
+python fixtures/rel/sign/make_fixtures.py --check
 python fixtures/replay/compare/make_cases.py --check
 python fixtures/replay/kart/make_fixtures.py --check
 python fixtures/replay/sandbox/make_fixtures.py --check

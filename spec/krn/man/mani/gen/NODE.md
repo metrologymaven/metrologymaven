@@ -9,7 +9,7 @@ phase: P0
 size: M
 owners: []
 claimed_by:
-built_in: [fid-manifest-gen, fid-kci, fid-kernel-wasm]
+built_in: [fid-manifest-gen, fid-kci, fid-kernel]
 built_pr: 323
 satisfies: [REQ-KRN.MAN.MANI-001, REQ-KRN.MAN.MANI-002, REQ-KRN.MAN.MANI-004]
 covers: []
@@ -85,15 +85,17 @@ Fills the manifest from the build and breaks the circle between "the artifact em
 As built in PR 323 (2026-11-20):
 
 - **Query name.** The `manifest_core_digest` query of the call interface is `kernel.manifest.core_digest@1.0.0`, answered by `fid_kci::evaluate` (see `KRN.MAN.KCI` "Resolved at build"). The module `kernel` is reserved (refused in the generator configuration, the algorithm table, the manifest schema and spec cards). New errors: `ReservedAlgorithm` and `ManifestCoreDigestUnset` in the KCI; in the generator, besides `MissingSource`, `CoreDigestMismatch`, `SchemaInvalid` and `Io`: `SourceInvalid`, `ImplDigest`, `ConstantInClosure`, `ConstantInvalid` and `SelfReportFailed`.
-- **Generated constant.** `crates/fid-kernel-wasm/src/manifest_core_digest.rs` (the current assembly crate) holds `None` as committed; `core --constant` writes it only at `<workspace>/<constant>`. Stage one requires the file to be exactly the generator's output for `None` or a well-formed digest (`ConstantInvalid` otherwise), excludes it from the source-tree digest, and fails with `ConstantInClosure` if any implementation closure reads it, so embedding the digest never changes the core.
+- **Generated constant.** `crates/fid-kernel/src/manifest_core_digest.rs` holds `None` as committed; `core --constant` writes it only at `<workspace>/<constant>`. Stage one requires the file to be exactly the generator's output for `None` or a well-formed digest (`ConstantInvalid` otherwise), excludes it from the source-tree digest, and fails with `ConstantInClosure` if any implementation closure reads it, so embedding the digest never changes the core.
 - **Digest formulas** (SHA-256 throughout, canonical JSON by the kernel's writer):
   - `source_tree_digest`: over `{"excluded":[<constant path>],"files":[{"path","sha256"},..]}`, every tracked file of the workspace except the constant, `/`-separated paths sorted by bytes, each file hashed as its committed bytes.
   - `facade_selftest_digest`: over `{"functions":[{"inputs","name","outputs"},..],"inputs_per_fn":"10000"}` in self-test order, `inputs`/`outputs` being the SHA-256 of the u64 little-endian bit patterns as `fixtures/num/fn-selftest-v1.txt` defines them; computed by running the `fid-num` self-test in the tool.
   - `replay_runtime`: `version` is the file's `wasmtime_version`, `config_digest` the SHA-256 of the canonical `wasm-runtime.toml`; `finish` requires the runtime file the WASM runner uses to have that digest.
   - `toolchain_digest`: the SHA-256 of the canonical `KRN.MAN.REPRO` record (`fid-manifest-gen toolchain-digest --record`), whose `lockfile` must equal `lockfile_digest`.
 - **Release blocked.** A real release manifest cannot be generated yet: no release of reference data is frozen (a human has to do that, REQ-UNC.RDL.FREEZE-004), so `core` on the real tree stops at `missing_source`. AC-1..AC-4 are met on the toy fixture `fixtures/man/gen-toy-v1`.
-- **Artifact commands.** The artifact list names role, target and file only; the command is derived (native: the file; wasm: `fid-wasm-check run <runtime> <allow> <file>`) and sent through `fid-xart run`, so the file hashed is the file that answers.
+- **Artifact commands.** The artifact list names role, target and file only; the command is derived (native: the file; role `host`, a program that has the kernel in it beside other things such as `fid`: the file and `kernel-call` (D-090); wasm: `fid-wasm-check run <runtime> <allow> <file>`) and sent through `fid-xart run`, so the file hashed is the file that answers.
 - Maintainer waiver 2026-12-16 (AGENTS rule 1), by the maintainer's agent under the standing delegation of such decisions: the points on solver limits and reference data in Design, the part of AC-4 on releases, the links to `UNC.RDL.FREEZE.SET` and the point above on the blocked release came in the PR with the code.
+- **Configuration of the real kernel (D-090).** `crates/fid-kernel/release/`: `manifest-gen.toml`, whose algorithms and allowlist a test writes from the table of `fid-kernel`, `layers.toml` and `kernel-allowlist.toml`, and `native-gate.toml`. `rdl_release` is not in it: until a person has frozen a release of reference data, `core` stops with `missing_source`. The metadata file and the toolchain record are made in the release. Nothing has run both stages on the real kernel yet.
+- **Order in a release (D-090).** `core`, build, sign, `finish` on every platform with its signed file, publish. `ECO.REL.PKG` has to follow it; no release step does so yet.
 
 ## Children
 

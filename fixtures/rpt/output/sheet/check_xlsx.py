@@ -159,7 +159,7 @@ def main():
         assert not cells, cells
     assert numbers > 100, numbers
     meta = json.loads(expected.files()["bracket-meta.json"])
-    meta["renderer"] = {"id": "xlsx", "version": "1.0.0"}
+    meta["renderer"] = {"id": "xlsx", "version": "1.1.0"}
     assert "".join(sheets["meta"].itertext()).encode() == expected.canonical(meta)
     if args.readers:
         check_readers(meta, numbers)

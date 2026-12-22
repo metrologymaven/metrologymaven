@@ -194,11 +194,14 @@ impl StateView for View {
 }
 
 /// Each call runs against the head of `main` in its store, with no precondition roots.
-struct Parts(Arc<Store>);
+struct Parts(Arc<Store>, Arc<AtomicU64>);
 
 impl CallParts for Parts {
     fn inputs(&self, _channel: &dyn Channel) -> Result<(Box<dyn StateView>, Box<dyn PredContext>), BusError> {
         Ok((Box::new(View { head: self.0.head(MAIN).unwrap_or(GENESIS_PREV) }), Box::new(NoRoots)))
+    }
+    fn end_session(&self, _channel: &dyn Channel) {
+        self.1.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -348,17 +351,23 @@ fn table() -> Arc<CommandTable> {
 }
 
 /// Writes one `TestWritten` event for a commit class (`TestOther`, which no command declares,
-/// for target `undeclared`), nothing for a read.
+/// for target `undeclared`), nothing for a read. For target `wait` it runs until it is cancelled.
 struct Probe {
     emits: bool,
 }
 
 impl Handler for Probe {
-    fn run(&self, _view: &dyn StateView, params: &ValidParams, _ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+    fn run(&self, _view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
         if !self.emits {
             return Ok(Vec::new());
         }
         let p = obj(params.value());
+        if p.get("target") == Some(&CValue::Str("wait".into())) {
+            while !ctx.cancel().is_cancelled() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            return Err(HandlerError::Cancelled);
+        }
         let mut body = Obj::new();
         body.insert("target".into(), p.get("target").cloned().unwrap_or(CValue::Null));
         body.insert("count".into(), p.get("count").cloned().unwrap_or(CValue::Null));
@@ -433,7 +442,7 @@ fn upgrade_ctx() -> UpgradeContext {
 fn project_with(id: JournalId, store: &Arc<Store>, fail: bool) -> Arc<LocalBus> {
     let append = Box::new(MemUpgrades { store: Arc::clone(store), fail });
     let upgrades = UpgradeJournal::new(id, append, upgrade_ctx());
-    Arc::new(LocalBus::new(bus_over(store), Arc::new(Parts(Arc::clone(store))), Some(upgrades)))
+    Arc::new(LocalBus::new(bus_over(store), Arc::new(Parts(Arc::clone(store), Arc::default())), Some(upgrades)))
 }
 
 fn project() -> (Arc<Store>, Arc<LocalBus>) {
@@ -445,7 +454,7 @@ fn project() -> (Arc<Store>, Arc<LocalBus>) {
 /// The no-project bus: no upgrade journal.
 fn no_project() -> (Arc<Store>, Arc<LocalBus>) {
     let store = Arc::new(Store::default());
-    let bus = Arc::new(LocalBus::new(bus_over(&store), Arc::new(Parts(Arc::clone(&store))), None));
+    let bus = Arc::new(LocalBus::new(bus_over(&store), Arc::new(Parts(Arc::clone(&store), Arc::default())), None));
     (store, bus)
 }
 
@@ -779,6 +788,20 @@ fn ac7_each_failure_reports_its_stage() {
 
 // ------------------------------------------------------------------ AC-8
 
+/// What the project keeps for a session goes with it, once.
+#[test]
+fn the_parts_hear_of_the_end_of_a_session() {
+    let (store, ended) = (Arc::new(Store::default()), Arc::new(AtomicU64::new(0)));
+    let parts = Arc::new(Parts(Arc::clone(&store), Arc::clone(&ended)));
+    let bus = Arc::new(LocalBus::new(bus_over(&store), parts, None));
+    let host = host(None);
+    let (a, b) = (open(&host, PortKind::Cli, "a", &bus), open(&host, PortKind::Cli, "b", &bus));
+    a.close();
+    assert_eq!(ended.load(Ordering::SeqCst), 1);
+    drop(b);
+    assert_eq!(ended.load(Ordering::SeqCst), 2);
+}
+
 #[test]
 fn ac8_dropping_a_port_ends_its_session() {
     let presence = Scripted::confirms(USER);
@@ -885,4 +908,28 @@ fn every_bus_error_fits_an_api_error() {
         }
     }
     assert!(pairs > 50, "{pairs}");
+}
+
+#[test]
+fn a_call_is_cancelled_from_another_thread_and_the_next_one_is_not() {
+    let (store, bus) = project();
+    let mut port = open(&host(None), PortKind::Cli, "cancel", &bus);
+    let canceller = port.canceller();
+    assert!(!canceller.cancel(), "nothing runs");
+    let asked = std::thread::scope(|scope| {
+        let asking = scope.spawn(|| {
+            let start = std::time::Instant::now();
+            while !canceller.cancel() {
+                assert!(start.elapsed().as_secs() < 60, "the call never began");
+                std::thread::yield_now();
+            }
+        });
+        let e = failed(port.call(&call("test.write@1", r#"{"target":"wait","count":1}"#)));
+        asking.join().unwrap();
+        e
+    });
+    assert_eq!(asked.code(), "cancelled");
+    assert!(store.entries.lock().unwrap().is_empty());
+    // The request ended with its call.
+    committed(port.call(&w2()));
 }

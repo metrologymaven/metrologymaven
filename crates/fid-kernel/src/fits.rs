@@ -20,6 +20,9 @@ pub const SEED_NOT_ACCEPTED: &str = "seed_not_accepted";
 /// Reason for a call without a seed of a fit that draws random starts.
 pub const SEED_REQUIRED: &str = "seed_required";
 
+/// The crate that registers them.
+pub const CRATE: &str = "fid-fit";
+
 /// A registered fit.
 #[derive(Clone, Copy)]
 pub struct FitAlgorithm {

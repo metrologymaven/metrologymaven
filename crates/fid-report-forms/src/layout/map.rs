@@ -789,6 +789,17 @@ pub trait FormNumericFormatter {
     fn format_result(&self, record_id: &Uuid) -> Result<ValueText, LayoutError>;
 }
 
+/// A formatted value as a form prints it: the text with its unit, its markers and its labels. The
+/// canonical text of the value has none of them, so a form must not print it.
+pub fn printed(value: &ValueText) -> String {
+    let shown = value.text();
+    let unit = Some(shown.unit.symbol()).filter(|symbol| *symbol != "1");
+    let markers = shown.markers.iter().map(|m| m.text.as_str());
+    let labels = shown.labels.iter().map(|l| l.text.as_str());
+    let parts: Vec<&str> = [shown.display].into_iter().chain(unit).chain(markers).chain(labels).collect();
+    parts.join(" ")
+}
+
 /// Resolved value of a `form_field` block (`REQ-005`, `AC-4`).
 #[derive(Debug, Clone, PartialEq)]
 pub enum ResolvedFormFieldValue {
@@ -796,7 +807,7 @@ pub enum ResolvedFormFieldValue {
     Text(Untrusted<Text>),
     /// Numeric field: always formatted through `RPT.MODEL.FMT` carrying its [`ValueText::formatter`].
     Formatted(ValueText),
-    /// Field is declared in the field map but absent in the active [`FieldSource`]s (blank).
+    /// Field is declared in the field map but absent in the active [`FieldSource`]s. A form prints that it is not provided.
     Missing,
 }
 

@@ -76,6 +76,17 @@ fn ac1_pass_complete_succeeds_and_is_adoptable() {
     assert_eq!(score_file, line.trim_end().as_bytes());
 }
 
+/// SCORE-008: whoever sees the score also sees that it is not to be published.
+#[test]
+fn a_score_that_nobody_can_check_says_so() {
+    let run = copy_run("pass-complete", "unchecked");
+    let said = |b: &[u8]| String::from_utf8_lossy(b).contains("must not be published");
+    let json = run_cli(&["score", run.to_str().unwrap(), "--json"]);
+    assert!(said(&json.stderr) && !said(&json.stdout));
+    let text = run_cli(&["score", run.to_str().unwrap()]);
+    assert!(text.status.success() && said(&text.stdout), "{}", String::from_utf8_lossy(&text.stdout));
+}
+
 #[test]
 fn ac2_value_off_by_2e_9_under_default_1e_9_tolerance_fails() {
     let run = copy_run("value-off", "ac2");

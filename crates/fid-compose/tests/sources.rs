@@ -164,6 +164,7 @@ fn ac2_an_unwired_entry_with_a_handler_fails() {
         scan: None,
         tree: None,
         namespace: fid_project::Uuid::from_u128(0x0190_0000_0000_4000_8000_0000_0000_0002),
+        project: fid_project::Uuid::from_u128(0x0190_0000_0000_4000_8000_0000_0000_0002),
         geometry: std::sync::Arc::new(fid_geo_cmd::geometry::bus::GeometryState::new(fid_project::Uuid::from_u128(
             0x0190_0000_0000_4000_8000_0000_0000_0002,
         ))),
@@ -173,7 +174,9 @@ fn ac2_an_unwired_entry_with_a_handler_fails() {
         diffs: std::sync::Arc::new(NoHistory),
         history: std::sync::Arc::new(NoHistory),
         entries: std::sync::Arc::new(NoHistory),
+        seen: None,
         undo: std::sync::Arc::new(NoHistory),
+        replay: None,
         free: comp.free_parts().clone(),
     };
     let err = comp.project_handlers(&parts).unwrap_err();

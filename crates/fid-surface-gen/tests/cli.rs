@@ -64,6 +64,8 @@ fn gen_surfaces_twice_gives_the_reference_tree() {
         assert!(stdout.contains("cli: 2 files, 13 commands"), "{stdout}");
         // And the completion scripts (AUTO.CLI.COMP): four scripts and the index.
         assert!(stdout.contains("completions: 5 files, 13 commands"), "{stdout}");
+        // And the Skills (AUTO.MCP.SKILLS): only the index, as this manifest has no task guides.
+        assert!(stdout.contains("skills: 1 files, 0 commands"), "{stdout}");
         trees.push(tree(&out));
     }
     assert_eq!(trees[0], trees[1]);
@@ -72,6 +74,8 @@ fn gen_surfaces_twice_gives_the_reference_tree() {
     assert_eq!(echo, expected());
     let (mcp, rest): (BTreeMap<_, _>, BTreeMap<_, _>) = rest.into_iter().partition(|(k, _)| k.starts_with("mcp/"));
     let (docs, rest): (BTreeMap<_, _>, BTreeMap<_, _>) = rest.into_iter().partition(|(k, _)| k.starts_with("docs/"));
+    let (skills, rest): (BTreeMap<_, _>, BTreeMap<_, _>) =
+        rest.into_iter().partition(|(k, _)| k.starts_with("skills/"));
     let (completions, cli): (BTreeMap<_, _>, BTreeMap<_, _>) =
         rest.into_iter().partition(|(k, _)| k.starts_with("completions/"));
     // AUTO.MCP.PROJ AC-1: the MCP tool list equals the golden of `fixtures/mcp/make_fixtures.py`.
@@ -99,6 +103,8 @@ fn gen_surfaces_twice_gives_the_reference_tree() {
         let want = fs::read(repo_root().join("fixtures/surfaces/complete").join(path)).unwrap();
         assert_eq!(bytes, &want, "{path}");
     }
+    let want = fs::read(repo_root().join("fixtures/surfaces/complete/skills/surface-index.json")).unwrap();
+    assert_eq!(skills, BTreeMap::from([("skills/surface-index.json".to_string(), want)]));
     for (path, bytes) in &trees[0] {
         assert!(!bytes.contains(&b'\r'), "{path} has a CR byte");
     }

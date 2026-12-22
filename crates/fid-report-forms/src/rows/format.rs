@@ -157,13 +157,9 @@ fn check_record(r: &Reading<'_>, req: &Requirement) -> Result<(), RowsError> {
     let stored = r.view.value_field("/value").ok_or(RowsError::Invalid("missing record value"))?;
     let evidence = r.view.evidence();
     let value = &r.value;
-    let outcome = value.decision.outcome();
-    // GEN translates the two GDT-only cases into kdec's formatter vocabulary.
-    // Preserve the recorded reason in the evidence even when the wording differs.
+    // GEN gives the decision rules' own code for the one GDT reason that means the same.
     let reason = match (evidence.decision_source(), evidence.reason(), evidence.rule()) {
         ("gdt_not_decidable", Some("no_rule_bound"), None) => Some("rule_missing"),
-        ("gdt_not_decidable", Some("unc_no_decision"), Some(_)) => Some("u_missing"),
-        ("gdt_not_decidable", _, _) => return Err(RowsError::Invalid("invalid GDT decision evidence")),
         (_, reason, _) => reason,
     };
     let kind = match stored.quantity().unit() {
@@ -177,8 +173,8 @@ fn check_record(r: &Reading<'_>, req: &Requirement) -> Result<(), RowsError> {
         || stored.quantity().value() != value.value
         || evidence.basis() != value.basis
         || evidence.is_provisional() != value.interpretation.is_provisional()
-        || evidence.outcome().as_str() != outcome.wire()
-        || reason != outcome.reason().map(|reason| reason.wire())
+        || evidence.outcome().as_str() != value.decision.wire()
+        || reason.is_some_and(|reason| value.decision.reason() != Some(reason))
         || evidence.rule() != value.decision.rule().map(ToString::to_string).as_deref()
     {
         return Err(RowsError::Invalid("result projection mismatch"));
@@ -215,7 +211,7 @@ pub(super) fn format_row(
     };
     let superseded: Vec<_> = earlier
         .iter()
-        .map(|r| Superseded { record: r.value.id.clone(), seq: r.seq, outcome: r.value.decision.outcome().wire() })
+        .map(|r| Superseded { record: r.value.id.clone(), seq: r.seq, outcome: r.value.decision.wire() })
         .collect();
     let ch = &req.characteristic;
     if ch.id != balloon.characteristic.as_str() {

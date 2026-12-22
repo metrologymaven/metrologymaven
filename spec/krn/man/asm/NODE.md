@@ -102,6 +102,7 @@ Puts the algorithms of the kernel into one table that can be called by ID. The k
 - **The validation harness sends these bytes.** `crates/fid-val/src/call.rs` writes `points@1` and `fit-params@1` from this page, and the CI job `wasm32` puts the reference data to the sealed module with them (`scripts/val-chain-ci.sh`). Its toy artifact for the fixtures of `KRN.MAN.VAL.RUN` still has algorithms of its own.
 - **Nothing in the program makes calls by ID yet.** The fit commands call the functions. Once results of record name their call, they should go through `fits::call` and `evaluate`.
 - **Maintainer waiver, 2026-12-15** (AGENTS rule 1): the pull request that adds this page also has the code, because the page records the encodings that the code defines. The waiver covers the pages of `KRN.MAN` and `KRN.MAN.WASM` too, where the same pull request corrects what they say about the table and the errors.
+- **Which kernel (D-090).** `table()` attaches the core digest of a release build, and `identity()` gives it or says that the kernel is unreleased. The fit commands of `fid` call the functions and not the table; `crates/fid-fit-cmd/tests/kernel_table.rs` names the 12 algorithms of commands that the table lacks. No result records the identity yet.
 
 ## Children
 

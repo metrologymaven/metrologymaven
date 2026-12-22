@@ -11,10 +11,12 @@ use fid_report::bind::{
 use fid_report::tmpl::format::{parse_template, serialise};
 use fid_report::tmpl::slot::validate_template;
 use fid_report::tmpl::starter::{
-    lookup_label, parse_starter, resolve_starter_name, starter_name_for_id, starter_registry, CHAR_TABLE_NAME,
-    DEVIATION_SUMMARY_NAME, MULTISTAGE_TABLE_NAME, STARTERS, STARTER_LABELS, STARTER_VERSION,
+    is_starter_payload, lookup_label, parse_starter, resolve_starter_name, starter_name_for_id, starter_registry,
+    CHAR_TABLE_NAME, DEVIATION_SUMMARY_NAME, MULTISTAGE_TABLE_NAME, STARTERS, STARTER_LABELS, STARTER_VERSION,
 };
-use fid_report::tmpl::ver::{list_template, show_template, BuiltinRegistry, MemoryTemplateBackend, ShowTemplate};
+use fid_report::tmpl::ver::{
+    list_template, list_value, show_template, ApplyTemplate, BuiltinRegistry, MemoryTemplateBackend, ShowTemplate,
+};
 use std::path::PathBuf;
 
 fn repo_root() -> PathBuf {
@@ -269,4 +271,52 @@ fn ac3_starters_expand_cleanly_against_bracket_3stage_with_golden_digests() {
             std::fs::read_to_string(&expected_path).unwrap_or_else(|e| panic!("read {}: {e}", expected_path.display()));
         assert_eq!(digest.trim(), expected.trim(), "golden digest mismatch for {name} (computed {digest})");
     }
+}
+
+/// A person can name a starter in a command and reads the name in the list. A name that no starter has, and an
+/// ID of a project template, stay what they were.
+#[test]
+fn a_starter_is_named_in_commands_and_in_the_list() {
+    let params = |template: &str| {
+        CValue::Obj([("template".to_string(), CValue::Str(template.to_string()))].into_iter().collect())
+    };
+    let id = resolve_starter_name(CHAR_TABLE_NAME).unwrap();
+    let shown = ShowTemplate::from_value(&params(CHAR_TABLE_NAME)).unwrap();
+    assert_eq!(shown, ShowTemplate { template: id, version: None, builtin: true });
+    let by_id = ShowTemplate::from_value(&params(&id.uuid().to_string())).unwrap();
+    assert_eq!(by_id, ShowTemplate { template: id, version: None, builtin: false });
+    assert!(ShowTemplate::from_value(&params("tmpl:no-such-table")).is_err());
+
+    let mut apply = params(CHAR_TABLE_NAME);
+    let CValue::Obj(o) = &mut apply else { unreachable!() };
+    o.insert("title".to_string(), CValue::Str("Housing".to_string()));
+    let apply = ApplyTemplate::from_value(&apply).unwrap();
+    assert_eq!((apply.template, apply.builtin), (id, true));
+
+    let reg = BuiltinRegistry::with_starters().unwrap();
+    let backend = MemoryTemplateBackend::new(uuid("019a9a9a-0000-7000-8000-0000000b3a5e"));
+    let CValue::Obj(list) = list_value(&list_template(&backend, &reg).unwrap()) else { panic!("an object") };
+    let CValue::Arr(rows) = &list["templates"] else { panic!("an array") };
+    let names: Vec<_> = rows.iter().map(|r| if let CValue::Obj(o) = r { o.get("name") } else { None }).collect();
+    let expected = [CHAR_TABLE_NAME, DEVIATION_SUMMARY_NAME, MULTISTAGE_TABLE_NAME].map(|n| CValue::Str(n.into()));
+    assert_eq!(names, expected.iter().map(Some).collect::<Vec<_>>());
+}
+
+/// The kinds of text and table blocks take what the starters have, and no other text in the same form.
+#[test]
+fn only_the_labels_of_the_starters_have_the_short_form() {
+    let value = |text: &str| fid_canon::parse(text.as_bytes()).unwrap();
+    let column = r#"{"key":"nominal","title_key":"rpt.starter.col.nominal"}"#;
+    let table = |more: &str| format!(r#"{{"columns":[{column}],"starter_id":"tmpl:char-table"{more}}}"#);
+    assert!(is_starter_payload("text", &value(r#"{"text":"rpt.starter.char_table.heading"}"#)));
+    assert!(is_starter_payload("table", &value(&table(""))));
+    for text in [r#"{"text":"PASS"}"#, r#"{"text":"rpt.starter.char_table.heading","runs":[]}"#, "{}", "[]"] {
+        assert!(!is_starter_payload("text", &value(text)), "{text}");
+    }
+    let elsewhere = table("").replace("rpt.starter.col.nominal", "Accepted");
+    let unknown = table("").replace("tmpl:char-table", "tmpl:none");
+    for text in [table(r#","rows":[]"#), table(r#","heading_key":"Accepted""#), elsewhere, unknown] {
+        assert!(!is_starter_payload("table", &value(&text)), "{text}");
+    }
+    assert!(!is_starter_payload("header", &value(r#"{"text":"rpt.starter.char_table.heading"}"#)));
 }

@@ -66,6 +66,7 @@ The operator's first screen in a cycle: pick a program from the released program
 ## Open questions
 
 - Station assignment of programs may belong to AUTO.PROG metadata; confirm when AUTO.PROG is split.
+- Partial build (2026-12-22): `fid-kiosk` module `progpick`, over `program.list_operator_programs@1`. AC-1's filter is tested in `AUTO.RUN.PLAY.SELECT`; the refusal and the serial cases of AC-2 and AC-3 have passing tests. The serial pattern is the program's `meta.serial_pattern`. Open: the window, so AC-2's refresh and AC-4 on a real layout. `Choice::run_params` hands the serial, the variant and the part's files to `program.run@1`; the list names those files among `required_params`.
 
 ## Children
 

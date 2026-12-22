@@ -149,12 +149,21 @@ pub fn run_promote(
         PromoEvent::Promoted(pr) => pr.binding.target.as_str().to_string(),
         PromoEvent::Requested(r) => r.binding.target.as_str().to_string(),
     };
+    // The route stage chose the branch of the entry before this ran. A promotion is recorded on its
+    // target and a request on the branch it is about.
+    let branch = if op == PromoteOp::Request { p.source.clone() } else { target };
+    if let Some(routed) = ctx.commit_branch().filter(|routed| *routed != branch) {
+        return Err(BusError::Precondition(
+            PreconditionReason::False,
+            Detail::new(&format!("this session writes to {routed}, and the entry belongs on {branch}")),
+        ));
+    }
     let origin = EntryOrigin {
         kind,
         command: op.command().to_string(),
         major: 1,
         class: op.class(),
-        branch: if op == PromoteOp::Request { p.source.clone() } else { target },
+        branch,
         source: EventSource::Handler,
         // The header's human_assertion the commit stage records for a W3 promotion.
         human_assertion: if op == PromoteOp::Protected { p.assertion.clone() } else { None },
@@ -194,11 +203,22 @@ impl fmt::Debug for PromoteHandler {
 }
 
 impl Handler for PromoteHandler {
-    fn run(&self, _view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+    fn run(&self, view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        self.run_with_result(view, params, ctx).map(|(events, _)| events)
+    }
+
+    fn run_with_result(
+        &self,
+        _view: &dyn StateView,
+        params: &ValidParams,
+        ctx: &HandlerCtx,
+    ) -> Result<(Vec<Event>, Option<CValue>), HandlerError> {
         if ctx.cancel().is_cancelled() {
             return Err(HandlerError::Cancelled);
         }
-        Ok(run_promote(self.op, self.branches.as_ref(), self.journal.as_ref(), &self.wiring, params.value(), ctx)?.0)
+        let (events, result) =
+            run_promote(self.op, self.branches.as_ref(), self.journal.as_ref(), &self.wiring, params.value(), ctx)?;
+        Ok((events, Some(result)))
     }
 }
 

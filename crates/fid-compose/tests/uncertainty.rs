@@ -414,3 +414,79 @@ fn a_stored_model_is_bound_to_a_characteristic_and_adopted() {
     assert!(why.contains("not_a_proposal"), "{why}");
     std::fs::remove_dir_all(base).unwrap();
 }
+
+/// The commands that ask for the plan of every stage work in a program run, also in a project that has
+/// no containers: there a run's stage carries the ID of the program run and counts to the first plan.
+#[test]
+fn the_readers_of_the_plans_know_the_stage_of_a_run() {
+    for explicit in [false, true] {
+        let map = "io/res/csv/in/user_map.json";
+        let base = project(if explicit { "unc-plans-staged" } else { "unc-plans-plain" }, &[map]);
+        let model = String::from_utf8(read(MODEL_FILE)).unwrap().replace("DIM-1", "7");
+        std::fs::write(base.join("in/model.json"), model).unwrap();
+        std::fs::write(base.join("in/part.csv"), "characteristic_id;actual;unit\nC01;0,0123;mm\n").unwrap();
+        let plan = r#"{"$form":"qif-json/lossless@1","DiameterCharacteristicItem":{"@id":7,"Name":"Bore","CharacteristicNominalId":{"$value":1}}}"#;
+        std::fs::write(base.join("in/plan.json"), plan).unwrap();
+        let step = |n: u32, command: &str, args: &str| {
+            format!(
+                r#"{{"args":{{{args}}},"command":"{command}","kind":"invoke","major":1,"step_id":"0190d000-0000-7000-8000-{n:012}"}}"#
+            )
+        };
+        let import = r#""create_missing":{"literal":true},"map":{"literal":"root:in/user_map.json"},"source":{"literal":"root:in/part.csv"},"source_software":{"literal":"C"}"#;
+        let declare =
+            r#""U":{"literal":"0.001"},"char":{"literal":"C01"},"source":{"literal":"S"},"unit":{"literal":"mm"}"#;
+        let bind = r#""chars":{"literal":["7"]},"map":{"literal":["probe_r:7.value","pts_noise:model","form:model","thermal_strain:model","scale_err:model","tilt:model"]},"model":{"literal":"um:bore-ls@1.0.0"}"#;
+        let steps = [
+            step(1, "import.results_csv", import),
+            step(2, "decide.list_rule", ""),
+            step(3, "unc.declare_uncertainty", declare),
+            step(4, "unc.bind_model", bind),
+        ];
+        let program = "0190d000-0000-7000-8000-0000000000aa";
+        let held = Digest::from_bytes(fid_canon::digest_bytes(&read(map)).0);
+        let file = format!(
+            r#"{{"format":"fid-program","format_version":1,"program_id":"{program}","meta":{{"shared_elements":["root:in/user_map.json"],"shared_files":{{"root:in/user_map.json":"{}"}},"title":"T"}},"params":[],"variables":[],"subroutines":[],"main":[{}]}}"#,
+            held.as_str(),
+            steps.join(",")
+        );
+        std::fs::write(base.join("in/prog.json"), file).unwrap();
+
+        let mut t = session(&base, PortKind::Cli, released());
+        let mut id = |command: &str, params: &[(&str, &str)], key: &str| {
+            text(&done(ask(&mut t, command, params), &Outcome::Committed), key)
+        };
+        if explicit {
+            let part = id("project.create_part@1", &[("label", "P")], "part");
+            let revision = id("project.create_revision@1", &[("label", "A"), ("part", &part)], "revision");
+            let plan = id("project.create_plan@1", &[("revision", &revision)], "plan");
+            let run = id("project.create_run@1", &[("plan", &plan), ("revision", &revision)], "run");
+            id("project.add_stage@1", &[("label", "S"), ("run", &run)], "stage");
+        }
+        done(ask(&mut t, "import.qif_json@1", &[("source", "root:in/plan.json"), ("unit", "mm")]), &Outcome::Committed);
+        done(ask(&mut t, "unc.create_model@1", &[("file", "root:in/model.json")]), &Outcome::Committed);
+        drop(t);
+
+        let host = confirming_host();
+        let mut h = InProcessHost::with_host(host, PortKind::Cli, folders(&base), Composition::workspace().unwrap());
+        let h_ref = h.as_mut().unwrap();
+        h_ref.confirm_human().unwrap();
+        h_ref.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+        let mut t = tracker(h.unwrap().into_transport());
+        let made = ask(&mut t, "program.import_draft@1", &[("source", "root:in/prog.json")]);
+        let digest = text(&done(made, &Outcome::Committed), "draft_digest");
+        let yes = || CValue::Bool(true);
+        let run = [
+            ("program", CValue::Str(program.into())),
+            ("program_digest", CValue::Str(digest)),
+            ("trial", yes()),
+            ("use_recorded_inputs", yes()),
+        ];
+        // Twice: the second run finds the stage of the first.
+        for _ in 0..2 {
+            let ran = done(send(&mut t, "program.run@1", obj(&run)), &Outcome::Committed);
+            assert_eq!(text(&ran, "outcome"), "succeeded", "explicit {explicit}: {ran:?}");
+        }
+        drop(t);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+}
