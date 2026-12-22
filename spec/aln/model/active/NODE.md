@@ -17,6 +17,7 @@ determinism: D0
 cli: [fid align set-active]
 mcp: [align_set_active]
 journal: [align.set_active@1]
+built_in: [fid-align]
 updated: 2026-12-22
 ---
 
