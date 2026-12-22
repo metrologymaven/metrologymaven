@@ -38,10 +38,11 @@ When a human promotes a branch whose target has moved on, `CORE.JRN.BR` needs th
 - **REQ-CORE.RPL.RETGT.REBASE-003** The result shall hold, per re-executed step, the source entry hash, the draft entry for the target, a comparison outcome of the new result against that of the source entry, and the digests of both results. A result is the events, outputs and decisions of the step.
 - **REQ-CORE.RPL.RETGT.REBASE-004** If a step fails its precondition, returns a bus error on the target state, reads other inputs than recorded or makes an ID that is on the target already, then the engine shall stop and return `conflict` naming that step and the reason, with the drafts of the steps before it.
 - **REQ-CORE.RPL.RETGT.REBASE-005** The engine shall move no head and append no entry to any journal.
-- **REQ-CORE.RPL.RETGT.REBASE-006** If the path holds an entry that D-124 (3) excludes, then the engine shall run nothing and return `refused` naming the first such entry and the reason.
+- **REQ-CORE.RPL.RETGT.REBASE-006** If the path holds an entry that D-126 (3) excludes, then the engine shall run nothing and return `refused` naming the first such entry and the reason.
 - **REQ-CORE.RPL.RETGT.REBASE-007** When a step gives another result on the target than on the source, the engine shall report that step as `DIVERGENT` and go on.
 - **REQ-CORE.RPL.RETGT.REBASE-008** When cancelled, the engine shall stop before the next step or the next 1,024 entries of the search and return `cancelled` without a result.
 - **REQ-CORE.RPL.RETGT.REBASE-010** The result shall list the undos, redos, new branches and requests for a promotion on the path, none of which the engine runs.
+- **REQ-CORE.RPL.RETGT.REBASE-011** If the target has taken over a command of the path since the ancestor, by `promoted_entry` and also through further copies (D-126, 10), then the engine shall not run it and shall list it with the entry on the target.
 - **REQ-CORE.RPL.RETGT.REBASE-009** If the path holds more than 10,000 entries, then the engine shall return `limit` and run nothing.
 
 ## Acceptance criteria
@@ -49,16 +50,17 @@ When a human promotes a branch whose target has moved on, `CORE.JRN.BR` needs th
 - **AC-1** Given fixture `fixtures/core/rpl/retgt/rebase/diverged` (branch `agent/1` with 6 entries after A, `main` with 3 entries after A that touch other elements), when rebased, then the result has 6 drafts, each outcome `IDENTICAL` or `EQUIVALENT`, and both heads are unchanged.
 - **AC-2** (error path) Given `fixtures/core/rpl/retgt/rebase/conflict` where `main` deleted an element that `agent/1` step 3 edits, then the result is `conflict` at step 3 with 2 drafts.
 - **AC-3** Given S already a descendant of T, then the result has the same drafts as a plain re-execution of S's suffix (BR would fast-forward instead; this checks the function is total).
-- **AC-4** (REQ-006) Given a path with an entry of each kind that D-124 (3) excludes, one at a time, then the result is `refused` with that entry and no command runs. (REQ-010) Given a path with an undone command, its undo, a new branch and a request for a promotion, then all other commands run, the undone one does not, and the result lists the three others.
+- **AC-4** (REQ-006) Given a path with an entry of each kind that D-126 (3) excludes, one at a time, then the result is `refused` with that entry and no command runs. (REQ-010) Given a path with an undone command, its undo, a new branch and a request for a promotion, then all other commands run, the undone one does not, and the result lists the three others.
 - **AC-5** (REQ-007) Given `fixtures/core/rpl/retgt/rebase/changed`, where `main` changed a value that step 2 of `agent/1` reads, then step 2 is `DIVERGENT` with two different digests, the other steps are `IDENTICAL`, and there is no conflict.
+- **AC-8** (REQ-011) Given a branch whose first steps the target has as copies, directly or as copies of copies, then only the other steps run and the result lists the copies; given a copy that was undone on the target, its step runs again; given a copy with other arguments than its source, the result is `damaged` and no command runs.
 - **AC-6** (REQ-008, REQ-009) Given a cancel at any step or during the search, then the result is `cancelled`; given 10,001 entries on the path, it is `limit` and no command runs.
 - **AC-7** Through the composed program: given a project with a branch whose target has moved on, when rebased, then every table and file of the project is unchanged, new elements keep their IDs, and an ID that is on the target already is a `conflict`.
 
 ## Design
 
 - **Registry command(s):** none; library called by `CORE.JRN.BR` through an injected `Rebaser` trait.
-- **Data structures:** `RebaseResult { source, target, ancestor, steps: Vec<RebaseStep { source_entry, command, draft: EntryDraft, outcome, before, after }>, left_out: Vec<LeftOut { source_entry, what }>, conflict: Option<Conflict { step, source_entry, command, code, why }> }`. `RebaseResult::digest` covers all of it but the drafts (D-124, 6).
-- **Algorithm:** ancestor by walking logical parents from both heads with visited sets in ordered maps; check the whole path (REQ-006); then give each entry to an injected `Target`, which holds the scratch state at T, runs the command there and moves on. Results are compared by digest: equal is `IDENTICAL`, anything else `DIVERGENT` (D-124, 5).
+- **Data structures:** `RebaseResult { source, target, ancestor, steps: Vec<RebaseStep { source_entry, command, draft: EntryDraft, outcome, before, after }>, left_out: Vec<LeftOut { source_entry, what }>, taken: Vec<Taken { source_entry, on_target, command }>, conflict: Option<Conflict { step, source_entry, command, code, why }> }`. `RebaseResult::digest` covers all of it but the drafts (D-126, 6).
+- **Algorithm:** ancestor by walking logical parents from both heads with visited sets in ordered maps; check the whole path (REQ-006); then give each entry to an injected `Target`, which holds the scratch state at T, runs the command there and moves on. Results are compared by digest: equal is `IDENTICAL`, anything else `DIVERGENT` (D-126, 5).
 - **Errors:** `damaged` (an entry on the way is missing, or the parents form a cycle), `refused`, `limit`, `cancelled`, `failed` (the program or the disk, which says nothing about the branch). A `conflict` is a result and no error.
 - **Determinism:** D0.
 - **Performance budget:** ancestor search over 100,000 entries in < 100 ms [unverified until measured].
@@ -70,13 +72,12 @@ When a human promotes a branch whose target has moved on, `CORE.JRN.BR` needs th
 
 ## Build prompt
 
-> In crate `fid-replay`, add module `rebase` with `rebase(journal, source_head, target_head) -> RebaseResult`: find the nearest common ancestor on the logical DAG (ordered maps, no hash maps), reconstruct the target head through an injected `Reconstructor`, check the path (D-124, 3), run its entries through an injected `Target`, and return per-step drafts with outcomes. Stop with `conflict` at the first step that fails on the target. Move no head, append nothing. Expose it to `CORE.JRN.BR` through a `Rebaser` trait so BR has no crate dependency on `fid-replay`. Tests AC-1..AC-7. Constraints: CONSTITUTION §3 (humans promote), §4, §8.
+> In crate `fid-replay`, add module `rebase` with `rebase(journal, source_head, target_head) -> RebaseResult`: find the nearest common ancestor on the logical DAG (ordered maps, no hash maps), reconstruct the target head through an injected `Reconstructor`, check the path (D-126, 3), run its entries through an injected `Target`, and return per-step drafts with outcomes. Stop with `conflict` at the first step that fails on the target. Move no head, append nothing. Expose it to `CORE.JRN.BR` through a `Rebaser` trait so BR has no crate dependency on `fid-replay`. Tests AC-1..AC-8. Constraints: CONSTITUTION §3 (humans promote), §4, §8.
 
 ## Open questions
 
-- Which steps BR accepts is BR's policy; this leaf only reports. D-124 (6) says what has to come first.
-- Built so far: the engine (`fid_replay::rebase`), AC-1 to AC-6. Open: the scratch state of the composed program and AC-7, which need the commit stage for promotions.
-- Skipping the steps of a branch that an earlier promotion has put on the target already (D-124, 4) would allow a second promotion. It needs the source entry of each promoted entry in the journal.
+- Which steps BR accepts is BR's policy; this leaf only reports. D-126 (6) says what has to come first.
+- Built so far: the engine (`fid_replay::rebase`), AC-1 to AC-6 and AC-8. Open: the scratch state of the composed program and AC-7, which need the commit stage for promotions.
 
 ## Children
 

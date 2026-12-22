@@ -30,7 +30,7 @@ Defines what one journal entry contains and how it is hashed: the header fields,
 
 ## Scope
 
-**In:** header fields; entry kinds `command`, `session_header`, `principal_upgrade`, `head_move`; header/payload separation; salted commitments (128-bit salt, SHA-256 over salt then canonical bytes); the human-assertion pre-image rule; consumed R1 result digests among input digests (D-031); the recorded source stage of every event and the `agent_coedited` flag (schema version 2); the committed replay record (schema version 3, D-076); the profile of a session (schema version 4); `entry.schema.json` (schema versions 1 to 4).
+**In:** header fields; entry kinds `command`, `session_header`, `principal_upgrade`, `head_move`; header/payload separation; salted commitments (128-bit salt, SHA-256 over salt then canonical bytes); the human-assertion pre-image rule; consumed R1 result digests among input digests (D-031); the recorded source stage of every event and the `agent_coedited` flag (schema version 2); the committed replay record (schema version 3, D-076); the profile of a session (schema version 4); where a promoted command comes from (schema version 5, D-126); `entry.schema.json` (schema versions 1 to 5).
 **Out:** canonical bytes and digests (`CORE.JRN.CANON`); appending and chaining (`CORE.JRN.CHAIN.APPEND`); producing human assertions and signatures (`TRUST`); Access Ledger extensions (`CORE.JRN.STREAM.LEDGER`); deciding when an upgrade happens (`CORE.BUS.PRIN`).
 
 ## Requirements
@@ -57,6 +57,8 @@ Defines what one journal entry contains and how it is hashed: the header fields,
 - **REQ-CORE.JRN.ENTRY-020** (TRUST.PROFILE.GATE.STAMP) Where the program knows the profile that governs a project when a session starts, the `session_header` entry shall record the digest of that profile as `session.profile_digest`, and its header shall be schema version 4.
 - **REQ-CORE.JRN.ENTRY-021** If a header of another schema version than 4 holds `profile_digest`, or a header of schema version 4 lacks it, is not a `session_header`, or has `agent_coedited: true`, then validation shall fail with `schema`.
 - **REQ-CORE.JRN.ENTRY-022** If an entry has a whole-number schema version above those that the program knows, then reading it shall fail with `newer_version` and say in words that a newer version of the program wrote it, whatever else the entry holds.
+- **REQ-CORE.JRN.ENTRY-023** (D-126) When a `command` entry is a promoted copy, its header shall be schema version 5 and shall hold `promoted_from`, the head of the source branch that was promoted, and `promoted_entry`, the entry of that branch that it is a copy of, together with all that version 3 requires.
+- **REQ-CORE.JRN.ENTRY-024** (D-126) If a header of another schema version than 5 holds `promoted_from` or `promoted_entry`, or a header of schema version 5 lacks one of them, holds the zero digest in one, lacks `replay_commit` or is not a `command` header, then validation shall fail with `schema`.
 
 ## Acceptance criteria
 
@@ -74,7 +76,8 @@ Defines what one journal entry contains and how it is hashed: the header fields,
 - **AC-12** (D-076) Given the version 3 vectors of `fixtures/core/jrn/entry/replay_record.json` (written by the independent reference script), when each draft is built with its recorded salts, then the header equals the reference byte for byte, reads back to the same header, and the payload's record verifies against `replay_commit`; the same draft without a record is written as version 1 or 2, byte for byte as before.
 - **AC-13** (error path, D-076) Given `replay_commit` in a version 1 or 2 header, a version 3 header without it, with `event_sources` that are all `handler`, or on a `session_header`, or a record with an unknown key, an unsorted gap, a malformed observation, a value that is NaN or infinite, or too many observations, then `schema`.
 - **AC-14** Given the version 4 vectors of `fixtures/core/jrn/entry/profile_digest.json` (written by the independent reference script `make_profile.py`), when each draft is built with its recorded salts, then the header equals the reference byte for byte and reads back to the same header; the same draft without the digest is written as version 1, byte for byte as before, and reads as `None`, which means "not recorded". (error path) Each of its twelve malformed headers fails with `schema`.
-- **AC-15** (error path) Given a project whose last entry, or an entry before an older one, has schema version 5 and a member that this program does not know, when it is opened for writing, for reading or by `project.open_project@1`, then the message says that a newer version of the program wrote it and names neither damage nor a schema, and no file changes.
+- **AC-15** (error path) Given a project whose last entry, or an entry before an older one, has schema version 6 and a member that this program does not know, when it is opened for writing, for reading or by `project.open_project@1`, then the message says that a newer version of the program wrote it and names neither damage nor a schema, and no file changes.
+- **AC-16** (D-126) Given the version 5 vectors of `fixtures/core/jrn/entry/promoted.json` (written by the independent reference script `make_promoted.py`), when each draft is built with its recorded salts, then the header equals the reference byte for byte and reads back to the same header; the same draft without the origin is written as version 3, byte for byte as before. (error path) Each of its malformed headers fails with `schema`.
 
 ## Design
 
@@ -114,6 +117,7 @@ Defines what one journal entry contains and how it is hashed: the header fields,
 
 - 2026-12-22 (D-076): schema version 3 adds `command.replay_commit` (REQ-016 to REQ-018, AC-12, AC-13). Versions 1 and 2 are unchanged. AC-10's "schema version 3" case becomes version 4: 3 is now a version. No REQ ID was renumbered.
 - 2026-12-22: schema version 4 adds `session.profile_digest` (REQ-020, REQ-021, AC-14), asked by `TRUST.PROFILE.GATE.STAMP`. Versions 1 to 3 are unchanged, and a header without the digest is version 1 as before. An unknown higher version is no longer a `schema` error but `newer_version` (REQ-022, AC-15). A program built before this one still says `schema` or `unknown_version`; it cannot be changed any more.
+- 2026-12-22 (D-126): schema version 5 adds `promoted_from` and `promoted_entry` (REQ-023, REQ-024, AC-16). Several folds read `promoted_from` before, but no entry could hold it. It is the source head, as `CORE.JRN.BR` REQ-004 has it. Versions 1 to 4 are unchanged. The unknown version in the fixtures of AC-15 becomes 6.
 
 ## Children
 
