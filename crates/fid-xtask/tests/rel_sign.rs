@@ -2,9 +2,11 @@
 //! `fixtures/rel/sign/make_fixtures.py`, which shares no code with the tool.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use fid_canon::CValue;
+use fid_sign_core::PublicKey;
 use fid_xtask::rel::custody::{approval_record, check_approvers, check_workflow, check_workflows, Approved};
 use fid_xtask::rel::keys::{check, KeyRow, KeysError, TEST_KEYS};
-use fid_xtask::rel::sign::{presign_digest, sign, Key, KeyClass, Published, Request, SignFail};
+use fid_xtask::rel::sign::{self, presign_digest, sign, Key, KeyClass, Published, Request, SignFail, Source, SOURCES};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -43,7 +45,8 @@ impl Temp {
         approval: Option<&PathBuf>,
         run_id: Option<&str>,
     ) -> Result<Files, SignFail> {
-        let rows = [row(key, listed)];
+        // The previous feed of the LTS fixture has the signature of the release key.
+        let rows = [row(key, listed), row("release", "release")];
         sign(&Request {
             approval: approval.map(PathBuf::as_path),
             run_id,
@@ -100,17 +103,18 @@ fn pem(key: &str) -> String {
     std::fs::read_to_string(fixtures().join(format!("{key}-NEVER-TRUST.pem"))).unwrap()
 }
 
-fn row(key: &str, class: &str) -> KeyRow {
-    let fingerprint = TEST_KEYS[usize::from(key == "nightly")].to_string();
+fn row(key: &str, class: &str) -> (KeyRow, PublicKey) {
+    let public = fid_sign_core::Signer::public_key(&Key::from_pem(&pem(key)).unwrap());
     let text = |s: &str| s.to_string();
-    KeyRow {
+    let row = KeyRow {
         file: text("k.pem"),
         class: text(class),
-        fingerprint,
+        fingerprint: public.fingerprint().to_string(),
         valid_from: text("2026-01-01"),
         valid_until: text("2099-01-01"),
         status: text("active"),
-    }
+    };
+    (row, public)
 }
 
 fn code<T>(r: Result<T, SignFail>) -> String {
@@ -171,23 +175,310 @@ fn a_nightly_build_is_signed_with_the_nightly_key_and_no_approval() {
     same_as_reference(&t.sign_as("nightly", KeyClass::Nightly, "nightly", "nightly").unwrap(), "nightly");
 }
 
+const TAR: &str = "metrologymaven-fid-1.4.0-ubuntu-x86_64.tar.gz";
+const DEB: &str = "metrologymaven-fid-1.4.0-ubuntu-x86_64.deb";
+const RPM: &str = "metrologymaven-fid-1.4.0-ubuntu-x86_64.rpm";
+const MSI: &str = "metrologymaven-fid-1.4.0-windows-x86_64.msi";
+
+fn parsed(bytes: &[u8]) -> CValue {
+    fid_canon::parse(bytes).unwrap()
+}
+
+/// Every value of a document with its path, such as `artefacts.0.name`.
+fn leaves(v: &CValue, at: &str, out: &mut Vec<(String, CValue)>) {
+    let below = |key: &str| if at.is_empty() { key.to_string() } else { format!("{at}.{key}") };
+    match v {
+        CValue::Obj(o) if !o.is_empty() => o.iter().for_each(|(k, v)| leaves(v, &below(k), out)),
+        CValue::Arr(a) if !a.is_empty() => {
+            a.iter().enumerate().for_each(|(i, v)| leaves(v, &below(&i.to_string()), out))
+        }
+        leaf => out.push((at.to_string(), leaf.clone())),
+    }
+}
+
+fn changed_leaf(v: &mut CValue, path: &str) {
+    if path.is_empty() {
+        *v = match v {
+            CValue::Str(s) => CValue::Str(format!("{s}x")),
+            CValue::Num(n) => CValue::Num(*n + 1.0),
+            CValue::Bool(b) => CValue::Bool(!*b),
+            _ => CValue::Str("x".into()),
+        };
+        return;
+    }
+    let (key, rest) = path.split_once('.').unwrap_or((path, ""));
+    match v {
+        CValue::Obj(o) => changed_leaf(o.get_mut(key).unwrap(), rest),
+        CValue::Arr(a) => changed_leaf(&mut a[key.parse::<usize>().unwrap()], rest),
+        _ => panic!("{path}"),
+    }
+}
+
+fn fits(pattern: &str, path: &str) -> bool {
+    if pattern == "**" {
+        return true;
+    }
+    let (p, q): (Vec<&str>, Vec<&str>) = (pattern.split('.').collect(), path.split('.').collect());
+    p.len() == q.len() && p.iter().zip(&q).all(|(p, q)| *p == "*" || p == q)
+}
+
+/// Every field of everything that is signed has a source, and has its value from there.
+#[test]
+fn every_signed_field_is_approved_or_measured() {
+    let t = Temp::new("fields");
+    let mut seen = 0;
+    for (set, channel) in [("ok", "stable"), ("lts", "lts")] {
+        let dir = t.0.join(set);
+        let hash = |file: &Path| {
+            let bytes = std::fs::read(file).unwrap();
+            (fid_canon::digest_bytes(&bytes).to_string().replace("sha256:", ""), bytes.len())
+        };
+        // What a file is now, and what it was when it was approved.
+        let now = |name: &str| {
+            let signed = dir.join("signed").join(name);
+            hash(&if signed.exists() { signed } else { dir.join("presign").join(name) })
+        };
+        let approval = parsed(&std::fs::read(t.0.join(format!("{set}-approval.json"))).unwrap());
+        let CValue::Obj(approval) = approval else { panic!() };
+        for (name, bytes) in t.release(set).unwrap() {
+            if name.ends_with(".dsse.json") {
+                // An envelope has the statement of the same name, which is checked below.
+                let envelope = fid_sign_core::Envelope::from_json(&bytes).unwrap();
+                let plain = t.release(set).unwrap().into_iter().find(|(n, _)| *n == name.replace(".dsse", "")).unwrap();
+                assert!(envelope.payload == plain.1, "{name}");
+                continue;
+            }
+            if name.starts_with("SHA256SUMS") {
+                continue;
+            }
+            let document = parsed(&bytes);
+            let mut fields = Vec::new();
+            leaves(&document, "", &mut fields);
+            let draft = dir.join("presign").join(if name.starts_with("feeds/") { "feed.json" } else { &name });
+            let mut drafts = Vec::new();
+            if draft.exists() {
+                leaves(&parsed(&std::fs::read(&draft).unwrap()), "", &mut drafts);
+            }
+            for (path, value) in fields {
+                let source = SOURCES.iter().find(|(document, pattern, _)| {
+                    let same =
+                        *document == name || (*document == "feeds/*.json" && name == format!("feeds/{channel}.json"));
+                    same && fits(pattern, &path)
+                });
+                let (_, _, source) = source.unwrap_or_else(|| panic!("{name}: {path} has no source"));
+                let shown = |v: &CValue| match v {
+                    CValue::Str(s) => s.clone(),
+                    CValue::Num(n) => format!("{n}"),
+                    other => format!("{other:?}"),
+                };
+                let sibling = |key: &str| {
+                    let at = path.rsplit_once('.').map_or(String::new(), |(at, _)| format!("{at}.{key}"));
+                    let mut all = Vec::new();
+                    leaves(&document, "", &mut all);
+                    all.into_iter().find(|(p, _)| *p == at).map(|(_, v)| shown(&v))
+                };
+                let last = path.rsplit('.').next().unwrap();
+                let measured = |file: &str| {
+                    let (sha256, size) = now(file);
+                    match last {
+                        "sha256" => assert_eq!(shown(&value), sha256, "{name}: {path}"),
+                        "size" => assert_eq!(shown(&value), size.to_string(), "{name}: {path}"),
+                        _ => panic!("{name}: {path} is not a digest or a size"),
+                    }
+                };
+                match source {
+                    Source::File => measured(&sibling("name").unwrap()),
+                    // `sums-statement.json` has no draft; its names and version are those of the manifest.
+                    Source::Draft if drafts.is_empty() => {
+                        let manifest = std::fs::read_to_string(dir.join("presign/release-manifest.json")).unwrap();
+                        assert!(
+                            manifest.contains(&format!("\"{}\"", shown(&value))) || shown(&value) == "Arr([])",
+                            "{path}"
+                        );
+                    }
+                    Source::Draft => {
+                        let approved = drafts.iter().find(|(p, _)| *p == path).map(|(_, v)| v);
+                        if approved != Some(&value) {
+                            // Not the approved value: then it is that of a file that was signed.
+                            let file = sibling("name").or_else(|| sibling("path")).unwrap();
+                            measured(file.rsplit('/').next().unwrap());
+                        }
+                    }
+                    Source::Approval => match approval.get(&path) {
+                        Some(approved) => assert_eq!(approved, &value, "{path}"),
+                        None if path == "keyid" => assert_eq!(shown(&value), TEST_KEYS[0]),
+                        None if path == "changed_by_signing" => assert_eq!(value, CValue::Arr(vec![])),
+                        None => {
+                            let file = sibling("name").unwrap();
+                            let want = match last {
+                                "name" => file,
+                                "approved_sha256" => hash(&dir.join("presign").join(file)).0,
+                                "sha256" => hash(&dir.join("signed").join(file)).0,
+                                _ => panic!("{path}"),
+                            };
+                            assert_eq!(shown(&value), want, "{path}");
+                        }
+                    },
+                }
+                seen += 1;
+            }
+        }
+    }
+    assert!(seen > 200, "{seen}");
+}
+
+/// AC-2: a change of any field of any draft, or of any file, after the approval.
 #[test]
 fn any_change_after_the_approval_stops_the_signing() {
-    // AC-2: a byte, a new file, a missing file, the verdict.
-    type Change = fn(&Path);
-    let changes: [(&str, Change); 4] = [
-        ("byte", |p| std::fs::write(p.join("metrologymaven-fid-1.4.0-windows-x86_64.msi"), "x").unwrap()),
-        ("new", |p| std::fs::write(p.join("more.zip"), "x").unwrap()),
-        ("gone", |p| std::fs::remove_file(p.join("metrologymaven-fid-1.4.0-ubuntu-x86_64.deb")).unwrap()),
-        ("gates", |p| std::fs::write(p.join("release-gates.json"), "{}").unwrap()),
-    ];
-    for (name, change) in changes {
-        let t = Temp::new(name);
-        change(&t.0.join("ok/presign"));
+    let t = Temp::new("after");
+    let presign = t.0.join("ok/presign");
+    for file in files(&presign) {
+        let path = presign.join(&file);
+        let old = std::fs::read(&path).unwrap();
+        let mut fields = vec![(String::new(), CValue::Null)];
+        if file.extension().is_some_and(|e| e == "json") {
+            fields.clear();
+            leaves(&parsed(&old), "", &mut fields);
+        }
+        for (field, _) in fields {
+            let new = if field.is_empty() {
+                b"x".to_vec()
+            } else {
+                let mut document = parsed(&old);
+                changed_leaf(&mut document, &field);
+                fid_canon::to_canonical_bytes(&document).unwrap()
+            };
+            std::fs::write(&path, new).unwrap();
+            starts(code(t.release("ok")), "SIGN-DIGEST-MISMATCH");
+        }
+        std::fs::remove_file(&path).unwrap();
         starts(code(t.release("ok")), "SIGN-DIGEST-MISMATCH");
-        let o = t.cli(&["--key-env", "TEST_KEY"], None);
-        t.refused(&o, 1, "SIGN-DIGEST-MISMATCH");
+        std::fs::write(&path, old).unwrap();
     }
+    std::fs::write(presign.join("more.zip"), "x").unwrap();
+    starts(code(t.release("ok")), "SIGN-DIGEST-MISMATCH");
+    // The key is not needed to find that out.
+    t.refused(&t.cli(&["--key-env", "TEST_KEY"], None), 1, "SIGN-DIGEST-MISMATCH");
+}
+
+#[test]
+fn finished_statements_are_not_read() {
+    // Whatever a job before the signing wrote: it cannot get into the result.
+    let t = Temp::new("statements");
+    let dir = t.0.join("ok/statements");
+    std::fs::create_dir_all(dir.join("feeds")).unwrap();
+    for name in ["release-manifest.json", "SHA256SUMS", "feeds/stable.json"] {
+        std::fs::write(dir.join(name), "{\"evil\":1}").unwrap();
+    }
+    same_as_reference(&t.release("ok").unwrap(), "ok");
+}
+
+#[test]
+fn only_files_that_a_system_signs_may_differ() {
+    // A .tar.gz and a .deb are never signed by a system.
+    for file in [TAR, DEB, "more.msi"] {
+        let t = Temp::new("other");
+        std::fs::write(t.0.join("ok/signed").join(file), "other").unwrap();
+        starts(code(t.release("ok")), "SIGN-RELEASE-MISMATCH");
+    }
+    // The approved draft says what is for Windows. Another draft is another approval; and even with one,
+    // the tools of the system have to have found a signature.
+    let t = Temp::new("os");
+    t.edit("ok/presign/release-manifest.json", "\"os\":\"ubuntu\"", "\"os\":\"windows\"");
+    std::fs::write(t.0.join("ok/signed").join(TAR), "other").unwrap();
+    starts(code(t.release("ok")), "SIGN-DIGEST-MISMATCH");
+    t.edit("ok/presign/feed.json", "\"os\":\"ubuntu\"", "\"os\":\"windows\"");
+    approve_again(&t, "ok");
+    starts(code(t.release("ok")), "SIGN-OS-SIGNATURE");
+}
+
+#[test]
+fn a_file_of_a_system_needs_a_verified_signature() {
+    let t = Temp::new("unsigned");
+    for file in [MSI.to_string(), RPM.to_string(), format!("{MSI}.spdx.json")] {
+        let path = t.0.join("ok/signed").join(&file);
+        let old = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        starts(code(t.release("ok")), &format!("SIGN-OS-SIGNATURE {file} is not in signed/"));
+        // Not the file that was checked.
+        if !file.ends_with(".json") {
+            std::fs::write(&path, "other").unwrap();
+            starts(code(t.release("ok")), "SIGN-OS-SIGNATURE");
+        }
+        std::fs::write(&path, old).unwrap();
+    }
+    for (from, to) in [
+        ("\"verified\"", "\"present\""),
+        ("\"production\"", "\"test\""),
+        ("\"pass\"", "\"block\""),
+        ("\"stable\"", "\"beta\""),
+        (RPM, "another.rpm"),
+    ] {
+        let t = Temp::new("readiness");
+        t.edit("ok/os-readiness.json", from, to);
+        starts(code(t.release("ok")), "SIGN-OS-SIGNATURE");
+    }
+    std::fs::remove_file(t.0.join("ok/os-readiness.json")).unwrap();
+    starts(code(t.release("ok")), "SIGN-OS-SIGNATURE");
+}
+
+#[test]
+fn an_sbom_may_change_in_the_digests_of_signed_files_only() {
+    let file = format!("ok/signed/{MSI}.spdx.json");
+    let one = "1".repeat(64);
+    let two = "2".repeat(64);
+    for (from, to) in [("a-crate", "b-crate"), (one.as_str(), two.as_str()), ("SPDX-2.3", "SPDX-2.2")] {
+        let t = Temp::new("sbom");
+        t.edit(&file, from, to);
+        starts(code(t.release("ok")), "SIGN-RELEASE-MISMATCH");
+    }
+}
+
+#[test]
+fn a_person_can_read_the_record_before_anything_is_signed() {
+    let t = Temp::new("check");
+    let rows = [row("release", "release")];
+    let checked = sign::check(&Request {
+        approval: Some(&t.0.join("ok-approval.json")),
+        run_id: Some("4711"),
+        inputs: &t.0.join("ok"),
+        class: KeyClass::Release,
+        key: &|| panic!("the key was read"),
+        published: Published { rows: &rows, allow_test_keys: true },
+    })
+    .unwrap();
+    let signed = t.release("ok").unwrap();
+    for (name, bytes) in &checked {
+        let same = signed.iter().find(|(n, _)| n == name).unwrap();
+        if name == "signing-record.json" {
+            let key = format!("\"keyid\":\"{}\",", TEST_KEYS[0]);
+            assert_eq!(String::from_utf8_lossy(&same.1).replace(&key, ""), String::from_utf8_lossy(bytes));
+        } else {
+            assert!(same.1 == *bytes, "{name}");
+        }
+    }
+    assert_eq!(checked.len(), 6);
+    // On the command line, without a key.
+    std::fs::create_dir_all(t.0.join("keys")).unwrap();
+    std::fs::write(t.0.join("KEYS.md"), format!("{TABLE}\n")).unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_fid-xtask"))
+        .args([
+            "rel",
+            "sign-check",
+            "--inputs",
+            "ok",
+            "--approval",
+            "ok-approval.json",
+            "--run-id",
+            "4711",
+            "--out",
+            "out",
+        ])
+        .current_dir(&t.0)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(files(&t.0.join("out")).len(), 6);
 }
 
 #[test]
@@ -210,6 +501,9 @@ fn nothing_is_signed_without_a_complete_approval() {
         ("\"v1.4.0\"", "\"1.4\"", "SIGN-NO-APPROVAL"),
         // The one who started the release may not approve it, however the name is written.
         ("\"a-person\"", "\"B-Person\"", "SIGN-SELF-APPROVAL"),
+        ("\"a-person\"", "\"c-person\"", "SIGN-SELF-APPROVAL"),
+        ("[\"b-person\",\"c-person\"]", "[]", "SIGN-NO-APPROVAL"),
+        ("[\"b-person\",\"c-person\"]", "\"b-person\"", "SIGN-NO-APPROVAL"),
     ] {
         std::fs::copy(fixtures().join("ok-approval.json"), t.0.join("ok-approval.json")).unwrap();
         t.edit("ok-approval.json", from, to);
@@ -261,84 +555,82 @@ fn only_what_the_gates_passed_is_signed() {
     starts(code(t.release("ok")), "SIGN-RELEASE-MISMATCH");
 }
 
+/// Drafts that a person approved although they do not fit together.
 #[test]
-fn only_the_approved_files_are_signed() {
-    let deb = "metrologymaven-fid-1.4.0-ubuntu-x86_64.deb";
-    let sha = |bytes: &[u8]| fid_canon::digest_bytes(bytes).to_string().replace("sha256:", "");
-    let old = sha(&std::fs::read(fixtures().join("ok/presign").join(deb)).unwrap());
-    let everywhere = ["SHA256SUMS", "sums-statement.json", "release-manifest.json", "feeds/stable.json"];
-    let put = |t: &Temp, file: &str| t.edit(&format!("ok/statements/{file}"), &old, &sha(b"other"));
-
-    // No system signs a .deb, so another one was not approved, even where all statements agree.
-    let t = Temp::new("deb");
-    everywhere.iter().for_each(|f| put(&t, f));
-    starts(code(t.release("ok")), &format!("SIGN-RELEASE-MISMATCH {deb} is not the file that was approved"));
-    // The statements have to agree with each other.
-    for file in everywhere {
-        let t = Temp::new("one");
-        put(&t, file);
-        starts(code(t.release("ok")), "SIGN-RELEASE-MISMATCH");
-    }
-    // A file that nobody approved, and an approved one that is not there.
-    for (more, want) in [(true, "SIGN-RELEASE-MISMATCH"), (false, "SIGN-RELEASE-MISMATCH")] {
-        let t = Temp::new("files");
-        let presign = t.0.join("ok/presign");
-        if more {
-            std::fs::remove_file(presign.join(deb)).unwrap();
-        } else {
-            std::fs::write(presign.join("more.deb"), "x").unwrap();
-        }
+fn drafts_that_disagree_are_not_signed() {
+    let manifest = "release-manifest.json";
+    for (file, from, to, want) in [
+        ("evidence-statement.json", "\"release\":\"1.4.0\"", "\"release\":\"1.4.1\"", "SIGN-RELEASE-MISMATCH"),
+        ("evidence-statement.json", "\"channel\":\"stable\"", "\"channel\":\"lts\"", "SIGN-RELEASE-MISMATCH"),
+        ("evidence-statement.json", "\"commit\":\"c", "\"commit\":\"d", "SIGN-RELEASE-MISMATCH"),
+        (manifest, "\"version\":\"1.4.0\"", "\"version\":\"1.4.1\"", "SIGN-RELEASE-MISMATCH"),
+        (manifest, "\"channel\":\"stable\"", "\"channel\":\"beta\"", "SIGN-RELEASE-MISMATCH"),
+        (manifest, "\"MM-2026-0001\"", "\"MM-2026-0009\"", "SIGN-RELEASE-MISMATCH"),
+        (manifest, "\"signing_key\":\"release\"", "\"signing_key\":\"nightly\"", "SIGN-KEY-CLASS"),
+        ("feed.json", "\"version\":\"1.4.0\"", "\"version\":\"1.3.0\"", "SIGN-RELEASE-MISMATCH"),
+        ("feed.json", "https://releases.example/", "https://evil.example/", "SIGN-RELEASE-MISMATCH"),
+        ("feed.json", "https://metrologymaven.example/download", "https://evil.example/", "SIGN-RELEASE-MISMATCH"),
+        ("feed.json", "\"signing_key\":\"release\"", "\"signing_key\":\"nightly\"", "SIGN-KEY-CLASS"),
+        ("feed.json", "\"channel\":\"stable\"", "\"channel\":\"lts\"", "SIGN-RELEASE-MISMATCH"),
+        (DEB, "unsigned", "changed", "SIGN-RELEASE-MISMATCH"),
+    ] {
+        let t = Temp::new("disagree");
+        t.edit(&format!("ok/presign/{file}"), from, to);
         approve_again(&t, "ok");
         starts(code(t.release("ok")), want);
+    }
+    // A file that is only on one side.
+    let t = Temp::new("more");
+    std::fs::write(t.0.join("ok/presign/more.deb"), "x").unwrap();
+    approve_again(&t, "ok");
+    starts(code(t.release("ok")), "SIGN-RELEASE-MISMATCH more.deb was approved and is not in the release");
+    for file in [DEB, "feed.json", "evidence-statement.json", "release-manifest.json"] {
+        let t = Temp::new("less");
+        std::fs::remove_file(t.0.join("ok/presign").join(file)).unwrap();
+        approve_again(&t, "ok");
+        starts(code(t.release("ok")), if file == DEB { "SIGN-RELEASE-MISMATCH" } else { "SIGN-INPUT" });
     }
 }
 
 #[test]
-fn a_feed_is_the_one_of_the_approved_release() {
-    // The feed of another version, channel, address or key.
-    for (from, to, want) in [
-        ("\"version\":\"1.4.0\"", "\"version\":\"1.3.0\"", "SIGN-RELEASE-MISMATCH"),
-        ("https://releases.example/", "https://evil.example/", "SIGN-RELEASE-MISMATCH"),
-        ("https://metrologymaven.example/download", "https://evil.example/", "SIGN-RELEASE-MISMATCH"),
-        ("\"signing_key\":\"release\"", "\"signing_key\":\"nightly\"", "SIGN-KEY-CLASS"),
-    ] {
-        let t = Temp::new("feed");
-        t.edit("ok/statements/feeds/stable.json", from, to);
-        starts(code(t.release("ok")), want);
-    }
-    let t = Temp::new("two");
-    let feeds = |set: &str| t.0.join(set).join("statements/feeds");
-    std::fs::copy(feeds("lts").join("lts.json"), feeds("ok").join("lts.json")).unwrap();
-    starts(code(t.release("ok")), "SIGN-RELEASE-MISMATCH feeds/lts.json");
-    // The other lines of an LTS feed stay as they were approved.
-    let t = Temp::new("lts");
-    t.edit("lts/statements/feeds/lts.json", "1.0.9", "1.0.8");
-    starts(code(t.release("lts")), "SIGN-RELEASE-MISMATCH");
+fn the_other_lines_of_an_lts_feed_come_from_a_signed_feed() {
+    let refused = |t: &Temp| {
+        approve_again(t, "lts");
+        starts(code(t.release("lts")), "SIGN-RELEASE-MISMATCH");
+    };
+    let t = Temp::new("line");
+    t.edit("lts/presign/feed.json", "1.0.9", "1.0.8");
+    refused(&t);
+    let previous = "lts/presign/previous-feed.dsse.json";
     let t = Temp::new("previous");
-    std::fs::remove_file(t.0.join("lts/presign/previous-feed.json")).unwrap();
-    approve_again(&t, "lts");
-    starts(code(t.release("lts")), "SIGN-RELEASE-MISMATCH");
+    std::fs::remove_file(t.0.join(previous)).unwrap();
+    refused(&t);
+    // Not signed, signed by the nightly key, or another signed statement.
+    let t = Temp::new("unsigned-feed");
+    t.edit(previous, "\"sig\":\"", "\"sig\":\"AAAA");
+    refused(&t);
+    for other in ["expected-nightly/feeds/nightly.dsse.json", "expected-lts/release-manifest.dsse.json"] {
+        let t = Temp::new("other-feed");
+        std::fs::copy(fixtures().join(other), t.0.join(previous)).unwrap();
+        refused(&t);
+    }
 }
 
 #[test]
 fn a_key_signs_only_payloads_of_its_class() {
     let t = Temp::new("class");
     use KeyClass::{Nightly, Release};
-    // AC-4: what the caller says does not fit the payload.
+    // AC-4: what the caller says does not fit the release.
     starts(code(t.sign_as("ok", Nightly, "nightly", "nightly")), "SIGN-KEY-CLASS");
     let nobody = t.request("ok", Nightly, "nightly", "nightly", None, None);
     starts(code(nobody), "SIGN-KEY-CLASS");
-    let feeds = |set: &str, name: &str| t.0.join(set).join("statements/feeds").join(name);
-    std::fs::copy(feeds("ok", "stable.json"), feeds("nightly", "stable.json")).unwrap();
-    starts(code(t.sign_as("nightly", Nightly, "nightly", "nightly")), "SIGN-KEY-CLASS feeds/stable.json");
-    std::fs::remove_file(feeds("nightly", "stable.json")).unwrap();
     // It fits, but the key is not what the caller says.
     starts(code(t.sign_as("nightly", Nightly, "release", "release")), "SIGN-KEY-CLASS");
     starts(code(t.sign_as("ok", Release, "nightly", "nightly")), "SIGN-KEY-CLASS");
     starts(code(t.sign_as("ok", Release, "release", "packaging")), "SIGN-KEY-CLASS");
     // A key that is retired or not listed.
     let approval = t.0.join("ok-approval.json");
-    let with = |rows: &[KeyRow], allow_test_keys: bool| {
+    let with = |rows: &[(KeyRow, PublicKey)], allow_test_keys: bool| {
         code(sign(&Request {
             approval: Some(&approval),
             run_id: Some("4711"),
@@ -351,7 +643,8 @@ fn a_key_signs_only_payloads_of_its_class() {
     let listed = row("release", "release");
     assert_eq!(with(std::slice::from_ref(&listed), true), "signed");
     starts(with(&[], true), "SIGN-KEY-UNAVAILABLE KEYS.md has no active key");
-    starts(with(&[KeyRow { status: "retired".into(), ..listed.clone() }], true), "SIGN-KEY-UNAVAILABLE");
+    let retired = (KeyRow { status: "retired".into(), ..listed.0.clone() }, listed.1.clone());
+    starts(with(&[retired], true), "SIGN-KEY-UNAVAILABLE");
     starts(with(&[listed], false), "SIGN-KEY-UNAVAILABLE");
 }
 
@@ -387,28 +680,6 @@ fn every_private_key_in_the_fixtures_is_a_known_test_key() {
         }
     }
     assert!(seen >= 3, "{seen}");
-}
-
-#[test]
-fn statements_that_disagree_are_not_signed() {
-    for (file, from, to) in [
-        ("sums-statement.json", "\"release\":\"1.4.0\"", "\"release\":\"1.4.1\""),
-        ("evidence-statement.json", "\"release\":\"1.4.0\"", "\"release\":\"1.4.1\""),
-        ("evidence-statement.json", "\"channel\":\"stable\"", "\"channel\":\"lts\""),
-        ("evidence-statement.json", "\"commit\":\"c", "\"commit\":\"d"),
-        ("release-manifest.json", "\"version\":\"1.4.0\"", "\"version\":\"1.4.1\""),
-        ("release-manifest.json", "\"channel\":\"stable\"", "\"channel\":\"beta\""),
-        ("SHA256SUMS", ".msi\n", ".msi \n"),
-    ] {
-        let t = Temp::new("disagree");
-        t.edit(&format!("ok/statements/{file}"), from, to);
-        starts(code(t.release("ok")), "SIGN-RELEASE-MISMATCH");
-    }
-    for file in ["evidence-statement.json", "SHA256SUMS", "feeds/stable.json"] {
-        let t = Temp::new("missing");
-        std::fs::remove_file(t.0.join("ok/statements").join(file)).unwrap();
-        starts(code(t.release("ok")), "SIGN-INPUT");
-    }
 }
 
 #[test]
@@ -455,7 +726,7 @@ fn ssh_keygen_accepts_the_signature_over_the_checksums() {
             .output()
     };
     // The first test shows that the tool writes exactly this file.
-    let sums = fixtures().join("ok/statements/SHA256SUMS");
+    let sums = fixtures().join("expected-ok/SHA256SUMS");
     let o = match run(&sums, "fid-release") {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && std::env::var_os("CI").is_none() => {
             eprintln!("skipped: no ssh-keygen here");
@@ -465,7 +736,7 @@ fn ssh_keygen_accepts_the_signature_over_the_checksums() {
     };
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     assert!(!run(&sums, "file").unwrap().status.success());
-    assert!(!run(&fixtures().join("nightly/statements/SHA256SUMS"), "fid-release").unwrap().status.success());
+    assert!(!run(&fixtures().join("expected-nightly/SHA256SUMS"), "fid-release").unwrap().status.success());
 }
 
 #[test]
@@ -526,21 +797,20 @@ fn the_approval_record_is_the_one_the_signing_asks_for() {
     // REQ-003
     let expected = std::fs::read(fixtures().join("ok-approval.json")).unwrap();
     let digest = presign_digest(&fixtures().join("ok/presign")).unwrap();
-    let what = Approved {
-        tag: "v1.4.0",
-        presign_digest: &digest,
-        run_id: "4711",
-        started_by: "b-person",
-        at: "2026-12-01T09:00:00Z",
+    let what = Approved { tag: "v1.4.0", presign_digest: &digest, at: "2026-12-01T09:00:00Z" };
+    let run = |by: &str, again: &str| {
+        format!(r#"{{"id":4711,"actor":{{"login":"{by}"}},"triggering_actor":{{"login":"{again}"}}}}"#)
     };
+    let started = run("b-person", "c-person");
+    let started = started.as_bytes();
     let row = |state: &str, environment: &str, login: &str, kind: &str| {
         format!(
             r#"{{"state":"{state}","comment":"","environments":[{{"name":"{environment}"}}],"user":{{"login":"{login}","type":"{kind}"}}}}"#
         )
     };
     let good = row("approved", "release-signing", "a-person", "User");
-    let other = row("rejected", "docs", "c-person", "User");
-    assert_eq!(approval_record(format!("[{other},{good}]").as_bytes(), what).unwrap(), expected);
+    let other = row("rejected", "docs", "d-person", "User");
+    assert_eq!(approval_record(format!("[{other},{good}]").as_bytes(), started, what).unwrap(), expected);
     for bad in [
         "[]".to_string(),
         format!("[{other}]"),
@@ -548,17 +818,23 @@ fn the_approval_record_is_the_one_the_signing_asks_for() {
         format!("[{}]", row("approved", "release-signing", "helper[bot]", "Bot")),
         "[{}]".to_string(),
     ] {
-        assert!(approval_record(bad.as_bytes(), what).is_err(), "{bad}");
+        assert!(approval_record(bad.as_bytes(), started, what).is_err(), "{bad}");
     }
     let list = format!("[{good}]");
     for wrong in [
         Approved { tag: "1.4.0", ..what },
         Approved { presign_digest: "sha256:00", ..what },
-        Approved { run_id: "", ..what },
-        Approved { started_by: "", ..what },
-        Approved { started_by: "A-Person", ..what },
         Approved { at: "now", ..what },
     ] {
-        assert!(approval_record(list.as_bytes(), wrong).is_err(), "{wrong:?}");
+        assert!(approval_record(list.as_bytes(), started, wrong).is_err(), "{wrong:?}");
+    }
+    for bad in [
+        run("A-Person", "c-person"),
+        run("b-person", "a-person"),
+        run("", "c-person"),
+        r#"{"id":4711,"actor":{"login":"b-person"}}"#.to_string(),
+        r#"{"actor":{"login":"b-person"},"triggering_actor":{"login":"b-person"}}"#.to_string(),
+    ] {
+        assert!(approval_record(list.as_bytes(), bad.as_bytes(), what).is_err(), "{bad}");
     }
 }

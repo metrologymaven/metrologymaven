@@ -1,1 +1,1 @@
-{"approved_at":"2026-12-01T09:00:00Z","approver":"a-person","presign_digest":"sha256:2d775e21bc96566d391a1c1822663a1c9bf426949bc992057dcdf6d818220bd7","run_id":"4711","started_by":"b-person","tag":"v1.4.0"}
+{"approved_at":"2026-12-01T09:00:00Z","approver":"a-person","presign_digest":"sha256:aca58c45f03df7edbf04a184b292721d6c07443cad11d1c2c8347720c86e5cb6","run_id":"4711","started_by":["b-person","c-person"],"tag":"v1.4.0"}

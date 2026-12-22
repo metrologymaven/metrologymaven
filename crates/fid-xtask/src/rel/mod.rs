@@ -20,7 +20,7 @@ pub mod version;
 /// Every `cargo xtask rel <subcommand>` the binary dispatches. `runbook-check` requires the
 /// `tool` of every `available` runbook step to name one of these; a test checks that each
 /// appears in the binary's usage text.
-pub const SUBCOMMANDS: [&str; 23] = [
+pub const SUBCOMMANDS: [&str; 24] = [
     "version-check",
     "version-compare",
     "sums",
@@ -40,6 +40,7 @@ pub const SUBCOMMANDS: [&str; 23] = [
     "pkg-plan",
     "pkg-gate",
     "sign",
+    "sign-check",
     "presign-digest",
     "custody-check",
     "approvers-check",

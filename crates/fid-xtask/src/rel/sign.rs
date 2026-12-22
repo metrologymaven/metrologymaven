@@ -1,22 +1,31 @@
 //! `cargo xtask rel sign`: signs the statements of a release after a person approved it (spec node
 //! `ECO.REL.SIGN.CUSTODY`).
 //!
-//! `--inputs` has two folders:
+//! **Nothing that is signed is taken as given.** `rel sign` reads no finished statement. It makes each one
+//! from what a person approved and from the files as the systems signed them. `--inputs` has:
 //!
-//! - `presign/`: what the person approved: every unsigned artefact, the SBOMs, `release-gates.json` and,
-//!   for an LTS release, `previous-feed.json`. [`presign_digest`] over it has to be the one in
-//!   `approval.json` (`rel presign-digest` prints it), and the gate verdict has to be `pass`.
-//! - `statements/`: what is signed, written after the systems' own signatures: `SHA256SUMS`,
-//!   `sums-statement.json`, `release-manifest.json`, `evidence-statement.json` and `feeds/<channel>.json`.
+//! - `presign/`: what the person approved, all of it. [`presign_digest`] over it has to be the one in
+//!   `approval.json` (`rel presign-digest` prints it). It has every unsigned artefact and SBOM,
+//!   `release-gates.json`, and the drafts `release-manifest.json`, `evidence-statement.json` and
+//!   `feed.json`: the statements as they would be if no system signed anything. For an LTS feed with other
+//!   lines, also the signed feed before this one, `previous-feed.dsse.json`.
+//! - `signed/`: the files that the systems signed, and their SBOMs. Only files that [`changes_when_signed`]
+//!   allows by the `os` of the approved draft.
+//! - `os-readiness.json`: that the tools of the systems found the signature of each of these files good, by
+//!   its digest.
 //!
-//! What ties the second to the first:
+//! Where each signed field comes from ([`SOURCES`] has the same as a table, which a test goes through):
 //!
-//! - every statement is of the approved version, and of the channel that the gates were asked for;
-//! - the manifest has the approved files, no more and no fewer. A file that no system signs is byte for byte
-//!   the approved one. The others ([`changes_when_signed`]) cannot be: `signing-record.json` has their
-//!   digests before and after;
-//! - `SHA256SUMS`, its statement and the feed have the digests of the manifest. An LTS feed may keep the
-//!   other lines of the approved `previous-feed.json`, unchanged.
+//! - the digest and the size of a file in `signed/`: from the file itself;
+//! - everything else: from the approved draft, unchanged;
+//! - `SHA256SUMS` and its statement: names from the draft, digests and sizes as above;
+//! - the signing record: from the approval, the key and the digests above.
+//!
+//! The drafts have to agree with each other, with the approved files and with the tag. An SBOM in `signed/`
+//! may differ from the approved one in the digests of signed files only.
+//!
+//! `rel sign-check` does all of this without a key and writes the statements and `signing-record.json`, so
+//! that a person can read what the systems changed before anything is signed or published.
 //!
 //! Each statement becomes a DSSE envelope; `SHA256SUMS` gets an OpenSSH signature that `ssh-keygen -Y
 //! verify -n fid-release` accepts. Ed25519 only, so the same key and inputs give the same bytes (D0).
@@ -37,7 +46,7 @@ use crate::rel::sums::{hash_file, is_valid_name, unsummed_kind, KIND_SBOM};
 use crate::rel::version::{parse_tag, parse_version, Channel, Version};
 use ed25519_dalek::{Signer as _, SigningKey};
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue};
-use fid_sign_core::{sign_envelope, Alg, PublicKey, SignError};
+use fid_sign_core::{sign_envelope, Alg, Envelope, PublicKey, SignError};
 use sha2::{Digest as _, Sha512};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -49,19 +58,51 @@ use zeroize::Zeroizing;
 pub const SSH_NAMESPACE: &str = "fid-release";
 const SUMS: &str = "SHA256SUMS";
 const GATES: &str = "release-gates.json";
-const PREVIOUS_FEED: &str = "previous-feed.json";
-/// The statements beside the feeds: file, payload type.
-const STATEMENTS: [(&str, &str); 3] = [
-    ("sums-statement.json", "application/vnd.fid.release-sums+json"),
-    ("release-manifest.json", "application/vnd.fid.release-manifest+json"),
-    ("evidence-statement.json", "application/vnd.fid.release-evidence+json"),
-];
+const MANIFEST: &str = "release-manifest.json";
+const EVIDENCE: &str = "evidence-statement.json";
+const FEED: &str = "feed.json";
+const PREVIOUS_FEED: &str = "previous-feed.dsse.json";
+const RECORD: &str = "signing-record.json";
+const SUMS_STATEMENT: &str = "sums-statement.json";
+const READINESS: &str = "os-readiness.json";
+/// The files of `presign/` that are not files of the release.
+const CONTROL: [&str; 5] = [GATES, MANIFEST, EVIDENCE, FEED, PREVIOUS_FEED];
 const FEED_TYPE: &str = "application/vnd.fid.channel-feed+json";
+
+/// Where the approval of each field comes from: document, field (`*` for any entry or name), source. [`prepare`]
+/// makes every statement from these sources only; a test goes through every field of every signed document
+/// and fails at one that is not here or has its value from somewhere else.
+pub const SOURCES: [(&str, &str, Source); 10] = [
+    (MANIFEST, "artefacts.*.sha256", Source::File),
+    (MANIFEST, "artefacts.*.size", Source::File),
+    (MANIFEST, "**", Source::Draft),
+    (EVIDENCE, "**", Source::Draft),
+    ("feeds/*.json", "**", Source::Draft),
+    (SUMS_STATEMENT, "artefacts.*.name", Source::Draft),
+    (SUMS_STATEMENT, "artefacts.*.*", Source::File),
+    (SUMS_STATEMENT, "artefacts", Source::Draft),
+    (SUMS_STATEMENT, "release", Source::Draft),
+    (RECORD, "**", Source::Approval),
+];
+
+/// See [`SOURCES`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// The approved draft. Where it has the digest or size of a file that a system signed, that of the
+    /// signed file.
+    Draft,
+    /// The bytes of the file: the approved one, or the signed one.
+    File,
+    /// `approval.json`, the key, and the digests of the files.
+    Approval,
+}
 
 pub const USAGE: &str = "usage: cargo xtask rel sign --approval <approval.json> --run-id <id> --inputs <dir> \
      (--key-env <VAR> | --pkcs11 <uri>) [--key-class release] [--keys <dir of KEYS.md>] --out <dir>\n       \
      cargo xtask rel sign --inputs <dir> (--key-env <VAR> | --pkcs11 <uri>) --key-class nightly \
      [--keys <dir of KEYS.md>] --out <dir>\n       \
+     cargo xtask rel sign-check [--approval <approval.json> --run-id <id>] --inputs <dir> \
+     [--key-class release|nightly] [--keys <dir of KEYS.md>] --out <dir>\n       \
      cargo xtask rel presign-digest --inputs <dir>";
 
 type Obj = BTreeMap<String, CValue>;
@@ -81,6 +122,8 @@ pub enum SignFail {
     /// The key is not for a payload of this channel.
     KeyClass(String),
     KeyUnavailable(String),
+    /// The signature of a system is not shown to be good.
+    OsSignature(String),
     /// The gates do not say `pass`.
     Gates(String),
     /// A statement is of another release, or two of them disagree.
@@ -99,6 +142,7 @@ impl fmt::Display for SignFail {
             }
             SignFail::KeyClass(why) => write!(f, "SIGN-KEY-CLASS {why}"),
             SignFail::KeyUnavailable(why) => write!(f, "SIGN-KEY-UNAVAILABLE {why}"),
+            SignFail::OsSignature(why) => write!(f, "SIGN-OS-SIGNATURE {why}"),
             SignFail::Gates(why) => write!(f, "SIGN-GATES {why}"),
             SignFail::Release(why) => write!(f, "SIGN-RELEASE-MISMATCH {why}"),
             SignFail::Input(why) => write!(f, "SIGN-INPUT {why}"),
@@ -164,17 +208,17 @@ pub fn presign_digest(dir: &Path) -> Result<String, SignFail> {
 fn digests(dir: &Path) -> Result<Digests, SignFail> {
     let mut out = Digests::new();
     for name in names(dir)? {
-        let (digest, _) = hash_file(&dir.join(&name)).map_err(|e| SignFail::Input(format!("{name}: {e}")))?;
-        out.insert(name, digest.to_string());
-    }
-    if out.is_empty() {
-        return Err(SignFail::Input(format!("{}: no files", dir.display())));
+        let (digest, size) = hash_file(&dir.join(&name)).map_err(|e| SignFail::Input(format!("{name}: {e}")))?;
+        out.insert(name, (digest.to_string(), size));
     }
     Ok(out)
 }
 
 fn digest_of(files: &Digests) -> Result<String, SignFail> {
-    let row = |(name, sha256): (&String, &String)| strings(&[("name", name), ("sha256", sha256)]);
+    if files.is_empty() {
+        return Err(SignFail::Input("presign: no files".into()));
+    }
+    let row = |(name, (sha256, _)): (&String, &(String, u64))| strings(&[("name", name), ("sha256", sha256)]);
     let bytes = to_canonical_bytes(&CValue::Arr(files.iter().map(row).collect()));
     Ok(digest_bytes(&bytes.map_err(|e| SignFail::Input(e.to_string()))?).to_string())
 }
@@ -183,8 +227,8 @@ fn strings(rows: &[(&str, &str)]) -> CValue {
     CValue::Obj(rows.iter().map(|(k, v)| (k.to_string(), CValue::Str(v.to_string()))).collect())
 }
 
-/// The digests of the files in `dir`, by name.
-type Digests = BTreeMap<String, String>;
+/// SHA-256 (`sha256:` form) and size of the files in a folder, by name.
+type Digests = BTreeMap<String, (String, u64)>;
 
 /// What a person approved.
 struct Approval {
@@ -192,13 +236,16 @@ struct Approval {
     channel: Channel,
     presign_digest: String,
     run_id: String,
-    files: Digests,
-    /// The lines of the LTS feed before this release, by name.
-    lines: BTreeMap<String, CValue>,
+    approver: String,
 }
 
 /// Reads `approval` and compares it with the run and with `presign`.
-fn approved(approval: Option<&Path>, run_id: Option<&str>, presign: &Path) -> Result<Approval, SignFail> {
+fn approved(
+    approval: Option<&Path>,
+    run_id: Option<&str>,
+    presign: &Path,
+    files: &Digests,
+) -> Result<Approval, SignFail> {
     let no = |why: &str| SignFail::NoApproval(why.to_string());
     let path = approval.ok_or_else(|| no("no approval.json was given"))?;
     if !path.is_file() {
@@ -210,7 +257,11 @@ fn approved(approval: Option<&Path>, run_id: Option<&str>, presign: &Path) -> Re
     if approver.ends_with("[bot]") {
         return Err(no("the approver is a bot"));
     }
-    if approver.eq_ignore_ascii_case(need("started_by")?) {
+    let started_by = o.get("started_by").map(texts).unwrap_or_default();
+    if started_by.is_empty() {
+        return Err(no("it does not say who started the run"));
+    }
+    if started_by.iter().any(|s| s.eq_ignore_ascii_case(approver)) {
         return Err(SignFail::SelfApproval(format!("{approver:?}")));
     }
     if !is_valid_time(need("approved_at")?) {
@@ -222,8 +273,7 @@ fn approved(approval: Option<&Path>, run_id: Option<&str>, presign: &Path) -> Re
     }
     let version = parse_tag(tag).map_err(|e| no(&e.to_string()))?;
 
-    let files = digests(presign)?;
-    let found = digest_of(&files)?;
+    let found = digest_of(files)?;
     if found != want {
         return Err(SignFail::DigestMismatch { approved: want.to_string(), found });
     }
@@ -239,16 +289,15 @@ fn approved(approval: Option<&Path>, run_id: Option<&str>, presign: &Path) -> Re
     if !channel.allows(&version) {
         return Err(SignFail::Gates(format!("{tag} is no version of the channel {}", channel.name())));
     }
-    let mut lines = BTreeMap::new();
-    if files.contains_key(PREVIOUS_FEED) {
-        let (_, feed) = object(&presign.join(PREVIOUS_FEED))?;
-        for line in list(&feed, "lines", PREVIOUS_FEED)? {
-            let CValue::Obj(o) = line else { continue };
-            lines.extend(text(o, "line").map(|name| (name.to_string(), line.clone())));
-        }
-    }
-    let (presign_digest, run_id) = (found, of.to_string());
-    Ok(Approval { version, channel, presign_digest, run_id, files, lines })
+    Ok(Approval { version, channel, presign_digest: found, run_id: of.to_string(), approver: approver.to_string() })
+}
+
+/// The texts of a list; empty when it is not one.
+fn texts(v: &CValue) -> Vec<String> {
+    let CValue::Arr(rows) = v else { return Vec::new() };
+    let all: Option<Vec<String>> =
+        rows.iter().map(|r| if let CValue::Str(s) = r { Some(s.clone()) } else { None }).collect();
+    all.unwrap_or_default().into_iter().filter(|s| !s.trim().is_empty()).collect()
 }
 
 fn list<'a>(o: &'a Obj, key: &str, what: &str) -> Result<&'a [CValue], SignFail> {
@@ -258,67 +307,152 @@ fn list<'a>(o: &'a Obj, key: &str, what: &str) -> Result<&'a [CValue], SignFail>
     }
 }
 
-/// One payload to sign.
-struct Payload {
-    /// Below `--out`.
-    envelope: String,
-    kind: &'static str,
-    bytes: Vec<u8>,
-}
-
 /// Whether the signature of a system goes into the file: Windows programs and installers, everything of
-/// macOS, and `.rpm`. So does the SBOM of such a file, which has its digest.
+/// macOS, and `.rpm`.
 pub fn changes_when_signed(name: &str, os: &str) -> bool {
     matches!(os, "windows" | "macos") || name.ends_with(".rpm")
 }
 
-/// Files that a system's signature changed: name, approved digest, digest.
-type Changed = Vec<(String, String, String)>;
+/// A file that is not the approved one byte for byte, because a system signed it.
+struct Changed {
+    name: String,
+    /// Without `sha256:`.
+    before: String,
+    after: String,
+    size: u64,
+}
 
-/// The digests of the manifest's files (without `sha256:`), compared with the approved ones.
-fn manifest_files(manifest: &Obj, approval: Option<&Approval>) -> Result<(Digests, Changed), SignFail> {
-    let what = "release-manifest.json";
-    let mut os = BTreeMap::new();
-    let mut files = Digests::new();
-    for row in list(manifest, "artefacts", what)? {
-        let CValue::Obj(o) = row else { return Err(SignFail::Input(format!("{what}: a file is not an object"))) };
-        let (Some(name), Some(sha256)) = (text(o, "name"), text(o, "sha256")) else {
-            return Err(SignFail::Input(format!("{what}: a file without a name or a digest")));
-        };
-        if files.insert(name.to_string(), sha256.to_string()).is_some() {
-            return Err(SignFail::Input(format!("{what}: {name} is there twice")));
+fn hex(digest: &str) -> &str {
+    digest.strip_prefix("sha256:").unwrap_or(digest)
+}
+
+/// `draft` with the digests and sizes of the signed files in place of those of the approved ones. An object
+/// is about a file when it has its digest under `sha256` or `checksumValue`, and its `name` if it has one of
+/// a file.
+fn finished(draft: &CValue, changed: &[Changed], files: &BTreeMap<String, String>) -> CValue {
+    match draft {
+        CValue::Arr(rows) => CValue::Arr(rows.iter().map(|r| finished(r, changed, files)).collect()),
+        CValue::Obj(o) => {
+            let mut out: Obj = o.iter().map(|(k, v)| (k.clone(), finished(v, changed, files))).collect();
+            // Another file of the release may have the same bytes.
+            let named = |c: &Changed| text(o, "name").is_none_or(|n| n == c.name || !files.contains_key(n));
+            for key in ["sha256", "checksumValue"] {
+                let Some(old) = text(o, key) else { continue };
+                let Some(c) = changed.iter().find(|c| hex(old) == c.before && named(c)) else { continue };
+                out.insert(key.into(), CValue::Str(old.replace(&c.before, &c.after)));
+                match o.get("size") {
+                    Some(CValue::Num(_)) => out.insert("size".into(), CValue::Num(c.size as f64)),
+                    Some(CValue::Str(_)) => out.insert("size".into(), CValue::Str(c.size.to_string())),
+                    _ => None,
+                };
+            }
+            CValue::Obj(out)
         }
-        os.insert(name, text(o, "os").unwrap_or(""));
-    }
-    let Some(approval) = approval else { return Ok((files, Vec::new())) };
-    let mut changed = Vec::new();
-    for (name, sha256) in &files {
-        // Checksums and signatures are made after the approval.
-        if unsummed_kind(name).is_some_and(|k| k != KIND_SBOM) {
-            continue;
-        }
-        let before = approval.files.get(name).ok_or_else(|| SignFail::Release(format!("nobody approved {name}")))?;
-        let before = before.strip_prefix("sha256:").unwrap_or(before);
-        if before == sha256 {
-            continue;
-        }
-        let of = name.strip_suffix(".spdx.json").unwrap_or(name);
-        if !os.get(of).is_some_and(|os| changes_when_signed(of, os)) {
-            return Err(SignFail::Release(format!("{name} is not the file that was approved")));
-        }
-        changed.push((name.clone(), before.to_string(), sha256.clone()));
-    }
-    let gone = approval.files.keys().find(|n| ![GATES, PREVIOUS_FEED].contains(&n.as_str()) && !files.contains_key(*n));
-    match gone {
-        Some(name) => Err(SignFail::Release(format!("{name} was approved and is not in the release"))),
-        None => Ok((files, changed)),
+        other => other.clone(),
     }
 }
 
+/// The files of the draft manifest: name to operating system. They are the approved ones, no more and no
+/// fewer, with their digests and sizes.
+fn release_files(manifest: &Obj, approved: &Digests) -> Result<BTreeMap<String, String>, SignFail> {
+    let mut out = BTreeMap::new();
+    for row in list(manifest, "artefacts", MANIFEST)? {
+        let CValue::Obj(o) = row else { return Err(SignFail::Input(format!("{MANIFEST}: a file is not an object"))) };
+        let (Some(name), Some(sha256)) = (text(o, "name"), text(o, "sha256")) else {
+            return Err(SignFail::Input(format!("{MANIFEST}: a file without a name or a digest")));
+        };
+        let file = approved.get(name).filter(|_| !CONTROL.contains(&name));
+        let (digest, size) = file.ok_or_else(|| SignFail::Release(format!("nobody approved {name}")))?;
+        if hex(digest) != sha256 || o.get("size") != Some(&CValue::Num(*size as f64)) {
+            return Err(SignFail::Release(format!("{MANIFEST} and the approved {name} differ")));
+        }
+        if out.insert(name.to_string(), text(o, "os").unwrap_or("").to_string()).is_some() {
+            return Err(SignFail::Input(format!("{MANIFEST}: {name} is there twice")));
+        }
+    }
+    match approved.keys().find(|n| !CONTROL.contains(&n.as_str()) && !out.contains_key(*n)) {
+        Some(name) => Err(SignFail::Release(format!("{name} was approved and is not in the release"))),
+        None => Ok(out),
+    }
+}
+
+/// The files in `signed/`, each allowed to be there and shown to be good.
+fn signed_files(
+    inputs: &Path,
+    files: &BTreeMap<String, String>,
+    approved: &Digests,
+    channel: Channel,
+) -> Result<Vec<Changed>, SignFail> {
+    let dir = inputs.join("signed");
+    let signed = if dir.exists() { digests(&dir)? } else { Digests::new() };
+    let of_sbom = |name: &str| name.strip_suffix(".spdx.json").map(str::to_string);
+    let may_change = |name: &str| files.get(name).is_some_and(|os| changes_when_signed(name, os));
+    let mut changed = Vec::new();
+    for (name, (digest, size)) in &signed {
+        if !files.contains_key(name) || !may_change(&of_sbom(name).unwrap_or_else(|| name.clone())) {
+            return Err(SignFail::Release(format!(
+                "signed/{name}: no system signs a file of that name in this release"
+            )));
+        }
+        let before = approved.get(name).map(|(d, _)| hex(d).to_string()).unwrap_or_default();
+        changed.push(Changed { name: name.clone(), before, after: hex(digest).to_string(), size: *size });
+    }
+    // Before a release, everything that a system has to sign is signed, and so is its SBOM.
+    if channel != Channel::Nightly {
+        let sbom = |n: &String| of_sbom(n).is_some_and(|of| may_change(&of));
+        if let Some(name) = files.keys().find(|n| (may_change(n) || sbom(n)) && !signed.contains_key(*n)) {
+            return Err(SignFail::OsSignature(format!("{name} is not in signed/")));
+        }
+    }
+    readiness(inputs, &changed, channel)?;
+    for c in changed.iter().filter(|c| of_sbom(&c.name).is_some()) {
+        let (_, draft) = object(&inputs.join("presign").join(&c.name))?;
+        let (_, now) = object(&dir.join(&c.name))?;
+        if finished(&CValue::Obj(draft), &changed, files) != CValue::Obj(now) {
+            return Err(SignFail::Release(format!(
+                "signed/{}: more than the digests of signed files differs from the approved one",
+                c.name
+            )));
+        }
+    }
+    Ok(changed)
+}
+
+/// `os-readiness.json` says of every signed file, by its digest, that its signature is verified.
+fn readiness(inputs: &Path, changed: &[Changed], channel: Channel) -> Result<(), SignFail> {
+    let signed: Vec<&Changed> = changed.iter().filter(|c| !c.name.ends_with(".spdx.json")).collect();
+    if signed.is_empty() {
+        return Ok(());
+    }
+    let no = |why: String| SignFail::OsSignature(why);
+    let path = inputs.join(READINESS);
+    if !path.is_file() {
+        return Err(no(format!("{READINESS} is not there")));
+    }
+    let (_, o) = object(&path)?;
+    for (key, want) in [("channel", channel.name()), ("mode", "production"), ("verdict", "pass")] {
+        if text(&o, key) != Some(want) {
+            return Err(no(format!("{READINESS}: `{key}` is not `{want}`")));
+        }
+    }
+    let rows = list(&o, "files", READINESS)?;
+    for c in signed {
+        let good = |r: &CValue| {
+            matches!(r, CValue::Obj(r) if text(r, "name") == Some(&c.name)
+                && text(r, "sha256").map(hex) == Some(&c.after)
+                && text(r, "signature") == Some("verified"))
+        };
+        if !rows.iter().any(good) {
+            return Err(no(format!("{READINESS} does not say that the signature of {} is verified", c.name)));
+        }
+    }
+    Ok(())
+}
+
 /// What the feed says of the release itself has to be what the manifest says.
-fn check_latest(what: &str, latest: Option<&CValue>, manifest: &Obj) -> Result<(), SignFail> {
-    let differ = |key: &str| SignFail::Release(format!("{what} and release-manifest.json differ in `{key}`"));
-    let Some(CValue::Obj(latest)) = latest else { return Err(SignFail::Input(format!("{what}: no latest release"))) };
+fn check_latest(latest: Option<&CValue>, manifest: &Obj) -> Result<(), SignFail> {
+    let differ = |key: &str| SignFail::Release(format!("{FEED} and {MANIFEST} differ in `{key}`"));
+    let Some(CValue::Obj(latest)) = latest else { return Err(SignFail::Input(format!("{FEED}: no latest release"))) };
     for (key, value) in latest {
         if key != "artefacts" && manifest.get(key) != Some(value) {
             return Err(differ(key));
@@ -327,8 +461,8 @@ fn check_latest(what: &str, latest: Option<&CValue>, manifest: &Obj) -> Result<(
     if latest.get("version").is_none() {
         return Err(differ("version"));
     }
-    let known = list(manifest, "artefacts", "release-manifest.json")?;
-    for row in list(latest, "artefacts", what)? {
+    let known = list(manifest, "artefacts", MANIFEST)?;
+    for row in list(latest, "artefacts", FEED)? {
         let CValue::Obj(row) = row else { return Err(differ("artefacts")) };
         // The feed has some of the fields that the manifest has of the same file.
         let same = |k: &CValue| matches!(k, CValue::Obj(k) if row.iter().all(|(key, v)| k.get(key) == Some(v)));
@@ -339,154 +473,161 @@ fn check_latest(what: &str, latest: Option<&CValue>, manifest: &Obj) -> Result<(
     Ok(())
 }
 
-/// The feed of the release's channel.
-fn check_feed(
-    what: &str,
-    feed: &Obj,
-    manifest: &Obj,
-    class: KeyClass,
-    approval: Option<&Approval>,
-) -> Result<(), SignFail> {
-    if text(feed, "signing_key") != Some(class.name()) {
-        return Err(SignFail::KeyClass(format!("{what} is not for the {} key", class.name())));
+/// The lines of the LTS feed before this one, by name. It has to have a good signature of a release key.
+fn previous_lines(path: &Path, published: &Published<'_>) -> Result<BTreeMap<String, CValue>, SignFail> {
+    let bad = |why: &str| SignFail::Release(format!("{PREVIOUS_FEED}: {why}"));
+    let bytes = input::read(path).map_err(SignFail::Input)?;
+    let envelope = Envelope::from_json(&bytes).map_err(|e| bad(&e.to_string()))?;
+    let good = published.rows.iter().any(|(row, key)| {
+        row.class == KeyClass::Release.name()
+            && (published.allow_test_keys || !keys::TEST_KEYS.contains(&row.fingerprint.as_str()))
+            && key.fingerprint().as_str() == row.fingerprint
+            && envelope.payload_type == FEED_TYPE
+            && fid_sign_core::verify(&envelope, key).is_ok()
+    });
+    if !good {
+        return Err(bad("no release key of KEYS.md signed it"));
     }
+    let feed = match parse_with_limits(&envelope.payload, input::MAX_INPUT_BYTES, 32) {
+        Ok(CValue::Obj(feed)) if text(&feed, "channel") == Some(Channel::Lts.name()) => feed,
+        _ => return Err(bad("not an LTS feed")),
+    };
+    let mut lines = BTreeMap::new();
+    for line in list(&feed, "lines", PREVIOUS_FEED)? {
+        let CValue::Obj(o) = line else { continue };
+        lines.extend(text(o, "line").map(|name| (name.to_string(), line.clone())));
+    }
+    Ok(lines)
+}
+
+/// The draft of the feed of the release's channel.
+fn check_feed(feed: &Obj, manifest: &Obj, presign: &Path, published: &Published<'_>) -> Result<(), SignFail> {
     if text(feed, "channel") != Some(Channel::Lts.name()) {
-        return check_latest(what, feed.get("latest"), manifest);
+        return check_latest(feed.get("latest"), manifest);
     }
+    let path = presign.join(PREVIOUS_FEED);
+    let before = if path.exists() { previous_lines(&path, published)? } else { BTreeMap::new() };
     let mut own = 0;
-    for line in list(feed, "lines", what)? {
-        let CValue::Obj(o) = line else { return Err(SignFail::Input(format!("{what}: a line is not an object"))) };
-        let name = text(o, "line").unwrap_or("");
-        if approval.and_then(|a| a.lines.get(name)) == Some(line) {
+    for line in list(feed, "lines", FEED)? {
+        let CValue::Obj(o) = line else { return Err(SignFail::Input(format!("{FEED}: a line is not an object"))) };
+        if before.get(text(o, "line").unwrap_or("")) == Some(line) {
             continue;
         }
-        check_latest(what, o.get("latest"), manifest)?;
+        check_latest(o.get("latest"), manifest)?;
         own += 1;
     }
     if own == 1 {
         Ok(())
     } else {
-        Err(SignFail::Release(format!("{what} has {own} lines of this release, not one")))
+        Err(SignFail::Release(format!("{FEED} has {own} lines of this release, not one")))
     }
 }
 
-/// What is signed, all of it checked.
-struct Statements {
-    payloads: Vec<Payload>,
+/// What is signed: name, payload type, content. Made here, from approved drafts and signed files.
+struct Prepared {
+    statements: Vec<(String, &'static str, Vec<u8>)>,
     sums: Vec<u8>,
-    changed: Changed,
+    record: Obj,
 }
 
-/// The statements in `dir`, checked against the key class, the approval and each other.
-fn statements(dir: &Path, class: KeyClass, approval: Option<&Approval>) -> Result<Statements, SignFail> {
-    let sums = input::read(&dir.join(SUMS)).map_err(SignFail::Input)?;
-    // Every file is read once: what was checked is what is signed.
-    let (manifest_bytes, manifest) = object(&dir.join("release-manifest.json"))?;
+fn prepare(r: &Request<'_>) -> Result<Prepared, SignFail> {
+    let presign = r.inputs.join("presign");
+    let approved_files = digests(&presign)?;
+    // Nobody is asked for a nightly build; an approval that is given has to be right all the same.
+    let approval = match (r.class, r.approval) {
+        (KeyClass::Nightly, None) => None,
+        _ => Some(approved(r.approval, r.run_id, &presign, &approved_files)?),
+    };
     let bad = |what: &str, why: &str| SignFail::Input(format!("{what}: {why}"));
-    let channel_of = |what: &str, o: &Obj| {
-        let channel = text(o, "channel").and_then(Channel::parse).ok_or_else(|| bad(what, "no channel"))?;
-        if (channel == Channel::Nightly) == (class == KeyClass::Nightly) {
-            return Ok(channel);
-        }
-        Err(SignFail::KeyClass(format!(
-            "{what} is of the channel {}; the {} key does not sign it",
-            channel.name(),
-            class.name()
-        )))
+    let (_, manifest) = object(&presign.join(MANIFEST))?;
+    let (_, feed) = object(&presign.join(FEED))?;
+    // A nightly build has no evidence bundle.
+    let evidence = match r.class {
+        KeyClass::Nightly if !presign.join(EVIDENCE).exists() => None,
+        _ => Some(object(&presign.join(EVIDENCE))?.1),
     };
-    let version_of = |what: &str, version: Option<&str>| {
-        let version = version.ok_or_else(|| bad(what, "no version"))?;
-        parse_version(version.strip_prefix('v').unwrap_or(version)).map_err(|e| bad(what, &e.to_string()))
-    };
-    // The release: the approved one, or for a nightly build what its manifest says.
-    let channel = channel_of("release-manifest.json", &manifest)?;
-    let version = version_of("release-manifest.json", text(&manifest, "version"))?;
+
+    // One version, one channel, one key class.
+    let version = text(&manifest, "version").ok_or_else(|| bad(MANIFEST, "no version"))?;
+    let version = parse_version(version).map_err(|e| bad(MANIFEST, &e.to_string()))?;
+    let channel = text(&manifest, "channel").and_then(Channel::parse).ok_or_else(|| bad(MANIFEST, "no channel"))?;
+    let class = r.class.name();
+    if (channel == Channel::Nightly) != (r.class == KeyClass::Nightly) {
+        let what = format!("this is a release on {}; the {class} key does not sign it", channel.name());
+        return Err(SignFail::KeyClass(what));
+    }
     if !channel.allows(&version) {
         return Err(SignFail::Release(format!("{version} is no version of the channel {}", channel.name())));
     }
-    if let Some(a) = approval {
+    if let Some(a) = &approval {
         if (a.version, a.channel) != (version, channel) {
-            let (approved, on) = (a.version, a.channel.name());
-            return Err(SignFail::Release(format!(
-                "{version} on {} is not what was approved, {approved} on {on}",
-                channel.name()
-            )));
+            let (was, on) = (a.version, a.channel.name());
+            let what = format!("{version} on {} is not what was approved, {was} on {on}", channel.name());
+            return Err(SignFail::Release(what));
         }
     }
-    let (files, changed) = manifest_files(&manifest, approval)?;
-
-    let mut payloads = Vec::new();
-    for (file, kind) in STATEMENTS {
-        if file == "release-manifest.json" {
-            payloads.push(Payload {
-                envelope: file.replace(".json", ".dsse.json"),
-                kind,
-                bytes: manifest_bytes.clone(),
-            });
-            continue;
-        }
-        let path = dir.join(file);
-        // A nightly build has no evidence bundle.
-        if class == KeyClass::Nightly && file == "evidence-statement.json" && !path.exists() {
-            continue;
-        }
-        let (bytes, o) = object(&path)?;
-        if version_of(file, text(&o, "release"))? != version {
-            return Err(SignFail::Release(format!("{file} is not of {version}")));
-        }
-        if file == "evidence-statement.json" {
-            if channel_of(file, &o)? != channel {
-                return Err(SignFail::Release(format!("{file} is not of the channel {}", channel.name())));
-            }
-            if o.get("commit") != manifest.get("commit") {
-                return Err(SignFail::Release(format!("{file} and release-manifest.json are of different commits")));
-            }
-        } else {
-            let listed = sums_files(&o)?;
-            let lines: String = listed.iter().map(|(name, sha256)| format!("{sha256}  {name}\n")).collect();
-            if lines.as_bytes() != sums {
-                return Err(SignFail::Release(format!("{SUMS} and {file} do not list the same files")));
-            }
-            if listed.iter().ne(files.iter().filter(|(name, _)| unsummed_kind(name).is_none())) {
-                return Err(SignFail::Release(format!("{file} and release-manifest.json do not have the same files")));
-            }
-        }
-        payloads.push(Payload { envelope: file.replace(".json", ".dsse.json"), kind, bytes });
-    }
-    let feeds = names(&dir.join("feeds"))?;
-    let mut own = false;
-    for name in &feeds {
-        let what = format!("feeds/{name}");
-        let (bytes, o) = object(&dir.join("feeds").join(name))?;
-        let of = channel_of(&what, &o)?;
-        if *name != format!("{}.json", of.name()) {
-            return Err(bad(&what, "it is the feed of another channel"));
-        }
-        if of != channel {
+    for (what, o) in [Some((FEED, &feed)), evidence.as_ref().map(|e| (EVIDENCE, e))].into_iter().flatten() {
+        if text(o, "channel") != Some(channel.name()) {
             return Err(SignFail::Release(format!("{what} is not of the channel {}", channel.name())));
         }
-        check_feed(&what, &o, &manifest, class, approval)?;
-        payloads.push(Payload { envelope: format!("feeds/{}.dsse.json", of.name()), kind: FEED_TYPE, bytes });
-        own = true;
     }
-    if !own {
-        return Err(bad("feeds", "no feed"));
-    }
-    Ok(Statements { payloads, sums, changed })
-}
-
-/// The files of the checksum statement. It lists them by name, so [`SUMS`] made of them has its order.
-fn sums_files(statement: &Obj) -> Result<Digests, SignFail> {
-    let bad = || SignFail::Input("sums-statement.json: `artefacts` is not a list of names and digests".into());
-    let mut out = Digests::new();
-    for row in list(statement, "artefacts", "sums-statement.json")? {
-        let CValue::Obj(o) = row else { return Err(bad()) };
-        let (name, sha256) = (text(o, "name").ok_or_else(bad)?, text(o, "sha256").ok_or_else(bad)?);
-        if out.insert(name.to_string(), sha256.to_string()).is_some() {
-            return Err(bad());
+    if let Some(e) = &evidence {
+        let release = text(e, "release").map(|v| v.strip_prefix('v').unwrap_or(v));
+        if release != text(&manifest, "version") || e.get("commit") != manifest.get("commit") {
+            return Err(SignFail::Release(format!("{EVIDENCE} and {MANIFEST} are of different versions or commits")));
         }
     }
-    Ok(out)
+    let of_key = |o: &Obj| text(o, "signing_key") == Some(class);
+    let rows = list(&manifest, "artefacts", MANIFEST)?;
+    if !of_key(&feed) || !rows.iter().all(|a| matches!(a, CValue::Obj(a) if of_key(a))) {
+        return Err(SignFail::KeyClass(format!("the drafts name another key than the {class} key")));
+    }
+    check_feed(&feed, &manifest, &presign, &r.published)?;
+    let files = release_files(&manifest, &approved_files)?;
+    let changed = signed_files(r.inputs, &files, &approved_files, channel)?;
+
+    let canonical = |v: &CValue| to_canonical_bytes(v).map_err(|e| SignFail::Input(e.to_string()));
+    let (mut sums, mut summed) = (String::new(), Vec::new());
+    for name in files.keys() {
+        match unsummed_kind(name) {
+            None => {}
+            Some(kind) if kind == KIND_SBOM => continue,
+            Some(_) => return Err(SignFail::Release(format!("{name} is made by the signing and cannot be approved"))),
+        }
+        let now = changed.iter().find(|c| c.name == *name).map(|c| (c.after.as_str(), c.size));
+        let (sha256, size) = now.or_else(|| approved_files.get(name).map(|(d, s)| (hex(d), *s))).unwrap_or_default();
+        sums.push_str(&format!("{sha256}  {name}\n"));
+        summed.push(strings(&[("name", name), ("sha256", sha256), ("size", &size.to_string())]));
+    }
+    let release = CValue::Str(version.to_string());
+    let sums_statement = Obj::from([("artefacts".into(), CValue::Arr(summed)), ("release".into(), release)]);
+    let mut statements = vec![
+        (SUMS_STATEMENT.to_string(), "application/vnd.fid.release-sums+json", canonical(&CValue::Obj(sums_statement))?),
+        (
+            MANIFEST.to_string(),
+            "application/vnd.fid.release-manifest+json",
+            canonical(&finished(&CValue::Obj(manifest), &changed, &files))?,
+        ),
+        (
+            format!("feeds/{}.json", channel.name()),
+            FEED_TYPE,
+            canonical(&finished(&CValue::Obj(feed), &changed, &files))?,
+        ),
+    ];
+    if let Some(e) = evidence {
+        let bytes = canonical(&finished(&CValue::Obj(e), &changed, &files))?;
+        statements.push((EVIDENCE.to_string(), "application/vnd.fid.release-evidence+json", bytes));
+    }
+
+    let row = |c: &Changed| strings(&[("name", &c.name), ("approved_sha256", &c.before), ("sha256", &c.after)]);
+    let mut record = Obj::from([("changed_by_signing".into(), CValue::Arr(changed.iter().map(row).collect()))]);
+    if let Some(a) = approval {
+        for (k, v) in [("approver", a.approver), ("presign_digest", a.presign_digest), ("run_id", a.run_id)] {
+            record.insert(k.into(), CValue::Str(v));
+        }
+    }
+    record.insert("tag".into(), CValue::Str(format!("v{version}")));
+    Ok(Prepared { statements, sums: sums.into_bytes(), record })
 }
 
 // ------------------------------------------------------------------ signing
@@ -584,8 +725,8 @@ pub enum KeyFrom {
 /// Which keys may sign.
 #[derive(Debug, Clone, Copy)]
 pub struct Published<'a> {
-    /// The table of `KEYS.md`, checked by [`keys::check`].
-    pub rows: &'a [KeyRow],
+    /// The table of `KEYS.md`, checked by [`keys::check`], each with its key.
+    pub rows: &'a [(KeyRow, PublicKey)],
     /// Only for the tests of this crate, which have no other keys than [`keys::TEST_KEYS`]. The command
     /// line never sets it.
     pub allow_test_keys: bool,
@@ -605,59 +746,63 @@ pub struct Request<'a> {
 }
 
 /// The output files by name below `--out`.
-pub fn sign(r: &Request<'_>) -> Result<Vec<(String, Vec<u8>)>, SignFail> {
-    // Nobody is asked for a nightly build; an approval that is given has to be right all the same.
-    let approval = match (r.class, r.approval) {
-        (KeyClass::Nightly, None) => None,
-        _ => Some(approved(r.approval, r.run_id, &r.inputs.join("presign"))?),
-    };
-    let statements = statements(&r.inputs.join("statements"), r.class, approval.as_ref())?;
+type Files = Vec<(String, Vec<u8>)>;
+
+/// Everything but the signatures: the statements, `SHA256SUMS` and the record.
+pub fn check(r: &Request<'_>) -> Result<Files, SignFail> {
+    let p = prepare(r)?;
+    let record = to_canonical_bytes(&CValue::Obj(p.record)).map_err(|e| SignFail::Input(e.to_string()))?;
+    let mut out: Files = p.statements.into_iter().map(|(name, _, bytes)| (name, bytes)).collect();
+    out.extend([(SUMS.to_string(), p.sums), (RECORD.to_string(), record)]);
+    Ok(out)
+}
+
+/// The statements with their signatures. The key is read last, when nothing else can stop the signing.
+pub fn sign(r: &Request<'_>) -> Result<Files, SignFail> {
+    let mut p = prepare(r)?;
     let key = (r.key)()?;
     let fingerprint = fid_sign_core::Signer::public_key(&key).fingerprint().to_string();
     if keys::TEST_KEYS.contains(&fingerprint.as_str()) && !r.published.allow_test_keys {
         return Err(SignFail::KeyUnavailable(format!("{fingerprint} is a test key that everybody has")));
     }
-    let row = r.published.rows.iter().find(|row| row.fingerprint == fingerprint && row.status == "active");
-    let row = row.ok_or_else(|| SignFail::KeyUnavailable(format!("KEYS.md has no active key {fingerprint}")))?;
+    let row = r.published.rows.iter().find(|(row, _)| row.fingerprint == fingerprint && row.status == "active");
+    let (row, _) = row.ok_or_else(|| SignFail::KeyUnavailable(format!("KEYS.md has no active key {fingerprint}")))?;
     if row.class != r.class.name() {
         return Err(SignFail::KeyClass(format!("{fingerprint} is a {} key, not a {} key", row.class, r.class.name())));
     }
 
+    p.record.insert("keyid".into(), CValue::Str(fingerprint));
+    let record = to_canonical_bytes(&CValue::Obj(p.record)).map_err(|e| SignFail::Input(e.to_string()))?;
+    p.statements.push((RECORD.to_string(), "application/vnd.fid.signing-record+json", record));
     let failed = |e: &dyn fmt::Display| SignFail::KeyUnavailable(e.to_string());
-    let mut out = Vec::new();
-    for p in statements.payloads {
-        let envelope = sign_envelope(&p.bytes, p.kind, &[&key]).map_err(|e| failed(&e))?;
-        out.push((p.envelope, envelope.to_json().map_err(|e| failed(&e))?));
+    let mut out = Files::new();
+    for (name, kind, bytes) in p.statements {
+        let envelope = sign_envelope(&bytes, kind, &[&key]).map_err(|e| failed(&e))?;
+        let envelope = envelope.to_json().map_err(|e| failed(&e))?;
+        out.extend([(name.replace(".json", ".dsse.json"), envelope), (name, bytes)]);
     }
-    out.push((format!("{SUMS}.sig"), key.ssh_signature(&statements.sums).into_bytes()));
-    if let Some(a) = approval {
-        let row = |(name, before, after): &(String, String, String)| {
-            strings(&[("name", name), ("approved_sha256", before), ("sha256", after)])
-        };
-        let mut record =
-            BTreeMap::from([("changed_by_signing".into(), CValue::Arr(statements.changed.iter().map(row).collect()))]);
-        for (k, v) in [
-            ("keyid", fingerprint),
-            ("presign_digest", a.presign_digest),
-            ("run_id", a.run_id),
-            ("tag", format!("v{}", a.version)),
-        ] {
-            record.insert(k.to_string(), CValue::Str(v));
-        }
-        let bytes = to_canonical_bytes(&CValue::Obj(record)).map_err(|e| SignFail::Input(e.to_string()))?;
-        out.push(("signing-record.json".into(), bytes));
-    }
+    let signature = key.ssh_signature(&p.sums).into_bytes();
+    out.extend([(format!("{SUMS}.sig"), signature), (SUMS.to_string(), p.sums)]);
     Ok(out)
 }
 
 /// The key table of `<dir>/KEYS.md`, which has to agree with `<dir>/keys` today.
-fn published(dir: &Path) -> Result<Vec<KeyRow>, SignFail> {
+fn published(dir: &Path) -> Result<Vec<(KeyRow, PublicKey)>, SignFail> {
     let doc = dir.join("KEYS.md");
     let today = keys::today_utc().ok_or_else(|| SignFail::Input("the clock of this computer is wrong".into()))?;
     let first = |e: Vec<keys::KeysError>| SignFail::Input(e.first().map(ToString::to_string).unwrap_or_default());
     keys::check(&dir.join("keys"), &doc, &today).map_err(first)?;
     let text = input::read(&doc).map_err(SignFail::Input)?;
-    keys::parse_doc(&String::from_utf8_lossy(&text)).map_err(first)
+    let mut out = Vec::new();
+    for row in keys::parse_doc(&String::from_utf8_lossy(&text)).map_err(first)? {
+        let pem = input::read(&dir.join("keys").join(&row.file)).map_err(SignFail::Input)?;
+        let der = keys::spki_der(&String::from_utf8_lossy(&pem)).map_err(SignFail::Input)?;
+        // The key of the Linux packages is of a kind that signs no statement.
+        if let Ok(key) = PublicKey::from_spki_der(&der) {
+            out.push((row, key));
+        }
+    }
+    Ok(out)
 }
 
 // ------------------------------------------------------------------ command line
@@ -681,7 +826,10 @@ pub fn cli(args: &[String]) -> ExitCode {
         }
         return report(presign_digest(&inputs.join("presign")).map(|d| println!("{d}")));
     }
+    let only_check = args.first().map(String::as_str) == Some("sign-check");
     let key = match (o.get("--key-env"), o.get("--pkcs11")) {
+        (None, None) if only_check => KeyFrom::Env(String::new()),
+        _ if only_check => return usage(),
         (Some(v), None) => KeyFrom::Env((*v).to_string()),
         (None, Some(v)) => KeyFrom::Token((*v).to_string()),
         _ => return usage(),
@@ -698,7 +846,7 @@ pub fn cli(args: &[String]) -> ExitCode {
         return report(Err(SignFail::Input(format!("{}: has to be new or empty", out.display()))));
     }
     let signed = published(Path::new(o.get("--keys").copied().unwrap_or("."))).and_then(|rows| {
-        sign(&Request {
+        (if only_check { check } else { sign })(&Request {
             approval: o.get("--approval").map(Path::new),
             run_id: o.get("--run-id").copied(),
             inputs: &inputs,

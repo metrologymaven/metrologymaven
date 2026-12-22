@@ -350,8 +350,12 @@ channels = ["nightly", "beta", "stable", "lts"]
 status = "planned"
 notes = """
 `cargo xtask rel sign` signs them (spec node ECO.REL.SIGN.CUSTODY): releases with the release key
-after sign-approval, nightly builds with the separate nightly key. It needs the channel feed, so the job has
-to run `rel feed` first; the step `feeds` then only publishes it. It does not sign update bundles
+after sign-approval, nightly builds with the separate nightly key. It reads no finished statement: the
+drafts of the manifest, the feed and the evidence statement are among the files that were approved, so
+`rel manifest` and `rel feed` run before sign-approval, and it puts in the digests of the files that the
+systems signed. For those it needs os-readiness.json with each file, its digest and `verified`.
+`rel sign-check` writes the same without a key, with signing-record.json: which files the systems changed.
+Who reads that record before `publish` is open, see the leaf. The step `feeds` then only publishes the feed. It does not sign update bundles
 (PLAT.DEPLOY.UPDATE) or key transitions, and takes no hardware token. Planned: the job, the keys and the
 protected environment `release-signing` that alone holds the release key.
 """

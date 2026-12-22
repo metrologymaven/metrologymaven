@@ -18,6 +18,7 @@ use crate::rel::sbom::is_valid_time;
 use crate::rel::version::parse_tag;
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
 use fid_types::Digest;
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -29,8 +30,8 @@ const ALL_SECRETS: [&str; 4] = ["secrets:inherit", "tojson(secrets)", "secrets["
 
 pub const USAGE: &str = "usage: cargo xtask rel custody-check --workflows <dir>\n       \
      cargo xtask rel approvers-check --members <json>\n       \
-     cargo xtask rel approval-record --approvals <json> --tag <tag> --presign-digest <sha256:...> \
-     --run-id <id> --started-by <login> --at <YYYY-MM-DDThh:mm:ssZ> --out <approval.json>";
+     cargo xtask rel approval-record --approvals <json> --run <json> --tag <tag> --presign-digest <sha256:...> \
+     --at <YYYY-MM-DDThh:mm:ssZ> --out <approval.json>";
 
 fn indent(line: &str) -> usize {
     line.len() - line.trim_start_matches(' ').len()
@@ -153,26 +154,41 @@ pub fn check_approvers(json: &[u8]) -> Result<Vec<String>, String> {
 pub struct Approved<'a> {
     pub tag: &'a str,
     pub presign_digest: &'a str,
-    pub run_id: &'a str,
-    /// Who started the run: pushed the tag, or started it by hand.
-    pub started_by: &'a str,
     pub at: &'a str,
 }
 
-/// `approval.json` from the answer of `GET /repos/{owner}/{repo}/actions/runs/{run_id}/approvals`:
-/// the last person who approved [`ENVIRONMENT`], not the one who started the run, and nobody rejected it.
-pub fn approval_record(json: &[u8], what: Approved<'_>) -> Result<Vec<u8>, String> {
+/// A run of a workflow, from the answer of `GET /repos/{owner}/{repo}/actions/runs/{run_id}`: its ID, and
+/// everybody who started it: who pushed the tag, and who ran it again.
+fn run_of(json: &[u8]) -> Result<(String, Vec<String>), String> {
+    let doc = parse_with_limits(json, input::MAX_INPUT_BYTES, 32).map_err(|e| format!("run: {}", e.code()))?;
+    let CValue::Obj(o) = doc else { return Err("run: not an object".into()) };
+    let id = match o.get("id") {
+        Some(CValue::Num(n)) if *n >= 1.0 && n.fract() == 0.0 && *n < 9.0e15 => format!("{n:.0}"),
+        _ => return Err("run: no `id`".into()),
+    };
+    let mut started_by = Vec::new();
+    for key in ["actor", "triggering_actor"] {
+        match o.get(key) {
+            Some(CValue::Obj(who)) => match who.get("login") {
+                Some(CValue::Str(login)) if !login.trim().is_empty() => started_by.push(login.clone()),
+                _ => return Err(format!("run: `{key}` has no login")),
+            },
+            _ => return Err(format!("run: no `{key}`")),
+        }
+    }
+    started_by.dedup();
+    Ok((id, started_by))
+}
+
+/// `approval.json` from the run and the answer of `GET .../actions/runs/{run_id}/approvals`: the last person
+/// who approved [`ENVIRONMENT`], not one of those who started the run, and nobody rejected it.
+pub fn approval_record(json: &[u8], run: &[u8], what: Approved<'_>) -> Result<Vec<u8>, String> {
     parse_tag(what.tag).map_err(|e| e.to_string())?;
     what.presign_digest.parse::<Digest>().map_err(|_| "the pre-sign digest is not sha256:<64 hex>".to_string())?;
     if !is_valid_time(what.at) {
         return Err("--at is not YYYY-MM-DDThh:mm:ssZ".into());
     }
-    if what.run_id.is_empty() || !what.run_id.bytes().all(|b| b.is_ascii_digit()) {
-        return Err("--run-id is not a number".into());
-    }
-    if what.started_by.is_empty() {
-        return Err("--started-by is empty".into());
-    }
+    let (run_id, started_by) = run_of(run)?;
     let doc = parse_with_limits(json, input::MAX_INPUT_BYTES, 32).map_err(|e| format!("approvals: {}", e.code()))?;
     let CValue::Arr(rows) = doc else { return Err("approvals: not a list".into()) };
     let field = |v: Option<&CValue>, key: &str| match v {
@@ -198,7 +214,7 @@ pub fn approval_record(json: &[u8], what: Approved<'_>) -> Result<Vec<u8>, Strin
         if field(o.get("user"), "type").as_deref() != Some("User") || login.ends_with("[bot]") {
             return Err(format!("{login:?} is not a person"));
         }
-        if login.eq_ignore_ascii_case(what.started_by) {
+        if started_by.iter().any(|s| s.eq_ignore_ascii_case(&login)) {
             return Err(format!("{login:?} started this release and approved it"));
         }
         approver = Some(login);
@@ -209,21 +225,23 @@ pub fn approval_record(json: &[u8], what: Approved<'_>) -> Result<Vec<u8>, Strin
         ("presign_digest", what.presign_digest),
         ("approver", &approver),
         ("approved_at", what.at),
-        ("run_id", what.run_id),
-        ("started_by", what.started_by),
+        ("run_id", &run_id),
     ];
-    let doc = CValue::Obj(rows.into_iter().map(|(k, v)| (k.to_string(), CValue::Str(v.to_string()))).collect());
+    let mut o: BTreeMap<String, CValue> =
+        rows.into_iter().map(|(k, v)| (k.to_string(), CValue::Str(v.to_string()))).collect();
+    o.insert("started_by".into(), CValue::Arr(started_by.into_iter().map(CValue::Str).collect()));
+    let doc = CValue::Obj(o);
     to_canonical_bytes(&doc).map_err(|e| e.to_string())
 }
 
 fn record(args: &[&str]) -> Result<(), String> {
-    let ["--approvals", json, "--tag", tag, "--presign-digest", presign_digest, "--run-id", run_id, "--started-by", started_by, "--at", at, "--out", out] =
+    let ["--approvals", json, "--run", run, "--tag", tag, "--presign-digest", presign_digest, "--at", at, "--out", out] =
         args
     else {
         return Err(USAGE.into());
     };
-    let bytes =
-        approval_record(&input::read(Path::new(json))?, Approved { tag, presign_digest, run_id, started_by, at })?;
+    let (json, run) = (input::read(Path::new(json))?, input::read(Path::new(run))?);
+    let bytes = approval_record(&json, &run, Approved { tag, presign_digest, at })?;
     std::fs::write(out, bytes).map_err(|e| format!("{out}: {e}"))
 }
 

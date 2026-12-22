@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Fixtures of ECO.REL.SIGN.CUSTODY (CC-BY-4.0 project data) and an independent reference.
 
-Writes a release that was approved (ok/, ok-approval.json), an LTS release (lts/, lts-approval.json), a
-nightly build (nightly/), and the envelopes, OpenSSH signatures and records `rel sign` has to make of them. All signatures are computed here, with the
+Writes a release that was approved (ok/, ok-approval.json) and whose Windows and .rpm files a system signed
+afterwards, an LTS release (lts/, lts-approval.json), a nightly build (nightly/), and the statements,
+envelopes, OpenSSH signatures and records `rel sign` has to make of them. All signatures are computed here, with the
 Ed25519 and PAE code of fixtures/dsse/make_fixtures.py (Python only, checked against RFC 8032).
 
 TEST KEYS, NEVER TRUST: release-NEVER-TRUST.pem and nightly-NEVER-TRUST.pem are the published seeds of
@@ -77,7 +78,7 @@ def sums(artefacts, version):
 def approval(presign, tag):
     digest = "sha256:" + sha(canon([{"name": n, "sha256": "sha256:" + sha(b)} for n, b in sorted(presign.items())]))
     record = {"approved_at": "2026-12-01T09:00:00Z", "approver": "a-person", "presign_digest": digest}
-    return canon({**record, "run_id": "4711", "started_by": "b-person", "tag": tag}), digest
+    return canon({**record, "run_id": "4711", "started_by": ["b-person", "c-person"], "tag": tag}), digest
 
 
 def gates(channel, tag):
@@ -87,66 +88,120 @@ def gates(channel, tag):
     )
 
 
-def evidence(channel, version):
-    return canon({"channel": channel, "commit": COMMIT, "members": [], "release": version, "schema": "qual-evidence-statement/1"})
+def member(kind, path, content):
+    return {"kind": kind, "path": path, "published": True, "sha256": sha(content), "size": len(content)}
 
 
-def record(keyid, digest, tag, changed):
-    rows = [{"name": n, "approved_sha256": sha(a), "sha256": sha(b)} for n, a, b in changed]
-    return canon({"changed_by_signing": rows, "keyid": keyid, "presign_digest": digest, "run_id": "4711", "tag": tag})
+def evidence(channel, version, sboms):
+    members = [member("notes", "evidence/notes.md", b"notes")]
+    members += [member("sbom", f"evidence/{n}", b) for n, b in sorted(sboms.items())]
+    return canon({"channel": channel, "commit": COMMIT, "members": members, "release": version, "schema": "qual-evidence-statement/1"})
+
+
+def sbom(name, content, version="1.4.0"):
+    packages = [
+        {"SPDXID": "SPDXRef-artefact", "name": name, "checksums": [{"algorithm": "SHA256", "checksumValue": sha(content)}]},
+        {"SPDXID": "SPDXRef-a", "name": "a-crate", "checksums": [{"algorithm": "SHA256", "checksumValue": "1" * 64}]},
+    ]
+    return canon({"name": name, "packages": packages, "spdxVersion": "SPDX-2.3", "version": version})
 
 
 def keyid(seed):
     return sha(bytes.fromhex("302a300506032b6570032100") + dsse.ed_public(seed))
 
 
+def record(digest, tag, changed):
+    rows = [{"name": n, "approved_sha256": sha(a), "sha256": sha(b)} for n, a, b in changed]
+    who = {"approver": "a-person", "keyid": keyid(KEYS["release"]), "presign_digest": digest, "run_id": "4711"}
+    return canon({"changed_by_signing": rows, **who, "tag": tag})
+
+
+def with_files(doc, files):
+    """The document with the digests and sizes of these files."""
+    return canon({**doc, "artefacts": [
+        {**a, "sha256": sha(files[a["name"]]), "size": len(files[a["name"]])} for a in doc["artefacts"]
+    ]})
+
+
 def build():
     out = {}
-    read = lambda name: (CHANNEL / name).read_bytes()  # noqa: E731
-    artefacts = {p.name: p.read_bytes() for p in sorted((CHANNEL / "artefacts").iterdir())}
-    # The systems sign the Windows files and the .rpm, so those had other bytes when they were approved.
-    signed = [n for n in artefacts if "windows" in n or n.endswith(".rpm")]
-    presign = {n: b"unsigned " + b if n in signed else b for n, b in artefacts.items()}
-    presign["release-gates.json"] = gates("stable", "v1.4.0")
-    out["ok-approval.json"], digest = approval(presign, "v1.4.0")
-    summed = {n: b for n, b in artefacts.items() if not n.endswith(".spdx.json")}
-    stable = {
-        **sums(summed, "1.4.0"),
-        "release-manifest.json": read("expected-manifest.json"),
-        "evidence-statement.json": evidence("stable", "1.4.0"),
-        "feeds/stable.json": read("expected-stable.json"),
-    }
-    out["expected-ok/signing-record.json"] = record(
-        keyid(KEYS["release"]), digest, "v1.4.0", [(n, presign[n], artefacts[n]) for n in sorted(signed)]
-    )
+    read = lambda name: json.loads((CHANNEL / name).read_bytes())  # noqa: E731
+    signed_by_system = lambda n: "windows" in n or ".rpm" in n  # noqa: E731
 
-    # An LTS release whose feed keeps the line of an older one.
-    feed = json.loads(read("expected-lts.json"))
+    # What was built, and what the systems made of it. Every package of the manifest, and an SBOM of each.
+    manifest = read("expected-manifest.json")
+    rows = [a for a in manifest["artefacts"] if a["kind"] == "package"]
+    row = next(a for a in manifest["artefacts"] if a["kind"] == "sbom")
+    base = row["name"].removesuffix(".spdx.json")
+    rows += [{**row, "name": f"{a['name']}.spdx.json", "url": row["url"].replace(base, a["name"])} for a in rows]
+    manifest["artefacts"] = sorted(rows, key=lambda a: a["name"])
+    packages = [a["name"] for a in rows if a["kind"] == "package"]
+    before = {n: f"unsigned {n}\n".encode() for n in packages}
+    after = {n: b"signed, so longer: " + b if signed_by_system(n) else b for n, b in before.items()}
+    before |= {f"{n}.spdx.json": sbom(n, before[n]) for n in packages}
+    after |= {f"{n}.spdx.json": sbom(n, after[n]) for n in packages}
+    changed = sorted(n for n in before if before[n] != after[n])
+    assert len(changed) == 6
+
+    def drafts(files):
+        feed = read("expected-stable.json")
+        shown = {"name", "os", "arch", "sha256", "size", "url"}
+        full = json.loads(with_files(manifest, files))
+        latest = [{k: a[k] for k in shown} for a in full["artefacts"] if a["kind"] == "package"]
+        feed["latest"]["artefacts"] = latest
+        sboms = {n: b for n, b in files.items() if n.endswith(".spdx.json")}
+        return {
+            "release-manifest.json": canon(full),
+            "evidence-statement.json": evidence("stable", "1.4.0", sboms),
+            "feed.json": canon(feed),
+        }
+
+    def statements(drafts, files, version, channel):
+        final = {n.replace("feed.json", f"feeds/{channel}.json"): b for n, b in drafts.items()}
+        return {**final, **sums({n: b for n, b in files.items() if not n.endswith(".spdx.json")}, version)}
+
+    ok = {**before, **drafts(before), "release-gates.json": gates("stable", "v1.4.0")}
+    out["ok-approval.json"], digest = approval(ok, "v1.4.0")
+    out |= {f"ok/presign/{n}": b for n, b in ok.items()}
+    out |= {f"ok/signed/{n}": after[n] for n in changed}
+    found = [{"name": n, "sha256": sha(after[n]), "signature": "verified"} for n in changed if not n.endswith(".spdx.json")]
+    out["ok/os-readiness.json"] = canon({"channel": "stable", "files": found, "mode": "production", "verdict": "pass"})
+    stable = statements(drafts(after), after, "1.4.0", "stable")
+    stable["signing-record.json"] = record(digest, "v1.4.0", [(n, before[n], after[n]) for n in changed])
+
+    # An LTS release without files, whose feed keeps the line of an older one.
+    feed = read("expected-lts.json")
     older = json.loads(json.dumps(feed["lines"][0]).replace("1.2.4", "1.0.9").replace('"1.2"', '"1.0"'))
     previous = canon({**feed, "lines": [older], "sequence": feed["sequence"] - 1})
-    lts_presign = {"previous-feed.json": previous, "release-gates.json": gates("lts", "v1.2.4")}
+    lts_drafts = {
+        "release-manifest.json": canon(read("manifest-lts.json")),
+        "evidence-statement.json": evidence("lts", "1.2.4", {}),
+        "feed.json": canon({**feed, "lines": [older, *feed["lines"]]}),
+    }
+    lts_presign = {
+        **lts_drafts,
+        "previous-feed.dsse.json": envelope("application/vnd.fid.channel-feed+json", previous, KEYS["release"]),
+        "release-gates.json": gates("lts", "v1.2.4"),
+    }
     out["lts-approval.json"], lts_digest = approval(lts_presign, "v1.2.4")
-    lts = {
-        **sums({}, "1.2.4"),
-        "release-manifest.json": read("manifest-lts.json"),
-        "evidence-statement.json": evidence("lts", "1.2.4"),
-        "feeds/lts.json": canon({**feed, "lines": [older, *feed["lines"]]}),
-    }
-    out["expected-lts/signing-record.json"] = record(keyid(KEYS["release"]), lts_digest, "v1.2.4", [])
-
-    manifest = read("manifest-nightly.json")
-    nightly = {
-        **sums({}, json.loads(manifest)["version"]),
-        "release-manifest.json": manifest,
-        "feeds/nightly.json": read("expected-nightly.json"),
-    }
-    out |= {f"ok/presign/{n}": b for n, b in presign.items()}
     out |= {f"lts/presign/{n}": b for n, b in lts_presign.items()}
-    kinds = {"sums-statement": "release-sums", "release-manifest": "release-manifest", "evidence-statement": "release-evidence"}
+    lts = {**statements(lts_drafts, {}, "1.2.4", "lts"), "signing-record.json": record(lts_digest, "v1.2.4", [])}
+
+    nightly_drafts = {
+        "release-manifest.json": canon(read("manifest-nightly.json")),
+        "feed.json": canon(read("expected-nightly.json")),
+    }
+    out |= {f"nightly/presign/{n}": b for n, b in nightly_drafts.items()}
+    version = read("manifest-nightly.json")["version"]
+    nightly = statements(nightly_drafts, {}, version, "nightly")
+    nightly["signing-record.json"] = canon({"changed_by_signing": [], "keyid": keyid(KEYS["nightly"]), "tag": f"v{version}"})
+
+    kinds = {"sums-statement": "release-sums", "release-manifest": "release-manifest",
+             "evidence-statement": "release-evidence", "signing-record": "signing-record"}
     for folder, key, files in (("ok", "release", stable), ("lts", "release", lts), ("nightly", "nightly", nightly)):
         seed = KEYS[key]
         for name, b in files.items():
-            out[f"{folder}/statements/{name}"] = b
+            out[f"expected-{folder}/{name}"] = b
             if name == "SHA256SUMS":
                 out[f"expected-{folder}/SHA256SUMS.sig"] = ssh_signature(b, seed)
                 continue

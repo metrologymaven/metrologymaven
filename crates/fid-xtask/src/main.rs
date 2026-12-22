@@ -191,7 +191,7 @@ fn main() -> ExitCode {
         Some("rel") if args.get(1).map(String::as_str) == Some("sbom") => rel_sbom(&args[2..]),
         Some("rel") if args.get(1).map(String::as_str) == Some("keys-check") => keys_check(&args[2..]),
         Some("rel") if args.get(1).map(String::as_str) == Some("gate") => fid_xtask::rel::gates::cli(&args[2..]),
-        Some("rel") if matches!(args.get(1).map(String::as_str), Some("sign" | "presign-digest")) => {
+        Some("rel") if matches!(args.get(1).map(String::as_str), Some("sign" | "sign-check" | "presign-digest")) => {
             fid_xtask::rel::sign::cli(&args[1..])
         }
         Some("rel")
