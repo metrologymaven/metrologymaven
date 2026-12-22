@@ -29,7 +29,7 @@ use fid_canon::{to_canonical_bytes, CValue};
 use fid_dec::resolve::RuleBook;
 use fid_dec::{DecCtx, DecError, DecEvent, DecJournal, Rules};
 use fid_kunc::{Uec0Reason, UncertaintyStatement};
-use fid_project::{uuid_v7, Container, ObservationSource as _, SystemSource, Uuid};
+use fid_project::{uuid_v7, Container, ObservationSource as _, Uuid};
 use fid_registry::{Catalogue, CommandDef};
 use fid_replay::ReplayOutcome;
 use fid_types::Digest;
@@ -683,7 +683,7 @@ fn bind_error(e: &BindError) -> BusError {
 }
 
 fn new_id() -> Result<String, String> {
-    let (ms, bits) = SystemSource.draw_v7().map_err(|e| e.to_string())?;
+    let (ms, bits) = crate::observe::ids().draw_v7().map_err(|e| e.to_string())?;
     uuid_v7(ms, &bits).map(|id| id.to_string()).map_err(|e| e.to_string())
 }
 

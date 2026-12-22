@@ -264,8 +264,8 @@ fn check(lab: &Lab) -> BTreeMap<String, BTreeSet<String>> {
     gaps
 }
 
-/// The command of a person that `journal.replay_exact@1` never runs: it is W3 (D-107).
-const NEVER_RUN: [&str; 1] = ["journal.protect_branch@1"];
+/// The commands of a person that `journal.replay_exact@1` never runs: they are W3 (D-107).
+const NEVER_RUN: [&str; 2] = ["align.adopt_alignment@1", "journal.protect_branch@1"];
 
 /// `journal.replay_exact@1` says the same of the project: every entry but those of `gaps` is
 /// identical, and the project is as it was.
@@ -625,6 +625,246 @@ fn fits_and_constructions_replay_from_their_entries() {
     fs::remove_dir_all(&lab.base).unwrap();
 }
 
+/// Every way to align, with what is done to an alignment afterwards. The scans lie a little beside their
+/// place.
+#[test]
+fn alignments_replay_from_their_entries() {
+    type P3 = [f64; 3];
+    let mut lab = Lab::new("replay-align");
+    lab.fixture("aln/bfit/icp/wedge.3mf", "wedge.3mf");
+    let l = &mut lab;
+    // A turn of 0.02 rad about z and a shift.
+    let moved = |p: P3| {
+        let (s, c) = 0.02_f64.sin_cos();
+        [c * p[0] - s * p[1] + 0.001, s * p[0] + c * p[1] - 0.0005, p[2] + 0.0008]
+    };
+    l.run("import.mesh_3mf@1", &[("source", s("root:src/wedge.3mf"))]);
+    // The wedge of the file, in millimetres, and points inside of each of its triangles.
+    let corners: [P3; 8] = [
+        [0., 0., 0.],
+        [120., 0., 0.],
+        [120., 70., 0.],
+        [0., 70., 0.],
+        [0., 0., 30.],
+        [120., 0., 45.],
+        [110., 65., 60.],
+        [5., 70., 38.],
+    ]
+    .map(|p: P3| p.map(|x| x * 1e-3));
+    let faces: [[usize; 3]; 12] = [
+        [0, 2, 1],
+        [0, 3, 2],
+        [4, 5, 6],
+        [4, 6, 7],
+        [0, 1, 5],
+        [0, 5, 4],
+        [1, 2, 6],
+        [1, 6, 5],
+        [2, 3, 7],
+        [2, 7, 6],
+        [3, 0, 4],
+        [3, 4, 7],
+    ];
+    let mut scan = Vec::new();
+    for [a, b, c] in faces.map(|f| f.map(|i| corners[i])) {
+        for (u, v) in (1..6).flat_map(|i| (1..=(6 - i)).map(move |j| (f64::from(i) / 7.0, f64::from(j) / 7.0))) {
+            scan.push(moved(std::array::from_fn(|k| a[k] + u * (b[k] - a[k]) + v * (c[k] - a[k]))));
+        }
+    }
+    let scan = l.points("scan", &scan);
+    let id = |v: &CValue| text_at(v, &["alignment"]).unwrap();
+    let pair = |i: usize| obj(&[("measured", nums(&moved(corners[i]))), ("reference", nums(&corners[i]))]);
+    let pairs = || ("pairs", Arr([0, 1, 2, 6].map(pair).to_vec()));
+    let rough = id(&l.run("align.run_pick_pairs@1", &[pairs(), ("preset", s("quick"))]));
+    l.run("align.run_point_pairs@1", &[pairs()]);
+    let near = [("measured", s(&scan)), ("reference", s("3mf-1-0"))];
+    l.run("align.run_prealign@1", &[&near[..], &[("seed", Num(1.0))]].concat());
+    let fit = [&near[..], &[("metric", s("point_to_plane")), ("parent", s(&rough))]].concat();
+    let fine = id(&l.run("align.run_bestfit@1", &fit));
+
+    // Features, each nominal and as it was measured.
+    let face = |o: P3, u: P3, v: P3| -> Vec<P3> {
+        [(0.1, 0.1), (0.9, 0.1), (0.9, 0.8), (0.1, 0.9), (0.4, 0.6)]
+            .map(|(a, b)| std::array::from_fn(|k| o[k] + a * u[k] + b * v[k]))
+            .to_vec()
+    };
+    let (x, y, z) = ([0.1, 0., 0.], [0., 0.06, 0.], [0., 0., 0.04]);
+    let sides = [("top", face(z, x, y)), ("front", face([0.; 3], x, z)), ("side", face([0.; 3], y, z))];
+    for (name, points) in &sides {
+        for (what, points) in [("nominal", points.clone()), ("actual", points.iter().map(|p| moved(*p)).collect())] {
+            let points = l.points(&format!("{name} {what} points"), &points);
+            l.run("fit.ls_plane@1", &[("element", s(&points)), ("name", s(&format!("{name} {what}")))]);
+        }
+    }
+    let both = |i: usize| {
+        let name = sides[i].0;
+        vec![("measured", s(&format!("{name} actual"))), ("nominal", s(&format!("{name} nominal")))]
+    };
+    let features = Arr((0..3).map(|i| obj(&both(i))).collect());
+    l.run("align.run_bestfit_features@1", &[("pairs", features)]);
+    let level = |i: usize| obj(&[both(i), vec![("priority", Num(1.0 + i as f64))]].concat());
+    l.run("align.run_elements@1", &[("pairs", Arr((0..3).map(level).collect())), ("unconstrained", s("reject"))]);
+    let end = l.points("end", &[moved([0., 0.03, 0.01])]);
+    let three = [("primary", s("top actual")), ("secondary", s("front actual")), ("tertiary", s(&end))];
+    let classic = id(&l.run("align.run_321@1", &three));
+
+    let body = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/aln/rps/body-rps6/body.json");
+    let Obj(body) = fid_canon::parse(&fs::read(body).unwrap()).unwrap() else { panic!() };
+    l.run("align.run_rps@1", &[("mode", s("exact")), ("points", body["exact"].clone())]);
+    let matrix = ["1", "0", "0", "250", "0", "1", "0", "0", "0", "0", "1", "-40", "0", "0", "0", "1"];
+    let known = [
+        ("form", s("matrix4")),
+        ("order", s("row_major")),
+        ("length_unit", s("mm")),
+        ("direction", s("data_to_reference")),
+        ("matrix", list(&matrix)),
+    ];
+    let known = id(&l.run("align.set_matrix@1", &known));
+    l.run("align.save_alignment@1", &[("alignment", s(&classic)), ("name", s("block321"))]);
+    l.run("align.set_parent@1", &[("alignment", s(&classic)), ("parent", s(&known))]);
+    l.run("align.set_active@1", &[("alignment", s(&fine))]);
+    l.run("align.recall_alignment@1", &[("name", s("block321"))]);
+    let shown = send(&mut open(&l.base), "align.get_alignment@1", obj(&[("id", s(&fine))])).result.unwrap();
+    let digest = text_at(&shown, &["digest"]).unwrap();
+    l.step("align.adopt_alignment@1", &[("alignment", s(&fine)), ("expected_digest", s(&digest))], Who::Human);
+    assert_eq!(check(&lab), BTreeMap::new());
+    fs::remove_dir_all(&lab.base).unwrap();
+}
+
+/// An uncertainty, rules and their adoption. The IDs of the bindings are drawn.
+#[test]
+fn decisions_replay_from_their_entries() {
+    let mut lab = Lab::new("replay-decide");
+    let (map, csv) = (
+        r#"{"schema":"colmap@1","id":"example.results","version":"1.0.0","layout":"long",
+"dialect":{"delimiter":"semicolon","decimal_mark":",","header":true,"quote":"rfc4180","encoding":"utf-8","line_ending":"lf"},
+"columns":[{"field":"characteristic_id","header":"characteristic_id","required":true},
+{"field":"actual","header":"actual","required":true},{"field":"unit","header":"unit","required":true},
+{"field":"lower_limit","header":"lsl","required":false},{"field":"upper_limit","header":"usl","required":false},
+{"field":"status","header":"status","required":false}]}"#,
+        "characteristic_id;actual;unit;lsl;usl;status\nC01;10,004;mm;9,99;10,01;OK\n",
+    );
+    fs::write(lab.base.join("in/map.json"), map).unwrap();
+    fs::write(lab.base.join("in/results.csv"), csv).unwrap();
+    let l = &mut lab;
+    let rule = || ("rule", s("dr:guard-band(r=1)@1"));
+    let part = text_at(&l.run("project.create_part@1", &[("label", s("P"))]), &["part"]).unwrap();
+    let revision = [("part", s(&part)), ("label", s("A"))];
+    let revision = text_at(&l.run("project.create_revision@1", &revision), &["revision"]).unwrap();
+    let plan = text_at(&l.run("project.create_plan@1", &[("revision", s(&revision))]), &["plan"]).unwrap();
+    let run = [("plan", s(&plan)), ("revision", s(&revision))];
+    let run = text_at(&l.run("project.create_run@1", &run), &["run"]).unwrap();
+    let stage = text_at(&l.run("project.add_stage@1", &[("run", s(&run)), ("label", s("S"))]), &["stage"]).unwrap();
+    l.run("project.set_active_stage@1", &[("stage", s(&stage))]);
+    l.step("decide.bind_rule@1", &[("plan_default", Bool(true)), rule()], Who::Human);
+    l.run(
+        "import.results_csv@1",
+        &[
+            ("source", s("root:src/results.csv")),
+            ("map", s("root:src/map.json")),
+            ("source_software", s("Other CMM")),
+            ("source_version", s("1")),
+            ("create_missing", Bool(true)),
+        ],
+    );
+    let declared = [("char", s("C01")), ("U", s("0.004")), ("unit", s("mm")), ("source", s("cert 123"))];
+    l.run("unc.declare_uncertainty@1", &declared);
+    l.step("unc.declare_uncertainty@1", &declared, Who::Human);
+    let changed = [("chars", list(&["C01"])), ("rule", s("dr:simple-acceptance@1")), ("reason", s("nightly"))];
+    let Obj(changed) = l.run("decide.change_rule@1", &changed) else { panic!() };
+    let Arr(bindings) = &changed["bindings"] else { panic!() };
+    let binding = text_at(&bindings[0], &["binding"]).unwrap();
+    l.step("decide.adopt_rule@1", &[("binding", s(&binding))], Who::Human);
+    assert_eq!(check(&lab), BTreeMap::new());
+    fs::remove_dir_all(&lab.base).unwrap();
+}
+
+/// A ring of 24 points about `(0.03, -0.02)` with three lobes of 10 um.
+fn lobes(z: f64) -> Vec<[f64; 3]> {
+    (0..24)
+        .map(|i| {
+            let a = std::f64::consts::TAU * f64::from(i) / 24.0;
+            let r = 0.01 + 1e-5 * (3.0 * a).cos();
+            [0.03 + r * a.cos(), -0.02 + r * a.sin(), z]
+        })
+        .collect()
+}
+
+/// The other fits: minimum zones, envelopes, contacting features, the shapes with an edge, and a fit
+/// without its outliers. The searches among them start from a seed that their entry has.
+#[test]
+fn zones_envelopes_and_contacts_replay_from_their_entries() {
+    let mut lab = Lab::new("replay-zones");
+    let l = &mut lab;
+    let shaft: Vec<[f64; 3]> = (0..4).flat_map(|k| lobes(0.01 * f64::from(k))).collect();
+    let cone: Vec<[f64; 3]> = shaft
+        .iter()
+        .map(|p| {
+            let f = 1.0 - 10.0 * p[2];
+            [0.03 + (p[0] - 0.03) * f, -0.02 + (p[1] + 0.02) * f, p[2]]
+        })
+        .collect();
+    let oval: Vec<[f64; 3]> = lobes(0.0).iter().map(|p| [p[0], 0.5 * p[1], 0.0]).collect();
+    let ball: Vec<[f64; 3]> = (0..60)
+        .map(|i| {
+            let (h, a) = (-0.95 + 1.9 * f64::from(i) / 59.0, f64::from(i) * 2.399_963);
+            let (r, w) = (0.01 + 1e-5 * (5.0 * a).sin(), (1.0_f64 - h * h).sqrt());
+            [r * w * a.cos(), r * w * a.sin(), r * h]
+        })
+        .collect();
+    let wave = |i: i32| 1e-5 * (f64::from(i) * 1.7).sin();
+    let edge: Vec<[f64; 3]> = (0..12).map(|i| [0.01 * f64::from(i), wave(i), 0.0]).collect();
+    let face: Vec<[f64; 3]> = (0..25).map(|i| [0.01 * f64::from(i % 5), 0.01 * f64::from(i / 5), wave(i)]).collect();
+    let mut frame = Vec::new();
+    for i in 0..8 {
+        let t = 0.005 + 0.0043 * f64::from(i);
+        frame.extend([[t, 0.0, 0.0], [t, 0.03, 0.0]]);
+        let t = 0.75 * t;
+        frame.extend([[0.0, t, 0.0], [0.04, t, 0.0]]);
+    }
+    let mut slot = Vec::new();
+    for i in 0..9 {
+        let (t, a) = (0.0025 * f64::from(i), std::f64::consts::PI * (f64::from(i) / 8.0 - 0.5));
+        slot.extend([[t, 0.005, 0.0], [t, -0.005, 0.0]]);
+        slot.extend([[0.02 + 0.005 * a.cos(), 0.005 * a.sin(), 0.0], [-0.005 * a.cos(), 0.005 * a.sin(), 0.0]]);
+    }
+    let [section, shaft, cone, oval, ball, edge, face, frame, slot] =
+        [&lobes(0.004), &shaft, &cone, &oval, &ball, &edge, &face, &frame, &slot]
+            .map(|points| l.points("points", points));
+    fn of<'a>(points: &str, more: &[(&'a str, CValue)]) -> Vec<(&'a str, CValue)> {
+        [&[("element", s(points)), ("name", s("f"))], more].concat()
+    }
+    let up = || ("plane_normal", nums(&[0.0, 0.0, 1.0]));
+    let trust = || ("tr_fraction", Num(0.25));
+    let along = || ("direction", nums(&[0.0, 0.0, 1.0]));
+    l.run("fit.ls_cylinder@1", &of(&shaft, &[]));
+    l.run("fit.ls_cone@1", &of(&cone, &[]));
+    l.run("fit.ls_ellipse@1", &of(&oval, &[up()]));
+    l.run("fit.ls_slot@1", &of(&slot, &[up()]));
+    l.run("fit.ls_rectangle@1", &of(&frame, &[up(), ("corner", s("sharp"))]));
+    l.run("fit.mz_line2@1", &of(&edge, &[up()]));
+    l.run("fit.mz_line3@1", &of(&edge, &[]));
+    l.run("fit.mz_plane@1", &of(&face, &[]));
+    l.run("fit.mz_circle2@1", &of(&section, &[up()]));
+    l.run("fit.mz_sphere@1", &of(&ball, &[]));
+    l.run("fit.mz_cylinder@1", &of(&shaft, &[]));
+    l.run("fit.mc_circle2@1", &of(&section, &[up()]));
+    l.run("fit.mc_sphere@1", &of(&ball, &[]));
+    l.run("fit.mc_cylinder@1", &of(&shaft, &[]));
+    l.run("fit.mi_circle2@1", &of(&section, &[up(), trust()]));
+    l.run("fit.mi_sphere@1", &of(&ball, &[trust()]));
+    l.run("fit.mi_cylinder@1", &of(&shaft, &[trust()]));
+    let outward = |v: [f64; 3]| ("outward", nums(&v));
+    let least = || ("variant", s("constrained_l2"));
+    l.run("fit.tan_plane@1", &of(&face, &[outward([0.0, 0.0, 1.0]), least()]));
+    l.run("fit.tan_line2@1", &of(&edge, &[up(), outward([0.0, 1.0, 0.0]), least()]));
+    l.run("fit.tan_cylinder@1", &of(&shaft, &[along(), ("side", s("outer")), least()]));
+    let cut = [("fit", s("fit.plane.ls")), ("max_iterations", Num(3.0)), ("k", Num(2.5)), ("policy", s("nsigma"))];
+    l.run("fit.reject_outliers@1", &of(&face, &cut));
+    assert_eq!(check(&lab), BTreeMap::new());
+    fs::remove_dir_all(&lab.base).unwrap();
+}
+
 /// Clouds, the meshes made of them, and a comparison with its colours.
 #[test]
 fn commands_on_clouds_and_meshes_replay_from_their_entries() {
@@ -841,6 +1081,18 @@ fn a_refused_import_keeps_no_copy() {
 
 /// The wired commands that commit and that no test here runs, with the reason.
 const NOT_RUN: &[(&str, &str)] = &[
+    ("project.create_project@1", CHECKED),
+    ("project.save_project_as@1", CHECKED),
+    ("decide.set_default_rule@1", "it is of class A0, and no replay runs one (D-107)"),
+    ("rdl.run_suite@1", NOT_AUDITED),
+    ("rdl.run_selftest@1", NOT_AUDITED),
+    ("rdl.freeze_release@1", NOT_AUDITED),
+    ("unc.create_model@1", NOT_AUDITED),
+    ("unc.bind_model@1", NOT_AUDITED),
+    ("unc.adopt_model@1", NOT_AUDITED),
+    ("unc.import_instrument_model@1", NOT_AUDITED),
+    ("unc.bind_instrument_model@1", NOT_AUDITED),
+    ("unc.derive_instrument_model@1", NOT_AUDITED),
     ("align.create_group@1", NO_ALIGNMENTS),
     ("align.edit_group@1", NO_ALIGNMENTS),
     ("align.delete_alignment@1", NO_ALIGNMENTS),
@@ -857,6 +1109,9 @@ const NOT_RUN: &[(&str, &str)] = &[
     ("report.set_header_ppap@1", "it needs the revisions of parts, which `fid` supplies to no project"),
     ("view.reject_proposal@1", "there is no proposal: `fid` binds no client name, so an agent cannot commit"),
 ];
+const CHECKED: &str = "it appends its own entry: a replay checks that and runs nothing (tests/replay_life.rs)";
+const NOT_AUDITED: &str =
+    "it reads files or devices that its entry does not keep, so its entries say that they have a gap";
 const NO_ALIGNMENTS: &str = "it needs alignments and measurements that a host supplies; `fid` supplies none";
 const NO_KERNEL_INPUTS: &str = "it needs geometry that a host supplies; `fid` supplies none";
 const NO_CAD: &str = "it needs a CAD body, and no import of `fid` makes one";
