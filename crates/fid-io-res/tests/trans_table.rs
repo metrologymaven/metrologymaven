@@ -34,7 +34,11 @@ fn bytes(table: &Table) -> Vec<u8> {
 }
 
 fn from_bytes(bytes: &[u8]) -> Result<Table, TableError> {
-    Table::from_value(&fid_canon::parse(bytes).unwrap())
+    read(&fid_canon::parse(bytes).unwrap())
+}
+
+fn read(value: &CValue) -> Result<Table, TableError> {
+    with_ids(|ids| Table::from_value(value, ids))
 }
 
 fn source(file: &str) -> SourceInfo {
@@ -242,6 +246,7 @@ fn a_changed_table_is_refused_with_its_reason() {
     let no_length = "the column has not as many rows as the table";
     let no_form = "the column does not have the form for its values";
     let no_value = "a value is not one that this member can have";
+    let no_fit = "it does not fit the reason, the side or the status";
     let no_index = "an index points at no text";
     let cases: Vec<(&str, CValue, &str)> = vec![
         // Lengths.
@@ -285,18 +290,25 @@ fn a_changed_table_is_refused_with_its_reason() {
         ("unit", column(&[("all", Null), ("each", list(&[]))]), "the form of a column is not known"),
         // Rows that do not go together.
         ("characteristic", all(text(a)), "two rows are the same result"),
-        ("reason", all(Null), "it does not fit the outcome"),
-        ("reason", all(text("no_source_status")), "it does not fit the outcome"),
+        ("source_row", all(text("7")), "the rows are not in the order of the file"),
+        ("source_row", column(&[("each", list(&["0", "2", "1", "3"]))]), "the rows are not in the order of the file"),
+        ("source_row", column(&[("from", text("1048573"))]), no_value),
+        ("part", column(&[("from", text("18446744073709551616"))]), "it does not begin with a whole number"),
+        ("side", all(text("BELOW_LOWER")), no_fit),
+        ("as_reported.status", all(text(" ")), no_fit),
+        ("reason", all(Null), no_fit),
+        ("reason", all(text("no_source_status")), no_fit),
     ];
     for (member, changed, why) in cases {
+        let named = if why == no_fit { "outcome" } else { member };
         let mut table = small.clone();
         *at(&mut table, &["columns", member]) = changed.clone();
-        assert_eq!(Table::from_value(&table), Err(TableError::Malformed(member, why)), "{member}: {changed:?}");
+        assert_eq!(read(&table), Err(TableError::Malformed(named, why)), "{member}: {changed:?}");
     }
     // Two parts that differ only in case and blanks are one.
     let mut table = small.clone();
     *at(&mut table, &["columns", "part"]) = column(&[("each", list(&["a", "b", "A ", "c"]))]);
-    assert_eq!(Table::from_value(&table), Err(TableError::Malformed("characteristic", "two rows are the same result")));
+    assert_eq!(read(&table), Err(TableError::Malformed("characteristic", "two rows are the same result")));
 
     let changes: Vec<(&str, &[&str], CValue)> = vec![
         ("schema", &["schema"], text("transcribed-table@2")),
@@ -304,6 +316,7 @@ fn a_changed_table_is_refused_with_its_reason() {
         ("record", &["record", "digest"], Null),
         ("record", &["record", "id"], text("1")),
         ("record", &["record"], Null),
+        ("record", &["record", "id"], text(NAMESPACE)),
         ("rows", &["rows"], Num(4.5)),
         ("rows", &["rows"], Num(-1.0)),
         ("rows", &["rows"], text("4")),
@@ -314,7 +327,7 @@ fn a_changed_table_is_refused_with_its_reason() {
     for (member, path, changed) in changes {
         let mut table = small.clone();
         *at(&mut table, path) = changed;
-        let error = Table::from_value(&table).unwrap_err();
+        let error = read(&table).unwrap_err();
         assert!(matches!(&error, TableError::Malformed(m, _) if *m == member), "{member}: {error}");
         assert_eq!(error.code(), "table_malformed");
     }
@@ -324,10 +337,10 @@ fn a_changed_table_is_refused_with_its_reason() {
         let Obj(columns) = at(&mut table, &["columns"]) else { panic!() };
         away.map(|member| columns.remove(member));
         new.map(|member| columns.insert(member.into(), column(&[("all", Null)])));
-        assert_eq!(Table::from_value(&table).unwrap_err().code(), "table_malformed");
+        assert_eq!(read(&table).unwrap_err().code(), "table_malformed");
     }
     for value in [Null, column(&[]), Arr(vec![])] {
-        assert_eq!(Table::from_value(&value).unwrap_err().code(), "table_malformed");
+        assert_eq!(read(&value).unwrap_err().code(), "table_malformed");
     }
 }
 
@@ -350,17 +363,17 @@ fn a_table_that_would_grow_too_large_is_refused_first() {
     }
     assert!(fid_canon::to_canonical_bytes(&table).unwrap().len() < 23_000);
     let start = std::time::Instant::now();
-    assert_eq!(Table::from_value(&table), Err(TableError::TooLarge));
+    assert_eq!(read(&table), Err(TableError::TooLarge));
     assert!(start.elapsed().as_millis() < 200);
     assert_eq!(TableError::TooLarge.code(), "table_too_large");
     // The same table with 1 000 rows is a good one.
     *at(&mut table, &["rows"]) = Num(1_000.0);
-    assert_eq!(Table::from_value(&table).unwrap().len(), 1_000);
+    assert_eq!(read(&table).unwrap().len(), 1_000);
 
     *at(&mut table, &["rows"]) = Num(1_048_577.0);
-    assert_eq!(Table::from_value(&table), Err(TableError::TooLarge));
+    assert_eq!(read(&table), Err(TableError::TooLarge));
     *at(&mut table, &["rows"]) = Num(f64::MAX);
-    assert!(Table::from_value(&table).is_err());
+    assert!(read(&table).is_err());
 }
 
 /// Whatever is changed in a table: it is refused, or it is the one form of its rows.
@@ -372,7 +385,7 @@ fn a_damaged_table_is_refused_or_in_its_only_form() {
         x = x * 48271 % 2_147_483_647;
         x as usize % below
     };
-    let (mut parsed, mut read) = (0, 0);
+    let (mut parsed, mut good) = (0, 0);
     for _ in 0..40_000 {
         let mut bytes = whole.clone();
         let place = next(bytes.len());
@@ -388,10 +401,61 @@ fn a_damaged_table_is_refused_or_in_its_only_form() {
         }
         let Ok(value) = fid_canon::parse(&bytes) else { continue };
         parsed += 1;
-        let Ok(table) = Table::from_value(&value) else { continue };
-        read += 1;
+        let Ok(table) = read(&value) else { continue };
+        good += 1;
         assert_eq!(table.to_value().unwrap(), value);
         with_ids(|ids| assert_eq!(table.results(ids).filter(Result::is_ok).count(), table.len()));
     }
-    assert!(parsed > 5_000 && read > 500, "{parsed} {read}");
+    assert!(parsed > 5_000 && good > 500, "{parsed} {good}");
+}
+
+/// Texts are written once as soon as that is one byte shorter, as the script beside the fixtures does it.
+#[test]
+fn the_form_at_its_boundary() {
+    let table = |unit: &str| {
+        let units = [format!("a{unit}"), format!("b{unit}"), format!("a{unit}")];
+        let rows = units.iter().zip(["1", "2", "3"]).map(|(u, c)| SourceRow { unit: Some(u.clone()), ..row(c, "1") });
+        let table = Table::new(&transcription(&rows.collect::<Vec<_>>())).unwrap().to_value().unwrap();
+        let Obj(form) = at(&mut table.clone(), &["columns", "unit"]).clone() else { panic!() };
+        assert!(read(&table).is_ok());
+        form.contains_key("of")
+    };
+    // `{"of":[0,1,0],"texts":["a...","b..."]}` against `{"each":["a...","b...","a..."]}`.
+    let short = (0..30).map(|n| "x".repeat(n)).find(|unit| {
+        let (a, b) = (format!("\"a{unit}\""), format!("\"b{unit}\""));
+        let texts = format!("{{\"of\":[0,1,0],\"texts\":[{a},{b}]}}");
+        texts.len() < format!("{{\"each\":[{a},{b},{a}]}}").len()
+    });
+    let short = short.unwrap();
+    assert!(table(&short) && !table(&short[1..]));
+}
+
+#[test]
+fn numbers_count_up_within_64_bits_only() {
+    let column_of = |parts: [&str; 3]| {
+        let rows = parts.map(|part| SourceRow { part: Some(part.into()), ..row("A", "1") });
+        let mut table = round_trip(&transcription(&rows)).to_value().unwrap();
+        at(&mut table, &["columns", "part"]).clone()
+    };
+    let last = ["18446744073709551613", "18446744073709551614", "18446744073709551615"];
+    assert_eq!(column_of(last), column(&[("from", Str(last[0].into()))]));
+    let beyond = ["18446744073709551614", "18446744073709551615", "18446744073709551616"];
+    assert_eq!(column_of(beyond), column(&[("each", list(&beyond))]));
+}
+
+/// The most rows that a file may have go into a table, and counted texts count.
+#[test]
+fn the_bounds_count_what_the_source_wrote() {
+    let rows: Vec<_> = (0..1 << 20).map(|i| row(&format!("C{i}"), "1")).collect();
+    let mut value = Table::new(&transcription(&rows)).unwrap().to_value().unwrap();
+    assert_eq!(read(&value).unwrap().len(), 1 << 20);
+    for member in ["part", "measurand", "unit", "as_reported.outcome"] {
+        *at(&mut value, &["columns", member]) = column(&[("from", Str("10000000000000000000".into()))]);
+    }
+    assert_eq!(read(&value), Err(TableError::TooLarge));
+
+    let mut value = fid_canon::parse(&data("res/trans/table/small.table.json")).unwrap();
+    let rules = (0..90).map(|i| Str(format!("rule-set-{i:03}@1"))).collect();
+    *at(&mut value, &["uncertainty", "provenance", "rule_sets"]) = Arr(rules);
+    assert!(matches!(read(&value), Err(TableError::Malformed("uncertainty", _))));
 }

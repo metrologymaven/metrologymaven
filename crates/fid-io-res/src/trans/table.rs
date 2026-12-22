@@ -41,8 +41,12 @@ use std::fmt;
 
 /// Schema of a table.
 pub const TABLE_SCHEMA: &str = "transcribed-table@1";
-/// Most bytes of text that the rows of a table may have together.
+/// Most bytes of text of the source that the rows of a table may have together. The numbers of rows and lines
+/// and the words of this program do not count: they are short, and there are only so many rows.
 pub const MAX_ROW_TEXT: u64 = 64 << 20;
+
+/// Most bytes of the uncertainty statement, which every row carries.
+const MAX_STATEMENT: usize = 1024;
 
 /// A table that cannot be written or is refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,7 +101,7 @@ enum Kind {
     Name,
     /// A decimal number.
     Decimal,
-    /// A whole number that fits 64 bits, or 32 bits or none.
+    /// A whole number below the most rows, or one of 32 bits or none.
     Row,
     Number,
     Flag,
@@ -164,6 +168,11 @@ fn whole(text: &str) -> Option<u64> {
 }
 
 impl Kind {
+    /// A text of the source, and not a number or word that the program wrote.
+    fn is_text(self) -> bool {
+        matches!(self, Kind::Free | Kind::Part | Kind::Name | Kind::Decimal)
+    }
+
     fn allows(self, value: Option<&str>) -> bool {
         let Some(text) = value else {
             return matches!(self, Kind::Free | Kind::Part | Kind::Number | Kind::Reason);
@@ -173,7 +182,7 @@ impl Kind {
                 Kind::Free => true,
                 Kind::Part | Kind::Name => !text.trim().is_empty(),
                 Kind::Decimal => Decimal::parse(text).is_some(),
-                Kind::Row => whole(text).is_some_and(|n| usize::try_from(n).is_ok()),
+                Kind::Row => whole(text).is_some_and(|n| n < MAX_ROWS as u64),
                 Kind::Number => whole(text).is_some_and(|n| u32::try_from(n).is_ok()),
                 Kind::Flag => text == "true" || text == "false",
                 Kind::Basis => basis(text).is_some(),
@@ -254,8 +263,9 @@ fn form(texts: &[Text], of: &[u32]) -> Form {
     }
     let widths: Vec<u64> = texts.iter().map(|t| width(t.as_deref()) + 1).collect();
     let width_of = |i: &u32| widths.get(*i as usize).copied().unwrap_or(0);
-    // `{"each":[...]}` and `{"of":[...],"texts":[...]}`, with a comma less than there are items in each list.
-    let each = of.iter().map(width_of).sum::<u64>() + 9;
+    // `{"each":[]}` has 11 bytes and `{"of":[],"texts":[]}` 20. Each item is counted with a comma, which is one
+    // too many in each list.
+    let each = of.iter().map(width_of).sum::<u64>() + 10;
     let digits = of.iter().map(|i| u64::from(i.checked_ilog10().unwrap_or(0)) + 2).sum::<u64>();
     if digits + widths.iter().sum::<u64>() + 18 < each {
         Form::Texts
@@ -409,7 +419,10 @@ impl Column {
         let len = |t: &Text| t.as_ref().map_or(0, |t| t.len() as u64);
         match self {
             Column::All(value) => len(value).saturating_mul(rows as u64),
-            Column::From(_) => 0,
+            Column::From(first) => {
+                let digits = |i| u64::from(first.saturating_add(i).checked_ilog10().unwrap_or(0)) + 1;
+                (0..rows as u64).map(digits).sum()
+            }
             Column::Texts { texts, of } => of.iter().filter_map(|i| texts.get(*i as usize)).map(len).sum(),
             Column::Each(values) => values.iter().map(len).sum(),
         }
@@ -510,9 +523,13 @@ impl Table {
     }
 
     fn check_size(&self) -> Result<()> {
-        let text = self.columns.values().fold(0_u64, |sum, c| sum.saturating_add(c.text(self.rows)));
+        let source = members().filter(|(_, kind)| kind.is_text()).filter_map(|(member, _)| self.columns.get(member));
+        let text = source.fold(0_u64, |sum, c| sum.saturating_add(c.text(self.rows)));
         if self.rows > MAX_ROWS || text > MAX_ROW_TEXT {
             return Err(TableError::TooLarge);
+        }
+        if self.uncertainty.canonical_json().len() > MAX_STATEMENT {
+            return Err(TableError::Malformed("uncertainty", "it is longer than that of a transcription"));
         }
         Ok(())
     }
@@ -531,8 +548,8 @@ impl Table {
         ]))
     }
 
-    /// Reads a table and checks all of it.
-    pub fn from_value(value: &CValue) -> Result<Table> {
+    /// Reads a table of the project whose namespace `ids` has, and checks all of it.
+    pub fn from_value(value: &CValue, ids: &IdService<'_>) -> Result<Table> {
         let wrong = TableError::Malformed;
         let digest = |v: &CValue, of| match v {
             Str(s) => Digest::parse(s).map_err(|_| wrong(of, "it is not a digest")),
@@ -576,11 +593,16 @@ impl Table {
         };
         table.check_size()?;
         table.check_rows()?;
+        let own =
+            ids.derive_v5(&json::record_id_inputs(&table.file)).map_err(|_| TransError::Internal("id_service"))?;
+        if own != table.record {
+            return Err(wrong("record", "it is not the record of this file in this project"));
+        }
         Ok(table)
     }
 
-    /// What only the columns together tell: no result is there twice, and a reason stands with an outcome that
-    /// needs one.
+    /// What only the columns together tell: no result is there twice, the rows are in the order of the file,
+    /// and outcome, reason, side and status go together as in every transcription.
     fn check_rows(&self) -> Result<()> {
         let keys = |member| self.columns.get(member).map(|c| c.keys(self.rows)).unwrap_or_default();
         let (characteristics, parts) = (keys("characteristic"), keys("part"));
@@ -590,11 +612,21 @@ impl Table {
         if all.windows(2).any(|w| matches!(w, [a, b] if a == b)) {
             return Err(TableError::Malformed("characteristic", "two rows are the same result"));
         }
-        let undecided = Outcome::NotDecidable.as_str();
-        let fits =
-            |row| (self.text("outcome", row).as_deref() == Some(undecided)) == self.text("reason", row).is_some();
+        let row = |i| self.text("source_row", i).and_then(|n| whole(&n));
+        if !(1..self.rows).all(|i| row(i - 1) < row(i)) {
+            return Err(TableError::Malformed("source_row", "the rows are not in the order of the file"));
+        }
+        let fits = |i| {
+            let outcome = self.text("outcome", i).and_then(|n| outcome(&n));
+            let side = self.text("side", i).and_then(|n| side(&n));
+            let decided = outcome != Some(Outcome::NotDecidable);
+            let worded = self.text("as_reported.status", i).is_some_and(|s| !s.trim().is_empty());
+            let outside = outcome == Some(Outcome::Conforms) && side.is_some_and(Side::is_violation);
+            decided == self.text("reason", i).is_none() && (worded || !decided) && !outside
+        };
+        // The outcome is not computed again, but one that the source did not state is no transcription.
         if !(0..self.rows).all(fits) {
-            return Err(TableError::Malformed("reason", "it does not fit the outcome"));
+            return Err(TableError::Malformed("outcome", "it does not fit the reason, the side or the status"));
         }
         Ok(())
     }

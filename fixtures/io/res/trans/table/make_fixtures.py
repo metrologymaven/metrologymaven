@@ -44,7 +44,7 @@ def column(values):
     if len(set(values)) <= 1:
         return {"all": values[0] if values else None}
     if all(v is not None and v.isascii() and v.isdigit() and str(int(v)) == v for v in values):
-        if all(int(v) == int(values[0]) + i for i, v in enumerate(values)):
+        if all(int(v) == int(values[0]) + i for i, v in enumerate(values)) and int(values[-1]) < 2**64:
             return {"from": values[0]}
     texts = list(dict.fromkeys(values))
     index = {t: i for i, t in enumerate(texts)}
