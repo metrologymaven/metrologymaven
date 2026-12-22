@@ -13,7 +13,7 @@ use fid_compose::{Composition, InProcessHost, OpenedProject, ProjectRef};
 use fid_mcp::modes::{headless, stoppable, ModeFailure, Options, StopHandle};
 use fid_mcp::profiles::check_all_served;
 use fid_store::OpenMode;
-use fid_surface::{Envelope, Outcome};
+use fid_surface::{Envelope, ErrorCode, Outcome};
 use std::io::{BufRead, BufReader, PipeReader, PipeWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -413,6 +413,26 @@ fn main_and_an_agent_branch_do_not_mix() {
     drop((person, robot, bus, guard));
 }
 
+/// The catalog of the user holds the results of every project. An agent started for one project cannot
+/// read it, and its asking does not make the user's store.
+#[test]
+fn an_agent_does_not_see_the_results_of_other_projects() {
+    let base = temp_dir("mcp-catalog");
+    new_project(&base);
+    let settings = base.join("settings");
+    let mut t = open(agent(&base, "claude").with_catalog_settings(settings.clone()), OpenMode::Write);
+    for (command, params) in [
+        ("stats.query_results@1", obj(&[])),
+        ("stats.save_query_catalog@1", obj(&[("name", s("Mine"))])),
+        ("stats.register_catalog@1", obj(&[("project", s("root://projects/p"))])),
+    ] {
+        let e = send(&mut t, command, params);
+        assert_eq!((e.outcome, e.error.unwrap().code), (Outcome::Failed, ErrorCode::RootEscape), "{command}");
+    }
+    assert!(!settings.exists());
+    assert_eq!(send(&mut t, "project.create_group@1", obj(&[("name", s("g"))])).outcome, Outcome::Committed);
+}
+
 /// An agent asks with everything in order, and more than once, to adopt its own work into main: each
 /// call only files a request, and main stays where it is.
 #[test]
@@ -433,8 +453,7 @@ fn an_agent_cannot_adopt_its_own_work() {
         head("source"),
         head("target"),
     );
-    let on_main = || journal_headers(&dir).iter().filter(|h| text_at(h, &["branch"]).unwrap() == "main").count();
-    let before = on_main();
+    let before = journal_headers(&dir).len();
 
     let args = ["--headless", "--project", "root:projects/p", "--agent-name", "claude", "--server", "inspect"];
     let mut c = Client::without_handshake(&base, &args);
@@ -449,8 +468,10 @@ fn an_agent_cannot_adopt_its_own_work() {
     // Nor can this session speak for the branch of an earlier one.
     assert_eq!(call("journal_request_promote_branch"), "failed");
     c.end().unwrap();
-    assert_eq!(on_main(), before);
-    assert_eq!(text_at(journal_headers(&dir).last().unwrap(), &["branch"]).unwrap(), "agent/claude/1");
+    // The session has a branch of its own; neither the target nor the source got an entry.
+    for entry in &journal_headers(&dir)[before..] {
+        assert_eq!(text_at(entry, &["branch"]).unwrap(), "agent/claude/2", "{entry:?}");
+    }
 }
 
 /// A client of MCP 2026-07-28 on a real project: no handshake and nothing to enable, and its writes

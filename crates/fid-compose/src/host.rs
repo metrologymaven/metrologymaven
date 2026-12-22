@@ -52,7 +52,6 @@ use fid_store::settings::{machine_config_dir, user_config_dir, FileStore, Scope,
 use fid_store::{LockInfo, OpenMode, ProjectLocation, Store, StoreError, TxnError, VerifiedFolder};
 use fid_surface::inproc::InProcTransport;
 use fid_surface::jobs::{BusEvent, BusRequest, BusTransport, SendError, SystemKeySource};
-use fid_types::{CommandId, SideEffect};
 use std::collections::BTreeSet;
 use std::fmt;
 use std::path::PathBuf;
@@ -626,13 +625,6 @@ struct ScopedPort {
 }
 
 impl ScopedPort {
-    /// Whether `command` is known to change nothing (R0 or R1).
-    fn reads(&self, command: &CommandId) -> bool {
-        self.composition
-            .def(command.as_str())
-            .is_some_and(|def| matches!(def.side_effect, SideEffect::R0 | SideEffect::R1))
-    }
-
     fn settings_bus(&mut self) -> Result<Arc<LocalBus>, HostError> {
         if let Some(s) = &self.settings {
             return Ok(s.bus().clone());
@@ -667,12 +659,12 @@ impl BusPort for ScopedPort {
     }
     fn call(&mut self, call: &BusCall) -> ApiReply {
         let user = crate::inspection::SETTINGS_COMMANDS.contains(&call.command.as_str());
-        // The catalog and its journal belong to the person, not to a project an agent proposes
-        // changes to, so there is no branch there for an agent to write on.
-        if user && self.port.principal_kind() == PrincipalKind::Agent && !self.reads(&call.command) {
+        // The catalog belongs to the person and holds the results of every project they registered.
+        // An agent works in the one project it was started for: it neither changes nor reads it.
+        if user && self.port.principal_kind() == PrincipalKind::Agent {
             let refused = BusError::Policy(
-                PolicyReason::AgentWriteForbidden,
-                Detail::new("an agent does not change the user's results catalog"),
+                PolicyReason::OutsideRoot,
+                Detail::new("the results catalog covers all projects of the user and is not open to an agent"),
             );
             return ApiReply::Failed(
                 to_api_error(&refused, ApiStage::Route).unwrap_or_else(|_| self.unavailable.clone()),

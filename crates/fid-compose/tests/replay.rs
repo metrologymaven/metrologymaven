@@ -55,7 +55,7 @@ fn ring(x: f64) -> Vec<[f64; 3]> {
 
 /// Points near the line through the origin along (1, 1, 0).
 fn edge() -> Vec<[f64; 3]> {
-    (0..20).map(|i| f64::from(i)).map(|i| [0.001 * i, 0.001 * i + 1e-7 * (i % 3.0), 1e-7 * (i % 2.0)]).collect()
+    (0..20).map(f64::from).map(|i| [0.001 * i, 0.001 * i + 1e-7 * (i % 3.0), 1e-7 * (i % 2.0)]).collect()
 }
 
 fn ball() -> Vec<[f64; 3]> {
