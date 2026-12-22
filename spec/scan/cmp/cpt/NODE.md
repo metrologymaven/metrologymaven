@@ -50,6 +50,11 @@ Comparison points (also called surface points or inspection points with toleranc
 - **REQ-SCAN.CMP.CPT-005** The ResultRecord uncertainty shall be UEC-0 unless UNC supplies an evaluated uncertainty for that characteristic, and the decision shall be the one returned by the UNC decision rule named on the characteristic, which is `NOT_DECIDABLE` with reason `u_missing` for UEC-0, or `NOT_DECIDABLE` with a reason code when none is bound.
 - **REQ-SCAN.CMP.CPT-006** If the primitive returns `NO_MATCH` for a comparison point, then no ResultRecord shall be made, because a record without a value is refused, and the result of the command shall list the point as `NOT_DECIDABLE` with reason `no_match` and no value.
 - **REQ-SCAN.CMP.CPT-007** Evaluation shall be determinism class D0.
+- **REQ-SCAN.CMP.CPT-008** The result of an evaluation shall name every earlier step that changed the shape of the data it reads, with the largest displacement and the numbers of removed and added points and triangles of each, and the input digests of its ResultRecords shall cover that list.
+- **REQ-SCAN.CMP.CPT-009** If the sum of the displacements of such steps exceeds one tenth of the tolerance width, or the decision differs when the value is changed by that sum, then the decision of the point shall be `NOT_DECIDABLE` with reason `shape_changed`.
+- **REQ-SCAN.CMP.CPT-010** When `compare.point_create@1` gets a position, the system shall project it onto the nominal and report the offset, and shall refuse with `scan.cmp.off_nominal` a position further from the nominal than `max_offset` and a direction further than 5 degrees from the nominal normal.
+- **REQ-SCAN.CMP.CPT-011** If the data comes from a registration with a warning, or with a pose uncertainty above one tenth of the tolerance width, then the decision of the point shall be `NOT_DECIDABLE` with reason `doubtful_registration`.
+- **REQ-SCAN.CMP.CPT-012** If the nominal that a point was made on is no longer in the project with the same content, then its evaluation shall fail with `scan.cmp.stale_source`.
 
 ## Acceptance criteria
 
@@ -59,6 +64,10 @@ Comparison points (also called surface points or inspection points with toleranc
 - **AC-4** Given a point placed 10 mm away from any data with search radius 2 mm, the result lists it as `NOT_DECIDABLE` with reason `no_match` and no value, and no ResultRecord is made for it.
 - **AC-5** (error path) Given upper 0.1 mm and lower 0.2 mm, creation fails with `scan.cmp.bad_tolerance` and journals nothing; given no governing spec, evaluation fails with GDT.CHAR's missing-governing-spec error.
 - **AC-6** (replay) Exact replay of AC-1 yields `IDENTICAL`, with the same ResultRecord digest.
+- **AC-7** Given a plane scan with a 0.3 mm high peak, a point on the peak with tolerance ±0.10 mm and a declared expanded uncertainty of 10 µm is `NONCONFORMS`; after `mesh.smooth` with a bound of 1 mm and 100 iterations, and after a further step that keeps the shape, it is `NOT_DECIDABLE` with reason `shape_changed`, and the result names the smoothing and its displacement.
+- **AC-8** Given a surface 0.20 mm outside the nominal and a position typed 0.15 mm outside it, creation is refused with the default `max_offset` of 0.1 mm, and with 0.2 mm the result reports the offset of 0.15 mm ± 1 nm and the value is 0.200 mm ± 1 µm.
+- **AC-9** Given a pair of scans of a plane, whose registration cannot fix the pose, a point on the merged cloud is `NOT_DECIDABLE` with reason `doubtful_registration`.
+- **AC-10** Given a face 0.20 mm outside the nominal and a tolerance of ±0.10 mm, none of these gives `CONFORMS`: a point without data, a point 1.9 mm beside the data, a scan with flipped normals, a thinned scan, a scan in the frame of another part, and a nominal that was replaced.
 
 ## Design
 
@@ -81,6 +90,8 @@ Comparison points (also called surface points or inspection points with toleranc
 
 ## Open questions
 
+- Added 2026-12-22 (REQ-008 to REQ-012): a review found points that said `CONFORMS` for a bad part after smoothing and with a mistyped position. The limits (one tenth of the tolerance width, 0.1 mm, 5 degrees) are provisional choices [unverified] and need a reviewed rule of UNC. A record cannot hold a reason of SCAN, so it says `unc_no_decision` and the result of the command says why.
+- A thickness counts the displacement twice, because both sides of the wall can have moved.
 - The boundary agreed at review is that SCAN owns comparison points and reports through GDT.CHAR; GDT.CHAR must accept a SCAN-owned definition payload through the QIF `Attributes` hook. Confirm when GDT.CHAR is expanded.
 - Corrected 2026-12-22: AC-1 and AC-2 asked for a conformance decision with UEC-0, which the maintainer note of 2026-11-21 in [UNC.DEC.EVAL](../../../unc/dec/eval/NODE.md) rules out; REQ-006 and AC-4 asked for a record without a value, which GDT.CHAR.RECORD refuses. The operator chain is that of the characteristic `deviation` (GDT.DIM.PTDEV).
 - As built: the crate `fid-scan-cpt` (services, because it needs `fid-gdt`) has `compare.point_create@1` and `compare.point_evaluate@1`; the geometry is in `fid-scan-cmp` (`deviation_vector`) and `fid-scan-cmd` (`point.rs`). AC-1 to AC-6 pass in `crates/fid-scan-cpt/tests/points.rs`, on the box as drawn and on a turned one, with the scan in a frame of its own.

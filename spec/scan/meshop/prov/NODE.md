@@ -48,6 +48,7 @@ The shared contract every mesh operation in SCAN.MESHOP implements: produce a ne
 - **REQ-SCAN.MESHOP.PROV-003** Every output mesh shall carry a per-triangle `synthesized` flag, where a triangle copied unchanged keeps its input flag, a triangle created to bridge or fill area not covered by input triangles is set to true, and a triangle produced by splitting or collapsing input triangles is true if any contributing input triangle was true.
 - **REQ-SCAN.MESHOP.PROV-004** An input mesh without a `synthesized` attribute shall be treated as all-false (fully measured).
 - **REQ-SCAN.MESHOP.PROV-005** Every `MeshOpOutput` shall include the `SCAN.POLY.QUAL` report of the input and of the output.
+- **REQ-SCAN.MESHOP.PROV-006** Every operation record shall state the change of shape that the operation made: the largest displacement in metres, and the numbers of input points and triangles without a counterpart in the output and of output points and triangles without a counterpart in the inputs.
 
 ## Acceptance criteria
 
@@ -56,6 +57,7 @@ The shared contract every mesh operation in SCAN.MESHOP implements: produce a ne
 - **AC-3** Given a test operation declaring determinism D3, when it is registered, then registration fails with `scan.mesh.bad_determinism`.
 - **AC-4** Given a D2 test operation run twice with the same seed, then output digests match and the seed appears in the result record.
 - **AC-5** Given a mesh without the attribute, the output of an identity operation has the attribute with all values false.
+- **AC-6** Given a 0.3 mm high peak on a plane that is smoothed with a bound of 1 mm, the record states the displacement of the peak within 1e-12 m; given a filled hole of two triangles it states two added triangles and no displacement; given a copy it states no change.
 
 ## Design
 
@@ -77,6 +79,7 @@ The shared contract every mesh operation in SCAN.MESHOP implements: produce a ne
 
 ## Open questions
 
+- Added 2026-12-22 (REQ-006): a comparison with a smoothed scan said nothing of the smoothing. The displacement of a thinning is the largest distance between the surfaces at the vertices of both; of every other operation it is the largest distance a vertex moved, which bounds the distance between the surfaces everywhere.
 - Whether vertices moved by smoothing beyond a fraction of the bound should also mark triangles synthesized; currently only spike relocation does (see `SCAN.MESHOP.SMOOTH`).
 - **Real fix for flag storage (proposed, not done here):** a GEO.TYPES.MESH `triangle_synthesized` channel in the element digest layout. The Design places `synthesized` in GEO.TYPES, but GEO.TYPES.MESH has no such channel and this leaf may not edit it. So `fid-scan-mesh` carries the flags beside the mesh (`Synthesized`, constructible only inside the crate) and binds them into a derived-mesh digest (`"FIDMOP"` layout, `op` module docs) distinct from the GEO.TYPES element digest. Once the channel exists, the derived digest should become the element digest.
 - **Trust boundary (as built):** a `MeshOpOutput` record is trustworthy only if every `inputs[]` digest resolves to a stored version; `Registered::run` accepts only `VerifiedMeshView`s, checked against the digest the caller fetched them by. The bare `MeshOpOutput::mesh()` must never be stored as a raw GEO.TYPES element (it would read as fully measured). Operations are trusted code: `derive_triangle` is only for children of the cited source triangles, and a dishonest operation is out of scope of the contract.

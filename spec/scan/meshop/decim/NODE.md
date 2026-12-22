@@ -90,7 +90,7 @@ Changes mesh density without changing its shape beyond a stated bound: thinning 
 - As built: the deviation bound holds in both directions: no output vertex is farther than the bound from the input surface, and no input vertex farther than it from the output. A triangle may turn by at most 78 degrees in a collapse and in all, tighter than REQ-004, because folded slivers appeared on fine meshes with 90.
 - As built: AC-1 at its 1.3 million triangles is an ignored test (about 50 s); a smaller sphere with the bound scaled to it runs always. The 10⁸-triangle benchmark of REQ-007 has not been run.
 - As built: the leaf is not flagged built: the 1.3 million triangles of AC-1 run only in an ignored test and the benchmark of REQ-007 has not been run.
-- As built: the larger of the two distances is among the recorded parameters of the new version, and `compare.*` reports name thinned inputs in `thinned_inputs`, through later steps too, as long as the project has the versions in between.
+- As built: the larger of the two distances is the displacement in the record of the new version (SCAN.MESHOP.PROV), and `compare.*` reports name inputs whose shape was changed in `changed_inputs`, through later steps too, as long as the project has the versions in between.
 
 ## Children
 
