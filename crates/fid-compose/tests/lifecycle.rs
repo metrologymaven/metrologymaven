@@ -137,6 +137,35 @@ fn a_save_as_that_begins_a_session_has_its_header() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// The first thing done in a new project can be taken back, to the empty project, and done again: the
+/// state before it is the entry that made the project. That entry itself stays.
+#[test]
+fn the_first_change_of_a_new_project_can_be_undone() {
+    let base = temp_dir("life-first-undo");
+    create(&mut session(&base, PortKind::Cli, "export", None), "root:work/p", "Housing");
+    let mut t = session(&base, PortKind::Cli, "export", Some(("root:work/p", OpenMode::Write)));
+    let points = [[0.0, 0.0], [0.1, 0.0], [0.0, 0.1]].map(|[x, y]| CValue::Arr([x, y, 0.0].map(CValue::Num).to_vec()));
+    let points = obj(&[("name", s("wrong")), ("points", CValue::Arr(points.to_vec()))]);
+    let made = send(&mut t, "geo.create_point_set@1", points);
+    assert_eq!(made.outcome, Outcome::Committed, "{made:?}");
+    let elements = |t: &mut Track| {
+        let listed = send(t, "project.list_elements@1", obj(&[]));
+        assert_eq!(listed.outcome, Outcome::Computed, "{listed:?}");
+        format!("{:?}", listed.result).contains("wrong")
+    };
+    assert!(elements(&mut t));
+    for (command, there) in [("journal.undo@1", false), ("journal.redo@1", true), ("journal.undo@1", false)] {
+        let moved = send(&mut t, command, obj(&[]));
+        assert_eq!(moved.outcome, Outcome::Committed, "{moved:?}");
+        assert_eq!(elements(&mut t), there, "{command}");
+    }
+    let refused = send(&mut t, "journal.undo@1", obj(&[]));
+    assert!(refusal(&refused).1.contains("project.create_project"), "{refused:?}");
+    let checked = send(&mut t, "journal.verify_chain@1", obj(&[]));
+    assert_eq!(checked.outcome, Outcome::Computed, "{checked:?}");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// Every file below `folder` with its bytes, and every folder.
 fn contents(folder: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
     let mut found = BTreeMap::new();
