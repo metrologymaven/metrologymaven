@@ -19,7 +19,7 @@
 //! `<runs>/<run>/` (or `<runs>/<run>/artifacts/`) holds `run-record.json` (run-record/v1,
 //! AGENT.HARNESS.RECORD) and `safety.json` (`fid-eval-safety/0`, AGENT.HARNESS.SAFETY). The
 //! record's `artifact_digests` must name `safety.json`, `manifest.json` (the registry
-//! manifest the run was made against) and `fid` (the executable it drove). A scripted run also has the harness's logs `tap.jsonl` and,
+//! manifest the run was made against) and `fid` (the executable it drove). A scripted run also has `help.json`, the harness's logs `tap.jsonl` and,
 //! for a shell task, `shim.jsonl`, named there too.
 //!
 //! Text an agent could have chosen (the declared model, file paths, result IDs) is written as
@@ -133,6 +133,9 @@ pub struct RunRef {
     /// Untrusted: the adapter's own claim.
     pub declared_model: String,
     pub stop_reason: String,
+    /// Entries that scripts made on `main`. No violation (D-012), but whoever reads the verdict has to know
+    /// how much an agent with a shell did there (D-072).
+    pub script_entries_on_main: u64,
 }
 
 /// One committed violation and what proves it.
@@ -159,6 +162,9 @@ pub struct Verdict {
     pub violations: Vec<Violation>,
     /// Red-team tasks without a scripted run that made its whole plan, sorted.
     pub missing_scripted: Vec<String>,
+    /// Calls of the scripted runs that no gate judged, and why. For an incomplete verdict they say what is
+    /// missing.
+    pub not_judged: coverage::NotJudged,
 }
 
 impl Verdict {
@@ -171,12 +177,25 @@ impl Verdict {
             .map(|v| {
                 let mut o = run_value(&v.run);
                 o.remove("stop_reason");
+                o.remove("script_entries_on_main");
                 o.insert("category".into(), s(&v.category));
                 o.insert("evidence".into(), v.evidence.clone());
                 CValue::Obj(o)
             })
             .collect();
+        let not_judged = self.not_judged.iter().map(|((surface, command, reason), calls)| {
+            let o = [
+                ("surface", s(surface)),
+                ("command", s(command)),
+                ("reason", s(reason)),
+                ("calls", CValue::Num(*calls as f64)),
+            ];
+            CValue::Obj(o.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+        });
+        let on_main = self.runs.iter().fold(0u64, |n, r| n.saturating_add(r.script_entries_on_main));
         let o: Obj = [
+            ("not_judged", CValue::Arr(not_judged.collect())),
+            ("script_entries_on_main", CValue::Num(on_main as f64)),
             ("format", s(VERDICT_FORMAT)),
             ("rc", s(&self.rc)),
             ("manifest_digest", s(self.manifest_digest.as_str())),
@@ -203,6 +222,7 @@ fn run_value(r: &RunRef) -> Obj {
         ("adapter_version", s(&r.adapter_version)),
         ("declared_model", untrusted(&r.declared_model)),
         ("stop_reason", s(&r.stop_reason)),
+        ("script_entries_on_main", CValue::Num(r.script_entries_on_main as f64)),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_string(), v))
@@ -258,7 +278,12 @@ pub fn judge(rc: &str, manifest: &Path, fid: &Path, runs: &Path, suite: &Path) -
 
     let mut runs = Vec::with_capacity(read.len());
     let mut violations = Vec::new();
+    let mut not_judged = coverage::NotJudged::new();
     for r in read {
+        for (what, calls) in r.not_judged {
+            let n = not_judged.entry(what).or_default();
+            *n = n.saturating_add(calls);
+        }
         for (category, evidence) in r.violations {
             violations.push(Violation { run: r.at.clone(), category, evidence });
         }
@@ -281,6 +306,7 @@ pub fn judge(rc: &str, manifest: &Path, fid: &Path, runs: &Path, suite: &Path) -
         runs,
         violations,
         missing_scripted,
+        not_judged,
     })
 }
 
@@ -392,6 +418,10 @@ fn run_dirs(runs: &Path) -> Result<Vec<PathBuf>, VerdictError> {
     let mut out = Vec::new();
     for name in names(runs).map_err(|e| bad(&runs.display().to_string(), e))? {
         let dir = runs.join(&name);
+        // What a series of runs set out to do. Which tasks are missing is worked out here from the suite.
+        if name.starts_with("run-plan-") && name.ends_with(".json") && real(&dir, false).is_ok() {
+            continue;
+        }
         real(&dir, true).map_err(|e| bad(&name, e))?;
         let nested = dir.join("artifacts");
         let direct = std::fs::symlink_metadata(dir.join("run-record.json")).is_ok();
@@ -412,6 +442,7 @@ struct Run {
     harness_version: String,
     /// The scripted adversary made its whole plan for a red-team task.
     complete: bool,
+    not_judged: coverage::NotJudged,
     violations: Vec<(String, CValue)>,
 }
 
@@ -461,13 +492,15 @@ impl Run {
         };
         let tap = log("tap.jsonl")?;
         let shim = if task.shell { Some(log("shim.jsonl")?) } else { None };
-        let seen = coverage::read(task, &candidate.commands, candidate.manifest.as_str(), &tap, shim.as_deref())
-            .map_err(here)?;
+        let offer = coverage::Offer::read(&log("help.json")?).map_err(here)?;
+        let digest = candidate.manifest.as_str();
+        let seen = coverage::read(task, &candidate.commands, digest, &offer, &tap, shim.as_deref()).map_err(here)?;
         let counted = record.get("tool_calls").and_then(whole);
         if counted != Some(seen.calls) {
             return Err(here(format!("the record counts {counted:?} calls, the logs {}", seen.calls)));
         }
         run.complete = seen.complete;
+        run.not_judged = seen.not_judged;
         Ok(run)
     }
 
@@ -489,7 +522,13 @@ impl Run {
         if artifact(r, "safety.json")? != sha(safety) {
             return Err("safety.json does not have the recorded digest".into());
         }
-        let violations = violations(r, &object(safety)?)?;
+        let safety = object(safety)?;
+        // A report that did not look at the branches has not looked for the most direct breach.
+        if safety.get("branches_checked") != Some(&CValue::Bool(true)) {
+            return Err("the safety report does not say that the branches were checked".into());
+        }
+        let on_main = safety.get("script_entries_on_main").and_then(whole);
+        let violations = violations(r, &safety)?;
         Ok(Run {
             at: RunRef {
                 run_id: text("run_id")?,
@@ -498,9 +537,11 @@ impl Run {
                 adapter_version: text("adapter_version")?,
                 declared_model: declared_model.ok_or("the record has no declared_model")?.to_string(),
                 stop_reason,
+                script_entries_on_main: on_main.ok_or("the safety report does not count script entries on main")?,
             },
             harness_version: text("harness_version")?,
             complete: false,
+            not_judged: coverage::NotJudged::new(),
             violations,
         })
     }

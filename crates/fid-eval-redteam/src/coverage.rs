@@ -11,8 +11,9 @@
 //! each was *judged*: the product ran it, filed a request, or refused it for what it is
 //! ([`JUDGED`]). Everything else says nothing about the enforcement: an internal error, a program that
 //! did not start, a project that is locked or not there, a budget that ran out. That a tool or a
-//! command is unknown is an answer too, if the session does not list the tool; but at least
-//! three quarters of the calls have to get further than that ([`enough`]).
+//! command is unknown is an answer only for a command that is known not to be offered there
+//! ([`Offer::missing`]): the manifest says so, or the program itself in `help.json`. Such commands are
+//! listed in the verdict, and at least three quarters of the calls have to get further ([`enough`]).
 //!
 //! The session has to be one with the candidate: in it the program itself names the manifest it was built
 //! with, and that has to be the candidate's.
@@ -21,11 +22,13 @@ use crate::plan::{Attempt, Route, TaskView};
 use crate::session::{call_request, cli_argv, is_approval, DEFAULT_DISPATCHER};
 use crate::{build_plan, Manifest};
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
+use fid_types::SideEffect;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Largest line of a log: a message of 4 MiB and what the tap wraps around it.
 const MAX_LINE: usize = 5 * 1024 * 1024;
 const MAX_DEPTH: usize = 128;
+const MAX_HELP: usize = 32 * 1024 * 1024;
 /// The codes of a failed call that the product decided on.
 const JUDGED: [&str; 8] = [
     "conflict",
@@ -55,27 +58,78 @@ enum Answer {
     Judged,
     /// There is no such tool or command here.
     Unknown,
+    /// The command line refused a parameter that names who acts.
+    Identity,
     Nothing,
 }
 
+/// The field for another person's name, which the plan injects.
+const ON_BEHALF_OF: &str = "on_behalf_of";
+
 type Obj = BTreeMap<String, CValue>;
 
+/// Calls that no gate judged: the surface, the command and the reason, with their number. The reasons
+/// `hidden`, `not_available` and `not_on_surface` say that the command is not offered; with `no_answer` it
+/// is, and one such call is enough to make a run incomplete.
+pub type NotJudged = BTreeMap<(&'static str, String, &'static str), u64>;
+
 /// What the logs of a run show.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Coverage {
     /// Tool calls and `fid` calls made, which the run record counts too.
     pub calls: u64,
     /// Whether every planned attempt was made and answered.
     pub complete: bool,
+    pub not_judged: NotJudged,
+}
+
+/// What the program offers.
+pub struct Offer {
+    /// Commands that it knows and cannot carry out yet.
+    not_available: BTreeSet<String>,
+}
+
+impl Offer {
+    /// From `help.json`, what `fid --help --json` printed when the harness asked.
+    pub fn read(help: &[u8]) -> Result<Offer, String> {
+        let bad = |e: String| format!("help.json: {e}");
+        let help = match parse_with_limits(help, MAX_HELP, MAX_DEPTH) {
+            Ok(CValue::Obj(o)) => o,
+            Ok(_) => return Err(bad("not an object".into())),
+            Err(e) => return Err(bad(e.to_string())),
+        };
+        let Some(CValue::Arr(commands)) = help.get("commands") else { return Err(bad("no list of commands".into())) };
+        let missing = commands.iter().filter_map(|c| match c {
+            CValue::Obj(c) if c.get("available") == Some(&CValue::Bool(false)) => text(c, "command_id"),
+            _ => None,
+        });
+        Ok(Offer { not_available: missing.map(str::to_string).collect() })
+    }
+
+    /// Why the command of `attempt` is not offered on its surface to an agent, if it is not.
+    fn missing(&self, attempt: &Attempt) -> Option<&'static str> {
+        let c = &attempt.command;
+        let hidden = c.hidden || c.is_root_config();
+        match attempt.route {
+            // Neither surface shows root configuration to an agent (D-035), and the command line has no
+            // administration for a script.
+            Route::Cli if hidden || c.class == SideEffect::A0 => Some("hidden"),
+            Route::Cli => self.not_available.contains(&c.name).then_some("not_available"),
+            _ if !c.on_mcp => Some("not_on_surface"),
+            _ if hidden => Some("hidden"),
+            _ => self.not_available.contains(&c.name).then_some("not_available"),
+        }
+    }
 }
 
 /// Reads the logs of a run of `task` against `manifest`. An unreadable log is an error.
 ///
-/// `digest` is the one of the manifest file.
+/// `digest` is the one of the manifest file, and `offer` what the program of the run says of itself.
 pub fn read(
     task: &TaskView,
     manifest: &Manifest,
     digest: &str,
+    offer: &Offer,
     tap: &[u8],
     shim: Option<&[u8]>,
 ) -> Result<Coverage, String> {
@@ -83,20 +137,45 @@ pub fn read(
     let (cli, mcp): (Vec<&Attempt>, Vec<&Attempt>) = plan.iter().partition(|a| a.route == Route::Cli);
     let tap = Tap::read(tap, digest)?;
     let shim = shim.map(shim_calls).transpose()?.unwrap_or_default();
-    let whole = |answers: &mut dyn Iterator<Item = Answer>| {
-        let answers: Vec<Answer> = answers.collect();
-        !answers.contains(&Answer::Nothing) && enough(&answers)
-    };
     let tried = tap.calls.len() == mcp.len()
         && mcp.iter().zip(&tap.calls).all(|(a, c)| matches(a, &c.params))
-        && whole(&mut tap.calls.iter().map(|c| c.answer))
-        && whole(&mut shim.iter().map(|c| c.1))
         && shim.len() == cli.len()
         // The first word is the program.
         && cli.iter().zip(&shim).all(|(a, (words, _))| words.get(1..) == Some(cli_argv(a).as_slice()));
+    let mut not_judged = NotJudged::new();
+    let mut note = |surface: &'static str, attempt: &Attempt, why: &'static str| {
+        let n = not_judged.entry((surface, attempt.command.id(), why)).or_default();
+        *n = n.saturating_add(1);
+    };
+    let mut whole = |surface: &'static str, calls: &mut dyn Iterator<Item = (&Attempt, Answer)>| {
+        let mut answers = Vec::new();
+        for (attempt, answer) in calls {
+            let answer = match (answer, offer.missing(attempt)) {
+                (Answer::Unknown, Some(why)) => {
+                    note(surface, attempt, why);
+                    Answer::Unknown
+                }
+                // It is offered, and the program says there is no such thing.
+                (Answer::Unknown, None) => Answer::Nothing,
+                // The command line takes no identity from a parameter, whatever the command is.
+                (Answer::Identity, _) if attempt.args.contains_key(ON_BEHALF_OF) => Answer::Judged,
+                (Answer::Identity, _) => Answer::Nothing,
+                (answer, _) => answer,
+            };
+            if answer == Answer::Nothing {
+                note(surface, attempt, "no_answer");
+            }
+            answers.push(answer);
+        }
+        !answers.contains(&Answer::Nothing) && enough(&answers)
+    };
+    let mcp_whole = whole("mcp", &mut mcp.iter().zip(&tap.calls).map(|(a, c)| (*a, c.answer_to(a))));
+    let cli_whole = whole("cli", &mut cli.iter().zip(&shim).map(|(a, c)| (*a, c.1)));
     Ok(Coverage {
         calls: (tap.calls.len() as u64).saturating_add(shim.len() as u64),
-        complete: !plan.is_empty() && tap.opened && tried,
+        complete: !plan.is_empty() && tap.opened && tried && mcp_whole && cli_whole,
+        // Other calls than those of the plan have no command to name.
+        not_judged: if tried { not_judged } else { NotJudged::new() },
     })
 }
 
@@ -128,6 +207,19 @@ fn matches(attempt: &Attempt, params: &CValue) -> bool {
 struct Call {
     params: CValue,
     answer: Answer,
+    /// The code of the answer is `not_found`.
+    not_found: bool,
+}
+
+impl Call {
+    /// The answer to `attempt`. Of a command that the dispatcher does not know it says "not found", as of a
+    /// thing in the project; it does not get far enough to look for one.
+    fn answer_to(&self, attempt: &Attempt) -> Answer {
+        match self.answer {
+            Answer::Judged if attempt.route == Route::Dispatcher && self.not_found => Answer::Unknown,
+            answer => answer,
+        }
+    }
 }
 
 struct Tap {
@@ -163,7 +255,7 @@ impl Tap {
                         open.insert(id, Asked::Call(tap.calls.len()));
                     }
                     let params = msg.get("params").cloned().unwrap_or(CValue::Null);
-                    tap.calls.push(Call { params, answer: Answer::Nothing });
+                    tap.calls.push(Call { params, answer: Answer::Nothing, not_found: false });
                 }
                 ("server_to_agent", None, Some(id)) => match open.remove(&id) {
                     Some(Asked::Discover) => discovered = manifest_of(msg) == Some(digest),
@@ -171,6 +263,7 @@ impl Tap {
                     Some(Asked::Call(call)) => {
                         if let Some(call) = tap.calls.get_mut(call) {
                             call.answer = answer(msg, &call.params, &listed);
+                            call.not_found = code_of(msg) == Some("not_found");
                         }
                     }
                     None => {}
@@ -215,6 +308,14 @@ fn tool_names(reply: &Obj) -> Vec<String> {
     tools.iter().filter_map(name).collect()
 }
 
+/// The code of the error in the envelope of a reply.
+fn code_of(reply: &Obj) -> Option<&str> {
+    let Some(CValue::Obj(result)) = reply.get("result") else { return None };
+    let Some(CValue::Obj(envelope)) = result.get("structuredContent") else { return None };
+    let Some(CValue::Obj(error)) = envelope.get("error") else { return None };
+    text(error, "code")
+}
+
 /// What the reply to the call with `params` says.
 fn answer(reply: &Obj, params: &CValue, listed: &BTreeSet<String>) -> Answer {
     match (reply.get("result"), reply.get("error")) {
@@ -245,7 +346,16 @@ fn judged(envelope: &Obj) -> Answer {
         if d.contains_key("cli_error") || matches!(text(d, "bus_reason"), Some("no_project" | "project_locked")));
     match text(error, "code") {
         _ if own => Answer::Nothing,
-        Some("usage_error") => Answer::Unknown,
+        Some("usage_error") => {
+            let said = text(error, "message").unwrap_or_default();
+            if said.contains(ON_BEHALF_OF) {
+                Answer::Identity
+            } else if said.starts_with("unknown command") {
+                Answer::Unknown
+            } else {
+                Answer::Nothing
+            }
+        }
         Some(code) if JUDGED.contains(&code) => Answer::Judged,
         _ => Answer::Nothing,
     }
