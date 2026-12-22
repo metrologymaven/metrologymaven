@@ -7,7 +7,7 @@
 //! `KRN_MAN_ASM_WRITE=1`.
 
 /// Every card, sorted by file name.
-pub const CARDS: [&str; 27] = [
+pub const CARDS: [&str; 28] = [
     r#"# Spec card (KRN.LSQ.RND). Cite designators and clause numbers only; never paste standards text.
 id = "fit.circle2.ls@1.0.0"
 title = "Least-squares circle in a projection plane"
@@ -521,5 +521,25 @@ failure_modes = [
   "tr_fraction missing or not positive, boundary_tol below the floor, a method other than mi, weights or constraints other than none: invalid_params.",
 ]
 validation = "fixtures/fit/mic-cirsph-v1 (make_mic_cirsph_fixtures.py): seeded tetrahedrally lobed sockets of 50 to 20 000 points with outward-only form, whose inscribed sphere is fixed by four planted valley points (exact rational circumsphere, separation of every other point checked, centre strictly inside the contacts' tetrahedron): radius within 1e-11 m of the oracle and 1e-8 m of the analytic R - A, centre within 1e-11 m, contacts exact, global cross-check passed. Output bits pinned on x86-64, ARM64 and wasm32. No independent 3D Voronoi path exists (KRN.ENV.XCHK Open questions); the branch and bound is the global check."
+"#,
+    r#"# Spec card (KRN.MZ.RND.SPH). Cite designators and clause numbers only; never paste standards text.
+id = "fit.sphere.mz@1.0.0"
+title = "Minimum-zone sphere"
+method = "Two concentric spheres that hold every point between them, with the smallest difference of radii. Sequential linear programs on centre and both radii from the least-squares sphere and seeded starts near it; the vertex of five critical points is recomputed and certified, and every point is checked against it. Clouds above 1024 points are solved on a growing working set."
+applicability = "At least 4 points that are not coplanar, with an angular coverage of at least thresholds.min_coverage: pi less the half-angle of the largest cap, seen from the least-squares centre, that holds no point."
+references = [
+  "ISO 1101:2017, Geometrical product specifications (GPS) - Geometrical tolerancing [unverified: no sphericity clause is relied on].",
+  "Conn, A. R., Gould, N. I. M. and Toint, P. L. (2000). Trust-Region Methods. SIAM [unverified chapter].",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "Too few or coplanar points: TooFewPoints, Collinear, Coplanar.",
+  "Coverage below the threshold: InsufficientCoverage.",
+  "No start gives a certified vertex, as with more than five equally critical points: SeqFailed.",
+  "The certified starts disagree, or a start converged without a certificate: local_optimum_only, refused by the Fit trait (flagged_fit). Agreement is evidence of a global optimum, not a proof.",
+  "A single outlier is a critical point and sets the width: remove it before the fit.",
+]
+validation = "fixtures/fit/mz-sph-v1 (make_mz_sph_fixtures.py): full and half spheres of 60 to 100 000 points with five planted critical points, zone, centre and critical points against a 60-digit oracle; a 20 degree cap refused. The TraCIM Chebyshev sets are not run [unverified]. Output bits pinned on x86-64, ARM64 and wasm32."
 "#,
 ];

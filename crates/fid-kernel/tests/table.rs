@@ -64,6 +64,7 @@ fn the_fits_that_take_a_seed() {
             "fit.circle2.mz@1.0.0",
             "fit.cylinder.mz@1.0.0",
             "fit.cylinder.mc@1.0.0",
+            "fit.sphere.mz@1.0.0",
         ]
     );
 }

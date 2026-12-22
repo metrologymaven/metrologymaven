@@ -29,7 +29,8 @@
 //! lower bound),
 //! [`mz_circ`] (spec node `KRN.MZ.RND.CIRC`: 2D circle, with the agreement check against the
 //! exact Voronoi circle of [`vor`], spec node `KRN.MZ.VOR`) and [`mz_cyl`] (spec node
-//! `KRN.MZ.RND.CYL`: cylinder, with a lower bound of the width over every axis direction).
+//! `KRN.MZ.RND.CYL`: cylinder, with a lower bound of the width over every axis direction) and
+//! [`mz_sph`] (spec node `KRN.MZ.RND.SPH`: sphere, with a guard on the largest empty cap).
 
 // `FitError` wraps `fid_solv::nlls::SolverError` by value (about 150 bytes, see the note in
 // `fid-solv`). It is returned at most once per fit, never in a loop, and boxing it would add an
@@ -52,6 +53,7 @@ pub mod mz_circ;
 pub mod mz_cyl;
 pub mod mz_flat;
 pub mod mz_line3;
+pub mod mz_sph;
 pub mod plan2d_assign;
 pub mod tan_plane;
 pub mod tan_rock;

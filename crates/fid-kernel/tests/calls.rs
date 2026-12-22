@@ -164,6 +164,7 @@ fn seeds_and_constraints_are_checked_first() {
         "fit.cylinder.mc@1.0.0 11000000",
         "fit.circle2.mc@1.0.0 10001000",
         "fit.sphere.mc@1.0.0 10000000",
+        "fit.sphere.mz@1.0.0 10000000",
     ];
     assert_eq!(taken, want);
 }
