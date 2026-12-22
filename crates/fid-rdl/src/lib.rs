@@ -16,6 +16,7 @@
 //! whose text never holds record content.
 
 pub mod command;
+pub mod denylist;
 mod error;
 pub mod ext;
 pub mod points;

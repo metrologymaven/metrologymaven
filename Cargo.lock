@@ -2227,6 +2227,7 @@ name = "fid-knp1-lint"
 version = "0.0.1"
 dependencies = [
  "fid-canon",
+ "fid-rdl",
  "toml",
 ]
 
