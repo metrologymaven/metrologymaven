@@ -88,6 +88,15 @@ pub(super) fn crossings(
         };
         parts.push((Span { knots, coefficients, degree }, a, b));
     }
+    // The crossing between two places on different sides, or the one nearer to the plane when rounding puts
+    // both on one.
+    let cross = |a: f64, b: f64| -> Result<f64, ConstructError> {
+        let (p, q) = (height(a)?, height(b)?);
+        if (p < 0.0 && q > 0.0) || (p > 0.0 && q < 0.0) {
+            return super::analytic::bisect(a, b, height);
+        }
+        Ok(if p.abs() <= q.abs() { a } else { b })
+    };
     let bernstein = |s: &Span<'_>, a, b| s.bernstein(a, b).ok_or_else(|| wrong("edge_curve"));
     let mut whole = true;
     for (s, a, b) in &parts {
@@ -96,41 +105,40 @@ pub(super) fn crossings(
     if whole {
         return Ok(Vec::new());
     }
-    let mut found = Vec::new();
+    let mut found: Vec<f64> = Vec::new();
+    // The side of the curve at the end of the last part that is clear of the plane, and that end.
+    let mut before: Option<(bool, f64)> = None;
     for (span, a, b) in &parts {
         let mut todo = vec![(*a, *b, 0)];
         while let Some((a, b, depth)) = todo.pop() {
             let coefficients = bernstein(span, a, b)?;
             let signs: Vec<bool> = coefficients.iter().filter(|v| **v != 0.0).map(|v| *v > 0.0).collect();
             let changes = signs.windows(2).filter(|w| w.first() != w.last()).count();
-            if coefficients.first() == Some(&0.0) {
-                found.push(a);
-            }
-            let ends = (height(a)?, height(b)?);
-            let opposite = (ends.0 < 0.0 && ends.1 > 0.0) || (ends.0 > 0.0 && ends.1 < 0.0);
-            if changes == 0 {
-                continue;
-            }
-            let flat = near(&coefficients);
-            if flat {
+            if near(&coefficients) {
+                // It touches the plane here. Whether it crosses shows in the next part that is clear of it.
                 let (p, q) = (point(a)?, point(b)?);
                 let d = [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
                 if red::dot(&d, &d)? > FLAT_M * FLAT_M {
                     return Err(wrong("edge_along_plane"));
                 }
-            }
-            let mid = a + 0.5 * (b - a);
-            if changes == 1 || flat || depth == MAX_DEPTH || mid <= a || mid >= b {
-                if opposite {
-                    found.push(super::analytic::bisect(a, b, height)?);
-                } else if changes == 1 && !flat {
-                    // The coefficients and the curve differ by rounding at an end that is on the plane.
-                    found.push(if ends.0.abs() <= ends.1.abs() { a } else { b });
-                }
                 continue;
             }
-            todo.push((mid, b, depth + 1));
-            todo.push((a, mid, depth + 1));
+            let mid = a + 0.5 * (b - a);
+            if changes > 1 && depth < MAX_DEPTH && mid > a && mid < b {
+                todo.push((mid, b, depth + 1));
+                todo.push((a, mid, depth + 1));
+                continue;
+            }
+            let (Some(&first), Some(&last)) = (signs.first(), signs.last()) else { continue };
+            // Another side than before: it crossed at the place between, a knot or where it touched. The
+            // coefficients of the two sides of a knot can differ by rounding.
+            if let Some((_, from)) = before.filter(|(side, _)| *side != first) {
+                found.push(cross(from, a)?);
+            }
+            if changes > 0 && first != last {
+                found.push(cross(a, b)?);
+            }
+            before = Some((last, b));
         }
     }
     Ok(found)
@@ -191,6 +199,44 @@ mod tests {
                 let part = run(&c, [0.2, 0.5035]).unwrap();
                 assert_eq!(part.len(), roots.iter().filter(|r| (0.2..0.5035).contains(*r)).count());
             }
+        }
+    }
+
+    #[test]
+    fn a_crossing_at_a_knot_is_found_once() {
+        let mut state = 5u64;
+        let mut random = || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        for round in 0..4000 {
+            let knot = 0.1 + 0.8 * random();
+            let p = 2 + round % 3;
+            let knots = [vec![0.; p + 1], vec![knot; 1 + round % (p - 1)], vec![1.; p + 1]].concat();
+            let n = knots.len() - p - 1;
+            // Rising heights, shifted so that the curve is on the plane at the knot.
+            let mut z = -random();
+            let heights: Vec<f64> = (0..n)
+                .map(|_| {
+                    z += 0.01 + random();
+                    z
+                })
+                .collect();
+            let make = |shift: f64| {
+                let ctrl = heights.iter().enumerate().map(|(i, h)| [0.01 * i as f64, 0., h - shift]).collect();
+                NurbsCurve::new(NurbsCurveParts {
+                    degree: p,
+                    knots: knots.clone(),
+                    ctrl,
+                    weights: None,
+                    periodic: false,
+                })
+                .unwrap()
+            };
+            let c = make(make(0.).eval(knot, 0).unwrap().p[2]);
+            let found = run(&c, [0., 1.]).unwrap();
+            assert_eq!(found.len(), 1, "{round} {found:?}");
+            assert!((found[0] - knot).abs() < 1e-9);
         }
     }
 

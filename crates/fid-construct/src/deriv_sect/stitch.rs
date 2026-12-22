@@ -57,7 +57,8 @@ impl Corners {
 ///
 /// # Errors
 ///
-/// `PlaneMissesSurface` when it cuts none, `face_filter` for a face the body does not have, and what
+/// `open_outline` when a body with closed shells, cut whole, has an outline that does not close: then a
+/// crossing was missed. `PlaneMissesSurface` when it cuts none, `face_filter` for a face the body does not have, and what
 /// [`cut_analytic_face`] refuses, among it a face that lies in the plane.
 pub fn cut_cad_body(
     body: &Body,
@@ -84,9 +85,13 @@ pub fn cut_cad_body(
     if chosen.is_empty() {
         return Err(plane_misses_surface());
     }
+    // Cut whole, a body whose shells are closed has closed outlines.
+    let solid = chosen.len() == body.faces().len() && body.shells().iter().all(|s| s.closed());
     let pcurves = derive_pcurves(body, DEFAULT_TOL_M).map_err(|e| pcurve_error(&e))?;
     let mut branches = Vec::new();
     let mut open: Vec<(FaceSegment, [usize; 2])> = Vec::new();
+    // Edges that lie in the plane; alone they are where the body only touches it.
+    let mut touching: Vec<bool> = Vec::new();
     let threshold = params.distance_threshold_m();
     let mut corners = Corners {
         points: Vec::new(),
@@ -103,14 +108,16 @@ pub fn cut_cad_body(
             let (Some(a), Some(b)) = (piece.xyz.first(), piece.xyz.last()) else { continue };
             let ends = [corners.number(*a)?, corners.number(*b)?];
             let mut twin = false;
-            for (other, theirs) in &open {
+            for ((other, theirs), touching) in open.iter().zip(&mut touching) {
                 let same = *theirs == ends || [theirs[1], theirs[0]] == ends;
                 if same && distance(middle(other)?, middle(&piece)?)? <= CORNER_TOL_M {
                     twin = true;
+                    *touching = true;
                 }
             }
             if !twin {
                 open.push((piece, ends));
+                touching.push(false);
             }
         }
     }
@@ -123,9 +130,11 @@ pub fn cut_cad_body(
     for start in odd.into_iter().chain(0..corners.points.len()) {
         loop {
             let mut here = start;
+            let mut only_touching = true;
             let mut branch = SectionBranch { closed: false, uv: Vec::new(), xyz: Vec::new(), source_ids: Vec::new() };
             while let Some(&i) = at[here].iter().find(|i| !used[**i]) {
                 used[i] = true;
+                only_touching &= touching[i];
                 let (piece, ends) = &open[i];
                 let forward = ends[0] == here;
                 here = if forward { ends[1] } else { ends[0] };
@@ -150,6 +159,9 @@ pub fn cut_cad_body(
                 branch.closed = true;
                 branch.uv.pop();
                 branch.xyz.pop();
+            }
+            if solid && !branch.closed && !only_touching {
+                return Err(ConstructError::InvalidFeature { index: None, code: "open_outline" });
             }
             branches.push(branch);
         }
