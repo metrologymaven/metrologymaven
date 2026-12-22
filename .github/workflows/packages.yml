@@ -180,12 +180,12 @@ jobs:
           $names = @(Get-ChildItem stub-signed -File | Where-Object { $_.Name -match '^metrologymaven-fid-\d.*\.(msi|zip)$' } | ForEach-Object Name)
           if ($names.Count -ne 2) { throw "expected an .msi and a .zip: $names" }
           if ((Same stub-bin\fid.exe stub-bin-signed\fid.exe) -ne 0) { throw 'the signed program is another one' }
-          foreach ($n in $names) {
-            if ((Same "stub\$n" "stub-signed\$n") -ne 0) { throw "$n is another one" }
-          }
           $msi = $names | Where-Object { $_ -like '*.msi' }
+          Copy-Item "stub-signed\$msi" "stub-signed\not-signed.msi"
+          if ((Same "stub\$($names | Where-Object { $_ -like '*.zip' })" "stub-signed\$($names | Where-Object { $_ -like '*.zip' })") -ne 0) { throw 'the .zip is another one' }
           Set-AuthenticodeSignature -FilePath "stub-signed\$msi" -Certificate $cert | Out-Null
           if (-not (Get-AuthenticodeSignature "stub-signed\$msi").SignerCertificate) { throw 'the .msi was not signed' }
+          if ((Same "stub\$msi" 'stub-signed\not-signed.msi') -ne 0) { throw 'the .msi is another one' }
           if ((Same "stub\$msi" "stub-signed\$msi") -ne 0) { throw 'the signed .msi is another one' }
           Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)"
           $bytes = [IO.File]::ReadAllBytes("$PWD\stub-bin\fid.exe"); $bytes[2000] = $bytes[2000] -bxor 1
@@ -198,6 +198,15 @@ jobs:
             if ((Same "stub\$n" "stub-other\$n") -ne 1) { throw "$n with another program was taken for the same" }
           }
           exit 0
+      # Temporary, with the trigger: the installers of the stub programs, to read what WiX and Windows write.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: stub-installers
+          retention-days: 1
+          path: |
+            stub/metrologymaven-fid-1*.msi
+            stub-signed/*.msi
       - name: Package two later versions of a stub program
         run: |
           set -euo pipefail
@@ -274,6 +283,14 @@ jobs:
           printf 'X' | dd of=other/fid-verify bs=1 seek=100000 conv=notrunc 2> /dev/null
           codesign --force --options runtime --sign - other/fid-verify
           if cargo xtask rel same target/release/fid-verify other/fid-verify; then exit 1; fi
+          # The tool of macOS accepts them, and not one without a signature or changed afterwards.
+          jq -n '{artefacts: [$ARGS.positional[] | {name: ., os: "macos"}]}' --args $(cd dist-signed && ls *.tar.gz) > signed.json
+          check() { cargo xtask rel os-check --system macos --manifest signed.json --artefacts "$1" --mode test --publisher adhoc --out "$2"; }
+          check dist-signed checks
+          printf 'X' | dd of=signed/fid-verify bs=1 seek=100000 conv=notrunc 2> /dev/null
+          cargo xtask rel pkg-mac --plan plan.json --bin signed --out dist-changed
+          if check dist-changed checks-changed; then exit 1; fi
+          grep -q 'fid-verify.*"signature":"bad"' checks-changed/os-check-macos.json
       - name: Install, run and remove as a user who is not an administrator
         run: |
           set -euo pipefail
