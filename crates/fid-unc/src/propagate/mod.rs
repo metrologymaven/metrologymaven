@@ -29,7 +29,7 @@ use fid_canon::CValue;
 use fid_kunc::model::ValidModel;
 use fid_kunc::prop::estimates::{EstimateError, Estimates};
 use fid_kunc::prop::propagate::LpuError;
-use fid_kunc::{EvidenceClass, Mark};
+use fid_kunc::{EvidenceClass, Mark, UncertaintyStatement};
 use fid_registry::{CommandDef, FidSchema};
 use fid_types::Digest;
 use std::collections::BTreeMap;
@@ -181,7 +181,19 @@ struct Prepared {
     reported: bool,
 }
 
+/// What stands beside every number of a program that has not been released (D-108 rule 3).
+pub const UNRELEASED: &str = "calculated by a version that has not been released";
+
+/// [`UNRELEASED`] for a statement that such a program calculated.
+pub fn notice_of(statement: &UncertaintyStatement) -> Option<String> {
+    statement.marks().contains(&Mark::KernelUnreleased).then(|| UNRELEASED.to_owned())
+}
+
 impl Prepared {
+    fn notice(&self) -> Option<String> {
+        self.released.is_unreleased().then(|| UNRELEASED.to_owned())
+    }
+
     /// What is doubtful, for a model with the value `y` at the estimates.
     ///
     /// A model whose value is not the measured one corrects it, maybe for the second time, or has nothing to do
@@ -189,9 +201,13 @@ impl Prepared {
     /// mean other than zero. The two are compared bit for bit, so a value that is only rounded differently
     /// counts too.
     fn marks(&self, y: f64) -> Vec<Mark> {
-        let differs = |m: &Mark| if *m == Mark::ValueDiffers { y != self.value } else { false };
         let known = self.inputs.marks();
-        Mark::ALL.iter().copied().filter(|m| known.contains(m) || differs(m)).collect()
+        let on = |m: &Mark| match m {
+            Mark::ValueDiffers => y != self.value,
+            Mark::KernelUnreleased => self.released.is_unreleased(),
+            m => known.contains(m),
+        };
+        Mark::ALL.iter().copied().filter(on).collect()
     }
 
     /// What keeps a release from resting on the number, with a reason of the propagation itself.

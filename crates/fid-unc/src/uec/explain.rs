@@ -72,6 +72,10 @@ pub struct MethodFacts {
     pub nonlinearity: Option<String>,
     #[fid(description = "What is doubtful about the inputs. All but reaches_below_zero hold back a release.")]
     pub marks: Vec<String>,
+    #[fid(
+        description = "What every surface has to show in the same place as the numbers. Missing if there is nothing to say."
+    )]
+    pub notice: Option<String>,
 }
 
 /// The answer of `unc.explain_result@1`.
@@ -117,6 +121,7 @@ impl MethodFacts {
             ("unit".to_owned(), text(&self.unit)),
         ]);
         put(&mut o, "U", &self.u);
+        put(&mut o, "notice", &self.notice);
         put(&mut o, "k", &self.k);
         put(&mut o, "u_std", &self.u_std);
         put(&mut o, "nonlinearity", &self.nonlinearity);
@@ -223,6 +228,7 @@ pub(super) fn explain(result: &str, in_force: &InForce, top: u32) -> Result<Expl
         lpu_validated_by_mc: statement.lpu_validated_by_mc(),
         nonlinearity: statement.nonlinearity().map(|n| n.verdict.wire().to_owned()),
         marks: statement.marks().iter().map(|m| m.wire().to_owned()).collect(),
+        notice: crate::propagate::notice_of(statement),
     });
     let mut rows: Vec<_> = statement.contributors().iter().collect();
     // Shares are finite and not below zero, so every pair has an order.

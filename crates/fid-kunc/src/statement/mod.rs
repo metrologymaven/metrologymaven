@@ -47,7 +47,7 @@
 //!    whether stored bytes and records are genuine is owned by `TRUST`.
 //!
 //! Parse-stage errors of [`UncertaintyStatement::parse_canonical`] (`malformed`,
-//! `unknown_method`, `invalid_field` for a bad scalar encoding, enum or digest, and
+//! `unknown_method`, `unknown_mark`, `invalid_field` for a bad scalar encoding, enum or digest, and
 //! `statement_incomplete{class}`) come before all of the above; `non_canonical` comes last.
 //!
 //! # Numbers
@@ -217,14 +217,16 @@ wire_enum! {
 }
 
 wire_enum! {
-    /// What is known to be doubtful about the inputs of an evaluated uncertainty (D-089). It is about how
-    /// the model was used for this result, not about how the uncertainty was propagated.
+    /// What is known to be doubtful about an evaluated uncertainty: how the model was used for this result
+    /// (D-089) and which program calculated it (D-108), not how the uncertainty was propagated.
     Mark {
         /// Inputs get the values of different characteristics, and the model does not say how they are
         /// correlated (rule 7).
         CorrelationNotDeclared => "correlation_not_declared",
         /// The model corrects the value, and nobody knows whether the value had the correction already (rule 1).
         CorrectionsUnknown => "corrections_unknown",
+        /// A program that has not been released calculated it (D-108).
+        KernelUnreleased => "kernel_unreleased",
         /// An operator of the model is made for one size (rule 6).
         OperatorSizeFixed => "operator_size_fixed",
         /// The values may have been measured on different parts.
@@ -421,6 +423,9 @@ pub enum StmtError {
     StatementIncomplete { field: &'static str },
     /// The method tag is not one of the six known tags.
     UnknownMethod,
+    /// The statement has a mark that this version does not know, so nobody can say whether its number may
+    /// be used (D-108 rule 2).
+    UnknownMark,
     /// A number is NaN, infinite, negative zero or out of its range.
     InvalidNumber { field: &'static str },
     /// A text field, enum value, size or ID set is invalid.
@@ -445,6 +450,7 @@ impl StmtError {
             StmtError::Uec0HasValue { .. } => "uec0_has_value",
             StmtError::StatementIncomplete { .. } => "statement_incomplete",
             StmtError::UnknownMethod => "unknown_method",
+            StmtError::UnknownMark => "unknown_mark",
             StmtError::InvalidNumber { .. } => "invalid_number",
             StmtError::InvalidField { .. } => "invalid_field",
             StmtError::ClassMismatch { .. } => "class_mismatch",
@@ -465,6 +471,7 @@ impl StmtError {
             | StmtError::ClassMismatch { field } => Some(field),
             StmtError::Malformed { detail } => Some(detail),
             StmtError::UnknownMethod
+            | StmtError::UnknownMark
             | StmtError::NonCanonical
             | StmtError::ClassRequiresAssignment
             | StmtError::SourceNotVerified => None,
@@ -474,6 +481,14 @@ impl StmtError {
 
 impl fmt::Display for StmtError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if *self == StmtError::UnknownMark {
+            return write!(
+                f,
+                "{}: this uncertainty has a mark that this version of the program does not know, so it cannot tell \
+                 whether the uncertainty may be used; open it with a newer version",
+                self.code()
+            );
+        }
         match self.field() {
             Some(x) => write!(f, "{}: {x}", self.code()),
             None => f.write_str(self.code()),

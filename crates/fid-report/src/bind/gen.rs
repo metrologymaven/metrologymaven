@@ -1066,6 +1066,7 @@ fn load_result(
                     Some("label_only") => NotDecidableReason::LabelOnly,
                     Some("u_missing" | "unc_no_decision") => NotDecidableReason::UMissing,
                     Some("pdf_unavailable") => NotDecidableReason::PdfUnavailable,
+                    Some("kernel_unreleased") => NotDecidableReason::KernelUnreleased,
                     _ => NotDecidableReason::RuleMissing,
                 }
             };

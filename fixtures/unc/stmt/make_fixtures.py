@@ -252,7 +252,7 @@ INVALID = {
     "declared_with_binding": (canon(withv(V["uec1_declared"], binding="b-1")), "class_mismatch", "binding"),
     "spec_derived_with_marks": (canon(withv(V["uec1_spec_derived"], marks=["part_unclear"])), "class_mismatch",
                                 "marks"),
-    "marks_unknown": (canon(withv(V["uec1_lpu"], marks=["looks_fine"])), "invalid_field", "marks"),
+    "marks_unknown": (canon(withv(V["uec1_lpu"], marks=["looks_fine"])), "unknown_mark", "-"),
     "marks_twice": (canon(withv(V["uec1_lpu"], marks=["part_unclear", "part_unclear"])), "invalid_field", "marks"),
     "marks_unsorted": (canon(withv(V["uec1_lpu"], marks=["part_unclear", "corrections_unknown"])), "non_canonical",
                        "-"),

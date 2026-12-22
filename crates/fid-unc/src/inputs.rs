@@ -114,7 +114,7 @@ impl Inputs {
             Mark::PartUnclear => self.part_unclear,
             Mark::ReachesBelowZero => any(|m| m.reaches_below_zero),
             // Known only once the model is evaluated (`propagate`).
-            Mark::ValueDiffers => false,
+            Mark::ValueDiffers | Mark::KernelUnreleased => false,
             Mark::ValueUncertaintyUnknown => any(|m| m.uncertainty_unknown),
         };
         Mark::ALL.iter().copied().filter(on).collect()

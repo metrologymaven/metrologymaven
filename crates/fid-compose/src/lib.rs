@@ -38,6 +38,7 @@ pub mod scan;
 mod sources;
 pub mod suites;
 pub mod uncertainty;
+mod unreleased;
 mod views;
 
 pub use cli::{workspace_tree, HostConnector};

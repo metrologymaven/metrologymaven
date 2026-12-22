@@ -332,7 +332,10 @@ pub(crate) fn from_json(j: Json) -> Result<StatementParts, StmtError> {
     // Absent means none; a written empty list re-serializes without the member and so fails
     // `non_canonical`.
     if let Some(marks) = o.take("marks") {
-        p.marks = array(marks)?.into_iter().map(|x| wire_of(x, "marks", Mark::from_wire)).collect::<Result<_, _>>()?;
+        p.marks = array(marks)?
+            .into_iter()
+            .map(|x| Mark::from_wire(&string(x)?).ok_or(StmtError::UnknownMark))
+            .collect::<Result<_, _>>()?;
     }
     p.selection_rule = opt(o.take("selection_rule"), string)?;
     p.estimate_convention = opt(o.take("estimate_convention"), string)?;

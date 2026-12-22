@@ -152,6 +152,7 @@ impl Decision {
                     && rule.is_some_and(|r| r.pdf_source() != PdfSource::NotUsed),
                 "pdf_unavailable",
             )?,
+            Outcome::NotDecidable(NotDecidableReason::KernelUnreleased) => mismatch(has_u, "kernel_unreleased")?,
             Outcome::NotDecidable(NotDecidableReason::RuleMissing | NotDecidableReason::LabelOnly) => {}
         }
         Ok(Decision { rule: rule.map(DecisionRule::rule_ref), outcome, basis })

@@ -12,9 +12,9 @@
 //!   [`MAX_DOCUMENT_BYTES`] is refused.
 //! - **Files.** Only a `root:` handle of an approved import root to a `.json` file, for people
 //!   too; the checks are those of the bus ([`fid_bus::policy::fs::resolve`]).
-//! - **The kernel** ([`Inputs`]). Without a release build and its manifest a model can be neither
-//!   validated nor stored (`kernel_manifest_unset`, `UNC.MODEL.GRAPH.STORE` AC-6). The default is
-//!   the kernel of this program, which is no release build yet, so those two commands say that.
+//! - **The kernel** ([`Inputs`]). The default is the kernel of this program, which is no release build. Models
+//!   are checked against what the build says of it, and everything that comes from it is marked
+//!   ([`crate::unreleased`], D-108).
 //!
 //! An agent's commit goes to its own branch. The branch is known here once the agent has one; a
 //! dry run does not need it.
@@ -88,6 +88,17 @@ impl Inputs {
     /// The kernel of the host, or the one in this program.
     pub(crate) fn running_kernel(&self) -> &(dyn RunningKernel + Sync) {
         self.kernel.as_deref().map_or(&OwnKernel as &(dyn RunningKernel + Sync), |k| k)
+    }
+
+    /// The kernel for uncertainty models, with the manifest it is checked against. If the host gives neither, it
+    /// is the kernel of this program with what its build says of it, which counts as not released (D-108).
+    /// Reference data and self-tests do not use this one.
+    pub(crate) fn model_kernel(&self) -> (&(dyn RunningKernel + Sync), &dyn ReleaseManifestSource) {
+        if self.kernel.is_none() && self.release_manifest.is_none() {
+            (&crate::unreleased::Own, &crate::unreleased::Own)
+        } else {
+            (self.running_kernel(), self.manifest_source())
+        }
     }
 
     /// Where its release manifest comes from.
@@ -457,14 +468,15 @@ fn model(a: &Adapter, view: &dyn StateView, params: &CValue, ctx: &HandlerCtx, d
     let files = a.files(ctx);
     let mut journal = Pending { next: view.project_events().len() as u64, events: Vec::new() };
     let writes = !a.def.effects.is_empty();
+    let (kernel, release_manifest) = inputs.model_kernel();
     let mut call = UncCtx {
         principal: ctx.principal(),
         branch: if writes { branch(ctx, &a.working, dry_run)? } else { &a.working },
         store: &mut store,
         blobs: &blobs,
         files: &files,
-        kernel: inputs.running_kernel(),
-        release_manifest: inputs.manifest_source(),
+        kernel,
+        release_manifest,
         journal: &mut journal,
     };
     let (tool, raw) = a.call(params)?;

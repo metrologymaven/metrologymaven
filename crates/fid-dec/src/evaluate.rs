@@ -103,6 +103,10 @@ pub struct DecisionView {
     pub source_status: Option<String>,
     #[fid(description = "provisional: no metrologist has reviewed how the rules read their standards.")]
     pub interpretation: String,
+    #[fid(
+        description = "What every surface has to show in the same place as the numbers. Missing if there is nothing to say."
+    )]
+    pub notice: Option<String>,
     #[fid(description = "rule_changed_after_measurement: every change of the rule since the result exists.")]
     pub rule_changes: Vec<RuleChange>,
 }
@@ -171,6 +175,7 @@ impl DecisionView {
                 ("coverage_p", &self.coverage_p),
                 ("k", &self.k),
                 ("u_used", &self.u_used),
+                ("notice", &self.notice),
                 ("limits_checked", &self.limits_checked),
                 ("lower_limit", &self.lower_limit),
                 ("p", &self.p),
@@ -338,7 +343,10 @@ pub fn evaluate(
     };
     let (decision, record, mut flags, tolerance) = decided(result, &statement, &guard, rule.as_ref())?;
     let risk = match (&record, &tolerance, &rule) {
-        (Some(record), Some(tolerance), Some(rule)) if with_risk => {
+        // A risk is a verdict in numbers, so there is none either without a decision (D-108 rule 5).
+        (Some(record), Some(tolerance), Some(rule))
+            if with_risk && !statement.marks().contains(&fid_kunc::Mark::KernelUnreleased) =>
+        {
             // Without a declared prior only the specific risk is computed, which does not read u.
             let figures = compute_risk(record, tolerance, rule, statement.u_std().unwrap_or(0.0), None)
                 .map_err(|_| DecError::NotEvaluable { code: "risk" })?;
@@ -421,6 +429,7 @@ pub fn evaluate(
         p: record.as_ref().and_then(DecisionRecord::p_conformance).map(shortest),
         flags,
         interpretation: PROVISIONAL.to_owned(),
+        notice: fid_unc::propagate::notice_of(&statement),
         risk,
         source_status: match &result.basis {
             Basis::Transcribed { status } => status.clone(),

@@ -782,6 +782,7 @@ fn propagate_error(e: &PropagateError) -> BusError {
 fn propagation(call: &Call<'_>, params: &CValue, _: &mut Pending) -> Result<CValue, BusError> {
     let blobs = Documents::default();
     let models = stored_models(call.view, &blobs)?;
+    let (kernel, release_manifest) = call.inputs.model_kernel();
     let mut ctx = PropagateCtx {
         principal: call.ctx.principal(),
         results: call.results,
@@ -789,8 +790,8 @@ fn propagation(call: &Call<'_>, params: &CValue, _: &mut Pending) -> Result<CVal
         models: &models,
         blobs: &blobs,
         bindings: &bindings(call, &models, &blobs)?,
-        kernel: call.inputs.running_kernel(),
-        release_manifest: call.inputs.manifest_source(),
+        kernel,
+        release_manifest,
         cancelled: &|| call.ctx.cancel().is_cancelled(),
     };
     propagate::dispatch(&mut ctx, call.id, params).map_err(|e| propagate_error(&e))

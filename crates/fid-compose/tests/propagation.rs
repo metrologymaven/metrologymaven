@@ -1,6 +1,6 @@
 //! `UNC.PROP.LPU.CMD` and `UNC.PROP.MCM.CMD` on a real project over the bus: a results file, a stored model,
-//! its binding and what propagation gives. The kernel is the one of this program, released for the test by a manifest that
-//! the test writes; the shipped program has none and refuses.
+//! its binding and what propagation gives. The kernel is the one of this program, released for the test by a
+//! manifest that the test writes. The shipped program has none and marks what it calculates (D-108).
 //!
 //! The expected standard uncertainties are the budgets of `fixtures/unc/model/contrib/linear_cases.json`,
 //! worked out there with 40 digits.
@@ -444,18 +444,11 @@ fn the_same_budget_by_monte_carlo() {
     // The command only calculates: the folder of the project is as it was.
     assert!(Digest::parse(&text(&got, "samples_digest")).is_ok());
     assert_eq!(files(&p.0.join("p").join(fid_store::layout::BLOBS_DIR)), stored);
-    let shipped = p.call_with(
-        uncertainty::Inputs::default(),
-        false,
-        "unc.propagate_mcm@1",
-        &[("result", s("C01")), ("seed", CValue::Num(1.0))],
-    );
-    assert!(refused(shipped).1.contains("kernel_manifest_unset"));
 }
 
-/// AC-2, and the program as it is shipped, which has no released kernel.
+/// AC-2.
 #[test]
-fn without_a_model_or_a_released_kernel_there_is_no_number() {
+fn without_a_model_there_is_no_number() {
     let p = Project::new("lpu-refused");
     let (code, why) = p.refused(&[("result", s("C01"))]);
     assert_eq!(code, ErrorCode::PreconditionFailed, "{why}");
@@ -463,11 +456,50 @@ fn without_a_model_or_a_released_kernel_there_is_no_number() {
     assert_eq!(p.refused(&[("result", s("C99"))]).0, ErrorCode::NotFound);
     let (code, why) = p.refused(&[("result", s("C01")), ("profile", s("lpu-profile@2"))]);
     assert_eq!(code, ErrorCode::ValidationError, "{why}");
+}
 
-    p.bound(false, &p.store(diameter()), &DIAMETER);
-    let shipped = p.call_with(uncertainty::Inputs::default(), false, LPU, &[("result", s("C01"))]);
-    let (code, why) = refused(shipped);
-    assert_eq!(code, ErrorCode::PreconditionFailed, "{why}");
+/// D-108: the program as it is shipped, without a released manifest. A budget can be tried out from beginning to
+/// end, and everything that comes of it says what it is.
+#[test]
+fn the_shipped_program_marks_what_it_calculates() {
+    let p = Project::new("lpu-shipped");
+    let shipped = |person: bool, command: &str, params: &[(&str, CValue)]| {
+        let e = p.call_with(uncertainty::Inputs::default(), person, command, params);
+        assert!(matches!(e.outcome, Outcome::Committed | Outcome::Computed), "{command} {e:?}");
+        e.result.unwrap()
+    };
+    let yes = |v: &CValue| get(v, "kernel_unreleased") == &CValue::Bool(true);
+    let model = UncertaintyModel::new(diameter()).unwrap();
+    let inline = [("inline", s(std::str::from_utf8(model.canonical_json()).unwrap()))];
+    assert!(yes(&shipped(false, "unc.validate_model@1", &inline)));
+    assert!(yes(&shipped(false, "unc.create_model@1", &inline)));
+    let reference = format!("{}#{}", model.id(), model.digest());
+    assert!(yes(&shipped(false, "unc.show_model@1", &[("ref", s(&reference))])));
+    let list = |items: &[&str]| CValue::Arr(items.iter().map(|i| s(i)).collect());
+    let bind = [("model", s(&reference)), ("chars", list(&["C01"])), ("map", list(&DIAMETER))];
+    assert!(yes(&shipped(true, "unc.bind_model@1", &bind)));
+    shipped(true, "unc.adopt_model@1", &[("model", s(&reference))]);
+
+    let c01 = ("result", s("C01"));
+    let n = CValue::Num;
+    let mcm = [c01.clone(), ("seed", n(7.0)), ("max_trials", n(20_000.0))];
+    for got in [shipped(false, LPU, std::slice::from_ref(&c01)), shipped(false, "unc.propagate_mcm@1", &mcm)] {
+        assert_eq!(text(&got, "notice"), "calculated by a version that has not been released");
+        // People answer for model and binding here.
+        assert_eq!(texts(&got, "marks"), ["kernel_unreleased"]);
+        assert!(texts(&got, "held_back_by").contains(&"kernel_unreleased".to_owned()));
+        assert!(Digest::parse(&text(&got, "kernel_manifest_digest")).is_ok());
+    }
+    let own = shipped(false, LPU, std::slice::from_ref(&c01));
+    close(number(&own, "u_c"), u_c("diameter"));
+
+    // A released program takes over model, binding and adoption, checks the model itself, and calculates again.
+    let released = p.lpu();
+    assert!(texts(&released, "held_back_by").is_empty() && text_at(&released, &["notice"]).is_none());
+    assert_ne!(text(&released, "kernel_manifest_digest"), text(&own, "kernel_manifest_digest"));
+    // A manifest that is not of this kernel is still refused, and does not become an unreleased one.
+    let wrong = uncertainty::Inputs { release_manifest: Some(Arc::new(Released::new())), ..Default::default() };
+    let (_, why) = refused(p.call_with(wrong, false, LPU, &[c01]));
     assert!(why.contains("kernel_manifest_unset"), "{why}");
 }
 

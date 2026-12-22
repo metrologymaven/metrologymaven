@@ -79,11 +79,11 @@ fn marked(binding: &str, marks: Vec<Mark>) -> UncertaintyStatement {
 
 /// F-1 (ISO GPS), P-1 (ASME), X-1 (no dialect), N-1 (ISO GPS, without uncertainty) and D-1 (ISO
 /// GPS, declared uncertainty) have a result with their own ID; T-1 is transcribed with the status
-/// "OK"; E-1, E-2 and E-3 have no result; L-1 is F-1 with files that give other limits, and is in no list; neither are M-1 to M-3, whose statements ([`marked`]) name marks or a binding; B-1 has a value that is no number.
+/// "OK"; E-1, E-2 and E-3 have no result; L-1 is F-1 with files that give other limits, and is in no list; neither are M-1 to M-4, whose statements ([`marked`]) name marks or a binding; B-1 has a value that is no number.
 struct Project;
 
-const IDS: [&str; 14] =
-    ["B-1", "D-1", "E-1", "E-2", "E-3", "F-1", "L-1", "M-1", "M-2", "M-3", "N-1", "P-1", "T-1", "X-1"];
+const IDS: [&str; 15] =
+    ["B-1", "D-1", "E-1", "E-2", "E-3", "F-1", "L-1", "M-1", "M-2", "M-3", "M-4", "N-1", "P-1", "T-1", "X-1"];
 
 impl Results for Project {
     fn characteristics(&self) -> Result<Vec<String>, ResultsError> {
@@ -141,6 +141,7 @@ impl Results for Project {
                 "M-1" => Some(stored("uec1_lpu_marks.json")),
                 "M-2" => Some(marked(ANSWERED, vec![Mark::ReachesBelowZero])),
                 "M-3" => Some(marked("another-binding", vec![])),
+                "M-4" => Some(marked(ANSWERED, vec![Mark::KernelUnreleased])),
                 _ => Some(stored("uec2_lpu.json")),
             },
             missing: Uec0Reason::UMissing,
@@ -475,6 +476,28 @@ fn marks_of_the_uncertainty_hold_back_a_release() {
     assert_eq!(of(&mut w, "M-1"), (conforms(), false, all.map(str::to_owned).to_vec()));
     assert_eq!(of(&mut w, "M-2"), (conforms(), true, vec!["reaches_below_zero".to_owned()]));
     assert_eq!(of(&mut w, "M-3"), (conforms(), false, vec!["model_not_answered_for".to_owned()]));
+}
+
+/// D-108: the uncertainty of a program that has not been released decides nothing under any rule, also not under one
+/// that does not look at it. The numbers are there with the sentence, and no word or risk stands for a verdict.
+#[test]
+fn an_uncertainty_of_an_unreleased_program_decides_nothing() {
+    let mut w = World::default();
+    let asked = |w: &mut World, rule: &str| {
+        let params = format!(r#"{{"result":"M-4","rule":"{rule}","risk":true}}"#);
+        w.run(PrincipalKind::Script, EVALUATE_RULE, &params).unwrap()
+    };
+    for rule in [SIMPLE, GUARD, ISO] {
+        let d = asked(&mut w, rule);
+        assert_eq!((text(&d, "outcome"), text(&d, "reason")), ("NOT_DECIDABLE", "kernel_unreleased"), "{rule}");
+        assert_eq!(text(&d, "notice"), "calculated by a version that has not been released");
+        assert_eq!((text(&d, "U"), text(&d, "value"), text(&d, "upper_limit")), ("3e-6", "9e-6", "1e-5"));
+        assert!(at(&d, "risk").is_none() && at(&d, "p").is_none() && !yes(&d, "releasable"));
+        let all = String::from_utf8(to_canonical_bytes(&d).unwrap()).unwrap();
+        assert!(!all.contains("CONFORMS") && !all.contains("INDETERMINATE"), "{all}");
+    }
+    // Any other statement has no notice.
+    assert!(at(&w.decide_as("M-2", SIMPLE), "notice").is_none());
 }
 
 #[test]

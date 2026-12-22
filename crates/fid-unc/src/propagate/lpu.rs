@@ -55,6 +55,10 @@ pub struct PropagateLpuParams {
 pub struct PropagateLpuResult {
     #[fid(description = "The result that was evaluated.")]
     pub result: String,
+    #[fid(
+        description = "What every surface has to show in the same place as the numbers. Missing if there is nothing to say."
+    )]
+    pub notice: Option<String>,
     #[fid(description = "Its characteristic.")]
     pub characteristic: String,
     #[fid(description = "The measured value.")]
@@ -199,6 +203,7 @@ fn report(prepared: &Prepared, lpu: &LpuResult, linear: &NlinOutcome) -> Result<
     let model = prepared.model.model().model_ref();
     Ok(PropagateLpuResult {
         result: inputs.result.clone(),
+        notice: prepared.notice(),
         characteristic: inputs.characteristic.clone(),
         value: shortest(prepared.value),
         y: shortest(out.y),
@@ -254,6 +259,7 @@ impl PropagateLpuResult {
                 ("interpretation", &self.interpretation),
             ],
             &[
+                ("notice", &self.notice),
                 ("nu_eff", &self.nu_eff),
                 ("linearity_ratio", &self.linearity_ratio),
                 ("linearity_reason", &self.linearity_reason),

@@ -69,6 +69,10 @@ pub struct PropagateMcmParams {
 pub struct PropagateMcmResult {
     #[fid(description = "The result that was evaluated.")]
     pub result: String,
+    #[fid(
+        description = "What every surface has to show in the same place as the numbers. Missing if there is nothing to say."
+    )]
+    pub notice: Option<String>,
     #[fid(description = "Its characteristic.")]
     pub characteristic: String,
     #[fid(description = "The measured value.")]
@@ -319,6 +323,7 @@ fn report(
     let model = prepared.model.model().model_ref();
     Ok(PropagateMcmResult {
         result: inputs.result.clone(),
+        notice: prepared.notice(),
         characteristic: inputs.characteristic.clone(),
         value: shortest(prepared.value),
         y: shortest(run.fx),
@@ -382,7 +387,7 @@ impl PropagateMcmResult {
                 ("mcm_digest", &self.mcm_digest),
                 ("interpretation", &self.interpretation),
             ],
-            &[("tolerance", &self.tolerance), ("samples_digest", &self.samples_digest)],
+            &[("notice", &self.notice), ("tolerance", &self.tolerance), ("samples_digest", &self.samples_digest)],
         );
         out.extend([
             ("converged".to_owned(), CValue::Bool(self.converged)),

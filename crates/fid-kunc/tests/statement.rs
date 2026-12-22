@@ -377,6 +377,12 @@ fn an_evaluated_statement_names_its_binding_and_its_marks() {
     assert_eq!(UncertaintyStatement::parse_canonical(s.canonical_json()).unwrap(), s);
     let stored = UncertaintyStatement::parse_canonical(&read("valid/uec1_lpu_marks.json")).unwrap();
     assert_eq!(stored.marks().iter().filter(|m| m.blocks_release()).count(), 2);
+    // A mark of a later version is refused in words that say what to do.
+    let unknown = UncertaintyStatement::parse_canonical(&read("invalid/marks_unknown.json")).unwrap_err();
+    assert!(
+        unknown.to_string().contains("does not know") && unknown.to_string().contains("newer version"),
+        "{unknown}"
+    );
     let free: Vec<_> = Mark::ALL.iter().filter(|m| !m.blocks_release()).collect();
     assert_eq!(free, [&Mark::ReachesBelowZero]);
 }

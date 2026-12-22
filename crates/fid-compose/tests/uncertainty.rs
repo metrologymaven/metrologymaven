@@ -229,16 +229,24 @@ fn released() -> uncertainty::Inputs {
 const MODEL_FILE: &str = "unc/model/graph/bore_ls.json";
 
 #[test]
-fn a_model_is_stored_and_validated_with_a_released_kernel_only() {
+fn a_model_is_stored_and_validated_against_the_kernel() {
     let base = project("unc-model", &[MODEL_FILE]);
     let file = [("file", "root:in/bore_ls.json")];
-    // This program is no release build.
-    let mut t = script(&base);
+    // A kernel of the host without a manifest is refused. Only the kernel of the program itself can be used
+    // without one (D-108), and that does not have the operators of this model.
+    let unset = || uncertainty::Inputs { kernel: Some(Arc::new(Toy)), ..Default::default() };
+    let mut t = session(&base, PortKind::Cli, unset());
     for command in ["unc.create_model@1", "unc.validate_model@1"] {
         let (code, why) = refused(ask(&mut t, command, &file));
         assert_eq!(code, ErrorCode::PreconditionFailed, "{why}");
-        assert!(why.contains("kernel_manifest_unset"), "{why}");
+        assert!(why.contains("kernel_manifest_unavailable"), "{why}");
     }
+    drop(t);
+    let mut t = script(&base);
+    let checked = done(ask(&mut t, "unc.validate_model@1", &file), &Outcome::Computed);
+    assert!(matches!(&checked, CValue::Obj(o) if o["valid"] == CValue::Bool(false)), "{checked:?}");
+    let (code, why) = refused(ask(&mut t, "unc.create_model@1", &file));
+    assert_eq!(code, ErrorCode::ValidationError, "{why}");
     drop(t);
 
     let mut t = session(&base, PortKind::Cli, released());

@@ -267,10 +267,10 @@ fn ac4_not_decidable_requires_a_reason_at_the_parse_boundary() {
     assert_eq!(Outcome::from_wire("CONFORMS", Some("u_missing")), Err(DecError::UnexpectedReason));
     assert_eq!(Outcome::from_wire("conforms", None), Err(DecError::UnknownOutcome));
     assert_eq!(Outcome::from_wire("PASS", None), Err(DecError::UnknownOutcome));
-    // REQ-002: exactly four values and four reasons.
+    // REQ-002: exactly four values and five reasons, the last one by D-108.
     assert_eq!(Outcome::WIRE, ["CONFORMS", "NONCONFORMS", "INDETERMINATE", "NOT_DECIDABLE"]);
     let reasons: Vec<&str> = NotDecidableReason::ALL.iter().map(|r| r.wire()).collect();
-    assert_eq!(reasons, ["u_missing", "rule_missing", "pdf_unavailable", "label_only"]);
+    assert_eq!(reasons, ["u_missing", "rule_missing", "pdf_unavailable", "label_only", "kernel_unreleased"]);
     assert_eq!(Outcome::NotDecidable(NotDecidableReason::LabelOnly).to_string(), "NOT_DECIDABLE(label_only)");
     assert!(Outcome::Conforms.is_decided() && Outcome::Nonconforms.is_decided());
     assert!(!Outcome::Indeterminate.is_decided());

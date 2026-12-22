@@ -283,6 +283,7 @@ impl World {
             by: "alice".into(),
             branch: "main".into(),
             kernel_manifest_digest: Released::new().0.manifest_digest(),
+            kernel_unreleased: false,
         };
         models.restore(&stored, 0, &blobs).unwrap();
         let path = |id: &String| if mapped.contains(&id.as_str()) { Path::Own } else { Path::Model };
