@@ -23,7 +23,7 @@
 //!    - Turning consent off invokes [`TelemetryController::stop`] synchronously before the command
 //!      returns (REQ-CORE.STO.PRIV-006).
 
-use crate::layout::{OpenMode, ProjectLocation};
+use crate::layout::OpenMode;
 use crate::settings::check::validate_value;
 use crate::settings::commands::{Caller, ChangeEntry, JournalTarget, PrincipalKind, SettingsJournal};
 use crate::settings::files::{remove_created, FileStore};
@@ -674,11 +674,8 @@ pub fn run_offline_session(
                 }
             }
             "create_project" => {
-                let (_loc, lock) = ProjectLocation::create(&project_dir)
+                let store = Store::create(&project_dir)
                     .map_err(|e| SettingsError::Storage(format!("create_project failed: {e}")))?;
-                drop(lock);
-                let store = Store::open(&project_dir, OpenMode::Write)
-                    .map_err(|e| SettingsError::Storage(format!("open created project failed: {e}")))?;
                 open_store = Some(store);
             }
             "import_element" | "edit_element" => {

@@ -1,7 +1,7 @@
 ---
 id: D-100
 title: Trial runs of a draft without a confirmed person
-status: proposed
+status: accepted
 raised_by: AUTO.RUN build and the first-user review of the shipped fid
 blocks: []
 decide_by:
@@ -10,7 +10,9 @@ updated: 2026-12-22
 
 # D-100: Trial runs of a draft without a confirmed person
 
-**This is a proposal. The owner decides it together with D-072 (how the shipped `fid` confirms a person; recorded on another branch). Nothing in it is built, and REQ-AUTO.RUN-001 and REQ-AUTO.RUN.BIND-001 stay in force until then.**
+**Settled by the owner's decision on D-072 (2026-12-22).** Trial runs of drafts are allowed for a person, a script and an agent, and so are release and real runs. What stays of this text: the mark of a trial in record, results and exports, the limits per run, and the names of the authors at the start. The sentences that ask for a confirmed person no longer hold.
+
+**The proposal as it was:** **This was a proposal. The owner decides it together with D-072 (how the shipped `fid` confirms a person; recorded on another branch). Nothing in it is built, and REQ-AUTO.RUN-001 and REQ-AUTO.RUN.BIND-001 stay in force until then.**
 
 ## Question
 

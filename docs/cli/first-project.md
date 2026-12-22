@@ -6,7 +6,7 @@ New here? [From installation to the first report](first-report.md) takes you thr
 
 ## 1. Approve a folder
 
-Choose the folder that will hold your projects, and create it. Then add it to the settings file of the computer:
+Choose the folder that will hold your projects and a second one for the files that you want to import, and create both. Then add them to the settings file of the computer:
 
 | System | File |
 |---|---|
@@ -19,17 +19,18 @@ Choose the folder that will hold your projects, and create it. Then add it to th
   "format": "fid-settings/1",
   "values": {
     "bus.fs_roots": [
-      { "id": "work", "kind": "export", "path": "/home/ada/metrology" }
+      { "id": "work", "kind": "export", "path": "/home/ada/metrology" },
+      { "id": "in", "kind": "import", "path": "/home/ada/incoming" }
     ]
   }
 }
 ```
 
 - `id` is the name you use for the folder. A project in it is then `root:work/<name>`.
-- `kind` is `export` for a folder that `fid` may write to, and `import` for one that it may only read. Projects are created in an `export` folder.
+- `kind` is `export` for a folder that `fid` may write to, and `import` for one that it may only read. Projects are created in an `export` folder. Files that you import, such as scans and CAD models, are read from an `import` folder: `root:in/<file>`. One folder does not serve both, so approve two if you want to import.
 - `path` is the full path of a folder that exists.
 
-If the file exists already, add your folder to its list.
+If the file exists already, add your folders to its list.
 
 `fid` uses the file only if nobody but an administrator can change it, and says so if that is not the case. No `fid` command changes this setting, so whoever can only run commands of `fid`, such as an agent that is connected to it, cannot approve a folder.
 
@@ -157,3 +158,19 @@ If that computer no longer exists, if it is this one under an older name, or if 
 4. Run `fid journal verify-chain` for the project.
 
 **Keep projects on a local disk of one computer.** `fid` does not write to a project on a network drive that it recognises. It does not recognise every kind; for some it says, once per project, that it does not know the drive. It cannot recognise a folder that a program such as Dropbox, OneDrive or Syncthing keeps the same on several computers. The lock does not reach the other computers there, so two of them can write at the same time and damage the project. If you use such a folder, only one computer may use the project, and only after the folder has finished copying. To pass a project on, close it and copy its folder.
+
+## 7. If a project does not open
+
+`fid` names the cause, and it does not change the folder. Keep the folder as it is until you know the cause: also a file that looks left over can belong to the project.
+
+| The message contains | What it means | What to do |
+|---|---|---|
+| `not_a_project` | The folder has neither a file `format` nor a `project.db`. | Check the name of the folder. If the message names a folder `blobs`, a project may not have been copied completely: copy it again. |
+| `not_permitted` | The operating system does not let you open the part that the message names. The project itself may be sound. | Ask the owner of the folder for access. |
+| `part_missing` | A part of the project is not there, or `project.db` is empty. | If the project is still being copied, wait. If not, copy the whole project again. |
+| `format_invalid` | Another program changed the file `format`. | Copy the file `format` again from where the project came from. |
+| `leftover_journal` | Another program wrote to the database, or was interrupted while it did. Whether the project is damaged is not known. | Close that program and keep the file with the project. Use an earlier copy of the project. If there is none, copy the folder, let that program repair the copy, and run `fid journal verify-chain` for it. |
+| `read_only_unavailable` | You may read the project but not write in its folder, and reading needs a small file there. | Copy the project to a folder of your own. |
+| `schema_invalid` | `fid` read the database, and it is damaged, was changed by another program or was not copied completely. | Copy the whole project again, or use an earlier copy. |
+
+The empty folders `tmp` and `kernels` may be missing after a copy. `fid` makes them again when it opens the project for writing. It says so for `kernels`: this version puts nothing there, but if a later version did, those files are missing after the copy.
