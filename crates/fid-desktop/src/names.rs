@@ -29,6 +29,7 @@ pub(crate) fn doubt(code: &str) -> &'static str {
         "coarse_alignment" => "desktop.doubt.coarse",
         "poor_fit" => "desktop.doubt.poor_fit",
         "actual_not_an_input" => "desktop.doubt.other_scan",
+        "fits_another_way" => "desktop.doubt.another_way",
         "alignment_without_inputs" => "desktop.doubt.no_scan",
         _ => "desktop.doubt.other",
     }

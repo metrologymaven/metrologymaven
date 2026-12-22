@@ -82,6 +82,7 @@
     "desktop.done": "{name}: {result} (whole answer in Details)",
     "desktop.done_part": "{name}: {result} (the beginning of the answer is in Details; the command line gives all of it)",
     "desktop.done_plain": "{name}: done",
+    "desktop.doubt.another_way": "the part also fits its target in another position",
     "desktop.doubt.coarse": "it is only a rough one",
     "desktop.doubt.no_scan": "it was typed in, so nothing shows that it belongs to this scan",
     "desktop.doubt.none": "none recorded",
