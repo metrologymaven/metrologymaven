@@ -115,6 +115,11 @@ fn freshly_imported_meshes_are_merged_and_the_merge_survives_a_reopen() {
     drop(t);
     let mut t = session(&base, OpenMode::Write);
     assert_eq!(commit(&mut t, "mesh.merge_meshes@1", &[("meshes", ids)]), result);
-    commit(&mut t, "mesh.check_defects@1", &[("mesh", merged)]);
-    assert!(journal_headers(&dir).len() >= 3);
+    // The merged mesh is there to be read after the reopen.
+    let checked = send(&mut t, "mesh.check_defects@1", obj(&[("mesh", merged)]));
+    assert_eq!(checked.outcome, Outcome::Computed);
+    let V::Arr(inputs) = at(at(&result, "report"), "inputs") else { panic!() };
+    assert!(inputs.len() == 2 && inputs.iter().all(|m| at(m, "triangles") == &V::Num(12.)));
+    // The merge and its repeat; reading is not journalled.
+    assert_eq!(journal_headers(&dir).len(), 2);
 }
