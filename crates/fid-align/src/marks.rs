@@ -69,7 +69,8 @@ impl Workspace {
         let parent = f.frame.parent.filter(|p| *p != tree.world()).map(|p| Uuid::from_bytes(p.to_bytes()));
         let state = f.source.as_ref().map(|s| match self.model.get(&s.id) {
             None => "deleted",
-            Some(a) if a.digest() != s.digest => "changed",
+            // Also when a parent of it has moved.
+            Some(_) if !self.lineage.has_taken(key, &self.contents_of(s.id)) => "changed",
             Some(_) => "current",
         });
         let mut row = self.frame_marks(key);

@@ -17,7 +17,7 @@ determinism: D0
 cli: [fid align adopt-alignment]
 mcp: [align_adopt_alignment]
 journal: [align.adopt_alignment@1]
-updated: 2026-11-16
+updated: 2026-12-22
 ---
 
 # ALN.MODEL.ADOPT: Agent provenance and human adoption of alignments
@@ -88,6 +88,8 @@ Implements CONSTITUTION C5 for alignments: an alignment created or changed by an
   - An adoption takes over what went into the content, so an alignment below a deleted proposal can be released again. It clears no bad status, and nothing of a parent that is still there. A frame made from a proposal that is deleted has to be made again.
   - A change by a person also ends an adoption: it was for another digest. What a person made returns to `human` then, and what an agent made to `proposed`. REQ-002 and REQ-007 do not say this.
   - `not_converged`, `ambiguous` and `failed` keep blocking when the alignment becomes `outdated`. `outdated` alone does not block, as REQ-003 lists the states.
+  - A block names the alignment and whether it is about the content it has now (`current`). One about an earlier content goes when what was made from that is made again or adopted itself.
+  - **Frames have no provenance.** The Scope says "every `align.*` W2 command", but the requirements speak of alignments only. A nested frame that an agent creates below an alignment of a person blocks nothing, and neither does what is locked in it. This needs a decision before a release command relies on the query.
   - An unknown element is `not_found`, not an empty list. So is a result that was evaluated in no alignment: the release command has to know that case.
   - Re-parentings and deletions of older projects name no caller. What an agent changed there still shows as `human`.
   - `recompute` is not journaled yet. An adoption of a recomputed content needs that first.

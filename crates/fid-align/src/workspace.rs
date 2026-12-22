@@ -431,9 +431,12 @@ impl Workspace {
             to_parent: local,
         };
         tree.insert(f.clone()).map_err(|_| EditError::new("invalid_frame"))?;
-        // A snapshot has what the source was then, whatever becomes of that.
-        let from = source.as_ref().map(|s| self.contents_of(s.id)).unwrap_or_default();
-        self.lineage.take(key, from);
+        // A snapshot has what the source was then, whatever becomes of that. Its transform is relative to the
+        // owner, so that it has what that was then as well.
+        for k in source.iter().map(|s| s.id).chain(owner.filter(|_| source.is_some())) {
+            let from = self.contents_of(k);
+            self.lineage.take(key, from);
+        }
         self.set_edges(key, owner)?;
         self.frames.insert(key, NamedFrame { frame: f, source, doubt: Doubt::default() });
         Ok(obj([

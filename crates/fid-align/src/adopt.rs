@@ -47,6 +47,10 @@ pub struct Blocker {
     pub alignment: Uuid,
     /// Nobody has adopted a content of it that went into the element.
     pub proposed: bool,
+    /// The block is about the content that the alignment has now. Otherwise it is about an earlier one, and
+    /// adopting the alignment does not clear it: what was made from that content has to be made again, or be
+    /// adopted itself.
+    pub current: bool,
     /// `not_converged`, `ambiguous` or `failed`.
     pub status: Option<AlignmentStatus>,
 }
@@ -154,10 +158,10 @@ impl Workspace {
         }
         let state = if agent.is_none() && own { ProvenanceState::Human } else { ProvenanceState::Proposed };
         self.set_state(key, agent, state)?;
-        self.remade(key, before, more, false);
+        self.remade(key, before, more);
         if state == ProvenanceState::Human && self.gives_unadopted(key) {
             self.set_state(key, None, ProvenanceState::Proposed)?;
-            self.remade(key, before, more, false);
+            self.remade(key, before, more);
         }
         Ok(())
     }

@@ -122,11 +122,12 @@ impl Place {
     }
 }
 
+/// The parameters that name a frame for locks or a working plane.
+const LOCK_FRAMES: [&str; 3] = ["lock_frame", "working_plane", "rps_frame"];
+
 /// The frame a call names for its locks or its working plane, in `tree`.
 fn named_frame(p: &Fields, tree: &FrameTree) -> R<Option<FrameId>> {
-    let Some(name) =
-        ["lock_frame", "working_plane", "rps_frame"].iter().find_map(|k| p.get(*k)).map(string).transpose()?
-    else {
+    let Some(name) = LOCK_FRAMES.iter().find_map(|k| p.get(*k)).map(string).transpose()? else {
         return Ok(None);
     };
     tree.find_by_name(name).map(Some).ok_or_else(|| EditError::with("frame_not_found", text(name)))
@@ -308,6 +309,16 @@ impl Workspace {
         key.map(|k| crate::compose_to_root(&self.model, k)).transpose().map_err(|e| EditError::new(e.code()))
     }
 
+    /// The frame a call names for its locks, and its place. The tree is built only when there is a name.
+    fn lock_frame_of(&self, p: &Fields) -> R<Option<(Uuid, Transform)>> {
+        if !LOCK_FRAMES.iter().any(|k| p.contains_key(*k)) {
+            return Ok(None);
+        }
+        let tree = self.tree()?;
+        let frame = named_frame(p, &tree)?.map(|f| Uuid::from_bytes(f.to_bytes()));
+        Ok(frame.zip(lock_frame(p, &tree)?))
+    }
+
     /// The doubt about the frame a call names for its locks. An alignment behind it that is not `ok` makes
     /// the frame as unusable as it would be as a parent.
     fn lock_frame_doubt(&self, frame: Option<Uuid>) -> R<Doubt> {
@@ -336,8 +347,9 @@ impl Workspace {
         let V::Obj(p) = params else { return Err(invalid()) };
         let above = optional(p.get("parent"))?;
         let parent = above.map(|k| usable_parent(&self.model, &self.edges, k)).transpose().map_err(aligned)?;
-        let place = Place { parent: self.composed(above)?, lock: lock_frame(p, &self.tree()?)? };
-        let lock = named_frame(p, &self.tree()?)?.map(|f| Uuid::from_bytes(f.to_bytes()));
+        let lock = self.lock_frame_of(p)?;
+        let place = Place { parent: self.composed(above)?, lock: lock.map(|l| l.1) };
+        let lock = lock.map(|l| l.0);
         let doubt = self.lock_frame_doubt(lock)?;
         let solved = solve(command, &Call { p, sources, place })?;
         let report = report_reference(&solved.report, solved.diagnostics.as_ref());
@@ -447,7 +459,7 @@ impl Workspace {
         stage.recipes.insert(key, Recipe { command: command.into(), params: p.clone(), place });
         stage.runs.insert(key, (command.into(), p.clone(), field(&o, "result")?.clone()));
         // The frame has its name still: this is where the run was in the journal.
-        let lock = named_frame(p, &self.tree()?)?.map(|f| Uuid::from_bytes(f.to_bytes()));
+        let lock = self.lock_frame_of(p)?.map(|l| l.0);
         stage.made(key, lock);
         stage.journal.push(event.to_vec());
         *self = stage;
@@ -636,7 +648,9 @@ impl Workspace {
         for item in &entry.items {
             if let Some(before) = self.model.get(&item.id).map(Alignment::digest) {
                 stage.changed(item.id, None, before, None)?;
-                stage.remade(item.id, before, None, true);
+                let params = stage.runs.get(&item.id).map(|r| r.1.clone()).unwrap_or_default();
+                let lock = stage.lock_frame_of(&params)?.map(|l| l.0);
+                stage.made(item.id, lock);
             }
             let state = match item.status {
                 AlignmentStatus::Failed => ElementState::Failed,

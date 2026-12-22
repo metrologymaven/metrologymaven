@@ -36,8 +36,29 @@ impl Lineage {
         self.taken.entry(key).or_default().extend(from);
     }
 
-    /// What blocks the contents in `from`, by alignment. A content nobody recorded blocks.
-    fn blockers(&self, from: impl IntoIterator<Item = Version>, out: &mut BTreeMap<Uuid, Blocker>) {
+    /// What `key` was made from has `contents`, and more came in since where that is not all of them.
+    pub fn has_taken(&self, key: Uuid, contents: &BTreeSet<Version>) -> bool {
+        self.taken.get(&key).is_some_and(|t| contents.is_subset(t))
+    }
+
+    /// Records a content. One that a person accepted stays so when the alignment comes back to it: what was
+    /// made from it is not in doubt. Whether the alignment itself is a proposal, its element says.
+    fn put(&mut self, v: Version, mut c: Content) {
+        if let Some(old) = self.contents.get(&v) {
+            c.accepted |= old.accepted;
+            c.adopted |= old.adopted;
+        }
+        self.contents.insert(v, c);
+    }
+
+    /// What blocks the contents in `from`, by alignment. A content nobody recorded blocks. `now` tells whether
+    /// an alignment has a content at present.
+    fn blockers(
+        &self,
+        from: impl IntoIterator<Item = Version>,
+        now: impl Fn(&Version) -> bool,
+        out: &mut BTreeMap<Uuid, Blocker>,
+    ) {
         let mut next: Vec<(Version, bool)> = from.into_iter().map(|v| (v, false)).collect();
         let mut seen = BTreeSet::new();
         while let Some((v, covered)) = next.pop() {
@@ -48,7 +69,9 @@ impl Lineage {
             let c = self.contents.get(&v).unwrap_or(&none);
             let proposed = !covered && !c.accepted;
             if proposed || c.status.is_some() {
-                let b = out.entry(v.0).or_insert(Blocker { alignment: v.0, proposed: false, status: None });
+                let none = Blocker { alignment: v.0, proposed: false, current: false, status: None };
+                let b = out.entry(v.0).or_insert(none);
+                b.current |= now(&v);
                 b.proposed |= proposed;
                 b.status = b.status.or(c.status);
             }
@@ -80,8 +103,8 @@ impl Workspace {
         out
     }
 
-    /// The content that `key` has from its solver. What went into it is `lock`, the frame that its locks are
-    /// named in, and the parent, unless the transform was stated and not solved.
+    /// The content that `key` has from its solver, also when that ran again. What went into it are its inputs,
+    /// `lock`, the frame that its locks are named in, and the parent, unless the transform was stated.
     pub(crate) fn made(&mut self, key: Uuid, lock: Option<Uuid>) {
         let Some((a, version)) = self.model.get(&key).zip(self.version(key)) else { return };
         let stated = self.runs.get(&key).is_some_and(|r| r.0 == crate::SET_MATRIX);
@@ -92,20 +115,19 @@ impl Workspace {
             behind: BTreeSet::new(),
         };
         let from = lock.into_iter().chain(a.parent().map(|p| p.id).filter(|_| !stated));
-        let behind = from.flat_map(|k| self.contents_of(k)).collect();
-        self.lineage.contents.insert(version, Content { behind, ..content });
+        let behind = from.chain(a.inputs().iter().map(|i| i.id)).flat_map(|k| self.contents_of(k)).collect();
+        self.lineage.put(version, Content { behind, ..content });
     }
 
-    /// `key` had the content `before`. It was edited, by which `more` went into it, or solved again.
-    pub(crate) fn remade(&mut self, key: Uuid, before: Digest, more: Option<Version>, solved: bool) {
+    /// `key` had the content `before` and was edited, by which `more` went into it.
+    pub(crate) fn remade(&mut self, key: Uuid, before: Digest, more: Option<Version>) {
         let Some((a, version)) = self.model.get(&key).zip(self.version(key)) else { return };
         let old = self.lineage.contents.get(&(key, before)).cloned().unwrap_or_default();
         let mut behind = old.behind;
         behind.extend(more);
-        let status = if solved { bad(a.status()) } else { old.status };
         let accepted = a.provenance().state() != ProvenanceState::Proposed;
         let adopted = a.provenance().state() == ProvenanceState::Adopted;
-        self.lineage.contents.insert(version, Content { accepted, adopted, status, behind });
+        self.lineage.put(version, Content { accepted, adopted, status: old.status, behind });
     }
 
     /// A person adopted the content that `key` has.
@@ -118,7 +140,7 @@ impl Workspace {
     /// Whether something nobody adopted went into the content of `key` or is that content.
     pub(crate) fn gives_unadopted(&self, key: Uuid) -> bool {
         let mut found = BTreeMap::new();
-        self.lineage.blockers(self.version(key), &mut found);
+        self.lineage.blockers(self.version(key), |_| true, &mut found);
         found.values().any(|b| b.proposed)
     }
 
@@ -133,7 +155,15 @@ impl Workspace {
             }
         }
         let mut out = BTreeMap::new();
-        self.lineage.blockers(from, &mut out);
+        self.lineage.blockers(from, |v| self.version(v.0) == Some(*v), &mut out);
+        // An agent that leaves a content as it was still proposes it (REQ-007).
+        for a in seen.iter().filter_map(|k| self.model.get(k)) {
+            if a.provenance().state() == ProvenanceState::Proposed {
+                let none = Blocker { alignment: a.id(), proposed: true, current: true, status: None };
+                let b = out.entry(a.id()).or_insert(none);
+                (b.proposed, b.current) = (true, true);
+            }
+        }
         out
     }
 }

@@ -358,3 +358,90 @@ fn unrelated_frames_do_not_slow_a_deletion() {
     assert!(took.as_millis() < 500, "{took:?}");
     eprintln!("300 frames: {took:?}");
 }
+
+/// A snapshot is stored relative to its owner, so that what the owner was then is in it too.
+#[test]
+fn a_snapshot_has_what_its_owner_was() {
+    let mut w = Workspace::default();
+    matrix(&mut w, 1, None, AGENT);
+    matrix(&mut w, 2, Some(1), PERSON);
+    matrix(&mut w, 3, None, PERSON);
+    let how = r#""mode":"from_alignment","source":"{s}","parent_alignment":"{p}""#;
+    frame(&mut w, 0x20, &how.replace("{s}", &key(3).to_string()).replace("{p}", &key(2).to_string()));
+    assert_eq!(blocks(&w, 0x20), [key(1)]);
+    put(&mut w, 2, "root", &PERSON);
+    assert_eq!(blocks(&w, 0x20), [key(1)], "the inverse of the proposal is in the frame");
+    replays(&w);
+}
+
+/// An agent that moves an alignment away and back proposes it, but puts nothing in doubt that was made from
+/// the content a person stands behind.
+#[test]
+fn a_content_that_a_person_accepted_stays_accepted() {
+    let mut w = Workspace::default();
+    matrix(&mut w, 1, None, PERSON);
+    matrix(&mut w, 2, None, PERSON);
+    snapshot(&mut w, 0x20, 1);
+    w.add_result(key(0x31), key(1)).unwrap();
+    put(&mut w, 1, &key(2).to_string(), &AGENT);
+    put(&mut w, 1, "root", &AGENT);
+    let found = w.release_block(key(1)).unwrap();
+    assert_eq!((found[0].proposed, found[0].current), (true, true));
+    assert_eq!((blocks(&w, 0x20), blocks(&w, 0x31)), (vec![], vec![key(1)]));
+    // Deleted, the alignment blocks nothing: its last content was that person's.
+    delete(&mut w, 1, "re_parent", Some(&AGENT));
+    assert_eq!((blocks(&w, 0x20), blocks(&w, 0x31)), (vec![], vec![]));
+}
+
+/// A block about an earlier content says so: adopting the alignment again does not clear it.
+#[test]
+fn a_block_says_which_content_it_is_about() {
+    let mut w = chain();
+    snapshot(&mut w, 0x20, 3);
+    assert!(w.release_block(key(0x20)).unwrap()[0].current);
+    put(&mut w, 3, "root", &AGENT);
+    let p = adoption(&w, 3);
+    w.adopt(&p, &PERSON, AT).unwrap();
+    let found = w.release_block(key(0x20)).unwrap();
+    assert_eq!((found.len(), found[0].alignment, found[0].current), (1, key(3), false));
+}
+
+/// What was evaluated in a proposal and then used as an input goes along.
+#[test]
+fn an_input_brings_what_it_was_evaluated_in() {
+    let mut w = chain();
+    let measured = |n: usize| format!(r#"{{"element":"{}","index":{n}}}"#, key(0x13));
+    let nominal = [[0, 0, 0], [1, 0, 0], [0, 1, 0]];
+    let pairs: Vec<_> = nominal
+        .iter()
+        .enumerate()
+        .map(|(n, p)| format!(r#"{{"measured":{},"reference":{p:?}}}"#, measured(n)))
+        .collect();
+    let points = nominal.map(|p| p.map(f64::from));
+    let points = fid_geo_types::PointSet::from_points(fid_geo_types::FrameRef::from_bytes([0; 16]), &points).unwrap();
+    let mut sources = Sources::default();
+    let cloud = fid_align::rps_run::Cloud { digest: fid_geo_types::digest_point_set(&points).into(), points };
+    sources.points.insert(key(0x13), std::sync::Arc::new(cloud));
+    let run = json(&format!(r#"{{"pairs":[{}]}}"#, pairs.join(",")));
+    w.run_solver(fid_align::runs::PICK_PAIRS, Some(key(5)), &run, &sources, PERSON).unwrap();
+    snapshot(&mut w, 0x20, 5);
+    assert_eq!((blocks(&w, 5), blocks(&w, 0x20)), (vec![key(3)], vec![key(3)]));
+}
+
+/// A list of frames says `changed` also when a parent of the source has moved.
+#[test]
+fn a_frame_says_that_its_source_has_moved() {
+    let mut w = chain();
+    snapshot(&mut w, 0x20, 2);
+    let state = |w: &Workspace| {
+        let V::Obj(o) = w.list_frames(&json("{}")).unwrap() else { panic!() };
+        let V::Arr(rows) = &o["frames"] else { panic!() };
+        let V::Obj(row) = &rows[0] else { panic!() };
+        row["source_state"].clone()
+    };
+    assert_eq!(state(&w), V::Str("current".into()));
+    put(&mut w, 1, "root", &PERSON);
+    assert_eq!(state(&w), V::Str("changed".into()));
+    delete(&mut w, 2, "re_parent", Some(&PERSON));
+    assert_eq!(state(&w), V::Str("deleted".into()));
+}
