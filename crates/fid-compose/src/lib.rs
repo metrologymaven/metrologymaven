@@ -25,6 +25,7 @@
 mod cli;
 mod compose;
 mod decisions;
+pub mod doctor;
 mod host;
 pub mod inspection;
 mod interop;

@@ -189,6 +189,34 @@ fn ac1_tracked_list_is_what_git_reports() {
     assert_eq!(from_git.paths().count(), tracked_list().len());
 }
 
+/// The error says what Git said, and a partial clone is
+/// listed with every Git. One that cannot be told not to fetch refuses other transports.
+#[cfg(not(target_os = "wasi"))]
+#[test]
+fn a_git_failure_names_its_cause() {
+    use fid_manifest_gen::implclosure::git_tracked_files;
+    let dir = std::env::temp_dir().join(format!("fid-implclosure-git-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let e = git_tracked_files(&dir).unwrap_err();
+    assert!(e.code() == "git" && e.to_string().contains("not a git repository"), "{e}");
+
+    let git = |args: &[&str]| std::process::Command::new("git").arg("-C").arg(&dir).args(args).output().unwrap();
+    assert!(git(&["init", "-q"]).status.success());
+    assert_eq!(git_tracked_files(&dir).unwrap().paths().count(), 0);
+    assert!(git(&["config", "remote.origin.promisor", "true"]).status.success());
+    assert_eq!(git_tracked_files(&dir).unwrap().paths().count(), 0);
+    assert!(git(&["config", "protocol.other.allow", "always"]).status.success());
+    let listed = git_tracked_files(&dir);
+    if git(&["--no-lazy-fetch", "version"]).status.success() {
+        assert_eq!(listed.unwrap().paths().count(), 0);
+    } else {
+        let e = listed.unwrap_err().to_string();
+        assert!(e.contains("protocol.other.allow of the repository needs git 2.44"), "{e}");
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn ac1_algorithm_order_and_repeats_do_not_matter() {
     let mut inp = inputs("inputs.json");

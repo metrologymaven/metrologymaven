@@ -9,6 +9,7 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
+built_in: [fid-xtask]
 satisfies: [REQ-ECO.REL.PROC-004, REQ-ECO.REL.PROC-005]
 covers: []
 depends_on: [ECO.REL.PROC.VERSION]

@@ -318,8 +318,10 @@ python fixtures/pkg/make_golden.py --check
 python fixtures/pkg/make_reader_fixtures.py --check
 python fixtures/plat/bench/make_expected.py --check
 python fixtures/plat/deploy/make_expected.py --check
+python fixtures/plat/deploy/update/make_fixtures.py --check
 python fixtures/plat/doctor/lookup/make_cases.py --check
 python fixtures/plat/doctor/make_fixtures.py --check
+python fixtures/plat/doctor/make_install.py --check
 python fixtures/plat/doctor/report/check_report_schema.py
 python fixtures/plat/doctor/report/make_report.py --check
 python fixtures/plat/gpu/make_notice_fixtures.py --check
@@ -342,6 +344,7 @@ python fixtures/qual/evid/assemble/make_fixtures.py --check
 python fixtures/qual/evid/layout/make_fixtures.py --check
 python fixtures/qual/iqoq/golden/make_fixtures.py --check
 python fixtures/qual/iqoq/records/make_fixtures.py --check
+python fixtures/qual/sbom/complete/make_fixtures.py --check
 python fixtures/qual/sbom/scan/make_fixtures.py --check
 python fixtures/qual/sbom/vex/make_fixtures.py --check
 python fixtures/qual/threat/reg/make_fixtures.py --check
@@ -365,8 +368,10 @@ python fixtures/rdl/tracim/arch/make_fixtures.py --check
 python fixtures/rdl/tracim/mock/make_fixtures.py --check
 python fixtures/rec/adopt/make_fixtures.py --check
 python fixtures/rec/life/make_fixtures.py --check
+python fixtures/rel/channel/make_fixtures.py --check
 python fixtures/rel/gates/make_fixtures.py --check
 python fixtures/rel/guide/make_fixtures.py --check
+python fixtures/rel/notices/make_fixtures.py --check
 python fixtures/rel/runbook/make_fixtures.py --check
 python fixtures/rel/sbom/make_fixtures.py --check
 python fixtures/replay/compare/make_cases.py --check

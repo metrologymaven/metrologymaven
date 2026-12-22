@@ -66,11 +66,11 @@ impl Handler for Read {
     }
 }
 
-fn failed(e: &dyn fmt::Display) -> BusError {
+pub(crate) fn failed(e: &dyn fmt::Display) -> BusError {
     BusError::Internal(InternalReason::HandlerFailed, Detail::new(&e.to_string()))
 }
 
-fn bad_params(e: &dyn fmt::Display) -> BusError {
+pub(crate) fn bad_params(e: &dyn fmt::Display) -> BusError {
     BusError::Validation(ValidationReason::Schema, Detail::new(&e.to_string()))
 }
 

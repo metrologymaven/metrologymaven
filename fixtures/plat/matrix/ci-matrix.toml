@@ -1,0 +1,57 @@
+# Matrix of the PLAT.MATRIX.CI tests: 3 Tier 1 rows, 2 Tier 2 rows and 1 Tier 3 row at P1a.
+# (valid.toml, which that node's AC-1 names, holds other rows; PLAT.MATRIX.FILE's tests pin it.)
+schema_version = 1
+
+[[row]]
+os = "windows"
+version_min = "10.0.22000"
+version_max = "10.0.27000"
+arch = "x86_64"
+tier = "tier1"
+since_phase = "P1a"
+notes = "fixture"
+
+[[row]]
+os = "ubuntu"
+version_min = "24.04"
+version_max = "24.05"
+arch = "x86_64"
+tier = "tier1"
+since_phase = "P1a"
+notes = "fixture"
+
+[[row]]
+os = "macos"
+version_min = "15"
+version_max = "16"
+arch = "aarch64"
+tier = "tier1"
+since_phase = "P1a"
+notes = "fixture"
+
+[[row]]
+os = "ubuntu"
+version_min = "24.04"
+version_max = "24.05"
+arch = "aarch64"
+tier = "tier2"
+since_phase = "P1a"
+notes = "fixture"
+
+[[row]]
+os = "ubuntu"
+version_min = "26.04"
+version_max = "26.05"
+arch = "aarch64"
+tier = "tier2"
+since_phase = "P1a"
+notes = "fixture"
+
+[[row]]
+os = "windows"
+version_min = "10.0.22000"
+version_max = "10.0.27000"
+arch = "aarch64"
+tier = "tier3"
+since_phase = "P1a"
+notes = "fixture"

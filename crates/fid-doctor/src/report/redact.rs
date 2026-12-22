@@ -214,7 +214,7 @@ fn command_host(program: &str) -> Option<String> {
 
 /// The host names the OS reports besides the environment.
 #[cfg(windows)]
-fn os_host_names() -> Vec<String> {
+pub(crate) fn os_host_names() -> Vec<String> {
     // `hostname.exe` prints the DNS host name, which may be longer than the 15-character
     // NetBIOS `COMPUTERNAME`. Called by absolute path, not through `PATH`.
     let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
@@ -223,7 +223,7 @@ fn os_host_names() -> Vec<String> {
 
 /// The host names the OS reports besides the environment.
 #[cfg(not(windows))]
-fn os_host_names() -> Vec<String> {
+pub(crate) fn os_host_names() -> Vec<String> {
     use std::io::Read;
     let read_small = |path: &str| -> Option<String> {
         let f = std::fs::File::open(path).ok()?;
