@@ -49,6 +49,7 @@ use fid_geo_cmd::given::{self, POINT_SET_CREATED, POINT_SET_VALUE_KIND};
 use fid_journal::branch::BranchName;
 use fid_journal::branch::Branches;
 use fid_journal::diff::{diff_store, BranchDiff, DiffError, DiffOptions};
+use fid_journal::promote::{Mode, PromoEvent, BRANCH_PROMOTED, PROTECTED_BRANCH_PROMOTED};
 use fid_journal::stream::{format_utc, ActivityLog, ActivityLogConfig, Streams};
 use fid_journal::undo::{head_path, undo_store, UndoError, UndoTree, HEAD_MOVED};
 use fid_journal::verify::{list_store, verify_store, ListPage, ListQuery, ReadError, VerifyOptions, VerifyReport};
@@ -770,11 +771,15 @@ fn namespace_of(store: &Store, identified: bool) -> Result<Uuid, BusError> {
 }
 
 /// The payload digests of the commands that lead to the head of `branch`, in their order. Without
-/// a moved head they are all commands of the branch. Nothing is verified here: a damaged journal
+/// a moved head or a promotion they are all commands of the branch. Nothing is verified here: a damaged journal
 /// still opens for reading, so that `journal.verify_chain@1` can name the damage.
 fn head_payloads(store: &Store, branch: &str) -> Result<Vec<(String, String)>, BusError> {
     let moved = store.read(|conn| {
-        let mut st = conn.prepare("SELECT 1 FROM entries WHERE stream = ?1 AND branch = ?2 AND kind = 'head_move'")?;
+        // An entry of a promotion follows the entries of another branch.
+        let mut st = conn.prepare(
+            "SELECT 1 FROM entries WHERE stream = ?1 AND branch = ?2 AND (kind = 'head_move' OR (kind = 'command' \
+             AND instr(header, CAST('\"id\":\"journal.promote_' AS BLOB)) > 0))",
+        )?;
         st.exists([RECORD_STREAM, branch])
     });
     if !moved.map_err(storage)? {
@@ -1258,6 +1263,21 @@ impl Past {
         folded.held(self.namespace, Arc::clone(&self.base))
     }
 
+    /// The project after `event` on the working branch, if that is a promotion: what its source is at
+    /// the head that was approved.
+    fn promoted(&self, event: &Event) -> Result<Option<Held>, BusError> {
+        let kind = event.type_id().as_str();
+        if ![BRANCH_PROMOTED, PROTECTED_BRANCH_PROMOTED].contains(&kind) {
+            return Ok(None);
+        }
+        match PromoEvent::from_parts(kind, event.body()).map_err(|e| invariant(&e.detail()))? {
+            PromoEvent::Promoted(p) if p.mode == Mode::FastForward => {
+                self.at(&Digest(p.binding.source_head.to_bytes())).map(Some)
+            }
+            _ => Err(invariant("only a fast-forward promotion can be applied to the project state")),
+        }
+    }
+
     /// The project after the move `from` one state `to` another on `branch`, read again from the
     /// first command on. The caller holds the commit lock, so the journal stands still.
     fn after(&self, branch: &str, from: &Digest, to: &Digest) -> Result<Held, BusError> {
@@ -1309,6 +1329,21 @@ impl ProjectState {
         Ok(None)
     }
 
+    /// `before` after a commit of `events` on `branch`.
+    fn after(&self, before: &Held, branch: &str, events: &[Event]) -> Result<Held, BusError> {
+        if let ([event], Some(past)) = (events, &self.past) {
+            if let Some(held) = past.promoted(event)? {
+                if branch != self.branch {
+                    return Err(invariant(&format!("a promotion into {branch}, not into {}", self.branch)));
+                }
+                return Ok(held);
+            }
+        }
+        let mut after = before.clone();
+        after.apply(events)?;
+        Ok(after)
+    }
+
     /// The state that a commit on `branch` changes. For an agent branch that is its own state or,
     /// before its first entry, that of the working branch, which it is forked from
     /// (REQ-CORE.BUS.ROUTE-001). Nothing could judge a commit that changes any other branch.
@@ -1337,6 +1372,7 @@ fn state_events() -> Watch {
         .chain(TREE_EVENTS)
         .chain(fid_construct_cmd::EVENTS)
         .chain(crate::interop::IMPORTS)
+        .chain([BRANCH_PROMOTED, PROTECTED_BRANCH_PROMOTED])
         .chain(UNFOLDED_EVENTS);
     Watch::Effects(kinds.map(str::to_string).collect())
 }
@@ -1349,8 +1385,7 @@ impl OutputSource for ProjectState {
             return Ok(Vec::new());
         }
         let before = self.base_of(&*self.cell.lock().map_err(|_| poisoned())?, branch)?;
-        let mut after = before.clone();
-        after.apply(events)?;
+        let after = self.after(&before, branch, events)?;
         let mut outputs = after.changed_from(&before)?;
         for event in events.iter().filter(|e| e.type_id().as_str() == "ProjectOperation") {
             let CValue::Obj(m) = event.body() else { continue };
@@ -1517,7 +1552,7 @@ impl StagedFold for StagedState<'_> {
             let past = state.past.as_ref().ok_or_else(|| invariant("the project has no earlier states"))?;
             held = past.after(&header.branch, &moved.from, &moved.to)?;
         } else {
-            held.apply(events)?;
+            held = state.after(&held, &header.branch, events)?;
             for event in events.iter().filter(|e| PROJECT_OPERATIONS.contains(&e.type_id().as_str())) {
                 without_metadata(event)?;
                 Arc::make_mut(&mut held.operations).push((record.hash(), Arc::new(event.clone())));
@@ -1529,9 +1564,9 @@ impl StagedFold for StagedState<'_> {
             return Ok(());
         }
         self.held = held;
-        if !matches!(&header.body, HeaderBody::HeadMove(_))
-            && !events.iter().any(|e| matches!(e.type_id().as_str(), "ViewportLayoutSet" | "NamedViewRestored"))
-        {
+        let layout =
+            |e: &Event| matches!(e.type_id().as_str(), "ViewportLayoutSet" | "NamedViewRestored" | BRANCH_PROMOTED);
+        if !matches!(&header.body, HeaderBody::HeadMove(_)) && !events.iter().any(layout) {
             return Ok(());
         }
         // Keep only viewports that survive every layout in this commit.

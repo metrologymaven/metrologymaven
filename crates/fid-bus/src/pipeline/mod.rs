@@ -110,6 +110,7 @@ mod head_move;
 mod hooks;
 mod jobs;
 mod outputs;
+mod promote;
 mod rebuild;
 
 pub use egress::{EgressConfig, HandshakeHostsSource};
@@ -1443,6 +1444,9 @@ impl BusHandle {
         if let Some(moved) = head_move::move_of(events, branch)? {
             draft.logical_parent = Some(moved.to);
             draft.body = DraftBody::HeadMove(moved);
+        }
+        if let Some(source_head) = promote::source_of(events, branch)? {
+            draft.logical_parent = Some(source_head);
         }
         if let (DraftBody::Command(cmd), Some(source)) = (&mut draft.body, &self.outputs) {
             cmd.outputs = outputs::checked(source.outputs(branch, events)?)?;

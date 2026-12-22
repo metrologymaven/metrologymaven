@@ -14,7 +14,7 @@
 
 use fid_bus::error::{BusError, Detail, InternalReason, PreconditionReason};
 use fid_bus::handler::{Event, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams};
-use fid_journal_cmd::{BranchSource, DiffSource, HistorySource, UndoSource};
+use fid_journal_cmd::{BranchSource, DiffSource, HistorySource, PromoteWiring, UndoSource};
 use fid_project::Uuid;
 use fid_project_cmd::SharedSource;
 use std::collections::BTreeSet;
@@ -158,10 +158,13 @@ fn project_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusErro
 
 /// `fid-journal`: its branch commands, the diff, the two reads of the whole journal and undo,
 /// whose handlers are in `fid-journal-cmd`.
-/// Promotion and superseding lack their sources.
+/// Promotion has no rebaser and no check of a human assertion yet, so a promotion that is no
+/// fast-forward and one into a protected branch are refused with `capability_missing`. Superseding
+/// lacks its source.
 fn journal_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     fid_journal_cmd::register(set, &parts.branches)?;
     fid_journal_cmd::register_diff(set, &parts.branches, &parts.diffs)?;
+    fid_journal_cmd::register_promote(set, &parts.branches, &parts.diffs, &PromoteWiring::default())?;
     fid_journal_cmd::register_history(set, &parts.history)?;
     fid_journal_cmd::register_undo(set, &parts.undo)
 }
@@ -263,9 +266,6 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("job.list_jobs@1", "no handler in fid-jobs"),
     ("job.show_status@1", "no handler in fid-jobs"),
     ("job.wait_job@1", "no handler in fid-jobs"),
-    ("journal.promote_branch@1", "no promotion adapter yet"),
-    ("journal.promote_protected_branch@1", "no promotion adapter yet"),
-    ("journal.request_promote_branch@1", "no promotion adapter yet"),
     ("journal.supersede_record@1", "no supersession adapter yet"),
     ("mesh.invert_normals@1", "no handler in fid-scan-mesh-cmd"),
     ("migrate.generate_coverage@1", "no handler in fid-mig"),
