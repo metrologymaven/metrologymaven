@@ -513,12 +513,6 @@ mod tests {
             assert!(fold(&mut values, kind, &bad).is_err());
         }
     }
-}
-
-#[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-mod tests {
-    use super::*;
 
     /// An agent learns that a file is not used, and not where a link in its place leads.
     #[test]
