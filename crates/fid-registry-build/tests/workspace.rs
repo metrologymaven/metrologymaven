@@ -91,6 +91,7 @@ fn geo_frame_alone_still_refuses_the_job_kinds() {
         unknown("mesh.cut_plane", "/params_schema/properties/normal/items/x-quantity"),
         unknown("mesh.select_visible", "/params_schema/properties/direction/items/x-quantity"),
         unknown("mesh.polygonize_cloud", "/params_schema/properties/max_invalid_normal_fraction/x-quantity"),
+        unknown("mesh.polygonize_scans", "/params_schema/properties/max_invalid_normal_fraction/x-quantity"),
         unknown("mesh.smooth", "/params_schema/properties/lambda/x-quantity"),
         unknown("mesh.smooth", "/params_schema/properties/mu/x-quantity"),
         unknown("geo.evaluate_curve", "/params_schema/properties/params/items/x-quantity"),

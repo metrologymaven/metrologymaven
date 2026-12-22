@@ -13,6 +13,7 @@ mod poly;
 mod recompute;
 mod record;
 mod repair;
+mod scans;
 mod sect;
 mod select;
 mod thk;
@@ -68,12 +69,15 @@ fn specs() -> impl Iterator<Item = &'static Spec> {
         .chain(decim::SPECS)
         .chain(repair::SPECS)
         .chain(group::SPECS)
+        .chain([&scans::SPEC])
 }
 pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
     specs().map(Spec::definition).collect()
 }
 
-/// Immutable evidence retained on a registered cloud version.
+/// Immutable evidence retained on a registered cloud version. A merge of versions of one registration
+/// keeps it: the marker, whose pose is then that of the first merged version, and the digest of the
+/// merged data in both places.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Registration {
     /// GEO content digest as recorded in the registration report.
@@ -286,6 +290,8 @@ impl Project {
             repair::run(self, spec.id, a)
         } else if group::SPECS.iter().any(|s| s.id == spec.id) {
             group::run(self, spec.id, a)
+        } else if spec.id == scans::SPEC.id {
+            scans::run(self, a)
         } else if spec.id.starts_with("mesh.") {
             mesh::run(self, spec.id, a)
         } else {

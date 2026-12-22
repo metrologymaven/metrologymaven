@@ -107,7 +107,16 @@ pub fn reconstruct_chunks<S: fid_geo_ooc::ChunkStore>(
 
 pub(super) fn run(p: &Project, a: &Args, q: Option<(&dyn TileSource, &dyn Queries)>) -> Result<Pending> {
     let handle = a.id("cloud")?;
-    let cloud = p.cloud(handle)?;
+    let (mesh, rows) = reconstruct(p.cloud(handle)?, a, q)?;
+    Ok(Pending { inputs: vec![handle], outputs: vec![Element::Mesh(Box::new(mesh))], report: rows })
+}
+
+/// The checked mesh of one cloud, and its report. Also the last step of `mesh.polygonize_scans`.
+pub(super) fn reconstruct(
+    cloud: &Cloud,
+    a: &Args,
+    q: Option<(&dyn TileSource, &dyn Queries)>,
+) -> Result<(fid_geo_types::Mesh, CValue)> {
     let c = &cloud.data;
     let max_invalid = a.num("max_invalid_normal_fraction").unwrap_or(0.05);
     let h = a.num("resolution")?;
@@ -189,5 +198,5 @@ pub(super) fn run(p: &Project, a: &Args, q: Option<(&dyn TileSource, &dyn Querie
         ("largest_deviation", CValue::Num(max)),
         ("mesh_quality", summary),
     ]);
-    Ok(Pending { inputs: vec![handle], outputs: vec![Element::Mesh(Box::new(out.mesh))], report })
+    Ok((out.mesh, report))
 }

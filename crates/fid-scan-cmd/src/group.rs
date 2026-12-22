@@ -25,13 +25,13 @@ impl From<MgmtError> for Error {
 }
 
 /// The part of `cloud` at `rows`, with its partial normals.
-fn cut(cloud: &Cloud, rows: &[u64]) -> Result<Element> {
+pub(super) fn cut(cloud: &Cloud, rows: &[u64]) -> Result<Cloud> {
     let mut out = Cloud::new(part(&cloud.data, rows)?);
     if let Some(n) = &cloud.sparse {
         let vectors = rows.iter().map(|&i| n.vectors.get(i as usize).copied().ok_or_else(bad));
         out.sparse = Some(Normals::from_vectors(&out.data, vectors.collect::<Result<_>>()?)?.into());
     }
-    Ok(Element::Cloud(Box::new(out)))
+    Ok(out)
 }
 
 fn split(p: &Project, a: &Args) -> Result<Pending> {
@@ -70,7 +70,8 @@ fn split(p: &Project, a: &Args) -> Result<Pending> {
     if parts.is_empty() || parts.len() > MAX_PARTS {
         return Err(bad());
     }
-    let outputs = parts.iter().map(|(rows, _)| cut(cloud, rows)).collect::<Result<_>>()?;
+    let outputs =
+        parts.iter().map(|(rows, _)| Ok(Element::Cloud(Box::new(cut(cloud, rows)?)))).collect::<Result<_>>()?;
     let report = obj([("clouds", CValue::Arr(parts.into_iter().map(|p| p.1).collect()))]);
     Ok(Pending { inputs, outputs, report })
 }
@@ -117,6 +118,17 @@ pub(super) fn run(p: &Project, id: &str, a: &Args) -> Result<Pending> {
             }
         }
         out.sparse = Some(Normals::from_vectors(&out.data, vectors)?.into());
+    }
+    // Registered scans of one group stay registered to each other.
+    let markers = clouds.iter().map(|c| c.registration.as_ref().map(|r| &r.marker)).collect::<Option<Vec<_>>>();
+    if let Some([first, rest @ ..]) = markers.as_deref() {
+        if rest.iter().all(|m| m.group_id() == first.group_id() && m.report_digest() == first.report_digest()) {
+            out.registration = Some(Registration {
+                input_digest: fid_geo_types::digest_point_cloud(&out.data),
+                source_digest: out.digest(),
+                marker: (*first).clone(),
+            });
+        }
     }
     Ok(Pending { inputs: ids, outputs: vec![Element::Cloud(Box::new(out))], report })
 }
