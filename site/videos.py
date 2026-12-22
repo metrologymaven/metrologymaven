@@ -20,7 +20,8 @@ comparison.
     transcript_sha256 = "..."
     package_sha256 = "..."
 
-and what is still missing. replay.toml records the replay: release, journal_sha256 and
+and what is still missing. `python site/videos.py --due` prints the videos that a build publishes; a deploy
+without any does not need the two programs. replay.toml records the replay: release, journal_sha256 and
 outcome = "IDENTICAL".
 
 Everything is served from this site: no script, no third-party request, no autoplay.
@@ -545,7 +546,19 @@ def stage(videos: list[dict], dist: Path) -> dict[str, str]:
     return sizes
 
 
+def due() -> list[str]:
+    """The videos that this build publishes once their pictures are compared: nothing else is missing."""
+    out = []
+    for f in sorted(VIDEOS.glob("*/video.md")) if VIDEOS.exists() else []:
+        if not missing(f.parent, front(f.read_text(encoding="utf-8"))[0]):
+            out.append(f.parent.name)
+    return out
+
+
 def main(slug: str) -> None:
+    if slug == "--due":
+        print("\n".join(due()))
+        return
     root = VIDEOS / slug
     fields, _ = front((root / "video.md").read_text(encoding="utf-8"))
     print(f'captions_sha256 = "{sha(root / "captions.vtt")}"\ntranscript_sha256 = "{sha(root / "transcript.txt")}"\n'

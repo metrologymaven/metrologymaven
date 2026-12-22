@@ -394,6 +394,15 @@ class Videos(unittest.TestCase):
         for name in videos.CHECKERS:
             self.assertRegex(workflow[:build], rf'echo "{name}=.+" >> "\$GITHUB_ENV"')
 
+    def test_a_deploy_needs_the_programs_only_for_a_released_video(self) -> None:
+        self.assertEqual(videos.due(), [])
+        self.review()
+        self.assertEqual(videos.due(), [self.root.name])
+        # Such a video still stops the build when the programs are not there.
+        workflow = (ROOT / ".github/workflows/site.yml").read_text(encoding="utf-8")
+        self.assertLess(workflow.index("site/videos.py --due"), workflow.index("steps.videos.outputs.compare != 'no'"))
+        self.assertIn('[ "$DEPLOYS" = true ] && [ -z "$due" ]; then compare=no; else compare=yes', workflow)
+
     def without_video(self) -> None:
         """The journal as a build without an encoder writes it: the same frames and no segment."""
         entries = self.entries()[:-1]
