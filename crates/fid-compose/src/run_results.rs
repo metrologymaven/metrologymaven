@@ -1,26 +1,23 @@
 //! The elements with a value in the stage of a program run (decision D-120), for
 //! `program.show_results@1` and for a report that the run writes itself (D-125).
 
+use crate::run_stage::OwnRun;
 use fid_bus::error::BusError;
-use fid_bus::handler::{EntityId, StateView};
+use fid_bus::handler::{EntityId, Event, StateView};
 use fid_canon::CValue;
 use fid_program::binding_to_value;
 use fid_program::interp::links::identities;
 use fid_project::{Element, Tree, Uuid};
 use fid_run::play::results::{Made, Origin};
-use fid_run::RunRecord;
 use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
-/// The elements of `run` in its `stage` at the state `view`, whose element tree is `tree`.
-pub(crate) fn elements(
-    tree: &Tree,
-    view: &dyn StateView,
-    stage: &Uuid,
-    run: &RunRecord,
-) -> Result<Vec<Made>, BusError> {
+/// The elements of `run` in its stage at the state `view`, whose element tree is `tree`.
+pub(crate) fn elements(tree: &Tree, view: &dyn StateView, run: &OwnRun) -> Result<Vec<Made>, BusError> {
+    let stage = &run.stage;
     let mut given = BTreeSet::new();
-    identities(&binding_to_value(run.binding()), &mut given);
+    identities(&binding_to_value(run.record.binding()), &mut given);
     // The values that something has outside the run.
     let outside: BTreeSet<Digest> = tree
         .elements()
@@ -67,11 +64,16 @@ pub(crate) fn elements(
         })
     };
     let mut elements: Vec<Made> = tree.elements().filter_map(made).collect();
-    let known: BTreeSet<String> = elements
+    // Scans are not in the tree: what a step calculated follows from its scans, and one that is older than
+    // the run is of another part, unless the caller named it.
+    let (calculated, older) = scans(view.project_events(), run.before);
+    inputs.extend(calculated);
+    let mut known: BTreeSet<String> = elements
         .iter()
         .filter(|e| e.origin == Origin::Program || (e.origin == Origin::Run && e.same_outside))
         .map(|e| e.element.clone())
         .collect();
+    known.extend(older.difference(&given).cloned());
     // Nothing measured is in what follows from written values, with or without a number given on the way.
     let unmeasured = follow(&inputs, known.iter().cloned().chain(only_numbers(&inputs, &with_number)).collect());
     inputs.retain(|element, _| !with_number.contains(element));
@@ -81,6 +83,26 @@ pub(crate) fn elements(
         e.number_given = !e.same_outside && unmeasured.contains(&e.element);
     }
     Ok(elements)
+}
+
+/// The scans that the events after the first `before` ones made, each with those it was made from, and the
+/// scans that the events before made.
+fn scans(
+    events: &[(fid_canon::Digest, Arc<Event>)],
+    before: usize,
+) -> (BTreeMap<String, Vec<String>>, BTreeSet<String>) {
+    let text = |ids: Vec<Uuid>| ids.iter().map(Uuid::to_string).collect::<Vec<_>>();
+    let made = |e: &Arc<Event>| text(crate::scan::outputs(e.body()));
+    let older = events.iter().take(before).flat_map(|(_, e)| made(e)).collect();
+    let mut own = BTreeMap::new();
+    for (_, e) in events.iter().skip(before) {
+        let (of, made) = (text(crate::scan::worked_on(e.body())), made(e));
+        // A step that makes one scan of each gives them in the order of its scans.
+        let each = of.len() == made.len();
+        let from = |i: usize| if each { of.get(i).into_iter().cloned().collect() } else { of.clone() };
+        own.extend(made.into_iter().enumerate().map(|(i, id)| (id, from(i))));
+    }
+    (own, older)
 }
 
 /// The elements made from nothing but numbers, such as a point given by its coordinates.
@@ -154,6 +176,36 @@ fn without_residuals(value: &CValue) -> CValue {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// What a step calculated from typed points or from an older scan is written too, and so is a feature
+    /// fitted to it. No fit takes such a scan in this version; the first that does must not show it as measured.
+    #[test]
+    fn a_feature_of_an_unmeasured_scan_is_written() {
+        let id = |n: u128| Uuid::from_u128(n).to_string();
+        let event = |params: &str, made: &[u128]| {
+            let made: Vec<String> = made.iter().map(|n| format!(r#"{{"element":"{}"}}"#, id(*n))).collect();
+            let body = format!(
+                r#"{{"domain":"{}","params":{params},"project_outputs":[{}]}}"#,
+                crate::scan::DOMAIN,
+                made.join(",")
+            );
+            let body = fid_canon::parse(body.as_bytes()).unwrap();
+            let kind = fid_bus::handler::EventType::new("ProjectOperation").unwrap();
+            (fid_canon::Digest([0; 32]), Arc::new(Event::new(kind, body)))
+        };
+        let events = [
+            event("{}", &[1]),
+            event(&format!(r#"{{"cloud":"{}"}}"#, id(1)), &[2]),
+            event("{}", &[3]),
+            event(&format!(r#"{{"scans":["{}","{}"]}}"#, id(3), id(2)), &[4, 5]),
+        ];
+        let (mut inputs, older) = scans(&events, 1);
+        for (feature, scan) in [(12, 2), (14, 4), (15, 5)] {
+            inputs.insert(id(feature), vec![id(scan)]);
+        }
+        let written = follow(&inputs, older);
+        assert_eq!(written, [1, 2, 5, 12, 15].map(id).into_iter().collect());
+    }
 
     /// What follows from written values alone is written too, over a chain in any order, and one input of
     /// this part is enough for the other answer. A choice among solutions is no number.

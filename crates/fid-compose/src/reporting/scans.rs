@@ -223,6 +223,9 @@ fn facts(
     Ok(what.into_iter().map(|(what, is)| (what.to_owned(), is)).collect())
 }
 
+/// What the report of a run says of a scan.
+type Remark<'a> = &'a dyn Fn(&Uuid) -> Option<String>;
+
 /// Every comparison at the head of `view`, in the order of their IDs, or those among `only`.
 pub(super) fn read(
     host: &crate::scan::Host,
@@ -231,7 +234,7 @@ pub(super) fn read(
     ctx: &HandlerCtx,
     tree: &Tree,
     only: Option<&BTreeSet<Uuid>>,
-    remark: &dyn Fn(&Uuid) -> Option<String>,
+    [remark, of_reference]: [Remark<'_>; 2],
 ) -> Result<Comparisons, BusError> {
     let told = |e: HandlerError| match e {
         HandlerError::Refused(e) => e,
@@ -264,6 +267,12 @@ pub(super) fn read(
         // Right below the name of the scan, before any number.
         if let Some(what) = remark(actual) {
             said.insert(said.len().min(1), ("Remark on the scan".to_owned(), what));
+        }
+        let nominal = field.provenance().nominal_digest;
+        let reference = elements.iter().find(|(_, element)| element.digest() == nominal).map(|(id, _)| id);
+        if let Some(what) = reference.and_then(of_reference) {
+            let at = said.iter().position(|(what, _)| what == "Reference").map_or(said.len(), |at| at + 1);
+            said.insert(at, ("Remark on the reference".to_owned(), what));
         }
         out.all.push(said);
         let open = Open::of(&field.provenance().alignment_id, applied.behind.as_ref());

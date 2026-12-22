@@ -234,7 +234,8 @@ impl Host {
             Some(host) => {
                 let only = own.as_ref().map(|own| own.compared(view));
                 let remark = |scan: &Uuid| own.as_ref()?.remark(scan).map(str::to_owned);
-                scans::read(host, &self.poses, view, ctx, state.tree(), only.as_ref(), &remark)?
+                let of_reference = |scan: &Uuid| own.as_ref()?.of_reference(scan).map(str::to_owned);
+                scans::read(host, &self.poses, view, ctx, state.tree(), only.as_ref(), [&remark, &of_reference])?
             }
             None => scans::Comparisons::default(),
         };

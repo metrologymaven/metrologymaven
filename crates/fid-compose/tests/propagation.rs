@@ -404,7 +404,7 @@ fn the_uncertainty_of_a_diameter_from_its_budget() {
     assert!(texts(&p.lpu(), "held_back_by").is_empty());
 }
 
-/// D-125, 7: a step of a program propagates the uncertainty of the run's own result, with the model that the
+/// D-125, 8: a step of a program propagates the uncertainty of the run's own result, with the model that the
 /// project has bound, and later steps use what it gives. The result of the recorded part is never it.
 #[test]
 fn a_program_propagates_the_result_of_its_own_run() {

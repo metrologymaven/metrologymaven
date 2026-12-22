@@ -34,7 +34,7 @@ use std::{
 };
 use std::{sync::Mutex, time::Duration};
 
-const DOMAIN: &str = "scan@1";
+pub(crate) const DOMAIN: &str = "scan@1";
 const OPERATION: &str = "ProjectOperation";
 const PREVIEW: &str = "compare.surface_preview@1";
 const SURFACE_CAD: &str = "compare.surface_cad@1";

@@ -24,11 +24,13 @@ pub(super) struct RunPart {
     pub features: Vec<Made>,
     /// What a comparison with one of these elements has to say of it.
     remarks: BTreeMap<Uuid, String>,
+    /// The characteristics that another part has a value of and the run has none, if it has any.
+    missing: Vec<String>,
 }
 
 impl RunPart {
     pub(super) fn read(run: OwnRun, tree: &Tree, view: &dyn StateView) -> Result<RunPart, BusError> {
-        let features = crate::run_results::elements(tree, view, &run.stage, &run.record)?;
+        let features = crate::run_results::elements(tree, view, &run)?;
         // Clouds are in no stage: what a scan command made before the run is another part's or shared.
         let earlier = view.project_events().get(..run.before).unwrap_or_default();
         let earlier = earlier.iter().flat_map(|(_, event)| crate::scan::outputs(event.body()));
@@ -42,7 +44,8 @@ impl RunPart {
             let made = crate::scan::outputs(event.body());
             remarks.extend(handed_on(&of, &made));
         }
-        Ok(RunPart { run, features: listed(features), remarks })
+        let missing = missing(tree, view, &run.stage)?;
+        Ok(RunPart { run, features: listed(features), remarks, missing })
     }
 
     /// Why the points of `scan` were perhaps not measured on this part.
@@ -70,12 +73,37 @@ impl RunPart {
                     .to_owned(),
             );
         }
+        if !self.missing.is_empty() {
+            const NAMES: usize = 5;
+            let names = self.missing.iter().take(NAMES).map(|name| super::about::claim(name)).collect::<Vec<_>>();
+            let more = self.missing.len().saturating_sub(NAMES);
+            let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+            let (n, have) = match self.missing.len() {
+                1 => ("1 characteristic".to_owned(), "has"),
+                n => (format!("{n} characteristics"), "have"),
+            };
+            lines.push(format!(
+                "{n} {have} a value for another part in this project, but none in this run: {}{more}.",
+                names.join(", ")
+            ));
+        }
         let missing = self.features.iter().filter(|e| !e.current).count();
         if missing > 0 {
             let what = if missing == 1 { "element has" } else { "elements have" };
             lines.push(format!("{missing} {what} no valid value: see \"Features, distances and angles\"."));
         }
         lines
+    }
+
+    /// What to say of the only part that the files name: it may be the name of another one.
+    pub(super) fn named(&self, part: &str) -> Option<&'static str> {
+        let serial = self.run.record.serial()?;
+        (serial != part).then_some(" (as the source file says; the run was started for the serial above)")
+    }
+
+    /// The remark on what a scan was compared with, if it is a scan too. A nominal is one of the program.
+    pub(super) fn of_reference(&self, reference: &Uuid) -> Option<&str> {
+        self.remark(reference).filter(|remark| remark.contains(BEFORE) || remark.starts_with(FROM))
     }
 
     /// What the part was called when the run started.
@@ -103,6 +131,23 @@ impl RunPart {
     }
 }
 
+/// The characteristics with a value in another stage and none in `stage`, in the order in which a person
+/// counts. A run without any imported value measures something else, so nothing is missing in it.
+fn missing(tree: &Tree, view: &dyn StateView, stage: &Uuid) -> Result<Vec<String>, BusError> {
+    let names = |stage: &Uuid| -> Result<BTreeSet<String>, BusError> {
+        let rows = crate::interop::records::measured(tree, view, stage)?;
+        Ok(rows.into_iter().map(|row| row.characteristic).collect())
+    };
+    let own = names(stage)?;
+    let mut all = BTreeSet::new();
+    for other in tree.live_stages().iter().filter(|other| *other != stage && !own.is_empty()) {
+        all.extend(names(other)?);
+    }
+    let mut missing: Vec<String> = all.difference(&own).cloned().collect();
+    missing.sort_by_cached_key(|name| super::data::natural(name));
+    Ok(missing)
+}
+
 /// The elements that a report lists, in its order.
 fn listed(mut all: Vec<Made>) -> Vec<Made> {
     // A set of points has no numbers to show, but one that failed is missing in what follows from it.
@@ -114,6 +159,8 @@ fn listed(mut all: Vec<Made>) -> Vec<Made> {
 
 /// How the remark ends of what is certainly not of this part.
 const NOT_MEASURED: &str = "Not measured on this part.";
+/// How the remark on what was calculated from a scan begins.
+const FROM: &str = "Calculated from a scan of which this holds: ";
 /// Of what the caller chose.
 const NAMED: &str = "Named for this run.";
 /// Of a scan that is older than the run.
@@ -141,7 +188,6 @@ fn handed_on(of: &[Option<String>], made: &[Uuid]) -> Vec<(Uuid, String)> {
 
 /// The remark of what was calculated from a scan with this one.
 fn calculated(remark: &str) -> String {
-    const FROM: &str = "Calculated from a scan of which this holds: ";
     if remark.starts_with(FROM) {
         remark.to_owned()
     } else {
@@ -285,7 +331,7 @@ mod tests {
         ];
         let record = fid_run::RunRecord::from_value(&fid_canon::parse(record.as_bytes()).unwrap()).unwrap();
         let run = OwnRun { stage: Uuid::from_u128(1), record, before: 0 };
-        let part = RunPart { run, features: listed(all), remarks: BTreeMap::new() };
+        let part = RunPart { run, features: listed(all), remarks: BTreeMap::new(), missing: vec![] };
         let rows: Vec<_> = part.features.iter().map(|e| row(e).unwrap()).collect();
         let lost = "No valid value: a step failed, or something it depends on changed.";
         assert_eq!(rows[0], ["lost points", "point set", "", "", lost]);

@@ -252,7 +252,7 @@ fn skipped_table(files: &[SourceFile]) -> (Vec<&'static str>, Vec<Vec<CValue>>) 
 }
 
 /// A word of a source file as a sentence can repeat it.
-fn claim(status: &str) -> String {
+pub(super) fn claim(status: &str) -> String {
     let words = status.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut short: String = words.chars().take(MAX_CLAIM).collect();
     if short.len() < words.len() {
@@ -409,7 +409,9 @@ fn subject(data: &Data, run: Option<&RunPart>, state: &State) -> String {
     let mut lines = vec![format!("Project: {}", state.label)];
     lines.extend(run.map(RunPart::subject));
     if !data.files.is_empty() {
-        lines.push(format!("Part: {}", one_of(parts, "parts", "not named in the source file")));
+        let parts: BTreeSet<&str> = parts;
+        let other = parts.first().filter(|_| parts.len() == 1).and_then(|part| run?.named(part)).unwrap_or_default();
+        lines.push(format!("Part: {}{other}", one_of(parts, "parts", "not named in the source file")));
         lines.push(match (measured.first(), measured.last()) {
             (Some(first), Some(last)) if first == last => format!("Measured: {first}"),
             (Some(first), Some(last)) => format!("Measured: {first} to {last}"),

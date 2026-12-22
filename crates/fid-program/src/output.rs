@@ -29,8 +29,10 @@ const fn apart(command: &'static str, name: &'static str, ending: &'static str) 
     Apart { command, folder: "root", name, ending }
 }
 
+/// What an export of tables puts behind the name of the file that it writes in every case.
+const TABLES_ENDING: &str = "-meta.json";
 const APART: [Apart; 4] = [
-    apart("report.export_csv", "base", "-meta.json"),
+    apart("report.export_csv", "base", TABLES_ENDING),
     apart("report.export_html", "name", ""),
     apart("report.export_pdf", "name", ""),
     apart("report.export_spreadsheet", "name", ""),
@@ -116,6 +118,17 @@ pub struct Output {
     pub file: String,
     /// The longest name the command takes, in bytes.
     pub longest: usize,
+    /// Whether the command writes numbered tables beside the file ([`tables_beside`]).
+    pub tables: bool,
+}
+
+/// The names that the tables beside `file` can have. How many there are shows only when the report is written,
+/// so a run looks for all of them before it starts.
+pub fn tables_beside(file: &str) -> impl Iterator<Item = String> + '_ {
+    /// `fid_report_out::sheet::csv::MAX_TABLES`.
+    const MAX_TABLES: usize = 200;
+    let base = file.strip_suffix(TABLES_ENDING).unwrap_or(file);
+    (1..=MAX_TABLES).map(move |n| format!("{base}-{n:02}.csv"))
 }
 
 /// The files that a call of `def` with `args` writes under fixed handles.
@@ -130,12 +143,12 @@ pub fn outputs(def: &CommandDef, args: &BTreeMap<String, Arg>) -> Vec<Output> {
         let folder = folder.strip_prefix("root:").unwrap_or(folder).trim_start_matches('/');
         let file = format!("root:{folder}/{name}{}", a.ending);
         let (param, judged) = (a.name.to_owned(), a.folder.to_owned());
-        return vec![Output { param, judged, file, longest: MAX_APART_BYTES }];
+        return vec![Output { param, judged, file, longest: MAX_APART_BYTES, tables: !a.ending.is_empty() }];
     }
     let files = args.keys().filter(|name| writes_file(def, name));
     let output = |name: &String| {
         let file = fixed(name)?.to_owned();
-        Some(Output { param: name.clone(), judged: name.clone(), file, longest: MAX_NAME_BYTES })
+        Some(Output { param: name.clone(), judged: name.clone(), file, longest: MAX_NAME_BYTES, tables: false })
     };
     files.filter_map(output).collect()
 }

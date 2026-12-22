@@ -33,7 +33,8 @@ use fid_bus::principal::Principal;
 use fid_canon::{parse, CValue};
 use fid_program::interp::links::{identities, Elements};
 use fid_program::output::{
-    call_files, has_placeholder, is_part_file, is_serial, outputs, reads, resolve, wants_serial, words, written, Output,
+    call_files, has_placeholder, is_part_file, is_serial, outputs, reads, resolve, tables_beside, wants_serial, words,
+    written, Output,
 };
 use fid_program::{
     binding_from_value, binding_to_value, Binding, BoundValue, Family, ParamType, Program, StepKind, Uuid7,
@@ -530,7 +531,7 @@ pub fn plan(
         place.unwrap_or_else(|| file.to_owned()).to_lowercase()
     };
     let mut files = BTreeSet::new();
-    for (command, Output { judged, file, longest, .. }) in written(&parsed, manifest) {
+    for (command, Output { judged, file, longest, tables, .. }) in written(&parsed, manifest) {
         let Some(file) = resolve(&file, &run_id.to_string(), request.serial.as_deref()) else { continue };
         let long = file.split('/').any(|name| name.len() > longest);
         let usable = if long {
@@ -541,10 +542,15 @@ pub fn plan(
             Ok(())
         };
         let def = manifest.commands.get(&command).ok_or_else(|| invariant("the command is gone"))?;
-        usable.and_then(|()| project.check_output(principal, def, &judged, &file)).map_err(|why| {
-            let what = Detail::new(&format!("output_unusable: {file}: {why}"));
-            BusError::Precondition(PreconditionReason::False, what)
-        })?;
+        let unusable = |file: &str, why: String| {
+            BusError::Precondition(PreconditionReason::False, Detail::new(&format!("output_unusable: {file}: {why}")))
+        };
+        usable
+            .and_then(|()| project.check_output(principal, def, &judged, &file))
+            .map_err(|why| unusable(&file, why))?;
+        for table in tables_beside(&file).filter(|_| tables) {
+            project.check_output(principal, def, &judged, &table).map_err(|why| unusable(&table, why))?;
+        }
         files.insert(place(&file));
     }
     known.files.borrow_mut().extend(files);

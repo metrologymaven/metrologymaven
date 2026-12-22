@@ -4515,7 +4515,7 @@ fn a_shared_report_shows_nothing_of_the_recorded_part() {
     }
 }
 
-/// D-125, 9: a step after the report could fail, and the file would look finished.
+/// D-125, 10: a step after the report could fail, and the file would look finished.
 #[test]
 fn a_program_with_a_step_after_its_report_is_refused() {
     let base = two_parts("programs-report-last");
@@ -4540,7 +4540,7 @@ fn a_program_with_a_step_after_its_report_is_refused() {
     assert!(!std::fs::read_dir(&base).unwrap().any(written), "no report is left");
 }
 
-/// D-125, 5: the folder and the name of a report are two parameters. The name takes the placeholders, and what
+/// D-125, 6: the folder and the name of a report are two parameters. The name takes the placeholders, and what
 /// cannot be written is refused before the first entry.
 #[test]
 fn a_report_has_the_serial_in_its_name_and_is_refused_before_the_start() {
@@ -4686,4 +4686,207 @@ fn a_report_of_a_run_says_what_is_open_about_its_alignment() {
         assert!(shown.contains(expected), "{expected}: {shown}");
     }
     assert!(!shown.contains(&alignment), "the alignment of the recorded part: {shown}");
+}
+
+/// A program that somebody writes by hand: each step takes the ID that an earlier one answered. An ID of another
+/// kind passes the check, and the command refuses it.
+#[test]
+fn a_written_program_hands_ids_from_step_to_step() {
+    let step = |n: u32, command: &str, args: &str, bind: &str| {
+        let id = written_step(n);
+        format!(
+            r#"{{"args":{{{args}}},"bind":"{bind}","command":"{command}","kind":"invoke","major":1,"step_id":"{id}"}}"#
+        )
+    };
+    let points =
+        r#""coordinates":{"literal":"0 0 0; 1 0 0; 0 1 0; 1 1 0"},"name":{"literal":"top"},"unit":{"literal":"mm"}"#;
+    let fit = r#""element":{"expr":"points.element"},"name":{"literal":"face"}"#;
+    let rename = r#""id":{"expr":"face.element"},"name":{"literal":"renamed"}"#;
+    // The plane is no set of points.
+    let wrong = r#""element":{"expr":"face.element"},"name":{"literal":"again"}"#;
+    for (last, outcome, steps) in [
+        (step(3, "project.rename_element", rename, "last"), "succeeded", 3.0),
+        (step(3, "fit.ls_plane", wrong, "last"), "failed", 2.0),
+    ] {
+        let base = two_parts("programs-written-ids");
+        let mut t = open(&base, true);
+        let main = [step(1, "geo.create_point_set", points, "points"), step(2, "fit.ls_plane", fit, "face"), last];
+        let rest = r#""meta":{},"params":[],"subroutines":[],"variables":[]"#;
+        let digest = written(&mut t, &base, &format!(r#""main":[{}],{rest}"#, main.join(",")));
+        assert_eq!(findings(&mut t), ["recorded_data"]);
+        let ran = done(try_out(&mut t, &digest, &[]));
+        assert_eq!(text(&ran, "outcome"), outcome, "{ran:?}");
+        assert_eq!(field(&ran, "steps_run"), Some(CValue::Num(steps)), "{ran:?}");
+    }
+}
+
+/// A program that imports the file of a part and exports its report with `exports`, each a command with its
+/// arguments but the report, in a project where the part `part1` was imported by hand. Gives the digest.
+fn reporting(t: &mut Track, base: &Path, exports: &[(&str, &str)]) -> String {
+    let part = [
+        ("create_missing", CValue::Bool(true)),
+        ("map", s("root:in/map.json")),
+        ("source", s("root:in/part1.csv")),
+        ("source_software", s("Caliper")),
+    ];
+    go(t, "import.results_csv@1", &part);
+    let report = text(&go(t, "report.create_report@1", &[("title", s("Bracket"))]).1, "report_id");
+    go(t, "report.add_page@1", &[("report", s(&report))]);
+    let mut steps = vec![importing(1, INPUT_1)];
+    for (n, (command, args)) in exports.iter().enumerate() {
+        let id = written_step(u32::try_from(n).unwrap() + 2);
+        steps.push(format!(
+            r#"{{"args":{{"resolved":{{"literal":"{report}"}},"root":{{"literal":"root:work"}},{args}}},"command":"{command}","kind":"invoke","major":1,"step_id":"{id}"}}"#
+        ));
+    }
+    let map = held(base, "in/map.json");
+    let meta = format!(
+        r#"{{"shared_elements":["root:in/map.json","{report}"],"shared_files":{{"root:in/map.json":"{map}"}}}}"#
+    );
+    let param = file_param("input_1", "part1");
+    let rest = format!(r#""meta":{meta},"params":[{param}],"subroutines":[],"variables":[]"#);
+    written(t, base, &format!(r#""main":[{}],{rest}"#, steps.join(",")))
+}
+
+/// D-125: what the second part does not have is said, and not left out.
+#[test]
+fn a_report_says_what_the_second_part_lacks() {
+    let base = two_parts("programs-report-lacks");
+    let row = |name: &str, value: &str| format!("{name};{value};mm\n");
+    let file = |name: &str, rows: &[String]| {
+        std::fs::write(
+            base.join(format!("in/{name}.csv")),
+            format!("characteristic_id;actual;unit\n{}", rows.concat()),
+        )
+        .unwrap();
+    };
+    file("part1", &[row("C01", "0,0123"), row("C02", "0,5"), row("C03", "0,7")]);
+    file("part2", &[row("C01", "0,0345")]);
+    file("empty", &[row("C01", "0,0345"), row("C03", "")]);
+    file("whole", &[row("C01", "0,0345"), row("C02", "0,6"), row("C03", "0,8")]);
+    let mut t = open(&base, true);
+    let digest = reporting(&mut t, &base, &[("report.export_html", r#""name":{"literal":"{serial}.html"}"#)]);
+    let mut run = |part: &str, serial: &str| {
+        let ran = done(try_out(&mut t, &digest, &[input(part), ("serial", s(serial))]));
+        assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+        words_of(&std::fs::read(base.join(format!("{serial}.html"))).unwrap())
+    };
+    let shown = run("part2", "SN-2");
+    assert!(
+        shown.contains(
+            "2 characteristics have a value for another part in this project, but none in this run: C02, C03."
+        ),
+        "{shown}"
+    );
+    assert!(!run("whole", "SN-3").contains("none in this run"));
+    // A row without its value stops the run, and there is no report.
+    let ran = done(try_out(&mut t, &digest, &[input("empty"), ("serial", s("SN-4"))]));
+    assert_eq!((text(&ran, "outcome").as_str(), base.join("SN-4.html").exists()), ("failed", false), "{ran:?}");
+}
+
+/// D-125, 6: the tables of an earlier export are in the way before anything is measured, and an export that
+/// fails after another one leaves the finished one and a failed run.
+#[test]
+fn an_export_that_cannot_be_written_is_found_early_and_one_that_fails_is_told() {
+    let base = two_parts("programs-report-fails");
+    let mut t = open(&base, true);
+    let html = ("report.export_html", r#""name":{"literal":"{serial}.html"}"#);
+    let csv = ("report.export_csv", r#""base":{"literal":"{serial}"}"#);
+    // The report is not in SI units, so this one is refused when it is its turn.
+    let si = ("report.export_spreadsheet", r#""name":{"literal":"{serial}.xlsx"},"units":{"literal":"si"}"#);
+    let digest = reporting(&mut t, &base, &[html, csv, si]);
+    let ask = |serial: &str| [input("part2"), ("serial", s(serial))];
+    let before = entries(&base.join("p")).len();
+    std::fs::write(base.join("SN-1-02.csv"), "of an earlier run").unwrap();
+    let why = refused(try_out(&mut t, &digest, &ask("SN-1"))).1;
+    assert!(why.contains("output_unusable: root:work/SN-1-02.csv"), "{why}");
+    assert_eq!(entries(&base.join("p")).len(), before, "nothing was measured");
+    let ran = done(try_out(&mut t, &digest, &ask("SN-2")));
+    assert_eq!((text(&ran, "outcome"), failure(&ran).is_empty()), ("failed".into(), false), "{ran:?}");
+    assert_eq!(text_at(&ran, &["failed_step", "step_id"]).unwrap(), written_step(4));
+    assert!(words_of(&std::fs::read(base.join("SN-2.html")).unwrap()).contains("0.0345"));
+    assert!(base.join("SN-2-meta.json").exists() && !base.join("SN-2.xlsx").exists());
+    let shown = done(send(&mut t, "program.get_run_state@1", obj(&[("run", s(&text(&ran, "run_id")))])));
+    assert_eq!(text(&shown, "state"), "failed", "{shown:?}");
+    // What goes into a file name is a name on every system.
+    for serial in ["..", "a/b", r"a\b", "CON", "a.", ".a", "\u{e9}", "a:b", "a b", "", "a..b", "nul.txt", "{run}"] {
+        let e = try_out(&mut t, &digest, &ask(serial));
+        assert_eq!(e.outcome, Outcome::Failed, "{serial:?}");
+    }
+    assert!(!base.join("CON.html").exists() && !base.join("a.html").exists());
+}
+
+/// Runs of good and bad parts one after the other, and one that is cancelled, leave nothing in each other nor
+/// in the project: a report on the working branch shows the recorded part alone.
+#[test]
+fn runs_leave_nothing_in_each_other_or_in_the_project() {
+    let base = two_parts("programs-report-between");
+    std::fs::write(base.join("in/bad.csv"), "nonsense\n").unwrap();
+    std::fs::write(base.join("in/header.csv"), "name;actual;unit\nC01;0,0999;mm\n").unwrap();
+    let mut t = open(&base, true);
+    let digest = reporting(&mut t, &base, &[("report.export_html", r#""name":{"literal":"{serial}.html"}"#)]);
+    for (part, serial, value) in [
+        ("part2", "SN-1", Some("0.0345")),
+        ("bad", "SN-2", None),
+        ("header", "SN-3", None),
+        ("part1", "SN-4", Some("0.0123")),
+    ] {
+        let ran = done(try_out(&mut t, &digest, &[input(part), ("serial", s(serial))]));
+        assert_eq!(text(&ran, "outcome") == "succeeded", value.is_some(), "{part}: {ran:?}");
+        let file = std::fs::read(base.join(format!("{serial}.html")));
+        assert_eq!(file.is_ok(), value.is_some(), "{part}");
+        if let (Ok(file), Some(value)) = (file, value) {
+            let shown = words_of(&file);
+            let other = if value == "0.0345" { "0.0123" } else { "0.0345" };
+            assert!(shown.contains(value) && !shown.contains(other) && !shown.contains("0.0999"), "{shown}");
+        }
+    }
+    drop(t);
+    let (mut t, _) = open_desk(&base, true, Script { cancel_at: Some(1), ..Script::default() });
+    let ran = done(try_out(&mut t, &digest, &[input("part2"), ("serial", s("SN-5"))]));
+    assert_eq!(text(&ran, "outcome"), "cancelled", "{ran:?}");
+    assert!(!base.join("SN-5.html").exists());
+    drop(t);
+    let mut t = open(&base, true);
+    let report = text(&go(&mut t, "report.create_report@1", &[("title", s("By hand"))]).1, "report_id");
+    go(&mut t, "report.add_page@1", &[("report", s(&report))]);
+    let args = [("name", s("main.html")), ("resolved", s(&report)), ("root", s("root:work"))];
+    go(&mut t, "report.export_html@1", &args);
+    let shown = words_of(&std::fs::read(base.join("main.html")).unwrap());
+    assert!(shown.contains("0.0123") && !shown.contains("0.0345") && !shown.contains("Program run"), "{shown}");
+}
+
+/// D-125, 8: the ID of a result that only the recorded part has is found by no command of a run, also when the
+/// caller gives it, which the program itself may not.
+#[test]
+fn a_result_of_the_recorded_part_is_not_found_in_a_run() {
+    let base = two_parts("programs-recorded-result");
+    let mut t = open(&base, true);
+    let part = [
+        ("create_missing", CValue::Bool(true)),
+        ("map", s("root:in/map.json")),
+        ("source", s("root:in/part1.csv")),
+        ("source_software", s("Caliper")),
+    ];
+    go(&mut t, "import.results_csv@1", &part);
+    let known = done(send(&mut t, "decide.evaluate_rule@1", obj(&[("result", s("C01"))])));
+    let recorded = text(&known, "result");
+    assert_ne!(recorded, "C01");
+    let ask = |t: &mut Track, id: &str| refused(send(t, "unc.propagate_lpu@1", obj(&[("result", s(id))]))).1;
+    let there = ask(&mut t, &recorded);
+    assert!(there.contains("model_missing"), "on the working branch it is found: {there}");
+    let id = written_step(2);
+    let step = |arg: &str| {
+        format!(
+            r#"{{"args":{{"result":{arg}}},"command":"unc.propagate_lpu","kind":"invoke","major":1,"step_id":"{id}"}}"#
+        )
+    };
+    let param = r#"{"name":"which","required":true,"type":"string"}"#;
+    let shared = r#""meta":{"shared_elements":["root:in/map.json"]},"subroutines":[],"variables":[]"#;
+    let import = importing(1, r#"{"literal":"root:in/part2.csv"}"#);
+    let doc = |arg: &str, params: &str| format!(r#""main":[{import},{}],"params":[{params}],{shared}"#, step(arg));
+    let digest = written(&mut t, &base, &doc(r#"{"expr":"which"}"#, param));
+    let bound = ("binding", obj(&[("which", s(&recorded))]));
+    let ran = done(try_out(&mut t, &digest, &[RECORDED, bound]));
+    assert!(text(&ran, "outcome") == "failed" && format!("{ran:?}").contains("result_not_found"), "{ran:?}");
 }
