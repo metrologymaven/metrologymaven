@@ -256,7 +256,7 @@ pub fn turned_bodies(r: &mut Report) -> Res<()> {
             let part = Part { name, shape, at: crate::parts::Place::turned(q) };
             let o = part.body()?;
             let v = validate(&o.body, 1e-9, None).map_err(err)?;
-            r.yes("1 our validator finds no defect in a sound body [O5]", Who::Ours, v.defects.is_empty(), || {
+            r.yes("1 our validator finds no defect in a sound body", Who::Ours, v.defects.is_empty(), || {
                 format!("{name} turned by {q:?}: {:?}", v.defects.first())
             });
             let t = target(&o.body)?;
