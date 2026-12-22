@@ -363,6 +363,29 @@ fn the_folder_can_be_the_whole_import_folder() {
     assert!(why.contains("a folder inside it"), "{why}");
 }
 
+/// An import folder around the project opens it for reading only, so the next command does not go through it.
+#[test]
+fn the_next_command_names_the_project_where_it_can_be_written() {
+    let h = History::new("history-next");
+    let rows = |file: usize| (0..4000).map(|i| format!("F{file}-{i};Bore;1;mm\n")).collect::<String>();
+    for file in 1..=2 {
+        h.write(&format!("{file}.csv"), &format!("part;char;value;unit\n{}", rows(file)));
+    }
+    let base = &h.0 .0;
+    let root = |id: &str, kind: &str, dir: &std::path::Path| {
+        obj(&[("id", s(id)), ("kind", s(kind)), ("path", s(dir.to_str().unwrap()))])
+    };
+    let roots = CValue::Arr(vec![root("all", "import", base), root("work", "export", base)]);
+    let roots = fid_bus::policy::fs::Roots::from_value(&roots).unwrap();
+    let mut t = host(plain_host(), fid_bus_api::PortKind::Cli, roots);
+    t.open_project(fid_compose::ProjectRef::Handle("root:work/p".into()), fid_store::OpenMode::Write).unwrap();
+    let folder =
+        [("folder", s("root:all/in/history")), ("map", s("root:all/in/map.json")), ("source_software", s("C"))];
+    let answer = send(&mut tracker(t.into_transport()), "stats.import_history@1", obj(&folder));
+    let next = text_at(answer.result.as_ref().unwrap(), &["next"]).unwrap();
+    assert!(next.ends_with("--project root:work/p"), "{next}");
+}
+
 /// A dry run writes nothing, and the journal read again gives the same state.
 #[test]
 fn a_dry_run_writes_nothing() {

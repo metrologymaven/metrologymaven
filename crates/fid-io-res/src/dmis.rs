@@ -8,9 +8,11 @@
 use crate::exchange::{self, Batch, Error, Input, Result, UnitPlace};
 use crate::trans::model::{Decimal, SourceRow, SourceStatus};
 use fid_io_dmis::gdef::{TolCategory, TolFlag};
+use fid_io_dmis::lex::{LexOptions, Relaxation};
 use fid_io_dmis::out::{is_angle, is_zone, read_dmis_output, DmisOutput, HeaderFact, TolRow, Unread};
 use fid_io_dmis::registry::Registry;
-use fid_io_dmis::tree::{parse_in, ParseError, ParseOptions};
+use fid_io_dmis::tree::{parse_with, ParseError, ParseOptions};
+use fid_io_reg::{Budget, Principal};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
@@ -193,8 +195,18 @@ pub fn import(bytes: &[u8], sizes: Option<Sizes>, input: &Input<'_>) -> Result<B
         return Err("limit_exceeded".into());
     }
     let registry = Registry::builtin().map_err(|e| e.code())?;
-    let tree = parse_in(bytes, &registry, None, ParseOptions { lenient: true }).map_err(|e| parse_error(&e))?;
+    // Real files differ in form more than programs may.
+    let forms = [Relaxation::InlineComment, Relaxation::BareCrLineEnd, Relaxation::AllowLowercaseLabels];
+    let forms = forms.into_iter().fold(LexOptions::strict(), LexOptions::with);
+    let budget = Budget::new(Principal::Script, &Default::default()).map_err(|e| e.code())?;
+    let tree =
+        parse_with(bytes, &registry, &forms, ParseOptions { lenient: true }, budget).map_err(|e| parse_error(&e))?;
     let output = read_dmis_output(&tree);
+    let units = output.unread.iter().find(|u| u.what == "UNITS");
+    if let (Some(unread), Some(unit)) = (units, input.unit) {
+        let text = format!("a UNITS statement is not understood, and the values after it would be taken for {unit}");
+        return Err(refused("units_not_understood", unread.line, text));
+    }
     let mut dropped = Vec::new();
     let mut read: Vec<(&TolRow, &str)> = Vec::new();
     for row in &output.tolerances {
@@ -280,6 +292,11 @@ pub fn import(bytes: &[u8], sizes: Option<Sizes>, input: &Input<'_>) -> Result<B
             rows.len()
         );
         warnings.push(("limits_not_known", text));
+    }
+    if let Some(unread) = units {
+        let text =
+            format!("the UNITS statement in line {} is not understood; the values after it have no unit", unread.line);
+        warnings.push(("units_not_understood", text));
     }
     header(&output, &mut warnings);
     unread(&output.unread, &mut warnings);

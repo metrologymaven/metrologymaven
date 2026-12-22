@@ -4,8 +4,8 @@
 
 use super::*;
 use fid_bus::error::CancelledReason;
-use fid_bus::policy::fs::Roots;
 use fid_bus::policy::fs::{resolve_read_folder, EntryKind};
+use fid_bus::policy::fs::{RootKind, Roots};
 use fid_catalog::import::batch::{by_name, command_line, Known, Standing, MAX_FILES};
 use fid_io_res::csv::map::{self, ColumnMap};
 use fid_io_res::csv::r#in as table;
@@ -132,15 +132,17 @@ fn read_file(roots: &RootSet, who: Principal, place: &str) -> Result<Vec<u8>, St
     Ok(bytes)
 }
 
-/// The handle under which the open project can be named, if it is in an approved folder.
+/// The handle under which the open project can be named, if it is in an approved folder. An import folder
+/// opens for reading only. The innermost folder makes the shortest handle.
 fn project_handle(roots: &Roots, project: &std::path::Path) -> Option<String> {
     let project = std::fs::canonicalize(project).ok()?;
-    roots.iter().find_map(|root| {
+    let handles = roots.iter().filter(|root| root.kind() == RootKind::Export).filter_map(|root| {
         let below = project.strip_prefix(std::fs::canonicalize(root.path()).ok()?).ok()?;
         let parts: Option<Vec<_>> = below.iter().map(|part| part.to_str()).collect();
         let handle = format!("root:{}/{}", root.id().as_str(), parts?.join("/"));
-        fid_bus::policy::fs::FileHandle::parse(&handle).ok().map(|_| handle)
-    })
+        fid_bus::policy::fs::FileHandle::parse(&handle).ok().map(|_| (below.iter().count(), handle))
+    });
+    handles.min().map(|(_, handle)| handle)
 }
 
 fn fault(e: &exchange::Error) -> String {

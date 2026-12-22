@@ -165,12 +165,37 @@ fn a_unit_column_is_known_by_its_header_and_its_cells() {
     let why = lab.refused("import.results_csv@1", &table(&lab, "r.csv", beside.as_bytes(), true).with(Some("mm")));
     assert!(why.contains("unit_column_unread"), "{why}");
 
+    // One cell that is a unit is enough, whatever stands in the others.
+    for (header, cells) in
+        [("Ma\u{df}einheit", ["in", "-"]), ("unit name", ["x", "millimeters"]), ("UOM code", ["inch.", "?"])]
+    {
+        let text = format!("characteristic_id;actual;{header}\nA;1,0;{}\nB;2,0;{}\n", cells[0], cells[1]);
+        let why = lab.refused("import.results_csv@1", &table(&lab, "r.csv", text.as_bytes(), false).with(Some("mm")));
+        assert!(why.contains("unit_column_unread"), "{header}: {why}");
+    }
     let machine = "characteristic_id;actual;Production unit;unit\nA;1,0;Line 3;\nB;2,0;Line 4;mm;stray\n";
     let (answer, units) = table(&lab, "r.csv", machine.as_bytes(), true).run(Some("mm"));
     assert_eq!((units.len(), filled(&answer).as_deref()), (2, Some("1")));
     let cells = |w: &&CValue| at(w, &["code"]) == &s("cells_without_header");
     let cells = list(&answer, &["warnings"]).iter().find(cells).unwrap_or_else(|| panic!("{answer:?}"));
     assert_eq!(text_at(cells, &["detail", "text"]).as_deref(), Some("1, the first in line 3"));
+}
+
+/// Without headers the columns are known by their place, and one that holds nothing but units is found too.
+#[test]
+fn a_table_without_headers_says_what_is_not_read() {
+    let lab = Lab::new("units-no-header");
+    let import = table(&lab, "r.csv", b"A;1,0;in;x\nB;2,0;in;\n", false);
+    let by_place = map(false).replace(r#""header":true"#, r#""header":false"#);
+    let by_place = by_place
+        .replace(r#""header":"characteristic_id""#, r#""index":0"#)
+        .replace(r#""header":"actual""#, r#""index":1"#);
+    fs::write(lab.0.join("in/map.json"), by_place).unwrap();
+    let why = lab.refused("import.results_csv@1", &import.with(Some("mm")));
+    assert!(why.contains("unit_column_unread") && why.contains("column 3"), "{why}");
+    let (answer, _) = import.run(None);
+    let unread = list(&answer, &["warnings"]).iter().find(|w| at(w, &["code"]) == &s("columns_not_read")).unwrap();
+    assert_eq!(text_at(unread, &["detail", "text"]).unwrap(), "column 3, column 4");
 }
 
 /// Spelling with a blank, a file without rows, and a map that asks for a unit in every row.

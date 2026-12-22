@@ -156,6 +156,20 @@ fn ac7_what_is_not_read_is_named() {
     assert!(kinds.iter().any(|k| k == "VENDORX: 1, the first in line 3"), "{kinds:?}");
 }
 
+/// A unit that is not understood is neither the old one nor the one of the caller. A comment behind a
+/// statement and labels in small letters are no obstacle.
+#[test]
+fn a_unit_that_is_not_understood_is_none() {
+    let text = "UNITS/MM,ANGDEC\nTA(a)=TOL/FLAT,0.02,INTOL $$ note\nUNITS/IN,ANGDEC\nTA(b)=TOL/FLAT,0.001,INTOL\n";
+    let file = File::new("dmis-units", text.as_bytes());
+    let why = file.0.refused(IMPORT, &File::params(None, &[("unit", s("mm"))]));
+    assert!(why.contains("units_not_understood") && why.contains("line 3"), "{why}");
+    let answer = file.take(None);
+    let of = |c: &str, r: &str| (c.to_owned(), r.to_owned());
+    assert_eq!(file.results(), [of("a", "0.02 mm - - - CONFORMS"), of("b", "0.001 - - - - CONFORMS")]);
+    assert_eq!(warnings(&answer, "units_not_understood").len(), 1);
+}
+
 /// A given unit of length is none for an angle, and a file without a result is refused.
 #[test]
 fn an_angle_does_not_get_a_unit_of_length() {

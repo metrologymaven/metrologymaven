@@ -400,9 +400,9 @@ fn a_dfq_value_before_its_part_and_a_limit_stated_twice() {
         Ok::<_, String>((batch.transcription.results().iter().map(part).collect::<Vec<_>>().join(","), codes))
     };
     let several = parts("K0001/1 1\nK1001 A\nK0001/1 2\nK1001 Z\nK0001/1 3\n").unwrap();
-    assert_eq!(several, (r#"null,"A","Z""#.into(), "part_unclear".into()));
+    assert_eq!(several, ("null,null,null".into(), "part_unclear".into()));
     assert_eq!(parts("K0001/1 1\nK1001 A\nK0001/1 2\nK1001 A\n").unwrap(), (r#""A","A""#.into(), String::new()));
-    assert!(parts("K1001 A\nK2110/1 0,5\nK2110/1 0,50\nK0001/1 1\n").is_ok());
+    assert!(parts("K1001 A\nK2110/1 0,5\nK2110/1 +0,50\nK0001/1 1\n").is_ok());
     let why = parts("K1001 A\nK2110/1 0,5\nK2110/1 0,51\nK0001/1 1\n").unwrap_err();
     assert!(why.contains("stated before with another value"), "{why}");
 }

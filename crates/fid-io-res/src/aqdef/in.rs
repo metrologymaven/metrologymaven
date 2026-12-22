@@ -97,14 +97,8 @@ impl Times {
 pub const COMMAND: &str = "import.results_aqdef@1";
 /// Whether two statements say the same: 0.5 and 0.50 are one number.
 fn same(a: &str, b: &str, decimal: bool) -> bool {
-    let short = |s: &str| match s.split_once('.') {
-        Some((whole, rest)) => match rest.trim_end_matches('0') {
-            "" => whole.to_owned(),
-            rest => format!("{whole}.{rest}"),
-        },
-        None => s.to_owned(),
-    };
-    a == b || decimal && !a.contains(['e', 'E']) && !b.contains(['e', 'E']) && short(a) == short(b)
+    let number = |s: &str| crate::trans::model::Decimal::parse(s).filter(|_| decimal);
+    a == b || matches!((number(a), number(b)), (Some(a), Some(b)) if a.cmp_value(&b).is_eq())
 }
 pub fn import(bytes: &[u8], input: &Input<'_>) -> Result<Batch> {
     if bytes.len() > exchange::MAX_INPUT {
@@ -198,7 +192,8 @@ pub fn import(bytes: &[u8], input: &Input<'_>) -> Result<Batch> {
             fields.entry(f).or_insert(value);
         }
     }
-    let mut no_part = 0;
+    // Which part a value belongs to is only clear if every part stands before its values, or there is one.
+    let unclear = several_parts && read.iter().any(|(_, part, _)| part.is_none());
     // What a file states about a characteristic can also come after its values.
     for ((i, n), (value, earlier_part, line)) in places.iter().zip(read) {
         let fields = fields.get(i).ok_or("malformed")?;
@@ -209,8 +204,7 @@ pub fn import(bytes: &[u8], input: &Input<'_>) -> Result<Batch> {
         let mut r = exchange::source_row(fields, id);
         r.value = Some(value);
         // The part can come after the values too, if the file has only one.
-        r.part = earlier_part.or_else(|| part.clone().filter(|_| !several_parts));
-        no_part += usize::from(r.part.is_none() && several_parts);
+        r.part = if unclear { None } else { earlier_part.or_else(|| part.clone()) };
         r.source_occurrence = Some(*n);
         r.source_line = line;
         rows.push(r);
@@ -218,8 +212,11 @@ pub fn import(bytes: &[u8], input: &Input<'_>) -> Result<Batch> {
     if count.map(|n| n as usize) != Some(fields.len()) || rows.is_empty() {
         return Err(Error::malformed(1, "K0100"));
     }
-    if no_part > 0 {
-        warnings.push(("part_unclear", format!("{no_part} values stand before the first of several parts")));
+    if unclear {
+        let text =
+            "the file has several parts and values before the first of them; no value was given a part, because \
+                    the file does not say whether a part stands before or after its values";
+        warnings.push(("part_unclear", text.to_owned()));
     }
     warnings.extend(times.place(&mut rows, &places).into_iter().map(|key| ("time_unplaced", key)));
     let mut batch = input.batch(bytes, "results_aqdef", software.as_deref(), &rows, raw, &exchange::UnitPlace::Read)?;

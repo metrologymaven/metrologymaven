@@ -110,8 +110,9 @@ impl Input<'_> {
             (Some(unit), UnitPlace::Unread(column)) if without > 0 => refused(
                 "unit_column_unread",
                 format!(
-                    "the file has a column {column:?} that the map does not read; add it to the map as the unit, or its \
-                     values would be taken for {unit}"
+                    "the file has a column {column:?} that the map does not read; if it is the \
+                     unit, add it to the map, because its values would be taken for {unit}; if it is something else, give \
+                     it another header in the file"
                 ),
             ),
             (Some(unit), _)

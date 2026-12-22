@@ -94,12 +94,9 @@ pub fn load_map(roots: &fid_io_reg::RootSet, principal: Principal, source: Optio
     let file = roots.resolve_import(principal, source.ok_or("colmap_required")?).map_err(|e| e.code())?;
     map::load_user_map(file.file).map_err(|e| e.code().into())
 }
-/// Whether a column that the map does not read states units: by a header that says nothing else, or by one
-/// that names a unit among other things and cells that are all units. Blank cells say nothing.
-fn states_units<'a>(header: &str, cells: impl Iterator<Item = &'a str>) -> bool {
-    const NAMES: [&str; 9] =
-        ["unit", "units", "uom", "einheit", "einheiten", "unit\u{e9}", "unite", "unidad", "unit\u{e0}"];
-    const UNITS: [&str; 24] = [
+/// Whether a cell is a unit of length or angle, as people write them.
+fn is_unit(cell: &str) -> bool {
+    const UNITS: [&str; 42] = [
         "m",
         "dm",
         "cm",
@@ -112,27 +109,55 @@ fn states_units<'a>(header: &str, cells: impl Iterator<Item = &'a str>) -> bool 
         "inch",
         "inches",
         "\"",
+        "''",
         "ft",
+        "foot",
+        "feet",
         "thou",
         "mil",
+        "mils",
         "zoll",
         "deg",
+        "degs",
         "\u{b0}",
         "grad",
         "rad",
+        "degree",
+        "degrees",
+        "meter",
+        "metre",
         "millimeter",
         "millimetre",
+        "millimeters",
+        "millimetres",
+        "centimeter",
+        "centimetre",
+        "micrometer",
+        "micrometre",
+        "micrometers",
+        "micrometres",
+        "mikrometer",
         "micron",
-        "degree",
+        "microns",
     ];
-    let header = header.trim().to_lowercase();
-    let mut cells = cells.map(str::trim).filter(|c| !c.is_empty()).peekable();
+    let cell = cell.trim().to_lowercase();
+    UNITS.contains(&cell.strip_suffix('.').unwrap_or(&cell))
+}
+/// Whether a column that the map does not read may state units: under a header that says nothing else, always;
+/// under one that names a unit among other things, if any cell is a unit; without a header, if every cell is
+/// one. Blank cells say nothing.
+fn states_units<'a>(header: Option<&str>, cells: impl Iterator<Item = &'a str>) -> bool {
+    const NAMES: [&str; 9] =
+        ["unit", "units", "uom", "einheit", "einheiten", "unit\u{e9}", "unite", "unidad", "unit\u{e0}"];
+    let mut cells = cells.filter(|c| !c.trim().is_empty()).peekable();
     if cells.peek().is_none() {
         return false;
     }
-    let among_others =
-        header.contains("einheit") || header.split(|c: char| !c.is_alphanumeric()).any(|w| NAMES.contains(&w));
-    NAMES.contains(&header.as_str()) || among_others && cells.all(|c| UNITS.contains(&c.to_lowercase().as_str()))
+    let Some(header) = header else { return cells.all(is_unit) };
+    let header = header.trim().to_lowercase();
+    let mut words = header.split(|c: char| !c.is_alphanumeric());
+    NAMES.contains(&header.as_str())
+        || (header.contains("einheit") || words.any(|w| NAMES.contains(&w))) && cells.any(is_unit)
 }
 pub fn import(
     bytes: &[u8],
@@ -183,31 +208,46 @@ pub fn import(
         }
     }
     let read = |i: usize| slots.iter().any(|(_, pos)| *pos == i);
-    let unread: Vec<_> =
-        hdr.iter().enumerate().filter(|(i, h)| !read(*i) && !h.trim().is_empty()).map(|(_, h)| *h).collect();
+    let header = |i: usize| hdr.get(i).copied().filter(|h| !h.trim().is_empty());
+    let shown = |i: usize| header(i).map_or_else(|| format!("column {}", i + 1), |h| h.chars().take(100).collect());
     let rows: Vec<Row> = rows.collect();
     let unit_slot = slots.iter().find(|(c, _)| c.field == Field::Unit).map(|(_, pos)| *pos);
-    let blank = |row: &Row, i: usize| row.cells.get(&i).is_none_or(|c| c.trim().is_empty());
-    // Only the rows that a given unit would be for: where the map finds a unit, another column may say anything.
-    let without: Vec<&Row> = rows.iter().filter(|row| unit_slot.is_none_or(|i| blank(row, i))).collect();
-    let unit_column = hdr.iter().enumerate().filter(|(i, _)| !read(*i)).find(|(i, header)| {
-        states_units(header, without.iter().filter_map(|row| row.cells.get(i).map(String::as_str)))
-    });
+    let filled = |row: &Row, i: usize| row.cells.get(&i).is_some_and(|c| !c.trim().is_empty());
+    // The columns that the map does not read, with their cells in the rows that a given unit would be for:
+    // where the map finds a unit, another column may say anything.
+    let mut unread: BTreeMap<usize, Vec<&str>> =
+        (0..hdr.len()).filter(|i| !read(*i) && header(*i).is_some()).map(|i| (i, Vec::new())).collect();
+    let mut stray = 0_usize;
+    let mut first_stray = 0;
+    for row in &rows {
+        let without_unit = unit_slot.is_none_or(|i| !filled(row, i));
+        let mut nameless = false;
+        for (i, cell) in row.cells.iter().filter(|(i, cell)| !read(**i) && !cell.trim().is_empty()) {
+            nameless |= header(*i).is_none();
+            let cells = unread.entry(*i).or_default();
+            if without_unit {
+                cells.push(cell);
+            }
+        }
+        if nameless && !hdr.is_empty() {
+            stray += 1;
+            first_stray = if stray == 1 { row.line } else { first_stray };
+        }
+    }
+    let unit_column = unread.iter().find(|(i, cells)| states_units(header(**i), cells.iter().copied()));
     let unit_place = match unit_column {
-        Some((_, header)) => UnitPlace::Unread(header.chars().take(100).collect()),
+        Some((i, _)) => UnitPlace::Unread(shown(*i)),
         None if unit_slot.is_some() => UnitPlace::Read,
         None => UnitPlace::None,
     };
-    if !hdr.is_empty() {
-        let nameless = |i: &usize| hdr.get(*i).is_none_or(|h| h.trim().is_empty()) && !read(*i);
-        let mut stray = rows.iter().filter(|row| row.cells.keys().any(|i| nameless(i) && !blank(row, *i)));
-        if let Some(first) = stray.next() {
-            warnings.push(("cells_without_header", format!("{}, the first in line {}", 1 + stray.count(), first.line)));
-        }
+    if stray > 0 {
+        warnings.push(("cells_without_header", format!("{stray}, the first in line {first_stray}")));
     }
-    if !unread.is_empty() {
-        let names: Vec<String> = unread.iter().take(20).map(|h| h.chars().take(100).collect()).collect();
-        let more = if unread.len() > names.len() { ", ..." } else { "" };
+    // Cells without a header in a table with headers are named above by their line.
+    let names: Vec<usize> = unread.keys().copied().filter(|i| hdr.is_empty() || header(*i).is_some()).collect();
+    if !names.is_empty() {
+        let more = if names.len() > 20 { ", ..." } else { "" };
+        let names: Vec<String> = names.iter().take(20).map(|i| shown(*i)).collect();
         warnings.push(("columns_not_read", format!("{}{more}", names.join(", "))));
     }
     let mut dropped = vec![];

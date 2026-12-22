@@ -32,14 +32,8 @@ fn ac1_and_ac5_twelve_results_as_written() {
     assert_eq!(row("D1").defined.as_ref().unwrap().values, ["-0.05", "0.05"]);
     assert_eq!(row("D2").defined, None);
     assert_eq!(row("AB1").unit.as_deref(), Some("ANGDEC"));
-    assert_eq!(
-        (row("C1").before.as_slice(), row("D2").before.as_slice()),
-        (&["CI1".to_owned()][..], &["CI2".to_owned()][..])
-    );
-    assert_eq!(
-        (row("R1").before.as_slice(), &row("Y1").before),
-        (&["CY1".to_owned(), "CY2".to_owned()][..], &row("R1").before)
-    );
+    assert_eq!((&*row("C1").before, &*row("D2").before), (&["CI1".to_owned()][..], &["CI2".to_owned()][..]));
+    assert_eq!((&*row("R1").before, &row("Y1").before), (&["CY1".to_owned(), "CY2".to_owned()][..], &row("R1").before));
     assert_eq!(row("P2").datums, [("A".to_owned(), Some("PL1".to_owned())), ("B".to_owned(), None)]);
     let circle = out.features.iter().find(|f| f.label == "CI1").unwrap();
     assert_eq!((circle.kind, circle.values.last().unwrap().as_str(), circle.line), ("CIRCLE", "12.012", 10));
@@ -83,4 +77,74 @@ fn hostile_files_give_an_answer() {
             read_dmis_output(&tree);
         }
     }
+}
+
+/// A statement that is not understood ends what the earlier one of its kind said.
+#[test]
+fn an_unread_statement_leaves_nothing_old_in_force() {
+    let out = read(
+        b"UNITS/MM,ANGDEC\nTA(A)=TOL/FLAT,0.02,INTOL\nUNITS/INCH,ANGDEC,FPRCNT\nTA(C)=TOL/FLAT,0.001,INTOL\n\
+          UNITS/IN,ANGDEC\nTA(D)=TOL/FLAT,0.001,INTOL\n",
+    );
+    let units: Vec<_> = out.tolerances.iter().map(|t| t.unit.as_deref()).collect();
+    assert_eq!(units, [Some("MM"), None, None]);
+
+    let out = read(
+        b"FA(C1)=FEAT/CIRCLE,INNER,CART,0,0,0,0,0,1,10\nTA(D)=TOL/DIAM,10.0,INTOL\n\
+          FA(X1)=FEAT/CIRCLE,INNER,CART,0,0,0,0,0,1\nTA(D)=TOL/DIAM,12.0,OUTOL\n\
+          FA(X2)=FEAT/RCTNGL,INNER,CART,0,0,0\nTA(E)=TOL/DIAM,13.0,OUTOL\n",
+    );
+    let before: Vec<_> = out.tolerances.iter().map(|t| t.before.join(" ")).collect();
+    assert_eq!(before, ["C1", "X1", "X2"]);
+
+    let out = read(
+        b"DATDEF/FA(P1),DAT(A)\nT(D)=TOL/DIAM,-0.1,0.1\nT(D)=TOL/DIAM,MAXX,-0.5,0.5\nDATDEF/FA(P2),FA(P3),DAT(A)\n\
+          TA(D)=TOL/DIAM,0.2,INTOL\nTA(P)=TOL/POS,0.1,DAT(A),INTOL\n",
+    );
+    assert_eq!(out.tolerances[0].defined, None);
+    assert_eq!(out.tolerances[1].datums, [("A".to_owned(), None)]);
+    let out = read(b"TA(FLAT-1)=TOL/FLAT,0.1,INTOL\n");
+    assert!(out.unread[0].form_unknown, "{:?}", out.unread);
+}
+
+/// The second part of a file that was written to twice has nothing from the first.
+#[test]
+fn a_second_header_begins_anew() {
+    let first = "DMISMN/'one',5.0\nUNITS/INCH,ANGDEC\nT(D)=TOL/DIAM,-0.1,0.1\nDATDEF/FA(P1),DAT(A)\n\
+                 FA(C1)=FEAT/CIRCLE,INNER,CART,0,0,0,0,0,1,1\n";
+    let second = "TA(D)=TOL/DIAM,25.4,OUTOL\nTA(P)=TOL/POS,0.1,DAT(A),INTOL\n";
+    for between in ["ENDFIL\n", "DMISMN/'two',5.0\n", "ENDFIL\nDMISMN/'two',5.0\n"] {
+        let out = read(format!("{first}{between}{second}").as_bytes());
+        let row = &out.tolerances[0];
+        assert_eq!((row.unit.as_deref(), &row.defined, row.before.len()), (None, &None, 0), "{between}");
+        assert_eq!(out.tolerances[1].datums, [("A".to_owned(), None)]);
+        assert_eq!(out.unread.len(), usize::from(between.contains("two")), "{:?}", out.unread);
+    }
+}
+
+/// What a feature row needs to be understood, and which datum a condition belongs to.
+#[test]
+fn rows_keep_the_words_of_their_statement() {
+    let out = read(
+        b"FA(C1)=FEAT/CIRCLE,INNER,POL,10,45,0,0,0,1,5\nFA(C2)=FEAT/CIRCLE,OUTER,CART,10,45,0,0,0,1,5\n\
+          FA(P)=FEAT/PATERN,FA(C1),FA(C2)\nTA(X)=TOL/POS,3D,0.04,RFS,DAT(A),MMC,DAT(B),RFS,INTOL\n\
+          T(AN)=TOL/ANGLR,0.1,30,DAT(B)\n",
+    );
+    let [one, two, pattern] = out.features.as_slice() else { panic!("{out:?}") };
+    assert_ne!((one.coord, one.side), (two.coord, two.side));
+    assert_eq!(pattern.members, ["C1", "C2"]);
+    let row = &out.tolerances[0];
+    assert_eq!((row.words.join(" ").as_str(), row.words_after.as_slice()), ("3D RFS MMC RFS", &[0, 0, 1, 2][..]));
+}
+
+/// Many results after many features share one list of them.
+#[test]
+fn many_features_and_results_take_little_room() {
+    let n = 20_000;
+    let mut text: String = (0..n).map(|i| format!("FA(P{i})=FEAT/POINT,CART,0,0,0\n")).collect();
+    text.push_str(&"TA(T)=TOL/FLAT,1,INTOL\n".repeat(n));
+    let out = read(text.as_bytes());
+    let first = &out.tolerances[0].before;
+    assert_eq!((out.tolerances.len(), first.len()), (n, n));
+    assert!(out.tolerances.iter().all(|t| std::sync::Arc::ptr_eq(&t.before, first)));
 }
