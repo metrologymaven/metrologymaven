@@ -428,6 +428,35 @@ fn kinds_of_tolerance_decide_for_themselves() {
             Some("sizes"),
             Err("limits_are is sizes"),
         ),
+        // One result alone can contradict too.
+        ("T(A)=TOL/DIAM,9.95,10.05\nTA(A)=TOL/DIAM,10.01,OUTOL\n".into(), "actuals", None, Err("is between them")),
+        (format!("{x}0.15,INTOL\n"), "deviations", None, Err("not between them")),
+        (format!("{x}0.05,OUTOL\n"), "deviations", None, Err("is between them")),
+        ("T(A)=TOL/DIAM,0.284,0.313\nTA(A)=TOL/DIAM,0.300,OUTOL\n".into(), "deviations", None, Err("is between them")),
+        // A maximum alone has 0 as its lower limit.
+        (
+            "T(A)=TOL/RAD,0,0.5\nTA(A)=TOL/RAD,0.3,INTOL\nT(B)=TOL/RAD,2.8,3.2\nTA(B)=TOL/RAD,3.0,INTOL\n".into(),
+            "actuals",
+            None,
+            Ok(&["0 0.5", "2.8 3.2"]),
+        ),
+        (
+            "T(A)=TOL/RAD,0,0.5\nTA(A)=TOL/RAD,0.1,INTOL\nT(B)=TOL/RAD,2.8,3.2\nTA(B)=TOL/RAD,0.1,INTOL\n".into(),
+            "deviations",
+            None,
+            Ok(&["- -", "- -"]),
+        ),
+        ("T(A)=TOL/DIAM,0,0.021\nTA(A)=TOL/DIAM,12.010,INTOL\n".into(), "actuals", None, Ok(&["- -"])),
+        ("T(A)=TOL/DIAM,0,0.021\nTA(A)=TOL/DIAM,0.010,INTOL\n".into(), "deviations", None, Ok(&["0 0.021"])),
+        // What the caller says of the radius takes nothing from the others.
+        (
+            "T(A)=TOL/RAD,-0.4,0.4\nTA(A)=TOL/RAD,0.35,INTOL\nT(B)=TOL/CORTOL,XAXIS,24.9,25.1\n\
+             TA(B)=TOL/CORTOL,XAXIS,25.03,INTOL\nT(C)=TOL/DIAM,9.95,10.05\nTA(C)=TOL/DIAM,10.06,OUTOL\n"
+                .into(),
+            "actuals",
+            Some("deviations"),
+            Ok(&["- -", "24.9 25.1", "9.95 10.05"]),
+        ),
         (
             "T(A)=TOL/DIAM,9.95,10.05\nTA(A)=TOL/DIAM,25.0,INTOL\nTA(A)=TOL/DIAM,16.0,OUTOL\n".into(),
             "actuals",

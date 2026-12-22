@@ -463,9 +463,10 @@ impl InstrumentRegister {
         }
         // The newest calibration by date stands, whatever was corrected on the way to it.
         // A due date without that of its calibration does not say which one it is of.
+        let last_due = last.calibration_due();
         let older = last.calibrated_on().is_some_and(|last| match get(given, "calibrated_on") {
             Some(on) => on < last,
-            None => was_corrected && given.contains_key("cal_due"),
+            None => was_corrected && get(given, "cal_due").is_some_and(|due| last_due != Some(due)),
         });
         if last.is_retired() || older || !(newer || was_corrected) {
             // The row is read all the same: a shorter interval or a wrong line must not go by in silence.

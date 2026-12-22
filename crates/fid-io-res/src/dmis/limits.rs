@@ -97,7 +97,8 @@ fn fit<'r, 'a>(row: &'r Row<'a>, sizes: Sizes) -> Option<Fit<'r, 'a>> {
     let (mut same, mut other, mut unlikely) = (flagged, None, None);
     match sizes {
         Sizes::Actuals if around_zero && of_size => {
-            same = Some("a size has no limit of 0 or less");
+            // From 0 on is what a maximum alone looks like.
+            same = if lower < 0.0 { Some("a size has no limit below 0") } else { same };
             unlikely = (good && number <= upper).then_some("such a part would be no larger than its own tolerance");
         }
         // A coordinate or a distance can have limits around 0 in both readings.
@@ -113,8 +114,11 @@ fn fit<'r, 'a>(row: &'r Row<'a>, sizes: Sizes) -> Option<Fit<'r, 'a>> {
             let too_far = good && number.abs() > upper - lower + slack;
             other = too_far.then_some("so large a deviation from a size between them would be out of tolerance");
             if around_zero {
-                let none = "a size has no limit of 0 or less";
-                other = if of_size { Some(none) } else { other };
+                let none = "a size has no limit below 0";
+                other = if of_size && lower < 0.0 { Some(none) } else { other };
+                unlikely = Some("limits around 0 are most likely allowed deviations");
+            } else if number.abs() >= lower.abs().min(upper.abs()) {
+                unlikely = Some("it is as large as the size itself");
             }
         }
     }
@@ -163,6 +167,18 @@ fn contradicted(fits: &[Fit<'_, '_>], sizes: Sizes) -> Error {
     refused("sizes_contradicted", at_line(&alone), text)
 }
 
+/// What the caller says of the limits cannot be.
+fn not_so(fits: &[Fit<'_, '_>], sizes: Sizes, given: Option<Limits>) -> Error {
+    let same = given == Some(sort(sizes, true));
+    let why: Vec<_> = fits.iter().filter_map(|f| Some((f, if same { f.same } else { f.other }?))).collect();
+    let said = given.map_or("not given", Limits::as_str);
+    refused(
+        "sizes_contradicted",
+        at_line(&why),
+        format!("limits_are is {said}, which these cannot have:\n{}", listed(&why)),
+    )
+}
+
 /// The sort of the limits if they are of the same sort as the numbers, or not.
 fn sort(sizes: Sizes, comparable: bool) -> Limits {
     if (sizes == Sizes::Actuals) == comparable {
@@ -181,12 +197,14 @@ enum Shown {
     Neither,
 }
 
-fn shows(fits: &[Fit<'_, '_>]) -> Shown {
+fn shows(fits: &[Fit<'_, '_>], sizes: Sizes) -> Shown {
     let same = fits.iter().all(|f| f.same.is_none());
     let other = fits.iter().all(|f| {
-        // A bad part may be anywhere, so it is no evidence against the other reading if a good one speaks for it.
+        // What only this reading explains has to be likely. A bad part may be anywhere, and limits around 0 of a
+        // deviation say little beside others, so where both readings fit these are no evidence against it.
         let bad = f.row.0.flag == Some(TolFlag::OutTol);
-        f.other.is_none() && (bad || f.unlikely.is_none())
+        let silent = f.same.is_none() && (bad || f.around_zero && sizes == Sizes::Deviations);
+        f.other.is_none() && (silent || f.unlikely.is_none())
     });
     let likely = fits.iter().all(|f| f.unlikely.is_none());
     match (same, other) {
@@ -217,36 +235,38 @@ pub(super) fn readings<'a>(rows: &[Row<'a>], sizes: Sizes, given: Option<Limits>
         out.said.push(format!("those of {kind} as {}, {by}", sort(sizes, answer).meaning()));
         out.comparable.insert(kind, answer);
     };
+    let wanted = given.map(|limits| sort(sizes, true) == limits);
+    // What the caller says is for the kinds that do not show it themselves; if they all do, for those where it can
+    // be true.
+    let against = |fits: &[Fit<'_, 'a>], wanted: bool| {
+        fits.iter().any(|f| if wanted { f.same.is_some() } else { f.other.is_some() })
+    };
+    let all_show = kinds.values().all(|fits| matches!(shows(fits, sizes), Shown::Yes(_)));
+    let mut followed = false;
     let mut found = BTreeSet::new();
     let mut open = Vec::new();
-    let mut against: Option<Error> = None;
-    let mut followed = false;
-    for (kind, fits) in kinds {
-        let shown = shows(&fits);
-        if let Some(limits) = given {
-            let wanted = sort(sizes, true) == limits;
-            let cannot_be: Vec<_> =
-                fits.iter().filter_map(|f| Some((f, if wanted { f.same } else { f.other }?))).collect();
-            if cannot_be.is_empty() {
+    for (kind, fits) in &kinds {
+        let shown = shows(fits, sizes);
+        if let Some(wanted) = wanted.filter(|w| !against(fits, *w)) {
+            if all_show || !matches!(shown, Shown::Yes(_)) {
                 followed = true;
                 say(kind, wanted, "as limits_are says");
                 continue;
             }
-            // The answer is for the kinds that it fits. One that shows the opposite itself keeps that.
-            let text = format!("limits_are is {}, which these cannot have:\n{}", limits.as_str(), listed(&cannot_be));
-            against.get_or_insert(refused("sizes_contradicted", at_line(&cannot_be), text));
+            followed |= matches!(shown, Shown::Yes(answer) if answer == wanted);
         }
         match shown {
             Shown::Yes(answer) => {
                 found.insert(answer);
                 say(kind, answer, "as its results show");
             }
-            Shown::Neither => return Err(against.unwrap_or_else(|| contradicted(&fits, sizes))),
-            Shown::Both => open.push((kind, fits)),
+            Shown::Neither if wanted.is_some() => return Err(not_so(fits, sizes, given)),
+            Shown::Neither => return Err(contradicted(fits, sizes)),
+            Shown::Both => open.push((*kind, fits)),
         }
     }
-    if let (Some(refusal), false) = (against, followed) {
-        return Err(refusal);
+    if let (Some(_), false, Some(fits)) = (given, followed, kinds.values().next()) {
+        return Err(not_so(fits, sizes, given));
     }
     for (kind, fits) in open {
         // The other kinds of the same file say it, if they agree.
