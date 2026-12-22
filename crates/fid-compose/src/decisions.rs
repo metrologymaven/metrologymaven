@@ -32,15 +32,17 @@ use fid_kunc::{Uec0Reason, UncertaintyStatement};
 use fid_project::{uuid_v7, Container, ObservationSource as _, SystemSource, Uuid};
 use fid_registry::{Catalogue, CommandDef};
 use fid_replay::ReplayOutcome;
+use fid_store::cas::{BlobStore, PutOpts};
 use fid_types::Digest;
 use fid_unc::inputs::InputsError;
 use fid_unc::model_bind::{self, BindCtx, BindError, BindingEvent, ModelBindJournal, ModelBindings};
 use fid_unc::model_store::ModelStore;
-use fid_unc::propagate::{self, PropagateCtx, PropagateError};
+use fid_unc::propagate::{self, PropagateCtx, PropagateError, SampleStore};
 use fid_unc::results::{split_plan, to_si, Basis, Characteristic, Quantity, ResultFacts, Results, ResultsError, Si};
 use fid_unc::uec::{Declarations, DeclareEvent, DeclareJournal, UecCtx, UecError, DECLARE_UNCERTAINTY};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use crate::sources::ProjectParts;
@@ -598,6 +600,8 @@ type Run = fn(&Call<'_>, &CValue, &mut Pending) -> Result<CValue, BusError>;
 
 struct Call<'a> {
     id: &'a str,
+    /// The folder of the project, if it has one.
+    root: Option<&'a Path>,
     view: &'a dyn StateView,
     ctx: &'a HandlerCtx,
     branch: &'a str,
@@ -609,6 +613,7 @@ struct Adapter {
     id: String,
     writes: bool,
     tree: Option<TreeSnapshot>,
+    root: Option<Arc<PathBuf>>,
     inspection: Arc<crate::inspection::Inputs>,
     working: String,
     run: Run,
@@ -629,6 +634,7 @@ impl Adapter {
         let results = Transcribed::read(tree.tree(), view, ctx)?;
         let call = Call {
             id: &self.id,
+            root: self.root.as_deref().map(PathBuf::as_path),
             view,
             ctx,
             branch: if self.writes { branch(ctx, &self.working, dry_run)? } else { &self.working },
@@ -757,16 +763,30 @@ fn propagate_error(e: &PropagateError) -> BusError {
         | PropagateError::Inputs(_)
         | PropagateError::UnitDiffers { .. }
         | PropagateError::Estimates(_)
-        | PropagateError::Engine(_) => not_now(e),
+        | PropagateError::Engine(_)
+        | PropagateError::TrialFailures { .. } => not_now(e),
         // The adapter answers a cancelled call with the refusal of the bus.
         PropagateError::Cancelled | PropagateError::Internal(_) => failed(e),
     }
 }
 
-/// `unc.propagate_lpu@1`.
+/// The blob store of the project. Nothing refers to a sample set until a statement does, and that is not
+/// built yet, so it is not flushed.
+struct Samples<'a>(&'a Path);
+
+impl SampleStore for Samples<'_> {
+    fn keep(&self, bytes: &[u8]) -> Result<Digest, String> {
+        let store = BlobStore::open_existing(&self.0.join(fid_store::layout::BLOBS_DIR)).map_err(|e| e.to_string())?;
+        let address = store.put_bytes(bytes, PutOpts { durable: false }).map_err(|e| e.to_string())?;
+        Ok(address.digest())
+    }
+}
+
+/// `unc.propagate_lpu@1` and `unc.propagate_mcm@1`.
 fn propagation(call: &Call<'_>, params: &CValue, _: &mut Pending) -> Result<CValue, BusError> {
     let blobs = Documents::default();
     let models = stored_models(call.view, &blobs)?;
+    let samples = call.root.map(Samples);
     let mut ctx = PropagateCtx {
         principal: call.ctx.principal(),
         results: call.results,
@@ -776,6 +796,7 @@ fn propagation(call: &Call<'_>, params: &CValue, _: &mut Pending) -> Result<CVal
         bindings: &bindings(call, &models, &blobs)?,
         kernel: call.inputs.running_kernel(),
         release_manifest: call.inputs.manifest_source(),
+        samples: samples.as_ref().map(|s| s as &dyn SampleStore),
         cancelled: &|| call.ctx.cancel().is_cancelled(),
     };
     propagate::dispatch(&mut ctx, call.id, params).map_err(|e| propagate_error(&e))
@@ -807,6 +828,7 @@ fn wire(set: &mut HandlerSet, parts: &ProjectParts, defs: Vec<CommandDef>, run: 
             id: format!("{}@{}", def.id, def.major),
             writes: !def.effects.is_empty(),
             tree: parts.tree.clone(),
+            root: parts.free.project_root.clone(),
             inspection: Arc::clone(&parts.free.inspection),
             working: parts.branch.clone(),
             run,
@@ -816,7 +838,7 @@ fn wire(set: &mut HandlerSet, parts: &ProjectParts, defs: Vec<CommandDef>, run: 
     Ok(())
 }
 
-/// The three commands of `fid_unc::uec`, the two of `fid_unc::model_bind` and that of `fid_unc::propagate`.
+/// The three commands of `fid_unc::uec`, the two of `fid_unc::model_bind` and the two of `fid_unc::propagate`.
 pub(crate) fn uncertainties(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     wire(set, parts, model_bind::command_defs(), binding)?;
     wire(set, parts, propagate::command_defs(), propagation)?;

@@ -98,6 +98,36 @@ pub fn propagate_lpu_at(
     at(model, engine, Some(estimates), dof, profile)
 }
 
+/// The value of every output at the estimates, in ID order. For a Monte Carlo run this is what
+/// is reported, and not the mean of the trials (`UNC.PROP.SELECT`). No derivatives are needed.
+pub fn values_at(
+    model: &ValidModel,
+    manifest: &KernelManifest,
+    kernel: &AlgorithmTable,
+    estimates: &Estimates,
+) -> Result<Vec<f64>, LpuError> {
+    let bound = BlockModel::prepare(model, manifest, kernel).map_err(LpuError::Kernel)?;
+    if estimates.model_digest() != model.model().digest() {
+        return Err(CombError::Values.into());
+    }
+    let values = operated(&bound, estimates.values())?;
+    let at = |slot: &usize| values.get(*slot).copied().ok_or(CombError::Values);
+    Ok(bound.output_slots().iter().map(at).collect::<Result<_, _>>()?)
+}
+
+/// The value of every slot with these values of the inputs.
+fn operated(bound: &BlockModel<'_>, inputs: &[f64]) -> Result<Vec<f64>, LpuError> {
+    let mut values = Vec::new();
+    values.try_reserve_exact(bound.slots()).map_err(|_| CombError::Allocation)?;
+    values.extend_from_slice(inputs);
+    values.resize(bound.slots(), 0.0);
+    bound.operate(&mut values, 0).map_err(|e| match e {
+        TrialError::Fail(code, detail) => LpuError::OperatorFailed { code, detail },
+        TrialError::Abort(e) => LpuError::Kernel(e),
+    })?;
+    Ok(values)
+}
+
 fn at(
     model: &ValidModel,
     engine: &Engine<'_>,
@@ -107,18 +137,11 @@ fn at(
 ) -> Result<LpuResult, LpuError> {
     profile.check()?;
     let bound = BlockModel::prepare(model, engine.manifest, engine.kernel).map_err(LpuError::Kernel)?;
-    let mut values = Vec::new();
-    values.try_reserve_exact(bound.slots()).map_err(|_| CombError::Allocation)?;
-    match estimates {
-        None => values.extend(expectations(model.model()).map_err(CombError::from)?),
-        Some(e) if e.model_digest() == model.model().digest() => values.extend_from_slice(e.values()),
+    let values = match estimates {
+        None => operated(&bound, &expectations(model.model()).map_err(CombError::from)?)?,
+        Some(e) if e.model_digest() == model.model().digest() => operated(&bound, e.values())?,
         Some(_) => return Err(CombError::Values.into()),
-    }
-    values.resize(bound.slots(), 0.0);
-    bound.operate(&mut values, 0).map_err(|e| match e {
-        TrialError::Fail(code, detail) => LpuError::OperatorFailed { code, detail },
-        TrialError::Abort(e) => LpuError::Kernel(e),
-    })?;
+    };
     let mut result = combine(model, &values, engine.tangents, dof, profile)?;
     if let Some(e) = estimates.filter(|e| e.is_mapped()) {
         // Also if every measured value happens to be the expectation.

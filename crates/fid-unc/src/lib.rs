@@ -13,7 +13,8 @@
 //!   and condition checks (`UNC.MODEL.SUBST.INPUT`).
 //!
 //! - [`inputs`]: what the inputs of a bound model are for a result, before propagation (D-089).
-//! - [`propagate`]: `unc.propagate_lpu@1` (`UNC.PROP.LPU.CMD`).
+//! - [`propagate`]: `unc.propagate_lpu@1` (`UNC.PROP.LPU.CMD`) and `unc.propagate_mcm@1`
+//!   (`UNC.PROP.MCM.CMD`).
 //! - [`results`]: what the commands read of a project, given by the host.
 //! - [`uec`]: declared uncertainties (`UNC.UEC.DECL`) and the explanation of an uncertainty
 //!   (`UNC.UEC.EXPL`).

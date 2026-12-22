@@ -86,8 +86,8 @@ impl fmt::Debug for Inputs {
 
 impl Inputs {
     /// The kernel of the host, or the one in this program.
-    pub(crate) fn running_kernel(&self) -> &dyn RunningKernel {
-        self.kernel.as_deref().map_or(&OwnKernel as &dyn RunningKernel, |k| k)
+    pub(crate) fn running_kernel(&self) -> &(dyn RunningKernel + Sync) {
+        self.kernel.as_deref().map_or(&OwnKernel as &(dyn RunningKernel + Sync), |k| k)
     }
 
     /// Where its release manifest comes from.

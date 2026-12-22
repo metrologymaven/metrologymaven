@@ -1,5 +1,5 @@
-//! `UNC.PROP.LPU.CMD` on a real project over the bus: a results file, a stored model, its binding and what
-//! linear propagation gives. The kernel is the one of this program, released for the test by a manifest that
+//! `UNC.PROP.LPU.CMD` and `UNC.PROP.MCM.CMD` on a real project over the bus: a results file, a stored model,
+//! its binding and what propagation gives. The kernel is the one of this program, released for the test by a manifest that
 //! the test writes; the shipped program has none and refuses.
 //!
 //! The expected standard uncertainties are the budgets of `fixtures/unc/model/contrib/linear_cases.json`,
@@ -369,6 +369,44 @@ fn the_uncertainty_of_a_diameter_from_its_budget() {
     assert_eq!(texts(&p.lpu(), "held_back_by"), ["model_not_answered_for"]);
     p.done(true, "unc.adopt_model@1", &[("model", s(&model))]);
     assert!(texts(&p.lpu(), "held_back_by").is_empty());
+}
+
+/// `UNC.PROP.MCM.CMD`: the same budget with random values, in two sessions with other threads. The sample set
+/// is in the project and nothing is in the journal.
+#[test]
+fn the_same_budget_by_monte_carlo() {
+    let p = Project::new("mcm-diameter");
+    p.bound(false, &p.store(diameter()), &DIAMETER);
+    let before = p.entries();
+    let run = |threads: f64| {
+        let n = CValue::Num;
+        let params = [("result", s("C01")), ("seed", n(7.0)), ("threads", n(threads)), ("max_trials", n(40_000.0))];
+        p.done(false, "unc.propagate_mcm@1", &params)
+    };
+    let got = run(2.0);
+    assert_eq!(p.entries(), before);
+    assert_eq!(run(1.0), got);
+    let (u, tolerance) = (u_c("diameter"), number(&got, "tolerance"));
+    assert_eq!(tolerance, 5e-9);
+    assert!((number(&got, "u") - u).abs() < 2.0 * tolerance, "{}", text(&got, "u"));
+    let ends = texts(&got, "interval");
+    for (end, k) in ends.iter().zip([-1.959964, 1.959964]) {
+        assert!((end.parse::<f64>().unwrap() - (0.010004 + k * u)).abs() < 3.0 * tolerance, "{ends:?}");
+    }
+    assert_eq!(text(&got, "y"), "0.010004");
+    // The set has a header and 40000 values of 8 bytes, which the store keeps as one blob or in chunks.
+    let store = fid_store::cas::BlobStore::open_existing(&p.0.join("p").join(fid_store::layout::BLOBS_DIR)).unwrap();
+    let address = Digest::parse(&text(&got, "samples_address")).unwrap();
+    assert!(store.has_blob(&address).unwrap());
+    let kept = store.read_object(&address, 1 << 20).unwrap();
+    assert_eq!(text(&got, "samples_digest"), sha256_digest(&kept).as_str());
+    let shipped = p.call_with(
+        uncertainty::Inputs::default(),
+        false,
+        "unc.propagate_mcm@1",
+        &[("result", s("C01")), ("seed", CValue::Num(1.0))],
+    );
+    assert!(refused(shipped).1.contains("kernel_manifest_unset"));
 }
 
 /// AC-2, and the program as it is shipped, which has no released kernel.
