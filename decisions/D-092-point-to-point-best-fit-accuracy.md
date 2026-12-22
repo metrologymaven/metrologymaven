@@ -1,7 +1,7 @@
 ---
 id: D-092
 title: Point-to-point best-fit and the accuracy criterion
-status: open
+status: accepted
 raised_by: ALN.BFIT.ICP.LOOP AC-2 on the benchmark corpus
 blocks: [ALN.BFIT.ICP.LOOP]
 decide_by: 2027-01-31
@@ -54,10 +54,18 @@ So a run that stops at a tolerance of 1e-9 is off by `q / (1 - q)` times that. O
 | Accelerate it (for example Anderson acceleration, with a fallback step) | Would meet AC-2 on more cases | More state to certify and replay; no proof for the freeform case |
 | Raise the default limit | Simple | Minutes per run, and freeform still fails |
 
-## Recommendation
+## Decision
 
-Refuse a fixed bound, for the reason above. Take the second option: ALN.BFIT.STOP estimates q from the last steps and ends `ok` only when what is left is within the tolerances. AC-2 then asks for `not_converged`, or `ok` within 1e-9 m and 1e-9 rad. Until that is built the leaf stays without `built_in`, and nothing says that point to point is accurate to 1e-9.
+Accepted on 2026-12-22 by the coordinating session: the second option, under the condition that its reviewer has read this text and the code together.
 
-Apart from that, point people to point to plane: it should be what a person gets when no metric is named, and the `not_converged` message of point to point should suggest it. Acceleration can be its own leaf if a user needs the metric.
+1. **ALN.BFIT.STOP** ends `ok` only when the last step and the *estimated rest* are within the tolerances (REQ-002, REQ-007). The estimate is `2 d q / (1 - q)`, q the largest of the last three ratios of successive steps. The factor 2 covers a q that still rises half way to 1. Steps that do not shrink, or shrink more slowly each time, give no estimate and so no `ok`. The output states the estimate for shift and rotation and says that it is no proven bound.
+2. **A run without `ok`** gives the best pose so far, `not_converged`, and what would help.
+3. **Point to point takes a faster step** once the ordinary one is slow (ALN.BFIT.ICP.LOOP REQ-009). It is the step of Gauss and Newton on the distances. **The objective stays the same:** where the foot of a point is inside a smooth face, the vector to it is along the normal, so its squared length is the squared distance along the normal, and the gradients of both forms with respect to the pose are equal. At an edge or a corner the row is taken along the distance instead. A step that raises the objective is not taken.
+4. Both metrics, the feature fit and the element alignment get a new algorithm version, 1.1.0, because runs with the same input can take more steps than before.
+5. Point to plane stays what a person gets when no metric is named.
+
+## Measured after the change
+
+All 12 cases with 1,000 points each, default limit and tolerances, clean and with 10 µm of noise: 48 runs of both metrics end `ok` after 4 to 6 iterations. Point to point needed 65 iterations and more before, or did not end. On the noisy clouds both metrics end at the same objective.
 
 AC-5 is met: the timing case with 1,000,000 points and triangles gives the same result with 1 and with 8 threads. It took 16 s on 4 cores that are not reference hardware, against the budget of 5 s, so REQ-007 stays unverified.

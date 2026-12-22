@@ -40,6 +40,8 @@ The pure function `bestfit(measured, reference, params) -> BestfitOutput` that S
 - **REQ-ALN.BFIT.ICP.LOOP-005** Given `ALN.BFIT.BENCH` noise-free cases started inside the basin, both metrics shall recover translation within 1e-9 m and rotation within 1e-9 rad [unverified].
 - **REQ-ALN.BFIT.ICP.LOOP-006** The output shall be bit-identical for any thread count, and the function shall declare class D0.
 - **REQ-ALN.BFIT.ICP.LOOP-007** On the `ALN.BFIT.BENCH` timing case (1,000,000 points, 1,000,000 triangles, prealigned start), the function shall finish in under 5 s on reference hardware [unverified].
+- **REQ-ALN.BFIT.ICP.LOOP-009** When an ordinary step of `point_to_point` leaves more than a quarter of the objective, the function shall take from then on the Gauss-Newton step of the distances themselves, unless that raises the objective or does not determine every free direction, in which case it takes the ordinary step.
+- **REQ-ALN.BFIT.ICP.LOOP-010** The output shall give the parameters in the lock frame as the solver held them, a locked one exactly 0.
 - **REQ-ALN.BFIT.ICP.LOOP-008** If fewer than 6 rows remain after correspondence and outlier masking in any iteration, then the function shall fail with `insufficient_correspondences` stating the count.
 
 ## Acceptance criteria
