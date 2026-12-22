@@ -13,9 +13,10 @@ rules (spec/io/cad/step/hdr/NODE.md, including its "Pinned at build" section):
   next character is the end, a space, '{' or '_'.
 - A context is every data instance with a GEOMETRIC_REPRESENTATION_CONTEXT part. It owns
   geometry when another instance refers to it.
-- Length units: SI metre with prefix none/centi/milli/micro/nano; conversion-based INCH or
-  FOOT (any ASCII case) over an SI length unit, with the exact factor 0.0254 / 0.3048 and a
-  warning when value * base factor differs by more than 1e-12 relative. Plane angle:
+- Length units: SI metre with prefix none/centi/milli/micro/nano; conversion-based over an SI
+  length unit, read by value * base factor. A known name (inch, foot, the metric ones, any
+  ASCII case) must agree within 1e-6 relative; an unknown name is read as the unit with that
+  factor, with a warning. A warning too when the factor differs by more than 1e-12 relative. Plane angle:
   SI radian, or conversion-based DEGREE over SI radian (warning beyond 1e-6 relative).
 - Uncertainty: the first GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT entry whose unit is a length
   unit; its authored lexeme and its unit's exact factor are recorded.
@@ -211,6 +212,40 @@ FIXTURES["no_schema.stp"] = step_file("no_schema.stp", "No FILE_SCHEMA record.",
 FIXTURES["no_file_name.stp"] = step_file("no_file_name.stp", "No FILE_NAME record.", one(SCHEMA_242),
                                          [POINT, MM, ctx(14, [10]), shape(20, 14)], file_name=False)
 
+FIXTURES["foot_rounded.stp"] = step_file(
+    "foot_rounded.stp", "Foot and degree whose file factors have few digits.", one(SCHEMA_203E2), [
+        POINT,
+        "#10=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));",
+        RAD,
+        "#21=(LENGTH_MEASURE_WITH_UNIT()MEASURE_WITH_UNIT(LENGTH_MEASURE(0.3048001),#10));",
+        DIMS,
+        "#23=(CONVERSION_BASED_UNIT('foot',#21)LENGTH_UNIT()NAMED_UNIT(#22));",
+        "#24=PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(0.01745),#11);",
+        "#25=(CONVERSION_BASED_UNIT('Degree',#24)NAMED_UNIT(#22)PLANE_ANGLE_UNIT());",
+        ctx(30, [23, 25]),
+        shape(40, 30),
+    ])
+
+# As CAD systems write it (seen in the NIST MBE PMI test cases), beside a context in inch.
+FIXTURES["mm_conversion.stp"] = step_file(
+    "mm_conversion.stp", "AC-6: a millimetre that is a conversion of 1 over the SI millimetre, and an inch.",
+    one(SCHEMA_242), [
+        POINT, MM, DIMS,
+        "#21=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.),#10);",
+        "#23=(CONVERSION_BASED_UNIT('MILLIMETRE',#21)LENGTH_UNIT()NAMED_UNIT(#22));",
+        "#24=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#10);",
+        "#25=(CONVERSION_BASED_UNIT('INCH',#24)LENGTH_UNIT()NAMED_UNIT(#22));",
+        ctx(30, [23]), shape(40, 30), ctx(31, [25]), shape(41, 31),
+    ])
+
+FIXTURES["unknown_name.stp"] = step_file(
+    "unknown_name.stp", "AC-7: a unit with a name of its own and the factor of a centimetre.", one(SCHEMA_242), [
+        POINT, MM, DIMS,
+        "#21=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(10.),#10);",
+        "#23=(CONVERSION_BASED_UNIT('SHOP UNIT',#21)LENGTH_UNIT()NAMED_UNIT(#22));",
+        ctx(30, [23]), shape(40, 30),
+    ])
+
 FIXTURES["yard.stp"] = step_file("yard.stp", "Conversion-based length unit with an unsupported name.", one(SCHEMA_242), [
     POINT, MM,
     "#21=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(914.4),#10);",
@@ -344,6 +379,9 @@ CASES = [
     ("no_schema.stp", None, False),
     ("no_file_name.stp", None, False),
     ("yard.stp", None, False),
+    ("foot_rounded.stp", None, False),
+    ("mm_conversion.stp", None, False),
+    ("unknown_name.stp", None, False),
     ("kilo.stp", None, False),
     ("nested_conversion.stp", None, False),
     ("dangling_unit.stp", None, False),
@@ -518,6 +556,8 @@ EXACT = {
 }
 SI_PREFIX = {None: "m", "CENTI": "cm", "MILLI": "mm", "MICRO": "um", "NANO": "nm"}
 CONV_LENGTH = {"INCH": "in", "FOOT": "ft"}
+for _pre, _sym in (("", "m"), ("CENTI", "cm"), ("MILLI", "mm"), ("MICRO", "um"), ("NANO", "nm")):
+    CONV_LENGTH[_pre + "METRE"] = CONV_LENGTH[_pre + "METER"] = _sym
 
 
 def bits(x):
@@ -628,14 +668,21 @@ def classify(n, data, warnings, nested=False):
         value, lexeme, base_n = measure(factor[1], data)
         base = classify(base_n, data, warnings, nested=True)
         if is_len:
-            if word not in CONV_LENGTH:
-                raise Bad("step_unit_unsupported", n)
-            sym = CONV_LENGTH[word]
             if base[0] != "length":
                 raise Bad("malformed", n)
             if not value > 0:
                 raise Bad("malformed", factor[1])
             file_factor = value * float(EXACT[base[1]])
+            near = [s for s, e in EXACT.items() if abs(file_factor / float(e) - 1) <= 1e-6]
+            if word in CONV_LENGTH:
+                sym = CONV_LENGTH[word]
+                if sym not in near:
+                    raise Bad("step_unit_contradiction", n)
+            elif near:
+                sym = near[0]
+                warnings.add((n, "length_unit_by_factor"))
+            else:
+                raise Bad("step_unit_unsupported", n)
             exact = float(EXACT[sym])
             if abs(file_factor - exact) / exact > 1e-12:
                 warnings.add((n, "length_factor_mismatch"))
