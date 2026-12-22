@@ -1320,4 +1320,21 @@ fn results_say_what_was_decided_why_and_what_next() {
     assert!(painted(&mut session, "changed"), "the sentence is on the screen at once");
     let lines = all_lines(&mut session);
     assert!(at(&lines, "The project has changed since").is_some() && at(&lines, "Hole 0").is_none(), "{lines:?}");
+    // A calculation that is not released is said to be that, in the line of its number.
+    let row = [("characteristic", "Lid"), ("value", "1"), ("unit", "mm"), ("upper", "2"), ("uncertainty", "0.1")];
+    let row = |mark: &str| {
+        let kind = [("uncertainty_kind", s("calculated")), ("decision", s("CONFORMS"))];
+        let marks = [("marks", V::Arr(vec![s(mark)]))];
+        let pairs = row.iter().map(|(k, v)| (*k, s(v))).chain(kind).chain(marks);
+        obj(&[("results", V::Arr(vec![obj(&pairs.collect::<Vec<_>>())]))])
+    };
+    assert!(session.show_findings(&row("kernel_unreleased")));
+    let lines = seen(&mut session, "findings-unreleased");
+    let u = lines.iter().find(|l| l.contains("0.1")).unwrap();
+    assert!(u.contains("uncertainty U 0.1 mm, calculated by a version that has not been released"), "{u}");
+    assert!(lines.iter().any(|l| l.starts_with("No decision is made with an uncertainty")), "{lines:?}");
+    assert!(lines.iter().all(|l| !l.contains("kernel") && l != "In tolerance"), "{lines:?}");
+    assert!(session.show_findings(&row("something_new")));
+    let lines = seen(&mut session, "findings-unknown-mark");
+    assert!(lines.iter().all(|l| !l.contains("0.1") && !l.contains("something")), "{lines:?}");
 }

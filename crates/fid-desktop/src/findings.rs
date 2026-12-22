@@ -55,7 +55,14 @@ enum Doubt {
     AgainstLimits,
     NoDecision,
     UnknownDecision(String),
+    /// Its uncertainty was calculated by a version that has not been released (D-108).
+    Unreleased,
+    /// A mark that this version does not know can forbid to use it.
+    UnknownMark,
 }
+
+/// The mark, and the reason, of what a version calculated that has not been released.
+const UNRELEASED: &str = "kernel_unreleased";
 
 /// One result, in the words and numbers of the command that gave it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,6 +87,8 @@ struct Finding {
     left_out: Option<u64>,
     claimed: bool,
     provisional: bool,
+    /// The calculated uncertainty comes from a version that has not been released.
+    unreleased: bool,
 }
 impl Finding {
     /// Whether someone must look at it: everything but a result in tolerance that holds without a
@@ -89,6 +98,7 @@ impl Finding {
         self.outcome != ResultOutcome::Conforms
             || self.claimed
             || self.provisional
+            || self.unreleased
             || self.left_out != Some(0)
             || self.unit == Field::Missing
             || no_u
@@ -231,6 +241,17 @@ fn read_one(row: &CValue) -> Finding {
         Field::Text(kind) if kind == "calculated" => Origin::Calculated,
         Field::Text(_) | Field::Unreadable => Origin::Unreadable,
     };
+    let reason_is_code = reason == Field::Text(UNRELEASED.into());
+    let marks = match member(row, "marks") {
+        None => Some(Vec::new()),
+        Some(CValue::Arr(all)) => {
+            all.iter().map(|m| if let CValue::Str(m) = m { Some(m.as_str()) } else { None }).collect()
+        }
+        Some(_) => None,
+    };
+    let unreleased = reason_is_code || flag(row, UNRELEASED) || marks.iter().flatten().any(|m| *m == UNRELEASED);
+    let unknown_mark = marks.is_none_or(|all| all.iter().any(|m| *m != UNRELEASED));
+    let has_calculated = calculated != Field::Missing || origin != Origin::Declared;
     let fields = [&value, &nominal, &lower, &upper, &uncertainty, &calculated, &decision];
     let words = [&name, &id, &unit, &reason, &next, &size_from];
     let unreadable = !matches!(row, CValue::Obj(_))
@@ -239,6 +260,11 @@ fn read_one(row: &CValue) -> Finding {
     let (outcome, doubt) = match (told, decision) {
         // An old decision is none, whatever it was.
         _ if flag(row, "outdated") => (ResultOutcome::Stale, Some(Doubt::Outdated)),
+        _ if unknown_mark => (ResultOutcome::NotDecidable, Some(Doubt::UnknownMark)),
+        // Neither good nor bad news comes from such a number. One that was declared is not touched.
+        _ if unreleased && (reason_is_code || origin != Origin::Declared) => {
+            (ResultOutcome::NotDecidable, Some(Doubt::Unreleased))
+        }
         // Bad news stays bad news, also where a part of it is missing.
         (Some(outcome), _) if outcome != ResultOutcome::Conforms => (outcome, unreadable.then_some(Doubt::Unreadable)),
         _ if unreadable => (ResultOutcome::NotEvaluated, Some(Doubt::Unreadable)),
@@ -263,12 +289,14 @@ fn read_one(row: &CValue) -> Finding {
         uncertainty,
         calculated,
         origin,
-        reason,
+        // The code is said in words.
+        reason: if reason_is_code { Field::Missing } else { reason },
         next,
         size_from,
         left_out: whole(member(row, "left_out")),
         claimed: flag(row, "claimed"),
         provisional: flag(row, "provisional"),
+        unreleased: unreleased && has_calculated,
     };
     // The window decides nothing, but it does not show a decision as good that its own numbers deny.
     if finding.outcome == ResultOutcome::Conforms && finding.excess().is_some_and(|e| e > 0.) {
@@ -428,6 +456,8 @@ fn one(ui: &mut PanelUi, i: usize, f: &Finding, same_name: bool) {
     let args = |v: String| Args::new().with_text("u", with_unit(&v));
     // Whoever reads one that was not calculated must see what the calculation gives.
     let uncertainty = match (f.uncertainty.words(ui), f.origin, f.calculated.words(ui)) {
+        // Whether the number may be used is not known, so it is not shown.
+        _ if f.doubt == Some(Doubt::UnknownMark) => say(ui, "u_not_shown", &Args::new()),
         (None, _, None) => say(ui, "no_u", &Args::new()),
         (None, _, Some(c)) => say(ui, "u", &args(c)),
         (Some(u), Origin::Calculated, None) => say(ui, "u", &args(u)),
@@ -445,6 +475,14 @@ fn one(ui: &mut PanelUi, i: usize, f: &Finding, same_name: bool) {
         }
         (Some(u), Origin::Unreadable, None) => say(ui, "u_unreadable", &args(u)),
         (Some(u), Origin::Unsaid, None) => say(ui, "u_unsaid", &args(u)),
+    };
+    // In the same line as the number, whatever form it has.
+    let has_number = f.uncertainty != Field::Missing || f.calculated != Field::Missing;
+    let uncertainty = if f.unreleased && has_number && f.doubt != Some(Doubt::UnknownMark) {
+        let id = if f.origin == Origin::Declared { "u_unreleased_beside" } else { "u_unreleased" };
+        say(ui, id, &Args::new().with_text("uncertainty", uncertainty.as_str()))
+    } else {
+        uncertainty
     };
     let value = match f.value.words(ui) {
         Some(v) if unit.is_empty() => say(ui, "value_no_unit", &Args::new().with_text("value", v)),
@@ -469,13 +507,16 @@ fn one(ui: &mut PanelUi, i: usize, f: &Finding, same_name: bool) {
         Some(Doubt::NoValue) => line("doubt_no_value", Args::new(), ink),
         Some(Doubt::NoLimits) => line("doubt_no_limits", Args::new(), ink),
         Some(Doubt::AgainstLimits) => line("doubt_against_limits", Args::new(), ink),
+        Some(Doubt::Unreleased) => line("doubt_unreleased", Args::new(), ink),
+        Some(Doubt::UnknownMark) => line("doubt_unknown_mark", Args::new(), ink),
         Some(Doubt::NoDecision) => line("doubt_no_decision", Args::new(), ink),
         Some(Doubt::UnknownDecision(d)) => line("doubt_unknown", Args::new().with_text("decision", d), ink),
         None => {}
     }
     // What the project says about a decision that is not shown does not explain what is shown.
-    let refused = !matches!(f.doubt, None | Some(Doubt::NoDecision))
-        && matches!(f.outcome, ResultOutcome::Stale | ResultOutcome::NotEvaluated);
+    let refused = matches!(f.doubt, Some(Doubt::Unreleased | Doubt::UnknownMark))
+        || !matches!(f.doubt, None | Some(Doubt::NoDecision))
+            && matches!(f.outcome, ResultOutcome::Stale | ResultOutcome::NotEvaluated);
     match reason {
         Some(reason) if refused => line("reason_before", Args::new().with_text("reason", reason), soft),
         Some(reason) => line("reason", Args::new().with_text("reason", reason), ink),
@@ -617,6 +658,42 @@ mod tests {
         // On a limit is within it, and what is said to be in tolerance and is not says so.
         assert_eq!(row("on", &[("value", "\"2\"")]).outcome, ResultOutcome::Conforms);
         assert_eq!(row("against", &[("value", "\"5\"")]).doubt, Some(Doubt::AgainstLimits));
+    }
+
+    #[test]
+    fn a_calculation_that_is_not_released_decides_nothing() {
+        let row = |more: &str| {
+            let row = format!(
+                r#"{{"id":"a","value":"1","unit":"mm","upper":"2","uncertainty":"0.1","uncertainty_kind":"calculated",{more}}}"#
+            );
+            read_one(&fid_canon::parse(row.as_bytes()).unwrap())
+        };
+        let forms = [
+            r#""decision":"CONFORMS","marks":["kernel_unreleased"]"#,
+            r#""decision":"NONCONFORMS","marks":["kernel_unreleased"]"#,
+            r#""decision":"CONFORMS","kernel_unreleased":true"#,
+            r#""decision":"NOT_DECIDABLE","reason":"kernel_unreleased""#,
+        ];
+        for form in forms {
+            let f = row(form);
+            assert_eq!((f.outcome, &f.doubt), (ResultOutcome::NotDecidable, &Some(Doubt::Unreleased)), "{form}");
+            assert!(f.unreleased && f.needs_attention() && f.reason == Field::Missing, "{form}");
+        }
+        for form in [r#""marks":["kernel_unreleased","new"]"#, r#""marks":[7]"#, r#""marks":"new""#] {
+            let f = row(&format!(r#""decision":"CONFORMS",{form}"#));
+            assert_eq!((f.outcome, f.doubt), (ResultOutcome::NotDecidable, Some(Doubt::UnknownMark)), "{form}");
+        }
+        assert_eq!(row(r#""decision":"CONFORMS","marks":[]"#).doubt, None);
+        // A declared uncertainty decides as before; the calculated one beside it is still marked.
+        let declared = |more: &str| {
+            let row = format!(
+                r#"{{"id":"a","value":"1","unit":"mm","upper":"2","uncertainty":"0.1","uncertainty_kind":"declared",{more}"decision":"CONFORMS","marks":["kernel_unreleased"]}}"#
+            );
+            read_one(&fid_canon::parse(row.as_bytes()).unwrap())
+        };
+        let (alone, beside) = (declared(""), declared(r#""uncertainty_calculated":"0.2","#));
+        assert_eq!((alone.outcome, alone.unreleased), (ResultOutcome::Conforms, false));
+        assert_eq!((beside.outcome, beside.unreleased), (ResultOutcome::Conforms, true));
     }
 
     #[test]
