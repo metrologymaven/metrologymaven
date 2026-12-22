@@ -176,3 +176,32 @@ fn a_face_thinner_than_its_curves_is_refused() {
     }
     assert_eq!(rounds, 4);
 }
+
+/// PCURVE unwraps both uses of a pointed cone's seam to the same side and reports that the loop
+/// winds. TRIM's chart must not repeat that: its polygon closes and holds `2 pi` times the
+/// slant range, so the validator can check the face's orientation.
+#[test]
+fn a_pointed_cone_closes_in_the_chart() {
+    for at in [IDENTITY, SKEW].into_iter().chain(turns(20)) {
+        let body = Shape::Cone(9.0, 0.0, 14.0).body(at).unwrap().body;
+        let pc = derive_pcurves(&body, DEFAULT_TOL_M).unwrap();
+        assert_eq!(pc.windings.len(), 1, "PCURVE's chart winds");
+        let f = body
+            .loops()
+            .iter()
+            .map(|l| l.face())
+            .find(|&f| matches!(body.face(f).unwrap().surface().as_analytic(), Some(AnalyticSurface::Cone(_))));
+        let ix = TrimIndex::build(&body, &pc, f.unwrap()).unwrap();
+        let mut area = 0.0;
+        let mut end = ix.segments().last().unwrap().b;
+        for g in ix.segments() {
+            assert!((0..2).all(|d| (g.a[d] - end[d]).abs() < 1e-14), "{at:?}: {end:?} to {:?}", g.a);
+            area += 0.5 * (g.a[0] * g.b[1] - g.a[1] * g.b[0]);
+            end = g.b;
+        }
+        assert!((area - std::f64::consts::TAU * 0.014).abs() < 1e-12, "{at:?}: {area}");
+    }
+    let body = Shape::Cone(9.0, 0.0, 14.0).body(IDENTITY).unwrap().body;
+    let v = fid_geo_cad::validate(&body, 1e-9, None).unwrap();
+    assert!(v.unchecked.is_empty(), "{v:?}");
+}

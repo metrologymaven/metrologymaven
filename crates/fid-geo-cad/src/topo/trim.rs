@@ -42,7 +42,11 @@
 //!   the second use is lifted one period to the side where the material lies: with material
 //!   on the left of the first use (on the right for a `Reversed` face), going `+v` puts it at
 //!   `-P` in `u`. A coincident use that does not move along the axis, or two uses that run the
-//!   same way, are [`Undecidable::SeamCoincident`]. The lift only shapes
+//!   same way, are [`Undecidable::SeamCoincident`]. The lift is carried
+//!   along the loop up to the next coedge that starts at a pole or an apex (`|S_p| <= 2^-40
+//!   |S_n|`), where a jump of a whole period is one point of the surface, and the loop's
+//!   winding is corrected by it: a cone side `rim, seam up, seam down`, whose pcurves wind once
+//!   ([`PcurveError::SeamWinding`]), becomes a closed rectangle. The lift only shapes
 //!   [`TrimIndex::segments`]; no crossing count depends on it.
 //! - **Connectors.** Each coedge's last vertex is joined to the next coedge's first vertex
 //!   (cyclically) unless they are identical; the closing connector of a loop that winds `w`
@@ -431,6 +435,10 @@ struct Asm {
     segments: Vec<TrimSeg>,
     /// Column rule: the curves whose crossings are counted (module docs), else empty.
     cycle: Vec<TrimSeg>,
+    /// Periods each loop of `segments` winds.
+    winds: Vec<[i64; DIM]>,
+    /// Periods each coedge of `segments` was lifted, by loop and place in the loop.
+    lifts: Vec<Vec<i64>>,
     roots: Vec<Option<Piece>>,
     lo: [f64; DIM],
     hi: [f64; DIM],
@@ -1008,20 +1016,17 @@ impl TrimIndex {
             span = (!em.segs.is_empty()).then_some((em.lo, em.hi));
             cycle = em.segs;
         }
-        for (row, lift) in parts.iter_mut().zip(&lifts) {
-            if let [pi] = periodic.as_slice() {
-                if lift.iter().any(|&l| l != 0) {
-                    for (part, &l) in row.iter_mut().zip(lift) {
-                        for q in part.pts.iter_mut() {
-                            q.k[*pi] += l;
-                        }
-                    }
+        let mut winds: Vec<[i64; DIM]> = (0..parts.len()).map(|j| self.wind(j)).collect();
+        if let [pi] = periodic.as_slice() {
+            for ((row, lift), wind) in parts.iter_mut().zip(lifts.iter_mut()).zip(winds.iter_mut()) {
+                if row.iter().any(|part| part.seam) {
+                    self.carry(s, row, lift, wind, *pi)?;
                 }
             }
         }
         let mut em = Emit::new(per);
-        for (j, row) in parts.iter().enumerate() {
-            em.lay(row, j, self.wind(j), false);
+        for (j, (row, wind)) in parts.iter().zip(&winds).enumerate() {
+            em.lay(row, j, *wind, false);
         }
         let Emit { segs, mut lo, mut hi, .. } = em;
         for &i in &periodic {
@@ -1052,7 +1057,46 @@ impl TrimIndex {
             _ => Rule::EvenOdd,
         };
         let roots = segs.iter().map(|g| piece(self, s, g, 0.0, 1.0).ok()).collect();
-        Ok(Asm { segments: segs, cycle, roots, lo, hi, rule })
+        Ok(Asm { segments: segs, cycle, winds, lifts, roots, lo, hi, rule })
+    }
+
+    /// Carries the seam lifts of one loop along it, so that the loop only jumps a period where
+    /// all of a parameter line is one point (a pole or an apex), and sets its winding.
+    fn carry(
+        &self,
+        s: Surf<'_>,
+        row: &mut [Part],
+        lift: &mut [i64],
+        wind: &mut [i64; DIM],
+        p: usize,
+    ) -> Result<(), Undecidable> {
+        let mut poles = Vec::with_capacity(row.len());
+        for part in row.iter() {
+            let end = part.pts.last().ok_or(Undecidable::NoPcurve { coedge: part.cx })?.approx(&self.periods);
+            let speed = s.speeds(clamped(&self.periods, &self.domain, end)).ok_or(Undecidable::NoSurface)?;
+            poles.push(speed[p] <= POLE_SNAP * speed[1 - p]);
+        }
+        let mut carried = 0;
+        let mut before: Option<(i64, bool)> = None;
+        for ((part, l), &pole) in row.iter_mut().zip(lift.iter_mut()).zip(&poles) {
+            let own = *l;
+            carried += match before {
+                None => own,
+                Some((last, true)) => own - last,
+                Some((_, false)) => 0,
+            };
+            before = Some((own, pole));
+            *l = carried;
+            for q in part.pts.iter_mut() {
+                q.k[p] += carried;
+            }
+        }
+        if poles.last() == Some(&true) {
+            wind[p] = 0;
+        } else {
+            wind[p] += carried - lift.first().copied().unwrap_or(0);
+        }
+        Ok(())
     }
 
     fn wind(&self, j: usize) -> [i64; DIM] {
@@ -1076,6 +1120,17 @@ impl TrimIndex {
             Ok(a) => &a.segments,
             Err(_) => &[],
         }
+    }
+
+    /// Whether loop `j` of [`TrimIndex::segments`] closes without winding a period.
+    pub(crate) fn closes(&self, j: usize) -> bool {
+        self.asm.as_ref().is_ok_and(|a| a.winds.get(j) == Some(&[0, 0]))
+    }
+
+    /// Whole periods that coedge `k` of loop `j` lies away from where the loop's pcurves,
+    /// joined end to end, would put it.
+    pub(crate) fn lift(&self, j: usize, k: usize) -> i64 {
+        self.asm.as_ref().ok().and_then(|a| a.lifts.get(j)?.get(k)).copied().unwrap_or(0)
     }
 
     /// The inside/outside rule of the face, when it is decidable.

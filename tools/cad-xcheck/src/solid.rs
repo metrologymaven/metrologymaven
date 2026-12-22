@@ -118,6 +118,7 @@ pub fn signed_distance(r: &mut Report, part: &Part) -> Res<()> {
                     r.yes(&id, Who::Ours, inside == (x < 0.0), here);
                 }
                 if x.abs() > 1e-3 {
+                    let tag = if part.beyond_apex(l) { " beyond a cone's apex [O10]" } else { tag };
                     r.yes(
                         &format!("3 body: sign stated 1e-3 mm or more from the boundary{tag}"),
                         Who::Ours,
@@ -446,8 +447,12 @@ pub fn tessellation(r: &mut Report, part: &Part) -> Res<()> {
             }
         }
     }
+    let tag = match part.shape {
+        Shape::Cone(_, 0.0, _) => " of a pointed cone [O10]",
+        _ => part.tag(),
+    };
     if missing.is_empty() {
-        r.yes(&format!("4 our mesher meshes every face{}", part.tag()), Who::Ours, true, || label.clone());
+        r.yes(&format!("4 our mesher meshes every face{tag}"), Who::Ours, true, || label.clone());
         let open = sides.values().filter(|&&n| n != 0).count();
         r.yes("4 our face meshes close along every edge", Who::Ours, open == 0, || {
             format!("{label}: {open} open sides")
@@ -455,7 +460,7 @@ pub fn tessellation(r: &mut Report, part: &Part) -> Res<()> {
         let rel = volume / part.exact().volume - 1.0;
         r.note(format!("{label}: our mesh at chord {CHORD} mm deviates {worst:.2e} mm inside faces (no bound promised), volume off by {rel:.1e}"));
     } else {
-        r.refused(&format!("4 our mesher meshes every face{}", part.tag()), Who::Ours, 0.0, "", || {
+        r.refused(&format!("4 our mesher meshes every face{tag}"), Who::Ours, 0.0, "", || {
             format!("{label}: refused {} of {}: {missing:?}", missing.len(), faces.len())
         });
     }

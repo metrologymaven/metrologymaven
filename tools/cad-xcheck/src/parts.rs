@@ -75,9 +75,16 @@ impl Part {
     /// The known finding that breaks our kernel on this part, as a suffix for check names.
     pub fn tag(&self) -> &'static str {
         match self.shape {
-            Shape::Cone(_, 0.0, _) => " [O2]",
             Shape::Torus(..) => " [O7]",
             _ => "",
+        }
+    }
+
+    /// Whether the apex of a pointed cone is the nearest point to `l`.
+    pub fn beyond_apex(&self, l: P3) -> bool {
+        match self.shape {
+            Shape::Cone(r, 0.0, h) => l[0].hypot(l[1]) * r <= (l[2] - h) * h,
+            _ => false,
         }
     }
 
