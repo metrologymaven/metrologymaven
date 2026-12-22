@@ -940,6 +940,11 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                 ),
                 ("id", uuid_schema()),
                 ("ranges_count", obj([("type", text("integer")), ("minimum", CValue::Num(0.0))])),
+                (
+                    "query",
+                    obj([("type", text("object")), ("description", text("The query that made it, if one did."))]),
+                ),
+                ("query_digest", obj([("type", text("string"))])),
                 ("stale", obj([("type", text("boolean"))])),
                 ("target", uuid_schema()),
                 ("target_digest", obj([("type", text("string"))])),

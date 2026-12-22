@@ -105,6 +105,9 @@ rustix = { version = "1", features = ["fs", "process"] }
 fid-ctrl-acl = { path = "../fid-ctrl-acl" }
 
 [dev-dependencies]
+# CAD bodies of a host for the selection queries (GEO.SEL.QUERY.CMD).
+fid-geo-cad = { path = "../fid-geo-cad" }
+fid-geo-nurbs = { path = "../fid-geo-nurbs" }
 fid-hal-idl = { path = "../fid-hal-idl" }
 # Build approved-root snapshots in unit and integration tests without changing machine settings.
 fid-bus = { path = "../fid-bus", features = ["test-support"] }

@@ -99,6 +99,8 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     #[cfg(not(target_family = "wasm"))]
     defs.extend(given::command_defs()?);
     #[cfg(not(target_family = "wasm"))]
+    defs.extend(document::query::command_defs()?);
+    #[cfg(not(target_family = "wasm"))]
     defs.extend(ooc_cmds::command_defs()?);
     Ok(defs)
 }

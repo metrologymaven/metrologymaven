@@ -65,7 +65,9 @@ use crate::{
     TreeEntry,
 };
 
-/// The event of the four commands that make a selection.
+pub mod query;
+
+/// The event of the commands that make a selection.
 pub const SELECTION_CREATED: &str = "SelectionCreated";
 /// Every event of this module.
 pub const EVENTS: [&str; 5] = [SELECTION_CREATED, CREATE_FRAME, SET_TRANSFORM, DELETE_FRAME, APPLY_TRANSFORM];
@@ -402,7 +404,11 @@ fn selection_of(value: &CValue) -> Result<StoredSelection, BusError> {
     let selection = Selection::new(to_sel_entity(uuid(o, "target")?), target_digest, SelectionBody::IndexSet(set));
     let stored = StoredSelection { id: uuid(o, "id")?, selection };
     // The digest and the form of the members are checked together.
-    if selection_value(&stored)? != *value {
+    let mut plain = o.clone();
+    if query::MEMBERS.iter().all(|key| o.contains_key(*key)) {
+        plain.retain(|key, _| !query::MEMBERS.contains(&key.as_str()));
+    }
+    if selection_value(&stored)? != CValue::Obj(plain) {
         return Err(broken("a selection is not the one its digest names"));
     }
     Ok(stored)
@@ -439,6 +445,10 @@ fn select(scene: &mut Scene<'_>, command: &str, params: &CValue) -> Reply {
                 Err(BusError::Precondition(..)) => return Err(refusal(&GeoCmdError::StaleSelection(id))),
                 done => done?,
             }
+            let queried = scene.state.queries.contains_key(&id);
+            if queried && !reads && !query::is_fresh(scene, stored, 0)? {
+                return Err(refusal(&GeoCmdError::StaleSelection(id)));
+            }
         }
     }
     if !reads {
@@ -463,8 +473,18 @@ fn select(scene: &mut Scene<'_>, command: &str, params: &CValue) -> Reply {
     let (mut journal, mut log) = (Vec::new(), Vec::new());
     let tool = command.trim_end_matches("@1").replace('.', "_");
     let nobody = FramePrincipal::Human { id: String::new() };
-    let result =
+    let mut result =
         sel_cmds::dispatch(&mut known, &mut tx, &mut journal, &mut log, &nobody, &tool, o).map_err(|e| refusal(&e))?;
+    if let (true, Some(id)) = (reads, given_id(o, "selection")) {
+        if let (Some(queried), Some(stored)) = (scene.state.queries.get(&id), scene.state.selections.get(&id)) {
+            let stale = !query::is_fresh(scene, stored, 0)?;
+            if let CValue::Obj(result) = &mut result {
+                result.insert("query".to_string(), queried.query.clone());
+                result.insert("query_digest".to_string(), text(queried.digest.as_str()));
+                result.insert("stale".to_string(), CValue::Bool(stale));
+            }
+        }
+    }
     let Some(entry) = journal.pop() else { return Ok((Vec::new(), result)) };
     let stored = known.get(&entry.selection_id).ok_or_else(|| broken("the selection was not stored"))?;
     let current = scene.state.states.get(&stored.id) == Some(ElementState::Current);
@@ -503,6 +523,9 @@ fn neighbours(
     let mut points = BTreeMap::new();
     if let Some(id) = given_id(o, "selection") {
         if let Some(stored) = scene.state.selections.get(&id) {
+            if scene.state.queries.contains_key(&id) && !query::is_fresh(scene, stored, 0)? {
+                return Err(refusal(&GeoCmdError::StaleSelection(id)));
+            }
             points.insert(id, selected_points(scene, &id, &stored.selection)?);
         }
     }
@@ -825,6 +848,10 @@ pub(crate) fn fold(state: &mut GeometryState, event: &Event) -> Result<(), BusEr
             let stored = selection_of(value)?;
             let id = stored.id;
             derive(state, id, uuids(get(o, "inputs")?)?)?;
+            match fields(value)? {
+                o if o.contains_key("query") => state.queries.insert(id, query::Queried::read(o)?),
+                _ => state.queries.remove(&id),
+            };
             state.selections.insert(stored);
             return state.put_entity(id, SELECTION_KIND, value.clone());
         }
@@ -994,6 +1021,8 @@ impl Handler for Command {
             (Vec::new(), neighbours(&mut scene, command, params.value(), &self.indexes)?)
         } else if frame_cmds::command_ids().contains(&command) {
             frame(&mut scene, command, params.value(), &self.ids)?
+        } else if query::COMMANDS.contains(&command) {
+            query::run(&mut scene, command, params.value())?
         } else {
             select(&mut scene, command, params.value())?
         };
@@ -1012,9 +1041,14 @@ pub fn register(
     decode: Decode,
 ) -> Result<(), BusError> {
     let indexes = Arc::new(Mutex::new(IndexCache::new(MemoryBudget::new(INDEX_MEMORY))));
-    for defs in
-        [describe::command_defs(), sel_cmds::command_defs(), frame_cmds::command_defs(), index_cmds::command_defs()]
-    {
+    let all = [
+        describe::command_defs(),
+        sel_cmds::command_defs(),
+        frame_cmds::command_defs(),
+        index_cmds::command_defs(),
+        query::command_defs(),
+    ];
+    for defs in all {
         for def in defs.map_err(broken)? {
             let id = format!("{}@{}", def.id, def.major);
             let command =

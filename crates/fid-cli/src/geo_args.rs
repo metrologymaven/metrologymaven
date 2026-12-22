@@ -18,8 +18,8 @@ fn positionals(cmd: &str) -> Option<&'static [&'static str]> {
     Some(match cmd {
         "geo.apply_transform@1" | "geo.build_index@1" | "geo.describe_element@1" => &["--element"],
         "geo.query_box@1" | "geo.query_knn@1" | "geo.query_radius@1" => &["--element"],
-        "geo.create_selection@1" | "geo.resolve_selection@1" => &["--target"],
-        "geo.describe_selection@1" | "geo.grow_selection@1" => &["--selection"],
+        "geo.create_selection@1" | "geo.query_selection@1" | "geo.resolve_selection@1" => &["--target"],
+        "geo.describe_selection@1" | "geo.grow_selection@1" | "geo.reevaluate_selection@1" => &["--selection"],
         "geo.combine_selection@1" => &["--a", "--b"],
         "geo.delete_frame@1" | "geo.set_transform@1" => &["--frame"],
         "project.set_recompute_mode@1" => &["--mode"],
@@ -37,6 +37,7 @@ pub(crate) fn from_file(cmd: &str, flag: &str) -> bool {
     match cmd {
         "geo.resolve_selection@1" => matches!(flag, "--camera" | "--lasso" | "--pick"),
         "geo.query_knn@1" | "geo.query_radius@1" => flag == "--points",
+        "geo.query_selection@1" => flag == "--query",
         _ => false,
     }
 }

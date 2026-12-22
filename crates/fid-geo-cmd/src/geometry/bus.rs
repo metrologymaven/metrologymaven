@@ -89,6 +89,8 @@ pub struct GeometryState {
     pub edges: EdgeIndex,
     pub states: ElementStates,
     pub selections: SelectionRegistry,
+    /// The queries of the selections that were made by one.
+    pub queries: BTreeMap<Uuid, crate::document::query::Queried>,
     pub document: CadDocument,
     pub source: Arc<dyn BodySource + Send + Sync>,
     pub topology: Arc<dyn TopologyLookup + Send + Sync>,
@@ -111,6 +113,7 @@ impl GeometryState {
             edges: EdgeIndex::new(),
             states: ElementStates::new(),
             selections: SelectionRegistry::new(),
+            queries: BTreeMap::new(),
             document: CadDocument::default(),
             source: Arc::new(BTreeMap::<fid_types::Digest, Vec<u8>>::new()),
             topology: Arc::new(BTreeMap::<Uuid, fid_geo_cad::Body>::new()),

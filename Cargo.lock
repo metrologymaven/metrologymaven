@@ -1413,6 +1413,7 @@ dependencies = [
  "fid-esig",
  "fid-fit",
  "fid-fit-cmd",
+ "fid-geo-cad",
  "fid-geo-cmd",
  "fid-geo-frame",
  "fid-geo-nurbs",

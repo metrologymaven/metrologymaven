@@ -107,7 +107,7 @@ fn member(topo: &dyn TopologyLookup, v: &V) -> Result<Member> {
     };
     Ok(Member { body: EntityId::from_bytes(*body.as_bytes()), face })
 }
-fn member_values(members: &BTreeSet<Member>) -> V {
+pub(crate) fn member_values(members: &BTreeSet<Member>) -> V {
     V::Arr(
         members
             .iter()
