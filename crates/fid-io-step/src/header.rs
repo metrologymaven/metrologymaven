@@ -854,9 +854,15 @@ pub enum DefinedUnit {
 }
 
 /// The unit that entity `n` defines by itself, whether or not a context assigns it. `None` for
-/// another quantity, an unknown unit and an entity that is no valid unit.
+/// another quantity, an unknown unit, an entity that is no valid unit, and a unit whose
+/// conversion factor contradicts its name.
 pub fn defined_unit(file: &P21File, n: u64) -> Option<DefinedUnit> {
-    match Walk::new(file).classify(n) {
+    let mut walk = Walk::new(file);
+    let kind = walk.classify(n);
+    if !walk.warnings.is_empty() {
+        return None;
+    }
+    match kind {
         Ok(Kind::Length(u)) => Some(DefinedUnit::Length(u)),
         Ok(Kind::Angle(a)) => Some(DefinedUnit::Angle(a)),
         Ok(Kind::Other) | Err(_) => None,

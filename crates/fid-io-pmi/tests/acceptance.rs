@@ -23,10 +23,13 @@ fn read_bytes(bytes: &[u8], opts: &PmiOptions) -> Result<PmiGraph, PmiError> {
 }
 
 fn read_fixture(name: &str) -> PmiGraph {
-    let bytes = std::fs::read(dir().join(name)).unwrap();
-    let file = parse(&bytes).unwrap();
+    read_text(&std::fs::read_to_string(dir().join(name)).unwrap()).unwrap()
+}
+
+fn read_text(text: &str) -> Result<PmiGraph, PmiError> {
+    let file = parse(text.as_bytes()).unwrap();
     let header = resolve_header(&file, &HeaderOptions::default()).unwrap();
-    read_pmi(&file, &header).unwrap()
+    read_pmi(&file, &header)
 }
 
 fn list(v: &[u64]) -> String {
@@ -159,6 +162,51 @@ fn ac7_words_qualifiers_and_names_of_a_dimension() {
     assert_eq!(rep("dim_modifiers").0, [word("statistical", false), word("free state condition", false)]);
     assert_eq!(rep("dim_max").0, [word("maximum", true)]);
     assert_eq!(rep("limits"), (vec![], ["nominal value", "lower limit", "upper limit"].map(String::from).to_vec()));
+}
+
+/// The graph of `dim/<name>` with one text exchanged.
+fn edited(name: &str, from: &str, to: &str) -> PmiGraph {
+    let text = std::fs::read_to_string(dir().join("../dim").join(name)).unwrap();
+    assert!(text.contains(from), "{from}");
+    read_text(&text.replace(from, to)).unwrap()
+}
+
+#[test]
+fn ac8_gaps_in_the_geometry() {
+    const USAGE: &str = "#52=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#42,#20,#32);";
+    let gaps = |to: &str| edited("dia_pm.stp", USAGE, to).items[&60].link_gaps.clone();
+    assert_eq!(gaps(USAGE), []);
+    assert_eq!(gaps(""), [42]);
+    assert_eq!(gaps(&USAGE.replace("#32)", "())")), [42]);
+    assert_eq!(gaps(&USAGE.replace("#32)", "(#32,#1))")), [1]);
+    for geometry in [
+        "FACE_SURFACE('',(),#4,.T.)",
+        "EDGE_CURVE('',$,$,$,.T.)",
+        "ORIENTED_EDGE('',*,*,$,.T.)",
+        "TESSELLATED_FACE('')",
+    ] {
+        let g = edited("dia_pm.stp", "#32=ADVANCED_FACE('hole',(),#4,.T.);", &format!("#32={geometry};"));
+        assert_eq!((g.items[&60].links.as_slice(), g.items[&60].link_gaps.len()), (&[32][..], 0), "{geometry}");
+    }
+    let ring = "#43=COMPOSITE_SHAPE_ASPECT('','',#21,.T.);\n#44=COMPOSITE_SHAPE_ASPECT('','',#21,.T.);\n\
+                #45=SHAPE_ASPECT_RELATIONSHIP('','',#43,#44);\n#46=SHAPE_ASPECT_RELATIONSHIP('','',#44,#43);";
+    let g = edited("dia_pm.stp", USAGE, ring);
+    assert_eq!((g.items[&43].link_gaps.as_slice(), g.items[&44].link_gaps.as_slice()), (&[43][..], &[44][..]));
+}
+
+#[test]
+fn ac9_qualifiers_of_every_value() {
+    let tie = "#80=TYPE_QUALIFIER('maximum');\n#81=MEASURE_QUALIFICATION('n','d',#71,(#80,#99));\n#72=";
+    let g = edited("dia_pm.stp", "#72=", tie);
+    let notes: Vec<_> = g.items[&72].notes.iter().map(|n| (n.entity, n.measure)).collect();
+    assert_eq!(notes, [(81, Some(71)), (80, Some(71))]);
+    assert_eq!(g.items[&72].link_unresolved, [99]);
+    // A list that is none is a fault of the file, not a value without a qualifier.
+    let text = std::fs::read_to_string(dir().join("../dim/dia_pm.stp")).unwrap();
+    for bad in ["MEASURE_QUALIFICATION('','',#71,#80)", "MEASURE_QUALIFICATION('','',#71,('x'))"] {
+        let e = read_text(&text.replace("#72=", &format!("#81={bad};\n#72="))).unwrap_err();
+        assert_eq!(e, PmiError::Malformed { entity: 81, reason: "value_qualifier" });
+    }
 }
 
 #[test]

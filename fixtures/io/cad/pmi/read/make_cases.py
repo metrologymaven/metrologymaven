@@ -286,7 +286,7 @@ d[131] = cplx(("LENGTH_MEASURE_WITH_UNIT",), ("MEASURE_REPRESENTATION_ITEM",),
               ("REPRESENTATION_ITEM", "nominal value"))
 d[132] = simple("SHAPE_DIMENSION_REPRESENTATION", "", [Ref(131)], Ref(14))
 d[133] = simple("DIMENSIONAL_CHARACTERISTIC_REPRESENTATION", Ref(130), Ref(132))
-# unsupported constructs
+# an angular size, a tolerance zone and its form, and an angularity in an angle unit
 d[135] = simple("ANGULAR_SIZE", Ref(106), "angle", Enum("SMALL"))
 d[136] = simple("PLANE_ANGLE_MEASURE_WITH_UNIT", Typed("PLANE_ANGLE_MEASURE", Real("0.5")), Ref(11))
 d[137] = simple("ANGULARITY_TOLERANCE", "angularity", "", Ref(136), Ref(106))
@@ -365,7 +365,8 @@ KIND.update({
 })
 COMPOSITE = {"COMPOSITE_SHAPE_ASPECT", "COMPOSITE_GROUP_SHAPE_ASPECT", "ALL_AROUND_SHAPE_ASPECT"}
 EXTRA_RELATED = {
-    "APEX", "CENTRE_OF_SYMMETRY", "EXTENSION", "GEOMETRIC_ALIGNMENT",
+    "APEX", "CENTRE_OF_SYMMETRY", "EXTENSION", "EXTERNALLY_DEFINED_DIMENSION_DEFINITION",
+    "GEOMETRIC_ALIGNMENT",
     "GEOMETRIC_INTERSECTION", "PARALLEL_OFFSET", "PERPENDICULAR_TO", "TANGENT",
 }
 GEOMETRY_KINDS = {"tolerance", "dimension", "shape_aspect", "datum_feature", "datum", "datum_target"}

@@ -2348,8 +2348,11 @@ dependencies = [
 name = "fid-io-pmi"
 version = "0.0.1"
 dependencies = [
+ "fid-gdt",
+ "fid-geo-frame",
  "fid-io-reg",
  "fid-io-step",
+ "fid-types",
 ]
 
 [[package]]

@@ -1,0 +1,617 @@
+//! Acceptance criteria of `IO.CAD.PMI.DIM`. Expected values are worked out by hand from the text
+//! of the files, or are what the independent exporter was asked for (`occt/make_parts.py`).
+#![allow(clippy::unwrap_used, clippy::panic)]
+use fid_gdt::chars::model::charac::{CharacteristicParts, Target, ToleranceLimits};
+use fid_gdt::chars::model::enums::{DimensionDetermination, FitZone, SectionModifier};
+use fid_gdt::chars::model::{CharacteristicKind, QifKind};
+use fid_geo_frame::units::AuthoredQuantity;
+use fid_io_pmi::dim::{
+    entity_id, map_dimensions, map_dimensions_with, plain_number, Ask, DimMapOut, Doubt, MappedDimension, Remark,
+    LOCATION_KINDS, SIZE_KINDS, WORDS,
+};
+use fid_io_pmi::{read_pmi, PmiBound, PmiError, PmiOptions};
+use fid_io_reg::{Budget, LimitRequest, Principal};
+use fid_io_step::{parse_with, resolve_header, HeaderOptions, ParseOptions};
+use fid_types::Digest;
+use std::path::Path;
+
+fn file(name: &str) -> String {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/cad/pmi");
+    std::fs::read_to_string(dir.join(name)).unwrap()
+}
+
+/// The mapper takes the digest from its caller, so any one will do.
+fn digest(_: &str) -> Digest {
+    Digest::from_bytes([0xab; 32])
+}
+
+fn map(text: &str) -> DimMapOut {
+    let mut budget = Budget::new(Principal::Script, &LimitRequest::default()).unwrap();
+    let p21 = parse_with(text.as_bytes(), &mut budget, &ParseOptions::default()).unwrap();
+    let header = resolve_header(&p21, &HeaderOptions::default()).unwrap();
+    map_dimensions(&read_pmi(&p21, &header).unwrap(), &digest(text)).unwrap()
+}
+
+/// How many of each list: characteristics, basics, untoleranced, unsupported.
+fn counts(o: &DimMapOut) -> [usize; 4] {
+    [o.characteristics.len(), o.basics.len(), o.untoleranced.len(), o.unsupported.len()]
+}
+
+fn only(text: &str) -> MappedDimension {
+    let mut o = map(text);
+    assert_eq!(counts(&o), [1, 0, 0, 0], "{o:?}");
+    o.characteristics.remove(0)
+}
+
+fn kind(m: &MappedDimension) -> QifKind {
+    let CharacteristicKind::Qif(k) = m.characteristic.parts().kind else { panic!() };
+    k
+}
+
+fn q(q: &AuthoredQuantity) -> String {
+    format!("{} {}", q.text(), q.unit().symbol())
+}
+
+/// Lower and upper limit, and whether they are limits of size.
+fn limits(m: &MappedDimension) -> (Option<String>, Option<String>, bool) {
+    match &m.characteristic.parts().dimension.as_ref().unwrap().limits {
+        ToleranceLimits::Linear(l) => {
+            (l.min.as_ref().map(|v| q(v.quantity())), l.max.as_ref().map(|v| q(v.quantity())), l.as_limits)
+        }
+        ToleranceLimits::Angular(l) => {
+            (l.min.as_ref().map(|v| q(v.quantity())), l.max.as_ref().map(|v| q(v.quantity())), l.as_limits)
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+fn some(s: &str) -> Option<String> {
+    Some(s.to_string())
+}
+
+fn features(parts: &CharacteristicParts) -> Vec<String> {
+    parts.item.as_ref().unwrap().features.iter().map(|f| f.as_str().to_string()).collect()
+}
+
+/// The single unsupported dimension: cause, the entity that is the reason, and the name.
+fn refused(text: &str) -> (&'static str, u64, String) {
+    let o = map(text);
+    assert_eq!(counts(&o), [0, 0, 0, 1], "{o:?}");
+    let u = &o.unsupported[0];
+    assert_eq!(u.entity, 60);
+    (u.cause, u.because, u.name.as_ref().map(|n| n.as_display().to_string()).unwrap_or_default())
+}
+
+#[test]
+fn ac1_a_diameter_with_deviations() {
+    let text = file("dim/dia_pm.stp");
+    let m = only(&text);
+    assert_eq!((m.entity, kind(&m), m.faces.as_slice()), (60, QifKind::Diameter, &[32][..]));
+    assert_eq!(limits(&m), (some("-0.05 mm"), some("0.1 mm"), false));
+    let parts = m.characteristic.parts();
+    let Some(Target::Length(target)) = &parts.nominal.as_ref().unwrap().target else { panic!() };
+    assert_eq!(q(target.quantity()), "20 mm");
+    assert_eq!(&*m.value.as_ref().unwrap().lexeme, "20.");
+    assert_eq!((m.asks.len(), m.doubts.len()), (0, 0));
+    // The IDs name the file and the entity.
+    assert_eq!(features(parts), [entity_id(&digest(&text), 32)]);
+    assert_eq!(parts.id.as_str(), entity_id(&digest(&text), 60));
+    assert!(parts.id.as_str().starts_with("step.") && parts.id.as_str().ends_with(".60"));
+}
+
+#[test]
+fn ac2_a_distance_asks_for_what_the_file_does_not_say() {
+    let m = only(&file("dim/distance_between.stp"));
+    assert_eq!((kind(&m), m.faces.as_slice()), (QifKind::DistanceBetween, &[30, 31][..]));
+    assert_eq!(limits(&m), (some("-0.2 mm"), some("0.2 mm"), false));
+    assert!(m.characteristic.parts().nominal.is_none());
+    assert_eq!(q(&m.value.unwrap().quantity), "50 mm");
+    assert_eq!(m.asks, [Ask::AnalysisMode]);
+}
+
+#[test]
+fn ac3_a_fit_stays_a_fit() {
+    let text = file("dim/fit_h7.stp");
+    let m = only(&text);
+    let ToleranceLimits::Fit(f) = &m.characteristic.parts().dimension.as_ref().unwrap().limits else { panic!() };
+    assert_eq!((f.zone, f.form.as_str(), f.grade.as_str()), (FitZone::Hole, "H", "7"));
+    assert_eq!(refused(&text.replace("'hole','7'", "'bore','7'")).0, "fit_zone_unknown");
+    assert_eq!(refused(&text.replace("'diameter'", "'radius'")).0, "model_refuses");
+}
+
+#[test]
+fn ac4_basic_untoleranced_and_reference() {
+    let text = file("dim/basic_only.stp");
+    let o = map(&text);
+    assert_eq!(counts(&o), [0, 1, 0, 0]);
+    assert_eq!(
+        (q(&o.basics[0].value.as_ref().unwrap().quantity), o.basics[0].faces.as_slice()),
+        ("25 mm".into(), &[30, 32][..])
+    );
+    let o = map(&text.replace("(#61,#64)", "(#61)"));
+    assert_eq!((counts(&o), o.untoleranced[0].reference), ([0, 0, 1, 0], false));
+    let o = map(&text.replace("'theoretical'", "'auxiliary'"));
+    assert_eq!((counts(&o), o.untoleranced[0].reference), ([0, 0, 1, 0], true));
+}
+
+#[test]
+fn ac5_what_no_table_has_is_named() {
+    let text = file("dim/unknown_kind.stp");
+    assert_eq!(refused(&text), ("kind_unknown", 60, "toroidal minor radius".into()));
+    let dia = file("dim/dia_pm.stp");
+    let with = |more: &str, items: &str| dia.replace("#70=", &format!("{more}\n#70=")).replace("(#61),#12", items);
+    let word = |w: &str| with(&format!("#64=DESCRIPTIVE_REPRESENTATION_ITEM('','{w}');"), "(#61,#64),#12");
+    assert_eq!(refused(&word("as shown")), ("modifier_unknown", 64, "as shown".into()));
+    assert_eq!(refused(&word("controlled radius")).0, "modifier_conflict");
+    assert_eq!(refused(&word("square")).0, "modifier_conflict");
+    assert_eq!(refused(&word("theoretical")).0, "tolerance_conflict");
+    let two = with(
+        "#64=DESCRIPTIVE_REPRESENTATION_ITEM('','two point size');\n#65=DESCRIPTIVE_REPRESENTATION_ITEM('','volume diameter calculated size');",
+        "(#61,#64,#65),#12",
+    );
+    assert_eq!(refused(&two), ("modifier_conflict", 65, String::new()));
+    let other = with("#64=VALUE_REPRESENTATION_ITEM('',COUNT_MEASURE(3.));", "(#61,#64),#12");
+    assert_eq!(refused(&other), ("representation_item_unknown", 64, "VALUE_REPRESENTATION_ITEM".into()));
+}
+
+#[test]
+fn broken_and_contradictory_dimensions_are_refused_one_by_one() {
+    let dia = file("dim/dia_pm.stp");
+    let cases = [
+        ("#72,#60);", "#72,#60);\n#74=PLUS_MINUS_TOLERANCE(#72,#60);", "tolerance_conflict", 74),
+        ("LENGTH_MEASURE(0.1),#10", "LENGTH_MEASURE(0.1),#11", "unit_mismatch", 71),
+        ("LENGTH_MEASURE(0.1),#10", "LENGTH_MEASURE(0.1),#1", "unit_unresolved", 71),
+        ("LENGTH_MEASURE(0.1),#10", "'much',#10", "value_is_no_number", 71),
+        ("(-5.E-02)", "(0.2)", "model_refuses", 60),
+        ("#52=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#42,#20,#32);\n", "", "no_geometry", 42),
+        ("DIMENSIONAL_SIZE(#42,", "DIMENSIONAL_SIZE(#99,", "reference_undefined", 99),
+        ("(#61),#12", "(#61,#98),#12", "reference_undefined", 98),
+        ("(#61),#12", "(),#12", "no_value", 60),
+        ("TOLERANCE_VALUE(#70,#71)", "TOLERANCE_VALUE(#70,$)", "tolerance_incomplete", 72),
+        (
+            "#60,#62);",
+            "#60,#62);\n#65=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#60,#62);",
+            "several_representations",
+            65,
+        ),
+        ("#60,#62);", "#60,#62);\n#65=DIMENSIONAL_NOTE_X(#60);", "companion_not_supported", 65),
+    ];
+    for (from, to, cause, because) in cases {
+        assert!(dia.contains(from), "{from}");
+        let r = refused(&dia.replacen(from, to, 1));
+        assert_eq!((r.0, r.1), (cause, because), "{to}");
+    }
+}
+
+#[test]
+fn ac6_dimensions_of_an_independent_program() {
+    let occt = |n: &str| map(&file(&format!("occt/{n}.stp")));
+    let one = |n: &str| only(&file(&format!("occt/{n}.stp")));
+    // The faces are those the case names: #459 the first hole, #17 and #452 the ends in x.
+    let nominal = |m: &MappedDimension| q(&m.value.as_ref().unwrap().quantity);
+    let m = one("dia_pm");
+    assert_eq!((kind(&m), limits(&m)), (QifKind::Diameter, (some("-0.05 mm"), some("0.1 mm"), false)));
+    assert_eq!((nominal(&m), m.faces.as_slice()), ("10 mm".into(), &[459][..]));
+    let m = one("distance");
+    assert_eq!((kind(&m), limits(&m)), (QifKind::DistanceBetween, (some("-0.2 mm"), some("0.2 mm"), false)));
+    assert_eq!((nominal(&m), m.sides), ("100 mm".into(), Some([vec![17], vec![452]])));
+    let m = one("dim_modifiers");
+    let d = &m.characteristic.parts().definition;
+    assert_eq!((d.statistical, d.free_state), (Some(true), Some(true)));
+    let m = one("dim_max");
+    assert_eq!(limits(&m), (None, some("10 mm"), true));
+    let m = one("square");
+    let modifiers = m.characteristic.parts().dimension.as_ref().unwrap().modifiers.clone().unwrap();
+    assert_eq!((kind(&m), m.faces.len()), (QifKind::Square, 2));
+    assert_eq!(
+        (modifiers.determination, modifiers.section),
+        (Some(DimensionDetermination::Lp), None::<SectionModifier>)
+    );
+    let o = occt("basic");
+    assert_eq!((counts(&o), o.untoleranced[0].faces.len()), ([0, 0, 1, 0], 2));
+    let o = occt("centre_outer");
+    assert_eq!((counts(&o), o.unsupported[0].cause), ([0, 0, 0, 1], "kind_unknown"));
+    // That exporter writes another grade than it was given; the file is taken by its word.
+    let ToleranceLimits::Fit(f) = one("fit_h7").characteristic.into_parts().dimension.unwrap().limits else { panic!() };
+    assert_eq!((f.form.as_str(), f.grade.as_str()), ("H", "9"));
+    assert_eq!(counts(&occt("position_mmc_abc")), [0; 4]);
+}
+
+#[test]
+fn ac7_numbers_move_their_digits_only() {
+    let cases = [
+        ("20.", "20"),
+        ("5.E-02", "0.05"),
+        ("-5.E-02", "-0.05"),
+        ("1.25E1", "12.5"),
+        ("0.", "0"),
+        ("007.50", "7.50"),
+        ("+3.", "3"),
+        ("-0.", "0"),
+        ("1.E3", "1000"),
+        ("12.5E-1", "1.25"),
+        ("40", "40"),
+        ("0.1E1", "1"),
+    ];
+    for (from, to) in cases {
+        assert_eq!(plain_number(from).as_deref(), Some(to), "{from}");
+        let same = |t: &str| t.parse::<f64>().unwrap();
+        assert_eq!(same(from), same(to));
+    }
+    for bad in ["", "-", ".5", "1.2.3", "1.E", "1.E401", "1.E-401", "NaN", "1,5", "é.", "1.E99999999999999999999"] {
+        assert_eq!(plain_number(bad), None, "{bad}");
+    }
+    let dia = file("dim/dia_pm.stp");
+    let long = dia.replace("(20.)", &format!("({}.)", "1".repeat(41)));
+    assert_eq!(refused(&long).0, "value_beyond_model");
+}
+
+#[test]
+fn ac8_limits_of_size_and_doubts() {
+    let m = only(&file("occt/limits.stp"));
+    assert_eq!(limits(&m), (some("9.95 mm"), some("10.05 mm"), true));
+    let m = only(&file("occt/angle.stp"));
+    assert_eq!((kind(&m), q(&m.value.as_ref().unwrap().quantity)), (QifKind::AngleBetween, "90 rad".into()));
+    assert_eq!((m.doubts.as_slice(), m.asks.as_slice()), (&[Doubt::AngleOverFullTurn][..], &[Ask::AnalysisMode][..]));
+    // 0.1 m on a diameter of 20 mm.
+    let metre = "#13=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));\n#70=";
+    let text =
+        file("dim/dia_pm.stp").replace("#70=", metre).replace("LENGTH_MEASURE(0.1),#10", "LENGTH_MEASURE(0.1),#13");
+    let m = only(&text);
+    assert_eq!((limits(&m).1, m.doubts.as_slice()), (some("0.1 m"), &[Doubt::ToleranceOverValue][..]));
+}
+
+/// `dia_pm.stp` with one text exchanged.
+fn dia(from: &str, to: &str) -> String {
+    let text = file("dim/dia_pm.stp");
+    assert!(text.contains(from), "{from}");
+    text.replace(from, to)
+}
+
+/// `dia_pm.stp` without its tolerance and with these words beside the value.
+fn plain(words: &[&str]) -> String {
+    let mut text = dia("#73=PLUS_MINUS_TOLERANCE(#72,#60);", "");
+    let mut items = String::from("(#61");
+    for (i, w) in words.iter().enumerate() {
+        text = text.replace("#62=", &format!("#{}=DESCRIPTIVE_REPRESENTATION_ITEM('','{w}');\n#62=", 80 + i));
+        items += &format!(",#{}", 80 + i);
+    }
+    text.replace("(#61),#12", &(items + "),#12"))
+}
+
+fn remarks(r: &[Remark]) -> Vec<(u64, &'static str, String)> {
+    r.iter().map(|r| (r.entity, r.what, r.text.as_display().to_string())).collect()
+}
+
+const DIAMETER: &str = "#60=DIMENSIONAL_SIZE(#42,'diameter');";
+
+#[test]
+fn ac9_no_dimension_is_missing() {
+    for other in [
+        "DIRECTED_DIMENSIONAL_LOCATION('linear distance','',#40,#41)",
+        "DIMENSIONAL_SIZE_WITH_PATH(#42,'diameter',#40)",
+        "DIMENSIONAL_SIZE_WITH_DATUM_FEATURE('','',#21,.T.,#42,'diameter')",
+        "DIMENSIONAL_LOCATION_WITH_PATH('linear distance','',#40,#41,#42)",
+        "(DATUM_FEATURE()DIMENSIONAL_SIZE(#42,'diameter')DIMENSIONAL_SIZE_WITH_DATUM_FEATURE()SHAPE_ASPECT('','',#21,.T.))",
+    ] {
+        let r = refused(&dia(DIAMETER, &format!("#60={other};")));
+        assert_eq!(r.0, "type_not_supported", "{other}");
+        assert!(other.contains(r.2.split('+').next().unwrap()), "{}", r.2);
+    }
+    let both = "#60=(DIMENSIONAL_LOCATION('linear distance','',#40,#41)DIMENSIONAL_SIZE(#42,'diameter'));";
+    assert_eq!(refused(&dia(DIAMETER, both)).0, "kind_unknown");
+}
+
+#[test]
+fn ac9_both_features_need_a_face() {
+    let text = file("dim/distance_between.stp");
+    let m = only(&text);
+    assert_eq!(m.sides, Some([vec![30], vec![31]]));
+    let without = text.replace("#51=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#41,#20,#31);\n", "");
+    assert_eq!((refused(&without).0, refused(&without).1), ("no_geometry", 41));
+    let derived = without.replace("#41=SHAPE_ASPECT(", "#41=CENTRE_OF_SYMMETRY(");
+    assert_eq!((refused(&derived).0, refused(&derived).1), ("no_geometry", 41));
+    assert_eq!(refused(&text.replace("'',#40,#41)", "'',#40,#40)")).0, "one_feature");
+    assert_eq!(refused(&dia("#20,#32);", "#20,#1);")).0, "no_geometry");
+    // One member of a group without a face.
+    let group = "#42=COMPOSITE_SHAPE_ASPECT('hole','',#21,.T.);\n#43=SHAPE_ASPECT_RELATIONSHIP('','',#42,#40);\n\
+                 #44=SHAPE_ASPECT_RELATIONSHIP('','',#42,#45);\n#45=SHAPE_ASPECT('','',#21,.T.);";
+    let r = refused(&dia("#42=SHAPE_ASPECT('hole','',#21,.T.);", group));
+    assert_eq!((r.0, r.1), ("no_geometry", 45));
+}
+
+#[test]
+fn ac9_values_with_other_names_qualifiers_and_measures() {
+    for name in ["Upper Limit", "lower tolerance", "maximum"] {
+        let text = plain(&[]).replace("'nominal value'", &format!("'{name}'"));
+        assert_eq!(refused(&text), ("value_name_unknown", 61, name.into()));
+    }
+    let tied = |q: &str| {
+        plain(&[])
+            .replace("#62=", &format!("#80=TYPE_QUALIFIER('{q}');\n#81=MEASURE_QUALIFICATION('','',#61,(#80));\n#62="))
+    };
+    assert_eq!(limits(&only(&tied("maximum"))), (None, some("20 mm"), true));
+    assert_eq!(limits(&only(&tied("minimum"))), (some("20 mm"), None, true));
+    assert_eq!(refused(&tied("average")), ("qualifier_unknown", 80, "average".into()));
+    let precision = tied("maximum").replace("TYPE_QUALIFIER('maximum')", "PRECISION_QUALIFIER(2)");
+    assert_eq!(refused(&precision), ("qualifier_unknown", 80, "PRECISION_QUALIFIER".into()));
+    assert_eq!(refused(&tied("maximum").replace("'nominal value'", "'lower limit'")).0, "tolerance_conflict");
+    assert_eq!(
+        refused(&dia("#72=", "#80=TYPE_QUALIFIER('average');\n#81=MEASURE_QUALIFICATION('','',#71,(#80));\n#72=")).0,
+        "qualifier_unknown"
+    );
+    for measure in ["PLANE_ANGLE_MEASURE", "RATIO_MEASURE"] {
+        let r = refused(&dia("LENGTH_MEASURE(0.1)", &format!("{measure}(0.1)")));
+        assert_eq!((r.0, r.2.as_str()), ("measure_mismatch", measure));
+    }
+    let second = "#64=(LENGTH_MEASURE_WITH_UNIT()MEASURE_REPRESENTATION_ITEM()MEASURE_WITH_UNIT(LENGTH_MEASURE(21.),#10)REPRESENTATION_ITEM('nominal value'));\n#70=";
+    let two = dia("#70=", second).replace("(#61),#12", "(#61,#64),#12");
+    assert_eq!(refused(&two), ("several_values", 64, String::new()));
+    // A size limit and deviations at once, and a tolerance whose dimension is in the wrong place.
+    assert_eq!(
+        refused(
+            &two.replace(
+                "(21.),#10)REPRESENTATION_ITEM('nominal value')",
+                "(21.),#10)REPRESENTATION_ITEM('upper limit')"
+            )
+        )
+        .0,
+        "tolerance_conflict"
+    );
+    assert_eq!(refused(&dia("(#72,#60)", "(#60,#72)")).0, "tolerance_incomplete");
+    assert_eq!(refused(&plain(&["theoretical", "auxiliary"])).0, "modifier_conflict");
+    assert_eq!(refused(&plain(&["theoretical"]).replace("(#61,#80)", "(#80)")).0, "no_value");
+    assert_eq!(refused(&file("dim/fit_h7.stp").replace("(#61),#12", "(),#12")).0, "no_value");
+    assert_eq!(refused(&dia("(20.)", "(1.E40)")).0, "value_beyond_model");
+}
+
+#[test]
+fn ac10_what_the_model_has_no_member_for() {
+    let o = map(&plain(&["statistical", "two point size"]));
+    assert_eq!(counts(&o), [0, 0, 1, 0]);
+    let word = |n, t: &str| (n, "modifier", t.to_string());
+    assert_eq!(remarks(&o.untoleranced[0].remarks), [word(80, "statistical"), word(81, "two point size")]);
+    let o = map(&plain(&["theoretical", "any cross section"]));
+    assert_eq!((counts(&o), remarks(&o.basics[0].remarks)), ([0, 1, 0, 0], vec![word(81, "any cross section")]));
+    assert_eq!(refused(&plain(&["controlled radius"])).0, "modifier_conflict");
+    let m =
+        only(&file("dim/distance_between.stp").replace("'linear distance',''", "'linear distance','after coating'"));
+    assert_eq!(remarks(&m.remarks), [(60, "description", "after coating".into())]);
+    let m = only(&file("dim/fit_h7.stp").replace("'7',''", "'7','a table'"));
+    assert_eq!(remarks(&m.remarks), [(72, "fit_source", "a table".into())]);
+    let m = only(&dia("#62=SHAPE_DIMENSION_REPRESENTATION(''", "#62=SHAPE_DIMENSION_REPRESENTATION('note 3'"));
+    assert_eq!(remarks(&m.remarks), [(62, "name", "note 3".into())]);
+    let o = map(&plain(&["statistical"]).replace("_ITEM('','stat", "_ITEM('not','stat"));
+    assert_eq!(remarks(&o.untoleranced[0].remarks), [(80, "name", "not".into()), word(80, "statistical")]);
+    let empty = plain(&["x"]).replace("DESCRIPTIVE_REPRESENTATION_ITEM('','x')", "COMPOUND_REPRESENTATION_ITEM('',())");
+    assert_eq!(refused(&empty).0, "representation_item_unknown");
+}
+
+/// An angular size of 30 degrees with deviations in another unit.
+fn angle(selection: &str) -> String {
+    let degree = "#13=PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(0.017453292519943295),#11);\n\
+                  #14=(CONVERSION_BASED_UNIT('DEGREE',#13)NAMED_UNIT(*)PLANE_ANGLE_UNIT());\n#20=";
+    dia(DIAMETER, &format!("#60=ANGULAR_SIZE(#42,'',.{selection}.);"))
+        .replace("#20=ADV", &format!("{degree}ADV"))
+        .replace("LENGTH_MEASURE(20.),#10", "PLANE_ANGLE_MEASURE(30.),#14")
+        .replace("LENGTH_MEASURE(-5.E-02),#10", "PLANE_ANGLE_MEASURE(-5.E-02),#14")
+        .replace("LENGTH_MEASURE(0.1),#10", "PLANE_ANGLE_MEASURE(0.1),#11")
+}
+
+#[test]
+fn units_and_angles_stay_as_they_are() {
+    let m = only(&angle("LARGE"));
+    assert_eq!((kind(&m), limits(&m)), (QifKind::Angle, (some("-0.05 deg"), some("0.1 rad"), false)));
+    assert_eq!(q(&m.value.as_ref().unwrap().quantity), "30 deg");
+    assert_eq!(remarks(&m.remarks), [(60, "angle_selection", "LARGE".into())]);
+    assert_eq!(remarks(&only(&angle("SMALL")).remarks), [(60, "angle_selection", "SMALL".into())]);
+    for (prefix, unit) in [("$", "m"), (".CENTI.", "cm"), (".MICRO.", "um"), (".NANO.", "nm")] {
+        let own = format!("#13=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT({prefix},.METRE.));\n#70=");
+        let m = only(&dia("#70=", &own).replace("LENGTH_MEASURE(0.1),#10", "LENGTH_MEASURE(0.1),#13"));
+        assert_eq!(limits(&m).1, some(&format!("0.1 {unit}")));
+    }
+    for (name, factor) in [("INCH", "25.4"), ("FOOT", "304.8")] {
+        let own = format!(
+            "#13=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE({factor}),#10);\n\
+             #14=(CONVERSION_BASED_UNIT('{name}',#13)LENGTH_UNIT()NAMED_UNIT(*));\n#70="
+        );
+        let text = dia("#70=", &own).replace("LENGTH_MEASURE(0.1),#10", "LENGTH_MEASURE(0.1),#14");
+        assert_eq!(limits(&only(&text)).1, some(if name == "INCH" { "0.1 in" } else { "0.1 ft" }));
+        // A unit that contradicts itself is none.
+        assert_eq!(refused(&text.replace(factor, "1.0")).0, "unit_unresolved");
+    }
+}
+
+#[test]
+fn every_row_of_the_tables() {
+    use fid_gdt::chars::model::enums::SignificantDimension as S;
+    for (name, want) in [
+        ("curve length", QifKind::CurveLength),
+        ("diameter", QifKind::Diameter),
+        ("radius", QifKind::Radius),
+        ("spherical diameter", QifKind::SphericalDiameter),
+        ("spherical radius", QifKind::SphericalRadius),
+        ("thickness", QifKind::Thickness),
+    ] {
+        assert_eq!(kind(&only(&dia("'diameter'", &format!("'{name}'")))), want);
+    }
+    // The member that each word sets, as its QIF code.
+    let toleranced = |w: &str, size: &str| {
+        let m = only(
+            &plain(&[w])
+                .replace("ENDSEC;\nEND-", "#73=PLUS_MINUS_TOLERANCE(#72,#60);\nENDSEC;\nEND-")
+                .replace("'diameter'", size),
+        );
+        m.characteristic.into_parts()
+    };
+    for (w, code) in [
+        ("two point size", "LP"),
+        ("local size defined by a sphere", "LS"),
+        ("least squares association criteria", "GG"),
+        ("maximum inscribed association criteria", "GX"),
+        ("minimum circumscribed association criteria", "GN"),
+        ("circumference diameter calculated size", "CC"),
+        ("area diameter calculated size", "CA"),
+        ("volume diameter calculated size", "CV"),
+        ("maximum rank order size", "SX"),
+        ("minimum rank order size", "SN"),
+        ("average rank order size", "SA"),
+        ("median rank order size", "SM"),
+        ("mid range rank order size", "SD"),
+        ("range rank order size", "SR"),
+        ("any cross section", "ACS"),
+        ("specific fixed cross section", "SCS"),
+    ] {
+        let m = toleranced(w, "'diameter'").dimension.unwrap().modifiers.unwrap();
+        let codes: Vec<&str> =
+            [m.determination.map(|v| v.as_str()), m.significance.map(|v: S| v.as_str()), m.section.map(|v| v.as_str())]
+                .into_iter()
+                .flatten()
+                .collect();
+        assert_eq!(codes, [code], "{w}");
+    }
+    let d = |w| toleranced(w, "'diameter'").definition;
+    let set = |x: Option<bool>| x == Some(true);
+    for (i, w) in ["statistical", "free state condition", "common tolerance", "continuous feature"].iter().enumerate() {
+        let d = d(w);
+        let all = [d.statistical, d.free_state, d.common_tolerance, d.united_or_continuous_feature].map(set);
+        assert_eq!(all, std::array::from_fn(|k| k == i), "{w}");
+    }
+    assert_eq!(toleranced("controlled radius", "'radius'").dimension.unwrap().controlled_radius, Some(true));
+    assert_eq!(WORDS.len(), 24);
+}
+
+#[test]
+fn doubts_of_each_kind() {
+    let doubts = |t: &str| only(t).doubts.iter().map(|d| d.as_str()).collect::<Vec<_>>();
+    assert_eq!(doubts(&dia("(-5.E-02)", "(0.1)")), ["zero_width"]);
+    assert_eq!(doubts(&dia("(20.)", "(-20.)")), ["negative_size"]);
+    assert_eq!(doubts(&file("occt/limits.stp").replace("(10.05)", "(9.99)")), ["nominal_outside_limits"]);
+    assert_eq!(doubts(&file("occt/limits.stp").replace("(10.05)", "(30.)")), ["tolerance_over_value"]);
+    // A deviation above a full turn, on a value of zero.
+    let turn = angle("SMALL").replace("(30.)", "(0.)").replace("MEASURE(0.1)", "MEASURE(400.)");
+    assert_eq!(doubts(&turn), ["angle_over_full_turn"]);
+    let fit = file("dim/fit_h7.stp");
+    assert_eq!(doubts(&fit.replace("'H','hole'", "'h','hole'")), ["fit_letter_case"]);
+    let shaft = fit.replace("'H','hole'", "'h','shaft'");
+    assert!(doubts(&shaft).is_empty());
+    let ToleranceLimits::Fit(f) = only(&shaft).characteristic.into_parts().dimension.unwrap().limits else { panic!() };
+    assert_eq!(f.zone, FitZone::Shaft);
+    assert_eq!(refused(&fit.replace("'H','hole'", "'H\\\\','hole'")).0, "fit_code_unknown");
+}
+
+#[test]
+fn ac11_the_result_is_bounded_before_it_is_made() {
+    let mut more = String::new();
+    for i in 1000..2000 {
+        more += &format!("#{i}=ADVANCED_FACE('',(),#4,.T.);\n");
+    }
+    for i in 3000..3100 {
+        more += &format!("#{i}=DIMENSIONAL_SIZE(#42,'diameter');\n");
+    }
+    let faces: Vec<String> = (1000..2000).map(|i| format!("#{i}")).collect();
+    let text = dia("#20,#32);", &format!("#20,({}));", faces.join(",")))
+        .replace("ENDSEC;\nEND-", &format!("{more}ENDSEC;\nEND-"));
+    let mut budget = Budget::new(Principal::Script, &LimitRequest::default()).unwrap();
+    let p21 = parse_with(text.as_bytes(), &mut budget, &ParseOptions::default()).unwrap();
+    let graph = read_pmi(&p21, &resolve_header(&p21, &HeaderOptions::default()).unwrap()).unwrap();
+    let whole = map_dimensions(&graph, &digest("")).unwrap();
+    assert_eq!((counts(&whole), whole.characteristics[0].faces.len()), ([1, 0, 100, 0], 1000));
+    let small = PmiOptions { max_alloc_bytes: 1 << 20, ..PmiOptions::default() };
+    let e = map_dimensions_with(&graph, &digest(""), &small).unwrap_err();
+    assert_eq!(e, PmiError::LimitExceeded { bound: PmiBound::Alloc, value: 1 << 20 });
+}
+
+#[test]
+fn a_side_without_a_face_is_never_silent() {
+    let text = file("dim/distance_between.stp");
+    let usage = "#51=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#41,#20,#31);";
+    assert_eq!(refused(&text.replace(usage, &usage.replace("#31", "()"))).1, 41);
+    let ring = "#45=COMPOSITE_SHAPE_ASPECT('','',#21,.T.);\n#46=SHAPE_ASPECT_RELATIONSHIP('','',#41,#45);\n\
+                #47=SHAPE_ASPECT_RELATIONSHIP('','',#45,#41);";
+    let ring = text.replace(usage, ring).replace("#41=SHAPE_ASPECT(", "#41=COMPOSITE_SHAPE_ASPECT(");
+    assert_eq!((refused(&ring).0, refused(&ring).1), ("no_geometry", 41));
+    // The reader does not model these features, so it cannot say which face is theirs.
+    for other in ["CENTRE_OF_SYMMETRY", "PLACED_FEATURE"] {
+        let r = refused(&text.replace("#41=SHAPE_ASPECT(", &format!("#41={other}(")));
+        assert_eq!((r.0, r.1), ("no_geometry", 41), "{other}");
+    }
+    let shared = only(&text.replace("#41,#20,#31", "#41,#20,(#30,#31)"));
+    assert_eq!(shared.doubts, [Doubt::FeaturesShareAFace]);
+    let external = "#60=EXTERNALLY_DEFINED_DIMENSION_DEFINITION(#42,'diameter',#1,#2);";
+    assert_eq!(refused(&dia(DIAMETER, external)).0, "type_not_supported");
+}
+
+#[test]
+fn texts_and_qualifiers_of_tolerance_values() {
+    let tie = |q: &str| dia("#72=", &format!("#81=MEASURE_QUALIFICATION('note','at 20 degrees',#71,({q}));\n#72="));
+    assert_eq!((refused(&tie("#99")).0, refused(&tie("#99")).1), ("reference_undefined", 99));
+    let said = [(81, "name", "note".to_string()), (81, "description", "at 20 degrees".to_string())];
+    assert_eq!(remarks(&only(&tie("")).remarks), said);
+    let nominal = dia("#62=", "#81=MEASURE_QUALIFICATION('note','at 20 degrees',#61,());\n#62=");
+    assert_eq!(remarks(&only(&nominal).remarks), said);
+    let named = "#71=(LENGTH_MEASURE_WITH_UNIT()MEASURE_REPRESENTATION_ITEM()MEASURE_WITH_UNIT(LENGTH_MEASURE(0.1),#10)REPRESENTATION_ITEM('3 sigma'));";
+    let m = only(&dia("#71=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.1),#10);", named));
+    assert_eq!(remarks(&m.remarks), [(71, "name", "3 sigma".into())]);
+}
+
+#[test]
+fn angles_between_features_and_remaining_doubts() {
+    let between =
+        angle("SMALL").replace("ANGULAR_SIZE(#42,'',.SMALL.)", "ANGULAR_LOCATION('tilt','why',#40,#42,.LARGE.)");
+    let m = only(&between);
+    assert_eq!((kind(&m), m.asks.as_slice()), (QifKind::AngleBetween, &[Ask::AnalysisMode][..]));
+    let want =
+        [(60, "name", "tilt".into()), (60, "angle_selection", "LARGE".into()), (60, "description", "why".into())];
+    assert_eq!(remarks(&m.remarks), want);
+    let doubts = |t: &str| only(t).doubts;
+    let turn = angle("SMALL").replace("(30.)", "(-400.)");
+    assert_eq!(doubts(&turn), [Doubt::AngleOverFullTurn, Doubt::NegativeSize]);
+    let limits = file("occt/limits.stp");
+    assert_eq!(doubts(&limits.replace("(9.95)", "(10.01)")), [Doubt::NominalOutsideLimits]);
+    assert_eq!(doubts(&limits.replace("(9.95)", "(-1.)")), [Doubt::ToleranceOverValue, Doubt::NegativeSize]);
+    assert_eq!(doubts(&file("dim/fit_h7.stp").replace("(20.)", "(-20.)")), [Doubt::NegativeSize]);
+    let o = map(&plain(&["theoretical"]).replace("(20.)", "(-20.)"));
+    assert_eq!(o.basics[0].doubts, [Doubt::NegativeSize]);
+    let o = map(&plain(&[]).replace("(20.)", "(-20.)"));
+    assert_eq!(o.untoleranced[0].doubts, [Doubt::NegativeSize]);
+    let complex = plain(&["x"]).replace(
+        "DESCRIPTIVE_REPRESENTATION_ITEM('','x')",
+        "(DESCRIPTIVE_REPRESENTATION_ITEM('theoretical')REPRESENTATION_ITEM(''))",
+    );
+    assert_eq!(counts(&map(&complex)), [0, 1, 0, 0]);
+}
+
+#[test]
+fn shared_texts_count_for_each_dimension() {
+    let mut more = String::new();
+    for i in 0..200 {
+        more += &format!(
+            "#{}=DIMENSIONAL_SIZE(#42,'diameter');\n#{}=PLUS_MINUS_TOLERANCE(#72,#{0});\n",
+            1000 + i,
+            2000 + i
+        );
+    }
+    let text = file("dim/fit_h7.stp")
+        .replace("'7',''", &format!("'7','{}'", "x".repeat(20_000)))
+        .replace("ENDSEC;\nEND-", &format!("{more}ENDSEC;\nEND-"));
+    let mut budget = Budget::new(Principal::Script, &LimitRequest::default()).unwrap();
+    let p21 = parse_with(text.as_bytes(), &mut budget, &ParseOptions::default()).unwrap();
+    let graph = read_pmi(&p21, &resolve_header(&p21, &HeaderOptions::default()).unwrap()).unwrap();
+    let small = PmiOptions { max_alloc_bytes: 4 << 20, ..PmiOptions::default() };
+    assert!(matches!(map_dimensions_with(&graph, &digest(""), &small), Err(PmiError::LimitExceeded { .. })));
+    let steps = PmiOptions { max_work: 100, ..PmiOptions::default() };
+    let e = map_dimensions_with(&graph, &digest(""), &steps).unwrap_err();
+    assert_eq!(e, PmiError::LimitExceeded { bound: PmiBound::Work, value: 100 });
+}
+
+#[test]
+fn the_tables_have_no_word_twice_and_the_map_is_deterministic() {
+    assert!(WORDS.windows(2).all(|w| w[0].0 < w[1].0));
+    assert!(SIZE_KINDS.windows(2).all(|w| w[0].0 < w[1].0));
+    assert!(LOCATION_KINDS.windows(2).all(|w| w[0].0 < w[1].0));
+    let text = file("dim/dia_pm.stp");
+    let o = map(&text);
+    assert_eq!(o, map(&text));
+    assert_eq!((o.file, o.state, o.interpretation), (digest(&text), "read_from_file_not_confirmed", "provisional"));
+}

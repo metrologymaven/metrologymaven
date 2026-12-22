@@ -10,7 +10,7 @@
 //!   the faces and edges their shape aspects resolve to through the usage entities
 //!   (`links`), the PMI items they refer to (`refs`), the presentations linked to them
 //!   (`presented_by`), and their numeric values as authored lexemes with the unit of their
-//!   representation context (`values`).
+//!   representation context or, if none assigns it, the one the unit entity defines (`values`).
 //! - A reference to an entity number the file does not define is kept as
 //!   `link_unresolved`, never dropped.
 //! - Presentation items (annotation occurrences and callouts) are `semantic` when an
@@ -25,6 +25,7 @@
 //! Output is deterministic (D0): items in ascending entity number, lists sorted.
 
 pub mod context;
+pub mod dim;
 pub mod names;
 mod read;
 
@@ -215,14 +216,17 @@ pub struct PmiValue {
     pub unit: ValueUnit,
 }
 
-/// An entry in the representation of a dimension that is no value (REQ-IO.CAD.PMI.READ-006).
+/// An entry in the representation of a dimension that is no value, or a qualifier of a value
+/// (REQ-IO.CAD.PMI.READ-006 and -009). Its texts are text of the file: untrusted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PmiNote {
     /// The entity number.
     pub entity: u64,
     /// Its type names.
     pub types: Vec<Ident>,
-    /// The text of a descriptive item or the name of a qualifier. Text of the file: untrusted.
+    /// The name of the item, if it has one.
+    pub name: Option<StepText>,
+    /// The text of a descriptive item or the name of a qualifier.
     pub text: Option<StepText>,
     /// For a qualifier, the value it belongs to.
     pub measure: Option<u64>,
@@ -246,6 +250,9 @@ pub struct PmiItem {
     /// Entity numbers the item refers to (directly or through its aspects, usages,
     /// measures or associations) that the file does not define, sorted.
     pub link_unresolved: Vec<u64>,
+    /// Shape aspects of the item that lead to no geometry, and identified items in `links`
+    /// that are neither a face nor an edge, sorted.
+    pub link_gaps: Vec<u64>,
     /// The PMI items this item refers to (for a linked presentation: the semantic items
     /// it presents), sorted.
     pub refs: Vec<u64>,
@@ -253,7 +260,7 @@ pub struct PmiItem {
     pub presented_by: Vec<u64>,
     /// Numeric values in parameter order.
     pub values: Vec<PmiValue>,
-    /// On a dimension representation: what its representation has besides values.
+    /// What the representation of a dimension has besides values, and the qualifiers of values.
     pub notes: Vec<PmiNote>,
     /// The instance's parts as parsed.
     pub raw: Vec<(Ident, Vec<Param>)>,

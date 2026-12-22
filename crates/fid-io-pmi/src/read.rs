@@ -5,7 +5,7 @@ use crate::{
     PmiBound, PmiClass, PmiError, PmiGraph, PmiItem, PmiKind, PmiNote, PmiOptions, PmiValue, ValueUnit, IDENT_COST,
     INDEX_COST, ITEM_COST, LINK_COST, PARAM_COST, VALUE_COST,
 };
-use fid_io_step::{defined_unit, DefinedUnit, Instance, P21File, Param, StepHeaderInfo};
+use fid_io_step::{defined_unit, DefinedUnit, Instance, P21File, Param, StepHeaderInfo, StepText};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Bytes charged for the decimal form of an integer value (an i64 has at most 20).
@@ -18,7 +18,7 @@ pub fn read_pmi(file: &P21File, header: &StepHeaderInfo) -> Result<PmiGraph, Pmi
 
 /// Reads the PMI graph of `file` within `opts`.
 pub fn read_pmi_with(file: &P21File, header: &StepHeaderInfo, opts: &PmiOptions) -> Result<PmiGraph, PmiError> {
-    let mut meter = Meter { alloc: 0, work: 0, opts: *opts };
+    let mut meter = Meter::new(opts);
     let idx = Index::build(file, opts, &mut meter)?;
     let mut ctx = Ctx { file, header, idx: &idx, meter: &mut meter };
     let mut items = BTreeMap::new();
@@ -43,7 +43,9 @@ pub fn read_pmi_with(file: &P21File, header: &StepHeaderInfo, opts: &PmiOptions)
     }
     ctx.associations(&mut items)?;
     for item in items.values_mut() {
-        for list in [&mut item.links, &mut item.link_unresolved, &mut item.refs, &mut item.presented_by] {
+        for list in
+            [&mut item.links, &mut item.link_unresolved, &mut item.link_gaps, &mut item.refs, &mut item.presented_by]
+        {
             list.sort_unstable();
             list.dedup();
         }
@@ -63,6 +65,10 @@ pub(crate) struct Meter {
 }
 
 impl Meter {
+    pub(crate) fn new(opts: &PmiOptions) -> Meter {
+        Meter { alloc: 0, work: 0, opts: *opts }
+    }
+
     pub(crate) fn charge(&mut self, bytes: u64) -> Result<(), PmiError> {
         self.alloc = self.alloc.saturating_add(bytes);
         if self.alloc > self.opts.max_alloc_bytes {
@@ -107,6 +113,21 @@ fn req_ref(inst: &Instance, root: &str, i: usize, reason: &'static str) -> Resul
     }
 }
 
+/// The entity numbers of a list of qualifiers.
+fn references(p: Option<&Param>, entity: u64) -> Result<Vec<u64>, PmiError> {
+    let Some(Param::List(list)) = p else { return Err(malformed(entity, "value_qualifier")) };
+    let one = |p: &Param| if let Param::Ref(r) = p { Ok(*r) } else { Err(malformed(entity, "value_qualifier")) };
+    list.iter().map(one).collect()
+}
+
+/// Neither a face nor an edge.
+fn is_other_geometry(inst: &Instance) -> bool {
+    !inst.names().any(|n| {
+        let n = n.as_str();
+        n.ends_with("FACE") || n.ends_with("EDGE") || matches!(n, "FACE_SURFACE" | "EDGE_CURVE")
+    })
+}
+
 fn has(inst: &Instance, name: &str) -> bool {
     inst.names().any(|n| n.as_str() == name)
 }
@@ -148,6 +169,19 @@ fn unit_kind(inst: &Instance) -> UnitKind {
     UnitKind::Other
 }
 
+/// The name of a representation or of a representation item, unless it is empty.
+fn name_of(inst: &Instance) -> Option<&StepText> {
+    let own = inst.parts.iter().find(|(n, _)| matches!(n.as_str(), "REPRESENTATION_ITEM" | "REPRESENTATION"));
+    let params = match (own, inst.parts.as_slice()) {
+        (Some((_, p)), _) | (None, [(_, p)]) => p,
+        _ => return None,
+    };
+    match params.first() {
+        Some(Param::Str(t)) if !t.is_empty() => Some(t),
+        _ => None,
+    }
+}
+
 /// The members of a compound item: one list, plain or as a typed value.
 fn compound_members(inst: &Instance) -> Option<&[Param]> {
     let mut p = attr(inst, "COMPOUND_REPRESENTATION_ITEM", if inst.parts.len() == 1 { 1 } else { 0 })?;
@@ -183,6 +217,8 @@ struct Index {
     rev: BTreeMap<u64, Vec<u64>>,
     /// Unit entity to the lowest context assigning it, and every (context, unit) pair.
     unit_ctx: BTreeMap<u64, u64>,
+    /// Value to the qualifiers that a `MEASURE_QUALIFICATION` ties to it.
+    qualified: BTreeMap<u64, Vec<(u64, Vec<u64>)>>,
     pairs: BTreeSet<(u64, u64)>,
 }
 
@@ -195,6 +231,7 @@ impl Index {
             fwd: BTreeMap::new(),
             rev: BTreeMap::new(),
             unit_ctx: BTreeMap::new(),
+            qualified: BTreeMap::new(),
             pairs: BTreeSet::new(),
         };
         for (&n, inst) in &file.data {
@@ -253,6 +290,13 @@ impl Index {
                 meter.charge(INDEX_COST.saturating_mul(2))?;
                 idx.fwd.entry(a).or_default().push(b);
                 idx.rev.entry(b).or_default().push(a);
+            }
+            if has(inst, "MEASURE_QUALIFICATION") {
+                let value = req_ref(inst, "MEASURE_QUALIFICATION", 2, "value_qualifier")?;
+                let list = references(attr(inst, "MEASURE_QUALIFICATION", 3), n)?;
+                meter.step(len64(list.len()))?;
+                meter.charge(INDEX_COST.saturating_add(LINK_COST.saturating_mul(len64(list.len()))))?;
+                idx.qualified.entry(value).or_default().push((n, list));
             }
             if let Some(units) = assigned_units(inst) {
                 for u in units {
@@ -339,6 +383,7 @@ impl Ctx<'_> {
             unsupported,
             links: Vec::new(),
             link_unresolved: Vec::new(),
+            link_gaps: Vec::new(),
             refs: Vec::new(),
             presented_by: Vec::new(),
             values: Vec::new(),
@@ -455,7 +500,7 @@ impl Ctx<'_> {
             unit_ctx,
             unit,
         });
-        Ok(())
+        self.qualifiers(mi, item)
     }
 
     /// The values of a dimensional characteristic representation's representation items.
@@ -489,20 +534,22 @@ impl Ctx<'_> {
             };
             if is_measure(xi) {
                 self.value(item, x, Some(ctx))?;
-                self.qualifiers(xi, item)?;
             } else if has(xi, "COMPOUND_REPRESENTATION_ITEM") {
-                match compound_members(xi) {
-                    Some(members) => {
-                        let cost = LINK_COST.saturating_mul(len64(members.len()));
-                        self.meter.charge(cost)?;
-                        charged = charged.saturating_add(cost);
-                        todo.extend(members.iter().rev());
-                    }
-                    None => self.note(xi, None, None, item)?,
+                let members = compound_members(xi).unwrap_or_default();
+                let cost = LINK_COST.saturating_mul(len64(members.len()));
+                self.meter.charge(cost)?;
+                charged = charged.saturating_add(cost);
+                todo.extend(members.iter().rev());
+                if members.is_empty() || name_of(xi).is_some() {
+                    self.note(xi, None, None, item)?;
                 }
             } else {
-                self.note(xi, attr(xi, "DESCRIPTIVE_REPRESENTATION_ITEM", 1), None, item)?;
+                let own = usize::from(xi.parts.len() == 1);
+                self.note(xi, attr(xi, "DESCRIPTIVE_REPRESENTATION_ITEM", own), None, item)?;
             }
+        }
+        if name_of(ri).is_some() {
+            self.note(ri, None, None, item)?;
         }
         self.meter.release(charged);
         Ok(())
@@ -510,15 +557,28 @@ impl Ctx<'_> {
 
     /// The qualifiers of a value, each with its name (REQ-IO.CAD.PMI.READ-006).
     fn qualifiers(&mut self, measure: &Instance, item: &mut PmiItem) -> Result<(), PmiError> {
-        let list = measure.parts.iter().find(|(n, _)| n.as_str() == "QUALIFIED_REPRESENTATION_ITEM");
-        let Some(Param::List(list)) = list.and_then(|(_, p)| p.last()) else { return Ok(()) };
+        let own = measure.parts.iter().find(|(n, _)| n.as_str() == "QUALIFIED_REPRESENTATION_ITEM");
+        let mut list = match own {
+            Some((_, p)) => references(p.last(), measure.number)?,
+            None => Vec::new(),
+        };
         let file = self.file;
+        for (tie, more) in self.idx.qualified.get(&measure.number).into_iter().flatten() {
+            list.extend(more);
+            let Some(ti) = file.data.get(tie) else { continue };
+            let said = |i| match attr(ti, "MEASURE_QUALIFICATION", i) {
+                Some(Param::Str(t)) if !t.is_empty() => Some(t),
+                _ => None,
+            };
+            if said(0).is_some() || said(1).is_some() {
+                self.add_note(ti, said(0), said(1), Some(measure.number), item)?;
+            }
+        }
         for q in list {
             self.meter.step(1)?;
-            let Param::Ref(q) = q else { return Err(malformed(measure.number, "value_qualifier")) };
-            match file.data.get(q) {
+            match file.data.get(&q) {
                 Some(qi) => self.note(qi, attr(qi, "TYPE_QUALIFIER", 0), Some(measure.number), item)?,
-                None => self.push(&mut item.link_unresolved, *q)?,
+                None => self.push(&mut item.link_unresolved, q)?,
             }
         }
         Ok(())
@@ -536,10 +596,23 @@ impl Ctx<'_> {
             Some(Param::Str(t)) if known => Some(t),
             _ => None,
         };
+        let name = if measure.is_none() { name_of(inst) } else { None };
+        self.add_note(inst, name, text, measure, item)
+    }
+
+    fn add_note(
+        &mut self,
+        inst: &Instance,
+        name: Option<&StepText>,
+        text: Option<&StepText>,
+        measure: Option<u64>,
+        item: &mut PmiItem,
+    ) -> Result<(), PmiError> {
         let names = IDENT_COST.saturating_mul(len64(inst.parts.len()));
-        self.meter.charge(ITEM_COST.saturating_add(names).saturating_add(text.map_or(0, |t| len64(t.len()))))?;
+        let texts = [text, name].into_iter().flatten().fold(0u64, |a, t| a.saturating_add(len64(t.len())));
+        self.meter.charge(ITEM_COST.saturating_add(names).saturating_add(texts))?;
         let types = inst.names().cloned().collect();
-        item.notes.push(PmiNote { entity: inst.number, types, text: text.cloned(), measure });
+        item.notes.push(PmiNote { entity: inst.number, types, name: name.cloned(), text: text.cloned(), measure });
         Ok(())
     }
 
@@ -551,6 +624,10 @@ impl Ctx<'_> {
         self.meter.charge(LINK_COST)?;
         let result = self.closure_loop(&mut seen, &mut todo, &mut charged, item);
         self.meter.release(charged);
+        // Groups that hold only each other end without a gap of their own.
+        if item.links.is_empty() && item.link_unresolved.is_empty() && item.link_gaps.is_empty() {
+            self.push(&mut item.link_gaps, start)?;
+        }
         result
     }
 
@@ -577,14 +654,23 @@ impl Ctx<'_> {
             if let Some(xs) = idx.usages.get(&a) {
                 for &x in xs {
                     self.meter.step(1)?;
-                    if self.defined(x) {
-                        self.push(&mut item.links, x)?;
-                    } else {
-                        self.push(&mut item.link_unresolved, x)?;
+                    match file.data.get(&x) {
+                        Some(xi) => {
+                            self.push(&mut item.links, x)?;
+                            if is_other_geometry(xi) {
+                                self.push(&mut item.link_gaps, x)?;
+                            }
+                        }
+                        None => self.push(&mut item.link_unresolved, x)?,
                     }
                 }
             }
-            let Some(Class::Supported(kind)) = idx.classes.get(&a) else { continue };
+            let Some(Class::Supported(kind)) = idx.classes.get(&a) else {
+                if idx.usages.get(&a).is_none_or(Vec::is_empty) {
+                    self.push(&mut item.link_gaps, a)?;
+                }
+                continue;
+            };
             let members = if has_any(ai, names::COMPOSITE_ASPECTS) { idx.fwd.get(&a) } else { None };
             let features = if *kind == PmiKind::Datum { idx.rev.get(&a) } else { None };
             let own = match kind {
@@ -593,6 +679,9 @@ impl Ctx<'_> {
                 PmiKind::Dimension => 2,
                 _ => 0,
             };
+            if own == 0 && members.is_none() && features.is_none() && idx.usages.get(&a).is_none_or(Vec::is_empty) {
+                self.push(&mut item.link_gaps, a)?;
+            }
             let count = own + members.map_or(0, Vec::len) + features.map_or(0, Vec::len);
             let cost = LINK_COST.saturating_mul(len64(count));
             self.meter.step(len64(count))?;
