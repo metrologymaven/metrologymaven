@@ -90,7 +90,9 @@
 //! their digests (the outputs, if the bus has an [`OutputSource`]), the entry time taken under the
 //! commit lock and,
 //! for a command registered with [`Bus::set_reason_param`], that parameter as the entry's
-//! `reason`. The stage writes no `human_assertion` and no `promoted_from`.
+//! `reason`. A bus with a replay context ([`Bus::set_replay_context`], D-076) adds what the call
+//! observed and decided. With a [`SessionStart`] (D-077) the first commit of the bus appends the
+//! `session_header` directly before its entry; the hooks judge both before either is appended. The stage writes no `human_assertion` and no `promoted_from`.
 //!
 //! [`Bus::run_handlers_as_system`] (REQ-009) runs resolve, validate, precondition, handler and
 //! effects for each listed command against one view and commits nothing; only a `system`
@@ -111,6 +113,7 @@ mod hooks;
 mod jobs;
 mod outputs;
 mod rebuild;
+mod session;
 
 pub use egress::{EgressConfig, HandshakeHostsSource};
 pub use hooks::{CommitHook, CommitRecord, StagedFold, Watch};
@@ -119,6 +122,7 @@ pub use jobs::{
     StateSnapshotProvider, SubmittedJob,
 };
 pub use outputs::OutputSource;
+pub use session::SessionStart;
 
 use crate::error::{
     BusError, ConflictReason, Detail, IdempotencyMismatchReason, InternalReason, PolicyReason, PreconditionReason,
@@ -128,6 +132,7 @@ use crate::handler::{
     effects_check, run_stage_extended, CancelToken, CheckedEvents, CheckedOutcome, Event, EventType, ExecCaps,
     HandlerCtx, HandlerSet, StateView,
 };
+use crate::observe::{CallRecord, EGRESS_RESPONSE, REQUEST_ID_KIND};
 use crate::policy::egress::{permits_network, EgressApproval, EgressDecision, SEND_COMMAND};
 use crate::policy::fs::check_raw_paths;
 use crate::policy::projection::{
@@ -151,7 +156,7 @@ use fid_journal::stream::{CallOutcome, Locality, ProgramStepRef, Streams, ACTIVI
 use fid_journal::{
     build, idempotency_no_result_digest, AiAssistance, AppendRequest, CommandDraft, DraftBody, Entry, EntryDraft,
     EntryHash, EntryTime, IdempotencyRecord, IdempotencyWrite, Journal, JournalError, Manifests, OsSalts,
-    RecordedSalts, VerifiedEntry, GENESIS_PREV, MAX_IDEMPOTENCY_RESULT_BYTES,
+    RecordedSalts, ReplayRecord, VerifiedEntry, GENESIS_PREV, MAX_IDEMPOTENCY_RESULT_BYTES,
 };
 use fid_registry::{CommandDef, PredContext};
 use fid_types::{CommandId, Digest as TypesDigest, SideEffect};
@@ -630,6 +635,8 @@ pub(crate) struct BusHandle {
     pub(crate) branches: Option<Arc<dyn BranchState>>,
     pub(crate) outputs: Option<Arc<dyn OutputSource>>,
     pub(crate) reasons: Arc<BTreeMap<String, String>>,
+    pub(crate) session: Option<Arc<dyn SessionStart>>,
+    pub(crate) replay: Option<Arc<BTreeMap<String, String>>>,
     pub(crate) probe: Arc<dyn StageProbe>,
     pub(crate) egress: Option<Arc<EgressConfig>>,
     pub(crate) handshake_hosts: Option<Arc<dyn HandshakeHostsSource>>,
@@ -1317,12 +1324,17 @@ impl BusHandle {
         })
     }
 
-    /// The record a hook sees of `built`, a command entry or a move of the head.
+    /// The replay record of a call for its entry, `None` on a bus that records none.
+    pub(crate) fn replay_record(&self, record: &CallRecord) -> Result<Option<Box<ReplayRecord>>, BusError> {
+        self.replay.as_ref().map(|context| record.snapshot(context).map(Box::new)).transpose()
+    }
+
+    /// The record a hook sees of `built`, a command entry, a session header or a move of the head.
     fn record<'b>(&self, built: &'b Built, decided_at: Digest) -> Result<CommitRecord<'b>, BusError> {
         let d = &built.draft;
         let c = match &d.body {
             DraftBody::Command(c) => c,
-            DraftBody::HeadMove(_) => {
+            DraftBody::HeadMove(_) | DraftBody::SessionHeader(_) => {
                 return Ok(CommitRecord {
                     origin: None,
                     journal: None,
@@ -1448,6 +1460,14 @@ impl BusHandle {
         if let (DraftBody::Command(cmd), Some(source)) = (&mut draft.body, &self.outputs) {
             cmd.outputs = outputs::checked(source.outputs(branch, events)?)?;
         }
+        // The header of the session goes directly before its first entry (D-077).
+        let opening = match &self.session {
+            None => None,
+            Some(session) => session.pending(tail_hash, &draft.principal)?.map(|mut header| {
+                header.time = self.env.now();
+                header
+            }),
+        };
         draft.time = self.env.now();
         // Prepare optional idempotency row before staging hooks / appending.
         let idem_write = match idempotency {
@@ -1479,11 +1499,27 @@ impl BusHandle {
             None => None,
         };
         // 2. build.
+        let opening = opening.map(|header| self.build(header, tail_seq, tail_hash, None)).transpose()?;
+        let (tail_seq, tail_hash) = match &opening {
+            Some(b) => (b.entry.header.seq, b.entry.header.hash),
+            None => (tail_seq, tail_hash),
+        };
         let built = self.build(draft, tail_seq, tail_hash, reserved)?;
         // 3. stage and precommit.
-        let blobs = project_blob_refs(events)?;
-        let staged = self.hooks.stage(&[(self.record(&built, decided_at)?, events.as_slice())])?;
+        let mut blobs = project_blob_refs(events)?;
+        if let DraftBody::Command(CommandDraft { replay: Some(record), .. }) = &built.draft.body {
+            let named: BTreeSet<_> = blobs.iter().map(|d| d.0).collect();
+            blobs.extend(record.blobs().into_iter().filter(|d| !named.contains(d)).map(Digest));
+        }
+        let command = (self.record(&built, decided_at)?, events.as_slice());
+        let staged = match &opening {
+            Some(b) => self.hooks.stage(&[(self.record(b, decided_at)?, &[]), command])?,
+            None => self.hooks.stage(&[command])?,
+        };
         // 4. append on the tail of step 1 (atomically with idempotency when present).
+        if let Some(b) = &opening {
+            self.append_opening(b)?;
+        }
         let Built { draft, entry } = built;
         let req = AppendRequest {
             draft,
@@ -1505,6 +1541,17 @@ impl BusHandle {
                     // The entry may have landed without being folded: keep the branch bound and poison.
                     confirm_reservation();
                     self.poison();
+                } else if let Some(b) = &opening {
+                    // The journal refused only the command (e.g. one over its size bound): the
+                    // header stays, so the hooks fold it alone.
+                    drop(staged);
+                    let folded = self
+                        .record(b, decided_at)
+                        .and_then(|header| self.hooks.stage(&[(header, &[])]))
+                        .and_then(hooks::Staged::install);
+                    if folded.is_err() {
+                        self.poison();
+                    }
                 }
                 return Err(f.error);
             }
@@ -1522,6 +1569,29 @@ impl BusHandle {
             return Err(e);
         }
         Ok(hash)
+    }
+
+    /// Appends the session header `built`, whose follower is staged but not yet appended.
+    fn append_opening(&self, built: &Built) -> Result<(), BusError> {
+        let req = AppendRequest {
+            draft: built.draft.clone(),
+            blobs: Vec::new(),
+            expected_prev: Some(built.entry.header.prev),
+            salts: Some(RecordedSalts(built.entry.payload.salts.clone())),
+        };
+        match self.journal.append(req) {
+            Ok(hash) if hash == built.entry.header.hash => Ok(()),
+            Ok(hash) => {
+                self.poison();
+                Err(invariant(&format!("the journal appended {hash}, not the session header that was judged")))
+            }
+            Err(f) => {
+                if f.outcome == AppendOutcome::Unknown {
+                    self.poison();
+                }
+                Err(f.error)
+            }
+        }
     }
 
     pub(crate) fn commit_owned(
@@ -1608,6 +1678,8 @@ impl Bus {
             branches: None,
             outputs: None,
             reasons: Arc::new(BTreeMap::new()),
+            session: None,
+            replay: None,
             probe: Arc::new(NoProbe),
             egress: None,
             handshake_hosts: None,
@@ -1636,6 +1708,19 @@ impl Bus {
     /// Sets what names the entities that a commit changes. Without it the bus records no outputs.
     pub fn set_output_source(&mut self, source: Arc<dyn OutputSource>) {
         self.handle.outputs = Some(source);
+    }
+
+    /// Sets what opens the journal session of this bus. Without it no `session_header` is
+    /// written.
+    pub fn set_session_start(&mut self, session: Arc<dyn SessionStart>) {
+        self.handle.session = Some(session);
+    }
+
+    /// Commits a replay record with every entry ([`crate::observe`], D-076). `context` holds
+    /// the inputs that all handlers of the project share. Only a composition whose handlers
+    /// record everything they observe may set it: the record claims that nothing is missing.
+    pub fn set_replay_context(&mut self, context: BTreeMap<String, String>) {
+        self.handle.replay = Some(Arc::new(context));
     }
 
     /// Records the top-level string parameter `field` of `command` as its entries' `reason`
@@ -1975,6 +2060,7 @@ impl Bus {
         let (mut events, mut sources, result, mut prepared) = match exec_mode {
             Stage3Exec::Egress(cleared) => {
                 let sent = execute_egress_send(def, cleared, inv.dry_run, self.handle.egress.as_deref(), &ctx)?;
+                ctx.record().gap(EGRESS_RESPONSE)?;
                 self.enter(at, Stage::Effects)?;
                 effects_check(def, &sent.events)?;
                 resolved.validate_result(&sent.result)?;
@@ -2074,6 +2160,9 @@ impl Bus {
             unset_time(),
         )?;
         draft.agent_coedited = target.coedited;
+        if let DraftBody::Command(c) = &mut draft.body {
+            c.replay = self.handle.replay_record(ctx.record())?;
+        }
         let hash = self.commit(
             &mut target,
             (&principal, ctx.entry_salts()),
@@ -2374,6 +2463,9 @@ impl JournalAppend for FilingSink<'_, '_, '_> {
             c.events.insert(0, created.to_value());
             c.event_sources = sources;
         }
+        let record = CallRecord::default();
+        record.observe([(REQUEST_ID_KIND, CValue::Str(self.request_id.to_string()))])?;
+        c.replay = self.bus.handle.replay_record(&record)?;
         draft.agent_coedited = self.target.coedited;
         let filed_result =
             CValue::Obj(BTreeMap::from([("request_id".to_string(), CValue::Str(self.request_id.to_string()))]));

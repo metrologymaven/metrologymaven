@@ -12,7 +12,7 @@ use fid_bus::handler::{SettingKey, StateView, ValidParams};
 use fid_bus::pipeline::{AppendFailure, AppendOutcome};
 use fid_bus::pipeline::{
     Bus, BusEnv, BusParts, Call, CommandResult, CommitHook, CommitRecord, Invocation, OutputSource, RecordJournal,
-    Router, Stage, StageProbe, StagedFold, SystemCall, Watch,
+    Router, SessionStart, Stage, StageProbe, StagedFold, SystemCall, Watch,
 };
 use fid_bus::policy::projection::{
     EntryOrigin, RequestBook, RequestId, RequestState, REQUEST_APPROVED, REQUEST_FILED, REQUEST_REJECTED,
@@ -28,7 +28,8 @@ use fid_journal::branch::BranchName;
 use fid_journal::stream::{format_utc, ActivityLog, ActivityLogConfig, RecordingFlag, Streams, CURRENT_FILE};
 use fid_journal::{
     AiAssistance, AppendRequest, CommandDraft, DraftBody, EntryDraft, EntryHash, EntryHeader, EntryPayload, EntryTime,
-    Field, HeaderBody, Journal, Manifests, OutputDigest, PrincipalDraft, TaggedDigest, R1_RESULT_TAG,
+    Field, HeaderBody, Journal, Manifests, ObservedInput, OutputDigest, PrincipalDraft, ReplayRecord, TaggedDigest,
+    R1_RESULT_TAG,
 };
 use fid_registry::{Catalogue, CommandDef, ContextTypes};
 use fid_store::ProjectLocation;
@@ -462,6 +463,8 @@ const APPEND_OK: u8 = 0;
 const APPEND_UNKNOWN: u8 = 1;
 /// An append refused with a known outcome (`conflict/head_moved`).
 const APPEND_REFUSED: u8 = 2;
+/// A command entry refused with a known outcome; every other entry is appended.
+const COMMAND_REFUSED: u8 = 3;
 
 /// A real journal with an append fault switch. `tail` records the env's monotonic counter
 /// when the commit stage reads the tail (under the commit lock).
@@ -490,6 +493,9 @@ impl RecordJournal for TestJournal {
                 outcome: AppendOutcome::Unknown,
             }),
             APPEND_REFUSED => Err(AppendFailure { error: stale(), outcome: AppendOutcome::NotAppended }),
+            COMMAND_REFUSED if matches!(req.draft.body, fid_journal::DraftBody::Command(_)) => {
+                Err(AppendFailure { error: stale(), outcome: AppendOutcome::NotAppended })
+            }
             _ => RecordJournal::append(self.inner.as_ref(), req),
         }
     }
@@ -754,6 +760,113 @@ fn an_unknown_append_outcome_poisons_the_bus() {
     h.tj.fail_append.store(APPEND_OK, Ordering::SeqCst);
     assert_err(h.run("gui", &write("a", 1)), "internal", "invariant_violated");
     assert_eq!(h.tail(), None);
+}
+
+// ------------------------------------------------------------------ session header, replay record
+
+/// The session of an opening that found the journal empty.
+struct FromEmpty;
+
+impl SessionStart for FromEmpty {
+    fn pending(
+        &self,
+        tail: Digest,
+        principal: &fid_journal::PrincipalDraft,
+    ) -> Result<Option<fid_journal::EntryDraft>, BusError> {
+        let time = EntryTime { utc: String::new(), mono_ns: 0, sync: String::new() };
+        let info = fid_journal::SessionInfo { session_id: "s-1".into(), app_version: "1.2.3".into() };
+        let ai = AiAssistance::None;
+        let draft = fid_journal::session_start(STREAM, MAIN, time, principal.clone(), ai, manifests(), info);
+        Ok((tail == fid_journal::GENESIS_PREV).then_some(draft))
+    }
+}
+
+/// D-077: the header of the session goes directly before its first entry and the hooks see both.
+/// If the journal refuses only the command, the header stays, the hooks hold it, and the next
+/// command writes no second one.
+#[test]
+fn the_session_header_goes_before_the_first_entry_once() {
+    let mut h = harness("session");
+    let hook = Counting::new(Watch::All);
+    h.bus.register_hook(hook.clone());
+    h.bus.set_session_start(Arc::new(FromEmpty));
+    let kinds = |seen: &[Seen]| seen.iter().map(|s| s.header.kind().as_str()).collect::<Vec<_>>();
+
+    // Refused before anything is appended: a handler error, a hook, a dry run.
+    let mut dry = write("a", 1);
+    dry.dry_run = true;
+    h.run("gui", &dry).unwrap();
+    hook.refuse_precommit.store(true, Ordering::SeqCst);
+    assert_err(h.run("gui", &write("a", 1)), "conflict", "head_moved");
+    hook.refuse_precommit.store(false, Ordering::SeqCst);
+    h.tj.fail_append.store(APPEND_REFUSED, Ordering::SeqCst);
+    assert_err(h.run("gui", &write("a", 1)), "conflict", "head_moved");
+    assert_eq!(h.tail(), None);
+    assert!(hook.folds.lock().unwrap().is_empty());
+
+    h.tj.fail_append.store(COMMAND_REFUSED, Ordering::SeqCst);
+    assert_err(h.run("gui", &write("a", 1)), "conflict", "head_moved");
+    assert_eq!(h.tail().unwrap().0, 1);
+    assert_eq!(kinds(&hook.folds.lock().unwrap()), ["session_header"]);
+    assert!(!h.bus.is_poisoned());
+
+    h.tj.fail_append.store(APPEND_OK, Ordering::SeqCst);
+    done(h.run("gui", &write("a", 1)).unwrap());
+    done(h.run("gui", &write("b", 1)).unwrap());
+    let folds = hook.folds.lock().unwrap();
+    assert_eq!(kinds(&folds), ["session_header", "command", "command"]);
+    let chain: Vec<_> = folds.iter().map(|s| (s.header.seq, s.header.prev, s.header.hash)).collect();
+    assert_eq!(chain[1].1, chain[0].2);
+    assert_eq!(folds[0].header.principal.kind, PrincipalKind::Human);
+    assert_ne!(folds[0].header.principal.commit, folds[1].header.principal.commit, "salts of its own");
+}
+
+/// D-077: a header whose append has an unknown outcome poisons the bus, as any entry does.
+#[test]
+fn an_unknown_outcome_of_the_session_header_poisons_the_bus() {
+    let mut h = harness("session-unknown");
+    h.bus.set_session_start(Arc::new(FromEmpty));
+    h.tj.fail_append.store(APPEND_UNKNOWN, Ordering::SeqCst);
+    assert_err(h.run("gui", &write("a", 1)), "internal", "journal_unavailable");
+    assert!(h.bus.is_poisoned());
+}
+
+/// D-076: a bus with a replay context records every entry it commits, also a filing with the ID
+/// it drew; one without it claims nothing.
+#[test]
+fn entries_have_a_replay_record_only_with_a_replay_context() {
+    let record = |h: &Harness| {
+        let mut last = None;
+        h.journal
+            .for_each_verified_entry::<()>(|e| {
+                last = Some((e.header.schema_version(), e.payload.values.get(&Field::Replay).cloned()));
+                Ok(())
+            })
+            .unwrap()
+            .unwrap();
+        let (version, value) = last.unwrap();
+        (version, value.map(|v| ReplayRecord::from_value(&v).unwrap()))
+    };
+    let file = Invocation::new(cid("test.request@1"), json(r#"{"target":"a","count":2}"#));
+
+    let h = harness("record-none");
+    // The request goes to a branch of the agent, which is empty like `main`.
+    h.run("mcp", &file).unwrap();
+    assert_eq!(record(&h), (1, None));
+    done(h.run("gui", &write("a", 1)).unwrap());
+    assert_eq!(record(&h), (1, None));
+
+    let mut h = harness("record");
+    let context = BTreeMap::from([("namespace".to_string(), "n".to_string())]);
+    h.bus.set_replay_context(context.clone());
+    let CommandResult::Pending { request_id, .. } = h.run("mcp", &file).unwrap() else { panic!() };
+    let (_, Some(filed)) = record(&h) else { panic!() };
+    let id = ObservedInput::Inline { kind: "request_id".into(), value: CValue::Str(request_id.to_string()) };
+    assert!(filed.is_complete());
+    assert_eq!(filed.observations, [id]);
+    done(h.run("gui", &write("a", 1)).unwrap());
+    let empty = ReplayRecord { context: context.clone(), ..Default::default() };
+    assert_eq!(record(&h), (3, Some(empty)));
 }
 
 // ------------------------------------------------------------------ AC-3

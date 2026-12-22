@@ -33,6 +33,7 @@ use crate::error::{
     BusError, CancelledReason, Code, Detail, InternalReason, NotFoundReason, PolicyReason, UndeclaredEffectReason,
     ValidationReason,
 };
+use crate::observe::CallRecord;
 use crate::policy::egress::{HandshakePermit, NetPermit};
 use crate::principal::{Channel, Principal, SessionTable};
 use fid_canon::{parse_with_limits, CValue, CanonError, Digest, MAX_DEPTH, MAX_INPUT_BYTES};
@@ -297,6 +298,7 @@ pub struct HandlerCtx {
     cancel: CancelToken,
     reservation: Arc<EntryReservation>,
     session: u64,
+    record: CallRecord,
 }
 
 impl HandlerCtx {
@@ -318,7 +320,13 @@ impl HandlerCtx {
             review_branch: None,
             reservation: Arc::default(),
             session: channel.session().number(),
+            record: CallRecord::default(),
         })
+    }
+
+    /// What this call observes and decides, for its replay ([`crate::observe`]).
+    pub fn record(&self) -> &CallRecord {
+        &self.record
     }
 
     /// A host-issued session number, for provenance on proposals.
@@ -330,13 +338,33 @@ impl HandlerCtx {
     /// committed. A handler can embed the commitment in evidence but cannot
     /// supply or retrieve the salts. Unused reservations die with the call.
     pub fn entry_principal(&self) -> Result<fid_journal::PrincipalCommit, BusError> {
+        self.reserve(fid_journal::RecordedSalts::default())
+    }
+
+    /// Gives an exact replay the salts of the recorded entry, so that
+    /// [`HandlerCtx::entry_principal`] is the recorded commitment. Refused with
+    /// `internal/invariant_violated` when the call has its salts already. Only a replay, which
+    /// commits to a scratch journal, may call it: a commitment hides its value no better than
+    /// its salt is unknown.
+    pub fn replay_entry_salts(&self, recorded: &fid_journal::RecordedSalts) -> Result<(), BusError> {
+        if self.reservation.0.get().is_some() {
+            return Err(invariant("the salts of the entry are drawn already"));
+        }
+        self.reserve(recorded.clone()).map(|_| ())
+    }
+
+    /// The commitment under `salts`, with a fresh salt for each field that has none there. The
+    /// first call decides.
+    fn reserve(&self, salts: fid_journal::RecordedSalts) -> Result<fid_journal::PrincipalCommit, BusError> {
         let reservation = self.reservation.0.get_or_init(|| {
-            use fid_journal::{commitment, Field, PrincipalCommit, RecordedSalts};
+            use fid_journal::{commitment, Field, PrincipalCommit};
             let failed =
                 |_| BusError::Internal(InternalReason::JournalUnavailable, Detail::new("entry commitment unavailable"));
-            let mut salts = RecordedSalts::default();
+            let mut salts = salts;
             for &field in Field::ALL {
-                salts.0.insert(field, OsSalts.salt(field).map_err(failed)?);
+                if let std::collections::btree_map::Entry::Vacant(slot) = salts.0.entry(field) {
+                    slot.insert(OsSalts.salt(field).map_err(failed)?);
+                }
             }
             let draft = self.principal.to_draft();
             let commit = commitment(&salts.salt(Field::Identity).map_err(failed)?, &draft.identity).map_err(failed)?;
@@ -1163,6 +1191,14 @@ impl HandlerSet {
         }
         self.map.insert(key, Entry { id, def, handler: Arc::from(handler) });
         Ok(())
+    }
+
+    /// Replaces every handler by what `wrap` makes of it, for a composition that has to do
+    /// something around each call.
+    pub fn wrap(&mut self, wrap: &dyn Fn(Arc<dyn Handler>) -> Arc<dyn Handler>) {
+        for entry in self.map.values_mut() {
+            entry.handler = wrap(Arc::clone(&entry.handler));
+        }
     }
 
     fn entry(&self, id: &str) -> Result<&Entry, BusError> {

@@ -1906,8 +1906,6 @@ fn load_verified_payload(
     header: &EntryHeader,
     payload_refs: &[String],
 ) -> Result<EntryPayload, JournalError> {
-    const ALL_FIELDS: [Field; 6] =
-        [Field::Identity, Field::OnBehalfOf, Field::Reason, Field::Args, Field::Events, Field::UpgradeIdentity];
     let bad = |why: &str| JournalError::ChainInvalid(format!("entry {} payload: {why}", header.seq));
     let [ref digest_s] = payload_refs else {
         return Err(bad("expected exactly one payload blob reference"));
@@ -1930,7 +1928,7 @@ fn load_verified_payload(
     let Some(CValue::Obj(mut salts_obj)) = obj.remove("salts") else {
         return Err(bad("payload.salts is not an object"));
     };
-    let expected: Vec<Field> = ALL_FIELDS.into_iter().filter(|&f| header.commitment(f).is_some()).collect();
+    let expected: Vec<Field> = Field::ALL.iter().copied().filter(|&f| header.commitment(f).is_some()).collect();
     if obj.len() != expected.len() || salts_obj.len() != expected.len() {
         return Err(bad("payload fields differ from the header's committed fields"));
     }
@@ -1961,6 +1959,9 @@ fn load_verified_payload(
             }
             _ => return Err(bad("command payload.events is not an array")),
         }
+    }
+    if let Some(record) = values.get(&Field::Replay) {
+        crate::ReplayRecord::from_value(record).map_err(|_| bad("payload.replay is not a replay record"))?;
     }
     Ok(EntryPayload { salts, values })
 }

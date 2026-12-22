@@ -10,8 +10,8 @@
 use fid_canon::{parse, to_canonical_bytes, CValue, Digest};
 use fid_journal::{
     build, parse_digest, utc_instant, utc_order, verify_header_value, Append, AppendRequest, Clock, CrashPoint,
-    DraftBody, EntryDraft, Field, Journal, JournalError, RecordedSalts, Salt, GENESIS_PREV, MAX_AHEAD_SECS, MAX_BATCH,
-    MAX_BLOBS, MAX_QUEUE, ROLE_PAYLOAD, ROLE_REF, SYNCHRONOUS_FULL,
+    DraftBody, EntryDraft, Field, Journal, JournalError, ObservedInput, RecordedSalts, ReplayRecord, Salt,
+    GENESIS_PREV, MAX_AHEAD_SECS, MAX_BATCH, MAX_BLOBS, MAX_QUEUE, ROLE_PAYLOAD, ROLE_REF, SYNCHRONOUS_FULL,
 };
 use fid_store::cas::{BlobStore, PutOpts};
 use fid_store::schema::{is_append_only, open_read, open_write};
@@ -318,6 +318,61 @@ fn schema_v2_entries_continue_a_v1_chain() {
     assert!(read(&stored[fx.len() + 1]).agent_coedited);
     drop(j);
     assert_eq!(reopen(&root).tail().unwrap().unwrap().seq, (fx.len() + v2.len()) as u64);
+}
+
+/// CORE.JRN.ENTRY REQ-016, D-076: an entry with a replay record is stored, read back with its
+/// commitments checked and verified; one that names a blob it does not reference is refused.
+#[test]
+fn an_entry_with_a_replay_record_is_stored_and_verified() {
+    let (_t, root, j) = new_journal("replay-record");
+    let file = j.blobs().put_bytes(b"a,b\n1,2\n", PutOpts::default()).unwrap().digest();
+    let file = Digest(file.to_bytes());
+    let mut record = ReplayRecord::default();
+    for i in 0..4u64 {
+        let ms = parse(format!(r#"{{"kind":"now_ms","value":"{}"}}"#, 1_797_900_000_000 + i).as_bytes()).unwrap();
+        let bits = parse(br#"{"kind":"random_bits","value":"0x2af00000000000000ff","width":"74"}"#).unwrap();
+        record.observations.push(ObservedInput::Inline { kind: "clock".into(), value: ms });
+        record.observations.push(ObservedInput::Inline { kind: "random_bits".into(), value: bits });
+    }
+    let size = |record: &ReplayRecord| to_canonical_bytes(&record.to_value().unwrap()).unwrap().len();
+    let ids = (size(&record) - size(&ReplayRecord::default())) / 4;
+    assert!((100..=170).contains(&ids), "D-076 states 100 to 170 bytes for each ID, not {ids}");
+    assert!(size(&ReplayRecord::default()) <= 120);
+    record.observations.push(ObservedInput::Blob { kind: "external_file".into(), digest: file });
+
+    let plain = w2("main", "2026-11-17T08:00:00Z", 1, 0);
+    let mut req = plain.clone();
+    let DraftBody::Command(c) = &mut req.draft.body else { panic!() };
+    c.replay = Some(Box::new(record.clone()));
+    let refused = j.append(req.clone()).unwrap_err();
+    assert_eq!(refused.code(), "schema");
+    assert!(refused.to_string().contains(&file.to_string()), "{refused}");
+    assert_eq!(tail_hash(&j), None);
+    j.append(plain).unwrap();
+    req.blobs = vec![file];
+    j.append(req).unwrap();
+    drop(j);
+
+    let j = reopen(&root);
+    let mut seen = Vec::new();
+    j.for_each_verified_entry::<()>(|e| {
+        seen.push((e.header.schema_version(), e.payload.values.get(&Field::Replay).cloned()));
+        Ok(())
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(seen[0], (1, None));
+    assert_eq!((seen[1].0, ReplayRecord::from_value(seen[1].1.as_ref().unwrap()).unwrap()), (3, record));
+    drop(j);
+    let store = fid_store::Store::open(&root, OpenMode::Read).unwrap();
+    let report = fid_journal::verify_store(&store, STREAM, &Default::default()).unwrap();
+    assert!(report.failure.is_none(), "{report:?}");
+    assert_eq!((report.checked.entries, report.checked.blobs), (2, 1));
+    // The size that D-076 states for the header.
+    let len = |r: &Row| to_canonical_bytes(&parse(&r.header).unwrap()).unwrap().len();
+    let rows = rows(&root);
+    let more = len(&rows[1]) - len(&rows[0]);
+    assert!((130..=150).contains(&more), "a header grows by {more} bytes");
 }
 
 #[test]

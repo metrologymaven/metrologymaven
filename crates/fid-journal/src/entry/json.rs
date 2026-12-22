@@ -605,7 +605,7 @@ pub(super) fn draft_from_value(v: &CValue) -> Result<EntryDraft, EntryError> {
                 outputs,
                 algorithms: algorithms(c, &here)?,
                 event_sources: if c.contains_key("event_sources") { event_sources(c, &here)? } else { Vec::new() },
-                replay: c.get("replay").map(ReplayRecord::from_value).transpose()?,
+                replay: c.get("replay").map(ReplayRecord::from_value).transpose()?.map(Box::new),
             })
         }
         EntryKind::SessionHeader => DraftBody::SessionHeader(session(o, at)?),

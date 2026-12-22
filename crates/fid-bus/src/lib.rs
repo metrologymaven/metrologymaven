@@ -3,6 +3,7 @@
 
 pub mod error;
 pub mod handler;
+pub mod observe;
 pub mod pipeline;
 pub mod policy;
 pub mod port;
@@ -25,6 +26,7 @@ pub use handler::{
     EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet, PreparedFile, SettingKey,
     StagedTempFile, StateView, ValidParams, MAX_EVENTS, MAX_EVENT_BODY_BYTES,
 };
+pub use observe::CallRecord;
 pub use pipeline::{
     append_outcome, journal_error, AppendFailure, AppendOutcome, Bus, BusEnv, BusJobClass, BusJobOpts, BusParts, Call,
     CommandResult, CommitHook, CommitRecord, EgressConfig, ExecuteExtras, HandshakeHostsSource, Invocation, JobCommit,

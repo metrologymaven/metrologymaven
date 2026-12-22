@@ -24,6 +24,7 @@ use crate::validate::Validated;
 use fid_canon::{CValue, Digest};
 use fid_journal::branch::{BranchName, EventSource, SessionId as JournalSessionId};
 use fid_journal::stream::Locality;
+use fid_journal::DraftBody;
 use fid_registry::{CommandDef, FsEffect};
 use fid_types::CommandId;
 use fid_uuid::Uuid;
@@ -428,6 +429,9 @@ pub(crate) fn build_submitted_job(
                     unset_time(),
                 )?;
                 draft.agent_coedited = cstate.coedited;
+                if let DraftBody::Command(c) = &mut draft.body {
+                    c.replay = bus.replay_record(commit_ctx.record())?;
+                }
                 let mut target = TargetOwned {
                     route: cstate.route,
                     branch: cstate.branch,

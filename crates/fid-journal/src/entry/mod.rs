@@ -475,7 +475,7 @@ pub struct CommandDraft {
     pub event_sources: Vec<EventSource>,
     /// The replay record (D-076). `None` writes a header of version 1 or 2, which a replay
     /// reports as not replayable; a command that observed nothing records an empty one.
-    pub replay: Option<ReplayRecord>,
+    pub replay: Option<Box<ReplayRecord>>,
 }
 
 /// The `principal_upgrade` part of a draft (REQ-007, D-012).
