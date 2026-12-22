@@ -226,7 +226,7 @@ fn screenshot_refusals_journal_nothing() {
     refused(None, shot("nowhere", 800., 600.), "UnknownView");
     let V::Obj(mut p) = shot("main", 800., 600.) else { panic!() };
     p.insert("overlays".into(), obj(&[("labels", V::Bool(true))]));
-    refused(None, V::Obj(p), "labels are not drawn yet");
+    refused(None, V::Obj(p), "labels need field");
     assert!(journal_headers(&dir).is_empty());
     std::fs::remove_dir_all(base).unwrap();
 }
@@ -953,4 +953,73 @@ impl Rows for V {
         let V::Obj(mut o) = self else { panic!() };
         o.remove("rows").unwrap()
     }
+}
+
+/// `overlays.labels`: the labels of the extremes stand beside the part with the values of the field, each with
+/// its line, and the manifest says what they say. Those of another field are not in the picture.
+#[test]
+#[ignore = "draws: needs a Vulkan adapter, run with --ignored"]
+fn a_screenshot_has_the_labels_of_its_field() {
+    let base = temp_dir("capture-labels");
+    let dir = new_project(&base);
+    let (_, _, [(before, _), (field, _), _]) = compared(&base);
+    let labelled = |field: &str, count: f64| {
+        let search = obj(&[("field", text(field)), ("count", n(count)), ("separation", n(0.008))]);
+        let found = done(&base, "compare.extreme_search@1", search);
+        let V::Arr(outputs) = find(&found, "outputs").unwrap() else { panic!() };
+        let extremes = text_at(&outputs[0], &["element"]).unwrap();
+        done(&base, "compare.point_add_labels_extremes@1", obj(&[("extremes", text(&extremes))]));
+    };
+    labelled(&before, 1.);
+    let shot = |field: &str, labels: bool| {
+        let overlays = obj(&[("legend", V::Bool(true)), ("labels", V::Bool(labels))]);
+        let params = obj(&[
+            ("view", text("fit:isometric")),
+            ("width", n(1600.)),
+            ("height", n(900.)),
+            ("field", text(field)),
+            ("overlays", overlays),
+        ]);
+        let e = send(&mut files(&base), SHOT, params);
+        assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+        let result = e.result.unwrap();
+        let of = |k: &str| object(&dir, &text_at(&result, &[k]).unwrap());
+        let V::Obj(m) = fid_canon::parse(&of("manifest_digest")).unwrap() else { panic!() };
+        (of("image_digest"), m, words(find(&result, "notes").unwrap()))
+    };
+    // This field has none, and the picture says so.
+    assert!(shot(&field, true).2.contains(&"no labels on this field".to_owned()));
+    labelled(&field, 3.);
+    let (picture, m, notes) = shot(&field, true);
+    assert!(notes.iter().all(|n| !n.contains("label")), "{notes:?}");
+    let V::Arr(labels) = &m["labels"] else { panic!() };
+    assert!((4..=6).contains(&labels.len()), "{}", labels.len());
+    for l in labels {
+        assert_eq!(find(l, "shown"), Some(&V::Bool(true)));
+        assert_eq!(find(l, "state"), Some(&V::Null), "nobody decided");
+        assert_eq!(text_at(l, &["source_digest"]), text_at(&V::Obj(m.clone()), &["field_digest"]));
+        let V::Arr(lines) = find(l, "lines").unwrap() else { panic!() };
+        assert_eq!((lines.len(), text_at(&lines[0], &["provenance"]).as_deref()), (1, Some("computed")));
+    }
+    let largest = |l: &V| {
+        let V::Arr(lines) = find(l, "lines").unwrap() else { panic!() };
+        words(find(&lines[0], "numbers").unwrap())[0].clone()
+    };
+    let shown: Vec<_> = labels.iter().map(largest).collect();
+    let V::Obj(legend) = &m["legend"] else { panic!() };
+    let Some(V::Num(metres)) = find(&legend["facts"], "largest_m") else { panic!() };
+    let wanted = format!("{:.4}", metres * 1000.);
+    assert!(
+        shown.iter().any(|t| t.trim_start_matches(['+', '-']) == wanted.trim_start_matches('-')),
+        "{shown:?} {wanted}"
+    );
+    assert_ne!(picture, shot(&field, false).0);
+    if let Ok(to) = std::env::var("LABELS_PNG") {
+        std::fs::write(to, picture).unwrap();
+    }
+    // Labels belong to a comparison.
+    let without = obj(&[("overlays", obj(&[("labels", V::Bool(true))])), ("width", n(640.)), ("height", n(360.))]);
+    let e = send(&mut files(&base), SHOT, without);
+    assert!(format!("{e:?}").contains("labels need field"), "{e:?}");
+    std::fs::remove_dir_all(base).unwrap();
 }

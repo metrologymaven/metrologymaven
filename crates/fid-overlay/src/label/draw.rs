@@ -120,18 +120,37 @@ pub struct Content {
 /// Longest name that is written whole.
 const NAME: usize = 40;
 
-/// A text of the project in letters that the font has. One that is not written as it is gets `mark`, so that
+/// A name in letters that the font has. One that is not written as it is gets `mark`, so that
 /// two of them can still be told apart.
-fn written(text: &str, pen: &Pen, mark: Option<Uuid>) -> String {
+fn written(text: &str, pen: &Pen, mark: Uuid) -> String {
     let mut out: String = text.chars().take(NAME).map(|c| if pen.has(c) { c } else { '?' }).collect();
     if text.chars().nth(NAME).is_some() {
         out.truncate(out.char_indices().nth(NAME - 3).map_or(out.len(), |(i, _)| i));
         out.push_str("...");
     }
-    match mark {
-        Some(id) if out != text => format!("{out} [{}]", id.to_string().chars().take(8).collect::<String>()),
-        _ => out,
+    if out == text {
+        return out;
     }
+    format!("{out} [{}]", mark.to_string().chars().take(8).collect::<String>())
+}
+/// A note in rows. All of it, however long: it says what the value cannot be read without.
+fn broken(note: &str, pen: &Pen) -> Vec<String> {
+    let mut rows: Vec<String> = Vec::new();
+    for word in note.split_whitespace() {
+        let letters: Vec<char> = word.chars().map(|c| if pen.has(c) { c } else { '?' }).collect();
+        // A word that is longer than a row goes over several.
+        for (i, piece) in letters.chunks(NAME).enumerate() {
+            let piece: String = piece.iter().collect();
+            match rows.last_mut() {
+                Some(row) if i == 0 && row.chars().count() + 1 + piece.chars().count() <= NAME => {
+                    row.push(' ');
+                    row.push_str(&piece);
+                }
+                _ => rows.push(piece),
+            }
+        }
+    }
+    rows
 }
 
 /// What a label shows of its source, all of it from the same digest. `Error::Claimed` when a value is badged
@@ -139,7 +158,7 @@ fn written(text: &str, pen: &Pen, mark: Option<Uuid>) -> String {
 pub fn resolve(source: &Source, template: &Template, unit: LengthUnit, pen: &Pen) -> Result<Content, Error> {
     let mut lines = Vec::new();
     let words = |field: Field, words: String| Line { field, words, numbers: vec![], unit: None, provenance: None };
-    let name = source.name.as_deref().map(|n| words(Field::Name, written(n, pen, Some(source.id))));
+    let name = source.name.as_deref().map(|n| words(Field::Name, written(n, pen, source.id)));
     let mut remarks = Vec::new();
     let mut state = source.state;
     match &source.reading {
@@ -162,8 +181,8 @@ pub fn resolve(source: &Source, template: &Template, unit: LengthUnit, pen: &Pen
             lines.extend(name.filter(|_| template.fields().contains(&Field::Name)));
             let why = if *gone == Reading::Missing { "source missing" } else { "no value" };
             lines.push(words(Field::Deviation, why.to_owned()));
-            // Without a value nothing can have been decided.
-            state = None;
+            // Without a value nothing can have been decided. That it is out of date still holds.
+            state = state.filter(|s| *s == DisplayState::Stale);
         }
     }
     let e = source.evidence;
@@ -175,7 +194,7 @@ pub fn resolve(source: &Source, template: &Template, unit: LengthUnit, pen: &Pen
     ] {
         remarks.extend(holds.then(|| text.to_owned()));
     }
-    remarks.extend(source.note.as_deref().map(|n| written(n, pen, None)));
+    remarks.extend(source.note.iter().flat_map(|n| broken(n, pen)));
     Ok(Content {
         id: source.id,
         source_digest: source.digest,

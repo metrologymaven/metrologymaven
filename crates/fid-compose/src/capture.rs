@@ -7,6 +7,7 @@
 //! those digests by the manifest, never values of record (C2).
 mod export;
 mod framing;
+mod labels;
 mod placed;
 pub(crate) mod session;
 mod shape;
@@ -200,11 +201,20 @@ struct Subject {
     about: BTreeMap<String, V>,
     /// Whether it shows a colour map.
     mapped: bool,
+    /// The labels on what it shows, when they are asked for.
+    labels: Option<labels::Labels>,
 }
 
-/// Pixels on the left that the text of any of these takes.
-fn reserved(parts: &[Subject], size: [u32; 2]) -> f64 {
-    parts.iter().map(|p| p.reserved(size)).fold(0., f64::max)
+/// Pixels on the left and on the right that the text of any of these takes.
+fn reserved(parts: &[Subject], size: [u32; 2]) -> Result<[f64; 2], Refusal> {
+    parts.iter().try_fold([0f64; 2], |[left, right], p| {
+        let own = p.reserved(size);
+        let column = match &p.labels {
+            Some(labels) => labels.column(&default_view_state(size[0], size[1]), own)?,
+            None => 0.,
+        };
+        Ok([left.max(own + column), right.max(column)])
+    })
 }
 
 impl Subject {
@@ -214,7 +224,7 @@ impl Subject {
         corners.chain(self.scene.points.iter().flat_map(|(_, p)| p.iter().map(|s| s.position))).collect()
     }
 
-    /// Pixels on the left that the text takes.
+    /// Pixels on the left that the legend or the notes take.
     fn reserved(&self, size: [u32; 2]) -> f64 {
         if self.legend.is_none() && self.notes.is_none() {
             return 0.;
@@ -241,6 +251,27 @@ impl Subject {
         }
     }
 
+    /// Finds the places of the labels in this view, and says in the picture which are not shown.
+    fn place_labels(&mut self, view: &ViewState) -> Result<(), Refusal> {
+        let points = self.points();
+        let left = self.reserved([view.viewport.width_px, view.viewport.height_px]);
+        let Some(labels) = &mut self.labels else { return Ok(()) };
+        let missing = labels.place(view, &self.scene, &points, left)?;
+        self.about.insert("labels".into(), labels.record());
+        if let Some(why) = missing {
+            match (&mut self.legend, &mut self.notes) {
+                (Some((legend, _)), _) => {
+                    legend.notes.push(why);
+                    self.about.insert("legend".into(), legend.to_value());
+                    self.about.insert("legend_digest".into(), text(legend.digest()?.as_str()));
+                }
+                (None, Some(notes)) => notes.said.push(why),
+                (None, None) => {}
+            }
+        }
+        Ok(())
+    }
+
     /// How many times larger than `size` this has to be rendered, so that no stroke of its text is lost.
     fn supersample(&self, view: &ViewState) -> Result<u32, Refusal> {
         let px = match (&self.legend, &self.notes) {
@@ -248,7 +279,8 @@ impl Subject {
             (None, Some(Notes { said, facts, pen })) => NotePanel::new(said, facts, pen, view)?.smallest_px(),
             _ => return Ok(1),
         };
-        Ok(legend::supersample(px))
+        let labels = self.labels.as_ref().and_then(labels::Labels::smallest_px);
+        Ok(legend::supersample(labels.map_or(px, |l| l.min(px))))
     }
 
     /// Adds the legend or the notes as this view shows them, on top of everything drawn so far.
@@ -262,6 +294,9 @@ impl Subject {
             let mesh = panel.draw(pen, view, LEGEND_ID, &mut self.ids)?;
             self.scene.meshes.push(mesh);
         }
+        if let Some(labels) = &self.labels {
+            self.scene.meshes.extend(labels.draw(view, &mut self.ids)?);
+        }
         Ok(())
     }
 }
@@ -271,6 +306,7 @@ impl Subject {
 fn field_subject(
     id: Uuid,
     with_legend: bool,
+    with_labels: bool,
     state: &Snapshot,
     placed: Placed,
     cancelled: &dyn Fn() -> bool,
@@ -314,6 +350,12 @@ fn field_subject(
         ("band_set_digest".to_owned(), text(binned.band_set_digest.as_str())),
         ("alignment".to_owned(), placed.record),
     ]);
+    let labels = with_labels.then(|| {
+        labels::Labels::of(id, &state.project, input.display_unit, &|p| {
+            Transform::Rigid(placed.pose).apply_point(&p).ok()
+        })
+    });
+    let labels = labels.transpose()?;
     let mut notes = None;
     let legend = if with_legend {
         legend.notes = placed.notes;
@@ -328,7 +370,7 @@ fn field_subject(
         });
         None
     };
-    Ok(Subject { scene, ids, colormap: Some(map.digest()), legend, notes, about, mapped: true })
+    Ok(Subject { scene, ids, colormap: Some(map.digest()), legend, notes, about, mapped: true, labels })
 }
 
 /// The notes of all parts, each once.
@@ -394,7 +436,7 @@ impl Shared {
     fn subject(
         &self,
         field: Option<&str>,
-        with_legend: bool,
+        [with_legend, with_labels]: [bool; 2],
         state: &dyn StateView,
         ctx: &HandlerCtx,
         read: &mut Option<Snapshot>,
@@ -413,10 +455,15 @@ impl Shared {
             if !placed::is_current(field, snapshot, state)? {
                 return Err(missing(CHANGED).into());
             }
-            return Ok(field_subject(field, with_legend, snapshot, placed, &|| ctx.cancel().is_cancelled())?);
+            return Ok(field_subject(field, with_legend, with_labels, snapshot, placed, &|| {
+                ctx.cancel().is_cancelled()
+            })?);
         }
         if with_legend {
             return Err(bad("legend needs field").into());
+        }
+        if with_labels {
+            return Err(bad("labels need field: they are drawn on the comparison that they were read from").into());
         }
         let (targets, colours) = self.viewer.targets(state, ctx, None)?;
         let (scene, ids) = views::interactive::scene(&targets, &colours)?;
@@ -442,7 +489,7 @@ impl Shared {
             let facts = legend::fact_lines(&facts).map_err(Refusal::from)?;
             notes = Some(Notes { said, facts, pen: Pen::new().map_err(Refusal::from)? });
         }
-        Ok(Subject { scene, ids, colormap: None, legend: None, notes, about, mapped })
+        Ok(Subject { scene, ids, colormap: None, legend: None, notes, about, mapped, labels: None })
     }
 
     /// A viewport, a saved view, or `fit:<standard view>`: everything shown fills the part of the
@@ -473,7 +520,7 @@ impl Shared {
             } else {
                 framing::Cloud::of(points.into_iter())
             };
-            framing::closer(c, &seen, &cloud, size, [reserved(parts, size), 0.]);
+            framing::closer(c, &seen, &cloud, size, reserved(parts, size).map_err(|r| r.0)?);
             view
         } else {
             views::interactive::view_state(store, &obj([("view", text(name))]))?.1
@@ -556,8 +603,10 @@ impl Animation {
         }
         let legend = args.flag("legend")?;
         let mut read = None;
-        let mut parts =
-            fields.iter().map(|f| self.0.subject(*f, legend, state, ctx, &mut read)).collect::<Result<Vec<_>, _>>()?;
+        let mut parts = fields
+            .iter()
+            .map(|f| self.0.subject(*f, [legend, false], state, ctx, &mut read))
+            .collect::<Result<Vec<_>, _>>()?;
         // Frame of the sequence at which each field begins: equal parts, to the frame.
         let begin = |part: usize| part * count as usize / fields.len();
         let store = self.0.views(state)?;
@@ -571,7 +620,7 @@ impl Animation {
                     let seen = anim::turntable(&start, &axis, total, looked).map_err(Refusal::from)?;
                     let seen: Vec<_> = seen.iter().map(|v| v.camera).collect();
                     let cloud = framing::Cloud::of(parts.iter().flat_map(Subject::points));
-                    framing::closer(&mut start.camera, &seen, &cloud, size, [reserved(&parts, size), 0.]);
+                    framing::closer(&mut start.camera, &seen, &cloud, size, reserved(&parts, size)?);
                 }
                 anim::turntable(&start, &axis, angle, count).map_err(Refusal::from)?
             }
@@ -963,7 +1012,8 @@ mod tests {
             let Element::Mesh(mesh) = &state.project.elements[&scan] else { panic!() };
             let (window, _) = views::interactive::scene(&alone(scan, (**mesh).clone()), &colours).unwrap();
             let placed = Placed { pose: Rigid::IDENTITY, notes: vec![], record: V::Null };
-            let shown = field_subject(field, true, &state, placed, &|| false).unwrap_or_else(|e| panic!("{:?}", e.0));
+            let shown =
+                field_subject(field, true, false, &state, placed, &|| false).unwrap_or_else(|e| panic!("{:?}", e.0));
             assert_eq!(look(&shown.scene), look(&window), "{order:?}");
             assert_eq!(shown.scene.meshes[0].mode, window.meshes[0].mode);
             let (legend, _) = shown.legend.as_ref().unwrap();
@@ -1018,7 +1068,8 @@ mod tests {
             let (state, field) = compared(side);
             let placed = Placed { pose: Rigid::IDENTITY, notes: vec![], record: V::Null };
             shape::READS.set(0);
-            let shown = field_subject(field, true, &state, placed, &|| false).unwrap_or_else(|e| panic!("{:?}", e.0));
+            let shown =
+                field_subject(field, true, false, &state, placed, &|| false).unwrap_or_else(|e| panic!("{:?}", e.0));
             assert_eq!(shape::READS.get(), 1, "{} points", side * side);
             assert_eq!(shown.scene.meshes[0].triangles.len(), 2 * (side - 1) * (side - 1));
         }

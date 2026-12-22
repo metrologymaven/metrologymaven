@@ -44,14 +44,13 @@ impl Screenshot {
             None => Args(&none),
             Some(v) => Args::of(v)?,
         };
-        if overlays.flag("labels")? {
-            // Refused rather than left out: the picture would not show what was asked for.
-            return Err(bad("labels are not drawn yet").into());
-        }
-        let mut subject = self.0.subject(args.text("field")?, overlays.flag("legend")?, state, ctx, &mut None)?;
+        let with = [overlays.flag("legend")?, overlays.flag("labels")?];
+        let mut subject = self.0.subject(args.text("field")?, with, state, ctx, &mut None)?;
         let store = self.0.views(state)?;
-        let view =
+        let mut view =
             self.0.view(args.text("view")?.unwrap_or("main"), &store, std::slice::from_ref(&subject), size, false)?;
+        subject.place_labels(&view)?;
+        subject.bind(&mut view)?;
         format.background = super::background(args.text("background")?, subject.mapped)?;
         format.supersample = format.supersample.max(subject.supersample(&view)?);
         let notes = super::notes_of([&subject]);

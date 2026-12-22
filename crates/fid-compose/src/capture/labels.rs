@@ -1,0 +1,204 @@
+//! The labels of a screenshot (`VIZ.OVERLAY.LABEL` in `VIZ.CAPTURE.SHOT`): what the project's labels on the
+//! shown field say, where they stand in this view, and what the manifest says about them.
+use super::{obj, text, Refusal};
+use fid_canon::CValue as V;
+use fid_geo_frame::LengthUnit;
+use fid_num::{fmt::Limits, kdec::Decimal};
+use fid_overlay::{
+    label::{
+        draw::{measure, project, resolve, Content, Limited, Placed, Quantity, Reading, Source, Tolerance, Values},
+        layout::Rect,
+        model::{Field, Template},
+    },
+    legend::{self, Pen},
+    status::{DisplayState, Evidence, Interpretation, Provenance},
+};
+use fid_project::Uuid;
+use fid_scan_cmd::{Judged, Label, Project};
+use fid_view::{
+    draw::{cross, dot, sub, Mesh, Point, Scene},
+    state::ViewState,
+};
+
+pub(super) struct Labels {
+    contents: Vec<Content>,
+    pen: Pen,
+    placed: Option<Placed>,
+}
+
+/// A limit as it was typed: the shortest decimal that is this f64.
+fn decimal(metres: f64) -> Option<Decimal> {
+    Decimal::parse(&format!("{metres:e}")).ok()
+}
+/// The decision as the overlay knows it. A word that it does not know is shown as not decidable, never as
+/// good or bad.
+fn state(decision: &str) -> DisplayState {
+    DisplayState::ALL.into_iter().find(|s| s.upper() == decision).unwrap_or(DisplayState::NotDecidable)
+}
+
+/// What `label` says. `place` moves a point of the scan to where the picture shows it.
+fn source(id: Uuid, label: &Label, place: &dyn Fn(Point) -> Option<Point>) -> Option<Source> {
+    let quantity = |metres| Some(Quantity { metres, from: Provenance::Computed });
+    let judged = label.judged.as_ref();
+    let tolerance = |j: &Judged| Tolerance {
+        limits: Limits { lower: decimal(j.lower), upper: decimal(j.upper) },
+        of: Limited::Deviation,
+        from: Provenance::Entered,
+    };
+    let reading = match label.value {
+        None => Reading::NoMatch,
+        Some(v) => {
+            let deviation = label.quantity == "deviation";
+            Reading::Values(Values {
+                deviation: quantity(v).filter(|_| deviation),
+                actual: quantity(v).filter(|_| !deviation),
+                tolerance: judged.map(tolerance),
+                ..Values::default()
+            })
+        }
+    };
+    let mut note: Vec<String> = label.note.iter().cloned().collect();
+    note.extend(label.edge_limited.then(|| "the wall may be thicker here".to_owned()));
+    note.extend(judged.and_then(|j| j.reason.clone()));
+    Some(Source {
+        id,
+        digest: label.source_digest,
+        name: judged.map(|j| j.characteristic.clone()),
+        anchor_m: place(label.anchor)?,
+        reading,
+        state: if label.stale { Some(DisplayState::Stale) } else { judged.map(|j| state(&j.decision)) },
+        evidence: Evidence::default(),
+        interpretation: judged.map(|j| Interpretation::from_requires_label(j.provisional)),
+        note: (!note.is_empty()).then(|| note.join("; ")),
+    })
+}
+
+/// Pixels on both sides of the part that hold a column of labels.
+const LEAST_PART: f64 = 0.35;
+
+impl Labels {
+    /// The labels that were read from `field`.
+    pub fn of(
+        field: Uuid,
+        project: &Project,
+        unit: LengthUnit,
+        place: &dyn Fn(Point) -> Option<Point>,
+    ) -> Result<Self, Refusal> {
+        let pen = Pen::new()?;
+        let mut contents = Vec::new();
+        for (id, label) in project.labels().filter(|(_, l)| l.source == field) {
+            let Some(source) = source(id, &label, place) else { continue };
+            let number = if label.quantity == "deviation" { Field::Deviation } else { Field::Actual };
+            let mut fields = vec![number];
+            if label.judged.is_some() {
+                fields = vec![Field::Name, number, Field::Tolerance, Field::Status];
+            }
+            let template = Template::new(fields).map_err(|_| legend::Error::Stale)?;
+            contents.push(resolve(&source, &template, unit, &pen)?);
+        }
+        Ok(Self { contents, pen, placed: None })
+    }
+    fn size(view: &ViewState) -> f64 {
+        legend::text_px(view) * 0.8
+    }
+    /// Pixels that a column of labels takes on each side of the part, when `left` pixels are the legend's.
+    /// None when the part would get too small: then the labels stand on it.
+    pub fn column(&self, view: &ViewState, left: f64) -> Result<f64, Refusal> {
+        let size = Self::size(view);
+        let mut widest = 0f64;
+        for c in &self.contents {
+            widest = widest.max(measure(c, &self.pen, size)?[0]);
+        }
+        let wide = f64::from(view.viewport.width_px);
+        let column = widest + 1.5 * size;
+        let fits = !self.contents.is_empty() && wide - left - 2. * column >= wide * LEAST_PART;
+        Ok(if fits { column } else { 0. })
+    }
+    /// Finds a place for every label in this view, beside the text that takes `left` pixels. Says what is not
+    /// in the picture.
+    pub fn place(
+        &mut self,
+        view: &ViewState,
+        scene: &Scene,
+        points: &[Point],
+        left: f64,
+    ) -> Result<Option<String>, Refusal> {
+        for c in &mut self.contents {
+            c.remarks.retain(|r| r != FAR);
+            c.behind = behind(c.anchor_m, view.camera.eye_m, &scene.meshes);
+            if c.behind {
+                c.remarks.push(FAR.to_owned());
+            }
+        }
+        let high = f64::from(view.viewport.height_px);
+        let seen: Vec<_> = points.iter().filter_map(|p| project(view, *p)).collect();
+        let ends =
+            |k: usize| seen.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p[k]), b.max(p[k])));
+        let ((x0, x1), (y0, y1)) = (ends(0), ends(1));
+        let part = (x0 <= x1).then_some(Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 });
+        let taken = if left > 0. { vec![Rect { x: 0., y: 0., w: left, h: high }] } else { vec![] };
+        let placed = Placed::new(self.contents.clone(), &|_| None, &self.pen, view, Self::size(view), taken, part)?;
+        let (hidden, all) = (placed.hidden().count(), self.contents.len());
+        self.placed = Some(placed);
+        Ok(match (hidden, all) {
+            (_, 0) => Some("no labels on this field".to_owned()),
+            (0, _) => None,
+            _ => Some(format!("{hidden} of {all} labels not shown")),
+        })
+    }
+    /// Height of the smallest text in pixels.
+    pub fn smallest_px(&self) -> Option<f64> {
+        self.placed.as_ref().filter(|p| p.shown().next().is_some()).map(Placed::smallest_px)
+    }
+    pub fn draw(&self, view: &ViewState, ids: &mut super::IdTable) -> Result<Option<Mesh>, Refusal> {
+        Ok(self.placed.as_ref().map(|p| p.draw(&self.pen, view, LABELS_ID, ids)).transpose()?)
+    }
+    /// Every label with what it says and whether it is in the picture.
+    pub fn record(&self) -> V {
+        let hidden: Vec<Uuid> = self.placed.iter().flat_map(Placed::hidden).collect();
+        let line = |l: &fid_overlay::label::draw::Line| {
+            let numbers = l.numbers.iter().map(|n| if n.plus { format!("+{}", n.text) } else { n.text.clone() });
+            obj([
+                ("field", text(l.field.as_str())),
+                ("words", text(&l.words)),
+                ("numbers", V::Arr(numbers.map(|n| text(&n)).collect())),
+                ("unit", l.unit.map_or(V::Null, text)),
+                ("provenance", l.provenance.map_or(V::Null, |p| text(p.name()))),
+            ])
+        };
+        let one = |c: &Content| {
+            obj([
+                ("id", text(&c.id.to_string())),
+                ("source_digest", text(c.source_digest.as_str())),
+                ("anchor_m", V::Arr(c.anchor_m.iter().map(|v| V::Num(v + 0.)).collect())),
+                ("lines", V::Arr(c.lines.iter().map(line).collect())),
+                ("state", c.state.map_or(V::Null, |s| text(s.name()))),
+                ("remarks", V::Arr(c.remarks.iter().map(|r| text(r)).collect())),
+                ("shown", V::Bool(!hidden.contains(&c.id))),
+            ])
+        };
+        V::Arr(self.contents.iter().map(one).collect())
+    }
+}
+const LABELS_ID: Uuid = Uuid::from_u128(0x4c61_6265_6c73_8000_8000_0000_0000_0001);
+const FAR: &str = "on the far side";
+
+/// Whether a surface lies between `p` and the eye (Möller and Trumbore). The surface that `p` lies on does
+/// not count: a hit nearer to it than a thousandth of the way.
+fn behind(p: Point, eye: Point, meshes: &[Mesh]) -> bool {
+    let way = sub(eye, p);
+    meshes.iter().flat_map(|m| m.triangles.iter().filter_map(|t| m.triangle(t))).any(|[a, b, c]| {
+        let (ab, ac) = (sub(b.position, a.position), sub(c.position, a.position));
+        let n = cross(way, ac);
+        let det = dot(ab, n);
+        if det == 0. {
+            return false;
+        }
+        let from = sub(p, a.position);
+        let u = dot(from, n) / det;
+        let q = cross(from, ab);
+        let v = dot(way, q) / det;
+        let t = dot(ac, q) / det;
+        u >= 0. && v >= 0. && u + v <= 1. && t > 1e-3 && t < 1.
+    })
+}
