@@ -77,6 +77,11 @@ fid-mig = { path = "../fid-mig" }
 fid-journal = { path = "../fid-journal", features = ["store"] }
 # The handlers of the branch commands. Layer engine.
 fid-journal-cmd = { path = "../fid-journal-cmd" }
+# Command Programs (AUTO.PROG, AUTO.REC): the checker, the lifecycle and draft handlers.
+fid-program = { path = "../fid-program" }
+fid-program-rec = { path = "../fid-program-rec" }
+# Program runs (AUTO.RUN): the run commands and `execute_run`.
+fid-run = { path = "../fid-run" }
 # The element tree, observation sources and UUIDs of the project state view.
 fid-project = { path = "../fid-project" }
 # The first wired handlers (CORE.PRJ.TREE.QUERY, CORE.PRJ.CONT.HIER) and the project identity.
@@ -99,10 +104,14 @@ fid-replay = { path = "../fid-replay" }
 fid-unc = { path = "../fid-unc" }
 fid-unc-inst = { path = "../fid-unc-inst" }
 
+# Scratch copies without a name of the files a program run reads. Already in the lock.
+tempfile = "3"
+
 # The OS user of the process (REQ-AUTO.SURF.COMPOSE-007), with no `unsafe` here.
 # Unix: the real user ID through rustix 1 (safe wrappers; already in the lock with these
 # features through fid-ctrl). Windows: the SID of the process token through fid-ctrl-acl (the
 # named `unsafe` exception of D-048, layer services).
+
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs", "process"] }
 
@@ -110,6 +119,8 @@ rustix = { version = "1", features = ["fs", "process"] }
 fid-ctrl-acl = { path = "../fid-ctrl-acl" }
 
 [dev-dependencies]
+# A program run through the kiosk logic on a real project (VIZ.KIOSK). Test-only.
+fid-kiosk = { path = "../fid-kiosk" }
 fid-hal-idl = { path = "../fid-hal-idl" }
 # Build approved-root snapshots in unit and integration tests without changing machine settings.
 fid-bus = { path = "../fid-bus", features = ["test-support"] }

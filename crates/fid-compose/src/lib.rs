@@ -30,14 +30,19 @@ mod host;
 pub mod inspection;
 mod interop;
 mod lifecycle;
+mod pins;
 pub mod presence;
+mod programs;
 mod quality;
 mod quality_io;
 mod reads;
 mod refdata;
 mod reporting;
+mod run_stage;
+mod runs;
 pub mod scan;
 mod scan_mesh;
+mod seen;
 mod sources;
 pub mod suites;
 pub mod uncertainty;
@@ -56,6 +61,9 @@ pub use host::{
 };
 pub use interop::TreeSnapshot;
 pub use reads::Commands;
+pub use runs::RunDesk;
+#[doc(hidden)]
+pub use seen::compare_with_full_reads;
 pub use sources::{
     coverage, not_wired_detail, unwired_list, FreeParts, FreeRegister, HandlerSource, ProjectParts, ProjectRegister,
     Revision, RevisionSource, HANDLER_SOURCES, NO_PROJECT_OPEN, UNWIRED,

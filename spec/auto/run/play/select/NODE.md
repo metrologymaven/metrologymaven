@@ -73,6 +73,8 @@ New `fixtures/projects/kiosk-programs/` built by a seeded generator (five progra
 ## Open questions
 
 - Station assignment by the tag `station:<id>` is an assumption; `VIZ.KIOSK.PROGPICK` asks whether it belongs in AUTO.PROG metadata. A tag needs no new schema; if AUTO.PROG later adds a field, only the filter changes.
+- Partial build (2026-12-22): `fid-run` module `play::select`. AC-1, AC-2 and AC-4 have passing tests on a project the test makes. Programs are no elements of the project tree, so CORE.PRJ.META tags cannot reach them (REQ-002): the stations are read from the program's own `meta.stations`, which makes the assignment part of the released content. The kiosk fixture project does not exist, and AC-3 (variants) has no test of its own.
+- The result names a parameter's quantity kind; a declaration holds no unit (REQ-003).
 
 ## Children
 

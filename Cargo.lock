@@ -1648,6 +1648,7 @@ dependencies = [
  "fid-kdec",
  "fid-kernel",
  "fid-kernel-wasm",
+ "fid-kiosk",
  "fid-kunc",
  "fid-mcp",
  "fid-mig",
@@ -1655,6 +1656,8 @@ dependencies = [
  "fid-ors",
  "fid-overlay",
  "fid-pick",
+ "fid-program",
+ "fid-program-rec",
  "fid-project",
  "fid-project-cmd",
  "fid-qif",
@@ -1667,6 +1670,7 @@ dependencies = [
  "fid-report-forms",
  "fid-report-out",
  "fid-report-pdf",
+ "fid-run",
  "fid-scan-cmd",
  "fid-scan-cmp",
  "fid-scan-preview",
@@ -1678,6 +1682,7 @@ dependencies = [
  "fid-view",
  "rustix 1.1.6",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -2493,6 +2498,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fid-kiosk"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-overlay",
+ "fid-program",
+ "fid-registry",
+ "regex",
+]
+
+[[package]]
 name = "fid-knp1-lint"
 version = "0.0.1"
 dependencies = [
@@ -2772,7 +2788,9 @@ dependencies = [
  "fid-geo-frame",
  "fid-num",
  "fid-registry",
+ "fid-surface",
  "fid-types",
+ "fid-uuid",
 ]
 
 [[package]]
@@ -2953,6 +2971,7 @@ dependencies = [
  "fid-report",
  "fid-report-forms",
  "fid-report-out",
+ "fid-run",
  "fid-scan-cmd",
  "fid-scan-mesh-cmd",
  "fid-sign-core",
@@ -3113,6 +3132,7 @@ dependencies = [
  "fid-journal",
  "fid-program",
  "fid-program-rec",
+ "fid-project",
  "fid-registry",
  "fid-types",
  "sha2 0.10.9",

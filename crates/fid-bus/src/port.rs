@@ -54,8 +54,8 @@ use crate::error::{BusError, Code, Detail, InternalReason, PreconditionReason, U
 use crate::handler::{CancelSource, CancelToken, Event, StateView};
 use crate::pipeline::{Bus, Call, CommandResult, Invocation, Stage};
 use crate::principal::{
-    Channel, ChannelKind, ConfirmedUpgrade, HumanPresence, Identity, JournalAppend, OsUser, PrincipalId, SessionId,
-    SessionKey, SessionTable, UpgradeClock, UpgradeContext, UpgradeGrant,
+    Channel, ChannelKind, ConfirmedUpgrade, HumanPresence, Identity, JournalAppend, OsUser, Principal, PrincipalId,
+    SessionId, SessionKey, SessionTable, UpgradeClock, UpgradeContext, UpgradeGrant,
 };
 use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, ChannelInfo, InvalidApiError, PortKind};
 use fid_canon::CValue;
@@ -459,6 +459,13 @@ impl LocalPort {
         }
         self.bus = bus;
         Ok(())
+    }
+
+    /// The principal the bus derives for the port's channel now, as every call on it has. For a host
+    /// that issues a series of calls for one caller and has to name who that is.
+    pub fn principal(&self) -> Result<Principal, ApiError> {
+        let derived = self.chan().and_then(|channel| self.host.read()?.derive_principal(channel));
+        derived.map_err(|e| self.host.api_error(&e, ApiStage::Session))
     }
 
     /// Whether the port holds a confirmed upgrade that no journal has recorded yet (read by

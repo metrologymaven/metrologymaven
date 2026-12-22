@@ -70,6 +70,8 @@ pub struct ProjectParts {
     pub history: Arc<dyn HistorySource>,
     /// Full verified entries for the proposal history.
     pub entries: Arc<dyn fid_inbox::EntrySource>,
+    /// What the open project has read of its journal; none without a project.
+    pub seen: Option<Arc<crate::seen::Seen>>,
     /// The states that those entries lead through.
     pub undo: Arc<dyn UndoSource>,
     /// What the reads get, with a project as without one.
@@ -194,7 +196,7 @@ macro_rules! reads {
 }
 
 /// One entry per `fid_registry_build::SOURCES` entry, same crates, same order (REQ-001).
-pub const HANDLER_SOURCES: [HandlerSource; 42] = [
+pub const HANDLER_SOURCES: [HandlerSource; 43] = [
     HandlerSource {
         krate: "fid-accept",
         project: |set, parts| crate::quality::accept(set, &parts.free, true),
@@ -223,8 +225,8 @@ pub const HANDLER_SOURCES: [HandlerSource; 42] = [
     src("fid-overlay", crate::scan::overlay),
     src("fid-pick", crate::views::interactive::picks),
     src("fid-profile-cmd", none),
-    src("fid-program", none),
-    src("fid-program-rec", none),
+    src("fid-program", crate::programs::check),
+    src("fid-program-rec", crate::programs::records),
     HandlerSource { krate: "fid-project-cmd", project: project_cmd, free: Some(crate::lifecycle::free) },
     src("fid-qif", crate::interop::qif),
     src("fid-qual", none),
@@ -233,6 +235,7 @@ pub const HANDLER_SOURCES: [HandlerSource; 42] = [
     src("fid-report", crate::inspection::report),
     src("fid-report-forms", crate::inspection::forms),
     src("fid-report-out", crate::reporting::exports),
+    src("fid-run", crate::programs::runs),
     src("fid-scan-cmd", crate::scan::commands),
     src("fid-scan-mesh-cmd", none),
     src("fid-scan-preview", crate::scan::preview),
@@ -276,13 +279,6 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("journal.supersede_record@1", "no supersession adapter yet"),
     ("mesh.invert_normals@1", "no handler in fid-scan-mesh-cmd"),
     ("migrate.generate_coverage@1", "no handler in fid-mig"),
-    ("program.adopt_steps@1", "no handler in fid-program-rec"),
-    ("program.check@1", "no handler in fid-program"),
-    ("program.deprecate@1", "no handler in fid-program-rec"),
-    ("program.open_draft@1", "no handler in fid-program-rec"),
-    ("program.register@1", "no handler in fid-program-rec"),
-    ("program.release@1", "no handler in fid-program-rec"),
-    ("program.unregister@1", "no handler in fid-program-rec"),
     ("project.set_recompute_mode@1", "no handler in fid-dep"),
     ("project.show_dependencies@1", "no handler in fid-dep"),
     ("registry.diff_manifests@1", "no handler in fid-registry"),
@@ -319,12 +315,6 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("request.list_requests@1", "no handler in fid-bus"),
     ("request.reject_request@1", "no request source adapter yet"),
     ("request.withdraw_request@1", "no request source adapter yet"),
-    ("script.adopt_version@1", "no handler in fid-program-rec"),
-    ("script.deprecate@1", "no handler in fid-program-rec"),
-    ("script.open_draft@1", "no handler in fid-program-rec"),
-    ("script.register@1", "no handler in fid-program-rec"),
-    ("script.release@1", "no handler in fid-program-rec"),
-    ("script.unregister@1", "no handler in fid-program-rec"),
     ("settings.list_values@1", "no handler in fid-store"),
     ("settings.reset_value@1", "no handler in fid-store"),
     ("settings.set_admin_value@1", "no handler in fid-store"),
