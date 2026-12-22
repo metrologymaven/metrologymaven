@@ -47,7 +47,7 @@ Lets an administrator lock settings for everybody on a computer, for example tel
 - **REQ-PLAT.DEPLOY.MCONF-004** If the file cannot be parsed, exceeds 1 MiB, has a format or member this version does not know, names an unknown key in `locked`, gives a locked setting or an administrator's setting a wrong value, or has a key in both tables, then every command but those of REQ-007 shall be refused with a message that names the file and the mistake.
 - **REQ-PLAT.DEPLOY.MCONF-005** If somebody who is no administrator can change the file or a folder on the way to it, or one of them is a link, then the file shall not be used and every command but those of REQ-007 shall be refused with that reason.
 - **REQ-PLAT.DEPLOY.MCONF-006** `settings.list_values@1` shall show for each locked key its value, the source `managed`, and to anyone but an agent the path and SHA-256 of the file.
-- **REQ-PLAT.DEPLOY.MCONF-007** While REQ-004 or REQ-005 refuses commands, the help, the version, `fid doctor`, `settings.list_values@1` and `settings.show_privacy@1` shall still run, and the listing shall say why the file is not used.
+- **REQ-PLAT.DEPLOY.MCONF-007** While REQ-004 or REQ-005 refuses commands, the help, the version, `fid doctor`, `fid canon`, `fid ctrl`, `settings.list_values@1` and `settings.show_privacy@1` shall still run, and each row of the listing shall say why the file is not used, because each setting can be locked in it.
 
 ## Acceptance criteria
 
@@ -86,6 +86,8 @@ Texts in the tests; no files. `crates/fid-compose/tests/settings_program.rs` run
 - OS-native channels (Windows Group Policy ADMX templates writing to the registry, macOS configuration profiles) are not covered; a later sibling can map them onto the same table of locks (carried from PLAT.DEPLOY's open question).
 - Windows: no file is read there until the check of D-101 has passed on a real Windows, so nothing is locked. `fid` warns if a file is there.
 - `fid doctor` runs with a refused file but does not report it as a finding of its own yet.
+- `bus.egress_destinations` cannot be locked yet: no setting of the shipped program, because nothing sends, so `fid` refuses the name. The reader of the destinations takes locks into account once it is declared.
+- `PLAT.DEPLOY.SILENT` and its children, `KIOSK` and `ECO.REL.UPD` still speak of `policy.toml`. Uninstalling has to keep `settings.json` of the machine in its place.
 
 ## Children
 
