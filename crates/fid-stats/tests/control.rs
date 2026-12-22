@@ -24,8 +24,8 @@ impl DataSetReader for Reader {
         Ok(DataSet {
             digest: Digest::from_bytes([0xab; 32]),
             chars: vec![
-                CharData { characteristic: "C0".into(), unit: "deg".into(), entries: vec![] },
-                CharData { characteristic: "C1".into(), unit: "mm".into(), entries: self.0.clone() },
+                CharData { characteristic: "C0".into(), unit: "deg".into(), entries: vec![], gaps: vec![] },
+                CharData { characteristic: "C1".into(), unit: "mm".into(), entries: self.0.clone(), gaps: vec![] },
             ],
         })
     }
@@ -82,7 +82,7 @@ fn ac1_ac2_xbar_charts_match_hand_computed_lines_and_record_the_method() -> Resu
         assert_eq!(result.unit, "mm");
         assert_eq!(result.chart, chart);
         assert_eq!((result.n, result.k_used), (5, 25));
-        assert_eq!(result.algorithm, "stats.spc.limits@1.0.0");
+        assert_eq!(result.algorithm, "stats.spc.limits@2.0.0");
         assert_eq!(result.kernel_version, env!("CARGO_PKG_VERSION"));
         assert_eq!(result.dataset_digest, Digest::from_bytes([0xab; 32]));
         assert_eq!(

@@ -3,8 +3,8 @@
 
 use super::command;
 use super::schema::{
-    array, capability_fields, choice, closed, definition_ref, digest, either, id, kind, obj, order, pattern, record,
-    selection, source_id, strings, subgroup, text, untrusted, with_lost,
+    array, capability_fields, choice, closed, definition_ref, digest, either, id, kind, label, obj, order, pattern,
+    record, selection, source_id, strings, subgroup, text, untrusted, with_lost,
 };
 use crate::chart::{HISTOGRAM_ALGORITHM_ID, TREND_ALGORITHM_ID};
 use crate::control::CHART_ALGORITHM;
@@ -14,8 +14,15 @@ use fid_registry::{CommandDef, DefError, SideEffect};
 
 const CONTROL: &[&str] = &["CONTROL_XBAR", "CONTROL_I", "CONTROL_R", "CONTROL_S", "CONTROL_MR"];
 /// What a table cell without a number says.
-const CELL_STATUS: &[&str] =
-    &["INSUFFICIENT_DATA", "NO_TOLERANCE", "NOT_APPLICABLE", "NOT_REQUESTED", "UNDEFINED_ZERO_SPREAD"];
+const CELL_STATUS: &[&str] = &[
+    "INSUFFICIENT_DATA",
+    "NO_TOLERANCE",
+    "LIMITS_DIFFER",
+    "LIMITS_INVALID",
+    "NOT_APPLICABLE",
+    "NOT_REQUESTED",
+    "UNDEFINED_ZERO_SPREAD",
+];
 const TILES: &[&str] = &["SUMMARY_TABLE", "TREND", "HISTOGRAM", "CONTROL_CHART", "CAPABILITY_TABLE", "OUTCOME_COUNTS"];
 
 /// Keep only the strict contract emitted by this producer. The bus regex
@@ -68,7 +75,7 @@ fn violations(in_dashboard: bool) -> CValue {
         ("review", reference("review")),
     ];
     if in_dashboard {
-        fields.push(("characteristic", source_id()));
+        fields.push(("characteristic", label()));
     }
     array(closed(fields, &[]))
 }
@@ -205,19 +212,21 @@ fn dashboard_view() -> CValue {
             ("n", value_text()),
             ("n_within", value_text()),
             ("excluded", value_text()),
+            ("stability", choice(&["NOT_CHECKED", "NO_SIGNAL", "SIGNALS"])),
+            ("uncertainty", choice(&["NOT_EVALUATED"])),
             ("estimator", kind("string")),
             ("constants", kind("string")),
         ],
         &["estimator", "constants"],
     );
-    let row = closed([("characteristic", source_id()), ("cells", cells), ("basis", basis)], &["basis"]);
-    let not_shown = array(record([("characteristic", source_id()), ("status", source_id())]));
+    let row = closed([("characteristic", label()), ("cells", cells), ("basis", basis)], &["basis"]);
+    let not_shown = array(record([("characteristic", label()), ("status", source_id())]));
     let body = vec![
         record([("table", array(row))]),
         closed(
             [
                 ("charts", array(obj([("$ref", text("#/$defs/series_strict"))]))),
-                ("characteristics", array(source_id())),
+                ("characteristics", array(label())),
                 ("violations", violations(true)),
                 ("not_shown", not_shown),
             ],

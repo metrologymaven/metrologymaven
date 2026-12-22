@@ -269,6 +269,17 @@ impl StatsSession {
         p: &Params,
         writer: Option<WriteContext<'_>>,
     ) -> Result<Vec<u8>, DispatchError> {
+        Ok(to_canonical_bytes(&self.execute(source, command, p, writer)?)?)
+    }
+
+    /// Run one command, named without its domain, on validated parameters.
+    pub fn execute(
+        &mut self,
+        source: &Snapshot,
+        command: &str,
+        p: &Params,
+        writer: Option<WriteContext<'_>>,
+    ) -> Result<CValue, DispatchError> {
         let keys = allowed(command)?;
         if p.keys().any(|k| !keys.contains(&k.as_str())) {
             return Err(bad("unknown parameter"));
@@ -367,15 +378,26 @@ impl StatsSession {
                 let set = data()?;
                 let reference = string(p, "reference")?;
                 let (project, run) = reference.split_once('/').map_or((None, reference), |(p, r)| (Some(p), r));
-                if !source.runs.contains(run) || run.contains('/') || run.trim().is_empty() {
-                    return Err(CompareError::RunNotFound.into());
-                }
-                let mut projects = source.project.heads.keys().filter(|p| project.is_none_or(|id| *p == id));
-                let matched = projects.next().ok_or(CompareError::RunNotFound)?;
-                if projects.next().is_some() {
-                    return Err(CompareError::AmbiguousRun.into());
-                }
-                let piece = (matched.clone(), run.to_owned());
+                let here = |c: &&crate::dataset::Candidate| project.is_none_or(|id| c.piece.0 == id);
+                // The reference is one piece: the one named, or the only one that the run named has.
+                let named = source.project.records.iter().filter(here).filter(|c| c.piece.1 == run || c.run == run);
+                let pieces: std::collections::BTreeSet<_> = named.map(|c| &c.piece).collect();
+                let piece = match (pieces.first(), pieces.len()) {
+                    (Some(piece), 1) => (*piece).clone(),
+                    (Some(_), _) => return Err(CompareError::AmbiguousRun.into()),
+                    (None, _) => {
+                        // A run without any reading is still a run.
+                        if !source.runs.contains(run) || run.contains('/') || run.trim().is_empty() {
+                            return Err(CompareError::RunNotFound.into());
+                        }
+                        let mut projects = source.project.heads.keys().filter(|p| project.is_none_or(|id| *p == id));
+                        let matched = projects.next().ok_or(CompareError::RunNotFound)?;
+                        if projects.next().is_some() {
+                            return Err(CompareError::AmbiguousRun.into());
+                        }
+                        (matched.clone(), run.to_owned())
+                    }
+                };
                 let mut records = Vec::new();
                 for c in source.project.records.iter().filter(|c| c.piece == piece) {
                     if records.len() >= DEFAULT_MAX_CANDIDATES {
@@ -393,6 +415,6 @@ impl StatsSession {
             }
             _ => return Err(bad("command")),
         };
-        Ok(to_canonical_bytes(&result)?)
+        Ok(result)
     }
 }

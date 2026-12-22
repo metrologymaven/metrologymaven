@@ -51,4 +51,4 @@ pub use spc::{
     constants, spc_table, Citation, ReviewStatus, SpcConstants, SpcRow, StoredValue, SPC_MAX_N, SPC_MIN_N,
     SPC_TABLE_ID, SPC_TABLE_JSON, SPC_TABLE_VERSION,
 };
-pub use subgroup::{subgroup, SubgroupExclusion, SubgroupMode, Subgrouping};
+pub use subgroup::{subgroup, subgroup_with_gaps, SubgroupExclusion, SubgroupMode, Subgrouping};

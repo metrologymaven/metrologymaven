@@ -413,15 +413,22 @@ impl DashboardStore {
     pub fn replay(events: &[DashboardEvent], definitions: &DefinitionStore) -> Result<Self, DashboardError> {
         let mut store = Self::default();
         for event in events {
-            let mut request = event.dashboard.clone();
-            if event.created {
-                request.id.clear();
-            }
-            store.save(request, definitions, &event.dashboard.id, &event.principal)?;
-            if store.events.last() != Some(event) {
-                return Err(DashboardError::ReplayMismatch);
-            }
+            store.restore(event.clone(), definitions)?;
         }
         Ok(store)
+    }
+
+    /// Repeat one accepted save. It must give the event that was stored.
+    pub fn restore(&mut self, event: DashboardEvent, definitions: &DefinitionStore) -> Result<(), DashboardError> {
+        let mut request = event.dashboard.clone();
+        if event.created {
+            request.id.clear();
+        }
+        self.save(request, definitions, &event.dashboard.id, &event.principal)?;
+        if self.events.last() == Some(&event) {
+            Ok(())
+        } else {
+            Err(DashboardError::ReplayMismatch)
+        }
     }
 }

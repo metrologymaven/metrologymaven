@@ -34,6 +34,7 @@ fid-geo-frame = { path = "../fid-geo-frame" }
 fid-geo-nurbs = { path = "../fid-geo-nurbs" }
 fid-io-cad-export = { path = "../fid-io-cad-export" }
 fid-io-mesh = { path = "../fid-io-mesh" }
+fid-chart-series = { path = "../fid-chart-series" }
 fid-io-score = { path = "../fid-io-score" }
 fid-num = { path = "../fid-num" }
 fid-report = { path = "../fid-report" }
@@ -70,6 +71,7 @@ fid-registry = { path = "../fid-registry" }
 # The manifest in force and the SOURCES list HANDLER_SOURCES mirrors (CORE.REG.MAN).
 fid-registry-build = { path = "../fid-registry-build" }
 # CORE.STO.LAYOUT: opening a project read-only or with the write lock.
+fid-stats-cmd = { path = "../fid-stats-cmd" }
 fid-store = { path = "../fid-store" }
 # AUTO.SURF.INPROC: the InProcTransport handed to the surface.
 fid-surface = { path = "../fid-surface" }

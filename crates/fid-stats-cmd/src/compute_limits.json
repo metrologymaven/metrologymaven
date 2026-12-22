@@ -16,7 +16,7 @@
   "web": "available",
   "preconditions": [],
   "effects": [],
-  "algorithms": ["stats.spc.limits@1.0.0"],
+  "algorithms": ["stats.spc.limits@2.0.0"],
   "lifecycle": {"since": "2026-12-14", "state": "active"},
   "params_schema": {
     "type": "object",
@@ -44,8 +44,8 @@
       "n", "status", "subgroups_excluded", "subgroups_used", "unit", "values"
     ],
     "properties": {
-      "algorithm": {"type": "string", "const": "stats.spc.limits@1.0.0"},
-      "char": {"type": "string"},
+      "algorithm": {"type": "string", "const": "stats.spc.limits@2.0.0"},
+      "char": {"type": "string", "x-untrusted": true},
       "chart": {"type": "string", "enum": ["XBAR_R", "XBAR_S", "IMR"]},
       "constants": {
         "type": "object",
@@ -75,7 +75,7 @@
         }
       },
       "subgroups_used": {"type": "array", "items": {"$ref": "#/$defs/indices"}},
-      "unit": {"type": "string"},
+      "unit": {"type": "string", "x-untrusted": true},
       "values": {
         "type": ["object", "null"],
         "additionalProperties": false,

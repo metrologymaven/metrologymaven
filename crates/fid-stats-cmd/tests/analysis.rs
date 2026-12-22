@@ -59,7 +59,7 @@ fn overall_indices_one_sided_limits_and_no_tolerance() {
     assert_eq!(number(&rows[0], "lsl"), 9.7);
     assert_eq!(number(&rows[0], "usl"), 10.2);
     check(&rows[0], "overall_estimator", "overall_sd@1");
-    check(&rows[0], "algorithm", "stats.cap.capability@1.0.0");
+    check(&rows[0], "algorithm", "stats.cap.capability@2.0.0");
     check(&rows[0], "dataset_digest", data.digest.as_str());
     check(&rows[1], "side", "UPPER_ONLY");
     check(&rows[1], "pp", "NOT_APPLICABLE");

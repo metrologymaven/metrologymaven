@@ -37,6 +37,9 @@ pub enum ChartError {
     Series(ChartSeriesError),
     BadParams(&'static str),
     BadRule,
+    /// The rows state different limits, or a pair that is none. A chart without its limit lines would
+    /// look like that of a characteristic without a tolerance.
+    Limits(&'static str),
 }
 
 impl ChartError {
@@ -46,6 +49,8 @@ impl ChartError {
             Self::Series(e) => e.code(),
             Self::BadParams(_) => "bad_params",
             Self::BadRule => "stats.bad_binning",
+            Self::Limits("LIMITS_DIFFER") => "stats.limits_differ",
+            Self::Limits(_) => "stats.limits_invalid",
         }
     }
 }
@@ -57,6 +62,14 @@ impl fmt::Display for ChartError {
             Self::Series(e) => e.fmt(f),
             Self::BadParams(field) => write!(f, "{}: {field}", self.code()),
             Self::BadRule => f.write_str(self.code()),
+            Self::Limits("LIMITS_DIFFER") => {
+                write!(
+                    f,
+                    "{}: the values were given with different limits; choose the runs of one tolerance",
+                    self.code()
+                )
+            }
+            Self::Limits(_) => write!(f, "{}: the lower limit is not below the upper one", self.code()),
         }
     }
 }
@@ -164,16 +177,16 @@ fn trend_point(entry: &Reading, index: usize, order: OrderKey) -> Result<Point, 
     let label = match order {
         OrderKey::PartSequence => entry.key.0.to_string(),
         OrderKey::RunTime => format!("UTC {} ms", entry.key.0),
-        OrderKey::Stage => entry.stage.clone().ok_or_else(|| ChartSeriesError::Invalid {
-            field: format!("points[{index}].x_label"),
-            reason: InvalidReason::Missing,
+        OrderKey::Stage => entry.stage_label.as_ref().or(entry.stage.as_ref()).cloned().ok_or_else(|| {
+            ChartSeriesError::Invalid { field: format!("points[{index}].x_label"), reason: InvalidReason::Missing }
         })?,
     };
     // Decision markers always come from the journal. Tolerance lines
     // alone cannot reproduce the original decision rule or uncertainty.
     let markers = match entry.outcome.as_str() {
         "NONCONFORMS" => vec![Marker::OutOfTolerance],
-        "INDETERMINATE" => vec![Marker::Indeterminate],
+        // The contract has one marker for a point without a verdict. A point without any marker conforms.
+        "INDETERMINATE" | "NOT_DECIDABLE" => vec![Marker::Indeterminate],
         _ => Vec::new(),
     };
     Ok(Point {
@@ -217,6 +230,9 @@ pub fn build_chart(
     rule: Option<BinRule>,
 ) -> Result<ChartSeries, ChartError> {
     let column = data.chars.iter().find(|c| c.characteristic == characteristic).ok_or(StatsError::CharNotInDataset)?;
+    if let Some(status) = column.limits.refusal() {
+        return Err(ChartError::Limits(status));
+    }
     let unit = chart_unit(column)?;
     let excluded = chart_exclusions(column)?;
     let (kind, algorithm, x, y, points, binning_rule) = match kind {

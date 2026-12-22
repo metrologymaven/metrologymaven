@@ -527,17 +527,24 @@ impl DefinitionStore {
     pub fn replay(events: &[DefinitionEvent], refs: &dyn References) -> Result<Self, DefError> {
         let mut store = Self::default();
         for event in events {
-            let id = &event.dataset;
-            let by = &event.principal;
-            match &event.change {
-                DefinitionChange::Save(def) => store.save(def.as_ref().clone(), refs, id, by)?,
-                DefinitionChange::Exclude { record, reason } => store.exclude(id, record, reason.as_str(), by)?,
-                DefinitionChange::Reinclude { record } => store.reinclude(id, record, None, by)?,
-            };
-            if store.events.last() != Some(event) {
-                return Err(DefError::ReplayMismatch);
-            }
+            store.restore(event, refs)?;
         }
         Ok(store)
+    }
+
+    /// Repeat one accepted operation. It must give the event that was stored.
+    pub fn restore(&mut self, event: &DefinitionEvent, refs: &dyn References) -> Result<(), DefError> {
+        let id = &event.dataset;
+        let by = &event.principal;
+        match &event.change {
+            DefinitionChange::Save(def) => self.save(def.as_ref().clone(), refs, id, by)?,
+            DefinitionChange::Exclude { record, reason } => self.exclude(id, record, reason.as_str(), by)?,
+            DefinitionChange::Reinclude { record } => self.reinclude(id, record, None, by)?,
+        };
+        if self.events.last() == Some(event) {
+            Ok(())
+        } else {
+            Err(DefError::ReplayMismatch)
+        }
     }
 }

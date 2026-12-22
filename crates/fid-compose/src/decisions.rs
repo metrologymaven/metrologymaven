@@ -43,7 +43,7 @@ use crate::sources::ProjectParts;
 use crate::uncertainty::{branch, differs, failed, invalid, not_now, policy, stored_models, unknown, Documents};
 use crate::TreeSnapshot;
 
-const TRANSCRIBED: &str = "results.transcribed_result";
+pub(crate) const TRANSCRIBED: &str = "results.transcribed_result";
 
 // ------------------------------------------------------------------ the results of the project
 
@@ -108,7 +108,7 @@ struct Transcribed<'a> {
 /// The plan of each live stage: that of its run. The implicit stage of a project stays a plan of its
 /// own, under its own ID, also after a run took it over: what is in it was measured before anybody said
 /// for which part, and the plan of that run may be for another one.
-fn plans(tree: &fid_project::Tree, view: &dyn StateView) -> Result<BTreeMap<Uuid, Uuid>, BusError> {
+pub(crate) fn plans(tree: &fid_project::Tree, view: &dyn StateView) -> Result<BTreeMap<Uuid, Uuid>, BusError> {
     let default = tree.default_stage_id();
     let mut out = BTreeMap::new();
     for stage in tree.live_stages() {

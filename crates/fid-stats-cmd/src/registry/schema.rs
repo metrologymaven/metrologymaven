@@ -142,13 +142,20 @@ pub(super) fn dataset_list() -> CValue {
     record([("datasets", array(row))])
 }
 
+/// `by` and `note` say who left a record out and why. Only a record with the reason `USER` has them.
 fn excluded() -> CValue {
-    array(record([("record", source_id()), ("reason", kind("string"))]))
+    let fields = [("record", source_id()), ("reason", kind("string")), ("by", id()), ("note", untrusted(500))];
+    array(closed(fields, &["by", "note"]))
+}
+
+/// Text that came with the data: a characteristic, a piece or a unit as the source wrote it.
+pub(super) fn label() -> CValue {
+    obj([("type", text("string")), ("x-untrusted", CValue::Bool(true))])
 }
 
 pub(super) fn dataset() -> CValue {
     let entry = record([
-        ("piece", kind("string")),
+        ("piece", label()),
         ("record", source_id()),
         (
             "key",
@@ -160,13 +167,13 @@ pub(super) fn dataset() -> CValue {
             ]),
         ),
         ("value_bits", value_bits()),
-        ("unit", kind("string")),
+        ("unit", label()),
         ("outcome", kind("string")),
     ]);
     let column = record([
-        ("char", source_id()),
+        ("char", label()),
         ("kind", kind("string")),
-        ("unit", kind("string")),
+        ("unit", label()),
         ("entries", array(entry)),
         ("excluded", excluded()),
     ]);
@@ -215,8 +222,8 @@ fn measured<const N: usize>(fields: [(&str, CValue); N]) -> CValue {
 
 pub(super) fn comparison() -> CValue {
     let row = record([
-        ("char", source_id()),
-        ("unit", kind("string")),
+        ("char", label()),
+        ("unit", label()),
         ("record_a", nullable(source_id())),
         ("record_b", nullable(source_id())),
         ("status", choice(&["OK", "MISSING_IN_A", "MISSING_IN_B", "MULTIPLE_RESULTS", "UNIT_MISMATCH"])),
@@ -224,8 +231,8 @@ pub(super) fn comparison() -> CValue {
         ("value_bits", nullable(value_bits())),
     ]);
     measured([
-        ("a", kind("string")),
-        ("b", kind("string")),
+        ("a", label()),
+        ("b", label()),
         ("dataset_digest", digest()),
         ("algorithm", kind("string")),
         ("kernel_version", kind("string")),
@@ -235,15 +242,15 @@ pub(super) fn comparison() -> CValue {
 
 pub(super) fn step() -> CValue {
     let row = record([
-        ("char", source_id()),
+        ("char", label()),
         ("record", source_id()),
         ("value", coefficient()),
         ("value_bits", value_bits()),
-        ("unit", kind("string")),
+        ("unit", label()),
         ("outcome", kind("string")),
     ]);
     measured([
-        ("piece", kind("string")),
+        ("piece", label()),
         ("dataset_digest", digest()),
         ("position", count()),
         ("count", count()),
@@ -260,8 +267,8 @@ pub(super) fn step_params() -> CValue {
 
 fn analysis_row<const N: usize>(fields: [(&str, CValue); N]) -> CValue {
     let provenance = [
-        ("char", source_id()),
-        ("unit", kind("string")),
+        ("char", label()),
+        ("unit", label()),
         ("n", count()),
         ("used", array(source_id())),
         ("excluded", excluded()),
@@ -303,10 +310,26 @@ pub(super) fn indices() -> CValue {
     let index = || {
         either(
             coefficient(),
-            choice(&["NO_TOLERANCE", "NOT_REQUESTED", "NOT_APPLICABLE", "INSUFFICIENT_DATA", "UNDEFINED_ZERO_SPREAD"]),
+            choice(&[
+                "NO_TOLERANCE",
+                "LIMITS_DIFFER",
+                "LIMITS_INVALID",
+                "NOT_REQUESTED",
+                "NOT_APPLICABLE",
+                "INSUFFICIENT_DATA",
+                "UNDEFINED_ZERO_SPREAD",
+            ]),
         )
     };
     let constants = record([("id", kind("string")), ("version", kind("string")), ("status", kind("string"))]);
+    let stability = record([
+        ("status", choice(&["NOT_CHECKED", "NO_SIGNAL", "SIGNALS"])),
+        ("reason", nullable(choice(&["TOO_FEW_SUBGROUPS", "ZERO_SPREAD"]))),
+        ("chart", nullable(kind("string"))),
+        ("rule_set", kind("string")),
+        ("points", count()),
+        ("points_beyond_limits", count()),
+    ]);
     let row = analysis_row([
         ("lsl", nullable(coefficient())),
         ("usl", nullable(coefficient())),
@@ -321,8 +344,11 @@ pub(super) fn indices() -> CValue {
         ("within_excluded", excluded()),
         ("within_n", count()),
         ("min_n", count()),
+        ("limits_stated", nullable(count())),
         ("side", nullable(kind("string"))),
-        ("status", choice(&["OK", "NO_TOLERANCE"])),
+        ("stability", stability),
+        ("uncertainty", choice(&["NOT_EVALUATED"])),
+        ("status", choice(&["OK", "NO_TOLERANCE", "LIMITS_DIFFER", "LIMITS_INVALID"])),
     ]);
     with_lost(measured([("indices", array(row))]))
 }

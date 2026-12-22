@@ -1,0 +1,482 @@
+//! The statistics commands on imported result files, through the composed host and the `fid`
+//! program. The reference values are worked by hand in `fixtures/rpt/stats/spc_xbar_r_25x5`; what it
+//! does not have was computed with 60 decimal digits from the definitions, not with this code.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod common;
+
+use common::*;
+use fid_bus::policy::fs::Roots;
+use fid_bus_api::PortKind;
+use fid_canon::CValue::{self, Arr, Null, Num, Obj, Str};
+use fid_compose::ProjectRef;
+use fid_store::OpenMode;
+use fid_surface::Outcome;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const MAP: &str = r#"{"schema":"colmap@1","id":"test.results","version":"1.0.0","layout":"long",
+"dialect":{"delimiter":"semicolon","decimal_mark":".","header":true,"quote":"rfc4180","encoding":"utf-8","line_ending":"lf"},
+"columns":[{"field":"part_id","header":"part","required":true},{"field":"characteristic_id","header":"char","required":true},
+{"field":"actual","header":"value","required":true},{"field":"unit","header":"unit","required":true},
+{"field":"lower_limit","header":"lower","required":false},{"field":"upper_limit","header":"upper","required":false},
+{"field":"status","header":"status","required":false}]}"#;
+
+/// The 125 readings of the worked example, one part each, with the limits 90 and 111.
+fn worked() -> String {
+    let values = include_str!("../../../fixtures/rpt/stats/spc_xbar_r_25x5/values.csv");
+    let row = |(i, v): (usize, &str)| format!("P{};Bore;{v};mm;90;111;", i + 1);
+    table(values.lines().flat_map(|l| l.split(',')).enumerate().map(row))
+}
+
+fn table(rows: impl IntoIterator<Item = String>) -> String {
+    let mut text = "part;char;value;unit;lower;upper;status\n".to_owned();
+    for row in rows {
+        text.push_str(&row);
+        text.push('\n');
+    }
+    text
+}
+
+fn s(t: &str) -> CValue {
+    Str(t.into())
+}
+
+fn at<'a>(v: &'a CValue, path: &[&str]) -> &'a CValue {
+    path.iter().fold(v, |v, key| match v {
+        Obj(o) => o.get(*key).unwrap_or_else(|| panic!("no {key} in {v:?}")),
+        Arr(a) => a.get(key.parse::<usize>().unwrap()).unwrap_or_else(|| panic!("no {key} in {v:?}")),
+        _ => panic!("no {key} in {v:?}"),
+    })
+}
+
+fn number(v: &CValue, path: &[&str]) -> f64 {
+    let Num(n) = at(v, path) else { panic!("{path:?} is {:?}", at(v, path)) };
+    *n
+}
+
+fn list<'a>(v: &'a CValue, path: &[&str]) -> &'a [CValue] {
+    let Arr(items) = at(v, path) else { panic!("{path:?} is no list") };
+    items
+}
+
+/// Within a few units in the last place of the value computed with more digits.
+fn close(found: f64, expected: f64) {
+    assert!((found - expected).abs() <= 8.0 * f64::EPSILON * expected.abs(), "{found} is not {expected}");
+}
+
+struct Lab(PathBuf);
+
+impl Lab {
+    fn new(name: &str) -> Lab {
+        let base = temp_dir(name);
+        new_project(&base);
+        fs::create_dir(base.join("in")).unwrap();
+        fs::write(base.join("in/map.json"), MAP).unwrap();
+        Lab(base)
+    }
+
+    /// A session of its own for every call, so all state comes from the journal.
+    fn call(&self, command: &str, params: &[(&str, CValue)]) -> fid_surface::Envelope {
+        let root = |dir: &Path, id: &str, kind: &str| {
+            obj(&[("id", s(id)), ("kind", s(kind)), ("path", s(dir.to_str().unwrap()))])
+        };
+        let roots = Arr(vec![root(&self.0, "work", "export"), root(&self.0.join("in"), "src", "import")]);
+        let mut h = host(plain_host(), PortKind::Cli, Roots::from_value(&roots).unwrap());
+        h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+        send(&mut tracker(h.into_transport()), command, obj(params))
+    }
+
+    fn ok(&self, command: &str, params: &[(&str, CValue)]) -> CValue {
+        let reply = self.call(command, params);
+        assert!(reply.error.is_none(), "{command}: {reply:?}");
+        reply.result.unwrap_or(Null)
+    }
+
+    fn refused(&self, command: &str, params: &[(&str, CValue)]) -> String {
+        let before = self.entries();
+        let reply = self.call(command, params);
+        assert_eq!(self.entries(), before, "{command} was refused and still wrote");
+        reply.error.unwrap_or_else(|| panic!("{command} was not refused: {:?}", reply.result)).message
+    }
+
+    fn entries(&self) -> usize {
+        journal_headers(&self.0.join("p")).len()
+    }
+
+    fn import(&self, name: &str, text: &str) {
+        fs::write(self.0.join("in").join(name), text).unwrap();
+        self.ok(
+            "import.results_csv@1",
+            &[
+                ("source", s(&format!("root:src/{name}"))),
+                ("map", s("root:src/map.json")),
+                ("source_software", s("Gauge")),
+                ("create_missing", CValue::Bool(true)),
+            ],
+        );
+    }
+
+    fn save(&self, source: &[(&str, CValue)]) -> String {
+        let def = obj(&[("name", s("all")), ("source", obj(source)), ("order", s("part-sequence"))]);
+        text_at(&self.ok("stats.save_dataset@1", &[("def", def)]), &["id"]).unwrap()
+    }
+
+    fn everything(&self) -> String {
+        self.save(&[("runs", s("all"))])
+    }
+
+    /// The record of one part's value of the first characteristic.
+    fn record(&self, dataset: &str, part: &str) -> String {
+        let data = self.ok("stats.compute_dataset@1", &[("dataset", s(dataset))]);
+        let entries = list(&data, &["chars", "0", "entries"]);
+        let of = |e: &&CValue| text_at(e, &["piece"]).unwrap().ends_with(&format!(":{part}"));
+        text_at(entries.iter().find(of).unwrap(), &["record"]).unwrap()
+    }
+}
+
+impl Drop for Lab {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// From an imported file to indices and a control chart, in the order of the rows of the file.
+#[test]
+fn a_result_file_gives_indices_limits_and_a_chart() {
+    let lab = Lab::new("stats-worked");
+    lab.import("r.csv", &worked());
+    let set = lab.everything();
+    let summary = lab.ok("stats.compute_summary@1", &[("dataset", s(&set))]);
+    let row = at(&summary, &["summaries", "0"]);
+    assert_eq!((number(row, &["n"]), number(row, &["mean"])), (125.0, 100.0));
+    close(number(row, &["std_dev"]), 2.618174690443214);
+
+    let plain = lab.ok("stats.compute_capability@1", &[("dataset", s(&set))]);
+    let row = at(&plain, &["indices", "0"]);
+    close(number(row, &["pp"]), 1.3368091948851233);
+    close(number(row, &["ppk"]), 1.273151614176308);
+    assert_eq!(at(row, &["cpk"]), &s("NOT_REQUESTED"));
+    assert_eq!((number(row, &["n"]), number(row, &["limits_stated"])), (125.0, 125.0));
+    assert_eq!(at(row, &["uncertainty"]), &s("NOT_EVALUATED"));
+
+    let grouped = [("dataset", s(&set)), ("subgroup", s("fixed:5")), ("estimator", s("rbar_d2@1"))];
+    let row = lab.ok("stats.compute_capability@1", &grouped);
+    let row = at(&row, &["indices", "0"]);
+    close(number(row, &["cp"]), 2.03525);
+    close(number(row, &["cpk"]), 1.9383333333333332);
+    assert_eq!(at(row, &["stability", "status"]), &s("NO_SIGNAL"));
+    assert_eq!((at(row, &["stability", "chart"]), number(row, &["stability", "points"])), (&s("XBAR_R"), 25.0));
+
+    let chart = [("dataset", s(&set)), ("char", s("Bore")), ("chart", s("xbar-r")), ("subgroup", s("fixed:5"))];
+    let limits = lab.ok("stats.compute_limits@1", &chart);
+    close(number(&limits, &["values", "location", "lcl"]), 97.692);
+    close(number(&limits, &["values", "location", "ucl"]), 102.308);
+    let series = lab.ok("stats.build_control_chart@1", &chart);
+    assert_eq!(list(&series, &["location", "points"]).len(), 25);
+    assert_eq!(list(&series, &["location", "ref_lines"]).len(), 3);
+    let trend = lab.ok("stats.build_chart@1", &[("dataset", s(&set)), ("char", s("Bore")), ("kind", s("trend"))]);
+    assert_eq!(list(&trend, &["points"]).len(), 125);
+    assert_eq!(at(&trend, &["points", "0", "x_label"]), &s("1"));
+}
+
+/// D-097. The excluded reading takes its subgroup with it, and no other subgroup changes. The answer
+/// says who left it out and why.
+#[test]
+fn an_excluded_reading_is_named_and_moves_no_other_subgroup() {
+    let lab = Lab::new("stats-exclude");
+    lab.import("r.csv", &worked());
+    let set = lab.everything();
+    let first = lab.ok("stats.list_dataset@1", &[]);
+    let seventh = lab.record(&set, "P7");
+    let why =
+        lab.refused("stats.exclude_dataset@1", &[("dataset", s(&set)), ("record", s(&seventh)), ("reason", s("  "))]);
+    assert!(why.contains("stats.exclusion_reason_required"), "{why}");
+    lab.ok("stats.exclude_dataset@1", &[("dataset", s(&set)), ("record", s(&seventh)), ("reason", s("fixture moved"))]);
+    let grouped = [("dataset", s(&set)), ("subgroup", s("fixed:5")), ("estimator", s("rbar_d2@1"))];
+    let row = lab.ok("stats.compute_capability@1", &grouped);
+    let row = at(&row, &["indices", "0"]);
+    close(number(row, &["ppk"]), 1.2689758556464659);
+    close(number(row, &["cp"]), 2.03525);
+    assert_eq!((number(row, &["n"]), number(row, &["within_n"])), (124.0, 120.0));
+    let [left_out] = list(row, &["excluded"]) else { panic!("{row:?}") };
+    assert_eq!(text_at(left_out, &["record"]).unwrap(), seventh);
+    assert_eq!((at(left_out, &["reason"]), at(left_out, &["note"])), (&s("USER"), &s("fixture moved")));
+    assert!(text_at(left_out, &["by"]).unwrap().starts_with("script:"));
+    // The four others of its subgroup are in the overall population only.
+    assert_eq!(list(row, &["within_excluded"]).len(), 5);
+    lab.ok("stats.reinclude_dataset@1", &[("dataset", s(&set)), ("record", s(&seventh))]);
+    assert_eq!(lab.ok("stats.list_dataset@1", &[]), first);
+    let why = lab.refused("stats.reinclude_dataset@1", &[("dataset", s(&set)), ("record", s(&seventh))]);
+    assert!(why.contains("stats.not_excluded"), "{why}");
+}
+
+/// What the rows cannot support has no number, and what is left out has a reason.
+#[test]
+fn no_index_without_enough_values_or_one_tolerance() {
+    let lab = Lab::new("stats-honest");
+    let mut rows = Vec::new();
+    for i in 1..=30 {
+        let value = 25.0 + f64::from(i % 5 - 2) / 100.0;
+        if i <= 24 {
+            rows.push(format!("P{i};Few;{value:.3};mm;24.980;25.020;"));
+        }
+        let upper = if i == 30 { "25.030" } else { "25.020" };
+        rows.push(format!("P{i};Moved;{value:.3};mm;24.980;{upper};"));
+        rows.push(format!("P{i};Open;{value:.3};mm;;;"));
+        rows.push(format!("P{i};Swapped;{value:.3};mm;25.020;24.980;"));
+        // The source says pass to a value beyond its own limit, and once gives another unit.
+        let (value, unit) = if i == 3 { ("25.021", "mm") } else { ("25.020", if i == 4 { "in" } else { "mm" }) };
+        rows.push(format!("P{i};Judged;{value};{unit};24.980;25.020;CONFORMS"));
+    }
+    lab.import("r.csv", &table(rows));
+    let set = lab.everything();
+    let all = lab.ok("stats.compute_capability@1", &[("dataset", s(&set))]);
+    let row = |name: &str| {
+        let of = |r: &&CValue| text_at(r, &["char"]).unwrap().ends_with(&format!("/{name}"));
+        list(&all, &["indices"]).iter().find(of).unwrap()
+    };
+    assert_eq!((at(row("Few"), &["ppk"]), number(row("Few"), &["n"])), (&s("INSUFFICIENT_DATA"), 24.0));
+    for (name, status) in [("Moved", "LIMITS_DIFFER"), ("Open", "NO_TOLERANCE"), ("Swapped", "LIMITS_INVALID")] {
+        for index in ["pp", "ppk", "cp", "cpk", "status"] {
+            assert_eq!(at(row(name), &[index]), &s(status), "{name} {index}");
+        }
+    }
+    // The value that is exactly on its limit is inside it, and prints as the source wrote it.
+    let judged = row("Judged");
+    assert_eq!((number(judged, &["n"]), number(judged, &["usl"]).to_string()), (28.0, "25.02".to_owned()));
+    assert_eq!(at(judged, &["ppk"]), &s("UNDEFINED_ZERO_SPREAD"));
+    assert_eq!(at(judged, &["stability", "reason"]), &s("ZERO_SPREAD"));
+    let mut reasons: Vec<_> = list(judged, &["excluded"]).iter().map(|r| text_at(r, &["reason"]).unwrap()).collect();
+    reasons.sort();
+    assert_eq!(reasons, ["NOT_DECIDABLE", "UNIT_MISMATCH"]);
+    let why =
+        lab.refused("stats.build_chart@1", &[("dataset", s(&set)), ("char", s("Moved")), ("kind", s("histogram"))]);
+    assert!(why.contains("stats.limits_differ"), "{why}");
+    // An import has no time of measurement. No order is made up for it.
+    let def = obj(&[("name", s("t")), ("source", obj(&[("runs", s("all"))])), ("order", s("run-time"))]);
+    let data = lab.ok("stats.compute_dataset@1", &[("dataset", def)]);
+    assert!(list(&data, &["chars", "0", "entries"]).is_empty());
+    assert_eq!(at(&data, &["chars", "0", "excluded", "0", "reason"]), &s("MISSING_ORDER_KEY"));
+}
+
+/// Frozen limits stay when more is imported and when the program is started again.
+#[test]
+fn later_parts_are_judged_against_frozen_limits() {
+    let lab = Lab::new("stats-freeze");
+    lab.import("r.csv", &worked());
+    let set = lab.everything();
+    let chart = [("dataset", s(&set)), ("char", s("Bore")), ("chart", s("xbar-r")), ("subgroup", s("fixed:5"))];
+    let mut guarded = chart.to_vec();
+    guarded.push(("expect", s(&format!("sha256:{}", "0".repeat(64)))));
+    let why = lab.refused("stats.freeze_limits@1", &guarded);
+    assert!(why.contains("stats.limits_changed"), "{why}");
+    let frozen = text_at(&lab.ok("stats.freeze_limits@1", &chart), &["id"]).unwrap();
+    // Five parts far above the upper limit.
+    lab.import("later.csv", &table((126..=130).map(|i| format!("P{i};Bore;104;mm;90;111;"))));
+    let shown = lab.ok("stats.build_control_chart@1", &chart);
+    assert_eq!(list(&shown, &["location", "points"]).len(), 26);
+    assert_eq!(text_at(&shown, &["location", "provenance", "frozen_limits"]).unwrap(), frozen);
+    let bits = |v: f64| s(&format!("0x{:016x}", v.to_bits()));
+    let line = |chart: &CValue, kind: &str| {
+        let of = |l: &&CValue| at(l, &["kind"]) == &s(kind);
+        at(list(chart, &["location", "ref_lines"]).iter().find(of).unwrap(), &["value"]).clone()
+    };
+    assert_eq!(line(&shown, "CENTRE"), bits(100.0));
+    let [signal] = list(&shown, &["violations"]) else { panic!("{shown:?}") };
+    assert_eq!((number(signal, &["index"]), at(signal, &["set_id"])), (25.0, &s("beyond_limits")));
+    let mut without = chart.to_vec();
+    without.push(("ignore_frozen", CValue::Bool(true)));
+    assert_ne!(line(&lab.ok("stats.build_control_chart@1", &without), "CENTRE"), bits(100.0));
+    let other = [("dataset", s(&set)), ("char", s("Bore")), ("chart", s("xbar-r")), ("subgroup", s("fixed:4"))];
+    let why = lab.refused("stats.build_control_chart@1", &other);
+    assert!(why.contains("stats.frozen_subgroup_mismatch"), "{why}");
+    let which = [("char", s("Bore")), ("chart", s("xbar-r"))];
+    lab.ok("stats.unfreeze_limits@1", &which);
+    assert_ne!(line(&lab.ok("stats.build_control_chart@1", &chart), "CENTRE"), bits(100.0));
+    let why = lab.refused("stats.unfreeze_limits@1", &which);
+    assert!(why.contains("stats.not_frozen"), "{why}");
+}
+
+/// Parts go by their label where one part only has it, and two values of a part are never merged.
+#[test]
+fn parts_are_stepped_through_and_compared() {
+    let lab = Lab::new("stats-parts");
+    let rows = ["P1;Bore;25.020;mm;;;", "P1;Flat;0.010;mm;;;", "P2/a;Bore;25.000;mm;;;", "P3;Bore;24.990;mm;;;"];
+    lab.import("r.csv", &table(rows.map(str::to_owned)));
+    let set = lab.everything();
+    let step = |params: &[(&str, CValue)]| {
+        let mut all = vec![("dataset", s(&set))];
+        all.extend_from_slice(params);
+        lab.ok("stats.step_dataset@1", &all)
+    };
+    let first = step(&[("move", s("first"))]);
+    assert_eq!((number(&first, &["position"]), number(&first, &["count"])), (1.0, 3.0));
+    assert_eq!(list(&first, &["rows"]).len(), 2);
+    assert_eq!(number(&first, &["rows", "0", "value"]).to_string(), "25.02");
+    assert_eq!(at(&first, &["rows", "0", "outcome"]), &s("NOT_DECIDABLE"));
+    let next = step(&[("current", s("P1")), ("move", s("next"))]);
+    assert!(text_at(&next, &["piece"]).unwrap().ends_with(":P2%2Fa"));
+    assert_eq!(at(&step(&[("move", s("piece:P3"))]), &["position"]), &Num(3.0));
+    let diff = lab.ok("stats.compare_parts@1", &[("dataset", s(&set)), ("a", s("P1")), ("b", s("P3"))]);
+    close(number(&diff, &["rows", "0", "value"]), 25.02 - 24.99);
+    assert_eq!(at(&diff, &["rows", "1", "status"]), &s("MISSING_IN_B"));
+    let golden = [("dataset", s(&set)), ("piece", s("P3")), ("reference", s("P1"))];
+    close(number(&lab.ok("stats.compare_reference@1", &golden), &["rows", "0", "value"]), 24.99 - 25.02);
+    // The same label in a second file is the same part, measured again.
+    lab.import("again.csv", &table(["P1;Bore;25.010;mm;;;".to_owned()]));
+    let again = lab.ok("stats.compare_parts@1", &[("dataset", s(&set)), ("a", s("P1")), ("b", s("P3"))]);
+    assert_eq!(at(&again, &["rows", "0", "status"]), &s("MULTIPLE_RESULTS"));
+}
+
+/// The same characteristic of two plans is two characteristics.
+#[test]
+fn one_name_in_two_plans_is_never_one_population() {
+    let lab = Lab::new("stats-plans");
+    lab.import("a.csv", &table((1..=30).map(|i| format!("A{i};Bore;{}.0;mm;;;", 10 + i % 3))));
+    let make = |command: &str, args: &[(&str, CValue)], name: &str| text_at(&lab.ok(command, args), &[name]).unwrap();
+    let mut stages = Vec::new();
+    for label in ["X", "Y"] {
+        let part = make("project.create_part@1", &[("label", s(label))], "part");
+        let rev = make("project.create_revision@1", &[("part", s(&part)), ("label", s("A"))], "revision");
+        let plan = make("project.create_plan@1", &[("revision", s(&rev))], "plan");
+        let run = make("project.create_run@1", &[("plan", s(&plan)), ("revision", s(&rev))], "run");
+        stages.push(make("project.add_stage@1", &[("run", s(&run)), ("label", s(label))], "stage"));
+    }
+    lab.ok("project.set_active_stage@1", &[("stage", s(&stages[1]))]);
+    lab.import("b.csv", &table((1..=30).map(|i| format!("B{i};Bore;{}.0;mm;;;", 50 + i % 3))));
+    let set = lab.everything();
+    let summary = lab.ok("stats.compute_summary@1", &[("dataset", s(&set))]);
+    let means: Vec<_> = list(&summary, &["summaries"]).iter().map(|r| number(r, &["mean"])).collect();
+    assert_eq!((means.len(), means.contains(&11.0), means.contains(&51.0)), (2, true, true));
+    let ask = |char: &str| [("dataset", s(&set)), ("char", s(char)), ("kind", s("trend"))];
+    let why = lab.refused("stats.build_chart@1", &ask("Bore"));
+    assert!(why.contains("choose from"), "{why}");
+    let whole = text_at(at(&summary, &["summaries", "0"]), &["char"]).unwrap();
+    assert_eq!(list(&lab.ok("stats.build_chart@1", &ask(&whole)), &["points"]).len(), 30);
+    // By the label of a stage, and stored by its ID.
+    let one = lab.save(&[("runs", s("all")), ("stages", Arr(vec![s("Y")]))]);
+    let summary = lab.ok("stats.compute_summary@1", &[("dataset", s(&one))]);
+    let counts: Vec<_> = list(&summary, &["summaries"]).iter().map(|r| number(r, &["n"])).collect();
+    assert_eq!(counts.iter().sum::<f64>(), 30.0);
+}
+
+/// A dashboard holds no numbers: it shows those of the results as they are now.
+#[test]
+fn a_dashboard_is_saved_listed_and_opened() {
+    let lab = Lab::new("stats-dash");
+    lab.import("r.csv", &worked());
+    let set = lab.everything();
+    let tile = |kind: &str, params: &[(&str, CValue)]| {
+        obj(&[("title", s(kind)), ("kind", s(kind)), ("chars", Arr(vec![s("Bore")])), ("params", obj(params))])
+    };
+    let capability = [("subgroup", s("fixed:5")), ("estimator", s("rbar_d2@1")), ("min_n", Num(25.0))];
+    let control = [("chart", s("xbar-r")), ("subgroup", s("fixed:5")), ("rules", s("beyond_limits@1"))];
+    let tiles = vec![
+        tile("SUMMARY_TABLE", &[]),
+        tile("OUTCOME_COUNTS", &[]),
+        tile("CAPABILITY_TABLE", &capability),
+        tile("CONTROL_CHART", &control),
+        tile("TREND", &[("order", s("part-sequence"))]),
+    ];
+    let board = |dataset: &str| obj(&[("name", s("Line 1")), ("dataset", s(dataset)), ("tiles", Arr(tiles.clone()))]);
+    lab.refused("stats.save_dashboard@1", &[("dashboard", board("nothing"))]);
+    let id = text_at(&lab.ok("stats.save_dashboard@1", &[("dashboard", board(&set))]), &["id"]).unwrap();
+    let boards = lab.ok("stats.list_dashboard@1", &[]);
+    assert_eq!(text_at(at(&boards, &["dashboards", "0"]), &["id"]).unwrap(), id);
+    let open = lab.ok("stats.open_dashboard@1", &[("dashboard", s(&id))]);
+    let cells = |tile: &str| at(&open, &["tiles", tile, "body", "table", "0", "cells"]);
+    assert_eq!(at(cells("0"), &["mean", "display"]), &s("100.000"));
+    assert_eq!(at(cells("1"), &["NOT_DECIDABLE", "display"]), &s("125"));
+    assert_eq!(at(cells("1"), &["CONFORMS", "display"]), &s("0"));
+    let basis = at(&open, &["tiles", "2", "body", "table", "0", "basis"]);
+    assert_eq!((at(basis, &["stability"]), at(basis, &["uncertainty"])), (&s("NO_SIGNAL"), &s("NOT_EVALUATED")));
+    assert_eq!(list(&open, &["tiles", "3", "body", "charts"]).len(), 2);
+    lab.import("later.csv", &table(["P126;Bore;100;mm;90;111;".to_owned()]));
+    let open = lab.ok("stats.open_dashboard@1", &[("dashboard", s(&id))]);
+    assert_eq!(at(&open, &["tiles", "0", "body", "table", "0", "cells", "n", "display"]), &s("126"));
+}
+
+/// Undo takes a definition back, and names from a file stay data.
+#[test]
+fn undo_and_hostile_names() {
+    let lab = Lab::new("stats-undo");
+    let long = "x".repeat(4000);
+    let rows = [
+        "P1;../../etc/passwd;1;mm;;;".to_owned(),
+        "a/b:c#d@e;\u{202e}Bore;2;mm;;;".to_owned(),
+        format!("P1;{long};3;furlong;;;"),
+        "P1;Huge;1e999;mm;;;".to_owned(),
+    ];
+    lab.import("r.csv", &table(rows));
+    let set = lab.everything();
+    let data = lab.ok("stats.compute_dataset@1", &[("dataset", s(&set))]);
+    let chars = list(&data, &["chars"]);
+    let mut shown = 0;
+    for c in chars {
+        let name = text_at(c, &["char"]).unwrap();
+        assert!(name.len() < 256 && !name.contains('\u{202e}'), "{name}");
+        shown += list(c, &["entries"]).len() + list(c, &["excluded"]).len();
+    }
+    assert_eq!((chars.len(), shown), (4, 4));
+    let summary = lab.ok("stats.compute_summary@1", &[("dataset", s(&set))]);
+    let huge = list(&summary, &["summaries"]).iter().find(|r| text_at(r, &["char"]).unwrap().ends_with("/Huge"));
+    assert_eq!(at(huge.unwrap(), &["excluded", "0", "reason"]), &s("NO_VALUE"));
+    let undone = lab.call("journal.undo@1", &[]);
+    if undone.outcome == Outcome::Committed {
+        let left = lab.ok("stats.list_dataset@1", &[]);
+        assert!(list(&left, &["datasets"]).is_empty());
+    } else {
+        panic!("{undone:?}");
+    }
+}
+
+/// The way a user goes: the program itself, one process for each step.
+#[cfg(target_os = "linux")]
+#[path = "common/program.rs"]
+mod program;
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_program_goes_from_a_file_to_a_capability_index() {
+    let pc = program::Computer::new("stats-program");
+    pc.create_project();
+    pc.write("r.csv", &worked());
+    pc.write("map.json", MAP);
+    pc.fid(&[
+        "import",
+        "results-csv",
+        "--source",
+        "root:src/r.csv",
+        "--map",
+        "root:src/map.json",
+        "--source-software",
+        "Gauge",
+        "--create-missing",
+        "true",
+    ]);
+    let def = r#"{"name":"bore trend","source":{"runs":"all"},"order":"part-sequence"}"#;
+    let set = text_at(&pc.fid(&["stats", "save-dataset", "--def", def]), &["id"]).unwrap();
+    let listed = pc.fid(&["stats", "list-dataset"]);
+    assert_eq!(text_at(at(&listed, &["datasets", "0"]), &["id"]).unwrap(), set);
+    let index = pc.fid(&[
+        "stats",
+        "compute-capability",
+        "--dataset",
+        &set,
+        "--subgroup",
+        "fixed:5",
+        "--estimator",
+        "rbar_d2@1",
+    ]);
+    close(number(&index, &["indices", "0", "ppk"]), 1.273151614176308);
+    close(number(&index, &["indices", "0", "cpk"]), 1.9383333333333332);
+    let chart = ["--dataset", &set, "--char", "Bore", "--chart", "xbar-r", "--subgroup", "fixed:5"];
+    let limits = pc.fid(&[&["stats", "compute-limits"][..], &chart].concat());
+    close(number(&limits, &["values", "location", "ucl"]), 102.308);
+    pc.fid(&[&["stats", "freeze-limits"][..], &chart].concat());
+    let shown = pc.fid(&[&["stats", "build-control-chart"][..], &chart].concat());
+    assert_eq!(list(&shown, &["location", "points"]).len(), 25);
+    let (code, refused) = pc.try_fid(&["stats", "compute-summary", "--dataset", "nothing"]);
+    assert_eq!((code, refused.error.is_some()), (4, true));
+}

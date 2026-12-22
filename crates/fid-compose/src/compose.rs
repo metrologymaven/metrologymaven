@@ -98,6 +98,12 @@ const PROJECT_OPERATIONS: &[&str] = &[
     "report.remove_block@1",
     "report.remove_page@1",
     "report.save_template@1",
+    "stats.exclude_dataset@1",
+    "stats.freeze_limits@1",
+    "stats.reinclude_dataset@1",
+    "stats.save_dashboard@1",
+    "stats.save_dataset@1",
+    "stats.unfreeze_limits@1",
     "unc.adopt_model@1",
     "unc.bind_instrument_model@1",
     "unc.bind_model@1",
@@ -111,6 +117,22 @@ const PROJECT_OPERATIONS: &[&str] = &[
     "NamedViewRestored",
     "ViewportLayoutSet",
 ];
+
+/// What the project operations hold of `event`, if anything. Of an import of results that is its record
+/// alone, which tells the order of the imports; the values are in the element tree.
+fn operation(event: &Event) -> Result<Option<Event>, BusError> {
+    let kind = event.type_id().as_str();
+    if PROJECT_OPERATIONS.contains(&kind) {
+        without_metadata(event)?;
+        return Ok(Some(event.clone()));
+    }
+    let record = match event.body() {
+        CValue::Obj(body) if crate::statistics::IMPORTS.contains(&kind) => body.get("record"),
+        _ => None,
+    };
+    let slim = |r: &CValue| CValue::Obj([("record".to_string(), r.clone())].into_iter().collect());
+    Ok(record.map(|r| Event::new(event.type_id().clone(), slim(r))))
+}
 
 /// The events that change the element tree: its groups, its stages, the point sets and the
 /// fitted features.
@@ -950,9 +972,12 @@ fn fold(store: &Store, payloads: Vec<(String, String)>) -> Result<Folded, BusErr
                 }
             } else if kind == PROJECT_IDENTIFIED {
                 out.identified = true;
-            } else if PROJECT_OPERATIONS.contains(&kind) {
-                without_metadata(&event)?;
-                out.operations.push((entry_hash(&hash)?, Arc::new(event)));
+            } else if let Some(operation) = operation(&event)? {
+                out.operations.push((entry_hash(&hash)?, Arc::new(operation)));
+                if in_tree(kind) {
+                    without_metadata(&event)?;
+                    tree.push(TreeEvent::new(kind, event.body().clone()));
+                }
             } else if is_geometry_event(kind) {
                 without_metadata(&event)?;
                 out.geometry.push(event);
@@ -1444,9 +1469,10 @@ impl StagedFold for StagedState<'_> {
             self.held = past.after(&header.branch, &moved.from, &moved.to)?;
         } else {
             self.held.apply(events)?;
-            for event in events.iter().filter(|e| PROJECT_OPERATIONS.contains(&e.type_id().as_str())) {
-                without_metadata(event)?;
-                Arc::make_mut(&mut self.held.operations).push((record.hash(), Arc::new(event.clone())));
+            for event in events {
+                if let Some(operation) = operation(event)? {
+                    Arc::make_mut(&mut self.held.operations).push((record.hash(), Arc::new(operation)));
+                }
             }
             if !events.iter().any(|e| matches!(e.type_id().as_str(), "ViewportLayoutSet" | "NamedViewRestored")) {
                 return Ok(());

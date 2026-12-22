@@ -1,0 +1,209 @@
+//! The statistics commands (`fid-stats-cmd`) on the results of the open project.
+//!
+//! **State.** Definitions, frozen limits and dashboards are the committed events of the six write
+//! commands at the head the call runs against, applied in order ([`fid_stats_cmd::stored`]). The
+//! results are read by [`snapshot`]. Nothing is kept between two calls.
+//!
+//! **Names.** A characteristic goes by `<plan>/<id>`, as in [`crate::decisions`]. A call may give the
+//! ID alone, a part by its label and a stage by its label where one thing only has that name. What is
+//! stored and answered is always the whole name.
+
+mod snapshot;
+
+use fid_bus::error::BusError;
+use fid_bus::handler::{
+    Event, EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet, StateView, ValidParams,
+};
+use fid_canon::CValue;
+use fid_project::{uuid_v7, ObservationSource as _, SystemSource};
+use fid_stats_cmd::dispatch::{DispatchError, StatsSession, WriteContext};
+use fid_stats_cmd::stored::STORED;
+use snapshot::Project;
+pub(crate) use snapshot::IMPORTS;
+use std::collections::BTreeMap;
+
+use crate::sources::ProjectParts;
+use crate::uncertainty::{differs, failed, invalid, not_now, unknown};
+use crate::TreeSnapshot;
+
+type Params = BTreeMap<String, CValue>;
+
+struct Adapter {
+    /// The command without domain and major.
+    verb: String,
+    writes: bool,
+    tree: Option<TreeSnapshot>,
+    project: String,
+}
+
+fn refusal(e: &DispatchError) -> BusError {
+    match e.code {
+        "stats.dataset_not_found"
+        | "stats.dashboard_not_found"
+        | "stats.piece_not_found"
+        | "stats.run_not_found"
+        | "stats.record_not_in_dataset"
+        | "stats.char_not_in_dataset" => unknown(e),
+        "stats.limits_changed" => differs(e),
+        "stats.not_excluded"
+        | "stats.auto_excluded"
+        | "stats.not_frozen"
+        | "stats.insufficient_data"
+        | "stats.bad_lines"
+        | "stats.limits_differ"
+        | "stats.limits_invalid"
+        | "stats.frozen_subgroup_mismatch"
+        | "stats.frozen_unit_mismatch"
+        | "stats.dataset_too_large" => not_now(e),
+        "stats.replay_mismatch" | "stats.divergent_replay" | "stats.write_context_required" => failed(e),
+        _ => invalid(e),
+    }
+}
+
+/// The definitions, limits and dashboards at this head.
+fn stored(view: &dyn StateView, ctx: &HandlerCtx) -> Result<StatsSession, HandlerError> {
+    let mut session = StatsSession::default();
+    for (_, event) in view.project_events() {
+        let kind = event.type_id().as_str();
+        if STORED.contains(&kind) {
+            if ctx.cancel().is_cancelled() {
+                return Err(HandlerError::Cancelled);
+            }
+            session.restore(kind, event.body()).map_err(failed)?;
+        }
+    }
+    Ok(session)
+}
+
+/// The parameters with every short name replaced by the whole one.
+fn whole_names(project: &Project, params: &CValue) -> Result<Params, BusError> {
+    let CValue::Obj(given) = params else { return Err(invalid("parameters expected")) };
+    let mut out = given.clone();
+    for (key, value) in &mut out {
+        match (key.as_str(), value) {
+            ("char", CValue::Str(id)) => *id = project.characteristic(id)?,
+            ("current" | "a" | "b" | "piece" | "reference", CValue::Str(id)) => *id = project.piece(id)?,
+            ("move", CValue::Str(to)) => {
+                if let Some((word, id)) = to.split_once(':') {
+                    *to = format!("{word}:{}", project.piece(id)?);
+                }
+            }
+            ("def" | "dataset", CValue::Obj(def)) => definition(project, def)?,
+            ("dashboard", CValue::Obj(dashboard)) => {
+                if let Some(CValue::Arr(tiles)) = dashboard.get_mut("tiles") {
+                    for tile in tiles {
+                        if let CValue::Obj(tile) = tile {
+                            names(tile.get_mut("chars"), |id| project.characteristic(id))?;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+fn definition(project: &Project, def: &mut Params) -> Result<(), BusError> {
+    let mut of_project = true;
+    if let Some(CValue::Obj(source)) = def.get_mut("source") {
+        of_project = !source.contains_key("query");
+        names(source.get_mut("stages"), |id| project.stage(id))?;
+    }
+    if of_project {
+        names(def.get_mut("chars"), |id| project.characteristic(id))?;
+    }
+    Ok(())
+}
+
+fn names(list: Option<&mut CValue>, whole: impl Fn(&str) -> Result<String, BusError>) -> Result<(), BusError> {
+    if let Some(CValue::Arr(items)) = list {
+        for item in items {
+            if let CValue::Str(id) = item {
+                *id = whole(id)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+impl Adapter {
+    fn answer(
+        &self,
+        view: &dyn StateView,
+        params: &ValidParams,
+        ctx: &HandlerCtx,
+    ) -> Result<(Vec<Event>, CValue), HandlerError> {
+        let mut session = stored(view, ctx)?;
+        let tree = self.tree.as_ref().ok_or_else(|| not_now("no project tree"))?(view)?;
+        let project = if matches!(self.verb.as_str(), "list_dataset" | "list_dashboard") {
+            // Neither says anything about the results.
+            Project::default()
+        } else {
+            Project::read(tree.tree(), view, &self.project, &|| ctx.cancel().is_cancelled())?
+        };
+        let params = whole_names(&project, params.value())?;
+        let who = format!("{}:{}", ctx.principal().kind().as_str(), ctx.principal().id().as_str());
+        let new_id = if self.writes {
+            let (ms, bits) = SystemSource.draw_v7().map_err(failed)?;
+            uuid_v7(ms, &bits).map_err(failed)?.to_string()
+        } else {
+            String::new()
+        };
+        let writer = self.writes.then_some(WriteContext { principal: &who, new_id: &new_id });
+        let mark = session.mark();
+        let result = session.execute(&project.snapshot, &self.verb, &params, writer).map_err(|e| refusal(&e))?;
+        if ctx.cancel().is_cancelled() {
+            return Err(HandlerError::Cancelled);
+        }
+        let events = session.events_since(mark).into_iter();
+        let events = events.map(|(kind, body)| Ok(Event::new(EventType::new(kind)?, body)));
+        Ok((events.collect::<Result<_, BusError>>()?, wire(&result)?))
+    }
+}
+
+/// The bus takes JSON values: integers and bit patterns in their canonical text.
+fn wire(value: &CValue) -> Result<CValue, BusError> {
+    let bytes = fid_canon::to_canonical_bytes(value).map_err(failed)?;
+    fid_canon::parse_with_limits(&bytes, bytes.len(), 96).map_err(failed)
+}
+
+impl Handler for Adapter {
+    fn run(&self, view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        self.answer(view, params, ctx).map(|(events, _)| events)
+    }
+
+    fn run_with_result(
+        &self,
+        view: &dyn StateView,
+        params: &ValidParams,
+        ctx: &HandlerCtx,
+    ) -> Result<(Vec<Event>, Option<CValue>), HandlerError> {
+        self.answer(view, params, ctx).map(|(events, result)| (events, Some(result)))
+    }
+
+    fn run_extended(
+        &self,
+        view: &dyn StateView,
+        params: &ValidParams,
+        ctx: &HandlerCtx,
+        _: &ExecCaps<'_, '_>,
+    ) -> Result<HandlerOutcome, HandlerError> {
+        let (events, result) = self.answer(view, params, ctx)?;
+        Ok(HandlerOutcome::with_result(events, Some(result)))
+    }
+}
+
+/// `fid-stats-cmd`: the eighteen commands of the crate.
+pub(crate) fn register(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
+    for def in fid_stats_cmd::command_defs().map_err(failed)? {
+        let adapter = Adapter {
+            verb: def.id.rsplit('.').next().unwrap_or_default().to_owned(),
+            writes: !def.effects.is_empty(),
+            tree: parts.tree.clone(),
+            project: parts.namespace.to_string(),
+        };
+        set.register(def, Box::new(adapter))?;
+    }
+    Ok(())
+}

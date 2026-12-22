@@ -8,7 +8,8 @@
 //! with the command result.
 
 use crate::{
-    constants, Lines, SpcConstants, StatsError, SubgroupExclusion, SubgroupMode, Subgrouping, SPC_MAX_N, SPC_MIN_N,
+    constants, subgroup::blocks, Lines, SpcConstants, StatsError, SubgroupExclusion, SubgroupMode, Subgrouping,
+    SPC_MAX_N, SPC_MIN_N,
 };
 use fid_num::{f, red};
 
@@ -55,6 +56,7 @@ pub struct SubgroupStats {
     pub(crate) ranges: Vec<f64>,
     pub(crate) sds: Vec<f64>,
     pub(crate) moving_ranges: Vec<f64>,
+    pub(crate) moving_range_ends: Vec<u32>,
     pub(crate) grand_mean: f64,
     pub(crate) rbar: Option<f64>,
     pub(crate) sbar: Option<f64>,
@@ -85,6 +87,12 @@ impl SubgroupStats {
     /// Absolute differences of adjacent individuals, empty for larger groups.
     pub fn moving_ranges(&self) -> &[f64] {
         &self.moving_ranges
+    }
+
+    /// For each moving range, the index of the later of its two observations. Two observations with
+    /// an excluded reading between them have no range.
+    pub fn moving_range_ends(&self) -> &[u32] {
+        &self.moving_range_ends
     }
 
     /// Mean of the location points.
@@ -137,8 +145,13 @@ fn check_partition(groups: &Subgrouping, count: u32, n: usize) -> Result<(), Sta
     let used = groups.groups.iter();
     let excluded = groups.excluded.iter().map(|(g, _)| g);
     if !by_piece {
-        // Consecutive groups, with at most one short tail.
-        if groups.excluded.len() > 1 || used.chain(excluded).flatten().copied().ne(0..count) {
+        // Consecutive blocks. Which of them are short follows from the gaps alone.
+        let size = u8::try_from(n).map_err(|_| StatsError::InvalidSubgrouping)?;
+        if !groups.gaps.is_sorted() {
+            return Err(StatsError::InvalidSubgrouping);
+        }
+        let (blocks, short) = blocks(count, &groups.gaps, size)?;
+        if blocks != groups.groups || short != groups.excluded {
             return Err(StatsError::InvalidSubgrouping);
         }
         return Ok(());
@@ -194,7 +207,9 @@ pub fn subgroup_stats(values: &[f64], groups: &Subgrouping) -> Result<SubgroupSt
         return Err(StatsError::InsufficientData);
     }
     if n == 1 {
-        let moving_ranges: Vec<_> = values.iter().zip(values.iter().skip(1)).map(|(a, b)| (b - a).abs()).collect();
+        let pairs = values.iter().zip(values.iter().skip(1)).zip(1u32..);
+        let (moving_ranges, moving_range_ends): (Vec<_>, Vec<_>) =
+            pairs.filter(|(_, end)| groups.follows_directly(*end)).map(|((a, b), end)| ((b - a).abs(), end)).unzip();
         let mrbar = if moving_ranges.is_empty() { None } else { Some(mean(&moving_ranges)?) };
         return Ok(SubgroupStats {
             n,
@@ -202,6 +217,7 @@ pub fn subgroup_stats(values: &[f64], groups: &Subgrouping) -> Result<SubgroupSt
             ranges: Vec::new(),
             sds: Vec::new(),
             moving_ranges,
+            moving_range_ends,
             grand_mean: mean(values)?,
             rbar: None,
             sbar: None,
@@ -242,6 +258,7 @@ pub fn subgroup_stats(values: &[f64], groups: &Subgrouping) -> Result<SubgroupSt
         ranges,
         sds,
         moving_ranges: Vec::new(),
+        moving_range_ends: Vec::new(),
     })
 }
 

@@ -5,7 +5,9 @@
 //! Each saved catalog query has its own pinned result and availability flags.
 //! No command changes these observations or evaluates a decision a second time.
 
-use crate::definition::{CharSelection, DataSetDef, DataSetSource, DefError, OrderKey, References, RunSelection};
+use crate::definition::{
+    CharSelection, DataSetDef, DataSetSource, DefError, OrderKey, References, RunSelection, UserExclusion,
+};
 use crate::invoke::{obj, text};
 use fid_canon::{digest, CValue};
 mod reader;
@@ -60,6 +62,8 @@ pub struct Reading {
     pub key: OrderValue,
     /// Display metadata and alternate keys from the same pinned observation.
     pub stage: Option<String>,
+    /// What to call the stage where people read it.
+    pub stage_label: Option<String>,
     pub(crate) stage_position: Option<i64>,
     pub(crate) run_time: Option<i64>,
     pub(crate) part_sequence: Option<i64>,
@@ -67,6 +71,37 @@ pub struct Reading {
     pub kind: String,
     pub unit: String,
     pub outcome: String,
+    /// The limits that the source states with this value, in its unit.
+    pub limits: StatedLimits,
+}
+
+/// What one source row says about the limits of its characteristic: lower, then upper. A row that
+/// states neither says nothing.
+pub type StatedLimits = (Option<f64>, Option<f64>);
+
+/// Where the limits of a column come from, or why it has none.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum LimitState {
+    /// The characteristic model gives them, or nothing does.
+    #[default]
+    Model,
+    /// This many of the used values state them, and no used value states others.
+    Rows(u32),
+    /// The used values state different limits. None is chosen.
+    Differ,
+    /// The one pair that the used values state is no interval.
+    Invalid,
+}
+
+impl LimitState {
+    /// The status in place of an index, when the limits are no basis for one.
+    pub fn refusal(self) -> Option<&'static str> {
+        match self {
+            Self::Model | Self::Rows(_) => None,
+            Self::Differ => Some("LIMITS_DIFFER"),
+            Self::Invalid => Some("LIMITS_INVALID"),
+        }
+    }
 }
 
 impl Reading {
@@ -76,6 +111,7 @@ impl Reading {
             piece: (project.into(), run.into()),
             key: (0, 0),
             stage: None,
+            stage_label: None,
             stage_position: None,
             run_time: None,
             part_sequence: None,
@@ -84,6 +120,7 @@ impl Reading {
             unit: unit.into(),
             // The project adapter supplies the recorded decision. Never infer a pass.
             outcome: "INDETERMINATE".into(),
+            limits: (None, None),
         }
     }
 }
@@ -93,14 +130,23 @@ pub struct Candidate {
     pub characteristic: String,
     pub record: String,
     pub piece: PieceId,
+    /// The run the piece was measured in, for the selection of runs. One run can hold several pieces.
+    pub run: String,
     pub value: Option<f64>,
     pub kind: String,
     pub unit: String,
     pub char_unit: String,
     pub outcome: String,
+    /// The source gave the value without a verdict that can be read, so nobody has judged it. The
+    /// value is as good as its neighbours: `NOT_DECIDABLE` then says nothing against it.
+    pub unjudged: bool,
+    /// The limits that the source states with this value.
+    pub limits: StatedLimits,
     pub voided: bool,
     pub catalog_status: Option<CatalogStatus>,
     pub stage: Option<String>,
+    /// What to call the stage where people read it.
+    pub stage_label: Option<String>,
     pub stage_position: Option<i64>,
     pub run_time: Option<i64>,
     pub part_sequence: Option<i64>,
@@ -119,15 +165,19 @@ impl Candidate {
         Self {
             characteristic: characteristic.into(),
             record: entry.record,
+            run: entry.piece.1.clone(),
             piece: entry.piece,
             value: Some(entry.value),
             kind: entry.kind,
             char_unit: entry.unit.clone(),
             unit: entry.unit,
             outcome: entry.outcome,
+            unjudged: false,
+            limits: entry.limits,
             voided: false,
             catalog_status: None,
             stage: entry.stage,
+            stage_label: entry.stage_label,
             stage_position: entry.stage_position,
             run_time: entry.run_time,
             part_sequence: entry.part_sequence,
@@ -137,7 +187,8 @@ impl Candidate {
 
     pub fn key(&self, order: OrderKey) -> Option<OrderValue> {
         Some(match order {
-            OrderKey::Stage => (self.stage_position?, self.run_time?),
+            // Without a time, the sequence of the pieces keeps those of one stage in order.
+            OrderKey::Stage => (self.stage_position?, self.run_time.or(self.part_sequence)?),
             OrderKey::RunTime => (self.run_time?, 0),
             OrderKey::PartSequence => (self.part_sequence?, 0),
         })
@@ -154,7 +205,7 @@ pub fn auto_exclusion(c: &Candidate) -> Option<ExclusionReason> {
         _ if c.voided => Some(Voided),
         _ if c.value.is_none() => Some(NoValue),
         _ if c.unit != c.char_unit => Some(UnitMismatch),
-        _ if c.outcome == "NOT_DECIDABLE" => Some(NotDecidable),
+        _ if c.outcome == "NOT_DECIDABLE" && !c.unjudged => Some(NotDecidable),
         _ if c.order_key.is_none() => Some(MissingOrderKey),
         _ => None,
     }
@@ -168,7 +219,11 @@ pub struct Column {
     pub nominal: Option<f64>,
     pub lsl: Option<f64>,
     pub usl: Option<f64>,
+    pub limits: LimitState,
     pub entries: Vec<Reading>,
+    /// The place of each reading that a user excluded: the index of the entry that follows it. A
+    /// subgroup keeps its members and no moving range spans the gap (D-097).
+    pub gaps: Vec<u32>,
     pub excluded: Vec<(String, ExclusionReason)>,
 }
 impl Column {
@@ -180,10 +235,38 @@ impl Column {
             nominal: None,
             lsl: None,
             usl: None,
+            limits: LimitState::Model,
             entries: Vec::new(),
+            gaps: Vec::new(),
             excluded: Vec::new(),
         }
     }
+
+    /// Take the limits from the used values where the model gives none. Limits that differ are no
+    /// limits: choosing one pair would judge some of the values by a tolerance they were not made to.
+    fn read_limits(&mut self) {
+        if self.lsl.is_some() || self.usl.is_some() {
+            return;
+        }
+        let mut stated = self.entries.iter().map(|e| e.limits).filter(|l| *l != (None, None));
+        let Some(first) = stated.next() else { return };
+        let mut rows = 1u32;
+        for other in stated {
+            if other != first {
+                self.limits = LimitState::Differ;
+                return;
+            }
+            rows = rows.saturating_add(1);
+        }
+        let finite = [first.0, first.1].into_iter().flatten().all(f64::is_finite);
+        if !finite || matches!(first, (Some(l), Some(u)) if l >= u) {
+            self.limits = LimitState::Invalid;
+            return;
+        }
+        self.limits = LimitState::Rows(rows);
+        (self.lsl, self.usl) = first;
+    }
+
     fn json(&self) -> CValue {
         let entries = self
             .entries
@@ -225,6 +308,8 @@ pub struct Materialised {
     /// Records of the selected runs and characteristics that name no stage, when the definition
     /// selects stages. They are no candidates, but the reader has to see that they were left out.
     pub without_stage: Vec<String>,
+    /// Who left a record out, and why, for every record excluded as `USER`.
+    pub user_exclusions: BTreeMap<String, UserExclusion>,
 }
 
 impl Materialised {
@@ -239,6 +324,7 @@ impl Materialised {
             catalog_snapshot: None,
             chars,
             without_stage: Vec::new(),
+            user_exclusions: BTreeMap::new(),
         }
     }
 
@@ -247,6 +333,25 @@ impl Materialised {
             ("def_digest", text(self.def_digest.as_str())),
             ("chars", CValue::Arr(self.chars.iter().map(Column::json).collect())),
         ])
+    }
+
+    /// The excluded records of one list, each with its reason, and for a record that a user left out
+    /// also who did and why.
+    pub(crate) fn excluded_json<'a>(&self, records: impl IntoIterator<Item = (&'a str, &'a str)>) -> CValue {
+        let row = |(record, reason): (&str, &str)| {
+            let mut fields = BTreeMap::from([("record".into(), text(record)), ("reason".into(), text(reason))]);
+            if let Some(user) = self.user_exclusions.get(record).filter(|_| reason == ExclusionReason::User.as_str()) {
+                fields.insert("by".into(), text(&user.by));
+                fields.insert("note".into(), text(user.reason.as_str()));
+            }
+            CValue::Obj(fields)
+        };
+        CValue::Arr(records.into_iter().map(row).collect())
+    }
+
+    /// The excluded records of one characteristic.
+    pub(crate) fn excluded_of(&self, column: &Column) -> CValue {
+        self.excluded_json(column.excluded.iter().map(|(record, why)| (record.as_str(), why.as_str())))
     }
 
     /// Source revisions are provenance, outside the digest of the selected data.
@@ -258,6 +363,14 @@ impl Materialised {
             .collect();
         let mut value = self.content();
         if let CValue::Obj(ref mut fields) = value {
+            // Who and why are in the definition, and so in its digest.
+            if let Some(CValue::Arr(rows)) = fields.get_mut("chars") {
+                for (row, column) in rows.iter_mut().zip(&self.chars) {
+                    if let CValue::Obj(row) = row {
+                        row.insert("excluded".into(), self.excluded_of(column));
+                    }
+                }
+            }
             fields.insert("digest".into(), text(self.digest.as_str()));
             fields.insert("sources".into(), CValue::Arr(sources));
             fields.insert("catalog_snapshot".into(), self.catalog_snapshot.as_deref().map_or(CValue::Null, text));
@@ -361,6 +474,11 @@ impl fmt::Display for DataError {
 }
 impl std::error::Error for DataError {}
 
+/// A characteristic can carry its plan in front (`<plan>/<id>`), so a slash is no fault in it.
+fn valid_char_id(s: &str) -> bool {
+    !(s.is_empty() || s.len() > 1024 || s.chars().any(char::is_control))
+}
+
 fn valid_id(s: &str) -> bool {
     // Opaque labels are supported for adapters. Reject alternate spellings of
     // UUIDs, or lexical ordering and duplicate detection would disagree.
@@ -416,7 +534,7 @@ impl<'a> Selection<'a> {
 
     fn in_runs(&self, c: &Candidate) -> bool {
         self.chars.contains(c.characteristic.as_str())
-            && self.runs.as_ref().is_none_or(|set| set.contains(c.piece.1.as_str()))
+            && self.runs.as_ref().is_none_or(|set| set.contains(c.run.as_str()))
     }
 
     fn matches(&self, c: &Candidate) -> bool {
@@ -460,7 +578,7 @@ impl Snapshot {
         let mut columns = BTreeMap::new();
         for &id in &selected.chars {
             let meta = selected.source.columns.get(id).ok_or(DataError::InvalidSource("chars"))?;
-            if meta.characteristic != id || !valid_id(id) {
+            if meta.characteristic != id || !valid_char_id(id) {
                 return Err(DataError::InvalidSource("chars"));
             }
             let mut column = Column::new(id, &meta.kind, &meta.unit);
@@ -470,6 +588,7 @@ impl Snapshot {
             columns.insert(id, column);
         }
         let mut records = BTreeSet::new();
+        let mut left_out: BTreeMap<&str, Vec<(OrderValue, &str)>> = BTreeMap::new();
         for candidate in selected.source.records.iter().filter(|c| selected.matches(c)) {
             if records.len() >= limit {
                 return Err(DataError::TooLarge);
@@ -499,6 +618,9 @@ impl Snapshot {
             if let Some(reason) =
                 automatic.or_else(|| users.contains(c.record.as_str()).then_some(ExclusionReason::User))
             {
+                if let (ExclusionReason::User, Some(key)) = (reason, c.order_key) {
+                    left_out.entry(&candidate.characteristic).or_default().push((key, &candidate.record));
+                }
                 column.excluded.push((c.record, reason));
                 continue;
             }
@@ -512,6 +634,7 @@ impl Snapshot {
                 piece: c.piece,
                 key: c.order_key.ok_or(DataError::InvalidSource("order"))?,
                 stage: c.stage,
+                stage_label: c.stage_label,
                 stage_position: c.stage_position,
                 run_time: c.run_time,
                 part_sequence: c.part_sequence,
@@ -519,6 +642,7 @@ impl Snapshot {
                 kind: c.kind,
                 unit: c.unit,
                 outcome: c.outcome,
+                limits: c.limits,
             });
         }
         for col in columns.values_mut() {
@@ -526,6 +650,13 @@ impl Snapshot {
             // Their lexical order is the order of the 16 UUID bytes.
             col.entries.sort_unstable_by(|a, b| a.key.cmp(&b.key).then_with(|| a.record.cmp(&b.record)));
             col.excluded.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+            col.read_limits();
+            let mut places = left_out.remove(col.characteristic.as_str()).unwrap_or_default();
+            places.sort_unstable();
+            for (key, record) in places {
+                let place = col.entries.partition_point(|e| (e.key, e.record.as_str()) < (key, record));
+                col.gaps.push(u32::try_from(place).map_err(|_| DataError::TooLarge)?);
+            }
         }
         let mut result = Materialised {
             def_digest: def.digest().map_err(DataError::Definition)?,
@@ -535,6 +666,7 @@ impl Snapshot {
             sources: selected.source.heads.clone(),
             without_stage: selected.without_stage(),
             catalog_snapshot: selected.snapshot,
+            user_exclusions: def.user_exclusions.iter().map(|e| (e.record.clone(), e.clone())).collect(),
         };
         result.digest = Digest::from_bytes(digest(&result.content()).map_err(|_| DataError::BadDigest)?.0);
         Ok(result)

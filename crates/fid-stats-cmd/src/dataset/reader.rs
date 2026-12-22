@@ -29,6 +29,7 @@ impl DataSetReader for Reader<'_> {
                     .iter()
                     .map(|e| Entry { record: e.record.clone(), piece: e.piece.clone(), value: e.value })
                     .collect(),
+                gaps: c.gaps.clone(),
             })
             .collect();
         Ok(DataSet { digest: self.data.digest, chars })

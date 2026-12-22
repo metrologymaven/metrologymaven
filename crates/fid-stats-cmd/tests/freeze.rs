@@ -55,7 +55,7 @@ impl DataSetReader for Reader {
         let bytes: Vec<_> = entries.iter().flat_map(|e| e.value.to_be_bytes()).collect();
         Ok(DataSet {
             digest: Digest::from_bytes(digest_bytes(&bytes).0),
-            chars: vec![CharData { characteristic: "C1".into(), unit: "mm".into(), entries }],
+            chars: vec![CharData { characteristic: "C1".into(), unit: "mm".into(), entries, gaps: vec![] }],
         })
     }
 }

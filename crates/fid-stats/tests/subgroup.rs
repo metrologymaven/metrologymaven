@@ -2,9 +2,10 @@
 
 use fid_num::rng::{Address, Cursor};
 use fid_stats::{
-    subgroup, StatsError,
+    subgroup, subgroup_stats, subgroup_with_gaps, StatsError,
     SubgroupExclusion::{IncompleteSubgroup, OversizedSubgroup},
     SubgroupMode::{ByPiece, FixedSize, Individuals},
+    Subgrouping,
 };
 
 #[test]
@@ -104,5 +105,37 @@ fn seeded_partitions_cover_every_entry_exactly_once() -> Result<(), StatsError> 
         indices.sort_unstable();
         assert_eq!(indices, (0..count).collect::<Vec<_>>(), "case {case} {mode:?}");
     }
+    Ok(())
+}
+
+/// D-097. Reading 3 of 15 is excluded: its block is left out, and the later ones keep their members.
+#[test]
+fn an_excluded_reading_takes_its_own_block_and_no_other() -> Result<(), StatsError> {
+    let partition = subgroup_with_gaps(&[(); 14], &[2], FixedSize(5))?;
+    assert_eq!(partition.groups, [vec![4, 5, 6, 7, 8], vec![9, 10, 11, 12, 13]]);
+    assert_eq!(partition.excluded, [(vec![0, 1, 2, 3], IncompleteSubgroup)]);
+    // A whole block, the first reading, the last one and one behind the short tail.
+    let partition = subgroup_with_gaps(&[(); 7], &[0, 2, 2, 2, 7], FixedSize(3))?;
+    assert_eq!(partition.groups, [vec![2, 3, 4]]);
+    assert_eq!(partition.excluded, [(vec![0, 1], IncompleteSubgroup), (vec![5, 6], IncompleteSubgroup)]);
+    for gaps in [&[3, 2][..], &[8]] {
+        assert_eq!(subgroup_with_gaps(&[(); 7], gaps, FixedSize(3)), Err(StatsError::InvalidSubgrouping));
+    }
+    Ok(())
+}
+
+/// D-097. No moving range spans an excluded reading.
+#[test]
+fn a_moving_range_needs_two_readings_in_succession() -> Result<(), StatsError> {
+    let groups = subgroup_with_gaps(&[(); 5], &[2, 5], Individuals)?;
+    let stats = subgroup_stats(&[1., 2., 100., 103., 101.], &groups)?;
+    assert_eq!(stats.moving_ranges(), [1., 3., 2.]);
+    assert_eq!(stats.moving_range_ends(), [1, 3, 4]);
+    assert_eq!(stats.mrbar(), Some(2.));
+    let apart = subgroup_stats(&[1., 2.], &subgroup_with_gaps(&[(); 2], &[1], Individuals)?)?;
+    assert!(apart.moving_ranges().is_empty() && apart.mrbar().is_none());
+    // The statistics follow the gaps, so a partition without them does not pass for one with them.
+    let shifted = Subgrouping { gaps: vec![], ..subgroup_with_gaps(&[(); 9], &[2], FixedSize(5))? };
+    assert_eq!(subgroup_stats(&[0.; 9], &shifted), Err(StatsError::InvalidSubgrouping));
     Ok(())
 }

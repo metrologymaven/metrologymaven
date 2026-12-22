@@ -32,7 +32,7 @@ impl DataSetReader for Reader {
             .collect();
         Ok(DataSet {
             digest: Digest::from_bytes([0x42; 32]),
-            chars: vec![CharData { characteristic: "C1".into(), unit: "mm".into(), entries }],
+            chars: vec![CharData { characteristic: "C1".into(), unit: "mm".into(), gaps: vec![], entries }],
         })
     }
 }
@@ -64,6 +64,8 @@ fn ac1_ac6_same_canonical_response_and_pinned_result_digest() {
     // the 25 consecutive index groups, the reader digest and the 0.0.1 kernel provenance.
     // Python binary64 100 +/- 0.577 * 4 gives 97.69200000000001 and 102.30799999999999.
     // Rounding either endpoint to three decimals before hashing changes the digest.
+    // Version 2 of the algorithm (D-097) changes nothing here but its own name: with the old name the
+    // digest is still d7f250f070d45e2727ebd8c3e09c3c02fd31a8a74722f0b17b8405803faddcb7.
     // Check the actual package version separately so a workspace version bump is harmless.
     let CValue::Obj(mut record) = parse(&bytes).unwrap() else { panic!("expected object") };
     assert_eq!(
@@ -73,7 +75,7 @@ fn ac1_ac6_same_canonical_response_and_pinned_result_digest() {
     let canonical = fid_canon::to_canonical_bytes(&CValue::Obj(record)).unwrap();
     assert_eq!(
         digest_bytes(&canonical).to_string(),
-        "sha256:d7f250f070d45e2727ebd8c3e09c3c02fd31a8a74722f0b17b8405803faddcb7",
+        "sha256:ed42310bbe0e1bfefb733d27cc72f5c7bdbf90918d36f0be8a4bc173e752fbf1",
         "{}",
         String::from_utf8_lossy(&canonical)
     );

@@ -36,6 +36,7 @@ mod reads;
 mod refdata;
 pub mod scan;
 mod sources;
+mod statistics;
 pub mod uncertainty;
 mod views;
 

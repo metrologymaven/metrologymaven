@@ -1,0 +1,86 @@
+//! The `fid` program as a user runs it: a process for each step, on a computer of its own. The
+//! approved folders are a machine setting that no variable or flag can move, so the program runs in
+//! a mount namespace in which `/etc` is a temporary folder (see `first_project.rs`).
+#![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use super::temp_dir;
+use fid_canon::CValue;
+use fid_surface::Envelope;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+/// Has the folders `work` (approved for export, as `root:work/`) and `in` (for import, `root:src/`).
+pub struct Computer {
+    pub base: PathBuf,
+    unshare: &'static [&'static str],
+}
+
+fn namespace() -> &'static [&'static str] {
+    let options: [&[&str]; 2] = [&["-m"], &["-r", "-m"]];
+    let works = |o: &&&[&str]| {
+        let mount = ["sh", "-c", "mount --bind /tmp /mnt"];
+        let ran = Command::new("unshare").args(**o).args(mount).stderr(Stdio::null()).status();
+        ran.is_ok_and(|s| s.success())
+    };
+    options.iter().find(works).copied().expect("this test needs a mount namespace (`unshare -rm`)")
+}
+
+impl Computer {
+    pub fn new(name: &str) -> Computer {
+        let base = temp_dir(name);
+        for folder in ["etc/fiducial", "home", "work", "in"] {
+            std::fs::create_dir_all(base.join(folder)).unwrap();
+        }
+        let root = |id: &str, kind: &str, folder: &str| {
+            format!(r#"{{"id":"{id}","kind":"{kind}","path":"{}"}}"#, base.join(folder).display())
+        };
+        let roots = [root("work", "export", "work"), root("src", "import", "in")].join(",");
+        let text = format!(r#"{{"format":"fid-settings/1","values":{{"bus.fs_roots":[{roots}]}}}}"#);
+        std::fs::write(base.join("etc/fiducial/settings.json"), text).unwrap();
+        Computer { base, unshare: namespace() }
+    }
+
+    /// One `fid` process on the project `root:work/p`: its exit code and its answer.
+    pub fn try_fid(&self, args: &[&str]) -> (i32, Envelope) {
+        let out = Command::new("unshare")
+            .args(self.unshare)
+            .args(["sh", "-c", r#"mount --bind "$0" /etc && exec "$@""#])
+            .arg(self.base.join("etc"))
+            .arg(env!("CARGO_BIN_EXE_fid"))
+            .args(args)
+            .arg("--json")
+            .env_remove("XDG_CONFIG_HOME")
+            .env("HOME", self.base.join("home"))
+            .env("FID_PROJECT", "root:work/p")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        let envelope = Envelope::decode(text.trim_end().as_bytes())
+            .unwrap_or_else(|e| panic!("{args:?}: {e:?}\n{text}\n{}", String::from_utf8_lossy(&out.stderr)));
+        (out.status.code().unwrap(), envelope)
+    }
+
+    /// The result of a step that must succeed.
+    pub fn fid(&self, args: &[&str]) -> CValue {
+        let (code, envelope) = self.try_fid(args);
+        assert_eq!(code, 0, "{args:?}: {envelope:?}");
+        envelope.result.unwrap_or(CValue::Null)
+    }
+
+    /// The project `root:work/p`.
+    pub fn create_project(&self) {
+        let (code, made) = self.try_fid(&["project", "create-project", "--target", "root:work/p", "--label", "P"]);
+        assert_eq!(code, 0, "{made:?}");
+    }
+
+    pub fn write(&self, name: &str, text: &str) {
+        std::fs::write(self.base.join("in").join(name), text).unwrap();
+    }
+}
+
+impl Drop for Computer {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.base);
+    }
+}

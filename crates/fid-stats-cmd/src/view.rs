@@ -1,6 +1,6 @@
 //! RPT.STATS.DASH.OPEN. The definition contains no results. A single materialisation
 //! feeds every tile, including those using a different display order.
-use crate::analysis::{compute_capability, compute_summary, CapabilityIndex, Within};
+use crate::analysis::{compute_capability, compute_summary, CapabilityIndex, Stability, Within};
 use crate::chart::{build_chart, series_json, ChartKind};
 use crate::control::{build_control_chart, control_value};
 use crate::dashboard::{Dashboard, Tile, TileParams};
@@ -80,6 +80,15 @@ fn basis(r: &CapabilityIndex<'_>) -> TileResult<CValue> {
         ("n".into(), count(r.records.used.len() as u64)?),
         ("n_within".into(), count(r.within_records.used.len() as u64)?),
         ("excluded".into(), count(r.records.excluded.len() as u64)?),
+        (
+            "stability".into(),
+            text(match r.stability {
+                Stability::NotChecked(_) => "NOT_CHECKED",
+                Stability::Checked { beyond: 0, .. } => "NO_SIGNAL",
+                Stability::Checked { .. } => "SIGNALS",
+            }),
+        ),
+        ("uncertainty".into(), text("NOT_EVALUATED")),
     ]);
     if let Within::Pair(pair) = &r.within {
         fields.insert("estimator".into(), text(pair.estimator.as_str()));
@@ -106,29 +115,35 @@ fn common_status(rows: &[CValue]) -> Option<&'static str> {
             common = Some(status);
         }
     }
-    [SHORT, "NO_TOLERANCE", "NOT_APPLICABLE", "UNDEFINED_ZERO_SPREAD"].into_iter().find(|&s| common == Some(s))
+    [SHORT, "NO_TOLERANCE", "LIMITS_DIFFER", "LIMITS_INVALID", "NOT_APPLICABLE", "UNDEFINED_ZERO_SPREAD"]
+        .into_iter()
+        .find(|&s| common == Some(s))
 }
 
 fn outcomes(column: &Column) -> TileResult<CValue> {
     let mut conforms = 0;
     let mut nonconforms = 0;
     let mut indeterminate = 0;
+    let mut undecidable = 0;
     for entry in &column.entries {
         match entry.outcome.as_str() {
             "CONFORMS" => conforms += 1,
             "NONCONFORMS" => nonconforms += 1,
             "INDETERMINATE" => indeterminate += 1,
+            // Values that nobody has judged stay in the data set.
+            "NOT_DECIDABLE" => undecidable += 1,
             _ => return Err("stats.dataset_invalid"),
         }
     }
-    let undecidable = column.excluded.iter().filter(|(_, reason)| *reason == ExclusionReason::NotDecidable).count();
+    let excluded = column.excluded.iter().filter(|(_, reason)| *reason == ExclusionReason::NotDecidable).count();
+    undecidable += excluded as u64;
     Ok(row(
         &column.characteristic,
         obj([
             ("CONFORMS", count(conforms)?),
             ("NONCONFORMS", count(nonconforms)?),
             ("INDETERMINATE", count(indeterminate)?),
-            ("NOT_DECIDABLE", count(undecidable as u64)?),
+            ("NOT_DECIDABLE", count(undecidable)?),
         ]),
     ))
 }
@@ -158,7 +173,9 @@ fn select<'a>(data: &'a Materialised, tile: &Tile) -> TileResult<Cow<'a, Materia
                 entry.key = match order {
                     OrderKey::RunTime => (entry.run_time.ok_or(missing)?, 0),
                     OrderKey::PartSequence => (entry.part_sequence.ok_or(missing)?, 0),
-                    OrderKey::Stage => (entry.stage_position.ok_or(missing)?, entry.run_time.ok_or(missing)?),
+                    OrderKey::Stage => {
+                        (entry.stage_position.ok_or(missing)?, entry.run_time.or(entry.part_sequence).ok_or(missing)?)
+                    }
                 };
             }
             col.entries.sort_unstable_by(|a, b| a.key.cmp(&b.key).then_with(|| a.record.cmp(&b.record)));
@@ -172,6 +189,7 @@ fn select<'a>(data: &'a Materialised, tile: &Tile) -> TileResult<Cow<'a, Materia
         digest: data.digest,
         def_digest: data.def_digest,
         without_stage: data.without_stage.clone(),
+        user_exclusions: data.user_exclusions.clone(),
     }))
 }
 
@@ -231,13 +249,14 @@ fn evaluate(
                 .map_err(|e| e.code())?;
             for r in indices {
                 let basis = basis(&r)?;
+                let none = r.refusal().unwrap_or("NO_TOLERANCE");
                 let [pp, ppk] = match r.overall {
                     Some(p) => [index(p.potential)?, index(p.centred)?],
-                    None => [no_number("NO_TOLERANCE"), no_number("NO_TOLERANCE")],
+                    None => [no_number(none), no_number(none)],
                 };
                 let [cp, cpk] = match r.within {
                     Within::Pair(p) => [index(p.potential)?, index(p.centred)?],
-                    Within::NoTolerance => [no_number("NO_TOLERANCE"), no_number("NO_TOLERANCE")],
+                    Within::NoTolerance => [no_number(none), no_number(none)],
                     Within::NotRequested => [no_number("NOT_REQUESTED"), no_number("NOT_REQUESTED")],
                 };
                 let cells = obj([("cp", cp), ("cpk", cpk), ("pp", pp), ("ppk", ppk)]);

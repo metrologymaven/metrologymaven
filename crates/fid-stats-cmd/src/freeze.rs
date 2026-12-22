@@ -184,13 +184,44 @@ impl FrozenStore {
             expect,
             record: Box::new(record.clone()),
         };
-        if let Some(previous) = supersedes.and_then(|old| self.records.get_mut(&old)) {
-            previous.active = false;
-        }
-        self.active.entry(request.chart.as_str()).or_default().insert(request.characteristic.to_owned(), id);
-        self.records.insert(id, record.clone());
+        self.activate(record.clone());
         self.journal.push(event);
         Ok(record)
+    }
+
+    fn activate(&mut self, record: FrozenLimits) {
+        if let Some(previous) = record.supersedes.and_then(|old| self.records.get_mut(&old)) {
+            previous.active = false;
+        }
+        let (chart, characteristic) = (record.limits.chart.as_str(), record.limits.characteristic.clone());
+        self.active.entry(chart).or_default().insert(characteristic, record.id);
+        self.records.insert(record.id, record);
+    }
+
+    /// Take a stored operation at its word: the numbers are those that were frozen, and no data set is
+    /// read. They must have the digest they were stored with, and follow from the operations before.
+    pub fn restore(&mut self, event: FreezeEvent) -> Result<(), FreezeError> {
+        match &event {
+            FreezeEvent::Freeze { record, .. } => {
+                check_principal(&record.frozen_by)?;
+                let superseded = self.active_limits(&record.limits.characteristic, record.limits.chart).map(|r| r.id);
+                if self.records.contains_key(&record.id)
+                    || superseded != record.supersedes
+                    || limits_digest(&record.limits)? != record.limits_digest
+                {
+                    return Err(FreezeError::Divergent);
+                }
+                self.activate(record.as_ref().clone());
+                self.journal.push(event);
+            }
+            FreezeEvent::Unfreeze { characteristic, chart, principal, .. } => {
+                self.unfreeze(characteristic, *chart, principal)?;
+                if self.journal.last() != Some(&event) {
+                    return Err(FreezeError::Divergent);
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn unfreeze(&mut self, characteristic: &str, chart: ChartType, principal: &str) -> Result<(), FreezeError> {

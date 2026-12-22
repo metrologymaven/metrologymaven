@@ -3,14 +3,14 @@
 //! follows Shewhart (1931), using the review status of the actual table row.
 
 use crate::{
-    constants, limits, subgroup, subgroup_stats, ChartType, LimitValues, ReviewStatus, SpcConstants, StatsError,
-    SubgroupExclusion, SubgroupMode,
+    constants, limits, subgroup_stats, subgroup_with_gaps, ChartType, LimitValues, ReviewStatus, SpcConstants,
+    StatsError, SubgroupExclusion, SubgroupMode,
 };
 use fid_types::Digest;
-use std::fmt;
+use std::{borrow::Cow, fmt};
 
 pub const COMPUTE_LIMITS: &str = "stats.compute_limits@1";
-pub const LIMITS_ALGORITHM_ID: &str = "stats.spc.limits@1.0.0";
+pub const LIMITS_ALGORITHM_ID: &str = "stats.spc.limits@2.0.0";
 /// Proposed minimum, awaiting expert review.
 pub const DEFAULT_MIN_SUBGROUPS: u32 = 20;
 
@@ -29,6 +29,8 @@ pub struct CharData {
     pub characteristic: String,
     pub unit: String,
     pub entries: Vec<Entry>,
+    /// The places of readings that a user excluded, as [`crate::subgroup_with_gaps`] takes them.
+    pub gaps: Vec<u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -80,8 +82,9 @@ pub struct ControlLimits {
     pub k_used: u32,
     pub values: LimitsOrInsufficient,
     pub constants: TableRef,
-    pub algorithm: &'static str,
-    pub kernel_version: &'static str,
+    /// Of the version that computed the limits, which for frozen ones can be an older one.
+    pub algorithm: Cow<'static, str>,
+    pub kernel_version: Cow<'static, str>,
     pub dataset_digest: Digest,
     pub subgroups_used: Vec<Vec<u32>>,
     pub subgroups_excluded: Vec<(Vec<u32>, SubgroupExclusion)>,
@@ -143,14 +146,18 @@ pub fn compute_limits(reader: &dyn DataSetReader, request: &ComputeLimits<'_>) -
         return Err(LimitError::NonFinite { record: entry.record.clone() });
     }
     let pieces: Vec<_> = column.entries.iter().map(|e| &e.piece).collect();
-    let groups = subgroup(&pieces, request.subgrouping)?;
+    let groups = subgroup_with_gaps(&pieces, &column.gaps, request.subgrouping)?;
     let k_used = u32::try_from(groups.groups.len()).map_err(|_| StatsError::TooManyPoints)?;
-    let values = if k_used < minimum || (n == 1 && k_used < 2) {
+    let values = if k_used < minimum {
         LimitsOrInsufficient::InsufficientData
     } else {
         let data: Vec<_> = column.entries.iter().map(|e| e.value).collect();
         let stats = subgroup_stats(&data, &groups)?;
-        LimitsOrInsufficient::Values(limits(&stats, request.chart, &k)?)
+        match limits(&stats, request.chart, &k) {
+            // Individuals with no two readings in succession have no moving range.
+            Err(StatsError::InsufficientData) => LimitsOrInsufficient::InsufficientData,
+            values => LimitsOrInsufficient::Values(values?),
+        }
     };
     Ok(ControlLimits {
         characteristic: column.characteristic,
@@ -160,8 +167,8 @@ pub fn compute_limits(reader: &dyn DataSetReader, request: &ComputeLimits<'_>) -
         k_used,
         values,
         constants: TableRef::from(&k),
-        algorithm: LIMITS_ALGORITHM_ID,
-        kernel_version: env!("CARGO_PKG_VERSION"),
+        algorithm: LIMITS_ALGORITHM_ID.into(),
+        kernel_version: env!("CARGO_PKG_VERSION").into(),
         dataset_digest: dataset.digest,
         subgroups_used: groups.groups,
         subgroups_excluded: groups.excluded,

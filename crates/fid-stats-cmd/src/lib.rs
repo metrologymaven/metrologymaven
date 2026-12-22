@@ -13,6 +13,7 @@ pub mod dispatch;
 pub mod freeze;
 pub mod invoke;
 mod registry;
+pub mod stored;
 pub mod view;
 
 pub use fid_stats::COMPUTE_LIMITS;

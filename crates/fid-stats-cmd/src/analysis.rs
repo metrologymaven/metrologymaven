@@ -2,15 +2,16 @@
 //! The two families have distinct populations. A short subgroup tail remains
 //! in the overall population and is excluded only from the within estimate.
 
-use crate::dataset::{with_lost, Column, Materialised};
+use crate::dataset::{with_lost, Column, LimitState, Materialised};
 use fid_canon::CValue;
 use fid_stats::{
-    capability, subgroup, subgroup_stats, summary, within_sigma, BadInput, EstimatorId, Family, IndexPair, IndexValue,
-    Stat, StatsError, SubgroupMode, SummaryValues, TableRef, DEFAULT_MIN_N, SUMMARY_ALGORITHM_ID,
+    capability, constants, default_rule_set, evaluate_rules, limits, subgroup_stats, subgroup_with_gaps, summary,
+    within_sigma, BadInput, ChartType, EstimatorId, Family, IndexPair, IndexValue, Stat, StatsError, SubgroupMode,
+    SummaryValues, TableRef, DEFAULT_MIN_N, DEFAULT_MIN_SUBGROUPS, DEFAULT_RULE_SET, SUMMARY_ALGORITHM_ID,
 };
 use fid_types::Digest;
 
-pub const CAPABILITY_ALGORITHM_ID: &str = "stats.cap.capability@1.0.0";
+pub const CAPABILITY_ALGORITHM_ID: &str = "stats.cap.capability@2.0.0";
 const KERNEL_VERSION: &str = env!("CARGO_PKG_VERSION");
 const OVERALL: &str = "overall_sd@1";
 
@@ -70,17 +71,79 @@ pub fn compute_summary(dataset: &Materialised) -> Result<Vec<StatSummary<'_>>, S
 #[derive(Debug, Clone, PartialEq)]
 pub enum Within {
     NotRequested,
+    /// The limits give no index. The status is that of [`CapabilityIndex::refusal`].
     NoTolerance,
     Pair(IndexPair),
 }
 
-/// Absence of the overall pair means the characteristic has no tolerance.
+/// What a control chart of the same values says about the process. An index describes the parts to
+/// come only while the process is stable, so every row says what was looked at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stability {
+    /// No chart could be judged, for the reason named.
+    NotChecked(&'static str),
+    /// The points of the chart, and how many of them lie beyond its limits. None is no proof.
+    Checked { chart: ChartType, points: u32, beyond: u32 },
+}
+
+/// Judge the subgroups that the within-subgroup estimate uses, or the single values without one,
+/// against limits from the same data.
+fn stability(
+    column: &Column,
+    values: &[f64],
+    request: Option<&(SubgroupMode, EstimatorId)>,
+) -> Result<Stability, StatsError> {
+    let (mode, chart) = match request {
+        None => (SubgroupMode::Individuals, ChartType::Imr),
+        Some((mode, id)) => match id.as_str() {
+            "mrbar_d2@1" => (*mode, ChartType::Imr),
+            "rbar_d2@1" => (*mode, ChartType::XbarR),
+            _ => (*mode, ChartType::XbarS),
+        },
+    };
+    let few = Stability::NotChecked("TOO_FEW_SUBGROUPS");
+    let pieces: Vec<_> = column.entries.iter().map(|e| &e.piece).collect();
+    let groups = subgroup_with_gaps(&pieces, &column.gaps, mode)?;
+    let points = u32::try_from(groups.groups.len()).map_err(|_| StatsError::TooManyPoints)?;
+    if points < DEFAULT_MIN_SUBGROUPS {
+        return Ok(few);
+    }
+    let stats = subgroup_stats(values, &groups)?;
+    let lines = match limits(&stats, chart, &constants(chart.constants_n(mode.size()?)?)?) {
+        Err(StatsError::InsufficientData) => return Ok(few),
+        lines => lines?,
+    };
+    if lines.location.check().is_err() || lines.dispersion.check().is_err() {
+        return Ok(Stability::NotChecked("ZERO_SPREAD"));
+    }
+    let spreads = match chart {
+        ChartType::Imr => stats.moving_ranges(),
+        ChartType::XbarR => stats.ranges(),
+        ChartType::XbarS => stats.sds(),
+    };
+    let rules = default_rule_set()?;
+    // Two panels, one point each per subgroup. A moving range ends at the later of its values.
+    let mut beyond = std::collections::BTreeSet::new();
+    for v in evaluate_rules(stats.means(), &lines.location, &rules)?.violations {
+        beyond.insert(v.index);
+    }
+    for v in evaluate_rules(spreads, &lines.dispersion, &rules)?.violations {
+        let ends = stats.moving_range_ends();
+        beyond.insert(ends.get(v.index as usize).copied().unwrap_or(v.index));
+    }
+    let beyond = u32::try_from(beyond.len()).map_err(|_| StatsError::TooManyPoints)?;
+    Ok(Stability::Checked { chart, points, beyond })
+}
+
+/// Absence of the overall pair means that the limits give no index: see [`Self::refusal`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct CapabilityIndex<'a> {
     pub characteristic: &'a str,
     pub unit: &'a str,
     pub lsl: Option<f64>,
     pub usl: Option<f64>,
+    pub limits: LimitState,
+    pub stability: Stability,
     pub min_n: u64,
     pub overall: Option<IndexPair>,
     pub within: Within,
@@ -108,6 +171,11 @@ pub(crate) fn validate(mode: SubgroupMode, estimator: &EstimatorId) -> Result<()
 }
 
 impl<'a> CapabilityIndex<'a> {
+    /// The status in place of every index, when the characteristic has no limits to compute one from.
+    pub fn refusal(&self) -> Option<&'static str> {
+        self.limits.refusal().or((self.lsl.is_none() && self.usl.is_none()).then_some("NO_TOLERANCE"))
+    }
+
     fn pair(
         &self,
         family: Family,
@@ -118,10 +186,10 @@ impl<'a> CapabilityIndex<'a> {
         // The kernel validates the limits and applies its count gate before
         // computing any index. Empty and singleton populations always hit
         // that gate. Their unused numeric arguments never enter a result.
-        let (mean, spread) = match moments {
-            Some(pair) => pair,
-            None if n < self.min_n => (0.0, 0.0),
-            None => return Err(StatsError::InsufficientData),
+        let (n, (mean, spread)) = match moments {
+            Some(pair) => (n, pair),
+            // Enough values, but none of them gives a spread.
+            None => (0, (0.0, 0.0)),
         };
         capability(mean, spread, n, self.lsl, self.usl, self.min_n, family, id)
     }
@@ -134,7 +202,7 @@ impl<'a> CapabilityIndex<'a> {
         estimator: EstimatorId,
     ) -> Result<(), StatsError> {
         let pieces: Vec<_> = column.entries.iter().map(|e| &e.piece).collect();
-        let groups = subgroup(&pieces, mode)?;
+        let groups = subgroup_with_gaps(&pieces, &column.gaps, mode)?;
         let mut excluded = vec![None; values.len()];
         for (indices, reason) in &groups.excluded {
             for &index in indices {
@@ -152,9 +220,15 @@ impl<'a> CapabilityIndex<'a> {
         let n = records.used.len() as u64;
         let moments = if n >= 2 {
             let stats = subgroup_stats(values, &groups)?;
-            let estimate = within_sigma(&stats, estimator.clone())?;
-            self.constants = estimate.constants;
-            Some((stats.grand_mean(), estimate.sigma))
+            match within_sigma(&stats, estimator.clone()) {
+                // Individuals with no two readings in succession have no moving range.
+                Err(StatsError::InsufficientData) => None,
+                estimate => {
+                    let estimate = estimate?;
+                    self.constants = estimate.constants;
+                    Some((stats.grand_mean(), estimate.sigma))
+                }
+            }
         } else {
             None
         };
@@ -189,6 +263,8 @@ pub fn compute_capability(
             unit: &c.unit,
             lsl: c.lsl,
             usl: c.usl,
+            limits: c.limits,
+            stability: stability(c, &values, request.as_ref())?,
             min_n,
             overall: None,
             within: Within::NotRequested,
@@ -199,7 +275,7 @@ pub fn compute_capability(
             kernel_version: KERNEL_VERSION,
             dataset_digest: dataset.digest,
         };
-        if c.lsl.is_none() && c.usl.is_none() {
+        if row.refusal().is_some() {
             row.within = Within::NoTolerance;
         } else {
             let moments = match (stats.mean, stats.std_dev) {
@@ -228,8 +304,8 @@ fn used(records: &Records<'_>) -> CValue {
     CValue::Arr(records.used.iter().map(|id| text(id)).collect())
 }
 
-fn excluded(records: &Records<'_>) -> CValue {
-    CValue::Arr(records.excluded.iter().map(|(id, r)| obj([("record", text(id)), ("reason", text(r))])).collect())
+fn excluded(dataset: &Materialised, records: &Records<'_>) -> CValue {
+    dataset.excluded_json(records.excluded.iter().copied())
 }
 
 fn stat(value: Stat) -> CValue {
@@ -253,7 +329,7 @@ pub fn summary_json(dataset: &Materialised) -> Result<CValue, StatsError> {
                 ("range", stat(r.values.range)),
                 ("std_dev", stat(r.values.std_dev)),
                 ("used", used(&r.records)),
-                ("excluded", excluded(&r.records)),
+                ("excluded", excluded(dataset, &r.records)),
                 ("dataset_digest", text(r.dataset_digest.as_str())),
                 ("algorithm", text(r.algorithm)),
                 ("kernel_version", text(r.kernel_version)),
@@ -272,15 +348,35 @@ fn index(v: IndexValue) -> CValue {
     }
 }
 
-fn capability_row(r: CapabilityIndex<'_>) -> CValue {
+fn stability_json(s: Stability) -> CValue {
+    let (status, reason, chart, points, beyond) = match s {
+        Stability::NotChecked(reason) => ("NOT_CHECKED", text(reason), CValue::Null, 0, 0),
+        Stability::Checked { chart, points, beyond } => {
+            let status = if beyond == 0 { "NO_SIGNAL" } else { "SIGNALS" };
+            (status, CValue::Null, text(chart.as_str()), points, beyond)
+        }
+    };
+    obj([
+        ("status", text(status)),
+        ("reason", reason),
+        ("chart", chart),
+        ("rule_set", text(&format!("{}@{}", DEFAULT_RULE_SET.0, DEFAULT_RULE_SET.1))),
+        ("points", CValue::Num(f64::from(points))),
+        ("points_beyond_limits", CValue::Num(f64::from(beyond))),
+    ])
+}
+
+fn capability_row(dataset: &Materialised, r: CapabilityIndex<'_>) -> CValue {
+    let refusal = r.refusal().unwrap_or("NO_TOLERANCE");
+    let none = || text(refusal);
     let (pp, ppk, side, status) = match r.overall {
         Some(p) => (index(p.potential), index(p.centred), text(p.side.as_str()), "OK"),
-        None => (text("NO_TOLERANCE"), text("NO_TOLERANCE"), CValue::Null, "NO_TOLERANCE"),
+        None => (none(), none(), CValue::Null, refusal),
     };
     let (cp, cpk, estimator) = match r.within {
         Within::Pair(c) => (index(c.potential), index(c.centred), text(c.estimator.as_str())),
         Within::NotRequested => (text("NOT_REQUESTED"), text("NOT_REQUESTED"), CValue::Null),
-        Within::NoTolerance => (text("NO_TOLERANCE"), text("NO_TOLERANCE"), CValue::Null),
+        Within::NoTolerance => (none(), none(), CValue::Null),
     };
     let constants = r.constants.map_or(CValue::Null, |k| {
         obj([("id", text(k.id)), ("version", text(k.version)), ("status", text(k.status.as_str()))])
@@ -291,20 +387,29 @@ fn capability_row(r: CapabilityIndex<'_>) -> CValue {
         ("status", text(status)),
         ("lsl", r.lsl.map_or(CValue::Null, CValue::Num)),
         ("usl", r.usl.map_or(CValue::Null, CValue::Num)),
+        (
+            "limits_stated",
+            match r.limits {
+                LimitState::Rows(rows) => CValue::Num(f64::from(rows)),
+                _ => CValue::Null,
+            },
+        ),
         ("side", side),
+        ("stability", stability_json(r.stability)),
+        ("uncertainty", text("NOT_EVALUATED")),
         ("min_n", CValue::Num(r.min_n as f64)),
         ("n", CValue::Num(r.records.used.len() as f64)),
         ("pp", pp),
         ("ppk", ppk),
         ("overall_estimator", text(OVERALL)),
         ("used", used(&r.records)),
-        ("excluded", excluded(&r.records)),
+        ("excluded", excluded(dataset, &r.records)),
         ("within_n", CValue::Num(r.within_records.used.len() as f64)),
         ("cp", cp),
         ("cpk", cpk),
         ("within_estimator", estimator),
         ("within_used", used(&r.within_records)),
-        ("within_excluded", excluded(&r.within_records)),
+        ("within_excluded", excluded(dataset, &r.within_records)),
         ("constants", constants),
         ("dataset_digest", text(r.dataset_digest.as_str())),
         ("algorithm", text(r.algorithm)),
@@ -318,6 +423,7 @@ pub fn capability_json(
     estimator: Option<EstimatorId>,
     min_n: Option<u64>,
 ) -> Result<CValue, StatsError> {
-    let rows = compute_capability(dataset, subgrouping, estimator, min_n)?.into_iter().map(capability_row).collect();
+    let rows = compute_capability(dataset, subgrouping, estimator, min_n)?;
+    let rows = rows.into_iter().map(|r| capability_row(dataset, r)).collect();
     Ok(with_lost(obj([("indices", CValue::Arr(rows))]), &dataset.without_stage))
 }

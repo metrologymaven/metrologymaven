@@ -12,13 +12,13 @@ use fid_chart_series::{
     ReviewStatus, SeriesKind, SeriesStatus, Unit, UnverifiedRef, MAX_EXCLUDED, MAX_POINTS,
 };
 use fid_stats::{
-    constants, default_rule_set, evaluate_rules, limits, shipped_rule_set, subgroup, subgroup_stats, ChartType,
-    ComputeLimits, LimitsOrInsufficient, Lines, RuleSet, RuleViolation, RulesetReason, StatsError, SubgroupMode,
-    Subgrouping, TableRef, DEFAULT_MIN_SUBGROUPS, SHIPPED_RULE_SETS,
+    constants, default_rule_set, evaluate_rules, limits, shipped_rule_set, subgroup_stats, subgroup_with_gaps,
+    ChartType, ComputeLimits, LimitsOrInsufficient, Lines, RuleSet, RuleViolation, RulesetReason, StatsError,
+    SubgroupMode, Subgrouping, TableRef, DEFAULT_MIN_SUBGROUPS, SHIPPED_RULE_SETS,
 };
 use std::fmt;
 
-pub const CHART_ALGORITHM: &str = "stats.spc.chart@1.0.0";
+pub const CHART_ALGORITHM: &str = "stats.spc.chart@2.0.0";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ControlError {
@@ -115,6 +115,8 @@ impl Panels<'_> {
         &self,
         kind: SeriesKind,
         values: &[f64],
+        // The observation at which each moving range ends.
+        ends: Option<&[u32]>,
         lines: Option<Lines>,
         rules: &RuleSet,
         violations: &mut Vec<(SeriesKind, RuleViolation)>,
@@ -123,7 +125,10 @@ impl Panels<'_> {
         for (index, &y) in values.iter().enumerate() {
             // MR(1,2) aligns with observation 2. A range has two sources and
             // a fixed subgroup may span pieces, so neither names one record.
-            let ordinal = index + usize::from(kind == SeriesKind::ControlMr);
+            let ordinal = match ends {
+                Some(ends) => *ends.get(index).ok_or(StatsError::InvalidSubgrouping)? as usize,
+                None => index,
+            };
             let (record, piece) = match self.groups.mode {
                 SubgroupMode::FixedSize(_) => (None, None),
                 SubgroupMode::Individuals if kind == SeriesKind::ControlMr => (None, None),
@@ -236,7 +241,7 @@ pub fn build_control_chart(
         return Err(StatsError::TooManyPoints.into());
     }
     let pieces: Vec<_> = column.entries.iter().map(|e| &e.piece).collect();
-    let groups = subgroup(&pieces, req.subgrouping)?;
+    let groups = subgroup_with_gaps(&pieces, &column.gaps, req.subgrouping)?;
     if groups.groups.len() > MAX_POINTS {
         return Err(StatsError::TooManyPoints.into());
     }
@@ -256,7 +261,11 @@ pub fn build_control_chart(
         let k = constants(row_n)?;
         let used = groups.groups.len();
         let lines = match &stats {
-            Some(s) if used >= minimum as usize && (n > 1 || used >= 2) => Some(limits(s, req.chart, &k)?),
+            Some(s) if used >= minimum as usize => match limits(s, req.chart, &k) {
+                // Individuals with no two readings in succession have no moving range.
+                Err(StatsError::InsufficientData) => None,
+                lines => Some(lines?),
+            },
             _ => None,
         };
         (TableRef::from(&k), lines)
@@ -296,11 +305,18 @@ pub fn build_control_chart(
             ChartType::Imr => s.moving_ranges(),
         })
         .unwrap_or_default();
+    let ends = stats.as_ref().filter(|_| req.chart == ChartType::Imr).map(|s| s.moving_range_ends());
     let mut violations = Vec::new();
     let location =
-        panels.series(location_kind, centres, lines.map(|v| v.location), &location_rules, &mut violations)?;
-    let dispersion =
-        panels.series(dispersion_kind, spreads, lines.map(|v| v.dispersion), &dispersion_rules, &mut violations)?;
+        panels.series(location_kind, centres, None, lines.map(|v| v.location), &location_rules, &mut violations)?;
+    let dispersion = panels.series(
+        dispersion_kind,
+        spreads,
+        ends,
+        lines.map(|v| v.dispersion),
+        &dispersion_rules,
+        &mut violations,
+    )?;
     Ok(ControlChart { location, dispersion, violations })
 }
 
