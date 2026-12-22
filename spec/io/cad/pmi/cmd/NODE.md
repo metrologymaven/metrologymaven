@@ -18,7 +18,7 @@ determinism: D1
 cli: [fid import cad-pmi]
 mcp: [import_cad_pmi]
 journal: [import.cad_pmi@1]
-updated: 2026-11-17
+updated: 2026-12-22
 ---
 
 # IO.CAD.PMI.CMD: PMI import command and report
@@ -46,6 +46,8 @@ The user-facing `import.cad_pmi@1` command. Given a STEP source it imports geome
 - **REQ-IO.CAD.PMI.CMD-003** The `PmiImportReport` shall list every PMI item from the graph exactly once with outcome `mapped`, `graphic_only` or `unsupported`, so that the sum of outcomes equals the graph's item count.
 - **REQ-IO.CAD.PMI.CMD-004** Items classified `graphic_only` shall create no QIF characteristic.
 - **REQ-IO.CAD.PMI.CMD-005** For each NIST MBE PMI test model entry in the STEP-PMI corpus manifest, the report's mapped characteristic list shall be comparable entry by entry with the manifest's expected list, and the import shall not fail on any such model [unverified: availability and licence of the models].
+- **REQ-IO.CAD.PMI.CMD-006** If a tolerance value is larger than the part, or smaller than one millionth of its extent, then the report shall warn with the value, its unit and the extent of the part, and the value shall stay as the file has it.
+- **REQ-IO.CAD.PMI.CMD-007** Where the caller states a unit for the tolerance values, the command shall use it instead of the unit in the file and record both units and that the caller stated it.
 
 ## Acceptance criteria
 
@@ -75,6 +77,8 @@ Fixtures of sibling leaves under `fixtures/io/cad/pmi/`; `corpus/step-pmi.toml` 
 > In crate `fid-io-cad`, implement `import.cad_pmi@1` (W2; CLI `fid import cad-pmi`; MCP `import_cad_pmi`). With `source`: run the STEP import library entry and PMI reading in the CAD worker, then map datums, tolerances, dimensions and the proposed spec context with `fid-io-pmi`, and commit geometry + QIF MBD entities in one transaction (one journal event). With `cad_import`: load the stored blob and `StepEntityMap` (else `cad_import_not_found`), read PMI in the worker, link to existing faces. Return `PmiImportReport` listing every graph item once as `mapped`/`graphic_only`/`unsupported`; graphic-only creates nothing. Add `corpus/step-pmi.toml` entries for NIST MBE PMI models with project-written expected lists. CONSTITUTION §8 and C5 (context only `proposed`). Tests AC-1..AC-6.
 
 ## Open questions
+
+- 2026-12-22: REQ-006 and REQ-007 answer an exporter that writes 0.05 mm as 0.05 m (`fixtures/io/cad/pmi/occt/README.md`). The lower bound of REQ-006 is a choice [unverified]. Their acceptance criteria are written before this leaf is built.
 
 - None beyond the parent's.
 
