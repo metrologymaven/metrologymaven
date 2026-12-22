@@ -41,7 +41,7 @@ updated: 2026-12-22
 - **REQ-CORE.PRJ.TREE.VALUE-004** If the ID is not that of an element or the stage is not a live stage of the project, then the command shall return `not_found`.
 - **REQ-CORE.PRJ.TREE.VALUE-005** If the element has no value in the stage, then the command shall be refused with a message that says so.
 - **REQ-CORE.PRJ.TREE.VALUE-006** When the element was imported, the result shall have the name, the format and the digest of the file, and the row or the line of the value in the file if the import kept it.
-- **REQ-CORE.PRJ.TREE.VALUE-007** When the value is in a frame with a scale, the result shall say how many metres one unit of its coordinates is.
+- **REQ-CORE.PRJ.TREE.VALUE-007** When the value is in a frame with a scale, the result shall say how many metres one unit of its coordinates is, or, for a value that is not current, that this is not known.
 
 ## Acceptance criteria
 
@@ -52,7 +52,9 @@ updated: 2026-12-22
 - **AC-5** Given a project that is open for reading only, then the command works, and the journal has no new entry.
 - **AC-6** Given an outdated slot, then the result says `outdated`; and given a digest whose value the state does not hold, or holds as something else than a value, then the command is refused with the digest.
 - **AC-7** Given a table of results of which one row was left out, when a later result is shown, then the answer has its value and unit as written, the name and digest of the file, and its true row or line or the number of the reading, never a wrong row.
-- **AC-8** (error path) Given an imported mesh, then the command is refused with a message that says that a mesh cannot be shown.
+- **AC-8** (error path) Given an imported mesh, then the command is refused with a message that says that a mesh cannot be shown. The same holds for a mesh that was placed in a frame.
+- **AC-9** Given a point set in a frame with a scale, when the frame gets another scale, then the outdated value is shown without a factor and without mm, not with the new scale.
+- **AC-10** Given the result schemas of the commands that make values, then every length and angle that they declare is declared in the schema of the shown value too.
 
 ## Design
 
