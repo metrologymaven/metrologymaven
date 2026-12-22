@@ -79,7 +79,8 @@ pub(crate) fn params(cmd: &CliCommand, major: &CliMajor, schema: &CValue) -> Str
 }
 
 /// The flags that every command takes.
-const OPTIONS: &str = "    --project <handle>  the project, such as root:work/housing; else the variable FID_PROJECT names it
+const OPTIONS: &str =
+    "    --project <handle>  the project, such as root:work/housing; else the variable FID_PROJECT names it
     --json              print the whole answer as one line of JSON
     --dry-run           show what the command would do, and write nothing
     --confirm-human     ask the person at this computer to confirm the command, for what only a person may do

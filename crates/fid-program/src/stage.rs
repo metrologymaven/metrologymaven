@@ -282,11 +282,6 @@ pub fn is_known(command: &str) -> bool {
         || [&CONDITIONAL[..], &ALLOWED].iter().any(|list| list.contains(&command))
 }
 
-/// Whether no program may hold the command `id`, named without its major.
-pub fn is_never(id: &str) -> bool {
-    NEVER.contains(&id)
-}
-
 /// An argument as far as it is known.
 #[derive(Debug, Clone, Copy)]
 pub enum Given<'a> {
