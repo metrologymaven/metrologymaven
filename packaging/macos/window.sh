@@ -22,6 +22,16 @@ plutil -lint "$app/Contents/Info.plist"
 [ -s "$app/Contents/Resources/$(plutil -extract CFBundleIconFile raw "$app/Contents/Info.plist").icns" ]
 echo "installed: $(du -sh "$app" | cut -f1) $name"
 
+exe="$app/Contents/MacOS/$program"
+# A program that has no start screen says itself that it needs a project; a click opens nothing then. Only
+# installing and removing is tried, and the result says so.
+if "$exe" --help 2>&1 | grep -qF "usage: $program <root:"; then
+    echo "::warning title=window not on this base yet::$program asks for a project and has no start screen"
+    rm -r "$app"
+    echo "window.sh: $package installed and removed; its window was not tried"
+    exit 0
+fi
+
 # As a click starts it.
 open "$app"
 tries=0
@@ -41,26 +51,21 @@ pgrep -xq "$program" || {
 echo "$name: started by a click, still running after 10 s"
 pkill -x "$program"
 
-exe="$app/Contents/MacOS/$program"
-if "$exe" --help 2>&1 | grep -q -e --exit-after-first-frame; then
-    for _ in 1 2 3 4 5; do
-        "$exe" --exit-after-first-frame >"$mount.txt" &
-        run=$!
-        n=0
-        while kill -0 $run 2>/dev/null; do
-            n=$((n + 1))
-            [ $n -lt 60 ] || {
-                kill $run
-                echo "window.sh: no first picture within a minute" >&2
-                exit 1
-            }
-            sleep 1
-        done
-        wait $run
-        grep '^first frame after [0-9]* ms' "$mount.txt"
+for _ in 1 2 3 4 5; do
+    "$exe" --exit-after-first-frame >"$mount.txt" &
+    run=$!
+    n=0
+    while kill -0 $run 2>/dev/null; do
+        n=$((n + 1))
+        [ $n -lt 60 ] || {
+            kill $run
+            echo "window.sh: no first picture within a minute" >&2
+            exit 1
+        }
+        sleep 1
     done
-else
-    echo "the program cannot say when the first picture is there"
-fi
+    wait $run
+    grep '^first frame after [0-9]* ms' "$mount.txt"
+done
 rm -r "$app"
 echo "window.sh: $package passed"

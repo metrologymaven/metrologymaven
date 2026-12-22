@@ -24,6 +24,27 @@ if (-not (Test-Path $link.TargetPath)) { throw 'window.ps1: the entry leads nowh
 if (-not (Test-Path ($link.IconLocation -replace ',-?\d+$'))) { throw "window.ps1: there is no icon: $($link.IconLocation)" }
 "installed: {0:n1} MB" -f ((Get-ChildItem -Recurse (Split-Path (Split-Path $link.TargetPath)) | Measure-Object Length -Sum).Sum / 1MB)
 
+$out = Join-Path ([IO.Path]::GetTempPath()) "mm-window-$PID.txt"
+function Say([string]$Option) {
+    $p = Start-Process $link.TargetPath -ArgumentList $Option -RedirectStandardOutput $out -RedirectStandardError "$out.err" -PassThru
+    $null = $p.Handle
+    if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "window.ps1: $Option did not end within a minute" }
+    @{ Code = $p.ExitCode; Text = "$(Get-Content -Raw $out)$(Get-Content -Raw "$out.err")".Trim() }
+}
+function Remove-App {
+    Msi 'x'
+    if (Test-Path $menu[0].FullName) { throw 'window.ps1: the entry is still in the Start menu' }
+    if (Test-Path $link.TargetPath) { throw 'window.ps1: the program is still there' }
+}
+# A program that has no start screen says itself that it needs a project; from the Start menu it opens nothing.
+# Then only installing and removing is tried, and the result says so.
+if ((Say '--help').Text.Contains("usage: $Program <root:")) {
+    "::warning title=window not on this base yet::$Program asks for a project and has no start screen"
+    Remove-App
+    "window.ps1: $Package installed and removed; its window was not tried"
+    exit 0
+}
+
 $clock = [Diagnostics.Stopwatch]::StartNew()
 Invoke-Item $menu[0].FullName
 $shown = $null
@@ -50,22 +71,11 @@ if ($shown.HasExited) { throw 'window.ps1: the program ended by itself' }
 [void]$shown.CloseMainWindow()
 if (-not $shown.WaitForExit(15000)) { $shown.Kill(); throw 'window.ps1: the program did not end when its window was closed' }
 
-$out = Join-Path ([IO.Path]::GetTempPath()) "mm-window-$PID.txt"
-function Say([string]$Option) {
-    $p = Start-Process $link.TargetPath -ArgumentList $Option -RedirectStandardOutput $out -RedirectStandardError "$out.err" -PassThru
-    $null = $p.Handle
-    if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "window.ps1: $Option did not end within a minute" }
-    @{ Code = $p.ExitCode; Text = "$(Get-Content -Raw $out)$(Get-Content -Raw "$out.err")".Trim() }
+foreach ($i in 1..5) {
+    $said = Say '--exit-after-first-frame'
+    if ($said.Code -ne 0 -or $said.Text -notmatch '^first frame after \d+ ms') { throw "window.ps1: $($said.Code): $($said.Text)" }
+    $said.Text
 }
-if ((Say '--help').Text -like '*--exit-after-first-frame*') {
-    foreach ($i in 1..5) {
-        $said = Say '--exit-after-first-frame'
-        if ($said.Code -ne 0 -or $said.Text -notmatch '^first frame after \d+ ms') { throw "window.ps1: $($said.Code): $($said.Text)" }
-        $said.Text
-    }
-} else { 'the program cannot say when the first picture is there' }
-Msi 'x'
-if (Test-Path $menu[0].FullName) { throw 'window.ps1: the entry is still in the Start menu' }
-if (Test-Path $link.TargetPath) { throw 'window.ps1: the program is still there' }
+Remove-App
 "window.ps1: $Package passed"
 exit 0

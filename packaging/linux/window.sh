@@ -16,15 +16,10 @@ if [ "${1:-}" = inside ]; then
     if command -v apt-get >/dev/null; then deb=yes; else deb=; fi
     # Starts the window some times and says how long the first picture took.
     pictures() {
-        if ! "$1" --help 2>&1 | grep -q -e --exit-after-first-frame; then
-            # An older program: that it goes on running is all that can be seen.
-            code=0
-            timeout 10 "$1" || code=$?
-            [ $code -eq 124 ] || {
-                echo "window.sh: $1 ended with $code" >&2
-                exit 1
-            }
-            echo "$1: still running after 10 s; it cannot say when the first picture is there"
+        # A program that has no start screen says itself that it needs a project; from the menu it opens nothing.
+        # Then only installing and removing is tried, and the result says so.
+        if "$1" --help 2>&1 | grep -qF "usage: $program <root:"; then
+            echo "::warning title=window not on this base yet::$program asks for a project and has no start screen"
             return 0
         fi
         n=0
