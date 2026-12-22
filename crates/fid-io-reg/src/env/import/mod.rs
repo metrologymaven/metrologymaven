@@ -184,6 +184,13 @@ pub enum ImportError {
     Provenance(String),
     /// The tree refused the commit (an unregistered element type, an ID already taken).
     Tree(TreeError),
+    /// The file declares no unit and names one in a text, which is not enough to go by.
+    UnitOnlyInText {
+        /// The text, cut to a length for a sentence.
+        said: String,
+        /// The unit that it names.
+        unit: LengthUnit,
+    },
     /// The stage has this import already.
     AlreadyImported {
         /// The first element of it.
@@ -230,6 +237,7 @@ impl ImportError {
             ImportError::Provenance(_) => "bad_provenance",
             ImportError::Tree(e) => e.code(),
             ImportError::AlreadyImported { .. } => "id_collision",
+            ImportError::UnitOnlyInText { .. } => "unit_required",
             ImportError::CommandIdTaken => "command_id_taken",
             ImportError::Internal(_) => "internal",
         }
@@ -254,6 +262,7 @@ impl ImportError {
             ImportError::Provenance(_) => ("validation", "bad_artifact"),
             ImportError::Tree(e) => tree_bus_code(e),
             ImportError::AlreadyImported { .. } => ("conflict", "id_collision"),
+            ImportError::UnitOnlyInText { .. } => ("precondition", "false"),
             ImportError::CommandIdTaken | ImportError::Internal(_) => ("internal", "invariant_violated"),
         }
     }
@@ -323,6 +332,11 @@ impl fmt::Display for ImportError {
                 write!(f, "{}: {r}", self.code())
             }
             ImportError::Provenance(c) => write!(f, "bad_provenance: {c}"),
+            ImportError::UnitOnlyInText { said, unit } => write!(
+                f,
+                "the file has no unit of its own, but it says \"{said}\". If that is right, give the unit as `unit`: `{}`",
+                unit.symbol()
+            ),
             ImportError::AlreadyImported { id, name } => {
                 let name: String = name.chars().take(MAX_NAME_IN_TEXT).collect();
                 write!(
@@ -526,6 +540,9 @@ fn call_it(name: &str, entities: &mut [StagedEntity], report: &mut ReportBuilder
     Ok(())
 }
 
+/// The warning about a unit in a comment or a title that is not the one the caller gave.
+const UNIT_TEXT_DIFFERS: &str = "unit_text_differs";
+
 /// The warning of an import of several elements, some of which keep their names.
 const NAME_NOT_FOR_ALL: &str = "name_not_for_all";
 
@@ -672,6 +689,8 @@ pub struct StageSink<'s, 'b> {
     file_label: String,
     /// Bytes of the file's name, which every element keeps.
     file_name_bytes: u64,
+    /// The first text of the file that names a unit, and that unit.
+    named_unit: Option<(String, LengthUnit)>,
 }
 
 impl fmt::Debug for StageSink<'_, '_> {
@@ -842,6 +861,15 @@ impl<'s> StageSink<'s, '_> {
         self.report_only = true;
     }
 
+    /// A comment or a title of a file whose format has no unit. When it names one that is not the one the
+    /// caller gave, the report says so.
+    pub fn free_text(&mut self, text: &UntrustedText) {
+        if self.named_unit.is_none() {
+            let said = || clean(text.raw()).trim().replace('"', "'").chars().take(MAX_NAME_IN_TEXT).collect();
+            self.named_unit = crate::unit_text::named_unit(text.raw()).map(|unit| (said(), unit));
+        }
+    }
+
     /// The length unit the file declares.
     pub fn declare_unit(&mut self, unit: LengthUnit) {
         self.declared_unit = Some(unit);
@@ -947,7 +975,11 @@ pub fn takes_role(format: &FormatId) -> bool {
 
 /// The options for the reader, and the role when the reader has no option for it. A recorded import has the
 /// role among its options, so a replay finds it there.
-fn split_role(params: &ImportParams, format: &FormatId, reg: &Registry) -> Result<(CValue, Option<String>), ImportError> {
+fn split_role(
+    params: &ImportParams,
+    format: &FormatId,
+    reg: &Registry,
+) -> Result<(CValue, Option<String>), ImportError> {
     let mut options = params.options.clone();
     if !takes_role(format) {
         return match params.role {
@@ -1756,6 +1788,7 @@ fn prepare_with<R: Reader + ?Sized>(
         cancelled: false,
         file_label: params.name.clone().unwrap_or_else(|| file_label(name.as_deref().unwrap_or_default(), known)),
         file_name_bytes: len64(name.as_ref().map_or(0, String::len)),
+        named_unit: None,
     };
     // A panic is a defect of a reader. It fails this import, which has staged nothing yet, and
     // not the program that has the project open.
@@ -1773,7 +1806,17 @@ fn prepare_with<R: Reader + ?Sized>(
         Err(e) => return Err(ImportError::Reader(e)),
     }
     let StageSink {
-        src, blobs, mut entities, sizes, parts, report_only, declared_unit, format_version, declared, ..
+        src,
+        blobs,
+        mut entities,
+        sizes,
+        parts,
+        report_only,
+        declared_unit,
+        format_version,
+        declared,
+        named_unit,
+        ..
     } = sink;
     if let Some(name) = &params.name {
         call_it(name, &mut entities, &mut report)?;
@@ -1786,8 +1829,23 @@ fn prepare_with<R: Reader + ?Sized>(
     finished(env, budget.charge_alloc(tree_copy_cost(env.tree), Position::byte(digest.bytes())))?;
 
     // 6./7. Provenance, report, manifest, events, record.
-    let unit = crate::prov::resolve_unit(declared_unit, params.unit, reader.override_unit(&for_reader))?;
+    let unit =
+        match (crate::prov::resolve_unit(declared_unit, params.unit, reader.override_unit(&for_reader)), &named_unit) {
+            (Err(IoError::UnitRequired), Some((said, unit))) if declared_unit.is_none() => {
+                return Err(ImportError::UnitOnlyInText { said: said.clone(), unit: *unit })
+            }
+            (unit, _) => unit?,
+        };
     let length = unit.unit();
+    if let Some((said, named)) = named_unit.filter(|(_, named)| *named != length && declared_unit.is_none()) {
+        let code = Code::new(UNIT_TEXT_DIFFERS).map_err(|_| ImportError::Internal("warning code"))?;
+        let (read, named) = (length.symbol(), named.symbol());
+        let said = format!(
+            "the file says \"{said}\", and its numbers were read in {read}. If the file is right, undo \
+                            this import and give the unit {named}"
+        );
+        report.warn(&code, None, &UntrustedText::new(&said));
+    }
     let effective = EffectiveOptions::new(options.clone())?;
     let mut b = SourceProvenance::builder(digest, detection, reader.info().clone(), auth.commit, effective, unit);
     if let Some(n) = &name {

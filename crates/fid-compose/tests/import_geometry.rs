@@ -953,3 +953,50 @@ fn imported_elements_have_readable_names() {
     }
     fs::remove_dir_all(base).unwrap();
 }
+
+/// A unit in a comment is not enough to go by, and one that is not the caller's is shown. A file that the
+/// project wrote itself is known, and another unit for it is refused.
+#[test]
+fn a_unit_that_the_file_says_in_words_is_not_passed_over() {
+    let base = start("import-unit-text");
+    let head = "ply\nformat ascii 1.0\ncomment units mm\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\n";
+    let body = "element face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n";
+    fs::write(base.join("in/a.ply"), format!("{head}{body}")).unwrap();
+    let flat = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+    fs::write(base.join("in/b.obj"), format!("# made by hand\n# units: inches\n{flat}")).unwrap();
+    let facet =
+        "facet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 3 0\nendloop\nendfacet\nendsolid\n";
+    fs::write(base.join("in/c.stl"), format!("solid part units=mm\n{facet}")).unwrap();
+    fs::write(base.join("in/d.csv"), "# coordinates in cm\nx,y,z\n0,0,0\n1,0,0\n").unwrap();
+    for (command, file, right, wrong, words) in [
+        ("import.mesh_ply@1", "a.ply", "mm", "in", "units mm"),
+        ("import.mesh_obj@1", "b.obj", "in", "mm", "units: inches"),
+        ("import.mesh_stl@1", "c.stl", "mm", "m", "units=mm"),
+        ("import.cloud_ascii@1", "d.csv", "cm", "mm", "coordinates in cm"),
+    ] {
+        let with = |unit: &str| {
+            let mut params =
+                vec![("source", s(&format!("root:src/{file}"))), ("unit", s(unit)), ("dry_run", V::Bool(true))];
+            if file == "d.csv" {
+                params.push(("options", obj(&[("role", s("actual")), ("map", s("x=x,y=y,z=z"))])));
+            }
+            format!("{:?}", call(&base, command, &params).result.unwrap())
+        };
+        assert!(!with(right).contains("unit_text_differs"), "{file}");
+        let said = with(wrong);
+        assert!(said.contains("unit_text_differs") && said.contains(words), "{file}: {said}");
+        if file != "d.csv" {
+            let said = refusal(call(&base, command, &[("source", s(&format!("root:src/{file}")))]));
+            assert!(said.contains(words) && said.contains(&format!("`{right}`")), "{file}: {said}");
+        }
+    }
+    let mesh = imported(&commit(&base, "import.mesh_ply@1", &[("source", s("root:src/a.ply")), ("unit", s("mm"))]));
+    let to = [("source", s(&mesh)), ("target", s("root:work/out.stl")), ("options", obj(&[("unit", s("mm"))]))];
+    commit(&base, "export.mesh_stl@1", &to);
+    fs::rename(base.join("out.stl"), base.join("in/out.stl")).unwrap();
+    let back = |unit: &str| [("source", s("root:src/out.stl")), ("unit", s(unit))];
+    let said = refusal(call(&base, "import.mesh_stl@1", &back("in")));
+    assert!(said.contains("unit_conflict") && said.contains("in mm and not in in"), "{said}");
+    commit(&base, "import.mesh_stl@1", &back("mm"));
+    fs::remove_dir_all(base).unwrap();
+}

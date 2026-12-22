@@ -43,6 +43,8 @@ const MAX_META_NAMES: usize = 256;
 /// Maximum distinct ignored keywords counted by name; statements with further distinct
 /// keywords are counted together in [`ObjImportResult::ignored_statements_other`].
 pub const MAX_IGNORED_KEYWORDS: usize = 64;
+/// Lines from the start whose comments may name a unit.
+const COMMENT_LINES: usize = 200;
 /// Bytes charged to the budget per newly listed ignored keyword, on top of its length
 /// (map node and counter).
 const IGNORED_KEYWORD_OVERHEAD_BYTES: u64 = 64;
@@ -604,6 +606,12 @@ impl Reader for ObjReader {
 
         let frame = FrameRef::from_bytes([0u8; 16]);
         let decoded = read_obj_bytes(&raw, LengthUnit::M, frame, sink.source().budget_mut())?;
+        // Comments are not read otherwise. A unit is named at the top, if at all.
+        for line in raw.split(|b| *b == b'\n').take(COMMENT_LINES) {
+            if let Some(at) = line.iter().position(|b| *b == b'#') {
+                sink.free_text(&UntrustedText::new(&String::from_utf8_lossy(line.get(at..).unwrap_or_default())));
+            }
+        }
         drop(raw);
 
         if let Ok(ver) = VersionToken::new("1.0") {

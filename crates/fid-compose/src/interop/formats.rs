@@ -167,7 +167,9 @@ pub(crate) fn staged(view: &dyn StateView, plan: &PreparedImport, stored: &impor
         return imports::staged_import(plan, blobs);
     }
     let record = plan.event();
-    let role = Roles::read(view)?.of_import(&record.provenance)?;
+    let roles = Roles::read(view)?;
+    roles.own_unit(&record.provenance, plan.unit().symbol())?;
+    let role = roles.of_import(&record.provenance)?;
     imports::stored_import(plan, stored, role)
 }
 

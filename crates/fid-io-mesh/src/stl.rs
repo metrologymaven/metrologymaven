@@ -979,6 +979,7 @@ impl Reader for StlReader {
         sink.declare("source_precision", UntrustedText::new(decoded.built.source_precision.as_str()));
         if decoded.header_text.len() > 0 {
             sink.declare("header", decoded.header_text.clone());
+            sink.free_text(&decoded.header_text);
         }
 
         if let Ok(tn) = TypeName::new("mesh.face") {

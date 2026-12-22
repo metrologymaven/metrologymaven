@@ -210,6 +210,9 @@ impl Reader for AsciiReader {
                 }
             }
         }
+        for (line, _) in &early {
+            sink.free_text(&UntrustedText::new(line));
+        }
         let delimiter = given.delimiter.unwrap_or_else(|| Delimiter::of_row(&first, given.decimal_comma));
         split(&first, delimiter, &mut fields).map_err(|reason| IoError::Malformed { at: first_at, reason })?;
         let is_number = |s: &Cow<'_, str>| plain(&s.replace(',', ".")).is_some();

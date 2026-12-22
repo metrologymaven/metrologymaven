@@ -32,6 +32,9 @@ pub(crate) const EXPORTS: [&str; 6] = [
     "export.mesh_stl@1",
 ];
 
+/// The formats of [`EXPORTS`] whose files do not hold their unit.
+const WITHOUT_UNIT: [&str; 4] = ["cloud-ascii", "mesh-obj", "mesh-ply", "mesh-stl"];
+
 /// What an export says about nominal points, as the code and the text of a warning.
 pub(crate) const NOT_IN_THE_FILE: [(&str, &str); 1] = [(
     "role_not_in_file",
@@ -67,11 +70,13 @@ pub(crate) struct Roles<'a> {
     made: BTreeMap<Uuid, Option<Role>>,
     /// The digests of the files that this project wrote from the design.
     files: BTreeSet<String>,
+    /// The units of the numbers in files that this project wrote and that do not say them, by digest.
+    units: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl<'a> Roles<'a> {
     pub fn read(view: &'a dyn StateView) -> Result<Roles<'a>, BusError> {
-        let mut roles = Roles { view, made: BTreeMap::new(), files: BTreeSet::new() };
+        let mut roles = Roles { view, made: BTreeMap::new(), files: BTreeSet::new(), units: BTreeMap::new() };
         for (_, event) in view.project_events() {
             if EXPORTS.contains(&event.type_id().as_str()) {
                 roles.wrote(event.body())?;
@@ -122,11 +127,32 @@ impl<'a> Roles<'a> {
         matches!(member(provenance, "sha256"), Some(V::Str(s)) if self.files.contains(s))
     }
 
-    /// Notes a file that an export wrote from the design.
+    /// Refuses another unit for a file than the one in which this project wrote it itself.
+    pub fn own_unit(&self, provenance: &V, unit: &str) -> Result<(), BusError> {
+        let Some(V::Str(sha256)) = member(provenance, "sha256") else { return Ok(()) };
+        match self.units.get(sha256) {
+            Some(wrote) if !wrote.contains(unit) => {
+                let wrote = wrote.iter().map(String::as_str).collect::<Vec<_>>().join(" or ");
+                Err(bad(format!("unit_conflict: this project wrote this file itself, in {wrote} and not in {unit}")))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Notes a file that an export wrote from the design, and its unit when the file cannot say it.
     fn wrote(&mut self, export: &V) -> Result<(), BusError> {
         let (Some(V::Str(sha256)), Some(source)) = (member(export, "sha256"), member(export, "source")) else {
             return Ok(());
         };
+        let silent = matches!(member(export, "format"), Some(V::Str(f)) if WITHOUT_UNIT.contains(&f.as_str()));
+        if silent {
+            let unit = match member(export, "options").and_then(|o| member(o, "unit")) {
+                Some(V::Str(unit)) => unit.clone(),
+                // An export without a unit writes metres.
+                _ => "m".to_string(),
+            };
+            self.units.entry(sha256.clone()).or_default().insert(unit);
+        }
         if self.of_sources(source)? == Some(Role::Nominal) {
             self.files.insert(sha256.clone());
         }
@@ -204,10 +230,7 @@ impl<'a> Roles<'a> {
             ("code".to_string(), V::Str("role_not_stated".into())),
             (
                 "detail".to_string(),
-                V::Obj(BTreeMap::from([
-                    ("text".to_string(), V::Str(said)),
-                    ("truncated".to_string(), V::Bool(false)),
-                ])),
+                V::Obj(BTreeMap::from([("text".to_string(), V::Str(said)), ("truncated".to_string(), V::Bool(false))])),
             ),
         ]))])
     }

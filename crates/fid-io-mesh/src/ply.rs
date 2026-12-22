@@ -1796,6 +1796,9 @@ impl Reader for PlyReader {
             sink.declare_format_version(ver);
         }
         sink.declare("encoding", UntrustedText::new(decoded.header.format.as_str()));
+        for said in decoded.header.comments.iter().chain(&decoded.header.obj_info) {
+            sink.free_text(said);
+        }
 
         let size = match &decoded.geometry {
             BuiltGeometry::Mesh(bm) => crate::staged::mesh_size(&bm.mesh),
