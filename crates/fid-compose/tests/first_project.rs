@@ -380,7 +380,7 @@ fn a_person_who_connects_an_agent_is_told_the_next_step() {
     std::fs::create_dir(work.join("notes")).unwrap();
     told(&["--project", "root:work/notes"], 4, &["root:work/notes is no project", CREATE]);
     pc.approve(&[("work", "export", &work), ("usb", "export", &pc.base.join("unplugged"))]);
-    told(&["--project", "root:usb/part"], 4, &["root_missing", "approved as root:usb is not there", "drive"]);
+    told(&["--project", "root:usb/part"], 4, &["root_missing", "approved as root:usb cannot be reached", "drive"]);
     told(&["--project", "root:work"], 2, &["root:<root id>/<project>"]);
 
     // Without a project the client is told at once, and again when it tries.

@@ -83,8 +83,8 @@ fn not_opened(e: &HostError, handle: &str) -> ModeFailure {
     let (code, way_on) = match (e.code(), e.reason()) {
         ("precondition", "false") if told.detail.ends_with("the approved root is not available") => {
             let root = handle.split('/').next().unwrap_or(handle);
-            let way_on = "is its drive connected? If it has moved, an administrator has to approve the new place";
-            ("root_missing", format!("the folder that is approved as {root} is not there; {way_on}"))
+            let way_on = "is its drive connected, and may you open it? If it has moved, an administrator has to approve the new place";
+            ("root_missing", format!("the folder that is approved as {root} cannot be reached; {way_on}"))
         }
         ("precondition", "false") => ("not_a_project", format!("{handle} is no project that can be opened; {CREATE}")),
         ("policy", "bad_handle") => ("bad_handle", "write --project root:<root id>/<project>".to_string()),

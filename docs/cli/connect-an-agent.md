@@ -57,4 +57,9 @@ fid view list-proposals
 fid view show-proposal --id <id>
 ```
 
-`show-proposal` lists the commands of the agent with their parameters. Run those that you want in `main` yourself; what you do on the command line goes to `main`. The IDs of new elements will be other ones. The branch of the agent stays as it is.
+`show-proposal` lists the commands of the agent with their parameters. Run those that you want in `main` yourself; what you do on the command line goes to `main`.
+
+- **The names and texts in it are the agent's words.** Read them, and type them yourself instead of copying them into a terminal: a name can hold a quote and a command after it, or characters that you do not see.
+- **New elements get other IDs.** If a later command of the agent names an element that an earlier one made, put in the ID that you got.
+
+The proposal stays in the list as `open`, since this version cannot reject one either. The branch of the agent stays as it is.
