@@ -18,6 +18,13 @@
 //!   stored with an alignment's residual report.
 //! - [`hier`]: alignment parent chain, mirror frames in `GEO.FRAME.TREE`, `compose_to_root`,
 //!   `check_parent`, `align.set_parent@1` (W2) and transform invalidation (`ALN.MODEL.HIER.CHAIN`).
+//! - [`runs`]: the one path of every solver command from its parameters to an alignment of a
+//!   [`workspace::Workspace`]: solving, journaling, replay, restoring and recompute.
+//! - [`active`]: the active alignment, `align.set_active@1` (W2, `ALN.MODEL.ACTIVE`) and the stamp an
+//!   evaluation takes from it.
+//! - [`library`]: saved ways to align, `align.save_alignment@1` and `align.recall_alignment@1` (W2,
+//!   `ALN.MODEL.LIB`).
+//! - [`compare`]: `align.compare_alignments@1` (R1, `ALN.QA.CMP`).
 //! - [`scope`]: best-fit scope resolution, [`resolve_scope`] (R1, spec node `ALN.BFIT.LOCAL`):
 //!   global or local selectors to the measured index set and reference patch set the ICP loop
 //!   runs with, and their digests.
@@ -25,28 +32,34 @@
 //! Nothing here panics; every input is bounded and every refusal is a typed [`AlignError`].
 //! No floating-point arithmetic happens in this crate: values are copied bit for bit.
 
+pub mod active;
 pub mod command;
+pub mod compare;
 pub mod datum_gate;
 pub mod diagnostics;
 pub mod element;
 mod error;
 pub mod hier;
+pub mod library;
 pub mod matrix;
 pub mod model;
 pub mod pairs;
 pub mod residuals;
 pub mod rps321;
 pub mod rps_run;
+pub mod runs;
 pub mod scope;
 pub mod solver;
 mod store;
 pub mod workspace;
 
+pub use active::{AlignmentStamp, SET_ACTIVE};
 pub use command::{
     command_defs, get_alignment, invoke_cli, invoke_cli_with, invoke_mcp, invoke_mcp_with, list_alignments,
     ActivityEntry, GetParams, ListParams, Surface, CLI_GET, CLI_LIST, GET_ALIGNMENT, LIST_ALIGNMENTS, MAX_PARAMS_BYTES,
     MAX_PARAMS_DEPTH, MCP_GET, MCP_LIST,
 };
+pub use compare::COMPARE_ALIGNMENTS;
 pub use datum_gate::{
     resolve_datum_chain, DatumFeatureType, DatumModifier, DatumPrecedence, DatumRef, DialectContext, GateError,
     ResolvedDatum, ResolvedDatumChain,

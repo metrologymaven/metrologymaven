@@ -11,12 +11,18 @@ use fid_uuid::Uuid;
 
 /// The parent a new alignment may hang from: known, solved, and not at the depth limit.
 pub(crate) fn usable_parent(model: &AlignmentModel, edges: &EdgeIndex, pid: Uuid) -> Result<ParentRef, AlignError> {
+    if model.get(&pid).is_some_and(|parent| parent.status() != AlignmentStatus::Ok) {
+        return Err(AlignError::ParentUnusable(pid));
+    }
+    recorded_parent(model, edges, pid)
+}
+
+/// The parent of a run that the journal has. It was usable then; whether it still counts as usable is not
+/// for the replay to say.
+pub(crate) fn recorded_parent(model: &AlignmentModel, edges: &EdgeIndex, pid: Uuid) -> Result<ParentRef, AlignError> {
     let parent = model.get(&pid).ok_or(AlignError::NotFound(pid))?;
     if !edges.contains(&pid) {
         return Err(AlignError::NotFound(pid));
-    }
-    if parent.status() != AlignmentStatus::Ok {
-        return Err(AlignError::ParentUnusable(pid));
     }
     let depth = chain_depth(model, pid).map_err(|e| match e {
         HierError::HierarchyTooDeep { depth } => AlignError::HierarchyTooDeep(depth),

@@ -35,6 +35,7 @@ mod quality_io;
 mod reads;
 mod refdata;
 pub mod scan;
+mod scan_mesh;
 mod sources;
 pub mod uncertainty;
 mod views;

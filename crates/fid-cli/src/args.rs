@@ -8,7 +8,7 @@
 //! | `x-quantity` | a decimal with a unit, `12.700mm` or `12.700 mm` |
 //! | `x-quantity` of kind `dimensionless` | a decimal; its one unit, `1`, may be left out |
 //! | text only | taken as it is |
-//! | boolean only | `true` or `false` |
+//! | boolean only | `true` or `false`; the flag alone is `true` |
 //! | integer or number only | a decimal without a unit |
 //! | array only | one element per occurrence, read by the declaration of the elements |
 //! | anything else | JSON, so a text needs its quotes: `"mm"` |
