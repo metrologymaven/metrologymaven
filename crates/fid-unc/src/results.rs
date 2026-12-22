@@ -133,6 +133,9 @@ pub struct ResultFacts {
     pub id: String,
     /// Digest of what is stored of it.
     pub digest: Digest,
+    /// By which digests a change of a rule can have named this measurement: [`Results::digests`] of everything that
+    /// is stored of it. Importing a file again stores something else, but measures nothing.
+    pub known_as: Vec<Digest>,
     /// What the project knows about which part was measured, beyond its plan: two results that say different
     /// things may be of different parts. Empty if there is nothing to say.
     pub part: String,
@@ -244,10 +247,10 @@ pub trait Results {
     fn stored_statement(&self, _digest: &Digest) -> Result<Option<UncertaintyStatement>, ResultsError> {
         Ok(None)
     }
-    /// The digest of everything that is stored under exactly this ID: a file imported into two stages gives two
+    /// What names the measurements that are stored under exactly this ID: a file imported into two stages gives two
     /// results with one ID.
     fn digests(&self, id: &str) -> Result<Vec<Digest>, ResultsError> {
-        Ok(vec![self.result(id)?.digest])
+        Ok(self.result(id)?.known_as)
     }
     /// Whether the result with exactly this ID comes from another program. A host with many results
     /// answers this without reading the result.

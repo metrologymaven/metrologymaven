@@ -309,6 +309,7 @@ impl Results for Project {
         Ok(ResultFacts {
             id: id.into(),
             digest: sha256_digest(b"R-1"),
+            known_as: vec![],
             part: String::new(),
             measurement: String::new(),
             uncertainty_reported: false,

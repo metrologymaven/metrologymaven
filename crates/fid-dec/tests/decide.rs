@@ -130,6 +130,7 @@ impl Results for Project {
         Ok(ResultFacts {
             id: id.to_owned(),
             digest: fid_types::Digest::from_bytes([0; 32]),
+            known_as: vec![fid_types::Digest::from_bytes([0; 32])],
             part: String::new(),
             measurement: String::new(),
             uncertainty_reported: false,
@@ -458,8 +459,8 @@ fn bind_ac3_a_change_marks_every_result_in_one_event() {
             (old, GUARD, "customer request")
         );
         let digest = fid_types::Digest::from_bytes([0; 32]);
-        assert_eq!(w.rules.marks(result, &digest).next().unwrap().by, "alice");
-        assert_eq!(w.rules.marks(result, &fid_types::Digest::from_bytes([1; 32])).count(), 0, "another value");
+        assert_eq!(w.rules.marks(result, &[digest]).next().unwrap().by, "alice");
+        assert_eq!(w.rules.marks(result, &[fid_types::Digest::from_bytes([1; 32])]).count(), 0, "another value");
     }
     // An event from before the digests were recorded still warns, whatever is stored now.
     let old = String::from_utf8(w.journal.events[0].event.clone()).unwrap();
@@ -467,7 +468,7 @@ fn bind_ac3_a_change_marks_every_result_in_one_event() {
     assert!(old.contains(&digest));
     let mut rules = Rules::default();
     rules.restore(&DecEvent::from_canonical_bytes(old.replace(&digest, "").as_bytes()).unwrap()).unwrap();
-    assert_eq!(rules.marks("F-1", &fid_types::Digest::from_bytes([1; 32])).count(), 1);
+    assert_eq!(rules.marks("F-1", &[fid_types::Digest::from_bytes([1; 32])]).count(), 1);
     assert_eq!(w.person(CHANGE_RULE, &params).unwrap_err().code(), "rule_unchanged");
 }
 
