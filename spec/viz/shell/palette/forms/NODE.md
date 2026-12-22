@@ -40,6 +40,10 @@ Generate an argument form for any registry command from its parameter schema: nu
 - **REQ-VIZ.SHELL.PALETTE.FORMS-003** The generator shall render every schema construct of the registry dialect used in the manifest, and CI shall fail if any manifest command's schema produces an unsupported-construct placeholder.
 - **REQ-VIZ.SHELL.PALETTE.FORMS-004** Locale-formatted input (for example a decimal comma) shall be normalised to the locale-invariant decimal string before submission, and the submitted payload shall be identical under every UI language.
 - **REQ-VIZ.SHELL.PALETTE.FORMS-005** Field widget IDs shall be `<command id>/<parameter path>`, and every field shall have an accessible name from the parameter's catalog label.
+- **REQ-VIZ.SHELL.PALETTE.FORMS-006** When an entry is missing or wrong, the form shall say so in words with the name of the field directly below that field, and shall mark the field.
+- **REQ-VIZ.SHELL.PALETTE.FORMS-007** Where the application gives the elements that a parameter can take, the form shall offer them by the names that the application shows, filled in with the selected one, and shall submit the ID.
+- **REQ-VIZ.SHELL.PALETTE.FORMS-008** The form shall show the optional parameters behind one control that is closed at first, each with the value that is used without an entry where the application knows it.
+- **REQ-VIZ.SHELL.PALETTE.FORMS-009** An empty quantity shall start with the unit that the user has chosen for its kind.
 
 ## Acceptance criteria
 
@@ -49,6 +53,8 @@ Generate an argument form for any registry command from its parameter schema: nu
 - **AC-4** (error path) Given unit `deg` for a length parameter, then the form shows a unit-kind error and nothing is submitted.
 - **AC-5** Given the accessibility inspection, then each field ID is `<command id>/<path>` and its name equals the catalog label.
 - **AC-6** Given a schema whose type contains itself, then the form has no unsupported-construct placeholder and the inner value is a JSON field with the annotations of its schema; given a schema 64 levels deep in any keyword and a thread with a 1 MiB stack, then the form compiles and its deepest field reaches the payload.
+- **AC-7** (error path) Given a form with two fields without an entry, when it is submitted, then each has a sentence with its name directly below it and no other line says it.
+- **AC-8** Given the form of `mesh.smooth@1` in a project with two meshes of which one is selected, then its name is filled in, both can be chosen by name, the displacement is in millimetres, and `lambda` and `mu` appear with 0.5 and -0.53 only after the control for more settings.
 
 ## Design
 
@@ -68,7 +74,7 @@ Generate an argument form for any registry command from its parameter schema: nu
 
 ## Build prompt
 
-> In crate `fid-shell`, add `palette::forms`: generate argument forms from registry parameter schemas (JSON Schema 2020-12 plus project keywords), showing quantity units, enums, entity pickers fed by a `SelectionSource` trait, untrusted strings, objects and arrays. Pass decimals as exact strings with units (no binary float), normalise locale input to invariant decimals before submit, check unit kinds, and give each field widget ID `<command id>/<parameter path>` and its catalog label as accessible name. CI fails on any unsupported schema construct in the manifest. Tests AC-1..AC-6 with `fixtures/viz/palette/manifest-200.json`. Rules: CONSTITUTION §4 (authored decimals keep value and unit; one journaled conversion in the bus), §8; C6.
+> In crate `fid-shell`, add `palette::forms`: generate argument forms from registry parameter schemas (JSON Schema 2020-12 plus project keywords), showing quantity units, enums, entity pickers fed by a `SelectionSource` trait, untrusted strings, objects and arrays. Pass decimals as exact strings with units (no binary float), normalise locale input to invariant decimals before submit, check unit kinds, and give each field widget ID `<command id>/<parameter path>` and its catalog label as accessible name. CI fails on any unsupported schema construct in the manifest. Tests AC-1..AC-8 with `fixtures/viz/palette/manifest-200.json`. Rules: CONSTITUTION §4 (authored decimals keep value and unit; one journaled conversion in the bus), §8; C6.
 
 ## Open questions
 
