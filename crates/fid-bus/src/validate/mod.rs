@@ -514,7 +514,11 @@ impl<'a> Resolved<'a> {
             }
         }
         let literals = lits.into_iter().map(|(pointer, normalised)| NormalisedParam { pointer, normalised }).collect();
-        Ok(Validated { params: ValidParams::from_validated(normalised), entry_params: value, literals })
+        Ok(Validated {
+            params: ValidParams::from_validated(normalised),
+            entry_params: crate::policy::fs::kept_params(&self.cmd.def, value),
+            literals,
+        })
     }
 
     /// Validates a handler's result value against the command's compiled `result_schema`
@@ -614,7 +618,8 @@ impl Validated {
         self.params
     }
 
-    /// The document as entered, literals included, for the journal entry's arguments.
+    /// The document as entered, literals included, for the journal entry's arguments. Of a path of this
+    /// computer it holds the file name only (D-110).
     pub fn entry_params(&self) -> &CValue {
         &self.entry_params
     }

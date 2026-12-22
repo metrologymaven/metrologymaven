@@ -1174,7 +1174,7 @@ pub fn make_project(
         s_req.salts = Some(s_salts);
         let s_hash = jr.append(s_req).map_err(journal_error_to_bus)?;
 
-        let g_args = obj([("label", text(label)), ("target", text(target_handle))]);
+        let g_args = obj([("label", text(label)), ("target", text(&fid_types::kept_path(target_handle)))]);
         let g_draft = EntryDraft {
             stream: RECORD_STREAM.to_owned(),
             branch: MAIN.to_owned(),
@@ -1472,7 +1472,7 @@ pub fn save_open_project_as(
     let copy_sess_id = draw_uuid_v7(source)?.to_string();
 
     let mut args_map = BTreeMap::new();
-    args_map.insert("target".to_owned(), text(target_handle));
+    args_map.insert("target".to_owned(), text(&fid_types::kept_path(target_handle)));
     if let Some(lbl) = label_override {
         args_map.insert("label".to_owned(), text(lbl));
     }

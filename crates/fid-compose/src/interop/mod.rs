@@ -110,6 +110,9 @@ pub(crate) fn file(roots: &Roots, ctx: &HandlerCtx, def: &CommandDef, k: &str, p
     // The recorded call has passed the policy, and a replay reaches no root of this computer.
     if observe::replay_roots().is_none() {
         fs::resolve(ctx.principal(), def, k, &path, roots)?;
+    } else if let Some(name) = path.strip_prefix(fid_types::FILE_LABEL) {
+        // What the entry has kept of the path of a person. The record has the file under this name.
+        return Ok(name.to_string());
     }
     Ok(if path.starts_with("root:") { path.replacen("root:", "root://", 1) } else { path })
 }

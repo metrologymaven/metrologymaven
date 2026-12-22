@@ -18,6 +18,7 @@ use super::{
 use crate::error::{BusError, ConflictReason, Detail, PreconditionReason};
 use crate::handler::{check_events_for, CancelToken, Event, HandlerCtx, PreparedFile, StateView};
 use crate::policy::egress::EgressApproval;
+use crate::policy::fs::no_full_paths;
 use crate::principal::{Principal, PrincipalKind};
 use crate::route::{IdempotencyDecision, RouteTarget, SessionHandle};
 use crate::validate::Validated;
@@ -313,6 +314,7 @@ pub(crate) fn build_submitted_job(
                 check_prepared_allowed(&prepared, &def, false, true)?;
                 let checked = check_events_for(cmd_id, &handler_def, raw_events, &principal)?;
                 let (_, _, events) = checked.into_parts();
+                no_full_paths(&def, &inv.params, &events, commit_ctx.record())?;
                 if let Some(ref val) = result {
                     bus.table.validate_result_for_id(&inv.command, val)?;
                 }
@@ -399,6 +401,7 @@ pub(crate) fn build_submitted_job(
                 check_prepared_allowed(&prepared, &def, false, read)?;
                 let checked = check_events_for(cmd_id, &handler_def, raw_events, &principal)?;
                 let (_, _, mut events) = checked.into_parts();
+                no_full_paths(&def, &inv.params, &events, commit_ctx.record())?;
                 if let Some(ref val) = result {
                     bus.table.validate_result_for_id(&inv.command, val)?;
                 }

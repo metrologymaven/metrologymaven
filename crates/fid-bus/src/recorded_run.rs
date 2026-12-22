@@ -227,6 +227,7 @@ impl RecordedRun {
             stream,
             manifests,
         });
+        bus.set_recorded();
         bus.set_branch_state(branches);
         bus.set_output_source(outputs);
         // The decisions of a command come with its record.

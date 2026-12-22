@@ -10,7 +10,7 @@
 //!    (R0, R1) that carries `expected_head`, `idempotency_key` or `consumed_r1` is
 //!    `validation/schema`, since a read has no branch head to guard and no entry to carry
 //!    them;
-//! 3. **authorise**: [`check_raw_paths`] (CORE.BUS.POL.FS REQ-001), then
+//! 3. **authorise**: [`crate::policy::fs::check_raw_paths`] (CORE.BUS.POL.FS REQ-001), then
 //!    [`authorise`] (projection, approval and class checks): run, run as an approval, or
 //!    file a pending request;
 //! 4. **precondition**: [`Resolved::check_preconditions`];
@@ -140,7 +140,7 @@ use crate::handler::{
 };
 use crate::observe::{CallRecord, EGRESS_RESPONSE, REQUEST_ID_KIND};
 use crate::policy::egress::{permits_network, EgressApproval, EgressDecision, SEND_COMMAND};
-use crate::policy::fs::check_raw_paths;
+use crate::policy::fs::{check_paths, has_raw_path, no_full_paths};
 use crate::policy::projection::{
     authorise, Decision, EntryOrigin, Filing, RecordContext, RequestId, FILE_REQUEST, REQUEST_APPROVED, REQUEST_FILED,
 };
@@ -656,6 +656,8 @@ pub struct Bus {
     long_running: BTreeSet<CommandId>,
     scheduler: Option<Arc<dyn JobScheduler>>,
     snapshot_provider: Option<Arc<dyn StateSnapshotProvider>>,
+    /// The calls come from entries (D-107), so a path is what the project has kept of it.
+    recorded: bool,
 }
 
 impl fmt::Debug for Bus {
@@ -1722,7 +1724,7 @@ impl Bus {
                 poisoned: AtomicBool::new(false),
             }),
         };
-        Bus { handle, long_running: BTreeSet::new(), scheduler: None, snapshot_provider: None }
+        Bus { handle, long_running: BTreeSet::new(), scheduler: None, snapshot_provider: None, recorded: false }
     }
 
     /// Registers a commit hook; hooks run in registration order. Call [`Bus::rebuild_hooks`]
@@ -1789,6 +1791,11 @@ impl Bus {
     /// for commands marked via [`Bus::mark_long_running`] (`REQ-004`, `AC-4`).
     pub fn set_job_scheduler(&mut self, scheduler: Arc<dyn JobScheduler>) {
         self.scheduler = Some(scheduler);
+    }
+
+    /// Makes this the bus of a [`crate::recorded_run::RecordedRun`].
+    pub(crate) fn set_recorded(&mut self) {
+        self.recorded = true;
     }
 
     /// Attaches an optional [`StateSnapshotProvider`] supplying owned [`StateView`] snapshots
@@ -1895,7 +1902,15 @@ impl Bus {
         }
         // 3. authorise
         self.enter(at, Stage::Authorise)?;
-        check_raw_paths(&derived, def, &inv.params)?;
+        check_paths(&derived, def, &inv.params, self.recorded)?;
+        if inv.idempotency_key.is_some() && has_raw_path(def, &inv.params) {
+            // The project keeps the name of the file only, so another file of that name would pass for a
+            // retry (D-110).
+            return Err(BusError::Validation(
+                ValidationReason::Schema,
+                Detail::new("an idempotency key needs a handle below an approved root, not a path"),
+            ));
+        }
         let ExecuteExtras { egress_approval, owned_view, job_opts } = extras;
         let (principal, exec_mode, idem_kind) = if def.side_effect == SideEffect::X1 {
             let (principal, decision) = authorise_egress(
@@ -2168,6 +2183,7 @@ impl Bus {
                 if let Some(entry) = committed {
                     return Ok(CommandResult::Done { result, events, entry: Some(entry), activity: None });
                 }
+                no_full_paths(def, &inv.params, &events, ctx.record())?;
                 if unchanged {
                     return Ok(if inv.dry_run {
                         CommandResult::DryRun { events }

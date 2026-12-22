@@ -604,6 +604,15 @@ impl<'a> Replay<'a> {
         let entry = verified(entry, payload)?;
         let def = self.composition.defs.get(command.as_str());
         let def = def.ok_or_else(|| cannot("this program does not have the command"))?;
+        if let CValue::Obj(args) = &ctx.call.args {
+            let whole = |name: &String| match args.get(name) {
+                Some(CValue::Str(path)) => fid_types::kept_path(path) != *path,
+                _ => false,
+            };
+            if fid_bus::policy::fs::path_like_params(def).iter().any(whole) {
+                return Err(cannot("the entry holds a whole path; the program that recorded it did not shorten it"));
+            }
+        }
         let outside = Outside { files, roots: self.roots(steps, def, &ctx.call.args)? };
         let writes = def.fs_effect == fid_registry::FsEffect::WriteRoot;
         let made = self.again(steps, &entry, &record, outside, writes, || self.run.command(&entry, self.cancel))?;

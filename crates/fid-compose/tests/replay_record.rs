@@ -1081,3 +1081,70 @@ fn a_script_with_the_path_of_a_person_is_no_match() {
     }
     fs::remove_dir_all(&lab.base).unwrap();
 }
+
+/// Every file below `dir` that holds `text`.
+fn holding(dir: &Path, text: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            out.extend(holding(&path, text));
+        } else if fs::read(&path).unwrap().windows(text.len()).any(|w| w == text.as_bytes()) {
+            out.push(path);
+        }
+    }
+    out
+}
+
+/// D-110: whatever a person imports or exports by a path, no byte of the project tells the folders of it,
+/// and what can be replayed is.
+#[test]
+fn no_file_of_a_project_holds_the_folders_of_a_person() {
+    let mut lab = Lab::new("whole-paths");
+    let private = lab.base.join("jane.doe/acme");
+    fs::create_dir_all(&private).unwrap();
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+    for (path, name) in [
+        ("io/res/csv/in/cmm_export.csv", "measurements.csv"),
+        ("io/res/csv/in/user_map.json", "map.json"),
+        ("io/qif/json/cmd/ok.json", "data.json"),
+    ] {
+        fs::copy(from.join(path), private.join(name)).unwrap();
+    }
+    let at = |name: &str| s(private.join(name).to_str().unwrap());
+    let results = [
+        ("source", at("measurements.csv")),
+        ("map", at("map.json")),
+        ("source_software", s("Caliper")),
+        ("source_version", s("1.5")),
+        ("create_missing", Bool(true)),
+    ];
+    lab.step("import.results_csv@1", &results, Who::Human);
+    lab.step("import.qif_json@1", &[("source", at("data.json"))], Who::Human);
+    lab.step("export.results_aqdef@1", &[("stages", s("active")), ("target", at("out.dfq"))], Who::Human);
+    assert!(private.join("out.dfq").is_file());
+    let project = lab.base.join("p");
+    for text in ["jane.doe", "acme/"] {
+        assert_eq!(holding(&project, text), Vec::<PathBuf>::new(), "{text}");
+    }
+    let args: Vec<CValue> = entries(&project).iter().filter_map(|e| e.payload().values.get(&Field::Args).cloned()).collect();
+    assert_eq!(text_at(&args[0], &["source"]).unwrap(), "file:measurements.csv");
+    assert_eq!(text_at(&args[2], &["target"]).unwrap(), "file:out.dfq");
+
+    // The imports come out again; the export of a person is not run.
+    let mut h = host(plain_host(), PortKind::Cli, roots("work", "export", &lab.base));
+    h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Read).unwrap();
+    let report = send(&mut tracker(h.into_transport()), "journal.replay_exact@1", obj(&[])).result.unwrap();
+    let Obj(fields) = &report else { panic!() };
+    let Arr(items) = &fields["entries"] else { panic!() };
+    let outcomes: Vec<String> = items.iter().map(|i| text_at(i, &["outcome"]).unwrap()).collect();
+    assert_eq!(outcomes, ["IDENTICAL", "IDENTICAL", "NOT_REPLAYABLE"], "{report:?}");
+
+    // What the project has kept names no file, for nobody.
+    for who in [Who::Script, Who::Human] {
+        let source = [("source", s("file:data.json"))];
+        let refused = send(&mut open_as(&lab.base, who), "import.qif_json@1", obj(&source));
+        assert_eq!(refused.outcome, Outcome::Failed, "{refused:?}");
+    }
+    fs::remove_dir_all(&lab.base).unwrap();
+}

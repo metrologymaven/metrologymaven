@@ -998,3 +998,45 @@ fn labels_are_counted_in_characters() {
     }
     assert_eq!(names(&user.env.work_dir), ["a"]);
 }
+
+/// D-110: a person creates a project at a path and saves it at another one. No byte of either project
+/// tells the folders.
+#[test]
+fn projects_do_not_hold_the_paths_a_person_gave() {
+    fn holding(dir: &Path, text: &[u8]) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                out.extend(holding(&path, text));
+            } else if fs::read(&path).unwrap().windows(text.len()).any(|w| w == text) {
+                out.push(path);
+            }
+        }
+        out
+    }
+    let env = TestEnv::new("kept-paths");
+    let alice = human_principal("alice");
+    let mut recent = RecentProjects::new();
+    let mut src = SeededSource::new(909);
+    let folder = env.exports_dir.join("jane.doe").join("acme");
+    fs::create_dir_all(&folder).unwrap();
+    let [first, second] = ["one", "two"].map(|name| folder.join(name));
+    let at = |path: &Path| ("target", text(path.to_str().unwrap()));
+    let (session, _) = create_project(
+        &alice,
+        &env.roots,
+        &mut recent,
+        &obj([("label", text("P")), at(&first)]),
+        &mut src,
+        StepClock::shared(1_760_000_900),
+        test_manifests(),
+    )
+    .unwrap();
+    save_project_as(&session, &alice, &env.roots, &mut recent, &obj([at(&second)]), &mut src).unwrap();
+    close_project(session).unwrap();
+    for project in [first, second] {
+        assert!(project.is_dir());
+        assert_eq!(holding(&project, b"jane.doe"), Vec::<PathBuf>::new());
+    }
+}

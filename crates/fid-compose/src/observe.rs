@@ -457,6 +457,9 @@ impl Files {
                 }
                 Some(_) => {
                     let (digest, bytes): (Digest, Arc<[u8]>) = (digest_bytes(&bytes), bytes.into());
+                    if let Some(Call::Live(record)) = current() {
+                        record.content(Arc::clone(&bytes))?;
+                    }
                     observe_file(digest, files.store.is_some())?;
                     if let Some(opened) = opened {
                         // The path of a person's own file stays out of the record: it can hold a user name.

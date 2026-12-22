@@ -32,6 +32,17 @@ pub const REQUEST_ID_KIND: &str = "request_id";
 struct Inner {
     record: ReplayRecord,
     inline_bytes: usize,
+    contents: Contents,
+}
+
+/// Files that the call has read. They are not for the log.
+#[derive(Default)]
+struct Contents(Vec<Arc<[u8]>>);
+
+impl std::fmt::Debug for Contents {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} files", self.0.len())
+    }
 }
 
 /// The replay record of one call while it runs. Clones share it.
@@ -81,6 +92,20 @@ impl CallRecord {
     /// will reference the blob, which must be in the store before the commit.
     pub fn observe_blob(&self, kind: &str, digest: Digest) -> Result<(), BusError> {
         self.add(vec![ObservedInput::Blob { kind: kind.to_string(), digest }], 0)
+    }
+
+    /// Notes the bytes of a file that the call has read. An event may then hold what is in the file, also
+    /// the path that a person gave, if the file names it itself (D-110).
+    pub fn content(&self, bytes: Arc<[u8]>) -> Result<(), BusError> {
+        self.lock()?.contents.0.push(bytes);
+        Ok(())
+    }
+
+    /// Whether `text` stands in a file that the call has read.
+    pub(crate) fn in_content(&self, text: &str) -> Result<bool, BusError> {
+        let text = text.as_bytes();
+        let inner = self.lock()?;
+        Ok(inner.contents.0.iter().any(|file| file.windows(text.len().max(1)).any(|part| part == text)))
     }
 
     /// Records that the call read the input `name`, which the journal does not hold. The entry

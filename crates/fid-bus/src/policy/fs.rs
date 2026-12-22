@@ -101,6 +101,8 @@
 //! state, which is an observed input.
 
 use crate::error::{BusError, Detail, InternalReason, PolicyReason, PreconditionReason};
+use crate::handler::Event;
+use crate::observe::CallRecord;
 use crate::principal::{forbidden, Principal, PrincipalKind};
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::Dir;
@@ -108,6 +110,7 @@ use fid_canon::CValue;
 use fid_registry::{CommandDef, FsEffect};
 use fid_store::layout::{CopyTarget, FolderId, VerifiedFolder, COPY_PREFIX, FORMAT_FILE, FORMAT_TAG};
 use fid_store::settings::{resolve as resolve_settings, Scope, SettingWarning, SettingsRegistry, Sources};
+use fid_types::{kept_path, FILE_LABEL};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -833,19 +836,120 @@ fn raw_refused(kind: PrincipalKind) -> BusError {
     )
 }
 
+/// Whether a principal of this kind may pass `value`, which is no handle. What a project has kept of a path
+/// (`file:<name>`, D-110) names no file, whoever passes it.
+fn check_raw(kind: PrincipalKind, value: &str) -> Result<(), BusError> {
+    if !may_pass_raw(kind) {
+        return Err(raw_refused(kind));
+    }
+    if value.starts_with(FILE_LABEL) {
+        return Err(bad_handle("this is what a project has kept of a path, and names no file"));
+    }
+    Ok(())
+}
+
+/// The `path_like` parameters in `params` that are no handles, with their names.
+fn raw_paths(def: &CommandDef, params: &CValue) -> Vec<(String, String)> {
+    let CValue::Obj(values) = params else { return Vec::new() };
+    let raw = |name: String| match values.get(&name) {
+        Some(CValue::Str(s)) if !is_handle(s) => Some((name, s.clone())),
+        _ => None,
+    };
+    path_like_params(def).into_iter().filter_map(raw).collect()
+}
+
+/// Whether `params` hold a path of this computer (D-110: such a call takes no idempotency key).
+pub(crate) fn has_raw_path(def: &CommandDef, params: &CValue) -> bool {
+    !raw_paths(def, params).is_empty()
+}
+
+/// `params` as a project keeps them (D-110): each path as [`kept_path`] gives it.
+pub(crate) fn kept_params(def: &CommandDef, mut params: CValue) -> CValue {
+    let raw = raw_paths(def, &params);
+    if let CValue::Obj(values) = &mut params {
+        for (name, path) in raw {
+            values.insert(name, CValue::Str(kept_path(&path)));
+        }
+    }
+    params
+}
+
+/// Refuses `events` in which a string contains a path of this computer from `params`, the same path after
+/// links are resolved, or the folder of either (D-110). What stands in a file that the call has read is
+/// from there. A folder of one component, such as `/tmp`, says nothing and is in many paths.
+pub(crate) fn no_full_paths(
+    def: &CommandDef,
+    params: &CValue,
+    events: &[Event],
+    record: &CallRecord,
+) -> Result<(), BusError> {
+    let mut wanted = BTreeSet::new();
+    for (_, path) in raw_paths(def, params) {
+        // What a replay passes names no file.
+        if path.starts_with(FILE_LABEL) {
+            continue;
+        }
+        let path = PathBuf::from(path);
+        // The file of an export is not there yet.
+        let folder = path.parent().and_then(|p| std::fs::canonicalize(p).ok());
+        let real = std::fs::canonicalize(&path).ok().or_else(|| Some(folder?.join(path.file_name()?)));
+        for path in [Some(path), real].into_iter().flatten() {
+            let named = |p: &Path| p.components().filter(|c| matches!(c, Component::Normal(_))).count();
+            for part in [Some(path.as_path()), path.parent()].into_iter().flatten() {
+                if named(part) > 1 {
+                    wanted.extend(part.to_str().map(str::to_string));
+                }
+            }
+        }
+    }
+    if wanted.is_empty() {
+        return Ok(());
+    }
+    for text in wanted {
+        if events.iter().any(|e| holds(e.body(), &text)) && !record.in_content(&text)? {
+            return Err(invariant("an event holds a path of this computer; use a handle below an approved root"));
+        }
+    }
+    Ok(())
+}
+
+/// Whether a string in `value`, or a name of a member, contains `text`.
+fn holds(value: &CValue, text: &str) -> bool {
+    match value {
+        CValue::Str(s) => s.contains(text),
+        CValue::Arr(items) => items.iter().any(|v| holds(v, text)),
+        CValue::Obj(o) => o.iter().any(|(k, v)| k.contains(text) || holds(v, text)),
+        _ => false,
+    }
+}
+
 /// REQ-001 for a whole call: every `path_like` parameter present in `params` must hold a string,
 /// and, for any principal but `human`, a handle. Commits nothing; run it before anything else.
 /// Errors: `policy/raw_path_refused`, `policy/bad_handle` (a non-string value);
 /// `internal/invariant_violated` for a nested `path_like` declaration.
 pub fn check_raw_paths(principal: &Principal, def: &CommandDef, params: &CValue) -> Result<(), BusError> {
+    check_paths(principal, def, params, false)
+}
+
+/// [`check_raw_paths`]. A call that is `recorded` holds its paths as the project has kept them, and its
+/// files come from the record (D-110, D-107).
+pub(crate) fn check_paths(
+    principal: &Principal,
+    def: &CommandDef,
+    params: &CValue,
+    recorded: bool,
+) -> Result<(), BusError> {
     no_nested_path_like(def)?;
     let CValue::Obj(values) = params else { return Ok(()) };
     for name in path_like_params(def) {
         match values.get(&name) {
             None => {}
             Some(CValue::Str(s)) => {
-                if !is_handle(s) && !may_pass_raw(principal.kind()) {
-                    return Err(raw_refused(principal.kind()));
+                if recorded && s.starts_with(FILE_LABEL) && may_pass_raw(principal.kind()) {
+                    continue;
+                }
+                if !is_handle(s) {
+                    check_raw(principal.kind(), s)?;
                 }
             }
             Some(_) => return Err(bad_handle("a path_like parameter must be a string")),
@@ -1237,9 +1341,7 @@ pub fn resolve(
     let kind = principal.kind();
     let access = Access::from_fs_effect(def.fs_effect);
     if !is_handle(value) {
-        if !may_pass_raw(kind) {
-            return Err(raw_refused(kind));
-        }
+        check_raw(kind, value)?;
         let access = access.ok_or_else(|| policy(PolicyReason::BadRoot, "the command declares no file effect"))?;
         return resolve_raw(access, value, &allowed);
     }
@@ -1906,9 +2008,7 @@ fn resolve_folder_for(
         rel.push(last);
         (dir, canon, root_key, rel, Some(root.kind), root.extensions.clone())
     } else {
-        if !may_pass_raw(kind) {
-            return Err(raw_refused(kind));
-        }
+        check_raw(kind, value)?;
         if value.len() > MAX_RAW_PATH_BYTES || value.contains('\0') {
             return Err(bad_handle("the raw path is too long or holds NUL"));
         }

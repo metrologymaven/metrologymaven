@@ -3492,3 +3492,96 @@ fn only_the_listed_commands_append_their_own_entry() {
     assert!(h.bus.is_poisoned());
     assert_err(h.run("gui", &inv(ids[2], "silent", 1)), "internal", "invariant_violated");
 }
+
+// ------------------------------------------------------------------ D-110: paths of a person
+
+/// Puts what its parameter `says` in its event. It has read a file with the bytes in `file`.
+struct Tells(Mutex<(String, Vec<u8>)>);
+
+impl Handler for Tells {
+    fn run(&self, _: &dyn StateView, _: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        let (says, file) = self.0.lock().unwrap().clone();
+        ctx.record().content(file.into())?;
+        let body = [("deep".to_string(), CValue::Arr(vec![CValue::Str(says)]))];
+        Ok(vec![event("Imported", CValue::Obj(body.into()))])
+    }
+}
+
+/// D-110: the entry holds the name of the file, and an event with the path, its folder or either after
+/// links are resolved is refused, unless the file itself says so. A key cannot go with a path.
+#[test]
+fn a_path_of_a_person_stays_out_of_the_journal() {
+    let dir = TempDir::new("kept-path");
+    let folder = dir.p("real").join("jane");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("a.csv"), "x").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(dir.p("real"), dir.p("link")).unwrap();
+    #[cfg(not(unix))]
+    std::fs::create_dir_all(dir.p("link").join("jane")).unwrap();
+    let given = dir.p("link").join("jane").join("a.csv");
+    let path = given.to_str().unwrap();
+
+    let schema =
+        json(r#"{"type":"object","properties":{"source":{"type":"string","path_like":true}},"required":["source"]}"#);
+    let def =
+        synthetic_def("test.import", "W2", "read_root", "none", &["Imported"], schema, json(r#"{"type":"object"}"#));
+    let table = CommandTable::build(MANIFEST, vec![def.clone()], Catalogue::geo_frame().unwrap(), &ContextTypes::new())
+        .unwrap();
+    let handler = Arc::new(Tells(Mutex::default()));
+    struct Shared(Arc<Tells>);
+    impl Handler for Shared {
+        fn run(&self, v: &dyn StateView, p: &ValidParams, c: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+            self.0.run(v, p, c)
+        }
+    }
+    let mut handlers = HandlerSet::new();
+    handlers.register(def, Box::new(Shared(Arc::clone(&handler)))).unwrap();
+    let (location, lock) = ProjectLocation::create(&dir.p("project")).unwrap();
+    let journal = Arc::new(Journal::open(location, lock, STREAM).unwrap());
+    let bus = Bus::new(BusParts {
+        table: Arc::new(table),
+        handlers,
+        router: Arc::new(router(MAIN)),
+        journal: Arc::clone(&journal) as Arc<dyn RecordJournal>,
+        streams: Streams::new(Arc::new(ActivityLog::new(dir.p("alog"), ActivityLogConfig::default(), manifests()))),
+        env: Arc::new(Env { mono: AtomicU64::new(1), stepped_back: AtomicBool::new(false) }),
+        stream: STREAM.to_string(),
+        manifests: manifests(),
+    });
+    let mut sessions = SessionTable::new();
+    let gui = channel(&mut sessions, "gui", "alice");
+    let run = |source: &str, key: Option<&str>| {
+        let params = CValue::Obj([("source".to_string(), CValue::Str(source.to_string()))].into());
+        let mut inv = Invocation::new(cid("test.import@1"), params);
+        inv.idempotency_key = key.map(str::to_string);
+        let head = RecordJournal::branch_head(journal.as_ref(), MAIN).unwrap().unwrap_or(fid_journal::GENESIS_PREV);
+        bus.execute(&Call { sessions: &sessions, channel: &gui, view: &View { head }, roots: &NoRoots }, &inv)
+    };
+    let real = std::fs::canonicalize(&given).unwrap_or_else(|_| given.clone());
+    for told in [given.as_path(), given.parent().unwrap(), real.as_path(), real.parent().unwrap()] {
+        let told = format!("read from {} today", told.to_str().unwrap());
+        *handler.0.lock().unwrap() = (told.clone(), Vec::new());
+        assert_err(run(path, None), "internal", "invariant_violated");
+        assert_eq!(RecordJournal::tail(journal.as_ref()).unwrap(), None);
+    }
+    // The file names its own path.
+    *handler.0.lock().unwrap() = (path.to_string(), format!("<source>{path}</source>").into_bytes());
+    done(run(path, None).unwrap());
+    *handler.0.lock().unwrap() = ("a.csv".to_string(), Vec::new());
+    assert_err(run(path, Some("k")), "validation", "schema");
+    assert_eq!(RecordJournal::tail(journal.as_ref()).unwrap().unwrap().0, 1);
+    done(run(path, None).unwrap());
+    done(run("root:src/a.csv", Some("k")).unwrap());
+    assert_err(run("file:a.csv", None), "policy", "bad_handle");
+
+    let mut kept = Vec::new();
+    journal
+        .for_each_verified_entry::<()>(|e| {
+            kept.push(st(obj(&e.payload().values[&fid_journal::Field::Args]), "source").to_string());
+            Ok(())
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(kept, ["file:a.csv", "file:a.csv", "root:src/a.csv"]);
+}
