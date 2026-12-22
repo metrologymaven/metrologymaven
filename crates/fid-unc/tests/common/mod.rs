@@ -29,11 +29,12 @@ use fid_unc::model_store::{
     bind_release_manifest, resolve, AuthorKind, BlobKey, CreateModelEvent, ModelBlobs, ModelStore, ReleaseManifest,
     ReleaseManifestSource, RunningKernel,
 };
-use fid_unc::propagate::{dispatch, PropagateCtx, PropagateError, SampleStore};
+use fid_unc::propagate::{dispatch, PropagateCtx, PropagateError};
 use fid_unc::results::{Basis, Characteristic, Quantity, ResultFacts, Results, ResultsError, Si};
 use fid_unc::uec::Declarations;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub const M: UnitCode = UnitCode::Metre;
 pub const K: UnitCode = UnitCode::Kelvin;
@@ -179,6 +180,25 @@ impl ReleaseManifestSource for Released {
     }
 }
 
+/// The released kernel, which can fail or panic when it is lent.
+struct Lending {
+    lent: Option<fn(usize) -> Result<(), KernelError>>,
+    count: AtomicUsize,
+}
+
+impl RunningKernel for Lending {
+    fn evaluate(&self, call: &KernelCall) -> Result<KernelResult, KernelError> {
+        Released::new().evaluate(call)
+    }
+
+    fn with_table(&self, run: &mut dyn FnMut(&AlgorithmTable)) -> Result<(), KernelError> {
+        if let Some(lent) = self.lent {
+            lent(self.count.fetch_add(1, Ordering::Relaxed))?;
+        }
+        Released::new().with_table(run)
+    }
+}
+
 /// C-1 has the result R-1 of 10.004 mm.
 struct Project;
 
@@ -239,22 +259,13 @@ impl ModelBlobs for Blobs {
     }
 }
 
-struct Kept<'a>(&'a RefCell<Vec<Vec<u8>>>);
-
-impl SampleStore for Kept<'_> {
-    fn keep(&self, bytes: &[u8]) -> Result<Digest, String> {
-        self.0.borrow_mut().push(bytes.to_vec());
-        Ok(sha256_digest(bytes))
-    }
-}
-
 pub struct World {
     models: ModelStore,
     blobs: Blobs,
     bindings: ModelBindings,
     mapped: Vec<String>,
-    /// The sample sets that were kept.
-    pub kept: RefCell<Vec<Vec<u8>>>,
+    /// What happens when the kernel is lent for the n-th time in a call.
+    pub lent: Option<fn(usize) -> Result<(), KernelError>>,
     pub cancelled: Box<dyn Fn() -> bool>,
 }
 
@@ -285,7 +296,7 @@ impl World {
         };
         bindings.restore(&bound, &models, &blobs).unwrap();
         let mapped = mapped.iter().map(|m| (*m).to_owned()).collect();
-        World { models, blobs, bindings, mapped, kept: RefCell::default(), cancelled: Box::new(|| false) }
+        World { models, blobs, bindings, mapped, lent: None, cancelled: Box::new(|| false) }
     }
 
     pub fn call(&self, command: &str, params: &[(&str, CValue)]) -> Result<CValue, PropagateError> {
@@ -297,9 +308,8 @@ impl World {
             models: &self.models,
             blobs: &self.blobs,
             bindings: &self.bindings,
-            kernel: &released,
+            kernel: &Lending { lent: self.lent, count: AtomicUsize::new(0) },
             release_manifest: &released,
-            samples: Some(&Kept(&self.kept)),
             cancelled: &*self.cancelled,
         };
         let params = params.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect();

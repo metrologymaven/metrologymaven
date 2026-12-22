@@ -7,8 +7,8 @@
 //!   the run looks at the first.
 //! - **Not converged** is said in `converged`, in `held_back_by` and with the tolerance that was asked for. The
 //!   numbers are shown all the same.
-//! - **The sample set** is kept by its digest if the host has a place for it and it is not larger than
-//!   `mcm-samples@1` allows. It has every trial that counts, so it can be made again from the seed.
+//! - **The sample set** is named by its digest and not stored, because this command only calculates. It can be
+//!   made again from the seed. Without a digest it is larger than `mcm-samples@1` allows.
 //!
 //! The number of threads changes nothing but the time, and is in no result ([`super::trials`]).
 
@@ -40,12 +40,6 @@ pub const COVERAGE_P: f64 = 0.95;
 pub const MAX_TRIALS: u32 = 10_000_000;
 /// More threads than this are not started without being asked for.
 const AUTO_THREADS: usize = 8;
-
-/// Where a host keeps sample sets.
-pub trait SampleStore {
-    /// Keeps the bytes and returns the address they can be read back from.
-    fn keep(&self, bytes: &[u8]) -> Result<Digest, String>;
-}
 
 /// Parameters of `unc.propagate_mcm@1`.
 #[derive(FidSchema, Debug, Clone, Default, PartialEq, Eq)]
@@ -127,6 +121,10 @@ pub struct PropagateMcmResult {
         description = "The uncertainty that the result has now. This command does not change it; a new one would take its place."
     )]
     pub in_force: Option<InForceRow>,
+    #[fid(
+        description = "True when the results file says something about the uncertainty of this result that nothing here reads."
+    )]
+    pub uncertainty_in_file: bool,
     #[fid(description = "The inputs of the model.")]
     pub inputs: Vec<InputRow>,
     #[fid(description = "SHA-256 of what the trials are drawn from, with the estimates.", pattern = Digest::PATTERN)]
@@ -145,10 +143,8 @@ pub struct PropagateMcmResult {
     pub model_digest: String,
     #[fid(description = "SHA-256 of the manifest of the kernel that computed this.", pattern = Digest::PATTERN)]
     pub kernel_manifest_digest: String,
-    #[fid(description = "SHA-256 of the sample set. Missing if it is too large to be kept.", pattern = Digest::PATTERN)]
+    #[fid(description = "SHA-256 of the sample set (mcm-samples@1), which is not stored: the seed gives it again. Missing if it is larger than such a set may be.", pattern = Digest::PATTERN)]
     pub samples_digest: Option<String>,
-    #[fid(description = "Where the project keeps the sample set. Missing if it does not.", pattern = Digest::PATTERN)]
-    pub samples_address: Option<String>,
     #[fid(description = "The numbers with the bits of each.")]
     pub mcm_result: Document,
     #[fid(description = "SHA-256 of the canonical bytes of mcm_result.", pattern = Digest::PATTERN)]
@@ -227,19 +223,14 @@ pub fn propagate_mcm(
         trials: run.step.trials,
         failed: run.failed,
     };
-    let set = match samples::encode(&run.blocks, &header, samples::DEFAULT_CAP) {
-        Ok(set) => Some(set),
-        Err(McmError::SamplesNotRetained { .. }) => None,
-        Err(e) => return Err(engine(e)),
+    let set = match run.blocks.as_ref().map(|blocks| samples::encode(blocks, &header, samples::DEFAULT_CAP)) {
+        Some(Ok(set)) => Some(set.digest),
+        None | Some(Err(McmError::SamplesNotRetained { .. })) => None,
+        Some(Err(e)) => return Err(engine(e)),
     };
     ctx.go_on()?;
-    // A project that cannot keep it says so by naming no address.
-    let address = match (&set, ctx.samples) {
-        (Some(set), Some(store)) => store.keep(&set.bytes).ok(),
-        _ => None,
-    };
     let found = Found { seed: plan.seed, profile: &profile, profile_digest, sampling: &sampling, run: &run };
-    report(&prepared, &found, set.map(|s| s.digest), address)
+    report(&prepared, &found, set)
 }
 
 fid_commands![propagate_mcm];
@@ -292,7 +283,6 @@ fn report(
     prepared: &Prepared,
     found: &Found<'_>,
     samples: Option<Digest>,
-    address: Option<Digest>,
 ) -> Result<PropagateMcmResult, PropagateError> {
     let (run, inputs) = (found.run, &prepared.inputs);
     let (summary, step) = (&run.summary, &run.step);
@@ -349,6 +339,7 @@ fn report(
         marks: prepared.marks(run.fx).iter().map(|m| m.wire().to_owned()).collect(),
         held_back_by: prepared.held_back_by(run.fx, step.not_converged().then_some(FLAG_NOT_CONVERGED)),
         in_force: prepared.in_force.clone(),
+        uncertainty_in_file: prepared.reported,
         inputs: rows(prepared, None)?,
         inputs_digest: found.sampling.digest().as_str().to_owned(),
         correlation_not_declared: pairs(inputs),
@@ -358,7 +349,6 @@ fn report(
         model_digest: model.digest.as_str().to_owned(),
         kernel_manifest_digest: prepared.released.manifest_digest().as_str().to_owned(),
         samples_digest: samples.map(|d| d.as_str().to_owned()),
-        samples_address: address.map(|d| d.as_str().to_owned()),
         mcm_digest: digest_of(&result)?.as_str().to_owned(),
         mcm_result: Document(result),
         interpretation: "provisional".to_owned(),
@@ -392,17 +382,14 @@ impl PropagateMcmResult {
                 ("mcm_digest", &self.mcm_digest),
                 ("interpretation", &self.interpretation),
             ],
-            &[
-                ("tolerance", &self.tolerance),
-                ("samples_digest", &self.samples_digest),
-                ("samples_address", &self.samples_address),
-            ],
+            &[("tolerance", &self.tolerance), ("samples_digest", &self.samples_digest)],
         );
         out.extend([
             ("converged".to_owned(), CValue::Bool(self.converged)),
             ("interval".to_owned(), texts(&self.interval)),
             ("shortest_interval".to_owned(), texts(&self.shortest_interval)),
             ("marks".to_owned(), texts(&self.marks)),
+            ("uncertainty_in_file".to_owned(), CValue::Bool(self.uncertainty_in_file)),
             ("held_back_by".to_owned(), texts(&self.held_back_by)),
             ("inputs".to_owned(), CValue::Arr(self.inputs.iter().map(InputRow::to_value).collect())),
             ("correlation_not_declared".to_owned(), texts(&self.correlation_not_declared)),

@@ -184,6 +184,12 @@ impl fmt::Display for InputsError {
                 "{characteristic}: {}: the measurement that the evaluated result is of has none of it",
                 ResultsError::ResultNotFound.code()
             ),
+            InputsError::Result { characteristic, error: ResultsError::ResultAmbiguous } => write!(
+                f,
+                "{characteristic}: {}: the measurement that the evaluated result is of has several of it, and a model \
+                 cannot say which; import the repeated measurement into a stage of its own",
+                ResultsError::ResultAmbiguous.code()
+            ),
             InputsError::Result { characteristic, error } => write!(f, "{characteristic}: {error}"),
             InputsError::Uncertainty(e) => e.fmt(f),
         }

@@ -7,8 +7,13 @@ mod common;
 
 use common::*;
 use fid_canon::CValue;
-use fid_kunc::prop::mcm::block::{run_block, BlockModel, BlockSpec, SamplingPlan};
-use fid_kunc::prop::mcm::samples;
+use fid_kci::KernelError;
+use fid_kunc::model::{Edge, Endpoint, OutputNode};
+use fid_kunc::prop::mcm::adapt::{decide, AdaptProfile, BlockSummary, Decision, GumSuiteProfile};
+use fid_kunc::prop::mcm::block::{run_block, BlockModel, BlockOut, BlockSpec, SamplingPlan};
+use fid_kunc::prop::mcm::interval::summarize;
+use fid_kunc::prop::mcm::samples::{self, SampleSetHeader};
+use fid_types::Digest;
 use fid_unc::propagate::{PropagateError, PROPAGATE_LPU, PROPAGATE_MCM};
 use std::cell::Cell;
 
@@ -60,33 +65,96 @@ fn threads_change_nothing_and_the_seed_does() {
     assert!(bytes(8, 1.0) != one);
 }
 
-/// The sample set has the values of the kernel's own blocks, and can be read back by its digest.
-#[test]
-fn the_sample_set_is_that_of_the_blocks() {
-    let w = sum();
-    let got = mcm(&w, 7, &[("max_trials", 20_000.0), ("threads", 3.0)]).unwrap();
-    let kept = w.kept.borrow().clone();
-    let [bytes] = kept.as_slice() else { panic!("{}", kept.len()) };
-    assert_eq!(text(&got, "samples_digest"), samples::digest(bytes).as_str());
-    let set = samples::decode(bytes, samples::DEFAULT_CAP).unwrap();
-    assert_eq!((set.header.trials, set.header.seed, set.header.failed), (20_000, 7, 0));
-    assert_eq!(set.header.inputs_digest.as_str(), text(&got, "inputs_digest"));
-    assert_eq!(set.header.profile_digest.as_str(), text(&got, "profile_digest"));
+/// The blocks 0 to `n` of a run, by the kernel alone.
+fn blocks(w: &World, seed: u64, n: u64) -> (Vec<BlockOut>, SamplingPlan) {
     let (model, estimates, released) = w.at_the_value();
     let table = table(&released);
     let bound = BlockModel::prepare(&model, released.manifest(), &table).unwrap();
     let plan = SamplingPlan::at(&model, &estimates).unwrap();
-    let blocks = (0..2).flat_map(|block_index| {
-        let spec = BlockSpec {
-            model_digest: bound.model_digest(),
-            inputs_digest: plan.digest(),
-            seed: 7,
-            block_index,
-            block_size: 10_000,
-        };
-        run_block(&bound, &plan, &spec).unwrap().values.remove(0)
-    });
-    assert!(blocks.eq(set.outputs[0].iter().copied()));
+    let block = |block_index| {
+        let (model_digest, inputs_digest) = (bound.model_digest(), plan.digest());
+        run_block(&bound, &plan, &BlockSpec { model_digest, inputs_digest, seed, block_index, block_size: 10_000 })
+    };
+    ((0..n).map(|i| block(i).unwrap()).collect(), plan)
+}
+
+/// The digest is that of the set of the kernel's own whole blocks.
+#[test]
+fn the_sample_set_is_that_of_the_blocks() {
+    let w = cold(100.0, "length");
+    let got = mcm(&w, 7, &[("max_trials", 20_000.0), ("threads", 3.0)]).unwrap();
+    let (blocks, plan) = blocks(&w, 7, 2);
+    let failed: usize = blocks.iter().map(|b| b.failed.len()).sum();
+    let header = SampleSetHeader {
+        model_digest: plan.model_digest(),
+        inputs_digest: plan.digest(),
+        seed: 7,
+        profile_digest: Digest::parse(&text(&got, "profile_digest")).unwrap(),
+        outputs: vec!["out".into()],
+        trials: 20_000,
+        failed: failed as u64,
+    };
+    let set = samples::encode(&blocks, &header, samples::DEFAULT_CAP).unwrap();
+    assert_eq!(text(&got, "samples_digest"), set.digest.as_str());
+    assert_eq!(text(&got, "inputs_digest"), plan.digest().as_str());
+}
+
+/// With 500 outputs, 2 blocks have 80 MB, more than a sample set may have. The numbers are the same, because the
+/// other outputs do not matter to them.
+#[test]
+fn other_outputs_change_no_number() {
+    let mut parts = budget(&[("a", "length", normal(0.0, 3e-7, M)), ("b", "length", normal(0.0, 4e-7, M))]);
+    for i in 0..499 {
+        let id = format!("other{i:03}");
+        parts.outputs.push(OutputNode { id: id.clone(), characteristic: None, ..parts.outputs[0].clone() });
+        parts
+            .edges
+            .push(Edge { to: Endpoint { node: id, port: "value".into() }, ..parts.edges.last().unwrap().clone() });
+    }
+    let run = |w: &World| mcm(w, 7, &[("max_trials", 20_000.0)]).unwrap();
+    let (one, many) = (run(&sum()), run(&World::new(parts, &["a"])));
+    for key in ["u", "interval", "shortest_interval", "mc_mean", "trials", "tolerance"] {
+        assert_eq!(get(&many, key), get(&one, key), "{key}");
+    }
+    let has = |v: &CValue| matches!(v, CValue::Obj(o) if o.contains_key("samples_digest"));
+    assert!(has(&one) && !has(&many));
+}
+
+/// When the run ends and with which numbers, worked out again from the kernel's blocks and all values together.
+/// `u` is next to 0.995 um, where the second digit and with it the tolerance changes by ten: there it matters that
+/// the rule looks at all trials so far.
+#[test]
+fn the_run_ends_where_the_rule_says() {
+    let w =
+        World::new(budget(&[("a", "length", normal(0.0, 9.95e-7, M)), ("b", "length", normal(0.0, 1e-9, M))]), &["a"]);
+    let profile = AdaptProfile::new(GumSuiteProfile::default(), 0.95, 2, 60_000).unwrap();
+    let mut ends = std::collections::BTreeSet::new();
+    let mut first_block_alone = 0;
+    for seed in 1..=5 {
+        let (blocks, _) = blocks(&w, seed, 6);
+        let (mut all, mut summaries, mut first) = (Vec::new(), Vec::new(), None);
+        for b in &blocks {
+            let one = summarize(&b.values[0], 0.95, V).unwrap();
+            summaries.push(BlockSummary::symmetric(&one));
+            all.extend_from_slice(&b.values[0]);
+            let whole = summarize(&all, 0.95, V).unwrap();
+            let of_first = *first.get_or_insert(one.u);
+            let step = decide(&profile, &summaries, whole.u).unwrap();
+            let other = decide(&profile, &summaries, of_first).unwrap();
+            first_block_alone += u32::from(step.decision != other.decision);
+            if step.decision != Decision::Continue {
+                let got = mcm(&w, seed as u32, &[("max_trials", 60_000.0)]).unwrap();
+                assert_eq!(text(&got, "trials"), step.trials.to_string(), "seed {seed}");
+                assert_eq!(
+                    (number(&got, "u"), numbers(&got, "interval")),
+                    (whole.u, vec![whole.sym.low, whole.sym.high])
+                );
+                ends.insert(step.trials);
+                break;
+            }
+        }
+    }
+    assert!(ends.len() > 1 && first_block_alone > 0, "the seeds have to tell the rules apart: {ends:?}");
 }
 
 /// AC-5: a run that ends too early says so.
@@ -109,7 +177,7 @@ fn cold(mean: f64, kind: &str) -> World {
 fn trials_without_a_value() {
     let w = cold(2.3263 * 25.0, "length");
     let found = |threads| mcm(&w, 7, &[("threads", threads)]).unwrap_err();
-    let PropagateError::TrialFailures { first, code, count, trials } = found(1.0) else { panic!() };
+    let PropagateError::TrialFailures { first, code, count, trials, .. } = found(1.0) else { panic!() };
     assert!(code.starts_with("algorithm_failed"), "{code}");
     assert_eq!(trials, 10_000, "the first block is enough");
     // Four standard deviations of a binomial count around 100.
@@ -121,20 +189,87 @@ fn trials_without_a_value() {
     assert!((1..=100).contains(&failed), "{failed}");
 }
 
+/// The failures are counted over all trials so far. At 0.08 % a later block often has more than ten of them
+/// while the run has not had more than 1 in 1000.
+#[test]
+fn failures_are_counted_over_the_whole_run() {
+    let w = cold(3.156 * 25.0, "length");
+    let (mut saved, mut ended) = (0, 0);
+    for seed in 1..=6 {
+        let failed: Vec<u64> = blocks(&w, seed, 4).0.iter().map(|b| b.failed.len() as u64).collect();
+        let so_far = |i: usize| failed[..=i].iter().sum::<u64>();
+        let too_many = (0..4).find(|&i| so_far(i) > 10 * (i as u64 + 1));
+        let got = mcm(&w, seed as u32, &[("max_trials", 40_000.0)]);
+        match (too_many, got) {
+            (Some(i), Err(PropagateError::TrialFailures { count, trials, .. })) => {
+                assert_eq!((count, trials), (so_far(i), 10_000 * (i as u64 + 1)), "seed {seed}");
+                ended += 1;
+            }
+            (None, Ok(got)) => {
+                let blocks = text(&got, "trials").parse::<usize>().unwrap() / 10_000;
+                assert_eq!(text(&got, "failed_trials"), so_far(blocks - 1).to_string());
+                saved += u32::from(failed[..blocks].iter().any(|f| *f > 10));
+            }
+            // The run converged before the block with too many.
+            (Some(i), Ok(got)) => assert!(text(&got, "trials").parse::<usize>().unwrap() <= 10_000 * i),
+            (_, got) => panic!("seed {seed}: {failed:?} {got:?}"),
+        }
+    }
+    assert!(saved > 0 && ended > 0, "the seeds have to tell the rules apart: {saved} {ended}");
+}
+
+/// A thread that fails or panics is an error of the call or no loss, but neither a panic nor a hang.
+#[test]
+fn a_thread_that_breaks_off() {
+    let mut w = sum();
+    let whole = mcm(&w, 7, &[("max_trials", 40_000.0)]).unwrap();
+    let run = |w: &World| mcm(w, 7, &[("max_trials", 40_000.0), ("threads", 4.0)]);
+    // The kernel is lent first for the value at the estimates, and then to each thread.
+    w.lent = Some(|n| if n == 2 { panic!("a test") } else { Ok(()) });
+    assert_eq!(run(&w).unwrap(), whole, "the others do its work");
+    w.lent = Some(|n| if n >= 1 { panic!("a test") } else { Ok(()) });
+    assert_eq!(run(&w).unwrap_err(), PropagateError::Internal("a thread broke off"));
+    w.lent = Some(|n| if n >= 1 { Err(KernelError::ManifestCoreDigestUnset) } else { Ok(()) });
+    assert_eq!(run(&w).unwrap_err().code(), "kernel_unavailable");
+}
+
+/// If the thread that looks at the blocks unwinds, the others end. Before, they waited for it for ever.
+#[test]
+fn a_panic_of_the_host_does_not_hang() {
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut w = sum();
+        let asked = Cell::new(0);
+        w.cancelled = Box::new(move || {
+            asked.set(asked.get() + 1);
+            if asked.get() == 6 {
+                // Until the other threads have run ahead as far as they may, and sleep.
+                std::thread::sleep(std::time::Duration::from_secs(8));
+                panic!("a test");
+            }
+            false
+        });
+        let run = std::panic::AssertUnwindSafe(|| mcm(&w, 7, &[("threads", 4.0)]).is_ok());
+        let _ = tell.send(std::panic::catch_unwind(run).is_err());
+    });
+    assert_eq!(told.recv_timeout(std::time::Duration::from_secs(60)), Ok(true));
+}
+
 /// D-089 rule 5: the same few failures end the run if the moved distribution reaches below zero.
 #[test]
 fn no_trial_may_fail_if_a_distribution_reaches_below_zero() {
     let e = mcm(&cold(100.0, "form"), 7, &[("max_trials", 100_000.0)]).unwrap_err();
     assert!(matches!(e, PropagateError::TrialFailures { count: 1.., .. }), "{e}");
+    assert!(e.to_string().contains("None may fail here, because a distribution reaches below zero"), "{e}");
     // Without a failure the run is as good as any, and the mark does not hold it back.
     let got = mcm(&cold(293.15, "form"), 7, &[("max_trials", 20_000.0)]).unwrap();
     assert!(texts(&got, "marks").contains(&"reaches_below_zero".to_owned()));
     assert!(!texts(&got, "held_back_by").contains(&"reaches_below_zero".to_owned()));
 }
 
-/// AC-4: a call that is cancelled in its first block stops there and keeps nothing.
+/// AC-4: a call that is cancelled in its first block stops there.
 #[test]
-fn a_cancelled_run_keeps_nothing() {
+fn a_cancelled_run_ends() {
     for threads in [1.0, 4.0] {
         let mut w = sum();
         let asked = std::rc::Rc::new(Cell::new(0));
@@ -145,7 +280,7 @@ fn a_cancelled_run_keeps_nothing() {
             count.get() > 5
         });
         assert_eq!(mcm(&w, 7, &[("threads", threads)]).unwrap_err(), PropagateError::Cancelled);
-        assert!(w.kept.borrow().is_empty() && asked.get() == 6);
+        assert_eq!(asked.get(), 6);
     }
 }
 

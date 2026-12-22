@@ -404,13 +404,27 @@ fn the_uncertainty_of_a_diameter_from_its_budget() {
     assert!(texts(&p.lpu(), "held_back_by").is_empty());
 }
 
-/// `UNC.PROP.MCM.CMD`: the same budget with random values, in two sessions with other threads. The sample set
-/// is in the project and nothing is in the journal.
+/// The files below `dir` with their sizes.
+fn files(dir: &Path) -> Vec<(PathBuf, u64)> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap().map(Result::unwrap) {
+        if entry.file_type().unwrap().is_dir() {
+            out.extend(files(&entry.path()));
+        } else {
+            out.push((entry.path(), entry.metadata().unwrap().len()));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// `UNC.PROP.MCM.CMD`: the same budget with random values, in two sessions with other threads. Nothing is
+/// written, neither to the journal nor to the store.
 #[test]
 fn the_same_budget_by_monte_carlo() {
     let p = Project::new("mcm-diameter");
     p.bound(false, &p.store(diameter()), &DIAMETER);
-    let before = p.entries();
+    let (before, stored) = (p.entries(), files(&p.0.join("p").join(fid_store::layout::BLOBS_DIR)));
     let run = |threads: f64| {
         let n = CValue::Num;
         let params = [("result", s("C01")), ("seed", n(7.0)), ("threads", n(threads)), ("max_trials", n(40_000.0))];
@@ -427,12 +441,9 @@ fn the_same_budget_by_monte_carlo() {
         assert!((end.parse::<f64>().unwrap() - (0.010004 + k * u)).abs() < 3.0 * tolerance, "{ends:?}");
     }
     assert_eq!(text(&got, "y"), "0.010004");
-    // The set has a header and 40000 values of 8 bytes, which the store keeps as one blob or in chunks.
-    let store = fid_store::cas::BlobStore::open_existing(&p.0.join("p").join(fid_store::layout::BLOBS_DIR)).unwrap();
-    let address = Digest::parse(&text(&got, "samples_address")).unwrap();
-    assert!(store.has_blob(&address).unwrap());
-    let kept = store.read_object(&address, 1 << 20).unwrap();
-    assert_eq!(text(&got, "samples_digest"), sha256_digest(&kept).as_str());
+    // The command only calculates: the folder of the project is as it was.
+    assert!(Digest::parse(&text(&got, "samples_digest")).is_ok());
+    assert_eq!(files(&p.0.join("p").join(fid_store::layout::BLOBS_DIR)), stored);
     let shipped = p.call_with(
         uncertainty::Inputs::default(),
         false,
@@ -545,6 +556,13 @@ fn the_other_value_is_of_the_same_part() {
     let (code, why) = p.refused(&[("result", s("C01"))]);
     assert_eq!(code, ErrorCode::PreconditionFailed, "{why}");
     assert!(why.contains("result_not_found") && why.contains("has none of it"), "{why}");
+
+    // Nor one with two of them. What helps is said, and it is not to choose a stage.
+    p.stage(&run, "SN-4");
+    p.import("sn4", &[("C01", "10.002"), ("C02", "9.999")]);
+    p.import("sn4-again", &[("C02", "9.998")]);
+    let (_, why) = p.refused(&[("result", s("C01"))]);
+    assert!(why.contains("result_ambiguous") && why.contains("a stage of its own"), "{why}");
 
     // Nor does it matter that the active stage is of another plan.
     p.stage(&p.run("P2"), "SN-1");

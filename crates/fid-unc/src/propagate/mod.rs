@@ -14,7 +14,7 @@ pub mod mcm;
 mod trials;
 
 pub use lpu::{propagate_lpu, PropagateLpuParams, PropagateLpuResult, PROPAGATE_LPU};
-pub use mcm::{propagate_mcm, PropagateMcmParams, PropagateMcmResult, SampleStore, PROPAGATE_MCM};
+pub use mcm::{propagate_mcm, PropagateMcmParams, PropagateMcmResult, PROPAGATE_MCM};
 
 use crate::inputs::{inputs_for, Input, Inputs, InputsError, OperatorNote};
 use crate::model_bind::{output_index, BindError, ModelBindings};
@@ -55,8 +55,6 @@ pub struct PropagateCtx<'a> {
     pub kernel: &'a (dyn RunningKernel + Sync),
     /// The manifest it was released with.
     pub release_manifest: &'a dyn ReleaseManifestSource,
-    /// Where a sample set is kept, if the host has a place.
-    pub samples: Option<&'a dyn SampleStore>,
     /// Whether the call was cancelled. It is asked between the steps, and often in a Monte Carlo run.
     pub cancelled: &'a dyn Fn() -> bool,
 }
@@ -94,6 +92,8 @@ pub enum PropagateError {
         count: u64,
         /// Trials so far.
         trials: u64,
+        /// None may fail, because a distribution reaches below zero (D-089 rule 5).
+        all_have_to_work: bool,
     },
     /// The call was cancelled.
     Cancelled,
@@ -139,8 +139,13 @@ impl fmt::Display for PropagateError {
             PropagateError::UnitDiffers { output } => write!(f, "{code}: the output {output} and the result"),
             PropagateError::Estimates(e) => e.fmt(f),
             PropagateError::Engine(e) => e.fmt(f),
-            PropagateError::TrialFailures { first, code: why, count, trials } => {
-                write!(f, "{code}: {count} of {trials} trials have no value; the first is trial {first}: {why}")
+            PropagateError::TrialFailures { first, code: why, count, trials, all_have_to_work } => {
+                write!(f, "{code}: {count} of {trials} trials have no value; the first is trial {first}: {why}")?;
+                f.write_str(if *all_have_to_work {
+                    ". None may fail here, because a distribution reaches below zero (reaches_below_zero), and leaving trials out would cut it off"
+                } else {
+                    ". At most 1 in 1000 may fail"
+                })
             }
             PropagateError::Cancelled => f.write_str(code),
         }
@@ -172,6 +177,8 @@ struct Prepared {
     estimates: Estimates,
     released: ReleaseManifest,
     in_force: Option<InForceRow>,
+    /// The file of the result says something about its uncertainty.
+    reported: bool,
 }
 
 impl Prepared {
@@ -222,7 +229,17 @@ fn prepare(ctx: &PropagateCtx<'_>, result: &str) -> Result<Prepared, PropagateEr
     let estimates = Estimates::new(&model, &inputs.measured()).map_err(PropagateError::Estimates)?;
     let answered = ctx.bindings.answers_for(ctx.models, &characteristic, &bound.model.digest, Some(&bound.id));
     ctx.go_on()?;
-    Ok(Prepared { value, inputs, answered, model, output, estimates, released, in_force })
+    Ok(Prepared {
+        value,
+        inputs,
+        answered,
+        model,
+        output,
+        estimates,
+        released,
+        in_force,
+        reported: evaluated.uncertainty_reported,
+    })
 }
 
 fn unavailable(e: fid_kci::KernelError) -> PropagateError {

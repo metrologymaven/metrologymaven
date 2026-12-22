@@ -95,6 +95,10 @@ pub struct PropagateLpuResult {
         description = "The uncertainty that the result has now. This command does not change it; a new one would take its place."
     )]
     pub in_force: Option<InForceRow>,
+    #[fid(
+        description = "True when the results file says something about the uncertainty of this result that nothing here reads."
+    )]
+    pub uncertainty_in_file: bool,
     #[fid(description = "The inputs of the model.")]
     pub inputs: Vec<InputRow>,
     #[fid(
@@ -214,6 +218,7 @@ fn report(prepared: &Prepared, lpu: &LpuResult, linear: &NlinOutcome) -> Result<
         marks: prepared.marks(out.y).iter().map(|m| m.wire().to_owned()).collect(),
         held_back_by,
         in_force: prepared.in_force.clone(),
+        uncertainty_in_file: prepared.reported,
         inputs: rows(prepared, Some(&out.sensitivities))?,
         correlation_not_declared: pairs(inputs),
         operators: operators(inputs),
@@ -258,6 +263,7 @@ impl PropagateLpuResult {
             ("reportable".to_owned(), CValue::Bool(self.reportable)),
             ("flags".to_owned(), texts(&self.flags)),
             ("marks".to_owned(), texts(&self.marks)),
+            ("uncertainty_in_file".to_owned(), CValue::Bool(self.uncertainty_in_file)),
             ("held_back_by".to_owned(), texts(&self.held_back_by)),
             ("inputs".to_owned(), CValue::Arr(self.inputs.iter().map(InputRow::to_value).collect())),
             ("correlation_not_declared".to_owned(), texts(&self.correlation_not_declared)),
