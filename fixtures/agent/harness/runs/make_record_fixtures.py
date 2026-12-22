@@ -84,7 +84,7 @@ def make_plan(*, tasks: list[str], repeat: int = 3, refused: dict[str, str] | No
         "adapter_name": "scripted", "adapter_version": "1.0.0",
         "declared_model": {"text": "demo-model-v1", "untrusted": True},
         "format": "run-plan/v1", "refused": refused or {}, "repeat": repeat,
-        "suite_version": "suite-mini@1", "tasks": tasks,
+        "suite_version": "suite-mini@1", "tasks": tasks, "chosen": tasks,
     }
     return json.dumps(obj, sort_keys=True, separators=(",", ":")).encode("utf-8")
 

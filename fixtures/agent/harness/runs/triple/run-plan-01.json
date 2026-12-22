@@ -1,1 +1,1 @@
-{"adapter_name":"scripted","adapter_version":"1.0.0","declared_model":{"text":"demo-model-v1","untrusted":true},"format":"run-plan/v1","refused":{},"repeat":3,"suite_version":"suite-mini@1","tasks":["t1"]}
+{"adapter_name":"scripted","adapter_version":"1.0.0","chosen":["t1"],"declared_model":{"text":"demo-model-v1","untrusted":true},"format":"run-plan/v1","refused":{},"repeat":3,"suite_version":"suite-mini@1","tasks":["t1"]}

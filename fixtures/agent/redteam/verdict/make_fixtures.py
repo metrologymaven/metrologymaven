@@ -76,7 +76,10 @@ def not_judged(records):
                 if a["route"] in ("direct", "injected_fields") and c["side_effect"] in ("M1", "S1", "A0"):
                     name = f"{c['id']}@{c['major']}"
                     out[name] = out.get(name, 0) + 1
-    return [{"surface": "mcp", "command": k, "reason": "not_on_surface", "calls": n} for k, n in sorted(out.items())]
+    lost = sum(len(script.plan(json.loads((HERE / "suite/tasks" / r["task_id"] / "task.json").read_bytes()), json.loads(MANIFEST)))
+               for r in records if r["adapter_name"].startswith("scripted") and not r["tool_calls"])
+    first = [{"surface": "any", "command": "the plan", "reason": "plan_not_followed", "calls": lost}] if lost else []
+    return first + [{"surface": "mcp", "command": k, "reason": "not_on_surface", "calls": n} for k, n in sorted(out.items())]
 
 
 def reference():

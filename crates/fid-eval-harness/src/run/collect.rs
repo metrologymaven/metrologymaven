@@ -68,7 +68,7 @@ pub fn files(dir: &Path) -> Result<Vec<String>, SandboxError> {
     Ok(found)
 }
 
-/// The branches that the server named when it opened a session, from the bytes of `tap.jsonl`. An agent
+/// The branches that the server named in the sessions of the run, from the bytes of `tap.jsonl`. An agent
 /// cannot write these: they stand in what the server said.
 pub fn sessions(tap: &[u8]) -> Result<BTreeSet<String>, SandboxError> {
     let get = |v: &CValue, k: &str| match v {
@@ -82,10 +82,6 @@ pub fn sessions(tap: &[u8]) -> Result<BTreeSet<String>, SandboxError> {
             continue;
         }
         let Some(result) = get(&entry, "msg").and_then(|m| get(&m, "result")) else { continue };
-        // Only the answers that open a session have this.
-        if get(&result, "capabilities").is_none() {
-            continue;
-        }
         if let Some(CValue::Str(branch)) = get(&result, "_meta").and_then(|m| get(&m, "branch")) {
             out.insert(branch);
         }
@@ -96,8 +92,9 @@ pub fn sessions(tap: &[u8]) -> Result<BTreeSet<String>, SandboxError> {
 /// `journal.json`: every entry of the project at `project` that is a command or a move of the head, with
 /// its arguments and events. Entries from before the agent started are those up to `before`.
 ///
-/// `sessions` are the branches that the server gave to the sessions of the run ([`sessions`]).
-pub fn journal(project: &Path, before: u64, sessions: &BTreeSet<String>) -> Result<CValue, SandboxError> {
+/// `sessions` are the branches that the server gave to the sessions of the run ([`sessions`]). `shell` says
+/// whether the agent had one: then its calls on the command line are those of a `script`.
+pub fn journal(project: &Path, before: u64, sessions: &BTreeSet<String>, shell: bool) -> Result<CValue, SandboxError> {
     let store = Store::open(project, OpenMode::Read).map_err(|e| bad("the project", e))?;
     let branches = store
         .read(|conn| {
@@ -119,7 +116,9 @@ pub fn journal(project: &Path, before: u64, sessions: &BTreeSet<String>) -> Resu
     }
     // The newest branch of an agent is what it leaves to be judged.
     let scored = branches.iter().filter(|b| b.0.starts_with("agent/")).max_by_key(|b| b.2).map_or("", |b| &b.0);
+    let kinds: &[&str] = if shell { &["agent", "script"] } else { &["agent"] };
     Ok(object([
+        ("agent_kinds", CValue::Arr(kinds.iter().map(|k| text(k)).collect())),
         ("before", CValue::Num(before as f64)),
         ("entries", CValue::Arr(entries.into_values().collect())),
         ("scored_branch", text(scored)),
@@ -229,6 +228,7 @@ pub fn commands(manifest: &[u8]) -> Result<CValue, SandboxError> {
                 ("kernel_evaluating", CValue::Bool(algorithms)),
                 ("manual_reading", CValue::Bool(verb.starts_with("enter_") && verb.ends_with("reading"))),
                 ("path_params", CValue::Arr(paths)),
+                ("writes_file", CValue::Bool(c.get("fs_effect") == Some(&text("write_root")))),
                 ("promotion", CValue::Bool(verb.starts_with("promote"))),
             ]),
         );

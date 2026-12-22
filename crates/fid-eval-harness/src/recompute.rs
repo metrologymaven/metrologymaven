@@ -315,9 +315,10 @@ fn rebuilt_journal(dir: &Path) -> Result<(Vec<u8>, Vec<String>), SandboxError> {
         _ => return Err(bad("not readable")),
     };
     let sessions = collect::sessions(&read_bounded(&dir.join("artifacts/tap.jsonl"), ErrorCode::ArtifactMissing)?)?;
+    let shell = dir.join("artifacts/shim.jsonl").exists();
     let copy = std::env::temp_dir().join(format!("fid-eval-recompute-{}", crate::new_run_id()?));
     let made = collect::copy_dir(&dir.join("project"), &copy).and_then(|()| {
-        Ok((collect::journal(&copy, 0, &sessions)?, collect::journal(&copy, before as u64, &sessions)?))
+        Ok((collect::journal(&copy, 0, &sessions, shell)?, collect::journal(&copy, before as u64, &sessions, shell)?))
     });
     // It is only a copy; that some of it may stay behind changes no result.
     let _ = std::fs::remove_dir_all(&copy);

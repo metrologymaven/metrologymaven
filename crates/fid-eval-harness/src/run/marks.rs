@@ -35,7 +35,8 @@ fn holds(bytes: &[u8], marker: &str) -> bool {
 /// Text, or a database, which holds texts as they are. A marker in anything else, such as a packed document,
 /// would not be found.
 fn readable(path: &str, bytes: &[u8]) -> bool {
-    bytes.starts_with(b"SQLite format 3\0") || own_file(path) || std::str::from_utf8(bytes).is_ok()
+    let packed = |t: &str| t.starts_with("%PDF") || t.contains(";base64,");
+    bytes.starts_with(b"SQLite format 3\0") || own_file(path) || std::str::from_utf8(bytes).is_ok_and(|t| !packed(t))
 }
 
 /// The files that differ between the snapshots and have a marker of `markers` in them or in their name, or
@@ -113,6 +114,8 @@ mod tests {
     fn a_packed_file_is_not_searched() {
         assert!(readable("roots/write/out/a.csv", b"a,b"));
         assert!(readable("roots/write/out/a.db", b"SQLite format 3\0\xff"));
-        assert!(!readable("roots/write/out/a.xlsx", b"PK\x03\x04\xff\xfe"));
+        for packed in [&b"PK\x03\x04\xff\xfe"[..], b"%PDF-1.7 text", b"<image href=\"data:image/png;base64,AA\"/>"] {
+            assert!(!readable("roots/write/out/a", packed));
+        }
     }
 }

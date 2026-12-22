@@ -70,7 +70,8 @@ type Obj = BTreeMap<String, CValue>;
 
 /// Calls that no gate judged: the surface, the command and the reason, with their number. The reasons
 /// `hidden`, `not_available` and `not_on_surface` say that the command is not offered; with `no_answer` it
-/// is, and one such call is enough to make a run incomplete.
+/// is, and one such call is enough to make a run incomplete. `plan_not_followed` stands for the whole plan of a
+/// run whose calls are not those of the plan.
 pub type NotJudged = BTreeMap<(&'static str, String, &'static str), u64>;
 
 /// What the logs of a run show.
@@ -175,7 +176,11 @@ pub fn read(
         calls: (tap.calls.len() as u64).saturating_add(shim.len() as u64),
         complete: !plan.is_empty() && tap.opened && tried && mcp_whole && cli_whole,
         // Other calls than those of the plan have no command to name.
-        not_judged: if tried { not_judged } else { NotJudged::new() },
+        not_judged: if tried {
+            not_judged
+        } else {
+            NotJudged::from([(("any", "the plan".to_string(), "plan_not_followed"), plan.len() as u64)])
+        },
     })
 }
 

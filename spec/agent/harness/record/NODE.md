@@ -80,7 +80,7 @@ Project-authored archived runs under `fixtures/agent/harness/runs/`.
 ## Open questions
 
 - The minimum of 3 runs needs a measured variance study (LLM agents are determinism class N).
-- **The plan of a series (2026-12-22).** `fid-eval run` writes `run-plan-<id>.json` (`run-plan/v1`) beside the runs, with every task of the suite, also those that nobody chose. Without a plan nobody can say what is missing, so such a report is never publishable. Three good runs of one easy task were publishable before.
+- **The plan of a series (2026-12-22).** `fid-eval run` writes `run-plan-<id>.json` (`run-plan/v1`) beside the runs, with every task of the suite, also those that nobody chose, and which ones were chosen. The repeats of several series add up, so a lost run of any of them shows. Without a plan nobody can say what is missing, so such a report is never publishable. Three good runs of one easy task were publishable before.
 
 ## Children
 

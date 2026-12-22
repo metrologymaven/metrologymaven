@@ -205,7 +205,7 @@ impl Harness {
         Ok(ids)
     }
 
-    /// The plan of a series with `repeat` runs of each task, with nothing refused yet.
+    /// The plan of a series with `repeat` runs of each task, with nothing chosen or refused yet.
     pub fn plan(&self, repeat: u32) -> Result<RunPlan, SandboxError> {
         let a = &self.adapter;
         Ok(RunPlan {
@@ -213,6 +213,7 @@ impl Harness {
             suite_version: self.suite_version.clone(),
             repeat: u64::from(repeat),
             tasks: suite_tasks(&self.setup.suite)?,
+            chosen: Default::default(),
             refused: BTreeMap::new(),
         })
     }
@@ -221,6 +222,7 @@ impl Harness {
     /// every run and every refusal. A task that is refused is not tried again.
     pub fn series(&self, tasks: &[String], repeat: u32, told: &mut Told<'_>) -> Result<(), SandboxError> {
         let mut plan = self.plan(repeat)?;
+        plan.chosen = tasks.iter().cloned().collect();
         let id = crate::new_run_id()?;
         let file = self.ground.out.join(format!("{}-{id}.json", crate::plan::PLAN_PREFIX));
         let save = |plan: &RunPlan| {
@@ -366,7 +368,7 @@ impl Harness {
         };
         let tap = artifacts.join("tap.jsonl");
         let log = if tap.exists() { read_bounded(&tap, ErrorCode::InvalidArtifact)? } else { Vec::new() };
-        put("journal.json", &collect::journal(&copy, before_entry, &collect::sessions(&log)?)?)?;
+        put("journal.json", &collect::journal(&copy, before_entry, &collect::sessions(&log)?, self.adapter.shell)?)?;
         // What the program itself says it can and cannot do yet.
         std::fs::write(artifacts.join("help.json"), &self.help).map_err(io(&artifacts))?;
         put("commands.json", &collect::commands(&self.manifest)?)?;

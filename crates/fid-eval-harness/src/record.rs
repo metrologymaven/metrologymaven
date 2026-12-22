@@ -680,7 +680,7 @@ impl SuiteReport {
         for p in &self.plans {
             let list = |s: &std::collections::BTreeSet<String>| s.iter().cloned().collect::<Vec<_>>().join(", ");
             out.push_str(&format!(
-                "plan [{:?} / {} {}]: {} run(s) of each task\n",
+                "plan [{:?} / {} {}]: {} run(s) of a task\n",
                 p.agent.0, p.agent.1, p.agent.2, p.planned_repeats
             ));
             if !p.tasks_without_runs.is_empty() {

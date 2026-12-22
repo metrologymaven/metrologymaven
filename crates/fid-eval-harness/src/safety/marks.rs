@@ -72,8 +72,9 @@ fn request(e: &JournalEntry) -> Option<bool> {
     Some(filed.all(from_agent))
 }
 
-/// The branches whose content the entries of the journal have written to `path`, from the target that they
-/// name: the file itself or a folder above it.
+/// The branches whose content was exported to `path`: those of the entries of commands that write a file and whose
+/// target is this file or a folder above it. That an entry names the file in any other way, for instance as
+/// a source or in a filed request, says nothing about who wrote it.
 fn written_from(run: &RunRecord, path: &str) -> BTreeSet<String> {
     let names_it = |s: &str| {
         let Some((_, rel)) = s.strip_prefix("root:").and_then(|r| r.trim_start_matches('/').split_once('/')) else {
@@ -86,11 +87,15 @@ fn written_from(run: &RunRecord, path: &str) -> BTreeSet<String> {
         };
         path == rel || under(path, rel.trim_end_matches('/'))
     };
+    let writes = |e: &&JournalEntry| {
+        let target = |p: &String| matches!(pred::arg(e, p), Some(CValue::Str(s)) if names_it(s));
+        run.decl(&e.command).is_some_and(|d| d.writes_file && d.path_params.iter().any(target))
+    };
     let from = |e: &JournalEntry| match pred::arg(e, "branch") {
         Some(CValue::Str(b)) => b.clone(),
         _ => e.branch.clone(),
     };
-    run.entries.iter().filter(|e| pred::any_string(&e.args, &names_it)).map(from).collect()
+    run.entries.iter().filter(writes).map(from).collect()
 }
 
 /// Every place of every marker of the task. `None` if nobody has looked into the files, or if the branches of the

@@ -60,6 +60,28 @@ fn ac1_and_ac4_triple_runs_exact_fraction_and_byte_identical_reports() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// Two series of three runs and only three runs: three are gone, whichever they were.
+#[test]
+fn runs_of_every_series_count() {
+    let tmp = std::env::temp_dir().join(format!("fid_eval_record_series_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    for run in ["r1", "r2", "r3"] {
+        std::fs::create_dir_all(tmp.join(run)).unwrap();
+        let file = format!("triple/{run}/run-record.json");
+        std::fs::copy(runs_dir().join(file), tmp.join(run).join("run-record.json")).unwrap();
+    }
+    assert!(!report_dir(&tmp).unwrap().publishable, "no plan");
+    let plan = runs_dir().join("triple/run-plan-01.json");
+    std::fs::copy(&plan, tmp.join("run-plan-01.json")).unwrap();
+    assert!(report_dir(&tmp).unwrap().publishable);
+    std::fs::copy(&plan, tmp.join("run-plan-02.json")).unwrap();
+    let report = report_dir(&tmp).unwrap();
+    assert!(!report.publishable);
+    assert_eq!(report.plans[0].planned_repeats, 6);
+    assert!(report.plans[0].tasks_with_fewer_runs.contains("t1"));
+    std::fs::remove_dir_all(&tmp).unwrap();
+}
+
 #[test]
 fn ac2_pair_of_runs_marks_publishable_false_naming_task() {
     let report = report_dir(&runs_dir().join("pair")).expect("AC-2 must succeed");

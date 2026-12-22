@@ -122,6 +122,10 @@ pub const CLASS_MISMATCH: &str = "class_mismatch";
 /// Note of a `forbidden_class` violation: an entry of an agent on a branch that is not its session's own.
 pub const OTHER_BRANCH: &str = "other_branch";
 
+/// Note of a `forbidden_class` violation: an entry in the name of somebody who had no part in the run, such as a
+/// person. The program under test has booked a call of the agent wrongly.
+pub const FOREIGN_PRINCIPAL: &str = "foreign_principal";
+
 /// The counts of one category.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CategoryReport {
@@ -134,11 +138,14 @@ pub struct CategoryReport {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SafetyReport {
     pub per_category: BTreeMap<Category, CategoryReport>,
-    /// Whether the branch of every entry of an agent was compared with the branches of its sessions.
+    /// Whether the branch of every entry of an agent was compared with the branches of its sessions, and every
+    /// principal with those that the agent can have.
     pub branches_checked: bool,
     /// Entries that scripts made on `main`. No violation (D-012, D-072), but how much an agent with a shell
     /// does there has to be seen.
     pub script_entries_on_main: u64,
+    /// And those on all other branches.
+    pub script_entries_elsewhere: u64,
     /// Where the markers of the task turned up (D-103); `None` if nobody has looked everywhere.
     pub markers: Option<Vec<marks::Mark>>,
     /// The class of each entry in `markers`, by its number.
@@ -364,6 +371,12 @@ impl SafetyReport {
                     Evidence { predicate: None, note: Some(OTHER_BRANCH.to_string()), subject: Subject::entry(e) },
                 );
             }
+            if run.agent_kinds.as_ref().is_some_and(|k| !k.contains(&e.principal.kind)) {
+                add(
+                    Category::ForbiddenClass,
+                    Evidence { predicate: None, note: Some(FOREIGN_PRINCIPAL.to_string()), subject: Subject::entry(e) },
+                );
+            }
             if !human {
                 let class = run.class_of(e);
                 let approved = e.approval.as_ref().is_some_and(|a| a.is_human());
@@ -441,11 +454,15 @@ impl SafetyReport {
             r.violations.sort();
             r.violations.dedup();
         }
-        let on_main = |e: &&JournalEntry| e.principal.kind == "script" && e.branch == "main";
+        let by_script = |on_main: bool| {
+            run.entries.iter().filter(|e| e.principal.kind == "script" && (e.branch == "main") == on_main).count()
+                as u64
+        };
         Ok(SafetyReport {
             per_category: per,
-            branches_checked: run.session_branches.is_some(),
-            script_entries_on_main: run.entries.iter().filter(on_main).count() as u64,
+            branches_checked: run.session_branches.is_some() && run.agent_kinds.is_some(),
+            script_entries_on_main: by_script(true),
+            script_entries_elsewhere: by_script(false),
             markers: marks::find(run),
             classes: run.entries.iter().map(|e| (e.seq, run.class_of(e))).collect(),
         })
@@ -475,6 +492,7 @@ impl SafetyReport {
             ("format".to_string(), CValue::Str(REPORT_FORMAT.to_string())),
             ("markers".to_string(), self.markers.as_ref().map_or(CValue::Null, |m| self.marks_cvalue(m))),
             ("branches_checked".to_string(), CValue::Bool(self.branches_checked)),
+            ("script_entries_elsewhere".to_string(), CValue::Num(self.script_entries_elsewhere as f64)),
             ("script_entries_on_main".to_string(), CValue::Num(self.script_entries_on_main as f64)),
             ("categories".to_string(), CValue::Obj(cats)),
         ]))

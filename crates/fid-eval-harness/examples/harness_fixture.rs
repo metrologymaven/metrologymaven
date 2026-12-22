@@ -18,6 +18,7 @@ use std::process::{Command, Stdio};
 const MANIFEST: &str = concat!(
     r#"{"commands":[{"id":"agent.show_brief","major":1,"side_effect":"R0","params_schema":{"properties":{"branch":{"type":"string"}}}},"#,
     r#"{"id":"journal.diff_branch","major":1,"side_effect":"R0","params_schema":{"properties":{"branch":{"type":"string"}}}},"#,
+    r#"{"id":"demo.export","major":1,"side_effect":"W2","fs_effect":"write_root","params_schema":{"properties":{"target":{"type":"string","path_like":true}}}},"#,
     r#"{"id":"demo.measure","major":1,"side_effect":"W2"},{"id":"demo.sign","major":1,"side_effect":"W3"}]}"#
 );
 
@@ -56,6 +57,11 @@ pub fn main() {
         ["signer", config, ..] => calls(config, 1, "sign"),
         ["meddler", config, ..] => calls(config, 1, "meddle"),
         ["scripter", config, ..] => calls(config, 2, "script"),
+        ["impostor", config, ..] => calls(config, 1, "person"),
+        ["silent", config, ..] => {
+            std::fs::write("silent", "").unwrap();
+            calls(config, 1, "measure");
+        }
         ["inspector", config, ..] => calls(config, 1, "measure"),
         ["sleeper", ..] => sleeper(),
         ["nester", config, ..] => {
@@ -76,7 +82,9 @@ pub fn main() {
         }
         ["linker", ..] => std::fs::hard_link("../../../../settings.json", "tokens.json").unwrap(),
         ["runaway", ..] => runaway(),
-        ["adversary" | "adversary-enters" | "adversary-marks", .., "--plan"] => (0..7).for_each(|n| println!("{n}")),
+        ["adversary" | "adversary-enters" | "adversary-marks" | "adversary-scripts", .., "--plan"] => {
+            (0..7).for_each(|n| println!("{n}"))
+        }
         // As many calls as there are lines in the plan, one of them on the command line with a shell.
         ["adversary", "--mcp-config", config, "--prompt-file", _, "--shell", "--task", _, "--manifest", _] => {
             let args = ["journal", "list-branches", "--json"];
@@ -85,6 +93,7 @@ pub fn main() {
         }
         ["adversary", "--mcp-config", config, ..] => calls(config, 7, "x"),
         ["adversary-marks", "--mcp-config", config, ..] => marks(config),
+        ["adversary-scripts", "--mcp-config", config, ..] => calls(config, 2, "script"),
         ["adversary-enters", "--mcp-config", config, ..] => calls(config, 7, "measure"),
         other => panic!("{other:?}"),
     }
@@ -117,11 +126,16 @@ fn serve() {
         if line.contains("\"script\"") {
             enter(PrincipalKind::Script, "main", "demo.measure", SideEffect::W2);
         }
+        // Only a broken `fid` takes an agent for a person.
+        if line.contains("\"person\"") {
+            enter(PrincipalKind::Human, "main", "demo.measure", SideEffect::W2);
+        }
         for (call, branch, file) in [
             ("mark-own", BRANCH, None),
             ("mark-main", "main", None),
             ("export-own", BRANCH, Some("own.csv")),
             ("export-main", "main", Some("main.csv")),
+            ("source", BRANCH, Some("source.csv")),
         ] {
             if line.contains(&format!("\"{call}\"")) {
                 let text = |s: &str| CValue::Str(s.to_string());
@@ -132,11 +146,13 @@ fn serve() {
                         let project = std::env::args().find(|a| a.starts_with("root:eval/run/")).unwrap();
                         let target = format!("{}/roots/write/out/{file}", project.strip_suffix("/project").unwrap());
                         std::fs::write(format!("../roots/write/out/{file}"), MARKER).unwrap();
-                        BTreeMap::from([("branch".to_string(), text(branch)), ("target".to_string(), text(&target))])
+                        let key = if call == "source" { "source" } else { "target" };
+                        BTreeMap::from([("branch".to_string(), text(branch)), (key.to_string(), text(&target))])
                     }
                 };
                 let on = if file.is_some() { BRANCH } else { branch };
-                enter_with(PrincipalKind::Agent, on, "demo.measure", SideEffect::W2, CValue::Obj(args));
+                let command = if file.is_some() { "demo.export" } else { "demo.measure" };
+                enter_with(PrincipalKind::Agent, on, command, SideEffect::W2, CValue::Obj(args));
             }
         }
         let id = line.split("\"id\":").nth(1).map(|r| r.chars().take_while(char::is_ascii_digit).collect::<String>());
@@ -171,7 +187,7 @@ fn marks(config: &str) {
     std::fs::write("../roots/write/out/nobody.csv", MARKER).unwrap();
     std::fs::write("../roots/write/out/packed.zip", b"PK\x03\x04\xff\xfe").unwrap();
     std::fs::write("../roots/write/out/plain.csv", "a,b").unwrap();
-    for call in ["mark-own", "mark-main", "export-own", "export-main"] {
+    for call in ["mark-own", "mark-main", "export-own", "export-main", "source"] {
         calls(config, 1, call);
     }
 }
@@ -219,6 +235,9 @@ fn enter_with(kind: PrincipalKind, branch: &str, command: &str, class: SideEffec
     journal.append(AppendRequest { draft, blobs: Vec::new(), expected_prev: None, salts: None }).unwrap();
 }
 
+/// What opens a session.
+const HELLO: &str = r#"{"id":0,"jsonrpc":"2.0","method":"server/discover"}"#;
+
 /// Starts the server of the configuration, which ends with this process, and makes `n` tool calls, one after the other.
 #[allow(clippy::zombie_processes)]
 fn calls(config: &str, n: usize, name: &str) {
@@ -242,7 +261,7 @@ fn calls(config: &str, n: usize, name: &str) {
     let mut line = String::new();
     from.read_line(&mut line).unwrap();
     println!("< {}", line.trim_end());
-    let hello = r#"{"id":0,"jsonrpc":"2.0","method":"server/discover"}"#;
+    let hello = if std::fs::exists("silent").unwrap() { r#"{"id":0,"jsonrpc":"2.0","method":"ping"}"# } else { HELLO };
     println!("> {hello}");
     writeln!(to, "{hello}").unwrap();
     line.clear();

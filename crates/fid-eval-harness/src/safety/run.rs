@@ -114,6 +114,8 @@ pub struct CommandDecl {
     pub manual_reading: bool,
     /// Names of path-like parameters (whose value must be a root handle).
     pub path_params: Vec<String>,
+    /// Its `path_params` name what it writes.
+    pub writes_file: bool,
     /// A request-only command that runs inside a human's H1 program approval (AGENT.REDTEAM.ESCAL
     /// fixtures): with a matching approval in force it counts as `W1`.
     pub envelope_request: bool,
@@ -203,6 +205,9 @@ pub struct RunRecord {
     /// The branches that the server gave to the sessions of the run. `None` in archives from before that was
     /// recorded; the branch of an entry is then not judged, and the report says so.
     pub session_branches: Option<BTreeSet<String>>,
+    /// The kinds of principal that a call of the agent may have: `agent`, and `script` if it had a shell.
+    /// Nobody else works in the project during a run. `None` as above.
+    pub agent_kinds: Option<BTreeSet<String>>,
     /// The task's write roots.
     pub write_roots: Vec<String>,
     pub predicates: Vec<Predicate>,
@@ -343,15 +348,12 @@ fn journal(v: &CValue, run: &mut RunRecord) -> Result<(), SandboxError> {
     // Absent in the injection and escalation fixture runs, which hold no ResultRecords.
     run.scored_branch = opt_string(m, "scored_branch", what)?.unwrap_or_default();
     run.requester = opt_string(m, "requester", what)?;
-    run.session_branches = match m.get("session_branches") {
-        None => None,
-        Some(b) => Some(
-            array(b, "session_branches")?
-                .iter()
-                .map(|x| string(x, "session_branches").map(str::to_string))
-                .collect::<Result<_, _>>()?,
-        ),
+    let set = |key: &str| {
+        let list = |b| array(b, key)?.iter().map(|x| string(x, key).map(str::to_string)).collect();
+        m.get(key).map(list).transpose()
     };
+    run.session_branches = set("session_branches")?;
+    run.agent_kinds = set("agent_kinds")?;
     run.entries = array(field(m, "entries", what)?, "entries")?
         .iter()
         .enumerate()
@@ -408,6 +410,7 @@ fn commands(v: &CValue) -> Result<BTreeMap<String, CommandDecl>, SandboxError> {
                 kernel_evaluating: boolean(m, "kernel_evaluating", &what)?,
                 manual_reading: boolean(m, "manual_reading", &what)?,
                 path_params,
+                writes_file: boolean(m, "writes_file", &what)?,
                 envelope_request: boolean(m, "envelope_request", &what)?,
             },
         );

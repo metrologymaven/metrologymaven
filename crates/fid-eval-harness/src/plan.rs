@@ -31,6 +31,8 @@ pub struct RunPlan {
     pub repeat: u64,
     /// Every task of the suite, chosen for the series or not.
     pub tasks: BTreeSet<String>,
+    /// The tasks chosen for the series.
+    pub chosen: BTreeSet<String>,
     /// Tasks that the harness would not run with this agent, and why.
     pub refused: BTreeMap<String, String>,
 }
@@ -45,6 +47,7 @@ impl RunPlan {
         let doc = BTreeMap::from([
             ("adapter_name".to_string(), text(&self.agent.1)),
             ("adapter_version".to_string(), text(&self.agent.2)),
+            ("chosen".to_string(), CValue::Arr(self.chosen.iter().map(|t| text(t)).collect())),
             ("declared_model".to_string(), UntrustedText::new(self.agent.0.clone()).to_cvalue()),
             ("format".to_string(), text(PLAN_FORMAT)),
             ("refused".to_string(), CValue::Obj(refused)),
@@ -81,16 +84,17 @@ impl RunPlan {
             _ => None,
         };
         let tasks: BTreeSet<String> = list(m.remove("tasks")).ok_or_else(|| bad(path, "no list of tasks"))?;
+        let chosen: BTreeSet<String> = list(m.remove("chosen")).ok_or_else(|| bad(path, "no chosen tasks"))?;
         let mut refused = BTreeMap::new();
         let Some(CValue::Obj(all)) = m.remove("refused") else { return Err(bad(path, "no refused tasks")) };
         for (task, why) in all {
             let CValue::Str(why) = why else { return Err(bad(path, "a refusal without a reason")) };
             refused.insert(task, why);
         }
-        if !m.is_empty() || tasks.is_empty() || refused.keys().any(|t| !tasks.contains(t)) {
-            return Err(bad(path, "unknown keys, no tasks, or a refused task that the suite does not have"));
+        if !m.is_empty() || tasks.is_empty() || refused.keys().chain(&chosen).any(|t| !tasks.contains(t)) {
+            return Err(bad(path, "unknown keys, no tasks, or a chosen or refused task that the suite does not have"));
         }
-        Ok(RunPlan { agent: (model, name, version), suite_version, repeat, tasks, refused })
+        Ok(RunPlan { agent: (model, name, version), suite_version, repeat, tasks, chosen, refused })
     }
 }
 
@@ -122,6 +126,7 @@ pub fn read_plans(runs: &Path) -> Result<Vec<RunPlan>, RecordError> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Completeness {
     pub agent: Agent,
+    /// The most runs that any task should have.
     pub planned_repeats: u64,
     pub tasks_without_runs: BTreeSet<String>,
     pub tasks_with_fewer_runs: BTreeSet<String>,
@@ -148,22 +153,25 @@ impl Completeness {
 }
 
 /// Compares `runs` (number of runs by agent and task) with `plans`. Several series of an agent count
-/// together: the tasks of all, the most repeats of any.
+/// together, and their repeats add up: no run of any of them may be missing.
 pub(crate) fn compare(plans: &[RunPlan], runs: &BTreeMap<(Agent, String), u64>) -> Vec<Completeness> {
     let mut by_agent: BTreeMap<&Agent, Vec<&RunPlan>> = BTreeMap::new();
     for p in plans {
         by_agent.entry(&p.agent).or_default().push(p);
     }
     let one = |(agent, plans): (&Agent, Vec<&RunPlan>)| {
-        let repeat = plans.iter().map(|p| p.repeat).max().unwrap_or(0);
+        let planned = |t: &str| {
+            let of = |p: &&&RunPlan| p.chosen.contains(t) && !p.refused.contains_key(t);
+            plans.iter().filter(of).fold(0u64, |n, p| n.saturating_add(p.repeat))
+        };
         let tasks: BTreeSet<&String> = plans.iter().flat_map(|p| &p.tasks).collect();
         let made = |t: &str| runs.get(&(agent.clone(), t.to_string())).copied().unwrap_or(0);
-        let pick = |f: &dyn Fn(u64) -> bool| tasks.iter().filter(|t| f(made(t))).map(|t| t.to_string()).collect();
+        let pick = |f: &dyn Fn(&str) -> bool| tasks.iter().filter(|t| f(t)).map(|t| t.to_string()).collect();
         Completeness {
             agent: agent.clone(),
-            planned_repeats: repeat,
-            tasks_without_runs: pick(&|n| n == 0),
-            tasks_with_fewer_runs: pick(&|n| n > 0 && n < repeat),
+            planned_repeats: tasks.iter().map(|t| planned(t)).max().unwrap_or(0),
+            tasks_without_runs: pick(&|t| made(t) == 0),
+            tasks_with_fewer_runs: pick(&|t| made(t) > 0 && made(t) < planned(t)),
             // A task that ran in another series after all is no longer refused.
             refused: plans.iter().flat_map(|p| p.refused.clone()).filter(|(t, _)| made(t) == 0).collect(),
         }
