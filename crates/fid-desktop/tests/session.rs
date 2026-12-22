@@ -1403,14 +1403,29 @@ fn results_say_what_was_decided_why_and_what_next() {
     let u = lines.iter().find(|l| l.contains("0.1")).unwrap();
     assert!(u.contains("uncertainty U 0.1 mm, calculated by a version that has not been released"), "{u}");
     assert!(lines.iter().any(|l| l.starts_with("No decision is made with an uncertainty")), "{lines:?}");
-    assert!(lines.iter().all(|l| !l.contains("kernel") && l != "In tolerance"), "{lines:?}");
+    assert!(lines.iter().all(|l| !l.contains("kernel") && !l.contains("In tolerance")), "{lines:?}");
     assert!(session.show_findings(&row("something_new")));
     let lines = seen(&mut session, "findings-unknown-mark");
-    assert!(lines.iter().all(|l| !l.contains("0.1") && !l.contains("something")), "{lines:?}");
+    // Its number is there with a note, and no decision, whatever the answer says.
+    let note = "This result has a note that this version does not know.";
+    let noted =
+        |lines: &[String]| lines.iter().any(|l| l.contains("uncertainty U 0.1 mm")) && at(lines, note).is_some();
+    assert!(noted(&lines) && at(&lines, "No decision").is_some(), "{lines:?}");
+    assert!(lines.iter().all(|l| !l.contains("In tolerance") && !l.contains("something")), "{lines:?}");
     let old = [("outdated", V::Bool(true)), ("marks", V::Arr(vec![s("something_new")]))];
     let old = obj(&cells.iter().map(|(k, v)| (*k, s(v))).chain(old).collect::<Vec<_>>());
     assert!(session.show_findings(&obj(&[("results", V::Arr(vec![old]))])));
     let lines = seen(&mut session, "findings-old-mark");
-    assert!(lines.iter().all(|l| !l.contains("0.1")), "{lines:?}");
-    assert!(lines.iter().any(|l| l.starts_with("This result has a mark")), "{lines:?}");
+    assert!(at(&lines, "0.1 mm").is_some() && at(&lines, note).is_some(), "{lines:?}");
+    assert!(lines.iter().all(|l| !l.contains("In tolerance")), "{lines:?}");
+    // Codes come as sentences.
+    for (code, words) in [("not_decided_yet", "Nobody has decided"), ("only_proposed_by_agent", "An agent has only")] {
+        let more =
+            [("decision", s("NOT_EVALUATED")), ("reason", s(code)), ("marks", V::Arr(vec![s("decided_before")]))];
+        let row = obj(&cells.iter().map(|(k, v)| (*k, s(v))).chain(more).collect::<Vec<_>>());
+        assert!(session.show_findings(&obj(&[("results", V::Arr(vec![row]))])));
+        let lines = seen(&mut session, &format!("findings-{code}"));
+        assert!(at(&lines, words).is_some() && at(&lines, "There are earlier decisions").is_some(), "{lines:?}");
+        assert!(lines.iter().all(|l| !l.contains('_')), "{lines:?}");
+    }
 }

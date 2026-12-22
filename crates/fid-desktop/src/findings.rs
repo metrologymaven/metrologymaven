@@ -57,12 +57,19 @@ enum Doubt {
     UnknownDecision(String),
     /// Its uncertainty was calculated by a version that has not been released (D-108).
     Unreleased,
-    /// A mark that this version does not know can forbid to use it.
+    /// It is said to be good, with a mark that this version does not know and that can forbid it.
     UnknownMark,
 }
 
 /// The mark, and the reason, of what a version calculated that has not been released.
 const UNRELEASED: &str = "kernel_unreleased";
+
+/// Marks that this version knows and that forbid nothing, with the message for each.
+const DECIDED_BEFORE: &str = "decided_before";
+const RULE_CHANGED: &str = "rule_changed_after_measurement";
+/// Reasons that come as codes, with the message for each.
+const REASONS: [(&str, &str); 2] =
+    [("not_decided_yet", "reason_not_decided"), ("only_proposed_by_agent", "reason_only_proposed")];
 
 /// One result, in the words and numbers of the command that gave it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,8 +96,10 @@ struct Finding {
     provisional: bool,
     /// The calculated uncertainty comes from a version that has not been released.
     unreleased: bool,
-    /// It has a mark that this version does not know, so its uncertainty is not shown.
+    /// It has a mark that this version does not know. Its numbers are shown, and never a good decision.
     unknown_mark: bool,
+    decided_before: bool,
+    rule_changed: bool,
 }
 impl Finding {
     /// Whether a person gave the uncertainty.
@@ -106,6 +115,7 @@ impl Finding {
             || self.provisional
             || self.unreleased
             || self.unknown_mark
+            || self.rule_changed
             || self.left_out != Some(0)
             || self.unit == Field::Missing
             || no_u
@@ -257,7 +267,10 @@ fn read_one(row: &CValue) -> Finding {
         Some(_) => None,
     };
     let unreleased = reason_is_code || flag(row, UNRELEASED) || marks.iter().flatten().any(|m| *m == UNRELEASED);
-    let unknown_mark = marks.is_none_or(|all| all.iter().any(|m| *m != UNRELEASED));
+    let has = |mark: &str| marks.iter().flatten().any(|m| *m == mark);
+    let (decided_before, rule_changed) = (has(DECIDED_BEFORE), has(RULE_CHANGED));
+    let known = [UNRELEASED, DECIDED_BEFORE, RULE_CHANGED];
+    let unknown_mark = marks.is_none_or(|all| all.iter().any(|m| !known.contains(m)));
     // Only a number that is there can be a declared one.
     let declared = origin == Origin::Declared && uncertainty != Field::Missing;
     let has_calculated = calculated != Field::Missing || !declared;
@@ -269,7 +282,6 @@ fn read_one(row: &CValue) -> Finding {
     let (outcome, doubt) = match (told, decision) {
         // An old decision is none, whatever it was.
         _ if flag(row, "outdated") => (ResultOutcome::Stale, Some(Doubt::Outdated)),
-        _ if unknown_mark => (ResultOutcome::NotDecidable, Some(Doubt::UnknownMark)),
         // Neither good nor bad news comes from such a number. One that was declared is not touched.
         (told, _) if unreleased && (!declared || reason_is_code && told == Some(ResultOutcome::NotDecidable)) => {
             (ResultOutcome::NotDecidable, Some(Doubt::Unreleased))
@@ -281,6 +293,7 @@ fn read_one(row: &CValue) -> Finding {
         (Some(_), _) if lower == Field::Missing && upper == Field::Missing => {
             (ResultOutcome::NotEvaluated, Some(Doubt::NoLimits))
         }
+        (Some(_), _) if unknown_mark => (ResultOutcome::NotDecidable, Some(Doubt::UnknownMark)),
         (Some(outcome), _) => (outcome, None),
         (None, Field::Text(d)) => (ResultOutcome::NotEvaluated, Some(Doubt::UnknownDecision(d))),
         (None, _) => (ResultOutcome::NotEvaluated, Some(Doubt::NoDecision)),
@@ -307,6 +320,8 @@ fn read_one(row: &CValue) -> Finding {
         provisional: flag(row, "provisional"),
         unreleased: unreleased && has_calculated,
         unknown_mark,
+        decided_before,
+        rule_changed,
     };
     // The window decides nothing, but it does not show a decision as good that its own numbers deny.
     if finding.outcome == ResultOutcome::Conforms && finding.excess().is_some_and(|e| e > 0.) {
@@ -466,8 +481,6 @@ fn one(ui: &mut PanelUi, i: usize, f: &Finding, same_name: bool) {
     let args = |v: String| Args::new().with_text("u", with_unit(&v));
     // Whoever reads one that was not calculated must see what the calculation gives.
     let uncertainty = match (f.uncertainty.words(ui), f.origin, f.calculated.words(ui)) {
-        // Whether the number may be used is not known, so it is not shown.
-        _ if f.unknown_mark => say(ui, "u_not_shown", &Args::new()),
         (None, _, None) => say(ui, "no_u", &Args::new()),
         (None, _, Some(c)) => say(ui, "u", &args(c)),
         (Some(u), Origin::Calculated, None) => say(ui, "u", &args(u)),
@@ -488,7 +501,7 @@ fn one(ui: &mut PanelUi, i: usize, f: &Finding, same_name: bool) {
     };
     // In the same line as the number, whatever form it has.
     let has_number = f.uncertainty != Field::Missing || f.calculated != Field::Missing;
-    let uncertainty = if f.unreleased && has_number && !f.unknown_mark {
+    let uncertainty = if f.unreleased && has_number {
         let id = if f.is_declared() { "u_unreleased_beside" } else { "u_unreleased" };
         say(ui, id, &Args::new().with_text("uncertainty", uncertainty.as_str()))
     } else {
@@ -506,7 +519,9 @@ fn one(ui: &mut PanelUi, i: usize, f: &Finding, same_name: bool) {
     parts.extend([limits, uncertainty]);
     let numbers = parts.iter().map(|p| p.as_str().to_string()).collect::<Vec<_>>().join("; ");
     ui.text(&format!("r{i}_numbers"), UntrustedText::from_content(numbers), ink, ground);
-    let (reason, next, size_from) = (f.reason.words(ui), f.next.words(ui), f.size_from.words(ui));
+    let coded = REASONS.iter().find(|(code, _)| f.reason == Field::Text(code.to_string()));
+    let reason = coded.map_or_else(|| f.reason.words(ui), |(_, id)| Some(say(ui, id, &Args::new()).as_str().into()));
+    let (next, size_from) = (f.next.words(ui), f.size_from.words(ui));
     let mut line = |id: &str, args: Args, colour| {
         let words = say(ui, id, &args);
         ui.text(&format!("r{i}_{id}"), words, colour, ground);
@@ -524,8 +539,13 @@ fn one(ui: &mut PanelUi, i: usize, f: &Finding, same_name: bool) {
         Some(Doubt::UnknownDecision(d)) => line("doubt_unknown", Args::new().with_text("decision", d), ink),
         None => {}
     }
-    if f.unknown_mark {
-        line("doubt_unknown_mark", Args::new(), ink);
+    let marks = [
+        ("doubt_unknown_mark", f.unknown_mark),
+        ("mark_rule_changed", f.rule_changed),
+        ("mark_decided_before", f.decided_before),
+    ];
+    for (id, _) in marks.into_iter().filter(|(_, on)| *on) {
+        line(id, Args::new(), ink);
     }
     // What the project says about a decision that is not shown does not explain what is shown.
     let refused = matches!(f.doubt, Some(Doubt::Unreleased | Doubt::UnknownMark))
@@ -695,7 +715,7 @@ mod tests {
         }
         for form in [r#""marks":["kernel_unreleased","new"]"#, r#""marks":[7]"#, r#""marks":"new""#] {
             let f = row(&format!(r#""decision":"CONFORMS",{form}"#));
-            assert_eq!((f.outcome, f.doubt), (ResultOutcome::NotDecidable, Some(Doubt::UnknownMark)), "{form}");
+            assert!(f.outcome == ResultOutcome::NotDecidable && f.unknown_mark && f.needs_attention(), "{form}");
         }
         assert_eq!(row(r#""decision":"CONFORMS","marks":[]"#).doubt, None);
         // A declared uncertainty decides as before; the calculated one beside it is still marked.
@@ -715,7 +735,36 @@ mod tests {
         assert_eq!((empty.outcome, empty.doubt.as_ref()), (ResultOutcome::NotDecidable, Some(&Doubt::Unreleased)));
         assert!(!empty.is_declared() && empty.unreleased);
         let old = row(r#""decision":"CONFORMS","outdated":true,"marks":["new"]"#);
-        assert!(old.outcome == ResultOutcome::Stale && old.unknown_mark, "its number is not shown either");
+        assert!(old.outcome == ResultOutcome::Stale && old.unknown_mark);
+    }
+
+    /// Whatever else is said with it, what this version does not know never stands beside a good decision,
+    /// and takes no bad one away.
+    #[test]
+    fn a_mark_that_is_not_known_forbids_only_good_news() {
+        let row = |decision: &str, marks: &str| {
+            let row = format!(
+                r#"{{"id":"a","value":"1","unit":"mm","upper":"2","uncertainty":"0.1","uncertainty_kind":"calculated","decision":"{decision}","marks":{marks}}}"#
+            );
+            read_one(&fid_canon::parse(row.as_bytes()).unwrap())
+        };
+        for (decision, marks, outcome) in [
+            ("CONFORMS", r#"["new"]"#, "NOT_DECIDABLE"),
+            ("CONFORMS", r#"["decided_before","new"]"#, "NOT_DECIDABLE"),
+            ("NONCONFORMS", r#"["new"]"#, "NONCONFORMS"),
+            ("INDETERMINATE", r#"["new"]"#, "INDETERMINATE"),
+            ("NOT_EVALUATED", r#"["new"]"#, "NOT_EVALUATED"),
+            ("STALE", r#"["new"]"#, "STALE"),
+            ("PROBABLY", r#"["new"]"#, "NOT_EVALUATED"),
+            ("PROBABLY", "[]", "NOT_EVALUATED"),
+        ] {
+            let f = row(decision, marks);
+            assert_eq!((f.outcome.as_str(), f.needs_attention()), (outcome, true), "{decision} {marks}");
+        }
+        let before = row("CONFORMS", r#"["decided_before"]"#);
+        assert!(before.outcome == ResultOutcome::Conforms && before.decided_before && !before.needs_attention());
+        let changed = row("CONFORMS", r#"["rule_changed_after_measurement"]"#);
+        assert!(changed.outcome == ResultOutcome::Conforms && changed.rule_changed && changed.needs_attention());
     }
 
     #[test]
