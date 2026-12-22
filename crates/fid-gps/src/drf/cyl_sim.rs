@@ -11,11 +11,10 @@
 //! fail-closed gate applies (a fit with `local_optimum_only`, `suspect_axis`, or a strict local
 //! minimum whose global cross-check did not pass is `flagged_fit{label}`). The full record is
 //! kept only as evidence, and it is re-checked here too (defence in depth): a free direction
-//! must be a certified strict local minimum with a `passed` cross-check, a fixed direction the
-//! certified global minimum of the convex problem, and no certificate may carry
-//! `local_optimum_only`. Every other `fid-fit` refusal passes through typed as
-//! `simulation_failed{label:code}`; an oval cross-section, whose envelope has a degenerate
-//! active set that the certifier does not support, is `simulation_failed{label:solver}`.
+//! must have a `passed` cross-check, a fixed direction be the global minimum of the convex problem,
+//! and no certificate may carry `local_optimum_only`. An envelope whose contacts are no vertex (oval
+//! or evenly spaced sections) has no certificate and stands on the cross-check or the duality gap.
+//! Every other `fid-fit` refusal passes through typed as `simulation_failed{label:code}`.
 //!
 //! An **internal** cylinder (a bore) needs the maximum inscribed cylinder (`KRN.ENV.MIC.CYL`),
 //! which is not built: it is refused before anything is fitted,
@@ -54,7 +53,7 @@ use super::plane_sim::{
     MeasuredDrf, Orientation, SimError, V3,
 };
 use crate::dmt::{AlgId, DmtKey};
-use fid_fit::contract::{Centred, Constraint, FitError, FitParams, FitResult, FittedFeature, Method, PointsView};
+use fid_fit::contract::{Constraint, FitError, FitParams, FitResult, FittedFeature, Method, PointsView};
 use fid_fit::mcc_cyl::{fit_mcc_cylinder, to_fit_result, CrossOutcome, MccCylinder, Optimality as MccOptimality};
 use fid_fit::tan_rock::TanVariant;
 use fid_types::Digest;
@@ -169,6 +168,12 @@ impl Simulators {
     }
 }
 
+/// The largest gap of an envelope that is called proven: this part of the form of the measured surface about
+/// it, or [`PROVEN_ABS`] metres. The words of the fit commands follow the same limits.
+pub const PROVEN_REL: f64 = 1e-4;
+/// The absolute limit, metres.
+pub const PROVEN_ABS: f64 = 1e-10;
+
 /// The orientation the predecessors impose on a datum.
 #[derive(Debug, Clone, Copy)]
 enum Hold {
@@ -184,20 +189,14 @@ fn fit_error(label: &str, e: FitError) -> SimError {
     }
 }
 
-/// The `Fit` trait's gate on an envelope record ([`to_fit_result`], with `scale` the points'
-/// centring scale), then the re-check of the module documentation for a free (`fixed` false)
+/// The `Fit` trait's gate on an envelope record ([`to_fit_result`]), then the re-check of the module documentation for a free (`fixed` false)
 /// or fixed direction. Returns the accepted contract result and the evidence; any flag, an
 /// unchecked or failed cross-check, or an optimality that does not match the orientation is
 /// `flagged_fit{label}`.
-pub fn accept_cylinder(
-    label: &str,
-    m: &MccCylinder,
-    scale: f64,
-    fixed: bool,
-) -> Result<(FitResult, DatumEvidence), SimError> {
-    let accepted = to_fit_result(m.clone(), scale).map_err(|e| fit_error(label, e))?;
+pub fn accept_cylinder(label: &str, m: &MccCylinder, fixed: bool) -> Result<(FitResult, DatumEvidence), SimError> {
+    let accepted = to_fit_result(m.clone()).map_err(|e| fit_error(label, e))?;
     let flagged = || SimError::FlaggedFit { label: label.to_owned() };
-    if m.local_optimum_only || m.suspect_axis || m.certificate.flags().local_optimum_only {
+    if m.local_optimum_only || m.suspect_axis || m.certificate.as_ref().is_some_and(|c| c.flags().local_optimum_only) {
         return Err(flagged());
     }
     let (orientation, optimality, check) = match (fixed, m.optimality) {
@@ -214,7 +213,8 @@ pub fn accept_cylinder(
         FittedFeature::Cylinder { p, d, r } => (*p, *d, *r),
         _ => return Err(SimError::Fit { label: label.to_owned(), code: "not_a_cylinder" }),
     };
-    let cert = *m.certificate.digest();
+    // A fit without a certificate rests on its cross-check, or on the duality gap of a fixed direction.
+    let cert = m.certificate.as_ref().map(|c| *c.digest());
     let cross_check_work = check.map(|c| [c.caps, c.full_tests, c.depth]);
     let alg = m.algorithm.to_string();
     let identity = Identity {
@@ -228,9 +228,9 @@ pub fn accept_cylinder(
     let ev = DatumEvidence {
         orientation,
         optimality,
-        certificate: Some(cert),
+        certificate: cert,
         local_optimum_only: false,
-        fit_digest: cylinder_digest(p, d, r, &m.contacts, &cert, &identity),
+        fit_digest: cylinder_digest(p, d, r, &m.contacts, cert.as_ref(), &identity),
         points: m.residuals.len() as u32,
         candidates: 1,
         objective: r,
@@ -239,6 +239,8 @@ pub fn accept_cylinder(
         cross_check: check.map(|c| c.outcome.as_str()),
         cross_check_work,
         seed: Some(MCC_SEED),
+        gap: m.gap,
+        proven: m.gap <= PROVEN_ABS || m.gap <= PROVEN_REL * (accepted.stats.max - accepted.stats.min),
     };
     Ok((accepted, ev))
 }
@@ -259,10 +261,11 @@ struct Identity<'a> {
 /// ID, the seed (decimal), the optimality, the orientation, the cross-check outcome (`none` for
 /// a fixed direction); then as little-endian bits: the axis point, direction and radius and the
 /// largest violation (`f64`), the cross-check's cap tests, full tests and depth (`u32`, zeros
-/// for none), the contact count and contacts (`u32`); then the certificate digest text. The
+/// for none), the contact count and contacts (`u32`); then the certificate digest text, or
+/// `none` for a fit that rests on its cross-check or duality gap alone. The
 /// selected envelope's identity (`fid-fit` has no output digest for it yet): a change in the
 /// algorithm, seed, acceptance or the way the cross-check passed changes it, so replay sees it.
-fn cylinder_digest(p: V3, d: V3, r: f64, contacts: &[u32], cert: &Digest, id: &Identity<'_>) -> Digest {
+fn cylinder_digest(p: V3, d: V3, r: f64, contacts: &[u32], cert: Option<&Digest>, id: &Identity<'_>) -> Digest {
     let mut b = Vec::with_capacity(160 + 4 * contacts.len() + 80);
     b.extend_from_slice(b"fid.gdt-drf-cylinder-fit/2\n");
     let seed = id.seed.to_string();
@@ -282,7 +285,7 @@ fn cylinder_digest(p: V3, d: V3, r: f64, contacts: &[u32], cert: &Digest, id: &I
     for c in contacts {
         b.extend_from_slice(&c.to_le_bytes());
     }
-    b.extend_from_slice(cert.as_str().as_bytes());
+    b.extend_from_slice(cert.map_or("none", |c| c.as_str()).as_bytes());
     Digest::from_bytes(fid_canon::digest_bytes(&b).0)
 }
 
@@ -302,8 +305,7 @@ pub fn cylinder_params(fixed: Option<V3>) -> FitParams {
 pub fn simulate_cylinder(label: &str, xyz: &[f64], fixed: Option<V3>) -> Result<(FitResult, DatumEvidence), SimError> {
     let pts = PointsView::new(xyz, None).map_err(|e| fit_error(label, e))?;
     let m = fit_mcc_cylinder(&pts, &cylinder_params(fixed), Some(MCC_SEED)).map_err(|e| fit_error(label, e))?;
-    let scale = Centred::new(&pts).map_err(|e| fit_error(label, e))?.map().scale();
-    accept_cylinder(label, &m, scale, fixed.is_some())
+    accept_cylinder(label, &m, fixed.is_some())
 }
 
 fn fit_cylinder(label: &str, xyz: &[f64], fixed: Option<V3>) -> Result<(V3, V3, DatumEvidence), SimError> {
@@ -399,7 +401,7 @@ pub fn build_measured_drf(
                 let (r, ev, encoded) = match hold {
                     Hold::Free => {
                         let r = ctx.fit(&pts, None, nominal)?;
-                        let (ev, encoded) = ctx.evidence_encoded(&r, Orientation::Free, "strict_local", 1)?;
+                        let (ev, encoded) = ctx.evidence_encoded(&r, Orientation::Free, ctx.free_optimality(), 1)?;
                         (r, ev, encoded)
                     }
                     Hold::Fixed(axis) => {
@@ -410,7 +412,7 @@ pub fn build_measured_drf(
                     Hold::AboutZ(z) => {
                         let (r, tried) = about_z(&ctx, &pts, f.xyz, z, nominal)?;
                         let (ev, encoded) =
-                            ctx.evidence_encoded(&r, Orientation::AboutZ, "closed_form_enumerated", tried)?;
+                            ctx.evidence_encoded(&r, Orientation::AboutZ, ctx.about_z_optimality(), tried)?;
                         (r, ev, encoded)
                     }
                 };

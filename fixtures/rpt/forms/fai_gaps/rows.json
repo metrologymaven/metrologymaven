@@ -1,0 +1,11 @@
+{
+  "format": "synthetic-fai-rows-variant@1",
+  "license": "CC-BY-4.0",
+  "base": "../fai_complete/rows.json",
+  "description": "The drawing retains twelve balloons. Only a different run has results for C3 and C11.",
+  "other_run": "019a9f20-0010-7000-8000-000000000002",
+  "move_to_other_run": [
+    "C3",
+    "C11"
+  ]
+}

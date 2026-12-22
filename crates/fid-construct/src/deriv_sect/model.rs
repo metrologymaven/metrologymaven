@@ -413,8 +413,8 @@ fn smallest(uv: &[[f64; 2]]) -> usize {
     best
 }
 
-fn turn(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> Ordering {
-    orient2d(a, b, c).cmp(&0)
+fn turn(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> Result<Ordering, ConstructError> {
+    Ok(orient2d(a, b, c)?.cmp(&0))
 }
 
 /// The direction of a closed curve that starts at its smallest point: `Greater` is counter-clockwise,
@@ -440,7 +440,7 @@ fn winding(uv: &[[f64; 2]]) -> Result<Ordering, ConstructError> {
     // It is straight only where the curve folds back onto itself.
     let other = |p: &&[f64; 2]| **p != start;
     if let (Some(first), Some(last)) = (rest.iter().find(other), rest.iter().rev().find(other)) {
-        let at = turn(*last, start, *first);
+        let at = turn(*last, start, *first)?;
         if at != Ordering::Equal {
             return Ok(at);
         }

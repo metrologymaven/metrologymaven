@@ -1,0 +1,31 @@
+{
+  "schema": "rdl-dataset/v1",
+  "id": "rdl:B/fit.plane.mz/sealed/0007",
+  "tier": "B",
+  "aim": "fit.plane.mz",
+  "inputs": [
+    {
+      "digest": "sha256:fad900280ce54a04da3b698f1a7783717b466fedd3ded41fe5fc5a3686f1b180",
+      "unit": "m",
+      "role": "points"
+    }
+  ],
+  "reference": {
+    "outputs": [
+      {
+        "name": "flatness",
+        "kind": "length",
+        "value_hex": "0x3ee00d61e19fc247",
+        "test_uncertainty_hex": "0x3cd203af9ee75616"
+      }
+    ],
+    "precision_digits": 30
+  },
+  "cross_check": [],
+  "provenance": {
+    "source": "synthetic",
+    "method": "invented for the lint"
+  },
+  "licence": "LicenseRef-Synthetic-Blind",
+  "visibility": "blind"
+}

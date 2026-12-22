@@ -256,6 +256,35 @@ fn ac5_create_new_and_refusals() {
     assert_eq!(reason(&e), "policy/bad_root");
 }
 
+/// A new folder inside a project is refused, however deep and under whichever root: what is not the
+/// store's own in a project folder makes every later copy of that project fail. Beside a project, and
+/// below a folder whose `format` file is something else, it is not.
+#[test]
+fn a_target_inside_a_project_is_refused() {
+    let t = Tree::new();
+    let roots = t.roots();
+    let agent = principal(PrincipalKind::Agent);
+    project(&t.p("work/h"));
+    let target = |h: &str| resolve_folder(&agent, &write_def(), "target", h, &roots);
+    std::fs::create_dir(t.p("work/h/kernels/deep")).unwrap();
+    for h in ["h/inner", "h/tmp/inner", "h/kernels/inner", "h/kernels/deep/inner"] {
+        let e = target(&format!("root:work/{h}")).unwrap_err();
+        assert_eq!(reason(&e), "policy/bad_handle", "{h}");
+        assert!(!e.to_string().contains(&*t.0.to_string_lossy()), "{e}");
+    }
+    let human = principal(PrincipalKind::Human);
+    let raw = t.p("work/h/inner").to_string_lossy().to_string();
+    assert_eq!(reason(&resolve_folder(&human, &write_def(), "target", &raw, &roots).unwrap_err()), "policy/bad_handle");
+    // An approved root that lies in a project is no way around it.
+    let inside = Roots::from_value(&CValue::Arr(vec![t.root("w", "export", "work/h/kernels/deep", None)])).unwrap();
+    let e = resolve_folder(&agent, &write_def(), "target", "root:w/inner", &inside).unwrap_err();
+    assert_eq!(reason(&e), "policy/bad_handle");
+    target("root:work/beside").unwrap();
+    std::fs::create_dir(t.p("work/plain")).unwrap();
+    std::fs::write(t.p("work/plain/format"), b"notes on the format").unwrap();
+    target("root:work/plain/p").unwrap();
+}
+
 /// AC-6: a link at the last component is `outside_root` wherever it points, also when it is
 /// swapped in after resolution; nothing is created or opened.
 #[test]

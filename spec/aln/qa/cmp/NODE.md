@@ -17,7 +17,8 @@ determinism: D0
 cli: [fid align compare-alignments]
 mcp: [align_compare_alignments]
 journal: [align.compare_alignments@1]
-updated: 2026-11-16
+built_in: [fid-align-solve, fid-align]
+updated: 2026-12-22
 ---
 
 # ALN.QA.CMP: Comparison of two alignments

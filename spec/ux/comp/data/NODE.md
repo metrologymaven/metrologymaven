@@ -64,6 +64,7 @@ The shipped specs are the fixtures for `comp-check`; synthetic example data in t
 ## Open questions
 
 - If a D-005 spike fails and the toolkit changes, these specs should need no change because they are toolkit-neutral; to confirm after the spikes.
+- **Not marked built (2026-12-22):** the specification files exist and pass their automatic check, but the design review has no record. `design/review/records/` does not exist, and `tools/design_review_gate.py` needs a `design-review@1` record of a person.
 
 ## Children
 

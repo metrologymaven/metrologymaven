@@ -1,0 +1,740 @@
+//! Declared uncertainties and decision rules on the bus: the commands of `fid_unc::uec` and
+//! `fid-dec` over the results of the open project.
+//!
+//! **The results** are the transcribed ones, read from a file of another program: value, limits and
+//! unit as that program gave them. They carry no dialect, so no rule is assumed for them. A
+//! characteristic named instead of a result means its one result in the active stage. Results that
+//! this program evaluates (`GDT`) are not stored in a project yet.
+//!
+//! **The characteristics** are those of the results and those of the imported QIF plans, so a rule
+//! can be bound and an uncertainty declared before anything is measured.
+//!
+//! **Which plan.** A characteristic ID is local to its plan, so everything here goes by
+//! `<plan>/<id>`: the plan of the run whose stage holds the result or the QIF document. The implicit
+//! stage of a project without runs is a plan of its own, under the ID of that stage. A call may leave
+//! the plan out for a characteristic that only the plan of the active stage has. Otherwise it is
+//! refused with the IDs to choose from: with two, neither is picked, and with one elsewhere, a call
+//! meant for the part that is measured next would change another one. Results have their plan before their ID for the same
+//! reason: one file can be imported for two parts. Removed stages are not looked at.
+//!
+//! **The state** is rebuilt for each call from the committed events at the head the call runs
+//! against, as in [`crate::uncertainty`].
+
+use fid_bus::error::BusError;
+use fid_bus::handler::{
+    EntityId, Event, EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet, StateView,
+    ValidParams,
+};
+use fid_canon::{to_canonical_bytes, CValue};
+use fid_dec::resolve::RuleBook;
+use fid_dec::{DecCtx, DecError, DecEvent, DecJournal, Rules};
+use fid_kunc::{Uec0Reason, UncertaintyStatement};
+use fid_project::{uuid_v7, Container, ObservationSource as _, SystemSource, Uuid};
+use fid_registry::{Catalogue, CommandDef};
+use fid_replay::ReplayOutcome;
+use fid_unc::model_bind::{self, BindCtx, BindError, BindingEvent, ModelBindJournal, ModelBindings};
+use fid_unc::results::{split_plan, to_si, Basis, Characteristic, Quantity, ResultFacts, Results, ResultsError, Si};
+use fid_unc::uec::{Declarations, DeclareEvent, DeclareJournal, UecCtx, UecError, DECLARE_UNCERTAINTY};
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, OnceLock};
+
+use crate::sources::ProjectParts;
+use crate::uncertainty::{branch, differs, failed, invalid, not_now, policy, stored_models, unknown, Documents};
+use crate::TreeSnapshot;
+
+const TRANSCRIBED: &str = "results.transcribed_result";
+
+// ------------------------------------------------------------------ the results of the project
+
+fn catalogue() -> Result<&'static Catalogue, BusError> {
+    static BUILT: OnceLock<Result<Catalogue, String>> = OnceLock::new();
+    let built = BUILT.get_or_init(|| fid_registry_build::workspace_catalogue().map_err(|e| e.to_string()));
+    built.as_ref().map_err(failed)
+}
+
+fn member<'a>(v: &'a CValue, path: &[&str]) -> Option<&'a CValue> {
+    path.iter().try_fold(v, |v, k| match v {
+        CValue::Obj(o) => o.get(*k),
+        _ => None,
+    })
+}
+
+fn text<'a>(v: &'a CValue, path: &[&str]) -> Option<&'a str> {
+    match member(v, path) {
+        Some(CValue::Str(s)) => Some(s),
+        _ => None,
+    }
+}
+
+/// One stored transcription, not read further before a call asks for it.
+struct Row<'a> {
+    plan: Uuid,
+    id: &'a str,
+    characteristic: &'a str,
+    body: &'a CValue,
+    /// Whether it is a result of the active stage.
+    active: bool,
+}
+
+/// The rows of each ID, by plan. Rows are in tree order.
+type Index<'a> = BTreeMap<&'a str, BTreeMap<Uuid, Vec<usize>>>;
+/// The characteristics of the plans, by ID and plan, with their quantity.
+type Quantities = BTreeMap<String, BTreeMap<Uuid, Option<Quantity>>>;
+
+struct Planned {
+    quantities: Quantities,
+    /// The IDs that several documents of the implicit stage have.
+    twice: BTreeSet<String>,
+}
+
+/// The transcribed results at the head of one call.
+struct Transcribed<'a> {
+    rows: Vec<Row<'a>>,
+    by_characteristic: Index<'a>,
+    /// A result ID is that of a file, a characteristic and a part label, so the same file imported into
+    /// two stages gives two results with one ID.
+    by_id: Index<'a>,
+    /// The plan of each live stage.
+    plans: BTreeMap<Uuid, Uuid>,
+    catalogue: &'a Catalogue,
+    /// A QIF plan is a large document, so it is read when a call needs it.
+    planned: OnceCell<Result<Planned, String>>,
+    tree: &'a fid_project::Tree,
+    view: &'a dyn StateView,
+    ctx: &'a HandlerCtx,
+}
+
+/// The plan of each live stage: that of its run. The implicit stage of a project stays a plan of its
+/// own, under its own ID, also after a run took it over: what is in it was measured before anybody said
+/// for which part, and the plan of that run may be for another one.
+fn plans(tree: &fid_project::Tree, view: &dyn StateView) -> Result<BTreeMap<Uuid, Uuid>, BusError> {
+    let default = tree.default_stage_id();
+    let mut out = BTreeMap::new();
+    for stage in tree.live_stages() {
+        let plan = match tree.stage(&stage) {
+            Some(record) if stage != default => {
+                let id = EntityId::new(&record.run().to_string()).map_err(|_| failed("bad run ID"))?;
+                let run = view.entity(&id).ok_or_else(|| failed("a stage has no run"))?;
+                match Container::from_value(run.body).map_err(failed)? {
+                    Container::Run(run) => run.plan,
+                    _ => return Err(failed("a stage has no run")),
+                }
+            }
+            _ => default,
+        };
+        out.insert(stage, plan);
+    }
+    Ok(out)
+}
+
+impl<'a> Transcribed<'a> {
+    fn read(
+        tree: &'a fid_project::Tree,
+        view: &'a dyn StateView,
+        ctx: &'a HandlerCtx,
+    ) -> Result<Transcribed<'a>, BusError> {
+        let mut out = Transcribed {
+            rows: Vec::new(),
+            by_characteristic: BTreeMap::new(),
+            by_id: BTreeMap::new(),
+            plans: plans(tree, view)?,
+            catalogue: catalogue()?,
+            planned: OnceCell::new(),
+            tree,
+            view,
+            ctx,
+        };
+        let active = tree.active_stage();
+        for id in tree.tree_order() {
+            let Some(element) = tree.element(id).filter(|e| e.type_id() == TRANSCRIBED) else { continue };
+            for (stage, slot) in element.slots() {
+                // The data of a removed stage stays in the project, but it is no result any more.
+                let (Some(digest), Some(plan)) = (slot.digest, out.plans.get(stage).copied()) else { continue };
+                let body = crate::interop::payload(view, &digest)?;
+                let (Some(id), Some(characteristic)) = (text(body, &["id"]), text(body, &["characteristic"])) else {
+                    return Err(failed("a transcribed result has no ID or characteristic"));
+                };
+                let at = out.rows.len();
+                out.by_characteristic.entry(characteristic).or_default().entry(plan).or_default().push(at);
+                out.by_id.entry(id).or_default().entry(plan).or_default().push(at);
+                out.rows.push(Row { plan, id, characteristic, body, active: *stage == active });
+            }
+        }
+        Ok(out)
+    }
+
+    fn planned(&self) -> Result<&Planned, ResultsError> {
+        let read = || {
+            let documents =
+                crate::interop::records::planned(self.tree, self.view, &|| self.ctx.cancel().is_cancelled())
+                    .map_err(|e| e.reason().to_owned())?;
+            let mut kinds = BTreeMap::<String, BTreeMap<Uuid, BTreeSet<String>>>::new();
+            let (mut once, mut twice) = (BTreeSet::new(), BTreeSet::new());
+            for (stage, items) in documents {
+                let Some(plan) = self.plans.get(&stage) else { continue };
+                if *plan == self.tree.default_stage_id() {
+                    // A document can name a characteristic more than once.
+                    let ids: BTreeSet<&String> = items.iter().map(|(id, _)| id).collect();
+                    for id in ids {
+                        if !once.insert(id.clone()) {
+                            twice.insert(id.clone());
+                        }
+                    }
+                }
+                for (id, kind) in items {
+                    kinds.entry(id).or_default().entry(*plan).or_default().insert(kind);
+                }
+            }
+            let quantities =
+                |k: BTreeMap<Uuid, BTreeSet<String>>| k.iter().map(|(p, k)| (*p, quantity_of(k))).collect();
+            Ok(Planned { quantities: kinds.into_iter().map(|(id, k)| (id, quantities(k))).collect(), twice })
+        };
+        self.planned.get_or_init(read).as_ref().map_err(|e| ResultsError::Host(format!("QIF plan: {e}")))
+    }
+
+    /// The plan and the ID within it that `id` names among `known`, or `None`. An ID with its plan is
+    /// taken at its word; one without must be in one plan only.
+    fn place<'i>(
+        &self,
+        id: &'i str,
+        known: impl Fn(&str) -> Vec<Uuid>,
+    ) -> Result<Option<(Uuid, &'i str)>, ResultsError> {
+        if let Some((plan, local)) = split_plan(id) {
+            let plan = Uuid::parse(plan).ok().filter(|p| known(local).contains(p));
+            if let Some(plan) = plan {
+                return Ok(Some((plan, local)));
+            }
+        }
+        match known(id).as_slice() {
+            [] => Ok(None),
+            [one] => Ok(Some((*one, id))),
+            several => Err(ResultsError::InSeveralPlans { places: several.iter().map(|p| wide(p, id)).collect() }),
+        }
+    }
+
+    /// [`Transcribed::place`] of a characteristic, with results or only planned.
+    fn place_characteristic<'i>(&self, id: &'i str) -> Result<Option<(Uuid, &'i str)>, ResultsError> {
+        let found = self.find_characteristic(id)?;
+        let active = self.plans.get(&self.tree.active_stage());
+        match found {
+            Some((plan, local)) if local == id && active != Some(&plan) => {
+                Err(ResultsError::InOtherPlan { place: wide(&plan, id) })
+            }
+            found => Ok(found),
+        }
+    }
+
+    fn find_characteristic<'i>(&self, id: &'i str) -> Result<Option<(Uuid, &'i str)>, ResultsError> {
+        let measured = |id: &str| -> BTreeSet<Uuid> {
+            self.by_characteristic.get(id).map(|p| p.keys().copied().collect()).unwrap_or_default()
+        };
+        if let Some((plan, local)) = split_plan(id) {
+            // An ID with its plan, and with results: no document has anything to add.
+            if let Some(plan) = Uuid::parse(plan).ok().filter(|p| measured(local).contains(p)) {
+                return Ok(Some((plan, local)));
+            }
+        }
+        let one_plan = self.plans.values().collect::<BTreeSet<_>>().len() == 1;
+        if one_plan {
+            // Whatever has a result is in the one plan there is; the documents need not be read.
+            if let Some(found) = self.place(id, |id| measured(id).into_iter().collect())? {
+                return Ok(Some(found));
+            }
+        }
+        let planned = &self.planned()?.quantities;
+        self.place(id, |id| {
+            let mut all = measured(id);
+            all.extend(planned.get(id).into_iter().flat_map(BTreeMap::keys));
+            all.into_iter().collect()
+        })
+    }
+
+    fn rows_at(&self, index: &Index<'_>, (plan, id): (Uuid, &str)) -> Vec<&Row<'a>> {
+        let rows = index.get(id).and_then(|p| p.get(&plan));
+        rows.into_iter().flatten().filter_map(|i| self.rows.get(*i)).collect()
+    }
+
+    fn quantity(&self, row: &Row<'_>) -> Option<Quantity> {
+        text(row.body, &["value", "unit"]).and_then(|u| Quantity::of_unit(u, self.catalogue))
+    }
+
+    fn number(&self, row: &Row<'_>, path: &[&str]) -> Result<Option<Si>, ResultsError> {
+        let Some(value) = text(row.body, path) else { return Ok(None) };
+        let unit = text(row.body, &["value", "unit"]).ok_or(ResultsError::UnitUnknown)?;
+        let quantity = self.quantity(row).ok_or(ResultsError::UnitUnknown)?;
+        to_si(value.trim(), unit, quantity, self.catalogue).map(Some)
+    }
+
+    fn facts(&self, row: &Row<'_>) -> Result<ResultFacts, ResultsError> {
+        let broken = |e: &str| ResultsError::Host(format!("stored statement: {e}"));
+        let statement = match member(row.body, &["uncertainty"]) {
+            None | Some(CValue::Null) => None,
+            Some(v) => {
+                let bytes = to_canonical_bytes(v).map_err(|e| broken(&e.to_string()))?;
+                Some(UncertaintyStatement::parse_canonical(&bytes).map_err(|e| broken(e.code()))?)
+            }
+        };
+        let limits = self
+            .number(row, &["as_reported", "lower_limit"])
+            .and_then(|lower| Ok((lower, self.number(row, &["as_reported", "upper_limit"])?)));
+        Ok(ResultFacts {
+            id: wide(&row.plan, row.id),
+            characteristic: self.characteristic(&wide(&row.plan, row.characteristic))?,
+            value: self.number(row, &["value", "text"]).and_then(|v| v.ok_or(ResultsError::NotANumber)),
+            quantity: self.quantity(row),
+            limits,
+            statement,
+            missing: Uec0Reason::UMissing,
+            basis: Basis::Transcribed { status: text(row.body, &["as_reported", "status"]).map(str::to_owned) },
+        })
+    }
+}
+
+/// The project-wide ID.
+fn wide(plan: &Uuid, id: &str) -> String {
+    format!("{plan}/{id}")
+}
+
+/// The quantity of a planned characteristic, where its QIF type leaves no doubt. All others, and an
+/// ID with types that disagree, have none.
+fn quantity_of(kinds: &BTreeSet<String>) -> Option<Quantity> {
+    const LENGTHS: [&str; 14] = [
+        "Chord",
+        "CurveLength",
+        "Depth",
+        "Diameter",
+        "DistanceBetween",
+        "DistanceFrom",
+        "Height",
+        "Length",
+        "LinearCoordinate",
+        "Radius",
+        "SphericalDiameter",
+        "SphericalRadius",
+        "Thickness",
+        "Width",
+    ];
+    // Angularity is not one: its tolerance zone has a width.
+    const ANGLES: [&str; 4] = ["Angle", "AngleBetween", "AngleFrom", "AngularCoordinate"];
+    let one = |kind: &String| {
+        let kind = kind.strip_suffix("CharacteristicItemType")?;
+        let length = LENGTHS.contains(&kind).then_some(Quantity::Length);
+        length.or(ANGLES.contains(&kind).then_some(Quantity::Angle))
+    };
+    let first = kinds.first().and_then(one);
+    first.filter(|q| kinds.iter().all(|k| one(k) == Some(*q)))
+}
+
+impl Results for Transcribed<'_> {
+    fn characteristics(&self) -> Result<Vec<String>, ResultsError> {
+        let mut all = BTreeSet::new();
+        for (id, plans) in &self.planned()?.quantities {
+            all.extend(plans.keys().map(|p| wide(p, id)));
+        }
+        for (id, plans) in &self.by_characteristic {
+            all.extend(plans.keys().map(|p| wide(p, id)));
+        }
+        Ok(all.into_iter().collect())
+    }
+
+    fn plans(&self) -> Result<Vec<String>, ResultsError> {
+        // An implicit stage without data gives way to the first real one, and with it whatever was chosen
+        // for its plan.
+        let empty = self.tree.adoptable_default();
+        let plans: BTreeSet<_> = self.plans.values().filter(|p| Some(**p) != empty).collect();
+        Ok(plans.into_iter().map(Uuid::to_string).collect())
+    }
+
+    fn characteristic(&self, id: &str) -> Result<Characteristic, ResultsError> {
+        // Every long call comes through here once for each characteristic. The adapter turns the
+        // refusal into that of the bus.
+        if self.ctx.cancel().is_cancelled() {
+            return Err(ResultsError::Host("cancelled".to_owned()));
+        }
+        let place = self.place_characteristic(id)?.ok_or(ResultsError::CharNotFound)?;
+        let rows = self.rows_at(&self.by_characteristic, place);
+        let quantity = match rows.first() {
+            // Only what all its results agree on is a fact of the characteristic.
+            Some(first) => self.quantity(first).filter(|q| rows.iter().all(|r| self.quantity(r) == Some(*q))),
+            None => self.planned()?.quantities.get(place.1).and_then(|p| p.get(&place.0)).copied().flatten(),
+        };
+        // Each ID once, in the order of the tree.
+        let mut seen = BTreeSet::new();
+        let results = rows.iter().filter(|r| seen.insert(r.id)).map(|r| wide(&r.plan, r.id)).collect();
+        // In the implicit stage nobody has said for which part a file is. In a plan, several files are
+        // several measurements of one part.
+        let part_unclear = place.0 == self.tree.default_stage_id() && {
+            let files: BTreeSet<_> = rows.iter().map(|r| text(r.body, &["record", "digest"])).collect();
+            files.len() > 1 || self.planned()?.twice.contains(place.1)
+        };
+        Ok(Characteristic { id: wide(&place.0, place.1), quantity, dialect: None, results, part_unclear })
+    }
+
+    fn result(&self, id: &str) -> Result<ResultFacts, ResultsError> {
+        let results =
+            |id: &str| -> Vec<Uuid> { self.by_id.get(id).map(|p| p.keys().copied().collect()).unwrap_or_default() };
+        let named = self.place(id, results)?;
+        let rows = match named {
+            Some(place) => self.rows_at(&self.by_id, place),
+            None => {
+                let place = self.place_characteristic(id)?.ok_or(ResultsError::ResultNotFound)?;
+                self.rows_at(&self.by_characteristic, place)
+            }
+        };
+        if let (Some(_), [only]) = (named, rows.as_slice()) {
+            return self.facts(only);
+        }
+        // A characteristic, or one result ID in several stages: that of the active stage, or none.
+        let mut active = rows.iter().filter(|r| r.active);
+        match (active.next(), active.next()) {
+            (Some(row), None) => self.facts(row),
+            (Some(_), Some(_)) => Err(ResultsError::ResultAmbiguous),
+            (None, _) if named.is_some() => Err(ResultsError::ResultAmbiguous),
+            (None, _) => Err(ResultsError::ResultNotFound),
+        }
+    }
+
+    fn is_transcribed(&self, _: &str) -> Result<bool, ResultsError> {
+        Ok(true)
+    }
+}
+
+// ------------------------------------------------------------------ errors
+
+fn project_error(e: &ResultsError) -> BusError {
+    match e {
+        ResultsError::CharNotFound | ResultsError::ResultNotFound => unknown(e),
+        ResultsError::ResultAmbiguous | ResultsError::InSeveralPlans { .. } | ResultsError::InOtherPlan { .. } => {
+            invalid(e)
+        }
+        ResultsError::NotANumber | ResultsError::UnitUnknown | ResultsError::UnitNotExact => not_now(e),
+        ResultsError::Host(_) => failed(e),
+    }
+}
+
+fn uec_error(e: &UecError) -> BusError {
+    match e {
+        UecError::Project(p) => project_error(p),
+        UecError::PolicyRefused { reason } => policy(reason, e),
+        UecError::BadParams { .. }
+        | UecError::InvalidNumber { .. }
+        | UecError::UnitMismatch
+        | UecError::SourceTooLong
+        | UecError::TopOutOfRange => invalid(e),
+        UecError::Journal(_) | UecError::BadEvent(_) | UecError::Internal(_) => failed(e),
+    }
+}
+
+fn dec_error(e: &DecError) -> BusError {
+    match e {
+        DecError::Project(p) => project_error(p),
+        DecError::PolicyRefused { reason } => policy(reason, e),
+        DecError::PrincipalNotHuman => policy("human_only", e),
+        DecError::BadParams { .. } | DecError::Rule(_) | DecError::ReasonRequired => invalid(e),
+        DecError::BindingNotFound | DecError::PlanNotFound => unknown(e),
+        DecError::ResultsExist { .. }
+        | DecError::RuleUnchanged
+        | DecError::NotAProposal
+        | DecError::TooManyResults
+        | DecError::NotEvaluable { .. } => not_now(e),
+        DecError::Journal(_) | DecError::BadEvent(_) | DecError::Internal(_) => failed(e),
+    }
+}
+
+// ------------------------------------------------------------------ the committed state
+
+/// Whether an event names a characteristic without its plan, or binds a rule to a plan it does not
+/// name. Development versions wrote such events. The ID could mean a characteristic of any part, and
+/// passing over the event would loosen a rule without a word.
+fn without_plan(v: &CValue) -> bool {
+    match v {
+        CValue::Arr(items) => items.iter().any(without_plan),
+        CValue::Obj(o) => {
+            let bare = matches!(o.get("characteristic"), Some(CValue::Str(id)) if split_plan(id).is_none());
+            let nowhere = o.contains_key("binding")
+                && !o.contains_key("command")
+                && !o.contains_key("characteristic")
+                && !o.contains_key("plan");
+            bare || nowhere || o.values().any(without_plan)
+        }
+        _ => false,
+    }
+}
+
+/// The canonical bytes of each committed event whose type `wanted` takes.
+fn committed(view: &dyn StateView, wanted: fn(&str) -> bool) -> Result<Vec<Vec<u8>>, BusError> {
+    let events = view.project_events().iter().filter(|(_, e)| wanted(e.type_id().as_str()));
+    events
+        .map(|(_, e)| {
+            if without_plan(e.body()) {
+                return Err(not_now(format!(
+                    "written_by_a_development_version: the project has a {} that does not say for which plan it is, \
+                     and what it means cannot be told any more; start a new project and declare or bind again",
+                    e.type_id().as_str()
+                )));
+            }
+            to_canonical_bytes(e.body()).map_err(failed)
+        })
+        .collect()
+}
+
+fn declarations(view: &dyn StateView) -> Result<Declarations, BusError> {
+    // Each statement is built again from the values as they were declared.
+    let events = committed(view, |kind| kind == DECLARE_UNCERTAINTY)?;
+    match fid_unc::uec::replay(&Declarations::default(), catalogue()?, &events) {
+        (ReplayOutcome::Identical, out) => Ok(out),
+        _ => Err(failed("a stored declaration does not follow from its own values")),
+    }
+}
+
+fn rules(view: &dyn StateView) -> Result<Rules, BusError> {
+    let mut out = Rules::default();
+    let writes = |k: &str| {
+        [fid_dec::BIND_RULE, fid_dec::CHANGE_RULE, fid_dec::ADOPT_RULE, fid_dec::SET_DEFAULT_RULE].contains(&k)
+    };
+    for bytes in committed(view, writes)? {
+        let event = DecEvent::from_canonical_bytes(&bytes).map_err(failed)?;
+        out.restore(&event).map_err(failed)?;
+    }
+    Ok(out)
+}
+
+/// The events of one call. The bus appends them after the handler, whole or not at all.
+#[derive(Default)]
+struct Pending(Vec<(&'static str, CValue)>);
+
+impl DeclareJournal for Pending {
+    fn commit(&mut self, event: &DeclareEvent) -> Result<(), String> {
+        self.0.push((DECLARE_UNCERTAINTY, event.to_value().map_err(|e| e.to_string())?));
+        Ok(())
+    }
+}
+
+impl ModelBindJournal for Pending {
+    fn commit(&mut self, event: &BindingEvent) -> Result<(), String> {
+        self.0.push((event.command(), event.to_value()));
+        Ok(())
+    }
+}
+
+impl DecJournal for Pending {
+    fn commit(&mut self, event: &DecEvent) -> Result<(), String> {
+        self.0.push((event.command(), event.to_value()));
+        Ok(())
+    }
+}
+
+// ------------------------------------------------------------------ handlers
+
+/// Runs one call on the results and returns its result; its events are in the journal.
+type Run = fn(&Call<'_>, &CValue, &mut Pending) -> Result<CValue, BusError>;
+
+struct Call<'a> {
+    id: &'a str,
+    view: &'a dyn StateView,
+    ctx: &'a HandlerCtx,
+    branch: &'a str,
+    results: &'a dyn Results,
+    inputs: &'a crate::uncertainty::Inputs,
+}
+
+struct Adapter {
+    id: String,
+    writes: bool,
+    tree: Option<TreeSnapshot>,
+    inspection: Arc<crate::inspection::Inputs>,
+    working: String,
+    run: Run,
+}
+
+impl Adapter {
+    fn answer(
+        &self,
+        view: &dyn StateView,
+        params: &ValidParams,
+        ctx: &HandlerCtx,
+        dry_run: bool,
+    ) -> Result<(Vec<Event>, CValue), HandlerError> {
+        if ctx.cancel().is_cancelled() {
+            return Err(HandlerError::Cancelled);
+        }
+        let tree = self.tree.as_ref().ok_or_else(|| not_now("no project tree"))?(view)?;
+        let results = Transcribed::read(tree.tree(), view, ctx)?;
+        let call = Call {
+            id: &self.id,
+            view,
+            ctx,
+            branch: if self.writes { branch(ctx, &self.working, dry_run)? } else { &self.working },
+            results: &results,
+            inputs: &self.inspection.uncertainty,
+        };
+        let mut journal = Pending::default();
+        let result = (self.run)(&call, params.value(), &mut journal);
+        if ctx.cancel().is_cancelled() {
+            return Err(HandlerError::Cancelled);
+        }
+        let result = result?;
+        let events = journal.0.into_iter().map(|(kind, body)| Ok(Event::new(EventType::new(kind)?, body)));
+        Ok((events.collect::<Result<_, BusError>>()?, result))
+    }
+}
+
+impl Handler for Adapter {
+    fn run(&self, view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        self.answer(view, params, ctx, false).map(|(events, _)| events)
+    }
+
+    fn run_with_result(
+        &self,
+        view: &dyn StateView,
+        params: &ValidParams,
+        ctx: &HandlerCtx,
+    ) -> Result<(Vec<Event>, Option<CValue>), HandlerError> {
+        self.answer(view, params, ctx, false).map(|(events, result)| (events, Some(result)))
+    }
+
+    fn run_extended(
+        &self,
+        view: &dyn StateView,
+        params: &ValidParams,
+        ctx: &HandlerCtx,
+        caps: &ExecCaps<'_, '_>,
+    ) -> Result<HandlerOutcome, HandlerError> {
+        let (events, result) = self.answer(view, params, ctx, caps.dry_run())?;
+        Ok(HandlerOutcome::with_result(events, Some(result)))
+    }
+}
+
+fn uncertainty(call: &Call<'_>, params: &CValue, journal: &mut Pending) -> Result<CValue, BusError> {
+    let mut ctx = UecCtx {
+        principal: call.ctx.principal(),
+        branch: call.branch,
+        results: call.results,
+        catalogue: catalogue()?,
+        declarations: &mut declarations(call.view)?,
+        journal,
+    };
+    fid_unc::uec::dispatch(&mut ctx, call.id, params).map_err(|e| uec_error(&e))
+}
+
+fn bind_error(e: &BindError) -> BusError {
+    match e {
+        BindError::Project(p) => project_error(p),
+        BindError::PolicyRefused { reason } => policy(reason, e),
+        BindError::PrincipalNotHuman => policy("human_only", e),
+        BindError::ModelNotValid(_) => unknown(e),
+        BindError::DigestMismatch => differs(e),
+        BindError::BadParams { .. }
+        | BindError::InputUnmapped { .. }
+        | BindError::InputUnknown { .. }
+        | BindError::ValueUsedTwice { .. }
+        | BindError::QuantityMismatch { .. }
+        | BindError::OutputUnclear { .. } => invalid(e),
+        BindError::BindingUnchanged | BindError::NotAProposal => not_now(e),
+        BindError::Journal(_) | BindError::BadEvent(_) | BindError::Internal(_) => failed(e),
+    }
+}
+
+fn new_id() -> Result<String, String> {
+    let (ms, bits) = SystemSource.draw_v7().map_err(|e| e.to_string())?;
+    uuid_v7(ms, &bits).map(|id| id.to_string()).map_err(|e| e.to_string())
+}
+
+/// `unc.bind_model@1` and `unc.adopt_model@1`.
+fn binding(call: &Call<'_>, params: &CValue, journal: &mut Pending) -> Result<CValue, BusError> {
+    let blobs = Documents::default();
+    // A model is never removed or replaced, so those at the head hold for every earlier binding.
+    let models = stored_models(call.view, &blobs)?;
+    let mut bindings = ModelBindings::default();
+    for bytes in committed(call.view, |k| [model_bind::BIND_MODEL, model_bind::ADOPT_MODEL].contains(&k))? {
+        if call.ctx.cancel().is_cancelled() {
+            // The adapter answers with the refusal of the bus.
+            return Err(failed("cancelled"));
+        }
+        let event = BindingEvent::from_canonical_bytes(&bytes).map_err(failed)?;
+        bindings.restore(&event, &models, &blobs).map_err(failed)?;
+    }
+    let mut ctx = BindCtx {
+        principal: call.ctx.principal(),
+        branch: call.branch,
+        results: call.results,
+        models: &models,
+        blobs: &blobs,
+        bindings: &mut bindings,
+        new_id: &mut new_id,
+        journal,
+    };
+    model_bind::dispatch(&mut ctx, call.id, params).map_err(|e| bind_error(&e))
+}
+
+fn decision(call: &Call<'_>, params: &CValue, journal: &mut Pending) -> Result<CValue, BusError> {
+    // The ID is in the event, so a replay does not draw it again.
+    let mut new_id = new_id;
+    let mut ctx = DecCtx {
+        principal: call.ctx.principal(),
+        branch: call.branch,
+        results: call.results,
+        declarations: &declarations(call.view)?,
+        book: &RuleBook::new(call.inputs.customer_rules.clone()).map_err(|e| dec_error(&e))?,
+        rules: &mut rules(call.view)?,
+        new_id: &mut new_id,
+        journal,
+    };
+    fid_dec::dispatch(&mut ctx, call.id, params).map_err(|e| dec_error(&e))
+}
+
+fn wire(set: &mut HandlerSet, parts: &ProjectParts, defs: Vec<CommandDef>, run: Run) -> Result<(), BusError> {
+    for def in defs {
+        let adapter = Adapter {
+            id: format!("{}@{}", def.id, def.major),
+            writes: !def.effects.is_empty(),
+            tree: parts.tree.clone(),
+            inspection: Arc::clone(&parts.free.inspection),
+            working: parts.branch.clone(),
+            run,
+        };
+        set.register(def, Box::new(adapter))?;
+    }
+    Ok(())
+}
+
+/// The three commands of `fid_unc::uec` and the two of `fid_unc::model_bind`.
+pub(crate) fn uncertainties(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
+    wire(set, parts, model_bind::command_defs(), binding)?;
+    wire(set, parts, fid_unc::uec::command_defs(), uncertainty)
+}
+
+/// `fid-dec`: the seven decision commands.
+pub(crate) fn register(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
+    wire(set, parts, fid_dec::command_defs(), decision)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::without_plan;
+
+    /// Development versions wrote events without a plan. Passing over one would loosen a rule silently, so
+    /// every command that needs them says what is wrong.
+    #[test]
+    fn events_without_a_plan_are_not_passed_over() {
+        let v = |t: &str| fid_canon::parse(t.as_bytes()).unwrap();
+        let id = "0190a1b2-c3d4-7e5f-8a6b-1c2d3e4f5a6b";
+        for old in [
+            r#"{"bindings":[{"binding":"b","characteristic":"C01"}],"command":"decide.bind_rule@1"}"#,
+            r#"{"bindings":[{"binding":"b"}],"command":"decide.bind_rule@1"}"#,
+            r#"{"characteristic":"C01"}"#,
+            r#"{"marks":[{"characteristic":"C01","old_rule":null,"result":"r"}]}"#,
+        ] {
+            assert!(without_plan(&v(old)), "{old}");
+        }
+        for new in [
+            format!(r#"{{"bindings":[{{"binding":"b","characteristic":"{id}/C01"}}]}}"#),
+            format!(r#"{{"bindings":[{{"binding":"b","plan":"{id}"}}]}}"#),
+            r#"{"binding":"b","by":"me","command":"decide.adopt_rule@1"}"#.to_owned(),
+        ] {
+            assert!(!without_plan(&v(&new)), "{new}");
+        }
+    }
+}

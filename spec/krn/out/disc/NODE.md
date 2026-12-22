@@ -36,7 +36,7 @@ The audit record of a point removal: which policy, which parameters, which point
 ## Requirements
 
 - **REQ-KRN.OUT.DISC-001** `ExclusionRecord` shall contain the policy algorithm ID, its canonical parameters, the sorted excluded index set and the canonical bytes over which the set digest is computed (u32 indices, little-endian, preceded by the input point count).
-- **REQ-KRN.OUT.DISC-002** When at least one point is excluded, the record shall carry an `ImpactDisclosure` with the fitted parameters and residual statistics before and after exclusion and their per-parameter differences.
+- **REQ-KRN.OUT.DISC-002** When at least one point is excluded, the record shall carry an `ImpactDisclosure` with the fitted parameters and residual statistics before and after exclusion and their per-parameter differences. If the fit of all points was refused, the record shall instead name the error code of that refusal and carry the fitted parameters and residual statistics after exclusion only.
 - **REQ-KRN.OUT.DISC-003** When no point is excluded, the record shall state `excluded_count = 0` and carry no impact disclosure.
 - **REQ-KRN.OUT.DISC-004** The canonical encoding of both types shall be byte-identical on every target and stable for a given input.
 

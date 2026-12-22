@@ -80,6 +80,7 @@ Defines the `Dashboard` object (a data-set reference plus an ordered list of til
 ## Open questions
 
 - Dashboards shared across users on a shared catalog depend on `RPT.CATALOG.SHARE` and are not covered here.
+- **Not marked built (2026-12-22):** the commands `stats.save_dashboard@1`, `stats.list_dashboard@1` have no project handler, so a user cannot run them: `crates/fid-compose/src/sources.rs` lists them in `UNWIRED` (no project dashboard store adapter). The library functions and their tests exist.
 
 ## Children
 

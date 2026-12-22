@@ -205,15 +205,22 @@ fn ac1_free_normal_matches_exact_optimum() {
     }
 }
 
-/// AC-1 (kernel part), constrained L2 with a free normal: not certifiable by the vertex
-/// certificate (Open questions), so it fails closed with a typed error and no value.
+/// AC-1 (kernel part), constrained L2 with a free normal: proven over every outward normal, with
+/// neither a start nor a seed. Its values are compared with an exact reference in `tests/tan_line.rs`.
 #[test]
-fn ac1_free_normal_l2_is_refused() {
-    let c = case("pins-small");
-    assert_eq!(
-        run(&c, TanVariant::ConstrainedL2, false).unwrap_err(),
-        FitError::NotCertifiable { variant: TanVariant::ConstrainedL2 }
-    );
+fn ac1_free_normal_l2_is_proven() {
+    for c in cases() {
+        let r = run(&c, TanVariant::ConstrainedL2, false).unwrap_or_else(|e| panic!("{}: {e:?}", c.name));
+        let low = r.lower_bound.unwrap();
+        assert!(low <= r.objective && r.objective - low <= 1e-9 * r.objective, "{}: {low} {}", c.name, r.objective);
+        assert_eq!((r.optimality, r.seed, r.max_violation), (Optimality::Global, None, 0.0));
+        // Not above that of the plane with the smallest sum.
+        if let Ok(l1) = run(&c, TanVariant::ConstrainedL1, false) {
+            let squares: f64 = l1.residuals.iter().map(|d| d * d).sum();
+            // The strip is so thin that its slope across is known to a millionth of the form only.
+            assert!(low <= squares && r.objective <= squares * (1.0 + 1e-9), "{}: {} {squares}", c.name, r.objective);
+        }
+    }
 }
 
 /// AC-1 and AC-4: with a fixed normal every variant is exact; the plane passes through the
@@ -376,7 +383,10 @@ fn error_cases() -> Vec<FitError> {
     out.push(go(&xyz[..6], &p, &t, Some(SEED)));
     out.push(go(&[0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0], &p, &t, Some(SEED)));
     out.push(go(&[], &q, &t, Some(SEED)));
-    out.push(go(&xyz, &p, &tparams(&c, Some(TanVariant::ConstrainedL2)), Some(SEED)));
+    // A set as thick as it is wide.
+    let corner = |i: u32| [f64::from(i & 1), f64::from(i >> 1 & 1), 0.8 * f64::from(i >> 2)];
+    let thick: Vec<f64> = (0..8).flat_map(corner).collect();
+    out.push(go(&thick, &p, &tparams(&c, Some(TanVariant::ConstrainedL2)), Some(SEED)));
     out
 }
 
@@ -473,9 +483,6 @@ fn contacts_do_not_depend_on_side_tol() {
     let pts = PointsView::new(&c.xyz, None).unwrap();
     for v in TanVariant::ALL {
         for fixed in [false, true] {
-            if !fixed && *v == TanVariant::ConstrainedL2 {
-                continue;
-            }
             let base = run(&c, *v, fixed).unwrap();
             let mut params = FitParams::new(Method::Tangential);
             if fixed {

@@ -37,7 +37,8 @@ impl<'a> Args<'a> {
         for (k, x) in map {
             let kind = spec.kind(k)?;
             match (kind, x) {
-                ("id", CValue::Str(s)) => {
+                ("alignment|active" | "alignment|none", CValue::Str(s)) if s == "none" => {}
+                ("id" | "alignment|active" | "alignment|none", CValue::Str(s)) => {
                     Uuid::parse(s).map_err(|_| bad())?;
                 }
                 ("integer", CValue::Num(n)) if (0.0..=9007199254740991.).contains(n) && n.fract() == 0. => {}
