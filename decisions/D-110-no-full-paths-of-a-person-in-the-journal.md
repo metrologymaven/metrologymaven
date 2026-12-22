@@ -10,7 +10,7 @@ updated: 2026-12-22
 
 # D-110: No full paths of a person in the journal
 
-**Status: ACCEPTED 2026-12-22 with the changes of a review, autonomous under D-052. Nothing of it is implemented yet.**
+**Status: ACCEPTED 2026-12-22 with the changes of a review, autonomous under D-052. Built except for point 7 and the settings.**
 
 ## Question
 
@@ -20,16 +20,16 @@ Only a person may name a file by its path on the computer; scripts and agents us
 
 1. **What is stored.** For each parameter that the registry marks `path_like`, the bus looks at the value before it goes into the entry:
    - a handle (`root:<id>/<path>`) stays as it is;
-   - a path below an approved root of the right kind is stored as the handle of that root;
-   - any other path is stored as its file name only, in the form `file:<name>`. The prefix tells a reader that something was left out. It is no path that anybody could open.
+   - a path is stored as its file name only, in the form `file:<name>`. The prefix tells a reader that something was left out. It is no path that anybody could open.
+   A path that lies below an approved root is no exception. To store it as a handle would need the rules of that root for a call that was made without them, and the event would have to say the same as the arguments. Who wants the handle in the entry passes it.
 2. **Where.** One function makes the stored form. Everything that writes a parameter into the project calls it:
    - the bus, when it makes the entry document from the validated parameters (`Validated::entry_params`);
    - the commands that build their entries themselves: `project.create_project@1` and `project.save_project_as@1` (`fid-project-cmd`, `lifecycle.rs`), for their genesis entries, for the entry in the copy and for the one in the source;
 
-   **No idempotency key with such a path.** The store of keys keeps a digest of the arguments and the whole reply, and the reply of an import or export holds the path. With the stored form in both, a second file of the same name in another folder would pass for a retry of the first, and its caller would get the result of another file without a word. With the full path in the digest, whoever guesses a path could confirm it. So the bus refuses a call that has a key and a parameter that would be stored as `file:<name>` (`validation`, before anything is done). A handle, and a path below an approved root, may have one; both are made from the stored form then. No port passes a key today, so nobody loses anything.
+   **No idempotency key with such a path.** The store of keys keeps a digest of the arguments and the whole reply, and the reply of an import or export holds the path. With the stored form in both, a second file of the same name in another folder would pass for a retry of the first, and its caller would get the result of another file without a word. With the full path in the digest, whoever guesses a path could confirm it. So the bus refuses a call that has a key and a parameter that would be stored as `file:<name>` (`validation`, before anything is done). A handle may have one. No port passes a key today, so nobody loses anything.
 
-   The handler still gets the full path, because it has to open the file. What it puts in its events comes from the stored form, which `HandlerCtx` offers next to the parameters.
-   **The check.** The bus refuses an event, and a reply that is kept beside a key, if any string in it contains the full path of a parameter, that path after links are resolved, or the folder of either. So a command that ignores this fails its tests and does not leak. A folder with one component, such as `/` or `C:\\`, is not looked for: it is in every path.
+   The handler still gets the full path, because it has to open the file. What it puts in its events comes from the stored form: `fid_types::kept_path` makes it, and `fid_io_reg::Location`, through which every import and export names its file, keeps nothing else.
+   **The check.** The bus refuses an event, and a reply that is kept beside a key, if any string in it contains the full path of a parameter, that path after links are resolved, or the folder of either. So a command that ignores this fails its tests and does not leak. A folder with one component, such as `/` or `C:\\`, is not looked for: it is in every path. An import may hold what its file says, also if the file names its own path: the bus looks into the bytes that the call has read before it refuses. In a packed file it finds nothing; then the person has to use a handle.
 3. **What the user sees.** The reply to the running command may hold the full path. It goes to the person who gave it and not into the project.
 4. **Local memory.** An app that wants to offer the last folder again keeps it in the settings of the user. Those do not travel with a project. No command of today needs that.
 5. **Replay.** The recorded arguments are the stored form. An import gets the recorded copy of its file under that name, so the event comes out the same. An export of a person is not run again (D-107).
@@ -68,11 +68,10 @@ A setting can be a path as well, such as `stats.catalog_path`. Settings are in f
 ## Acceptance
 
 - A person imports a file by its path. No byte of the project folder, blobs included, holds the folder names of that path, unless the file itself does.
-- The same with a path below an approved root: the entry holds the handle.
-- Both imports replay as `IDENTICAL`.
+- The import replays as `IDENTICAL`. An entry of an older program with a whole path is `NOT_REPLAYABLE`: the program of today would write another one.
 - A command whose event holds the full path of a parameter, its resolved form or its folder is refused before the commit.
 - A person creates a project at a path and saves it as another one: neither project holds a folder name of the two paths.
-- An import with an idempotency key and a path outside the approved roots is refused and leaves nothing. One with a path below a root is committed, `project.db` holds no folder name of it, and a retry gives the same entry.
+- A call with an idempotency key and a path is refused and leaves nothing.
 - `file:<name>` as a parameter of a call is refused for a person, a script and an agent.
 - A setting that is a path is changed: the journal entry holds the key and no value.
 - A project with an old entry that holds a full path opens and verifies. `project.save_project_as@1` reports one such entry and not the path.
@@ -80,3 +79,5 @@ A setting can be a path as well, such as `stats.catalog_path`. Settings are in f
 ## Decision
 
 Option A. A review added that some commands build their entries themselves, that the store of idempotency keys holds paths, the rule for settings, the exception for a replay, and the folder and the resolved form in the check.
+
+While it was built, one point was left out: a path below an approved root was to be stored as its handle (point 1).

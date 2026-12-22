@@ -53,6 +53,7 @@ Defines what one journal entry contains and how it is hashed: the header fields,
 - **REQ-CORE.JRN.ENTRY-016** (D-076) When a `command` entry records a replay record, its header shall be schema version 3 and shall hold `command.replay_commit`, the salted commitment to that record, together with `agent_coedited`; it shall hold `command.event_sources` exactly when an event has a source other than `handler`.
 - **REQ-CORE.JRN.ENTRY-017** (D-076) If a header of schema version 1 or 2 holds `replay_commit`, or a header of schema version 3 lacks it or is not a `command` header, then validation shall fail with `schema`.
 - **REQ-CORE.JRN.ENTRY-018** (D-076) If a replay record is not in the form of D-076 or exceeds its bounds, then building the entry shall fail with `schema`.
+- **REQ-CORE.JRN.ENTRY-019** Of a parameter that is a path of this computer, an entry shall hold the file name only, as `file:<name>`, in its arguments and in its events (D-110).
 
 ## Acceptance criteria
 
