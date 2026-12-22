@@ -1,5 +1,6 @@
 //! Keys, without the names of a windowing library.
 use crate::details::DETAILS_PANEL_ID;
+use crate::findings::FINDINGS_PANEL_ID;
 use crate::session::{Drag, Session};
 use fid_canon::CValue;
 use fid_shell::{SelectMode, TreeStep, PROBLEMS_PANEL_ID, RESULTS_PANEL_ID, TREE_PANEL_ID, WHY_PANEL_ID};
@@ -78,7 +79,7 @@ impl Session {
 
     /// Whether a panel holds lines to read, which can be more than fit.
     fn has_lines(panel: &str) -> bool {
-        [RESULTS_PANEL_ID, PROBLEMS_PANEL_ID, WHY_PANEL_ID, DETAILS_PANEL_ID].contains(&panel)
+        [FINDINGS_PANEL_ID, RESULTS_PANEL_ID, PROBLEMS_PANEL_ID, WHY_PANEL_ID, DETAILS_PANEL_ID].contains(&panel)
     }
 
     fn scroll_key(&mut self, panel: &str, key: Key) -> bool {

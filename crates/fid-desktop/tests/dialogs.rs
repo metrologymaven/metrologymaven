@@ -131,6 +131,11 @@ fn why_opens_from_a_row_of_the_results() {
     let mut session = project.open(OpenMode::Read);
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/viz/results-500/results-500.json");
     session.results().set_rows(ResultsPanel::load_fixture_file(&file).unwrap()).unwrap();
+    // The table stands behind the list of results.
+    let shown = see(&mut session, "results-list");
+    let tab = |h: &&fid_desktop::paint::Hit| matches!(&h.target, Target::Tab(id) if id.as_str() == "viz.results");
+    let tab = shown.frame.hits.iter().find(tab).expect("the tab of the table").clone();
+    session.press(&tab, SelectMode::Replace).unwrap();
     let shown = see(&mut session, "results");
     // The Why? action may be scrolled out of view; the row itself takes the press.
     let row = |h: &&fid_desktop::paint::Hit| matches!(&h.target, Target::Widget { id, .. } if id.contains("char"));

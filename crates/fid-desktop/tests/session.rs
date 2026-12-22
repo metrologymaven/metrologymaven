@@ -1106,3 +1106,95 @@ fn the_details_scroll_by_keys() {
     session.key(Key::Home, Mods::default());
     assert_eq!(top(&mut session), start);
 }
+
+/// The results to read: what needs attention is on top and alone, with why and what next.
+#[test]
+fn results_say_what_was_decided_why_and_what_next() {
+    let project = Project::new("findings");
+    let mut session = project.open(OpenMode::Write);
+    let row = |pairs: &[(&str, &str)], more: &[(&str, V)]| {
+        let texts = pairs.iter().map(|(k, v)| (*k, s(v)));
+        obj(&texts.chain(more.iter().cloned()).collect::<Vec<_>>())
+    };
+    let rows = vec![
+        row(
+            &[
+                ("characteristic", "Bore 12, diameter"),
+                ("value", "12.0112"),
+                ("unit", "mm"),
+                ("nominal", "12"),
+                ("lower", "12.0000"),
+                ("upper", "12.0180"),
+                ("uncertainty", "0.0021"),
+                ("decision", "CONFORMS"),
+            ],
+            &[],
+        ),
+        row(
+            &[
+                ("characteristic", "Position of bore 12"),
+                ("value", "0.0480"),
+                ("unit", "mm"),
+                ("upper", "0.0500"),
+                ("uncertainty", "0.0010"),
+                ("uncertainty_kind", "declared"),
+                ("uncertainty_calculated", "0.0046"),
+                ("decision", "NOT_DECIDABLE"),
+                ("reason", "The value is nearer to the limit than its uncertainty."),
+                ("next_step", "Measure the bore again with more points."),
+                ("size_from", "drawing A-117"),
+            ],
+            &[("provisional", V::Bool(true)), ("left_out", V::Num(3.))],
+        ),
+        row(
+            &[
+                ("characteristic", "Flatness of face A"),
+                ("value", "0.0810"),
+                ("unit", "mm"),
+                ("upper", "0.0500"),
+                ("uncertainty", "0.0030"),
+                ("decision", "NONCONFORMS"),
+            ],
+            &[],
+        ),
+    ];
+    assert!(!session.show_findings(&V::Null));
+    assert!(session.show_findings(&obj(&[("results", V::Arr(rows))])));
+    let seen = |session: &mut fid_desktop::Session, name: &str| {
+        let shown = still(session, &mut View3d::cpu(), [1280, 800]);
+        keep(name, &shown);
+        let ax = session.ax_tree(&shown.frame).unwrap();
+        // Only what is really painted.
+        let painted = |n: &&fid_shell::AxNode| shown.frame.bounds.contains_key(n.id.as_str());
+        ax.iter()
+            .filter(painted)
+            .filter(|n| n.id.panel_id() == "viz.findings")
+            .map(|n| n.name.clone())
+            .collect::<Vec<_>>()
+    };
+    let lines = seen(&mut session, "findings");
+    let at = |lines: &[String], text: &str| lines.iter().position(|l| l.contains(text));
+    let place = |text: &str| at(&lines, text).unwrap_or_else(|| panic!("{text} in {lines:?}"));
+    assert!(place("Flatness of face A") < place("Position of bore 12"), "outside comes first");
+    assert_eq!(at(&lines, "Bore 12, diameter"), None, "in tolerance is not in this list");
+    place("Not decided or outside (2)");
+    place("uncertainty U 0.0010 mm (declared; calculated 0.0046 mm)");
+    place("Why: The value is nearer to the limit than its uncertainty.");
+    place("No decision");
+    place("Provisional");
+    place("0.0480 mm; at most 0.0500;");
+    // The rest of it is reached with the keys.
+    session.activate("viz.findings/attention");
+    session.key(Key::End, Mods::default());
+    let lines = seen(&mut session, "findings-more");
+    for text in ["Next: Measure the bore again", "Points left out by hand: 3", "Size stated by: drawing A-117"] {
+        assert!(at(&lines, text).is_some(), "{text} in {lines:?}");
+    }
+    session.activate("viz.findings/all");
+    let lines = seen(&mut session, "findings-all");
+    assert!(lines.iter().any(|l| l == "All (3)"));
+    session.key(Key::End, Mods::default());
+    let lines = seen(&mut session, "findings-end");
+    assert!(at(&lines, "Bore 12, diameter").is_some(), "{lines:?}");
+    assert!(at(&lines, "12.0112 mm; nominal 12; limits 12.0000 to 12.0180; uncertainty U 0.0021 mm").is_some());
+}

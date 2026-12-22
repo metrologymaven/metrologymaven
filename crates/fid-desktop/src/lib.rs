@@ -18,6 +18,7 @@ pub mod details;
 pub mod dialog;
 pub mod error;
 pub mod files;
+pub mod findings;
 pub mod input;
 mod names;
 pub mod paint;

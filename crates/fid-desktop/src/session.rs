@@ -3,6 +3,7 @@
 use crate::details::{self, Selected, DETAILS_PANEL_ID};
 use crate::dialog::{self, Dialogs, Step};
 use crate::files::FILES_PANEL_ID;
+use crate::findings::FINDINGS_PANEL_ID;
 use crate::input::{Key, Mods};
 use crate::paint::{paint_window, Fonts, Frame, Hit, Layers, Look, PanelContent, Pattern, Rect, Target};
 use crate::start::START_PANEL_ID;
@@ -272,6 +273,7 @@ pub struct Session {
     pub(crate) start: Arc<Mutex<crate::start::Start>>,
     pub(crate) opener: Option<crate::start::Opener>,
     pub(crate) files: Arc<Mutex<crate::files::Files>>,
+    pub(crate) findings: Arc<Mutex<crate::findings::Findings>>,
     pub(crate) lister: Option<crate::files::Lister>,
     why: Arc<Mutex<WhyPanel>>,
     rail: Arc<Mutex<WorkflowRail>>,
@@ -396,6 +398,8 @@ impl Session {
         why.set_branch(Some(fid_compose::WORKING_BRANCH.into()));
         let why = Arc::new(Mutex::new(why));
         dock.register(WhyPanel::panel_decl(Arc::clone(&why))?)?;
+        let findings = Arc::new(Mutex::new(crate::findings::Findings::default()));
+        dock.register(crate::findings::panel(Arc::clone(&findings))?)?;
         let files = Arc::new(Mutex::new(files));
         dock.register(crate::files::panel(Arc::clone(&files))?)?;
         for panel in dialogs.panels()? {
@@ -453,6 +457,7 @@ impl Session {
             start,
             opener: None,
             files,
+            findings,
             lister: None,
             why,
             rail,
@@ -1618,6 +1623,9 @@ impl Session {
             }
             let done = self.later(|s| s.dialogs.press_form(part, &mut s.bus, s.text.as_ref()));
             self.dialog_step(done);
+        } else if let Some(part) = id.strip_prefix("viz.findings/") {
+            let part = part.to_string();
+            self.press_findings(&part);
         } else if let Some(part) = id.strip_prefix("viz.files/") {
             let part = part.to_string();
             self.press_files(&part);
@@ -2255,7 +2263,9 @@ fn default_layout() -> Result<DockTree, DesktopError> {
     };
     let tabs = vec![panel(PROBLEMS_PANEL_ID)?, panel(WHY_PANEL_ID)?];
     let beside = DockTree::Leaf { tabs, active: 0 };
-    let below = split(SplitAxis::Horizontal, 6500, leaf(RESULTS_PANEL_ID)?, beside);
+    // The results to read, and the table with every column behind them.
+    let results = DockTree::Leaf { tabs: vec![panel(FINDINGS_PANEL_ID)?, panel(RESULTS_PANEL_ID)?], active: 0 };
+    let below = split(SplitAxis::Horizontal, 6500, results, beside);
     let main = split(SplitAxis::Vertical, 6800, leaf(VIEWPORT_PANEL_ID)?, below);
     let left = split(SplitAxis::Vertical, 5000, leaf(TREE_PANEL_ID)?, leaf(DETAILS_PANEL_ID)?);
     Ok(split(SplitAxis::Horizontal, 2600, left, main))
