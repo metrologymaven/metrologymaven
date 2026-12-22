@@ -19,8 +19,8 @@ use core::sync::atomic::AtomicBool;
 
 use fid_align_solve::{
     bestfit, validate, BestfitError, BestfitOutput, BestfitParams, Dof, DofLocks, FitStatus, FrameContext,
-    LockFrameRef, LoopWarning, Metric, MotionKind, ProvisionalRule, Reference, Scope, StopCriteria, Threshold, Verdict,
-    WeightSpec, BESTFIT_DETERMINISM, BESTFIT_SIDE_EFFECT, MAX_DISTANCE_FLOOR_M,
+    LockFrameRef, LoopWarning, Metric, ProvisionalRule, Reference, Scope, StopCriteria, Threshold, Verdict, WeightSpec,
+    BESTFIT_DETERMINISM, BESTFIT_SIDE_EFFECT, MAX_DISTANCE_FLOOR_M,
 };
 use fid_align_solve::{ConstraintSet, Stopped};
 use fid_filter::policy::{MethodStatus, OutlierPolicy, PolicySpec, Side};
@@ -980,8 +980,10 @@ fn no_step_leaves_an_unobservable_state() {
     assert!(matches!(e, BestfitError::UnobservableStep { iteration: 2, count: 1, .. }), "{e:?}");
 }
 
+/// A step can come to rest in a state in which nothing holds y. No full step from there confirms that (REQ-010),
+/// so there is no `ok` but the refusal of the step. (Before D-092 the result was `ok` with a warning.)
 #[test]
-fn an_unobservable_final_state_is_a_warning() {
+fn an_unobservable_final_state_is_refused() {
     // The start is turned about x, so that the first steps are not exact. In the last one the points of the
     // strip still rise by some 1e-11 m, to z = 0.095. A strip that ends between holds y until then.
     let fit = |high: f64| {
@@ -990,27 +992,28 @@ fn an_unobservable_final_state_is_a_warning() {
         let start = Rigid::new([[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]], [0.0; 3]).unwrap();
         let cs = constraints(DofLocks::NONE, &start, &WeightSpec::default(), pts.len());
         let stop = StopCriteria { translation_tol: 1e-8, rotation_tol: 1e-8, ..StopCriteria::default() };
-        run(&scene, &pts, &params(&cs, Metric::PointToPlane, stop)).unwrap()
+        run(&scene, &pts, &params(&cs, Metric::PointToPlane, stop))
     };
-    let whole = fit(0.2);
+    let whole = fit(0.2).unwrap();
+    check_bookkeeping(&whole);
     assert_eq!((whole.status(), whole.last_iteration()), (FitStatus::Ok, 3));
     assert_eq!((whole.diagnostics().n_unobservable(), whole.warnings().len()), (0, 0));
+    let e = fit(0.095 - 4e-12).unwrap_err();
+    assert!(matches!(e, BestfitError::UnobservableStep { iteration: 4, count: 1, .. }), "{e:?}");
+}
 
-    let out = fit(0.095 - 4e-12);
-    check_bookkeeping(&out);
-    assert_eq!((out.status(), out.last_iteration()), (FitStatus::Ok, 3));
-    assert_eq!(out.iterations()[2].correspondence.normal_undefined, 0);
-    assert_eq!(out.iterations()[3].correspondence.normal_undefined, 4);
-    assert_eq!(out.diagnostics().n_unobservable(), 1);
-    let w: Vec<_> = out
-        .warnings()
-        .iter()
-        .filter_map(|w| match *w {
-            LoopWarning::FinalStateUnobservable { count, weakest } => Some((count, weakest)),
-            LoopWarning::ConvergedAboveBest { .. } => None,
-        })
-        .collect();
-    assert_eq!(w.len(), 1, "{:?}", out.warnings());
-    assert_eq!(w[0].0, 1);
-    assert!(matches!(w[0].1, MotionKind::Translation(_)), "{:?}", w[0].1);
+/// REQ-010 of ALN.BFIT.STOP: a part that can slide. The pulls of point to point have no open direction and come
+/// to rest at once, but no step can confirm that, so the run is not `ok`. With the open directions locked it is.
+#[test]
+fn a_part_that_can_slide_is_not_ok() {
+    let scene = sheet_scene();
+    let points = sheet_points(1e-3);
+    let fitted = |locks| {
+        let cs = constraints(locks, &Rigid::IDENTITY, &WeightSpec::default(), points.len());
+        run(&scene, &points, &params(&cs, Metric::PointToPoint, StopCriteria::default())).unwrap()
+    };
+    let out = fitted(DofLocks::NONE);
+    assert_eq!(out.status(), FitStatus::NotConverged, "{:?}", out.verdict());
+    assert!(out.last_iteration() < 10 && out.advice().is_some(), "{}", out.last_iteration());
+    assert_eq!(fitted(plane_locks()).status(), FitStatus::Ok);
 }

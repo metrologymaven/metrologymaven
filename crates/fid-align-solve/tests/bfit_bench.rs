@@ -896,7 +896,8 @@ fn apart(pose: &Pose, from: &Pose) -> (f64, f64) {
 /// ALN.BFIT.ICP.LOOP AC-1 and AC-2, ALN.BFIT.STOP AC-8 (D-092): all 12 cases with both metrics at the default
 /// criteria, clean and with noise. Every run ends `ok`, is within the tolerances of the solution, and no
 /// further from it than the run itself estimates. The solution is the true pose for clean data, and with
-/// noise what the other metric finds at tolerances a thousand times smaller.
+/// noise what the same metric finds at tolerances a thousand times smaller. The two metrics agree far within the
+/// tolerance, but not exactly: at the edges of the facets the plane is one between its neighbours.
 #[test]
 fn both_metrics_end_near_the_solution_and_say_how_near() {
     let solver = |metric, tol| BestfitSolver {
@@ -909,14 +910,18 @@ fn both_metrics_end_near_the_solution_and_say_how_near() {
         for noisy in [false, true] {
             let points = sparse(if noisy { c.noisy() } else { c.measured() });
             for (metric, other) in [(point, plane), (plane, point)] {
+                let tight = |metric| pose_of(&solver(metric, 1e-12).fit(c, &points).unwrap());
                 let what = format!("{} {metric:?} noisy: {noisy}", c.id());
                 let out = solver(metric, 1e-9).fit(c, &points).unwrap();
                 assert!(out.final_pose().is_some(), "{what}: {:?}", out.verdict());
                 assert!(out.last_iteration() <= 10, "{what}: {}", out.last_iteration());
-                let solution =
-                    if noisy { pose_of(&solver(other, 1e-12).fit(c, &points).unwrap()) } else { *c.true_pose() };
+                let solution = if noisy { tight(metric) } else { *c.true_pose() };
                 let (shift, turn) = apart(&pose_of(&out), &solution);
                 assert!(shift <= TRANSLATION_TOL_M && turn <= ROTATION_TOL_RAD, "{what}: {shift:e} {turn:e}");
+                if noisy {
+                    let (shift, turn) = apart(&tight(other), &solution);
+                    assert!(shift <= 1e-10 && turn <= 1e-10, "{what}: metrics {shift:e} {turn:e} apart");
+                }
                 // 1e-13 for the rounding of the 1,000 measured points.
                 let rest = out.rest().unwrap();
                 assert!(shift <= rest.translation + 1e-13, "{what}: {shift:e} of {rest:?}");

@@ -362,7 +362,7 @@ fn negative_zero_tolerance_is_zero() {
 }
 
 /// The rounding of a step grows with the coordinates and with their distance from the origin. Steps that only
-/// jitter are settled then, and an estimate says no less than that rounding.
+/// jitter are settled then, and an estimate says no less than they were.
 #[test]
 fn rounding_follows_the_extent_of_the_data() {
     let jitter = [(1e-3, 1e-3), (3e-12, 2e-14), (4e-12, 3e-14), (3.5e-12, 1e-14)];
@@ -379,7 +379,8 @@ fn rounding_follows_the_extent_of_the_data() {
     // 100 m away and 10 m large: 64 units of roundoff of 1000 m.
     let (v, rest) = run(100.0, 10.0);
     assert_eq!(v, Verdict::Converged(Converged::Increment));
-    assert!(rest.unwrap().translation >= 1000.0 * fid_align_solve::STEP_ROUNDING);
+    // Twice the last step, though that is taken for rounding.
+    assert!(rest.unwrap().translation >= 2.0 * 3e-12);
     // Taken for data near the origin, the same steps do not shrink.
     assert_eq!(run(1.0, 1.0), (Verdict::Stopped(Stopped::Stalled), None));
     // A turn still to come moves far points by more: the lever goes into the shift.
@@ -592,4 +593,48 @@ fn ac5_manifest_declares_the_five_criteria() {
             ("divergence_window", "1")
         ]
     );
+}
+
+/// REQ-010: two ways to settle, one by 0.5 and one by 0.999 per step. The fast one hides the slow one, so the
+/// estimate from the steps is far too small. The full step from the pose is as long as what is left and shows it.
+#[test]
+fn a_slow_mode_behind_a_fast_one_is_not_an_end() {
+    let left = |k: i32| 1e-3 * 0.5f64.powi(k) + 3e-8 * 0.999f64.powi(k);
+    let feed = |next: &dyn Fn(i32) -> Option<f64>| {
+        let mut m = StopMonitor::new(StopCriteria::default(), 1.0).unwrap();
+        for k in 1..=100 {
+            let step = left(k - 1) - left(k);
+            let next = || next(k).map(|n| (n, 0.0));
+            if m.update_with(k as u64, step, 0.0, 0.5f64.powi(k), next).unwrap().is_terminal() {
+                break;
+            }
+        }
+        m.outcome().unwrap()
+    };
+    assert_eq!(feed(&|k| Some(left(k))).status(), FitStatus::NotConverged);
+    for no in [None, Some(f64::NAN), Some(f64::INFINITY), Some(-1.0)] {
+        assert_eq!(feed(&|_| no).status(), FitStatus::NotConverged, "{no:?}");
+    }
+    // What it cannot see (D-092): when the full step hides the slow mode as well, the run ends too early.
+    let blind = feed(&|k| Some(left(k) - left(k + 1)));
+    assert_eq!(blind.status(), FitStatus::Ok);
+    assert!(left(blind.last_iteration() as i32) > 2e-8 && blind.rest().unwrap().translation < 1e-9);
+}
+
+/// REQ-010: one step that is short by chance, because a part of the motion changed its sign, is not an end.
+#[test]
+fn a_single_short_step_is_not_an_end() {
+    let step = |k: u64| if k == 3 { 1e-12 } else { 1e-6 * 0.9f64.powi(k as i32) };
+    let mut m = StopMonitor::new(StopCriteria::default(), 1.0).unwrap();
+    for k in 1..=100 {
+        let verdict = m.update_with(k, step(k), 0.0, 1.0 / k as f64, || Some((step(k + 1), 0.0))).unwrap();
+        assert_eq!(m.unconfirmed(), k == 3);
+        if verdict.is_terminal() {
+            break;
+        }
+    }
+    let out = m.outcome().unwrap();
+    assert_eq!(out.status(), FitStatus::Ok);
+    let left = step(out.last_iteration()) * 9.0;
+    assert!(left <= out.rest().unwrap().translation && left < 1e-9, "{left:e}");
 }

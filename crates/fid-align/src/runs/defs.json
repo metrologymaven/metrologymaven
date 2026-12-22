@@ -351,7 +351,7 @@
       "object",
       "null"
      ],
-     "description": "What is estimated to be left between this place and the one the fit is heading for: translation in metres, rotation in radians. An estimate from the steps of the run, not a proven bound.",
+     "description": "What is estimated to be left between this place and the one the fit is heading for: translation in metres, rotation in radians. An estimate from the steps of the run, not a proven bound. For a run that did not converge it is about the last step, not about this place.",
      "properties": {
       "translation": {
        "type": "number",
@@ -517,7 +517,7 @@
       "object",
       "null"
      ],
-     "description": "What is estimated to be left between this place and the one the fit is heading for: translation in metres, rotation in radians. An estimate from the steps of the run, not a proven bound.",
+     "description": "What is estimated to be left between this place and the one the fit is heading for: translation in metres, rotation in radians. An estimate from the steps of the run, not a proven bound. For a run that did not converge it is about the last step, not about this place.",
      "properties": {
       "translation": {
        "type": "number",
@@ -650,7 +650,7 @@
       "object",
       "null"
      ],
-     "description": "What is estimated to be left between this place and the one the fit is heading for: translation in metres, rotation in radians. An estimate from the steps of the run, not a proven bound.",
+     "description": "What is estimated to be left between this place and the one the fit is heading for: translation in metres, rotation in radians. An estimate from the steps of the run, not a proven bound. For a run that did not converge it is about the last step, not about this place. With several priorities it is about the last level that was fitted.",
      "properties": {
       "translation": {
        "type": "number",

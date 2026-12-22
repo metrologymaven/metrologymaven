@@ -367,7 +367,12 @@ fn the_command_wraps_records_and_recomputes() {
     fails(&w, &sources, &block_params(r#","mode":"2d""#), "working_plane_required");
     fails(&w, &sources, &block_params(r#","mode":"2d","working_plane":"nowhere""#), "frame_not_found");
     let short = w.clone().run_solver(FEATURES_CMD, None, &block_params(r#","max_iterations":1"#), &sources, ACTOR);
-    assert_eq!(at(&short.unwrap(), "status"), &V::Str("not_converged".into()));
+    let short = short.unwrap();
+    assert_eq!(at(&short, "status"), &V::Str("not_converged".into()));
+    let V::Str(advice) = at(&short, "advice") else { panic!("{short:?}") };
+    assert!(at(&short, "estimated_rest") == &V::Null && advice.contains("raise max_iterations"), "{advice}");
+    let rest = at(&made, "estimated_rest");
+    assert!(num(at(rest, "translation")) <= 1e-9 && num(at(rest, "rotation")) <= 1e-9, "{rest:?}");
 
     let mut again = Workspace::default();
     again.replay_run(&w.journal()[0], &sources).unwrap();

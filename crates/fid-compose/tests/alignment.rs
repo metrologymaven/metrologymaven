@@ -456,7 +456,7 @@ fn the_options_of_a_surface_best_fit() {
     assert_eq!(text_at(&short, &["status"]).as_deref(), Some("not_converged"));
     assert_eq!(text_at(&short, &["stop_reason"]).as_deref(), Some("stopped(max_iterations)"));
     assert_eq!(at(&short, &["estimated_rest"]), &V::Null, "one step says nothing about the next");
-    assert!(text_at(&short, &["advice"]).unwrap().contains("start nearer"));
+    assert!(text_at(&short, &["advice"]).unwrap().contains("raise max_iterations"));
     let id = text_at(&short, &["alignment"]).unwrap();
     refused(&base, run, &with(&[("parent", s(&id))]), "parent_unusable");
     let history = done(&base, "align.get_diagnostics@1", &[("alignment", s(&id))]);

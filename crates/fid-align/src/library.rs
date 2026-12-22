@@ -223,7 +223,7 @@ fn measured_literal(v: &V) -> bool {
 }
 
 /// Whether this build has `algorithm` behind `command`.
-fn available(command: &str, algorithm: &str) -> bool {
+pub(crate) fn available(command: &str, algorithm: &str) -> bool {
     match command {
         ITERATIVE => algorithm == rps_run::ITER_ALGORITHM,
         VECTOR => algorithm == fid_align_solve::rps_vector::VECTOR_ALGORITHM_ID,

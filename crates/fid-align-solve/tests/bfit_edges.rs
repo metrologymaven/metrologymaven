@@ -1,0 +1,287 @@
+//! ALN.BFIT.STOP AC-8 and AC-11 (D-092): point to point where edges hold the feet of the points. The answers come
+//! from this file: the nearest point by going over all triangles, and Newton's method with difference quotients on
+//! the sum of the squared distances. Nothing here is taken from the solver.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use fid_align_solve::{
+    bestfit, validate, BestfitError, BestfitOutput, BestfitParams, DofLocks, FrameContext, LockFrameRef, Metric,
+    Reference, Scope, StopCriteria, Threshold, WeightSpec,
+};
+use fid_geo_dist::{MeshTarget, SignTarget};
+use fid_geo_frame::{FrameId, FrameTree, Rigid};
+use fid_geo_index::PrimitiveBvh;
+use fid_geo_types::{FrameRef, Mesh, PointSet};
+use std::{array::from_fn, sync::atomic::AtomicBool};
+
+type P3 = [f64; 3];
+type M3 = [[f64; 3]; 3];
+type Pose = (M3, P3);
+
+fn dot(a: P3, b: P3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn off(p: P3, d: P3, s: f64) -> P3 {
+    from_fn(|i| p[i] + s * d[i])
+}
+fn sub(a: P3, b: P3) -> P3 {
+    off(a, b, -1.0)
+}
+fn cross(a: P3, b: P3) -> P3 {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+fn len(a: P3) -> f64 {
+    dot(a, a).sqrt()
+}
+fn put(x: &Pose, p: P3) -> P3 {
+    from_fn(|i| dot(x.0[i], p) + x.1[i])
+}
+fn times(a: &M3, b: &M3) -> M3 {
+    from_fn(|i| from_fn(|j| (0..3).map(|k| a[i][k] * b[k][j]).sum()))
+}
+/// The turn by the rotation vector `w`.
+fn turn(w: P3) -> M3 {
+    let angle = len(w);
+    let k = if angle > 0.0 { (angle / 2.0).sin() / angle } else { 0.5 };
+    let ([x, y, z], q) = (w.map(|c| c * k), (angle / 2.0).cos());
+    [
+        [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - q * z), 2.0 * (x * z + q * y)],
+        [2.0 * (x * y + q * z), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - q * x)],
+        [2.0 * (x * z - q * y), 2.0 * (y * z + q * x), 1.0 - 2.0 * (x * x + y * y)],
+    ]
+}
+fn inverse(x: &Pose) -> Pose {
+    let r: M3 = from_fn(|i| from_fn(|j| x.0[j][i]));
+    (r, from_fn(|i| -dot(r[i], x.1)))
+}
+
+/// Numbers in [0, 1) that depend on the seed only.
+struct Dice(u64);
+impl Dice {
+    fn next(&mut self) -> f64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
+    }
+    fn side(&mut self) -> f64 {
+        2.0 * self.next() - 1.0
+    }
+    /// A start error of up to `a` radians and `t` metres.
+    fn pose(&mut self, a: f64, t: f64) -> Pose {
+        let w = from_fn(|_| a * self.side());
+        (turn(w), from_fn(|_| t * self.side()))
+    }
+}
+
+struct Shape {
+    points: Vec<P3>,
+    faces: Vec<[u64; 3]>,
+}
+
+/// The nearest point of a triangle, by the regions of its corners, edges and inside.
+fn nearest(p: P3, [a, b, c]: [P3; 3]) -> P3 {
+    let (ab, ac) = (sub(b, a), sub(c, a));
+    let on = |from: P3, to: P3| {
+        let d = sub(to, from);
+        off(from, d, (dot(sub(p, from), d) / dot(d, d)).clamp(0.0, 1.0))
+    };
+    let n = cross(ab, ac);
+    let foot = off(p, n, -dot(sub(p, a), n) / dot(n, n));
+    let inside = [(a, b), (b, c), (c, a)].iter().all(|(u, v)| dot(cross(sub(*v, *u), sub(foot, *u)), n) >= 0.0);
+    if inside {
+        return foot;
+    }
+    [on(a, b), on(b, c), on(c, a)].into_iter().min_by(|u, v| len(sub(p, *u)).total_cmp(&len(sub(p, *v)))).unwrap()
+}
+
+impl Shape {
+    fn gradient(&self, points: &[P3], x: &Pose) -> [f64; 6] {
+        let mut g = [0.0; 6];
+        for p in points {
+            let y = put(x, *p);
+            let triangle = |f: &[u64; 3]| f.map(|i| self.points[i as usize]);
+            let feet = self.faces.iter().map(|f| sub(y, nearest(y, triangle(f))));
+            let v = feet.min_by(|a, b| dot(*a, *a).total_cmp(&dot(*b, *b))).unwrap();
+            let m = cross(y, v);
+            for k in 0..3 {
+                g[k] += v[k];
+                g[k + 3] += m[k];
+            }
+        }
+        g
+    }
+    /// The minimum next to `x`, and the length of the last step to it.
+    fn minimum(&self, points: &[P3], mut x: Pose) -> (Pose, f64) {
+        let moved = |x: &Pose, d: [f64; 6]| {
+            let r = turn([d[3], d[4], d[5]]);
+            (times(&r, &x.0), put(&(r, [d[0], d[1], d[2]]), x.1))
+        };
+        let mut last = 0.0;
+        for _ in 0..12 {
+            let columns: [[f64; 6]; 6] = from_fn(|j| {
+                let h = |h: f64| self.gradient(points, &moved(&x, from_fn(|i| if i == j { h } else { 0.0 })));
+                let (up, down) = (h(1e-8), h(-1e-8));
+                from_fn(|i| (up[i] - down[i]) / 2e-8)
+            });
+            let g = self.gradient(points, &x);
+            let mut a: [[f64; 7]; 6] = from_fn(|i| from_fn(|j| if j < 6 { columns[j][i] } else { -g[i] }));
+            for i in 0..6 {
+                let pivot = (i..6).max_by(|u, v| a[*u][i].abs().total_cmp(&a[*v][i].abs())).unwrap();
+                a.swap(i, pivot);
+                for u in (0..6).filter(|u| *u != i) {
+                    let part = a[u][i] / a[i][i];
+                    let row = a[i];
+                    a[u].iter_mut().zip(row).for_each(|(z, y)| *z -= part * y);
+                }
+            }
+            let d: [f64; 6] = from_fn(|i| a[i][6] / a[i][i]);
+            last = d.iter().fold(0.0, |m: f64, z| m.max(z.abs()));
+            x = moved(&x, d);
+        }
+        (x, last)
+    }
+    fn fit(&self, points: &[P3], metric: Metric, stop: StopCriteria) -> Result<BestfitOutput, BestfitError> {
+        let frame = FrameRef::from_bytes([7; 16]);
+        let mesh = Mesh::from_points(frame, &self.points, &self.faces).unwrap();
+        let bvh = PrimitiveBvh::build(&mesh, &(0..self.faces.len() as u64).collect::<Vec<_>>(), 1).unwrap();
+        let target = SignTarget::new(MeshTarget::new(&mesh, &bvh).unwrap()).unwrap();
+        let tree = FrameTree::new();
+        let ctx = FrameContext { tree: &tree, parent: FrameId::WORLD };
+        let (none, equal) = (DofLocks::NONE, WeightSpec::default());
+        let cs = validate(none, LockFrameRef::Parent, &ctx, &Rigid::IDENTITY, &equal, points.len()).unwrap();
+        let params = BestfitParams {
+            frame,
+            scope: Scope::GLOBAL,
+            metric,
+            constraints: &cs,
+            outlier: None,
+            stop,
+            max_corr_distance: None,
+            threads: 1,
+            cond_threshold: Threshold::DEFAULT,
+        };
+        let points = PointSet::from_points(frame, points).unwrap();
+        bestfit(&points, Reference::Mesh(&target), &params, &AtomicBool::new(false))
+    }
+    /// Whether the run ended `ok`. If so it has to be at the minimum, as near as it says.
+    fn check(&self, points: &[P3], tol: f64, what: &str) -> bool {
+        let stop = StopCriteria { translation_tol: tol, rotation_tol: tol, ..StopCriteria::default() };
+        let out = self.fit(points, Metric::PointToPoint, stop).unwrap();
+        let Some(end) = out.final_pose() else { return false };
+        let end = (end.pose().r(), end.pose().t());
+        let (best, step) = self.minimum(points, end);
+        assert!(step < 1e-13, "{what}: no answer to compare with, {step:e}");
+        let back = times(&end.0, &inverse(&best).0);
+        let angle = len([back[2][1] - back[1][2], back[0][2] - back[2][0], back[1][0] - back[0][1]]) / 2.0;
+        let (shift, rest) = (len(sub(end.1, best.1)), out.rest().unwrap());
+        assert!(shift <= tol && angle <= tol, "{what}: {shift:e} {angle:e}");
+        assert!(shift <= rest.translation + 1e-14 && angle <= rest.rotation + 1e-14, "{what}: {shift:e} of {rest:?}");
+        true
+    }
+}
+
+const HALF: P3 = [0.05, 0.04, 0.03];
+
+/// A box whose top is a roof: its ridge runs along Y and its sides fall by `slope`.
+fn roof(slope: f64) -> Shape {
+    let [x, y, z] = HALF;
+    let low = z - x * slope;
+    let mut points = Vec::new();
+    for (z, _) in [(-z, 0), (low, 1)] {
+        points.extend([[-x, -y, z], [x, -y, z], [-x, y, z], [x, y, z]]);
+    }
+    points.extend([[0.0, -y, z], [0.0, y, z]]);
+    let sides = [[0, 2, 1], [1, 2, 3], [1, 3, 5], [3, 7, 5], [0, 4, 2], [2, 4, 6]];
+    let top = [[4, 8, 6], [8, 9, 6], [8, 5, 9], [5, 7, 9]];
+    let ends = [[0, 1, 8], [0, 8, 4], [1, 5, 8], [2, 9, 3], [2, 6, 9], [3, 9, 7]];
+    Shape { points, faces: [&sides[..], &top, &ends].concat() }
+}
+
+/// An edge between faces that are nearly in one plane, as every finely meshed surface has them. The vectors to the
+/// ridge are all but along its normal, and to take them for that has another minimum.
+#[test]
+fn a_shallow_edge_does_not_change_the_minimum() {
+    let mut ok = 0;
+    for (slope, high) in [(1e-3, 1e-3), (2e-3, 1e-3), (1e-3, 1e-4), (2e-2, 1e-3)] {
+        let shape = roof(slope);
+        let mut points = Vec::new();
+        for a in [-1.0, 1.0] {
+            for b in [-1.0, 1.0] {
+                for c in [-1.0, 1.0] {
+                    points.push([c * (HALF[0] + high), 0.03 * a, 0.02 * b]);
+                    points.push([0.04 * a, c * (HALF[1] + high), 0.02 * b]);
+                }
+                points.push([0.04 * a, 0.03 * b, -HALF[2] - high]);
+                points.push([0.02 * a, 0.03 * b, -HALF[2] - high]);
+            }
+        }
+        // Above the ridge, a little to one side.
+        points.extend((0..10).map(|k| [0.6 * high * slope, -0.035 + 0.07 * f64::from(k) / 9.0, HALF[2] + high]));
+        for seed in 0..5 {
+            let start = inverse(&Dice(seed + 900).pose(0.01, 5e-4));
+            let points: Vec<P3> = points.iter().map(|p| put(&start, *p)).collect();
+            ok += u32::from(shape.check(&points, 1e-9, &format!("slope {slope}, seed {seed}")));
+        }
+    }
+    assert!(ok >= 17, "{ok} of 20");
+}
+
+/// Half of the points lie beyond an edge, by less than the distance from the faces. They used to go round in circles.
+#[test]
+fn points_beyond_edges_converge() {
+    let shape = roof(0.0);
+    let mut ok = 0;
+    for (beyond, high, tol) in [(1e-6, 1e-3, 1e-9), (1e-7, 1e-4, 1e-9), (1e-4, 1e-3, 1e-9), (1e-7, 1e-4, 1e-6)] {
+        for seed in 0..15 {
+            let mut dice = Dice(131 * seed + 7);
+            let start = inverse(&dice.pose(0.02, 1e-3));
+            let points: Vec<P3> = (0..[10, 24, 60][seed as usize % 3])
+                .map(|n| {
+                    let k = (3.0 * dice.next()) as usize;
+                    let mut p: P3 = from_fn(|i| 0.9 * HALF[i] * dice.side());
+                    p[k] = (HALF[k] + high * dice.next()).copysign(dice.side());
+                    if n % 2 == 0 {
+                        let e = (k + 1) % 3;
+                        p[e] = (HALF[e] + beyond * dice.next()).copysign(dice.side());
+                    }
+                    put(&start, p)
+                })
+                .collect();
+            ok += u32::from(shape.check(&points, tol, &format!("beyond {beyond:e}, tol {tol:e}, seed {seed}")));
+        }
+    }
+    assert!(ok >= 54, "{ok} of 60");
+}
+
+/// A try of the faster step that ends in an error is no error of the run. With 1 mm of noise on this saddle the
+/// step can throw all points off the face.
+#[test]
+fn a_failed_try_does_not_end_the_run() {
+    let (n, half) = (24, 0.05);
+    let height = |x: f64, y: f64| -(x * x + y * y) / 0.4 + x * y + 0.5 * x * x;
+    let at = |i: usize| -half + 2.0 * half * i as f64 / n as f64;
+    let id = |i: usize, j: usize| (i * (n + 1) + j) as u64;
+    let cells = (0..n * n).map(|k| (k / n, k % n));
+    let shape = Shape {
+        points: (0..(n + 1) * (n + 1))
+            .map(|k| (at(k / (n + 1)), at(k % (n + 1))))
+            .map(|(x, y)| [x, y, height(x, y)])
+            .collect(),
+        faces: cells
+            .flat_map(|(i, j)| [[id(i, j), id(i + 1, j), id(i + 1, j + 1)], [id(i, j), id(i + 1, j + 1), id(i, j + 1)]])
+            .collect(),
+    };
+    for seed in 0..40 {
+        let mut dice = Dice(13 * seed + 5);
+        let start = inverse(&dice.pose(0.02, 1e-3));
+        let points: Vec<P3> = (0..60)
+            .map(|_| {
+                let (x, y) = (0.8 * half * dice.side(), 0.8 * half * dice.side());
+                put(&start, [x + 1e-3 * dice.side(), y + 1e-3 * dice.side(), height(x, y) + 2e-3 * dice.side()])
+            })
+            .collect();
+        let out = shape.fit(&points, Metric::PointToPoint, StopCriteria::default());
+        assert!(out.is_ok(), "seed {seed}: {:?}", out.err());
+    }
+}

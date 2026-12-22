@@ -255,6 +255,9 @@ fn the_command_records_the_degrees_of_freedom() {
     let made = run(&mut w, Some(1), &good).unwrap();
     assert_eq!((w.journal().len(), w.model.len()), (1, 1));
     assert_eq!(at(&tried, "transform"), at(&made, "transform"));
+    let rest = at(&made, "estimated_rest");
+    assert!(num(at(rest, "translation")) <= 1e-9 && num(at(rest, "rotation")) <= 1e-9, "{rest:?}");
+    assert_eq!(at(&made, "advice"), &V::Null);
     let effective: Vec<f64> = arr(at(&made, "per_pair_dof")).iter().map(|d| num(at(d, "effective_dof"))).collect();
     assert_eq!((effective, arr(at(&made, "free_dof")).len()), (vec![3.0, 2.0, 1.0], 0));
     let a = w.model.get(&key(1)).unwrap();
@@ -267,7 +270,7 @@ fn the_command_records_the_degrees_of_freedom() {
     assert_eq!(again.journal(), w.journal());
     assert_eq!(
         digest_bytes(&w.journal()[0]).to_string(),
-        "sha256:3414189cf2df77956d5568480f7d05ce9cac4d9ac45f3a74e85cbbb66e347856"
+        "sha256:49b38b7f7473a4e3708388b41eb82a0a20fe17197d421c04f9e8dfc911660d7a"
     );
 
     // AC-2 and the refusals of the command.

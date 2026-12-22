@@ -485,7 +485,13 @@ pub fn bestfit_features(
             .record(IterationRow { iteration: k, objective, d_translation, d_rotation, n_used })
             .map_err(FeatError::History)?;
         let (best_before, _) = monitor.best();
-        let verdict = monitor.update(k, d_translation, d_rotation, objective).map_err(FeatError::Stop)?;
+        let verdict = monitor
+            .update_with(k, d_translation, d_rotation, objective, || {
+                let step = solve_step(&next.jp, &next.r, k).ok()?;
+                let to: Vec<f64> = free.iter().zip(&step).map(|(x, d)| x + d).collect();
+                increments(&next.lin, &linearise(&run.cs, &to).ok()?, k).ok()
+            })
+            .map_err(FeatError::Stop)?;
         let previous = core::mem::replace(&mut cur, next);
         if monitor.best().0 == k {
             kept = (k, None);

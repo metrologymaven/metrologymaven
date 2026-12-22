@@ -553,7 +553,14 @@ pub fn solve_elements(
                 n_used,
             };
             recorder.record(row).map_err(ElemError::History)?;
-            let verdict = monitor.update(k, moved, turned, cur.objective).map_err(ElemError::Stop)?;
+            let verdict = monitor
+                .update_with(k, moved, turned, cur.objective, || {
+                    let twist = free.combine(&step(&cur, &free, rank).ok()?).ok()?;
+                    let next = compose(&exp(&twist).ok()?, &pose).ok()?;
+                    let moved = norm(core::array::from_fn(|i| next.t()[i] - pose.t()[i])).ok()?;
+                    Some((moved, norm(split(&twist).0).ok()?))
+                })
+                .map_err(ElemError::Stop)?;
             if cur.objective < best.0 {
                 best = (cur.objective, pose);
             }

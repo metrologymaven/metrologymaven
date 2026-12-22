@@ -152,7 +152,7 @@ fn exact_replay_restore_and_reports_on_demand() {
     let written = live.journal().concat();
     assert_eq!(
         fid_canon::digest_bytes(&written).to_string(),
-        "sha256:4f9fe40360368934c6bf1d14790b7c3facd1294e70408a717c6ff647d95f918b"
+        "sha256:25bbae58aa28100d2ceb7502ff97b64b478b797ea642f69c44c5f79464239768"
     );
     assert_eq!(restored.journal(), live.journal());
     assert!(restored.reports.is_empty());

@@ -87,14 +87,24 @@
 //!
 //! The ordinary step of `point_to_point` pulls every point towards its present foot, which slides along the
 //! surface as the part moves. On smooth faces it only gains a constant factor per iteration, 0.79 to 0.999 on
-//! the benchmark. Once a step leaves more than a quarter of the objective, the step of Gauss and Newton on
-//! the distances is taken instead: `min |J_d δ + d|` with one row per point, the row of the point's three
-//! rows along the vector to its foot. **The objective is the same,** `Σ w d²`: inside a smooth face the vector
-//! to the foot is along the normal, so the gradients of `|y - q|²` with the foot held and of `d²` are equal,
-//! and both kinds of step stop at the same poses. At an edge or a corner the row is along the vector itself.
-//! A step that raises the objective, or whose rows leave a free direction open, is not taken; the ordinary
-//! one is. When the kind of step changes, the monitor forgets the steps before
-//! ([`StopMonitor::restart`]).
+//! the benchmark. Once a step leaves more than a quarter of the objective, or came to rest without a full step
+//! that confirms it, another one is taken. **The objective is the same,** `sum w |y - q|^2`, and so is its
+//! gradient, `2 w (y - q) dy`, because a foot that is nearest does not change the distance to first order. Only
+//! the model of the curvature differs. With `u` the unit vector from the foot to the point, the three rows of a
+//! point become
+//!
+//! - one along `u` with the distance as its value;
+//! - where an edge or a corner holds the foot, which shows in `u` not being along the normal: one across `u` and
+//!   the edge, value 0. The foot does not slide in that direction;
+//! - the others, value 0, times the root of the *pull*. With pull 1 this is the ordinary step again, which never
+//!   raises the objective. With pull 0 it is the full step of Gauss and Newton.
+//!
+//! It starts with pull 0. A step that raises the objective by more than rounding, whose rows leave a free
+//! direction open, or that fails in any other way is not taken: the ordinary one is, and the next try has more
+//! pull (from 1/64, by a factor of 8). After a step that is taken it has less.
+//!
+//! The full step that confirms an end (`ALN.BFIT.STOP` REQ-010) is that with pull 0 from the pose just reached,
+//! and for `point_to_plane` its own next step.
 //!
 //! # Observability
 //!
@@ -234,7 +244,7 @@ use crate::hist::{ConvergenceHistory, HistError, HistoryRecorder, IterationRow};
 use crate::report::{
     Disposition, Entry, EntryKind, EntryRef, RejectReason, ReportBuilder, ReportError, ResidualReport,
 };
-use crate::stop::{extent, FitStatus, Rest, StopCriteria, StopError, StopMonitor, Verdict};
+use crate::stop::{extent, FitStatus, Rest, StopCriteria, StopError, StopMonitor, Verdict, STEP_ROUNDING};
 
 type V3 = [f64; 3];
 
@@ -876,8 +886,8 @@ struct State {
     r: Vec<f64>,
     jp: Jacobian,
     used_l: Vec<V3>,
-    /// The normals at the feet of the used points, lock frame.
-    used_n: Vec<V3>,
+    /// The normals at the feet of the used points, lock frame, and their weights.
+    used_n: Vec<(V3, f64)>,
     objective: f64,
     eligible: u64,
     n_used: u64,
@@ -1048,7 +1058,7 @@ fn evaluate(
         used_n = reserve(n_used as usize)?;
         for (s, (nv, w)) in corr_l.normal.iter().zip(&w_eff).enumerate() {
             if *w > 0.0 && c.valid.get(s) == Some(&true) {
-                used_n.push(*nv);
+                used_n.push((*nv, *w));
             }
         }
     }
@@ -1194,27 +1204,61 @@ pub(crate) fn solve_step(jp: &Jacobian, r: &[f64], iteration: u64) -> Result<Vec
     }
 }
 
-/// The rows of the distances themselves, for a step of Gauss and Newton on the same objective (module docs):
-/// of the three rows of a point the part along its distance, which is the normal where the foot is inside a
-/// smooth face. `None` when these rows do not determine every free direction.
-fn distance_rows(st: &State, cs: &ConstraintSet, iteration: u64) -> Result<Option<(Jacobian, Vec<f64>)>, BestfitError> {
+/// The rows of a step of point to point on the squared distances (module docs), with one kind of gradient for every
+/// `pull`: of the three rows of a point the one along the vector to its foot, whose value is the distance, and up
+/// to two across it, whose value is 0. The part across is there in full where the foot is held by an edge, and
+/// `pull` times elsewhere. `None` when these rows do not determine every free direction.
+fn distance_rows(
+    st: &State,
+    cs: &ConstraintSet,
+    blur: f64,
+    pull: f64,
+    iteration: u64,
+) -> Result<Option<(Jacobian, Vec<f64>)>, BestfitError> {
+    let numeric = |error| BestfitError::Numeric { iteration, error };
     let cols = st.jp.cols();
-    let mut data = reserve(st.used_n.len().saturating_mul(cols))?;
-    let mut r = reserve(st.used_n.len())?;
-    for (k, normal) in st.used_n.iter().enumerate() {
-        let Some(&[a, b, c]) = st.r.get(3 * k..3 * k + 3).and_then(|x| <&[f64; 3]>::try_from(x).ok()) else {
+    let mut data = reserve(st.used_n.len().saturating_mul(3 * cols))?;
+    let mut r = reserve(st.used_n.len().saturating_mul(3))?;
+    let root = f::sqrt(pull).map_err(numeric)?;
+    for (k, (normal, w)) in st.used_n.iter().enumerate() {
+        let Some(&v) = st.r.get(3 * k..3 * k + 3).and_then(|x| <&V3>::try_from(x).ok()) else {
             return Err(BestfitError::Internal("distance rows"));
         };
-        let v = [a, b, c];
-        let d = red::norm2(&v).map_err(|error| BestfitError::Numeric { iteration, error })?;
-        let along = dot3(&v, normal);
-        // Off the normal only at an edge or a corner, where the nearest point stays put.
-        let (u, value) = if along.abs() >= 0.999_999 * d { (*normal, along) } else { (v.map(|x| x / d), d) };
-        for j in 0..cols {
-            let at = |i: usize| st.jp.row(3 * k + i).and_then(|row| row.get(j)).copied().unwrap_or(0.0);
-            data.push(dot3(&u, &[at(0), at(1), at(2)]));
+        let mut row = |u: &V3, scale: f64, value: f64| {
+            for j in 0..cols {
+                let at = |i: usize| st.jp.row(3 * k + i).and_then(|row| row.get(j)).copied().unwrap_or(0.0);
+                data.push(scale * dot3(u, &[at(0), at(1), at(2)]));
+            }
+            r.push(value);
+        };
+        let d = red::norm2(&v).map_err(numeric)?;
+        // A vector as short as the rounding of the coordinates points anywhere.
+        let short = f::sqrt(*w).map_err(numeric)? * blur;
+        if d <= short {
+            row(normal, 1.0, dot3(&v, normal));
+            continue;
         }
-        r.push(value);
+        let u = v.map(|x| x / d);
+        row(&u, 1.0, d);
+        // Inside a smooth face the vector is along the normal. If not, an edge or a corner holds the foot: the edge
+        // is across both, and the point cannot slide in the third direction.
+        let edge = cross(&u, normal);
+        let tilt = red::norm2(&edge).map_err(numeric)?;
+        let held = tilt * d > EDGE_TILT * d + short;
+        if held {
+            let edge = edge.map(|x| x / tilt);
+            row(&cross(&u, &edge), 1.0, 0.0);
+            if pull > 0.0 {
+                row(&edge, root, 0.0);
+            }
+        } else if pull > 0.0 {
+            let axis = if u[0].abs() < 0.6 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+            let across = cross(&u, &axis);
+            let size = red::norm2(&across).map_err(numeric)?;
+            let across = across.map(|x| x / size);
+            row(&across, root, 0.0);
+            row(&cross(&u, &across), root, 0.0);
+        }
     }
     let jp = Jacobian::from_rows(cols, data).ok_or(BestfitError::Internal("distance rows"))?;
     let d = match diagnose_reduced(&jp, cs.locks(), &st.used_l, Threshold::DEFAULT) {
@@ -1249,8 +1293,31 @@ const ADVICE_PLANE: &str =
     "use the metric point_to_plane, which has the same solution on smooth faces, or start nearer to it";
 /// An ordinary step of point to point that leaves more than this part of the objective is slow.
 const SLOW: f64 = 0.25;
-/// Relative rounding of an objective.
-const OBJECTIVE_ROUNDING: f64 = 1e-12;
+/// The part of [`STEP_ROUNDING`] that a distance is off by the rounding of the coordinates, 4 units of roundoff.
+const DISTANCE_ROUNDING: f64 = 0.062_5;
+/// The sine of the angle to the normal from which on an edge or a corner holds a foot.
+const EDGE_TILT: f64 = 1e-6;
+/// How much of the pull comes in at least after a step that failed, and what counts as none.
+const PULL_LEAST: f64 = 0.015_625;
+/// By which factor the pull changes.
+const PULL_FACTOR: f64 = 8.0;
+
+/// Where `step` leads from `at`: the free parameters, the pose and the increments.
+fn go(
+    cs: &ConstraintSet,
+    at: &Linearisation,
+    free: &[f64],
+    step: &[f64],
+    k: u64,
+) -> Result<(Vec<f64>, Linearisation, f64, f64), BestfitError> {
+    let mut next = reserve(free.len())?;
+    for (a, d) in free.iter().zip(step) {
+        next.push(a + d);
+    }
+    let lin = linearise(cs, &next).map_err(|error| BestfitError::Constraint { iteration: k, error })?;
+    let (dt, dr) = increments(at, &lin, k)?;
+    Ok((next, lin, dt, dr))
+}
 
 type Advanced = (Vec<f64>, f64, f64, State);
 
@@ -1263,13 +1330,7 @@ fn advance(
     k: u64,
     cancel: &AtomicBool,
 ) -> Result<Advanced, BestfitError> {
-    let mut next = reserve(free.len())?;
-    for (a, d) in free.iter().zip(step) {
-        next.push(a + d);
-    }
-    let lin =
-        linearise(ctx.params.constraints, &next).map_err(|error| BestfitError::Constraint { iteration: k, error })?;
-    let (dt, dr) = increments(&cur.lin, &lin, k)?;
+    let (next, lin, dt, dr) = go(ctx.params.constraints, &cur.lin, free, step, k)?;
     let st = evaluate(ctx, lin, k, cancel)?;
     Ok((next, dt, dr, st))
 }
@@ -1419,34 +1480,49 @@ pub fn bestfit(
     let mut monitor = StopMonitor::new(params.stop, cur.objective)
         .map_err(|error| BestfitError::Stop { iteration: Some(0), error })?
         .with_extent(reach, size, lever);
+    let numeric = |error| BestfitError::Numeric { iteration: 0, error };
+    let far = f::total_max(1.0, reach).and_then(|x| f::total_max(x, lever)).map_err(numeric)?;
+    let blur = STEP_ROUNDING * far;
+    let weight = red::sum(&ctx.weights).map_err(numeric)?;
+    // How much rounding can change an objective when every distance is off by `e`: `2 e sum(w d) + e^2 sum(w)`, the
+    // first sum by the inequality of Cauchy and Schwarz.
+    let noise = |objective: f64| {
+        let e = blur * DISTANCE_ROUNDING;
+        2.0 * e * f::sqrt(objective * weight).unwrap_or(0.0) + weight * e * e
+    };
     let mut recorder = HistoryRecorder::new();
     // The best state when it is not `cur`.
     let mut best: Option<State> = None;
     let mut verdict = Verdict::Continue;
-    let (mut slow, mut fast) = (false, false);
+    // The part of the pull in the steps of point to point: 1 is the ordinary step.
+    let (mut slow, mut pull) = (false, 1.0f64);
     for k in 1..=params.stop.max_iterations {
         if cancel.load(Ordering::Acquire) {
             return Err(BestfitError::Cancelled { iteration: k });
         }
         let conditioning = check_observable(&cur, cs, params.cond_threshold, k)?;
         let mut taken = None;
-        if slow {
-            if let Some((jd, rd)) = distance_rows(&cur, cs, k)? {
-                let (next, dt, dr, st) = advance(&ctx, &cur, &free, &solve_step(&jd, &rd, k)?, k, cancel)?;
-                if st.objective <= cur.objective * (1.0 + OBJECTIVE_ROUNDING) {
-                    taken = Some((next, dt, dr, st));
-                }
-            }
-        }
-        if fast != taken.is_some() {
-            fast = taken.is_some();
-            monitor.restart();
+        if slow && pull < 1.0 {
+            // Whatever goes wrong on the way to try is a reason to take the ordinary step, not to end the run.
+            let attempt = || -> Result<Option<Advanced>, BestfitError> {
+                let Some((jd, rd)) = distance_rows(&cur, cs, blur, pull, k)? else { return Ok(None) };
+                advance(&ctx, &cur, &free, &solve_step(&jd, &rd, k)?, k, cancel).map(Some)
+            };
+            taken = match attempt() {
+                Err(e @ (BestfitError::Cancelled { .. } | BestfitError::AllocationFailed)) => return Err(e),
+                Err(_) => None,
+                Ok(found) => found.filter(|a| a.3.objective <= cur.objective + noise(cur.objective)),
+            };
+            pull = match taken {
+                Some(_) if pull <= PULL_LEAST => 0.0,
+                Some(_) => pull / PULL_FACTOR,
+                None => f::total_max(PULL_LEAST, pull * PULL_FACTOR).unwrap_or(1.0),
+            };
         }
         let (next, dt, dr, st) = match taken {
             Some(taken) => taken,
             None => advance(&ctx, &cur, &free, &solve_step(&cur.jp, &cur.r, k)?, k, cancel)?,
         };
-        slow = slow || (params.metric == Metric::PointToPoint && st.objective > cur.objective * SLOW);
         recorder
             .record(IterationRow {
                 iteration: k,
@@ -1458,8 +1534,30 @@ pub fn bestfit(
             .map_err(BestfitError::History)?;
         let (prev_best, _) = monitor.best();
         verdict = monitor
-            .update(k, dt, dr, st.objective)
+            .update_with(k, dt, dr, st.objective, || {
+                // The full step from here, without taking it.
+                let step = match params.metric {
+                    Metric::PointToPlane => solve_step(&st.jp, &st.r, k).ok()?,
+                    Metric::PointToPoint => {
+                        let (jd, rd) = distance_rows(&st, cs, blur, 0.0, k).ok()??;
+                        solve_step(&jd, &rd, k).ok()?
+                    }
+                };
+                go(cs, &st.lin, &next, &step, k).ok().map(|(_, _, dt, dr)| (dt, dr))
+            })
             .map_err(|error| BestfitError::Stop { iteration: Some(k), error })?;
+        // The faster step is taken once the ordinary one is slow or came to rest too early. What the steps before
+        // tell about their shrinking does not hold for it.
+        let was_slow = slow;
+        slow = slow
+            || (params.metric == Metric::PointToPoint
+                && (st.objective > cur.objective * SLOW || monitor.unconfirmed()));
+        if slow && !was_slow {
+            pull = 0.0;
+            if !verdict.is_terminal() {
+                monitor.restart();
+            }
+        }
         let (best_k, best_f) = monitor.best();
         let tie = best_k != k && st.objective == best_f;
         let prev = core::mem::replace(&mut cur, st);
@@ -1526,7 +1624,7 @@ pub fn bestfit(
         verdict: outcome.verdict(),
         rest: outcome.rest(),
         advice: match (params.metric, outcome.advice()) {
-            (Metric::PointToPoint, Some(_)) => Some(ADVICE_PLANE),
+            (Metric::PointToPoint, Some(_)) if outcome.unsteady() => Some(ADVICE_PLANE),
             (_, advice) => advice,
         },
         held: fin.lin.params(),

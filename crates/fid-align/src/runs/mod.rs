@@ -265,7 +265,7 @@ pub(crate) fn nearness(rest: Option<Rest>, advice: Option<&'static str>) -> [(St
     let shown = |r: Rest| obj([("translation", V::Num(r.translation)), ("rotation", V::Num(r.rotation))]);
     let note = match rest {
         Some(_) => "estimated from how the steps of the run shrink; not a proven bound",
-        None => "no estimate: the steps of the run do not shrink steadily",
+        None => "no estimate: too few steps, or steps that do not shrink steadily",
     };
     [
         ("estimated_rest".into(), rest.map_or(V::Null, shown)),
@@ -620,12 +620,14 @@ impl Workspace {
         let Some(recipe) = self.recipes.get(&key).filter(|_| self.reports.get(&report.id).is_none()) else {
             return Ok(());
         };
-        let solved = solve(&recipe.command, &Call { p: &recipe.params, sources, place: recipe.place })?;
         let made = a.algorithm().to_string();
-        if made != solved.algorithm {
-            let why = format!("made by {made}, which is {} now; run it again to see its residuals", solved.algorithm);
+        if !crate::library::available(&recipe.command, &made) {
+            let now = command_def(recipe.command.trim_end_matches("@1")).map_err(|_| invalid())?;
+            let now: Vec<_> = now.algorithms.iter().map(ToString::to_string).collect();
+            let why = format!("made by {made}, now there is {}; run it again to see its residuals", now.join(" and "));
             return Err(EditError::with("algorithm_changed", text(&why)));
         }
+        let solved = solve(&recipe.command, &Call { p: &recipe.params, sources, place: recipe.place })?;
         if report_reference(&solved.report, solved.diagnostics.as_ref()) != report {
             return Err(EditError::new("report_changed"));
         }

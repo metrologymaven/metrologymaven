@@ -126,13 +126,15 @@ def check(iteration, field, x, increment):
 
 
 ROUNDING = 2.0 ** -47
+LEAST = 2.0 ** -50
 
 
 class Track:
     def __init__(self):
-        self.last, self.settled, self.ratios = None, False, []
+        self.last, self.settled, self.ratios, self.steps = None, False, [], [0.0, 0.0]
 
     def step(self, s):
+        self.steps = [self.steps[1], s]
         s = max(s, ROUNDING)
         self.settled = self.last == ROUNDING and s == ROUNDING
         if self.last is not None and not self.settled:
@@ -141,14 +143,15 @@ class Track:
 
     def rest(self):
         s = self.last
+        before, now = (max(x, LEAST) for x in self.steps)
         if self.settled:
-            return 2.0 * s / (1.0 - max([q for q in self.ratios if q < 1.0], default=0.0))
+            return 2.0 * max(before, now) / (1.0 - max([q for q in self.ratios if q < 1.0], default=0.0))
         if not self.ratios or (len(self.ratios) == 1 and s > ROUNDING):
             return None
         q = max(self.ratios)
         if q >= 1.0 or any(self.ratios[-1] - e > (1.0 - q) / 2.0 for e in self.ratios[:-1]):
             return None
-        return max(2.0 * s * q / (1.0 - q), 2.0 * ROUNDING)
+        return max(2.0 * now * q / (1.0 - q), 2.0 * LEAST)
 
 
 def run(criteria, f0, steps):
@@ -170,11 +173,16 @@ def run(criteria, f0, steps):
         tracks[1].step(dr)
         rest = [t.rest() for t in tracks]
         known = None not in rest
-        near = known and rest[0] <= criteria["translation_tol"] and rest[1] <= criteria["rotation_tol"]
+        inside = lambda r: r[0] <= criteria["translation_tol"] and r[1] <= criteria["rotation_tol"]
+        near = known and inside(rest) and inside((dt, dr))
+        if near:
+            # The next step is not shown, so the last one stands for it.
+            rest = [max(rest[0], 2.0 * dt), max(rest[1], 2.0 * dr)]
+            near = inside(rest)
         full = max(len(t.ratios) for t in tracks) == 3
         if rise >= criteria["divergence_window"]:
             verdict = "stopped(diverged)"
-        elif dt <= criteria["translation_tol"] and dr <= criteria["rotation_tol"] and near:
+        elif near:
             verdict = "converged(increment)"
         elif (small >= 2 and full and not known) or (tracks[0].settled and tracks[1].settled):
             verdict = "stopped(stalled)"
@@ -276,7 +284,7 @@ TRACES = [
      ("stopped(stalled)", 6)),
     ("stalled_at_zero", [], 0.0, [[BIG, BIG, 0.0]] * 4, ("stopped(stalled)", 4)),
     # tolerances that the rounding does not allow
-    ("tolerances_below_rounding", [("translation_tol", 1e-14), ("rotation_tol", 1e-14)], 1.0,
+    ("tolerances_below_rounding", [("translation_tol", 1e-15), ("rotation_tol", 1e-15)], 1.0,
      [[1e-3, 1e-3, 1e-5], [1e-7, 1e-7, 1e-15], [1e-16, 1e-16, 1e-30], [1e-17, 0.0, 1e-30], [0.0, 0.0, 1e-30]],
      ("stopped(stalled)", 4)),
     # subnormal objectives: the 1e-300 floor makes halving a negligible relative change
