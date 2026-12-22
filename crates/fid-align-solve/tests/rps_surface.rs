@@ -807,6 +807,7 @@ fn a_tighter_threshold_costs_few_solves() {
 
 /// A curved panel with a side and an end flange, made here: the skin z = x^2 / (2 r) over |x| <= a, |y| <= b
 /// with `n` cells a side and its vertices on the surface, both flanges down to z = -a / 2.
+#[derive(Clone, Copy)]
 struct Made {
     a: f64,
     b: f64,
@@ -816,7 +817,12 @@ struct Made {
     clamps: [(i32, i32); 4],
     /// Where along the side flange its three locks are, in parts of `a`.
     side: [f64; 3],
+    /// Every vertex is moved by up to this much along each axis, metres, by a rule that depends on `seed`.
+    noise: f64,
+    seed: u64,
 }
+
+const PLAIN: Made = Made { a: 0.0, b: 0.0, r: 0.0, n: 0, clamps: [(0, 0); 4], side: [0.0; 3], noise: 0.0, seed: 1 };
 
 fn made(m: &Made) -> (Mesh, PrimitiveBvh, Vec<VectorPoint>) {
     let z = |x: f64| x * x / (2.0 * m.r);
@@ -836,6 +842,14 @@ fn made(m: &Made) -> (Mesh, PrimitiveBvh, Vec<VectorPoint>) {
         }
         quad([[x1, m.b, low], [x0, m.b, low], [x0, m.b, z(x0)], [x1, m.b, z(x1)]]);
         quad([[m.a, y0, low], [m.a, y1, low], [m.a, y1, z(m.a)], [m.a, y0, z(m.a)]]);
+    }
+    // Vertices at the same place move alike, so that the mesh stays closed.
+    for v in &mut verts {
+        let mix = |h: u64, x: &f64| (h ^ x.to_bits()).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29);
+        let h = v.iter().fold(m.seed, mix);
+        for (k, c) in v.iter_mut().enumerate() {
+            *c += m.noise * (((h >> (20 * k)) & 0xF_FFFF) as f64 / 524_288.0 - 1.0);
+        }
     }
     // The data lie about 0.1 degree and 1 mm off.
     let (s, c) = (0.0017f64.sin(), 0.0017f64.cos());
@@ -869,7 +883,15 @@ fn made(m: &Made) -> (Mesh, PrimitiveBvh, Vec<VectorPoint>) {
 fn the_change_threshold_bounds_the_deviation_on_other_panels() {
     let panels = [
         // A small bracket, strongly curved and coarsely meshed, clamped close to the middle.
-        Made { a: 0.06, b: 0.04, r: 0.08, n: 8, clamps: [(-1, -1), (1, -1), (-1, 1), (2, 1)], side: [-0.2, 0.1, 0.3] },
+        Made {
+            a: 0.06,
+            b: 0.04,
+            r: 0.08,
+            n: 8,
+            clamps: [(-1, -1), (1, -1), (-1, 1), (2, 1)],
+            side: [-0.2, 0.1, 0.3],
+            ..PLAIN
+        },
         // A large panel, nearly flat, clamped at the corners.
         Made {
             a: 1.2,
@@ -878,9 +900,18 @@ fn the_change_threshold_bounds_the_deviation_on_other_panels() {
             n: 24,
             clamps: [(-11, -11), (11, -11), (-11, 11), (11, 11)],
             side: [-0.9, 0.0, 0.9],
+            ..PLAIN
         },
         // The same with all clamps on one side: soft against turning.
-        Made { a: 1.2, b: 0.7, r: 9.0, n: 24, clamps: [(8, -2), (10, -2), (8, 2), (10, 2)], side: [0.6, 0.7, 0.8] },
+        Made {
+            a: 1.2,
+            b: 0.7,
+            r: 9.0,
+            n: 24,
+            clamps: [(8, -2), (10, -2), (8, 2), (10, 2)],
+            side: [0.6, 0.7, 0.8],
+            ..PLAIN
+        },
     ];
     for (k, m) in panels.iter().enumerate() {
         let (mesh, bvh, points) = made(m);
@@ -906,4 +937,37 @@ fn the_change_threshold_bounds_the_deviation_on_other_panels() {
             }
         }
     }
+}
+
+/// D-091 on noisy meshes, where a line meets another facet from solve to solve. The mesh is closed, so the
+/// counterparts move without a jump, and every run settles to 1e-9 m. The factor grows with the slope of the
+/// facets: 0.2 mm of noise on cells of 1.9 mm is far more than a scan has.
+#[test]
+fn noisy_meshes_settle_as_well() {
+    let bracket = Made { a: 0.06, b: 0.04, r: 0.08, side: [-0.2, 0.1, 0.3], ..PLAIN };
+    let panel = Made { a: 1.2, b: 0.7, r: 9.0, side: [0.6, 0.7, 0.8], ..PLAIN };
+    let (near, far) = ([(-1, -1), (1, -1), (-1, 1), (2, 1)], [(8, -2), (10, -2), (8, 2), (10, 2)]);
+    let meshes = [
+        Made { n: 8, clamps: near, ..bracket },
+        Made { n: 64, clamps: [(-9, -9), (9, -9), (-9, 9), (17, 9)], ..bracket },
+        Made { n: 24, clamps: far, ..panel },
+    ];
+    let mut worst = (0, 0.0);
+    for (k, m) in meshes.iter().enumerate() {
+        for noise in [1e-5, 5e-5, 2e-4] {
+            for seed in 1..=10 {
+                let (mesh, bvh, points) = made(&Made { noise, seed, ..*m });
+                let target = SignTarget::new(MeshTarget::new(&mesh, &bvh).unwrap()).unwrap();
+                let source = MeasuredSource::Mesh(&target);
+                let provider = SurfaceProvider::new(source, frame(), &points, &SurfaceParams::DEFAULT).unwrap();
+                let params = VectorParams::new(1e-9, 50).unwrap();
+                let out = solve_vector_points(&points, &provider, &params, &Rigid::IDENTITY).unwrap();
+                assert_eq!(out.status(), VectorStatus::Converged, "mesh {k}, noise {noise:e}, seed {seed}");
+                let changes: Vec<f64> = out.iterations().iter().filter_map(|i| i.max_change_m).collect();
+                let q = changes.windows(2).filter(|w| w[0] > 1e-12).map(|w| w[1] / w[0]).fold(0.0, f64::max);
+                worst = (out.last_iteration().max(worst.0), f64::max(q, worst.1));
+            }
+        }
+    }
+    assert!(worst.0 <= 15 && worst.1 > 0.3 && worst.1 < 0.7, "{worst:?}");
 }
