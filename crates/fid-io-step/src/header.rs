@@ -334,7 +334,8 @@ pub struct StepHeaderInfo {
     pub description: FileDescription,
     /// Every context with a length unit (declared or given), by entity number.
     pub contexts: BTreeMap<u64, UnitContext>,
-    /// Contexts that declare no length unit, own no geometry, and got no caller unit.
+    /// Contexts that declare no length unit and either own no geometry and got no caller unit,
+    /// or are two-dimensional: a 2D context holds pcurves, in a surface's own parameters.
     pub unitless: Vec<u64>,
     /// Factor warnings, sorted by entity and code, without repeats.
     pub warnings: Vec<HeaderWarning>,
@@ -998,6 +999,13 @@ pub fn resolve_header(file: &P21File, opts: &HeaderOptions) -> Result<StepHeader
             }
         }
         let owns_geometry = owned.contains(&c);
+        // A 2D context holds curves in a surface's own parameters (pcurves): it needs no length
+        // unit, so a caller's unit does not apply to it either.
+        let dimension = part(inst, c, "GEOMETRIC_REPRESENTATION_CONTEXT")?.and_then(<[Param]>::last);
+        if length.is_none() && matches!(dimension, Some(Param::Int(2))) {
+            unitless.push(c);
+            continue;
+        }
         let (effective, source) = match (length, given) {
             (None, None) if owns_geometry => return Err(HeaderError::UnitRequired { context: Some(c) }),
             (None, None) => {

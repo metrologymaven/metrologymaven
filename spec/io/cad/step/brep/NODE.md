@@ -79,6 +79,10 @@ Hand-written STEP files under `fixtures/io/cad/step/brep/` (CC-BY-4.0); STEP cor
 ## Open questions
 
 - Large assemblies (10^5 faces) memory targets need tuning on the CAx-IF corpus [unverified; carried from IO.CAD.STEP].
+- AC-1 to AC-4 pass (`crates/fid-io-step/tests/brep.rs`). AC-5 needs `corpus/step.toml`, which does not exist yet, so the leaf has no `built_in`.
+- GEO.CAD.TOPO refuses a loop whose edges do not share vertices and an edge used other than twice in opposite directions. The builder omits such a face (cause `open_loop`) and holds such an edge once per use; both are listed as defects. AC-3's open loop is one whose curves miss each other.
+- Which pcurve of a `seam_curve` belongs to which use is not verified, so seam pcurves are not attached; GEO derives the trimming curve there.
+- An edge that crosses the seam of a closed B-spline curve cannot be given as one increasing range; its faces are omitted (cause `edge_range`).
 
 ## Children
 

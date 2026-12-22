@@ -25,7 +25,11 @@
 //! The [`geom`] module (spec node `IO.CAD.STEP.GEOM`) maps the geometric entities (points,
 //! placements, curves, surfaces, pcurves) to GEO analytic and NURBS types in metres, and
 //! approximates offset surfaces by NURBS with a recorded sampled error.
+//!
+//! The [`brep`] module (spec node `IO.CAD.STEP.BREP`) builds GEO CAD bodies from the topology,
+//! lists what it had to omit and every defect it found, and repairs nothing.
 
+pub mod brep;
 mod error;
 pub mod geom;
 pub mod header;
@@ -34,6 +38,7 @@ mod print;
 mod real;
 mod text;
 
+pub use brep::{build_brep, BrepBuild, BrepError, BrepOptions};
 pub use error::{Bound, StepError};
 pub use geom::{map_geometry, GeomError, GeomMap, GeomOptions};
 pub use header::{

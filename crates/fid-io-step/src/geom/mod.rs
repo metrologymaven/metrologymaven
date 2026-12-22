@@ -38,7 +38,7 @@
 mod approx;
 mod curve;
 mod place;
-mod read;
+pub(crate) mod read;
 mod record;
 mod surface;
 

@@ -443,18 +443,10 @@ fn ac4_unknown_surface_is_skipped_and_the_plane_is_mapped() {
 
 // ------------------------------------------------------------------ swept surfaces, pcurves
 
-fn mm() -> Option<LengthUnit> {
-    // HDR gap (PR #625, Open questions): the pcurves' 2D parametric context declares no unit,
-    // which IO.CAD.STEP.HDR refuses with `unit_required` without a caller unit. The 3D context
-    // declares millimetre, so the caller unit agrees. Drop this helper once HDR exempts unitless
-    // 2D contexts; `unitless_2d_context_is_still_parameter_space` covers that case already.
-    Some(LengthUnit::Mm)
-}
-
 #[test]
 fn extrusion_and_revolution_are_exact_nurbs() {
     let file = "swept.stp";
-    let m = map_with(file, mm(), &GeomOptions::default());
+    let m = map(file);
     check_skips(file, &m);
     // Extrusion of a B-spline: exact against the rational oracle, STEP parameters kept.
     let (s, exact, defaulted) = match surface(&m, 11) {
@@ -504,7 +496,7 @@ fn extrusion_and_revolution_are_exact_nurbs() {
 #[test]
 fn pcurves_and_surface_curves() {
     let file = "swept.stp";
-    let m = map_with(file, mm(), &GeomOptions::default());
+    let m = map(file);
     let pc = &m.pcurves[&36];
     assert_eq!((pc.surface, pc.representation, pc.curve_entity), (30, 35, 34));
     assert!(pc.param_exact);
@@ -571,7 +563,7 @@ fn ac5_mapping_twice_gives_byte_identical_records() {
         ("offset_extrusion.stp", None),
         ("unknown_surface.stp", None),
         ("invalid.stp", None),
-        ("swept.stp", mm()),
+        ("swept.stp", None),
         ("contexts.stp", None),
     ];
     for (name, unit) in files {
@@ -598,7 +590,7 @@ fn perturbed_parameters_never_panic_and_never_stop_the_mapping() {
         ("analytic_set.stp", None),
         ("rational_bspline.stp", None),
         ("offset_cyl.stp", None),
-        ("swept.stp", mm()),
+        ("swept.stp", None),
         ("invalid.stp", None),
     ] {
         let bytes = std::fs::read(dir().join(name)).unwrap();
@@ -633,14 +625,22 @@ fn perturbed_parameters_never_panic_and_never_stop_the_mapping() {
 
 #[test]
 fn unitless_2d_context_is_still_parameter_space() {
-    // Simulates HDR exempting the unitless 2D context: it is absent from `header.contexts`.
+    // HDR lists the unitless 2D context apart and gives it no unit, with or without a caller's.
     let bytes = std::fs::read(dir().join("swept.stp")).unwrap();
     let file = parse(&bytes).unwrap();
-    let mut header = resolve_header(&file, &HeaderOptions { unit: mm(), ..HeaderOptions::default() }).unwrap();
-    assert!(header.contexts.remove(&9205).is_some());
+    let header = resolve_header(&file, &HeaderOptions::default()).unwrap();
+    assert_eq!(header.unitless, [9205]);
+    assert!(!header.contexts.contains_key(&9205));
     let m = map_geometry(&file, &header, &GeomOptions::default()).unwrap();
-    let full = map_with("swept.stp", mm(), &GeomOptions::default());
-    assert_eq!(m.to_records(), full.to_records());
+    let mm = Some(LengthUnit::Mm);
+    assert_eq!(
+        resolve_header(&file, &HeaderOptions { unit: mm, ..HeaderOptions::default() }).unwrap().unitless,
+        [9205]
+    );
+    // The same as with the 2D context in the table.
+    let mut full = header.clone();
+    full.contexts.insert(9205, full.contexts[&9005].clone());
+    assert_eq!(m.to_records(), map_geometry(&file, &full, &GeomOptions::default()).unwrap().to_records());
     assert!(!m.curves.contains_key(&34) && !m.curves.contains_key(&44) && !m.points.contains_key(&31));
     assert!(m.pcurves.contains_key(&36) && m.pcurves.contains_key(&46));
 }

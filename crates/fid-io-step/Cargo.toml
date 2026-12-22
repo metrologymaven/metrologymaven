@@ -1,6 +1,6 @@
 [package]
 name = "fid-io-step"
-description = "Metrology Maven bounded ISO 10303-21 (clear-text STEP) exchange-structure parser and printer, STEP header and unit-context resolution, and STEP curve and surface mapping (spec nodes IO.CAD.STEP.P21, IO.CAD.STEP.HDR, IO.CAD.STEP.GEOM)"
+description = "Metrology Maven bounded ISO 10303-21 (clear-text STEP) exchange-structure parser and printer, STEP header and unit-context resolution, and STEP curve and surface mapping and B-rep topology (spec nodes IO.CAD.STEP.P21, IO.CAD.STEP.HDR, IO.CAD.STEP.GEOM, IO.CAD.STEP.BREP)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -15,6 +15,10 @@ fid-io-reg = { path = "../fid-io-reg" }
 # crates, zero third-party dependencies.
 fid-geo-nurbs = { path = "../fid-geo-nurbs" }
 fid-num = { path = "../fid-num" }
+# IO.CAD.STEP.BREP: the GEO topology types, builder and validator (kernel layer), and the UUIDv5
+# body IDs (model layer).
+fid-geo-cad = { path = "../fid-geo-cad" }
+fid-uuid = { path = "../fid-uuid" }
 
 [dev-dependencies]
 # IO.CAD.STEP.HDR tests build a real SourceProvenance, whose principal draft holds a CValue.
