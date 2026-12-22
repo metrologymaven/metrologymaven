@@ -44,3 +44,22 @@ jobs:
       - name: The settings of this computer
         if: always()
         run: cargo test --locked -p fid-store --lib the_settings_of_this_computer -- --nocapture
+      - name: What the folders of the test look like
+        # The same steps as `System::new` in the test, with the access lists that come of them.
+        if: failure()
+        shell: pwsh
+        run: |
+          whoami /user /groups | Select-String 'S-1-5-21|S-1-5-32-544|Mandatory'
+          function Show($What, $Path) { "== $What"; (Get-Acl $Path).Sddl; icacls $Path }
+          Show 'the temporary folder' $env:TEMP
+          $d = Join-Path $env:TEMP 'mm-look'
+          New-Item -ItemType Directory $d | Out-Null
+          Show 'made' $d
+          icacls $d /setowner '*S-1-5-32-544'
+          Show 'given to Administrators' $d
+          icacls $d /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-3-0:(OI)(CI)(IO)F' '*S-1-5-32-545:(OI)(CI)RX'
+          Show 'with the rights of Program Files' $d
+          New-Item -ItemType Directory "$d\Fiducial" | Out-Null
+          Show 'a folder in it' "$d\Fiducial"
+          Set-Content "$d\Fiducial\settings.json" '{}'
+          Show 'a file in that' "$d\Fiducial\settings.json"
