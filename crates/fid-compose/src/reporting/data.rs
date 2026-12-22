@@ -289,6 +289,9 @@ fn skipped(row: &CValue) -> Result<Skipped, BusError> {
         ("actual", _) if said("value").is_none() => "it has no value".to_owned(),
         ("actual", _) => "the value is not a number".to_owned(),
         ("", "characteristic_not_found") => "the project does not have this characteristic".to_owned(),
+        ("", "characteristic_ambiguous") => {
+            "more than one characteristic of this run has this ID, and its name does not say which it is".to_owned()
+        }
         ("", "missing_characteristic") => "it names no characteristic".to_owned(),
         ("", reason) => reason.replace('_', " "),
         (column, _) => format!("nothing readable in the column for the {}", column.replace('_', " ")),

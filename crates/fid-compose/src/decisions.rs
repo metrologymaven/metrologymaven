@@ -137,6 +137,11 @@ fn plans(tree: &fid_project::Tree, view: &dyn StateView) -> Result<BTreeMap<Uuid
     Ok(out)
 }
 
+/// The plan of a live stage, as in the `<plan>/<id>` of its characteristics.
+pub(crate) fn plan_of(tree: &fid_project::Tree, view: &dyn StateView, stage: Uuid) -> Result<Option<Uuid>, BusError> {
+    Ok(plans(tree, view)?.get(&stage).copied())
+}
+
 impl<'a> Transcribed<'a> {
     fn read(
         tree: &'a fid_project::Tree,

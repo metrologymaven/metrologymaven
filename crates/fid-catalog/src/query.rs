@@ -5,7 +5,7 @@ use crate::{
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use fid_types::Digest;
-use rusqlite::params_from_iter;
+use rusqlite::{params_from_iter, OptionalExtension as _};
 use serde::{Deserialize, Serialize};
 pub const COMMAND: &str = "stats.query_results@1";
 pub const CLI: &str = "fid stats query-results";
@@ -18,6 +18,21 @@ pub enum QueryError {
     Unavailable,
     NotFound,
     InvalidName,
+    /// The characteristic is in more than one plan: how it is named with each of them.
+    Ambiguous(Vec<String>),
+}
+impl std::fmt::Display for QueryError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.code())?;
+        match self {
+            Self::Ambiguous(names) => write!(
+                f,
+                ": this characteristic is in more than one plan, and each is another one. Name it with its plan: {}",
+                names.join(" or ")
+            ),
+            _ => Ok(()),
+        }
+    }
 }
 impl QueryError {
     pub fn code(&self) -> &'static str {
@@ -27,6 +42,7 @@ impl QueryError {
             Self::Unavailable => "stats.catalog_unavailable",
             Self::NotFound => "stats.query_not_found",
             Self::InvalidName => "report.text_invalid",
+            Self::Ambiguous(_) => "stats.characteristic_ambiguous",
         }
     }
 }
@@ -198,17 +214,63 @@ impl CatalogQuery {
         Ok(Digest::from_bytes(fid_canon::digest_bytes(&self.bytes()?).0))
     }
 }
+/// The most plans and slashes that are looked at.
+const MOST_PLANS: usize = 16;
+
+/// The clause for a characteristic, as its ID or as `<plan>/<ID>`; both the plan and the ID may have a
+/// slash in them.
+fn characteristic(name: &str, params: &mut Vec<rusqlite::types::Value>) -> String {
+    let mut ids = vec![name];
+    ids.extend(name.match_indices('/').take(MOST_PLANS).map(|(i, _)| &name[i + 1..]).filter(|id| !id.is_empty()));
+    let marks = vec!["?"; ids.len()].join(",");
+    params.extend(ids.into_iter().map(|id| id.to_owned().into()));
+    if !name.contains('/') {
+        return format!("characteristic IN ({marks})");
+    }
+    params.extend([name.to_owned().into(), name.to_owned().into()]);
+    format!("characteristic IN ({marks}) AND (characteristic=? OR plan||'/'||characteristic=?)")
+}
+
+/// The same ID in two plans of a project is two characteristics, so their results are not one list.
+/// Between projects nothing says that, and the rows show the plan of each. Imported results have the
+/// import in place of a plan: they stay with any one plan, as before.
+fn one_characteristic(catalog: &Catalog, f: &Filters) -> Result<(), QueryError> {
+    let Some(name) = &f.characteristic else { return Ok(()) };
+    let mut params = Vec::new();
+    let clause = characteristic(name, &mut params);
+    let mut from = format!("FROM entry WHERE {clause} AND plan NOT LIKE 'import.%'");
+    for (clause, value) in [(" AND part=?", &f.part), (" AND revision=?", &f.revision)] {
+        if let Some(v) = value {
+            from.push_str(clause);
+            params.push(v.clone().into());
+        }
+    }
+    let connection = catalog.connection();
+    let sql = format!("SELECT project_id {from} GROUP BY project_id HAVING COUNT(DISTINCT plan||'/'||characteristic)>1 ORDER BY project_id LIMIT 1");
+    let project = connection.query_row(&sql, params_from_iter(&params), |r| r.get::<_, String>(0)).optional()?;
+    let Some(project) = project else { return Ok(()) };
+    params.push(project.into());
+    let sql = format!(
+        "SELECT DISTINCT plan||'/'||characteristic AS name {from} AND project_id=? ORDER BY name LIMIT {MOST_PLANS}"
+    );
+    let mut st = connection.prepare(&sql)?;
+    let names = st.query_map(params_from_iter(params), |r| r.get(0))?.collect::<Result<_, _>>()?;
+    Err(QueryError::Ambiguous(names))
+}
 fn compile(q: &CatalogQuery) -> Result<(String, Vec<rusqlite::types::Value>), QueryError> {
     q.validate()?;
     let mut sql = format!("{} WHERE 1", schema::SELECT_ENTRY);
     let mut params = Vec::new();
     let f = &q.filters;
-    for (clause,val) in [("part=?",&f.part),("revision=?",&f.revision),("characteristic=?",&f.characteristic),
+    for (clause,val) in [("part=?",&f.part),("revision=?",&f.revision),
  ("stage=?",&f.stage),("decision_outcome=?",&f.decision_outcome),
  ("evaluation_basis=?",&f.evaluation_basis),("record_status=?",&f.record_status),("entry_status=?",&f.entry_status),
  ("EXISTS (SELECT 1 FROM entry_tag t WHERE t.project_id=entry.project_id AND t.record_id=entry.record_id AND t.tag=?)",&f.tag)]{
  if let Some(v)=val{sql.push_str(" AND ");sql.push_str(clause);params.push(v.clone().into())}
  }
+    if let Some(name) = &f.characteristic {
+        sql.push_str(&format!(" AND {}", characteristic(name, &mut params)));
+    }
     for (op, bound) in [(">=", &f.from), ("<", &f.until)] {
         if let Some(value) = bound {
             sql.push_str(&format!(" AND ({TIME_KEY}){op}?"));
@@ -236,6 +298,10 @@ fn compile(q: &CatalogQuery) -> Result<(String, Vec<rusqlite::types::Value>), Qu
 }
 pub fn execute(catalog: &Catalog, q: &CatalogQuery) -> Result<Page, QueryError> {
     let (sql, values) = compile(q)?;
+    // The first page has settled it.
+    if q.cursor.is_none() {
+        one_characteristic(catalog, &q.filters)?;
+    }
     let mut st = catalog.connection().prepare(&sql)?;
     let mut rs = st.query(params_from_iter(values))?;
     let mut entries = Vec::new();

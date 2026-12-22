@@ -26,8 +26,9 @@ fn send(
     actor: Principal,
     ids: &mut dyn ObservationSource,
 ) -> Result<V, BusError> {
-    let value =
-        commands.dispatch(cmd, &to_canonical_bytes(args).map_err(invalid)?, actor, ids).map_err(|e| bad(e.code()))?;
+    let value = commands
+        .dispatch(cmd, &to_canonical_bytes(args).map_err(invalid)?, actor, ids)
+        .map_err(|e| bad(&e.to_string()))?;
     parse(&serde_json::to_vec(&value).map_err(invalid)?).map_err(invalid)
 }
 pub(super) fn dispatch(a: &Adapter, view: &dyn StateView, args: &V, c: &HandlerCtx, preview: bool) -> Reply {

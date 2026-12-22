@@ -2,10 +2,17 @@
 use super::*;
 pub(super) type Rows = BTreeMap<Uuid, Vec<ResultRow>>;
 
-type Characteristics = (BTreeSet<String>, BTreeMap<String, String>);
+/// The characteristics that the rows of a file can be linked to.
+pub(super) struct Characteristics {
+    pub by_id: BTreeSet<String>,
+    pub by_name: BTreeMap<String, String>,
+    pub ambiguous: BTreeSet<String>,
+    pub plan: Option<String>,
+}
 
-/// Match against live project data in the destination run. A name shared by
-/// different IDs cannot establish a link, even if one was encountered first.
+/// Match against live project data in the destination run, which has one plan. A name shared by
+/// different IDs cannot establish a link, even if one was encountered first. Neither can an ID that two
+/// QIF documents give to characteristics with different names: each document counts from 1.
 pub(super) fn characteristics(tree: &Tree, view: &dyn StateView, args: &Fields) -> Result<Characteristics, BusError> {
     let target = if let Some(Str(stage)) = args.get("stage") {
         match Uuid::parse(stage) {
@@ -19,15 +26,17 @@ pub(super) fn characteristics(tree: &Tree, view: &dyn StateView, args: &Fields) 
     let run = tree.stage(&target).map(|s| s.run());
     let stages =
         tree.live_stages().into_iter().filter(|id| tree.stage(id).map(|s| s.run()) == run).collect::<BTreeSet<_>>();
-    let mut ids = BTreeSet::new();
-    let mut names = BTreeMap::<String, String>::new();
-    let mut ambiguous = BTreeSet::new();
-    let mut add = |id: &str, name: Option<&str>| {
-        ids.insert(id.to_owned());
-        if let Some(name) = name.filter(|n| !n.trim().is_empty()) {
-            if names.insert(name.to_owned(), id.to_owned()).is_some_and(|prior| prior != id) {
-                ambiguous.insert(name.to_owned());
-            }
+    // For each ID the name that each QIF document gives it, and the IDs of each name.
+    let mut ids = BTreeMap::<String, BTreeMap<Uuid, Option<String>>>::new();
+    let mut names = BTreeMap::<String, BTreeSet<String>>::new();
+    let mut add = |id: &str, name: Option<&str>, document: Option<Uuid>| {
+        let name = name.filter(|n| !n.trim().is_empty());
+        let of = ids.entry(id.to_owned()).or_default();
+        if let Some(document) = document {
+            of.insert(document, name.map(str::to_owned));
+        }
+        if let Some(name) = name {
+            names.entry(name.to_owned()).or_default().insert(id.to_owned());
         }
     };
     for id in tree.tree_order() {
@@ -44,14 +53,21 @@ pub(super) fn characteristics(tree: &Tree, view: &dyn StateView, args: &Fields) 
                     Some(Str(n)) => Some(n.as_str()),
                     _ => None,
                 };
-                add(text(r, "characteristic")?, name);
+                add(text(r, "characteristic")?, name, None);
             } else {
-                qif_items(data, &mut |id, name, _| add(id, name))?;
+                qif_items(data, &mut |item, name, _| add(item, name, Some(id)))?;
             }
         }
     }
-    names.retain(|name, _| !ambiguous.contains(name));
-    Ok((ids, names))
+    let several = |of: &BTreeMap<Uuid, Option<String>>| of.values().collect::<BTreeSet<_>>().len() > 1;
+    let (ambiguous, ids): (BTreeMap<_, _>, BTreeMap<_, _>) = ids.into_iter().partition(|(_, of)| several(of));
+    let ambiguous: BTreeSet<String> = ambiguous.into_keys().collect();
+    let by_name = names.into_iter().filter(|(_, ids)| ids.len() == 1);
+    // The ID that the name leads to has to say which characteristic it is.
+    let by_name = by_name.filter_map(|(name, ids)| Some((name, ids.into_iter().next()?)));
+    let by_name = by_name.filter(|(_, id)| !ambiguous.contains(id)).collect();
+    let plan = crate::decisions::plan_of(tree, view, target)?.map(|p| p.to_string());
+    Ok(Characteristics { by_id: ids.into_keys().collect(), by_name, ambiguous, plan })
 }
 
 /// The characteristics of a stored QIF document: ID, name and the name of the QIF type.

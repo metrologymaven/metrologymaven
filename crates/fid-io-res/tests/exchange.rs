@@ -23,8 +23,53 @@ fn input() -> Input<'static> {
         version: None,
         by_id: BTreeSet::new(),
         by_name: BTreeMap::new(),
+        ambiguous: BTreeSet::new(),
+        plan: None,
         create_missing: true,
     }
+}
+/// A file may name the characteristic with the plan of the run. An ID that two of them have does not
+/// say which it is, but the name may.
+#[test]
+fn a_row_is_linked_within_the_plan_of_its_run() {
+    let set = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>();
+    let mut input = Input {
+        by_id: set(&["7", "9", "P-1/9"]),
+        by_name: [("Bore".to_owned(), "7".to_owned())].into(),
+        ambiguous: set(&["8"]),
+        plan: Some("P-1".to_owned()),
+        software: Some("Gauge"),
+        create_missing: false,
+        ..input()
+    };
+    let with_name = String::from_utf8(data("csv/in/user_map.json")).unwrap().replace(
+        "\"columns\": [",
+        r#""columns": [{"field": "characteristic_name", "header": "name", "required": false},"#,
+    );
+    let map = load_user_map_bytes(with_name.as_bytes()).unwrap();
+    let link = |id: &str, name: &str, input: &Input<'_>| {
+        let file = format!("name;characteristic_id;actual;unit\n{name};{id};3,50;mm\n");
+        csv::import(file.as_bytes(), Some(&map), None, false, input)
+            .map(|b| b.transcription.results()[0].characteristic().clone())
+            .map_err(|e| e.code)
+    };
+    for (id, name, want) in [
+        ("7", "", Ok("7")),
+        ("P-1/7", "", Ok("7")),
+        ("P-2/7", "", Err("characteristic_not_found")),
+        // The whole is an ID here.
+        ("P-1/9", "", Ok("P-1/9")),
+        ("8", "", Err("characteristic_ambiguous")),
+        ("P-1/8", "", Err("characteristic_ambiguous")),
+        ("8", "Bore", Ok("7")),
+        ("P-1/", "", Err("characteristic_not_found")),
+    ] {
+        assert_eq!(link(id, name, &input), want.map(SourceText::new), "{id} {name}");
+    }
+    input.create_missing = true;
+    assert_eq!(link("P-1/12", "", &input), Ok(SourceText::new("12")));
+    assert_eq!(link("P-2/12", "", &input), Ok(SourceText::new("P-2/12")));
+    assert_eq!(link("8", "", &input), Err("characteristic_ambiguous"));
 }
 #[test]
 fn kset_and_commands() {

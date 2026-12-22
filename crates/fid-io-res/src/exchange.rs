@@ -48,15 +48,31 @@ pub struct Input<'a> {
     pub version: Option<&'a str>,
     pub by_id: BTreeSet<String>,
     pub by_name: BTreeMap<String, String>,
+    /// IDs that more than one characteristic has. A row with one of them is linked by its name or not at
+    /// all.
+    pub ambiguous: BTreeSet<String>,
+    /// The plan of the selected run. A file may name a characteristic as `<plan>/<ID>` with it.
+    pub plan: Option<String>,
     pub create_missing: bool,
 }
 impl Input<'_> {
     pub(crate) fn link(&self, id: Option<&str>, name: Option<&str>) -> Result<String> {
-        if let Some(id) = id.filter(|s| self.by_id.contains(*s)) {
+        let known = |id: &&str| self.by_id.contains(*id) || self.ambiguous.contains(*id);
+        // An ID may have a slash in it, so the whole comes first.
+        let within = |id: &str| -> Option<&str> {
+            id.strip_prefix(self.plan.as_deref()?)?.strip_prefix('/').filter(|s| !s.is_empty())
+        };
+        let id = id.map(|s| if known(&s) { s } else { within(s).unwrap_or(s) });
+        let local = id.filter(known);
+        let several = local.is_some_and(|id| self.ambiguous.contains(id));
+        if let Some(id) = local.filter(|_| !several) {
             return Ok(id.to_owned());
         }
         if let Some(id) = name.and_then(|n| self.by_name.get(n)) {
             return Ok(id.clone());
+        }
+        if several {
+            return Err("characteristic_ambiguous".into());
         }
         if self.create_missing {
             return id.or(name).map(str::to_owned).ok_or_else(|| "missing_characteristic".into());
