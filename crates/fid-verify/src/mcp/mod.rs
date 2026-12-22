@@ -470,8 +470,7 @@ pub fn run(args: &[OsString], input: impl BufRead, mut output: impl Write, mut e
         let roots = Roots::open(&folders)?;
         trust.outside(&roots)?;
         // Whoever may put files beside the program can put a kernel there that counts as its own.
-        let program = std::env::current_exe().and_then(std::fs::canonicalize);
-        if program.is_ok_and(|p| roots.iter().any(|(_, root)| p.starts_with(root))) {
+        if replay::program().is_ok_and(|p| roots.iter().any(|(_, root)| p.starts_with(root))) {
             return Err("this program is in a folder given with --root; keep it elsewhere".to_string());
         }
         Ok(roots)

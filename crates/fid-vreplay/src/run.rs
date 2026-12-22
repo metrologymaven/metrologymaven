@@ -203,7 +203,8 @@ pub fn run(
         for (i, call) in calls.iter().enumerate() {
             let records = of_call.remove(&i).unwrap_or_default();
             let (one, facts) = runner.step(pkg, i, call, &done, !records.is_empty())?;
-            // At once, so that what was compared stays when the time is over; that takes no time worth counting. One after the other: many records can name
+            // At once, so that what was compared stays when the time is over; that takes little time, because a
+            // result has at most MAX_RESULT_BYTES. One after the other: many records can name
             // one call, and copies of its output would add up.
             for (at, id) in records {
                 let recorded = packaged.get(id).ok_or_else(|| malformed(id))?;

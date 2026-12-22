@@ -172,9 +172,14 @@ impl PackageView for View<'_> {
     }
 }
 
+/// This program with all links resolved: a link to it can lie in a folder where others put files.
+pub(crate) fn program() -> std::io::Result<std::path::PathBuf> {
+    std::env::current_exe().and_then(std::fs::canonicalize)
+}
+
 /// Kernels beside the program, and those the user has stored. Nothing is fetched.
 fn kernels() -> OfflineArtifactSource {
-    let beside = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.join(KERNELS)));
+    let beside = program().ok().and_then(|p| Some(p.parent()?.join(KERNELS)));
     OfflineArtifactSource::with_dirs(beside, default_cache_dir())
 }
 
