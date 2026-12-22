@@ -16,6 +16,7 @@
 //! same bytes (D1). Nothing here uses the network and nothing is signed.
 
 pub mod archive;
+mod imports;
 
 use crate::rel::sbom::is_valid_time;
 use crate::rel::sums::is_valid_name;
@@ -323,6 +324,10 @@ impl Build {
         match header_arch(&bytes) {
             Some(Ok(a)) if a != entry.arch => Err(format!("{}: built for {}", path.display(), a.as_str())),
             Some(Err(())) => Err(format!("{}: unknown architecture", path.display())),
+            _ if entry.os == OsFamily::Windows => {
+                imports::check(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+                Ok(bytes)
+            }
             _ => Ok(bytes),
         }
     }
