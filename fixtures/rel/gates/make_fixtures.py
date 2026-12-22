@@ -147,7 +147,7 @@ def base(tag):
 
 def signed(channel="beta", mode="production", **changes):
     """Each system's own tools have verified the signatures, unless `changes` says otherwise."""
-    doc = {"channel": channel, "mode": mode, "note": NOTE, "verdict": "pass", "windows_signatures": "verified", "macos_signatures": "verified"}
+    doc = {"channel": channel, "mode": mode, "note": NOTE, "verdict": "pass", "windows_signatures": "verified", "macos_signatures": "verified", "rpm_signatures": "verified"}
     doc.update(changes)
     return {"signing/os-readiness.json": {k: v for k, v in doc.items() if v is not None}}
 
@@ -429,6 +429,12 @@ def cases():
         "publication-with-signatures-nobody-verified",
         signed(windows_signatures="present"),
         {"os-sign": (['windows_signatures is "present", not "verified"'], [])},
+        stage="publication",
+    )
+    yield case(
+        "publication-without-a-word-on-the-rpm",
+        signed(rpm_signatures=None),
+        {"os-sign": (['GATE-INPUT-PARSE: rpm_signatures is not there or no text'], [])},
         stage="publication",
     )
     yield case(

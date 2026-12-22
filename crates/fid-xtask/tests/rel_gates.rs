@@ -214,6 +214,7 @@ fn the_list_of_this_repository_is_whole() {
                 ("channel", "<channel>"),
                 ("macos_signatures", "verified"),
                 ("mode", "production"),
+                ("rpm_signatures", "verified"),
                 ("windows_signatures", "verified"),
             ]
             .map(|(k, v)| (k.to_string(), v.to_string()))
