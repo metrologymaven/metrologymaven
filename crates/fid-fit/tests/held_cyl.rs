@@ -4,7 +4,7 @@
 
 use fid_fit::axis_span::held_axis_span;
 use fid_fit::contract::{FitError, FitParams, FittedFeature, Method, PointsView, V3};
-use fid_fit::held_cyl::{fit_held_cylinder, HeldCylinder, Hold, Side, DEFAULT_REACH, MAX_PROGRAMS};
+use fid_fit::held_cyl::{fit_held_cylinder, HeldCylinder, Hold, Side, DEFAULT_REACH};
 use fid_fit::mic_cirsph::MicParams;
 use fid_fit::mic_cyl::fit_mic_cylinder;
 
@@ -70,7 +70,7 @@ fn check(name: &str, q: &[f64], m: &HeldCylinder, gap: f64) {
     let far = q.iter().fold(0.0, |a: f64, x| a.max(x.abs()));
     assert!((r - m.radius).abs() < 1e-14 + 8.0 * f64::EPSILON * far, "{name}: {r} {}", m.radius);
     // The limits can end the search on a few parts whose axis can slide: the gap is larger then, and true.
-    assert!(m.gap <= gap || m.programs >= MAX_PROGRAMS, "{name}: gap {:e}", m.gap);
+    assert!(m.gap <= gap || !m.finished, "{name}: gap {:e}", m.gap);
     assert!(!m.contacts.is_empty() && m.residuals.len() * 3 == q.len());
     let bad = m.residuals.iter().any(|x| if m.side == Side::Inscribed { *x < 0.0 } else { *x > 0.0 });
     assert!(!bad, "{name}: a point on the wrong side");
@@ -132,7 +132,7 @@ fn along_and_around() {
             for more in [0.0, 1e-7, 1e-5] {
                 let mut wide = m.clone();
                 wide.gap += more;
-                let bound = held_axis_span(&pts, &hold, DEFAULT_REACH, &wide, Some([place, centre])).unwrap();
+                let bound = held_axis_span(&pts, &wide, Some([place, centre])).unwrap();
                 let b = bound.bound().unwrap();
                 let mut far: f64 = 0.0;
                 for i in -20_000..=20_000 {
@@ -203,7 +203,7 @@ fn across() {
         for more in [0.0, 1e-6] {
             let mut wide = m.clone();
             wide.gap += more;
-            let s = held_axis_span(&pts, &hold, DEFAULT_REACH, &wide, None).unwrap();
+            let s = held_axis_span(&pts, &wide, None).unwrap();
             let b = s.bound().unwrap();
             // Any axis of the hold that is as good: a walk that goes outward.
             let z = q.chunks_exact(3).map(|x| dot(add([x[0], x[1], x[2]], -1.0, m.point), m.direction));
@@ -320,6 +320,110 @@ fn time() {
             let t = std::time::Instant::now();
             let m = fit_held_cylinder(&pts, side, &hold, 0.5).unwrap();
             eprintln!("{n} {side:?}: {:?} gap {:e} boxes {} programs {}", t.elapsed(), m.gap, m.boxes, m.programs);
+        }
+    }
+}
+
+/// The review of a55cfa2d: a hold that leaves only rounding once it is made square is refused, whatever the
+/// direction, and one that is nearly so gives an axis that obeys it to rounding.
+#[test]
+fn nearly_empty_holds() {
+    let mut u = random(6);
+    for k in 0..60 {
+        let d = [0.3 + 0.01 * f64::from(k), -0.2, 0.9];
+        let q = part([0.01, 0.02, 0.0], d, 0.005, 0.02, 30, 1e-5, &mut u);
+        let pts = PointsView::new(&q, None).unwrap();
+        for side in SIDES {
+            for f in [1.0, 0.37, -3.1] {
+                let near = d.map(|x| f * x);
+                let e =
+                    fit_held_cylinder(&pts, side, &Hold::Across { normal: d, near, height: None }, 0.5).unwrap_err();
+                assert_eq!(e, FitError::InvalidDirection);
+                let along = Hold::Along { direction: d, place: [0.01, 0.02, 0.0], slide: near };
+                assert_eq!(fit_held_cylinder(&pts, side, &along, 0.5).unwrap_err(), FitError::InvalidDirection);
+                let around = Hold::Around { direction: d, centre: [0.0; 3], place: near };
+                let e = fit_held_cylinder(&pts, side, &around, 0.5).unwrap_err();
+                assert_eq!(e, FitError::InvalidParams { field: "hold" });
+            }
+            // Two thousandths beside the normal.
+            let n = unit([-0.2, 0.5 * f64::from(k % 3), 0.4]);
+            let axis = unit(cross(n, d));
+            let q = part([0.01, 0.02, 0.0], axis, 0.005, 0.02, 30, 1e-5, &mut u);
+            let pts = PointsView::new(&q, None).unwrap();
+            let hold = Hold::Across { normal: n, near: add(n, 2e-3, axis), height: None };
+            let m = fit_held_cylinder(&pts, side, &hold, 0.5).unwrap();
+            assert!(dot(m.direction, n).abs() < 1e-15, "{}", dot(m.direction, n));
+            assert!((radius(&q, side, m.point, m.direction) - m.radius).abs() < 1e-16);
+        }
+    }
+}
+
+/// Points on the axis, short parts, far centres and other sizes.
+#[test]
+fn corners() {
+    let mut u = random(7);
+    let up = [0.0, 0.0, 1.0];
+    // The held axis goes through a point: it counts as 0 away.
+    let q = part([0.0; 3], up, 0.01, 0.03, 30, 1e-5, &mut u);
+    let pts = PointsView::new(&q, None).unwrap();
+    let place = [q[0], q[1], 0.0];
+    let at = Hold::At { direction: up, place };
+    let m = fit_held_cylinder(&pts, Side::Circumscribed, &at, 0.5).unwrap();
+    let far = q.chunks_exact(3).map(|x| (x[0] - place[0]).hypot(x[1] - place[1])).fold(0.0, f64::max);
+    assert!((m.radius - far).abs() < 1e-16, "{} {far}", m.radius);
+    assert!(fit_held_cylinder(&pts, Side::Inscribed, &at, 0.5).is_err());
+
+    // A centre 10 km away: the circle is a line to all purposes.
+    let q = part([0.0; 3], up, 0.01, 0.03, 30, 1e-5, &mut u);
+    let pts = PointsView::new(&q, None).unwrap();
+    let place = [0.0; 3];
+    for side in SIDES {
+        let far = Hold::Around { direction: up, centre: [-1e4, 0.0, 0.0], place };
+        let line = Hold::Along { direction: up, place, slide: [0.0, 1.0, 0.0] };
+        let (a, b) =
+            (fit_held_cylinder(&pts, side, &far, 0.5).unwrap(), fit_held_cylinder(&pts, side, &line, 0.5).unwrap());
+        assert!((a.radius - b.radius).abs() < 2e-11, "{} {}", a.radius, b.radius);
+        // A result of another hold is not taken for one of this.
+        let mut wrong = b.clone();
+        wrong.hold = at;
+        let e = held_axis_span(&pts, &wrong, None).unwrap_err();
+        assert_eq!(e, FitError::InvalidParams { field: "fit" });
+        let mut wrong = b.clone();
+        wrong.radius *= 1.001;
+        assert!(held_axis_span(&pts, &wrong, None).is_err());
+        assert!((b.seen_radius - 0.01).abs() < 1e-5 && b.finished);
+    }
+
+    // Two rings a tenth of a radius apart: the smallest lying cylinder is hardly held. What cannot be proven
+    // has a large gap and is said to be unfinished, and no angle is more than a quarter turn.
+    for (len, reach) in [(0.0011, 0.5), (0.0011, 1.0), (0.004, 1.0)] {
+        let axis = [1.0, 0.0, 0.0];
+        let mut q = Vec::new();
+        for x in [-0.5 * len, 0.5 * len] {
+            for i in 0..12 {
+                let a = std::f64::consts::TAU * f64::from(i) / 12.0;
+                q.extend([x, 0.01 * a.cos() + 1e-5 * u(), 0.01 * a.sin()]);
+            }
+        }
+        let pts = PointsView::new(&q, None).unwrap();
+        let hold = Hold::Across { normal: up, near: axis, height: None };
+        match fit_held_cylinder(&pts, Side::Circumscribed, &hold, reach) {
+            Err(FitError::UnboundedEnvelope { .. }) => {}
+            r => {
+                let m = r.unwrap_or_else(|e| panic!("{len} {reach}: {e}"));
+                assert!(m.gap <= m.radius && (m.finished || m.gap > 1e-11), "{m:?}");
+                let s = held_axis_span(&pts, &m, None).unwrap();
+                assert!(s.bound().is_none_or(|b| b.tilt_rad <= std::f64::consts::FRAC_PI_2), "{s:?}");
+            }
+        }
+    }
+    for scale in [1e-3, 1e3] {
+        let q: Vec<f64> = q.iter().map(|x| x * scale + 5.0 * scale).collect();
+        let pts = PointsView::new(&q, None).unwrap();
+        let hold = Hold::Along { direction: up, place: [5.0 * scale; 3], slide: [1.0, 0.3, 0.0] };
+        for side in SIDES {
+            let m = fit_held_cylinder(&pts, side, &hold, 0.5).unwrap();
+            assert!(m.gap <= 1.1e-9 * 0.01 * scale + 1e-14 * scale && m.finished, "{scale} {:e}", m.gap);
         }
     }
 }

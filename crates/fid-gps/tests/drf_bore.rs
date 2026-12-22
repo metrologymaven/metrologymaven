@@ -106,6 +106,16 @@ fn a_cross_hole_is_held_square_to_the_first_plane() {
             assert!((direction[1] - d[1]).abs() < 1e-10 && (point[2] - 0.025).abs() < 1e-11);
         }
     }
+    let m = build_measured_drf(
+        &[
+            feature("A", &a, [0.0, 0.0, -1.0], MeasuredKind::Plane),
+            feature("B", &b, [1.0, 0.0, 0.0], MeasuredKind::Cylinder(CylinderSide::Internal)),
+        ],
+        &sims(&chain).unwrap(),
+        &row,
+    )
+    .unwrap();
+    assert_eq!(m.datums()[1].alg.as_str(), "fit.cylinder.mi_held@1.0.0");
     // Points of a standing bore under the name of a cross hole.
     let b = bore();
     let kind = MeasuredKind::Cylinder(CylinderSide::External);
@@ -128,6 +138,21 @@ fn a_hole_held_at_a_place() {
     assert!((m.radius - R).abs() < 1e-13 && (m.point[0] - X).abs() < 1e-9 && (m.point[1] - Y).abs() < 1e-9);
     assert_eq!((ev.orientation.as_str(), ev.objective), ("fixed", m.radius));
     assert!(s.bound().is_some_and(|b| b.shift_m < 1e-9 && b.projected_shift_m.is_some()), "{s:?}");
+    // Holds that are not about the bore, near and far (the review of a55cfa2d).
+    for off in [0.005, 0.02, 0.04, 0.09, 0.11, 0.4] {
+        let place = [X + off, Y, 0.0];
+        let slide = [0.0, 1.0, 0.0];
+        for hold in [
+            Hold::At { direction: up, place },
+            Hold::Along { direction: up, place, slide },
+            Hold::Around { direction: up, centre: [X + 2.0 * off + 0.1, Y, 0.0], place },
+        ] {
+            for side in [CylinderSide::Internal, CylinderSide::External] {
+                let e = simulate_held("C", side, &q, &hold, None);
+                assert!(e.is_err(), "{off} {side:?} {hold:?}: {e:?}");
+            }
+        }
+    }
     // 0.1 mm beside its place nothing is free, and the largest pin is smaller by that at most.
     let hold = Hold::At { direction: up, place: [X + 1e-4, Y, 0.0] };
     let (m, ev, s) = simulate_held("C", CylinderSide::Internal, &q, &hold, None).unwrap();

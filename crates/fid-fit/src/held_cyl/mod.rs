@@ -19,9 +19,12 @@
 //!    of the points seen along it, for the others the given place. The crossings are a function of at most
 //!    three variables `v`; for `Around` the place on the circle is `c + rho t v - (at most v^2 / (2 rho))`, for the
 //!    rest the function is linear.
+//!    A hold that says nothing is `InvalidDirection`: `near` or `slide` within [`SQUARE`] of the direction to which
+//!    it has to be square. So is `place` nearer to the axis of `centre` than [`CLOSE`] of the radius (`InvalidParams`
+//!    `hold`): a circle that small holds the axis wholly.
 //! 2. **Region.** Each variable is within `reach` times the start radius of the start: the radius of
-//!    the least-squares circle seen along the start axis. A result at the end of it is
-//!    [`FitError::UnboundedEnvelope`].
+//!    the least-squares circle seen along the start axis; for `Around` within a quarter turn as well. A result at
+//!    the end of it is [`FitError::UnboundedEnvelope`].
 //! 3. **Search.** Minimise `F(v) = max_i y_i(v)`, `y_i` the distance of point `i` from the axis for a
 //!    circumscribed cylinder and minus that for an inscribed one. In a box of half sides `h_j` about `m`,
 //!    `y_i(m + d) >= y_i + b_i . d - k_i` by the bounds of `axis_span::boxes`, with the deviation of step 1 added
@@ -31,7 +34,8 @@
 //!    one is improved by programs in small boxes about it.
 //! 4. **End.** When no box is left whose bound is lower than the best value by more than [`REL_TOL`] of the radius,
 //!    or the limits are spent. **`gap` is what is left in either case**: how much larger the inscribed or
-//!    smaller the circumscribed radius could still be in the region. It is always proven.
+//!    smaller the circumscribed radius could still be in the region. It is proven, and large when the limits
+//!    came too early: `finished` is false then.
 //! 5. **Result.** The radius is that of the nearest or the farthest point, so that none is on the wrong side.
 //!
 //! D0, KNP-1. No random numbers.
@@ -66,6 +70,10 @@ pub const MAX_PROGRAMS: u32 = 1 << 13;
 pub const MAX_WORK: u64 = 1 << 27;
 /// Depth of a contact, times the form.
 pub const TOUCH: f64 = 1e-7;
+/// Least sine of the angle between a direction and the one to which it is made square.
+pub const SQUARE: f64 = 1e-3;
+/// Least distance that `Around` holds, times the radius.
+pub const CLOSE: f64 = 0.01;
 /// Rounding of a distance, times the size.
 const SLACK: f64 = 64.0 * f64::EPSILON;
 /// Rows of a program at the start, and most that join one at a time.
@@ -119,6 +127,12 @@ pub enum Hold {
 pub struct HeldCylinder {
     pub algorithm: AlgorithmId,
     pub side: Side,
+    /// What it was held to, and the region that was searched.
+    pub hold: Hold,
+    pub reach: f64,
+    /// Radius of the least-squares circle seen along the start axis, metres: the size of the feature itself. A
+    /// cylinder of quite another size is not about the feature but beside it.
+    pub seen_radius: f64,
     /// Through the foot of the perpendicular from the centroid of the points; the direction has the sense of
     /// the hold, not that of D-098.
     pub point: V3,
@@ -129,6 +143,8 @@ pub struct HeldCylinder {
     pub contacts: Vec<u32>,
     /// How much better the radius could still be in the region, metres; proven.
     pub gap: f64,
+    /// Whether the search ended by itself and not at its limits.
+    pub finished: bool,
     /// Number of free variables, and the distance of the result from the end of the region, metres; `None`
     /// with nothing free.
     pub free: u32,
@@ -196,14 +212,15 @@ impl Problem<'_> {
         }
     }
 
-    /// `F(v)`; infinity where a point is on the axis.
+    /// `F(v)`.
     fn value(&self, v: &[f64], ids: &[u32], spent: &mut Spent) -> Result<f64, FitError> {
         let (x, _) = self.map.at(v)?;
         spent.work += ids.len() as u64;
         let mut most = f64::NEG_INFINITY;
         for &i in ids {
-            let Ok(ft) = self.cloud.foot(i as usize, &x) else { return Ok(f64::INFINITY) };
-            most = total_max(most, self.y(ft.rho))?;
+            // A point on the axis has the distance 0.
+            let rho = self.cloud.foot(i as usize, &x).map_or(0.0, |ft| ft.rho);
+            most = total_max(most, self.y(rho))?;
         }
         Ok(most)
     }
@@ -448,6 +465,7 @@ impl Ord for Node {
 }
 
 struct Solution {
+    finished: bool,
     v: Vec<f64>,
     gap: f64,
     boxes: u32,
@@ -462,17 +480,21 @@ fn search(p: &Problem<'_>, reach: f64, tol: f64) -> Result<Solution, FitError> {
     let start = vec![0.0; n];
     let mut best = (start.clone(), p.value(&start, &every, &mut spent)?);
     if n == 0 {
-        return Ok(Solution { v: start, gap: 0.0, boxes: 0, programs: 0 });
+        return Ok(Solution { finished: true, v: start, gap: 0.0, boxes: 0, programs: 0 });
     }
     let h = vec![reach; n];
     best = p.polish(best.0, best.1, &h, reach, &mut spent)?;
-    let mut heap = BinaryHeap::from([Node { low: f64::NEG_INFINITY, seq: 0, m: start, h, ids: every }]);
+    // No radius is below 0.
+    let floor = if p.side == Side::Circumscribed { 0.0 } else { f64::NEG_INFINITY };
+    let mut finished = true;
+    let mut heap = BinaryHeap::from([Node { low: floor, seq: 0, m: start, h, ids: every }]);
     let (mut seq, mut boxes) = (0u32, 0u32);
     // The lowest bound of what was left aside, because nothing in it is better by `tol`.
     let mut low = f64::INFINITY;
     while let Some(node) = heap.pop() {
         if node.low >= best.1 - tol || spent.programs >= MAX_PROGRAMS || spent.work >= MAX_WORK {
             // The queue is in order: every other box has a bound that is no lower.
+            finished = node.low >= best.1 - tol;
             low = total_min(low, node.low)?;
             break;
         }
@@ -517,7 +539,7 @@ fn search(p: &Problem<'_>, reach: f64, tol: f64) -> Result<Solution, FitError> {
     if !low.is_finite() || !best.1.is_finite() {
         return Err(num("no_bound"));
     }
-    Ok(Solution { v: best.0, gap: total_max(best.1 - low, 0.0)?, boxes, programs: spent.programs })
+    Ok(Solution { finished, v: best.0, gap: total_max(best.1 - low, 0.0)?, boxes, programs: spent.programs })
 }
 
 fn cross(a: V3, b: V3) -> V3 {
@@ -541,8 +563,17 @@ fn frame(
     hold: &Hold,
 ) -> Result<(AxisFrame, Cloud, Map, f64), FitError> {
     let square = |v: V3, d: V3| -> Result<V3, FitError> {
-        let k = red::dot(&v, &d)?;
-        unit_direction([v[0] - k * d[0], v[1] - k * d[1], v[2] - k * d[2]])
+        // Twice: what rounding leaves of `d` after the first time is as large as what is left of a short `v`.
+        let v = unit_direction(v)?;
+        let off = |v: V3| -> Result<V3, FitError> {
+            let k = red::dot(&v, &d)?;
+            Ok([v[0] - k * d[0], v[1] - k * d[1], v[2] - k * d[2]])
+        };
+        let first = off(v)?;
+        if red::norm2(&first)? < SQUARE {
+            return Err(FitError::InvalidDirection);
+        }
+        unit_direction(off(unit_direction(first)?)?)
     };
     let parallel = |f: usize| {
         let mut a = [0.0; 4];
@@ -571,11 +602,17 @@ fn frame(
         Hold::Around { direction, centre, place } => {
             let axis = unit_direction(direction)?;
             let w = [0, 1, 2].map(|k| place[k] - centre[k]);
-            let k = red::dot(&w, &axis)?;
-            let w = [0, 1, 2].map(|j| w[j] - k * axis[j]);
-            let rho = map.forward_length(red::norm2(&w)?)?;
+            let across = |w: V3| -> Result<V3, FitError> {
+                let k = red::dot(&w, &axis)?;
+                Ok([0, 1, 2].map(|j| w[j] - k * axis[j]))
+            };
+            let w = across(across(w)?)?;
+            let rho = red::norm2(&w)?;
+            if rho < CLOSE * seen_along(pts, axis, map.centroid())?.0 {
+                return Err(FitError::InvalidParams { field: "hold" });
+            }
             // The start is at (rho, 0) from the centre; the variable is the arc along the circle.
-            (place, axis, unit_direction(w)?, vec![parallel(1)], Some([rho, 0.0]))
+            (place, axis, unit_direction(w)?, vec![parallel(1)], Some([map.forward_length(rho)?, 0.0]))
         }
         Hold::At { direction, place } => {
             let axis = unit_direction(direction)?;
@@ -596,13 +633,14 @@ fn frame(
     Ok((fr, cloud, Map { x0: [0.0; 4], a, arc }, r))
 }
 
-/// The points, the frame, the variables and the start radius, all but the first two in scaled units.
+/// The points, the frame, the variables, the start radius and how far each variable may go; lengths but those
+/// of the points are in scaled units.
 #[allow(clippy::type_complexity)]
 pub(crate) fn place(
     pts: &PointsView<'_>,
     hold: &Hold,
     reach: f64,
-) -> Result<(Centred, AxisFrame, Cloud, Map, f64), FitError> {
+) -> Result<(Centred, AxisFrame, Cloud, Map, f64, f64), FitError> {
     if !(reach.is_finite() && reach > 0.0 && reach <= 1.0) {
         return Err(FitError::InvalidParams { field: "reach" });
     }
@@ -620,44 +658,53 @@ pub(crate) fn place(
     let (c, _) = check_points(Primitive::Cylinder, pts, &lp.thresholds)?;
     let map = *c.map();
     let (fr, cloud, vars, r) = frame(pts, c.xyz(), &map, hold)?;
-    Ok((c, fr, cloud, vars, r))
+    let mut limit = reach * r;
+    if let Some(c) = vars.arc {
+        limit = total_min(limit, core::f64::consts::FRAC_PI_2 * red::norm2(&c)?)?;
+    }
+    Ok((c, fr, cloud, vars, r, limit))
 }
 
 /// Fits the held cylinder: the procedure of the module.
 ///
 /// # Errors
 ///
-/// `InvalidParams` (`reach` not in `(0, 1]`, `hold` with a value that is not finite), `InvalidDirection`, the errors
+/// `InvalidParams` (`reach` not in `(0, 1]`, `hold` with a value that is not finite or a circle that is too small),
+/// `InvalidDirection`, the errors
 /// of the checks of the points and of the least-squares circle, `IllConditionedMeasure` for a cross bore whose
 /// points have no length, [`FitError::UnboundedEnvelope`] and `Num`.
 pub fn fit_held_cylinder(pts: &PointsView<'_>, side: Side, hold: &Hold, reach: f64) -> Result<HeldCylinder, FitError> {
-    let (c, fr, cloud, vars, r) = place(pts, hold, reach)?;
+    let (c, fr, cloud, vars, r, limit) = place(pts, hold, reach)?;
     let map = *c.map();
-    let mut size = cloud.h;
+    // Places far from the origin have the rounding of their coordinates.
+    let mut size = cloud.h + map.forward_length(red::norm2(&map.centroid())?)? / 32.0;
     for x in &cloud.l {
         size = total_max(size, x.abs())?;
     }
     size += r;
     let p = Problem { cloud: &cloud, map: vars, side, size };
-    let reach = reach * r;
-    let s = search(&p, reach, REL_TOL * r)?;
+    let s = search(&p, limit, REL_TOL * r)?;
 
     let mut room = None;
     for v in &s.v {
-        let left = reach - v.abs();
-        if left <= 1e-6 * reach {
+        let left = limit - v.abs();
+        if left <= 1e-6 * limit {
             return Err(FitError::UnboundedEnvelope { boundary_distance_m: map.inverse_length(left)? });
         }
         room = Some(room.map_or(Ok(left), |r| total_min(r, left))?);
     }
     let (x, _) = p.map.at(&s.v)?;
-    let rho = cloud.distances(&x)?;
+    // A point on the axis has the distance 0.
+    let rho: Vec<f64> = (0..cloud.n()).map(|i| cloud.foot(i, &x).map_or(0.0, |ft| ft.rho)).collect();
     let (mut lo, mut hi) = (f64::INFINITY, 0.0);
     for r in &rho {
         lo = total_min(lo, *r)?;
         hi = total_max(hi, *r)?;
     }
     let radius = if side == Side::Inscribed { lo } else { hi };
+    if radius <= 0.0 {
+        return Err(num("point_on_axis"));
+    }
     let touch = total_max(TOUCH * (hi - lo), 16.0 * SLACK * size)?;
     let contacts = (0u32..).zip(&rho).filter(|(_, r)| (**r - radius).abs() <= touch).map(|(i, _)| i).collect();
     let residuals = rho.iter().map(|r| map.inverse_length(r - radius)).collect::<Result<Vec<_>, _>>()?;
@@ -671,12 +718,16 @@ pub fn fit_held_cylinder(pts: &PointsView<'_>, side: Side, hold: &Hold, reach: f
     Ok(HeldCylinder {
         algorithm: algorithm(side),
         side,
+        hold: *hold,
+        reach,
+        seen_radius: map.inverse_length(r)?,
         point: map.inverse(foot)?,
         direction,
         radius: map.inverse_length(radius)?,
         residuals,
         contacts,
         gap: map.inverse_length(s.gap)?,
+        finished: s.finished,
         free: p.map.vars() as u32,
         boundary_distance_m: room.map(|r| map.inverse_length(r)).transpose()?,
         boxes: s.boxes,

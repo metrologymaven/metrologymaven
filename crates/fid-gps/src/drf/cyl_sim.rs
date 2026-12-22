@@ -38,7 +38,8 @@
 //! | any | any other angle | refused, `oblique_datum_unsupported{label}` | same |
 //!
 //! "Fixed" directions are signed by the nominal. A cross hole or a horizontal shaft after a primary plane is
-//! held square to `z` only. **Its height above the plane is not held**: the features here come without a
+//! held square to `z` only, by the held variant of the envelope that the chain names; the datum records that
+//! one's ID (`fit.cylinder.mi_held@1.0.0`, `fit.cylinder.mc_held@1.0.0`). **Its height above the plane is not held**: the features here come without a
 //! nominal location. `bore_sim::simulate_held` takes one.
 //! The simulated axis is the fit's axis through the foot of the points' centroid, its direction
 //! signed by the nominal.
@@ -452,12 +453,14 @@ pub fn build_measured_drf(
             MeasuredKind::Cylinder(side) => {
                 let sim = if side == CylinderSide::Internal { &sims.bore } else { &sims.cylinder };
                 let alg = sim.as_ref().ok_or_else(none)?;
-                let (point, d, ev) = match hold {
-                    Hold::Free => fit_cylinder(f.label, f.xyz, side, None)?,
-                    Hold::Fixed(axis) => fit_cylinder(f.label, f.xyz, side, Some(sign_toward(axis, nominal)))?,
+                let named = |r: (V3, V3, DatumEvidence)| (r.0, r.1, r.2, alg.clone());
+                let (point, d, ev, alg) = match hold {
+                    Hold::Free => named(fit_cylinder(f.label, f.xyz, side, None)?),
+                    Hold::Fixed(axis) => named(fit_cylinder(f.label, f.xyz, side, Some(sign_toward(axis, nominal)))?),
+                    // The held variant of the envelope that the chain names has an ID of its own.
                     Hold::AboutZ(z) => across_z(f.label, side, f.xyz, z, nominal)?,
                 };
-                (SimGeometry::Axis { point, direction: sign_toward(d, nominal) }, ev, alg.clone())
+                (SimGeometry::Axis { point, direction: sign_toward(d, nominal) }, ev, alg)
             }
         };
         datums.push(SimulatedDatum { label: f.label.to_owned(), geometry, alg, dmt_row: row.clone() });

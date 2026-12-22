@@ -35,9 +35,11 @@ impl Map {
     pub fn at(&self, v: &[f64]) -> Result<([f64; 4], Vec<[f64; 4]>), FitError> {
         if let (Some(c), Some(&s)) = (self.arc, v.first()) {
             let rho = red::norm2(&c)?;
-            let (cos, sin) = (f::cos(s / rho)?, f::sin(s / rho)?);
-            let to = [c[0] * cos - c[1] * sin, c[1] * cos + c[0] * sin];
-            let d = [to[0] - c[0], to[1] - c[1]];
+            // The change itself, not as the difference of two far places.
+            let (half, sin) = (f::sin(0.5 * (s / rho))?, f::sin(s / rho)?);
+            let back = 2.0 * (half * half);
+            let d = [-(back * c[0]) - sin * c[1], sin * c[0] - back * c[1]];
+            let to = [c[0] + d[0], c[1] + d[1]];
             let t = [-to[1] / rho, to[0] / rho];
             let x = [self.x0[0] + d[0], self.x0[1] + d[1], self.x0[2] + d[0], self.x0[3] + d[1]];
             return Ok((x, vec![[t[0], t[1], t[0], t[1]]]));
@@ -63,6 +65,21 @@ impl Map {
             t[1] += (a[3] - a[1]).abs() * h;
         }
         (c, t)
+    }
+
+    /// How far the crossings `x` are from the nearest ones that the variables give, in their neighbourhood.
+    pub fn off(&self, x: &[f64; 4]) -> Result<f64, FitError> {
+        let d = [x[0] - self.x0[0], x[1] - self.x0[1], x[2] - self.x0[2], x[3] - self.x0[3]];
+        let mut v = Vec::with_capacity(self.a.len());
+        for a in &self.a {
+            v.push(red::dot(&d, a)? / red::sum_sq(a)?);
+        }
+        if let (Some(c), Some(v)) = (self.arc, v.first_mut()) {
+            let to = [c[0] + d[0], c[1] + d[1]];
+            *v = red::norm2(&c)? * f::atan2(c[0] * to[1] - c[1] * to[0], red::dot(&c, &to)?)?;
+        }
+        let (at, _) = self.at(&v)?;
+        Ok(red::norm2(&[x[0] - at[0], x[1] - at[1], x[2] - at[2], x[3] - at[3]])?)
     }
 
     /// Largest deviation from the tangent for a step of `h`: `|c(s + d) - c(s) - d t| <= d^2 / (2 rho)`.

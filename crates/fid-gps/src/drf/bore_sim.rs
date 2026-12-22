@@ -22,9 +22,10 @@
 //! [`simulate_held`] is for a bore or shaft whose axis the datums before it hold more than a direction does
 //! (`fid_fit::held_cyl`): square to the first one's normal and free about it, at a distance from it, or from
 //! a second plane or bore. Its optimum is proven over the region of [`HELD_REGION`] of the radius about the start, up to
-//! `gap`; a fit that is not proven to [`HELD_GAP`] of the form is refused, `flagged_fit{label}`. So is one about points
-//! that are not those of such a cylinder, with a form of more than [`HELD_FORM`] of the radius: a held axis cannot
-//! follow a feature that is not where the hold puts it.
+//! `gap`; a fit that is not proven to [`HELD_GAP`] of the form is refused, `flagged_fit{label}`. So is one that is
+//! not about the feature: with a radius or a form that differs by more than [`HELD_FORM`] from the least-squares
+//! radius of the points seen along the start axis. A held axis cannot follow a feature that is not where the hold
+//! puts it.
 
 use fid_fit::axis_span::{held_axis_span, mcc_axis_span, mic_axis_span, AxisSpan};
 use fid_fit::contract::{Constraint, FitParams, FitResult, FittedFeature, Method, PointsView};
@@ -38,6 +39,7 @@ use super::cyl_sim::{
     PROVEN_REL,
 };
 use super::plane_sim::{DatumEvidence, Orientation, SimError, V3};
+use crate::dmt::AlgId;
 
 /// The seed of every bore fit (recorded in the evidence).
 pub const MIC_SEED: u64 = 0;
@@ -50,7 +52,8 @@ pub const BORE_BOUNDARY: f64 = 1e-9;
 pub const HELD_REGION: f64 = DEFAULT_REACH;
 /// The largest gap of a held cylinder that is accepted, as a part of its form: that of the other envelopes.
 pub const HELD_GAP: f64 = 0.01;
-/// The largest form of a held cylinder, times its radius \[unverified\].
+/// The largest form of a held cylinder, and the largest difference of its radius from the least-squares one, as
+/// parts of that one \[unverified\].
 pub const HELD_FORM: f64 = 0.2;
 
 /// The algorithm ID of the bore simulator, `fit.cylinder.mi@1.0.0` (`fid-fit`'s ID).
@@ -163,7 +166,9 @@ pub fn accept_held(
 ) -> Result<(FitResult, DatumEvidence), SimError> {
     let accepted = m.clone().summary().map_err(|e| fit_error(label, e))?;
     let form = accepted.stats.max - accepted.stats.min;
-    if !(form <= HELD_FORM * m.radius && (m.gap <= PROVEN_ABS || m.gap <= HELD_GAP * form)) {
+    let far = (m.radius - m.seen_radius).abs();
+    let about = form <= HELD_FORM * m.seen_radius && far <= HELD_FORM * m.seen_radius;
+    if !(about && (m.gap <= PROVEN_ABS || m.gap <= HELD_GAP * form)) {
         return Err(SimError::FlaggedFit { label: label.to_owned() });
     }
     let alg = m.algorithm.to_string();
@@ -209,7 +214,7 @@ pub fn simulate_held(
     let m = held(label, side, &pts, hold)?;
     let orientation = if matches!(hold, Hold::Across { .. }) { Orientation::AboutZ } else { Orientation::Fixed };
     let (_, ev) = accept_held(label, &m, orientation)?;
-    let span = held_axis_span(&pts, hold, HELD_REGION, &m, projected).map_err(|e| fit_error(label, e))?;
+    let span = held_axis_span(&pts, &m, projected).map_err(|e| fit_error(label, e))?;
     Ok((m, ev, span))
 }
 
@@ -228,9 +233,11 @@ pub(super) fn across_z(
     xyz: &[f64],
     z: V3,
     nominal: V3,
-) -> Result<(V3, V3, DatumEvidence), SimError> {
+) -> Result<(V3, V3, DatumEvidence, AlgId), SimError> {
     let pts = PointsView::new(xyz, None).map_err(|e| fit_error(label, e))?;
     let m = held(label, side, &pts, &Hold::Across { normal: z, near: nominal, height: None })?;
     let (_, ev) = accept_held(label, &m, Orientation::AboutZ)?;
-    Ok((m.point, m.direction, ev))
+    let id = m.algorithm.to_string();
+    let alg = AlgId::parse(&id).map_err(|_| SimError::UnsupportedSimulator { alg: id })?;
+    Ok((m.point, m.direction, ev, alg))
 }

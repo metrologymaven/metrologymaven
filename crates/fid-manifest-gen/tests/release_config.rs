@@ -94,12 +94,12 @@ fn the_configuration_is_that_of_the_table() {
     assert_eq!(gate["native_gate"].as_str(), Some(NativeGate::MeasuredOnly.as_str()));
 }
 
-/// No manifest of the real kernel comes about by accident: the sources that only a release has are missing.
+/// The configuration names no reference data, and a source that a release has to make first is asked for by name.
 #[test]
-fn no_core_without_a_release() {
+fn what_only_a_release_has_is_missing() {
     let mut c = Config::load(&workspace().join("crates/fid-kernel/release/manifest-gen.toml")).unwrap();
     assert_eq!(c.rdl_release, None);
     c.toolchain_record = None;
     let e = fid_manifest_gen::gen::core(&c).unwrap_err();
-    assert!(matches!(e, GenError::MissingSource { .. }), "{e}");
+    assert!(matches!(e, GenError::MissingSource { field: "toolchain_digest" }), "{e}");
 }

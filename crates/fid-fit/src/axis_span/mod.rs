@@ -74,7 +74,7 @@ use crate::axis_map::Map;
 use crate::contract::{
     check_points, Constraint, FitError, FitParams, FittedFeature, Method, Normalisation, PointsView, Primitive, V3,
 };
-use crate::held_cyl::{self, HeldCylinder, Hold};
+use crate::held_cyl::{self, HeldCylinder};
 use crate::init;
 use crate::ls_lin::projection_frame;
 use crate::mcc_cyl::{global, CrossOutcome, MccCylinder};
@@ -165,7 +165,8 @@ fn answer(set: &Set<'_>, gap_m: f64, map: &Normalisation) -> Result<AxisSpan, Fi
     Ok(AxisSpan::Proven(AxisBound {
         shift_m: shift(0)?.ok_or(num("target"))?,
         projected_shift_m: shift(1)?,
-        tilt_rad: b.turn / (2.0 * set.cloud.h),
+        // The slope against the frame bounds the angle, which is a quarter turn at most.
+        tilt_rad: total_min(b.turn / (2.0 * set.cloud.h), core::f64::consts::FRAC_PI_2)?,
         gap_m,
         // The walls of a circumscribed one are proven: nothing is beyond them.
         region_limited: (set.inner || set.edge) && b.at_wall,
@@ -410,23 +411,39 @@ pub fn mcc_axis_span(
     answer(&set, m.gap, &map)
 }
 
-/// The bounds for the held cylinder `m` that `fit_held_cylinder` gave for these points, `hold` and `reach`: against
-/// every axis that the hold allows in the region. With nothing free they are 0.
+/// The bounds for the held cylinder `m` that `fit_held_cylinder` gave for these points: against every axis that its
+/// hold allows in its region. With nothing free they are 0.
 ///
 /// # Errors
 ///
-/// As [`mic_axis_span`].
+/// `InvalidParams` (`projected`; `fit` when `m` is not a cylinder of these points or not where its hold puts it),
+/// those of the checks of the points, and `Num`.
 pub fn held_axis_span(
     pts: &PointsView<'_>,
-    hold: &Hold,
-    reach: f64,
     m: &HeldCylinder,
     projected: Option<[V3; 2]>,
 ) -> Result<AxisSpan, FitError> {
     zone(projected.as_ref())?;
-    let (c, fr, cloud, map, r) = held_cyl::place(pts, hold, reach)?;
+    let (c, fr, cloud, map, _, limit) = held_cyl::place(pts, &m.hold, m.reach)?;
     let norm = *c.map();
     let zone = projected.map(|z| Ok::<_, FitError>([norm.forward(z[0])?, norm.forward(z[1])?])).transpose()?;
+    let (p, radius, gap) = (norm.forward(m.point)?, norm.forward_length(m.radius)?, norm.forward_length(m.gap)?);
+    // Two variables move a crossing.
+    let farthest = core::f64::consts::SQRT_2 * limit;
+    let Some((from, targets)) = against(&fr, &cloud, c.xyz(), (p, m.direction), farthest, zone.as_ref())? else {
+        return Ok(AxisSpan::NotProven("tilt"));
+    };
+    let inner = m.side == held_cyl::Side::Inscribed;
+    let size = size(&cloud, &norm)? + limit;
+    let near = 1e-9 * size;
+    let mut most = if inner { f64::INFINITY } else { 0.0 };
+    for i in 0..cloud.n() {
+        let rho = cloud.foot(i, &from).map_or(0.0, |ft| ft.rho);
+        most = if inner { total_min(most, rho)? } else { total_max(most, rho)? };
+    }
+    if map.off(&from)? > near || (most - radius).abs() > near {
+        return Err(FitError::InvalidParams { field: "fit" });
+    }
     if map.vars() == 0 {
         return Ok(AxisSpan::Proven(AxisBound {
             shift_m: 0.0,
@@ -439,14 +456,6 @@ pub fn held_axis_span(
             programs: 0,
         }));
     }
-    let (p, radius, gap) = (norm.forward(m.point)?, norm.forward_length(m.radius)?, norm.forward_length(m.gap)?);
-    let reach = reach * r;
-    // Two variables move a crossing.
-    let farthest = core::f64::consts::SQRT_2 * reach;
-    let Some((from, targets)) = against(&fr, &cloud, c.xyz(), (p, m.direction), farthest, zone.as_ref())? else {
-        return Ok(AxisSpan::NotProven("tilt"));
-    };
-    let inner = m.side == held_cyl::Side::Inscribed;
     let set = Set {
         cloud: &cloud,
         inner,
@@ -457,9 +466,9 @@ pub fn held_axis_span(
         walls: Vec::new(),
         edge: true,
         start: [0.0; 4],
-        reach,
+        reach: limit,
         targets,
-        size: size(&cloud, &norm)? + reach,
+        size,
     };
     answer(&set, m.gap, &norm)
 }

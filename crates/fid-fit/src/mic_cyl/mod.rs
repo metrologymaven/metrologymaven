@@ -124,8 +124,9 @@ pub struct MicCylinder {
     pub max_violation: f64,
     /// The certificate of the vertex; `None` when the contacts are not one (rule 8).
     pub certificate: Option<Certificate>,
-    /// How far the radius can be below the largest one in the region, metres: the tolerance with which
-    /// rule 9 proved it, or the certificate's bound of a flagged fit.
+    /// How far the radius can be from the largest one in the region, metres: the tolerance with which
+    /// rule 9 proved it, or the certificate's bound of a flagged fit, and `max_violation`, by which the axis
+    /// falls short of the radius of its contacts.
     pub gap: f64,
     pub optimality: Optimality,
     /// The certified starts agree within [`AGREE_TOL`].
@@ -528,7 +529,7 @@ fn free(
             residuals,
             contacts,
             max_violation: worst.1,
-            gap: map.inverse_length(gap)?,
+            gap: map.inverse_length(gap)? + worst.1,
             certificate,
             optimality: if passed { Optimality::Global } else { Optimality::StrictLocal },
             agreement: s.agreement,

@@ -240,6 +240,8 @@ failure_modes = [
   "The best axis is at the end of the region: UnboundedEnvelope, and no cylinder.",
   "The limits of the search are reached, for example when one point decides and the axis can slide: the result has a larger gap.",
   "Points of one section, or a cross pin without length: Coplanar, IllConditioned (length_over_radius).",
+  "A hold that is not about the feature still gives a cylinder: compare radius with seen_radius, the least-squares one.",
+  "Directions that are nearly parallel where they must be square: InvalidDirection; a circle of less than 0.01 radii: InvalidParams.",
   "The radius is proven and not the axis: several axes can be as good, which axis_span::held_axis_span tells.",
 ]
 validation = "crates/fid-fit/tests/held_cyl.rs: dense scans of the one free variable, random walks in two and three. No reference data of a national institute exists [unverified]."
@@ -279,6 +281,8 @@ failure_modes = [
   "The best axis is at the end of the region: UnboundedEnvelope, and no cylinder.",
   "The limits of the search are reached, for example when one point decides and the axis can slide: the result has a larger gap.",
   "Points of one section, or a cross bore without length: Coplanar, IllConditioned (length_over_radius).",
+  "A hold that is not about the feature still gives a cylinder: compare radius with seen_radius, the least-squares one.",
+  "Directions that are nearly parallel where they must be square: InvalidDirection; a circle of less than 0.01 radii: InvalidParams.",
   "The radius is proven and not the axis: several axes can be as good, which axis_span::held_axis_span tells.",
 ]
 validation = "crates/fid-fit/tests/held_cyl.rs: dense scans of the one free variable, random walks in two and three, and bores with contacts planted square to the given direction, whose free fit agrees. No reference data of a national institute exists [unverified]."

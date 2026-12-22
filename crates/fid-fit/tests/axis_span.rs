@@ -538,7 +538,9 @@ fn small_bores() {
         let b = s.bound().unwrap_or_else(|| panic!("{seed} {r}: {s:?}"));
         // An axis that is moved to the side by the gap has lost no more than that.
         assert!(b.shift_m >= m.gap, "{seed} {r}: {b:?}");
-        seen += usize::from(m.max_violation > m.gap);
+        // The gap counts the point that stands inside the cylinder of the contacts (review of a99ce579).
+        assert!(m.gap >= m.max_violation, "{seed} {r}: {:e} {:e}", m.gap, m.max_violation);
+        seen += usize::from(m.max_violation > m.gap - m.max_violation);
         // In units of the radius, for the steps of the walk.
         let scaled: Vec<f64> = xyz.iter().map(|x| x / r).collect();
         let (tr, p) = (&m.trust_region, p.map(|x| x / r));

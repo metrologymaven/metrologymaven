@@ -92,7 +92,7 @@ Each competitor feature (seed row) is shown with the deepest spec nodes that cov
 | GOM.CON.07 | Construct cylinder | [KRN.CONS.ELEM.SHAPE](../spec/krn/cons/elem/shape/NODE.md) | leaf |
 | GOM.CON.08 | Construct cone | [KRN.CONS.ELEM.SHAPE](../spec/krn/cons/elem/shape/NODE.md) | leaf |
 | GOM.CON.09 | Construct sphere | [KRN.CONS.ELEM.PRIM](../spec/krn/cons/elem/prim/NODE.md) | leaf |
-| GOM.CON.10 | Section curves | [KRN.CONS.DERIV.SECT](../spec/krn/cons/deriv/sect/NODE.md) | open |
+| GOM.CON.10 | Section curves | [KRN.CONS.DERIV.SECT.ANALYTIC](../spec/krn/cons/deriv/sect/analytic/NODE.md), [KRN.CONS.DERIV.SECT.CMD](../spec/krn/cons/deriv/sect/cmd/NODE.md), [KRN.CONS.DERIV.SECT.MESH](../spec/krn/cons/deriv/sect/mesh/NODE.md), [KRN.CONS.DERIV.SECT.NURBS](../spec/krn/cons/deriv/sect/nurbs/NODE.md) | leaf |
 | GOM.CON.11 | Edge and trim curves | [KRN.CONS.DERIV.EDGE](../spec/krn/cons/deriv/edge/NODE.md) | leaf |
 | GOM.CON.12 | Surface points | [KRN.CONS.DERIV.SPT](../spec/krn/cons/deriv/spt/NODE.md) | leaf |
 | GOM.CON.13 | System planes and coordinate systems | [KRN.CONS.DERIV.SYS](../spec/krn/cons/deriv/sys/NODE.md) | leaf |
@@ -426,8 +426,8 @@ Each competitor feature (seed row) is shown with the deepest spec nodes that cov
 | SA.XFM.05 | Scale in transformations | [ALN.XFM.SCALE](../spec/aln/xfm/scale/NODE.md) | leaf |
 | SA.XFM.06 | Quick alignment | [ALN.PRE.PAIRS](../spec/aln/pre/pairs/NODE.md) | leaf |
 | SA.REL.01 | Geometry fitting (plane, line, circle, cylinder, sphere, cone, paraboloid) | [KRN.LSQ.AXIS.CONE](../spec/krn/lsq/axis/cone/NODE.md), [KRN.LSQ.AXIS.CYL](../spec/krn/lsq/axis/cyl/NODE.md), [KRN.LSQ.CURVE.PARAB](../spec/krn/lsq/curve/parab/NODE.md) | leaf |
-| SA.REL.02 | Live point-to-object and object-to-object relationships | [KRN.CONS.REL](../spec/krn/cons/rel/NODE.md) | leaf |
-| SA.REL.03 | Relationship tolerances and reporting | [KRN.CONS.REL](../spec/krn/cons/rel/NODE.md) | leaf |
+| SA.REL.02 | Live point-to-object and object-to-object relationships | [KRN.CONS.REL.MATH](../spec/krn/cons/rel/math/NODE.md) | leaf |
+| SA.REL.03 | Relationship tolerances and reporting | [KRN.CONS.REL.MATH](../spec/krn/cons/rel/math/NODE.md) | leaf |
 | SA.REL.04 | Automatic filtering and outlier rejection | [KRN.OUT.RANSAC](../spec/krn/out/ransac/NODE.md), [KRN.OUT.RUN](../spec/krn/out/run/NODE.md), [KRN.OUT.STAT](../spec/krn/out/stat/NODE.md) | leaf |
 | SA.UNC.01 | Instrument uncertainty models | [UNC.INST.LIB.CURATE](../spec/unc/inst/lib/curate/NODE.md), [UNC.INST.LIB.FORMAT](../spec/unc/inst/lib/format/NODE.md), [UNC.INST.LIB.REG](../spec/unc/inst/lib/reg/NODE.md), [UNC.INST.MPE.ARM](../spec/unc/inst/mpe/arm/NODE.md), [UNC.INST.MPE.CMM](../spec/unc/inst/mpe/cmm/NODE.md), [UNC.INST.MPE.DERIVE](../spec/unc/inst/mpe/derive/NODE.md), [UNC.INST.MPE.OPT](../spec/unc/inst/mpe/opt/NODE.md), [UNC.INST.MPE.TRK](../spec/unc/inst/mpe/trk/NODE.md), [UNC.INST.PORT.ARM](../spec/unc/inst/port/arm/NODE.md), [UNC.INST.PORT.EVAL](../spec/unc/inst/port/eval/NODE.md), [UNC.INST.PORT.OPT](../spec/unc/inst/port/opt/NODE.md), [UNC.INST.PORT.SPH](../spec/unc/inst/port/sph/NODE.md) | leaf, open |
 | SA.UNC.02 | Monte Carlo uncertainty fields | [UNC.XFM.FIELD](../spec/unc/xfm/field/NODE.md) | open |
