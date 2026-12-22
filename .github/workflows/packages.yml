@@ -252,12 +252,53 @@ jobs:
           ./packaging/windows/smoke.ps1 -Dist dist -Next dist-next -Package fid-verify -Program fid-verify -Check --version
           ./packaging/windows/upgrade.ps1 -Old dist -New dist-next -Package fid
           ./packaging/windows/upgrade.ps1 -Old dist -New dist-next -Package fid-verify
+      - name: Collect what the test without anybody there needs
+        run: |
+          set -euo pipefail
+          mkdir -p silent/old silent/new silent/apps
+          cp dist/*.msi silent/old
+          cp dist-next/*.msi silent/new
+          cp stub/metrologymaven-report-*.msi silent/apps
+          cargo xtask plat-deploy silent-contract --msi-json > silent/contract.json
+      - name: Install and remove with nobody there to answer
+        shell: pwsh
+        run: &silent ./packaging/windows/silent.ps1 -Contract silent/contract.json -Old silent/old -New silent/new -Apps silent/apps
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: for-windows-2022
+          path: silent
+          retention-days: 1
+          if-no-files-found: error
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: github.event_name == 'workflow_dispatch'
         with:
           name: metrologymaven-windows
           path: dist
           if-no-files-found: error
+
+  windows-2022:
+    name: packages (windows 2022)
+    # Stands in for Windows 10 (platform/ci-runners.toml), with the packages built on the newest.
+    needs: windows
+    runs-on: windows-2022
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Get the packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$GITHUB_RUN_ID" --name for-windows-2022 --dir silent
+      - name: Install, run and remove as a standard user and as an administrator
+        shell: pwsh
+        run: |
+          ./packaging/windows/smoke.ps1 -Dist silent/old -Next silent/new -Package fid -Program fid -Check --version
+          ./packaging/windows/smoke.ps1 -Dist silent/old -Next silent/new -Package fid-verify -Program fid-verify -Check --version
+      - name: Install and remove with nobody there to answer
+        shell: pwsh
+        run: *silent
 
   macos:
     name: packages (macos)
