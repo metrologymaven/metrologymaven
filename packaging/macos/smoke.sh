@@ -99,6 +99,14 @@ else
             ;;
         esac
     fi
+    # The removal leaves a program that is not from the package.
+    mv "$HOME/.local/bin/$program" "$work/link"
+    echo other >"$HOME/.local/bin/$program"
+    cp -R "$HOME/.local/opt/$package" "$work/copy"
+    offline sh -eu "$work/remove"
+    [ "$(cat "$HOME/.local/bin/$program")" = other ] && [ ! -e "$HOME/.local/opt/$package" ]
+    mv "$work/copy" "$HOME/.local/opt/$package"
+    mv -f "$work/link" "$HOME/.local/bin/$program"
     offline sh -eu "$work/remove"
     [ ! -e "$HOME/.local/opt/$package" ] && [ ! -L "$HOME/.local/bin/$program" ]
     rm -r "$work"
