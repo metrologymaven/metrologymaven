@@ -261,6 +261,27 @@ fn named(params: &V) -> Vec<&V> {
     out
 }
 
+/// Names the members that the reports of the scan commands have. Before the first release it changes
+/// whenever a member is added or changed; from then on such a change needs a new major of the command or
+/// a stated default, so that a saved project still opens (`SCAN.CMP.CPT`).
+const REPORTS: &str = "2026-12-22";
+
+/// Whether a command run again gave what the project recorded. An event of an earlier development version
+/// can differ although nothing is damaged.
+fn same_result(body: &V, result: &V) -> Result<(), HandlerError> {
+    let outputs = member(body, "project_outputs").is_none_or(|saved| saved == &output_rows(result));
+    if outputs && member(body, "result_digest") == Some(&digest(result)?) {
+        return Ok(());
+    }
+    if string(body, "reports").ok() == Some(REPORTS) {
+        return Err(mismatch());
+    }
+    Err(refused(
+        "scan.earlier_version: an earlier development version made this project and its scan commands reported \
+         differently; the project is not damaged, but this version cannot open it",
+    ))
+}
+
 struct Projection<'a> {
     head: fid_canon::Digest,
     host: &'a Host,
@@ -400,12 +421,7 @@ impl Projection<'_> {
             let result =
                 self.apply(command, member(body, "params").ok_or_else(mismatch)?, false, member(body, "manifest"))?;
             self.project.namespace = current;
-            if member(body, "project_outputs").is_some_and(|saved| saved != &output_rows(&result)) {
-                return Err(mismatch());
-            }
-            if member(body, "result_digest") != Some(&digest(&result)?) {
-                return Err(mismatch());
-            }
+            same_result(body, &result)?;
         }
         Ok(())
     }
@@ -780,6 +796,7 @@ impl Command {
                 ("command", text(&self.id)),
                 ("params", params.clone()),
                 ("bindings", bindings),
+                ("reports", text(REPORTS)),
                 ("result_digest", digest(&result)?),
             ]);
             events.push(Event::new(EventType::new(OPERATION)?, body));
@@ -809,5 +826,32 @@ impl Handler for Command {
     ) -> Result<HandlerOutcome, HandlerError> {
         let (events, result) = self.dispatch(view, params.value(), ctx, caps.dry_run())?;
         Ok(HandlerOutcome::with_result(events, result))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+    use super::*;
+
+    #[test]
+    fn a_project_of_an_earlier_version_is_not_called_damaged() {
+        let result = |more: f64| obj([("outputs", V::Arr(Vec::new())), ("report", obj([("points", V::Num(more))]))]);
+        let event = |reports: Option<&str>| {
+            let mut body =
+                obj([("project_outputs", output_rows(&result(1.))), ("result_digest", digest(&result(1.)).unwrap())]);
+            if let (V::Obj(b), Some(r)) = (&mut body, reports) {
+                b.insert("reports".into(), text(r));
+            }
+            body
+        };
+        for reports in [None, Some("2026-01-01"), Some(REPORTS)] {
+            assert!(same_result(&event(reports), &result(1.)).is_ok());
+            let refusal = format!("{:?}", same_result(&event(reports), &result(2.)).unwrap_err());
+            let earlier = reports != Some(REPORTS);
+            assert_eq!(refusal.contains("scan.earlier_version"), earlier, "{refusal}");
+            assert_eq!(refusal.contains("not damaged"), earlier);
+            assert_eq!(refusal.contains("scan.replay_mismatch"), !earlier);
+        }
     }
 }
