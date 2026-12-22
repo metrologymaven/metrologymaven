@@ -159,12 +159,6 @@ fn a_cylinder_with_spikes_as_typed() {
     // The result names the points too, and has nothing to warn of for a least-squares fit.
     assert_eq!(numbers(&member(&rejection, &["excluded"])), whole(&rounds[rounds.len() - 1]));
     assert_eq!(member(&rejection, &["warning"]), CValue::Null);
-    // A form fit without the points that stand out can hide a defect.
-    let form = [("element", s(&id)), ("name", s("form")), ("fit", s("fit.cylinder.mc")), ("policy", s("robust_scale"))];
-    let form = [&form[..], &[("k", CValue::Num(8.0)), ("max_iterations", CValue::Num(20.0))]].concat();
-    let form = fitted(send(&mut t, "fit.reject_outliers@1", obj(&form)));
-    let warning = text_at(&form, &["rejection", "warning"]).unwrap();
-    assert!(warning.contains("defect"), "{form:?}");
     drop(t);
 
     let (_, one) = call("robust_scale", "3", "1", &[]);
@@ -219,6 +213,13 @@ fn a_seeded_consensus_is_the_same_again() {
             made.push((more, member(&result, &["digest"])));
         }
     }
+    // A form fit without the points that stand out can hide a defect, and the result says so.
+    let (mut form, _) = made.iter().find(|(more, _)| more[2].1 == s("fit.plane.ls")).cloned().unwrap();
+    form[2].1 = s("fit.plane.mz");
+    let form = fitted(send(&mut t, "fit.reject_outliers@1", obj(&form)));
+    assert_eq!(numbers(&member(&form, &["rejection", "excluded"])).len(), 100);
+    assert!(numbers(&member(&form, &["rejection", "excluded_count"]))[0] > 100.0);
+    assert!(text_at(&form, &["rejection", "warning"]).unwrap().contains("defect"), "{form:?}");
     drop(t);
     assert!(made.len() == 10, "{}", made.len());
     let mut t = open(&base, OpenMode::Write);
