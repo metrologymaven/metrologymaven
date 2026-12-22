@@ -2017,6 +2017,7 @@ impl Bus {
                     }
                     None => None,
                 };
+                let append_unknown = Cell::new(false);
                 let ran = run_stage_with_permits(
                     &self.handle.handlers,
                     inv.command.as_str(),
@@ -2026,7 +2027,12 @@ impl Bus {
                     &ctx,
                     inv.dry_run,
                     self.handle.handshake_hosts.as_deref(),
-                )?;
+                    &append_unknown,
+                );
+                if own.is_some() && append_unknown.get() {
+                    self.handle.poison();
+                }
+                let ran = ran?;
                 self.enter(at, Stage::Effects)?;
                 let committed = ran.committed();
                 if committed.is_some() != own.is_some() {

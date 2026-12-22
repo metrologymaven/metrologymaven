@@ -10,7 +10,8 @@ use fid_canon::CValue;
 use fid_compose::ProjectRef;
 use fid_store::OpenMode;
 use fid_surface::{Envelope, ErrorCode, Outcome};
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 const CREATE: &str = "project.create_project@1";
 const GROUP: &str = "project.create_group@1";
@@ -97,6 +98,44 @@ fn a_session_goes_on_after_a_save_as() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// Every file below `folder` with its bytes, and every folder.
+fn contents(folder: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+    let mut found = BTreeMap::new();
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(contents(&path));
+            found.insert(path, None);
+        } else {
+            found.insert(path.clone(), Some(std::fs::read(&path).unwrap()));
+        }
+    }
+    found
+}
+
+/// Commands that run at the same time in one folder all succeed, and none loses a row of the list.
+/// (On Windows a creation can take the unfinished folder of another for a dead one, which then fails
+/// cleanly: `CORE.STO.LAYOUT`, module `copy`.)
+#[cfg(unix)]
+#[test]
+fn recent_projects_of_concurrent_commands_are_all_kept() {
+    let base = temp_dir("life-many");
+    std::thread::scope(|s| {
+        for n in 0..8 {
+            let base = &base;
+            s.spawn(move || {
+                let mut free = session(base, PortKind::Cli, "export", None);
+                for m in 0..3 {
+                    let made = create(&mut free, &format!("root:work/{n}-{m}"), "P");
+                    assert_eq!(made.outcome, Outcome::Committed, "{made:?}");
+                }
+            });
+        }
+    });
+    assert_eq!(projects(&send(&mut session(&base, PortKind::Cli, "export", None), LIST, obj(&[]))).len(), 24);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// REQ-012, AC-8: from an import root a project opens for reading, is left as it is byte for byte,
 /// and neither closes with a checkpoint nor saves under another name.
 #[test]
@@ -113,11 +152,7 @@ fn a_project_open_for_reading_is_not_written() {
     let mut t = session(&base, PortKind::Cli, "export", Some(("root:work/p", OpenMode::Write)));
     assert_eq!(send(&mut t, GROUP, obj(&[("name", s("a"))])).outcome, Outcome::Committed);
     drop(t);
-    let files = || {
-        let mut names: Vec<_> = std::fs::read_dir(base.join("p")).unwrap().map(|f| f.unwrap().file_name()).collect();
-        names.sort();
-        names
-    };
+    let files = || contents(&base.join("p"));
     let left = files();
     let opened = send(&mut free, "project.open_project@1", obj(&[("source", s("root:work/p"))]));
     let Some(CValue::Obj(result)) = &opened.result else { panic!("{opened:?}") };

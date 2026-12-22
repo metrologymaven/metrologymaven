@@ -16,6 +16,7 @@ use fid_bus::error::{
 use fid_bus::handler::{EntityId, EntityRef, Event, SettingKey, StateView};
 use fid_bus::policy::fs::{resolve_folder, Roots};
 use fid_bus::principal::{Principal, PrincipalRef};
+use fid_bus::{append_outcome, AppendOutcome};
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue, Digest as CanonDigest, MAX_DEPTH};
 use fid_journal::append::{AppendRequest, Clock, Journal, JournalError};
 use fid_journal::checkpoint::{Checkpoint, Format as CheckpointFormat, Reason as CheckpointReason};
@@ -34,17 +35,16 @@ use fid_project::lifecycle::{
 use fid_project::{ContainerKind, Uuid};
 use fid_registry::{CommandDef, DefError};
 use fid_store::cas::{BlobStore, CasError, PutOpts};
+use fid_store::layout::Published;
 use fid_store::schema::SchemaError;
 use fid_store::{CopyTarget, OpenMode, Store, StoreError, TxnError, Value};
 use fid_types::{Determinism, Digest as StoreDigest, SideEffect};
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::fs;
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 const LIFECYCLE_SINCE: &str = "2026-11-23";
-const MAX_LABEL_LEN: usize = 256;
 const MAX_RECENT_PROJECTS: usize = 100;
 const MAX_PAYLOAD_BYTES: u64 = 16 * 1024 * 1024;
 const RECENT_FORMAT: &str = "fid-recent-projects/1";
@@ -69,11 +69,11 @@ fn store_digest(dig: CanonDigest) -> StoreDigest {
     StoreDigest::from_bytes(dig.0)
 }
 
-fn validate_label(label: &str) -> Result<(), BusError> {
-    if label.is_empty() || label.len() > MAX_LABEL_LEN || label.chars().any(|c| c.is_control()) {
-        return Err(BusError::Validation(ValidationReason::Label, d("invalid project label")));
-    }
-    Ok(())
+/// The rule of every label ([`fid_project::Label`]), also for the check of a dry run.
+pub fn validate_label(label: &str) -> Result<(), BusError> {
+    fid_project::Label::new(label)
+        .map(drop)
+        .map_err(|e| BusError::Validation(ValidationReason::Label, d(format!("project {e}"))))
 }
 
 /// Formats a Unix timestamp (seconds) as RFC 3339 UTC `YYYY-MM-DDTHH:MM:SSZ`.
@@ -112,7 +112,7 @@ fn path_like_prop(desc: &str) -> CValue {
 fn label_prop(desc: &str) -> CValue {
     obj([
         ("description", text(desc)),
-        ("maxLength", CValue::Num(MAX_LABEL_LEN as f64)),
+        ("maxLength", CValue::Num(fid_project::MAX_LABEL_CHARS as f64)),
         ("minLength", CValue::Num(1.0)),
         ("type", text("string")),
         ("x-untrusted", CValue::Bool(true)),
@@ -386,10 +386,12 @@ impl RecentProjects {
         Self::default()
     }
 
-    /// Records an open/create/save-as touch of `project`, keeping newest first and at most 100.
+    /// Records an open/create/save-as touch of `project`, keeping newest first and at most 100. The
+    /// row of the same folder is replaced. Another folder with the same project ID, which is a plain
+    /// copy of it, gets a row of its own.
     pub fn record(&mut self, handle: &str, project: Uuid, label: &str, last_opened_utc: String) {
         self.counter = self.counter.saturating_add(1);
-        self.entries.retain(|e| e.project != project);
+        self.entries.retain(|e| e.handle != handle);
         self.entries.push(RecentProject {
             handle: handle.to_owned(),
             project,
@@ -411,6 +413,14 @@ impl RecentProjects {
     /// Returns the recent projects sorted newest first, at most 100 (`REQ-006`).
     pub fn list(&self) -> &[RecentProject] {
         &self.entries
+    }
+
+    /// Records what `later` holds, oldest first: the touches of one command, on a list that others
+    /// may have written since.
+    pub fn merge(&mut self, later: &RecentProjects) {
+        for e in later.entries.iter().rev() {
+            self.record(&e.handle, e.project, &e.label, e.last_opened.clone());
+        }
     }
 
     /// Reads the wire form back ([`RecentProjects::to_value`]). Anything else than a list of this
@@ -482,6 +492,12 @@ fn store_error_to_bus(e: StoreError) -> BusError {
         StoreError::Io(ref io) if io.kind() == std::io::ErrorKind::NotFound => {
             BusError::NotFound(NotFoundReason::UnknownEntity, d(e))
         }
+        StoreError::Io(ref io)
+            if matches!(io.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem) =>
+        {
+            BusError::Precondition(PreconditionReason::False, d(format!("the folder cannot be written: {e}")))
+        }
+        StoreError::NetworkFsUnsupported => BusError::Precondition(PreconditionReason::False, d(e)),
         other => BusError::Internal(InternalReason::Storage, d(other)),
     }
 }
@@ -1061,7 +1077,7 @@ fn opt_str_param<'a>(params: &'a CValue, key: &str) -> Result<Option<&'a str>, B
     }
 }
 
-/// Runs `project.create_project@1` (`REQ-001`, `REQ-008`, `REQ-011`, `AC-1`).
+/// Runs `project.create_project@1` (`REQ-001`, `REQ-008`, `REQ-011`, `AC-1`) and opens what it made.
 pub fn create_project(
     principal: &Principal,
     roots: &Roots,
@@ -1071,14 +1087,40 @@ pub fn create_project(
     clock: Arc<dyn Clock>,
     manifests: Manifests,
 ) -> Result<(ProjectSession, CreateResult), BusError> {
+    let (made, published) = make_project(principal, roots, recent, params, source, Arc::clone(&clock), manifests)?;
+    let store = published.open().map_err(txn_error_to_bus)?;
+    let identity = read_store_identity(&store)?;
+    let session = ProjectSession {
+        store,
+        identity,
+        label: made.label.clone(),
+        handle: made.handle.clone(),
+        read_only: false,
+        branch: MAIN.to_owned(),
+        commit_lock: Mutex::new(()),
+        clock,
+        manifests,
+    };
+    Ok((session, made))
+}
+
+/// The work of `project.create_project@1`. The project appears at its target with both its first
+/// entries or not at all ([`Store::create_into`]), and this fails only if it did not appear.
+pub fn make_project(
+    principal: &Principal,
+    roots: &Roots,
+    recent: &mut RecentProjects,
+    params: &CValue,
+    source: &mut dyn ObservationSource,
+    clock: Arc<dyn Clock>,
+    manifests: Manifests,
+) -> Result<(CreateResult, Published), BusError> {
     let target_handle = req_str_param(params, "target")?;
     let label = req_str_param(params, "label")?;
     validate_label(label)?;
 
     let def = create_project_def().map_err(|e| BusError::Internal(InternalReason::InvariantViolated, d(e)))?;
-    let ft = resolve_folder(principal, &def, "target", target_handle, roots)?;
-    let created = ft.create_new()?;
-    let store = Store::create_at(&created).map_err(txn_error_to_bus)?;
+    let target = resolve_folder(principal, &def, "target", target_handle, roots)?.into_copy_target()?;
 
     let project_id = draw_uuid_v7(source)?;
     let namespace = draw_uuid_v4(source)?;
@@ -1086,18 +1128,18 @@ pub fn create_project(
         .map_err(|e| BusError::Internal(InternalReason::HandlerFailed, d(e)))?;
     let record_bytes = record.to_bytes();
     let record_digest = record.digest();
-    store
-        .blobs()
-        .put_bytes(&record_bytes, PutOpts::default())
-        .map_err(|e| BusError::Internal(InternalReason::Storage, d(e)))?;
 
     let j_prin = to_journal_principal(principal);
     let (s_salts, g_salts) = draw_shared_salts(j_prin.on_behalf_of.is_some())?;
     let sess_id = draw_uuid_v7(source)?.to_string();
 
-    let head = {
+    let first_entries = |store: &Store| -> Result<CanonDigest, BusError> {
+        store
+            .blobs()
+            .put_bytes(&record_bytes, PutOpts::default())
+            .map_err(|e| BusError::Internal(InternalReason::Storage, d(e)))?;
         let jr =
-            Journal::on_store_with_clock(&store, RECORD_STREAM, Arc::clone(&clock)).map_err(journal_error_to_bus)?;
+            Journal::on_store_with_clock(store, RECORD_STREAM, Arc::clone(&clock)).map_err(journal_error_to_bus)?;
         let s_draft = session_start(
             RECORD_STREAM,
             MAIN,
@@ -1143,31 +1185,38 @@ pub fn create_project(
         g_req.blobs = vec![record_digest];
         g_req.expected_prev = Some(s_hash);
         g_req.salts = Some(g_salts);
-        jr.append(g_req).map_err(journal_error_to_bus)?
+        let head = jr.append(g_req).map_err(journal_error_to_bus)?;
+        read_store_identity(store)?;
+        Ok(head)
     };
-
-    let identity = read_store_identity(&store)?;
+    let mut done: Option<Result<CanonDigest, BusError>> = None;
+    let published = Store::create_into(&target, |store| {
+        let entries = first_entries(store);
+        let failed = entries.is_err();
+        done = Some(entries);
+        if failed {
+            return Err(TxnError::Io(std::io::Error::other("the first entries were not written")));
+        }
+        Ok(())
+    });
+    let (head, published) = match (done, published) {
+        // The cause, not what the store makes of it.
+        (Some(Err(e)), _) => return Err(e),
+        (_, Err(e)) => return Err(txn_error_to_bus(e)),
+        (Some(Ok(head)), Ok(published)) => (head, published),
+        (None, Ok(_)) => {
+            return Err(BusError::Internal(InternalReason::InvariantViolated, d("a project without entries")))
+        }
+    };
     recent.record(target_handle, project_id, label, format_utc_rfc3339(clock.now().as_secs()));
-
-    let res = CreateResult {
+    let made = CreateResult {
         project: project_id,
         namespace,
         head,
         label: label.to_owned(),
         handle: target_handle.to_owned(),
     };
-    let session = ProjectSession {
-        store,
-        identity,
-        label: label.to_owned(),
-        handle: target_handle.to_owned(),
-        read_only: false,
-        branch: MAIN.to_owned(),
-        commit_lock: Mutex::new(()),
-        clock,
-        manifests,
-    };
-    Ok((session, res))
+    Ok((made, published))
 }
 
 /// Runs `project.open_project@1` (`REQ-002`, `REQ-012`, `AC-2`, `AC-8`).
@@ -1319,6 +1368,8 @@ pub fn save_project_as_with_hook(
         blobs: session.store.blobs(),
         append: &append,
         lock: Some(&session.commit_lock),
+        // The journal refuses every later append itself, and nothing else is remembered here.
+        unknown: &|| {},
         branch: &session.branch,
         clock: Arc::clone(&session.clock),
         manifests: session.manifests,
@@ -1342,6 +1393,9 @@ pub struct SaveSource<'a> {
     pub append: &'a dyn Fn(AppendRequest) -> Result<CanonDigest, JournalError>,
     /// The commit lock taken around the publish step. `None` if the caller holds it throughout.
     pub lock: Option<&'a Mutex<()>>,
+    /// Called if appending failed in a way that leaves open whether the entry is in the journal: the
+    /// caller must not go on with what it knows of the project.
+    pub unknown: &'a dyn Fn(),
     /// The branch of the call; only `main` is accepted.
     pub branch: &'a str,
     pub clock: Arc<dyn Clock>,
@@ -1406,10 +1460,10 @@ pub fn save_open_project_as(
     let clock = Arc::clone(&session.clock);
     let manifests = session.manifests;
     let bus_err: Mutex<Option<BusError>> = Mutex::new(None);
-    let published_path = copy_target.parent_path().join(copy_target.target_name());
     let appended: Mutex<Option<CanonDigest>> = Mutex::new(None);
+    let renamed = Cell::new(false);
 
-    let copy_res = session.store.copy_to(
+    let copy_res = session.store.copy_into(
         &copy_target,
         // Step 2: finish callback on the temporary copy store (appends S and G with source.head = H0).
         |copy_store| {
@@ -1505,6 +1559,7 @@ pub fn save_open_project_as(
                 }
                 return Err(TxnError::Store(StoreError::Io(std::io::Error::other("rename_failed"))));
             }
+            renamed.set(true);
 
             // Step 5: append source ProjectSavedAs decided against H0.
             let append_source = || -> Result<(), BusError> {
@@ -1543,44 +1598,59 @@ pub fn save_open_project_as(
                 let mut sa_req = AppendRequest::new(sa_draft);
                 sa_req.blobs = vec![sa_digest];
                 sa_req.expected_prev = Some(h0);
-                let hash = (session.append)(sa_req).map_err(journal_error_to_bus)?;
-                if let Ok(mut slot) = appended.lock() {
-                    *slot = Some(hash);
+                match (session.append)(sa_req) {
+                    Ok(hash) => {
+                        if let Ok(mut slot) = appended.lock() {
+                            *slot = Some(hash);
+                        }
+                        Ok(())
+                    }
+                    // The entry may be in the source's journal, and then it names the copy: keep it.
+                    Err(e) if append_outcome(&e) == AppendOutcome::Unknown => {
+                        (session.unknown)();
+                        if let Ok(mut slot) = bus_err.lock() {
+                            *slot = Some(BusError::Internal(
+                                InternalReason::Storage,
+                                d(format!(
+                                    "the copy {target_handle} is complete and was kept, but it is not known \
+                                     whether the source recorded it ({e}); open the source again and look \
+                                     for project.save_project_as in its journal"
+                                )),
+                            ));
+                        }
+                        Ok(())
+                    }
+                    Err(e) => Err(journal_error_to_bus(e)),
                 }
-                Ok(())
             };
 
-            if let Err(err) = append_source() {
-                let rb_msg = rollback_published(&published_path, target_handle);
+            // Nothing was appended, so the store takes the copy back.
+            append_source().map_err(|err| {
                 if let Ok(mut slot) = bus_err.lock() {
-                    *slot = Some(match rb_msg {
-                        Ok(()) => err,
-                        Err(why) => BusError::Internal(
-                            InternalReason::Storage,
-                            d(format!("source append failed ({err}) and rollback of {target_handle} failed: {why}")),
-                        ),
-                    });
+                    *slot = Some(err);
                 }
-                return Err(TxnError::Store(StoreError::Io(std::io::Error::other("source_append_failed"))));
-            }
-            Ok(())
+                TxnError::Store(StoreError::Io(std::io::Error::other("source_append_failed")))
+            })
         },
     );
 
-    if let Err(te) = copy_res {
-        if let Ok(mut slot) = bus_err.lock() {
-            if let Some(captured) = slot.take() {
-                return Err(captured);
-            }
+    let entry = appended.into_inner().ok().flatten();
+    let refused = bus_err.into_inner().ok().flatten();
+    let entry = match (entry, refused, copy_res) {
+        // With its entry in the source the save-as is done, whatever came after it.
+        (Some(entry), _, _) => entry,
+        // The source refused its entry and the store could not take the copy back: say both.
+        (None, Some(e), Err(te))
+            if renamed.get() && copy_target.parent_path().join(copy_target.target_name()).exists() =>
+        {
+            return Err(BusError::Internal(InternalReason::Storage, d(format!("{e}; {te}"))));
         }
-        return Err(txn_error_to_bus(te));
-    }
-
-    let entry = appended
-        .into_inner()
-        .ok()
-        .flatten()
-        .ok_or_else(|| BusError::Internal(InternalReason::InvariantViolated, d("save-as left no source entry")))?;
+        (None, Some(e), _) => return Err(e),
+        (None, None, Err(te)) => return Err(txn_error_to_bus(te)),
+        (None, None, Ok(_)) => {
+            return Err(BusError::Internal(InternalReason::InvariantViolated, d("save-as left no source entry")))
+        }
+    };
     let copy_label = label_override.map_or_else(|| read_project_label(session.store), str::to_owned);
     recent.record(target_handle, copy_id, &copy_label, format_utc_rfc3339(session.clock.now().as_secs()));
 
@@ -1592,14 +1662,4 @@ pub fn save_open_project_as(
         entry,
         target_handle: target_handle.to_owned(),
     })
-}
-
-fn rollback_published(published_path: &Path, target_handle: &str) -> Result<(), String> {
-    let Some(parent) = published_path.parent() else {
-        return Err(format!("no parent directory for {target_handle}"));
-    };
-    let rb_path = parent.join(".fid-copy-rollback");
-    fs::rename(published_path, &rb_path).map_err(|e| e.to_string())?;
-    fs::remove_dir_all(&rb_path).map_err(|e| e.to_string())?;
-    Ok(())
 }

@@ -218,3 +218,47 @@ fn the_templates_of_the_approved_folders_are_listed() {
     let id = std::fs::read_to_string(fixtures.join("expected_id.txt")).unwrap();
     assert_eq!(text(good, "id"), id.trim());
 }
+
+/// On a disk that is full, and in a folder that cannot be written, a creation says so and leaves
+/// nothing, and works under the same name as soon as there is room. The file systems are mounted in
+/// one namespace for all steps.
+#[test]
+fn a_creation_without_room_leaves_nothing() {
+    let pc = Computer::new("full");
+    let work = pc.base.join("work");
+    pc.approve(&[("work", "export", &work)]);
+    let script = r#"
+        mount --bind "$1/etc" /etc && mount -t tmpfs -o size=1m tmpfs "$1/work" || exit 90
+        create() { "$2" project create-project --target root:work/p --label P --json; echo "exit $?"; }
+        head -c 900k /dev/zero > "$1/work/filler"
+        create "$@"
+        ls -A "$1/work"
+        rm "$1/work/filler"
+        mount -o remount,ro "$1/work" && create "$@"
+        mount -o remount,rw,size=64m "$1/work"
+        ls -A "$1/work"
+        create "$@"
+        ls -A "$1/work"
+        "$2" journal verify-chain --project root:work/p --json; echo "exit $?"
+    "#;
+    let out = Command::new("unshare")
+        .args(pc.unshare)
+        .args(["sh", "-c", script, "sh"])
+        .arg(&pc.base)
+        .arg(env!("CARGO_BIN_EXE_fid"))
+        .env("HOME", pc.base.join("home"))
+        .env_remove("FID_PROJECT")
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let code = |line: &str| Envelope::decode(line.as_bytes()).unwrap().error.map(|e| e.code);
+    let [full, one, filler, read_only, four, made, zero, p, checked, zero_too] = lines[..] else {
+        panic!("{text}\n{}", String::from_utf8_lossy(&out.stderr))
+    };
+    assert_eq!((code(full), one, filler), (Some(ErrorCode::InternalError), "exit 1", "filler"));
+    assert_eq!((code(read_only), four), (Some(ErrorCode::PreconditionFailed), "exit 4"));
+    assert_eq!((code(made), zero, p), (None, "exit 0", "p"));
+    assert_eq!((code(checked), zero_too), (None, "exit 0"));
+}

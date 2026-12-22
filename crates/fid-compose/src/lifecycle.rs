@@ -18,7 +18,7 @@
 //! convenience: a file that cannot be read counts as an empty list, and a list that cannot be
 //! written does not undo or fail the command that has done its work.
 
-use fid_bus::error::{BusError, Detail, InternalReason, PolicyReason, ValidationReason};
+use fid_bus::error::{BusError, Detail, InternalReason, PolicyReason};
 use fid_bus::handler::{
     Event, EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet, StateView, ValidParams,
 };
@@ -36,10 +36,12 @@ use fid_project_cmd::template_pkg::{register_template_pkg, RootsSource, StaticRo
 use fid_registry::{CommandDef, DefError};
 use fid_store::Store;
 use std::fmt;
+use std::fs::TryLockError;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crate::compose::{invariant, WORKING_BRANCH};
 use crate::sources::{FreeParts, ProjectParts};
@@ -48,6 +50,8 @@ use crate::sources::{FreeParts, ProjectParts};
 pub const RECENT_FILE: &str = "recent-projects.json";
 /// Longest recent-projects file read: 100 entries of a handle, a label, an ID and a time.
 const MAX_RECENT_BYTES: u64 = 1024 * 1024;
+/// Longest wait for another process that writes the list.
+const MAX_RECENT_WAIT: Duration = Duration::from_secs(2);
 
 /// The project a bus is composed for, as close and save-as need it.
 #[derive(Clone)]
@@ -100,6 +104,30 @@ fn write_recent(path: &Path, recent: &RecentProjects) -> std::io::Result<()> {
         let _ = std::fs::remove_file(&temp);
     }
     written
+}
+
+/// Adds `touched` to the list in `path`. Reading and replacing are one step for all processes that
+/// do so, by a lock on a file beside the list, which itself is replaced and cannot carry the lock.
+fn add_recent(path: &Path, touched: &RecentProjects) -> std::io::Result<()> {
+    let dir = path.parent().ok_or_else(|| std::io::Error::other("no folder"))?;
+    std::fs::create_dir_all(dir)?;
+    let lock = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join(format!("{RECENT_FILE}.lock")))?;
+    // It is held for the time of one small write. A list is not worth waiting for longer than this.
+    let end = Instant::now() + MAX_RECENT_WAIT;
+    while let Err(e) = lock.try_lock() {
+        match e {
+            TryLockError::WouldBlock if Instant::now() < end => std::thread::sleep(Duration::from_millis(5)),
+            TryLockError::WouldBlock => return Err(std::io::Error::other("the list is in use")),
+            TryLockError::Error(e) => return Err(e),
+        }
+    }
+    let mut recent = read_recent(path);
+    recent.merge(touched);
+    write_recent(path, &recent)
 }
 
 // ------------------------------------------------------------------ handlers
@@ -164,10 +192,10 @@ impl Lifecycle {
         self.parts.recent.as_deref().map(read_recent).unwrap_or_default()
     }
 
-    /// Best effort: see the module documentation.
-    fn keep(&self, recent: &RecentProjects) {
+    /// Adds what a command touched to the list. Best effort: see the module documentation.
+    fn keep(&self, touched: &RecentProjects) {
         if let Some(path) = &self.parts.recent {
-            let _ = write_recent(path, recent);
+            let _ = add_recent(path, touched);
         }
     }
 
@@ -177,8 +205,8 @@ impl Lifecycle {
 
     /// The checks of a target that has to be new, without creating anything.
     fn check_target(&self, params: &CValue, ctx: &HandlerCtx) -> Result<(), BusError> {
-        if text(params, "label").is_some_and(|l| l.chars().any(char::is_control)) {
-            return Err(BusError::Validation(ValidationReason::Label, Detail::new("invalid project label")));
+        if let Some(label) = text(params, "label") {
+            life::validate_label(label)?;
         }
         let handle = text(params, "target").unwrap_or_default();
         resolve_folder(ctx.principal(), &self.def, "target", handle, &self.roots)?.into_copy_target().map(drop)
@@ -189,19 +217,18 @@ impl Lifecycle {
             self.check_target(params, ctx)?;
             return Ok(HandlerOutcome::events_only(Vec::new()));
         }
-        let mut recent = self.recent();
-        let (session, made) = life::create_project(
+        let mut touched = RecentProjects::new();
+        let (made, _) = life::make_project(
             ctx.principal(),
             &self.roots,
-            &mut recent,
+            &mut touched,
             params,
             &mut SystemSource,
             Arc::new(SystemClock),
             self.manifests()?,
         )?;
         caps.set_committed(made.head);
-        drop(session);
-        self.keep(&recent);
+        self.keep(&touched);
         let record = IdentityRecord::create(made.project, made.namespace).map_err(failed)?;
         Ok(HandlerOutcome::with_result(vec![event(PROJECT_IDENTIFIED, record.to_value())?], Some(made.to_value())))
     }
@@ -212,18 +239,18 @@ impl Lifecycle {
             resolve_folder(ctx.principal(), &self.def, "source", handle, &self.roots)?.open_project()?;
             return Ok(HandlerOutcome::events_only(Vec::new()));
         }
-        let mut recent = self.recent();
+        let mut touched = RecentProjects::new();
         let (session, opened) = life::open_project(
             ctx.principal(),
             &self.roots,
-            &mut recent,
+            &mut touched,
             params,
             &mut SystemSource,
             Arc::new(SystemClock),
             self.manifests()?,
         )?;
         drop(session);
-        self.keep(&recent);
+        self.keep(&touched);
         Ok(HandlerOutcome::with_result(Vec::new(), Some(opened.to_value())))
     }
 
@@ -264,23 +291,24 @@ impl Lifecycle {
             append: &append,
             // The bus holds its commit lock around this handler.
             lock: None,
+            unknown: &|| caps.set_append_unknown(),
             // And runs it for a call on `main` only.
             branch: WORKING_BRANCH,
             clock: Arc::new(SystemClock),
             manifests: self.manifests()?,
         };
-        let mut recent = self.recent();
+        let mut touched = RecentProjects::new();
         let saved = life::save_open_project_as(
             &source,
             ctx.principal(),
             &self.roots,
-            &mut recent,
+            &mut touched,
             params,
             &mut SystemSource,
             &|| {},
         )?;
         caps.set_committed(saved.entry);
-        self.keep(&recent);
+        self.keep(&touched);
         let from = SourceRef { project: saved.source_project, head: saved.source_head };
         let copy = IdentityRecord::copy(saved.project, saved.namespace, from).map_err(failed)?;
         let there = SavedAsRecord::new(saved.source_project, saved.project, saved.source_head).map_err(failed)?;

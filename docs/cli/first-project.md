@@ -62,7 +62,7 @@ fid journal redo
 fid journal verify-chain
 ```
 
-Undo adds an entry to the journal and deletes none. It does not undo the creation of the project.
+Undo adds an entry to the journal and deletes none. It does not undo the creation of the project, and it does not go back past a `save-project-as` of the project: what you did before the copy stays.
 
 ## 5. Open, copy and close
 
@@ -76,3 +76,5 @@ fid project list-projects
 `open-project` checks the project and shows what it is. It does not change which project the next command uses: `FID_PROJECT` and `--project` do. Every command opens the project and closes it again, so `close-project` is only needed to add a checkpoint before you copy or archive the folder.
 
 `list-projects` shows the projects that you created, opened or copied on this computer, the latest first.
+
+A new project and a copy go into a folder of their own. `fid` refuses a target inside another project.

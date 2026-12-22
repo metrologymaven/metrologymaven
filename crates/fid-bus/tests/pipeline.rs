@@ -6,7 +6,7 @@
 //! Commits go to a real `fid_journal::Journal`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use fid_bus::error::{BusError, Detail, PreconditionReason};
+use fid_bus::error::{BusError, Detail, InternalReason, PreconditionReason};
 use fid_bus::handler::{EntityId, EntityRef, Event, EventType, Handler, HandlerCtx, HandlerError, HandlerSet};
 use fid_bus::handler::{SettingKey, StateView, ValidParams};
 use fid_bus::pipeline::{AppendFailure, AppendOutcome};
@@ -3182,6 +3182,10 @@ impl Handler for OwnEntry {
     ) -> Result<fid_bus::handler::HandlerOutcome, HandlerError> {
         self.0.fetch_add(1, Ordering::SeqCst);
         let p = obj(params.value());
+        if !caps.dry_run() && st(p, "target") == "unknown" {
+            caps.set_append_unknown();
+            return Err(BusError::Internal(InternalReason::Storage, Detail::new("no answer")).into());
+        }
         if !caps.dry_run() && st(p, "target") != "silent" {
             caps.set_committed(OWN);
         }
@@ -3250,4 +3254,13 @@ fn only_the_listed_commands_append_their_own_entry() {
     assert_err(h.run("gui", &inv(ids[1], "a", 1)), "policy", "bad_root");
     assert_eq!(h.calls.load(Ordering::SeqCst), 0);
     assert_eq!(done(h.run("gui", &inv(ids[0], "a", 1)).unwrap()).1, Some(OWN));
+
+    // An append whose outcome the handler does not know poisons the bus, as the bus's own would. No
+    // other command can do that.
+    let h = bus_on("own-entry-unknown", MAIN);
+    assert_err(h.run("gui", &inv(ids[2], "unknown", 1)), "internal", "storage");
+    assert!(!h.bus.is_poisoned());
+    assert_err(h.run("gui", &inv(ids[1], "unknown", 1)), "internal", "storage");
+    assert!(h.bus.is_poisoned());
+    assert_err(h.run("gui", &inv(ids[2], "silent", 1)), "internal", "invariant_violated");
 }

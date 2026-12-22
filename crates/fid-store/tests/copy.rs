@@ -6,7 +6,7 @@
 //! timed kills of `fid-crash`; every step boundary of the copy is reachable that way.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use fid_store::layout::{set_copy_hook, CopyStep, COPY_PREFIX, DB_FILE};
+use fid_store::layout::{set_copy_fault, set_copy_hook, CopyStep, COPY_PREFIX, DB_FILE};
 use fid_store::{CopyTarget, FolderId, OpenMode, Store, StoreError, TxnError, Value, VerifiedFolder};
 use fid_types::Digest;
 use sha2::{Digest as _, Sha256};
@@ -442,6 +442,81 @@ fn publish_refusal_and_failure_leave_nothing() {
         .unwrap_err();
     assert_eq!(code(&e), "io");
     assert!(!out.join("p_copy").exists() && temps(&out).is_empty());
+}
+
+/// Fails step `at`; the steps that were reached go to the returned log.
+fn fail_at(at: CopyStep, with: fn() -> StoreError) -> Rc<RefCell<Vec<CopyStep>>> {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let sink = log.clone();
+    set_copy_fault(Some(Box::new(move |s| {
+        sink.borrow_mut().push(s);
+        (s == at).then(with)
+    })));
+    log
+}
+
+fn full() -> StoreError {
+    StoreError::Io(std::io::Error::from(std::io::ErrorKind::StorageFull))
+}
+
+/// REQ-013, and the same for a new project: whatever step fails, nothing is at the target and no
+/// temporary folder is left, so that the same call works as soon as the cause is gone.
+#[test]
+fn a_failure_at_any_step_leaves_nothing() {
+    use CopyStep::*;
+    let t = TempDir::new("fault");
+    let store = source(&t.0, 2, 3, 0);
+    let before = entries(&store);
+    let out = t.0.join("out");
+    std::fs::create_dir(&out).unwrap();
+    let of_both = [TempLocked, Opened, Finished, Closed, Synced, BeforeRename, Renamed, IdentityChecked];
+    for (creates, steps) in [(true, &of_both[..]), (false, &of_both[..]), (false, &[DatabaseCopied, BlobCopied])] {
+        for step in steps {
+            let run = || {
+                let target = Target::new(&out, "p_new");
+                if creates {
+                    Store::create_into(&target, |new| {
+                        commit_entry(new, 1, &[b"first".to_vec()]);
+                        Ok(())
+                    })
+                } else {
+                    store.copy_into(&target, |_| Ok(()), plain_publish)
+                }
+            };
+            let log = fail_at(*step, full);
+            let e = run().unwrap_err();
+            set_copy_fault(None);
+            assert_eq!(code(&e), "io", "{step:?}");
+            assert_eq!(log.borrow().last(), Some(step), "a step ran after the one that failed");
+            assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0, "{step:?}");
+            let made = run().unwrap().open().unwrap();
+            assert_eq!(entries(&made).len(), if creates { 1 } else { before.len() }, "{step:?}");
+            drop(made);
+            std::fs::remove_dir_all(out.join("p_new")).unwrap();
+        }
+    }
+    assert_eq!(entries(&store), before);
+}
+
+/// A new project does not take the place of anything, and `finish` can still refuse it.
+#[test]
+fn a_new_project_replaces_nothing() {
+    let t = TempDir::new("new");
+    let taken = t.0.join("taken");
+    std::fs::create_dir(&taken).unwrap();
+    let e = Store::create_into(&Target::new(&t.0, "taken"), |_| Ok(())).unwrap_err();
+    assert_eq!(code(&e), "not_empty");
+    // The target appears while the project is being made.
+    let e = Store::create_into(&Target::new(&t.0, "late"), |_| {
+        std::fs::create_dir(t.0.join("late")).unwrap();
+        std::fs::write(t.0.join("late/mine"), b"x").unwrap();
+        Ok(())
+    });
+    assert_eq!(code(&e.unwrap_err()), "not_empty");
+    assert_eq!(std::fs::read(t.0.join("late/mine")).unwrap(), b"x");
+    let e = Store::create_into(&Target::new(&t.0, "p"), |_| Err(TxnError::Io(std::io::Error::other("no"))));
+    assert_eq!(code(&e.unwrap_err()), "io");
+    assert!(!t.0.join("p").exists() && temps(&t.0).is_empty());
 }
 
 /// REQ-011: a folder whose identity is not the verified one is refused (`outside_root`), when

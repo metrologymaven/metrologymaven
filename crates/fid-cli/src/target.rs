@@ -208,7 +208,10 @@ impl OpenError {
                     None => ("another process".to_owned(), CValue::Null),
                 };
                 let m = format!("the project is open for writing in {who}; nothing was run");
-                let d = details([("cli_error", text("locked")), ("holder", named)]);
+                // The reason of the bus for the same refusal by `project.open_project@1`, so that a script
+                // has one name to look for.
+                let reason = ("bus_reason", text("project_locked"));
+                let d = details([reason, ("cli_error", text("locked")), ("holder", named)]);
                 Envelope::failed(id, ErrorCode::Conflict, &m, d)
             }
             OpenError::Store { code, detail } => {

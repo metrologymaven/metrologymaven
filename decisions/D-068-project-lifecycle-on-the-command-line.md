@@ -40,6 +40,10 @@ Under [D-052](D-052-autonomous-zero-human-bottlenecks.md), adopt the third optio
 4. `create_project` and `open_project` release the project before they answer. In the `fid` program the open project is the one that `--project` or `FID_PROJECT` names. A lasting session belongs to the host that keeps one, such as the app.
 5. The list of recent projects is `recent-projects.json` beside the user's `settings.json`. A damaged list counts as empty, and a list that cannot be written does not fail a command that has done its work.
 6. The creation of the project cannot be undone. Undo stops there with `precondition/not_undoable`.
+7. A new project is built in a temporary folder beside the target and renamed without replacing anything, as a copy is (`Store::create_into`). A creation that fails leaves no folder.
+8. A target inside another project is refused for both commands with `policy/bad_handle`. A folder that the store does not know makes every later copy of the outer project fail.
+9. If the source's journal cannot say whether the entry of a save-as was written, the copy stays, the error says so and the bus is poisoned, as after its own append of unknown outcome. If the entry is known to be written, the command succeeds.
+10. The recent projects have one row per folder, not per project ID, so that a plain copy of a folder does not hide the original.
 
 Approved folders stay a machine setting that only an administrator changes. This decision adds no way around that. The refusal without any approved folder names the setting, its file and [the guide](../docs/cli/first-project.md).
 

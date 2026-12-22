@@ -256,7 +256,8 @@ fn storage(e: &io::Error) -> BusError {
 }
 
 /// Maps a failed file-system call: a capability escape is `outside_root`, a missing file
-/// `precondition/false`, an existing one `would_overwrite`, anything else `internal/storage`.
+/// or one without permission `precondition/false`, an existing one `would_overwrite`, anything else
+/// `internal/storage`.
 fn io_refusal(e: &io::Error) -> BusError {
     if is_escape(e) {
         return outside("the path leads outside its approved root");
@@ -265,6 +266,8 @@ fn io_refusal(e: &io::Error) -> BusError {
         missing("the file or its folder does not exist")
     } else if e.kind() == io::ErrorKind::AlreadyExists {
         policy(PolicyReason::WouldOverwrite, "the target already exists; write_root never overwrites")
+    } else if matches!(e.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem) {
+        missing("the operating system does not permit this in that folder")
     } else {
         storage(e)
     }
@@ -1716,6 +1719,29 @@ fn canonical_below(canon: &Path, rel: &Path, root_key: &[KeyPart]) -> Result<Pat
     }
 }
 
+/// Whether `folder` is a project: its `format` file starts with the layout tag, as
+/// [`FolderTarget::open_project`] requires. What cannot be looked at counts as one.
+fn holds_project(folder: &Path) -> bool {
+    let file = folder.join(FORMAT_FILE);
+    match std::fs::symlink_metadata(&file) {
+        Ok(m) if m.is_file() => {}
+        Ok(_) => return false,
+        Err(e) => return !matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory),
+    }
+    let mut head = Vec::new();
+    let read = File::open(&file).and_then(|f| f.take(FORMAT_TAG.len() as u64).read_to_end(&mut head));
+    read.is_err() || head == FORMAT_TAG.as_bytes()
+}
+
+/// Refuses a new folder below `parent` if that is, or lies in, a project (`bad_handle`). A project
+/// holds only what the store puts there, and one with anything else in it can no longer be copied.
+fn refuse_inside_project(parent: &Path) -> Result<(), BusError> {
+    if parent.ancestors().any(holds_project) {
+        return Err(bad_handle("the target is inside a project; choose a folder that is not part of one"));
+    }
+    Ok(())
+}
+
 /// The parameter must be a top-level `path_like` property without `x-extensions`: a folder has
 /// no extension (Design, "Folder targets").
 fn folder_param(def: &CommandDef, param: &str) -> Result<(), BusError> {
@@ -1744,7 +1770,8 @@ fn folder_param(def: &CommandDef, param: &str) -> Result<(), BusError> {
 /// link followed out of the root and no extension rule. A `write_root` command resolves a
 /// folder to create or a copy target in an export root; a `read_root` command resolves an
 /// existing project folder, for [`FolderTarget::open_project`], in an import root (read-only,
-/// REQ-011) or an export root. A segment starting `.fid-copy-` is `bad_handle`. A folder that
+/// REQ-011) or an export root. A segment starting `.fid-copy-` is `bad_handle`, and so is a new
+/// folder inside a project. A folder that
 /// is read without being a project is resolved with [`resolve_read_folder`].
 ///
 /// Errors: `policy` with reason `raw_path_refused`, `bad_handle`, `bad_root`, `outside_root` or
@@ -1856,6 +1883,10 @@ fn resolve_folder_for(
         let dir = Dir::open_ambient_dir(&canon, cap_std::ambient_authority()).map_err(|e| io_refusal(&e))?;
         (dir, canon, root_key, PathBuf::from(name), None, None)
     };
+    if folder_use == FolderUse::Write {
+        let below = rel.parent().map_or_else(|| canon.clone(), |p| canon.join(p));
+        refuse_inside_project(&std::fs::canonicalize(below).map_err(|e| io_refusal(&e))?)?;
+    }
     match (folder_use, entry_state(&dir, &rel)?) {
         (FolderUse::Write, Some(_)) => {
             return Err(policy(PolicyReason::WouldOverwrite, "the target already exists; write_root never overwrites"))

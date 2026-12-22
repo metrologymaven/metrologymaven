@@ -577,6 +577,7 @@ pub struct ExecCaps<'a, 's> {
     net_permit: Option<&'a NetPermit<'s>>,
     handshake_permit: Option<&'a HandshakePermit<'s>>,
     committed: Cell<Option<Digest>>,
+    unknown: Cell<bool>,
 }
 
 impl<'a, 's> ExecCaps<'a, 's> {
@@ -585,7 +586,7 @@ impl<'a, 's> ExecCaps<'a, 's> {
         net_permit: Option<&'a NetPermit<'s>>,
         handshake_permit: Option<&'a HandshakePermit<'s>>,
     ) -> Self {
-        ExecCaps { dry_run, net_permit, handshake_permit, committed: Cell::new(None) }
+        ExecCaps { dry_run, net_permit, handshake_permit, committed: Cell::new(None), unknown: Cell::new(false) }
     }
 
     /// True when the invocation is a dry run (`REQ-008`, `REQ-011`, `REQ-012`). Then a handler
@@ -617,6 +618,17 @@ impl<'a, 's> ExecCaps<'a, 's> {
 
     pub(crate) fn committed(&self) -> Option<Digest> {
         self.committed.get()
+    }
+
+    /// Reports that the handler of one of [`OWN_ENTRY_COMMANDS`] cannot tell whether its append went
+    /// through ([`crate::AppendOutcome::Unknown`]). The bus is then poisoned, as after a commit of its
+    /// own that ended so.
+    pub fn set_append_unknown(&self) {
+        self.unknown.set(true);
+    }
+
+    pub(crate) fn append_unknown(&self) -> bool {
+        self.unknown.get()
     }
 }
 

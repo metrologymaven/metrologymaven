@@ -19,6 +19,7 @@ use fid_journal::EntryTime;
 use fid_registry::{CommandDef, Network};
 use fid_store::cas::BlobStore;
 use fid_types::SideEffect;
+use std::cell::Cell;
 use std::fmt;
 use std::sync::Arc;
 
@@ -163,6 +164,8 @@ pub(crate) fn execute_egress_send(
 /// - `R0 && Network::Device` with non-empty configured hosts: issues one
 ///   [`crate::policy::egress::HandshakePermit`];
 /// - all other classes: zero permits.
+///
+/// `append_unknown` gets what the handler reported by [`ExecCaps::set_append_unknown`].
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_stage_with_permits<'s>(
     handlers: &'s HandlerSet,
@@ -173,6 +176,7 @@ pub(crate) fn run_stage_with_permits<'s>(
     ctx: &HandlerCtx,
     dry_run: bool,
     handshake_hosts: Option<&dyn HandshakeHostsSource>,
+    append_unknown: &Cell<bool>,
 ) -> Result<Ran<'s>, BusError> {
     if dry_run {
         let caps = ExecCaps::new(true, None, None);
@@ -196,7 +200,9 @@ pub(crate) fn run_stage_with_permits<'s>(
         }
     }
     let caps = ExecCaps::new(false, None, None);
-    run_stage_extended(handlers, id, view, params, ctx, &caps)
+    let ran = run_stage_extended(handlers, id, view, params, ctx, &caps);
+    append_unknown.set(caps.append_unknown());
+    ran
 }
 
 /// Runs Stage 6 for an owned `Arc<dyn Handler>` inside a background job worker thread with
