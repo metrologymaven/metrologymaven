@@ -21,8 +21,9 @@ If the terminal does not know `fid`, open a new one. On Linux and macOS, `~/.loc
 ## 2. Allow two folders (once, as administrator)
 
 `fid` reads and writes only in folders that an administrator of the computer has allowed. Make a folder for this
-work, and in it the folders `projects` and `incoming`. Then an administrator saves this text in the settings file,
-with the path of your folder in place of `<folder>`:
+work, and in it the folders `projects` and `incoming`. Do that with your own account, for example in your user folder,
+so that you may write there. Only the settings file needs an administrator, who saves this text in it, with the path of
+your folder in place of `<folder>`:
 
 ```json settings
 {
@@ -47,6 +48,12 @@ Windows until the next version.
 
 Write the path with `/`, on Windows too: `C:/Users/ada/metrology/projects`. If the file is there already, add the two
 lines to its list. No `fid` command can change this list.
+
+If the administrator makes the folder, you need the right to write in it. A new folder directly on drive `C:` normally
+gives that to everybody with an account on the computer. On Linux and macOS the administrator has to give the folder to
+you: `sudo chown -R <your name> <folder>`.
+
+After this step nothing here needs an administrator.
 
 `fid` writes to an `export` folder and only reads from an `import` folder. From now on `root:work/` means the first
 one and `root:in/` the second.
