@@ -281,6 +281,44 @@ fn imported_results_become_a_pdf_and_an_html_report() {
     assert_eq!(names.len(), 7, "{names:?}");
 }
 
+/// The deviation summary of the same file: how many results have which outcome, and none is listed as
+/// nonconforming, because nothing was decided.
+#[test]
+fn a_deviation_summary_counts_what_was_not_decided() {
+    let pc = Computer::new("summary-report");
+    results_file(&pc);
+    let import = ["import", "results-csv", "--source", "root:in/results.csv", "--map", "root:in/map.json"];
+    let from = ["--source-software", "Shop CMM", "--source-version", "4.2", "--create-missing", "true"];
+    pc.done(&[&import[..], &from].concat());
+    let made = pc.done(&["report", "apply-template", "--template", "tmpl:deviation-summary", "--title", "Housing"]);
+    let report = text(&made, &["report_id"]);
+    for (command, name) in [("export-pdf", "s.pdf"), ("export-html", "s.html"), ("export-spreadsheet", "s.xlsx")] {
+        pc.done(&["report", command, "--resolved", &report, "--root", "root:out", "--name", name]);
+    }
+    pc.done(&["report", "export-csv", "--resolved", &report, "--root", "root:out", "--base", "s"]);
+    let file = |name: &str| std::fs::read(pc.base.join("out").join(name)).unwrap();
+    let html = html_texts(&String::from_utf8(file("s.html")).unwrap()).join(" ");
+    for shown in [pdf_words(&file("s.pdf")), html] {
+        for fact in [
+            "Outcome Counts",
+            "nonconforms 0",
+            "indeterminate 0",
+            "Nonconforming Characteristics",
+            "No result was decided as nonconforming. That does not mean that every result conforms",
+            "Uncertainty: not evaluated.",
+        ] {
+            assert!(shown.contains(fact), "{fact}: {shown}");
+        }
+        let undecided = shown.split("not decidable (label_only)").nth(1).unwrap();
+        let count = undecided.split_whitespace().find(|word| word.bytes().all(|b| b.is_ascii_digit()));
+        assert_eq!(count, Some("3"), "{shown}");
+    }
+    let csv = String::from_utf8(file("s-01.csv")).unwrap();
+    let lines: Vec<_> = csv.lines().collect();
+    assert_eq!(lines[1..4], ["conforms,0,", "nonconforms,0,", "indeterminate,0,"], "{csv}");
+    assert!(lines[4].starts_with("not decidable (label_only),3,"), "{csv}");
+}
+
 /// The deviations of three points from a flat scan are their heights over it.
 #[test]
 fn a_scan_comparison_is_in_the_report() {

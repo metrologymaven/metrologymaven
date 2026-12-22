@@ -95,6 +95,10 @@ pub const STARTER_LABELS: &[(&str, &str)] = &[
     ("rpt.starter.col.stage_measured", "Stage Measured"),
     ("rpt.starter.deviation_summary.heading", "Deviation Summary"),
     ("rpt.starter.deviation_summary.nonconforming_heading", "Nonconforming Characteristics"),
+    (
+        "rpt.starter.deviation_summary.none_nonconforming",
+        "No result was decided as nonconforming. That does not mean that every result conforms: the outcome counts show how many were decided.",
+    ),
     ("rpt.starter.deviation_summary.outcomes_heading", "Outcome Counts"),
     ("rpt.starter.deviation_summary.title", "Deviation Summary"),
     ("rpt.starter.multistage_table.heading", "Multi-Stage Comparison"),

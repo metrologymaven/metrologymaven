@@ -83,7 +83,7 @@ Texts, headers, footers and tables are laid out. Open before this node counts as
 - Images, views, drawings, charts and form fields are refused. They need a `Measure` per kind from `RPT.OUTPUT.PDF.DRAW` and `.CHART`.
 - Tables by run or element, and template tables without a repeated row, are refused, as in `RPT.OUTPUT.SHEET.CELL`.
 - Blocks with a designer frame are placed at it (REQ-002). A text without values that is higher than its frame is clipped with a warning. A table, or a text with a value, is refused.
-- The type and other columns of characteristics are missing in the resolved report. Reports made before 2026-12-13 have no limits either, which a note says if the template asks for them. The first table of `deviation-summary`, which counts outcomes, is refused.
+- The type and other columns of characteristics are missing in the resolved report. Reports made before 2026-12-13 have no limits either, which a note says if the template asks for them.
 - The warnings of the report itself are not on its pages. The caller has them.
 - The table of a column group does not say which stage a number stands for: a group with many columns is split into several tables, and each counts from 1. The IDs tell.
 - Without a report ID the generator leaves headers and footers empty.

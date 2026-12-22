@@ -107,7 +107,7 @@ pub fn read(block: &str, kind: &str, payload: &CValue, report: &str) -> Result<C
 
 fn text_block(payload: &Object, report: &str) -> Result<Content, Refusal> {
     let Some(runs) = payload.get("runs") else {
-        let heading = optional_text(payload, "key").is_some_and(|key| key.ends_with(".heading"));
+        let heading = optional_text(payload, "key").is_some_and(|key| key.ends_with("heading"));
         return Ok(Content::Text {
             parts: vec![Part::Text(text(payload, "text")?.to_owned())],
             heading,

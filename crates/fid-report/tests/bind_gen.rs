@@ -20,10 +20,12 @@ use fid_report::doc::{
     MemoryBackend, RemoveBlock, ReportId, Text, Untrusted,
 };
 use fid_report::fmt::{Catalog, DefaultDecimals};
-use fid_report::tmpl::starter::{resolve_starter_name, MULTISTAGE_TABLE_ID, MULTISTAGE_TABLE_NAME, STARTERS};
+use fid_report::tmpl::starter::{
+    resolve_starter_name, DEVIATION_SUMMARY_NAME, MULTISTAGE_TABLE_ID, MULTISTAGE_TABLE_NAME, STARTERS,
+};
 use fid_report::tmpl::ver::{apply_template, ApplyTemplate, BuiltinRegistry, Env, MemoryTemplateBackend};
 use fid_types::Digest;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -695,7 +697,10 @@ fn bracket_changed(
         custom_locales: BTreeMap::new(),
         scratch: &mut MemoryScratch::new(),
     };
-    let mut args = vec!["--template", MULTISTAGE_TABLE_NAME, "--head", &head, "--json"];
+    let mut args = vec!["--head", &head, "--json"];
+    if !further.contains(&"--template") {
+        args.extend(["--template", MULTISTAGE_TABLE_NAME]);
+    }
     args.extend(further);
     invoke_generate_cli(&args, &mut env).map(|(report, _)| report).map_err(|e| format!("{e:?}"))
 }
@@ -806,6 +811,72 @@ fn rows_have_the_limits_of_their_characteristic() {
             "C01" => assert_eq!([text("lower"), text("upper")], ["10.985 mm", "11.015 mm"]),
             "C02" => assert_eq!([text("lower"), text("upper")], ["-", "1000.000 mm"]),
             _ => assert_eq!(limits, &CValue::Null),
+        }
+    }
+}
+
+/// The deviation summary counts the results of the journal by their outcome and stage, and lists what does not
+/// conform. If there is nothing to list, it says so and points at the counts.
+#[test]
+fn the_deviation_summary_counts_outcomes_and_lists_what_does_not_conform() {
+    // C02 gets an upper limit of 1 mm, which its values exceed, and its results that conform turn around.
+    let turned = |text: String| match text.contains(r#""measurand":"bracket C02"#) {
+        true => text.replace(r#""outcome":"CONFORMS""#, r#""outcome":"NONCONFORMS""#),
+        false => text,
+    };
+    let same = |text: String| text;
+    let words = ["conforms", "nonconforms", "indeterminate", "not decidable"];
+    let wire = ["CONFORMS", "NONCONFORMS", "INDETERMINATE", "NOT_DECIDABLE"];
+    for (change, listed) in [(&same as &dyn Fn(String) -> String, false), (&turned, true)] {
+        let limits = |name: &str| match listed && name == "C02" {
+            true => r#","limits":{"lower":null,"unit":"si","upper":"0.001"}"#.to_owned(),
+            false => String::new(),
+        };
+        let report = bracket_changed(&limits, change, &["--template", DEVIATION_SUMMARY_NAME]).unwrap();
+        let blocks: Vec<_> = report.pages.iter().flat_map(|p| &p.blocks).collect();
+        let kinds: Vec<_> = blocks.iter().map(|b| b.kind.as_str()).collect();
+        assert_eq!(kinds, ["text", "text", "table", "text", if listed { "table" } else { "text" }]);
+        assert_eq!(st(&blocks[1].payload, "text"), "Outcome Counts");
+        assert_eq!(st(&blocks[3].payload, "text"), "Nonconforming Characteristics");
+        let ids: BTreeSet<_> = blocks.iter().map(|b| b.id).collect();
+        assert_eq!(ids.len(), blocks.len());
+
+        // The same counts straight from the journal, for the results that the model has.
+        let (_, model) = bracket_model();
+        let stages: Vec<_> = model.stages.iter().filter(|s| !s.removed).collect();
+        let mut expected = vec![vec![0usize; stages.len()]; wire.len()];
+        for e in arr(get(&rpt_fixture("bracket_3stage/journal.json"), "entries")) {
+            let Some(item) = model.results.iter().find(|r| matches!(get(e, "id"), CValue::Str(id) if uuid(id) == r.id))
+            else {
+                continue;
+            };
+            let record = parse(change(st(e, "text").to_owned()).as_bytes()).unwrap();
+            let outcome = st(get(&record, "decision"), "outcome");
+            let place = wire.iter().position(|w| *w == outcome).unwrap();
+            expected[place][stages.iter().position(|s| s.id == item.stage).unwrap()] += 1;
+        }
+        let counts = &blocks[2].payload;
+        assert_eq!(arr(get(counts, "header")).len(), 1 + stages.len());
+        let mut found = vec![vec![0usize; stages.len()]; wire.len()];
+        for row in arr(get(counts, "rows")) {
+            let cells = arr(row);
+            let shown = get(&cells[0], "outcome");
+            let word = st(shown, "text");
+            let place = words.iter().position(|w| word == *w || word.starts_with(&format!("{w} ("))).unwrap();
+            for (sum, cell) in found[place].iter_mut().zip(&cells[1..]) {
+                *sum += st(cell, "text").parse::<usize>().unwrap();
+            }
+            if word == "conforms" {
+                assert!(format!("{shown:?}").contains("dr:simple-acceptance@1"), "{shown:?}");
+            }
+        }
+        assert_eq!(found, expected);
+        assert_eq!(expected.iter().flatten().sum::<usize>(), 150);
+        if listed {
+            let rows = arr(get(&blocks[4].payload, "rows"));
+            assert_eq!(rows.iter().map(|r| st(r, "name")).collect::<Vec<_>>(), ["C02"]);
+        } else {
+            assert!(st(&blocks[4].payload, "text").starts_with("No result was decided as nonconforming."));
         }
     }
 }

@@ -1977,12 +1977,31 @@ fn generate_from_template(
                         warnings,
                         observed_kernel_version,
                     )?;
+                    let of_starter = |key: &str| match src_payload {
+                        CValue::Obj(o) if o.contains_key("starter_id") => match o.get(key) {
+                            Some(CValue::Str(s)) => Some(s.as_str()),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if let Some(key) = of_starter("heading_key") {
+                        out_blocks.push(label_block(&table_block_id, "heading", key)?);
+                    }
+                    if of_starter("section") == Some("nonconforming_rows") && row_indices.is_empty() {
+                        // An empty table would not say why it is empty.
+                        out_blocks.push(label_block(&table_block_id, "none", NONE_NONCONFORMING)?);
+                        continue;
+                    }
+                    let payload = match of_starter("section") {
+                        Some("outcome_counts") => outcome_counts(&table_payload, fmt_ctx.catalog)?,
+                        _ => table_payload,
+                    };
                     out_blocks.push(GeneratedBlock {
                         id: table_block_id,
                         kind: kind.clone(),
                         kind_version,
                         frame: None,
-                        payload: table_payload,
+                        payload,
                     });
                 }
                 Role::Row => {
@@ -1994,6 +2013,107 @@ fn generate_from_template(
         pages.push(ResolvedPage { id: pid, blocks: out_blocks });
     }
     Ok(pages)
+}
+
+/// The text of a starter that stands in place of a list of nonconforming characteristics without rows.
+const NONE_NONCONFORMING: &str = "rpt.starter.deviation_summary.none_nonconforming";
+
+/// A text of the starters that belongs to the table block `table`.
+fn label_block(table: &Uuid, name: &str, key: &str) -> Result<GeneratedBlock, GenError> {
+    Ok(GeneratedBlock {
+        id: fid_project::uuid_v5(table, name.as_bytes()),
+        kind: BlockKindId::new("text").ok_or(GenError::StoreInvalid("text kind"))?,
+        kind_version: 1,
+        frame: None,
+        payload: obj([
+            ("key", CValue::Str(key.to_owned())),
+            ("schema", CValue::Str("resolved_text@1".to_owned())),
+            ("text", CValue::Str(starter_lookup_label(key).unwrap_or(key).to_owned())),
+        ]),
+    })
+}
+
+/// The results of the resolved `table` counted by their outcome, with one column for each stage. The outcomes
+/// of a decision are always there, also with no result. "Not decidable" has a row for each reason. A
+/// characteristic without a result at a stage is counted as such, so every column has the same sum.
+///
+/// The labels and rules of the decisions stay with their outcome (REQ-RPT.MODEL.FMT-007).
+fn outcome_counts(table: &CValue, catalog: &Catalog) -> Result<CValue, GenError> {
+    let invalid = || GenError::StoreInvalid("table of outcomes");
+    let object = |v: &CValue| match v {
+        CValue::Obj(o) => Ok(o.clone()),
+        _ => Err(invalid()),
+    };
+    let items = |o: &BTreeMap<String, CValue>, key: &str| match o.get(key) {
+        Some(CValue::Arr(items)) => Ok(items.clone()),
+        _ => Err(invalid()),
+    };
+    let table = object(table)?;
+    let stages = items(&table, "stages")?;
+    let titles = items(&table, "columns")?;
+    let titles = titles.iter().map(|c| Ok(req_str(&object(c)?, "title")?.to_owned()));
+    let titles = titles.collect::<Result<Vec<String>, GenError>>()?;
+    let [outcome_title, count_title] = titles.as_slice() else { return Err(invalid()) };
+
+    let undecidable = catalog.text("report.outcome.not_decidable");
+    let decided = ["report.outcome.conforms", "report.outcome.nonconforms", "report.outcome.indeterminate"];
+    let decided = decided.map(|key| catalog.text(key));
+    // The place of the outcome, its text, and the counts and labels.
+    type Tally = (Vec<usize>, BTreeSet<String>);
+    let none = || (vec![0; stages.len()], BTreeSet::new());
+    let mut tallies: BTreeMap<(usize, String), Tally> =
+        decided.iter().enumerate().map(|(i, text)| ((i, (*text).to_owned()), none())).collect();
+    for row in items(&table, "rows")? {
+        for (at, cell) in items(&object(&row)?, "cells")?.iter().enumerate() {
+            let cell = object(cell)?;
+            let (key, labels) = if cell.contains_key("status") {
+                ((decided.len() + 1, req_str(&cell, "status")?.to_owned()), vec![])
+            } else {
+                let decision = object(cell.get("decision").ok_or_else(invalid)?)?;
+                let text = req_str(&decision, "text")?;
+                let place = decided.iter().position(|known| *known == text);
+                if place.is_none() && !text.starts_with(undecidable) {
+                    return Err(invalid());
+                }
+                let mut labels = items(&decision, "labels")?;
+                labels.extend(decision.get("rule").filter(|rule| *rule != &CValue::Null).cloned());
+                ((place.unwrap_or(decided.len()), text.to_owned()), labels)
+            };
+            let (counts, seen) = tallies.entry(key).or_insert_with(none);
+            *counts.get_mut(at).ok_or_else(invalid)? += 1;
+            for label in labels {
+                let CValue::Str(label) = label else { return Err(invalid()) };
+                seen.insert(label);
+            }
+        }
+    }
+    if !tallies.keys().any(|(place, _)| *place == decided.len()) {
+        tallies.insert((decided.len(), undecidable.to_owned()), none());
+    }
+
+    let text = |text: String| obj([("kind", CValue::Str("text".to_owned())), ("text", CValue::Str(text))]);
+    let rows = tallies.into_iter().map(|((_, outcome), (counts, labels))| {
+        let outcome = obj([
+            ("labels", CValue::Arr(labels.into_iter().map(CValue::Str).collect())),
+            ("rule", CValue::Null),
+            ("text", CValue::Str(outcome)),
+        ]);
+        let outcome = obj([("kind", CValue::Str("outcome".to_owned())), ("outcome", outcome)]);
+        CValue::Arr(std::iter::once(outcome).chain(counts.iter().map(|n| text(n.to_string()))).collect())
+    });
+    let mut header = vec![CValue::Str(outcome_title.clone())];
+    for (i, stage) in stages.iter().enumerate() {
+        let CValue::Str(id) = stage else { return Err(invalid()) };
+        header.push(CValue::Str(match stages.len() {
+            1 => count_title.clone(),
+            _ => format!("{count_title} at stage {} {id}", i + 1),
+        }));
+    }
+    Ok(obj([
+        ("header", CValue::Arr(header)),
+        ("rows", CValue::Arr(rows.collect())),
+        ("schema", CValue::Str("resolved_table@1".to_owned())),
+    ]))
 }
 
 #[allow(clippy::too_many_arguments)]
