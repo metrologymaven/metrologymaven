@@ -647,4 +647,6 @@ fn a_missing_limit_is_another_limit() {
     assert!(!differ(&first));
     import(bad);
     assert!(differ(&first) && !flag(&decide(&first), "releasable"));
+    // A decision with limits says what they were not compared with, whether they differ or not.
+    assert_eq!(text(&decide(&first), "limits_checked"), "result_files_only");
 }

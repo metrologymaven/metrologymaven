@@ -298,6 +298,23 @@ impl<'a> Transcribed<'a> {
     }
 }
 
+/// The statement with this digest. One that cannot be read is no reason to withhold another. If none is found,
+/// it could be that one, so the answer is then its error.
+fn find_statement(
+    all: impl Iterator<Item = Result<Option<UncertaintyStatement>, ResultsError>>,
+    digest: &Digest,
+) -> Result<Option<UncertaintyStatement>, ResultsError> {
+    let mut unreadable = None;
+    for statement in all {
+        match statement {
+            Ok(Some(statement)) if statement.digest() == *digest => return Ok(Some(statement)),
+            Ok(_) => {}
+            Err(e) => unreadable = unreadable.or(Some(e)),
+        }
+    }
+    unreadable.map_or(Ok(None), Err)
+}
+
 /// The project-wide ID.
 fn wide(plan: &Uuid, id: &str) -> String {
     format!("{plan}/{id}")
@@ -422,16 +439,7 @@ impl Results for Transcribed<'_> {
     }
 
     fn stored_statement(&self, digest: &Digest) -> Result<Option<UncertaintyStatement>, ResultsError> {
-        // One that cannot be read is no reason to withhold another. If none is found, it could be that one.
-        let mut unreadable = None;
-        for row in &self.rows {
-            match self.statement(row) {
-                Ok(Some(statement)) if statement.digest() == *digest => return Ok(Some(statement)),
-                Ok(_) => {}
-                Err(e) => unreadable = unreadable.or(Some(e)),
-            }
-        }
-        unreadable.map_or(Ok(None), Err)
+        find_statement(self.rows.iter().map(|row| self.statement(row)), digest)
     }
 
     fn is_transcribed(&self, _: &str) -> Result<bool, ResultsError> {
@@ -760,7 +768,7 @@ pub(crate) fn register(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(),
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use super::without_plan;
+    use super::{find_statement, without_plan, ResultsError, UncertaintyStatement};
 
     /// Development versions wrote events without a plan. Passing over one would loosen a rule silently, so
     /// every command that needs them says what is wrong.
@@ -787,5 +795,22 @@ mod tests {
         ] {
             assert!(!without_plan(&v(&new)), "{new}");
         }
+    }
+
+    /// A statement that cannot be read hides no other one, and what is not found next to it is not said to be
+    /// missing.
+    #[test]
+    fn a_damaged_statement_does_not_hide_another() {
+        let stored = |name: &str| {
+            let file = format!("{}/../../fixtures/unc/stmt/valid/{name}", env!("CARGO_MANIFEST_DIR"));
+            UncertaintyStatement::parse_canonical(std::fs::read(file).unwrap().trim_ascii_end()).unwrap()
+        };
+        let (one, two) = (stored("uec1_declared.json"), stored("uec2_lpu.json"));
+        let damaged = || Err(ResultsError::Host("damaged".to_owned()));
+        for all in [vec![damaged(), Ok(None), Ok(Some(two.clone()))], vec![Ok(Some(two.clone())), damaged()]] {
+            assert_eq!(find_statement(all.clone().into_iter(), &two.digest()), Ok(Some(two.clone())));
+            assert_eq!(find_statement(all.into_iter(), &one.digest()), damaged());
+        }
+        assert_eq!(find_statement([Ok(Some(two))].into_iter(), &one.digest()), Ok(None));
     }
 }

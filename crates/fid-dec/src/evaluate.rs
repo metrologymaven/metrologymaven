@@ -73,6 +73,10 @@ pub struct DecisionView {
     pub lower_limit: Option<String>,
     #[fid(description = "The upper limit, an exact decimal in the SI unit.")]
     pub upper_limit: Option<String>,
+    #[fid(
+        description = "What the limits were compared with. result_files_only: with those in the other result files of the same plan, and not with the tolerances of the plan itself. One file with a wrong limit is then not noticed, so a person has to compare the limits with the drawing."
+    )]
+    pub limits_checked: Option<String>,
     #[fid(description = "The unit code of value, limits and U.")]
     pub unit: Option<String>,
     #[fid(rename = "U", description = NUMBER)]
@@ -167,6 +171,7 @@ impl DecisionView {
                 ("coverage_p", &self.coverage_p),
                 ("k", &self.k),
                 ("u_used", &self.u_used),
+                ("limits_checked", &self.limits_checked),
                 ("lower_limit", &self.lower_limit),
                 ("p", &self.p),
                 ("reason", &self.reason),
@@ -241,6 +246,9 @@ pub const PART_UNCLEAR: &str = "part_unclear";
 /// The flag of a decision about a characteristic for which files of one plan give different limits. One
 /// of the files is for something else, so the decision cannot be released.
 pub const LIMITS_DIFFER: &str = "limits_differ";
+
+/// What the limits of an imported result were compared with ([`DecisionView::limits_checked`]).
+pub const RESULT_FILES_ONLY: &str = "result_files_only";
 
 /// The decision, the record of the kernel if it is that of the rule, its flags and the tolerance.
 type Decided = (Decision, Option<DecisionRecord>, Vec<String>, Option<Tolerance>);
@@ -384,6 +392,8 @@ pub fn evaluate(
             && answered
             && decision.outcome().is_decided(),
         value: result.value.as_ref().ok().map(|v| shortest(v.nearest)),
+        limits_checked: (matches!(result.basis, Basis::Transcribed { .. }) && (lower.is_some() || upper.is_some()))
+            .then(|| RESULT_FILES_ONLY.to_owned()),
         lower_limit: limit(&lower).map(|d| d.to_string()),
         upper_limit: limit(&upper).map(|d| d.to_string()),
         unit: result.quantity.map(|q| q.si().to_owned()),
