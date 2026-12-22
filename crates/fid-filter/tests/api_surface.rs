@@ -130,6 +130,8 @@ const ALLOWED: &[(&str, &str)] = &[
     ),
     ("fid-fit/src/mz_line3/mod.rs::fit_mz_line3", "MZ 3D line fit: every point is a row, and all are checked"),
     ("fid-fit/src/mz_sph/mod.rs::fit_mz_sphere", "MZ sphere fit: every point is a row, and all are checked"),
+    ("fid-fit/src/tan_line.rs::fit_tan_line", "tangent line fit: every point has a depth"),
+    ("fid-fit/src/tan_plane/mod.rs::TanPlaneResult::summary", "the contract result of a tangent plane of all its points"),
     ("fid-fit/src/tan_plane/mod.rs::fit_tan_plane", "tangent plane fit"),
     (
         "fid-fit/src/tan_plane/mod.rs::fit_tan_plane_fixed_best",

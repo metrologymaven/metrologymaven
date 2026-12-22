@@ -489,7 +489,6 @@ fn request_and_input_errors() {
     let e = build_drf(&mut store, &inp, H, &BuildRequest { char: CHAR, datums: &["A"] }, false).unwrap_err();
     assert_eq!(e.code(), "dmt_not_loaded");
     assert_eq!(refused(&world("minzone"), &["A"]), "unsupported_simulator{syn.assoc.min_zone@0.1.0}");
-    assert_eq!(refused(&world("l2"), &["A"]), "simulation_failed{A:not_certifiable}");
     // Parameter grammar on both surfaces.
     let mut store = DrfStore::new();
     let cli = |store: &mut DrfStore, args: &[&str]| invoke_cli(store, &w.inputs(), H, args).unwrap_err().to_string();
@@ -905,6 +904,20 @@ fn every_axis_precedence_matches_its_reference() {
         (&["B", "S"][..], "bs"),
     ] {
         assert_cyl_frame(&w.build(&mut store, H, datums, false).unwrap(), case);
+    }
+}
+
+/// A row that asks for constrained least squares gets its planes proven over every outward normal.
+#[test]
+fn constrained_least_squares_planes_are_datums() {
+    let w = world("l2");
+    let mut store = DrfStore::new();
+    let d =
+        doc(&build_drf(&mut store, &w.inputs(), H, &BuildRequest { char: CHAR, datums: &["A", "B"] }, false).unwrap());
+    for (row, orientation) in arr(&obj(&d)["datums"]).iter().zip(["free", "about_z"]) {
+        let fit = obj(&obj(row)["fit"]);
+        assert_eq!((st(&fit["optimality"]), st(&fit["orientation"])), ("global", orientation));
+        assert_eq!((&fit["certificate"], &fit["local_optimum_only"]), (&CValue::Null, &CValue::Bool(false)));
     }
 }
 

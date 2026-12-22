@@ -7,7 +7,7 @@
 //! `KRN_MAN_ASM_WRITE=1`.
 
 /// Every card, sorted by file name.
-pub const CARDS: [&str; 31] = [
+pub const CARDS: [&str; 34] = [
     r#"# Spec card (KRN.LSQ.RND). Cite designators and clause numbers only; never paste standards text.
 id = "fit.circle2.ls@1.0.0"
 title = "Least-squares circle in a projection plane"
@@ -325,6 +325,60 @@ failure_modes = [
 ]
 validation = "Exact rational analytical generator fixtures/fit/mz-flat-v1 (make_mz_flat_fixtures.py) including 1 km offset from origin, independent active-set width recomputation bit-identity check, an acute-triangle case whose least-squares start is a non-global local minimum checked against a brute force over pair directions, and an output-digest pin checked in CI on x86-64, ARM64 and wasm32."
 "#,
+    r#"# Spec card (KRN.ENV.TAN.LINE). Cite designators and clause numbers only; never paste standards text.
+id = "fit.line2.tan_l1@1.0.0"
+title = "Constrained L1 tangential line in a plane"
+method = "The line in the projection plane (default z = 0) that touches the points from their material-free side with the smallest sum of depths. The sum is the number of points times the distance of their centroid from the line and concave between the normals of the outer edges of the convex hull (monotone chain, exact orientation predicate), so every edge is evaluated and the best is the global optimum over all outward normals. With a fixed direction: the line through the extreme point."
+applicability = "At least 2 projected points that are not one place, and an outward direction that is not perpendicular to the plane. The objective is in metres. Which variant a datum needs is a question of the standard and its edition; there is no default."
+references = [
+  "Shakarji, C. M. and Srinivasan, V. (2012 to 2015). Papers on datum establishment by constrained least squares and L1 fitting [unverified citation].",
+  "Shewchuk, J. R. (1997). Adaptive precision floating-point arithmetic and fast robust geometric predicates. Discrete and Computational Geometry 18(3).",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "Points seen along the edge: no outward side (ill_conditioned, measure side).",
+  "A burr or an outlier on the material-free side carries the line, as it carries a straight edge.",
+  "Two optima that are equal within rock_tol: the rocking report names both contact sets.",
+]
+validation = "fixtures/fit/tan-line-v1 (make_tan_line_fixtures.py): the definition of the objective in 60-digit Decimal over every normal that can hold an optimum, ten profiles of 3 to 40 points, rough, stepped, convex, concave, in a tilted plane and 100 m out: objective, normal and contacts. Edges of up to 20 000 points against turned lines. Output bits pinned on x86-64, ARM64 and wasm32."
+"#,
+    r#"# Spec card (KRN.ENV.TAN.LINE). Cite designators and clause numbers only; never paste standards text.
+id = "fit.line2.tan_l2@1.0.0"
+title = "Constrained L2 tangential line in a plane"
+method = "The line in the projection plane (default z = 0) that touches the points from their material-free side with the smallest sum of squared depths. It rests on one or two points; they are found by exchange on a strictly convex quadratic program whose data are turned to the unit normal by repeated solution, and a dual bound proves the optimum over all outward normals. With a fixed direction: the line through the extreme point."
+applicability = "At least 2 projected points that are not one place, and an outward direction that is not perpendicular to the plane. Points that are as thick as they are long have no proof and are refused (NotCertifiable). The objective is in square metres. Which variant a datum needs is a question of the standard and its edition; there is no default."
+references = [
+  "Shakarji, C. M. and Srinivasan, V. (2012 to 2015). Papers on datum establishment by constrained least squares and L1 fitting [unverified citation].",
+  "Shewchuk, J. R. (1997). Adaptive precision floating-point arithmetic and fast robust geometric predicates. Discrete and Computational Geometry 18(3).",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "Points seen along the edge: no outward side (ill_conditioned, measure side).",
+  "A burr or an outlier on the material-free side carries the line, as it carries a straight edge.",
+  "Two optima that are equal within rock_tol: the rocking report names both contact sets.",
+]
+validation = "fixtures/fit/tan-line-v1 (make_tan_line_fixtures.py): the definition of the objective in 60-digit Decimal over every normal that can hold an optimum, ten profiles of 3 to 40 points, rough, stepped, convex, concave, in a tilted plane and 100 m out: objective, normal and contacts. Edges of up to 20 000 points against turned lines. Output bits pinned on x86-64, ARM64 and wasm32."
+"#,
+    r#"# Spec card (KRN.ENV.TAN.LINE). Cite designators and clause numbers only; never paste standards text.
+id = "fit.line2.tan_minimax@1.0.0"
+title = "External minimax tangential line in a plane"
+method = "The line in the projection plane (default z = 0) that touches the points from their material-free side with the smallest largest depth: the outer side of the narrowest strip that holds them. The width across a direction is concave between the normals of the edges of the convex hull (monotone chain, exact orientation predicate), so every edge normal is evaluated and the best is the global optimum over all outward normals. With a fixed direction: the line through the extreme point."
+applicability = "At least 2 projected points that are not one place, and an outward direction that is not perpendicular to the plane. The objective is in metres. Which variant a datum needs is a question of the standard and its edition; there is no default."
+references = [
+  "Shakarji, C. M. and Srinivasan, V. (2012 to 2015). Papers on datum establishment by constrained least squares and L1 fitting [unverified citation].",
+  "Shewchuk, J. R. (1997). Adaptive precision floating-point arithmetic and fast robust geometric predicates. Discrete and Computational Geometry 18(3).",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "Points seen along the edge: no outward side (ill_conditioned, measure side).",
+  "A burr or an outlier on the material-free side carries the line, as it carries a straight edge.",
+  "Two optima that are equal within rock_tol: the rocking report names both contact sets.",
+]
+validation = "fixtures/fit/tan-line-v1 (make_tan_line_fixtures.py): the definition of the objective in 60-digit Decimal over every normal that can hold an optimum, ten profiles of 3 to 40 points, rough, stepped, convex, concave, in a tilted plane and 100 m out: objective, normal and contacts. Edges of up to 20 000 points against turned lines. Output bits pinned on x86-64, ARM64 and wasm32."
+"#,
     r#"# Spec card (KRN.LSQ.LIN). Cite designators and clause numbers only; never paste standards text.
 id = "fit.line3.ls@1.0.0"
 title = "Least-squares 3D line"
@@ -417,8 +471,8 @@ validation = "Exact rational oracle fixtures/fit/tan-plane-v1 (make_tan_plane_fi
     r#"# Spec card (KRN.ENV.TAN.PLANE). Cite designators and clause numbers only; never paste standards text.
 id = "fit.plane.tan_l2@1.0.0"
 title = "Constrained L2 tangential plane"
-method = "The plane on the material-free side of the points with the smallest sum of squared depths, every point on the material side. Implemented for a fixed normal only: the plane with that normal through the extreme point, which is the exact optimum for that normal. With a free normal the optimum generally touches fewer points than it has parameters, so it is not a vertex and the vertex certificate (KRN.SOLV.CERT) cannot prove it; the call is refused (NotCertifiable) rather than answered with an uncertified iterate."
-applicability = "Fixed normal only (orientation to a higher-precedence datum); at least 1 point; the fixed normal not perpendicular to the material side. The objective is in square metres."
+method = "The plane on the material-free side of the points with the smallest sum of squared depths, every point on the material side. With a fixed normal: the plane with that normal through the extreme point. With a free normal it rests on one to three points; they are found by exchange on a strictly convex quadratic program about the least-squares plane, whose data are turned to the unit normal by repeated solution, and a dual bound proves the optimum over every normal on the material-free side."
+applicability = "Free normal: at least 3 points that are not collinear, and a form that is small against the extent. Fixed normal: at least 1 point, the normal not perpendicular to the material side. The objective is in square metres."
 references = [
   "Shakarji, C. M. and Srinivasan, V. (2012 to 2015). Papers on datum plane establishment by constrained least squares and L1 fitting [unverified citation].",
   "Conn, A. R., Gould, N. I. M. and Toint, P. L. (2000). Trust-Region Methods. SIAM [unverified chapter].",
@@ -426,9 +480,10 @@ references = [
 determinism = "D0"
 input_arity = "1"
 failure_modes = [
-  "A free normal: NotCertifiable, no value.",
+  "Points as thick as they are wide: no proof, NotCertifiable.",
+  "A burr or an outlier on the material-free side carries the plane, as it carries a surface plate.",
 ]
-validation = "Exact rational oracle fixtures/fit/tan-plane-v1 (make_tan_plane_fixtures.py: global optimum by enumeration over hull supports, isqrt rounding), checked on x86-64, ARM64 and wasm32 with an output-bit pin."
+validation = "Fixed normal: exact rational oracle fixtures/fit/tan-plane-v1 (make_tan_plane_fixtures.py). Free normal: fixtures/fit/tan-l2-v1 (make_tan_line_fixtures.py), the definition of the objective in 60-digit Decimal over the normals of every point, pair and triple, eight plates of 4 to 18 points: objective, normal and contacts, and the proven bound. Output bits pinned on x86-64, ARM64 and wasm32."
 "#,
     r#"# Spec card (KRN.ENV.TAN.PLANE). Cite designators and clause numbers only; never paste standards text.
 id = "fit.plane.tan_minimax@1.0.0"

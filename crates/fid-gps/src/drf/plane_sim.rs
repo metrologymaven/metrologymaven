@@ -3,8 +3,8 @@
 //! to certified simulated datum planes and the DRF [`build_drf`](super::build::build_drf) assembles from them.
 //!
 //! Each datum plane is the tangential plane of `fid-fit` (`KRN.ENV.TAN.PLANE`) in the variant
-//! the DMT row's association step names ([`variant_of`]; constrained L2 is refused because
-//! `fid-fit` cannot certify it). Only a certified or closed-form result is ever used; an
+//! the DMT row's association step names ([`variant_of`]). Only a certified, proven or closed-form
+//! result is ever used; an
 //! iterate, a failed start, an uncertified fit or a certified fit flagged
 //! `local_optimum_only` (its starts disagreed: `flagged_fit{label}`) never becomes a datum.
 //!
@@ -17,7 +17,7 @@
 //!
 //! | free rotations before it | nominal relationship | simulated plane |
 //! |---|---|---|
-//! | all (primary) | any | free normal: `fit_tan_plane` without constraint; must be certified (`strict_local`, with its `fid.cert@1` certificate) |
+//! | all (primary) | any | free normal: `fit_tan_plane` without constraint; must be certified (`strict_local`, with its `fid.cert@1` certificate) or, for constrained L2, proven over every outward normal (`global`) |
 //! | `rz` only (after a primary plane) | perpendicular to the primary nominal | normal held perpendicular to the DRF `z`, free about it (below) |
 //! | `rz` only | parallel to the primary nominal | normal fixed at `+-z` (then refused by [`build_drf`](super::build::build_drf) as a degenerate pair) |
 //! | none (after two planes) | parallel to the nominal `z`, `y` or `x` (`x = y x z` of the nominals) | normal fixed at the measured DRF axis, signed by the nominal |
@@ -49,9 +49,11 @@
 //! so is a selected normal more than 60 degrees from the nominal ([`MIN_NOMINAL_COS`]), which
 //! catches a face seen edge-on whose hull rounding hides the window end.
 //! The orientation of near-collinear hull points is decided in floating point
-//! [unverified: no robust predicate]. Constrained L2 is not concave on its pieces, so it is
-//! refused here (`simulation_failed{label:not_certifiable}`), as `fid-fit` refuses it with a free
-//! normal.
+//! [unverified: no robust predicate].
+//!
+//! Constrained L2 is not concave on its pieces. Its normal is that of the tangential line
+//! (`fid_fit::tan_line`) of the points projected along `z`, which `fid-fit` proves over the whole
+//! half circle; the optimality is `global`, with one candidate.
 //!
 //! # Determinism
 //!
@@ -62,7 +64,9 @@
 use super::build::{Drf, DrfError, SimGeometry, SimulatedDatum, ANGLE_TOL, MAX_DATUMS};
 use super::cyl_sim::{build_measured_drf, MeasuredFeature, MeasuredKind, Simulators};
 use crate::dmt::{AlgId, DmtKey};
-use fid_fit::contract::{Constraint, FitParams, FittedFeature, Method, PointsView};
+use fid_fit::contract::{Constraint, FitError, FitParams, FittedFeature, Method, PointsView};
+use fid_fit::ls_lin::projection_frame;
+use fid_fit::tan_line::{fit_tan_line, TanLineParams};
 use fid_fit::tan_plane::{
     encode as encode_tan_plane, fit_tan_plane, fit_tan_plane_fixed_best, Optimality, TanPlaneParams, TanPlaneResult,
 };
@@ -386,6 +390,38 @@ impl Ctx<'_> {
         fit_tan_plane_fixed_best(pts, &fp, &self.params(side)?, candidates).map_err(|e| self.fit_err(e.code()))
     }
 
+    /// What a free normal's result is proven to be.
+    pub(super) fn free_optimality(&self) -> &'static str {
+        if self.variant == TanVariant::ConstrainedL2 {
+            "global"
+        } else {
+            "strict_local"
+        }
+    }
+
+    /// The same for a normal that turns about `z`.
+    pub(super) fn about_z_optimality(&self) -> &'static str {
+        if self.variant == TanVariant::ConstrainedL2 {
+            "global"
+        } else {
+            "closed_form_enumerated"
+        }
+    }
+
+    /// The best normal perpendicular to `z` for constrained L2.
+    fn l2_about(&self, pts: &PointsView<'_>, z: V3, side: V3) -> Result<V3, SimError> {
+        let mut fp = FitParams::new(Method::Tangential);
+        let origin = pts.point(0).ok_or_else(|| self.fit_err("too_few_points"))?;
+        let plane = Constraint::ProjectionPlane { p: origin, n: z };
+        fp.constraints.push(plane);
+        let err = |e: FitError| self.fit_err(e.code());
+        let tp = TanLineParams { variant: Some(self.variant), outward: side, side_tol: SIDE_TOL, rock_tol: ROCK_TOL };
+        let r = fit_tan_line(pts, &fp, &tp).map_err(err)?;
+        let (_, u, v) = projection_frame(&fp).map_err(err)?;
+        let [a, b] = r.outward;
+        Ok([a * u[0] + b * v[0], a * u[1] + b * v[1], a * u[2] + b * v[2]])
+    }
+
     /// Validates certification/flags and encodes `r` eagerly, returning `(DatumEvidence, encoded)`
     /// with a placeholder `fit_digest` so the caller can SHA-256 multiple planes in one batch.
     pub(super) fn evidence_encoded(
@@ -398,11 +434,12 @@ impl Ctx<'_> {
         let (certificate, local_optimum_only) = match (&r.certificate, r.optimality) {
             (Some(c), Optimality::StrictLocal) => (Some(*c.digest()), c.flags().local_optimum_only),
             (None, Optimality::ClosedForm) => (None, false),
+            (None, Optimality::Global) if r.lower_bound.is_some() => (None, false),
             // Results are certified only: a free-normal result without its certificate (or a
             // closed form carrying one) is never used.
             _ => return Err(SimError::NotCertified { label: self.label.to_owned() }),
         };
-        if orientation == Orientation::Free && certificate.is_none() {
+        if orientation == Orientation::Free && certificate.is_none() && r.optimality != Optimality::Global {
             return Err(SimError::NotCertified { label: self.label.to_owned() });
         }
         // Every datum: a certificate flagged `local_optimum_only` (the starts disagreed) is
@@ -520,10 +557,14 @@ pub(super) fn about_z(
     z: V3,
     nominal: V3,
 ) -> Result<(TanPlaneResult, u32), SimError> {
-    if ctx.variant == TanVariant::ConstrainedL2 {
-        return Err(ctx.fit_err("not_certifiable"));
-    }
     let e1 = unit(reject(nominal, z)).ok_or_else(|| SimError::ObliqueDatum { label: ctx.label.to_owned() })?;
+    if ctx.variant == TanVariant::ConstrainedL2 {
+        let n = ctx.l2_about(pts, z, e1)?;
+        if dot(n, e1) < MIN_NOMINAL_COS {
+            return Err(SimError::OffNominal { label: ctx.label.to_owned() });
+        }
+        return ctx.fit_fixed_best(pts, &[n], e1);
+    }
     let e2 = cross(z, e1);
     let Some(o) = xyz.get(..3).map(|o| [o[0], o[1], o[2]]) else { return Err(ctx.fit_err("too_few_points")) };
     let uv: Vec<[f64; 2]> = xyz

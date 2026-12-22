@@ -4,7 +4,7 @@
 Writes `cases.json`: DRFs built from the measured points of one to three planar datum faces of
 a synthetic block, in precedence order, with the tangential plane of each datum in the variant
 the DMT row names (external minimax or constrained L1), and the refusals the leaf's rules
-label by hand (a parallel secondary, an oblique datum, constrained L2, an unknown simulator).
+label by hand (a parallel secondary, an oblique datum, an unknown simulator).
 
 This script does not mirror the Rust code (which runs `fid-fit` and a convex hull). It works
 on the exact rational value of every binary64 coordinate written to the fixture (`Fraction`):
@@ -55,6 +55,9 @@ OUT = HERE / "cases.json"
 _spec = importlib.util.spec_from_file_location("status_reference", HERE.parent.parent / "status" / "make_cases.py")
 status = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(status)
+
+sys.path.insert(0, str(HERE.parents[2] / "fit"))
+import make_tan_line_fixtures as tan  # noqa: E402  (the constrained L2 normals)
 
 MINIMAX = "fit.plane.tan_minimax@1.0.0"
 L1 = "fit.plane.tan_l1@1.0.0"
@@ -181,6 +184,10 @@ def measured(label):
 def objective(n, pts, variant):
     t = [dot(n, p) for p in pts]
     hi = max(t)
+    if variant == L2:
+        # As `num / sqrt(nn)` too, with the root to 60 digits.
+        nn = dot(n, n)
+        return sum((hi - x) ** 2 for x in t) / F(dsqrt(nn)), nn, hi
     num = hi - min(t) if variant == MINIMAX else len(t) * hi - sum(t)
     return num, dot(n, n), hi
 
@@ -204,7 +211,17 @@ def best_of(cands, pts, nominal, variant):
     return best
 
 
+def l2_normals(pts):
+    """The normals that can hold the constrained L2 optimum of points in two or three coordinates (see
+    fixtures/fit/make_tan_line_fixtures.py), to 60 digits."""
+    n = len(pts)
+    mean = [sum(p[k] for p in pts) / n for k in range(len(pts[0]))]
+    return tan.normals("l2", [[dec(F(x) - F(m)) for x, m in zip(p, mean)] for p in pts])
+
+
 def free_plane(pts, nominal, variant):
+    if variant == L2:
+        return best_of([tuple(F(x) for x in n) for n in l2_normals(pts)], pts, nominal, variant)
     cands = []
     for a, b, c in combinations(pts, 3):
         n = cross(sub(b, a), sub(c, a))
@@ -220,6 +237,16 @@ def free_plane(pts, nominal, variant):
 
 
 def about_axis(pts, nz, nominal, variant):
+    if variant == L2:
+        # Coordinates along two directions that are exactly perpendicular to nz; their lengths to 60 digits.
+        e1 = cross(nz, (F(1), F(0), F(0)) if nz[0] ** 2 < dot(nz, nz) / 2 else (F(0), F(1), F(0)))
+        e2 = cross(nz, e1)
+        s1, s2 = F(dsqrt(dot(e1, e1))), F(dsqrt(dot(e2, e2)))
+        flat = [(dot(p, e1) / s1, dot(p, e2) / s2) for p in pts]
+        cands = [
+            tuple(F(a) * x / s1 + F(b) * y / s2 for x, y in zip(e1, e2)) for a, b in l2_normals(flat)
+        ]
+        return best_of(cands, pts, nominal, variant)
     cands = []
     for a, b in combinations(pts, 2):
         n = cross(nz, sub(b, a))
@@ -277,9 +304,11 @@ def frame(labels, variant):
         floats, exact, nom, nom_f = measured(lab)
         data.append((lab, floats, nom_f))
         if i == 0:
-            planes.append(free_plane(exact, nom, variant) + ("free", "strict_local", exact))
+            proof = "global" if variant == L2 else "strict_local"
+            planes.append(free_plane(exact, nom, variant) + ("free", proof, exact))
         elif i == 1:
-            planes.append(about_axis(exact, planes[0][0], nom, variant) + ("about_z", "closed_form_enumerated", exact))
+            proof = "global" if variant == L2 else "closed_form_enumerated"
+            planes.append(about_axis(exact, planes[0][0], nom, variant) + ("about_z", proof, exact))
         else:
             n = cross(planes[1][0], planes[0][0])
             planes.append(fixed_plane(exact, n, nom, variant) + ("fixed", "closed_form", exact))
@@ -347,8 +376,9 @@ def build():
         # Hand-labelled refusals (the leaf's rules).
         err_case("a_a2_parallel", ["A", "A2"], MINIMAX, "degenerate_datum_pair", first="A", second="A2"),
         err_case("a_d_oblique", ["A", "D"], MINIMAX, "oblique_datum_unsupported", label="D"),
-        err_case("a_l2", ["A"], L2, "simulation_failed", label="A", code="not_certifiable"),
-        err_case("ab_l2", ["A", "B"], L2, "simulation_failed", label="A", code="not_certifiable"),
+        ok_case("a_l2", ["A"], L2),
+        ok_case("ab_l2", ["A", "B"], L2),
+        ok_case("abc_l2", ["A", "B", "C"], L2),
         err_case("unknown_simulator", ["A"], "fit.plane.ls@1.0.0", "unsupported_simulator"),
     ]
     abc = cases[2]["expect"]

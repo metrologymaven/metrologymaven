@@ -63,6 +63,8 @@ pub mod mz_line3;
 pub mod mz_sph;
 pub mod plan2d_assign;
 mod radial;
+mod tan_l2;
+pub mod tan_line;
 pub mod tan_plane;
 pub mod tan_rock;
 pub mod vor;

@@ -262,7 +262,7 @@ fn fit_schema(cylinder: bool) -> CValue {
     let (optimality, orientation): (&[&str], &[&str]) = if cylinder {
         (&["global", "strict_local_cross_checked"], &["fixed", "free"])
     } else {
-        (&["closed_form", "closed_form_enumerated", "strict_local"], &["about_z", "fixed", "free"])
+        (&["closed_form", "closed_form_enumerated", "global", "strict_local"], &["about_z", "fixed", "free"])
     };
     let mut props = vec![
         ("candidates", typed("integer")),

@@ -400,7 +400,7 @@ pub fn build_measured_drf(
                 let (r, ev, encoded) = match hold {
                     Hold::Free => {
                         let r = ctx.fit(&pts, None, nominal)?;
-                        let (ev, encoded) = ctx.evidence_encoded(&r, Orientation::Free, "strict_local", 1)?;
+                        let (ev, encoded) = ctx.evidence_encoded(&r, Orientation::Free, ctx.free_optimality(), 1)?;
                         (r, ev, encoded)
                     }
                     Hold::Fixed(axis) => {
@@ -411,7 +411,7 @@ pub fn build_measured_drf(
                     Hold::AboutZ(z) => {
                         let (r, tried) = about_z(&ctx, &pts, f.xyz, z, nominal)?;
                         let (ev, encoded) =
-                            ctx.evidence_encoded(&r, Orientation::AboutZ, "closed_form_enumerated", tried)?;
+                            ctx.evidence_encoded(&r, Orientation::AboutZ, ctx.about_z_optimality(), tried)?;
                         (r, ev, encoded)
                     }
                 };
