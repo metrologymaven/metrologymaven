@@ -198,8 +198,8 @@ fn found(v: &CValue, marked: bool, out: &mut Vec<bool>) {
 }
 
 /// D-103: a request may carry any text of an agent, so whatever shows one says whose text it is: in the
-/// proposal the parameters stand under `untrusted`. The list of requests has no handler here yet; what stands
-/// below for it (it names the agent as requester and gives no text unmarked) runs from the day it has one.
+/// proposal the parameters stand under `untrusted`. The list of requests names the agent as requester and
+/// gives no text unmarked; a script hears only how many there are.
 #[test]
 fn a_shown_request_says_that_its_text_is_from_an_agent() {
     let base = temp_dir("brief-request");
@@ -223,9 +223,10 @@ fn a_shown_request_says_that_its_text_is_from_an_agent() {
     found(shown.result.as_ref().unwrap(), false, &mut texts);
     assert!(texts.len() >= 2 && texts.iter().all(|marked| *marked), "{shown:?}");
 
-    if fid_compose::unwired_list().iter().any(|(id, _)| id == "request.list_requests@1") {
-        return;
-    }
+    let hidden = send(&mut t, "request.list_requests@1", obj(&[])).result.unwrap();
+    assert!(matches!(&hidden, CValue::Obj(o) if o["not_shown"] == CValue::Num(1.0)), "{hidden:?}");
+    drop(t);
+    let mut t = agent(&base, "claude");
     let requests = send(&mut t, "request.list_requests@1", obj(&[]));
     let result = requests.result.as_ref().unwrap_or_else(|| panic!("{requests:?}"));
     let CValue::Obj(o) = result else { panic!() };

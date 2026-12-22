@@ -32,7 +32,7 @@ const RUN_ID: &str =
     r#""type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$""#;
 const RUN: &str = r#""advice":{"type":["string","null"],"description":"What a person can do now, if the run did not succeed."},
   "batch":{"type":["object","null"],"additionalProperties":false,"required":["batch_id","count","row"],"description":"The batch it belongs to, and its row in it, from 1.","properties":{"batch_id":{"type":"string"},"count":{"type":"integer","minimum":1},"row":{"type":"integer","minimum":1}}},
-  "can_resume":{"type":"boolean","description":"Whether program.resume_batch measures this part again. No run is continued where it ended: that is a new run, from the first step."},
+  "can_resume":{"type":"boolean","description":"Whether a person who resumes the batch gets this part measured again. No run is continued where it ended: that is a new run, from the first step."},
   "failed_step":{"type":["string","null"]},
   "program_digest":{"type":"string"},"program_id":{"type":"string"},"program_version":{"type":["integer","null"],"description":"Null for a draft."},
   "reason":{"type":["string","null"],"description":"The code of why. For a run without an outcome it is interrupted if its process ended before it, no_outcome_yet if another process may still be running it."},
@@ -71,7 +71,7 @@ pub(crate) fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     );
     let batch = format!(
         r#"{{"id":"program.show_batch","major":1,"title":"Show program batch",
- "description":"Shows a batch with the state of every row and the table of its results, as program.run_batch does at its end.",
+ "description":"Shows a batch with the state of every row and the table of its results, as the batch gives them at its end.",
  "params_schema":{{"type":"object","additionalProperties":false,"properties":{{"batch":{{{RUN_ID},"description":"Default: the newest batch."}}}}}},
  "result_schema":{},{REST}}}"#,
         crate::batch::RESULT
