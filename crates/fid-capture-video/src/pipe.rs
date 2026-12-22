@@ -1,9 +1,18 @@
 //! Cuts timestamped frames into segments of about ten seconds (`VIZ.CAPTURE.VIDEO.PIPE`). Storing
-//! a finished segment and attaching it to the journal is the caller's: this crate opens nothing.
+//! a finished segment and attaching it to the journal is the caller's [`Sink`]: this crate opens
+//! nothing. [`SegmentWriter`] does the work in the caller's thread, [`VideoPipeline`] in its own.
 use crate::encode::{EncodeError, EncodeParams, EncodedSegment, SegmentEncoder, TimedFrame};
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue as V};
 use fid_types::Digest;
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc::{channel, Receiver, Sender},
+        Arc, OnceLock,
+    },
+    thread::JoinHandle,
+};
 
 /// A segment ends at the first frame at least this long after its first one.
 pub const SEGMENT_NS: u64 = 10_000_000_000;
@@ -38,8 +47,23 @@ pub struct FrameMeta {
 pub enum PushError {
     /// Not later than the frame before. The recording goes on.
     NonMonotonicFrame,
+    /// The queue is full. The caller drops the frame and reports the gap with the next one.
+    Busy,
     Encode(EncodeError),
     Manifest,
+    /// The pipeline ended early, for this reason. No further frame is taken.
+    Stopped(StopReason),
+}
+/// Why a pipeline ended before it was asked to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StopReason {
+    StorageFull,
+    /// The journal did not take the entry of a segment.
+    NotAttached,
+    Encode(EncodeError),
+    Manifest,
+    /// The worker thread could not be started or did not end in order.
+    Worker,
 }
 impl From<EncodeError> for PushError {
     fn from(e: EncodeError) -> Self {
@@ -146,4 +170,110 @@ impl<E: SegmentEncoder> SegmentWriter<E> {
         ])))
         .ok()
     }
+}
+
+/// Frames that may wait for the encoder, the one it works on included.
+pub const QUEUE: usize = 8;
+
+/// Where finished segments go: stored first, then attached by `capture.attach_segment@1`.
+pub trait Sink: Send {
+    fn attach(&mut self, segment: &Finished) -> Result<(), StopReason>;
+}
+
+/// Encodes in a thread of its own, so that a source that must not wait can feed it.
+pub struct VideoPipeline {
+    frames: Option<Sender<(TimedFrame, FrameMeta)>>,
+    waiting: Arc<AtomicUsize>,
+    stopped: Arc<OnceLock<StopReason>>,
+    worker: Option<JoinHandle<Vec<Digest>>>,
+    last: Option<u64>,
+}
+
+impl VideoPipeline {
+    pub fn start<E, S>(writer: SegmentWriter<E>, sink: S) -> Result<Self, StopReason>
+    where
+        E: SegmentEncoder + Send + 'static,
+        S: Sink + 'static,
+    {
+        let (frames, queue) = channel();
+        let waiting = Arc::new(AtomicUsize::new(0));
+        let stopped = Arc::new(OnceLock::new());
+        let (count, reason) = (Arc::clone(&waiting), Arc::clone(&stopped));
+        let worker = std::thread::Builder::new()
+            .name("capture-video".into())
+            .spawn(move || work(writer, sink, &queue, &count, &reason))
+            .map_err(|_| StopReason::Worker)?;
+        Ok(Self { frames: Some(frames), waiting, stopped, worker: Some(worker), last: None })
+    }
+
+    /// Takes a frame or says at once why not. Never waits for the encoder.
+    pub fn push(&mut self, frame: TimedFrame, meta: FrameMeta) -> Result<(), PushError> {
+        if let Some(reason) = self.stopped.get() {
+            return Err(PushError::Stopped(reason.clone()));
+        }
+        if self.last.is_some_and(|t| t >= frame.mono_ns) {
+            return Err(PushError::NonMonotonicFrame);
+        }
+        // Only this thread adds, so the count can only fall between the test and the addition.
+        if self.waiting.load(Ordering::Acquire) >= QUEUE {
+            return Err(PushError::Busy);
+        }
+        let time = frame.mono_ns;
+        self.waiting.fetch_add(1, Ordering::AcqRel);
+        let sent = self.frames.as_ref().is_some_and(|f| f.send((frame, meta)).is_ok());
+        if !sent {
+            return Err(PushError::Stopped(self.stopped.get().cloned().unwrap_or(StopReason::Worker)));
+        }
+        self.last = Some(time);
+        Ok(())
+    }
+
+    /// Encodes what waits, attaches the open segment, and returns the digests of all segments
+    /// attached and the reason if the pipeline had ended early.
+    pub fn stop(mut self) -> (Vec<Digest>, Option<StopReason>) {
+        drop(self.frames.take());
+        match self.worker.take().map(JoinHandle::join) {
+            Some(Ok(done)) => (done, self.stopped.get().cloned()),
+            _ => (vec![], Some(StopReason::Worker)),
+        }
+    }
+}
+
+fn work<E: SegmentEncoder, S: Sink>(
+    mut writer: SegmentWriter<E>,
+    mut sink: S,
+    queue: &Receiver<(TimedFrame, FrameMeta)>,
+    waiting: &AtomicUsize,
+    stopped: &OnceLock<StopReason>,
+) -> Vec<Digest> {
+    let mut done = vec![];
+    let mut keep = |segment: Option<Finished>| -> Result<(), StopReason> {
+        if let Some(s) = segment {
+            sink.attach(&s)?;
+            done.push(s.segment_digest);
+        }
+        Ok(())
+    };
+    let why = |e| match e {
+        PushError::Encode(e) => StopReason::Encode(e),
+        PushError::Stopped(r) => r,
+        PushError::Manifest | PushError::NonMonotonicFrame | PushError::Busy => StopReason::Manifest,
+    };
+    let mut result = Ok(());
+    for (frame, meta) in queue {
+        result = writer.push(&frame, meta).map_err(why).and_then(&mut keep);
+        waiting.fetch_sub(1, Ordering::AcqRel);
+        if result.is_err() {
+            break;
+        }
+    }
+    // What was encoded before a failure is still attached, unless attaching is what failed.
+    let rest = match result {
+        Err(StopReason::StorageFull | StopReason::NotAttached) => Ok(()),
+        _ => writer.finish().map_err(why).and_then(&mut keep),
+    };
+    if let Err(reason) = result.and(rest) {
+        let _ = stopped.set(reason);
+    }
+    done
 }

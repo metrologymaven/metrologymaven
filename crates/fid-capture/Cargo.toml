@@ -18,6 +18,8 @@ fid-shell = { path = "../fid-shell" }
 fid-store = { path = "../fid-store" }
 # Stored values are canonical JSON values (CORE.JRN.CANON, model layer).
 fid-canon = { path = "../fid-canon" }
+# Attach entries and their chain, for the check of stored media (model layer).
+fid-journal = { path = "../fid-journal" }
 
 # Stills and scripted cameras: the headless renderer and the view state (viewer), the portable sine,
 # cosine and decimal parser (num), shared digests, and the PNG writer already in the lock.

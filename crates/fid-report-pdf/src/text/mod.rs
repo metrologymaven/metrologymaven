@@ -33,7 +33,7 @@ pub use manifest::{
     bundled_font_bytes, bundled_font_file, bundled_manifest, check_licences, spdx_ids, FontEntry, FontId, FontManifest,
     Slant, BUNDLED_SPDX, MAX_FONTS,
 };
-pub use outline::Outline;
+pub use outline::{Outline, OUTLINE_UNITS};
 pub use shape::{DefaultStyle, FontSet, LoadedFont, Shaped, ShapedGlyph, ShapedRun};
 pub use subset::{Subset, SubsetBuilder};
 

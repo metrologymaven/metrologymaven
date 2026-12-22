@@ -46,8 +46,16 @@ fn cube() -> Mesh {
     Mesh::from_points(FrameRef::from_bytes([1; 16]), &points, &faces).unwrap()
 }
 fn session(base: &Path, policy: Option<Policy>) -> Track {
+    tracker(open(base, PortKind::Cli, policy).into_transport())
+}
+/// The project with the cube, and `main` as `fixtures/viz/golden-cube/view.json` has it.
+fn open(base: &Path, port: PortKind, policy: Option<Policy>) -> InProcessHost {
     let id = Uuid::from_u128(1);
-    let mut composition = Composition::workspace().unwrap().with_geometry_loader(move |_, state| {
+    let mut viewports = fid_view::named::Store::default();
+    let main = include_bytes!("../../../fixtures/viz/golden-cube/view.json");
+    viewports.viewports.insert("main".into(), fid_view::state::parse_canonical(main).unwrap());
+    let composition = Composition::workspace().unwrap().with_viewports(viewports);
+    let mut composition = composition.with_geometry_loader(move |_, state| {
         let element = GeometryElement::Mesh(cube());
         let facts = ElementFacts::of(&element).unwrap();
         let entry = GeoEntry { element, facts, origin: OriginKind::Imported, source_id: None };
@@ -57,10 +65,9 @@ fn session(base: &Path, policy: Option<Policy>) -> Track {
     if let Some(p) = policy {
         composition = composition.with_capture_policy(RecordingPolicy::from_policy(p));
     }
-    let mut h =
-        InProcessHost::with_host(plain_host(), PortKind::Cli, roots("work", "export", base), composition).unwrap();
+    let mut h = InProcessHost::with_host(plain_host(), port, roots("work", "export", base), composition).unwrap();
     h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
-    tracker(h.into_transport())
+    h
 }
 fn turntable(frames: f64, more: &[(&str, V)]) -> V {
     let mut all = vec![
@@ -151,6 +158,90 @@ fn ac5_refusals_journal_nothing() {
     std::fs::remove_dir_all(base).unwrap();
 }
 
+const SHOT: &str = "capture.take_screenshot@1";
+fn shot(view: &str, w: f64, h: f64) -> V {
+    obj(&[("view", text(view)), ("width", n(w)), ("height", n(h)), ("background", text("solid:#ffffff"))])
+}
+
+/// `VIZ.CAPTURE.SHOT` AC-1, the digests of AC-2, and the same picture from a new session (AC-3).
+#[test]
+fn a_screenshot_is_stored_bound_to_what_it_shows_and_repeats() {
+    if !adapter() {
+        return;
+    }
+    let base = temp_dir("capture-shot");
+    let dir = new_project(&base);
+    let e = send(&mut session(&base, None), SHOT, shot("main", 800., 600.));
+    assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+    let result = e.result.clone().unwrap();
+    let image = text_at(&result, &["image_digest"]).unwrap();
+    let png = object(&dir, &image);
+    assert_eq!(Digest::from_bytes(fid_canon::digest_bytes(&png).0).as_str(), image);
+    assert_eq!((&png[..8], &png[16..24]), (&b"\x89PNG\r\n\x1a\n"[..], &[0, 0, 3, 32, 0, 0, 2, 88][..]));
+    assert!(text_at(&result, &["mono_ns"]).unwrap().parse::<u64>().unwrap() > 0);
+
+    // The manifest names the picture, the scene and the very view that was asked for.
+    let m = V::Obj(manifest(&dir, &e));
+    assert_eq!(text_at(&m, &["image_digest"]), Some(image.clone()));
+    let bytes = include_bytes!("../../../fixtures/viz/golden-cube/view.json");
+    let mut main = fid_view::state::parse_canonical(bytes).unwrap();
+    (main.viewport.width_px, main.viewport.height_px) = (800, 600);
+    assert_eq!(text_at(&m, &["view_digest"]).as_deref(), Some(main.digest().unwrap().as_str()));
+    for key in ["scene_digest", "kernel_manifest"] {
+        Digest::parse(&text_at(&m, &[key]).unwrap()).unwrap();
+    }
+
+    let headers = journal_headers(&dir);
+    assert_eq!(headers.len(), 1);
+    assert_eq!(command_of(&headers[0]).as_deref(), Some("capture.take_screenshot"));
+    let again = send(&mut session(&base, None), SHOT, shot("main", 800., 600.));
+    assert_eq!(text_at(&again.result.unwrap(), &["image_digest"]), Some(image));
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+/// `VIZ.CAPTURE.SHOT` AC-4, and requests that are refused rather than half met.
+#[test]
+fn screenshot_refusals_journal_nothing() {
+    let base = temp_dir("capture-shot-refusal");
+    let dir = new_project(&base);
+    let refused = |policy: Option<Policy>, params: V, reason: &str| {
+        let e = send(&mut session(&base, policy), SHOT, params);
+        assert_eq!(e.outcome, Outcome::Failed, "{reason}: {e:?}");
+        assert!(format!("{e:?}").contains(reason), "{reason}: {e:?}");
+    };
+    let forbidden = Policy {
+        recording: Some(Recording::Allowed),
+        window_capture: Some(Permission::Allowed),
+        screenshots: Some(Permission::Forbidden),
+        retention_days: Some(0),
+    };
+    refused(Some(forbidden), shot("main", 800., 600.), "PolicyForbidden");
+    refused(Some(Policy::default()), shot("main", 800., 600.), "PolicyForbidden");
+    refused(None, shot("main", 8., 600.), "SizeExceedsAdapterLimit");
+    refused(None, shot("nowhere", 800., 600.), "UnknownView");
+    let V::Obj(mut p) = shot("main", 800., 600.) else { panic!() };
+    p.insert("overlays".into(), obj(&[("labels", V::Bool(true))]));
+    refused(None, V::Obj(p), "labels are not drawn yet");
+    assert!(journal_headers(&dir).is_empty());
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+/// Half of `VIZ.CAPTURE.SHOT` AC-5: an agent's picture never lands on `main`. The host names no
+/// agent client yet, so the bus has no branch of the agent to put it on and refuses the call.
+#[test]
+fn an_agent_screenshot_never_lands_on_main() {
+    if !adapter() {
+        return;
+    }
+    let base = temp_dir("capture-shot-agent");
+    let dir = new_project(&base);
+    let e = send(&mut tracker(open(&base, PortKind::Mcp, None).into_transport()), SHOT, shot("main", 64., 48.));
+    assert_eq!(e.outcome, Outcome::Failed, "{e:?}");
+    assert!(format!("{e:?}").contains("agent_write_forbidden"), "{e:?}");
+    assert!(journal_headers(&dir).is_empty());
+    std::fs::remove_dir_all(base).unwrap();
+}
+
 #[test]
 fn a_video_is_attached_by_internal_entries_that_name_what_is_stored() {
     if !adapter() {
@@ -190,6 +281,26 @@ fn a_video_is_attached_by_internal_entries_that_name_what_is_stored() {
     ]);
     assert_eq!(send(&mut session(&base, None), "capture.attach_segment@1", fake).outcome, Outcome::Failed);
     assert_eq!(journal_headers(&dir).len(), 3);
+
+    // `VIZ.CAPTURE.VIDEO.VERIFY` through the command: all as stored, then one byte changed.
+    let verify = |id: V| send(&mut session(&base, None), "capture.verify_media@1", obj(&[("recording", id)]));
+    let states = |e: Envelope| {
+        assert_eq!(e.outcome, Outcome::Computed, "{e:?}");
+        let V::Obj(r) = e.result.unwrap() else { panic!() };
+        assert_eq!((&r["chain"], &r["gaps"]), (&text("ok"), &V::Arr(vec![])));
+        let V::Arr(rows) = &r["segments"] else { panic!() };
+        rows.iter().map(|r| text_at(r, &["segment"]).unwrap() + &text_at(r, &["manifest"]).unwrap()).collect::<Vec<_>>()
+    };
+    assert_eq!(states(verify(result["recording_id"].clone())), ["okok", "okok"]);
+    let digest = Digest::parse(&text_at(&segments[1], &["segment"]).unwrap()).unwrap();
+    let file = Store::open(&dir, OpenMode::Read).unwrap().blobs().path_of(&digest);
+    let mut bytes = std::fs::read(&file).unwrap();
+    bytes[100] ^= 1;
+    std::fs::remove_file(&file).unwrap();
+    std::fs::write(&file, bytes).unwrap();
+    assert_eq!(states(verify(result["recording_id"].clone())), ["okok", "tamperedok"]);
+    assert_eq!(verify(text(&Uuid::from_u128(5).to_string())).outcome, Outcome::Failed);
+    assert_eq!(journal_headers(&dir).len(), 3, "a check is not journaled");
     std::fs::remove_dir_all(base).unwrap();
 }
 
@@ -307,9 +418,7 @@ fn files(base: &Path) -> Track {
     };
     let roots = V::Arr(vec![root("work", "export", base.into()), root("in", "import", base.join("in"))]);
     let roots = fid_bus::policy::fs::Roots::from_value(&roots).unwrap();
-    // A confirmed person: `align.run_rps_vector@1` takes no script as the author of an alignment.
-    let mut h = host(confirming_host(), PortKind::Cli, roots);
-    h.confirm_human().unwrap();
+    let mut h = host(plain_host(), PortKind::Cli, roots);
     h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
     tracker(h.into_transport())
 }
@@ -347,28 +456,10 @@ fn two_files_are_aligned_compared_and_drawn_from_the_committed_result() {
     corner(&base.join("in/scan.3mf"), 21, high, [0.0004, -0.0006, 0.0003]);
     let nominal = import(&base, "nominal.3mf");
     let scan = import(&base, "scan.3mf");
-    let point = |name: &str, nominal: [f64; 3], vector: [f64; 3]| {
-        obj(&[
-            ("name", text(name)),
-            ("nominal", V::Arr(nominal.map(V::Num).to_vec())),
-            ("vector", V::Arr(vector.map(V::Num).to_vec())),
-            ("locked", V::Bool(true)),
-            ("source", obj(&[("Surface", obj(&[("mesh", text(&scan))]))])),
-        ])
-    };
-    let rps = |points: Vec<V>| obj(&[("points", V::Arr(points)), ("unit", text("mm")), ("search_length", n(2.))]);
-    let (up, front, left) = ([0., 0., 1.], [0., -1., 0.], [-1., 0., 0.]);
-    let targets = vec![
-        point("Z1", [5., 5., 0.], up),
-        point("Z2", [20., 5., 0.], up),
-        point("Z3", [5., 20., 0.], up),
-        point("Y1", [10., 0., -5.], front),
-        point("Y2", [30., 0., -5.], front),
-        point("X1", [0., 20., -5.], left),
-    ];
-    let aligned = done(&base, "align.run_rps_vector@1", rps(targets));
-    assert_eq!(text_at(&aligned, &["status"]).as_deref(), Some("converged"), "{aligned:?}");
-    let alignment = text_at(&aligned, &["id"]).unwrap();
+    let fit = obj(&[("measured", text(&scan)), ("reference", text(&nominal)), ("metric", text("point_to_plane"))]);
+    let aligned = done(&base, "align.run_bestfit@1", fit);
+    assert_eq!(text_at(&aligned, &["status"]).as_deref(), Some("ok"), "{aligned:?}");
+    let alignment = text_at(&aligned, &["alignment"]).unwrap();
     let compare = |scan: &str| {
         obj(&[
             ("actual", text(scan)),

@@ -25,6 +25,7 @@ use fid_capture::{
     anim::{self, AnimError, Axis, Frame},
     rec::policy::{Decision, MediaKind, Permission, Policy, Recording, RecordingPolicy},
     shot::{self, Background, Format, ShotError},
+    verify::{verify_recording, VerifyError},
 };
 use fid_capture_video::{
     encode::{Av1Encoder, EncodeParams, Preset, TimedFrame},
@@ -52,7 +53,7 @@ use fid_view::{
     nav::{fit_camera, BoundingSphere, StdView},
     state::{default_view_state, LegendLayoutRef, Projection, ViewState},
 };
-use fid_view_defs::capture::{ATTACH_SEGMENT, EXPORT_MEDIA, RENDER_ANIMATION, TAKE_SCREENSHOT};
+use fid_view_defs::capture::{ATTACH_SEGMENT, EXPORT_MEDIA, RENDER_ANIMATION, TAKE_SCREENSHOT, VERIFY_MEDIA};
 use std::{collections::BTreeMap, sync::Arc};
 
 const DOMAIN: &str = "capture@1";
@@ -644,6 +645,28 @@ impl Handler for Attach {
     }
 }
 
+/// `capture.verify_media@1`: reads the journal and the store, changes nothing.
+struct Verify(Option<Arc<Host>>);
+impl Handler for Verify {
+    fn run(&self, view: &dyn StateView, p: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        self.run_with_result(view, p, ctx).map(|(events, _)| events)
+    }
+    fn run_with_result(
+        &self,
+        _: &dyn StateView,
+        p: &ValidParams,
+        _: &HandlerCtx,
+    ) -> Result<(Vec<Event>, Option<V>), HandlerError> {
+        let host = self.0.as_ref().ok_or_else(|| missing("no project store"))?;
+        let recording = Args::of(p.value())?.need("recording")?;
+        match verify_recording(host.store(), crate::compose::RECORD_STREAM, recording) {
+            Ok(report) => Ok((vec![], Some(report))),
+            Err(VerifyError::UnknownRecording) => Err(missing("UnknownRecording").into()),
+            Err(VerifyError::Storage(e)) => Err(storage(&e).into()),
+        }
+    }
+}
+
 pub(crate) fn register(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     for def in fid_view_defs::capture::command_defs().map_err(|_| bad("capture declarations"))? {
         let id = format!("{}@{}", def.id, def.major);
@@ -653,6 +676,8 @@ pub(crate) fn register(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(),
             Box::new(still::Screenshot(Shared::new(parts, id)))
         } else if id == EXPORT_MEDIA {
             Box::new(export::Export::new(parts))
+        } else if id == VERIFY_MEDIA {
+            Box::new(Verify(parts.scan.clone()))
         } else {
             Box::new(Animation(Shared::new(parts, id)))
         };

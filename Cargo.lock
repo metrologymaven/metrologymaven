@@ -1326,6 +1326,7 @@ name = "fid-capture"
 version = "0.0.1"
 dependencies = [
  "fid-canon",
+ "fid-journal",
  "fid-num",
  "fid-registry",
  "fid-registry-build",

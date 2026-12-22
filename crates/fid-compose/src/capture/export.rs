@@ -9,14 +9,14 @@ use fid_bus::{
         Event, EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, PreparedFile, StagedTempFile,
         StateView, ValidParams,
     },
-    policy::fs::{RootKind, Roots},
+    policy::fs::{Root, RootKind, Roots},
 };
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue as V};
 use fid_capture::export::{animation_names, screenshot_names, segment_names};
 use fid_geo_cmd::scan_def::{obj, text};
 use fid_types::Digest;
 use fid_view_defs::capture::{ATTACH_SEGMENT, EXPORT_MEDIA, RENDER_ANIMATION, TAKE_SCREENSHOT};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, io, path::Path, sync::Arc};
 
 /// Largest file one call copies: a segment may not be larger either.
 const MAX_FILE: u64 = 2 << 30;
@@ -27,6 +27,21 @@ pub(super) struct Export {
     scan: Option<Arc<Host>>,
     roots: Arc<Roots>,
     entries: Arc<dyn fid_inbox::EntrySource>,
+}
+/// The export root of this name. Copying to a network share would send the media out of this
+/// computer, which this command does not do.
+fn local_root<'a>(
+    roots: &'a Roots,
+    wanted: &str,
+    network: impl Fn(&Path) -> io::Result<bool>,
+) -> Result<&'a Root, BusError> {
+    let bad_root = |detail| BusError::Policy(PolicyReason::BadRoot, Detail::new(detail));
+    let mut named = roots.iter().filter(|r| r.kind() == RootKind::Export && r.id().as_str() == wanted);
+    let root = named.next().ok_or_else(|| bad_root("UnknownRoot"))?;
+    if network(root.path()).map_err(|_| storage("export root"))? {
+        return Err(bad_root("EgressRequiresX1: the export root is on a network file system"));
+    }
+    Ok(root)
 }
 impl Export {
     pub(super) fn new(parts: &ProjectParts) -> Self {
@@ -100,15 +115,7 @@ impl Export {
     ) -> Result<HandlerOutcome, HandlerError> {
         let args = Args::of(params)?;
         let wanted = args.need("root")?;
-        let root = self
-            .roots
-            .iter()
-            .find(|r| r.kind() == RootKind::Export && r.id().as_str() == wanted)
-            .ok_or_else(|| BusError::Policy(PolicyReason::BadRoot, Detail::new("UnknownRoot")))?;
-        if fid_store::layout::is_network_folder(root.path()).map_err(|_| storage("export root"))? {
-            let detail = Detail::new("EgressRequiresX1: the export root is on a network file system");
-            return Err(BusError::Policy(PolicyReason::BadRoot, detail).into());
-        }
+        let root = local_root(&self.roots, wanted, fid_store::layout::is_network_folder)?;
         let host = self.scan.as_ref().ok_or_else(|| missing("no project store"))?;
         let media = self.media(view, host)?;
         let mut files: BTreeMap<String, Digest> = BTreeMap::new();
@@ -186,5 +193,27 @@ impl Handler for Export {
         caps: &ExecCaps<'_, '_>,
     ) -> Result<HandlerOutcome, HandlerError> {
         Export::run(self, view, p.value(), ctx, caps.dry_run())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// `VIZ.CAPTURE.EXPORT` AC-3 without a share to mount: the system's answer is given here, and
+    /// `fid-store` tests how it is read. The root is asked before any file is prepared.
+    #[test]
+    fn ac3_a_root_on_a_network_share_is_refused() {
+        let root = obj([
+            ("id", text("exports")),
+            ("kind", text("export")),
+            ("path", text(std::env::temp_dir().canonicalize().unwrap().to_str().unwrap())),
+        ]);
+        let roots = Roots::from_value(&V::Arr(vec![root])).unwrap();
+        let ask = |answer: fn(&Path) -> io::Result<bool>| local_root(&roots, "exports", answer);
+        assert!(format!("{:?}", ask(|_| Ok(true)).err().unwrap()).contains("EgressRequiresX1"));
+        assert!(ask(|_| Err(io::ErrorKind::Other.into())).is_err(), "unknown counts as refused");
+        assert_eq!(ask(|_| Ok(false)).unwrap().id().as_str(), "exports");
     }
 }

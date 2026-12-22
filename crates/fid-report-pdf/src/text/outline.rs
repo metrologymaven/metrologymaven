@@ -1,13 +1,15 @@
-//! Glyph outlines as closed polylines in font units, for figures that are drawn and not set as
-//! text. Font files are hostile input: every read is bounded, composites nest at most once.
+//! Glyph outlines as closed polylines, for figures that are drawn and not set as text. All in
+//! integers: with [`OUTLINE_UNITS`] steps to a font unit every point here is exact. Font files are hostile input: every read is bounded, composites nest at most once.
 use super::sfnt::{rd16, rdi16};
 use super::shape::LoadedFont;
 
-/// Closed contours, y up, in font units.
-pub type Outline = Vec<Vec<[f64; 2]>>;
+/// Closed contours, y up, in steps of 1/[`OUTLINE_UNITS`] font unit.
+pub type Outline = Vec<Vec<[i64; 2]>>;
 
 /// Straight pieces per quadratic curve.
-const STEPS: u32 = 6;
+const STEPS: i64 = 6;
+/// Two for the points halfway between two others, and the square of the steps of a curve.
+pub const OUTLINE_UNITS: i64 = 2 * STEPS * STEPS;
 const MAX_POINTS: usize = 4096;
 
 impl LoadedFont {
@@ -46,20 +48,20 @@ impl LoadedFont {
             }
             flags.extend(std::iter::repeat_n(f, n.min(total - flags.len())));
         }
-        let mut axis = |short: u8, same: u8| -> Option<Vec<f64>> {
-            let mut value = 0i32;
+        let mut axis = |short: u8, same: u8| -> Option<Vec<i64>> {
+            let mut value = 0i64;
             flags
                 .iter()
                 .map(|f| {
                     if f & short != 0 {
-                        let v = i32::from(*d.get(at)?);
+                        let v = i64::from(*d.get(at)?);
                         at += 1;
                         value += if f & same != 0 { v } else { -v };
                     } else if f & same == 0 {
-                        value += i32::from(rdi16(d, at)?);
+                        value += i64::from(rdi16(d, at)?);
                         at += 2;
                     }
-                    Some(f64::from(value))
+                    Some(2 * value)
                 })
                 .collect()
         };
@@ -94,8 +96,8 @@ impl LoadedFont {
             };
             for mut c in self.contours(glyph, 1)? {
                 for p in &mut c {
-                    p[0] += f64::from(dx);
-                    p[1] += f64::from(dy);
+                    p[0] += i64::from(dx) * OUTLINE_UNITS;
+                    p[1] += i64::from(dy) * OUTLINE_UNITS;
                 }
                 out.push(c);
             }
@@ -107,12 +109,14 @@ impl LoadedFont {
     }
 }
 
-fn mid(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
-    [(a[0] + b[0]) / 2., (a[1] + b[1]) / 2.]
+/// Halfway between two points of even coordinates.
+fn mid(a: [i64; 2], b: [i64; 2]) -> [i64; 2] {
+    [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]
 }
 
 /// On-curve points stay; two off-curve points in a row have an on-curve point between them.
-fn flatten(points: &[([f64; 2], bool)]) -> Vec<[f64; 2]> {
+/// Takes points in half font units.
+fn flatten(points: &[([i64; 2], bool)]) -> Vec<[i64; 2]> {
     let n = points.len();
     let Some(&(head, on)) = points.first() else { return vec![] };
     let start = match points.last() {
@@ -121,12 +125,13 @@ fn flatten(points: &[([f64; 2], bool)]) -> Vec<[f64; 2]> {
         Some(&(tail, false)) => mid(head, tail),
         None => return vec![],
     };
-    let mut out = vec![start];
+    let whole = |p: [i64; 2]| p.map(|v| v * STEPS * STEPS);
+    let mut out = vec![whole(start)];
     let mut pen = start;
     for i in usize::from(on)..n {
         let (p, on) = points[i];
         if on {
-            out.push(p);
+            out.push(whole(p));
             pen = p;
             continue;
         }
@@ -136,9 +141,8 @@ fn flatten(points: &[([f64; 2], bool)]) -> Vec<[f64; 2]> {
             None => start,
         };
         for k in 1..=STEPS {
-            let t = f64::from(k) / f64::from(STEPS);
-            let u = 1. - t;
-            out.push(std::array::from_fn(|a| u * u * pen[a] + 2. * u * t * p[a] + t * t * to[a]));
+            let u = STEPS - k;
+            out.push(std::array::from_fn(|a| u * u * pen[a] + 2 * u * k * p[a] + k * k * to[a]));
         }
         pen = to;
     }

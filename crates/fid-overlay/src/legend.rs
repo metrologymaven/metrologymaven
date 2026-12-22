@@ -9,7 +9,7 @@ use fid_canon::{digest_bytes, to_canonical_bytes, CValue as V};
 use fid_geo_frame::LengthUnit;
 use fid_num::kdec::Decimal;
 use fid_render::{glyph::panel::Panel, scene::idtab::IdTable};
-use fid_report_pdf::text::{bundled_font_bytes, bundled_manifest, LoadedFont};
+use fid_report_pdf::text::{bundled_font_bytes, bundled_manifest, LoadedFont, OUTLINE_UNITS};
 use fid_scan_cmp::band::Binned;
 use fid_types::Digest;
 use fid_uuid::Uuid;
@@ -217,8 +217,9 @@ impl Pen {
         for c in text.chars() {
             let glyph = font.glyph_for(c).ok_or(Error::Font)?;
             let outline = font.outline(glyph).ok_or(Error::Font)?;
+            let units = |v: i64| v as f64 / OUTLINE_UNITS as f64 * scale;
             let placed: Vec<Vec<_>> =
-                outline.iter().map(|c| c.iter().map(|p| [x + p[0] * scale, at[1] - p[1] * scale]).collect()).collect();
+                outline.iter().map(|c| c.iter().map(|p| [x + units(p[0]), at[1] - units(p[1])]).collect()).collect();
             panel.fill(&placed, linear(look.colour));
             x += f64::from(font.advance_units(glyph)) * scale;
         }

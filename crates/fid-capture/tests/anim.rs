@@ -157,3 +157,28 @@ fn an_unreadable_policy_refuses_stills_and_video() {
     assert!(!closed.check(MediaKind::Screenshot).is_allowed());
     assert!(!closed.check(MediaKind::ViewportVideo).is_allowed());
 }
+
+/// `VIZ.CAPTURE.SHOT` AC-2: the picture of the golden scene is the golden, within its tolerance.
+#[test]
+fn a_still_of_the_golden_cube_matches_the_golden() {
+    use fid_render_oracle::{fixtures::fixture, gate, raster};
+    let Ok(mut r) = Renderer::new(true) else {
+        eprintln!("no software adapter: nothing is rendered or checked");
+        return;
+    };
+    let goldens = include_str!("../../../fixtures/viz/goldens/paths.toml");
+    let entries = gate::registry(goldens, include_str!("../../fid-render/shaders/manifest.toml")).unwrap();
+    let entry = entries.iter().find(|e| e.id == "golden-cube").unwrap();
+    let (scene, view) = fixture("golden-cube").unwrap();
+    let reference = raster::render(&scene, &view, entry.size, raster::Path::Mesh).unwrap();
+    let [width, height] = entry.size;
+    let black = Background::parse("solid:#000000").unwrap();
+    let still =
+        shot::still(&mut r, &scene, &view, Format { width, height, background: black, supersample: 1 }).unwrap();
+    assert_eq!(still.render.scene_digest, scene.digest());
+    assert_eq!(still.render.view_digest, view.digest().unwrap());
+    let rgba: Vec<[u8; 4]> = still.rgba.chunks_exact(4).map(|p| [p[0], p[1], p[2], p[3]]).collect();
+    // A still has no identity buffer, so only the colours are compared.
+    let out = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
+    gate::compare(entry, &reference, &rgba, &reference.ids, out).unwrap();
+}

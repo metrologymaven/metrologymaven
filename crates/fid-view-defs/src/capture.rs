@@ -7,6 +7,7 @@ pub const RENDER_ANIMATION: &str = "capture.render_animation@1";
 pub const TAKE_SCREENSHOT: &str = "capture.take_screenshot@1";
 pub const EXPORT_MEDIA: &str = "capture.export_media@1";
 pub const ATTACH_SEGMENT: &str = "capture.attach_segment@1";
+pub const VERIFY_MEDIA: &str = "capture.verify_media@1";
 
 fn s(t: &str) -> V {
     V::Str(t.into())
@@ -32,14 +33,22 @@ fn record<const N: usize>(required: &[&str], fields: [(&str, V); N]) -> V {
     ])
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Effect {
+    /// Reads only.
+    R0,
+    /// Writes files into an export root.
+    W1,
+    /// Changes the project.
+    W2,
+}
 struct Spec {
     id: &'static str,
     title: &'static str,
     about: &'static str,
     determinism: &'static str,
     surfaces: &'static [&'static str],
-    /// Writes files into an export root (W1); otherwise a project change (W2).
-    exports: bool,
+    effect: Effect,
     params: V,
     result: V,
 }
@@ -51,10 +60,10 @@ fn def(d: Spec) -> Result<CommandDef, DefError> {
         ("title", s(d.title)),
         ("description", s(d.about)),
         ("determinism", s(d.determinism)),
-        ("side_effect", s(if d.exports { "W1" } else { "W2" })),
+        ("side_effect", s(["R0", "W1", "W2"][d.effect as usize])),
         ("idempotency", s("none")),
-        ("undo", s(if d.exports { "not_undoable" } else { "head_move" })),
-        ("effects", list(&["ProjectOperation"])),
+        ("undo", s(if d.effect == Effect::W2 { "head_move" } else { "not_undoable" })),
+        ("effects", list(if d.effect == Effect::R0 { &[] } else { &["ProjectOperation"] })),
         ("algorithms", list(&[])),
         ("preconditions", list(&[])),
         ("exposure", list(d.surfaces)),
@@ -63,7 +72,7 @@ fn def(d: Spec) -> Result<CommandDef, DefError> {
         ("cli_bare", V::Bool(false)),
         ("network", s("none")),
         ("web", s("available")),
-        ("fs_effect", s(if d.exports { "write_root" } else { "none" })),
+        ("fs_effect", s(if d.effect == Effect::W1 { "write_root" } else { "none" })),
         ("params_schema", d.params),
         ("result_schema", d.result),
         ("lifecycle", obj([("since", s("2026-12-22")), ("state", s("active"))])),
@@ -86,7 +95,7 @@ fn animation() -> Spec {
                 Give either turntable with axis, angle and frames, or views with frames_per_segment.",
         determinism: "D1",
         surfaces: &["cli", "mcp"],
-        exports: false,
+        effect: Effect::W2,
         params: record(
             &["width", "height"],
             [
@@ -157,7 +166,7 @@ fn screenshot() -> Spec {
                 scene, view, colour map and legend it shows.",
         determinism: "D1",
         surfaces: &["cli", "mcp"],
-        exports: false,
+        effect: Effect::W2,
         params: record(
             &["width", "height"],
             [
@@ -190,7 +199,7 @@ fn attach() -> Spec {
         about: "Internal: written by the video pipeline for every stored segment. Never invoked by a surface.",
         determinism: "D0",
         surfaces: &[],
-        exports: false,
+        effect: Effect::W2,
         params: record(
             &["recording_id", "seq", "segment", "manifest", "source"],
             [
@@ -211,6 +220,50 @@ fn attach() -> Spec {
         result: record(&["segment"], [("segment", field("string", "SHA-256 of the attached segment."))]),
     }
 }
+fn verify() -> Spec {
+    let state = |about: &str| {
+        obj([("type", s("string")), ("enum", list(&["ok", "tampered", "missing"])), ("description", s(about))])
+    };
+    let rows = |row: V| obj([("type", s("array")), ("items", row)]);
+    let seq = || count(0., 4_294_967_295., "Position in the recording.");
+    let source = || field("string", "Where the frames came from.");
+    Spec {
+        id: "capture.verify_media",
+        title: "Verify recorded media",
+        about: "Checks the journal chain, then every attached segment of a recording and its manifest against the \
+                digests in the journal. Reports each as ok, tampered or missing, and missing sequence numbers.",
+        determinism: "D0",
+        surfaces: &["cli", "mcp"],
+        effect: Effect::R0,
+        params: record(&["recording"], [("recording", field("string", "Recording ID."))]),
+        result: record(
+            &["chain", "segments", "gaps"],
+            [
+                (
+                    "chain",
+                    obj([
+                        ("type", s("string")),
+                        ("enum", list(&["ok", "chain_invalid"])),
+                        ("description", s("Whether the journal verifies. If not, no segment is reported.")),
+                    ]),
+                ),
+                (
+                    "segments",
+                    rows(record(
+                        &["source", "seq", "segment"],
+                        [
+                            ("source", source()),
+                            ("seq", seq()),
+                            ("segment", state("The stored segment.")),
+                            ("manifest", state("The stored segment manifest, when the entry names one.")),
+                        ],
+                    )),
+                ),
+                ("gaps", rows(record(&["source", "seq"], [("source", source()), ("seq", seq())]))),
+            ],
+        ),
+    }
+}
 fn export() -> Spec {
     let pattern = |kind: &str, pattern: &str, about: &str| {
         obj([("type", s(kind)), ("pattern", s(pattern)), ("maxLength", V::Num(65536.)), ("description", s(about))])
@@ -222,7 +275,7 @@ fn export() -> Spec {
                 root. Never overwrites a file.",
         determinism: "D0",
         surfaces: &["cli", "mcp"],
-        exports: true,
+        effect: Effect::W1,
         params: record(
             &["root", "items"],
             [
@@ -259,5 +312,5 @@ fn export() -> Spec {
     }
 }
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
-    [animation(), attach(), export(), screenshot()].into_iter().map(def).collect()
+    [animation(), attach(), export(), screenshot(), verify()].into_iter().map(def).collect()
 }
