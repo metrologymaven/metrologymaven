@@ -73,13 +73,24 @@ pub struct Setup {
     pub profile: Option<String>,
 }
 
+/// The lock on the work folder.
+#[derive(Debug)]
+struct Alone(std::fs::File);
+
+impl Drop for Alone {
+    fn drop(&mut self) {
+        // Closing alone is not enough: a process that is just being started holds a copy for a moment.
+        let _ = self.0.unlock();
+    }
+}
+
 /// A checked [`Setup`].
 #[derive(Debug)]
 pub struct Harness {
     setup: Setup,
     ground: Ground,
     /// Held as long as this exists, so that no other harness uses the same work folder.
-    _alone: std::fs::File,
+    _alone: Alone,
     adapter: Adapter,
     manifest: Vec<u8>,
     fid_digest: Digest,
@@ -126,6 +137,7 @@ impl Harness {
     pub fn on(ground: Ground, setup: Setup) -> Result<Harness, SandboxError> {
         let alone = std::fs::File::open(&ground.work).map_err(io(&ground.work))?;
         alone.try_lock().map_err(|e| failed(format!("{}: in use: {e}", ground.work.display())))?;
+        let alone = Alone(alone);
         let adapter = Adapter::read(&setup.adapter, Some(&setup.suite))
             .map_err(|e| SandboxError::new(e.code(), e.to_string()))?;
         let manifest = read_bounded(&setup.manifest, ErrorCode::Harness)?;
