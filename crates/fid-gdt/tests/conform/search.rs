@@ -14,7 +14,7 @@
 //!
 //! The first search keeps to what the proof assumes: surfaces of the second degree, sections of no
 //! more than five waves that change along the axis by the second degree, the right size, and errors of
-//! a point up to what is stated, or half of U. The second leaves all of that, and its false passes are printed,
+//! a point up to what is stated. The second leaves all of that, and its false passes are printed,
 //! because they cannot be 0: nobody sees what is between the points.
 //!
 //! Heights and radii are in micrometres and places in millimetres.
@@ -636,6 +636,13 @@ impl Bore {
             waves.push((f64::from(n), [c(0.5), c(0.5), c(0.5)], [c(0.5), c(0.5), c(0.5)]));
         }
         waves.retain(|w| w.1 != [0.0; 3] || w.2 != [0.0; 3]);
+        // Round everywhere and steep: only the heights of the points make it look out of round.
+        let mean = if d.chance(0.15) {
+            waves.clear();
+            [0.0, d.of(-30.0, 30.0), d.of(-10.0, 10.0)]
+        } else {
+            mean
+        };
         let mut dent = [0.0; 4];
         if wild {
             match d.whole(0, 2) {
@@ -755,7 +762,7 @@ impl Bore {
         let around = if d.chance(0.9) { TAU } else { d.of(1.0, TAU) };
         let jitter = if d.chance(0.6) { 0.0 } else { d.of(0.0, 0.3) };
         // Points of one section that are not at one height, over this part of the length.
-        let rough = if d.chance(0.8) { 0.0 } else { d.of(0.0, 0.02) };
+        let rough = if d.chance(0.8) { 0.0 } else { d.of(0.0, 0.05) };
         // Sections that are not square to the axis, by up to so many mm at the wall.
         let tilt = if wild && d.chance(0.3) { d.of(0.0, 0.05 * self.length) } else { 0.0 };
         let mut out = Vec::new();
@@ -871,7 +878,14 @@ struct Case {
 impl Case {
     fn verdict(&self, limits: Limits) -> Verdict {
         let mm = |x: Option<f64>| x.map(|x| x * 1e-3);
-        judged(&self.proof, (mm(limits.0), mm(limits.1)), self.u * 1e-3, true, mm(self.point)).0
+        judged(
+            &self.proof,
+            (mm(limits.0), mm(limits.1)),
+            self.u * 1e-3,
+            true,
+            Some(self.point.unwrap_or(self.u / 2.0) * 1e-3),
+        )
+        .0
     }
 
     /// What the bounds grow with.

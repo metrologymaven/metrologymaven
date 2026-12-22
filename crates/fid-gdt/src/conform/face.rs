@@ -605,7 +605,6 @@ pub(super) fn empty(zone: bool, value: f64, points: usize) -> Proof {
         judged_on: vec![between_points(points)],
         points: Vec::new(),
         at: Vec::new(),
-        mean: false,
         value,
     }
 }
@@ -739,7 +738,6 @@ pub fn orientation(face: &Face<'_>, datum: &Face<'_>, to: Orientation, value: f6
 /// have to stand over each other, as for a thickness.
 pub fn between(a: &Face<'_>, b: &Face<'_>, opposite: bool, value: f64) -> Proof {
     let mut proof = empty(false, value, a.points.len() + b.points.len());
-    proof.mean = true;
     as_given(&mut proof);
     proof.at = a.points.iter().chain(b.points).copied().collect();
     let (Some(a), Some(b)) = (take(&mut proof, a), take(&mut proof, b)) else { return proof };

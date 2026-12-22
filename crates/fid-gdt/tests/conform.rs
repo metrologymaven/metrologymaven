@@ -40,7 +40,7 @@ fn judged(
     point: Option<f64>,
 ) -> (Verdict, Vec<&'static str>) {
     let mut proof = proof.clone();
-    proof.from_one_setup();
+    proof.from_one_setup("A person");
     raw(&proof, limits, u, of_this_value, point)
 }
 
@@ -389,7 +389,7 @@ fn a_bound_is_not_below_what_is_true() {
 /// The uncertainty of a mean can be far below the error of one point, and the size at one place depends
 /// on that error.
 #[test]
-fn a_mean_needs_the_error_of_a_point() {
+fn a_decision_needs_the_error_of_a_point() {
     let points = rings(&[-49.0, 0.0, 49.0], 36, |_, _| 10.0).concat();
     let tube = Tube { length: Some(0.1), waves: conform::WAVES };
     let p = conform::diameter(&points, AXIS, tube, 0.02);
@@ -399,6 +399,10 @@ fn a_mean_needs_the_error_of_a_point() {
     for wrong in [-0.001, f64::NAN, f64::INFINITY] {
         assert_eq!(judged(&p, limits, 0.001, true, Some(wrong)).0, Verdict::Open, "{wrong}");
     }
+    let face_points = grid([100.0, 100.0], [6, 6], 1.0, |_, _| 0.0);
+    let flat = conform::flatness(&face("the face", &face_points, rect(100.0, 100.0)), 0.0, true);
+    assert_eq!(judged(&flat, (None, Some(0.05)), 0.001, true, Some(0.0005)).0, Verdict::Conforms);
+    assert_eq!(judged(&flat, (None, Some(0.05)), 0.001, true, None), (Verdict::Open, vec!["point_error_unknown"]));
     // Two points that are 6 um off can hide a place that is 12 um too large.
     assert_eq!(judged(&p, limits, 0.001, true, Some(0.006)).0, Verdict::Open);
     // Neither is a part bad when only points with such an error say so.
@@ -409,13 +413,18 @@ fn a_mean_needs_the_error_of_a_point() {
     let burr = |a: f64, z: f64| if z == 0.0 && a.cos() > 0.999 { 10.03 } else { 10.0 };
     let points = rings(&[-49.0, 0.0, 49.0], 36, burr).concat();
     let p = conform::cylindricity(&points, AXIS, tube, 0.03 * MM, Reference::Least);
-    let q =
-        Question { limits: (None, Some(0.010 * MM)), u: 0.001 * MM, of_this_value: true, point_error: None, open: &[] };
+    let q = Question {
+        limits: (None, Some(0.010 * MM)),
+        u: 0.001 * MM,
+        of_this_value: true,
+        point_error: Some(0.0005 * MM),
+        open: &[],
+    };
     assert!(conform::refute(&p, &q).is_none(), "nobody has stated that the points are from one setup");
     let mut p = p;
-    p.from_one_setup();
+    p.from_one_setup("A person");
     let advice = conform::refute(&p, &q).unwrap().advice();
-    assert!(advice.contains("measure it again") && advice.contains("burr"), "{advice}");
+    assert!(advice.contains("measure it once more") && advice.contains("burr"), "{advice}");
     assert!(advice.contains("x 10.030, y 0.000, z 0.000 mm"), "{advice}");
 }
 
@@ -490,7 +499,7 @@ fn a_refusal_names_what_would_help_the_most() {
     let hole = |n: usize, heights: &[f64], off: f64| {
         let points: Vec<V3> = heights.iter().flat_map(|z| ring(n, *z, off)).collect();
         let mut p = conform::diameter(&points, AXIS, tube(30.0), 0.02);
-        p.from_one_setup();
+        p.from_one_setup("A person");
         p
     };
     let next = |p: &Proof, limit: f64, u: f64, point: f64| {
@@ -515,4 +524,39 @@ fn a_refusal_names_what_would_help_the_most() {
     // Nothing of that alone is enough.
     let said = next(&few, 0.010, 0.001, 0.0005);
     assert!(said.contains("would help the most, but that alone is not enough"), "{said}");
+}
+
+/// Every section of this tapered bore is a circle, and the pairs of points stand 0.95 mm above and below
+/// its height, where the radius is 0.475 um more and less. So the points need a zone of 0.95 um, and the
+/// part has a roundness of 0. An oval of 40 um in such a bore is
+/// found all the same when the points are 0.2 mm off.
+#[test]
+fn a_taper_is_no_roundness() {
+    let bore = |oval: f64, off: f64| -> Vec<Vec<V3>> {
+        let ring = |z: f64| {
+            (0..16)
+                .map(|i| {
+                    let a = std::f64::consts::TAU * f64::from(i) / 16.0;
+                    let z = z + if i % 4 < 2 { off } else { -off };
+                    let r = (20.0 + 0.020 * z / 40.0 + oval * (2.0 * a).cos()) * MM;
+                    [r * a.cos(), r * a.sin(), z * MM]
+                })
+                .collect()
+        };
+        [1.0, 20.0, 39.0].map(ring).to_vec()
+    };
+    for turn in [false, true] {
+        for u in [0.0001, 0.001] {
+            for tolerance in [0.0001, 0.0003, 0.0005, 0.00085] {
+                let mut p = conform::roundness(&bore(0.0, 0.95), tube(40.0), 0.00095 * MM, turn);
+                p.from_one_setup("A person");
+                assert_ne!(verdict(&p, (None, Some(tolerance)), u, true).0, Verdict::Nonconforms, "{tolerance} {u}");
+            }
+        }
+    }
+    // Without its length nobody knows how steep the bore is.
+    let bad = bore(0.020, 0.2);
+    let of = |tube| verdict(&conform::roundness(&bad, tube, 0.040 * MM, true), (None, Some(0.010)), 0.001, true).0;
+    assert_eq!(of(tube(40.0)), Verdict::Nonconforms);
+    assert_eq!(of(Tube { length: None, waves: 5 }), Verdict::Open);
 }

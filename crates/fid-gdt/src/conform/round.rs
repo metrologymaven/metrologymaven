@@ -40,6 +40,10 @@
 //!   a sum that stays within M is no higher than `4 M / pi`, so c is no more than that.
 //! - What the sections are off the curves, when there are more than three.
 //!
+//! For the refutation it is the other way round: points at different heights look out of round in a
+//! section that is a circle, by no more than that `8 M / L` for each length that they are off
+//! ([`steep`]).
+//!
 //! With U to 0 and sections at one height only the second is left, about a thousandth of M.
 
 use super::face::{empty, lean};
@@ -60,6 +64,8 @@ const NEAR: f64 = 0.05;
 const MAX_FACTOR: f64 = 4.0;
 /// The greatest sum of the weights of the sections at the ends.
 const MAX_REACH: f64 = 5.0;
+/// Points are at one height, however steep the cylinder is, when they are no further from it than this.
+const LEVEL: f64 = 1e-7;
 /// By how much what is added beside the bounds can make them wider.
 const MAX_BESIDE: f64 = 2.0;
 
@@ -388,9 +394,10 @@ fn carry(proof: &mut Proof, sections: &[Section], tube: Tube) -> Option<Carried>
         return None;
     };
     proof.judged_on.push(format!(
-        "The cylinder was judged over a length of {} mm in {} sections. Taper and barrel only; it covers waves up to {waves} per turn.",
+        "The cylinder was judged over a length of {} mm in {} sections. Between them it is taken to have taper and barrel only: an S-shaped bend, a step or a groove is not seen{}. It covers waves up to {waves} per turn.",
         mm(length),
-        sections.len()
+        sections.len(),
+        if sections.len() == LEAST { ", and with three sections none of these shows at all" } else { " unless a section lies in it" }
     ));
     if sections.len() < LEAST {
         let text = format!("The points are in {} sections, so taper and barrel cannot both be seen.", sections.len());
@@ -475,7 +482,6 @@ fn over_all(
 /// sections is.
 pub fn diameter(points: &[V3], (p, d): (V3, V3), tube: Tube, value: f64) -> Proof {
     let mut proof = empty(false, value, points.len());
-    proof.mean = true;
     let Some(groups) = seen(points, p, d, tube.length) else { return proof };
     let sections: Option<Vec<Section>> = groups.iter().map(|g| Section::about(g, [0.0; 2])).collect();
     let Some(sections) = sections else { return proof };
@@ -489,15 +495,40 @@ pub fn diameter(points: &[V3], (p, d): (V3, V3), tube: Tube, value: f64) -> Proo
         Some((Lin { at: low, per_u: -per_u }, Lin { at: high, per_u }))
     });
     // The mean diameter of a section is that of some direction or less, and that of another or more.
-    // Points at different heights say that of no section.
-    for g in groups.iter().zip(&sections).filter(|(_, s)| s.level <= SAME_PLACE).map(|(g, _)| g) {
+    // Points at different heights say it but for what the radius changes in between.
+    let steep = steep(&sections, tube);
+    for g in &groups {
         let own = own_centre(g).and_then(|c| Section::about(g, c));
         let Some((s, f)) = own.and_then(|s| s.factor(tube.waves.clamp(1, MAX_WAVES)).map(|f| (s, f))) else { continue };
-        let (l, h) = (2.0 * (s.mid - f * s.half), 2.0 * (s.mid + f * s.half));
-        proof.places.0 = Some(proof.places.0.map_or(h, |x| x.at.min(h))).map(|at| Lin { at, per_u: 1.0 });
-        proof.places.1 = Some(proof.places.1.map_or(l, |x| x.at.max(l))).map(|at| Lin { at, per_u: -1.0 });
+        let Some(off) = off_level(steep, s.level) else { continue };
+        let half = f * (s.half + off.at);
+        let (l, h) = (2.0 * (s.mid - half), 2.0 * (s.mid + half));
+        let per_u = 1.0 + 2.0 * f * off.per_u;
+        // With the greatest of what the errors do in any section.
+        let grow = |x: Option<Lin>, at: f64| Some(Lin { at, per_u: x.map_or(per_u, |x| x.per_u.abs().max(per_u)) });
+        proof.places.0 = grow(proof.places.0, proof.places.0.map_or(h, |x| x.at.min(h)));
+        proof.places.1 =
+            grow(proof.places.1, proof.places.1.map_or(l, |x| x.at.max(l))).map(|x| Lin { per_u: -x.per_u, ..x });
     }
     proof
+}
+
+/// How much the radius can change at most along the axis, for each length, with what the errors of the
+/// points add to that; `None` when it is not known, because the sections do not say it.
+fn steep(sections: &[Section], tube: Tube) -> Option<Lin> {
+    let length = tube.length.filter(|l| l.is_finite() && *l > 0.0)?;
+    let c = Carried::of(sections, length, tube.waves.clamp(1, MAX_WAVES))?;
+    let (low, high) = radii(&c, sections)?;
+    // A point is off by half of what the proof counts as an error.
+    Some(Lin { at: 4.0 * (high - low) / c.long, per_u: 4.0 * c.gain() / c.long })
+}
+
+/// How far a point of a section can be from where the surface is at the height of the section.
+fn off_level(steep: Option<Lin>, level: f64) -> Option<Lin> {
+    match steep {
+        Some(s) => Some(Lin { at: s.at * level, per_u: s.per_u * level }),
+        None => (level <= LEVEL).then_some(Lin { at: 0.0, per_u: 0.0 }),
+    }
 }
 
 /// How far each point is from the axis.
@@ -613,8 +644,10 @@ pub fn roundness(sections: &[Vec<V3>], tube: Tube, value: f64, least: bool) -> P
         let oval = ends.1 * lean * lean;
         Some((Lin { at: 0.0, per_u: 0.0 }, Lin { at: value.max(most + 2.0 * more + oval), per_u: c.gain() - 1.0 }))
     });
-    if least && slant.is_finite() {
-        proof.places.1 = Some(Lin { at: value - slant, per_u: -1.0 });
+    let level = own.iter().map(|s| s.level).fold(0.0, f64::max);
+    if let Some(off) = off_level(steep(&own, tube), level).filter(|_| least && slant.is_finite()) {
+        // Every point can be that far in or out, so a zone can be wider by twice as much.
+        proof.places.1 = Some(Lin { at: value - slant - 2.0 * off.at, per_u: -1.0 - 2.0 * off.per_u });
     }
     proof
 }

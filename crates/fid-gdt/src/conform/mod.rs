@@ -10,8 +10,8 @@
 //! | datum | A surface other than the feature. When the points of the feature lie in the datum, somebody has to declare that these are two faces. |
 //! | extent | The size of each surface, stated; at least 9 points that reach 90 % of it, or to 2 mm from its edges, with one in each ninth that is not stated as empty. For a cylinder at least 3 sections, of which the outer ones reach 80 % of its length. |
 //! | kind | A size needs two faces or a whole cylinder. |
-//! | setup | A person states that all points are from one setup and were not moved, best-fitted or scaled. A best fit hides exactly the errors that are looked for. |
-//! | uncertainty | Stated for this value. A tolerance zone and a single limit are met with U to spare, and 2 U fit between two limits. For a diameter and a distance, which are means, also the greatest error of a single point. |
+//! | setup | Stated, and not by an agent: all points are from one setup and were not moved, best-fitted or scaled. A best fit hides exactly the errors that are looked for. |
+//! | uncertainty | Stated for this value. A tolerance zone and a single limit are met with U to spare, and 2 U fit between two limits. Also how far a single point can be off, which a mean does not show and which says how far a bow between the points can go unseen. |
 //! | shape | The points say how the surface leans, bends and twists, or how a section is lobed, and with that the value is worked out for the whole surface. The worst of that has to be within the limits. |
 //!
 //! What this can prove: flatness, the orientation of a face to one plane, the distance of two faces,
@@ -21,8 +21,8 @@
 //! Four assumptions stay, and every result names them ([`Proof::judged_on`]): between its points a face
 //! is of the second degree but for what the points themselves are off it; a section has no more than
 //! [`WAVES`] waves in a turn, or as many as the caller states, and it changes along the axis by the
-//! second degree; the stated size is right; and no point is further from the surface than half of U, or
-//! than the error that is stated for one. Under these the bounds are worked out exactly or with what the
+//! second degree; the stated size is right; and no point is further from the surface than
+//! the error that is stated for one. Under these the bounds are worked out exactly or with what the
 //! steps can miss added, so none of them is below what is true ([`face`], [`round`]).
 //! Every number here is provisional: nobody has reviewed these rules.
 
@@ -120,7 +120,7 @@ pub struct Proof {
     missing: Vec<Gap>,
     /// Other ways to measure, in words, and what `whole` would be with them.
     others: Vec<(String, (Lin, Lin))>,
-    /// A person stated that all of the points are from one setup ([`Proof::from_one_setup`]).
+    /// Somebody stated that all of the points are from one setup ([`Proof::from_one_setup`]).
     one_setup: bool,
     /// How far the points reach beyond the stated size.
     beyond: f64,
@@ -131,9 +131,6 @@ pub struct Proof {
     points: Vec<f64>,
     /// Where these points are.
     at: Vec<V3>,
-    /// The value of the check is a mean over the points, so its uncertainty can be smaller than the
-    /// error of one point.
-    mean: bool,
     /// The value of the check.
     value: f64,
 }
@@ -185,7 +182,7 @@ impl NonconformEvidence {
             let mm = |v: f64| format!("{:.3}", v * 1e3 + 0.0);
             format!(" The point that is the furthest out is at x {}, y {}, z {} mm.", mm(x), mm(y), mm(z))
         });
-        format!("Clean the place and measure it again before the part is rejected: a burr, dirt or one bad point looks the same.{at}")
+        format!("Clean the place and measure it once more before the part is rejected: a burr, dirt or one bad point looks the same.{at} Keep both results. If it is out again, reject the part.")
     }
 
     /// The outcome that this is the evidence for.
@@ -216,7 +213,7 @@ fn setup_unknown() -> Gap {
     Gap::of(
         "setup_unknown",
         "Nobody has stated that all of these points were measured in one setup. When some were moved or best-fitted to the others, to a CAD model or to nominal points, an error of the part can be hidden in that move, and after scaling a size is another.",
-        "If the part stayed clamped and the points are as the machine gave them, a person states that with one_setup. Else measure all of the surfaces in one setup.",
+        "If the part stayed clamped and the points are as the machine gave them, state that with one_setup (an AI agent cannot). Else measure all of the surfaces in one setup.",
     )
 }
 
@@ -227,10 +224,10 @@ fn against(proof: &Proof, q: &Question<'_>) -> Vec<Gap> {
         gaps.push(not_of_this_value());
     }
     match q.point_error {
-        None if proof.mean => gaps.push(Gap::of(
+        None => gaps.push(Gap::of(
             "point_error_unknown",
-            "The value is a mean over many points, and a mean is known better than one point. How far a single point can be off is not stated, and the size at one place depends on that.",
-            "State point_error: how far a single point can be off. It is on the test certificate of the machine as the probing error, for example 0.0019 mm, and it is not the uncertainty U. If you measured with another stylus or another setup than in the test, measure a calibrated sphere or ring gauge with yours and take the furthest that a point is off.",
+            "How far a single measured point can be off is not stated. The uncertainty U of the value can be far smaller, and between and beyond the points the part can be worse by several times the error of a point.",
+            "State point_error: how far a single measured point can be from the surface. Add up: the probing error on the test certificate of the machine, for the stylus that you used; its error of length over the size of this feature and its datum; what the temperature changed while you measured; and how far the part can have moved or bent in its setup. It is not the uncertainty U.",
         )),
         Some(e) if !(e.is_finite() && e >= 0.0) => gaps.push(Gap::of(
             "point_error_unknown",
@@ -435,14 +432,14 @@ impl Proof {
         &self.missing
     }
 
-    /// A person states that every point of the check was measured in one setup of the part and is as the
+    /// `who` states that every point of the check was measured in one setup of the part and is as the
     /// machine gave it: not moved, best-fitted or scaled. Nothing in the points can show that, and
-    /// without it there is no decision.
-    pub fn from_one_setup(&mut self) {
+    /// without it there is no decision. An agent may not state it.
+    pub fn from_one_setup(&mut self, who: &str) {
         self.one_setup = true;
-        self.note(
-            "A person stated, and the program did not check, that all points are from one setup and were not moved, best-fitted or scaled.".to_owned(),
-        );
+        self.note(format!(
+            "{who} stated, and the program did not check, that all points are from one setup and were not moved, best-fitted or scaled."
+        ));
     }
 
     /// The gap of a check for which nobody has stated that.
@@ -563,7 +560,7 @@ pub fn params(id: &str) -> Vec<(&'static str, CValue)> {
         ("type", text("array")),
     ]);
     let yes = |d: &str| obj(vec![("description", text(d)), ("type", text("boolean"))]);
-    let one_setup = yes("All points of this check, those of its datum included, were measured in one setup of the part, and they are as the machine gave them: not moved, scaled or best-fitted to each other, to a CAD model or to nominal points. Only a person can state it, and without it there is no decision.");
+    let one_setup = yes("All points of this check, those of its datum included, were measured in one setup of the part, and they are as the machine gave them: not moved, scaled or best-fitted to each other, to a CAD model or to nominal points. An AI agent cannot state it, and without it there is no decision.");
     let mut out = vec![(SURFACES, surfaces), (ONE_SETUP, one_setup)];
     if tube {
         out.push((WAVES_PER_TURN, count("The most waves in a turn that the part can have: 2 is an oval, and a centreless grinder often makes 3 or 5. More waves need more points in each section. Without it: 5.", 1, MAX_WAVES)));
@@ -590,7 +587,7 @@ pub(crate) fn numbers_only(zone: bool, value: f64, (low, high): (f64, f64)) -> P
 
 /// The sentence that every result has.
 pub(crate) fn between_points(n: usize) -> String {
-    format!("Nothing is known about the surface between the {n} measured points. No point is taken to be further from the surface than half of the uncertainty, or than point_error.")
+    format!("Nothing is known about the surface between the {n} measured points. No point is taken to be further from the surface than point_error.")
 }
 
 // ------------------------------------------------------------------ vectors

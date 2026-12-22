@@ -486,7 +486,7 @@ fn a_value_does_not_answer_a_question_that_came_later() {
     ];
     let (char, _) = b.check(DIAMETER, "check.eval_diameter@1", &of);
     assert_eq!(id(&b.decide(&char, "mm"), "outcome"), "CONFORMS");
-    // The diameter is a mean. Without a word about the error of one point there is no decision.
+    // Without a word about the error of one point there is no decision.
     let mean = [
         ("char", s(&char)),
         ("run", s(&b.run)),
@@ -509,7 +509,13 @@ fn a_value_does_not_answer_a_question_that_came_later() {
     assert_eq!(id(&d, "outcome"), "NONCONFORMS");
     // Before the part is rejected: where the worst point is, and to measure it again.
     let advice = id(&d, "advice");
-    assert!(advice.contains("measure it again") && advice.contains(" mm.") && advice.contains(" z "), "{advice}");
+    assert!(
+        advice.contains("measure it once more")
+            && advice.contains("reject the part")
+            && advice.contains(" mm.")
+            && advice.contains(" z "),
+        "{advice}"
+    );
     ok(&mut b.t, "gdt.edit_characteristic@1", &edit("dimension/modifiers", r#"{"significance":"SN"}"#));
     let params = [
         ("char", s(&char)),
@@ -550,14 +556,19 @@ fn the_parts_of_the_review_get_no_pass() {
         ("expanded_uncertainty", obj(&[("mm", CValue::Num(1.0))])),
         ("coverage_factor", CValue::Num(2.0)),
         ("basis", s("a guess")),
+        ("point_error", obj(&[("mm", CValue::Num(0.002))])),
         ("uncertainty_of", s("this_value")),
     ];
     let d = ok(&mut b.t, "check.decide_result@1", &params);
     assert_eq!((id(&d, "outcome").as_str(), id(&d, "reason").as_str()), ("NOT_DECIDABLE", "uncertainty_too_large"));
     // An uncertainty that is that of a point, or of nobody knows what, decides nothing.
     params[3] = ("expanded_uncertainty", obj(&[("mm", CValue::Num(0.004))]));
+    // A form or a direction needs the error of one point as well.
+    let without: Vec<_> = params.iter().filter(|(k, _)| *k != "point_error").cloned().collect();
+    let d = ok(&mut b.t, "check.decide_result@1", &without);
+    assert_eq!((id(&d, "outcome").as_str(), id(&d, "reason").as_str()), ("NOT_DECIDABLE", "point_error_unknown"));
     for of in [Some("single_point"), None] {
-        params.truncate(6);
+        params.truncate(7);
         params.extend(of.map(|of| ("uncertainty_of", s(of))));
         let d = ok(&mut b.t, "check.decide_result@1", &params);
         assert_eq!(id(&d, "reason"), "uncertainty_of_something_else", "{of:?}");
@@ -584,7 +595,7 @@ fn the_parts_of_the_review_get_no_pass() {
     b.refused(DIAMETER, "check.eval_diameter@1", &of(sizes(&[("feature", whole)])), "/surfaces/0/width");
 }
 
-/// Only a person declares that two faces in one plane are two, and that nothing was moved.
+/// Only a person declares that two faces in one plane are two.
 #[test]
 fn a_program_does_not_declare_two_faces() {
     let base = temp_dir("gdt-pads");
@@ -597,15 +608,18 @@ fn a_program_does_not_declare_two_faces() {
     let mut t = open(&base, false);
     let char = characteristic(&mut t, &plan, "pad", &located("Parallelism", "0.050", "planar", "A", None));
     let pad = given(&mut t, "pad", &grid(|u, v| [1.0 + 48.0 * u, 1.0 + 29.0 * v, 0.0005]));
-    for statement in ["separate_faces", "one_setup"] {
-        let of = [("char", s(&char)), ("run", s(&run)), ("points", s(&pad)), (statement, CValue::Bool(true))];
-        refused(&mut t, "check.eval_parallelism@1", &of, "needs_person");
-    }
+    let of = |k: &'static str| [("char", s(&char)), ("run", s(&run)), ("points", s(&pad)), (k, CValue::Bool(true))];
+    refused(&mut t, "check.eval_parallelism@1", &of("separate_faces"), "needs_person");
+    // That nothing was moved is what whoever wrote the script knows, and the result says that a script
+    // stated it. Without a word about it there would be no decision.
+    let result = ok(&mut t, "check.eval_parallelism@1", &of("one_setup"));
+    let on = format!("{:?}", member(&result, &["judged_on"]));
+    assert!(on.contains("A script stated, and the program did not check, that all points are from one setup"), "{on}");
 }
 
 /// A plate whose top was measured in a second setup and best-fitted: it lies on its nominal place
 /// whatever the plate is like. The points are perfect, and there is no decision in either direction
-/// until a person states that they were not moved.
+/// until somebody states that they were not moved.
 #[test]
 fn a_best_fit_gives_no_decision() {
     let mut b = Bench::new("gdt-bestfit");

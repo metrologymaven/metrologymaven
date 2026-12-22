@@ -116,9 +116,10 @@ impl Check<'_> {
             let m = "only a person can declare that the feature and the datum are two faces, because a face is always in order with itself";
             return Err(refuse("needs_person", m));
         }
-        if stated.one_setup && self.principal != Principal::Human {
+        // A script says what whoever wrote it knows about the measurement, as it does for U.
+        if stated.one_setup && self.principal == Principal::Agent {
             let m =
-                "only a person can declare that all points are from one setup, because nothing in the points shows it";
+                "an agent cannot declare that all points are from one setup, because nothing in the points shows it";
             return Err(refuse("needs_person", m));
         }
         let mut done = match self.command {
@@ -146,7 +147,7 @@ impl Check<'_> {
         done.evidence.limitations = row.map(|r| r.limitations().to_vec()).unwrap_or_default();
         if let Some(proof) = &mut done.evidence.proof {
             if stated.one_setup {
-                proof.from_one_setup();
+                proof.from_one_setup(if self.principal == Principal::Human { "A person" } else { "A script" });
             }
             if !stated.sizes.is_empty() {
                 let who = match self.principal {
