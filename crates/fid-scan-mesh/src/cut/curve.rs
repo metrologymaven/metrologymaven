@@ -255,7 +255,7 @@ impl Cutter {
         for t in self.pieces_of(&near) {
             let f = [point(&self.flat, t[0])?, point(&self.flat, t[1])?, point(&self.flat, t[2])?];
             places.extend((0..3).filter(|&k| f[k] == q).map(|k| t[k]));
-            let turns = [0, 1, 2].map(|k| turn(f[k], f[(k + 1) % 3], q, 0, 1));
+            let turns = [turn(f[0], f[1], q, 0, 1)?, turn(f[1], f[2], q, 0, 1)?, turn(f[2], f[0], q, 0, 1)?];
             if turns[0] != Equal && turns[0] == turns[1] && turns[1] == turns[2] {
                 within.push((t, f));
                 continue;
@@ -317,8 +317,8 @@ impl Cutter {
                 let (fa, fb) = (point(&self.flat, a)?, point(&self.flat, b)?);
                 let across = |x: Ordering, y: Ordering| matches!((x, y), (Greater, Less) | (Less, Greater));
                 if !crossed.contains_key(&[a, b])
-                    && across(turn(p, q, fa, 0, 1), turn(p, q, fb, 0, 1))
-                    && across(turn(fa, fb, p, 0, 1), turn(fa, fb, q, 0, 1))
+                    && across(turn(p, q, fa, 0, 1)?, turn(p, q, fb, 0, 1)?)
+                    && across(turn(fa, fb, p, 0, 1)?, turn(fa, fb, q, 0, 1)?)
                 {
                     let off = |f: V| {
                         let r = sub(f, p);
@@ -339,12 +339,15 @@ impl Cutter {
 }
 
 /// Whether the closed polygon goes around `q`.
-fn around(polygon: &[V], q: V) -> bool {
-    let next = polygon.iter().cycle().skip(1);
-    let passes = |(p, r): (&V, &V)| {
-        (p[1] > q[1]) != (r[1] > q[1]) && turn(*p, *r, q, 0, 1) == if r[1] > p[1] { Greater } else { Less }
-    };
-    polygon.iter().zip(next).filter(|e| passes(*e)).count() % 2 == 1
+fn around(polygon: &[V], q: V) -> Result<bool> {
+    let mut inside = false;
+    for (p, r) in polygon.iter().zip(polygon.iter().cycle().skip(1)) {
+        let up = r[1] > p[1];
+        if (p[1] > q[1]) != (r[1] > q[1]) && turn(*p, *r, q, 0, 1)? == if up { Greater } else { Less } {
+            inside = !inside;
+        }
+    }
+    Ok(inside)
 }
 
 struct Cut<'a> {
@@ -396,7 +399,7 @@ pub fn cut_curve(input: VerifiedMeshView<'_>, curve: &Curve, side: Side) -> Resu
         for &t in pieces {
             let f = [point(&c.flat, t[0])?, point(&c.flat, t[1])?, point(&c.flat, t[2])?];
             let centre = std::array::from_fn(|k| f[0][k] + ((f[1][k] - f[0][k]) + (f[2][k] - f[0][k])) / 3.);
-            parts[usize::from(!around(&polygon, centre))].push((t, source));
+            parts[usize::from(!around(&polygon, centre)?)].push((t, source));
         }
     }
     let mut out = Vec::new();

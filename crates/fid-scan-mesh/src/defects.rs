@@ -111,7 +111,7 @@ pub(crate) fn corners(v: &[V], t: Tri) -> Result<[V; 3]> {
 }
 /// Whether a triangle is degenerate for the detector and the repair.
 pub(crate) fn degenerate(v: &[V], t: Tri, threshold: f64) -> Result<bool> {
-    Ok(repeats(t) || flat_axes(corners(v, t)?).is_none() || area(v, t)? < threshold)
+    Ok(repeats(t) || flat_axes(corners(v, t)?)?.is_none() || area(v, t)? < threshold)
 }
 /// The triangles that repeat the vertices of an earlier one: (triangle, first of its set).
 pub(crate) fn duplicates(triangles: &[Tri]) -> Vec<(usize, usize)> {
@@ -188,23 +188,32 @@ pub(crate) fn split_fans(triangles: &[Tri]) -> Vec<(u64, Vec<Vec<usize>>)> {
 
 /// Whether two triangles that are neither degenerate nor duplicates share a point beyond their
 /// common corners.
-pub(crate) fn intersect(s: [V; 3], t: [V; 3]) -> bool {
+pub(crate) fn intersect(s: [V; 3], t: [V; 3]) -> Result<bool> {
     let common: Vec<(usize, usize)> =
         (0..3).flat_map(|i| (0..3).filter(move |&j| s[i] == t[j]).map(move |j| (i, j))).collect();
+    let opposite = |s: [V; 3], i: usize, t: [V; 3]| segment_meets(s[(i + 1) % 3], s[(i + 2) % 3], t);
     match common.as_slice() {
-        [] => (0..3).any(|k| segment_meets(s[k], s[(k + 1) % 3], t) || segment_meets(t[k], t[(k + 1) % 3], s)),
+        [] => {
+            for k in 0..3 {
+                if opposite(s, k, t)? || opposite(t, k, s)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
         // Another common point can be followed away from the corner until one triangle ends, which is
         // on the side opposite the corner.
-        [(i, j)] => {
-            segment_meets(s[(i + 1) % 3], s[(i + 2) % 3], t) || segment_meets(t[(j + 1) % 3], t[(j + 2) % 3], s)
-        }
+        [(i, j)] => Ok(opposite(s, *i, t)? || opposite(t, *j, s)?),
         [(i, j), (k, l)] => {
             let (a, b, p, q) = (s[*i], s[*k], s[3 - i - k], t[3 - j - l]);
-            side(a, b, p, q) == Ordering::Equal
-                && flat_axes(s).is_some_and(|(x, y)| turn(a, b, p, x, y) == turn(a, b, q, x, y))
+            if side(a, b, p, q)? != Ordering::Equal {
+                return Ok(false);
+            }
+            let Some((x, y)) = flat_axes(s)? else { return Ok(false) };
+            Ok(turn(a, b, p, x, y)? == turn(a, b, q, x, y)?)
         }
         // The same three corners under other numbers.
-        _ => true,
+        _ => Ok(true),
     }
 }
 
@@ -250,7 +259,7 @@ fn detect(
     }
     for (i, &t) in triangles.iter().enumerate() {
         if degenerate(v, t, options.degenerate_area)? {
-            skip[i] = skip[i] || repeats(t) || flat_axes(corners(v, t)?).is_none();
+            skip[i] = skip[i] || repeats(t) || flat_axes(corners(v, t)?)?.is_none();
             out.degenerates.add(limit, vec![i as u64], middle(t)?);
         }
     }
@@ -279,7 +288,7 @@ fn detect(
             let near = bvh.aabb(&bounds).map_err(|e| MeshOpError::Op { code: e.code() })?;
             let mut hits = Vec::new();
             for j in near.into_iter().map(|j| j as usize).filter(|&j| j > i && !skip[j]) {
-                if intersect(s, corners(v, triangles[j])?) {
+                if intersect(s, corners(v, triangles[j])?)? {
                     hits.push(j);
                 }
             }

@@ -21,11 +21,12 @@
 //! in the order of their sources. A box clip runs the six half-space clips on this same form, so it
 //! equals six separate clips bit for bit (REQ-004).
 use crate::edit::{dot, edge, norm, scale, sub, vertices, Result, Tri, BAD, V};
-use crate::exact::Sum;
+use crate::exact::order;
 use crate::{
     MeshOp, MeshOpBuilder, MeshOpError, MeshOpOutput, OpParams, ParamsWriter, Registered, TriRef, VerifiedMeshView,
 };
 use fid_geo_types::{AttributeSet, Mesh, TriangleAttrs};
+use fid_num::pred::plane_side;
 use fid_types::Determinism;
 use std::cmp::Ordering;
 
@@ -48,19 +49,8 @@ impl CutPlane {
     }
 
     /// The exact side of `x`: `Greater` on the side the normal points to.
-    pub fn side(&self, x: V) -> Ordering {
-        let (p, n) = (self.point, self.normal);
-        let near = dot(sub(x, p), n);
-        let size: f64 = (0..3).map(|i| n[i].abs() * (x[i].abs() + p[i].abs())).sum();
-        if near.abs() > 1e-14 * size {
-            return near.total_cmp(&0.);
-        }
-        let mut sum = Sum::default();
-        for i in 0..3 {
-            sum.add_product(n[i], x[i]);
-            sum.add_product(0. - n[i], p[i]);
-        }
-        sum.sign()
+    pub fn side(&self, x: V) -> Result<Ordering> {
+        order(plane_side(self.point, self.normal, x))
     }
 
     fn write(&self, w: &mut ParamsWriter) -> Result<()> {
@@ -92,7 +82,7 @@ impl Work {
 
     /// The parts on the positive and on the negative side.
     fn split(&self, plane: &CutPlane) -> Result<[Work; 2]> {
-        let sides: Vec<Ordering> = self.points.iter().map(|&p| plane.side(p)).collect();
+        let sides: Vec<Ordering> = self.points.iter().map(|&p| plane.side(p)).collect::<Result<_>>()?;
         let side = |v: u64| sides.get(v as usize).copied().ok_or(BAD);
         let at = |v: u64| self.points.get(v as usize).copied().ok_or(BAD);
         let mut crossed: Vec<[u64; 2]> = Vec::new();
@@ -394,11 +384,11 @@ mod tests {
         let e = f64::EPSILON;
         // n . x = (1 + e)(1 + e) - (1 + 2 e) = e^2 > 0, which every rounding loses.
         let p = plane([0.; 3], [1. + e, -1., 0.]);
-        assert_eq!(p.side([1. + e, 1. + 2. * e, 0.]), Ordering::Greater);
-        assert_eq!(p.side([-1. - e, -1. - 2. * e, 0.]), Ordering::Less);
-        assert_eq!(p.side([1., 1. + e, 5.]), Ordering::Equal);
-        assert_eq!(plane([0.1, 0.2, 0.3], [1., 1., 1.]).side([0.3, 0.2, 0.1]), Ordering::Equal);
-        assert_eq!(plane([0., 0., 7.], [0., 0., 2.]).side([1., 2., 7. + 1e-15]), Ordering::Greater);
+        assert_eq!(p.side([1. + e, 1. + 2. * e, 0.]).ok(), Some(Ordering::Greater));
+        assert_eq!(p.side([-1. - e, -1. - 2. * e, 0.]).ok(), Some(Ordering::Less));
+        assert_eq!(p.side([1., 1. + e, 5.]).ok(), Some(Ordering::Equal));
+        assert_eq!(plane([0.1, 0.2, 0.3], [1., 1., 1.]).side([0.3, 0.2, 0.1]).ok(), Some(Ordering::Equal));
+        assert_eq!(plane([0., 0., 7.], [0., 0., 2.]).side([1., 2., 7. + 1e-15]).ok(), Some(Ordering::Greater));
         assert!(CutPlane::new([0.; 3], [0.; 3]).is_err());
         assert!(CutPlane::new([f64::NAN, 0., 0.], [0., 0., 1.]).is_err());
     }
