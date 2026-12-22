@@ -37,11 +37,17 @@ function Listed {
         foreach ($entry in @(Get-ItemProperty $place -ErrorAction SilentlyContinue)) {
             $value = { param($Name) if ($entry.PSObject.Properties[$Name]) { $entry.$Name } }
             if ((& $value 'DisplayName') -eq "Metrology Maven $Package" -and (& $value 'SystemComponent') -ne 1) {
-                [pscustomobject]@{ Version = (& $value 'DisplayVersion'); Remove = (& $value 'UninstallString'); Place = ($place -replace '\\\*.*') }
+                # Below UserData the entry says whose it is.
+                $of = ''
+                if ($entry.PSPath -match '\\UserData\\(S-[0-9-]+)\\') {
+                    $of = switch ($Matches[1]) { 'S-1-5-18' { 'machine' } $me { 'user' } default { 'another user' } }
+                }
+                [pscustomobject]@{ Version = (& $value 'DisplayVersion'); Remove = (& $value 'UninstallString'); Place = ($place -replace '\\\*.*'); Of = $of }
             }
         }
     }
 }
+$me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $from = Find $Old
 $to = Find $New
 Assert ($from.Version -ne $to.Version) "both packages are version $($from.Version)"
@@ -69,7 +75,8 @@ foreach ($scope in 'user', 'machine') {
         Assert ($known.Count -eq 1 -and $known[0].Version -eq $Version) "Windows Installer has: $($known | Out-String)"
         $listed = @(Listed)
         Assert ($listed.Count -ge 1 -and @($listed | Where-Object Version -ne $Version).Count -eq 0) "installed programs: $($listed | Out-String)"
-        $listed | ForEach-Object { "  $scope`: listed as $($_.Version) in $($_.Place)" } | Out-Host
+        Assert (@($listed | Where-Object Of -eq $scope).Count -eq 1 -and @($listed | Where-Object { $_.Of -and $_.Of -ne $scope }).Count -eq 0) "not installed for the $scope`: $($listed | Out-String)"
+        $listed | ForEach-Object { "  $scope`: listed as $($_.Version) in $($_.Place) $(if ($_.Of) { "for the $($_.Of)" })" } | Out-Host
         $entries = @([Environment]::GetEnvironmentVariable('PATH', $target) -split ';' | Where-Object { $_.TrimEnd('\') -eq (Split-Path $exe) })
         Assert ($entries.Count -eq 1) "PATH has the program folder $($entries.Count) times"
         if ($Package -eq 'fid') {

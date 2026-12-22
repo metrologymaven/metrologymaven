@@ -1,16 +1,21 @@
 # Smoke test of built Windows packages (spec node ECO.REL.PKG.WIN AC-2, AC-3, AC-4). Run it as an
 # administrator on a throw-away machine: it creates a local user and firewall rules.
 #
-#   packaging/windows/smoke.ps1 -Dist <package dir> -Package <id> -Program <name> -Check <option>
+#   packaging/windows/smoke.ps1 -Dist <package dir> -Package <id> -Program <name> -Check <option> `
+#       [-Next <package dir>]
 #
 # 1. A new standard user installs the MSI silently with no options, runs the program and removes
 #    it, while the firewall blocks and logs every outbound connection of the installer.
 # 2. The administrator installs the same MSI for the machine, runs the program and removes it.
+#
+# With -Next, the folder of a later version, both also upgrade to it before the removal. The program has
+# to say its version with --version then.
 param(
     [Parameter(Mandatory)][string]$Dist,
     [Parameter(Mandatory)][string]$Package,
     [Parameter(Mandatory)][string]$Program,
-    [Parameter(Mandatory)][string]$Check
+    [Parameter(Mandatory)][string]$Check,
+    [string]$Next = ''
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -19,7 +24,7 @@ function Assert([bool]$Ok, [string]$What) { if (-not $Ok) { throw "smoke.ps1: $W
 
 # Only files, registry values and PATH of the package may differ after the uninstall.
 $inner = @'
-param($Msi, $Package, $Program, $Check, $Result, $Scope)
+param($Msi, $Package, $Program, $Check, $Result, $Scope, $Next)
 $ErrorActionPreference = 'Stop'
 $log = New-Object System.Collections.Generic.List[string]
 function Fail($m) { throw $m }
@@ -79,6 +84,21 @@ try {
     if ($entry.exe -ne $exe -or $entry.scope -ne $Scope) { Fail "registration: $($entry.exe) $($entry.scope)" }
     $path = [Environment]::GetEnvironmentVariable('PATH', $target)
     if (@($keys)[0] -like '*Packages*' -and ($path -split ';') -notcontains (Split-Path $exe)) { Fail "PATH: $path" }
+    if ($Next) {
+        $old = $Msi
+        $Msi = $Next
+        Msi 'i'
+        $version = [regex]::Match((Split-Path -Leaf $Next), "^metrologymaven-$Package-(\d.*)-windows-").Groups[1].Value
+        $out = (& $exe --version) -join ' '
+        if ($out -notmatch "^$([regex]::Escape("$Package $version"))(\D|$)") { Fail "after the upgrade to $version the program says: $out" }
+        if ((Get-ItemProperty @($keys)[0]).version -ne $version) { Fail "after the upgrade the registry says $((Get-ItemProperty @($keys)[0]).version)" }
+        $entries = @([Environment]::GetEnvironmentVariable('PATH', $target) -split ';' | Where-Object { $_.TrimEnd('\') -eq (Split-Path $exe) })
+        if ($entries.Count -ne 1) { Fail "PATH has the program folder $($entries.Count) times after the upgrade" }
+        $a = @('/i', "`"$old`"", '/qn', '/norestart') + $options
+        $code = (Start-Process msiexec.exe -ArgumentList $a -Wait -PassThru).ExitCode
+        if ($code -ne 1603) { Fail "the way back ended with $code, not 1603" }
+        $log.Add("upgraded to $version as $(if ($admin) { 'an administrator' } else { 'a standard user' }); the way back is refused")
+    }
     Msi 'x'
     if (Test-Path $base) { Fail "left behind: $((Get-ChildItem -Recurse -Force $base).FullName)" }
     if (Test-Path @($keys)[0]) { Fail 'the registration entry was left behind' }
@@ -91,13 +111,23 @@ try {
 Set-Content $Result $log
 '@
 
-$msi = @(Get-ChildItem $Dist -Filter "metrologymaven-$Package-*.msi" | Where-Object { $_.Name -match "^metrologymaven-$Package-\d" })
-Assert ($msi.Count -eq 1) "expected one MSI of $Package in $Dist"
+function Find($Folder) {
+    $msi = @(Get-ChildItem $Folder -Filter "metrologymaven-$Package-*.msi" | Where-Object { $_.Name -match "^metrologymaven-$Package-\d" })
+    Assert ($msi.Count -eq 1) "expected one MSI of $Package in $Folder"
+    $msi[0]
+}
+$msi = Find $Dist
 $work = Join-Path $env:SystemDrive "\mm-smoke-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
 New-Item -ItemType Directory $work | Out-Null
 & icacls $work /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
-$local = Join-Path $work $msi[0].Name
-Copy-Item $msi[0].FullName $local
+$local = Join-Path $work $msi.Name
+Copy-Item $msi.FullName $local
+$later = ''
+if ($Next) {
+    $later = Join-Path $work (Find $Next).Name
+    Assert ($later -ne $local) 'both packages are the same version'
+    Copy-Item (Find $Next).FullName $later
+}
 Set-Content (Join-Path $work 'inner.ps1') $inner
 
 $user = 'mmsmoke'
@@ -126,6 +156,7 @@ try {
     foreach ($scope in 'user', 'machine') {
         $result = Join-Path $work "$scope.txt"
         $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$work\inner.ps1", '-Msi', $local, '-Package', $Package, '-Program', $Program, '-Check', $Check, '-Result', $result, '-Scope', $scope)
+        if ($later) { $a += @('-Next', $later) }
         $options = @{ FilePath = 'powershell.exe'; ArgumentList = $a; WorkingDirectory = $work; PassThru = $true }
         if ($scope -eq 'user') {
             $options.Credential = New-Object System.Management.Automation.PSCredential($user, $secure)
