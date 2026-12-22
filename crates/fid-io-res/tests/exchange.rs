@@ -382,3 +382,26 @@ fn a_dfq_time_without_its_reading_is_named() {
     let json = batch.transcription.results()[0].to_canonical_json().unwrap();
     assert!(String::from_utf8(json).unwrap().contains(r#""time_unplaced":true"#));
 }
+
+/// The line of a value is its row in the sheet of a workbook, and the line of its `K0001` in a DFQ file.
+#[test]
+fn workbook_and_dfq_results_know_their_line() {
+    let line = |r: &fid_io_res::trans::model::TranscribedResult| {
+        let json = String::from_utf8(r.to_canonical_json().unwrap()).unwrap();
+        json.split(r#""source_line":""#).nth(1).and_then(|t| t.split('"').next()?.parse::<usize>().ok())
+    };
+    let map = load_user_map_bytes(&data("csv/in/user_map.json")).unwrap();
+    let mut req = input();
+    req.software = Some("VendorC 2");
+    let book = csv::import(&data("csv/in/readings.xlsx"), Some(&map), Some("Data"), false, &req).unwrap();
+    let lines: Vec<_> = book.transcription.results().iter().map(line).collect();
+    assert_eq!(lines, (2..=41).map(Some).collect::<Vec<_>>());
+
+    let bytes = data("aqdef/in/history.dfq");
+    let text = String::from_utf8_lossy(&bytes);
+    let expected: Vec<_> =
+        text.lines().enumerate().filter(|(_, l)| l.starts_with("K0001")).map(|(i, _)| Some(i + 1)).collect();
+    let batch = dfq::import(&bytes, &input()).unwrap();
+    assert_eq!(expected.len(), 100);
+    assert_eq!(batch.transcription.results().iter().map(line).collect::<Vec<_>>(), expected);
+}
