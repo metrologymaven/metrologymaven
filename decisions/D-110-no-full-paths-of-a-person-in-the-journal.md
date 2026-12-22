@@ -10,7 +10,7 @@ updated: 2026-12-22
 
 # D-110: No full paths of a person in the journal
 
-**Status: ACCEPTED 2026-12-22 with the changes of a review, autonomous under D-052. Built except for point 7 and the settings.**
+**Status: ACCEPTED 2026-12-22 with the changes of a review, autonomous under D-052. Built, except for the settings: no program offers the commands for them yet.**
 
 ## Question
 
@@ -21,7 +21,7 @@ Only a person may name a file by its path on the computer; scripts and agents us
 1. **What is stored.** For each parameter that the registry marks `path_like`, the bus looks at the value before it goes into the entry:
    - a handle (`root:<id>/<path>`) stays as it is;
    - a path is stored as its file name only, in the form `file:<name>`. The prefix tells a reader that something was left out. It is no path that anybody could open.
-   A path that lies below an approved root is no exception. To store it as a handle would need the rules of that root for a call that was made without them, and the event would have to say the same as the arguments. Who wants the handle in the entry passes it.
+   A path that lies below an approved root is no exception: one rule is easier to trust. A handle that was given as a handle stays one. To store it as a handle would need the rules of that root for a call that was made without them, and the event would have to say the same as the arguments. Who wants the handle in the entry passes it.
 2. **Where.** One function makes the stored form. Everything that writes a parameter into the project calls it:
    - the bus, when it makes the entry document from the validated parameters (`Validated::entry_params`);
    - the commands that build their entries themselves: `project.create_project@1` and `project.save_project_as@1` (`fid-project-cmd`, `lifecycle.rs`), for their genesis entries, for the entry in the copy and for the one in the source;
@@ -35,7 +35,7 @@ Only a person may name a file by its path on the computer; scripts and agents us
 5. **Replay.** The recorded arguments are the stored form. An import gets the recorded copy of its file under that name, so the event comes out the same. An export of a person is not run again (D-107).
    `file:<name>` names no file, so the bus refuses it in a call, whoever makes it. The one exception is `RecordedRun` (D-107), which runs what an entry records: there the value is what the arguments of the entry hold, and the file comes from the replay record and not from a disk. No port, client or channel reaches that type.
 6. **Old entries** stay as they are, readable and valid. Nothing rewrites them: that would break the chain.
-7. **A warning before a project is passed on.** Commands that copy or package a project (`project.save_project_as@1`, `TRUST.PKG`) look for old entries with a full path in a `path_like` argument or in the `source` of an import. They report how many there are and in which entries, but not the paths, since the report may be passed on too. They do not refuse. Showing such a path is for `journal.show_entry@1`.
+7. **A warning before a project is passed on.** `project.save_project_as@1` does it (`whole_paths` in its reply); `TRUST.PKG` has to when it is built. Commands that copy or package a project look for old entries with a full path in a `path_like` argument or in the `source` of an import. They report how many there are and in which entries, but not the paths, since the report may be passed on too. They do not refuse. Showing such a path is for `journal.show_entry@1`.
 
 ## Settings
 
