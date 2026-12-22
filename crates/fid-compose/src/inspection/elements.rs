@@ -1,0 +1,361 @@
+//! The elements of a project as the alignment solvers take them: point sets, imported and derived
+//! scans, meshes, CAD bodies and features.
+//!
+//! What an element is now comes from its slot in the active stage; what it was when a command ran comes
+//! from the digest the command recorded. Scans and CAD that the host opened, and what the scan commands
+//! made of them, never change under one ID, so their digest is only checked.
+
+use super::{text, V};
+use crate::{interop::imports::mesh_blob, sources::ProjectParts, TreeSnapshot};
+use fid_align::{
+    rps_run::{CadSource, Cloud, Feature, Sources, Surface},
+    workspace::{MeasuredCloud, Workspace},
+    ElementLookup,
+};
+use fid_bus::{
+    error::{BusError, Detail, InternalReason, NotFoundReason, PreconditionReason, ValidationReason},
+    handler::{EntityId, HandlerCtx, HandlerError, StateView},
+};
+use fid_fit::contract::FittedFeature;
+use fid_fit_cmd::FEATURE_VALUE_KIND;
+use fid_geo_cmd::{
+    cad_topo::load_body,
+    geometry::bus::GeometryHost,
+    given::{points_of, POINT_SET_VALUE_KIND},
+    TreeEntry,
+};
+use fid_geo_frame::FrameId;
+use fid_geo_index::PrimitiveBvh;
+use fid_geo_types::{FrameRef, GeometryElement, Mesh, PointSet};
+use fid_project::{Tree, Uuid};
+use fid_scan_cmd::Element;
+use fid_types::Digest;
+use std::sync::Arc;
+
+/// The parameters that name an element of the project.
+const NAMES: [&str; 10] =
+    ["at_element", "element", "measured", "mesh", "nominal", "point", "primary", "reference", "secondary", "tertiary"];
+/// The parameters with a list of element names.
+const LISTS: [&str; 3] = ["add", "members", "remove"];
+
+pub(super) struct Elements {
+    tree: Option<TreeSnapshot>,
+    scan: Option<Arc<crate::scan::Host>>,
+    geometry: Arc<dyn GeometryHost>,
+}
+
+/// One element, decoded.
+enum Loaded {
+    Points(PointSet),
+    Mesh(Mesh),
+    Feature(FittedFeature, Option<f64>),
+    Cad(Box<fid_geo_cad::Body>, FrameRef),
+}
+
+fn broken(why: &str) -> BusError {
+    BusError::Internal(InternalReason::InvariantViolated, Detail::new(why))
+}
+fn unknown(key: &str) -> BusError {
+    BusError::NotFound(NotFoundReason::UnknownEntity, Detail::new(&format!("element_not_found: {key}")))
+}
+
+/// A mesh occurrence of a 3MF file in world coordinates: the build transform and those of its
+/// components, outermost first, applied to its vertices.
+fn occurrence(bytes: &[u8]) -> Result<Mesh, BusError> {
+    let bad = |_| broken("the project holds a mesh that does not decode");
+    let mut budget =
+        fid_io_reg::Budget::new(fid_io_reg::Principal::Script, &Default::default()).map_err(|_| broken("budget"))?;
+    let item = fid_io_mesh::tmf::decode_item(bytes, &mut budget).map_err(|_| broken("mesh payload"))?;
+    let world = FrameRef::from_bytes(FrameId::WORLD.to_bytes());
+    let mesh = &item.geometry.mesh;
+    let placed = |mut p: [f64; 3]| {
+        for m in item.frames.iter().rev() {
+            p = std::array::from_fn(|k| (p[0] * m[k] + p[1] * m[3 + k]) + (p[2] * m[6 + k] + m[9 + k]));
+        }
+        p
+    };
+    let points: Vec<_> = (0..mesh.vertices().len()).filter_map(|i| mesh.vertices().point(i)).map(placed).collect();
+    let triangles: Vec<_> = mesh.triangles().collect();
+    Mesh::from_points(world, &points, &triangles).map_err(bad)
+}
+
+/// How far the points of a fit reach from the place of the feature.
+fn extent(feature: &FittedFeature, points: &PointSet) -> Option<f64> {
+    let (FittedFeature::Plane { p, .. }
+    | FittedFeature::Line3 { p, .. }
+    | FittedFeature::Cylinder { p, .. }
+    | FittedFeature::Cone { apex: p, .. }) = feature
+    else {
+        return None;
+    };
+    let mut reach = 0.0f64;
+    for q in (0..points.len()).filter_map(|i| points.point(i)) {
+        let d = fid_num::red::norm2(&[q[0] - p[0], q[1] - p[1], q[2] - p[2]]).ok()?;
+        reach = fid_num::f::total_max(reach, d).ok()?;
+    }
+    (reach > 0.0).then_some(reach)
+}
+
+/// The value the project keeps under `digest`.
+fn value(view: &dyn StateView, digest: &Digest) -> Result<Option<Loaded>, BusError> {
+    let Some(entity) = view.entity(&EntityId::new(digest.as_str())?) else { return Ok(None) };
+    Ok(match entity.kind {
+        POINT_SET_VALUE_KIND => {
+            let rows = points_of(entity.body).map_err(|_| broken("point set"))?;
+            let frame = text(entity.body, "frame").and_then(|s| Uuid::parse(s).ok());
+            let frame = FrameRef::from_bytes(*frame.ok_or_else(|| broken("point set frame"))?.as_bytes());
+            Some(Loaded::Points(PointSet::from_points(frame, &rows).map_err(|_| broken("point set"))?))
+        }
+        FEATURE_VALUE_KIND => {
+            let V::Obj(o) = entity.body else { return Err(broken("feature")) };
+            let feature = fid_fit_cmd::shape::feature_of(o.get("feature")).map_err(|_| broken("feature"))?;
+            // A fit names the points it was made from; a constructed feature has none.
+            let points = o.get("input").and_then(|i| text(i, "digest")).and_then(|d| Digest::parse(d).ok());
+            let points = points.map(|d| value(view, &d)).transpose()?.flatten();
+            let extent = match points {
+                Some(Loaded::Points(points)) => extent(&feature, &points),
+                _ => None,
+            };
+            Some(Loaded::Feature(feature, extent))
+        }
+        "ImportedValue" if matches!(entity.body, V::Str(_)) => {
+            Some(Loaded::Mesh(occurrence(&mesh_blob(entity.body)?)?))
+        }
+        _ => None,
+    })
+}
+
+fn current(tree: &Tree, id: &Uuid) -> Option<Digest> {
+    let slot = tree.element(id)?.slots().get(&tree.active_stage())?;
+    if slot.state.as_str() == "current" {
+        slot.digest
+    } else {
+        None
+    }
+}
+
+impl Elements {
+    pub(super) fn of(parts: &ProjectParts) -> Self {
+        Self { tree: parts.tree.clone(), scan: parts.scan.clone(), geometry: Arc::clone(&parts.geometry) }
+    }
+
+    fn tree(&self, view: &dyn StateView) -> Result<Arc<fid_project_cmd::tree::TreeState>, BusError> {
+        self.tree.as_ref().ok_or_else(|| broken("no element tree"))?(view)
+    }
+
+    /// The digest of what an element is now, `None` when it is gone from the active stage.
+    pub(super) fn digest(&self, view: &dyn StateView, id: &Uuid, host: &Sources) -> Option<Digest> {
+        let tree = self.tree(view).ok()?;
+        if tree.tree().element(id).is_some() {
+            return current(tree.tree(), id);
+        }
+        host.digest_of(id).or_else(|| self.outside(view, None, id).ok().flatten().map(|(digest, _)| digest))
+    }
+
+    /// A scan, a mesh or a body that is not in the element tree.
+    fn outside(
+        &self,
+        view: &dyn StateView,
+        ctx: Option<&HandlerCtx>,
+        id: &Uuid,
+    ) -> Result<Option<(Digest, Loaded)>, HandlerError> {
+        let geometry = self.geometry.snapshot(view)?;
+        if let Some(TreeEntry::Geometry(entry)) = geometry.tree.get(id) {
+            let digest = |e: &GeometryElement| -> Digest { fid_geo_types::digest(e).into() };
+            return Ok(Some(match &entry.element {
+                e @ GeometryElement::PointSet(p) => (digest(e), Loaded::Points(p.clone())),
+                e @ GeometryElement::PointCloud(c) => {
+                    let points = PointSet::new(c.frame(), c.buffer().clone(), c.attributes().clone());
+                    (digest(e), Loaded::Points(points.map_err(|_| broken("cloud"))?))
+                }
+                e @ GeometryElement::Mesh(m) => (digest(e), Loaded::Mesh(m.clone())),
+                GeometryElement::CadBody(_) => {
+                    let (reference, body) = load_body(&geometry.tree, geometry.source.as_ref(), *id)
+                        .map_err(|e| BusError::Precondition(PreconditionReason::False, Detail::new(e.code)))?;
+                    (fid_geo_cad::body_digest(&body), Loaded::Cad(Box::new(body), reference.frame()))
+                }
+            }));
+        }
+        let Some(scan) = &self.scan else { return Ok(None) };
+        let idle = fid_bus::handler::CancelToken::never();
+        let snapshot = scan.snapshot(view, ctx.map_or(&idle, HandlerCtx::cancel))?;
+        let Some(element) = snapshot.project.elements.get(id) else { return Ok(None) };
+        let loaded = match element {
+            Element::Cloud(c) => {
+                let points = PointSet::new(c.data.frame(), c.data.buffer().clone(), c.data.attributes().clone());
+                Loaded::Points(points.map_err(|_| broken("cloud"))?)
+            }
+            Element::Mesh(m) => Loaded::Mesh((**m).clone()),
+            Element::DerivedMesh(_) => {
+                let mesh = snapshot.project.mesh(*id).map_err(|_| broken("derived mesh"))?;
+                Loaded::Mesh(mesh.mesh().clone())
+            }
+            Element::Cad { body, frame } => Loaded::Cad(body.clone(), *frame),
+            Element::Alignment { .. } | Element::Field { .. } => return Ok(None),
+        };
+        Ok(Some((element.digest(), loaded)))
+    }
+
+    /// Adds `id` to `sources`, as it is now or as it was with the digest `at`.
+    fn load(
+        &self,
+        view: &dyn StateView,
+        ctx: &HandlerCtx,
+        id: Uuid,
+        at: Option<Digest>,
+        sources: &mut Sources,
+    ) -> Result<(), HandlerError> {
+        if let Some(held) = sources.digest_of(&id) {
+            return match at {
+                Some(at) if at != held => Err(broken("a recorded input differs from the one the host supplies").into()),
+                _ => Ok(()),
+            };
+        }
+        let tree = self.tree(view)?;
+        let (digest, loaded) = if let Some(element) = tree.tree().element(&id) {
+            let digest = at.or_else(|| current(tree.tree(), &id)).ok_or_else(|| {
+                let why = format!("element {id} has no current value in the active stage");
+                BusError::Precondition(PreconditionReason::False, Detail::new(&why))
+            })?;
+            let why = || {
+                let why = format!("element_unsupported: {id} is of type {}", element.type_id());
+                BusError::Precondition(PreconditionReason::False, Detail::new(&why))
+            };
+            (digest, value(view, &digest)?.ok_or_else(why)?)
+        } else {
+            let found = self.outside(view, Some(ctx), &id)?.ok_or_else(|| unknown(&id.to_string()))?;
+            if at.is_some_and(|at| at != found.0) {
+                return Err(broken("a recorded input differs from the one the host supplies").into());
+            }
+            found
+        };
+        let surfaces = sources.surfaces.get_or_insert_default();
+        match loaded {
+            Loaded::Points(points) => {
+                sources.points.insert(id, Arc::new(Cloud { digest, points }));
+            }
+            Loaded::Mesh(mesh) => {
+                let all: Vec<u64> = (0..mesh.triangle_count()).collect();
+                let bvh = PrimitiveBvh::build(&mesh, &all, 1).map_err(|_| {
+                    BusError::Precondition(PreconditionReason::False, Detail::new("the mesh has no searchable surface"))
+                })?;
+                let (frame, points) = (mesh.frame(), mesh.vertices_to_point_set());
+                sources.points.insert(id, Arc::new(Cloud { digest, points }));
+                surfaces.insert(id, Arc::new(Surface { digest, mesh, bvh, frame }));
+            }
+            Loaded::Feature(feature, extent) => {
+                sources.features.insert(id, Feature { digest, feature, extent });
+            }
+            Loaded::Cad(body, frame) => {
+                sources.bodies.insert(id, Arc::new(CadSource { digest, body, frame }));
+            }
+        }
+        Ok(())
+    }
+
+    /// The elements of `[{"id", "digest"}]`, with the content they had then.
+    pub(super) fn recorded(
+        &self,
+        view: &dyn StateView,
+        ctx: &HandlerCtx,
+        inputs: &V,
+        host: &Sources,
+    ) -> Result<Sources, HandlerError> {
+        let V::Arr(inputs) = inputs else { return Err(broken("inputs of an alignment").into()) };
+        let mut sources = host.clone();
+        for input in inputs {
+            let id = text(input, "id").and_then(|s| Uuid::parse(s).ok());
+            let digest = text(input, "digest").and_then(|s| Digest::parse(s).ok());
+            let (Some(id), Some(digest)) = (id, digest) else { return Err(broken("inputs of an alignment").into()) };
+            self.load(view, ctx, id, Some(digest), &mut sources)?;
+        }
+        Ok(sources)
+    }
+
+    /// `params` with the ID of every element they name, whose content goes into `sources`.
+    pub(super) fn resolve(
+        &self,
+        view: &dyn StateView,
+        ctx: &HandlerCtx,
+        params: &V,
+        sources: &mut Sources,
+    ) -> Result<V, HandlerError> {
+        Ok(match params {
+            V::Obj(o) => {
+                let mut out = std::collections::BTreeMap::new();
+                for (key, v) in o {
+                    let v = match v {
+                        V::Str(name) if NAMES.contains(&key.as_str()) => {
+                            let id = self.named(view, name)?;
+                            self.load(view, ctx, id, None, sources)?;
+                            V::Str(id.to_string())
+                        }
+                        V::Arr(list) if LISTS.contains(&key.as_str()) => {
+                            let id = |v: &V| match v {
+                                V::Str(name) => Ok(V::Str(self.named(view, name)?.to_string())),
+                                v => Ok(v.clone()),
+                            };
+                            V::Arr(list.iter().map(id).collect::<Result<_, BusError>>()?)
+                        }
+                        v => self.resolve(view, ctx, v, sources)?,
+                    };
+                    out.insert(key.clone(), v);
+                }
+                V::Obj(out)
+            }
+            V::Arr(items) => {
+                V::Arr(items.iter().map(|v| self.resolve(view, ctx, v, sources)).collect::<Result<_, _>>()?)
+            }
+            other => other.clone(),
+        })
+    }
+
+    /// The element with this ID or, when only one has it, with this name.
+    fn named(&self, view: &dyn StateView, name: &str) -> Result<Uuid, BusError> {
+        if let Ok(id) = Uuid::parse(name) {
+            return Ok(id);
+        }
+        let tree = self.tree(view)?;
+        let mut found = tree.tree().elements().filter(|e| e.name().as_untrusted_str() == name);
+        match (found.next(), found.next()) {
+            (Some(e), None) => Ok(e.id()),
+            (None, _) => Err(unknown("no element has this name")),
+            _ => {
+                let why = "ambiguous_name: more than one element has this name; give the ID";
+                Err(BusError::Validation(ValidationReason::BadReference, Detail::new(why)))
+            }
+        }
+    }
+
+    /// The members a group command names, as measured clouds of the workspace.
+    pub(super) fn clouds(
+        &self,
+        view: &dyn StateView,
+        ctx: &HandlerCtx,
+        params: &V,
+        ws: &mut Workspace,
+    ) -> Result<(), HandlerError> {
+        let V::Obj(o) = params else { return Ok(()) };
+        for v in LISTS.iter().filter_map(|k| o.get(*k)) {
+            let V::Arr(list) = v else { continue };
+            for id in list.iter().filter_map(|v| if let V::Str(s) = v { Uuid::parse(s).ok() } else { None }) {
+                if ws.clouds.contains_key(&id) {
+                    continue;
+                }
+                // Membership does not depend on the stage: any value of the element tells its frame.
+                let tree = self.tree(view)?;
+                let any = tree
+                    .tree()
+                    .element(&id)
+                    .and_then(|e| current(tree.tree(), &id).or_else(|| e.slots().values().find_map(|s| s.digest)));
+                let mut sources = Sources::default();
+                self.load(view, ctx, id, any, &mut sources)?;
+                let Some(cloud) = sources.points.get(&id) else { continue };
+                let points = (0..cloud.points.len()).filter_map(|i| cloud.points.point(i)).collect();
+                ws.clouds
+                    .insert(id, MeasuredCloud { frame: FrameId::from_bytes(cloud.points.frame().to_bytes()), points });
+            }
+        }
+        Ok(())
+    }
+}

@@ -1,0 +1,496 @@
+//! Alignment on a real project, from the commands a person types to the recovered pose. Expected poses
+//! are planted here, never taken from a run.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod common;
+use common::*;
+use fid_bus::policy::fs::Roots;
+use fid_bus_api::PortKind;
+use fid_canon::CValue as V;
+use fid_cli::{
+    args::{Args, HandleReader},
+    dispatch::Dispatch,
+    gate::PreSend,
+    target, ExitCode,
+};
+use fid_compose::{workspace_tree, HostConnector, ProjectRef};
+use fid_store::OpenMode;
+use fid_surface::{
+    jobs::{InstantClock, SystemKeySource},
+    Envelope, Outcome,
+};
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+type P3 = [f64; 3];
+
+fn s(t: &str) -> V {
+    V::Str(t.into())
+}
+fn point(p: P3) -> V {
+    V::Arr(p.into_iter().map(V::Num).collect())
+}
+fn rows(points: &[P3]) -> V {
+    V::Arr(points.iter().map(|p| point(*p)).collect())
+}
+thread_local! {
+    /// The project this test has open. A typed command opens it itself, so it is closed before one.
+    static OPEN: RefCell<Option<(PathBuf, Track)>> = const { RefCell::new(None) };
+}
+fn close() {
+    OPEN.take();
+}
+fn call(base: &Path, command: &str, params: &[(&str, V)]) -> Envelope {
+    OPEN.with_borrow_mut(|open| {
+        if open.as_ref().is_none_or(|(at, _)| at != base) {
+            let mut h = host(plain_host(), PortKind::Cli, both(base));
+            h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+            *open = Some((base.to_path_buf(), tracker(h.into_transport())));
+        }
+        send(&mut open.as_mut().unwrap().1, command, obj(params))
+    })
+}
+fn done(base: &Path, command: &str, params: &[(&str, V)]) -> V {
+    let env = call(base, command, params);
+    assert!(matches!(env.outcome, Outcome::Committed | Outcome::Computed), "{command}: {env:?}");
+    env.result.unwrap()
+}
+/// A refusal that shows `code` and adds nothing to the journal.
+fn refused(base: &Path, command: &str, params: &[(&str, V)], code: &str) {
+    let before = journal_headers(&base.join("p")).len();
+    let env = call(base, command, params);
+    assert!(env.error.is_some() && format!("{env:?}").contains(code), "{code}: {env:?}");
+    assert_eq!(journal_headers(&base.join("p")).len(), before);
+}
+/// The project in the root `work`, files to import in the root `src`.
+fn both(base: &Path) -> Roots {
+    let root =
+        |dir: &Path, id: &str, kind: &str| obj(&[("id", s(id)), ("kind", s(kind)), ("path", s(dir.to_str().unwrap()))]);
+    Roots::from_value(&V::Arr(vec![root(base, "work", "export"), root(&base.join("in"), "src", "import")])).unwrap()
+}
+struct NoFiles;
+impl HandleReader for NoFiles {
+    fn open(&mut self, _: &str) -> Result<Box<dyn std::io::Read + '_>, String> {
+        Err("no files".into())
+    }
+}
+/// `fid <args>` as a person types it.
+fn typed(base: &Path, argv: &[&str]) -> (ExitCode, Envelope) {
+    close();
+    let argv: Vec<String> =
+        argv.iter().chain(&["--project", "root:work/p", "--json"]).map(|a| (*a).to_string()).collect();
+    let tree = workspace_tree().unwrap();
+    let mut args = Args { stdin: &mut std::io::empty(), handles: &mut NoFiles };
+    let timeout = Duration::from_secs(60);
+    let d = Dispatch { tree: &tree, version: "0.0.1", args: &mut args, gate: &PreSend, timeout };
+    let (mut out, mut err) = (vec![], vec![]);
+    let connector = Box::new(HostConnector::new(host(plain_host(), PortKind::Cli, both(base))).unwrap());
+    let (clock, keys) = (InstantClock::new(), SystemKeySource::new());
+    let exit = target::run(d, &argv, None, connector, clock, keys, &mut (), &mut out, &mut err);
+    let shown = String::from_utf8_lossy(&err).to_string();
+    (exit, Envelope::decode(out.strip_suffix(b"\n").unwrap_or_else(|| panic!("{shown}"))).unwrap())
+}
+/// What a typed command gives when it succeeds.
+fn ran(base: &Path, argv: &[&str]) -> V {
+    let (exit, env) = typed(base, argv);
+    assert_eq!(exit, ExitCode::Success, "{:?} {:?}", env.error, argv);
+    env.result.unwrap()
+}
+
+fn at<'a>(v: &'a V, path: &[&str]) -> &'a V {
+    let get = |v: &'a V, k: &str| if let V::Obj(o) = v { o.get(k) } else { None };
+    path.iter().fold(v, |v, k| get(v, k).unwrap_or_else(|| panic!("no {k} in {v:?}")))
+}
+fn num(v: &V) -> f64 {
+    if let V::Num(x) = v {
+        *x
+    } else {
+        panic!("{v:?}")
+    }
+}
+fn arr(v: &V) -> &[V] {
+    if let V::Arr(a) = v {
+        a
+    } else {
+        panic!("{v:?}")
+    }
+}
+
+/// A pose as rows and a translation.
+#[derive(Clone, Copy)]
+struct Pose([P3; 3], P3);
+impl Pose {
+    /// Rotation by `angle` about the unit vector along `axis` (Rodrigues), then the translation.
+    fn new(axis: P3, angle: f64, t: P3) -> Pose {
+        let n = axis.iter().map(|x| x * x).sum::<f64>().sqrt();
+        let [x, y, z] = axis.map(|v| v / n);
+        let (s, c) = angle.sin_cos();
+        let k = 1.0 - c;
+        Pose(
+            [
+                [c + x * x * k, x * y * k - z * s, x * z * k + y * s],
+                [y * x * k + z * s, c + y * y * k, y * z * k - x * s],
+                [z * x * k - y * s, z * y * k + x * s, c + z * z * k],
+            ],
+            t,
+        )
+    }
+    fn of(result: &V) -> Pose {
+        let row = |v: &V| -> P3 { arr(v).iter().map(num).collect::<Vec<_>>().try_into().unwrap() };
+        let r: Vec<P3> = arr(at(result, &["transform", "r"])).iter().map(row).collect();
+        Pose(r.try_into().unwrap(), row(at(result, &["transform", "t"])))
+    }
+    fn apply(&self, p: P3) -> P3 {
+        std::array::from_fn(|i| (0..3).map(|k| self.0[i][k] * p[k]).sum::<f64>() + self.1[i])
+    }
+}
+/// The largest distance by which `got` takes a displaced point past its true place.
+fn miss(got: &Pose, moved: &Pose, points: &[P3]) -> f64 {
+    points
+        .iter()
+        .map(|p| {
+            let q = got.apply(moved.apply(*p));
+            (0..3).map(|k| (q[k] - p[k]).powi(2)).sum::<f64>().sqrt()
+        })
+        .fold(0.0, f64::max)
+}
+
+/// A wedge in millimetres, without a symmetry: a block whose top slopes in both directions.
+const CORNERS: [P3; 8] = [
+    [0., 0., 0.],
+    [120., 0., 0.],
+    [120., 70., 0.],
+    [0., 70., 0.],
+    [0., 0., 30.],
+    [120., 0., 45.],
+    [110., 65., 60.],
+    [5., 70., 38.],
+];
+/// Outward triangles.
+const FACES: [[usize; 3]; 12] = [
+    [0, 2, 1],
+    [0, 3, 2],
+    [4, 5, 6],
+    [4, 6, 7],
+    [0, 1, 5],
+    [0, 5, 4],
+    [1, 2, 6],
+    [1, 6, 5],
+    [2, 3, 7],
+    [2, 7, 6],
+    [3, 0, 4],
+    [3, 4, 7],
+];
+fn corner(i: usize) -> P3 {
+    CORNERS[i].map(|x| x * 1e-3)
+}
+/// Points inside of every triangle, `n (n - 1) / 2` each, in metres.
+fn scan(n: usize) -> Vec<P3> {
+    let mut out = Vec::new();
+    for [a, b, c] in FACES {
+        let (a, b, c) = (corner(a), corner(b), corner(c));
+        for i in 1..n {
+            for j in 1..=(n - i) {
+                let (u, v) = (i as f64 / (n + 1) as f64, j as f64 / (n + 1) as f64);
+                out.push(std::array::from_fn(|k| a[k] + u * (b[k] - a[k]) + v * (c[k] - a[k])));
+            }
+        }
+    }
+    out
+}
+
+/// A project with the wedge imported from a 3MF file, as the element `3mf-1-0`.
+fn project(name: &str) -> PathBuf {
+    let base = temp_dir(name);
+    new_project(&base);
+    std::fs::create_dir(base.join("in")).unwrap();
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/aln/bfit/icp/wedge.3mf");
+    std::fs::copy(file, base.join("in/wedge.3mf")).unwrap();
+    done(&base, "import.mesh_3mf@1", &[("source", s("root:src/wedge.3mf"))]);
+    base
+}
+const REFERENCE: &str = "3mf-1-0";
+
+fn given(base: &Path, name: &str, points: &[P3]) -> String {
+    text_at(&done(base, "geo.create_point_set@1", &[("name", s(name)), ("points", rows(points))]), &["element"])
+        .unwrap()
+}
+fn mm(p: P3) -> String {
+    let [x, y, z] = p.map(|x| x * 1e3);
+    format!("[{{\"value\":\"{x:.3}\",\"unit\":\"mm\"}},{{\"value\":\"{y:.3}\",\"unit\":\"mm\"}},{{\"value\":\"{z:.3}\",\"unit\":\"mm\"}}]")
+}
+
+/// The way of a person with a scan that lies anywhere: pick four corners by eye, then fit all points.
+/// Every call opens the project again, so each step stands on the journal alone.
+#[test]
+fn a_displaced_scan_is_recovered_from_the_command_line() {
+    let base = project("align-e2e");
+    let truth = scan(9);
+    let moved = Pose::new([1.0, 2.0, -0.5], 2.2, [0.31, -0.12, 0.44]);
+    given(&base, "scan", &truth.iter().map(|p| moved.apply(*p)).collect::<Vec<_>>());
+
+    // Rounded to a millimetre, as a picked point is.
+    let picked = |i: usize| moved.apply(corner(i)).map(|x| (x * 1e3).round() * 1e-3);
+    let pairs: Vec<String> = [0, 1, 2, 6]
+        .iter()
+        .map(|&i| format!("{{\"measured\":{},\"reference\":{}}}", mm(picked(i)), mm(corner(i))))
+        .collect();
+    let mut argv = vec!["align", "run-pick-pairs", "--preset", "quick"];
+    for p in &pairs {
+        argv.extend(["--pairs", p]);
+    }
+    let rough = ran(&base, &argv);
+    assert_eq!(at(&rough, &["coarse"]), &V::Bool(true));
+    let start = Pose::of(&rough);
+    let off = miss(&start, &moved, &truth);
+    assert!(off > 1e-5 && off < 3e-3, "{off}");
+
+    let rough_id = text_at(&rough, &["alignment"]).unwrap();
+    let fit = ["align", "run-bestfit", "--measured", "scan", "--reference", REFERENCE, "--metric", "point_to_plane"];
+    let fine = ran(&base, &[&fit[..], &["--parent", &rough_id]].concat());
+    assert_eq!(text_at(&fine, &["status"]).as_deref(), Some("ok"), "{fine:?}");
+    assert_eq!(num(at(&fine, &["n_used"])), truth.len() as f64);
+    // The stored transform is relative to the rough alignment.
+    let local = Pose::of(&fine);
+    let whole = |p: P3| start.apply(local.apply(p));
+    for p in &truth {
+        let q = whole(moved.apply(*p));
+        assert!((0..3).all(|k| (q[k] - p[k]).abs() < 1e-9), "{q:?} {p:?}");
+    }
+
+    // What the project tells about it after it was closed.
+    let id = text_at(&fine, &["alignment"]).unwrap();
+    let listed = ran(&base, &["align", "list-alignments"]);
+    assert_eq!(arr(&listed).len(), 2);
+    let stored = ran(&base, &["align", "get-alignment", "--id", &id]);
+    assert_eq!(text_at(&stored, &["parent", "id"]).as_ref(), Some(&rough_id));
+    assert_eq!(text_at(&stored, &["provenance", "state"]).as_deref(), Some("proposed"));
+    let read = ran(&base, &["align", "get-residuals", "--alignment", &id, "--summary-only", "true"]);
+    assert_eq!(num(at(&read, &["summary", "n_used"])), truth.len() as f64);
+    assert!(num(at(&read, &["summary", "max_abs", "value"])) < 1e-9);
+    let read = ran(&base, &["align", "get-diagnostics", "--alignment", &id]);
+    assert_eq!(text_at(&read, &["alignment"]).as_ref(), Some(&id), "{read:?}");
+    close();
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+/// Classic 3-2-1 on fitted features that are named as a person named them, then a second one below it.
+#[test]
+fn a_321_on_fitted_features_and_its_place_in_the_hierarchy() {
+    let base = temp_dir("align-321");
+    new_project(&base);
+    let moved = Pose::new([0.3, -1.0, 0.8], 0.7, [1.5, -0.25, 0.75]);
+    // The bottom z = 0 seen from above, the front y = 0 and one point of the end x = 0.
+    let bottom = [[0.01, 0.01, 0.], [0.1, 0.01, 0.], [0.1, 0.06, 0.], [0.02, 0.05, 0.]].map(|p| moved.apply(p));
+    let edge = [[0.01, 0., 0.01], [0.05, 0., 0.01], [0.11, 0., 0.01]].map(|p| moved.apply(p));
+    let end = moved.apply([0., 0.03, 0.01]);
+    given(&base, "end", &[end]);
+    for (kind, points, name) in [("plane", &bottom[..], "Bottom"), ("line3", &edge[..], "Edge")] {
+        let id = given(&base, &format!("{name} points"), points);
+        done(&base, &format!("fit.ls_{kind}@1"), &[("element", s(&id)), ("name", s(name))]);
+    }
+    let argv = ["align", "run-321", "--primary", "Bottom", "--secondary", "Edge", "--tertiary", "end"];
+    let made = ran(&base, &argv);
+    let pose = Pose::of(&made);
+    for p in &bottom {
+        assert!(pose.apply(*p)[2].abs() < 1e-12, "{:?}", pose.apply(*p));
+    }
+    for p in &edge {
+        assert!(pose.apply(*p)[1].abs() < 1e-12, "{:?}", pose.apply(*p));
+    }
+    assert!(pose.apply(end)[0].abs() < 1e-12);
+    let id = text_at(&made, &["alignment"]).unwrap();
+    let stored = done(&base, "align.get_alignment@1", &[("id", s(&id))]);
+    assert_eq!(arr(at(&stored, &["inputs"])).len(), 3, "a 3-2-1 depends on its features");
+
+    refused(&base, "align.run_321@1", &features(["Bottom", "Edge", "nobody"]), "element_not_found");
+    refused(&base, "align.run_321@1", &features(["Bottom", "Edge", "Edge points"]), "element_unsupported");
+    refused(&base, "align.run_321@1", &features(["Bottom", "Bottom", "end"]), "secondary_parallel_to_primary");
+
+    // The same features below a known transform; then moved to the root.
+    let matrix = "1,0,0,250,0,1,0,0,0,0,1,-40,0,0,0,1";
+    let argv = ["align", "set-matrix", "--form", "matrix4", "--order", "row_major", "--length-unit", "mm"];
+    let known = ran(&base, &[&argv[..], &["--direction", "data_to_reference", "--matrix", matrix]].concat());
+    assert_eq!(Pose::of(&known).1, [0.25, 0.0, -0.04]);
+    assert_eq!(arr(at(&known, &["conversions"])).len(), 3);
+    let parent = text_at(&known, &["alignment"]).unwrap();
+    let params = [features(["Bottom", "Edge", "end"]), vec![("parent", s(&parent))]].concat();
+    let child = text_at(&done(&base, "align.run_321@1", &params), &["alignment"]).unwrap();
+    let deps = |id: &str| call(&base, "align.delete_alignment@1", &[("alignment", s(id))]);
+    assert!(format!("{:?}", deps(&parent)).contains("has_dependents"));
+    let set = done(&base, "align.set_parent@1", &[("alignment", s(&child)), ("parent", s("root"))]);
+    assert_eq!(num(at(&set, &["marked_outdated"])), 1.0);
+    let stored = done(&base, "align.get_alignment@1", &[("id", s(&child))]);
+    assert_eq!((at(&stored, &["parent"]), text_at(&stored, &["status"]).as_deref()), (&V::Null, Some("outdated")));
+    refused(&base, "align.set_parent@1", &[("alignment", s(&id)), ("parent", s(&id))], "hierarchy_cycle");
+    // Its reports are still those of the run.
+    let read = done(&base, "align.get_residuals@1", &[("alignment", s(&child))]);
+    assert_eq!(num(at(&read, &["summary", "n_entries"])), num(at(&made, &["n_used"])));
+
+    assert_eq!(deps(&parent).outcome, Outcome::Committed);
+    let gone = call(&base, "align.get_alignment@1", &[("id", s(&parent))]);
+    assert!(gone.error.is_some());
+    done(&base, "journal.undo@1", &[]);
+    done(&base, "align.get_alignment@1", &[("id", s(&parent))]);
+    close();
+    std::fs::remove_dir_all(base).unwrap();
+}
+fn features(names: [&str; 3]) -> Vec<(&str, V)> {
+    ["primary", "secondary", "tertiary"].into_iter().zip(names.map(s)).collect()
+}
+/// Pairs that name project points (ALN.PRE.PAIRS, ALN.XFM.PAIRS) and every refusal of their specs.
+#[test]
+fn point_pairs_take_points_of_the_project() {
+    let base = project("align-pairs");
+    let moved = Pose::new([1.0, 1.0, 1.0], std::f64::consts::PI / 6.0, [0.1, -0.05, 0.02]);
+    let cloud: Vec<P3> = (0..8).map(|i| moved.apply(corner(i))).collect();
+    given(&base, "touched", &cloud);
+    given(&base, "one", &cloud[3..4]);
+    let of = |name: &str, i: f64| obj(&[("element", s(name)), ("index", V::Num(i))]);
+    let pair = |a: V, b: V| obj(&[("measured", a), ("reference", b)]);
+    let good = |i: usize| pair(of("touched", i as f64), of(REFERENCE, i as f64));
+    let pairs = |v: Vec<V>| vec![("pairs", V::Arr(v))];
+    let four = vec![good(0), good(1), good(2), pair(obj(&[("element", s("one"))]), point(corner(3)))];
+    for command in ["align.run_pick_pairs@1", "align.run_point_pairs@1"] {
+        let made = done(&base, command, &pairs(four.clone()));
+        let pose = Pose::of(&made);
+        for (i, p) in cloud.iter().enumerate() {
+            let q = pose.apply(*p);
+            assert!((0..3).all(|k| (q[k] - corner(i)[k]).abs() < 1e-12), "{command} {i}: {q:?}");
+        }
+        assert_eq!(arr(at(&made, &["residuals"])).len(), 4);
+        assert!(num(at(&made, &["max_len_m"])) < 1e-12);
+        let id = text_at(&made, &["alignment"]).unwrap();
+        let read = done(&base, "align.get_residuals@1", &[("alignment", s(&id))]);
+        assert_eq!(arr(at(&read, &["page", "entries"])).len(), 4);
+        let stored = done(&base, "align.get_alignment@1", &[("id", s(&id))]);
+        assert_eq!(arr(at(&stored, &["inputs"])).len(), 3);
+    }
+    let pick = "align.run_pick_pairs@1";
+    refused(&base, pick, &pairs(vec![good(0), good(1)]), "too_few_pairs");
+    let line = |x: f64| pair(point([x, 0., 0.]), point([0., x, 0.]));
+    refused(&base, pick, &pairs(vec![line(0.), line(0.1), line(0.3)]), "collinear_pairs");
+    let two = obj(&[("element", s("touched")), ("set", V::Arr(vec![V::Num(1.), V::Num(2.)]))]);
+    let bad = pairs(vec![good(0), good(1), pair(two, point([0.; 3]))]);
+    refused(&base, pick, &bad, "invalid_pair_point: {\\\"pair\\\":2}");
+    let bad = pairs(vec![good(0), good(1), pair(of("touched", 99.), point([0.; 3]))]);
+    refused(&base, pick, &bad, "invalid_pair_point");
+    let quick = |n: usize| [pairs((0..n).map(good).collect()), vec![("preset", s("quick"))]].concat();
+    refused(&base, pick, &quick(7), "too_many_pairs_for_preset");
+    let coarse = done(&base, pick, &quick(4));
+    assert_eq!(at(&coarse, &["warnings"]), &V::Arr(vec![s("coarse_alignment")]));
+    close();
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+/// ALN.BFIT.ICP.CMD: scopes, outliers, locks, a stop before the end, a dry run and the refusals.
+#[test]
+fn the_options_of_a_surface_best_fit() {
+    let base = project("align-bestfit");
+    let moved = Pose::new([0.2, 1.0, 0.4], 0.02, [0.001, -0.0015, 0.002]);
+    let truth = scan(6);
+    let mut cloud: Vec<P3> = truth.iter().map(|p| moved.apply(*p)).collect();
+    // Two of the 180 points are 20 mm outside: one below the bottom, one beyond the end.
+    cloud[7] = moved.apply([truth[7][0], truth[7][1], -0.02]);
+    cloud[100] = moved.apply([truth[100][0] + 0.02, truth[100][1], truth[100][2]]);
+    given(&base, "scan", &cloud);
+    let run = "align.run_bestfit@1";
+    let with = |more: &[(&'static str, V)]| {
+        let must = [("measured", s("scan")), ("reference", s(REFERENCE)), ("metric", s("point_to_plane"))];
+        let kept = must.into_iter().filter(|(k, _)| more.iter().all(|(m, _)| m != k));
+        kept.chain(more.iter().cloned()).collect::<Vec<_>>()
+    };
+    let kept: Vec<P3> = truth.iter().enumerate().filter(|(i, _)| ![7, 100].contains(i)).map(|(_, p)| *p).collect();
+
+    let gated = done(&base, run, &with(&[("outlier_gate", V::Num(0.009))]));
+    assert_eq!(num(at(&gated, &["n_excluded"])), 2.0, "{gated:?}");
+    assert!(miss(&Pose::of(&gated), &moved, &kept) < 1e-9);
+    assert!(text_at(&gated, &["record", "outlier", "excluded_digest"]).is_some());
+
+    // A selection without them does the same without a rule.
+    let selected = (0..180).filter(|i| ![7, 100].contains(i)).map(|i| V::Num(f64::from(i))).collect();
+    let local = done(&base, run, &with(&[("measured_selection", V::Arr(selected))]));
+    assert_eq!(text_at(&local, &["record", "scope"]).as_deref(), Some("local"));
+    assert!(miss(&Pose::of(&local), &moved, &kept) < 1e-9);
+    // One face leaves three degrees of freedom open.
+    let bottom = V::Arr((0..30).filter(|i| *i != 7).map(|i| V::Num(f64::from(i))).collect());
+    let face = V::Arr(vec![V::Num(0.), V::Num(1.)]);
+    let one = with(&[("reference_selection", face), ("measured_selection", bottom)]);
+    refused(&base, run, &one, "unobservable_step");
+
+    let locks = V::Arr(["tx", "ty", "rz"].map(s).to_vec());
+    let locked = Pose::of(&done(&base, run, &with(&[("dof_locks", locks), ("outlier_gate", V::Num(0.009))])));
+    assert_eq!((locked.1[0], locked.1[1], locked.0[1][0]), (0.0, 0.0, 0.0));
+
+    let short = done(&base, run, &with(&[("max_iterations", V::Num(1.))]));
+    assert_eq!(text_at(&short, &["status"]).as_deref(), Some("not_converged"));
+    assert_eq!(text_at(&short, &["stop_reason"]).as_deref(), Some("stopped(max_iterations)"));
+    let id = text_at(&short, &["alignment"]).unwrap();
+    refused(&base, run, &with(&[("parent", s(&id))]), "parent_unusable");
+    let history = done(&base, "align.get_diagnostics@1", &[("alignment", s(&id))]);
+    assert!(format!("{history:?}").contains("max_iterations"));
+
+    refused(&base, run, &with(&[("metric", s("point_to_line"))]), "invalid_metric");
+    refused(&base, run, &with(&[("measured", s("nothing"))]), "element_not_found");
+    refused(&base, run, &with(&[("reference", s("scan"))]), "unsupported_reference");
+    refused(&base, run, &with(&[("scope", s("local")), ("measured_selection", V::Arr(vec![]))]), "empty_local_scope");
+
+    let before = journal_headers(&base.join("p")).len();
+    let argv = ["align", "run-bestfit", "--measured", "scan", "--reference", REFERENCE, "--metric", "point_to_plane"];
+    let dry = ran(&base, &[&argv[..], &["--outlier-gate", "9 mm", "--dry-run"]].concat());
+    let planned = arr(at(&dry, &["events"]))[0].clone();
+    assert_eq!(at(&planned, &["body", "data", "result", "transform"]), at(&gated, &["transform"]));
+    assert_eq!(journal_headers(&base.join("p")).len(), before);
+    close();
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+/// ALN.MODEL.ACTIVE AC-1, AC-4 and ALN.QA.CMP over the command line: two known placements, one below the
+/// other, the pointer and how far they are apart.
+#[test]
+fn the_active_alignment_and_a_comparison() {
+    let base = temp_dir("align-active");
+    new_project(&base);
+    let matrix = |rows: &str, parent: Option<&str>| {
+        let given = ["align", "set-matrix", "--form", "matrix4", "--order", "row_major", "--length-unit", "mm"];
+        let mut argv = [&given[..], &["--direction", "data_to_reference", "--matrix", rows]].concat();
+        argv.extend(parent.iter().flat_map(|p| ["--parent", *p]));
+        text_at(&ran(&base, &argv), &["alignment"]).unwrap()
+    };
+    // A quarter turn about z, and 10 mm along the turned x.
+    let first = matrix("0,-1,0,100,1,0,0,0,0,0,1,0,0,0,0,1", None);
+    let second = matrix("1,0,0,10,0,1,0,0,0,0,1,0,0,0,0,1", Some(&first));
+
+    let before = journal_headers(&base.join("p")).len();
+    let set = ran(&base, &["align", "set-active", "--alignment", &second]);
+    assert_eq!((at(&set, &["previous"]), at(&set, &["active"])), (&V::Null, &s(&second)));
+    assert_eq!(journal_headers(&base.join("p")).len(), before + 1);
+    let shown = |id: &str| ran(&base, &["align", "get-alignment", "--id", id]);
+    assert_eq!((at(&shown(&second), &["active"]), at(&shown(&first), &["active"])), (&V::Bool(true), &V::Bool(false)));
+    refused(&base, "align.set_active@1", &[("alignment", s("0190a3b2-0000-7000-8000-000000000001"))], "not_found");
+
+    let compare = ["align", "compare-alignments", "--a", &first, "--b", &second];
+    let apart = ran(&base, &compare);
+    // In the frame of the first the data shifts by 10 mm along its own x.
+    let shift: Vec<f64> = arr(at(&apart, &["translation"])).iter().map(num).collect();
+    assert!((shift[0] - 0.01).abs() < 1e-15 && shift[1].abs() < 1e-15 && shift[2].abs() < 1e-15, "{shift:?}");
+    assert_eq!((num(at(&apart, &["rotation_angle"])), at(&apart, &["scale_ratio"])), (0.0, &V::Null));
+    // A quarter turn about the origin takes a point 1 m away to a place sqrt(2) m from it.
+    let identity = matrix("1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1", None);
+    let turned = matrix("0,-1,0,0,1,0,0,0,0,0,1,0,0,0,0,1", None);
+    let at_point = ["--at", "1 m", "--at", "0 mm", "--at", "0 mm"];
+    let argv = [&["align", "compare-alignments", "--a", &identity, "--b", &turned][..], &at_point].concat();
+    let apart = ran(&base, &argv);
+    assert!((num(at(&apart, &["translation_length"])) - 2f64.sqrt()).abs() < 1e-15);
+    assert!((num(at(&apart, &["rotation_angle"])) - std::f64::consts::FRAC_PI_2).abs() < 1e-15);
+    assert_eq!(journal_headers(&base.join("p")).len(), before + 3, "a comparison journals nothing");
+
+    // The pointer goes with the alignment it names.
+    done(&base, "align.delete_alignment@1", &[("alignment", s(&second))]);
+    let set = done(&base, "align.set_active@1", &[("alignment", s("none"))]);
+    assert_eq!(at(&set, &["previous"]), &V::Null);
+    close();
+    std::fs::remove_dir_all(base).unwrap();
+}

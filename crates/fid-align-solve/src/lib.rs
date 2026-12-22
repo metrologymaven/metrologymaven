@@ -68,14 +68,20 @@
 //!   tessellations), principal-component normals oriented only when the sign is certified, and
 //!   a 33-bin rigid-motion-invariant descriptor per sample (provisional, D-045), with
 //!   `insufficient_data` below 100 measured samples.
+//! - `ALN.BFIT.FEAT.SOLVE`: [`bestfit_features`] in [`feat_solve`], the weighted best-fit of features in 3D
+//!   or in a working plane, with the refusal of feature sets that leave a direction open.
+//! - `ALN.QA.CMP`: [`cmp`], how far two alignments are apart: the relative transform in closed form, the
+//!   shift of an evaluation point in the frame of the first, the rotation angle and axis, the scale ratio.
 //! - `ALN.BFIT.BENCH`: not in this library: the seeded best-fit accuracy and timing corpus, its
 //!   harness and the generated results file are test utilities (`tests/bench/`, test
 //!   `bfit_bench`), checked against the digests of the independent Python generator.
 
+pub mod cmp;
 pub mod cond;
 pub mod constr;
 pub mod dof;
 pub mod feat_dev;
+pub mod feat_solve;
 pub mod hist;
 pub mod icp;
 pub mod matrix;
@@ -89,6 +95,7 @@ pub mod rps_surface;
 pub mod rps_vector;
 pub mod stop;
 
+pub use cmp::{compare, Comparison};
 pub use cond::{
     diagnose, diagnose_reduced, AlignmentDiagnostics, Axis, CondError, CondWarning, MotionKind, PivotKind, Threshold,
     ThresholdBasis, WeakestDof, AXIS_COMPONENT, DEFAULT_ILL_THRESHOLD, MAX_COND_ROWS, MAX_SCALE_POINTS,
@@ -110,6 +117,9 @@ pub use dof::{
 pub use feat_dev::{
     deviation, perp_basis, DevError, DevLabel, DevOptions, Deviation, FeaturePair, FittedFeature, TwistJacobian, Vec3,
     WorkingPlane, MIN_DIR_NORM, WORKING_PLANE_TOL,
+};
+pub use feat_solve::{
+    bestfit_features, FeatError, FeatMode, FeatOutput, FeatParams, FreeDirection, WeightedPair, FEATURES_ALGORITHM_ID,
 };
 pub use hist::{
     ConvergenceHistory, HistError, HistoryRecorder, IterationRow, Outcome, StoppedBy, MAX_CRITERION_BYTES,

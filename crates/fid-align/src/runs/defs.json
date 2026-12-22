@@ -1,0 +1,1011 @@
+{
+ "common": {
+  "id": {
+   "type": "string"
+  },
+  "command": {
+   "type": "string"
+  },
+  "alignment": {
+   "type": "string"
+  },
+  "alignment_digest": {
+   "type": "string"
+  },
+  "digest": {
+   "type": "string"
+  },
+  "report_digest": {
+   "type": "string"
+  },
+  "algorithm": {
+   "type": "string"
+  },
+  "status": {
+   "type": "string",
+   "enum": [
+    "ok",
+    "not_converged",
+    "ambiguous"
+   ]
+  },
+  "transform": {
+   "type": "object"
+  },
+  "rms_m": {
+   "type": [
+    "number",
+    "null"
+   ],
+   "x-quantity": "length",
+   "x-unit": "m"
+  },
+  "max_abs_m": {
+   "type": [
+    "number",
+    "null"
+   ],
+   "x-quantity": "length",
+   "x-unit": "m"
+  },
+  "n_used": {
+   "type": "integer"
+  },
+  "n_rejected": {
+   "type": "integer"
+  }
+ },
+ "commands": [
+  {
+   "id": "align.run_321",
+   "title": "Compute classic 3-2-1 or three-point alignment",
+   "description": "Aligns to a primary, a secondary and a tertiary feature in closed form, or to three points. In mode elements the primary gives the direction of one axis, the secondary turns the frame about it and the tertiary fixes the rest of the origin.",
+   "algorithms": [
+    "align.rps.classic@1.0.0"
+   ],
+   "params": {
+    "mode": {
+     "type": "string",
+     "enum": [
+      "elements",
+      "three_points"
+     ],
+     "description": "How the datum frame is given (default elements)."
+    },
+    "primary": {
+     "type": "string",
+     "description": "The primary feature, by ID or by its unique name."
+    },
+    "secondary": {
+     "type": "string",
+     "description": "The secondary feature, by ID or by its unique name."
+    },
+    "tertiary": {
+     "type": "string",
+     "description": "The tertiary feature or a one-point set, by ID or by its unique name."
+    },
+    "points": {
+     "type": "array",
+     "items": {
+      "type": "array",
+      "items": {
+       "type": "number",
+       "x-quantity": "length",
+       "x-unit": "m"
+      },
+      "minItems": 3,
+      "maxItems": 3
+     },
+     "minItems": 3,
+     "maxItems": 3,
+     "description": "Mode three_points: origin, a point on the primary axis, a point in the plane of both axes.",
+     "x-ui": {
+      "cli_array": "json_file"
+     }
+    },
+    "primary_axis": {
+     "type": "string",
+     "enum": [
+      "+X",
+      "-X",
+      "+Y",
+      "-Y",
+      "+Z",
+      "-Z"
+     ],
+     "description": "Axis of the primary direction (default +Z; +X for three points)."
+    },
+    "secondary_axis": {
+     "type": "string",
+     "enum": [
+      "+X",
+      "-X",
+      "+Y",
+      "-Y",
+      "+Z",
+      "-Z"
+     ],
+     "description": "Axis of the secondary direction (default +X; +Y for three points)."
+    },
+    "parent": {
+     "type": "string",
+     "description": "The alignment this one is placed in, by ID."
+    }
+   },
+   "required": [],
+   "result": {
+    "origin_world": {
+     "type": "array"
+    },
+    "primary_axis": {
+     "type": "string",
+     "enum": [
+      "+X",
+      "-X",
+      "+Y",
+      "-Y",
+      "+Z",
+      "-Z"
+     ]
+    },
+    "secondary_axis": {
+     "type": "string",
+     "enum": [
+      "+X",
+      "-X",
+      "+Y",
+      "-Y",
+      "+Z",
+      "-Z"
+     ]
+    }
+   }
+  },
+  {
+   "id": "align.run_bestfit",
+   "title": "Fit a scan to its reference surface",
+   "description": "Surface best-fit of measured points to a mesh or a CAD body, over all points or over a selection. Iterates from the parent alignment, so bring a scan near its reference first. A run that does not converge is kept with status not_converged.",
+   "algorithms": [
+    "align.bestfit.point_to_plane@1.0.0",
+    "align.bestfit.point_to_point@1.0.0"
+   ],
+   "params": {
+    "measured": {
+     "type": "string",
+     "description": "The measured points or mesh, by ID or by its unique name."
+    },
+    "reference": {
+     "type": "string",
+     "description": "The reference mesh or CAD body, by ID or by its unique name."
+    },
+    "metric": {
+     "type": "string",
+     "description": "point_to_plane or point_to_point."
+    },
+    "scope": {
+     "type": "string",
+     "enum": [
+      "global",
+      "local"
+     ],
+     "description": "global uses every point; local uses the two selections (default: local when a selection is given)."
+    },
+    "measured_selection": {
+     "type": "array",
+     "items": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "description": "Indexes of the measured points to use."
+    },
+    "reference_selection": {
+     "type": "array",
+     "items": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "description": "Indexes of the reference triangles or faces to use."
+    },
+    "dof_locks": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "enum": [
+       "tx",
+       "ty",
+       "tz",
+       "rx",
+       "ry",
+       "rz"
+      ]
+     },
+     "maxItems": 6,
+     "description": "Degrees of freedom held at the start pose, in the lock frame.",
+     "x-ui": {
+      "cli_array": "csv"
+     }
+    },
+    "lock_frame": {
+     "type": "string",
+     "description": "Name of the frame of the locks (default: the frame of the parent)."
+    },
+    "weights": {
+     "type": "array",
+     "items": {
+      "type": "number",
+      "x-quantity": "dimensionless",
+      "x-unit": "1"
+     },
+     "description": "One weight for each measured point."
+    },
+    "outlier_gate": {
+     "type": "number",
+     "x-quantity": "length",
+     "x-unit": "m",
+     "description": "Leaves out points farther than this from the reference, in every iteration."
+    },
+    "outlier_sigma": {
+     "type": "number",
+     "description": "Leaves out points beyond this many standard deviations, in every iteration.",
+     "x-quantity": "dimensionless",
+     "x-unit": "1"
+    },
+    "outlier_robust": {
+     "type": "number",
+     "description": "Leaves out points beyond this many robust scales (MAD) from the median, in every iteration.",
+     "x-quantity": "dimensionless",
+     "x-unit": "1"
+    },
+    "max_excluded_fraction": {
+     "type": "number",
+     "description": "The run fails when an outlier rule leaves out more than this fraction (default 0.25).",
+     "x-quantity": "dimensionless",
+     "x-unit": "1"
+    },
+    "max_iterations": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "translation_tol": {
+     "type": "number",
+     "x-quantity": "length",
+     "x-unit": "m"
+    },
+    "rotation_tol": {
+     "type": "number",
+     "x-quantity": "angle",
+     "x-unit": "rad"
+    },
+    "objective_rel_tol": {
+     "type": "number",
+     "x-quantity": "dimensionless",
+     "x-unit": "1"
+    },
+    "divergence_window": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "max_corr_distance": {
+     "type": "number",
+     "x-quantity": "length",
+     "x-unit": "m",
+     "description": "Points farther than this from the reference have no correspondence (default: no limit)."
+    },
+    "parent": {
+     "type": "string",
+     "description": "The alignment to start from and to be placed in, by ID."
+    }
+   },
+   "required": [
+    "measured",
+    "metric",
+    "reference"
+   ],
+   "result": {
+    "stop_reason": {
+     "type": "string"
+    },
+    "iterations": {
+     "type": "integer"
+    },
+    "n_excluded": {
+     "type": "integer"
+    },
+    "record": {
+     "type": "object"
+    },
+    "record_digest": {
+     "type": "string"
+    },
+    "warnings": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "provisional": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  {
+   "id": "align.run_bestfit_features",
+   "title": "Fit measured features to nominal features",
+   "description": "The pose that brings measured features closest to their nominal features in weighted least squares, in 3D or in a working plane. A set of features that leaves a direction open is refused and the direction named. A run that does not converge is kept with status not_converged.",
+   "algorithms": [
+    "align.bestfit.features@1.0.0"
+   ],
+   "params": {
+    "pairs": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "measured",
+       "nominal"
+      ],
+      "properties": {
+       "measured": {
+        "type": "string"
+       },
+       "nominal": {
+        "type": "string"
+       },
+       "weight": {
+        "type": "number",
+        "x-quantity": "dimensionless",
+        "x-unit": "1"
+       },
+       "use_size": {
+        "type": "boolean"
+       },
+       "length_scale": {
+        "type": "number",
+        "x-quantity": "length",
+        "x-unit": "m"
+       }
+      }
+     },
+     "description": "The features, by ID or by their unique names, with an optional weight, use_size to compare diameters, and length_scale, the metres that one radian counts."
+    },
+    "mode": {
+     "type": "string",
+     "enum": [
+      "2d",
+      "3d"
+     ],
+     "description": "Default 3d."
+    },
+    "working_plane": {
+     "type": "string",
+     "description": "Mode 2d: the frame whose xy plane is the working plane, by name; world is the root frame."
+    },
+    "dof_locks": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "enum": [
+       "tx",
+       "ty",
+       "tz",
+       "rx",
+       "ry",
+       "rz"
+      ]
+     },
+     "maxItems": 6,
+     "description": "Degrees of freedom held at the start pose, in the lock frame.",
+     "x-ui": {
+      "cli_array": "csv"
+     }
+    },
+    "lock_frame": {
+     "type": "string",
+     "description": "Name of the frame of the locks (default: the frame of the parent)."
+    },
+    "max_iterations": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "translation_tol": {
+     "type": "number",
+     "x-quantity": "length",
+     "x-unit": "m"
+    },
+    "rotation_tol": {
+     "type": "number",
+     "x-quantity": "angle",
+     "x-unit": "rad"
+    },
+    "objective_rel_tol": {
+     "type": "number",
+     "x-quantity": "dimensionless",
+     "x-unit": "1"
+    },
+    "divergence_window": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "parent": {
+     "type": "string",
+     "description": "The alignment to start from and to be placed in, by ID."
+    }
+   },
+   "required": [
+    "pairs"
+   ],
+   "result": {
+    "stop_reason": {
+     "type": "string"
+    },
+    "iterations": {
+     "type": "integer"
+    },
+    "components": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "record": {
+     "type": "object"
+    },
+    "record_digest": {
+     "type": "string"
+    }
+   }
+  },
+  {
+   "id": "align.run_pick_pairs",
+   "title": "Align roughly by picked point pairs",
+   "description": "Rough start for a best-fit from three or more corresponding points, each given by coordinates or as one point of an element. The preset quick takes 3 to 6 pairs and marks the alignment as coarse.",
+   "algorithms": [
+    "align.xfm.pairs@1.0.0"
+   ],
+   "params": {
+    "pairs": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "measured",
+       "reference"
+      ],
+      "properties": {
+       "measured": {
+        "description": "Coordinates [x, y, z], or {\"element\", \"index\"} for one point of an element, or {\"element\"} for its nominal point or centre.",
+        "anyOf": [
+         {
+          "type": "array",
+          "items": {
+           "type": "number",
+           "x-quantity": "length",
+           "x-unit": "m"
+          },
+          "minItems": 3,
+          "maxItems": 3
+         },
+         {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+           "element"
+          ],
+          "properties": {
+           "element": {
+            "type": "string"
+           },
+           "index": {
+            "type": "integer",
+            "minimum": 0
+           },
+           "set": {
+            "type": "array",
+            "items": {
+             "type": "integer",
+             "minimum": 0
+            }
+           }
+          }
+         }
+        ]
+       },
+       "reference": {
+        "description": "Coordinates [x, y, z], or {\"element\", \"index\"} for one point of an element, or {\"element\"} for its nominal point or centre.",
+        "anyOf": [
+         {
+          "type": "array",
+          "items": {
+           "type": "number",
+           "x-quantity": "length",
+           "x-unit": "m"
+          },
+          "minItems": 3,
+          "maxItems": 3
+         },
+         {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+           "element"
+          ],
+          "properties": {
+           "element": {
+            "type": "string"
+           },
+           "index": {
+            "type": "integer",
+            "minimum": 0
+           },
+           "set": {
+            "type": "array",
+            "items": {
+             "type": "integer",
+             "minimum": 0
+            }
+           }
+          }
+         }
+        ]
+       }
+      }
+     },
+     "description": "The corresponding points."
+    },
+    "preset": {
+     "type": "string",
+     "enum": [
+      "quick",
+      "standard"
+     ],
+     "description": "Default standard."
+    },
+    "parent": {
+     "type": "string",
+     "description": "The alignment this one is placed in, by ID."
+    }
+   },
+   "required": [
+    "pairs"
+   ],
+   "result": {
+    "residuals": {
+     "type": "array",
+     "items": {
+      "type": "object"
+     }
+    },
+    "weighted_rms_m": {
+     "type": "number",
+     "x-quantity": "length",
+     "x-unit": "m"
+    },
+    "max_len_m": {
+     "type": "number",
+     "x-quantity": "length",
+     "x-unit": "m"
+    },
+    "iterations": {
+     "type": "integer"
+    },
+    "coarse": {
+     "type": "boolean"
+    },
+    "warnings": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  {
+   "id": "align.run_point_pairs",
+   "title": "Solve rigid point-pair alignment",
+   "description": "The rigid transform that maps measured points onto reference points in weighted least squares, with optional locks of single degrees of freedom.",
+   "algorithms": [
+    "align.xfm.pairs@1.0.0"
+   ],
+   "params": {
+    "pairs": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "measured",
+       "reference"
+      ],
+      "properties": {
+       "measured": {
+        "description": "Coordinates [x, y, z], or {\"element\", \"index\"} for one point of an element, or {\"element\"} for its nominal point or centre.",
+        "anyOf": [
+         {
+          "type": "array",
+          "items": {
+           "type": "number",
+           "x-quantity": "length",
+           "x-unit": "m"
+          },
+          "minItems": 3,
+          "maxItems": 3
+         },
+         {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+           "element"
+          ],
+          "properties": {
+           "element": {
+            "type": "string"
+           },
+           "index": {
+            "type": "integer",
+            "minimum": 0
+           },
+           "set": {
+            "type": "array",
+            "items": {
+             "type": "integer",
+             "minimum": 0
+            }
+           }
+          }
+         }
+        ]
+       },
+       "reference": {
+        "description": "Coordinates [x, y, z], or {\"element\", \"index\"} for one point of an element, or {\"element\"} for its nominal point or centre.",
+        "anyOf": [
+         {
+          "type": "array",
+          "items": {
+           "type": "number",
+           "x-quantity": "length",
+           "x-unit": "m"
+          },
+          "minItems": 3,
+          "maxItems": 3
+         },
+         {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+           "element"
+          ],
+          "properties": {
+           "element": {
+            "type": "string"
+           },
+           "index": {
+            "type": "integer",
+            "minimum": 0
+           },
+           "set": {
+            "type": "array",
+            "items": {
+             "type": "integer",
+             "minimum": 0
+            }
+           }
+          }
+         }
+        ]
+       },
+       "weight": {
+        "type": "number",
+        "x-quantity": "dimensionless",
+        "x-unit": "1"
+       }
+      }
+     },
+     "description": "The corresponding points, each pair with an optional weight."
+    },
+    "dof_locks": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "enum": [
+       "tx",
+       "ty",
+       "tz",
+       "rx",
+       "ry",
+       "rz"
+      ]
+     },
+     "maxItems": 6,
+     "description": "Degrees of freedom held at the start pose, in the lock frame.",
+     "x-ui": {
+      "cli_array": "csv"
+     }
+    },
+    "lock_frame": {
+     "type": "string",
+     "description": "Name of the frame of the locks (default: the frame of the parent)."
+    },
+    "parent": {
+     "type": "string",
+     "description": "The alignment this one is placed in, by ID."
+    }
+   },
+   "required": [
+    "pairs"
+   ],
+   "result": {
+    "residuals": {
+     "type": "array",
+     "items": {
+      "type": "object"
+     }
+    },
+    "weighted_rms_m": {
+     "type": "number",
+     "x-quantity": "length",
+     "x-unit": "m"
+    },
+    "max_len_m": {
+     "type": "number",
+     "x-quantity": "length",
+     "x-unit": "m"
+    },
+    "iterations": {
+     "type": "integer"
+    }
+   }
+  },
+  {
+   "id": "align.set_matrix",
+   "title": "Create alignment from known matrix or TRS",
+   "description": "An alignment from a known 4x4 matrix, or from a translation and a rotation, in a stated convention. The rotation must be rigid; a uniform scale has to be declared.",
+   "algorithms": [
+    "align.xfm.matrix@1.0.0"
+   ],
+   "params": {
+    "form": {
+     "type": "string",
+     "enum": [
+      "matrix4",
+      "trs"
+     ],
+     "description": "What is given."
+    },
+    "direction": {
+     "type": "string",
+     "enum": [
+      "data_to_reference",
+      "reference_to_data"
+     ],
+     "description": "What the matrix maps to what."
+    },
+    "matrix": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "minItems": 16,
+     "maxItems": 16,
+     "description": "Form matrix4: the 16 entries as decimal texts, translation in length_unit.",
+     "x-ui": {
+      "cli_array": "csv"
+     }
+    },
+    "order": {
+     "type": "string",
+     "enum": [
+      "row_major",
+      "column_major"
+     ],
+     "description": "Order of the entries of matrix."
+    },
+    "translation": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "minItems": 3,
+     "maxItems": 3,
+     "description": "Form trs: the translation as decimal texts, in length_unit.",
+     "x-ui": {
+      "cli_array": "csv"
+     }
+    },
+    "rotation": {
+     "type": "object",
+     "description": "Form trs: {\"kind\": \"quaternion\", w, x, y, z}, {\"kind\": \"axis_angle\", axis, angle, angle_unit} or {\"kind\": \"euler\", sequence, convention, angles, angle_unit}."
+    },
+    "length_unit": {
+     "type": "string",
+     "description": "Unit of the translation (default m for matrix4)."
+    },
+    "angle_unit": {
+     "type": "string",
+     "description": "Unit of the angles."
+    },
+    "scale": {
+     "type": [
+      "boolean",
+      "string"
+     ],
+     "description": "matrix4: true declares a uniform scale. trs: the scale."
+    },
+    "source": {
+     "type": "string",
+     "maxLength": 256,
+     "description": "Where the numbers come from."
+    },
+    "parent": {
+     "type": "string",
+     "description": "The alignment this one is placed in, by ID."
+    }
+   },
+   "required": [
+    "direction",
+    "form"
+   ],
+   "result": {
+    "convention": {
+     "type": "string"
+    },
+    "conversions": {
+     "type": "array"
+    },
+    "direction": {
+     "type": "string"
+    },
+    "length_unit": {
+     "type": "string"
+    },
+    "source": {
+     "type": "object"
+    },
+    "exact": {
+     "type": "object"
+    },
+    "scale": {
+     "type": "string"
+    }
+   }
+  }
+ ],
+ "plain": [
+  {
+   "id": "align.compare_alignments",
+   "title": "Compare two alignments",
+   "side_effect": "R1",
+   "idempotency": "natural",
+   "undo": "not_undoable",
+   "effects": [],
+   "description": "How far the second alignment places the data from where the first does: the shift of one point in the frame of the first, the rotation angle and axis, and the ratio of the scales.",
+   "algorithms": [
+    "align.qa.compare@1.0.0"
+   ],
+   "params": {
+    "a": {
+     "type": "string",
+     "x-ref": "alignment",
+     "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+     "description": "The alignment to compare with."
+    },
+    "b": {
+     "type": "string",
+     "x-ref": "alignment",
+     "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+     "description": "The alignment to compare."
+    },
+    "at": {
+     "type": "array",
+     "items": {
+      "type": "number",
+      "x-quantity": "length",
+      "x-unit": "m"
+     },
+     "minItems": 3,
+     "maxItems": 3,
+     "description": "The point of the root frame at which the shift is evaluated (default: the origin)."
+    },
+    "at_element": {
+     "type": "string",
+     "description": "Evaluate at the centroid of this element, by ID or by its unique name."
+    }
+   },
+   "required": [
+    "a",
+    "b"
+   ],
+   "result": {
+    "translation": {
+     "type": "array",
+     "items": {
+      "type": "number",
+      "x-quantity": "length",
+      "x-unit": "m"
+     },
+     "minItems": 3,
+     "maxItems": 3
+    },
+    "translation_length": {
+     "type": "number",
+     "x-quantity": "length",
+     "x-unit": "m"
+    },
+    "rotation_angle": {
+     "type": "number",
+     "x-quantity": "angle",
+     "x-unit": "rad"
+    },
+    "rotation_axis": {
+     "type": [
+      "array",
+      "null"
+     ]
+    },
+    "scale_ratio": {
+     "type": [
+      "number",
+      "null"
+     ],
+     "x-quantity": "dimensionless",
+     "x-unit": "1"
+    },
+    "at": {
+     "type": "array",
+     "items": {
+      "type": "number",
+      "x-quantity": "length",
+      "x-unit": "m"
+     },
+     "minItems": 3,
+     "maxItems": 3
+    }
+   },
+   "gives": [
+    "at",
+    "rotation_angle",
+    "rotation_axis",
+    "scale_ratio",
+    "translation",
+    "translation_length"
+   ]
+  },
+  {
+   "id": "align.set_active",
+   "title": "Set the active alignment",
+   "description": "Makes an alignment the one that results are evaluated in, or none. Results that were evaluated before keep the alignment they have.",
+   "algorithms": [],
+   "params": {
+    "alignment": {
+     "type": "string",
+     "description": "The alignment, by ID, or none."
+    }
+   },
+   "required": [
+    "alignment"
+   ],
+   "result": {
+    "previous": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "active": {
+     "type": [
+      "string",
+      "null"
+     ]
+    }
+   },
+   "gives": [
+    "active",
+    "previous"
+   ]
+  }
+ ]
+}

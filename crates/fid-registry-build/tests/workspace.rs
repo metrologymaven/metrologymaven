@@ -80,7 +80,16 @@ fn workspace_builds_against_the_merged_catalogue() {
 #[test]
 fn geo_frame_alone_still_refuses_the_job_kinds() {
     let mut expected = vec![
+        unknown("align.compare_alignments", "/result_schema/properties/scale_ratio/x-quantity"),
         unknown("align.create_frame", "/params_schema/properties/rotation/items/items/x-quantity"),
+        unknown("align.run_bestfit", "/params_schema/properties/max_excluded_fraction/x-quantity"),
+        unknown("align.run_bestfit", "/params_schema/properties/objective_rel_tol/x-quantity"),
+        unknown("align.run_bestfit", "/params_schema/properties/outlier_robust/x-quantity"),
+        unknown("align.run_bestfit", "/params_schema/properties/outlier_sigma/x-quantity"),
+        unknown("align.run_bestfit", "/params_schema/properties/weights/items/x-quantity"),
+        unknown("align.run_bestfit_features", "/params_schema/properties/objective_rel_tol/x-quantity"),
+        unknown("align.run_bestfit_features", "/params_schema/properties/pairs/items/properties/weight/x-quantity"),
+        unknown("align.run_point_pairs", "/params_schema/properties/pairs/items/properties/weight/x-quantity"),
         unknown("compare.surface_actual", "/params_schema/properties/min_valid_normal_fraction/x-quantity"),
         unknown("cloud.estimate_normals", "/params_schema/properties/rank_threshold/x-quantity"),
         unknown("cloud.register_global", "/params_schema/properties/min_overlap/x-quantity"),

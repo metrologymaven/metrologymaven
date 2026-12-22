@@ -131,8 +131,10 @@ pub struct Workspace {
     pub clouds: BTreeMap<Uuid, MeasuredCloud>,
     frames: BTreeMap<Uuid, NamedFrame>,
     groups: BTreeMap<Uuid, AlignmentGroup>,
+    pub(crate) active: Option<Uuid>,
     pub(crate) journal: Vec<Vec<u8>>,
     pub(crate) runs: BTreeMap<Uuid, (String, Fields, V)>,
+    pub(crate) recipes: BTreeMap<Uuid, crate::runs::Recipe>,
 }
 impl Workspace {
     pub fn journal(&self) -> &[Vec<u8>] {
@@ -197,6 +199,8 @@ impl Workspace {
             "align.create_frame@1" => stage.create_frame(entity.ok_or_else(invalid)?, p)?,
             "align.create_group@1" | "align.edit_group@1" => stage.modify_group(entity, p)?,
             "align.delete_alignment@1" => stage.delete(p)?,
+            crate::SET_PARENT => stage.set_parent(params)?,
+            crate::active::SET_ACTIVE => stage.set_active(p)?,
             _ => return Err(invalid()),
         };
         let event = obj([
@@ -308,7 +312,7 @@ impl Workspace {
         ]))
     }
 
-    fn invalidate(&mut self, key: Uuid) -> R<()> {
+    pub(crate) fn invalidate(&mut self, key: Uuid) -> R<()> {
         for node in self.edges.transitive_dependents(&key).map_err(graph)? {
             if self.states.get(&node).is_some_and(fid_dep::is_markable) {
                 self.states.insert(node, ElementState::Outdated);
@@ -409,6 +413,13 @@ impl Workspace {
             ("membership_digest", text(membership_digest.as_str())),
         ]))
     }
+    fn set_parent(&mut self, params: &V) -> R<V> {
+        let failed = |e: crate::HierError| EditError::with(e.code(), text(&e.to_string()));
+        let params = crate::SetParentParams::from_value(params).map_err(failed)?;
+        let mut hier = AlignmentHierarchy::from_model(&self.model).map_err(failed)?;
+        let commit = crate::set_parent(&mut self.model, &mut hier, &mut self.edges, &mut self.states, &params);
+        Ok(commit.map_err(failed)?.result.to_value())
+    }
     fn delete(&mut self, p: &Fields) -> R<V> {
         let key = id(field(p, "alignment")?)?;
         let a = self.model.get(&key).cloned().ok_or_else(missing)?;
@@ -500,6 +511,10 @@ impl Workspace {
                 let report = x.report().id;
                 self.model.remove(&d);
                 self.runs.remove(&d);
+                self.recipes.remove(&d);
+                if self.active == Some(d) {
+                    self.active = None;
+                }
                 if !self.model.iter().any(|a| a.report().id == report) {
                     self.reports.remove(&report);
                 }
@@ -514,5 +529,7 @@ pub fn command_defs() -> Result<Vec<fid_registry::CommandDef>, fid_registry::Def
     let V::Arr(defs) = fid_canon::parse(include_bytes!("workspace.json")).map_err(|_| DefError::Json("align"))? else {
         return Err(DefError::Json("align"));
     };
-    defs.into_iter().map(CommandDef::from_value).collect()
+    let mut defs = defs.into_iter().map(CommandDef::from_value).collect::<Result<Vec<_>, _>>()?;
+    defs.extend(crate::runs::command_defs()?);
+    Ok(defs)
 }

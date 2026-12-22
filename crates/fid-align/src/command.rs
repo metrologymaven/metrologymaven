@@ -120,23 +120,29 @@ pub fn get_alignment(model: &AlignmentModel, params: &GetParams) -> Result<CValu
     model.get(&params.id).map(|a| a.to_value()).ok_or(AlignError::NotFound(params.id))
 }
 
-/// The one handler behind both surfaces.
+/// The one handler behind every surface: the result of one of the four reads.
+pub fn read(
+    model: &AlignmentModel,
+    reports: &ResidualStore,
+    command: &str,
+    params: &CValue,
+) -> Result<CValue, AlignError> {
+    match command {
+        LIST_ALIGNMENTS => Ok(list_alignments(model, &ListParams::from_value(params)?)),
+        GET_RESIDUALS => residuals::get_residuals(model, reports, &ResidualsParams::from_value(params)?),
+        GET_DIAGNOSTICS => diagnostics::get_diagnostics(model, reports, &DiagnosticsParams::from_value(params)?),
+        GET_ALIGNMENT => get_alignment(model, &GetParams::from_value(params)?),
+        other => Err(AlignError::UnknownKind(kept(other))),
+    }
+}
+
 fn run(
     model: &AlignmentModel,
     reports: &ResidualStore,
     command: &'static str,
     params: &CValue,
 ) -> Result<Vec<u8>, AlignError> {
-    let result = if command == LIST_ALIGNMENTS {
-        list_alignments(model, &ListParams::from_value(params)?)
-    } else if command == GET_RESIDUALS {
-        residuals::get_residuals(model, reports, &ResidualsParams::from_value(params)?)?
-    } else if command == GET_DIAGNOSTICS {
-        diagnostics::get_diagnostics(model, reports, &DiagnosticsParams::from_value(params)?)?
-    } else {
-        get_alignment(model, &GetParams::from_value(params)?)?
-    };
-    to_canonical_bytes(&result).map_err(|_| AlignError::Internal("canonical json"))
+    to_canonical_bytes(&read(model, reports, command, params)?).map_err(|_| AlignError::Internal("canonical json"))
 }
 
 /// [`invoke_mcp_with`] on a project without residual reports (`align_get_residuals` then

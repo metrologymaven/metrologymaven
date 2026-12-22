@@ -1,7 +1,7 @@
 //! Scan commands on the open project's bus. The only mutable projection lives
 //! for one invocation. A losing concurrent call, a dry run or an undo cannot
 //! publish a stale handle. Imported assets come from the trusted host at open.
-use crate::{compose::invariant, scan_mesh, ProjectParts};
+use crate::{compose::invariant, inspection::align::Poses, scan_mesh, ProjectParts};
 use fid_bus::error::{BusError, Detail, PreconditionReason};
 use fid_bus::handler::{
     CancelToken, EntityId, Event, EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet,
@@ -74,8 +74,6 @@ pub struct Host {
     inputs: Inputs,
     geometry: Arc<GeometryState>,
     store: Arc<Store>,
-    /// What committed alignments are read with.
-    inspection: Arc<crate::inspection::Inputs>,
 }
 
 /// Measurements, CPU-derived geometry and presentation state reconstructed
@@ -182,12 +180,11 @@ impl Host {
         inputs: Inputs,
         geometry: Arc<GeometryState>,
         store: Arc<Store>,
-        inspection: Arc<crate::inspection::Inputs>,
     ) -> Result<Self, BusError> {
         if inputs.project.namespace != namespace || !inputs.project.journal.is_empty() {
             return Err(invariant("scan importer must supply base elements in this project only"));
         }
-        Ok(Self { inputs, geometry, store, inspection, display: Mutex::new(None) })
+        Ok(Self { inputs, geometry, store, display: Mutex::new(None) })
     }
 }
 
@@ -195,6 +192,7 @@ struct Command {
     id: String,
     write: bool,
     host: Option<Arc<Host>>,
+    poses: Arc<Poses>,
 }
 
 fn register(
@@ -202,10 +200,11 @@ fn register(
     parts: &ProjectParts,
     defs: Result<Vec<CommandDef>, DefError>,
 ) -> Result<(), BusError> {
+    let poses = Arc::new(Poses::of(parts));
     for def in defs.map_err(|e| invariant(&format!("scan definition: {e}")))? {
         let id = format!("{}@{}", def.id, def.major);
         let write = def.effects.iter().any(|effect| effect == OPERATION);
-        set.register(def, Box::new(Command { id, write, host: parts.scan.clone() }))?;
+        set.register(def, Box::new(Command { id, write, host: parts.scan.clone(), poses: Arc::clone(&poses) }))?;
     }
     Ok(())
 }
@@ -331,16 +330,6 @@ impl Projection<'_> {
                 .active_stage;
             let (key, _) = valued::current_value(view, &handle, POINT_SET_TYPE, &stage)?;
             bindings.insert(s.clone(), text(key.as_str()));
-        }
-        // An alignment command's result is bound by its pose: a later change to that alignment
-        // must not change what this comparison was computed with.
-        if let Some(V::Str(s)) = member(params, "alignment") {
-            let handle = Uuid::parse(s).map_err(|_| invalid())?;
-            if !self.project.elements.contains_key(&handle) {
-                if let Some(pose) = scan_mesh::pose(view, &self.host.inspection, handle)? {
-                    bindings.insert(s.clone(), scan_mesh::pose_value(&pose));
-                }
-            }
         }
         Ok(V::Obj(bindings))
     }
@@ -770,7 +759,17 @@ impl Command {
             state.poll()?;
             return Ok((vec![], Some(report)));
         }
-        let bindings = state.bindings(view, params)?;
+        let mut bindings = state.bindings(view, params)?;
+        // An alignment is bound by its pose: a later change to it must not change what this
+        // comparison was computed with.
+        if let (Some(V::Str(s)), V::Obj(bound)) = (member(params, "alignment"), &mut bindings) {
+            let handle = Uuid::parse(s).map_err(|_| invalid())?;
+            if !state.project.elements.contains_key(&handle) {
+                if let Some(pose) = self.poses.pose(view, ctx, handle)? {
+                    bound.insert(s.clone(), scan_mesh::pose_value(&pose));
+                }
+            }
+        }
         state.bind(view, &bindings)?;
         let result = state.apply(&self.id, params, !dry_run, None)?;
         let mut events = Vec::new();
