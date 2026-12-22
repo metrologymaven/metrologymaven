@@ -26,9 +26,9 @@
 //! own. Nothing here opens a socket or runs a program. Determinism D0: sorted walks, sorted
 //! output, no clocks.
 
-use crate::matrix::{Arch, OsFamily, Tier};
 use fid_canon::{CValue, CanonError};
 use fid_io_reg::RelPath;
+use fid_platform_core::matrix::{Arch, OsFamily, Tier};
 use fid_types::Digest;
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet};

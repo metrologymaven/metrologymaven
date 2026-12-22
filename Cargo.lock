@@ -1927,6 +1927,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fid-install"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-io-reg",
+ "fid-platform-core",
+ "fid-types",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "fid-io-cad-export"
 version = "0.0.1"
 dependencies = [
@@ -2415,12 +2426,11 @@ dependencies = [
  "fid-canon",
  "fid-doctor",
  "fid-gpu-policy",
- "fid-io-reg",
+ "fid-install",
  "fid-platform-core",
  "fid-types",
  "semver",
  "serde",
- "sha2 0.10.9",
  "toml",
 ]
 

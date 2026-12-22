@@ -15,7 +15,7 @@
 //!   validator, template expansion and the write check (`PLAT.DEPLOY.NOADMIN.LAYOUT`).
 //! - [`install_manifest`]: the offline bundle listing and install manifest formats, their
 //!   readers, writers and JSON Schema export, and the bundle check
-//!   (`PLAT.DEPLOY.OFFLINE.BUNDLE`).
+//!   (`PLAT.DEPLOY.OFFLINE.BUNDLE`), re-exported from crate `fid-install`.
 //! - [`page`]: the generated support matrix page and its `--check` comparison
 //!   (`PLAT.MATRIX.PAGE`).
 //! - [`os_eol`]: OS end-of-support list, 90-day warning and demotion check
@@ -26,7 +26,6 @@
 pub mod bench_compare;
 pub mod bench_schema;
 pub mod gpu_policy;
-pub mod install_manifest;
 pub mod kiosk_display;
 pub mod matrix_policy;
 pub mod os_eol;
@@ -35,4 +34,5 @@ pub mod peruser_layout;
 pub mod plat_hw_suite;
 pub mod ref_machines;
 
+pub use fid_install::install_manifest;
 pub use fid_platform_core::{hw_profile, matrix};
