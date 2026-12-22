@@ -29,6 +29,7 @@ pub fn registry() -> Result<Registry, FormatsError> {
     let mut reg = Registry::new();
     fid_io_mesh::register(&mut reg).map_err(|e| failed("mesh")(e.code()))?;
     fid_io_cloud::register(&mut reg).map_err(|e| failed("cloud")(e.code()))?;
+    fid_io_cad::register(&mut reg).map_err(|e| failed("cad")(e.code()))?;
     fid_io_cad_export::stepw::register(&mut reg).map_err(|e| failed("cad")(e.code))?;
     fid_qif::json::cmd::register(&mut reg).map_err(|e| failed("qif")(e.code()))?;
     fid_io_res::exchange::register(&mut reg, fid_io_res::aqdef::kset::TABLE).map_err(|e| failed("results")(e.code))?;
@@ -70,6 +71,7 @@ pub fn import_file() -> Result<ImportFile<'static>, ImportError> {
     all.add(Box::new(fid_io_cloud::ascii::AsciiReader::new()?))?;
     all.add(Box::new(fid_io_cloud::e57::E57Reader::new()?))?;
     all.add(Box::new(fid_io_cloud::las::LasPoints::new()?))?;
+    all.add(Box::new(fid_io_cad::step::StepReader::new()?))?;
     let unusable = |_| ImportError::Internal("a reader could not be built");
     all.add(Box::new(Inner(fid_io_mesh::tmf::import_command().map_err(unusable)?)))?;
     all.add(Box::new(Inner(

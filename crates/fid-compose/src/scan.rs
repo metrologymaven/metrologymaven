@@ -387,6 +387,7 @@ impl Projection<'_> {
                 let element = match self.host.assets.load(view, &found, self.cancel)? {
                     Asset::Mesh(mesh) => Element::Mesh(Box::new((*mesh).clone())),
                     Asset::Cloud(data) => Element::Cloud(Box::new(Cloud { data, sparse: None, registration: None })),
+                    Asset::Cad(body) => Element::Cad { body: Box::new((*body).clone()), frame: assets::WORLD },
                 };
                 self.project.elements.insert(handle, element);
                 self.chunks.versions.remove(&handle);

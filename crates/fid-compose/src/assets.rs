@@ -11,10 +11,12 @@ use fid_bus::{
     handler::{CancelToken, EntityId, StateView},
 };
 use fid_canon::CValue;
+use fid_geo_cad::Body;
 use fid_geo_frame::LengthUnit;
 use fid_geo_index::PrimitiveBvh;
 use fid_geo_ooc::{ChannelSet, ChunkStore, OocError};
 use fid_geo_types::{FrameRef, Mesh, PointCloud};
+use fid_io_cad::doc::{self as cad, CadDoc};
 use fid_io_cloud::doc::{self, CloudDoc};
 use fid_io_mesh::staged::{self, Staged};
 use fid_io_reg::{Budget, Principal};
@@ -37,6 +39,8 @@ const CACHE_BYTES: u64 = 2 << 30;
 pub(crate) enum Asset {
     Mesh(Arc<Mesh>),
     Cloud(Arc<PointCloud>),
+    /// An exact body, at its place in the assembly.
+    Cad(Arc<Body>),
 }
 
 /// What an imported element is at one stage: enough to read it again after a stage switch, an undo
@@ -193,6 +197,13 @@ impl Assets {
         if cancel.is_cancelled() {
             return Err(BusError::Precondition(PreconditionReason::False, Detail::new("cancelled")));
         }
+        if CadDoc::is(&bytes) {
+            let stored = |b: &cad::BlobRef| self.store.blobs().read_object(&b.address, b.bytes);
+            let (doc, body) = cad::read(&bytes, |b| stored(b).map_err(|e| e.to_string())).map_err(storage)?;
+            let asset = Asset::Cad(Arc::new(body));
+            keep(&self.elements, r, doc.body.bytes, &asset);
+            return Ok(asset);
+        }
         if CloudDoc::is(&bytes) {
             let store = Chunks(&self.store);
             let cloud = doc::read(&bytes, &store, CACHE_BYTES).map_err(storage)?;
@@ -230,7 +241,7 @@ impl Assets {
             return Ok(surface);
         }
         let Asset::Mesh(mesh) = self.load(view, r, cancel)? else {
-            return Err(bad("an alignment measures on a mesh, not on a point cloud"));
+            return Err(bad("an alignment measures on a mesh, not on a point cloud or a CAD body"));
         };
         let payload: Vec<u64> = (0..mesh.triangle_count()).collect();
         let bvh = PrimitiveBvh::build(&mesh, &payload, 1).map_err(storage)?;

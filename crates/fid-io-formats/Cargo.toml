@@ -14,6 +14,7 @@ fid-canon = { path = "../fid-canon" }
 fid-io-reg = { path = "../fid-io-reg" }
 fid-registry = { path = "../fid-registry" }
 # The format crates. Layer services, as this crate.
+fid-io-cad = { path = "../fid-io-cad" }
 fid-io-cad-export = { path = "../fid-io-cad-export" }
 fid-io-cloud = { path = "../fid-io-cloud" }
 fid-io-mesh = { path = "../fid-io-mesh" }

@@ -11,7 +11,7 @@ use fid_io_reg::env::import::{BlobSink, CasBlobs, ImportEvent, PreparedImport};
 use fid_project::{ElementTypeDef, ElementTypeRegistry, TreeError, TreeEvent, ELEMENT_CREATED, ELEMENT_SLOT_SET};
 use fid_types::Digest;
 /// The commands whose event is an import record.
-pub(crate) const IMPORTS: [&str; 11] = [
+pub(crate) const IMPORTS: [&str; 12] = [
     tmf::IMPORT,
     cmd::IMPORT,
     aqdef::r#in::COMMAND,
@@ -23,9 +23,10 @@ pub(crate) const IMPORTS: [&str; 11] = [
     "import.cloud_ascii@1",
     "import.cloud_e57@1",
     "import.cloud_las@1",
+    "import.cad_step@1",
 ];
 /// The types of imported geometry: elements whose payloads are in the project store.
-pub(crate) const GEOMETRY: [&str; 2] = ["geo.mesh", "geo.point_set"];
+pub(crate) const GEOMETRY: [&str; 3] = ["geo.mesh", "geo.point_set", fid_io_cad::doc::ELEMENT_TYPE];
 const DOCUMENTS: [&str; 4] =
     ["qif.document", "qif.entity", "results.transcription_record", "results.transcribed_result"];
 

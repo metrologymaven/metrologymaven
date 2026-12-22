@@ -11,8 +11,10 @@ use fid_canon::CValue as V;
 use fid_compose::ProjectRef;
 use fid_store::OpenMode;
 use fid_surface::{Envelope, Outcome};
+use fid_types::CommandId;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 type Point = [f64; 3];
 
@@ -414,5 +416,131 @@ fn the_listings_name_the_formats_and_a_result_table_names_its_own_command() {
     fs::write(base.join("in/table.csv"), "a,b\n1,2\n").unwrap();
     let params = [("source", s("root:src/table.csv")), ("format", s("results-csv"))];
     assert!(refusal(call(&base, "import.file@1", &params)).contains("import.results_csv@1"));
+    fs::remove_dir_all(base).unwrap();
+}
+
+fn step_fixture(base: &Path, path: &str) -> V {
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/cad/step").join(path);
+    let name = from.file_name().unwrap().to_str().unwrap().to_string();
+    fs::copy(&from, base.join("in").join(&name)).unwrap();
+    s(&format!("root:src/{name}"))
+}
+/// The deviations of `actual` from `nominal`, as a field and the number of points with one.
+fn compare(base: &Path, actual: &str, nominal: &str, alignment: &str) -> (String, f64) {
+    let params = [
+        ("actual", s(actual)),
+        ("nominal", s(nominal)),
+        ("alignment", s(alignment)),
+        ("method", s("shortest")),
+        ("max_distance", V::Num(0.001)),
+        ("max_angle", V::Num(3.0)),
+    ];
+    let compared = commit(base, "compare.surface_cad@1", &params);
+    let V::Obj(fields) = &compared else { panic!() };
+    (output(&compared), number(&fields["report"], "valid"))
+}
+
+/// The nominal is the exact body of a STEP file: the scan of the block is aligned, and its top is
+/// 0.05 mm high.
+#[test]
+fn an_imported_scan_compares_with_the_exact_body_of_a_step_file() {
+    let base = start("import-step");
+    let made = commit(&base, "import.cad_step@1", &[("source", step_fixture(&base, "cmd/block.stp"))]);
+    let count = |kind: &str| text_at(&made, &["entity_counts", kind]).unwrap();
+    assert_eq!([count("cad.body"), count("cad.face"), count("cad.edge")], ["1", "6", "12"], "{made:?}");
+    let nominal = imported(&made);
+    let (points, triangles) = scan(10);
+    fs::write(base.join("in/scan.ply"), ply(&points, &triangles)).unwrap();
+    let mm = ("unit", s("mm"));
+    let actual = imported(&commit(&base, "import.mesh_ply@1", &[("source", s("root:src/scan.ply")), mm]));
+    let alignment = align(&base, &actual);
+    let (field, valid) = compare(&base, &actual, &nominal, &alignment);
+    assert_eq!(valid, points.len() as f64);
+    let counts = bins(&base, &field, &[-0.0000001, 0.0000001, 0.0000499, 0.0000501]);
+    assert_eq!(counts, [0., points.len() as f64 - 121., 0., 121., 0.]);
+    // A body is not the measured side, and it is not a mesh to export.
+    let wrong = [
+        ("actual", s(&nominal)),
+        ("nominal", s(&nominal)),
+        ("alignment", s(&alignment)),
+        ("method", s("shortest")),
+        ("max_distance", V::Num(0.001)),
+        ("max_angle", V::Num(3.0)),
+    ];
+    let refused = call(&base, "compare.surface_cad@1", &wrong);
+    assert_eq!(refused.outcome, Outcome::Failed, "{refused:?}");
+    let refused = call(&base, "export.mesh_ply@1", &in_mm(&nominal, "body.ply"));
+    assert!(refusal(refused).contains("no mesh"));
+    fs::remove_dir_all(base).unwrap();
+}
+
+/// A curved surface, and a part that its assembly puts somewhere else: the scan is in the
+/// coordinates of the assembly.
+#[test]
+fn a_part_of_an_assembly_is_compared_where_the_assembly_has_it() {
+    let base = start("import-placed");
+    let source = step_fixture(&base, "cmd/placed.stp");
+    let nominal = imported(&commit(&base, "import.file@1", &[("source", source)]));
+    // The side of the pin, 0.03 mm too thick; the circles are turned against each other.
+    let (around, along, radius) = (90usize, 9usize, 10.03);
+    let mut points = Vec::new();
+    let mut triangles = Vec::new();
+    for i in 0..along {
+        for j in 0..around {
+            let a = std::f64::consts::TAU * (j as f64 + 0.5 * i as f64) / around as f64;
+            points.push([5.0 + 2.0 + 4.0 * i as f64, 20.0 + radius * a.cos(), 30.0 + radius * a.sin()]);
+            if i + 1 < along {
+                let at = |i: usize, j: usize| i * around + j % around;
+                triangles
+                    .extend([[at(i, j), at(i, j + 1), at(i + 1, j)], [at(i, j + 1), at(i + 1, j + 1), at(i + 1, j)]]);
+            }
+        }
+    }
+    fs::write(base.join("in/pin.ply"), ply(&points, &triangles)).unwrap();
+    let params = [("source", s("root:src/pin.ply")), ("unit", s("mm"))];
+    let actual = imported(&commit(&base, "import.mesh_ply@1", &params));
+    // The scan is where the assembly is: an alignment on a perfect block does not move it.
+    let (still, triangles) = block(SIZE, 1);
+    fs::write(base.join("in/still.stl"), stl(&still, &triangles)).unwrap();
+    let params = [("source", s("root:src/still.stl")), ("unit", s("mm"))];
+    let alignment = align(&base, &imported(&commit(&base, "import.mesh_stl@1", &params)));
+    let (field, valid) = compare(&base, &actual, &nominal, &alignment);
+    assert_eq!(valid, points.len() as f64);
+    let counts = bins(&base, &field, &[0.0000299999, 0.0000300001]);
+    assert_eq!(counts, [0., points.len() as f64, 0.]);
+    fs::remove_dir_all(base).unwrap();
+}
+
+/// The files and what they need: a unit, a schema that is read, a body.
+#[test]
+fn a_step_file_is_imported_whole_or_not_at_all() {
+    let base = start("import-step-files");
+    let events = |base: &Path| journal_headers(&base.join("p")).len();
+    let before = events(&base);
+    let cube = step_fixture(&base, "brep/cube_ap242.stp");
+    let mut trial = session(&base);
+    let id = CommandId::parse("import.cad_step@1").unwrap();
+    let job = trial.submit_dry_run(id, obj(&[("source", cube.clone())]), Duration::from_secs(60)).unwrap();
+    trial.pump(&mut ());
+    let tried = trial.take(job).unwrap().envelope;
+    assert_eq!(tried.outcome, Outcome::DryRun, "{tried:?}");
+    drop(trial);
+    let refused = |path: &str| refusal(call(&base, "import.cad_step@1", &[("source", step_fixture(&base, path))]));
+    assert!(refused("hdr/ap209.stp").contains("step_schema_unsupported"));
+    assert!(refused("hdr/no_unit.stp").contains("unit_required"));
+    assert!(refused("asm/cycle.stp").contains("step_no_body"));
+    assert_eq!(events(&base), before);
+
+    let made = commit(&base, "import.cad_step@1", &[("source", cube)]);
+    assert_eq!(events(&base), before + 1);
+    assert_eq!(text_at(&made, &["metadata", "sandbox", "text"]).as_deref(), Some("none"), "{made:?}");
+    // A plate that holds one bolt twice.
+    let made = commit(&base, "import.cad_step@1", &[("source", step_fixture(&base, "asm/two_bolts.stp"))]);
+    let count = |kind: &str| text_at(&made, &["entity_counts", kind]).unwrap();
+    assert_eq!([count("cad.instance"), count("cad.part"), count("cad.body")], ["3", "2", "2"], "{made:?}");
+    assert_eq!(list(&made, "elements").len(), 3);
+    // A face that cannot be read is named with its number.
+    let made = commit(&base, "import.cad_step@1", &[("source", step_fixture(&base, "brep/skipped_surface.stp"))]);
+    assert!(list(&made, "dropped").iter().any(|d| text_at(d, &["kind"]).as_deref() == Some("cad.face")), "{made:?}");
     fs::remove_dir_all(base).unwrap();
 }

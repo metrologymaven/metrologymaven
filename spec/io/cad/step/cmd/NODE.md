@@ -18,7 +18,7 @@ determinism: D1
 cli: [fid import cad-step]
 mcp: [import_cad_step]
 journal: [import.cad_step@1]
-updated: 2026-11-17
+updated: 2026-12-22
 ---
 
 # IO.CAD.STEP.CMD: STEP import command
@@ -84,6 +84,12 @@ Fixtures from sibling leaves under `fixtures/io/cad/step/`; STEP corpus manifest
 ## Open questions
 
 - `import.cad_step@1` has no `pmi` flag: PMI import is `import.cad_pmi@1` (`IO.CAD.PMI.CMD`), which can import geometry and PMI in one command. This reverses the IO.CAD.PMI Interfaces note ("run as part of `import.cad_step@1` when `pmi=true`") to avoid a dependency cycle; recorded in IO.CAD.PMI.
+
+- **Built, not finished (no `built_in`).** `import.cad_step@1` is in crate `fid-io-cad` and in the composed bus, and an imported body is a nominal of `compare.surface_cad@1`. Three things are missing:
+  - **REQ-002 and AC-4 are not met.** The reader runs in the document process, because `IO.CAD.WORKER.HOST` and `IO.CAD.WORKER.BIN` are not built. It is safe Rust under the import's budget, but a crash or a hang between two checks of the budget is one of the whole process. The report and the provenance say `sandbox: none`. `StepReader::read` is the one place to change.
+  - **AC-7 is not run:** there is no `corpus/step.toml`.
+  - **AC-2 and AC-6 hold in part.** The IDs of a body and in it come from (blob digest, entity number) and are the same in every project; the element that holds it gets its ID from `IO.REG.ENV`, which uses the project's namespace. `--dry-run` journals nothing, but the bus answers a dry run with its events and drops the report of the handler.
+- As built: one element for each place of a body, all sharing the stored body of the part. The placement is kept beside the body and applied when a command reads it, so nothing is baked in. `GEO.CAD.ASSY` instances as elements of their own are not in the project tree.
 
 ## Children
 

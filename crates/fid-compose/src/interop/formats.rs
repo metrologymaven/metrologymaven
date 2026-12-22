@@ -43,6 +43,10 @@ pub(crate) fn clouds(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), B
     Ok(())
 }
 
+pub(crate) fn cad(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
+    register(set, parts, fid_io_cad::command_defs().map_err(failure)?, import)
+}
+
 struct Listing(Direction);
 impl Handler for Listing {
     fn run(&self, view: &dyn StateView, p: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
@@ -103,6 +107,7 @@ fn import(host: &Host, _: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
         "import.cloud_ascii@1" => Box::new(ascii::import_command().map_err(import_refused)?),
         "import.cloud_e57@1" => Box::new(e57::import_command().map_err(import_refused)?),
         "import.cloud_las@1" => Box::new(las::import_command().map_err(import_refused)?),
+        "import.cad_step@1" => Box::new(fid_io_cad::step::import_command().map_err(import_refused)?),
         other => return Err(failure(format!("no reader for {other}"))),
     };
     let plan = command.prepare(&env, &params, Some(&mut blobs)).map_err(import_refused)?;
@@ -150,6 +155,7 @@ pub(crate) fn geometry(
         return match assets(host)?.load(view, &found, ctx.cancel())? {
             Asset::Mesh(mesh) => Ok(Staged::Mesh((*mesh).clone())),
             Asset::Cloud(cloud) => points(&cloud),
+            Asset::Cad(_) => Err(bad("an exact CAD body has no mesh or points to export")),
         };
     }
     let cancel: &CancelToken = ctx.cancel();

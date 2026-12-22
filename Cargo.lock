@@ -1409,6 +1409,7 @@ dependencies = [
  "fid-ctrl-acl",
  "fid-fit",
  "fid-fit-cmd",
+ "fid-geo-cad",
  "fid-geo-cmd",
  "fid-geo-frame",
  "fid-geo-index",
@@ -1416,6 +1417,7 @@ dependencies = [
  "fid-geo-ooc",
  "fid-geo-types",
  "fid-inbox",
+ "fid-io-cad",
  "fid-io-cad-export",
  "fid-io-cloud",
  "fid-io-formats",
@@ -1930,6 +1932,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "fid-io-cad"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-geo-cad",
+ "fid-geo-frame",
+ "fid-geo-nurbs",
+ "fid-io-reg",
+ "fid-io-step",
+ "fid-project",
+ "fid-registry",
+ "fid-types",
+ "fid-uuid",
+]
+
+[[package]]
 name = "fid-io-cad-export"
 version = "0.0.1"
 dependencies = [
@@ -2015,6 +2033,7 @@ name = "fid-io-formats"
 version = "0.0.1"
 dependencies = [
  "fid-canon",
+ "fid-io-cad",
  "fid-io-cad-export",
  "fid-io-cloud",
  "fid-io-mesh",
@@ -2659,6 +2678,7 @@ dependencies = [
  "fid-geo-cmd",
  "fid-geo-types",
  "fid-hal-runtime",
+ "fid-io-cad",
  "fid-io-cad-export",
  "fid-io-cloud",
  "fid-io-formats",

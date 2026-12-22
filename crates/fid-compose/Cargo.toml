@@ -32,8 +32,10 @@ fid-align = { path = "../fid-align" }
 fid-catalog = { path = "../fid-catalog" }
 fid-construct = { path = "../fid-construct" }
 fid-fit = { path = "../fid-fit" }
+fid-geo-cad = { path = "../fid-geo-cad" }
 fid-geo-frame = { path = "../fid-geo-frame" }
 fid-geo-nurbs = { path = "../fid-geo-nurbs" }
+fid-io-cad = { path = "../fid-io-cad" }
 fid-io-cad-export = { path = "../fid-io-cad-export" }
 fid-io-cloud = { path = "../fid-io-cloud" }
 fid-io-mesh = { path = "../fid-io-mesh" }
