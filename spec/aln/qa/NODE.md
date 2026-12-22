@@ -48,6 +48,7 @@ One residual report and diagnostic model for every alignment method: per-input r
 - **REQ-ALN.QA-005** The residual report and diagnostics shall be retrievable through `fid align get-residuals --json` and the matching MCP tool as R0 reads, with identical content.
 - **REQ-ALN.QA-006** When two alignments are compared, the system shall report the translation difference in metres and the rotation difference in radians as an R1 compute that journals nothing.
 - **REQ-ALN.QA-007** Residual statistics shall be computed with fixed-order reductions under KNP-1 so that the same inputs give bit-identical statistics (D0).
+- **REQ-ALN.QA-008** The system shall evaluate an alignment method on an input document in a published format as an R1 compute, without a project and without writing anything, with the solver, version and defaults of the command that aligns in a project ([D-106](../../../decisions/D-106-alignment-evaluation-without-a-project.md)).
 
 ## Interfaces
 
@@ -78,3 +79,4 @@ Alternatives considered:
 | ALN.QA.COND | Conditioning and weak-DoF diagnostics (leaf) | 002 005 007 | none |
 | ALN.QA.HIST | Convergence history and published convergence criteria (leaf) | 003 004 | none |
 | ALN.QA.CMP | Comparison of two alignments (leaf) | 006 | none |
+| ALN.QA.EVAL | Evaluation of an alignment method without a project (leaf) | 008 | none |

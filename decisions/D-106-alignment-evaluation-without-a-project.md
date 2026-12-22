@@ -1,7 +1,7 @@
 ---
 id: D-106
 title: Alignment evaluation without a project
-status: proposed
+status: accepted
 raised_by: ALN and UNC.ORS.RUN
 blocks: [UNC.ORS.RUN]
 decide_by: 2027-01-31
@@ -32,36 +32,12 @@ No leaf under [ALN](../spec/aln/NODE.md) covers it. [ALN.QA.CMP](../spec/aln/qa/
 
 ## Recommendation
 
-Option A, as a new leaf **ALN.QA.EVAL** next to ALN.QA.CMP. Proposed content:
-
-**Purpose.** Evaluates one alignment method on an input document and returns the pose. Reads a document, writes nothing.
-
-**Requirements**
-
-- **REQ-ALN.QA.EVAL-001** When given a method and an input document, the system shall return the transform `x -> R x + t` (translation in m, rotation vector in rad), the status, and for best-fits the RMS, the estimated rest, the number of iterations and the parameters as the solver held them.
-- **REQ-ALN.QA.EVAL-002** The evaluation shall use the same solver entry point, algorithm version and default parameters as the `align.run_*` command of the method, and name the algorithm in the answer.
-- **REQ-ALN.QA.EVAL-003** The command shall be R1 and shall leave the project, if there is one, and the Record Journal unchanged.
-- **REQ-ALN.QA.EVAL-004** If the document has an unknown `schema`, an unknown member, or data that the method cannot take, then the command shall fail with a code that names the member, and give no pose.
-- **REQ-ALN.QA.EVAL-005** When a run ends without `ok`, the answer shall have the status `not_converged` and what would help, with the pose marked as the best so far.
-
-**Acceptance criteria**
-
-- **AC-1** Given every case of `ors-aln`, when evaluated through the bus, then the answer is within the tolerance of the case.
-- **AC-2** Given the data of a case both in a project and as a document, then the poses of the `run_*` command and of the evaluation are bit-identical.
-- **AC-3** Given an open project, when an evaluation runs, then its journal head is the same before and after. Without a project the command works too.
-- **AC-4** Given documents with an unknown schema, an unknown member, a number that is not finite, or too few points, then each fails with its code.
-
-**Input formats.** `ors-align-input/v1`, `ors-bestfit-input/v1`, `ors-featurefit-input/v1` and `ors-constrained-bestfit-input/v1`, as `fixtures/ors/aln/FORMATS.md` of UNC.ORS.ALN describes them.
-
-**Files.** The command takes exactly one of `file`, a handle to an approved import root that the host opens (`fs_effect: read_root`, as `migrate.check_source@1` does), and `input`, the document itself. It opens no path from its input (CONSTITUTION §3).
-
-**Crates.** Reader and command in `fid-align`. The faces of the best-fit formats become `fid-geo-cad` bodies. The polynomial face needs `fid-geo-nurbs`.
+Option A, as the new leaf [ALN.QA.EVAL](../spec/aln/qa/eval/NODE.md) next to ALN.QA.CMP, which has the requirements and the acceptance criteria. The command takes a method and one of the four input formats that `fixtures/ors/aln/FORMATS.md` of UNC.ORS.ALN describes.
 
 ## What stays open
 
-- Whether the runner may map an aim to another command. This changes REQ-UNC.ORS.RUN-001, which belongs to UNC.
 - Datum-system alignment is not covered: its cases depend on an interpretation and belong to UNC.ORS.DRF.
 
 ## Decision
 
-_Open._
+Accepted on 2026-12-22 by the coordinating session: option A. Which command evaluates an aim is said by one table that is part of the frozen suite, not by the code of the runner. The answer names algorithm and version, and the runner compares them with those of the `align.run_*` command. REQ-UNC.ORS.RUN-001 changes accordingly on the side of UNC.
