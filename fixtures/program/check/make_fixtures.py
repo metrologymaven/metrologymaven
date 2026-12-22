@@ -358,6 +358,7 @@ def result(program_bytes, diagnostics, program_class, steps):
         "passed": not any(d["severity"] == "error" for d in diagnostics),
         "program_class": program_class,
         "program_digest": sha(program_bytes),
+        "shared_files": {},
         "steps": steps,
     }
 

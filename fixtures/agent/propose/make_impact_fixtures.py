@@ -76,7 +76,7 @@ UECS = ["UEC-0", "UEC-1", "UEC-2", "UEC-3"]
 CLASS_ORDER = ["R0", "R1", "W1", "W2", "W3", "X1", "I1", "D1", "M1", "S1", "A0"]
 MAX_RECORD_BYTES = 16 * 1024 * 1024
 MAX_RECORD_DEPTH = 8
-RESULT_SCHEMA = "fid.proposal-impact/1"
+RESULT_SCHEMA = "fid.proposal-impact/2"
 MARKER = b'"schema":"fid.gdt-result/'
 EVIDENCE = ("claimed", "declared_input", "uncharacterized_input")
 
@@ -575,7 +575,7 @@ def impact(m, branch):
     sh, th, deltas = diff(m, headers, branch, target)
     objects = {d: t.encode("utf-8") for d, t in m["objects"].items()}
     moves = [[0] * 4 for _ in range(4)]
-    added = removed = 0
+    added = removed = other = 0
     rows = []
     for dl in deltas:
         if dl["source_commands"] == 0:
@@ -587,6 +587,7 @@ def impact(m, branch):
            (new_d is not None and new is None and old is not None):
             raise Refused("record_invalid", ["internal", "invariant_violated"], new_d if new is None else old_d)
         if old is None and new is None:
+            other += 1
             continue
         if old is not None and new is not None and old["characteristic"] != new["characteristic"]:
             raise Refused("record_invalid", ["internal", "invariant_violated"], new_d)
@@ -651,6 +652,7 @@ def impact(m, branch):
         "added": added,
         "removed": removed,
         "entry_count": count,
+        "other_changes": other,
         "classes": [c for c in CLASS_ORDER if c in classes],
         "interpretation": interp,
     }

@@ -80,18 +80,24 @@ fn store_defs() -> Result<Vec<CommandDef>, DefError> {
 /// The two adoption commands of `AUTO.REC.ADOPT` (`human_only`, request-only on MCP) and the
 /// ten lifecycle commands of `AUTO.REC.LIFE` (register, unregister and open_draft W2;
 /// release and deprecate W3, `human_only`, request-only on MCP), declared with the registry
-/// macros.
+/// macros; and the three draft commands (`program.from_journal@1` of `AUTO.REC.CONV`,
+/// `program.import_draft@1` of D-080, `program.lift_parameters@1` of `AUTO.REC.LIFT.PASS`); and the
+/// seven `program.edit_*@1` commands and `program.show@1` of `AUTO.PROG.EDIT`, the four
+/// `program.record_*@1` commands of `AUTO.REC.MACRO` and `program.lift_value@1` of
+/// `AUTO.REC.LIFT.VALUES`.
 fn program_rec_defs() -> Result<Vec<CommandDef>, DefError> {
     let adopt = fid_program_rec::adopt::declarations().into_iter().map(|d| d.def);
     let life = fid_program_rec::life::declarations().into_iter().map(|d| d.def);
-    Ok(adopt.chain(life).collect())
+    let mut defs: Vec<CommandDef> = adopt.chain(life).collect();
+    defs.extend(fid_program_rec::bus::command_defs()?);
+    Ok(defs)
 }
 
 /// The four branch commands of `CORE.JRN.BR.NAME`, `journal.diff_branch@1` of
 /// `CORE.JRN.BR.DIFF`, the three promotion commands of `CORE.JRN.BR.PROMO`,
 /// `journal.supersede_record@1` of `CORE.JRN.UNDO.SUPER`, `journal.verify_chain@1` and
-/// `journal.list_entries@1` of `CORE.JRN.CHAIN.VERIFY`, and the undo commands of
-/// `CORE.JRN.UNDO.MOVE` (handlers in `fid-journal-cmd`).
+/// `journal.list_entries@1` of `CORE.JRN.CHAIN.VERIFY`, the undo commands of
+/// `CORE.JRN.UNDO.MOVE` and `journal.replay_exact@1` of `CORE.RPL.EXEC.REPORT` (handlers in `fid-journal-cmd`).
 fn journal_defs() -> Result<Vec<CommandDef>, DefError> {
     let mut defs = fid_journal::branch::command_defs()?;
     defs.extend(fid_journal::diff::command_defs()?);
@@ -99,6 +105,7 @@ fn journal_defs() -> Result<Vec<CommandDef>, DefError> {
     defs.extend(fid_journal::supersede::command_defs()?);
     defs.extend(fid_journal::verify::command_defs()?);
     defs.extend(fid_journal::undo::command_defs()?);
+    defs.extend(fid_journal::replay::command_defs()?);
     Ok(defs)
 }
 
@@ -197,8 +204,10 @@ fn report_forms_defs() -> Result<Vec<CommandDef>, DefError> {
 /// `fid-dec` declares the seven decision commands of UNC.DEC.DEFAULT and UNC.DEC.BIND.
 /// `fid-agent` declares `agent.attach_brief@1` of AGENT.PROPOSE.BRIEF and
 /// `agent.compute_impact@1` of AGENT.PROPOSE.IMPACT.
+/// `fid-run` declares `program.run@1` and `project.finalise_run@1` of AUTO.RUN.EXEC and the three
+/// batch commands of AUTO.RUN.BATCH.
 /// `fid-view` supplies named view and interactive viewport commands through the model-layer schema crate.
-pub const SOURCES: [Source; 42] = [
+pub const SOURCES: [Source; 43] = [
     Source { krate: "fid-accept", defs: accept_defs },
     Source { krate: "fid-agent", defs: fid_agent::command_defs },
     Source {
@@ -269,6 +278,7 @@ pub const SOURCES: [Source; 42] = [
     Source { krate: "fid-report", defs: report_defs },
     Source { krate: "fid-report-forms", defs: report_forms_defs },
     Source { krate: "fid-report-out", defs: report_out_defs },
+    Source { krate: "fid-run", defs: fid_run::bus::command_defs },
     Source { krate: "fid-scan-cmd", defs: fid_scan_cmd::command_defs },
     Source { krate: "fid-scan-mesh-cmd", defs: fid_scan_mesh_cmd::command_defs },
     Source { krate: "fid-scan-preview", defs: fid_view_defs::scan::preview },
@@ -303,11 +313,12 @@ impl fmt::Debug for SettingsSource {
 /// rotation settings `journal.activity_log_*` (CORE.JRN.STREAM.ALOG); `fid-report` the report
 /// designer grid pitch `report.grid_pitch` (RPT.DESIGN.PLACE.FRAME); `fid-store` the telemetry
 /// consent record `privacy.telemetry_consent` (CORE.STO.PRIV).
-pub const SETTINGS_SOURCES: [SettingsSource; 7] = [
+pub const SETTINGS_SOURCES: [SettingsSource; 8] = [
     SettingsSource { krate: "fid-bus", settings: fid_bus::policy::fs::fs_settings },
     SettingsSource { krate: "fid-capture", settings: fid_view_defs::redaction_settings },
     SettingsSource { krate: "fid-catalog", settings: fid_catalog::catalog_settings },
     SettingsSource { krate: "fid-journal", settings: fid_journal::stream::activity_settings },
+    SettingsSource { krate: "fid-mcp", settings: fid_bus::policy::mcp::mcp_settings },
     SettingsSource { krate: "fid-render", settings: fid_view_defs::point_settings },
     SettingsSource { krate: "fid-report", settings: fid_report::layout::frame::report_settings },
     SettingsSource { krate: "fid-store", settings: fid_store::privacy::privacy_settings },

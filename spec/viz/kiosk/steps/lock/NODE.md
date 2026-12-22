@@ -67,6 +67,7 @@ The screen that hosts the current operator step. It reads the run state, shows e
 ## Open questions
 
 - `AUTO.RUN.PLAY.SESSION`'s engine-side allow-list does not include `view.get_kiosk_status@1` or the escalation command of `VIZ.KIOSK.CYCLE.ESCAL`; kiosk reads and escalation must either use another channel or be added to that list [cross-domain].
+- Partial build (2026-12-22): `fid-kiosk` modules `host` and `size`. A real program with operator steps runs through it in `crates/fid-compose/tests/programs.rs`. The filter of AC-2, AC-3 and the arithmetic of AC-4 have passing tests. The run is asked and answered in the process (`RunDesk`), not by polling `program.get_run_state@1`, which does not exist. Open: the window, so AC-1's screens and AC-4's audit and warning.
 
 ## Children
 

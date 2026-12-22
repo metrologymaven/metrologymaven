@@ -105,7 +105,12 @@ fn filter_tree(tree: &CliTree, keep: impl Fn(&CliCommand, &CliMajor) -> bool) ->
             domains.insert(domain.clone(), kept);
         }
     }
-    CliTree { schema: tree.schema.clone(), manifest_digest: tree.manifest_digest, domains }
+    CliTree {
+        schema: tree.schema.clone(),
+        manifest_digest: tree.manifest_digest,
+        domains,
+        not_available: tree.not_available.clone(),
+    }
 }
 
 /// REQ-011: resolves `args` as against a tree without the majors absent for `kind`.

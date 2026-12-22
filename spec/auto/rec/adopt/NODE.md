@@ -9,8 +9,6 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
-built_in: [fid-program-rec]
-built_pr: 296
 satisfies: [REQ-AUTO.REC-008]
 covers: []
 depends_on: [AUTO.PROG.FMT, CORE.BUS, CORE.JRN]
@@ -89,6 +87,7 @@ Implements C5 for programs and scripts: a human must adopt every agent-authored 
 - The target's question (which class makes a command human-only) is answered by D-031: `human_only: true` on a W2 command. A shared CORE adoption mechanism is not needed.
 - `script.adopt_version@1` is new; `AUTO.REC`'s `cli`/`mcp`/`journal` lists name only `program.adopt_steps`.
 - `AUTO.REC.CONV` (leaf) must call `record_authorship` for drafts it creates under an agent principal; it does not say so yet.
+- **Not reachable by a person yet (2026-12-22).** The shipped `fid` has no presence provider, so no caller is a confirmed person there. So nobody can adopt anything through `fid`. A program's own ID stands for its header and step order in the lists of steps ([D-080](../../../../decisions/D-080-recorded-elements-and-draft-import.md)). The tests use a fake provider. How a person is confirmed is an owner decision (D-072), so `built_in` is not set.
 
 ## Children
 

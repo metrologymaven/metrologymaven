@@ -63,7 +63,7 @@ fn ac4_the_no_project_bus_runs_nothing() {
         if origin == "handler" {
             assert_eq!(err.code, ErrorCode::PreconditionFailed, "{id}: {env:?}");
             assert_eq!(err.message, NO_PROJECT_OPEN, "{id}");
-            assert_eq!(detail(&env, "bus_reason").as_deref(), Some("false"), "{id}");
+            assert_eq!(detail(&env, "bus_reason").as_deref(), Some("no_project"), "{id}");
             stubbed.push(id.clone());
         } else {
             let why = format!(

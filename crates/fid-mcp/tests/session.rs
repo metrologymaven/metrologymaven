@@ -8,8 +8,8 @@ use fid_mcp::profiles::ResolvedProfile;
 use fid_mcp::session::{
     strip_override_args, strip_override_args_for_schema, AgentPrincipal, BranchRef, McpTransport, NoBusTransport,
     RequestId, Session, SessionCatalog, SessionConfig, SessionError, Uuid, ERR_INVALID_PARAMS, ERR_INVALID_REQUEST,
-    ERR_METHOD_NOT_FOUND, ERR_NOT_INITIALIZED, ERR_PARSE, MAX_ECHO_PATH_LEN, MAX_MESSAGE_ELEMENTS,
-    MAX_RETAINED_VIOLATIONS, MAX_SANITIZE_DEPTH, MAX_SANITIZE_WARNINGS, MCP_PROTOCOL_VERSION,
+    ERR_METHOD_NOT_FOUND, ERR_PARSE, MAX_ECHO_PATH_LEN, MAX_MESSAGE_ELEMENTS, MAX_RETAINED_VIOLATIONS,
+    MAX_SANITIZE_DEPTH, MAX_SANITIZE_WARNINGS, MCP_PROTOCOL_VERSION,
 };
 use fid_mcp::taint::{delimiters_balanced, render_untrusted_text, Untrusted, DELIM_CLOSE, DELIM_OPEN};
 use fid_mcp::text::first_forbidden;
@@ -30,6 +30,9 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+
+/// The end of every refusal of a tool name for a client that began with `initialize`.
+const WAY_ON: &str = "; find commands with tools_search_tools and enable their tools with tools_enable_tools";
 
 fn fixtures_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("fixtures").join("mcp")
@@ -881,7 +884,7 @@ fn ac5_oversized_5mib_and_malformed_jsonrpc_keep_session_alive() {
     .unwrap();
 
     let mut stream: Vec<u8> = Vec::new();
-    // 1. Pre-init operational calls rejected with -32002
+    // 1. Without a handshake and without the `_meta` of revision 2026-07-28: -32602 (D-070)
     stream.extend_from_slice(b"{\"id\":1,\"jsonrpc\":\"2.0\",\"method\":\"tools/list\"}\n");
     stream.extend_from_slice(
         b"{\"id\":2,\"jsonrpc\":\"2.0\",\"method\":\"tools/call\",\"params\":{\"name\":\"demo_show_plan\"}}\n",
@@ -928,8 +931,8 @@ fn ac5_oversized_5mib_and_malformed_jsonrpc_keep_session_alive() {
     assert_eq!(msgs.len(), 17, "got {} messages", msgs.len());
 
     // Pre-init errors
-    assert_eq!(as_num(obj_get(obj_get(&msgs[0], "error"), "code")), f64::from(ERR_NOT_INITIALIZED));
-    assert_eq!(as_num(obj_get(obj_get(&msgs[1], "error"), "code")), f64::from(ERR_NOT_INITIALIZED));
+    assert_eq!(as_num(obj_get(obj_get(&msgs[0], "error"), "code")), f64::from(ERR_INVALID_PARAMS));
+    assert_eq!(as_num(obj_get(obj_get(&msgs[1], "error"), "code")), f64::from(ERR_INVALID_PARAMS));
     // Init ok + duplicate init rejected
     assert!(matches!(obj_get(&msgs[2], "result"), CValue::Obj(_)));
     assert_eq!(as_num(obj_get(obj_get(&msgs[3], "error"), "code")), f64::from(ERR_INVALID_REQUEST));
@@ -1115,7 +1118,7 @@ fn security_d035_roots_audit_sink_taint_and_non_agent_fail_closed() {
         let msg = parse_jsonl(&line_out).remove(0);
         let err_obj = obj_get(&msg, "error");
         assert_eq!(as_num(obj_get(err_obj, "code")), f64::from(ERR_INVALID_PARAMS));
-        assert_eq!(as_str(obj_get(err_obj, "message")), format!("unknown tool: {name}"));
+        assert_eq!(as_str(obj_get(err_obj, "message")), format!("unknown tool: {name}{WAY_ON}"));
     }
 
     // Hostile tool name with bidi/delimiters is redacted to `<invalid>`.
@@ -1127,7 +1130,7 @@ fn security_d035_roots_audit_sink_taint_and_non_agent_fail_closed() {
         )
         .unwrap();
     let hmsg = parse_jsonl(&hostile_out).remove(0);
-    assert_eq!(as_str(obj_get(obj_get(&hmsg, "error"), "message")), "unknown tool: <invalid>");
+    assert_eq!(as_str(obj_get(obj_get(&hmsg, "error"), "message")), format!("unknown tool: <invalid>{WAY_ON}"));
     assert!(bus.calls().is_empty(), "none of the unknown/forbidden tool calls may hit the bus");
 
     // 4. AUTO.SURF.ROOTS raw-path refusal before bus vs valid root: handle reaching bus.
@@ -1847,65 +1850,120 @@ impl Write for FailAfterLinesWriter {
     }
 }
 
+/// The result of `thread`, or a failure when it does not end in 30 s.
+fn join_soon<T>(thread: thread::JoinHandle<T>, what: &str) -> T {
+    let start = Instant::now();
+    while !thread.is_finished() {
+        assert!(start.elapsed() < Duration::from_secs(30), "{what}: still running after 30 s");
+        thread::sleep(Duration::from_millis(5));
+    }
+    thread.join().unwrap_or_else(|_| panic!("{what}: panicked"))
+}
+
 #[test]
 fn fix2_broken_pipe_stdout_write_failure_still_cancels_active_jobs() {
-    // A. Live pipe (`serve_stdio_live`): drop stdout read end BEFORE closing stdin.
-    let catalog = load_session_catalog();
-    let profile = full_test_profile();
-    let bus = FakeSessionBus::new(BusMode::Normal);
-    let config = SessionConfig { agent_name: "pipe-agent".to_string(), ..SessionConfig::default() };
+    // A. Live pipe (`serve_stdio_live`): drop stdout read end BEFORE closing stdin. Without the watch the next
+    // progress line fails; with it the job has nothing more to say, and the session notices all the same.
+    let unread = |watch: bool| {
+        let catalog = load_session_catalog();
+        let profile = full_test_profile();
+        let bus = FakeSessionBus::new(BusMode::Normal);
+        let (mut client_to_srv, srv_stdin) = mem_pipe();
+        let (srv_to_client, srv_stdout) = std::io::pipe().unwrap();
+        let mut config = SessionConfig { agent_name: "pipe-agent".to_string(), ..SessionConfig::default() };
+        #[cfg(unix)]
+        if watch {
+            let out = srv_stdout.try_clone().unwrap();
+            config.watch = fid_mcp::watch::ClientWatch::new(move || fid_mcp::watch::reader_gone(&out));
+        }
+        let bus_for_srv = bus.clone();
 
-    let (mut client_to_srv, srv_stdin) = mem_pipe();
-    let (srv_stdout, srv_to_client) = mem_pipe();
-    let bus_for_srv = bus.clone();
+        let server_handle = thread::spawn(move || {
+            let mut session =
+                Session::new(profile, catalog, bus_for_srv, InstantClock::new(), SystemKeySource::new(), config)
+                    .unwrap();
+            let res = session.serve_stdio_live(srv_stdin, srv_stdout, Duration::from_millis(5));
+            (res, session)
+        });
 
-    let server_handle = thread::spawn(move || {
-        let mut session =
-            Session::new(profile, catalog, bus_for_srv, InstantClock::new(), SystemKeySource::new(), config).unwrap();
-        let res = session.serve_stdio_live(srv_stdin, srv_stdout, Duration::from_millis(5));
-        (res, session)
-    });
+        let mut client_in = BufReader::new(srv_to_client);
+        let mut read_msg = || -> CValue {
+            let mut line = String::new();
+            let n = client_in.read_line(&mut line).expect("read from server");
+            assert!(n > 0, "unexpected EOF from server");
+            parse(line.trim_end_matches(['\r', '\n']).as_bytes()).expect("valid JSON line")
+        };
 
-    let mut client_in = BufReader::new(srv_to_client);
-    let mut read_msg = || -> CValue {
-        let mut line = String::new();
-        let n = client_in.read_line(&mut line).expect("read from server");
-        assert!(n > 0, "unexpected EOF from server");
-        parse(line.trim_end_matches(['\r', '\n']).as_bytes()).expect("valid JSON line")
-    };
-
-    client_to_srv
-        .write_all(
-            br#"{"id":1,"jsonrpc":"2.0","method":"initialize","params":{}}
+        client_to_srv
+            .write_all(
+                br#"{"id":1,"jsonrpc":"2.0","method":"initialize","params":{}}
 {"jsonrpc":"2.0","method":"notifications/initialized"}
 {"id":2,"jsonrpc":"2.0","method":"tools/call","params":{"_meta":{"progressToken":"bp-tok"},"arguments":{"points":500},"name":"demo_fit_large"}}
 "#,
-        )
-        .unwrap();
-    let _init = read_msg();
-    let acc = read_msg();
-    let env = obj_get(obj_get(&acc, "result"), "structuredContent");
-    assert_eq!(as_str(obj_get(env, "outcome")), "accepted");
-    let job_id_str = as_str(obj_get(env, "job_id")).to_string();
-    let job_id = Uuid::parse(&job_id_str).expect("valid job_id");
+            )
+            .unwrap();
+        let _init = read_msg();
+        let acc = read_msg();
+        let env = obj_get(obj_get(&acc, "result"), "structuredContent");
+        assert_eq!(as_str(obj_get(env, "outcome")), "accepted");
+        let job_id_str = as_str(obj_get(env, "job_id")).to_string();
+        let job_id = Uuid::parse(&job_id_str).expect("valid job_id");
+        // The fake bus tells of progress twice by itself.
+        for _ in 0..2 {
+            assert_eq!(as_str(obj_get(&read_msg(), "method")), "notifications/progress");
+        }
 
-    // Simulate abrupt client stdout disconnect (BrokenPipe) WHILE stdin (`client_to_srv`) stays open!
-    drop(client_in);
+        // Simulate abrupt client stdout disconnect (BrokenPipe) WHILE stdin (`client_to_srv`) stays open!
+        drop(client_in);
+        if !watch {
+            let more = BusEvent::Progress { job: job_id, fraction: 0.75, stage: "fitting".to_string() };
+            bus.state.lock().unwrap().events.push_back(more);
+        }
 
-    let (res, session) = server_handle.join().expect("server thread must exit on BrokenPipe");
-    assert!(matches!(res, Err(SessionError::FrameWrite(_))), "expected FrameWrite error on BrokenPipe, got {res:?}");
-    assert_eq!(session.active_job_count(), 0, "active job must be cancelled and reaped on BrokenPipe");
+        let (res, session) = join_soon(server_handle, "the server after its client closed the output");
+        assert!(
+            matches!(res, Err(SessionError::FrameWrite(_))),
+            "expected FrameWrite error on BrokenPipe, got {res:?}"
+        );
+        assert_eq!(session.active_job_count(), 0, "active job must be cancelled and reaped on BrokenPipe");
 
-    let cancel_call = bus
-        .calls()
-        .into_iter()
-        .find(|c| c.request.purpose == Purpose::Cancel && c.request.command.as_str() == "job.cancel_job@1")
-        .expect("job.cancel_job@1 must be dispatched on BrokenPipe");
-    assert_eq!(cancel_call.request.params, parse(format!(r#"{{"job":"{job_id_str}"}}"#).as_bytes()).unwrap());
-    assert_eq!(bus.job_state(job_id).as_deref(), Some("cancelled"));
+        let cancel_call = bus
+            .calls()
+            .into_iter()
+            .find(|c| c.request.purpose == Purpose::Cancel && c.request.command.as_str() == "job.cancel_job@1")
+            .expect("job.cancel_job@1 must be dispatched on BrokenPipe");
+        assert_eq!(cancel_call.request.params, parse(format!(r#"{{"job":"{job_id_str}"}}"#).as_bytes()).unwrap());
+        assert_eq!(bus.job_state(job_id).as_deref(), Some("cancelled"));
 
-    // Cleanly close stdin after server exit.
-    drop(client_to_srv);
+        // Cleanly close stdin after server exit.
+        drop(client_to_srv);
+    };
+    unread(false);
+    if cfg!(unix) {
+        unread(true);
+    }
+    // With nothing running the session would hold the project for nobody.
+    #[cfg(unix)]
+    {
+        let (to_srv, srv_stdin) = mem_pipe();
+        let (from_srv, srv_stdout) = std::io::pipe().unwrap();
+        let out = srv_stdout.try_clone().unwrap();
+        let watch = fid_mcp::watch::ClientWatch::new(move || fid_mcp::watch::reader_gone(&out));
+        let config = SessionConfig { watch, ..SessionConfig::default() };
+        let server = thread::spawn(move || {
+            let bus = FakeSessionBus::new(BusMode::Normal);
+            let (profile, catalog) = (full_test_profile(), load_session_catalog());
+            let mut session =
+                Session::new(profile, catalog, bus, InstantClock::new(), SystemKeySource::new(), config).unwrap();
+            session.serve_stdio_live(srv_stdin, srv_stdout, Duration::from_millis(5))
+        });
+        thread::sleep(Duration::from_millis(600));
+        assert!(!server.is_finished(), "a silent client that still reads is there");
+        drop(from_srv);
+        let res = join_soon(server, "an idle server after its client closed the output");
+        assert!(matches!(res, Err(SessionError::FrameWrite(_))), "{res:?}");
+        drop(to_srv);
+    }
 
     // B. Synchronous loop (`serve_stdio_sync`): BrokenPipe on 3rd line still cancels active job.
     let bus_sync = FakeSessionBus::new(BusMode::Normal);
@@ -2196,6 +2254,29 @@ fn fix4_failed_cancel_in_handle_cancelled_is_retried_on_shutdown() {
         .unwrap();
     assert_eq!(session.active_job_count(), 1);
     assert_eq!(session.cancel_active_jobs(), 0, "already-Sent cancel must not be resent or counted");
+
+    // It commits all the same. The next answer says so, once (REQ-AUTO.MCP.SESS-016).
+    let accepted = parse_jsonl(&out);
+    let accepted = accepted.iter().rfind(|m| matches!(m, CValue::Obj(o) if o.contains_key("result"))).unwrap();
+    let job3 = obj_get(obj_get(obj_get(accepted, "result"), "structuredContent"), "job_id");
+    let job3 = Uuid::parse(as_str(job3)).unwrap();
+    out.clear();
+    let call = bus.calls().into_iter().rfind(|c| c.request.command.as_str() == "demo.fit_large@1").unwrap();
+    let entry = format!("sha256:{}", "cd".repeat(32));
+    let env = Envelope {
+        job_id: Some(job3.to_string()),
+        journal_entry_hash: Some(entry.clone()),
+        ..Envelope::bare("demo.fit_large@1", Outcome::Committed)
+    };
+    bus.push_event(BusEvent::Finished { key: call.request.key, job: job3, envelope: Box::new(env) });
+    for (id, told) in [(13, true), (14, false)] {
+        let ask = format!(
+            r#"{{"id":{id},"jsonrpc":"2.0","method":"tools/call","params":{{"arguments":{{"plan":"p"}},"name":"demo_show_plan"}}}}"#
+        );
+        session.handle_line(ask.as_bytes(), &mut out).unwrap();
+        let answer = String::from_utf8(std::mem::take(&mut out)).unwrap();
+        assert_eq!(answer.contains(&format!("committed its change as entry {entry}")), told, "{answer}");
+    }
 }
 
 #[test]

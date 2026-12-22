@@ -447,6 +447,12 @@ impl Env {
         Ok(())
     }
 
+    /// Binds a value the interpreter has checked against `ty` already.
+    pub(crate) fn set_checked(&mut self, name: &str, ty: Type, value: Value, catalogue: Digest) {
+        self.digest = Some(catalogue);
+        self.vars.insert(name.to_string(), (ty, value));
+    }
+
     pub fn get(&self, name: &str) -> Option<&Value> {
         self.vars.get(name).map(|(_, v)| v)
     }

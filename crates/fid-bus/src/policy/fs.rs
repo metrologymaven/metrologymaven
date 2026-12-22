@@ -15,7 +15,8 @@
 //!    `human` principal (a GUI session or an upgraded CLI session) may pass one; every other
 //!    kind gets `raw_path_refused`. The rule names agent and script; service, device and
 //!    system are refused too (fail closed). [`check_raw_paths`] applies the same rule to a
-//!    whole parameter object before anything else runs.
+//!    whole parameter object before anything else runs, and [`check_handles`] looks at the form of
+//!    the handles in it.
 //! 2. **Lexical check** ([`FileHandle::parse`], no file-system call): `bad_handle` for a
 //!    malformed root ID, an empty relative part or one naming the root itself, more than
 //!    [`MAX_REL_BYTES`] bytes, an absolute part, empty segments, `.`, NUL and control
@@ -114,6 +115,7 @@ use std::fmt;
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf, Prefix};
+use std::sync::Arc;
 use unicode_normalization::is_nfc;
 
 mod read_folder;
@@ -558,11 +560,61 @@ impl fmt::Display for RootsError {
 
 impl std::error::Error for RootsError {}
 
+/// Looks at a file that was opened for reading before anybody gets it, under the handle it was asked
+/// for by, and gives it or another one in its place; an error refuses the read.
+#[derive(Clone)]
+pub struct ReadGuard {
+    look: Arc<Look>,
+    lost: Option<Arc<Lost>>,
+}
+
+type Look = dyn Fn(&str, File) -> std::io::Result<File> + Send + Sync;
+type Lost = dyn Fn(&str, &str) + Send + Sync;
+
+impl ReadGuard {
+    pub fn new(look: impl Fn(&str, File) -> std::io::Result<File> + Send + Sync + 'static) -> ReadGuard {
+        ReadGuard { look: Arc::new(look), lost: None }
+    }
+
+    /// Tells `lost` of every file that could not be opened for reading: its handle, and why.
+    #[must_use]
+    pub fn telling(self, lost: impl Fn(&str, &str) + Send + Sync + 'static) -> ReadGuard {
+        ReadGuard { lost: Some(Arc::new(lost)), ..self }
+    }
+
+    /// What the reader of `handle` gets for the opened `file`.
+    pub fn pass(&self, handle: &str, file: File) -> std::io::Result<File> {
+        (self.look)(handle, file)
+    }
+
+    /// The file `handle` could not be opened, because of `why`.
+    pub fn lost(&self, handle: &str, why: &str) {
+        if let Some(lost) = &self.lost {
+            lost(handle, why);
+        }
+    }
+}
+
+impl fmt::Debug for ReadGuard {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ReadGuard")
+    }
+}
+
+impl PartialEq for ReadGuard {
+    fn eq(&self, other: &ReadGuard) -> bool {
+        Arc::ptr_eq(&self.look, &other.look)
+    }
+}
+
+impl Eq for ReadGuard {}
+
 /// A read-only snapshot of the approved roots. There is no API to add or change a root; a
 /// snapshot is built only from the setting's value.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Roots {
     roots: BTreeMap<RootId, Root>,
+    guard: Option<ReadGuard>,
     /// Why the machine settings are not used, if they are not.
     refused: Option<String>,
 }
@@ -620,7 +672,7 @@ impl Roots {
             }
             roots.insert(id.clone(), Root { id, kind, path, extensions });
         }
-        Ok(Roots { roots, refused: None })
+        Ok(Roots { roots, guard: None, refused: None })
     }
 
     /// Reads [`ROOTS_KEY`] through the settings layer (CORE.STO.SET, read only), with the
@@ -642,10 +694,21 @@ impl Roots {
         Ok((Roots::parse_value(&value.value)?, warnings))
     }
 
+    /// The same roots, with `guard` before every file that is read by a handle. It can only refuse
+    /// or replace what the rules here have let through.
+    pub fn guarded(&self, guard: ReadGuard) -> Roots {
+        Roots { guard: Some(guard), ..self.clone() }
+    }
+
+    /// The guard, for a reader that opens files below these roots itself.
+    pub fn guard(&self) -> Option<&ReadGuard> {
+        self.guard.as_ref()
+    }
+
     /// No roots, because the machine settings are not used: every handle is refused with this reason
     /// (D-101).
     pub fn refused(why: &str) -> Roots {
-        Roots { roots: BTreeMap::new(), refused: Some(why.to_owned()) }
+        Roots { roots: BTreeMap::new(), guard: None, refused: Some(why.to_owned()) }
     }
 
     /// The reason of [`Roots::refused`].
@@ -855,7 +918,8 @@ fn raw_refused(kind: PrincipalKind) -> BusError {
 }
 
 /// REQ-001 for a whole call: every `path_like` parameter present in `params` must hold a string,
-/// and, for any principal but `human`, a handle. Commits nothing; run it before anything else.
+/// and, for any principal but `human`, a handle. Commits nothing; run it before anything else. Every
+/// surface applies the same rule before it calls the bus (`AUTO.SURF.ROOTS`).
 /// Errors: `policy/raw_path_refused`, `policy/bad_handle` (a non-string value);
 /// `internal/invariant_violated` for a nested `path_like` declaration.
 pub fn check_raw_paths(principal: &Principal, def: &CommandDef, params: &CValue) -> Result<(), BusError> {
@@ -873,6 +937,38 @@ pub fn check_raw_paths(principal: &Principal, def: &CommandDef, params: &CValue)
         }
     }
     Ok(())
+}
+
+/// The second check of a whole call, after [`check_raw_paths`]: every handle in it can name something. [`resolve`]
+/// refuses the others too, but a filed request keeps its parameters without ever resolving them, and it must
+/// not wait for a person with a text that can only be refused.
+/// Errors: `policy/outside_root` for a `..` segment, `policy/bad_handle`.
+pub fn check_handles(def: &CommandDef, params: &CValue) -> Result<(), BusError> {
+    let CValue::Obj(values) = params else { return Ok(()) };
+    for name in path_like_params(def) {
+        match values.get(&name) {
+            Some(CValue::Str(s)) if is_handle(s) => {
+                if s.split(['/', '\\']).any(|part| part == "..") {
+                    return Err(outside("the handle has a `..` segment"));
+                }
+                well_formed(s)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Whether a handle can name anything at all: a file or folder below a root, or, for a command that takes a
+/// folder, the root itself. Reports write their root as `root://<root id>`. Which of these a command takes, and
+/// whether there is such a root, is decided when it runs.
+fn well_formed(handle: &str) -> Result<(), BusError> {
+    let rest = handle.strip_prefix(HANDLE_PREFIX).unwrap_or(handle);
+    let rest = rest.strip_prefix("//").unwrap_or(rest);
+    if RootId::new(rest).is_some() {
+        return Ok(());
+    }
+    FileHandle::parse(&format!("{HANDLE_PREFIX}{rest}")).map(|_| ())
 }
 
 fn check_extension(name: &str, allowed: &BTreeSet<Ext>, root: Option<&Root>) -> Result<(), BusError> {
@@ -900,6 +996,8 @@ pub struct ResolvedPath {
     rel: PathBuf,
     root: Option<RootId>,
     access: Access,
+    /// The guard of the roots and the handle as it was asked for.
+    guard: Option<(ReadGuard, String)>,
 }
 
 impl ResolvedPath {
@@ -927,7 +1025,17 @@ impl ResolvedPath {
         if self.access != Access::Read {
             return Err(invariant("open_read on a write_root path"));
         }
-        open_checked(&self.dir, &self.rel, self.root.is_some())
+        let file = open_checked(&self.dir, &self.rel, self.root.is_some()).inspect_err(|e| {
+            if let Some((guard, handle)) = &self.guard {
+                guard.lost(handle, e.detail().as_untrusted_str());
+            }
+        })?;
+        match &self.guard {
+            Some((guard, handle)) => guard
+                .pass(handle, file)
+                .map_err(|e| BusError::Precondition(PreconditionReason::False, Detail::new(&e.to_string()))),
+            None => Ok(file),
+        }
     }
 
     /// Creates the resolved file for writing through the held root folder. It must not exist:
@@ -1262,11 +1370,25 @@ pub fn resolve(
             return Err(raw_refused(kind));
         }
         let access = access.ok_or_else(|| policy(PolicyReason::BadRoot, "the command declares no file effect"))?;
-        return resolve_raw(access, value, &allowed);
+        let mut path = resolve_raw(access, value, &allowed).inspect_err(|e| tell(roots, access, value, e))?;
+        path.guard = roots.guard.clone().map(|g| (g, value.to_owned()));
+        return Ok(path);
     }
     let handle = FileHandle::parse(value)?;
     let access = access.ok_or_else(|| policy(PolicyReason::BadRoot, "the command declares no file effect"))?;
-    resolve_handle(kind, handle, access, &allowed, roots)
+    let mut path =
+        resolve_handle(kind, handle, access, &allowed, roots).inspect_err(|e| tell(roots, access, value, e))?;
+    path.guard = roots.guard.clone().map(|g| (g, value.to_owned()));
+    Ok(path)
+}
+
+/// Tells the guard of a file that could not be opened for reading. That a command does not take such a file,
+/// or that its root is not approved, says nothing about the file.
+fn tell(roots: &Roots, access: Access, value: &str, e: &BusError) {
+    let about_the_file = !matches!(e, BusError::Policy(PolicyReason::ExtensionRefused | PolicyReason::BadRoot, _));
+    if let Some(guard) = roots.guard.as_ref().filter(|_| access == Access::Read && about_the_file) {
+        guard.lost(value, e.detail().as_untrusted_str());
+    }
 }
 
 /// Open a CLI input document for the bounded reader using an approved import handle.
@@ -1308,7 +1430,7 @@ fn resolve_handle(
             // The same checks the handler's open repeats: regular file, not a link or reparse
             // point, one hard link.
             drop(open_checked(&dir, &rel, true)?);
-            Ok(ResolvedPath { dir, rel, root: Some(handle.root), access })
+            Ok(ResolvedPath { dir, rel, root: Some(handle.root), access, guard: None })
         }
         Access::Write => {
             let (last, folders) = segs.split_last().ok_or_else(|| bad_handle("the handle names the root itself"))?;
@@ -1327,7 +1449,7 @@ fn resolve_handle(
                     Err(policy(PolicyReason::WouldOverwrite, "the target already exists; write_root never overwrites"))
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    Ok(ResolvedPath { dir, rel, root: Some(handle.root), access })
+                    Ok(ResolvedPath { dir, rel, root: Some(handle.root), access, guard: None })
                 }
                 Err(e) => Err(io_refusal(&e)),
             }
@@ -1357,7 +1479,7 @@ fn resolve_raw(access: Access, value: &str, allowed: &BTreeSet<Ext>) -> Result<R
             check_extension(name.to_str().unwrap_or(""), allowed, None)?;
             let parent = full.parent().ok_or_else(|| bad_handle("the raw path names no file"))?;
             let dir = Dir::open_ambient_dir(parent, cap_std::ambient_authority()).map_err(|e| io_refusal(&e))?;
-            Ok(ResolvedPath { dir, rel: PathBuf::from(name), root: None, access })
+            Ok(ResolvedPath { dir, rel: PathBuf::from(name), root: None, access, guard: None })
         }
         Access::Write => {
             let parent = p.parent().ok_or_else(|| bad_handle("the raw path names no file"))?;
@@ -1368,7 +1490,7 @@ fn resolve_raw(access: Access, value: &str, allowed: &BTreeSet<Ext>) -> Result<R
                     Err(policy(PolicyReason::WouldOverwrite, "the target already exists; write_root never overwrites"))
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    Ok(ResolvedPath { dir, rel: PathBuf::from(name), root: None, access })
+                    Ok(ResolvedPath { dir, rel: PathBuf::from(name), root: None, access, guard: None })
                 }
                 Err(e) => Err(io_refusal(&e)),
             }

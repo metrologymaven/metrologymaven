@@ -243,4 +243,54 @@ fn fold_over_all_branches_in_commit_order() {
 #[test]
 fn run_started_is_reserved_to_program_run() {
     assert!(fid_registry::RESERVED_EFFECTS.contains(&(RUN_STARTED, Some((RUN_COMMAND, 1)))));
+    let stage = fid_run::bus::RUN_STAGE_OPENED;
+    assert!(fid_registry::RESERVED_EFFECTS.contains(&(stage, Some((RUN_COMMAND, 1)))));
+}
+
+/// An entry of an older build: neither its parameters nor its record knew the serial, the shared
+/// files or the word on recorded files. It is admitted as the run it was, and its parameters vouch
+/// for no record that says more.
+#[test]
+fn an_entry_of_an_older_build_is_admitted() {
+    const LATER: [&str; 4] = ["serial", "shared_files", "step_files", "use_recorded_inputs"];
+    let w = World::at("released");
+    let plan = prepare(&w, identified(), b120(), &w.agent, RunFlags::default()).unwrap();
+    let branch = run_branch(plan.record.run_id());
+    let record = plan.record.with_branch(&branch);
+    let mut params = obj(&run_params(&record)).clone();
+    params.retain(|k, _| !LATER.contains(&k.as_str()));
+    let who = record.principal().clone();
+    let entry = RunEntry {
+        origin: EntryOrigin::new(
+            who.clone(),
+            CommandId::parse(&format!("{RUN_COMMAND}@1")).unwrap(),
+            params_commitment(&CValue::Obj(params)).unwrap(),
+        ),
+        journal: JournalOrigin {
+            kind: who.kind,
+            command: RUN_COMMAND.to_owned(),
+            major: 1,
+            class: SideEffect::W2,
+            branch,
+            source: EventSource::Handler,
+            human_assertion: None,
+        },
+        promoted_from: None,
+        hash: digest(ENTRY_HASH),
+    };
+    let event = |more: Option<(&str, CValue)>| {
+        let mut old = obj(&record.to_value()).clone();
+        old.retain(|k, _| !LATER.contains(&k.as_str()));
+        old.extend(more.map(|(k, v)| (k.to_owned(), v)));
+        Event::new(
+            EventType::new(RUN_STARTED).unwrap(),
+            CValue::Obj(BTreeMap::from([("record".into(), CValue::Obj(old))])),
+        )
+    };
+    let judge = |e: Event| RunLedger::new().precommit(&entry, &[e], &w.store);
+    assert_eq!(precommit_word(&judge(event(None))), "ok");
+    assert_eq!(apply_word(&RunLedger::new().apply_entry(&entry, &[event(None)], &w.store)), "admitted");
+    for more in [("serial", CValue::Str("SN-1".into())), ("use_recorded_inputs", CValue::Bool(true))] {
+        assert_eq!(precommit_word(&judge(event(Some(more)))), "refused");
+    }
 }

@@ -153,8 +153,7 @@ impl Handler for StageHandler {
         if self.op == StageOp::List {
             return Ok((Vec::new(), Some(list_result(view, params.value(), self.namespace)?)));
         }
-        let mut source =
-            self.source.lock().map_err(|_| HandlerError::Failed(Detail::new("observation source lock poisoned")))?;
+        let mut source = crate::lock_source(&self.source);
         let events = run_stage(self.op, view, params.value(), self.namespace, &mut *source)?;
         let result = events.first().map(result_of).transpose()?;
         Ok((events, result))

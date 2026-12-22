@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 /// - `project.list_templates`: a template is chosen before its project is made. It reads the import
 ///   roots only, which an agent may read too.
 /// - The others read what is built into the program, or a file in an import root.
-const READS: [&str; 21] = [
+const READS: [&str; 22] = [
     "accept.check_fixes@1",
     "doctor.run_check@1",
     "doctor.show_report@1",
@@ -41,6 +41,7 @@ const READS: [&str; 21] = [
     "rdl.show_dataset@1",
     "rdl.show_release@1",
     "registry.describe_command@1",
+    "registry.diff_manifests@1",
     "registry.list_commands@1",
     "registry.show_manifest@1",
     "unc.list_contributor@1",
@@ -427,6 +428,40 @@ fn migration_probe_uses_the_hosts_import_roots_and_compares_content_with_extensi
         let mut transport = tracker(host(plain_host(), PortKind::Cli, denied).into_transport());
         let reply = send(&mut transport, command, json(params));
         assert_eq!(detail(&reply, "bus_reason").as_deref(), Some("bad_root"), "{reply:?}");
+    }
+}
+
+/// AC-3, AC-5 and AC-6 of CORE.REG.QRY on the host: two manifests by handle, what an agent may know of
+/// them, and no file that is no manifest or lies elsewhere.
+#[test]
+fn two_manifests_are_compared_by_handle() {
+    let command = "registry.diff_manifests@1";
+    let fixtures =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap().join("fixtures/core/reg");
+    let expected = |name: &str| parse(&std::fs::read(fixtures.join("qry").join(name)).unwrap()).unwrap();
+    let ask = |kind, folder: &str, a: &str, b: &str| {
+        let mut t = tracker(host(plain_host(), kind, roots("m", "import", &fixtures.join(folder))).into_transport());
+        let file = |name: &str| CValue::Str(if name.starts_with('/') { name.into() } else { format!("root:m/{name}") });
+        send(&mut t, command, obj(&[("a", file(a)), ("b", file(b))]))
+    };
+    let both = |kind| computed(ask(kind, "manifest", "v1.json", "v2.json"));
+    assert_eq!(both(PortKind::Cli), expected("v1_v2.changes.json"));
+    let audience = expected("audience.changes.json");
+    for (kind, who) in [(PortKind::Cli, "person"), (PortKind::Mcp, "agent")] {
+        let got = computed(ask(kind, "qry", "audience_a.manifest.json", "audience_b.manifest.json"));
+        assert_eq!(&got, at(&audience, who));
+    }
+    let raw = fixtures.join("manifest/v1.json").to_string_lossy().into_owned();
+    for kind in [PortKind::Cli, PortKind::Mcp] {
+        for (a, code) in [
+            ("tampered.json", ErrorCode::ValidationError),
+            ("order.digest", ErrorCode::PolicyRefused),
+            ("absent.json", ErrorCode::PreconditionFailed),
+            ("../qry/cases.json", ErrorCode::RootEscape),
+            (raw.as_str(), ErrorCode::RawPathRefused),
+        ] {
+            assert_eq!(error_of(ask(kind, "manifest", a, "v2.json")).0, code, "{a}");
+        }
     }
 }
 

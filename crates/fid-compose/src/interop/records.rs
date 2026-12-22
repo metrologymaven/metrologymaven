@@ -157,6 +157,7 @@ pub(super) fn rows(tree: &Tree, view: &dyn StateView) -> Result<Rows, BusError> 
     Ok(rows)
 }
 pub(super) fn stages<'a>(
+    namespace: Uuid,
     tree: &'a Tree,
     input: &'a Rows,
     range: &'a str,
@@ -173,6 +174,8 @@ pub(super) fn stages<'a>(
     let pos = |id| ordered.iter().position(|s| *s == id).ok_or_else(|| missing("stage unavailable"));
     let selected = ordered.get(pos(lo)?..=pos(hi)?).ok_or_else(|| bad("invalid stage range"))?;
     let run = tree.stage(&lo).map(|s| s.run());
+    // The stages of program runs share a Run container; a file is named by the run itself.
+    let own = tree.stage(&lo).and_then(|s| crate::run_stage::run_of(namespace, &lo, s.label().as_untrusted_str()));
     let mut stages = vec![];
     for id in selected {
         if tree.stage(id).map(|s| s.run()) != run {
@@ -187,5 +190,5 @@ pub(super) fn stages<'a>(
         };
         stages.push(command::Stage { name, rows: input.get(id).map_or(&[], Vec::as_slice) });
     }
-    Ok((stages, run.unwrap_or(lo).to_string()))
+    Ok((stages, own.unwrap_or_else(|| run.unwrap_or(lo).to_string())))
 }

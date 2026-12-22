@@ -53,6 +53,8 @@ fid-report = { path = "../fid-report" }
 fid-report-forms = { path = "../fid-report-forms" }
 fid-report-out = { path = "../fid-report-out" }
 fid-report-pdf = { path = "../fid-report-pdf" }
+# The brief and the impact of a proposal (AGENT.PROPOSE). Layer services.
+fid-agent = { path = "../fid-agent" }
 fid-inbox = { path = "../fid-inbox", default-features = false }
 # `fid kernel-call` (D-090): the call protocol of the kernel and which kernel is in the program.
 fid-kernel = { path = "../fid-kernel" }
@@ -64,6 +66,9 @@ fid-bus-api = { path = "../fid-bus-api" }
 fid-canon = { path = "../fid-canon" }
 # The CLI library (argv, help, rendering) the moved `fid` main calls, unchanged. Layer app.
 fid-cli = { path = "../fid-cli" }
+# AUTO.CTRL: the client `fid mcp --bridge` finds a running app with, and the server side of an app
+# over a project bus. Layer services.
+fid-ctrl = { path = "../fid-ctrl" }
 # The handlers of the least-squares fits and what their event means (KRN.LSQ.CMD). Layer engine.
 fid-fit-cmd = { path = "../fid-fit-cmd" }
 # The construction commands, their events and values (KRN.CONS.OPS.CMD). Layer engine.
@@ -80,6 +85,13 @@ fid-mig = { path = "../fid-mig" }
 fid-journal = { path = "../fid-journal", features = ["store"] }
 # The handlers of the branch commands. Layer engine.
 fid-journal-cmd = { path = "../fid-journal-cmd" }
+# Command Programs (AUTO.PROG, AUTO.REC): the checker, the lifecycle and draft handlers.
+fid-program = { path = "../fid-program" }
+fid-program-rec = { path = "../fid-program-rec" }
+# Program runs (AUTO.RUN): the run commands and `execute_run`.
+fid-run = { path = "../fid-run" }
+# The loop and the comparison of a replay (journal.replay_exact@1). Layer engine.
+fid-replay = { path = "../fid-replay", features = ["store"] }
 # The element tree, observation sources and UUIDs of the project state view.
 fid-project = { path = "../fid-project" }
 # The first wired handlers (CORE.PRJ.TREE.QUERY, CORE.PRJ.CONT.HIER) and the project identity.
@@ -100,14 +112,23 @@ fid-kdec = { path = "../fid-kdec" }
 fid-kunc = { path = "../fid-kunc" }
 fid-ors = { path = "../fid-ors" }
 fid-rdl = { path = "../fid-rdl" }
-fid-replay = { path = "../fid-replay" }
 fid-unc = { path = "../fid-unc" }
 fid-unc-inst = { path = "../fid-unc-inst" }
+
+# Scratch copies without a name of the files a program run reads. Already in the lock.
+tempfile = "3"
+
+# AUTO.MCP.MODES: the sessions of AI clients that `fid mcp` serves. Layer services.
+fid-mcp = { path = "../fid-mcp" }
+# SIGINT, SIGTERM and the Windows console events end a session of `fid mcp` in order
+# (REQ-AUTO.MCP.MODES.HEADLESS-006), with no `unsafe` here.
+ctrlc = { version = "3", features = ["termination"] }
 
 # The OS user of the process (REQ-AUTO.SURF.COMPOSE-007), with no `unsafe` here.
 # Unix: the real user ID through rustix 1 (safe wrappers; already in the lock with these
 # features through fid-ctrl). Windows: the SID of the process token through fid-ctrl-acl (the
 # named `unsafe` exception of D-048, layer services).
+
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs", "process"] }
 
@@ -115,13 +136,11 @@ rustix = { version = "1", features = ["fs", "process"] }
 fid-ctrl-acl = { path = "../fid-ctrl-acl" }
 
 [dev-dependencies]
+# A program run through the kiosk logic on a real project (VIZ.KIOSK). Test-only.
+fid-kiosk = { path = "../fid-kiosk" }
 fid-hal-idl = { path = "../fid-hal-idl" }
 # Build approved-root snapshots in unit and integration tests without changing machine settings.
 fid-bus = { path = "../fid-bus", features = ["test-support"] }
-# AUTO.CTRL.CLIENT AC-1, AC-2 (moved here with the binary): the in-process test app.
-fid-ctrl = { path = "../fid-ctrl" }
-# AC-15: what an agent is shown of the list of entries (AUTO.MCP.TAINT).
-fid-mcp = { path = "../fid-mcp" }
 
 [lints]
 workspace = true

@@ -9,9 +9,11 @@
 //!   `agent.attach_brief@1` (`AGENT.PROPOSE.BRIEF`).
 //! - [`impact`]: [`ProposalImpact`] and `agent.compute_impact@1`, computed from the branch
 //!   diff and the stored ResultRecords (`AGENT.PROPOSE.IMPACT`).
+//! - [`handlers`]: the three commands on the bus.
 //! - [`show`]: current brief, completeness verdict and mismatches (`AGENT.PROPOSE.SHOW`).
 
 pub mod catalog;
+pub mod handlers;
 pub mod impact;
 pub mod propose;
 pub mod show;

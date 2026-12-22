@@ -691,8 +691,7 @@ impl Handler for BuildHandler {
         if ctx.cancel().is_cancelled() {
             return Err(HandlerError::Cancelled);
         }
-        let mut source =
-            self.source.lock().map_err(|_| HandlerError::Failed(Detail::new("observation source lock poisoned")))?;
+        let mut source = fid_project_cmd::lock_source(&self.source);
         let made = run_build(self.makes, view, params.value(), self.namespace, &mut *source)?;
         let result = result_of(self.makes, &made.body)?;
         Ok((vec![Event::new(EventType::new(&made.event_type)?, made.body)], Some(result)))
