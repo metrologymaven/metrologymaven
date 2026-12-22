@@ -38,7 +38,9 @@ HOME_PATH_RES = (
 # A chapter slug becomes a URL path segment and an output folder name.
 SLUG_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(SITE))
 import scope  # noqa: E402
+import pages_public  # noqa: E402
 
 DIST = SITE / "dist"
 ORIGIN = "https://metrologymaven.io"
@@ -177,6 +179,7 @@ def load():
             "field_map": field_map, "topics": topics,
             "scoreboard": scoreboard, "scoreboard_sha256": scoreboard_sha256,
             "wasm_sha256": wasm_sha256, "wasm_size": wasm_size,
+            "workspace_crates": pages_public.load_workspace_crates(ROOT, nodes),
             "leaves": sum(1 for n in nodes if n.status == "leaf"),
             "built": sum(1 for n in nodes if n.lst("built_in")),
             "open": sum(1 for n in nodes if n.status == "open"),
@@ -445,7 +448,7 @@ def how(d):
 <div class="card"><span class="tag">H3</span><h3>Conformance (runtime)</h3><p>Typed decision rules run everywhere; customer quality systems can optionally require named-person accept/reject.</p></div>
 <div class="card"><span class="tag">D-045 / D-052</span><h3>Provisional interpretation</h3><p>GD&T rules are built and tested in CI against clean-room math and oracles; any unreviewed rule stays visibly labelled <code>interpretation: provisional</code> everywhere it goes.</p></div>
 </div>
-<p class="muted">An agent never acts as a person: every action is recorded under its own principal identity, and every verification suite runs against open mathematical generators and arbitrary-precision oracles (<a href="{REPO}/blob/main/decisions/D-052-autonomous-zero-human-bottlenecks.md">D-052</a>).</p>
+<p class="muted">An agent never acts as a person: every action is recorded under its own principal identity, and every verification suite runs against open mathematical generators and arbitrary-precision oracles (<a href="{REPO}/blob/main/decisions/D-052-autonomous-zero-human-bottlenecks.md">D-052</a>). Deep dives: <a href="/crates/">Crate Atlas →</a> · <a href="/formats/">Open Formats →</a> · <a href="/trust/">Trust &amp; Provenance →</a> · <a href="/mcp/">AI Agents &amp; MCP →</a> · <a href="/glossary/">Metrology Glossary →</a></p>
 </section>"""
     return page("/how-it-works/", "How it works", "How Metrology Maven is specified, built by coding agents in automated waves, and checked against deterministic oracles.", body, d)
 
@@ -1104,8 +1107,8 @@ cargo run --release -p fid-verify -- --trust-root ./trusted-keys.json ./signed-p
 </section>
 <section class="sheet" aria-labelledby="qs-wasm-h">
 {fcf("3", "D0 PARITY", "STDIN / STDOUT JSON")}
-<h2 id="qs-wasm-h">Call the exact same 23 Workbench operations from scripts</h2>
-<p class="muted">Every JSON envelope, SHA-256 digest, PDF report and DXF contour computed in the browser Workbench matches the native <code>fid-guide-wasm</code> binary bit for bit (determinism class D0).</p>
+<h2 id="qs-wasm-h">Call the exact same 44 Workbench operations (43 tools) from scripts</h2>
+<p class="muted">Every JSON envelope, SHA-256 digest, PDF report and DXF contour computed in the browser Workbench matches the native <code>fid-guide-wasm</code> binary bit for bit (determinism class D0). Representative examples:</p>
 <div class="tbl"><table><thead><tr><th>Browser Workbench Tool</th><th>Exact Local CLI Command</th></tr></thead><tbody>{recipe_rows}</tbody></table></div>
 </section>
 <section class="sheet" aria-labelledby="qs-mcp-h">
@@ -1118,7 +1121,7 @@ cargo run -q -p fid-mcp -- --server core --print-profile
 
 # Example: inspect registered kernel algorithms and spec cards programmatically
 echo '{{"op":"workbench.kernel_eval","params":{{"algorithm":"fit.plane.mz@1.0.0"}}}}' | cargo run -q -p fid-guide-wasm</code></pre>
-<p class="muted">Read how the five-layer architecture and runtime gates work on <a href="/how-it-works/">How it works →</a></p>
+<p class="muted">Read the full <a href="/mcp/">AI Agent &amp; MCP Automation Guide →</a> · <a href="/trust/">Trust &amp; Provenance →</a> · <a href="/formats/">Open Formats →</a> · <a href="/how-it-works/">How it works →</a></p>
 </section>
 <section class="sheet" aria-labelledby="qs-bench-h">
 {fcf("5", "BENCHMARKS & SITE", "LOCAL REBUILD")}
@@ -1131,14 +1134,14 @@ rustup target add wasm32-wasip1
 CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS="--remap-path-prefix=$HOME=/~ --remap-path-prefix=$PWD=/src" \
   cargo build --release --target wasm32-wasip1 -p fid-guide-wasm
 python3 site/build.py</code></pre>
-<p class="muted">Zero JavaScript on this page (<code>script-src 'none'</code>). Inspect live benchmark metrics on <a href="/benchmarks/">Benchmarks →</a> or spec progress on <a href="/status/">Status →</a></p>
+<p class="muted">Zero JavaScript on this page (<code>script-src 'none'</code>). Inspect live benchmark metrics on <a href="/benchmarks/">Benchmarks →</a>, workspace crates on <a href="/crates/">Crate Atlas →</a>, or spec progress on <a href="/status/">Status →</a></p>
 </section>"""
     return page("/quickstart/", "Quickstart", "CLI, offline Result Package verifier, D0 JSON kernel, MCP profile surface and North Star benchmark quickstart cookbook for Metrology Maven.", body, d)
 
 
 def not_found(d):
     body = f"""<section class="hero">{fcf("404", "NOT FOUND")}<h1>That page isn't here</h1>
-<p class="lead">This site was rebuilt for the open-source project. Try the <a href="/">home page</a>, the <a href="/guide/workbench/">Live Workbench</a>, <a href="/benchmarks/">Benchmarks</a>, <a href="/quickstart/">Quickstart</a>, the <a href="/guide/">Field Guide</a> or the <a href="/status/">status page</a>.</p></section>"""
+<p class="lead">This site was rebuilt for the open-source project. Try the <a href="/">home page</a>, the <a href="/guide/workbench/">Live Workbench</a>, <a href="/benchmarks/">Benchmarks</a>, <a href="/quickstart/">Quickstart</a>, the <a href="/guide/">Field Guide</a>, <a href="/crates/">Crate Atlas</a>, <a href="/formats/">Open Formats</a>, <a href="/trust/">Trust &amp; Provenance</a>, <a href="/mcp/">AI Agents &amp; MCP</a>, <a href="/glossary/">Glossary</a> or the <a href="/status/">status page</a>.</p></section>"""
     return page("/404", "Not found", "Page not found.", body, d)
 
 
@@ -1194,7 +1197,18 @@ def stylesheet(path: Path) -> str:
 
 def main() -> int:
     d = load()
-    pages = [home(d), workbench_page(d), benchmarks_page(d), quickstart_page(d), apps_index(d), guide_index(d), how(d), status(d), roadmap(d), contribute(d), company(d), not_found(d)]
+    pub_h = {"e": e, "fcf": fcf, "page": page, "REPO": REPO, "subtree": _subtree_counts}
+    pages = [
+        home(d), workbench_page(d), benchmarks_page(d), quickstart_page(d),
+        apps_index(d), guide_index(d), how(d), status(d), roadmap(d),
+        contribute(d), company(d),
+        pages_public.crates_page(d, pub_h),
+        pages_public.formats_page(d, pub_h),
+        pages_public.trust_page(d, pub_h),
+        pages_public.mcp_page(d, pub_h),
+        pages_public.glossary_page(d, pub_h),
+        not_found(d),
+    ]
     pages += [app_page(a, d) for a in APPS]
     pages += [guide_topic_page(t, d) for t in d["topics"]]
     if DIST.exists():
