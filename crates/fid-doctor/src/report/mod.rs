@@ -19,13 +19,15 @@
 //!
 //! Determinism D0: no clock, no hash-ordered maps, no I/O except [`Identity::from_os`].
 
+mod install;
 mod parse;
 mod redact;
 mod text;
 
+pub use install::{InstallSection, InstallUnknown, EXIT_INSTALL_DAMAGED, MAX_LISTED};
 pub use redact::{
-    fold_char, Identity, IdentityPlatform, Redactor, PLACEHOLDER_HOME, PLACEHOLDER_HOST, PLACEHOLDER_PATH,
-    PLACEHOLDER_USER,
+    fold_char, Account, AccountName, Identity, IdentityPlatform, Redactor, PLACEHOLDER_HOME, PLACEHOLDER_HOST,
+    PLACEHOLDER_PATH, PLACEHOLDER_USER,
 };
 pub use text::{escape_text, is_escaped_char, quote_text};
 
@@ -37,8 +39,11 @@ use fid_platform_core::matrix::Phase;
 use std::collections::BTreeMap;
 use std::fmt;
 
-/// Report schema version (`schema_version` of the report JSON).
+/// Report schema version (`schema_version` of the report JSON) of a report without an install
+/// check.
 pub const SCHEMA_VERSION: u32 = 1;
+/// Schema version of a report with one: version 1 plus the `install` section.
+pub const SCHEMA_VERSION_INSTALL: u32 = 2;
 /// Largest report accepted by [`DoctorReport::parse`] (1 MiB, REQ-PLAT.DOCTOR.REPORT-005).
 pub const MAX_REPORT_BYTES: usize = 1024 * 1024;
 /// Longest accepted `tool_version`, in Unicode scalar values.
@@ -66,6 +71,8 @@ pub struct DoctorReport {
     pub snapshot: EnvSnapshot,
     /// The assessment, which also carries the overall outcome and its exit code.
     pub assessment: Assessment,
+    /// What the install check found, when it was asked for (`PLAT.DOCTOR.HOSTCHK.INSTALL`).
+    pub install: Option<InstallSection>,
 }
 
 /// Typed errors of building, redacting, serialising and parsing a report.
@@ -165,19 +172,41 @@ impl DoctorReport {
             redacted: false,
             snapshot,
             assessment,
+            install: None,
         })
+    }
+
+    /// This report with the result of an install check.
+    pub fn with_install(mut self, install: InstallSection) -> Self {
+        self.schema_version = SCHEMA_VERSION_INSTALL;
+        self.install = Some(install);
+        self
+    }
+
+    /// The exit code of the check: the assessment's, or [`EXIT_INSTALL_DAMAGED`] when files of the
+    /// install are missing or modified and the computer itself is not the problem (codes 2, 3).
+    pub fn exit_code(&self) -> i32 {
+        match self.assessment.exit_code() {
+            code @ (2 | 3) => code,
+            _ if self.install.as_ref().is_some_and(InstallSection::is_damaged) => EXIT_INSTALL_DAMAGED,
+            code => code,
+        }
     }
 
     /// The report as a canonical JSON value tree (`BTreeMap`-ordered keys).
     pub fn to_cvalue(&self) -> CValue {
-        CValue::Obj(BTreeMap::from([
+        let mut out = BTreeMap::from([
             ("assessment".to_string(), self.assessment.to_cvalue()),
             ("phase".to_string(), CValue::Str(self.phase.as_str().to_string())),
             ("redacted".to_string(), CValue::Bool(self.redacted)),
             ("schema_version".to_string(), CValue::Num(f64::from(self.schema_version))),
             ("snapshot".to_string(), self.snapshot.to_cvalue()),
             ("tool_version".to_string(), CValue::Str(self.tool_version.clone())),
-        ]))
+        ]);
+        if let Some(install) = &self.install {
+            out.insert("install".to_string(), install.to_cvalue());
+        }
+        CValue::Obj(out)
     }
 
     /// RFC 8785 canonical JSON bytes of the report.
@@ -193,7 +222,7 @@ impl DoctorReport {
     }
 
     /// Parses and validates a report (REQ-PLAT.DOCTOR.REPORT-005): at most
-    /// [`MAX_REPORT_BYTES`], `schema_version` 1, and the full report schema, including the
+    /// [`MAX_REPORT_BYTES`], `schema_version` 1 or 2, and the full report schema, including the
     /// nested snapshot and assessment and the consistency of verdicts, outcome and exit code.
     pub fn parse(bytes: &[u8]) -> Result<Self, ReportError> {
         parse::parse(bytes)
@@ -221,6 +250,9 @@ impl DoctorReport {
                     return Err(ReportError::RedactionOverflow { pointer: format!("/assessment/profiles/{i}/name") });
                 }
             }
+        }
+        if let Some(install) = &mut out.install {
+            install.redact(redactor);
         }
         out.assessment.profiles.sort_by(|a, b| a.name.cmp(&b.name));
         if out.assessment.profiles.windows(2).any(|w| w[0].name == w[1].name) {

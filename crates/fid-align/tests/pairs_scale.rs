@@ -12,7 +12,7 @@ use fid_geo_frame::Transform;
 use fid_uuid::Uuid;
 
 type P3 = [f64; 3];
-const ACTOR: Actor<'static> = Actor { principal: "user:a", kind: PrincipalKind::Human };
+const ACTOR: Actor<'static> = Actor { principal: "user:a", kind: PrincipalKind::Human, session: None };
 
 fn at<'a>(v: &'a V, k: &str) -> &'a V {
     if let V::Obj(o) = v {

@@ -73,6 +73,10 @@ pub struct DecisionView {
     pub lower_limit: Option<String>,
     #[fid(description = "The upper limit, an exact decimal in the SI unit.")]
     pub upper_limit: Option<String>,
+    #[fid(
+        description = "What the limits were compared with. result_files_only: with those in the other result files of the same plan, and not with the tolerances of the plan itself. One file with a wrong limit is then not noticed, so a person has to compare the limits with the drawing."
+    )]
+    pub limits_checked: Option<String>,
     #[fid(description = "The unit code of value, limits and U.")]
     pub unit: Option<String>,
     #[fid(rename = "U", description = NUMBER)]
@@ -167,6 +171,7 @@ impl DecisionView {
                 ("coverage_p", &self.coverage_p),
                 ("k", &self.k),
                 ("u_used", &self.u_used),
+                ("limits_checked", &self.limits_checked),
                 ("lower_limit", &self.lower_limit),
                 ("p", &self.p),
                 ("reason", &self.reason),
@@ -214,6 +219,10 @@ pub fn terms(rule: &DecisionRule) -> Vec<String> {
     out
 }
 
+/// Whether people answer for the model with this digest, and for the binding that connected it to the
+/// characteristic, if the statement names one: characteristic, model, binding.
+pub type ModelAnswered<'a> = dyn Fn(&str, &Digest, Option<&str>) -> bool + 'a;
+
 /// What the decisions rest on.
 pub struct Inputs<'a> {
     /// The rules chosen on the branch.
@@ -222,6 +231,8 @@ pub struct Inputs<'a> {
     pub book: &'a RuleBook,
     /// The declared uncertainties.
     pub declarations: &'a Declarations,
+    /// It is asked for an evaluated uncertainty.
+    pub model_answered: &'a ModelAnswered<'a>,
 }
 
 fn limit(si: &Option<Si>) -> Option<Decimal> {
@@ -235,6 +246,12 @@ pub const COVERAGE_UNKNOWN: &str = "coverage_unknown";
 /// The flag of a decision about a characteristic that several files have, when nobody has said for which
 /// part they are. Its uncertainty and its rule may be those of another part, so it cannot be released.
 pub const PART_UNCLEAR: &str = "part_unclear";
+/// The flag of a decision about a characteristic for which files of one plan give different limits. One
+/// of the files is for something else, so the decision cannot be released.
+pub const LIMITS_DIFFER: &str = "limits_differ";
+
+/// What the limits of an imported result were compared with ([`DecisionView::limits_checked`]).
+pub const RESULT_FILES_ONLY: &str = "result_files_only";
 
 /// The decision, the record of the kernel if it is that of the rule, its flags and the tolerance.
 type Decided = (Decision, Option<DecisionRecord>, Vec<String>, Option<Tolerance>);
@@ -335,6 +352,18 @@ pub fn evaluate(
     };
     let provenance = statement.provenance();
     let answered = !provenance.proposal || provenance.adopted_by.is_some();
+    // A claimed uncertainty was not computed by its model, so there is no binding to answer for.
+    let computed = statement.class() != fid_kunc::EvidenceClass::Uec0 && !statement.is_claimed();
+    let ask =
+        |m: &fid_kunc::ModelRef| (inputs.model_answered)(&result.characteristic.id, &m.digest, statement.binding());
+    let model_answered = !computed || statement.model().is_some_and(ask);
+    if !model_answered {
+        flags.push("model_not_answered_for".to_owned());
+    }
+    let limits_differ = result.characteristic.limits_differ;
+    if limits_differ {
+        flags.push(LIMITS_DIFFER.to_owned());
+    }
     let (lower, upper) = result.limits.clone().unwrap_or((None, None));
     let change = |m: &ChangeMark| RuleChange {
         old_rule: m.old_rule.as_ref().map(RuleRef::to_string),
@@ -351,6 +380,13 @@ pub fn evaluate(
     if part_unclear {
         flags.push(PART_UNCLEAR.to_owned());
     }
+    // What the statement says of its own inputs. `part_unclear` can come from either.
+    for mark in statement.marks() {
+        if !flags.iter().any(|f| f == mark.wire()) {
+            flags.push(mark.wire().to_owned());
+        }
+    }
+    let inputs_clear = !statement.marks().iter().any(|m| m.blocks_release());
     let view = DecisionView {
         result: result.id.clone(),
         characteristic: result.characteristic.id.clone(),
@@ -361,10 +397,15 @@ pub fn evaluate(
         what_if: what_if.is_some(),
         releasable: what_if.is_none()
             && !part_unclear
+            && inputs_clear
+            && !limits_differ
+            && model_answered
             && !resolution.proposal
             && answered
             && decision.outcome().is_decided(),
         value: result.value.as_ref().ok().map(|v| shortest(v.nearest)),
+        limits_checked: (matches!(result.basis, Basis::Transcribed { .. }) && (lower.is_some() || upper.is_some()))
+            .then(|| RESULT_FILES_ONLY.to_owned()),
         lower_limit: limit(&lower).map(|d| d.to_string()),
         upper_limit: limit(&upper).map(|d| d.to_string()),
         unit: result.quantity.map(|q| q.si().to_owned()),

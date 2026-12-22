@@ -2,7 +2,7 @@
 
 **Status (2026-11): no signing keys exist yet, and no release or nightly build is signed.**
 The table below is empty on purpose. Keys are created under the custody rules of spec node
-`ECO.REL.SIGN.CUSTODY`, which is not built yet. Until a key is listed here, treat any
+`ECO.REL.SIGN.CUSTODY`: the signing tool exists, the protected place for the key does not. Until a key is listed here, treat any
 signature that claims to come from this project as unverifiable. To check a download today,
 follow [VERIFY.md](VERIFY.md), which compares SHA-256 hashes only.
 

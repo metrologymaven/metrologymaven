@@ -29,7 +29,7 @@ use fid_bus::handler::{
 use fid_bus::policy::fs::{is_handle, resolve, Roots};
 use fid_bus::principal::Principal;
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue, MAX_DEPTH};
-use fid_kci::{KernelCall, KernelError, KernelResult};
+use fid_kci::{AlgorithmTable, KernelCall, KernelError, KernelResult};
 use fid_ors::{CheckParams, OrsError, SuiteStore, CHECK_SUITE, LIST_SUITE};
 use fid_registry::CommandDef;
 use fid_types::{Digest, PrincipalKind};
@@ -70,6 +70,8 @@ pub struct Inputs {
     pub mpe_maps: BTreeMap<String, Vec<u8>>,
     /// The released and staged reference suites.
     pub suites: SuiteStore,
+    /// What evaluates the cases of the suites. By default the commands of this program ([`crate::suites`]).
+    pub suite_host: Option<Arc<dyn fid_ors::run::SuiteHost + Send + Sync>>,
     /// Releases of reference data by name, beside the one the program carries.
     pub releases: Vec<(String, Arc<dyn fid_rdl::selftest::ReleaseFiles + Send + Sync>)>,
     /// The decision rules of the tenant, beside the built-in ones.
@@ -84,8 +86,8 @@ impl fmt::Debug for Inputs {
 
 impl Inputs {
     /// The kernel of the host, or the one in this program.
-    pub(crate) fn running_kernel(&self) -> &dyn RunningKernel {
-        self.kernel.as_deref().map_or(&OwnKernel as &dyn RunningKernel, |k| k)
+    pub(crate) fn running_kernel(&self) -> &(dyn RunningKernel + Sync) {
+        self.kernel.as_deref().map_or(&OwnKernel as &(dyn RunningKernel + Sync), |k| k)
     }
 
     /// Where its release manifest comes from.
@@ -110,6 +112,11 @@ impl RunningKernel for OwnKernel {
             Ok(table) => fid_kci::evaluate(&table, call),
             Err(_) => Err(KernelError::ManifestCoreDigestUnset),
         }
+    }
+
+    fn with_table(&self, run: &mut dyn FnMut(&AlgorithmTable)) -> Result<(), KernelError> {
+        run(&fid_kernel::table().map_err(|_| KernelError::ManifestCoreDigestUnset)?);
+        Ok(())
     }
 }
 
@@ -158,7 +165,7 @@ pub(crate) fn differs(e: impl fmt::Display) -> BusError {
     BusError::Conflict(ConflictReason::ExpectedDigestMismatch, Detail::new(&e.to_string()))
 }
 
-fn store_error(e: &StoreError) -> BusError {
+pub(crate) fn store_error(e: &StoreError) -> BusError {
     match e {
         StoreError::BadParams { .. } => invalid(e),
         StoreError::PolicyRefused { reason } => policy(reason, e),
@@ -557,6 +564,7 @@ pub(crate) fn suites(set: &mut HandlerSet, parts: &FreeParts) -> Result<(), BusE
     });
     let inputs = Arc::clone(&parts.inspection);
     let list: crate::reads::ReadFn = Box::new(move |_, _| Ok(fid_ors::command::list(&inputs.uncertainty.suites)));
+    crate::suites::register(set, parts)?;
     let defs = fid_ors::command_defs().map_err(failed)?;
     crate::reads::register(set, defs, vec![(CHECK_SUITE, check), (LIST_SUITE, list)])
 }

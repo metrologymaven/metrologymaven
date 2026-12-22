@@ -9,8 +9,8 @@ use crate::handler::{
 };
 use crate::policy::egress::{
     authorise as authorise_egress_policy, issue_handshake_permit, issue_permit, permits_network, ApprovalDialog,
-    Cleared, DestinationsSource, EgressApproval, EgressDecision, EgressSender, HostEndpoint, OwnedTransports,
-    PermitScope, SendParams, Sent, SEND_COMMAND,
+    Cleared, Destinations, DestinationsSource, EgressApproval, EgressDecision, EgressSender, HostEndpoint,
+    OwnedTransports, PermitScope, SendParams, Sent, SEND_COMMAND,
 };
 use crate::policy::projection::{authorise as authorise_projection_call, is_mcp_channel};
 use crate::principal::{Principal, PrincipalKind, UpgradeClock};
@@ -90,7 +90,7 @@ pub(crate) fn authorise_egress(
             Detail::new(&format!("{}@{} is X1 but not the egress primitive", def.id, def.major)),
         ));
     }
-    let destinations = egress.and_then(|c| c.destinations.load().ok()).unwrap_or_default();
+    let destinations = egress.map(current_destinations).unwrap_or_default();
     if consent.is_none() && derived.kind() == PrincipalKind::Human && !is_mcp_channel(call.channel.kind()) {
         if let Some(dialog) = egress.and_then(|c| c.approval_dialog.as_ref()) {
             // Gate on params, configured destination, and projection/approval checks BEFORE
@@ -131,6 +131,11 @@ pub(crate) fn authorise_egress(
     )
 }
 
+/// The destinations as they are now; none, with the reason, if they cannot be read.
+fn current_destinations(cfg: &EgressConfig) -> Destinations {
+    cfg.destinations.load().unwrap_or_else(|e| Destinations::refused(&e))
+}
+
 /// Runs Stage 6 for `egress.send@1`: re-reads current destinations at send time, issues a
 /// Stage-6-scoped [`crate::policy::egress::NetPermit`] only for real (non-dry-run) sends,
 /// and invokes [`EgressSender::send`] or [`EgressSender::dry_run`].
@@ -147,7 +152,7 @@ pub(crate) fn execute_egress_send(
             Detail::new("egress is not configured on this bus"),
         ));
     };
-    let current = cfg.destinations.load().unwrap_or_default();
+    let current = current_destinations(cfg);
     let sender = EgressSender::new(cfg.store.as_ref(), cfg.transports.as_borrowed());
     if dry_run {
         sender.dry_run(*cleared, &current, ctx)

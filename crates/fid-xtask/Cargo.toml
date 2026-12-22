@@ -39,6 +39,18 @@ fid-types = { path = "../fid-types" }
 # `rel sbom` (ECO.REL.SIGN.SBOM): UUIDv5 document namespaces (first-party, model layer).
 fid-uuid = { path = "../fid-uuid" }
 sha2 = "0.10"
+# `rel sign` (ECO.REL.SIGN.CUSTODY): the DSSE envelope and key fingerprint of the product's own
+# verifier, and Ed25519 with the version and features fid-sign-core has, already in the lock.
+fid-sign-core = { path = "../fid-sign-core" }
+ed25519-dalek = { version = "3", default-features = false, features = ["fast", "zeroize"] }
+zeroize = { version = "1", default-features = false, features = ["alloc"] }
+# `rel pkg-linux`, `pkg-win`, `pkg-mac` (ECO.REL.PKG.LINUX, WIN, MAC): the per-user or machine
+# `install-manifest.json` a package carries is written by the crate that owns the format.
+fid-install = { path = "../fid-install" }
+fid-platform-core = { path = "../fid-platform-core" }
+# Package archives (gzip, deflate, CRC-32) with the pure-Rust backend, so the bytes do not depend
+# on a system zlib. Same version and features as fid-io-mesh, already in the lock.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 # Parses Cargo.toml and repos.toml for `pins`, and bots.toml and TOML bot configs for `bots-check`
 # as untyped tables (no serde derive; same feature set as fid-knp1-lint).
 toml = { version = "0.8", default-features = false, features = ["parse"] }

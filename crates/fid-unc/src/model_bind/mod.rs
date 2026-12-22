@@ -25,8 +25,8 @@
 //!
 //! # What is open
 //!
-//! - **Nothing evaluates a binding yet.** The commands that will (`UNC.PROP`) have to compare the units
-//!   again for each characteristic in `units_unchecked`.
+//! - **No uncertainty is attached to a result yet.** `unc.propagate_lpu@1` shows what a binding gives, and
+//!   compares the units again; `UNC.PROP.SELECT` will attach it.
 //! - **Who answers for the map.** Adoption is of a model. A binding by an agent or a script says so
 //!   (`proposal`), but no command adopts it; a person binds again instead.
 //! - **Agents.** They write to their agent branch, and the host does not hold the state of such a
@@ -42,10 +42,11 @@ pub use command::{
     adopt_model, bind_model, command_defs, dispatch, AdoptParams, AdoptResult, BindCtx, BindParams, BindResult,
     BindRow, ModelBindJournal, ADOPT_MODEL, BIND_MODEL, MAX_CHARS, MAX_MAP,
 };
-pub use event::{replay, BindingEvent, Bound, ModelBindings, Path, MAX_EVENT_BYTES};
+pub use event::{output_index, replay, BindingEvent, Bound, ModelBindings, Path, MAX_EVENT_BYTES};
 
 use crate::model_store::StoreError;
 use crate::results::ResultsError;
+use fid_kunc::prop::estimates::ONE_SIDED;
 use std::fmt;
 
 /// Every refusal, each with a stable code. A refused command commits nothing.
@@ -67,6 +68,8 @@ pub enum BindError {
     InputUnmapped { input: String },
     /// This input would get the same measured value as another one.
     ValueUsedTwice { input: String },
+    /// This input would get a measured value, and its distribution has an end at exactly zero.
+    OneSidedMapped { input: String },
     /// The map names something the model does not have.
     InputUnknown { input: String },
     /// The quantity of an input or of the output is not that of the characteristic.
@@ -98,6 +101,7 @@ impl BindError {
             BindError::InputUnmapped { .. } => "input_unmapped",
             BindError::InputUnknown { .. } => "input_unknown",
             BindError::ValueUsedTwice { .. } => "value_used_twice",
+            BindError::OneSidedMapped { .. } => ONE_SIDED,
             BindError::QuantityMismatch { .. } => "quantity_mismatch",
             BindError::OutputUnclear { .. } => "output_unclear",
             BindError::BindingUnchanged => "binding_unchanged",
@@ -120,6 +124,11 @@ impl fmt::Display for BindError {
             BindError::InputUnmapped { input } => {
                 write!(f, "{code}: {input}; to keep what the model says of it, add --map {input}:model")
             }
+            BindError::OneSidedMapped { input } => write!(
+                f,
+                "{code}: {input} describes an effect in one direction only, and a value would take its mean away; \
+                 map it to model and the value to another input"
+            ),
             BindError::ModelNotValid(x)
             | BindError::Journal(x)
             | BindError::InputUnknown { input: x }

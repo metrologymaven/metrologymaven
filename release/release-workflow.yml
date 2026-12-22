@@ -26,7 +26,10 @@ jobs:
   lts-gate: {}
   gates-summary: {}
   notes: {}
+  sign-programs: {}
+  package-signed: {}
   os-sign: {}
+  sbom-signed: {}
   gates-publication: {}
   sums: {}
   sign-statements: {}

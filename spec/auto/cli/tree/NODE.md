@@ -77,6 +77,7 @@ The CLI emitter and the runtime command tree of `fid`. The emitter writes `cli-t
 
 ## Open questions
 
+- **Changed 2026-12-22: the help explains the parameters.** The tree has only their types. `fid` now takes the parameter schema of the command from the manifest in force and shows, for every parameter, its description, choices, fields and default, a usage line, and the first entry of the schema's `examples`. Where the registry has no description the help says so; `cargo xtask help-gaps` lists those parameters. A program that has only the tree still shows the types.
 - **Changed 2026-12-15: no embedded file.** The build script embedded the tree of `fixtures/manifest/min-classes.json` unless `FID_CLI_TREE` named another file, and nothing in the build set it. So `fid` listed test commands and knew none of the commands of its own bus. The manifest is compiled into the program anyway; a tree made from it at start-up cannot be another one. The time this takes is not measured against the budget yet.
 - AC-2 mentions class `W2` for `align.run_bestfit`, whereas the committed `fixtures/manifest/min-classes.json` declares `align.run_bestfit@1` and `@2` as class `R1` (and `align.set_datum@1` as `W2`). `fixtures/cli/help/align-run-bestfit.txt` faithfully reflects `min-classes.json` (`R1`), and `fixtures/cli/help/align-set-datum.txt` additionally checks a `W2` command.
 

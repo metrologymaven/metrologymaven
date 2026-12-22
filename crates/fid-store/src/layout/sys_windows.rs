@@ -15,6 +15,7 @@
 //! cannot be renamed away and replaced by a junction. Remaining window: `entries()` lists by
 //! path, which only affects the listing, not where data is written.
 
+use super::Drive;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
@@ -179,6 +180,10 @@ impl Dir {
         f.sync_all()
     }
 
+    pub(super) fn drive(&self) -> io::Result<Drive> {
+        Ok(if self.is_network()? { Drive::OtherComputer } else { Drive::ThisComputer })
+    }
+
     pub(super) fn is_network(&self) -> io::Result<bool> {
         let canonical = fs::canonicalize(&self.path).unwrap_or_else(|_| self.path.clone());
         Ok(super::is_network_windows_path(&canonical.to_string_lossy()))
@@ -259,6 +264,9 @@ pub(super) fn file_id(f: &File) -> io::Result<super::FolderId> {
     Ok(super::FolderId::from_parts(i.volume_serial_number(), i.file_index()))
 }
 
+/// The computer's own name, from the system. Empty if the system does not give it.
 pub(super) fn host_name() -> String {
-    std::env::var("COMPUTERNAME").unwrap_or_default()
+    use winapi_util::sysinfo::{get_computer_name, ComputerNameKind};
+    get_computer_name(ComputerNameKind::PhysicalDnsHostname)
+        .map_or_else(|_| String::new(), |n| n.to_string_lossy().into_owned())
 }

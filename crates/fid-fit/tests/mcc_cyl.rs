@@ -433,7 +433,7 @@ fn put(h: &mut Sha256Hasher, xs: &[f64]) {
 /// 2026-12: new pin. The cross-check needs fewer caps (rule 11 step 2, the neighbourhood of the axis),
 /// and its counters are hashed here; without the counters the digest over the earlier results was the
 /// same before and after. The two ovals give results now.
-const OUTPUT_PIN: &str = "sha256:922e2781683ba2ebeb26bdb80408284d39de488701cbe722043996da1c6650d5";
+const OUTPUT_PIN: &str = "sha256:85917ca4e5c8434365ceb7a5a96617c7c477b02a9d7f6de38fd7c6dbd9c4a6b8";
 
 #[test]
 fn ac5_output_bits_pinned() {

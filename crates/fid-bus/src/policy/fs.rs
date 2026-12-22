@@ -563,6 +563,8 @@ impl std::error::Error for RootsError {}
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Roots {
     roots: BTreeMap<RootId, Root>,
+    /// Why the machine settings are not used, if they are not.
+    refused: Option<String>,
 }
 
 impl Roots {
@@ -615,7 +617,7 @@ impl Roots {
             }
             roots.insert(id.clone(), Root { id, kind, path, extensions });
         }
-        Ok(Roots { roots })
+        Ok(Roots { roots, refused: None })
     }
 
     /// Reads [`ROOTS_KEY`] through the settings layer (CORE.STO.SET, read only), with the
@@ -635,6 +637,52 @@ impl Roots {
         let (values, warnings) = resolve_settings(&registry, sources, |d| d.key() == ROOTS_KEY);
         let value = values.into_iter().find(|r| r.key == ROOTS_KEY).ok_or_else(|| RootsError("not resolved".into()))?;
         Ok((Roots::parse_value(&value.value)?, warnings))
+    }
+
+    /// No roots, because the machine settings are not used: every handle is refused with this reason
+    /// (D-101).
+    pub fn refused(why: &str) -> Roots {
+        Roots { roots: BTreeMap::new(), refused: Some(why.to_owned()) }
+    }
+
+    /// The reason of [`Roots::refused`].
+    pub fn refusal(&self) -> Option<&str> {
+        self.refused.as_deref()
+    }
+
+    /// The refusal if the machine settings are not used. For a command that asks for every root: an
+    /// empty list would look like an answer (D-101).
+    pub fn check_usable(&self) -> Result<(), BusError> {
+        match &self.refused {
+            Some(why) => Err(policy(PolicyReason::BadRoot, &format!("no folder is approved on this computer. {why}"))),
+            None => Ok(()),
+        }
+    }
+
+    /// [`Roots::check_usable`] if a text in `params` is a handle. For a command that gives a code of its
+    /// own for a file that it cannot open, and would hide the reason.
+    pub fn check_usable_for(&self, params: &CValue) -> Result<(), BusError> {
+        fn names_a_root(v: &CValue) -> bool {
+            match v {
+                CValue::Str(s) => is_handle(s),
+                CValue::Arr(items) => items.iter().any(names_a_root),
+                CValue::Obj(fields) => fields.values().any(names_a_root),
+                _ => false,
+            }
+        }
+        if self.refused.is_some() && names_a_root(params) {
+            return self.check_usable();
+        }
+        Ok(())
+    }
+
+    /// The root with this ID, or the refusal of a handle that names it.
+    pub(crate) fn approved(&self, id: &RootId) -> Result<&Root, BusError> {
+        let root = self.get(id);
+        if root.is_none() {
+            self.check_usable()?;
+        }
+        root.ok_or_else(|| policy(PolicyReason::BadRoot, "the root is not configured"))
     }
 
     /// The root with this ID.
@@ -1215,7 +1263,7 @@ fn resolve_handle(
     allowed: &BTreeSet<Ext>,
     roots: &Roots,
 ) -> Result<ResolvedPath, BusError> {
-    let root = roots.get(&handle.root).ok_or_else(|| policy(PolicyReason::BadRoot, "the root is not configured"))?;
+    let root = roots.approved(&handle.root)?;
     if root.kind != access.root_kind() {
         return Err(policy(PolicyReason::BadRoot, &format!("root {} is an {} root", root.id, root.kind.as_str())));
     }
@@ -1837,8 +1885,7 @@ fn resolve_folder_for(
         if handle.rel.segments().iter().any(|s| is_copy_name(s)) {
             return Err(bad_handle("the name is reserved for a copy in progress"));
         }
-        let root =
-            roots.get(&handle.root).ok_or_else(|| policy(PolicyReason::BadRoot, "the root is not configured"))?;
+        let root = roots.approved(&handle.root)?;
         match (folder_use, root.kind) {
             (FolderUse::Write, RootKind::Import) => {
                 return Err(policy(PolicyReason::BadRoot, &format!("root {} is an import root", root.id)))

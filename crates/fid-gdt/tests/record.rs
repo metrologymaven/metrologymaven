@@ -910,3 +910,24 @@ fn command_definition_is_r0_d0_on_cli_and_mcp() {
     assert_eq!(d.side_effect.as_str(), "R0");
     assert_eq!(d.determinism.as_str(), "D0");
 }
+
+/// A person never reads a reason code: every code that a record can carry, for a missing decision or
+/// for a missing uncertainty, has its words in the one shared table, and the table has no other code.
+#[test]
+fn every_reason_code_of_a_record_has_plain_words() {
+    let decisions = UncReason::ALL.iter().map(|r| r.wire());
+    let own = NotDecidableReason::ALL.iter().map(|r| match r {
+        // A new reason fails to compile here until it is added, and then needs its words.
+        NotDecidableReason::NoRuleBound | NotDecidableReason::UncNoDecision => r.wire(),
+    });
+    let uncertainties = Uec0Reason::ALL.iter().map(|r| r.wire());
+    let codes: std::collections::BTreeSet<_> = decisions.chain(own).chain(uncertainties).collect();
+    for code in &codes {
+        let text = fid_types::reason_text(code).unwrap_or_else(|| panic!("no words for {code}"));
+        assert!(text.contains(' ') && !text.contains(['_', ',', '(', ')']), "{code}: {text}");
+        assert!(!codes.contains(text), "{code}: {text}");
+    }
+    let known: Vec<_> = fid_types::REASONS.iter().map(|(code, _)| *code).collect();
+    assert_eq!(known, codes.into_iter().collect::<Vec<_>>());
+    assert_eq!(fid_types::reason_text("something_new"), None);
+}

@@ -12,7 +12,7 @@ use fid_canon::{digest, parse, CValue as V};
 use fid_uuid::Uuid;
 use std::sync::Arc;
 
-const ACTOR: Actor<'static> = Actor { principal: "user:a", kind: PrincipalKind::Human };
+const ACTOR: Actor<'static> = Actor { principal: "user:a", kind: PrincipalKind::Human, session: None };
 
 fn key(n: u8) -> Uuid {
     Uuid::parse(&format!("0190a3b2-0000-7000-8000-0000000000{n:02x}")).unwrap()

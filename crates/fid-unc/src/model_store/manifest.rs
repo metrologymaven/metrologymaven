@@ -43,11 +43,21 @@ use fid_types::Digest;
 pub trait RunningKernel {
     /// Evaluates one kernel call.
     fn evaluate(&self, call: &KernelCall) -> Result<KernelResult, KernelError>;
+
+    /// Lends its algorithms to `run`, once. They have to be those that [`Self::evaluate`] calls, with the
+    /// same core digest: a propagation evaluates a model with them, and checks them against the release
+    /// manifest again.
+    fn with_table(&self, run: &mut dyn FnMut(&AlgorithmTable)) -> Result<(), KernelError>;
 }
 
 impl RunningKernel for AlgorithmTable {
     fn evaluate(&self, call: &KernelCall) -> Result<KernelResult, KernelError> {
         fid_kci::evaluate(self, call)
+    }
+
+    fn with_table(&self, run: &mut dyn FnMut(&AlgorithmTable)) -> Result<(), KernelError> {
+        run(self);
+        Ok(())
     }
 }
 

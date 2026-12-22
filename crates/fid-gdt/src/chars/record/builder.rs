@@ -173,6 +173,9 @@ pub enum NotDecidableReason {
 }
 
 impl NotDecidableReason {
+    /// Every reason, in declaration order.
+    pub const ALL: [NotDecidableReason; 2] = [NotDecidableReason::NoRuleBound, NotDecidableReason::UncNoDecision];
+
     /// The wire name.
     pub const fn wire(self) -> &'static str {
         match self {

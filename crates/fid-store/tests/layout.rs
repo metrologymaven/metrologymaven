@@ -2,9 +2,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_store::layout::{
-    format_text, host_name, is_network_folder, is_network_fs_magic, is_network_fs_name, is_network_windows_path,
-    is_store_name, is_uuid, lock_text, parse_format, parse_lock_info, parse_storage_writers, path_chars,
-    user_cache_dir, windows_verbatim, CREATED_ENTRIES, MAX_PATH_CHARS,
+    format_text, fuse_drive, host_name, is_network_folder, is_network_fs_magic, is_network_fs_name,
+    is_network_windows_path, is_store_name, is_uuid, lock_text, parse_format, parse_lock_info, parse_storage_writers,
+    path_chars, user_cache_dir, windows_verbatim, Drive, CREATED_ENTRIES, MAX_PATH_CHARS,
 };
 use fid_store::{Area, HexName, LockInfo, OpenMode, ProjectLocation, StoreError, StoreWarning};
 use std::io::{BufRead, BufReader, Write};
@@ -254,7 +254,8 @@ fn ac3_lock_from_another_host_is_never_taken() {
     let text = fixture_lock("lock_other_host");
     std::fs::write(root.join("lock"), &text).unwrap();
     match ProjectLocation::open(&root, OpenMode::Write) {
-        Err(StoreError::Locked(Some(i))) => {
+        Err(StoreError::LockedElsewhere(i)) => {
+            assert_eq!(StoreError::LockedElsewhere(i.clone()).code(), "locked");
             assert_eq!(i.host, "other-host.invalid");
             assert_eq!(i.pid, 4_294_967_294);
         }
@@ -302,6 +303,25 @@ fn ac3_killed_holder_lock_is_taken_over() {
     }
     // The record now names this process.
     assert_eq!(parse_lock_info(&std::fs::read(root.join("lock")).unwrap()).unwrap().pid, std::process::id());
+}
+
+/// The lock is taken over by the computer's name, so no variable of the process gives that name. The
+/// test runs itself again with other values.
+#[test]
+fn no_variable_changes_the_computers_name() {
+    const SHOW: &str = "FID_TEST_SHOW_HOST_NAME";
+    if std::env::var_os(SHOW).is_some() {
+        println!("host: <{}>", host_name());
+        return;
+    }
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "no_variable_changes_the_computers_name", "--nocapture"])
+        .envs(["COMPUTERNAME", "HOSTNAME", "HOST", "USERDOMAIN"].map(|n| (n, "other-host.invalid")))
+        .env(SHOW, "1")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(text.contains(&format!("host: <{}>", host_name())), "{text}");
 }
 
 // ---------------------------------------------------------------- AC-4 (REQ-006)
@@ -515,6 +535,21 @@ fn req008_network_fs_classification() {
     assert!(is_network_fs_name("smbfs"));
     assert!(is_network_fs_name("nfs"));
     assert!(!is_network_fs_name("apfs"));
+    let mounts = "36 35 0:40 / /mnt/lab rw,nosuid shared:1 - fuse.sshfs ada@lab:/data rw,user_id=1000\n\
+                  37 35 0:41 / /mnt/usb rw - fuseblk /dev/sdb1 rw\n\
+                  38 35 0:42 / /mnt/dav rw - fuse https://dav.example/ rw\n\
+                  39 35 0:43 / /mnt/own rw - fuse.gocryptfs /home/ada/crypt rw\n\
+                  40 35 1:40 / /mnt/disk rw - ext4 /dev/sda1 rw\n";
+    let unknown = |name: &str| Drive::Unknown(name.to_owned());
+    let expected =
+        [(40, Drive::OtherComputer), (41, Drive::ThisComputer), (42, Drive::OtherComputer), (43, unknown("gocryptfs"))];
+    for (minor, drive) in expected {
+        assert_eq!(fuse_drive(mounts, 0, minor), drive);
+    }
+    // Not in the list, or the list cannot be read: nobody knows.
+    for (list, major, minor) in [(mounts, 0, 44), (mounts, 1, 40), ("", 0, 40)] {
+        assert_eq!(fuse_drive(list, major, minor), unknown("fuse"));
+    }
     assert!(is_network_windows_path(r"\\?\UNC\srv\share\p"));
     assert!(is_network_windows_path(r"\\srv\share\p"));
     assert!(!is_network_windows_path(r"\\?\C:\Users\p"));
@@ -614,7 +649,7 @@ fn force_unlock_needs_the_exact_holder_and_a_free_os_lock() {
     let text = fixture_lock("lock_other_host");
     std::fs::write(root.join("lock"), &text).unwrap();
     let holder = match ProjectLocation::open(&root, OpenMode::Write) {
-        Err(StoreError::Locked(Some(i))) => i,
+        Err(StoreError::LockedElsewhere(i)) => i,
         other => panic!("expected locked, got {other:?}"),
     };
     let wrong = LockInfo { pid: 7, ..holder.clone() };

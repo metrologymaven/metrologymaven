@@ -16,7 +16,7 @@ use std::fmt;
 /// The command of this export.
 pub const EXPORT_PDF: &str = "report.export_pdf@1";
 /// The renderer in the metadata record. The version changes whenever the same report gives other bytes.
-const RENDERER: (&str, &str) = ("pdf", "1.0.0");
+const RENDERER: (&str, &str) = ("pdf", "1.1.0");
 
 /// Errors of the export. [`PdfExportError::code`] is stable.
 #[derive(Debug, Clone, PartialEq, Eq)]

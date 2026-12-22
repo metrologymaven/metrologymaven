@@ -26,6 +26,7 @@
 //! | `seed` | null: none of these fits draws a random number |
 //! | `feature` | `kind` and the numbers of the feature (`fid_fit::contract::FittedFeature`) |
 //! | `residuals`, `stats`, `diagnostics` | one residual for each point, in their order, and what follows |
+//! | `optimum` | whether the answer is proven to be the best one, in words ([`proof`]) |
 //! | `output_digest` | the digest of the exact result, every bit of each number (`contract::encode`) |
 //!
 //! The numbers of a `line2` and a `circle2` are coordinates in the projection plane, which the call
@@ -39,6 +40,7 @@
 //! The stage is not in the value: the slot of the element has it, and the same fit gives the same
 //! digest in every stage. [`shape::check`] says what a value has to look like.
 
+mod axis;
 pub mod defs;
 pub mod more;
 mod outline;
@@ -215,6 +217,7 @@ pub fn fit_error(e: &FitError) -> BusError {
         | FitError::IllPosedCone { .. }
         | FitError::ImplausibleFit { .. }
         | FitError::UnboundedEnvelope { .. }
+        | FitError::Undefined { .. }
         | FitError::FlaggedFit { .. }
         | FitError::NotCertifiable { .. }
         | FitError::AmbiguousCandidate { .. }
@@ -444,6 +447,10 @@ fn run_with(
     let pts = PointsView::new(&xyz, None).map_err(|e| fit_error(&e))?;
     let (found, rejected) = match rejection {
         None => (c.run(&pts, &params, &extra).map_err(|e| fit_error(&e))?, None),
+        // Under a policy the points of the last round decide, and the bound is not wired to them.
+        Some(_) if extra.axis.is_some() => {
+            return Err(schema("axis_bound and projected_zone are not for a fit with an outlier policy"))
+        }
         Some((r, cancelled)) => match r.run(c, &pts, &params, &extra, cancelled)? {
             Some((found, v)) => (found, Some(v)),
             None => return Ok(None),
@@ -452,6 +459,10 @@ fn run_with(
     let mut value = result_value(c, &pts, &found, (&params, &extra), &element, &input)?;
     if let (CValue::Obj(all), Some(v)) = (&mut value, rejected) {
         all.insert("rejection".to_string(), v);
+    }
+    if let CValue::Obj(all) = &mut value {
+        let words = proof::words(all);
+        all.insert("optimum".to_string(), words);
     }
 
     let place = Place::of_call(&BusView(view), o, stage, namespace, source).map_err(tree_error)?;
@@ -508,13 +519,15 @@ fn result_of(body: &CValue) -> Result<CValue, BusError> {
     for k in ["algorithm", "diagnostics", "feature", "output_digest", "stats"] {
         out.insert(k.to_string(), get(value, k));
     }
-    for k in ["certificate", "frame", "local_optimum_only", "off_plane", "outline", "tangent", "zone_width"] {
+    for k in
+        ["axis_bound", "certificate", "frame", "local_optimum_only", "off_plane", "outline", "tangent", "zone_width"]
+    {
         if let Some(v) = value.get(k) {
             out.insert(k.to_string(), v.clone());
         }
     }
     if let Some(CValue::Obj(r)) = value.get("rejection") {
-        out.insert("rejection".to_string(), reject::shown(value, r));
+        out.insert("rejection".to_string(), reject::shown(r));
     }
     out.insert("optimum".to_string(), proof::words(value));
     out.insert("digest".to_string(), text(digest.as_str()));

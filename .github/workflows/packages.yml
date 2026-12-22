@@ -1,0 +1,260 @@
+# Installable packages of `fid` and `fid-verify` for the Tier 1 platforms, built and smoke-tested
+# (spec nodes ECO.REL.PKG.LINUX, ECO.REL.PKG.WIN, ECO.REL.PKG.MAC). Nothing is signed or published
+# here. A person who starts the workflow by hand gets the packages as workflow artifacts; other
+# runs keep nothing.
+#
+# Each job first packages the stub programs of fixtures/rel/pkg*/, among them an app, and then the
+# real programs.
+name: packages
+on:
+  pull_request:
+    paths: &paths
+      - "packaging/**"
+      - "crates/fid-xtask/src/rel/pkg/**"
+      - "crates/fid-xtask/src/rel/pkg_*"
+      - "crates/fid-xtask/src/rel/pkg_*/**"
+      - "crates/fid-xtask/src/page_run.rs"
+      - "docs/cli/first-report.md"
+      - "crates/fid-install/**"
+      - "Cargo.lock"
+      - "fixtures/rel/pkg*/**"
+      - "platform/peruser-layout.toml"
+      - ".github/workflows/packages.yml"
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  linux:
+    name: packages (ubuntu 24.04)
+    # The oldest Tier 1 distribution: its C library is the oldest a release binary may need.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      # Ubuntu 24.04 and 26.04 are Tier 1; Fedora 43 is there for the .rpm. By digest, so that a changed
+      # image is a change here.
+      IMAGES: >-
+        ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
+        ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+        fedora:43@sha256:f01112b9a1f1d0504ad962d9adfa401425033f8ab067e0a821904ebdde5b8ca5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: "packages-linux"
+      - name: Script lint
+        # install.sh and uninstall.sh have the variables of common.sh, which the package build puts in;
+        # they are checked again below as they are shipped.
+        run: |
+          shellcheck -e SC2154 packaging/linux/install.sh packaging/linux/uninstall.sh
+          shellcheck packaging/*.sh packaging/linux/common.sh packaging/linux/first-job.sh packaging/linux/upgrade.sh packaging/linux/full-disk.sh packaging/*/smoke.sh packaging/*/page.sh
+      - name: Package the stub programs
+        run: |
+          cargo xtask rel pkg-linux --plan fixtures/rel/pkglinux/plan.json --bin fixtures/rel/pkglinux/bin \
+            --registration fixtures/rel/pkglinux/registration.toml --metadata fixtures/rel/notices/metadata.json --out stub
+          mkdir unpacked
+          for f in stub/*.tar.gz; do tar -xzf "$f" -C unpacked; done
+          shellcheck unpacked/*/install.sh unpacked/*/uninstall.sh
+      - name: Build and package the real programs
+        run: &build |
+          set -euo pipefail
+          # Every crate source, so that the packages can be built with the licence notices without a
+          # network.
+          cargo fetch --locked
+          # The C runtime goes into the Windows programs: a new computer does not have it.
+          [ "$RUNNER_OS" != Windows ] || export RUSTFLAGS="-C target-feature=+crt-static"
+          cargo build --release --locked -p fid-compose -p fid-verify
+          unset RUSTFLAGS
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          time=$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ)
+          packaging/cli-plan.sh "$version" "$time" > plan.json
+          case "$RUNNER_OS" in Linux) os=linux ;; Windows) os=win ;; macOS) os=mac ;; esac
+          cargo xtask rel "pkg-$os" --plan plan.json --bin target/release --out dist
+      - name: Install, run and remove in containers without a network
+        run: |
+          set -euo pipefail
+          for image in $IMAGES; do
+            docker pull -q "$image"
+            packaging/linux/smoke.sh "$image" stub report report --self-check
+            packaging/linux/smoke.sh "$image" stub fid-verify fid-verify --self-check
+            packaging/linux/smoke.sh "$image" dist fid fid --version
+            packaging/linux/smoke.sh "$image" dist fid-verify fid-verify --version
+          done
+      - name: Follow the page for the first report with the installed program
+        run: |
+          set -euo pipefail
+          for image in $IMAGES; do packaging/linux/page.sh "$image" dist target/debug/fid-xtask; done
+      - name: Build the same commit as the next version
+        run: &next packaging/next-version.sh dist-next
+      - name: Upgrade the real programs to the next version
+        run: |
+          set -euo pipefail
+          for image in $IMAGES; do
+            for p in fid fid-verify; do packaging/linux/upgrade.sh "$image" dist dist-next "$p"; done
+          done
+      - name: Upgrade when the disk is too small
+        run: |
+          set -euo pipefail
+          for image in $IMAGES; do packaging/linux/full-disk.sh "$image" stub; done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: metrologymaven-linux
+          path: dist
+          if-no-files-found: error
+
+  windows:
+    name: packages (windows)
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: "packages-windows"
+      - name: Package the stub programs
+        run: |
+          set -euo pipefail
+          mkdir stub-bin
+          # Built with the defaults it needs a library that a new computer does not have. The package
+          # build has to notice.
+          mkdir stub-dynamic
+          rustc -O -o stub-dynamic/report.exe fixtures/rel/pkgwin/stub.rs
+          code=0
+          cargo xtask rel pkg-win --plan fixtures/rel/pkgwin/plan.json --bin stub-dynamic --package report \
+            --registration fixtures/rel/pkgwin/registration.toml --metadata fixtures/rel/notices/metadata.json --out stub-refused 2> refused.txt || code=$?
+          cat refused.txt
+          [ "$code" -eq 1 ] && grep -q 'needs VCRUNTIME140.dll' refused.txt
+          rustc -O -C target-feature=+crt-static -o stub-bin/report.exe fixtures/rel/pkgwin/stub.rs
+          cp stub-bin/report.exe stub-bin/fid.exe
+          cp stub-bin/report.exe stub-bin/fid-verify.exe
+          cargo xtask rel pkg-win --plan fixtures/rel/pkgwin/plan.json --bin stub-bin \
+            --registration fixtures/rel/pkgwin/registration.toml --metadata fixtures/rel/notices/metadata.json --out stub
+          for f in $(jq -r '.artefacts[] | select(.os == "windows") | .file_name' fixtures/rel/pkgwin/plan.json | tr -d '\r'); do
+            test -f "stub/$f"
+          done
+      - name: Install, run and remove the stub packages
+        shell: pwsh
+        run: |
+          ./packaging/windows/smoke.ps1 -Dist stub -Package report -Program report -Check --self-check
+          ./packaging/windows/smoke.ps1 -Dist stub -Package fid-verify -Program fid-verify -Check --self-check
+      - name: Programs are signed before they are packaged
+        # With a throw-away certificate that nobody trusts and that ends with this machine.
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Package($Bin) {
+            cargo xtask rel pkg-win --plan fixtures/rel/pkgwin/plan.json --bin $Bin --package fid `
+              --registration fixtures/rel/pkgwin/registration.toml `
+              --metadata fixtures/rel/notices/metadata.json --require-signed yes --out stub-signed | Out-Host
+            $LASTEXITCODE
+          }
+          if ((Package stub-bin) -ne 1) { throw 'an unsigned program was packaged' }
+          Copy-Item -Recurse stub-bin stub-bin-signed
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Test only' -CertStoreLocation Cert:\CurrentUser\My
+          Set-AuthenticodeSignature -FilePath stub-bin-signed\fid.exe -Certificate $cert | Out-Null
+          Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)"
+          if (-not (Get-AuthenticodeSignature stub-bin-signed\fid.exe).SignerCertificate) { throw 'the stub was not signed' }
+          if ((Package stub-bin-signed) -ne 0) { throw 'a signed program was refused' }
+          exit 0
+      - name: Package two later versions of a stub program
+        run: |
+          set -euo pipefail
+          for v in 1.4.0-beta.2 1.4.0; do
+            sed "s/1\.4\.0-beta\.1/$v/g" fixtures/rel/pkgwin/plan.json > plan-next.json
+            cargo xtask rel pkg-win --plan plan-next.json --bin stub-bin --package fid \
+              --registration fixtures/rel/pkgwin/registration.toml --metadata fixtures/rel/notices/metadata.json --out stub-next
+          done
+      - name: An older beta does not replace a newer one
+        shell: pwsh
+        run: ./packaging/windows/downgrade.ps1 -Old stub -New stub-next
+      - name: Build and package the real programs
+        run: *build
+      - name: Install, run and remove the real packages
+        shell: pwsh
+        run: |
+          ./packaging/windows/smoke.ps1 -Dist dist -Package fid -Program fid -Check --version
+          ./packaging/windows/smoke.ps1 -Dist dist -Package fid-verify -Program fid-verify -Check --version
+      - name: Follow the page for the first report with the installed program
+        shell: pwsh
+        run: ./packaging/windows/page.ps1 -Dist dist -Xtask target/debug/fid-xtask.exe
+      - name: Build the same commit as the next version
+        run: *next
+      - name: Upgrade the real programs to the next version
+        shell: pwsh
+        run: |
+          ./packaging/windows/smoke.ps1 -Dist dist -Next dist-next -Package fid -Program fid -Check --version
+          ./packaging/windows/smoke.ps1 -Dist dist -Next dist-next -Package fid-verify -Program fid-verify -Check --version
+          ./packaging/windows/upgrade.ps1 -Old dist -New dist-next -Package fid
+          ./packaging/windows/upgrade.ps1 -Old dist -New dist-next -Package fid-verify
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: metrologymaven-windows
+          path: dist
+          if-no-files-found: error
+
+  macos:
+    name: packages (macos)
+    # The oldest Tier 1 version.
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: "packages-macos"
+      - name: Package the stub programs
+        run: |
+          set -euo pipefail
+          cargo xtask rel pkg-mac --plan fixtures/rel/pkgmac/plan.json --bin fixtures/rel/pkgmac/bin \
+            --registration fixtures/rel/pkgmac/registration.toml --metadata fixtures/rel/notices/metadata.json --out stub
+          for f in $(jq -r '.artefacts[].file_name' fixtures/rel/pkgmac/plan.json); do test -f "stub/$f"; done
+      - name: Build and package the real programs
+        run: *build
+      - name: Install, run and remove as a user who is not an administrator
+        run: |
+          set -euo pipefail
+          sudo sysadminctl -addUser mmsmoke -password "$(uuidgen)" -home /Users/mmsmoke
+          sudo createhomedir -c -u mmsmoke > /dev/null
+          share=$(mktemp -d /tmp/mm-smoke.XXXXXX)
+          cp -R stub dist packaging "$share"
+          chmod -R a+rX "$share"
+          smoke() { (cd /tmp && sudo -u mmsmoke -H "$share/packaging/macos/smoke.sh" "$@"); }
+          smoke "$share/stub" report report --self-check
+          smoke "$share/stub" fid-verify fid-verify --self-check
+          smoke "$share/dist" fid fid --version
+          smoke "$share/dist" fid-verify fid-verify --version
+      - name: Follow the page for the first report with the installed program
+        run: |
+          set -euo pipefail
+          share=$(mktemp -d /tmp/mm-page.XXXXXX)
+          cp -R dist packaging docs target/debug/fid-xtask "$share"
+          chmod -R a+rX "$share"
+          page="$share/docs/cli/first-report.md" folder=/Users/mmsmoke/metrology
+          sudo "$share/fid-xtask" page-run --page "$page" --folder "$folder" --settings
+          cd /tmp
+          sudo -u mmsmoke -H "$share/packaging/macos/page.sh" "$share/dist" "$share/fid-xtask" "$page" "$folder"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: metrologymaven-macos
+          path: dist
+          if-no-files-found: error

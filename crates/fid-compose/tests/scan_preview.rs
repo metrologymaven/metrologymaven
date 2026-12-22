@@ -89,9 +89,9 @@ fn readback_refused_before_adapter_work_if_it_exceeds_the_transport() {
     run(20000, false);
 }
 /// The bus refuses a result with a member that the definition does not have. Every preview says what the
-/// scan was placed with, so both forms of its result have to allow that; no GPU is needed to see it.
+/// scan was placed with, so both forms of its result require that; no GPU is needed to see it.
 #[test]
-fn both_forms_of_a_preview_may_say_the_alignment() {
+fn both_forms_of_a_preview_have_to_say_the_alignment() {
     let defs = fid_scan_preview::command_defs().unwrap();
     let V::Obj(schema) = &defs[0].result_schema else { panic!() };
     let V::Arr(forms) = &schema["oneOf"] else { panic!() };
@@ -100,6 +100,9 @@ fn both_forms_of_a_preview_may_say_the_alignment() {
         let V::Obj(form) = form else { panic!() };
         let V::Obj(members) = &form["properties"] else { panic!() };
         assert!(members.contains_key("alignment"), "{:?}", members.keys());
+        // Without it the bus refuses the result: a preview cannot forget to say it.
+        let V::Arr(required) = &form["required"] else { panic!() };
+        assert!(required.contains(&text("alignment")), "{required:?}");
     }
 }
 #[test]

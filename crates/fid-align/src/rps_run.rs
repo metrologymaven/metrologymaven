@@ -2,7 +2,7 @@
 //! Source geometry is supplied by the project. Its ID and digest, the original
 //! recipe and all SI conversions are recorded, never a machine-local file path.
 use crate::{
-    element::{id_value, obj, parse_id, transform_value},
+    element::{id_value, obj, parse_id, transform_from, transform_value},
     store::{ensure_room, recorded_parent, store_new, usable_parent},
     workspace::{
         self as w, arr, field, id, invalid, length, lengths, optional, string, text, vector, EditError, Fields,
@@ -408,6 +408,8 @@ impl Prepared {
 pub struct Actor<'a> {
     pub principal: &'a str,
     pub kind: PrincipalKind,
+    /// The session of an agent. A person is known without one.
+    pub session: Option<u64>,
 }
 impl Workspace {
     /// For live execution, supply the UUID assigned by the project's observation
@@ -417,7 +419,23 @@ impl Workspace {
             let parent = optional(p.get("parent"))?.map(|k| usable_parent(&self.model, &self.edges, k));
             parent.transpose().map_err(|e| EditError::new(e.code()))?;
         }
-        self.run_recorded(cmd, key, v, sources, actor)
+        let mut result = self.run_recorded(cmd, key, v, sources, actor)?;
+        // Not in the event, which older projects have without it.
+        if let (V::Obj(p), V::Obj(o)) = (v, &mut result) {
+            // The numbers are texts in the written form only, which is what a transform is read from.
+            let written = to_canonical_bytes(field(o, "transform")?).map_err(w::graph)?;
+            let local = fid_canon::parse(&written).map_err(w::graph)?;
+            let local = transform_from(&local).map_err(|e| EditError::new(e.code()))?;
+            let root = match optional(p.get("parent"))? {
+                Some(k) => {
+                    let parent = crate::compose_to_root(&self.model, k).map_err(|e| EditError::new(e.code()))?;
+                    parent.compose(&local).map_err(w::graph)?
+                }
+                None => local,
+            };
+            o.insert("root_transform".into(), transform_value(&root));
+        }
+        Ok(result)
     }
     fn run_recorded(&mut self, cmd: &str, key: Option<Uuid>, v: &V, sources: &Sources, actor: Actor<'_>) -> R<V> {
         let V::Obj(p) = v else { return Err(invalid()) };
@@ -470,15 +488,14 @@ impl Workspace {
         result.insert("id".into(), id_value(&key));
         result.insert("digest".into(), text(a.digest().as_str()));
         let result = V::Obj(result);
-        let event = obj([
-            ("command", text(cmd)),
-            ("entity", id_value(&key)),
-            ("principal", text(actor.principal)),
-            ("kind", text(actor.kind.as_str())),
-            ("params", v.clone()),
-            ("result", result.clone()),
+        let mut event = Fields::from([
+            ("command".to_string(), text(cmd)),
+            ("entity".into(), id_value(&key)),
+            ("params".into(), v.clone()),
+            ("result".into(), result.clone()),
         ]);
-        let bytes = to_canonical_bytes(&event).map_err(w::graph)?;
+        event.extend(actor.members());
+        let bytes = to_canonical_bytes(&V::Obj(event)).map_err(w::graph)?;
         let mut stage = self.clone();
         store_new(&mut stage.model, &mut stage.edges, &mut stage.reports, &a, &edges, prep.output.report())
             .map_err(|e| EditError::new(e.code()))?;
@@ -487,7 +504,9 @@ impl Workspace {
             .insert_diagnostics(report.id, prep.output.diagnostics().clone())
             .map_err(|e| EditError::new(e.code()))?;
         stage.states.insert(key, ElementState::Current);
+        stage.custody.insert(key, crate::Custody { session: actor.session, adopted: None });
         stage.runs.insert(key, (cmd.into(), p.clone(), result.clone()));
+        stage.made(key, None);
         stage.journal.push(bytes);
         *self = stage;
         Ok(result)
@@ -497,10 +516,7 @@ impl Workspace {
     }
     pub fn replay_rps(&mut self, bytes: &[u8], sources: &Sources) -> R<V> {
         let V::Obj(event) = fid_canon::parse(bytes).map_err(w::graph)? else { return Err(invalid()) };
-        let actor = Actor {
-            principal: string(field(&event, "principal")?)?,
-            kind: PrincipalKind::parse(string(field(&event, "kind")?)?).map_err(|_| invalid())?,
-        };
+        let actor = crate::adopt::recorded(&event)?;
         let mut stage = self.clone();
         let result = stage.run_recorded(
             string(field(&event, "command")?)?,

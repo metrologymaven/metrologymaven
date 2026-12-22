@@ -7,8 +7,8 @@ use fid_canon::CValue;
 use fid_doctor::lookup::assess;
 use fid_doctor::probe::{Arch, EnvSnapshot, Probed, UnknownReason};
 use fid_doctor::report::{
-    fold_char, quote_text, DoctorReport, Identity, IdentityPlatform, Redactor, ReportError, MAX_REPORT_BYTES,
-    PLACEHOLDER_HOST, PLACEHOLDER_PATH, PLACEHOLDER_USER, SCHEMA_PATH,
+    fold_char, quote_text, Account, AccountName, DoctorReport, Identity, IdentityPlatform, Redactor, ReportError,
+    MAX_REPORT_BYTES, PLACEHOLDER_HOST, PLACEHOLDER_PATH, PLACEHOLDER_USER, SCHEMA_PATH,
 };
 use fid_platform_core::hw_profile;
 use fid_platform_core::matrix::{self, Phase};
@@ -599,4 +599,60 @@ fn identity_from_lookup_windows_onedrive_folders() {
     // A blank OneDrive variable is ignored.
     let env = with(win_env(), "OneDrive", Some(os("  ")));
     assert!(Identity::from_lookup(IdentityPlatform::Windows, lookup(&env), Vec::new).unwrap().user_dirs.is_empty());
+}
+
+/// A service or a container often has neither `USER` nor `LOGNAME`, and at times no `HOME`.
+#[test]
+fn a_session_without_a_name_has_that_of_the_account() {
+    let account = Account { user: || AccountName::Name("www-data".into()), home: || Some("/var/www".into()) };
+    let nameless = Account { user: || AccountName::Nameless, home: || Some("/home/ada".into()) };
+    let nobody = Account { user: || AccountName::Nameless, home: || None };
+    let unknown = Account { user: || AccountName::Unknown, home: || Some("/var/www".into()) };
+    let of = |vars: &[(&str, &str)], account: &Account| {
+        let env = |name: &str| vars.iter().find(|(n, _)| *n == name).map(|(_, v)| os(v));
+        Identity::from_session(IdentityPlatform::Unix, env, account, || vec!["host-7f3a".into()])
+            .map(|i| (i.user, i.home))
+    };
+    let pair = |user: &str, home: &str| Ok((user.to_string(), home.to_string()));
+    // The folder is not the name: `www-data` has to be redacted, not only `www`.
+    assert_eq!(of(&[("HOME", "/var/www")], &account), pair("www-data", "/var/www"));
+    assert_eq!(of(&[], &account), pair("www-data", "/var/www"));
+    assert_eq!(of(&[("USER", " "), ("HOME", "")], &account), pair("www-data", "/var/www"));
+    // What the session says comes first.
+    assert_eq!(of(&[("USER", "ada"), ("HOME", "/home/ada")], &account), pair("ada", "/home/ada"));
+    assert_eq!(of(&[("LOGNAME", "ada"), ("HOME", "/home/ada")], &account), pair("ada", "/home/ada"));
+    // An account without a name: the folder stands in for it.
+    assert_eq!(of(&[("HOME", "/home/tester")], &nameless), pair("tester", "/home/tester"));
+    assert_eq!(of(&[], &nameless), pair("ada", "/home/ada"));
+    // Nothing to go by: refused, since the redaction could miss it.
+    let refused = |r: Result<(String, String), ReportError>| matches!(r, Err(ReportError::IdentityUnavailable { .. }));
+    assert!(refused(of(&[], &nobody)));
+    assert!(refused(of(&[("HOME", "/")], &nobody)));
+    // There may be a name, and nothing says which: the folder must not pass for it.
+    assert!(refused(of(&[("HOME", "/var/www")], &unknown)));
+    assert!(refused(of(&[], &unknown)));
+    assert_eq!(of(&[("USER", "ada"), ("HOME", "/home/ada")], &unknown), pair("ada", "/home/ada"));
+}
+
+/// Only an `id` that works and has nothing but the number says that an account has no name.
+#[test]
+fn what_id_prints_is_read_strictly() {
+    let of = AccountName::of_id;
+    assert_eq!(of(Some("33\n"), Some((true, "www-data\n"))), AccountName::Name("www-data".into()));
+    // GNU and uutils print the number and fail; macOS prints it.
+    assert_eq!(of(Some("1234\n"), Some((false, "1234\n"))), AccountName::Nameless);
+    assert_eq!(of(Some("1234\n"), Some((true, "1234\n"))), AccountName::Nameless);
+    for (number, name) in [
+        (None, None),
+        (None, Some((true, "www-data"))),
+        (Some("33"), None),
+        (Some("33"), Some((false, ""))),
+        (Some("33"), Some((true, "\n"))),
+        (Some("33"), Some((false, "www-data"))),
+        (Some("33"), Some((false, "34"))),
+        (Some(""), Some((true, ""))),
+        (Some("x"), Some((true, "x"))),
+    ] {
+        assert_eq!(of(number, name), AccountName::Unknown, "{number:?} {name:?}");
+    }
 }

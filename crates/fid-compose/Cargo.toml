@@ -12,6 +12,11 @@ repository.workspace = true
 name = "fid"
 path = "src/bin/fid.rs"
 
+# CI runner of the reference suites (UNC.ORS.RUN). Not shipped.
+[[bin]]
+name = "ors-ci"
+path = "src/bin/ors-ci.rs"
+
 [dependencies]
 fid-view = { path = "../fid-view" }
 fid-pick = { path = "../fid-pick" }
@@ -31,6 +36,8 @@ fid-align = { path = "../fid-align" }
 fid-catalog = { path = "../fid-catalog" }
 fid-construct = { path = "../fid-construct" }
 fid-fit = { path = "../fid-fit" }
+# `fid doctor` and the two doctor commands (PLAT.DOCTOR.CMD), with live GPU probing.
+fid-doctor = { path = "../fid-doctor", features = ["gpu"] }
 fid-geo-cad = { path = "../fid-geo-cad" }
 fid-geo-frame = { path = "../fid-geo-frame" }
 fid-geo-index = { path = "../fid-geo-index" }
@@ -41,7 +48,12 @@ fid-io-score = { path = "../fid-io-score" }
 fid-num = { path = "../fid-num" }
 fid-report = { path = "../fid-report" }
 fid-report-forms = { path = "../fid-report-forms" }
+fid-report-out = { path = "../fid-report-out" }
+fid-report-pdf = { path = "../fid-report-pdf" }
 fid-inbox = { path = "../fid-inbox", default-features = false }
+# `fid kernel-call` (D-090): the call protocol of the kernel and which kernel is in the program.
+fid-kernel = { path = "../fid-kernel" }
+fid-kernel-wasm = { path = "../fid-kernel-wasm" }
 # CORE.BUS.PORT (SessionHost, LocalBus, LocalPort), the pipeline, the file policy and the
 # handler contract. Layer engine; this crate is the one place that links it with the surfaces.
 fid-bus = { path = "../fid-bus" }
@@ -80,7 +92,6 @@ fid-types = { path = "../fid-types" }
 fid-dec = { path = "../fid-dec" }
 fid-kci = { path = "../fid-kci" }
 fid-kdec = { path = "../fid-kdec" }
-fid-kernel = { path = "../fid-kernel" }
 fid-kunc = { path = "../fid-kunc" }
 fid-ors = { path = "../fid-ors" }
 fid-rdl = { path = "../fid-rdl" }

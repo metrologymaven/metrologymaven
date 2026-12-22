@@ -100,7 +100,7 @@ def files():
     out["bracket-meta.json"] = canonical({
         "formatters": sorted(of["formatters"], key=lambda f: (f["id"], f["version"])),
         "kernel_version": of["kernel_version"],
-        "renderer": {"id": "csv", "version": "1.0.0"},
+        "renderer": {"id": "csv", "version": "1.1.0"},
         "report_digest": report["digest"],
         "schema": "export_meta@1",
         "template": template,

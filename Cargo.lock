@@ -1624,6 +1624,7 @@ dependencies = [
  "fid-ctrl",
  "fid-ctrl-acl",
  "fid-dec",
+ "fid-doctor",
  "fid-fit",
  "fid-fit-cmd",
  "fid-geo-cad",
@@ -1646,6 +1647,7 @@ dependencies = [
  "fid-kci",
  "fid-kdec",
  "fid-kernel",
+ "fid-kernel-wasm",
  "fid-kunc",
  "fid-mcp",
  "fid-mig",
@@ -1663,6 +1665,8 @@ dependencies = [
  "fid-replay",
  "fid-report",
  "fid-report-forms",
+ "fid-report-out",
+ "fid-report-pdf",
  "fid-scan-cmd",
  "fid-scan-cmp",
  "fid-scan-preview",
@@ -1844,6 +1848,7 @@ dependencies = [
  "fid-canon",
  "fid-gpu-policy",
  "fid-gpu-select",
+ "fid-install",
  "fid-platform-core",
  "sysinfo 0.36.1",
 ]
@@ -1934,6 +1939,7 @@ dependencies = [
  "fid-filter",
  "fid-fit",
  "fid-geo-cmd",
+ "fid-kernel",
  "fid-project",
  "fid-project-cmd",
  "fid-registry",
@@ -2208,6 +2214,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fid-install"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-io-reg",
+ "fid-platform-core",
+ "fid-types",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "fid-io-cad-export"
 version = "0.0.1"
 dependencies = [
@@ -2456,6 +2473,7 @@ version = "0.0.1"
 dependencies = [
  "fid-fit",
  "fid-kci",
+ "fid-kunc",
  "fid-solv",
 ]
 
@@ -2504,6 +2522,7 @@ version = "0.0.1"
 dependencies = [
  "fid-canon",
  "fid-kci",
+ "fid-kernel",
  "fid-num",
  "fid-rdl",
  "toml",
@@ -2709,12 +2728,11 @@ dependencies = [
  "fid-canon",
  "fid-doctor",
  "fid-gpu-policy",
- "fid-io-reg",
+ "fid-install",
  "fid-platform-core",
  "fid-types",
  "semver",
  "serde",
- "sha2 0.10.9",
  "toml",
 ]
 
@@ -3392,12 +3410,15 @@ name = "fid-store"
 version = "0.0.1"
 dependencies = [
  "fid-canon",
+ "fid-ctrl-acl",
  "fid-registry",
  "fid-store",
  "fid-types",
+ "known-folders",
  "rusqlite",
  "rustix 1.1.6",
  "sha2 0.10.9",
+ "winapi-util",
  "winx",
 ]
 
@@ -3483,6 +3504,18 @@ dependencies = [
  "fid-store",
  "fid-types",
  "fid-unc",
+]
+
+[[package]]
+name = "fid-update-offline"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-install",
+ "fid-platform-core",
+ "fid-sign-core",
+ "fid-types",
+ "semver",
 ]
 
 [[package]]
@@ -3623,19 +3656,25 @@ dependencies = [
 name = "fid-xtask"
 version = "0.0.1"
 dependencies = [
+ "ed25519-dalek",
  "fid-accept",
  "fid-canon",
+ "fid-install",
  "fid-kci",
  "fid-mig",
+ "fid-platform-core",
  "fid-qual",
  "fid-registry",
  "fid-registry-build",
+ "fid-sign-core",
  "fid-types",
  "fid-uuid",
  "fid-vocab",
+ "flate2",
  "proc-macro2",
  "sha2 0.10.9",
  "toml",
+ "zeroize",
 ]
 
 [[package]]
@@ -4772,6 +4811,15 @@ dependencies = [
  "cfg-if",
  "futures-util",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "known-folders"
+version = "1.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7a1886916523694cd6ea3d175f03a1e5010699a2a4cc13696d83d7bea1d80638"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

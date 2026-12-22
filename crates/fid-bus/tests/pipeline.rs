@@ -2531,6 +2531,38 @@ fn network_permits_egress_invariants_and_system_hardening() {
     );
     assert_eq!(dialog_prompts.load(Ordering::SeqCst), 1, "bad destination must refuse before prompting");
 
+    // 6b. If the destinations cannot be read, the refusal gives the reason (D-101), for a send and for its
+    //     preview, and still prompts nobody.
+    struct RefusedDests;
+    impl fid_bus::DestinationsSource for RefusedDests {
+        fn load(&self) -> Result<fid_bus::Destinations, fid_bus::DestinationsError> {
+            Err(fid_bus::Destinations::from_value(&json("7")).unwrap_err())
+        }
+    }
+    let why = fid_bus::DestinationsSource::load(&RefusedDests).unwrap_err().to_string();
+    let prompts = Arc::new(AtomicUsize::new(0));
+    bus.set_egress(fid_bus::EgressConfig {
+        store: Arc::clone(&store),
+        destinations: Arc::new(RefusedDests),
+        transports: fid_bus::OwnedTransports {
+            network_root: Some(Arc::new(CountingTransport(Arc::clone(&transport_calls)))),
+            https: None,
+        },
+        approval_dialog: Some(Arc::new(CountingDialog {
+            prompts: Arc::clone(&prompts),
+            os_user: OsUser::new("alice").unwrap(),
+        })),
+    });
+    for dry_run in [false, true] {
+        let mut send = send_inv.clone();
+        send.dry_run = dry_run;
+        let call = Call { sessions: &sessions, channel: &gui, view: &v2, roots: &NoRoots };
+        let e = bus.execute(&call, &send).unwrap_err();
+        assert_eq!((e.code().to_string().as_str(), e.reason()), ("policy", "bad_destination"));
+        assert!(e.detail().as_untrusted_str().contains(&why), "{e:?}");
+    }
+    assert_eq!((prompts.load(Ordering::SeqCst), transport_calls.load(Ordering::SeqCst)), (0, 0));
+
     // 7. Pre-supplied EgressApproval via `execute_with_egress` works on dry_run (0 transport calls)
     //    and real send (1 transport call), and passing EgressApproval to a non-X1 command refuses.
     struct StaticDests(fid_bus::Destinations);

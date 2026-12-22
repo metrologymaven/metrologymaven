@@ -13,6 +13,7 @@
 //! covariance and coverage region of a group, [`mvar::vmcm`]) and `UNC.PROP.RANK` (contributor
 //! ranking, [`rank`]).
 
+pub mod estimates;
 pub mod lpu;
 pub mod mcm;
 pub mod mvar;
@@ -21,8 +22,9 @@ pub mod propagate;
 pub mod rank;
 pub mod valid;
 
+pub use estimates::{EstimateError, Estimates};
 pub use nlin::assess_nonlinearity;
-pub use propagate::{propagate_lpu, Engine, LpuError};
+pub use propagate::{propagate_lpu, propagate_lpu_at, Engine, LpuError};
 pub use valid::{
     delta_for_u, validate_lpu, ValidateError, ValidateInput, ValidateOutput, ALGORITHM_ID as VALIDATE_LPU_ALGORITHM_ID,
     DEFAULT_N_DIG,

@@ -56,8 +56,10 @@ pub enum FreezeError {
     ReleaseNotFound { name: String },
     /// The selection, the name or a data set is not one that can be frozen.
     Release(ReleaseError),
-    /// The digest of the reviewed directory is not a digest.
-    SourceDigestInvalid,
+    /// A digest that the call gives is not one.
+    DigestInvalid,
+    /// Name and selection give another release than the one that was reviewed.
+    ResultDiffers { found: Digest },
     /// The directory is not the one that was reviewed.
     SourceDiffers { found: Digest },
     /// The `release.json` of the directory is not a release.
@@ -86,7 +88,8 @@ impl FreezeError {
             FreezeError::ReleaseNotFound { .. } => "release_not_found",
             FreezeError::Release(e) | FreezeError::Points { error: e, .. } => e.code(),
             FreezeError::FileUnreadable { .. } => "file_unreadable",
-            FreezeError::SourceDigestInvalid => "source_digest_invalid",
+            FreezeError::DigestInvalid => "digest_invalid",
+            FreezeError::ResultDiffers { .. } => "result_differs",
             FreezeError::SourceDiffers { .. } => "source_differs",
             FreezeError::SourceInvalid(_) => "source_invalid",
             FreezeError::TooLarge => "release_too_large",
@@ -113,7 +116,10 @@ impl fmt::Display for FreezeError {
                 write!(f, "{code}: {path} in the folder is missing or cannot be read ({detail})")
             }
             FreezeError::Cancelled => f.write_str(code),
-            FreezeError::SourceDigestInvalid => write!(f, "{code}: not sha256: and 64 hexadecimal digits"),
+            FreezeError::ResultDiffers { found } => {
+                write!(f, "{code}: this name and selection give {}, not the release that was reviewed", found.as_str())
+            }
+            FreezeError::DigestInvalid => write!(f, "{code}: not sha256: and 64 hexadecimal digits"),
             FreezeError::SourceDiffers { found } => {
                 write!(f, "{code}: the folder has the release with the digest {}, not the reviewed one", found.as_str())
             }
@@ -270,6 +276,12 @@ pub struct FreezeParams {
         max_length = 71
     )]
     pub source_digest: String,
+    #[fid(
+        description = "The suite digest that the release has to get, as on the review sheet. It stands for the name and the selection, so with another one nothing is frozen.",
+        min_length = 71,
+        max_length = 71
+    )]
+    pub result_digest: String,
     #[fid(description = "A text file with the IDs of the data sets to freeze, one a line.", path_like, extensions = ["txt"])]
     pub select: String,
 }
@@ -354,8 +366,12 @@ pub fn freeze_release(ctx: &mut FreezeCtx<'_>, params: FreezeParams) -> Result<F
     if !ctx.human {
         return Err(FreezeError::PrincipalNotHuman);
     }
-    let expected = Digest::parse(&params.source_digest).map_err(|_| FreezeError::SourceDigestInvalid)?;
-    let event = make_release(&ctx.inputs, &params.name, &expected)?;
+    let digest = |text: &str| Digest::parse(text).map_err(|_| FreezeError::DigestInvalid);
+    let (source, wanted) = (digest(&params.source_digest)?, digest(&params.result_digest)?);
+    let event = make_release(&ctx.inputs, &params.name, &source)?;
+    if *event.release.suite_digest() != wanted {
+        return Err(FreezeError::ResultDiffers { found: *event.release.suite_digest() });
+    }
     let count = u32::try_from(event.release.members().len()).map_err(|_| ReleaseError::SelectionTooLarge)?;
     ctx.journal.commit(&event).map_err(FreezeError::Journal)?;
     Ok(FreezeResult {

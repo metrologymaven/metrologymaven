@@ -25,6 +25,7 @@
 mod cli;
 mod compose;
 mod decisions;
+pub mod doctor;
 mod host;
 pub mod inspection;
 mod interop;
@@ -34,13 +35,15 @@ mod quality;
 mod quality_io;
 mod reads;
 mod refdata;
+mod reporting;
 pub mod scan;
 mod scan_mesh;
 mod sources;
+pub mod suites;
 pub mod uncertainty;
 mod views;
 
-pub use cli::{workspace_tree, HostConnector};
+pub use cli::{workspace_params, workspace_tree, HostConnector};
 pub use compose::{
     host_time, workspace_defs, ComposedProject, Composition, OpenedProject, ProjectGuard, SystemUpgradeClock,
     NO_KERNEL_MANIFEST, RECORD_STREAM, UNFOLDED_EVENTS, WORKING_BRANCH,
@@ -48,8 +51,8 @@ pub use compose::{
 pub use fid_bus::port::CallCanceller;
 pub use fid_overlay::cmap::shade::{MAP_BACKGROUND, NO_DATA_COLOURS};
 pub use host::{
-    is_folder_name, port_kind_for, presence_provider, process_label, process_os_user, roots_from_settings, HostError,
-    HostPort, HostTransport, InProcessHost, Platform, ProjectRef, PRESENCE_PROVIDERS,
+    is_folder_name, open_json_input, port_kind_for, presence_provider, process_label, process_os_user,
+    roots_from_settings, HostError, HostPort, HostTransport, InProcessHost, Platform, ProjectRef, PRESENCE_PROVIDERS,
 };
 pub use interop::TreeSnapshot;
 pub use reads::Commands;

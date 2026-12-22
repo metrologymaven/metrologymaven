@@ -7,7 +7,7 @@
 //! `KRN_MAN_ASM_WRITE=1`.
 
 /// Every card, sorted by file name.
-pub const CARDS: [&str; 34] = [
+pub const CARDS: [&str; 39] = [
     r#"# Spec card (KRN.LSQ.RND). Cite designators and clause numbers only; never paste standards text.
 id = "fit.circle2.ls@1.0.0"
 title = "Least-squares circle in a projection plane"
@@ -225,6 +225,27 @@ failure_modes = [
 ]
 validation = "Planted envelopes with five KKT contacts and positive multipliers, recomputed exactly in 60-digit Decimal on the rounded points: fixtures/fit/mcc-cyl-v1 (make_mcc_cyl_fixtures.py), including an axis 1 km from the origin, 200-degree coverage, 2 000 points, short oval pilot diameters (2.5 and 5 mm long) whose near-axis local minimum is not global, and oval cross-sections; checked on x86-64, ARM64 and wasm32. Pending: open RDL reference cases (UNC.RDL.FREEZE)."
 "#,
+    r#"# Spec card (KRN.ENV.MCC.CYL). Cite designators and clause numbers only; never paste standards text.
+id = "fit.cylinder.mc_held@1.0.0"
+title = "Minimum circumscribed cylinder held by other datums"
+method = "The smallest radius r with every point at most r from an axis that is held: square to a given direction (and at a given height), along a given direction through a line or at a given distance from a parallel axis, or given wholly. At most three variables are left. A branch and bound over boxes of them, each within a required fraction of the least-squares radius: the distances are bounded by their tangents and a term of the second order, a linear program gives the best weights, and the bound is computed from the weights. It ends when the radius is proven to 1e-9 of itself or at its limits; what is left open is the gap."
+applicability = "At least 5 points of rank 3 of a shaft, for an axis square to a direction of a half length of at least 0.05 radii, near the given place or direction."
+references = [
+  "ISO 5459:2011, Geometrical product specifications (GPS) - Geometrical tolerancing - Datums and datum systems (associated features under constraints) [unverified].",
+  "Horst, R. and Tuy, H. (1996). Global Optimization: Deterministic Approaches. Springer [unverified chapter].",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "The best axis is at the end of the region: UnboundedEnvelope, and no cylinder.",
+  "The limits of the search are reached, for example when one point decides and the axis can slide: the result has a larger gap.",
+  "Points of one section, or a cross pin without length: Coplanar, IllConditioned (length_over_radius).",
+  "A hold that is not about the feature still gives a cylinder: compare radius with seen_radius, the least-squares one.",
+  "Directions that are nearly parallel where they must be square: InvalidDirection; a circle of less than 0.01 radii: InvalidParams.",
+  "The radius is proven and not the axis: several axes can be as good, which axis_span::held_axis_span tells.",
+]
+validation = "crates/fid-fit/tests/held_cyl.rs: dense scans of the one free variable, random walks in two and three. No reference data of a national institute exists [unverified]."
+"#,
     r#"# Spec card (KRN.ENV.MIC.CYL). Cite designators and clause numbers only; never paste standards text.
 id = "fit.cylinder.mi@1.0.0"
 title = "Maximum inscribed cylinder"
@@ -244,6 +265,27 @@ failure_modes = [
   "A single point inside the bore, such as dust, is a contact and sets the size: remove it before the fit.",
 ]
 validation = "fixtures/fit/mic-cyl-v1 (make_mic_cyl_fixtures.py): bores of 60 to 200 000 points with five planted contacts, form, taper, tilted axes and one 700 m from the origin: radius, axis and contacts, each proven global; quarter bores refused. No reference data of a national institute exists [unverified]. Output bits pinned on x86-64, ARM64 and wasm32."
+"#,
+    r#"# Spec card (KRN.ENV.MIC.CYL). Cite designators and clause numbers only; never paste standards text.
+id = "fit.cylinder.mi_held@1.0.0"
+title = "Maximum inscribed cylinder held by other datums"
+method = "The largest radius r with every point at least r from an axis that is held: square to a given direction (and at a given height), along a given direction through a line or at a given distance from a parallel axis, or given wholly. At most three variables are left. A branch and bound over boxes of them, each within a required fraction of the least-squares radius: the distances are bounded by their tangents and a term of the second order, a linear program gives the best weights, and the bound is computed from the weights. It ends when the radius is proven to 1e-9 of itself or at its limits; what is left open is the gap."
+applicability = "At least 5 points of rank 3 around a bore, for an axis square to a direction of a half length of at least 0.05 radii, near the given place or direction."
+references = [
+  "ISO 5459:2011, Geometrical product specifications (GPS) - Geometrical tolerancing - Datums and datum systems (associated features under constraints) [unverified].",
+  "Horst, R. and Tuy, H. (1996). Global Optimization: Deterministic Approaches. Springer [unverified chapter].",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "The best axis is at the end of the region: UnboundedEnvelope, and no cylinder.",
+  "The limits of the search are reached, for example when one point decides and the axis can slide: the result has a larger gap.",
+  "Points of one section, or a cross bore without length: Coplanar, IllConditioned (length_over_radius).",
+  "A hold that is not about the feature still gives a cylinder: compare radius with seen_radius, the least-squares one.",
+  "Directions that are nearly parallel where they must be square: InvalidDirection; a circle of less than 0.01 radii: InvalidParams.",
+  "The radius is proven and not the axis: several axes can be as good, which axis_span::held_axis_span tells.",
+]
+validation = "crates/fid-fit/tests/held_cyl.rs: dense scans of the one free variable, random walks in two and three, and bores with contacts planted square to the given direction, whose free fit agrees. No reference data of a national institute exists [unverified]."
 "#,
     r#"# Spec card (KRN.MZ.RND.CYL). Cite designators and clause numbers only; never paste standards text.
 id = "fit.cylinder.mz@1.0.0"
@@ -265,6 +307,60 @@ failure_modes = [
   "The local solver fails: SeqFailed.",
 ]
 validation = "Planted zones with six contacts and positive multipliers found in exact rational arithmetic: fixtures/fit/mz-cyl-v1 (make_mz_cyl_fixtures.py), with lobing, taper and bending, full and half circumference, and an axis 1 km from the origin; oval sections whose least width follows from symmetry; an output-digest pin checked on x86-64, ARM64 and wasm32. Pending: open RDL reference cases (UNC.RDL.FREEZE)."
+"#,
+    r#"# Spec card (KRN.ENV.TAN.CYL). Cite designators and clause numbers only; never paste standards text.
+id = "fit.cylinder.tan_l1@1.0.0"
+title = "Constrained L1 tangential cylinder"
+method = "The cylinder inside a bore or around a shaft that every point leaves on its material side, with the smallest sum of the depths. Linear programs on the places where the axis crosses two planes, inside a box that grows and shrinks, from the least-squares axis and seeded starts near it; a free radius is that of the point that decides it. The radius and the direction can be given. With a fixed direction a branch and bound proves the optimum to a millionth of the objective; with a free one it is the best of the starts and not proven."
+applicability = "Points that have a least-squares cylinder, and the side. The axis stays within half the radius of the least-squares one; a result on that limit is refused. The objective is in metres. Which variant a datum needs is a question of the standard and its edition; there is no default."
+references = [
+  "Shakarji, C. M. and Srinivasan, V. (2012 to 2015). Papers on datum establishment by constrained least squares and L1 fitting [unverified citation].",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "A given radius that is proven to be too large for the bore or too small for the shaft: undefined, no_feasible_tangent.",
+  "A given radius with room at the optimum: undefined, no_contact.",
+  "Without a proof the result is marked local_optimum_only, and the Fit trait refuses it (flagged_fit).",
+  "A burr on the material-free side carries the cylinder, as it carries a gauge.",
+]
+validation = "tests/tan_cyl.rs: three-lobed bores and shafts of 48 to 960 points in a leaning axis, whose optimum follows from their symmetry, in all variants, sides, and with a free and a fixed direction; 160 random clouds that neither 4000 random steps from the result nor, with a fixed direction, a grid over half the radius beat. Output bits pinned on x86-64 and wasm32."
+"#,
+    r#"# Spec card (KRN.ENV.TAN.CYL). Cite designators and clause numbers only; never paste standards text.
+id = "fit.cylinder.tan_l2@1.0.0"
+title = "Constrained L2 tangential cylinder"
+method = "The cylinder inside a bore or around a shaft that every point leaves on its material side, with the smallest sum of the squared depths. Linear and quadratic programs on the places where the axis crosses two planes, inside a box that grows and shrinks, from the least-squares axis and seeded starts near it; a free radius is that of the point that decides it. The radius and the direction can be given. With a fixed direction a branch and bound proves the optimum to a millionth of the objective; with a free one it is the best of the starts and not proven."
+applicability = "Points that have a least-squares cylinder, and the side. The axis stays within half the radius of the least-squares one; a result on that limit is refused. The objective is in square metres. Which variant a datum needs is a question of the standard and its edition; there is no default."
+references = [
+  "Shakarji, C. M. and Srinivasan, V. (2012 to 2015). Papers on datum establishment by constrained least squares and L1 fitting [unverified citation].",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "A given radius that is proven to be too large for the bore or too small for the shaft: undefined, no_feasible_tangent.",
+  "A given radius with room at the optimum: undefined, no_contact.",
+  "Without a proof the result is marked local_optimum_only, and the Fit trait refuses it (flagged_fit).",
+  "A burr on the material-free side carries the cylinder, as it carries a gauge.",
+]
+validation = "tests/tan_cyl.rs: three-lobed bores and shafts of 48 to 960 points in a leaning axis, whose optimum follows from their symmetry, in all variants, sides, and with a free and a fixed direction; 160 random clouds that neither 4000 random steps from the result nor, with a fixed direction, a grid over half the radius beat. Output bits pinned on x86-64 and wasm32."
+"#,
+    r#"# Spec card (KRN.ENV.TAN.CYL). Cite designators and clause numbers only; never paste standards text.
+id = "fit.cylinder.tan_minimax@1.0.0"
+title = "External minimax tangential cylinder"
+method = "The cylinder inside a bore or around a shaft that every point leaves on its material side, with the smallest largest depth. Linear programs on the places where the axis crosses two planes, inside a box that grows and shrinks, from the least-squares axis and seeded starts near it; a free radius is that of the point that decides it. The radius and the direction can be given. It is the minimum zone, laid on its inner or outer cylinder, and with a free radius and direction proven as far as that is. With a fixed direction a branch and bound proves it to a millionth. With a given radius and a free direction it is not proven."
+applicability = "Points that have a least-squares cylinder, and the side. The axis stays within half the radius of the least-squares one; a result on that limit is refused. The objective is in metres. Which variant a datum needs is a question of the standard and its edition; there is no default."
+references = [
+  "Shakarji, C. M. and Srinivasan, V. (2012 to 2015). Papers on datum establishment by constrained least squares and L1 fitting [unverified citation].",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "A given radius that is proven to be too large for the bore or too small for the shaft: undefined, no_feasible_tangent.",
+  "A given radius with room at the optimum: undefined, no_contact.",
+  "Without a proof the result is marked local_optimum_only, and the Fit trait refuses it (flagged_fit).",
+  "A burr on the material-free side carries the cylinder, as it carries a gauge.",
+]
+validation = "tests/tan_cyl.rs: three-lobed bores and shafts of 48 to 960 points in a leaning axis, whose optimum follows from their symmetry, in all variants, sides, and with a free and a fixed direction; 160 random clouds that neither 4000 random steps from the result nor, with a fixed direction, a grid over half the radius beat. Output bits pinned on x86-64 and wasm32."
 "#,
     r#"# Spec card (KRN.LSQ.PLAN2D.ELL). Cite designators and clause numbers only; never paste standards text.
 id = "fit.ellipse.ls@1.0.0"
@@ -529,6 +625,7 @@ references = [
 determinism = "D0"
 input_arity = "1"
 failure_modes = [
+  "Points near a corner can count for either segment, so there can be several local minima. Above a root mean square distance of 0.001 of the shorter half side the fit starts again from twelve neighbouring shapes, at most four rounds; that is evidence and no proof of the least sum.",
   "A side or a requested corner arc without enough points: UnderSampled with the number of the segment.",
   "A free corner radius that is not positive or reaches half the width (a slot): ill_conditioned (measure corner_radius).",
   "Rounded corners fitted as sharp ones, or the reverse: large residuals at the corners.",
@@ -547,6 +644,7 @@ references = [
 determinism = "D0"
 input_arity = "1"
 failure_modes = [
+  "Points near a corner can count for either segment, so there can be several local minima. Above a root mean square distance of 0.001 of the shorter half side the fit starts again from twelve neighbouring shapes, at most four rounds; that is evidence and no proof of the least sum.",
   "A side or an end without enough points: UnderSampled with the number of the segment.",
   "A nearly round slot, whose direction is undefined: ill_conditioned (measure length_over_width).",
   "Outliers far beyond the outline shift the bounding boxes of the start and pull the fit, as in every least-squares fit.",

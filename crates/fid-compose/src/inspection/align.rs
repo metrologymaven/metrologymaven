@@ -130,6 +130,10 @@ impl Command {
         let mut ws = self.fold(view, ctx)?;
         let command = self.id.as_str();
         let refused = |e: EditError| refusal(&e);
+        if command == fid_align::LIST_FRAMES {
+            self.outdated(view, &mut ws)?;
+            return Ok((Vec::new(), ws.list_frames(params).map_err(refused)?));
+        }
         if matches!(command, fid_align::LIST_ALIGNMENTS | fid_align::GET_ALIGNMENT | GET_RESIDUALS | GET_DIAGNOSTICS) {
             self.outdated(view, &mut ws)?;
             if matches!(command, GET_RESIDUALS | GET_DIAGNOSTICS) {
@@ -148,7 +152,9 @@ impl Command {
             let (ms, bits) = SystemSource.draw_v7().map_err(invalid)?;
             uuid_v7(ms, &bits).map_err(invalid)
         };
-        let actor = Actor { principal: ctx.principal().id().as_str(), kind: creator(ctx) };
+        let kind = creator(ctx);
+        let session = (kind == PrincipalKind::Agent).then(|| ctx.session_number());
+        let actor = Actor { principal: ctx.principal().id().as_str(), kind, session };
         let start = ws.journal().len();
         let result = if runs::is_run(command) {
             self.outdated(view, &mut ws)?;
@@ -167,7 +173,11 @@ impl Command {
         } else if command == "align.delete_alignment@1" {
             let mut now = ws.clone();
             self.outdated(view, &mut now)?;
-            ws.delete_alignment(&params, &now.outdated()).map_err(refused)?
+            ws.execute_by(command, None, &params, Some(&actor), &now.outdated()).map_err(refused)?
+        } else if command == fid_align::ADOPT_ALIGNMENT {
+            let (ms, _) = SystemSource.draw_v7().map_err(invalid)?;
+            let at = fid_journal::checkpoint::format_time(ms / 1000).ok_or_else(|| invalid("time"))?;
+            ws.adopt(&params, &actor, &at).map_err(refused)?
         } else {
             if command == fid_align::SET_ACTIVE {
                 self.outdated(view, &mut ws)?;
@@ -175,7 +185,15 @@ impl Command {
             self.elements.clouds(view, ctx, &params, &mut ws)?;
             let creates = matches!(command, "align.create_frame@1" | "align.create_group@1");
             let id = if creates { Some(draw()?) } else { None };
-            ws.execute(command, id, &params).map_err(refused)?
+            let mut result = ws.execute_by(command, id, &params, Some(&actor), &Default::default()).map_err(refused)?;
+            if let (Some(id), V::Obj(o), "align.create_frame@1") = (id, &mut result, command) {
+                // The transform looks as good from an alignment that does not hold. The event cannot say it,
+                // because that an input changed is known at the head only.
+                let mut now = ws.clone();
+                self.outdated(view, &mut now)?;
+                o.extend(now.frame_marks(id));
+            }
+            result
         };
         let events = ws.journal()[start..]
             .iter()
