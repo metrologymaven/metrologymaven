@@ -878,7 +878,8 @@ fn every_case_is_recovered_point_to_plane() {
     }
 }
 
-/// Every 50th point of the clean cloud: 1,000 points, which leave the convergence factor as it is.
+/// Every 50th point of the clean cloud: 1,000 points. The convergence factor changes little by that (0.788
+/// for 0.785 on prismatic-0).
 fn sparse(c: &BenchCase) -> Vec<[f64; 3]> {
     c.measured().iter().step_by(50).copied().collect()
 }
