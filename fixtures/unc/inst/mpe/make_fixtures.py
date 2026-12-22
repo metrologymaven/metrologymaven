@@ -4,21 +4,33 @@ Standard library only. The table, its symbols, clauses and values are made up an
 standard and no instrument (CC-BY-4.0). Expected standard uncertainties are computed with 60 digits
 from the decimal text of the datasheet, so they share neither a formula nor a rounding with the crate.
 
-    python3 fixtures/unc/inst/mpe/make_fixtures.py
+    python3 fixtures/unc/inst/mpe/make_fixtures.py [--check]
 """
 
 import copy
 import json
 import struct
+import sys
 from decimal import Decimal, getcontext
 from pathlib import Path
 
 getcontext().prec = 60
 HERE = Path(__file__).parent
 
+STALE = []
+
+
+def put(path, data):
+    """Writes a file, or with `--check` compares it."""
+    if "--check" not in sys.argv[1:]:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data.encode())
+    elif not path.exists() or path.read_bytes() != data.encode():
+        STALE.append(str(path.relative_to(HERE)))
+
 
 def write(name, value):
-    (HERE / name).write_text(json.dumps(value, indent=1, sort_keys=True) + "\n")
+    put(HERE / name, json.dumps(value, indent=1, sort_keys=True) + "\n")
 
 
 def hexed(d):
@@ -124,3 +136,6 @@ cases = [
 write("expected.json", {"standard_uncertainty": [
     {"set": s, "symbol": t, "length_m": m, "u_hex": hexed(u), "u_dec": format(u, ".20e")} for s, t, m, u in cases
 ]})
+
+if STALE:
+    sys.exit("stale: " + ", ".join(STALE))

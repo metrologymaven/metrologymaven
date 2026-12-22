@@ -3,16 +3,28 @@
 Standard library only. The records are invented (CC-BY-4.0). The decimals come from the exact value
 of each double (`decimal`, half to even), not from a float formatter.
 
-    python3 fixtures/rdl/lint/make_fixtures.py
+    python3 fixtures/rdl/lint/make_fixtures.py [--check]
 """
 
 import hashlib
 import json
 import struct
+import sys
 from decimal import ROUND_HALF_EVEN, Context, Decimal
 from pathlib import Path
 
 HERE = Path(__file__).parent
+
+STALE = []
+
+
+def put(path, data):
+    """Writes a file, or with `--check` compares it."""
+    if "--check" not in sys.argv[1:]:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data.encode())
+    elif not path.exists() or path.read_bytes() != data.encode():
+        STALE.append(str(path.relative_to(HERE)))
 
 
 def bits(v):
@@ -83,10 +95,9 @@ def canonical(v):
 
 body["digest"] = "sha256:" + hashlib.sha256(canonical(body)).hexdigest()
 
-(HERE / "records").mkdir(exist_ok=True)
 for name, r in RECORDS.items():
-    (HERE / "records" / name).write_text(json.dumps(r, indent=2) + "\n")
-(HERE / "expected_denylist.json").write_bytes(canonical(body) + b"\n")
+    put(HERE / "records" / name, json.dumps(r, indent=2) + "\n")
+put(HERE / "expected_denylist.json", canonical(body).decode() + "\n")
 
 # Two workspaces for the whole lint, alike but for the planted value.
 PLANT = {"canary_crate": f"/// A planted reference value, for the lint to find.\npub const R: f64 = {PLANTED!r};\n",
@@ -128,5 +139,7 @@ denylist = "../expected_denylist.json"
         "src/lib.rs": source,
     }
     for path, text in files.items():
-        (HERE / folder / path).parent.mkdir(parents=True, exist_ok=True)
-        (HERE / folder / path).write_text(text)
+        put(HERE / folder / path, text)
+
+if STALE:
+    sys.exit("stale: " + ", ".join(STALE))
