@@ -81,6 +81,7 @@ Compares the actual section against the nominal section in each section plane an
 ## Open questions
 
 - As built: the primitive form is `fid_scan_cmp::NominalRef::PlanarCurve`, one station with its in-plane normal. The tests use a fine mesh as nominal; CAD nominal curves come with SCAN.SECT.CUT.
+- As built: a cloud section keeps the in-plane normals of its points and tests the angle cutoff against them. A cloud without normals fails `scan.sect.no_normals` unless `max_angle` is 180 degrees. At most a million stations are accepted, counted before any is measured.
 
 ## Children
 

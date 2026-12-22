@@ -7,8 +7,8 @@ use fid_uuid::Uuid;
 use std::collections::BTreeMap;
 use synth::*;
 
-const FLAT: usize = 180;
-const ARC: usize = 40;
+const FLAT: usize = 162;
+const ARC: usize = 10;
 const CORE: f64 = 0.045;
 const FILLET: f64 = 0.005;
 
@@ -81,10 +81,11 @@ fn patches_and_curvature_find_the_faces_and_fillets_of_a_cube() {
         p
     };
     let mut p = start();
+    assert_eq!(cube.triangle_count(), 12 * 182 * 182);
     let before = p.elements[&id(1)].digest();
     let seed = at.iter().position(|c| c[2] > 0.0499 && c[0].abs() < 0.001 && c[1].abs() < 0.001).unwrap();
-    // One facet of the fillet turns by 45/40 degrees, 0.0196 rad, so a smaller threshold stops there.
-    let line = format!("mesh select-patch --mesh {} --seed {seed} --angle 0.009 --json", id(1));
+    // The first facet of a fillet turns by half of 45/10 degrees, 0.039 rad, which is above 0.035.
+    let line = format!("mesh select-patch --mesh {} --seed {seed} --angle 0.035 --json", id(1));
     let (top, report) = cli(&mut p, &line).unwrap();
     let want: Vec<bool> = at.iter().map(|c| c[2] > 0.04999 && beyond(c) == 1).collect();
     assert_eq!(region(&p, top[0]), want);
@@ -142,6 +143,7 @@ fn a_camera_sees_only_the_near_side_of_the_outer_shell() {
     // A lasso along z that covers both shells.
     let lasso: Vec<bool> = at.iter().map(|c| c[0].hypot(c[1]) < 0.02).collect();
     select(&mut p, 7, id(1), lasso.clone());
+    let fresh = p.clone();
     for view in ["perspective --eye 0,0,1", "orthographic --direction 0,0,-3"] {
         let line = format!("mesh select-visible --mesh {} --selection {} --projection {view}", id(1), id(7));
         let seen = cli(&mut p, &line).unwrap().0[0];
@@ -149,6 +151,7 @@ fn a_camera_sees_only_the_near_side_of_the_outer_shell() {
             assert_eq!(*chosen, lasso[i] && (i as u64) < outer && at[i][2] > 0., "{view} {:?}", at[i]);
         }
     }
+    replays(&p, fresh);
     let line = format!("mesh select-visible --mesh {} --selection {} --projection perspective", id(1), id(7));
     assert_eq!(cli(&mut p, &line).unwrap_err().code, "scan.mesh.invalid_parameter");
     p.selections.get_mut(&id(7)).unwrap().digest = fid_types::Digest::TOMBSTONE;
@@ -187,5 +190,32 @@ fn triangles_near_a_mesh_or_cad_reference_drive_a_thickness_map() {
     assert_eq!(num(field(&report, "valid")), 19. * 29.);
     for k in ["min", "max", "mean"] {
         assert!((num(field(&report, k)) - 0.003).abs() < 1e-12);
+    }
+}
+
+/// The top of the 3 mm region of a plate turned in space, by its CAD face.
+#[test]
+fn a_turned_cad_face_selects_the_same_triangles() {
+    let (plate, _) = step_plate(59, STEPS, |_, _| false);
+    let at = centroids(&plate);
+    let points: Vec<[f64; 3]> = (0..plate.vertex_count()).map(|i| turned(plate.vertex(i).unwrap())).collect();
+    let moved = Mesh::from_points(FRAME, &points, &plate.triangles().collect::<Vec<_>>()).unwrap();
+    let body = step_plate_body_at(turned);
+    let faces = body.faces().len();
+    let mut start = Project::default();
+    start.elements.insert(id(1), mesh(moved));
+    start.elements.insert(id(2), Element::Cad { body: Box::new(body), frame: FRAME });
+    for (k, height) in STEPS.into_iter().enumerate() {
+        let mut p = start.clone();
+        select(&mut p, 5, id(2), (0..faces).map(|f| f == 3 + k).collect());
+        let line = format!(
+            "mesh select-on-surface --mesh {} --distance 0.01mm --reference {} --faces {}",
+            id(1),
+            id(2),
+            id(5)
+        );
+        let made = cli(&mut p, &line).unwrap().0[0];
+        let want: Vec<bool> = at.iter().map(|c| (c[2] - height).abs() < 1e-9 && synth::region(c[0]) == k).collect();
+        assert_eq!(region(&p, made), want, "face {}", 3 + k);
     }
 }

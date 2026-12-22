@@ -16,7 +16,7 @@ pub mod sphere;
 pub mod wall;
 
 pub use field::{stats, Definition, Limits, RegionStats, ThicknessField, ThicknessFieldBuilder, ThicknessProvenance};
-pub use wall::{SurfaceView, WallParams};
+pub use wall::{Cancel, SurfaceView, WallParams};
 
 /// Failures of this crate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

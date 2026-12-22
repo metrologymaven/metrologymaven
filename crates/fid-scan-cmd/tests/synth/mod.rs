@@ -247,6 +247,16 @@ pub fn planar_body(corners: &[[f64; 3]], faces: &[Vec<usize>]) -> Body {
 
 /// The stepped plate as a body. Faces 0, 1 and 2 are the bottom of its three regions.
 pub fn step_plate_body() -> Body {
+    step_plate_body_at(|q| q)
+}
+/// No axis stays along another one, and no entry is exact in binary.
+pub fn turned([x, y, z]: [f64; 3]) -> [f64; 3] {
+    let (s, c) = (40. / 41., 9. / 41.);
+    let (x, y) = (c * x - s * y, s * x + c * y);
+    [x, 0.6 * y - 0.8 * z, 0.8 * y + 0.6 * z]
+}
+/// The body moved by `put`, a rotation.
+pub fn step_plate_body_at(put: impl Fn([f64; 3]) -> [f64; 3]) -> Body {
     let mut corners = Vec::new();
     let mut at = |x: f64, y: f64, z: f64| {
         let p = [x * WIDTH, y * DEPTH, z];
@@ -278,6 +288,7 @@ pub fn step_plate_body() -> Body {
         faces.push(vec![at(x, 1., lo), at(x, 0., lo), at(x, 0., hi), at(x, 1., hi)]);
     }
     faces.push(vec![at(3., 0., 0.), at(3., 1., 0.), at(3., 1., c), at(3., 0., c)]);
+    let corners: Vec<[f64; 3]> = corners.into_iter().map(put).collect();
     planar_body(&corners, &faces)
 }
 

@@ -6,7 +6,6 @@ use fid_scan_thk::{
     material::material_thickness, ray::ray_thickness, sphere::sphere_thickness, stats, Definition, Limits, RegionStats,
     SurfaceView, ThicknessFieldBuilder, ThicknessProvenance, ThkError, WallParams,
 };
-use std::sync::atomic::AtomicBool;
 
 pub const SPECS: &[Spec] = &[
     Spec {
@@ -97,6 +96,14 @@ fn wall(p: &Project, a: &Args) -> Result<Pending> {
     let id = a.id("source")?;
     let mask = p.selection(a, "selection", id, STALE, Rows::Points)?;
     let sphere = a.string("method") == Ok("sphere");
+    // The ball tests no angle and has no corridor; accepting them would promise what is not done.
+    if sphere {
+        for (key, name) in [("max_angle", "max_angle"), ("corridor", "corridor")] {
+            if a.has(key) {
+                return Err(ThkError::BadParameter(name).into());
+            }
+        }
+    }
     let params = WallParams {
         max_angle: or(a, "max_angle", WallParams::DEFAULT_MAX_ANGLE)?,
         epsilon: or(a, "epsilon", WallParams::DEFAULT_EPSILON)?,
@@ -118,11 +125,10 @@ fn wall(p: &Project, a: &Args) -> Result<Pending> {
         }
         _ => return Err(Error::new("scan.thk.bad_source")),
     };
-    let mut recorded = vec![decimal("max_thickness_m", params.max_thickness)?];
+    let mut recorded = vec![decimal("max_thickness_m", params.max_thickness)?, decimal("epsilon_m", params.epsilon)?];
     if sphere {
         recorded.push(decimal("tolerance_m", params.tolerance)?);
     } else {
-        recorded.push(decimal("epsilon_m", params.epsilon)?);
         recorded.push(decimal("max_angle_rad", params.max_angle)?);
         if let Some(r) = params.corridor {
             recorded.push(decimal("corridor_m", r)?);
@@ -140,7 +146,8 @@ fn wall(p: &Project, a: &Args) -> Result<Pending> {
     };
     let mut out = ThicknessFieldBuilder::new(surface.len(), provenance);
     let method = if sphere { sphere_thickness } else { ray_thickness };
-    method(&surface, &params, mask, &BatchConfig::default(), &AtomicBool::new(false), &mut out)?;
+    let config = BatchConfig { threads: p.threads, ..BatchConfig::default() };
+    method(&surface, &params, mask, &config, &|| p.cancel.is_cancelled(), &mut out)?;
     publish(id, a.inputs(id)?, out)
 }
 

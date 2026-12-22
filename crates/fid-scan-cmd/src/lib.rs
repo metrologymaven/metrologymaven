@@ -214,12 +214,27 @@ pub struct Selection {
     pub mask: Vec<bool>,
 }
 
+/// Asked by long commands now and then; by default nothing cancels.
+#[derive(Clone, Default)]
+pub struct Cancel(Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>);
+impl Cancel {
+    pub fn when(asked: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        Self(Some(std::sync::Arc::new(asked)))
+    }
+    pub fn is_cancelled(&self) -> bool {
+        self.0.as_ref().is_some_and(|f| f())
+    }
+}
+
 #[derive(Clone)]
 pub struct Project {
     pub namespace: Uuid,
     pub elements: BTreeMap<Uuid, Element>,
     pub selections: BTreeMap<Uuid, Selection>,
     pub journal: Vec<JournalEntry>,
+    pub cancel: Cancel,
+    /// Worker threads of the thickness methods, 1 to 256; the results do not depend on it.
+    pub threads: usize,
 }
 struct Pending {
     inputs: Vec<Uuid>,
@@ -378,7 +393,14 @@ impl Project {
 
 impl Default for Project {
     fn default() -> Self {
-        Self { namespace: Uuid::NIL, elements: BTreeMap::new(), selections: BTreeMap::new(), journal: Vec::new() }
+        Self {
+            namespace: Uuid::NIL,
+            elements: BTreeMap::new(),
+            selections: BTreeMap::new(),
+            journal: Vec::new(),
+            cancel: Cancel::default(),
+            threads: 1,
+        }
     }
 }
 

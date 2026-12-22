@@ -10,7 +10,8 @@ pub const SPEC: Spec = Spec {
     fields: &[
         ("moving", "id"),
         ("fixed", "id"),
-        ("transform?", "numbers"),
+        ("rotation?", "numbers"),
+        ("translation?", "numbers"),
         ("alignment?", "id"),
         ("metric?", "point_to_plane|point_to_point"),
         ("max_corr_distance?", "number"),
@@ -32,16 +33,21 @@ fn locks(names: &str) -> Result<DofLocks> {
 }
 
 pub(super) fn run(p: &Project, a: &Args) -> Result<Pending> {
+    let placed = a.has("rotation") || a.has("translation");
     let ids = [a.id("moving")?, a.id("fixed")?];
-    if ids[0] == ids[1] || (a.has("transform") && a.has("alignment")) {
+    if ids[0] == ids[1] || (placed && a.has("alignment")) {
         return Err(bad());
     }
     let [moving, fixed] = [p.cloud(ids[0])?, p.cloud(ids[1])?];
     let mut inputs = ids.to_vec();
     let mut opts = pair::Params::default();
-    if a.has("transform") {
-        let m: [f64; 16] = a.numbers("transform")?.try_into().map_err(|_| bad())?;
-        let rows = std::array::from_fn(|r| std::array::from_fn(|c| m[4 * r + c]));
+    if placed {
+        // The one that is not given moves nothing.
+        let list = |key: &str, none: &[f64]| if a.has(key) { a.numbers(key) } else { Ok(none.to_vec()) };
+        let r: [f64; 9] = list("rotation", &[1., 0., 0., 0., 1., 0., 0., 0., 1.])?.try_into().map_err(|_| bad())?;
+        let t: [f64; 3] = list("translation", &[0.; 3])?.try_into().map_err(|_| bad())?;
+        let row = |k: usize| [r[3 * k], r[3 * k + 1], r[3 * k + 2], t[k]];
+        let rows = [row(0), row(1), row(2), [0., 0., 0., 1.]];
         opts.start = Some(rigid_from_matrix4(&rows).map_err(|e| Error::with(e.code(), e.to_string()))?);
     } else if a.has("alignment") {
         let key = a.id("alignment")?;

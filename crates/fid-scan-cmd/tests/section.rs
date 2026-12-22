@@ -178,26 +178,128 @@ fn a_section_without_both_sides_is_refused() {
 fn a_cloud_section_is_compared_through_its_corridor() {
     let mut p = sections();
     let mut rng = Rng(7);
-    let points: Vec<[f64; 3]> = (0..40_000)
-        .map(|_| {
-            let a = TAU * rng.uniform();
-            [0.02005 * a.cos(), 0.02005 * a.sin(), 0.05 + 2e-4 * (rng.uniform() - 0.5)]
-        })
-        .collect();
-    p.elements.insert(id(9), cloud(&points));
-    let create = format!(
-        "compare section-create --def single:z=0.05 --actual {} --nominal {} --slab-thickness 0.2mm",
-        id(9),
-        id(1)
-    );
-    let section = cli(&mut p, &create).unwrap().0[0];
-    let line = format!("compare section-compare --section {section} --spacing 0.1mm --max-distance 2mm");
-    let (_, report) = cli(&mut p, &line).unwrap();
-    let row = &list(field(&report, "planes"))[0];
-    assert_eq!(num(field(row, "no_match")), 0.);
-    for k in ["min", "max", "mean", "rms"] {
-        assert!((num(field(row, k)) - 5e-5).abs() < 1e-6, "{k}");
+    let turns: Vec<f64> = (0..40_000).map(|_| TAU * rng.uniform()).collect();
+    let points: Vec<[f64; 3]> =
+        turns.iter().map(|a| [0.02005 * a.cos(), 0.02005 * a.sin(), 0.05 + 2e-4 * (rng.uniform() - 0.5)]).collect();
+    let normals: Vec<[f64; 3]> = turns.iter().map(|a| [a.cos(), a.sin(), 0.]).collect();
+    p.elements.insert(id(9), oriented(&points, &normals));
+    p.elements.insert(id(10), cloud(&points));
+    let run = |p: &mut Project, k: u128, more: &str| {
+        let create = format!(
+            "compare section-create --def single:z=0.05 --actual {} --nominal {} --slab-thickness 0.2mm",
+            id(k),
+            id(1)
+        );
+        let section = cli(p, &create).unwrap().0[0];
+        cli(p, &format!("compare section-compare --section {section} --spacing 0.1mm --max-distance 2mm {more}"))
+    };
+    // Without normals the angle cannot be tested, which has to be asked for.
+    assert_eq!(run(&mut p, 10, "").unwrap_err().code, "scan.sect.no_normals");
+    for report in [run(&mut p, 9, "").unwrap().1, run(&mut p, 10, "--max-angle 180deg").unwrap().1] {
+        let row = &list(field(&report, "planes"))[0];
+        assert_eq!(num(field(row, "no_match")), 0.);
+        for k in ["min", "max", "mean", "rms"] {
+            assert!((num(field(row, k)) - 5e-5).abs() < 1e-6, "{k}");
+        }
     }
+}
+
+/// A 1 mm sheet whose near side was not scanned: its far side is not a deviation of 1 mm.
+#[test]
+fn the_far_side_of_a_sheet_is_not_taken_for_the_near_one() {
+    // The sheet as built and turned about two axes, so that nothing is along a coordinate axis.
+    fn turned(q: [f64; 3]) -> [f64; 3] {
+        let (s, c) = (40. / 41., 9. / 41.);
+        let a = [c * q[0] - s * q[1], s * q[0] + c * q[1], q[2]];
+        [a[0], 0.6 * a[1] - 0.8 * a[2], 0.8 * a[1] + 0.6 * a[2]]
+    }
+    let place: [fn([f64; 3]) -> [f64; 3]; 2] = [|q| q, turned];
+    for put in &place[..] {
+        // The nominal sheet: 40 by 20 mm, from z = 0 to 1 mm.
+        let corners: Vec<[f64; 3]> = (0..8)
+            .map(|i| put([0.04 * f64::from(i & 1), 0.02 * f64::from(i >> 1 & 1), 0.001 * f64::from(i >> 2 & 1)]))
+            .collect();
+        let quads: [[u64; 4]; 6] = [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]];
+        let t: Vec<[u64; 3]> = quads.iter().flat_map(|q| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]).collect();
+        let nominal = fid_geo_types::Mesh::from_points(FRAME, &corners, &t).unwrap();
+        // Scanned: the top only for x below 20 mm, the bottom everywhere.
+        let (mut points, mut normals) = (Vec::new(), Vec::new());
+        for i in 0..=400 {
+            for j in -2..=2 {
+                let (x, y) = (1e-4 * f64::from(i), 0.01 + 5e-5 * f64::from(j));
+                if x <= 0.02 {
+                    points.push(put([x, y, 0.001]));
+                    normals.push(put([0., 0., 1.]));
+                }
+                points.push(put([x, y, 0.]));
+                normals.push(put([0., 0., -1.]));
+            }
+        }
+        let mut p = Project::default();
+        p.elements.insert(id(1), mesh(nominal));
+        p.elements.insert(id(2), oriented(&points, &normals));
+        let (at, n) = (put([0., 0.01, 0.]), put([0., 1., 0.]));
+        let words = |v: [f64; 3]| v.map(|x| x.to_string()).join("/");
+        let def = format!("single:point={},normal={}", words(at), words(n));
+        let (actual, nominal) = (id(2).to_string(), id(1).to_string());
+        let flags = ["--def", &def, "--actual", &actual, "--nominal", &nominal, "--slab-thickness", "0.3mm"];
+        let out = p.invoke_cli("compare", "section-create", &flags).unwrap();
+        let section = string(field(&list(field(&out, "outputs"))[0], "element")).to_string();
+        let line = format!("compare section-compare --section {section} --spacing 0.5mm --max-distance 2mm");
+        let made = cli(&mut p, &line).unwrap().0[0];
+        let Element::SectionComparison { comparison, .. } = &p.elements[&made] else { panic!() };
+        let up = put([0., 0., 1.]);
+        let (mut near, mut missing) = (0, 0);
+        for st in &comparison.planes[0].stations {
+            let along = |v: [f64; 3], w: [f64; 3]| v[0] * w[0] + v[1] * w[1] + v[2] * w[2];
+            if along(st.normal, up) < 0.9 {
+                continue;
+            }
+            let x = along(st.position, put([1., 0., 0.]));
+            if x < 0.0199 {
+                near += 1;
+                assert!(st.value.unwrap().abs() < 1e-12, "{st:?}");
+            } else if x > 0.0205 {
+                missing += 1;
+                assert_eq!(st.value, None, "{st:?}");
+            }
+        }
+        assert!(near > 30 && missing > 30, "{near} {missing}");
+    }
+}
+
+/// An actual section tilted by 40 degrees is no counterpart of a flat one at the default cutoff.
+#[test]
+fn a_surface_beyond_the_angle_cutoff_has_no_whisker() {
+    let sheet = |slope: f64| {
+        let p: Vec<[f64; 3]> = (0..4)
+            .map(|i| (0.02 * f64::from(i & 1) - 0.01, 0.02 * f64::from(i >> 1)))
+            .map(|(x, y)| [x, y, slope * x])
+            .collect();
+        mesh(fid_geo_types::Mesh::from_points(FRAME, &p, &[[0, 1, 3], [0, 3, 2]]).unwrap())
+    };
+    let mut p = Project::default();
+    p.elements.insert(id(1), sheet(0.));
+    p.elements.insert(id(2), sheet(40f64.to_radians().tan()));
+    let create = format!("compare section-create --def single:y=0.01 --actual {} --nominal {}", id(2), id(1));
+    let section = cli(&mut p, &create).unwrap().0[0];
+    for (angle, valid) in [("", 0.), ("--max-angle 39deg", 0.), ("--max-angle 41deg", 21.)] {
+        let line = format!("compare section-compare --section {section} --spacing 1mm --max-distance 20mm {angle}");
+        let report = cli(&mut p, &line).unwrap().1;
+        let row = &list(field(&report, "planes"))[0];
+        assert_eq!((num(field(row, "valid")), num(field(row, "no_match"))), (valid, 21. - valid), "{angle}");
+    }
+}
+
+#[test]
+fn a_cancelled_section_makes_nothing() {
+    let mut p = sections();
+    p.cancel = fid_scan_cmd::Cancel::when(|| true);
+    let create = format!("compare section-create --def single:z=0.05 --actual {} --nominal {}", id(2), id(1));
+    assert_eq!(cli(&mut p, &create).unwrap_err().code, "scan.sect.cancelled");
+    assert!(p.journal.is_empty());
+    let line = format!("compare thickness-wall --source {} --max-thickness 1mm", id(1));
+    assert_eq!(cli(&mut p, &line).unwrap_err().code, "scan.thk.cancelled");
 }
 
 #[test]

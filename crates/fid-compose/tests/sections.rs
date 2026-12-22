@@ -103,3 +103,18 @@ fn a_thickness_map_and_its_limits_survive_a_reopen() {
     assert_eq!(commit(&mut t, "compare.thickness_stats@1", &limits), result);
     assert_eq!(journal_headers(&dir).len(), 3);
 }
+
+#[test]
+fn freshly_imported_meshes_are_merged_and_the_merge_survives_a_reopen() {
+    let base = temp_dir("merge");
+    let dir = new_project(&base);
+    let ids = V::Arr([1, 2].map(|k| text(&Uuid::from_u128(k).to_string())).to_vec());
+    let mut t = session(&base, OpenMode::Write);
+    let result = commit(&mut t, "mesh.merge_meshes@1", &[("meshes", ids.clone())]);
+    let merged = text(&first(&result));
+    drop(t);
+    let mut t = session(&base, OpenMode::Write);
+    assert_eq!(commit(&mut t, "mesh.merge_meshes@1", &[("meshes", ids)]), result);
+    commit(&mut t, "mesh.check_defects@1", &[("mesh", merged)]);
+    assert!(journal_headers(&dir).len() >= 3);
+}

@@ -136,6 +136,9 @@ pub fn base_point(def: &SectionDef, plane: &Plane) -> V3 {
 pub struct Slab {
     pub indices: Vec<u64>,
     pub points: Vec<[f64; 2]>,
+    /// One per point when the cloud has normals: the outward unit normal in the plane, in the frame
+    /// of the plane; zero when a point has none or it is along the plane normal.
+    pub normals: Option<Vec<V3>>,
 }
 
 impl Slab {
@@ -144,6 +147,12 @@ impl Slab {
     }
     pub fn is_empty(&self) -> bool {
         self.indices.is_empty()
+    }
+    /// Takes the in-plane part of `normal(index)`, the outward normal of a point in the frame of
+    /// `plane`.
+    pub fn set_normals(&mut self, plane: &Plane, normal: &dyn Fn(u64) -> Option<V3>) {
+        let flat = |i: &u64| normal(*i).and_then(|n| unit(&reject(&n, &plane.normal()))).unwrap_or([0.0; 3]);
+        self.normals = Some(self.indices.iter().map(flat).collect());
     }
 }
 
@@ -251,5 +260,12 @@ pub(crate) fn write_slab(h: &mut Layout, slab: &Slab) {
     for (i, p) in slab.indices.iter().zip(&slab.points) {
         h.u64(*i);
         h.all(p);
+    }
+    // A slab without normals keeps the bytes it always had.
+    if let Some(normals) = &slab.normals {
+        h.bytes(b"normals");
+        for n in normals {
+            h.all(n);
+        }
     }
 }

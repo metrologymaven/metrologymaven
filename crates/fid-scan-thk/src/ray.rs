@@ -17,11 +17,12 @@
 //! steps with balls that cover the corridor.
 
 use crate::field::{Outcome, ThicknessFieldBuilder};
-use crate::wall::{along, angle, cross, dot, sub, unit, CloudSurface, Kind, MeshSurface, SurfaceView, WallParams, V3};
+use crate::wall::{
+    along, angle, cross, dot, sub, unit, Cancel, CloudSurface, Kind, MeshSurface, SurfaceView, WallParams, V3,
+};
 use crate::ThkError;
 use fid_geo_dist::batch::BatchConfig;
 use fid_geo_index::RayShear;
-use std::sync::atomic::AtomicBool;
 
 /// Most corridor steps along one ray.
 const MAX_STEPS: f64 = 1e6;
@@ -32,7 +33,7 @@ pub fn ray_thickness(
     params: &WallParams,
     selection: Option<&[bool]>,
     config: &BatchConfig,
-    cancel: &AtomicBool,
+    cancel: Cancel<'_>,
     out: &mut ThicknessFieldBuilder,
 ) -> Result<(), ThkError> {
     params.check()?;

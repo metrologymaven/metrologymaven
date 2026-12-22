@@ -38,9 +38,11 @@ fn vertices(p: &Project, id: Uuid) -> Vec<[f64; 3]> {
     (0..m.mesh().vertex_count()).map(|i| m.mesh().vertex(i).unwrap()).collect()
 }
 
-/// Every selected vertex at least `margin` from a step and from the rim has the thickness of its
-/// region, or none above `max`. Returns how many were checked.
-fn check_steps(p: &Project, field: &ThicknessField, margin: f64, max: f64) -> [usize; 3] {
+/// Every selected vertex at least `margin` from a step has the thickness of its region, or none above
+/// `max`. Next to the outer rim of the plate a ball reaches the side before the bottom, so there its
+/// vertices are not checked here (`no_ball_reports_the_mesh_size_at_a_sharp_edge` has the values); a
+/// ray is right up to the rim. Returns how many were checked.
+fn check_steps(p: &Project, field: &ThicknessField, margin: f64, max: f64, ball: bool) -> [usize; 3] {
     let mut seen = [0; 3];
     for (i, q) in vertices(p, id(PLATE)).iter().enumerate() {
         if !p.selections[&id(TOP)].mask[i] {
@@ -48,7 +50,7 @@ fn check_steps(p: &Project, field: &ThicknessField, margin: f64, max: f64) -> [u
             continue;
         }
         let rim = q[0].min(3. * WIDTH - q[0]).min(q[1]).min(DEPTH - q[1]);
-        if from_step(q[0]) < margin || rim < margin {
+        if from_step(q[0]) < margin || (ball && rim < margin) {
             continue;
         }
         let k = region(q[0]);
@@ -69,23 +71,42 @@ fn check_steps(p: &Project, field: &ThicknessField, margin: f64, max: f64) -> [u
 fn rays_and_spheres_measure_the_stepped_plate() {
     let mut p = plate();
     let before = p.elements[&id(PLATE)].digest();
-    for (method, margin, thin) in [("ray", 0.002, 0.0035), ("sphere", 0.003, 0.0025)] {
+    for (method, margin, thin, angle) in [("ray", 0.002, 0.0035), ("sphere", 0.003, 0.0025)]
+        .map(|(m, a, b)| (m, a, b, if m == "ray" { "--max-angle 0.35" } else { "" }))
+    {
         for max in [0.01, thin] {
             let line = format!(
-                "compare thickness-wall --source {} --method {method} --max-thickness {max} --max-angle 0.35 \
+                "compare thickness-wall --source {} --method {method} --max-thickness {max} {angle} \
                  --selection {} --json",
                 id(PLATE),
                 id(TOP)
             );
             let (made, report) = cli(&mut p, &line).unwrap();
-            check_steps(&p, thickness(&p, made[0]), margin, max);
+            check_steps(&p, thickness(&p, made[0]), margin, max, method == "sphere");
             assert_eq!(string(field(&report, "definition")), format!("thk.{method}.v1"));
             let prov = String::from_utf8(thickness(&p, made[0]).provenance_json().to_vec()).unwrap();
             assert!(prov.contains(before.as_str()) && prov.contains(&format!("scan.thk.{method}@1.0.0")), "{prov}");
         }
     }
     assert_eq!(p.elements[&id(PLATE)].digest(), before);
-    replays(&p, plate());
+    // Replayed on 16 threads.
+    replays(&p, Project { threads: 16, ..plate() });
+}
+
+/// Options that only the other method uses are refused, not ignored.
+#[test]
+fn the_ball_takes_no_ray_options() {
+    let mut p = plate();
+    for option in ["--max-angle 0.35", "--corridor 0.2mm"] {
+        let line =
+            format!("compare thickness-wall --source {} --method sphere --max-thickness 0.01 {option}", id(PLATE));
+        assert_eq!(cli(&mut p, &line).unwrap_err().code, "scan.thk.bad_parameter");
+    }
+    assert!(p.journal.is_empty());
+    // On the whole plate, rims included, nothing thinner than two cells of 1 mm is reported.
+    let line = format!("compare thickness-wall --source {} --method sphere --max-thickness 0.01", id(PLATE));
+    let report = cli(&mut p, &line).unwrap().1;
+    assert!(num(field(&report, "min")) >= 0.0015, "{report:?}");
 }
 
 #[test]
@@ -266,4 +287,29 @@ fn material_thickness_refuses_another_frame_and_a_stale_selection() {
     p.selections.get_mut(&id(BOTTOM)).unwrap().digest = fid_types::Digest::TOMBSTONE;
     assert_eq!(cli(&mut p, &material(BOTTOM)).unwrap_err().code, "geo.selection.stale");
     assert!(p.journal.is_empty());
+}
+
+/// The same measurement on a plate turned in space: every point reports its own height, exactly.
+#[test]
+fn material_thickness_of_a_turned_plate() {
+    let mut rng = Rng(68);
+    let flat: Vec<[f64; 3]> = (0..5000)
+        .map(|_| {
+            let (x, y) = (3. * WIDTH * rng.uniform(), DEPTH * rng.uniform());
+            [x, y, STEPS[region(x)] + 5e-6 * rng.normal()]
+        })
+        .collect();
+    let points: Vec<[f64; 3]> = flat.iter().map(|q| turned(*q)).collect();
+    let mut p = Project::default();
+    p.elements.insert(id(1), oriented(&points, &vec![turned([0., 0., 1.]); points.len()]));
+    let body = step_plate_body_at(turned);
+    let faces = body.faces().len();
+    p.elements.insert(id(CAD), Element::Cad { body: Box::new(body), frame: FRAME });
+    p.elements.insert(id(ALIGNED), Element::Alignment { from: FRAME, to: FRAME, pose: Rigid::IDENTITY });
+    select(&mut p, BOTTOM, id(CAD), (0..faces).map(|f| f < 3).collect());
+    let made = cli(&mut p, &material(BOTTOM)).unwrap().0[0];
+    let t = thickness(&p, made);
+    for (i, q) in flat.iter().enumerate() {
+        assert!((t.value(i).unwrap_or_else(|| panic!("{q:?}")) - q[2]).abs() < 1e-9, "{q:?} {:?}", t.value(i));
+    }
 }

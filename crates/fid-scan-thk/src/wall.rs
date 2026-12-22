@@ -23,6 +23,11 @@ use std::sync::atomic::AtomicBool;
 
 pub(crate) type V3 = [f64; 3];
 
+/// Asked between blocks of points; `true` ends the run with `scan.thk.cancelled`.
+pub type Cancel<'a> = &'a dyn Fn() -> bool;
+/// Points between two questions.
+const CHUNK: usize = 1 << 14;
+
 pub(crate) fn sub(a: &V3, b: &V3) -> V3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
@@ -210,14 +215,36 @@ impl<'a> SurfaceView<'a> {
         &self,
         selection: Option<&[bool]>,
         config: &BatchConfig,
-        cancel: &AtomicBool,
+        cancel: Cancel<'_>,
         out: &mut ThicknessFieldBuilder,
         measure: impl Fn(usize, &V3, &V3) -> Result<Outcome, ThkError> + Sync,
     ) -> Result<(), ThkError> {
         if selection.is_some_and(|s| s.len() != self.len()) {
             return Err(ThkError::BadRegion);
         }
-        let results = map_indexed(self.len(), Outcome::Excluded, config, cancel, |i| {
+        let mut start = 0;
+        while start < self.len() {
+            if cancel() {
+                return Err(ThkError::Cancelled);
+            }
+            let count = (self.len() - start).min(CHUNK);
+            self.chunk(start, count, selection, config, out, &measure)?;
+            start += count;
+        }
+        Ok(())
+    }
+
+    fn chunk(
+        &self,
+        start: usize,
+        count: usize,
+        selection: Option<&[bool]>,
+        config: &BatchConfig,
+        out: &mut ThicknessFieldBuilder,
+        measure: &(impl Fn(usize, &V3, &V3) -> Result<Outcome, ThkError> + Sync),
+    ) -> Result<(), ThkError> {
+        let results = map_indexed(count, Outcome::Excluded, config, &AtomicBool::new(false), |k| {
+            let i = start + k;
             if selection.is_some_and(|s| s.get(i) != Some(&true)) {
                 return Ok(Outcome::Excluded);
             }
@@ -234,7 +261,7 @@ impl<'a> SurfaceView<'a> {
             _ => ThkError::Surface("worker"),
         })?;
         for (i, r) in results.into_iter().enumerate() {
-            out.outcome(i, r)?;
+            out.outcome(start + i, r)?;
         }
         Ok(())
     }

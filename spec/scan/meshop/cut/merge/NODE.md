@@ -71,7 +71,7 @@ Outputs of PLANE AC-1 regenerated in the test; `mesh_open_cube` (shared), CC0.
 
 ## Open questions
 
-- None.
+- As built: a weld tolerance that would join whole stretches of the boundary (more than a million and 64 pairs per boundary vertex) fails `scan.mesh.weld_too_large`.
 
 ## Children
 

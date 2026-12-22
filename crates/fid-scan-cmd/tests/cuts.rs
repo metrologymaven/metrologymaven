@@ -110,8 +110,13 @@ fn a_box_clip_is_six_half_space_clips() {
     let t = [0.004, -0.003, 0.01];
     let half = [0.03, 0.02, 0.035];
     let numbers = |v: &[f64]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(",");
-    let transform = numbers(&[c, -s, 0., s, c, 0., 0., 0., 1., t[0], t[1], t[2]]);
-    let line = format!("mesh clip-box --mesh {} --transform {transform} --half-extents {}", id(1), numbers(&half));
+    let transform = numbers(&[c, -s, 0., s, c, 0., 0., 0., 1.]);
+    let line = format!(
+        "mesh clip-box --mesh {} --rotation {transform} --translation {} --half-extents {}",
+        id(1),
+        numbers(&t),
+        numbers(&half)
+    );
     let clipped = cli(&mut p, &line).unwrap().0[0];
     let mut last = id(1);
     for (k, column) in [[c, s, 0.], [-s, c, 0.], [0., 0., 1.]].iter().enumerate() {
@@ -220,4 +225,16 @@ fn a_defect_check_reports_and_journals_nothing() {
         assert!((num(&list(field(l, "point"))[0]) - 0.015).abs() < 0.003);
     }
     assert!(p.journal.is_empty());
+}
+
+#[test]
+fn a_weld_tolerance_as_large_as_the_part_is_refused() {
+    let mut p = start();
+    // Two open tubes with 3000 vertices on their rims.
+    for k in [2, 3] {
+        p.elements.insert(id(k), mesh(tube(1500, 1, 0.01, 1, [1.; 3], |_| Some(0.02 + 1e-4 * k as f64))));
+    }
+    let line = |w: &str| format!("mesh merge-meshes --meshes {} {} --weld {w}", id(2), id(3));
+    assert_eq!(cli(&mut p, &line("1m")).unwrap_err().code, "scan.mesh.weld_too_large");
+    assert!(cli(&mut p, &line("0.01mm")).is_ok());
 }

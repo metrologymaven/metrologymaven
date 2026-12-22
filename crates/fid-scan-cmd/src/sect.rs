@@ -272,6 +272,13 @@ fn frame_of(p: &Project, id: Uuid) -> Result<FrameRef> {
         _ => Err(Error::new("scan.sect.bad_source")),
     }
 }
+fn check(p: &Project) -> Result<()> {
+    if p.cancel.is_cancelled() {
+        Err(CutError::Cancelled.into())
+    } else {
+        Ok(())
+    }
+}
 fn digest_of(p: &Project, id: Uuid) -> Result<Digest> {
     Ok(p.elements.get(&id).ok_or_else(|| Error::new("scan.sect.bad_source"))?.digest())
 }
@@ -361,8 +368,21 @@ fn create(p: &Project, a: &Args, stream: Option<&mut dyn PointSource>) -> Result
         if matches!(p.elements.get(&id), Some(Element::Cloud(_))) {
             let thickness = a.num("slab_thickness").map_err(|_| CutError::BadThickness)?;
             slab_thickness = Some(thickness);
-            let found = with_points(p, id, stream, |s| Ok(slabs(s, &planes, thickness, &place, &|| false)?))?;
-            for (section, slab) in sections.iter_mut().zip(found) {
+            let cancel = || p.cancel.is_cancelled();
+            let found = with_points(p, id, stream, |s| Ok(slabs(s, &planes, thickness, &place, &cancel)?))?;
+            let cloud = p.cloud(id)?;
+            let known = cloud.sparse.is_some() || cloud.data.attributes().normal.is_some();
+            let normal = |i: u64| {
+                let n = match &cloud.sparse {
+                    Some(n) => n.vectors.get(i as usize).copied().flatten(),
+                    None => cloud.data.attributes().normal_at(i),
+                }?;
+                pose.as_ref().map_or(Some(n), |t| t.apply_dir(&n).ok())
+            };
+            for (section, mut slab) in sections.iter_mut().zip(found) {
+                if known {
+                    slab.set_normals(&section.plane, &normal);
+                }
                 section.actual = Some(Actual::Points(slab));
             }
         } else {
@@ -371,6 +391,7 @@ fn create(p: &Project, a: &Args, stream: Option<&mut dyn PointSource>) -> Result
             let cutter = Cutter::new(view.mesh(), &place, &|t| view.synthesized(t) == Some(true))?;
             skipped = cutter.skipped();
             for section in &mut sections {
+                check(p)?;
                 section.actual = Some(Actual::Curves(cutter.cut(&section.plane)?));
             }
         }
@@ -382,6 +403,7 @@ fn create(p: &Project, a: &Args, stream: Option<&mut dyn PointSource>) -> Result
         }
         let cutter = cutter?;
         for section in &mut sections {
+            check(p)?;
             section.nominal = Some(Nominal {
                 curves: cutter.cut(&section.plane)?,
                 construction: "mesh_nominal".into(),
@@ -473,7 +495,7 @@ fn compare(p: &Project, a: &Args) -> Result<Pending> {
         max_distance: a.num("max_distance")?,
         max_angle: if a.has("max_angle") { a.num("max_angle")? } else { WhiskParams::DEFAULT_MAX_ANGLE },
     };
-    let result = whisk::compare(&section.element, section.frame, &params, &|| false)?;
+    let result = whisk::compare(&section.element, section.frame, &params, &|| p.cancel.is_cancelled())?;
     let rows = result.planes.iter().map(|p| stats_row(&p.stats)).collect();
     let report = obj([("algorithm", text(whisk::ALGORITHM)), ("planes", CValue::Arr(rows))]);
     let outputs = vec![Element::SectionComparison { section: id, comparison: Box::new(result) }];
@@ -489,7 +511,8 @@ fn slice(p: &Project, a: &Args, stream: Option<&mut dyn PointSource>) -> Result<
     }
     let planes = planes(p, &definition, a)?;
     let thickness = a.num("thickness")?;
-    let found = with_points(p, id, stream, |s| Ok(slabs(s, &planes, thickness, &|q| Some(*q), &|| false)?))?;
+    let found =
+        with_points(p, id, stream, |s| Ok(slabs(s, &planes, thickness, &|q| Some(*q), &|| p.cancel.is_cancelled())?))?;
     let (cloud_digest, def_digest) = (cloud.digest(), def::digest(&definition));
     let mut rows = Vec::new();
     let mut outputs = Vec::new();

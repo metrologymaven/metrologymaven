@@ -185,7 +185,7 @@ fn what_does_not_converge_or_fit_makes_nothing() {
 
     let before = p.journal.clone();
     let mut fail = |line: String| cli(&mut p, &line).unwrap_err().code;
-    assert_eq!(fail(format!("{pair} --transform 1,0,0,0,0,1,0,0,0,0,2,0,0,0,0,1")), "geo.frame.not_rigid");
+    assert_eq!(fail(format!("{pair} --rotation 1,0,0,0,1,0,0,0,2")), "geo.frame.not_rigid");
     assert_eq!(fail(format!("{pair} --dof-locks tx,up")), "scan.cloud.invalid_parameter");
     assert_eq!(
         fail(format!("cloud register-pair --moving {} --fixed {}", id(1), id(1))),
@@ -200,7 +200,7 @@ fn what_does_not_converge_or_fit_makes_nothing() {
 
 /// Scans of two frames need a start pose, and partial normals are used and turned along.
 #[test]
-fn an_alignment_or_transform_maps_between_frames() {
+fn an_alignment_or_a_pose_maps_between_frames() {
     let scans = [wavy(0., 1), wavy(0.01, 2)];
     let off = motion([0., 0., 1.], 90f64.to_radians(), [0.; 3], [0.1, 0.2, 0.3]);
     let (mut p, truth) = project(&scans, off, 0.);
@@ -221,9 +221,9 @@ fn an_alignment_or_transform_maps_between_frames() {
     // A quarter turn back, 0.1 mm off.
     let back = motion([0., 0., -1.], 90f64.to_radians(), [0.; 3], [-0.2, 0.1, -0.3001]);
     let (r, t) = (back.r(), back.t());
-    let matrix: Vec<String> =
-        (0..3).flat_map(|i| [r[i][0], r[i][1], r[i][2], t[i]]).chain([0., 0., 0., 1.]).map(|v| v.to_string()).collect();
-    let mut placed = vec![cli(&mut p, &format!("{pair} --transform {}", matrix.join(","))).unwrap().0[0]];
+    let join = |v: &[f64]| v.iter().map(f64::to_string).collect::<Vec<_>>().join(",");
+    let start_at = format!("--rotation {} --translation {}", join(r.as_flattened()), join(&t));
+    let mut placed = vec![cli(&mut p, &format!("{pair} {start_at}")).unwrap().0[0]];
     let to_fixed = Element::Alignment { from: other, to: FRAME, pose: back };
     p.elements.insert(id(7), to_fixed.clone());
     p.elements.insert(id(8), Element::Alignment { from: FRAME, to: other, pose: back });

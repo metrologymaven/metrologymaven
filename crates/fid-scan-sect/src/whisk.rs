@@ -16,8 +16,10 @@
 //!   counts too. Its normal is the in-plane outward normal of the actual surface, which the angle
 //!   cutoff is tested against (the angle between the tangents is the same).
 //! - Slab points: the point nearest to the station among those within half the spacing of the
-//!   normal line and within the search distance along it (ties: lowest index). Points have no
-//!   tangent, so no angle is tested.
+//!   normal line and within the search distance along it (ties: lowest index). The angle cutoff is
+//!   tested against its in-plane normal, so that where the near side of a sheet is missing its far
+//!   side is `NO_MATCH`. Points without a normal are passed over. A slab without any normals fails
+//!   `scan.sect.no_normals`, unless the cutoff is pi and so excludes nothing.
 //!
 //! The value is that of the SCAN.CMP.DEV primitive with the station as the nominal, so a whisker
 //! means the same as a colour-map value: positive toward the material-outside side.
@@ -38,7 +40,7 @@ use fid_scan_cmp::{deviation, DevParams, DevResult, DevStatus, Method, NominalRe
 use fid_types::Digest;
 
 /// Most stations of one comparison.
-pub const MAX_STATIONS: usize = 10_000_000;
+pub const MAX_STATIONS: usize = 1_000_000;
 
 /// The algorithm ID of a section comparison.
 pub const ALGORITHM: &str = "scan.sect_compare.normal@1.0.0";
@@ -52,6 +54,8 @@ pub enum WhiskError {
     MissingNominal,
     /// A plane has no actual result.
     MissingActual,
+    /// The actual points have no normals to test the angle against.
+    NoNormals,
     InvalidParameter(&'static str),
     /// More than [`MAX_STATIONS`] stations.
     TooManyStations,
@@ -65,6 +69,7 @@ impl WhiskError {
         match self {
             WhiskError::MissingNominal => "scan.sect.missing_nominal",
             WhiskError::MissingActual => "scan.sect.missing_actual",
+            WhiskError::NoNormals => "scan.sect.no_normals",
             WhiskError::InvalidParameter(_) | WhiskError::TooManyStations => "scan.cmp.invalid_parameter",
             WhiskError::NonFinite => "scan.sect.non_finite",
             WhiskError::Deviation(_) => "scan.cmp.projection_failed",
@@ -77,6 +82,9 @@ impl std::fmt::Display for WhiskError {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             WhiskError::InvalidParameter(name) => write!(out, "{}: {name}", self.code()),
+            WhiskError::NoNormals => {
+                write!(out, "{}: the cloud has no normals; a max_angle of 180 degrees tests none", self.code())
+            }
             WhiskError::TooManyStations => write!(out, "{}: spacing gives too many stations", self.code()),
             WhiskError::Deviation(detail) => write!(out, "{}: {detail}", self.code()),
             _ => out.write_str(self.code()),
@@ -200,13 +208,24 @@ pub fn compare(
     params.check()?;
     let mut planes = Vec::with_capacity(section.planes.len());
     let mut left = MAX_STATIONS;
+    // Everything that can be refused is, before any station is measured.
+    let mut expected = 0.0;
     for p in &section.planes {
-        if p.nominal.is_none() {
-            return Err(WhiskError::MissingNominal);
+        let nominal = p.nominal.as_ref().ok_or(WhiskError::MissingNominal)?;
+        match p.actual.as_ref().ok_or(WhiskError::MissingActual)? {
+            Actual::Points(s) if s.normals.is_none() && params.max_angle < core::f64::consts::PI => {
+                return Err(WhiskError::NoNormals);
+            }
+            _ => {}
         }
-        if p.actual.is_none() {
-            return Err(WhiskError::MissingActual);
+        for c in &nominal.curves {
+            for (a, b) in (0..c.normals.len()).filter_map(|i| c.segment(i)) {
+                expected += red::norm2(&sub(&b, &a)).map_err(|_| WhiskError::NonFinite)? / params.spacing;
+            }
         }
+    }
+    if !expected.is_finite() || expected > MAX_STATIONS as f64 {
+        return Err(WhiskError::TooManyStations);
     }
     for p in &section.planes {
         let stations = plane_stations(p, frame, params, &mut left, cancel)?;
@@ -247,7 +266,7 @@ fn plane_stations(
     let nominal = p.nominal.as_ref().ok_or(WhiskError::MissingNominal)?;
     let target = match p.actual.as_ref().ok_or(WhiskError::MissingActual)? {
         Actual::Curves(c) => Target::Curves(boxes(c)),
-        Actual::Points(s) => Target::Points(s, &p.frame),
+        Actual::Points(s) => Target::Points(Grid::new(s, &p.frame, params)),
     };
     let dev = DevParams { method: Method::Normal, max_distance: params.max_distance, max_angle: params.max_angle };
     let mut out = Vec::new();
@@ -270,6 +289,9 @@ fn plane_stations(
                     break;
                 }
                 *left = left.checked_sub(1).ok_or(WhiskError::TooManyStations)?;
+                if k % 256 == 255 && cancel() {
+                    return Err(WhiskError::Cancelled);
+                }
                 let t = if len > 0.0 { (arc - start) / len } else { 0.0 };
                 let position = along(&a, t, &along_ab);
                 let value = match normal {
@@ -309,7 +331,7 @@ struct Run<'a> {
 
 enum Target<'a> {
     Curves(Vec<Run<'a>>),
-    Points(&'a Slab, &'a Frame2d),
+    Points(Grid<'a>),
 }
 
 fn boxes(curves: &[Curve]) -> Vec<Run<'_>> {
@@ -350,7 +372,7 @@ fn measure(
     let tangent = cross(plane, normal);
     let found = match target {
         Target::Curves(runs) => nearest_crossing(runs, at, normal, &tangent, params.max_distance),
-        Target::Points(slab, frame) => nearest_point(slab, frame, at, normal, &tangent, params).map(|p| (p, None)),
+        Target::Points(grid) => grid.nearest(at, normal, &tangent, params),
     };
     let Some((point, actual_normal)) = found else { return Ok(None) };
     // An actual segment without a normal cannot pass an angle test.
@@ -399,22 +421,58 @@ fn nearest_crossing(runs: &[Run<'_>], at: &V3, n: &V3, t: &V3, reach: f64) -> Op
     best.map(|(_, p, n)| (p, Some(n)))
 }
 
-fn nearest_point(slab: &Slab, frame: &Frame2d, at: &V3, n: &V3, t: &V3, params: &WhiskParams) -> Option<V3> {
-    let flat = |v: &V3| [dot(v, &frame.x), dot(v, &frame.y)];
-    let (s, n, t) = (frame.to_2d(at), flat(n), flat(t));
-    let half = params.spacing / 2.0;
-    let mut best: Option<(f64, [f64; 2])> = None;
-    for p in &slab.points {
-        let d = [p[0] - s[0], p[1] - s[1]];
-        let across = d[0] * t[0] + d[1] * t[1];
-        let out = d[0] * n[0] + d[1] * n[1];
-        if across.abs() > half || out.abs() > params.max_distance {
-            continue;
-        }
-        let r = d[0] * d[0] + d[1] * d[1];
-        if best.as_ref().is_none_or(|b| r < b.0) {
-            best = Some((r, *p));
-        }
+/// The slab points in square cells as wide as a station can see.
+struct Grid<'a> {
+    slab: &'a Slab,
+    frame: &'a Frame2d,
+    reach: f64,
+    /// Cell and point, sorted.
+    cells: Vec<([i64; 2], usize)>,
+}
+
+impl<'a> Grid<'a> {
+    fn new(slab: &'a Slab, frame: &'a Frame2d, params: &WhiskParams) -> Grid<'a> {
+        // At least the diagonal of what a station sees, with room for rounding.
+        let reach = 1.01 * (params.spacing / 2.0 + params.max_distance);
+        let mut cells: Vec<_> = slab.points.iter().map(|p| cell(p, reach)).zip(0..).collect();
+        cells.sort_unstable();
+        Grid { slab, frame, reach, cells }
     }
-    best.map(|(_, p)| frame.to_3d(p))
+
+    /// The point a station measures and its normal, which is `None` if the slab has none.
+    fn nearest(&self, at: &V3, n: &V3, t: &V3, params: &WhiskParams) -> Option<(V3, Option<V3>)> {
+        let flat = |v: &V3| [dot(v, &self.frame.x), dot(v, &self.frame.y)];
+        let (s, n, t) = (self.frame.to_2d(at), flat(n), flat(t));
+        let half = params.spacing / 2.0;
+        let [x, y] = cell(&s, self.reach);
+        let mut best: Option<(f64, usize)> = None;
+        for column in x.saturating_sub(1)..=x.saturating_add(1) {
+            let (low, high) = ([column, y.saturating_sub(1)], [column, y.saturating_add(1)]);
+            let first = self.cells.partition_point(|c| c.0 < low);
+            for &(_, i) in self.cells.iter().skip(first).take_while(|c| c.0 <= high) {
+                let p = self.slab.points.get(i)?;
+                let d = [p[0] - s[0], p[1] - s[1]];
+                let across = d[0] * t[0] + d[1] * t[1];
+                let out = d[0] * n[0] + d[1] * n[1];
+                if across.abs() > half || out.abs() > params.max_distance || self.normal(i) == Some([0.0; 3]) {
+                    continue;
+                }
+                let r = d[0] * d[0] + d[1] * d[1];
+                if best.is_none_or(|b| r < b.0 || (r == b.0 && i < b.1)) {
+                    best = Some((r, i));
+                }
+            }
+        }
+        let (_, i) = best?;
+        Some((self.frame.to_3d(*self.slab.points.get(i)?), self.normal(i)))
+    }
+
+    fn normal(&self, i: usize) -> Option<V3> {
+        self.slab.normals.as_ref()?.get(i).copied()
+    }
+}
+
+/// The cast saturates, which only makes the outermost cells larger.
+fn cell(p: &[f64; 2], size: f64) -> [i64; 2] {
+    p.map(|v| (v / size).floor() as i64)
 }

@@ -1,8 +1,8 @@
 //! Plane and curve cuts, clips and merges of meshes (spec nodes `SCAN.MESHOP.CUT.PLANE`, `CURVE` and
 //! `MERGE`).
 //!
-//! An oriented box is `--transform` with twelve numbers, the three rows of the rotation and then the
-//! translation in metres, and `--half-extents`; its centre is the origin of that transform.
+//! An oriented box is `--rotation`, nine numbers by row, `--translation`, its centre in metres, and
+//! `--half-extents`.
 use super::*;
 use fid_scan_mesh::{
     cut::{
@@ -32,7 +32,8 @@ pub const SPECS: &[Spec] = &[
             ("mesh", "id"),
             ("min?", "numbers"),
             ("max?", "numbers"),
-            ("transform?", "numbers"),
+            ("rotation?", "numbers"),
+            ("translation?", "numbers"),
             ("half_extents?", "numbers"),
         ],
     },
@@ -74,13 +75,14 @@ fn made(inputs: Vec<Uuid>, outputs: Vec<MeshOpOutput>) -> Pending {
 }
 
 fn bounds(a: &Args) -> Result<CutBox> {
-    let given = ["min", "max", "transform", "half_extents"].map(|k| a.has(k));
+    let given = ["min", "max", "rotation", "translation", "half_extents"].map(|k| a.has(k));
     match given {
-        [true, true, false, false] => Ok(CutBox::aligned(three(a, "min")?, three(a, "max")?)?),
-        [false, false, true, true] => {
-            let t: [f64; 12] = a.numbers("transform")?.try_into().map_err(|_| invalid())?;
+        [true, true, false, false, false] => Ok(CutBox::aligned(three(a, "min")?, three(a, "max")?)?),
+        [false, false, true, true, true] => {
+            let t: [f64; 9] = a.numbers("rotation")?.try_into().map_err(|_| invalid())?;
             let row = |k: usize| [t[3 * k], t[3 * k + 1], t[3 * k + 2]];
-            let rigid = fid_geo_frame::Rigid::new([row(0), row(1), row(2)], row(3)).map_err(|_| invalid())?;
+            let rigid =
+                fid_geo_frame::Rigid::new([row(0), row(1), row(2)], three(a, "translation")?).map_err(|_| invalid())?;
             let half = three(a, "half_extents")?;
             Ok(CutBox::oriented(rigid.r(), rigid.t(), half.map(|h| 0. - h), half)?)
         }

@@ -92,7 +92,7 @@ fn quantity(name: &str) -> CValue {
         | "mu"
         | "normal"
         | "direction"
-        | "transform" => ("dimensionless", "1"),
+        | "rotation" => ("dimensionless", "1"),
         _ => ("length", "m"),
     };
     obj([("type", text("number")), ("x-quantity", text(kind)), ("x-unit", text(unit))])

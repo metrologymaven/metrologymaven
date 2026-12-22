@@ -78,6 +78,8 @@ The alternative wall-thickness definition: at each surface point, the diameter o
 ## Open questions
 
 - As built: REQ-004 is read as leaving out every triangle that touches the start vertex: the facets of a curved surface cut into any ball at their common vertex, so with them no curved wall would have a thickness. A first ball that is already empty is `NO_MATCH`, as the thickness is not known to be within the maximum.
+- As built: on a sharp edge no ball fits, and one cell from it the ball shows only the cell size; both are `NO_MATCH` (the rules are in the module documentation of `sphere`). Further in, a point at distance d from an edge has thickness 2d by REQ-001 as soon as that is below the wall thickness, so the minimum of a whole part is not its thinnest wall. AC-1 therefore holds at points that are also 3 mm from the outer rim of the plate; its text names only the steps.
+- As built: `max_angle` and `corridor` are refused with this method.
 
 ## Children
 

@@ -454,6 +454,8 @@ impl Projection<'_> {
     fn apply(&mut self, command: &str, params: &V, publish: bool, manifest: Option<&V>) -> Result<V, HandlerError> {
         self.poll()?;
         self.imported(params)?;
+        let asked = self.cancel.clone();
+        self.project.cancel = fid_scan_cmd::Cancel::when(move || asked.is_cancelled());
         let name = command.strip_suffix("@1").ok_or_else(invalid)?;
         let tool = name.replace('.', "_");
         let raw = encoded(params)?;

@@ -65,8 +65,12 @@ impl Plan {
             let rim: Vec<[f64; 3]> = boundary.iter().filter_map(|&v| points.get(v).copied()).collect();
             let buffer = PointBuffer::from_points(&rim);
             let tree = PointTree::build(&buffer, 1).map_err(|_| BAD)?;
+            // A tolerance that joins whole stretches of the boundary would take quadratic time.
+            let mut left = 1_000_000 + 64 * rim.len();
             for (&v, &p) in boundary.iter().zip(&rim) {
-                for near in tree.radius(&buffer, p, weld).map_err(|_| BAD)? {
+                let near = tree.radius(&buffer, p, weld).map_err(|_| BAD)?;
+                left = left.checked_sub(near.len()).ok_or(MeshOpError::Op { code: "scan.mesh.weld_too_large" })?;
+                for near in near {
                     let other = *boundary.get(near.index as usize).ok_or(BAD)?;
                     if other < v && near.dist2 < weld * weld {
                         let (a, b) = (find(&mut root, v), find(&mut root, other));

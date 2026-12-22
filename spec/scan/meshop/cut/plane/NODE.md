@@ -78,6 +78,7 @@ Splits a mesh exactly along a plane, keeping one side, the other, or both as sep
 
 - Exact-sign predicates without FMA are assumed to come from `KRN.NUM` (`fid_num::pred`), but `KRN.NUM` has no predicates child yet; today the only implementation is inside `KRN.MZ.VOR`. A KRN.NUM owner should add one (shared with `SCAN.MESHOP.REPAIR` and `SCAN.POLY.SURF`).
 - As built: `fid_num::pred` does not exist yet, so the exact side of a vertex is a rounded value with an error bound and, below it, an error-free expansion in `cut::plane`. A new vertex takes the channels of the endpoint nearer to it, and a triangle lying in the plane goes to the positive part.
+- As built: an oriented box is given by `rotation` (nine numbers by row), `translation` (its centre in metres) and `half_extents`, so that every parameter has one unit.
 
 ## Children
 

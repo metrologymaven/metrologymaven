@@ -9,7 +9,6 @@ use fid_scan_thk::{
     stats, Definition, Limits, SurfaceView, ThicknessField, ThicknessFieldBuilder, ThicknessProvenance, WallParams,
 };
 use std::collections::BTreeMap;
-use std::sync::atomic::AtomicBool;
 
 const F: FrameRef = FrameRef::from_bytes([1; 16]);
 
@@ -20,7 +19,7 @@ fn measure(s: &SurfaceView<'_>, d: Definition, params: &WallParams, threads: usi
     let mut out = ThicknessFieldBuilder::new(s.len(), provenance(d));
     let config = BatchConfig { threads, ..BatchConfig::default() };
     let method = if d == Definition::Ray { ray_thickness } else { sphere_thickness };
-    method(s, params, None, &config, &AtomicBool::new(false), &mut out).unwrap();
+    method(s, params, None, &config, &|| false, &mut out).unwrap();
     out.finish().unwrap()
 }
 
@@ -192,4 +191,123 @@ fn the_builder_refuses_bad_values_and_incomplete_fields() {
     assert_eq!((s.below, s.within, s.above, s.no_match, s.excluded), (0, 1, 0, 1, 1));
     assert_eq!(Limits::new(1., 0.).unwrap_err().code(), "scan.thk.bad_limits");
     assert_eq!(stats(&f, &Limits::new(0., 1.).unwrap(), Some(&[true])).unwrap_err().code(), "geo.selection.stale");
+}
+
+/// A 6 by 5 by 3 mm block in square cells of `h` mm on all six faces, turned by `r`. With `apart` every
+/// face has its own vertices, moved out by one unit in the last place.
+fn block(h: f64, r: [[f64; 3]; 3], apart: bool) -> (Mesh, Vec<[f64; 3]>) {
+    let size = [6., 5., 3.];
+    let (mut points, mut triangles) = (Vec::new(), Vec::new());
+    let mut seen = BTreeMap::new();
+    for axis in 0..3 {
+        let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+        let (nu, nv) = ((size[u] / h).round() as usize, (size[v] / h).round() as usize);
+        for side in [0., 1.] {
+            let mut at = |i: usize, j: usize| {
+                let mut q = [0.; 3];
+                q[axis] = side * size[axis];
+                q[u] = i as f64 * h;
+                q[v] = j as f64 * h;
+                let key = (if apart { 2 * axis + side as usize } else { 0 }, q.map(|x| (x * 1e6).round() as i64));
+                *seen.entry(key).or_insert_with(|| {
+                    points.push(q);
+                    points.len() as u64 - 1
+                })
+            };
+            for i in 0..nu {
+                for j in 0..nv {
+                    let c = [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)];
+                    let c = if side > 0. { c } else { [c[0], c[3], c[2], c[1]] };
+                    triangles.extend([[c[0], c[1], c[2]], [c[0], c[2], c[3]]]);
+                }
+            }
+        }
+    }
+    let turned: Vec<[f64; 3]> = points
+        .iter()
+        .enumerate()
+        .map(|(k, q)| {
+            let p = r.map(|row| 1e-3 * (row[0] * q[0] + row[1] * q[1] + row[2] * q[2]));
+            if apart && k % 2 == 1 {
+                p.map(f64::next_up)
+            } else {
+                p
+            }
+        })
+        .collect();
+    (Mesh::from_points(F, &turned, &triangles).unwrap(), points)
+}
+
+/// In a block the largest ball at a point of a face is known everywhere: it reaches the opposite face or
+/// the nearest side. On a rim there is none, and one cell from it only the cell size shows.
+#[test]
+fn no_ball_reports_the_mesh_size_at_a_sharp_edge() {
+    let size = [6., 5., 3.];
+    let (s, c) = (40. / 41., 9. / 41.);
+    let turned = [[c, -s, 0.], [0.6 * s, 0.6 * c, -0.8], [0.8 * s, 0.8 * c, 0.6]];
+    let straight = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+    for (h, r, apart) in [
+        (1., straight, false),
+        (0.5, straight, false),
+        (0.2, straight, false),
+        (0.5, turned, false),
+        (0.2, turned, false),
+        (0.5, straight, true),
+        (0.2, turned, true),
+    ] {
+        let (mesh, local) = block(h, r, apart);
+        let surface = SurfaceView::mesh(&mesh, &|_| false).unwrap();
+        let field = measure(&surface, Definition::Sphere, &WallParams::new(0.02), 4);
+        let (mut walls, mut rims) = (0, 0);
+        for (i, q) in local.iter().enumerate() {
+            let gap: Vec<f64> = (0..3).map(|k| q[k].min(size[k] - q[k])).collect();
+            let on: Vec<usize> = (0..3).filter(|&k| gap[k] < 1e-9).collect();
+            let side = (0..3).filter(|k| !on.contains(k)).map(|k| gap[k]).fold(f64::INFINITY, f64::min);
+            if on.len() > 1 || side < 1.01 * h && 2. * side < size[on[0]] {
+                rims += 1;
+                assert_eq!(field.status(i), Some(DevStatus::NoMatch), "{h} {q:?} {:?}", field.value(i));
+            } else {
+                walls += 1;
+                let want = 1e-3 * size[on[0]].min(2. * side);
+                assert!((field.value(i).unwrap() - want).abs() < 1e-9, "{h} {q:?} {:?} {want}", field.value(i));
+            }
+        }
+        assert!(walls > 10 && rims > 50, "{walls} {rims}");
+    }
+}
+
+/// The far side of a wedge meets the ray at 30 degrees.
+#[test]
+fn a_ray_that_meets_a_surface_too_obliquely_has_no_thickness() {
+    let (n, slope) = (10u64, 30f64.to_radians().tan());
+    let (mut points, mut triangles) = (Vec::new(), Vec::new());
+    for up in [true, false] {
+        let first = points.len() as u64;
+        for i in 0..=n {
+            for j in 0..=n {
+                let (x, y) = (0.001 * i as f64, 0.001 * j as f64);
+                points.push([x, y, if up { 0. } else { -0.002 - slope * x }]);
+            }
+        }
+        for i in 0..n {
+            for j in 0..n {
+                let a = first + i * (n + 1) + j;
+                let c = [a, a + n + 1, a + n + 2, a + 1];
+                let c = if up { c } else { [c[0], c[3], c[2], c[1]] };
+                triangles.extend([[c[0], c[1], c[2]], [c[0], c[2], c[3]]]);
+            }
+        }
+    }
+    let mesh = Mesh::from_points(F, &points, &triangles).unwrap();
+    let s = SurfaceView::mesh(&mesh, &|_| false).unwrap();
+    for (degrees, valid) in [(29f64, false), (31., true)] {
+        let params = WallParams { max_angle: degrees.to_radians(), ..WallParams::new(0.05) };
+        let field = measure(&s, Definition::Ray, &params, 1);
+        for (i, p) in points.iter().enumerate().take(((n + 1) * (n + 1)) as usize) {
+            match field.value(i) {
+                Some(t) => assert!(valid && (t - 0.002 - slope * p[0]).abs() < 1e-12),
+                None => assert!(!valid, "{p:?}"),
+            }
+        }
+    }
 }

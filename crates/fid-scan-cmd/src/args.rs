@@ -125,6 +125,7 @@ pub fn quantity(key: &str, s: &str) -> Result<f64> {
         key,
         "resolution"
             | "cell"
+            | "translation"
             | "polyline"
             | "search"
             | "slab_half_width"
