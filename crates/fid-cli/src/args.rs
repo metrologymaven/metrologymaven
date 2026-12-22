@@ -227,7 +227,7 @@ fn is_invisible(c: char) -> bool {
 /// the unit that the user has set, because the same script must mean the same for everyone.
 pub(crate) fn without_unit(value: &str, kind: &str) -> Result<&'static str, String> {
     let Some((_, unit, proposed)) = ZERO.iter().find(|(k, ..)| *k == kind) else { return Err(String::new()) };
-    // Whatever the exponent is.
+    // Whatever the exponent is. The bus has its own limits for that.
     let digits = value.split(['e', 'E']).next().unwrap_or_default();
     if digits.contains('0') && !digits.contains(|c: char| ('1'..='9').contains(&c)) {
         return Ok(unit);

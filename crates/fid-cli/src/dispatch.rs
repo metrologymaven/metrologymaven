@@ -30,7 +30,7 @@
 //! on-behalf-of or session field anywhere (REQ-009). The visibility filter is a convenience,
 //! not a security control: the bus enforces, and DISPATCH never relaxes a bus refusal.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::Write;
 use std::time::Duration;
@@ -600,7 +600,6 @@ fn map_flags(
             values.insert(spec.property.clone(), value);
         }
     }
-    crate::written::check(id.as_str(), &mut values).map_err(|why| usage_box(id, why))?;
     Ok((reserved, values))
 }
 
@@ -661,6 +660,7 @@ pub fn prepare(
             values.insert("project".to_string(), CValue::Str(handle));
         }
     }
+    let typed: BTreeSet<String> = values.keys().cloned().collect();
     if let Some(source) = &reserved.params {
         let doc = match parser.read_params(source) {
             Ok(d) => d,
@@ -673,6 +673,10 @@ pub fn prepare(
             }
             values.entry(k).or_insert(v);
         }
+    }
+    // Only what was typed: a number in the document is in the units of the schema.
+    if let Err(why) = crate::written::check(command_id.as_str(), &typed, &mut values) {
+        return refused(usage(&command_id, why));
     }
     let params = CValue::Obj(values);
     // 4. Raw-path check, then the required check.

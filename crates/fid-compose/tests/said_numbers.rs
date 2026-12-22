@@ -4,6 +4,8 @@
 //! schema says only "an object" or "a list": what is in it is shown as it is, in SI and without a unit.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod common;
+
 use fid_canon::{parse, CValue};
 use fid_compose::workspace_defs;
 use std::collections::BTreeSet;
@@ -33,7 +35,7 @@ const OPEN: &[(&str, &str, &str)] = &[
     ("project.list_stages", ".stages[].metadata", "what a user wrote"),
     ("geo.describe_selection", ".query", "the query as it was given, with its units"),
     ("view.show_proposal", "", "what an agent wrote, marked as such"),
-    ("project.show_value", ".value", "a kind of value that has no branch of its own yet"),
+    ("project.show_value", "", "a stored value; show_value.rs compares it with the command that made it"),
     ("settings.", "", "the value of a setting, which its declaration describes"),
 ];
 
@@ -56,19 +58,18 @@ fn says(schema: &CValue, ty: &str) -> bool {
 /// The paths in `root` at which a schema accepts any object, any list or anything.
 fn unsaid(root: &CValue) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
-    let mut open = vec![(root, String::new())];
+    let mut open = vec![(root, String::new(), Vec::<&str>::new())];
     let mut seen: BTreeSet<(usize, String)> = BTreeSet::new();
-    let mut followed: BTreeSet<(String, String)> = BTreeSet::new();
-    while let Some((schema, path)) = open.pop() {
+    while let Some((schema, path, inside)) = open.pop() {
         if !seen.insert((std::ptr::from_ref(schema) as usize, path.clone())) {
             continue;
         }
         if let Some(CValue::Str(at)) = member(schema, "$ref") {
-            // A schema that holds itself is walked once in a place, at any depth.
-            let short = path.split('.').next_back().unwrap_or_default().to_string();
-            if followed.insert((at.clone(), short)) {
+            // A schema that holds itself has nothing new in its inner places.
+            if !inside.contains(&at.as_str()) {
                 let target = at.trim_start_matches(['#', '/']).split('/').filter(|s| !s.is_empty());
-                open.push((target.fold(root, |v, key| member(v, key).unwrap()), path));
+                let inside = [&inside[..], &[at.as_str()]].concat();
+                open.push((target.fold(root, |v, key| member(v, key).unwrap()), path, inside));
             }
             continue;
         }
@@ -78,22 +79,26 @@ fn unsaid(root: &CValue) -> BTreeSet<String> {
             // A branch may only say what is required of the object around it.
             for branch in branches.iter().filter(|b| member(b, "required").is_none() || member(b, "type").is_some()) {
                 described = true;
-                open.push((branch, path.clone()));
+                open.push((branch, path.clone(), inside.clone()));
             }
         }
         if let Some(CValue::Obj(members)) = member(schema, "properties") {
             described |= !members.is_empty();
-            open.extend(members.iter().map(|(k, v)| (v, format!("{path}.{k}"))));
+            // What else is in it, is not said.
+            if !members.is_empty() && says(schema, "object") && member(schema, "additionalProperties").is_none() {
+                found.insert(format!("{path}.?"));
+            }
+            open.extend(members.iter().map(|(k, v)| (v, format!("{path}.{k}"), inside.clone())));
         }
         for (key, step) in [("items", "[]"), ("additionalProperties", ".*"), ("prefixItems", "[]")] {
             match member(schema, key) {
                 Some(CValue::Arr(all)) => {
                     described = true;
-                    open.extend(all.iter().map(|v| (v, format!("{path}{step}"))));
+                    open.extend(all.iter().map(|v| (v, format!("{path}{step}"), inside.clone())));
                 }
                 Some(one @ CValue::Obj(_)) => {
                     described = true;
-                    open.push((one, format!("{path}{step}")));
+                    open.push((one, format!("{path}{step}"), inside.clone()));
                 }
                 // An object that may have no member at all says so.
                 Some(CValue::Bool(false)) => described = true,
@@ -147,6 +152,61 @@ fn ac1_a_place_without_a_description_is_found() {
         "c":{"anyOf":[{"type":"null"},{"type":"object"}]},"d":{"$ref":"#/$defs/d"},"e":{},"t":{"$ref":"#/$defs/t"},
         "n":{"type":"number"},"m":{"type":"object","additionalProperties":{"type":"integer"}},
         "o":{"type":"object","additionalProperties":{"type":"object"}},"u":{"type":"object","x-untrusted":true},
-        "z":{"type":"object","additionalProperties":false}}}"##;
-    assert_eq!(found(nested), [".a", ".b[]", ".c", ".d", ".e", ".o.*"]);
+        "z":{"type":"object","additionalProperties":false}},"additionalProperties":false}"##;
+    assert_eq!(found(nested), [".a", ".b[]", ".c", ".d", ".e", ".o.*", ".t.?"]);
+}
+
+/// AC-3: the results of the constructions are what their schemas say, and nothing else is.
+#[test]
+fn ac3_the_results_of_constructions_are_closed() {
+    use common::{conforms, new_project, obj, plain_host, roots, send, temp_dir, tracker};
+    use fid_bus_api::PortKind;
+    use fid_compose::{inspection::Inputs, Composition, InProcessHost, ProjectRef};
+    use fid_construct::auto_face::PointsView;
+    use fid_construct::contract::{ElementGeom, ElementId};
+    use fid_store::OpenMode;
+    let base = temp_dir("said-set");
+    new_project(&base);
+    let ids = [1, 2].map(|i| ElementId::from_bytes([i; 16]).unwrap());
+    let mut inputs = Inputs::default();
+    let points: &'static [f64] = &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    for id in ids {
+        inputs.geometry.elements.insert(id, ElementGeom::Points(PointsView::new(points, None).unwrap()));
+    }
+    let composition = Composition::workspace().unwrap().with_inspection(inputs);
+    let mut host =
+        InProcessHost::with_host(plain_host(), PortKind::Cli, roots("work", "export", &base), composition).unwrap();
+    host.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+    let members = CValue::Arr(ids.iter().map(|id| CValue::Str(id.to_text())).collect());
+    let made = send(&mut tracker(host.into_transport()), "construct.make_set@1", obj(&[("inputs", members)]));
+    let result = made.result.unwrap_or_else(|| panic!("{:?}", made.error));
+    for def in workspace_defs().unwrap() {
+        if !matches!(
+            def.id.as_str(),
+            "construct.make_set" | "construct.create_system_element" | "construct.auto_from_cad"
+        ) {
+            continue;
+        }
+        assert!(conforms(&def.result_schema, &result), "{}: {result:?}", def.id);
+        let CValue::Obj(mut more) = result.clone() else { panic!() };
+        let Some(CValue::Obj(inner)) = more.get_mut("result") else { panic!() };
+        inner.insert("radius".to_string(), CValue::Num(0.01));
+        assert!(!conforms(&def.result_schema, &CValue::Obj(more)), "{}", def.id);
+    }
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+/// AC-4: the gap in the report on a body is a length for a person. That the command gives such a report,
+/// is tested in `fid-geo-cmd` (`geometry_bus.rs`).
+#[test]
+fn ac4_a_gap_is_read_in_the_unit_of_the_user() {
+    let defs = workspace_defs().unwrap();
+    let schema = &defs.iter().find(|d| d.id == "geo.validate_body").unwrap().result_schema;
+    let report = br##"{"defects":[{"gap_m":0.0254,"kind":"OpenLoop","loop":"#1"}],"tolerance_m":0.0000254,"truncated":0,"unchecked":[]}"##;
+    let report = parse(report).unwrap();
+    assert!(common::conforms(schema, &report));
+    let inches = fid_cli::units::Units { length: fid_num::fmt::Unit::In, ..Default::default() };
+    let read = fid_cli::units::readable(&report, Some(schema), inches);
+    let want = br##"{"defects":[{"gap":"1 in","kind":"OpenLoop","loop":"#1"}],"tolerance":"0.001 in","truncated":0,"unchecked":[]}"##;
+    assert_eq!(read, parse(want).unwrap());
 }

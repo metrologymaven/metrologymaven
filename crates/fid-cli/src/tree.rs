@@ -489,7 +489,9 @@ impl CliTree {
                     out.push_str(&format!("    {} ({meta}; only through --params)\n", p.name));
                 }
             }
-            if typed {
+            if major.command_id.as_str() == "align.set_matrix@1" {
+                out.push_str("\nA translation needs --length-unit, such as mm or in, unless it is zero.\n");
+            } else if typed {
                 out.push_str(
                     "\nA length, area or angle needs its unit, such as 0.1mm or 0.1in, 0.1m2, 0.1deg or 0.1rad; only 0\nmay stand alone. In JSON, as in --params, it is a number in SI: m, m2 or rad.\n",
                 );

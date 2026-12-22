@@ -125,10 +125,12 @@ fn what_is_written_as_a_text_needs_the_unit_too() {
     for (id, name, kind) in WRITTEN {
         let (command, major) = majors().find(|(_, m)| m.command_id.as_str() == id).unwrap();
         assert!(major.params.iter().any(|p| p.name == name), "{id} {name}");
-        assert!(tree.render_command_help(command, major).contains("0.1mm or 0.1in"), "{id}");
+        let help = tree.render_command_help(command, major);
         if id == "align.set_matrix@1" {
+            assert!(help.contains("needs --length-unit"), "{help}");
             continue;
         }
+        assert!(help.contains("0.1mm or 0.1in"), "{id}");
         let run = |raw: &str| {
             let mut argv: Vec<String> = command.path.iter().skip(1).cloned().collect();
             argv.push(format!("--{}={raw}", name.replace('_', "-")));
@@ -142,8 +144,16 @@ fn what_is_written_as_a_text_needs_the_unit_too() {
         assert!(why.contains(".5") && why.contains("such as"), "{id} {name}: {why}");
     }
     // Names that mean a length, an area or an angle, and what these are here instead.
-    const OTHER: [(&str, &str, &str); 6] = [
-        ("align.set_matrix@1", "translation", "refused without --length-unit by the command itself"),
+    const OTHER: [(&str, &str, &str); 10] = [
+        (
+            "report.enter_reading@1",
+            "value",
+            "the kind is that of the characteristic; the command refuses a bare number",
+        ),
+        ("settings.set_admin_value@1", "value", "JSON"),
+        ("settings.set_value@1", "value", "JSON"),
+        ("unc.derive_instrument_model@1", "values", "a file"),
+        ("report.enter_series_reading@1", "values", "as in report.enter_reading"),
         ("compare.surface_cad@1", "nominal", "an element"),
         ("compare.surface_cad@1", "nominal_selection", "a selection"),
         ("compare.surface_preview@1", "nominal", "an element"),
@@ -152,7 +162,7 @@ fn what_is_written_as_a_text_needs_the_unit_too() {
     ];
     let words = ["radius", "toler", "distance", "area", "width", "height", "margin", "length", "gap", "spacing"];
     let more = ["deviation", "nominal", "transl", "depth", "thick", "header", "footer", "offset", "matrix", "merge_"];
-    let short = ["x", "y", "z", "w", "h", "dx", "dy", "dw", "dh", "angle"];
+    let short = ["x", "y", "z", "w", "h", "dx", "dy", "dw", "dh", "angle", "value", "values"];
     for (_, major) in majors() {
         let id = major.command_id.as_str();
         for p in &major.params {
@@ -190,4 +200,39 @@ fn what_else_was_taken_without_a_unit() {
     assert!(relate("plane_plane_angle", "90").unwrap().contains("Say the unit: 90deg or 90rad"));
     assert!(relate("point_point", "9").unwrap().contains("Say the unit: 9mm or 9in"));
     assert_eq!(relate("point_point", "0"), None);
+    assert!(relate("point_point", "1e1").unwrap().contains("Write it as 0.1mm"));
+    let motion = ["align", "set-matrix", "--form", "trs", "--direction", "data_to_reference"];
+    let turn = r#"{"kind":"quaternion","w":1,"x":0,"y":0,"z":0}"#;
+    let trs = |by: &str| said(&tree, &[&motion[..], &["--rotation", turn, "--translation", by]].concat());
+    assert_eq!(trs("0,0,0"), None);
+    assert!(trs("0,5,0").unwrap().contains("Say the unit: --length-unit mm"));
+    // A length with a unit of its own would be read a second time in the unit beside it.
+    let nested = |more: &[&str]| {
+        let start = ["align", "create-frame", "--name", "a", "--mode", "nested", "--translate", "10mm"];
+        said(&tree, &[&start[..], &["--translate", "0", "--translate", "0"], more].concat())
+    };
+    assert_eq!(nested(&[]), None);
+    assert!(nested(&["--unit", "mm"]).unwrap().contains("has its own unit"));
+
+    // What goes with a typed value may stand in the document.
+    let with = |document: &str, argv: &[&str]| {
+        let argv: Vec<String> = argv.iter().chain(&["--params", "-"]).map(|a| (*a).to_string()).collect();
+        let mut stdin = document.as_bytes();
+        let mut args = Args { stdin: &mut stdin, handles: &mut NoFiles };
+        match prepare(&tree, PrincipalKind::Script, &argv, &mut args, &PreSend) {
+            Prepared::Send { invocation, .. } => {
+                let bytes = fid_canon::to_canonical_bytes(&invocation.params).unwrap();
+                Ok(String::from_utf8(bytes).unwrap())
+            }
+            Prepared::Refused { envelope, .. } => Err(envelope.error.unwrap().message),
+            other => panic!("{other:?}"),
+        }
+    };
+    let ten = shift("10");
+    let typed = [&start[..], &["--matrix", &ten]].concat();
+    assert!(with(r#"{"length_unit":"mm"}"#, &typed).unwrap().contains(r#""length_unit":"mm""#));
+    let two = ["construct", "relate-elements", "--name", "a", "--inputs", id, "--inputs", id, "--nominal"];
+    let angle = r#"{"variant":"plane_plane_angle"}"#;
+    assert!(with(angle, &[&two[..], &["0"]].concat()).unwrap().contains(r#""nominal":"0deg""#));
+    assert!(with(angle, &[&two[..], &["90"]].concat()).unwrap_err().contains("90deg or 90rad"));
 }

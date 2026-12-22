@@ -232,13 +232,20 @@ pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
             ("summary", ty("boolean")),
         ]),
     );
+    let counts = obj([
+        ("hits", ty("integer")),
+        ("no_hits", ty("integer")),
+        ("points", ty("integer")),
+        ("sign_undefined", ty("integer")),
+    ]);
+    let hit = obj([("entity_id", ty("integer")), ("sign_defined", ty("boolean"))]);
     let result = schema(
         &["summary"],
         obj([
-            ("summary", lengths(&["max_signed", "mean_signed", "min_signed"], &[])),
+            ("summary", lengths(&["max_signed", "mean_signed", "min_signed"], &[], counts)),
             (
                 "results",
-                array_of(obj([("oneOf", V::Arr(vec![lengths(&["signed_distance_m"], &["foot"]), ty("string")]))])),
+                array_of(obj([("oneOf", V::Arr(vec![lengths(&["signed_distance_m"], &["foot"], hit), ty("string")]))])),
             ),
         ]),
     );

@@ -76,12 +76,16 @@ pub(crate) fn array_of(item: V) -> V {
     obj([("type", text("array")), ("items", item)])
 }
 /// An object whose members `numbers` are lengths and whose members `lists` are lists of lengths, in
-/// metres. It may have others.
-pub(crate) fn lengths(numbers: &[&str], lists: &[&str]) -> V {
+/// metres. Its `others` are none.
+pub(crate) fn lengths(numbers: &[&str], lists: &[&str], others: V) -> V {
     let or_null = || obj([("oneOf", V::Arr(vec![length_schema(), ty("null")]))]);
     let one = numbers.iter().map(|k| ((*k).to_string(), or_null()));
     let many = lists.iter().map(|k| ((*k).to_string(), array_of(length_schema())));
-    obj([("type", text("object")), ("properties", V::Obj(one.chain(many).collect()))])
+    let mut all: Fields = one.chain(many).collect();
+    if let V::Obj(others) = others {
+        all.extend(others);
+    }
+    obj([("type", text("object")), ("properties", V::Obj(all)), ("additionalProperties", V::Bool(false))])
 }
 
 pub(crate) fn schema(required: &[&str], fields: V) -> V {

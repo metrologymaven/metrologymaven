@@ -1462,25 +1462,23 @@ fn parse_records(v: &CValue) -> Result<[ConversionRecord; 3], GeoCmdError> {
 }
 
 pub(crate) fn parse_angle_str(s: &str) -> Result<f64, GeoCmdError> {
-    let digits = s.split(['e', 'E']).next().unwrap_or_default();
-    let bare = |c: char| c.is_ascii_digit() || matches!(c, '.' | '+' | '-' | 'e' | 'E');
-    if digits.contains(|c: char| c.is_ascii_digit()) && s.chars().all(bare) {
+    // The number goes as far as its last digit or point, so the `e` of `1e1deg` is not its unit.
+    let idx = s.rfind(|c: char| c.is_ascii_digit() || c == '.').map_or(0, |last| last + 1);
+    if idx == s.len() {
+        let mantissa = s.split(['e', 'E']).next().unwrap_or_default();
         // Zero is the same angle in every unit. Any other number needs one: 90 is not 90 rad. The digits
         // decide, since a small number may round to zero.
-        if !digits.contains(|c: char| ('1'..='9').contains(&c)) {
+        let number = AuthoredQuantity::parse(s, Unit::Angle(AngleUnit::Rad)).is_ok();
+        if number && !mantissa.contains(|c: char| ('1'..='9').contains(&c)) {
             return Ok(0.0);
         }
         // Only what can be typed with a unit is repeated with one.
-        let whole = digits.trim_start_matches(['+', '-']).starts_with(|c: char| c.is_ascii_digit());
-        let example = if whole && !digits.ends_with('.') && s.len() <= 32 { s } else { "90" };
+        let example = if number && s.len() <= 32 { s } else { "90" };
         return Err(GeoCmdError::BadQuantity(format!(
             "the angle {} has no unit. Say the unit: {example}deg or {example}rad",
             kept(s)
         )));
     }
-    let idx = s
-        .find(|c: char| c.is_ascii_alphabetic() || c == '°' || c == '′' || c == '″')
-        .ok_or_else(|| GeoCmdError::BadQuantity(kept(s)))?;
     let num = s[..idx].trim();
     let unit_s = s[idx..].trim();
     let unit = match unit_s {
