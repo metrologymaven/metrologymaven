@@ -107,13 +107,60 @@ impl Compound {
     }
 }
 
+/// The mark for "no entry" in the links of the directory.
+const NONE: u32 = u32::MAX;
+
+/// How the names in a directory are ordered: the shorter first, then by their capital letters.
+fn rank(name: &[u16]) -> (usize, Vec<u16>) {
+    let capital = |u: &u16| {
+        let Some(c) = char::from_u32(u32::from(*u)) else { return *u };
+        let mut all = c.to_uppercase();
+        match (all.next().map(|c| u16::try_from(u32::from(c))), all.next()) {
+            (Some(Ok(one)), None) => one,
+            _ => *u,
+        }
+    };
+    (name.len(), name.iter().map(capital).collect())
+}
+
+/// Whether each used entry can be found from the root by its name, as Windows looks for it: at each entry it
+/// goes left for a smaller name and right for a larger one. `entries` has the name and links (left, right,
+/// below) of the used ones.
+fn all_found(entries: &BTreeMap<u32, (Vec<u16>, [u32; 3])>) -> Option<()> {
+    let (_, [NONE, NONE, first]) = entries.get(&0)? else { return None };
+    // From left to right; the names have to go up.
+    let (mut open, mut at, mut found) = (Vec::new(), *first, 0);
+    let mut last: Option<(usize, Vec<u16>)> = None;
+    loop {
+        while at != NONE {
+            // A ring comes here more often than there are entries.
+            if open.len() > entries.len() {
+                return None;
+            }
+            open.push(at);
+            at = entries.get(&at)?.1[0];
+        }
+        let Some(here) = open.pop() else { break };
+        let (name, [_, right, below]) = entries.get(&here)?;
+        let rank = rank(name);
+        if *below != NONE || last.is_some_and(|l| l >= rank) {
+            return None;
+        }
+        last = Some(rank);
+        found += 1;
+        at = *right;
+    }
+    (found + 1 == entries.len()).then_some(())
+}
+
 /// Reads a compound file. Folders in it are an error: a Windows Installer package has none.
 pub fn read(b: &[u8]) -> Option<Compound> {
     if b.get(..8)? != [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1] {
         return None;
     }
     let shift = le16(b, 30)?;
-    if !matches!(shift, 9 | 12) || le16(b, 32)? != 6 {
+    // Streams of less than 4096 bytes are in the store for small ones.
+    if !matches!(shift, 9 | 12) || le16(b, 32)? != 6 || le32(b, 56)? != 4096 {
         return None;
     }
     let mut parts = Parts { b, seen: vec![false; b.len()], sector: 1 << shift };
@@ -126,12 +173,15 @@ pub fn read(b: &[u8]) -> Option<Compound> {
         more = part.pop()?;
         places.extend(part);
     }
+    if !matches!(more, END | NONE) {
+        return None;
+    }
     let places: Vec<usize> = places.into_iter().filter(|p| *p != u32::MAX).map(size).collect::<Option<_>>()?;
     let fat = table(&parts.sectors(&places)?);
     let directory = parts.sectors(&chain(le32(b, 48)?, &fat)?)?;
     let small_fat = table(&parts.sectors(&chain(le32(b, 60)?, &fat)?)?);
-    let mut small: Vec<usize> = Vec::new();
-    let mut out = BTreeMap::new();
+    let (mut small, mut used): (Vec<usize>, usize) = (Vec::new(), 0);
+    let (mut out, mut entries) = (BTreeMap::new(), BTreeMap::new());
     for (i, e) in directory.chunks_exact(128).enumerate() {
         let zero = |from: usize, to: usize| e.get(from..to).is_some_and(|b| b.iter().all(|b| *b == 0));
         let (kind, name_length) = (*e.get(66)?, le16(e, 64)?);
@@ -146,12 +196,20 @@ pub fn read(b: &[u8]) -> Option<Compound> {
         let (first, bytes) = (le32(e, 116)?, size(le32(e, 120)?)?);
         let name: Vec<u16> = e.get(..64)?.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
         let name = name.get(..(name_length / 2).checked_sub(1)?)?.to_vec();
-        if !zero(name_length, 64) || !zero(124, 128) {
+        // A colour is 0 or 1. It is of use only to a program that puts entries in.
+        if !zero(name_length, 64) || !zero(124, 128) || *e.get(67)? > 1 {
             return None;
         }
+        let links = [le32(e, 68)?, le32(e, 72)?, le32(e, 76)?];
+        entries.insert(u32::try_from(i).ok()?, (name.clone(), links));
         let content = match kind {
             5 if i == 0 => {
                 let sectors = if bytes == 0 { Vec::new() } else { chain(first, &fat)? };
+                // As long as it says; the last sector may have a rest.
+                if sectors.len() != bytes.div_ceil(parts.sector) {
+                    return None;
+                }
+                used = bytes.div_ceil(64);
                 for n in sectors {
                     let at = parts.place(n)?;
                     small.extend((0..parts.sector / 64).map(|k| at + k * 64));
@@ -164,7 +222,8 @@ pub fn read(b: &[u8]) -> Option<Compound> {
             2 if bytes == 0 => Vec::new(),
             2 if bytes < 4096 => {
                 let numbers = chain(first, &small_fat)?;
-                let places: Vec<usize> = numbers.iter().map(|n| small.get(*n).copied()).collect::<Option<_>>()?;
+                let places: Vec<usize> =
+                    numbers.iter().map(|n| small.get(..used)?.get(*n).copied()).collect::<Option<_>>()?;
                 parts.take(&places, 64, bytes)?
             }
             2 => {
@@ -178,6 +237,7 @@ pub fn read(b: &[u8]) -> Option<Compound> {
             return None;
         }
     }
+    all_found(&entries)?;
     let mut store = Vec::new();
     for at in small {
         for i in at..at.checked_add(64)? {
@@ -321,7 +381,91 @@ fn inflate(data: &[u8], before: &[u8], plain: usize) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::super::compare;
     use super::*;
+
+    fn fixture(name: &str) -> Vec<u8> {
+        std::fs::read(format!("{}/../../fixtures/rel/same/{name}.msi", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    }
+
+    fn put(b: &mut [u8], at: usize, new: u32) {
+        b[at..at + 4].copy_from_slice(&new.to_le_bytes());
+    }
+
+    /// Where each entry of the directory is in the file, by the name of its stream; the root first.
+    fn entries(b: &[u8]) -> Vec<(usize, Vec<u16>)> {
+        let fat: Vec<u32> = table(&b[76..512])
+            .into_iter()
+            .filter(|n| *n != u32::MAX)
+            .flat_map(|n| table(&b[(n as usize + 1) * 512..(n as usize + 2) * 512]))
+            .collect();
+        let sectors = chain(le32(b, 48).unwrap(), &fat).unwrap();
+        let places = sectors.iter().flat_map(|n| (0..4).map(move |k| (n + 1) * 512 + k * 128));
+        let name = |at: usize| table_name(&b[at..at + 128]);
+        places.filter(|at| b[at + 66] != 0).map(|at| (at, name(at))).collect()
+    }
+
+    fn table_name(e: &[u8]) -> Vec<u16> {
+        let units = e[..64].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]]));
+        units.take(le16(e, 64).unwrap() / 2 - 1).collect()
+    }
+
+    /// Links the entries anew: each one is the right neighbour of the one before it in this order.
+    fn linked(b: &[u8], order: impl Fn(&mut Vec<Vec<u16>>)) -> Vec<u8> {
+        let mut b = b.to_vec();
+        let all = entries(&b);
+        let mut names: Vec<Vec<u16>> = all[1..].iter().map(|e| e.1.clone()).collect();
+        names.sort_by_key(|n| (n.len(), n.clone()));
+        order(&mut names);
+        let number = |name: &Vec<u16>| all.iter().position(|e| e.1 == *name).unwrap();
+        put(&mut b, all[0].0 + 76, number(&names[0]) as u32);
+        for (i, name) in names.iter().enumerate() {
+            let at = all[number(name)].0;
+            put(&mut b, at + 68, u32::MAX);
+            put(&mut b, at + 72, names.get(i + 1).map_or(u32::MAX, |n| number(n) as u32));
+        }
+        b
+    }
+
+    /// Windows finds a stream by going from entry to entry. One that it cannot reach is not there for it, for
+    /// example the table that refuses an older version.
+    #[test]
+    fn every_stream_can_be_found_by_windows() {
+        let (before, after) = (fixture("before"), fixture("after"));
+        assert_eq!(compare("a.msi", &before, &linked(&after, |_| ())), Ok(()));
+        let names: Vec<Vec<u16>> = entries(&after)[1..].iter().map(|e| e.1.clone()).collect();
+        assert!(names.contains(&stream_name("Feature", true)));
+        for name in &names {
+            let hidden = linked(&after, |n| n.retain(|n| n != name));
+            assert!(compare("a.msi", &before, &hidden).is_err(), "{name:x?}");
+        }
+        // Not where Windows looks for it.
+        assert!(compare("a.msi", &before, &linked(&after, |n| n.swap(3, 4))).is_err());
+        assert!(compare("a.msi", &before, &linked(&after, |n| n.reverse())).is_err());
+        let all = entries(&after);
+        let changed = |at: usize, new: u32| {
+            let mut b = after.clone();
+            put(&mut b, at, new);
+            compare("a.msi", &before, &b)
+        };
+        // A ring, an entry that does not exist, a stream with streams in it, neighbours of the root.
+        for (at, new) in [
+            (all[3].0 + 68, 1),
+            (all[3].0 + 72, 0),
+            (all[3].0 + 72, 4000),
+            (all[3].0 + 76, 1),
+            (all[0].0 + 68, 1),
+            (all[0].0 + 72, 1),
+            (all[0].0 + 76, u32::MAX),
+        ] {
+            assert!(changed(at, new).is_err(), "{at} {new}");
+        }
+        // Where small streams end, and how much of their store there is.
+        assert!(changed(56, 512).is_err());
+        assert!(changed(56, 8192).is_err());
+        assert!(changed(all[0].0 + 120, 64).is_err());
+    }
 
     /// The examples of RFC 1321, appendix A.5, and one of two blocks.
     #[test]
