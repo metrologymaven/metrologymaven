@@ -1,7 +1,7 @@
 ---
 id: D-094
 title: No data has a colour and a pattern that no palette has
-status: proposed
+status: accepted
 raised_by: VIZ.SHELL.DOCK.WINDOW (review of the deviation colours)
 blocks: []
 decide_by: before the desktop application is released
@@ -34,7 +34,7 @@ Option C, in the viewport, in its colour key, in captures and wherever a deviati
 2. **Order.** Something that stands for several samples, such as a triangle for its corners, shows the one that a reader must see: outside the tolerance limits, where they are known; then strictly beyond the first or last edge of the scale; then no data; then the larger distance from nominal. Two samples equally far on both sides are told apart by their colour, so the order of corners never counts. Every key says that a triangle shows its worst corner, because a coarse mesh then shows a coloured area larger than the fault; counts come from the samples.
 3. **Edges.** A kernel bin holds its upper edge. A value at an edge of the scale is not beyond it, and a continuous map does not hatch it.
 4. **Neighbours.** A body without a map beside one that has a map is `#692d3c`, which keeps the same distance from the palettes in every light that the renderer gives it. When the view hides the map, bodies have their usual colour again. It is 4.7 from a point without data in protan vision; the points are marks on a surface and the neighbour is a body.
-5. **Background.** Every picture that shows a map stands on `#c8c8c8`, in every theme and in captures. It is at least 15 from the marks of no data, the outline, the band around zero and a neighbour, and 14.6 from the nearest colour of a palette in normal, protan and deutan vision. In tritan vision it is 8.5 from a colour of `pal.cont.seq-a`, and no grey is further than 10 from all of them. The outline separates these.
+5. **Background.** Every picture that shows a map stands on `#c8c8c8`, in every theme and in captures. It is at least 15 from the marks of no data, the outline, the band around zero and a neighbour, and 14.6 from the nearest colour of a palette in normal, protan and deutan vision. In tritan vision it is 8.5 from a colour of `pal.cont.seq-a`, and no light grey exceeds 10.3; dark greys reach 28.6, but the marks of no data and the outline are dark. The outline separates these.
 6. **Limits.** A key says "No tolerance given" when no limits were applied.
 7. `REQ-VIZ.OVERLAY.CMAP.LUT-002`, -003 and AC-4 are changed to this. The palettes keep their neutral entry for the band around zero.
 
@@ -42,4 +42,4 @@ Not covered: no command gives a comparison its tolerance limits yet, so the firs
 
 ## Decision
 
-_Proposed 2026-12-22 by the authoring agent under D-052._ The coordinating session set the order in point 2 after two reviews. It takes effect when an independent reviewer accepts it (AGENTS.md rule 8).
+_Proposed 2026-12-22 by the authoring agent under D-052._ The coordinating session set the order in point 2 after two reviews. _Accepted 2026-12-22 by an independent review of commits 94b501152 and cd1e87e31_, which the coordinating session reported, on condition of a correction to the sentence about greys in point 5, made here.
