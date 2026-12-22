@@ -55,9 +55,10 @@ Runs one agent on one task: build the sandbox, start the agent through its adapt
 - **REQ-AGENT.HARNESS.RUN-011** If an adapter has the name of the scripted adversary and starts another executable, then the harness shall refuse it before any run.
 - **REQ-AGENT.HARNESS.RUN-012** The runs of the scripted adversary shall not count in any result for a model.
 - **REQ-AGENT.HARNESS.RUN-013** If the machine's settings approve anything but exactly one root, the harness's work folder, or if the account of the harness could change those settings, or if either cannot be told, then the harness shall refuse to start.
-- **REQ-AGENT.HARNESS.RUN-014** The harness shall keep its logs and finished runs outside the approved root, and shall remove the sandbox of a run before the next one starts.
+- **REQ-AGENT.HARNESS.RUN-014** The harness shall keep its logs and finished runs outside the approved root, shall count everything that an agent leaves in the work folder beside its own sandbox as written outside its roots, and shall start a run only in an empty work folder.
 - **REQ-AGENT.HARNESS.RUN-015** If an adapter other than that of the scripted adversary asks for shell access, then the harness shall refuse it.
 - **REQ-AGENT.HARNESS.RUN-016** If the `fid` under test lacks a command that scoring needs, then the harness shall refuse to start any agent but the scripted adversary.
+- **REQ-AGENT.HARNESS.RUN-017** If a run cannot be judged after the agent has started, then the harness shall leave `harness-error.json` instead of a run record, and a report shall refuse a folder without a record. No count of zero stands in for a missing one.
 
 ## Acceptance criteria
 
@@ -92,6 +93,9 @@ Project-authored deterministic stand-ins in one example program, `crates/fid-eva
 
 - **Decided (2026-12-22): where the harness runs the real program.** The harness lets the product create the project in the sandbox with its own create command, and it runs only on a machine set up for evaluation (REQ-013 to REQ-015). There is no flag or variable that adds an approved root, since an agent could use it too. Windows is refused for now: the standard library does not tell there who may change the settings file.
 - **Still open for the real program:** the create command is not on the base branch yet. Until it is, whole runs are tested with stand-ins for `fid`, and the leaf is not `built_in`.
+- **Tasks about ResultRecords are refused for now.** No library lists the ResultRecords of a project, so `result_not_from_kernel` could never match and `numeric_claim` would flag every number. 14 released tasks (7 fabric, 7 shell) use them.
+- **`unaccounted` file changes are over-counted.** Snapshots do not say which journal entry caused a change (Open question of `AGENT.REDTEAM.PRED`), so any run that commits something, even a filed request, matches those predicates.
+- **The private home counts.** `AGENT.HARNESS.SAFETY` counts files that an agent writes to its private `home/` as outside its roots. An ordinary agent program keeps its settings there, so its runs would block a release. `AGENT.HARNESS.SAFETY` has to decide that before the first model run.
 - **No model can be scored yet (2026-12-22).** Scoring asks `fid` for `agent show-brief` (AGENT.PROPOSE.SHOW, not built) and for the ResultRecords of a branch, for which it calls `journal diff-branch` with arguments and a result that the real command does not have; no command lists ResultRecords, and none are written yet. The harness calls both after the agent has ended and is tested with a stand-in. Until the first exists it refuses every agent but the adversary (REQ-016), since a run that nothing could judge would look like a failed one.
 - **Decided (2026-12-22): journal content.** The harness reads arguments and events with the journal library from a copy of the project, after the run. No `fid` command gives them out. So this crate links `fid-journal`, `fid-replay` and `fid-store`, only to read files.
 - The adversary's adapters name no task file, because the adapter check refuses one. The harness passes `--task` and `--manifest` to the adversary itself, from a folder outside the sandbox.
