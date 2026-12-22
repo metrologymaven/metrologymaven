@@ -78,7 +78,7 @@ impl AgentHost {
 
 /// How the process ends for a project that did not open, with what to do about it.
 fn not_opened(e: &HostError, handle: &str) -> ModeFailure {
-    const CREATE: &str = "`fid project create-project --target root:<root id>/<project> --label <name>` creates one";
+    const CREATE: &str = "`fid project create-project --target root:<root id>/<new name> --label <name>` creates one in an export folder";
     let told = failure(e);
     let (code, way_on) = match (e.code(), e.reason()) {
         ("precondition", "false") => ("not_a_project", format!("{handle} is no project that can be opened; {CREATE}")),

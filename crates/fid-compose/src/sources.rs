@@ -25,7 +25,7 @@ use crate::reads::{self, Commands};
 
 /// The detail of every no-project stub (REQ-005).
 pub const NO_PROJECT_OPEN: &str =
-    "no project open; a person names one with `--project root:<root id>/<project>` when the program is started";
+    "no project open; a person opens one in the app or names it with `--project root:<root id>/<project>` when `fid` is started";
 
 /// The detail of the stub of an unwired major (REQ-003).
 pub fn not_wired_detail(id: &str) -> String {

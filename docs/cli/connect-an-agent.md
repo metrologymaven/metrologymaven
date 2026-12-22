@@ -10,7 +10,7 @@ Approve a folder and create a project in it, as [Your first project](first-proje
 fid project create-project --target root:work/housing --label "Housing"
 ```
 
-An agent cannot do either: it has no command that approves a folder, and none that creates or opens a project.
+An agent cannot do either: it has no command that approves a folder, and none that creates a project. Which project it works in is fixed when the client starts `fid`. Its command `project.open_project` only checks another project and does not switch to it.
 
 ## 2. Tell the client how to start `fid`
 

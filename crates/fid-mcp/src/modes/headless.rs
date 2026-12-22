@@ -11,10 +11,10 @@ use crate::session::McpTransport;
 use fid_surface::jobs::MAX_WAIT;
 use std::io::{Read, Write};
 
-/// What the client of a session without a project is told. An agent cannot create or open one: it has no such
-/// tool.
+/// What the client of a session without a project is told. The project of a session is fixed when it starts:
+/// `project.open_project@1` checks a project and leaves none open here.
 pub const NO_PROJECT: &str = "No project is open in this session, so a command on a project answers `no project \
-open`. You cannot open or create one. Tell the person who started you to add `--project root:<root id>/<project>` to \
+open`. That is fixed for the session: project_open_project only checks a project and does not change it. Tell the person who started you to add `--project root:<root id>/<project>` to \
 the arguments of `fid mcp`; docs/cli/connect-an-agent.md shows the steps.";
 
 /// What the composition root opened for a session.

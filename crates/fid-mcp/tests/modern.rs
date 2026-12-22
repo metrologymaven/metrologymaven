@@ -503,7 +503,9 @@ fn a_stop_lets_nothing_more_begin() {
     c.send(&modern(6, "server/discover", "{}"));
     assert_eq!(at(&c.next().1, "id"), &CValue::Num(6.0));
     // The first one has to run already: a stop before that would let not even it begin.
+    let start = Instant::now();
     while c.ran.lock().unwrap().is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(20));
         std::thread::sleep(Duration::from_millis(2));
     }
     assert!(c.stop.stop());
