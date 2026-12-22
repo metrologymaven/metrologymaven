@@ -81,6 +81,7 @@ Project-authored: `fixtures/agent/propose/branch-basic` (a small project with on
 
 ## Open questions
 
+- **AC-6 in the product (2026-12-22).** The library's test replays the journal with a brief as `IDENTICAL`. In the program `journal.replay_exact@1` does not replay the commands of the domain `agent` yet, so it says `NOT_REPLAYABLE` for a branch with a brief.
 - REQ-CORE.JRN.BR-007 accepts a promotion request without a brief. Whether CORE should refuse an agent promotion request with no complete brief is for CORE to decide; this node only provides the data.
 - **On the bus (2026-12-22).** The branch is the one that the session of the agent commits to; naming the branch of another agent is `policy/agent_write_forbidden`, and whoever is no agent commits to `main` and gets `not_agent_branch`. A branch exists from its first command on, so a brief cannot be the first entry (`unknown_branch`).
 - **REQ-004 through the bus.** The bus checks the parameters against the schema before the handler runs and names only the first field that is wrong. The library names all of them, which AC-3 tests. To name all through the bus, its schema check would have to collect its findings.

@@ -19,7 +19,7 @@ determinism: D0
 cli: [fid agent show-brief]
 mcp: [agent_show_brief]
 journal: [agent.show_brief@1]
-updated: 2026-11-17
+updated: 2026-12-22
 ---
 
 # AGENT.PROPOSE.SHOW: Brief completeness, staleness and claim mismatch
