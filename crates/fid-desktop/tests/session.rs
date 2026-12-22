@@ -141,7 +141,7 @@ fn ac5_without_an_adapter_the_cpu_draws_the_same_scene_and_says_so() {
     keep("cpu", &cpu);
     let ax = session.ax_tree(&cpu.frame).unwrap();
     assert!(ax.get_str("viz.viewport/cpu").unwrap().name.contains("CPU"));
-    let Some(mut gpu) = gpu("VIZ.SHELL.DOCK.WINDOW AC-5, the comparison with the GPU") else { return };
+    let Some(mut gpu) = gpu("VIZ.SHELL.DOCK.WINDOW AC-5, the comparison with an adapter") else { return };
     let other = still(&mut session, &mut gpu, [1280, 800]);
     assert!(session.ax_tree(&other.frame).unwrap().get_str("viz.viewport/cpu").is_none());
     let slot = cpu.frame.viewports[0].rect;
@@ -328,7 +328,7 @@ fn every_theme_and_scale_paints() {
 fn a_click_in_the_view_selects_what_is_under_it_on_the_gpu_and_the_cpu() {
     let (project, mut session) = project_with_map("pick");
     let entries = project.entries();
-    let views = [gpu("a click in the 3D view on the GPU"), Some(View3d::cpu())];
+    let views = [gpu("a click in the 3D view"), Some(View3d::cpu())];
     for mut view in views.into_iter().flatten() {
         session.key(Key::Char('0'), Mods::default());
         session.settle();
@@ -380,7 +380,7 @@ fn a_clip_and_an_opacity_change_the_picture_and_undo_restores_it() {
     let seen = shot(&mut session, "clip-faint");
     assert!(differs(&whole, &seen) > 5000);
     // The background shows through, on the CPU as on the GPU.
-    if let Some(mut gpu) = gpu("a transparent body on the GPU") {
+    if let Some(mut gpu) = gpu("a transparent body") {
         let other = still(&mut session, &mut gpu, [1280, 800]);
         keep("clip-faint-gpu", &other);
         let slot = other.frame.viewports[0].rect;

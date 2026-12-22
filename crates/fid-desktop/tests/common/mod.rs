@@ -127,6 +127,9 @@ pub fn scaled(session: &mut Session, view: &mut View3d, size: [u32; 2], scale: f
 pub fn gpu(what: &str) -> Option<View3d> {
     let view = View3d::new(&fid_render::frame::graph::WgpuSource::new());
     if !view.is_cpu() {
+        // A software Vulkan driver such as llvmpipe is no graphics card, so the name is said.
+        let line = format!("checked through {}: {what}\n", view.adapter());
+        std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes()).unwrap();
         return Some(view);
     }
     fid_render_oracle::gate::unchecked(what).unwrap();

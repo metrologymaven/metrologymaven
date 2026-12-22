@@ -328,7 +328,7 @@ mod visual {
         let mut gpu = match Renderer::new(true) {
             Ok(g) => g,
             Err(HeadlessError::NoAdapter) if !cfg!(windows) => {
-                return fid_render_oracle::gate::unchecked("the result comparison on the GPU").unwrap()
+                return fid_render_oracle::gate::unchecked("the result comparison").unwrap()
             }
             Err(e) => panic!("{e:?}"),
         };

@@ -11,11 +11,12 @@ use std::{
     path::Path,
 };
 
-/// Says that a test did not run its check on a graphics adapter, because the host has none. The line
+/// Says that a test did not run its check on an adapter, because the host has none: no graphics card and no software
+/// Vulkan. The line
 /// goes straight to the error stream, because `cargo test` hides what a passing test prints. With
 /// `FID_REQUIRE_GPU=1` it is an error, so that a skipped check cannot count as a passed one.
 pub fn unchecked(what: &str) -> Result<(), String> {
-    let line = format!("NOT CHECKED, this host has no graphics adapter: {what}\n");
+    let line = format!("NOT CHECKED, this host has no adapter, not even software Vulkan: {what}\n");
     std::io::stderr().write_all(line.as_bytes()).map_err(|e| e.to_string())?;
     if std::env::var_os("FID_REQUIRE_GPU").is_some_and(|v| v == "1") {
         return Err(line);

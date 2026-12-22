@@ -84,7 +84,7 @@ fn resolve_and_draw_without_mutation() {
     let mut renderer = match Renderer::new(true) {
         Ok(g) => g,
         Err(HeadlessError::NoAdapter) if !cfg!(windows) => {
-            return fid_render_oracle::gate::unchecked("the highlight on the GPU").unwrap()
+            return fid_render_oracle::gate::unchecked("the highlight").unwrap()
         }
         Err(e) => panic!("{e:?}"),
     };
