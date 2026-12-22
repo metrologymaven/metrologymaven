@@ -43,7 +43,17 @@ impl Change {
 type Named = BTreeMap<String, CValue>;
 
 fn by_name(list: &[Opaque]) -> Named {
-    list.iter().enumerate().map(|(i, o)| (name_of(i, o), CValue::Obj(o.clone()))).collect()
+    let mut out = Named::new();
+    for (i, o) in list.iter().enumerate() {
+        // The check refuses a second one of a name, but a draft may have it.
+        let (name, mut own, mut n) = (name_of(i, o), name_of(i, o), 1usize);
+        while out.contains_key(&own) {
+            n = n.saturating_add(1);
+            own = format!("{name} ({n})");
+        }
+        out.insert(own, CValue::Obj(o.clone()));
+    }
+    out
 }
 
 fn name_of(i: usize, o: &Opaque) -> String {

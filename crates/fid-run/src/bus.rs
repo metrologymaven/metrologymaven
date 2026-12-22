@@ -58,7 +58,7 @@ const RUN_DEF: &str = r#"{
  "id":"program.run","major":1,"title":"Run program",
  "description":"Runs a program version on the given inputs, on a journal branch of its own. A released program runs for any principal; a draft or registered one only as a person's trial run. Returns when the run has ended, with its outcome.",
  "params_schema":{"type":"object","additionalProperties":false,"required":["program"],"properties":{
-  "binding":{"type":"object","description":"The program's parameters by name; a quantity is {unit, value}. With a variant, only files that the variant leaves open."},
+  "binding":{"type":"object","description":"The program's parameters by name; a quantity is {unit, value}. Not together with variant: inputs names the files a variant leaves open."},
   "inputs":{"type":"object","additionalProperties":{"type":"string","minLength":1,"maxLength":4096},"description":"The files of the run by parameter name, as read-root handles; the same as giving them in binding."},
   "override_deprecated":{"type":"boolean","description":"A person runs a deprecated version."},
   "program":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"},
@@ -305,7 +305,7 @@ fn recorded_inputs(
     let followed = |file: &String| elements.files.get(file).is_some_and(|l| made(file, &l.target));
     let own = |file: &String| elements.shared.contains(file) || followed(file) || has_placeholder(file);
     // A default is one part's file, whatever the program calls it: what is shared stays in its step.
-    let unnamed = defaults(p).into_iter().filter(|(param, file)| !bound.contains_key(param) && !has_placeholder(file));
+    let unnamed = defaults(p).into_iter().filter(|(param, _)| !bound.contains_key(param));
     let unnamed = unnamed.filter(|(param, _)| used.contains(param));
     let mut out: Vec<String> = unnamed.map(|(param, file)| format!("{param} ({file})")).collect();
     let mut literals: Vec<String> = reads(p, manifest).into_iter().map(|r| r.file).filter(|f| !own(f)).collect();
@@ -348,12 +348,10 @@ pub fn plan(
     let manifest = project.manifest();
     let defaults = defaults(&parsed);
     let used = words(&parsed);
-    // A file named apart is bound, unless it is only a default that needs no name: this run may read
-    // it unnamed, or no step reads it.
+    // A file named apart is bound, unless it is only a default that this run may read unnamed.
     let with_files = |mut binding: Binding| {
         for (param, handle) in &request.inputs {
-            let unnamed = request.use_recorded_inputs || !used.contains(param);
-            if !unnamed || defaults.get(param) != Some(handle) {
+            if !request.use_recorded_inputs || defaults.get(param) != Some(handle) {
                 binding.entry(param.clone()).or_insert_with(|| BoundValue::Text(handle.clone()));
             }
         }
@@ -381,6 +379,25 @@ pub fn plan(
             }
         }
     };
+    // A step's own file may have a placeholder. A bound one is opened before the run has the name.
+    let handles = |d: &fid_program::Opaque| {
+        let file = text(d.get("type")) == Some("data_handle");
+        text(d.get("name")).filter(|_| file).map(str::to_owned)
+    };
+    for param in parsed.params.iter().filter_map(handles) {
+        let bound = match &binding {
+            BindingSource::Binding(b) => b.get(&param),
+            BindingSource::Variant(_) => None,
+        };
+        let file = match bound {
+            Some(BoundValue::Text(file)) => Some(file),
+            _ => defaults.get(&param).filter(|_| used.contains(&param)),
+        };
+        if let Some(file) = file.filter(|f| has_placeholder(f)) {
+            let what = "a parameter names a file as it is; write the placeholder into the step";
+            return Err(schema(&format!("placeholder_input: {param} ({file}): {what}")));
+        }
+    }
     let mut ids = Given(Some(run_id));
     let mut ctx = BindCtx {
         lifecycle: state.life(),
@@ -435,14 +452,19 @@ pub fn plan(
         }
         plan.record.shared_files.insert(r.file, now);
     }
+    // Two handles may lead to one place, and some disks do not tell capitals apart.
+    let place = |file: &str| {
+        let place = project.place(file).map(|p| p.to_string_lossy().into_owned());
+        place.unwrap_or_else(|| file.to_owned()).to_lowercase()
+    };
     let mut files = BTreeSet::new();
     for (command, param, file) in written(&parsed, manifest) {
         let Some(file) = resolve(&file, &run_id.to_string(), request.serial.as_deref()) else { continue };
         let long = file.split('/').any(|name| name.len() > MAX_NAME_BYTES);
         let usable = if long {
             Err("a name has more than 255 bytes".into())
-        } else if known.files.borrow().contains(&file) {
-            Err("an earlier run of the batch writes it".into())
+        } else if known.files.borrow().contains(&place(&file)) {
+            Err("an earlier run of the batch writes it, or one that differs only in capitals".into())
         } else {
             Ok(())
         };
@@ -451,7 +473,7 @@ pub fn plan(
             let what = Detail::new(&format!("output_unusable: {file}: {why}"));
             BusError::Precondition(PreconditionReason::False, what)
         })?;
-        files.insert(file);
+        files.insert(place(&file));
     }
     known.files.borrow_mut().extend(files);
     plan.record.variant.clone_from(&request.variant);

@@ -1377,6 +1377,13 @@ fn a_batch_names_the_files_of_twenty_parts_by_serial() {
         assert!(String::from_utf8_lossy(&file).contains(part(i).1), "{serial} holds another part's results");
     }
 
+    // Two rows for one file on some disks, and a line that may be a row without a serial.
+    table(&[("SN-22", "part1.csv"), ("sn-22", "part2.csv")]);
+    assert!(refused(run_batch(&mut t, &id, false)).1.contains("differs only in capitals"));
+    std::fs::write(base.join("in/batch.csv"), "{serial},input_1\nSN-22,root:in/part1.csv\n\nSN-23,root:in/part1.csv\n")
+        .unwrap();
+    assert!(refused(run_batch(&mut t, &id, false)).1.contains("line 3 is empty"));
+
     // The same with listed bindings.
     let listed = |serial: &str| {
         let inputs = obj(&[("input_1", s("root:in/part2.csv"))]);
@@ -2369,9 +2376,13 @@ fn every_file_parameter_is_declared() {
     ];
     let force = fid_registry_build::manifest_in_force(fid_registry_build::workspace_catalogue().unwrap()).unwrap();
     let manifest = fid_registry::Manifest::from_json(&force.export().bytes).unwrap();
-    let mut found = Vec::new();
+    let (mut found, mut nameless) = (Vec::new(), Vec::new());
     for d in manifest.commands.values().filter(|d| fid_program::check::run_may_issue(&d.id)) {
         let Some(CValue::Obj(params)) = field(&d.params_schema, "properties") else { continue };
+        // Whoever says that a command works on files says which parameter has them.
+        if d.fs_effect != fid_registry::FsEffect::None && !params.values().any(|p| field(p, "path_like").is_some()) {
+            nameless.push(d.id.clone());
+        }
         for (name, p) in params {
             let described = field(&p, "description").map(|d| format!("{d:?}")).unwrap_or_default();
             let like = ["file", "form"].contains(&name.as_str()) || described.contains("root:");
@@ -2382,6 +2393,7 @@ fn every_file_parameter_is_declared() {
         }
     }
     assert_eq!(found, KNOWN);
+    assert!(nameless.iter().all(|c| KNOWN.iter().any(|k| k.starts_with(&format!("{c}.")))), "{nameless:?}");
 }
 
 /// D-099, 14: only a file that says how to read others is shared, with what it holds, and whoever
@@ -2555,4 +2567,105 @@ fn an_operator_names_no_other_stage_and_a_caller_no_recorded_result() {
     let ran = done(try_out(&mut t, &digest, &[]));
     assert_eq!(failure(&ran), "foreign_element", "{ran:?}");
     assert!(format!("{ran:?}").contains("is a stage the program does not share"), "{ran:?}");
+}
+
+/// Decision D-082: an entry cut off after it wrote its file is refused while the file is there, the
+/// others run, and once the file is gone the batch goes on with that entry.
+#[test]
+fn a_file_in_the_way_holds_up_one_entry() {
+    let base = two_parts("programs-batch-in-the-way");
+    let mut t = open(&base, true);
+    let main = format!("{},{}", importing(1, INPUT_1), exporting_to(3, "root:work/{serial}.dfq"));
+    let param = file_param("input_1", "part1");
+    let doc = format!(r#"{MAPPED},"params":[{param}],"variables":[],"subroutines":[],"main":[{main}]"#);
+    let digest = written(&mut t, &base, &doc);
+    done(life(&mut t, "register", WRITTEN, &digest));
+    done(life(&mut t, "release", WRITTEN, &digest));
+    drop(t);
+    let row = |serial: &str| obj(&[input("part2"), ("serial", s(serial))]);
+    let rows = CValue::Arr(["A", "B", "C"].map(row).to_vec());
+    let (mut t, _) = open_desk(&base, false, Script { cancel_at: Some(2), ..Script::default() });
+    let first = done(send(&mut t, "program.run_batch@1", obj(&[("bindings", rows), ("program", s(WRITTEN))])));
+    assert_eq!(states(&first), ["cancelled", "pending", "pending"]);
+    assert!(base.join("A.dfq").exists());
+    drop(t);
+    let mut t = open(&base, false);
+    let second = done(send(&mut t, "program.resume_batch@1", obj(&[])));
+    assert_eq!(states(&second), ["failed", "succeeded", "succeeded"]);
+    assert!(format!("{second:?}").contains("output_unusable: root:work/A.dfq"), "{second:?}");
+    std::fs::rename(base.join("A.dfq"), base.join("A-cut-off.dfq")).unwrap();
+    let third = done(send(&mut t, "program.resume_batch@1", obj(&[])));
+    assert_eq!(states(&third), ["succeeded"; 3]);
+    assert_eq!(batch_rows(&third)[1..], batch_rows(&second)[1..]);
+    assert!(refused(send(&mut t, "program.resume_batch@1", obj(&[]))).1.starts_with("batch_not_found"));
+}
+
+/// A default nobody reads is no input, even when its file is gone; and a parameter has no
+/// placeholder, or the run would record another file than it reads.
+#[test]
+fn a_run_opens_and_records_only_what_it_reads() {
+    let base = two_parts("programs-only-inputs");
+    let mut t = open(&base, true);
+    let doc = |params: &str| {
+        let main = format!("{},{}", importing(1, INPUT_1), exporting_to(3, OUT));
+        format!(r#"{MAPPED},"params":[{params}],"variables":[],"subroutines":[],"main":[{main}]"#)
+    };
+    let params = format!("{},{}", file_param("old", "part1"), file_param("input_1", "part1"));
+    let digest = written(&mut t, &base, &doc(&params));
+    std::fs::remove_file(base.join("in/part1.csv")).unwrap();
+    let ran = done(try_out(&mut t, &digest, &[input("part2")]));
+    assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+    let CValue::Obj(inputs) = field(&started(&base.join("p"), &text(&ran, "branch")), "inputs").unwrap() else {
+        panic!()
+    };
+    assert_eq!(inputs.keys().collect::<Vec<_>>(), ["input_1"]);
+    drop(t);
+
+    let base = two_parts("programs-placeholder-input");
+    std::fs::copy(base.join("in/part1.csv"), base.join("in/{serial}.csv")).unwrap();
+    let mut t = open(&base, true);
+    let digest = written(&mut t, &base, &doc(&file_param("input_1", "{serial}")));
+    let serial = ("serial", s("part2"));
+    for more in [&[serial.clone()][..], &[serial.clone(), input("{serial}")], &[serial, RECORDED]] {
+        assert!(refused(try_out(&mut t, &digest, more)).1.starts_with("placeholder_input: input_1"));
+    }
+}
+
+/// The review's case: a parameter whose default is also what an earlier step writes.
+#[test]
+fn a_default_is_asked_for_even_if_a_link_names_it() {
+    let base = two_parts("programs-linked-default");
+    let mut t = open(&base, true);
+    let link = format!(
+        r#""recorded_files":{{"root:in/part1.csv":{{"param":"target","step":"{}","target":"root:work/part1.csv"}}}}"#,
+        written_step(3)
+    );
+    let main = format!("{},{}", importing(1, INPUT_1), exporting_to(3, OUT));
+    let doc = format!(
+        r#""meta":{{{link},"shared_elements":["root:in/map.json"],"title":"T"}},"params":[{}],"variables":[],"subroutines":[],"main":[{main}]"#,
+        file_param("input_1", "part1")
+    );
+    let digest = written(&mut t, &base, &doc);
+    assert!(findings(&mut t).contains(&"stale_file".to_owned()));
+    assert!(refused(try_out(&mut t, &digest, &[])).1.starts_with("recorded_input"));
+}
+
+/// The operator's list says which files a part needs, and what the kiosk hands on starts the run.
+#[test]
+fn an_operator_runs_a_part_with_its_file_and_serial() {
+    let base = two_parts("programs-kiosk-part");
+    let mut t = open(&base, true);
+    let main = format!("{},{}", importing(1, INPUT_1), exporting_to(3, OUT));
+    let params = format!("{},{}", file_param("old", "part1"), file_param("input_1", "part1"));
+    let doc = format!(r#"{MAPPED},"params":[{params}],"variables":[],"subroutines":[],"main":[{main}]"#);
+    let digest = written(&mut t, &base, &doc);
+    done(life(&mut t, "register", WRITTEN, &digest));
+    done(life(&mut t, "release", WRITTEN, &digest));
+    let shown = choices(&done(send(&mut t, "program.list_operator_programs@1", obj(&[])))).unwrap();
+    assert_eq!(shown[0].files, ["input_1"]);
+    let files = [("input_1".to_string(), "root:in/part2.csv".to_string())].into();
+    let ask = shown[0].run_params(None, Some("SN-7"), &files).unwrap();
+    let ran = send(&mut t, "program.run@1", ask);
+    assert_eq!(text(&started(&base.join("p"), &text(&done(ran.clone()), "branch")), "serial"), "SN-7");
+    assert_eq!(measured(&base, ran), "part2");
 }

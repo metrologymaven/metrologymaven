@@ -190,11 +190,6 @@ impl State {
             State::NotRun => "not_run",
         }
     }
-
-    /// Whether a resumed batch leaves the entry alone (REQ-004).
-    pub fn is_final(self) -> bool {
-        matches!(self, State::Succeeded | State::Failed)
-    }
 }
 
 /// One entry of a batch as of now.
@@ -207,6 +202,14 @@ pub struct Entry {
     pub attempts: Vec<Uuid7>,
     /// Why its run could not start.
     pub error: Option<String>,
+}
+
+impl Entry {
+    /// Whether a resumed batch leaves the entry alone (REQ-004): its run ended. A run that could not
+    /// start is no run, and what stopped it, such as a file in the way, may be gone by now.
+    pub fn is_final(&self) -> bool {
+        self.error.is_none() && matches!(self.state, State::Succeeded | State::Failed)
+    }
 }
 
 fn obj<const N: usize>(pairs: [(&str, CValue); N]) -> CValue {
@@ -416,10 +419,15 @@ fn read_csv(bytes: &[u8]) -> Result<Table, String> {
     let dialect =
         Dialect::new(Delimiter::Comma, DecimalMark::Point, true, LineEnding::Lf).map_err(|e| e.to_string())?;
     let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?.trim_start_matches('\u{feff}');
-    let lines = text.lines().map(|l| l.strip_suffix('\r').unwrap_or(l)).filter(|l| !l.is_empty());
+    // An empty line inside may be a row whose only cell is empty: left out, it would run no part and
+    // give the rows after it other numbers.
+    let lines = text.trim_end_matches(['\r', '\n']).lines().map(|l| l.strip_suffix('\r').unwrap_or(l));
     let mut rows = lines
         .enumerate()
-        .map(|(i, l)| dialect.decode_record(l).map_err(|e| format!("line {}: {e}", i.saturating_add(1))));
+        .map(|(i, l)| if l.is_empty() { Err(format!("line {} is empty", i.saturating_add(1))) } else { Ok((i, l)) })
+        .map(|l| {
+            l.and_then(|(i, l)| dialect.decode_record(l).map_err(|e| format!("line {}: {e}", i.saturating_add(1))))
+        });
     let header = rows.next().ok_or("the table is empty")??;
     Ok(Table { header, rows: rows.collect::<Result<_, _>>()? })
 }
@@ -610,7 +618,7 @@ fn resume(
     principal: &Principal,
 ) -> Result<(Event, CValue), BusError> {
     let CValue::Obj(o) = params else { return Err(schema(&"the parameters are no object")) };
-    let left = |b: &Batch, runs: &Runs| b.entries(runs).iter().any(|e| !e.state.is_final());
+    let left = |b: &Batch, runs: &Runs| b.entries(runs).iter().any(|e| !e.is_final());
     let named = text(o.get("batch")).and_then(Uuid7::parse);
     let found = batch_with_runs(project, view, |b, runs| named.map_or_else(|| left(b, runs), |id| b.id == id))?;
     let (batch, runs) = found.ok_or_else(not_found)?;
@@ -646,7 +654,7 @@ fn record(
     let known: BTreeSet<Uuid7> = batch.entries(&runs).iter().filter_map(|e| e.run_id).collect();
     match batch.entries(&runs).get(index) {
         None => return Err(schema(&"the batch has no such entry")),
-        Some(e) if e.state.is_final() => {
+        Some(e) if e.is_final() => {
             let what = Detail::new("the entry has ended");
             return Err(BusError::Precondition(PreconditionReason::InvalidTransition, what));
         }
@@ -672,4 +680,34 @@ pub fn register(set: &mut HandlerSet, project: &Arc<dyn RunProject>) -> Result<(
         set.register(def.clone(), Box::new(BatchCommand { project: Arc::clone(project), def, answer }))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    /// A batch started by an older build has no serials and no word on recorded files.
+    #[test]
+    fn a_batch_of_an_older_build_reads() {
+        let id = "0190d000-0000-7000-8000-000000000001";
+        let bound = |more: &str| format!(r#"{{"binding":{{}},"variant":null{more}}}"#);
+        let body = |b: &str| {
+            let digest = format!("sha256:{}", "a".repeat(64));
+            let text = format!(
+                r#"{{"batch":"{id}","bindings":[{b}],"principal":"p","program":"{id}","program_digest":"{digest}","stop_on_failure":true}}"#
+            );
+            Event::new(EventType::new(STARTED).unwrap(), parse(text.as_bytes()).unwrap())
+        };
+        let read = |b: &str| {
+            let mut out = Vec::new();
+            apply(&mut out, &body(b), PrincipalKind::Script).map(|()| out.remove(0))
+        };
+        let old = read(&bound("")).unwrap();
+        assert_eq!((old.bindings[0].serial.as_deref(), old.use_recorded_inputs), (None, false));
+        let CValue::Obj(params) = old.run_params(0).unwrap() else { return };
+        assert!(!params.contains_key("serial"));
+        assert_eq!(read(&bound(r#","serial":"SN-1""#)).unwrap().bindings[0].serial.as_deref(), Some("SN-1"));
+        assert!(read(&bound(r#","serial":"../x""#)).is_err());
+    }
 }

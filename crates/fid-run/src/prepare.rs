@@ -314,9 +314,12 @@ pub fn prepare_run(
     }
 
     // 4. Inputs: every data handle, bound or by default.
+    let used = fid_program::output::words(&program);
     let mut inputs = BTreeMap::new();
     for d in family.params().iter().filter(|d| d.ty == ParamType::DataHandle) {
-        let handle = match bound.get(&d.name).or(d.default.as_ref()) {
+        // A default that no step reads is no input of the run.
+        let default = d.default.as_ref().filter(|_| used.contains(&d.name));
+        let handle = match bound.get(&d.name).or(default) {
             Some(BoundValue::Text(h)) => h.clone(),
             Some(_) => return Err(internal("data handle is not text after the binding check")),
             None => continue,

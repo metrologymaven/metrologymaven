@@ -267,7 +267,7 @@ fn batch(
     };
     let (batch, runs) = read()?;
     let command = |name: &str| CommandId::parse(name).map_err(|_| invariant("command id"));
-    for e in batch.entries(&runs).into_iter().filter(|e| !e.state.is_final()) {
+    for e in batch.entries(&runs).into_iter().filter(|e| !e.is_final()) {
         let params = batch.run_params(e.index).ok_or_else(|| invariant("an entry has no binding"))?;
         let prepared = prepare(port, &BusCall { command: command(PROGRAM_RUN)?, params, dry_run: true })?;
         let mut note = BTreeMap::from([

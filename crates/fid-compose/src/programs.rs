@@ -46,6 +46,8 @@ pub(crate) struct Host {
     ids: SharedSource,
     namespace: Uuid,
     branch: String,
+    /// The manifest in force, read once: a batch opens many inputs.
+    manifest: std::sync::OnceLock<Manifest>,
 }
 
 impl Host {
@@ -73,7 +75,17 @@ impl Host {
         branch: &str,
     ) -> Host {
         let (commands, roots) = (Arc::clone(&free.commands), Arc::clone(&free.roots));
-        Host { entries, undo, branches, commands, roots, ids, namespace, branch: branch.to_owned() }
+        Host {
+            entries,
+            undo,
+            branches,
+            commands,
+            roots,
+            ids,
+            namespace,
+            branch: branch.to_owned(),
+            manifest: Default::default(),
+        }
     }
 
     /// Every identity in the arguments and events of the commands that lead to the branch's head.
@@ -231,7 +243,13 @@ impl RunProject for Host {
             return Err("an input is named by a read-root handle".to_owned());
         }
         let ext = fs::file_ext(handle).ok_or("the file has no usable extension")?;
-        let manifest = Manifest::from_json(&self.manifest().export().bytes).map_err(|e| e.to_string())?;
+        let manifest = match self.manifest.get() {
+            Some(m) => m,
+            None => {
+                let read = Manifest::from_json(&self.manifest().export().bytes).map_err(|e| e.to_string())?;
+                self.manifest.get_or_init(|| read)
+            }
+        };
         let reader = manifest
             .commands
             .values()
