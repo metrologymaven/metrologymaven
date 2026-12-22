@@ -50,6 +50,8 @@ Turns a parsed DMIS output file (`.dmo`) into a typed list of reported feature a
 - **REQ-IO.DMIS.OUT-005** Each tolerance row shall list the feature actuals that stand directly before it, after the tolerance results of other features, and for each datum label whether the file says which feature it is. That these features are the ones the tolerance is for is the habit of one known program and shall not be stated as a fact.
 - **REQ-IO.DMIS.OUT-007** If a statement with a known keyword has a form that the grammar does not know, then the reader shall list it as unread and go on.
 - **REQ-IO.DMIS.OUT-008** If a value stands before the first `UNITS` statement, then its row shall have no unit.
+- **REQ-IO.DMIS.OUT-009** If a statement for units, a feature, a tolerance or a datum is not understood, then what earlier statements said about the same thing shall not count for later rows.
+- **REQ-IO.DMIS.OUT-010** When `ENDFIL` or a further `DMISMN` is read, no unit, definition, datum or feature from before it shall count for later rows.
 - **REQ-IO.DMIS.OUT-006** Header statement values shall be returned as untrusted text, and the reader shall not infer a software name from any other content.
 
 ## Acceptance criteria
@@ -82,6 +84,8 @@ Project-written output files under `fixtures/io/dmis/out/` (CC-BY-4.0); output-f
 
 ## Open questions
 
+- Two forms of real files end the reading of the whole file, with the line: an angle written with colons under `ANGDMS`, and a datum label of two datums with a hyphen. Both belong to the lexer (`IO.DMIS.LEX`).
+- Labels are compared as written; whether `T(d1)` and `TA(D1)` are the same is `[unverified]`.
 - Which header statements carry the producing software's name and version [unverified; shared with `IO.RES.TRANS.DMIS`].
 - QPIds (REQ-003, AC-3) wait for `IO.DMIS.PARSE.GDEF-004`: the form of the statements that carry them is not confirmed.
 - Whether the number of a size or distance result is the measured size or its deviation from nominal is open. A search on 2026-12-22 found no public text or file. NIST IR 6012 and 6252 describe an interpreter that writes output files but show none. PC-DMIS writes the features directly before their tolerance results, according to its help pages. A file of a real CMM would settle both. `[unverified]`

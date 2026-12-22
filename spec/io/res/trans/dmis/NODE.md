@@ -51,6 +51,7 @@ updated: 2026-12-22
 - **REQ-IO.RES.TRANS.DMIS-008** Where these numbers are deviations, the limits of the tolerance shall be the limits of the result and its nominal shall be 0; where they are measured values, the result shall have no limits, and the answer shall say how many results lack them.
 - **REQ-IO.RES.TRANS.DMIS-009** If the numbers are said to be deviations and one lies outside its limits with `INTOL` or inside them with `OUTOL`, or if they are said to be measured values and the number of a size or distance is not positive, or is flagged `INTOL` and no larger than limits that lie on both sides of zero, then the import shall fail with `sizes_contradicted` and show the line.
 - **REQ-IO.RES.TRANS.DMIS-010** The upper limit of a result for the width of a zone shall be the one number of its tolerance in the same file and unit, unless a material condition enlarges the zone.
+- **REQ-IO.RES.TRANS.DMIS-012** If a `UNITS` statement is not understood, then the values after it shall have no unit, the answer shall say so, and an import with a given unit shall fail with `units_not_understood`.
 - **REQ-IO.RES.TRANS.DMIS-011** The answer shall name which reading of the sizes was used, each result that was left out with its line, and the statements that were not read by their kind, number and first line.
 
 ## Acceptance criteria
