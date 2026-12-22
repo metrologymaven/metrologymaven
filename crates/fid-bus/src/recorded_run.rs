@@ -342,8 +342,9 @@ fn canonical(events: &[CValue]) -> Result<Vec<CValue>, BusError> {
     }
 }
 
-/// The members of the header that differ between `entry` and `draft` in its place.
-fn differs(mut draft: EntryDraft, entry: &VerifiedEntry) -> Result<Vec<String>, NotRun> {
+/// The members of the header that differ between `entry` and `draft` in its place, with the time, the
+/// manifests and the salts of `entry`.
+pub fn differs(mut draft: EntryDraft, entry: &VerifiedEntry) -> Result<Vec<String>, NotRun> {
     let header = entry.header();
     draft.time = header.time.clone();
     draft.manifests = header.manifests;

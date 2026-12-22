@@ -12,15 +12,13 @@ use fid_compose::{Composition, InProcessHost, ProjectRef};
 use fid_store::{OpenMode, ProjectLocation, Store};
 use fid_surface::Outcome;
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 /// The columns that do not count, from the Design of the spec node: a change may leave `IDENTICAL`.
 /// A table without a column stands for all of its columns and rows; `gone` is a removed row.
-const DO_NOT_COUNT: [(&str, &str); 10] = [
+const DO_NOT_COUNT: [(&str, &str); 9] = [
     ("entries", "cut after the last checkpoint"),
     ("checkpoints", "id"),
     ("checkpoints", "gone"),
@@ -32,7 +30,6 @@ const DO_NOT_COUNT: [(&str, &str); 10] = [
     ("heads", "gone"),
     ("idempotency", ""),
     ("settings_current", ""),
-    ("schema_meta", ""),
 ];
 
 fn s(text: &str) -> CValue {
@@ -62,7 +59,10 @@ fn script(base: &Path) -> Track {
 /// Three sessions: a cloud and its chunks, whose entry names blobs; an undo and another cloud; the
 /// confirmation of a person and a change by them.
 fn project(base: &Path) -> PathBuf {
-    let dir = new_project(base);
+    let h = host(plain_host(), PortKind::Cli, roots("work", "export", base));
+    let made = [("target", s("root:work/p")), ("label", s("Housing"))];
+    run(&mut tracker(h.into_transport()), "project.create_project@1", &made);
+    let dir = base.join("p");
     {
         let mut t = script(base);
         let ring = points(&mut t, "ring");
@@ -105,30 +105,6 @@ fn replay(program: &Composition, base: &Path, branch: Option<&str>) -> Option<CV
     let e = send(&mut tracker(h.into_transport()), "journal.replay_exact@1", obj(&params));
     // A branch without entries is an error of the call.
     e.result
-}
-
-/// Runs `fid replay-worker`, as `journal.replay_verify@1` does. It opens the project without a session.
-fn worker(project: &Path, scratch: &Path, more: &[(&str, CValue)]) -> CValue {
-    std::fs::create_dir_all(scratch).unwrap();
-    let path = |p: &Path| s(p.to_str().unwrap());
-    let mut task = vec![("immutable", CValue::Bool(false)), ("project", path(project)), ("scratch", path(scratch))];
-    task.extend(more.iter().cloned());
-    let mut line = to_canonical_bytes(&obj(&task)).unwrap();
-    line.push(b'\n');
-    let mut child = Command::new(env!("CARGO_BIN_EXE_fid"))
-        .arg("replay-worker")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    // It stops when its caller closes this.
-    let mut stdin = child.stdin.take().unwrap();
-    stdin.write_all(&line).unwrap();
-    let mut out = Vec::new();
-    child.stdout.take().unwrap().read_to_end(&mut out).unwrap();
-    assert!(child.wait().unwrap().success());
-    drop(stdin);
-    parse_with_limits(&out, 1 << 24, MAX_DEPTH).unwrap()
 }
 
 fn at(v: &CValue, path: &[&str]) -> String {
@@ -271,15 +247,39 @@ fn sql(all: Vec<String>) -> Change {
     Box::new(move |dir| raw(dir, &all))
 }
 
-/// The places whose damage left `IDENTICAL`, what is wrong, and how many reports there were.
-type Tried = (BTreeSet<(String, String)>, Vec<String>, usize);
+/// Projects of one place that no session opens and that go to the process of the verifier, which opens
+/// none. It takes a second for each.
+fn enough(table: &str) -> usize {
+    if matches!(table, "payload" | "entries") {
+        6
+    } else {
+        2
+    }
+}
 
-/// Runs each case on its own copy of `dir`, twice: as a whole and for the branch by its name. Two
-/// calls differ in what they list.
-fn try_all(program: &Composition, base: &Path, dir: &Path, cases: &[Case]) -> Tried {
-    let (next, reports) = (AtomicUsize::new(0), AtomicUsize::new(0));
-    let identical = Mutex::new(BTreeSet::new());
-    let (bad, made) = (Mutex::new(Vec::new()), Mutex::new(BTreeSet::new()));
+type Places = BTreeSet<(String, String)>;
+
+/// Runs each case on its own copy of `dir`, as a whole and for the branch by its name: the two differ in
+/// what they list. Returns the places whose damage left `IDENTICAL`, and what is wrong.
+fn try_all(program: &Composition, base: &Path, dir: &Path, cases: &[Case]) -> (Places, Vec<String>) {
+    let next = AtomicUsize::new(0);
+    let (identical, bad) = (Mutex::new(BTreeSet::new()), Mutex::new(Vec::new()));
+    let (refused, seen) = (Mutex::new(BTreeMap::new()), Mutex::new(BTreeSet::new()));
+    let judge = |case: &Case, report: &CValue, how: &str| {
+        let key = (case.table.clone(), case.column.clone());
+        seen.lock().unwrap().insert(key.clone());
+        let name = format!("{}.{} {} {how}", case.table, case.column, case.text);
+        match at(report, &["aggregate"]).as_str() {
+            "IDENTICAL" => {
+                identical.lock().unwrap().insert(key);
+            }
+            // It has to say what it is, not only that it is no match.
+            "NOT_REPLAYABLE"
+                if at(report, &["counts", "divergent"]) == "0" && text_at(report, &["journal", "reason"]).is_some() => {
+            }
+            _ => bad.lock().unwrap().push(format!("{name}: {report:?}")),
+        }
+    };
     std::thread::scope(|scope| {
         for _ in 0..4 {
             scope.spawn(|| loop {
@@ -289,38 +289,35 @@ fn try_all(program: &Composition, base: &Path, dir: &Path, cases: &[Case]) -> Tr
                 std::fs::create_dir(&base).unwrap();
                 let copy = base.join("p");
                 copy_dir(dir, &copy);
-                let key = (case.table.clone(), case.column.clone());
                 if (case.change)(&copy) {
-                    made.lock().unwrap().insert(key.clone());
-                    for branch in [None, Some("main")] {
-                        let Some(report) = replay(program, &base, branch) else { continue };
-                        reports.fetch_add(1, Ordering::SeqCst);
-                        let name = format!("{}.{} {} with {branch:?}", case.table, case.column, case.text);
-                        match at(&report, &["aggregate"]).as_str() {
-                            "IDENTICAL" => {
-                                identical.lock().unwrap().insert(key.clone());
-                            }
-                            "NOT_REPLAYABLE" if at(&report, &["counts", "divergent"]) == "0" => {
-                                // It has to say what it is, not only that it is no match.
-                                let named = text_at(&report, &["journal", "reason"]).is_some();
-                                if !named {
-                                    bad.lock().unwrap().push(format!("{name}: no reason: {report:?}"));
-                                }
-                            }
-                            _ => bad.lock().unwrap().push(format!("{name}: {report:?}")),
-                        }
+                    let opened = [None, Some("main")].map(|branch| {
+                        let report = replay(program, &base, branch)?;
+                        judge(case, &report, &format!("with {branch:?}"));
+                        Some(())
+                    });
+                    let key = (case.table.clone(), case.column.clone());
+                    let before = opened[0].is_none().then(|| {
+                        let mut refused = refused.lock().unwrap();
+                        let n = refused.entry(key).or_insert(0);
+                        *n += 1;
+                        *n
+                    });
+                    if before.is_some_and(|n| n <= enough(&case.table)) {
+                        let report = worker(&copy, &base.join("fid-replay-0"), &[]);
+                        report.map(|r| judge(case, &r, "in the process"));
                     }
                 }
                 std::fs::remove_dir_all(&base).unwrap();
             });
         }
     });
-    let made = made.into_inner().unwrap();
+    let seen = seen.into_inner().unwrap();
     for case in cases {
         let key = (case.table.clone(), case.column.clone());
-        assert!(made.contains(&key), "no change of {key:?} could be made");
+        // The program opens no database of a version that it does not know.
+        assert!(seen.contains(&key) || key.0 == "schema_meta", "no replay has seen a change of {key:?}");
     }
-    (identical.into_inner().unwrap(), bad.into_inner().unwrap(), reports.into_inner())
+    (identical.into_inner().unwrap(), bad.into_inner().unwrap())
 }
 
 fn payload_row(dir: &Path, seq: i64) -> (String, Vec<u8>) {
@@ -356,7 +353,7 @@ fn remove(which: &str) -> Vec<String> {
 fn covered_damage_is_named_by_the_verifier() {
     let base = temp_dir("replay-worker-damage");
     let dir = project(&base);
-    let sound = worker(&dir, &base.join("fid-replay-0"), &[]);
+    let sound = worker(&dir, &base.join("fid-replay-0"), &[]).unwrap();
     assert_eq!(at(&sound, &["aggregate"]), "IDENTICAL", "{sound:?}");
     let says = |report: &CValue| {
         let CValue::Obj(o) = report else { panic!() };
@@ -369,7 +366,7 @@ fn covered_damage_is_named_by_the_verifier() {
     }
     assert!(!words.contains("Only the span"), "{words}");
     let head = at(&sound, &["head"]);
-    let part = worker(&dir, &base.join("fid-replay-1"), &[("from_seq", s("5")), ("trusted_head", s(&head))]);
+    let part = worker(&dir, &base.join("fid-replay-1"), &[("from_seq", s("7")), ("trusted_head", s(&head))]).unwrap();
     assert_eq!(at(&part, &["aggregate"]), "IDENTICAL", "{part:?}");
     let words = says(&part);
     assert!(words.contains("Only the span was replayed") && !words.contains("cut from the end"), "{words}");
@@ -390,19 +387,19 @@ fn covered_damage_is_named_by_the_verifier() {
     };
     // What is done, the entry that has to be named, and the reason.
     let cases: Vec<(&str, Change, &str, &str)> = vec![
-        ("the end is cut off below a checkpoint", sql(remove("> 2")), "3", "checkpoint/truncated"),
-        ("an entry between two others is gone", sql(remove("= 9")), "9", "sequence/gap"),
+        ("the end is cut off below a checkpoint", sql(remove("> 4")), "5", "checkpoint/truncated"),
+        ("an entry between two others is gone", sql(remove("= 11")), "11", "sequence/gap"),
         ("the header of a session has another person", header(1, other_identity), "1", "blob/payload_mismatch"),
-        ("the header of a session is empty", header(4, empty), "4", "blob/payload_mismatch"),
-        ("a confirmation has another person", header(8, other_identity), "8", "blob/payload_mismatch"),
-        ("a command has other parameters", header(5, other_args), "5", "blob/payload_mismatch"),
+        ("the header of a session is empty", header(6, empty), "6", "blob/payload_mismatch"),
+        ("a confirmation has another person", header(10, other_identity), "10", "blob/payload_mismatch"),
+        ("a command has other parameters", header(7, other_args), "7", "blob/payload_mismatch"),
     ];
     for (i, (what, change, seq, why)) in cases.into_iter().enumerate() {
         let copy = base.join(format!("copy-{i}"));
         copy_dir(&dir, &copy);
         assert!(change(&copy), "{what}");
         for (branch, more) in [("no", vec![]), ("main", vec![("branch", s("main"))])] {
-            let report = worker(&copy, &base.join(format!("fid-replay-{i}-{branch}")), &more);
+            let report = worker(&copy, &base.join(format!("fid-replay-{i}-{branch}")), &more).unwrap();
             assert_eq!(at(&report, &["aggregate"]), "NOT_REPLAYABLE", "{what}: {report:?}");
             assert_eq!(at(&report, &["counts", "divergent"]), "0", "{what}: {report:?}");
             assert_eq!(at(&report, &["journal", "state"]), "damaged", "{what}: {report:?}");
@@ -509,9 +506,7 @@ fn damage_in_any_place_is_no_match_and_no_difference() {
         cases.push(case("entries", column, format!("from {seq}"), sql(remove(&format!(">= {seq}")))));
     }
 
-    let (identical, bad, reports) = try_all(&program, &base, &dir, &cases);
-    // Most damaged projects still open, so it is the replay that finds it.
-    assert!(reports > cases.len(), "{reports} reports of {} cases", cases.len());
+    let (identical, bad) = try_all(&program, &base, &dir, &cases);
     assert!(bad.is_empty(), "{} of {}: {:#?}", bad.len(), cases.len(), &bad[..bad.len().min(6)]);
     let listed = |(table, column): &(String, String)| {
         DO_NOT_COUNT.iter().any(|(t, c)| t == table && (c.is_empty() || c == column))

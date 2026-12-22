@@ -4,13 +4,20 @@
 
 use super::*;
 use fid_bus::handler::CancelToken;
+use fid_bus::recorded_run::{differs, NotRun};
 use fid_journal::replay::does_not_show;
 use fid_journal::verify::{verify_store_with, Walked, AGENT_MAX_ENTRIES, DEFAULT_MAX_BLOBS};
+use fid_journal::{
+    AiAssistance, CommandDraft, DraftBody, EntryDraft, Field, HeaderBody, PrincipalDraft, VerifiedEntry,
+};
 use fid_journal_cmd::ReplayQuery;
+use fid_project::lifecycle::{Genesis, IdentityReader, JournalEntry};
+use fid_project_cmd::lifecycle::StoreRecordBlobs;
 use fid_replay::run::Span;
+use fid_types::{Determinism, SideEffect};
 
 /// What the check of the journal gave.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) enum Chain {
     #[default]
     NotChecked,
@@ -20,7 +27,7 @@ pub(super) enum Chain {
 }
 
 /// The check of the whole journal, for the replay of a span.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Proof {
     pub(super) chain: Chain,
     /// What an entry of the span has lost, by its sequence.
@@ -30,6 +37,9 @@ pub(super) struct Proof {
     first: Option<(u64, String)>,
     /// A row that names an entry which is not there.
     orphan: Option<String>,
+    /// The projects that the journal comes from, the oldest first and this one last, with the first
+    /// sequence of each. Empty for a project that no command has made.
+    projects: Vec<(u64, String)>,
     /// The entries of the span on its branch.
     pub(super) entries: u64,
 }
@@ -58,12 +68,26 @@ fn lacks(entry: &Walked<'_>) -> Result<(), String> {
         let refs = fid_bus::pipeline::project_blob_refs(&events).map_err(|e| format!("damaged: {e}"))?;
         named.extend(refs.iter().map(|d| d.0));
     }
+    let empty = BTreeMap::new();
+    let command = match entry.header.get("command") {
+        Some(CValue::Obj(command)) => command,
+        _ => &empty,
+    };
+    let id = match (command.get("id"), command.get("major")) {
+        (Some(CValue::Str(id)), Some(CValue::Num(major))) => format!("{id}@{major}"),
+        _ => String::new(),
+    };
+    // The record of a project is named by the output of its entry.
+    let outputs = command.get("outputs").unwrap_or(&CValue::Null);
+    if makes_a_project(&id) {
+        digests(outputs, &mut named);
+    }
     if !named.is_subset(entry.refs) {
         return Err("missing: the project does not list a blob that the entry names".to_string());
     }
     if named.len() < entry.refs.len() {
         // Some commands name a record of their own at another place of the payload.
-        payload.values().for_each(|v| digests(v, &mut named));
+        payload.values().chain([outputs]).for_each(|v| digests(v, &mut named));
         if !entry.refs.is_subset(&named) {
             return Err("damaged: the project lists a blob for the entry that it does not name".to_string());
         }
@@ -98,12 +122,34 @@ impl Proof {
             cancel: Some(Arc::new(move || flag.is_cancelled())),
             ..VerifyOptions::default()
         };
+        // The same reading that opening a project uses. It ends with the first entry that does not agree.
+        let mut identity = Some(IdentityReader::new(StoreRecordBlobs(store.blobs())));
+        let mut geneses: Vec<Genesis> = Vec::new();
         let mut each = |entry: Walked<'_>| {
+            let read = identity.as_mut().map(|reader| {
+                let promoted_from = match entry.header.get("promoted_from") {
+                    Some(CValue::Str(s)) => parse_digest(s),
+                    _ => None,
+                };
+                reader.push(&JournalEntry {
+                    header: CValue::Obj(entry.header.clone()),
+                    payload: entry.payload.map(|p| CValue::Obj(p.clone())),
+                    promoted_from,
+                })?;
+                if let Some(genesis) = reader.current().filter(|g| geneses.last() != Some(*g)) {
+                    geneses.push(*genesis);
+                }
+                Ok::<(), fid_project::lifecycle::IdentityError>(())
+            });
+            let identified = read.unwrap_or(Ok(())).map_err(|e| {
+                identity = None;
+                format!("the identity of the project does not agree: {e}")
+            });
             let inside = (span.from_seq..=span.to_seq).contains(&entry.seq);
             if inside && entry.branch == span.branch {
                 proof.entries += 1;
             }
-            let Err(why) = lacks(&entry) else { return };
+            let Err(why) = lacks(&entry).and(identified) else { return };
             proof.others += 1;
             proof.first.get_or_insert_with(|| (entry.seq, why.clone()));
             if inside {
@@ -111,6 +157,10 @@ impl Proof {
             }
         };
         let checked = verify_store_with(store, RECORD_STREAM, &opts, &mut each);
+        // A copy starts with the header of its session, after everything that it was copied from.
+        let starts = |i: usize, g: &Genesis| if i == 0 { 1 } else { g.seq.saturating_sub(1) };
+        proof.projects =
+            geneses.iter().enumerate().map(|(i, g)| (starts(i, g), g.record.project.to_string())).collect();
         proof.chain = match checked {
             Ok(report) => {
                 if let Some((seq, why)) = report.failure.as_ref().and_then(|f| Some((f.seq?, f.to_string()))) {
@@ -139,6 +189,11 @@ impl Proof {
     /// Points 1 and 2 of the list.
     pub(super) fn holds(&self) -> bool {
         self.others == 0 && self.orphan.is_none() && matches!(&self.chain, Chain::Checked(report) if report.ok())
+    }
+
+    /// Something was looked at and does not hold.
+    pub(super) fn damaged(&self) -> bool {
+        matches!(self.chain, Chain::Checked(_)) && !self.holds()
     }
 
     /// The first entry from which on the inputs of a replay may be damaged. A checkpoint or a row of the
@@ -206,6 +261,17 @@ impl Proof {
         CValue::Obj(out)
     }
 
+    /// The member `projects` of the report.
+    pub(super) fn projects(&self) -> CValue {
+        let item = |(from, project): &(u64, String)| {
+            CValue::Obj(BTreeMap::from([
+                ("from_seq".to_string(), CValue::Str(from.to_string())),
+                ("project".to_string(), CValue::Str(project.clone())),
+            ]))
+        };
+        CValue::Arr(self.projects.iter().map(item).collect())
+    }
+
     /// What the outcome does not show, in words.
     pub(super) fn limits(&self, query: &ReplayQuery) -> CValue {
         let part = query.from_seq.is_some() || query.to_seq.is_some();
@@ -213,6 +279,71 @@ impl Proof {
             Chain::Checked(report) => report.checked.after_checkpoint,
             Chain::NotChecked | Chain::Unknown(_) => None,
         };
-        CValue::Arr(does_not_show(part, after, query.trusted_head.is_some()).into_iter().map(CValue::Str).collect())
+        CValue::Arr(
+            does_not_show(
+                part,
+                after,
+                query.trusted_head.is_some(),
+                self.projects.last().filter(|(from, _)| *from > 1).map(|(from, _)| *from),
+            )
+            .into_iter()
+            .map(CValue::Str)
+            .collect(),
+        )
     }
+}
+
+// ------------------------------------------------------------------ the entries that make a project
+
+/// The commands that append their own entry, some of them in the journal of another project. Nothing runs
+/// them again. That their entries agree with the project is what [`Proof`] checks.
+pub(super) fn makes_a_project(command: &str) -> bool {
+    fid_bus::handler::OWN_ENTRY_COMMANDS.iter().any(|(id, _)| *id == command)
+}
+
+/// The members of the header of `entry` that its command does not write so. [`Proof`] has compared the
+/// parameters, the event, the output and the record; here the whole entry is built again from them.
+/// `before` is the last entry of its branch before it.
+pub(super) fn not_as_written(entry: &VerifiedEntry, before: Digest) -> Result<Vec<String>, String> {
+    let header = entry.header();
+    let HeaderBody::Command(recorded) = &header.body else { return Err("the entry holds no command".to_string()) };
+    let value = |field: Field| entry.payload().values.get(&field).cloned();
+    let (Some(args), Some(CValue::Arr(events)), Some(identity)) =
+        (value(Field::Args), value(Field::Events), value(Field::Identity))
+    else {
+        return Err("the payload is not complete".to_string());
+    };
+    let create = recorded.id == fid_project::lifecycle::CREATE_PROJECT;
+    let draft = EntryDraft {
+        stream: RECORD_STREAM.to_string(),
+        branch: WORKING_BRANCH.to_string(),
+        logical_parent: (!create).then_some(before),
+        time: header.time.clone(),
+        principal: PrincipalDraft { kind: header.principal.kind, identity, on_behalf_of: value(Field::OnBehalfOf) },
+        ai_assistance: AiAssistance::None,
+        manifests: header.manifests,
+        reason: None,
+        human_assertion: None,
+        agent_coedited: false,
+        body: DraftBody::Command(CommandDraft {
+            id: recorded.id.clone(),
+            major: recorded.major,
+            class: if create { SideEffect::W2 } else { SideEffect::W1 },
+            determinism: Determinism::D0,
+            seed: 0,
+            args,
+            events,
+            inputs: Vec::new(),
+            consumed_r1: Vec::new(),
+            outputs: recorded.outputs.clone(),
+            algorithms: Vec::new(),
+            event_sources: Vec::new(),
+            replay: None,
+        }),
+    };
+    differs(draft, entry).map_err(|e| match e {
+        NotRun::Never(why) | NotRun::Refused(why) | NotRun::NotAllowed(why) => why,
+        NotRun::Failed(e) => e.to_string(),
+        NotRun::Cancelled | NotRun::NoEntry => "the entry cannot be built again".to_string(),
+    })
 }

@@ -484,7 +484,8 @@ pub fn list_projects(recent: &RecentProjects) -> CValue {
 
 // ------------------------------------------------------------------ store identity read
 
-struct StoreRecordBlobs<'a>(&'a BlobStore);
+/// The records of a project's blob store, for the read of its identity.
+pub struct StoreRecordBlobs<'a>(pub &'a BlobStore);
 
 impl RecordBlobs for StoreRecordBlobs<'_> {
     fn object(&self, digest: &CanonDigest, max_bytes: usize) -> Result<Option<Vec<u8>>, String> {

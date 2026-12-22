@@ -15,8 +15,9 @@ pub const NOT_CHECKED: &str = "The file says a person made these entries. This w
                                the calculation, not an approval.";
 /// What the outcome of a replay does not show, in words for its report (REQ-018). `part`: the caller
 /// named an end of the span. `after`: the entries after the last checkpoint, if the journal is sound.
-/// `trusted`: the caller gave the hash of the last entry.
-pub fn does_not_show(part: bool, after: Option<u64>, trusted: bool) -> Vec<String> {
+/// `trusted`: the caller gave the hash of the last entry. `copied`: the project is a copy, and this is its
+/// first entry of its own.
+pub fn does_not_show(part: bool, after: Option<u64>, trusted: bool, copied: Option<u64>) -> Vec<String> {
     let mut out = vec![
         "What a command read from outside its project (the context, observed values, files, times and random \
          numbers) is copied from the recording. The replay does not show that it was true."
@@ -34,6 +35,12 @@ pub fn does_not_show(part: bool, after: Option<u64>, trusted: bool) -> Vec<Strin
              those after it are not replayed either."
                 .to_string(),
         );
+    }
+    if let Some(from) = copied {
+        out.push(format!(
+            "This project is a copy. Its own journal starts at entry {from}. The entries before were recorded in \
+             another project; this one holds them, but whether that one still does was not looked at."
+        ));
     }
     if !trusted {
         let after = match after {
@@ -202,6 +209,8 @@ fn result() -> CValue {
             "entries",
             "skipped",
             "no_change",
+            "checked",
+            "projects",
             "other_branches",
             "counts",
         ],
@@ -309,14 +318,36 @@ fn result() -> CValue {
             (
                 "counts",
                 object(
-                    &["identical", "divergent", "not_replayable", "skipped", "other_branches"],
+                    &["identical", "divergent", "not_replayable", "checked", "skipped", "other_branches"],
                     obj([
                         ("identical", number("Entries that came out the same.")),
                         ("divergent", number("Entries that came out different.")),
                         ("not_replayable", number("Entries that could not be carried out again.")),
+                        ("checked", number("Entries in the list checked.")),
                         ("skipped", number("Entries in the list skipped.")),
                         ("other_branches", number("Entries in the list other_branches.")),
                     ]),
+                ),
+            ),
+            (
+                "checked",
+                list(
+                    "Entries that made this project or a copy of it. Nothing runs them again: their parameters, their \
+                     record and the project they name were compared with what the project holds, and agree.",
+                    other(),
+                ),
+            ),
+            (
+                "projects",
+                list(
+                    "The projects that the journal comes from, this one last: more than one if it is a copy.",
+                    object(
+                        &["from_seq", "project"],
+                        obj([
+                            ("from_seq", number("The first entry that was recorded in the project.")),
+                            ("project", string("ID of the project.")),
+                        ]),
+                    ),
                 ),
             ),
             (

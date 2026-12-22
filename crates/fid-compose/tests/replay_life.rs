@@ -1,0 +1,380 @@
+//! Replay of projects that the program itself has made, saved under another name and opened again (spec
+//! node CORE.RPL.EXEC.REPORT, AC-13). Nothing runs their first entries again; they are compared.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod common;
+
+use common::*;
+use fid_bus::policy::fs::Roots;
+use fid_bus_api::PortKind;
+use fid_canon::{parse_with_limits, to_canonical_bytes, CValue, MAX_DEPTH};
+use fid_compose::ProjectRef;
+use fid_journal::append::{AppendRequest, Journal};
+use fid_journal::{
+    AiAssistance, CommandDraft, DraftBody, EntryDraft, Field, HeaderBody, OutputDigest, PrincipalDraft, SessionInfo,
+};
+use fid_project::lifecycle::{IdentityRecord, SavedAsRecord, SourceRef};
+use fid_project::Uuid;
+use fid_replay::run::{ReplayEntry, Span, SpanSource, StoreSpanSource};
+use fid_store::{OpenMode, ProjectLocation, Store};
+use fid_surface::Outcome;
+use fid_types::SideEffect;
+use std::path::Path;
+
+fn s(text: &str) -> CValue {
+    CValue::Str(text.to_string())
+}
+
+fn lab(name: &str) -> std::path::PathBuf {
+    let base = temp_dir(name);
+    std::fs::create_dir(base.join("in")).unwrap();
+    base
+}
+
+fn session(base: &Path, open: Option<(&str, OpenMode)>) -> Track {
+    let root = |id: &str, kind: &str, path: &Path| {
+        obj(&[("id", s(id)), ("kind", s(kind)), ("path", s(path.to_str().unwrap()))])
+    };
+    let roots = [root("work", "export", base), root("src", "import", &base.join("in"))];
+    let roots = Roots::from_value(&CValue::Arr(roots.to_vec())).unwrap();
+    let mut h = host(plain_host(), PortKind::Cli, roots);
+    if let Some((name, mode)) = open {
+        h.open_project(ProjectRef::Handle(format!("root:work/{name}")), mode).unwrap();
+    }
+    tracker(h.into_transport())
+}
+
+fn run(t: &mut Track, command: &str, params: &[(&str, CValue)]) -> CValue {
+    let e = send(t, command, obj(params));
+    assert_eq!(e.outcome, Outcome::Committed, "{command}: {e:?}");
+    e.result.unwrap_or(CValue::Null)
+}
+
+fn at(v: &CValue, path: &[&str]) -> String {
+    text_at(v, path).unwrap_or_else(|| panic!("no {path:?} in {v:?}"))
+}
+
+fn list(v: &CValue, key: &str) -> Vec<CValue> {
+    let CValue::Obj(o) = v else { panic!("{v:?}") };
+    let CValue::Arr(items) = &o[key] else { panic!("{v:?}") };
+    items.clone()
+}
+
+/// Opened again for reading and replayed.
+fn replay(base: &Path, name: &str, params: &[(&str, CValue)]) -> CValue {
+    let e = send(&mut session(base, Some((name, OpenMode::Read))), "journal.replay_exact@1", obj(params));
+    assert_eq!(e.outcome, Outcome::Computed, "{e:?}");
+    e.result.unwrap()
+}
+
+fn cloud(t: &mut Track, name: &str, x: f64) -> String {
+    let row = |i: u32| {
+        let a = f64::from(i) * 0.26;
+        CValue::Arr([x + 0.01 * a.cos(), 0.01 * a.sin(), 1e-7 * f64::from(i % 3)].map(CValue::Num).to_vec())
+    };
+    let points = CValue::Arr((0..24).map(row).collect());
+    at(&run(t, "geo.create_point_set@1", &[("name", s(name)), ("points", points)]), &["element"])
+}
+
+/// `p` is created, imported into, fitted and saved as `q`, and both go on after that.
+fn projects(base: &Path) {
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/mesh/tmf/component.3mf"),
+        base.join("in/component.3mf"),
+    )
+    .unwrap();
+    run(&mut session(base, None), "project.create_project@1", &[("target", s("root:work/p")), ("label", s("Housing"))]);
+    let mut t = session(base, Some(("p", OpenMode::Write)));
+    run(&mut t, "import.mesh_3mf@1", &[("source", s("root:src/component.3mf"))]);
+    let ring = cloud(&mut t, "ring", 0.0);
+    run(&mut t, "fit.ls_circle3@1", &[("element", s(&ring)), ("name", s("bore"))]);
+    run(&mut t, "project.save_project_as@1", &[("target", s("root:work/q")), ("label", s("Copy"))]);
+    cloud(&mut t, "later", 0.1);
+    let closed = send(&mut t, "project.close_project@1", obj(&[]));
+    assert_eq!(closed.outcome, Outcome::Computed, "{closed:?}");
+    drop(t);
+    let mut t = session(base, Some(("q", OpenMode::Write)));
+    let other = cloud(&mut t, "in the copy", 0.2);
+    run(&mut t, "fit.ls_circle3@1", &[("element", s(&other)), ("name", s("second"))]);
+}
+
+/// AC-13: the source and its copy replay to the same bits, and the entries that made them are named as
+/// compared and not as carried out.
+#[test]
+fn projects_of_the_program_and_their_copies_replay() {
+    let base = lab("replay-life");
+    projects(&base);
+    let kinds = |report: &CValue, key: &str| -> Vec<String> {
+        list(report, key).iter().map(|i| format!("{} {}", at(i, &["seq"]), at(i, &["kind"]))).collect()
+    };
+    let words = |report: &CValue| format!("{:?}", list(report, "does_not_show"));
+    let source = replay(&base, "p", &[]);
+    assert_eq!(at(&source, &["aggregate"]), "IDENTICAL", "{source:?}");
+    let made = ["2 project.create_project@1", "7 project.save_project_as@1"];
+    assert_eq!(kinds(&source, "checked"), made, "{source:?}");
+    assert_eq!(at(&source, &["counts", "checked"]), "2");
+    assert_eq!(at(&source, &["counts", "identical"]), "4");
+    let [this] = list(&source, "projects").try_into().unwrap();
+    assert_eq!(at(&this, &["from_seq"]), "1");
+    assert!(!words(&source).contains("This project is a copy"));
+
+    // The copy was made from the first six entries, and its own begin with a session header.
+    let copy = replay(&base, "q", &[]);
+    assert_eq!(at(&copy, &["aggregate"]), "IDENTICAL", "{copy:?}");
+    let made = ["2 project.create_project@1", "8 project.save_project_as@1"];
+    assert_eq!(kinds(&copy, "checked"), made, "{copy:?}");
+    assert_eq!(at(&copy, &["counts", "identical"]), "5");
+    let [first, second] = list(&copy, "projects").try_into().unwrap();
+    assert_eq!(first, this);
+    assert_eq!(at(&second, &["from_seq"]), "7");
+    assert!(words(&copy).contains("Its own journal starts at entry 7"), "{copy:?}");
+    // A part of it, and one that has nothing but the first entries.
+    assert_eq!(at(&replay(&base, "q", &[("from_seq", s("8"))]), &["aggregate"]), "IDENTICAL");
+    let first = replay(&base, "q", &[("to_seq", s("2"))]);
+    assert_eq!(at(&first, &["aggregate"]), "NOT_REPLAYABLE", "{first:?}");
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+fn entries(dir: &Path) -> Vec<ReplayEntry> {
+    let store = Store::open(dir, OpenMode::Read).unwrap();
+    let last = all_headers(dir).len() as u64;
+    StoreSpanSource::from_store(&store).entries(&Span::new("main", 1, last).unwrap()).unwrap()
+}
+
+/// Writes a journal of the entries of `dir` anew into an empty project, each with fitting digests, with
+/// `change` made to the draft and the blobs of each.
+fn write_anew(dir: &Path, to: &Path, change: impl Fn(&mut EntryDraft, &mut Vec<fid_canon::Digest>, fid_canon::Digest)) {
+    drop(Store::create(to).unwrap());
+    let source = Store::open(dir, OpenMode::Read).unwrap();
+    let mut hashes = std::collections::BTreeMap::new();
+    for entry in entries(dir) {
+        let (header, payload) = (&entry.header, entry.payload.as_ref().unwrap());
+        let value = |f: Field| payload.values.get(&f).cloned();
+        let body = match &header.body {
+            HeaderBody::SessionHeader(info) => DraftBody::SessionHeader(SessionInfo::clone(info)),
+            HeaderBody::Command(c) => DraftBody::Command(CommandDraft {
+                id: c.id.clone(),
+                major: c.major,
+                class: c.class,
+                determinism: c.determinism,
+                seed: c.seed,
+                args: value(Field::Args).unwrap(),
+                events: list(&obj(&[("e", value(Field::Events).unwrap())]), "e"),
+                inputs: vec![],
+                consumed_r1: vec![],
+                outputs: c.outputs.clone(),
+                algorithms: vec![],
+                event_sources: vec![],
+                replay: None,
+            }),
+            other => panic!("{other:?}"),
+        };
+        let mut draft = EntryDraft {
+            stream: "record".into(),
+            branch: "main".into(),
+            logical_parent: header.logical_parent.map(|p| hashes[&p.0]),
+            time: header.time.clone(),
+            principal: PrincipalDraft {
+                kind: header.principal.kind,
+                identity: value(Field::Identity).unwrap(),
+                on_behalf_of: None,
+            },
+            ai_assistance: AiAssistance::None,
+            manifests: header.manifests,
+            reason: None,
+            human_assertion: None,
+            agent_coedited: false,
+            body,
+        };
+        let (location, lock) = ProjectLocation::open(to, OpenMode::Write).unwrap();
+        let journal = Journal::open(location, lock.unwrap(), "record").unwrap();
+        let tail = journal.tail().unwrap().map_or(fid_journal::GENESIS_PREV, |t| t.hash);
+        let mut blobs = Vec::new();
+        if let DraftBody::Command(c) = &draft.body {
+            for out in &c.outputs {
+                blobs.push(out.digest);
+            }
+        }
+        change(&mut draft, &mut blobs, tail);
+        let target = fid_store::cas::BlobStore::open(&to.join("blobs")).unwrap();
+        for blob in &blobs {
+            let digest = fid_types::Digest::from_bytes(blob.0);
+            if !target.has_blob(&digest).unwrap() {
+                target.carry(source.blobs(), &digest).unwrap();
+            }
+        }
+        let mut req = AppendRequest::new(draft);
+        req.salts = Some(payload.recorded_salts());
+        req.blobs = blobs;
+        let hash = journal.append(req).unwrap();
+        hashes.insert(header.hash.0, hash);
+    }
+}
+
+/// AC-13, other way round: what the first entries say has to be what the project holds, also if every
+/// digest fits.
+#[test]
+fn a_project_that_is_not_what_its_first_entries_say_is_no_match() {
+    let base = lab("replay-life-forged");
+    run(&mut session(&base, None), "project.create_project@1", &[("target", s("root:work/p")), ("label", s("A"))]);
+    {
+        let mut t = session(&base, Some(("p", OpenMode::Write)));
+        run(&mut t, "project.save_project_as@1", &[("target", s("root:work/q")), ("label", s("B"))]);
+    }
+    let put = |to: &Path, bytes: &[u8]| {
+        let blobs = fid_store::cas::BlobStore::open(&to.join("blobs")).unwrap();
+        fid_canon::Digest(blobs.put_bytes(bytes, Default::default()).unwrap().digest().to_bytes())
+    };
+    let other = Uuid::parse("017f22e2-79b0-7cc3-98c4-dc0c0c07398f").unwrap();
+    // Which project, the text for a message, what the command says, and what the report has to say.
+    type Forge<'a> = Box<dyn Fn(&mut EntryDraft, &mut Vec<fid_canon::Digest>, fid_canon::Digest, &Path) + 'a>;
+    let command = |d: &mut EntryDraft, run: &dyn Fn(&mut CommandDraft)| {
+        if let DraftBody::Command(c) = &mut d.body {
+            run(c);
+        }
+    };
+    /// The project, the namespace and the head that the last record of a copy names.
+    fn copied(c: &CommandDraft) -> Option<(Uuid, Uuid, Uuid)> {
+        let body = c.events.first().filter(|e| at(e, &["type"]) == "ProjectCopiedFrom")?;
+        let id = |path: &[&str]| Uuid::parse(&at(body, path)).unwrap();
+        Some((id(&["body", "project"]), id(&["body", "namespace"]), id(&["body", "source", "project"])))
+    }
+    let event = |c: &mut CommandDraft, blobs: &mut Vec<fid_canon::Digest>, body: CValue, record: Vec<u8>, to: &Path| {
+        let CValue::Obj(e) = &mut c.events[0] else { panic!() };
+        e.insert("body".to_string(), body);
+        let digest = put(to, &record);
+        c.outputs = vec![OutputDigest { entity: c.outputs[0].entity.clone(), digest }];
+        *blobs = vec![digest];
+    };
+    let copy_of = |source: Option<Uuid>, wrong_head: bool| -> Forge<'_> {
+        Box::new(move |d, blobs, _, to| {
+            // The head it was copied at is that of its session header.
+            let journal = all_headers(to);
+            let head = journal.last().map(|h| at(h, &["prev"]));
+            command(d, &|c| {
+                let Some((project, namespace, from)) = copied(c) else { return };
+                let head = head.as_deref().filter(|_| !wrong_head).and_then(fid_journal::parse_digest);
+                let head = head.unwrap_or(fid_canon::Digest([7; 32]));
+                let from = SourceRef { project: source.unwrap_or(from), head };
+                let record = IdentityRecord::copy(project, namespace, from).unwrap();
+                let mut now = blobs_of(c);
+                event(c, &mut now, record.to_value(), record.to_bytes(), to);
+            });
+            *blobs = match &d.body {
+                DraftBody::Command(c) => blobs_of(c),
+                _ => Vec::new(),
+            };
+        })
+    };
+    fn blobs_of(c: &CommandDraft) -> Vec<fid_canon::Digest> {
+        c.outputs.iter().map(|o| o.digest).collect()
+    }
+    let cases: Vec<(&str, &str, Forge<'_>, &str, &str)> = vec![
+        ("q", "an honest one", copy_of(None, false), "", "NOT_REPLAYABLE"),
+        ("q", "another source", copy_of(Some(other), false), "source_mismatch", "NOT_REPLAYABLE"),
+        ("q", "another head of the source", copy_of(None, true), "source_mismatch", "NOT_REPLAYABLE"),
+        (
+            "p",
+            "a copy that is not of this project",
+            Box::new(|d, blobs, prev, to| {
+                command(d, &|c| {
+                    if at(&c.events[0], &["type"]) == "ProjectSavedAs" {
+                        let copy = Uuid::parse(&at(&c.events[0], &["body", "copy"])).unwrap();
+                        let record = SavedAsRecord::new(other, copy, prev).unwrap();
+                        c.outputs[0].entity = Some(other.to_string());
+                        let mut now = blobs_of(c);
+                        event(c, &mut now, record.to_value(), record.to_bytes(), to);
+                    }
+                });
+                if let DraftBody::Command(c) = &d.body {
+                    *blobs = blobs_of(c);
+                }
+            }),
+            "wrong_project",
+            "NOT_REPLAYABLE",
+        ),
+        (
+            "p",
+            "a seed that the command does not write",
+            Box::new(|d, _, _, _| command(d, &|c| c.seed = 5)),
+            "the entry differs in: command",
+            "DIVERGENT",
+        ),
+        (
+            "p",
+            "another class",
+            Box::new(|d, _, _, _| command(d, &|c| c.class = SideEffect::W2)),
+            "bad_shape",
+            "NOT_REPLAYABLE",
+        ),
+    ];
+    for (i, (project, what, change, says, outcome)) in cases.into_iter().enumerate() {
+        let place = base.join(format!("forged-{i}"));
+        std::fs::create_dir(&place).unwrap();
+        let to = place.join("p");
+        write_anew(&base.join(project), &to, |d, blobs, prev| {
+            if let DraftBody::Command(c) = &mut d.body {
+                // The entry of a save-as says at which head it was made, which is another one here.
+                if at(&c.events[0], &["type"]) == "ProjectSavedAs" {
+                    let id = |k: &str| Uuid::parse(&at(&c.events[0], &["body", k])).unwrap();
+                    let record = SavedAsRecord::new(id("project"), id("copy"), prev).unwrap();
+                    let CValue::Obj(e) = &mut c.events[0] else { panic!() };
+                    e.insert("body".to_string(), record.to_value());
+                    c.outputs[0].digest = put(&to, &record.to_bytes());
+                    *blobs = blobs_of(c);
+                }
+            }
+            change(d, blobs, prev, &to);
+        });
+        // The program refuses to open most of them. The process that verifies opens no session.
+        let report = worker(&to, &place.join("fid-replay-0"), &[]).unwrap();
+        // Nothing here is a change that could be carried out, so none of them is a match.
+        assert_eq!(at(&report, &["aggregate"]), outcome, "{what}: {report:?}");
+        assert_eq!(at(&report, &["journal", "state"]) == "sound", !says.contains('_'), "{what}: {report:?}");
+        if says.is_empty() {
+            assert_eq!(list(&report, "checked").len(), 2, "{what}: {report:?}");
+            assert_eq!(list(&report, "entries").len(), 0, "{what}: {report:?}");
+        } else {
+            assert!(format!("{report:?}").contains(says), "{what}: {report:?}");
+        }
+    }
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+/// AC-13: another label in the store, with a row that names the changed payload.
+#[test]
+fn a_changed_label_is_no_match() {
+    let base = lab("replay-life-label");
+    projects(&base);
+    assert_eq!(at(&replay(&base, "p", &[]), &["aggregate"]), "IDENTICAL");
+    let dir = base.join("p");
+    let digest: String = {
+        let store = Store::open(&dir, OpenMode::Read).unwrap();
+        let sql = "SELECT b.digest FROM entry_blobs b JOIN entries e ON e.hash = b.entry_hash \
+                   WHERE b.role = 'payload' AND e.seq = 2";
+        store.read(|c| c.query_row(sql, [], |r| r.get(0))).unwrap()
+    };
+    let (location, lock) = ProjectLocation::open(&dir, OpenMode::Write).unwrap();
+    let blobs = fid_store::cas::BlobStore::open(&dir.join("blobs")).unwrap();
+    let path = blobs.path_of(&fid_types::Digest::parse(&digest).unwrap());
+    let CValue::Obj(mut payload) = parse_with_limits(&std::fs::read(path).unwrap(), 1 << 20, MAX_DEPTH).unwrap() else {
+        panic!()
+    };
+    let Some(CValue::Obj(args)) = payload.get_mut("args") else { panic!() };
+    assert_eq!(args.insert("label".to_string(), s("Casing")), Some(s("Housing")));
+    let new = blobs.put_bytes(&to_canonical_bytes(&CValue::Obj(payload)).unwrap(), Default::default()).unwrap();
+    let db = fid_store::schema::open_write(&location, &lock.unwrap()).unwrap();
+    db.connection().execute_batch("DROP TRIGGER entry_blobs_no_update").unwrap();
+    let sql = format!("UPDATE entry_blobs SET digest = '{}' WHERE digest = '{digest}'", new.digest());
+    assert_eq!(db.connection().execute(&sql, []).unwrap(), 1);
+    drop(db);
+    let mut h = host(plain_host(), PortKind::Cli, roots("work", "export", &base));
+    if h.open_project(ProjectRef::Handle("root:work/p".to_string()), OpenMode::Read).is_ok() {
+        let e = send(&mut tracker(h.into_transport()), "journal.replay_exact@1", obj(&[]));
+        let report = e.result.unwrap();
+        assert_eq!(at(&report, &["aggregate"]), "NOT_REPLAYABLE", "{report:?}");
+        assert_eq!(at(&report, &["journal", "seq"]), "2");
+        assert_eq!(at(&report, &["counts", "divergent"]), "0");
+    }
+    std::fs::remove_dir_all(&base).unwrap();
+}

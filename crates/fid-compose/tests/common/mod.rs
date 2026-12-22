@@ -289,3 +289,31 @@ pub fn copy_project(dir: &Path, dest: &Path) {
     let from = Store::open(dir, OpenMode::Read).unwrap();
     drop(from.copy_to(&target, |_| Ok(()), |rename| rename().map_err(fid_store::TxnError::from)).unwrap());
 }
+
+/// Runs `fid replay-worker`, as `journal.replay_verify@1` does. It opens the project without a
+/// session. `None`: it ended without a report, as for a database that the program does not open.
+pub fn worker(project: &Path, scratch: &Path, more: &[(&str, CValue)]) -> Option<CValue> {
+    use fid_canon::{parse_with_limits, to_canonical_bytes, MAX_DEPTH};
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
+    std::fs::create_dir_all(scratch).unwrap();
+    let path = |p: &Path| CValue::Str(p.to_str().unwrap().to_string());
+    let mut task = vec![("immutable", CValue::Bool(false)), ("project", path(project)), ("scratch", path(scratch))];
+    task.extend(more.iter().cloned());
+    let mut line = to_canonical_bytes(&obj(&task)).unwrap();
+    line.push(b'\n');
+    let mut child = Command::new(env!("CARGO_BIN_EXE_fid"))
+        .arg("replay-worker")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // It stops when its caller closes this.
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(&line).unwrap();
+    let mut out = Vec::new();
+    child.stdout.take().unwrap().read_to_end(&mut out).unwrap();
+    let ended = child.wait().unwrap();
+    drop(stdin);
+    ended.success().then(|| parse_with_limits(&out, 1 << 24, MAX_DEPTH).unwrap())
+}

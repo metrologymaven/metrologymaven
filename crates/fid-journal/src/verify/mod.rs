@@ -1050,6 +1050,8 @@ where
 /// can ([`verify_store_with`]).
 #[derive(Debug)]
 pub struct Walked<'a> {
+    /// The header with its hash.
+    pub header: &'a BTreeMap<String, CValue>,
     pub seq: u64,
     pub branch: &'a str,
     pub kind: &'a str,
@@ -1329,6 +1331,7 @@ where
         }
         report.checked.entries += 1;
         each(Walked {
+            header: &o,
             seq: p,
             branch: header_text(&o, "branch"),
             kind: header_text(&o, "kind"),

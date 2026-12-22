@@ -26,7 +26,7 @@
 //! A command that is not [audited](crate::observe::AUDITED) in this program, whatever its entry says
 //! of itself, and one whose entry lacks an input. Each is `NOT_REPLAYABLE` with the reason.
 
-use super::proof::Proof;
+use super::proof::{makes_a_project, not_as_written, Proof};
 use super::*;
 use crate::observe::Outside;
 use fid_bus::error::{NotFoundReason, ValidationReason};
@@ -422,8 +422,11 @@ impl<'a> Replay<'a> {
             steps.keep(header.hash, held);
         }
         let defs = &self.composition.defs;
-        let undoable =
-            |id: &str, major: u32| defs.get(&format!("{id}@{major}")).is_some_and(|d| d.undo == Undo::HeadMove);
+        // As in an open project: no state comes before the entry that made it.
+        let undoable = |id: &str, major: u32| {
+            id != fid_project::lifecycle::CREATE_PROJECT
+                && defs.get(&format!("{id}@{major}")).is_some_and(|d| d.undo == Undo::HeadMove)
+        };
         let entry = fid_journal::undo::UndoEntry::from_header(&header, undoable);
         self.tree.lock().map_err(|_| poisoned())?.apply(&entry).map_err(|e| undo_bus_error(&e))?;
         Ok(())
@@ -795,6 +798,8 @@ struct Findings {
     items: BTreeMap<u64, (ReplayOutcome, CValue)>,
     /// Entries that hold no change: they say who wrote and since when.
     no_change: Vec<CValue>,
+    /// Entries that made a project, which are compared and not run.
+    checked: BTreeMap<u64, CValue>,
     /// Any other entry that nothing replays.
     skipped: Vec<CValue>,
     registries: BTreeSet<String>,
@@ -977,7 +982,7 @@ impl Findings {
     fn rest(&mut self, headers: &[Heading], reached: u64, damaged: &BTreeMap<u64, String>) {
         for (seq, hash, kind, change) in headers.iter().filter(|h| h.0 <= reached) {
             self.head = Some((*seq, *hash));
-            if self.items.contains_key(seq) || self.unreadable == Some(*seq) {
+            if self.items.contains_key(seq) || self.checked.contains_key(seq) || self.unreadable == Some(*seq) {
                 continue;
             }
             let lost = damaged.get(seq);
@@ -994,7 +999,7 @@ impl Findings {
     /// `IDENTICAL` needs every point of the list "What is proven" of the spec node. The outcome of an entry
     /// says that it ran to its end and came out the same (4).
     fn aggregate(&self) -> ReplayOutcome {
-        let visited = self.items.len().saturating_add(self.no_change.len()) as u64;
+        let visited = [self.items.len(), self.no_change.len(), self.checked.len()].iter().sum::<usize>() as u64;
         let proven = self.proof.holds()                              // 1 and 2
             && visited == self.proof.entries                         // 3
             && self.skipped.is_empty()
@@ -1128,6 +1133,37 @@ impl Replayer {
             })
             .collect();
         Ok(())
+    }
+
+    /// Compares an entry that made a project or a copy of it. The check of the journal has compared what it
+    /// names with the project; `damaged` says if that does not agree.
+    fn agrees(&self, entry: Option<&ReplayEntry>, damaged: Option<&String>) -> Result<(), (ReplayOutcome, String)> {
+        let not = |why: String| (ReplayOutcome::NotReplayable, why);
+        if let Some(why) = damaged {
+            return Err(not(why.clone()));
+        }
+        let entry = entry.ok_or_else(|| not("the entry is not in the span".to_string()))?;
+        let payload = entry.payload.as_ref().ok_or_else(|| not("the payload is not in the project".to_string()))?;
+        let before = self.before(entry.header.seq).map_err(|e| not(e.to_string()))?;
+        let entry = verified(entry, payload).map_err(|e| not(e.message))?;
+        match not_as_written(&entry, before) {
+            Ok(names) if names.is_empty() => Ok(()),
+            Ok(names) => Err((ReplayOutcome::Divergent, header_differs(&names).message)),
+            Err(why) => Err(not(why)),
+        }
+    }
+
+    /// The last entry of the working branch before `seq`.
+    fn before(&self, seq: u64) -> Result<Digest, BusError> {
+        let seq = i64::try_from(seq).map_err(|_| invariant("a sequence is out of range"))?;
+        let read = self.past.store.read(|conn| {
+            let sql = "SELECT hash FROM entries WHERE branch = ?1 AND seq < ?2 ORDER BY seq DESC LIMIT 1";
+            let mut st = conn.prepare(sql)?;
+            let mut rows = st.query_map((WORKING_BRANCH, seq), |r| r.get::<_, String>(0))?;
+            rows.next().transpose()
+        });
+        let hash = read.map_err(storage)?;
+        Ok(hash.and_then(|h| parse_digest(&h)).unwrap_or(GENESIS_PREV))
     }
 
     /// Reads every blob that the entries of `part` name from the project itself and says which entries have
@@ -1295,6 +1331,17 @@ impl Replayer {
             for (step, result) in run.steps.iter().zip(&outcomes).filter(|(s, _)| s.seq < stopped) {
                 // The loop compares events, outputs and decisions. A match needs the whole entry.
                 let (mut outcome, mut why) = (result.outcome, lacking.get(&step.seq).cloned());
+                if makes_a_project(step.recorded_command.as_str()) {
+                    match self.agrees(bus.entries.borrow().get(&step.seq), damaged.get(&step.seq)) {
+                        Ok(()) => {
+                            let kind = text(step.recorded_command.as_str());
+                            let item = object(vec![("seq", number(step.seq)), ("kind", kind)]);
+                            found.checked.insert(step.seq, item);
+                        }
+                        Err((outcome, why)) => found.step(step, outcome, Some(why)),
+                    }
+                    continue;
+                }
                 if outcome == ReplayOutcome::Identical && !whole.contains(&step.seq) {
                     outcome = ReplayOutcome::Divergent;
                     why = Some("the entry does not come out with its hash".to_string());
@@ -1418,20 +1465,55 @@ impl Replayer {
     }
 
     pub(super) fn replay_in(&self, mode: Mode, query: &ReplayQuery, cancel: &CancelToken) -> Result<CValue, BusError> {
-        let span = self.span(query)?;
+        let span = match self.span(query) {
+            Ok(span) => span,
+            // Its rows cannot be read. A wrong question is an error of the caller.
+            Err(e @ BusError::Internal(..)) => {
+                let from = query.from_seq.unwrap_or(1);
+                let to = query.to_seq.unwrap_or(from);
+                let span = Span::new(query.branch(), from, to).map_err(|e| run_error(&e))?;
+                let proof = Proof::of(&self.past.store, &span, cancel);
+                return self.unreadable(mode, &span, query, proof, e);
+            }
+            Err(e) => return Err(e),
+        };
         let used = fid_types::Digest::from_bytes(self.composition.manifests.kernel.0);
         if let Some(kernel) = query.kernel.filter(|k| *k != used) {
             let why = format!("kernel {kernel}: this program does not have it");
             return self.refuse(mode, &span, query, &why, false, Proof::default());
         }
         let proof = Proof::of(&self.past.store, &span, cancel);
-        if let Some(why) = &self.unread {
-            return self.refuse(mode, &span, query, why, cancel.is_cancelled(), proof);
+        let done = match &self.unread {
+            Some(why) => self.refuse(mode, &span, query, why, cancel.is_cancelled(), proof.clone()),
+            None => {
+                let mut found = Findings { attested: true, proof: proof.clone(), ..Findings::default() };
+                self.elsewhere(&span, query, &mut found)
+                    .and_then(|()| self.walk(&span, cancel, &mut found))
+                    .map(|()| self.report(mode, &span, query, found))
+            }
+        };
+        match done {
+            Err(e @ BusError::Internal(..)) if proof.damaged() => self.unreadable(mode, &span, query, proof, e),
+            done => done,
         }
-        let mut found = Findings { attested: true, proof, ..Findings::default() };
-        self.elsewhere(&span, query, &mut found)?;
-        self.walk(&span, cancel, &mut found)?;
-        Ok(self.report(mode, &span, query, found))
+    }
+
+    /// The report of a journal that is too damaged to look at its entries one by one.
+    fn unreadable(
+        &self,
+        mode: Mode,
+        span: &Span,
+        query: &ReplayQuery,
+        proof: Proof,
+        why: BusError,
+    ) -> Result<CValue, BusError> {
+        if !proof.damaged() {
+            return Err(why);
+        }
+        let mut found = Findings { proof, ..Findings::default() };
+        let at = found.proof.sound_below().clamp(span.from_seq, span.to_seq.max(span.from_seq));
+        found.unreadable(at, &format!("{why}: {}", why.detail().as_untrusted_str()));
+        Ok(self.report(mode, span, query, found))
     }
 
     fn report(&self, mode: Mode, span: &Span, query: &ReplayQuery, found: Findings) -> CValue {
@@ -1449,6 +1531,7 @@ impl Replayer {
             ("identical", of(ReplayOutcome::Identical)),
             ("divergent", of(ReplayOutcome::Divergent)),
             ("not_replayable", of(ReplayOutcome::NotReplayable)),
+            ("checked", number(found.checked.len() as u64)),
             ("skipped", number(found.skipped.len() as u64)),
             ("other_branches", number(found.elsewhere.len() as u64)),
         ]);
@@ -1490,6 +1573,8 @@ impl Replayer {
             ("entries", CValue::Arr(found.items.into_values().map(|(_, item)| item).collect())),
             ("skipped", CValue::Arr(found.skipped)),
             ("no_change", CValue::Arr(found.no_change)),
+            ("checked", CValue::Arr(found.checked.into_values().collect())),
+            ("projects", found.proof.projects()),
             ("other_branches", CValue::Arr(found.elsewhere)),
         ];
         if let Some(seq) = first {
