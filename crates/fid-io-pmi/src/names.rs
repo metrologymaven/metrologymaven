@@ -136,6 +136,31 @@ pub const USAGE_NAMES: &[&str] = &[
 pub const ASSOCIATION_NAMES: &[&str] =
     &["DRAUGHTING_MODEL_ITEM_ASSOCIATION", "DRAUGHTING_MODEL_ITEM_ASSOCIATION_WITH_PLACEHOLDER"];
 
+/// How many attributes the types of datums declare themselves, and how many an instance of the type
+/// alone has with those of its supertypes.
+pub const ATTRIBUTES: &[(&str, usize, usize)] = &[
+    ("ALL_AROUND_SHAPE_ASPECT", 0, 4),
+    ("COMPOSITE_GROUP_SHAPE_ASPECT", 0, 4),
+    ("COMPOSITE_SHAPE_ASPECT", 0, 4),
+    ("DATUM", 1, 5),
+    ("DATUM_FEATURE", 0, 4),
+    ("DATUM_REFERENCE_COMPARTMENT", 0, 6),
+    ("DATUM_REFERENCE_ELEMENT", 0, 6),
+    (MODIFIER_WITH_VALUE, 2, 2),
+    ("DATUM_SYSTEM", 1, 5),
+    ("DATUM_TARGET", 1, 5),
+    ("DIMENSIONAL_SIZE", 2, 2),
+    (SIZE_AND_DATUM, 0, 6),
+    ("GENERAL_DATUM_REFERENCE", 2, 6),
+    ("PLACED_DATUM_TARGET_FEATURE", 0, 5),
+    ("SHAPE_ASPECT", 4, 4),
+];
+
+/// The representation of a dimension.
+pub const DIMENSION_SHAPE: &str = "SHAPE_DIMENSION_REPRESENTATION";
+/// The names of the values of a dimension.
+pub const VALUE_NAMES: &[&str] = &["lower limit", "nominal value", "upper limit"];
+
 /// The kind of a supported semantic name.
 pub fn supported_kind(name: &str) -> Option<PmiKind> {
     SUPPORTED.iter().find(|(n, _)| *n == name).map(|(_, k)| *k)

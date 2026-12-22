@@ -829,3 +829,69 @@ fn ac17_units_of_the_limits() {
     let m = only(&dia("#73=PLUS_MINUS_TOLERANCE(#72,#60);", "").replace("#70=", both));
     assert_eq!(limits(&m), (None, some("20 mm"), true));
 }
+
+/// Entity, kind, cause, reason, numbers and texts of everything that no dimension uses.
+fn lost(text: &str) -> Vec<(u64, &'static str, &'static str, u64, String)> {
+    let one = |u: &fid_io_pmi::dim::UnusedValue| {
+        let values = u.values.iter().map(|(v, u)| format!("{v} {}", u.as_str()));
+        let texts = u.texts.iter().map(|t| t.as_display().to_string());
+        (u.entity, u.kind, u.cause, u.because, values.chain(texts).collect::<Vec<_>>().join("; "))
+    };
+    map(text).unused.iter().map(one).collect()
+}
+
+#[test]
+fn ac18_a_limit_whose_link_is_broken_is_not_lost() {
+    // At most 20 mm.
+    let tie = "#81=MEASURE_QUALIFICATION('','',#61,(#80));";
+    let base = file("dim/dia_pm.stp");
+    let base = base.replace("#73=PLUS_MINUS_TOLERANCE(#72,#60);", &format!("#80=TYPE_QUALIFIER('maximum');\n{tie}"));
+    let base = base
+        .replace("#72=TOLERANCE_VALUE(#70,#71);\n", "")
+        .replace("REPRESENTATION_ITEM('nominal value')", "REPRESENTATION_ITEM('')");
+    assert_eq!(limits(&only(&base)), (None, some("20 mm"), true));
+    assert_eq!(lost(&base), []);
+    let named = |v: &str| base.replace("'',#61,(#80)", &format!("'',{v},(#80)"));
+    let plain = |t: &str| {
+        let o = map(t);
+        assert_eq!(counts(&o), [0, 0, 1, 0]);
+        (o.untoleranced[0].value.is_some(), o.untoleranced[0].doubts.iter().map(|d| d.as_str()).collect::<Vec<_>>())
+    };
+    let tied = "qualification";
+    for (v, cause, n, said) in [
+        ("#999", "reference_undefined", 999, "maximum"),
+        ("#62", "value_not_used", 62, "maximum"),
+        ("#60", "value_not_used", 60, "maximum"),
+        ("#70", "value_not_used", 70, "-5.E-02 mm; maximum"),
+    ] {
+        assert_eq!(lost(&named(v)), [(81, tied, cause, n, said.to_string())], "{v}");
+        assert_eq!(plain(&named(v)), (true, vec![]));
+    }
+    let missing = base.replace(tie, "");
+    assert_eq!(lost(&missing), [(80, "qualifier", "not_named", 80, "maximum".into())]);
+    let without = |t: &str| assert_eq!(plain(t), (false, vec!["without_value"]));
+    // Nothing names the representation, which holds the limit.
+    let held = [(62, "shape_dimension_representation", "not_named", 62, "20. mm; maximum".to_string())];
+    let no_link = base.replace("#63=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#60,#62);\n", "");
+    assert_eq!(lost(&no_link), held);
+    without(&no_link);
+    assert_eq!(lost(&base.replace("(#60,#62)", "(#60,#32)")), held);
+    // The items are not a list there, so the numbers stay out and the file is still read.
+    let odd = no_link.replace("'',(#61),#12", "'',#61,#12");
+    assert_eq!(lost(&odd).len(), 2, "{:?}", lost(&odd));
+}
+
+#[test]
+fn ac18_a_limit_that_no_representation_lists() {
+    let all = file("occt/limits.stp");
+    assert_eq!(lost(&all), []);
+    let at = all.find("REPRESENTATION_ITEM('upper limit')").unwrap();
+    let start = all[..at].rfind("\n#").unwrap() + 2;
+    let n: u64 = all[start..].split(&[' ', '=']).next().unwrap().parse().unwrap();
+    let i = all.find("SHAPE_DIMENSION_REPRESENTATION").unwrap();
+    let list = &all[i..i + all[i..].find(';').unwrap()];
+    let shorter = [format!(",#{n}"), format!("#{n},")].iter().fold(list.to_string(), |l, x| l.replacen(x, "", 1));
+    assert_ne!(shorter, list);
+    let got = lost(&all.replace(list, &shorter));
+    assert_eq!(got.iter().map(|u| (u.0, u.1, u.2)).collect::<Vec<_>>(), [(n, "value", "not_named")]);
+}

@@ -9,7 +9,7 @@ use crate::dim::{
     tie_remarks, types, unit_of, unknown, word, Ask, AuthoredValue, Refused, Remark, DIMENSION_COST, FACE_COST,
     INTERPRETATION, STATE,
 };
-use crate::names::{MODIFIER_WITH_VALUE, SIZE_AND_DATUM};
+use crate::names::{ATTRIBUTES, MODIFIER_WITH_VALUE, SIZE_AND_DATUM};
 use crate::read::Meter;
 use crate::{PmiClass, PmiError, PmiGraph, PmiItem, PmiKind, PmiOptions, INDEX_COST};
 use fid_gdt::chars::model::enums::{
@@ -394,10 +394,24 @@ pub(crate) fn usable(item: &PmiItem) -> Result<(), Refused> {
     if item.class != PmiClass::Semantic {
         return unknown(item.entity, "type_not_supported", types(item));
     }
+    counted(item)?;
     match item.link_unresolved.first() {
         Some(&missing) => refuse(missing, "reference_undefined"),
         None => Ok(()),
     }
+}
+
+/// Refuses an instance with an attribute that nobody would read, or without one of its type.
+fn counted(item: &PmiItem) -> Result<(), Refused> {
+    let simple = item.raw.len() == 1;
+    let wrong = item.raw.iter().any(|(name, params)| {
+        let row = ATTRIBUTES.iter().find(|(n, ..)| *n == name.as_str());
+        row.is_some_and(|(_, own, all)| params.len() != if simple { *all } else { *own })
+    });
+    if wrong {
+        return refuse(item.entity, "attribute_count");
+    }
+    Ok(())
 }
 
 /// Name and description of a shape aspect, except empty ones and `known`.
@@ -575,6 +589,7 @@ fn datum(
     if item.class != PmiClass::Semantic {
         return unknown(item.entity, "type_not_supported", types(item));
     }
+    counted(item)?;
     // What is undefined below a target is the fault of that target alone.
     let parts = || item.defined_by.iter().filter_map(|p| graph.items.get(p));
     let of_target =

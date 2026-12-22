@@ -466,3 +466,24 @@ fn ac11_radii_of_cylinders_and_spheres() {
     assert_eq!(read_text(&tilted).unwrap().planes[&31].normal, [0.0, -0.6, 0.8]);
     assert!(!read_text(&tilted.replace("-3.,4.", "0.,0.")).unwrap().planes.contains_key(&31));
 }
+
+#[test]
+fn ac12_what_no_item_uses_is_listed_once() {
+    let dir = dir().join("..");
+    let graph = |text: &str| read_text(text).unwrap();
+    let mut files = 0;
+    for part in ["read", "dim", "dat", "tol", "occt"] {
+        for e in std::fs::read_dir(dir.join(part)).unwrap() {
+            let path = e.unwrap().path();
+            if path.extension().is_some_and(|e| e == "stp") {
+                files += 1;
+                assert_eq!(graph(&std::fs::read_to_string(&path).unwrap()).loose, [], "{}", path.display());
+            }
+        }
+    }
+    assert!(files > 20, "{files}");
+    let more = "#80=TYPE_QUALIFIER('maximum');\n#81=MEASURE_QUALIFICATION('','',#62,(#80));\n#82=TYPE_QUALIFIER('minimum');\n#73=";
+    let text = std::fs::read_to_string(dir.join("dim/dia_pm.stp")).unwrap().replace("#73=", more);
+    let loose: Vec<_> = graph(&text).loose.iter().map(|l| (l.entity, l.what.as_str(), l.of)).collect();
+    assert_eq!(loose, [(81, "qualification", Some(62)), (82, "qualifier", None)]);
+}

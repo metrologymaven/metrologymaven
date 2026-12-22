@@ -179,6 +179,8 @@ pub enum Doubt {
     PlaneInRoundSize,
     /// A curve length lies on plane faces only.
     CurveLengthOnPlanes,
+    /// The file has no value and no limit for the dimension.
+    WithoutValue,
 }
 
 impl Doubt {
@@ -198,6 +200,7 @@ impl Doubt {
             Doubt::FaceOfOtherSize => "face_of_other_size",
             Doubt::PlaneInRoundSize => "plane_in_round_size",
             Doubt::CurveLengthOnPlanes => "curve_length_on_planes",
+            Doubt::WithoutValue => "without_value",
         }
     }
 }
@@ -275,16 +278,19 @@ pub struct UnsupportedDimension {
 pub struct UnusedValue {
     /// The entity number.
     pub entity: u64,
-    /// What it is.
-    pub kind: PmiKind,
+    /// What it is: the name of a [`PmiKind`] or of a [`LooseKind`].
+    pub kind: &'static str,
     /// The entity that is the reason; the item itself if no other is.
     pub because: u64,
-    /// The stable reason: `reference_undefined`, `type_not_supported`, `no_dimension` or `not_named`.
+    /// The stable reason: `reference_undefined`, `type_not_supported`, `no_dimension`, `not_named`,
+    /// or `value_not_used` for a qualification of something that is no value of an item.
     pub cause: &'static str,
     /// Its numbers as the file spells them, with their units.
     pub values: Vec<(Box<str>, ValueUnit)>,
     /// The code of a fit.
     pub fit: Option<UntrustedText>,
+    /// The names and qualifiers of what the reader lists as loose, such as `maximum`.
+    pub texts: Vec<UntrustedText>,
 }
 
 /// Every dimension of a graph, each in one list, each list by entity number.
@@ -1059,6 +1065,9 @@ fn map(graph: &PmiGraph, with: &Companions<'_>, file: &Digest, item: &PmiItem) -
                 return refuse(n, "no_value");
             }
             sized.doubts(value.as_ref(), family, &mut doubts);
+            if value.is_none() {
+                doubts.push(Doubt::WithoutValue);
+            }
             let nominal_si = value.as_ref().map(|v| v.quantity.si());
             doubts.extend(against_model(graph, kind, &faces, sides.as_ref(), nominal_si, [None; 2]));
             remarks.extend(said.words);
@@ -1193,7 +1202,29 @@ fn unused(graph: &PmiGraph, meter: &mut Meter) -> Result<Vec<UnusedValue>, PmiEr
         let part = |i| text_of(param(range, "LIMITS_AND_FITS", i)).map(word).unwrap_or_default();
         let fit = (range.kind == PmiKind::LimitsAndFits)
             .then(|| UntrustedText::from_string(format!("{}{} {}", part(0), part(2), part(1))));
-        out.push(UnusedValue { entity: item.entity, kind: item.kind, because, cause, values, fit });
+        let kind = item.kind.as_str();
+        out.push(UnusedValue { entity: item.entity, kind, because, cause, values, fit, texts: Vec::new() });
+    }
+    for l in &graph.loose {
+        let bytes = l.texts.iter().fold(0u64, |a, t| a.saturating_add(u64::try_from(t.len()).unwrap_or(u64::MAX)));
+        let count = u64::try_from(l.values.len().saturating_add(l.texts.len())).unwrap_or(u64::MAX);
+        meter.step(count)?;
+        meter.charge(REMARK_COST.saturating_mul(count.saturating_add(1)))?;
+        meter.charge(TEXT_COST.saturating_mul(bytes))?;
+        let (because, cause) = match l.of {
+            Some(v) if l.of_is_defined => (v, "value_not_used"),
+            Some(v) => (v, "reference_undefined"),
+            None => (l.entity, "not_named"),
+        };
+        out.push(UnusedValue {
+            entity: l.entity,
+            kind: l.what.as_str(),
+            because,
+            cause,
+            values: l.values.iter().filter_map(|v| Some((v.lexeme.clone()?, v.unit))).collect(),
+            fit: None,
+            texts: l.texts.iter().map(StepText::to_untrusted).collect(),
+        });
     }
     out.sort_by_key(|u| u.entity);
     Ok(out)

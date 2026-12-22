@@ -2,8 +2,9 @@
 
 use crate::names::{self, Class};
 use crate::{
-    PmiBound, PmiClass, PmiError, PmiGraph, PmiItem, PmiKind, PmiNote, PmiOptions, PmiPlacement, PmiPlane, PmiRadius,
-    PmiRelation, PmiValue, ValueUnit, IDENT_COST, INDEX_COST, ITEM_COST, LINK_COST, PARAM_COST, VALUE_COST,
+    LooseKind, PmiBound, PmiClass, PmiError, PmiGraph, PmiItem, PmiKind, PmiLoose, PmiNote, PmiOptions, PmiPlacement,
+    PmiPlane, PmiRadius, PmiRelation, PmiValue, ValueUnit, IDENT_COST, INDEX_COST, ITEM_COST, LINK_COST, PARAM_COST,
+    VALUE_COST,
 };
 use fid_io_step::{defined_unit, DefinedUnit, Instance, P21File, Param, StepHeaderInfo, StepText};
 use std::collections::{BTreeMap, BTreeSet};
@@ -70,6 +71,7 @@ pub fn read_pmi_with(file: &P21File, header: &StepHeaderInfo, opts: &PmiOptions)
             item.class = if item.refs.is_empty() { PmiClass::GraphicOnly } else { PmiClass::Semantic };
         }
     }
+    let loose = ctx.loose(&items)?;
     let proposed_context = crate::context::propose(file, header, ctx.meter)?;
     let unit = |c: Option<u64>| {
         let c = c.and_then(|c| header.contexts.get(&c));
@@ -84,7 +86,16 @@ pub fn read_pmi_with(file: &P21File, header: &StepHeaderInfo, opts: &PmiOptions)
     let mut guessed_units: BTreeSet<u64> = by_factor.collect();
     let contexts: Vec<u64> = idx.pairs.iter().filter(|(_, u)| guessed_units.contains(u)).map(|(c, _)| *c).collect();
     guessed_units.extend(contexts);
-    Ok(PmiGraph { items, radii, planes, guessed_units, body_units, body_contexts: idx.body_contexts, proposed_context })
+    Ok(PmiGraph {
+        loose,
+        items,
+        radii,
+        planes,
+        guessed_units,
+        body_units,
+        body_contexts: idx.body_contexts,
+        proposed_context,
+    })
 }
 
 /// Allocation and work accounting.
@@ -265,6 +276,27 @@ fn name_of(inst: &Instance) -> Option<&StepText> {
     }
 }
 
+/// What an entity is that is lost if no item uses it.
+fn loose_kind(inst: &Instance) -> Option<LooseKind> {
+    let named = || {
+        name_of(inst).is_some_and(|t| {
+            let t = t.to_untrusted().as_display().to_string();
+            names::VALUE_NAMES.contains(&t.as_str())
+        })
+    };
+    if has(inst, names::DIMENSION_SHAPE) {
+        Some(LooseKind::Representation)
+    } else if has(inst, "MEASURE_QUALIFICATION") {
+        Some(LooseKind::Qualification)
+    } else if has(inst, "TYPE_QUALIFIER") {
+        Some(LooseKind::Qualifier)
+    } else if is_measure(inst) && (has(inst, "QUALIFIED_REPRESENTATION_ITEM") || named()) {
+        Some(LooseKind::Value)
+    } else {
+        None
+    }
+}
+
 /// The members of a compound item: one list, plain or as a typed value.
 fn compound_members(inst: &Instance) -> Option<&[Param]> {
     let mut p = attr(inst, "COMPOUND_REPRESENTATION_ITEM", if inst.parts.len() == 1 { 1 } else { 0 })?;
@@ -320,6 +352,8 @@ struct Index {
     /// Value to the qualifiers that a `MEASURE_QUALIFICATION` ties to it.
     qualified: BTreeMap<u64, Vec<(u64, Vec<u64>)>>,
     pairs: BTreeSet<(u64, u64)>,
+    /// Everything that REQ-IO.CAD.PMI.READ-017 lists if no item uses it, by kind and number.
+    parts: BTreeSet<(LooseKind, u64)>,
 }
 
 impl Index {
@@ -340,6 +374,7 @@ impl Index {
             unit_ctx: BTreeMap::new(),
             qualified: BTreeMap::new(),
             pairs: BTreeSet::new(),
+            parts: BTreeSet::new(),
         };
         for (&n, inst) in &file.data {
             meter.step(1)?;
@@ -466,6 +501,10 @@ impl Index {
                 }
                 idx.fwd.entry(a).or_default().push(b);
                 idx.rev.entry(b).or_default().push(a);
+            }
+            if let Some(kind) = loose_kind(inst) {
+                meter.charge(INDEX_COST)?;
+                idx.parts.insert((kind, n));
             }
             if has(inst, "MEASURE_QUALIFICATION") {
                 let value = req_ref(inst, "MEASURE_QUALIFICATION", 2, "value_qualifier")?;
@@ -1030,6 +1069,95 @@ impl Ctx<'_> {
             todo.extend(members.into_iter().flatten().filter(is_member).copied());
             todo.extend(features.into_iter().flatten().copied());
         }
+        Ok(())
+    }
+
+    /// The parts of dimensions that no item uses (REQ-IO.CAD.PMI.READ-017).
+    fn loose(&mut self, items: &BTreeMap<u64, PmiItem>) -> Result<Vec<PmiLoose>, PmiError> {
+        let (idx, file) = (self.idx, self.file);
+        let mut out = Vec::new();
+        if idx.parts.is_empty() {
+            return Ok(out);
+        }
+        // What the items refer to, and the values that they have.
+        let (mut used, mut values) = (BTreeSet::new(), BTreeSet::new());
+        for item in items.values().filter(|i| i.kind != PmiKind::Presentation) {
+            let mut stack: Vec<&Param> = item.raw.iter().flat_map(|(_, p)| p).collect();
+            while let Some(p) = stack.pop() {
+                self.meter.step(1)?;
+                match p {
+                    Param::List(xs) => stack.extend(xs),
+                    Param::Typed(_, inner) => stack.push(inner),
+                    Param::Ref(r) => {
+                        self.meter.charge(INDEX_COST)?;
+                        used.insert(*r);
+                    }
+                    _ => {}
+                }
+            }
+            self.told(item, &mut used, &mut values)?;
+        }
+        // In the order of the kinds, each of which can hold what comes after it.
+        for &(what, n) in &idx.parts {
+            self.meter.step(1)?;
+            let Some(inst) = file.data.get(&n) else { continue };
+            let of = match (what, attr(inst, "MEASURE_QUALIFICATION", 2)) {
+                (LooseKind::Qualification, Some(Param::Ref(v))) => Some(*v),
+                _ => None,
+            };
+            if of.map_or_else(|| used.contains(&n), |v| values.contains(&v)) {
+                continue;
+            }
+            // Read like the parts of an item. What is not in order there is told without numbers.
+            let mut held = self.new_item(inst, Class::NotPmi)?;
+            let read = match (what, of) {
+                (LooseKind::Representation, _) => self.representation(n, &mut held),
+                (LooseKind::Value, _) => self.value(&mut held, n, None),
+                (_, Some(v)) if file.data.get(&v).is_some_and(is_measure) => self.value(&mut held, v, None),
+                _ => Ok(()),
+            };
+            match read {
+                Err(e @ PmiError::LimitExceeded { .. }) => return Err(e),
+                Err(PmiError::Malformed { .. }) => {}
+                Ok(()) => self.told(&held, &mut used, &mut values)?,
+            }
+            let mut texts: Vec<StepText> =
+                held.notes.iter().flat_map(|n| [&n.name, &n.text]).flatten().cloned().collect();
+            let ties = match (what, attr(inst, "MEASURE_QUALIFICATION", 3)) {
+                (LooseKind::Qualification, Some(Param::List(l))) => l.as_slice(),
+                _ => &[],
+            };
+            for q in ties {
+                self.meter.step(1)?;
+                self.meter.charge(INDEX_COST)?;
+                let Param::Ref(q) = q else { continue };
+                used.insert(*q);
+                // The value, if there is one, has told them.
+                let text = file.data.get(q).and_then(|q| attr(q, "TYPE_QUALIFIER", 0));
+                if let (Some(Param::Str(t)), true) = (text, held.values.is_empty()) {
+                    self.meter.charge(ITEM_COST.saturating_add(len64(t.len())))?;
+                    texts.push(t.clone());
+                }
+            }
+            if let (LooseKind::Qualifier, Some(Param::Str(t))) = (what, attr(inst, "TYPE_QUALIFIER", 0)) {
+                self.meter.charge(len64(t.len()))?;
+                texts.push(t.clone());
+            }
+            let of_is_defined = of.is_some_and(|v| self.defined(v));
+            out.push(PmiLoose { entity: n, what, types: held.types, texts, of, of_is_defined, values: held.values });
+        }
+        out.sort_by_key(|l| l.entity);
+        Ok(out)
+    }
+
+    /// Notes what an item has among its values and notes.
+    fn told(&mut self, item: &PmiItem, used: &mut BTreeSet<u64>, values: &mut BTreeSet<u64>) -> Result<(), PmiError> {
+        let count = item.values.len().saturating_add(item.notes.len());
+        self.meter.step(len64(count))?;
+        self.meter.charge(INDEX_COST.saturating_mul(2).saturating_mul(len64(count)))?;
+        values.extend(item.values.iter().map(|v| v.measure));
+        used.extend(item.values.iter().map(|v| v.measure));
+        used.extend(item.notes.iter().map(|n| n.entity));
         Ok(())
     }
 

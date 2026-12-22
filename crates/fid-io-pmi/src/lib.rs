@@ -335,6 +335,51 @@ pub struct PmiItem {
     pub raw: Vec<(Ident, Vec<Param>)>,
 }
 
+/// What a [`PmiLoose`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum LooseKind {
+    /// The representation of a dimension that no dimension has.
+    Representation,
+    /// What ties qualifiers to something that is no value of an item.
+    Qualification,
+    /// A qualifier such as `maximum`.
+    Qualifier,
+    /// A value that is qualified, or named as a limit or a nominal value.
+    Value,
+}
+
+impl LooseKind {
+    /// The stable wire name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LooseKind::Representation => "shape_dimension_representation",
+            LooseKind::Qualification => "qualification",
+            LooseKind::Qualifier => "qualifier",
+            LooseKind::Value => "value",
+        }
+    }
+}
+
+/// An entity that belongs to a dimension and that no item uses (REQ-IO.CAD.PMI.READ-017). Its
+/// texts are text of the file: untrusted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PmiLoose {
+    /// The entity number.
+    pub entity: u64,
+    /// What it is.
+    pub what: LooseKind,
+    /// Its type names.
+    pub types: Vec<Ident>,
+    /// Names and qualifiers, its own and of what it holds.
+    pub texts: Vec<StepText>,
+    /// For a qualification, the entity that it names as its value.
+    pub of: Option<u64>,
+    /// Whether the file defines that entity.
+    pub of_is_defined: bool,
+    /// Its numbers.
+    pub values: Vec<PmiValue>,
+}
+
 /// The PMI graph of one file.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PmiGraph {
@@ -350,6 +395,8 @@ pub struct PmiGraph {
     pub planes: BTreeMap<u64, PmiPlane>,
     /// Unit entities that were read by their factor alone, and the contexts that assign one.
     pub guessed_units: BTreeSet<u64>,
+    /// Parts of dimensions that no item uses, by entity number.
+    pub loose: Vec<PmiLoose>,
     /// Every PMI-related instance, by entity number.
     pub items: BTreeMap<u64, PmiItem>,
 }

@@ -10,10 +10,10 @@
 #124 Diameter 35 mm limits 34.8 mm .. 35.2 mm
 #125 Diameter 35 mm limits 34.8 mm .. 35.2 mm
 #128 Diameter 25 mm deviations -0.15 mm .. 0.15 mm
-#24 DistanceBetween - untoleranced
-#25 DistanceBetween - untoleranced
-#126 Diameter - untoleranced
-#127 Diameter - untoleranced
+#24 DistanceBetween - untoleranced ?without_value
+#25 DistanceBetween - untoleranced ?without_value
+#126 Diameter - untoleranced ?without_value
+#127 Diameter - untoleranced ?without_value
 == nist_ctc_02_asme1_ap242-e2.stp sha256:99a0a2079ddeb64d05c2432cbe931fa17c89da60d8b0bcb0b11bd0ed94fa2e68
 #403 Diameter 100 mm deviations -0.15 mm .. 0.15 mm
 #404 Diameter 52 mm deviations -0.15 mm .. 0.15 mm
@@ -32,7 +32,7 @@
 #270 Thickness 0.82000000000328 in deviations -0.06 in .. 0.06 in
 #271 Diameter 1.06500000000426 in deviations -0.003 in .. 0.003 in
 #97 DistanceBetween 0.750000000002999 in untoleranced
-#269 Diameter - untoleranced
+#269 Diameter - untoleranced ?without_value
 == nist_ctc_04_asme1_ap242-e1.stp sha256:20b43b54ce25d4ed17cff794084c406e831c687f5b62471d3371eef33669e355
 #19037 Diameter 6.65 mm deviations -0.12 mm .. 0.12 mm
 #19384 Diameter 14.0 mm deviations -0.1 mm .. 0.1 mm

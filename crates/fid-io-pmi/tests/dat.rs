@@ -409,7 +409,7 @@ fn ac8_nothing_is_missing() {
     assert_eq!(why(&targets, &[("#5=", missing)]), [(100, "reference_undefined", 999)]);
     // A box without the attribute for its modifiers.
     let got = why(&abc, &[(".F.,#51,$)", ".F.,#51)")]);
-    assert!(got.contains(&(90, "reference_incomplete", 81)), "{got:?}");
+    assert!(got.contains(&(90, "attribute_count", 81)), "{got:?}");
     // Types that the reader does not model.
     let got = why(&abc, &[("#90=", "#91=DATUM_REFERENCE(1,#50);\n#92=COMMON_DATUM('','',#21,.F.,'A-B');\n#90=")]);
     assert_eq!(got, [(91, "type_not_supported", 91), (92, "type_not_supported", 92)]);
@@ -660,4 +660,32 @@ fn ac11_the_files_of_nist() {
         std::fs::write(out, &got).unwrap();
     }
     assert!(got == file("nist/expected-datums.txt"), "other datums than expected; FID_NIST_PMI_OUT=<file> writes them");
+}
+
+#[test]
+fn ac8_an_attribute_too_many_or_too_few_is_no_datum_system() {
+    let abc = file("dat/abc_drf.stp");
+    assert_eq!(refused(&map(&abc)), []);
+    let why = |from: &str, to: &str| -> Vec<(u64, &'static str, u64)> {
+        let o = map(&with(&abc, &[(from, to)]));
+        assert!(o.systems.is_empty(), "{to}");
+        refused(&o).into_iter().map(|(n, cause, because, _)| (n, cause, because)).collect()
+    };
+    let has = |got: &[(u64, &'static str, u64)], n: u64, because: u64| {
+        assert!(got.contains(&(n, "attribute_count", because)), "{got:?}");
+    };
+    // The modifier that no attribute has room for would be lost.
+    let more = why("'',#21,.F.,#51,$)", "'',#21,.F.,#51,(.MAXIMUM_MATERIAL_REQUIREMENT.),(.FREE_STATE.))");
+    has(&more, 90, 81);
+    let start = abc.find("DATUM_SYSTEM(").unwrap();
+    let whole = &abc[start..start + abc[start..].find(';').unwrap()];
+    assert_eq!(whole, "DATUM_SYSTEM('','',#21,.F.,(#80,#81,#82))");
+    has(&why(whole, "DATUM_SYSTEM('','',#21,.F.,(#80,#81),(#82))"), 90, 90);
+    has(&why(whole, "DATUM_SYSTEM('',#21,.F.,(#80,#81,#82))"), 90, 90);
+    has(&why(whole, "(DATUM_SYSTEM((#80,#81),(#82))SHAPE_ASPECT('','',#21,.F.))"), 90, 90);
+    has(&why(whole, "(DATUM_SYSTEM((#80,#81,#82))SHAPE_ASPECT('','',#21,.F.,$))"), 90, 90);
+    // Written with the same attributes as a complex instance, it is the same system.
+    let complex = with(&abc, &[(whole, "(DATUM_SYSTEM((#80,#81,#82))SHAPE_ASPECT('','',#21,.F.))")]);
+    assert_eq!(systems(&map(&complex)), systems(&map(&abc)));
+    has(&why("#51=DATUM('','',#21,.F.,'B')", "#51=DATUM('','',#21,.F.,'B','C')"), 51, 51);
 }
