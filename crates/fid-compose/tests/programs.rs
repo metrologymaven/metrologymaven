@@ -2885,6 +2885,7 @@ fn a_run_says_which_files_a_list_made_it_read() {
     let ran = done(try_out(&mut t, &digest, &[RECORDED]));
     assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
     let listed = field(&ran, "unrecorded_files").unwrap();
+    assert_eq!(text_in(&ran, "warnings", "code"), ["unrecorded_files"], "{ran:?}");
     let CValue::Arr(files) = &listed else { panic!() };
     let found: Vec<_> = files.iter().map(|f| (text(f, "handle"), text(f, "digest"), text(f, "step"))).collect();
     let own = |name: &str| (format!("root:in/{name}"), held(&base, &format!("in/{name}")), written_step(1));

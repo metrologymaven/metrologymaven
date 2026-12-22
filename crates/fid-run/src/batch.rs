@@ -59,7 +59,7 @@ pub(crate) const RESULT: &str = r#"{"type":"object","additionalProperties":false
   "runs":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["attempts","error","index","run_id","serial","state"],"properties":{
    "attempts":{"type":"array","items":{"type":"string"}},"error":{"type":["string","null"]},"index":{"type":"integer","minimum":0},
    "run_id":{"type":["string","null"]},"serial":{"type":["string","null"]},"state":{"enum":["pending","running","succeeded","failed","cancelled","not_run"]}}}},
-  "warnings":{"type":"array","description":"Rows that measure one file, or files with the same content: one part may be there under two serials. And rows whose runs read files that the program does not name.","items":{"type":"object","additionalProperties":false,"required":["code","files","message","rows"],"properties":{"code":{"enum":["same_content","same_file","unrecorded_files"]},"files":{"type":"array","items":{"type":"string"}},"message":{"type":"string"},"rows":{"type":"array","items":{"type":"integer","minimum":1}}}}}}}"#;
+  "warnings":{"type":"array","description":"Rows that measure one file, or files with the same content: one part may be there under two serials. Rows whose runs read files that the program does not name. And rows whose runs cannot be compared with another.","items":{"type":"object","additionalProperties":false,"required":["code","files","message","rows"],"properties":{"code":{"enum":["same_content","same_file","steps_missing","unrecorded_files"]},"files":{"type":"array","items":{"type":"string"}},"message":{"type":"string"},"rows":{"type":"array","items":{"type":"integer","minimum":1}}}}}}}"#;
 
 struct Row {
     id: &'static str,
@@ -225,6 +225,11 @@ fn s(v: &str) -> CValue {
     CValue::Str(v.to_owned())
 }
 
+/// That a run has no list of its steps, in words.
+pub fn cannot_be_compared(why: &str) -> String {
+    format!("the run cannot be compared with another, because its outcome does not list its steps: {why}")
+}
+
 impl Batch {
     /// Every entry, with its state from the runs of the project.
     pub fn entries(&self, runs: &Runs) -> Vec<Entry> {
@@ -319,6 +324,16 @@ impl Batch {
         let entries = self.entries(runs);
         // At most so many handles: the run's own outcome has them all.
         const SHOWN: usize = 20;
+        let uncompared = entries.iter().filter_map(|e| {
+            let why = runs.get(&e.run_id?)?.steps_missing()?;
+            let row = e.index.saturating_add(1);
+            Some(obj([
+                ("code", s("steps_missing")),
+                ("files", CValue::Arr(Vec::new())),
+                ("message", s(&format!("row {row}: {}", cannot_be_compared(why)))),
+                ("rows", CValue::Arr(vec![CValue::Num(row as f64)])),
+            ]))
+        });
         let unnamed = entries.iter().filter_map(|e| {
             let files = runs.get(&e.run_id?)?.unrecorded();
             let row = e.index.saturating_add(1);
@@ -335,7 +350,7 @@ impl Batch {
                 ])
             })
         });
-        let unnamed: Vec<CValue> = unnamed.collect();
+        let unnamed: Vec<CValue> = unnamed.chain(uncompared).collect();
         let serial = |index: usize| self.bindings.get(index).and_then(|b| b.serial.as_deref());
         // A column of its own once a part has a serial.
         let column = "serial".to_owned();
@@ -784,7 +799,7 @@ pub fn register(set: &mut HandlerSet, project: &Arc<dyn RunProject>) -> Result<(
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::panic, clippy::unwrap_used)]
     use super::*;
 
     /// A batch started by an older build has no serials and no word on recorded files.
@@ -809,5 +824,44 @@ mod tests {
         assert!(!params.contains_key("serial"));
         assert_eq!(read(&bound(r#","serial":"SN-1""#)).unwrap().bindings[0].serial.as_deref(), Some("SN-1"));
         assert!(read(&bound(r#","serial":"../x""#)).is_err());
+    }
+
+    /// A run whose outcome has no list of steps ended well and still cannot be compared: the batch says so,
+    /// with the reason, for the row.
+    #[test]
+    fn a_batch_says_which_run_cannot_be_compared() {
+        let id = "0190d000-0000-7000-8000-000000000001";
+        let digest = Digest::from_bytes([7; 32]);
+        let record = format!(
+            r#"{{"binding":{{}},"branch":"run/{id}","inputs":{{}},"lifecycle_state":"released","outcome":"pending","override_deprecated":false,"principal":{{"id":"p","kind":"script"}},"program_digest":"{}","program_id":"{id}","program_version":1,"run_id":"{id}","trial":false,"variant":null}}"#,
+            digest.as_str()
+        );
+        let run = Uuid7::parse(id).unwrap();
+        let mut runs = Runs::from([(run, RunRecord::from_value(&parse(record.as_bytes()).unwrap()).unwrap())]);
+        let meta = fid_program_rec::state::EntryMeta {
+            seq: 2,
+            hash: digest,
+            kind: PrincipalKind::Script,
+            command: crate::FINALISE_RUN_COMMAND.to_owned(),
+            branch: format!("run/{id}"),
+        };
+        let why = "the run sent 20001 steps, and a list has at most 20000";
+        let body = format!(r#"{{"outcome":"succeeded","run":"{id}","steps_missing":"{why}"}}"#);
+        crate::bus::fold_run(&mut runs, &meta, &parse(body.as_bytes()).unwrap()).unwrap();
+        let bound = Bound { binding: Binding::new(), variant: None, serial: None, files: None };
+        let batch = Batch {
+            id: run,
+            program: run,
+            digest,
+            stop_on_failure: false,
+            use_recorded_inputs: false,
+            bindings: vec![bound],
+            principal: PrincipalRef { kind: PrincipalKind::Script, id: PrincipalId::new("p").unwrap() },
+            attempts: vec![vec![Attempt::Run(run)]],
+        };
+        let CValue::Obj(shown) = batch.to_value(&runs) else { panic!("no object") };
+        let text = String::from_utf8(fid_canon::to_canonical_bytes(&shown["warnings"]).unwrap()).unwrap();
+        assert!(text.contains("steps_missing") && text.contains("row 1: the run cannot be compared"), "{text}");
+        assert!(text.contains(why), "{text}");
     }
 }

@@ -352,6 +352,7 @@ pub fn prepare_run(
         unrecorded: BTreeSet::new(),
         last_row: None,
         failure: None,
+        steps_missing: None,
         use_recorded_inputs: false,
         trial: flags.trial,
         override_deprecated: flags.override_deprecated,

@@ -43,7 +43,9 @@ use fid_program::stage::{is_known, NOT_STAGE_BOUND};
 use fid_program::{Program, Uuid7};
 use fid_program_rec::bus::{state_at, ProgramHost};
 use fid_registry::CommandRef;
-use fid_run::batch::{batch_with_runs, Batch, Entry, State, RECORD_BATCH_RUN, RESUME_BATCH, RUN_BATCH};
+use fid_run::batch::{
+    batch_with_runs, cannot_be_compared, Batch, Entry, State, RECORD_BATCH_RUN, RESUME_BATCH, RUN_BATCH,
+};
 use fid_run::bus::{bytes_of, runs_at, version_of, RunProject, PROGRAM_RUN};
 use fid_run::play::control::RunControl;
 use fid_run::play::live::{noted, BatchNow};
@@ -487,6 +489,12 @@ fn answer(branch: &str, stage: String, (digest, version): (CValue, CValue), o: &
     let obj = |pairs: Vec<(&str, CValue)>| {
         CValue::Obj(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect::<BTreeMap<_, _>>())
     };
+    let warning = |code: &str, message: String| obj(vec![("code", text(code)), ("message", CValue::Str(message))]);
+    let uncompared = o.steps_missing.as_deref().map(|why| warning("steps_missing", cannot_be_compared(why)));
+    let unnamed = (!o.unrecorded_files.is_empty()).then(|| {
+        let what = format!("the run read {} files that the program does not name", o.unrecorded_files.len());
+        warning("unrecorded_files", what)
+    });
     let error = o.error.as_ref().map(|(code, detail)| {
         let why = said(code, detail);
         let advice = why.advice.as_deref().map_or(CValue::Null, text);
@@ -504,5 +512,6 @@ fn answer(branch: &str, stage: String, (digest, version): (CValue, CValue), o: &
         ("steps_missing", o.steps_missing.as_deref().map_or(CValue::Null, text)),
         ("steps_run", CValue::Num(o.steps_run as f64)),
         ("unrecorded_files", CValue::Arr(o.unrecorded_files.iter().map(UnrecordedFile::to_value).collect())),
+        ("warnings", CValue::Arr(uncompared.into_iter().chain(unnamed).collect())),
     ])
 }

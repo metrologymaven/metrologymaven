@@ -81,7 +81,8 @@ const RUN_DEF: &str = r#"{
   "stage":{"type":"string","description":"The stage of the run, which holds its results."},
   "steps_missing":{"type":["string","null"],"description":"Why the outcome does not list the steps of the run; null if it does. Such a run cannot be compared with another."},
   "steps_run":{"type":"integer","minimum":0},
-  "unrecorded_files":{"type":"array","maxItems":1000,"description":"Files that a step read although the program names them nowhere, such as those a list of files names, with what they held.","items":{"type":"object","additionalProperties":false,"required":["digest","handle","step"],"properties":{"digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},"handle":{"type":"string","minLength":1,"maxLength":4096},"step":{"type":"string"}}}}}},
+  "unrecorded_files":{"type":"array","maxItems":1000,"description":"Files that a step read although the program names them nowhere, such as those a list of files names, with what they held.","items":{"type":"object","additionalProperties":false,"required":["digest","handle","step"],"properties":{"digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},"handle":{"type":"string","minLength":1,"maxLength":4096},"step":{"type":"string"}}}},
+  "warnings":{"type":"array","description":"What a person has to know of a run that ended all the same: that it cannot be compared, or read files that the program does not name.","items":{"type":"object","additionalProperties":false,"required":["code","message"],"properties":{"code":{"enum":["steps_missing","unrecorded_files"]},"message":{"type":"string"}}}}}},
  "side_effect":"W2","mcp_projection":"exposed","determinism":"N","idempotency":"none","fs_effect":"none","undo":"not_undoable",
  "preconditions":[],"effects":["RunStageOpened","RunStarted"],"algorithms":[],"exposure":["cli","mcp","gui"],
  "lifecycle":{"state":"active","since":"2026-12-22"},"human_only":false,"network":"none","web":"available","cli_bare":false}"#;
@@ -618,6 +619,7 @@ pub fn fold_run(runs: &mut BTreeMap<Uuid7, RunRecord>, meta: &EntryMeta, body: &
         let wrote = |r: &&CValue| matches!(r, CValue::Obj(r) if matches!(r.get("entry"), Some(CValue::Str(_))));
         record.last_row = rows.iter().rfind(wrote).cloned();
     }
+    record.steps_missing = text(body.get("steps_missing")).map(str::to_owned);
     if let Some(CValue::Obj(f)) = body.get("failure") {
         let part = |k: &str| text(f.get(k)).map(str::to_owned).ok_or_else(|| refuse("a failure without its reason"));
         let step = text(f.get("step")).and_then(Uuid7::parse);
@@ -720,8 +722,8 @@ impl Finalise {
         if *record.principal() != ctx.principal().reference() {
             return Err(BusError::Policy(PolicyReason::NotJobOwner, Detail::new("the run is another principal's")));
         }
-        if o.contains_key("steps") && o.contains_key("steps_missing") {
-            return Err(schema(&"steps and steps_missing exclude each other"));
+        if o.contains_key("steps") == o.contains_key("steps_missing") {
+            return Err(schema(&"an outcome has either steps or steps_missing"));
         }
         if o.contains_key("failure") && text(o.get("outcome")) != Some("failed") {
             return Err(schema(&"only a failed run has a failure"));

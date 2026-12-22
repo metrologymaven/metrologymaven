@@ -158,6 +158,8 @@ pub struct RunRecord {
     pub(crate) last_row: Option<CValue>,
     /// Why the run failed, as its outcome says; no member of the record either.
     pub(crate) failure: Option<Failure>,
+    /// Why its outcome has no list of steps; no member of the record either.
+    pub(crate) steps_missing: Option<String>,
     pub(crate) trial: bool,
     pub(crate) use_recorded_inputs: bool,
     pub(crate) override_deprecated: bool,
@@ -230,6 +232,11 @@ impl RunRecord {
     /// The row of the last step that wrote an entry, once the run has ended.
     pub fn last_row(&self) -> Option<&CValue> {
         self.last_row.as_ref()
+    }
+
+    /// Why the outcome does not list the steps, so that the run cannot be compared, if it says so.
+    pub fn steps_missing(&self) -> Option<&str> {
+        self.steps_missing.as_deref()
     }
 
     /// Why the run failed. `None` for any other run, and for a failed one of an older build.
@@ -411,6 +418,7 @@ impl RunRecord {
             unrecorded: BTreeSet::new(),
             last_row: None,
             failure: None,
+            steps_missing: None,
             trial: flag("trial")?,
             use_recorded_inputs: o.contains_key("use_recorded_inputs") && flag("use_recorded_inputs")?,
             override_deprecated: flag("override_deprecated")?,
