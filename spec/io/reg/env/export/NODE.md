@@ -85,6 +85,7 @@ Test-only format `fid-test-points` (shared with `IO.REG.ENV.IMPORT`) and a faili
 - `overwrite` is not a parameter of the registry commands: CORE.BUS.POL.FS-005 refuses every existing `write_root` target (`would_overwrite`), so the flag could never work through the bus. `ExportParams` and the record keep it for a caller without a bus. Offering it to users needs a decision that changes that policy.
 - The bus catalogue v3 has no reason finer than `internal/storage` for an OS permission error while writing; a dedicated reason would need catalogue v4.
 - The record and the report hold a human's raw path as `file:<name>`, without its folders (D-110, proposed).
+- Build: no geometry file says that its points are the design and not a measurement. `ExportEnv::notes` carries what the project knows and the file cannot say; for nominal points and meshes the report has the warning `role_not_in_file`. The export events are kept in the project state, so that an import recognises the file by its SHA-256.
 
 ## Children
 
