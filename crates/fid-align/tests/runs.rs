@@ -347,3 +347,32 @@ fn a_local_scope_records_the_digests_of_the_scope_resolution() {
         assert_eq!(at(record, k), &V::Str(digest.to_string()), "{k}");
     }
 }
+
+/// Noise on faces along the axes does not turn the part round: the fit gives either sign of a normal whose
+/// first component is noise, and the alignment is the same but for that noise.
+#[test]
+fn the_sign_of_a_fitted_direction_does_not_flip_a_321() {
+    let run = |e: f64, sign: f64| {
+        let mut s = sources([0.0; 3]);
+        let digest = s.points[&key(5)].digest;
+        let plane = |n: P3, p: P3| FittedFeature::Plane { p, n: n.map(|x| x * sign) };
+        for (n, feature) in [
+            (3, plane([e, 0., 1.], [0., 0., 0.25])),
+            (4, plane([e, 1., 0.], [0.1, 0., 0.1])),
+            (6, plane([1., e, 0.], [0., 0.1, 0.1])),
+        ] {
+            s.features.insert(key(n), Feature { digest, feature, extent: None });
+        }
+        let p = format!(r#"{{"primary":"{}","secondary":"{}","tertiary":"{}"}}"#, key(3), key(4), key(5));
+        let mut w = Workspace::default();
+        w.run_solver(RUN_321, Some(key(7)), &json(&p), &s, ACTOR).unwrap();
+        *w.model.get(&key(7)).unwrap().transform()
+    };
+    let exact = run(0.0, 1.0);
+    for t in [run(1e-9, 1.0), run(-1e-9, 1.0), run(1e-9, -1.0), run(-1e-9, -1.0)] {
+        for p in BOX {
+            let (a, b) = (exact.apply_point(&p).unwrap(), t.apply_point(&p).unwrap());
+            assert!((0..3).all(|k| (a[k] - b[k]).abs() < 1e-8), "{a:?} {b:?}");
+        }
+    }
+}

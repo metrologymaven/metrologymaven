@@ -101,16 +101,17 @@ impl Sources {
         }
         self.single(key).and_then(|(d, p)| Some((d, p?, None)))
     }
-    /// What a classic 3-2-1 takes from an element: a feature or a one-point set.
+    /// What a classic 3-2-1 takes from an element: a feature or a one-point set. The axis of a cone keeps
+    /// its sense, which is part of the cone; see [`sense`] for the others.
     pub(crate) fn rps_element(&self, key: &Uuid) -> Option<(Digest, Option<RpsElement>)> {
         if let Some(f) = self.features.get(key) {
             let element = match f.feature {
                 FittedFeature::Point { c } => Some(RpsElement::Point { position: c }),
-                FittedFeature::Line3 { p, d } => Some(RpsElement::Line { point: p, direction: d }),
-                FittedFeature::Plane { p, n } => Some(RpsElement::Plane { point: p, normal: n }),
-                FittedFeature::Circle3 { c, n, .. } => Some(RpsElement::Circle { center: c, normal: n }),
+                FittedFeature::Line3 { p, d } => Some(RpsElement::Line { point: p, direction: sense(d) }),
+                FittedFeature::Plane { p, n } => Some(RpsElement::Plane { point: p, normal: sense(n) }),
+                FittedFeature::Circle3 { c, n, .. } => Some(RpsElement::Circle { center: c, normal: sense(n) }),
                 FittedFeature::Sphere { c, .. } => Some(RpsElement::Sphere { center: c }),
-                FittedFeature::Cylinder { p, d, .. } => Some(RpsElement::Cylinder { point: p, axis: d }),
+                FittedFeature::Cylinder { p, d, .. } => Some(RpsElement::Cylinder { point: p, axis: sense(d) }),
                 FittedFeature::Cone { apex, d, .. } => Some(RpsElement::Cone { point: apex, axis: d }),
                 _ => None,
             };
@@ -133,6 +134,20 @@ impl Sources {
             return Some((f.digest, point));
         }
         self.single(key)
+    }
+}
+/// The sense in which an alignment takes the direction of a fitted plane, line, circle or cylinder: its
+/// largest component is positive, the first of equals.
+///
+/// A fit has no sense to give. It makes the first component that is not zero positive
+/// (REQ-KRN.LSQ.TRAIT-007), and for a face that lies along the axes that component is noise: the next scan
+/// of the same face would turn the part upside down.
+fn sense(d: Point) -> Point {
+    let largest = d.iter().fold(0.0f64, |m, x| if x.abs() > m.abs() { *x } else { m });
+    if largest < 0.0 {
+        d.map(|x| if x == 0.0 { 0.0 } else { -x })
+    } else {
+        d
     }
 }
 enum Slot<'a, 'b> {
