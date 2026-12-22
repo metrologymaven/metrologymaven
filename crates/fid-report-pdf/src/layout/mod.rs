@@ -843,10 +843,9 @@ type Row = Vec<Vec<Vec<ShapedRun>>>;
 /// The cells of `row` in these columns.
 fn cells(row: &[Shown], columns: &[Column], style: &Style, shaper: &mut Shaper) -> Result<Row, LayoutError> {
     let cell = |column: &Column| {
-        let Some(Shown { text, whole, strong, .. }) = row.get(column.number) else { return Ok(Vec::new()) };
-        let all = 0..text.len();
-        let style = if *strong { &TITLE } else { style };
-        shaper.wrap(text, if *whole { std::slice::from_ref(&all) } else { &[] }, style, column.width - 2 * PAD.0)
+        let Some(shown) = row.get(column.number) else { return Ok(Vec::new()) };
+        let style = if shown.strong { &TITLE } else { style };
+        shaper.wrap(&shown.text, shown.never_broken().as_slice(), style, column.width - 2 * PAD.0)
     };
     columns.iter().map(cell).collect()
 }
@@ -871,12 +870,13 @@ struct Column {
     width: i64,
 }
 
-/// The widths that a column may have: none may be less than `least`, `good` breaks no short text, and no more
-/// than `most` is of use.
+/// The widths that a column may have: none may be less than `least`, `word` breaks no word up to [`COLUMN`] (in a
+/// title, [`TITLE_WIDTH`]), `good` breaks no short text, and no more than `most` is of use.
 #[derive(Debug, Clone, Copy)]
 struct Widths {
     number: usize,
     least: i64,
+    word: i64,
     good: i64,
     most: i64,
 }
@@ -886,22 +886,23 @@ struct Widths {
 fn plan(table: &Table, room: i64, shaper: &mut Shaper) -> Result<Vec<Vec<Column>>, LayoutError> {
     let mut columns = Vec::new();
     for (number, title) in table.titles.iter().enumerate() {
-        let mut widths = Widths { number, least: 0, good: 0, most: 0 };
+        let mut widths = Widths { number, least: 0, word: 0, good: 0, most: 0 };
         let cells = table.groups.iter().flatten().filter_map(|row| row.get(number));
         for (shown, style, good) in std::iter::once((title, &TITLE, TITLE_WIDTH))
             .chain(cells.map(|cell| (cell, if cell.strong { &TITLE } else { &CELL }, COLUMN)))
         {
-            let needs = shaper.needs(&shown.text, style)?;
-            let least = if shown.whole { needs.part } else { needs.part.min(NARROW) } + 2 * PAD.0;
-            widths.least = widths.least.max(least);
-            widths.good = widths.good.max(least).max(needs.line.min(good) + 2 * PAD.0);
+            let needs = shaper.needs(&shown.text, shown.never_broken().as_slice(), style)?;
+            let within = |limit: i64| needs.part.min(limit).max(needs.whole) + 2 * PAD.0;
+            widths.least = widths.least.max(within(NARROW));
+            widths.word = widths.word.max(within(good));
+            widths.good = widths.good.max(widths.word).max(needs.line.min(good) + 2 * PAD.0);
             widths.most = widths.most.max(needs.line + 2 * PAD.0);
         }
         columns.push(widths);
     }
     if let Some(form) = &table.form {
         for (column, percent) in columns.iter_mut().zip(form.widths.iter().flatten()) {
-            column.good = column.least.max(room * i64::from(*percent) / 100);
+            column.good = column.word.max(room * i64::from(*percent) / 100);
             column.most = column.good;
         }
         // Never in groups: a label has to stay beside its value. A long text is broken in its cell.
@@ -935,13 +936,24 @@ fn fit(columns: &[Widths], room: i64) -> Option<Vec<Column>> {
     let sum = |of: fn(&Widths) -> i64| columns.iter().map(of).sum::<i64>();
     let excess = sum(|c| c.good) - room;
     if excess > 0 {
-        // Each gives way in proportion to what it can.
-        let slack = sum(|c| c.good - c.least);
-        let narrower = |c: &Widths| {
-            let width = c.good - ((c.good - c.least) * excess + slack - 1) / slack;
-            Column { number: c.number, width }
+        // Each gives way in proportion to what it can: down to `least` if that breaks no word. Otherwise words are
+        // broken only if there is no other way, and the longest ones first.
+        let narrower = |longest: i64| -> Option<Vec<Column>> {
+            let floor = |c: &Widths| c.word.min(longest).max(c.least);
+            let slack: i64 = columns.iter().map(|c| c.good - floor(c)).sum();
+            let width = |c: &Widths| c.good - ((c.good - floor(c)) * excess + slack - 1) / slack;
+            (slack >= excess).then(|| columns.iter().map(|c| Column { number: c.number, width: width(c) }).collect())
         };
-        return (excess <= slack).then(|| columns.iter().map(narrower).collect());
+        let first = narrower(0)?;
+        if first.iter().zip(columns).all(|(column, c)| column.width >= c.word) {
+            return Some(first);
+        }
+        let (mut longest, mut over) = (0, room + 1);
+        while over - longest > 1 {
+            let middle = (longest + over) / 2;
+            *(if narrower(middle).is_some() { &mut longest } else { &mut over }) = middle;
+        }
+        return narrower(longest);
     }
     let (mut spare, mut left) = (-excess, columns.len() as i64);
     let wider = |c: &Widths| {

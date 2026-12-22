@@ -12,9 +12,10 @@ use crate::sink::{ExportError, ExportReceipt, ExportSink, PreparedFile};
 use fid_canon::CValue;
 use fid_io_reg::Principal;
 use fid_report::bind::ResolvedReport;
-use fid_report_pdf::layout::content::{read, Content, Look, Part, Shown, Table};
+use fid_report_pdf::layout::content::{read, unbroken, Content, Look, Part, Shown, Table};
 use fid_report_pdf::layout::{LayoutError, LayoutWarning};
 use fid_types::Digest;
+use std::ops::Range;
 
 /// The command of this export.
 pub const EXPORT_HTML: &str = "report.export_html@1";
@@ -28,11 +29,11 @@ body{font:14px/1.4 sans-serif;color:#111;background:#fff;margin:2em auto;max-wid
 h1{font-size:1.4em}table{border-collapse:collapse;margin:1em 0}\
 th,td{border:1px solid #888;padding:.25em .6em;text-align:left;vertical-align:top}\
 thead th{background:#eee}tbody{border-top:2px solid #555}.w{white-space:nowrap}\
-.s{font-weight:bold}.n{font-size:.85em;margin:.2em 0}.t{white-space:pre-line}@media print{body{margin:0;max-width:none}}";
+.s{font-weight:bold}.n{font-size:.85em;margin:.2em 0}.t{white-space:pre-line}@media print{body{margin:0;max-width:none}tr{break-inside:avoid}}";
 
 /// The style of forms, only in a file that has one.
 const FORM_STYLE: &str = "\
-table.f{width:100%;margin:.6em 0;overflow-wrap:anywhere}.f th,.f td{border-color:#555}.f caption{font-weight:bold;text-align:left;\
+table.f{width:100%;margin:.6em 0}.b{overflow-wrap:anywhere}.f th,.f td{border-color:#555}.f caption{font-weight:bold;text-align:left;\
 border:1px solid #555;border-bottom:0;padding:.25em .6em}.l,.f caption,.f thead th{background:#e6e6e6;font-weight:bold}\
 .g{color:#595959;font-weight:normal}.m{background:#e6e6e6;font-weight:bold;outline:2px solid #111;outline-offset:-2px}\
 .f td.n{margin:0}";
@@ -68,8 +69,50 @@ fn escaped(text: &str) -> String {
     out
 }
 
-fn cell(out: &mut String, tag: &str, attributes: &str, shown: &Shown) {
-    let whole = if shown.whole { "w " } else { "" };
+/// In a form, a longer word is broken where its cell ends, so that it widens neither the table nor the paper.
+const LONG_WORD: usize = 24;
+/// In another table, a digest can go on in the next line after so many characters, so that its end is on the paper.
+const DIGEST_LINE: usize = 40;
+
+/// `text` in the markup. A number stays with its unit, on a screen and on paper, and a cell that is `whole` ends a
+/// line only between two words ([`unbroken`]). In a form a long word of another cell can be broken, elsewhere only
+/// a digest can.
+fn marked_up(text: &str, form: bool, whole: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut put = |piece: &str, class: &str| {
+        if class.is_empty() {
+            let mut piece = piece;
+            while let Some((at, _)) = piece.char_indices().nth(DIGEST_LINE).filter(|_| piece.starts_with("sha256:")) {
+                let (line, rest) = piece.split_at(at);
+                out.push_str(&escaped(line));
+                out.push_str("<wbr>");
+                piece = rest;
+            }
+            out.push_str(&escaped(piece));
+        } else {
+            out.push_str(&format!("<span class=\"{class}\">{}</span>", escaped(piece)));
+        }
+    };
+    let at = |range: Range<usize>| text.get(range).unwrap_or_default();
+    let mut done = 0;
+    let mut kept = unbroken(text, whole);
+    // Of itself, a browser ends a line within a word only after a hyphen.
+    kept.retain(|part| form || at(part.clone()).contains([' ', '-']));
+    // What comes after the last one, too.
+    kept.push(text.len()..text.len());
+    for part in kept {
+        for piece in at(done..part.start).split_inclusive([' ', '\n']) {
+            put(piece, if form && piece.chars().count() > LONG_WORD { "b" } else { "" });
+        }
+        if !part.is_empty() {
+            put(at(part.clone()), "w");
+        }
+        done = part.end;
+    }
+    out
+}
+
+fn cell(out: &mut String, tag: &str, attributes: &str, shown: &Shown, form: bool) {
     let strong = if shown.strong { " s" } else { "" };
     let look = match shown.look {
         Look::Plain => "",
@@ -77,13 +120,16 @@ fn cell(out: &mut String, tag: &str, attributes: &str, shown: &Shown) {
         Look::Faint => " g",
         Look::Marked => " m",
     };
-    let class = format!("{whole}t{strong}{look}");
-    out.push_str(&format!("<{tag}{attributes} class=\"{class}\">{}</{tag}>", escaped(&shown.text)));
+    let class = format!("t{strong}{look}");
+    out.push_str(&format!(
+        "<{tag}{attributes} class=\"{class}\">{}</{tag}>",
+        marked_up(&shown.text, form, shown.whole)
+    ));
 }
 
 fn notes(out: &mut String, notes: &[String]) {
     for note in notes {
-        out.push_str(&format!("<p class=\"n\">{}</p>\n", escaped(note)));
+        out.push_str(&format!("<p class=\"n\">{}</p>\n", marked_up(note, false, false)));
     }
 }
 
@@ -95,7 +141,7 @@ fn table(out: &mut String, table: &Table) {
     };
     out.push_str("<table class=\"f\">\n");
     if let Some(band) = &form.band {
-        out.push_str(&format!("<caption>{}</caption>\n", escaped(&band.text)));
+        out.push_str(&format!("<caption>{}</caption>\n", marked_up(&band.text, true, false)));
     }
     if let Some(widths) = &form.widths {
         let mut widths: Vec<u32> = widths.iter().map(|w| u32::from(*w)).collect();
@@ -119,12 +165,12 @@ fn has_row_notes(table: &Table) -> bool {
 /// Who copies a row out of the file must not lose what its signs stand for. So the notes that a table has for
 /// each row stand in the row, in a last column, and not below the table.
 fn rows(out: &mut String, table: &Table) {
-    let in_rows = has_row_notes(table);
+    let (in_rows, form) = (has_row_notes(table), table.form.is_some());
     let mut of_rows = table.row_notes.iter();
     if table.titles.iter().any(|title| !title.text.is_empty()) {
         out.push_str("<thead><tr>");
         for title in &table.titles {
-            cell(out, "th", " scope=\"col\"", title);
+            cell(out, "th", " scope=\"col\"", title, form);
         }
         if in_rows {
             out.push_str("<th scope=\"col\" class=\"t s\">Notes</th>");
@@ -139,18 +185,20 @@ fn rows(out: &mut String, table: &Table) {
             out.push_str("<tr>");
             for (i, shown) in row.iter().enumerate() {
                 match (i, r, spans) {
-                    (0, 0, true) => cell(out, "th", &format!(" scope=\"rowgroup\" rowspan=\"{}\"", group.len()), shown),
+                    (0, 0, true) => {
+                        cell(out, "th", &format!(" scope=\"rowgroup\" rowspan=\"{}\"", group.len()), shown, form)
+                    }
                     (0, _, true) => {}
                     // The only cell of a row is no name of it.
-                    (0, _, false) if table.form.is_some() && row.len() == 1 => cell(out, "td", "", shown),
-                    (0, _, false) => cell(out, "th", " scope=\"row\"", shown),
-                    _ if shown.look == Look::Label => cell(out, "th", " scope=\"row\"", shown),
-                    _ => cell(out, "td", "", shown),
+                    (0, _, false) if form && row.len() == 1 => cell(out, "td", "", shown, form),
+                    (0, _, false) => cell(out, "th", " scope=\"row\"", shown, form),
+                    _ if shown.look == Look::Label => cell(out, "th", " scope=\"row\"", shown, form),
+                    _ => cell(out, "td", "", shown, form),
                 }
             }
             if in_rows {
                 let of_row = of_rows.next().map(|notes| notes.join("\n")).unwrap_or_default();
-                out.push_str(&format!("<td class=\"t n\">{}</td>", escaped(&of_row)));
+                out.push_str(&format!("<td class=\"t n\">{}</td>", marked_up(&of_row, form, false)));
             }
             out.push_str("</tr>\n");
         }
@@ -187,7 +235,7 @@ pub fn html(report: &ResolvedReport) -> Result<(Vec<u8>, Vec<LayoutWarning>), Ht
                         })
                         .collect();
                     let tag = if heading { "h1" } else { "p" };
-                    body.push_str(&format!("<{tag} class=\"t\">{}</{tag}>\n", escaped(&text)));
+                    body.push_str(&format!("<{tag} class=\"t\">{}</{tag}>\n", marked_up(&text, false, false)));
                     notes(&mut body, &of_text);
                     if heading && title.is_none() {
                         title = Some(text);

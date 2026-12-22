@@ -115,6 +115,9 @@ fn pdf_words(bytes: &[u8]) -> String {
 /// The text of the cells and paragraphs of an HTML file, in order.
 fn html_texts(html: &str) -> Vec<String> {
     let body = html.split_once("<body>").unwrap().1;
+    // What keeps a number on one line is within a text, and no end of it.
+    let marks = ["<span class=\"w\">", "<span class=\"b\">", "</span>", "<wbr>"];
+    let body = marks.iter().fold(body.to_owned(), |body, mark| body.replace(mark, ""));
     let texts = body.split('<').filter_map(|part| part.split_once('>')).map(|(_, text)| text);
     let plain = |t: &str| t.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&");
     texts.map(plain).filter(|t| !t.trim().is_empty()).collect()
@@ -488,7 +491,7 @@ fn the_first_page_says_what_stands_out() {
         (1, 1),
         "{cells:?}"
     );
-    assert!(html.contains(r#"<td class="w t s">8.031 mm, above max [a]</td>"#), "{html}");
+    assert!(html.contains(r#"<td class="t s"><span class="w">8.031 mm,</span> above max [a]</td>"#), "{html}");
     assert!(!html.contains("Page 1 of 1"));
 }
 

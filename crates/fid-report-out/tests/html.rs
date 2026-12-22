@@ -33,6 +33,8 @@ fn with_first_text(value: &str) -> ResolvedReport {
 fn every_value_of_the_pdf_is_in_the_html() {
     let report = bracket();
     let page = text(&report);
+    // Without the marks that keep a number and its unit on one line.
+    let plain = page.replace("<span class=\"w\">", "").replace("</span>", "");
     let layout = lay_out(&report.to_value(), &Setup::default(), &FontSet::bundled().unwrap()).unwrap();
     let mut lines = 0;
     for block in layout.pages.iter().flat_map(|p| &p.boxes) {
@@ -41,7 +43,8 @@ fn every_value_of_the_pdf_is_in_the_html() {
             let line: String = runs.iter().map(|r| r.text.as_str()).collect();
             if line.contains(" mm") {
                 lines += 1;
-                assert!(page.contains(&format!(">{line}</td>")), "{line}");
+                assert!(plain.contains(&format!(">{line}</td>")), "{line}");
+                assert!(!page.contains(&format!(">{line}</td>")), "{line} can be broken");
             }
         }
     }
@@ -106,33 +109,128 @@ fn a_form_has_its_looks() {
     block.payload = fid_canon::parse(payload.as_bytes()).unwrap();
     let page = text(&ResolvedReport::finalize(provenance, pages, warnings).unwrap());
     for shown in [
-        "<table class=\"f\">\n<caption>Part &lt;1&gt;</caption>\n<colgroup><col style=\"width:30%\"><col",
+        "<table class=\"f\">\n<caption>Part <span class=\"w\">&lt;1&gt;</span></caption>\n<colgroup><col style=\"width:30%\"><col",
         "<th scope=\"row\" class=\"t l\">Name</th><td class=\"t g\">not given</td>",
         // A row that is copied out of the file keeps what its signs stand for.
-        "<td class=\"t s m\">8.031 mm</td><td class=\"t n\">[a] a note</td></tr>",
-        // A part number without a break widens neither the table nor the paper.
-        "overflow-wrap:anywhere",
+        "<td class=\"t s m\"><span class=\"w\">8.031 mm</span></td><td class=\"t n\">[a] a note</td></tr>",
     ] {
         assert!(page.contains(shown), "{shown}");
     }
     assert_eq!(page.matches("[a] a note").count(), 1);
 }
 
-/// The looks of forms change nothing for a report without a form. The digests are the ones of the files before
-/// there were forms.
+/// The looks of forms change nothing for a report without a form. The digests are new since a value outside a form
+/// is marked to stay on one line, and since no row goes over to the next page on paper.
 #[test]
 fn a_report_without_a_form_stays_as_it_was() {
     let digest = |report: &ResolvedReport| {
         fid_types::Digest::from_bytes(fid_canon::digest_bytes(&html(report).unwrap().0).0).as_str().to_owned()
     };
-    assert_eq!(digest(&bracket()), "sha256:f332e57eb44baa0ea83ba87489ab0c4045981bdc95b2d305ae23b42373e4da19");
+    assert_eq!(digest(&bracket()), "sha256:f698a26b4d8e26df203d7d4ed30eac3967095706e9d61daffb45b2789205aafa");
     let ResolvedReport { provenance, mut pages, warnings, .. } = bracket();
     let block = pages[0].blocks.iter_mut().find(|b| b.kind.as_str() == "table").unwrap();
     let payload = r#"{"schema":"resolved_table@1","header":["Name",""],
         "rows":[[{"kind":"text","text":"Bore"},{"kind":"missing","text":"not provided"}]]}"#;
     block.payload = fid_canon::parse(payload.as_bytes()).unwrap();
-    assert_eq!(
-        digest(&ResolvedReport::finalize(provenance, pages, warnings).unwrap()),
-        "sha256:e767646f0f4cb7d79e195e4fb5f9ec5f08cd1164e14ad73dc8ebb4cda920e929"
+    assert_eq!(digest(&ResolvedReport::finalize(provenance, pages, warnings).unwrap()), "sha256:d4260d65ab11e40bd00fd2ccac36ce1a155b63db61ab62edce6205fa4c5a1e71");
+}
+
+/// A form as a first article inspection has it, with larger numbers than usual.
+fn large_values() -> ResolvedReport {
+    let ResolvedReport { provenance, mut pages, warnings, .. } = bracket();
+    let long = "Q".repeat(200);
+    let form = |header: &str, widths: &str, cells: &[(&str, &str)]| {
+        let cells: Vec<_> = cells.iter().map(|(k, t)| format!(r#"{{"kind":"{k}","text":"{t}"}}"#)).collect();
+        let payload = format!(
+            r#"{{"schema":"resolved_table@1","header":[{header}],"form_look":{{"widths":[{widths}]}},"rows":[[{}]],"row_notes":[["[a] interpretation: provisional"]]}}"#,
+            cells.join(",")
+        );
+        fid_canon::parse(payload.as_bytes()).unwrap()
+    };
+    let characteristics = form(
+        r#""Balloon","Design requirement","Measured result [a]","Conformance decision","Evaluation basis","Inspection equipment""#,
+        r#""8","26","18","18","15","15""#,
+        &[
+            ("source_value", "C1021"),
+            ("text", "Diameter: 12500.000000 mm +0.025000 / 0\\nOther limits in the source file: min 12499.950000 mm"),
+            ("text", "-12500.012345 mm, below min"),
+            ("text", "not decided"),
+            ("text", "result of another program"),
+            ("text", "transcribed: Shop CMM 4.2"),
+        ],
     );
+    let part = [("text", "Part identifier"), ("text", &long), ("text", "Serial"), ("source_value", "SN-2026-000123-A")];
+    let part = form(r#""","","","""#, r#""24","26","24","26""#, &part);
+    let mut tables = pages[0].blocks.iter_mut().filter(|b| b.kind.as_str() == "table");
+    tables.next().unwrap().payload = characteristics;
+    let mut second = pages[0].blocks.iter().find(|b| b.kind.as_str() == "table").unwrap().clone();
+    second.id = fid_project::Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0099);
+    second.payload = part;
+    pages[0].blocks.push(second);
+    ResolvedReport::finalize(provenance, pages, warnings).unwrap()
+}
+
+/// What must stay on one line, also on paper.
+const KEPT: [&str; 7] = [
+    "C1021",
+    "12500.000000 mm",
+    "+0.025000 / 0",
+    "12499.950000 mm",
+    "-12500.012345 mm",
+    "SN-2026-000123-A",
+    "Conformance",
+];
+
+/// A number stays with its unit, and only a long word can be broken.
+#[test]
+fn numbers_are_marked_to_stay_whole() {
+    let page = text(&large_values());
+    for kept in &KEPT[..6] {
+        assert!(page.contains(&format!("<span class=\"w\">{kept}")), "{kept}: {page}");
+    }
+    assert!(page.contains(&format!("<span class=\"b\">{}</span>", "Q".repeat(200))));
+    assert_eq!(page.matches("class=\"b\"").count(), 1, "{page}");
+}
+
+/// Outside a form a browser breaks a word only after a hyphen, so only such numbers are marked. A digest goes on in
+/// the next line, because the paper would cut it off.
+#[test]
+fn a_paragraph_keeps_its_numbers() {
+    let ResolvedReport { provenance, mut pages, warnings, .. } = bracket();
+    let digest = format!("sha256:{}", "ab".repeat(32));
+    let said = format!("Limits 8.000-8.025 mm, value 8.031, file {digest}");
+    let payload = format!(r#"{{"schema":"resolved_text@1","runs":[{{"kind":"literal","text":"{said}"}}]}}"#);
+    let block = pages[0].blocks.iter_mut().find(|b| b.kind.as_str() == "text").unwrap();
+    block.payload = fid_canon::parse(payload.as_bytes()).unwrap();
+    let page = text(&ResolvedReport::finalize(provenance, pages, warnings).unwrap());
+    let shown = format!("Limits <span class=\"w\">8.000-8.025 mm,</span> value 8.031, file {}", &digest[..40]);
+    assert!(page.contains(&format!("{shown}<wbr>{}", &digest[40..])), "{page}");
+}
+
+/// The same on paper: Chromium prints the file, and `pdftotext` reads the lines back. Run it with `--ignored`
+/// where both programs are.
+#[test]
+#[ignore = "needs google-chrome or chromium, and pdftotext"]
+fn no_number_is_broken_on_paper() {
+    use std::process::Command;
+    let dir = std::env::temp_dir().join(format!("fid-html-print-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (page, paper) = (dir.join("page.html"), dir.join("page.pdf"));
+    std::fs::write(&page, text(&large_values())).unwrap();
+    let print = |browser: &str| {
+        Command::new(browser)
+            .args(["--headless", "--no-sandbox", "--disable-gpu", "--no-pdf-header-footer"])
+            .arg(format!("--print-to-pdf={}", paper.display()))
+            .arg(format!("file://{}", page.display()))
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    assert!(["google-chrome", "chromium", "chromium-browser"].into_iter().any(print), "no browser");
+    let read = Command::new("pdftotext").arg("-layout").arg(&paper).arg("-").output().unwrap();
+    let shown = String::from_utf8(read.stdout).unwrap();
+    for kept in KEPT {
+        assert!(shown.contains(kept), "{kept}: {shown}");
+    }
+    assert_eq!(shown.matches('Q').count(), 200, "nothing is cut off at the edge: {shown}");
+    std::fs::remove_dir_all(dir).unwrap();
 }

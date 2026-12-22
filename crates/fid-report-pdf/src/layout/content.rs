@@ -6,6 +6,7 @@
 use super::LayoutError;
 use fid_canon::CValue;
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 pub type Object = BTreeMap<String, CValue>;
 type Refusal = &'static str;
@@ -43,7 +44,7 @@ pub enum Look {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shown {
     pub text: String,
-    /// Not to be broken between two characters, only at a space: half a number would be another number.
+    /// To be broken only between two words, such as a serial number. A number with its unit never is ([`unbroken`]).
     pub whole: bool,
     /// In bold type, as a value outside its limits is. Its text says so too.
     pub strong: bool,
@@ -57,6 +58,11 @@ impl Shown {
 
     fn whole(text: &str) -> Shown {
         Shown { text: text.to_owned(), whole: true, strong: false, look: Look::Plain }
+    }
+
+    /// The range of the text whose words must not be broken.
+    pub(super) fn never_broken(&self) -> Option<Range<usize>> {
+        self.whole.then_some(0..self.text.len())
     }
 }
 
@@ -459,6 +465,60 @@ fn signed(row_notes: &[Vec<String>]) -> Vec<String> {
 /// What a table says when it has no rows.
 pub fn none(payload: &Object) -> Option<&str> {
     optional_text(payload, "none")
+}
+
+/// The symbols of units as texts have them after a number.
+const UNITS: [&str; 12] =
+    ["m", "mm", "um", "\u{b5}m", "\u{3bc}m", "in", "rad", "deg", "dms", "\u{b0}", "\u{2032}", "%"];
+/// A longer word of digits is no number, but an identifier or a digest.
+const MAX_NUMBER: usize = 30;
+
+/// `8.031`, `-0.5,`, `(7`, `8.000-8.025`, `12.5mm`, `\u{d8}25`, `C1021` or `MTR-1001`: digits with what is written
+/// between them, and with up to four other characters on each side.
+fn is_number(word: &str) -> bool {
+    let word = word.trim_start_matches(['(', '"']).trim_end_matches([')', ',', ';', '.', ':', '"']);
+    let between = |c: char| {
+        c.is_ascii_digit() || ".,-+/\u{2212}\u{b1}\u{b0}'\u{2032}\u{2033}xe\u{d7}\u{a0}\u{202f}\u{2009}".contains(c)
+    };
+    let digits = |c: char| c.is_ascii_digit();
+    let (Some(first), Some(last)) = (word.find(digits), word.rfind(digits)) else { return false };
+    let few = |part: Option<&str>| part.is_some_and(|part| part.chars().count() <= 4);
+    let number = word.get(first..=last).is_some_and(|number| number.chars().all(between));
+    word.len() <= MAX_NUMBER && few(word.get(..first)) && few(word.get(last + 1..)) && number
+}
+
+/// Whether a line may not end between these two words: `8.031 mm`, `+0.025 / 0`, `\u{b1} 0.020`.
+fn belong_together(before: &str, after: &str) -> bool {
+    let unit = after.trim_end_matches([')', ',', ';', '.', ':']);
+    match (before, after) {
+        ("/" | "\u{b1}" | "+" | "-" | "\u{2212}", after) => is_number(after),
+        (before, "/") => is_number(before),
+        (before, _) => is_number(before) && UNITS.contains(&unit),
+    }
+}
+
+/// The parts of `text` within which no line may end, because half of a number would be another number: each number
+/// with its unit, and with `whole` every other word too.
+pub fn unbroken(text: &str, whole: bool) -> Vec<Range<usize>> {
+    let mut parts: Vec<Range<usize>> = Vec::new();
+    // The word before, if the last of `parts` goes up to it.
+    let mut before: Option<&str> = None;
+    let mut start = 0;
+    for piece in text.split_inclusive([' ', '\t', '\n', '\r']) {
+        let word = piece.trim_end_matches([' ', '\t', '\n', '\r']);
+        let range = start..start + word.len();
+        start += piece.len();
+        if !word.is_empty() {
+            match (before, parts.last_mut()) {
+                (Some(before), Some(last)) if belong_together(before, word) => last.end = range.end,
+                _ => parts.push(range),
+            }
+        }
+        before = (!word.is_empty() && piece[word.len()..] == *" ").then_some(word);
+    }
+    let number = |part: &Range<usize>| text.get(part.clone()).is_some_and(|part| is_number(part) || part.contains(' '));
+    parts.retain(|part| whole || number(part));
+    parts
 }
 
 /// A table with a header and as many cells in every row.

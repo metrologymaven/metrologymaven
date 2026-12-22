@@ -37,6 +37,7 @@ Under [D-052](D-052-autonomous-zero-human-bottlenecks.md), the third option:
 5. The metadata record of the PDF export is in a `meta` element. The renderer has its own ID and version (`html`, `1.0.0`).
 6. A row can be copied out of the file without its table. So a table that has the notes of its signs for each row (`row_notes`) shows them in full in a last column.
 7. The command follows REQ-RPT.OUTPUT-002, -003, -005, -007 and -008.
+8. No line ends within a number, between a number and its unit, or within an identifier that a table gives as such, on a screen or on paper: half of a number reads as another number.
 
 ## Consequences
 

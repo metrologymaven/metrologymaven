@@ -893,14 +893,15 @@ fn digits_are_never_torn_apart() {
                     shown_ += 1;
                 }
                 Err(e) => {
-                    assert!(width < 10_000, "{length} {width}");
+                    // On a page of 100 mm the unit of a value would have to stand on a line of its own.
+                    assert!(width < 14_000, "{length} {width}");
                     assert_eq!(e.to_string(), "report.unsupported_block{t}: columns that are too wide for the page");
                     refused += 1;
                 }
             }
         }
     }
-    assert!(shown_ >= 21 && refused > 0, "{shown_} {refused}");
+    assert!(shown_ >= 14 && refused > 0, "{shown_} {refused}");
 
     // In a text a value goes to the next line as a whole, also after a word that it touches.
     let long = format!("-1.{}", "5".repeat(80));
@@ -1418,6 +1419,76 @@ fn a_form_is_never_split_into_groups() {
     }
     let refused = of("source_value", &long[..60], &long[..60]).unwrap_err();
     assert_eq!(refused.to_string(), "report.unsupported_block{f}: a form with values too wide for the page");
+}
+
+/// The texts of the lines of a page, in the order in which they are drawn.
+fn all_lines(layout: &Layout) -> Vec<String> {
+    let items = layout.pages.iter().flat_map(|page| page.boxes.iter().flat_map(|b| &b.items));
+    let line = |item: &Item| match item {
+        Item::Line { runs, .. } => Some(runs.iter().map(|run| run.text.as_str()).collect::<String>()),
+        _ => None,
+    };
+    items.filter_map(line).collect()
+}
+
+/// No line ends within a number, between a number and its unit, or within the number of a balloon, also where a
+/// table gives them as texts and is too narrow for all its words.
+#[test]
+fn a_number_is_never_broken() {
+    const VALUE: &str = "-12500.012345 mm";
+    let cell = |kind: &str, text: &str| format!(r#"{{"kind":"{kind}","text":"{text}"}}"#);
+    let row = [
+        cell("source_value", "C1021"),
+        cell("text", "Diameter: 12500.000000 mm +0.025000 / 0\\nOther limits in the source file: min 12499.950000 mm"),
+        cell("text", "-12500.012345 mm, below min"),
+        cell("text", "not decided"),
+        cell("source_value", "SN-2026-000123-A"),
+        cell("text", &"transcribed".repeat(6)),
+    ];
+    let header = ["Balloon", "Design requirement", "Measured result [a]", "Conformance decision", "Serial", "Tool"];
+    let table = |form: &str, times: usize| {
+        let row = row.join(",");
+        let more = vec![cell("text", VALUE); times].join(",");
+        let header: Vec<_> =
+            header.iter().copied().chain(vec!["Measured"; times]).map(|h| format!("\"{h}\"")).collect();
+        let row = if times == 0 { row } else { format!("{row},{more}") };
+        format!(r#"{{"schema":"resolved_table@1","header":[{}],"rows":[[{row}]]{form}}}"#, header.join(","))
+    };
+    let look = r#","form_look":{"widths":["8","26","18","18","15","15"]}"#;
+    for payload in [table(look, 0), table("", 0), table("", 8)] {
+        let lines = all_lines(&lay(&report(&[&[block("t", "table", &payload)]])));
+        for kept in ["C1021", "12500.000000 mm", "+0.025000 / 0", "12499.950000 mm", VALUE, "SN-2026-000123-A"] {
+            assert!(lines.iter().any(|line| line.contains(kept)), "{kept}: {lines:?}");
+        }
+        for title in ["Balloon", "requirement", "Conformance"] {
+            assert!(lines.iter().any(|line| line.contains(title)), "{title}: {lines:?}");
+        }
+    }
+    // Other ways to write a number or an identifier, with more and more columns until there is no room for all.
+    for kept in ["\u{d8}12500.000", "R12500.0005", "12500.001-12500.025", "12500.0005mm", "1.2500005e-6", "MTR-100001"]
+    {
+        let refused = (1..40).find(|more| {
+            let cells = [vec![cell("text", kept)], vec![cell("source_value", "of"); *more]].concat().join(",");
+            let header = vec!["\"x\""; 1 + more].join(",");
+            let payload =
+                format!(r#"{{"schema":"resolved_table@1","header":[{header}],"rows":[[{cells}]],"form_look":{{}}}}"#);
+            let Ok(layout) = laid(&report(&[&[block("t", "table", &payload)]]), &Setup::default()) else { return true };
+            let lines = all_lines(&layout);
+            assert!(lines.iter().any(|line| line == kept), "{kept}: {lines:?}");
+            false
+        });
+        assert!(refused.is_some_and(|more| more > 10), "{kept}: {refused:?}");
+    }
+    // A paragraph, too, and a page that has no room for a number has no report.
+    for blanks in 0..40 {
+        let text = format!("{} {VALUE} and \u{b1}0.020 mm", "x".repeat(60 + blanks));
+        let lines = all_lines(&lay(&report(&[&[words("w", &text)]])));
+        assert!(lines.iter().any(|line| line.contains(VALUE)), "{lines:?}");
+        assert!(lines.iter().any(|line| line.contains("\u{b1}0.020 mm")), "{lines:?}");
+    }
+    let wide = table(r#","form_look":{}"#, 6);
+    let refused = laid(&report(&[&[block("t", "table", &wide)]]), &Setup::default()).unwrap_err();
+    assert_eq!(refused.to_string(), "report.unsupported_block{t}: a form with values too wide for the page");
 }
 
 /// A note of a table with its own signs is below it once, and no sign can have two meanings.
