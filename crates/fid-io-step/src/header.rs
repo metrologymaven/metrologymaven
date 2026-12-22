@@ -16,6 +16,8 @@
 //! memory stay linear in the file. There is no recursion and no panic; every refusal is a
 //! typed [`HeaderError`].
 
+mod unit_names;
+
 use crate::{Instance, P21File, Param, StepText};
 use fid_io_reg::prov::{LengthUnit, MAX_DECLARED, MAX_TEXT_BYTES};
 use fid_io_reg::{
@@ -61,21 +63,18 @@ pub const LENGTH_FACTOR_ROUNDING: f64 = 1e-6;
 const SURVEY_UNITS: &[(&str, f64)] = &[("foot", 1200.0 / 3937.0), ("inch", 100.0 / 3937.0)];
 /// Relative difference up to which a factor is that of a survey unit.
 const SURVEY_ROUNDING: f64 = 1e-7;
-/// The names of conversion-based length units (REQ-IO.CAD.STEP.HDR-006).
-const LENGTH_NAMES: &[(&str, StepLengthUnit)] = &[
-    ("INCH", StepLengthUnit::In),
-    ("FOOT", StepLengthUnit::Ft),
-    ("METRE", StepLengthUnit::M),
-    ("METER", StepLengthUnit::M),
-    ("CENTIMETRE", StepLengthUnit::Cm),
-    ("CENTIMETER", StepLengthUnit::Cm),
-    ("MILLIMETRE", StepLengthUnit::Mm),
-    ("MILLIMETER", StepLengthUnit::Mm),
-    ("MICROMETRE", StepLengthUnit::Um),
-    ("MICROMETER", StepLengthUnit::Um),
-    ("NANOMETRE", StepLengthUnit::Nm),
-    ("NANOMETER", StepLengthUnit::Nm),
+/// The length units that a conversion can define.
+const LENGTH_UNITS: [StepLengthUnit; 7] = [
+    StepLengthUnit::In,
+    StepLengthUnit::Ft,
+    StepLengthUnit::M,
+    StepLengthUnit::Cm,
+    StepLengthUnit::Mm,
+    StepLengthUnit::Um,
+    StepLengthUnit::Nm,
 ];
+/// Relative difference above which the factor of a degree contradicts its name.
+pub const ANGLE_FACTOR_ROUNDING: f64 = 1e-3;
 /// Relative difference above which a conversion-based degree's file factor is reported.
 pub const ANGLE_FACTOR_TOLERANCE: f64 = 1e-6;
 /// The f64 nearest to pi/180, the radians in one degree.
@@ -311,13 +310,20 @@ pub struct FileDescription {
 }
 
 /// What a [`HeaderWarning`] reports.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum WarningDetail {
     /// A conversion-based unit's file factor was replaced by the exact one, written as a
     /// decimal (`0.0254`, `0.3048`) or `pi/180`.
     ExactFactor(&'static str),
-    /// The name of the unit is not known; its factor is that of this unit.
-    ByFactor(StepLengthUnit),
+    /// The name of the unit says no length; it was read by its factor alone.
+    ByFactor {
+        /// The unit that has this factor.
+        unit: StepLengthUnit,
+        /// The unit that the factor is given in.
+        base: StepLengthUnit,
+        /// The name as written.
+        name: UntrustedText,
+    },
     /// An override moved a context's uncertainty from the file's unit to the effective one.
     Reexpressed {
         /// The file's unit.
@@ -470,8 +476,8 @@ pub enum HeaderError {
         name: UntrustedText,
         /// The factor as written.
         factor: Arc<str>,
-        /// The unit that the factor is given in.
-        base: StepLengthUnit,
+        /// The symbol of the unit that the factor is given in.
+        base: &'static str,
     },
     /// The header or a unit structure breaks the rules this reader checks.
     Malformed {
@@ -530,7 +536,7 @@ impl fmt::Display for HeaderError {
             }
             HeaderError::UnitContradiction { entity, name, factor, base } => {
                 let name = name.as_display().to_string().replace('"', "\\\"");
-                write!(f, ": the unit #{entity} is named \"{name}\", but the file gives it {factor} {}", base.symbol())
+                write!(f, ": the unit #{entity} is named \"{name}\", but the file gives it {factor} {base}")
             }
             HeaderError::LimitExceeded { bound, value } => write!(f, ": bound {} = {value}", bound.as_str()),
             HeaderError::Malformed { entity: Some(n), reason } => write!(f, ": {reason} (#{n})"),
@@ -861,25 +867,22 @@ impl<'f> Walk<'f> {
                         let authored = Arc::clone(&authored);
                         self.warnings.insert(HeaderWarning { entity: n, code, authored, detail, offset: inst.offset });
                     };
-                    let named = LENGTH_NAMES.iter().find(|(name, _)| word.eq_ignore_ascii_case(name));
-                    let unit = if let Some(&(_, unit)) = named {
-                        if off(unit) > LENGTH_FACTOR_ROUNDING {
-                            let name = name.to_untrusted();
-                            return Err(HeaderError::UnitContradiction {
-                                entity: n,
-                                name,
-                                factor: authored,
-                                base: base_unit,
-                            });
-                        }
-                        unit
-                    } else {
-                        let by_factor =
-                            LENGTH_NAMES.iter().map(|&(_, u)| u).find(|&u| off(u) <= LENGTH_FACTOR_ROUNDING);
-                        let Some(unit) = by_factor else { return Err(HeaderError::UnitUnsupported { entity: n }) };
-                        warn("length_unit_by_factor", WarningDetail::ByFactor(unit));
-                        unit
+                    let said = unit_names::metres(word);
+                    if said.is_some_and(|m| relative_difference(file_factor, m) > LENGTH_FACTOR_ROUNDING) {
+                        return Err(HeaderError::UnitContradiction {
+                            entity: n,
+                            name: name.to_untrusted(),
+                            factor: authored,
+                            base: base_unit.symbol(),
+                        });
+                    }
+                    let Some(unit) = LENGTH_UNITS.into_iter().find(|&u| off(u) <= LENGTH_FACTOR_ROUNDING) else {
+                        return Err(HeaderError::UnitUnsupported { entity: n });
                     };
+                    if said.is_none() {
+                        let name = name.to_untrusted();
+                        warn("length_unit_by_factor", WarningDetail::ByFactor { unit, base: base_unit, name });
+                    }
                     if off(unit) > LENGTH_FACTOR_TOLERANCE {
                         warn("length_factor_mismatch", WarningDetail::ExactFactor(unit.factor_decimal()));
                     }
@@ -893,6 +896,14 @@ impl<'f> Walk<'f> {
                     }
                     if value <= 0.0 {
                         return Err(bad(Some(factor), "conversion_factor_not_positive"));
+                    }
+                    if relative_difference(value, DEGREE_IN_RADIANS) > ANGLE_FACTOR_ROUNDING {
+                        return Err(HeaderError::UnitContradiction {
+                            entity: n,
+                            name: name.to_untrusted(),
+                            factor: authored,
+                            base: "rad",
+                        });
                     }
                     if relative_difference(value, DEGREE_IN_RADIANS) > ANGLE_FACTOR_TOLERANCE {
                         self.warnings.insert(HeaderWarning {
@@ -922,12 +933,12 @@ pub enum DefinedUnit {
 }
 
 /// The unit that entity `n` defines by itself, whether or not a context assigns it. `None` for
-/// another quantity, an unknown unit, an entity that is no valid unit, and a unit whose
-/// conversion factor contradicts its name.
+/// another quantity, an unknown unit, an entity that is no valid unit, a unit whose conversion
+/// factor contradicts its name, and one that would be read by its factor alone.
 pub fn defined_unit(file: &P21File, n: u64) -> Option<DefinedUnit> {
     let mut walk = Walk::new(file);
     let kind = walk.classify(n);
-    if !walk.warnings.is_empty() {
+    if walk.warnings.iter().any(|w| matches!(w.detail, WarningDetail::ByFactor { .. })) {
         return None;
     }
     match kind {
@@ -1439,16 +1450,19 @@ impl StepHeaderInfo {
         for w in &self.warnings {
             let code = Code::new(w.code)?;
             let pos = ReportPos::new(Position::byte(w.offset)).ok();
-            let detail = match w.detail {
+            let detail = match &w.detail {
                 WarningDetail::ExactFactor(exact) => {
                     format!("#{}: file factor {} replaced by exact {}", w.entity, w.authored, exact)
                 }
-                WarningDetail::ByFactor(unit) => {
+                WarningDetail::ByFactor { unit, base, name } => {
+                    // Short enough that the end of the sentence is never cut off.
+                    let name: String = name.as_display().to_string().replace('"', "\\\"").chars().take(64).collect();
                     format!(
-                        "#{}: unit with an unknown name read as {} by its factor {}",
+                        "#{}: the unit \"{name}\" is not known and is taken as {}, because the file gives it {} {}",
                         w.entity,
                         unit.symbol(),
-                        w.authored
+                        w.authored,
+                        base.symbol()
                     )
                 }
                 WarningDetail::Reexpressed { from, to } => format!(
