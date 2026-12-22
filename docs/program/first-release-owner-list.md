@@ -124,6 +124,12 @@ measurement, and time. **Without it** the uncertainty calculation stays switched
 All tests on Windows and macOS ran on rented test machines. Before the first beta, somebody should install,
 upgrade and remove the program on an ordinary Windows 10, Windows 11 and macOS 26 computer. About an hour each.
 
+### 13. Speed on the reference computer
+
+One promise about speed has never been measured on the computer that it is made for (`platform/ref-machines.toml`):
+listing all 100,000 elements of a large project in under 500 ms (CORE.PRJ.TREE.QUERY, REQ-003). Somebody with
+such a computer has to run it once before the first beta. If it is slower, the promise or the program changes.
+
 ## What each kind of release needs
 
 | | Nightly for testers | Beta | Stable | LTS |
@@ -139,6 +145,7 @@ upgrade and remove the program on an ordinary Windows 10, Windows 11 and macOS 2
 | 10 Licence texts | advised | yes | yes | yes |
 | 11 Reference data | no | only for uncertainty | only for uncertainty | only for uncertainty |
 | 12 Real computers | no | yes | yes | yes |
+| 13 Speed | no | yes | yes | yes |
 
 The release gate asks for more than this list, for example a security scan and a validation report. Those are
 work for the project and not for the owner; see [the runbook](../../release/RUNBOOK.md).
