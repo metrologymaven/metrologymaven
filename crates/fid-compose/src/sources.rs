@@ -188,7 +188,7 @@ macro_rules! reads {
 }
 
 /// One entry per `fid_registry_build::SOURCES` entry, same crates, same order (REQ-001).
-pub const HANDLER_SOURCES: [HandlerSource; 37] = [
+pub const HANDLER_SOURCES: [HandlerSource; 38] = [
     HandlerSource {
         krate: "fid-accept",
         project: |set, parts| crate::quality::accept(set, &parts.free, true),
@@ -199,6 +199,7 @@ pub const HANDLER_SOURCES: [HandlerSource; 37] = [
     src("fid-bus", none),
     src("fid-catalog", crate::inspection::catalog),
     src("fid-construct-cmd", construct_cmd),
+    src("fid-dec", crate::decisions::register),
     src("fid-dep", none),
     src("fid-esig", none),
     src("fid-fit-cmd", fit_cmd),
@@ -211,7 +212,7 @@ pub const HANDLER_SOURCES: [HandlerSource; 37] = [
     src("fid-jobs", none),
     src("fid-journal", journal_cmd),
     HandlerSource { krate: "fid-mig", project: mig, free: Some(|set, parts| reads::mig(set, &parts.roots)) },
-    src("fid-ors", none),
+    reads!("fid-ors", crate::uncertainty::suites),
     src("fid-overlay", crate::scan::overlay),
     src("fid-pick", crate::views::interactive::picks),
     src("fid-profile-cmd", none),
@@ -227,8 +228,8 @@ pub const HANDLER_SOURCES: [HandlerSource; 37] = [
     src("fid-scan-mesh-cmd", none),
     src("fid-scan-preview", crate::scan::preview),
     src("fid-store", none),
-    reads!("fid-unc", |set, _| reads::unc(set)),
-    src("fid-unc-inst", none),
+    HandlerSource { krate: "fid-unc", project: crate::uncertainty::models, free: Some(|set, _| reads::unc(set)) },
+    src("fid-unc-inst", crate::uncertainty::instruments),
     src("fid-view", crate::views::register),
 ];
 
@@ -278,8 +279,6 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("program.unregister@1", "no handler in fid-program-rec"),
     ("project.set_recompute_mode@1", "no handler in fid-dep"),
     ("project.show_dependencies@1", "no handler in fid-dep"),
-    ("rdl.check_suite@1", "no handler in fid-ors"),
-    ("rdl.list_suite@1", "no handler in fid-ors"),
     ("registry.diff_manifests@1", "no handler in fid-registry"),
     ("report.add_balloon@1", "no handler in fid-report"),
     ("report.add_char_balloon@1", "no handler in fid-report"),
@@ -322,12 +321,6 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("sign.list_meanings@1", "no handler in fid-esig"),
     ("sign.set_profile@1", "no profile source adapter yet"),
     ("sign.show_profile@1", "no profile source adapter yet"),
-    ("unc.bind_instrument_model@1", "no handler in fid-unc-inst"),
-    ("unc.create_model@1", "no handler in fid-unc"),
-    ("unc.import_instrument_model@1", "no handler in fid-unc-inst"),
-    ("unc.show_instrument_model@1", "no handler in fid-unc-inst"),
-    ("unc.show_model@1", "no handler in fid-unc"),
-    ("unc.validate_model@1", "no handler in fid-unc"),
     ("validate.show_record@1", "no handler in fid-qual"),
 ];
 

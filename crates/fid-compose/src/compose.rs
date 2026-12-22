@@ -85,6 +85,10 @@ const MAX_PAYLOAD_BYTES: u64 = 16 * 1024 * 1024;
 /// Domain events folded on the active head, including a restored or reopened revision.
 const PROJECT_OPERATIONS: &[&str] = &[
     "ProjectOperation",
+    "decide.adopt_rule@1",
+    "decide.bind_rule@1",
+    "decide.change_rule@1",
+    "decide.set_default_rule@1",
     "report.add_block@1",
     "report.add_page@1",
     "report.apply_template@1",
@@ -92,6 +96,10 @@ const PROJECT_OPERATIONS: &[&str] = &[
     "report.remove_block@1",
     "report.remove_page@1",
     "report.save_template@1",
+    "unc.bind_instrument_model@1",
+    "unc.create_model@1",
+    "unc.declare_uncertainty@1",
+    "unc.import_instrument_model@1",
     "NamedViewSaved",
     "NamedViewRenamed",
     "NamedViewDeleted",

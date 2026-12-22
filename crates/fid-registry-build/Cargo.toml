@@ -22,6 +22,7 @@ fid-registry = { path = "../fid-registry" }
 # (AGENT.PROPOSE.IMPACT), read through `fid_agent::command_defs()`. Layer services, as this crate.
 fid-agent = { path = "../fid-agent" }
 fid-align = { path = "../fid-align" }
+fid-dec = { path = "../fid-dec" }
 fid-dep = { path = "../fid-dep" }
 # `sign.list_meanings@1` (TRUST.ESIG.MEANING), read through `fid_esig::command_defs()`. Layer engine.
 fid-esig = { path = "../fid-esig" }

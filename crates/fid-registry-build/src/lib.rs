@@ -105,11 +105,12 @@ fn journal_defs() -> Result<Vec<CommandDef>, DefError> {
 /// The three model commands of `UNC.MODEL.GRAPH.STORE` (`unc.create_model@1` W2,
 /// `unc.validate_model@1` R1, `unc.show_model@1` R0) and the two contributor read commands
 /// of `UNC.MODEL.CONTRIB.CONTRACT` (`unc.list_contributor@1` R0, `unc.show_contributor@1` R0),
-/// declared with the registry macros.
+/// and the three commands of `UNC.UEC.DECL` and `UNC.UEC.EXPL` (`unc.declare_uncertainty@1` W2,
+/// `unc.show_statement@1` and `unc.explain_result@1` R0), declared with the registry macros.
 fn unc_defs() -> Result<Vec<CommandDef>, DefError> {
     let model = fid_unc::model_store::declarations().into_iter().map(|d| d.def);
     let contrib = fid_unc::contrib::declarations().into_iter().map(|d| d.def);
-    Ok(model.chain(contrib).collect())
+    Ok(model.chain(contrib).chain(fid_unc::uec::command_defs()).collect())
 }
 
 /// The six document commands of RPT.MODEL.DOC, the four template commands of
@@ -150,10 +151,11 @@ fn report_defs() -> Result<Vec<CommandDef>, DefError> {
 /// `fid-scan-mesh-cmd` declares `mesh.invert_normals@1` of SCAN.MESHOP.CUT.INVERT.
 /// `fid-hal-runtime` declares `device.show_devices@1` of HAL.ACQ.SESS.REG.
 /// `fid-unc-inst` declares the three instrument-model commands of UNC.INST.SCHEMA.
+/// `fid-dec` declares the seven decision commands of UNC.DEC.DEFAULT and UNC.DEC.BIND.
 /// `fid-agent` declares `agent.attach_brief@1` of AGENT.PROPOSE.BRIEF and
 /// `agent.compute_impact@1` of AGENT.PROPOSE.IMPACT.
 /// `fid-view` supplies named view and interactive viewport commands through the model-layer schema crate.
-pub const SOURCES: [Source; 37] = [
+pub const SOURCES: [Source; 38] = [
     Source { krate: "fid-accept", defs: accept_defs },
     Source { krate: "fid-agent", defs: fid_agent::command_defs },
     Source {
@@ -174,6 +176,7 @@ pub const SOURCES: [Source; 37] = [
             Ok(defs)
         },
     },
+    Source { krate: "fid-dec", defs: || Ok(fid_dec::command_defs()) },
     Source { krate: "fid-dep", defs: dep_defs },
     Source { krate: "fid-esig", defs: fid_esig::command_defs },
     Source { krate: "fid-fit-cmd", defs: fid_fit_cmd::command_defs },

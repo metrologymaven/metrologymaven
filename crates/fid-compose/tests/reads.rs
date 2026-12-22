@@ -14,11 +14,13 @@ use fid_store::OpenMode;
 use fid_surface::{Envelope, ErrorCode, Outcome};
 use std::collections::BTreeSet;
 
-const READS: [&str; 9] = [
+const READS: [&str; 11] = [
     "accept.check_fixes@1",
     "import.score_fidelity@1",
     "migrate.check_source@1",
     "migrate.list_sources@1",
+    "rdl.check_suite@1",
+    "rdl.list_suite@1",
     "registry.describe_command@1",
     "registry.list_commands@1",
     "registry.show_manifest@1",

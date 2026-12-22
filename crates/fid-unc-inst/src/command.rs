@@ -14,7 +14,7 @@
 //!
 //! **Import** (REQ-001 .. 003). In order, each step fail-closed and committing nothing: the
 //! bus class check, the author-kind rule (people, agents and scripts), the branch rule (a
-//! person writes off agent branches, an agent or script only on its agent branch); the file
+//! person or a script writes off agent branches, an agent only on its agent branch); the file
 //! read through the import-handle seam (an approved import root, never a raw path; at most
 //! [`MAX_INPUT_BYTES`]); the document read ([`InstrumentModel::parse`]: `schema_invalid`,
 //! `missing_unit`, `invalid_range`, `missing_source`); the version rule (the same id stored
@@ -317,12 +317,13 @@ fn authorise_class(principal: &Principal, def: &CommandDef) -> Result<(), InstEr
     fid_bus::policy::class::authorise_class(principal, def).map_err(|e| InstError::PolicyRefused { reason: e.reason() })
 }
 
-/// A person writes off agent branches; an agent or script only on an agent branch.
+/// An agent writes only on an agent branch; a person or a script only off one (CONSTITUTION §3,
+/// W2). It is the rule of the bus router, checked again here.
 pub(crate) fn branch_allowed(kind: AuthorKind, branch: &str) -> Result<(), InstError> {
-    match (kind == AuthorKind::Human, is_agent_branch(branch)) {
-        (true, true) => Err(InstError::PolicyRefused { reason: "agent_branch" }),
-        (false, false) => Err(InstError::PolicyRefused { reason: "not_agent_branch" }),
-        (true, false) | (false, true) => Ok(()),
+    match (kind == AuthorKind::Agent, is_agent_branch(branch)) {
+        (false, true) => Err(InstError::PolicyRefused { reason: "agent_branch" }),
+        (true, false) => Err(InstError::PolicyRefused { reason: "not_agent_branch" }),
+        (true, true) | (false, false) => Ok(()),
     }
 }
 
