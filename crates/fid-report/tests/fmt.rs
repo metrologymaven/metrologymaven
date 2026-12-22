@@ -988,7 +988,7 @@ fn a_limit_is_never_shown_as_another_one() {
 
 /// The nearest binary number of the decimal `text` in SI units, as every reader of a file makes it.
 fn si_of(text: &str) -> f64 {
-    dec(text).to_f64().unwrap()
+    text.parse().unwrap()
 }
 
 /// REQ-017: a value whose decimals are those of a limit lies on it. Its binary number is mostly a little
