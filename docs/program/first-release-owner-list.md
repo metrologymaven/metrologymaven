@@ -107,12 +107,22 @@ website. **Without it** people cannot download anything, and programs cannot lea
 A lawyer has to say what the EU Cyber Resilience Act asks of this project. **Without it** the release gate closes
 every download place that people in the EU can use, and GitHub is one. No price found; ask for a fixed price.
 
-### 10. Seven libraries without a licence text
+### 10. Libraries without a licence text
 
-Seven of the libraries inside `fid` come without their licence text. All seven offer a licence with a standard
-text (six Apache-2.0, one CC0), and the packages carry that text and say so. Whether their projects have a
-NOTICE file that we must pass on was not checked. The same lawyer can confirm both. **Without it** a small
-legal risk stays.
+30 of the libraries in our programs come without their licence text. The list, with versions, licences and the
+addresses of the projects, is [ci/licence-texts.txt](../../ci/licence-texts.txt).
+
+- **17 are covered by a standard text**, seven of them in `fid` and the other ten only in the app. They offer a
+  licence whose text is the same for everybody (16 Apache-2.0, one CC0), and the packages carry that text and say
+  so. Whether their projects have a NOTICE file that we must pass on was not checked. The lawyer of point 9 can
+  confirm both.
+- **13 are really missing**, all in the app for macOS, all under the MIT licence, which names the authors. Twelve
+  are from <https://github.com/madsmtm/objc2> and one, `dispatch` 0.2.0, from
+  <http://github.com/SSheldon/rust-dispatch>. Somebody has to copy the licence file of each project, at the
+  version in the list, into this repository, unchanged and with its address. If a project has none, ask its author.
+
+**Without it** the app for macOS cannot be released: its package is refused, and one made for a test says NOT FOR
+RELEASE. Windows, Linux and `fid` for macOS are not held up.
 
 ### 11. The first release of reference data
 

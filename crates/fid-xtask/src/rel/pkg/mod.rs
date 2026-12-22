@@ -16,7 +16,7 @@
 //! same bytes (D1). Nothing here uses the network and nothing is signed.
 
 pub mod archive;
-mod notices;
+pub mod notices;
 mod pe;
 
 use crate::rel::sbom::is_valid_time;
@@ -290,6 +290,8 @@ pub struct Build {
     pub metadata: Option<PathBuf>,
     /// `--require-signed yes`: refuse a Windows program without an Authenticode signature.
     pub require_signed: bool,
+    /// `--not-for-release yes`: a package for a test may lack a licence text, and says so.
+    pub not_for_release: bool,
     /// One target only, so a flat `--bin` folder is unambiguous.
     single_target: bool,
 }
@@ -370,6 +372,7 @@ impl Build {
             toolset: None,
             metadata,
             require_signed: false,
+            not_for_release: false,
             single_target: true,
         }
     }
@@ -576,7 +579,8 @@ pub struct Command<'a> {
 /// Runs a builder: `--plan <json> --bin <dir> --out <dir>`, optionally `--workspace <dir>`,
 /// `--registration <toml>`, `--results <dir>` (default `<out>/results`), `--commit-time <time>`,
 /// `--arch <arch>`, `--package <id>` and `--toolset <name>` (Windows: `wix3` or
-/// `wixl`), `--metadata <json>` (see [`Build::metadata`]) and, on Windows entries, `--require-signed yes`. Writes one result record per package. Exit 0: all built;
+/// `wixl`), `--metadata <json>` (see [`Build::metadata`]) and, on Windows entries, `--require-signed yes`; for tests
+/// `--not-for-release yes` (see [`Build::not_for_release`]). Writes one result record per package. Exit 0: all built;
 /// 1: a package failed; 2: bad usage or input.
 pub fn run(cmd: &Command<'_>, args: &[String]) -> ExitCode {
     match try_run(cmd, args) {
@@ -589,7 +593,7 @@ pub fn run(cmd: &Command<'_>, args: &[String]) -> ExitCode {
     }
 }
 
-const FLAGS: [&str; 12] = [
+const FLAGS: [&str; 13] = [
     "--plan",
     "--bin",
     "--out",
@@ -602,6 +606,7 @@ const FLAGS: [&str; 12] = [
     "--toolset",
     "--metadata",
     "--require-signed",
+    "--not-for-release",
 ];
 
 fn try_run(cmd: &Command<'_>, args: &[String]) -> Result<bool, String> {
@@ -645,8 +650,14 @@ fn try_run(cmd: &Command<'_>, args: &[String]) -> Result<bool, String> {
         Some("yes") if entries.iter().all(|e| e.os == OsFamily::Windows) => true,
         Some(_) => return Err("--require-signed takes yes, and only for Windows packages".into()),
     };
+    let not_for_release = match opts.get("--not-for-release").copied() {
+        None => false,
+        Some("yes") if !require_signed => true,
+        Some(_) => return Err("--not-for-release takes yes, and not together with --require-signed".into()),
+    };
     let bin = PathBuf::from(need("--bin")?);
-    let build = Build { plan, workspace, bin, out, time, toolset, metadata, require_signed, single_target };
+    let build =
+        Build { plan, workspace, bin, out, time, toolset, metadata, require_signed, not_for_release, single_target };
     let mut all = true;
     for e in &entries {
         let done = (cmd.build)(&build, e, &registration);
