@@ -40,7 +40,16 @@ impl Extent {
 
 /// `(min, max)` in metres. `None` when nothing could be evaluated, or when a face whose boundary is not
 /// known could reach further than all that is known.
-pub fn extent(body: &Body, pcurves: &Pcurves) -> Option<([f64; 3], [f64; 3])> {
+pub fn extent(body: &Body, pcurves: &Pcurves) -> Option<Corners> {
+    let (known, at_most) = reach(body, pcurves)?;
+    (known == at_most).then_some(known)
+}
+
+/// The smallest and the largest coordinates.
+pub type Corners = ([f64; 3], [f64; 3]);
+
+/// The box around what is known of a body, and the one around all that could belong to it.
+pub(super) fn reach(body: &Body, pcurves: &Pcurves) -> Option<(Corners, Corners)> {
     let mut out = Extent { lo: [f64::INFINITY; 3], hi: [f64::NEG_INFINITY; 3] };
     for v in body.vertices() {
         out.add(v.point());
@@ -66,7 +75,7 @@ pub fn extent(body: &Body, pcurves: &Pcurves) -> Option<([f64; 3], [f64; 3])> {
     // The whole surface is never smaller than the face on it.
     unknown.into_iter().for_each(|s| face(None, s, &mut out));
     let ok = out.lo.iter().chain(&out.hi).all(|x| x.is_finite());
-    (ok && known == (out.lo, out.hi)).then_some(known)
+    ok.then_some((known, (out.lo, out.hi)))
 }
 
 /// Whether every edge of a face is a seam: used twice by it, so that no other face goes on there.

@@ -22,6 +22,7 @@ use fid_geo_cad::{
 use fid_geo_dist::{FaceError, FaceHit, FaceProjection, FaceProjector, FaceQueryOptions, Incid, SignStatus};
 use fid_geo_nurbs::{AnalyticSurface, Curve, Surface};
 
+use super::extent::Corners;
 use super::{BrepError, Run};
 use crate::geom::place::{dot, sub};
 
@@ -53,8 +54,11 @@ const NO_AREA: f64 = 1e-9;
 pub(super) struct Sides {
     /// Faces that no point can be projected onto, with the reason.
     pub blind: Vec<(u64, &'static str)>,
-    /// Faces whose sense and bounds contradict each other, or that show their inside.
+    /// Faces whose sense and bounds contradict each other.
     pub turned: BTreeSet<u64>,
+    /// Faces that show the wrong side while others of their shell show the right one. The turned one can
+    /// be a neighbour, so they are named only when nothing else names it.
+    pub shown: BTreeSet<u64>,
     /// Closed shells that show their inside as a whole, by place.
     pub inside_out: BTreeSet<usize>,
     /// Closed shells of which it is not known what they show.
@@ -171,30 +175,23 @@ fn point_of(body: &Body, face: &Face) -> Option<[f64; 3]> {
     }
 }
 
-/// Looks at `body`. Its first `outer` shells are seen from outside, the others are around voids.
+/// Looks at `body`, which lies within the corners given. Its first `outer` shells are seen from outside, the
+/// others are around voids.
 pub(super) fn look(
     run: &mut Run<'_>,
     body: &Body,
     pcurves: &Pcurves,
+    (lo, hi): Corners,
     outer: usize,
     entity: u64,
 ) -> Result<Sides, BrepError> {
     let mut out = Sides::default();
-    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    let mut seen = |p: [f64; 3]| {
-        for k in 0..3 {
-            lo[k] = lo[k].min(p[k]);
-            hi[k] = hi[k].max(p[k]);
-        }
-    };
-    body.vertices().iter().for_each(|v| seen(v.point()));
     let mut ready: Vec<(FaceIx, FaceProjector<'_>)> = Vec::new();
     for f in body.faces() {
         run.step(number(f.id()).unwrap_or(entity), 0)?;
         let Some(EntityIx::Face(ix)) = body.lookup(f.id()) else { continue };
         let n = number(f.id()).unwrap_or(entity);
         let at = point_of(body, f);
-        at.iter().for_each(|p| seen(*p));
         // A little beside the surface, as a measured point is.
         let probe = at.map(|p| [p[0] + 1e-5, p[1] - 0.7e-5, p[2] + 0.4e-5]);
         let tried = FaceProjector::new(body, pcurves, ix).and_then(|to| {
@@ -246,6 +243,8 @@ pub(super) fn look(
             }
         }
         match (right, wrongs) {
+            // With a blind face no comparison is made, so there is no sign to doubt.
+            (0, 0) if !whole => {}
             (0, 0) => {
                 out.unseen.insert(place);
             }
@@ -253,11 +252,9 @@ pub(super) fn look(
             (0, _) => {
                 out.inside_out.insert(place);
             }
+            _ if whole => out.shown.extend(wrong),
             // Behind a face that is missing here the inside of another one can be seen.
-            _ if whole => out.turned.extend(wrong),
-            _ => {
-                out.unseen.insert(place);
-            }
+            _ => {}
         }
     }
     Ok(out)

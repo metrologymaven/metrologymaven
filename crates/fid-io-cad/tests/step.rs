@@ -217,13 +217,16 @@ fn parts_of_another_cad_kernel_are_imported_whole() {
                     assert_eq!(faces as f64, number("faces")[0], "{name}");
                     assert!(made.iter().all(|m| m.0.missing_faces == 0), "{name}");
                     assert_eq!(plan.report().dropped_total(), 0, "{name}");
-                    // The kernel cannot tell the inside of these faces. The answer says so, and gives no
+                    // Where the kernel cannot tell the inside of a face the answer says so, and gives no
                     // size of a part of a torus rather than that of the whole torus.
                     let unknown = plan.report().warnings().iter().any(|w| w.code.as_str() == "face_inside_undecided");
                     let whole = ["sphere", "sphere_tilted", "hollow_sphere", "torus"].contains(&name.as_str());
                     let part = ["torus_cut", "torus_part"].contains(&name.as_str());
-                    assert_eq!(unknown, whole || part, "{name}");
-                    if part {
+                    assert!(!unknown || whole || part, "{name}");
+                    let crease = plan.report().warnings().iter().any(|w| w.code.as_str() == "face_not_comparable");
+                    assert_eq!(crease, name.starts_with("revolve") || name == "ellipse_prism", "{name}");
+                    assert_eq!(plan.comparable(0), !unknown && !crease, "{name}");
+                    if part && unknown {
                         assert_eq!(plan.size(0).unwrap().extent, None, "{name}");
                     } else if made.len() == 1 {
                         let size = plan.size(0).unwrap().extent.unwrap();

@@ -9,7 +9,7 @@ use fid_geo_cad::{
 };
 
 use super::edge::{dist, hull, range, resolve, Range, Ranged};
-use super::extent::extent;
+use super::extent::reach;
 use super::side::{look, Sides};
 use super::trim::trim;
 use super::{is, omission, surface, Adjustment, AdjustmentCode, BrepError, Cause, Omitted, Run, ShellIn};
@@ -776,12 +776,17 @@ fn build_once(
     if let Ok(pcurves) = &pcurves {
         let first = shells.first().map(|s| s.entity) == plan.shells.first().map(|s| s.0);
         let outer = if solid { usize::from(first) } else { plan.shells.len() };
-        sides = look(work.run, &body, pcurves, outer, entity)?;
-        extent_m = extent(&body, pcurves);
+        if let Some((known, at_most)) = reach(&body, pcurves) {
+            sides = look(work.run, &body, pcurves, at_most, outer, entity)?;
+            extent_m = (known == at_most).then_some(known);
+        }
     }
     let shell_at = |place: &usize| plan.shells.get(*place).map(|s| s.0);
     let mut turned = plan.faces_against();
     turned.append(&mut sides.turned);
+    if turned.is_empty() {
+        turned.append(&mut sides.shown);
+    }
     if turned.is_empty() {
         for s in sides.unseen.iter().filter_map(shell_at) {
             work.note(AdjustmentCode::SideUnknown, s, None);

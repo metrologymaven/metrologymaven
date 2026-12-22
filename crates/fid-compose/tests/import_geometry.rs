@@ -654,16 +654,18 @@ fn a_body_without_one_of_its_faces_is_not_a_nominal() {
     fs::remove_dir_all(base).unwrap();
 }
 
-/// The kernel cannot tell which part of the torus belongs to this body. The import names the face,
-/// and a comparison with it is refused: a distance to a part that is not there would look valid.
+/// No closest point can be found on one face of this body, whose surface has a crease inside. The import
+/// names the face and offers no comparison, and one that is tried is refused.
 #[test]
-fn a_face_whose_inside_is_unknown_is_named_and_never_compared_with() {
+fn a_face_that_cannot_be_compared_with_is_named_and_never_compared_with() {
     let base = start("import-undecided");
-    let made = commit(&base, "import.cad_step@1", &[("source", step_fixture(&base, "brep/occt/torus_cut.stp"))]);
-    let named = |w: &&V| text_at(w, &["code"]).as_deref() == Some("face_inside_undecided");
+    let made = commit(&base, "import.cad_step@1", &[("source", step_fixture(&base, "brep/occt/revolve.stp"))]);
+    let named = |w: &&V| text_at(w, &["code"]).as_deref() == Some("face_not_comparable");
     assert_eq!(list(&made, "warnings").iter().filter(named).count(), 1, "{made:?}");
+    let V::Obj(body) = &list(&made, "created")[0] else { panic!("{made:?}") };
+    assert_eq!(body.get("comparable"), Some(&V::Bool(false)));
     let nominal = imported(&made);
-    // Two small squares outside the torus, on opposite sides: one is beside the part that is not there.
+    // Two small squares on opposite sides of the body.
     let mut points: Vec<Point> = Vec::new();
     let mut triangles: Vec<[usize; 3]> = Vec::new();
     for x in [25.0, -25.0] {
