@@ -31,7 +31,7 @@ use fid_canon::CValue as V;
 use fid_geo_dist::{MeshTarget, SignTarget};
 use fid_geo_frame::{Rigid, Transform};
 use fid_geo_types::PointSet;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Registry command ID of the automatic prealignment.
 pub const PREALIGN_CMD: &str = "align.run_prealign@1";
@@ -119,6 +119,12 @@ impl CandidateSet {
     }
 }
 
+/// The scan stays further from the reference, even at the best pose, than a scan of the same part would:
+/// the trimmed RMS is above [`POOR_RMS`] voxels.
+pub const POOR_FIT: &str = "poor_fit";
+/// `[unverified]`: chosen on synthetic parts, not calibrated.
+const POOR_RMS: f64 = 0.25;
+
 fn refused(code: &str, message: &str) -> EditError {
     EditError::with(code, text(message))
 }
@@ -128,6 +134,7 @@ fn distances(
     target: Reference<'_, '_, '_>,
     surface: &Surface,
     pose: &Rigid,
+    cancel: &AtomicBool,
 ) -> R<ResidualReport> {
     let failed = |_| EditError::new("nan_input");
     let mut moved = Vec::with_capacity(samples.samples().len());
@@ -136,8 +143,7 @@ fn distances(
     }
     let moved = PointSet::from_points(surface.frame, &moved).map_err(|_| EditError::new("nan_input"))?;
     let options = CorrOptions { max_distance: None, patches: None, threads: 1 };
-    let found =
-        correspond(&moved, target, &options, &AtomicBool::new(false)).map_err(|e| refused(e.code(), &e.to_string()))?;
+    let found = correspond(&moved, target, &options, cancel).map_err(|e| refused(e.code(), &e.to_string()))?;
     let c = found.correspondences();
     let mut report = ReportBuilder::new();
     let rejected = |e: fid_align_solve::ReportError| EditError::new(e.code());
@@ -163,7 +169,15 @@ fn distances(
 
 /// Finds the pose that brings `measured` onto `reference` without a start (module docs). Class D2: the seed
 /// is the only randomness.
-pub fn prealign(measured: &PointSet, reference: &Surface, params: &PrealignParams) -> R<CandidateSet> {
+///
+/// Setting `cancel` ends it with `cancelled`.
+pub fn prealign(
+    measured: &PointSet,
+    reference: &Surface,
+    params: &PrealignParams,
+    cancel: &AtomicBool,
+) -> R<CandidateSet> {
+    let go_on = || if cancel.load(Ordering::Acquire) { Err(EditError::new("cancelled")) } else { Ok(()) };
     let extent = reference.mesh.aabb().map_err(|e| refused("unsupported_reference", &e.to_string()))?;
     let part;
     let points = match &params.hints.roi {
@@ -183,7 +197,7 @@ pub fn prealign(measured: &PointSet, reference: &Surface, params: &PrealignParam
     let a = sample(&SampleSource::Cloud(PointView::of_set(points)), &from, params.seed).map_err(failed)?;
     let b = sample(&SampleSource::Mesh(&reference.mesh), &to, params.seed).map_err(failed)?;
     let threads = params.threads;
-    let Hypotheses { list, matches, warnings } =
+    let Hypotheses { list, matches, mut warnings } =
         generate(&a, &b, &HypoParams { threads, ..HypoParams::default() }, params.seed)
             .map_err(|e| refused(e.code(), &e.to_string()))?;
     let mesh = MeshTarget::new(&reference.mesh, &reference.bvh);
@@ -194,8 +208,11 @@ pub fn prealign(measured: &PointSet, reference: &Surface, params: &PrealignParam
     if params.k == 0 || params.k > MAX_CANDIDATES {
         return Err(refused("invalid_k", "k_candidates is not in 1..=64"));
     }
+    go_on()?;
     let judge = |list: &[Hypothesis], options: ScoreParams| {
-        score(list, &a, target, reference.frame, &extent, &options).map_err(|e| refused(e.code(), &e.to_string()))
+        let scored = score(list, &a, target, reference.frame, &extent, &options, cancel);
+        go_on()?;
+        scored.map_err(|e| refused(e.code(), &e.to_string()))
     };
     let wide = ScoreParams { k: params.k.max(SECOND_PASS), threads, ..ScoreParams::default() };
     let first = judge(&list, wide)?;
@@ -206,7 +223,7 @@ pub fn prealign(measured: &PointSet, reference: &Surface, params: &PrealignParam
     let second = judge(&proposals(&first), deep)?;
     let best = second.candidates.first().map_or(0.0, |c| c.trimmed_rms_m);
     let inlier_factor = (RMS_FACTOR * best / a.voxel_size()).clamp(MIN_FACTOR, wide.inlier_factor);
-    let mut scored = judge(&proposals(&second), ScoreParams { k: params.k, inlier_factor, ..deep })?;
+    let mut scored = judge(&proposals(&second), ScoreParams { inlier_factor, ..deep })?;
     // Indexes are those of the first list of hypotheses; a candidate refused only later is counted, not listed.
     let refused_late = second.dropped.len() + scored.dropped.len();
     scored.merged += first.merged + second.merged;
@@ -222,7 +239,10 @@ pub fn prealign(measured: &PointSet, reference: &Surface, params: &PrealignParam
     }
     let outcome = filter_candidates(&list, &hints, choice).map_err(|e| refused(e.code(), &e.to_string()))?;
     let taken = outcome.candidates().first().copied().ok_or_else(|| EditError::new("no_candidate"))?;
-    let report = distances(&a, target, reference, &taken.candidate.pose)?;
+    let report = distances(&a, target, reference, &taken.candidate.pose, cancel)?;
+    if best > POOR_RMS * a.voxel_size() {
+        warnings.push(POOR_FIT);
+    }
     let samples = (a.samples().len(), b.samples().len());
     let (voxel_size_m, inlier_radius_m) = (a.voxel_size(), inlier_factor * a.voxel_size());
     Ok(CandidateSet {
@@ -325,12 +345,16 @@ pub(super) fn run(call: &Call<'_>) -> R<Solved> {
         voxel_size: number(p, "voxel_size")?,
         threads: std::thread::available_parallelism().map_or(1, usize::from).min(MAX_WORKERS),
     };
-    let set = prealign(&cloud.points, surface, &params)?;
+    let set = prealign(&cloud.points, surface, &params, call.sources.stop_flag())?;
     let taken = *set.taken().ok_or_else(|| EditError::new("no_candidate"))?;
     let outcome = &set.outcome;
     let listed = outcome.ranked().iter().enumerate();
-    let candidates =
-        listed.filter_map(|(rank, r)| set.scored.candidates.get(r.index).map(|c| shown(c, rank))).collect::<Vec<_>>();
+    // Equal poses are all listed, even when fewer were asked for.
+    let most = if outcome.kind() == AmbigKind::Unique { params.k } else { usize::MAX };
+    let candidates = listed
+        .take(most)
+        .filter_map(|(rank, r)| set.scored.candidates.get(r.index).map(|c| shown(c, rank)))
+        .collect::<Vec<_>>();
     let ranks = |list: &[usize]| V::Arr(list.iter().map(|r| V::Num(*r as f64)).collect());
     let hints_digest = value_digest(&V::Obj(
         p.iter()

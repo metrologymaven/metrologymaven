@@ -1291,11 +1291,8 @@
      "description": "Unit of the angles."
     },
     "scale": {
-     "type": [
-      "boolean",
-      "string"
-     ],
-     "description": "matrix4: true declares a uniform scale. trs: the scale."
+     "type": "boolean",
+     "description": "matrix4: true declares that the matrix has a uniform scale."
     },
     "source": {
      "type": "string",
@@ -1304,7 +1301,11 @@
     },
     "parent": {
      "type": "string",
-     "description": "The alignment this one is placed in, by ID."
+     "description": "The alignment whose frame the matrix maps into, by ID (default: the root)."
+    },
+    "scale_factor": {
+     "type": "string",
+     "description": "trs: the uniform scale as a decimal text."
     }
    },
    "required": [
@@ -1375,6 +1376,14 @@
     "at_element": {
      "type": "string",
      "description": "Evaluate at the centroid of this element, by ID or by its unique name."
+    },
+    "at_element_in": {
+     "type": "string",
+     "enum": [
+      "data",
+      "root"
+     ],
+     "description": "Where at_element lies: data is what the first alignment places, root is the frame of the references. Needed only when neither alignment was made with the element."
     }
    },
    "required": [
@@ -1425,6 +1434,18 @@
      },
      "minItems": 3,
      "maxItems": 3
+    },
+    "status_a": {
+     "type": "string"
+    },
+    "status_b": {
+     "type": "string"
+    },
+    "warnings": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
     }
    },
    "gives": [
@@ -1432,8 +1453,11 @@
     "rotation_angle",
     "rotation_axis",
     "scale_ratio",
+    "status_a",
+    "status_b",
     "translation",
-    "translation_length"
+    "translation_length",
+    "warnings"
    ]
   },
   {

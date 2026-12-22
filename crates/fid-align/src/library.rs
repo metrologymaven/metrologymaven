@@ -30,8 +30,9 @@ pub const RECALL_ALIGNMENT: &str = "align.recall_alignment@1";
 /// The parameters of the alignment commands that name an element of the project, sorted.
 pub const ELEMENT_PARAMS: [&str; 10] =
     ["at_element", "element", "measured", "mesh", "nominal", "point", "primary", "reference", "secondary", "tertiary"];
-/// The parameters whose numbers count the points or faces of one element.
-const INDEX_PARAMS: [&str; 5] = ["index", "measured_selection", "reference_selection", "set", "weights"];
+/// The parameters whose numbers count the points, the faces or the candidates of one element.
+const INDEX_PARAMS: [&str; 7] =
+    ["candidate_index", "index", "measured_selection", "reference_selection", "roi", "set", "weights"];
 /// The role of the parent in [`selector_unresolved`](Workspace::plan_recall).
 const PARENT: &str = "parent";
 const ROOT: &str = "root";
@@ -177,6 +178,11 @@ fn each_element(v: &mut V, role: &str, found: &mut dyn FnMut(&str, &mut V) -> R<
     Ok(())
 }
 
+fn is_reference(role: &str) -> bool {
+    let mut parts = role.split('.');
+    parts.any(|p| matches!(p, "nominal" | "reference"))
+}
+
 /// The first parameter that counts the points of one element.
 fn index_param(v: &V) -> Option<&str> {
     match v {
@@ -193,6 +199,18 @@ fn index_param(v: &V) -> Option<&str> {
         }
         V::Arr(items) => items.iter().find_map(index_param),
         _ => None,
+    }
+}
+
+/// Whether coordinates of the data stand in the parameters: a measured side, or the points of a 3-2-1.
+fn measured_literal(v: &V) -> bool {
+    let coordinates = |v: &V| matches!(v, V::Arr(a) if matches!(a.first(), Some(V::Num(_) | V::Arr(_))));
+    match v {
+        V::Obj(o) => o
+            .iter()
+            .any(|(k, v)| (matches!(k.as_str(), "measured" | "points") && coordinates(v)) || measured_literal(v)),
+        V::Arr(items) => items.iter().any(measured_literal),
+        _ => false,
     }
 }
 
@@ -249,6 +267,10 @@ impl Workspace {
         if let Some(k) = index_param(&used) {
             let why = "counts the points of one element, which another part does not share; use features or point sets";
             return Err(EditError::with("index_selection", text(&format!("{k} {why}"))));
+        }
+        if measured_literal(&used) {
+            let why = "measured coordinates belong to one part; make points or features of them and align to those";
+            return Err(EditError::with("measured_literal", text(why)));
         }
         let mut inputs = Vec::new();
         each_element(&mut used, "", &mut |role, v| {
@@ -343,6 +365,9 @@ impl Workspace {
         for (role, selector) in &d.inputs {
             let found = match bound.get(role.as_str()) {
                 Some(key) => vec![*key],
+                // An element that is not in the project tree is always the same one. That is right for a
+                // reference, but the data of the next part have to be named.
+                None if matches!(selector, Selector::Id(_)) && !is_reference(role) => Vec::new(),
                 None => resolve(selector),
             };
             elements.insert(role.as_str(), one(role, selector.label(), found));

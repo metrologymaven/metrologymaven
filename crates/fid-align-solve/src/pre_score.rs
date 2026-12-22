@@ -129,6 +129,7 @@ struct Refine<'a, 'r, 's, 'b> {
     frame: FrameRef,
     params: &'a ScoreParams,
     radius: f64,
+    cancel: &'a AtomicBool,
 }
 
 impl Refine<'_, '_, '_, '_> {
@@ -150,8 +151,7 @@ impl Refine<'_, '_, '_, '_> {
             threads: 1,
             cond_threshold: Threshold::default(),
         };
-        let go = AtomicBool::new(false);
-        let out = bestfit(self.points, self.reference, &params, &go).map_err(|e| e.code())?;
+        let out = bestfit(self.points, self.reference, &params, self.cancel).map_err(|e| e.code())?;
         let pose = out.final_pose().or(out.not_converged_pose()).ok_or("no_pose")?.pose();
 
         let mut moved = Vec::with_capacity(n);
@@ -160,7 +160,7 @@ impl Refine<'_, '_, '_, '_> {
         }
         let moved = PointSet::from_points(self.frame, &moved).map_err(|_| "non_finite")?;
         let options = CorrOptions { max_distance: None, patches: None, threads: 1 };
-        let found = correspond(&moved, self.reference, &options, &go).map_err(|e| e.code())?;
+        let found = correspond(&moved, self.reference, &options, self.cancel).map_err(|e| e.code())?;
         let c = found.correspondences();
         // Without a normal there is still a foot and a distance.
         let known = |r: &CorrReason| matches!(r, CorrReason::Hit | CorrReason::NormalUndefined(_));
@@ -198,6 +198,9 @@ fn same(a: &Rigid, b: &Rigid, centre: &[f64; 3], shift: f64) -> Result<bool, Sco
 }
 
 /// Refines, scores, merges and ranks `hypotheses` (module docs). `extent` is the box of the reference.
+///
+/// Once `cancel` is set every refinement ends with `cancelled` in [`Scored::dropped`]; the caller has to look.
+#[allow(clippy::too_many_arguments)]
 pub fn score(
     hypotheses: &[Hypothesis],
     measured: &SampledCloud,
@@ -205,6 +208,7 @@ pub fn score(
     frame: FrameRef,
     extent: &Aabb,
     params: &ScoreParams,
+    cancel: &AtomicBool,
 ) -> Result<Scored, ScoreError> {
     if params.k == 0 || params.k > MAX_CANDIDATES {
         return Err(ScoreError::InvalidK(params.k));
@@ -229,7 +233,7 @@ pub fn score(
     }
     let points = PointSet::from_points(frame, &positions).map_err(|_| ScoreError::NanInput)?;
     let voxel = measured.voxel_size();
-    let refine = Refine { points: &points, reference, frame, params, radius: params.inlier_factor * voxel };
+    let refine = Refine { points: &points, reference, frame, params, radius: params.inlier_factor * voxel, cancel };
     let results = in_order(hypotheses.len(), params.threads, |i| refine.run(&hypotheses[i]));
     let (mut out, mut scored) = (Scored::default(), Vec::new());
     for (index, r) in results.into_iter().enumerate() {

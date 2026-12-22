@@ -267,6 +267,24 @@ fn a_definition_holds_no_measured_data() {
     w.run_solver(PICK_PAIRS, Some(key(4)), &json(&p), &s, ACTOR).unwrap();
     assert_eq!(save(&mut w, &one, 4, "picked").unwrap_err().code, "index_selection");
 
+    // Nor do coordinates of the first part, a region of its scan, or the choice of one of its candidates.
+    let literal = r#"{"pairs":[{"measured":[0,0,0],"reference":[0,0,0]},{"measured":[1,0,0],"reference":[1,0,0]},{"measured":[0,1,0],"reference":[0,1,0]}]}"#;
+    w.run_solver(PICK_PAIRS, Some(key(5)), &json(literal), &s, ACTOR).unwrap();
+    assert_eq!(save(&mut w, &one, 5, "typed").unwrap_err().code, "measured_literal");
+    let three = r#"{"mode":"three_points","points":[[0,0,0],[1,0,0],[0,1,0]]}"#;
+    w.run_solver(RUN_321, Some(key(6)), &json(three), &s, ACTOR).unwrap();
+    assert_eq!(save(&mut w, &one, 6, "typed").unwrap_err().code, "measured_literal");
+
+    // Data that have no name are always the same data, so the next part has to be bound.
+    let top = one.key("top");
+    let p = json(&format!(r#"{{"alignment":"{}","name":"unnamed"}}"#, key(1)));
+    let describe = |id: &Uuid| if *id == top { Some(Selector::Id(top)) } else { one.describe(id) };
+    w.save_alignment(&p, &describe).unwrap();
+    let all = |s: &Selector| if let Selector::Id(id) = s { vec![*id] } else { one.resolve(s) };
+    let plan = |more: &str| w.plan_recall(&json(&format!(r#"{{"name":"unnamed"{more}}}"#)), &all).map(|_| ());
+    assert_eq!(plan("").unwrap_err().code, "selector_unresolved");
+    plan(&format!(r#","bindings":[{{"role":"primary","element":"{top}"}}]"#)).unwrap();
+
     // REQ-005: a definition of a version that this build does not have is not run with another one.
     let saved = w.journal().iter().find(|e| String::from_utf8_lossy(e).contains(SAVE_ALIGNMENT)).unwrap().clone();
     assert!(String::from_utf8(saved).unwrap().contains("@1.0.0"));

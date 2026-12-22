@@ -1,0 +1,302 @@
+//! What a parent means (ALN.MODEL.HIER, ALN.MODEL.ELEM): every solved alignment places the data in the root
+//! frame where its references are, with a parent or without one. A stated matrix is relative to its parent.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use fid_align::{
+    compose_to_root,
+    rps_run::{Actor, Cloud, Feature, Sources, Surface},
+    runs::{BESTFIT_CMD, COMMANDS, ELEMENTS_CMD, FEATURES_CMD, LOCKS_CMD, PICK_PAIRS, PREALIGN_CMD},
+    workspace::Workspace,
+    PrincipalKind, COMPARE_ALIGNMENTS, RUN_321, RUN_POINT_PAIRS, SET_MATRIX,
+};
+use fid_canon::{digest_bytes, parse, CValue as V};
+use fid_fit::contract::FittedFeature as F;
+use fid_geo_frame::{Rigid, Transform};
+use fid_geo_index::PrimitiveBvh;
+use fid_geo_types::{digest_mesh, digest_point_set, FrameRef, Mesh, PointSet};
+use fid_uuid::Uuid;
+use std::sync::Arc;
+
+type P3 = [f64; 3];
+const ACTOR: Actor<'static> = Actor { principal: "user:a", kind: PrincipalKind::Human };
+const SCAN: u8 = 0x10;
+const MESH: u8 = 0x11;
+const ROUGH: u8 = 0x01;
+/// Without two equal edges, so that the block fits in one way only near its place.
+const BOX: [P3; 8] = [
+    [0., 0., 0.],
+    [0.4, 0., 0.],
+    [0.4, 0.25, 0.],
+    [0., 0.25, 0.],
+    [0., 0., 0.15],
+    [0.4, 0., 0.15],
+    [0.4, 0.25, 0.15],
+    [0., 0.25, 0.15],
+];
+const FACES: [[u64; 3]; 12] = [
+    [0, 2, 1],
+    [0, 3, 2],
+    [4, 5, 6],
+    [4, 6, 7],
+    [0, 1, 5],
+    [0, 5, 4],
+    [1, 2, 6],
+    [1, 6, 5],
+    [2, 3, 7],
+    [2, 7, 6],
+    [3, 0, 4],
+    [3, 4, 7],
+];
+
+fn key(n: u8) -> Uuid {
+    Uuid::parse(&format!("0190a3b2-0000-7000-8000-0000000000{n:02x}")).unwrap()
+}
+fn json(s: &str) -> V {
+    parse(s.as_bytes()).unwrap()
+}
+fn at<'a>(v: &'a V, k: &str) -> &'a V {
+    if let V::Obj(o) = v {
+        &o[k]
+    } else {
+        panic!("{v:?}")
+    }
+}
+fn num(v: &V) -> f64 {
+    if let V::Num(x) = v {
+        *x
+    } else {
+        panic!("{v:?}")
+    }
+}
+/// The data lies here: 3 mm and 4 mrad off its nominal place.
+fn displacement() -> Rigid {
+    let (s, c) = 0.004f64.sin_cos();
+    Rigid::new([[c, -s, 0.], [s, c, 0.], [0., 0., 1.]], [0.002, -0.002, 0.001]).unwrap()
+}
+fn moved(p: P3) -> P3 {
+    Transform::Rigid(displacement()).apply_point(&p).unwrap()
+}
+fn turned(d: P3) -> P3 {
+    let r = displacement().r();
+    std::array::from_fn(|i| r[i][0] * d[0] + r[i][1] * d[1] + r[i][2] * d[2])
+}
+fn cloud(points: &[P3]) -> Arc<Cloud> {
+    let points = PointSet::from_points(FrameRef::from_bytes([0; 16]), points).unwrap();
+    Arc::new(Cloud { digest: digest_point_set(&points).into(), points })
+}
+/// The scan and the mesh, and three planes and a corner: measured from 0x20, nominal from 0x30.
+fn sources() -> Sources {
+    let mesh = Mesh::from_points(FrameRef::from_bytes([0; 16]), &BOX, &FACES).unwrap();
+    let bvh = PrimitiveBvh::build(&mesh, &(0..12).collect::<Vec<_>>(), 1).unwrap();
+    let frame = mesh.frame();
+    let surface = Surface { digest: digest_mesh(&mesh).into(), mesh, bvh, frame };
+    let mut s = Sources { surfaces: Some([(key(MESH), Arc::new(surface))].into()), ..Default::default() };
+    let mut scan = Vec::new();
+    for f in FACES {
+        let [a, b, c] = f.map(|i| BOX[i as usize]);
+        for (u, v) in [(0.2, 0.2), (0.6, 0.2), (0.2, 0.6), (0.4, 0.3)] {
+            scan.push(moved(std::array::from_fn(|k| a[k] + u * (b[k] - a[k]) + v * (c[k] - a[k]))));
+        }
+    }
+    s.points.insert(key(SCAN), cloud(&scan));
+    for (n, p, d) in
+        [(0, [0.2, 0.1, 0.], [0., 0., 1.]), (1, [0.2, 0., 0.07], [0., 1., 0.]), (2, [0., 0.1, 0.07], [1., 0., 0.])]
+    {
+        for (first, p, n_) in [(0x20, moved(p), turned(d)), (0x30, p, d)] {
+            let feature = F::Plane { p, n: n_ };
+            let digest = digest_bytes(format!("{feature:?}").as_bytes()).0.into();
+            s.features.insert(key(first + n), Feature { digest, feature, extent: Some(0.1) });
+        }
+    }
+    s
+}
+/// Every command that solves, with what it needs to find the same place.
+fn calls() -> Vec<(&'static str, String)> {
+    let (scan, mesh) = (key(SCAN), key(MESH));
+    let point = |p: P3| format!("[{:?},{:?},{:?}]", p[0], p[1], p[2]);
+    let sides = |a: &str, b: &str, i: usize| format!(r#""{a}":{},"{b}":{}"#, point(moved(BOX[i])), point(BOX[i]));
+    let corners = [0, 1, 3, 6];
+    let pairs = corners.map(|i| format!("{{{}}}", sides("measured", "reference", i))).join(",");
+    let lock = |name: &str, i: usize, locks: &str| {
+        format!(r#"{{"name":"{name}","locks":[{locks}],{}}}"#, sides("measured", "nominal", i))
+    };
+    let locks = [lock("a", 0, r#""x","y","z""#), lock("b", 1, r#""y","z""#), lock("c", 3, r#""z""#)].join(",");
+    let planes = |more: &str| {
+        let row = |n: u8| {
+            let more = more.replace('#', &(n + 1).to_string());
+            format!(r#"{{"measured":"{}","nominal":"{}"{more}}}"#, key(0x20 + n), key(0x30 + n))
+        };
+        [0, 1, 2].map(row).join(",")
+    };
+    vec![
+        (RUN_321, format!(r#""primary":"{}","secondary":"{}","tertiary":"{}""#, key(0x20), key(0x22), key(0x21))),
+        (BESTFIT_CMD, format!(r#""measured":"{scan}","reference":"{mesh}","metric":"point_to_plane""#)),
+        (FEATURES_CMD, format!(r#""pairs":[{}]"#, planes(""))),
+        (ELEMENTS_CMD, format!(r#""pairs":[{}]"#, planes(r##","priority":#"##))),
+        (PICK_PAIRS, format!(r#""pairs":[{pairs}]"#)),
+        (RUN_POINT_PAIRS, format!(r#""pairs":[{pairs}]"#)),
+        (RUN_POINT_PAIRS, format!(r#""pairs":[{pairs}],"scale":true"#)),
+        (LOCKS_CMD, format!(r#""points":[{locks}]"#)),
+    ]
+}
+fn matrix(w: &mut Workspace, n: u8, shift: &str, parent: Option<u8>) -> V {
+    let parent = parent.map_or(String::new(), |p| format!(r#","parent":"{}""#, key(p)));
+    let p = format!(
+        r#"{{"form":"matrix4","direction":"data_to_reference","order":"row_major","length_unit":"mm","matrix":["1","0","0",{shift},"0","1","0","0","0","0","1","0","0","0","0","1"]{parent}}}"#
+    );
+    w.run_solver(SET_MATRIX, Some(key(n)), &json(&p), &Sources::default(), ACTOR).unwrap()
+}
+fn root(w: &Workspace, n: u8) -> Vec<P3> {
+    let t = compose_to_root(&w.model, key(n)).unwrap();
+    BOX.iter().map(|p| t.apply_point(&moved(*p)).unwrap()).collect()
+}
+fn near(a: &[P3], b: &[P3], by: f64) -> bool {
+    a.iter().zip(b).all(|(a, b)| (0..3).all(|k| (a[k] - b[k]).abs() <= by))
+}
+
+#[test]
+fn a_solved_alignment_places_the_data_the_same_with_and_without_a_parent() {
+    let s = sources();
+    let mut seen = vec![SET_MATRIX, PREALIGN_CMD];
+    for (command, p) in calls() {
+        let mut w = Workspace::default();
+        matrix(&mut w, ROUGH, "\"-1.5\"", None);
+        w.run_solver(command, Some(key(2)), &json(&format!("{{{p}}}")), &s, ACTOR).unwrap();
+        let below = format!(r#"{{{p},"parent":"{}"}}"#, key(ROUGH));
+        w.run_solver(command, Some(key(3)), &json(&below), &s, ACTOR).unwrap();
+        assert_eq!(w.model.get(&key(3)).unwrap().parent().unwrap().id, key(ROUGH));
+        assert!(near(&root(&w, 2), &root(&w, 3), 1e-9), "{command}: {:?} {:?}", root(&w, 2), root(&w, 3));
+        if command != RUN_321 {
+            assert!(near(&root(&w, 3), &BOX, 1e-9), "{command}: {:?}", root(&w, 3));
+        }
+        seen.push(command);
+    }
+    // A command that is added has to be added here too. Prealignment is checked in tests/prealign.rs.
+    assert!(COMMANDS.iter().all(|c| seen.contains(c)), "{COMMANDS:?}");
+
+    // A stated matrix is what it says in the frame of its parent.
+    let mut w = Workspace::default();
+    matrix(&mut w, 1, "\"250\"", None);
+    matrix(&mut w, 2, "\"4\"", Some(1));
+    assert!((compose_to_root(&w.model, key(2)).unwrap().translation()[0] - 0.254).abs() < 1e-15);
+}
+
+/// The locks of point pairs hold what the parent has, in any frame that the project names.
+#[test]
+fn locked_pairs_keep_the_place_of_the_parent() {
+    let s = sources();
+    let mut w = Workspace::default();
+    matrix(&mut w, ROUGH, "\"-1.5\"", None);
+    let (_, p) = calls().into_iter().find(|c| c.0 == RUN_POINT_PAIRS).unwrap();
+    for (n, frame) in [(2, ""), (3, r#","lock_frame":"world""#)] {
+        let call = format!(r#"{{{p},"dof_locks":["tx"],"parent":"{}"{frame}}}"#, key(ROUGH));
+        w.run_solver(RUN_POINT_PAIRS, Some(key(n)), &json(&call), &s, ACTOR).unwrap();
+        // The motion from the parent, in the frame of the locks: along x there is none.
+        let (root, parent) = (compose_to_root(&w.model, key(n)).unwrap(), key(ROUGH));
+        let parent = compose_to_root(&w.model, parent).unwrap().inverse().unwrap();
+        let motion = if n == 2 { parent.compose(&root) } else { root.compose(&parent) }.unwrap();
+        assert!(motion.translation()[0].abs() < 1e-15 && motion.translation()[1].abs() > 1e-5, "{motion:?}");
+    }
+    let call = format!(r#"{{{p},"lock_frame":"world"}}"#);
+    let e = w.run_solver(RUN_POINT_PAIRS, Some(key(4)), &json(&call), &s, ACTOR).unwrap_err();
+    assert_eq!(e.code, "bad_params", "a frame without locks would have no effect");
+}
+
+/// ALN.QA.CMP REQ-002: the centroid of a measured element is where A puts it, that of a reference where it is.
+#[test]
+fn a_comparison_at_an_element_is_made_where_the_element_is() {
+    let mut s = Sources::default();
+    s.points.insert(key(SCAN), cloud(&[[0.9, 0., 0.], [1.1, 0., 0.]]));
+    s.points.insert(key(MESH), cloud(&[[0.9, 0., 0.], [1.1, 0., 0.]]));
+    let mut w = Workspace::default();
+    matrix(&mut w, 1, "\"-1000\"", None);
+    // B turns by 1 mrad about z after A: the centroid lies on the axis then.
+    let turn = r#"{"form":"trs","direction":"data_to_reference","length_unit":"m","translation":["0","0","0"],"rotation":{"kind":"axis_angle","axis":["0","0","1"],"angle":"0.001","angle_unit":"rad"}}"#;
+    w.run_solver(SET_MATRIX, Some(key(2)), &json(turn), &s, ACTOR).unwrap();
+    let below = matrix(&mut w, 3, "\"-1000\"", Some(2));
+    assert_eq!(at(&below, "status"), &V::Str("ok".into()));
+    let ask = |w: &Workspace, e: u8, more: &str| {
+        let p = format!(r#"{{"a":"{}","b":"{}","at_element":"{}"{more}}}"#, key(1), key(3), key(e));
+        w.compare(&json(&p), &s).map(|c| num(at(&c, "translation_length"))).map_err(|e| e.code)
+    };
+    // Matrices use no element, so nothing tells where this one lies.
+    assert_eq!(ask(&w, SCAN, "").unwrap_err(), "element_frame_unknown");
+    let off = ask(&w, SCAN, r#","at_element_in":"data""#).unwrap();
+    assert!(off < 1e-15, "{COMPARE_ALIGNMENTS}: {off}");
+    // In the root frame the same coordinates are 1 m from the axis.
+    let off = ask(&w, SCAN, r#","at_element_in":"root""#).unwrap();
+    assert!((off - 1e-3).abs() < 1e-9, "{off}");
+
+    // An alignment that was made with the element tells it: here from SCAN to MESH, at the place itself.
+    let side = |e: u8, i: usize| format!(r#"{{"element":"{}","index":{i}}}"#, key(e));
+    let pair = |i: usize| format!(r#"{{"measured":{},"reference":{}}}"#, side(SCAN, i), side(MESH, i));
+    let p = format!(r#"{{"pairs":[{},{},{{"measured":[1,1,0],"reference":[1,1,0]}}]}}"#, pair(0), pair(1));
+    w.run_solver(PICK_PAIRS, Some(key(4)), &json(&p), &s, ACTOR).unwrap();
+    let ask = |a: u8, b: u8, e: u8| {
+        let p = format!(r#"{{"a":"{}","b":"{}","at_element":"{}"}}"#, key(a), key(b), key(e));
+        w.compare(&json(&p), &s).unwrap()
+    };
+    // From the shift by -1 m: the data are at 0 there, the reference at 1 m; the turn is about 0.
+    let (data, root) = (ask(1, 4, SCAN), ask(1, 4, MESH));
+    let x = |v: &V| if let V::Arr(a) = at(v, "at") { num(&a[0]) } else { panic!() };
+    assert!(x(&data).abs() < 1e-12 && (x(&root) - 1.0).abs() < 1e-12, "{data:?} {root:?}");
+    assert_eq!((at(&data, "status_a"), at(&data, "status_b")), (&V::Str("ok".into()), &V::Str("ok".into())));
+    w.mark_outdated(|_| None).unwrap();
+    let p = format!(r#"{{"a":"{}","b":"{}"}}"#, key(1), key(4));
+    assert_eq!(at(&w.compare(&json(&p), &s).unwrap(), "status_b"), &V::Str("outdated".into()));
+}
+
+/// A matrix that somebody states is no measurement.
+#[test]
+fn a_stated_matrix_has_no_residuals() {
+    let mut w = Workspace::default();
+    let made = matrix(&mut w, 1, "\"5\"", None);
+    assert_eq!((at(&made, "rms_m"), at(&made, "max_abs_m")), (&V::Null, &V::Null));
+    assert_eq!((num(at(&made, "n_used")), num(at(&made, "n_rejected"))), (0.0, 0.0));
+    let foreign = r#"{"form":"trs","direction":"data_to_reference","length_unit":"m","translation":["0","0","0"],"rotation":{"kind":"quaternion","w":"1","x":"0","y":"0","z":"0"},"order":"row_major"}"#;
+    let e = w.run_solver(SET_MATRIX, Some(key(2)), &json(foreign), &Sources::default(), ACTOR).unwrap_err();
+    assert_eq!(e.code, "bad_params");
+    let scaled = foreign.replace(r#""order":"row_major""#, r#""scale_factor":"1.5""#);
+    w.run_solver(SET_MATRIX, Some(key(2)), &json(&scaled), &Sources::default(), ACTOR).unwrap();
+    assert_eq!(w.model.get(&key(2)).unwrap().transform().scale(), 1.5);
+}
+
+/// A fit that starts from a rough place is no rough place, but what is only placed by one is.
+#[test]
+fn what_a_rough_alignment_places_is_rough() {
+    let s = sources();
+    let mut w = Workspace::default();
+    let (_, p) = calls().into_iter().find(|c| c.0 == PICK_PAIRS).unwrap();
+    w.run_solver(PICK_PAIRS, Some(key(1)), &json(&format!(r#"{{{p},"preset":"quick"}}"#)), &s, ACTOR).unwrap();
+    let (_, fit) = calls().into_iter().find(|c| c.0 == BESTFIT_CMD).unwrap();
+    let below = format!(r#"{{{fit},"parent":"{}"}}"#, key(1));
+    w.run_solver(BESTFIT_CMD, Some(key(2)), &json(&below), &s, ACTOR).unwrap();
+    matrix(&mut w, 3, "\"5\"", Some(1));
+    matrix(&mut w, 4, "\"5\"", Some(3));
+    w.run_solver(BESTFIT_CMD, Some(key(5)), &json(&format!("{{{fit}}}")), &s, ACTOR).unwrap();
+    assert_eq!([1, 2, 3, 4, 5].map(|n| w.is_coarse(key(n))), [true, false, true, true, false]);
+    let p = json(&format!(r#"{{"alignment":"{}","parent":"{}"}}"#, key(5), key(4)));
+    w.execute(fid_align::SET_PARENT, None, &p).unwrap();
+    assert!(w.is_coarse(key(5)) && w.stamp(key(5)).unwrap().coarse);
+}
+
+/// The same call twice, and one that gets to the same residuals from another start: all are kept.
+#[test]
+fn a_run_can_be_repeated() {
+    let s = sources();
+    let mut w = Workspace::default();
+    matrix(&mut w, ROUGH, "\"-1.5\"", None);
+    let mut n = 0x40;
+    for (command, p) in calls() {
+        for parent in [String::new(), String::new(), format!(r#","parent":"{}""#, key(ROUGH))] {
+            w.run_solver(command, Some(key(n)), &json(&format!("{{{p}{parent}}}")), &s, ACTOR).unwrap();
+            n += 1;
+        }
+    }
+    for a in w.model.iter() {
+        assert!(w.reports.get(&a.report().id).is_some());
+    }
+    let first = w.model.iter().next().unwrap().id();
+    w.execute("align.delete_alignment@1", None, &json(&format!(r#"{{"alignment":"{}","mode":"cascade"}}"#, first)))
+        .unwrap();
+}

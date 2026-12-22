@@ -26,7 +26,6 @@ use fid_geo_frame::FrameId;
 use fid_geo_sel::{Domain, Selection};
 use fid_geo_types::{FrameRef, GeometryElement};
 use fid_uuid::Uuid;
-use std::sync::atomic::AtomicBool;
 
 /// Registry command ID of the surface best-fit.
 pub const BESTFIT_CMD: &str = "align.run_bestfit@1";
@@ -278,7 +277,7 @@ pub(super) fn run(call: &Call<'_>) -> R<Solved> {
             threads: workers,
             cond_threshold: Threshold::default(),
         };
-        bestfit(&cloud.points, target, &params, &AtomicBool::new(false)).map_err(|e| refused(e.code(), &e.to_string()))
+        bestfit(&cloud.points, target, &params, call.sources.stop_flag()).map_err(|e| refused(e.code(), &e.to_string()))
     })?;
     let pose = out.final_pose().or_else(|| out.not_converged_pose()).ok_or_else(invalid)?.pose();
     let digests = [text(constraints.locks_digest().as_str()), text(constraints.weights_digest().as_str())];

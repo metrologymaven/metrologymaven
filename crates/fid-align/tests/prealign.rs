@@ -24,6 +24,8 @@ use fid_num::rng::{Address, Cursor};
 use fid_uuid::Uuid;
 use std::sync::Arc;
 
+/// Nobody cancels.
+static GO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 type P3 = [f64; 3];
 /// Coarse, so that a debug build stays quick: some 900 samples on a side.
 const VOXEL: f64 = 0.004;
@@ -127,7 +129,7 @@ fn sampled(points: &[P3], part: &Surface) -> (SampledCloud, SampledCloud) {
 }
 fn judged(list: &[Hypothesis], a: &SampledCloud, part: &Surface, params: &ScoreParams) -> Scored {
     let target = SignTarget::new(MeshTarget::new(&part.mesh, &part.bvh).unwrap()).unwrap();
-    score(list, a, Reference::Mesh(&target), world(), &part.mesh.aabb().unwrap(), params).unwrap()
+    score(list, a, Reference::Mesh(&target), world(), &part.mesh.aabb().unwrap(), params, &GO).unwrap()
 }
 
 /// HYPO AC-1, AC-2 and SCORE AC-1, AC-3, AC-4 for scans without noise in three places.
@@ -235,7 +237,7 @@ fn twins_are_merged() {
     let extent = part.mesh.aabb().unwrap();
     for k in [0, 65] {
         let params = ScoreParams { k, ..Default::default() };
-        let e = score(&[at(0.0)], &a, Reference::Mesh(&target), world(), &extent, &params).unwrap_err();
+        let e = score(&[at(0.0)], &a, Reference::Mesh(&target), world(), &extent, &params, &GO).unwrap_err();
         assert_eq!(e.code(), "invalid_k");
     }
 }
@@ -250,7 +252,7 @@ fn one_pose_or_all_of_them() {
     let mut seen = scan(&part, 9000, 5, 5e-5);
     seen.retain(|p| p[1] < 0.034 && !(p[0] > 0.03 && p[2] < 1e-3));
     let moved: Vec<P3> = seen.iter().map(|p| apply(&there, *p)).collect();
-    let out = prealign(&set(&moved), &part, &params).unwrap();
+    let out = prealign(&set(&moved), &part, &params, &GO).unwrap();
     assert_eq!(out.outcome.kind(), AmbigKind::Unique);
     let (shift, angle) = apart(&out.taken().unwrap().candidate.pose, &undo(&there), apply(&there, [0.04, 0.02, 0.02]));
     assert!(shift < 1e-4 && angle < 1e-3, "{shift:e} {angle:e}");
@@ -259,11 +261,15 @@ fn one_pose_or_all_of_them() {
     let part = block();
     let moved: Vec<P3> = scan(&part, 6000, 5, 0.0).iter().map(|p| apply(&there, *p)).collect();
     let cloud = set(&moved);
-    let out = prealign(&cloud, &part, &params).unwrap();
+    let out = prealign(&cloud, &part, &params, &GO).unwrap();
+    assert_eq!((out.outcome.kind(), out.outcome.selected().len()), (AmbigKind::Ambiguous, 4));
+    // Asking for one candidate does not make the block have one pose, and all of them stay listed.
+    let single = PrealignParams { k: 1, ..params.clone() };
+    let out = prealign(&cloud, &part, &single, &GO).unwrap();
     assert_eq!((out.outcome.kind(), out.outcome.selected().len()), (AmbigKind::Ambiguous, 4));
     let mut declared = params.clone();
     declared.hints.symmetry = Some(Symmetry::Rotational { order: 2, axis: [0., 1., 0.], point: [0., 0.02, 0.] });
-    let out = prealign(&cloud, &part, &declared).unwrap();
+    let out = prealign(&cloud, &part, &declared, &GO).unwrap();
     assert_eq!((out.outcome.kind(), out.outcome.selected().len()), (AmbigKind::Ambiguous, 2));
 }
 
@@ -336,4 +342,21 @@ fn the_command_records_the_search() {
     assert_eq!(fails(&block, r#","k_candidates":65"#), "invalid_k");
     // Nothing keeps this scan upright: the hint leaves no candidate.
     assert_eq!(fails(&one, r#","up":[0,0,1],"up_tolerance":0.01"#), "no_candidate_matches_hints");
+}
+
+/// The scan of another part has a best pose too, and the result says that it is a poor one. A run that is
+/// cancelled ends as that and stores nothing.
+#[test]
+fn a_foreign_scan_shows_and_a_cancelled_run_ends() {
+    let mut s = sources(&scan(&block(), 6000, 9, 0.0), bracket());
+    let mut w = Workspace::default();
+    let made = w.run_solver(PREALIGN_CMD, Some(key(3)), &call(r#","k_candidates":1"#), &s, ACTOR).unwrap();
+    assert!(format!("{:?}", at(&made, "warnings")).contains("poor_fit"), "{made:?}");
+    let good = sources(&scan(&bracket(), 6000, 9, 0.0), bracket());
+    let made = w.run_solver(PREALIGN_CMD, Some(key(4)), &call(""), &good, ACTOR).unwrap();
+    assert!(!format!("{:?}", at(&made, "warnings")).contains("poor_fit"), "{made:?}");
+    s.cancel = Some(Arc::new(std::sync::atomic::AtomicBool::new(true)));
+    let events = w.journal().len();
+    assert_eq!(w.run_solver(PREALIGN_CMD, Some(key(5)), &call(""), &s, ACTOR).unwrap_err().code, "cancelled");
+    assert_eq!(w.journal().len(), events);
 }

@@ -198,6 +198,7 @@ pub(super) fn run(call: &Call<'_>) -> R<Solved> {
     let solution = point_pairs_rigid(&measured, &reference, None, None)
         .map_err(|e| EditError::with(e.code(), text(&e.to_string())))?;
     let mut out = solved(fid_align_solve::PAIRS_ALGORITHM_ID, inputs, solution);
+    out.local = super::relative(call.place.parent.as_ref(), out.local)?;
     out.result.insert("coarse".into(), V::Bool(coarse));
     out.result.insert("warnings".into(), V::Arr(if coarse { vec![text(COARSE_WARNING)] } else { Vec::new() }));
     Ok(out)

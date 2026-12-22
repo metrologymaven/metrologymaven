@@ -263,7 +263,7 @@ fn the_command_records_the_degrees_of_freedom() {
     assert_eq!(again.journal(), w.journal());
     assert_eq!(
         digest_bytes(&w.journal()[0]).to_string(),
-        "sha256:85f0a0fd73d2ba46d6788a23ca6943fcf7b232704d9713c5f91f2c5d356ab07f"
+        "sha256:fc4d56a6010c32024de1e5a53833fb3a3716b576b4218925d92d175da15e0e4b"
     );
 
     // AC-2 and the refusals of the command.
@@ -295,4 +295,81 @@ fn a_parent_is_the_start() {
     // The parent is there already, so nothing is left to do.
     let Transform::Rigid(local) = *w.model.get(&key(2)).unwrap().transform() else { panic!() };
     assert!(near(&local, &Rigid::IDENTITY, 1e-12), "{local:?}");
+}
+
+/// A point that is exactly half a turn away has no slope towards its place. That is not a fit.
+#[test]
+fn half_a_turn_away_is_no_fit() {
+    let doc = file("plane_cyl_point");
+    let mut all = pairs(&doc, "pairs");
+    for p in &mut all {
+        let (measured, nominal) = match p.pair.nominal {
+            N::Plane { normal, .. } => {
+                let o = [0.; 3];
+                (M::Plane { centroid: o, normal, support_radius: 0.05 }, N::Plane { point: o, normal })
+            }
+            N::Cylinder { axis, diameter, length, .. } => {
+                let point = [0.; 3];
+                (M::Cylinder { point, axis, diameter }, N::Cylinder { point, axis, diameter, length })
+            }
+            _ => (M::Point { position: [0.05, 0., 0.] }, N::Point { position: [-0.05, 0., 0.] }),
+        };
+        p.pair = FeaturePair { index: p.pair.index, measured, nominal };
+    }
+    let stop = StopCriteria::default();
+    let e = solve_elements(&all, Reject, &Rigid::IDENTITY, &stop).unwrap_err();
+    assert_eq!((e.code(), e.to_string().contains("priority 3")), ("not_a_minimum", true), "{e}");
+    // From a start that is a little turned the way is found.
+    let (s, c) = 0.01f64.sin_cos();
+    let start = Rigid::new([[c, -s, 0.], [s, c, 0.], [0., 0., 1.]], [0.; 3]).unwrap();
+    let out = solve_elements(&all, Reject, &start, &stop).unwrap();
+    assert!(deviations(&all[2], &out.pose).iter().all(|d| d.abs() < 1e-9));
+}
+
+/// Why the free directions come from the nominal features (D-085). A part with an error of form or position
+/// keeps a residual at a higher level; the lower one must not change what that level reached.
+#[test]
+fn a_part_with_errors_keeps_what_the_higher_level_reached() {
+    use fid_align_solve::dof::{accumulate, FeatureType, NominalFeature};
+    // Two planes at priority 1 that are 0.1 mrad off square, then a sphere 1 mm away along their line.
+    let plane = |index: usize, point: P3, m: P3, n: P3| PrioritisedPair {
+        pair: FeaturePair {
+            index,
+            measured: M::Plane { centroid: point, normal: m, support_radius: 0.05 },
+            nominal: N::Plane { point, normal: n },
+        },
+        priority: 1,
+        weight: 1.0,
+        length_scale: None,
+    };
+    let (s, c) = 1e-4f64.sin_cos();
+    let sphere = FeaturePair {
+        index: 2,
+        measured: M::Sphere { centre: [0.079, 0.03, 0.02], diameter: 0.01 },
+        nominal: N::Sphere { centre: [0.08, 0.03, 0.02], diameter: 0.01 },
+    };
+    let skew = [
+        plane(0, [0.05, 0.05, 0.], [0., 0., 1.], [0., 0., 1.]),
+        plane(1, [0.05, 0., 0.05], [0., c, s], [0., 1., 0.]),
+        PrioritisedPair { pair: sphere, priority: 2, weight: 1.0, length_scale: None },
+    ];
+    let (one, two) = (solve(&skew[..2], KeepParent), solve(&skew, Reject));
+    let of = |pose: &Rigid| skew[..2].iter().flat_map(|p| deviations(p, pose)).collect::<Vec<_>>();
+    let left = of(&one.pose).iter().fold(0.0f64, |m, x| m.max(x.abs()));
+    assert!(left > 1e-6, "the planes cannot both fit: {left:e}");
+    for (a, b) in of(&one.pose).iter().zip(of(&two.pose)) {
+        assert!((a - b).abs() <= 1e-12, "{a:e} {b:e}");
+    }
+    let x = two.pose.t()[0] - one.pose.t()[0];
+    assert!((x - 1e-3).abs() < 1e-6, "the sphere moves the part by its 1 mm: {x:e}");
+
+    // Counted on measured directions, a cylinder 1 urad off the normal of its plane would fix the turn too.
+    let free = |tilt: f64| {
+        let features = [
+            NominalFeature::new(FeatureType::Plane, [0.1, 0.05, 0.05], Some([0., 0., 1.])),
+            NominalFeature::new(FeatureType::Cylinder, [0.03, 0.02, 0.01], Some([tilt, 0., 1.])),
+        ];
+        accumulate(&features, KeepParent).unwrap().free_count()
+    };
+    assert_eq!((free(0.0), free(1e-6)), (1, 0));
 }

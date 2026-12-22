@@ -44,7 +44,9 @@ use crate::dof::{
     accumulate, DofAccount, DofError, DofWarning, FeatureType as DofType, NominalFeature as DofFeature, Twist,
     UnconstrainedPolicy,
 };
-use crate::feat_dev::{deviation, DevError, DevLabel, DevOptions, Deviation, FeaturePair, NominalFeature};
+use crate::feat_dev::{
+    deviation, DevError, DevLabel, DevOptions, Deviation, FeaturePair, FittedFeature, NominalFeature,
+};
 use crate::feat_solve::{position, triangle, FeatError};
 use crate::hist::{ConvergenceHistory, HistError, HistoryRecorder, IterationRow};
 use crate::report::{Disposition, Entry, EntryKind, EntryRef, ReportBuilder, ReportError, ResidualReport};
@@ -58,6 +60,11 @@ pub const ELEMENTS_ALGORITHM_ID: &str = "align.elements.priority_lsq@1.0.0";
 /// A singular value below this fraction of the largest one of its level is no direction, whatever the
 /// accounting says `[unverified]`.
 const RANK_FLOOR: f64 = 1e-12;
+/// The turn of a probe in radians, how many steps it gets, and the RMS deviation in metres below which a fit is
+/// good and needs none `[unverified]`.
+pub(crate) const PROBE: f64 = 0.05;
+pub(crate) const PROBE_STEPS: usize = 30;
+pub(crate) const NOISE_RMS: f64 = 1e-9;
 
 /// A pair, when it counts and how much.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -101,6 +108,15 @@ pub enum ElemError {
     Unsupported {
         index: usize,
     },
+    /// The cone of this pair opens the other way: it is another feature.
+    Reversed {
+        index: usize,
+    },
+    /// A level stopped where another turn of the part fits better: at a saddle or a maximum, for instance
+    /// half a turn away from the start.
+    NotAMinimum {
+        priority: u32,
+    },
     Deviation(DevError),
     Dof(DofError),
     Stop(StopError),
@@ -118,6 +134,8 @@ impl ElemError {
             ElemError::InvalidPairs(_) => "invalid_pairs",
             ElemError::InvalidWeight { .. } => "invalid_weight",
             ElemError::Unsupported { .. } => "unsupported_feature_type",
+            ElemError::Reversed { .. } => "reversed_feature",
+            ElemError::NotAMinimum { .. } => "not_a_minimum",
             ElemError::Deviation(e) => e.code(),
             ElemError::Dof(e) => e.code(),
             ElemError::Stop(e) => e.code(),
@@ -137,6 +155,12 @@ impl fmt::Display for ElemError {
             ElemError::InvalidWeight { index } => write!(f, "invalid_weight: pair {index} needs a weight above 0"),
             ElemError::Unsupported { index } => {
                 write!(f, "unsupported_feature_type: pair {index} has no table of degrees of freedom")
+            }
+            ElemError::NotAMinimum { priority } => {
+                write!(f, "not_a_minimum: priority {priority} fits better after a turn; start nearer to the pose")
+            }
+            ElemError::Reversed { index } => {
+                write!(f, "reversed_feature: the cone of pair {index} opens the other way")
             }
             ElemError::Deviation(e) => e.fmt(f),
             ElemError::Dof(DofError::Underconstrained { free }) => {
@@ -418,6 +442,32 @@ fn step(st: &State, free: &Free, rank: usize) -> Result<Vec<f64>, ElemError> {
     Ok(y)
 }
 
+/// Whether a step has got stuck: Gauss-Newton also stops where the objective is largest, because its slope
+/// is 0 there. From a pose turned by [`PROBE`] about every free direction it leaves such a place. The new
+/// objective counts as better only when it is so by more than rounding.
+fn fits_better_elsewhere(
+    level: &[Pair<'_>],
+    free: &Free,
+    rank: usize,
+    pose: &Rigid,
+    objective: f64,
+) -> Result<bool, ElemError> {
+    if objective <= NOISE_RMS * NOISE_RMS * level.len() as f64 {
+        return Ok(false);
+    }
+    // Different sizes, so that no symmetric feature cancels them.
+    let y: Vec<f64> = (0..free.twists.len()).map(|k| PROBE * free.radius * (1.0 + 0.1 * k as f64)).collect();
+    let mut turned = compose(&exp(&free.combine(&y)?)?, pose)?;
+    for _ in 0..PROBE_STEPS {
+        let state = evaluate(level, &turned)?;
+        if state.objective < objective * (1.0 - 1e-6) {
+            return Ok(true);
+        }
+        turned = compose(&exp(&free.combine(&step(&state, free, rank)?)?)?, &turned)?;
+    }
+    Ok(false)
+}
+
 /// The alignment of `pairs` from the pose `start` (module docs).
 pub fn solve_elements(
     pairs: &[PrioritisedPair],
@@ -501,6 +551,8 @@ pub fn solve_elements(
         let outcome = monitor.outcome().ok_or(ElemError::Numeric("no verdict"))?;
         if outcome.status() != FitStatus::Ok {
             pose = best.1;
+        } else if fits_better_elsewhere(level, &free, rank, &pose, cur.objective)? {
+            return Err(ElemError::NotAMinimum { priority });
         }
         levels.push(Level { priority, verdict: Some(outcome.verdict()), iterations: outcome.last_iteration() });
         if last.as_ref().is_none_or(|(ok, _)| *ok) {
@@ -527,6 +579,9 @@ pub fn solve_elements(
     let (mut jacobian, mut places) = (Vec::new(), Vec::new());
     for (i, p) in pairs.iter().enumerate() {
         let d = deviate(p, &pose)?;
+        if d.flipped && matches!(p.pair.measured, FittedFeature::Cone { .. }) {
+            return Err(ElemError::Reversed { index: i });
+        }
         let root = f::sqrt(p.weight).map_err(numeric("weight"))?;
         for (c, value) in d.values.iter().enumerate() {
             let entry = Entry {

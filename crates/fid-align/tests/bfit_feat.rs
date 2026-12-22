@@ -396,3 +396,56 @@ fn at_index(v: &V, i: usize) -> V {
         panic!()
     }
 }
+
+/// A cone that opens the other way fits in every number, because the deviation flips its axis. It is
+/// refused all the same. A plane may have either sign.
+#[test]
+fn a_reversed_cone_is_another_feature() {
+    let cone = |axis: P3| FittedFeature::Cone { apex: [0.01, 0.02, 0.03], axis, half_angle: 0.3 };
+    let nominal = NominalFeature::Cone { apex: [0.01, 0.02, 0.03], axis: [0., 0., 1.], half_angle: 0.3, length: 0.02 };
+    let run = |sign: f64, weight: f64| {
+        let mut all = points(&[([0.1, 0.02, 0.03], [0.1, 0.02, 0.03]), ([0.01, 0.1, 0.03], [0.01, 0.1, 0.03])]);
+        let pair = FeaturePair { index: 2, measured: cone([0., 0., sign]), nominal };
+        all.push(WeightedPair { pair, weight: 1.0, use_size: false, length_scale: None });
+        all.extend(points(&[([0.05, 0.05, 0.05], [0.05, 0.05, 0.05])]));
+        all[3].weight = weight;
+        let tree = FrameTree::new();
+        let params = FeatParams {
+            mode: FeatMode::ThreeD,
+            locks: DofLocks::NONE,
+            lock_frame: LockFrameRef::Parent,
+            frames: FrameContext { tree: &tree, parent: FrameId::WORLD },
+            stop: StopCriteria::default(),
+            cond_threshold: Threshold::default(),
+        };
+        bestfit_features(&all, &params, &Rigid::IDENTITY)
+    };
+    assert_eq!(run(-1.0, 1.0).unwrap_err().code(), "reversed_feature");
+    // One pair without weight takes nothing from the weights of the others.
+    let report = run(1.0, 0.0).unwrap().report;
+    assert!(report.stats().weighted_rms().is_some());
+    assert_eq!(report.stats().n_rejected(), 3);
+}
+
+/// Three points half a turn away: Gauss-Newton has no slope there, and says so instead of a fit.
+#[test]
+fn half_a_turn_away_is_no_fit() {
+    let all = points(&[
+        ([0.05, 0., 0.], [-0.05, 0., 0.]),
+        ([-0.05, 0., 0.], [0.05, 0., 0.]),
+        ([0., 0.03, 0.], [0., -0.03, 0.]),
+        ([0., -0.03, 0.], [0., 0.03, 0.]),
+        ([0., 0., 0.04], [0., 0., 0.04]),
+    ]);
+    let tree = FrameTree::new();
+    let params = FeatParams {
+        mode: FeatMode::ThreeD,
+        locks: DofLocks::NONE,
+        lock_frame: LockFrameRef::Parent,
+        frames: FrameContext { tree: &tree, parent: FrameId::WORLD },
+        stop: StopCriteria::default(),
+        cond_threshold: Threshold::default(),
+    };
+    let e = bestfit_features(&all, &params, &Rigid::IDENTITY).unwrap_err();
+    assert_eq!(e.code(), "not_a_minimum", "{e}");
+}

@@ -149,6 +149,22 @@ impl Workspace {
     pub fn group(&self, key: Uuid) -> Option<&AlignmentGroup> {
         self.groups.get(&key)
     }
+    /// The alignments that a frame depends on: those above it and the one it was taken from.
+    pub fn alignments_of_frame(&self, key: Uuid) -> Vec<Uuid> {
+        let (mut out, mut next, mut seen) = (Vec::new(), vec![key], BTreeSet::new());
+        while let Some(k) = next.pop() {
+            if !seen.insert(k) {
+                continue;
+            }
+            if self.model.get(&k).is_some() {
+                out.push(k);
+                continue;
+            }
+            next.extend(self.edges.inputs_of(&k).into_iter().flatten().copied());
+            next.extend(self.frame(k).and_then(|f| f.source.as_ref()).map(|s| s.id));
+        }
+        out
+    }
     pub fn source_changed(&self, key: Uuid) -> R<bool> {
         let f = self.frame(key).ok_or_else(missing)?;
         Ok(f.source.as_ref().is_some_and(|s| self.model.get(&s.id).is_none_or(|a| a.digest() != s.digest)))

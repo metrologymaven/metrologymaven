@@ -27,7 +27,7 @@ use fid_types::Digest;
 use fid_uuid::Uuid;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    sync::{atomic::AtomicBool, Arc},
 };
 pub const ITERATIVE: &str = "align.run_321_iterative@1";
 pub const VECTOR: &str = "align.run_rps_vector@1";
@@ -76,6 +76,14 @@ pub struct Sources {
     /// None indicates a build without a surface provider. An empty map
     /// distinguishes a missing mesh from that case.
     pub surfaces: Option<BTreeMap<Uuid, Arc<Surface>>>,
+    /// Set by whoever wants the run to end; the run then fails with `cancelled` and stores nothing.
+    pub cancel: Option<Arc<AtomicBool>>,
+}
+impl Sources {
+    pub(crate) fn stop_flag(&self) -> &AtomicBool {
+        static NEVER: AtomicBool = AtomicBool::new(false);
+        self.cancel.as_deref().unwrap_or(&NEVER)
+    }
 }
 impl crate::model::ElementLookup for Sources {
     fn digest_of(&self, key: &Uuid) -> Option<Digest> {
@@ -354,11 +362,6 @@ fn prepare(cmd: &str, p: &Fields, sources: &Sources, parent: Transform) -> R<Pre
     Ok(Prepared { inputs, params, output, local, resolved, conversions, rms })
 }
 
-fn report_reference(output: &VectorOutput) -> ElementRef {
-    let digest = output.report().digest();
-    let id = fid_uuid::uuid_v5(&Uuid::from_u128(0xd09ad52e_4b54_4820_a9d3_417ab2250c81), digest.as_str().as_bytes());
-    ElementRef { id, digest }
-}
 impl Prepared {
     fn summary(&self, cmd: &str) -> R<Fields> {
         let o = &self.output;
@@ -440,7 +443,7 @@ impl Workspace {
             AlignmentStatus::NotConverged
         };
         let provenance = Provenance::for_creation(actor.principal, actor.kind).map_err(|_| invalid())?;
-        let report = report_reference(&prep.output);
+        let report = crate::runs::report_reference(prep.output.report(), Some(prep.output.diagnostics()));
         let mut from: BTreeSet<_> = prep.inputs.iter().map(|r| r.id).collect();
         from.extend(parent_id);
         let edges = EdgesSet::from_set(key, &from).map_err(w::graph)?;
@@ -549,7 +552,7 @@ impl AlignmentSolver for Registered {
         }
         Ok(SolverOutput {
             transform: prep.local,
-            report: report_reference(&prep.output),
+            report: crate::runs::report_reference(prep.output.report(), Some(prep.output.diagnostics())),
             status: if prep.output.status() == VectorStatus::Converged {
                 SolveStatus::Ok
             } else {

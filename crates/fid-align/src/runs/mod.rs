@@ -26,7 +26,7 @@ pub use elements::ELEMENTS_CMD;
 pub use features::FEATURES_CMD;
 pub use locks::LOCKS_CMD;
 pub use pick::{COARSE_WARNING, PICK_PAIRS};
-pub use prealign::{prealign, CandidateSet, PrealignParams, PREALIGN_ALGORITHM_ID, PREALIGN_CMD};
+pub use prealign::{prealign, CandidateSet, PrealignParams, POOR_FIT, PREALIGN_ALGORITHM_ID, PREALIGN_CMD};
 
 use crate::{
     element::{id_value, obj, parse_id, transform_from, transform_value},
@@ -235,10 +235,13 @@ pub(crate) fn rigid(t: &Transform) -> R<Rigid> {
     }
 }
 
-/// `pose` maps into the root frame; the element stores it relative to its parent.
-pub(crate) fn relative(parent: Option<&Transform>, pose: Rigid) -> R<Transform> {
-    let Some(parent) = parent else { return Ok(Transform::Rigid(pose)) };
-    parent.inverse().map_err(graph)?.compose(&Transform::Rigid(pose)).map_err(graph)
+/// What a solver finds maps the data into the root frame, whatever the parent: that is where its references
+/// are. The element stores it relative to its parent. Only `align.set_matrix@1` solves nothing: what it
+/// states is the transform into the frame of the parent.
+pub(crate) fn relative(parent: Option<&Transform>, pose: impl Into<Transform>) -> R<Transform> {
+    let pose = pose.into();
+    let Some(parent) = parent else { return Ok(pose) };
+    parent.inverse().map_err(graph)?.compose(&pose).map_err(graph)
 }
 
 /// The transform as plain numbers, for people and scripts: `{r, s, t}`.
@@ -263,9 +266,18 @@ fn quality(report: &ResidualReport) -> Vec<(&'static str, V)> {
     ]
 }
 
-fn report_reference(report: &ResidualReport) -> ElementRef {
+/// Two runs may give the same residuals on different ways, for instance from two start poses. The ID also
+/// names the diagnostics, so each keeps its own.
+pub(crate) fn report_reference(report: &ResidualReport, diagnostics: Option<&AlignmentDiagnostics>) -> ElementRef {
     let digest = report.digest();
-    ElementRef { id: fid_uuid::uuid_v5(&REPORTS, digest.as_str().as_bytes()), digest }
+    let mut name = digest.as_str().as_bytes().to_vec();
+    if let Some(d) = diagnostics {
+        name.extend(d.history().map_or_else(Vec::new, |h| h.digest().as_str().as_bytes().to_vec()));
+        for x in d.singular_values().iter().chain(&[d.length_scale()]).chain(&d.centroid()) {
+            name.extend(x.to_le_bytes());
+        }
+    }
+    ElementRef { id: fid_uuid::uuid_v5(&REPORTS, &name), digest }
 }
 
 fn refs(inputs: &[ElementRef]) -> V {
@@ -307,9 +319,11 @@ impl Workspace {
         let parent = above.map(|k| usable_parent(&self.model, &self.edges, k)).transpose().map_err(aligned)?;
         let place = Place { parent: self.composed(above)?, lock: lock_frame(p, &self.tree()?)? };
         let solved = solve(command, &Call { p, sources, place })?;
-        let report = report_reference(&solved.report);
+        let report = report_reference(&solved.report, solved.diagnostics.as_ref());
         let mut result = solved.result;
-        result.extend(quality(&solved.report).into_iter().map(|(k, v)| (k.to_string(), v)));
+        for (k, v) in quality(&solved.report) {
+            result.entry(k.to_string()).or_insert(v);
+        }
         result.insert("algorithm".into(), text(solved.algorithm));
         result.insert("status".into(), text(solved.status.as_str()));
         result.insert("transform".into(), shown(&solved.local));
@@ -423,10 +437,24 @@ impl Workspace {
         Ok(out)
     }
 
-    /// Whether `key` is a rough start only, which every result evaluated in it has to say.
+    /// Whether the place of `key` is a rough start only, which every result evaluated in it has to say.
+    ///
+    /// A fit below a rough parent is not rough: it starts there and finds its own place in the root. But a
+    /// stated matrix and an alignment that was moved below another parent are where that parent puts them.
     pub fn is_coarse(&self, key: Uuid) -> bool {
-        let coarse = |r: &(String, Fields, V)| matches!(&r.2, V::Obj(o) if o.get("coarse") == Some(&V::Bool(true)));
-        self.runs.get(&key).is_some_and(coarse)
+        let mut next = Some(key);
+        // The hierarchy is acyclic and at most as deep as the model is large.
+        for _ in 0..=self.model.len() {
+            let Some(key) = next else { return false };
+            let Some((command, params, result)) = self.runs.get(&key) else { return false };
+            if matches!(result, V::Obj(o) if o.get("coarse") == Some(&V::Bool(true))) {
+                return true;
+            }
+            let parent = self.model.get(&key).and_then(|a| a.parent().map(|p| p.id));
+            let moved = optional(params.get("parent")).ok().flatten() != parent;
+            next = parent.filter(|_| moved || command == crate::SET_MATRIX);
+        }
+        false
     }
 
     /// Exact replay: solves again and refuses an event that is not the same in every byte.
@@ -460,7 +488,7 @@ impl Workspace {
             return Ok(());
         };
         let solved = solve(&recipe.command, &Call { p: &recipe.params, sources, place: recipe.place })?;
-        if report_reference(&solved.report) != report {
+        if report_reference(&solved.report, solved.diagnostics.as_ref()) != report {
             return Err(EditError::new("report_changed"));
         }
         self.reports.insert(report.id, solved.report).map_err(aligned)?;
@@ -508,6 +536,10 @@ impl Workspace {
                 _ => ElementState::Current,
             };
             stage.states.insert(item.id, state);
+            // The figures of the first run are not those of this one. What it was stays.
+            if let Some((_, _, V::Obj(result))) = stage.runs.get_mut(&item.id) {
+                result.retain(|k, _| k == "coarse");
+            }
             let parent = stage.composed(stage.model.get(&item.id).and_then(|a| a.parent().map(|p| p.id)))?;
             if let Some(recipe) = stage.recipes.get_mut(&item.id) {
                 recipe.place = Place { parent, lock: lock_frame(&recipe.params, &tree)? };
@@ -576,7 +608,7 @@ impl AlignmentSolver for Recipes {
         }
         Ok(SolverOutput {
             transform: solved.local,
-            report: report_reference(&solved.report),
+            report: report_reference(&solved.report, solved.diagnostics.as_ref()),
             status: match solved.status {
                 AlignmentStatus::NotConverged => SolveStatus::NotConverged,
                 AlignmentStatus::Ambiguous => SolveStatus::Ambiguous,
