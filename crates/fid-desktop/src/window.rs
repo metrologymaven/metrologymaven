@@ -148,14 +148,40 @@ pub fn run(session: Session, options: Options) -> Result<(), DesktopError> {
     app.failed.map_or(Ok(()), Err)
 }
 
+/// The size of the window when it opens and, on a screen that is too small for it, its corner. The system
+/// does not say what its own bars take, so some room is left for them and for the frame of the window.
+fn first_place(wanted: [u32; 2], screen: Option<([f64; 2], [f64; 2])>) -> ([f64; 2], Option<[f64; 2]>) {
+    const BARS: [f64; 2] = [24., 110.];
+    let wanted = wanted.map(f64::from);
+    // Some systems do not know their screen and give it no size.
+    let Some((screen, at)) = screen.filter(|(s, _)| s[0] >= 480. && s[1] >= 320.) else { return (wanted, None) };
+    let room = [0, 1].map(|k: usize| screen[k] - BARS[k]);
+    if wanted[0] <= room[0] && wanted[1] <= room[1] {
+        return (wanted, None);
+    }
+    let size = [0, 1].map(|k: usize| wanted[k].min(room[k]).max([480., 320.][k]));
+    (size, Some([at[0] + (screen[0] - size[0]) / 2., at[1] + 10.]))
+}
+
 impl App {
     fn open(&mut self, events: &ActiveEventLoop) -> Result<Shown, DesktopError> {
-        let [w, h] = self.options.size;
+        let screen = events.primary_monitor().or_else(|| events.available_monitors().next());
+        let screen = screen.map(|m| {
+            let (size, at) =
+                (m.size().to_logical::<f64>(m.scale_factor()), m.position().to_logical::<f64>(m.scale_factor()));
+            ([size.width, size.height], [at.x, at.y])
+        });
+        let (size, corner) = first_place(self.options.size, screen);
+        let [w, h] = size;
         let look = Window::default_attributes()
             .with_title(self.session.title())
             .with_visible(false)
             .with_inner_size(LogicalSize::new(w, h))
             .with_min_inner_size(LogicalSize::new(480, 320));
+        let look = match corner {
+            Some([x, y]) => look.with_position(winit::dpi::LogicalPosition::new(x, y)),
+            None => look,
+        };
         let window = events.create_window(look).map_err(|e| DesktopError::Window(e.to_string()))?;
         // The adapter must exist before the window is first shown.
         let adapter = Adapter::with_event_loop_proxy(events, &window, self.proxy.clone());
@@ -397,6 +423,8 @@ impl App {
                     self.session.report(e.code(), &e.to_string());
                     self.touch();
                 } else if let Some(since) = self.options.until_first.filter(|_| self.presented) {
+                    // The system can ask for one more picture before it ends.
+                    self.options.until_first = None;
                     // Who starts it so may not read what it says.
                     let said = format!("first frame after {} ms", since.elapsed().as_millis());
                     let _ = std::io::Write::write_all(&mut std::io::stdout(), format!("{said}\n").as_bytes());
@@ -551,5 +579,25 @@ impl ApplicationHandler<Wake> for App {
             _ => IDLE,
         };
         events.set_control_flow(ControlFlow::WaitUntil(Instant::now() + next));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::first_place;
+
+    #[test]
+    fn the_first_window_fits_the_screen() {
+        let screen = |w, h, x| Some(([w, h], [x, 0.]));
+        for (screen, size, corner) in [
+            (None, [1440., 900.], None),
+            (screen(0., 0., 0.), [1440., 900.], None),
+            (screen(1920., 1080., 0.), [1440., 900.], None),
+            (screen(1024., 768., 0.), [1000., 658.], Some([12., 10.])),
+            // A second screen to the right, wide enough and not high enough.
+            (screen(1600., 900., 1920.), [1440., 790.], Some([2000., 10.])),
+        ] {
+            assert_eq!(first_place([1440, 900], screen), (size, corner));
+        }
     }
 }

@@ -373,6 +373,14 @@ impl Dialogs {
                         form.list_choices(None);
                         return Ok(Step::Focus(format!("{FORM}/{}/{path}", form.command())));
                     }
+                    (Key::Char('e' | 'E'), _) if mods.command => {
+                        let selected = fid_shell::SelectionSource::current(&self.selection);
+                        let all = form.choices(&path);
+                        if let Some(at) = all.iter().position(|c| selected.iter().any(|e| e.id == c.value)) {
+                            let _ = form.choose(&path, at);
+                            return Ok(Step::Focus(format!("{FORM}/{}/{path}", form.command())));
+                        }
+                    }
                     (Key::Down, Some(at)) => return Ok(Step::Focus(format!("{FORM}/{list}{}", (at + 1).min(last)))),
                     (Key::Up, Some(at)) => return Ok(Step::Focus(format!("{FORM}/{list}{}", at.saturating_sub(1)))),
                     _ => {}
