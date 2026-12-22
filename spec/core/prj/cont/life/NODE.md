@@ -12,7 +12,7 @@ claimed_by:
 satisfies: [REQ-CORE.PRJ.CONT-006, REQ-CORE.PRJ.CONT-007, REQ-CORE.PRJ.CONT-008]
 covers: [GOM.PRJ.01, PW.PRJ.01]
 depends_on: [CORE.PRJ.CONT.ID, CORE.BUS.PIPE.HANDLER, CORE.BUS.POL.FS, CORE.REG.DEF, CORE.JRN.ENTRY, CORE.JRN.CHAIN.CKPT, CORE.JRN.CHAIN.VERIFY, CORE.STO.LAYOUT, CORE.STO.SQL, CORE.STO.SET, CORE.STO.CAS, CORE.RPL.RECON.FOLD]
-side_effect: [W2, R0, R0, W1, R0]
+side_effect: [W2, W1, W1, W1, R0]
 determinism: D0
 cli: [fid project create-project, fid project open-project, fid project close-project, fid project save-project-as, fid project list-projects]
 mcp: [project_open_project]
@@ -29,7 +29,7 @@ The project as a file-system object, the CORE answer to the incumbents' project 
 
 ## Scope
 
-**In:** `project.create_project@1` (W2), `project.open_project@1` (R0), `project.close_project@1` (R0), `project.save_project_as@1` (W1, `fs_effect: write_root`), `project.list_projects@1` (R0); project ID and namespace UUID; session header on open; checkpoint on close; the recent-projects list as a user setting.
+**In:** `project.create_project@1` (W2), `project.open_project@1` (W1), `project.close_project@1` (W1), `project.save_project_as@1` (W1, `fs_effect: write_root`), `project.list_projects@1` (R0); project ID and namespace UUID; session header on open; checkpoint on close; the recent-projects list as a user setting.
 **Out:** directory layout, locking and atomic copy (`CORE.STO.LAYOUT`, `CORE.STO.SQL`); container entities (`CORE.PRJ.CONT.HIER`); templates (`CORE.PRJ.TPL`); roots configuration (`CORE.STO.SET`).
 
 ## Requirements
@@ -76,8 +76,8 @@ The project as a file-system object, the CORE answer to the incumbents' project 
 
 - **Registry command(s):**
   - `project.create_project@1` W2, D0, `fs_effect: write_root`; params `{ target: FileHandle, label }`.
-  - `project.open_project@1` R0; params `{ source: FileHandle }`; result `{ project, branches, head }`.
-  - `project.close_project@1` R0; params `{}`.
+  - `project.open_project@1` W1; params `{ source: FileHandle }`; result `{ project, branches, head }`.
+  - `project.close_project@1` W1; params `{}`.
   - `project.save_project_as@1` W1, D0, `fs_effect: write_root`, long-running; params `{ target: FileHandle, label? }`.
   - `project.list_projects@1` R0; params `{}`.
 - **Data structures:** `ProjectInfo { id, namespace, label: Untrusted<String>, root }`; recent list in user settings.
@@ -122,11 +122,11 @@ The project as a file-system object, the CORE answer to the incumbents' project 
 
 ## Build prompt
 
-> In crate `fid-project-cmd` (handlers, definitions, store calls), with the store-free identity record and verifier in `fid-project`, add module `lifecycle` and register `project.create_project@1` (W2, write_root), `project.open_project@1` (R0), `project.close_project@1` (R0), `project.save_project_as@1` (W1, write_root, long-running) and `project.list_projects@1` (R0); CLI `fid project create-project | open-project | close-project | save-project-as | list-projects`, MCP `project_open_project` only: the other four are `never` for an agent, and open is for a project of an import root (REQ-013, REQ-014, D-083). Create: new UUIDv7 project ID and random namespace UUID; session header then creation entry. Open (except a read-only open in an import root, REQ-012, which takes no lock and writes nothing): take the store lock (`project_locked` if held), append a session header, return ID, branches and head. Close: `close` checkpoint, release lock. Save-as: copy atomically into the approved export root (never overwrite), new project ID, same namespace and entity IDs; append the save-as entry in the source. List: recent projects from user settings, newest first, at most 100. All paths are handles resolved by the bus file policy as folder targets (`resolve_folder`; save-as through `into_copy_target` and `copy_to`). Identity per the Design's genesis rule, following REQ-CORE.RPL.RECON.FOLD-008; reserve `ProjectIdentified`, `ProjectCopiedFrom` and `ProjectSavedAs`. Tests: AC-1..AC-9 with `fixtures/core/prj/cont/life/p_small`; the forged-identity cases of AC-7 come from the independent stdlib reference script `fixtures/core/prj/cont/life/make_identity_cases.py` with hand-labelled outcomes. Constraints: CONSTITUTION §3.1 (write to a local root is W1), §5 (stable IDs), C7, §8.
+> In crate `fid-project-cmd` (handlers, definitions, store calls), with the store-free identity record and verifier in `fid-project`, add module `lifecycle` and register `project.create_project@1` (W2, write_root), `project.open_project@1` (W1), `project.close_project@1` (W1), `project.save_project_as@1` (W1, write_root, long-running) and `project.list_projects@1` (R0); CLI `fid project create-project | open-project | close-project | save-project-as | list-projects`, MCP `project_open_project` only: the other four are `never` for an agent, and open is for a project of an import root (REQ-013, REQ-014, D-083). Create: new UUIDv7 project ID and random namespace UUID; session header then creation entry. Open (except a read-only open in an import root, REQ-012, which takes no lock and writes nothing): take the store lock (`project_locked` if held), append a session header, return ID, branches and head. Close: `close` checkpoint, release lock. Save-as: copy atomically into the approved export root (never overwrite), new project ID, same namespace and entity IDs; append the save-as entry in the source. List: recent projects from user settings, newest first, at most 100. All paths are handles resolved by the bus file policy as folder targets (`resolve_folder`; save-as through `into_copy_target` and `copy_to`). Identity per the Design's genesis rule, following REQ-CORE.RPL.RECON.FOLD-008; reserve `ProjectIdentified`, `ProjectCopiedFrom` and `ProjectSavedAs`. Tests: AC-1..AC-9 with `fixtures/core/prj/cont/life/p_small`; the forged-identity cases of AC-7 come from the independent stdlib reference script `fixtures/core/prj/cont/life/make_identity_cases.py` with hand-labelled outcomes. Constraints: CONSTITUTION §3.1 (write to a local root is W1), §5 (stable IDs), C7, §8.
 
 ## Open questions
 
-- Open and close are R0 commands but cause a session header entry and a checkpoint; both are journal infrastructure rather than document changes. Confirm with `CORE.JRN` maintainers.
+- **Settled 2026-12-22: open and close are W1.** They were R0, but open adds a session entry to the project and changes the list of recent projects, and close writes a checkpoint. A client that asks its user by the class was told that they only read (CONSTITUTION, "Truthful tools"). Their outcome stays `computed`, because the journal of the bus that runs them gets no entry. In an import root both only read; one class has to serve for both cases, and it is the stronger one.
 - `create_project` writes into a root as well; it stays W2 because it creates a working document rather than an export.
 - **Resolved 2026-11-21 (maintainer decision):** the three gaps found when this leaf was first picked up are now settled in sibling specs. `CORE.BUS.POL.FS` REQ-007 to REQ-010 add folder targets. `CORE.STO.LAYOUT` REQ-011 to REQ-013 add the atomic project copy. The project identity is the genesis entry, per REQ-008 to REQ-011 here. The build needs those `fid-bus` and `fid-store` parts first.
 - **Build status (2026-11-21, partial; `built_in` not set).** Built: the identity records, the identity read and its forged-case oracle (`fid-project` module `lifecycle`, `fixtures/core/prj/cont/life/make_identity_cases.py`), and the three reserved effects (REQ-008 to REQ-010; AC-6 and AC-7 for the identity read). Open: the five commands in `fid-project-cmd` (REQ-001 to REQ-007, REQ-011's commit-stage compare-and-swap, REQ-012; AC-1 to AC-5, AC-8, the `head_moved` part of AC-7) and the `p_small` fixture. Two choices the build made: the record blob is attached with role `ref`, because `CORE.JRN.CHAIN.VERIFY` allows exactly one `payload` row per entry (the entry payload); and a genesis commits its principal with its session header's identity and on-behalf-of salts, since equal principal commitments (Genesis rule; the whole principal is compared, `on_behalf_of_commit` included) need equal salts. The genesis payload can never be removed (an identity entry without payload is refused), so it also reveals the session header's principal. The read also binds the parameters commitment: an identity entry's payload `args` must reproduce `args_commit` and be the owning command's parameters (maintainer decision on the review of #414).
