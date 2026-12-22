@@ -387,6 +387,27 @@ fn an_evaluated_statement_names_its_binding_and_its_marks() {
     assert_eq!(free, [&Mark::ReachesBelowZero]);
 }
 
+/// The bias that `est-policy@1` discloses is that of a Monte Carlo run, and any finite number.
+#[test]
+fn only_a_monte_carlo_statement_discloses_a_bias() {
+    let stored = UncertaintyStatement::parse_canonical(&read("valid/uec1_mcm_bias.json")).unwrap();
+    assert_eq!(stored.bias(), Some(3e-7));
+    for (method, bias, want) in [
+        (Method::Mcm, -1e-9, None),
+        (Method::Mcm, f64::NAN, Some(StmtError::InvalidNumber { field: "bias" })),
+        (Method::Mcm, -0.0, Some(StmtError::InvalidNumber { field: "bias" })),
+        (Method::Lpu, 1e-9, Some(StmtError::ClassMismatch { field: "bias" })),
+        (Method::Declared, 1e-9, Some(StmtError::ClassMismatch { field: "bias" })),
+    ] {
+        let mut p = complete(EvidenceClass::Uec1, method);
+        p.bias = Some(bias);
+        assert_eq!(UncertaintyStatement::new(p).err(), want, "{method} {bias}");
+    }
+    let mut p = StatementParts::new(EvidenceClass::Uec0);
+    (p.uec0_reason, p.bias) = (Some(Uec0Reason::UMissing), Some(1e-9));
+    assert_eq!(UncertaintyStatement::new(p), Err(StmtError::Uec0HasValue { field: "bias" }));
+}
+
 #[test]
 fn uec2_and_uec3_need_the_assignment() {
     assert_eq!(StmtError::ClassRequiresAssignment.code(), "class_requires_assignment");
@@ -686,6 +707,9 @@ impl Gen {
             }
             if p.method == Some(Method::Mcm) && self.coin() {
                 p.samples_digest = Some(self.digest());
+            }
+            if p.method == Some(Method::Mcm) && self.coin() {
+                p.bias = Some(self.finite());
             }
             if !claimed && self.coin() {
                 p.binding = Some(self.token("b"));

@@ -140,6 +140,19 @@ VALID = {
         binding="0190a1b2-c3d4-7e5f-8a6b-1c2d3e4f5a6b",
         marks=["correlation_not_declared", "reaches_below_zero", "value_uncertainty_unknown"],
     ),
+    # A value near the zero that its quantity cannot go below, with the bias that est-policy@1 discloses.
+    "uec1_mcm_bias": stmt(
+        "UEC-1",
+        method="MCM",
+        unit=UNIT,
+        u_std=h(5e-7),
+        interval={"low": h(1e-7), "high": h(1.9e-6), "p": h(0.95), "kind": "prob_symmetric"},
+        model=MODEL,
+        sources=[src("type_a", "ta:run-0042")],
+        bias=h(3e-7),
+        selection_rule="unc-select@1",
+        estimate_convention="est-policy@1",
+    ),
     "uec1_mcm": stmt(
         "UEC-1",
         method="MCM",
@@ -246,6 +259,9 @@ INVALID = {
                                     "class_mismatch", "samples_digest"),
     "samples_digest_bad": (canon(withv(V["uec1_mcm_samples"], samples_digest="sha256:" + "AB" * 32)),
                            "invalid_field", "samples_digest"),
+    "uec0_with_bias": (canon(withv(V["uec0_u_missing"], bias=h(3e-7))), "uec0_has_value", "bias"),
+    "lpu_with_bias": (canon(withv(V["uec1_lpu"], bias=h(3e-7))), "class_mismatch", "bias"),
+    "bias_not_finite": (canon(withv(V["uec1_mcm_bias"], bias=hb(0x7FF0000000000000))), "invalid_number", "bias"),
     "uec0_with_binding": (canon(withv(V["uec0_u_missing"], binding="b-1")), "uec0_has_value", "binding"),
     "uec0_with_marks": (canon(withv(V["uec0_u_missing"], marks=["part_unclear"])), "uec0_has_value", "marks"),
     # A claim was not evaluated with a model, so nothing connected its inputs.

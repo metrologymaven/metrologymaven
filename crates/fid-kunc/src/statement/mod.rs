@@ -10,13 +10,13 @@
 //!
 //! 1. **Class.** A UEC-0 statement carries no evaluation output: the first of `method`,
 //!    `u_std`, `expanded`, `interval`, `contributors` (non-empty), `lpu_validated_by_mc`,
-//!    `nonlinearity`, `samples_digest`, `binding` and `marks` (non-empty) that is set fails with `uec0_has_value{field}`. A UEC-1..3 statement
+//!    `nonlinearity`, `samples_digest`, `binding`, `marks` (non-empty) and `bias` that is set fails with `uec0_has_value{field}`. A UEC-1..3 statement
 //!    carrying a `uec0_reason` fails with `class_mismatch{uec0_reason}`.
 //! 2. **Numbers**, in declaration order, with `invalid_number{field}`: `u_std`,
 //!    `expanded.U`, `expanded.k`, `interval.low`, `interval.high`, `interval.p`, then per
 //!    contributor `contributors.sensitivity`, `contributors.u_contrib`,
 //!    `contributors.variance_share`, then `nonlinearity.v1`, `nonlinearity.v2`,
-//!    `nonlinearity.ratio`. See [Numbers](#numbers).
+//!    `nonlinearity.ratio` and `bias`. See [Numbers](#numbers).
 //! 3. **Completeness**, with `statement_incomplete{field}`: UEC-0 needs `uec0_reason`;
 //!    UEC-1..3 need `method`, `unit`, `coverage` (an `expanded` `{U, k}` or an `interval`
 //!    with its `p`) and `model`, in that order.
@@ -30,8 +30,8 @@
 //!    REQ-UNC.UEC-005) none of them marked `unverified` (`class_mismatch{sources.unverified}`).
 //!    UEC-1..3 with any method but `DECLARED` need at least one source
 //!    (`SPEC_DERIVED` cites its specification). A claimed method carries no `contributors`, `lpu_validated_by_mc`
-//!    or `nonlinearity`, `binding` or `marks`; `lpu_validated_by_mc` only with `LPU`; `samples_digest` only with
-//!    `MCM` (`class_mismatch{samples_digest}`), so no claim or non-Monte-Carlo value ever
+//!    or `nonlinearity`, `binding` or `marks`; `lpu_validated_by_mc` only with `LPU`; `samples_digest` and `bias` only with
+//!    `MCM` (`class_mismatch{samples_digest}`, `class_mismatch{bias}`), so no claim or non-Monte-Carlo value ever
 //!    points at a sample set. Provenance: `principal` and
 //!    `principal_kind` together; `DECLARED` needs a `principal`; an agent principal or an
 //!    adopter implies a proposal (CONSTITUTION C5).
@@ -383,6 +383,9 @@ pub struct StatementParts {
     /// What is doubtful about the inputs (kept sorted by wire name, unique). Only for an evaluated
     /// uncertainty.
     pub marks: Vec<Mark>,
+    /// How much the mean of the trials is above the reported value, for a value near the zero that its
+    /// quantity cannot go below (`est-policy@1`). It is disclosed and corrects nothing. `MCM` only.
+    pub bias: Option<f64>,
     pub selection_rule: Option<String>,
     pub estimate_convention: Option<String>,
     pub provenance: Provenance,
@@ -407,6 +410,7 @@ impl StatementParts {
             samples_digest: None,
             binding: None,
             marks: Vec::new(),
+            bias: None,
             selection_rule: None,
             estimate_convention: None,
             provenance: Provenance::default(),
@@ -672,6 +676,11 @@ impl UncertaintyStatement {
         &self.parts.marks
     }
     /// The selection-rule version.
+    /// The disclosed bias ([`StatementParts::bias`]).
+    pub fn bias(&self) -> Option<f64> {
+        self.parts.bias
+    }
+
     pub fn selection_rule(&self) -> Option<&str> {
         self.parts.selection_rule.as_deref()
     }
@@ -730,7 +739,7 @@ fn check_class(p: &StatementParts) -> Result<(), StmtError> {
         }
         return Ok(());
     }
-    let set: [(&'static str, bool); 10] = [
+    let set: [(&'static str, bool); 11] = [
         ("method", p.method.is_some()),
         ("u_std", p.u_std.is_some()),
         ("expanded", p.expanded.is_some()),
@@ -741,6 +750,7 @@ fn check_class(p: &StatementParts) -> Result<(), StmtError> {
         ("samples_digest", p.samples_digest.is_some()),
         ("binding", p.binding.is_some()),
         ("marks", !p.marks.is_empty()),
+        ("bias", p.bias.is_some()),
     ];
     match set.into_iter().find(|(_, s)| *s) {
         Some((field, _)) => Err(StmtError::Uec0HasValue { field }),
@@ -774,6 +784,9 @@ fn check_numbers(p: &StatementParts) -> Result<(), StmtError> {
         if let Some(r) = n.ratio {
             check(non_negative(r), "nonlinearity.ratio")?;
         }
+    }
+    if let Some(b) = p.bias {
+        check(finite(b), "bias")?;
     }
     Ok(())
 }
@@ -902,6 +915,7 @@ fn check_consistency(p: &StatementParts) -> Result<(), StmtError> {
         mismatch(p.lpu_validated_by_mc.is_none() || m == Method::Lpu, "lpu_validated_by_mc")?;
         // Only a Monte Carlo evaluation has a sample set; a claim never points at one.
         mismatch(p.samples_digest.is_none() || m == Method::Mcm, "samples_digest")?;
+        mismatch(p.bias.is_none() || m == Method::Mcm, "bias")?;
         // Only a person's declaration may stand without a cited source; every other method
         // (SPEC_DERIVED included, which cites its specification) names at least one.
         mismatch(m == Method::Declared || !p.sources.is_empty(), "sources")?;

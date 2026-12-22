@@ -180,6 +180,12 @@ pub const QIF_UNC_MAP: &[QifMapRow] = &[
         iso_23952_clause: "ISO 23952:2020 cl. 6.3 (Attributes/UserDataXML)",
     },
     QifMapRow {
+        statement_field: "bias",
+        qif_native_element: None,
+        extension_element: "fx:UncertaintyStatement/fx:Bias",
+        iso_23952_clause: "ISO 23952:2020 cl. 6.3 (Attributes/UserDataXML)",
+    },
+    QifMapRow {
         statement_field: "selection_rule",
         qif_native_element: None,
         extension_element: "fx:UncertaintyStatement/fx:SelectionRule",
@@ -495,6 +501,9 @@ pub fn to_qif(statement: &UncertaintyStatement) -> UncQifFragment {
             push_elem(&mut xml, "fx:Mark", mark.wire());
         }
         xml.push_str("</fx:Marks>");
+    }
+    if let Some(bias) = statement.bias() {
+        push_elem(&mut xml, "fx:Bias", &f64_to_hex(bias));
     }
     if let Some(rule) = statement.selection_rule() {
         push_elem(&mut xml, "fx:SelectionRule", rule);
@@ -840,6 +849,7 @@ fn xml_to_canonical_json(root: &XmlElem) -> Result<Vec<u8>, QifMapError> {
     let mut seen_samples = false;
     let mut seen_binding = false;
     let mut seen_marks = false;
+    let mut seen_bias = false;
     let mut seen_sel = false;
     let mut seen_est = false;
     let mut seen_prov = false;
@@ -1149,6 +1159,13 @@ fn xml_to_canonical_json(root: &XmlElem) -> Result<Vec<u8>, QifMapError> {
                     marks.push(Json::Str(leaf_text(mark)?.to_owned()));
                 }
                 members.push(("marks".to_owned(), Json::Arr(marks)));
+            }
+            "Bias" => {
+                if seen_bias {
+                    return Err(QifMapError::MalformedXml("duplicate fx:Bias"));
+                }
+                seen_bias = true;
+                members.push(("bias".to_owned(), Json::Str(leaf_text(child)?.to_owned())));
             }
             "SelectionRule" => {
                 if seen_sel {
