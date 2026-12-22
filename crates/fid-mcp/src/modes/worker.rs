@@ -107,6 +107,7 @@ pub struct WorkerTransport {
     worker: Option<JoinHandle<()>>,
     principal: PrincipalKind,
     keys: SystemKeySource,
+    told_gone: bool,
 }
 
 impl fmt::Debug for WorkerTransport {
@@ -121,7 +122,7 @@ impl WorkerTransport {
         let principal = bus.principal_kind();
         let theirs = Arc::clone(&desk);
         let worker = thread::Builder::new().name("fid-mcp-bus".into()).spawn(move || work(bus, &theirs))?;
-        Ok(WorkerTransport { desk, worker: Some(worker), principal, keys: SystemKeySource::new() })
+        Ok(WorkerTransport { desk, worker: Some(worker), principal, keys: SystemKeySource::new(), told_gone: false })
     }
 
     fn running(&self) -> bool {
@@ -260,8 +261,17 @@ impl BusTransport for WorkerTransport {
         Ok(())
     }
 
+    /// The thread ends by itself only when a command panics. Then no event comes any more, so the end of
+    /// the connection is told once: whoever waits learns that it gets no reply.
     fn recv(&mut self) -> Option<BusEvent> {
-        self.desk.lock().events.pop_front()
+        // Asked first: what the thread said before it ended is still there.
+        let gone = !self.running();
+        let event = self.desk.lock().events.pop_front();
+        if event.is_none() && gone && !self.told_gone {
+            self.told_gone = true;
+            return Some(BusEvent::Disconnected);
+        }
+        event
     }
 }
 

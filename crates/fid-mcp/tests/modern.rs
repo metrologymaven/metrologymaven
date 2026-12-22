@@ -9,7 +9,7 @@ use fid_mcp::profiles::ResolvedProfile;
 use fid_mcp::session::modern::MAX_SUBSCRIPTIONS;
 use fid_mcp::session::{McpTransport, Session, SessionCatalog, SessionConfig};
 use fid_surface::jobs::{
-    uuid_v7, BusEvent, BusRequest, BusTransport, InstantClock, Purpose, SendError, SystemKeySource,
+    uuid_v7, BusEvent, BusRequest, BusTransport, InstantClock, Purpose, SendError, State, SystemKeySource, Tracker,
 };
 use fid_surface::{Envelope, Outcome};
 use fid_types::{CommandId, PrincipalKind};
@@ -40,10 +40,14 @@ impl BusTransport for Bus {
         let id = r.command.as_str();
         self.ran.lock().unwrap().push(id.to_string());
         assert_ne!(id, "align.run_bestfit@2", "this command panics");
-        if id == "sim.run_program@1" {
+        if ["program.save_draft@1", "sim.run_program@1"].contains(&id) {
             std::thread::sleep(self.slow);
         }
         let mut envelope = Envelope::bare(id, Outcome::Computed);
+        if id == "program.save_draft@1" {
+            envelope.outcome = Outcome::Committed;
+            envelope.journal_entry_hash = Some(format!("sha256:{}", "ab".repeat(32)));
+        }
         if ["rpt.release_report@1", "egress.send@1"].contains(&id) {
             envelope.outcome = Outcome::RequestFiled;
             envelope.request_id = Some("req-1".to_string());
@@ -499,6 +503,48 @@ fn a_stop_lets_nothing_more_begin() {
     let mut outcomes: Vec<CValue> = rest.iter().map(|m| at(m, "result.structuredContent.outcome").clone()).collect();
     outcomes.sort_by_key(|o| format!("{o:?}"));
     assert_eq!(outcomes, ["cancelled", "cancelled", "cancelled", "cancelled", "computed"].map(text));
+}
+
+/// REQ-AUTO.MCP.SESS-016: a client that cancels and tries again commits twice, and is told so.
+#[test]
+fn a_retry_is_told_what_the_cancelled_call_did() {
+    let mut c = Client::start(Duration::from_millis(300));
+    c.send(&call(1, "program_save_draft", "{}"));
+    while c.ran.lock().unwrap().is_empty() {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    c.cancel(1);
+    c.send(&call(2, "program_save_draft", "{}"));
+    let answer = c.next().1;
+    assert_eq!(at(&answer, "id"), &CValue::Num(2.0));
+    let CValue::Arr(warnings) = at(&answer, "result._meta.warnings") else { panic!("{answer:?}") };
+    let [CValue::Str(told)] = warnings.as_slice() else { panic!("{warnings:?}") };
+    assert!(
+        told.contains("program.save_draft@1") && told.contains("committed its change as entry sha256:ab"),
+        "{told}"
+    );
+    assert!(format!("{:?}", at(&answer, "result.content")).contains("WARNING"), "a model reads the content");
+    // Once is enough.
+    c.send(&call(3, "project_list_features", "{}"));
+    assert!(!format!("{:?}", c.next().1).contains("warnings"));
+    let (_, ran) = c.end();
+    assert_eq!(ran.len(), 3);
+}
+
+/// Whoever waits for a bus that ended in a panic hears of it at once, not when the call runs out.
+#[test]
+fn a_dead_bus_says_so_to_a_tracker() {
+    let (bus, _) = bus(Duration::ZERO);
+    let transport = fid_mcp::modes::worker::WorkerTransport::new(bus).unwrap();
+    let mut t = Tracker::new(transport, InstantClock::new(), SystemKeySource::new());
+    let command = CommandId::parse("align.run_bestfit@2").unwrap();
+    let id = t.submit(command, CValue::Obj(BTreeMap::new()), Duration::from_secs(600)).unwrap();
+    let start = std::time::Instant::now();
+    while !matches!(t.state(id), Some(State::Finished(_)) | None) {
+        t.pump(&mut ());
+        assert!(start.elapsed() < Duration::from_secs(10), "it waits for a reply that cannot come");
+    }
+    assert_eq!(t.take(id).unwrap().envelope.outcome, Outcome::NoReply);
 }
 
 /// A command that panics ends the bus and the session. Every call that the server had taken is

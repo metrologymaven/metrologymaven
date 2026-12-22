@@ -70,6 +70,8 @@ pub const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
 
 /// Most calls whose answer the client still waits for; a further one is not run.
 pub const MAX_PENDING_CALLS: usize = 64;
+/// Most cancelled calls that one result tells of.
+const MAX_NOTICES: usize = 16;
 
 /// The kind of the read error that says that the operator stopped the session.
 pub const STOPPED: io::ErrorKind = io::ErrorKind::ConnectionAborted;
@@ -887,6 +889,8 @@ pub struct Session<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> {
     active_req_to_inv: BTreeMap<RequestId, InvocationId>,
     in_flight_invs: BTreeSet<InvocationId>,
     abandoned_invs: BTreeSet<InvocationId>,
+    /// What cancelled calls did all the same, for the next result (REQ-AUTO.MCP.SESS-016).
+    notices: Vec<String>,
     job_reports: VecDeque<CompletedJob>,
     /// The revision by which the request being handled is served.
     era: Era,
@@ -973,6 +977,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             active_req_to_inv: BTreeMap::new(),
             in_flight_invs: BTreeSet::new(),
             abandoned_invs: BTreeSet::new(),
+            notices: Vec::new(),
             job_reports: VecDeque::new(),
             era: Era::Handshake,
             pending: BTreeMap::new(),
@@ -1944,9 +1949,20 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             self.honest_unfinished_envelope(inv_id, command)
         };
         if call.cancelled {
+            // The client may send the call again, and has to know that the first one counted.
+            let what = match (&env.outcome, &env.journal_entry_hash, &env.request_id) {
+                (Outcome::Committed, Some(entry), _) => format!("committed its change as entry {entry}"),
+                (Outcome::RequestFiled, _, Some(request)) => format!("filed request {request}"),
+                _ => return Ok(()),
+            };
+            if self.notices.len() < MAX_NOTICES {
+                self.notices.push(format!("a call of {command} that you cancelled had already begun; it {what}"));
+            }
             return Ok(());
         }
-        let result = format_call_tool_result(&env, call.entry.result_schema.as_ref(), &call.warnings);
+        let mut warnings = std::mem::take(&mut self.notices);
+        warnings.extend(call.warnings);
+        let result = format_call_tool_result(&env, call.entry.result_schema.as_ref(), &warnings);
         self.reply_as(call.era, &call.id, result, out)
     }
 
