@@ -207,7 +207,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         Spec {
             name: "report.create_report",
             title: "Create report",
-            description: "Creates a report with a new UUIDv7 ID and one empty page.",
+            description: "Creates a report with one empty page in the open project, and prints the IDs of both.",
             params: object(
                 &["title"],
                 obj([

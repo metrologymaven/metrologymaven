@@ -25,7 +25,7 @@ pub const EXAMPLES: [Example; 5] = [
     Example {
         kind: "image",
         what: "a PNG or JPEG picture (mime image/png or image/jpeg) by the digest of its bytes, with its size in \
-               pixels as texts and a caption or null",
+               pixels as texts and a caption or null. No command puts a picture into a project yet",
         payload: r#"{"schema":"image_block@1","digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000","mime":"image/png","width_px":"640","height_px":"480","caption":{"text":"Setup","untrusted":true}}"#,
     },
     Example {

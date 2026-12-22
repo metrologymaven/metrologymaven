@@ -120,7 +120,7 @@ fn refused(cmd: &str, params: &V, e: &doc::ReportError) -> BusError {
         }
         (doc::ReportError::UnknownBlockKind(_), _) => format!("; the kinds are {}", examples::kinds()),
         (doc::ReportError::PageNotEmpty(_), _) => "; it holds blocks, and `force` removes them with it".to_owned(),
-        (_, Some(e)) => format!("; a payload of a {} block is for example {}", e.kind, e.payload),
+        (_, Some(e)) => format!(". A {} block is {}. For example {}", e.kind, e.what, e.payload),
         _ => String::new(),
     };
     bad(&format!("{e}{hint}"))
