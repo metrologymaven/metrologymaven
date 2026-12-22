@@ -18,7 +18,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-20
+updated: 2026-12-22
 ---
 
 # IO.DMIS.PARSE.GDEF: Grammar for definition and result statements
@@ -75,6 +75,7 @@ Project-written DMIS files under `fixtures/io/dmis/parse/gdef/` (CC-BY-4.0); `co
 
 ## Open questions
 
+- **2026-12-22:** `CORTOL` with its axis words, `PERP` and the dimension words `2D` and `3D` were added. Source: the grammar that NIST IR 6252 (public) prints for its interpreter. That grammar has `PERP` and no `PERPND`; whether `PERPND` is a word of the standard at all is `[unverified]`, so both are read.
 - Feature, tolerance and QPId statement lists to be confirmed against DMIS 5.3 [unverified].
 
 ## Children

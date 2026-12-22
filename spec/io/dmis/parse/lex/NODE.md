@@ -19,7 +19,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-22
 ---
 
 # IO.DMIS.PARSE.LEX: Bounded DMIS lexer
@@ -77,6 +77,7 @@ Hand-written DMIS fragments under `fixtures/io/dmis/parse/lex/` (CC-BY-4.0), wri
 
 ## Open questions
 
+- **2026-12-22:** `2D` and `3D` are words, the only ones that begin with a digit (NIST IR 6252). Before, one of them made the whole file unreadable.
 - Exact continuation and comment rules to confirm against DMIS 5.3 (purchased copy, no text copied) [unverified].
 
 ## Children

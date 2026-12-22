@@ -75,7 +75,16 @@ Written by the tests. The example of the fifty parts (`fixtures/rpt/stats/fifty_
 
 - A call that finds nothing new still leaves an entry without events in the journal, because the bus lets only a W1 command say that nothing changed. One undo then takes back nothing.
 - QIF Statistics files are ignored until their reader is built.
-- How long the commands take with many results is measured below.
+- **Speed, measured 2026-12-22** (release build of 1e237890, 4 cores of a shared cloud machine, each command a process of its own, one run each, so good to about 20 %):
+
+  | Results in the project | `save-dataset` | `list-dataset` | `import-history`, 4,000 more | import of 2 results |
+  |---|---|---|---|---|
+  | none | not measured | not measured | 2.1 s | not measured |
+  | 4,000 | 1.2 s | 1.1 s | 2.7 s | not measured |
+  | 20,000 | 3.6 s | 2.6 s | 6.6 s | 4.3 s |
+  | 100,000 | 18.3 s | 12.0 s | 29.3 s (into 96,000) | 20.4 s |
+
+  Any command without a project takes 0.46 s. The file of the project has 13.5 MB with 100,000 results. The time goes into opening the project: 44 % of that is a second reading of the whole journal for the identity of the project. More than 20,000 results are slow until that is changed.
 
 ## Children
 
