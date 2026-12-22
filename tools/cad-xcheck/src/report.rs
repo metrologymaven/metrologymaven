@@ -48,7 +48,6 @@ struct Row {
 /// passes only when each still fails somewhere and nothing untagged does, so a fix on either side
 /// shows up as a stale entry.
 pub const KNOWN: &[(&str, &str)] = &[
-    ("O3", "ours: a unitless parameter-space context is refused as unit_required"),
     ("O4", "ours: a normal is made up from rounding noise at a rational pole"),
     ("O5", "ours: validate reports SelfIntersectingLoop on sound turned bodies"),
     ("O6", "ours: up to 1e-8 m of error beside a corner (trim band)"),
