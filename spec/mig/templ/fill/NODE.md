@@ -35,7 +35,7 @@ Produces what the customer actually asked for: their own form, filled. `migrate.
 - Digest check of the supplied blank workbook against the form map's source SHA-256
 - Cell patching in the worksheet parts that contain bound cells: values written as numbers (with the cell's existing style) or as inline strings; no shared-string table rewrite beyond appending
 - Deterministic package write: original part order, fixed ZIP timestamps and compression settings, unchanged bytes for every part without bound cells
-- Release block: refuse filling for a release-labelled export when the form map is not human or adopted
+- Release block: refuse filling for a release-labelled export when the form map is `proposed`
 - Export metadata through `RPT.OUTPUT.META`
 
 **Out:**

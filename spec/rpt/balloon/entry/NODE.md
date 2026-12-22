@@ -31,7 +31,7 @@ Lets an operator type in readings taken with hand gauges, for one part or for ea
 - Validation: gauge required, gauge calibration status, decimals versus gauge resolution, unit compatibility
 - Creating the ResultRecord through GDT's result path with basis `DIRECT_READING`, UEC-0 unless the gauge has an accepted uncertainty model
 - Voiding a reading with a reason (the original stays in the journal)
-- Principal rule: readings are entered by humans only
+- Principal rule: anybody may enter a reading, and the record names who it was (D-072)
 
 **Out** (and which node owns it instead):
 - Gauge register (`RPT.BALLOON.GAUGE`)
@@ -46,12 +46,12 @@ Lets an operator type in readings taken with hand gauges, for one part or for ea
 - **REQ-RPT.BALLOON.ENTRY-004** If a reading has more decimal places than the cited gauge's resolution supports in the entered unit, then the system shall warn the user and keep the value as entered.
 - **REQ-RPT.BALLOON.ENTRY-005** A reading shall carry uncertainty class UEC-0 unless the cited gauge links an uncertainty model accepted by `UNC.INST`.
 - **REQ-RPT.BALLOON.ENTRY-006** Typed reading values shall be parsed by a bounded decimal parser and treated as untrusted content; anything that is not a decimal number with an allowed unit shall be rejected with error `report.reading_invalid`.
-- **REQ-RPT.BALLOON.ENTRY-007** If the principal entering a reading is an agent, then the system shall refuse it with error `report.reading_by_agent_forbidden` [proposed reading of C5 and REQ-FID-021; to be confirmed].
+- **REQ-RPT.BALLOON.ENTRY-007** The reading shall name the principal that entered it with its kind, and shall never call a caller that is no person `human` (D-072).
 - **REQ-RPT.BALLOON.ENTRY-008** When the user voids a reading, the system shall record the reason and exclude the reading from reports and statistics, while keeping the original journal entry.
 
 ## Interfaces
 
-- **Offers:** `report.enter_reading@1` (W2, human only), `report.void_reading@1` (W2), `report.list_reading@1` (R0); type `ManualReading`.
+- **Offers:** `report.enter_reading@1` (W2), `report.void_reading@1` (W2), `report.list_reading@1` (R0); type `ManualReading`.
 - **Consumes:** gauge queries (`RPT.BALLOON.GAUGE`), characteristic and result creation (`GDT.CHAR`), decision rules (`UNC.DEC`), principal checks (`CORE.BUS`).
 
 ## Decomposition hints
@@ -60,7 +60,7 @@ PARSE (decimal and unit parsing), CHECK (gauge, calibration and resolution check
 
 ## Open questions
 
-- Resolved: CONSTITUTION §3 (D-031) now makes manual readings `human_only`. The children declare `report.enter_reading@1`, `report.void_reading@1` and `report.enter_series_reading@1` with `human_only: true`, so the bus refuses agent and script principals and MCP projects them as request-only; REQ-RPT.BALLOON.ENTRY-007 is met by that bus refusal.
+- Resolved by D-072 (decided 2026-12-22): manual readings are open to agents and scripts, for example for a gauge that a script reads. The operator in the record is `<kind>:<name>` of the principal.
 - Gauge records are owned by `UNC.INST.LIB` (agreed at review); `RPT.BALLOON.GAUGE` only references them.
 - Resolved: `GDT.CHAR.RECORD` has the `DIRECT_READING` variant of its DMT-row and duplicate-result rules (REQ-GDT.CHAR.RECORD-008 and -009).
 
