@@ -82,6 +82,7 @@ Comparison points (also called surface points or inspection points with toleranc
 ## Open questions
 
 - The boundary agreed at review is that SCAN owns comparison points and reports through GDT.CHAR; GDT.CHAR must accept a SCAN-owned definition payload through the QIF `Attributes` hook. Confirm when GDT.CHAR is expanded.
+- Blocked by contracts of other nodes (found 2026-12-22). AC-1 and AC-2 ask for `NONCONFORMS` and `CONFORMS` with uncertainty UEC-0, but `fid-kdec` and `GDT.CHAR.RECORD` refuse a side without an evaluated uncertainty (`invalid_decision{basis}`). REQ-006 and AC-4 ask for a ResultRecord without a value, but the builder requires one (`incomplete_result{value}`). A `POINTS` record also has to name a DMT row and an operator chain, which a comparison point does not have. GDT.CHAR.RECORD and UNC.DEC have to settle these, or this node's criteria have to change.
 
 ## Children
 

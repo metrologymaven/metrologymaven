@@ -9,6 +9,7 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
+built_in: [fid-scan-mesh, fid-scan-cmd]
 satisfies: [REQ-SCAN.MESHOP-001, REQ-SCAN.MESHOP-008]
 covers: [GOM.MSH.11, GOM.MSH.12, PW.PCL.04]
 depends_on: [SCAN.MESHOP.PROV, GEO.SEL, GEO.INDEX, GEO.DIST]
@@ -84,6 +85,7 @@ The geometry-driven selection tools scan-inspection users rely on to pick parts 
 ## Open questions
 
 - AC-2 thresholds depend on the fixture's fillet radius and noise; the fixture generator must publish the labelled set and the expected curvature band [unverified].
+- As built: a selection is an element of the scan project with its mesh and the digest that mesh had. Commands that work on vertices or on the points of a field take the vertices whose triangles are all selected. The curvature limits are decimal strings in 1/m, because the unit catalogue has no unit for them; the `up` vector of a camera does not change what is visible and is not a parameter.
 
 ## Children
 

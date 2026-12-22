@@ -227,7 +227,7 @@ pub(super) fn run(p: &Project, id: &str, a: &Args, q: Option<&dyn Queries>) -> R
     let handle = a.id("cloud")?;
     let cloud = p.cloud(handle)?;
     let c = &cloud.data;
-    let mask = p.selection(a, "selection", handle, "scan.cloud.stale_selection")?;
+    let mask = p.selection(a, "selection", handle, "scan.cloud.stale_selection", Rows::Points)?;
     let index;
     let q = if let Some(q) = q {
         q

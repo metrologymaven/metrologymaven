@@ -68,19 +68,22 @@ impl Project {
             return Err(Error::new("scan.not_replaceable"));
         }
         let mut commands = BTreeMap::new();
-        let mut edges = BTreeMap::<Uuid, BTreeSet<Uuid>>::new();
-        for key in self.elements.keys() {
-            edges.insert(*key, BTreeSet::new());
-        }
+        // Every input comes before what depends on it: first what no command made, then the outputs in
+        // journal order.
+        let made: BTreeSet<Uuid> = self.journal.iter().flat_map(|e| e.outputs.iter().map(|(o, _)| *o)).collect();
+        let mut edges: Vec<(Uuid, BTreeSet<Uuid>)> =
+            self.elements.keys().filter(|k| !made.contains(k)).map(|k| (*k, BTreeSet::new())).collect();
         for entry in &self.journal {
             if entry.command.to_string() == COMMAND {
                 continue;
             }
             for (out, _) in &entry.outputs {
                 let recorded = RecordedCommand { command: entry.command.to_string(), args: entry.params.clone() };
-                commands.insert(*out, recorded);
+                if commands.insert(*out, recorded).is_some() {
+                    continue; // The same derivation asked for again.
+                }
                 let inputs = entry.inputs.iter().map(|(i, _)| *i).filter(|i| self.elements.contains_key(i));
-                edges.insert(*out, inputs.collect());
+                edges.push((*out, inputs.collect()));
             }
         }
         let sets = edges

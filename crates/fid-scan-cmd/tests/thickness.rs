@@ -237,11 +237,11 @@ fn material_thickness_from_one_side() {
         let (mut p, points) = one_sided(lift);
         let made = cli(&mut p, &material(BOTTOM)).unwrap().0[0];
         let t = thickness(&p, made);
-        for k in 0..3 {
+        for (k, step) in STEPS.into_iter().enumerate() {
             let v: Vec<f64> =
                 (0..points.len()).filter(|&i| region(points[i][0]) == k).map(|i| t.value(i).unwrap()).collect();
             let mean = v.iter().sum::<f64>() / v.len() as f64;
-            assert!((mean - STEPS[k] - lift).abs() <= 6e-6, "{mean}");
+            assert!((mean - step - lift).abs() <= 6e-6, "{mean}");
         }
         assert!(t.provenance().alignment.is_some());
         assert_eq!(t.provenance().definition.id(), "thk.material.v1");

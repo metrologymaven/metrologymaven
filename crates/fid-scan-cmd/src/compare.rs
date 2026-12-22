@@ -124,12 +124,31 @@ fn bin(p: &Project, a: &Args, cancel: &dyn Fn() -> bool) -> Result<Pending> {
     let scalar = p.scalar(id).ok_or_else(|| Error::new("scan.cmp.field_not_found"))?;
     let bands = band::BandSet::new(a.numbers("bands").map_err(|_| Error::new("scan.cmp.bad_band_set"))?, None, None)
         .map_err(|e| Error::new(e.code()))?;
-    let selected = p.selection(a, "selection", scalar.source, "geo.selection.stale")?;
+    let selected = p.selection(a, "selection", scalar.source, "geo.selection.stale", Rows::Points)?;
     let binned =
         p.compare_surface_bin(id, scalar.digest, &bands, selected, cancel).map_err(|e| Error::new(e.code()))?;
     let bytes = binned.canonical_json().map_err(|e| Error::new(e.code()))?;
     let report = fid_canon::parse_with_limits(&bytes, bytes.len(), 8).map_err(|_| invalid())?;
     Ok(Pending { inputs: vec![], outputs: vec![], report })
+}
+/// The faces of a body that `mask` selects, or all of them, as a target for closest points.
+pub(super) fn face_set<'a>(
+    body: &'a fid_geo_cad::Body,
+    frame: FrameRef,
+    mask: Option<&[bool]>,
+) -> Result<FaceSetTarget<'a>> {
+    if mask.is_some_and(|m| m.len() != body.faces().len()) {
+        return Err(invalid());
+    }
+    let mut faces = Vec::new();
+    for (i, face) in body.faces().iter().enumerate() {
+        if mask.is_some_and(|m| !m[i]) {
+            continue;
+        }
+        let Some(EntityIx::Face(ix)) = body.lookup(face.id()) else { return Err(invalid()) };
+        faces.push(ix);
+    }
+    FaceSetTarget::new(body, frame, &faces).map_err(|_| invalid())
 }
 fn run_target<T>(
     p: &Project,
@@ -142,18 +161,7 @@ fn run_target<T>(
     let element = p.elements.get(&id).ok_or_else(invalid)?;
     match element {
         Element::Cad { body, frame } if !actual => {
-            if mask.is_some_and(|m| m.len() != body.faces().len()) {
-                return Err(invalid());
-            }
-            let mut faces = Vec::new();
-            for (i, face) in body.faces().iter().enumerate() {
-                if mask.is_some_and(|m| !m[i]) {
-                    continue;
-                }
-                let Some(EntityIx::Face(ix)) = body.lookup(face.id()) else { return Err(invalid()) };
-                faces.push(ix);
-            }
-            let target = FaceSetTarget::new(body, *frame, &faces).map_err(|_| invalid())?;
+            let target = face_set(body, *frame, mask)?;
             run(NominalRef::Cad(&target))
         }
         Element::Cloud(c) if actual => {
@@ -218,8 +226,8 @@ pub(super) fn surface_field(
     inputs.push(nominal);
     let element = p.elements.get(&actual).ok_or_else(invalid)?;
     let stale = "scan.cmp.stale_selection";
-    let selected = p.selection(a, "actual_selection", actual, stale)?;
-    let target_sel = p.selection(a, "nominal_selection", nominal, stale)?;
+    let selected = p.selection(a, "actual_selection", actual, stale, Rows::Points)?;
+    let target_sel = p.selection(a, "nominal_selection", nominal, stale, Rows::Faces)?;
     let block = NonZeroUsize::new(16384).ok_or_else(invalid)?;
     let points;
     let mut memory;

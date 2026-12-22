@@ -73,7 +73,14 @@ pub(super) fn run(p: &Project, id: &str, a: &Args) -> Result<Pending> {
     let handle = a.id("mesh")?;
     let view = p.mesh(handle)?;
     let input = view.verified(&view.digest())?;
-    let mask = p.selection(a, "selection", handle, "scan.mesh.stale_selection")?;
+    let mask = p.selection(
+        a,
+        "selection",
+        handle,
+        "scan.mesh.stale_selection",
+        // Noise is removed by component, the rest works on vertices.
+        if id == "mesh.remove_noise" { Rows::Faces } else { Rows::Points },
+    )?;
     let inputs = a.inputs(handle)?;
     let selection = mask.map(|s| {
         let mut bytes = view.digest().to_bytes().to_vec();
@@ -92,8 +99,9 @@ pub(super) fn run(p: &Project, id: &str, a: &Args) -> Result<Pending> {
             match (a.has("loop_id"), a.has("boundary_edge")) {
                 (true, false) => Which::Loop(a.int("loop_id")?),
                 (false, true) => {
-                    let selected =
-                        p.selection(a, "boundary_edge", handle, "scan.mesh.stale_selection")?.ok_or_else(invalid)?;
+                    let selected = p
+                        .selection(a, "boundary_edge", handle, "scan.mesh.stale_selection", Rows::Points)?
+                        .ok_or_else(invalid)?;
                     if selected.len() as u64 != view.mesh().vertex_count() {
                         return Err(invalid());
                     }

@@ -95,7 +95,7 @@ fn publish(source: Uuid, inputs: Vec<Uuid>, out: ThicknessFieldBuilder) -> Resul
 
 fn wall(p: &Project, a: &Args) -> Result<Pending> {
     let id = a.id("source")?;
-    let mask = p.selection(a, "selection", id, STALE)?;
+    let mask = p.selection(a, "selection", id, STALE, Rows::Points)?;
     let sphere = a.string("method") == Ok("sphere");
     let params = WallParams {
         max_angle: or(a, "max_angle", WallParams::DEFAULT_MAX_ANGLE)?,
@@ -146,8 +146,8 @@ fn wall(p: &Project, a: &Args) -> Result<Pending> {
 
 fn material(p: &Project, a: &Args, stream: Option<&mut dyn PointSource>) -> Result<Pending> {
     let (id, faces, alignment) = (a.id("source")?, a.id("opposite_faces")?, a.id("alignment")?);
-    let opposite = p.selections.get(&faces).ok_or_else(|| Error::new(STALE))?;
-    if !matches!(p.elements.get(&opposite.target), Some(Element::Cad { .. })) {
+    let (target, _, mask) = p.chosen(faces, Rows::Faces).ok_or_else(|| Error::new(STALE))?;
+    if !matches!(p.elements.get(&target), Some(Element::Cad { .. })) {
         return Err(Error::new("scan.thk.bad_source"));
     }
     let max_thickness = a.num("max_thickness")?;
@@ -155,7 +155,7 @@ fn material(p: &Project, a: &Args, stream: Option<&mut dyn PointSource>) -> Resu
     // The deviation of the measured points from the opposite faces is compare.surface_cad's own.
     let mut call = BTreeMap::from([
         ("actual".to_string(), text(&id.to_string())),
-        ("nominal".to_string(), text(&opposite.target.to_string())),
+        ("nominal".to_string(), text(&target.to_string())),
         ("nominal_selection".to_string(), text(&faces.to_string())),
         ("alignment".to_string(), text(&alignment.to_string())),
         ("method".to_string(), text(method)),
@@ -175,10 +175,10 @@ fn material(p: &Project, a: &Args, stream: Option<&mut dyn PointSource>) -> Resu
         }
     })?;
     let Some(Element::Field { field, .. }) = pending.outputs.first() else { return Err(bad()) };
-    let mut sources = vec![source(p, "source", id)?, source(p, "nominal", opposite.target)?];
-    sources.push(selected("opposite_faces", faces, &opposite.mask));
+    let mut sources = vec![source(p, "source", id)?, source(p, "nominal", target)?];
+    sources.push(selected("opposite_faces", faces, mask));
     if a.has("selection") {
-        if let Some(m) = p.selection(a, "selection", id, STALE)? {
+        if let Some(m) = p.selection(a, "selection", id, STALE, Rows::Points)? {
             sources.push(selected("selection", a.id("selection")?, m));
         }
     }
@@ -195,8 +195,8 @@ fn material(p: &Project, a: &Args, stream: Option<&mut dyn PointSource>) -> Resu
     let mut out = ThicknessFieldBuilder::new(field.len(), provenance);
     material_thickness(field, max_thickness, &mut out)?;
     let mut inputs = pending.inputs;
-    if !inputs.contains(&opposite.target) {
-        inputs.push(opposite.target);
+    if !inputs.contains(&target) {
+        inputs.push(target);
     }
     publish(id, inputs, out)
 }
@@ -226,11 +226,11 @@ fn statistics(p: &Project, a: &Args) -> Result<Pending> {
     // The first row is always the whole field.
     let mut rows = vec![region(CValue::Null, &stats(field, &limits, None)?)];
     for key in if a.has("regions") { a.ids("regions")? } else { Vec::new() } {
-        let s = p.selections.get(&key).ok_or_else(|| Error::new(STALE))?;
-        if s.target != *source || p.elements.get(source).is_none_or(|e| e.digest() != s.digest) {
+        let (target, digest, mask) = p.chosen(key, Rows::Points).ok_or_else(|| Error::new(STALE))?;
+        if target != *source || p.elements.get(source).is_none_or(|e| e.digest() != digest) {
             return Err(Error::new(STALE));
         }
-        rows.push(region(text(&key.to_string()), &stats(field, &limits, Some(&s.mask))?));
+        rows.push(region(text(&key.to_string()), &stats(field, &limits, Some(mask))?));
         if !inputs.contains(&key) {
             inputs.push(key);
         }

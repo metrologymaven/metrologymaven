@@ -110,7 +110,7 @@ pub fn quantity(key: &str, s: &str) -> Result<f64> {
     if let Ok(x) = s.parse::<f64>() {
         return Ok(x);
     }
-    if key == "max_angle" {
+    if matches!(key, "max_angle" | "max_dihedral") {
         for u in AngleUnit::ALL {
             if let Some(n) = s.strip_suffix(u.symbol()) {
                 return Ok(AuthoredQuantity::parse(n.trim(), Unit::Angle(u)).map_err(|_| bad())?.si());
@@ -138,6 +138,15 @@ pub fn quantity(key: &str, s: &str) -> Result<f64> {
             | "chordal_tolerance"
             | "max_thickness"
             | "epsilon"
+            | "separation"
+            | "point"
+            | "half_extents"
+            | "distance"
+            | "eye"
+            | "direction"
+            | "weld_tolerance"
+            | "at"
+            | "snap"
             | "corridor"
             | "min"
             | "max"
@@ -162,6 +171,10 @@ pub fn cli(spec: &Spec, flags: &[&str]) -> Result<CValue> {
             "no_sharp_edges" => Some("sharp_edges"),
             "propagate" => Some("mode"),
             "def" => Some("definition"),
+            "weld" => Some("weld_tolerance"),
+            // Only where the command has no parameter of the short name itself.
+            "seed" if spec.kind("seed").is_err() => Some("seed_triangle"),
+            "angle" => Some("max_dihedral"),
             _ => None,
         };
         if let Some(k) = alias {

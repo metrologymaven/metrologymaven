@@ -23,4 +23,5 @@ pub use quality::{mesh_quality, AngleStats, MeshQualityReport, QualityError, DEF
 
 pub mod edit;
 pub mod holes;
+pub mod select;
 pub mod smooth;

@@ -9,6 +9,7 @@ phase: P1b
 size: S
 owners: []
 claimed_by:
+built_in: [fid-scan-cmp, fid-scan-cmd]
 satisfies: [REQ-SCAN.CMP-011]
 covers: [GOM.SRF.09]
 depends_on: [SCAN.CMP.DEV, GEO.SEL]
@@ -75,7 +76,7 @@ Finds the largest positive and largest negative deviations in a field or a regio
 
 ## Open questions
 
-- None.
+- As built: in a deviation field the positive side takes only values above zero and the negative side only values below it. A thickness field has no sign, so there the two sides are the thickest and the thinnest places.
 
 ## Children
 

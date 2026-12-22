@@ -3,12 +3,15 @@
 mod args;
 mod cloud;
 mod compare;
+mod cut;
 pub use compare::SURFACE_BIN;
+mod label;
 mod mesh;
 mod poly;
 mod recompute;
 mod record;
 mod sect;
+mod select;
 mod thk;
 use args::{Args, Spec};
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue};
@@ -25,6 +28,7 @@ use fid_uuid::Uuid;
 pub use poly::reconstruct_chunks;
 pub use record::Record;
 pub use sect::Section;
+pub use select::{Region, Rows};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -55,6 +59,9 @@ fn specs() -> impl Iterator<Item = &'static Spec> {
         .chain(compare::SPECS)
         .chain(sect::SPECS)
         .chain(thk::SPECS)
+        .chain(label::SPECS)
+        .chain(cut::SPECS)
+        .chain(select::SPECS)
 }
 pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
     specs().map(Spec::definition).collect()
@@ -112,17 +119,35 @@ impl Cloud {
 
 #[derive(Clone, Debug)]
 pub enum Element {
-    Cad { body: Box<fid_geo_cad::Body>, frame: fid_geo_types::FrameRef },
-    Alignment { from: fid_geo_types::FrameRef, to: fid_geo_types::FrameRef, pose: fid_geo_frame::Rigid },
-    Field { actual: Uuid, field: Box<fid_scan_cmp::DeviationField> },
+    Cad {
+        body: Box<fid_geo_cad::Body>,
+        frame: fid_geo_types::FrameRef,
+    },
+    Alignment {
+        from: fid_geo_types::FrameRef,
+        to: fid_geo_types::FrameRef,
+        pose: fid_geo_frame::Rigid,
+    },
+    Field {
+        actual: Uuid,
+        field: Box<fid_scan_cmp::DeviationField>,
+    },
     Cloud(Box<Cloud>),
     Mesh(Box<fid_geo_types::Mesh>),
     DerivedMesh(Box<fid_scan_mesh::MeshOpOutput>),
     Section(Box<Section>),
-    SectionComparison { section: Uuid, comparison: Box<fid_scan_sect::whisk::SectionComparison> },
+    SectionComparison {
+        section: Uuid,
+        comparison: Box<fid_scan_sect::whisk::SectionComparison>,
+    },
     Slice(Box<fid_scan_sect::slice::SliceElement>),
-    Thickness { source: Uuid, field: Box<fid_scan_thk::ThicknessField> },
+    Thickness {
+        source: Uuid,
+        field: Box<fid_scan_thk::ThicknessField>,
+    },
     Record(Box<Record>),
+    /// A selection made by a command.
+    Region(Box<Region>),
 }
 impl Element {
     fn same_output(&self, output: &Self, digest: Digest) -> bool {
@@ -135,7 +160,8 @@ impl Element {
             (Self::Mesh(_), Self::Mesh(_))
             | (Self::Section(_), Self::Section(_))
             | (Self::Slice(_), Self::Slice(_))
-            | (Self::Record(_), Self::Record(_)) => true,
+            | (Self::Record(_), Self::Record(_))
+            | (Self::Region(_), Self::Region(_)) => true,
             (Self::Thickness { source: a, .. }, Self::Thickness { source: b, .. }) => a == b,
             (Self::SectionComparison { section: a, .. }, Self::SectionComparison { section: b, .. }) => a == b,
             _ => false,
@@ -156,6 +182,7 @@ impl Element {
             Self::Slice(s) => s.digest(),
             Self::Thickness { field, .. } => field.digest(),
             Self::Record(r) => r.digest(),
+            Self::Region(r) => r.identity(),
         }
     }
 }
@@ -195,15 +222,15 @@ impl Project {
             _ => Err(Error::new("scan.cloud.not_found")),
         }
     }
-    fn selection(&self, args: &Args, key: &str, id: Uuid, stale: &'static str) -> Result<Option<&[bool]>> {
+    fn selection(&self, args: &Args, key: &str, id: Uuid, stale: &'static str, rows: Rows) -> Result<Option<&[bool]>> {
         if !args.has(key) {
             return Ok(None);
         }
-        let s = self.selections.get(&args.id(key)?).ok_or_else(|| Error::new(stale))?;
-        if s.target != id || self.elements.get(&id).is_none_or(|v| v.digest() != s.digest) {
+        let (target, digest, mask) = self.chosen(args.id(key)?, rows).ok_or_else(|| Error::new(stale))?;
+        if target != id || self.elements.get(&id).is_none_or(|v| v.digest() != digest) {
             return Err(Error::new(stale));
         }
-        Ok(Some(&s.mask))
+        Ok(Some(mask))
     }
     pub fn invoke_cli(&mut self, group: &str, sub: &str, flags: &[&str]) -> Result<CValue> {
         let name = format!("{group}.{}", sub.replace('-', "_"));
@@ -239,8 +266,14 @@ impl Project {
             sect::run(self, spec.id, a, stream)
         } else if spec.id.starts_with("compare.thickness_") {
             thk::run(self, spec.id, a, stream)
+        } else if spec.id.starts_with("compare.extreme_") || spec.id.starts_with("compare.point_") {
+            label::run(self, spec.id, a)
         } else if spec.id.starts_with("compare.") {
             compare::run(self, spec.id, a, stream)
+        } else if cut::SPECS.iter().any(|s| s.id == spec.id) {
+            cut::run(self, spec.id, a)
+        } else if select::SPECS.iter().any(|s| s.id == spec.id) {
+            select::run(self, spec.id, a)
         } else if spec.id.starts_with("mesh.") {
             mesh::run(self, spec.id, a)
         } else {

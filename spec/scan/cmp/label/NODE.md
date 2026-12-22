@@ -78,6 +78,7 @@ Deviation labels (annotations) show the value of a deviation field or a comparis
 ## Open questions
 
 - VIZ.OVERLAY also lists `view.add_label`; proposed boundary: VIZ's label command places and styles the visual label for any element, and for deviation labels it references this element rather than reading values itself. Confirm when VIZ.OVERLAY is expanded.
+- Partly built (2026-12-22, `fid-scan-cmd` module `label`): labels on fields and extremes, AC-1 to AC-5. REQ-002 (a label on a comparison point) waits for `SCAN.CMP.CPT`, so the leaf is not marked built.
 
 ## Children
 

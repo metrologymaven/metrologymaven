@@ -32,8 +32,8 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-filter" = "kernel"
 "fid-scan-cmp" = "kernel"
 # Mesh quality report (SCAN.POLY.QUAL), mesh-operation contract (SCAN.MESHOP.PROV) and normal
-# inversion (SCAN.MESHOP.CUT.INVERT): KNP-1, only fid-geo-sel, fid-geo-types, fid-kci, fid-num
-# and fid-types.
+# inversion (SCAN.MESHOP.CUT.INVERT): KNP-1, only fid-geo-index (welding, SCAN.MESHOP.CUT.MERGE),
+# fid-geo-sel, fid-geo-types, fid-kci, fid-num and fid-types.
 "fid-scan-mesh" = "kernel"
 # Cloud polygonization (SCAN.POLY.SURF.PREP, FAN): KNP-1, only fid-fit (exact predicates),
 # fid-geo-index, fid-geo-types and fid-num.

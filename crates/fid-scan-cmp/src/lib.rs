@@ -68,6 +68,7 @@
 
 pub mod dev;
 pub mod error;
+pub mod extreme;
 pub mod field;
 mod number;
 

@@ -2879,6 +2879,7 @@ dependencies = [
 name = "fid-scan-mesh"
 version = "0.0.1"
 dependencies = [
+ "fid-geo-index",
  "fid-geo-sel",
  "fid-geo-types",
  "fid-kci",

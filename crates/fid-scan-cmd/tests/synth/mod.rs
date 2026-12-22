@@ -280,3 +280,80 @@ pub fn step_plate_body() -> Body {
     faces.push(vec![at(3., 0., 0.), at(3., 1., 0.), at(3., 1., c), at(3., 0., c)]);
     planar_body(&corners, &faces)
 }
+
+/// An icosahedron with radius `r` whose faces are halved `depth` times, every vertex on the sphere.
+pub fn icosphere(r: f64, depth: usize) -> Mesh {
+    let g = (1. + 5f64.sqrt()) / 2.;
+    let on = |v: [f64; 3]| {
+        let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        v.map(|x| r * x / l)
+    };
+    let mut points: Vec<[f64; 3]> = [
+        [-1., g, 0.],
+        [1., g, 0.],
+        [-1., -g, 0.],
+        [1., -g, 0.],
+        [0., -1., g],
+        [0., 1., g],
+        [0., -1., -g],
+        [0., 1., -g],
+        [g, 0., -1.],
+        [g, 0., 1.],
+        [-g, 0., -1.],
+        [-g, 0., 1.],
+    ]
+    .map(on)
+    .to_vec();
+    let mut faces: Vec<[u64; 3]> = vec![
+        [0, 11, 5],
+        [0, 5, 1],
+        [0, 1, 7],
+        [0, 7, 10],
+        [0, 10, 11],
+        [1, 5, 9],
+        [5, 11, 4],
+        [11, 10, 2],
+        [10, 7, 6],
+        [7, 1, 8],
+        [3, 9, 4],
+        [3, 4, 2],
+        [3, 2, 6],
+        [3, 6, 8],
+        [3, 8, 9],
+        [4, 9, 5],
+        [2, 4, 11],
+        [6, 2, 10],
+        [8, 6, 7],
+        [9, 8, 1],
+    ];
+    for _ in 0..depth {
+        let mut mid = std::collections::BTreeMap::new();
+        let mut half = |a: u64, b: u64, points: &mut Vec<[f64; 3]>| {
+            *mid.entry((a.min(b), a.max(b))).or_insert_with(|| {
+                let (p, q) = (points[a as usize], points[b as usize]);
+                points.push(on([p[0] + q[0], p[1] + q[1], p[2] + q[2]]));
+                points.len() as u64 - 1
+            })
+        };
+        faces = faces
+            .iter()
+            .flat_map(|&[a, b, c]| {
+                let (x, y, z) = (half(a, b, &mut points), half(b, c, &mut points), half(c, a, &mut points));
+                [[a, x, z], [x, b, y], [z, y, c], [x, y, z]]
+            })
+            .collect();
+    }
+    Mesh::from_points(FRAME, &points, &faces).unwrap()
+}
+
+pub fn area(m: &Mesh) -> f64 {
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    m.triangles()
+        .map(|t| {
+            let [a, b, c] = t.map(|i| m.vertex(i).unwrap());
+            let (u, v) = (sub(b, a), sub(c, a));
+            let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+            (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt() / 2.
+        })
+        .sum()
+}
