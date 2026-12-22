@@ -634,7 +634,7 @@ fn a_table_in_inch_does_not_become_one_in_mm() {
         let data = h.0.ok("stats.compute_dataset@1", &[("dataset", s(&set))]);
         let stored = |c: &CValue| {
             let name = text_at(c, &["char"]).unwrap().rsplit('/').next().unwrap().to_owned();
-            (name, text_at(c, &["entries", "0", "unit"]).unwrap())
+            (name, text_at(c, &["unit"]).unwrap())
         };
         let stored: Vec<_> = list(&data, &["chars"]).iter().map(stored).collect();
         assert_eq!(stored, [("B".into(), "mm".into()), ("D".into(), "mm".into())]);
