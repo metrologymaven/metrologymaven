@@ -532,8 +532,9 @@ fn rival(all: &[StartSummary<FitError>], best: u32, tolerances: &[f64]) -> Resul
 fn start(pts: &PointsView<'_>, seed: u64) -> Result<AxialStart, FitError> {
     let n = pts.xyz().len() / 3;
     if n > START_POINTS {
-        let every = n.div_ceil(START_POINTS);
-        let some: Vec<f64> = pts.xyz().chunks_exact(3).step_by(every).flatten().copied().collect();
+        let all = pts.xyz();
+        let ids = init::some_of(n, START_POINTS)?;
+        let some: Vec<f64> = ids.iter().flat_map(|i| all[3 * i..3 * i + 3].iter().copied()).collect();
         if let Ok(s) = init::torus_start(&PointsView::new(&some, None)?, seed) {
             return Ok(s);
         }

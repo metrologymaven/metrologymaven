@@ -6,20 +6,22 @@
 //! 1. **Checks.** The method is `ls`, the weights are uniform and there is no contract constraint; a given
 //!    focal length or axis is one of the [`ParabOptions`]. At least 7 points of rank 3. The fit runs on the
 //!    centred, scaled data.
-//! 2. **Starts.** For each of 16 directions, the three principal axes and the lattice of `KRN.LSQ.INIT`, a
-//!    linear fit of `z = c0 + c1 x + c2 y + c3 (x^2 + y^2)`; the one with the least sum of squares wins (a given
-//!    axis is the only one). `fid_solv::mstart` runs it with seeded tilts and shifts of it. Of more than
-//!    [`START_POINTS`] points an even stride of at most that many takes part, and all of them are fitted once
-//!    from the best outcome.
+//! 2. **Starts.** For each of [`DIRECTIONS`] directions over half the sphere a linear fit of
+//!    `z = c0 + c1 x + c2 y + c3 (x^2 + y^2)` to at most [`SCAN_POINTS`] points. The sum of squares over the
+//!    directions has several hollows, above all for a patch beside the vertex: the direction goes down in the best
+//!    [`BASINS`] of them, each is solved, and the best end is the start (a given axis is the only direction).
+//!    `fid_solv::mstart` runs it with seeded tilts and shifts of it. Of more than [`START_POINTS`] points at
+//!    most that many take part, one of each of so many runs, and all are fitted once from the best outcome.
 //! 3. **Model.** The axis `d = (A + a E1 + b E2) / n` and the vertex `V = P0 + u E1 + v E2 + w A` about a frame,
 //!    and `k = 1 / (4 f)`: the surface is `z = k rho^2`, with `z = (q - V) . d` and `rho` the distance from the
-//!    axis. `k` is 0 for a plane and passes through it without a jump, the focal length does not.
+//!    axis. `k` is 0 for a plane and passes through it without a jump, the focal length does not. The tilts `a` and
+//!    `b` turn the dish about its centre of curvature, so that they are not nearly a shift of a shallow one.
 //! 4. **Distance.** The nearest point of the surface is that of the meridian through the point, at the one
 //!    root `t >= 0` of `2 k^2 t^3 + (1 - 2 k z) t - rho`, which is convex there: Newton steps from above, at
 //!    most [`FOOT_STEPS`]. The residual is the distance from it, positive on the convex side.
 //! 5. **Solve.** `fid_solv::nlls` under `params.nlls`, again about the axis found until a round takes no step,
 //!    at most [`REPARAM_ROUNDS`] rounds. `local_optimum_only` when a start ends elsewhere, beyond the
-//!    tolerances of `KRN.LSQ.INIT`, with a root mean square of at most [`RIVAL`] times the least one.
+//!    tolerances of `KRN.LSQ.INIT`, or a hollow does, with a root mean square of at most [`RIVAL`] times the least one.
 //! 6. **Noise.** [`ParabFit::uncertainty`] has the noise of the points propagated through the linearised fit.
 //!    A relative standard uncertainty of the focal length above [`ParabOptions::focal_cond_limit`] is refused
 //!    (`ill_conditioned`, measure `focal_length`): the points could as well lie on a plane, or on a dish that
@@ -34,7 +36,7 @@
 use core::cmp::Ordering;
 
 use fid_kci::AlgorithmId;
-use fid_num::la::{lstsq, Mat};
+use fid_num::la::{lstsq, qr, solve_upper, Mat};
 use fid_num::{f, red, NumError};
 use fid_solv::mstart::{self, MultiStartError, StartError, StartOrigin, StartSpec, StartSummary};
 use fid_solv::nlls::{self, NllsConfig, NllsProblem, NllsResult};
@@ -54,6 +56,18 @@ pub const VERSION: (u32, u32, u32) = (1, 0, 0);
 pub const DEFAULT_SEED: u64 = 0;
 /// Most points of the multi-start, an even stride; more are fitted once, from its best outcome.
 pub const START_POINTS: usize = 4096;
+/// Most points of the search for the direction.
+pub const SCAN_POINTS: usize = 256;
+/// Directions over half the sphere that it starts from.
+pub const DIRECTIONS: usize = 300;
+/// Most of the hollows it finds that are solved.
+pub const BASINS: usize = 6;
+/// About the angle between two neighbouring ones, radians.
+const SPACING: f64 = 0.15;
+/// Most moves of a direction down its hollow; the solver goes on from there.
+const MOVES: usize = 60;
+/// `pi (3 - sqrt 5)`: the turn from one direction to the next.
+const GOLDEN_ANGLE: f64 = 2.399_963_229_728_653;
 /// Most solve rounds per start.
 pub const REPARAM_ROUNDS: usize = 8;
 /// Most Newton steps to a foot point.
@@ -264,7 +278,9 @@ struct Frame {
 
 impl Frame {
     /// Vertex, unit axis and the length of the axis before.
-    fn axis(&self, p: &[f64; NP]) -> Result<(V3, V3, f64), NumError> {
+    ///
+    /// A tilt turns the dish about the point that lies `pivot` along the axis from the vertex.
+    fn axis(&self, p: &[f64; NP], pivot: f64) -> Result<(V3, V3, f64), NumError> {
         let mut d = [0.0; 3];
         let mut c = [0.0; 3];
         for k in 0..3 {
@@ -275,13 +291,20 @@ impl Frame {
         if n.is_nan() || n <= 0.0 {
             return Err(dom("zero_direction"));
         }
-        Ok((c, d.map(|x| x / n), n))
+        let d = d.map(|x| x / n);
+        for k in 0..3 {
+            c[k] += pivot * (self.a[k] - d[k]);
+        }
+        Ok((c, d, n))
     }
 }
 
 struct Problem<'a> {
     q: &'a [f64],
     fr: Frame,
+    /// Where on the axis the tilts turn the dish ([`Frame::axis`]). About the centre of curvature a tilt hardly moves a
+    /// shallow dish, while about the vertex it does nearly what a shift does.
+    pivot: f64,
     layout: Layout,
 }
 
@@ -342,7 +365,7 @@ impl NllsProblem for Problem<'_> {
 
     fn eval(&self, x: &[f64], r: &mut [f64], j: &mut [f64]) -> Result<(), NumError> {
         let p = self.layout.scaled(x)?;
-        let (c, d, n) = self.fr.axis(&p)?;
+        let (c, d, n) = self.fr.axis(&p, self.pivot)?;
         let k = p[5];
         let shift = [self.fr.e1, self.fr.e2, self.fr.a];
         let mut along = [0.0; 3];
@@ -365,7 +388,7 @@ impl NllsProblem for Problem<'_> {
                     *o = -(nr * g) - nz * along[i];
                 }
                 if i < 2 {
-                    out[i] = g * (nz * rho - nr * z) / n;
+                    out[i] = g * (nz * rho + nr * (self.pivot - z)) / n;
                 }
             }
             out[5] = (t * t) / m;
@@ -389,11 +412,17 @@ struct Outcome {
 
 /// Step 5 for one start.
 fn rounds(q: &[f64], fr: Frame, layout: Layout, x: Vec<f64>, cfg: &NllsConfig) -> Result<Outcome, FitError> {
-    let (mut fr, mut x) = (fr, x);
+    let p = layout.scaled(&x)?;
+    let (mut c, mut d, _) = fr.axis(&p, 0.0)?;
+    let mut k = p[5];
     let mut iterations = 0usize;
     let mut done: Option<Outcome> = None;
     for _ in 0..REPARAM_ROUNDS {
-        let res = match nlls::solve(&Problem { q, fr, layout }, &x, cfg) {
+        let (e1, e2) = init::basis(d)?;
+        let fr = Frame { p0: c, a: d, e1, e2 };
+        let pivot = if k == 0.0 || layout.axis { 0.0 } else { 0.5 / k };
+        let x = layout.free([0.0, 0.0, 0.0, 0.0, 0.0, k]);
+        let res = match nlls::solve(&Problem { q, fr, pivot, layout }, &x, cfg) {
             Ok(r) => r,
             Err(e) => {
                 let numeric = matches!(e, nlls::SolverError::Numeric { .. } | nlls::SolverError::NonFinite { .. });
@@ -408,15 +437,13 @@ fn rounds(q: &[f64], fr: Frame, layout: Layout, x: Vec<f64>, cfg: &NllsConfig) -
         };
         iterations = iterations.saturating_add(res.iterations);
         let p = layout.scaled(&res.p)?;
-        let (c, d, _) = fr.axis(&p)?;
+        (c, d, _) = fr.axis(&p, pivot)?;
+        k = p[5];
         let stop = res.iterations == 0;
-        done = Some(Outcome { c, d, k: p[5], last: res, iterations });
+        done = Some(Outcome { c, d, k, last: res, iterations });
         if stop {
             break;
         }
-        let (e1, e2) = init::basis(d)?;
-        fr = Frame { p0: c, a: d, e1, e2 };
-        x = layout.free([0.0, 0.0, 0.0, 0.0, 0.0, p[5]]);
     }
     let mut out = done.ok_or(FitError::Num(dom("rounds")))?;
     out.iterations = iterations;
@@ -467,86 +494,166 @@ fn check(pts: &PointsView<'_>, params: &FitParams, options: &ParabOptions) -> Re
     options.validate()
 }
 
-/// The start in scaled units: the frame at the vertex, `k`, and the radius of the points about the axis.
-struct Start {
-    fr: Frame,
-    k: f64,
-    size: f64,
+/// At most `most` of the points ([`init::some_of`]).
+fn thinned(q: &[f64], most: usize) -> Result<Vec<f64>, FitError> {
+    let ids = init::some_of(q.len() / 3, most)?;
+    Ok(ids.iter().flat_map(|i| q[3 * i..3 * i + 3].iter().copied()).collect())
 }
 
-/// At most [`START_POINTS`] of the points, an even stride.
-fn thinned(q: &[f64]) -> Vec<f64> {
-    let every = (q.len() / 3).div_ceil(START_POINTS);
-    q.chunks_exact(3).step_by(every).flatten().copied().collect()
-}
-
-/// Step 2.
-fn start(c: &Centred, q: &[f64], axis: Option<V3>, k: Option<f64>) -> Result<Start, FitError> {
-    let dirs: Vec<V3> = match axis {
-        // Both signs with a given focal length: the dish opens to one of them.
-        Some(d) => vec![d, d.map(|x| -x)],
-        None => {
-            let shape = data_shape(c)?.axes;
-            let some = [shape[2], shape[1], shape[0]].into_iter().chain(init::lattice());
-            some.flat_map(|d| [d, d.map(|x| -x)]).collect()
+/// The bowl `z = c0 + c1 x + c2 y + k (x^2 + y^2)` along the direction `d` with the least squares of the heights,
+/// or of `c0`, `c1`, `c2` for a given `k`: its `(c0, c1, c2, k)`, with `d` turned round if `k` is negative, and the
+/// mean square distance of the points from it, to the first order. `None` where the points do not hold one.
+fn bowl(q: &[f64], d: V3, k: Option<f64>) -> Result<Option<Bowl>, FitError> {
+    let (e1, e2) = init::basis(d)?;
+    let n = q.len() / 3;
+    let dot = |p: &[f64], e: &V3| (p[0] * e[0] + p[1] * e[1]) + p[2] * e[2];
+    // The columns 1, x, y, x^2 + y^2 and the height. Many directions are tried, so this is plain arithmetic.
+    let mut cols = [(); 5].map(|()| Vec::with_capacity(n));
+    for p in q.chunks_exact(3) {
+        let (x, y) = (dot(p, &e1), dot(p, &e2));
+        let round = x * x + y * y;
+        for (c, v) in cols.iter_mut().zip([1.0, x, y, round, dot(p, &d) - k.map_or(0.0, |k| k * round)]) {
+            c.push(v);
         }
-    };
-    let mut best: Option<(f64, Start)> = None;
-    for d in dirs {
-        let (e1, e2) = init::basis(d)?;
-        let (mut rows, mut z) = (Vec::with_capacity(q.len() / 3), Vec::with_capacity(q.len() / 3));
-        for p in q.chunks_exact(3) {
-            let (x, y) = (red::dot(p, &e1)?, red::dot(p, &e2)?);
-            let bowl = x * x + y * y;
-            let h = red::dot(p, &d)?;
-            match k {
-                Some(k) => {
-                    rows.push(vec![1.0, x, y]);
-                    z.push(h - k * bowl);
-                }
-                None => {
-                    rows.push(vec![1.0, x, y, bowl]);
-                    z.push(h);
-                }
-            }
-        }
-        // Points on one line or one circle about this direction do not hold the bowl.
-        let Ok(s) = lstsq(&Mat::from_rows(&rows)?, &z, DEFAULT_RANK_TOL) else { continue };
-        let (c0, c1, c2, kf) = match *s.x.as_slice() {
-            [c0, c1, c2] => (c0, c1, c2, k.unwrap_or(0.0)),
-            [c0, c1, c2, c3] => (c0, c1, c2, c3),
-            _ => continue,
-        };
-        // Without a given focal length the opposite direction has the bowl with the other sign.
-        if kf.is_nan() || kf <= 0.0 {
-            continue;
-        }
-        // Heights overstate the distance from a steep surface.
-        let mut sum = Vec::with_capacity(z.len());
-        for (row, z) in rows.iter().zip(&z) {
-            let (x, y) = (row.get(1).copied().unwrap_or(0.0), row.get(2).copied().unwrap_or(0.0));
-            let mut h = [-*z, c0, c1 * x, c2 * y, 0.0];
-            if k.is_none() {
-                h[4] = kf * (x * x + y * y);
-            }
-            let slope = f::hypot(c1 + 2.0 * (kf * x), c2 + 2.0 * (kf * y))?;
-            sum.push(red::sum(&h)? / f::hypot(1.0, slope)?);
-        }
-        let cost = red::sum_sq(&sum)?;
-        if best.as_ref().is_some_and(|(least, _)| cost >= *least) {
-            continue;
-        }
-        let (u, v) = (-c1 / (2.0 * kf), -c2 / (2.0 * kf));
-        let w = c0 - kf * (u * u + v * v);
-        let p0 = [0, 1, 2].map(|i| (u * e1[i] + v * e2[i]) + w * d[i]);
-        if p0.iter().any(|x| !x.is_finite()) {
-            continue;
-        }
-        let size = q.chunks_exact(3).map(|p| Ok(place(p, p0, d)?.1)).collect::<Result<Vec<_>, NumError>>()?;
-        let size = red::norm2(&size)? / f::sqrt(size.len() as f64)?;
-        best = Some((cost, Start { fr: Frame { p0, a: d, e1, e2 }, k: kf, size }));
     }
-    best.map(|(_, s)| s).ok_or(FitError::IllConditioned { cond: None })
+    let [one, x, y, round, z] = &cols;
+    let free: &[&Vec<f64>] = if k.is_some() { &[one, x, y] } else { &[one, x, y, round] };
+    // Points on one line or one circle about this direction do not hold the bowl.
+    let Some(c) = least_squares(free, z)? else { return Ok(None) };
+    let (c0, c1, c2, kf) = (c[0], c[1], c[2], k.unwrap_or(c[3]));
+    if kf.is_nan() || kf == 0.0 {
+        return Ok(None);
+    }
+    // Heights overstate the distance from a steep surface.
+    let mut cost = 0.0;
+    for i in 0..n {
+        let (x, y) = (x[i], y[i]);
+        let bent = if k.is_none() { kf * round[i] } else { 0.0 };
+        let h = ((c0 + c1 * x) + (c2 * y + bent)) - z[i];
+        let (sx, sy) = (c1 + 2.0 * (kf * x), c2 + 2.0 * (kf * y));
+        cost += (h * h) / ((1.0 + sx * sx) + sy * sy);
+    }
+    let cost = cost / n as f64;
+    if !cost.is_finite() {
+        return Ok(None);
+    }
+    let (u, v) = (-c1 / (2.0 * kf), -c2 / (2.0 * kf));
+    let w = c0 - kf * (u * u + v * v);
+    let p0 = [0, 1, 2].map(|i| (u * e1[i] + v * e2[i]) + w * d[i]);
+    if p0.iter().any(|x| !x.is_finite()) {
+        return Ok(None);
+    }
+    // Without a given focal length the opposite direction has the bowl with the other sign.
+    let d = if kf < 0.0 { d.map(|x| -x) } else { d };
+    Ok(Some(Bowl { cost, d, p0, k: kf.abs() }))
+}
+
+/// The coefficients of at most four columns with the least squares of what is left of `z`, by the modified Gram-Schmidt
+/// process; `None` if a column is a sum of those before it but for a billionth.
+fn least_squares(cols: &[&Vec<f64>], z: &[f64]) -> Result<Option<[f64; 4]>, NumError> {
+    let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+    let mut q: Vec<Vec<f64>> = Vec::with_capacity(cols.len());
+    let mut r = [[0.0; 4]; 4];
+    let mut rest = z.to_vec();
+    let mut right = [0.0; 4];
+    for (j, c) in cols.iter().enumerate() {
+        let mut v = c.to_vec();
+        let whole = dot(&v, &v);
+        for (i, q) in q.iter().enumerate() {
+            r[i][j] = dot(q, &v);
+            v.iter_mut().zip(q).for_each(|(v, q)| *v -= r[i][j] * q);
+        }
+        let left = dot(&v, &v);
+        if left.is_nan() || left <= 1e-18 * whole {
+            return Ok(None);
+        }
+        let l = f::sqrt(left)?;
+        v.iter_mut().for_each(|v| *v /= l);
+        r[j][j] = l;
+        right[j] = dot(&v, &rest);
+        rest.iter_mut().zip(&v).for_each(|(z, v)| *z -= right[j] * v);
+        q.push(v);
+    }
+    let mut x = [0.0; 4];
+    for j in (0..cols.len()).rev() {
+        let known: f64 = (j + 1..cols.len()).map(|k| r[j][k] * x[k]).sum();
+        x[j] = (right[j] - known) / r[j][j];
+    }
+    Ok(Some(x))
+}
+
+struct Bowl {
+    cost: f64,
+    d: V3,
+    p0: V3,
+    k: f64,
+}
+
+/// Step 2: the bowls of the least cost over the directions, the best one first. Each is refined by moves of its
+/// direction, and those that end at one are one.
+fn bowls(q: &[f64], axis: Option<V3>, k: Option<f64>) -> Result<Vec<Bowl>, FitError> {
+    let mut out: Vec<Bowl> = Vec::new();
+    if let Some(d) = axis {
+        out.extend(bowl(q, d, k)?);
+        // With a given focal length the dish opens to one of the two sides.
+        if k.is_some() {
+            out.extend(bowl(q, d.map(|x| -x), k)?);
+        }
+        out.sort_by(|a, b| a.cost.total_cmp(&b.cost));
+        return Ok(out);
+    }
+    let few = thinned(q, SCAN_POINTS)?;
+    // Directions spread evenly over half the sphere, or over all of it where the two sides differ.
+    let count = if k.is_some() { 2 * DIRECTIONS } else { DIRECTIONS };
+    let mut all = Vec::with_capacity(count);
+    for i in 0..count {
+        let t = (i as f64 + 0.5) / DIRECTIONS as f64;
+        let z = 1.0 - t;
+        let a = i as f64 * GOLDEN_ANGLE;
+        let r = f::sqrt(1.0 - z * z)?;
+        all.extend(bowl(&few, [r * f::cos(a)?, r * f::sin(a)?, z], k)?);
+    }
+    all.sort_by(|a, b| a.cost.total_cmp(&b.cost));
+    for b in all {
+        if out.len() >= BASINS {
+            break;
+        }
+        // One that is beside a better one belongs to its hollow.
+        if out.iter().any(|o| near(o.d, b.d, 2.0 * SPACING)) {
+            continue;
+        }
+        let mut b = b;
+        let (mut step, mut moves) = (SPACING, 0);
+        while step > 1e-4 && moves < MOVES {
+            moves += 1;
+            let (e1, e2) = init::basis(b.d)?;
+            let mut better = None;
+            for (e, s) in [(e1, step), (e1, -step), (e2, step), (e2, -step)] {
+                let d = unit_direction([0, 1, 2].map(|i| b.d[i] + s * e[i]))?;
+                if let Some(n) = bowl(&few, d, k)? {
+                    let least = better.as_ref().map_or(b.cost, |m: &Bowl| m.cost);
+                    if n.cost < least {
+                        better = Some(n);
+                    }
+                }
+            }
+            match better {
+                Some(n) => b = n,
+                None => step *= 0.5,
+            }
+        }
+        if !out.iter().any(|o| near(o.d, b.d, 0.02)) {
+            out.push(b);
+        }
+    }
+    out.sort_by(|a, b| a.cost.total_cmp(&b.cost));
+    Ok(out)
+}
+
+/// Whether two directions are closer than the angle `a`, which is small.
+fn near(d: V3, e: V3, a: f64) -> bool {
+    let w = [d[0] - e[0], d[1] - e[1], d[2] - e[2]];
+    (w[0] * w[0] + w[1] * w[1]) + w[2] * w[2] < a * a
 }
 
 /// The relative standard uncertainty of the curvature of the bowl `z = c0 + c1 x + c2 y + c3 (x^2 + y^2)` over
@@ -601,11 +708,27 @@ pub fn fit_paraboloid(
     let k = options.focal.map(|x| map.forward_length(x)).transpose()?.map(|x| 0.25 / x);
     let axis = options.axis.map(unit_direction).transpose()?;
     let layout = Layout { axis: axis.is_some(), k };
-    let some = thinned(q);
-    let st = start(&c, &some, axis, k)?;
-    let fr = st.fr;
-    let size = map.inverse_length(st.size)?;
-    let primary = [0.0, 0.0, 0.0, 0.0, 0.0, map.inverse_length(0.25 / st.k)?];
+    let some = thinned(q, START_POINTS)?;
+    // Each hollow of the search is solved, and the starts are about the best end.
+    let mut hollows = Vec::new();
+    let found = bowls(&some, axis, k)?;
+    for b in &found {
+        let (e1, e2) = init::basis(b.d)?;
+        let x = layout.free([0.0, 0.0, 0.0, 0.0, 0.0, b.k]);
+        hollows.extend(rounds(&some, Frame { p0: b.p0, a: b.d, e1, e2 }, layout, x, &params.nlls).ok());
+    }
+    hollows.sort_by(|a, b| a.last.cost.total_cmp(&b.last.cost));
+    let (p0, a, near_k) = match (hollows.first(), found.first()) {
+        (Some(o), _) => (o.c, o.d, o.k),
+        (None, Some(b)) => (b.p0, b.d, b.k),
+        (None, None) => return Err(FitError::IllConditioned { cond: None }),
+    };
+    let (e1, e2) = init::basis(a)?;
+    let fr = Frame { p0, a, e1, e2 };
+    // The radius of the points about the axis.
+    let size = some.chunks_exact(3).map(|p| Ok(place(p, p0, a)?.1)).collect::<Result<Vec<_>, NumError>>()?;
+    let size = map.inverse_length(red::norm2(&size)? / f::sqrt(size.len() as f64)?)?;
+    let primary = [0.0, 0.0, 0.0, 0.0, 0.0, map.inverse_length(0.25 / near_k)?];
     let tilt = f::tan(core::f64::consts::PI / 12.0)?;
     let tol = init::AGREEMENT_TOL;
     // The axis of a shallow dish goes with its vertex, a focal length away.
@@ -684,7 +807,17 @@ pub fn fit_paraboloid(
     if f::total_cmp(result.stats.rms, (1.0 + CERT_MARGIN) * plane_rms)? != Ordering::Less {
         return Err(FitError::ImplausibleFit { rms: result.stats.rms, bound: plane_rms });
     }
-    let local_optimum_only = out.local_optimum_only && rival(&out.per_start, out.best_index, &spec.tolerances)?;
+    let mut local_optimum_only = out.local_optimum_only && rival(&out.per_start, out.best_index, &spec.tolerances)?;
+    // So does a hollow that ends elsewhere and nearly as well.
+    let at_best = comparable(&out.best, &fr, layout, &c)?;
+    for o in hollows.iter().filter(|o| o.last.cost <= RIVAL * RIVAL * out.best.last.cost) {
+        let other = match comparable(o, &fr, layout, &c) {
+            Ok(x) => x.iter().zip(&at_best).zip(&spec.tolerances).any(|((a, b), tol)| (a - b).abs() > *tol),
+            // Square to the best one's axis.
+            Err(_) => true,
+        };
+        local_optimum_only = local_optimum_only || other;
+    }
     let weak_axis = f::total_cmp(uncertainty.axis_rad, options.max_axis_u_rad)? == Ordering::Greater;
     let frame = AxisFrame { point: map.inverse(fr.p0)?, axis: fr.a, e1: fr.e1, e2: fr.e2 };
     Ok(ParabFit {
@@ -709,7 +842,7 @@ pub fn fit_paraboloid(
 /// The residuals and the Jacobian at an outcome, about its own axis.
 fn at(q: &[f64], layout: Layout, (c, d, k): (V3, V3, f64)) -> Result<(Vec<f64>, Vec<f64>), FitError> {
     let (e1, e2) = init::basis(d)?;
-    let prob = Problem { q, fr: Frame { p0: c, a: d, e1, e2 }, layout };
+    let prob = Problem { q, fr: Frame { p0: c, a: d, e1, e2 }, pivot: 0.0, layout };
     let (m, n) = (prob.n_resid(), prob.n_params());
     let (mut r, mut j) = (vec![0.0; m], vec![0.0; m * n]);
     prob.eval(&layout.free([0.0, 0.0, 0.0, 0.0, 0.0, k]), &mut r, &mut j)?;
@@ -750,6 +883,9 @@ fn failed(e: MultiStartError<FitError>) -> FitError {
     }
 }
 
+/// Rows of the Jacobian that are factored together.
+const QR_ROWS: usize = 250;
+
 /// Step 6: the inverse of `J^T J` at the paraboloid in its own frame.
 fn uncertainty(c: &Centred, layout: Layout, dish: (V3, V3, f64)) -> Result<ParabUncertainty, FitError> {
     let (r, j) = at(c.xyz(), layout, dish)?;
@@ -758,23 +894,44 @@ fn uncertainty(c: &Centred, layout: Layout, dish: (V3, V3, f64)) -> Result<Parab
         return Err(FitError::TooFewPoints { n: m, need: n + 1 });
     }
     let sigma = f::sqrt(red::sum_sq(&r)? / (m - n) as f64)?;
-    let cols: Vec<Vec<f64>> = (0..n).map(|k| j.iter().skip(k).step_by(n).copied().collect()).collect();
-    let mut rows = Vec::with_capacity(n);
-    for a in &cols {
-        rows.push(cols.iter().map(|b| red::dot(a, b)).collect::<Result<Vec<_>, _>>()?);
+    // `J = Q R`, so the inverse of `J^T J` has the squared lengths of the rows of `R^-1` on its diagonal. By columns
+    // of length 1, and not by `J^T J`, whose condition is the square of that of `J`.
+    let mut size = vec![0.0; n];
+    for (k, s) in size.iter_mut().enumerate() {
+        *s = red::norm2(&j.iter().skip(k).step_by(n).copied().collect::<Vec<_>>())?;
+        if s.is_nan() || *s <= 0.0 {
+            return Err(FitError::IllConditioned { cond: None });
+        }
     }
-    let gram = Mat::from_rows(&rows)?;
-    let mut u = Vec::with_capacity(n);
+    // Block by block: the factor of the rows so far stands above the next ones.
+    let mut rows: Vec<Vec<f64>> = Vec::with_capacity(QR_ROWS + n);
+    let mut factor = None;
+    let mut left = m;
+    for row in j.chunks_exact(n) {
+        rows.push(row.iter().zip(&size).map(|(x, s)| x / s).collect());
+        left -= 1;
+        if left == 0 || rows.len() >= QR_ROWS + n {
+            let r = qr(&Mat::from_rows(&rows)?, DEFAULT_RANK_TOL)?.r()?;
+            rows.clear();
+            for k in 0..r.rows() {
+                rows.push(r.row(k)?.to_vec());
+            }
+            factor = Some(r);
+        }
+    }
+    let factor = factor.ok_or(FitError::IllConditioned { cond: None })?;
+    let mut squares = vec![vec![0.0; n]; n];
     for k in 0..n {
         let mut e = vec![0.0; n];
-        if let Some(x) = e.get_mut(k) {
-            *x = 1.0;
+        e[k] = 1.0;
+        let x = solve_upper(&factor, &e, 1e-13).map_err(|_| FitError::IllConditioned { cond: None })?;
+        for (row, x) in squares.iter_mut().zip(x) {
+            row[k] = x;
         }
-        let s = lstsq(&gram, &e, DEFAULT_RANK_TOL)?;
-        match s.x.get(k) {
-            Some(x) if s.diag.rank == n && *x >= 0.0 => u.push(sigma * f::sqrt(*x)?),
-            _ => return Err(FitError::IllConditioned { cond: None }),
-        }
+    }
+    let mut u = Vec::with_capacity(n);
+    for (row, s) in squares.iter().zip(&size) {
+        u.push(sigma * (red::norm2(row)? / s));
     }
     let u = layout.full(&u, 0.0)?;
     let len = |x: f64| c.map().inverse_length(x);
@@ -859,8 +1016,9 @@ mod tests {
         let d = unit_direction([0.1, -0.2, 1.0]).unwrap();
         let (e1, e2) = init::basis(d).unwrap();
         let fr = Frame { p0: [0.1, 0.2, -0.1], a: d, e1, e2 };
-        for layout in [Layout { axis: false, k: None }, Layout { axis: true, k: Some(0.5) }] {
-            let p = Problem { q: &q, fr, layout };
+        let (all, some) = (Layout { axis: false, k: None }, Layout { axis: true, k: Some(0.5) });
+        for (layout, pivot) in [(all, 0.0), (all, 1.3), (all, -0.8), (some, 0.0)] {
+            let p = Problem { q: &q, fr, pivot, layout };
             let n = p.n_params();
             let x = layout.free([0.05, -0.03, 0.02, 0.04, -0.06, 0.45]);
             let eval = |x: &[f64]| {

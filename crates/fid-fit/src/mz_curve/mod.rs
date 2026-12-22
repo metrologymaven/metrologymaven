@@ -326,7 +326,7 @@ impl NllsProblem for Squares<'_> {
 /// Step 3 for points `q`: shifts and angles, from the shift `given` of the nominal as it is, the first
 /// place first, and how many of the places that are good enough are left out.
 fn starts(q: &[V2], curve: &Curve, given: V2, params: &FitParams) -> Result<(Vec<[f64; 3]>, u32), FitError> {
-    let some: Vec<V2> = q.iter().step_by(q.len().div_ceil(START_POINTS)).copied().collect();
+    let some: Vec<V2> = crate::init::some_of(q.len(), START_POINTS)?.iter().map(|i| q[*i]).collect();
     let coarse = nlls::NllsConfig { max_iter: 30, ..params.nlls };
     let problem = Squares { q: &some, curve };
     let mut all: Vec<(f64, [f64; 3])> = Vec::new();

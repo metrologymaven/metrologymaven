@@ -194,6 +194,92 @@ fn parts_of_dishes() {
     assert!(good >= 57, "{good} {marked}");
 }
 
+/// Turned as a whole by the unit quaternion along four numbers, and the direction of the z axis then.
+fn turned(p: &[f64], q: [f64; 4]) -> (Vec<f64>, V3) {
+    let n = q.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let [w, x, y, z] = q.map(|x| x / n);
+    let m = [
+        [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - z * w), 2.0 * (x * z + y * w)],
+        [2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * w)],
+        [2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x * x + y * y)],
+    ];
+    let to = |p: &[f64]| m.map(|r| (r[0] * p[0] + r[1] * p[1]) + r[2] * p[2]);
+    (p.chunks_exact(3).flat_map(to).collect(), to(&[0.0, 0.0, 1.0]))
+}
+
+/// Parts far beside the vertex, where the best bowl over the plane of the points is another dish. In every direction the
+/// planted dish is found, or a mark says that it may not be: never another one without a mark.
+#[test]
+fn patches_far_from_the_vertex() {
+    let mut u = random(4711);
+    let noise = 2e-5;
+    let (mut good, mut all) = (0, 0);
+    for (centre, radius) in [(0.5, 0.2), (1.0, 0.5), (2.0, 0.5), (3.0, 1.0), (4.2, 0.5), (4.2, 1.0), (4.2, 1.5)] {
+        for k in 0..6 {
+            let p: Vec<f64> = (0..200)
+                .flat_map(|_| {
+                    let (a, r) = (TAU * u(), radius * u().sqrt());
+                    let (x, y) = (centre + r * a.cos(), r * a.sin());
+                    let (z, e) = ((x * x + y * y) / 4.0, noise * (2.0 * u() - 1.0));
+                    // Off the surface along its normal.
+                    let l = (1.0 + (x * x + y * y) / 4.0).sqrt();
+                    [x - e * x / (2.0 * l), y - e * y / (2.0 * l), z + e / l]
+                })
+                .collect();
+            let (p, d) = turned(&p, std::array::from_fn(|_| 2.0 * u() - 1.0));
+            let m = run(&p, &ParabOptions::default(), k).unwrap_or_else(|e| panic!("{centre} {radius} {k}: {e}"));
+            all += 1;
+            if m.local_optimum_only || m.weak_axis {
+                continue;
+            }
+            let (along, across) = split(m.axis, &d);
+            assert!(along > 0.0 && across < 5.0 * m.uncertainty.axis_rad, "{centre} {radius} {k}: {across}");
+            assert!(m.result.stats.rms < 0.7 * noise, "{centre} {radius} {k}: {}", m.result.stats.rms);
+            assert!((m.focal - 1.0).abs() < 5.0 * m.uncertainty.focal_rel.unwrap(), "{centre} {radius} {k}");
+            good += 1;
+        }
+    }
+    assert!(good >= all - 2, "{good} of {all}");
+}
+
+/// Dishes with focal lengths of up to 15 diameters: with a free and a given axis and focal length.
+#[test]
+fn shallow_dishes() {
+    let mut u = random(99);
+    for k in [1.0, 2.5, 5.0, 8.0, 15.0] {
+        for noise in [1e-7, 1e-6] {
+            let p = points(400, k, (0.0, 0.5), 1.0, 0.0, noise, &mut u);
+            let (p, d) = turned(&p, std::array::from_fn(|_| 2.0 * u() - 1.0));
+            for (focal, axis) in [(None, None), (None, Some(d)), (Some(k), None)] {
+                let options = ParabOptions { focal, axis, ..Default::default() };
+                let m = run(&p, &options, 1).unwrap_or_else(|e| panic!("{k} {noise} {focal:?} {axis:?}: {e}"));
+                assert!(!m.local_optimum_only && m.result.stats.rms < 0.7 * noise, "{k} {noise}");
+                assert!(m.weak_axis == (m.uncertainty.axis_rad > 5e-3));
+                assert!((m.focal / k - 1.0).abs() <= 5.0 * m.uncertainty.focal_rel.unwrap_or(0.0), "{k} {noise}");
+                assert!(split(m.axis, &d).1 <= 5.0 * m.uncertainty.axis_rad + 1e-15, "{k} {noise}");
+            }
+        }
+    }
+}
+
+/// Channels that take turns, as many as there are points in the stride of an even choice: all of them are seen.
+#[test]
+fn scan_lines_that_take_turns() {
+    let mut u = random(8);
+    for (n, channels) in [(4096, 32), (40_960, 10), (65_536, 16)] {
+        let p: Vec<f64> = (0..n)
+            .flat_map(|i| {
+                let y = (f64::from(i % channels) + 0.5) / f64::from(channels) - 0.5;
+                let x = f64::from(i) / f64::from(n) - 0.5;
+                [x, y, (x * x + y * y) / 2.0 + 1e-5 * (2.0 * u() - 1.0)]
+            })
+            .collect();
+        let m = run(&p, &ParabOptions::default(), 1).unwrap();
+        assert!(!m.local_optimum_only && !m.weak_axis && (m.focal - 0.5).abs() < 1e-5, "{channels}: {}", m.focal);
+        assert!(m.result.stats.rms < 6.5e-6, "{channels}: {}", m.result.stats.rms);
+    }
+}
+
 /// More points than the starts take: the result is that of all of them, which the gradient shows.
 #[test]
 fn many_points_are_all_fitted() {
@@ -262,7 +348,7 @@ fn card_row_and_bits() {
         assert!(matches!(r.feature, FittedFeature::Paraboloid { .. }));
         h.update(&encode(&r).unwrap());
     }
-    assert_eq!(h.finish(), "sha256:8d851131bc2e15d912b5a82de7c67e9aee22e347defb36610aa359cee9f36159");
+    assert_eq!(h.finish(), "sha256:0645df5c5f8b921c8fe46c74f48f1a7e4ef932ca54796d9db7d4b06f1c7d19c9");
 }
 
 /// `cargo test --release -p fid-fit --test ls_parab -- --ignored --nocapture`

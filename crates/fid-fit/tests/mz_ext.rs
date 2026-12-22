@@ -715,7 +715,7 @@ const PINS: [&str; 4] = [
     "sha256:895c0e8c78b7610f479c022a1d8d1b2f8f743067f8fc70ad6026a3c3e7ac4b10",
     "sha256:3c1c499636b44f176e788bc1bf6c08ac1d7cf651dac7977e0651c748cdbca309",
     "sha256:fa5f6a6b26def8c9d4169599cc804f7dced6dd32039efb2736ef30794787f84d",
-    "sha256:7486d6680f84752fbaab51fc43daa35e9306dc064158911abb7df2a821071421",
+    "sha256:8d7f77bd891d6d6cdbf9056b5593441e057da6ca48722de4fd78cdb8399484c6",
 ];
 
 /// `cargo test --release -p fid-fit --test mz_ext -- --ignored --nocapture`

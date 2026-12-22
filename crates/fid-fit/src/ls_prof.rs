@@ -18,7 +18,7 @@
 //!    on an assignment which is not the nearest one. The leaves name such an alternation with at most
 //!    20 rounds; this minimises the objective of their first requirement itself.
 //! 3. **Start.** For [`SWEEP`] directions over the range of the shape's symmetry the bounding box of at
-//!    most [`START_POINTS`] points (an even stride) gives a shape, and the one with the least sum of
+//!    most [`START_POINTS`] points (one of each of so many runs) gives a shape, and the one with the least sum of
 //!    squares wins, ties by order; twice more about the winner, each time over two steps of the round
 //!    before. The leaves name the principal axes, which a square does not have. A free corner radius
 //!    starts from the best of [`CORNERS`] fractions of the shorter half side.
@@ -251,7 +251,8 @@ impl NllsProblem for Model<'_> {
 
 /// Rule 3.
 fn start(q: &[f64], kind: Kind) -> Result<Shape, FitError> {
-    let some: Vec<V2> = uv(q).step_by((q.len() / 3).div_ceil(START_POINTS)).collect();
+    let all: Vec<V2> = uv(q).collect();
+    let some: Vec<V2> = crate::init::some_of(all.len(), START_POINTS)?.iter().map(|i| all[*i]).collect();
     let cost = |s: Shape| -> Result<f64, NumError> {
         let t = Turned::new(s)?;
         let mut d = Vec::with_capacity(some.len());
