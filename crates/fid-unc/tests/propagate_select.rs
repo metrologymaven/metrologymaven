@@ -7,6 +7,7 @@ mod common;
 
 use common::*;
 use fid_canon::{to_canonical_bytes, CValue};
+use fid_kunc::contrib::product::{Power, ProductParams};
 use fid_kunc::dist::{Distribution, Quantity, UnitCode};
 use fid_kunc::model::{CorrelationGroup, InputSourceKind};
 use fid_kunc::{EvidenceClass, Method, PrincipalKind, SourceKind, UncertaintyStatement};
@@ -431,4 +432,28 @@ fn what_is_propagated_linearly_passes_the_comparison() {
         texts(&auto(&World::new(parts, &["a"])), "why")
     };
     assert!(of(0.95).is_empty());
+}
+
+/// UNC.MODEL.CONTRIB.PROD AC-5: `y = a b` has the variance `(a u_b)^2 + (b u_a)^2 + (u_a u_b)^2`. With small relative
+/// uncertainties the last part is nothing and a straight line is good enough; with 20 % each it is not.
+#[test]
+fn a_product_is_linear_only_if_the_uncertainties_are_small() {
+    for (relative, method) in [(1e-4, Method::Lpu), (0.2, Method::Mcm)] {
+        let (ua, ub) = (V * relative, relative);
+        let one = |value| Quantity { value, unit: UnitCode::One };
+        let b = Distribution::normal(one(1.0), one(ub)).unwrap();
+        let mut parts = budget(&[("a", "length", normal(V, ua, M)), ("b", "ratio", b)]);
+        let term = |port: &str, unit| Power { port: port.into(), unit, power: 1 };
+        let params = ProductParams::new(1.0, vec![term("a", M), term("b", UnitCode::One)], M).unwrap();
+        let (id, version) = fid_kunc::contrib::product::ALGORITHM_ID.split_once('@').unwrap();
+        let op = &mut parts.operators[0];
+        (op.algorithm_id, op.algorithm_version, op.params) = (id.into(), version.into(), params.to_json());
+        let got = auto(&World::new(parts, &["a"]));
+        let made = statement(&got);
+        assert_eq!(made.method(), Some(method), "{relative}");
+        assert_eq!(number(&got, "y"), V);
+        let want = V * relative * (2.0 + relative * relative).sqrt();
+        let u = made.u_std().unwrap();
+        assert!((u - want).abs() < if method == Method::Lpu { 1e-8 } else { 1e-2 } * want, "{u} {want}");
+    }
 }

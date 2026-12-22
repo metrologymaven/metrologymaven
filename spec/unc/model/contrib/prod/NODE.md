@@ -9,6 +9,7 @@ phase: P1a
 size: S
 owners: []
 claimed_by:
+built_in: [fid-kunc]
 satisfies: [REQ-UNC.MODEL.CONTRIB-002]
 covers: []
 depends_on: [UNC.MODEL.GRAPH, UNC.PROP.LPU.TAN, KRN.NUM]

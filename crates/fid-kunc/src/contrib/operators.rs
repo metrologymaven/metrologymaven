@@ -8,7 +8,7 @@
 
 use fid_kci::{AlgorithmFailure, AlgorithmId, CardError, InputArity, KernelAlgorithm, KernelError};
 
-use super::{linear, stylus, thermal};
+use super::{linear, product, stylus, thermal};
 use crate::dist::UnitCode;
 use crate::model::OperatorNode;
 use crate::prop::lpu::tan::{TanError, TangentTable};
@@ -21,6 +21,8 @@ pub const TABLE: &str = "unc-operators@1";
 pub enum Operator {
     /// `unc.op.linear@1.0.0`.
     Linear,
+    /// `unc.op.product@1.0.0`.
+    Product,
     /// `unc.contrib.stylus_radius@1.0.0`.
     StylusRadius,
     /// `unc.contrib.thermal@1.0.0`.
@@ -38,12 +40,13 @@ pub struct Traits {
 
 impl Operator {
     /// All, by ID.
-    pub const ALL: [Operator; 3] = [Operator::StylusRadius, Operator::Thermal, Operator::Linear];
+    pub const ALL: [Operator; 4] = [Operator::StylusRadius, Operator::Thermal, Operator::Linear, Operator::Product];
 
     /// The algorithm ID.
     pub const fn id(self) -> &'static str {
         match self {
             Operator::Linear => linear::ALGORITHM_ID,
+            Operator::Product => product::ALGORITHM_ID,
             Operator::StylusRadius => stylus::ALGORITHM_ID,
             Operator::Thermal => thermal::ALGORITHM_ID,
         }
@@ -57,7 +60,7 @@ impl Operator {
     /// The parameter that is the size it is made for, if it holds one.
     pub const fn size_parameter(self) -> Option<&'static str> {
         match self {
-            Operator::Linear | Operator::StylusRadius => None,
+            Operator::Linear | Operator::Product | Operator::StylusRadius => None,
             Operator::Thermal => Some("length"),
         }
     }
@@ -70,6 +73,9 @@ impl Operator {
             // input with a mean that nobody measured corrects the value. That is seen at the value of the
             // whole model and not here (`fid_kunc::Mark::ValueDiffers`).
             Operator::Linear => Traits { holds_size: false, corrects_value: false },
+            // Its factor has no unit, so it is no size. A product corrects the value like a sum does, and that
+            // is seen at the same place.
+            Operator::Product => Traits { holds_size: false, corrects_value: false },
             // The deviation of the tip radius has the expectation zero. It adds uncertainty and no correction.
             Operator::StylusRadius => Traits { holds_size: false, corrects_value: false },
             // The length is a parameter, and away from 20 degrees C the deviation is not zero.
@@ -95,6 +101,7 @@ pub fn ports_fit(op: &OperatorNode) -> bool {
     };
     match known {
         Operator::Linear => linear::LinearParams::from_json(&op.params).is_ok_and(|p| p.check_ports(op)),
+        Operator::Product => product::ProductParams::from_json(&op.params).is_ok_and(|p| p.check_ports(op)),
         Operator::StylusRadius => named(&[(stylus::INPUT_PORT, UnitCode::Metre)], stylus::OUTPUT_PORT),
         Operator::Thermal => {
             let ports = thermal::INPUT_PORTS;
@@ -111,6 +118,7 @@ pub fn tangents() -> Result<TangentTable, TanError> {
     table.register(Box::new(stylus::StylusTangent::new().map_err(bad)?))?;
     table.register(Box::new(thermal::ThermalTangent::new().map_err(bad)?))?;
     table.register(Box::new(linear::LinearTangent::new().map_err(bad)?))?;
+    table.register(Box::new(product::ProductTangent::new().map_err(bad)?))?;
     Ok(table)
 }
 
@@ -131,6 +139,7 @@ impl OperatorAlgorithm {
         let failed = |code| KernelError::Algorithm(AlgorithmFailure { code });
         match self.operator {
             Operator::Linear => linear::value(&self.linear(params)?, x).map_err(|e| failed(e.code())),
+            Operator::Product => product::value(&self.product(params)?, x).map_err(|e| failed(e.code())),
             Operator::StylusRadius => {
                 let [dr] = x else { return Err(failed("input_count")) };
                 stylus::size_deviation(&self.stylus(params)?, *dr).map_err(|e| failed(stylus_code(&e)))
@@ -144,6 +153,13 @@ impl OperatorAlgorithm {
 
     fn linear(&self, params: &[u8]) -> Result<linear::LinearParams, KernelError> {
         let p = linear::LinearParams::from_canonical(params)
+            .map_err(|e| KernelError::InvalidParams { reason: e.code() })?;
+        same(params, p.canonical_bytes().ok())?;
+        Ok(p)
+    }
+
+    fn product(&self, params: &[u8]) -> Result<product::ProductParams, KernelError> {
+        let p = product::ProductParams::from_canonical(params)
             .map_err(|e| KernelError::InvalidParams { reason: e.code() })?;
         same(params, p.canonical_bytes().ok())?;
         Ok(p)
@@ -200,6 +216,7 @@ impl KernelAlgorithm for OperatorAlgorithm {
         match self.operator {
             // `between` refuses only an empty range. An arity that the card does not have is refused by the table.
             Operator::Linear => InputArity::between(1, linear::MAX_TERMS as u32).unwrap_or(InputArity::exactly(1)),
+            Operator::Product => InputArity::between(1, product::MAX_TERMS as u32).unwrap_or(InputArity::exactly(1)),
             Operator::StylusRadius => InputArity::exactly(1),
             Operator::Thermal => InputArity::between(2, 4).unwrap_or(InputArity::exactly(2)),
         }
@@ -208,6 +225,7 @@ impl KernelAlgorithm for OperatorAlgorithm {
     fn validate(&self, params: &[u8]) -> Result<(), KernelError> {
         match self.operator {
             Operator::Linear => self.linear(params).map(drop),
+            Operator::Product => self.product(params).map(drop),
             Operator::StylusRadius => self.stylus(params).map(drop),
             Operator::Thermal => self.thermal(params).map(drop),
         }

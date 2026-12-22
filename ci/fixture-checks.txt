@@ -471,6 +471,7 @@ python fixtures/unc/mcm/intvl/make_fixtures.py --check
 python fixtures/unc/mcm/samp/make_fixtures.py --check
 python fixtures/unc/model/contrib/make_fixtures.py --check
 python fixtures/unc/model/contrib/make_linear_cases.py --check
+python fixtures/unc/model/contrib/make_product_cases.py --check
 python fixtures/unc/model/contrib/make_stylus_cases.py --check
 python fixtures/unc/model/contrib/make_therm_cases.py --check
 python fixtures/unc/model/graph/make_check_fixtures.py --check
