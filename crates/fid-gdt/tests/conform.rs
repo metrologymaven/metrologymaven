@@ -560,3 +560,18 @@ fn a_taper_is_no_roundness() {
     assert_eq!(of(tube(40.0)), Verdict::Nonconforms);
     assert_eq!(of(Tube { length: None, waves: 5 }), Verdict::Open);
 }
+
+/// The fit of a cylinder proves its zone to be the narrowest within 1 %. A part whose limit is in that
+/// 1 % may be good.
+#[test]
+fn a_zone_of_a_cylinder_can_be_narrower_by_one_percent() {
+    let oval = rings(&WHOLE, 24, |a: f64, _| 10.0 + 0.0495 * (2.0 * a).cos()).concat();
+    // Its narrowest zone is 0.099 mm wide, and the fit may say 0.1 mm.
+    let p = conform::cylindricity(&oval, AXIS, tube(30.0), 0.0999 * MM, Reference::Least);
+    for (tolerance, outcome) in [(0.0995, Verdict::Open), (0.0991, Verdict::Open), (0.0980, Verdict::Nonconforms)] {
+        assert_eq!(verdict(&p, (None, Some(tolerance)), 0.0002, true).0, outcome, "{tolerance}");
+    }
+    // The answer says why there is none.
+    let near = judged(&p, (None, Some(0.0995)), 0.0002, true, Some(0.0001));
+    assert_eq!(near, (Verdict::Open, vec!["narrowest_zone_not_proven"]));
+}

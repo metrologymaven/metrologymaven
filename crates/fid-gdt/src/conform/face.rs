@@ -598,6 +598,7 @@ pub(super) fn empty(zone: bool, value: f64, points: usize) -> Proof {
         whole: None,
         places: (None, None),
         missing: Vec::new(),
+        loose: 0.0,
         beyond: 0.0,
         others: Vec::new(),
         one_setup: false,

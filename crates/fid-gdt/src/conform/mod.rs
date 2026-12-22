@@ -30,7 +30,7 @@ mod face;
 mod round;
 
 pub use face::{between, flatness, orientation, Face, Orientation};
-pub use round::{cylindricity, diameter, roundness, Reference, Tube};
+pub use round::{cylindricity, diameter, roundness, Reference, Tube, CYLINDER_GAP};
 
 use fid_canon::CValue;
 
@@ -122,6 +122,8 @@ pub struct Proof {
     others: Vec<(String, (Lin, Lin))>,
     /// Somebody stated that all of the points are from one setup ([`Proof::from_one_setup`]).
     one_setup: bool,
+    /// By which part of itself a zone can be wider than the narrowest, for all that the fit proves.
+    loose: f64,
     /// How far the points reach beyond the stated size.
     beyond: f64,
     /// The greatest distance of a point of the feature from the surface of its datum.
@@ -324,6 +326,18 @@ fn cause(
             "The value over the whole surface could not be worked out.",
             "Measure more of the feature.",
         );
+    }
+    // Between what the fit found and what it proves there is no answer in either direction.
+    let narrowest = proof.value * (1.0 - proof.loose);
+    let over = |v: f64| q.limits.1.is_some_and(|h| v - q.error() > h);
+    if over(proof.value) && !over(narrowest) {
+        let text = format!(
+            "The zone that was found is {} mm wide, and that is over the limit. But the fit proves only that no zone is narrower than {} mm, so the part may still be good.",
+            mm(proof.value),
+            mm(narrowest)
+        );
+        let next = "The value is too close to the limit for this calculation. Measure once more with more points; if that does not move it away from the limit, use a gauge or another way to check the part.";
+        return Gap::of("narrowest_zone_not_proven", text, next);
     }
     let best = helps(proof, (low, high), q, spare, accept);
     if [proof.value, low.at, high.at].iter().all(|v| within(*v)) {

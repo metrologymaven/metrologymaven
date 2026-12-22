@@ -710,10 +710,7 @@ impl Bore {
         let mut out = None;
         // The distance from an axis is not quite linear in where it is.
         for _ in 0..3 {
-            let row = |a: f64, z: f64| {
-                let (c, s) = (a.cos(), a.sin());
-                (self.from(&axis, self.point(a, z, 0.0)), vec![c, s, z * c, z * s])
-            };
+            let row = |a: f64, z: f64| self.row(&axis, self.point(a, z, 0.0));
             let start = [(0.0, -1.0), (2.2, -1.0), (4.1, -0.9), (1.0, 1.0), (3.2, 1.0), (5.3, 0.9)];
             let found = zone(start.map(|(a, z)| row(a, z)).to_vec(), &|x| {
                 let of = |sign: f64| {
@@ -785,15 +782,23 @@ impl Bore {
 
     /// The axis from the points: by least squares, or the one with the narrowest zone. With the least and
     /// the greatest distance of a point, and whether no other axis has a narrower zone.
+    /// The same, and what it falls by for each number of the axis. With the slope at the axis of the
+    /// part in its place, a flat ring gets a zone that is some um wider than the narrowest.
+    fn row(&self, axis: &[f64], p: V3) -> Row {
+        let o = [axis[0] * 1e-3, axis[1] * 1e-3, 0.0];
+        let w = [axis[2] * 1e-3, axis[3] * 1e-3, self.length / 2.0];
+        let (e, q) = (unit(w), [p[0] - o[0], p[1] - o[1], p[2]]);
+        let t = dot(q, e);
+        let n = unit([q[0] - t * e[0], q[1] - t * e[1], q[2] - t * e[2]]);
+        let high = t / dot(w, w).sqrt();
+        (self.from(axis, p), vec![n[0], n[1], high * n[0], high * n[1]])
+    }
+
     fn axis(&self, points: &[V3], narrowest: bool) -> (Vec<f64>, (f64, f64), bool) {
         let mut axis = vec![0.0; 4];
         let mut sure = false;
         for _ in 0..4 {
-            let row = |p: &V3| {
-                let (z, a) = (2.0 * p[2] / self.length, p[1].atan2(p[0]));
-                (self.from(&axis, *p), vec![a.cos(), a.sin(), z * a.cos(), z * a.sin()])
-            };
-            let rows: Vec<Row> = points.iter().map(row).collect();
+            let rows: Vec<Row> = points.iter().map(|p| self.row(&axis, *p)).collect();
             let step = if narrowest {
                 let z = zone_of(&rows);
                 sure = z.sure();
@@ -1171,6 +1176,12 @@ fn case(d: &mut Dice, kind: usize, wild: bool) -> Case {
                         let z = zone_of(&flat.iter().map(row).collect::<Vec<_>>());
                         c = [c[0] + z.at[0] * 1e-3, c[1] + z.at[1] * 1e-3];
                         wide = (spread(flat.iter().map(|p| (p[0] - c[0]).hypot(p[1] - c[1]) * 1e3)), z.sure());
+                        // Over a short arc the narrowest ring can be a straight strip, with its centre
+                        // nowhere. No fit is sure of such a value.
+                        if c[0].hypot(c[1]) > 100.0 * part.radius {
+                            wide.1 = false;
+                            break;
+                        }
                     }
                     wide
                 };
@@ -1203,7 +1214,9 @@ fn case(d: &mut Dice, kind: usize, wild: bool) -> Case {
                 Case { proof, truth, within: truth, range, limits, u, point, zone: false, well, name }
             } else {
                 let by = if least { Reference::Least } else { Reference::LeastSquares };
-                let proof = conform::cylindricity(&all, laid(&axis), tube, (seen.1 - seen.0) * UM, by);
+                // The fit of a cylinder proves its zone to be the narrowest only so far.
+                let more = if least { d.of(1.0, 1.0 / (1.0 - conform::CYLINDER_GAP)) } else { 1.0 };
+                let proof = conform::cylindricity(&all, laid(&axis), tube, (seen.1 - seen.0) * more * UM, by);
                 let best = part.cylindricity();
                 let (truth, within) = ([0.0, best.low], [0.0, best.high]);
                 let range = [0.0, range.1 - range.0];

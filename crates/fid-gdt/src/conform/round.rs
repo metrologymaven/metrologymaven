@@ -540,10 +540,14 @@ fn distances(points: &[V3], p: V3, d: V3) -> impl Iterator<Item = f64> + '_ {
     })
 }
 
+/// The fit of a cylinder calls its zone the narrowest when no other is narrower by more than this part of
+/// it. (Those of a plane and of a circle prove it exactly.)
+pub const CYLINDER_GAP: f64 = fid_fit::mz_cyl::MAX_GAP;
+
 /// Which value the points alone need at least.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reference {
-    /// The value of the check is the proven smallest zone.
+    /// The value of the check is the proven smallest zone, but for [`CYLINDER_GAP`].
     Least,
     /// The axis is that of least squares.
     LeastSquares,
@@ -567,13 +571,16 @@ pub fn cylindricity(points: &[V3], (p, d): (V3, V3), tube: Tube, value: f64, by:
     });
     let mean = off.iter().sum::<f64>() / off.len() as f64;
     let at = match by {
-        Reference::Least => Some(value),
+        Reference::Least => Some(value * (1.0 - CYLINDER_GAP)),
         // As for a plane: no cylinder has a smaller sum of squares.
         Reference::LeastSquares => {
             Some(2.0 * root(off.iter().map(|r| (r - mean) * (r - mean)).sum::<f64>() / off.len() as f64))
         }
         Reference::Unknown => None,
     };
+    if by == Reference::Least {
+        proof.loose = CYLINDER_GAP;
+    }
     proof.places.1 = at.map(|at| Lin { at, per_u: -1.0 });
     proof
 }
