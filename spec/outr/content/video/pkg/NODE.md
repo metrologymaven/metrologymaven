@@ -54,8 +54,8 @@ Defines the published video package (media, captions, transcript, edit list, jou
 
 ## Design
 
-- **Commands:** `fid-outreach video-package --package <dir> --roster <file> --author <id> [--frames <dir> --compare <program> --timeout <s>] [--json]` (R0; the options in brackets go to the edit-list check, see `OUTR.CONTENT.VIDEO.REC`) and `fid-outreach video-embed --package <dir> --status <file> --out <file>` (nearest class W1: writes one snippet file locally). Not registry commands.
-- **Layout:** `video.md`, `media.webm` or `media.mp4` [unverified: container choice made in the procedure], `captions.vtt`, `transcript.txt`, `edit.toml`, `caption-review.toml`, `journal/`, `viewtrack/`, and `segments/` or, for a file that `tools/video-encode` made, `encoding.json` (D-073).
+- **Commands:** `fid-outreach video-package --package <dir> --roster <file> --author <id> [--frames <dir> --compare <program> | --decoder <dav1d>] [--timeout <s>] [--json]` (R0; the options in brackets go to the edit-list check, see `OUTR.CONTENT.VIDEO.REC`) and `fid-outreach video-embed --package <dir> --status <file> --out <file>` (nearest class W1: writes one snippet file locally). Not registry commands.
+- **Layout:** `video.md`, `media.webm` or `media.mp4` [unverified: container choice made in the procedure], `captions.vtt`, `transcript.txt`, `edit.toml`, `caption-review.toml`, `journal/`, `viewtrack/`, and `segments/` or, for a file that `tools/video-encode` made, `encoding.json` and `reference.png` (D-073).
 - **Snippet:** `<figure>` with `<video controls preload="metadata">`, `<source src="./media...">`, `<track kind="captions" default src="./captions.vtt">`, a transcript link, and an optional `<p class="outdated">` marker; no scripts.
 - **Errors:** findings `file_missing`, `off_origin_url`, plus REC and CAP findings; fatal `InputUnreadable`, `StatusParse`.
 - **Determinism:** D0.
