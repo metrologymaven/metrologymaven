@@ -642,6 +642,10 @@ impl Replayer {
                     ("attested", CValue::Bool(attested)),
                 ]),
             ),
+            // A replay shows that the results follow from what was recorded, not that the recording is
+            // true. Nothing here checks a signature or knows a head that the reader trusts (D-076).
+            ("signature", text("not_checked")),
+            ("trusted_head", text("not_checked")),
             ("aggregate", text(aggregate.as_str())),
             ("cancelled", CValue::Bool(run.cancelled)),
             ("entries", CValue::Arr(items)),

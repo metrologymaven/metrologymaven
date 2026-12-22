@@ -162,6 +162,9 @@ fn committed_fits_replay_identically() {
         assert!(outcomes.iter().any(|(c, _)| *c == format!("fit.ls_{kind}@1")), "{kind}");
     }
     assert_eq!(at(&report, &["aggregate"]), "IDENTICAL");
+    for fact in ["signature", "trusted_head"] {
+        assert_eq!(at(&report, &[fact]), "not_checked");
+    }
     assert_eq!(at(&report, &["head"]), at(before.last().unwrap(), &["hash"]));
     // An unreleased kernel is never called attested, and the taken IDs are shown.
     assert!(format!("{:?}", report).contains("\"attested\": Bool(false)"));

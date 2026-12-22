@@ -56,6 +56,10 @@ fn outcome(description: &str) -> CValue {
     ])
 }
 
+fn status(values: &[&str], description: &str) -> CValue {
+    obj([("type", text("string")), ("enum", strs(values)), ("description", text(description))])
+}
+
 fn params() -> CValue {
     let seq =
         |d: &str| obj([("type", text("string")), ("pattern", text("^[1-9][0-9]{0,19}$")), ("description", text(d))]);
@@ -76,7 +80,12 @@ fn result() -> CValue {
             ("seq", number("Sequence of the entry.")),
             ("entry", string("Hash of the entry.")),
             ("command", string("The command that was recorded.")),
-            ("outcome", outcome("What the replay of this entry gave.")),
+            (
+                "outcome",
+                outcome(
+                    "What the replay of this entry gave. IDENTICAL: consistent with the recorded inputs, bit by bit.",
+                ),
+            ),
             ("reason", string("Why the outcome is not IDENTICAL.")),
             ("events_compared", flag("The events were compared with the recorded ones, bit by bit.")),
             ("events_differ", flag("The compared events differ.")),
@@ -124,6 +133,8 @@ fn result() -> CValue {
             "to_seq",
             "registry",
             "kernel",
+            "signature",
+            "trusted_head",
             "aggregate",
             "cancelled",
             "entries",
@@ -138,6 +149,21 @@ fn result() -> CValue {
             ("to_seq", number("Last sequence of the span.")),
             ("registry", digests("registry")),
             ("kernel", kernel),
+            (
+                "signature",
+                status(
+                    &["not_checked", "valid", "invalid", "none"],
+                    "Whether a signature over the head of the journal was checked, and with what result. Without \
+                     one, whoever can write the project can also have made up what was recorded.",
+                ),
+            ),
+            (
+                "trusted_head",
+                status(
+                    &["not_checked", "same", "other"],
+                    "Whether the head is the one that the reader has from another source and trusts.",
+                ),
+            ),
             ("aggregate", outcome("The worst outcome of the entries; NOT_REPLAYABLE if nothing was replayed.")),
             ("cancelled", flag("The replay was cancelled, so later entries are missing.")),
             ("first_divergence", number("Sequence of the first DIVERGENT entry.")),
