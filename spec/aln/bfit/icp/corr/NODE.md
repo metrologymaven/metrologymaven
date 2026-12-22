@@ -39,7 +39,7 @@ For each measured point (already moved by the current pose), finds its closest p
 - **REQ-ALN.BFIT.ICP.CORR-002** When a maximum correspondence distance is set, points whose closest distance exceeds it shall be returned as `no_correspondence` with reason `beyond_max_distance`.
 - **REQ-ALN.BFIT.ICP.CORR-003** When reference patches are given (local scope), the query shall consider only those triangles or faces.
 - **REQ-ALN.BFIT.ICP.CORR-004** When two or more reference entities are equally close, the correspondence shall carry the lowest triangle index or face ID, as GEO.DIST guarantees, and this leaf's tests shall confirm it on the tie fixture.
-- **REQ-ALN.BFIT.ICP.CORR-005** The normal shall be the triangle's face normal for interior feet, the GEO.DIST.SIGN pseudo-normal for edge and vertex feet, and the surface normal at the foot parameters for CAD faces, oriented outward. At the border of the chosen patches it shall be the normal of the face of the foot alone.
+- **REQ-ALN.BFIT.ICP.CORR-005** The normal shall be the triangle's face normal for interior feet, the GEO.DIST.SIGN pseudo-normal for edge and vertex feet, and the surface normal at the foot parameters for CAD faces, oriented outward. At the border of the chosen patches it shall be the normal of the face of the foot alone. Where a face of a body misses its edge so far that it has no normal there, it shall be that of another face at the edge, and without one the point shall be `normal_undefined`.
 - **REQ-ALN.BFIT.ICP.CORR-006** The result shall be byte-identical for 1, 2 or N threads.
 - **REQ-ALN.BFIT.ICP.CORR-007** One correspondence pass of 1,000,000 points against a 1,000,000-triangle mesh shall take under 200 ms on reference hardware [unverified].
 

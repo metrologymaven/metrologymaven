@@ -596,13 +596,15 @@ struct Query<'r, 's, 'b, 'p> {
 /// The border of the chosen triangles of a mesh: edges, smaller vertex first, that only one of them has, and their
 /// ends. Empty without patches, because an open border of the mesh itself has no normal.
 #[derive(Debug, Default)]
-struct Border {
+pub(crate) struct Border {
     edges: Vec<(u64, u64)>,
     ends: Vec<u64>,
 }
 
 impl Border {
-    fn of(st: &SignTarget<'_>, ids: &[u64]) -> Result<Border, CorrError> {
+    /// The one of `patches`. A run asks for it once, because it takes as long as the triangles are many.
+    pub(crate) fn of(reference: Reference<'_, '_, '_>, patches: Option<&[u64]>) -> Result<Border, CorrError> {
+        let (Reference::Mesh(st), Some(ids)) = (reference, patches) else { return Ok(Border::default()) };
         let mesh = st.target().mesh();
         let mut all = Vec::new();
         reserve(&mut all, ids.len().saturating_mul(3))?;
@@ -649,6 +651,23 @@ impl Query<'_, '_, '_, '_> {
         Ok((normal, Hold::Held))
     }
 
+    /// A foot on an edge that its own face misses by so much that it has no normal there. The normal is that of another
+    /// face at the edge then; without one the point has none, which is no reason to refuse all others.
+    fn beside_a_gap(&self, cad: &CadReference<'_, '_>, hit: &FaceHit, base: Item) -> Item {
+        let others = match &hit.feature {
+            FaceFeature::Interior => return base,
+            FaceFeature::Edge(id) => cad.adjacency.faces_of_edge(id),
+            FaceFeature::Vertex(id) => cad.adjacency.faces_of_vertex(id),
+        };
+        // The parameters are those of the first face. Where they do not give the foot, it is looked for on the surface.
+        let on = |face: TopologyId| FaceHit { face, feature: FaceFeature::Interior, ..hit.clone() };
+        let found = others.unwrap_or_default().into_iter().find_map(|f| cad.incid.incident_at(&on(f)).ok());
+        found.map_or(Item { reason: CorrReason::NormalUndefined(SignUndefined::Degenerate), ..base }, |list| Item {
+            hold: self.cad_hold(cad, hit).unwrap_or(Hold::Free),
+            ..cad_normal(&list, base)
+        })
+    }
+
     /// What holds a foot on a body. Where two faces go over into each other it is as free as inside of one.
     fn cad_hold(&self, cad: &CadReference<'_, '_>, hit: &FaceHit) -> Result<Hold, PointError> {
         let faces = match &hit.feature {
@@ -669,7 +688,9 @@ impl Query<'_, '_, '_, '_> {
         let list = match cad.incid.incident_at(hit) {
             Ok(list) => list,
             Err(Undefined::Sign { .. }) => return Ok(Hold::Free),
-            Err(Undefined::Error(e)) => return Err(PointError::Incid(e)),
+            // Real bodies have faces that miss their edge by more than the evaluation of a neighbour allows. The
+            // edge is there all the same, and the distance to it is right at any angle.
+            Err(Undefined::Error(_)) => return Ok(Hold::Held),
         };
         let sharp = |a: &fid_geo_dist::Incident, b: &fid_geo_dist::Incident| {
             let c = cross(a.normal, b.normal);
@@ -713,7 +734,8 @@ impl Query<'_, '_, '_, '_> {
                     Err(Undefined::Sign { reason, .. }) => {
                         Ok(Item { reason: CorrReason::NormalUndefined(reason), ..base })
                     }
-                    Err(Undefined::Error(e)) => Err(PointError::Incid(e)),
+                    Err(Undefined::Error(e)) if hit.feature == FaceFeature::Interior => Err(PointError::Incid(e)),
+                    Err(Undefined::Error(_)) => Ok(self.beside_a_gap(cad, &hit, base)),
                 }
             }
         }
@@ -764,6 +786,17 @@ pub fn correspond(
     opts: &CorrOptions<'_>,
     cancel: &AtomicBool,
 ) -> Result<CorrOutput, CorrError> {
+    correspond_within(points, reference, opts, None, cancel)
+}
+
+/// [`correspond`] with the border of `opts.patches`, if the caller has it already.
+pub(crate) fn correspond_within(
+    points: &PointSet,
+    reference: Reference<'_, '_, '_>,
+    opts: &CorrOptions<'_>,
+    border: Option<&Border>,
+    cancel: &AtomicBool,
+) -> Result<CorrOutput, CorrError> {
     require_same_frame_ref(points.frame(), reference.frame()).map_err(CorrError::FrameMismatch)?;
     if opts.threads == 0 || opts.threads > MAX_THREADS {
         return Err(CorrError::InvalidThreads { threads: opts.threads });
@@ -805,11 +838,9 @@ pub fn correspond(
             return Err(CorrError::QueryOutOfRange { index: i as u64 });
         }
     }
-    let border = match (reference, &subset) {
-        (Reference::Mesh(st), Some(s)) => Border::of(st, s.ids())?,
-        _ => Border::default(),
-    };
-    let query = Query { reference, max_distance: opts.max_distance, subset: subset.as_ref(), border: &border };
+    let made = if border.is_none() { Border::of(reference, opts.patches)? } else { Border::default() };
+    let border = border.unwrap_or(&made);
+    let query = Query { reference, max_distance: opts.max_distance, subset: subset.as_ref(), border };
     let items = search(&query, xs, ys, zs, opts.threads, cancel)?;
     assemble(&items)
 }

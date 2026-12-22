@@ -4,10 +4,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_align_solve::{
-    bestfit, validate, BestfitError, BestfitOutput, BestfitParams, DofLocks, FrameContext, LockFrameRef, Metric,
-    Reference, Scope, StopCriteria, Threshold, WeightSpec,
+    bestfit, validate, BestfitError, BestfitOutput, BestfitParams, CadReference, DofLocks, FrameContext, LockFrameRef,
+    Metric, Reference, Scope, StopCriteria, Threshold, WeightSpec,
 };
-use fid_geo_dist::{MeshTarget, SignTarget};
+use fid_geo_cad::{
+    Body, BodyBuilder, Curve2, CurveDef, CurveParams, Frame as CadFrame, Sense, SurfaceDef, SurfaceParams,
+};
+use fid_geo_dist::{BodyTarget, MeshTarget, SignTarget};
 use fid_geo_frame::{FrameId, FrameTree, Rigid};
 use fid_geo_index::PrimitiveBvh;
 use fid_geo_types::{FrameRef, Mesh, PointSet};
@@ -502,6 +505,100 @@ fn an_stl_scan_of_a_box_converges() {
             let off = scan.iter().zip(&points).map(|(p, q)| len(sub(put(&end, *p), from_fn(|i| q[i] * size[i]))));
             // Single precision is worth 4e-9 m at 100 mm.
             assert!(off.fold(0.0, f64::max) < 1.5e-8 && out.last_iteration() <= 12, "{what}");
+        }
+    }
+}
+
+/// The box with [`HALF`] as a body. The plane of its top lies `gap` lower than its edges, as in many exchanged files.
+fn box_body(gap: f64) -> Body {
+    let mut b = BodyBuilder::new(*b"aln-bfit-edges-1");
+    let corner = |k: usize| -> P3 { from_fn(|i| if k >> i & 1 == 1 { HALF[i] } else { -HALF[i] }) };
+    let unit = |i: usize| -> P3 { from_fn(|k| f64::from(u8::from(k == i))) };
+    let v: Vec<_> = (0..8).map(|k| b.add_vertex(corner(k), None)).collect();
+    let mut edges = Vec::new();
+    for (k, i) in (0..24).map(|n| (n / 3, n % 3)).filter(|(k, i)| k >> i & 1 == 0) {
+        let frame = CadFrame { origin: corner(k), axis: unit((i + 1) % 3), ref_dir: unit(i) };
+        let line = CurveDef::analytic(CurveParams::Line { frame }).unwrap();
+        edges.push((k, k | 1 << i, b.add_edge(Some(line), v[k], v[k | 1 << i], [0.0, 2.0 * HALF[i]], None)));
+    }
+    let mut faces = Vec::new();
+    for (a, up) in (0..6).map(|n| (n / 2, n % 2)) {
+        let (u, w) = ((a + 1) % 3, (a + 2) % 3);
+        let mut ring = [0, 1 << u, 1 << u | 1 << w, 1 << w].map(|k| k | up << a);
+        if up == 0 {
+            ring.reverse();
+        }
+        let sides = (0..4).map(|k| (ring[k], ring[(k + 1) % 4]));
+        let coedges = sides.map(|(from, to)| {
+            let same = edges.iter().find(|e| (e.0, e.1) == (from, to));
+            let e = same.or_else(|| edges.iter().find(|e| (e.0, e.1) == (to, from))).unwrap();
+            // Only the top needs its curves given: the others lie on their planes.
+            let trim = (a == 2 && up == 1).then(|| {
+                let (p, q) = (corner(e.0), corner(e.1));
+                let d = [q[0] - p[0], q[1] - p[1]];
+                Curve2::line([p[0], p[1]], d.map(|x| x / d[0].hypot(d[1]))).unwrap()
+            });
+            b.add_coedge(e.2, if same.is_some() { Sense::Same } else { Sense::Reversed }, trim, None)
+        });
+        let ring = coedges.collect();
+        let ring = b.add_loop(ring, true, None);
+        let mut origin = unit(a).map(|x| if up == 1 { x * HALF[a] } else { -x * HALF[a] });
+        origin[2] -= if (a, up) == (2, 1) { gap } else { 0.0 };
+        let axis = unit(a).map(|x| if up == 1 { x } else { -x });
+        let plane = SurfaceDef::analytic(SurfaceParams::Plane { frame: CadFrame { origin, axis, ref_dir: unit(u) } });
+        faces.push(b.add_face(plane.unwrap(), Sense::Same, vec![ring], None));
+    }
+    b.add_shell(faces, true);
+    b.build().unwrap()
+}
+
+/// A face that misses its edge by more than a micrometre is no reason to refuse the fit. And the squares of the
+/// residuals in the report add up to what was made smallest, also with points on the edges.
+#[test]
+fn a_body_with_gaps_is_no_refusal_and_the_report_adds_up() {
+    let frame = FrameRef::from_bytes([7; 16]);
+    for gap in [0.0, 2e-6, 5e-5] {
+        let body = box_body(gap);
+        let target = BodyTarget::new(&body, frame).unwrap();
+        let cad = CadReference::new(target.set()).unwrap();
+        for seed in 0..3 {
+            let mut dice = Dice(97 * seed + 1);
+            let start = inverse(&dice.pose(5e-3, 5e-4));
+            let points: Vec<P3> = (0..600)
+                .map(|n| {
+                    let mut p: P3 = from_fn(|i| HALF[i] * dice.side());
+                    p[n % 3] = HALF[n % 3].copysign(dice.side());
+                    if n % 5 == 0 {
+                        p[(n + 1) % 3] = HALF[(n + 1) % 3].copysign(dice.side());
+                    }
+                    put(&start, p.map(|x| x + 2e-5 * dice.side()))
+                })
+                .collect();
+            let tree = FrameTree::new();
+            let ctx = FrameContext { tree: &tree, parent: FrameId::WORLD };
+            let equal = WeightSpec::default();
+            let (locks, at) = (DofLocks::NONE, LockFrameRef::Parent);
+            let cs = validate(locks, at, &ctx, &Rigid::IDENTITY, &equal, points.len()).unwrap();
+            for metric in [Metric::PointToPlane, Metric::PointToPoint] {
+                let params = BestfitParams {
+                    frame,
+                    scope: Scope::GLOBAL,
+                    metric,
+                    constraints: &cs,
+                    outlier: None,
+                    stop: StopCriteria::default(),
+                    max_corr_distance: None,
+                    threads: 1,
+                    cond_threshold: Threshold::DEFAULT,
+                };
+                let set = PointSet::from_points(frame, &points).unwrap();
+                let out = bestfit(&set, Reference::Cad(&cad), &params, &AtomicBool::new(false));
+                let out = out.unwrap_or_else(|e| panic!("{metric:?}, gap {gap:e}: {e}"));
+                assert!(out.final_pose().is_some(), "{metric:?}, gap {gap:e}, seed {seed}: {}", out.verdict());
+                let sum: f64 = out.report().entries(0, 600).map(|e| e.residual.value().powi(2)).sum();
+                let least = out.iterations().last().unwrap().objective;
+                assert!((sum - least).abs() <= 1e-9 * least, "{metric:?}, gap {gap:e}: {sum:e} {least:e}");
+            }
         }
     }
 }

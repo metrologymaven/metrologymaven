@@ -30,7 +30,7 @@ use fid_geo_types::PointSet;
 use fid_num::red;
 
 use super::bestfit::{cross, dot3, sub, Ctx, State, TwistMap};
-use super::corr::{correspond, CorrError, CorrOptions, CorrOutput, Hold};
+use super::corr::{correspond_within, CorrError, CorrOptions, CorrOutput, Hold};
 use super::metric::Metric;
 
 type V3 = [f64; 3];
@@ -117,7 +117,7 @@ pub(super) fn curvature(
     let search = |moved: &[V3]| {
         let points = PointSet::from_points(p.frame, moved).ok()?;
         let options = CorrOptions { max_distance: None, patches: p.scope.patches, threads: p.threads };
-        match correspond(&points, ctx.reference, &options, cancel) {
+        match correspond_within(&points, ctx.reference, &options, Some(&ctx.border), cancel) {
             Err(CorrError::Cancelled) => None,
             found => Some(found.ok()),
         }

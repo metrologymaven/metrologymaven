@@ -239,7 +239,9 @@ use fid_num::la::{qr, solve_upper, Mat, MAX_DIM};
 use fid_num::{f, red, NumError};
 use fid_types::{Determinism, SideEffect};
 
-use super::corr::{correspond, CorrError, CorrNote, CorrOptions, CorrOutput, CorrSummary, Hold, Reference};
+use super::corr::{
+    correspond_within, Border, CorrError, CorrNote, CorrOptions, CorrOutput, CorrSummary, Hold, Reference,
+};
 use super::curve;
 use super::metric::{build_rows, Metric, MetricError};
 use super::{Correspondences, MAX_DISTANCE_FLOOR_M};
@@ -885,6 +887,8 @@ pub(super) struct Ctx<'a, 'r, 's, 'b> {
     /// Parent frame to lock frame.
     lock_inv: Transform,
     policy: Option<Policy>,
+    /// The border of the chosen patches.
+    pub(super) border: Border,
 }
 
 pub(super) struct State {
@@ -968,7 +972,7 @@ fn evaluate(
     // 3. Correspondences.
     let ps = PointSet::from_points(p.frame, &moved).map_err(non_finite(iteration, "moved"))?;
     let opts = CorrOptions { max_distance: p.max_corr_distance, patches: p.scope.patches, threads: p.threads };
-    let corr = correspond(&ps, ctx.reference, &opts, cancel).map_err(|e| match e {
+    let corr = correspond_within(&ps, ctx.reference, &opts, Some(&ctx.border), cancel).map_err(|e| match e {
         CorrError::Cancelled => BestfitError::Cancelled { iteration },
         error => BestfitError::Corr { iteration, error },
     })?;
@@ -1479,7 +1483,12 @@ fn build_report(ctx: &Ctx<'_, '_, '_, '_>, st: &State) -> Result<ResidualReport,
                         return Err(BestfitError::Internal("report index"));
                     };
                     let d = sub(y, q);
-                    let sd = dot3(nv, &d);
+                    // At an edge or a corner the distance is that to it, as in the objective.
+                    let held = st.corr.holds().get(s) == Some(&Hold::Held);
+                    let sd = match c.dist.get(s) {
+                        Some(dist) if held => signed_distance(y, q, nv, *dist),
+                        _ => dot3(nv, &d),
+                    };
                     let disp = if wi == 0.0 {
                         reason("zero_weight")?
                     } else if is_excluded {
@@ -1551,7 +1560,9 @@ pub fn bestfit(
     let lock_inv = Transform::Rigid(cs.lock_frame())
         .inverse()
         .map_err(|_| BestfitError::NonFinite { iteration: 0, op: "lock_frame" })?;
-    let ctx = Ctx { params, reference, n_measured, scope, xs, weights, free_cs, lock_inv, policy };
+    let border =
+        Border::of(reference, params.scope.patches).map_err(|error| BestfitError::Corr { iteration: 0, error })?;
+    let ctx = Ctx { params, reference, n_measured, scope, xs, weights, free_cs, lock_inv, policy, border };
 
     let constr = |iteration| move |error| BestfitError::Constraint { iteration, error };
     let mut free = reserve(cs.n_free())?;

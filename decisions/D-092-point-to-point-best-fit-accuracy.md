@@ -89,6 +89,7 @@ _Open._ The second option was accepted on 2026-12-22 under conditions, and that 
 | Fourth review: **a single feature, or features in a row,** ended `not_converged` | They end `ok` |
 | A walk with a STEP part, 2026-12-22: **scan points on sharp edges,** point to plane went back and forth between two poses. The distance along the normal jumps when a foot comes from a face to an edge. On a box with rows of points on its edges and noise 0 to 11 of 20 runs were `ok` | At an edge or a corner the distance is that to the edge or the corner. All 480 runs of both metrics end `ok`. With 7 to 30 points at random near edges point to plane ends `ok` in 71 of 80 runs, where it was 40 |
 | The same with an STL scan of a box, 2026-12-22, whose points are off by the 4 nm of single precision: point to plane did not settle within 100 steps, and point to point took up to 42 | The small step gets smaller where the kinks are closer than that, and a step that raises the objective is not taken next to edges. Both metrics settle in at most 12 steps, and on the box above with 0.1 nm to 1 mm of noise in all 720 runs |
+| Sixth review: **a body whose faces miss an edge** by more than 1 µm, as exchanged files have, was refused as soon as a point was next to that edge | The edge counts with the distance to it, and its normal comes from a face that has one there |
 | Fifth review: **points exactly on the corners of a coarse mesh** ended `not_converged` in up to 92 of 400 runs, at the answer | Points next to an edge are moved to both sides for the curvature. All 2,000 runs with point to plane end `ok`, and 1,997 of 2,000 with point to point |
 | Third review: **wrong advice,** "a direction is open" where none was | It is given only where nothing holds the part |
 
@@ -113,6 +114,8 @@ So `ok` says that the run came to rest at a minimum near the start, as far as it
 ## Measured after the change
 
 All 12 cases with 1,000 points each, default limit and tolerances, clean and with 10 µm of noise: 48 runs of both metrics end `ok` after 4 to 6 iterations. Point to point needed 65 iterations and more before, or did not end. On the noisy clouds both metrics end at the same objective.
+
+**402 random scans** (2026-12-22): a box of 60 x 40 x 20 mm, a stepped turned part with 64 facets (its turn about the axis locked) and a plate of 100 x 60 x 1.5 mm, meshes as the reference, about 1,000 to 200,000 points on a grid that reaches the edges and corners or at random, 0 to 20 µm of noise, every third with a bump of 0.3 mm, turned by up to 0.01 rad and moved by up to 0.5 mm, single precision as in an STL file, default limit and tolerances. All 771 fits end `ok`, after 14 steps at most, 6 on average. The largest distance of a point from its true place, scans without a bump: 0.9 nm without noise, 0.6 µm with 1 µm, 1.7 µm with 5 µm and 5.1 µm with 20 µm; the turned part, whose facets cannot follow the locked turn, 0.55 µm without noise. With the bump, which pulls the fit, 7.7 µm. The scans are made up, not measured.
 
 **Against the independent answers** (suite `ors-aln` 0.3.0, test not yet in the repository), default limit and tolerances: all 18 runs end `ok`. The suite allows 1e-8, and the errors are below a hundred-thousandth of that:
 
