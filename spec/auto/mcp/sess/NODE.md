@@ -60,6 +60,8 @@ The MCP server runtime: the stdio transport, revision 2026-07-28 per request and
 - **REQ-AUTO.MCP.SESS-016** If a cancelled call committed a change or filed a request all the same, then the next result of a call that reaches the bus shall carry a warning that names its command and its journal entry or request; every such call shall be named once, and counted if there are more than 16. If it ended without a reply, the warning shall say that it may have been carried out and that the journal has to be read before it is repeated. Both hold for ordinary calls and for jobs.
 - **REQ-AUTO.MCP.SESS-017** When the server answers a `tools/call` of protocol revision 2026-07-28, the answer shall name the branch of the session in `_meta.branch`, unless the client has no project and so no branch.
 - **REQ-AUTO.MCP.SESS-018** If the client has closed its end of the output, then the server shall end the session, request the cancellation of its jobs and withdraw the calls that have not begun, also when it has nothing to write.
+- **REQ-AUTO.MCP.SESS-019** The server shall tell a client of every revision in `instructions` how to find and call a command and, if the session has no project, that a person names one and how; the text shall hold nothing from a project or a request.
+- **REQ-AUTO.MCP.SESS-020** When the server refuses a tool name as unknown, the message shall say how to find commands, in the same words whether or not such a tool exists.
 
 ## Acceptance criteria
 
@@ -75,6 +77,7 @@ The MCP server runtime: the stdio transport, revision 2026-07-28 per request and
 - **AC-10** Given an independent client of revision 2026-07-28 and one of 2025-06-18, then each lists tools and completes a call against the built `fid mcp`.
 - **AC-11** Given a call that commits after it was cancelled and the same call sent again, then the answer to the second names the command and the entry of the first, in its content too, and the answer after that does not.
 - **AC-12** Given a running job whose last progress was read, when the client closes its output and keeps its input open, then the session ends with `frame_write` and the bus has received `job.cancel_job@1`; with nothing running the session ends the same way.
+- **AC-13** Given the built `fid mcp --headless` without a project, then `initialize` and `server/discover` say that no project is open and name `--project`; a call of a project command says how to enable it if it is not enabled, and how a person names a project if it is.
 
 ## Design
 

@@ -49,6 +49,8 @@ updated: 2026-11-17
 - **REQ-AUTO.MCP.MODES.SELECT-005** When no app is reachable and the setting is `launch`, `fid mcp` shall start the configured desktop app as an OS process, wait up to 30 s [unverified] for an authenticated control channel, then start bridge mode, or fail with `app_launch_timeout`.
 - **REQ-AUTO.MCP.MODES.SELECT-006** Starting the app shall not be a registry command and shall pass no project path or other argument taken from an agent.
 - **REQ-AUTO.MCP.MODES.SELECT-007** The resolved mode and the reason for it shall be written to stderr and reported in the MCP server's initialise metadata.
+- **REQ-AUTO.MCP.MODES.SELECT-008** If `fid mcp` does not start, then it shall say on standard error what the person can do next.
+- **REQ-AUTO.MCP.MODES.SELECT-009** If a settings file cannot be used or holds a value of `mcp.app_closed_action` that does not count, then `fid mcp` without a mode flag and without an app shall refuse and name the file or scope and the reason, without the value.
 
 ## Acceptance criteria
 
@@ -57,6 +59,7 @@ updated: 2026-11-17
 - **AC-3** (error path) Given no app and setting `refuse`, then `fid mcp` fails with `app_unreachable`; given `--bridge --headless`, exit 2 `mode_conflict`.
 - **AC-4** Given no app, setting `launch` and a fake launcher that starts the test app after 1 s, then bridge mode starts and the launcher received no arguments; given a launcher whose app never opens the channel and a 1 s test timeout, then `app_launch_timeout`.
 - **AC-5** (error path) Given an MCP agent session calling `settings_set_value` for `mcp.app_closed_action`, then the call is refused because the key is admin-flagged, and no tool for the A0 admin command exists.
+- **AC-6** (error path) Given a computer on which nothing is set up, when `fid mcp` is started without a flag, with `--bridge`, with an unknown option, a plain path, a folder that is not approved, a folder that is no project, or an invalid setting, then each ends with a non-zero status, writes nothing to standard output and names the next step or the reason.
 
 ## Design
 
