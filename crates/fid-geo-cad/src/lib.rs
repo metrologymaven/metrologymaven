@@ -69,6 +69,13 @@
 //!
 //! The commands (`GEO.CAD.TOPO.CMD`) are another leaf.
 
+// The project's test solids name this crate as its users do.
+#[cfg(test)]
+extern crate self as fid_geo_cad;
+#[cfg(test)]
+#[path = "../tests/common/solids.rs"]
+mod solids;
+
 pub mod assy;
 pub mod nominal;
 pub mod tess;
