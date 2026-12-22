@@ -37,6 +37,6 @@ Not recorded. This is the list of commands that the recording will run, as far a
 
 ## Still to prepare
 
-- `flange.step`: the shape of video 1 as a STEP file, exact surfaces and not triangles. Has to be written by us and compared with the mesh of video 1.
+- `flange.step`: done, `flange-turntable/source/make_step.py` writes it. One solid with 16 exact faces. Another reader (springrep 2.6.0 in its strict mode, on 2026-12-22) finds the volume and area of the closed form, 174557.628773 mm³ and 34832.372209 mm². Our own reader cannot import a solid yet.
 - `scan.stl`: the scan of video 1 in another format. STL has no unit, so the command has to say it.
 - The per-point check of video 1 (`check.py`) for both halves.
