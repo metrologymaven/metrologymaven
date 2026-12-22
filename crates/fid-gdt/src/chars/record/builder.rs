@@ -174,6 +174,8 @@ pub enum NotDecidableReason {
     ShapeChanged,
     /// A rule is bound, but the pose of the data is in doubt or not known.
     DoubtfulRegistration,
+    /// A rule is bound, but measured points beside the evaluated place are outside the tolerance.
+    PointsOutsideTolerance,
 }
 
 impl NotDecidableReason {
@@ -184,6 +186,7 @@ impl NotDecidableReason {
             NotDecidableReason::UncNoDecision => "unc_no_decision",
             NotDecidableReason::ShapeChanged => "shape_changed",
             NotDecidableReason::DoubtfulRegistration => "doubtful_registration",
+            NotDecidableReason::PointsOutsideTolerance => "points_outside_tolerance",
         }
     }
 
@@ -198,6 +201,9 @@ impl NotDecidableReason {
             }
             NotDecidableReason::DoubtfulRegistration => {
                 "It is in doubt or not known how well the scans are placed to each other."
+            }
+            NotDecidableReason::PointsOutsideTolerance => {
+                "The value is within the tolerance, but measured points close to it are not."
             }
         }
     }
@@ -724,10 +730,11 @@ impl<I> ResultRecordBuilder<I> {
 
     /// Instead of [`bind_decision`](Self::bind_decision): records `NOT_DECIDABLE` under the bound rule
     /// because the evaluating command doubts its data (REQ-GDT.CHAR.RECORD-011). Only
-    /// [`NotDecidableReason::ShapeChanged`] and [`NotDecidableReason::DoubtfulRegistration`] are doubts
+    /// [`NotDecidableReason::ShapeChanged`], [`NotDecidableReason::DoubtfulRegistration`] and
+    /// [`NotDecidableReason::PointsOutsideTolerance`] are doubts
     /// (`invalid_decision{doubt}` otherwise); an outcome cannot be set here.
     pub fn doubt(mut self, bound: &RuleRef, reason: NotDecidableReason) -> Self {
-        let is_doubt = matches!(reason, NotDecidableReason::ShapeChanged | NotDecidableReason::DoubtfulRegistration);
+        let is_doubt = !matches!(reason, NotDecidableReason::NoRuleBound | NotDecidableReason::UncNoDecision);
         if !is_doubt || !canonical_rule(bound) {
             self.fail(RecordError::InvalidDecision { reason: if is_doubt { "rule" } else { "doubt" } });
             return self;

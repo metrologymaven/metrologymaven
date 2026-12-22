@@ -294,6 +294,7 @@ fn ac11_a_doubt_is_not_decidable_and_names_the_rule() {
     for (reason, wire) in [
         (NotDecidableReason::ShapeChanged, "shape_changed"),
         (NotDecidableReason::DoubtfulRegistration, "doubtful_registration"),
+        (NotDecidableReason::PointsOutsideTolerance, "points_outside_tolerance"),
     ] {
         let r = base().doubt(&rule, reason).finish().unwrap();
         assert_eq!((r.decision().outcome(), r.decision().reason()), ("NOT_DECIDABLE", Some(wire)));
