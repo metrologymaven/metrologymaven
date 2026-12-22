@@ -44,7 +44,7 @@ Takes the datums of a `PmiGraph` over into the types that GDT works with: labels
 
 - **REQ-IO.CAD.PMI.DAT-001** Every datum of the file shall be listed once with its label, its datum features, the faces of each feature, and the faces that the file ties to the datum itself, by entity number.
 - **REQ-IO.CAD.PMI.DAT-002** Every datum system shall be listed once, with its boxes in the order of the file, the datums of each box, and the modifiers of each.
-- **REQ-IO.CAD.PMI.DAT-003** If a modifier, a label or the form of a target has no row in the tables, or something that a system or target refers to is undefined, then the system, datum or target shall be reported `unsupported` with entity number and reason, and no part of a system shall be created.
+- **REQ-IO.CAD.PMI.DAT-003** If a modifier, a label or the form of a target has no row in the tables, something that a system or target refers to is undefined, or an instance has another number of attributes than its type, then the system, datum or target shall be reported `unsupported` with entity number and reason, and no part of a system shall be created.
 - **REQ-IO.CAD.PMI.DAT-004** Sizes and positions of datum targets shall keep the digits and the unit of the file.
 - **REQ-IO.CAD.PMI.DAT-005** The same graph and digest shall give the same IDs, which are those of `IO.CAD.PMI.DIM`.
 - **REQ-IO.CAD.PMI.DAT-006** Where the datum reference of the characteristic model demands a member that the file does not state, the mapper shall name it in `asks` and make the reference only when the caller supplies it.
@@ -62,7 +62,7 @@ Takes the datums of a `PmiGraph` over into the types that GDT works with: labels
 - **AC-5** Mapping the same graph twice gives equal results; another digest gives other IDs.
 - **AC-6** Given each modifier of the table on a single datum, then the reference has exactly the member of its row; given two modifiers for one member, then the system is `unsupported`.
 - **AC-7** Given a system without an answer for the referenced component, then `asks` has `referenced_component` and references exist only through a call that supplies it.
-- **AC-8** Given each fault of REQ-008 in a hand-made file, then its doubt is there and the value unchanged; given an undefined reference, a feature without a datum, a target of two datums, a reference outside a system or a datum type that the reader does not model, then it is `unsupported`, never missing.
+- **AC-8** Given each fault of REQ-008 in a hand-made file, then its doubt is there and the value unchanged; given an undefined reference, a feature without a datum, a target of two datums, a reference outside a system or a datum type that the reader does not model, then it is `unsupported`, never missing; the same for one attribute more or less than the type has, in a simple or a complex instance.
 - **AC-9** Given the parts of `fixtures/io/cad/pmi/occt/` with datums, which an independent program wrote, then datums, faces, boxes, modifiers and targets are those the case asked for, or what README.md there says the program made of them.
 - **AC-10** (error path) Given 100 datums on one feature with 1000 faces and an allowance of 1 MiB, then `limit_exceeded`; the same for a box with long type names that many systems share.
 - **AC-11** Given the 17 AP242 files of the NIST MBE PMI project in a local folder (not in the repository, D-038), then their datums and systems are those of `fixtures/io/cad/pmi/nist/expected-datums.txt`, which was compared with the drawings and indexes of NIST by hand.
