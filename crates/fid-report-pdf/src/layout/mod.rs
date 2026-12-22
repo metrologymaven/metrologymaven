@@ -252,9 +252,20 @@ fn boxes(missing: &BTreeMap<u32, String>) -> String {
     let named: Vec<String> = missing.keys().take(NAMED).map(|c| format!("U+{c:04X}")).collect();
     let more = missing.len().saturating_sub(NAMED);
     let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+    // Of these the HTML export has a sign for an unknown character too.
+    let hidden = |c: &u32| match char::from_u32(*c) {
+        Some('\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') => true,
+        Some(c) => c.is_control(),
+        None => true,
+    };
+    let html = match missing.keys().filter(|c| hidden(c)).count() {
+        0 => "The HTML export shows them.",
+        n if n == missing.len() => "They control how a text is set and are no letters or signs.",
+        _ => "The HTML export shows them, except those that only control how a text is set.",
+    };
     format!(
         "Some characters of this report are not in the fonts of this file, and a box stands for each of them: \
-         {}{more}. The HTML export shows them.",
+         {}{more}. {html}",
         named.join(", ")
     )
 }

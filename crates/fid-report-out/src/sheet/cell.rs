@@ -60,10 +60,14 @@ impl SafeText {
     /// Puts an apostrophe in front if the text starts with a tab, a line feed or a carriage return, or
     /// if its first visible character is `=`, `+`, `-`, `@` or the full-width form of one of them. A
     /// reader may drop what comes before that, such as a byte order mark at the start of a file.
+    ///
+    /// `U+FFFD` stands for a character that changes the direction of the text, as in the HTML export: it could
+    /// make a number look like another one.
     pub fn new(source: &str) -> SafeText {
         let formula = source.starts_with(['\t', '\n', '\r'])
             || source.chars().find(|&c| !is_invisible(c)).is_some_and(starts_formula);
-        let safe = if formula { format!("'{source}") } else { source.to_owned() };
+        let shown = source.replace(turns_text, "\u{fffd}");
+        let safe = if formula { format!("'{shown}") } else { shown };
         SafeText { safe, source: source.to_owned() }
     }
 
@@ -76,6 +80,11 @@ impl SafeText {
     pub fn source(&self) -> &str {
         &self.source
     }
+}
+
+/// Whether `c` changes the direction of the text around it.
+pub(crate) const fn turns_text(c: char) -> bool {
+    matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 /// Whether a spreadsheet can take a cell that starts with `c` for a formula.

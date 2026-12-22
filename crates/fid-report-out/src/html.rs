@@ -6,6 +6,7 @@
 
 use crate::meta::{ExportMeta, RendererVersion};
 use crate::pdf::PdfExportError;
+use crate::sheet::cell::turns_text;
 use crate::sheet::event;
 use crate::sink::{ExportError, ExportReceipt, ExportSink, PreparedFile};
 use fid_canon::CValue;
@@ -53,8 +54,7 @@ fn escaped(text: &str) -> String {
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&#39;"),
             '\n' => out.push(c),
-            '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => out.push('\u{fffd}'),
-            c if c.is_control() => out.push('\u{fffd}'),
+            c if c.is_control() || turns_text(c) => out.push('\u{fffd}'),
             c => out.push(c),
         }
     }

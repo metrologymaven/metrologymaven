@@ -419,6 +419,20 @@ fn frame_width_controls_wrapping_and_missing_glyphs_keep_their_block() {
     assert!(shown(&layout.pages[1]).join(" ").contains("a box stands for each of them: U+4E2D."));
 }
 
+/// The page sends nobody to the HTML export for a character that it does not show either.
+#[test]
+fn the_text_about_boxes_says_what_another_export_shows() {
+    for (text, says) in [
+        ("\u{4e2d}", "U+4E2D. The HTML export shows them."),
+        (r"a\tb\u202e", "U+0009, U+202E. They control how a text is set and are no letters or signs."),
+        (r"a\t\u4e2d", "U+0009, U+4E2D. The HTML export shows them, except those that only control how a text is set."),
+    ] {
+        let layout = lay(&report(&[&[words("w", text)]]));
+        let page = shown(&layout.pages[0]).join(" ");
+        assert!(page.contains(says), "{text:?}: {page}");
+    }
+}
+
 #[test]
 fn invalid_resolved_frame_shapes_and_lengths_are_refused_by_block_id() {
     let good = framed(words("bad", "x"), 100, 200, 300, 400);

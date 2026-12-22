@@ -52,6 +52,7 @@ Turns a `ResolvedReport` into positioned pages: page size and body area, block p
 - **REQ-RPT.OUTPUT.PDF.LAYOUT-015** When no result of a table by stage has an uncertainty, or none has a decision and all for the same reason, and every label of these decisions is with the values as well, the engine shall say so once in a note instead of in a row for each characteristic.
 - **REQ-RPT.OUTPUT.PDF.LAYOUT-016** If a character has no glyph in the fonts, then the engine shall name it in a text on the first page, or on a page of its own at the end if the first page has designer frames, because a reader of the page does not see the warning.
 - **REQ-RPT.OUTPUT.PDF.LAYOUT-017** When a table has no titles, the engine shall start it with its first row.
+- **REQ-RPT.OUTPUT.PDF.LAYOUT-018** The text about characters without a glyph shall refer to the HTML export only for characters that the HTML export shows.
 
 ## Acceptance criteria
 

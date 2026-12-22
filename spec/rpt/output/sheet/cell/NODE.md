@@ -47,6 +47,7 @@ The format-neutral step shared by the CSV and workbook writers: it turns each re
 - **REQ-RPT.OUTPUT.SHEET.CELL-009** If a stage's cell has a status beside a result, a cell names another stage than its column, or a value has a unit that the formatter does not know, then the conversion shall fail with error `report.unsupported_block`.
 - **REQ-RPT.OUTPUT.SHEET.CELL-010** When the formatter found a value outside its limits, the notes of the row shall say on which side.
 - **REQ-RPT.OUTPUT.SHEET.CELL-011** When a report has a table with rows, the conversion shall leave out its tables without rows.
+- **REQ-RPT.OUTPUT.SHEET.CELL-012** If a text has a character that changes the direction of text, then the cell model shall put U+FFFD in its place, as the HTML export does (D-102); the original stays in the cell's untrusted source field.
 
 ## Acceptance criteria
 
@@ -56,6 +57,7 @@ The format-neutral step shared by the CSV and workbook writers: it turns each re
 - **AC-4** (error path) Given a report with only text blocks, then conversion fails with `report.unsupported_block`; given SI requested on a non-SI resolved report, it fails with `report.units_mismatch`.
 - **AC-5** Given a value with a tie marker, then its cell is text with the marker; given labels (`claimed`), then they are in the notes of the row.
 - **AC-6** Given a report with a value above its limit, then the notes of its row have "above max"; given a table without rows beside one with rows, then only the second is converted.
+- **AC-7** (CELL-012) Given the text `1.5`, U+202E, `9.8`, then the cell has U+FFFD between the two numbers.
 
 ## Design
 
