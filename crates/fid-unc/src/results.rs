@@ -131,6 +131,11 @@ pub enum Basis {
 pub struct ResultFacts {
     /// Its ID.
     pub id: String,
+    /// Digest of what is stored of it.
+    pub digest: Digest,
+    /// What the project knows about which part was measured, beyond its plan: two results that say different
+    /// things may be of different parts. Empty if there is nothing to say.
+    pub part: String,
     /// The characteristic it is a result of.
     pub characteristic: Characteristic,
     /// The value, or why it is no number.

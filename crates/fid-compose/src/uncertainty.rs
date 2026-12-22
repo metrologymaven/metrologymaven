@@ -29,7 +29,7 @@ use fid_bus::handler::{
 use fid_bus::policy::fs::{is_handle, resolve, Roots};
 use fid_bus::principal::Principal;
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue, MAX_DEPTH};
-use fid_kci::{KernelCall, KernelError, KernelResult};
+use fid_kci::{AlgorithmTable, KernelCall, KernelError, KernelResult};
 use fid_ors::{CheckParams, OrsError, SuiteStore, CHECK_SUITE, LIST_SUITE};
 use fid_registry::CommandDef;
 use fid_types::{Digest, PrincipalKind};
@@ -113,6 +113,11 @@ impl RunningKernel for OwnKernel {
             Err(_) => Err(KernelError::ManifestCoreDigestUnset),
         }
     }
+
+    fn with_table(&self, run: &mut dyn FnMut(&AlgorithmTable)) -> Result<(), KernelError> {
+        run(&fid_kernel::table().map_err(|_| KernelError::ManifestCoreDigestUnset)?);
+        Ok(())
+    }
 }
 
 struct Absent;
@@ -160,7 +165,7 @@ pub(crate) fn differs(e: impl fmt::Display) -> BusError {
     BusError::Conflict(ConflictReason::ExpectedDigestMismatch, Detail::new(&e.to_string()))
 }
 
-fn store_error(e: &StoreError) -> BusError {
+pub(crate) fn store_error(e: &StoreError) -> BusError {
     match e {
         StoreError::BadParams { .. } => invalid(e),
         StoreError::PolicyRefused { reason } => policy(reason, e),

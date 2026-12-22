@@ -119,6 +119,8 @@ impl Results for Project {
         };
         Ok(ResultFacts {
             id: id.to_owned(),
+            digest: fid_types::Digest::from_bytes([0; 32]),
+            part: String::new(),
             characteristic: self.characteristic(&format!("C-{id}"))?,
             value: to_si("25.01", "mm", Quantity::Length, &catalogue()),
             quantity: Some(Quantity::Length),

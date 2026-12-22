@@ -209,9 +209,16 @@ struct Toy;
 
 impl RunningKernel for Toy {
     fn evaluate(&self, call: &KernelCall) -> Result<KernelResult, KernelError> {
+        let mut out = None;
+        self.with_table(&mut |table| out = Some(fid_kci::evaluate(table, call)))?;
+        out.unwrap()
+    }
+
+    fn with_table(&self, run: &mut dyn FnMut(&AlgorithmTable)) -> Result<(), KernelError> {
         let core = Digest::parse(&expected("unc/model/graph/store/expected.json", "toy_core_digest")).unwrap();
         let table = AlgorithmTable::new(Vec::new(), CardRegistry::default()).unwrap();
-        fid_kci::evaluate(&table.with_manifest_core_digest(core), call)
+        run(&table.with_manifest_core_digest(core));
+        Ok(())
     }
 }
 

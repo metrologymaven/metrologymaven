@@ -1,0 +1,503 @@
+//! `UNC.PROP.LPU.CMD` on a real project over the bus: a results file, a stored model, its binding and what
+//! linear propagation gives. The kernel is the one of this program, released for the test by a manifest that
+//! the test writes; the shipped program has none and refuses.
+//!
+//! The expected standard uncertainties are the budgets of `fixtures/unc/model/contrib/linear_cases.json`,
+//! worked out there with 40 digits.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod common;
+
+use common::*;
+use fid_bus::policy::fs::Roots;
+use fid_bus_api::PortKind;
+use fid_canon::CValue;
+use fid_compose::{inspection, uncertainty, Composition, InProcessHost, ProjectRef};
+use fid_kci::kci::json::Json;
+use fid_kci::kci::sha256_digest;
+use fid_kci::manifest::{AlgorithmEntry, ManifestCore};
+use fid_kci::{
+    parse_card, AlgorithmId, AlgorithmTable, CardRegistry, KernelCall, KernelError, KernelManifest, KernelResult,
+};
+use fid_kunc::contrib::linear::{LinearParams, Term};
+use fid_kunc::dist::{Distribution, Quantity, UnitCode};
+use fid_kunc::model::{
+    CorrelationGroup, Edge, Endpoint, InPort, InputNode, InputSourceKind, ModelParts, OperatorNode, OutPort,
+    OutputNode, SourceRef, UncertaintyModel,
+};
+use fid_store::OpenMode;
+use fid_surface::{Envelope, ErrorCode, Outcome};
+use fid_types::Digest;
+use fid_unc::model_store::{ReleaseManifestSource, RunningKernel};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+const M: UnitCode = UnitCode::Metre;
+const K: UnitCode = UnitCode::Kelvin;
+const LPU: &str = "unc.propagate_lpu@1";
+
+fn fixture(rel: &str) -> Vec<u8> {
+    std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures").join(rel)).unwrap()
+}
+
+fn s(t: &str) -> CValue {
+    CValue::Str(t.into())
+}
+
+// ------------------------------------------------------------------ the kernel of a release
+
+/// TEST ONLY: the algorithms of this program, with a manifest that lists them.
+struct Released(KernelManifest);
+
+impl Released {
+    fn new() -> Released {
+        let toy = fixture("unc/model/graph/store/toy_release_manifest.json");
+        let toy = KernelManifest::parse_canonical(&toy).unwrap();
+        let known = fid_kernel::table().unwrap().ids();
+        let cards = fid_fit::cards::CARDS.iter().chain(&fid_kunc::cards::CARDS).map(|c| parse_card(c).unwrap());
+        let cards = CardRegistry::new(cards.filter(|c| known.contains(&c.id)).collect()).unwrap();
+        let entry = |id: &AlgorithmId| AlgorithmEntry {
+            id: id.clone(),
+            card_digest: *cards.digest(id).unwrap(),
+            impl_digest: sha256_digest(b"test only"),
+        };
+        let mut algorithms: Vec<_> = known.iter().map(entry).collect();
+        algorithms.sort_by(|a, b| a.id.cmp(&b.id));
+        Released(KernelManifest::new(ManifestCore { algorithms, ..toy.core().clone() }, vec![]).unwrap())
+    }
+
+    fn table(&self) -> AlgorithmTable {
+        fid_kernel::table().unwrap().with_manifest_core_digest(*self.0.core_digest())
+    }
+}
+
+impl RunningKernel for Released {
+    fn evaluate(&self, call: &KernelCall) -> Result<KernelResult, KernelError> {
+        fid_kci::evaluate(&self.table(), call)
+    }
+
+    fn with_table(&self, run: &mut dyn FnMut(&AlgorithmTable)) -> Result<(), KernelError> {
+        run(&self.table());
+        Ok(())
+    }
+}
+
+impl ReleaseManifestSource for Released {
+    fn release_manifest(&self) -> Result<Vec<u8>, String> {
+        Ok(self.0.canonical_json().to_vec())
+    }
+}
+
+// ------------------------------------------------------------------ the models
+
+fn normal(mean: f64, u: f64, unit: UnitCode) -> Distribution {
+    let q = |value| Quantity { value, unit };
+    Distribution::normal(q(mean), q(u)).unwrap()
+}
+
+fn input(id: &str, kind: &str, distribution: Distribution) -> InputNode {
+    let source = SourceRef { kind: InputSourceKind::Declared, digest: sha256_digest(b"test"), author: "test".into() };
+    InputNode {
+        id: id.into(),
+        quantity_kind: kind.into(),
+        unit: distribution.unit(),
+        distribution,
+        source: Some(source),
+    }
+}
+
+fn split(id: &str) -> (String, String) {
+    let (id, version) = id.split_once('@').unwrap();
+    (id.into(), version.into())
+}
+
+fn at(node: &str, port: &str) -> Endpoint {
+    Endpoint { node: node.into(), port: port.into() }
+}
+
+/// `y = sum c_i x_i`, reported for `characteristic`.
+fn budget(name: &str, characteristic: &str, terms: &[(f64, InputNode)], rho: Option<f64>) -> ModelParts {
+    let term = |(factor, x): &(f64, InputNode)| Term { port: x.id.clone(), unit: x.unit, factor: *factor };
+    let params: Json = LinearParams::new(terms.iter().map(term).collect(), M).unwrap().to_json();
+    let (algorithm_id, algorithm_version) = split("unc.op.linear@1.0.0");
+    let port =
+        |x: &InputNode| InPort { name: x.id.clone(), quantity_kind: x.quantity_kind.clone(), unit: x.unit, arity: 1 };
+    let out = || OutPort { name: "y".into(), quantity_kind: "length".into(), unit: M };
+    let mut edges: Vec<Edge> =
+        terms.iter().map(|(_, x)| Edge { from: at(&x.id, "value"), to: at("sum", &x.id) }).collect();
+    edges.push(Edge { from: at("sum", "y"), to: at("out", "value") });
+    ModelParts {
+        name: name.into(),
+        semver: "1.0.0".into(),
+        operators: vec![OperatorNode {
+            id: "sum".into(),
+            algorithm_id,
+            algorithm_version,
+            params,
+            ports_in: terms.iter().map(|(_, x)| port(x)).collect(),
+            ports_out: vec![out()],
+        }],
+        inputs: terms.iter().map(|(_, x)| x.clone()).collect(),
+        outputs: vec![OutputNode {
+            id: "out".into(),
+            quantity_kind: "length".into(),
+            unit: M,
+            characteristic: Some(characteristic.into()),
+        }],
+        edges,
+        correlations: rho
+            .map(|r| CorrelationGroup {
+                inputs: terms.iter().map(|(_, x)| x.id.clone()).collect(),
+                matrix: vec![vec![1.0, r], vec![r, 1.0]],
+            })
+            .into_iter()
+            .collect(),
+    }
+}
+
+/// The budget `diameter`: indication, probe, form and temperature.
+fn diameter() -> ModelParts {
+    let terms = [
+        (1.0, input("indication", "length", normal(0.0, 4e-7, M))),
+        (2.0, input("probe", "length", normal(0.0, 1.5e-7, M))),
+        (1.0, input("form_dev", "length", normal(0.0, 2.5e-7, M))),
+        (-2.875e-7, input("temperature", "temperature", normal(0.0, 0.3, K))),
+    ];
+    budget("diameter", "C01", &terms, None)
+}
+
+/// The budget `difference`, with the correlation or without it.
+fn difference(name: &str, rho: Option<f64>) -> ModelParts {
+    let terms = [(1.0, input("a", "length", normal(0.0, 3e-7, M))), (-1.0, input("b", "length", normal(0.0, 4e-7, M)))];
+    budget(name, "C01", &terms, rho)
+}
+
+/// `u_c` of a budget of the fixture.
+fn u_c(name: &str) -> f64 {
+    let doc = String::from_utf8(fixture("unc/model/contrib/linear_cases.json")).unwrap();
+    let block = doc.split_once(&format!("\"name\": \"{name}\"")).unwrap().1;
+    block.split_once("\"u_c\": \"").unwrap().1.split_once('"').unwrap().0.parse().unwrap()
+}
+
+// ------------------------------------------------------------------ the project
+
+const MAP: &str = r#"{"schema":"colmap@1","id":"example.results","version":"1.0.0","layout":"long",
+"dialect":{"delimiter":"semicolon","decimal_mark":".","header":true,"quote":"rfc4180","encoding":"utf-8","line_ending":"lf"},
+"columns":[{"field":"characteristic_id","header":"characteristic_id","required":true},
+{"field":"actual","header":"actual","required":true},{"field":"unit","header":"unit","required":true},
+{"field":"lower_limit","header":"lsl","required":false},{"field":"upper_limit","header":"usl","required":false}]}"#;
+
+struct Project(PathBuf);
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Project {
+    /// C01 and C02 in one file, C03 in another one.
+    fn new(name: &str) -> Project {
+        let p = Project(temp_dir(name));
+        new_project(&p.0);
+        std::fs::create_dir(p.0.join("in")).unwrap();
+        std::fs::write(p.0.join("in/map.json"), MAP).unwrap();
+        for (file, rows) in
+            [("one", "C01;10.004;mm;9.99;10.01\nC02;10.008;mm;9.99;10.01\n"), ("two", "C03;9.999;mm;9.99;10.01\n")]
+        {
+            let text = format!("characteristic_id;actual;unit;lsl;usl\n{rows}");
+            std::fs::write(p.0.join(format!("in/{file}.csv")), text).unwrap();
+            let source = format!("root:in/{file}.csv");
+            let params = [
+                ("source", s(&source)),
+                ("map", s("root:in/map.json")),
+                ("source_software", s("Other CMM")),
+                ("source_version", s("1")),
+                ("create_missing", CValue::Bool(true)),
+            ];
+            p.done(false, "import.results_csv@1", &params);
+        }
+        p
+    }
+
+    fn call_with(
+        &self,
+        inputs: uncertainty::Inputs,
+        person: bool,
+        command: &str,
+        params: &[(&str, CValue)],
+    ) -> Envelope {
+        let root = |id: &str, kind: &str, dir: PathBuf| {
+            obj(&[("id", s(id)), ("kind", s(kind)), ("path", s(dir.to_str().unwrap()))])
+        };
+        let roots = Roots::from_value(&CValue::Arr(vec![
+            root("work", "export", self.0.clone()),
+            root("in", "import", self.0.join("in")),
+        ]));
+        let given = inspection::Inputs { uncertainty: inputs, ..Default::default() };
+        let composition = Composition::workspace().unwrap().with_inspection(given);
+        let session = if person { confirming_host() } else { plain_host() };
+        let mut h = InProcessHost::with_host(session, PortKind::Cli, roots.unwrap(), composition).unwrap();
+        if person {
+            h.confirm_human().unwrap();
+        }
+        h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+        send(&mut tracker(h.into_transport()), command, obj(params))
+    }
+
+    /// A call in a session of its own, so everything comes back from the journal.
+    fn call(&self, person: bool, command: &str, params: &[(&str, CValue)]) -> Envelope {
+        let inputs = uncertainty::Inputs {
+            kernel: Some(Arc::new(Released::new())),
+            release_manifest: Some(Arc::new(Released::new())),
+            ..Default::default()
+        };
+        self.call_with(inputs, person, command, params)
+    }
+
+    fn done(&self, person: bool, command: &str, params: &[(&str, CValue)]) -> CValue {
+        let e = self.call(person, command, params);
+        assert!(matches!(e.outcome, Outcome::Committed | Outcome::Computed), "{command} {e:?}");
+        e.result.unwrap()
+    }
+
+    /// Stores the model and returns its reference with the digest.
+    fn store(&self, parts: ModelParts) -> String {
+        let model = UncertaintyModel::new(parts).unwrap();
+        let text = String::from_utf8(model.canonical_json().to_vec()).unwrap();
+        self.done(false, "unc.create_model@1", &[("inline", s(&text))]);
+        format!("{}#{}", model.id(), model.digest())
+    }
+
+    fn bind(&self, person: bool, model: &str, map: &[&str]) -> Envelope {
+        let list = |items: &[&str]| CValue::Arr(items.iter().map(|i| s(i)).collect());
+        self.call(person, "unc.bind_model@1", &[("model", s(model)), ("chars", list(&["C01"])), ("map", list(map))])
+    }
+
+    fn bound(&self, person: bool, model: &str, map: &[&str]) {
+        let e = self.bind(person, model, map);
+        assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+    }
+
+    fn lpu(&self) -> CValue {
+        self.done(false, LPU, &[("result", s("C01"))])
+    }
+
+    fn refused(&self, params: &[(&str, CValue)]) -> (ErrorCode, String) {
+        refused(self.call(false, LPU, params))
+    }
+
+    fn entries(&self) -> usize {
+        journal_headers(&self.0.join("p")).len()
+    }
+}
+
+fn refused(e: Envelope) -> (ErrorCode, String) {
+    assert!(!matches!(e.outcome, Outcome::Committed | Outcome::Computed), "{e:?}");
+    let error = e.error.clone().unwrap();
+    (error.code, format!("{e:?}"))
+}
+
+fn get<'a>(v: &'a CValue, key: &str) -> &'a CValue {
+    let CValue::Obj(o) = v else { panic!("{v:?}") };
+    o.get(key).unwrap_or_else(|| panic!("no {key} in {v:?}"))
+}
+
+fn text(v: &CValue, key: &str) -> String {
+    text_at(v, &[key]).unwrap_or_else(|| panic!("no {key} in {v:?}"))
+}
+
+fn number(v: &CValue, key: &str) -> f64 {
+    text(v, key).parse().unwrap()
+}
+
+fn texts(v: &CValue, key: &str) -> Vec<String> {
+    let CValue::Arr(a) = get(v, key) else { panic!("{key}") };
+    a.iter().map(|v| if let CValue::Str(s) = v { s.clone() } else { panic!("{v:?}") }).collect()
+}
+
+fn rows<'a>(v: &'a CValue, key: &str) -> &'a [CValue] {
+    let CValue::Arr(a) = get(v, key) else { panic!("{key}") };
+    a
+}
+
+fn close(got: f64, want: f64) {
+    assert!((got - want).abs() <= 1e-14 * want.abs(), "{got} {want}");
+}
+
+const DIAMETER: [&str; 4] = ["indication:value", "probe:model", "form_dev:model", "temperature:model"];
+
+/// AC-1, AC-3 and the identical bytes of AC-4: a budget for a diameter, bound, propagated and answered for.
+#[test]
+fn the_uncertainty_of_a_diameter_from_its_budget() {
+    let p = Project::new("lpu-diameter");
+    let model = p.store(diameter());
+    p.bound(false, &model, &DIAMETER);
+    let before = p.entries();
+    let got = p.lpu();
+    assert_eq!(p.entries(), before, "nothing is journaled");
+    close(number(&got, "u_c"), u_c("diameter"));
+    close(number(&got, "U"), 2.0 * u_c("diameter"));
+    assert_eq!((number(&got, "k"), text(&got, "unit").as_str()), (2.0, "si:m"));
+    assert_eq!((text(&got, "value"), text(&got, "y")), ("0.010004".into(), "0.010004".into()));
+    assert_eq!((get(&got, "reportable"), text(&got, "linearity").as_str()), (&CValue::Bool(true), "linear_adequate"));
+    assert_eq!((texts(&got, "marks").len(), texts(&got, "flags").len()), (0, 0));
+    // The script bound it and stored the model, so nobody answers for either.
+    assert_eq!(texts(&got, "held_back_by"), ["model_not_answered_for"]);
+    assert_eq!(model, format!("{}#{}", text(&got, "model"), text(&got, "model_digest")));
+    // Every input, with what it was evaluated at and where that comes from (D-089 rule 8).
+    let inputs = rows(&got, "inputs");
+    let ids: Vec<String> = inputs.iter().map(|i| text(i, "input")).collect();
+    assert_eq!(ids, ["form_dev", "indication", "probe", "temperature"]);
+    let sensitivities: Vec<f64> = inputs.iter().map(|i| number(i, "sensitivity")).collect();
+    assert_eq!(sensitivities, [1.0, 1.0, 2.0, -2.875e-7]);
+    let own = &inputs[1];
+    assert_eq!((number(own, "estimate"), number(own, "model_mean"), number(own, "u")), (0.010004, 0.0, 4e-7));
+    assert_eq!(text(own, "characteristic"), text(&got, "characteristic"));
+    assert!(Digest::parse(&text(own, "result_digest")).is_ok());
+    assert_eq!((number(&inputs[2], "estimate"), text_at(&inputs[2], &["result"])), (0.0, None));
+    // The document is the canonical result of the engine, and the same call gives the same bytes.
+    let bytes = fid_canon::to_canonical_bytes(get(&got, "lpu_result")).unwrap();
+    assert_eq!(text(&got, "lpu_digest"), sha256_digest(&bytes).as_str());
+    assert_eq!(p.lpu(), got);
+    // No decision uses it.
+    let decision = p.done(false, "decide.evaluate_rule@1", &[("result", s("C01"))]);
+    assert_eq!(text(&decision, "uncertainty_class"), "UEC-0");
+
+    // A person takes over the map and the model.
+    p.bound(true, &model, &["indication:C01.value", "probe:model", "form_dev:model", "temperature:model"]);
+    assert_eq!(texts(&p.lpu(), "held_back_by"), ["model_not_answered_for"]);
+    p.done(true, "unc.adopt_model@1", &[("model", s(&model))]);
+    assert!(texts(&p.lpu(), "held_back_by").is_empty());
+}
+
+/// AC-2, and the program as it is shipped, which has no released kernel.
+#[test]
+fn without_a_model_or_a_released_kernel_there_is_no_number() {
+    let p = Project::new("lpu-refused");
+    let (code, why) = p.refused(&[("result", s("C01"))]);
+    assert_eq!(code, ErrorCode::PreconditionFailed, "{why}");
+    assert!(why.contains("model_missing") && why.contains("unc.bind_model@1"), "{why}");
+    assert_eq!(p.refused(&[("result", s("C99"))]).0, ErrorCode::NotFound);
+    let (code, why) = p.refused(&[("result", s("C01")), ("profile", s("lpu-profile@2"))]);
+    assert_eq!(code, ErrorCode::ValidationError, "{why}");
+
+    p.bound(false, &p.store(diameter()), &DIAMETER);
+    let shipped = p.call_with(uncertainty::Inputs::default(), false, LPU, &[("result", s("C01"))]);
+    let (code, why) = refused(shipped);
+    assert_eq!(code, ErrorCode::PreconditionFailed, "{why}");
+    assert!(why.contains("kernel_manifest_unset"), "{why}");
+}
+
+/// Rules 3 and 7, and values of files that may be for different parts.
+#[test]
+fn the_value_of_another_characteristic() {
+    let p = Project::new("lpu-other");
+    let stated = p.store(difference("stated", Some(0.9)));
+    p.bound(false, &stated, &["a:value", "b:C02.value"]);
+    let got = p.lpu();
+    close(number(&got, "u_c"), u_c("difference"));
+    assert!((number(&got, "y") + 4e-6).abs() < 1e-17, "10.004 mm - 10.008 mm");
+    assert_eq!(texts(&got, "marks"), ["value_uncertainty_unknown"]);
+    assert_eq!(texts(&got, "held_back_by"), ["value_uncertainty_unknown", "model_not_answered_for"]);
+
+    let silent = p.store(difference("silent", None));
+    p.bound(false, &silent, &["a:value", "b:C02.value"]);
+    let got = p.lpu();
+    close(number(&got, "u_c"), 5e-7);
+    assert_eq!(texts(&got, "marks"), ["correlation_not_declared", "value_uncertainty_unknown"]);
+    assert_eq!(texts(&got, "correlation_not_declared"), ["a/b"]);
+
+    // C03 is in another file, and nobody has said that it is for the same part.
+    p.bound(false, &stated, &["a:value", "b:C03.value"]);
+    assert_eq!(texts(&p.lpu(), "marks"), ["part_unclear", "value_uncertainty_unknown"]);
+
+    // Its own uncertainty is an obstacle, and that of the evaluated one is not.
+    let declare = |id: &str| [("char", s(id)), ("U", s("0.001")), ("unit", s("mm")), ("source", s("gauge cert 1"))];
+    p.done(false, "unc.declare_uncertainty@1", &declare("C01"));
+    p.lpu();
+    p.done(false, "unc.declare_uncertainty@1", &declare("C03"));
+    let (code, why) = p.refused(&[("result", s("C01"))]);
+    assert_eq!(code, ErrorCode::PreconditionFailed, "{why}");
+    assert!(why.contains("value_uncertainty_unresolved"), "{why}");
+}
+
+/// Rule 5: a distribution that ends at zero is not moved.
+#[test]
+fn a_one_sided_effect_gets_no_value() {
+    let p = Project::new("lpu-one-sided");
+    let q = |value| Quantity { value, unit: M };
+    let terms = [
+        (1.0, input("a", "length", normal(0.0, 3e-7, M))),
+        (1.0, input("b", "length", Distribution::rect(q(0.0), q(2e-6)).unwrap())),
+    ];
+    let model = p.store(budget("one-sided", "C01", &terms, None));
+    let (code, why) = refused(p.bind(false, &model, &["a:model", "b:value"]));
+    assert_eq!(code, ErrorCode::ValidationError, "{why}");
+    assert!(why.contains("one_sided_distribution_mapped: b"), "{why}");
+    p.bound(false, &model, &["a:value", "b:model"]);
+    // Its mean of 1 um is part of what the model says.
+    assert!((number(&p.lpu(), "y") - 0.010005).abs() < 1e-17);
+}
+
+/// Rules 1 and 6: a model with the shipped thermal operator is made for one length and corrects the value.
+#[test]
+fn a_model_with_the_thermal_operator_is_held_back() {
+    let p = Project::new("lpu-thermal");
+    let alpha = |u| normal(1.15e-5, u, UnitCode::PerKelvin);
+    let mut parts = budget(
+        "thermal",
+        "C01",
+        &[
+            (1.0, input("indication", "length", normal(0.0, 4e-7, M))),
+            (-1.0, input("expansion", "length", normal(0.0, 1e-7, M))),
+        ],
+        None,
+    );
+    // The second term comes from the operator instead of an input.
+    parts.inputs.retain(|i| i.id != "expansion");
+    parts
+        .inputs
+        .extend([input("alpha", "thermal_expansion", alpha(1e-6)), input("t", "temperature", normal(295.15, 0.3, K))]);
+    let ports = fid_kunc::contrib::thermal::INPUT_PORTS;
+    let (algorithm_id, algorithm_version) = split("unc.contrib.thermal@1.0.0");
+    let kinds = ["temperature", "thermal_expansion"];
+    let of = |unit| if unit == K { ("t", kinds[0]) } else { ("alpha", kinds[1]) };
+    parts.operators.push(OperatorNode {
+        id: "thermal".into(),
+        algorithm_id,
+        algorithm_version,
+        params: Json::Obj(vec![("length".into(), Json::Str(format!("{:016x}", 0.01f64.to_bits())))]),
+        ports_in: ports[..2]
+            .iter()
+            .map(|(name, unit)| InPort {
+                name: (*name).into(),
+                quantity_kind: of(*unit).1.into(),
+                unit: *unit,
+                arity: 1,
+            })
+            .collect(),
+        ports_out: vec![OutPort {
+            name: fid_kunc::contrib::thermal::OUTPUT_PORT.into(),
+            quantity_kind: "length".into(),
+            unit: M,
+        }],
+    });
+    for e in &mut parts.edges {
+        if e.from.node == "expansion" {
+            e.from = at("thermal", fid_kunc::contrib::thermal::OUTPUT_PORT);
+        }
+    }
+    parts.edges.extend(ports[..2].iter().map(|(n, u)| Edge { from: at(of(*u).0, "value"), to: at("thermal", n) }));
+    let model = p.store(parts);
+    p.bound(false, &model, &["indication:value", "alpha:model", "t:model"]);
+    let got = p.lpu();
+    assert_eq!(texts(&got, "marks"), ["corrections_unknown", "operator_size_fixed"]);
+    let [note] = rows(&got, "operators") else { panic!("{got:?}") };
+    assert_eq!((text(note, "operator"), text(note, "size")), ("thermal".into(), "length=0.01".into()));
+    // By hand: 2 K above 20 degrees make 10 mm of steel 0.23 um longer, which the model takes off.
+    assert!((number(&got, "y") - (0.010004 - 2.3e-7)).abs() < 1e-15);
+    let terms = [4e-7, 0.01 * 2.0 * 1e-6, 0.01 * 1.15e-5 * 0.3_f64];
+    let want = terms.iter().map(|t| t * t).sum::<f64>().sqrt();
+    assert!((number(&got, "u_c") - want).abs() < 1e-9 * want);
+}

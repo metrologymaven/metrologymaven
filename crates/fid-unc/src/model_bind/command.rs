@@ -2,12 +2,12 @@
 
 use super::event::check_map;
 use super::event::{
-    foreign, mixes, name_of, output_for, used_twice, BindingEvent, Bound, ModelBindings, Path, MAX_EVENT_BYTES,
+    foreign, mixes, name_of, output_index, used_twice, BindingEvent, Bound, ModelBindings, Path, MAX_EVENT_BYTES,
 };
 use super::BindError;
 use crate::model_store::command::branch_allowed;
 use crate::model_store::{read_back, AuthorKind, ModelBlobs, ModelSelector, ModelStore, StoredModel};
-use crate::results::{local_id, Characteristic, Quantity, Results, MAX_ID_BYTES};
+use crate::results::{Characteristic, Quantity, Results, MAX_ID_BYTES};
 use fid_bus::principal::Principal;
 use fid_canon::CValue;
 use fid_kunc::dist::UnitCode;
@@ -203,7 +203,7 @@ fn check_units(
         }
     }
     for c in own {
-        let at = output_for(model.outputs().iter().map(|o| o.characteristic.as_deref()), local_id(&c.id))?;
+        let at = output_index(model, &c.id)?;
         let output = model.outputs().get(at).ok_or(BindError::Internal("output"))?;
         if differs(c, output.unit) {
             return Err(BindError::QuantityMismatch { node: output.id.clone() });
@@ -264,6 +264,10 @@ pub fn bind_model(ctx: &mut BindCtx<'_>, params: BindParams) -> Result<BindResul
     check_units(&model, &map, &own, &others)?;
     if let Some(input) = used_twice(&map, &chars) {
         return Err(BindError::ValueUsedTwice { input });
+    }
+    let moved = |i: &&fid_kunc::model::InputNode| map.get(&i.id).is_some_and(|p| *p != Path::Model);
+    if let Some(input) = model.inputs().iter().filter(moved).find(|i| i.distribution.ends_at_zero()) {
+        return Err(BindError::OneSidedMapped { input: input.id.clone() });
     }
     let unknown = own.iter().chain(others.values()).filter(|c| c.quantity.is_none()).map(|c| c.id.clone());
     let units_unchecked: BTreeSet<String> = unknown.collect();
