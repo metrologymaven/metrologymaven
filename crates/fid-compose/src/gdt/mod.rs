@@ -896,7 +896,7 @@ impl Call<'_> {
         let all = results::decisions(self.view)?;
         let of_this = all.get(&(run.to_owned(), char.to_owned())).map_or(&[][..], Vec::as_slice);
         if of_this.last().is_some_and(|d| *d.body() == body) {
-            return Ok((Vec::new(), decided.reply(true, "This decision was stored before; nothing was added.")));
+            return Ok((Vec::new(), decided.reply(true, "This decision was stored before, and no second one was added. For undo this call is a step of its own.")));
         }
         if self.dry_run {
             return Ok((Vec::new(), decided.reply(false, "Nothing was stored, because this was a dry run.")));

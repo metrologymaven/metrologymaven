@@ -121,15 +121,16 @@ fn every_attempt_stays_visible() {
     assert_eq!(shown(&rows(&mut t)[0]).0, "NOT_DECIDABLE");
     ok(&mut t, RECORD, &deciding(&c.char, &c.run));
     let again = ok(&mut t, RECORD, &deciding(&c.char, &c.run));
-    assert!(id(&again, "stored_note").contains("nothing was added"), "{again:?}");
+    assert!(id(&again, "stored_note").contains("no second one was added"), "{again:?}");
     let [row] = &rows(&mut t)[..] else { panic!() };
     assert_eq!((shown(row).0.as_str(), states(row)), ("CONFORMS", vec!["in_force".to_owned(), "replaced".to_owned()]));
     assert_eq!(member(row, &["decisions_total"]), CValue::Num(2.0));
     for mark in ["decided_before", "rule_changed_after_measurement"] {
         assert!(marks(row).contains(&mark.to_owned()), "{mark} {row:?}");
     }
-    // Undo takes the last one back, and the one before counts again.
-    assert_eq!(send(&mut t, "journal.undo@1", obj(&[])).outcome, Outcome::Committed);
+    // Undo takes the call that added nothing back, then the last decision, and the one before counts again.
+    let back = obj(&[("steps", CValue::Num(2.0))]);
+    assert_eq!(send(&mut t, "journal.undo@1", back).outcome, Outcome::Committed);
     assert_eq!(shown(&rows(&mut t)[0]).0, "NOT_DECIDABLE");
 }
 

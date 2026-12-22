@@ -209,7 +209,8 @@ pub fn decide_row(
         ("decisions_total", CValue::Num(all.len() as f64)),
         ("rule_changed_after_measurement", CValue::Bool(changed)),
     ];
-    let undecided = str_of(row, "reason") == Some("u_missing");
+    let undecided =
+        str_of(row, "reason").is_some_and(|r| ["u_missing", "no_rule_bound", "unc_no_decision"].contains(&r));
     match (decided, ended) {
         (Some(d), None) => {
             new.extend([
@@ -276,7 +277,7 @@ pub(super) const SHOWN: [(&str, bool, &str); 22] = [
 ];
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
 
@@ -351,6 +352,17 @@ mod tests {
         // That of an agent counts like any other (D-072), and the same said twice is no other attempt.
         assert_eq!(is(&[&agents]), want("CONFORMS", "", &["in_force"], false, false));
         assert_eq!(is(&[&second, &agents]), want("CONFORMS", "", &["in_force", "replaced"], false, false));
+        // What a check says by itself, whether its characteristic asks for an uncertainty or for a rule.
+        for reason in ["no_rule_bound", "unc_no_decision"] {
+            let CValue::Obj(mut o) = row("active", false) else { panic!() };
+            o.insert("reason".to_owned(), text(reason));
+            let mut row = CValue::Obj(o);
+            decide_row(&mut row, &digest(100), &[], &BTreeMap::new());
+            assert_eq!(
+                (str_of(&row, "decision"), str_of(&row, "reason")),
+                (Some(NOT_EVALUATED), Some("not_decided_yet"))
+            );
+        }
         // Another rule until it fits: both are seen.
         assert_eq!(is(&[&first, &second]), want("CONFORMS", "", &["in_force", "replaced"], true, true));
         // A decision on the result before is not taken over, and is seen.
