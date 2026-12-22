@@ -111,7 +111,7 @@ Defines the `DataSetDef` object (which results go into a statistic, in which ord
 - Where a definition lives when the user works only against the catalog, with no project open, is undecided; this leaf assumes a project is always open (the Report app could keep a statistics project).
 - Matching characteristics across projects in a catalog source relies on the characteristic key that `RPT.CATALOG.QUERY` defines.
 - A definition is named by its ID in every other command. Whether they also accept its name where only one definition has it is open; characteristics, parts and stages already go by their names.
-- **Not marked built (2026-12-22):** the project handlers exist, the single options do not yet.
+- **Not marked built (2026-12-22):** the project handlers and the single options exist, and `fid` runs them on the example of the fifty parts. The fixture `three_part_run` and an exact replay through the journal (AC-5) are not shown.
 - `def` keeps its behaviour: it has to state the order, and a definition whose rows are unclear can be saved and is refused when it is read. A file of definitions is written before the results exist.
 
 ## Children
