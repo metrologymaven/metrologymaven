@@ -7,8 +7,9 @@ use fid_kci::{parse_card, CardRegistry, InputArity, KernelAlgorithm};
 use fid_kernel::{fits::FITS, table};
 
 /// Cards of `fid-fit` whose algorithm is not registered, and why.
-const NOT_REGISTERED: [(&str, &str); 9] = [
+const NOT_REGISTERED: [(&str, &str); 10] = [
     ("fit.circle2.mi@1.0.0", "settings beside the fit parameters (trust region)"),
+    ("fit.cylinder.mi@1.0.0", "settings beside the fit parameters (trust region)"),
     ("fit.sphere.mi@1.0.0", "settings beside the fit parameters (trust region)"),
     ("fit.plane.tan_l1@1.0.0", "settings beside the fit parameters (material side, normal)"),
     ("fit.plane.tan_l2@1.0.0", "settings beside the fit parameters (material side, normal)"),

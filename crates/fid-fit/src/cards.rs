@@ -7,7 +7,7 @@
 //! `KRN_MAN_ASM_WRITE=1`.
 
 /// Every card, sorted by file name.
-pub const CARDS: [&str; 28] = [
+pub const CARDS: [&str; 29] = [
     r#"# Spec card (KRN.LSQ.RND). Cite designators and clause numbers only; never paste standards text.
 id = "fit.circle2.ls@1.0.0"
 title = "Least-squares circle in a projection plane"
@@ -224,6 +224,26 @@ failure_modes = [
   "A disc of points has no axial extent to fix the tilt: IllConditioned with width / thickness.",
 ]
 validation = "Planted envelopes with five KKT contacts and positive multipliers, recomputed exactly in 60-digit Decimal on the rounded points: fixtures/fit/mcc-cyl-v1 (make_mcc_cyl_fixtures.py), including an axis 1 km from the origin, 200-degree coverage, 2 000 points, short oval pilot diameters (2.5 and 5 mm long) whose near-axis local minimum is not global, and oval cross-sections; checked on x86-64, ARM64 and wasm32. Pending: open RDL reference cases (UNC.RDL.FREEZE)."
+"#,
+    r#"# Spec card (KRN.ENV.MIC.CYL). Cite designators and clause numbers only; never paste standards text.
+id = "fit.cylinder.mi@1.0.0"
+title = "Maximum inscribed cylinder"
+method = "The largest radius r with every point at least r from an axis that stays, over the whole length of the points, within a trust region about the least-squares axis (a prism of 32 facets, its radius a required fraction of the least-squares radius). Sequential linear programs from seeded starts on the places where the axis crosses the end planes; the vertex of five contacts is recomputed and certified, or where evenly spaced points give no such vertex the axis follows from the contacts and rests on the proof alone. An inequality about the contacts proves the optimum in a neighbourhood, and a branch and bound in the rest of the region. With a fixed direction: the maximum inscribed circle of the projected points."
+applicability = "At least 5 points of rank 3 around a bore, of a half length of at least 0.05 radii. The points must surround the axis: on a sector of the bore the envelope is unbounded."
+references = [
+  "ISO 14405-1:2016, Geometrical product specifications (GPS) - Dimensional tolerancing - Part 1: Linear sizes (maximum inscribed associated size) [unverified].",
+  "Conn, A. R., Gould, N. I. M. and Toint, P. L. (2000). Trust-Region Methods. SIAM [unverified chapter].",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "The axis ends on the boundary of the region: UnboundedEnvelope, and no envelope.",
+  "Bores of negligible length: IllConditioned (length_over_radius); too few or coplanar points: TooFewPoints, Coplanar.",
+  "The optimum is no vertex of five contacts (even or exact points) and the axis found from the contacts cannot be proven: SeqFailed.",
+  "The branch and bound runs out of its limits, or the least-squares start is flagged: local_optimum_only, refused by the Fit trait (flagged_fit).",
+  "A single point inside the bore, such as dust, is a contact and sets the size: remove it before the fit.",
+]
+validation = "fixtures/fit/mic-cyl-v1 (make_mic_cyl_fixtures.py): bores of 60 to 200 000 points with five planted contacts, form, taper, tilted axes and one 700 m from the origin: radius, axis and contacts, each proven global; quarter bores refused. No reference data of a national institute exists [unverified]. Output bits pinned on x86-64, ARM64 and wasm32."
 "#,
     r#"# Spec card (KRN.MZ.RND.CYL). Cite designators and clause numbers only; never paste standards text.
 id = "fit.cylinder.mz@1.0.0"

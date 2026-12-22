@@ -131,7 +131,7 @@ def solve(m, b):
         for r in range(n):
             if r != col and a[r][col] != 0:
                 f = a[r][col] / a[col][col]
-                a[r] = [x - f * y for x, y in zip(a[r], a[col])]
+                a[r] = [x - f * y if k != col else x * 0 for k, (x, y) in enumerate(zip(a[r], a[col]))]
     return [a[i][n] / a[i][i] for i in range(n)]
 
 
