@@ -88,7 +88,20 @@ jobs:
           time=$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ)
           packaging/cli-plan.sh "$version" "$time" > plan.json
           case "$RUNNER_OS" in Linux) os=linux ;; Windows) os=win ;; macOS) os=mac ;; esac
-          cargo xtask rel "pkg-$os" --plan plan.json --bin target/release --out dist
+          if [ "$os" != mac ]; then
+            cargo xtask rel "pkg-$os" --plan plan.json --bin target/release --out dist
+          else
+            for p in fid fid-verify; do
+              cargo xtask rel pkg-mac --plan plan.json --bin target/release --package $p --out dist
+            done
+            # The app has libraries without a licence text (ci/licence-texts.txt). It is refused, and for
+            # the tests made all the same, marked. When nothing is missing any more, this says so.
+            code=0
+            cargo xtask rel pkg-mac --plan plan.json --bin target/release --package inspect --out refused 2> refused.txt || code=$?
+            cat refused.txt
+            [ $code -eq 1 ] && grep -q NOTICE-MISSING refused.txt
+            cargo xtask rel pkg-mac --plan plan.json --bin target/release --package inspect --not-for-release yes --out dist
+          fi
       - name: Install, run and remove in containers without a network
         run: |
           set -euo pipefail
@@ -348,7 +361,7 @@ jobs:
             ! cmp -s "target/release/$p" "signed/$p"
             cargo xtask rel same "target/release/$p" "signed/$p"
           done
-          cargo xtask rel pkg-mac --plan plan.json --bin signed --out dist-signed
+          cargo xtask rel pkg-mac --plan plan.json --bin signed --not-for-release yes --out dist-signed
           for f in dist/*.tar.gz; do cargo xtask rel same "$f" "dist-signed/$(basename "$f")"; done
           # One byte of the program, signed as well.
           cp target/release/fid target/release/fid-verify other
@@ -367,7 +380,7 @@ jobs:
           check() { cargo xtask rel os-check --system macos --manifest signed.json --artefacts "$1" --mode test --publisher adhoc --out "$2"; }
           check dist-signed checks
           printf 'X' | dd of=signed/fid-verify bs=1 seek=100000 conv=notrunc 2> /dev/null
-          cargo xtask rel pkg-mac --plan plan.json --bin signed --out dist-changed
+          cargo xtask rel pkg-mac --plan plan.json --bin signed --not-for-release yes --out dist-changed
           if check dist-changed checks-changed; then exit 1; fi
           grep -q 'fid-verify.*"signature":"bad"' checks-changed/os-check-macos.json
       - name: Install, run and remove as a user who is not an administrator
