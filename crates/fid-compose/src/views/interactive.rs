@@ -14,7 +14,7 @@ use fid_render::{
 use fid_scan_cmd::Element;
 use fid_view::{
     clip,
-    draw::{Mesh, MeshDisplayMode, Paint, Scene, Sprite, Triangle, Vertex},
+    draw::{opacity, Mesh, MeshDisplayMode, NominalLines, Paint, Scene, Sprite, Triangle, Vertex},
     edit, interaction, multi,
     state::ViewState,
     transp,
@@ -33,6 +33,7 @@ mod colour;
 mod display;
 mod document;
 mod extreme;
+mod nominal;
 mod points;
 pub use colour::{Applied, KeyRow, Made, MappedField};
 pub use display::{DisplayFrame, Displays};
@@ -48,6 +49,7 @@ struct Interactive {
     geometry: Arc<dyn GeometryHost>,
     scan: Option<Arc<crate::scan::Host>>,
     poses: Arc<Poses>,
+    nominal: Arc<nominal::Found>,
 }
 fn view_state(store: &Store, p: &CValue) -> Result<(String, ViewState), BusError> {
     let CValue::Obj(o) = p else { return Err(invalid("InvalidParams")) };
@@ -196,6 +198,7 @@ impl Interactive {
         if let Some(host) = &self.scan {
             let snapshot = host.snapshot(state, ctx.cancel())?;
             colours = colour::of(&snapshot, ctx)?;
+            colours.nominal = self.nominal.of(&snapshot, &colours.fields);
             colours.made = colour::made(&snapshot.project);
             colour::follow(&mut colours.made, &crate::scan::alignment_records(state), || {
                 self.poses.states(state, ctx)
@@ -244,7 +247,7 @@ impl Interactive {
         view: &ViewState,
     ) -> Result<(Scene, display::Extras), HandlerError> {
         let (targets, mapped, hidden) = self.targets(active, ctx, source, view)?;
-        let (working, table) = scene(&targets, &mapped.colours)?;
+        let (mut working, table) = scene(&targets, &mapped.colours)?;
         // A field that is not drawn on its element has no key either.
         let count = |id: &Uuid| mapped.colours.get(id).map(|c| c.len() as u64);
         let drawn =
@@ -255,6 +258,15 @@ impl Interactive {
                 extreme::place(field, &target.geometry);
             }
         }
+        // Lines belong to colours that are seen, on an opaque body: the key names both.
+        let is_seen = |n: &&nominal::Nominal| {
+            fields.iter().any(|f| f.field == n.field)
+                && opacity(view, n.element) == 1.
+                && working.meshes.iter().any(|m| m.entity == n.element)
+        };
+        let lines = mapped.nominal.iter().filter(is_seen).map(|n| self.nominal.lines(n, ctx));
+        let lines: Vec<Option<NominalLines>> = lines.collect::<Result<_, _>>()?;
+        working.lines = lines.into_iter().flatten().collect();
         let made = mapped.made.clone().into();
         Ok((working, display::Extras { table, fields: fields.into(), hidden: hidden.into(), made }))
     }
@@ -393,6 +405,7 @@ impl Handler for Interactive {
 }
 fn install(set: &mut HandlerSet, parts: &ProjectParts, defs: Vec<fid_registry::CommandDef>) -> Result<(), BusError> {
     let poses = Arc::new(Poses::of(parts));
+    let nominal = Arc::default();
     for def in defs {
         let tool = def.id.to_string().replace('.', "_");
         set.register(
@@ -407,6 +420,7 @@ fn install(set: &mut HandlerSet, parts: &ProjectParts, defs: Vec<fid_registry::C
                 geometry: parts.geometry.clone(),
                 scan: parts.scan.clone(),
                 poses: Arc::clone(&poses),
+                nominal: Arc::clone(&nominal),
             }),
         )?;
     }

@@ -186,6 +186,8 @@ pub(super) struct Mapped {
     pub colours: Colours,
     pub fields: Vec<MappedField>,
     pub made: Vec<Made>,
+    /// What the coloured elements were compared with, for its lines.
+    pub nominal: Vec<nominal::Nominal>,
 }
 
 /// The display of each sample of an element.

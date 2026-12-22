@@ -1,6 +1,6 @@
 //! CPU-side presentation primitives, shared with the independent raster oracle.
 //! Positions and deviations are metres. Colours are linear RGB. Never values of record.
-use crate::state::ViewState;
+use crate::state::{Camera, Projection, ViewState};
 use fid_types::Digest;
 use fid_uuid::Uuid;
 use sha2::{Digest as _, Sha256};
@@ -136,7 +136,47 @@ pub struct Sprite {
 pub struct Scene {
     pub meshes: Vec<Mesh>,
     pub points: Vec<(Uuid, Vec<Sprite>)>,
+    /// Lines of nominal shapes. A picture with any must say so: nothing was measured there.
+    pub lines: Vec<NominalLines>,
 }
+
+/// Where roundings of the nominal shape begin and end, on the surface that was compared with it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NominalLines {
+    /// The body that they lie on. They are drawn only where it is seen.
+    pub entity: Uuid,
+    pub segments: Vec<NominalLine>,
+    /// How far the surface may lie before or behind them along the view, in metres.
+    pub within_m: f64,
+}
+
+/// A piece of such a line, in the frame of the body.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NominalLine {
+    pub ends: [Point; 2],
+    /// The normal of the nominal shape there.
+    pub normal: Point,
+}
+impl NominalLine {
+    /// Whether its side of the shape is turned to the viewer. One on the far side of a thin wall lies
+    /// close behind what is seen, and it is not part of that.
+    pub fn is_turned_to(&self, camera: &Camera) -> bool {
+        let to_viewer = match camera.projection {
+            Projection::Perspective { .. } => sub(camera.eye_m, self.ends[0]),
+            Projection::Ortho { .. } => sub(camera.eye_m, camera.target_m),
+        };
+        dot(self.normal, to_viewer) > 0.
+    }
+}
+
+/// The width of a line of a nominal shape in a picture of a height, in pixels.
+pub fn nominal_line_width(height: u32) -> f32 {
+    (height as f32 * (1.2 / 1080.)).clamp(1.2, 1.5)
+}
+/// How much of the light under such a line is taken: it is paler than what is seen of the surface.
+pub const NOMINAL_LINE_STRENGTH: f32 = 0.55;
+/// Pixels by which the surface may lie farther from such a line than its own distance says.
+pub const NOMINAL_LINE_NEAR_PX: f32 = 2.;
 
 impl Scene {
     pub fn digest(&self) -> Digest {
@@ -160,6 +200,15 @@ impl Scene {
                     hash.update(x.to_le_bytes());
                 }
                 hash.update(p.size_px.to_le_bytes());
+            }
+        }
+        for l in &self.lines {
+            hash.update(b"nominal lines");
+            hash.update(l.entity.as_bytes());
+            hash.update(l.within_m.to_le_bytes());
+            hash.update((l.segments.len() as u64).to_le_bytes());
+            for x in l.segments.iter().flat_map(|s| [s.ends[0], s.ends[1], s.normal]).flatten() {
+                hash.update(x.to_le_bytes());
             }
         }
         Digest::from_bytes(hash.finalize().into())

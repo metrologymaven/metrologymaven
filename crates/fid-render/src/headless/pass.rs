@@ -1,6 +1,7 @@
 mod cap;
 mod contour;
 pub(super) mod culling;
+pub(super) mod transition;
 mod transparency;
 use super::{
     upload::{Draw, GpuVertex},
@@ -173,6 +174,7 @@ impl Pass for Surface {
         }
         // Before anything translucent, which lies over the lines and not under them.
         contour::render(ctx, &self.draw.contours, self.draw.contour_step);
+        transition::render(ctx, &self.draw.lines, &self.draw.line_view);
         if self.draw.transparent {
             transparency::render(ctx, &module, &batches, self.quality);
             // Pick only the nearest qualifying translucent surface. Writing

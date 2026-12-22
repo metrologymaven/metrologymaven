@@ -1,4 +1,5 @@
 //! Stable chunk-local vertex and uniform packing.
+use super::pass::transition::{self, Segment};
 use super::*;
 use crate::shade::clipr;
 use bytemuck::{Pod, Zeroable};
@@ -41,6 +42,43 @@ pub(super) struct Draw {
     /// How deep a step in the picture must be for a contour: a part that is the same everywhere and
     /// one that grows with the device depth.
     pub contour_step: [f32; 2],
+    /// The lines of nominal shapes on opaque bodies.
+    pub lines: Vec<Segment>,
+    pub line_view: transition::Uniform,
+}
+/// The view for lines whose points are given from the eye.
+fn line_view(view: &ViewState, size: [u32; 2]) -> transition::Uniform {
+    let camera = camera(view, size, view.camera.eye_m, false);
+    let [w, h, perspective, _] = camera.screen;
+    transition::Uniform {
+        right: camera.right,
+        up: camera.up,
+        forward: camera.forward,
+        eye: [0., 0., 0., perspective],
+        projection: camera.projection,
+        size: [w, h, nominal_line_width(size[1]), NOMINAL_LINE_STRENGTH],
+    }
+}
+fn lines(scene: &Scene, view: &ViewState) -> Result<Vec<Segment>, HeadlessError> {
+    let eye = view.camera.eye_m;
+    let mut out = Vec::new();
+    for l in scene.lines.iter().filter(|l| opacity(view, l.entity) == 1.) {
+        let Some(t) = scene.meshes.iter().find(|m| m.entity == l.entity).and_then(|m| m.triangles.first()) else {
+            continue;
+        };
+        for line in l.segments.iter().filter(|s| s.is_turned_to(&view.camera)) {
+            let [a, b] = &line.ends;
+            if a.iter().chain(b).any(|x| !x.is_finite()) || !l.within_m.is_finite() {
+                return Err(HeadlessError::NonFiniteVertex);
+            }
+            out.push(Segment {
+                a: vector(sub(*a, eye), l.within_m as f32),
+                b: vector(sub(*b, eye), NOMINAL_LINE_NEAR_PX),
+                body: t.id[0],
+            });
+        }
+    }
+    Ok(out)
 }
 /// [`CONTOUR_STEP_PX`] pixels in device depth, as [`Draw::contour_step`].
 fn contour_step(view: &ViewState, height: u32) -> [f32; 2] {
@@ -116,6 +154,8 @@ pub(super) fn prepare(
         transparent: false,
         contours: vec![],
         contour_step: contour_step(view, size[1]),
+        lines: lines(scene, view)?,
+        line_view: line_view(view, size),
     };
     for (place, mesh) in scene.meshes.iter().enumerate() {
         draw.stats.tri_total += mesh.triangles.len() as u64;

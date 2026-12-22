@@ -500,6 +500,7 @@ pub fn render_over(
         }
     }
     contours(&map, scene, view, &mut buffer.image);
+    nominal_lines(&map, scene, view, &mut buffer.image);
     Ok(buffer.finish(path, w))
 }
 
@@ -593,6 +594,56 @@ fn contours(map: &CameraMap, scene: &Scene, view: &ViewState, image: &mut Image)
     }
     for (i, cover) in lines {
         let under = image.rgba[i].map(linear);
+        image.rgba[i] = rgba(std::array::from_fn(|k| 0.02 * cover + under[k] * (1. - cover)));
+    }
+}
+
+/// The lines of nominal shapes, where the surface of their body is seen near them.
+fn nominal_lines(map: &CameraMap, scene: &Scene, view: &ViewState, image: &mut Image) {
+    let half = f64::from(nominal_line_width(map.h as u32)) / 2. + 0.5;
+    // Each pixel is darkened once, by the line that covers most of it: joints are not darker.
+    let mut covered: BTreeMap<usize, f64> = BTreeMap::new();
+    for l in scene.lines.iter().filter(|l| opacity(view, l.entity) == 1.) {
+        let body = scene.meshes.iter().find(|m| m.entity == l.entity).and_then(|m| m.triangles.first());
+        let Some(body) = body.map(|t| t.id[0]) else { continue };
+        for line in l.segments.iter().filter(|s| s.is_turned_to(&view.camera)) {
+            let [a, b] = line.ends.map(|p| map.project(p));
+            if a[2].min(b[2]) <= map.c.near_m {
+                continue;
+            }
+            let way = [b[0] - a[0], b[1] - a[1]];
+            let span = |k: usize, limit: usize| {
+                let (lo, hi) = (a[k].min(b[k]) - half, a[k].max(b[k]) + half);
+                (lo.floor().max(0.) as usize).min(limit)..(hi.ceil().max(0.) as usize).min(limit)
+            };
+            for y in span(1, map.h) {
+                for x in span(0, map.w) {
+                    let i = y * map.w + x;
+                    if image.ids[i][0] != body {
+                        continue;
+                    }
+                    let p = [x as f64 + 0.5 - a[0], y as f64 + 0.5 - a[1]];
+                    let t = (p[0] * way[0] + p[1] * way[1]) / (way[0] * way[0] + way[1] * way[1]).max(1e-6);
+                    let t = t.clamp(0., 1.);
+                    let cover = (half - (p[0] - way[0] * t).hypot(p[1] - way[1] * t)).clamp(0., 1.);
+                    // Device depth is linear in the picture; a step in it is a distance along the view.
+                    let depth = map.depth(a[2]) + (map.depth(b[2]) - map.depth(a[2])) * t;
+                    let [metre, pixel] = if map.perspective() {
+                        [depth * depth / map.c.near_m, map.c.near_m / depth / map.scale]
+                    } else {
+                        [1. / (map.c.far_m - map.c.near_m), 1. / map.scale]
+                    };
+                    let near = metre * (l.within_m + f64::from(NOMINAL_LINE_NEAR_PX) * pixel);
+                    if cover > 0. && (image.depth[i] - depth).abs() <= near {
+                        let c = covered.entry(i).or_default();
+                        *c = c.max(cover);
+                    }
+                }
+            }
+        }
+    }
+    for (i, cover) in covered {
+        let (cover, under) = (cover * f64::from(NOMINAL_LINE_STRENGTH), image.rgba[i].map(linear));
         image.rgba[i] = rgba(std::array::from_fn(|k| 0.02 * cover + under[k] * (1. - cover)));
     }
 }

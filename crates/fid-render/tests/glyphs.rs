@@ -65,7 +65,7 @@ fn five_greyscale_patterns_touch_pick_and_zoom() {
     for zoom in [1., 0.1, 10.] {
         let view = camera(320, 128, 1000. * zoom);
         let meshes = Pen::default().draw(&line, &view, &mut ids).unwrap();
-        let image = r.render(&Scene { meshes, points: vec![] }, &view, [320, 128], Options::default()).unwrap();
+        let image = r.render(&Scene { meshes, ..Scene::default() }, &view, [320, 128], Options::default()).unwrap();
         let touch = image.ids[64 * 320..65 * 320].iter().position(|p| p[0] == 3).unwrap();
         let picked = ids.resolve(image.ids[64 * 320 + touch][0]).unwrap().unwrap();
         assert_eq!(picked, Slot::Live(Identity::Derived(DerivedId { source: Uuid::from_u128(3), op: ViewOp::Leader })));

@@ -147,6 +147,7 @@
     "desktop.key.missing": "Enlarge the view to see every colour key",
     "desktop.key.no_data": "No value: {count} points",
     "desktop.key.no_limits": "No tolerance given",
+    "desktop.key.nominal": "Pale lines: roundings of the nominal shape, as far as found",
     "desktop.key.outdated": "Out of date: compare again",
     "desktop.key.outside": "Beyond the limits: {count} of {all} measured points, no decision",
     "desktop.key.title": "{scan}: {name} ({unit})",

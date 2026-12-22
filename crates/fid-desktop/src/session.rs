@@ -108,6 +108,8 @@ struct Key3d {
     no_data: u64,
     /// The field colours a surface, not points.
     surface: bool,
+    /// Lines of the nominal shape are drawn on it.
+    nominal: bool,
     /// The tolerance limits, or none when none were given.
     limits: Option<[Option<String>; 2]>,
     /// How many of all samples are outside the limits, when there are any.
@@ -233,6 +235,7 @@ struct ViewportText {
     key: [MessageId; 8],
     /// No tolerance, a tolerance, and how a triangle is coloured.
     limits: [MessageId; 3],
+    nominal: MessageId,
     /// A place that nothing shows, and the search for a direction that does.
     hidden: MessageId,
     searching: MessageId,
@@ -860,6 +863,7 @@ impl Session {
                     rows,
                     no_data: f.no_data,
                     surface,
+                    nominal: self.scene.lines.iter().any(|l| l.entity == f.element),
                     limits,
                     outdated: applied.is_some_and(|a| a.current == Some(false)),
                     doubtful: applied.and_then(|a| a.warnings.as_ref()).is_some_and(|w| !w.is_empty()),
@@ -2552,6 +2556,7 @@ fn viewport_panel(chrome: Arc<Mutex<ViewportChrome>>) -> Result<PanelDecl, Deskt
             msg("desktop.key.no_data")?,
         ],
         limits: [msg("desktop.key.no_limits")?, msg("desktop.key.limits")?, msg("desktop.key.worst")?],
+        nominal: msg("desktop.key.nominal")?,
         hidden: msg("desktop.key.hidden")?,
         searching: msg("desktop.view.searching")?,
         doubt: [msg("desktop.key.outdated")?, msg("desktop.key.doubtful")?],
@@ -2704,6 +2709,9 @@ fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d, id: &str) {
         if key.surface {
             line(ui, &format!("{id}_worst"), ui.message(&text.limits[2], &Args::new()));
         }
+        if key.nominal {
+            line(ui, &format!("{id}_nominal"), ui.message(&text.nominal, &Args::new()));
+        }
         // In a cloud a nearer point can hide a worse one, and a small spot is easy to miss.
         for (((value, _), name), message) in key.extremes.iter().zip(EXTREMES).zip(&text.worst[1..]) {
             let label = ui.message(message, &Args::new().with_text("value", value));
@@ -2761,6 +2769,7 @@ mod tests {
             rows: Vec::new(),
             no_data: 0,
             surface: true,
+            nominal: false,
             limits: Some([Some("-0.1".into()), None]),
             outside: Some([3, 40]),
             outdated: true,

@@ -222,6 +222,30 @@ pub fn fixture(name: &str) -> Result<(Scene, ViewState), String> {
                 (t.paint, t.colour) = (Paint::Flat, [0.91; 3]);
             }
         }
+        // Lines of a nominal shape on a ball: one that lies on it, one that lies too far away, one
+        // that belongs to a body that is not there, and one that faces away, as on the back of a thin
+        // wall. The far side of the first is hidden. The same with perspective.
+        "nominal-lines" | "nominal-lines-near" => {
+            view = fixture("golden-cube")?.1;
+            if name == "nominal-lines-near" {
+                view.camera.projection = Projection::Perspective { fov_y_rad: 0.9 };
+            }
+            let ball = sphere(view.camera.eye_m);
+            let ring = |radius: f64, z: f64| -> Vec<NominalLine> {
+                let at = |i: u32| {
+                    let a = f64::from(i) * std::f64::consts::TAU / 48.;
+                    [radius * a.cos(), radius * a.sin(), z]
+                };
+                (0..48).map(|i| NominalLine { ends: [at(i), at(i + 1)], normal: at(i) }).collect()
+            };
+            let line = |entity, radius: f64, z: f64| NominalLines { entity, segments: ring(radius, z), within_m: 0.02 };
+            let nobody = Uuid::from_u128(99);
+            let mut away = line(ball.entity, 0.866, 0.5);
+            away.segments.iter_mut().for_each(|s| s.normal = s.normal.map(|n| -n));
+            let on = line(ball.entity, 0.714, 0.7);
+            scene.lines = vec![on, line(ball.entity, 1.2, 0.), line(nobody, 1., 0.), away];
+            scene.meshes.push(ball);
+        }
         // The least step with perspective.
         "contour-steps" => {
             view.camera.projection = Projection::Perspective { fov_y_rad: 0.9 };

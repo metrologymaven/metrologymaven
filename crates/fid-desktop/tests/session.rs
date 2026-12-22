@@ -991,13 +991,15 @@ fn a_deviation_in_an_outdated_alignment_says_so() {
     commit(&mut session, "import.mesh_3mf@1", &[("source", s("root:part/wedge.3mf"))]);
     let nominal = session.tree().shown().find(|id| !before.iter().any(|b| b == id)).unwrap().to_string();
     let scan = points(&mut session, "Scan", sheet(8, |_, _| 0.));
-    let matrix = |session: &mut fid_desktop::Session, x: &str| {
-        let rows = ["1", "0", "0", x, "0", "1", "0", "0", "0", "0", "1", "0", "0", "0", "0", "1"];
+    let matrix = |session: &mut fid_desktop::Session, rows: [&str; 16]| {
         let more = [("order", s("row_major")), ("length_unit", s("mm")), ("direction", s("data_to_reference"))];
         let args = [&[("form", s("matrix4")), ("matrix", V::Arr(rows.map(s).to_vec()))][..], &more].concat();
         commit(session, "align.set_matrix@1", &args)
     };
-    let [first, second] = ["0", "5"].map(|x| matrix(&mut session, x));
+    // A quarter turn, which leaves the shape as it is and not the way that it was moved.
+    let turned = ["0", "-1", "0", "0", "1", "0", "0", "0.05", "0", "0", "1", "0", "0", "0", "0", "1"];
+    let far = ["1", "0", "0", "5", "0", "1", "0", "0", "0", "0", "1", "0", "0", "0", "0", "1"];
+    let [first, second] = [turned, far].map(|rows| matrix(&mut session, rows));
     let of = [("actual", s(&scan)), ("nominal", s(&nominal)), ("alignment", s(&first)), ("method", s("shortest"))];
     let of = [&of[..], &[("max_distance", V::Num(0.1)), ("max_angle", V::Num(3.))]].concat();
     let field = commit(&mut session, "compare.surface_cad@1", &of);
@@ -1028,6 +1030,73 @@ fn a_deviation_in_an_outdated_alignment_says_so() {
     // Undone, it holds again.
     commit(&mut session, "journal.undo@1", &[]);
     assert_eq!(said(&mut session).0, ElementState::Current);
+}
+
+/// Where a rounding of the nominal shape begins and ends is drawn on the scan, where the comparison put
+/// it, and said to be nominal. Without the colours of a comparison there is nothing.
+#[test]
+fn the_roundings_of_the_nominal_shape_are_drawn_where_the_comparison_put_them() {
+    let project = Project::new("nominal");
+    let mut session = project.with_part(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/viz/nominal-lines"));
+    let import = |session: &mut fid_desktop::Session, file: &str| {
+        let before: Vec<String> = session.tree().shown().map(str::to_string).collect();
+        commit(session, "import.mesh_3mf@1", &[("source", s(&format!("root:part/{file}.3mf")))]);
+        let new = session.tree().shown().find(|id| !before.iter().any(|b| b == id)).unwrap().to_string();
+        new
+    };
+    let (nominal, scan) = (import(&mut session, "hub"), import(&mut session, "scan"));
+    let matrix = |session: &mut fid_desktop::Session, x: &str| {
+        let rows = ["1", "0", "0", x, "0", "1", "0", "0", "0", "0", "1", "0", "0", "0", "0", "1"];
+        let more = [("order", s("row_major")), ("length_unit", s("mm")), ("direction", s("data_to_reference"))];
+        let args = [&[("form", s("matrix4")), ("matrix", V::Arr(rows.map(s).to_vec()))][..], &more].concat();
+        commit(session, "align.set_matrix@1", &args)
+    };
+    let [first, second] = ["0.05", "5"].map(|x| matrix(&mut session, x));
+    let of = [("actual", s(&scan)), ("nominal", s(&nominal)), ("alignment", s(&first)), ("method", s("shortest"))];
+    let of = [&of[..], &[("max_distance", V::Num(0.1)), ("max_angle", V::Num(3.))]].concat();
+    let field = commit(&mut session, "compare.surface_cad@1", &of);
+    let shown = |session: &mut fid_desktop::Session| {
+        let shown = still(session, &mut View3d::cpu(), [1280, 800]);
+        keep("nominal", &shown);
+        let ax = session.ax_tree(&shown.frame).unwrap();
+        let said = ax.get_str("viz.viewport/key_nominal").map(|n| n.name.clone());
+        let lines = &session.scene().0.lines;
+        (lines.iter().map(|l| (l.entity.to_string(), l.segments.clone())).collect::<Vec<_>>(), said)
+    };
+    assert!(shown(&mut session) == (vec![], None), "no colours, no lines");
+    let spec = fid_canon::parse(include_bytes!("../../../fixtures/viz/devfield-10k/cmap-5bin.json")).unwrap();
+    commit(&mut session, "view.set_colormap@1", &[("field", s(&field)), ("spec", spec)]);
+    let (lines, said) = shown(&mut session);
+    assert_eq!(said.as_deref(), Some("Pale lines: roundings of the nominal shape, as far as found"));
+    let [(on, segments)] = &lines[..] else { panic!("{}", lines.len()) };
+    assert_eq!((on, segments.len()), (&scan, 96));
+    // The scan was moved by 0.05 mm to its nominal, so the nominal stands 0.05 mm back on the scan.
+    for [x, y, z] in segments.iter().flat_map(|s| s.ends).map(|p| p.map(|v| v * 1e3)) {
+        let r = (x + 0.05).hypot(y);
+        let near = |a: f64, b: f64| (r - a).abs() < 1e-4 && (z - b).abs() < 1e-4;
+        assert!(near(32., 12.) || near(28., 16.), "{r} {z}");
+    }
+    assert!(segments.iter().filter(|l| l.ends[0][2] < 0.013).all(|l| l.normal[2] > 0.9), "they face up");
+    // Those of the wall face away from its axis, which a wrong turn of them would not keep.
+    for l in segments.iter().filter(|l| l.ends[0][2] > 0.013) {
+        let [x, y] = [l.ends[0][0] + 0.000_05, l.ends[0][1]];
+        assert!((x * l.normal[0] + y * l.normal[1]) / x.hypot(y) > 0.9, "{l:?}");
+    }
+    // On a body that is seen through they are not drawn, and the key does not speak of them.
+    let look = |session: &mut fid_desktop::Session, opacity: &str| {
+        let set = obj(&[("viewport", s("main")), ("entities", V::Arr(vec![s(&scan)])), ("opacity", s(opacity))]);
+        let reply = session.submit("view.set_transparency@1", set).unwrap();
+        assert_eq!(reply.outcome, fid_surface::Outcome::Committed, "{:?}", reply.error);
+    };
+    look(&mut session, "0.5");
+    assert!(shown(&mut session) == (vec![], None), "seen through");
+    look(&mut session, "1");
+    assert!(shown(&mut session).0 == lines);
+    // When the alignment changes, they stay where this comparison had them, and the key says that it is old.
+    commit(&mut session, "align.set_parent@1", &[("alignment", s(&first)), ("parent", s(&second))]);
+    assert!(shown(&mut session).0 == lines, "a later alignment moves nothing");
+    let ax = still(&mut session, &mut View3d::cpu(), [1280, 800]);
+    assert!(session.ax_tree(&ax.frame).unwrap().get_str("viz.viewport/key_outdated").is_some());
 }
 
 /// In a window the search for a free view runs beside it, and what it finds is shown when it comes.

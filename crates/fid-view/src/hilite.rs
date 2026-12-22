@@ -151,6 +151,7 @@ impl Highlights {
                 let mut ghost = Scene {
                     meshes: source.meshes.iter().filter(|m| m.entity == *id).cloned().collect(),
                     points: source.points.iter().filter(|p| p.0 == *id).cloned().collect(),
+                    lines: vec![],
                 };
                 // Give the copy its own material key even when the entity also exists on the working head.
                 let key = Uuid::from_u128((1u128 << 127) | u128::from(rid));
@@ -170,6 +171,8 @@ impl Highlights {
                 (*id, HIGHLIGHT, None)
             };
             let mut ids = BTreeSet::new();
+            // A highlighted body shows no comparison, so no lines of what it was compared with.
+            scene.lines.retain(|l| l.entity != target);
             for mesh in scene.meshes.iter_mut().filter(|m| m.entity == target) {
                 mesh.mode = MeshDisplayMode::Shaded;
                 for t in &mut mesh.triangles {
