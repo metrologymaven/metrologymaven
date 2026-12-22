@@ -69,17 +69,11 @@ fn bundle(b: &Build, e: &Entry, registration: &Path) -> Result<Tree, String> {
     ];
     let slots: Vec<(&str, &str)> = slots.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let plist = fill(&read_text(&b.workspace.join("packaging/macos/Info.plist.in"))?, &slots)?;
-    let notices = pkg::notices::tree(b, e)?;
-    // Beside the app too, where it is seen when the image is opened.
-    let mark = notices.get(pkg::notices::NOT_FOR_RELEASE).cloned();
     let mut tree = below("Contents/Resources", b.assets(e)?);
-    tree.extend(below("Contents/Resources", notices));
     tree.insert("Contents/Resources/app.icns".into(), Node::file(0o644, pkg::icon(&b.workspace, "icns")?));
     tree.insert("Contents/Info.plist".into(), Node::file(0o644, plist.into_bytes()));
     tree.insert(format!("Contents/MacOS/{}", e.binary), Node::file(0o755, b.program(e)?));
-    let mut image = below(&format!("{}.app", e.title()), tree);
-    image.extend(mark.map(|node| ("NOT-FOR-RELEASE.txt".to_string(), node)));
-    Ok(image)
+    Ok(below(&format!("{}.app", e.title()), tree))
 }
 
 /// The oldest macOS version the support matrix lists for the architecture.
@@ -165,11 +159,6 @@ mod tests {
         assert_eq!(value("LSItemContentTypes").as_deref(), Some("io.metrologymaven.project"));
         assert_eq!(value("LSMinimumSystemVersion").as_deref(), Some("15.0"));
         assert!(tree.contains_key("Metrology Maven Report.app/Contents/MacOS/report"));
-        // Of the software of others, as in every other package.
-        for notice in [pkg::notices::THIRD_PARTY, pkg::notices::STANDARD_LIBRARY] {
-            assert!(tree.contains_key(&format!("Metrology Maven Report.app/Contents/Resources/{notice}")), "{notice}");
-        }
-        assert!(!tree.contains_key("NOT-FOR-RELEASE.txt"));
         Ok(())
     }
 

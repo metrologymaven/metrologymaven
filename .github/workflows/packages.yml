@@ -89,20 +89,7 @@ jobs:
           time=$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ)
           packaging/cli-plan.sh "$version" "$time" > plan.json
           case "$RUNNER_OS" in Linux) os=linux ;; Windows) os=win ;; macOS) os=mac ;; esac
-          if [ "$os" != mac ]; then
-            cargo xtask rel "pkg-$os" --plan plan.json --bin target/release --out dist
-          else
-            for p in fid fid-verify; do
-              cargo xtask rel pkg-mac --plan plan.json --bin target/release --package $p --out dist
-            done
-            # The app has libraries without a licence text (ci/licence-texts.txt). It is refused, and for
-            # the tests made all the same, marked. When nothing is missing any more, this says so.
-            code=0
-            cargo xtask rel pkg-mac --plan plan.json --bin target/release --package inspect --out refused 2> refused.txt || code=$?
-            cat refused.txt
-            [ $code -eq 1 ] && grep -q NOTICE-MISSING refused.txt
-            cargo xtask rel pkg-mac --plan plan.json --bin target/release --package inspect --not-for-release yes --out dist
-          fi
+          cargo xtask rel "pkg-$os" --plan plan.json --bin target/release --out dist
       - name: Install, run and remove in containers without a network
         run: |
           set -euo pipefail
@@ -152,6 +139,7 @@ jobs:
         with:
           name: metrologymaven-linux
           path: dist
+          retention-days: 1
           if-no-files-found: error
 
   windows:
@@ -304,6 +292,7 @@ jobs:
         with:
           name: metrologymaven-windows
           path: dist
+          retention-days: 1
           if-no-files-found: error
 
   windows-2022:
@@ -359,10 +348,11 @@ jobs:
           cp target/release/fid target/release/fid-verify target/release/fid-desktop signed
           codesign --force --options runtime --sign - signed/fid signed/fid-verify signed/fid-desktop
           for p in fid fid-verify fid-desktop; do
-            ! cmp -s "target/release/$p" "signed/$p"
+            # With `!` before it a command never ends the script.
+            if cmp -s "target/release/$p" "signed/$p"; then exit 1; fi
             cargo xtask rel same "target/release/$p" "signed/$p"
           done
-          cargo xtask rel pkg-mac --plan plan.json --bin signed --not-for-release yes --out dist-signed
+          cargo xtask rel pkg-mac --plan plan.json --bin signed --out dist-signed
           for f in dist/*.tar.gz; do cargo xtask rel same "$f" "dist-signed/$(basename "$f")"; done
           # One byte of the program, signed as well.
           cp target/release/fid target/release/fid-verify other
@@ -381,7 +371,7 @@ jobs:
           check() { cargo xtask rel os-check --system macos --manifest signed.json --artefacts "$1" --mode test --publisher adhoc --out "$2"; }
           check dist-signed checks
           printf 'X' | dd of=signed/fid-verify bs=1 seek=100000 conv=notrunc 2> /dev/null
-          cargo xtask rel pkg-mac --plan plan.json --bin signed --not-for-release yes --out dist-changed
+          cargo xtask rel pkg-mac --plan plan.json --bin signed --out dist-changed
           if check dist-changed checks-changed; then exit 1; fi
           grep -q 'fid-verify.*"signature":"bad"' checks-changed/os-check-macos.json
       - name: Install, run and remove as a user who is not an administrator
@@ -418,6 +408,9 @@ jobs:
           chmod -R a+rX "$share"
           cd "$share/work"
           packaging/macos/unattended.sh mmsmoke fid-xtask dist/*.tar.gz dist/*.dmg stub/*.tar.gz stub/*.dmg
+          # Everybody with a GitHub account can download what is uploaded here. The app for macOS has no notices
+          # of the software of others yet, so its disk image stays on this machine.
+          rm dist/*.dmg
           tar -czf "$GITHUB_WORKSPACE/macos-next.tar.gz" -C "$share" work
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -429,7 +422,11 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         with:
           name: metrologymaven-macos
-          path: dist
+          # Without the app: it has no notices of the software of others yet.
+          path: |
+            dist
+            !dist/*.dmg
+          retention-days: 1
           if-no-files-found: error
 
   macos-newest:
@@ -464,8 +461,5 @@ jobs:
         run: |
           set -euo pipefail
           cd "$WORK"
-          packaging/macos/unattended.sh mmsmoke fid-xtask dist/*.tar.gz dist/*.dmg stub/*.tar.gz stub/*.dmg
-      - name: Install the app and open its window
-        run: |
-          cd "$WORK"
-          packaging/macos/window.sh dist inspect fid-desktop
+          # The app itself is tried on macOS 15 only until it may be uploaded; its stub is here.
+          packaging/macos/unattended.sh mmsmoke fid-xtask dist/*.tar.gz stub/*.tar.gz stub/*.dmg

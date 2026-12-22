@@ -57,7 +57,10 @@ longer need it.
 Metrology Maven Inspect compares scanned parts with their nominal shape (3MF). It is new and cannot do much
 yet: it reads no STEP, IGES or STL files, and it opens no project by a double click.
 
-| System | File | Start it |
+**Wait with it: this version has no start screen yet.** Its entry in the menu is there, but a click on it opens
+nothing. On Windows no folder for projects can be allowed yet either. Both are planned for the next version.
+
+| System | File | Its entry is in |
 |---|---|---|
 | Windows | `metrologymaven-inspect-….msi` | Start menu |
 | Ubuntu | `sudo apt install ./metrologymaven-inspect-….deb` | menu of programs |
@@ -68,8 +71,7 @@ yet: it reads no STEP, IGES or STL files, and it opens no project by a double cl
 On Linux use `apt` or `dnf`, not `dpkg` or `rpm`: they also fetch the libraries that the window needs. With the
 `.tar.gz` the app says which one is missing. No graphics card is needed.
 
-At the first start the app says that it needs a folder for projects. An administrator allows one, once for the
-computer:
+The app needs a folder for projects, which an administrator allows once for the computer:
 see [step 2 of the first report](../cli/first-report.md#2-allow-two-folders-once-as-administrator).
 
 ## Check the computer and the install

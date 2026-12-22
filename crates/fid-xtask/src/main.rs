@@ -67,10 +67,9 @@ const USAGE: &str = "usage: cargo xtask layers [--workspace <dir>] [--map <layer
        \n                     cargo xtask rel keys-check [--keys <dir>] [--doc <KEYS.md>] [--date <YYYY-MM-DD>]
        \n                     cargo xtask rel pkg-linux --plan <package-plan.json> --bin <dir> --out <dir> \
                      [--workspace <dir>] [--registration <toml>] [--results <dir>] \
-                     [--commit-time <YYYY-MM-DDThh:mm:ssZ>] [--arch <arch>] [--package <id>] [--toolset wix3|wixl] [--not-for-release yes]\n                            \
+                     [--commit-time <YYYY-MM-DDThh:mm:ssZ>] [--arch <arch>] [--package <id>] [--toolset wix3|wixl]\n                            \
                      cargo xtask rel pkg-win (same options)\n                            \
-                     cargo xtask rel pkg-mac (same options)\n       \
-                     cargo xtask rel notices-check [--print]";
+                     cargo xtask rel pkg-mac (same options)";
 const APPS_POLICY_USAGE: &str = "usage: cargo xtask apps-policy --workspace <dir> --registry-manifests <dir> \
                                  --apps-status <json> [--config apps-policy.toml]";
 const KERNEL_ALLOW_USAGE: &str =
@@ -230,9 +229,6 @@ fn main() -> ExitCode {
             fid_xtask::rel::channel::cli(&args[1..])
         }
         Some("rel") if args.get(1).map(String::as_str) == Some("pkg-mac") => fid_xtask::rel::pkg_mac::cli(&args[2..]),
-        Some("rel") if args.get(1).map(String::as_str) == Some("notices-check") => {
-            fid_xtask::rel::pkg::notices::cli(&args[2..])
-        }
         Some("rel") if args.get(1).map(String::as_str) == Some("pkg-win") => fid_xtask::rel::pkg_win::cli(&args[2..]),
         _ => {
             eprintln!("{USAGE}");
