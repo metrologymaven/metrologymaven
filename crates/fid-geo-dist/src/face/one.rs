@@ -49,7 +49,11 @@
 //! outside the trim is not taken for the face (the band is `1e-8 m` by default, ten times the
 //! comparison tolerance of REQ-002): the nearest boundary point `c` of the candidate foot is
 //! found on the exact edges and corners; nearest to a corner, with no edge, or within
-//! `1e-12 m` of the edge the candidate is kept (the band rule); otherwise the parameters
+//! `1e-12 m` of the edge the candidate is kept (the band rule). It is also kept when `c` is
+//! farther than `2 max(topo_tol_m, DEFAULT_TOL_M)`: a trimming curve lies within
+//! [`DEFAULT_TOL_M`] of its edge, so the band met no boundary edge but a seam that is no period
+//! line of the surface (a slit) or a pole, and the face lies on both sides of those. Otherwise
+//! the parameters
 //! `uv_c + s (uv - uv_c)` with `s |x - c| = 4, 16, 64 tol_m` are classified and the first
 //! Inside or Outside answer decides (three band answers keep it). When the band search
 //! exceeds its budget ([`TrimError::Budget`], next to a sphere pole, whose coedge is a single
@@ -811,13 +815,14 @@ impl<'a> FaceProjector<'a> {
     /// Whether an interior candidate at `uv` (foot `x`) that the trim classification puts in
     /// the boundary band lies inside the face (REQ-002 refinement, module docs). The nearest
     /// boundary point `c` of `x` is found on the exact edges and corners. Nearest to a corner,
-    /// with no edge, or within [`SIDE_FLOOR_M`] of the edge, the candidate is kept (band rule).
+    /// with no edge, or within [`SIDE_FLOOR_M`] of the edge, the candidate is kept (band rule), and
+    /// so it is beyond the reach of the band, which then met a slit or a pole.
     /// Otherwise the parameter `uv_c + s (uv - uv_c)` is classified for `s` with
     /// `s |x - c| = 4 tol, 16 tol, 64 tol` (periodic differences reduced to half a period):
     /// the first Inside or Outside answer decides; three band answers keep the candidate.
     fn band_side(&self, uv: [f64; 2], x: [f64; 3], tol: f64) -> Result<bool, FaceError> {
         let Some((d, Some(f))) = self.nearest_boundary(x)? else { return Ok(true) };
-        if d <= SIDE_FLOOR_M {
+        if d <= SIDE_FLOOR_M || d > 2.0 * fmax(tol, DEFAULT_TOL_M) {
             return Ok(true);
         }
         let uc = match f.uv {

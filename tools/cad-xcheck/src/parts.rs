@@ -15,6 +15,8 @@ use springrep::{
 
 #[path = "../../../crates/fid-geo-cad/tests/common/solids.rs"]
 mod solids;
+#[path = "../../../crates/fid-geo-cad/tests/common/torus.rs"]
+pub mod torus;
 
 pub use solids::*;
 
@@ -117,6 +119,9 @@ impl Part {
                     [26, 48, 24],
                 )
             }
+            Shape::Pin(r, h, ..) => {
+                ex(PI * r * r * h + TAU * r * r * r / 3.0, PI * r * r + TAU * r * h + TAU * r * r, [3, 4, 3])
+            }
             Shape::Dome(r, h, k, _) => {
                 let cap = PI / (6.0 * k * k) * ((1.0 + 4.0 * k * k * r * r).powf(1.5) - 1.0);
                 ex(PI * r * r * h - PI * k * r.powi(4) / 2.0, PI * r * r + TAU * r * (h - k * r * r) + cap, [3, 3, 2])
@@ -182,6 +187,11 @@ impl Part {
                 let block = primitive::block(&g, Vec3::new(2.0 * x, 2.0 * y, 2.0 * z), "p").map_err(err)?;
                 let all: Vec<_> = block.edge_ids().collect();
                 blend::fillet_edges(&block, &all, r, "r")
+            }
+            Shape::Pin(r, h, ..) => {
+                let c = f.translated(f.dir_to_world(Vec3::new(0.0, 0.0, h)));
+                let post = primitive::cylinder(&f, r, h, "p").map_err(err)?;
+                boolean::union(&post, &primitive::sphere(&c, r, "b").map_err(err)?)
             }
             Shape::Dome(r, h, k, _) => {
                 let named = |segment, n: &str| NamedSegment::new(segment, n);

@@ -248,3 +248,43 @@ fn a_torus_with_a_window() {
         }
     }
 }
+
+/// A pin with a ball end whose surface has its own axis, so that the seam of the ball is no
+/// meridian of it. On the pin's axis the nearest point lies on the seam: the answer was the
+/// distance to the rim, 5.55 mm where 2.59 mm is right.
+#[test]
+fn a_ball_end_with_its_own_axis() {
+    let mut out = Vec::new();
+    let mut rng = Rng::new("ball-end");
+    for at in [IDENTITY, SKEW].into_iter().chain(turns(40)) {
+        for tilt in [0.0, 0.8, rng.within(0.05, 1.5), rng.within(1.6, 3.1)] {
+            let shape = Shape::Pin(5.0, 12.0, tilt, rng.within(0.0, 6.0));
+            let body = shape.body(at).unwrap().body;
+            let t = BodyTarget::new(&body, FrameRef::from_bytes([7; 16])).unwrap();
+            for i in 0..16 {
+                // On the axis; in the plane of the seam, a little off it and on it; anywhere.
+                let l = match i % 4 {
+                    0 => [0.0, 0.0, rng.within(10.0, 25.0)],
+                    1 => [rng.within(0.0, 8.0), 0.0, rng.within(12.0, 20.0)],
+                    2 => [rng.within(0.0, 8.0), rng.within(-1e-4, 1e-4), rng.within(12.0, 20.0)],
+                    _ => rng.point(shape.local_box(), 5.0),
+                };
+                let want = shape.sdf(l);
+                match t.project(metres(at.point(l)), &ProjectionOptions::default()) {
+                    Ok(Projection::Hit(h)) => {
+                        let off = h.distance * 1e3 - want.abs();
+                        let side = if want < 0.0 { SignStatus::Inside } else { SignStatus::Outside };
+                        if off.abs() > TOL_MM || (h.sign != HitSign::Cad(side) && want.abs() > TOL_MM) {
+                            out.push(format!(
+                                "tilt {tilt} {at:?} at {l:?}: off by {off:e}, {:?}, exact {want}",
+                                h.sign
+                            ));
+                        }
+                    }
+                    other => out.push(format!("{shape:?} {at:?} at {l:?}: {other:?}")),
+                }
+            }
+        }
+    }
+    assert!(out.is_empty(), "{} faults, first {}", out.len(), out[0]);
+}
