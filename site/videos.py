@@ -105,7 +105,10 @@ def journal_faults(entries: list[dict]) -> list[str]:
         if "payload" not in x:
             # Only a payload that is too large for the export may be left out, and it is named.
             left_out = x.get("payload_omitted")
-            if not left_out or int(left_out["bytes"]) <= 1 << 20 or not re.fullmatch(
+            # Its size is not part of the hashed entry, so only imports are believed: what they bring
+            # in is in the package as a file. Every other command has a small payload.
+            imported = header.get("command", {}).get("id", "").startswith("import.")
+            if not imported or not left_out or int(left_out["bytes"]) <= 1 << 20 or not re.fullmatch(
                     r"sha256:[0-9a-f]{64}", left_out["sha256"]):
                 out.append(f"The payload of journal entry {i} is missing, and the entry does not say why.")
             continue
@@ -341,8 +344,8 @@ def left_out(root: Path, fields: dict) -> str:
     names = [f'{x["header"]["seq"]} ({x["header"]["command"]["id"]})' for x in entries if "payload" not in x]
     if not names:
         return ""
-    return (f'<p class="muted">The data of journal entries {e(", ".join(names))} is over 1 MiB and is not in the file; '
-            "the entry has its size and SHA-256.</p>")
+    return (f'<p class="muted">The data of journal entries {e(", ".join(names))} is not in the file, because the export leaves out what is over 1 MiB. '
+            "Its size and SHA-256 are in the file as the export wrote them; they are not covered by the hash of the entry.</p>")
 
 
 def table(title: str, p: dict, fps: int) -> str:

@@ -9,6 +9,10 @@ This procedure is for a human recorder and a second person who reviews the capti
 3. Use `capture.export_media` with an approved local export root handle. Export the segments and manifests, view track and journal into that root. Keep the original exports intact. If a build cannot export any of these, stop before publication.
 4. Stage a package in its own directory. Keep the view track under `viewtrack/` and the exported journal in `journal/entries.jsonl`. Use one canonical JSON object per line. A capture attachment identifies `capture.attach_segment` in `header.command.id`, version 1 in `header.command.major` and its digest in `payload.args.segment`. A compact export may carry `command` set to `capture.attach_segment@1` and `segment` directly. Place each unchanged WebM segment in `segments/<hex>.webm`, using the 64 lowercase digits of its SHA-256.
 
+## What the site publishes today
+
+`site/videos.py` accepts one form only: `media.webm` is one recorded segment, byte for byte, and `edit.toml` is one cut over its whole length. The steps below for several cuts, titles and FFmpeg make a package that `fid-outreach` can check, but the site build withholds it. No build of the software can encode a segment at present ([D-073](../../decisions/D-073-av1-encoder-closure.md)).
+
 ## Choose the playback order
 
 Write `edit.toml` in the package. Only cuts of journaled segments and plain title cards are allowed. Never add an overlay, an outside clip or a composited image. Replace the sample digest with a real attachment. Times are seconds from the start of each segment. Give each cut a positive duration and each title at most ten seconds.
