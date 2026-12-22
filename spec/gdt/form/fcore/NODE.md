@@ -17,7 +17,6 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-built_in: [fid-gps]
 updated: 2026-11-23
 ---
 
@@ -70,6 +69,7 @@ Synthetic point sets with known minimum-zone widths (points on two parallel plan
 
 ## Open questions
 
+- **Built flag taken back.** AC-6 asks for identical bits on every platform of the CI. No test holds pinned bytes, and only Linux has run.
 - The declaration format of the conservative upper bound (raised on `GDT.ZONE`) is fixed here as a payload flag plus `association: LeastSquares`; reports must show both.
 
 ## Children

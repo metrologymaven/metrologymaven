@@ -9,7 +9,6 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
-built_in: [fid-gdt]
 built_pr: 808
 satisfies: [REQ-GDT.CHAR.MODEL-002, REQ-GDT.CHAR.MODEL-005]
 covers: [PCD.DIM.02]
@@ -79,6 +78,7 @@ The calls, results, events and errors are steps of `fixtures/gdt/model/cmds/step
 
 ## Open questions
 
+- **Built flag taken back.** AC-7 needs `GDT.CHAR.MODEL.QIFMAP`, which is not built.
 - AC-7 waits for `GDT.CHAR.MODEL.QIFMAP`. The half that needs no QIF mapping is tested: an imported QPId keeps its text through create and replay.
 - The commands are library entry points with registry definitions. They are not in the workspace registry yet, and `fid-compose` has no handler for them: that needs characteristics in the bus's state view. Plans are known through the `PlanIndex` trait until then.
 - The default governing specs of plans and tenant (`GDT.CHAR.SPEC`) and adopted profiles (`GDT.CHAR.DPROF`) change without a journal event. Until those nodes journal them, a journal with such a change in the middle replays `DIVERGENT` though nothing was tampered with.
