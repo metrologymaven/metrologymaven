@@ -344,6 +344,15 @@ fn ac12_points_left_out_are_named() {
 #[test]
 fn ac4_uec0_with_a_value_is_refused() {
     let o = inputs();
+    // What is doubtful about a number is in the record, and a record without doubts has no such member.
+    let doubtful = Uncertainty::of(&statement("uec1_lpu_marks.json"));
+    assert_eq!(doubtful.marks(), ["correlation_not_declared", "reaches_below_zero", "value_uncertainty_unknown"]);
+    let written = |u| {
+        String::from_utf8(builder_with(&o, "", Some(u), None, None).finish().unwrap().canonical_json().to_vec())
+            .unwrap()
+    };
+    assert!(written(doubtful).contains(r#""marks":["correlation_not_declared""#));
+    assert!(!written(Uncertainty::of(&statement("uec2_lpu.json"))).contains("\"marks\""));
     let valued = Uncertainty::of(&statement("uec2_lpu.json"));
     for (first, second) in [
         (Uncertainty::uec0(Uec0Reason::UMissing), valued.clone()),

@@ -91,11 +91,11 @@ fn get(result: &str, own: &[(&str, &str)]) -> Result<Inputs, InputsError> {
     inputs_for(&model, &bound(&model, own), result, &Project, &Declarations::default())
 }
 
-/// The marks without the two that the operators of the bore model always give
-/// (`operators_that_hold_a_size_or_correct`).
+/// The marks without the three that the bore model always gives: two for its operators, and one for its correlated
+/// inputs, which are not normal (`operators_that_hold_a_size_or_correct`).
 fn of_values(inputs: &Inputs) -> Vec<Mark> {
     let mut marks = inputs.marks();
-    marks.retain(|m| ![Mark::CorrectionsUnknown, Mark::OperatorSizeFixed].contains(m));
+    marks.retain(|m| ![Mark::CorrectionsUnknown, Mark::OperatorSizeFixed, Mark::ShapeNotChecked].contains(m));
     marks
 }
 
@@ -224,7 +224,13 @@ fn operators_that_hold_a_size_or_correct() {
     let found = get("r1", &[]).unwrap();
     assert_eq!(found.operators.len(), 2);
     assert!(found.operators.iter().all(|o| o.holds_size && o.corrects_value && o.size.is_none()));
-    assert_eq!(found.marks(), [Mark::CorrectionsUnknown, Mark::OperatorSizeFixed]);
+    assert_eq!(found.marks(), [Mark::CorrectionsUnknown, Mark::OperatorSizeFixed, Mark::ShapeNotChecked]);
+    assert!(!found.correlated_shapes.is_empty());
+    for id in &found.correlated_shapes {
+        let model = model();
+        let input = model.inputs().iter().find(|i| i.id == *id).unwrap();
+        assert!(!matches!(input.distribution.params(), fid_kunc::dist::Params::Normal { .. }), "{id}");
+    }
 }
 
 /// Rule 7: a group states the correlation, also one with zeros.

@@ -9,8 +9,8 @@ use fid_kci::kci::json::Json;
 use fid_kci::kci::sha256_digest;
 use fid_kci::manifest::{AlgorithmEntry, ManifestCore};
 use fid_kci::{
-    parse_card, AlgorithmId, AlgorithmTable, CardRegistry, KernelAlgorithm, KernelCall, KernelError, KernelManifest,
-    KernelResult,
+    parse_card, AlgorithmId, AlgorithmTable, CardRegistry, InputArity, KernelAlgorithm, KernelCall, KernelError,
+    KernelManifest, KernelResult,
 };
 use fid_kunc::contrib::linear::{LinearParams, Term};
 use fid_kunc::contrib::operators::{Operator, OperatorAlgorithm};
@@ -21,7 +21,7 @@ use fid_kunc::model::{
     UncertaintyModel, ValidModel,
 };
 use fid_kunc::prop::estimates::Estimates;
-use fid_kunc::Uec0Reason;
+use fid_kunc::{Uec0Reason, UncertaintyStatement};
 use fid_num::kdec::Decimal;
 use fid_types::Digest;
 use fid_unc::model_bind::{BindingEvent, ModelBindings, Path};
@@ -29,12 +29,13 @@ use fid_unc::model_store::{
     bind_release_manifest, resolve, AuthorKind, BlobKey, CreateModelEvent, ModelBlobs, ModelStore, ReleaseManifest,
     ReleaseManifestSource, RunningKernel,
 };
-use fid_unc::propagate::{dispatch, PropagateCtx, PropagateError};
+use fid_unc::propagate::{dispatch, CommitEvent, CommitJournal, PropagateCtx, PropagateError};
 use fid_unc::results::{Basis, Characteristic, Quantity, ResultFacts, Results, ResultsError, Si};
-use fid_unc::uec::Declarations;
+use fid_unc::uec::{Declarations, DeclareEvent, DeclareJournal, UecCtx, DECLARE_UNCERTAINTY};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 pub const M: UnitCode = UnitCode::Metre;
 pub const K: UnitCode = UnitCode::Kelvin;
@@ -105,6 +106,22 @@ pub fn budget(inputs: &[Input<'_>]) -> ModelParts {
     }
 }
 
+/// [`budget`] with [`KINKED`] in the place of the sum, for a quantity `kind`.
+pub fn kinked(inputs: &[Input<'_>], kind: &str) -> ModelParts {
+    let mut parts = of_kind(budget(inputs), kind);
+    let (id, version) = KINKED.split_once('@').unwrap();
+    let op = &mut parts.operators[0];
+    (op.algorithm_id, op.algorithm_version, op.params) = (id.into(), version.into(), Json::Obj(vec![]));
+    parts
+}
+
+/// `parts` with this kind of quantity as its output.
+pub fn of_kind(mut parts: ModelParts, kind: &str) -> ModelParts {
+    parts.operators[0].ports_out[0].quantity_kind = kind.into();
+    parts.outputs[0].quantity_kind = kind.into();
+    parts
+}
+
 /// [`budget`] with the expansion of 10 mm added, from its coefficient and temperature.
 pub fn with_thermal(inputs: &[Input<'_>], thermal: &[Input<'_>; 2]) -> ModelParts {
     let placeholder = ("expansion", "length", normal(0.0, 1.0, M));
@@ -131,15 +148,39 @@ pub fn with_thermal(inputs: &[Input<'_>], thermal: &[Input<'_>; 2]) -> ModelPart
 /// TEST ONLY: the operators of `fid-kunc` with a manifest that lists them.
 struct Released(KernelManifest);
 
+/// TEST ONLY: the size of the sum of its inputs, under the ID of an algorithm with kinks. No derivative is known.
+pub const KINKED: &str = "fit.circle2.mz@1.0.0";
+
+struct Kinked;
+
+impl KernelAlgorithm for Kinked {
+    fn id(&self) -> AlgorithmId {
+        AlgorithmId::parse(KINKED).unwrap()
+    }
+    fn input_arity(&self) -> InputArity {
+        InputArity::between(1, 64).unwrap()
+    }
+    fn validate(&self, _: &[u8]) -> Result<(), KernelError> {
+        Ok(())
+    }
+    fn run(&self, _: &[u8], _: Option<u64>, inputs: &[&[u8]]) -> Result<Vec<u8>, KernelError> {
+        let sum: f64 = inputs.iter().map(|x| f64::from_le_bytes((*x).try_into().unwrap())).sum();
+        Ok(sum.abs().to_le_bytes().to_vec())
+    }
+}
+
 fn algorithms() -> AlgorithmTable {
     let all = Operator::ALL.iter().map(|o| Box::new(OperatorAlgorithm::new(*o).unwrap()) as Box<dyn KernelAlgorithm>);
-    AlgorithmTable::new(all.collect(), cards()).unwrap()
+    AlgorithmTable::new(all.chain([Box::new(Kinked) as Box<dyn KernelAlgorithm>]).collect(), cards()).unwrap()
 }
 
 fn cards() -> CardRegistry {
     let ids: Vec<&str> = Operator::ALL.iter().map(|o| o.id()).collect();
     let cards = fid_kunc::cards::CARDS.iter().map(|c| parse_card(c).unwrap());
-    CardRegistry::new(cards.filter(|c| ids.contains(&c.id.to_string().as_str())).collect()).unwrap()
+    let linear = fid_kunc::cards::CARDS.iter().find(|c| c.contains("id = \"unc.op.linear@1.0.0\"")).unwrap();
+    let kinked = parse_card(&linear.replace("unc.op.linear@1.0.0", KINKED)).unwrap();
+    let cards = cards.filter(|c| ids.contains(&c.id.to_string().as_str()));
+    CardRegistry::new(cards.chain([kinked]).collect()).unwrap()
 }
 
 impl Released {
@@ -147,10 +188,10 @@ impl Released {
         let toy = include_bytes!("../../../../fixtures/unc/model/graph/store/toy_release_manifest.json");
         let toy = KernelManifest::parse_canonical(toy).unwrap();
         let cards = cards();
-        let mut algorithms: Vec<_> = Operator::ALL
-            .iter()
-            .map(|o| {
-                let id = AlgorithmId::parse(o.id()).unwrap();
+        let ids = Operator::ALL.iter().map(|o| o.id()).chain([KINKED]);
+        let mut algorithms: Vec<_> = ids
+            .map(|id| {
+                let id = AlgorithmId::parse(id).unwrap();
                 AlgorithmEntry { card_digest: *cards.digest(&id).unwrap(), impl_digest: sha256_digest(b"test"), id }
             })
             .collect();
@@ -184,6 +225,31 @@ impl ReleaseManifestSource for Released {
 struct Lending {
     lent: Option<fn(usize) -> Result<(), KernelError>>,
     count: AtomicUsize,
+    breaks_at: Option<usize>,
+    calls: Arc<AtomicUsize>,
+}
+
+/// The linear operator, which panics once.
+struct Breaking {
+    inner: OperatorAlgorithm,
+    at: usize,
+    calls: Arc<AtomicUsize>,
+}
+
+impl KernelAlgorithm for Breaking {
+    fn id(&self) -> AlgorithmId {
+        self.inner.id()
+    }
+    fn input_arity(&self) -> InputArity {
+        self.inner.input_arity()
+    }
+    fn validate(&self, params: &[u8]) -> Result<(), KernelError> {
+        self.inner.validate(params)
+    }
+    fn run(&self, params: &[u8], seed: Option<u64>, inputs: &[&[u8]]) -> Result<Vec<u8>, KernelError> {
+        assert!(self.calls.fetch_add(1, Ordering::Relaxed) != self.at, "a test");
+        self.inner.run(params, seed, inputs)
+    }
 }
 
 impl RunningKernel for Lending {
@@ -195,12 +261,25 @@ impl RunningKernel for Lending {
         if let Some(lent) = self.lent {
             lent(self.count.fetch_add(1, Ordering::Relaxed))?;
         }
+        if let Some(at) = self.breaks_at {
+            let algorithm = |o: &Operator| -> Box<dyn KernelAlgorithm> {
+                let inner = OperatorAlgorithm::new(*o).unwrap();
+                match o {
+                    Operator::Linear => Box::new(Breaking { inner, at, calls: Arc::clone(&self.calls) }),
+                    _ => Box::new(inner),
+                }
+            };
+            let all = Operator::ALL.iter().map(algorithm).chain([Box::new(Kinked) as Box<dyn KernelAlgorithm>]);
+            let table = AlgorithmTable::new(all.collect(), cards()).unwrap();
+            run(&table.with_manifest_core_digest(*Released::new().0.core_digest()));
+            return Ok(());
+        }
         Released::new().with_table(run)
     }
 }
 
-/// C-1 has the result R-1 of 10.004 mm.
-struct Project;
+/// C-1 has the result R-1 of 10.004 mm, with this statement.
+struct Project(Option<UncertaintyStatement>);
 
 impl Results for Project {
     fn characteristics(&self) -> Result<Vec<String>, ResultsError> {
@@ -237,7 +316,7 @@ impl Results for Project {
             value: Ok(Si { nearest: decimal.to_f64().unwrap(), decimal }),
             quantity: Some(Quantity::Length),
             limits: Ok((None, None)),
-            statement: None,
+            statement: self.0.clone(),
             missing: Uec0Reason::UMissing,
             basis: Basis::Evaluated,
         })
@@ -266,10 +345,50 @@ pub struct World {
     mapped: Vec<String>,
     /// What happens when the kernel is lent for the n-th time in a call.
     pub lent: Option<fn(usize) -> Result<(), KernelError>>,
+    /// The linear operator panics when it is called for the n-th time.
+    pub breaks_at: Option<usize>,
+    /// The statement that the result has already.
+    pub statement: Option<UncertaintyStatement>,
+    pub declarations: Declarations,
+    /// The committed events.
+    pub committed: RefCell<Committed>,
     pub cancelled: Box<dyn Fn() -> bool>,
 }
 
+#[derive(Default)]
+pub struct Committed(pub Vec<CommitEvent>);
+
+impl CommitJournal for Committed {
+    fn commit(&mut self, event: &CommitEvent) -> Result<(), String> {
+        self.0.push(event.clone());
+        Ok(())
+    }
+}
+
+struct NoJournal;
+
+impl DeclareJournal for NoJournal {
+    fn commit(&mut self, _: &DeclareEvent) -> Result<(), String> {
+        Ok(())
+    }
+}
+
 impl World {
+    /// A person declares an uncertainty of `u` um for C-1.
+    pub fn declare(&mut self, u: &str) {
+        let mut ctx = UecCtx {
+            principal: &by(ChannelKind::Gui, "alice"),
+            branch: "main",
+            results: &Project(None),
+            catalogue: &fid_registry::Catalogue::geo_frame().unwrap(),
+            declarations: &mut self.declarations,
+            journal: &mut NoJournal,
+        };
+        let id = "C-1";
+        let params = format!(r#"{{"char":"{id}","U":"{u}","unit":"um","source":"s"}}"#);
+        fid_unc::uec::dispatch(&mut ctx, DECLARE_UNCERTAINTY, &fid_canon::parse(params.as_bytes()).unwrap()).unwrap();
+    }
+
     /// The model, bound to C-1 by a person. The inputs in `mapped` get its value.
     pub fn new(parts: ModelParts, mapped: &[&str]) -> World {
         let model = UncertaintyModel::new(parts).unwrap();
@@ -283,6 +402,7 @@ impl World {
             by: "alice".into(),
             branch: "main".into(),
             kernel_manifest_digest: Released::new().0.manifest_digest(),
+            kernel_unreleased: false,
         };
         models.restore(&stored, 0, &blobs).unwrap();
         let path = |id: &String| if mapped.contains(&id.as_str()) { Path::Own } else { Path::Model };
@@ -296,24 +416,52 @@ impl World {
         };
         bindings.restore(&bound, &models, &blobs).unwrap();
         let mapped = mapped.iter().map(|m| (*m).to_owned()).collect();
-        World { models, blobs, bindings, mapped, lent: None, cancelled: Box::new(|| false) }
+        World {
+            models,
+            blobs,
+            bindings,
+            mapped,
+            lent: None,
+            breaks_at: None,
+            statement: None,
+            declarations: Declarations::default(),
+            committed: RefCell::default(),
+            cancelled: Box::new(|| false),
+        }
+    }
+
+    /// Takes the binding away.
+    pub fn unbind(&mut self) {
+        self.bindings = ModelBindings::default();
     }
 
     pub fn call(&self, command: &str, params: &[(&str, CValue)]) -> Result<CValue, PropagateError> {
+        let params = params.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect();
+        self.with(|ctx| dispatch(ctx, command, &CValue::Obj(params)))
+    }
+
+    /// Runs `f` with what a command gets.
+    pub fn with<T>(&self, f: impl FnOnce(&mut PropagateCtx<'_>) -> T) -> T {
         let released = Released::new();
         let mut ctx = PropagateCtx {
             principal: &script(),
-            results: &Project,
-            declarations: &Declarations::default(),
+            results: &Project(self.statement.clone()),
+            declarations: &self.declarations,
             models: &self.models,
             blobs: &self.blobs,
             bindings: &self.bindings,
-            kernel: &Lending { lent: self.lent, count: AtomicUsize::new(0) },
+            kernel: &Lending {
+                lent: self.lent,
+                count: AtomicUsize::new(0),
+                breaks_at: self.breaks_at,
+                calls: Arc::default(),
+            },
             release_manifest: &released,
             cancelled: &*self.cancelled,
+            branch: "main",
+            journal: &mut *self.committed.borrow_mut(),
         };
-        let params = params.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect();
-        dispatch(&mut ctx, command, &CValue::Obj(params))
+        f(&mut ctx)
     }
 
     /// The model, its estimates for R-1 and the released kernel, for calls of the kernel without the command.
@@ -330,17 +478,17 @@ impl World {
     }
 }
 
-struct Cli(Identity, SessionKey);
+struct Port(ChannelKind, Identity, SessionKey);
 
-impl Channel for Cli {
+impl Channel for Port {
     fn kind(&self) -> ChannelKind {
-        ChannelKind::Cli
+        self.0
     }
     fn authenticated_identity(&self) -> Option<Identity> {
-        Some(self.0.clone())
+        Some(self.1.clone())
     }
     fn session(&self) -> &SessionKey {
-        &self.1
+        &self.2
     }
     fn upgrade_grant(&self) -> Option<&UpgradeGrant> {
         None
@@ -348,11 +496,15 @@ impl Channel for Cli {
 }
 
 fn script() -> Principal {
+    by(ChannelKind::Cli, "nightly")
+}
+
+fn by(channel: ChannelKind, name: &str) -> Principal {
     let mut table = SessionTable::new();
-    let mut identity = Identity::new(PrincipalId::new("nightly").unwrap());
-    identity.os_user = Some(OsUser::new("nightly").unwrap());
-    let session = table.open_session(SessionId::new("nightly").unwrap()).unwrap();
-    table.derive_principal(&Cli(identity, session)).unwrap()
+    let mut identity = Identity::new(PrincipalId::new(name).unwrap());
+    identity.os_user = Some(OsUser::new(name).unwrap());
+    let session = table.open_session(SessionId::new(name).unwrap()).unwrap();
+    table.derive_principal(&Port(channel, identity, session)).unwrap()
 }
 
 pub fn get<'a>(v: &'a CValue, key: &str) -> &'a CValue {
