@@ -48,6 +48,8 @@ The user-facing end of exact and verifier replay: the two R1 commands `journal.r
 - **REQ-CORE.RPL.EXEC.REPORT-016** If an entry or a blob is damaged, then no entry from the damaged one on shall be `DIVERGENT`: it shall be `NOT_REPLAYABLE`, and the reason shall name the damage. A payload that does not give the commitments of its header is damage.
 - **REQ-CORE.RPL.EXEC.REPORT-017** If the replay cannot write its own copy of the project, or a command fails that writes a file, or a command ends with an internal error, then the entry shall be `NOT_REPLAYABLE` and not `DIVERGENT`.
 - **REQ-CORE.RPL.EXEC.REPORT-018** The report shall say in words what its outcome does not show: that what a command read from outside is copied from the recording and not computed again; that only the span was replayed, if the caller named an end of it; which tables of the project were not looked at; that entries cut from the end are only seen by a checkpoint after them or a trusted head, with the number of entries after the last checkpoint; and that without a signature a journal rewritten as a whole can be `IDENTICAL`.
+- **REQ-CORE.RPL.EXEC.REPORT-019** An entry of `project.create_project@1` or `project.save_project_as@1` shall not be carried out again. Its parameters, event, output and record, the project and the namespace it names and, for a copy, the source project and the head it was copied at shall be compared with what the project holds, and the whole entry with what the command writes from them. If all agree, then the report shall list it as checked, and it shall not keep the aggregate from being `IDENTICAL`; else the report shall name the difference.
+- **REQ-CORE.RPL.EXEC.REPORT-020** The report shall list the projects that the journal comes from with the first entry of each. If the project is a copy, then the report shall say in words from which entry on the journal is its own.
 - **REQ-CORE.RPL.EXEC.REPORT-010** When `trusted_head` is given, the report shall say whether the last replayed entry has that hash.
 - **REQ-CORE.RPL.EXEC.REPORT-011** Both commands shall work on a project in a root for imports, whose folder can only be read, shall write nothing below it, and shall need no approved root but the one that leads to it.
 - **REQ-CORE.RPL.EXEC.REPORT-012** A replayed command shall reach no file, folder or network address that its entry names; it shall get the recorded bytes and an empty folder instead.
@@ -67,6 +69,7 @@ The user-facing end of exact and verifier replay: the two R1 commands `journal.r
 - **AC-10** (error path) Given a project made by the program with two sessions, an import of blobs, an undo and a checkpoint, when each column of each row of its tables is changed and each row and each blob is removed, one at a time, then no replay is `IDENTICAL` unless the column is on the list "Columns that do not count" of the Design, and none is `DIVERGENT`.
 - **AC-11** (error path) Given a journal whose last entries were deleted while a checkpoint after them stayed, or one from which an entry between two others is gone, or one with another payload for the header of a session, or a changed payload with a row that names it, when either command runs, also with `--branch main`, then the aggregate is `NOT_REPLAYABLE` and the report names the entry and the damage.
 - **AC-12** (error path) Given a folder for temporary files that becomes full, when a command that needs more space is replayed, then its entry is `NOT_REPLAYABLE` and the reason says that the copy could not be written.
+- **AC-13** Given a project that the program created, into which a file was imported and fitted, and which was saved under another name, when it and its copy are opened again and replayed, then both are `IDENTICAL`, the entries that made them are listed as checked, and the report of the copy names both projects and its own first entry; given the same with another label, another source project or another head of the source in the store, then none is `IDENTICAL` and the report names the entry.
 
 ## Design
 
@@ -74,7 +77,7 @@ The user-facing end of exact and verifier replay: the two R1 commands `journal.r
 
 1. The chain of the whole journal is sound up to its last entry: sequence numbers, links, hashes, columns, commitments of the payload of every entry of every kind, rows of blobs, every blob, every checkpoint and the table of heads (`CORE.JRN.CHAIN.VERIFY`).
 2. Every entry has its payload, and the blobs that it lists are those that its payload names. No row of another table names an entry that is not there.
-3. Every entry of the span on the branch was visited, as many as the check of the journal counted, and each is one that was carried out again or one without a change.
+3. Every entry of the span on the branch was visited, as many as the check of the journal counted, and each is one that was carried out again, one that was checked (REQ-019) or one without a change.
 4. Every command, undo and redo among them ran to its end and gave the recorded entry with its hash.
 5. No entry is on another branch, unless the caller named the branch. They are those of the span, and beyond an end that the caller did not name those of the whole journal.
 6. Nothing was cancelled and no bound was reached.
@@ -113,6 +116,8 @@ Synthetic projects under `fixtures/core/rpl/exec/report/` from the seeded fixtur
 - **Kernel.** No kernel manifest is released, so `kernel.attested` is false for every build of today. `IDENTICAL` then means: this program gives the same bits as the recording, not: under a named kernel.
 - **A journal beside a project (asked by `OUTR.CONTENT.REPRO.RUN`).** The commands take a project folder and no journal file. No format of an exported journal holds what a replay needs: the payloads, the kept source files and the entries before the span are blobs and rows of the project. To check that a folder holds the journal that a page names, the page gives the hash of its last entry, and `--trusted-head` compares it. That needs no second input and no second code path. The overall outcome is `aggregate` in the `result` of the envelope; the `outcome` of the envelope is about the call.
 - Whether `TRUST.REPLAY` adopts this schema for its own package-level report, or maps it, is for TRUST to say; the schema is published so it can.
+
+- **Why the entries of a new project are not carried out again.** `project.create_project@1` and `project.save_project_as@1` append their own entry (`CORE.PRJ.CONT.LIFE`), a copy even in another project, and they draw the IDs that they write. What they write follows from these IDs and their parameters, and that is what is compared, with the same reading of the identity that opening the project uses (`fid_project::lifecycle`). It cannot tell whether the source of a copy still exists or still holds these entries.
 
 ## Children
 
