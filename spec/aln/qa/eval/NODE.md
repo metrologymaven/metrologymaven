@@ -11,7 +11,7 @@ owners: []
 claimed_by:
 satisfies: [REQ-ALN.QA-008]
 covers: []
-depends_on: [ALN.BFIT.ICP.LOOP, ALN.BFIT.FEAT.SOLVE, ALN.RPS.CLASSIC, ALN.RPS.VECTOR.LOOP, ALN.XFM.PAIRS]
+depends_on: [ALN.BFIT.ICP.LOOP, ALN.BFIT.FEAT.SOLVE, ALN.RPS.CLASSIC, ALN.RPS.ITER, ALN.RPS.LOCK, ALN.RPS.VECTOR.LOOP, ALN.XFM.PAIRS]
 uses_artifacts: [UNC.ORS.ALN]
 side_effect: R1
 determinism: D0
@@ -55,7 +55,7 @@ Evaluates one alignment method on an input document and returns the pose ([D-106
 
 ## Design
 
-- **Registry command:** `align.evaluate_input@1` (R1, `fs_effect: read_root`). Params: `method`, a command ID; `file` or `input`; optional `metric` and `max_iterations` for best-fits. Without `metric` the default of `align.run_bestfit@1` holds.
+- **Registry command:** `align.evaluate_input@1` (R1, `fs_effect: read_root`). Params: `method`, one of `align.run_321@1`, `align.run_321_iterative@1`, `align.run_bestfit@1`, `align.run_bestfit_features@1`, `align.run_point_pairs@1`, `align.run_rps@1` and `align.run_rps_vector@1`; `file` or `input`; optional `metric` and `max_iterations` for best-fits. Without `metric` the default of `align.run_bestfit@1` holds.
 - **Input formats:** `ors-align-input/v1`, `ors-bestfit-input/v1`, `ors-featurefit-input/v1` and `ors-constrained-bestfit-input/v1`. What a member means is in `fixtures/ors/aln/FORMATS.md` (UNC.ORS.ALN). A change of meaning is a new `schema`.
 - **Algorithm:** parse the document strictly; give directions length 1; build the solver's input (the faces of the best-fit formats become `fid-geo-cad` bodies, the polynomial face a NURBS patch of degree 3); call the solver; put its answer into the one form.
 - **Vector RPS:** every direction in which a point is held is one vector point.
