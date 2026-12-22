@@ -24,6 +24,15 @@
 //! (Shown wrapped; the canonical bytes have no whitespace.) Every key is always present; an
 //! absent reference is `null`. Unknown keys are refused.
 //!
+//! A view with explorer filters or layers ([`visib`]) also has these keys. They are left out when
+//! empty, so a view without them keeps the bytes and the digest it had before they existed:
+//!
+//! ```json
+//! "filters":[{"action":"show"|"hide"|"only","id":u32,"query":"..."}, ...],   // sorted by id
+//! "layers":[{"entities":["<uuid>", ...],"id":u32,"name":"...","visible":bool}, ...]
+//!                                          // or "query":"..." in place of "entities"
+//! ```
+//!
 //! # Numbers
 //!
 //! - Every f64 is a plain JSON number in the RFC 8785 / ECMAScript `Number::toString` form of its
@@ -38,6 +47,7 @@
 
 mod error;
 mod json;
+pub mod visib;
 
 pub use error::ViewStateError;
 pub use json::{parse, parse_canonical, MAX_SEPARATORS};
@@ -135,6 +145,9 @@ pub struct ViewState {
     pub viewport: Viewport,
     pub clips: Vec<ClipPlane>,
     pub visibility: Vec<VisibilityRule>,
+    /// Filters of the element explorer (`VIZ.VIEW.VISIB.MODEL`).
+    pub filters: Vec<visib::ExplorerFilter>,
+    pub layers: Vec<visib::Layer>,
     pub transparency: Vec<TransparencyEntry>,
     /// Digest of the active ColorMapSpec (`VIZ.OVERLAY.CMAP.SPEC`).
     pub colormap: Option<Digest>,
@@ -275,7 +288,7 @@ fn first_duplicate<K: Ord + Copy>(keys: &[K]) -> Option<usize> {
 
 impl ViewState {
     /// Checks every rule of the model and fails on the first violation, in this order: schema,
-    /// camera, viewport, clip planes, visibility, transparency. Does not check references
+    /// camera, viewport, clip planes, visibility, transparency, filters, layers. Does not check references
     /// against a document; see [`ViewState::check_references`].
     pub fn validate(&self) -> Result<(), ViewStateError> {
         if self.schema != SCHEMA_VERSION {
@@ -323,7 +336,7 @@ impl ViewState {
         if let Some(i) = first_duplicate(&ents) {
             return Err(ViewStateError::DuplicateKey { field: format!("transparency[{i}].entity") });
         }
-        Ok(())
+        visib::check(self)
     }
 
     /// Sorts the collections into canonical order: clips by ID, visibility and transparency by
@@ -333,6 +346,8 @@ impl ViewState {
         self.clips.sort_by_key(|c| c.id);
         self.visibility.sort_by_key(|v| v.entity);
         self.transparency.sort_by_key(|t| t.entity);
+        self.filters.sort_by_key(|f| f.id);
+        self.layers.sort_by_key(|l| l.id);
     }
 
     /// Every reference the document does not hold, as field paths, in this order: colormap,
@@ -442,6 +457,38 @@ impl ViewState {
             ]),
         );
         root.insert("visibility".to_string(), CValue::Arr(vis));
+        let text = |t: &str| CValue::Str(t.to_string());
+        if !self.filters.is_empty() {
+            let mut filters: Vec<_> = self.filters.iter().collect();
+            filters.sort_by_key(|f| f.id);
+            let one = |f: &visib::ExplorerFilter| {
+                obj(vec![
+                    ("action", text(f.action.as_str())),
+                    ("id", num(f64::from(f.id))),
+                    ("query", CValue::Str(f.query.text())),
+                ])
+            };
+            root.insert("filters".to_string(), CValue::Arr(filters.into_iter().map(one).collect()));
+        }
+        if !self.layers.is_empty() {
+            let mut layers: Vec<_> = self.layers.iter().collect();
+            layers.sort_by_key(|l| l.id);
+            let one = |l: &visib::Layer| {
+                let members = match &l.members {
+                    visib::Members::Query(q) => ("query", CValue::Str(q.text())),
+                    visib::Members::Entities(ids) => {
+                        ("entities", CValue::Arr(ids.iter().map(|id| CValue::Str(id.to_string())).collect()))
+                    }
+                };
+                obj(vec![
+                    members,
+                    ("id", num(f64::from(l.id))),
+                    ("name", text(&l.name)),
+                    ("visible", CValue::Bool(l.visible)),
+                ])
+            };
+            root.insert("layers".to_string(), CValue::Arr(layers.into_iter().map(one).collect()));
+        }
         Ok(CValue::Obj(root))
     }
 
@@ -475,6 +522,8 @@ pub fn default_view_state(width_px: u32, height_px: u32) -> ViewState {
         viewport: Viewport { width_px, height_px },
         clips: Vec::new(),
         visibility: Vec::new(),
+        filters: Vec::new(),
+        layers: Vec::new(),
         transparency: Vec::new(),
         colormap: None,
         legend: None,

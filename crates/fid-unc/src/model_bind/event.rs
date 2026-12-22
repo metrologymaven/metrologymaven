@@ -241,6 +241,25 @@ impl ModelBindings {
         self.get(characteristic).is_some_and(|b| !b.is_proposal() && self.releasable(models, &b.model.digest))
     }
 
+    /// Whether people answer for an evaluated uncertainty of `characteristic` under the model with this
+    /// digest: for the model, and for the map of the `binding` that connected it. A person answers for a
+    /// map if they chose it, in this binding or in another one of that model for the characteristic. A
+    /// statement from before it named its binding may be of any of them, so then a person has to have chosen
+    /// every map that the model ever had for the characteristic.
+    pub fn answers_for(
+        &self,
+        models: &ModelStore,
+        characteristic: &str,
+        model: &Digest,
+        binding: Option<&str>,
+    ) -> bool {
+        let of_model = || self.history(characteristic).iter().filter(|b| b.model.digest == *model);
+        let meant = || of_model().filter(|b| binding.is_none_or(|id| b.id == id));
+        self.releasable(models, model)
+            && meant().next().is_some()
+            && meant().all(|b| of_model().any(|own| !own.is_proposal() && own.map == b.map))
+    }
+
     /// Takes over a committed event, whole or not at all. `models` are those stored before it; the
     /// bytes of the model are read back, because only they say whether the map leaves an input out.
     pub fn restore(
@@ -343,6 +362,11 @@ pub(super) fn output_for<'a>(
         (None, _, [None]) => Ok(0),
         _ => Err(BindError::OutputUnclear { characteristic: characteristic.to_owned() }),
     }
+}
+
+/// The ordinal of the output of `model` that is for `characteristic`, or `output_unclear`.
+pub fn output_index(model: &fid_kunc::model::UncertaintyModel, characteristic: &str) -> Result<usize, BindError> {
+    output_for(model.outputs().iter().map(|o| o.characteristic.as_deref()), local_id(characteristic))
 }
 
 /// Whether `map` names every input and nothing else (REQ-UNC.MODEL.BIND-002).

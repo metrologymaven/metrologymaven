@@ -8,16 +8,20 @@ use fid_report::{
 };
 use fid_report_forms::layout::LayoutError;
 
-struct Book {
-    kinds: doc::KindRegistry,
-    builtins: ver::BuiltinRegistry,
-    backend: ver::MemoryTemplateBackend,
+pub(crate) struct Book {
+    pub(crate) kinds: doc::KindRegistry,
+    pub(crate) builtins: ver::BuiltinRegistry,
+    pub(crate) backend: ver::MemoryTemplateBackend,
     styles: BTreeMap<doc::ReportId, Styles>,
     active: Option<doc::ReportId>,
 }
 fn report_id(value: &str) -> Result<doc::ReportId, BusError> {
     let id = Uuid::parse(value).map_err(invalid)?;
     doc::ReportId::new(id).ok_or_else(|| bad("invalid report"))
+}
+/// The code and the reason in words, with IDs as they are written everywhere else.
+fn refused<T: fmt::Display>(e: T) -> BusError {
+    bad(&e.to_string())
 }
 impl Book {
     fn new(project: Uuid) -> Result<Self, BusError> {
@@ -42,7 +46,7 @@ impl Book {
             | doc::ADD_BLOCK
             | doc::REMOVE_PAGE
             | doc::REMOVE_BLOCK
-            | doc::SHOW_REPORT => doc::execute(cmd, params, &mut self.backend, &self.kinds, ids).map_err(invalid)?,
+            | doc::SHOW_REPORT => doc::execute(cmd, params, &mut self.backend, &self.kinds, ids).map_err(refused)?,
             ver::SAVE_TEMPLATE | ver::APPLY_TEMPLATE | ver::SHOW_TEMPLATE | ver::LIST_TEMPLATE => {
                 // The report's stored template or a built-in can be replayed without
                 // external authority. Never grant a replay access to the file system.
@@ -52,7 +56,7 @@ impl Book {
                     roots: &fid_io_reg::RootSet::new(),
                     principal: fid_io_reg::Principal::Script,
                 };
-                ver::execute(cmd, params, &mut self.backend, &env, ids).map_err(invalid)?
+                ver::execute(cmd, params, &mut self.backend, &env, ids).map_err(refused)?
             }
             _ => {
                 let id = text(params, "report")
@@ -65,16 +69,16 @@ impl Book {
                     .stored(&id)
                     .ok_or_else(|| bad("report not found"))?
                     .open(&id, &self.kinds)
-                    .map_err(invalid)?;
+                    .map_err(refused)?;
                 let styles = match self.styles.entry(id) {
                     std::collections::btree_map::Entry::Occupied(slot) => slot.into_mut(),
                     std::collections::btree_map::Entry::Vacant(slot) => {
-                        slot.insert(Styles::for_report(&self.backend, &report).map_err(invalid)?)
+                        slot.insert(Styles::for_report(&self.backend, &report).map_err(refused)?)
                     }
                 };
                 styles.sync_blocks(&report);
                 style::commands::execute(cmd, params, &report, styles, &mut self.backend, &self.builtins)
-                    .map_err(invalid)?
+                    .map_err(refused)?
             }
         };
         if let Some(raw) = text(&result, "report_id").or_else(|| text(params, "report")) {
@@ -83,17 +87,48 @@ impl Book {
         Ok(result)
     }
 }
-pub(super) fn dispatch(a: &Adapter, view: &dyn StateView, args: &V, _: &HandlerCtx, _: bool) -> Reply {
-    let mut book = Book::new(a.namespace)?;
+/// The report documents and templates of `project` at the head of `view`.
+///
+/// A report entry names the project that it was made in. That can be another one than `project`: the
+/// project of which this one is a copy, or the namespace, which earlier versions took for the ID.
+pub(crate) fn book(project: Uuid, view: &dyn StateView) -> Result<Book, BusError> {
+    let mut book = Book::new(project)?;
     for old in history(view, "report") {
         let old = old?;
         let mut ids = replay(old)?;
-        let value =
-            book.apply(text(old, "command").ok_or_else(|| bad("missing command"))?, field(old, "params")?, &mut ids)?;
+        let (cmd, params) = (text(old, "command").ok_or_else(|| bad("missing command"))?, field(old, "params")?);
+        let made_in = text(params, "project").map(Uuid::parse).transpose().map_err(invalid)?;
+        book.backend.set_project(made_in.unwrap_or(project));
+        let value = book.apply(cmd, params, &mut ids)?;
         verify(old, &value, &ids)?;
     }
+    book.backend.set_project(project);
+    Ok(book)
+}
+/// `args` with the ID of the open project, so that the entry always names it. The caller can leave it out, or
+/// give the namespace: `project create-project` returns both.
+fn in_open_project(a: &Adapter, args: &V) -> Result<V, BusError> {
+    let V::Obj(args) = args else { return Err(bad("the parameters are no object")) };
+    if let Some(given) = args.get("project") {
+        let id = if let V::Str(given) = given { Uuid::parse(given).ok() } else { None };
+        if id.is_none_or(|id| id != a.project && id != a.namespace) {
+            let given = if let V::Str(given) = given { given.as_str() } else { "the value of project" };
+            return Err(bad(&format!(
+                "report.not_found: {given} is not the open project, which is {}. Leave project out to use the open one",
+                a.project
+            )));
+        }
+    }
+    let mut args = args.clone();
+    args.insert("project".into(), V::Str(a.project.to_string()));
+    Ok(V::Obj(args))
+}
+pub(super) fn dispatch(a: &Adapter, view: &dyn StateView, args: &V, _: &HandlerCtx, _: bool) -> Reply {
+    let mut book = book(a.project, view)?;
     let mut ids = Recording::new(SystemSource);
     let cmd = a.command.as_str();
+    let named = (cmd == doc::CREATE_REPORT).then(|| in_open_project(a, args)).transpose()?;
+    let args = named.as_ref().unwrap_or(args);
     let result = book.apply(cmd, args, &mut ids)?;
     let events = if matches!(cmd, doc::SHOW_REPORT | ver::SHOW_TEMPLATE | ver::LIST_TEMPLATE | "report.show_style@1")
         || matches!(field(args, "dry_run"), Ok(V::Bool(true)))
@@ -161,4 +196,63 @@ pub(super) fn form(a: &Adapter, view: &dyn StateView, args: &V, _: &HandlerCtx, 
         vec![event("ProjectOperation", "ppap", entry)?]
     };
     Ok((events, result))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+    use super::*;
+    use fid_bus::handler::{EntityId, EntityRef, SettingKey};
+    use fid_canon::Digest;
+
+    const NAMESPACE: Uuid = Uuid::from_u128(0x0190_0000_0000_4000_8000_0000_0000_0001);
+    const PROJECT: Uuid = Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0002);
+
+    struct Journal(Vec<(Digest, Arc<Event>)>);
+    impl StateView for Journal {
+        fn project_events(&self) -> &[(Digest, Arc<Event>)] {
+            &self.0
+        }
+        fn entity(&self, _: &EntityId) -> Option<EntityRef<'_>> {
+            None
+        }
+        fn head(&self) -> Digest {
+            Digest([0; 32])
+        }
+        fn setting(&self, _: &SettingKey) -> Option<V> {
+            None
+        }
+    }
+
+    fn create(project: Uuid) -> V {
+        obj([("title", V::Str("Housing".into())), ("project", V::Str(project.to_string()))])
+    }
+
+    /// Runs a command as version 0.1 did, which took the namespace for the project ID.
+    fn entry(book: &mut Book, command: &str, params: &V) -> (Digest, Arc<Event>) {
+        let mut ids = Recording::new(SystemSource);
+        let result = book.apply(command, params, &mut ids).unwrap();
+        let entry = event(command, "report", record(command, params, &result, ids.observations())).unwrap();
+        (Digest([1; 32]), Arc::new(entry))
+    }
+
+    #[test]
+    fn an_entry_with_the_namespace_as_its_project_stays_readable() {
+        let mut old = Book::new(NAMESPACE).unwrap();
+        let made = entry(&mut old, doc::CREATE_REPORT, &create(NAMESPACE));
+        let report = field(field(made.1.body(), "data").unwrap(), "result").unwrap();
+        let id = V::Str(text(report, "report_id").unwrap().to_owned());
+        let page = entry(&mut old, doc::ADD_PAGE, &obj([("report", id.clone())]));
+
+        let mut now = book(PROJECT, &Journal(vec![made, page])).unwrap();
+        let mut ids = Recording::new(SystemSource);
+        let shown = now.apply(doc::SHOW_REPORT, &obj([("report", id.clone())]), &mut ids).unwrap();
+        assert!(matches!(field(&shown, "pages").unwrap(), V::Arr(pages) if pages.len() == 2));
+        now.apply(doc::ADD_PAGE, &obj([("report", id)]), &mut ids).unwrap();
+
+        // A new report belongs to the project, and a refusal names the ID as it was given.
+        now.apply(doc::CREATE_REPORT, &create(PROJECT), &mut ids).unwrap();
+        let e = now.apply(doc::CREATE_REPORT, &create(NAMESPACE), &mut ids).unwrap_err();
+        assert_eq!(e.detail().as_untrusted_str(), format!("report.not_found: {NAMESPACE}"));
+    }
 }

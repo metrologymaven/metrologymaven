@@ -65,6 +65,8 @@ pub struct SuiteStore {
     installed: BTreeMap<String, Suite>,
     staged: BTreeMap<String, Suite>,
     dmts: BTreeMap<String, DmtTable>,
+    /// The inputs of the cases, by digest.
+    inputs: BTreeMap<Digest, Vec<u8>>,
 }
 
 impl SuiteStore {
@@ -137,6 +139,28 @@ impl SuiteStore {
         }
         self.dmts.insert(table.digest().as_str().to_string(), table);
         Ok(())
+    }
+
+    /// Reads and adds a DMT table.
+    pub fn load_dmt(&mut self, bytes: &[u8]) -> Result<(), OrsError> {
+        self.add_dmt(DmtTable::load(bytes).map_err(|_| crate::suite::invalid("dmt", "not a decision table"))?)
+    }
+
+    /// The DMT table with this digest.
+    pub fn dmt(&self, digest: &Digest) -> Option<&DmtTable> {
+        self.dmts.get(digest.as_str())
+    }
+
+    /// Adds the input of a case, found by its digest.
+    pub fn add_input(&mut self, bytes: Vec<u8>) -> Digest {
+        let digest = Digest::from_bytes(fid_canon::digest_bytes(&bytes).0);
+        self.inputs.insert(digest, bytes);
+        digest
+    }
+
+    /// The input with this digest.
+    pub fn input(&self, digest: &Digest) -> Option<&[u8]> {
+        self.inputs.get(digest).map(Vec::as_slice)
     }
 
     /// Every installed suite, ascending by handle.

@@ -1,0 +1,55 @@
+[package]
+name = "fid-desktop"
+description = "Metrology Maven desktop application: panel painter (spec node VIZ.SHELL.DOCK.PAINT), project session, viewport compositor, OS window and executable (VIZ.SHELL.DOCK.WINDOW)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "fid-desktop"
+path = "src/main.rs"
+
+[dependencies]
+# The project: its bus port, its viewport frames and the manifest of the registry in force.
+fid-bus-api = { path = "../fid-bus-api" }
+fid-canon = { path = "../fid-canon" }
+fid-compose = { path = "../fid-compose" }
+fid-registry = { path = "../fid-registry" }
+fid-registry-build = { path = "../fid-registry-build" }
+fid-store = { path = "../fid-store" }
+fid-surface = { path = "../fid-surface" }
+fid-types = { path = "../fid-types" }
+fid-uuid = { path = "../fid-uuid" }
+# The shell model and its panels.
+fid-shell = { path = "../fid-shell" }
+# The 3D view: camera, GPU renderer, and the CPU rasterizer where no adapter can draw.
+fid-geo-frame = { path = "../fid-geo-frame" }
+fid-render = { path = "../fid-render" }
+fid-render-oracle = { path = "../fid-render-oracle" }
+fid-view = { path = "../fid-view" }
+# Preconditions and quantities of the registry for the command palette and its forms.
+fid-view-cmd = { path = "../fid-view-cmd" }
+# The same wgpu as fid-render, whose device the window presents with.
+wgpu = { version = "27", default-features = false, features = ["dx12", "vulkan", "wgsl", "std", "parking_lot"] }
+# The OS window (D-068): no client-side decorations (they would bring in ttf-parser), a CPU surface
+# where no adapter can present, and AccessKit without its Unix adapter (it would bring in zbus).
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
+softbuffer = { version = "0.4.8", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"] }
+accesskit = "0.25.2"
+accesskit_winit = { version = "0.34.3", default-features = false, features = ["rwh_06"] }
+pollster = "0.4"
+# Text. The bundled fonts are the project's own (fid-report-pdf); swash rasterizes them.
+fid-report-pdf = { path = "../fid-report-pdf" }
+swash = { version = "0.2.11", default-features = false, features = ["std", "scale", "render"] }
+png = "0.18"
+
+[dev-dependencies]
+# Approved-root snapshots without changing machine settings.
+fid-bus = { path = "../fid-bus", features = ["test-support"] }
+fid-journal = { path = "../fid-journal", features = ["store"] }
+
+[lints]
+workspace = true

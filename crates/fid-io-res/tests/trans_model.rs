@@ -120,6 +120,30 @@ fn ac4_source_uncertainty_stays_as_reported_text() {
     assert!(!json.contains(r#""U":"#) && !json.contains("u_std"));
 }
 
+/// The nominal value of the source is kept as written. A result without one has no such member, so results
+/// that were imported before it was kept have the same bytes.
+#[test]
+fn ac4_the_nominal_value_stays_as_reported_text() {
+    let (source, _) = load_rows(&read("rows_basic.json")).unwrap();
+    let row = |name: &str, nominal: Option<&str>| SourceRow {
+        characteristic: Some(name.into()),
+        value: Some("25.012".into()),
+        unit: Some("mm".into()),
+        nominal: nominal.map(str::to_owned),
+        ..Default::default()
+    };
+    let t = run(&[row("N1", Some("25.000")), row("N2", None)], &source).unwrap();
+    let [with, without] = t.results() else { panic!("{}", t.results().len()) };
+    assert!(with.as_reported().nominal.as_ref().unwrap().is("25.000"));
+    assert!(without.as_reported().nominal.is_none());
+    let json = |r: &fid_io_res::trans::model::TranscribedResult| String::from_utf8(r.to_canonical_json().unwrap());
+    assert!(json(with).unwrap().contains(r#""nominal":"25.000""#));
+    assert!(!json(without).unwrap().contains("nominal"));
+    let long = "9".repeat(MAX_TEXT_BYTES + 1);
+    let t = run(&[row("N1", Some(&long))], &source).unwrap();
+    assert_eq!(t.dropped(), [Dropped { row: 0, reason: DropReason::FieldTooLong }]);
+}
+
 #[test]
 fn ac5_incomplete_rows_dropped_and_the_rest_mapped() {
     let t = fixture("rows_edge");

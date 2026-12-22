@@ -327,7 +327,9 @@ mod visual {
     fn fold_heads_and_compare_synchronized_layers() {
         let mut gpu = match Renderer::new(true) {
             Ok(g) => g,
-            Err(HeadlessError::NoAdapter) if !cfg!(windows) => return,
+            Err(HeadlessError::NoAdapter) if !cfg!(windows) => {
+                return fid_render_oracle::gate::unchecked("the result comparison").unwrap()
+            }
             Err(e) => panic!("{e:?}"),
         };
         let c = Case::new();

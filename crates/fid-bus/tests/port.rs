@@ -348,17 +348,23 @@ fn table() -> Arc<CommandTable> {
 }
 
 /// Writes one `TestWritten` event for a commit class (`TestOther`, which no command declares,
-/// for target `undeclared`), nothing for a read.
+/// for target `undeclared`), nothing for a read. For target `wait` it runs until it is cancelled.
 struct Probe {
     emits: bool,
 }
 
 impl Handler for Probe {
-    fn run(&self, _view: &dyn StateView, params: &ValidParams, _ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+    fn run(&self, _view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
         if !self.emits {
             return Ok(Vec::new());
         }
         let p = obj(params.value());
+        if p.get("target") == Some(&CValue::Str("wait".into())) {
+            while !ctx.cancel().is_cancelled() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            return Err(HandlerError::Cancelled);
+        }
         let mut body = Obj::new();
         body.insert("target".into(), p.get("target").cloned().unwrap_or(CValue::Null));
         body.insert("count".into(), p.get("count").cloned().unwrap_or(CValue::Null));
@@ -885,4 +891,28 @@ fn every_bus_error_fits_an_api_error() {
         }
     }
     assert!(pairs > 50, "{pairs}");
+}
+
+#[test]
+fn a_call_is_cancelled_from_another_thread_and_the_next_one_is_not() {
+    let (store, bus) = project();
+    let mut port = open(&host(None), PortKind::Cli, "cancel", &bus);
+    let canceller = port.canceller();
+    assert!(!canceller.cancel(), "nothing runs");
+    let asked = std::thread::scope(|scope| {
+        let asking = scope.spawn(|| {
+            let start = std::time::Instant::now();
+            while !canceller.cancel() {
+                assert!(start.elapsed().as_secs() < 60, "the call never began");
+                std::thread::yield_now();
+            }
+        });
+        let e = failed(port.call(&call("test.write@1", r#"{"target":"wait","count":1}"#)));
+        asking.join().unwrap();
+        e
+    });
+    assert_eq!(asked.code(), "cancelled");
+    assert!(store.entries.lock().unwrap().is_empty());
+    // The request ended with its call.
+    committed(port.call(&w2()));
 }

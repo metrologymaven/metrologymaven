@@ -219,7 +219,7 @@ fn the_program() {
     assert!(!dir.join("other").exists());
     for (args, why) in [
         (&["aln-exact"][..], "are needed"),
-        (&["aln-best", "draft", "--out", "x"], "no family"),
+        (&["aln-other", "draft", "--out", "x"], "no family"),
         (&["aln-exact", "freeze", "--out", "x"], "no step"),
         (&["aln-exact", "draft"], "--out is needed"),
         (&["aln-exact", "suite", "--out", "x"], "--oracle is needed"),

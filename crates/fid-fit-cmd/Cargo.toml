@@ -1,6 +1,6 @@
 [package]
 name = "fid-fit-cmd"
-description = "Metrology Maven fit commands on the bus: fit.ls_point@1, ls_line2, ls_line3, ls_plane, ls_circle2, ls_circle3 and ls_sphere (spec node KRN.LSQ.CMD)"
+description = "Metrology Maven fit commands on the bus: fit.ls_point@1, ls_line2, ls_line3, ls_plane, ls_circle2, ls_circle3 and ls_sphere (spec node KRN.LSQ.CMD), the other fits, and fit.reject_outliers@1 (KRN.OUT.RUN)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,6 +13,8 @@ repository.workspace = true
 fid-bus = { path = "../fid-bus" }
 # Canonical JSON of parameters and values (CORE.JRN.CANON). Layer model.
 fid-canon = { path = "../fid-canon" }
+# The outlier policies of fit.reject_outliers@1 (KRN.OUT). Layer kernel.
+fid-filter = { path = "../fid-filter" }
 # The fits and the data rows that declare their commands (KRN.LSQ). Layer kernel.
 fid-fit = { path = "../fid-fit" }
 # Point sets and elements with a value (GEO.TYPES.GIVEN). Layer engine.
@@ -27,6 +29,10 @@ fid-registry = { path = "../fid-registry" }
 fid-solv = { path = "../fid-solv" }
 # `sha256:` digests (AGENTS.md rule 14). Layer num.
 fid-types = { path = "../fid-types" }
+
+[dev-dependencies]
+# The algorithm IDs of the commands against the table of the kernel (D-090).
+fid-kernel = { path = "../fid-kernel" }
 
 [lints]
 workspace = true

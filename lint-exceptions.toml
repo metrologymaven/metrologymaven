@@ -12,5 +12,5 @@
 [[exception]]
 crate = "fid-ctrl-acl"
 lint = "unsafe_code"
-reason = "Win32 calls for the access list of the control-channel token file, in `mod ffi` only (D-048)"
+reason = "Win32 calls for the access list of the control-channel token file and of the machine settings, in `mod ffi` only (D-048, D-101)"
 owner = "maintainers"

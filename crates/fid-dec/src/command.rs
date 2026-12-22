@@ -1,7 +1,9 @@
 //! The seven commands, their parameters and the one entry that runs a call.
 
 use crate::bind::{self, Author, Named, MAX_REASON_CHARS};
-use crate::evaluate::{evaluate, explain, terms, DecisionExplanation, DecisionView, Inputs, PROVISIONAL};
+use crate::evaluate::{
+    evaluate, explain, terms, DecisionExplanation, DecisionView, Inputs, ModelAnswered, PROVISIONAL,
+};
 use crate::resolve::RuleBook;
 use crate::store::{DecEvent, Rules, Target, MAX_EVENT_BYTES, MAX_TARGETS};
 use crate::DecError;
@@ -50,6 +52,8 @@ pub struct DecCtx<'a> {
     pub results: &'a dyn Results,
     /// The declared uncertainties of that branch.
     pub declarations: &'a Declarations,
+    /// Whether people answer for a model and for what connected it to a characteristic (`fid_unc::model_bind::ModelBindings::answers_for`).
+    pub model_answered: &'a ModelAnswered<'a>,
     /// The rules there are.
     pub book: &'a RuleBook,
     /// The rules chosen on that branch.
@@ -62,7 +66,12 @@ pub struct DecCtx<'a> {
 
 impl DecCtx<'_> {
     fn inputs(&self) -> Inputs<'_> {
-        Inputs { rules: self.rules, book: self.book, declarations: self.declarations }
+        Inputs {
+            rules: self.rules,
+            book: self.book,
+            declarations: self.declarations,
+            model_answered: self.model_answered,
+        }
     }
 
     fn author(&self) -> Result<Author, DecError> {

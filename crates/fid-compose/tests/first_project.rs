@@ -42,6 +42,10 @@ impl Computer {
         for folder in ["etc/fiducial", "home", "work", "in"] {
             std::fs::create_dir_all(base.join(folder)).unwrap();
         }
+        // As the system has them, whatever the umask of this user.
+        for folder in ["etc", "etc/fiducial"] {
+            mode(&base.join(folder), 0o755);
+        }
         Computer { base, unshare: namespace() }
     }
 
@@ -51,11 +55,22 @@ impl Computer {
             .map(|(id, kind, path)| format!(r#"{{"id":"{id}","kind":"{kind}","path":"{}"}}"#, path.display()))
             .collect();
         let text = format!(r#"{{"format":"fid-settings/1","values":{{"bus.fs_roots":[{}]}}}}"#, roots.join(","));
-        std::fs::write(self.base.join("etc/fiducial/settings.json"), text).unwrap();
+        std::fs::write(self.settings(), text).unwrap();
+        mode(&self.settings(), 0o644);
+    }
+
+    fn settings(&self) -> PathBuf {
+        self.base.join("etc/fiducial/settings.json")
     }
 
     /// One `fid` process; `project` is what `FID_PROJECT` names.
     fn fid(&self, project: Option<&str>, args: &[&str]) -> (i32, Envelope) {
+        let (code, envelope, _) = self.fid_with_messages(project, args);
+        (code, envelope)
+    }
+
+    /// Also with what the process wrote to stderr.
+    fn fid_with_messages(&self, project: Option<&str>, args: &[&str]) -> (i32, Envelope, String) {
         let out = Command::new("unshare")
             .args(self.unshare)
             .args(["sh", "-c", r#"mount --bind "$0" /etc && exec "$@""#])
@@ -70,10 +85,10 @@ impl Computer {
             .stdin(Stdio::null())
             .output()
             .unwrap();
-        let text = String::from_utf8(out.stdout).unwrap();
+        let (text, messages) = (String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap());
         let envelope = Envelope::decode(text.trim_end().as_bytes())
-            .unwrap_or_else(|e| panic!("{args:?}: {e:?}\n{text}\n{}", String::from_utf8_lossy(&out.stderr)));
-        (out.status.code().unwrap(), envelope)
+            .unwrap_or_else(|e| panic!("{args:?}: {e:?}\n{text}\n{messages}"));
+        (out.status.code().unwrap(), envelope, messages)
     }
 
     fn done(&self, project: Option<&str>, args: &[&str]) -> (Envelope, CValue) {
@@ -95,6 +110,11 @@ impl Drop for Computer {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.base);
     }
+}
+
+fn mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
 }
 
 fn items<'a>(v: &'a CValue, key: &str) -> &'a [CValue] {
@@ -162,7 +182,11 @@ fn a_first_project_with_only_the_program() {
 
     // Open it again: the same project, with one more session on its journal.
     let (_, opened) = pc.done(None, &["project", "open-project", "--source", "root:work/housing"]);
-    assert_eq!(text(&opened, "project"), text(&made, "project"));
+    for (key, expected) in
+        [("project", text(&made, "project").as_str()), ("handle", "root:work/housing"), ("label", "Housing")]
+    {
+        assert_eq!((text(&opened, key).as_str(), text(&made, key).as_str()), (expected, expected));
+    }
     assert_eq!((checked().as_str(), elements()), ("11", 1));
 
     // A copy has an identity of its own, the source goes on, and both verify.
@@ -171,6 +195,7 @@ fn a_first_project_with_only_the_program() {
     assert_eq!(envelope.outcome, Outcome::Committed);
     assert_eq!(text(&saved, "source_project"), text(&made, "project"));
     assert_ne!(text(&saved, "project"), text(&made, "project"));
+    assert_eq!((text(&saved, "handle"), text(&saved, "label")), ("root:work/copy".into(), "Copy".into()));
     assert_eq!(pc.refused(project, &copy).0, ErrorCode::PolicyRefused);
     pc.done(project, &["project", "create-group", "--name", "Datums"]);
     assert_eq!(checked(), "13");
@@ -190,6 +215,58 @@ fn a_first_project_with_only_the_program() {
     assert_eq!(lock_record(&work.join("housing")).trim(), "");
     let close = ["project", "close-project"];
     assert_eq!(pc.refused(None, &close).0, ErrorCode::UsageError, "nothing to close");
+}
+
+/// `CORE.STO.LAYOUT`, "Manual recovery": a lock that another computer left, or that cannot be read, is
+/// kept, and the refusal says who left it, since when, and what a person can do, without claiming that the
+/// project is open. What it says to do works.
+#[test]
+fn a_lock_left_by_another_computer_is_explained() {
+    let pc = Computer::new("locked");
+    pc.approve(&[("work", "export", &pc.base.join("work"))]);
+    let (p, project) = ("root:work/p", Some("root:work/p"));
+    pc.done(None, &["project", "create-project", "--target", p, "--label", "P"]);
+    let lock = pc.base.join("work/p/lock");
+    let record = |host: &str| format!("fid-lock@1\npid=4242\nhost={host}\nstarted=1760000000\n");
+    let attempts: [(Option<&str>, &[&str], ErrorCode); 3] = [
+        (project, &["project", "create-part", "--label", "No"], ErrorCode::Conflict),
+        (project, &["project", "close-project"], ErrorCode::Conflict),
+        (None, &["project", "open-project", "--source", p], ErrorCode::PreconditionFailed),
+    ];
+    let elsewhere = &["4242 on the computer lab-pc", "at 2025-10-09T08:53:20Z", "close-project"][..];
+    let nameless = &["4242 opened", "without a name of its own (`localhost`)"][..];
+    let locks =
+        [(record("lab-pc"), elsewhere), (record("localhost"), nameless), ("garbled".to_owned(), &["cannot be read"])];
+    for (left, expected) in locks {
+        std::fs::write(&lock, &left).unwrap();
+        for (project, args, code) in attempts.clone() {
+            let (refused, message) = pc.refused(project, args);
+            assert_eq!(refused, code, "{message}");
+            for part in expected.iter().chain(&["the project is locked", "deletes the file `lock`"]) {
+                assert!(message.contains(part), "{part}: {message}");
+            }
+            assert!(!message.contains("is open for writing"), "{message}");
+            assert_eq!(std::fs::read_to_string(&lock).unwrap(), left);
+        }
+        // Reading needs no lock.
+        pc.done(project, &["project", "list-elements"]);
+    }
+    std::fs::remove_file(&lock).unwrap();
+    pc.done(project, &["project", "create-part", "--label", "Yes"]);
+
+    // On the computer that left it, the next command that writes takes the lock over and says so, once.
+    let here = String::from_utf8(Command::new("uname").arg("-n").output().unwrap().stdout).unwrap();
+    for (project, args) in [(project, &["project", "close-project"][..]), (None, attempts[2].1)] {
+        std::fs::write(&lock, record(here.trim()).replace("4242", "4294967294")).unwrap();
+        for warnings in [1, 0] {
+            let (code, envelope, messages) = pc.fid_with_messages(project, args);
+            assert_eq!(code, 0, "{:?}", envelope.error);
+            let shown =
+                messages.lines().filter(|l| l.contains("process 4294967294 on") && l.contains("seems to have ended"));
+            assert_eq!(shown.count(), warnings, "{args:?}: {messages}");
+        }
+    }
+    pc.done(project, &["journal", "verify-chain"]);
 }
 
 /// `CORE.PRJ.TPL.PKG` AC-3: the templates of the approved import folders, each with its verdict.
@@ -315,4 +392,51 @@ fn a_params_document_is_read_from_an_approved_folder_only() {
     put("in/plain.json", br#"{"label":"Teil"}"#);
     std::os::unix::fs::symlink("plain.json", c.base.join("in/link.json")).unwrap();
     c.done(Some("root:work/p"), &["project", "create-part", "--params", "root:in/link.json"]);
+}
+
+/// The machine settings count only if nobody else can change them, and the refusal says that, not that
+/// a folder is missing from them (D-101).
+#[test]
+fn machine_settings_that_others_can_change_approve_nothing() {
+    let pc = Computer::new("others");
+    let work = pc.base.join("work");
+    pc.approve(&[("work", "export", &work)]);
+    let create = ["project", "create-project", "--target", "root:work/housing", "--label", "Housing"];
+    let refused = |reason: &str| {
+        let on_a_project: [&[&str]; 2] = [&["project", "list-elements"], &["project", "create-part", "--label", "No"]];
+        let mut answers = vec![pc.refused(None, &create), pc.refused(None, &["project", "list-templates"])];
+        answers.extend(on_a_project.map(|args| pc.refused(Some("root:work/other"), args)));
+        for (code, message) in answers {
+            assert_eq!(code, ErrorCode::PolicyRefused, "{message}");
+            assert!(message.contains("no folder is approved") && message.contains(reason), "{reason}: {message}");
+        }
+        // A parameter that comes from a file says it too.
+        let (code, message) = pc.refused(None, &["view", "resolve-lasso", "--polygon", "root:work/outline.json"]);
+        assert_eq!(code, ErrorCode::UsageError);
+        assert!(message.contains(reason), "{reason}: {message}");
+        // What needs no approved folder goes on.
+        pc.done(None, &["registry", "list-commands"]);
+    };
+    for (path, bad, good) in [("etc/fiducial/settings.json", 0o664, 0o644), ("etc/fiducial", 0o757, 0o755)] {
+        mode(&pc.base.join(path), bad);
+        refused(&format!(
+            "/{path} is not used: users who are not administrators can change it. See docs/cli/first-project.md."
+        ));
+        mode(&pc.base.join(path), good);
+    }
+    // A link, to a file that is in order.
+    let real = pc.base.join("etc/real.json");
+    std::fs::rename(pc.settings(), &real).unwrap();
+    std::os::unix::fs::symlink("../real.json", pc.settings()).unwrap();
+    refused("/etc/fiducial/settings.json is not used: it is a link to ../real.json. The administrator has to put");
+    std::fs::remove_file(pc.settings()).unwrap();
+    // Not JSON, and a value that is none.
+    std::fs::write(pc.settings(), "{").unwrap();
+    refused("/etc/fiducial/settings.json is not used: it is not a settings file");
+    std::fs::write(pc.settings(), r#"{"format":"fid-settings/1","values":{"bus.fs_roots":[{"id":"work"}]}}"#).unwrap();
+    refused("/etc/fiducial/settings.json is not used: ");
+
+    std::fs::rename(&real, pc.settings()).unwrap();
+    assert_eq!(std::fs::read_dir(&work).unwrap().count(), 0);
+    pc.done(None, &create);
 }

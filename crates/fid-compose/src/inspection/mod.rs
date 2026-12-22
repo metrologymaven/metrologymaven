@@ -1,6 +1,8 @@
 //! Composition of the inspection command families. Only the host can
 //! supply a project snapshot. Callers cannot supply paths or identity
 //! information in lieu of a verified document.
+pub(crate) mod align;
+mod elements;
 mod kernel;
 pub(crate) mod registered;
 mod reports;
@@ -14,10 +16,7 @@ pub(crate) const SETTINGS_COMMANDS: [&str; 5] = [
 ];
 
 use crate::sources::ProjectParts;
-use fid_align::{
-    rps_run::{self, Actor, ITERATIVE, VECTOR},
-    workspace,
-};
+use fid_align::{rps_run, workspace};
 use fid_bus::{
     error::{BusError, Detail, ValidationReason},
     handler::{
@@ -26,11 +25,12 @@ use fid_bus::{
     },
 };
 use fid_canon::{parse, to_canonical_bytes, CValue as V};
-use fid_project::{uuid_v7, Observation, ObservationSource, Recording, ReplaySource, SystemSource, Uuid};
+use fid_project::{Observation, ObservationSource, Recording, ReplaySource, SystemSource, Uuid};
 use fid_registry::{CommandDef, DefError};
 use fid_report::{doc, style, tmpl::ver};
 use fid_report_forms::{layout::FormNumericFormatter, ppap};
 pub use kernel::GeometryInputs;
+pub(crate) use reports::book;
 pub use results::CatalogHost;
 use std::{collections::BTreeMap, fmt, sync::Arc};
 
@@ -114,6 +114,7 @@ type Execute = fn(&Adapter, &dyn StateView, &V, &HandlerCtx, bool) -> Reply;
 struct Adapter {
     command: String,
     inputs: Arc<Inputs>,
+    project: Uuid,
     namespace: Uuid,
     entries: Arc<dyn fid_inbox::EntrySource>,
     roots: Arc<fid_bus::policy::fs::Roots>,
@@ -166,6 +167,7 @@ fn register(
             Box::new(Adapter {
                 command,
                 inputs: p.free.inspection.clone(),
+                project: p.project,
                 namespace: p.namespace,
                 entries: p.entries.clone(),
                 roots: p.free.roots.clone(),
@@ -176,9 +178,6 @@ fn register(
     }
     Ok(())
 }
-pub(crate) fn align(s: &mut HandlerSet, p: &ProjectParts) -> Result<(), BusError> {
-    register(s, p, workspace::command_defs(), alignment)
-}
 pub(crate) fn catalog(s: &mut HandlerSet, p: &ProjectParts) -> Result<(), BusError> {
     register(s, p, fid_catalog::commands::definitions(), own_catalog)
 }
@@ -188,6 +187,7 @@ pub(crate) fn compound(s: &mut HandlerSet, p: &ProjectParts) -> Result<(), BusEr
 pub(crate) fn report(s: &mut HandlerSet, p: &ProjectParts) -> Result<(), BusError> {
     register(s, p, doc::command_defs(), reports::dispatch)?;
     register(s, p, ver::command_defs(), reports::dispatch)?;
+    crate::reporting::generate(s, p)?;
     register(s, p, style::commands::command_defs(), reports::dispatch)
 }
 pub(crate) fn forms(s: &mut HandlerSet, p: &ProjectParts) -> Result<(), BusError> {
@@ -204,40 +204,7 @@ fn own_catalog(a: &Adapter, v: &dyn StateView, args: &V, c: &HandlerCtx, dry_run
     }
     results::dispatch(a, v, args, c, dry_run)
 }
-fn alignment(a: &Adapter, v: &dyn StateView, args: &V, c: &HandlerCtx, _: bool) -> Reply {
-    let mut ws = a.inputs.alignments.clone();
-    let sources = &a.inputs.measurements;
-    for entry in history(v, "alignment") {
-        let data = entry?;
-        let bytes = to_canonical_bytes(data).map_err(invalid)?;
-        if matches!(text(data, "command"), Some(ITERATIVE | VECTOR)) {
-            ws.replay_rps(&bytes, sources)
-        } else {
-            ws.replay(&bytes)
-        }
-        .map_err(|e| bad(&e.code))?;
-    }
-    let command = a.command.as_str();
-    let id = if matches!(command, ITERATIVE | VECTOR | "align.create_frame@1" | "align.create_group@1") {
-        let (ms, bits) = SystemSource.draw_v7().map_err(invalid)?;
-        Some(uuid_v7(ms, &bits).map_err(invalid)?)
-    } else {
-        None
-    };
-    let start = ws.journal().len();
-    let result = if matches!(command, ITERATIVE | VECTOR) {
-        let actor = Actor {
-            principal: c.principal().id().as_str(),
-            kind: fid_align::PrincipalKind::parse(c.principal().kind().as_str()).map_err(invalid)?,
-        };
-        ws.run_rps(command, id, args, sources, actor)
-    } else {
-        ws.execute(command, id, args)
-    }
-    .map_err(|e| bad(&e.code))?;
-    let events = ws.journal()[start..]
-        .iter()
-        .map(|raw| event("ProjectOperation", "alignment", parse(raw).map_err(invalid)?))
-        .collect::<Result<_, _>>()?;
-    Ok((events, result))
+/// How many solved alignments the project has at the head of `view`, of every kind.
+pub(crate) fn alignments(view: &dyn StateView) -> usize {
+    align::entities(view.project_events()).len()
 }

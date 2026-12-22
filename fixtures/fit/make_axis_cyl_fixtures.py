@@ -263,7 +263,7 @@ def gauss_newton(pts, p, d, r, free_dir=True, free_r=True):
         r = r + dr
         if sum(xi * xi for xi in x).sqrt() < EPS:
             rms = (sum(e[0] * e[0] for e in residuals(pts, p, d, r)) / len(pts)).sqrt()
-            if d[next(k for k in range(3) if d[k] != 0)] < 0:
+            if d[next(k for k in (2, 1, 0) if abs(d[k]) >= 0.4375)] < 0:
                 d = [-x for x in d]
             return p, d, r, rms
     raise SystemExit(f"reference Gauss-Newton did not converge (last step {float(sum(xi * xi for xi in x).sqrt()):e})")

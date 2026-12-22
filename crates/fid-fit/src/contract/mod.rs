@@ -49,8 +49,8 @@ pub use params::{
 };
 pub use points::{PointsView, MAX_POINTS, UNIT_NORMAL_TOL};
 pub use primitive::{
-    algorithm_id, foot_of_perpendicular, normalize_direction, normalize_direction2, unit_direction, FittedFeature,
-    Method, Primitive, Requirement, V2, V3,
+    algorithm_id, foot_of_perpendicular, normalize_direction, normalize_direction2, sign_turns, unit_direction,
+    FittedFeature, Method, Primitive, Requirement, V2, V3,
 };
 pub use rows::{
     command_name, command_row, feature_fields, CommandRow, Field, RowError, ValueType, QUANTITIES, ROW_FORMAT,
@@ -121,4 +121,16 @@ pub trait Fit {
     /// ([`FitParams::validate`]), run [`check_points`] for their primitive and work on the
     /// centred, scaled data, mapping the feature back with [`Normalisation::inverse_feature`].
     fn fit(&self, pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>) -> Result<FitResult, FitError>;
+
+    /// [`Fit::fit`], and whether the result is only a local optimum as far as the method can tell. A
+    /// method that refuses such a result has nothing to add; one whose trait result is returned all
+    /// the same (`mz_flat`, `mz_line3`, `mz_circ`) says it here.
+    fn fit_flagged(
+        &self,
+        pts: &PointsView<'_>,
+        params: &FitParams,
+        seed: Option<u64>,
+    ) -> Result<(FitResult, bool), FitError> {
+        self.fit(pts, params, seed).map(|r| (r, false))
+    }
 }

@@ -396,3 +396,17 @@ fn limits_have_their_columns() {
         assert!(matches!(of(&rows), Err(SheetError::UnsupportedBlock { reason: "a member is missing", .. })));
     }
 }
+
+/// A character that turns the text around could make a number look like another one, so no file has it.
+#[test]
+fn a_text_cannot_turn_the_numbers_around() {
+    for (text, safe) in [
+        ("1.5\u{202e}9.8", "1.5\u{fffd}9.8"),
+        ("\u{2066}=1+1", "'\u{fffd}=1+1"),
+        ("\u{5d0}\u{200f}\u{5d1}\u{61c}", "\u{5d0}\u{fffd}\u{5d1}\u{fffd}"),
+        ("8 \u{b5}m", "8 \u{b5}m"),
+    ] {
+        let cell = SafeText::new(text);
+        assert_eq!((cell.safe(), cell.source()), (safe, text));
+    }
+}

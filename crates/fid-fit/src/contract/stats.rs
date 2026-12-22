@@ -4,6 +4,7 @@ use fid_num::{f, red, NumError};
 use fid_solv::nlls::{NllsResult, StopReason as NllsStop};
 
 use super::error::FitError;
+use super::primitive::Primitive;
 
 const OP: &str = "fit.stats";
 const BLOCK: usize = red::BLOCK;
@@ -579,6 +580,16 @@ fn finish_stats_from_summary(r: &[f64], sum_pair: Pair, mut min: f64, mut max: f
 }
 
 impl ResidualStats {
+    /// The width of the zone of a minimum-zone fit of `p`, from its residuals: their range, or for a 3D
+    /// line, whose residuals are distances from the axis, the diameter `2 max` of the cylinder.
+    pub fn zone_width(&self, p: Primitive) -> f64 {
+        if p == Primitive::Line3 {
+            2.0 * self.max
+        } else {
+            self.max - self.min
+        }
+    }
+
     /// Statistics of `r`. An empty slice is [`FitError::Num`] (`EmptyInput`); a NaN or
     /// infinity, or an overflow, is [`FitError::Num`].
     pub fn of(r: &[f64]) -> Result<ResidualStats, FitError> {

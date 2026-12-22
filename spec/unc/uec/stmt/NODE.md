@@ -19,7 +19,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-23
+updated: 2026-12-22
 ---
 
 # UNC.UEC.STMT: Uncertainty statement and evidence class types
@@ -51,6 +51,7 @@ Defines the `EvidenceClass` enumeration and the `UncertaintyStatement` value typ
 - **REQ-UNC.UEC.STMT-005** The canonical serialization of a statement shall be RFC 8785 JSON with every f64 written as its 16-digit IEEE-754 hexadecimal bit pattern, and its SHA-256 digest shall be identical on every platform for the same statement.
 - **REQ-UNC.UEC.STMT-006** If a numeric field is NaN, infinite, or negative where the quantity is non-negative (U, k, standard uncertainty, coverage probability outside (0, 1)), then construction shall fail with error `invalid_number`.
 - **REQ-UNC.UEC.STMT-007** A statement with method `MCM` whose samples are retained shall carry `samples_digest`, the SHA-256 of its encoded `mcm-samples@1` set. If a statement of any other method carries `samples_digest`, then construction shall fail with `class_mismatch{samples_digest}`; on a UEC-0 statement it shall fail with `uec0_has_value{samples_digest}`.
+- **REQ-UNC.UEC.STMT-008** An evaluated statement shall name the binding that connected its model to the characteristic, where the producer has one, and every mark of D-089 that holds for its inputs. If a statement of class UEC-0 or with a claimed method carries either, then construction shall fail with `uec0_has_value` or `class_mismatch`.
 
 ## Acceptance criteria
 
@@ -61,6 +62,7 @@ Defines the `EvidenceClass` enumeration and the `UncertaintyStatement` value typ
 - **AC-5** (portability) Given AC-1's fixture, when the test runs on the wasm32 reference build and on x86-64 and ARM64 native builds, then all digests are identical.
 - **AC-6** (property) Given 10,000 random valid statements from a seeded generator (seed `0x5EED0001`), when each is serialized and parsed, then the round trip is lossless.
 - **AC-7** (sample binding) Given `fixtures/unc/stmt/valid/uec1_mcm_samples.json`, when parsed and re-serialized, then the bytes and digest match as in AC-1 and `samples_digest()` returns the stored digest; given `fixtures/unc/stmt/invalid/samples_digest_{lpu,declared,spec_derived}.json`, `uec0_with_samples_digest.json` and `samples_digest_bad.json`, when parsed, then they fail with `class_mismatch{samples_digest}`, `uec0_has_value{samples_digest}` and `invalid_field{samples_digest}` respectively.
+- **AC-8** (binding and marks) Given `fixtures/unc/stmt/valid/uec1_lpu_marks.json`, when parsed and re-serialized, then the bytes and digest match as in AC-1 and `binding()` and `marks()` return what it holds; given the files `invalid/marks_*.json`, `*_with_marks.json`, `*_with_binding.json` and `binding_with_space.json`, when parsed, then each fails as `invalid/expected.txt` says.
 
 ## Design
 
@@ -92,6 +94,7 @@ Defines the `EvidenceClass` enumeration and the `UncertaintyStatement` value typ
   - Assignment seal (maintainer decision, #252): only `UNC.UEC.CLASS` grants UEC-2 or UEC-3. The public `UncertaintyStatement::new` refuses a UEC-2/3 statement that passes every other check with `class_requires_assignment`; the crate-private constructor used by `fid_kunc::uec::AssignOutput::statement` is the only one that accepts it. `parse_canonical` re-reads stored UEC-2/3 bytes only when `provenance.rule_sets` names `uec-assign@1` (else `class_requires_assignment`). That marker is self-asserted, so `parse_canonical` is for bytes this process wrote or already verified. **Consumers of untrusted bytes (files, network, other processes, stored journals) must use `parse_canonical_verified(bytes, &dyn SourceRecords)`**, which parses and then, for UEC-2/3, re-checks every source's (kind, digest) against the caller's records with the rule of `UNC.UEC.CLASS` (a record for the digest says exactly that kind, no origin), failing `source_not_verified` on the first unconfirmed source in `id` order. Signature authenticity of the bytes and of the records remains `TRUST`'s job. UEC-0 and UEC-1 stay publicly constructible. Fixtures and digests are unchanged (every UEC-2/3 fixture already names `uec-assign@1`).
   - Unit: closed set `si:m`, `si:rad`, `si:1` (dimensionless); anything else fails `invalid_field{unit}`. `u_std`, `U`, the interval ends `low`/`high` and every `u_contrib` are in that coherent SI unit (CONSTITUTION §4); display units are a formatter concern. Model ID `um:<name>`; semver `MAJOR.MINOR.PATCH`, 1..9 digits each, no leading zeros. `sources`, `contributors` and `provenance.rule_sets` sorted by byte order of the ID; duplicates fail.
   - Sample-set binding (maintainer decision 2026-11-21, from `UNC.DEC.EVAL`; built 2026-11-23): optional member `samples_digest`, `sha256:<64 hex>`, the SHA-256 of the encoded `mcm-samples@1` set (`UNC.PROP.MCM.SAMP`) the statement was evaluated from. Omitted when absent, so every earlier statement keeps its bytes and digest and the schema tag stays `uncertainty_statement@1`; an older parser fails closed (`unknown_member`) on a statement that carries it. Allowed with method `MCM` only (`class_mismatch{samples_digest}`, checked after the `lpu_validated_by_mc` rule), so a claim (`DECLARED`, `SPEC_DERIVED`) or a non-Monte-Carlo value never points at a sample set (D-045); on UEC-0 it is an evaluation output (`uec0_has_value{samples_digest}`, last in that list). A malformed digest fails `invalid_field{samples_digest}` at parse stage. The type stores the digest only and never reads samples. Consumers that count samples (`UNC.DEC.EVAL` `evaluate_with_samples`) must take the expected digest from `samples_digest()` and refuse a statement without one, never a digest computed from the bytes they were handed. QIF export carries it as extension element `fx:SamplesDigest` (`qif-unc-map@1`).
+  - Binding and marks (D-089, 2026-12-22): optional members `binding` (a text field, the ID that `unc.bind_model@1` gave) and `marks`, a sorted list without repetition of `correlation_not_declared`, `corrections_unknown`, `operator_size_fixed`, `part_unclear`, `reaches_below_zero`, `value_differs` and `value_uncertainty_unknown`. Both are omitted when there is nothing to say (an empty list fails `non_canonical`), so earlier statements keep their bytes and digests, and an older parser refuses a statement that has them (`unknown_member`). The list of marks is closed: an unknown one fails `invalid_field{marks}`, because a reader that does not know a mark cannot know that it holds back a release. `Mark::blocks_release()` is false for `reaches_below_zero` only. `UNC.DEC` shows them as flags of the decision and holds back the release, `UNC.UEC.EXPL` lists them, and QIF export has `fx:Binding` and `fx:Marks` (`qif-unc-map@1`).
   - `Nonlinearity.lpu_reportable()` is derived from the outcome (`linear_adequate` only) rather than stored, so it cannot disagree with it.
 
 ## Test fixtures
@@ -112,6 +115,7 @@ Hand-written JSON statements under `fixtures/unc/stmt/` (CC-BY-4.0, authored in 
 
 ## Change log
 
+- 2026-12-22: `binding` and `marks` added (REQ-UNC.UEC.STMT-008, AC-8, D-089). Additive: no earlier fixture byte or digest changed.
 - 2026-11-23: `samples_digest` added (REQ-UNC.UEC.STMT-007, AC-7; the open question from `UNC.DEC.EVAL`, maintainer decision 2026-11-21). Additive: no earlier fixture byte or digest changed, no REQ ID renumbered. `UNC.DEC.EVAL` `evaluate_with_samples` now takes the expected digest from the statement.
 
 ## Children

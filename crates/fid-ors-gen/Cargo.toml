@@ -1,6 +1,6 @@
 [package]
 name = "fid-ors-gen"
-description = "Generators of the Metrology Maven Open Reference Suites: alignment cases with an exact solution (spec node UNC.ORS.ALN.EXACT)"
+description = "Generators of the Metrology Maven Open Reference Suites: alignment cases with an exact solution and best fits (spec nodes UNC.ORS.ALN.EXACT, UNC.ORS.ALN.BEST and UNC.ORS.ALN.CONSTR)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

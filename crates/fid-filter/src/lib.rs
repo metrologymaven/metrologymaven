@@ -11,11 +11,15 @@
 //! distances; [`stat`] (spec node `KRN.OUT.STAT`), the n-sigma and robust-scale policies on
 //! the fit's residuals. [`disclose`] (spec node `KRN.OUT.DISC`) is the full record of a
 //! removal, [`disclose::ExclusionRecord`], with its impact disclosure (the fit before and
-//! after the exclusion and their differences) and its canonical encoding. The other method
-//! (`KRN.OUT.RANSAC`), the reject-and-refit loop (`KRN.OUT.RUN`) and point selection
-//! (`KRN.OUT.SEL`) are separate leaves.
+//! after the exclusion and their differences) and its canonical encoding. [`ransac`] (spec node
+//! `KRN.OUT.RANSAC`) is the seeded consensus policy, and [`run`] (spec node `KRN.OUT.RUN`) the loop
+//! that rejects and fits again. Point selection (`KRN.OUT.SEL`) is a separate leaf.
 
 pub mod disclose;
 pub mod gate;
 pub mod policy;
+pub mod ransac;
+pub mod run;
 pub mod stat;
+
+mod residual;

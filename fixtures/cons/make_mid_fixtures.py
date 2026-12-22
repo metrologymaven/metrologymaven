@@ -53,8 +53,8 @@ def norm(a: tuple[float, float, float]) -> float:
 def canon_dir(a: tuple[float, float, float]) -> tuple[float, float, float]:
     n = norm(a)
     u = (a[0] / n, a[1] / n, a[2] / n)
-    for c in u:
-        if c != 0.0:
+    for c in reversed(u):
+        if abs(c) >= 0.4375:
             if c < 0.0:
                 return (-u[0], -u[1], -u[2])
             break

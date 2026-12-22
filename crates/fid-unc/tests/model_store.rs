@@ -133,6 +133,10 @@ impl RunningKernel for FailingKernel {
     fn evaluate(&self, _call: &KernelCall) -> Result<KernelResult, KernelError> {
         Err(self.0.clone())
     }
+
+    fn with_table(&self, _: &mut dyn FnMut(&AlgorithmTable)) -> Result<(), KernelError> {
+        Err(self.0.clone())
+    }
 }
 
 /// Import handles name files under `fixtures/unc/model/graph/`.

@@ -43,6 +43,8 @@ struct Fake {
     upgraded: bool,
     /// The refusal of every project.
     refusal: Option<OpenError>,
+    /// What the target has to tell the user.
+    warnings: Vec<&'static str>,
 }
 
 struct FakeConnector {
@@ -54,7 +56,8 @@ struct FakeConnector {
 impl FakeConnector {
     fn session(&self, kind: TargetKind) -> Box<dyn TargetTransport> {
         let principal = if self.asked && self.fake.upgraded { PrincipalKind::Human } else { PrincipalKind::Script };
-        Box::new(FakeSession { kind, principal, inbox: VecDeque::new(), log: Rc::clone(&self.log) })
+        let warnings = self.fake.warnings.iter().map(|w| w.to_string()).collect();
+        Box::new(FakeSession { kind, principal, inbox: VecDeque::new(), log: Rc::clone(&self.log), warnings })
     }
 }
 
@@ -96,6 +99,7 @@ struct FakeSession {
     principal: PrincipalKind,
     inbox: VecDeque<BusEvent>,
     log: Log,
+    warnings: Vec<String>,
 }
 
 impl Drop for FakeSession {
@@ -131,6 +135,10 @@ impl TargetTransport for FakeSession {
     fn principal_kind(&self) -> PrincipalKind {
         self.principal
     }
+
+    fn take_warnings(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.warnings)
+    }
 }
 
 struct NoFiles;
@@ -144,6 +152,7 @@ impl HandleReader for NoFiles {
 struct Ran {
     exit: ExitCode,
     out: String,
+    err: String,
     log: Vec<String>,
 }
 
@@ -182,7 +191,20 @@ fn fid_over(tree: &CliTree, fake: Fake, variable: Option<&str>, argv: &str) -> R
     let keys = CountingKeySource::new(0x0190_0000_0000);
     let exit = run(d, &argv, variable, connector, ManualClock::new(), keys, &mut (), &mut out, &mut err);
     let log = log.borrow().clone();
-    Ran { exit, out: String::from_utf8(out).unwrap(), log }
+    Ran { exit, out: String::from_utf8(out).unwrap(), err: String::from_utf8(err).unwrap(), log }
+}
+
+/// What the target has to tell the user goes to stderr, once, and leaves the answer and the exit code alone.
+#[test]
+fn a_warning_of_the_target_is_shown() {
+    for argv in ["demo run-w2 --project root:p/a.fid --json", "demo run-w2 --project root:p/a.fid"] {
+        let run = |warnings| fid(Fake { warnings, ..Fake::default() }, None, argv);
+        let (quiet, warned) = (run(vec![]), run(vec!["the lock was taken over\u{1b}[2J"]));
+        assert_eq!((warned.exit, &warned.out), (quiet.exit, &quiet.out));
+        assert_eq!(warned.err.lines().filter(|l| l.starts_with("warning: ")).count(), 1, "{}", warned.err);
+        assert!(warned.err.contains(r"warning: the lock was taken over\u{1b}[2J"), "{}", warned.err);
+        assert!(!quiet.err.contains("warning"), "{}", quiet.err);
+    }
 }
 
 /// SELECT AC-1: the table of flags, variable and command.
@@ -296,14 +318,19 @@ fn headless_ac2_a_project_that_does_not_open() {
         (run.exit, run.refusal(), run.envelope())
     };
     let holder = Some(Holder { pid: 4242, host: "lab-pc\u{1b}[2J".to_string() });
-    let (exit, (code, message, named), envelope) = refused(OpenError::Locked { holder });
+    let (exit, (code, message, named), envelope) = refused(OpenError::Locked { holder: holder.clone(), advice: None });
     assert_eq!((exit, code, named.as_deref()), (ExitCode::Failed, ErrorCode::Conflict, Some("locked")));
     assert!(message.contains(r"process 4242 on lab-pc\u{1b}[2J") && !message.contains('\u{1b}'), "{message}");
     let details =
         br#"{"bus_reason":"project_locked","cli_error":"locked","holder":{"host":"lab-pc\\u{1b}[2J","pid":4242}}"#;
     assert_eq!(envelope.error.unwrap().details, Some(parse(details).unwrap()));
-    let (_, (code, message, _), _) = refused(OpenError::Locked { holder: None });
+    let (_, (code, message, _), _) = refused(OpenError::Locked { holder: None, advice: None });
     assert!(code == ErrorCode::Conflict && message.contains("another process"), "{message}");
+    // If it cannot be seen whether the project is open, the message does not say that it is.
+    let advice = Some("Look at `lock`\u{7}".to_string());
+    let (_, (code, message, named), _) = refused(OpenError::Locked { holder, advice });
+    assert_eq!((code, named.as_deref()), (ErrorCode::Conflict, Some("locked")));
+    assert_eq!(message, r"the project is locked; nothing was run. Look at `lock`\u{7}");
 
     let store = OpenError::Store { code: "not_a_project".to_string(), detail: "no project\nhere".to_string() };
     let (exit, (code, message, named), envelope) = refused(store);

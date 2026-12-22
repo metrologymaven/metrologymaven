@@ -46,8 +46,8 @@ class Rng:
 def norm_dir(v: list[float]) -> list[float]:
     n = math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
     u = [v[0] / n, v[1] / n, v[2] / n]
-    for x in u:
-        if x != 0.0:
+    for x in reversed(u):
+        if abs(x) >= 0.4375:
             if x < 0.0:
                 u = [-c for c in u]
             break

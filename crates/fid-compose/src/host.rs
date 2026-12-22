@@ -36,16 +36,17 @@
 //! port first and then releases the project and its lock (REQ-013).
 
 use crate::compose::{Composition, OpenedProject, ProjectGuard, SystemUpgradeClock};
+use crate::lifecycle::Warnings;
 use fid_bus::error::{BusError, Detail, InternalReason, PolicyReason, PreconditionReason, UnauthenticatedReason};
-use fid_bus::policy::fs::{resolve_folder, Roots, MAX_RAW_PATH_BYTES};
-use fid_bus::port::{channel_kind, to_api_error, LocalBus, LocalPort, SessionHost};
+use fid_bus::policy::fs::{resolve_folder, Roots, MAX_RAW_PATH_BYTES, ROOTS_KEY};
+use fid_bus::port::{channel_kind, to_api_error, CallCanceller, LocalBus, LocalPort, SessionHost};
 use fid_bus::principal::{
     Channel, ChannelKind, HumanPresence, Identity, OsUser, Principal, PrincipalId, SessionId, SessionKey, SessionTable,
     UpgradeGrant,
 };
 use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, ChannelInfo, PortKind, PrincipalKind};
 use fid_journal::JournalError;
-use fid_store::settings::{machine_config_dir, user_config_dir, FileStore, Scope, Sources};
+use fid_store::settings::{user_config_dir, FileStore, Scope, Sources};
 use fid_store::{LockInfo, OpenMode, ProjectLocation, Store, StoreError, TxnError, VerifiedFolder};
 use fid_surface::inproc::InProcTransport;
 use fid_surface::jobs::{BusEvent, BusRequest, BusTransport, SendError, SystemKeySource};
@@ -64,7 +65,9 @@ pub enum HostError {
     Bus(ApiError),
     /// The store or the journal refused to open the project: its code (for example `locked`,
     /// with the holder when the lock record could be read) and detail.
-    Store { code: String, detail: String, holder: Option<LockInfo> },
+    /// `advice` is what a person can do about a lock if it cannot be seen from here whether its holder still
+    /// has the project open.
+    Store { code: String, detail: String, holder: Option<LockInfo>, advice: Option<String> },
     /// A bus error that does not fit an [`ApiError`] (never for this build's catalogue).
     Internal(String),
 }
@@ -98,20 +101,31 @@ impl HostError {
     pub(crate) fn from_store(e: &StoreError) -> HostError {
         let holder = match e {
             StoreError::Locked(h) => h.clone(),
+            StoreError::LockedElsewhere(h) => Some(h.clone()),
             _ => None,
         };
-        HostError::Store { code: e.code().to_string(), detail: e.to_string(), holder }
+        HostError::Store {
+            code: e.code().to_string(),
+            detail: e.to_string(),
+            holder,
+            advice: fid_project_cmd::lifecycle::lock_advice(e),
+        }
     }
 
     pub(crate) fn from_txn(e: &TxnError) -> HostError {
         match e {
             TxnError::Store(s) => HostError::from_store(s),
-            other => HostError::Store { code: other.code().to_string(), detail: other.to_string(), holder: None },
+            other => HostError::Store {
+                code: other.code().to_string(),
+                detail: other.to_string(),
+                holder: None,
+                advice: None,
+            },
         }
     }
 
     pub(crate) fn from_journal(e: &JournalError) -> HostError {
-        HostError::Store { code: e.code().to_string(), detail: e.to_string(), holder: None }
+        HostError::Store { code: e.code().to_string(), detail: e.to_string(), holder: None, advice: None }
     }
 }
 
@@ -238,19 +252,34 @@ pub fn port_kind_for(args: &[String]) -> PortKind {
     }
 }
 
-/// The approved roots of the machine settings (an A0 admin setting, `CORE.BUS.POL.FS`). An
-/// unreadable setting gives no roots, so every handle is refused (fail closed).
+/// The approved roots of the machine settings (an A0 admin setting, `CORE.BUS.POL.FS`). A setting that
+/// is not valid, or a file that somebody else than an administrator can change
+/// ([`FileStore::machine`]), gives no roots: every handle is refused, with that reason (D-101).
 pub fn roots_from_settings() -> Roots {
+    read_roots().unwrap_or_else(|why| Roots::refused(&why))
+}
+
+/// Opens a JSON input in an approved import folder. The refusal is the text of the file policy, and says
+/// who can approve a folder, or why the machine settings are not used, if there is none.
+pub fn open_json_input(handle: &str) -> Result<std::fs::File, String> {
+    let roots = roots_from_settings();
+    fid_bus::policy::fs::open_json_input(&roots, handle)
+        .map_err(|e| crate::lifecycle::with_first_root_hint(e, &roots).detail().as_untrusted_str().to_owned())
+}
+
+fn read_roots() -> Result<Roots, String> {
     let env = |k: &str| std::env::var_os(k);
     let os = std::env::consts::OS;
-    let (Some(user), Some(machine)) = (user_config_dir(os, env), machine_config_dir(os, env)) else {
-        return Roots::default();
-    };
-    let (Ok(user), Ok(machine)) = (FileStore::new(Scope::User, user), FileStore::new(Scope::Machine, machine)) else {
-        return Roots::default();
-    };
-    Roots::from_settings(&Sources { project: None, user: &user, machine: &machine })
-        .map_or_else(|_| Roots::default(), |(r, _)| r)
+    let machine = FileStore::machine().map_err(|e| e.to_string())?;
+    // The user settings cannot approve a folder; without a folder of their own they count as empty.
+    let user = FileStore::new(Scope::User, user_config_dir(os, env).unwrap_or_default()).map_err(|e| e.to_string())?;
+    let file = machine.path().display();
+    let (roots, warnings) = Roots::from_settings(&Sources { project: None, user: &user, machine: &machine })
+        .map_err(|e| format!("{file} is not used: {e}"))?;
+    match warnings.iter().find(|w| w.scope == Scope::Machine && w.key.as_deref() == Some(ROOTS_KEY)) {
+        Some(w) => Err(format!("{file} is not used: {w}")),
+        None => Ok(roots),
+    }
 }
 
 // ------------------------------------------------------------------ handles
@@ -491,6 +520,7 @@ impl InProcessHost {
                 OpenedProject::open(path, mode)?
             }
         };
+        self.composition.warnings().lock_taken(opened.lock_warnings());
         let (bus, guard) = self.composition.compose_project(opened).map_err(|e| HostError::bus(&e))?.into_parts();
         let Some(port) = self.port.as_mut() else { return Err(HostError::Bus(self.closed.clone())) };
         // Attach before the transport is handed out: a pending upgrade is recorded first. A
@@ -544,21 +574,50 @@ impl InProcessHost {
     /// Hands out the transport (REQ-013, REQ-014): the in-process transport over the port,
     /// then the project guard.
     pub fn into_transport(self) -> HostTransport {
+        let warnings = self.composition.warnings().clone();
         let (port, closed, project) = self.split();
         let port: Box<dyn BusPort + Send> = match port {
             Some(port) => Box::new(port),
             None => Box::new(closed),
         };
-        HostTransport { transport: InProcTransport::new(port, Box::new(SystemKeySource::new())), project }
+        HostTransport { transport: InProcTransport::new(port, Box::new(SystemKeySource::new())), project, warnings }
+    }
+
+    /// Hands out the port itself, for a surface that calls in process and waits for each answer
+    /// (`VIZ.SHELL.DOCK.WINDOW`). It keeps the project open, as the transport does.
+    pub fn into_port(self) -> HostPort {
+        let (port, closed, project) = self.split();
+        let canceller = port.as_ref().map(|p| p.port.canceller()).unwrap_or_default();
+        let port: Box<dyn BusPort + Send> = match port {
+            Some(port) => Box::new(port),
+            None => Box::new(closed),
+        };
+        HostPort { port, canceller, _project: project }
+    }
+
+    /// The namespace of the open project, under which its viewports are published
+    /// ([`crate::Displays::frame`]).
+    pub fn project_namespace(&self) -> Option<fid_project::Uuid> {
+        self.project.as_ref().map(ProjectGuard::namespace)
+    }
+
+    /// The frames that viewport commands publish for the surface of this process.
+    pub fn displays(&self) -> crate::Displays {
+        self.composition.free_parts().displays.clone()
     }
 
     pub(crate) fn into_settings_transport(self) -> Result<HostTransport, HostError> {
+        let warnings = self.composition.warnings().clone();
         let (port, closed, project) = self.split();
         let mut port = port.ok_or(HostError::Bus(closed.error))?;
         let bus = port.settings_bus()?;
         port.port.attach(bus).map_err(HostError::Bus)?;
         port.on_settings = true;
-        Ok(HostTransport { transport: InProcTransport::new(Box::new(port), Box::new(SystemKeySource::new())), project })
+        Ok(HostTransport {
+            transport: InProcTransport::new(Box::new(port), Box::new(SystemKeySource::new())),
+            project,
+            warnings,
+        })
     }
 
     fn split(self) -> (Option<ScopedPort>, ClosedPort, Option<ProjectGuard>) {
@@ -691,12 +750,43 @@ impl BusPort for ClosedPort {
     }
 }
 
+/// The port of an [`InProcessHost`] and the project it holds. Dropping it closes the port first
+/// and then releases the project and its lock (REQ-013): fields drop in declaration order.
+pub struct HostPort {
+    port: Box<dyn BusPort + Send>,
+    canceller: CallCanceller,
+    _project: Option<ProjectGuard>,
+}
+
+impl HostPort {
+    /// What cancels a call of this port from another thread.
+    pub fn canceller(&self) -> CallCanceller {
+        self.canceller.clone()
+    }
+}
+
+impl BusPort for HostPort {
+    fn channel(&self) -> ChannelInfo {
+        self.port.channel()
+    }
+    fn principal_kind(&self) -> PrincipalKind {
+        self.port.principal_kind()
+    }
+    fn confirm_human(&mut self) -> Result<(), ApiError> {
+        self.port.confirm_human()
+    }
+    fn call(&mut self, call: &BusCall) -> ApiReply {
+        self.port.call(call)
+    }
+}
+
 /// The transport a surface gets (REQ-013): the `AUTO.SURF.INPROC` transport over the port and
 /// the project it holds. Dropping it closes the port first and then releases the project and
 /// its lock: fields drop in declaration order.
 pub struct HostTransport {
     transport: InProcTransport,
     project: Option<ProjectGuard>,
+    warnings: Warnings,
 }
 
 impl fmt::Debug for HostTransport {
@@ -724,6 +814,12 @@ impl HostTransport {
     /// Whether a project is open.
     pub fn has_project(&self) -> bool {
         self.project.is_some()
+    }
+
+    /// What the user has to know and no answer says, each once: that the lock of a program that did not
+    /// close a project was taken over.
+    pub fn take_warnings(&self) -> Vec<String> {
+        self.warnings.take()
     }
 }
 

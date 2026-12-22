@@ -219,7 +219,13 @@ fn counts_uncertainties_and_lengths() {
 /// The encodings against calls that were written by another program.
 #[test]
 fn points_and_digits() {
+    let mut seen = 0;
     for (name, call, ..) in pinned() {
+        // The operators of uncertainty models take single values and no points.
+        if call.contains("\"algorithm\":\"unc.") {
+            continue;
+        }
+        seen += 1;
         let Some(bytes) = call.split("\"bytes\":\"").nth(1).and_then(|s| unhex(s.split('"').next()?)) else {
             panic!("{name}")
         };
@@ -228,6 +234,7 @@ fn points_and_digits() {
             None => assert_eq!(name, "cylinder-normals"),
         }
     }
+    assert_eq!(seen, 22);
     assert_eq!(points_bytes(&[[-0.0, 1.0, 0.0]]), points_bytes(&[[0.0, 1.0, 0.0]]));
     let good = points_bytes(&[[1.0, 2.0, 3.0]]);
     let changed = |at: usize, to: u8| {

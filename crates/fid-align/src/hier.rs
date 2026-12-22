@@ -1082,7 +1082,7 @@ pub fn set_parent_command_def() -> Result<CommandDef, DefError> {
         ("fs_effect", text("none")),
         ("undo", text("head_move")),
         ("preconditions", CValue::Arr(Vec::new())),
-        ("effects", strs(&[SET_PARENT])),
+        ("effects", strs(&["ProjectOperation"])),
         ("algorithms", CValue::Arr(Vec::new())),
         ("exposure", strs(&["cli", "mcp"])),
         ("lifecycle", obj([("state", text("active")), ("since", text(LIFECYCLE_SINCE))])),

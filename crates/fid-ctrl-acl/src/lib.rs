@@ -1,8 +1,8 @@
-//! Windows ACL shim for the control-channel token file. Spec node `AUTO.CTRL.AUTH`,
-//! REQ-AUTO.CTRL.AUTH-001 and -002.
+//! Windows ACL shim for the control-channel token file (spec node `AUTO.CTRL.AUTH`,
+//! REQ-AUTO.CTRL.AUTH-001 and -002) and for the machine settings (`CORE.STO.SET`, D-101).
 //!
-//! This is the named `unsafe` exception of decisions/D-048: Win32 security calls for the token
-//! file only, in `mod ffi` only. The rest of the crate, and every caller, is safe code. `mod ffi`
+//! This is the named `unsafe` exception of decisions/D-048 and D-101: Win32 security calls for these
+//! two only, in `mod ffi` only. The rest of the crate, and every caller, is safe code. `mod ffi`
 //! only copies data out of the OS (the process user's SID, a handle's owner and DACL, a file's
 //! identity) and creates the file; every decision is made on those copies in safe code.
 //!
@@ -21,6 +21,8 @@
 //!   process user, LocalSystem or BUILTIN\Administrators, except allow ACEs that grant no
 //!   write, delete or permission-changing right. Inherit-only ACEs do not apply to the
 //!   directory itself and are skipped.
+//! - [`check_admin_only`] checks the machine settings: only Administrators, LocalSystem and
+//!   TrustedInstaller may change them. The process user gets no exemption.
 //! - [`file_id`] is the file's identity (volume serial number and file index).
 //!
 //! The crate is empty on every target other than Windows.
@@ -30,10 +32,11 @@ use std::fs::File;
 use std::io;
 use std::path::Path;
 
-/// Result of [`check_owner_only`] and [`check_dir_private`].
+/// Result of the checks in this crate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Access {
-    /// Only the process user has access (for a directory: no other principal can write).
+    /// Only the process user has access (for a directory: no other principal can write; for the
+    /// machine settings: only administrators can write).
     OwnerOnly,
     /// Some other principal could get access; the reason is a short fixed text.
     Wider(&'static str),
@@ -133,6 +136,41 @@ pub fn check_dir_private(dir: &File) -> io::Result<Access> {
     Ok(Access::OwnerOnly)
 }
 
+/// Checks that only BUILTIN\Administrators, LocalSystem and TrustedInstaller can change the file or
+/// folder behind `handle`: write to it, create or delete entries, delete or rename it, or change its
+/// attributes, permissions or owner. One of the three has to own it. The process user is not trusted for
+/// being the process user, also not if they are an administrator who runs it without elevation. An entry
+/// of the list that only applies to what is created below is skipped: it counts there. `handle` needs
+/// `READ_CONTROL`, as any handle opened for reading has.
+pub fn check_admin_only(handle: &File) -> io::Result<Access> {
+    let sec = ffi::security(handle)?;
+    let admin = |b: &[u8]| b == ADMINISTRATORS || b == LOCAL_SYSTEM || b == TRUSTED_INSTALLER;
+    match &sec.owner {
+        Some(o) if admin(&o.bytes) => {}
+        Some(_) => return Ok(Access::Wider("the owner is no administrator")),
+        None => return Ok(Access::Wider("there is no valid owner")),
+    }
+    let Some(aces) = sec.dacl else {
+        return Ok(Access::Wider("there is a null DACL, which grants everyone access"));
+    };
+    for ace in aces {
+        if ace.flags & INHERIT_ONLY_ACE != 0 {
+            continue;
+        }
+        match ace.kind {
+            ACCESS_DENIED_ACE_TYPE => continue,
+            ACCESS_ALLOWED_ACE_TYPE => match ace.sid {
+                Some(s) if admin(&s.bytes) => {}
+                Some(_) if ace.mask & DIR_WRITE_RIGHTS == 0 => {}
+                Some(_) => return Ok(Access::Wider("the DACL lets another principal change it")),
+                None => return Ok(Access::Wider("malformed allow ACE")),
+            },
+            _ => return Ok(Access::Wider("the DACL holds an ACE type this check does not accept")),
+        }
+    }
+    Ok(Access::OwnerOnly)
+}
+
 /// The identity of the open file `file` (see [`FileId`]).
 pub fn file_id(file: &File) -> io::Result<FileId> {
     ffi::file_id(file)
@@ -149,6 +187,13 @@ pub fn current_user_sid_string() -> io::Result<String> {
 const ADMINISTRATORS: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 0x20, 0x02, 0, 0];
 /// NT AUTHORITY\SYSTEM (LocalSystem), S-1-5-18, in binary form.
 const LOCAL_SYSTEM: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0];
+/// NT SERVICE\TrustedInstaller, which owns the `Program Files` folder, in binary form:
+/// S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464 [unverified until the tests of the
+/// machine settings have run on Windows].
+const TRUSTED_INSTALLER: [u8; 32] = [
+    1, 6, 0, 0, 0, 0, 0, 5, 0x50, 0x00, 0x00, 0x00, 0xb5, 0x89, 0xfb, 0x38, 0x19, 0x84, 0xc2, 0xcb, 0x5c, 0x6c, 0x23,
+    0x6d, 0x57, 0x00, 0x77, 0x6e, 0xc0, 0x02, 0x64, 0x87,
+];
 
 /// ACE types and flags from winnt.h.
 const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
@@ -156,7 +201,7 @@ const ACCESS_DENIED_ACE_TYPE: u8 = 1;
 const INHERIT_ONLY_ACE: u8 = 0x08;
 
 /// Access rights that let a principal add, remove, rename or re-permission directory entries
-/// or change the directory itself (winnt.h): FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY,
+/// or change the directory itself; for a file, the same bits write, append or change it (winnt.h): FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY,
 /// FILE_WRITE_EA, FILE_DELETE_CHILD, FILE_WRITE_ATTRIBUTES, DELETE, WRITE_DAC, WRITE_OWNER,
 /// MAXIMUM_ALLOWED, GENERIC_ALL and GENERIC_WRITE.
 const DIR_WRITE_RIGHTS: u32 = 0x0002

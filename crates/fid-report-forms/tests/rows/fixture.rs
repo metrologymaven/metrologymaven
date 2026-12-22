@@ -17,7 +17,7 @@ use fid_report::bind::{EntityKind, HeadLookup, JournalHead, JournalReads, Lookup
 use fid_report::doc::Untrusted;
 use fid_report::fmt::{
     Catalog, Characteristic, DefaultDecimals, FmtContext, GaugeId, InterpretationStatus, LimitSet, LimitUnit,
-    LocaleRules, SiValue, UnitOverride, ValueKind, ValueRecord,
+    LocaleRules, RecordDecision, SiValue, UnitOverride, ValueKind, ValueRecord,
 };
 use fid_report_forms::hdr::{
     FaiForm1Entry, FaiForm2Entry, FaiHeader, FaiId, FaiRecord, FieldId, Form2Kind, ItemId, PartRevisionId,
@@ -240,6 +240,7 @@ fn store_result(
     // The FMT input uses kernel reason codes. BIND must retain the GDT source codes too.
     let reason = match evidence.reason() {
         Some("no_rule_bound") => Some("rule_missing"),
+        // Read back as its own code in `reading`.
         Some("unc_no_decision") => Some("u_missing"),
         reason => reason,
     };
@@ -339,7 +340,12 @@ impl Fixture {
             id: stored.view.id().to_string(),
             value: stored.view.value_field("/value").unwrap().quantity().value(),
             basis,
-            decision: &stored.decision,
+            decision: match stored.view.evidence().reason() {
+                Some(code @ "unc_no_decision") => {
+                    RecordDecision::Undecided { code, rule: stored.view.evidence().rule().and(stored.decision.rule()) }
+                }
+                _ => (&stored.decision).into(),
+            },
             statement: &stored.statement,
             acceptance: None,
             transcription: transcribed.then_some(self.source.record()),
