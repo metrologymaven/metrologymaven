@@ -53,7 +53,10 @@ fn shade(v: Varying) -> vec4f {
     let curve=clamp(30.*(length(dpdxFine(n))+length(dpdyFine(n))),0.,1.);
     var rgb=v.rgb.xyz;
     // Ambient fill and a camera-aligned inspection light, in linear RGB.
-    let lit=rgb*(0.35+0.65*max(0.,n.z));
+    // Bit 3: a colour of a legend, unlit. Bit 4: beyond its range, hatched.
+    let hatch=(v.info.w&16u)!=0u && (u32(v.pos.x)+u32(v.pos.y))%8u<2u;
+    rgb*=select(1.,0.2,hatch);
+    let lit=select(rgb*(0.35+0.65*max(0.,n.z)),rgb,(v.info.w&8u)!=0u);
     switch mode {
         case 0u: {rgb=lit;}
         case 1u: {rgb=mix(vec3f(0.02),lit,edge);}

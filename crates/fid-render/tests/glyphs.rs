@@ -160,7 +160,12 @@ fn fixture_mesh_ids_are_rebound_at_every_pixel() {
         vertices: [[-0.032, -0.032, 0.], [0.032, -0.032, 0.], [0., 0.032, 0.]]
             .map(|p| Vertex::at(p, [0., 0., 1.]))
             .to_vec(),
-        triangles: vec![Triangle { corners: [0, 1, 2], colour: [1., 0.5, 0.2], id: [99, 23] }],
+        triangles: vec![Triangle {
+            corners: [0, 1, 2],
+            colour: [1., 0.5, 0.2],
+            id: [99, 23],
+            paint: Default::default(),
+        }],
         cap_id: None,
         mode: Default::default(),
         exaggeration: 1,

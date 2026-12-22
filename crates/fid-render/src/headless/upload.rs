@@ -194,7 +194,7 @@ pub(super) fn prepare(
                         pos: vector(p[k], v.deviation_m as f32),
                         normal: vector(v.normal, mesh.exaggeration as f32),
                         rgb: colour(t.colour, alpha)?,
-                        meta: [t.id[0], t.id[1], mode as u32, mask],
+                        meta: [t.id[0], t.id[1], mode as u32, mask | (t.paint as u32) << 3],
                         coord,
                     });
                 }

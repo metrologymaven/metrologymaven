@@ -11,7 +11,7 @@ use fid_overlay::cmap::{
     spec::{to_band_set, Catalogue, ColorMapSpec, Mode, Resolution},
 };
 use fid_scan_cmp::band::NO_DATA;
-use fid_view::draw::{cross, dot, sub, unit, Point, Rgb};
+use fid_view::draw::{cross, dot, sub, unit, Paint, Point, Rgb};
 
 /// Two faces that meet at more than this angle keep separate normals (cosine of 40 degrees).
 const CREASE_COS: f64 = 0.766;
@@ -42,6 +42,8 @@ pub struct KeyRow {
     pub to: Option<String>,
     /// Samples in the bin; none for a sample of a continuous ramp.
     pub count: Option<u64>,
+    /// Beyond the range of a continuous map: the surface is hatched there.
+    pub hatched: bool,
 }
 
 impl MappedField {
@@ -74,16 +76,27 @@ impl MappedField {
                     from: i.checked_sub(1).and_then(|i| edges.get(i)).map(|&x| text(x)).transpose()?,
                     to: edges.get(i).map(|&x| text(x)).transpose()?,
                     count: self.counts.get(i).copied(),
+                    hatched: false,
                 });
             }
             return Ok(rows);
         }
         let (lo, hi) = edges.first().zip(edges.last()).ok_or_else(fault)?;
+        let (first, last) = self.swatches.first().zip(self.swatches.last()).ok_or_else(fault)?;
+        let beyond = |colour: &[u8; 3], from, to, count: Option<&u64>| KeyRow {
+            colour: *colour,
+            from,
+            to,
+            count: count.copied(),
+            hatched: true,
+        };
+        rows.push(beyond(first, None, Some(text(*lo)?), self.counts.first()));
         for step in 0..=4_usize {
             let at = text(lo + (hi - lo) * (step as f64 / 4.))?;
             let colour = self.swatches.get(step * self.swatches.len().saturating_sub(1) / 4).ok_or_else(fault)?;
-            rows.push(KeyRow { colour: *colour, from: Some(at.clone()), to: Some(at), count: None });
+            rows.push(KeyRow { colour: *colour, from: Some(at.clone()), to: Some(at), count: None, hatched: false });
         }
+        rows.push(beyond(last, Some(text(*hi)?), None, self.counts.last()));
         Ok(rows)
     }
 }
@@ -95,8 +108,48 @@ pub(super) struct Mapped {
     pub fields: Vec<MappedField>,
 }
 
-/// The display colour of each sample of an element, with the size of its deviation (0 for none).
-pub(super) type Colours = BTreeMap<Uuid, Vec<(Rgb, f64)>>;
+/// The colour of samples without a deviation. No shipped palette has it or one like it.
+pub const NO_DATA_COLOUR: [u8; 3] = [0xc0, 0x00, 0xc0];
+
+/// The display of one sample.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Sample {
+    pub colour: Rgb,
+    pub paint: Paint,
+    /// How much a sample asks for attention: no value at all, then out of range, then the bands
+    /// outward from the one that holds zero. A band counts by its place on its own side, so the
+    /// outermost band of each side is equal, whatever the edges are.
+    rank: f64,
+    size: f64,
+}
+impl Sample {
+    /// The sample that stands for a triangle: the worst of its corners.
+    pub fn worst(corners: impl Iterator<Item = Self>) -> Option<Self> {
+        corners.max_by(|a, b| a.rank.total_cmp(&b.rank).then(a.size.total_cmp(&b.size)))
+    }
+    /// The colour of a point. A point is too small for a hatch and takes the colour of its lines.
+    pub fn point(self) -> Rgb {
+        if self.paint == Paint::Hatched {
+            self.colour.map(|c| c * 0.2)
+        } else {
+            self.colour
+        }
+    }
+}
+
+/// The display of each sample of an element.
+pub(crate) type Colours = BTreeMap<Uuid, Vec<Sample>>;
+
+/// The rank of a band among `edges.len() + 1` bands, from 0 (holds zero) to 1 (outermost).
+fn band_rank(edges: &[f64], bin: usize) -> f64 {
+    let zero = edges.partition_point(|e| *e <= 0.);
+    let (steps, side) = if bin < zero { (zero - bin, zero) } else { (bin - zero, edges.len() - zero) };
+    if side == 0 {
+        0.
+    } else {
+        steps as f64 / side as f64
+    }
+}
 
 fn linear(c: u8) -> f32 {
     let x = f32::from(c) / 255.;
@@ -108,10 +161,11 @@ fn linear(c: u8) -> f32 {
 }
 
 /// The colours of every element that a mapped field measures. When several fields measure one
-/// element, the field with the highest ID wins: IDs grow with time, so that is the latest one.
+/// element, the one whose colour map was set last is shown.
 pub(super) fn of(snapshot: &Snapshot, ctx: &HandlerCtx) -> Result<Mapped, BusError> {
     let mut out = Mapped::default();
-    for (id, spec) in &snapshot.color_maps {
+    for id in &snapshot.map_order {
+        let Some(spec) = snapshot.color_maps.get(id) else { continue };
         let Some(Element::Field { actual, field }) = snapshot.project.elements.get(id) else { continue };
         let resolution = if spec.input().edges_m.len() == 4 { Resolution::FiveStepCvd } else { Resolution::Native };
         let catalogue = Catalogue::shipped(resolution).map_err(|_| invalid("UnknownPalette"))?;
@@ -126,9 +180,6 @@ pub(super) fn of(snapshot: &Snapshot, ctx: &HandlerCtx) -> Result<Mapped, BusErr
         let edges = bands.boundaries();
         let range = edges.first().zip(edges.last()).map(|(&lo, &hi)| (lo, hi));
         let pick = |i: usize, bin: u16| {
-            if bin == NO_DATA {
-                return steps + 2;
-            }
             let bin = usize::from(bin);
             match (spec.input().mode, range) {
                 (Mode::Stepped, _) | (_, None) => bin,
@@ -145,8 +196,25 @@ pub(super) fn of(snapshot: &Snapshot, ctx: &HandlerCtx) -> Result<Mapped, BusErr
             .iter()
             .enumerate()
             .map(|(i, &bin)| {
-                let size = if bin == NO_DATA { 0. } else { field.values().get(i).map_or(0., |v| v.abs()) };
-                swatches.get(pick(i, bin)).map(|c| ([linear(c[0]), linear(c[1]), linear(c[2])], size))
+                let value = field.values().get(i).copied();
+                if bin == NO_DATA {
+                    let colour = NO_DATA_COLOUR.map(linear);
+                    return Some(Sample { colour, paint: Paint::Flat, rank: 3., size: 0. });
+                }
+                let c = swatches.get(pick(i, bin))?;
+                let v = value?;
+                let at = usize::from(bin);
+                let (paint, rank) = match (spec.input().mode, range) {
+                    (Mode::Continuous, Some(_)) if at == 0 || at == edges.len() => (Paint::Hatched, 2.),
+                    // Within the range the share of the limit on the side of the value.
+                    (Mode::Continuous, Some((lo, hi))) => {
+                        let limit = if v < 0. { lo } else { hi };
+                        (Paint::Flat, if limit == 0. { 0. } else { (v / limit).abs().min(1.) })
+                    }
+                    _ => (Paint::Flat, band_rank(edges, at)),
+                };
+                let colour = [linear(c[0]), linear(c[1]), linear(c[2])];
+                Some(Sample { colour, paint, rank, size: v.abs() })
             })
             .collect::<Option<Vec<_>>>()
             .ok_or_else(|| invalid("InvalidColourMap"))?;
@@ -202,8 +270,39 @@ pub(super) fn corner_normals(points: &[Point], triangles: &[[u32; 3]]) -> Vec<[P
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_worst_corner_stands_for_its_triangle() {
+        // Tolerance -0.05 / +0.5 mm: +0.3 is within, -0.2 is not.
+        let edges = [-0.05e-3, 0.5e-3];
+        assert_eq!([0, 1, 2].map(|b| band_rank(&edges, b)), [1., 0., 1.]);
+        let five = [-0.5, -0.2, 0.2, 0.5];
+        assert_eq!([0, 1, 2, 3, 4].map(|b| band_rank(&five, b)), [1., 0.5, 0., 0.5, 1.]);
+        assert_eq!([0, 1, 2].map(|b| band_rank(&[0.1, 0.2], b)), [0., 0.5, 1.]);
+        let of = |rank, size| Sample { colour: [size as f32; 3], paint: Paint::Flat, rank, size };
+        let (within, out, none) = (of(0., 0.3), of(1., 0.2), of(3., 0.));
+        assert_eq!(Sample::worst([within, out, within].into_iter()), Some(out));
+        assert_eq!(Sample::worst([within, none, out].into_iter()), Some(none));
+        assert_eq!(Sample::worst([of(1., 0.2), of(1., 0.6)].into_iter()), Some(of(1., 0.6)));
+    }
+
+    #[test]
+    fn no_shipped_palette_looks_like_no_data() {
+        for name in ["pal.step.cvd", "pal.step.tol", "pal.cont.seq-a", "pal.cont.seq-cvd"] {
+            for resolution in [Resolution::Native, Resolution::FiveStepCvd] {
+                let all = Catalogue::shipped(resolution).unwrap();
+                let id = fid_overlay::cmap::spec::Palette { id: name.into(), version: 1 };
+                for hex in all.colours(&id).unwrap() {
+                    let n = u32::from_str_radix(&hex[1..], 16).unwrap().to_be_bytes();
+                    let far: i32 = (0..3).map(|k| (i32::from(n[k + 1]) - i32::from(NO_DATA_COLOUR[k])).pow(2)).sum();
+                    assert!(far > 80 * 80, "{name} {hex}: {far}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_cube_corner_keeps_three_normals_and_a_flat_sheet_one() {

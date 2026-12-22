@@ -22,6 +22,19 @@ pub enum MeshDisplayMode {
     Curvature,
 }
 
+/// How the colour of a triangle is drawn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Paint {
+    /// A material: darker where the surface turns away from the viewer.
+    #[default]
+    Lit = 0,
+    /// Data: the colour of a legend, the same on every slope.
+    Flat = 1,
+    /// Data beyond the range of its colour map: hatched with a darker line.
+    Hatched = 3,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Vertex {
     pub position: Point,
@@ -38,6 +51,7 @@ pub struct Triangle {
     pub id: Id,
     pub corners: [u32; 3],
     pub colour: Rgb,
+    pub paint: Paint,
 }
 
 #[derive(Debug, Clone)]

@@ -26,8 +26,14 @@ fn sphere() -> Mesh {
             m.vertices.push(Vertex::at(n.map(|s| s * 0.05), n));
         }
     }
-    let mut add =
-        |corners| m.triangles.push(Triangle { corners, id: [1, m.triangles.len() as u32], colour: [0.3, 0.7, 0.9] });
+    let mut add = |corners| {
+        m.triangles.push(Triangle {
+            corners,
+            id: [1, m.triangles.len() as u32],
+            colour: [0.3, 0.7, 0.9],
+            paint: Default::default(),
+        })
+    };
     for j in 0..100 {
         let k = (j + 1) % 100;
         add([0, 1 + j, 1 + k]);

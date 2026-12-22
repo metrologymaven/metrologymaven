@@ -205,11 +205,12 @@ fn inside(clips: &[ClipPlane], p: Point) -> bool {
 fn interp(v: [Point; 3], b: Point) -> Point {
     std::array::from_fn(|k| b[0] * v[0][k] + b[1] * v[1][k] + b[2] * v[2][k])
 }
-fn shaded(mode: MeshDisplayMode, colour: Rgb, normal: Point, edge_dist: f64, curve: f64) -> Point {
+fn shaded(mode: MeshDisplayMode, colour: Rgb, paint: Paint, normal: Point, edge_dist: f64, curve: f64) -> Point {
     let base = colour.map(f64::from);
     let s = ((edge_dist - 0.1) / 1.15).clamp(0., 1.);
     let t = s * s * (3. - 2. * s);
-    let lit = base.map(|v| v * (0.35 + 0.65 * normal[2].max(0.)));
+    let light = if paint == Paint::Lit { 0.35 + 0.65 * normal[2].max(0.) } else { 1. };
+    let lit = base.map(|v| v * light);
     match mode {
         MeshDisplayMode::Shaded => lit,
         MeshDisplayMode::ShadedEdges => lit.map(|v| 0.02 * (1. - t) + v * t),
@@ -315,6 +316,8 @@ fn render_mesh(map: &CameraMap, mesh: &Mesh, view: &ViewState, out: &mut Buffer)
                     continue;
                 }
                 let n = unit(interp(normal, w));
+                let line = t.paint == Paint::Hatched && (x + y) % 8 < 2;
+                let colour = if line { t.colour.map(|v| v * 0.2) } else { t.colour };
                 let mut curve = 0.;
                 let mut dist = f64::INFINITY;
                 if mesh.mode != MeshDisplayMode::Shaded {
@@ -334,7 +337,7 @@ fn render_mesh(map: &CameraMap, mesh: &Mesh, view: &ViewState, out: &mut Buffer)
                     i,
                     Fragment {
                         id: t.id,
-                        c: shaded(mesh.mode, t.colour, n, dist, curve.min(1.)),
+                        c: shaded(mesh.mode, colour, t.paint, n, dist, curve.min(1.)),
                         depth: map.depth(z),
                         alpha,
                     },

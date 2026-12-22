@@ -28,7 +28,12 @@ pub fn cube() -> Mesh {
         });
         let colour = [[0.76, 0.28, 0.13], [0.18, 0.67, 0.35], [0.16, 0.4, 0.8]][axis];
         for corners in [[ids[0], ids[1], ids[2]], [ids[0], ids[2], ids[3]]] {
-            m.triangles.push(Triangle { id: [101 + face as u32, m.triangles.len() as u32], corners, colour });
+            m.triangles.push(Triangle {
+                id: [101 + face as u32, m.triangles.len() as u32],
+                corners,
+                colour,
+                paint: Default::default(),
+            });
         }
     }
     m
@@ -38,8 +43,8 @@ pub fn plane(id: u32, z: f64, colour: Rgb) -> Mesh {
     let vertices =
         [[-1., -1., z], [1., -1., z], [1., 1., z], [-1., 1., z]].map(|p| Vertex::at(p, [0., 0., 1.])).to_vec();
     let triangles = vec![
-        Triangle { id: [id, 0], corners: [0, 1, 2], colour },
-        Triangle { id: [id, 1], corners: [0, 2, 3], colour },
+        Triangle { id: [id, 0], corners: [0, 1, 2], colour, paint: Default::default() },
+        Triangle { id: [id, 1], corners: [0, 2, 3], colour, paint: Default::default() },
     ];
     Mesh {
         entity: Uuid::from_u128(id.into()),
@@ -107,6 +112,7 @@ pub fn bunny() -> Mesh {
                         id: [11, mesh.triangles.len() as u32],
                         corners,
                         colour: [0.48, 0.62, 0.83],
+                        paint: Default::default(),
                     });
                 }
             }
@@ -127,6 +133,15 @@ pub fn fixture(name: &str) -> Result<(Scene, ViewState), String> {
             };
             view = state::parse_canonical(bytes).map_err(|e| e.to_string())?;
             scene.meshes.push(cube());
+        }
+        // Legend colours on the faces that look away from the light, one face beyond its range.
+        "cube-data" => {
+            view = fixture("golden-cube")?.1;
+            let mut cube = cube();
+            for t in &mut cube.triangles {
+                t.paint = if t.id[0] % 4 < 2 { Paint::Flat } else { Paint::Hatched };
+            }
+            scene.meshes.push(cube);
         }
         "mesh-bunny-like" => {
             // At 640 x 600 each grid cell covers 2 x 2.5 px. A quarter-pixel

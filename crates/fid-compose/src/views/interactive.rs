@@ -12,7 +12,7 @@ use fid_render::{
 use fid_scan_cmd::Element;
 use fid_view::{
     clip,
-    draw::{Mesh, MeshDisplayMode, Scene, Sprite, Triangle, Vertex},
+    draw::{Mesh, MeshDisplayMode, Paint, Scene, Sprite, Triangle, Vertex},
     edit, interaction, multi,
     state::ViewState,
     transp,
@@ -31,7 +31,7 @@ mod colour;
 mod display;
 mod document;
 mod points;
-pub use colour::{KeyRow, MappedField};
+pub use colour::{KeyRow, MappedField, NO_DATA_COLOUR};
 pub use display::{DisplayFrame, Displays};
 
 struct Interactive {
@@ -59,6 +59,15 @@ fn view_state(store: &Store, p: &CValue) -> Result<(String, ViewState), BusError
     Ok((name.clone(), view))
 }
 
+fn samples(element: &GeometryElement) -> u64 {
+    match element {
+        GeometryElement::Mesh(m) => m.vertex_count(),
+        GeometryElement::PointCloud(c) => c.len(),
+        GeometryElement::PointSet(c) => c.len(),
+        GeometryElement::CadBody(_) => 0,
+    }
+}
+
 fn scene(targets: &Targets, colours: &colour::Colours) -> Result<(Scene, IdTable), BusError> {
     let mut table = IdTable::new();
     let mut scene = Scene::default();
@@ -66,19 +75,14 @@ fn scene(targets: &Targets, colours: &colour::Colours) -> Result<(Scene, IdTable
         let rid = table.register(Some(Identity::Entity(entity))).map_err(|_| invalid("TooManyEntities"))?.get();
         let colour = [0.3, 0.65, 0.9];
         // A field measured on other samples than these is not drawn on them.
-        let samples = match &t.geometry {
-            GeometryElement::Mesh(m) => m.vertex_count(),
-            GeometryElement::PointCloud(c) => c.len(),
-            GeometryElement::PointSet(c) => c.len(),
-            GeometryElement::CadBody(_) => 0,
-        };
+        let samples = samples(&t.geometry);
         let mapped = colours.get(&entity).filter(|c| c.len() as u64 == samples);
         let tint = |i: u64| mapped.and_then(|c| c.get(usize::try_from(i).ok()?)).copied();
         let point = |i: u64, position: Option<[f64; 3]>| -> Result<Sprite, BusError> {
             Ok(Sprite {
                 id: [rid, u32::try_from(i).map_err(|_| invalid("TooManyPoints"))?],
                 position: position.ok_or_else(|| invalid("InvalidGeometry"))?,
-                colour: tint(i).map_or(colour, |(c, _)| c),
+                colour: tint(i).map_or(colour, colour::Sample::point),
                 size_px: 5,
             })
         };
@@ -106,12 +110,13 @@ fn scene(targets: &Targets, colours: &colour::Colours) -> Result<(Scene, IdTable
                             next
                         });
                     }
-                    // A triangle has one colour: that of its corner with the largest deviation.
-                    let worst = c.iter().filter_map(|&at| tint(u64::from(at))).max_by(|a, b| a.1.total_cmp(&b.1));
+                    // A triangle has one colour: that of its worst corner.
+                    let worst = colour::Sample::worst(c.iter().filter_map(|&at| tint(u64::from(at))));
                     triangles.push(Triangle {
                         corners: shown,
                         id: [rid, narrow(i as u64)?],
-                        colour: worst.map_or(colour, |(c, _)| c),
+                        colour: worst.map_or(colour, |s| s.colour),
+                        paint: worst.map_or(Paint::Lit, |s| s.paint),
                     });
                 }
                 scene.meshes.push(Mesh {
@@ -298,7 +303,14 @@ impl Handler for Interactive {
                 let view = store.viewports.get(viewport).cloned().ok_or_else(|| invalid("UnknownViewport"))?;
                 let (targets, colours, hidden) = self.targets(state, c, source, &view)?;
                 let (working, table) = scene(&targets, &colours.colours)?;
-                let fields: Arc<[MappedField]> = colours.fields.into();
+                // A field that is not drawn on its element has no key either.
+                let count = |id: &Uuid| colours.colours.get(id).map(|c| c.len() as u64);
+                let drawn = |f: &MappedField| {
+                    targets.get(&f.element).is_none_or(|t| Some(samples(&t.geometry)) == count(&f.element))
+                };
+                let mut fields = colours.fields;
+                fields.retain(drawn);
+                let fields: Arc<[MappedField]> = fields.into();
                 let mut session = interaction::Session { store, heads, working, ..Default::default() };
                 let mut names = BTreeSet::new();
                 if let Some(CValue::Arr(rows)) = args.get("ghosts") {
