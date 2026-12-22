@@ -31,7 +31,7 @@ use fid_fit_cmd::{num, nums, obj, text};
 use fid_geo_cad::{Body, EntityIx, Label, TopologyId};
 use fid_geo_cmd::valued::{self, Place};
 use fid_geo_types::Mesh;
-use fid_project::{ElementTypeDef, ElementTypeRegistry, ObservationSource, StageListing, TreeError, TreeEvent, Uuid};
+use fid_project::{ElementTypeDef, ElementTypeRegistry, StageListing, TreeError, TreeEvent, Uuid};
 use fid_project_cmd::tree::to_bus_error;
 use fid_project_cmd::{BusView, SharedSource};
 use fid_types::Digest;
@@ -214,6 +214,10 @@ fn fits(what: What, o: &Object) -> Result<Variant, BusError> {
 fn stopped(e: ConstructError) -> HandlerError {
     match e {
         ConstructError::Cancelled => HandlerError::Cancelled,
+        ConstructError::TooMany { limit } => {
+            let m = format!("the curves have more than {limit} points, the most that an element holds; take a larger tolerance or angle, or one edge at a time");
+            BusError::Validation(ValidationReason::InputLimit, Detail::new(&m)).into()
+        }
         ConstructError::Undefined { reason: UndefinedReason::NoCurve } => {
             schema("there is no curve in space to extract: the face has no boundary, or an edge of it has none").into()
         }
@@ -232,7 +236,7 @@ pub(crate) fn run_nominal(
     view: &dyn StateView,
     call: &CValue,
     namespace: Uuid,
-    source: &mut dyn ObservationSource,
+    source: &SharedSource,
     host: &dyn NominalSource,
     stop: Arc<dyn Fn() -> bool + Send + Sync>,
 ) -> Result<TreeEvent, HandlerError> {
@@ -283,18 +287,14 @@ pub(crate) fn run_nominal(
             let c = c.until(stop);
             evaluated(&c, c.params(), nominal)?
         }
-        Asked::Edges(c) => evaluated(&c, c.params(), nominal)?,
+        Asked::Edges(c) => {
+            let c = c.at_most(MAX_CURVE_POINTS).until(stop);
+            evaluated(&c, c.params(), nominal)?
+        }
     };
     let mut value = match evaluation.output().as_compound() {
         Some(Geometry::SurfacePoints(points)) => value::of_points(points),
-        Some(Geometry::EdgeCurves(curves)) => {
-            let points: usize = curves.curves.iter().map(|c| c.points.len()).sum();
-            if points > MAX_CURVE_POINTS {
-                let m = format!("the curves have {points} points, and an element holds at most {MAX_CURVE_POINTS}; take a larger tolerance or angle, or one edge at a time");
-                return Err(BusError::Validation(ValidationReason::InputLimit, Detail::new(&m)).into());
-            }
-            value::of_curves(curves)
-        }
+        Some(Geometry::EdgeCurves(curves)) => value::of_curves(curves),
         _ => return Err(internal("the construction gave another result than its command makes").into()),
     };
 
@@ -322,7 +322,10 @@ pub(crate) fn run_nominal(
         ("params_digest".to_string(), text(valued::digest_of(&stands).map_err(tree_error)?.as_str())),
         ("params".to_string(), stands),
     ]);
-    let place = Place::of_call(&BusView(view), o, stage, namespace, source).map_err(tree_error)?;
+    // Locked only now: other calls need it too, and the work above can take seconds.
+    let mut source =
+        source.lock().map_err(|_| HandlerError::Failed(Detail::new("observation source lock poisoned")))?;
+    let place = Place::of_call(&BusView(view), o, stage, namespace, &mut *source).map_err(tree_error)?;
     Ok(place.event(what.event(), CValue::Obj(value)).map_err(tree_error)?)
 }
 
@@ -393,12 +396,10 @@ impl Handler for NominalHandler {
         if ctx.cancel().is_cancelled() {
             return Err(HandlerError::Cancelled);
         }
-        let mut source =
-            self.source.lock().map_err(|_| HandlerError::Failed(Detail::new("observation source lock poisoned")))?;
         let cancel = ctx.cancel().clone();
         let stop = Arc::new(move || cancel.is_cancelled());
         let host = self.host.as_ref();
-        let made = run_nominal(self.what, view, params.value(), self.namespace, &mut *source, host, stop)?;
+        let made = run_nominal(self.what, view, params.value(), self.namespace, &self.source, host, stop)?;
         let result = result_of(self.what, &made.body)?;
         Ok((vec![Event::new(EventType::new(&made.event_type)?, made.body)], Some(result)))
     }

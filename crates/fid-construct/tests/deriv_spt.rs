@@ -319,3 +319,100 @@ fn a_call_can_be_given_up() {
         assert_eq!(asked.load(Ordering::Relaxed), if done { 10 } else { 5 });
     }
 }
+
+/// A cone face that closes at its apex: one circle, radius 1 at `z = 0`, and the material down to the apex
+/// at `z = -1` or, `up`, on a cone turned over.
+fn tip(up: bool, sense: Sense) -> Nominal {
+    use fid_geo_cad::{BodyBuilder, CurveDef, CurveParams, SurfaceDef};
+    let axis = [0.0, 0.0, if up { -1.0 } else { 1.0 }];
+    let frame = Frame { axis, ..Z };
+    let mut b = BodyBuilder::new([2; 16]);
+    let v = b.add_vertex([1.0, 0.0, 0.0], None);
+    let circle = CurveDef::analytic(CurveParams::Circle { frame, radius: 1.0 }).unwrap();
+    let e = b.add_edge(Some(circle), v, v, [0.0, std::f64::consts::TAU], Some("base"));
+    // Seen from outside the material is below the circle, so on the left when it runs backwards.
+    let c = b.add_coedge(e, if sense == Sense::Same { Sense::Reversed } else { Sense::Same }, None, None);
+    let l = b.add_loop(vec![c], true, None);
+    let cone = SurfaceParams::Cone { frame, radius: 1.0, half_angle: std::f64::consts::FRAC_PI_4 };
+    let f = b.add_face(SurfaceDef::analytic(cone).unwrap(), sense, vec![l], Some("f"));
+    b.add_shell(vec![f], false);
+    face(std::sync::Arc::new(b.build().unwrap()), "f")
+}
+
+/// REQ-002: beyond the apex of a cone is outside of the face, and at the apex there is no normal.
+#[test]
+fn a_cone_ends_at_its_apex() {
+    let uv = [[0.5, -0.5], [0.5, -0.9], [0.5, -1.5], [0.5, -3.0], [0.5, 0.5], [0.5, -1.0], [2.0, -1.0 - 1e-6]];
+    for up in [false, true] {
+        for (sense, sign) in [(Sense::Same, 1.0), (Sense::Reversed, -1.0)] {
+            let nominal = tip(up, sense);
+            let got = outcomes(&SurfacePoints::uv(id(1), &uv, TOPO_TOL_M).unwrap(), &nominal);
+            let z = if up { -1.0 } else { 1.0 };
+            for (o, [u, v]) in got.iter().zip(&uv).take(2) {
+                let p = point(o);
+                let y = z * u.sin();
+                let want = [(1.0 + v) * u.cos(), (1.0 + v) * y, z * v];
+                assert!(len(sub(p.c, want)) <= 1e-15, "{p:?}");
+                let h = std::f64::consts::FRAC_1_SQRT_2;
+                assert!(len(sub(p.n, [sign * h * u.cos(), sign * h * y, -sign * h * z])) <= 1e-15, "{p:?}");
+                // The same point by projection.
+                let q = project(&nominal, &[add(p.c, p.n, 0.01)]);
+                assert!(len(sub(point(&q[0]).c, p.c)) <= 1e-15 && angle(point(&q[0]).n, p.n) <= 1e-12);
+            }
+            for (k, o) in got.iter().enumerate().skip(2) {
+                let why = if k == 5 { PointReason::NoNormal } else { PointReason::OutsideTrim };
+                assert_eq!(reason(o), (why, k), "{up} {sense:?}");
+            }
+        }
+    }
+}
+
+/// Halfway between two faces, and on an axis, there is no closest point to prefer, also where the
+/// coordinates are large, so that rounding makes one of them the nearer one.
+#[test]
+fn ties_are_found_far_from_the_origin_too() {
+    let mut rng = Rng(4);
+    for o in [0.0, 0.1, 1.0, 10.0, 1000.0, 10_000.0] {
+        for k in 0..100 {
+            let lo = [o, o * 1.1, o * 0.7 + rng.range(0.0, 0.01)];
+            let hi = [lo[0] + 0.04, lo[1] + 0.08, lo[2] + rng.range(0.002, 0.03)];
+            let slab = Nominal::Body(block(lo, hi));
+            let at = [lo[0] + 0.02, lo[1] + 0.04, (lo[2] + hi[2]) * 0.5];
+            // A little nearer to the top: by much more than the rounding.
+            let above = [at[0], at[1], at[2] + 1e-9];
+            let got = project(&slab, &[at, above]);
+            assert_eq!(reason(&got[0]), (PointReason::NotUnique, 0), "{o} {k}");
+            assert_eq!(point(&got[1]).n, [0.0, 0.0, 1.0], "{o} {k}");
+
+            // The same slab turned, about a corner that stays where it is.
+            let z = unit([rng.range(-1.0, 1.0), rng.range(-1.0, 1.0), rng.range(-1.0, 1.0)]);
+            let x = unit(cross(z, [0.3, 0.7, 0.2]));
+            let y = cross(z, x);
+            let turn = |d: V3| add(add(add([0.0; 3], x, d[0]), y, d[1]), z, d[2]);
+            let place = |p: V3| add(lo, turn(sub(p, lo)), 1.0);
+            let slab = Nominal::Body(placed_block(lo, hi, &place, &turn));
+            let got = project(&slab, &[place(at), add(place(at), z, 1e-9)]);
+            assert_eq!(reason(&got[0]), (PointReason::NotUnique, 0), "{o} {k} turned");
+            assert!(angle(point(&got[1]).n, z) <= 1e-12, "{o} {k} turned");
+
+            let axis = unit([rng.range(-1.0, 1.0), rng.range(-1.0, 1.0), 1.0]);
+            let ref_dir = unit(cross(axis, [1.0, 0.0, 0.0]));
+            let frame = Frame { origin: lo, axis, ref_dir };
+            let on = add(lo, axis, rng.range(-0.02, 0.02));
+            let (radius, major_radius) = (0.01, 0.03);
+            let ring = add(lo, unit(add(ref_dir, cross(axis, ref_dir), rng.range(-2.0, 2.0))), major_radius);
+            for (surface, at) in [
+                (SurfaceParams::Cylinder { frame, radius }, on),
+                (SurfaceParams::Cone { frame, radius, half_angle: 0.3 }, on),
+                (SurfaceParams::Torus { frame, major_radius, minor_radius: radius }, on),
+                (SurfaceParams::Torus { frame, major_radius, minor_radius: radius }, ring),
+                (SurfaceParams::Sphere { frame, radius }, lo),
+            ] {
+                let nominal = face(whole(surface, Sense::Same), "f");
+                assert_eq!(reason(&project(&nominal, &[at])[0]).0, PointReason::NotUnique, "{o} {k} {surface:?}");
+                let off = add(at, ref_dir, 1e-6);
+                assert!(matches!(project(&nominal, &[off])[0], Outcome::Point(_)), "{o} {k} {surface:?}");
+            }
+        }
+    }
+}

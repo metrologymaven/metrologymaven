@@ -25,8 +25,9 @@
 //!
 //! To this come the distance of the edge vertices from the ends of the curve, where a piece ends at one,
 //! and an allowance for rounding. A piece that is not accepted is halved. NURBS pieces start at the
-//! knots, arcs at quarter turns or less. After [`MAX_DEPTH`] halvings, or past [`MAX_POINTS`] points, the
-//! tolerance cannot be reached and the construction is ill-conditioned ([`Measure::ChordDepth`]). An
+//! knots, arcs at quarter turns or less. After [`MAX_DEPTH`] halvings the tolerance cannot be
+//! reached and the construction is ill-conditioned ([`Measure::ChordDepth`]). As soon as the result is sure
+//! to have more points than allowed ([`EdgeCurves::at_most`]) it ends with [`ConstructError::TooMany`]. An
 //! edge whose vertex is farther than `chord_tol` from its curve is a [`Agreement::EndVertex`] mismatch.
 //!
 //! # Loops
@@ -35,7 +36,9 @@
 //! is not repeated. Each is oriented so that the face lies to its left, seen against the outward normal.
 //! `GEO.CAD.TOPO` has that as its convention, and here it is measured as well: the chart of the face is
 //! classified (`GEO.CAD.TOPO.TRIM`) just beside the loop, and a loop that runs the other way is turned.
-//! Where that cannot be decided the convention stands and [`Curve::left_checked`] is false.
+//! Where that cannot be decided the convention stands and [`Curve::left_checked`] is false. That is so on
+//! every face that closes on itself in one direction (cylinder, cone, sphere): there
+//! the direction of the loops is what tells inside from outside, so it cannot be tested by it.
 //! An edge without a curve whose two vertices are one point (the pole of a sphere) adds no point.
 //!
 //! # Mesh edges
@@ -58,10 +61,11 @@
 use std::collections::BTreeMap;
 use std::f64::consts::{FRAC_PI_2, PI};
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 use fid_geo_cad::{
     classify_uv, derive_pcurves, Body, CurveDef, CurveParams, Edge, EntityIx, FaceIx, Loop, Sense, TopologyId,
-    TrimClass, TrimIndex, DEFAULT_TOL_M,
+    TrimClass, TrimIndex, TrimRule, DEFAULT_TOL_M,
 };
 use fid_geo_nurbs::{Curve as _, NurbsCurve};
 use fid_geo_types::Mesh;
@@ -71,7 +75,7 @@ use fid_types::Digest;
 use crate::compound::{bad, numbers, wrong, Geometry, Kind};
 use crate::contract::*;
 use crate::deriv_spt::face_ix;
-use crate::nominal::{topology_id, Nominal};
+use crate::nominal::{go_on, topology_id, Nominal, Stop};
 
 /// One edge of a body.
 pub const BREP_EDGE: &str = "construct.extract_edge.brep_edge@1.0.0";
@@ -81,7 +85,7 @@ pub const FACE_LOOPS: &str = "construct.extract_edge.face_loops@1.0.0";
 pub const MESH_EDGES: &str = "construct.extract_edge.mesh_edges@1.0.0";
 /// The most halvings of one piece of a curve.
 pub const MAX_DEPTH: u32 = 30;
-/// The most points of one result.
+/// The most points of one result, if the caller sets no smaller limit.
 pub const MAX_POINTS: usize = 1 << 20;
 
 type V3 = [f64; 3];
@@ -240,10 +244,32 @@ impl Curves {
 }
 
 /// The construction. Built from the element that holds the nominal geometry.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct EdgeCurves {
     declared: Declared,
     params: ConstructParams,
+    most: usize,
+    stop: Option<Stop>,
+}
+
+/// What the work is done under.
+#[derive(Clone, Copy)]
+struct Work<'a> {
+    /// The chordal tolerance, metres.
+    tol: f64,
+    /// The most points of the whole result.
+    most: usize,
+    stop: Option<&'a Stop>,
+}
+
+impl Work<'_> {
+    fn go_on(&self) -> Result<(), ConstructError> {
+        go_on(self.stop)
+    }
+
+    fn too_many(&self) -> ConstructError {
+        ConstructError::TooMany { limit: self.most }
+    }
 }
 
 impl EdgeCurves {
@@ -260,7 +286,8 @@ impl EdgeCurves {
         }
         let declared =
             Declared::new(ConstructAlgorithmId::parse(algorithm)?, &[ElementRef::new(nominal, Role::new("nominal")?)])?;
-        Ok(EdgeCurves { declared, params: ConstructParams::new(0.0, 0.0)?.with(name, kind, value)? })
+        let params = ConstructParams::new(0.0, 0.0)?.with(name, kind, value)?;
+        Ok(EdgeCurves { declared, params, most: MAX_POINTS, stop: None })
     }
 
     /// The edge of a body that the nominal names, within `chord_tol` metres.
@@ -276,6 +303,21 @@ impl EdgeCurves {
     /// The rim of a mesh, and its edges with an angle of at least `dihedral_min` radians.
     pub fn mesh_edges(nominal: ElementId, dihedral_min: f64) -> Result<Self, ConstructError> {
         Self::new(MESH_EDGES, nominal, "dihedral_min", QuantityKind::Angle, dihedral_min, PI)
+    }
+
+    /// The same call, given up with [`ConstructError::TooMany`] as soon as the result is sure to have more
+    /// than `points` points in all. As with [`EdgeCurves::until`] this decides whether there is a result,
+    /// never which one, and is no part of the declaration.
+    pub fn at_most(mut self, points: usize) -> Self {
+        self.most = if points < MAX_POINTS { points } else { MAX_POINTS };
+        self
+    }
+
+    /// The same call, given up with [`ConstructError::Cancelled`] as soon as `stop` says so. It is asked
+    /// before each piece of a curve, and on a mesh after some thousand triangles or edges.
+    pub fn until(mut self, stop: Arc<dyn Fn() -> bool + Send + Sync>) -> Self {
+        self.stop = Some(Stop(stop));
+        self
     }
 
     /// The parameters of this call: the only ones that it runs under.
@@ -296,22 +338,22 @@ impl Construction for EdgeCurves {
         let (_, geom) = input.iter().next().ok_or_else(|| bad("nominal"))?;
         let nominal = Nominal::of(geom).ok_or_else(|| wrong(Kind::Nominal, geom.kind(), 0))?;
         let algorithm = self.declared.algorithm().to_string();
+        let work = |tol| Work { tol, most: self.most, stop: self.stop.as_ref() };
         let mut out = match (algorithm.as_str(), nominal) {
             (BREP_EDGE, Nominal::Edge { body, edge }) => {
                 let Some(EntityIx::Edge(ix)) = body.lookup(edge) else {
                     return Err(ConstructError::Undefined { reason: UndefinedReason::UnknownEdge });
                 };
                 let e = body.edge(ix).ok_or_else(|| bad("edge"))?;
-                let mut room = MAX_POINTS;
-                Curves {
-                    curves: vec![edge_curve(body, e, p.get("chord_tol", QuantityKind::Length)?, &mut room)?],
-                    undecided: 0,
-                }
+                let work = work(p.get("chord_tol", QuantityKind::Length)?);
+                Curves { curves: vec![edge_curve(body, e, &work, self.most)?], undecided: 0 }
             }
             (FACE_LOOPS, Nominal::Face { body, face }) => {
-                loops(body, face_ix(body, face)?, p.get("chord_tol", QuantityKind::Length)?)?
+                loops(body, face_ix(body, face)?, &work(p.get("chord_tol", QuantityKind::Length)?))?
             }
-            (MESH_EDGES, Nominal::Mesh(mesh)) => mesh_edges(mesh, p.get("dihedral_min", QuantityKind::Angle)?)?,
+            (MESH_EDGES, Nominal::Mesh(mesh)) => {
+                mesh_edges(mesh, p.get("dihedral_min", QuantityKind::Angle)?, &work(0.0))?
+            }
             _ => return Err(bad("variant")),
         };
         for c in &mut out.curves {
@@ -468,8 +510,9 @@ fn piece(c: &NurbsCurve, a: f64, b: f64) -> Option<Vec<V3>> {
     Some(out)
 }
 
-/// The edge as a polyline from its start vertex to its end vertex.
-fn edge_curve(body: &Body, e: &Edge, tol: f64, room: &mut usize) -> Result<Curve, ConstructError> {
+/// The edge as a polyline of at most `room` points from its start vertex to its end vertex.
+fn edge_curve(body: &Body, e: &Edge, work: &Work<'_>, room: usize) -> Result<Curve, ConstructError> {
+    let tol = work.tol;
     let def = e.curve().ok_or(ConstructError::Undefined { reason: UndefinedReason::NoCurve })?;
     let kind = match def.params() {
         Some(CurveParams::Line { .. }) => CurveKind::Line,
@@ -493,6 +536,11 @@ fn edge_curve(body: &Body, e: &Edge, tol: f64, room: &mut usize) -> Result<Curve
     // The pieces still to do, the next one last.
     let mut todo: Vec<(f64, f64, u32)> = breaks.windows(2).rev().map(|w| (w[0], w[1], 0)).collect();
     while let Some((a, b, depth)) = todo.pop() {
+        work.go_on()?;
+        // Each piece that is still to do gives a point at least, this one too.
+        if points.len() + todo.len() >= room {
+            return Err(work.too_many());
+        }
         let (pa, pb) = (exact.at(a)?, exact.at(b)?);
         let mut most = 0.0;
         // Where the polyline ends at a vertex instead of the curve, the chord moves by at most the gap.
@@ -511,7 +559,7 @@ fn edge_curve(body: &Body, e: &Edge, tol: f64, room: &mut usize) -> Result<Curve
         };
         let mid = a + (b - a) * 0.5;
         if bound > tol || bound.is_nan() {
-            if depth >= MAX_DEPTH || points.len() + todo.len() >= *room || !(mid > a && mid < b) {
+            if depth >= MAX_DEPTH || !(mid > a && mid < b) {
                 // The tolerance is below what the subdivision reaches.
                 Condition::check(Measure::ChordDepth, tol, bound)?;
             }
@@ -525,14 +573,13 @@ fn edge_curve(body: &Body, e: &Edge, tol: f64, room: &mut usize) -> Result<Curve
         params.push(b);
         points.push(if b == range[1] { vb } else { pb });
     }
-    *room = room.saturating_sub(points.len());
     let source = Source::Edge { edge: e.id().clone(), range, curve: kind, params };
     Ok(Curve { source, points, closed: false, chord_error: worst, left_checked: true })
 }
 
 // ---------------------------------------------------------------- loops
 
-fn loops(body: &Body, ix: FaceIx, tol: f64) -> Result<Curves, ConstructError> {
+fn loops(body: &Body, ix: FaceIx, work: &Work<'_>) -> Result<Curves, ConstructError> {
     let none = ConstructError::Undefined { reason: UndefinedReason::NoCurve };
     let face = body.face(ix).ok_or_else(|| bad("face"))?;
     let mut list = Vec::with_capacity(face.loops().len());
@@ -543,12 +590,13 @@ fn loops(body: &Body, ix: FaceIx, tol: f64) -> Result<Curves, ConstructError> {
         return Err(none);
     }
     list.sort_by(|(_, a), (_, b)| b.outer().cmp(&a.outer()).then_with(|| a.id().cmp(b.id())));
+    work.go_on()?;
     let trim = derive_pcurves(body, DEFAULT_TOL_M).ok().and_then(|p| TrimIndex::build(body, &p, ix).ok());
     let reversed = face.sense() == Sense::Reversed;
-    let mut room = MAX_POINTS;
+    let mut room = work.most;
     let mut curves = Vec::with_capacity(list.len());
     for (at, l) in list {
-        let mut c = one_loop(body, l, tol, &mut room)?;
+        let mut c = one_loop(body, l, work, &mut room)?;
         if c.points.len() < 2 {
             return Err(none);
         }
@@ -570,7 +618,7 @@ fn loops(body: &Body, ix: FaceIx, tol: f64) -> Result<Curves, ConstructError> {
     Ok(Curves { curves, undecided: 0 })
 }
 
-fn one_loop(body: &Body, l: &Loop, tol: f64, room: &mut usize) -> Result<Curve, ConstructError> {
+fn one_loop(body: &Body, l: &Loop, work: &Work<'_>, room: &mut usize) -> Result<Curve, ConstructError> {
     let (mut points, mut edges, mut worst) = (Vec::new(), Vec::new(), 0.0);
     for ix in l.coedges() {
         let co = body.coedge(*ix).ok_or_else(|| bad("coedge"))?;
@@ -579,7 +627,8 @@ fn one_loop(body: &Body, l: &Loop, tol: f64, room: &mut usize) -> Result<Curve, 
         if e.curve().is_none() && e.start() == e.end() {
             continue;
         }
-        let mut c = edge_curve(body, e, tol, room)?;
+        // Its last point is not counted.
+        let mut c = edge_curve(body, e, work, room.saturating_add(1))?;
         if co.sense() == Sense::Reversed {
             c.points.reverse();
         }
@@ -588,6 +637,7 @@ fn one_loop(body: &Body, l: &Loop, tol: f64, room: &mut usize) -> Result<Curve, 
         }
         // The last vertex is the first of the next edge.
         c.points.pop();
+        *room = room.saturating_sub(c.points.len());
         points.append(&mut c.points);
     }
     let source = Source::Loop { id: l.id().clone(), outer: l.outer(), edges };
@@ -595,8 +645,12 @@ fn one_loop(body: &Body, l: &Loop, tol: f64, room: &mut usize) -> Result<Curve, 
 }
 
 /// Whether the material of the face is on the left of loop `at`, seen against the outward normal: the
-/// chart is classified a little to each side of its longest segments. `None` if no segment decides.
+/// chart is classified a little to each side of its longest segments. `None` if no segment decides, and
+/// where the classification itself goes by the direction of the loops.
 fn material_left(trim: &TrimIndex, at: usize, reversed: bool) -> Option<bool> {
+    if trim.rule() != Some(TrimRule::EvenOdd) {
+        return None;
+    }
     let mut segments: Vec<_> = trim.segments().iter().filter(|s| s.loop_ix == at && !s.seam).collect();
     let length = |s: &fid_geo_cad::TrimSeg| {
         let (x, y) = (s.b[0] - s.a[0], s.b[1] - s.a[1]);
@@ -624,9 +678,15 @@ fn material_left(trim: &TrimIndex, at: usize, reversed: bool) -> Option<bool> {
 /// One use of an edge: the vertices from the lower index, the triangle, and whether it runs upwards.
 type Use = (u64, u64, u64, bool);
 
-fn mesh_edges(mesh: &Mesh, least: f64) -> Result<Curves, ConstructError> {
+/// How many triangles or edges are done between two questions whether to give up.
+const STRIDE: usize = 1 << 14;
+
+fn mesh_edges(mesh: &Mesh, least: f64, work: &Work<'_>) -> Result<Curves, ConstructError> {
     let mut uses: Vec<Use> = Vec::new();
     for (t, [a, b, c]) in (0u64..).zip(mesh.triangles()) {
+        if t % STRIDE as u64 == 0 {
+            work.go_on()?;
+        }
         if a == b || b == c || c == a {
             continue;
         }
@@ -635,10 +695,13 @@ fn mesh_edges(mesh: &Mesh, least: f64) -> Result<Curves, ConstructError> {
         }
     }
     uses.sort_unstable();
-    let mut undecided = 0;
+    let (mut undecided, mut found) = (0, 0usize);
     // For each kind the edges, each with the direction in which it is to be walked.
     let mut kinds: BTreeMap<MeshEdge, Vec<(u64, u64, bool)>> = BTreeMap::new();
-    for group in uses.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1)) {
+    for (at, group) in uses.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1)).enumerate() {
+        if at % STRIDE == 0 {
+            work.go_on()?;
+        }
         let kind = match group {
             [_] => MeshEdge::Boundary,
             [a, b] => match angle(mesh, a, b)? {
@@ -653,11 +716,21 @@ fn mesh_edges(mesh: &Mesh, least: f64) -> Result<Curves, ConstructError> {
         };
         if let Some(&(lo, hi, _, up)) = group.first() {
             kinds.entry(kind).or_default().push((lo, hi, up || kind != MeshEdge::Boundary));
+            // A closed polyline has as many points as edges, an open one has one more.
+            found += 1;
+            if found > work.most {
+                return Err(work.too_many());
+            }
         }
     }
-    let mut curves = Vec::new();
+    let (mut curves, mut points_in_all) = (Vec::new(), 0usize);
     for (kind, edges) in &kinds {
+        work.go_on()?;
         for (vertices, closed) in chains(edges) {
+            points_in_all += vertices.len();
+            if points_in_all > work.most {
+                return Err(work.too_many());
+            }
             let points =
                 vertices.iter().map(|v| mesh.vertex(*v).ok_or_else(|| bad("mesh"))).collect::<Result<_, _>>()?;
             let source = Source::Mesh { kind: *kind, vertices };

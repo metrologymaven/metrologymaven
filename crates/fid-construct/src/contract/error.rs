@@ -312,6 +312,10 @@ pub enum ConstructError {
         primitive: Primitive,
         code: &'static str,
     },
+    /// The result would have more than `limit` points.
+    TooMany {
+        limit: usize,
+    },
     /// The caller asked to stop, and there is no result.
     Cancelled,
     /// A numeric kernel error (non-finite value, domain error, ...).
@@ -336,6 +340,7 @@ impl ConstructError {
             ConstructError::DuplicateMember { .. } => "duplicate_member",
             ConstructError::InvalidInput { .. } => "invalid_input",
             ConstructError::Formula(e) => e.code(),
+            ConstructError::TooMany { .. } => "too_many",
             ConstructError::Cancelled => "cancelled",
             ConstructError::Num(_) => "numeric",
         }
@@ -387,6 +392,9 @@ impl fmt::Display for ConstructError {
             ConstructError::DuplicateMember { index } => write!(f, "duplicate member {index}"),
             ConstructError::InvalidInput { face_id } => write!(f, "invalid face {face_id:?}"),
             ConstructError::Formula(e) => f.write_str(e.code()),
+            ConstructError::TooMany { limit } => {
+                write!(f, "construct: the result would have more than {limit} points")
+            }
             ConstructError::Cancelled => f.write_str("construct: cancelled"),
             ConstructError::Num(e) => write!(f, "construct: {e}"),
         }

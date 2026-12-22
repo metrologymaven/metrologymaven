@@ -1076,7 +1076,7 @@ impl<'a> FaceProjector<'a> {
 /// when every trimming segment end of `trim` lies at `v >= v_apex - DEFAULT_TOL_M` and some
 /// beyond `v_apex + DEFAULT_TOL_M`, `(v_apex, -1)` for the mirror case, else `None` (no
 /// segments, or segments on both nappes). `v_apex = -(r0 / tan a)`.
-pub(crate) fn cone_nappe(trim: &TrimIndex, r0: f64, half_angle: f64) -> Option<(f64, f64)> {
+pub fn cone_nappe(trim: &TrimIndex, r0: f64, half_angle: f64) -> Option<(f64, f64)> {
     let ta = fid_num::f::tan(half_angle).ok()?;
     let va = -(r0 / ta);
     if !va.is_finite() {

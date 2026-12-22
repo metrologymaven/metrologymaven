@@ -1,6 +1,9 @@
 //! The value of an element of surface points or edge curves, and what it has to look like. An event is
 //! checked when a command makes it and again on each replay: the result is read back from the value and
-//! its digest compared with `output_digest`, so no damaged value becomes an element.
+//! its digest compared with `output_digest`, so no damaged value becomes an element. It is also held
+//! against the parameters ([`fits_points`], [`fits_curves`]): one point for each query, no chord error above
+//! the tolerance. That the points are those of the geometry is not checked here: the value holds only the
+//! digest of the geometry.
 //!
 //! | member | what |
 //! |---|---|
@@ -16,17 +19,19 @@
 //!
 //! The ID of a face, an edge or a loop is an object with either `label` or `uuid`.
 
+use std::f64::consts::PI;
+
 use fid_canon::CValue;
 use fid_construct::contract::ConstructAlgorithmId;
 use fid_construct::deriv_edge::{Curve, CurveKind, Curves, MeshEdge, Source};
-use fid_construct::deriv_spt::{Outcome, PointReason, Points, SurfacePoint};
+use fid_construct::deriv_spt::{Outcome, PointReason, Points, SurfacePoint, MAX_QUERIES};
 use fid_fit_cmd::shape::{digest, exactly, number, text as text_of, vector, wrong, Members};
 use fid_fit_cmd::{num, nums, obj, text};
 use fid_geo_cad::{Label, TopologyId};
 use fid_geo_cmd::valued::digest_of;
 use fid_project::{TreeError, Uuid};
 
-use super::What;
+use super::{What, MAX_CURVE_POINTS};
 use crate::shape::check_inputs;
 
 /// The largest index that a JSON number holds exactly.
@@ -245,6 +250,143 @@ fn read_curves(o: &Members) -> Result<Curves, TreeError> {
     Ok(Curves { curves, undecided: whole(o.get("undecided").unwrap_or(&CValue::Null))? })
 }
 
+/// The parameters by themselves: those that the variant needs are there, those that it does not use are not,
+/// and each is in its range. Gives the name of the variant.
+fn check_params(what: What, p: &Members) -> Result<&'static str, TreeError> {
+    let name = text_of(p, "variant")?;
+    let variant = what.variants().into_iter().find(|v| v.name == name);
+    let variant = variant.ok_or_else(|| wrong("the variant is of no kind that this version knows"))?;
+    for key in what.names() {
+        let there = given(p, key).is_some();
+        // A tolerance that the call does not name is stored as the one that was used.
+        let must = variant.needs.contains(key) || *key == "topo_tol" && variant.may.contains(key);
+        if must && !there || there && !must && !variant.may.contains(key) {
+            return Err(wrong(&format!("{key} is missing, or the variant does not use it")));
+        }
+    }
+    for key in ["chord_tol", "dihedral_min", "max_distance", "topo_tol"] {
+        if given(p, key).is_some() {
+            let x = number(p, key)?;
+            if !(x.is_finite() && x >= 0.0) || x == 0.0 && key != "max_distance" || x > PI && key == "dihedral_min" {
+                return Err(wrong(&format!("{key} is out of its range")));
+            }
+        }
+    }
+    Ok(variant.name)
+}
+
+fn given<'o>(o: &'o Members, key: &str) -> Option<&'o CValue> {
+    o.get(key).filter(|v| !matches!(v, CValue::Null))
+}
+
+/// Whether `id` is what the text at `key` names, by its label or its UUID.
+fn is_named(p: &Members, key: &str, id: &TopologyId) -> Result<bool, TreeError> {
+    let name = text_of(p, key)?;
+    Ok(match id {
+        TopologyId::Imported(label) => label.as_str() == name,
+        TopologyId::Derived(bytes) => Uuid::parse(name).is_ok_and(|u| u.as_bytes() == bytes),
+    })
+}
+
+/// A list of queries of `N` numbers.
+fn queries<const N: usize>(p: &Members, key: &str) -> Result<Vec<[f64; N]>, TreeError> {
+    let bad = || wrong(&format!("{key} is not a list of 1 to {MAX_QUERIES} entries of {N} numbers"));
+    let all = list(p, key)?;
+    if all.is_empty() || all.len() > MAX_QUERIES {
+        return Err(bad());
+    }
+    let one = |v: &CValue| -> Option<[f64; N]> {
+        let CValue::Arr(a) = v else { return None };
+        let a: Option<Vec<f64>> =
+            a.iter().map(|x| if let CValue::Num(x) = x { Some(*x).filter(|x| x.is_finite()) } else { None }).collect();
+        a?.try_into().ok()
+    };
+    all.iter().map(one).collect::<Option<_>>().ok_or_else(bad)
+}
+
+fn largest(v: &[f64]) -> f64 {
+    v.iter().fold(0.0, |m: f64, x| if x.abs() > m { x.abs() } else { m })
+}
+
+/// Whether the points can be the answer to the queries.
+fn fits_points(variant: &str, p: &Members, points: &Points) -> Result<(), TreeError> {
+    let (uv, at) = if variant == "uv" {
+        (queries::<2>(p, "uv")?, Vec::new())
+    } else {
+        (Vec::new(), queries::<3>(p, "locations")?)
+    };
+    if points.0.len() != uv.len() + at.len() {
+        return Err(wrong("there is not one point for each query"));
+    }
+    for (k, o) in points.0.iter().enumerate() {
+        let Outcome::Point(q) = o else { continue };
+        let length = q.n.iter().map(|x| x * x).sum::<f64>();
+        if (length - 1.0).abs() > 1e-9 {
+            return Err(wrong("a normal is not a unit vector"));
+        }
+        let on_mesh = variant == "mesh";
+        if (q.face.is_none(), q.uv.is_none(), q.triangle.is_some()) != (on_mesh, on_mesh, on_mesh) {
+            return Err(wrong("a point of a mesh names a triangle, and one of a body a face and its parameters"));
+        }
+        if let (Some(id), Some(_)) = (&q.face, given(p, "face")) {
+            if !is_named(p, "face", id)? {
+                return Err(wrong("a point is on another face"));
+            }
+        }
+        if uv.get(k).is_some_and(|uv| q.uv != Some(*uv)) {
+            return Err(wrong("a point is at other parameters than its query"));
+        }
+        if let (Some(from), Some(_)) = (at.get(k), given(p, "max_distance")) {
+            let d = [q.c[0] - from[0], q.c[1] - from[1], q.c[2] - from[2]];
+            let d = fid_num::f::hypot(fid_num::f::hypot(d[0], d[1]).unwrap_or(f64::NAN), d[2]).unwrap_or(f64::NAN);
+            // The foot and the distance are rounded, each for itself.
+            let slack = 1e-12 * (1.0 + largest(&q.c) + largest(from));
+            if d.is_nan() || d > number(p, "max_distance")? + slack {
+                return Err(wrong("a point is farther from its location than max_distance"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether the curves can be what was asked for.
+fn fits_curves(variant: &str, p: &Members, curves: &Curves) -> Result<(), TreeError> {
+    let all = &curves.curves;
+    if all.iter().map(|c| c.points.len()).sum::<usize>() > MAX_CURVE_POINTS {
+        return Err(wrong("the curves have more points than an element holds"));
+    }
+    if variant != "mesh_edges" && curves.undecided != 0 {
+        return Err(wrong("undecided counts edges of a mesh, and this is none"));
+    }
+    match variant {
+        "brep_edge" if all.len() != 1 => return Err(wrong("one edge has one curve")),
+        "face_loops" if all.is_empty() => return Err(wrong("a face without a loop has no result")),
+        _ => {}
+    }
+    for c in all {
+        let good = match &c.source {
+            Source::Edge { edge, range, params, .. } => {
+                let ends = params.first() == Some(&range[0]) && params.last() == Some(&range[1]);
+                let rising = params.windows(2).all(|w| matches!(w, [a, b] if a < b));
+                variant == "brep_edge" && is_named(p, "edge", edge)? && ends && rising && !c.closed && c.left_checked
+            }
+            Source::Loop { .. } => variant == "face_loops" && c.closed,
+            Source::Mesh { .. } => variant == "mesh_edges" && c.chord_error == 0.0 && c.left_checked,
+        };
+        if !good {
+            return Err(wrong("a curve is not of the kind that the variant gives"));
+        }
+        if variant != "mesh_edges" && !(c.chord_error >= 0.0 && c.chord_error <= number(p, "chord_tol")?) {
+            return Err(wrong("chord_error is above chord_tol"));
+        }
+    }
+    let outer = |c: &Curve| matches!(c.source, Source::Loop { outer: true, .. });
+    if all.windows(2).any(|w| matches!(w, [a, b] if outer(b) && !outer(a))) {
+        return Err(wrong("an outer loop stands after an inner one"));
+    }
+    Ok(())
+}
+
 /// Whether `value` is one that the command can give.
 pub(crate) fn check(what: What, value: &CValue) -> Result<(), TreeError> {
     let own = match what {
@@ -253,9 +395,22 @@ pub(crate) fn check(what: What, value: &CValue) -> Result<(), TreeError> {
     };
     let keys = ["algorithm", "frame", "inputs", "output_digest", "params", "params_digest", own[0], own[1]];
     let o = exactly(Some(value), "it", &keys)?;
+    let stands = o.get("params");
+    let mut keys = what.names().to_vec();
+    keys.push("variant");
+    let params = exactly(stands, "params", &keys)?;
+    let variant = check_params(what, params)?;
     let made = match what {
-        What::Points => read_points(o)?.digest(),
-        What::Edges => read_curves(o)?.digest(),
+        What::Points => {
+            let points = read_points(o)?;
+            fits_points(variant, params, &points)?;
+            points.digest()
+        }
+        What::Edges => {
+            let curves = read_curves(o)?;
+            fits_curves(variant, params, &curves)?;
+            curves.digest()
+        }
     };
     if digest(o, "output_digest")? != made {
         return Err(wrong("output_digest is not the digest of the result"));
@@ -266,13 +421,9 @@ pub(crate) fn check(what: What, value: &CValue) -> Result<(), TreeError> {
         return Err(wrong("there is not one input"));
     }
     check_inputs(inputs)?;
-    let stands = o.get("params");
-    let mut keys = what.names().to_vec();
-    keys.push("variant");
-    let params = exactly(stands, "params", &keys)?;
     let algorithm =
         ConstructAlgorithmId::parse(text_of(o, "algorithm")?).map_err(|_| wrong("algorithm is not an ID"))?;
-    let of = format!("construct.{}.{}@", algorithm.op(), text_of(params, "variant")?);
+    let of = format!("construct.{}.{}@", algorithm.op(), variant);
     let command = what.event().trim_end_matches('1');
     if !algorithm.to_string().starts_with(&of) || command != format!("construct.{}@", algorithm.op()) {
         return Err(wrong("the algorithm is of another command or variant"));
@@ -289,26 +440,26 @@ mod tests {
     use super::*;
     use crate::nominal::{EXTRACT, SAMPLE};
 
+    const FACE: &str = "01900000-0000-4000-8000-0000000000ff";
+
     fn label(s: &str) -> TopologyId {
         TopologyId::Imported(Label::new(s).unwrap())
     }
 
-    fn points() -> Points {
-        let p = SurfacePoint {
-            c: [0.1, 0.2, 0.3],
-            n: [0.0, 0.0, 1.0],
-            face: Some(label("f 1")),
-            uv: Some([0.5, 0.25]),
-            triangle: None,
+    /// One place for each query; the last ones have no point.
+    fn points(on_mesh: bool, face: Option<TopologyId>) -> Points {
+        let p = SurfacePoint { c: [0.1, 0.2, 0.3], n: [0.0, 0.6, 0.8], face: None, uv: None, triangle: Some(7) };
+        let faces = match face {
+            Some(f) => vec![f],
+            // A label that reads like a UUID stays a label.
+            None => vec![label("f 1"), label(FACE), TopologyId::Derived([9; 16])],
         };
-        // A label that reads like a UUID stays a label.
-        let odd = "01900000-0000-4000-8000-0000000000ff";
-        let mut out = vec![
-            Outcome::Point(p.clone()),
-            Outcome::Point(SurfacePoint { face: Some(label(odd)), ..p.clone() }),
-            Outcome::Point(SurfacePoint { face: Some(TopologyId::Derived([9; 16])), ..p.clone() }),
-            Outcome::Point(SurfacePoint { face: None, uv: None, triangle: Some(7), ..p }),
-        ];
+        let mut out: Vec<Outcome> = if on_mesh {
+            vec![Outcome::Point(p)]
+        } else {
+            let of = |f| SurfacePoint { face: Some(f), uv: Some([0.5, 0.25]), triangle: None, ..p.clone() };
+            faces.into_iter().map(|f| Outcome::Point(of(f))).collect()
+        };
         for reason in [
             PointReason::OutsideTrim,
             PointReason::NoProjection,
@@ -321,32 +472,31 @@ mod tests {
         Points(out)
     }
 
-    fn edges() -> Curves {
-        let line = vec![[0.0; 3], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]];
-        let curve =
-            |source, closed| Curve { source, points: line.clone(), closed, chord_error: 1e-7, left_checked: true };
-        let edge =
-            Source::Edge { edge: label("e"), range: [0.0, 2.0], curve: CurveKind::Nurbs, params: vec![0.0, 1.0, 2.0] };
-        let ring = Source::Loop { id: TopologyId::Derived([1; 16]), outer: true, edges: vec![label("e"), label("g")] };
-        let rim = Source::Mesh { kind: MeshEdge::Boundary, vertices: vec![0, 1, 2] };
-        Curves { curves: vec![curve(edge, false), curve(ring, true), curve(rim, true)], undecided: 3 }
+    fn edges(sources: Vec<Source>, closed: bool, chord_error: f64, undecided: u64) -> Curves {
+        let points = vec![[0.0; 3], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]];
+        let curve = |source| Curve { source, points: points.clone(), closed, chord_error, left_checked: true };
+        Curves { curves: sources.into_iter().map(curve).collect(), undecided }
     }
 
-    fn whole_value(what: What) -> Members {
-        let (mut o, digest, algorithm) = match what {
-            What::Points => (of_points(&points()), points().digest(), "construct.sample_surface_points.uv@1.0.0"),
-            What::Edges => (of_curves(&edges()), edges().digest(), "construct.extract_edge.brep_edge@1.0.0"),
-        };
-        let mut params = Members::from([("variant".to_string(), text(algorithm.split(['.', '@']).nth(2).unwrap()))]);
-        params.extend(what.names().iter().map(|k| (k.to_string(), CValue::Null)));
-        let params = CValue::Obj(params);
+    fn put(
+        what: What,
+        variant: &str,
+        mut o: Members,
+        digest: &fid_types::Digest,
+        params: &[(&str, CValue)],
+    ) -> Members {
+        let mut all = Members::from([("variant".to_string(), text(variant))]);
+        all.extend(what.names().iter().map(|k| (k.to_string(), CValue::Null)));
+        all.extend(params.iter().map(|(k, v)| (k.to_string(), v.clone())));
+        let params = CValue::Obj(all);
         let input = obj([
             ("digest", text(digest.as_str())),
             ("element", text("0190a3b2-0000-7000-8000-000000000001")),
             ("role", text("nominal")),
         ]);
+        let command = what.event().trim_end_matches("@1");
         o.extend([
-            ("algorithm".to_string(), text(algorithm)),
+            ("algorithm".to_string(), text(&format!("{command}.{variant}@1.0.0"))),
             ("frame".to_string(), CValue::Null),
             ("inputs".to_string(), CValue::Arr(vec![input])),
             ("output_digest".to_string(), text(digest.as_str())),
@@ -354,6 +504,63 @@ mod tests {
             ("params".to_string(), params),
         ]);
         o
+    }
+
+    fn of_p(variant: &str, p: &Points, params: &[(&str, CValue)]) -> Members {
+        put(What::Points, variant, of_points(p), &p.digest(), params)
+    }
+
+    fn of_c(variant: &str, c: &Curves, params: &[(&str, CValue)]) -> Members {
+        put(What::Edges, variant, of_curves(c), &c.digest(), params)
+    }
+
+    fn at(n: usize) -> CValue {
+        CValue::Arr((0..n).map(|_| nums(&[0.1, 0.2, 0.4])).collect())
+    }
+
+    fn uv(n: usize) -> CValue {
+        CValue::Arr((0..n).map(|_| nums(&[0.5, 0.25])).collect())
+    }
+
+    fn edge(params: Vec<f64>) -> Source {
+        Source::Edge { edge: label("e"), range: [0.0, 2.0], curve: CurveKind::Nurbs, params }
+    }
+
+    fn ring(outer: bool) -> Source {
+        Source::Loop { id: TopologyId::Derived([1; 16]), outer, edges: vec![label("e"), label("g")] }
+    }
+
+    fn rim() -> Source {
+        Source::Mesh { kind: MeshEdge::Boundary, vertices: vec![0, 1, 2] }
+    }
+
+    /// A value of each variant.
+    fn values() -> Vec<(What, Members)> {
+        let derived = TopologyId::Derived(*Uuid::parse(FACE).unwrap().as_bytes());
+        let (tol, face) = (("topo_tol", num(1e-8)), ("face", text(FACE)));
+        let far = ("max_distance", num(0.1));
+        vec![
+            (What::Points, of_p("mesh", &points(true, None), &[("locations", at(6)), far.clone()])),
+            (What::Points, of_p("project", &points(false, None), &[("locations", at(8)), far, tol.clone()])),
+            (What::Points, of_p("uv", &points(false, Some(derived)), &[("uv", uv(6)), face, tol])),
+            (
+                What::Edges,
+                of_c(
+                    "brep_edge",
+                    &edges(vec![edge(vec![0.0, 1.0, 2.0])], false, 1e-7, 0),
+                    &[("edge", text("e")), ("chord_tol", num(1e-7))],
+                ),
+            ),
+            (
+                What::Edges,
+                of_c(
+                    "face_loops",
+                    &edges(vec![ring(true), ring(false)], true, 1e-7, 0),
+                    &[("face", text("f")), ("chord_tol", num(1e-6))],
+                ),
+            ),
+            (What::Edges, of_c("mesh_edges", &edges(vec![rim()], true, 0.0, 3), &[("dihedral_min", num(0.5))])),
+        ]
     }
 
     /// Every number and every word of a result is under its digest, also after JSON.
@@ -367,8 +574,9 @@ mod tests {
                 _ => {}
             }
         }
-        for (what, key) in [(What::Points, "points"), (What::Edges, "curves")] {
-            let value = CValue::Obj(whole_value(what));
+        for (what, value) in values() {
+            let key = if what == What::Points { "points" } else { "curves" };
+            let value = CValue::Obj(value);
             let again = fid_canon::parse(&fid_canon::to_canonical_bytes(&value).unwrap()).unwrap();
             assert_eq!(check(what, &again), Ok(()));
             let CValue::Obj(o) = &again else { panic!() };
@@ -399,10 +607,102 @@ mod tests {
         assert_eq!(What::ALL.map(What::event), [SAMPLE, EXTRACT]);
     }
 
+    /// A value whose digests are all right, but which its command cannot have made.
+    #[test]
+    fn a_result_has_to_fit_its_parameters() {
+        let refused = |what, o: Members, why: &str| {
+            let e = check(what, &CValue::Obj(o)).unwrap_err().to_string();
+            assert!(e.contains(why), "{e} instead of {why}");
+        };
+        // Each parameter gone, given where it does not belong, and out of its range.
+        for (what, o) in values() {
+            let Some(CValue::Obj(params)) = o.get("params") else { panic!() };
+            let with = |key: &str, v: CValue| {
+                let mut p = params.clone();
+                p.insert(key.to_string(), v);
+                let p = CValue::Obj(p);
+                let mut o = o.clone();
+                o.insert("params_digest".into(), text(digest_of(&p).unwrap().as_str()));
+                o.insert("params".into(), p);
+                o
+            };
+            for (key, v) in params {
+                let filled = match key.as_str() {
+                    "variant" => continue,
+                    "locations" => at(8),
+                    "uv" => uv(8),
+                    "face" | "edge" => text("e"),
+                    _ => num(0.25),
+                };
+                if *v == CValue::Null {
+                    if !(key == "face" && text_of(params, "variant").unwrap() == "project") {
+                        refused(what, with(key, filled), "does not use it");
+                    }
+                    continue;
+                }
+                if key != "max_distance" {
+                    refused(what, with(key, CValue::Null), "is missing");
+                }
+                if matches!(v, CValue::Num(_)) {
+                    refused(what, with(key, num(-1.0)), "out of its range");
+                    if key != "max_distance" {
+                        refused(what, with(key, num(0.0)), "out of its range");
+                    }
+                }
+            }
+        }
+        let tol = ("topo_tol", num(1e-8));
+        let on = |change: &dyn Fn(&mut SurfacePoint)| {
+            let mut p = points(false, None);
+            let Outcome::Point(q) = &mut p.0[0] else { panic!() };
+            change(q);
+            p
+        };
+        let project =
+            |p: &Points, n, max| of_p("project", p, &[("locations", at(n)), ("max_distance", num(max)), tol.clone()]);
+        refused(What::Points, project(&points(false, None), 7, 0.1), "one point for each query");
+        refused(What::Points, project(&points(false, None), 8, 0.099), "farther");
+        refused(What::Points, project(&on(&|q| q.n = [0.0, 0.0, 0.9]), 8, 0.1), "unit vector");
+        refused(What::Points, project(&on(&|q| q.triangle = Some(1)), 8, 0.1), "names a triangle");
+        refused(What::Points, project(&on(&|q| q.uv = None), 8, 0.1), "names a triangle");
+        refused(What::Points, project(&points(true, None), 6, 0.1), "names a triangle");
+        let at_uv = |uv: CValue, face: &str| {
+            of_p("uv", &points(false, Some(label("f"))), &[("uv", uv), ("face", text(face)), tol.clone()])
+        };
+        assert_eq!(check(What::Points, &CValue::Obj(at_uv(uv(6), "f"))), Ok(()));
+        refused(What::Points, at_uv(uv(6), "g"), "another face");
+        refused(What::Points, at_uv(CValue::Arr(vec![nums(&[0.5, 0.5]); 6]), "f"), "other parameters");
+        refused(What::Points, at_uv(CValue::Arr(vec![nums(&[0.5]); 6]), "f"), "2 numbers");
+
+        let brep = |c: &Curves, tol| of_c("brep_edge", c, &[("edge", text("e")), ("chord_tol", num(tol))]);
+        let good = edges(vec![edge(vec![0.0, 1.0, 2.0])], false, 1e-7, 0);
+        assert_eq!(check(What::Edges, &CValue::Obj(brep(&good, 1e-7))), Ok(()));
+        refused(What::Edges, brep(&good, 1e-12), "above chord_tol");
+        for (c, why) in [
+            (edges(vec![edge(vec![0.0, 1.0, 1.5])], false, 0.0, 0), "not of the kind"),
+            (edges(vec![edge(vec![0.0, 0.0, 2.0])], false, 0.0, 0), "not of the kind"),
+            (edges(vec![edge(vec![0.0, 1.0, 2.0])], true, 0.0, 0), "not of the kind"),
+            (edges(vec![ring(true)], true, 0.0, 0), "not of the kind"),
+            (edges(vec![rim()], false, 0.0, 0), "not of the kind"),
+            (edges(vec![edge(vec![0.0, 1.0, 2.0])], false, 0.0, 1), "undecided"),
+            (edges(vec![edge(vec![0.0, 1.0, 2.0]); 2], false, 0.0, 0), "one curve"),
+            (edges(vec![], false, 0.0, 0), "one curve"),
+        ] {
+            refused(What::Edges, brep(&c, 1e-6), why);
+        }
+        let loops = |c: &Curves| of_c("face_loops", c, &[("face", text("f")), ("chord_tol", num(1e-6))]);
+        refused(What::Edges, loops(&edges(vec![ring(false), ring(true)], true, 0.0, 0)), "after an inner one");
+        refused(What::Edges, loops(&edges(vec![], true, 0.0, 0)), "without a loop");
+        let on_mesh = |c: &Curves| of_c("mesh_edges", c, &[("dihedral_min", num(0.5))]);
+        assert_eq!(check(What::Edges, &CValue::Obj(on_mesh(&edges(vec![], false, 0.0, 0)))), Ok(()));
+        refused(What::Edges, on_mesh(&edges(vec![rim()], false, 1e-9, 0)), "not of the kind");
+        refused(What::Edges, on_mesh(&edges(vec![ring(true)], true, 0.0, 0)), "not of the kind");
+    }
+
     /// The algorithm has to be that of the variant.
     #[test]
     fn the_algorithm_goes_with_the_variant() {
-        let mut o = whole_value(What::Points);
+        let (_, mut o) = values().remove(2);
         o.insert("algorithm".into(), text("construct.sample_surface_points.mesh@1.0.0"));
         assert!(check(What::Points, &CValue::Obj(o.clone())).is_err());
         o.insert("algorithm".into(), text("construct.sample_surface_points.uv@1.1.0"));

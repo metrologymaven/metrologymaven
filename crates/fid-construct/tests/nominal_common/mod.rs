@@ -67,8 +67,13 @@ pub fn line(a: V3, b: V3) -> (CurveDef, [f64; 2]) {
 
 /// A box with corners `lo` and `hi`, every face labelled `x0 x1 y0 y1 z0 z1`, outward normals.
 pub fn block(lo: V3, hi: V3) -> Arc<Body> {
+    placed_block(lo, hi, &|p| p, &|d| d)
+}
+
+/// The same with every point taken by `at` and every direction by `turn`.
+pub fn placed_block(lo: V3, hi: V3, place: &dyn Fn(V3) -> V3, turn: &dyn Fn(V3) -> V3) -> Arc<Body> {
     let mut b = BodyBuilder::new([9; 16]);
-    let at = |i: usize| [0, 1, 2].map(|k| if i >> k & 1 == 1 { hi[k] } else { lo[k] });
+    let at = |i: usize| place([0, 1, 2].map(|k| if i >> k & 1 == 1 { hi[k] } else { lo[k] }));
     let v: Vec<usize> = (0..8).map(|i| b.add_vertex(at(i), Some(&format!("v{i}")))).collect();
     let mut edges = std::collections::BTreeMap::new();
     let mut faces = Vec::new();
@@ -96,7 +101,7 @@ pub fn block(lo: V3, hi: V3) -> Arc<Body> {
             n[axis] = if side == 1 { 1.0 } else { -1.0 };
             let mut r = [0.0; 3];
             r[p] = 1.0;
-            let frame = Frame { origin: at(ring[0]), axis: n, ref_dir: r };
+            let frame = Frame { origin: at(ring[0]), axis: turn(n), ref_dir: turn(r) };
             let s = SurfaceDef::analytic(SurfaceParams::Plane { frame }).unwrap();
             faces.push(b.add_face(s, Sense::Same, vec![l], Some(&format!("{}{side}", ["x", "y", "z"][axis]))));
         }

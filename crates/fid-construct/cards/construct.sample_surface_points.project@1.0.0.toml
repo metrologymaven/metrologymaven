@@ -9,7 +9,7 @@ references = [
 determinism = "D0"
 input_arity = "1"
 failure_modes = [
-  "A foot outside the trimmed region gives outside_trim, nothing within the maximum distance no_projection, and several equally close points not_unique, each for that location only.",
+  "A foot outside the trimmed region gives outside_trim, nothing within the maximum distance no_projection, and several equally close points not_unique (equal up to 64 roundings of the largest coordinate), each for that location only.",
   "A location on a sharp edge has two normals and gives no_normal.",
   "Two equally close points within one NURBS face are not looked for.",
 ]

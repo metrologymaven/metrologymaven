@@ -17,7 +17,8 @@
 //!
 //! **Parameters.** `(u, v)` is classified against the trimmed region with the band `topo_tol` around
 //! the boundary (`GEO.CAD.TOPO.TRIM`); inside and in the band is accepted. A pair outside the domain of
-//! the surface is outside the face as well.
+//! the surface is outside the face as well. A cone face that closes at its apex has no boundary there, and
+//! what lies beyond the apex is outside too.
 //!
 //! **Projection.** `GEO.DIST.FACE` gives the closest point of the *trimmed* face. Where that point is a
 //! stationary point of the distance it is the foot of the perpendicular and is returned. Where it is a
@@ -30,7 +31,9 @@
 //!
 //! **Several closest points.** A location on the axis of a cylinder, or halfway between two faces of a
 //! body, has more than one closest point and no normal of its own: [`PointReason::NotUnique`]. That is
-//! decided by `GEO.NURBS.ANALYTIC` for one analytic face, and for two faces by `GEO.DIST`'s tie window.
+//! decided for one analytic face by the distance from its axis, centre or centre circle, and for two faces by
+//! the difference of the distances. Either counts as nothing up to [`TIE_ULPS`] roundings of the
+//! largest coordinate: which of the two closest points a computer finds nearer says nothing there.
 //! Two closest points *within one NURBS face*, and two on a mesh, are not looked for: the tie rules of
 //! `GEO.DIST.FACE.ONE` and `GEO.DIST.MESH` pick one.
 //!
@@ -41,17 +44,17 @@
 //! consistently oriented surface there is [`PointReason::NoNormal`].
 //!
 //! D0, KNP-1: no FMA, no hash maps, everything in input order.
-use std::fmt::{self, Write as _};
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use fid_geo_cad::{classify_uv, Body, EntityIx, FaceIx, TopologyId, TrimClass, TrimError, TrimIndex, DEFAULT_TOL_M};
 use fid_geo_dist::{
-    BodyError, DistError, FaceError, FaceFeature, FaceHit, FaceSetTarget, Feature, MeshHit, MeshProjection, MeshQuery,
-    MeshTarget, ProjectionOptions, PseudoNormals, SignUndefined, TriangleSubset, Undefined as NoSign,
+    cone_nappe, BodyError, DistError, FaceError, FaceFeature, FaceHit, FaceSetTarget, Feature, MeshHit, MeshProjection,
+    MeshQuery, MeshTarget, ProjectionOptions, PseudoNormals, SignUndefined, TriangleSubset, Undefined as NoSign,
     FACE_TIE_WINDOW_M,
 };
 use fid_geo_index::PrimitiveBvh;
-use fid_geo_nurbs::{Surface, Uniqueness};
+use fid_geo_nurbs::{AnalyticSurface, Surface, Uniqueness};
 use fid_geo_types::{FrameRef, Mesh};
 use fid_kci::kci::sha256_digest;
 use fid_num::NumError;
@@ -59,7 +62,7 @@ use fid_types::Digest;
 
 use crate::compound::{bad, numbers, wrong, Geometry, Kind};
 use crate::contract::*;
-use crate::nominal::{topology_id, Nominal};
+use crate::nominal::{go_on, topology_id, Nominal, Stop};
 
 /// The points of a face at given parameters.
 pub const UV: &str = "construct.sample_surface_points.uv@1.0.0";
@@ -73,6 +76,9 @@ pub const MAX_QUERIES: usize = 10_000;
 pub const TOPO_TOL_M: f64 = DEFAULT_TOL_M;
 
 const OP: &str = "construct.sample_surface_points";
+/// Distances that differ by up to this many roundings of the largest coordinate are taken as equal.
+pub const TIE_ULPS: f64 = 64.0;
+
 /// Two feet closer together than this are the same point, seen from two faces that share an edge.
 const SAME_FOOT_M: f64 = 1e-9;
 /// The most by which a component of two unit normals of a smooth surface may differ.
@@ -199,16 +205,6 @@ enum Queries {
     OnMesh(Vec<V3>),
 }
 
-/// Asked before each query whether to give up.
-#[derive(Clone)]
-struct Stop(Arc<dyn Fn() -> bool + Send + Sync>);
-
-impl fmt::Debug for Stop {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Stop")
-    }
-}
-
 /// The construction. Built from the element that holds the nominal geometry and the queries.
 #[derive(Debug, Clone)]
 pub struct SurfacePoints {
@@ -314,13 +310,6 @@ impl SurfacePoints {
         self
     }
 
-    fn go_on(&self) -> Result<(), ConstructError> {
-        match &self.stop {
-            Some(Stop(stop)) if stop() => Err(ConstructError::Cancelled),
-            _ => Ok(()),
-        }
-    }
-
     /// The parameters of this call: the only ones that it runs under.
     pub fn params(&self) -> &ConstructParams {
         &self.params
@@ -338,7 +327,7 @@ impl Construction for SurfacePoints {
         }
         let (_, geom) = input.iter().next().ok_or_else(|| bad("nominal"))?;
         let nominal = Nominal::of(geom).ok_or_else(|| wrong(Kind::Nominal, geom.kind(), 0))?;
-        let go = || self.go_on();
+        let go = || go_on(self.stop.as_ref());
         let list = match (&self.queries, nominal) {
             (Queries::Uv(q), Nominal::Face { body, face }) => at_uv(body, face, q, self.tol, &go)?,
             (Queries::At(q), Nominal::Face { body, face }) => {
@@ -463,7 +452,21 @@ fn at_uv(
         (None, None) => return Err(ConstructError::Undefined { reason: UndefinedReason::NotSupported }),
     };
     let trim = TrimIndex::build(body, set.incidence().pcurves(), ix);
+    // The side of the apex on which a cone face lies, and the parameter of the apex.
+    let nappe = match (face.surface().as_analytic(), &trim) {
+        (Some(AnalyticSurface::Cone(c)), Ok(t)) => cone_nappe(t, c.radius(), c.half_angle()),
+        _ => None,
+    };
     let one = |&uv: &[f64; 2]| -> One {
+        if let Some((apex, side)) = nappe {
+            let beyond = (apex - uv[1]) * side;
+            if beyond > tol {
+                return Err(PointReason::OutsideTrim);
+            }
+            if beyond >= 0.0 {
+                return Err(PointReason::NoNormal);
+            }
+        }
         let trim = trim.as_ref().map_err(|e| PointReason::failed(e.code()))?;
         match classify_uv(trim, uv[0], uv[1], tol) {
             Ok(TrimClass::Inside | TrimClass::OnBoundary) => {}
@@ -475,6 +478,28 @@ fn at_uv(
         Ok(SurfacePoint { c, n: normal(&set, &hit)?, face: Some(id.clone()), uv: Some(uv), triangle: None })
     };
     list.iter().map(|uv| go().map(|()| one(uv))).collect()
+}
+
+/// The largest absolute coordinate.
+fn size(p: V3) -> f64 {
+    p.iter().fold(0.0, |m: f64, x| if x.abs() > m { x.abs() } else { m })
+}
+
+/// Whether `p` is on the axis of the surface, or at its centre or on its centre circle, so that it has a
+/// whole ring of closest points; `window` is the distance that counts as nothing.
+fn amid(s: &AnalyticSurface, p: V3, window: f64) -> bool {
+    let (place, ring) = match s {
+        AnalyticSurface::Plane(_) => return false,
+        AnalyticSurface::Sphere(s) => return dist(p, s.placement().origin()) <= window,
+        AnalyticSurface::Cylinder(s) => (s.placement(), None),
+        AnalyticSurface::Cone(s) => (s.placement(), None),
+        AnalyticSurface::Torus(s) => (s.placement(), Some(s.radii().0)),
+    };
+    let (o, a) = (place.origin(), place.axis());
+    let d = [p[0] - o[0], p[1] - o[1], p[2] - o[2]];
+    let along = (d[0] * a[0] + d[1] * a[1]) + d[2] * a[2];
+    let rho = dist(d, a.map(|x| x * along));
+    rho <= window || ring.is_some_and(|r| dist([rho - r, along, 0.0], [0.0; 3]) <= window)
 }
 
 fn dist(a: V3, b: V3) -> f64 {
@@ -503,7 +528,9 @@ impl Search<'_> {
 
     fn one(&mut self, p: V3, max: Option<f64>) -> Result<SurfacePoint, Fault> {
         let (ix, hit) = self.closest(p, max, None)?.ok_or(PointReason::NoProjection)?;
-        let near = Some(hit.distance + FACE_TIE_WINDOW_M);
+        let scale = (size(p) + size(hit.foot)) + hit.distance;
+        let window = FACE_TIE_WINDOW_M + TIE_ULPS * f64::EPSILON * scale;
+        let near = Some(hit.distance + window);
         // Every foot of a perpendicular at the closest point, one for each face that has it.
         let mut feet = Vec::new();
         if hit.feature == FaceFeature::Interior {
@@ -541,7 +568,7 @@ impl Search<'_> {
         let face = self.body.face(ix).ok_or_else(|| Fault::Call(bad("face")))?;
         if let Some(s) = face.surface().as_analytic() {
             let whole = s.invert(p).map_err(|e| PointReason::failed(e.code()))?;
-            if whole.uniqueness == Uniqueness::NonUnique {
+            if whole.uniqueness == Uniqueness::NonUnique || amid(s, p, window) {
                 return Err(PointReason::NotUnique.into());
             }
         }

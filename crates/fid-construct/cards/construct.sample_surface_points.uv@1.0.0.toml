@@ -9,7 +9,7 @@ references = [
 determinism = "D0"
 input_arity = "1"
 failure_modes = [
-  "A pair outside the trimmed region gives outside_trim for that pair only.",
+  "A pair outside the trimmed region gives outside_trim for that pair only, and so does one beyond the apex of a cone face that closes there.",
   "A point without a surface normal gives no_normal.",
   "A face that the body does not have fails with unknown_face, a number that is not finite with a numeric error.",
 ]

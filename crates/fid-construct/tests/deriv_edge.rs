@@ -435,3 +435,73 @@ fn the_declaration_is_what_the_result_depends_on() {
         "sha256:ea95f1ba6eb1f62caa65645e49d5f282bf8b9c83deb6ab12d08f65f17212d8e0"
     );
 }
+
+/// A band of a cylinder between two circles, stored by the convention or against it. The direction of the
+/// loops alone says on which side of them such a face lies, so nothing is claimed to be measured.
+#[test]
+fn the_side_is_not_measured_on_a_face_that_closes_on_itself() {
+    for (sense, right) in [(Sense::Same, true), (Sense::Same, false), (Sense::Reversed, true), (Sense::Reversed, false)]
+    {
+        let mut b = BodyBuilder::new([1; 16]);
+        let loops = [(0.0, "bottom"), (1.0, "top")].map(|(z, name)| {
+            let frame = Frame { origin: [0.0, 0.0, z], ..Z };
+            let v = b.add_vertex([1.0, 0.0, z], None);
+            let circle = CurveDef::analytic(CurveParams::Circle { frame, radius: 1.0 }).unwrap();
+            let e = b.add_edge(Some(circle), v, v, [0.0, TAU], Some(name));
+            let same = ((z == 0.0) == (sense == Sense::Same)) == right;
+            let c = b.add_coedge(e, if same { Sense::Same } else { Sense::Reversed }, None, None);
+            b.add_loop(vec![c], z == 0.0, None)
+        });
+        let s = SurfaceDef::analytic(SurfaceParams::Cylinder { frame: Z, radius: 1.0 }).unwrap();
+        let f = b.add_face(s, sense, loops.to_vec(), Some("f"));
+        b.add_shell(vec![f], false);
+        let nominal = Nominal::Face { body: Arc::new(b.build().unwrap()), face: tid("f") };
+        let got = curves(&EdgeCurves::face_loops(id(1), 1e-3).unwrap(), &nominal);
+        for (c, up) in got.curves.iter().zip([true, false]) {
+            assert!(!c.left_checked);
+            let as_stored = (up == (sense == Sense::Same)) == right;
+            assert_eq!(turning(&c.points, [0.0, 0.0, 1.0]) > 0.0, as_stored, "{sense:?} {right}");
+        }
+    }
+}
+
+/// The work ends when the result has too many points, and when the caller says so.
+#[test]
+fn a_call_has_a_limit_and_can_be_given_up() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    let of = |c: &EdgeCurves, n: &Nominal| match eval(c, c.params(), n) {
+        Ok(e) => match e.output().as_compound() {
+            Some(Geometry::EdgeCurves(c)) => Ok(c.curves.iter().map(|c| c.points.len()).sum::<usize>()),
+            other => panic!("{other:?}"),
+        },
+        Err(e) => Err(e),
+    };
+    let (v, t) = stepped_block(true);
+    let mesh = Nominal::Mesh(mesh(&v, &t));
+    let body = plate(1.0);
+    let calls = [
+        (EdgeCurves::brep_edge(id(1), 1e-6).unwrap(), Nominal::Edge { body: body.clone(), edge: tid("free") }),
+        (EdgeCurves::face_loops(id(1), 1e-6).unwrap(), Nominal::Face { body, face: tid("top") }),
+        (EdgeCurves::mesh_edges(id(1), 0.5).unwrap(), mesh),
+    ];
+    for (c, nominal) in calls {
+        let n = of(&c, &nominal).unwrap();
+        assert_eq!(of(&c.clone().at_most(n), &nominal), Ok(n));
+        for limit in [n - 1, n / 2, 1, 0] {
+            assert_eq!(of(&c.clone().at_most(limit), &nominal), Err(ConstructError::TooMany { limit }));
+        }
+        let asked = Arc::new(AtomicU32::new(0));
+        let given_up_after = |k: u32| {
+            let count = Arc::clone(&asked);
+            count.store(0, Ordering::Relaxed);
+            c.clone().until(Arc::new(move || count.fetch_add(1, Ordering::Relaxed) >= k))
+        };
+        assert_eq!(of(&given_up_after(u32::MAX), &nominal), Ok(n));
+        let all = asked.load(Ordering::Relaxed);
+        assert!(all >= 3, "{all}");
+        for k in [0, all / 2, all - 1] {
+            assert_eq!(of(&given_up_after(k), &nominal), Err(ConstructError::Cancelled));
+        }
+        assert_eq!(of(&given_up_after(all), &nominal), Ok(n));
+    }
+}

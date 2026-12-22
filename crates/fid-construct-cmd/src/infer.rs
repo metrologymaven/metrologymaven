@@ -111,12 +111,13 @@ fn entry(e: &Entry) -> CValue {
     CValue::Obj(out)
 }
 
-fn result(r: &Ranking, points: usize, input: &str) -> CValue {
+fn result(r: &Ranking, points: usize, input: &str, params: &str) -> CValue {
     obj([
         ("algorithm", text(ALGORITHM)),
         ("ambiguous", CValue::Bool(r.ambiguous)),
         ("input_digest", text(input)),
         ("output_digest", text(r.digest().as_str())),
+        ("params_digest", text(params)),
         ("points", CValue::Num(points as f64)),
         ("ranking", CValue::Arr(r.entries.iter().map(entry).collect())),
         ("selected", r.selected.map_or(CValue::Null, |p| text(p.slug()))),
@@ -136,7 +137,8 @@ pub fn run_infer(view: &dyn StateView, call: &CValue, namespace: Uuid) -> Result
         (Some(_), None) => return Err(schema("normals need a normal_angle_gate")),
         (None, Some(_)) => return Err(schema("normal_angle_gate is only for a call with normals")),
     };
-    let params = InferParams::new(form, gate, min_points_of(o)?).map_err(|e| construct_error(&e))?;
+    let least = min_points_of(o)?;
+    let params = InferParams::new(form, gate, least).map_err(|e| construct_error(&e))?;
     let stage = StageListing::read(&BusView(view), namespace).map_err(|e| to_bus_error(&e))?.active_stage;
     let (input, value) = valued::current_value(view, &element, POINT_SET_TYPE, &stage)?;
     let points = points_of(value).map_err(|e| internal(&e.to_string()))?;
@@ -149,7 +151,15 @@ pub fn run_infer(view: &dyn StateView, call: &CValue, namespace: Uuid) -> Result
     let xyz: Vec<f64> = points.iter().flatten().copied().collect();
     let pts = PointsView::new(&xyz, normals.as_deref()).map_err(|e| fit_error(&e))?;
     let ranking = infer(&pts, &params).map_err(|e| construct_error(&e))?;
-    Ok(result(&ranking, points.len(), input.as_str()))
+    // What the result depends on beside the points: the limits and the normals, as they were used.
+    let used = obj([
+        ("form_limit", num(form)),
+        ("min_points", CValue::Arr(least.iter().map(|n| CValue::Num(f64::from(*n))).collect())),
+        ("normal_angle_gate", if normals.is_some() { num(gate) } else { CValue::Null }),
+        ("normals", normals.as_deref().map_or(CValue::Null, fid_fit_cmd::nums)),
+    ]);
+    let used = valued::digest_of(&used).map_err(|e| to_bus_error(&e))?;
+    Ok(result(&ranking, points.len(), input.as_str(), used.as_str()))
 }
 
 struct InferHandler {
@@ -238,6 +248,7 @@ fn result_schema() -> CValue {
         ("ambiguous", described("boolean", "Whether more than one feature is eligible. Then the points do not tell them apart, and the one with the fewest parameters is selected.")),
         ("input_digest", digest("The digest of the point set.")),
         ("output_digest", digest("The digest of the exact ranking.")),
+        ("params_digest", digest("The digest of the limits and the normals that were used.")),
         ("points", described("integer", "The number of points.")),
         ("ranking", array(entry, "All six features: the eligible ones by the number of their parameters and then by rms, then the others.")),
         ("selected", selected),

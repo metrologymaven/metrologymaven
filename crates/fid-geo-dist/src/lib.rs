@@ -46,7 +46,8 @@ pub use batch::{
 pub use face::body::{BodyError, BodyTarget, FaceBounds, FaceSetTarget, FaceTarget, InstanceTarget};
 pub use face::incid::{Incid, IncidError, Incident, Undefined, FOOT_ERROR_M, MAP_TOL_M};
 pub use face::one::{
-    project_face, FaceError, FaceFeature, FaceHit, FaceProjection, FaceProjector, FaceQueryOptions, Unsupported,
+    cone_nappe, project_face, FaceError, FaceFeature, FaceHit, FaceProjection, FaceProjector, FaceQueryOptions,
+    Unsupported,
 };
 pub use mesh::{
     closest_on_mesh, closest_on_triangle, DistError, Feature, MeshHit, MeshProjection, MeshQuery, MeshTarget,

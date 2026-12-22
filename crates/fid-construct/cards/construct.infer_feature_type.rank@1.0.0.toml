@@ -12,5 +12,6 @@ failure_modes = [
   "Several eligible candidates give an ambiguous result, with the one that has the fewest parameters selected.",
   "No eligible candidate gives a result with none selected.",
   "With as few points as a feature has parameters, any points fit it.",
+  "A plane has as many parameters as a point and its residuals are never larger, so repeated hits on one place without normals are ranked as a plane before a point, and marked ambiguous.",
 ]
 validation = "60 seeded sets of 4 to 25 hits with 2 um noise in fixtures/cons/infer-hits-v1, 10 for each feature: the feature that the hits were made from is selected in all of them when the normals are given."

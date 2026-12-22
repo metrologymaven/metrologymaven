@@ -5,7 +5,7 @@
 //! The geometry is held by reference count, so a construction can be run again on the same body
 //! without a copy. Its wire form is the digest of the body or mesh and, where one is named, the ID of
 //! the face or edge: the geometry itself is content addressed and is not repeated.
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 use std::sync::Arc;
 
 use fid_geo_cad::{body_digest, Body, TopologyId};
@@ -15,6 +15,24 @@ use fid_types::{CommandId, Determinism, Digest};
 use crate::compound::{bad, Geometry};
 use crate::contract::{CommandRow, ConstructAlgorithmId, ConstructError, ElementGeom, Field, QuantityKind, ValueType};
 use crate::{deriv_edge as edge, deriv_spt as spt};
+
+/// Asked again and again during a construction whether to give up.
+#[derive(Clone)]
+pub(crate) struct Stop(pub(crate) Arc<dyn Fn() -> bool + Send + Sync>);
+
+impl fmt::Debug for Stop {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Stop")
+    }
+}
+
+/// Whether to go on: [`ConstructError::Cancelled`] if `stop` says to give up.
+pub(crate) fn go_on(stop: Option<&Stop>) -> Result<(), ConstructError> {
+    match stop {
+        Some(Stop(stop)) if stop() => Err(ConstructError::Cancelled),
+        _ => Ok(()),
+    }
+}
 
 /// The nominal side of a derived element.
 #[derive(Debug, Clone, PartialEq)]

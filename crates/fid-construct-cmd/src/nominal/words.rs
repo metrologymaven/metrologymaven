@@ -167,7 +167,7 @@ fn result_schema(what: What) -> CValue {
                 vec![
                     ("chord_error", saying(length(), "No point of the exact curve is farther than this from the polyline; 0 for a mesh.")),
                     ("closed", described("boolean", "Whether the last point is joined to the first, which is not repeated.")),
-                    ("left_checked", described("boolean", "Whether it was measured that the face lies on the left of the loop. If false, the direction is the stored one.")),
+                    ("left_checked", described("boolean", "Whether it was measured that the face lies on the left of the loop. If false, the direction is the stored one: on a cylinder, a cone, a sphere and the like it is always false.")),
                     ("points", array(three(length(), "A point."), "The polyline.")),
                     ("source", source),
                 ],
