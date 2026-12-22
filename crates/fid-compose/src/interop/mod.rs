@@ -244,7 +244,7 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
     } else {
         let input = records::rows(tree, view)?;
         let range = text(args, "stages")?;
-        let (stages, run) = records::stages(tree, &input, range)?;
+        let (stages, run) = records::stages(host.namespace, tree, &input, range)?;
         let (writer, params, rows) = command::export_plan(&host.id, &Obj(values), &run, &stages)
             .map_err(|e| bad(format!("{} {} {}", e.code, e.at, e.column)))?;
         // PiWeb names a directory. Authorize the exact, derived DFQ against

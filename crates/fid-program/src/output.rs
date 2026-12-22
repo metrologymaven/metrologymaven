@@ -7,6 +7,7 @@
 
 use crate::fmt::{Arg, Program, StepKind};
 use crate::refs::is_file;
+use fid_bus::policy::fs::plain_segment;
 use fid_canon::CValue;
 use fid_registry::{CommandDef, CommandRef, FsEffect, Manifest};
 
@@ -20,7 +21,13 @@ pub const MAX_SERIAL_BYTES: usize = 64;
 /// Whether `s` can be a serial: it becomes part of a file name.
 pub fn is_serial(s: &str) -> bool {
     let plain = |b: u8| b.is_ascii_alphanumeric() || b"._-".contains(&b);
-    (1..=MAX_SERIAL_BYTES).contains(&s.len()) && s.bytes().all(plain) && !s.starts_with('.')
+    let ends = |b: Option<u8>| b.is_some_and(|b| b.is_ascii_alphanumeric());
+    (1..=MAX_SERIAL_BYTES).contains(&s.len())
+        && s.bytes().all(plain)
+        && ends(s.bytes().next())
+        && ends(s.bytes().next_back())
+        && !s.contains("..")
+        && plain_segment(s)
 }
 
 /// Whether `name` of `def` is a file it writes, and not a folder: a file has its extensions declared.
@@ -50,6 +57,38 @@ pub fn per_run(file: &str) -> String {
     let dot = file.rfind('.').filter(|d| *d > name).unwrap_or(file.len());
     let (stem, ext) = file.split_at_checked(dot).unwrap_or((file, ""));
     format!("{stem}-{RUN}{ext}")
+}
+
+/// Every file that a step of `program` writes under a fixed handle: command, major, parameter and
+/// handle.
+pub fn written(program: &Program, manifest: &Manifest) -> Vec<(CommandRef, String, String)> {
+    let mut out = Vec::new();
+    crate::check::each_step(program, &mut |s| {
+        let StepKind::Invoke { command, major, args, .. } = &s.kind else { return };
+        let key = CommandRef { id: command.clone(), major: *major };
+        let Some(def) = manifest.commands.get(&key) else { return };
+        for (name, a) in args.iter().filter(|(name, _)| writes_file(def, name)) {
+            if let Arg::Literal(CValue::Str(file)) = a {
+                out.push((key.clone(), name.clone(), file.clone()));
+            }
+        }
+    });
+    out
+}
+
+/// Every file that a step of `program` reads under a fixed handle.
+pub fn read_literals(program: &Program, manifest: &Manifest) -> Vec<String> {
+    let mut out = Vec::new();
+    crate::check::each_step(program, &mut |s| {
+        let StepKind::Invoke { command, major, args, .. } = &s.kind else { return };
+        let Some(def) = manifest.commands.get(&CommandRef { id: command.clone(), major: *major }) else { return };
+        let read = args.iter().filter(|(name, _)| def.fs_effect == FsEffect::ReadRoot && is_file(def, name));
+        out.extend(read.filter_map(|(_, a)| match a {
+            Arg::Literal(CValue::Str(file)) => Some(file.clone()),
+            _ => None,
+        }));
+    });
+    out
 }
 
 /// Whether a file that `program` names wants the serial.
@@ -86,7 +125,9 @@ mod tests {
         assert_eq!(resolve(file, "R", Some("S")).as_deref(), Some("root:w/S-R.dfq"));
         assert_eq!(resolve(file, "R", None), None);
         assert_eq!(resolve("root:w/{run}.dfq", "R", None).as_deref(), Some("root:w/R.dfq"));
-        for bad in ["", "../x", "a/b", ".x", "a b", "{run}", &"x".repeat(65)] {
+        for bad in
+            ["", "../x", "a/b", ".x", "x.", "-x", "x_", "a..b", "a b", "{run}", "CON", "nul.1", "Com1", &"x".repeat(65)]
+        {
             assert!(!is_serial(bad), "{bad}");
         }
         assert!(is_serial("SN-7_a.1"));

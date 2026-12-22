@@ -16,7 +16,7 @@
 //! ([`RunProject::runs`]), so a batch that lost its process is described truly when it is read
 //! again ([`Batch::entries`]).
 
-use crate::bus::{invariant, plan, schema, text, Request, RunProject};
+use crate::bus::{invariant, plan, schema, text, Known, Request, RunProject};
 use crate::record::{Outcome, RunRecord};
 use crate::table::{bindings_with_catalogue, results_table, ResultRow, Table};
 use fid_bus::error::ValidationReason;
@@ -79,6 +79,7 @@ const ROWS: [Row; 3] = [
   "program":{ID},
   "program_digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","description":"The version to run; default: the newest released version."},
   "stop_on_failure":{"type":"boolean"},
+  "use_recorded_inputs":{"type":"boolean","description":"Every run may read the files of the recording that its row does not name."},
   "table":{"type":"string","minLength":1,"maxLength":4096,"path_like":true,"x-extensions":["csv"],"description":"A comma-separated table with one row per run, as a read-root handle."}}}"#,
         result: RESULT,
         event: STARTED,
@@ -155,6 +156,7 @@ pub struct Batch {
     pub program: Uuid7,
     pub digest: Digest,
     pub stop_on_failure: bool,
+    pub use_recorded_inputs: bool,
     pub bindings: Vec<Bound>,
     /// Who started or last resumed it.
     principal: PrincipalRef,
@@ -247,6 +249,7 @@ impl Batch {
         let mut o = BTreeMap::from([
             ("program".to_owned(), s(&self.program.to_string())),
             ("program_digest".to_owned(), s(self.digest.as_str())),
+            ("use_recorded_inputs".to_owned(), CValue::Bool(self.use_recorded_inputs)),
         ]);
         match &b.variant {
             Some(v) => o.insert("variant".to_owned(), s(v)),
@@ -353,6 +356,7 @@ fn apply(out: &mut Vec<Batch>, event: &Event, kind: PrincipalKind) -> Result<(),
             program: text(o.get("program")).and_then(Uuid7::parse).ok_or("no program")?,
             digest: text(o.get("program_digest")).and_then(|d| Digest::parse(d).ok()).ok_or("no digest")?,
             stop_on_failure: o.get("stop_on_failure") == Some(&CValue::Bool(true)),
+            use_recorded_inputs: o.get("use_recorded_inputs") == Some(&CValue::Bool(true)),
             attempts: vec![Vec::new(); bindings.len()],
             bindings,
             principal: by()?,
@@ -444,7 +448,7 @@ fn requests(
     principal: &Principal,
     params: &BTreeMap<String, CValue>,
 ) -> Result<Vec<Request>, BusError> {
-    let common: BTreeMap<String, CValue> = ["program", "program_digest"]
+    let common: BTreeMap<String, CValue> = ["program", "program_digest", "use_recorded_inputs"]
         .into_iter()
         .filter_map(|k| Some((k.to_owned(), params.get(k)?.clone())))
         .collect();
@@ -504,8 +508,9 @@ fn start(
         return Err(schema(&format!("a batch has 1 to {MAX_ENTRIES} entries")));
     }
     let (mut records, mut problems, mut first) = (Vec::new(), Vec::new(), None);
+    let known = Known::default();
     for (i, r) in requests.iter().enumerate() {
-        match plan(project, &state, principal, r, project.new_id()?) {
+        match plan(project, &state, principal, r, project.new_id()?, &known) {
             Ok(p) => records.push(p.record),
             Err(e) => {
                 problems.push(format!("row {}: {}", i.saturating_add(1), e.detail().as_untrusted_str()));
@@ -534,6 +539,7 @@ fn start(
         ("program", s(&one.program_id().to_string())),
         ("program_digest", s(one.program_digest().as_str())),
         ("stop_on_failure", CValue::Bool(o.get("stop_on_failure") == Some(&CValue::Bool(true)))),
+        ("use_recorded_inputs", CValue::Bool(o.get("use_recorded_inputs") == Some(&CValue::Bool(true)))),
     ]);
     answered(STARTED, body, batch)
 }

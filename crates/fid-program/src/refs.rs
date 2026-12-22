@@ -14,7 +14,7 @@
 //!
 //! **Stages** (decision D-099). `active` is the run's own stage, and so is the stage the steps were
 //! recorded in ([`crate::stage::RecordedStage`]) where a `stage` or `stages` argument names it. An
-//! import takes no other one ([`STAGE_READ_ONLY`]).
+//! import takes no other one ([`STAGE_READ_ONLY`]) and an export neither ([`NOT_STAGE_BOUND`]).
 //!
 //! **Files.** A step may read what an earlier one writes ([`crate::interp::links::FileLink`]). It is
 //! the run's own file only while the earlier step has certainly run and still writes the recorded
@@ -29,7 +29,7 @@
 use crate::flow::{Cfg, EdgeKind, FlowReport, SubId, Target};
 use crate::fmt::{Arg, Program, Step, StepKind, Uuid7};
 use crate::interp::links::{fixed_identities, identities, identities_in_source, is_identity, Elements, FileLink};
-use crate::stage::{is_stage_arg, RecordedStage, ACTIVE, STAGE_READ_ONLY};
+use crate::stage::{is_stage_arg, RecordedStage, ACTIVE, NOT_STAGE_BOUND, STAGE_READ_ONLY};
 use fid_canon::CValue;
 use fid_registry::{CommandDef, CommandRef, FsEffect, Manifest};
 use std::collections::{BTreeMap, BTreeSet};
@@ -117,11 +117,17 @@ pub fn naming(def: &CommandDef, args: &BTreeMap<String, CValue>, own: Option<&Re
     CValue::Obj(named.map(|(k, v)| (k.clone(), v.clone())).collect())
 }
 
-/// Whether argument `arg` of `command` says where the command writes, and `v` is a stage that is
-/// not the run's own.
-pub fn writes_elsewhere(command: &str, arg: &str, v: &CValue, own: Option<&RecordedStage>) -> bool {
+/// The code of a stage argument that is not the run's own where only that one may be: an import
+/// writes into it, and an export shows it as this part's.
+pub fn elsewhere(command: &str, arg: &str, v: &CValue, own: Option<&RecordedStage>) -> Option<&'static str> {
     let active = matches!(v, CValue::Str(s) if s == ACTIVE) || *v == CValue::Null;
-    command.starts_with("import.") && arg == "stage" && !active && !is_own_stage(arg, v, own)
+    if !is_stage_arg(arg) || active || is_own_stage(arg, v, own) {
+        None
+    } else if command.starts_with("import.") {
+        Some(STAGE_READ_ONLY)
+    } else {
+        command.starts_with("export.").then_some(NOT_STAGE_BOUND)
+    }
 }
 
 /// What a step names: the identities a link may replace, and those it may not.
@@ -255,8 +261,8 @@ pub(crate) fn check_refs(program: &Program, manifest: &Manifest, flow: &FlowRepo
     }
     for s in &steps {
         for (command, arg, v) in literals(s) {
-            if writes_elsewhere(&command, &arg, &v, elements.stage.as_ref()) {
-                out.push((Some(s.step_id), STAGE_READ_ONLY, vec![arg.clone()]));
+            if let Some(code) = elsewhere(&command, &arg, &v, elements.stage.as_ref()) {
+                out.push((Some(s.step_id), code, vec![arg.clone()]));
             }
             for name in asked_names(&command, &arg, &v, elements.stage.as_ref()) {
                 match givers.get(&name) {

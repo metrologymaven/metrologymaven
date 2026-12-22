@@ -480,3 +480,31 @@ fn seen_twice(p: &Program) -> usize {
     let ids = p.step_ids();
     ids.len() - ids.iter().collect::<BTreeSet<_>>().len()
 }
+
+/// What a person has to read of a header somebody else changed.
+#[test]
+fn changes_names_every_difference_once() {
+    use fid_program::edit::changes::changes;
+    use std::collections::BTreeMap;
+    let text = |t: &str| CValue::Str(t.into());
+    let param = |d: &str| BTreeMap::from([("default".to_owned(), text(d)), ("name".to_owned(), text("limit"))]);
+    let mut before = program("macro");
+    before.params = vec![param("tight")];
+    assert!(changes(Some(&before), &before).is_empty());
+    let mut after = before.clone();
+    after.params = vec![param("loose")];
+    after.meta.remove("shared_elements");
+    after.variables.push(fid_program::VarDecl { name: "v".into(), ty: "integer".into() });
+    let first = after.main.remove(0);
+    let gone = after.main.remove(0);
+    after.main.push(first.clone());
+    let found: Vec<_> = changes(Some(&before), &after).into_iter().map(|c| (c.what, c.name, c.change)).collect();
+    let want = [
+        ("meta", "shared_elements".to_owned(), "removed"),
+        ("parameter", "limit".to_owned(), "changed"),
+        ("variable", "v".to_owned(), "added"),
+        ("step", gone.step_id.to_string(), "removed"),
+        ("step", first.step_id.to_string(), "moved"),
+    ];
+    assert_eq!(found, want);
+}

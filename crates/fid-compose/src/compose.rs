@@ -713,6 +713,10 @@ impl OpenProject {
     }
 
     /// What the program commands of `branch` read of the project.
+    pub(crate) fn namespace(&self) -> Uuid {
+        self.namespace
+    }
+
     pub(crate) fn entry_events(&self, branch: &str, entry: &fid_canon::Digest) -> Result<Vec<Event>, BusError> {
         let gone = |what: &str| invariant(&format!("the events of entry {entry}: {what}"));
         let (_, journal) = self.journal.as_ref().ok_or_else(|| gone("the project is read-only"))?;

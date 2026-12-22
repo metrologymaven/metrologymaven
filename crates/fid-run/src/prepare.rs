@@ -343,6 +343,7 @@ pub fn prepare_run(
         inputs,
         principal: principal.reference(),
         serial: None,
+        use_recorded_inputs: false,
         trial: flags.trial,
         override_deprecated: flags.override_deprecated,
         branch: None,

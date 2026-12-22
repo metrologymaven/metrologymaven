@@ -15,7 +15,7 @@
 //! the run's own ID stands for it.
 
 use crate::compose::invariant;
-use fid_bus::error::BusError;
+use fid_bus::error::{BusError, Detail, PreconditionReason};
 use fid_bus::handler::{EntityId, Event, EventType, StateView};
 use fid_canon::CValue;
 use fid_project::{
@@ -87,9 +87,9 @@ fn slots(body: &CValue) -> Result<Vec<TreeEvent>, TreeError> {
 }
 
 /// The program run whose stage `id` is. A label alone says nothing, since anybody may choose one.
-pub(crate) fn run_of(id: &Uuid, label: &str) -> Option<String> {
+pub(crate) fn run_of(namespace: Uuid, id: &Uuid, label: &str) -> Option<String> {
     let run = fid_program::Uuid7::parse(label.strip_prefix("run/")?)?;
-    (run_stage(run) == id.to_string()).then(|| run.to_string())
+    (run_stage(namespace, run) == id.to_string()).then(|| run.to_string())
 }
 
 /// The event that opens the stage of `record`'s run at the state `view`.
@@ -111,7 +111,12 @@ pub(crate) fn open(
     let mut kept = Vec::new();
     for id in shared.iter().filter(|s| s.parse::<Uuid>().is_ok()) {
         // What has no slots, such as a cloud, a frame or a layer, is in no stage and needs none.
-        let Some(slots) = view.entity(&EntityId::new(id)?).and_then(|e| member(e.body, "slots")) else { continue };
+        let Some(entity) = view.entity(&EntityId::new(id)?) else { continue };
+        if entity.kind.starts_with("results.") || entity.kind.starts_with("qif.") {
+            let what = format!("not_shareable: {id} is a recorded result, and an export would show it as this part's");
+            return Err(BusError::Precondition(PreconditionReason::False, Detail::new(&what)));
+        }
+        let Some(slots) = member(entity.body, "slots") else { continue };
         let Some(slot) = member(slots, active) else { continue };
         if member(slot, "state") == Some(&text("current")) {
             let digest = member(slot, "digest").cloned().unwrap_or(CValue::Null);
@@ -120,7 +125,7 @@ pub(crate) fn open(
     }
     let body = obj([
         ("adopts", member(list, "adoptable").cloned().unwrap_or(CValue::Null)),
-        ("id", text(&run_stage(record.run_id()))),
+        ("id", text(&run_stage(namespace, record.run_id()))),
         ("label", text(&fid_run::run_branch(record.run_id()))),
         ("run", text(&run)),
         ("serial", record.serial().map_or(CValue::Null, text)),

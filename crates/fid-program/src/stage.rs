@@ -22,13 +22,17 @@ pub const STAGE_COMMANDS: [&str; 4] =
     ["project.add_stage", "project.remove_stage", "project.reorder_stages", "project.set_active_stage"];
 
 /// Commands that have no form that keeps to the active stage.
-const NEVER: [&str; 12] = [
+const NEVER: [&str; 16] = [
     "accept.evaluate_gate",
     "accept.show_study",
     "project.describe_element",
     "project.list_stages",
     "report.generate_ppap",
     "stats.query_results",
+    "stats.register_catalog",
+    "stats.reindex_catalog",
+    "stats.save_query_catalog",
+    "stats.unregister_catalog",
     "view.highlight",
     "view.list_proposals",
     "view.list_views",
@@ -38,15 +42,17 @@ const NEVER: [&str; 12] = [
 ];
 
 /// Commands that keep to the active stage in one form.
-pub const CONDITIONAL: [&str; 8] = [
+pub const CONDITIONAL: [&str; 10] = [
     "align.delete_alignment",
     "export.results_aqdef",
     "export.results_piweb",
     "migrate.check_form_map",
     "migrate.fill_form",
     "project.list_elements",
+    "report.apply_template",
     "report.save_style",
     "report.set_block_style",
+    "report.show_template",
 ];
 
 /// An argument as far as it is known.
@@ -65,7 +71,7 @@ pub fn unbound<'a>(command: &str, arg: &dyn Fn(&str) -> Given<'a>) -> Option<&'s
         return Some("a run does not change the stages");
     }
     if NEVER.contains(&command) {
-        return Some("it collects over the whole project");
+        return Some("it works on the whole project or outside it");
     }
     let is = |name: &str, want: &str| match arg(name) {
         Given::Missing => false,
@@ -78,6 +84,7 @@ pub fn unbound<'a>(command: &str, arg: &dyn Fn(&str) -> Given<'a>) -> Option<&'s
         "export.results_aqdef" | "export.results_piweb" if range("stages") => Some("stages names one stage, no range"),
         "migrate.check_form_map" | "migrate.fill_form" if !is("run", ACTIVE) => Some("run must be active"),
         "project.list_elements" if !is("state", "current") => Some("state must be current"),
+        "report.apply_template" | "report.show_template" if missing("version") => Some("version must be given"),
         "report.save_style" | "report.set_block_style" if missing("report") => Some("report must be given"),
         "align.delete_alignment" if !is("mode", "reject") && !missing("mode") => Some("mode must be reject"),
         _ => None,
@@ -150,6 +157,8 @@ mod tests {
             ("project.list_elements", "state", "current", Some("outdated")),
             ("project.list_elements", "state", "current", None),
             ("report.save_style", "report", "r", None),
+            ("report.apply_template", "version", "2", None),
+            ("report.show_template", "version", "2", None),
             ("report.set_block_style", "report", "r", None),
             ("align.delete_alignment", "mode", "reject", Some("cascade")),
             ("align.delete_alignment", "mode", "reject", Some("re_parent")),

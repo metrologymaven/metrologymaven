@@ -36,7 +36,7 @@ use fid_program::{Program, Uuid7};
 use fid_program_rec::bus::{state_at, ProgramHost};
 use fid_registry::Manifest;
 use fid_run::batch::{batch_with_runs, RECORD_BATCH_RUN, RESUME_BATCH, RUN_BATCH};
-use fid_run::bus::{bytes_of, runs_at, version_of, PROGRAM_RUN};
+use fid_run::bus::{bytes_of, runs_at, version_of, RunProject, PROGRAM_RUN};
 use fid_run::play::control::RunControl;
 use fid_run::{
     execute_run, open_run_target, run_params, run_stage, FinalOutcome, Progress, RunBus, RunCtx, RunHost, RunOutcome,
@@ -210,7 +210,7 @@ pub(crate) fn run(
     };
     let version = version_of(&record);
     let (entry, branch, outcome) = one(&place, port, desk, record)?;
-    let result = Some(answer(&branch, version, &outcome));
+    let result = Some(answer(&branch, run_stage(open.namespace(), outcome.run_id), version, &outcome));
     Ok(ApiReply::Committed { entry: fid_types::Digest::from_bytes(entry.0), result })
 }
 
@@ -326,6 +326,7 @@ fn steps(
         other => BusError::Internal(InternalReason::HandlerFailed, Detail::new(&other.to_string())),
     };
     let target = open_run_target(session, &plan, principal).map_err(failed)?;
+    let record_id = plan.record.run_id();
     let export = host.manifest().export();
     let manifest = Manifest::from_json(&export.bytes).map_err(|e| invariant(&e.to_string()))?;
     let ctx = RunCtx {
@@ -336,6 +337,7 @@ fn steps(
         catalogue: Arc::new(host.manifest().catalogue().clone()),
         gates: vec![control.gate()],
         cancel: control.token(),
+        stage: run_stage(host.namespace(), record_id),
         host: desk,
     };
     let outcome = execute_run(&plan, &target, ctx).map_err(failed)?;
@@ -344,7 +346,7 @@ fn steps(
 }
 
 /// The result document of a finished run.
-fn answer(branch: &str, (digest, version): (CValue, CValue), o: &RunOutcome) -> CValue {
+fn answer(branch: &str, stage: String, (digest, version): (CValue, CValue), o: &RunOutcome) -> CValue {
     let text = |s: &str| CValue::Str(s.to_owned());
     let obj = |pairs: Vec<(&str, CValue)>| {
         CValue::Obj(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect::<BTreeMap<_, _>>())
@@ -358,7 +360,7 @@ fn answer(branch: &str, (digest, version): (CValue, CValue), o: &RunOutcome) -> 
         ("program_digest", digest),
         ("program_version", version),
         ("run_id", text(&o.run_id.to_string())),
-        ("stage", text(&run_stage(o.run_id))),
+        ("stage", text(&stage)),
         ("steps_run", CValue::Num(o.steps_run as f64)),
     ])
 }

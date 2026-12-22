@@ -8,7 +8,7 @@
 //! A file that a step **writes** stays a literal, and `-{run}` goes before its extension unless it
 //! has a placeholder already ([`fid_program::output`]): an export never replaces a file, so a fixed
 //! name would let the program run once. A step that reads what an earlier one wrote gets the same name
-//! and is no input. A folder keeps its name: the command names the files in it.
+//! and is no input. Neither is a file that every run shares, such as a column map. A folder keeps its name: the command names the files in it.
 //!
 //! Parameters are named `input_1`, `input_2`, ... in order of first use, skipping every name the
 //! program already uses; a handle that is already the default of a `data_handle` parameter uses
@@ -226,6 +226,7 @@ pub(crate) fn names(p: &Program) -> BTreeSet<String> {
 pub fn lift(program: &Program, manifest: &Manifest, replay: &dyn LiftReplay) -> (Program, Vec<Uuid7>, LiftReport) {
     // A malformed one is the check's to report; nothing is lifted wrongly for it.
     let mut elements = Elements::read(&program.meta).unwrap_or_default();
+    let kept: BTreeSet<String> = elements.files.keys().chain(&elements.shared).cloned().collect();
     let mut taken = names(program);
     let mut by_handle: BTreeMap<String, String> = defaults(program).into_iter().map(|(n, h)| (h, n)).collect();
     let mut lifted: Vec<Lifted> = Vec::new();
@@ -239,7 +240,7 @@ pub fn lift(program: &Program, manifest: &Manifest, replay: &dyn LiftReplay) -> 
         for (name, arg) in args {
             let Arg::Literal(v) = arg else { continue };
             let handle = match v {
-                CValue::Str(h) if def.is_some_and(|d| reads_file(d, name)) && !elements.files.contains_key(h) => h,
+                CValue::Str(h) if def.is_some_and(|d| reads_file(d, name)) && !kept.contains(h) => h,
                 _ => {
                     unlifted.push((step.step_id, name.clone()));
                     continue;

@@ -32,8 +32,8 @@ use fid_bus::policy::projection::params_commitment;
 use fid_bus::principal::Principal;
 use fid_canon::{parse, CValue};
 use fid_program::interp::links::{identities, Elements};
-use fid_program::output::{is_serial, wants_serial, SERIAL};
-use fid_program::{binding_from_value, binding_to_value, Binding, BoundValue, Uuid7};
+use fid_program::output::{has_placeholder, is_serial, read_literals, resolve, wants_serial, written};
+use fid_program::{binding_from_value, binding_to_value, Binding, BoundValue, Program, Uuid7};
 use fid_program_rec::bus::{state_at, ProgramHost};
 use fid_program_rec::life::{ArtifactId, LifeState};
 use fid_program_rec::state::{EntryMeta, ProgramState};
@@ -61,8 +61,9 @@ const RUN_DEF: &str = r#"{
   "override_deprecated":{"type":"boolean","description":"A person runs a deprecated version."},
   "program":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"},
   "program_digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","description":"The version to run; default: the open draft for a trial run, else the newest released version."},
-  "serial":{"type":["string","null"],"pattern":"^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$","description":"The serial of the part. It stands for {serial} in the names of the files the program writes."},
+  "serial":{"type":["string","null"],"pattern":"^[A-Za-z0-9]([A-Za-z0-9._-]{0,62}[A-Za-z0-9])?$","description":"The serial of the part. It stands for {serial} in the names of the files the program writes."},
   "trial":{"type":"boolean","description":"Mark the run as a trial."},
+  "use_recorded_inputs":{"type":"boolean","description":"Read the files of the recording that this call does not name. Without it a run names every input file."},
   "variant":{"type":["string","null"],"minLength":1,"maxLength":64,"description":"A named variant of the program's part family."}}},
  "result_schema":{"type":"object","additionalProperties":false,"required":["branch","program_digest","program_version","run_id","stage"],"properties":{
   "branch":{"type":"string"},
@@ -111,6 +112,11 @@ pub trait RunProject: ProgramHost {
     /// Opens the file `handle` bound to parameter `param`, through the bus file policy for
     /// `principal`; `Err` is display-safe.
     fn open_input(&self, principal: &Principal, param: &str, handle: &str) -> Result<Box<dyn Read>, String>;
+    /// `Err` says why a step of the run could not write the file `handle`: it is there already, its
+    /// folder is not, or no command may write there. Nothing is written.
+    fn check_output(&self, principal: &Principal, def: &CommandDef, param: &str, handle: &str) -> Result<(), String>;
+    /// The namespace of the project's derived IDs.
+    fn namespace(&self) -> fid_project::Uuid;
     /// Every run of the project, on whichever branch, with its outcome: [`fold_run`] over the
     /// verified journal.
     fn runs(&self) -> Result<BTreeMap<Uuid7, RunRecord>, BusError>;
@@ -164,6 +170,7 @@ pub struct Request {
     /// The files named apart from the binding, by parameter.
     pub inputs: BTreeMap<String, String>,
     pub serial: Option<String>,
+    pub use_recorded_inputs: bool,
     pub flags: RunFlags,
 }
 
@@ -192,7 +199,16 @@ impl Request {
             return Err(schema(&"serial is no serial"));
         }
         let flags = RunFlags { trial: flag("trial"), override_deprecated: flag("override_deprecated") };
-        Ok(Request { program, digest, binding, variant, inputs, serial, flags })
+        Ok(Request {
+            program,
+            digest,
+            binding,
+            variant,
+            inputs,
+            serial,
+            use_recorded_inputs: flag("use_recorded_inputs"),
+            flags,
+        })
     }
 }
 
@@ -246,6 +262,39 @@ pub fn version_of(record: &RunRecord) -> (CValue, CValue) {
     (CValue::Str(record.program_digest().as_str().to_owned()), version)
 }
 
+/// Longest name of a file or folder that common file systems take.
+const MAX_NAME_BYTES: usize = 255;
+
+/// The manifest as the preparations of one call read it: a batch prepares many runs.
+#[derive(Default)]
+pub struct Known(std::cell::OnceCell<Manifest>);
+
+impl Known {
+    fn manifest(&self, project: &dyn RunProject) -> Result<&Manifest, BusError> {
+        if self.0.get().is_none() {
+            let bytes = &project.manifest().export().bytes;
+            let read = Manifest::from_json(bytes).map_err(|e| invariant(&e.to_string()))?;
+            // Set just now or by nobody.
+            let _ = self.0.set(read);
+        }
+        self.0.get().ok_or_else(|| invariant("the manifest was not kept"))
+    }
+}
+
+/// The files of the recording that a run would read and nobody named: a parameter with its default
+/// and a literal in a step, but no shared file and none that an earlier step of the run writes.
+fn recorded_inputs(p: &Program, manifest: &Manifest, elements: &Elements, bound: &Binding) -> Vec<String> {
+    let own =
+        |file: &String| elements.shared.contains(file) || elements.files.contains_key(file) || has_placeholder(file);
+    let unnamed = defaults(p).into_iter().filter(|(param, file)| !bound.contains_key(param) && !own(file));
+    let mut out: Vec<String> = unnamed.map(|(param, file)| format!("{param} ({file})")).collect();
+    let mut literals: Vec<String> = read_literals(p, manifest).into_iter().filter(|f| !own(f)).collect();
+    literals.sort_unstable();
+    literals.dedup();
+    out.extend(literals.into_iter().map(|file| format!("{file} (written into a step: lift it first)")));
+    out
+}
+
 /// Prepares `request` as run `run_id` against the program state `state` ([`prepare_run`]).
 pub fn plan(
     project: &dyn RunProject,
@@ -253,6 +302,7 @@ pub fn plan(
     principal: &Principal,
     request: &Request,
     run_id: Uuid7,
+    known: &Known,
 ) -> Result<RunPlan, BusError> {
     let digest = request.version(state).ok_or_else(|| {
         let what = format!("program_not_found: {} has no released version", request.program);
@@ -263,20 +313,21 @@ pub fn plan(
         Some(p) => ProgramRef::Draft(p),
         None => ProgramRef::Identified { program_id: request.program, digest },
     };
+    let parsed = match (draft, bytes_of(state, request.program, &digest)) {
+        (Some(p), _) => p.clone(),
+        (None, Some(b)) => fid_program::Program::parse(b).map_err(|e| invariant(e.code()))?,
+        (None, None) => return Err(from_run(&RunError::ProgramNotFound)),
+    };
+    let elements = Elements::read(&parsed.meta).map_err(|e| schema(&e))?;
     let binding = match &request.variant {
         Some(v) => BindingSource::Variant(v.clone()),
         None => {
-            let defaults = match draft {
-                Some(p) => defaults(p),
-                None => bytes_of(state, request.program, &digest)
-                    .and_then(|b| fid_program::Program::parse(b).ok())
-                    .map(|p| defaults(&p))
-                    .unwrap_or_default(),
-            };
-            // A file named apart is bound, unless it is only the parameter's default spelled out.
+            let defaults = defaults(&parsed);
+            // A file named apart is bound, unless it is only a default that this run may read unnamed.
             let mut binding = request.binding.clone();
             for (param, handle) in &request.inputs {
-                if defaults.get(param) != Some(handle) {
+                let unnamed = request.use_recorded_inputs || elements.shared.contains(handle);
+                if !unnamed || defaults.get(param) != Some(handle) {
                     binding.entry(param.clone()).or_insert_with(|| BoundValue::Text(handle.clone()));
                 }
             }
@@ -291,21 +342,30 @@ pub fn plan(
         inputs: &Files(project),
         run_ids: &mut ids,
     };
-    // Reading the manifest again is slow, and a batch comes here for every row.
-    let named = |p: &fid_program::Program| {
-        p.to_canonical().is_ok_and(|b| b.windows(SERIAL.len()).any(|w| w == SERIAL.as_bytes()))
-    };
-    let parsed = match (draft, bytes_of(state, request.program, &digest)) {
-        (Some(p), _) => Some(p.clone()),
-        (None, bytes) => bytes.and_then(|b| fid_program::Program::parse(b).ok()),
-    };
     let mut plan = prepare_run(&mut ctx, program, binding, principal, request.flags).map_err(|e| from_run(&e))?;
-    if request.serial.is_none() && parsed.as_ref().is_some_and(named) {
-        let known = Manifest::from_json(&manifest.export().bytes).map_err(|e| invariant(&e.to_string()))?;
-        if parsed.is_some_and(|p| wants_serial(&p, &known)) {
-            return Err(schema(&"serial_missing: the program writes a file named by the serial, so a run needs one"));
+    let manifest = known.manifest(project)?;
+    if !request.use_recorded_inputs {
+        let recorded = recorded_inputs(&parsed, manifest, &elements, plan.record.binding());
+        if !recorded.is_empty() {
+            let what = recorded.join(", ");
+            let text = format!("recorded_input: name this run's file for {what}, or set use_recorded_inputs");
+            return Err(schema(&text));
         }
     }
+    if request.serial.is_none() && wants_serial(&parsed, manifest) {
+        return Err(schema(&"serial_missing: the program writes a file named by the serial, so a run needs one"));
+    }
+    for (command, param, file) in written(&parsed, manifest) {
+        let Some(file) = resolve(&file, &run_id.to_string(), request.serial.as_deref()) else { continue };
+        let long = file.split('/').any(|name| name.len() > MAX_NAME_BYTES);
+        let usable = if long { Err("a name has more than 255 bytes".into()) } else { Ok(()) };
+        let def = manifest.commands.get(&command).ok_or_else(|| invariant("the command is gone"))?;
+        usable.and_then(|()| project.check_output(principal, def, &param, &file)).map_err(|why| {
+            let what = Detail::new(&format!("output_unusable: {file}: {why}"));
+            BusError::Precondition(PreconditionReason::False, what)
+        })?;
+    }
+    plan.record.use_recorded_inputs = request.use_recorded_inputs;
     plan.record.serial.clone_from(&request.serial);
     if request.variant.is_some() && !request.binding.is_empty() && *plan.record.binding() != request.binding {
         return Err(schema(&"binding_invalid: give a variant or a binding, not two different ones"));
@@ -326,7 +386,7 @@ pub fn bytes_of<'a>(state: &'a ProgramState, id: Uuid7, digest: &Digest) -> Opti
 }
 
 /// The default file of every data-handle parameter that has one.
-fn defaults(p: &fid_program::Program) -> BTreeMap<String, String> {
+fn defaults(p: &Program) -> BTreeMap<String, String> {
     let get = |d: &fid_program::Opaque, k: &str| text(d.get(k)).map(str::to_owned);
     let files = p.params.iter().filter(|d| get(d, "type").as_deref() == Some("data_handle"));
     files.filter_map(|d| Some((get(d, "name")?, get(d, "default")?))).collect()
@@ -406,7 +466,7 @@ impl Start {
         };
         let request = Request::read(params)?;
         let state = state_at(project, view)?;
-        let record = plan(project, &state, ctx.principal(), &request, run_id)?.record;
+        let record = plan(project, &state, ctx.principal(), &request, run_id, &Known::default())?.record;
         let record = if own.is_some() { record.with_branch(branch) } else { record };
         let event = run_started(&record)?;
         let stage = project.open_stage(view, &record, &kept_by(&state, &record)?)?;
@@ -424,7 +484,7 @@ impl Start {
             ("program_digest".to_owned(), digest),
             ("program_version".to_owned(), version),
             ("run_id".to_owned(), CValue::Str(run_id.to_string())),
-            ("stage".to_owned(), CValue::Str(run_stage(run_id))),
+            ("stage".to_owned(), CValue::Str(run_stage(project.namespace(), run_id))),
         ]);
         Ok(HandlerOutcome::with_result(vec![event, stage], Some(CValue::Obj(result))))
     }

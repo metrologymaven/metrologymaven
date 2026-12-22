@@ -19,6 +19,7 @@ use crate::bus::{detail, invariant, schema, stored, Call, Draft, Reply};
 use crate::draft::{text_of, WrittenStep};
 use fid_bus::error::{BusError, InternalReason, NotFoundReason, PreconditionReason, ValidationReason};
 use fid_canon::CValue;
+use fid_program::edit::changes::{changes, Change, MAX_CHANGES};
 use fid_program::edit::views::{command_view, page, summary_view, Block, Facts, Row, Tag};
 use fid_program::edit::{self, EditError, Edited, Position, Wrapper};
 use fid_program::{Program, Step, StepKind, Uuid7};
@@ -95,7 +96,7 @@ pub(crate) fn rows() -> [Draft; 8] {
             description: "Shows the open draft of a program, else its newest version, as one row per step or as a summary of blocks of steps, with diagnostics and with who wrote what nobody has adopted. At most 500 items a page.",
             params: r#""cursor":{"type":"string","minLength":1,"maxLength":128},"program":ID,"view":{"enum":["command","summary"],"default":"command"}"#,
             required: r#""program""#,
-            result: r#""items":{"type":"array","maxItems":500,"items":{"type":"object"}},"next":{"type":["string","null"]},"program_digest":DIGEST,"program_id":ID,"provenance":{"type":["object","null"],"description":"Who wrote the program's header and step order, while nobody has adopted them."},"state":{"enum":["draft","registered","released","deprecated"]},"view":{"enum":["command","summary"]}"#,
+            result: r#""items":{"type":"array","maxItems":500,"items":{"type":"object"}},"next":{"type":["string","null"]},"program_digest":DIGEST,"program_id":ID,"provenance":{"type":["object","null"],"description":"Who wrote the program's header and step order, while nobody has adopted them."},"unadopted":{"type":"object","additionalProperties":false,"required":["changes","changes_total","steps","steps_total"],"properties":{"changes":{"type":"array","maxItems":500,"items":{"type":"object"},"description":"What the header and the step order have that no person wrote or adopted, against the last state a person did."},"changes_total":{"type":"integer","minimum":0},"steps":{"type":"array","maxItems":500,"items":ID,"description":"The steps nobody has adopted."},"steps_total":{"type":"integer","minimum":0}}},"state":{"enum":["draft","registered","released","deprecated"]},"view":{"enum":["command","summary"]}"#,
             fs_effect: "none",
             web_note: "",
             writes: false,
@@ -302,12 +303,27 @@ fn run_show(c: &Call<'_>) -> Reply {
             detail(&"bad_cursor: not a cursor of this view of the program"),
         )
     })?;
+    let changed = if unadopted.contains_key(&id) { changes(state.vouched(&id), &program) } else { Vec::new() };
+    let steps: Vec<CValue> = program
+        .step_ids()
+        .into_iter()
+        .filter(|s| unadopted.contains_key(s))
+        .map(|s| CValue::Str(s.to_string()))
+        .collect();
+    let count = |n: usize| CValue::Num(n as f64);
+    let review = crate::draft::obj([
+        ("changes_total", count(changed.len())),
+        ("changes", CValue::Arr(changed.iter().take(MAX_CHANGES).map(Change::to_value).collect())),
+        ("steps_total", count(steps.len())),
+        ("steps", CValue::Arr(steps.into_iter().take(MAX_CHANGES).collect())),
+    ]);
     let result = crate::draft::obj([
         ("items", CValue::Arr(items.into_iter().take(end).skip(start).collect())),
         ("next", next.map_or(CValue::Null, CValue::Str)),
         ("program_digest", CValue::Str(digest.to_owned())),
         ("program_id", CValue::Str(id.to_string())),
         ("provenance", unadopted.get(&id).map_or(CValue::Null, Tag::to_value)),
+        ("unadopted", review),
         ("state", CValue::Str(life.as_str().to_owned())),
         ("view", CValue::Str(view.to_owned())),
     ]);

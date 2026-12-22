@@ -236,6 +236,16 @@ impl RunProject for Host {
             .map_err(|e| format!("{e} ({param})"))
     }
 
+    fn check_output(&self, principal: &Principal, def: &CommandDef, param: &str, handle: &str) -> Result<(), String> {
+        fs::resolve(principal, def, param, handle, &self.roots)
+            .map(|_| ())
+            .map_err(|e| e.detail().as_untrusted_str().to_owned())
+    }
+
+    fn namespace(&self) -> Uuid {
+        self.namespace
+    }
+
     fn open_stage(
         &self,
         view: &dyn StateView,

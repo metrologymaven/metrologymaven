@@ -50,6 +50,7 @@ pub struct ProgramState {
     drafts: BTreeMap<Uuid7, Program>,
     scripts: BTreeMap<ScriptId, ScriptBundle>,
     recording: Option<Recording>,
+    vouched: BTreeMap<Uuid7, Program>,
 }
 
 impl Drafts for ProgramState {
@@ -140,7 +141,11 @@ impl ProgramState {
                 return Err(refuse(meta, "an adoption is a person's"));
             }
             let ProgramState { drafts, provenance, .. } = self;
-            return adopt::reapply(provenance, &InMap(drafts), &e, meta.seq).map_err(|e| refuse(meta, e));
+            adopt::reapply(provenance, &InMap(drafts), &e, meta.seq).map_err(|e| refuse(meta, e))?;
+            if let AdoptEvent::Steps { program, .. } = &e {
+                self.vouch(*program);
+            }
+            return Ok(());
         }
         let e = LifeEvent::from_canonical_bytes(&bytes).map_err(|e| refuse(meta, e.0))?;
         if e.command() != kind || e.branch != meta.branch || !life::replay::may_commit(meta.kind, &e) {
@@ -208,7 +213,22 @@ impl ProgramState {
             self.provenance.record_author(Target::Step { program: id, step: w.step }, content, author, meta.seq);
         }
         self.drafts.insert(id, d.program);
+        self.vouch(id);
         Ok(())
+    }
+
+    /// Keeps the draft of `id` as the last one whose header a person wrote or adopted, if it is.
+    fn vouch(&mut self, id: Uuid7) {
+        let Some(p) = self.drafts.get(&id) else { return };
+        let header = step_contents(p).and_then(|c| c.get(&id).copied());
+        if header.is_some_and(|h| !self.provenance.is_unadopted(&Target::Step { program: id, step: id }, &h)) {
+            self.vouched.insert(id, p.clone());
+        }
+    }
+
+    /// The last state of program `id` whose header a person wrote or adopted.
+    pub fn vouched(&self, id: &Uuid7) -> Option<&Program> {
+        self.vouched.get(id)
     }
 
     /// Lifecycle states and frozen versions.

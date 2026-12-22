@@ -165,6 +165,7 @@ fn go(program: &Program, bus: &Bus, host: &mut Host, gates: Vec<Box<dyn StepGate
         catalogue: Arc::new(Catalogue::from_json(&read("fixtures/program/types/catalogue.json")).unwrap()),
         gates,
         cancel,
+        stage: "0190eeee-0000-5000-8000-000000000001".into(),
         host,
     };
     let out = execute_run(&plan, &target, ctx).unwrap();

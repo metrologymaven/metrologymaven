@@ -7,6 +7,7 @@
 //! An edit works on the program's stored JSON form and ends in [`Program::parse`], so whatever it
 //! returns is a valid stored program and `AUTO.PROG.FMT` is the only judge of that.
 
+pub mod changes;
 pub mod ops;
 pub mod refactor;
 pub mod views;

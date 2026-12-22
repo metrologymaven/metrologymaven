@@ -41,7 +41,7 @@ use super::branch::{finalise, ExecError, FinalOutcome, RunBus, RunTarget};
 use super::retarget::{GateDecision, RetargetGuard, StepGate, StepInfo, StepKey, StepResult};
 use crate::play::answer::OperatorStep;
 use crate::prepare::RunPlan;
-use crate::record::{run_stage, RunRecord};
+use crate::record::RunRecord;
 use fid_bus::error::BusError;
 use fid_bus::handler::{CancelToken, Event};
 use fid_bus::principal::PrincipalKind;
@@ -56,7 +56,7 @@ use fid_program::interp::{
     Stop,
 };
 use fid_program::output::resolve;
-use fid_program::refs::{asked_names, given_name, is_file, naming, writes_elsewhere, Name, BAD_LINKS, FOREIGN_ELEMENT};
+use fid_program::refs::{asked_names, elsewhere, given_name, is_file, naming, Name, BAD_LINKS, FOREIGN_ELEMENT};
 use fid_program::stage::{is_stage_arg, unbound, Given, RecordedStage, ACTIVE, NOT_STAGE_BOUND, STAGE_READ_ONLY};
 use fid_program::{Program, Uuid7};
 use fid_registry::{CommandDef, CommandRef, Manifest};
@@ -113,6 +113,8 @@ pub struct RunCtx<'a> {
     /// The host's gates, after the re-target guard.
     pub gates: Vec<Box<dyn StepGate>>,
     pub cancel: CancelToken,
+    /// The ID of the run's stage ([`crate::run_stage`]).
+    pub stage: String,
     pub host: &'a mut dyn RunHost,
 }
 
@@ -212,15 +214,15 @@ impl OwnStage {
         }
         let mut out = args.clone();
         for (name, v) in &mut out {
-            if writes_elsewhere(command, name, v, self.recorded.as_ref())
-                && !matches!(v, CValue::Str(s) if *s == self.id)
-            {
-                return Err((STAGE_READ_ONLY, format!("{command} may write into the run's own stage only")));
-            }
+            let mine = matches!(v, CValue::Str(s) if *s == self.id);
+            let elsewhere = elsewhere(command, name, v, self.recorded.as_ref()).filter(|_| !mine);
             let CValue::Str(s) = v else { continue };
             // A caller who names a stage means that one, and a run reads only what is shared.
             if is_stage_arg(name) && *s != ACTIVE && self.given.contains(s) {
                 return Err((FOREIGN_ELEMENT, format!("{s:?} is a stage the program does not share")));
+            }
+            if let Some(code) = elsewhere {
+                return Err((code, format!("{command} works in the run's own stage only")));
             }
             let recorded = is_stage_arg(name) && self.recorded.as_ref().is_some_and(|r| r.is(s));
             if recorded || (name == "stage" && *s == ACTIVE) {
@@ -267,10 +269,15 @@ fn named(v: &CValue) -> impl Iterator<Item = String> {
 }
 
 impl Own {
-    fn new(program: &Program, record: &RunRecord, before: &BTreeSet<String>) -> Result<Own, &'static str> {
+    fn new(
+        program: &Program,
+        record: &RunRecord,
+        stage: &String,
+        before: &BTreeSet<String>,
+    ) -> Result<Own, &'static str> {
         let elements = Elements::read(&program.meta)?;
         let mut own = Own {
-            allowed: elements.shared.iter().chain([&run_stage(record.run_id())]).map(|i| digits(i)).collect(),
+            allowed: elements.shared.iter().chain([stage]).map(|i| digits(i)).collect(),
             before: before.iter().map(|i| digits(i)).collect(),
             links: elements.by_step(),
             given: elements.shared,
@@ -376,7 +383,7 @@ impl StepBus for TargetBus<'_> {
                 StepReply::Failed { code: "internal".into(), detail: message("a step was only tried out") }
             }
             Err(ExecError::Bus(e)) => {
-                let detail = with_advice(e.to_value(), taken_name(step.command.name(), args, &e));
+                let detail = with_advice(e.to_value(), advice(step.command.name(), args, &e));
                 StepReply::Failed { code: bus_code(&e), detail }
             }
             Err(e) => StepReply::Failed { code: e.code().to_owned(), detail: message(&e.to_string()) },
@@ -384,21 +391,35 @@ impl StepBus for TargetBus<'_> {
     }
 }
 
-/// The name of a layer, group or frame that the step would give and the project has already. A run
-/// starts from the working branch, so what the recording made there is in the way.
-fn taken_name(command: &str, args: &BTreeMap<String, CValue>, e: &BusError) -> Option<String> {
+/// What a person can do about a refusal whose code says little to them.
+fn advice(command: &str, args: &BTreeMap<String, CValue>, e: &BusError) -> Option<String> {
     let said = e.detail().as_untrusted_str();
-    let taken = ["name_taken", "frame_name_exists"].iter().any(|code| said.contains(code));
-    args.iter().find_map(|(k, v)| given_name(command, k, v)).filter(|_| taken).map(|n| n.1)
+    let says = |code: &str| said.contains(code);
+    if says("name_taken") || says("frame_name_exists") {
+        // A run starts from the working branch, so what the recording made there is in the way.
+        let name = args.iter().find_map(|(k, v)| given_name(command, k, v))?.1;
+        return Some(format!(
+            "the project already has a layer, group or frame named {name:?}: rename that one, or give the step another name"
+        ));
+    }
+    if says("nonrectangular_stages") {
+        return Some(
+            "this run has no results of its own to export, or not the same characteristics for every part: \
+             a step before the export has to measure or import the results of this part"
+                .to_owned(),
+        );
+    }
+    says("duplicate_stage_result").then(|| {
+        "two steps of this run brought a result for the same characteristic: \
+         leave one of them out, or export after each in a program of its own"
+            .to_owned()
+    })
 }
 
-/// `detail` with what to do about a taken name.
-fn with_advice(detail: CValue, taken: Option<String>) -> CValue {
-    match (detail, taken) {
-        (CValue::Obj(mut o), Some(name)) => {
-            let advice = format!(
-                "the project already has a layer, group or frame named {name:?}: rename that one, or give the step another name"
-            );
+/// `detail` with the advice.
+fn with_advice(detail: CValue, advice: Option<String>) -> CValue {
+    match (detail, advice) {
+        (CValue::Obj(mut o), Some(advice)) => {
             o.insert("advice".to_owned(), CValue::Str(advice));
             CValue::Obj(o)
         }
@@ -413,7 +434,8 @@ fn bus_code(e: &BusError) -> String {
 
 /// Runs `plan` on `target` to its end and writes the outcome (module docs).
 pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Result<RunOutcome, ExecError> {
-    let RunCtx { bus, program, manifest, manifest_digest, catalogue, gates: extra, cancel, host } = ctx;
+    let RunCtx { bus, program, manifest, manifest_digest, catalogue, gates: extra, cancel, stage: stage_id, host } =
+        ctx;
     let mut chain: Vec<Box<dyn StepGate>> = vec![Box::new(RetargetGuard::from_plan(plan))];
     chain.extend(extra);
     let gates: Gates = Rc::new(RefCell::new(chain));
@@ -432,9 +454,9 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
         given.retain(|t| !e.shared.contains(t));
     }
     let elements = match bus.known_identities() {
-        Ok(before) => Program::parse(program)
-            .map_err(|e| (e.code().to_owned(), CValue::Null))
-            .and_then(|p| Own::new(&p, &plan.record, &before).map_err(|e| (BAD_LINKS.to_owned(), message(e)))),
+        Ok(before) => Program::parse(program).map_err(|e| (e.code().to_owned(), CValue::Null)).and_then(|p| {
+            Own::new(&p, &plan.record, &stage_id, &before).map_err(|e| (BAD_LINKS.to_owned(), message(e)))
+        }),
         Err(e) => Err((bus_code(&e), e.to_value())),
     };
     let not_started = |error| {
@@ -458,7 +480,7 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
         recorded_inputs: None,
     });
     let stage = OwnStage {
-        id: run_stage(target.run_id()),
+        id: stage_id,
         recorded,
         run: target.run_id().to_string(),
         serial: plan.record.serial().map(str::to_owned),
