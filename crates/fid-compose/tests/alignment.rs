@@ -871,6 +871,15 @@ fn a_comparison_is_made_in_the_active_alignment() {
         done(&base, "align.delete_alignment@1", &[("alignment", s(&quick)), ("mode", s("cascade"))]);
         says(&["compare", "surface-bin", "--field", &field(&rough), "--bands", "0,0.00001"], "field_not_found");
 
+        // A comparison in a frame that was taken from the alignment, and in one below that frame.
+        let frame =
+            |argv: &[&str]| text_at(&ran(&base, &[&["align", "create-frame"][..], argv].concat()), &["id"]).unwrap();
+        let snap = frame(&["--name", "snap", "--mode", "from_alignment", "--source", &id]);
+        let below = frame(&["--name", "below", "--mode", "nested", "--parent-frame", &snap]);
+        let in_frames = [&snap, &below].map(|f| field(&ran(&base, &[&compare[..], &["--alignment", f]].concat())));
+        let states = || in_frames.each_ref().map(|f| text_at(&bins(f), &["alignment_state"]).unwrap());
+        assert_eq!(states(), ["current", "current"]);
+
         // The alignment moves below another one. It is outdated, and an earlier comparison in it does not
         // make it usable; the earlier result itself stays.
         let matrix = "1,0,0,5,0,1,0,0,0,0,1,0,0,0,0,1";
@@ -890,6 +899,8 @@ fn a_comparison_is_made_in_the_active_alignment() {
         says(&[&compare[..], &["--alignment", &id]].concat(), "alignment_not_usable");
         assert_eq!(hits(&aligned), points.len() as f64);
         assert_eq!(at(&bins(&field(&aligned)), &["alignment_state"]), &s("outdated"));
+        // The frames say the same of what was compared in them, as they refuse any new comparison.
+        assert_eq!(states(), ["outdated", "outdated"]);
         // A frame that hangs on it is no way round, neither below it nor taken from it.
         for how in [["--mode", "nested", "--parent-alignment"], ["--mode", "from_alignment", "--source"]] {
             let frame = ran(&base, &[&["align", "create-frame", "--name", how[1]][..], &how, &[&id]].concat());
@@ -908,6 +919,7 @@ fn a_comparison_is_made_in_the_active_alignment() {
         // Deleted, it is not found, though the journal still has comparisons in it.
         done(&base, "align.delete_alignment@1", &[("alignment", s(&id)), ("mode", s("cascade"))]);
         says(&[&compare[..], &["--alignment", &id]].concat(), "not_found");
+        assert_eq!(states(), ["outdated", "outdated"], "also when the alignment is gone");
         close();
         std::fs::remove_dir_all(base).unwrap();
     }

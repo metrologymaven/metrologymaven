@@ -10,6 +10,7 @@ use crate::{
     AlignmentStatus, ElementRef,
 };
 use fid_canon::CValue as V;
+use fid_dep::ElementState;
 use fid_geo_frame::FrameTree;
 use fid_uuid::Uuid;
 
@@ -52,6 +53,19 @@ impl Workspace {
         let mut out = self.marks(key);
         out.insert("warnings".into(), V::Arr(warnings.into_iter().filter(|w| w.0).map(|w| text(w.1)).collect()));
         out
+    }
+
+    /// What has become of the place that `result` was evaluated in: `current` or `outdated`. This is the one
+    /// answer for every read. A frame that was taken from an alignment does not depend on it in the project, so
+    /// the state of the result alone does not tell when that alignment stops to hold.
+    pub fn place_state(&self, result: Uuid) -> Option<&'static str> {
+        let state = self.states.get(&result)?;
+        let holds = |on: &Uuid| match self.model.get(on) {
+            Some(a) => a.status() == AlignmentStatus::Ok,
+            None => self.frame(*on).is_none() || self.frame_doubt(*on).status.is_none(),
+        };
+        let all = self.edges.inputs_of(&result).into_iter().flatten().all(holds);
+        Some(if all && state == ElementState::Current { "current" } else { "outdated" })
     }
 
     /// The named frames by ID, `align.list_frames@1`.
