@@ -99,6 +99,23 @@ pub fn export_command() -> Result<export::ExportCommand<Codec>> {
 fn bad(reason: &'static str) -> IoError {
     IoError::Malformed { at: Position::byte(0), reason }
 }
+/// The unit that a document names, by its symbol or its English name.
+fn length_unit(name: &str) -> Option<LengthUnit> {
+    if let Some(unit) = LengthUnit::ALL.into_iter().find(|u| u.symbol() == name) {
+        return Some(unit);
+    }
+    let name = name.to_lowercase().replace("metre", "meter");
+    Some(match name.strip_suffix('s').unwrap_or(&name) {
+        "meter" => LengthUnit::M,
+        "centimeter" => LengthUnit::Cm,
+        "millimeter" => LengthUnit::Mm,
+        "micrometer" | "micron" | "\u{b5}m" | "\u{3bc}m" => LengthUnit::Um,
+        "nanometer" => LengthUnit::Nm,
+        "inch" | "inche" => LengthUnit::In,
+        "foot" | "feet" => LengthUnit::Ft,
+        _ => return None,
+    })
+}
 impl import::Reader for Codec {
     fn format(&self) -> &FormatId {
         &self.format
@@ -138,8 +155,11 @@ impl import::Reader for Codec {
         let primary = ["FileUnits", "PrimaryUnits", "LinearUnit", "UnitName"]
             .into_iter()
             .try_fold(&batch.model.root, |parent, name| parent.children.iter().find(|n| n.name == name));
-        let unit = primary.and_then(|node| LengthUnit::ALL.into_iter().find(|u| u.symbol() == node.text));
-        if let Some(unit) = unit {
+        if let Some(name) = primary.map(|node| node.text.trim()).filter(|name| !name.is_empty()) {
+            let Some(unit) = length_unit(name) else {
+                let known = "a document in mm, cm, m, um, nm, in, ft or thou can be imported";
+                return Err(sink.reject("qif_unit_unknown", None, [format!("{name:?} as its length unit: {known}")]));
+            };
             sink.declare_unit(unit)
         }
         let payload = digest::qif_canonical_bytes(&batch.model).map_err(|e| bad(e.code))?;

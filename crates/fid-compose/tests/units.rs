@@ -242,3 +242,28 @@ fn a_dfq_unit_after_its_value_counts() {
     let twice = import(&lab, &format!("{text}K2142/1 mm\n"));
     assert!(lab.refused("import.results_aqdef@1", &twice).contains("line 8"));
 }
+
+/// A QIF document states its unit by a name. One that is not `mm` letter for letter is no missing one.
+#[test]
+fn a_qif_document_keeps_the_unit_that_it_states() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/qif/json/cmd/ok.json");
+    let document = fs::read_to_string(path).unwrap();
+    let import = |name: &str, unit: Option<&str>| {
+        let lab = Lab::new("units-qif");
+        let text = document.replace(r#""UnitName":"mm""#, &format!(r#""UnitName":"{name}""#));
+        fs::write(lab.0.join("in/d.json"), text).unwrap();
+        let unit = unit.map(|u| ("unit", s(u)));
+        let params: Vec<_> = [("source", s("root:src/d.json"))].into_iter().chain(unit).collect();
+        lab.call("import.qif_json@1", &params).error.map(|e| e.message)
+    };
+    for (name, unit) in [("mm", None), ("millimeter", None), ("Inch", None), ("inch", Some("in"))] {
+        assert_eq!(import(name, unit), None, "{name}");
+    }
+    for name in ["inch", "in", "INCHES"] {
+        assert!(import(name, Some("mm")).unwrap().contains("unit_conflict"), "{name}");
+    }
+    for unit in [None, Some("mm")] {
+        let why = import("cubit", unit).unwrap();
+        assert!(why.contains("qif_unit_unknown") && why.contains("cubit"), "{why}");
+    }
+}
