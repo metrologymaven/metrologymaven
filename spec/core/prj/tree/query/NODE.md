@@ -71,7 +71,7 @@ The read side of the element tree that every surface and the element explorer us
 
 ## Open questions
 
-- None.
+- Build: both results have the optional `source_file`, the name of the file that an element was imported from (untrusted text, never with its folder). It comes from the provenance marker in the element's metadata, which imports write (IO.REG.ENV.IMPORT), and is absent for other elements and for those of older projects.
 
 ## Children
 
