@@ -19,6 +19,8 @@ $place = Join-Path $env:SystemDrive 'mm-page-user'
 $shared = Join-Path $env:SystemDrive 'Measuring room'
 foreach ($path in $place, $shared) { if (Test-Path $path) { throw "page-user.ps1: $path is there already" } }
 New-Item -ItemType Directory $place | Out-Null
+# For what that person says; the folders for measuring get no rights here.
+& icacls $place /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
 Copy-Item (Join-Path $Programs 'fid.exe'), (Join-Path $Programs 'fid-xtask.exe') $place
 Copy-Item (Join-Path $PSScriptRoot '..\..\docs\cli\first-report.md') $place
 $xtask = Join-Path $place 'fid-xtask.exe'
@@ -34,23 +36,26 @@ $credential = [Management.Automation.PSCredential]::new("$env:COMPUTERNAME\$user
 # Runs PowerShell text as that person, and gives what it said.
 function Invoke-AsPerson([string]$Text) {
     $script = Join-Path $place 'run.ps1'
-    $log = Join-Path $env:SystemDrive "mm-page-user\said-$([Guid]::NewGuid()).txt"
-    # The variables of whoever starts it can come along, and would lead into the wrong profile.
+    $log = Join-Path $place "said-$([Guid]::NewGuid()).txt"
+    # A process of another account inherits the folders of whoever started it.
     $start = @"
 `$ErrorActionPreference = 'Stop'
-`$home1 = [Environment]::GetFolderPath('UserProfile')
-`$env:USERPROFILE = `$home1
-`$env:APPDATA = [Environment]::GetFolderPath('ApplicationData')
-`$env:LOCALAPPDATA = [Environment]::GetFolderPath('LocalApplicationData')
+`$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+`$env:USERPROFILE = (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\`$sid").ProfileImagePath
+`$env:LOCALAPPDATA = Join-Path `$env:USERPROFILE 'AppData\Local'
+`$env:APPDATA = Join-Path `$env:USERPROFILE 'AppData\Roaming'
 `$env:TEMP = `$env:TMP = Join-Path `$env:LOCALAPPDATA 'Temp'
+New-Item -ItemType Directory -Force `$env:TEMP | Out-Null
 `$env:PATH = '$place;' + `$env:PATH
+`$ErrorActionPreference = 'Continue'
 "@
-    Set-Content $script "$start`n`$ErrorActionPreference = 'Continue'`n& {`n$Text`n} *>&1 | Out-File -Encoding utf8 '$log'`nexit `$LASTEXITCODE"
+    Set-Content $script "$start`n& {`n$Text`n} *>&1 | Out-File -Encoding utf8 '$log'`nexit `$LASTEXITCODE"
     $p = Start-Process powershell.exe -Credential $credential -LoadUserProfile -WorkingDirectory $place -PassThru `
-        -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script
+        -RedirectStandardOutput "$log.out" -RedirectStandardError "$log.err" `
+        -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script
     $null = $p.Handle
     if (-not $p.WaitForExit(600000)) { $p.Kill(); throw 'page-user.ps1: no end within ten minutes' }
-    $said = if (Test-Path $log) { Get-Content -Raw $log } else { '(nothing)' }
+    $said = $log, "$log.out", "$log.err" | Where-Object { Test-Path $_ } | ForEach-Object { Get-Content -Raw $_ }
     @{ Code = $p.ExitCode; Text = "$said".Trim() }
 }
 function Set-Folder([string]$Folder) {
@@ -60,7 +65,7 @@ function Set-Folder([string]$Folder) {
 }
 
 try {
-    $who = Invoke-AsPerson 'whoami; whoami /groups; "profile: $home1"; cmd /c exit 0'
+    $who = Invoke-AsPerson 'whoami; whoami /groups; "profile: $env:USERPROFILE"; cmd /c exit 0'
     $who.Text
     if ($who.Code -ne 0 -or $who.Text -notmatch 'mm ordinary') { throw "page-user.ps1: not that person: $($who.Code)" }
     if ($who.Text -match 'S-1-5-32-544') { throw 'page-user.ps1: that person is an administrator' }
@@ -68,6 +73,7 @@ try {
     $own = Join-Path $Matches[1] 'metrology'
 
     New-Item -ItemType Directory $shared, "$shared\projects", "$shared\incoming" | Out-Null
+    & icacls $shared
     foreach ($folder in $shared, $own) {
         Set-Folder $folder
         "== $folder"
