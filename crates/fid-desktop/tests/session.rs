@@ -1439,7 +1439,9 @@ fn results_say_what_was_decided_why_and_what_next() {
     assert!(at(&lines, "0.1 mm").is_some() && at(&lines, note).is_some(), "{lines:?}");
     assert!(lines.iter().all(|l| !l.contains("In tolerance")), "{lines:?}");
     // Codes come as sentences.
-    for (code, words) in [("not_decided_yet", "Nobody has decided"), ("only_proposed_by_agent", "An agent has only")] {
+    for (code, words) in
+        [("not_decided_yet", "Nobody has decided"), ("only_proposed_by_agent", "A decision is only proposed")]
+    {
         let more =
             [("decision", s("NOT_EVALUATED")), ("reason", s(code)), ("marks", V::Arr(vec![s("decided_before")]))];
         let row = obj(&cells.iter().map(|(k, v)| (*k, s(v))).chain(more).collect::<Vec<_>>());

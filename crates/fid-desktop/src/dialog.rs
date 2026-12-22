@@ -129,6 +129,9 @@ impl Dialogs {
         let writing = writes.map(|c| c.command_id.clone()).collect();
         let scope = PaletteScope::for_namespaces(names).with_include_cli(true);
         let index = PaletteIndex::from_manifest_bytes(manifest, &scope).map_err(|e| shell(&e))?;
+        let offered = index.commands().iter().filter(|c| !crate::guide::WITHHELD.contains(&c.command.name()));
+        let offered = offered.cloned().collect();
+        let index = PaletteIndex::from_commands(index.manifest_digest(), offered, &scope).map_err(|e| shell(&e))?;
         Ok(Self {
             palette: Arc::new(Mutex::new(CommandPalette::new(index, RecencyList::new()))),
             form: Arc::default(),

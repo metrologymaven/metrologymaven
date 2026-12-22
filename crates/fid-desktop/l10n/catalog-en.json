@@ -168,7 +168,7 @@
     "desktop.findings.reason": "Why: {reason}",
     "desktop.findings.reason_before": "The project said about that decision: {reason}",
     "desktop.findings.reason_not_decided": "Nobody has decided about it yet.",
-    "desktop.findings.reason_only_proposed": "An agent has only proposed a decision; a person must decide.",
+    "desktop.findings.reason_only_proposed": "A decision is only proposed so far. It counts once it is accepted.",
     "desktop.findings.size_from": "Size stated by: {from}",
     "desktop.findings.title": "Results",
     "desktop.findings.u": "uncertainty U {u}",

@@ -36,6 +36,10 @@ const NAMES: &[&str] = &[
     "view.show_proposal",
 ];
 
+/// Commands that the window does not offer at all, also not by their name, because their results are known to be
+/// wrong: the alignment on three planes puts the zero in another place. They go from here with the correction.
+pub(crate) const WITHHELD: &[&str] = &["align.run_321", "align.run_321_iterative"];
+
 const IMPORT: &[&str] = &["import.mesh_3mf", "import.mesh_stl", "import.cad_step", "import.results_csv"];
 const ALIGN: &[&str] = &["align.run_bestfit", "align.run_prealign", "align.run_pick_pairs"];
 const COMPARE: &[&str] = &["compare.surface_cad", "compare.surface_actual"];

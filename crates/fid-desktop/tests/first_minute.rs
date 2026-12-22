@@ -61,6 +61,8 @@ fn the_palette_shows_the_next_step_first_and_finds_few() {
         let (found, count) = listed(&mut session, query);
         assert!(found.iter().any(|c| c == first) && count <= most, "{query}: {count} {found:?}");
     }
+    // What is known to be wrong is not there, also not by its name.
+    assert!(!listed(&mut session, "align.run_321").0.iter().any(|c| c.contains("321")));
     // What is for developers is there for whoever knows its name.
     assert!(!listed(&mut session, "manifest").0.iter().any(|c| c.starts_with("registry.")));
     assert!(listed(&mut session, "registry.").0.contains(&"registry.list_commands@1".to_string()));
