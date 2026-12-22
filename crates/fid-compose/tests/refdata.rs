@@ -8,7 +8,7 @@ use fid_bus::policy::fs::Roots;
 use fid_bus_api::PortKind;
 use fid_canon::CValue;
 use fid_compose::{inspection, uncertainty, Composition, InProcessHost, ProjectRef};
-use fid_kci::{KernelCall, KernelError, KernelResult};
+use fid_kci::{AlgorithmTable, KernelCall, KernelError, KernelResult};
 use fid_rdl::selftest::{Builtin, ReleaseFiles, BUILTIN_RELEASE};
 use fid_store::OpenMode;
 use fid_surface::{Envelope, ErrorCode, Outcome};
@@ -33,7 +33,14 @@ fn toy(key: &str) -> Digest {
 
 impl RunningKernel for Released {
     fn evaluate(&self, call: &KernelCall) -> Result<KernelResult, KernelError> {
-        fid_kci::evaluate(&fid_kernel::table().unwrap().with_manifest_core_digest(toy("toy_core_digest")), call)
+        let mut out = None;
+        self.with_table(&mut |table| out = Some(fid_kci::evaluate(table, call)))?;
+        out.unwrap()
+    }
+
+    fn with_table(&self, run: &mut dyn FnMut(&AlgorithmTable)) -> Result<(), KernelError> {
+        run(&fid_kernel::table().unwrap().with_manifest_core_digest(toy("toy_core_digest")));
+        Ok(())
     }
 }
 

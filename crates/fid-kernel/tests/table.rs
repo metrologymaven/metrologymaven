@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use fid_kci::{parse_card, CardRegistry, InputArity, KernelAlgorithm};
 use fid_kernel::{fits::FITS, table};
+use fid_kunc::contrib::operators::Operator;
 
 /// Cards of `fid-fit` whose algorithm is not registered, and why.
 const NOT_REGISTERED: [(&str, &str); 16] = [
@@ -27,7 +28,21 @@ const NOT_REGISTERED: [(&str, &str); 16] = [
 ];
 
 /// Crates with spec cards of which none is registered yet: their inputs have no encoding.
-const CRATES_NOT_REGISTERED: [&str; 3] = ["fid-construct", "fid-kdec", "fid-kunc"];
+const CRATES_NOT_REGISTERED: [&str; 2] = ["fid-construct", "fid-kdec"];
+
+/// Cards of `fid-kunc` whose algorithm is not registered: they work on models and samples and not on values.
+const KUNC_NOT_REGISTERED: [&str; 10] = [
+    "unc.inst.arm_cov@1.0.0",
+    "unc.inst.opt_cov@1.0.0",
+    "unc.inst.sph_cov@1.0.0",
+    "unc.inst.weights@1.0.0",
+    "unc.prop.assess_nonlinearity@1.0.0",
+    "unc.prop.lpu@1.0.0",
+    "unc.prop.mcm_adapt@1.0.0",
+    "unc.prop.mcm_block@1.0.0",
+    "unc.prop.rank@1.0.0",
+    "unc.prop.validate_lpu@1.0.0",
+];
 
 fn crates() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
@@ -47,7 +62,7 @@ fn cards_in(dir: &Path) -> Vec<String> {
 #[test]
 fn every_algorithm_has_its_card() {
     let table = table().unwrap();
-    assert_eq!(table.ids().len(), FITS.len());
+    assert_eq!(table.ids().len(), FITS.len() + Operator::ALL.len());
     assert!(fid_kci::check(&table.ids(), &table.cards().ids()).is_clean());
     assert_eq!(table.manifest_core_digest(), None);
     for f in &FITS {
@@ -90,6 +105,18 @@ fn every_card_of_the_fits_is_accounted_for() {
     let mut named: Vec<&str> = NOT_REGISTERED.iter().map(|(id, _)| *id).collect();
     named.sort_unstable();
     assert_eq!(missing, named);
+    let all = fid_kunc::cards::CARDS.iter().map(|text| parse_card(text).unwrap().id);
+    let missing: Vec<String> = all.filter(|id| !registered.contains(id)).map(|id| id.to_string()).collect();
+    assert_eq!(missing, KUNC_NOT_REGISTERED);
+}
+
+#[test]
+fn the_operators_of_uncertainty_models() {
+    let table = table().unwrap();
+    for o in Operator::ALL {
+        let id = fid_kci::AlgorithmId::parse(o.id()).unwrap();
+        assert!(table.cards().get(&id).is_some() && table.ids().contains(&id), "{id}");
+    }
 }
 
 /// `fid-fit/src/cards.rs`, made from the card files.
@@ -113,23 +140,28 @@ fn cards_source(dir: &Path, names: &[String]) -> String {
     out + "];\n"
 }
 
-/// `fid_fit::cards` has every card file, in order.
-#[test]
-fn the_cards_are_those_on_disk() {
-    let dir = crates().join("fid-fit/cards");
+/// The compiled cards of a crate are every card file, in order.
+fn check_cards(krate: &str, compiled: &[&str]) {
+    let dir = crates().join(krate).join("cards");
     let on_disk = cards_in(&dir);
-    let (file, source) = (crates().join("fid-fit/src/cards.rs"), cards_source(&dir, &on_disk));
+    let (file, source) = (crates().join(krate).join("src/cards.rs"), cards_source(&dir, &on_disk));
     if std::env::var_os("KRN_MAN_ASM_WRITE").is_some() {
         std::fs::write(&file, &source).unwrap();
         return;
     }
-    assert!(std::fs::read_to_string(&file).unwrap() == source, "stale: see the head of fid-fit/src/cards.rs");
-    let cards: Vec<_> = fid_fit::cards::CARDS.iter().map(|t| parse_card(t).unwrap()).collect();
+    assert!(std::fs::read_to_string(&file).unwrap() == source, "stale: see the head of {krate}/src/cards.rs");
+    let cards: Vec<_> = compiled.iter().map(|t| parse_card(t).unwrap()).collect();
     assert_eq!(cards.iter().map(|c| format!("{}.toml", c.id)).collect::<Vec<_>>(), on_disk);
-    for (name, text) in on_disk.iter().zip(fid_fit::cards::CARDS) {
-        assert_eq!(std::fs::read_to_string(dir.join(name)).unwrap(), text, "{name}");
+    for (name, text) in on_disk.iter().zip(compiled) {
+        assert_eq!(std::fs::read_to_string(dir.join(name)).unwrap(), *text, "{name}");
     }
     assert_eq!(CardRegistry::new(cards).unwrap().ids().len(), on_disk.len());
+}
+
+#[test]
+fn the_cards_are_those_on_disk() {
+    check_cards("fid-fit", &fid_fit::cards::CARDS);
+    check_cards("fid-kunc", &fid_kunc::cards::CARDS);
 }
 
 /// A crate that starts to have algorithms with cards must be registered here or be named above.
@@ -143,7 +175,7 @@ fn every_crate_with_cards_is_accounted_for() {
             with_cards.push(e.file_name().into_string().unwrap());
         }
     }
-    with_cards.retain(|c| c != "fid-fit");
+    with_cards.retain(|c| c != "fid-fit" && c != "fid-kunc");
     with_cards.sort();
     assert_eq!(with_cards, CRATES_NOT_REGISTERED);
 }

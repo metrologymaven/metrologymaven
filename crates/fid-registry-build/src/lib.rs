@@ -111,7 +111,8 @@ fn unc_defs() -> Result<Vec<CommandDef>, DefError> {
     let model = fid_unc::model_store::declarations().into_iter().map(|d| d.def);
     let contrib = fid_unc::contrib::declarations().into_iter().map(|d| d.def);
     let bind = fid_unc::model_bind::command_defs();
-    Ok(model.chain(contrib).chain(fid_unc::uec::command_defs()).chain(bind).collect())
+    let propagate = fid_unc::propagate::command_defs();
+    Ok(model.chain(contrib).chain(fid_unc::uec::command_defs()).chain(bind).chain(propagate).collect())
 }
 
 /// The two doctor commands of `PLAT.DOCTOR.CMD`, both R0. Their handlers are in `fid-doctor`, an

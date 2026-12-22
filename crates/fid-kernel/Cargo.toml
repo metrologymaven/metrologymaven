@@ -8,10 +8,12 @@ license.workspace = true
 repository.workspace = true
 
 # Kernel crate (KNP-1): no third-party dependencies. fid-kci is the call interface, fid-fit the
-# algorithms that are registered and fid-solv the type of their convergence settings.
+# fits that are registered, fid-kunc the operators of uncertainty models and fid-solv the type of the
+# convergence settings of the fits.
 [dependencies]
 fid-fit = { path = "../fid-fit" }
 fid-kci = { path = "../fid-kci" }
+fid-kunc = { path = "../fid-kunc" }
 fid-solv = { path = "../fid-solv" }
 
 [lints]
