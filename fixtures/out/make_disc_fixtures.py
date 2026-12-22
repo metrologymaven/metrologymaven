@@ -28,7 +28,7 @@ implementation of spec node KRN.OUT.DISC and of the pinned encodings it reuses:
   SHA-256 over u32le(point count) then u32le(index) ascending (REQ-KRN.OUT.DISC-001).
 - Least-squares planes, by an independent fit: the centroid by fsum, the normal the
   eigenvector of the smallest eigenvalue of the scatter matrix (cyclic Jacobi), normalised and
-  sign-normalised by the fid-fit rule (first non-zero component positive). p is the centroid.
+  sign-normalised by the fid-fit rule (last component of at least 7/16 is positive). p is the centroid.
   Residuals are the signed distances, statistics by fsum and a correctly rounded sqrt
   (rms, max, min, mean, std_dev with divisor n). These values are inputs of the record (it
   stores them, it does not compute them); the Rust test also checks that fid-fit's PlaneLs
@@ -135,7 +135,7 @@ def jacobi_smallest(a):
 
 
 def sign_normalise(u):
-    first = next((x for x in u if x != 0.0), None)
+    first = next((x for x in reversed(u) if abs(x) >= 0.4375), None)
     if first is not None and first < 0.0:
         u = [-x for x in u]
     return [x + 0.0 for x in u]

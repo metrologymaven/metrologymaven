@@ -1,8 +1,8 @@
 # Spec card (KRN.ENV.TAN.PLANE). Cite designators and clause numbers only; never paste standards text.
 id = "fit.plane.tan_l2@1.0.0"
 title = "Constrained L2 tangential plane"
-method = "The plane on the material-free side of the points with the smallest sum of squared depths, every point on the material side. Implemented for a fixed normal only: the plane with that normal through the extreme point, which is the exact optimum for that normal. With a free normal the optimum generally touches fewer points than it has parameters, so it is not a vertex and the vertex certificate (KRN.SOLV.CERT) cannot prove it; the call is refused (NotCertifiable) rather than answered with an uncertified iterate."
-applicability = "Fixed normal only (orientation to a higher-precedence datum); at least 1 point; the fixed normal not perpendicular to the material side. The objective is in square metres."
+method = "The plane on the material-free side of the points with the smallest sum of squared depths, every point on the material side. With a fixed normal: the plane with that normal through the extreme point. With a free normal it rests on one to three points; they are found by exchange on a strictly convex quadratic program about the least-squares plane, whose data are turned to the unit normal by repeated solution, and a dual bound proves the optimum over every normal on the material-free side."
+applicability = "Free normal: at least 3 points that are not collinear, and a form that is small against the extent. Fixed normal: at least 1 point, the normal not perpendicular to the material side. The objective is in square metres."
 references = [
   "Shakarji, C. M. and Srinivasan, V. (2012 to 2015). Papers on datum plane establishment by constrained least squares and L1 fitting [unverified citation].",
   "Conn, A. R., Gould, N. I. M. and Toint, P. L. (2000). Trust-Region Methods. SIAM [unverified chapter].",
@@ -10,6 +10,7 @@ references = [
 determinism = "D0"
 input_arity = "1"
 failure_modes = [
-  "A free normal: NotCertifiable, no value.",
+  "Points as thick as they are wide: no proof, NotCertifiable.",
+  "A burr or an outlier on the material-free side carries the plane, as it carries a surface plate.",
 ]
-validation = "Exact rational oracle fixtures/fit/tan-plane-v1 (make_tan_plane_fixtures.py: global optimum by enumeration over hull supports, isqrt rounding), checked on x86-64, ARM64 and wasm32 with an output-bit pin."
+validation = "Fixed normal: exact rational oracle fixtures/fit/tan-plane-v1 (make_tan_plane_fixtures.py). Free normal: fixtures/fit/tan-l2-v1 (make_tan_line_fixtures.py), the definition of the objective in 60-digit Decimal over the normals of every point, pair and triple, eight plates of 4 to 18 points: objective, normal and contacts, and the proven bound. Output bits pinned on x86-64, ARM64 and wasm32."

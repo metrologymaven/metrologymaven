@@ -262,7 +262,7 @@ fn fit_schema(cylinder: bool) -> CValue {
     let (optimality, orientation): (&[&str], &[&str]) = if cylinder {
         (&["global", "strict_local_cross_checked"], &["fixed", "free"])
     } else {
-        (&["closed_form", "closed_form_enumerated", "strict_local"], &["about_z", "fixed", "free"])
+        (&["closed_form", "closed_form_enumerated", "global", "strict_local"], &["about_z", "fixed", "free"])
     };
     let mut props = vec![
         ("candidates", typed("integer")),
@@ -279,7 +279,7 @@ fn fit_schema(cylinder: bool) -> CValue {
         ("output_digest", digest),
     ];
     if cylinder {
-        required.extend(["cross_check", "seed"]);
+        required.extend(["cross_check", "gap", "optimum", "seed"]);
         required.sort_unstable();
         let check = closed(
             &["caps", "depth", "full_tests", "outcome"],
@@ -291,6 +291,9 @@ fn fit_schema(cylinder: bool) -> CValue {
             ]),
         );
         props.push(("cross_check", obj([("anyOf", CValue::Arr(vec![check, typed("null")]))])));
+        props.push(("gap", hex_pattern()));
+        let words = ["proven to be the smallest one", "not proven to be the smallest one"];
+        props.push(("optimum", obj([("type", text("string")), ("enum", strs(&words))])));
         props.push(("seed", typed("integer")));
     }
     let props = CValue::Obj(props.into_iter().map(|(k, v)| (k.to_owned(), v)).collect());

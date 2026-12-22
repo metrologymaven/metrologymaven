@@ -30,12 +30,16 @@ fn send(
         commands.dispatch(cmd, &to_canonical_bytes(args).map_err(invalid)?, actor, ids).map_err(|e| bad(e.code()))?;
     parse(&serde_json::to_vec(&value).map_err(invalid)?).map_err(invalid)
 }
-/// The projects that the user has registered, and the queries saved.
+/// The projects that the user has registered, and the queries saved. Each command brings the index up to date
+/// with every registered project. If the machine settings are not used, those in approved folders would only
+/// look as if they were gone, so that is refused.
 fn settings<'v>(
     events: impl Iterator<Item = Result<&'v V, BusError>>,
     user: &str,
+    roots: &fid_bus::policy::fs::Roots,
 ) -> Result<(BTreeMap<Uuid, CatalogText>, Vec<&'v V>), BusError> {
     let mut registered = BTreeMap::new();
+    let mut handles = BTreeMap::new();
     let mut saves = vec![];
     for old in events {
         let old = old?;
@@ -52,16 +56,19 @@ fn settings<'v>(
                 let handle = text(params, "project").ok_or_else(|| bad("handle"))?;
                 let handle = fid_catalog::register::long_handle(handle);
                 registered.entry(id).or_insert_with(|| CatalogText::new(&handle));
+                handles.entry(id).or_insert_with(|| handle.into_owned());
             }
             Some(UNREGISTER) => {
                 let id = Uuid::parse(text(params, "project_id").ok_or_else(|| bad("project id"))?).map_err(invalid)?;
                 registered.remove(&id);
+                handles.remove(&id);
             }
             Some(saved::COMMAND) => saves.push(data),
             Some(fid_catalog::index::COMMAND) => {}
             _ => return Err(bad("bad catalog operation")),
         }
     }
+    handles.into_values().try_for_each(|handle| roots.check_usable_for(&V::Str(handle)))?;
     Ok((registered, saves))
 }
 
@@ -118,7 +125,7 @@ pub(crate) fn selected(
         Some(_) => return Ok(None),
         None => history(view, "catalog").map(|e| e.cloned()).collect::<Result<_, _>>()?,
     };
-    let (registered, saves) = settings(kept.iter().map(Ok), c.principal().id().as_str())?;
+    let (registered, saves) = settings(kept.iter().map(Ok), c.principal().id().as_str(), &free.roots)?;
     let mut saved = None;
     for old in saves {
         if text(field(old, "result")?, "id") == Some(id) {
@@ -213,7 +220,8 @@ pub(super) fn dispatch(a: &Adapter, view: &dyn StateView, args: &V, c: &HandlerC
         _ => Principal::Script,
     };
     let user = c.principal().id().as_str();
-    let (registered, saves) = settings(history(view, "catalog"), user)?;
+    let (registered, saves) = settings(history(view, "catalog"), user, &a.roots)?;
+    a.roots.check_usable_for(args)?;
     let mut guard = host.index.lock().map_err(|_| bad("catalog busy"))?;
     // This database is disposable. Always reconcile it with committed
     // settings before use, even after a crash during a registration change.

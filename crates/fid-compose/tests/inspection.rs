@@ -169,5 +169,36 @@ fn catalog_follows_user_across_projects_and_registration_is_a_noop_on_repeat() {
     let page = send(&mut session(false), "stats.query_results@1", obj(&[]));
     assert_eq!(page.outcome, Outcome::Computed, "{page:?}");
     assert_eq!(common::journal_headers(&source), before);
+
+    // If the machine settings are not used, the catalog must not answer as if the project were gone
+    // (D-101). An empty catalog needs no approved folder and goes on.
+    let why = "/etc/fiducial/settings.json is not used: users who are not administrators can change it.";
+    let refused = |settings: &str, command: &str, params: V| {
+        let host = InProcessHost::with_host(
+            plain_host(),
+            PortKind::Cli,
+            fid_bus::policy::fs::Roots::refused(why),
+            Composition::workspace().unwrap(),
+        )
+        .unwrap()
+        .with_catalog_settings(root.join(settings));
+        send(&mut tracker(host.into_transport()), command, params)
+    };
+    let journal = common::journal_headers(&user_dir);
+    for (command, params) in [
+        ("stats.register_catalog@1", obj(&[("project", s("root://work/p"))])),
+        ("stats.reindex_catalog@1", obj(&[])),
+        ("stats.query_results@1", obj(&[])),
+        ("stats.save_query_catalog@1", obj(&[("name", s("No"))])),
+    ] {
+        let e = refused("settings", command, params).error.unwrap();
+        assert_eq!(e.code, fid_surface::ErrorCode::PolicyRefused, "{command}: {e:?}");
+        assert!(e.message.contains(why), "{command}: {e:?}");
+    }
+    assert_eq!(common::journal_headers(&user_dir), journal);
+    let empty = refused("settings-2", "stats.query_results@1", obj(&[]));
+    assert_eq!(empty.outcome, Outcome::Computed, "{empty:?}");
+    let e = refused("settings-2", "stats.register_catalog@1", obj(&[("project", s("root://work/p"))])).error.unwrap();
+    assert!(e.message.contains(why), "{e:?}");
     std::fs::remove_dir_all(root).unwrap();
 }

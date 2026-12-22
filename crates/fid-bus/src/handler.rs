@@ -263,6 +263,11 @@ impl CancelToken {
         CancelToken { flag: None }
     }
 
+    /// The flag itself, for a kernel loop that polls one; `None` for a token that is never cancelled.
+    pub fn flag(&self) -> Option<Arc<AtomicBool>> {
+        self.flag.clone()
+    }
+
     /// True once cancellation was requested.
     pub fn is_cancelled(&self) -> bool {
         self.flag.as_ref().is_some_and(|f| f.load(Ordering::Acquire))

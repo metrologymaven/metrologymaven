@@ -357,6 +357,7 @@ pub fn list_templates_with_limit(
             Err(ScanStop::Root(err)) => return Err(err),
         };
     } else {
+        roots.check_usable()?;
         for root in roots.iter().filter(|r| r.kind() == RootKind::Import) {
             if cancel.is_cancelled() {
                 return Err(cancelled_err());

@@ -570,3 +570,83 @@ fn files_of_unclear_parts_are_flagged() {
     let again = p.done(false, "decide.evaluate_rule@1", &rule(&text(&one, "result")));
     assert!(unclear(&again) && !flag(&again, "releasable"), "{again:?}");
 }
+
+/// A decision names its uncertainty statement by the digest. A report has to find the exact bytes later:
+/// after the project was opened again, and also when a later declaration took the place of that one.
+#[test]
+fn the_statement_of_a_decision_is_found_by_its_digest() {
+    let p = Project::new("decide-statement");
+    p.done(true, "unc.declare_uncertainty@1", &declare("C01", "0.0005", "mm"));
+    let decided = |id: &str| {
+        text(&p.done(false, "decide.evaluate_rule@1", &[("result", s(id)), ("rule", s(SIMPLE))]), "statement_digest")
+    };
+    let (first, none) = (decided("C01"), decided("C02"));
+    p.done(true, "unc.declare_uncertainty@1", &declare("C01", "0.0007", "mm"));
+    let second = decided("C01");
+    assert_ne!(first, second);
+    // Every call opens the project again.
+    for digest in [&first, &second, &none] {
+        let found = p.done(false, "unc.show_statement@1", &[("digest", s(digest))]);
+        assert_eq!(&fid_canon::digest(&found).unwrap().to_string(), digest);
+    }
+    assert_eq!(p.done(false, "unc.show_statement@1", &[("result", s("C01"))]), {
+        p.done(false, "unc.show_statement@1", &[("digest", s(&second))])
+    });
+    let nowhere = format!("sha256:{}", "0".repeat(64));
+    assert!(refused(p.script("unc.show_statement@1", &[("digest", s(&nowhere))])).1.contains("statement_not_found"));
+    let both = [("digest", s(&first)), ("result", s("C01"))];
+    for wrong in [&both[..], &[]] {
+        assert!(refused(p.script("unc.show_statement@1", wrong)).1.contains("either result or digest"));
+    }
+}
+
+/// Files of one plan are for one part. If they give different limits, one of them is for something else,
+/// and the uncertainty and the rule of the plan may not be for it.
+#[test]
+fn files_of_one_plan_with_other_limits_are_flagged() {
+    let p = Project::empty("decide-limits");
+    let (_, stage) = p.stage("P1");
+    p.done(true, "project.set_active_stage@1", &[("stage", s(&stage))]);
+    let import = |csv: String| {
+        std::fs::write(p.0.join("in/results.csv"), csv).unwrap();
+        p.import();
+    };
+    let decide = |id: &str| p.done(false, "decide.evaluate_rule@1", &[("result", s(id)), ("rule", s(SIMPLE))]);
+    let differ = |d: &CValue| matches!(d, CValue::Obj(o) if matches!(&o["flags"], CValue::Arr(f) if f.contains(&s("limits_differ"))));
+    import(CSV.to_owned());
+    p.done(true, "unc.declare_uncertainty@1", &declare("C01", "0.0005", "mm"));
+    let first = text(&decide("C01"), "result");
+    // A second measurement of the part: another value and the same limits.
+    import(CSV.replace("10,004", "10,005"));
+    assert!(!differ(&decide(&first)));
+    import(CSV.replace("10,004", "10,006").replace("10,01", "10,02"));
+    let d = decide(&first);
+    assert!(differ(&d) && !flag(&d, "releasable"), "{d:?}");
+}
+
+/// A file without a limit that another file of the plan gives does not get a part released that the other
+/// file fails.
+#[test]
+fn a_missing_limit_is_another_limit() {
+    let p = Project::empty("decide-limit-missing");
+    let (_, stage) = p.stage("P1");
+    p.done(true, "project.set_active_stage@1", &[("stage", s(&stage))]);
+    let import = |csv: String| {
+        std::fs::write(p.0.join("in/results.csv"), csv).unwrap();
+        p.import();
+    };
+    let bad = CSV.replace("C01;10,004;mm;9,99", "C01;9,98;mm;9,99");
+    import(bad.replace("9,98;mm;9,99", "9,98;mm;"));
+    p.done(true, "unc.declare_uncertainty@1", &declare("C01", "0.0005", "mm"));
+    let decide = |id: &str| p.done(false, "decide.evaluate_rule@1", &[("result", s(id)), ("rule", s(SIMPLE))]);
+    let first = text(&decide("C01"), "result");
+    let differ = |id: &str| matches!(decide(id), CValue::Obj(o) if matches!(&o["flags"], CValue::Arr(f) if f.contains(&s("limits_differ"))));
+    assert_eq!(text(&decide(&first), "outcome"), "CONFORMS");
+    // Nothing to say while no file has a lower limit.
+    import(bad.replace("9,98;mm;9,99", "9,97;mm;"));
+    assert!(!differ(&first));
+    import(bad);
+    assert!(differ(&first) && !flag(&decide(&first), "releasable"));
+    // A decision with limits says what they were not compared with, whether they differ or not.
+    assert_eq!(text(&decide(&first), "limits_checked"), "result_files_only");
+}

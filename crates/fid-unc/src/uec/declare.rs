@@ -8,7 +8,7 @@ use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
 use fid_kci::kci::sha256_digest;
 use fid_kunc::uec::{assign, AssignInput, Basis, ContributorSource, RecordFacts, RecordTable, SourceClaim};
 use fid_kunc::{EvidenceClass, Expanded, Method, ModelRef, PrincipalKind, SourceKind, SourceRef, StatementParts};
-use fid_kunc::{Provenance, UncertaintyStatement};
+use fid_kunc::{Provenance, Uec0Reason, UncertaintyStatement};
 use fid_num::kdec::Decimal;
 use fid_registry::QuantityCatalogue;
 use fid_replay::ReplayOutcome;
@@ -256,6 +256,8 @@ pub struct InForce {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Declarations {
     by_characteristic: BTreeMap<String, Declared>,
+    /// Every statement there was, also those that were superseded: a decision or a report names them.
+    all: BTreeMap<Digest, UncertaintyStatement>,
 }
 
 impl Declarations {
@@ -277,6 +279,7 @@ impl Declarations {
             coverage_p,
             k_assumed: event.authored.k_assumed,
         };
+        self.all.insert(event.statement.digest(), event.statement.clone());
         self.by_characteristic.insert(event.characteristic().to_owned(), declared);
         Ok(())
     }
@@ -304,11 +307,29 @@ impl Declarations {
         if let Some(own) = &result.statement {
             return Ok(plain(own));
         }
-        let mut parts = StatementParts::new(EvidenceClass::Uec0);
-        parts.uec0_reason = Some(result.missing);
-        let none = UncertaintyStatement::new(parts).map_err(|_| UecError::Internal("UEC-0 statement"))?;
-        Ok(plain(&none))
+        Ok(plain(&not_evaluated(result.missing)?))
     }
+
+    /// The statement with this digest, if one was declared or it says that nothing was evaluated.
+    pub fn by_digest(&self, digest: &Digest) -> Result<Option<UncertaintyStatement>, UecError> {
+        if let Some(statement) = self.all.get(digest) {
+            return Ok(Some(statement.clone()));
+        }
+        // A UEC-0 statement holds its reason and nothing else, so it is made again and never stored.
+        for reason in [Uec0Reason::ModelMissing, Uec0Reason::InstrumentMissing, Uec0Reason::UMissing] {
+            let statement = not_evaluated(reason)?;
+            if statement.digest() == *digest {
+                return Ok(Some(statement));
+            }
+        }
+        Ok(None)
+    }
+}
+
+fn not_evaluated(reason: Uec0Reason) -> Result<UncertaintyStatement, UecError> {
+    let mut parts = StatementParts::new(EvidenceClass::Uec0);
+    parts.uec0_reason = Some(reason);
+    UncertaintyStatement::new(parts).map_err(|_| UecError::Internal("UEC-0 statement"))
 }
 
 /// Exact replay of recorded declarations from `start`: each statement is built again from the

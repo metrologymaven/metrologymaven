@@ -9,6 +9,7 @@ phase: P1a
 size: S
 owners: []
 claimed_by:
+built_in: [fid-xtask]
 satisfies: [REQ-QUAL.SBOM-001, REQ-QUAL.SBOM-002]
 covers: []
 depends_on: []

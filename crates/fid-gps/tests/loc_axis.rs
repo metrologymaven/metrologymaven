@@ -296,8 +296,7 @@ fn ac4_stub_flagging_local_optimum_only_carries_the_flag() {
 // ------------------------------------------------------------------ MCC: certified only on evidence
 
 /// The tilted cylinder's points with their distance from the generating axis scaled by
-/// `1 + 5e-4 * ((7 i mod 5) - 2)` (a radial form error of up to 0.1 %): fid-fit's envelope
-/// does not certify on noise-free data (every point is a contact), so its test needs form.
+/// `1 + 5e-4 * ((7 i mod 5) - 2)` (a radial form error of up to 0.1 %).
 fn wavy_cylinder(fx: &Fixture) -> Vec<[f64; 3]> {
     let (c0, d0) = (fx.cases[0].point, fx.cases[0].direction);
     fx.points
@@ -317,10 +316,13 @@ fn minimum_circumscribed_cylinder_certifies_only_with_a_passed_cross_check() {
     let fx = load("axis_tilted_cyl.json");
     let ch = chain(MC_CYL);
     let red = ch.steps().iter().find(|s| s.kind() == OperatorKind::Reduction).unwrap();
-    // Noise-free data: the envelope's certificate fails, so the derivation fails closed.
+    // Noise-free data: every point is a contact, which is no vertex, and the cross-check proves the
+    // envelope without a certificate (KRN.ENV.MCC.CYL rule 12). It is the generating cylinder.
     let exact = request(&fx.points, fx.kind, Some([0.0, 0.0, 1.0]));
-    let e = DeriveRegistry::builtin().derive(&exact, &ch).unwrap_err();
-    assert_eq!(e, DeriveError::DerivationFailed { reason: DerivationReason::FitFailed });
+    let d = DeriveRegistry::builtin().derive(&exact, &ch).unwrap();
+    let DerivedElement::Axis(a) = d.element() else { panic!("no axis") };
+    let d0 = fx.cases[0].direction;
+    assert!((0..3).all(|k| (a.direction()[k] - d0[k]).abs() < 1e-12), "{:?} {d0:?}", a.direction());
     // With form error: a certified strict local minimum whose global cross-check passed.
     let pts = wavy_cylinder(&fx);
     let req = request(&pts, fx.kind, Some([0.0, 0.0, 1.0]));

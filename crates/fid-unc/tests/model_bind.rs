@@ -80,7 +80,14 @@ impl Results for Project {
             "X-1" => None,
             _ => return Err(ResultsError::CharNotFound),
         };
-        Ok(Characteristic { id: id.to_owned(), quantity, dialect: None, results: vec![], part_unclear: false })
+        Ok(Characteristic {
+            id: id.to_owned(),
+            quantity,
+            dialect: None,
+            results: vec![],
+            part_unclear: false,
+            limits_differ: false,
+        })
     }
     fn result(&self, _: &str) -> Result<ResultFacts, ResultsError> {
         Err(ResultsError::ResultNotFound)
@@ -247,6 +254,29 @@ fn a_release_needs_a_person_for_the_model_and_for_the_map() {
     w.person(BIND_MODEL, &bind("1.0.0", "\"DIM-1\"", "DIM-1.value")).unwrap();
     assert!(w.bindings.binding_releasable(&w.models, "DIM-1"));
     assert!(!w.bindings.binding_releasable(&w.models, "C-2"));
+}
+
+/// REQ-UNC.DEC.DEFAULT-007: a stored statement does not name its binding, so a map that only a script chose
+/// could be behind it, also when a person chose another one before or after. It counts again when a person
+/// has chosen that map as well.
+#[test]
+fn people_answer_for_every_map_that_could_be_behind_a_statement() {
+    let mut w = World::new();
+    let digest = model("1.0.0", false).digest();
+    let answered = |w: &World| w.bindings.answers_for(&w.models, "DIM-1", &digest);
+    let (good, other) = (bind("1.0.0", "\"DIM-1\"", "DIM-1.value"), bind("1.0.0", "\"DIM-1\"", "C-2.value"));
+    assert!(!answered(&w), "never bound");
+    w.person(BIND_MODEL, &good).unwrap();
+    assert!(answered(&w) && !w.bindings.answers_for(&w.models, "C-2", &digest));
+    w.on(PrincipalKind::Script, "main", BIND_MODEL, &other).unwrap();
+    assert!(!answered(&w));
+    w.person(BIND_MODEL, &good).unwrap();
+    assert!(!answered(&w), "the map of the script was in force once");
+    w.person(BIND_MODEL, &other).unwrap();
+    assert!(answered(&w));
+    // The model of an agent needs its own answer.
+    w.person(BIND_MODEL, &bind("1.1.0", "\"DIM-1\"", "DIM-1.value")).unwrap();
+    assert!(!w.bindings.answers_for(&w.models, "DIM-1", &model("1.1.0", false).digest()));
 }
 
 #[test]
@@ -474,6 +504,7 @@ fn an_input_never_comes_from_another_plan() {
                 dialect: None,
                 results: vec![],
                 part_unclear: false,
+                limits_differ: false,
             })
         }
         fn result(&self, _: &str) -> Result<ResultFacts, ResultsError> {

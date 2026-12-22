@@ -39,6 +39,7 @@ The smallest cylinder containing all points: the mating envelope of a shaft. Unl
 - **REQ-KRN.ENV.MCC.CYL-003** When a fixed axis direction is given, the module shall solve the convex 2D problem in the plane perpendicular to that direction and shall report `local_optimum_only: false`.
 - **REQ-KRN.ENV.MCC.CYL-004** If the points' axial extent is below the conditioning threshold relative to the radius (a disc rather than a cylinder), then the fit shall return `IllConditioned` with the ratio.
 - **REQ-KRN.ENV.MCC.CYL-005** When the command is committed, the system shall journal one `fit.mcc_cylinder@1` event with algorithm ID, parameter digest, input digest, seed and output digest; a dry run shall return the R1 result and journal nothing.
+- **REQ-KRN.ENV.MCC.CYL-006** When the caller asks how far the axis can be from another one that is as good, the module shall give upper bounds, over the length of the points and over a given projected zone, of the distance between the reported axis and every axis whose enclosing cylinder has a radius within `gap` of the smallest, and of the angle between them; when the fit is not proven, or such an axis can lie in another direction, it shall give the reason and no number.
 
 ## Acceptance criteria
 
@@ -47,6 +48,7 @@ The smallest cylinder containing all points: the mating envelope of a shaft. Unl
 - **AC-3** Given a fixed axis direction, then the result equals `fit.circle2d.mcc` on the projected points within 1e-12 m and `local_optimum_only` is false.
 - **AC-4** (error path) Given a 0.1 mm-thick disc of points of radius 20 mm, then the fit returns `IllConditioned` and journals nothing.
 - **AC-5** Given AC-1 on x86-64, ARM64 and wasm32 with the same seed, then output digests are identical; replay in exact mode is `IDENTICAL`.
+- **AC-6** Given shafts with few or evenly worn contacts and oval ones, then no axis that a search independent of the bound finds within `gap` is farther from the reported one than the bound says, in shift, projected shift or tilt.
 
 ## Design
 
@@ -80,6 +82,7 @@ The smallest cylinder containing all points: the mating envelope of a shaft. Unl
 - **Cost of the global cross-check (measured, release build, x86-64 Windows).** On the fixture's planted envelopes (1 000 and 2 000 points) every cross-check passes at cap depth 30 to 31 with 13 000 to 61 000 cap tests and 44 to 86 full tests, adding about 0.1 to 1.2 s to a fit. One full test (projection, hull, calipers, smallest circle, upper bound) on 200 000 points takes 30 to 41 ms, so a cross-check at 200 000 points is estimated at 2 to 4 s, beyond the unmeasured 500 ms budget [unverified estimate]. When a case needs more than the work limits, it fails closed (`inconclusive`).
 - **Partial arcs.** Half cylinders 1.066 radii long and short noisy 30-degree arcs have no unique enclosing cylinder tied to the measured surface (the half circle's endpoints are antipodal, so the active set is degenerate); every such fixture case (two half cylinders, axes 0.01 m and 1 km from the origin; two short arcs; 150 points each) is refused (`solver`: certificate failed or iteration limit), never returned unflagged.
 - **Note for `KRN.LSQ.AXIS.CYL` (sibling, wording only).** Its NODE.md cites the review of #362 for "no wrong minimum fell below a ratio of 0.44"; that floor came from a sampled search of the fixture's minima, not an exhaustive one, and the sentence should say "sampled search". The `ls_cyl` re-anchoring now passes numeric solver errors (non-finite values, allocation failures) through instead of keeping the earlier round (fixed in this PR).
+- **The bound on the axis (REQ-006, as built 2026-12-22).** See `KRN.ENV.MIC.CYL`. The cover of directions of the cross-check is run again for the radius plus `gap`; 100 000 points take 3 to 4 s (opt-level 2, one machine).
 
 ## Children
 

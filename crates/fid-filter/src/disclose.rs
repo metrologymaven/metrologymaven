@@ -34,8 +34,8 @@
 //!
 //! [`ImpactDisclosure::new`] checks, for `before` then `after`: the feature passes
 //! `fid_fit`'s [`FittedFeature::canonical`] validation ([`DiscloseError::Fit`]); every
-//! direction that `canonical` sign-normalises satisfies the sign rule (first component that is
-//! not `±0.0` positive, no `-0.0` component) and every orientation axis (cone, paraboloid) has
+//! direction that `canonical` sign-normalises satisfies the sign rule (`fid_fit`'s
+//! [`sign_turns`] leaves it as it is, no `-0.0` component) and every orientation axis (cone, paraboloid) has
 //! no `-0.0` component, every direction and axis has unit length
 //! (`|red::sum_sq(u) - 1| <= UNIT_LENGTH_TOL`, a few ulp), and a slot's `length` and `width`
 //! are not `-0.0` ([`DiscloseError::NotCanonical`]): the record stores the values it is given,
@@ -65,7 +65,8 @@
 //! ```text
 //! {"format":"filter.exclusion_record@1","algorithm":"<id>","params":<policy spec>,
 //!  "point_count":<i>,"excluded_count":<i>,"excluded":[<i>...],
-//!  "excluded_digest":"sha256:<64 hex>","status":"<code>","impact":null | <impact>}
+//!  "excluded_digest":"sha256:<64 hex>","status":"<code>","impact":null | <impact> | <alone>}
+//! <alone> = {"before":null,"refused":"<code of the error of the fit of every point>","after":<fit>}
 //! <impact> = {"before":<fit>,"after":<fit>,"delta":[<f>...],
 //!  "stats_delta":{"rms":<f>,"max":<f>,"min":<f>,"mean":<f>,"std_dev":<f>},
 //!  "opposed_directions":["<field>"...]}
@@ -83,7 +84,7 @@
 
 use core::fmt;
 
-use fid_fit::contract::{encode_feature, AlgorithmId, FitError, FittedFeature, Primitive, ResidualStats};
+use fid_fit::contract::{encode_feature, sign_turns, AlgorithmId, FitError, FittedFeature, Primitive, ResidualStats};
 use fid_num::{red, NumError};
 use fid_types::Digest;
 
@@ -354,6 +355,7 @@ pub struct ExclusionRecord {
     digest: Digest,
     status: MethodStatus,
     impact: Option<ImpactDisclosure>,
+    refused: Option<(String, FitSnapshot)>,
 }
 
 impl ExclusionRecord {
@@ -401,7 +403,42 @@ impl ExclusionRecord {
             }
         };
         let digest = mask.digest();
-        Ok(ExclusionRecord { algorithm, params, mask, digest, status, impact })
+        Ok(ExclusionRecord { algorithm, params, mask, digest, status, impact, refused: None })
+    }
+
+    /// The record of an exclusion before which there is no fit: that of every point was refused with the
+    /// error code `refused`, as happens when many points belong to something else. `after` is the fit to
+    /// the kept points. The checks are those of [`ExclusionRecord::new`]; at least one point is excluded.
+    pub fn without_before(
+        algorithm: AlgorithmId,
+        params: Vec<u8>,
+        point_count: usize,
+        excluded: Vec<u32>,
+        status: MethodStatus,
+        (refused, after): (&str, FitSnapshot),
+    ) -> Result<ExclusionRecord, DiscloseError> {
+        if excluded.is_empty() {
+            return Err(DiscloseError::ImpactUnexpected);
+        }
+        if refused.is_empty() || !refused.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
+            return Err(PolicyError::InvalidParameter { field: "refused", reason: "not_a_code" }.into());
+        }
+        let excluded_count = excluded.len();
+        // The same checks, with the fit after in both places, but for the count of the one before.
+        let mut stand_in = after.clone();
+        stand_in.1.n = point_count;
+        let mut r = ExclusionRecord::new(algorithm, params, point_count, excluded, status, Some((stand_in, after)))?;
+        let Some(d) = r.impact.take() else {
+            return Err(DiscloseError::ImpactMissing { excluded: excluded_count });
+        };
+        r.refused = Some((refused.to_string(), d.after));
+        Ok(r)
+    }
+
+    /// The error code with which the fit of every point was refused, and the fit after; only from
+    /// [`ExclusionRecord::without_before`], and then [`ExclusionRecord::impact`] is `None`.
+    pub fn refused_before(&self) -> Option<(&str, &FitSnapshot)> {
+        self.refused.as_ref().map(|(code, after)| (code.as_str(), after))
     }
 
     /// The record of an [`Exclusion`] made by [`crate::policy::apply`], with the fits before
@@ -457,7 +494,8 @@ impl ExclusionRecord {
         self.status
     }
 
-    /// The impact disclosure; `None` exactly when nothing was excluded.
+    /// The impact disclosure; `None` when nothing was excluded, and when there is no fit before the
+    /// exclusion ([`ExclusionRecord::refused_before`]).
     pub fn impact(&self) -> Option<&ImpactDisclosure> {
         self.impact.as_ref()
     }
@@ -498,9 +536,16 @@ impl ExclusionRecord {
         o.put(b"\",\"status\":\"")?;
         o.put(self.status.code().as_bytes())?;
         o.put(b"\",\"impact\":")?;
-        match &self.impact {
-            None => o.put(b"null")?,
-            Some(d) => d.write(&mut o)?,
+        match (&self.impact, &self.refused) {
+            (Some(d), _) => d.write(&mut o)?,
+            (None, None) => o.put(b"null")?,
+            (None, Some((code, after))) => {
+                o.put(b"{\"before\":null,\"refused\":\"")?;
+                o.put(code.as_bytes())?;
+                o.put(b"\",\"after\":")?;
+                o.snapshot(after)?;
+                o.put(b"}")?;
+            }
         }
         o.put(b"}")?;
         Ok(o.buf)
@@ -583,10 +628,10 @@ fn is_negative_zero(x: f64) -> bool {
     x == 0.0 && x.is_sign_negative()
 }
 
-/// The sign rule of `fid_fit::contract::normalize_direction`, checked: the first component
-/// that is not `±0.0` is positive, and no component is `-0.0`.
+/// The sign rule of `fid_fit::contract::normalize_direction`, checked: it does not turn `u` round, and no
+/// component is `-0.0`.
 fn sign_normalised(u: &[f64]) -> bool {
-    !u.iter().any(|&x| is_negative_zero(x)) && matches!(u.iter().find(|&&x| x != 0.0), Some(&x) if x > 0.0)
+    !u.iter().any(|&x| is_negative_zero(x)) && !sign_turns(u)
 }
 
 /// Largest accepted `|‖u‖² - 1|` of a direction: a few units in the last place of 1, the

@@ -70,6 +70,8 @@ pub struct Inputs {
     pub mpe_maps: BTreeMap<String, Vec<u8>>,
     /// The released and staged reference suites.
     pub suites: SuiteStore,
+    /// What evaluates the cases of the suites. By default the commands of this program ([`crate::suites`]).
+    pub suite_host: Option<Arc<dyn fid_ors::run::SuiteHost + Send + Sync>>,
     /// Releases of reference data by name, beside the one the program carries.
     pub releases: Vec<(String, Arc<dyn fid_rdl::selftest::ReleaseFiles + Send + Sync>)>,
     /// The decision rules of the tenant, beside the built-in ones.
@@ -571,6 +573,7 @@ pub(crate) fn suites(set: &mut HandlerSet, parts: &FreeParts) -> Result<(), BusE
     });
     let inputs = Arc::clone(&parts.inspection);
     let list: crate::reads::ReadFn = Box::new(move |_, _| Ok(fid_ors::command::list(&inputs.uncertainty.suites)));
+    crate::suites::register(set, parts)?;
     let defs = fid_ors::command_defs().map_err(failed)?;
     crate::reads::register(set, defs, vec![(CHECK_SUITE, check), (LIST_SUITE, list)])
 }
