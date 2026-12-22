@@ -806,6 +806,47 @@ pub fn is_network_fs_magic(f_type: u64) -> bool {
     NETWORK_FS_MAGIC.contains(&(f_type & 0xFFFF_FFFF))
 }
 
+/// `f_type` of every FUSE file system on Linux, whether its files are on this computer or on another.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const FUSE_MAGIC: u64 = 0x6573_5546;
+
+/// FUSE file systems on Linux whose files are on another computer or in a cloud store, by the name after
+/// `fuse.` in the list of mounts [unverified, and not complete].
+pub const NETWORK_FUSE_NAMES: [&str; 14] = [
+    "sshfs",
+    "rclone",
+    "s3fs",
+    "goofys",
+    "gcsfuse",
+    "blobfuse",
+    "blobfuse2",
+    "glusterfs",
+    "ceph-fuse",
+    "juicefs",
+    "curlftpfs",
+    "davfs",
+    "smbnetfs",
+    "cvmfs2",
+];
+
+/// True if the mount with the device number `major:minor` is a FUSE file system of another computer, by
+/// the text of `/proc/self/mountinfo`. If the file system gives no name, a URL as its source tells. One
+/// that says neither counts as local, as many programs on one computer use FUSE too.
+pub fn is_network_fuse(mountinfo: &str, major: u32, minor: u32) -> bool {
+    let device = format!("{major}:{minor}");
+    mountinfo.lines().any(|line| {
+        // `36 35 98:0 /root /mount options optional... - type source options`
+        let Some((mount, file_system)) = line.split_once(" - ") else { return false };
+        let mut fields = file_system.split(' ');
+        let (kind, source) = (fields.next().unwrap_or(""), fields.next().unwrap_or(""));
+        mount.split(' ').nth(2) == Some(device.as_str())
+            && match kind.strip_prefix("fuse.") {
+                Some(name) if NETWORK_FUSE_NAMES.contains(&name) => true,
+                _ => kind.starts_with("fuse") && source.contains("://"),
+            }
+    })
+}
+
 /// macOS `f_fstypename` values of network file systems.
 pub const NETWORK_FS_NAMES: [&str; 6] = ["nfs", "smbfs", "afpfs", "webdav", "cifs", "ftp"];
 

@@ -176,7 +176,7 @@ impl Dir {
 
     pub(super) fn is_network(&self) -> io::Result<bool> {
         let st = rfs::fstatfs(&self.fd)?;
-        Ok(statfs_is_network(&st))
+        Ok(statfs_is_network(&st, || rfs::fstat(&self.fd)))
     }
 
     /// Whether another open file description holds an exclusive `flock` on `name`, probed
@@ -220,23 +220,35 @@ impl Dir {
 }
 
 pub(super) fn path_is_network(path: &Path) -> io::Result<bool> {
-    Ok(statfs_is_network(&rfs::statfs(path)?))
+    Ok(statfs_is_network(&rfs::statfs(path)?, || rfs::stat(path)))
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[allow(clippy::unnecessary_cast)]
-fn statfs_is_network(st: &rfs::StatFs) -> bool {
-    super::is_network_fs_magic(st.f_type as u64)
+fn statfs_is_network(st: &rfs::StatFs, stat: impl FnOnce() -> rustix::io::Result<rfs::Stat>) -> bool {
+    /// More than any list of mounts needs.
+    const MAX_MOUNTINFO: u64 = 8 * 1024 * 1024;
+    let kind = st.f_type as u64;
+    if kind & 0xFFFF_FFFF != super::FUSE_MAGIC {
+        return super::is_network_fs_magic(kind);
+    }
+    // One type stands for all FUSE file systems. Which one it is, only the list of mounts says.
+    let (Ok(stat), Ok(list)) = (stat(), File::open("/proc/self/mountinfo")) else { return false };
+    let mut text = Vec::new();
+    if list.take(MAX_MOUNTINFO).read_to_end(&mut text).is_err() {
+        return false;
+    }
+    super::is_network_fuse(&String::from_utf8_lossy(&text), rfs::major(stat.st_dev), rfs::minor(stat.st_dev))
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
-fn statfs_is_network(st: &rfs::StatFs) -> bool {
+fn statfs_is_network(st: &rfs::StatFs, _: impl FnOnce() -> rustix::io::Result<rfs::Stat>) -> bool {
     let name: Vec<u8> = st.f_fstypename.iter().take_while(|c| **c != 0).map(|c| *c as u8).collect();
     super::is_network_fs_name(&String::from_utf8_lossy(&name))
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios")))]
-fn statfs_is_network(_st: &rfs::StatFs) -> bool {
+fn statfs_is_network(_st: &rfs::StatFs, _: impl FnOnce() -> rustix::io::Result<rfs::Stat>) -> bool {
     false
 }
 
