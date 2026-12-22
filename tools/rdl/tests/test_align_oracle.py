@@ -2,7 +2,6 @@
 
 import json
 import shutil
-import struct
 import sys
 import tempfile
 import unittest
@@ -12,114 +11,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "tools" / "rdl"))
 
+sys.path.insert(0, str(ROOT / "fixtures" / "ors" / "aln"))
+
 import align_oracle as oracle  # noqa: E402
+import make_mutants as mutants  # noqa: E402
+from make_mutants import LOCKED, MUTANTS, best_fit, decimals, fails, with_points  # noqa: E402
 
 SUITE = ROOT / "fixtures" / "ors" / "aln" / "exact" / "suite"
-NAMES = ("t_x", "t_y", "t_z", "r_x", "r_y", "r_z")
 
 
-def number(text):
-    return struct.unpack(">d", bytes.fromhex(text.removeprefix("0x")))[0]
-
-
-def load():
-    """Per case: its name, the input and the case document."""
-    out = []
-    for path in sorted((SUITE / "cases").glob("*.json")):
-        case = json.loads(path.read_bytes())
-        digest = case["dataset"]["inputs"][0]["digest"].removeprefix("sha256:")
-        out.append((path.stem, json.loads((SUITE / "inputs" / digest).read_bytes()), case))
-    return out
-
-
-CASES = load()
-
-
-def fails(case, values):
-    """Whether six values are outside the tolerance of the case."""
-    pairs = zip(NAMES, case["expected"], case["acceptance_tolerance"])
-    return any(abs(float(values[n]) - number(e["value_hex"])) > number(t["value_hex"]) for n, e, t in pairs)
-
-
-def decimals(points):
-    return [{**p, **{k: [Decimal(x) for x in p[k]] for k in ("measured", "nominal")},
-             "held": [[Decimal(x) for x in d] for d in p["held"]]} for p in points]
-
-
-def best_fit(doc):
-    """What a solver does that takes every point as held in all directions."""
-    rows, shift = oracle.pairs(decimals(doc["points"]))
-    return dict(zip(NAMES, shift + oracle.vector_of(rows)))
-
-
-def result(rows, shift, vector=None):
-    return dict(zip(NAMES, list(shift) + list(vector if vector is not None else oracle.vector_of(rows))))
-
-
-def with_points(doc, change):
-    doc = json.loads(json.dumps(doc))
-    change(doc["points"])
-    return doc
-
-
-def solved(doc):
-    _, rows, shift = oracle.solution(doc)
-    return rows, shift
-
-
-def sign_flip(doc):
-    rows, shift = solved(doc)
-    return result(rows, shift, [-x for x in oracle.vector_of(rows)])
-
-
-def transposed(doc):
-    rows, shift = solved(doc)
-    return result([list(c) for c in zip(*rows)], shift)
-
-
-def degrees(doc):
-    rows, shift = solved(doc)
-    return result(rows, shift, [x * 180 / Decimal("3.14159265358979323846") for x in oracle.vector_of(rows)])
-
-
-def datum_order(doc):
-    """Primary and secondary are taken the wrong way round: the frame is built from the line first."""
-    points = decimals(doc["points"])
-    of = {g: [p["measured"] for p in points if p["group"] == g] for g in ("primary", "secondary", "tertiary")}
-    a, b, c = of["primary"]
-    z = oracle.unit(oracle.cross(oracle.sub(b, a), oracle.sub(c, a)))
-    x = oracle.unit(oracle.sub(of["secondary"][1], of["secondary"][0]))
-    y = oracle.unit(oracle.cross(z, x))
-    z = oracle.cross(x, y)
-    s = of["secondary"][0]
-    if doc["command"] == "align.run_321@1":
-        return result([x, y, z], [-oracle.dot(x, of["tertiary"][0]), -oracle.dot(y, s), -oracle.dot(z, a)])
-    # Held points: the groups change their directions.
-    swapped = {"primary": "secondary", "secondary": "primary"}
-
-    def change(ps):
-        held = {p["group"]: p["held"] for p in ps}
-        for p in ps:
-            p["held"] = held[swapped.get(p["group"], p["group"])]
-    return result(*solved(with_points(doc, change)))
-
-
-def swapped_points(doc):
-    def change(ps):
-        ps[0]["measured"], ps[1]["measured"] = ps[1]["measured"], ps[0]["measured"]
-    return result(*solved(with_points(doc, change)))
-
-
-ALL = ("run_321", "run_321_iterative", "run_rps", "run_rps_vector", "run_point_pairs")
-LOCKED = ("run_321", "run_321_iterative", "run_rps", "run_rps_vector")
-MUTANTS = {
-    "rotation vector with the other sign": (sign_flip, ALL),
-    "matrix transposed": (transposed, ALL),
-    "degrees for radians": (degrees, ALL),
-    "wrong datum order": (datum_order, ("run_321", "run_321_iterative")),
-    "two points swapped": (swapped_points, ("run_rps", "run_rps_vector", "run_point_pairs")),
-    "locks ignored": (best_fit, LOCKED),
-}
+CASES = mutants.CASES
 
 
 class AlignOracle(unittest.TestCase):
@@ -150,7 +51,7 @@ class AlignOracle(unittest.TestCase):
 
     def test_the_script_gives_the_expected_values(self):
         for name, doc, case in CASES:
-            self.assertFalse(fails(case, oracle.outputs(doc)), name)
+            self.assertFalse(fails(case, {n: Decimal(v) for n, v in oracle.outputs(doc).items()}), name)
 
     def test_ach2_the_cases_find_faults(self):
         missed, total = [], 0

@@ -11,6 +11,7 @@
 use fid_kunc::{Uec0Reason, UncertaintyStatement};
 use fid_num::kdec::Decimal;
 use fid_registry::QuantityCatalogue;
+use fid_types::Digest;
 use std::collections::BTreeSet;
 use std::fmt;
 
@@ -102,6 +103,9 @@ pub struct Characteristic {
     /// Whether several files have it, and nobody has said for which part they are. It may then stand for
     /// characteristics of different parts, and what is declared or chosen for it reaches all of them.
     pub part_unclear: bool,
+    /// Whether files of its plan give different limits for it. One of them is then for another part or
+    /// another state of the drawing.
+    pub limits_differ: bool,
 }
 
 /// A number of a result: the exact decimal and the nearest binary64, in the coherent SI unit.
@@ -224,6 +228,10 @@ pub trait Results {
     fn characteristic(&self, id: &str) -> Result<Characteristic, ResultsError>;
     /// The result `id` (see the module docs), or [`ResultsError::ResultNotFound`].
     fn result(&self, id: &str) -> Result<ResultFacts, ResultsError>;
+    /// The statement with this digest that came with a result.
+    fn stored_statement(&self, _digest: &Digest) -> Result<Option<UncertaintyStatement>, ResultsError> {
+        Ok(None)
+    }
     /// Whether the result with exactly this ID comes from another program. A host with many results
     /// answers this without reading the result.
     fn is_transcribed(&self, id: &str) -> Result<bool, ResultsError> {

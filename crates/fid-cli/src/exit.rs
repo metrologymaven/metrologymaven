@@ -147,6 +147,10 @@ pub fn exit_codes_markdown() -> String {
     s.push_str("Every `fid` command exits with exactly one of these codes, so scripts and CI can branch on the\n");
     s.push_str("outcome without parsing text. With `--json`, stdout holds exactly one result envelope\n");
     s.push_str("(`schema/envelope-v1.json`) and everything else goes to stderr.\n\n");
+    s.push_str(
+        "`fid doctor` is the exception (decision D-084): it prints its report instead of an envelope and exits\n",
+    );
+    s.push_str("with the outcome of the check. `fid doctor --help` lists its codes.\n\n");
     s.push_str("| Code | Name | Meaning |\n|---:|---|---|\n");
     for c in ExitCode::ALL {
         s.push_str(&format!("| {} | `{}` | {} |\n", c.code(), c.name(), c.meaning()));

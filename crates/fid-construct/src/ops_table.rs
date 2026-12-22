@@ -21,9 +21,9 @@
 //!   the digest and nothing else, and so is a value that is not one of the choices. One parameter
 //!   is read for some inputs only: the branch of a plane and a cylinder matters if the plane is
 //!   parallel to the axis, and is accepted without effect if it is not.
-//! - **Side.** The sign of a stored direction carries no meaning: its first component that is not 0 is
-//!   positive (REQ-KRN.LSQ.TRAIT-007), so for a normal near z the noise in x decides whether it points
-//!   up or down. [`construct_toward`] takes a direction of the caller and lets `distance`, `branch`
+//! - **Side.** The sign of a stored direction carries no meaning: it follows from the
+//!   components (REQ-KRN.LSQ.TRAIT-007, D-098), so for some directions noise decides which way it
+//!   points. [`construct_toward`] takes a direction of the caller and lets `distance`, `branch`
 //!   and the signed distance follow that one, and the bisector run along it.
 //! - **Errors.** Where an error names an input, it counts in the order of the caller.
 //!

@@ -1,0 +1,70 @@
+{
+ "outcomes": [
+  {
+   "case": "ors:mini-a/length.001",
+   "command": "sim.give_answer@1",
+   "detail": null,
+   "suite": "ors-mini-a@1.0.0",
+   "verdict": "passed"
+  },
+  {
+   "case": "ors:mini-a/length.002",
+   "command": "sim.give_answer@1",
+   "detail": null,
+   "suite": "ors-mini-a@1.0.0",
+   "verdict": "failed"
+  },
+  {
+   "case": "ors:mini-a/pose.001",
+   "command": "sim.give_answer@1",
+   "detail": null,
+   "suite": "ors-mini-a@1.0.0",
+   "verdict": "passed"
+  },
+  {
+   "case": "ors:mini-b/flatness.001",
+   "command": "sim.give_answer@1",
+   "detail": null,
+   "suite": "ors-mini-b@1.0.0",
+   "verdict": "passed"
+  },
+  {
+   "case": "ors:mini-b/flatness.002",
+   "command": "sim.give_answer@1",
+   "detail": null,
+   "suite": "ors-mini-b@1.0.0",
+   "verdict": "failed"
+  },
+  {
+   "case": "ors:mini-b/flatness.003",
+   "command": null,
+   "detail": null,
+   "suite": "ors-mini-b@1.0.0",
+   "verdict": "not_applicable"
+  },
+  {
+   "case": "ors:mini-c/angle.001",
+   "command": "sim.give_answer@1",
+   "detail": null,
+   "suite": "ors-mini-c@1.0.0",
+   "verdict": "passed"
+  },
+  {
+   "case": "ors:mini-c/refused.001",
+   "command": "sim.give_answer@1",
+   "detail": "precondition/false",
+   "suite": "ors-mini-c@1.0.0",
+   "verdict": "error"
+  }
+ ],
+ "shard_of_3": {
+  "ors:mini-a/length.001": 0,
+  "ors:mini-a/length.002": 2,
+  "ors:mini-a/pose.001": 0,
+  "ors:mini-b/flatness.001": 2,
+  "ors:mini-b/flatness.002": 0,
+  "ors:mini-b/flatness.003": 0,
+  "ors:mini-c/angle.001": 2,
+  "ors:mini-c/refused.001": 0
+ }
+}

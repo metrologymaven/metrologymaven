@@ -1,0 +1,55 @@
+{
+  "version": "1.4.0",
+  "commit_time": "2026-11-17T09:30:00Z",
+  "branding_placeholder": false,
+  "artefacts": [
+    {
+      "package": "fid",
+      "kind": "cli",
+      "os": "macos",
+      "arch": "aarch64",
+      "tier": "tier1",
+      "target": "aarch64-apple-darwin",
+      "contents": [
+        "fid"
+      ],
+      "assets": [
+        "licences",
+        "docs"
+      ],
+      "file_name": "metrologymaven-fid-1.4.0-macos-aarch64.tar.gz"
+    },
+    {
+      "package": "fid-verify",
+      "kind": "verify",
+      "os": "macos",
+      "arch": "aarch64",
+      "tier": "tier1",
+      "target": "aarch64-apple-darwin",
+      "contents": [
+        "fid-verify"
+      ],
+      "assets": [
+        "licences",
+        "docs"
+      ],
+      "file_name": "metrologymaven-fid-verify-1.4.0-macos-aarch64.tar.gz"
+    },
+    {
+      "package": "report",
+      "kind": "app",
+      "os": "macos",
+      "arch": "aarch64",
+      "tier": "tier1",
+      "target": "aarch64-apple-darwin",
+      "contents": [
+        "report"
+      ],
+      "assets": [
+        "licences",
+        "docs"
+      ],
+      "file_name": "metrologymaven-report-1.4.0-macos-aarch64.dmg"
+    }
+  ]
+}

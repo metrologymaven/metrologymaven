@@ -32,7 +32,7 @@ impl Invocation<'_> {
         check(command, o)?;
         match command {
             ITERATIVE | VECTOR => project.run_rps(command, self.entity, params, self.sources, self.actor.clone()),
-            _ => project.execute(command, self.entity, params),
+            _ => project.execute_by(command, self.entity, params, Some(&self.actor), &Default::default()),
         }
     }
     pub fn mcp(&self, project: &mut Workspace, tool: &str, params: &V) -> R<V> {

@@ -23,10 +23,12 @@ pub const STAGE_COMMANDS: [&str; 4] =
     ["project.add_stage", "project.remove_stage", "project.reorder_stages", "project.set_active_stage"];
 
 /// Commands that have no form that keeps to the active stage.
-const NEVER: [&str; 41] = [
+const NEVER: [&str; 46] = [
     "accept.evaluate_gate",
     "accept.show_study",
+    "align.adopt_alignment",
     "align.list_alignments",
+    "align.list_frames",
     "align.recall_alignment",
     "align.save_alignment",
     "correlate.declare_study",
@@ -36,6 +38,8 @@ const NEVER: [&str; 41] = [
     "decide.evaluate_rule",
     "decide.explain_decision",
     "decide.set_default_rule",
+    "doctor.run_check",
+    "doctor.show_report",
     "project.close_project",
     "project.create_project",
     "project.describe_element",
@@ -45,6 +49,7 @@ const NEVER: [&str; 41] = [
     "project.open_project",
     "project.save_project_as",
     "rdl.freeze_release",
+    "rdl.run_suite",
     "report.generate_ppap",
     "stats.query_results",
     "stats.register_catalog",
@@ -90,7 +95,7 @@ pub const CONDITIONAL: [&str; 16] = [
 /// Commands that work in the active stage, or only on what their arguments name: somebody has read the
 /// handler of each. A command in none of these lists is refused ([`is_known`]), so whoever wires one
 /// says first where it belongs.
-pub const ALLOWED: [&str; 159] = [
+pub const ALLOWED: [&str; 160] = [
     "accept.check_fixes@1",
     "accept.import_timing@1",
     "align.compare_alignments@1",
@@ -169,6 +174,7 @@ pub const ALLOWED: [&str; 159] = [
     "fit.mz_plane@1",
     "fit.mz_sphere@1",
     "fit.reject_outliers@1",
+    "fit.tan_cylinder@1",
     "fit.tan_line2@1",
     "fit.tan_plane@1",
     "geo.assign_group@1",

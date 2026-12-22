@@ -1,0 +1,14 @@
+[
+  {
+    "tag": "v1.4.0-beta.2",
+    "commit": "cccccccccccccccccccccccccccccccccccccccc",
+    "channel": "beta",
+    "published_at": "2026-11-23T09:00:00Z"
+  },
+  {
+    "tag": "v1.4.0",
+    "commit": "cccccccccccccccccccccccccccccccccccccccc",
+    "channel": "stable",
+    "published_at": "2026-12-01T09:00:00Z"
+  }
+]

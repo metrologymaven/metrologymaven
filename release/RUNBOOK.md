@@ -45,7 +45,7 @@ nightly key; `beta`, `stable` and `lts` releases stop at sign-approval.
 | 1 | `tag-validate` | Validate the release tag against the channel and the product version | `ci` | `tag-validate` | - | nightly, beta, stable, lts | available |
 | 2 | `build-packages` | Build the desktop installers | `ci` | `build-packages` | `pkg-plan` | nightly, beta, stable, lts | planned |
 | 3 | `build-web` | Build the web bundle | `ci` | `build-web` | - | nightly, beta, stable, lts | planned |
-| 4 | `sbom` | Generate the SBOMs for every artefact | `ci` | `sbom` | - | nightly, beta, stable, lts | available |
+| 4 | `sbom` | Generate the SBOMs the gates read | `ci` | `sbom` | - | nightly, beta, stable, lts | available |
 | 5 | `vuln-gate` | Vulnerability gate over the SBOMs | `ci` | `vuln-gate` | `qual-sbom` | nightly, beta, stable, lts | planned |
 | 6 | `platform-gate` | Platform matrix gate | `ci` | `platform-gate` | `plat-matrix` | nightly, beta, stable, lts | planned |
 | 7 | `evidence-complete` | Evidence bundle is complete | `ci` | `evidence-complete` | `qual-evid`, `krn-val` | beta, stable, lts | planned |
@@ -59,13 +59,16 @@ nightly key; `beta`, `stable` and `lts` releases stop at sign-approval.
 | 15 | `gates-summary` | Aggregate every gate into one release verdict | `ci` | `gates-summary` | - | nightly, beta, stable, lts | available |
 | 16 | `notes` | Generate the release notes | `ci` | `notes` | - | nightly, beta, stable, lts | planned |
 | 17 | `sign-approval` | Approve signing of the exact pre-sign digest | `role:release-approver` | - | - | beta, stable, lts | planned |
-| 18 | `os-sign` | OS code signing and notarisation of the installers | `ci` | `os-sign` | `os-sign` | beta, stable, lts | planned |
-| 19 | `gates-publication` | Evaluate every gate again after the signing | `ci` | `gates-publication` | - | nightly, beta, stable, lts | available |
-| 20 | `sums` | Write SHA256SUMS and the checksum statement | `ci` | `sums` | - | nightly, beta, stable, lts | available |
-| 21 | `sign-statements` | Sign SHA256SUMS and the release statements | `ci` | `sign-statements` | - | nightly, beta, stable, lts | planned |
-| 22 | `publish` | Publish the artefacts to the enabled venues | `ci` | `publish` | - | nightly, beta, stable, lts | planned |
-| 23 | `feeds` | Update and sign the channel feeds | `ci` | `feeds` | - | nightly, beta, stable, lts | planned |
-| 24 | `rebuild-compare` | Rebuild independently and compare the artefacts | `ci` | `rebuild-compare` | - | nightly, beta, stable, lts | planned |
+| 18 | `sign-programs` | Sign the programs, before they are packaged | `ci` | `sign-programs` | - | beta, stable, lts | planned |
+| 19 | `package-signed` | Build the packages from the signed programs | `ci` | `package-signed` | - | beta, stable, lts | planned |
+| 20 | `os-sign` | Sign and notarise the packages | `ci` | `os-sign` | `os-sign` | beta, stable, lts | planned |
+| 21 | `sbom-signed` | Write the SBOMs again, for the signed packages | `ci` | `sbom-signed` | - | beta, stable, lts | available |
+| 22 | `gates-publication` | Evaluate every gate again after the signing | `ci` | `gates-publication` | - | nightly, beta, stable, lts | available |
+| 23 | `sums` | Write SHA256SUMS and the checksum statement | `ci` | `sums` | - | nightly, beta, stable, lts | available |
+| 24 | `sign-statements` | Sign SHA256SUMS and the release statements | `ci` | `sign-statements` | - | nightly, beta, stable, lts | planned |
+| 25 | `publish` | Publish the artefacts to the enabled venues | `ci` | `publish` | - | nightly, beta, stable, lts | planned |
+| 26 | `feeds` | Update and sign the channel feeds | `ci` | `feeds` | - | nightly, beta, stable, lts | planned |
+| 27 | `rebuild-compare` | Rebuild independently and compare the artefacts | `ci` | `rebuild-compare` | - | nightly, beta, stable, lts | planned |
 
 ## Step details
 
@@ -89,9 +92,11 @@ workspace Cargo.toml; it never creates, moves or pushes tags and needs no networ
 - Channels: nightly, beta, stable, lts
 - Status: planned
 
-Planned: no job builds the packages yet (ECO.REL.PKG). `cargo xtask rel pkg-plan` writes the package
-plan, and `cargo xtask rel pkg-gate` compares it with the support matrix and the build results. The
-package-build gate `pkg-plan` is evaluated from the file that `pkg-gate` writes.
+The tools exist. `cargo xtask rel pkg-plan` writes the package plan, `pkg-linux`, `pkg-win` and
+`pkg-mac` build the packages (spec nodes ECO.REL.PKG.LINUX, WIN and MAC), and `pkg-gate` compares the
+plan with the support matrix and the build results; the gate `pkg-plan` is evaluated from the file it
+writes. Planned: the job that runs them. The Windows and macOS packages of this step hold unsigned
+programs, for the gates and the approval; step `package-signed` builds the ones that are published.
 
 ### 3. `build-web`: Build the web bundle
 
@@ -103,7 +108,7 @@ package-build gate `pkg-plan` is evaluated from the file that `pkg-gate` writes.
 
 Planned: ECO.REL.WEB is not built yet.
 
-### 4. `sbom`: Generate the SBOMs for every artefact
+### 4. `sbom`: Generate the SBOMs the gates read
 
 - Performer: `ci`
 - Workflow job: `sbom`
@@ -138,7 +143,10 @@ Planned: the gate file is written by `cargo xtask qual vuln-scan --mode release 
 - Channels: nightly, beta, stable, lts
 - Status: planned
 
-Planned: the gate file is produced by PLAT.MATRIX.CI, which is not built yet.
+The tool exists: `cargo xtask plat-matrix jobs --phase <P>` prints the jobs CI has to run and
+`cargo xtask plat-matrix gate --jobs <file> --results <file>` prints the gate file
+`platform/gate.json` (spec node PLAT.MATRIX.CI). Planned: the workflow that runs the jobs and
+collects their results (ECO.REL.PROC.FLOW).
 
 ### 7. `evidence-complete`: Evidence bundle is complete
 
@@ -270,7 +278,35 @@ GOVERNANCE.md (D-003); this runbook names the role, not people. The approval mec
 is planned in ECO.REL.PROC.FLOW and ECO.REL.SIGN.CUSTODY and does not exist yet. Nightly
 builds need no approval: they are signed with a separate nightly key.
 
-### 18. `os-sign`: OS code signing and notarisation of the installers
+### 18. `sign-programs`: Sign the programs, before they are packaged
+
+- Performer: `ci`
+- Workflow job: `sign-programs`
+- Gates: -
+- Channels: beta, stable, lts
+- Status: planned
+
+Planned: ECO.REL.SIGN.OSSIGN is not built yet. Nothing in this repository signs or notarises today.
+Windows: every .exe, with a timestamp. macOS: the command-line programs and app bundles.
+
+This comes before packaging because signing changes a program and each package lists the digests of
+its files. A program that is signed afterwards is reported as modified by
+`fid doctor --check-install` on every computer.
+
+### 19. `package-signed`: Build the packages from the signed programs
+
+- Performer: `ci`
+- Workflow job: `package-signed`
+- Gates: -
+- Channels: beta, stable, lts
+- Status: planned
+- Tool: `cargo xtask rel pkg-win --plan <package-plan.json> --bin <signed programs> --require-signed yes --out <dir>`
+
+The builders exist (ECO.REL.PKG.LINUX, WIN and MAC; `pkg-mac` and `pkg-linux` take the same options but
+the last). `--require-signed yes` refuses a Windows program without a signature. Planned: the job. These
+packages take the place of those of step `build-packages`, whose programs are not signed.
+
+### 20. `os-sign`: Sign and notarise the packages
 
 - Performer: `ci`
 - Workflow job: `os-sign`
@@ -278,9 +314,25 @@ builds need no approval: they are signed with a separate nightly key.
 - Channels: beta, stable, lts
 - Status: planned
 
-Planned: ECO.REL.SIGN.OSSIGN is not built yet. Nothing in this repository signs or notarises today.
+Planned: ECO.REL.SIGN.OSSIGN is not built yet. Signs the .msi and .rpm, notarises and staples the .dmg.
+The gate `os-sign` blocks until the tools of Windows and macOS have verified chain, publisher and
+timestamp or notarisation of every program and package, and `rpm --checksig` the .rpm; that a signature
+is there is not enough. Nightly is not covered, so no job may publish nightly packages before it is.
+Then one package of each kind is installed and `fid doctor --check-install` has to find it intact.
 
-### 19. `gates-publication`: Evaluate every gate again after the signing
+### 21. `sbom-signed`: Write the SBOMs again, for the signed packages
+
+- Performer: `ci`
+- Workflow job: `sbom-signed`
+- Gates: -
+- Channels: beta, stable, lts
+- Status: available
+- Tool: `cargo xtask rel sbom --plan <package-plan.json> --workspace . --native release/native-components.toml --artefacts <signed packages> --out <dir>`
+
+An SBOM names its package by SHA-256, and signing changed that. The components are those of step `sbom`,
+which the vulnerability gate has read; only these SBOMs are published.
+
+### 22. `gates-publication`: Evaluate every gate again after the signing
 
 - Performer: `ci`
 - Workflow job: `gates-publication`
@@ -294,7 +346,7 @@ exist only after the approval (`os-sign`). It writes release-gates-publication.j
 verdict that lists `enabled_venues`, and only when it passes. Exit code 1 when a gate blocks:
 nothing is published then. `publish` uses only the venues of this file.
 
-### 20. `sums`: Write SHA256SUMS and the checksum statement
+### 23. `sums`: Write SHA256SUMS and the checksum statement
 
 - Performer: `ci`
 - Workflow job: `sums`
@@ -306,7 +358,7 @@ nothing is published then. `publish` uses only the venues of this file.
 Spec node ECO.REL.SIGN.SUMS. Offline; it writes the two files and signs nothing (signing is
 the next step).
 
-### 21. `sign-statements`: Sign SHA256SUMS and the release statements
+### 24. `sign-statements`: Sign SHA256SUMS and the release statements
 
 - Performer: `ci`
 - Workflow job: `sign-statements`
@@ -317,7 +369,7 @@ the next step).
 Planned: signing (ECO.REL.SIGN) is not built yet. Releases are signed with the release key
 after sign-approval; nightly builds with the separate nightly key.
 
-### 22. `publish`: Publish the artefacts to the enabled venues
+### 25. `publish`: Publish the artefacts to the enabled venues
 
 - Performer: `ci`
 - Workflow job: `publish`
@@ -328,7 +380,7 @@ after sign-approval; nightly builds with the separate nightly key.
 Planned: ECO.REL.PROC.FLOW is not built yet. Publishes only to the venues that
 release-gates-publication.json enables (step `gates-publication`).
 
-### 23. `feeds`: Update and sign the channel feeds
+### 26. `feeds`: Update and sign the channel feeds
 
 - Performer: `ci`
 - Workflow job: `feeds`
@@ -336,9 +388,10 @@ release-gates-publication.json enables (step `gates-publication`).
 - Channels: nightly, beta, stable, lts
 - Status: planned
 
-Planned: ECO.REL.PROC.CHANNEL is not built yet.
+`cargo xtask rel feed` writes the feed (spec node ECO.REL.PROC.CHANNEL). Planned: the job that signs
+and publishes it.
 
-### 24. `rebuild-compare`: Rebuild independently and compare the artefacts
+### 27. `rebuild-compare`: Rebuild independently and compare the artefacts
 
 - Performer: `ci`
 - Workflow job: `rebuild-compare`

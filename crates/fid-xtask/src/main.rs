@@ -25,6 +25,8 @@ const USAGE: &str = "usage: cargo xtask layers [--workspace <dir>] [--map <layer
                      cargo xtask plat-matrix page [--check] [--matrix <file>] --out <file>\n       \
                      cargo xtask plat-matrix eol-check --today <YYYY-MM-DD> [--matrix <file>] [--eol <file>]\n       \
                      cargo xtask plat-matrix lint-tiers [<file>]\n       \
+                     cargo xtask plat-matrix jobs --phase <P> [--matrix <file>] [--runners <file>]\n       \
+                     cargo xtask plat-matrix gate --jobs <file> --results <file>\n       \
                      cargo xtask plat-hw validate [--file <path>]\n       \
                      cargo xtask plat-hw validate-suite [--file <path>]\n       \
                      cargo xtask plat-hw result-schema\n       \
@@ -56,7 +58,12 @@ const USAGE: &str = "usage: cargo xtask layers [--workspace <dir>] [--map <layer
        \n                     cargo xtask rel reg-check --apps <file> --registration <file> [--installed <dir> | --win-export <file>]
        \n                     cargo xtask rel pkg-plan --matrix <file> --apps <file> --status <file> --phase <phase> --out <dir> [--check]
        \n                     cargo xtask rel pkg-gate --plan <file> --matrix <file> --apps <file> --status <file> --phase <phase> --results <dir> --channel <channel> --branding <file> --out <dir>
-       \n                     cargo xtask rel keys-check [--keys <dir>] [--doc <KEYS.md>] [--date <YYYY-MM-DD>]";
+       \n                     cargo xtask rel keys-check [--keys <dir>] [--doc <KEYS.md>] [--date <YYYY-MM-DD>]
+       \n                     cargo xtask rel pkg-linux --plan <package-plan.json> --bin <dir> --out <dir> \
+                     [--workspace <dir>] [--registration <toml>] [--results <dir>] \
+                     [--commit-time <YYYY-MM-DDThh:mm:ssZ>] [--arch <arch>] [--package <id>] [--toolset wix3|wixl]\n                            \
+                     cargo xtask rel pkg-win (same options)\n                            \
+                     cargo xtask rel pkg-mac (same options)";
 const APPS_POLICY_USAGE: &str = "usage: cargo xtask apps-policy --workspace <dir> --registry-manifests <dir> \
                                  --apps-status <json> [--config apps-policy.toml]";
 const KERNEL_ALLOW_USAGE: &str =
@@ -163,6 +170,9 @@ fn main() -> ExitCode {
         {
             fid_xtask::qual::cra::class::status_cli(&args[3..])
         }
+        Some("qual") if args.get(1).map(String::as_str) == Some("sbom-check") => {
+            fid_xtask::qual::sbom_complete::cli(&args[2..])
+        }
         Some("qual") if args.get(1).map(String::as_str) == Some("vex") => fid_xtask::qual::vex::cli(&args[2..]),
         Some("qual") if args.get(1).map(String::as_str) == Some("vuln-scan") => {
             fid_xtask::qual::vuln_scan::cli(&args[2..])
@@ -183,6 +193,14 @@ fn main() -> ExitCode {
         Some("rel") if args.get(1).map(String::as_str) == Some("pkg-plan") => fid_xtask::rel::pkgplan::plan(&args[2..]),
         Some("rel") if args.get(1).map(String::as_str) == Some("pkg-gate") => fid_xtask::rel::pkgplan::gate(&args[2..]),
         Some("rel") if args.get(1).map(String::as_str) == Some("notes") => fid_xtask::rel::notes::cli(&args[2..]),
+        Some("rel") if args.get(1).map(String::as_str) == Some("pkg-linux") => {
+            fid_xtask::rel::pkg_linux::cli(&args[2..])
+        }
+        Some("rel") if matches!(args.get(1).map(String::as_str), Some("promote-check" | "manifest" | "feed")) => {
+            fid_xtask::rel::channel::cli(&args[1..])
+        }
+        Some("rel") if args.get(1).map(String::as_str) == Some("pkg-mac") => fid_xtask::rel::pkg_mac::cli(&args[2..]),
+        Some("rel") if args.get(1).map(String::as_str) == Some("pkg-win") => fid_xtask::rel::pkg_win::cli(&args[2..]),
         _ => {
             eprintln!("{USAGE}");
             eprintln!("{LINT_USAGE}");
@@ -208,9 +226,11 @@ fn main() -> ExitCode {
             eprintln!("{}", fid_xtask::qual::threat::trigger::USAGE);
             eprintln!("{}", fid_xtask::qual::cra::support::USAGE);
             eprintln!("{}", fid_xtask::qual::cra::class::USAGE);
+            eprintln!("{}", fid_xtask::qual::sbom_complete::USAGE);
             eprintln!("{}", fid_xtask::qual::vex::USAGE);
             eprintln!("{}", fid_xtask::qual::vuln_scan::USAGE);
             eprintln!("{}", fid_xtask::rel::gates::USAGE);
+            eprintln!("{}", fid_xtask::rel::channel::USAGE);
             eprintln!("{}", fid_xtask::rel::notes::USAGE);
             eprintln!("{}", fid_xtask::fmt::USAGE);
             eprintln!("{}", fid_xtask::lint_gate::USAGE);

@@ -1,6 +1,6 @@
-//! Whether the answer of a fit is proven to be the best one, in words, for the result of a command.
-//!
-//! It follows from the stored value, which has the parts of it, so that no value has to change:
+//! Whether the answer of a fit is proven to be the best one, in words: the member `optimum` of a value and
+//! of the result of a command. It follows from the other members of the value, and a value whose words are
+//! others is refused. Values of before 2026-12-22 lack it.
 //!
 //! 1. A fit marked `local_optimum_only` is not proven.
 //! 2. The least-squares point, line and plane have a formula: proven. Every other least-squares fit is a
@@ -8,6 +8,10 @@
 //! 3. A tangential fit is as its `optimality` says; `strict_local` is not proven.
 //! 4. A zone or an envelope without a certificate is exact or has a formula: proven. With one it is proven
 //!    when its `gap` is at most [`REL`] of the spread of the residuals, or [`ABS`], whichever is larger.
+//! 5. Some proofs are about a region and no more: an inscribed fit has its trust region, the minimum-zone
+//!    sphere a cube of one radius, a tangential cylinder of a given direction half a radius, all about the
+//!    least-squares feature. Farther away there can be a better answer: a keyhole has a larger circle in its
+//!    other part. The words say so.
 
 use std::collections::BTreeMap;
 
@@ -23,6 +27,8 @@ pub const ABS: f64 = 1e-10;
 
 /// Nothing is better by more than a user would see.
 pub const PROVEN: &str = "proven to be the best one";
+/// The same, among the answers near the least-squares feature.
+pub const PROVEN_NEAR: &str = "proven to be the best one within the searched region";
 pub const NOT_PROVEN: &str = "not proven to be the best one";
 
 type Members = BTreeMap<String, CValue>;
@@ -64,15 +70,32 @@ fn proven(value: &Members) -> Option<bool> {
     })
 }
 
-/// The words for a stored value; a value that lacks a part is not proven.
+/// Whether the proof is about a region only (rule 5).
+fn near(value: &Members) -> bool {
+    let Some(CValue::Str(a)) = value.get("algorithm") else { return true };
+    let held = || {
+        let given = member(value, "params").and_then(|p| member(p, "constraints"));
+        given.is_some_and(|c| c.contains_key("direction"))
+    };
+    a.contains(".mi@") || a.starts_with("fit.sphere.mz@") || a.starts_with("fit.cylinder.tan_") && held()
+}
+
+/// The words for a value; one that lacks a part is not proven.
 pub(crate) fn words(value: &Members) -> CValue {
-    text(if proven(value) == Some(true) { PROVEN } else { NOT_PROVEN })
+    text(match (proven(value), near(value)) {
+        (Some(true), false) => PROVEN,
+        (Some(true), true) => PROVEN_NEAR,
+        _ => NOT_PROVEN,
+    })
 }
 
 /// The schema of the member `optimum` of a result.
 pub(crate) fn schema() -> (&'static str, CValue) {
-    let d = "Whether a better answer is ruled out. An answer that is not proven can still be the best one: pass these words on with it. A zone or an envelope counts as proven when what is left open (`gap`) is at most a ten-thousandth of the spread of the residuals, or 0.1 nm.";
-    ("optimum", obj([("type", text("string")), ("enum", strs(&[PROVEN, NOT_PROVEN])), ("description", text(d))]))
+    let d = "Whether a better answer is ruled out, everywhere or within the region that was searched: for an inscribed fit the trust region of `tr_fraction`, for a minimum-zone sphere one radius and for a tangential cylinder of a given direction half a radius about the least-squares feature. An answer that is not proven can still be the best one: pass these words on with it. A zone or an envelope counts as proven when what is left open (`gap`) is at most a ten-thousandth of the spread of the residuals, or 0.1 nm.";
+    (
+        "optimum",
+        obj([("type", text("string")), ("enum", strs(&[PROVEN, PROVEN_NEAR, NOT_PROVEN])), ("description", text(d))]),
+    )
 }
 
 #[cfg(test)]
@@ -86,7 +109,9 @@ mod tests {
         let mut v: Members = more.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
         v.insert("algorithm".to_string(), text(algorithm));
         v.insert("stats".to_string(), stats);
-        words(&v) == text(PROVEN)
+        let w = words(&v);
+        assert_eq!(w == text(PROVEN_NEAR), w != text(NOT_PROVEN) && near(&v));
+        w != text(NOT_PROVEN)
     }
 
     #[test]

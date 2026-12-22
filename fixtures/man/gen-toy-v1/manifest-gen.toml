@@ -12,6 +12,7 @@ toolchain_record = "toolchain-record.json"
 replay_runtime = "wasm-runtime.toml"
 solver_limits = "solver-limits.json"
 rdl_release = "rdl-release.json"
+rdl_freeze = "rdl-freeze.json"
 native_gate_policy = "native-gate.toml"
 allowlist = ["kfit", "kgeo", "knum", "kstat", "vext"]
 

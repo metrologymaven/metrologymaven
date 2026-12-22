@@ -1,0 +1,22 @@
+# Synthetic venues of the ECO.REL.PROC.CHANNEL tests.
+
+[[venue]]
+id = "mirror"
+kind = "mirror"
+url_prefix = "https://mirror.example/"
+eu_distribution = false
+channels = ["stable"]
+
+[[venue]]
+id = "releases"
+kind = "release_host"
+url_prefix = "https://releases.example/download/"
+eu_distribution = true
+channels = ["nightly", "beta", "stable", "lts"]
+
+[[venue]]
+id = "tests-only"
+kind = "store"
+url_prefix = "https://tests.example/"
+eu_distribution = false
+channels = ["nightly"]

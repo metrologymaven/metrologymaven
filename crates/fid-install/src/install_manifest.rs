@@ -26,9 +26,9 @@
 //! own. Nothing here opens a socket or runs a program. Determinism D0: sorted walks, sorted
 //! output, no clocks.
 
-use crate::matrix::{Arch, OsFamily, Tier};
 use fid_canon::{CValue, CanonError};
 use fid_io_reg::RelPath;
+use fid_platform_core::matrix::{Arch, OsFamily, Tier};
 use fid_types::Digest;
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -229,6 +229,24 @@ pub enum BundleError {
 
 impl BundleError {
     /// Stable code of the variant.
+    /// The file or path the finding is about, if it is about one.
+    pub fn path(&self) -> Option<&str> {
+        match self {
+            BundleError::BadPath { path, .. }
+            | BundleError::UnexpectedEntry { path, .. }
+            | BundleError::DigestMismatch { path }
+            | BundleError::MissingFile { path }
+            | BundleError::Unlisted { path }
+            | BundleError::Io { path, .. } => Some(path),
+            BundleError::Parse { file, .. }
+            | BundleError::UnsupportedSchema { file, .. }
+            | BundleError::TooLarge { file }
+            | BundleError::RemoteResource { file, .. }
+            | BundleError::Mismatch { file, .. } => Some(file),
+            _ => None,
+        }
+    }
+
     pub fn code(&self) -> &'static str {
         match self {
             BundleError::Parse { .. } => "Parse",
@@ -326,7 +344,7 @@ pub fn check_relpath(p: &str) -> Result<(), &'static str> {
 
 /// Checks a whole sorted path list: each path valid, strictly increasing in byte order,
 /// unique ASCII-case-insensitively, and never also a folder of another entry.
-fn check_path_list<'a>(paths: impl Iterator<Item = &'a str>) -> Result<(), BundleError> {
+pub fn check_path_list<'a>(paths: impl Iterator<Item = &'a str>) -> Result<(), BundleError> {
     let mut prev: Option<&str> = None;
     let mut folded: BTreeSet<String> = BTreeSet::new();
     let mut files: BTreeSet<&str> = BTreeSet::new();
@@ -742,10 +760,16 @@ fn open_no_follow(path: &Path, rel: &str) -> Result<File, BundleError> {
     Ok(file)
 }
 
+/// SHA-256 and length of a regular file, streamed, without following a symbolic link. `rel` names
+/// the file in errors.
+pub fn hash_file(path: &Path, rel: &str) -> Result<(Digest, u64), BundleError> {
+    hash_kept(path, rel, false).map(|(digest, size, _)| (digest, size))
+}
+
 /// SHA-256 and length of a file, streamed. With `keep`, the bytes are also returned (up to
 /// [`MAX_SCAN_BYTES`]; a larger file is `TooLarge`), so a caller uses exactly the bytes it
 /// digested and never reopens the file.
-fn hash_file(path: &Path, rel: &str, keep: bool) -> Result<(Digest, u64, Option<Vec<u8>>), BundleError> {
+fn hash_kept(path: &Path, rel: &str, keep: bool) -> Result<(Digest, u64, Option<Vec<u8>>), BundleError> {
     let io = |e: std::io::Error| BundleError::Io { path: rel.to_string(), msg: e.to_string() };
     let mut file = open_no_follow(path, rel)?;
     let mut hasher = Sha256::new();
@@ -790,7 +814,7 @@ pub fn make_install_manifest(
     let mut files = Vec::with_capacity(listed.len());
     let mut errors = Vec::new();
     for (rel, full) in listed {
-        match hash_file(&full, &rel, false) {
+        match hash_kept(&full, &rel, false) {
             Ok((sha256, size, _)) if size <= MAX_SIZE => files.push(FileEntry { relpath: rel, sha256, size }),
             Ok(_) => errors.push(BundleError::TooLarge { file: rel }),
             Err(e) => errors.push(e),
@@ -1048,7 +1072,7 @@ pub fn check_bundle(dir: &Path, plan: &PackagePlan) -> Vec<BundleError> {
             Role::Docs => DocsKind::of(&e.path).is_some(),
             _ => false,
         };
-        match hash_file(full, &e.path, keep) {
+        match hash_kept(full, &e.path, keep) {
             Ok((d, n, kept)) if d == e.sha256 && n == e.size => {
                 if let Some(k) = kept {
                     verified.push((e, k));

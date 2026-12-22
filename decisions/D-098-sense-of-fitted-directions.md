@@ -1,7 +1,7 @@
 ---
 id: D-098
 title: The sense of fitted directions
-status: proposed
+status: accepted
 raised_by: alignment work on datum faces along the axes
 blocks: []
 decide_by: 2027-01-05
@@ -66,4 +66,6 @@ The cone has its axis from the apex into the cone, so its own sign does not chan
 
 ## Decision
 
-_Open._ No behaviour changes before this is reviewed. If accepted: change REQ-KRN.LSQ.TRAIT-007 and the function in one commit with the regenerated fixtures, make `tan_plane` and `disclose` use the one function, and add a test that turns faces along the axes and at 30, 45 and 60 degrees by noise.
+**Option C as recommended**, accepted 2026-12-22 after the review of an independent agent ([D-052](D-052-autonomous-zero-human-bottlenecks.md)). To do: change REQ-KRN.LSQ.TRAIT-007 and the function in one state with the regenerated fixtures, make `tan_plane` and `disclose` use the one function, look into the four failures above, and add a test that turns faces along the axes and at 30, 45 and 60 degrees by noise.
+
+**Done 2026-12-22.** `contract::sign_turns` is the one rule; `tan_plane` and `disclose` use it. The generators of the reference data have the rule in code of their own, and their numbers agree with the kernel's. Of the four failures: the order of the two places where a line cuts a cone follows the direction of the line, and the regenerated reference has the same order; `disclose` and `tan_plane` had copies of the old rule; the width of 4e-32 is the rounding of 0, which the minimum-zone line and plane now take for 0 below 64 machine epsilons of the spread (it was 0 before by the luck of a sign). The test is `crates/fid-fit/tests/sense.rs`.

@@ -64,13 +64,14 @@ An importer derives an entity's ID from the project, the file, the target **stag
 | `compare.surface_cad` | Without `alignment`, takes the active alignment, which may be the one of the recorded part | With `alignment` only; `none` is one |
 | `align.run_bestfit`, `run_pick_pairs`, `run_point_pairs`, `run_rps`, `run_prealign` | `measured_selection`, `weights`, `roi`, and a measured `index` or `set` count the points of one part; `candidate_index` takes the pose that was right for it | Without these |
 | `align.save_alignment`, `align.recall_alignment` | A saved way to align goes by its name and may be replaced by anybody; without `parent`, a recall is placed in whatever alignment stands for the saved one | No |
-| `align.list_alignments` | Lists the alignments of every part | No |
+| `align.list_alignments`, `align.list_frames` | List what every part has | No |
+| `doctor.run_check`, `doctor.show_report`, `rdl.run_suite` | Examine this computer or this build and not a part | No |
 | `accept.show_study`, `accept.evaluate_gate`, `stats.query_results`, `view.list_views`, `view.list_proposals`, `view.show_proposal` | Collect over the project or over projects | No |
 | `project.create_project`, `open_project`, `close_project`, `save_project_as`, `list_projects`, `list_templates` | Work on other projects or end the session | No |
 | `decide.evaluate_rule`, `decide.explain_decision`, `unc.explain_result`, `unc.show_statement` | An ID that only one stage has is found in whichever stage that is | No |
 | `decide.change_rule`, `decide.set_default_rule` | Mark the results of every part | No |
 | `decide.bind_rule` | Says a rule for the characteristics of a plan, not of a run, and refuses once results are there | No |
-| `decide.adopt_rule`, `unc.adopt_model`, `rdl.freeze_release`, `view.reject_proposal`, `correlate.declare_study` | Somebody answers for one thing, once | No |
+| `decide.adopt_rule`, `unc.adopt_model`, `align.adopt_alignment`, `rdl.freeze_release`, `view.reject_proposal`, `correlate.declare_study` | Somebody answers for one thing, once | No |
 | `unc.create_model`, `unc.import_instrument_model`, `unc.derive_instrument_model`, `unc.validate_model` | Read a model file that is not declared `path_like`, so points 13 and 14 cannot guard it | No; a program names a model of the project |
 
 The table comes from reading the handlers of all wired commands with the same questions: does it read or write by ID, in the active stage, across stages, or outside the project? A test over the registry fails for a wired command that is in neither this table nor the list of commands somebody has looked at.

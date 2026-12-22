@@ -502,7 +502,8 @@ pub(crate) fn search_within(
     search_limited(q, contacts, r, tol, limits, ([0.0; 3], 0.0))
 }
 
-fn search_limited(
+/// [`search_about`] with other limits of cap tests and full tests.
+pub(crate) fn search_limited(
     q: &[f64],
     contacts: &[u32],
     r: f64,

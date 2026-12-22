@@ -432,24 +432,27 @@ fn a_caller_can_name_the_side() {
     );
 }
 
-/// REQ-008: what the option is for. The same floor measured twice, with noise of 1e-9 in its normal,
-/// is stored with opposite normals. "5 mm up" is 5 mm up for both.
+/// REQ-008: what the option is for. The same slope measured twice, with noise of 1e-9 in its normal,
+/// is stored with opposite normals where the sign rule turns over: at 0.4375 in z (D-098). "5 mm up" is 5 mm
+/// up for both.
 #[test]
 fn noise_does_not_choose_the_side() {
     let up = Some([0.0, 0.0, 1.0]);
+    let slope = [-(1.0 - 0.4375 * 0.4375_f64).sqrt(), 0.0, 0.4375];
     let offset = ConstructParams::new(1e-6, 1e-9).unwrap().with("distance", QuantityKind::Length, 0.005).unwrap();
+    let ramp = |noise: f64| format!("plane 0 0 0 {} 0 {}", slope[0], slope[2] + noise);
     let floor = |noise: f64| inputs(&format!("plane 0 0 0 {noise} 0 1"));
     let height = |c: &Evaluation| match c.output().as_feature().unwrap() {
-        FittedFeature::Plane { p, .. } => p[2],
+        FittedFeature::Plane { p, .. } => p[0] * slope[0] + p[2] * slope[2],
         _ => panic!(),
     };
     for (noise, away) in [(1e-9, false), (-1e-9, true)] {
-        let (made, reversed) = construct_toward(Op::Offset, &floor(noise), None, &offset, up).unwrap();
+        let (made, reversed) = construct_toward(Op::Offset, &inputs(&ramp(noise)), None, &offset, up).unwrap();
         assert!(reversed == away && (height(&made.evaluation) - 0.005).abs() < 1e-12, "{noise}");
-        let plain = construct(Op::Offset, &floor(noise), None, &offset).unwrap();
+        let plain = construct(Op::Offset, &inputs(&ramp(noise)), None, &offset).unwrap();
         assert_eq!(height(&plain.evaluation) < 0.0, away, "{noise}");
         // A point 3 mm above it.
-        let mut pair = inputs(&format!("point 0 0 0.003; plane 0 0 0 {noise} 0 1"));
+        let mut pair = inputs(&format!("point {} 0 {}; {}", 0.003 * slope[0], 0.003 * slope[2], ramp(noise)));
         let none = ConstructParams::new(1e-6, 1e-9).unwrap();
         let (made, _) = construct_toward(Op::Project, &pair, None, &none, up).unwrap();
         assert!((made.diagnostics.signed_distance.unwrap() - 0.003).abs() < 1e-12, "{noise}");
@@ -597,17 +600,23 @@ fn a_line_does_not_move_along_itself() {
 #[test]
 fn the_first_of_two_circles_gives_the_side() {
     let wide = ConstructParams::new(1e-3, 1e-6).unwrap();
-    let circles = "circle3 0 0 0 1e-6 0 1 0.005; circle3 0.006 0 0 -1e-6 0 1 0.005";
-    let turned = "circle3 0 0 0 -1e-6 0 1 0.005; circle3 0.006 0 0 1e-6 0 1 0.005";
-    for (text, away) in [(circles, false), (turned, true)] {
+    // The plane contains x; its normal is where the sign rule turns over (D-098).
+    let n = [0.0, -(1.0 - 0.4375 * 0.4375_f64).sqrt(), 0.4375];
+    let circle = |x: f64, noise: f64| format!("circle3 {x} 0 0 0 {} {} 0.005", n[1], n[2] + noise);
+    let circles = format!("{}; {}", circle(0.0, 1e-7), circle(0.006, -1e-7));
+    let turned = format!("{}; {}", circle(0.0, -1e-7), circle(0.006, 1e-7));
+    // To the left of x when seen from the side that n names.
+    let left = [0.0, -n[2], n[1]];
+    let y = |c: &Evaluation| at(c).0[1] * left[1] + at(c).0[2] * left[2];
+    for (text, away) in [(&circles, false), (&turned, true)] {
         // From above, the second point lies to the left of the way from the first centre: y = 4 mm.
-        for (branch, y) in [(BRANCH_FIRST, -0.004), (BRANCH_SECOND, 0.004)] {
+        for (branch, want) in [(BRANCH_FIRST, 0.004), (BRANCH_SECOND, -0.004)] {
             let named = wide.clone().with("branch", QuantityKind::Count, branch).unwrap();
             let call = |z| construct_toward(Op::Intersect, &inputs(text), None, &named, Some([0.0, 0.0, z])).unwrap();
             let (made, reversed) = call(1.0);
-            assert!(reversed == away && (at(&made.evaluation).0[1] - y).abs() < 1e-9, "{text} {branch}");
+            assert!(reversed == away && (y(&made.evaluation) - want).abs() < 1e-8, "{text} {branch}");
             let (made, reversed) = call(-1.0);
-            assert!(reversed != away && (at(&made.evaluation).0[1] + y).abs() < 1e-9, "{text} {branch}");
+            assert!(reversed != away && (y(&made.evaluation) + want).abs() < 1e-8, "{text} {branch}");
         }
     }
 }
