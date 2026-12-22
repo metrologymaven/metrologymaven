@@ -795,6 +795,34 @@ fn a_file_below_the_blobs_keeps_the_folder() {
     assert!(kept.iter().all(|(_, file)| file.exists()) && !gone.iter().any(|file| file.exists()));
 }
 
+/// A link is not of the store, also with the name of a blob, of a kernel or of a file of the project.
+#[cfg(unix)]
+#[test]
+fn a_link_keeps_the_folder() {
+    let t = TempDir::new("links");
+    let store = source(&t.0, 1, 1, 0);
+    let out = t.0.join("out");
+    let mine = t.0.join("mine");
+    std::fs::create_dir_all(&mine).unwrap();
+    std::fs::write(mine.join("thesis.odt"), b"x").unwrap();
+    let blob = format!("blobs/sha256/ab/cd/{}", "ab".repeat(32));
+    let mut kept = Vec::new();
+    for (n, link) in [blob.as_str(), "kernels/ab/cd", "tmp/ab", "blobs/tmp/ab", DB_FILE].into_iter().enumerate() {
+        for (m, target) in [mine.clone(), mine.join("thesis.odt"), mine.join("none")].iter().enumerate() {
+            let name = format!("{COPY_PREFIX}dead-{:032x}", n * 10 + m);
+            let link = out.join(&name).join(link);
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(target, &link).unwrap();
+            kept.push((name, link));
+        }
+    }
+    let made = store.copy_into(&Target::new(&out, "a"), |_| Ok(()), plain_publish).unwrap();
+    kept.sort();
+    let told: Vec<_> = kept.iter().map(|(name, _)| StoreWarning::ForeignFolder(name.clone())).collect();
+    assert_eq!(made.warnings(), told);
+    assert!(kept.iter().all(|(_, link)| link.symlink_metadata().is_ok()));
+}
+
 /// Cleanup goes by what is in a folder and not only by its name: a folder with anything that the
 /// store does not write, or whose lock a process holds, stays as it is.
 #[test]

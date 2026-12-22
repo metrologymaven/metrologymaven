@@ -403,7 +403,10 @@ impl Store {
         if mode == OpenMode::Write {
             set_durability(db.connection())?;
         }
-        let blobs = BlobStore::for_project(&location)?;
+        let blobs = match mode {
+            OpenMode::Write => BlobStore::for_project(&location)?,
+            OpenMode::Read => BlobStore::open_existing(&location.root().join(BLOBS_DIR))?,
+        };
         Ok(Store {
             location,
             lock,

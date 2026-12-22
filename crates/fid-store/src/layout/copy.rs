@@ -170,8 +170,9 @@ enum Place {
     Kernels(u32),
 }
 
-/// Whether `dir`, the folder at `place` in a project, holds nothing but what the store puts there. Links
-/// are not followed and are not ours.
+/// Whether `dir`, the folder at `place` in a project, holds nothing but what the store puts there. It puts
+/// only folders and regular files there, so a link is not ours, whatever its name is. In `kernels/` and in
+/// `tmp/` a file can be told only by the form of its name.
 fn only_ours(dir: &sys::Dir, place: Place) -> io::Result<bool> {
     let hex = |name: &str, len: usize| name.len() == len && HexName::new(name).is_ok();
     let db =
@@ -192,10 +193,12 @@ fn only_ours(dir: &sys::Dir, place: Place) -> io::Result<bool> {
             }
             _ => return Ok(false),
         };
-        if let Some(place) = below {
-            if !only_ours(&dir.sub(&name, false)?, place)? {
-                return Ok(false);
-            }
+        let ours = match below {
+            Some(place) => only_ours(&dir.sub(&name, false)?, place)?,
+            None => dir.is_file(&name)?,
+        };
+        if !ours {
+            return Ok(false);
         }
     }
     Ok(true)
@@ -700,11 +703,12 @@ impl Store {
         for d in referenced(&db_path)? {
             copy_object(self.blobs(), &dst_blobs, d, &mut seen)?;
         }
-        copy_kernels(
-            &self.location().dir.sub(KERNELS_DIR, false).map_err(StoreError::from)?,
-            &dir.sub(KERNELS_DIR, false).map_err(StoreError::from)?,
-            0,
-        )?;
+        match self.location().dir.sub(KERNELS_DIR, false) {
+            Ok(kernels) => copy_kernels(&kernels, &dir.sub(KERNELS_DIR, false).map_err(StoreError::from)?, 0)?,
+            // It was not there when the project was opened to be read ([`ProjectLocation::open`]).
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(StoreError::from(e).into()),
+        }
         writer_free()?;
 
         // 4. format, open with every check, then the caller's finish.

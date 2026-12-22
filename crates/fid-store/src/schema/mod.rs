@@ -72,7 +72,7 @@
 //! use fid_store::schema::set_config;
 //! ```
 
-use crate::layout::{OpenMode, ProjectLocation, ReadOnlyCause, StoreError, DB_FILE};
+use crate::layout::{OpenMode, ProjectLocation, ReadOnlyCause, StoreError, DB_FILE, DB_PART};
 use crate::Locked;
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, ErrorCode, OpenFlags, TransactionBehavior};
@@ -188,8 +188,9 @@ pub enum SchemaError {
     /// WAL journal mode could not be set on a write open (SQLite's answer or error).
     WalUnavailable(String),
     /// The file is not a project database this build wrote: schema objects differ from the
-    /// DDL of the stored version, `schema_meta` is not exactly 1..=version, tables without
-    /// `schema_meta`, or a leftover rollback journal.
+    /// DDL of the stored version, `schema_meta` is not exactly 1..=version, or tables without
+    /// `schema_meta`. The content of the file proves it: a leftover journal is an error of its own
+    /// ([`StoreError::LeftoverJournal`]).
     SchemaInvalid(String),
     /// A connection safety setting could not be applied or read back.
     HardeningFailed(String),
@@ -335,7 +336,15 @@ pub fn open_read(loc: &ProjectLocation) -> Result<Database, SchemaError> {
 pub fn open_read_with(loc: &ProjectLocation, plan: &MigrationPlan) -> Result<Database, SchemaError> {
     plan.validate()?;
     let (conn, root) = connect(loc, OpenMode::Read)?;
-    let version = checked_version(&conn, plan, true)?;
+    let version = checked_version(&conn, plan, true).map_err(|e| match e {
+        SchemaError::Sqlite(e)
+            if matches!(e.sqlite_error_code(), Some(ErrorCode::CannotOpen | ErrorCode::ReadOnly))
+                && !loc.may_write_folder() =>
+        {
+            StoreError::ReadOnlyUnavailable(ReadOnlyCause::Folder).into()
+        }
+        e => e,
+    })?;
     check_companions(&root)?;
     Ok(Database { conn, version, mode: OpenMode::Read })
 }
@@ -344,8 +353,8 @@ pub fn open_read_with(loc: &ProjectLocation, plan: &MigrationPlan) -> Result<Dat
 /// resolved in an import root) so that no file is created or written: SQLite's `immutable=1`
 /// with `mode=ro`, which takes no lock and never touches a `-wal` or `-shm` file. Every read of a
 /// project that can be written leaves an empty `-wal` and a `-shm`, which hold no data: they are
-/// ignored. A `-wal` with content or a `-journal` means that the database file alone is not the
-/// whole state, so the open fails with `read_only_unavailable`. The same schema and integrity checks as
+/// ignored. A `-wal` or a `-journal` with content means that the database file alone may not be the
+/// whole state, so the open fails with `read_only_unavailable` or `leftover_journal`. The same schema and integrity checks as
 /// [`open_read`] run.
 pub fn open_read_immutable(loc: &ProjectLocation) -> Result<Database, SchemaError> {
     PLAN.validate()?;
@@ -354,18 +363,26 @@ pub fn open_read_immutable(loc: &ProjectLocation) -> Result<Database, SchemaErro
         match std::fs::symlink_metadata(root.join(format!("{DB_FILE}{suffix}"))) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(StoreError::Io(e).into()),
-            Ok(m) if suffix == "-wal" && m.is_file() && m.len() == 0 => {}
+            Ok(m) if m.is_file() && m.len() == 0 => {}
+            Ok(_) if suffix == "-journal" => {
+                return Err(StoreError::LeftoverJournal(format!("{DB_FILE}{suffix}")).into())
+            }
             Ok(_) => return Err(StoreError::ReadOnlyUnavailable(ReadOnlyCause::Unmerged).into()),
         }
     }
     let path = root.join(DB_FILE);
-    let meta = std::fs::symlink_metadata(&path).map_err(StoreError::Io)?;
+    let meta = match std::fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(StoreError::PartMissing(DB_PART).into()),
+        Err(e) => return Err(StoreError::Io(e).into()),
+    };
     if meta.file_type().is_symlink() {
         return Err(StoreError::SymlinkRefused.into());
     }
     if !meta.is_file() {
         return Err(StoreError::NotRegularFile.into());
     }
+    loc.check_permitted(DB_FILE, DB_PART, false)?;
     let uri = immutable_uri(&path).ok_or(StoreError::ReadOnlyUnavailable(ReadOnlyCause::Path))?;
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
         | OpenFlags::SQLITE_OPEN_NO_MUTEX
@@ -500,7 +517,7 @@ pub fn check_companions_of(dir: &Path, name: &str) -> Result<(), SchemaError> {
             return Err(StoreError::NotRegularFile.into());
         }
         if suffix == "-journal" && meta.len() > 0 {
-            return Err(SchemaError::SchemaInvalid(format!("leftover rollback journal {name}{suffix}")));
+            return Err(StoreError::LeftoverJournal(format!("{name}{suffix}")).into());
         }
     }
     Ok(())
@@ -513,9 +530,7 @@ fn connect(loc: &ProjectLocation, mode: OpenMode) -> Result<(Connection, PathBuf
     let path = root.join(DB_FILE);
     let meta = match std::fs::symlink_metadata(&path) {
         Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(StoreError::NotAProject(format!("no {DB_FILE}")).into())
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(StoreError::PartMissing(DB_PART).into()),
         Err(e) => return Err(StoreError::Io(e).into()),
     };
     if meta.file_type().is_symlink() {
@@ -523,6 +538,11 @@ fn connect(loc: &ProjectLocation, mode: OpenMode) -> Result<(Connection, PathBuf
     }
     if !meta.is_file() {
         return Err(StoreError::NotRegularFile.into());
+    }
+    let write = mode == OpenMode::Write;
+    loc.check_permitted(DB_FILE, DB_PART, write)?;
+    if write && !loc.may_write_folder() {
+        return Err(StoreError::NotPermitted { part: "the project folder", write }.into());
     }
     let conn = open_hardened(&root, DB_FILE, mode, BUSY_TIMEOUT)?;
     Ok((conn, root))

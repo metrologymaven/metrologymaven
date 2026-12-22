@@ -228,6 +228,9 @@ impl From<SchemaError> for CatalogError {
                 StoreError::NotRegularFile => {
                     CatalogError::PathInvalid("the catalog file or a companion file is not a regular file".into())
                 }
+                StoreError::LeftoverJournal(name) => {
+                    CatalogError::Corrupt(escaped(&format!("leftover rollback journal {name}")))
+                }
                 StoreError::PathTooLong { .. } => CatalogError::PathInvalid("the catalog path is too long".into()),
                 other => CatalogError::Io(escaped(&other.to_string())),
             },

@@ -156,6 +156,28 @@ impl Dir {
         Ok(out)
     }
 
+    /// Whether the user may read the file `name`, and write it too if `write`. Opening it is the only way to
+    /// tell here, and unlike on Unix it does not disturb the locks of SQLite.
+    pub(super) fn may_open(&self, name: &str, write: bool) -> io::Result<bool> {
+        let mut options = OpenOptions::new();
+        options.read(true).write(write).share_mode(FILE_SHARE_ALL).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        match options.open(self.path.join(name)) {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Whether the user may make files in this folder: not known without making one.
+    pub(super) fn may_write(&self) -> io::Result<bool> {
+        Ok(true)
+    }
+
+    /// Whether `name` is a file; a link is not, whatever it leads to.
+    pub(super) fn is_file(&self, name: &str) -> io::Result<bool> {
+        Ok(fs::symlink_metadata(self.path.join(name))?.is_file())
+    }
+
     pub(super) fn read_file(&self, name: &str, limit: u64) -> io::Result<Vec<u8>> {
         let mut f = OpenOptions::new()
             .read(true)

@@ -8,8 +8,8 @@
 use fid_canon::CValue;
 use fid_store::layout::{CREATED_ENTRIES, DB_COMPANIONS, DB_FILE};
 use fid_store::schema::{
-    check_journal_mode, is_append_only, open_read, open_write, open_write_with, read_version, APPEND_ONLY_TABLES,
-    LATEST, MIGRATIONS, MUTABLE_TABLES, TABLES, V1_SQL, V2_SQL,
+    check_journal_mode, is_append_only, open_read, open_read_immutable, open_write, open_write_with, read_version,
+    APPEND_ONLY_TABLES, LATEST, MIGRATIONS, MUTABLE_TABLES, TABLES, V1_SQL, V2_SQL,
 };
 use fid_store::{Migration, MigrationPlan, OpenMode, ProjectLocation, SchemaVersion};
 use rusqlite::Connection;
@@ -932,8 +932,10 @@ fn leftover_rollback_journal_is_refused_and_not_replayed() {
     bytes.extend_from_slice(&[0xA5u8; 4096]);
     std::fs::write(&journal, &bytes).unwrap();
     let (loc, lock) = ProjectLocation::open(&root, OpenMode::Write).unwrap();
-    assert_eq!(open_write(&loc, &lock.unwrap()).unwrap_err().code(), "schema_invalid");
-    assert_eq!(open_read(&loc).unwrap_err().code(), "schema_invalid");
+    // It proves no damage, so it has a reason of its own.
+    assert_eq!(open_write(&loc, &lock.unwrap()).unwrap_err().code(), "leftover_journal");
+    assert_eq!(open_read(&loc).unwrap_err().code(), "leftover_journal");
+    assert_eq!(open_read_immutable(&loc).unwrap_err().code(), "leftover_journal");
     assert_eq!(sha256_file(&db), before);
     assert_eq!(std::fs::read(&journal).unwrap(), bytes);
 }

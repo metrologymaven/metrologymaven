@@ -1,7 +1,7 @@
 //! Linux and macOS: directory handles with the `openat` family, `flock`, `fstatfs`, `uname`.
 
 use super::Drive;
-use rustix::fs::{self as rfs, AtFlags, FileType, FlockOperation, Mode, OFlags};
+use rustix::fs::{self as rfs, Access, AtFlags, FileType, FlockOperation, Mode, OFlags};
 use rustix::io::Errno;
 use std::ffi::OsStr;
 use std::fs::File;
@@ -160,6 +160,30 @@ impl Dir {
             out.push((name, is_dir));
         }
         Ok(out)
+    }
+
+    /// Whether the user may read the file `name`, and write it too if `write`; nothing is opened.
+    pub(super) fn may_open(&self, name: &str, write: bool) -> io::Result<bool> {
+        self.may(name, if write { Access::READ_OK | Access::WRITE_OK } else { Access::READ_OK })
+    }
+
+    /// Whether the user may make files in this directory.
+    pub(super) fn may_write(&self) -> io::Result<bool> {
+        self.may(".", Access::WRITE_OK | Access::EXEC_OK)
+    }
+
+    fn may(&self, name: &str, access: Access) -> io::Result<bool> {
+        match rfs::accessat(&self.fd, name, access, AtFlags::EACCESS) {
+            Ok(()) => Ok(true),
+            Err(e) if [Errno::ACCESS, Errno::PERM, Errno::ROFS].contains(&e) => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Whether `name` is a regular file; a link is not, whatever it leads to.
+    pub(super) fn is_file(&self, name: &str) -> io::Result<bool> {
+        let st = rfs::statat(&self.fd, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        Ok(FileType::from_raw_mode(st.st_mode) == FileType::RegularFile)
     }
 
     pub(super) fn read_file(&self, name: &str, limit: u64) -> io::Result<Vec<u8>> {

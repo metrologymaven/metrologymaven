@@ -6,7 +6,7 @@ use fid_store::layout::{
     is_network_windows_path, is_store_name, is_uuid, lock_text, parse_format, parse_lock_info, parse_storage_writers,
     path_chars, user_cache_dir, windows_verbatim, Drive, CREATED_ENTRIES, MAX_PATH_CHARS,
 };
-use fid_store::{Area, HexName, LockInfo, OpenMode, ProjectLocation, StoreError, StoreWarning};
+use fid_store::{Area, HexName, LockInfo, OpenMode, ProjectLocation, Store, StoreError, StoreWarning};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
@@ -156,9 +156,153 @@ fn create_needs_an_empty_folder_and_open_needs_a_project() {
     assert!(matches!(ProjectLocation::open(&t.0, OpenMode::Read), Err(StoreError::NotAProject(_))));
     let (_t2, root) = new_project("again");
     assert!(matches!(ProjectLocation::create(&root), Err(StoreError::NotEmpty)));
-    // Missing area.
-    std::fs::remove_dir(root.join("kernels")).unwrap();
-    assert!(matches!(ProjectLocation::open(&root, OpenMode::Write), Err(StoreError::NotAProject(_))));
+}
+
+/// Everything below `root`, with the content of the files.
+fn contents(root: &Path) -> std::collections::BTreeMap<PathBuf, Option<Vec<u8>>> {
+    let mut found = std::collections::BTreeMap::new();
+    let mut open = vec![root.to_path_buf()];
+    while let Some(dir) = open.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                found.insert(path.clone(), None);
+                open.push(path);
+            } else {
+                let bytes = std::fs::read(&path).unwrap();
+                found.insert(path, Some(bytes));
+            }
+        }
+    }
+    found
+}
+
+/// A project with a database, closed.
+fn stored_project(tag: &str) -> (TempDir, PathBuf) {
+    let t = TempDir::new(tag);
+    let root = t.0.join("p");
+    drop(Store::create(&root).unwrap());
+    (t, root)
+}
+
+/// Some copying programs leave out empty folders. That loses nothing: a write open makes them again, and
+/// a read open does without them and makes nothing.
+#[test]
+fn a_project_without_its_empty_folders_opens() {
+    let (_t, root) = stored_project("pruned");
+    for d in ["tmp", "kernels", "blobs/tmp"] {
+        std::fs::remove_dir(root.join(d)).unwrap();
+    }
+    let store = Store::open(&root, OpenMode::Read).unwrap();
+    assert_eq!(store.mode(), OpenMode::Read);
+    assert!(!root.join("tmp").exists() && !root.join("kernels").exists() && !root.join("blobs/tmp").exists());
+    drop(store);
+    let store = Store::open(&root, OpenMode::Write).unwrap();
+    assert_eq!(store.lock_warnings(), [StoreWarning::KernelsMade]);
+    assert!(root.join("tmp").is_dir() && root.join("kernels").is_dir() && root.join("blobs/tmp").is_dir());
+    drop(store);
+    // Once is enough.
+    assert!(Store::open(&root, OpenMode::Write).unwrap().lock_warnings().is_empty());
+}
+
+/// Each cause of a refusal has its own code, and no refusal changes anything.
+#[test]
+fn each_refusal_of_an_open_names_its_cause() {
+    let header = |bytes: &mut Vec<u8>| bytes[..64].fill(0x55);
+    type Change<'a> = &'a dyn Fn(&Path);
+    let cases: [(&str, Change<'_>); 8] = [
+        ("not_a_project", &|p| {
+            std::fs::remove_file(p.join("format")).unwrap();
+            std::fs::remove_file(p.join("project.db")).unwrap();
+        }),
+        ("part_missing", &|p| std::fs::remove_file(p.join("format")).unwrap()),
+        ("part_missing", &|p| std::fs::remove_file(p.join("project.db")).unwrap()),
+        ("part_missing", &|p| std::fs::remove_dir_all(p.join("blobs")).unwrap()),
+        ("format_invalid", &|p| std::fs::write(p.join("format"), b"fid-project-layout@1\nuuid=x\n").unwrap()),
+        ("leftover_journal", &|p| std::fs::write(p.join("project.db-journal"), b"x").unwrap()),
+        ("schema_invalid", &|p| {
+            let mut bytes = std::fs::read(p.join("project.db")).unwrap();
+            header(&mut bytes);
+            std::fs::write(p.join("project.db"), bytes).unwrap();
+        }),
+        ("layout_too_new", &|p| std::fs::write(p.join("format"), b"fid-project-layout@99\n").unwrap()),
+    ];
+    for (code, change) in cases {
+        let (_t, root) = stored_project("cause");
+        change(&root);
+        let before = contents(&root);
+        for mode in [OpenMode::Read, OpenMode::Write] {
+            let e = Store::open(&root, mode).unwrap_err();
+            assert_eq!(e.code(), code, "{mode:?}: {e}");
+            assert!(e.to_string().starts_with(code), "{e}");
+        }
+        assert_eq!(contents(&root), before, "{code}");
+    }
+}
+
+/// The child of [`what_a_user_may_not_open_is_no_damage`]: opens each project as an ordinary user.
+#[cfg(unix)]
+#[test]
+#[ignore = "helper process for the test of a user who may not open something"]
+fn child_ordinary_user() {
+    let Some(base) = std::env::var_os("FID_ORDINARY_USER") else { return };
+    let mut names: Vec<_> = std::fs::read_dir(&base).unwrap().map(|e| e.unwrap().path()).collect();
+    names.sort();
+    for path in names {
+        let open = |mode| Store::open(&path, mode).map_or_else(|e| e.to_string(), |_| "ok".to_owned());
+        let (read, write) = (open(OpenMode::Read), open(OpenMode::Write));
+        println!("\n@{}|{read}|{write}", path.file_name().unwrap().to_string_lossy());
+    }
+}
+
+/// A part that the user may not open is named, and the project is not called missing or damaged. Root may
+/// open everything, so the opens run as another user if this is root.
+#[cfg(unix)]
+#[test]
+fn what_a_user_may_not_open_is_no_damage() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::os::unix::process::CommandExt;
+    let t = TempDir::new("ordinary");
+    let mode = |path: &Path, bits: u32| std::fs::set_permissions(path, PermissionsExt::from_mode(bits)).unwrap();
+    let may = "not_permitted: the operating system does not permit this user to";
+    let folder = "read_only_unavailable: reading a project needs a small file beside its database";
+    // The project, the part with its new permissions, and what a read and a write open answer.
+    let cases = [
+        ("a_sound", "", 0o777, "ok".to_owned(), "ok".to_owned()),
+        ("b_folder", "", 0, format!("{may} read the project folder"), format!("{may} read the project folder")),
+        ("c_format", "format", 0, format!("{may} read the file `format`"), format!("{may} read the file `format`")),
+        ("d_blobs", "blobs", 0, format!("{may} read the folder `blobs`"), format!("{may} read the folder `blobs`")),
+        ("e_tmp", "tmp", 0, "ok".to_owned(), format!("{may} read the folder `tmp`")),
+        ("f_db", "project.db", 0, format!("{may} read the file `project.db`"), format!("{may} write the file `pro")),
+        ("g_db", "project.db", 0o444, "ok".to_owned(), format!("{may} write the file `project.db`")),
+        ("h_lock", "lock", 0o444, "ok".to_owned(), format!("{may} write the file `lock`")),
+        ("i_folder", "", 0o555, folder.to_owned(), format!("{may} write the project folder")),
+    ];
+    for (name, part, bits, _, _) in &cases {
+        let root = t.0.join(name);
+        drop(Store::create(&root).unwrap());
+        for (path, content) in contents(&root) {
+            mode(&path, if content.is_some() { 0o666 } else { 0o777 });
+        }
+        mode(&root, 0o777);
+        mode(&root.join(part), *bits);
+    }
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    child.args(["--exact", "child_ordinary_user", "--ignored", "--nocapture"]).env("FID_ORDINARY_USER", &t.0);
+    if std::fs::metadata("/proc/self").map_or(1, |m| m.uid()) == 0 {
+        child.uid(65534).gid(65534);
+    }
+    let out = child.output().unwrap();
+    for (name, ..) in &cases {
+        mode(&t.0.join(name), 0o777);
+    }
+    let said = String::from_utf8(out.stdout).unwrap();
+    assert!(out.status.success(), "{said}{}", String::from_utf8_lossy(&out.stderr));
+    for (name, _, _, read, write) in &cases {
+        let line = said.lines().find_map(|l| l.strip_prefix(&format!("@{name}|"))).unwrap();
+        let (r, w) = line.split_once('|').unwrap();
+        assert!(r.starts_with(read.as_str()) && w.starts_with(write.as_str()), "{name}: {line}");
+    }
 }
 
 // ---------------------------------------------------------------- REQ-002 cache location
