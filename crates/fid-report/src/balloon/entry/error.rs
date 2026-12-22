@@ -10,9 +10,6 @@ use std::fmt;
 /// Why a command was refused. Nothing was changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EntryError {
-    /// `report.human_required`: an agent or a script called it. The bus refuses them before
-    /// (`REQ-008`).
-    HumanRequired,
     /// `report.reading_without_gauge` (`REQ-002`).
     WithoutGauge,
     /// `report.gauge_retired` (`REQ-003`).
@@ -53,7 +50,6 @@ impl EntryError {
     /// Stable error code.
     pub fn code(&self) -> &'static str {
         match self {
-            EntryError::HumanRequired => "report.human_required",
             EntryError::WithoutGauge => "report.reading_without_gauge",
             EntryError::GaugeRetired(_) => "report.gauge_retired",
             EntryError::Gauge(e) => e.code(),
@@ -88,8 +84,7 @@ impl fmt::Display for EntryError {
             | EntryError::Text(why)
             | EntryError::BadParams(why)
             | EntryError::Event(why) => write!(f, "{}: {why}", self.code()),
-            EntryError::HumanRequired
-            | EntryError::WithoutGauge
+            EntryError::WithoutGauge
             | EntryError::Exists
             | EntryError::StageNotInRun
             | EntryError::StageRepeated
