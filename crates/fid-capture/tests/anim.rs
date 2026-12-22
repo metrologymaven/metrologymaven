@@ -7,7 +7,7 @@ use fid_capture::{
     anim::{self, AnimError, Axis, Frame},
     shot::{self, Background, Format, ShotError, THEME},
 };
-use fid_render::headless::{HeadlessError, Renderer};
+use fid_render::headless::Renderer;
 use fid_render_oracle::fixtures::cube;
 use fid_view_state::{
     draw::{dot, sub, Scene},
@@ -120,15 +120,9 @@ fn render(r: &mut Renderer, format: Format) -> Vec<u8> {
 }
 
 #[test]
+#[ignore = "draws: needs a Vulkan adapter, run with --ignored"]
 fn ac2_two_renders_give_the_same_manifest_and_backgrounds_are_exact() {
-    let mut r = match Renderer::new(true) {
-        Ok(r) => r,
-        Err(HeadlessError::NoAdapter) => {
-            eprintln!("no software adapter: the pixels are NOT checked");
-            return;
-        }
-        Err(e) => panic!("{e:?}"),
-    };
+    let mut r = Renderer::new(true).unwrap();
     for supersample in [1, 2] {
         let format = Format { width: 160, height: 120, background: THEME, supersample };
         let first = render(&mut r, format);
@@ -160,12 +154,10 @@ fn an_unreadable_policy_refuses_stills_and_video() {
 
 /// `VIZ.CAPTURE.SHOT` AC-2: the picture of the golden scene is the golden, within its tolerance.
 #[test]
+#[ignore = "draws: needs a Vulkan adapter, run with --ignored"]
 fn a_still_of_the_golden_cube_matches_the_golden() {
     use fid_render_oracle::{fixtures::fixture, gate, raster};
-    let Ok(mut r) = Renderer::new(true) else {
-        eprintln!("no software adapter: nothing is rendered or checked");
-        return;
-    };
+    let mut r = Renderer::new(true).unwrap();
     let goldens = include_str!("../../../fixtures/viz/goldens/paths.toml");
     let entries = gate::registry(goldens, include_str!("../../fid-render/shaders/manifest.toml")).unwrap();
     let entry = entries.iter().find(|e| e.id == "golden-cube").unwrap();

@@ -97,6 +97,8 @@ pub struct FreeParts {
     pub commands: Arc<Commands>,
     /// The org recording policy the capture commands ask first.
     pub capture_policy: fid_capture::rec::policy::RecordingPolicy,
+    /// Makes the encoder for videos, in a host that has one.
+    pub video_encoder: Option<crate::capture::VideoEncoder>,
     /// The recording of the open project.
     pub live: crate::capture::session::Live,
 }

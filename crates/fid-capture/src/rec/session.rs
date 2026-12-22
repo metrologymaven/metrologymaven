@@ -71,7 +71,9 @@ pub trait SessionObserver: Send + Sync {
     fn source(&self) -> SourceKind;
     /// The start entry is committed. Must return at once.
     fn started(&self, session: &RecordingSession);
-    /// Segments that are finished while the recording goes on. Must return at once.
+    /// Segments that are finished while the recording goes on. Must return at once. Asked with every
+    /// call of the person in this host: a host whose person may be idle must ask for the status now and
+    /// then, or a crash costs what was finished since.
     fn ready(&self) -> Vec<Segment> {
         vec![]
     }

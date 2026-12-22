@@ -18,7 +18,6 @@ determinism: N
 cli: []
 mcp: []
 journal: []
-built_in: [fid-capture-video]
 updated: 2026-11-17
 ---
 
@@ -79,9 +78,10 @@ Turns timestamped RGBA frames into one self-contained video segment file. The co
 
 ## Open questions
 
+- No encoder is in the workspace. Which one may be linked is open in [D-073](../../../../../decisions/D-073-av1-encoder-closure.md). `fid-capture-video` has the interface that it must meet.
 - Codec chosen here under D-001's policy rather than by a new decision: AV1 + WebM with a permissive Rust encoder. Licence of `rav1e` (BSD-2-Clause) and the royalty-free status of AV1 are [unverified] and should be confirmed by ECO.CI.LIC and counsel's general dependency review; if either fails, a decision is needed.
 - Hardware AV1 encoding through OS media APIs (and its availability per GPU) is a later addition behind `SegmentEncoder`; REQ-005 may not hold on the minimum reference machine with software encoding alone, in which case `VIZ.CAPTURE.VIDEO.READBACK` lowers the capture rate.
-- Measured (AC-5, 2026-12-22): the `realtime` preset encodes 1920x1080 at 3.1 frames per second on a four-core cloud machine, without assembly code; REQ-VIZ.CAPTURE.VIDEO-005 asks for 30. Scripted animations are encoded offline and are not affected. Live capture at full rate needs hardware encoding or assembly in the build.
+- Measured (AC-5, 2026-12-22, commit 66e560c50): the `realtime` preset encoded 1920x1080 at 3.1 frames per second on a four-core cloud machine, without assembly code; REQ-VIZ.CAPTURE.VIDEO-005 asks for 30. Scripted animations are encoded offline and are not affected. Live capture at full rate needs hardware encoding or assembly in the build.
 
 ## Children
 

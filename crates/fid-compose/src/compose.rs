@@ -276,6 +276,7 @@ impl Composition {
             roots: Arc::default(),
             commands: Arc::new(Commands::new(manifest)),
             capture_policy: crate::capture::default_policy(),
+            video_encoder: None,
             live: Default::default(),
         };
         let table = CommandTable::build(manifest_digest, defs.clone(), catalogue, &ContextTypes::new())
@@ -375,6 +376,12 @@ impl Composition {
     /// The org recording policy of this machine. Without this call the declared defaults hold.
     pub fn with_capture_policy(mut self, policy: fid_capture::rec::policy::RecordingPolicy) -> Self {
         self.free.capture_policy = policy;
+        self
+    }
+
+    /// The encoder for videos. Without one, a command that asks for video is refused.
+    pub fn with_video_encoder(mut self, encoder: crate::capture::VideoEncoder) -> Self {
+        self.free.video_encoder = Some(encoder);
         self
     }
 

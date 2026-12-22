@@ -1,6 +1,6 @@
 [package]
 name = "fid-capture-video"
-description = "Metrology Maven video capture: the AV1 encoder and WebM segment muxer (VIZ.CAPTURE.VIDEO.ENCODE)"
+description = "Metrology Maven capture video: the encoder interface, ten-second segments and their manifests (VIZ.CAPTURE.VIDEO.PIPE)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,12 +8,7 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
-# A crate of its own so that the encoder's dependency closure stays out of fid-capture (D-073).
 [dependencies]
-# BSD-2-Clause. No default features: no assembler at build time, no command line, no threads
-# beyond the ones the encoder context is given.
-rav1e = { version = "0.8.1", default-features = false, features = ["threading"] }
-
 # Segment manifests: canonical JSON (model) and the shared digest (num).
 fid-canon = { path = "../fid-canon" }
 fid-types = { path = "../fid-types" }

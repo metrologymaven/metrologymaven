@@ -30,7 +30,7 @@ use fid_capture::{
     verify::{verify_recording, VerifyError},
 };
 use fid_capture_video::{
-    encode::{Av1Encoder, EncodeParams, Preset, TimedFrame},
+    encode::{EncodeParams, Preset, SegmentEncoder, TimedFrame},
     pipe::{Finished, FrameMeta, SegmentWriter, Source, FORMAT as SEGMENT_FORMAT},
 };
 use fid_geo_cmd::scan_def::{obj, text};
@@ -330,7 +330,10 @@ struct Shared {
     scan: Option<Arc<Host>>,
     ids: SharedSource,
     policy: RecordingPolicy,
+    encoder: Option<VideoEncoder>,
 }
+/// Makes the video encoder of this host. The workspace has none of its own (D-073).
+pub type VideoEncoder = fn() -> Box<dyn SegmentEncoder>;
 impl Shared {
     fn new(parts: &ProjectParts, id: String) -> Self {
         Self {
@@ -339,6 +342,7 @@ impl Shared {
             scan: parts.scan.clone(),
             ids: Arc::clone(&parts.ids),
             policy: parts.free.capture_policy,
+            encoder: parts.free.video_encoder,
         }
     }
 
@@ -422,6 +426,12 @@ impl Animation {
         if fps.is_some() {
             allowed(&self.0.policy, MediaKind::ViewportVideo)?;
         }
+        // Refused before anything is rendered: there is no video without somebody to encode it.
+        let video = match (fps, self.0.encoder) {
+            (None, _) => None,
+            (Some(fps), Some(encoder)) => Some((fps, encoder())),
+            (Some(_), None) => return Err(missing("NoVideoEncoder: this build cannot encode video").into()),
+        };
         let size = [args.size("width")?, args.size("height")?];
         let format = Format {
             width: size[0],
@@ -509,10 +519,10 @@ impl Animation {
                 .map_err(|e| storage(&format!("recording id: {e}")))?;
             uuid_v7(ms, &bits).map_err(|e| storage(&format!("recording id: {e}")))?
         };
-        let mut video = fps.map(|fps| {
+        let mut video = video.map(|(fps, encoder)| {
             let params =
                 EncodeParams { width: size[0], height: size[1], preset: Preset::Quality, fps_hint: fps, threads: 0 };
-            (fps, SegmentWriter::new(Av1Encoder::new(), params, recording.to_string(), Source::Animation))
+            (fps, SegmentWriter::new(encoder, params, recording.to_string(), Source::Animation))
         });
         let epoch = crate::host_time().mono_ns;
         let mut segments: Vec<V> = Vec::new();

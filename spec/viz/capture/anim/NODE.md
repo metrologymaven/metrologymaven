@@ -17,7 +17,6 @@ determinism: D1
 cli: [fid capture render-animation]
 mcp: [capture_render_animation]
 journal: [capture.render_animation@1]
-built_in: [fid-capture, fid-compose]
 updated: 2026-11-16
 ---
 
@@ -67,6 +66,7 @@ Scripted camera animations rendered headlessly: turntables around an axis and vi
 
 ## Open questions
 
+- The command and its tests exist in `fid-capture` and `fid-compose`. The tests that draw (AC-1, AC-2) need a Vulkan adapter and are ignored by default; no workflow runs them yet, so the leaf is not marked built.
 - Easing curves for flights are deliberately left out (linear only) to keep the path definition simple and deterministic.
 
 ## Children

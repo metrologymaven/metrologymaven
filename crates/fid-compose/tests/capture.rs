@@ -1,7 +1,6 @@
 //! `capture.render_animation@1` and `capture.attach_segment@1` on a real project: VIZ.CAPTURE.ANIM
 //! AC-1, AC-2, AC-5, the chain from two imported meshes to a drawn colour map, and the journal
-//! entries of a video. Pictures need a software Vulkan adapter; without one the tests that render
-//! say so and stop.
+//! entries of a video. The tests that draw are ignored by default and fail without a Vulkan adapter.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 mod common;
 use common::*;
@@ -22,13 +21,6 @@ use std::path::{Path, PathBuf};
 
 fn n(v: f64) -> V {
     V::Num(v)
-}
-fn adapter() -> bool {
-    let ok = fid_render::headless::Renderer::new(false).is_ok();
-    if !ok {
-        eprintln!("no Vulkan adapter: nothing is rendered or checked");
-    }
-    ok
 }
 /// The cube of `fixtures/viz/golden-cube`: corners at one metre from the origin on every axis.
 fn cube() -> Mesh {
@@ -59,7 +51,8 @@ fn unopened(base: &Path, port: PortKind, policy: Option<Policy>) -> InProcessHos
     let mut viewports = fid_view::named::Store::default();
     let main = include_bytes!("../../../fixtures/viz/golden-cube/view.json");
     viewports.viewports.insert("main".into(), fid_view::state::parse_canonical(main).unwrap());
-    let composition = Composition::workspace().unwrap().with_viewports(viewports);
+    let encoder = || -> Box<dyn fid_capture_video::encode::SegmentEncoder> { Box::new(Times::default()) };
+    let composition = Composition::workspace().unwrap().with_viewports(viewports).with_video_encoder(encoder);
     let mut composition = composition.with_geometry_loader(move |_, state| {
         let element = GeometryElement::Mesh(cube());
         let facts = ElementFacts::of(&element).unwrap();
@@ -107,10 +100,8 @@ fn command_of(header: &V) -> Option<String> {
 }
 
 #[test]
+#[ignore = "draws: needs a Vulkan adapter, run with --ignored"]
 fn ac1_ac2_a_36_frame_turntable_is_stored_once_per_frame_and_repeats() {
-    if !adapter() {
-        return;
-    }
     let base = temp_dir("capture-turntable");
     let dir = new_project(&base);
     let first = send(&mut session(&base, None), RENDER, turntable(36., &[]));
@@ -157,6 +148,8 @@ fn ac5_refusals_journal_nothing() {
     refused(&mut t, turntable(4., &[("field", text(&Uuid::from_u128(5).to_string()))]), "unknown_field");
     refused(&mut t, turntable(4., &[("views", V::Arr(vec![text("main"), text("main")]))]), "either turntable or views");
     drop(t);
+    let video = turntable(4., &[("video_fps", n(4.))]);
+    refused(&mut files(&base), video, "NoVideoEncoder");
     let allowed = Policy {
         recording: Some(Recording::Allowed),
         window_capture: Some(Permission::Allowed),
@@ -179,10 +172,8 @@ fn shot(view: &str, w: f64, h: f64) -> V {
 
 /// `VIZ.CAPTURE.SHOT` AC-1, the digests of AC-2, and the same picture from a new session (AC-3).
 #[test]
+#[ignore = "draws: needs a Vulkan adapter, run with --ignored"]
 fn a_screenshot_is_stored_bound_to_what_it_shows_and_repeats() {
-    if !adapter() {
-        return;
-    }
     let base = temp_dir("capture-shot");
     let dir = new_project(&base);
     let e = send(&mut session(&base, None), SHOT, shot("main", 800., 600.));
@@ -243,10 +234,8 @@ fn screenshot_refusals_journal_nothing() {
 /// Half of `VIZ.CAPTURE.SHOT` AC-5: an agent's picture never lands on `main`. The host names no
 /// agent client yet, so the bus has no branch of the agent to put it on and refuses the call.
 #[test]
+#[ignore = "draws: needs a Vulkan adapter, run with --ignored"]
 fn an_agent_screenshot_never_lands_on_main() {
-    if !adapter() {
-        return;
-    }
     let base = temp_dir("capture-shot-agent");
     let dir = new_project(&base);
     let e = send(&mut tracker(open(&base, PortKind::Mcp, None).into_transport()), SHOT, shot("main", 64., 48.));
@@ -257,10 +246,8 @@ fn an_agent_screenshot_never_lands_on_main() {
 }
 
 #[test]
+#[ignore = "draws: needs a Vulkan adapter, run with --ignored"]
 fn a_video_is_attached_by_internal_entries_that_name_what_is_stored() {
-    if !adapter() {
-        return;
-    }
     let base = temp_dir("capture-video");
     let dir = new_project(&base);
     let small = [("width", n(64.)), ("height", n(48.)), ("video_fps", n(1.))];
@@ -275,7 +262,7 @@ fn a_video_is_attached_by_internal_entries_that_name_what_is_stored() {
     assert_eq!(ids, ["capture.render_animation", "capture.attach_segment", "capture.attach_segment"]);
     for (i, (s, frames)) in segments.iter().zip([10., 2.]).enumerate() {
         let webm = object(&dir, &text_at(s, &["segment"]).unwrap());
-        assert_eq!(&webm[..4], [0x1A, 0x45, 0xDF, 0xA3]);
+        assert_eq!(webm.len(), frames as usize * 8);
         let V::Obj(m) = fid_canon::parse(&object(&dir, &text_at(s, &["manifest"]).unwrap())).unwrap() else { panic!() };
         assert_eq!((&m["frame_count"], &m["seq"], &m["source"]), (&n(frames), &n(i as f64), &text("animation")));
         assert_eq!(
@@ -309,7 +296,7 @@ fn a_video_is_attached_by_internal_entries_that_name_what_is_stored() {
     let digest = Digest::parse(&text_at(&segments[1], &["segment"]).unwrap()).unwrap();
     let file = Store::open(&dir, OpenMode::Read).unwrap().blobs().path_of(&digest);
     let mut bytes = std::fs::read(&file).unwrap();
-    bytes[100] ^= 1;
+    bytes[0] ^= 1;
     std::fs::remove_file(&file).unwrap();
     std::fs::write(&file, bytes).unwrap();
     assert_eq!(states(verify(result["recording_id"].clone())), ["okok", "tamperedok"]);
@@ -343,10 +330,8 @@ fn line(h: InProcessHost, command: &str) -> Envelope {
 /// The command lines of the nodes, word for word: SHOT AC-1, ANIM AC-1 and AC-5, EXPORT AC-1 with
 /// two screenshots and a frame sequence, EXPORT AC-2, VERIFY AC-1, and EXPORT AC-4 from an agent.
 #[test]
+#[ignore = "draws: needs a Vulkan adapter, run with --ignored"]
 fn the_command_lines_of_the_nodes_work() {
-    if !adapter() {
-        return;
-    }
     let base = temp_dir("capture-lines");
     let dir = new_project(&base);
     std::fs::create_dir(base.join("out")).unwrap();
@@ -395,10 +380,8 @@ fn the_command_lines_of_the_nodes_work() {
 }
 
 #[test]
+#[ignore = "draws: needs a Vulkan adapter, run with --ignored"]
 fn media_and_journal_are_exported_once_into_a_named_root() {
-    if !adapter() {
-        return;
-    }
     let base = temp_dir("capture-export");
     let dir = new_project(&base);
     std::fs::create_dir(base.join("out")).unwrap();
@@ -407,7 +390,8 @@ fn media_and_journal_are_exported_once_into_a_named_root() {
             obj(&[("id", text(id)), ("kind", text("export")), ("path", text(path.to_str().unwrap()))])
         };
         let all = V::Arr(vec![root("work", &base), root("exports", &base.join("out"))]);
-        let composition = Composition::workspace().unwrap().with_geometry_loader(|_, state| {
+        let composition = Composition::workspace().unwrap().with_video_encoder(|| Box::new(Times::default()));
+        let composition = composition.with_geometry_loader(|_, state| {
             let element = GeometryElement::Mesh(cube());
             let facts = ElementFacts::of(&element).unwrap();
             let entry = GeoEntry { element, facts, origin: OriginKind::Imported, source_id: None };
@@ -535,54 +519,81 @@ fn import(base: &Path, name: &str) -> String {
     id
 }
 
-#[test]
-fn two_files_are_aligned_compared_and_drawn_from_the_committed_result() {
-    let base = temp_dir("capture-chain");
-    let dir = new_project(&base);
+/// Two files, compared where the scan lies in its file and after a best fit: the nominal and the
+/// scan, then element and digest of three fields. The last has the pose of the second, but no value
+/// where the scan is more than 0.1 mm off.
+fn compared(base: &Path) -> (String, String, [(String, String); 3]) {
     std::fs::create_dir(base.join("in")).unwrap();
     // The scan is out of place on every axis; one corner region of its top is 0.2 mm too high.
     corner(&base.join("in/nominal.3mf"), 5, |_, _| 0., [0.; 3]);
     let high = |x, y| if x > 0.0299 && y > 0.0299 { 0.0002 } else { 0. };
     corner(&base.join("in/scan.3mf"), 21, high, [0.0004, -0.0006, 0.0003]);
-    let nominal = import(&base, "nominal.3mf");
-    let scan = import(&base, "scan.3mf");
+    let nominal = import(base, "nominal.3mf");
+    let scan = import(base, "scan.3mf");
     let fit = obj(&[("measured", text(&scan)), ("reference", text(&nominal)), ("metric", text("point_to_plane"))]);
-    let aligned = done(&base, "align.run_bestfit@1", fit);
+    let aligned = done(base, "align.run_bestfit@1", fit);
     assert_eq!(text_at(&aligned, &["status"]).as_deref(), Some("ok"), "{aligned:?}");
-    let alignment = text_at(&aligned, &["alignment"]).unwrap();
-    let compare = |scan: &str| {
-        obj(&[
-            ("actual", text(scan)),
+    let fitted = text_at(&aligned, &["alignment"]).unwrap();
+    let unit = V::Arr((0..16).map(|i| text(if i % 5 == 0 { "1" } else { "0" })).collect());
+    let as_it_lies = obj(&[
+        ("form", text("matrix4")),
+        ("order", text("row_major")),
+        ("direction", text("data_to_reference")),
+        ("matrix", unit),
+        ("length_unit", text("mm")),
+    ]);
+    let as_it_lies = text_at(&done(base, "align.set_matrix@1", as_it_lies), &["alignment"]).unwrap();
+    let fields = [(as_it_lies, 0.002), (fitted.clone(), 0.002), (fitted, 0.0001)].map(|(alignment, reach)| {
+        let compare = obj(&[
+            ("actual", text(&scan)),
             ("nominal", text(&nominal)),
             ("alignment", text(&alignment)),
             ("method", text("shortest")),
-            ("max_distance", n(0.002)),
+            ("max_distance", n(reach)),
             ("max_angle", n(1.)),
-        ])
-    };
-    let compared = done(&base, "compare.surface_cad@1", compare(&scan));
-    let V::Obj(o) = &compared else { panic!() };
-    let V::Arr(outputs) = &o["outputs"] else { panic!() };
-    let field = text_at(&outputs[0], &["element"]).unwrap();
-    let edges = ["-0.0005", "-0.0001", "0.0001", "0.0005"].map(text).to_vec();
-    let spec = obj(&[
-        ("mode", text("stepped")),
-        ("edges_m", V::Arr(edges)),
-        ("display_unit", text("mm")),
-        ("palette", obj(&[("id", text("pal.step.cvd")), ("version", n(1.))])),
-        ("out_of_range", text("clamp_hatch")),
-    ]);
-    done(&base, "view.set_colormap@1", obj(&[("field", text(&field)), ("spec", spec)]));
-    // An element that is not an alignment, and one that is not there, are refused.
-    let mut wrong = compare(&scan);
-    if let V::Obj(o) = &mut wrong {
-        o.insert("alignment".into(), text(&nominal));
-    }
-    assert_eq!(send(&mut files(&base), "compare.surface_cad@1", wrong).outcome, Outcome::Failed);
+        ]);
+        let compared = done(base, "compare.surface_cad@1", compare.clone());
+        let V::Obj(o) = &compared else { panic!() };
+        let V::Arr(outputs) = &o["outputs"] else { panic!() };
+        let field = text_at(&outputs[0], &["element"]).unwrap();
+        let edges = ["-0.0005", "-0.0001", "0.0001", "0.0005"].map(text).to_vec();
+        let spec = obj(&[
+            ("mode", text("stepped")),
+            ("edges_m", V::Arr(edges)),
+            ("display_unit", text("mm")),
+            ("palette", obj(&[("id", text("pal.step.cvd")), ("version", n(1.))])),
+            ("out_of_range", text("clamp_hatch")),
+        ]);
+        done(base, "view.set_colormap@1", obj(&[("field", text(&field)), ("spec", spec)]));
+        // An element that is not an alignment is refused as one.
+        let mut wrong = compare;
+        if let V::Obj(o) = &mut wrong {
+            o.insert("alignment".into(), text(&nominal));
+        }
+        assert_eq!(send(&mut files(base), "compare.surface_cad@1", wrong).outcome, Outcome::Failed);
+        (field, text_at(&outputs[0], &["digest"]).unwrap())
+    });
+    (nominal, scan, fields)
+}
 
-    if !adapter() {
-        return;
-    }
+/// Without a picture, so without an adapter: every step from the files to the coloured results.
+#[test]
+fn two_files_are_aligned_and_compared_by_commands_alone() {
+    let base = temp_dir("capture-chain");
+    let dir = new_project(&base);
+    let (_, _, [before, after, narrow]) = compared(&base);
+    assert!(before != after && after != narrow);
+    let ids: Vec<_> = journal_headers(&dir).iter().map(|h| command_of(h).unwrap()).collect();
+    assert_eq!(ids.iter().filter(|c| *c == "compare.surface_cad").count(), 3, "{ids:?}");
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+#[ignore = "draws: needs a Vulkan adapter, run with --ignored"]
+fn the_committed_results_are_drawn_each_with_its_own_legend() {
+    let base = temp_dir("capture-drawn");
+    let dir = new_project(&base);
+    let (nominal, _, [_, (field, after), (narrow, gaps)]) = compared(&base);
     let shown = [
         ("field", text(&field)),
         ("legend", V::Bool(true)),
@@ -597,30 +608,32 @@ fn two_files_are_aligned_compared_and_drawn_from_the_committed_result() {
     let V::Arr(rows) = &m["legend"].clone().into_rows() else { panic!() };
     let counts: Vec<_> = rows.iter().map(|r| text_at(r, &["count"]).unwrap()).collect();
     assert_eq!(counts, ["0", "36", "615", "0", "0"]);
-    assert_eq!(m["field_digest"], text(&text_at(&outputs[0], &["digest"]).unwrap()));
-    // Two fields in turn: each part names its own field, and shows the picture of that field alone.
-    // The same field twice, so that the camera is all that may differ.
-    let twice = [
-        ("fields", V::Arr(vec![text(&field), text(&field)])),
-        ("legend", V::Bool(true)),
-        ("start_view", text("fit:top")),
-        ("background", text("solid:#000000")),
-    ];
-    let e = send(&mut files(&base), RENDER, turntable(3., &twice));
-    assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
-    let two = manifest(&dir, &e);
+    assert_eq!(m["field_digest"], text(&after));
+    // Two different fields in turn: every frame is the one that its field alone has there.
+    let alone = |which: (&str, V)| {
+        let shown = [which, ("legend", V::Bool(true)), ("start_view", text("fit:top"))];
+        let e = send(&mut files(&base), RENDER, turntable(3., &shown));
+        assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+        manifest(&dir, &e)
+    };
+    let images = |m: &std::collections::BTreeMap<String, V>| -> Vec<String> {
+        let V::Arr(f) = &m["frames"] else { panic!() };
+        f.iter().map(|f| text_at(f, &["image"]).unwrap()).collect()
+    };
+    let (one, other) = (alone(("field", text(&narrow))), alone(("field", text(&field))));
+    let two = alone(("fields", V::Arr(vec![text(&narrow), text(&field)])));
+    let (one, other) = (images(&one), images(&other));
+    assert_eq!(images(&two), [&one[0], &other[1], &other[2]].map(String::clone));
+    assert!(one.iter().all(|i| !other.contains(i)));
     let V::Arr(parts) = &two["parts"] else { panic!() };
     let span = |p: &V| if let V::Obj(p) = p { (p["first_frame"].clone(), p["frame_count"].clone()) } else { panic!() };
     assert_eq!(parts.iter().map(span).collect::<Vec<_>>(), [(n(0.), n(1.)), (n(1.), n(2.))]);
-    assert!(parts.iter().all(|p| text_at(p, &["field_digest"]) == text_at(&outputs[0], &["digest"])));
-    let first = |m: &std::collections::BTreeMap<String, V>| {
-        if let V::Arr(f) = &m["frames"] {
-            text_at(&f[0], &["image"])
-        } else {
-            None
-        }
-    };
-    assert_eq!(first(&two), first(&m));
+    let named: Vec<_> = parts.iter().map(|p| text_at(p, &["field_digest"]).unwrap()).collect();
+    assert_eq!(named, [gaps, after.clone()]);
+    let legends: Vec<_> = parts.iter().map(|p| text_at(p, &["legend", "field"]).unwrap()).collect();
+    assert_eq!(legends, named);
+    let none: Vec<_> = parts.iter().map(|p| text_at(p, &["legend", "no_data"]).unwrap()).collect();
+    assert_eq!(none, ["36", "0"], "points without a value are counted, not coloured as good ones");
     for wrong in [vec![text(&field)], vec![text(&field), text(&nominal)]] {
         let e = send(&mut files(&base), RENDER, turntable(3., &[("fields", V::Arr(wrong))]));
         assert_eq!(e.outcome, Outcome::Failed);

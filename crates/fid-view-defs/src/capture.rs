@@ -155,7 +155,7 @@ fn animation() -> Spec {
                 ("legend", field("boolean", "Draw the legend of the colour map. Needs field or fields.")),
                 (
                     "video_fps",
-                    count(1., 60., "Also encode the frames for playback at this rate and attach the video segments to the journal."),
+                    count(1., 60., "Also encode the frames for playback at this rate and attach the video segments to the journal. Refused by a build without a video encoder."),
                 ),
             ],
         ),
@@ -282,8 +282,7 @@ fn start() -> Spec {
         title: "Start a recording",
         about:
             "Starts recording the named sources into the project. Only a person starts one; an agent's call becomes \
-                a request. Nothing leaves this computer. The software encoder does not keep up with 30 frames per second \
-                at 1920x1080.",
+                a request. Nothing leaves this computer.",
         determinism: "D0",
         surfaces: &["cli", "mcp"],
         effect: Effect::Person,

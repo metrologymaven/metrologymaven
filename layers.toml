@@ -255,7 +255,7 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 # Capture (VIZ.CAPTURE.REC.POLICY first): recording-policy keys and fail-closed evaluation over fid-store
 # settings (model); viewer because screenshots and video will need fid-render.
 "fid-capture" = "viewer"
-# AV1 encoder and WebM muxer (VIZ.CAPTURE.VIDEO.ENCODE, D-073): the encoder's dependency closure, isolated.
+# Video segments of a recording and the interface of their encoder (VIZ.CAPTURE.VIDEO.PIPE, D-073).
 "fid-capture-video" = "viewer"
 # App manifest schema, validation and start-up loader (ECO.APPS.MANIFEST.SCHEMA): shared app
 # machinery below the `app` crates; over fid-registry and fid-store (model).

@@ -662,10 +662,10 @@ impl BusPort for ScopedPort {
         let mut failed = Vec::new();
         for next in crate::capture::attachments(call, &reply) {
             if let ApiReply::Failed(error) = self.port.call(&next) {
-                failed.push(error);
+                failed.push(format!("{}: {}", error.reason(), error.detail()));
             }
         }
-        crate::capture::session::unattached(reply, failed)
+        crate::capture::session::unattached(reply, &failed)
     }
 }
 

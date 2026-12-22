@@ -9,7 +9,7 @@ use fid_canon::CValue as V;
 use fid_capture::rec::policy::{Permission, Policy, Recording, RecordingPolicy};
 use fid_capture::rec::session::{RecordingSession, Segment, SessionObserver, SourceKind};
 use fid_capture::track::sample::{Sampler, INTERVAL_NS};
-use fid_capture_video::encode::{EncodeError, EncodeParams, EncodedSegment, Preset, SegmentEncoder, TimedFrame};
+use fid_capture_video::encode::{EncodeParams, Preset, TimedFrame};
 use fid_capture_video::pipe::{Finished, FrameMeta, PushError, SegmentWriter, Sink, Source, StopReason, VideoPipeline};
 use fid_compose::{Composition, InProcessHost, ProjectRef};
 use fid_geo_cmd::scan_def::text;
@@ -161,25 +161,6 @@ fn ac1_ac5_a_person_records_and_the_stop_lists_every_segment() {
     std::fs::remove_dir_all(base).unwrap();
 }
 
-/// Writes the times of its frames as the file, in place of an encoder that takes minutes.
-#[derive(Default)]
-struct Times(Vec<u64>);
-impl SegmentEncoder for Times {
-    fn begin(&mut self, _: EncodeParams) -> Result<(), EncodeError> {
-        self.0.clear();
-        Ok(())
-    }
-    fn push(&mut self, frame: &TimedFrame) -> Result<(), EncodeError> {
-        self.0.push(frame.mono_ns);
-        Ok(())
-    }
-    fn finish(&mut self) -> Result<EncodedSegment, EncodeError> {
-        let webm = self.0.iter().flat_map(|t| t.to_le_bytes()).collect();
-        let (first_mono_ns, last_mono_ns) = (self.0[0], self.0[self.0.len() - 1]);
-        let (frame_count, encoder_id) = (self.0.len() as u32, "times".into());
-        Ok(EncodedSegment { webm, frame_count, first_mono_ns, last_mono_ns, encoder_id })
-    }
-}
 /// Hands on what the pipeline finishes.
 struct Send(mpsc::Sender<Segment>);
 impl Sink for Send {
@@ -269,6 +250,7 @@ fn an_interrupted_recording_is_reported_and_never_resumed() {
         let mut t = session(&base, kind, person, rule, &observers);
         let status = result(send(&mut t, STATUS, obj(&[])));
         assert_eq!((&status["active"], &status["interrupted"]), (&V::Bool(false), &id));
+        assert_eq!(status["unattached"], text("view_track: no segment"));
         send(&mut t, READ, obj(&[]));
         assert!(observers.iter().all(|o| o.told().is_empty()));
         assert_eq!(activity(&dir), before);
@@ -339,6 +321,98 @@ fn a_segment_that_cannot_be_attached_is_named_in_the_result() {
     assert_eq!(result(send(&mut t, STATUS, obj(&[])))["active"], V::Bool(false));
     drop(t);
     assert_eq!(commands(&dir).iter().filter(|c| *c == "capture.attach_track_segment").count(), 2);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+/// A recording on a full disk, in effect: nothing can be stored until there is room again.
+#[test]
+fn a_segment_that_cannot_be_stored_waits_and_is_attached_later() {
+    let base = temp_dir("recording-full");
+    let dir = new_project(&base);
+    let track = Fake::new(SourceKind::ViewTrack, 3);
+    let mut t = session(&base, PortKind::Cli, true, Recording::Allowed, std::slice::from_ref(&track));
+    let id = result(send(&mut t, START, sources(&["view_track"])))["recording_id"].clone();
+    // A file where the store makes its temporary files: every write fails, reads go on.
+    let (tmp, aside) = (dir.join("blobs/tmp"), dir.join("blobs/aside"));
+    std::fs::rename(&tmp, &aside).unwrap();
+    std::fs::write(&tmp, b"").unwrap();
+    let stopped = send(&mut t, STOP, obj(&[]));
+    let said = format!("{stopped:?}");
+    assert_eq!(stopped.outcome, Outcome::Failed, "{said}");
+    assert!(
+        said.contains("StopWaits") && said.contains("view track main segment 0 waits: it cannot be stored"),
+        "{said}"
+    );
+    std::fs::remove_file(&tmp).unwrap();
+    std::fs::rename(&aside, &tmp).unwrap();
+    // There is room again: any call attaches it, and the stop then lists it.
+    send(&mut t, READ, obj(&[]));
+    let status = result(send(&mut t, STATUS, obj(&[])));
+    assert_eq!((&status["segment_count"], status.get("unattached")), (&V::Num(1.), None), "{status:?}");
+    let stopped = result(send(&mut t, STOP, obj(&[])));
+    assert!(matches!(&stopped["segments"], V::Arr(kept) if kept.len() == 1), "{stopped:?}");
+    assert_eq!((&stopped["recording_id"], stopped.get("unattached")), (&id, None));
+    assert_eq!(track.told(), ["started", "stopping"], "told once, though stopped twice");
+    drop(t);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+/// Finishes one segment while it records, and a second one only long after the stop.
+#[derive(Default)]
+struct Slow {
+    ready: Mutex<Vec<Segment>>,
+    late: Mutex<Option<mpsc::Sender<Segment>>>,
+}
+fn track_segment(recording: &str, viewport: &str) -> Segment {
+    let mut sampler = Sampler::new(recording.into(), viewport.into(), 0);
+    sampler.sample(0, &fid_view::state::default_view_state(64, 48)).unwrap();
+    Segment::Track { viewport: viewport.into(), segment: sampler.finish().unwrap().unwrap() }
+}
+impl SessionObserver for Slow {
+    fn source(&self) -> SourceKind {
+        SourceKind::ViewTrack
+    }
+    fn started(&self, session: &RecordingSession) {
+        self.ready.lock().unwrap().push(track_segment(&session.id, "early"));
+    }
+    fn ready(&self) -> Vec<Segment> {
+        std::mem::take(&mut *self.ready.lock().unwrap())
+    }
+    fn stopping(&self, _: &str) -> mpsc::Receiver<Segment> {
+        let (send, receive) = mpsc::channel();
+        *self.late.lock().unwrap() = Some(send);
+        receive
+    }
+}
+#[test]
+fn a_source_that_does_not_finish_in_time_is_named_and_its_segment_comes_later() {
+    let base = temp_dir("recording-slow");
+    let dir = new_project(&base);
+    let slow = Arc::new(Slow::default());
+    let composition = Composition::workspace().unwrap().with_recording_observer(slow.clone());
+    let roots = roots("work", "export", &base);
+    let mut h = InProcessHost::with_host(confirming_host(), PortKind::Cli, roots, composition).unwrap();
+    h.confirm_human().unwrap();
+    h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+    let mut t = tracker(h.into_transport());
+    let id = result(send(&mut t, START, sources(&["view_track"])))["recording_id"].clone();
+    // Any call attaches what is finished: a crash after it does not cost the segment.
+    send(&mut t, READ, obj(&[]));
+    assert_eq!(commands(&dir).last().unwrap(), "capture.attach_track_segment");
+    let from = std::time::Instant::now();
+    let stopped = result(send(&mut t, STOP, obj(&[])));
+    assert!((4..20).contains(&from.elapsed().as_secs()), "waits its five seconds and no longer");
+    assert!(matches!(&stopped["segments"], V::Arr(s) if s.len() == 1));
+    assert!(matches!(&stopped["unattached"], V::Str(s) if s.contains("view_track has not finished")), "{stopped:?}");
+    let V::Str(recording) = &id else { panic!() };
+    let sender = slow.late.lock().unwrap().take().unwrap();
+    sender.send(track_segment(recording, "late")).unwrap();
+    drop(sender);
+    let status = result(send(&mut t, STATUS, obj(&[])));
+    assert_eq!((&status["active"], status.get("unattached")), (&V::Bool(false), None), "{status:?}");
+    let checked = result(send(&mut t, "capture.verify_media@1", obj(&[("recording", id)])));
+    assert!(matches!(&checked["segments"], V::Arr(rows) if rows.len() == 2), "{checked:?}");
+    drop(t);
     std::fs::remove_dir_all(base).unwrap();
 }
 

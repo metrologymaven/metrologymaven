@@ -18,7 +18,6 @@ determinism: N
 cli: []
 mcp: []
 journal: [capture.attach_segment@1]
-built_in: [fid-capture-video, fid-compose]
 updated: 2026-11-17
 ---
 
@@ -81,7 +80,7 @@ The common path every video frame source feeds (viewport readback now, OS window
 
 ## Open questions
 
-- None blocking.
+- Segments, manifests, the queue and the attachment are tested with a stand-in encoder. The leaf is not marked built: nothing but tests starts the queue, and there is no encoder (D-073).
 
 ## Children
 
