@@ -286,6 +286,7 @@ python fixtures/num/la/make_svd_fixtures.py --check
 python fixtures/num/make_red_fixtures.py --check
 python fixtures/operator/make_fixtures.py --check
 python fixtures/ors/trace/make_fixtures.py --check
+python fixtures/ors/unc/make_fixtures.py --check
 python fixtures/out/make_disc_fixtures.py --check
 python fixtures/out/make_gate_fixtures.py --check
 python fixtures/out/make_pol_fixtures.py --check
@@ -340,6 +341,7 @@ python fixtures/qual/threat/review/make_fixtures.py --check
 python fixtures/qual/threat/trigger/make_fixtures.py --check
 python fixtures/qual/vap/proto/make_fixtures.py --check
 python fixtures/qual/vap/tpl/make_cases.py --check
+python fixtures/rdl/ast/make_bundle.py --check
 python fixtures/rdl/ext/lic/make_fixtures.py --check
 python fixtures/rdl/format/make_fixtures.py --check
 python fixtures/rdl/freeze/make_fixtures.py --check
@@ -349,6 +351,7 @@ python fixtures/rdl/gen/lsnull/make_fixtures.py --check
 python fixtures/rdl/gen/make/make_fixtures.py --check
 python fixtures/rdl/gen/stress/make_fixtures.py --check
 python fixtures/rdl/gen/xcheck/make_fixtures.py --check
+python fixtures/rdl/lint/make_fixtures.py --check
 python fixtures/rdl/rep/make_cases.py --check
 python fixtures/rdl/tracim/arch/make_fixtures.py --check
 python fixtures/rdl/tracim/mock/make_fixtures.py --check
@@ -400,6 +403,7 @@ python fixtures/rpt/stats/make_cap_cases.py --check
 python fixtures/rpt/stats/make_hist_cases.py --check
 python fixtures/rpt/stats/make_rule_cases.py --check
 python fixtures/rpt/stats/make_spc_constants.py --check
+python fixtures/rpt/stats/make_summary_cases.py --check
 python fixtures/scan/cmp/make_dev_prim_fixtures.py --check
 python fixtures/scan/cmp/make_field_golden.py --check
 python fixtures/scan/edge/make_efix_truths.py --check
@@ -443,7 +447,9 @@ python fixtures/unc/dec/risk/make_cases.py --check
 python fixtures/unc/dec/type/make_fixtures.py --check
 python fixtures/unc/dist/make_fixtures.py --check
 python fixtures/unc/inst/make_fixtures.py --check
+python fixtures/unc/inst/mpe/make_fixtures.py --check
 python fixtures/unc/inst/port/make_arm_cases.py --check
+python fixtures/unc/inst/port/make_eval_cases.py --check
 python fixtures/unc/inst/port/make_opt_cases.py --check
 python fixtures/unc/inst/port/make_sph_cases.py --check
 python fixtures/unc/lpu/comb/make_fixtures.py --check

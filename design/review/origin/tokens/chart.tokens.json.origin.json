@@ -1,0 +1,10 @@
+{
+  "artefact": "tokens/chart.tokens.json",
+  "author": "OpenAI Codex, agent author of UX.REPORT.CHART",
+  "date": "2026-12-14",
+  "references": [
+    "The report chart requirements of UX.REPORT.CHART in this repository",
+    "The print scale, typography and semantic colour tokens in this repository"
+  ],
+  "statement_version": "originality-statement@1"
+}

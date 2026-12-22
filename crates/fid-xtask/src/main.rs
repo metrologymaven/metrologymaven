@@ -1,5 +1,7 @@
 //! `cargo xtask <task>` (alias in `.cargo/config.toml`).
 
+mod apps_check;
+mod parity;
 mod pins;
 
 use fid_xtask::plat_deploy_netlist as netlist;
@@ -53,6 +55,9 @@ const USAGE: &str = "usage: cargo xtask layers [--workspace <dir>] [--map <layer
        \n                     cargo xtask rel runbook-render [--dir <release dir>] [--out <file>]
        \n                     cargo xtask rel sbom --plan <package-plan.json> [--workspace <dir>] --native <toml> \
                      --out <dir> [--artefacts <dir>] [--commit-time <YYYY-MM-DDThh:mm:ssZ>]
+       \n                     cargo xtask rel reg-check --apps <file> --registration <file> [--installed <dir> | --win-export <file>]
+       \n                     cargo xtask rel pkg-plan --matrix <file> --apps <file> --status <file> --phase <phase> --out <dir> [--check]
+       \n                     cargo xtask rel pkg-gate --plan <file> --matrix <file> --apps <file> --status <file> --phase <phase> --results <dir> --channel <channel> --branding <file> --out <dir>
        \n                     cargo xtask rel keys-check [--keys <dir>] [--doc <KEYS.md>] [--date <YYYY-MM-DD>]
        \n                     cargo xtask rel pkg-linux --plan <package-plan.json> --bin <dir> --out <dir> \
                      [--workspace <dir>] [--registration <toml>] [--results <dir>] \
@@ -172,6 +177,8 @@ fn main() -> ExitCode {
         Some("qual") if args.get(1).map(String::as_str) == Some("vuln-scan") => {
             fid_xtask::qual::vuln_scan::cli(&args[2..])
         }
+        Some("apps-check") => apps_check::run(&args[1..]),
+        Some("parity") => parity::run(&args[1..]),
         Some("apps-policy") => apps_policy_check(&args[1..]),
         Some("study-tasks-check") => study_tasks_check(&args[1..]),
         Some("rel") if args.get(1).map(String::as_str) == Some("version-check") => version_check(&args[2..]),
@@ -182,6 +189,9 @@ fn main() -> ExitCode {
         Some("rel") if args.get(1).map(String::as_str) == Some("sbom") => rel_sbom(&args[2..]),
         Some("rel") if args.get(1).map(String::as_str) == Some("keys-check") => keys_check(&args[2..]),
         Some("rel") if args.get(1).map(String::as_str) == Some("gate") => fid_xtask::rel::gates::cli(&args[2..]),
+        Some("rel") if args.get(1).map(String::as_str) == Some("reg-check") => fid_xtask::rel::reg::run(&args[2..]),
+        Some("rel") if args.get(1).map(String::as_str) == Some("pkg-plan") => fid_xtask::rel::pkgplan::plan(&args[2..]),
+        Some("rel") if args.get(1).map(String::as_str) == Some("pkg-gate") => fid_xtask::rel::pkgplan::gate(&args[2..]),
         Some("rel") if args.get(1).map(String::as_str) == Some("notes") => fid_xtask::rel::notes::cli(&args[2..]),
         Some("rel") if args.get(1).map(String::as_str) == Some("pkg-linux") => {
             fid_xtask::rel::pkg_linux::cli(&args[2..])
@@ -195,6 +205,8 @@ fn main() -> ExitCode {
             eprintln!("{USAGE}");
             eprintln!("{LINT_USAGE}");
             eprintln!("{KERNEL_ALLOW_USAGE}");
+            eprintln!("{}", apps_check::USAGE);
+            eprintln!("{}", parity::USAGE);
             eprintln!("{APPS_POLICY_USAGE}");
             eprintln!("{MIG_LADDER_USAGE}");
             eprintln!("{MIG_SOURCES_USAGE}");

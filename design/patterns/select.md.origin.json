@@ -1,0 +1,11 @@
+{
+  "artefact": "patterns/select.md",
+  "author": "OpenAI Codex",
+  "date": "2026-12-14",
+  "references": [
+    "UX.PATTERN.SELECT, UX.PATTERN.SCHEMA, UX.COMP.DATA and the design package's pattern template and writing guide",
+    "CONSTITUTION C2 and the VIZ.PICK.RESOLVE, VIZ.PICK.SELSET.STATE, VIZ.PICK.AGENTSEL and VIZ.SHELL.PALETTE.KEYMAP specifications",
+    "The inspection journey in acceptance/journeys/persona/per-02.json, step 8"
+  ],
+  "statement_version": "originality-statement@1"
+}

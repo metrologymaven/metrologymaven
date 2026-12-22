@@ -26,13 +26,31 @@ impl Default for LodParams {
 
 /// A display sample has no measurement trait or geometry conversion.
 ///
-/// ```compile_fail,E0277
-/// fn measure(_:impl fid_geo_types::PointSource){}
-/// measure(fid_geo_ooc::lod::LodPoints::default());
+/// Stable Rust does not check the error code of a `compile_fail` example. So each of the two has
+/// a control that compiles and differs from it only in the last line.
+///
+/// ```
+/// fn measure(_: impl fid_geo_types::PointSource) {}
+/// let points = fid_geo_ooc::lod::LodPoints::default();
+/// let _ = |source: fid_geo_ooc::ChunkStream<'_>| measure(source);
 /// ```
 ///
 /// ```compile_fail,E0277
-/// let _:fid_geo_types::GeometryElement=fid_geo_ooc::lod::LodPoints::default().into();
+/// fn measure(_: impl fid_geo_types::PointSource) {}
+/// let points = fid_geo_ooc::lod::LodPoints::default();
+/// measure(points);
+/// ```
+///
+/// ```
+/// fn element<T: Into<fid_geo_types::GeometryElement>>(_: T) {}
+/// let points = fid_geo_ooc::lod::LodPoints::default();
+/// let _ = |other: fid_geo_types::GeometryElement| element(other);
+/// ```
+///
+/// ```compile_fail,E0277
+/// fn element<T: Into<fid_geo_types::GeometryElement>>(_: T) {}
+/// let points = fid_geo_ooc::lod::LodPoints::default();
+/// element(points);
 /// ```
 #[derive(Default, Clone, Debug, PartialEq)]
 pub struct LodPoints {

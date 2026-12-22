@@ -136,6 +136,8 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 # Instrument uncertainty models (UNC.INST.SCHEMA): instrument-model/v1, import/show/bind commands
 # and the range check; needs fid-bus, fid-replay and fid-unc (engine), so engine.
 "fid-unc-inst" = "engine"
+# Decision rule commands (UNC.DEC.DEFAULT, UNC.DEC.BIND) over the kernel rules of fid-kdec; needs fid-unc (engine).
+"fid-dec" = "engine"
 "fid-surface" = "services"
 # MCP surface (AUTO.MCP.PROJ): tool projection over fid-surface (services) and the tool-call adapter;
 # a [surfaces] crate in lint-allowlist.toml, so it never links the bus.
@@ -143,6 +145,8 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-report-pdf" = "services"
 # Report model (RPT.MODEL): document, pages, blocks and report commands.
 "fid-report" = "services"
+# Statistics commands use the report service for dashboard value formatting.
+"fid-stats-cmd" = "services"
 # FAI and PPAP forms (RPT.FORMS): header, accountability data and form assembly.
 "fid-report-forms" = "services"
 # Export metadata and writes into a local export root (RPT.OUTPUT.META).
@@ -227,6 +231,8 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 # Tier-G RDL generators (UNC.RDL.GEN): pure-Rust 256-bit Hp, round16, hp_refine. In `app` and not in
 # `tool`, because tools use it (fid-fit-truth) and no crate may depend on a tool. Shipped programs are in `app` too: they must not link it.
 "fid-rdl-gen" = "app"
+# Generators of the reference suites (UNC.ORS.ALN.EXACT), over fid-rdl-gen. Shipped programs must not link it either.
+"fid-ors-gen" = "app"
 # Surface generator (AUTO.SURF.GEN): build-time xtask library over fid-surface (services).
 "fid-surface-gen" = "tool"
 # Agent experience CI checks and L3 proposal brief command (AGENT.SKILLS.*, AGENT.PROPOSE.BRIEF).

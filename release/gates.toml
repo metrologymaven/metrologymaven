@@ -119,7 +119,8 @@ pass = "PASS"
 reasons = "blocking"
 notes = "tier2_notes"
 
-# Not built. The release notes take the failed Tier 2 builds from the notes of this gate. A package
+# Written by `rel pkg-gate`, which compares the plan with the support matrix. No job builds packages
+# or runs it yet. The release notes take the failed Tier 2 builds from the notes of this gate. A package
 # with a placeholder name is `internal` (REQ-ECO.REL.PKG.PLAN-005): it is published nowhere.
 [[gate]]
 id = "pkg-plan"
@@ -131,6 +132,7 @@ missing_blocks = true
 adapter = "verdict"
 field = "verdict"
 pass = "pass"
+release = "release"
 reasons = "blocked"
 notes = "notes"
 closes_venues = "internal"

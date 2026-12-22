@@ -1,0 +1,12 @@
+{
+  "artefact": "patterns/confirm.md",
+  "author": "OpenAI Codex",
+  "date": "2026-12-14",
+  "references": [
+    "The operator and confirmation requirements in UX.PATTERN.OPERATE and the repository pattern template",
+    "The repository writing guide and reserved words for interface copy",
+    "The signing and program publication steps of persona journey per-05",
+    "Program lifecycle, signing ceremony, egress and report page removal requirements in this repository"
+  ],
+  "statement_version": "originality-statement@1"
+}

@@ -1,0 +1,6 @@
+{"release":"v1.0.0","seeds":[
+  {"id":"DEMO.FIT.03","state":"not-live","commands":["fit.circle@1"]},
+  {"id":"DEMO.FIT.02","state":"not-live","commands":[]},
+  {"id":"DEMO.FIT.01","state":"live","commands":["align.run_bestfit@1","align.show_result@2"]},
+  {"id":"DEMO.CAD.01","state":"live","commands":["cad.open_file@1"]}
+]}

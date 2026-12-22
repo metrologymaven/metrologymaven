@@ -14,5 +14,9 @@ fid-canon = { path = "../fid-canon" }
 # Reads knp1-waivers.toml as an untyped table (no serde derive); duplicate keys are rejected by the parser.
 toml = { version = "0.8", default-features = false, features = ["parse"] }
 
+[dev-dependencies]
+# Makes the denylist the canary test of UNC.RDL.LINT gives to this lint. Layer services.
+fid-rdl = { path = "../fid-rdl" }
+
 [lints]
 workspace = true

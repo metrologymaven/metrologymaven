@@ -11,7 +11,9 @@
 //! - **bind**: the model must be in the replayed store with the recorded digest and its bytes
 //!   must re-verify; for a device, the evidence blob is read back, its descriptor is
 //!   validated again by `fid-hal-idl`, and the descriptor and device-identity digests and the
-//!   evidence bytes are derived again from it, not from a live device.
+//!   evidence bytes are derived again from it, not from a live device;
+//! - **derive**: the evidence blob holds the mapping table and the datasheet values, from which the
+//!   model and the record are derived again.
 //!
 //! A step is `IDENTICAL` when the re-derived event's canonical bytes equal the recorded ones;
 //! `DIVERGENT` when a check fails or the bytes differ; `NOT_REPLAYABLE` when the bytes are not
@@ -31,8 +33,9 @@
 //! on its own store; a refused entry is fatal (replay stops there).
 
 use crate::command::{binding_from, branch_allowed, check_import, evidence_of, stored_from, Plan};
-use crate::event::{BindEvent, DeviceFacts, ImportEvent, InstEvent};
+use crate::event::{BindEvent, DeriveEvent, DeviceFacts, ImportEvent, InstEvent};
 use crate::model::InstrumentModel;
+use crate::mpe::command::{rederive, stored_from_derive};
 use crate::store::{read_back, BindTarget, InstrumentBinding, InstrumentStore, StoredInstrumentModel};
 use fid_canon::{parse_with_limits, CValue};
 use fid_hal_idl::DeviceInstance;
@@ -184,6 +187,39 @@ fn bind_step(store: &mut InstrumentStore, blobs: &dyn ModelBlobs, e: &BindEvent,
     }
 }
 
+/// Derives the model again from the table and the values in the evidence.
+fn derive_step(store: &mut InstrumentStore, blobs: &dyn ModelBlobs, e: &DeriveEvent, entry: u64) -> ReplayOutcome {
+    let (Ok(model), Ok(bytes)) = (blobs.get(&e.blob), blobs.get(&e.evidence)) else {
+        return ReplayOutcome::NotReplayable;
+    };
+    let Ok(again) = rederive(&bytes) else {
+        return ReplayOutcome::Divergent;
+    };
+    if again.evidence != bytes || again.model.canonical_json() != model.as_slice() {
+        return ReplayOutcome::Divergent;
+    }
+    if !matches!(check_import(store, &again.model), Ok(Plan::New)) {
+        return ReplayOutcome::Divergent;
+    }
+    let derived = DeriveEvent {
+        model: again.model.id(),
+        digest: again.model.digest(),
+        blob: key_of(&model),
+        derivation_digest: again.record_digest,
+        evidence: key_of(&bytes),
+        author_kind: e.author_kind,
+        by: e.by.clone(),
+        branch: e.branch.clone(),
+    };
+    if derived != *e {
+        return ReplayOutcome::Divergent;
+    }
+    match store.insert_model(stored_from_derive(&derived, entry)) {
+        Ok(()) => ReplayOutcome::Identical,
+        Err(_) => ReplayOutcome::Divergent,
+    }
+}
+
 fn step(store: &mut InstrumentStore, blobs: &dyn ModelBlobs, recorded: &RecordedEntry) -> ReplayOutcome {
     let Ok(event) = InstEvent::from_canonical_bytes(&recorded.event) else {
         return ReplayOutcome::NotReplayable;
@@ -191,6 +227,7 @@ fn step(store: &mut InstrumentStore, blobs: &dyn ModelBlobs, recorded: &Recorded
     let (kind, branch) = match &event {
         InstEvent::Import(e) => (e.author_kind, &e.branch),
         InstEvent::Bind(e) => (e.author_kind, &e.branch),
+        InstEvent::Derive(e) => (e.author_kind, &e.branch),
     };
     if AuthorKind::of(recorded.principal_kind) != Some(kind) || branch_allowed(kind, branch).is_err() {
         return ReplayOutcome::Divergent;
@@ -198,6 +235,7 @@ fn step(store: &mut InstrumentStore, blobs: &dyn ModelBlobs, recorded: &Recorded
     let outcome = match &event {
         InstEvent::Import(e) => import_step(store, blobs, e, recorded.journal_entry),
         InstEvent::Bind(e) => bind_step(store, blobs, e, recorded.journal_entry),
+        InstEvent::Derive(e) => derive_step(store, blobs, e, recorded.journal_entry),
     };
     // The re-derived event equals the recorded one; its bytes must be the recorded bytes.
     if outcome == ReplayOutcome::Identical && event.to_canonical_bytes().ok().as_deref() != Some(&recorded.event[..]) {

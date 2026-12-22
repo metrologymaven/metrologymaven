@@ -24,16 +24,20 @@
 
 mod cli;
 mod compose;
+mod decisions;
 pub mod doctor;
 mod host;
 pub mod inspection;
 mod interop;
+mod lifecycle;
 pub mod presence;
 mod quality;
 mod quality_io;
 mod reads;
+mod refdata;
 pub mod scan;
 mod sources;
+pub mod uncertainty;
 mod views;
 
 pub use cli::{workspace_tree, HostConnector};

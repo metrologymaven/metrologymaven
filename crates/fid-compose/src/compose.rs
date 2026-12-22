@@ -26,6 +26,7 @@
 //! Determinism N (clock, OS randomness, locks); a composition from the same workspace and
 //! project is deterministic in content.
 
+use crate::lifecycle::{LifeParts, Open};
 use crate::reads::Commands;
 use crate::sources::{
     coverage, unwired_list, FreeParts, HandlerSource, NoProject, ProjectParts, Unwired, HANDLER_SOURCES,
@@ -85,6 +86,11 @@ const MAX_PAYLOAD_BYTES: u64 = 16 * 1024 * 1024;
 /// Domain events folded on the active head, including a restored or reopened revision.
 const PROJECT_OPERATIONS: &[&str] = &[
     "ProjectOperation",
+    "decide.adopt_rule@1",
+    "decide.bind_rule@1",
+    "decide.change_rule@1",
+    "decide.set_default_rule@1",
+    "rdl.freeze_release@1",
     "report.add_block@1",
     "report.add_page@1",
     "report.apply_template@1",
@@ -92,6 +98,13 @@ const PROJECT_OPERATIONS: &[&str] = &[
     "report.remove_block@1",
     "report.remove_page@1",
     "report.save_template@1",
+    "unc.adopt_model@1",
+    "unc.bind_instrument_model@1",
+    "unc.bind_model@1",
+    "unc.create_model@1",
+    "unc.declare_uncertainty@1",
+    "unc.derive_instrument_model@1",
+    "unc.import_instrument_model@1",
     "NamedViewSaved",
     "NamedViewRenamed",
     "NamedViewDeleted",
@@ -275,11 +288,13 @@ impl Composition {
             viewport: Arc::default(),
             roots: Arc::default(),
             commands: Arc::new(Commands::new(manifest)),
+            life: LifeParts::default(),
         };
         let table = CommandTable::build(manifest_digest, defs.clone(), catalogue, &ContextTypes::new())
             .map_err(|e| invariant(&format!("command table: {e}")))?;
         let defs = defs.into_iter().map(|d| (format!("{}@{}", d.id, d.major), d)).collect();
         let manifests = Manifests { registry: manifest_digest, kernel: NO_KERNEL_MANIFEST };
+        let free = FreeParts { life: LifeParts { manifests: Some(manifests), ..LifeParts::default() }, ..free };
         Ok(Composition {
             scan_loader: None,
             geometry_loader: None,
@@ -368,6 +383,11 @@ impl Composition {
     pub fn with_roots(mut self, roots: fid_bus::policy::fs::Roots) -> Self {
         self.free.roots = Arc::new(roots);
         self
+    }
+
+    /// Where the user's recent projects are kept.
+    pub(crate) fn set_recent_projects(&mut self, path: PathBuf) {
+        self.free.life.recent = Some(path);
     }
 
     pub(crate) fn set_catalog_path(&mut self, path: std::path::PathBuf) {
@@ -486,8 +506,13 @@ impl Composition {
         let folded = fold(&scan, head_payloads(&scan, WORKING_BRANCH)?)?;
         let namespace = namespace_of(&scan, folded.identified)?;
         let root = scan.location().root().to_path_buf();
-        let undoable =
-            self.defs.iter().filter(|(_, def)| def.undo == Undo::HeadMove).map(|(id, _)| id.clone()).collect();
+        // No state comes before the entry that made the project, whatever its definition says.
+        let undoable = self
+            .defs
+            .iter()
+            .filter(|(id, def)| def.undo == Undo::HeadMove && id.as_str() != "project.create_project@1")
+            .map(|(id, _)| id.clone())
+            .collect();
         let history = Arc::new(History { store: Arc::clone(&scan), seen: Mutex::new(None), undoable });
         // A project open for reading commits nothing, so nothing is routed by the table. One whose
         // damage the fold above does not meet, as on another branch, still opens that way, so that
@@ -510,6 +535,15 @@ impl Composition {
         let base = Arc::new(base);
         let scan_host = crate::scan::Host::new(namespace, inputs, Arc::clone(&base), Arc::clone(&scan))?;
         let held = folded.held(namespace, Arc::clone(&base))?;
+        let life = LifeParts {
+            open: Some(match &project.inner {
+                Inner::Writable { journal, scan } => {
+                    Open::Writable { journal: Arc::clone(journal), store: Arc::clone(scan) }
+                }
+                Inner::ReadOnly { .. } => Open::ReadOnly,
+            }),
+            ..self.free.life.clone()
+        };
         let (record, upgrades, guard): (Arc<dyn RecordJournal>, Option<UpgradeJournal>, ProjectHold) =
             match project.inner {
                 Inner::Writable { journal, .. } => {
@@ -560,7 +594,7 @@ impl Composition {
             history: Arc::clone(&history) as Arc<dyn HistorySource>,
             entries: Arc::clone(&history) as Arc<dyn fid_inbox::EntrySource>,
             undo: Arc::clone(&history) as Arc<dyn UndoSource>,
-            free: FreeParts { project_root: Some(Arc::new(root.clone())), ..self.free.clone() },
+            free: FreeParts { project_root: Some(Arc::new(root.clone())), life, ..self.free.clone() },
         };
         let handlers = self.project_handlers(&parts)?;
         let mut bus = self.bus(handlers, record, table, root.join("tmp").join("activity"))?;

@@ -11,7 +11,7 @@ numbers. Fixture content is CC-BY-4.0.
 
 Layout (each case folder has catalogue.toml and recipes/):
     data/               two synthetic files whose digests the catalogues list
-    ok/                 one recipe per kind: three valid (stub kind check), comparison flagged
+    ok/                 one recipe per kind: three valid (full accuracy check), comparison flagged
                         kind_blocked under D-021 (AC-1)
     missing-tolerance/  a result field without `tolerance` (AC-2: field_malformed)
     bad-digest/         dataset sha256 differs from the catalogue (AC-3: dataset_digest_mismatch)
@@ -71,7 +71,8 @@ def catalogue(licences=("CC-BY-4.0", "CC-BY-4.0")):
     return out.encode("utf-8")
 
 
-def recipe(rid, kind, dataset_id, dataset_data, source, fields, profile="any", section=None, drop=()):
+def recipe(rid, kind, dataset_id, dataset_data, source, fields, profile="any", section=None, drop=(),
+           licence="CC-BY-4.0"):
     lines = [
         "# Fictional benchmark recipe (fixture, CC-BY-4.0).",
         'schema = "bench-recipe@1"',
@@ -85,12 +86,38 @@ def recipe(rid, kind, dataset_id, dataset_data, source, fields, profile="any", s
         "[source]",
     ]
     lines += source
+    if kind == "accuracy":
+        fields = [
+            *fields,
+            {**ERR, "name": "computed", "better": "equal"},
+            {**ERR, "name": "reference", "better": "equal", "tolerance": "0"},
+            {**COUNT, "name": "uec"},
+        ]
     for f in fields:
         lines += ["", "[[fields]]"]
         for key in ["name", "unit", "better", "tolerance", "tolerance_kind"]:
             if (f["name"], key) not in drop:
                 lines.append(f'{key} = "{f[key]}"')
-    lines += ["", f"[{section or kind}]", 'note = "stub section; the kind validator of this kind owns its rules"']
+    lines += ["", f"[{section or kind}]"]
+    if kind == "accuracy":
+        lines += [
+            'reference_source = "Example Plane Lab"',
+            'reference_edition = "Version 1"',
+            'reference_dataset = "Plane 1"',
+            f'licence = "{licence}"',
+            'licence_use = "reference"',
+            'deviation = "magnitude"',
+            "",
+            "[[accuracy.outputs]]",
+            'name = "max_abs_error"',
+            'unit = "mm"',
+            'computed_field = "computed"',
+            'reference_field = "reference"',
+            'deviation_field = "max_abs_error"',
+            'uec_field = "uec"',
+        ]
+    else:
+        lines.append('note = "stub section; the kind validator of this kind owns its rules"')
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
@@ -180,7 +207,8 @@ def build():
     # Fictional licence ID off the allowlist for the plane entry; no licence for the timing entry.
     files["bad-licence/catalogue.toml"] = catalogue(("LicenseRef-Fictional-NoRedistribution", None))
     files["bad-licence/recipes/plane.toml"] = recipe(
-        "fixture.licence-plane", "accuracy", PLANE_ID, PLANE, release_source("fixture.licence-plane"), [ERR]
+        "fixture.licence-plane", "accuracy", PLANE_ID, PLANE, release_source("fixture.licence-plane"), [ERR],
+        licence="LicenseRef-Fictional-NoRedistribution",
     )
     files["bad-licence/recipes/timing.toml"] = recipe(
         "fixture.licence-timing", "performance", TIMING_ID, TIMING, release_source("fixture.licence-timing"), [WALL],
@@ -188,8 +216,7 @@ def build():
     )
     files["empty/recipes/README.txt"] = b"No recipes here: the check must exit 2 (fixture, CC-BY-4.0).\n"
 
-    # Hand-labelled from the spec rules and D-021: the comparison stub fails closed; the other three
-    # pass a stub kind check.
+    # The comparison stub fails closed under D-021. Only the accuracy kind has a full validator.
     report = {
         "findings": [
             {
@@ -201,7 +228,7 @@ def build():
             }
         ],
         "recipes": [
-            {"file": f"recipes/{name}", "id": rid, "kind": kind, "kind_check": "stub"}
+            {"file": f"recipes/{name}", "id": rid, "kind": kind, "kind_check": "full" if kind == "accuracy" else "stub"}
             for name, (rid, kind) in sorted(ok.items())
             if kind != "comparison"
         ],

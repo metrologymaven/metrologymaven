@@ -688,6 +688,9 @@ fn to_bus_error_maps_all_variants_onto_closed_bus_catalogue() {
     let e_io = to_bus_error(&TemplateError::Io("read failed".into()));
     assert_eq!(e_io.code(), Code::Internal);
     assert_eq!(e_io.reason(), "storage");
+
+    let e_stop = to_bus_error(&TemplateError::Cancelled);
+    assert_eq!((e_stop.code(), e_stop.reason()), (Code::Cancelled, "requested"));
 }
 
 // ------------------------------------------------------------------ Wave 2 regressions (BLOCKING-2 & BLOCKING-4)

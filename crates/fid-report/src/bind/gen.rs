@@ -21,11 +21,16 @@ use super::expand::{
 };
 use super::journal::{AtHead, HeadLookup, JournalReads, Lookup, LookupFault, Outcome as RecordOutcome};
 use super::model::{Binding, JournalHead, QuantityUnit, Ref, ValueBinding};
-use super::resolve::{resolve_block, BlockResolver, FieldSource, ResolveContext, Resolved, ResolverRegistry};
+use super::resolve::{
+    resolve_block, resolve_block_with_fmt, BlockResolver, FieldSource, ResolveContext, Resolved, ResolvedBlock,
+    ResolverRegistry,
+};
+use crate::blocks::chart::CHART_KIND_ID;
 use crate::blocks::table::{resolve_table_cells, CellText, TablePayload, TableRowInput};
 use crate::blocks::text::{
     resolve_chrome_runs, resolve_text_runs, ImagePayload, ResolvedRun, RunBlockKind, RunBlockPayload,
 };
+use crate::blocks::view::ViewPayload;
 use crate::doc::defs::ID_PATTERN;
 use crate::doc::kind::{BlockKind, PayloadError};
 use crate::doc::model::parse_canonical_uuid;
@@ -96,6 +101,8 @@ const EMBEDDED_BYTES_KEYS: [&str; 6] =
 pub enum GenError {
     /// `report.resolved_not_found`: scratch holds no resolved report with this digest (`REQ-005`).
     ResolvedNotFound(Digest),
+    /// The pinned PNG could not be retrieved and verified in this project.
+    SnapshotMissing(Digest),
     /// `report.not_found`: named report, template, or journal head does not exist.
     NotFound(String),
     /// `report.embedded_bytes_refused`: a block payload or layout tried to embed raw image/snapshot bytes (`REQ-006`).
@@ -153,6 +160,7 @@ impl GenError {
     pub fn code(&self) -> &'static str {
         match self {
             GenError::ResolvedNotFound(_) => "report.resolved_not_found",
+            GenError::SnapshotMissing(_) => "report.snapshot_missing",
             GenError::NotFound(_) => "report.not_found",
             GenError::EmbeddedBytesRefused(_) => "report.embedded_bytes_refused",
             GenError::BadParams(_) => "report.bad_params",
@@ -176,7 +184,7 @@ impl GenError {
                 let mut o = BTreeMap::new();
                 o.insert("code".to_string(), CValue::Str(other.code().to_string()));
                 match other {
-                    GenError::ResolvedNotFound(d) => {
+                    GenError::ResolvedNotFound(d) | GenError::SnapshotMissing(d) => {
                         o.insert("digest".to_string(), CValue::Str(d.as_str().to_string()));
                     }
                     GenError::NotFound(id) => {
@@ -205,7 +213,9 @@ impl GenError {
 impl fmt::Display for GenError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            GenError::ResolvedNotFound(d) => write!(f, "{}: {}", self.code(), d.as_str()),
+            GenError::ResolvedNotFound(d) | GenError::SnapshotMissing(d) => {
+                write!(f, "{}: {}", self.code(), d.as_str())
+            }
             GenError::NotFound(id) => write!(f, "{}: {id}", self.code()),
             GenError::EmbeddedBytesRefused(field) => write!(f, "{}: {field}", self.code()),
             GenError::BadParams(r) | GenError::StoreInvalid(r) | GenError::LimitExceeded(r) => {
@@ -691,6 +701,9 @@ impl BlockKind for ViewBlockKind {
     }
 
     fn validate(&self, payload: &CanonicalJson) -> Result<(), PayloadError> {
+        if ViewPayload::is_pinned(payload.value()) {
+            return ViewPayload::from_value(payload.value()).map(|_| ());
+        }
         let CValue::Obj(o) = payload.value() else {
             return Err(PayloadError::new("", "not_object"));
         };
@@ -707,6 +720,8 @@ impl BlockKind for ViewBlockKind {
             _ => return Err(PayloadError::new("/view_id", "invalid_uuid")),
         }
         if let Some(cap) = o.get("caption") {
+            // The reference-only schema predates pinned captures and their
+            // caption bound. Preserve exact replay of existing documents.
             if !matches!(cap, CValue::Null | CValue::Str(_)) {
                 return Err(PayloadError::new("/caption", "not_string"));
             }
@@ -734,6 +749,9 @@ impl BlockResolver for ViewBlockResolver {
         binding: &Binding,
         _values: &[ValueBinding],
     ) -> Result<CValue, PayloadError> {
+        if ViewPayload::is_pinned(payload.value()) {
+            return Err(PayloadError::new("/binding", "pinned_view_requires_capture"));
+        }
         let CValue::Obj(mut o) = payload.value().clone() else {
             return Err(PayloadError::new("", "not_object"));
         };
@@ -745,6 +763,9 @@ impl BlockResolver for ViewBlockResolver {
     }
 
     fn resolve(&self, view: &Resolved, _ctx: &ResolveContext<'_>, _lookup: &dyn Lookup) -> Result<CValue, BindError> {
+        if let Some(pinned) = view.pinned_view() {
+            return Ok(pinned.to_value());
+        }
         let refs: Vec<CValue> = view
             .refs()
             .iter()
@@ -775,6 +796,18 @@ pub fn view_block_payload(view_id: Uuid, caption: Option<&str>) -> Result<Canoni
 /// Extra per-record and per-view metadata consulted during generation (transcriptions for
 /// `RESULTS_ONLY`, gauges for `DIRECT_READING`, snapshot digests for `view` blocks).
 pub trait GenMetadata {
+    /// State digest in a NamedView record at the generation head. A journal
+    /// that stores raw ViewState bytes uses the entity digest directly.
+    fn view_state_digest(&self, _view_id: &Uuid) -> Option<Digest> {
+        None
+    }
+
+    /// True only after checking the pinned image bytes against their digest.
+    /// Without a project store, a pinned snapshot cannot be verified.
+    fn has_snapshot(&self, _digest: &Digest) -> bool {
+        false
+    }
+
     /// Transcription record for a `RESULTS_ONLY` ResultRecord, if available.
     fn transcription(&self, _record_id: &Uuid) -> Option<&TranscriptionRecord> {
         None
@@ -1073,7 +1106,9 @@ fn load_result(
     })
 }
 
-fn value_text_to_value(
+/// Project a formatted value into a resolved block, retaining its labels,
+/// markers, formatter version and any warnings from the formatter.
+pub fn value_text_to_value(
     vt: &ValueText,
     block_id: Uuid,
     formatters: &mut BTreeSet<FormatterVersion>,
@@ -1101,7 +1136,8 @@ fn value_text_to_value(
     ])
 }
 
-fn outcome_text_to_value(ot: &OutcomeText) -> CValue {
+/// Project an outcome and its evidence labels into a resolved block.
+pub fn outcome_text_to_value(ot: &OutcomeText) -> CValue {
     let shown = ot.text();
     let labels: Vec<CValue> = shown.labels.iter().map(|l| CValue::Str(l.text.clone())).collect();
     obj([
@@ -1166,6 +1202,26 @@ fn resolve_view_block(
         _ => return Err(GenError::StoreInvalid("view_id missing")),
     };
     let vid = parse_canonical_uuid(vid_str).ok_or(GenError::StoreInvalid("view_id invalid"))?;
+    if ViewPayload::is_pinned(payload) {
+        let pinned = ViewPayload::from_value(payload).map_err(ReportError::InvalidBlockPayload)?;
+        if !metadata.has_snapshot(&pinned.snapshot_digest) {
+            return Err(GenError::SnapshotMissing(pinned.snapshot_digest));
+        }
+        // A newly saved revision under the same ID cannot replace the original
+        // scene. Keep the authorized image and warn as for a deleted revision.
+        let available = match lookup.named_view(&vid) {
+            Ok(ev) => metadata.view_state_digest(&vid).unwrap_or_else(|| ev.digest()) == pinned.view_digest,
+            Err(LookupFault::NotFound) => false,
+            Err(other) => return Err(map_lookup_fault(source_block, vid_str, other)),
+        };
+        if !available {
+            warnings.push(GenWarning { block_id, code: WARN_VIEW_MISSING.to_string(), detail: Some(vid.to_string()) });
+        }
+        let mut resolved = o.clone();
+        resolved.insert("schema".into(), CValue::Str(RESOLVED_VIEW_SCHEMA.into()));
+        resolved.insert("name".into(), CValue::Str(String::new()));
+        return Ok(CValue::Obj(resolved));
+    }
     let caption = match o.get("caption") {
         Some(CValue::Str(s)) => Some(s.clone()),
         _ => None,
@@ -1635,11 +1691,26 @@ fn resolve_authored_block(
             }
         }
         _ => {
-            let rb = resolve_block(block, resolve_ctx, kinds, resolvers, journal)?;
-            reject_embedded_bytes(rb.layout())?;
-            Ok(rb.layout().clone())
+            let rb = resolve_block_with_fmt(block, resolve_ctx, kinds, resolvers, journal, Some(fmt_ctx))?;
+            generated_payload(&rb, block.id().uuid(), formatters, warnings)
         }
     }
+}
+
+/// Authored and expanded charts use the same series contract and FMT evidence.
+fn generated_payload(
+    rb: &ResolvedBlock,
+    block_id: Uuid,
+    formatters: &mut BTreeSet<FormatterVersion>,
+    warnings: &mut Vec<GenWarning>,
+) -> Result<CValue, GenError> {
+    reject_embedded_bytes(rb.layout())?;
+    let Some(chart) = rb.chart() else { return Ok(rb.layout().clone()) };
+    let opts = rb.view().chart_payload().ok_or(GenError::StoreInvalid("missing chart options"))?;
+    let labels = chart.bindings.to_value_with(opts.legend, |v| value_text_to_value(v, block_id, formatters, warnings));
+    let series = chart.series_value()?;
+    reject_embedded_bytes(&series)?;
+    Ok(obj([("layout", rb.layout().clone()), ("series", series), ("labels", labels)]))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1665,6 +1736,13 @@ fn generate_from_template(
     let mut tmpl_blocks: BTreeMap<BlockId, (&BlockKindId, u32, &CValue)> = BTreeMap::new();
     for p in &template.pages {
         for b in &p.blocks {
+            if b.kind.as_str() == CHART_KIND_ID
+                || (b.kind.as_str() == VIEW_KIND_ID && ViewPayload::is_pinned(b.payload.value()))
+            {
+                let payload = CanonicalJson::new(b.payload.value())
+                    .ok_or(GenError::StoreInvalid("template block payload canonical"))?;
+                crate::doc::model::check_block(kinds, &b.kind, b.kind_version, &payload)?;
+            }
             tmpl_blocks.insert(b.id, (&b.kind, b.kind_version, b.payload.value()));
         }
     }
@@ -1694,6 +1772,14 @@ fn generate_from_template(
                 .get(&eb.source_block)
                 .copied()
                 .ok_or(GenError::StoreInvalid("expanded source block missing"))?;
+            // Table and column expansion would otherwise silently replace a chart
+            // with a synthetic table payload, skipping the series provider.
+            if kind.as_str() == CHART_KIND_ID && !matches!(eb.role, Role::Copy) {
+                return Err(GenError::BadParams("chart_slot_requires_copy"));
+            }
+            if kind.as_str() == VIEW_KIND_ID && ViewPayload::is_pinned(src_payload) && !matches!(eb.role, Role::Copy) {
+                return Err(GenError::BadParams("view_slot_requires_copy"));
+            }
             match eb.role {
                 Role::Copy => {
                     let payload = match kind.as_str() {
@@ -1718,12 +1804,21 @@ fn generate_from_template(
                             warnings,
                         )?,
                         _ => {
-                            if resolvers.get(kind).is_ok() && kinds.get(kind).is_some() {
+                            if kind.as_str() == CHART_KIND_ID
+                                || (resolvers.get(kind).is_ok() && kinds.get(kind).is_some())
+                            {
                                 let cj = CanonicalJson::new(src_payload)
                                     .ok_or(GenError::StoreInvalid("template block payload canonical"))?;
                                 let tmp_block = Block::new(eb.source_block, kind.clone(), kind_version, cj);
-                                let rb = resolve_block(&tmp_block, resolve_ctx, kinds, resolvers, journal)?;
-                                rb.layout().clone()
+                                let rb = resolve_block_with_fmt(
+                                    &tmp_block,
+                                    resolve_ctx,
+                                    kinds,
+                                    resolvers,
+                                    journal,
+                                    Some(fmt_ctx),
+                                )?;
+                                generated_payload(&rb, eb.id, formatters, warnings)?
                             } else {
                                 src_payload.clone()
                             }

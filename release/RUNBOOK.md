@@ -92,9 +92,10 @@ workspace Cargo.toml; it never creates, moves or pushes tags and needs no networ
 - Channels: nightly, beta, stable, lts
 - Status: planned
 
-The builders exist: `cargo xtask rel pkg-linux`, `pkg-win` and `pkg-mac` (spec nodes
-ECO.REL.PKG.LINUX, WIN and MAC). Planned: the workflow that runs them. The gate `pkg-plan` is
-evaluated from the file this step writes. The Windows and macOS packages of this step hold unsigned
+The tools exist. `cargo xtask rel pkg-plan` writes the package plan, `pkg-linux`, `pkg-win` and
+`pkg-mac` build the packages (spec nodes ECO.REL.PKG.LINUX, WIN and MAC), and `pkg-gate` compares the
+plan with the support matrix and the build results; the gate `pkg-plan` is evaluated from the file it
+writes. Planned: the job that runs them. The Windows and macOS packages of this step hold unsigned
 programs, for the gates and the approval; step `package-signed` builds the ones that are published.
 
 ### 3. `build-web`: Build the web bundle

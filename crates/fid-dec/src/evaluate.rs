@@ -1,0 +1,422 @@
+//! What a rule decides on a result, and why.
+//!
+//! Numbers are those of the kernel, in the coherent SI unit, as the shortest decimal that reads
+//! back as the same binary64; the limits are exact decimals.
+
+use crate::coverage::{guard_uncertainty, GuardU};
+use crate::resolve::{resolve, Level, RuleBook};
+use crate::store::{ChangeMark, Rules};
+use crate::DecError;
+use fid_canon::CValue;
+use fid_kdec::eval::DEFAULT_WARN_RATIO;
+use fid_kdec::rule::RuleRef;
+use fid_kdec::{
+    compute_risk, Authored, Catalog, Decision, DecisionRecord, DecisionRule, EvalInput, EvidenceBasis, Flag,
+    NotDecidableReason, Outcome, RuleKind, RuleParams, Tolerance,
+};
+use fid_kunc::UncertaintyStatement;
+use fid_num::kdec::Decimal;
+use fid_registry::FidSchema;
+use fid_types::Digest;
+use fid_unc::results::{shortest, Basis, ResultFacts, Si};
+use fid_unc::uec::{Declarations, InForce};
+use std::collections::BTreeMap;
+
+const NUMBER: &str = "SI unit, as the shortest decimal that reads back as the same binary64.";
+
+/// The risk of the decision (`dec.risk.compute@1.0.0`).
+#[derive(FidSchema, Debug, Clone, PartialEq, Eq)]
+pub struct Risk {
+    #[fid(description = "The probability that an accepted part does not conform.")]
+    pub specific_consumer: Option<String>,
+    #[fid(description = "The probability that a rejected part conforms.")]
+    pub specific_producer: Option<String>,
+    #[fid(description = "What the figures lack, for example prior_missing.")]
+    pub flags: Vec<String>,
+}
+
+/// One change of the rule after the result was there.
+#[derive(FidSchema, Debug, Clone, PartialEq, Eq)]
+pub struct RuleChange {
+    #[fid(description = "The rule before.")]
+    pub old_rule: Option<String>,
+    #[fid(description = "The rule since.")]
+    pub new_rule: String,
+    #[fid(description = "Why it was changed.", untrusted = true)]
+    pub reason: String,
+}
+
+/// A decision on a result.
+#[derive(FidSchema, Debug, Clone, PartialEq, Eq)]
+pub struct DecisionView {
+    #[fid(description = "The ID of the result.")]
+    pub result: String,
+    #[fid(description = "The characteristic.")]
+    pub characteristic: String,
+    #[fid(description = "CONFORMS, NONCONFORMS, INDETERMINATE or NOT_DECIDABLE.")]
+    pub outcome: String,
+    #[fid(description = "NOT_DECIDABLE: the reason.")]
+    pub reason: Option<String>,
+    #[fid(description = "The rule, dr:<id>@<version>.")]
+    pub rule: Option<String>,
+    #[fid(
+        description = "The level that gave the rule: char_binding, plan_default, tenant_default, dialect_default or transcription."
+    )]
+    pub resolved_from: Option<String>,
+    #[fid(description = "True when the call named the rule to try it. Such a decision is never stored.")]
+    pub what_if: bool,
+    #[fid(description = "False while no person has adopted the rule or the uncertainty.")]
+    pub releasable: bool,
+    #[fid(description = NUMBER)]
+    pub value: Option<String>,
+    #[fid(description = "The lower limit, an exact decimal in the SI unit.")]
+    pub lower_limit: Option<String>,
+    #[fid(description = "The upper limit, an exact decimal in the SI unit.")]
+    pub upper_limit: Option<String>,
+    #[fid(description = "The unit code of value, limits and U.")]
+    pub unit: Option<String>,
+    #[fid(rename = "U", description = NUMBER)]
+    pub u: Option<String>,
+    #[fid(description = "The coverage factor of U.")]
+    pub k: Option<String>,
+    #[fid(description = "The coverage probability somebody declared for U.")]
+    pub coverage_p: Option<String>,
+    #[fid(
+        description = "The expanded uncertainty the rule used, which is that for k = 2 whatever k was declared, so the same knowledge gives the same decision. Absent when it cannot be known."
+    )]
+    pub u_used: Option<String>,
+    #[fid(description = "The evidence class of the uncertainty.")]
+    pub uncertainty_class: String,
+    #[fid(description = "SHA-256 of the uncertainty statement.", pattern = Digest::PATTERN)]
+    pub statement_digest: String,
+    #[fid(description = "The probability that the part conforms.")]
+    pub p: Option<String>,
+    #[fid(description = "What to know about the decision, for example claimed_uncertainty or capability_warning.")]
+    pub flags: Vec<String>,
+    #[fid(description = "The risk, if the call asked for it.")]
+    pub risk: Option<Risk>,
+    #[fid(description = "The status another program gave the result. A label, not a decision.", untrusted = true)]
+    pub source_status: Option<String>,
+    #[fid(description = "provisional: no metrologist has reviewed how the rules read their standards.")]
+    pub interpretation: String,
+    #[fid(description = "rule_changed_after_measurement: every change of the rule since the result exists.")]
+    pub rule_changes: Vec<RuleChange>,
+}
+
+/// One suggested fix.
+#[derive(FidSchema, Debug, Clone, PartialEq, Eq)]
+pub struct Fix {
+    #[fid(description = "The command that fixes it, name@major.")]
+    pub command: String,
+    #[fid(description = "Message key of the hint.")]
+    pub hint: String,
+}
+
+/// The answer of `decide.explain_decision@1`.
+#[derive(FidSchema, Debug, Clone, PartialEq, Eq)]
+pub struct DecisionExplanation {
+    #[fid(description = "The decision with everything it rests on.")]
+    pub decision: DecisionView,
+    #[fid(description = "What the rule asks, for example kind and factor.")]
+    pub rule_terms: Vec<String>,
+    #[fid(description = "NOT_DECIDABLE: what to do about it.")]
+    pub fixes: Vec<Fix>,
+}
+
+fn text(s: &str) -> CValue {
+    CValue::Str(s.to_owned())
+}
+
+fn texts(v: &[String]) -> CValue {
+    CValue::Arr(v.iter().map(|s| text(s)).collect())
+}
+
+fn put(o: &mut BTreeMap<String, CValue>, pairs: &[(&str, &Option<String>)]) {
+    for (k, v) in pairs {
+        if let Some(v) = v {
+            o.insert((*k).to_owned(), text(v));
+        }
+    }
+}
+
+impl DecisionView {
+    /// The JSON value.
+    pub fn to_value(&self) -> CValue {
+        let changes = self.rule_changes.iter().map(|c| {
+            let mut o =
+                BTreeMap::from([("new_rule".to_owned(), text(&c.new_rule)), ("reason".to_owned(), text(&c.reason))]);
+            put(&mut o, &[("old_rule", &c.old_rule)]);
+            CValue::Obj(o)
+        });
+        let mut o = BTreeMap::from([
+            ("characteristic".to_owned(), text(&self.characteristic)),
+            ("flags".to_owned(), texts(&self.flags)),
+            ("interpretation".to_owned(), text(&self.interpretation)),
+            ("outcome".to_owned(), text(&self.outcome)),
+            ("releasable".to_owned(), CValue::Bool(self.releasable)),
+            ("result".to_owned(), text(&self.result)),
+            ("rule_changes".to_owned(), CValue::Arr(changes.collect())),
+            ("statement_digest".to_owned(), text(&self.statement_digest)),
+            ("uncertainty_class".to_owned(), text(&self.uncertainty_class)),
+            ("what_if".to_owned(), CValue::Bool(self.what_if)),
+        ]);
+        put(
+            &mut o,
+            &[
+                ("U", &self.u),
+                ("coverage_p", &self.coverage_p),
+                ("k", &self.k),
+                ("u_used", &self.u_used),
+                ("lower_limit", &self.lower_limit),
+                ("p", &self.p),
+                ("reason", &self.reason),
+                ("resolved_from", &self.resolved_from),
+                ("rule", &self.rule),
+                ("source_status", &self.source_status),
+                ("unit", &self.unit),
+                ("upper_limit", &self.upper_limit),
+                ("value", &self.value),
+            ],
+        );
+        if let Some(r) = &self.risk {
+            let mut risk = BTreeMap::from([("flags".to_owned(), texts(&r.flags))]);
+            put(&mut risk, &[("specific_consumer", &r.specific_consumer), ("specific_producer", &r.specific_producer)]);
+            o.insert("risk".to_owned(), CValue::Obj(risk));
+        }
+        CValue::Obj(o)
+    }
+}
+
+impl DecisionExplanation {
+    /// The JSON value.
+    pub fn to_value(&self) -> CValue {
+        let fixes = self.fixes.iter().map(|f| {
+            CValue::Obj([("command".to_owned(), text(&f.command)), ("hint".to_owned(), text(&f.hint))].into())
+        });
+        CValue::Obj(BTreeMap::from([
+            ("decision".to_owned(), self.decision.to_value()),
+            ("fixes".to_owned(), CValue::Arr(fixes.collect())),
+            ("rule_terms".to_owned(), texts(&self.rule_terms)),
+        ]))
+    }
+}
+
+/// Kind and parameters of a rule, one term each.
+pub fn terms(rule: &DecisionRule) -> Vec<String> {
+    let mut out = vec![format!("kind={}", rule.kind().wire())];
+    match rule.params() {
+        RuleParams::ConformanceProbability { p_min } => out.push(format!("p_min={}", p_min.as_str())),
+        RuleParams::GuardBand { r } => {
+            out.push(format!("r={}", r.as_ref().map_or("<factor>", |r| r.as_str())));
+        }
+        RuleParams::SimpleAcceptance | RuleParams::LabelOnly => {}
+    }
+    out
+}
+
+/// What the decisions rest on.
+pub struct Inputs<'a> {
+    /// The rules chosen on the branch.
+    pub rules: &'a Rules,
+    /// The rules there are.
+    pub book: &'a RuleBook,
+    /// The declared uncertainties.
+    pub declarations: &'a Declarations,
+}
+
+fn limit(si: &Option<Si>) -> Option<Decimal> {
+    si.as_ref().map(|s| s.decimal)
+}
+
+/// The label of every decision and rule until a metrologist has reviewed them.
+pub(crate) const PROVISIONAL: &str = "provisional";
+/// The flag of a decision whose `U` cannot be compared with the one the rule asks for.
+pub const COVERAGE_UNKNOWN: &str = "coverage_unknown";
+/// The flag of a decision about a characteristic that several files have, when nobody has said for which
+/// part they are. Its uncertainty and its rule may be those of another part, so it cannot be released.
+pub const PART_UNCLEAR: &str = "part_unclear";
+
+/// The decision, the record of the kernel if it is that of the rule, its flags and the tolerance.
+type Decided = (Decision, Option<DecisionRecord>, Vec<String>, Option<Tolerance>);
+
+fn names(flags: &[Flag]) -> Vec<String> {
+    flags.iter().map(|f| f.wire().to_owned()).collect()
+}
+
+const SIMPLE: &str = "dr:simple-acceptance@1";
+
+/// The labels of a claim, for a decision without a record of the kernel.
+fn claims(statement: &UncertaintyStatement) -> Vec<String> {
+    if statement.is_claimed() {
+        names(&[Flag::ProvisionalUncertainty, Flag::ClaimedUncertainty])
+    } else {
+        Vec::new()
+    }
+}
+
+/// The kernel's decision. A rule that only labels, and no rule at all, need no number.
+fn decided(
+    result: &ResultFacts,
+    statement: &UncertaintyStatement,
+    guard: &GuardU,
+    rule: Option<&DecisionRule>,
+) -> Result<Decided, DecError> {
+    let without = |reason| -> Result<_, DecError> {
+        let basis = EvidenceBasis::of(statement)?;
+        Ok((Decision::new(rule, Outcome::NotDecidable(reason), Some(basis))?, None, claims(statement), None))
+    };
+    let Some(rule) = rule else { return without(NotDecidableReason::RuleMissing) };
+    if rule.kind() == RuleKind::LabelOnly {
+        return without(NotDecidableReason::LabelOnly);
+    }
+    let value = result.value.clone()?;
+    let (lower, upper) = result.limits.clone()?;
+    let quantity = result.quantity.ok_or(DecError::NotEvaluable { code: "unit_unknown" })?;
+    let tolerance = Tolerance { lsl: limit(&lower), usl: limit(&upper), unit: quantity.si().to_owned() };
+    let warn_ratio = Decimal::parse(DEFAULT_WARN_RATIO).map_err(|_| DecError::Internal("warn ratio"))?;
+    // A result of another program is the decimal in its file. One evaluated here is a binary64.
+    let written = matches!(result.basis, Basis::Transcribed { .. });
+    let (used, expanded_u) = match guard {
+        GuardU::Known { statement, decimal } => (&**statement, *decimal),
+        GuardU::Unknown | GuardU::None => (statement, None),
+    };
+    let authored = Authored { value: written.then_some(value.decimal), expanded_u };
+    let ask = |rule: &DecisionRule| {
+        let input = EvalInput { value: value.nearest, statement: used, tolerance: &tolerance, rule, warn_ratio };
+        fid_kdec::evaluate_authored(&input, &authored).map_err(|e| DecError::NotEvaluable { code: e.code() })
+    };
+    if matches!(guard, GuardU::Unknown) && rule.kind() == RuleKind::GuardBand {
+        // A guard band without the U it asks for. A value outside the limits does not conform whatever
+        // U is; about one inside them neither side can be stated.
+        let limits = ask(&Catalog::builtin()?.resolve(&RuleRef::parse(SIMPLE)?)?)?;
+        let outcome = match limits.outcome() {
+            Outcome::Conforms => Outcome::Indeterminate,
+            other => other,
+        };
+        let decision = Decision::new(Some(rule), outcome, Some(EvidenceBasis::of(statement)?))?;
+        let mut flags: Vec<Flag> = limits.flags().iter().copied().filter(|f| *f != Flag::CapabilityWarning).collect();
+        if !flags.contains(&Flag::CapabilityUnchecked) {
+            flags.insert(0, Flag::CapabilityUnchecked);
+        }
+        return Ok((decision, None, names(&flags), Some(tolerance)));
+    }
+    let record = ask(rule)?;
+    Ok((record.decision().clone(), Some(record.clone()), names(record.flags()), Some(tolerance)))
+}
+
+/// Decides `result` under the rule of the project, or under `what_if`.
+pub fn evaluate(
+    inputs: &Inputs<'_>,
+    result: &ResultFacts,
+    what_if: Option<&DecisionRule>,
+    with_risk: bool,
+) -> Result<(DecisionView, Option<DecisionRule>), DecError> {
+    let InForce { statement, coverage_p, k_assumed } = inputs.declarations.in_force(result)?;
+    let guard = guard_uncertainty(&statement, coverage_p)?;
+    let resolution = resolve(inputs.rules, result)?;
+    let (rule, level): (Option<DecisionRule>, Option<Level>) = match (what_if, &resolution.rule) {
+        (Some(rule), _) => (Some(rule.clone()), None),
+        (None, Some((rule, level))) => (Some(inputs.book.get(rule)?), Some(*level)),
+        (None, None) => (None, None),
+    };
+    let (decision, record, mut flags, tolerance) = decided(result, &statement, &guard, rule.as_ref())?;
+    let risk = match (&record, &tolerance, &rule) {
+        (Some(record), Some(tolerance), Some(rule)) if with_risk => {
+            // Without a declared prior only the specific risk is computed, which does not read u.
+            let figures = compute_risk(record, tolerance, rule, statement.u_std().unwrap_or(0.0), None)
+                .map_err(|_| DecError::NotEvaluable { code: "risk" })?;
+            Some(Risk {
+                specific_consumer: figures.specific_consumer.map(shortest),
+                specific_producer: figures.specific_producer.map(shortest),
+                flags: figures.flags.iter().map(|f| f.wire().to_owned()).collect(),
+            })
+        }
+        _ => None,
+    };
+    let provenance = statement.provenance();
+    let answered = !provenance.proposal || provenance.adopted_by.is_some();
+    let (lower, upper) = result.limits.clone().unwrap_or((None, None));
+    let change = |m: &ChangeMark| RuleChange {
+        old_rule: m.old_rule.as_ref().map(RuleRef::to_string),
+        new_rule: m.new_rule.to_string(),
+        reason: m.reason.clone(),
+    };
+    if matches!(guard, GuardU::Unknown) {
+        flags.push(COVERAGE_UNKNOWN.to_owned());
+    }
+    if k_assumed {
+        flags.push("k_assumed".to_owned());
+    }
+    let part_unclear = result.characteristic.part_unclear;
+    if part_unclear {
+        flags.push(PART_UNCLEAR.to_owned());
+    }
+    let view = DecisionView {
+        result: result.id.clone(),
+        characteristic: result.characteristic.id.clone(),
+        outcome: decision.outcome().wire().to_owned(),
+        reason: decision.outcome().reason().map(|r| r.wire().to_owned()),
+        rule: rule.as_ref().map(|r| r.rule_ref().to_string()),
+        resolved_from: level.map(|l| l.as_str().to_owned()),
+        what_if: what_if.is_some(),
+        releasable: what_if.is_none()
+            && !part_unclear
+            && !resolution.proposal
+            && answered
+            && decision.outcome().is_decided(),
+        value: result.value.as_ref().ok().map(|v| shortest(v.nearest)),
+        lower_limit: limit(&lower).map(|d| d.to_string()),
+        upper_limit: limit(&upper).map(|d| d.to_string()),
+        unit: result.quantity.map(|q| q.si().to_owned()),
+        u: statement.expanded().map(|e| shortest(e.value)),
+        k: statement.expanded().map(|e| shortest(e.k)),
+        coverage_p: coverage_p.map(shortest),
+        u_used: match &guard {
+            GuardU::Known { statement, .. } => statement.expanded().map(|e| shortest(e.value)),
+            GuardU::Unknown | GuardU::None => None,
+        },
+        uncertainty_class: statement.class().wire().to_owned(),
+        statement_digest: statement.digest().as_str().to_owned(),
+        p: record.as_ref().and_then(DecisionRecord::p_conformance).map(shortest),
+        flags,
+        interpretation: PROVISIONAL.to_owned(),
+        risk,
+        source_status: match &result.basis {
+            Basis::Transcribed { status } => status.clone(),
+            Basis::Evaluated => None,
+        },
+        rule_changes: inputs.rules.marks(&result.id).iter().map(change).collect(),
+    };
+    Ok((view, rule))
+}
+
+/// What helps a result that is not decidable, by reason. A result exists, so a rule is chosen with
+/// `decide.change_rule@1`; `decide.bind_rule@1` serves the characteristics that have none yet. Only
+/// commands that exist are named, which `unc.propagate_auto@1` does not yet (REQ-UNC.DEC.DEFAULT-005).
+pub const FIXES: [(&str, &[&str]); 5] = [
+    ("rule_missing", &["decide.bind_rule@1", "decide.change_rule@1"]),
+    ("u_missing", &["unc.declare_uncertainty@1"]),
+    // A probability needs a distribution, which a claimed U does not have. A guard band needs U only.
+    ("pdf_unavailable", &["decide.change_rule@1"]),
+    ("label_only", &["decide.change_rule@1"]),
+    // Declared again with its coverage probability, or for k = 2.
+    (COVERAGE_UNKNOWN, &["unc.declare_uncertainty@1"]),
+];
+
+fn fixes(reason: Option<&str>) -> Vec<Fix> {
+    let commands = FIXES.iter().find(|(r, _)| Some(*r) == reason).map_or(&[][..], |(_, c)| *c);
+    let hint = |c: &str| {
+        let name = c.split('@').next().and_then(|n| n.split('.').nth(1)).unwrap_or(c);
+        format!("fix.decide.{}.{name}", reason.unwrap_or_default())
+    };
+    commands.iter().map(|c| Fix { command: (*c).to_owned(), hint: hint(c) }).collect()
+}
+
+/// Explains the decision on `result`.
+pub fn explain(inputs: &Inputs<'_>, result: &ResultFacts) -> Result<DecisionExplanation, DecError> {
+    let (decision, rule) = evaluate(inputs, result, None, true)?;
+    let unknown =
+        decision.outcome == Outcome::Indeterminate.wire() && decision.flags.iter().any(|f| f == COVERAGE_UNKNOWN);
+    let fixes = fixes(if unknown { Some(COVERAGE_UNKNOWN) } else { decision.reason.as_deref() });
+    Ok(DecisionExplanation { decision, rule_terms: rule.as_ref().map(terms).unwrap_or_default(), fixes })
+}
