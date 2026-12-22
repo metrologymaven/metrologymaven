@@ -277,6 +277,30 @@ fn uncompilable_property_schema_is_unchecked() {
     assert!(!r.passed);
 }
 
+/// What only explains a schema to a reader changes no result; an assertion beside it does.
+#[test]
+fn annotations_of_a_schema_are_no_constraints() {
+    let with = |keys: &[(&str, CValue)]| {
+        let mut m = manifest();
+        for def in m.commands.values_mut() {
+            let CValue::Obj(schema) = &mut def.params_schema else { panic!("schema") };
+            schema.extend(keys.iter().map(|(k, v)| ((*k).to_owned(), v.clone())));
+        }
+        check_diags(&run_with("clean", &m)).len()
+    };
+    let word = || CValue::Str("x".into());
+    let notes = [
+        ("$comment", word()),
+        ("default", obj(&[])),
+        ("deprecated", CValue::Bool(false)),
+        ("description", word()),
+        ("examples", CValue::Arr(vec![obj(&[])])),
+        ("title", word()),
+    ];
+    assert_eq!(with(&notes), with(&[]));
+    assert!(with(&[("maxProperties", CValue::Num(50.0))]) > with(&[]));
+}
+
 /// Entity references are checked for shape only: the `x-ref` literal of the type checker's
 /// bore program (`points: "pc-17"`) is no `bad_arguments`.
 #[test]
