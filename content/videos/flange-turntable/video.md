@@ -4,6 +4,7 @@ title: Scan compared with nominal
 summary: A made-up flanged hub turns once, coloured by how far a simulated scan of it lies from the nominal shape.
 alt: A flanged hub with six bolt holes, coloured in blue, white and orange bands, beside a legend with the number of scan points in each band.
 author: claude-code
+disclosure: Synthetic part and scan with known errors.
 example_project: flange-turntable
 journal: journal/entries.jsonl
 journal_sha256: 92c62baa06b812d88aa71aed60c9c332ccf3a04030bf06c3dfaef821902116b1
@@ -26,6 +27,6 @@ Each spot has the colour of the nearest measured point. The part is lit, so a co
 
 ## How the result was checked
 
-A separate script solves the same fit and counts the points in each band from the planted errors alone, without using the software. Its fit is within 0.001 mm of the software's. The counts differ by about 15 of the 60,274 points, because the software measures to a fine triangle model of the part and a few points lie close to a band edge.
+A separate script solves the same fit and counts the points in each band from the planted errors alone, without using the software. Its fit is within 0.001 mm of the software's, and so is every one of the 60,274 distances. The counts differ by about 15 of the 60,274 points, because the software measures to a fine triangle model of the part and a few points lie close to a band edge.
 
 This shows that the comparison finds errors we know in a clean, made-up scan. It says nothing about real scanners or real parts. The software is not ready for measurement work.

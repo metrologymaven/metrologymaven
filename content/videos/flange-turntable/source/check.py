@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks the software's result against the known truth, without using the software.
 
-    python3 check.py ANIMATION_MANIFEST.json commands.jsonl
+    python3 check.py ANIMATION_MANIFEST.json commands.jsonl points.json
 
 1. A least-squares fit of the scan to the exact shape is solved here from the planted errors. A fit
    gives way a little to real errors, so the fitted pose is not the true one: the planted bump alone
@@ -9,6 +9,8 @@
 2. The distance of every scan point, in that pose, to the exact shape (planes, cylinders and the
    fillet) is computed here, and the points in each band are counted. The counts must agree with the
    legend, except for points close to a band edge: the software measures to a fine tessellation.
+3. The distance that the software recorded for every single point (points.json, from points.py) is
+   compared with the distance of that point to the exact shape, in the pose that the software used.
 
 Needs numpy and scipy.
 """
@@ -18,6 +20,9 @@ import sys
 import numpy as np
 
 import make_part as part
+
+# The triangles of the nominal lie at most this far from the exact shape, in the fillet.
+TOLERANCE_UM = 1.0
 
 
 def signed_distance(p):
@@ -75,7 +80,7 @@ def corners(p):
     return on
 
 
-def main(path, log):
+def main(path, log, points):
     rng = np.random.default_rng(part.SEED)
     part.build(2.0, 900, 180, 0.0, rng)
     exact, n, _ = part.build(1.05, 420, 60, 0.0037, rng)
@@ -108,7 +113,18 @@ def main(path, log):
         print(f"{r['lower'] or 'below':>9}{r['upper'] or 'above':>9} {int(r['count']):>9} {w:>9}")
     moved = sum(abs(int(r["count"]) - w) for r, w in zip(rows, want)) / 2
     print(f"{len(d)} points; about {moved:.0f} in another band ({100 * moved / len(d):.2f} %)")
-    sys.exit(0 if moved <= 0.005 * len(d) and apart <= 0.001 else 1)
+
+    said = json.load(open(points, encoding="utf-8"))
+    bins = np.array(said["bins"])
+    if len(bins) != len(theirs) or bins.min() < 1 or bins.max() >= said["edges"]:
+        sys.exit("points.json does not have a distance for every point")
+    # The middle of the band; the distance is at most half a band away from it.
+    recorded = 1e6 * (said["lowest_m"] + (bins - 0.5) * said["step_m"])
+    half = 1e6 * said["step_m"] / 2
+    off = np.abs(recorded - 1000 * signed_distance(theirs)) + half
+    print(f"every one of the {len(off)} recorded distances is within {off.max():.2f} micrometres of the exact one")
+    print(f"(root mean square {np.sqrt((off ** 2).mean()):.2f}; allowed {TOLERANCE_UM})")
+    sys.exit(0 if moved <= 0.005 * len(d) and apart <= 0.001 and off.max() <= TOLERANCE_UM else 1)
 
 
 if __name__ == "__main__":
