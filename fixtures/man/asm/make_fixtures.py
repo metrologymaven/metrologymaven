@@ -83,6 +83,20 @@ def ellipse(k):
     return at((Q(1, 50) + off(k)) * c, (Q(1, 80) + off(k)) * s, Q(0))
 
 
+def slot(k):
+    """Every third point on a side of 20 mm, the others on the ends of 25 mm width."""
+    (c, s), r = around(k), Q(1, 80) + off(k)
+    if k % 3 == 0:
+        return at(along(k) - Q(23, 2000), r if k % 2 else -r, Q(0))
+    return at(r * c + (Q(1, 50) if c > 0 else Q(-1, 50)), r * s, Q(0))
+
+
+def rectangle(k):
+    """Six points on every side of 40 mm by 25 mm."""
+    x, y, t = Q(1, 50) + off(k), Q(1, 80) + off(k), Q(k // 4 - 2, 200)
+    return at(*[(t, y), (x, t), (t, -y), (-x, t)][k % 4], Q(0))
+
+
 def cylinder(k):
     (c, s), r = around(k), Q(1, 80) + off(k)
     return at(r * c, r * s, along(k))
@@ -124,6 +138,8 @@ CASES = [
     ("circle2-mc", "fit.circle2.mc@1.0.0", circle, IN_PLANE, None),
     ("sphere-mc", "fit.sphere.mc@1.0.0", sphere, {}, None),
     ("sphere-mz", "fit.sphere.mz@1.0.0", sphere, {}, 5),
+    ("slot", "fit.slot.ls@1.0.0", slot, IN_PLANE, None),
+    ("rectangle", "fit.rectangle.ls@1.0.0", rectangle, IN_PLANE, None),
     # Refused, see REFUSED.
     ("plane-two-points", "fit.plane.ls@1.0.0", plane, {}, None),
     ("plane-seed", "fit.plane.ls@1.0.0", plane, {}, 0),

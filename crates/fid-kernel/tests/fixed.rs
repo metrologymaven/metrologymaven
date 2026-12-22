@@ -6,7 +6,9 @@
 //! pin itself may change.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use fid_fit::{init, ls_cone, ls_cyl, ls_ell, mcc_cyl, mz_circ, mz_cyl, mz_flat, mz_line3};
+use fid_fit::{
+    init, ls_cone, ls_cyl, ls_ell, ls_rect, ls_slot, mcc_cvx, mcc_cyl, mz_circ, mz_cyl, mz_flat, mz_line3, mz_sph,
+};
 use fid_solv::cert::CertKind;
 use fid_solv::nlls::NllsConfig;
 use fid_solv::seq::SeqConfig;
@@ -24,6 +26,8 @@ fn settings_outside_the_call() {
     let mut got = vec![
         format!("{:?}", ls_cone::ConeOptions::default()),
         format!("{:?}", ls_ell::EllipseOptions::default()),
+        format!("{:?}", ls_slot::SlotOptions::default()),
+        format!("{:?}", ls_rect::RectangleLs::default()),
         format!("{:?}", mz_circ::MzCircle2Params::default()),
         format!("{:?}", mz_line3::MzLine3Params::default()),
         // The zone fits and the circumscribed cylinder.
@@ -38,15 +42,19 @@ fn settings_outside_the_call() {
         ls_cone: REPARAM_ROUNDS;
         ls_cyl: REPARAM_ROUNDS SUSPECT_RATIO CERT_MARGIN SEARCH_POINTS SEARCH_FAR SEARCH_MARGIN SEARCH_EXACT;
         ls_ell: FOOT_MAX_ITER FOOT_TOL_M;
-        mcc_cyl: DEFAULT_COUNT STREAM AGREE_TOL DISC_RATIO INSIDE_TOL CERT_MARGIN SUSPECT_ZONE_RATIO CROSS_TOL;
+        mcc_cyl: DEFAULT_COUNT STREAM AGREE_TOL DISC_RATIO INSIDE_TOL CERT_MARGIN SUSPECT_ZONE_RATIO CROSS_TOL FORM_TOL NEAR_AXIS;
+        mcc_cvx: CONE_MAX OUTSIDE_REL MAX_EXCHANGES GAP_TOL INSIDE_TOL;
         mz_circ: STREAM AGREE_TOL SIDE_TOL VORONOI_AGREE_TOL;
         mz_cyl: MIN_ASPECT FORM_FLOOR GLOBAL_REL_TOL GLOBAL_ABS_TOL MAX_GAP SIDE_TOL;
         mz_flat: SIDE_TOL GLOBAL_TOL PLANE_DIRECT_MAX LINE_DIRECT_MAX;
         mz_line3: GAP ROUNDING FINE_GAP FINE_WORK MAX_RESTARTS;
+        mz_sph: DEFAULT_STARTS STREAM AGREE_TOL SIDE_TOL EXACT_REL WORKING_ALL WORKING_ADD WORKING_CAP GAP MAX_RESCUES;
     });
     let want = [
         "ConeOptions { fixed_half_angle: None, near_zero: 0.0017453292519943296, near_ninety: 0.0017453292519943296, apex_report_limit_m: 1.0, cond_limit: 300.0, max_axis_u_rad: 0.001 }",
         "EllipseOptions { ratio_tol: 0.001 }",
+        "SlotOptions { width: None, min_length_ratio: 0.05 }",
+        "RectangleLs { corner: Sharp }",
         "MzCircle2Params { starts: 4, seq: None }",
         "MzLine3Params { aspect_min: 2.0 }",
         "SeqConfig { max_iter: 100, stable_iters: 3, step_tol_rel: 1e-12, decrease_tol_rel: 1e-9, boundary_tol_rel: 1e-6, radius_0: 1.0, radius_min: 9.094947017729282e-13, radius_max: 1024.0, thresholds: Thresholds { slack_rel: 1e-6, mult_rel: 1e-6 }, kind: Zone, cert: CertConfig { thresholds: Thresholds { slack_rel: 1e-6, mult_rel: 1e-6 }, recomp: RecompConfig { rel_tol: 8.881784197001252e-16, cond_max: 1000000000000.0, gn_steps: 8 }, kkt: KktTolerances { tol_p: 1e-9, tol_d: 1e-9, tol_s: 1e-9, tol_c: 1e-9, rank_tol: 8.881784197001252e-16 } } }",
@@ -55,11 +63,13 @@ fn settings_outside_the_call() {
         "ls_cone: REPARAM_ROUNDS=8",
         "ls_cyl: REPARAM_ROUNDS=8 SUSPECT_RATIO=0.3 CERT_MARGIN=1e-9 SEARCH_POINTS=64 SEARCH_FAR=16 SEARCH_MARGIN=1e-9 SEARCH_EXACT=1e-14",
         "ls_ell: FOOT_MAX_ITER=50 FOOT_TOL_M=1e-12",
-        "mcc_cyl: DEFAULT_COUNT=8 STREAM=4 AGREE_TOL=1e-9 DISC_RATIO=0.01 INSIDE_TOL=1e-12 CERT_MARGIN=1e-9 SUSPECT_ZONE_RATIO=3.0 CROSS_TOL=1e-9",
+        "mcc_cyl: DEFAULT_COUNT=8 STREAM=4 AGREE_TOL=1e-9 DISC_RATIO=0.01 INSIDE_TOL=1e-12 CERT_MARGIN=1e-9 SUSPECT_ZONE_RATIO=3.0 CROSS_TOL=1e-9 FORM_TOL=0.01 NEAR_AXIS=0.1",
+        "mcc_cvx: CONE_MAX=256 OUTSIDE_REL=3.552713678800501e-15 MAX_EXCHANGES=10000 GAP_TOL=1e-12 INSIDE_TOL=1e-12",
         "mz_circ: STREAM=5 AGREE_TOL=1e-9 SIDE_TOL=1e-11 VORONOI_AGREE_TOL=1e-9",
         "mz_cyl: MIN_ASPECT=0.01 FORM_FLOOR=1e-12 GLOBAL_REL_TOL=0.0001 GLOBAL_ABS_TOL=1e-12 MAX_GAP=0.01 SIDE_TOL=1e-11",
         "mz_flat: SIDE_TOL=1e-11 GLOBAL_TOL=1e-11 PLANE_DIRECT_MAX=2048 LINE_DIRECT_MAX=2048",
         "mz_line3: GAP=0.01 ROUNDING=1e-15 FINE_GAP=1e-6 FINE_WORK=(4096, 64) MAX_RESTARTS=20",
+        "mz_sph: DEFAULT_STARTS=4 STREAM=6 AGREE_TOL=1e-9 SIDE_TOL=1e-11 EXACT_REL=5.684341886080802e-14 WORKING_ALL=1024 WORKING_ADD=64 WORKING_CAP=8192 GAP=0.01 MAX_RESCUES=8",
     ];
     for (got, want) in got.iter().zip(want) {
         assert_eq!(got, want);

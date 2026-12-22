@@ -22,7 +22,8 @@
 //! sphere, and the Voronoi maximum inscribed circle in a convex region. [`mic_cirsph`] (spec node
 //! `KRN.ENV.MIC.CIRSPH`) is the certified maximum inscribed 2D circle and sphere in that trust
 //! region, with a global cross-check and the agreement test against the Voronoi circle, and
-//! [`mic_cyl`] (spec node `KRN.ENV.MIC.CYL`) the cylinder with a proof over the region. [`ls_ell`]
+//! [`mic_cyl`] (spec node `KRN.ENV.MIC.CYL`) the cylinder with a proof over the region. [`ls_slot`] and
+//! [`ls_rect`] (spec nodes `KRN.LSQ.PLAN2D.SLOT` and `.RECT`) fit slots and rectangles in a plane. [`ls_ell`]
 //! (spec node `KRN.LSQ.PLAN2D.ELL`) is the least-squares orthogonal-distance ellipse in a plane.
 //! The minimum-zone (Chebyshev) fits are [`mz_flat`] (spec node `KRN.MZ.LIN.FLAT`: 2D
 //! line and plane, with a caliper or subgradient-margin global test), [`mz_line3`] (spec node
@@ -46,7 +47,10 @@ pub mod ls_cone;
 pub mod ls_cyl;
 pub mod ls_ell;
 pub mod ls_lin;
+mod ls_prof;
+pub mod ls_rect;
 pub mod ls_rnd;
+pub mod ls_slot;
 pub mod mcc_cvx;
 pub mod mcc_cyl;
 pub mod mic_cirsph;
