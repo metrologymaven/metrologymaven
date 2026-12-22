@@ -3,6 +3,7 @@
 pub mod eltree;
 pub mod problems;
 pub mod results;
+pub mod why;
 
 pub use eltree::{
     AllEditable, ElementTree, ReadOnlyBadge, ReadOnlyInfo, SelectMode, TreeError, TreeRowModel, TreeStep,
@@ -24,4 +25,8 @@ pub use results::{
     DEFAULT_MAX_VISIBLE_RESULTS, DEFAULT_VIEWPORT_ID, EXPLAIN_RESULT_CMD, MAX_CHAR_ID_BYTES, MAX_RESULTS_FIXTURE_BYTES,
     MAX_RESULTS_FIXTURE_DEPTH, MAX_RESULT_ROWS, MAX_SEARCH_QUERY_BYTES, MAX_TSV_COPY_ROWS, MAX_VISIBLE_RESULTS_CAP,
     RESULTS_PANEL_ID, SPARKBAR_SLOTS, VIEW_FLY_TO_CMD,
+};
+pub use why::{
+    Explanation, ExplanationLine, ExplanationSection, ExplanationSource, ResultRecordRef, WhyPanel,
+    MAX_EXPLANATION_ITEMS, REPLAY_RESULT_CMD, WHY_PANEL_ID,
 };

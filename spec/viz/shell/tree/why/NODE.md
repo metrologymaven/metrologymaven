@@ -9,6 +9,7 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
+built_in: [fid-shell]
 satisfies: [REQ-VIZ.SHELL.TREE-004, REQ-VIZ.SHELL.TREE-005]
 covers: []
 depends_on: [VIZ.SHELL.DOCK.HOST, VIZ.SHELL.A11Y.AXTREE, VIZ.SHELL.TREE.PROBLEMS, UNC.UEC.EXPL, CORE.JRN.ENTRY]
@@ -17,7 +18,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-22
 ---
 
 # VIZ.SHELL.TREE.WHY: Why? provenance panel host
