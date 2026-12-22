@@ -24,7 +24,7 @@ fn check_corrected(stats: &SubgroupStats, name: &str, expected: f64) {
     assert_eq!(result.estimator.as_str(), name);
     assert_eq!(
         result.constants,
-        Some(TableRef { id: "spc.constants.normal", version: "1.0.0", status: ReviewStatus::Unverified })
+        Some(TableRef { id: "spc.constants.normal".into(), version: "1.0.0".into(), status: ReviewStatus::Unverified })
     );
 }
 

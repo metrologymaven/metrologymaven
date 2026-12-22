@@ -87,7 +87,7 @@ fn ac1_ac2_xbar_charts_match_hand_computed_lines_and_record_the_method() -> Resu
         assert_eq!(result.dataset_digest, Digest::from_bytes([0xab; 32]));
         assert_eq!(
             result.constants,
-            TableRef { id: "spc.constants.normal", version: "1.0.0", status: ReviewStatus::Unverified }
+            TableRef { id: "spc.constants.normal".into(), version: "1.0.0".into(), status: ReviewStatus::Unverified }
         );
         assert_eq!(result.subgroups_used.len(), 25);
         assert!(result.subgroups_used.iter().all(|g| g.len() == 5));

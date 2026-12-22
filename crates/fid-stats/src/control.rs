@@ -44,16 +44,16 @@ pub trait DataSetReader {
     fn materialise(&self, id: &str) -> Result<DataSet, StatsError>;
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableRef {
-    pub id: &'static str,
-    pub version: &'static str,
+    pub id: Cow<'static, str>,
+    pub version: Cow<'static, str>,
     pub status: ReviewStatus,
 }
 
 impl From<&SpcConstants> for TableRef {
     fn from(k: &SpcConstants) -> Self {
-        Self { id: k.table_id, version: k.table_version, status: k.review }
+        Self { id: k.table_id.into(), version: k.table_version.into(), status: k.review }
     }
 }
 

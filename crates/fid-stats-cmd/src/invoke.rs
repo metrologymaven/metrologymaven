@@ -182,8 +182,8 @@ pub(crate) fn response(r: &ControlLimits) -> CValue {
         (
             "constants",
             obj([
-                ("id", text(r.constants.id)),
-                ("version", text(r.constants.version)),
+                ("id", text(&r.constants.id)),
+                ("version", text(&r.constants.version)),
                 ("status", text(r.constants.status.as_str())),
             ]),
         ),

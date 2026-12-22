@@ -5,6 +5,7 @@
 use crate::chart::{chart_exclusions, chart_unit, ordinal_axis, piece_id, quantity_axis, series_json};
 use crate::dataset::{Column, LimitState, Materialised};
 use crate::dispatch::StatsSession;
+use crate::freeze::scoped;
 use crate::invoke::{obj, text};
 use fid_canon::CValue;
 use fid_chart_series::{
@@ -27,8 +28,10 @@ pub enum ControlError {
     FrozenSubgroupMismatch,
     FrozenUnitMismatch,
     InvalidMinimum,
-    /// Some values are in another unit, and no user has left them out.
+    /// Some values are in another unit or in none, and no user has left them out.
     UnitsDiffer,
+    /// Some values are no finite number, and no user has left them out.
+    ValuesUnreadable,
 }
 
 impl ControlError {
@@ -40,6 +43,7 @@ impl ControlError {
             Self::FrozenUnitMismatch => "stats.frozen_unit_mismatch",
             Self::InvalidMinimum => "stats.invalid_min_subgroups",
             Self::UnitsDiffer => "stats.units_differ",
+            Self::ValuesUnreadable => "stats.values_unreadable",
         }
     }
 }
@@ -77,6 +81,15 @@ pub struct ControlChart {
     pub location: ChartSeries,
     pub dispersion: ChartSeries,
     pub violations: Vec<(SeriesKind, RuleViolation)>,
+}
+
+/// Whether the values say anything together: none is left out for a fault that no user has judged.
+pub(crate) fn complete(column: &Column) -> Result<(), ControlError> {
+    match column.limits {
+        LimitState::Units => Err(ControlError::UnitsDiffer),
+        LimitState::Values => Err(ControlError::ValuesUnreadable),
+        LimitState::Model | LimitState::Rows(_) | LimitState::Differ | LimitState::Invalid => Ok(()),
+    }
 }
 
 fn rule_set(name: Option<&str>) -> Result<RuleSet, StatsError> {
@@ -220,14 +233,13 @@ pub fn build_control_chart(
     }
     let column =
         data.chars.iter().find(|c| c.characteristic == req.characteristic).ok_or(StatsError::CharNotInDataset)?;
-    if column.limits == LimitState::Units {
-        return Err(ControlError::UnitsDiffer);
-    }
+    complete(column)?;
     let n = req.subgrouping.size()?;
     let row_n = req.chart.constants_n(n)?;
     let location_rules = rule_set(rules)?;
     let dispersion_rules = default_rule_set()?;
-    let frozen = if ignore_frozen { None } else { session.frozen.active_limits(req.characteristic, req.chart) };
+    let name = scoped(data.query.as_deref(), req.characteristic);
+    let frozen = if ignore_frozen { None } else { session.frozen.active_limits(&name, req.chart) };
     if let Some(record) = frozen {
         if record.limits.n != n {
             return Err(ControlError::FrozenSubgroupMismatch);
@@ -264,7 +276,7 @@ pub fn build_control_chart(
         let LimitsOrInsufficient::Values(v) = &record.limits.values else {
             return Err(StatsError::InsufficientData.into());
         };
-        (record.limits.constants, Some(*v))
+        (record.limits.constants.clone(), Some(*v))
     } else {
         let k = constants(row_n)?;
         let used = groups.groups.len();

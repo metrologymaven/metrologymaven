@@ -288,7 +288,7 @@ fn analysis_row<const N: usize>(fields: [(&str, CValue); N]) -> CValue {
 
 pub(super) fn summaries() -> CValue {
     let fields = ["mean", "min", "max", "range", "std_dev"]
-        .map(|name| (name, either(coefficient(), choice(&["INSUFFICIENT_DATA"]))));
+        .map(|name| (name, either(coefficient(), choice(&["INSUFFICIENT_DATA", "OUT_OF_RANGE"]))));
     with_lost(measured([("summaries", array(analysis_row(fields)))]))
 }
 
@@ -322,6 +322,8 @@ pub(super) fn indices() -> CValue {
                 "LIMITS_DIFFER",
                 "LIMITS_INVALID",
                 "UNITS_DIFFER",
+                "VALUES_UNREADABLE",
+                "OUT_OF_RANGE",
                 "NOT_REQUESTED",
                 "NOT_APPLICABLE",
                 "INSUFFICIENT_DATA",
@@ -332,7 +334,7 @@ pub(super) fn indices() -> CValue {
     let constants = record([("id", kind("string")), ("version", kind("string")), ("status", kind("string"))]);
     let stability = record([
         ("status", choice(&["NOT_CHECKED", "NO_SIGNAL", "SIGNALS"])),
-        ("reason", nullable(choice(&["TOO_FEW_SUBGROUPS", "ZERO_SPREAD"]))),
+        ("reason", nullable(choice(&["TOO_FEW_SUBGROUPS", "ZERO_SPREAD", "OUT_OF_RANGE"]))),
         ("chart", nullable(kind("string"))),
         ("rule_set", kind("string")),
         ("points", count()),
@@ -364,7 +366,18 @@ pub(super) fn indices() -> CValue {
         ("uncertainty", choice(&["NOT_EVALUATED"])),
         ("pieces", count()),
         ("source", nullable(source)),
-        ("status", choice(&["OK", "NO_TOLERANCE", "LIMITS_DIFFER", "LIMITS_INVALID", "UNITS_DIFFER"])),
+        (
+            "status",
+            choice(&[
+                "OK",
+                "NO_TOLERANCE",
+                "LIMITS_DIFFER",
+                "LIMITS_INVALID",
+                "UNITS_DIFFER",
+                "VALUES_UNREADABLE",
+                "OUT_OF_RANGE",
+            ]),
+        ),
     ]);
     with_lost(measured([("indices", array(row))]))
 }

@@ -70,10 +70,18 @@ pub fn limits_digest(limits: &ControlLimits) -> Result<Digest, FreezeError> {
     digest(&response(limits)).map(|d| Digest::from_bytes(d.0)).map_err(FreezeError::Encoding)
 }
 
+/// The name that limits are frozen under. A characteristic of a saved query has no plan, and the same
+/// name in another query is another characteristic.
+pub fn scoped(query: Option<&str>, characteristic: &str) -> String {
+    query.map_or_else(|| characteristic.to_owned(), |query| format!("query:{query}/{characteristic}"))
+}
+
 /// A project element. Characteristic, chart and provenance live in `limits`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FrozenLimits {
     pub id: Uuid,
+    /// The saved query whose values gave the limits.
+    pub query: Option<String>,
     pub limits: Arc<ControlLimits>,
     pub limits_digest: Digest,
     pub frozen_by: String,
@@ -134,7 +142,12 @@ impl FrozenStore {
         self.records.get(&id)
     }
 
-    /// Lookup never reads from a data set or recomputes a chart.
+    /// What has frozen limits, each by its [`scoped`] name.
+    pub fn names(&self) -> std::collections::BTreeSet<&str> {
+        self.active.values().flat_map(|names| names.keys().map(String::as_str)).collect()
+    }
+
+    /// Lookup by [`scoped`] name never reads from a data set or recomputes a chart.
     pub fn active_limits(&self, characteristic: &str, chart: ChartType) -> Option<&FrozenLimits> {
         let id = self.active.get(chart.as_str())?.get(characteristic)?;
         self.record(*id)
@@ -142,6 +155,19 @@ impl FrozenStore {
 
     pub fn freeze(
         &mut self,
+        reader: &dyn DataSetReader,
+        request: &ComputeLimits<'_>,
+        expect: Option<Digest>,
+        id: &str,
+        principal: &str,
+    ) -> Result<FrozenLimits, FreezeError> {
+        self.freeze_in(None, reader, request, expect, id, principal)
+    }
+
+    /// [`Self::freeze`] for the values of a saved query.
+    fn freeze_in(
+        &mut self,
+        query: Option<&str>,
         reader: &dyn DataSetReader,
         request: &ComputeLimits<'_>,
         expect: Option<Digest>,
@@ -168,9 +194,10 @@ impl FrozenStore {
             return Err(FreezeError::LimitsChanged);
         }
 
-        let supersedes = self.active_limits(request.characteristic, request.chart).map(|r| r.id);
+        let supersedes = self.active_limits(&scoped(query, request.characteristic), request.chart).map(|r| r.id);
         let record = FrozenLimits {
             id,
+            query: query.map(str::to_owned),
             limits: Arc::new(limits),
             limits_digest,
             frozen_by: principal.to_owned(),
@@ -193,7 +220,8 @@ impl FrozenStore {
         if let Some(previous) = record.supersedes.and_then(|old| self.records.get_mut(&old)) {
             previous.active = false;
         }
-        let (chart, characteristic) = (record.limits.chart.as_str(), record.limits.characteristic.clone());
+        let (chart, characteristic) =
+            (record.limits.chart.as_str(), scoped(record.query.as_deref(), &record.limits.characteristic));
         self.active.entry(chart).or_default().insert(characteristic, record.id);
         self.records.insert(record.id, record);
     }
@@ -204,7 +232,9 @@ impl FrozenStore {
         match &event {
             FreezeEvent::Freeze { record, .. } => {
                 check_principal(&record.frozen_by)?;
-                let superseded = self.active_limits(&record.limits.characteristic, record.limits.chart).map(|r| r.id);
+                let superseded = self
+                    .active_limits(&scoped(record.query.as_deref(), &record.limits.characteristic), record.limits.chart)
+                    .map(|r| r.id);
                 if self.records.contains_key(&record.id)
                     || superseded != record.supersedes
                     || limits_digest(&record.limits)? != record.limits_digest
@@ -243,13 +273,14 @@ impl FrozenStore {
 
     pub fn freeze_json(
         &mut self,
+        query: Option<&str>,
         reader: &dyn DataSetReader,
         request: &ComputeLimits<'_>,
         expect: Option<Digest>,
         id: &str,
         principal: &str,
     ) -> Result<CValue, FreezeError> {
-        let record = self.freeze(reader, request, expect, id, principal)?;
+        let record = self.freeze_in(query, reader, request, expect, id, principal)?;
         Ok(CValue::Obj(BTreeMap::from([
             ("id".into(), CValue::Str(record.id.to_string())),
             ("limits_digest".into(), CValue::Str(record.limits_digest.to_string())),
@@ -281,7 +312,9 @@ impl FrozenStore {
                         subgrouping: *subgrouping,
                         min_subgroups: *min_subgroups,
                     };
-                    let new = replay.freeze(reader, &request, *expect, &record.id.to_string(), &record.frozen_by)?;
+                    let query = record.query.as_deref();
+                    let id = record.id.to_string();
+                    let new = replay.freeze_in(query, reader, &request, *expect, &id, &record.frozen_by)?;
                     // Canonical JSON numbers merge signed zeros. The stored f64
                     // values must additionally agree bit for bit in exact mode.
                     if line_bits(&new.limits) != line_bits(&record.limits) {

@@ -443,6 +443,8 @@ impl DefinitionEvent {
 pub struct DefinitionStore {
     definitions: BTreeMap<String, (DataSetDef, Digest)>,
     events: Vec<DefinitionEvent>,
+    /// The data sets whose digest was taken from an event and not yet compared ([`Self::check`]).
+    unchecked: BTreeSet<String>,
 }
 
 impl DefinitionStore {
@@ -548,25 +550,69 @@ impl DefinitionStore {
         self.commit(def, principal, DefinitionChange::Reinclude { record: record.into() })
     }
 
+    fn edit(&mut self, event: &DefinitionEvent, record: &str, reason: Option<&UntrustedText>) -> Result<(), DefError> {
+        check_id(&event.principal, "principal")?;
+        let (def, digest) = self.definitions.get_mut(&event.dataset).ok_or(DefError::NotFound)?;
+        let before = def.user_exclusions.iter().position(|e| e.record == record);
+        if let Some(at) = before {
+            def.user_exclusions.remove(at);
+        }
+        match reason {
+            Some(reason) => def.user_exclusions.push(UserExclusion {
+                record: record.into(),
+                reason: reason.clone(),
+                by: event.principal.clone(),
+            }),
+            None if before.is_none() => return Err(DefError::NotExcluded),
+            None => {}
+        }
+        *digest = event.def_digest;
+        self.unchecked.insert(event.dataset.clone());
+        self.events.push(event.clone());
+        Ok(())
+    }
+
+    /// Compare each digest that [`Self::restore`] took from an event with the definition.
+    pub fn check(&mut self) -> Result<(), DefError> {
+        for id in std::mem::take(&mut self.unchecked) {
+            let (def, digest) = self.definitions.get(&id).ok_or(DefError::NotFound)?;
+            if def.digest()? != *digest {
+                return Err(DefError::ReplayMismatch);
+            }
+        }
+        Ok(())
+    }
+
     /// Re-execute accepted operations, checking every intermediate digest, not just
     /// the final state after paired exclusion and reinclusion operations cancel.
     pub fn replay(events: &[DefinitionEvent], refs: &dyn References) -> Result<Self, DefError> {
         let mut store = Self::default();
         for event in events {
             store.restore(event, refs)?;
+            store.check()?;
         }
         Ok(store)
     }
 
-    /// Repeat one accepted operation. It must give the event that was stored.
+    /// Repeat one accepted operation. The digest of an exclusion is taken from its event: a definition
+    /// has to be hashed as a whole, and a project can have thousands. [`Self::check`] compares it.
     pub fn restore(&mut self, event: &DefinitionEvent, refs: &dyn References) -> Result<(), DefError> {
         let id = &event.dataset;
         let by = &event.principal;
         match &event.change {
             DefinitionChange::Save(def) => self.save(def.as_ref().clone(), refs, id, by)?,
-            DefinitionChange::Exclude { record, reason } => self.exclude(id, record, reason.as_str(), by)?,
-            DefinitionChange::Reinclude { record } => self.reinclude(id, record, None, by)?,
+            DefinitionChange::Exclude { record, reason } => {
+                check_reason(reason.as_str())?;
+                check_id(record, "record")?;
+                self.edit(event, record, Some(reason))?;
+                return Ok(());
+            }
+            DefinitionChange::Reinclude { record } => {
+                self.edit(event, record, None)?;
+                return Ok(());
+            }
         };
+        self.unchecked.remove(id);
         if self.events.last() == Some(event) {
             Ok(())
         } else {

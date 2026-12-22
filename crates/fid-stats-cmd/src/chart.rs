@@ -51,6 +51,7 @@ impl ChartError {
             Self::BadRule => "stats.bad_binning",
             Self::Limits("LIMITS_DIFFER") => "stats.limits_differ",
             Self::Limits("UNITS_DIFFER") => "stats.units_differ",
+            Self::Limits("VALUES_UNREADABLE") => "stats.values_unreadable",
             Self::Limits(_) => "stats.limits_invalid",
         }
     }
@@ -73,9 +74,12 @@ impl fmt::Display for ChartError {
             Self::Limits("UNITS_DIFFER") => {
                 write!(
                     f,
-                    "{}: some values are in another unit; exclude them, with a reason, or import them again",
+                    "{}: some values are in another unit or in none; exclude them, with a reason, or import them again",
                     self.code()
                 )
+            }
+            Self::Limits("VALUES_UNREADABLE") => {
+                write!(f, "{}: some values are no finite number; exclude them, with a reason", self.code())
             }
             Self::Limits(_) => write!(f, "{}: the lower limit is not below the upper one", self.code()),
         }

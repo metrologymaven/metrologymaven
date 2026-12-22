@@ -1,11 +1,12 @@
 //! RPT.STATS.SPC.FREEZE, AC-1 through AC-5.
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::panic)]
 
 use fid_canon::{digest_bytes, CValue};
 use fid_stats::{
     compute_limits, CharData, ChartType, ComputeLimits, DataSet, DataSetReader, Entry, LimitsOrInsufficient,
     StatsError, SubgroupMode,
 };
+use fid_stats_cmd::dispatch::StatsSession;
 use fid_stats_cmd::freeze::{limits_digest, FreezeError, FreezeEvent, FrozenStore, FREEZE_LIMITS, UNFREEZE_LIMITS};
 use fid_stats_cmd::invoke::invoke_cli;
 use fid_types::Digest;
@@ -93,7 +94,7 @@ fn freeze_matches_compute_bytes_and_preserves_provenance() {
     .unwrap();
     let expected = Digest::from_bytes(digest_bytes(&cli).0);
     assert_eq!(limits_digest(&limits).unwrap(), expected);
-    let reference = store.freeze_json(&BASE, &req, Some(expected), A, "operator").unwrap();
+    let reference = store.freeze_json(None, &BASE, &req, Some(expected), A, "operator").unwrap();
     assert_eq!(
         reference,
         CValue::Obj(
@@ -211,4 +212,30 @@ fn replay_checks_signed_zero_even_when_json_digests_agree() {
     }
     assert_eq!(FrozenStore::replay_exact(&BASE, &changed), Err(FreezeError::Divergent));
     assert_eq!(FrozenStore::replay_exact(&BASE, store.journal()).unwrap(), store);
+}
+
+/// Limits that a program with another table of constants has frozen are read as they are.
+#[test]
+fn limits_of_another_table_of_constants_stay_readable() {
+    let mut store = FrozenStore::default();
+    store.freeze(&BASE, &request("baseline"), None, A, "operator").unwrap();
+    let [FreezeEvent::Freeze { dataset, subgrouping, min_subgroups, expect, record }] = store.journal() else {
+        panic!("one event")
+    };
+    let mut record = record.as_ref().clone();
+    let mut limits = record.limits.as_ref().clone();
+    limits.constants.version = "9.9.9".into();
+    record.limits_digest = limits_digest(&limits).unwrap();
+    record.limits = Arc::new(limits);
+    let event = FreezeEvent::Freeze {
+        dataset: dataset.clone(),
+        subgrouping: *subgrouping,
+        min_subgroups: *min_subgroups,
+        expect: *expect,
+        record: Box::new(record),
+    };
+    let mut session = StatsSession::default();
+    session.restore(event.command(), &event.to_value()).unwrap();
+    let kept = session.frozen.active_limits("C1", R).unwrap();
+    assert_eq!(kept.limits.constants.version, "9.9.9");
 }

@@ -131,8 +131,10 @@ pub enum LimitState {
     Differ,
     /// The one pair that the used values state is no interval.
     Invalid,
-    /// Some values are in another unit, and no user has left them out.
+    /// Some values are in another unit or in none, and no user has left them out.
     Units,
+    /// The source states something that is no finite number, and no user has left it out.
+    Values,
 }
 
 impl LimitState {
@@ -143,6 +145,7 @@ impl LimitState {
             Self::Differ => Some("LIMITS_DIFFER"),
             Self::Invalid => Some("LIMITS_INVALID"),
             Self::Units => Some("UNITS_DIFFER"),
+            Self::Values => Some("VALUES_UNREADABLE"),
         }
     }
 }
@@ -178,6 +181,8 @@ pub struct Candidate {
     /// The run the piece was measured in, for the selection of runs. One run can hold several pieces.
     pub run: String,
     pub value: Option<f64>,
+    /// The source states a value, but it is no finite number. An empty cell states none.
+    pub unreadable: bool,
     pub kind: String,
     pub unit: String,
     pub char_unit: String,
@@ -219,6 +224,7 @@ impl Candidate {
             run: entry.piece.1.clone(),
             piece: entry.piece,
             value: Some(entry.value),
+            unreadable: false,
             kind: entry.kind,
             char_unit: entry.unit.clone(),
             unit: entry.unit,
@@ -270,12 +276,14 @@ pub struct Column {
     pub characteristic: String,
     pub kind: String,
     pub unit: String,
+    /// No model gives the unit, so it is that of the selected values which no user has left out.
+    pub unit_from_rows: bool,
     pub nominal: Option<f64>,
     pub lsl: Option<f64>,
     pub usl: Option<f64>,
     pub limits: LimitState,
     pub entries: Vec<Reading>,
-    /// The place of each reading that a user excluded: the index of the entry that follows it. A
+    /// The place of each reading that a user excluded or that states no usable value: the index of the entry that follows it. A
     /// subgroup keeps its members and no moving range spans the gap (D-097).
     pub gaps: Vec<u32>,
     pub excluded: Vec<(String, ExclusionReason)>,
@@ -286,6 +294,7 @@ impl Column {
             characteristic: id.into(),
             kind: kind.into(),
             unit: unit.into(),
+            unit_from_rows: false,
             nominal: None,
             lsl: None,
             usl: None,
@@ -302,7 +311,7 @@ impl Column {
         if self.lsl.is_some() || self.usl.is_some() {
             return;
         }
-        if self.limits == LimitState::Units {
+        if self.limits != LimitState::Model {
             return;
         }
         let nothing = StatedLimits::default();
@@ -362,6 +371,8 @@ pub struct Materialised {
     pub order: OrderKey,
     pub sources: BTreeMap<String, Digest>,
     pub catalog_snapshot: Option<String>,
+    /// The saved query that the values come from, if they are not those of the project.
+    pub query: Option<String>,
     pub chars: Vec<Column>,
     /// Records of the selected runs and characteristics that name no stage, when the definition
     /// selects stages. They are no candidates, but the reader has to see that they were left out.
@@ -403,6 +414,7 @@ impl Materialised {
             order: OrderKey::RunTime,
             sources: BTreeMap::new(),
             catalog_snapshot: None,
+            query: None,
             chars,
             without_stage: Vec::new(),
             user_exclusions: BTreeMap::new(),
@@ -583,6 +595,16 @@ fn valid_id(s: &str) -> bool {
             && fid_uuid::Uuid::parse(&s.to_ascii_lowercase()).is_ok()))
 }
 
+fn excluded_by_users(def: &DataSetDef) -> BTreeSet<&str> {
+    def.user_exclusions.iter().map(|e| e.record.as_str()).collect()
+}
+
+/// A fault of a stated value that a user can take the responsibility for. The others are not about the
+/// value itself, or say that there is none.
+fn is_fault(c: &Candidate, reason: Option<ExclusionReason>) -> bool {
+    c.stated && matches!(reason, Some(ExclusionReason::UnitMismatch | ExclusionReason::NoValue))
+}
+
 /// Validate selections once. Large explicit run and stage lists must not make
 /// selection a linear scan per observation.
 struct Selection<'a> {
@@ -624,6 +646,24 @@ impl<'a> Selection<'a> {
         Ok(Self { source, snapshot, runs, stages, chars })
     }
 
+    /// The kind and unit of each characteristic whose model gives none: those of the first of its values
+    /// that can be used and that no user has left out.
+    fn units(&self, def: &DataSetDef) -> BTreeMap<&'a str, (&'a str, &'a str)> {
+        let users = excluded_by_users(def);
+        let mut units = BTreeMap::new();
+        for c in self.source.records.iter().filter(|c| self.matches(c)) {
+            let usable = !c.voided
+                && matches!(c.catalog_status, None | Some(CatalogStatus::Current))
+                && c.value.is_some()
+                && !c.unit.is_empty();
+            let open = self.source.columns.get(&c.characteristic).is_some_and(|column| column.unit_from_rows);
+            if open && usable && !users.contains(c.record.as_str()) {
+                units.entry(c.characteristic.as_str()).or_insert((c.kind.as_str(), c.unit.as_str()));
+            }
+        }
+        units
+    }
+
     fn in_runs(&self, c: &Candidate) -> bool {
         self.chars.contains(c.characteristic.as_str())
             && self.runs.as_ref().is_none_or(|set| set.contains(c.run.as_str()))
@@ -657,23 +697,31 @@ impl Snapshot {
         }
         let column =
             selection.source.columns.get(&candidate.characteristic).ok_or(DataError::InvalidSource("chars"))?;
-        candidate.char_unit.clone_from(&column.unit);
+        let units = selection.units(def);
+        let unit = units.get(candidate.characteristic.as_str()).map_or(column.unit.as_str(), |(_, unit)| unit);
+        candidate.char_unit = unit.to_owned();
         candidate.order_key = candidate.key(def.order);
-        Ok(auto_exclusion(&candidate))
+        let reason = auto_exclusion(&candidate);
+        // Who has left it out can also take it back in. It then stops the index again.
+        let taken = is_fault(&candidate, reason) && excluded_by_users(def).contains(record);
+        Ok(reason.filter(|_| !taken))
     }
 
     /// Materialise a saved or inline definition. Reject invalid or excessive inputs
     /// before exposing a partial result, even when all extra points are excluded.
     pub fn materialise(&self, def: &DataSetDef, limit: usize) -> Result<Materialised, DataError> {
         let selected = Selection::new(self, def)?;
-        let users: BTreeSet<_> = def.user_exclusions.iter().map(|e| e.record.as_str()).collect();
+        let users = excluded_by_users(def);
+        let units = selected.units(def);
         let mut columns = BTreeMap::new();
         for &id in &selected.chars {
             let meta = selected.source.columns.get(id).ok_or(DataError::InvalidSource("chars"))?;
             if meta.characteristic != id || !valid_char_id(id) {
                 return Err(DataError::InvalidSource("chars"));
             }
-            let mut column = Column::new(id, &meta.kind, &meta.unit);
+            let (kind, unit) = units.get(id).copied().unwrap_or((&meta.kind, &meta.unit));
+            let mut column = Column::new(id, kind, unit);
+            column.unit_from_rows = meta.unit_from_rows;
             column.lsl = meta.lsl;
             column.usl = meta.usl;
             column.nominal = meta.nominal;
@@ -711,18 +759,26 @@ impl Snapshot {
             let automatic = auto_exclusion(&c);
             // A different dimension is invalid input, even if the unit differs too.
             // Unavailable, stale, voided and valueless records stay excluded.
-            if c.kind != column.kind && matches!(automatic, None | Some(ExclusionReason::UnitMismatch)) {
+            // Where only the rows give a unit, one wrong row spoils no other characteristic.
+            if c.kind != column.kind
+                && !column.unit_from_rows
+                && matches!(automatic, None | Some(ExclusionReason::UnitMismatch))
+            {
                 return Err(DataError::MixedUnits(c.characteristic));
             }
-            if let Some(reason) =
-                automatic.or_else(|| users.contains(c.record.as_str()).then_some(ExclusionReason::User))
-            {
-                if let (ExclusionReason::User, Some(key)) = (reason, c.order_key) {
+            let by_user = users.contains(c.record.as_str());
+            let fault = is_fault(&c, automatic);
+            let user = by_user && (fault || automatic.is_none());
+            if let Some(reason) = if user { Some(ExclusionReason::User) } else { automatic } {
+                if let (true, Some(key)) = (user || fault, c.order_key) {
                     left_out.entry(&candidate.characteristic).or_default().push((key, &candidate.record));
                 }
-                let measured = reason == ExclusionReason::UnitMismatch && c.stated && !c.unit.is_empty();
-                if measured && !users.contains(c.record.as_str()) {
-                    column.limits = LimitState::Units;
+                if fault && !user {
+                    if reason == ExclusionReason::UnitMismatch {
+                        column.limits = LimitState::Units;
+                    } else if c.unreadable && column.limits != LimitState::Units {
+                        column.limits = LimitState::Values;
+                    }
                 }
                 column.excluded.push((c.record, reason));
                 continue;
@@ -771,6 +827,10 @@ impl Snapshot {
             sources: selected.source.heads.clone(),
             without_stage: selected.without_stage(),
             catalog_snapshot: selected.snapshot,
+            query: match &def.source {
+                DataSetSource::Catalog { query } => Some(query.clone()),
+                DataSetSource::Project { .. } => None,
+            },
             user_exclusions: def.user_exclusions.iter().map(|e| (e.record.clone(), e.clone())).collect(),
             rows_are: def.rows_are,
         };

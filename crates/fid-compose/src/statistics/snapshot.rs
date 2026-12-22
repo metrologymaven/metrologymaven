@@ -112,6 +112,7 @@ fn unit(source: Option<&str>) -> (String, String) {
 /// One value of a source, with everything that it says itself. Where it belongs comes from the caller.
 struct Row {
     value: Option<f64>,
+    unreadable: bool,
     kind: String,
     unit: String,
     outcome: String,
@@ -126,11 +127,20 @@ fn limits(body: &CValue) -> StatedLimits {
     StatedLimits { lower, upper, unreadable }
 }
 
+/// The number that a source states, and whether it states one that cannot be used. Digits without end
+/// are no number that anybody measured.
+fn finite(source: Option<&str>) -> (Option<f64>, bool) {
+    let source = source.map(str::trim).unwrap_or_default();
+    let value = source.parse().ok().filter(|v: &f64| v.is_finite());
+    (value, value.is_none() && !source.is_empty())
+}
+
 fn row(body: &CValue) -> Option<Row> {
+    let (value, unreadable) = finite(text(body, &["value", "text"]));
     let (kind, unit) = unit(text(body, &["value", "unit"]));
     Some(Row {
-        // Digits without end are no number that anybody measured.
-        value: text(body, &["value", "text"]).and_then(|t| t.trim().parse().ok()).filter(|v: &f64| v.is_finite()),
+        value,
+        unreadable,
         kind,
         unit,
         outcome: text(body, &["decision", "outcome"])?.to_owned(),
@@ -144,6 +154,7 @@ impl Row {
         let reading = Reading::new(record, project, piece, self.value.unwrap_or_default(), &self.kind, &self.unit);
         let mut c = Candidate::new(characteristic, reading);
         c.value = self.value;
+        c.unreadable = self.unreadable;
         c.outcome = self.outcome;
         c.stated = true;
         c.contradicted = self.contradicted;
@@ -179,23 +190,18 @@ fn series(candidates: &mut [Candidate], counted: Vec<Counted>) {
     }
 }
 
-/// The columns of these candidates. The unit of a characteristic is the first one given for it, and a
-/// value in another one is excluded for that.
-fn columns(candidates: &mut [Candidate]) -> BTreeMap<String, Column> {
+/// The columns of these candidates. No model gives a unit, so each data set takes the one of its values.
+/// The first one is what a characteristic goes by where a data set has none.
+fn columns(candidates: &[Candidate]) -> BTreeMap<String, Column> {
     let mut columns = BTreeMap::<String, Column>::new();
-    for c in candidates.iter() {
+    for c in candidates {
         let column =
             columns.entry(c.characteristic.clone()).or_insert_with(|| Column::new(&c.characteristic, &c.kind, &c.unit));
         if column.unit.is_empty() && !c.unit.is_empty() {
             column.kind.clone_from(&c.kind);
             column.unit.clone_from(&c.unit);
         }
-    }
-    for c in candidates {
-        if let Some(column) = columns.get(&c.characteristic) {
-            // One value of another quantity is wrong by itself and spoils no other characteristic.
-            c.kind.clone_from(&column.kind);
-        }
+        column.unit_from_rows = true;
     }
     columns
 }
@@ -262,9 +268,8 @@ impl Project {
             }
         }
         elements.sort_unstable();
-        let mut sequence = BTreeMap::<(usize, String), i64>::new();
         let mut counted = Vec::new();
-        for (place, position, id, stage, digest) in elements {
+        for (_, position, id, stage, digest) in elements {
             if stopped() {
                 return Err(failed("cancelled"));
             }
@@ -286,9 +291,7 @@ impl Project {
             if let Some(part) = text(body, &["part"]) {
                 out.pieces.entry(part.to_owned()).or_default().insert(piece.clone());
             }
-            let next = i64::try_from(sequence.len()).map_err(failed)? + 1;
-            // Each reading of a series has a turn of its own, whatever it turns out to be.
-            let turn = *sequence.entry((place.0, own.clone().unwrap_or_else(|| piece.clone()))).or_insert(next);
+            let turn = i64::try_from(out.snapshot.project.records.len()).map_err(failed)? + 1;
             if let Some(own) = own {
                 counted.push(Counted { candidate: out.snapshot.project.records.len(), one: piece.clone(), own });
             }
@@ -302,7 +305,7 @@ impl Project {
             out.snapshot.project.records.push(c);
         }
         series(&mut out.snapshot.project.records, counted);
-        out.snapshot.project.columns = columns(&mut out.snapshot.project.records);
+        out.snapshot.project.columns = columns(&out.snapshot.project.records);
         Ok(out)
     }
 
@@ -315,7 +318,6 @@ impl Project {
             ..Source::default()
         };
         self.pieces.clear();
-        let mut sequence = BTreeMap::<(String, String, String), i64>::new();
         let mut counted = Vec::new();
         for entry in selected.entries {
             let result = entry.document.as_ref().and_then(|d| match d {
@@ -328,10 +330,9 @@ impl Project {
                 Some(result) => row(result).ok_or_else(|| failed("a stored result is not one"))?,
                 None => {
                     let (kind, unit) = unit(text(&entry.value, &["value", "unit"]));
-                    let number = text(&entry.value, &["value", "literal"]).and_then(|t| t.trim().parse().ok());
-                    let value = number.filter(|v: &f64| v.is_finite());
+                    let (value, unreadable) = finite(text(&entry.value, &["value", "literal"]));
                     let outcome = given("decision_outcome")?.to_owned();
-                    Row { value, kind, unit, outcome, contradicted: false, limits: StatedLimits::default() }
+                    Row { value, unreadable, kind, unit, outcome, contradicted: false, limits: StatedLimits::default() }
                 }
             };
             let project = given("project_id")?.to_owned();
@@ -347,9 +348,7 @@ impl Project {
             if let Some(part) = part {
                 self.pieces.entry(part.to_owned()).or_default().insert(format!("{project}/{piece}"));
             }
-            let next = i64::try_from(sequence.len()).map_err(failed)? + 1;
-            let turn_of = own.clone().unwrap_or_else(|| piece.clone());
-            let turn = *sequence.entry((project.clone(), file.to_owned(), turn_of)).or_insert(next);
+            let turn = i64::try_from(source.records.len()).map_err(failed)? + 1;
             if let Some(own) = own {
                 counted.push(Counted { candidate: source.records.len(), one: piece.clone(), own });
             }
@@ -367,7 +366,7 @@ impl Project {
             source.records.push(c);
         }
         series(&mut source.records, counted);
-        source.columns = columns(&mut source.records);
+        source.columns = columns(&source.records);
         self.snapshot.catalogs.insert(query.to_owned(), CatalogSnapshot { id: selected.id, source });
         Ok(())
     }

@@ -3,7 +3,6 @@
 //! in the overall population and is excluded only from the within estimate.
 
 use crate::dataset::{with_lost, Column, LimitState, Materialised, AS_STATED};
-use crate::definition::RowsAre;
 use fid_canon::CValue;
 use fid_stats::{
     capability, constants, default_rule_set, evaluate_rules, limits, subgroup_stats, subgroup_with_gaps, summary,
@@ -14,6 +13,8 @@ use fid_types::Digest;
 
 pub const CAPABILITY_ALGORITHM_ID: &str = "stats.cap.capability@2.0.0";
 const KERNEL_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The status of values that are too far apart to compute with.
+pub(crate) const OUT_OF_RANGE: &str = "OUT_OF_RANGE";
 const OVERALL: &str = "overall_sd@1";
 
 /// IDs refer to the original observations and retain data-set order.
@@ -37,6 +38,8 @@ pub struct StatSummary<'a> {
     pub characteristic: &'a str,
     pub unit: &'a str,
     pub values: SummaryValues,
+    /// The values are too far apart for their mean or spread to be a number. `values` then has only n.
+    pub out_of_range: bool,
     pub records: Records<'a>,
     pub algorithm: &'static str,
     pub kernel_version: &'static str,
@@ -56,10 +59,16 @@ pub fn compute_summary(dataset: &Materialised) -> Result<Vec<StatSummary<'_>>, S
         .chars
         .iter()
         .map(|c| {
+            let values = observations(c)?;
+            let (found, out_of_range) = match summary(&values) {
+                Err(StatsError::NonFiniteResult) => (SummaryValues { n: values.len() as u64, ..summary(&[])? }, true),
+                found => (found?, false),
+            };
             Ok(StatSummary {
                 characteristic: &c.characteristic,
                 unit: &c.unit,
-                values: summary(&observations(c)?)?,
+                values: found,
+                out_of_range,
                 records: Records::from_column(c),
                 algorithm: SUMMARY_ALGORITHM_ID,
                 kernel_version: KERNEL_VERSION,
@@ -147,7 +156,7 @@ pub struct CapabilityIndex<'a> {
     pub stability: Stability,
     /// How many different pieces the used values are of. Repeats on one piece say nothing about others.
     pub pieces: u64,
-    repeats: bool,
+    out_of_range: bool,
     column: &'a Column,
     pub min_n: u64,
     pub overall: Option<IndexPair>,
@@ -186,7 +195,8 @@ impl<'a> CapabilityIndex<'a> {
 
     /// The status in place of every index, when the characteristic has no limits to compute one from.
     pub fn refusal(&self) -> Option<&'static str> {
-        self.limits.refusal().or((self.lsl.is_none() && self.usl.is_none()).then_some("NO_TOLERANCE"))
+        let faults = self.limits.refusal().or(self.out_of_range.then_some(OUT_OF_RANGE));
+        faults.or((self.lsl.is_none() && self.usl.is_none()).then_some("NO_TOLERANCE"))
     }
 
     fn pair(
@@ -204,9 +214,27 @@ impl<'a> CapabilityIndex<'a> {
             // Enough values, but none of them gives a spread.
             None => (0, (0.0, 0.0)),
         };
-        // Where a file holds repeats, the pieces count, and not how often each was measured.
-        let n = if self.repeats { n.min(self.pieces) } else { n };
+        // The pieces count, and not how often each was measured.
+        let n = n.min(self.pieces);
         capability(mean, spread, n, self.lsl, self.usl, self.min_n, family, id)
+    }
+
+    fn compute(&mut self, values: &[f64], request: Option<&(SubgroupMode, EstimatorId)>) -> Result<(), StatsError> {
+        let stats = summary(values)?;
+        self.stability = stability(self.column, values, request)?;
+        if self.refusal().is_some() {
+            self.within = Within::NoTolerance;
+            return Ok(());
+        }
+        let moments = match (stats.mean, stats.std_dev) {
+            (Stat::Value(mean), Stat::Value(sd)) => Some((mean, sd)),
+            _ => None,
+        };
+        self.overall = Some(self.pair(Family::P, EstimatorId::new(OVERALL)?, stats.n, moments)?);
+        if let Some((mode, id)) = request {
+            self.add_within(self.column, values, *mode, id.clone())?;
+        }
+        Ok(())
     }
 
     fn add_within(
@@ -272,16 +300,15 @@ pub fn compute_capability(
     let mut indices = Vec::with_capacity(dataset.chars.len());
     for c in &dataset.chars {
         let values = observations(c)?;
-        let stats = summary(&values)?;
         let mut row = CapabilityIndex {
             characteristic: &c.characteristic,
             unit: &c.unit,
             lsl: c.lsl,
             usl: c.usl,
             limits: c.limits,
-            stability: stability(c, &values, request.as_ref())?,
+            stability: Stability::NotChecked(OUT_OF_RANGE),
             pieces: c.entries.iter().map(|e| &e.piece).collect::<std::collections::BTreeSet<_>>().len() as u64,
-            repeats: dataset.rows_are == Some(RowsAre::Repeats),
+            out_of_range: false,
             column: c,
             min_n,
             overall: None,
@@ -293,17 +320,14 @@ pub fn compute_capability(
             kernel_version: KERNEL_VERSION,
             dataset_digest: dataset.digest,
         };
-        if row.refusal().is_some() {
-            row.within = Within::NoTolerance;
-        } else {
-            let moments = match (stats.mean, stats.std_dev) {
-                (Stat::Value(mean), Stat::Value(sd)) => Some((mean, sd)),
-                _ => None,
-            };
-            row.overall = Some(row.pair(Family::P, EstimatorId::new(OVERALL)?, stats.n, moments)?);
-            if let Some((mode, id)) = &request {
-                row.add_within(c, &values, *mode, id.clone())?;
+        match row.compute(&values, request.as_ref()) {
+            // One characteristic with values that are too far apart says nothing about the others.
+            Err(StatsError::NonFiniteResult) => {
+                row.out_of_range = true;
+                (row.overall, row.within, row.constants) = (None, Within::NoTolerance, None);
+                row.within_records = Records::default();
             }
+            done => done?,
         }
         indices.push(row);
     }
@@ -337,6 +361,7 @@ pub fn summary_json(dataset: &Materialised) -> Result<CValue, StatsError> {
     let rows = compute_summary(dataset)?
         .into_iter()
         .map(|r| {
+            let stat = |v| if r.out_of_range { text(OUT_OF_RANGE) } else { stat(v) };
             obj([
                 ("char", text(r.characteristic)),
                 ("unit", text(r.unit)),
@@ -411,7 +436,7 @@ fn capability_row(dataset: &Materialised, r: CapabilityIndex<'_>) -> CValue {
         Within::NoTolerance => (none(), none(), CValue::Null),
     };
     let constants = r.constants.map_or(CValue::Null, |k| {
-        obj([("id", text(k.id)), ("version", text(k.version)), ("status", text(k.status.as_str()))])
+        obj([("id", text(&k.id)), ("version", text(&k.version)), ("status", text(k.status.as_str()))])
     });
     obj([
         ("char", text(r.characteristic)),

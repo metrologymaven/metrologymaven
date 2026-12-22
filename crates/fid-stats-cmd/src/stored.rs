@@ -11,7 +11,7 @@ use crate::invoke::{obj, response, subgroup_mode, text};
 use fid_canon::CValue;
 use fid_stats::{
     ChartType, ControlLimits, LimitValues, LimitsOrInsufficient, Lines, ReviewStatus, SubgroupExclusion, SubgroupMode,
-    TableRef, SPC_TABLE_ID, SPC_TABLE_VERSION,
+    TableRef,
 };
 use fid_types::Digest;
 use fid_uuid::Uuid;
@@ -182,17 +182,18 @@ fn indices(v: &CValue) -> Result<Vec<u32>> {
     items.iter().map(|i| whole(i, "indices")).collect()
 }
 
-/// The result of `stats.compute_limits@1` as it was stored. Algorithm and kernel version are those
-/// that computed it.
+/// The result of `stats.compute_limits@1` as it was stored. Algorithm, kernel version and table of
+/// constants are those that computed it.
 fn limits(value: &CValue) -> Result<ControlLimits> {
     let o = fields(value, "limits")?;
     let table = fields(get(o, "constants")?, "constants")?;
-    if string(table, "id")? != SPC_TABLE_ID || string(table, "version")? != SPC_TABLE_VERSION {
-        return Err(bad("the limits use a table of constants that this version does not have"));
-    }
     let reviews = [ReviewStatus::Unverified, ReviewStatus::ExpertReviewed, ReviewStatus::ClaimedByFile];
     let status = known(string(table, "status")?, reviews.map(|r| (r.as_str(), r)), "status")?;
-    let constants = TableRef { id: SPC_TABLE_ID, version: SPC_TABLE_VERSION, status };
+    let constants = TableRef {
+        id: string(table, "id")?.to_owned().into(),
+        version: string(table, "version")?.to_owned().into(),
+        status,
+    };
     let values = match get(o, "values")? {
         CValue::Null => LimitsOrInsufficient::InsufficientData,
         v => {
@@ -229,6 +230,7 @@ impl FreezeEvent {
     pub fn to_value(&self) -> CValue {
         match self {
             Self::Freeze { dataset, subgrouping, min_subgroups, expect, record } => obj([
+                ("query", record.query.as_deref().map_or(CValue::Null, text)),
                 ("dataset", text(dataset)),
                 ("subgroup", group_text(*subgrouping)),
                 ("min_subgroups", min_subgroups.map_or(CValue::Null, |n| CValue::Num(f64::from(n)))),
@@ -266,6 +268,7 @@ impl FreezeEvent {
             expect: optional(o, "expect", || digest(o, "expect"))?,
             record: Box::new(FrozenLimits {
                 id: uuid(o, "id")?,
+                query: optional(o, "query", || string(o, "query").map(str::to_owned))?,
                 limits: Arc::new(limits(get(o, "limits")?)?),
                 limits_digest: digest(o, "limits_digest")?,
                 frozen_by: by,
@@ -319,6 +322,11 @@ impl StatsSession {
             }
             _ => Err(bad("command")),
         }
+    }
+
+    /// To call after the last [`Self::restore`]: the definitions must have the digests of their events.
+    pub fn check(&mut self) -> Result<()> {
+        self.definitions.check().map_err(wrong)
     }
 
     pub fn mark(&self) -> Mark {

@@ -126,6 +126,17 @@ pub(crate) fn selected(
     }
     let Some(saved) = saved else { return Ok(None) };
     let mut query = query::CatalogQuery::parse(&to_canonical_bytes(saved).map_err(invalid)?).map_err(invalid)?;
+    // What a value was found to be must not decide whether it is among the values. The bad parts would be
+    // gone, and nothing would say so.
+    let f = &query.filters;
+    let judged = [&f.decision_outcome, &f.evaluation_basis, &f.record_status, &f.entry_status];
+    if judged.iter().any(|f| f.is_some()) {
+        return Err(crate::uncertainty::not_now(
+            "stats.query_selects_by_result: this saved query leaves values out by their verdict or their status, so it \
+             is no basis for statistics; save it without decision_outcome, evaluation_basis, record_status and \
+             entry_status",
+        ));
+    }
     query.page_size = 10_000;
     let fallback = CatalogHost::new(Arc::new(super::registered::Approved(free.roots.clone())));
     let host = free.inspection.catalog.as_ref().unwrap_or(&fallback);

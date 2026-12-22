@@ -362,11 +362,8 @@ impl StatsSession {
             "compute_limits" | "freeze_limits" => {
                 let request = limits_request(p)?;
                 let set = data()?;
-                let units = |c: &crate::dataset::Column| {
-                    c.characteristic == request.characteristic && c.limits == crate::dataset::LimitState::Units
-                };
-                if set.chars.iter().any(units) {
-                    return Err(crate::control::ControlError::UnitsDiffer.into());
+                if let Some(column) = set.chars.iter().find(|c| c.characteristic == request.characteristic) {
+                    crate::control::complete(column)?;
                 }
                 let reader = set.reader(request.dataset);
                 if command == "compute_limits" {
@@ -374,7 +371,7 @@ impl StatsSession {
                 } else {
                     let w = write()?;
                     let expected = optional(p, "expect")?.map(Digest::parse).transpose().map_err(|_| bad("expect"))?;
-                    self.frozen.freeze_json(&reader, &request, expected, w.new_id, w.principal)?
+                    self.frozen.freeze_json(set.query.as_deref(), &reader, &request, expected, w.new_id, w.principal)?
                 }
             }
             "unfreeze_limits" => self.frozen.unfreeze_json(string(p, "char")?, chart(p)?, write()?.principal)?,

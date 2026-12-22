@@ -16,7 +16,6 @@ use fid_bus::handler::{
 };
 use fid_canon::CValue;
 use fid_project::{uuid_v7, ObservationSource as _, SystemSource};
-use fid_stats::ChartType;
 use fid_stats_cmd::definition::DataSetSource;
 use fid_stats_cmd::dispatch::{DispatchError, StatsSession, WriteContext};
 use fid_stats_cmd::stored::STORED;
@@ -56,6 +55,7 @@ fn refusal(e: &DispatchError) -> BusError {
         | "stats.bad_lines"
         | "stats.limits_differ"
         | "stats.units_differ"
+        | "stats.values_unreadable"
         | "stats.rows_unclear"
         | "stats.limits_invalid"
         | "stats.frozen_subgroup_mismatch"
@@ -78,6 +78,7 @@ fn stored(view: &dyn StateView, ctx: &HandlerCtx) -> Result<StatsSession, Handle
             session.restore(kind, event.body()).map_err(failed)?;
         }
     }
+    session.check().map_err(failed)?;
     Ok(session)
 }
 
@@ -108,6 +109,17 @@ fn query_of(session: &StatsSession, params: &CValue) -> Option<String> {
     }
 }
 
+/// The whole name of what is frozen as `id`: that name itself, or a plan or a query and that ID.
+fn frozen(session: &StatsSession, id: &str) -> Result<Option<String>, BusError> {
+    let names = session.frozen.names();
+    let mut found = names.iter().filter(|n| **n == id || n.split_once('/').is_some_and(|(_, rest)| rest == id));
+    let first = found.next().map(|n| (*n).to_owned());
+    if found.next().is_some() && !names.contains(id) {
+        return Err(invalid("limits are frozen for more than one characteristic of this name; give the whole one"));
+    }
+    Ok(if names.contains(id) { Some(id.to_owned()) } else { first })
+}
+
 /// The parameters with every short name replaced by the whole one. In a data set from the catalog a
 /// characteristic has no plan, so its ID is whole.
 fn whole_names(
@@ -118,13 +130,14 @@ fn whole_names(
 ) -> Result<Params, BusError> {
     let CValue::Obj(given) = params else { return Err(invalid("parameters expected")) };
     let mut out = given.clone();
-    let charts = [ChartType::XbarR, ChartType::XbarS, ChartType::Imr];
     for (key, value) in &mut out {
         match (key.as_str(), value) {
             ("char", CValue::Str(id)) => {
-                let frozen = charts.iter().any(|c| session.frozen.active_limits(id, *c).is_some());
                 // To unfreeze, no data set is named: what is frozen under this name is meant.
-                if !from_catalog && (given.contains_key("dataset") || !frozen) {
+                let frozen = if given.contains_key("dataset") { None } else { frozen(session, id)? };
+                if let Some(frozen) = frozen {
+                    *id = frozen;
+                } else if !from_catalog {
                     *id = project.characteristic(id)?;
                 }
             }

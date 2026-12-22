@@ -19,7 +19,7 @@ use std::fs;
 const MAP: &str = r#"{"schema":"colmap@1","id":"test.results","version":"1.0.0","layout":"long",
 "dialect":{"delimiter":"semicolon","decimal_mark":".","header":true,"quote":"rfc4180","encoding":"utf-8","line_ending":"lf"},
 "columns":[{"field":"part_id","header":"part","required":true},{"field":"characteristic_id","header":"char","required":true},
-{"field":"actual","header":"value","required":true},{"field":"unit","header":"unit","required":true},
+{"field":"actual","header":"value","required":true},{"field":"unit","header":"unit","required":false},
 {"field":"lower_limit","header":"lower","required":false},{"field":"upper_limit","header":"upper","required":false},
 {"field":"status","header":"status","required":false}]}"#;
 
@@ -287,11 +287,14 @@ fn a_saved_query_brings_the_results_of_two_projects() {
     let base = temp_dir("stats-catalog");
     fs::rename(a.0.join("p"), base.join("a")).unwrap();
     fs::rename(b.0.join("p"), base.join("b")).unwrap();
-    let ask = |command: &str, params: &[(&str, CValue)]| {
+    let reply = |command: &str, params: &[(&str, CValue)]| {
         let mut h = host(plain_host(), PortKind::Cli, roots("work", "export", &base))
             .with_catalog_settings(base.join("settings"));
         h.open_project(ProjectRef::Handle("root:work/a".into()), OpenMode::Write).unwrap();
-        let reply = send(&mut tracker(h.into_transport()), command, obj(params));
+        send(&mut tracker(h.into_transport()), command, obj(params))
+    };
+    let ask = |command: &str, params: &[(&str, CValue)]| {
+        let reply = reply(command, params);
         assert!(reply.error.is_none(), "{command}: {reply:?}");
         reply.result.unwrap()
     };
@@ -308,12 +311,134 @@ fn a_saved_query_brings_the_results_of_two_projects() {
     assert_eq!((at(row, &["char"]), number(row, &["n"]), number(row, &["mean"])), (&s("Bore"), 30.0, 16.0));
     let diff = ask("stats.compare_parts@1", &[("dataset", s(&set)), ("a", s("B1")), ("b", s("A1"))]);
     assert_eq!(number(&diff, &["rows", "0", "value"]), 10.0);
+    // Limits that were frozen for one query are not those of another.
+    let part = |name: &str| {
+        let part = at(&data, &["chars", "0", "entries"]);
+        let of = |e: &&CValue| text_at(e, &["piece"]).unwrap().ends_with(&format!(":{name}"));
+        let piece = text_at(list(part, &[]).iter().find(of).unwrap(), &["piece"]).unwrap();
+        let stage = piece.split(['/', ':']).nth(1).unwrap();
+        let saved = ask("stats.save_query_catalog@1", &[("name", s(name)), ("stage", s(stage))]);
+        let source = obj(&[("query", s(&text_at(&saved, &["id"]).unwrap()))]);
+        let def = obj(&[("name", s(name)), ("source", source), ("order", s("part-sequence"))]);
+        text_at(&ask("stats.save_dataset@1", &[("def", def)]), &["id"]).unwrap()
+    };
+    let chart = |set: &str| vec![("dataset", s(set)), ("char", s("Bore")), ("chart", s("imr"))];
+    let low = part("A1");
+    let few = [("min_subgroups", Num(5.0))];
+    ask("stats.freeze_limits@1", &[&chart(&low)[..], &few].concat());
+    let frozen = |set: &str| {
+        let shown = ask("stats.build_control_chart@1", &chart(set));
+        text_at(&shown, &["location", "provenance", "frozen_limits"]).is_some()
+    };
+    assert!(frozen(&low));
+    assert!(!frozen(&part("B1")) && !frozen(&set));
+    ask("stats.unfreeze_limits@1", &[("char", s("Bore")), ("chart", s("imr"))]);
+    assert!(!frozen(&low));
+    // A query that picks its values by their verdict would hide the bad ones.
+    let good = [("name", s("good")), ("decision_outcome", s("CONFORMS"))];
+    let good = text_at(&ask("stats.save_query_catalog@1", &good), &["id"]).unwrap();
+    let def = obj(&[("name", s("good")), ("source", obj(&[("query", s(&good))])), ("order", s("part-sequence"))]);
+    let why = reply("stats.save_dataset@1", &[("def", def)]).error.expect("a data set of good parts").message;
+    assert!(why.contains("stats.query_selects_by_result"), "{why}");
     fs::rename(base.join("b"), base.join("elsewhere")).unwrap();
     let summary = ask("stats.compute_summary@1", &[("dataset", s(&set))]);
     let row = at(&summary, &["summaries", "0"]);
     assert_eq!((number(row, &["n"]), list(row, &["excluded"]).len()), (15.0, 15));
     assert_eq!(at(row, &["excluded", "0", "reason"]), &s("UNAVAILABLE"));
     fs::remove_dir_all(base).unwrap();
+}
+
+/// The row of one characteristic in the capability of a data set.
+fn capability(lab: &Lab, set: &str, name: &str) -> CValue {
+    let all = lab.ok("stats.compute_capability@1", &[("dataset", s(set))]);
+    let of = |r: &&CValue| text_at(r, &["char"]).unwrap().ends_with(&format!("/{name}"));
+    list(&all, &["indices"]).iter().find(of).unwrap().clone()
+}
+
+/// A part that is missing from one characteristic keeps its place in the others.
+#[test]
+fn each_characteristic_keeps_the_order_of_its_rows() {
+    let lab = Lab::new("stats-order");
+    let bore = (1..=60).step_by(2).map(|i| format!("P{i};Bore;10.0;mm;;;"));
+    let flat = (1..=60).map(|i| format!("P{i};Flat;1.0{i:02};mm;;;"));
+    lab.import("r.csv", &table(bore.chain(flat)));
+    let data = lab.ok("stats.compute_dataset@1", &[("dataset", s(&lab.everything()))]);
+    let of = |c: &&CValue| text_at(c, &["char"]).unwrap().ends_with("/Flat");
+    let flat = list(&data, &["chars"]).iter().find(of).unwrap();
+    let parts = list(flat, &["entries"]).iter().map(|e| text_at(e, &["piece"]).unwrap());
+    let parts: Vec<_> = parts.map(|p| p.rsplit(':').next().unwrap().to_owned()).collect();
+    assert_eq!(parts, (1..=60).map(|i| format!("P{i}")).collect::<Vec<_>>());
+}
+
+/// Five parts measured five times are five parts, whatever file each value came with.
+#[test]
+fn an_index_rests_on_pieces_and_not_on_readings() {
+    let lab = Lab::new("stats-pieces");
+    for file in 0..5 {
+        let rows = (1..=5).map(|i| format!("P{i};Bore;25.0{};mm;24.9;25.1;", (i + file) % 5));
+        lab.import(&format!("r{file}.csv"), &table(rows));
+    }
+    let row = capability(&lab, &lab.everything(), "Bore");
+    assert_eq!((number(&row, &["n"]), number(&row, &["pieces"])), (25.0, 5.0));
+    assert_eq!(at(&row, &["ppk"]), &s("INSUFFICIENT_DATA"));
+}
+
+/// One wrong unit in the first row costs one value and not the characteristic. The one who leaves it
+/// out is named, its place stays empty, and it can come back.
+#[test]
+fn the_unit_is_that_of_the_values_that_are_left() {
+    let lab = Lab::new("stats-unit");
+    let value = |i: i32| format!("{:.2}", 25.0 + f64::from(i % 3) / 100.0);
+    let row = |i: i32| format!("P{i};Bore;{};{};24.9;25.1;", value(i), if i == 1 { "in" } else { "mm" });
+    lab.import("r.csv", &table((1..=31).map(row)));
+    let set = lab.everything();
+    let all = capability(&lab, &set, "Bore");
+    assert_eq!(at(&all, &["ppk"]), &s("UNITS_DIFFER"));
+    let record = lab.record(&set, "P1");
+    let which = [("dataset", s(&set)), ("record", s(&record))];
+    lab.ok("stats.exclude_dataset@1", &[&which[..], &[("reason", s("typed in inches"))]].concat());
+    let left = capability(&lab, &set, "Bore");
+    assert_eq!((at(&left, &["unit"]), number(&left, &["n"])), (&s("mm"), 30.0));
+    assert!(number(&left, &["ppk"]) > 1.0);
+    let [out] = list(&left, &["excluded"]) else { panic!("{left:?}") };
+    assert_eq!((at(out, &["reason"]), at(out, &["note"])), (&s("USER"), &s("typed in inches")));
+    // P1 holds its place in the first block of five.
+    let blocks = [("dataset", s(&set)), ("subgroup", s("fixed:5")), ("estimator", s("rbar_d2@1"))];
+    let blocks = lab.ok("stats.compute_capability@1", &blocks);
+    assert_eq!(number(&blocks, &["indices", "0", "within_n"]), 25.0);
+    lab.ok("stats.reinclude_dataset@1", &which);
+    assert_eq!(at(&capability(&lab, &set, "Bore"), &["ppk"]), &s("UNITS_DIFFER"));
+}
+
+/// A number without a unit, or one that is no number, can be the bad part. An empty cell cannot.
+#[test]
+fn a_value_that_cannot_be_read_stops_the_index() {
+    let lab = Lab::new("stats-unreadable");
+    let mut rows = Vec::new();
+    for (name, last) in [("NoUnit", "30;"), ("Endless", "1e999;mm"), ("Huge", "1e308;mm"), ("Good", "25.01;mm")] {
+        rows.extend((1..=30).map(|i| format!("P{i};{name};25.0{};mm;24;26;", i % 3)));
+        rows.push(format!("P31;{name};{last};24;26;"));
+    }
+    rows.push("P32;Huge;-1e308;mm;24;26;".to_owned());
+    lab.import("r.csv", &table(rows));
+    let set = lab.everything();
+    for (name, status) in
+        [("NoUnit", "UNITS_DIFFER"), ("Endless", "VALUES_UNREADABLE"), ("Huge", "OUT_OF_RANGE"), ("Good", "OK")]
+    {
+        let row = capability(&lab, &set, name);
+        assert_eq!(at(&row, &["status"]), &s(status), "{name}");
+        assert_eq!(matches!(at(&row, &["ppk"]), Num(_)), name == "Good", "{name}");
+    }
+    let summary = lab.ok("stats.compute_summary@1", &[("dataset", s(&set))]);
+    let of = |name: &str| {
+        let of = |r: &&CValue| text_at(r, &["char"]).unwrap().ends_with(name);
+        list(&summary, &["summaries"]).iter().find(of).unwrap().clone()
+    };
+    assert_eq!(at(&of("/Huge"), &["std_dev"]), &s("OUT_OF_RANGE"));
+    assert_eq!(number(&of("/Good"), &["n"]), 31.0);
+    let why =
+        lab.refused("stats.compute_limits@1", &[("dataset", s(&set)), ("char", s("Endless")), ("chart", s("imr"))]);
+    assert!(why.contains("stats.values_unreadable"), "{why}");
 }
 
 /// Frozen limits stay when more is imported and when the program is started again.

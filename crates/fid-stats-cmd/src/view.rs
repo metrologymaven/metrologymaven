@@ -1,6 +1,6 @@
 //! RPT.STATS.DASH.OPEN. The definition contains no results. A single materialisation
 //! feeds every tile, including those using a different display order.
-use crate::analysis::{compute_capability, compute_summary, CapabilityIndex, Stability, Within};
+use crate::analysis::{compute_capability, compute_summary, CapabilityIndex, Stability, Within, OUT_OF_RANGE};
 use crate::chart::{build_chart, series_json, ChartKind};
 use crate::control::{build_control_chart, control_value};
 use crate::dashboard::{Dashboard, Tile, TileParams};
@@ -100,7 +100,7 @@ fn basis(r: &CapabilityIndex<'_>) -> TileResult<CValue> {
     if let Within::Pair(pair) = &r.within {
         fields.insert("estimator".into(), text(pair.estimator.as_str()));
     }
-    if let Some(table) = r.constants {
+    if let Some(table) = &r.constants {
         fields.insert("constants".into(), text(&format!("{}@{} {}", table.id, table.version, table.status.as_str())));
     }
     Ok(CValue::Obj(fields))
@@ -128,6 +128,8 @@ fn common_status(rows: &[CValue]) -> Option<&'static str> {
         "LIMITS_DIFFER",
         "LIMITS_INVALID",
         "UNITS_DIFFER",
+        "VALUES_UNREADABLE",
+        OUT_OF_RANGE,
         "NOT_APPLICABLE",
         "UNDEFINED_ZERO_SPREAD",
     ]
@@ -201,6 +203,7 @@ fn select<'a>(data: &'a Materialised, tile: &Tile) -> TileResult<Cow<'a, Materia
         order: reorder.unwrap_or(data.order),
         sources: data.sources.clone(),
         catalog_snapshot: data.catalog_snapshot.clone(),
+        query: data.query.clone(),
         digest: data.digest,
         def_digest: data.def_digest,
         without_stage: data.without_stage.clone(),
@@ -242,6 +245,15 @@ fn evaluate(
         TileParams::SummaryTable => {
             for (s, column) in compute_summary(data).map_err(|e| e.code())?.into_iter().zip(&data.chars) {
                 let v = s.values;
+                if s.out_of_range {
+                    let none =
+                        ["mean", "min", "max", "range", "std_dev"].map(|k| (k.to_owned(), no_number(OUT_OF_RANGE)));
+                    let mut cells = BTreeMap::from(none);
+                    cells.insert("n".into(), count(v.n)?);
+                    cells.insert("excluded".into(), count(s.records.excluded.len() as u64)?);
+                    rows.push(row(s.characteristic, CValue::Obj(cells)));
+                    continue;
+                }
                 rows.push(row(
                     s.characteristic,
                     obj([
