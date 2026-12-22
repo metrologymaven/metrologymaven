@@ -16,6 +16,7 @@
 
 pub mod coverage;
 pub mod manifest;
+mod marks;
 pub mod plan;
 pub mod session;
 pub mod verdict;
