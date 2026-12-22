@@ -48,8 +48,9 @@ The user-facing `import.cad_pmi@1` command. Given a STEP source it imports geome
 - **REQ-IO.CAD.PMI.CMD-005** For each NIST MBE PMI test model entry in the STEP-PMI corpus manifest, the report's mapped characteristic list shall be comparable entry by entry with the manifest's expected list, and the import shall not fail on any such model [unverified: availability and licence of the models].
 - **REQ-IO.CAD.PMI.CMD-006** If a tolerance value is larger than the part, or smaller than one millionth of its extent, then the report shall warn with the value, its unit and the extent of the part, and the value shall stay as the file has it.
 - **REQ-IO.CAD.PMI.CMD-007** Where the caller states a unit for the tolerance values, the command shall use it instead of the unit in the file and record both units and that the caller stated it.
-- **REQ-IO.CAD.PMI.CMD-008** Where a diameter or a radius belongs to faces whose radius the body knows, and the nominal value differs from it by more than one part in a thousand, then the report shall warn with both values.
+- **REQ-IO.CAD.PMI.CMD-008** Where a dimension has the doubt `differs_from_model` (`IO.CAD.PMI.DIM`, REQ-014), the report shall warn with the value of the dimension and that of the model, and the command shall create no characteristic from it before a person has confirmed it.
 - **REQ-IO.CAD.PMI.CMD-009** If one dimension or tolerance is linked to several callouts, or a callout is linked to nothing, then the report shall say so with the names of the callouts, since what they show may not be in the file as data.
+- **REQ-IO.CAD.PMI.CMD-010** Before datum references are made, the command shall ask once for the whole file whether the datums are taken from the measured surfaces or from the CAD model, name the first as usual, and take neither without an answer.
 
 ## Acceptance criteria
 
