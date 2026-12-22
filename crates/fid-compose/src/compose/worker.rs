@@ -190,7 +190,7 @@ impl Replayer {
         } else {
             "resource: the worker ended without a report"
         };
-        self.refuse(Mode::Verify { no_network: false }, &span, query, why, cancelled)
+        self.refuse(Mode::Verify { no_network: false }, &span, query, why, cancelled, Default::default())
     }
 }
 
@@ -304,7 +304,7 @@ fn work(
     .map_err(|e| e.to_string())?;
     let store = open(path, immutable)?;
     let composition = Composition::workspace().map_err(|e| e.to_string())?;
-    let mut replayer = Replayer::of(composition, Arc::new(store)).map_err(|e| e.to_string())?;
+    let mut replayer = Replayer::of(composition, Arc::new(store));
     replayer.scratch = Some(scratch);
     let mode = Mode::Verify { no_network: no_network() };
     let report = replayer.replay_in(mode, &query, &source.token()).map_err(|e| e.to_string())?;
@@ -384,7 +384,7 @@ mod tests {
         let store = Arc::new(open(base.path().join("p"), false).unwrap());
         let scratch = base.path().join("scratch");
         std::fs::create_dir(&scratch).unwrap();
-        let mut replayer = Replayer::of(composition, store).unwrap();
+        let mut replayer = Replayer::of(composition, store);
         replayer.scratch = Some(scratch.clone());
         let source = CancelSource::new();
         let token = source.token();

@@ -40,6 +40,7 @@ use std::io::{self, Read, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 
 /// Chunk size, and the largest object stored as a single blob (REQ-CORE.STO.CAS-003).
 pub const CHUNK_SIZE: u64 = 8 * 1024 * 1024;
@@ -364,6 +365,8 @@ impl Drop for Charge<'_> {
 pub struct BlobStore {
     root: PathBuf,
     counters: Counters,
+    /// The first failure of the disk, as [`BlobStore::disk_error`] tells it.
+    failed: OnceLock<String>,
 }
 
 impl BlobStore {
@@ -374,7 +377,7 @@ impl BlobStore {
         for d in [SHA256_DIR, TMP_DIR] {
             make_dir(&root.join(d))?;
         }
-        Ok(BlobStore { root, counters: Counters::default() })
+        Ok(BlobStore { root, counters: Counters::default(), failed: OnceLock::new() })
     }
 
     /// Opens an existing store without creating anything (read-only projects,
@@ -387,7 +390,26 @@ impl BlobStore {
             Ok(_) => return Err(not_regular()),
             Err(e) => return Err(e.into()),
         }
-        Ok(BlobStore { root, counters: Counters::default() })
+        Ok(BlobStore { root, counters: Counters::default(), failed: OnceLock::new() })
+    }
+
+    /// The first time that a blob, or the database of its project, could not be written or read because
+    /// of the system: a full disk, no free file handle, a defect. A blob that is missing or has other bytes is no such thing. Who runs
+    /// code that may not pass such an error on asks here.
+    pub fn disk_error(&self) -> Option<&str> {
+        self.failed.get().map(String::as_str)
+    }
+
+    fn noted<T>(&self, result: Result<T, CasError>) -> Result<T, CasError> {
+        if let Err(CasError::Io(e)) = &result {
+            self.note(e.to_string());
+        }
+        result
+    }
+
+    /// Notes a failure of the disk. Only the first one counts.
+    pub(crate) fn note(&self, why: String) {
+        let _ = self.failed.set(why);
     }
 
     /// The store in the `blobs/` directory of a project (`CORE.STO.LAYOUT`).
@@ -794,6 +816,10 @@ impl BlobStore {
     /// Reads and verifies one blob of at most `limit` bytes. Low-level: the digest of a
     /// chunked object gives its manifest; see [`BlobStore::read_object`].
     fn read_blob(&self, digest: &Digest, limit: u64) -> Result<Vec<u8>, CasError> {
+        self.noted(self.try_read_blob(digest, limit))
+    }
+
+    fn try_read_blob(&self, digest: &Digest, limit: u64) -> Result<Vec<u8>, CasError> {
         let mut f = self.open_blob(digest)?;
         let mut buf = Vec::new();
         Read::by_ref(&mut f).take(limit).read_to_end(&mut buf)?;
@@ -810,6 +836,10 @@ impl BlobStore {
 
     /// Reads chunk `digest` (expected `len` bytes) into `buf`, verifies it and returns `len`.
     fn read_chunk(&self, digest: &Digest, len: u64, buf: &mut [u8]) -> Result<usize, CasError> {
+        self.noted(self.try_read_chunk(digest, len, buf))
+    }
+
+    fn try_read_chunk(&self, digest: &Digest, len: u64, buf: &mut [u8]) -> Result<usize, CasError> {
         let n = usize::try_from(len).unwrap_or(usize::MAX);
         let target = buf.get_mut(..n).ok_or_else(|| invalid("chunk longer than chunk_size"))?;
         let mut f = self.open_blob(digest)?;
@@ -860,6 +890,10 @@ impl BlobStore {
     }
 
     fn open_blob(&self, digest: &Digest) -> Result<File, CasError> {
+        self.noted(self.try_open_blob(digest))
+    }
+
+    fn try_open_blob(&self, digest: &Digest) -> Result<File, CasError> {
         let path = self.path_of(digest);
         match fs::symlink_metadata(&path) {
             Ok(m) if m.is_file() => {}
@@ -872,6 +906,10 @@ impl BlobStore {
 
     /// Stores one blob (at most a chunk or a manifest) and returns its reference.
     fn write_blob(&self, bytes: &[u8], opts: PutOpts) -> Result<BlobRef, CasError> {
+        self.noted(self.try_write_blob(bytes, opts))
+    }
+
+    fn try_write_blob(&self, bytes: &[u8], opts: PutOpts) -> Result<BlobRef, CasError> {
         let digest = Digest::from_bytes(Sha256::digest(bytes).into());
         let blob = BlobRef { digest, size: bytes.len() as u64 };
         let target = self.path_of(&digest);

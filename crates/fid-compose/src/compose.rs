@@ -76,6 +76,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod proof;
 mod replay;
 mod worker;
 pub use worker::{replay_worker, REPLAY_WORKER};
@@ -638,6 +639,7 @@ impl Composition {
                 past,
                 scratch: None,
                 max_reread: replay::MAX_REREAD,
+                unread: None,
             }));
         }
         let handlers = self.project_handlers(&parts)?;

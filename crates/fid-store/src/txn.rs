@@ -474,6 +474,12 @@ impl Store {
         let conn = guard.connection();
         conn.execute_batch("PRAGMA query_only=ON; BEGIN DEFERRED")?;
         let out = f(conn);
+        if let Err(rusqlite::Error::SqliteFailure(e, _)) = &out {
+            use rusqlite::ErrorCode::{CannotOpen, DiskFull, OutOfMemory, SystemIoFailure};
+            if matches!(e.code, CannotOpen | DiskFull | OutOfMemory | SystemIoFailure) {
+                self.blobs.note(e.to_string());
+            }
+        }
         reset(conn, self.mode)?;
         Ok(out?)
     }

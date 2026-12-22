@@ -13,6 +13,41 @@ pub const REPLAY_VERIFY: &str = "journal.replay_verify";
 /// What a report says next to its outcome when entries name a person (D-107).
 pub const NOT_CHECKED: &str = "The file says a person made these entries. This was not checked. IDENTICAL confirms \
                                the calculation, not an approval.";
+/// What the outcome of a replay does not show, in words for its report (REQ-018). `part`: the caller
+/// named an end of the span. `after`: the entries after the last checkpoint, if the journal is sound.
+/// `trusted`: the caller gave the hash of the last entry.
+pub fn does_not_show(part: bool, after: Option<u64>, trusted: bool) -> Vec<String> {
+    let mut out = vec![
+        "What a command read from outside its project (the context, observed values, files, times and random \
+         numbers) is copied from the recording. The replay does not show that it was true."
+            .to_string(),
+        "Only the journal, its payloads, blobs, checkpoints and heads were looked at. The tables for settings, \
+         idempotency, snapshots and anchors were not."
+            .to_string(),
+        "No signature was checked. Whoever can write the project can also have written the whole journal anew, \
+         and that can be IDENTICAL."
+            .to_string(),
+    ];
+    if part {
+        out.push(
+            "Only the span was replayed. Of the entries before it, the journal was checked and not the calculation; \
+             those after it are not replayed either."
+                .to_string(),
+        );
+    }
+    if !trusted {
+        let after = match after {
+            Some(n) => format!("{n} entries follow the last checkpoint"),
+            None => "how many entries follow the last checkpoint is not known".to_string(),
+        };
+        out.push(format!(
+            "Entries that were cut from the end are only noticed if a checkpoint after them is left ({after}). \
+             Give the hash of the last entry as trusted_head to know that none is missing."
+        ));
+    }
+    out
+}
+
 /// The value of `schema` in the result.
 pub const REPORT_SCHEMA: &str = "replay-report@1";
 
@@ -159,6 +194,8 @@ fn result() -> CValue {
             "kernel",
             "signature",
             "trusted_head",
+            "journal",
+            "does_not_show",
             "recorded_by",
             "aggregate",
             "cancelled",
@@ -193,6 +230,34 @@ fn result() -> CValue {
                 ),
             ),
             (
+                "journal",
+                object(
+                    &["state"],
+                    obj([
+                        (
+                            "state",
+                            status(
+                                &["sound", "damaged", "not_checked"],
+                                "Whether the whole journal is sound up to its last entry: its chain, every payload, \
+                                 blob and checkpoint. The outcome is only IDENTICAL if it is.",
+                            ),
+                        ),
+                        ("reason", string("What is damaged first, or why it was not checked.")),
+                        ("seq", number("Sequence of the first damaged entry.")),
+                        ("entries", number("Entries that were checked.")),
+                        ("last_checkpoint", number("Sequence of the last checkpoint.")),
+                        (
+                            "after_checkpoint",
+                            number(
+                                "Entries after the last checkpoint. Nothing in the project tells whether others \
+                                 followed and were removed.",
+                            ),
+                        ),
+                    ]),
+                ),
+            ),
+            ("does_not_show", list("What the outcome does not show.", string("One sentence or two."))),
+            (
                 "recorded_by",
                 object(
                     &["kinds"],
@@ -202,7 +267,14 @@ fn result() -> CValue {
                     ]),
                 ),
             ),
-            ("aggregate", outcome("The worst outcome of the entries; NOT_REPLAYABLE if nothing was replayed.")),
+            (
+                "aggregate",
+                outcome(
+                    "IDENTICAL only if the whole journal is sound and every entry of the span was visited, carried \
+                     out again and came out the same. DIVERGENT if sound inputs gave another result. NOT_REPLAYABLE \
+                     in every other case.",
+                ),
+            ),
             ("cancelled", flag("The replay was cancelled, so later entries are missing.")),
             ("first_divergence", number("Sequence of the first DIVERGENT entry.")),
             (

@@ -16,8 +16,8 @@
 //!   a time: in id order, bodies cut after 4097 bytes, and then in the order of their sequence
 //!   numbers next to the entries. Their number has no bound (D-077).
 //! - **Blobs.** A referenced blob is checked with the store's pre-commit check
-//!   ([`fid_store::Txn::check_blob`]: the file hashes to its address; for a chunked object the
-//!   manifest and every chunk), on a transaction that is never committed. A payload blob is
+//!   ([`fid_store::cas::BlobStore::check_object`]: the file hashes to its address; for a chunked
+//!   object the manifest and every chunk), which the cancel flag also stops. A payload blob is
 //!   read from its file (at most [`super::MAX_PAYLOAD_BYTES`] + 1 bytes; a link or other
 //!   non-regular file reads as corrupt) and hashed by the verifier.
 //! - **Stream.** One stream per database (`CORE.JRN.CHAIN.APPEND`): the journal's stream is
@@ -35,15 +35,15 @@
 //! - **Branch.** A `branch` filter naming no entry is `not_found/unknown_branch`.
 
 use super::{
-    check_heads, is_stream_name, list_rows, plan_list, resolve_start, BlobSource, BlobState, CheckpointRow,
-    CheckpointScan, ListPage, ListQuery, ReadError, StoredEntry, VerifyOptions, VerifyReport, MAX_HEADER_BYTES,
+    check_heads, is_stream_name, list_rows, plan_list, resolve_start, BlobSource, BlobState, CancelFlag, CheckpointRow,
+    CheckpointScan, ListPage, ListQuery, ReadError, StoredEntry, VerifyOptions, VerifyReport, Walked, MAX_HEADER_BYTES,
     MAX_PAYLOAD_BYTES, MAX_SCAN,
 };
 use crate::append::Journal;
 use crate::entry::{ObjectShape, COMMAND_ID_PATTERN, DIGEST_PATTERN, HEADER_SHAPE, IDENT_PATTERN, SHAPES, UTC_PATTERN};
 use fid_canon::{CValue, Digest};
 use fid_registry::{CommandDef, DefError};
-use fid_store::{Store, TxnError};
+use fid_store::{cas::CasError, Store};
 use fid_types::Digest as StoreDigest;
 use std::fs;
 use std::io::Read;
@@ -149,17 +149,18 @@ pub(crate) fn check_stream(stream: &str, asked: Option<&String>) -> Result<(), R
 /// The store's blob files as a [`BlobSource`].
 struct StoreBlobs<'a> {
     store: &'a Store,
+    /// Asked inside a blob, which may have many parts.
+    cancel: Option<CancelFlag>,
 }
 
 impl BlobSource for StoreBlobs<'_> {
     fn check(&mut self, digest: &Digest) -> Result<BlobState, ReadError> {
-        let txn = self.store.transaction();
-        let r = txn.check_blob(&StoreDigest::from_bytes(digest.0));
-        txn.abort();
-        match r {
+        let stop = || self.cancel.as_ref().is_some_and(|c| c());
+        match self.store.blobs().check_object(&StoreDigest::from_bytes(digest.0), &stop) {
             Ok(()) => Ok(BlobState::Sound),
-            Err(TxnError::DanglingBlob(_)) => Ok(BlobState::Missing),
-            Err(TxnError::CorruptBlob(_)) => Ok(BlobState::Corrupt),
+            Err(CasError::NotFound(_)) => Ok(BlobState::Missing),
+            Err(CasError::Integrity(_)) => Ok(BlobState::Corrupt),
+            Err(CasError::Io(e)) if e.kind() == std::io::ErrorKind::Interrupted => Err(ReadError::Cancelled),
             Err(e) => Err(storage(&format!("check blob {digest}"), e)),
         }
     }
@@ -185,11 +186,22 @@ impl BlobSource for StoreBlobs<'_> {
 /// Holds the store's connection mutex for the whole walk, so appends through the same open
 /// store wait until it returns.
 pub fn verify_store(store: &Store, stream: &str, opts: &VerifyOptions) -> Result<VerifyReport, ReadError> {
+    verify_store_with(store, stream, opts, &mut |_| {})
+}
+
+/// [`verify_store`] that also gives each entry that it found sound to `each`, in the order of the
+/// journal. `each` runs inside the read of the store and must not use it.
+pub fn verify_store_with(
+    store: &Store,
+    stream: &str,
+    opts: &VerifyOptions,
+    each: &mut dyn FnMut(Walked<'_>),
+) -> Result<VerifyReport, ReadError> {
     check_stream(stream, opts.stream.as_ref())?;
     let tail = tail_seq(store)?;
     let from = opts.from_seq.unwrap_or(1);
     let max_entries = to_i64(opts.max_entries.saturating_add(1));
-    let mut blobs = StoreBlobs { store };
+    let mut blobs = StoreBlobs { store, cancel: opts.cancel.clone() };
     store
         .read(|conn| {
             // The anchoring row of a partial verification (entry from_seq - 1).
@@ -238,7 +250,7 @@ pub fn verify_store(store: &Store, stream: &str, opts: &VerifyOptions) -> Result
                 }
                 Ok(row)
             });
-            let mut report = match scan.walk(checkpoints, rows, &mut blobs) {
+            let mut report = match scan.walk(checkpoints, rows, &mut blobs, each) {
                 Ok(r) => r,
                 Err(e) => return Ok(Err(e)),
             };

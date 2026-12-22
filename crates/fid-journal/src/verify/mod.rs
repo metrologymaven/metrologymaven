@@ -104,7 +104,7 @@
 pub(crate) mod store;
 
 #[cfg(feature = "store")]
-pub use store::{command_defs, list_store, verify_store, LIST_ENTRIES, VERIFY_CHAIN};
+pub use store::{command_defs, list_store, verify_store, verify_store_with, LIST_ENTRIES, VERIFY_CHAIN};
 
 use crate::checkpoint::{Checkpoint, CheckpointError};
 use crate::entry::{
@@ -869,7 +869,7 @@ fn commitments(o: &Obj) -> BTreeMap<&'static str, Digest> {
 }
 
 /// Step 16, content: the payload reproduces every commitment of the header.
-fn payload_matches(o: &Obj, bytes: &[u8]) -> Result<BTreeSet<[u8; 32]>, String> {
+fn payload_matches(o: &Obj, bytes: &[u8]) -> Result<(Obj, BTreeSet<[u8; 32]>), String> {
     let v = parse_with_limits(bytes, MAX_PAYLOAD_BYTES, MAX_DEPTH).map_err(|e| format!("payload: {e}"))?;
     if to_canonical_bytes(&v).ok().as_deref() != Some(bytes) {
         return Err("payload bytes are not their RFC 8785 form".into());
@@ -926,7 +926,7 @@ fn payload_matches(o: &Obj, bytes: &[u8]) -> Result<BTreeSet<[u8; 32]>, String> 
             crate::ledger::validate_ledger_payload_value("payload.result", result).map_err(|e| e.to_string())?;
         }
     }
-    Ok(sources)
+    Ok((p, sources))
 }
 
 // ------------------------------------------------------------------ verification
@@ -1043,7 +1043,20 @@ where
         }
     }
     held.sort_by_key(|row| (decode_checkpoint(row, stream).map_or(0, |cp| cp.seq), row.id));
-    scan.walk(held.into_iter().map(Ok), rows, blobs)
+    scan.walk(held.into_iter().map(Ok), rows, blobs, &mut |_| {})
+}
+
+/// An entry that a verification has found sound, for a caller that checks more than the journal
+/// can ([`verify_store_with`]).
+#[derive(Debug)]
+pub struct Walked<'a> {
+    pub seq: u64,
+    pub branch: &'a str,
+    pub kind: &'a str,
+    /// The payload with its salts; `None` if its blob is not in the project any more.
+    pub payload: Option<&'a BTreeMap<String, CValue>>,
+    /// The digests of its rows with the role [`ROLE_REF`].
+    pub refs: &'a BTreeSet<[u8; 32]>,
 }
 
 /// A verification that first looks at every checkpoint row on its own ([`CheckpointScan::row`])
@@ -1098,7 +1111,14 @@ impl<'a> CheckpointScan<'a> {
 
     /// Walks the entries. `ordered` gives the rows of [`CheckpointScan::row`] again, by sequence
     /// number and row id.
-    pub(crate) fn walk<C, R, B>(self, ordered: C, rows: R, blobs: &mut B) -> Result<VerifyReport, ReadError>
+    /// Each entry that is sound goes to `each`.
+    pub(crate) fn walk<C, R, B>(
+        self,
+        ordered: C,
+        rows: R,
+        blobs: &mut B,
+        each: &mut dyn FnMut(Walked<'_>),
+    ) -> Result<VerifyReport, ReadError>
     where
         C: IntoIterator<Item = Result<CheckpointRow, ReadError>>,
         R: IntoIterator<Item = Result<StoredEntry, ReadError>>,
@@ -1113,7 +1133,7 @@ impl<'a> CheckpointScan<'a> {
             decode_checkpoint(&row?, stream).map_err(changed)
         });
         let mut checkpoints = Ordered::new(ordered)?;
-        let mut report = walk_entries(stream, start, opts, report, &mut checkpoints, rows, blobs)?;
+        let mut report = walk_entries(stream, start, opts, report, &mut checkpoints, rows, blobs, each)?;
         if report.ok() {
             let last = checkpoints.taken.or(before);
             let after = report.checked.entries.min(
@@ -1148,6 +1168,7 @@ fn walk_entries<C, R, B>(
     checkpoints: &mut Ordered<C>,
     rows: R,
     blobs: &mut B,
+    each: &mut dyn FnMut(Walked<'_>),
 ) -> Result<VerifyReport, ReadError>
 where
     C: Iterator<Item = Result<Cp, ReadError>>,
@@ -1206,7 +1227,7 @@ where
         }
         let mut payloads = Vec::new();
         let mut refs = Vec::new();
-        let mut sources = BTreeSet::new();
+        let (mut sources, mut named_refs) = (BTreeSet::new(), BTreeSet::new());
         for (role, d) in &row.refs {
             if ![ROLE_PAYLOAD, ROLE_REF, ROLE_SOURCE].contains(&role.as_str()) {
                 fail(&mut report, Some(p), found(FailureKind::Blob, "unknown_role", format!("role {:?}", echo(role))));
@@ -1222,6 +1243,8 @@ where
                 refs.push(d);
                 if role == ROLE_SOURCE {
                     sources.insert(d.0);
+                } else {
+                    named_refs.insert(d.0);
                 }
             }
         }
@@ -1237,6 +1260,7 @@ where
             }
         };
         // 16. payload.
+        let mut content = None;
         match blobs.payload(&payload)? {
             None => report.checked.without_payload += 1,
             Some(bytes) => {
@@ -1245,7 +1269,10 @@ where
                     return Ok(report);
                 }
                 let named = match payload_matches(&o, &bytes) {
-                    Ok(named) => named,
+                    Ok((fields, named)) => {
+                        content = Some(fields);
+                        named
+                    }
                     Err(why) => {
                         fail(&mut report, Some(p), found(FailureKind::Blob, "payload_mismatch", why));
                         return Ok(report);
@@ -1301,6 +1328,13 @@ where
             return Ok(report);
         }
         report.checked.entries += 1;
+        each(Walked {
+            seq: p,
+            branch: header_text(&o, "branch"),
+            kind: header_text(&o, "kind"),
+            payload: content.as_ref(),
+            refs: &named_refs,
+        });
         if attests_no_kernel(&o) {
             report.checked.without_kernel += 1;
         }
