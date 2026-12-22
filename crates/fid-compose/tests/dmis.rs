@@ -128,6 +128,18 @@ fn ac3_deviations_that_the_flags_contradict_are_refused() {
     assert!(negative.refused(Some("actuals")).contains("larger than 0"));
 }
 
+/// A tolerance whose lower limit is above its upper one is said to be so, and not to be missing.
+#[test]
+fn reversed_limits_are_named() {
+    let text = "UNITS/MM,ANGDEC\nT(D)=TOL/DIAM,0.05,-0.05\nTA(D)=TOL/DIAM,0.01,INTOL\n";
+    let file = File::new("dmis-reversed", text.as_bytes());
+    let answer = file.take(Some("deviations"));
+    let why = &warnings(&answer, "limits_reversed")[0];
+    assert!(why.contains("of 1 of 1 results is larger than the upper one") && why.contains("TA(D) in line 3"), "{why}");
+    assert!(warnings(&answer, "limits_not_known").is_empty(), "{answer:?}");
+    assert_eq!(file.results(), [("D".to_owned(), "0.01 mm - - 0 CONFORMS".to_owned())]);
+}
+
 #[test]
 fn ac4_and_ac5_zones_need_no_answer() {
     let text = "TA(F)=TOL/FLAT,0.01,INTOL\nUNITS/MM,ANGDEC\nT(F)=TOL/FLAT,0.10\nTA(F)=TOL/FLAT,0.020,INTOL\nUNITS/INCH,ANGDEC\n\

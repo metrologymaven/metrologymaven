@@ -114,6 +114,8 @@ impl Cell {
 }
 /// Whether a number format has a part of a date or a time in it, outside of quoted text.
 fn shows_a_date(format: &str) -> bool {
+    // `General` is no format of its own, and `E+` is an exponent; `e` alone is the year of some languages.
+    let format = format.to_ascii_lowercase().replace("general", "").replace("e+", "").replace("e-", "");
     let mut chars = format.chars();
     while let Some(c) = chars.next() {
         match c {
@@ -128,7 +130,7 @@ fn shows_a_date(format: &str) -> bool {
                     return true;
                 }
             }
-            c if matches!(c.to_ascii_lowercase(), 'y' | 'd' | 'h' | 'm' | 's') => return true,
+            'y' | 'd' | 'h' | 'm' | 's' | 'e' => return true,
             _ => {}
         }
     }

@@ -10,7 +10,7 @@ use fid_bus::policy::fs::{RootKind, Roots};
 use fid_catalog::import::batch::{by_name, command_line, Known, Standing, MAX_FILES};
 use fid_io_res::csv::map::{self, ColumnMap};
 use fid_io_res::csv::r#in::{self as table, How};
-use fid_io_res::csv::reading::{file_mark, Reading};
+use fid_io_res::csv::reading::Reading;
 use fid_io_res::exchange::Shown;
 use fid_types::Digest;
 use std::io::Read as _;
@@ -174,10 +174,11 @@ struct Job<'a> {
 /// How the tables of the folder are read.
 enum Tables {
     Map(ColumnMap),
-    /// Each is for the tables with its headings.
-    Readings(Vec<Reading>),
-    /// Nobody said it: they are shown, and stored by another call. The readings are those of earlier imports.
-    Show(Vec<Reading>),
+    /// The reading of each table by the name of its file, or why it has none.
+    Readings(BTreeMap<String, Result<Reading, String>>),
+    /// Nobody said it: they are shown, and stored by another call. The readings are those of earlier imports,
+    /// and a table that is not read like the first one with its headings has a reason not to be read.
+    Show(Vec<Reading>, BTreeMap<String, Result<Reading, String>>),
 }
 
 /// What reading a file to its end tells.
@@ -216,6 +217,11 @@ impl Job<'_> {
 
     /// Reads a file to its end.
     fn check(&self, name: &str, bytes: &[u8]) -> Result<Read, String> {
+        if let Tables::Readings(all) | Tables::Show(_, all) = &self.tables {
+            if let Some(Err(why)) = all.get(name) {
+                return Err(why.clone());
+            }
+        }
         let mut reading = None;
         let mut read = |unit: bool| {
             let input = self.input(name, unit);
@@ -227,19 +233,13 @@ impl Job<'_> {
                 let one = |how: How<'_>| table::read(bytes, how, sheet, false, &input);
                 match &self.tables {
                     Tables::Map(map) => one(How::Map(map)),
-                    Tables::Show(earlier) => one(How::Show(earlier)),
+                    Tables::Show(earlier, _) => one(How::Show(earlier)),
                     Tables::Readings(all) => {
-                        for given in all {
-                            let own = given.for_file(file_mark(bytes));
-                            match one(How::Reading(&own)) {
-                                Err(e) if e.code == "reading_headings_missing" => {}
-                                other => {
-                                    reading = Some(own);
-                                    return other;
-                                }
-                            }
+                        reading = all.get(name).and_then(|r| r.as_ref().ok()).cloned();
+                        match &reading {
+                            Some(own) => one(How::Reading(own)),
+                            None => Err("reading_headings_missing".into()),
                         }
-                        Err("reading_headings_missing".into())
                     }
                 }
             } else {
@@ -358,28 +358,49 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
     };
     let time = crate::host_time().utc;
     let place_of = |name: &str| format!("{}/{name}", folder.replacen("root:", "root://", 1));
-    // The readings are for these tables and no others, those that are in already among them.
     let given = given_readings(args)?;
-    let mut mark = String::new();
-    if map.is_none() {
-        for name in found.files.iter().filter(|name| format(name) == Some(table::COMMAND)) {
-            // One that cannot be read is named below.
-            let bytes = read_file(&roots, who(ctx), &place_of(name)).unwrap_or_default();
-            mark.push_str(&file_mark(&bytes));
+    let sheet = match args.get("sheet") {
+        Some(Str(sheet)) => Some(sheet.as_str()),
+        _ => None,
+    };
+    let of_tables = |known: &[Reading]| {
+        let names = found.files.iter().filter(|name| format(name) == Some(table::COMMAND));
+        let tables = names.map(|name| (name.as_str(), read_file(&roots, who(ctx), &place_of(name))));
+        groups(tables, sheet, known)
+    };
+    let tables = match map {
+        Some(_) if !given.is_empty() => return Err(bad("a map and readings exclude each other")),
+        Some(map) => Tables::Map(map),
+        None if given.is_empty() => {
+            let known = earlier(view)?;
+            let groups = of_tables(&known);
+            Tables::Show(known, groups.0)
         }
-        mark = file_mark(mark.as_bytes());
-    }
-    let tables = match (map, given) {
-        (Some(_), given) if !given.is_empty() => return Err(bad("a map and readings exclude each other")),
-        (Some(map), _) => Tables::Map(map),
-        (None, given) if given.is_empty() => Tables::Show(earlier(view)?),
-        (None, given) if given.iter().any(|r| r.file.as_ref().is_some_and(|file| *file != mark)) => {
-            return Err(bad(
-                "reading_of_another_file: the folder has other tables than those that these readings were shown for. \
-                 Import it without --reading to see how they are read",
-            ))
+        None => {
+            let (groups, marks) = of_tables(&given);
+            let mut readings = BTreeMap::new();
+            for (name, own) in groups {
+                let by = own.and_then(|own| {
+                    let by = given.iter().find(|g| g.headings == own.headings);
+                    let by =
+                        by.ok_or("reading_headings_missing: none of the readings has the headings of this table")?;
+                    Ok::<_, String>((own, by))
+                });
+                readings.insert(name, by.map(|(own, by)| Reading { file: own.file, ..by.clone() }));
+            }
+            // Those that are in already and those that cannot be read among them.
+            if given.iter().any(|g| g.file.is_some() && g.file.as_ref() != marks.get(&g.headings)) {
+                return Err(bad(
+                    "reading_of_another_file: the folder has other tables than those that these readings were shown \
+                     for. Import it without --reading to see how they are read",
+                ));
+            }
+            Tables::Readings(readings)
         }
-        (None, given) => Tables::Readings(given),
+    };
+    let marks: BTreeMap<String, String> = match &tables {
+        Tables::Show(_, groups) => marks_of(groups),
+        _ => BTreeMap::new(),
     };
     let mut kinds: Vec<Kind> = Vec::new();
     let mut job = Job { host, tree, ctx, registry, roots, shared, tables, time, links };
@@ -428,6 +449,19 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
                 Some(kind) if kind.reading.same_way(&shown.reading) => {
                     kind.files += 1;
                     kind.results += read.results;
+                    // What is noticed in a later file too, but not the same recognition again.
+                    let own =
+                        |w: &CValue| !matches!(w, Str(w) if w.starts_with("columns_") || w.starts_with("read_as"));
+                    for warning in std::mem::take(&mut read.warnings).into_iter().filter(own) {
+                        if let (Str(w), true) = (warning, kind.warnings.len() < MAX_WARNINGS) {
+                            let (code, text) = w.split_once(": ").unwrap_or((&w, ""));
+                            kind.warnings.push(Str(format!("{code}: {name}: {text}")));
+                        }
+                    }
+                    let more = shown.most.map(|(by, row)| (by, format!("{name}, {row}")));
+                    if more.as_ref().map(|m| m.0) > kind.most.as_ref().map(|m| m.0) {
+                        kind.most = more;
+                    }
                     kind.reading.decimal = kind.reading.decimal.or(shown.reading.decimal);
                 }
                 Some(kind) => {
@@ -444,6 +478,7 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
                     files: 1,
                     results: read.results,
                     rows: shown.rows,
+                    most: shown.most,
                     warnings: std::mem::take(&mut read.warnings),
                 }),
             }
@@ -495,8 +530,7 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
         // Nobody has said that the tables are read rightly, so nothing of the folder is stored.
         (events, imported) = (Vec::new(), Vec::new());
         (results, filled, left) = (0, 0, 0);
-        let readings =
-            kinds.iter().map(|k| (exchange::READING.to_owned(), k.reading.for_file(mark.clone()).to_string()));
+        let readings = kinds.iter().map(|k| (exchange::READING.to_owned(), k.marked(&marks).to_string()));
         let readings: Vec<_> = readings.collect();
         let all =
             project().map(|handle| [again(args, "folder"), vec![("project".to_owned(), handle)], readings].concat());
@@ -510,7 +544,7 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
     };
     let answer = obj([
         ("dry_run", Bool(dry || shows)),
-        ("readings", Arr(kinds.into_iter().map(|k| k.answer(&mark)).collect())),
+        ("readings", Arr(kinds.into_iter().map(|k| k.answer(&marks)).collect())),
         ("imported", Arr(imported)),
         ("results", count(results)),
         ("units_filled", count(filled)),
@@ -541,19 +575,75 @@ struct Kind {
     files: usize,
     results: usize,
     rows: Vec<String>,
+    /// The row that deviates most in all these files. It can be among the rows.
+    most: Option<(f64, String)>,
     warnings: Vec<CValue>,
 }
 impl Kind {
-    fn answer(self, mark: &str) -> CValue {
+    /// The reading for all files of this kind.
+    fn marked(&self, marks: &BTreeMap<String, String>) -> Reading {
+        self.reading.for_file(marks.get(&self.reading.headings).cloned().unwrap_or_default())
+    }
+    fn answer(self, marks: &BTreeMap<String, String>) -> CValue {
         obj([
-            ("reading", Str(self.reading.for_file(mark.to_owned()).to_string())),
+            ("reading", Str(self.marked(marks).to_string())),
             ("first", Str(self.first)),
             ("files", count(self.files)),
             ("results", count(self.results)),
-            ("as_it_would_be_stored", Arr(self.rows.into_iter().map(Str).collect())),
+            ("as_it_would_be_stored", Arr(Shown::with(self.rows, self.most).into_iter().map(Str).collect())),
             ("warnings", Arr(self.warnings)),
         ])
     }
+}
+
+type Groups = BTreeMap<String, Result<Reading, String>>;
+
+/// The tables of a folder by their headings. All with the same headings have to be recognised in the same way as
+/// the first of them; one that is not gets the reason. This depends on nothing but the files, and on `known`
+/// where nobody knows the headings, so that the tables that are stored are those that were shown.
+fn groups<'a>(
+    tables: impl Iterator<Item = (&'a str, Result<Vec<u8>, String>)>,
+    sheet: Option<&str>,
+    known: &[Reading],
+) -> (Groups, BTreeMap<String, String>) {
+    let mut first: BTreeMap<String, (String, Reading)> = BTreeMap::new();
+    let mut all = Groups::new();
+    for (name, bytes) in tables {
+        let own = bytes.and_then(|bytes| {
+            let own = match table::plan(&bytes, sheet, &[]) {
+                Err(e) if e.code == "headings_not_recognised" => table::plan(&bytes, sheet, known),
+                other => other,
+            };
+            own.map_err(|e| fault(&e))
+        });
+        let own = own.and_then(|own| match first.get(&own.headings) {
+            Some((like, reading)) if !reading.same_way(&own) => Err(format!(
+                "it has the headings of {like}, and its columns would be read in another way ({}); import it by itself",
+                reading.other_than(&own)
+            )),
+            Some(_) => Ok(own),
+            None => {
+                first.insert(own.headings.clone(), (name.to_owned(), own.clone()));
+                Ok(own)
+            }
+        });
+        all.insert(name.to_owned(), own);
+    }
+    let marks = marks_of(&all);
+    (all, marks)
+}
+
+/// What `file=` says of the tables with the same headings.
+fn marks_of(groups: &Groups) -> BTreeMap<String, String> {
+    let mut marks: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+    for own in groups.values().flatten() {
+        marks.entry(own.headings.clone()).or_default().extend(own.file.as_deref());
+    }
+    let one = |(headings, mut files): (String, Vec<&str>)| {
+        files.sort_unstable();
+        (headings, fid_io_res::csv::reading::file_mark(files.concat().as_bytes(), None))
+    };
+    marks.into_iter().map(one).collect()
 }
 
 fn given_readings(args: &Fields) -> Result<Vec<Reading>, BusError> {

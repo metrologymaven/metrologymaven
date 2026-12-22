@@ -41,7 +41,8 @@ fn list<'a>(v: &'a CValue, path: &[&str]) -> &'a [CValue] {
 /// Text of a file on a terminal: nothing that moves or turns what stands around it.
 fn plain(text: &str) -> String {
     let hidden = |c: char| {
-        c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        c.is_control()
+            || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
     };
     text.chars().map(|c| if hidden(c) { '\u{fffd}' } else { c }).collect()
 }
@@ -70,6 +71,13 @@ fn page(result: &CValue) -> Option<Page> {
         let all = warnings.filter_map(|w| Some((text(w, &["code"])?, text(w, &["detail", "text"])?)));
         let (rows, notes): (Vec<_>, Vec<_>) = all.partition(|(code, _)| *code == "as_it_would_be_stored");
         section(&mut lines, &notes, &rows.into_iter().map(|(_, row)| row).collect::<Vec<_>>());
+        let dropped = list(result, &["dropped"]);
+        if !dropped.is_empty() {
+            let total = text(result, &["dropped_total"]).unwrap_or("?");
+            lines.push(format!("  {total} rows cannot be read and are left out:"));
+            let rows = dropped.iter().take(10).filter_map(|d| text(d, &["detail", "text"]));
+            lines.extend(rows.map(|row| format!("    {}", plain(row))));
+        }
         let results = text(result, &["metadata", "results", "text"]).unwrap_or("?").to_owned();
         return Some(Page { lines, readings: vec![reading.to_owned()], results });
     }

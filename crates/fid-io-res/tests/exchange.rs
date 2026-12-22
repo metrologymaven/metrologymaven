@@ -737,7 +737,8 @@ fn a_table_with_blocks_and_remarks() {
     let (rows, said) = of("Feature;LSL;USL;Actual\nBore;-0.05;0.05;20.01\nFlatness;0;0.05;0.01\n");
     assert!(rows[0].ends_with("- - - NOT_DECIDABLE") && said.contains("tolerances_not_read"), "{rows:?}");
     assert!(why("Feature,Actual,Remark\nD,10,01\n").contains("can be the decimals of"));
-    assert_eq!(of("Characteristic,Nominal,Actual\nA,10,10.01,\n").0.len(), 1);
+    // Nobody can tell a comma too many from a decimal comma whose digits are missing.
+    assert!(why("Characteristic,Nominal,Actual\nA,10,10.01,\n").contains("more cells than there are headings"));
     let (rows, said) = of("Feature;Nominal;Lower limit;Upper limit;Actual\nB;10;-0.1;0.1;10\nC;0.2;-0.2;0.2;0.3\n");
     assert!(rows.iter().all(|r| r.contains("- - NOT")) && said.contains("tolerances_not_read"), "{rows:?}");
     let (rows, said) = of("Feature;Actual\nB;10\nInspector: Ada;\n");
@@ -769,10 +770,11 @@ fn what_is_shown_is_what_is_stored() {
     for part in ["separator=semicolon", "decimal=comma", "characteristic=1", "part=2", "actual=6", "all=mm"] {
         assert!(reading.contains(part), "{reading}");
     }
-    assert_eq!(seen.rows.len(), 4, "{:?}", seen.rows);
+    assert_eq!(seen.rows.len(), 3, "{:?}", seen.rows);
+    let most = &seen.most.as_ref().unwrap().1;
     assert_eq!(seen.rows[0], "line 3: D1, part 1: measured 10.012 mm, nominal 10, limits 9.95 to 10.05, status iO");
     // The value furthest from its nominal is outside its limits here.
-    assert!(seen.rows[3].starts_with("line 6: L2") && seen.rows[3].contains("8.031"), "{:?}", seen.rows);
+    assert!(most.starts_with("line 6: L2") && most.contains("8.031"), "{most}");
 
     let by = fid_io_res::csv::reading::Reading::parse(&reading).unwrap();
     let second = csv::read(text.as_bytes(), csv::How::Reading(&by), None, false, &req).unwrap();
@@ -889,4 +891,84 @@ fn a_unit_above_the_table_and_two_values() {
     assert!(e.contains("\"Value\" and \"Measured diameter\" both look like"), "{e}");
     let (_, said) = by_headings("Feature;Actual;Measured by\nD;1.234;Ada\n").unwrap();
     assert!(said.contains("1.234 is 1.234, not a number of thousands"), "{said}");
+}
+
+/// An earlier reading says which column is what. What the new table says of itself is never overruled by it.
+#[test]
+fn an_earlier_reading_does_not_speak_for_another_table() {
+    let req = Input { software: Some("S"), ..input() };
+    let head = "Feature;LSL;USL;Actual";
+    let first = format!("Units: mm\n{head}\nBore;9.95;10.05;10.01\n");
+    let earlier = [shown(first.as_bytes()).unwrap().reading];
+    let of = |text: &str| csv::read(text.as_bytes(), csv::How::Show(&earlier), None, false, &req);
+    let inch = of(&format!("Units: inch\n{head}\nBore;0.390;0.396;0.394\n")).unwrap().shown.unwrap();
+    assert!(inch.reading.to_string().ends_with("all=inch") && inch.rows[0].contains("0.394 inch"), "{inch:?}");
+    let none = of(&format!("{head}\nBore;9.95;10.05;10.01\n")).unwrap().shown.unwrap();
+    assert!(none.reading.all.is_none() && none.rows[0].contains("without a unit"), "{none:?}");
+    let comma = of(&format!("Units: mm\n{head}\nBore;9,95;10,05;10,01\n")).unwrap().shown.unwrap();
+    assert!(comma.rows[0].contains("measured 10.01 mm, limits 9.95 to 10.05"), "{comma:?}");
+    let deviations = of(&format!("Units: mm\n{head}\nBore;-0.05;0.05;10.01\n")).unwrap();
+    assert!(deviations.warnings.iter().any(|w| w.0 == "tolerances_not_read"), "{:?}", deviations.warnings);
+    assert!(deviations.shown.unwrap().rows[0].contains("no limits"));
+
+    let earlier = [shown(b"Characteristic,Actual,Nominal\nBore,10.01,10.0\n").unwrap().reading];
+    let split = csv::read(b"Characteristic,Actual,Nominal\nBore,10,01\n", csv::How::Show(&earlier), None, false, &req);
+    assert_eq!(split.unwrap_err().code, "headings_unclear");
+    // Headings that nobody knows are known from an earlier reading, and the rest is judged all the same.
+    let strange = "Pos;Wert X [mm]\nA;10,5\n";
+    let mark = earlier[0].headings.clone();
+    let probe = shown(strange.replace("Pos", "Merkmal").replace("Wert X", "Ist").as_bytes()).unwrap().reading;
+    assert_ne!(probe.headings, mark);
+}
+
+#[test]
+fn a_table_that_changes_its_unit_or_its_marks_is_refused() {
+    let why = |text: &str| by_headings(text).unwrap_err();
+    let text = "Units: mm\nFeature;Actual\nA;10\nB;11\nC;12\nNote: x\nUnits: inch\nFeature;Actual\nD;0.4\n";
+    assert!(why(text).contains("7 the table names the unit inch here"), "{}", why(text));
+    let same = text.replace("inch", "millimeter");
+    assert_eq!(by_headings(&same).unwrap().0.len(), 4);
+    assert!(why("Characteristic,Nominal,Actual,Comment\nBore,10.00,10,01,\n").contains("more cells"));
+    let req = Input { software: Some("S"), ..input() };
+    let reading = shown(b"Characteristic,Actual,Nominal\nBore,10.01,10.0\n").unwrap().reading;
+    let any = fid_io_res::csv::reading::Reading { file: None, ..reading };
+    let e = csv::read(b"Characteristic,Actual,Nominal\nBore,10,01,,\n", csv::How::Reading(&any), None, false, &req);
+    assert_eq!(e.unwrap_err().column, "more_cells_than_headings");
+}
+
+#[test]
+fn what_turns_gets_no_length() {
+    let rows = "Angle 1;1\nAng 1;1\nANG1;1\nDrehachse C;1\nWinkelma\u{df} 1;1\nTilt;1\nAxis A;1\nD1;1\nRechtwinkligkeit;1\nRectangle;1\n";
+    let (read, _) = by_headings(&format!("Units: mm\nFeature;Actual\n{rows}")).unwrap();
+    let with: Vec<_> = read.iter().filter(|r| r.contains(" mm ")).map(|r| r.split(" - ").next().unwrap()).collect();
+    assert_eq!(with, ["D1", "Rechtwinkligkeit", "Rectangle"], "{read:?}");
+    let (read, _) = by_headings("Units: mm\nFeature ID;Actual\nAngle 1;30.5\n").unwrap();
+    assert!(!read[0].contains("mm"), "{read:?}");
+    let (read, _) = by_headings("Units: mm\nFeature;Axis;Actual\nCYL1;A;45.0\nCYL1;X;4.0\n").unwrap();
+    assert!(!read[0].contains("mm") && read[1].contains("mm"), "{read:?}");
+    // A unit of angle in the heading is that of an angle.
+    let (read, _) = by_headings("Characteristic;Actual [deg]\nAngle 1;45.0\n").unwrap();
+    assert!(read[0].contains("deg"), "{read:?}");
+    // The caller's length is not for an angle either.
+    let req = Input { software: Some("S"), unit: Some("mm"), ..input() };
+    let batch = csv::import(b"Feature;Actual\nAxis A;45\nD1;10\n", None, None, false, &req).unwrap();
+    let units: Vec<_> = batch.transcription.results().iter().map(|r| r.unit().map(|u| u.escaped())).collect();
+    assert_eq!((units, batch.units_filled), (vec![None, Some("mm".to_owned())], Some(1)));
+}
+
+#[test]
+fn cells_of_a_workbook_that_are_no_numbers() {
+    let req = Input { software: Some("S"), ..input() };
+    let of = |name: &str| csv::import(&data(&format!("csv/in/{name}")), None, None, false, &req);
+    let truth = of("typed_true.xlsx").unwrap_err();
+    assert_eq!((truth.code, truth.at.as_str()), ("malformed", "Data!B3"));
+    assert_eq!(of("typed_year.xlsx").unwrap_err().code, "date_in_a_column_of_numbers");
+    assert_eq!(of("typed_name.xlsx").unwrap_err().at, "Data!A3");
+    assert!(of("typed_marks.xlsx").unwrap_err().column.contains("decimal point and some a comma"));
+    // The same cells on two sheets are two readings.
+    let sheet = |name: &str| csv::import(&data("csv/in/two_sheets.xlsx"), None, Some(name), false, &req).unwrap();
+    let a = sheet("A").shown.unwrap().reading;
+    assert_eq!(a.headings, sheet("B").shown.unwrap().reading.headings);
+    let e = csv::read(&data("csv/in/two_sheets.xlsx"), csv::How::Reading(&a), Some("B"), false, &req).unwrap_err();
+    assert_eq!(e.code, "reading_of_another_file");
 }

@@ -109,6 +109,14 @@ fn limits(row: &TolRow) -> Option<[(Cow<'_, str>, f64); 2]> {
     (l <= u).then_some([(lower, l), (upper, u)])
 }
 
+/// Whether the first of the two numbers of its tolerance is the larger one.
+fn reversed(row: &TolRow) -> bool {
+    let tolerance = row.defined.as_ref().filter(|d| d.kind == row.kind && d.unit == row.unit);
+    let Some([lower, upper]) = tolerance.map(|t| t.values.as_slice()) else { return false };
+    let number = |text: &str| decimal(text)?.parse::<f64>().ok();
+    matches!((number(lower), number(upper)), (Some(l), Some(u)) if l > u)
+}
+
 /// The width that a zone may have. A material condition can enlarge it by a bonus that the file does not state.
 fn width(row: &TolRow) -> Option<Cow<'_, str>> {
     let tolerance = row.defined.as_ref().filter(|d| d.kind == row.kind && d.unit == row.unit)?;
@@ -278,7 +286,7 @@ pub fn import(bytes: &[u8], said: Said, input: &Input<'_>) -> Result<Batch> {
             at: row.line.to_string(),
             column: why.to_owned(),
             reason: "result_left_out",
-            characteristic: Some(SourceText::new(&row.label)).filter(|_| !row.label.trim().is_empty()),
+            characteristic: (!row.label.trim().is_empty()).then(|| SourceText::new(&row.label)),
             value: (!row.values.is_empty()).then(|| SourceText::new(&row.values.join(" "))),
             status: flag(row).map(SourceText::new),
         });
@@ -318,6 +326,7 @@ pub fn import(bytes: &[u8], said: Said, input: &Input<'_>) -> Result<Batch> {
     let mut occurrences: BTreeMap<String, u32> = BTreeMap::new();
     let mut without_limits = 0_usize;
     let mut other_kind = Vec::new();
+    let mut turned = Vec::new();
     let mut rows = Vec::with_capacity(read.len());
     for (row, value) in read {
         let deviation = sizes == Some(Sizes::Deviations) && !is_zone(row.kind);
@@ -331,7 +340,16 @@ pub fn import(bytes: &[u8], said: Said, input: &Input<'_>) -> Result<Batch> {
                     other_kind.push(format!("{} in line {}", shown(row, &value), row.line));
                     (None, None)
                 }
-                None => (None, None),
+                None => {
+                    if reversed(row) {
+                        turned.push(format!(
+                            "TA({}) in line {}",
+                            row.label.chars().take(40).collect::<String>(),
+                            row.line
+                        ));
+                    }
+                    (None, None)
+                }
             },
             None => (None, None),
         };
@@ -377,7 +395,16 @@ pub fn import(bytes: &[u8], said: Said, input: &Input<'_>) -> Result<Batch> {
         );
         warnings.push(("limits_not_comparable", text));
     }
-    let not_stated = without_limits.saturating_sub(other_kind.len());
+    if let Some(example) = turned.first() {
+        let text = format!(
+            "the lower limit in the tolerance of {} of {} results is larger than the upper one: these results have no \
+             limits, for example {example}",
+            turned.len(),
+            rows.len()
+        );
+        warnings.push(("limits_reversed", text));
+    }
+    let not_stated = without_limits.saturating_sub(other_kind.len()).saturating_sub(turned.len());
     if not_stated > 0 {
         let text = format!(
             "{not_stated} of {} results have no limits: the file has no tolerance with that label, kind and unit whose \
@@ -393,7 +420,7 @@ pub fn import(bytes: &[u8], said: Said, input: &Input<'_>) -> Result<Batch> {
     }
     header(&output, &mut warnings);
     unread(&output.unread, &mut warnings);
-    let mut batch = input.batch(bytes, "results_dmis", None, &rows, vec![], skipped, &UnitPlace::Read)?;
+    let mut batch = input.batch(bytes, "results_dmis", None, &rows, (vec![], skipped), &UnitPlace::Read)?;
     batch.dropped = dropped;
     batch.normalized = normalized;
     batch.warnings.splice(..0, warnings);

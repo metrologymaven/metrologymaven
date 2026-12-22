@@ -111,3 +111,16 @@ fn a_table_is_stored_only_as_it_was_shown() {
     let offered = common::text_at(&seen, &["metadata", "reading", "text"]).unwrap();
     assert!(!offered.contains("lower=") && offered.contains("upper=5"), "{offered}");
 }
+
+/// Who is asked sees the rows that would be left out, before the answer.
+#[test]
+fn rows_that_are_left_out_stand_above_the_question() {
+    let pc = program::Computer::new("table-left-out");
+    pc.create_project();
+    pc.write("t.csv", "Feature;Part;Actual [mm]\nBore;1;10.01\nPin;1;broken\n");
+    let line = "import results-csv --source root:src/t.csv --source-software V --create-missing --skip-bad-rows";
+    let (code, screen) = pc.at_a_terminal(line, "n\n");
+    let left_out = screen.find("1 rows cannot be read and are left out:").expect(&screen);
+    assert!(code == 0 && left_out < screen.find("Store ").unwrap(), "{screen}");
+    assert!(screen.contains("broken") || screen.contains("line 3"), "{screen}");
+}

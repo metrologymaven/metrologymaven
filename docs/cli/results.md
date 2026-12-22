@@ -19,9 +19,9 @@ fid import results-csv --source root:in/parts.csv --source-software PC-DMIS --cr
 ```
 
 - Each column is a number, counted from 1: `id`, `characteristic`, `feature`, `part`, `nominal`, `lower`, `upper`, `actual`, `unit`, `status`, `time` and `software`. Change a number, or take a column out.
-- `all` is the unit of the rows that state none.
-- `file` and `headings` tie the reading to this file. If one byte of it changes, the import refuses the reading. Without `file=…,` the reading holds for every table with the same headings.
-- The next table with the same headings is offered with the reading that you stored.
+- `all` is the unit of the rows that state none. An angle does not get it: write its unit into a column.
+- `file` and `headings` tie the reading to this file, and to its sheet if it is a workbook. If one byte of it changes, the import refuses the reading. Without `file=…,` the reading holds for every table with the same headings.
+- The next table with the same headings is offered with the columns of the reading that you stored. Its unit, its decimal mark and its limits are judged by the new table.
 
 ## From the table to a PDF
 
@@ -71,7 +71,10 @@ A table needs the characteristic and the measured value. Several parts need a co
 ## What is refused
 
 - A cell of a column of numbers that the workbook keeps as a date. A spreadsheet turns a typed `10.01` into 10 January. Format the column as text or as numbers and type the value again.
-- A row with a cell to the right of the last heading.
+- A row with a cell to the right of the last heading. In a table with commas between the columns an empty one counts too.
+- A line in the table that names another unit than the one above it.
+- Numbers with a decimal point and numbers with a decimal comma in one table.
+- `TRUE`, `FALSE` or an error of the workbook, such as `#N/A`, in a column that is read.
 - A lower limit that is above the upper one.
 - A text such as `1,234` in a column whose other cells are numbers.
 - A table with commas between the columns in which no number has a decimal point, if digits stand behind a column of numbers: the comma can be the decimal mark.
@@ -113,3 +116,5 @@ fid stats import-history --folder root:in/history --source-software PC-DMIS
 ```
 
 It reads all tables and DFQ files of a folder in the order of their names, by the same rules. It too shows first how each kind of table is read, and stores nothing before you say so.
+
+Tables with the same headings are read in one way. If one of them would be read otherwise, for example with another unit, it is named as faulty and you import it by itself. `--skip-faulty` stores the others. If one of the tables with these headings changes after they were shown, nothing is stored.

@@ -166,6 +166,7 @@ fn no_index_without_enough_values_or_one_tolerance() {
     // A table with such limits is refused; a DFQ file is taken as it is.
     let mut swapped = "K0100 1\nK1001 P\nK1900 source_software=V\nK2001/1 Swapped\nK2142/1 mm\n".to_owned();
     swapped.push_str("K2110/1 25.020\nK2111/1 24.980\n");
+    fs::create_dir(lab.0.join("in/swapped")).unwrap();
     for i in 1..=30 {
         let value = 25.0 + f64::from(i % 5 - 2) / 100.0;
         if i <= 24 {
@@ -174,7 +175,11 @@ fn no_index_without_enough_values_or_one_tolerance() {
         let upper = if i == 30 { "25.030" } else { "25.020" };
         rows.push(format!("P{i};Moved;{value:.3};mm;24.980;{upper};"));
         rows.push(format!("P{i};Open;{value:.3};mm;;;"));
-        swapped.push_str(&format!("K0001/1 {value:.3}\n"));
+        fs::write(
+            lab.0.join(format!("in/swapped/s{i}.dfq")),
+            format!("{swapped}K0001/1 {value:.3}\n").replace("K1001 P", &format!("K1001 P{i}")),
+        )
+        .unwrap();
         // The source passes one value beyond its limit, and writes one limit in two ways.
         let (value, upper) = if i == 3 { (25.021, "25.02") } else { (value, "25.020") };
         rows.push(format!("P{i};Judged;{value:.3};mm;24.980;{upper};CONFORMS"));
@@ -182,8 +187,7 @@ fn no_index_without_enough_values_or_one_tolerance() {
         rows.push(format!("P{i};Same;25.020;mm;24.980;25.020;"));
     }
     lab.import("r.csv", &table(rows));
-    fs::write(lab.0.join("in/s.dfq"), swapped).unwrap();
-    lab.ok("import.results_aqdef@1", &[("source", s("root:src/s.dfq")), ("create_missing", CValue::Bool(true))]);
+    lab.ok("stats.import_history@1", &[("folder", s("root:src/swapped"))]);
     let set = lab.everything();
     let all = lab.ok("stats.compute_capability@1", &[("dataset", s(&set))]);
     let row = |all: &CValue, name: &str| {

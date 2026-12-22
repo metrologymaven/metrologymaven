@@ -59,9 +59,13 @@ fn short(bytes: &[u8]) -> String {
     digest.hex().get(..DIGITS).unwrap_or_default().to_owned()
 }
 
-/// What `file=` says of a file.
-pub fn file_mark(bytes: &[u8]) -> String {
-    short(bytes)
+/// What `file=` says of a file, and of the sheet of a workbook.
+pub fn file_mark(bytes: &[u8], sheet: Option<&str>) -> String {
+    let file = short(bytes);
+    match sheet {
+        Some(sheet) => short(format!("{file}\u{1f}{sheet}").as_bytes()),
+        None => file,
+    }
 }
 
 /// What `headings=` says of a row.
@@ -83,10 +87,9 @@ fn unit(text: &str) -> String {
         return text.to_owned();
     }
     let (unit, _) = canonical(text);
-    if unit == "\u{b0}" {
-        "deg".to_owned()
-    } else {
-        unit
+    match unit.as_str() {
+        "\u{b0}" => "deg".to_owned(),
+        _ => unit,
     }
 }
 
@@ -148,7 +151,8 @@ impl Reading {
         }
         let feature = given.remove("feature").map(|value| column("feature", value)).transpose()?;
         let all = given.remove("all").map(str::to_owned);
-        if all.as_deref().is_some_and(|u| !super::r#in::is_unit(u)) {
+        let plain = |u: &str| u.bytes().all(|b| b.is_ascii_alphabetic());
+        if all.as_deref().is_some_and(|u| !plain(u) || !super::r#in::is_unit(u)) {
             return Err(invalid("all is a unit, such as mm, in or deg"));
         }
         if let Some(key) = given.keys().next() {
@@ -186,6 +190,19 @@ impl Reading {
         let decimal = self.decimal.or(other.decimal);
         let of = |r: &Reading| Reading { file: None, decimal, ..r.clone() };
         (self.decimal.is_none() || other.decimal.is_none() || self.decimal == other.decimal) && of(self) == of(other)
+    }
+
+    /// What another reading of the same headings has otherwise, for a message.
+    pub fn other_than(&self, other: &Reading) -> String {
+        let parts = |r: &Reading| {
+            let text = Reading { file: None, headings: String::new(), ..r.clone() }.to_string();
+            text.split(',').skip(1).map(str::to_owned).collect::<Vec<_>>()
+        };
+        let (mine, theirs) = (parts(self), parts(other));
+        let only =
+            |a: &[String], b: &[String]| a.iter().filter(|p| !b.contains(p)).cloned().collect::<Vec<_>>().join(", ");
+        let shown = |text: String| if text.is_empty() { "nothing more".to_owned() } else { text };
+        format!("{} there and {} here", shown(only(&mine, &theirs)), shown(only(&theirs, &mine)))
     }
 
     /// The table by this reading: nothing in it is recognised.

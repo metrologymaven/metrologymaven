@@ -2,10 +2,10 @@
 use crate::trans::model::{SourceRow, SourceStatus};
 use crate::{
     csv::{
-        headings,
+        headings::{self, canonical},
         map::{self, ColumnMap, Field, FieldType, Layout, LineEnding, Origin},
         out,
-        reading::{file_mark, Reading},
+        reading::{file_mark, headings_mark, Reading, FIRST_ROWS},
         xlsx,
     },
     exchange::*,
@@ -29,6 +29,8 @@ pub(super) enum Kind {
     /// A number that is shown as a date or a time.
     Date,
     Text,
+    /// Yes or no, or an error.
+    Other,
 }
 /// Where the columns of a table are said.
 #[derive(Clone, Copy)]
@@ -145,6 +147,7 @@ fn workbook(
                     let kind = match cell.kind {
                         _ if cell.is_date() => Kind::Date,
                         xlsx::Kind::Number => Kind::Number,
+                        xlsx::Kind::Boolean | xlsx::Kind::Error => Kind::Other,
                         xlsx::Kind::Formula if value.is_ok_and(|v| v.trim().parse::<f64>().is_ok()) => Kind::Number,
                         _ => Kind::Text,
                     };
@@ -257,45 +260,61 @@ fn dialect_of(reading: &Reading) -> Result<map::Dialect> {
     let mark = reading.decimal.unwrap_or(map::DecimalMark::Point);
     map::Dialect::new(reading.separator, mark, true, LineEnding::Lf).map_err(|_| Error::from("reading_invalid"))
 }
-/// The rows of a table that nobody described, and how they are read: recognised, or as an earlier table with the
-/// same headings was.
-fn shown(bytes: &[u8], workbook: Option<Vec<Row>>, earlier: &[Reading]) -> Result<(Vec<Row>, Reading, Vec<Warning>)> {
+/// The rows of a table that nobody described, and how they are read. An earlier table with the same headings
+/// says which column is what; everything else is judged by this table.
+fn shown(
+    bytes: &[u8],
+    workbook: Option<Vec<Row>>,
+    sheet: Option<&str>,
+    earlier: &[Reading],
+) -> Result<(Vec<Row>, Reading, Vec<Warning>)> {
     let native = workbook.is_some();
-    let split = |reading: &Reading| delimited(bytes, &dialect_of(reading)?, None);
     let (rows, separator) = match workbook {
         Some(rows) => (rows, map::Delimiter::Semicolon),
         None => guessed(bytes)?,
     };
-    let same_split = |r: &Reading| native || r.separator == separator;
-    let file = file_mark(bytes);
-    let recognised = headings::recognise(&rows, separator, native).and_then(|found| {
+    let file = file_mark(bytes, sheet);
+    let has = |rows: &[Row], r: &Reading| rows.iter().take(FIRST_ROWS).any(|row| headings_mark(row) == r.headings);
+    let read = |rows: &[Row], separator, given: Option<&Reading>| {
+        let found = headings::recognise(rows, separator, native, given)?;
         let row = rows.get(found.before).ok_or("malformed")?;
-        Ok((Reading::new(file.clone(), row, separator, &found), found.said))
-    });
-    let fits = |r: &&Reading| {
-        if same_split(r) {
-            r.found(&rows).is_ok()
-        } else {
-            split(r).is_ok_and(|rows| r.found(&rows).is_ok())
-        }
+        Ok::<_, Error>((Reading::new(file.clone(), row, separator, &found), found.said))
     };
-    match (recognised, earlier.iter().find(fits)) {
-        (Ok((reading, said)), known) if known.is_none_or(|known| known.same_way(&reading)) => Ok((rows, reading, said)),
-        (_, Some(known)) => {
-            let rows = if same_split(known) { rows } else { split(known)? };
-            let text =
-                "as an earlier table with the same headings; the columns stand in the reading and can be changed there";
-            Ok((rows, known.for_file(file), vec![("read_as_before", text.to_owned())]))
+    let recognised = read(&rows, separator, None);
+    // With headings that nobody knows, the sign between the columns is not known either.
+    let mut other = None;
+    let known = earlier.iter().find(|r| {
+        if native || r.separator == separator {
+            return has(&rows, r);
         }
-        (Err(e), None) => Err(e),
-        (Ok(_), None) => Err("malformed".into()),
+        let split = dialect_of(r).and_then(|dialect| delimited(bytes, &dialect, None));
+        let fits = split.as_ref().is_ok_and(|rows| has(rows, r));
+        if fits {
+            other = split.ok().map(|rows| (rows, r.separator));
+        }
+        fits
+    });
+    let Some(known) = known else { return recognised.map(|(reading, said)| (rows, reading, said)) };
+    let (rows, separator) = other.unwrap_or((rows, separator));
+    let (reading, mut said) = read(&rows, separator, Some(known))?;
+    if !recognised.is_ok_and(|(plain, _)| plain.same_way(&reading)) {
+        let text = "the columns are those of an earlier import of a table with these headings; the unit, the decimal \
+                    mark and the limits are judged by this table";
+        said.insert(0, ("read_as_before", text.to_owned()));
     }
+    Ok((rows, reading, said))
 }
 /// A result as a person reads it, before it is stored.
 fn sentence(row: &SourceRow, unit: Option<&str>) -> String {
     let cut = |s: &str| s.trim().chars().take(60).collect::<String>();
     let get = |s: &Option<String>| s.as_deref().filter(|s| !s.trim().is_empty()).map(cut);
-    let name = get(&row.measurand).or_else(|| get(&row.characteristic)).unwrap_or_default();
+    // A characteristic that the project has already is known by its ID, which says nothing to a person.
+    let id = get(&row.characteristic).filter(|id| fid_project::Uuid::parse(id).is_err());
+    let name = match (id, get(&row.measurand)) {
+        (Some(id), Some(name)) if id != name => format!("{id} ({name})"),
+        (_, Some(name)) => name,
+        (id, None) => id.unwrap_or_default(),
+    };
     let mut text = format!("line {}: {name}", row.source_line.unwrap_or(0));
     if let Some(part) = get(&row.part) {
         text.push_str(&format!(", part {part}"));
@@ -326,14 +345,21 @@ fn deviation(row: &SourceRow) -> Option<f64> {
     let above = number(&row.upper_limit).map(|high| value - high);
     nominal.or_else(|| [below, above].into_iter().flatten().reduce(f64::max))
 }
-/// The first rows and the one that deviates most, as they would be stored.
+/// The first rows, as they would be stored.
 fn samples(rows: &[SourceRow], unit: Option<&str>) -> Vec<String> {
-    let mut shown: Vec<String> = rows.iter().take(SHOWN).map(|r| sentence(r, unit)).collect();
-    let most = rows.iter().enumerate().filter_map(|(i, r)| Some((i, deviation(r)?))).max_by(|a, b| a.1.total_cmp(&b.1));
-    if let Some((i, _)) = most.filter(|(i, _)| *i >= SHOWN) {
-        shown.extend(rows.get(i).map(|r| sentence(r, unit)));
-    }
-    shown
+    rows.iter().take(SHOWN).map(|r| sentence(r, unit)).collect()
+}
+/// The row that deviates most and by how much.
+fn most(rows: &[SourceRow], unit: Option<&str>) -> Option<(f64, String)> {
+    let all = rows.iter().enumerate().filter_map(|(i, r)| Some((i, deviation(r)?)));
+    let (i, by) = all.reduce(|a, b| if b.1 > a.1 { b } else { a })?;
+    rows.get(i).map(|r| (by, sentence(r, unit)))
+}
+/// How a table would be read that nobody described, without reading its results.
+pub fn plan(bytes: &[u8], sheet: Option<&str>, earlier: &[Reading]) -> Result<Reading> {
+    let cells = if bytes.starts_with(b"PK\x03\x04") { Some(workbook(bytes, sheet, &mut vec![])?) } else { None };
+    let (rows, name) = cells.map_or((None, None), |(rows, name)| (Some(rows), Some(name)));
+    shown(bytes, rows, name.as_deref(), earlier).map(|(_, reading, _)| reading)
 }
 /// Reads a table by `map`, or without one as [`How::Show`] does. Then the batch says how it was read.
 pub fn import(
@@ -354,11 +380,6 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
         return Err("limit_exceeded".into());
     }
     let mut warnings = vec![];
-    if let How::Reading(reading) = how {
-        if reading.file.as_ref().is_some_and(|file| *file != file_mark(bytes)) {
-            return Err("reading_of_another_file".into());
-        }
-    }
     let workbook_input = bytes.starts_with(b"PK\x03\x04");
     let (cells, sheet) = if workbook_input {
         let (rows, name) = workbook(bytes, sheet, &mut warnings)?;
@@ -367,6 +388,11 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
         (None, None)
     };
     let sheet = sheet.as_deref();
+    if let How::Reading(reading) = how {
+        if reading.file.as_ref().is_some_and(|file| *file != file_mark(bytes, sheet)) {
+            return Err("reading_of_another_file".into());
+        }
+    }
     let mut proposal = None;
     let mut said = Vec::new();
     let (rows, reading) = match how {
@@ -379,7 +405,7 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
             (rows, Some(reading))
         }
         How::Show(earlier) => {
-            let (rows, reading, notes) = shown(bytes, cells, earlier)?;
+            let (rows, reading, notes) = shown(bytes, cells, sheet, earlier)?;
             said = notes;
             (rows, Some(&*proposal.insert(reading)))
         }
@@ -429,7 +455,7 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
         let column = |f: Field| slots.iter().find(|(c, _)| c.field == f).map(|(_, i)| *i);
         let names = [column(Field::CharacteristicId), column(Field::CharacteristicName)];
         let actual = column(Field::Actual).unwrap_or(0);
-        let (mut summaries, mut other_order) = (Vec::new(), None);
+        let (mut summaries, mut other_order, mut other_unit) = (Vec::new(), None, None);
         rows.retain(|row| {
             let cell = |i: usize| row.cells.get(&i).map_or("", |c| c.trim());
             let is_number = cell(actual).contains(|c: char| c.is_ascii_digit());
@@ -447,7 +473,12 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
             let named = names.iter().flatten().any(|i| headings::is_summary(cell(*i)));
             // `Inspector: Ada` alone in its row.
             let mut filled = row.cells.values().filter(|c| !c.trim().is_empty());
-            if let (Some(remark), None) = (filled.next().filter(|c| c.contains(':')), filled.next()) {
+            if let (Some(remark), None) = (filled.next().filter(|c| c.contains([':', '=', '(', '['])), filled.next()) {
+                let named = headings::unit_in(row);
+                let same = |u: &String| unit_of_headings.as_ref().is_some_and(|known| headings::same_unit(known, u));
+                if let Some(unit) = named.filter(|u| !same(u)) {
+                    other_unit = other_unit.take().or(Some((row.line, unit)));
+                }
                 summaries.push(format!("{} ({})", row.line, remark.trim().chars().take(30).collect::<String>()));
                 return false;
             }
@@ -457,6 +488,10 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
             }
             !summary
         });
+        if let Some((line, unit)) = other_unit {
+            let column = format!("the table names the unit {unit} here, after rows that have another one or none.\nMake two tables of it");
+            return Err(Error { code: "headings_unclear", at: line.to_string(), column });
+        }
         if let Some(line) = other_order {
             let column = "the headings stand here once more, in another order.\nMake two tables of it".to_owned();
             return Err(Error { code: "headings_unclear", at: line.to_string(), column });
@@ -473,6 +508,7 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
         .map(|(_, i)| *i)
         .filter(|i| rows.iter().any(|row| row.kinds.get(i) == Some(&Kind::Number)))
         .collect();
+    let commas = !workbook_input && map.dialect().delimiter() == map::Delimiter::Comma;
     let last_heading = hdr.iter().rposition(|h| !h.trim().is_empty());
     let unit_slot = slots.iter().find(|(c, _)| c.field == Field::Unit).map(|(_, pos)| *pos);
     let filled = |row: &Row, i: usize| row.cells.get(&i).is_some_and(|c| !c.trim().is_empty());
@@ -534,7 +570,10 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
         };
         let mut parse = || -> Result<_> {
             let wide = row.cells.iter().rfind(|(_, c)| !c.trim().is_empty()).map(|(i, _)| *i);
-            if let Some(i) = wide.filter(|i| last_heading.is_some_and(|last| *i > last)) {
+            // Between commas an empty cell too can come from a number that was split at its comma.
+            let split = commas && map.dialect().header() && row.width > heading_row.width;
+            let wide = wide.filter(|i| last_heading.is_some_and(|last| *i > last));
+            if let Some(i) = wide.or(split.then(|| row.width.saturating_sub(1))) {
                 return Err(Error { code: "malformed", at: place(i), column: "more_cells_than_headings".into() });
             }
             for &(c, i) in &slots {
@@ -552,8 +591,20 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
                     continue;
                 }
                 let kind = row.kinds.get(&i);
-                if c.field.field_type() == FieldType::Decimal && kind == Some(&Kind::Date) {
+                // A typed 10.1 becomes a day in a column of names too.
+                if c.field != Field::TimestampText && kind == Some(&Kind::Date) {
                     return Err(Error { code: "date_in_a_column_of_numbers", at: place(i), column: says(i) });
+                }
+                if c.field.field_type() == FieldType::Decimal && kind == Some(&Kind::Other) {
+                    return Err(fail());
+                }
+                let comma = map.dialect().decimal_mark() == map::DecimalMark::Comma;
+                if kind == Some(&Kind::Text)
+                    && comma
+                    && headings::thousands(raw, '.')
+                    && c.field.field_type() == FieldType::Decimal
+                {
+                    return Err(Error { code: "comma_beside_numbers", at: place(i), column: says(i) });
                 }
                 if kind == Some(&Kind::Text) && headings::thousands(raw, ',') && numeric.contains(&i) {
                     return Err(Error { code: "comma_beside_numbers", at: place(i), column: says(i) });
@@ -573,18 +624,22 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
                 };
                 fields.insert(c.field, v);
             }
+            // The axis of a feature, such as A or PA of a machine program, is an angle.
+            let mut turned = false;
             if let Some(feature) = feature {
                 // Below the first row of its block a feature is often left out, and the name would be another one.
                 let feature = row.cells.get(&feature).filter(|c| !c.trim().is_empty());
                 let feature = feature.ok_or_else(|| Error::malformed(row.line, "feature"))?;
                 let second = fields.get(&Field::CharacteristicName).map(String::as_str).unwrap_or_default();
+                turned = matches!(second.trim().to_lowercase().as_str(), "a" | "b" | "c" | "pa" | "an" | "ang");
                 let whole = format!("{} {second}", feature.trim()).trim().to_owned();
                 fields.insert(Field::CharacteristicName, whole);
             }
             if let Some(unit) = &unit_of_headings {
                 // An angle in a table in mm is not in mm.
-                let angle = fields.get(&Field::CharacteristicName).is_some_and(|name| headings::is_angle(name));
-                if !angle {
+                let named = [Field::CharacteristicId, Field::CharacteristicName].map(|f| fields.get(&f));
+                let angle = turned || named.into_iter().flatten().any(|name| headings::is_angle(name));
+                if !(angle && canonical(unit).1) {
                     fields.entry(Field::Unit).or_insert_with(|| unit.clone());
                 }
             }
@@ -646,12 +701,13 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
             format!("{}{more}: not known as passed or failed, so these results decide nothing", words.join(", "));
         warnings.push(("status_not_known", text));
     }
-    let mut batch = input.batch(bytes, "results_csv", software.as_deref(), &values, vec![], skipped, &unit_place)?;
+    let mut batch = input.batch(bytes, "results_csv", software.as_deref(), &values, (vec![], skipped), &unit_place)?;
     warnings.splice(..0, said);
     if !guessed {
         batch.map = Some(map.identity().to_cvalue());
     }
-    batch.shown = proposal.map(|reading| Shown { reading, rows: samples(&values, input.unit) });
+    batch.shown =
+        proposal.map(|reading| Shown { reading, rows: samples(&values, input.unit), most: most(&values, input.unit) });
     batch.dropped = dropped;
     batch.warnings.splice(..0, warnings);
     batch.normalized = normalized;

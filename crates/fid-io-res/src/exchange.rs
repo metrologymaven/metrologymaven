@@ -125,8 +125,17 @@ pub struct Batch {
 #[derive(Debug)]
 pub struct Shown {
     pub reading: Reading,
-    /// The first rows and the one that deviates most, as they would be stored.
+    /// The first rows, as they would be stored.
     pub rows: Vec<String>,
+    /// The one that deviates most and by how much. It can be among them.
+    pub most: Option<(f64, String)>,
+}
+impl Shown {
+    /// The rows to show: the first ones, and `most` if it is not one of them.
+    pub fn with(mut rows: Vec<String>, most: Option<(f64, String)>) -> Vec<String> {
+        rows.extend(most.map(|(_, row)| row).filter(|row| !rows.contains(row)));
+        rows
+    }
 }
 impl Batch {
     /// The characteristic of each result, and its name if the file has one.
@@ -173,13 +182,18 @@ impl Input<'_> {
     fn units(&self, rows: &[SourceRow], place: &UnitPlace) -> Result<(Vec<SourceRow>, Option<usize>, Vec<Warning>)> {
         let mut rows = rows.to_vec();
         let total = rows.len();
-        let mut without = 0;
+        let (mut without, mut angles) = (0_usize, 0_usize);
         for row in &mut rows {
             row.unit = row.unit.take().filter(|u| !u.trim().is_empty());
             if row.unit.is_none() {
                 without += 1;
-                row.unit = self.unit.map(str::to_owned);
-                row.unit_given = self.unit.is_some();
+                // A length for the rows without a unit is not one for an angle among them.
+                let named = [&row.characteristic, &row.measurand].into_iter().flatten();
+                let angle = named.into_iter().any(|name| crate::csv::headings::is_angle(name));
+                let unit = self.unit.filter(|_| !angle);
+                row.unit = unit.map(str::to_owned);
+                row.unit_given = unit.is_some();
+                angles += usize::from(angle && self.unit.is_some());
             }
         }
         let refused = |code, column: String| Err(Error { code, at: String::new(), column });
@@ -203,15 +217,22 @@ impl Input<'_> {
                     ),
                 )
             }
-            (Some(_), _) => Ok((rows, Some(without), Vec::new())),
+            (Some(unit), _) => {
+                let text = format!(
+                    "{angles} of {total} results are angles by their name and have no unit: {unit} was not given to them, and \
+                     they are not compared or averaged. State the unit in the file"
+                );
+                let said = if angles > 0 { vec![("unit_not_stated", text)] } else { Vec::new() };
+                Ok((rows, Some(without.saturating_sub(angles)), said))
+            }
             (None, _) if without == 0 => Ok((rows, None, Vec::new())),
             (None, _) => {
                 let why = match place {
                     UnitPlace::Unread(column) => {
-                        format!("the map does not read the column {column:?} of the file; undo this import and add it")
+                        format!("the map does not read the column {column:?} of the file; add it to the map, and undo this import if it is stored")
                     }
                     UnitPlace::Read | UnitPlace::None => {
-                        "the file states none; if you know it, undo this import and repeat it with `unit`".to_owned()
+                        "the file states none; if you know it, repeat the import with `unit`, and undo this one first if it is stored".to_owned()
                     }
                 };
                 let text = format!(
@@ -235,14 +256,14 @@ impl Input<'_> {
         let named: Vec<_> = [id, name].into_iter().flatten().map(|n| n.chars().take(100).collect::<String>()).collect();
         Err(Error { code: "characteristic_not_found", at: String::new(), column: format!("{:?}", named.join(" / ")) })
     }
+    /// The results of a file, with its lines and rows that are none.
     pub(crate) fn batch(
         &self,
         bytes: &[u8],
         format: &str,
         software: Option<&str>,
         rows: &[SourceRow],
-        raw: Vec<SourceText>,
-        skipped: Vec<SkippedRow>,
+        (raw, skipped): (Vec<SourceText>, Vec<SkippedRow>),
         place: &UnitPlace,
     ) -> Result<Batch> {
         let software = software.or(self.software).filter(|s| !s.trim().is_empty()).ok_or("source_software_required")?;
@@ -436,7 +457,7 @@ impl import::Reader for Reader<'_> {
                 &TypeName::new("row").map_err(|_| malformed("row"))?,
                 ReportPos::byte(0),
                 &Code::new("row_dropped").map_err(|_| malformed("code"))?,
-                &UntrustedText::new(&format!("{} {}", drop.at, drop.column)),
+                &UntrustedText::new(&format!("{} {}", drop.at, drop.column.replace('\n', ": "))),
             );
         }
         let normalized = UntrustedText::new(&batch.normalized.to_string());
@@ -456,7 +477,7 @@ impl import::Reader for Reader<'_> {
             };
             say(READING, &shown.reading.to_string())?;
             say("results", &results)?;
-            for row in &shown.rows {
+            for row in &Shown::with(shown.rows.clone(), shown.most.clone()) {
                 let code = Code::new("as_it_would_be_stored").map_err(|_| malformed("code"))?;
                 report.warn(&code, None, &UntrustedText::new(row));
             }

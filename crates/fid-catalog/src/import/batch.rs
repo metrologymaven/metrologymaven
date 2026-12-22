@@ -120,7 +120,9 @@ pub fn call_line(command: &str, params: &[(String, String)]) -> Option<String> {
         line.push_str(&format!(" --{} ", name.replace('_', "-")));
         if !value.is_empty() && value.chars().all(plain) {
             line.push_str(value);
-        } else if !value.contains(['"', '$', '`', '\\', '!']) && !value.chars().any(char::is_control) {
+        } else if !value.contains(['"', '$', '`', '\\', '!', '\u{201c}', '\u{201d}', '\u{201e}'])
+            && !value.chars().any(char::is_control)
+        {
             line.push_str(&format!("\"{value}\""));
         } else {
             return None;

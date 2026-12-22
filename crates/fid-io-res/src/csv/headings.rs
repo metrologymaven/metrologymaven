@@ -5,8 +5,8 @@
 //! heading that can mean two things decides by its cells or is not read.
 
 use super::map::{self, ColumnMap, Field};
-use super::r#in::{is_unit, Row};
-use super::reading::FIRST_ROWS;
+use super::r#in::{is_unit, Kind, Row};
+use super::reading::{headings_mark, Reading, FIRST_ROWS};
 use crate::exchange::{Error, Result};
 use fid_canon::CValue::{self, Arr, Bool, Num, Obj, Str};
 use std::collections::{BTreeMap, BTreeSet};
@@ -277,6 +277,16 @@ pub(super) fn canonical(unit: &str) -> (String, bool) {
     }
 }
 
+/// The unit that a row names in place of a result.
+pub(super) fn unit_in(row: &Row) -> Option<String> {
+    unit_above(std::slice::from_ref(row))
+}
+
+/// Whether two units are the same, however they are written.
+pub(super) fn same_unit(a: &str, b: &str) -> bool {
+    canonical(a) == canonical(b)
+}
+
 /// A unit that stands above the headings beside a word for it, as in `Units; inch`, `Units: inch` or
 /// `Dimensions in inch`.
 fn unit_above(rows: &[Row]) -> Option<String> {
@@ -309,17 +319,20 @@ pub(super) fn is_summary(text: &str) -> bool {
 
 /// Whether a characteristic is an angle by its name, so that a unit of length for the whole table is not its own.
 /// `Rectangle` and `Rechtwinkligkeit` are none.
-pub(super) fn is_angle(characteristic: &str) -> bool {
+pub(crate) fn is_angle(characteristic: &str) -> bool {
     let name = characteristic.to_lowercase();
     let words: Vec<&str> = name.split(|c: char| !c.is_alphabetic()).filter(|w| !w.is_empty()).collect();
     // The axes A, B and C of a machine or a frame turn.
+    let is_axis = |w: &str| w.ends_with("achse") || is_one_of(w, "axis|axe|eje|asse|rotation");
     let turns = |w: &[&str]| {
-        matches!(w, [axis, "a" | "b" | "c"] if is_one_of(axis, "axis|achse|axe|eje|asse|rotation"))
-            || matches!(w, ["a" | "b" | "c", axis] if is_one_of(axis, "axis|achse"))
+        matches!(w, [axis, "a" | "b" | "c"] if is_axis(axis)) || matches!(w, ["a" | "b" | "c", axis] if is_axis(axis))
     };
     let by_name = |w: &&str| {
-        w.ends_with("winkel")
-            || is_one_of(w, "angle|angles|angularity|neigung|\u{e1}ngulo|angulo|angolo|degree|degrees|grad")
+        w.contains("winkel")
+            || is_one_of(
+                w,
+                "ang|angle|angles|angular|angularity|neigung|tilt|taper|inclination|\u{e1}ngulo|angulo|angolo|degree|degrees|grad",
+            )
     };
     words.iter().any(by_name) || words.windows(2).any(turns)
 }
@@ -335,9 +348,20 @@ pub(super) fn again(row: &Row, first: &Row) -> Option<bool> {
 
 /// The map of a table whose rows were split at `delimiter`.
 ///
-/// `native`: cells of a workbook, whose numbers have a point whatever a text beside them has.
-pub(super) fn recognise(rows: &[Row], delimiter: map::Delimiter, native: bool) -> Result<Found> {
-    let place = rows.iter().take(FIRST_ROWS).position(|r| is_heading_row(&headings(r)));
+/// `native`: cells of a workbook, whose numbers have a point whatever a text beside them has. `columns`: an
+/// earlier reading of a table with the same headings says which column is what. Everything else, the unit, the
+/// decimal mark and whether limits are limits, is judged by this table.
+pub(super) fn recognise(
+    rows: &[Row],
+    delimiter: map::Delimiter,
+    native: bool,
+    given: Option<&Reading>,
+) -> Result<Found> {
+    let is_place = |r: &Row| match given {
+        Some(reading) => headings_mark(r) == reading.headings,
+        None => is_heading_row(&headings(r)),
+    };
+    let place = rows.iter().take(FIRST_ROWS).position(is_place);
     let Some((before, row)) = place.and_then(|i| Some((i, rows.get(i)?))) else { return Err(not_recognised(rows)) };
     let headings = headings(row);
     let data = rows.get(before + 1..).unwrap_or_default();
@@ -367,8 +391,7 @@ pub(super) fn recognise(rows: &[Row], delimiter: map::Delimiter, native: bool) -
     let width = headings.iter().map(|h| h.column).max().unwrap_or(0);
     // With commas an empty cell counts too: `10,01,,` is one of four headings with a number that was split.
     let outside = |r: &&Row| {
-        let pointed = || r.cells.values().any(|c| number(c) == Some(Some('.')));
-        delimiter == map::Delimiter::Comma && r.width > row.width && !pointed()
+        delimiter == map::Delimiter::Comma && !native && r.width > row.width
             || r.cells.iter().any(|(i, c)| *i > width && !c.trim().is_empty())
     };
     if let Some(wide) = data.iter().find(outside) {
@@ -386,7 +409,8 @@ pub(super) fn recognise(rows: &[Row], delimiter: map::Delimiter, native: bool) -
     let mut result: Option<&Heading> = None;
     let mut parts: Vec<(u8, &Heading)> = Vec::new();
     let (mut feature, mut axis): (Option<&Heading>, Option<&Heading>) = (None, None);
-    for heading in &headings {
+    // What an earlier reading says needs no name.
+    for heading in headings.iter().filter(|_| given.is_none()) {
         let field = match name(&heading.words) {
             Some(Name::Is(field)) => field,
             Some(Name::Result) => {
@@ -443,6 +467,14 @@ pub(super) fn recognise(rows: &[Row], delimiter: map::Delimiter, native: bool) -
         together = second.map(|_| feature);
         columns.insert(Field::CharacteristicName, second.unwrap_or(feature));
     }
+    if let Some(reading) = given {
+        let at =
+            |i: usize| headings.iter().find(|h| h.column == i).ok_or_else(|| Error::from("reading_headings_missing"));
+        for (field, i) in &reading.columns {
+            columns.insert(*field, at(*i)?);
+        }
+        together = reading.feature.map(at).transpose()?;
+    }
     if let Some(heading) = result {
         let all = || cells(heading.column);
         let field = if all().all(|c| number(c).is_none()) { Field::Status } else { Field::Actual };
@@ -460,7 +492,7 @@ pub(super) fn recognise(rows: &[Row], delimiter: map::Delimiter, native: bool) -
         ));
     }
 
-    if let Some(chosen) = columns.get(&Field::Actual) {
+    if let Some(chosen) = columns.get(&Field::Actual).filter(|_| given.is_none()) {
         if let Some(other) = other_value(chosen) {
             return Err(both(chosen, other, field_text(Field::Actual)));
         }
@@ -470,12 +502,18 @@ pub(super) fn recognise(rows: &[Row], delimiter: map::Delimiter, native: bool) -
     let numeric = [Field::Actual, Field::Nominal, Field::LowerLimit, Field::UpperLimit];
     let of_numbers: Vec<usize> = columns.iter().filter(|(f, _)| numeric.contains(f)).map(|(_, h)| h.column).collect();
     let mut marked: BTreeMap<char, String> = BTreeMap::new();
-    for cell in of_numbers.iter().flat_map(|c| cells(*c)) {
+    let mut in_texts = BTreeSet::new();
+    for (column, row) in of_numbers.iter().flat_map(|c| data.iter().map(move |r| (c, r))) {
+        let Some(cell) = row.cells.get(column) else { continue };
         if let Some(Some(mark)) = number(cell) {
-            marked.entry(mark).or_insert_with(|| cell.chars().take(30).collect());
+            marked.entry(mark).or_insert_with(|| cell.trim().chars().take(30).collect());
+            // A number of a workbook has a point whatever its language; a text has the mark that was typed.
+            if row.kinds.get(column).is_none_or(|kind| *kind == Kind::Text) {
+                in_texts.insert(mark);
+            }
         }
     }
-    if marked.len() > 1 && !native {
+    if in_texts.len() > 1 {
         return Err(refused(
             "some numbers have a decimal point and some a comma.\nSay with --map which of them the table uses".into(),
         ));
@@ -535,14 +573,15 @@ pub(super) fn recognise(rows: &[Row], delimiter: map::Delimiter, native: bool) -
             let largest = given.iter().copied().map(f64::abs).reduce(f64::max)?;
             Some((given, actual.and_then(|h| value(r, h))?, largest))
         };
-        let shows = |r: &Row| match far(r)? {
-            (given, v, largest) => match given.as_slice() {
+        let shows = |r: &Row| {
+            let (given, v, largest) = far(r)?;
+            match given.as_slice() {
                 // Around zero, and the value outside: allowed deviations, or a result far off. Not guessed.
                 [low, high] if *low < 0.0 && *high > 0.0 => (v < *low || v > *high).then_some(true),
                 [low, _] if *low == 0.0 => None,
                 [_, _] => Some(v.abs() > 10.0 * largest),
                 _ => None,
-            },
+            }
         };
         let line_of = |wanted: bool| data.iter().find(|r| shows(r) == Some(wanted)).map(|r| r.line);
         are_deviations = match (line_of(true), line_of(false)) {

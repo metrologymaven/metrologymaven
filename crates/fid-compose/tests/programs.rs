@@ -2535,9 +2535,9 @@ fn a_new_order_of_the_parameters_is_shown() {
 /// the recorded part's file from its own. Those here are known not to; a new one fails.
 #[test]
 fn every_file_parameter_is_declared() {
-    // Neither is lifted, listed as `recorded_input` or followed. `fill_form` takes only the form that
-    // was imported, by its digest; the other is not wired.
-    const KNOWN: [&str; 2] = ["migrate.fill_form.form", "report.add_drawing_balloon.file"];
+    // It is not lifted, listed as `recorded_input` or followed: `fill_form` takes only the form that was
+    // imported, by its digest.
+    const KNOWN: [&str; 1] = ["migrate.fill_form.form"];
     let later = |_: &str| fid_program::stage::Given::Later;
     let force = fid_registry_build::manifest_in_force(fid_registry_build::workspace_catalogue().unwrap()).unwrap();
     let manifest = fid_registry::Manifest::from_json(&force.export().bytes).unwrap();
@@ -3728,10 +3728,11 @@ fn sample(command: &str, param: &str, schema: &CValue, known: &std::collections:
 
 /// Arguments for the commands whose schema alone does not say what they accept. `$X` stands for a
 /// thing of [`shared_things`].
-const ARGUMENTS: [(&str, &str); 103] = [
+const ARGUMENTS: [(&str, &str); 104] = [
     ("accept.import_timing", r#"{"source":"root:in/timing.json"}"#),
     ("import.qif_json", r#"{"source":"root:in/plan.json","unit":"mm"}"#),
     ("import.results_aqdef", r#"{"create_missing":true,"source":"root:in/r.dfq"}"#),
+    ("import.results_dmis", r#"{"create_missing":true,"sizes_are":"actuals","source":"root:in/r.dmo"}"#),
     ("migrate.import_form", r#"{"form":"root:in/form.xlsx","name":"N"}"#),
     ("align.compare_alignments", r#"{"a":"$AL","b":"$AL"}"#),
     ("align.create_frame", r#"{"mode":"nested","name":"F"}"#),
@@ -3957,6 +3958,7 @@ fn every_command_inside_a_run(explicit: bool) {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
     std::fs::copy(fixtures.join("io/res/aqdef/out/r.golden.dfq"), base.join("in/r.dfq")).unwrap();
     std::fs::copy(fixtures.join("mig/templ/map/acme-form.xlsx"), base.join("in/form.xlsx")).unwrap();
+    std::fs::write(base.join("in/r.dmo"), "UNITS/MM,ANGDEC\nTA(D)=TOL/DIAM,12.012,INTOL\n").unwrap();
     std::fs::write(base.join("in/timing.json"), "{}").unwrap();
     std::fs::write(base.join("in/plan.json"), r#"{"$form":"qif-json/lossless@1"}"#).unwrap();
     let mut t = open(&base, true);

@@ -222,7 +222,7 @@ fn an_import_without_units_can_be_undone_and_repeated_with_one() {
     lab.ok("project.create_part@1", &[("label", s("Bracket"))]);
     let import = table(&lab, "r.csv", b"characteristic_id;actual\nA;1,0\n", false);
     let answer = lab.ok(import.command, &import.with(None));
-    assert!(warning(&answer)[0].1.contains("undo this import and repeat it with `unit`"), "{answer:?}");
+    assert!(warning(&answer)[0].1.contains("repeat the import with `unit`"), "{answer:?}");
     let why = lab.refused(import.command, &import.with(Some("mm")));
     assert!(why.contains("undo that import first"), "{why}");
     lab.ok("journal.undo@1", &[]);

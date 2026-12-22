@@ -458,3 +458,54 @@ fn tables_that_nobody_described_are_shown_first() {
     let why = h.0.refused(command, &folder);
     assert!(why.contains("d2.csv") && why.contains("headings of d1.csv"), "{why}");
 }
+
+/// What `--skip-faulty` stores is what was shown, whatever else has the same headings.
+#[test]
+fn a_folder_stores_only_the_tables_that_were_shown() {
+    let h = History::new("history-as-shown");
+    let folder = [("folder", s("root:src/history")), ("source_software", s("CMM"))];
+    let skip = [&folder[..], &[("skip_faulty", Bool(true))]].concat();
+    let command = "stats.import_history@1";
+    let head = "Feature;Part;Nominal;Lower limit;Upper limit;Actual";
+    let file = |unit: &str, row: &str| format!("Units: {unit}\n{head}\n{row}\n");
+    h.write("a.csv", &file("mm", "Bore;1;10;9.95;10.05;10.01"));
+    h.write("b.csv", &file("inch", "Bore;2;10;9.95;10.05;10.02"));
+    h.write("c.csv", &file("mm", "Bore;3;10;-0.05;0.05;10.03"));
+    h.write("d.csv", &file("mm", "Bore;4;10;9,95;10,05;10,04"));
+    h.write("e.csv", &file("mm", "Bore;5;10;9.95;10.05;10.4"));
+    let before = h.0.entries();
+    let seen = h.0.ok(command, &skip);
+    assert_eq!(h.0.entries(), before);
+    let kinds = list(&seen, &["readings"]);
+    let rows = format!("{:?}", at(&kinds[0], &["as_it_would_be_stored"]));
+    // The row that is farthest off is in a later file.
+    assert!(rows.contains("e.csv, ") && rows.contains("10.4"), "{rows}");
+    let readings: Vec<CValue> = kinds.iter().map(|k| at(k, &["reading"]).clone()).collect();
+    let with = [&skip[..], &[("reading", CValue::Arr(readings))]].concat();
+
+    // One that has changed since is not stored, and nothing else either.
+    h.write("a.csv", &file("mm", "Bore;1;10;9.95;10.05;10.02"));
+    let why = h.0.refused(command, &with);
+    assert!(why.contains("reading_of_another_file"), "{why}");
+    assert_eq!(h.0.entries(), before);
+    h.write("a.csv", &file("mm", "Bore;1;10;9.95;10.05;10.01"));
+
+    let done = h.0.ok(command, &with);
+    let (faulty, shown) = (files(&done, "faulty"), files(&seen, "faulty"));
+    assert_eq!(faulty, shown);
+    assert!(faulty.contains(&"b.csv".to_owned()) && faulty.contains(&"c.csv".to_owned()), "{faulty:?}");
+    let count = text_at(&kinds[0], &["files"]).unwrap();
+    assert_eq!(files(&done, "imported").len().to_string(), count, "{done:?}");
+    assert_eq!(at(&done, &["results"]), at(&kinds[0], &["results"]));
+}
+
+/// A notice of a later file is not lost behind the first one with the same headings.
+#[test]
+fn a_later_table_keeps_its_warnings() {
+    let h = History::new("history-later");
+    h.write("a.csv", "Part;Feature;Actual [mm]\nP1;Bore;10.5\n");
+    h.write("b.csv", "Part;Feature;Actual [mm]\nP2;Bore;10.6\nInspector: Ada;;\n");
+    let seen = h.0.ok("stats.import_history@1", &[("folder", s("root:src/history")), ("source_software", s("CMM"))]);
+    let said = format!("{:?}", at(&list(&seen, &["readings"])[0], &["warnings"]));
+    assert!(said.contains("b.csv: ") && said.contains("Inspector: Ada"), "{said}");
+}
