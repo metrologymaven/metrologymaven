@@ -208,6 +208,20 @@ fn dos_time(time: u32) -> Result<(u16, u16), String> {
     Ok((date, clock))
 }
 
+/// Seconds since 1970 of an MS-DOS date and time, for the years that [`dos_time`] can write.
+pub fn from_dos_time(date: u16, clock: u16) -> Option<u32> {
+    let (date, clock) = (u32::from(date), u32::from(clock));
+    let (year, month, day) = (1980 + (date >> 9), date >> 5 & 15, date & 31);
+    if !(1..=12).contains(&month) || day == 0 {
+        return None;
+    }
+    // Days since 0000-03-01, as in `dos_time`.
+    let (y, m) = if month > 2 { (year, month - 3) } else { (year - 1, month + 9) };
+    let days = y * 365 + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + day - 1;
+    let seconds = (clock >> 11) * 3_600 + (clock >> 5 & 63) * 60 + (clock & 31) * 2;
+    days.checked_sub(719_468)?.checked_mul(86_400)?.checked_add(seconds)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,6 +231,9 @@ mod tests {
         // 2000-02-29 12:34:56
         assert_eq!(dos_time(951_827_696), Ok(((20 << 9) | (2 << 5) | 29, (12 << 11) | (34 << 5) | 28)));
         assert!(dos_time(0).is_err());
+        for time in [951_827_696, 315_532_800, 1_790_000_002, 4_000_000_000] {
+            assert_eq!(dos_time(time).map(|(d, c)| from_dos_time(d, c)), Ok(Some(time)));
+        }
     }
 
     #[test]

@@ -1,8 +1,8 @@
 //! `cargo xtask help-gaps --manifest <registry manifest json>`: the parameters that `fid ... --help` cannot
-//! explain, because the registry has no description of them, and the number of commands without an example.
+//! explain, because the registry has no description of them, and the commands without an example.
 //! One line a command; owners of the commands fill the texts in where the commands are defined. Exit 0
-//! whether there are any or not. The gate is `tests/help_gaps.rs`: `ci/help-gaps.txt` has the number of such
-//! parameters of each domain, which may only go down.
+//! whether there are any or not. The gate is `tests/help_gaps.rs`: `ci/help-gaps.txt` has both numbers for
+//! each domain, which may only go down.
 
 use crate::qual::input;
 use fid_canon::{parse_with_limits, CValue};
@@ -23,13 +23,16 @@ pub fn gaps(manifest: &CValue) -> Option<Vec<String>> {
         if !matches!(c.get("exposure"), Some(CValue::Arr(on)) if on.contains(&CValue::Str("cli".into()))) {
             continue;
         }
-        no_example += usize::from(!schema.contains_key("examples"));
-        let Some(CValue::Obj(properties)) = schema.get("properties") else { continue };
+        let example = matches!(schema.get("examples"), Some(CValue::Arr(e)) if !e.is_empty());
+        no_example += usize::from(!example);
+        let none = BTreeMap::new();
+        let properties = if let Some(CValue::Obj(p)) = schema.get("properties") { p } else { &none };
         all += properties.len();
         let missing: Vec<&str> = properties.iter().filter(|(_, p)| !explained(p)).map(|(n, _)| n.as_str()).collect();
-        if !missing.is_empty() {
-            open += missing.len();
-            out.push(format!("{id}: {}", missing.join(" ")));
+        open += missing.len();
+        if !missing.is_empty() || !example {
+            let note = if example { "" } else { " (no example)" };
+            out.push(format!("{id}:{note}{}", missing.iter().map(|m| format!(" {m}")).collect::<String>()));
         }
     }
     out.sort();
@@ -37,13 +40,15 @@ pub fn gaps(manifest: &CValue) -> Option<Vec<String>> {
     Some(out)
 }
 
-/// The number of parameters without a description by domain, from the lines of [`gaps`]. As
-/// `ci/help-gaps.txt` has it: `<domain> <number>`, sorted.
-pub fn counts(gaps: &[String]) -> BTreeMap<String, usize> {
-    let mut out = BTreeMap::new();
-    for (id, missing) in gaps.iter().filter_map(|line| line.split_once(": ")) {
-        let domain = id.split('.').next().unwrap_or(id).to_string();
-        *out.entry(domain).or_default() += missing.split(' ').count();
+/// By domain, from the lines of [`gaps`]: parameters without a description, and commands without an example.
+/// As `ci/help-gaps.txt` has them: `<domain> <parameters> <commands>`, sorted.
+pub fn counts(gaps: &[String]) -> BTreeMap<String, [usize; 2]> {
+    let mut out: BTreeMap<String, [usize; 2]> = BTreeMap::new();
+    for (id, missing) in gaps.iter().filter_map(|line| line.split_once(':')) {
+        let of = out.entry(id.split('.').next().unwrap_or(id).to_string()).or_default();
+        let parameters = missing.replace(" (no example)", "");
+        of[0] += parameters.split_whitespace().count();
+        of[1] += usize::from(parameters != missing);
     }
     out
 }
@@ -103,8 +108,8 @@ mod tests {
             {"id":"a.y","exposure":["cli"],"params_schema":{"examples":[{}],"properties":{}}},
             {"id":"c.z","exposure":["mcp"],"params_schema":{"properties":{"p":{}}}}]}"#;
         let got = gaps(&fid_canon::parse(m.as_bytes()).unwrap()).unwrap();
-        assert_eq!(got, ["b.x: p s", "2 of 4 parameters have no description; 1 commands have no example"]);
-        assert_eq!(counts(&got), BTreeMap::from([("b".to_string(), 2)]));
+        assert_eq!(got, ["b.x: (no example) p s", "2 of 4 parameters have no description; 1 commands have no example"]);
+        assert_eq!(counts(&got), BTreeMap::from([("b".to_string(), [2, 1])]));
         assert_eq!(gaps(&CValue::Null), None);
     }
 }
