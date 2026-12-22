@@ -2965,6 +2965,66 @@ fn the_outcome_of_a_run_lists_its_steps() {
     assert_eq!(rows, expected);
 }
 
+/// A desk that keeps the summary of a cycle, as the kiosk does.
+struct Tally(Arc<Mutex<fid_kiosk::cycle::Summary>>);
+
+impl RunHost for Tally {
+    fn event(&mut self, e: &RunEvent, _: Option<Progress>) {
+        self.0.lock().unwrap().event(e);
+    }
+    fn wait(&mut self, _: &str) {}
+    fn sent(&mut self, steps: &[fid_run::steps::SentStep]) {
+        let entry = |k: &_| steps.iter().find(|s| s.key == *k)?.entry.map(|d| d.as_str().to_owned());
+        self.0.lock().unwrap().sent(entry);
+    }
+}
+
+impl RunDesk for Tally {
+    fn control(&mut self) -> RunControl {
+        RunControl::new()
+    }
+}
+
+/// VIZ.KIOSK.CYCLE.SUMMARY AC-2: the summary names the export with its outcome and the entry that
+/// journaled it.
+#[test]
+fn the_summary_of_a_cycle_names_the_entry_of_an_export() {
+    let base = two_parts("programs-summary");
+    let mut t = open(&base, true);
+    let main = format!("{},{}", importing(1, INPUT_1), exporting_to(3, OUT));
+    let param = file_param("input_1", "part1");
+    let doc = format!(r#"{MAPPED},"params":[{param}],"variables":[],"subroutines":[],"main":[{main}]"#);
+    let digest = written(&mut t, &base, &doc);
+    drop(t);
+    let program = fid_program::Program::parse(&{
+        let file = std::fs::read(base.join("in/prog.json")).unwrap();
+        fid_canon::to_canonical_bytes(&parse(&file).unwrap()).unwrap()
+    });
+    let summary = Arc::new(Mutex::new(fid_kiosk::cycle::Summary::new(&program.unwrap())));
+    let desk = Tally(Arc::clone(&summary));
+    let mut h = host(confirming_host(), PortKind::Cli, both_roots(&base)).with_run_desk(Box::new(desk));
+    h.confirm_human().unwrap();
+    h.open_project(ProjectRef::Handle("root:work/p".to_string()), OpenMode::Write).unwrap();
+    let mut t = tracker(h.into_transport());
+    let ran = done(try_out(&mut t, &digest, &[input("part2")]));
+    assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+
+    let store = fid_store::Store::open(&base.join("p"), OpenMode::Read).unwrap();
+    let mut export = None;
+    fid_journal::Journal::visit_verified_store(&store, "record", |e| {
+        if matches!(&e.header.body, fid_journal::HeaderBody::Command(c) if c.id == "export.results_aqdef") {
+            export = Some(e.header.hash.to_string());
+        }
+        Ok::<(), fid_bus::error::BusError>(())
+    })
+    .unwrap()
+    .unwrap();
+    assert!(export.is_some());
+    let actions = &summary.lock().unwrap().actions;
+    let shown: Vec<_> = actions.iter().map(|a| (a.command.as_str(), a.succeeded, a.entry.clone())).collect();
+    assert_eq!(shown, [("export.results_aqdef@1", true, export)]);
+}
+
 /// The rows of a batch that all read one file, because the program names it in a step, are pointed out.
 #[test]
 fn a_batch_says_that_its_rows_read_one_file() {

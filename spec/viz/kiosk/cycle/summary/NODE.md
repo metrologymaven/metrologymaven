@@ -66,7 +66,7 @@ Shows where the operator is in a multi-part or pallet program and what happened 
 ## Open questions
 
 - Settles REQ-VIZ.KIOSK.CYCLE-003 by treating end-of-cycle actions as declared program steps rather than a separate kiosk feature; label printing needs an RPT or IO print command that does not yet exist [unverified].
-- Partial build (2026-12-22): `fid-kiosk` module `cycle`: rounds from the iteration path and the loop's literal bounds, and the outcome of each report, export and print step. "Next part" after a final state is in `host`. Open: a run's events carry no entry hash (REQ-002), a step in a subroutine has no round, and the outcome counts need the run's result records.
+- Partial build (2026-12-22): `fid-kiosk` module `cycle`: rounds from the iteration path and the loop's literal bounds, and the outcome of each report, export and print step. "Next part" after a final state is in `host`. The entry of each action comes with the end of the run (`RunHost::sent`). Open: a step in a subroutine has no round, and the outcome counts need the run's result records.
 
 ## Children
 

@@ -62,6 +62,8 @@ pub struct EndAction {
     /// `name@major`.
     pub command: String,
     pub succeeded: bool,
+    /// The entry that journaled it; `None` until the run has ended, and for a step that wrote none.
+    pub entry: Option<String>,
 }
 
 /// What a finished cycle shows, folded from the run's events.
@@ -104,7 +106,12 @@ impl Summary {
         };
         let Some(step) = &e.step else { return };
         if let Some(command) = self.commands.get(&step.step_id) {
-            self.actions.push(EndAction { step: step.clone(), command: command.clone(), succeeded });
+            self.actions.push(EndAction { step: step.clone(), command: command.clone(), succeeded, entry: None });
         }
+    }
+
+    /// Once the run has ended: `entry` says which entry a step wrote, as the host hears it from the run.
+    pub fn sent(&mut self, entry: impl Fn(&StepKey) -> Option<String>) {
+        self.actions.iter_mut().for_each(|a| a.entry = entry(&a.step));
     }
 }

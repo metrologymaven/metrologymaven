@@ -310,6 +310,10 @@ fn the_summary_lists_reports_and_exports() {
     ] {
         s.event(&e);
     }
-    let action = |n, c: &str, succeeded| EndAction { step: key(n), command: c.into(), succeeded };
-    assert_eq!(s.actions, [action(18, "report.render@1", true), action(19, "export.pdf@1", false)]);
+    let action = |n, c: &str, succeeded, entry| EndAction { step: key(n), command: c.into(), succeeded, entry };
+    assert_eq!(s.actions, [action(18, "report.render@1", true, None), action(19, "export.pdf@1", false, None)]);
+    // Asked for the step in its round, and none for the step that failed.
+    s.sent(|k| (*k == key(18)).then(|| "sha256:ab".to_owned()));
+    assert_eq!(s.actions[0], action(18, "report.render@1", true, Some("sha256:ab".into())));
+    assert_eq!(s.actions[1], action(19, "export.pdf@1", false, None));
 }

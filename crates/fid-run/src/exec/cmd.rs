@@ -103,6 +103,8 @@ pub trait RunHost {
     fn operator(&mut self, _step: &mut OperatorStep<'_>) -> bool {
         false
     }
+    /// The steps the run sent, each with the entry it wrote. Called once, when its last step has ended.
+    fn sent(&mut self, _steps: &[SentStep]) {}
 }
 
 /// What a run is executed with, besides its plan and target.
@@ -597,6 +599,7 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
             (FinalOutcome::Failed, Some(key), Some(error))
         }
     };
+    host.sent(&port.sent);
     // The outcome is written in any case. Without the list the run cannot be compared, and it says why.
     let listed = match port.sent.as_slice() {
         steps if steps.len() <= MAX_STEPS => finalise_with(bus, target, outcome, Some(Ok(steps))),
