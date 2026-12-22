@@ -372,6 +372,11 @@ impl EntityQuery {
         parts.join(" and ")
     }
 
+    /// Whether an answer needs the tags, or the bounds, of the entities.
+    pub fn needs(&self) -> (bool, bool) {
+        (!self.tags.is_empty(), self.within.is_some())
+    }
+
     pub fn matches(&self, e: &EntityFacts<'_>) -> bool {
         let kind = |k: &String| e.kind == k || e.kind.strip_prefix(k.as_str()).is_some_and(|r| r.starts_with('.'));
         (self.ids.is_empty() || self.ids.contains(&e.id))
@@ -472,6 +477,16 @@ pub fn visible_entities<'a>(view: &ViewState, document: impl IntoIterator<Item =
     out.sort_unstable();
     out.dedup();
     out
+}
+
+/// Whether evaluating a view needs the tags, or the bounds, of the entities.
+pub fn needs(view: &ViewState) -> (bool, bool) {
+    let layers = view.layers.iter().filter_map(|l| match &l.members {
+        Members::Query(q) => Some(q),
+        Members::Entities(_) => None,
+    });
+    let all = view.filters.iter().map(|f| &f.query).chain(layers).map(EntityQuery::needs);
+    all.fold((false, false), |a, b| (a.0 || b.0, a.1 || b.1))
 }
 
 /// Whether a list of filters and layers is within its limits, for [`ViewState::validate`].

@@ -451,3 +451,82 @@ fn project_layout_survives_reopen_for_headless_picks_and_highlights() {
     assert_eq!(journal_headers(&project), headers);
     std::fs::remove_dir_all(&base).unwrap();
 }
+
+/// VIZ.VIEW.VISIB.CMD AC-1, AC-2 and AC-4 on the project bus: the same call as typed on the command
+/// line and as an MCP client sends it gives the same view state, and the journal holds it.
+/// (`fid-desktop` sends it from the application.)
+#[test]
+fn a_viewport_shows_the_same_from_every_surface() {
+    use common::{obj, send, tracker};
+    use fid_canon::CValue as V;
+    let base = temp_dir("cli-visibility");
+    let project = new_project(&base);
+    let on = |kind| host(plain_host(), kind, roots("work", "export", &base));
+    let handle = ["--project", "root:work/p"];
+    let run = |args: &[&str]| fid(on(PortKind::Cli), &[args, &handle].concat()).1;
+    let point = |name: &str, z: &str| {
+        let at = format!("0 0 {z};10 0 {z}");
+        let made = run(&["geo", "create-point-set", "--name", name, "--coordinates", &at, "--unit", "mm"]);
+        assert_eq!(made.outcome, Outcome::Committed, "{made:?}");
+        text_at(&made.result.unwrap(), &["element"]).unwrap()
+    };
+    let (upper, _lower) = (point("Upper", "5"), point("Lower", "0"));
+    let isolate = ["view", "set-visibility", "--viewport", "main", "--op", "isolate", "--entities", &upper];
+    let done = run(&isolate);
+    assert_eq!(done.outcome, Outcome::Committed, "{done:?}");
+    let result = done.result.unwrap();
+    let digest = text_at(&result, &["view_state_digest"]).unwrap();
+    let V::Obj(o) = &result else { panic!() };
+    assert_eq!(o["visible_count"], V::Num(1.));
+
+    // Undo gives the same document again. A script principal sends the typed arguments of the MCP
+    // tool: an MCP port of this process is an agent without a client name, which may not write.
+    assert_eq!(run(&["journal", "undo"]).outcome, Outcome::Committed);
+    let mut client = on(PortKind::Python);
+    client.open_project(fid_compose::ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+    let mut client = tracker(client.into_transport());
+    let text = |t: &str| V::Str(t.into());
+    let params = [("viewport", text("main")), ("op", text("isolate")), ("entities", V::Arr(vec![text(&upper)]))];
+    let catalogue = fid_registry_build::workspace_catalogue().unwrap();
+    let manifest = fid_registry_build::build_workspace(&catalogue).unwrap();
+    let tools = fid_surface::project(&manifest.bytes).unwrap().commands;
+    let tool = tools.iter().find(|t| t.mcp_name == "view_set_visibility").unwrap();
+    let sent = send(&mut client, tool.command_id.as_str(), obj(&params));
+    assert_eq!(sent.outcome, Outcome::Committed, "{sent:?}");
+    assert_eq!(sent.result, Some(result));
+    drop(client);
+
+    // The journal entry holds the state that the digest names.
+    let count = journal_headers(&project).len();
+    let entry = run(&["journal", "list-entries"]);
+    assert!(format!("{entry:?}").contains("view.set_visibility"), "{entry:?}");
+    let next = run(&[
+        "view",
+        "set-visibility",
+        "--viewport",
+        "main",
+        "--op",
+        "add-filter",
+        "--query",
+        "name = L*",
+        "--action",
+        "show",
+    ]);
+    let V::Obj(o) = next.result.unwrap() else { panic!() };
+    assert_eq!((&o["visible_count"], &o["id"]), (&V::Num(2.), &V::Num(2.)));
+    let undone = run(&["journal", "undo"]);
+    assert_eq!(undone.outcome, Outcome::Committed);
+    // After the undo a call that changes nothing gives the first digest again.
+    let hidden = run(&["view", "set-visibility", "--viewport", "main", "--op", "isolate", "--entities", &upper]);
+    assert_eq!(text_at(&hidden.result.unwrap(), &["view_state_digest"]).as_deref(), Some(digest.as_str()));
+    assert_eq!(journal_headers(&project).len(), count + 3);
+
+    for bad in [&["--op", "toggle-layer", "--id", "9"][..], &["--op", "show-only", "--query", "colour = red"]] {
+        let refused = run(&[&["view", "set-visibility", "--viewport", "main"], bad].concat());
+        assert_eq!(refused.outcome, Outcome::Failed, "{refused:?}");
+    }
+    let unknown = run(&["view", "set-visibility", "--viewport", "v9", "--op", "show-all"]);
+    assert_eq!(unknown.outcome, Outcome::Failed, "{unknown:?}");
+    assert_eq!(journal_headers(&project).len(), count + 3);
+    std::fs::remove_dir_all(base).unwrap();
+}

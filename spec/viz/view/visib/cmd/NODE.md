@@ -9,6 +9,7 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
+built_in: [fid-view, fid-view-defs, fid-compose]
 satisfies: [REQ-VIZ.VIEW.VISIB-001, REQ-VIZ.VIEW.VISIB-003]
 covers: [GOM.VIZ.06]
 depends_on: [VIZ.VIEW.VISIB.MODEL, CORE.REG.DEF]
@@ -17,7 +18,7 @@ determinism: D0
 cli: [fid view set-visibility]
 mcp: [view_set_visibility]
 journal: [view.set_visibility@1]
-updated: 2026-11-17
+updated: 2026-12-22
 ---
 
 # VIZ.VIEW.VISIB.CMD: Set-visibility command with isolate, show-only and layers

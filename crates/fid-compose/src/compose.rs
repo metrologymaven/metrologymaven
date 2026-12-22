@@ -97,6 +97,7 @@ const PROJECT_OPERATIONS: &[&str] = &[
     "NamedViewDeleted",
     "NamedViewRestored",
     "ViewportLayoutSet",
+    "ViewportStateSet",
 ];
 
 /// The events that change the element tree: its groups, its stages, the point sets and the

@@ -15,14 +15,18 @@ pub struct DisplayFrame {
     pub table: IdTable,
     /// The deviation fields whose colour maps the scene shows.
     pub fields: Arc<[MappedField]>,
+    /// The entities that the view hides, with their types.
+    pub hidden: Arc<BTreeMap<Uuid, String>>,
 }
+
+/// What a frame holds besides the drawn layers.
+type Extras = (IdTable, Arc<[MappedField]>, Arc<BTreeMap<Uuid, String>>);
 
 struct Published {
     session: interaction::Session,
     actor: PrincipalKind,
     client: String,
-    table: IdTable,
-    fields: Arc<[MappedField]>,
+    extras: Extras,
     frame: Arc<DisplayFrame>,
 }
 
@@ -32,7 +36,7 @@ fn compose(
     client: &str,
     viewport: &str,
     now: Duration,
-    (mut table, fields): (IdTable, Arc<[MappedField]>),
+    (mut table, fields, hidden): Extras,
 ) -> Result<Arc<DisplayFrame>, BusError> {
     let context = Context {
         store: &session.store,
@@ -49,7 +53,7 @@ fn compose(
             table.register(Some(Identity::Derived(DerivedId { source, op: ViewOp::Ghost }))).ok().map(|rid| rid.get())
         })
         .map_err(|e| invalid(&format!("{e:?}")))?;
-    Ok(Arc::new(DisplayFrame { scene, view, labels, table, fields }))
+    Ok(Arc::new(DisplayFrame { scene, view, labels, table, fields, hidden }))
 }
 
 type Surfaces = BTreeMap<(Uuid, String), Published>;
@@ -72,11 +76,7 @@ impl std::fmt::Debug for Displays {
 }
 impl Displays {
     /// Called only on installation of a committed layout or head move.
-    pub(crate) fn retain_open(
-        &self,
-        namespace: Uuid,
-        open: &std::collections::BTreeSet<String>,
-    ) -> Result<(), BusError> {
+    pub(crate) fn retain_open(&self, namespace: Uuid, open: &BTreeSet<String>) -> Result<(), BusError> {
         let mut surfaces = self.surfaces.lock().map_err(|_| invalid("ViewportUnavailable"))?;
         surfaces.retain(|(ns, id), _| *ns != namespace || open.contains(id));
         Ok(())
@@ -90,8 +90,7 @@ impl Displays {
         let count = item.session.highlights.count(viewport);
         item.session.highlights.tick(now);
         if item.session.highlights.count(viewport) != count {
-            let layers = (item.table.clone(), Arc::clone(&item.fields));
-            item.frame = compose(&mut item.session, item.actor, &item.client, viewport, now, layers)?;
+            item.frame = compose(&mut item.session, item.actor, &item.client, viewport, now, item.extras.clone())?;
         }
         Ok(Some(Arc::clone(&item.frame)))
     }
@@ -101,7 +100,7 @@ impl Displays {
         namespace: Uuid,
         viewport: &str,
         mut session: interaction::Session,
-        (table, fields): (IdTable, Arc<[MappedField]>),
+        extras: Extras,
         params: &CValue,
         ctx: &HandlerCtx,
     ) -> Result<CValue, BusError> {
@@ -122,9 +121,9 @@ impl Displays {
         }
         let now = self.epoch.elapsed();
         let result = session.invoke_mcp("view_highlight", params, actor, client, now)?;
-        let frame = compose(&mut session, actor, client, viewport, now, (table.clone(), Arc::clone(&fields)))?;
+        let frame = compose(&mut session, actor, client, viewport, now, extras.clone())?;
         surfaces.retain(|(ns, id), _| *ns != namespace || session.store.viewports.contains_key(id));
-        surfaces.insert(key, Published { session, actor, client: client.to_owned(), table, fields, frame });
+        surfaces.insert(key, Published { session, actor, client: client.to_owned(), extras, frame });
         Ok(result)
     }
 }

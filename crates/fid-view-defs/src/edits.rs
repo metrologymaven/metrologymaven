@@ -1,0 +1,82 @@
+//! Declarations of the commands that change what one viewport shows (`VIZ.VIEW.VISIB.CMD`).
+//! Each is journaled as one `ViewportStateSet` event with the resulting view state.
+use crate::inbox::{hash, obj, s, strings, text};
+use crate::interaction::{array_input, command, params};
+use fid_canon::CValue as V;
+use fid_registry::{CommandDef, DefError};
+use fid_types::SideEffect;
+
+/// The event of every command here.
+pub const STATE_EVENT: &str = "ViewportStateSet";
+
+fn choice(values: &[&str], description: &str) -> V {
+    obj([("type", s("string")), ("enum", strings(values.iter().copied())), ("description", s(description))])
+}
+fn flag(description: &str) -> V {
+    obj([("type", s("boolean")), ("description", s(description))])
+}
+fn number(description: &str) -> V {
+    obj([
+        ("type", s("integer")),
+        ("minimum", V::Num(0.)),
+        ("maximum", V::Num(f64::from(u32::MAX))),
+        ("description", s(description)),
+    ])
+}
+/// A record whose optional members may be missing.
+fn result<const N: usize>(fields: [(&str, V); N], required: &[&str]) -> V {
+    params(fields, required)
+}
+/// A W2 command whose event is [`STATE_EVENT`].
+fn edit(id: &str, title: &str, description: &str, args: V, out: V) -> Result<CommandDef, DefError> {
+    let mut def = command(id, title, description, SideEffect::W2, args, out)?.to_value();
+    if let V::Obj(o) = &mut def {
+        o.insert("effects".into(), strings([STATE_EVENT]));
+    }
+    CommandDef::from_value(def)
+}
+
+fn set_visibility() -> Result<CommandDef, DefError> {
+    let ops = [
+        "show",
+        "hide",
+        "isolate",
+        "show-only",
+        "show-all",
+        "add-filter",
+        "remove-filter",
+        "set-layer",
+        "toggle-layer",
+    ];
+    let args = params(
+        [
+            ("viewport", text(64, "Viewport ID.")),
+            ("op", choice(&ops, "What to do.")),
+            ("entities", array_input(text(36, "Entity UUID."), 10_000, "csv")),
+            ("query", text(65_536, "Entity query, for example: type = mesh and status = stale.")),
+            ("action", choice(&["show", "hide", "only"], "What a new filter does with the entities it matches.")),
+            ("id", number("Filter or layer ID.")),
+            ("name", text(128, "Layer name (untrusted text).")),
+            ("visible", flag("Whether the layer is shown. Default: true.")),
+        ],
+        &["viewport", "op"],
+    );
+    edit(
+        "view.set_visibility",
+        "Set what a viewport shows",
+        "Show, hide or isolate entities, filter them by a query, or group them in layers, in one viewport.",
+        args,
+        result(
+            [
+                ("view_state_digest", hash()),
+                ("visible_count", number("Entities that the viewport shows.")),
+                ("id", number("ID of the filter or layer that was added or changed.")),
+            ],
+            &["view_state_digest", "visible_count"],
+        ),
+    )
+}
+
+pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
+    Ok(vec![set_visibility()?])
+}
