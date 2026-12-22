@@ -126,10 +126,11 @@ impl KernelAlgorithm for FitAlgorithm {
     /// and their output has no place to say that this proves nothing; that of a zone or an envelope has a certificate.
     fn optimum(&self) -> Option<&'static str> {
         let id = self.fit.algorithm_id();
-        (self.method == Method::LeastSquares).then(|| match id.feature.as_str() {
-            "point" | "line2" | "line3" | "plane" => PROVEN,
-            _ => NOT_PROVEN,
-        })
+        match (self.method, id.feature.as_str()) {
+            (Method::LeastSquares, "point" | "line2" | "line3" | "plane") => Some(PROVEN),
+            (Method::LeastSquares, _) => Some(NOT_PROVEN),
+            _ => None,
+        }
     }
 
     fn id(&self) -> AlgorithmId {
