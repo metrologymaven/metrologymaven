@@ -54,6 +54,8 @@ fid-program = { path = "../fid-program" }
 # through `fid_program_rec::{adopt,life}::declarations()`.
 # Layer services, as this crate.
 fid-program-rec = { path = "../fid-program-rec" }
+# Program runs (AUTO.RUN): the run commands and `execute_run`.
+fid-run = { path = "../fid-run" }
 # The settings commands (CORE.STO.SET), read through `fid_store::settings::declarations()`.
 # Layer model. Brings bundled SQLite into this build step; no new crate in the lock.
 fid-store = { path = "../fid-store" }

@@ -1,0 +1,322 @@
+//! One run from its plan to its outcome (spec node `AUTO.RUN.EXEC.CMD`): [`execute_run`].
+//!
+//! The host prepares the plan ([`crate::prepare_run`]) and opens the run's branch
+//! ([`crate::open_run_target`]). [`execute_run`] then starts the interpreter under the run's
+//! principal, sends every step through [`RunTarget::commit`], asks the gates before each
+//! `invoke` and operator step, and writes the run's outcome once with [`crate::finalise`].
+//!
+//! **Gates** (REQ-003 to -005, -010). [`RetargetGuard`] is always first, then the host's gates in
+//! order; the first `Stop` or `Hold` decides. While a gate holds the run, the host's
+//! [`RunHost::wait`] is called and the whole chain is asked again, until it allows the step, stops
+//! the run or the run is cancelled. A step whose command moves a machine (class M1) runs only if
+//! some gate says it handles motion ([`StepGate::handles_motion`]) and allows the step; with no
+//! such gate the run stops with `motion_unavailable`. This crate holds none: the approval at the
+//! station is `AUTO.RUN.EXEC.APPR`'s, and an approval is always a separate human act.
+//!
+//! **Operator steps.** [`RunHost::operator`] answers them; a host without an operator stops the
+//! run at the step with `operator_unavailable`.
+//!
+//! **Outcome** (REQ-007, REQ-008). `succeeded` when `main` ended and every gate's `before_end`
+//! allows it, `cancelled` when the token was set, `failed` otherwise, with the step and the code.
+//! If writing the outcome fails, the run keeps its committed steps and stays `pending`, and the
+//! error says so.
+//!
+//! Every event of the run reaches the host with the run's ID, step ID and iteration path
+//! (REQ-009), and each step start with the step's place in the program (REQ-006): the fraction is
+//! `(index - 1) / count`, by document position, so it moves back when a loop starts again.
+
+use super::branch::{finalise, ExecError, FinalOutcome, RunBus, RunTarget};
+use super::retarget::{GateDecision, RetargetGuard, StepGate, StepInfo, StepKey, StepResult};
+use crate::prepare::RunPlan;
+use fid_bus::error::BusError;
+use fid_bus::handler::CancelToken;
+use fid_bus::{CommandResult, Invocation};
+use fid_canon::CValue;
+use fid_journal::stream::ProgramStepRef;
+use fid_program::interp::call::{Invocation as StepInvocation, RunScope};
+use fid_program::interp::engine::{RunEventKind, SharedCatalogue};
+use fid_program::interp::{
+    HookDecision, Interpreter, Ports, RunArgs, RunEnd, RunEvent, RunHandle, RunState, StartError, StepBus, StepHook,
+    StepReply, Stop,
+};
+use fid_program::Uuid7;
+use fid_registry::{CommandRef, Manifest};
+use fid_types::{CommandId, Digest, SideEffect};
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+/// The stop code of an M1 step no gate handles (REQ-005).
+pub const MOTION_UNAVAILABLE: &str = "motion_unavailable";
+/// The stop code of an operator step on a host without an operator.
+pub const OPERATOR_UNAVAILABLE: &str = "operator_unavailable";
+
+/// Where a step is in the program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Progress {
+    /// 1-based position of the step in document order.
+    pub index: usize,
+    pub count: usize,
+    pub step: Uuid7,
+}
+
+impl Progress {
+    /// `step <index>/<count> <step ID>`.
+    pub fn stage(&self) -> String {
+        format!("step {}/{} {}", self.index, self.count, self.step)
+    }
+}
+
+/// What the process that runs a program does for it.
+pub trait RunHost {
+    /// An event of the run, with the step's place at a `started` event.
+    fn event(&mut self, event: &RunEvent, progress: Option<Progress>);
+    /// Called while a gate holds the run; the host sleeps or serves its other work here.
+    fn wait(&mut self, reason: &str);
+    /// Called while an operator step waits: the host submits an answer to `run`, or returns after
+    /// a while without one to be called again. `false`: there is no operator.
+    fn operator(&mut self, _run: &mut RunHandle, _step: &StepKey) -> bool {
+        false
+    }
+}
+
+/// What a run is executed with, besides its plan and target.
+pub struct RunCtx<'a> {
+    pub bus: &'a dyn RunBus,
+    /// The canonical bytes of the program version the plan is for.
+    pub program: &'a [u8],
+    pub manifest: &'a Manifest,
+    pub manifest_digest: Digest,
+    pub catalogue: SharedCatalogue,
+    /// The host's gates, after the re-target guard.
+    pub gates: Vec<Box<dyn StepGate>>,
+    pub cancel: CancelToken,
+    pub host: &'a mut dyn RunHost,
+}
+
+/// How a run ended.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunOutcome {
+    pub run_id: Uuid7,
+    pub outcome: FinalOutcome,
+    /// The step a failed run stopped at; `None` when it stopped before its first step or at its
+    /// end.
+    pub failed_step: Option<StepKey>,
+    /// The stop code and detail of a failed run.
+    pub error: Option<(String, CValue)>,
+    /// The steps that ran.
+    pub steps_run: usize,
+}
+
+type Gates = Rc<RefCell<Vec<Box<dyn StepGate>>>>;
+
+fn decide(gates: &Gates, key: &StepKey, info: &StepInfo) -> GateDecision {
+    let gates = gates.borrow();
+    for g in gates.iter() {
+        match g.before_step(key, info) {
+            GateDecision::Allow => {}
+            other => return other,
+        }
+    }
+    if info.class == Some(SideEffect::M1) && !gates.iter().any(|g| g.handles_motion()) {
+        let text = "no motion approval gate is registered, so no step may move a machine";
+        return GateDecision::Stop(MOTION_UNAVAILABLE, message(text));
+    }
+    GateDecision::Allow
+}
+
+fn message(text: &str) -> CValue {
+    CValue::Obj(BTreeMap::from([("message".to_owned(), CValue::Str(text.to_owned()))]))
+}
+
+fn stop(code: &str, detail: CValue) -> Stop {
+    Stop { code: code.to_owned(), detail }
+}
+
+/// The gate chain as the interpreter's one hook. It keeps the step it was last asked about, so
+/// that [`execute_run`] can ask the chain again while it holds.
+struct Chain {
+    gates: Gates,
+    asked: Rc<RefCell<Option<StepInfo>>>,
+}
+
+impl StepHook for Chain {
+    fn before_step(&mut self, key: &StepKey, info: &StepInfo) -> HookDecision {
+        *self.asked.borrow_mut() = Some(info.clone());
+        match decide(&self.gates, key, info) {
+            GateDecision::Allow => HookDecision::Allow,
+            GateDecision::Stop(code, detail) => HookDecision::Stop(stop(code, detail)),
+            GateDecision::Hold(reason) => HookDecision::Hold(reason),
+        }
+    }
+
+    fn after_step(&mut self, key: &StepKey, result: &CValue) {
+        let command = self.asked.borrow().as_ref().and_then(|i| i.command.clone());
+        let result = StepResult { command, output: result.clone() };
+        for g in self.gates.borrow_mut().iter_mut() {
+            g.after_step(key, &result);
+        }
+    }
+}
+
+/// The run's target as the interpreter's bus.
+struct TargetBus<'a> {
+    bus: &'a dyn RunBus,
+    target: &'a RunTarget,
+    manifest: &'a Manifest,
+    program: String,
+}
+
+impl TargetBus<'_> {
+    /// Whether the command only reads: such a call carries no idempotency key, and the bus refuses
+    /// one that does.
+    fn reads(&self, command: &CommandId) -> bool {
+        let key = CommandRef { id: command.name().to_owned(), major: command.major() };
+        self.manifest.commands.get(&key).is_some_and(|d| matches!(d.side_effect, SideEffect::R0 | SideEffect::R1))
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+impl StepBus for TargetBus<'_> {
+    fn submit(&mut self, step: &StepInvocation) -> StepReply {
+        let mut inv = Invocation::new(step.command.clone(), step.args.clone());
+        inv.idempotency_key = (!self.reads(&step.command)).then(|| hex(&step.idem_key));
+        inv.program_step = Some(ProgramStepRef { program: self.program.clone(), step: step.step.step_id.to_string() });
+        match self.target.commit(self.bus, &step.branch, &inv) {
+            Ok(CommandResult::Done { result, entry, .. }) => {
+                let result = result.unwrap_or(CValue::Null);
+                match entry {
+                    Some(hash) => StepReply::Committed { entry: Some(hash.to_string()), result },
+                    None => StepReply::Computed { result },
+                }
+            }
+            Ok(CommandResult::Pending { request_id, .. }) => {
+                StepReply::RequestFiled { request_id: request_id.to_string() }
+            }
+            Ok(CommandResult::Job { job_id }) => StepReply::NoReply { job_id: Some(job_id.to_string()) },
+            Ok(CommandResult::DryRun { .. } | CommandResult::WouldFile { .. }) => {
+                StepReply::Failed { code: "internal".into(), detail: message("a step was only tried out") }
+            }
+            Err(ExecError::Bus(e)) => StepReply::Failed { code: bus_code(&e), detail: e.to_value() },
+            Err(e) => StepReply::Failed { code: e.code().to_owned(), detail: message(&e.to_string()) },
+        }
+    }
+}
+
+/// `<code>/<reason>` of a bus error.
+fn bus_code(e: &BusError) -> String {
+    e.to_string()
+}
+
+/// Runs `plan` on `target` to its end and writes the outcome (module docs).
+pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Result<RunOutcome, ExecError> {
+    let RunCtx { bus, program, manifest, manifest_digest, catalogue, gates: extra, cancel, host } = ctx;
+    let mut chain: Vec<Box<dyn StepGate>> = vec![Box::new(RetargetGuard::from_plan(plan))];
+    chain.extend(extra);
+    let gates: Gates = Rc::new(RefCell::new(chain));
+    let asked = Rc::new(RefCell::new(None));
+    let scope = RunScope {
+        run_id: target.run_id(),
+        principal: target.principal().reference(),
+        branch: target.branch().to_owned(),
+    };
+    let started = Interpreter::start(RunArgs {
+        program,
+        manifest,
+        manifest_digest,
+        catalogue,
+        binding: plan.record.binding(),
+        scope,
+        hooks: vec![Box::new(Chain { gates: Rc::clone(&gates), asked: Rc::clone(&asked) })],
+        cancel: cancel.clone(),
+        recorded_inputs: None,
+    });
+    let mut run = match started {
+        Ok(run) => run,
+        Err(e) => {
+            finalise(bus, target, FinalOutcome::Failed)?;
+            let error = Some((e.code().to_owned(), start_detail(&e)));
+            let (run_id, outcome) = (target.run_id(), FinalOutcome::Failed);
+            return Ok(RunOutcome { run_id, outcome, failed_step: None, error, steps_run: 0 });
+        }
+    };
+    let place: BTreeMap<Uuid7, usize> =
+        plan.steps_retargetable.iter().enumerate().map(|(i, (id, _))| (*id, i.saturating_add(1))).collect();
+    let mut port = TargetBus { bus, target, manifest, program: plan.record.program_id().to_string() };
+    let mut last = None;
+    let end = loop {
+        match run.run(&mut Ports { bus: &mut port, events: &mut |e| tell(host, &place, &mut last, e) }) {
+            RunState::Ended(end) => break end,
+            RunState::Ready => {}
+            RunState::Held { key, reason } => {
+                let info = asked.borrow().clone().unwrap_or(StepInfo { command: None, class: None });
+                match decide(&gates, &key, &info) {
+                    GateDecision::Allow => {
+                        run.release();
+                    }
+                    GateDecision::Stop(code, detail) => {
+                        run.stop_waiting(stop(code, detail), &mut |e| tell(host, &place, &mut last, e));
+                    }
+                    GateDecision::Hold(_) => host.wait(&reason),
+                }
+            }
+            RunState::Waiting { key } => {
+                if !host.operator(&mut run, &key) {
+                    let detail = message("this host has no operator to answer the step");
+                    let stop = stop(OPERATOR_UNAVAILABLE, detail);
+                    run.stop_waiting(stop, &mut |e| tell(host, &place, &mut last, e));
+                }
+            }
+        }
+    };
+    let steps_run = run.executed().len();
+    let (outcome, failed_step, error) = match end {
+        RunEnd::Cancelled => (FinalOutcome::Cancelled, None, None),
+        RunEnd::Completed => match at_end(&gates, &cancel, host) {
+            Ok(outcome) => (outcome, None, None),
+            Err((code, detail)) => (FinalOutcome::Failed, None, Some((code.to_owned(), detail))),
+        },
+        RunEnd::Stopped(code, key) | RunEnd::Failed(code, key) => {
+            let error = last.take().unwrap_or((code, CValue::Null));
+            (FinalOutcome::Failed, Some(key), Some(error))
+        }
+    };
+    finalise(bus, target, outcome)?;
+    Ok(RunOutcome { run_id: target.run_id(), outcome, failed_step, error, steps_run })
+}
+
+/// Hands an event to the host, with the step's place when it starts, and keeps why the run stopped.
+fn tell(host: &mut dyn RunHost, place: &BTreeMap<Uuid7, usize>, last: &mut Option<(String, CValue)>, e: &RunEvent) {
+    let started = e.step.as_ref().filter(|_| matches!(e.kind, RunEventKind::Started));
+    let progress =
+        started.and_then(|k| Some(Progress { index: *place.get(&k.step_id)?, count: place.len(), step: k.step_id }));
+    if let RunEventKind::Stopped { code, detail } = &e.kind {
+        *last = Some((code.clone(), detail.clone()));
+    }
+    host.event(e, progress);
+}
+
+/// Asks every gate whether the run may end as `succeeded` (REQ-010).
+fn at_end(gates: &Gates, cancel: &CancelToken, host: &mut dyn RunHost) -> Result<FinalOutcome, (&'static str, CValue)> {
+    loop {
+        if cancel.is_cancelled() {
+            return Ok(FinalOutcome::Cancelled);
+        }
+        let not_allowed = gates.borrow().iter().map(|g| g.before_end()).find(|d| *d != GateDecision::Allow);
+        match not_allowed {
+            None | Some(GateDecision::Allow) => return Ok(FinalOutcome::Succeeded),
+            Some(GateDecision::Stop(code, detail)) => return Err((code, detail)),
+            Some(GateDecision::Hold(reason)) => host.wait(&reason),
+        }
+    }
+}
+
+fn start_detail(e: &StartError) -> CValue {
+    match e {
+        StartError::CheckFailed(r) => r.to_value(),
+        StartError::BindingInvalid(_) | StartError::Internal(_) => message(&e.to_string()),
+    }
+}

@@ -35,7 +35,7 @@
 //! `AUTO.SURF.INPROC` transport over the port, then the project guard. Dropping it closes the
 //! port first and then releases the project and its lock (REQ-013).
 
-use crate::compose::{Composition, OpenedProject, ProjectGuard, SystemUpgradeClock};
+use crate::compose::{Composition, OpenProject, OpenedProject, ProjectGuard, SystemUpgradeClock};
 use fid_bus::error::{BusError, Detail, InternalReason, PolicyReason, PreconditionReason, UnauthenticatedReason};
 use fid_bus::policy::fs::{resolve_folder, Roots, MAX_RAW_PATH_BYTES};
 use fid_bus::port::{channel_kind, to_api_error, LocalBus, LocalPort, SessionHost};
@@ -45,6 +45,7 @@ use fid_bus::principal::{
 };
 use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, ChannelInfo, PortKind, PrincipalKind};
 use fid_journal::JournalError;
+use fid_run::bus::PROGRAM_RUN;
 use fid_store::settings::{machine_config_dir, user_config_dir, FileStore, Scope, Sources};
 use fid_store::{LockInfo, OpenMode, ProjectLocation, Store, StoreError, TxnError, VerifiedFolder};
 use fid_surface::inproc::InProcTransport;
@@ -542,10 +543,12 @@ impl InProcessHost {
         let InProcessHost { port, kind, closed, os_user, project, composition, no_project, catalog_settings, .. } =
             self;
         let ordinary = project.as_ref().and_then(ProjectGuard::current_bus).unwrap_or(no_project);
+        let open = project.as_ref().and_then(ProjectGuard::open).filter(|p| p.is_writable());
         let unavailable = ClosedPort { kind, identity: os_user.as_str().to_string(), error: closed.clone() };
         let scoped = port.map(|port| ScopedPort {
             port,
             ordinary,
+            open,
             composition,
             directory: catalog_settings,
             settings: None,
@@ -562,6 +565,8 @@ impl InProcessHost {
 struct ScopedPort {
     port: LocalPort,
     ordinary: Arc<LocalBus>,
+    /// The open project, if it can be written: what a program runs on.
+    open: Option<Arc<OpenProject>>,
     composition: Composition,
     directory: Option<PathBuf>,
     settings: Option<crate::compose::ComposedProject>,
@@ -623,6 +628,12 @@ impl BusPort for ScopedPort {
                 return ApiReply::Failed(error);
             }
             self.on_settings = user;
+        }
+        if let Some(open) = self.open.as_ref().filter(|_| call.command.as_str() == PROGRAM_RUN && !call.dry_run) {
+            let ran = crate::runs::run(&self.composition, open, &self.ordinary, &mut self.port, call);
+            return ran.unwrap_or_else(|e| {
+                ApiReply::Failed(to_api_error(&e, ApiStage::Handler).unwrap_or_else(|_| self.unavailable.clone()))
+            });
         }
         self.port.call(call)
     }

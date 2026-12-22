@@ -32,6 +32,7 @@ mod programs;
 mod quality;
 mod quality_io;
 mod reads;
+mod runs;
 pub mod scan;
 mod sources;
 mod views;

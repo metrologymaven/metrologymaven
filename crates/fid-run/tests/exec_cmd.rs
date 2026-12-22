@@ -1,0 +1,321 @@
+//! Spec node AUTO.RUN.EXEC.CMD on the library: `execute_run` over a fake bus, with the ten-step
+//! program `fixtures/program/interp/ten.json` over the demo manifest. The same flow on a real
+//! project is in `crates/fid-compose/tests/programs.rs`. Expected values are written by hand.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod common;
+
+use common::{prepare, read, World};
+use fid_bus::error::{BusError, Detail, PolicyReason};
+use fid_bus::handler::{CancelSource, CancelToken};
+use fid_bus::principal::Principal;
+use fid_bus::{CommandResult, Invocation};
+use fid_canon::{CValue, Digest as EntryHash};
+use fid_program::interp::{RunEvent, RunHandle};
+use fid_program::{Arg, Binding, Program, StepKind, Uuid7, ValidAnswer};
+use fid_registry::{Catalogue, Manifest};
+use fid_run::{
+    execute_run, open_run_target, BindingSource, FinalOutcome, GateDecision, Outcome, ProgramRef, Progress, RunBus,
+    RunCtx, RunFlags, RunHost, RunOutcome, RunRecord, StepGate, StepInfo, StepKey, StepResult, MOTION_UNAVAILABLE,
+    OPERATOR_UNAVAILABLE,
+};
+use fid_types::{Digest, SideEffect};
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::sync::Arc;
+
+/// Commits everything on the branch asked for; may refuse one step, or act during one.
+#[derive(Default)]
+struct Bus {
+    heads: RefCell<BTreeMap<String, u8>>,
+    steps: RefCell<Vec<Invocation>>,
+    record: RefCell<Option<RunRecord>>,
+    refuse: Option<usize>,
+    during: Option<(usize, Rc<CancelSource>)>,
+}
+
+fn hash(n: u8) -> EntryHash {
+    EntryHash([n; 32])
+}
+
+impl RunBus for Bus {
+    fn working_branch(&self, _: &Principal) -> Result<String, BusError> {
+        self.heads.borrow_mut().entry("main".into()).or_insert(1);
+        Ok("main".into())
+    }
+    fn branch_head(&self, branch: &str) -> Result<Option<EntryHash>, BusError> {
+        Ok(self.heads.borrow().get(branch).map(|n| hash(*n)))
+    }
+    fn run_record(&self, _: &str, _: Uuid7) -> Result<Option<RunRecord>, BusError> {
+        Ok(self.record.borrow().clone())
+    }
+    fn execute(&self, _: &Principal, branch: &str, inv: &Invocation) -> Result<CommandResult, BusError> {
+        let member = |k: &str| match &inv.params {
+            CValue::Obj(o) => o.get(k).cloned(),
+            _ => None,
+        };
+        match inv.command.name() {
+            "project.create_run" => {
+                *self.record.borrow_mut() = Some(RunRecord::from_value(&member("record").unwrap()).unwrap());
+            }
+            "project.finalise_run" => {
+                let mut r = self.record.borrow_mut();
+                let CValue::Obj(mut o) = r.as_ref().unwrap().to_value() else { panic!() };
+                o.insert("outcome".into(), member("outcome").unwrap());
+                *r = Some(RunRecord::from_value(&CValue::Obj(o)).unwrap());
+            }
+            name if name.starts_with("demo.") => {
+                self.steps.borrow_mut().push(inv.clone());
+                let n = self.steps.borrow().len();
+                if let Some((_, source)) = self.during.as_ref().filter(|(at, _)| *at == n) {
+                    source.cancel();
+                }
+                if self.refuse == Some(n) {
+                    return Err(BusError::Policy(PolicyReason::ClassForbidden, Detail::new("no")));
+                }
+            }
+            _ => {}
+        }
+        let mut heads = self.heads.borrow_mut();
+        let next = heads.values().max().unwrap_or(&0) + 1;
+        heads.insert(branch.into(), next);
+        let result = Some(CValue::Obj(BTreeMap::new()));
+        Ok(CommandResult::Done { result, events: Vec::new(), entry: Some(hash(next)), activity: None })
+    }
+}
+
+#[derive(Default)]
+struct Host {
+    events: Vec<RunEvent>,
+    stages: Vec<String>,
+    waits: usize,
+    /// Released after this many waits.
+    open_after: Option<(usize, Rc<Cell<bool>>)>,
+    answers: Option<Principal>,
+}
+
+struct NullJournal;
+
+impl fid_program::interp::RunJournal for NullJournal {
+    fn append_run_input(&mut self, _: &fid_program::interp::RunInput) -> Result<String, String> {
+        Ok("e".into())
+    }
+}
+
+impl RunHost for Host {
+    fn event(&mut self, e: &RunEvent, p: Option<Progress>) {
+        self.events.push(e.clone());
+        self.stages.extend(p.map(|p| p.stage()));
+    }
+    fn wait(&mut self, _: &str) {
+        self.waits += 1;
+        assert!(self.waits < 50, "the run waits for ever");
+        if let Some((n, open)) = &self.open_after {
+            open.set(self.waits >= *n);
+        }
+    }
+    fn operator(&mut self, run: &mut RunHandle, step: &StepKey) -> bool {
+        let Some(p) = &self.answers else { return false };
+        run.submit_operator_input(step, &ValidAnswer::default(), &p.reference(), &mut NullJournal).unwrap();
+        true
+    }
+}
+
+fn ten() -> Program {
+    Program::parse(&read("fixtures/program/interp/ten.json")).unwrap()
+}
+
+fn id(n: usize) -> Uuid7 {
+    ten().step_ids()[n - 1]
+}
+
+/// Runs `program` as a person's trial.
+fn go(program: &Program, bus: &Bus, host: &mut Host, gates: Vec<Box<dyn StepGate>>, cancel: CancelToken) -> RunOutcome {
+    let w = World::new();
+    let flags = RunFlags { trial: true, ..RunFlags::default() };
+    let none = BindingSource::Binding(Binding::new());
+    let plan = prepare(&w, ProgramRef::Draft(program), none, &w.alice, flags).unwrap();
+    let target = open_run_target(bus, &plan, &w.alice).unwrap();
+    let manifest = Manifest::from_json(&read("fixtures/manifest/prog-demo.json")).unwrap();
+    let ctx = RunCtx {
+        bus,
+        program: &program.to_canonical().unwrap(),
+        manifest: &manifest,
+        manifest_digest: Digest::from_bytes([0; 32]),
+        catalogue: Arc::new(Catalogue::from_json(&read("fixtures/program/types/catalogue.json")).unwrap()),
+        gates,
+        cancel,
+        host,
+    };
+    let out = execute_run(&plan, &target, ctx).unwrap();
+    assert_eq!(bus.record.borrow().as_ref().unwrap().outcome(), out.outcome.outcome(), "the outcome is recorded");
+    out
+}
+
+fn sent(bus: &Bus) -> usize {
+    bus.steps.borrow().len()
+}
+
+/// AC-2, REQ-009, REQ-010: every step start is published with its place, every step reaches the
+/// gates, and steps go out as steps of the program with a key of their own.
+#[test]
+fn a_run_publishes_progress_and_succeeds() {
+    let (bus, mut host) = (Bus::default(), Host::default());
+    let log = Log::default();
+    let gate = Box::new(Gate { log: Rc::clone(&log), ..Gate::default() });
+    let out = go(&ten(), &bus, &mut host, vec![gate], CancelToken::never());
+    assert_eq!((out.outcome, out.steps_run, &out.error), (FinalOutcome::Succeeded, 10, &None));
+    let stages: Vec<_> = (1..=10).map(|n| format!("step {n}/10 {}", id(n))).collect();
+    assert_eq!(host.stages, stages);
+    assert_eq!(host.events.len(), 21);
+    assert!(host.events.iter().all(|e| e.run_id == out.run_id));
+    let mut want: Vec<_> = (0..10).flat_map(|_| ["before", "after"]).collect();
+    want.push("end");
+    assert_eq!(*log.borrow(), want);
+    let steps = bus.steps.borrow();
+    let keys: std::collections::BTreeSet<_> = steps.iter().map(|i| i.idempotency_key.clone().unwrap()).collect();
+    assert_eq!(keys.len(), 10);
+    let step = steps[3].program_step.as_ref().unwrap();
+    assert_eq!((&step.program, &step.step), (&ten().program_id.to_string(), &id(4).to_string()));
+}
+
+/// [`ten`] with step 5 replaced.
+fn with_step_5(kind: StepKind) -> Program {
+    let mut p = ten();
+    p.main[4].kind = kind;
+    p
+}
+
+fn invoke(command: &str, args: &[(&str, &str)]) -> StepKind {
+    let args = args.iter().map(|(k, v)| (k.to_string(), Arg::Literal(fid_canon::parse(v.as_bytes()).unwrap())));
+    StepKind::Invoke { command: command.into(), major: 1, args: args.collect(), bind: None }
+}
+
+fn motion() -> Program {
+    with_step_5(invoke("demo.move_axis", &[("axis", "\"z\""), ("distance", r#"{"unit":"mm","value":"1"}"#)]))
+}
+
+type Log = Rc<RefCell<Vec<&'static str>>>;
+
+/// Holds step `at` until `open`, or stops it; stops or allows the end.
+#[derive(Default)]
+struct Gate {
+    log: Log,
+    at: Option<Uuid7>,
+    open: Rc<Cell<bool>>,
+    stop: bool,
+    end: Option<&'static str>,
+    motion: bool,
+}
+
+impl StepGate for Gate {
+    fn before_step(&self, key: &StepKey, _: &StepInfo) -> GateDecision {
+        self.log.borrow_mut().push("before");
+        if Some(key.step_id) != self.at || self.open.get() {
+            return GateDecision::Allow;
+        }
+        if self.stop {
+            GateDecision::Stop("gate_x", CValue::Null)
+        } else {
+            GateDecision::Hold("closed".into())
+        }
+    }
+    fn after_step(&mut self, _: &StepKey, r: &StepResult) {
+        assert!(r.command.is_some());
+        self.log.borrow_mut().push("after");
+    }
+    fn handles_motion(&self) -> bool {
+        self.motion
+    }
+    fn before_end(&self) -> GateDecision {
+        self.log.borrow_mut().push("end");
+        self.end.map_or(GateDecision::Allow, |code| GateDecision::Stop(code, CValue::Null))
+    }
+}
+
+fn failure(out: &RunOutcome) -> (&str, Option<Uuid7>) {
+    assert_eq!(out.outcome, FinalOutcome::Failed);
+    (out.error.as_ref().unwrap().0.as_str(), out.failed_step.as_ref().map(|s| s.step_id))
+}
+
+/// AC-4 and REQ-005: without a gate for motion, and with a gate that is not one, no M1 command
+/// leaves the run. A gate that handles motion still has to allow the step.
+#[test]
+fn a_step_that_moves_a_machine_needs_a_motion_gate() {
+    let other = || Box::new(Gate { open: Rc::new(Cell::new(true)), ..Gate::default() }) as Box<dyn StepGate>;
+    for gates in [vec![], vec![other()]] {
+        let bus = Bus::default();
+        let out = go(&motion(), &bus, &mut Host::default(), gates, CancelToken::never());
+        assert_eq!((failure(&out), sent(&bus)), ((MOTION_UNAVAILABLE, Some(id(5))), 4));
+    }
+    let approval = |stop, open| {
+        let open = Rc::new(Cell::new(open));
+        vec![Box::new(Gate { at: Some(id(5)), motion: true, stop, open, ..Gate::default() }) as Box<dyn StepGate>]
+    };
+    let bus = Bus::default();
+    let out = go(&motion(), &bus, &mut Host::default(), approval(true, false), CancelToken::never());
+    assert_eq!((failure(&out), sent(&bus)), (("gate_x", Some(id(5))), 4));
+    let bus = Bus::default();
+    let out = go(&motion(), &bus, &mut Host::default(), approval(false, true), CancelToken::never());
+    assert_eq!((out.outcome, sent(&bus)), (FinalOutcome::Succeeded, 10));
+    // The class comes from the manifest, never from the gate.
+    let manifest = Manifest::from_json(&read("fixtures/manifest/prog-demo.json")).unwrap();
+    assert!(manifest.commands.values().any(|d| d.id == "demo.move_axis" && d.side_effect == SideEffect::M1));
+}
+
+/// REQ-003, REQ-004: a held step runs once its gate opens; a cancelled hold never does.
+#[test]
+fn a_held_run_waits_for_its_gate_or_its_cancellation() {
+    let open = Rc::new(Cell::new(false));
+    let gate = |open: &Rc<Cell<bool>>| -> Vec<Box<dyn StepGate>> {
+        vec![Box::new(Gate { at: Some(id(3)), open: Rc::clone(open), ..Gate::default() })]
+    };
+    let mut host = Host { open_after: Some((3, Rc::clone(&open))), ..Host::default() };
+    let bus = Bus::default();
+    let out = go(&ten(), &bus, &mut host, gate(&open), CancelToken::never());
+    assert_eq!((out.outcome, host.waits, sent(&bus)), (FinalOutcome::Succeeded, 3, 10));
+
+    let source = Rc::new(CancelSource::new());
+    let token = source.token();
+    let bus = Bus { during: Some((2, source)), ..Bus::default() };
+    let out = go(&ten(), &bus, &mut Host::default(), gate(&Rc::default()), token);
+    assert_eq!((out.outcome, sent(&bus)), (FinalOutcome::Cancelled, 2));
+}
+
+/// AC-5: steps 1 to 4 stay, no step 5 is sent, the outcome is `cancelled`.
+#[test]
+fn a_run_cancelled_while_step_4_runs() {
+    let source = Rc::new(CancelSource::new());
+    let token = source.token();
+    let bus = Bus { during: Some((4, source)), ..Bus::default() };
+    let out = go(&ten(), &bus, &mut Host::default(), Vec::new(), token);
+    assert_eq!((out.outcome, sent(&bus), out.steps_run), (FinalOutcome::Cancelled, 4, 4));
+    assert_eq!(bus.record.borrow().as_ref().unwrap().outcome(), Outcome::Cancelled);
+}
+
+/// REQ-008, REQ-010: a refused step and a gate that refuses the end both fail the run.
+#[test]
+fn a_refused_step_and_a_refused_end_fail_the_run() {
+    let bus = Bus { refuse: Some(6), ..Bus::default() };
+    let out = go(&ten(), &bus, &mut Host::default(), Vec::new(), CancelToken::never());
+    assert_eq!((failure(&out), out.steps_run), (("policy/class_forbidden", Some(id(6))), 5));
+    let gate = Box::new(Gate { end: Some("not_yet"), ..Gate::default() });
+    let out = go(&ten(), &Bus::default(), &mut Host::default(), vec![gate], CancelToken::never());
+    assert_eq!((failure(&out), out.steps_run), (("not_yet", None), 10));
+}
+
+/// An operator step stops a run nobody attends, and is answered by the host otherwise.
+#[test]
+fn an_operator_step_needs_an_operator() {
+    let notice = fid_canon::parse(br#"{"format":"operator-v1","prompt":"Turn the part.","fields":[]}"#).unwrap();
+    let CValue::Obj(descriptor) = notice else { panic!() };
+    let p = with_step_5(StepKind::Operator { descriptor });
+    let bus = Bus::default();
+    let out = go(&p, &bus, &mut Host::default(), Vec::new(), CancelToken::never());
+    assert_eq!((failure(&out), sent(&bus)), ((OPERATOR_UNAVAILABLE, Some(id(5))), 4));
+    let mut host = Host { answers: Some(World::new().alice), ..Host::default() };
+    let bus = Bus::default();
+    let out = go(&p, &bus, &mut host, Vec::new(), CancelToken::never());
+    assert_eq!((out.outcome, sent(&bus)), (FinalOutcome::Succeeded, 9));
+}

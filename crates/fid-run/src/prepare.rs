@@ -122,6 +122,24 @@ pub struct RunPlan {
     pub default_digests: BTreeMap<String, Digest>,
 }
 
+impl RunPlan {
+    /// The plan of a record [`prepare_run`] made for `program`, whose digest it must be: for a host
+    /// that got the record from the bus.
+    pub fn for_record(record: RunRecord, program: &Program) -> Result<RunPlan, RunError> {
+        if program.digest().ok() != Some(record.program_digest) || program.program_id != record.program_id {
+            return Err(internal("the record is for another program"));
+        }
+        Ok(RunPlan { record, steps_retargetable: retargetable(program), default_digests: BTreeMap::new() })
+    }
+}
+
+/// Every step with whether it may run on re-targeted inputs. AUTO.PROG.FMT has no per-step
+/// `retargetable` field yet (AUTO.REC.LIFT open question), so no stored program can mark a step
+/// `false`: every step is re-targetable.
+fn retargetable(program: &Program) -> Vec<(Uuid7, bool)> {
+    program.step_ids().into_iter().map(|id| (id, true)).collect()
+}
+
 /// Errors of `prepare_run`. [`RunError::code`] is the stable code.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RunError {
@@ -329,9 +347,7 @@ pub fn prepare_run(
         branch: None,
         outcome: Outcome::Pending,
     };
-    // AUTO.PROG.FMT has no per-step `retargetable` field yet (AUTO.REC.LIFT open question),
-    // so no stored program can mark a step `false`: every step is re-targetable.
-    let steps_retargetable = program.step_ids().into_iter().map(|id| (id, true)).collect();
+    let steps_retargetable = retargetable(&program);
     // No recorded default digests until FMT stores them (module docs).
     Ok(RunPlan { record, steps_retargetable, default_digests: BTreeMap::new() })
 }

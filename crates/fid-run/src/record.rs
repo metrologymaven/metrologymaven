@@ -202,6 +202,12 @@ impl RunRecord {
         self
     }
 
+    /// The record with the run's final outcome (folded from `project.finalise_run@1`).
+    pub(crate) fn with_outcome(mut self, outcome: Outcome) -> RunRecord {
+        self.outcome = outcome;
+        self
+    }
+
     /// The JSON value (module docs).
     pub fn to_value(&self) -> CValue {
         let inputs = self

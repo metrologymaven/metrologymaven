@@ -180,3 +180,168 @@ fn a_program_file_is_a_draft_and_an_undone_registration_is_gone() {
     done(life(&mut t, "register", id, &right));
     done(life(&mut t, "release", id, &right));
 }
+
+// ------------------------------------------------------------------ AUTO.RUN.EXEC
+
+/// `(branch, command, args)` of every command entry, from the verified journal.
+fn entries(dir: &Path) -> Vec<(String, String, CValue)> {
+    let store = fid_store::Store::open(dir, OpenMode::Read).unwrap();
+    let mut out = Vec::new();
+    fid_journal::Journal::visit_verified_store(&store, "record", |e| {
+        if let fid_journal::HeaderBody::Command(c) = &e.header.body {
+            let args = e.payload.values[&fid_journal::Field::Args].clone();
+            out.push((e.header.branch.clone(), c.id.clone(), args));
+        }
+        Ok::<(), fid_bus::error::BusError>(())
+    })
+    .unwrap()
+    .unwrap();
+    out
+}
+
+fn on(all: &[(String, String, CValue)], branch: &str) -> Vec<String> {
+    all.iter().filter(|e| e.0 == branch).map(|e| e.1.clone()).collect()
+}
+
+/// A released program that imports a part's results, makes a point set and fits a plane to it: its
+/// ID, and the parameter that names the part's results.
+fn released(base: &Path) -> String {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+    let mut t = open(base, true);
+    std::fs::copy(fixtures.join("io/res/csv/in/user_map.json"), base.join("in/map.json")).unwrap();
+    std::fs::write(base.join("in/part1.csv"), "characteristic_id;actual;unit\nC01;0,0100;mm\n").unwrap();
+    std::fs::write(base.join("in/part2.csv"), "characteristic_id;actual;unit\nC01;0,0300;mm\n").unwrap();
+    let import = send(
+        &mut t,
+        "import.results_csv@1",
+        obj(&[
+            ("create_missing", CValue::Bool(true)),
+            ("map", s("root:in/map.json")),
+            ("source", s("root:in/part1.csv")),
+            ("source_software", s("Caliper")),
+        ]),
+    );
+    let from = import.journal_entry_hash.clone().unwrap();
+    done(import);
+    let (_, to) = record(&mut t);
+    let made = done(send(&mut t, "program.from_journal@1", obj(&[("from", s(&from)), ("to", s(&to))])));
+    let id = text(&made, "program_id");
+    let lift = obj(&[("expected_digest", s(&text(&made, "draft_digest"))), ("program", s(&id))]);
+    let lifted = done(send(&mut t, "program.lift_parameters@1", lift));
+    let digest = text(&lifted, "draft_digest");
+    done(life(&mut t, "register", &id, &digest));
+    done(life(&mut t, "release", &id, &digest));
+    id
+}
+
+fn run(t: &mut Track, id: &str, file: &str) -> Envelope {
+    let inputs = obj(&[("input_2", s(&format!("root:in/{file}")))]);
+    send(t, "program.run@1", obj(&[("inputs", inputs), ("program", s(id))]))
+}
+
+/// The point of it all: a person records and releases on one part, a script runs on the next.
+#[test]
+fn a_released_program_runs_on_a_second_part() {
+    let base = temp_dir("programs-run");
+    let dir = new_project(&base);
+    let id = released(&base);
+    let before = entries(&dir);
+    let mut t = open(&base, false);
+    let result = done(run(&mut t, &id, "part2.csv"));
+    let CValue::Obj(r) = &result else { panic!() };
+    assert_eq!((text(&result, "outcome"), &r["steps_run"]), ("succeeded".into(), &CValue::Num(3.0)), "{result:?}");
+    let branch = text(&result, "branch");
+    assert_eq!(branch, format!("run/{}", text(&result, "run_id")));
+    // The session is back on the working branch, whose content the run left alone.
+    done(send(&mut t, "project.create_group@1", obj(&[("name", s("after"))])));
+    drop(t);
+
+    let all = entries(&dir);
+    let steps = ["program.run", "import.results_csv", "geo.create_point_set", "fit.ls_plane", "project.finalise_run"];
+    assert_eq!(on(&all, &branch), steps);
+    let mut main = on(&before, "main");
+    main.extend(["journal.create_branch".to_string(), "project.create_group".to_string()]);
+    assert_eq!(on(&all, "main"), main);
+    let args = |branch: &str, command: &str| all.iter().find(|e| e.0 == branch && e.1 == command).unwrap().2.clone();
+    let source = |b: &str| text(&args(b, "import.results_csv"), "source");
+    assert_eq!((source("main"), source(&branch)), ("root:in/part1.csv".into(), "root:in/part2.csv".into()));
+    // The plane is fitted to the point set of this run, not to the recorded one.
+    let element = |b: &str| text(&args(b, "fit.ls_plane"), "element");
+    assert_ne!(element("main"), element(&branch));
+
+    // A second run has its own branch; the project still opens and the program is still released.
+    let mut t = open(&base, false);
+    // Runs do not see each other: the same part imports again on another branch.
+    let again = done(run(&mut t, &id, "part2.csv"));
+    assert_eq!(text(&again, "outcome"), "succeeded", "{again:?}");
+    assert_ne!(text(&again, "branch"), branch);
+    // The recorded part is on the working branch already, and a file is imported once.
+    let own = done(run(&mut t, &id, "part1.csv"));
+    let why = text_at(&own, &["error", "detail", "detail"]).unwrap();
+    assert!(text(&own, "outcome") == "failed" && why.starts_with("id_collision"), "{own:?}");
+}
+
+#[test]
+fn a_refused_run_journals_nothing_and_a_failed_step_ends_the_run() {
+    let base = temp_dir("programs-refused");
+    let dir = new_project(&base);
+    let id = released(&base);
+    let before = entries(&dir).len();
+    let mut t = open(&base, false);
+    // No such file, no such program parameter, and an unknown program.
+    assert!(refused(run(&mut t, &id, "none.csv")).1.starts_with("input_unreadable"));
+    let odd = obj(&[("binding", obj(&[("speed", CValue::Num(1.0))])), ("program", s(&id))]);
+    assert!(refused(send(&mut t, "program.run@1", odd)).1.starts_with("binding_invalid"));
+    let other = obj(&[("program", s("0190d000-0000-7000-8000-000000000009"))]);
+    assert!(refused(send(&mut t, "program.run@1", other)).1.starts_with("program_not_found"));
+    // Outside a run nobody writes an outcome.
+    let outcome = obj(&[("outcome", s("succeeded")), ("run", s("0190d000-0000-7000-8000-000000000009"))]);
+    refused(send(&mut t, "project.finalise_run@1", outcome));
+    assert_eq!(entries(&dir).len(), before);
+
+    // A file that opens but is no result table: the first step fails and no later one runs.
+    std::fs::write(base.join("in/bad.csv"), "nonsense\n").unwrap();
+    let result = done(run(&mut t, &id, "bad.csv"));
+    assert_eq!(text(&result, "outcome"), "failed", "{result:?}");
+    let CValue::Obj(r) = &result else { panic!() };
+    assert_eq!(r["steps_run"], CValue::Num(0.0));
+    assert!(text_at(&result, &["failed_step", "step_id"]).is_some() && text_at(&result, &["error", "code"]).is_some());
+    assert_eq!(on(&entries(&dir), &text(&result, "branch")), ["program.run", "project.finalise_run"]);
+
+    // Deprecated: only a person may override.
+    drop(t);
+    let mut t = open(&base, true);
+    let draft = done(send(&mut t, "program.check@1", obj(&[("program_id", s(&id))])));
+    done(life(&mut t, "deprecate", &id, &text(&draft, "program_digest")));
+    let inputs = obj(&[("input_2", s("root:in/part2.csv"))]);
+    let mut asked =
+        vec![("inputs", inputs), ("program", s(&id)), ("program_digest", s(&text(&draft, "program_digest")))];
+    let refusal = refused(send(&mut t, "program.run@1", obj(&asked)));
+    assert!(refusal.1.starts_with("deprecated"), "{refusal:?}");
+    asked.push(("override_deprecated", CValue::Bool(true)));
+    assert_eq!(text(&done(send(&mut t, "program.run@1", obj(&asked))), "outcome"), "succeeded");
+}
+
+/// A draft runs only as a person's trial, and a session on a project open for reading runs nothing.
+#[test]
+fn a_draft_runs_only_as_a_persons_trial() {
+    let base = temp_dir("programs-trial");
+    let dir = new_project(&base);
+    let mut t = open(&base, true);
+    let (from, to) = record(&mut t);
+    let made = done(send(&mut t, "program.from_journal@1", obj(&[("from", s(&from)), ("to", s(&to))])));
+    let (id, digest) = (text(&made, "program_id"), text(&made, "draft_digest"));
+    let ask = |trial| obj(&[("program", s(&id)), ("program_digest", s(&digest)), ("trial", CValue::Bool(trial))]);
+    assert!(refused(send(&mut t, "program.run@1", ask(false))).1.starts_with("not_released"));
+    let ran = done(send(&mut t, "program.run@1", ask(true)));
+    assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+    drop(t);
+    let mut t = open(&base, false);
+    assert!(refused(send(&mut t, "program.run@1", ask(true))).1.starts_with("not_released"));
+    drop(t);
+    let count = entries(&dir).len();
+    let mut h = host(plain_host(), PortKind::Cli, both_roots(&base));
+    h.open_project(ProjectRef::Handle("root:work/p".to_string()), OpenMode::Read).unwrap();
+    refused(send(&mut tracker(h.into_transport()), "program.run@1", ask(true)));
+    assert_eq!(entries(&dir).len(), count);
+}

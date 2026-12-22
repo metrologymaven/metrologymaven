@@ -346,11 +346,12 @@ pub fn mcp_projection(def: &CommandDef) -> Projection {
 ///   the active governance profile is folded from it, so no other command may emit it.
 /// - `RunStarted` of AUTO.RUN.BIND belongs to `program.run@1` (AUTO.RUN.EXEC): run records,
 ///   with their trial and override flags, are folded from it, so no other command may emit it.
+///   `RunFinished`, a run's outcome, belongs to `project.finalise_run@1` (AUTO.RUN.EXEC).
 /// - The project identity events of CORE.PRJ.CONT.LIFE (REQ-010): `ProjectIdentified` belongs
 ///   to `project.create_project@1`, `ProjectCopiedFrom` and `ProjectSavedAs` to
 ///   `project.save_project_as@1`. A project's identity is read from them (with the records
 ///   their entries commit to), so no other command may emit them.
-pub const RESERVED_EFFECTS: [(&str, Option<(&str, u32)>); 16] = [
+pub const RESERVED_EFFECTS: [(&str, Option<(&str, u32)>); 17] = [
     ("BranchCreated", Some(("journal.create_branch", 1))),
     ("BranchPromoted", Some(("journal.promote_branch", 1))),
     ("BranchProtected", Some(("journal.protect_branch", 1))),
@@ -366,6 +367,7 @@ pub const RESERVED_EFFECTS: [(&str, Option<(&str, u32)>); 16] = [
     ("RequestFiled", Some(("request.file_request", 1))),
     ("RequestRejected", Some(("request.reject_request", 1))),
     ("RequestWithdrawn", Some(("request.withdraw_request", 1))),
+    ("RunFinished", Some(("project.finalise_run", 1))),
     ("RunStarted", Some(("program.run", 1))),
 ];
 

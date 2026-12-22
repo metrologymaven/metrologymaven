@@ -6,7 +6,7 @@
 //! ID source and the file policy.
 
 use crate::reads::Commands;
-use crate::sources::ProjectParts;
+use crate::sources::{FreeParts, ProjectParts};
 use fid_bus::error::{BusError, Detail, InternalReason, NotFoundReason, PreconditionReason};
 use fid_bus::handler::HandlerSet;
 use fid_bus::policy::fs::{self, Roots};
@@ -21,7 +21,8 @@ use fid_program_rec::conv::RecordedCommand;
 use fid_program_rec::state::EntryMeta;
 use fid_project::uuid_v7;
 use fid_project_cmd::SharedSource;
-use fid_registry::{CommandDef, FieldPath, ManifestInForce, PredContext, PredError, Value};
+use fid_registry::{CommandDef, FieldPath, FsEffect, Manifest, ManifestInForce, PredContext, PredError, Value};
+use fid_run::bus::RunProject;
 use fid_types::Digest;
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -43,16 +44,22 @@ pub(crate) struct Host {
 }
 
 impl Host {
-    pub(crate) fn new(parts: &ProjectParts) -> Host {
-        Host {
-            entries: Arc::clone(&parts.entries),
-            undo: Arc::clone(&parts.undo),
-            branches: Arc::clone(&parts.branches),
-            commands: Arc::clone(&parts.free.commands),
-            roots: Arc::clone(&parts.free.roots),
-            ids: Arc::clone(&parts.ids),
-            branch: parts.branch.clone(),
-        }
+    fn new(parts: &ProjectParts) -> Host {
+        let (entries, undo) = (Arc::clone(&parts.entries), Arc::clone(&parts.undo));
+        Host::over(entries, undo, Arc::clone(&parts.branches), &parts.free, Arc::clone(&parts.ids), &parts.branch)
+    }
+
+    /// The host of the program commands of `branch`, over the sources of one journal.
+    pub(crate) fn over(
+        entries: Arc<dyn EntrySource>,
+        undo: Arc<dyn UndoSource>,
+        branches: Arc<dyn BranchSource>,
+        free: &FreeParts,
+        ids: SharedSource,
+        branch: &str,
+    ) -> Host {
+        let (commands, roots) = (Arc::clone(&free.commands), Arc::clone(&free.roots));
+        Host { entries, undo, branches, commands, roots, ids, branch: branch.to_owned() }
     }
 
     /// The commands that lead to the head of `branch`, or to its fork point while it has none.
@@ -167,6 +174,45 @@ impl ProgramHost for Host {
         }
         Ok(bytes)
     }
+}
+
+impl RunProject for Host {
+    /// Opens an input of a run by the rules of a command that reads such files: the first of the
+    /// manifest with a file parameter for the handle's extension. The step that reads the file is
+    /// judged again by its own command.
+    fn open_input(&self, principal: &Principal, param: &str, handle: &str) -> Result<Box<dyn Read>, String> {
+        if !fs::is_handle(handle) {
+            return Err("an input is named by a read-root handle".to_owned());
+        }
+        let ext = fs::file_ext(handle).ok_or("the file has no usable extension")?;
+        let manifest = Manifest::from_json(&self.manifest().export().bytes).map_err(|e| e.to_string())?;
+        let reader = manifest
+            .commands
+            .values()
+            .filter(|d| d.fs_effect == FsEffect::ReadRoot)
+            .find_map(|d| Some((d, fs::path_like_params(d).into_iter().find(|p| reads(d, p, ext.as_str()))?)));
+        let (def, path) = reader.ok_or_else(|| format!("no command reads .{} files", ext.as_str()))?;
+        fs::resolve(principal, def, &path, handle, &self.roots)
+            .and_then(|f| f.open_read())
+            .map(|f| Box::new(f) as Box<dyn Read>)
+            .map_err(|e| format!("{e} ({param})"))
+    }
+}
+
+/// Whether file parameter `param` of `def` takes files with extension `ext`.
+fn reads(def: &CommandDef, param: &str, ext: &str) -> bool {
+    let of = |v: &CValue, k: &str| match v {
+        CValue::Obj(o) => o.get(k).cloned(),
+        _ => None,
+    };
+    let list = of(&def.params_schema, "properties").and_then(|p| of(&p, param)).and_then(|p| of(&p, "x-extensions"));
+    matches!(list, Some(CValue::Arr(xs)) if xs.contains(&CValue::Str(ext.to_owned())))
+}
+
+/// `fid-run`: the two commands of a run's own branch (`AUTO.RUN.EXEC`).
+pub(crate) fn runs(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
+    let project: Arc<dyn RunProject> = Arc::new(Host::new(parts));
+    fid_run::bus::register(set, &project)
 }
 
 fn host(parts: &ProjectParts) -> Arc<dyn ProgramHost> {

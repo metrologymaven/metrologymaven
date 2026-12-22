@@ -1,0 +1,422 @@
+//! `program.run@1` and `project.finalise_run@1` on the project bus (spec nodes
+//! `AUTO.RUN.EXEC.CMD`, `AUTO.RUN.EXEC.BRANCH`; decision D-081).
+//!
+//! A run is more than one command: it opens a branch, issues every step as its own command and
+//! writes an outcome. No handler can do that, so the process's host does (`fid-compose`), and the
+//! two commands here are its first and last entry on the run's branch:
+//!
+//! - **`program.run@1`** on `run/<run_id>` prepares the run again under the principal of the call
+//!   ([`prepare_run`]) and returns its `RunStarted` event, the Run entity. The parameters must be
+//!   exactly the run's ([`crate::run_params`]), and [`RunLedger::precommit`] judges the event as the fold
+//!   will. On any other branch only a **dry run** is answered: the same checks, with a new run ID
+//!   and no branch in the record. The host starts with one, so that a refused run leaves nothing
+//!   in the journal, and a call that is not a dry run is refused there.
+//! - **`project.finalise_run@1`** on `run/<run_id>` writes the outcome of the pending run once,
+//!   under the run's own principal.
+//!
+//! The parameters a person gives `program.run@1` may leave out what [`crate::run_params`] fills in:
+//! [`Request::read`] reads both forms.
+
+use crate::ledger::{run_started, RunEntry, RunLedger, RUN_STARTED};
+use crate::prepare::{
+    prepare_run, BindCtx, BindingSource, InputSource, ProgramRef, RunError, RunFlags, RunIds, RunPlan,
+};
+use crate::record::{run_branch, Outcome, RunRecord};
+use fid_bus::error::{BusError, ConflictReason, Detail, InternalReason, NotFoundReason, PolicyReason};
+use fid_bus::error::{PreconditionReason, ValidationReason};
+use fid_bus::handler::{
+    Event, EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet, StateView, ValidParams,
+};
+use fid_bus::policy::projection::params_commitment;
+use fid_bus::principal::Principal;
+use fid_canon::{parse, CValue};
+use fid_program::{binding_from_value, Binding, BoundValue, Uuid7};
+use fid_program_rec::bus::{state_at, ProgramHost};
+use fid_program_rec::life::{ArtifactId, LifeState};
+use fid_program_rec::state::{EntryMeta, ProgramState};
+use fid_registry::{CommandDef, DefError};
+use fid_types::Digest;
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::sync::Arc;
+
+/// `program.run@1`.
+pub const PROGRAM_RUN: &str = "program.run@1";
+/// The event of `project.finalise_run@1`: `{"outcome", "run"}`.
+pub const RUN_FINISHED: &str = "RunFinished";
+/// The two event types the runs of a branch are folded from.
+pub const RUN_EVENTS: [&str; 2] = [RUN_FINISHED, RUN_STARTED];
+
+const RUN_DEF: &str = r#"{
+ "id":"program.run","major":1,"title":"Run program",
+ "description":"Runs a program version on the given inputs, on a journal branch of its own. A released program runs for any principal; a draft or registered one only as a person's trial run. Returns when the run has ended, with its outcome.",
+ "params_schema":{"type":"object","additionalProperties":false,"required":["program"],"properties":{
+  "binding":{"type":"object","description":"The program's parameters by name; a quantity is {unit, value}. Not together with variant."},
+  "inputs":{"type":"object","additionalProperties":{"type":"string","minLength":1,"maxLength":4096},"description":"The files of the run by parameter name, as read-root handles; the same as giving them in binding."},
+  "override_deprecated":{"type":"boolean","description":"A person runs a deprecated version."},
+  "program":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"},
+  "program_digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","description":"The version to run; default: the newest released version, or for a trial run the open draft."},
+  "trial":{"type":"boolean","description":"Mark the run as a trial."},
+  "variant":{"type":["string","null"],"minLength":1,"maxLength":64,"description":"A named variant of the program's part family."}}},
+ "result_schema":{"type":"object","additionalProperties":false,"required":["branch","run_id"],"properties":{
+  "branch":{"type":"string"},
+  "error":{"type":["object","null"],"additionalProperties":false,"required":["code","detail"],"properties":{"code":{"type":"string"},"detail":{"x-untrusted":true}}},
+  "failed_step":{"type":["object","null"],"additionalProperties":false,"required":["iteration_path","step_id"],"properties":{"iteration_path":{"type":"array","items":{"type":"integer"}},"step_id":{"type":"string"}}},
+  "outcome":{"enum":["succeeded","failed","cancelled"]},
+  "run_id":{"type":"string"},
+  "steps_run":{"type":"integer","minimum":0}}},
+ "side_effect":"W2","mcp_projection":"exposed","determinism":"N","idempotency":"none","fs_effect":"none","undo":"not_undoable",
+ "preconditions":[],"effects":["RunStarted"],"algorithms":[],"exposure":["cli","mcp","gui"],
+ "lifecycle":{"state":"active","since":"2026-12-22"},"human_only":false,"network":"none","web":"available","cli_bare":false}"#;
+
+const FINALISE_DEF: &str = r#"{
+ "id":"project.finalise_run","major":1,"title":"Finalise run",
+ "description":"Writes the outcome of a program run on the run's own branch, once. The process that runs the program issues it; on any other branch it is refused.",
+ "params_schema":{"type":"object","additionalProperties":false,"required":["outcome","run"],"properties":{
+  "outcome":{"enum":["succeeded","failed","cancelled"]},
+  "run":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"}}},
+ "result_schema":{"type":"object","additionalProperties":false,"required":["outcome","run"],"properties":{
+  "outcome":{"type":"string"},"run":{"type":"string"}}},
+ "side_effect":"W2","mcp_projection":"never","determinism":"D0","idempotency":"none","fs_effect":"none","undo":"not_undoable",
+ "preconditions":[],"effects":["RunFinished"],"algorithms":[],"exposure":["cli"],
+ "lifecycle":{"state":"active","since":"2026-12-22"},"human_only":false,"network":"none","web":"available","cli_bare":false}"#;
+
+/// `program.run@1` and `project.finalise_run@1`.
+pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
+    [RUN_DEF, FINALISE_DEF]
+        .into_iter()
+        .map(|t| CommandDef::from_value(parse(t.as_bytes()).unwrap_or(CValue::Null)))
+        .collect()
+}
+
+/// What the run commands read of the project, besides the program state.
+pub trait RunProject: ProgramHost {
+    /// Opens the file `handle` bound to parameter `param`, through the bus file policy for
+    /// `principal`; `Err` is display-safe.
+    fn open_input(&self, principal: &Principal, param: &str, handle: &str) -> Result<Box<dyn Read>, String>;
+}
+
+fn schema(e: &dyn std::fmt::Display) -> BusError {
+    BusError::Validation(ValidationReason::Schema, Detail::new(&e.to_string()))
+}
+
+fn invariant(what: &str) -> BusError {
+    BusError::Internal(InternalReason::InvariantViolated, Detail::new(what))
+}
+
+fn text(v: Option<&CValue>) -> Option<&str> {
+    match v {
+        Some(CValue::Str(s)) => Some(s),
+        _ => None,
+    }
+}
+
+/// The bus error of a refused preparation; its detail starts with the library's code.
+pub fn from_run(e: &RunError) -> BusError {
+    let d = Detail::new(&e.to_string());
+    match e {
+        RunError::NotReleased { .. } | RunError::OverrideRefused { .. } | RunError::Deprecated { .. } => {
+            BusError::Policy(PolicyReason::ClassForbidden, d)
+        }
+        RunError::BindingInvalid { .. } => BusError::Validation(ValidationReason::Schema, d),
+        RunError::InputUnreadable { .. } => BusError::Precondition(PreconditionReason::False, d),
+        RunError::ProgramNotFound => BusError::NotFound(NotFoundReason::UnknownEntity, d),
+        RunError::Internal { .. } => BusError::Internal(InternalReason::HandlerFailed, d),
+    }
+}
+
+/// A run as its caller asks for it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Request {
+    pub program: Uuid7,
+    pub digest: Option<Digest>,
+    pub binding: Binding,
+    pub variant: Option<String>,
+    /// The files named apart from the binding, by parameter.
+    pub inputs: BTreeMap<String, String>,
+    pub flags: RunFlags,
+}
+
+impl Request {
+    /// Reads the parameters (module docs).
+    pub fn read(params: &CValue) -> Result<Request, BusError> {
+        let CValue::Obj(o) = params else { return Err(schema(&"the parameters are no object")) };
+        let program =
+            text(o.get("program")).and_then(Uuid7::parse).ok_or_else(|| schema(&"program is no program ID"))?;
+        let digest = text(o.get("program_digest")).map(Digest::parse).transpose();
+        let digest = digest.map_err(|_| schema(&"program_digest is no digest"))?;
+        let empty = CValue::Obj(BTreeMap::new());
+        let binding = o.get("binding").cloned().unwrap_or(empty);
+        let binding = binding_from_value(binding).map_err(|e| schema(&e.code()))?;
+        let variant = text(o.get("variant")).map(str::to_owned);
+        let flag = |k: &str| matches!(o.get(k), Some(CValue::Bool(true)));
+        let mut inputs = BTreeMap::new();
+        if let Some(CValue::Obj(named)) = o.get("inputs") {
+            for (param, handle) in named {
+                let handle = text(Some(handle)).ok_or_else(|| schema(&"an input is no file handle"))?;
+                inputs.insert(param.clone(), handle.to_owned());
+            }
+        }
+        let flags = RunFlags { trial: flag("trial"), override_deprecated: flag("override_deprecated") };
+        Ok(Request { program, digest, binding, variant, inputs, flags })
+    }
+}
+
+struct Files<'a>(&'a dyn RunProject);
+
+impl InputSource for Files<'_> {
+    fn open(&self, principal: &Principal, param: &str, handle: &str) -> Result<Box<dyn Read + '_>, String> {
+        self.0.open_input(principal, param, handle).map(|r| r as Box<dyn Read>)
+    }
+}
+
+/// The one run ID of a preparation.
+struct Given(Option<Uuid7>);
+
+impl RunIds for Given {
+    fn next_run_id(&mut self) -> Result<Uuid7, String> {
+        self.0.take().ok_or_else(|| "the run ID was used".to_owned())
+    }
+}
+
+/// Prepares `request` as run `run_id` against the program state `state` ([`prepare_run`]).
+pub fn plan(
+    project: &dyn RunProject,
+    state: &ProgramState,
+    principal: &Principal,
+    request: &Request,
+    run_id: Uuid7,
+) -> Result<RunPlan, BusError> {
+    let artifact = ArtifactId::Program(request.program);
+    let draft = state.draft(&request.program);
+    let digest = match request.digest {
+        Some(d) => d,
+        None => {
+            let versions = state.life().versions(&artifact);
+            let released = versions.iter().rfind(|v| v.state == LifeState::Released).map(|v| v.digest);
+            let open = draft.filter(|_| request.flags.trial).and_then(|p| p.digest().ok());
+            released.or(open).ok_or_else(|| {
+                let what = format!("program_not_found: {} has no released version", request.program);
+                BusError::NotFound(NotFoundReason::UnknownEntity, Detail::new(&what))
+            })?
+        }
+    };
+    let draft = draft.filter(|p| p.digest().ok() == Some(digest));
+    let program = match draft {
+        Some(p) => ProgramRef::Draft(p),
+        None => ProgramRef::Identified { program_id: request.program, digest },
+    };
+    let binding = match &request.variant {
+        Some(v) => BindingSource::Variant(v.clone()),
+        None => {
+            let defaults = match draft {
+                Some(p) => defaults(p),
+                None => bytes_of(state, request.program, &digest)
+                    .and_then(|b| fid_program::Program::parse(b).ok())
+                    .map(|p| defaults(&p))
+                    .unwrap_or_default(),
+            };
+            // A file named apart is bound, unless it is only the parameter's default spelled out.
+            let mut binding = request.binding.clone();
+            for (param, handle) in &request.inputs {
+                if defaults.get(param) != Some(handle) {
+                    binding.entry(param.clone()).or_insert_with(|| BoundValue::Text(handle.clone()));
+                }
+            }
+            BindingSource::Binding(binding)
+        }
+    };
+    let manifest = project.manifest();
+    let mut ids = Given(Some(run_id));
+    let mut ctx = BindCtx {
+        lifecycle: state.life(),
+        catalogue: manifest.catalogue(),
+        inputs: &Files(project),
+        run_ids: &mut ids,
+    };
+    let plan = prepare_run(&mut ctx, program, binding, principal, request.flags).map_err(|e| from_run(&e))?;
+    if request.variant.is_some() && !request.binding.is_empty() && *plan.record.binding() != request.binding {
+        return Err(schema(&"binding_invalid: give a variant or a binding, not two different ones"));
+    }
+    let bound = plan.record.inputs();
+    if let Some((param, _)) = request.inputs.iter().find(|(p, h)| bound.get(*p).map(|i| &i.handle) != Some(*h)) {
+        let what = "is not the file this binding or variant gives it, or no file of the program";
+        return Err(schema(&format!("binding_invalid: input {param} {what}")));
+    }
+    Ok(plan)
+}
+
+/// The canonical bytes of version `digest` of program `id`, or of its open draft.
+pub fn bytes_of<'a>(state: &'a ProgramState, id: Uuid7, digest: &Digest) -> Option<&'a [u8]> {
+    let artifact = ArtifactId::Program(id);
+    let version = state.life().by_digest(&artifact, digest)?.version;
+    state.life().frozen_bytes(&artifact, version)
+}
+
+/// The default file of every data-handle parameter that has one.
+fn defaults(p: &fid_program::Program) -> BTreeMap<String, String> {
+    let get = |d: &fid_program::Opaque, k: &str| text(d.get(k)).map(str::to_owned);
+    let files = p.params.iter().filter(|d| get(d, "type").as_deref() == Some("data_handle"));
+    files.filter_map(|d| Some((get(d, "name")?, get(d, "default")?))).collect()
+}
+
+// ------------------------------------------------------------------ the fold
+
+/// The run records of the events at one head: `RunStarted` through the ledger's rules, then the
+/// outcome. `state` is the program state of the same head.
+pub fn runs_at(project: &dyn ProgramHost, view: &dyn StateView, run: Uuid7) -> Result<Option<RunRecord>, BusError> {
+    let mine = |e: &Event| RUN_EVENTS.contains(&e.type_id().as_str());
+    if !view.project_events().iter().any(|(_, e)| mine(e)) {
+        return Ok(None);
+    }
+    let metas = project.metas()?;
+    let mut found: Option<RunRecord> = None;
+    for (hash, event) in view.project_events().iter().filter(|(_, e)| mine(e)) {
+        let meta = metas.get(&Digest::from_bytes(hash.0)).ok_or_else(|| invariant("a run event has no entry"))?;
+        fold_run(&mut found, meta, event, run)?;
+    }
+    Ok(found)
+}
+
+fn fold_run(found: &mut Option<RunRecord>, meta: &EntryMeta, event: &Event, run: Uuid7) -> Result<(), BusError> {
+    let refuse = |what: &str| invariant(&format!("entry {}: {what}", meta.hash.as_str()));
+    let CValue::Obj(body) = event.body() else { return Err(refuse("a run event is no object")) };
+    let own = |id: Uuid7| meta.branch == run_branch(id);
+    if event.type_id().as_str() == RUN_STARTED {
+        let record = body.get("record").ok_or_else(|| refuse("no record"))?;
+        let record = RunRecord::from_value(record).map_err(|e| refuse(&e.to_string()))?;
+        let id = record.run_id();
+        if meta.command != PROGRAM_RUN || !own(id) || record.principal().kind != meta.kind || found.is_some() {
+            return Err(refuse("the run does not follow from its entry"));
+        }
+        if id == run {
+            *found = Some(record);
+        }
+        return Ok(());
+    }
+    let id = text(body.get("run")).and_then(Uuid7::parse).ok_or_else(|| refuse("no run ID"))?;
+    let outcome = text(body.get("outcome")).and_then(Outcome::parse).ok_or_else(|| refuse("no outcome"))?;
+    if meta.command != crate::FINALISE_RUN_COMMAND || !own(id) || outcome == Outcome::Pending {
+        return Err(refuse("the outcome does not follow from its entry"));
+    }
+    if id == run {
+        let record = found.take().filter(|r| r.outcome() == Outcome::Pending && r.principal().kind == meta.kind);
+        *found = Some(record.ok_or_else(|| refuse("no pending run of that principal"))?.with_outcome(outcome));
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------------ handlers
+
+/// The run ID of `run/<run_id>`.
+fn run_of(branch: &str) -> Option<Uuid7> {
+    branch.strip_prefix("run/").and_then(Uuid7::parse)
+}
+
+struct Start(Arc<dyn RunProject>);
+
+impl Start {
+    fn answer(
+        &self,
+        view: &dyn StateView,
+        params: &CValue,
+        ctx: &HandlerCtx,
+        dry: bool,
+    ) -> Result<HandlerOutcome, BusError> {
+        let project = self.0.as_ref();
+        let branch = project.branch();
+        let own = run_of(branch);
+        if own.is_none() && !dry {
+            let what = "a run starts on its own branch: ask the project's host to run the program";
+            return Err(BusError::Precondition(PreconditionReason::CapabilityMissing, Detail::new(what)));
+        }
+        let run_id = match own {
+            Some(id) => id,
+            None => project.new_id()?,
+        };
+        let request = Request::read(params)?;
+        let state = state_at(project, view)?;
+        let record = plan(project, &state, ctx.principal(), &request, run_id)?.record;
+        let record = if own.is_some() { record.with_branch(branch) } else { record };
+        let event = run_started(&record)?;
+        if own.is_some() {
+            if runs_at(project, view, run_id)?.is_some() {
+                return Err(BusError::Conflict(ConflictReason::IdCollision, Detail::new("the run is started already")));
+            }
+            let entry =
+                RunEntry::for_call(ctx.principal(), params_commitment(params)?, branch, Digest::from_bytes([0; 32]))?;
+            RunLedger::new().precommit(&entry, std::slice::from_ref(&event), state.life())?;
+        }
+        let result = BTreeMap::from([
+            ("branch".to_owned(), CValue::Str(run_branch(run_id))),
+            ("run_id".to_owned(), CValue::Str(run_id.to_string())),
+        ]);
+        Ok(HandlerOutcome::with_result(vec![event], Some(CValue::Obj(result))))
+    }
+}
+
+impl Handler for Start {
+    fn run(&self, view: &dyn StateView, p: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        self.answer(view, p.value(), ctx, false).map(|o| o.events).map_err(HandlerError::Refused)
+    }
+
+    fn run_extended(
+        &self,
+        view: &dyn StateView,
+        params: &ValidParams,
+        ctx: &HandlerCtx,
+        caps: &ExecCaps<'_, '_>,
+    ) -> Result<HandlerOutcome, HandlerError> {
+        self.answer(view, params.value(), ctx, caps.dry_run()).map_err(HandlerError::Refused)
+    }
+}
+
+struct Finalise(Arc<dyn RunProject>);
+
+impl Finalise {
+    fn answer(&self, view: &dyn StateView, params: &CValue, ctx: &HandlerCtx) -> Result<(Event, CValue), BusError> {
+        let CValue::Obj(o) = params else { return Err(schema(&"the parameters are no object")) };
+        let run = text(o.get("run")).and_then(Uuid7::parse).ok_or_else(|| schema(&"run is no run ID"))?;
+        if run_of(self.0.branch()) != Some(run) {
+            let what = "a run is finalised on its own branch";
+            return Err(BusError::Precondition(PreconditionReason::False, Detail::new(what)));
+        }
+        let record = runs_at(self.0.as_ref(), view, run)?
+            .ok_or_else(|| BusError::NotFound(NotFoundReason::UnknownEntity, Detail::new("the run is not started")))?;
+        if record.outcome() != Outcome::Pending {
+            let what = format!("already_final: the run is {}", record.outcome().as_str());
+            return Err(BusError::Precondition(PreconditionReason::InvalidTransition, Detail::new(&what)));
+        }
+        if *record.principal() != ctx.principal().reference() {
+            return Err(BusError::Policy(PolicyReason::NotJobOwner, Detail::new("the run is another principal's")));
+        }
+        Ok((Event::new(EventType::new(RUN_FINISHED)?, params.clone()), params.clone()))
+    }
+}
+
+impl Handler for Finalise {
+    fn run(&self, view: &dyn StateView, p: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        self.answer(view, p.value(), ctx).map(|(e, _)| vec![e]).map_err(HandlerError::Refused)
+    }
+
+    fn run_with_result(
+        &self,
+        view: &dyn StateView,
+        p: &ValidParams,
+        ctx: &HandlerCtx,
+    ) -> Result<(Vec<Event>, Option<CValue>), HandlerError> {
+        self.answer(view, p.value(), ctx).map(|(e, r)| (vec![e], Some(r))).map_err(HandlerError::Refused)
+    }
+}
+
+/// Registers both handlers for the branch of `project`.
+pub fn register(set: &mut HandlerSet, project: &Arc<dyn RunProject>) -> Result<(), BusError> {
+    for def in command_defs().map_err(|e| invariant(&e.to_string()))? {
+        let handler: Box<dyn Handler> = match def.id.as_str() {
+            "program.run" => Box::new(Start(Arc::clone(project))),
+            _ => Box::new(Finalise(Arc::clone(project))),
+        };
+        set.register(def, handler)?;
+    }
+    Ok(())
+}

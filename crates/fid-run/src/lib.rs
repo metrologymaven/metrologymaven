@@ -18,10 +18,14 @@
 //!   returns `Stop(not_retargetable)` before a step marked `retargetable: false` when any
 //!   bound input differs from its recorded default.
 //!
-//! No command is declared here: `program.run@1` and `program.run_batch@1` (`AUTO.RUN.EXEC`,
-//! `AUTO.RUN.BATCH`) call this library. Nothing here panics, uses floating point in a
+//! - [`exec::cmd`]: [`execute_run`], the run from its opened target to its written outcome.
+//! - [`bus`]: `program.run@1` and `project.finalise_run@1`, the first and last entry of a run's
+//!   branch; the process that runs a program (`fid-compose`) issues them around [`execute_run`].
+//!
+//! Nothing here panics, uses floating point in a
 //! decision, or converts a unit.
 
+pub mod bus;
 pub mod exec;
 pub mod ledger;
 pub mod prepare;
@@ -33,6 +37,7 @@ pub use exec::branch::{
     finalise, open_run_target, step_allowed, ExecError, FinalOutcome, RunBus, RunTarget, SetupCause, SetupStage,
     CREATE_BRANCH_COMMAND, CREATE_RUN_COMMAND, FINALISE_RUN_COMMAND,
 };
+pub use exec::cmd::{execute_run, Progress, RunCtx, RunHost, RunOutcome, MOTION_UNAVAILABLE, OPERATOR_UNAVAILABLE};
 pub use exec::retarget::{
     GateDecision, NotRetargetable, RetargetGuard, StepGate, StepInfo, StepKey, StepResult, NOT_RETARGETABLE,
 };

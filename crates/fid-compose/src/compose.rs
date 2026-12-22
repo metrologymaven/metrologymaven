@@ -65,6 +65,7 @@ use fid_project::{
     VISIBILITY_SET,
 };
 use fid_project_cmd::tree::TreeState;
+use fid_project_cmd::SharedSource;
 use fid_registry::manifest::ManifestInForce;
 use fid_registry::{Catalogue, CommandDef, PredContext, Undo};
 use fid_store::{OpenMode, ProjectLocation, Store};
@@ -106,6 +107,8 @@ const PROJECT_OPERATIONS: &[&str] = &[
     "program.register@1",
     "program.release@1",
     "program.unregister@1",
+    "RunFinished",
+    "RunStarted",
     "script.adopt_version@1",
     "script.deprecate@1",
     "script.open_draft@1",
@@ -457,12 +460,13 @@ impl Composition {
     /// `branches` is the branch table of the project; a bus that commits nothing needs none.
     fn bus(
         &self,
+        branch: &str,
         handlers: HandlerSet,
         journal: Arc<dyn RecordJournal>,
         branches: Option<Arc<BranchHook>>,
         activity: PathBuf,
     ) -> Result<Bus, BusError> {
-        let branch = BranchName::parse(WORKING_BRANCH).map_err(|e| invariant(&format!("working branch: {e:?}")))?;
+        let branch = BranchName::parse(branch).map_err(|e| invariant(&format!("working branch: {e:?}")))?;
         // Recording is never switched on by this composition, so the Activity Log writes
         // nothing and its folder is never created.
         let activity = Arc::new(ActivityLog::new(activity, ActivityLogConfig::default(), self.manifests));
@@ -491,7 +495,7 @@ impl Composition {
     /// no-project stubs, a Record Journal that refuses every append, no upgrade journal.
     pub fn no_project_bus(&self) -> Result<Arc<LocalBus>, BusError> {
         let activity = std::env::temp_dir().join("fid-no-project-activity");
-        let bus = self.bus(self.free_handlers()?, Arc::new(NoProjectJournal), None, activity)?;
+        let bus = self.bus(WORKING_BRANCH, self.free_handlers()?, Arc::new(NoProjectJournal), None, activity)?;
         Ok(Arc::new(LocalBus::new(bus, Arc::new(NoProjectParts), None)))
     }
 
@@ -517,7 +521,6 @@ impl Composition {
             Inner::ReadOnly { .. } => None,
         };
         let identified = folded.identified;
-        let reads_only = matches!(project.inner, Inner::ReadOnly { .. });
         let mut base = GeometryState::new(namespace);
         if let Some(load) = &self.geometry_loader {
             load(namespace, &mut base)?;
@@ -530,35 +533,72 @@ impl Composition {
         let base = Arc::new(base);
         let scan_host = crate::scan::Host::new(namespace, inputs, Arc::clone(&base), Arc::clone(&scan))?;
         let held = folded.held(namespace, Arc::clone(&base))?;
-        let (record, upgrades, guard): (Arc<dyn RecordJournal>, Option<UpgradeJournal>, ProjectHold) =
-            match project.inner {
-                Inner::Writable { journal, .. } => {
-                    let ctx = UpgradeContext {
-                        stream: RECORD_STREAM.to_string(),
-                        branch: WORKING_BRANCH.to_string(),
-                        manifests: self.manifests,
-                    };
-                    let upgrades =
-                        UpgradeJournal::new(JournalId::fresh()?, Box::new(UpgradeAppend(Arc::clone(&journal))), ctx);
-                    let record: Arc<dyn RecordJournal> = journal.clone();
-                    (record, Some(upgrades), ProjectHold::Writable(journal))
-                }
-                Inner::ReadOnly { store } => {
-                    let record: Arc<dyn RecordJournal> = Arc::new(ReadOnlyJournal(Arc::clone(&store)));
-                    (record, None, ProjectHold::ReadOnly(store))
-                }
+        let (record, journal, guard): (Arc<dyn RecordJournal>, _, ProjectHold) = match project.inner {
+            Inner::Writable { journal, .. } => {
+                (journal.clone(), Some((JournalId::fresh()?, Arc::clone(&journal))), ProjectHold::Writable(journal))
+            }
+            Inner::ReadOnly { store } => {
+                (Arc::new(ReadOnlyJournal(Arc::clone(&store))), None, ProjectHold::ReadOnly(store))
+            }
+        };
+        let open = Arc::new(OpenProject {
+            store: scan,
+            record,
+            journal,
+            table,
+            history,
+            namespace,
+            identified,
+            base,
+            scan: Arc::new(scan_host),
+            root,
+            ids: Arc::new(Mutex::new(SystemSource)),
+            working: OnceLock::new(),
+        });
+        let (bus, state) = self.branch_bus(&open, WORKING_BRANCH, held, at, GENESIS_PREV)?;
+        // Set once, here: the cell is new.
+        let _ = open.working.set(state);
+        let guard = ProjectGuard { bus: Some(Arc::clone(&bus)), open: Some(open), hold: Some(guard) };
+        Ok(ComposedProject { bus, guard })
+    }
+
+    /// The bus of branch `branch` of an open project, whose state is `held` at head `at`. While
+    /// the branch has no entry of its own its head is `unborn`, the state it was created at. Every
+    /// bus of one project shares its journal, its branch table and its upgrade journal's identity,
+    /// so a port keeps its grant between them (REQ-CORE.BUS.PORT-015).
+    fn branch_bus(
+        &self,
+        open: &Arc<OpenProject>,
+        branch: &str,
+        held: Held,
+        at: Digest,
+        unborn: Digest,
+    ) -> Result<(Arc<LocalBus>, Arc<ProjectState>), BusError> {
+        let upgrades = open.journal.as_ref().map(|(id, journal)| {
+            let ctx = UpgradeContext {
+                stream: RECORD_STREAM.to_string(),
+                branch: branch.to_string(),
+                manifests: self.manifests,
             };
+            UpgradeJournal::new(id.clone(), Box::new(UpgradeAppend(Arc::clone(journal))), ctx)
+        });
         let state = Arc::new(ProjectState {
             cell: Mutex::new(Cell { held, pending: 0, at }),
-            journal: Arc::clone(&record),
-            branch: WORKING_BRANCH.to_string(),
-            past: Some(Past { store: scan, namespace, identified, base }),
-            reads_only,
+            journal: Arc::clone(&open.record),
+            branch: branch.to_string(),
+            unborn,
+            past: Some(Past {
+                store: Arc::clone(&open.store),
+                namespace: open.namespace,
+                identified: open.identified,
+                base: Arc::clone(&open.base),
+            }),
+            reads_only: open.journal.is_none(),
         });
         let parts = ProjectParts {
-            namespace,
+            namespace: open.namespace,
             revisions: Some(state.clone()),
-            scan: Some(Arc::new(scan_host)),
+            scan: Some(Arc::clone(&open.scan)),
             geometry: state.clone(),
             tree: Some({
                 let source = Arc::clone(&state);
@@ -573,27 +613,91 @@ impl Composition {
                     Ok(Arc::clone(&cell.held.tree))
                 })
             }),
-            ids: Arc::new(Mutex::new(SystemSource)),
-            branch: WORKING_BRANCH.to_string(),
-            branches: Arc::clone(&history) as Arc<dyn BranchSource>,
-            diffs: Arc::clone(&history) as Arc<dyn DiffSource>,
-            history: Arc::clone(&history) as Arc<dyn HistorySource>,
-            entries: Arc::clone(&history) as Arc<dyn fid_inbox::EntrySource>,
-            undo: Arc::clone(&history) as Arc<dyn UndoSource>,
-            free: FreeParts { project_root: Some(Arc::new(root.clone())), ..self.free.clone() },
+            ids: Arc::clone(&open.ids),
+            branch: branch.to_string(),
+            branches: Arc::clone(&open.history) as Arc<dyn BranchSource>,
+            diffs: Arc::clone(&open.history) as Arc<dyn DiffSource>,
+            history: Arc::clone(&open.history) as Arc<dyn HistorySource>,
+            entries: Arc::clone(&open.history) as Arc<dyn fid_inbox::EntrySource>,
+            undo: Arc::clone(&open.history) as Arc<dyn UndoSource>,
+            free: FreeParts { project_root: Some(Arc::new(open.root.clone())), ..self.free.clone() },
         };
         let handlers = self.project_handlers(&parts)?;
-        let mut bus = self.bus(handlers, record, table, root.join("tmp").join("activity"))?;
+        let activity = open.root.join("tmp").join("activity");
+        let mut bus = self.bus(branch, handlers, Arc::clone(&open.record), open.table.clone(), activity)?;
         bus.register_hook(Arc::new(StateHook {
             state: Arc::clone(&state),
             displays: self.free.displays.clone(),
             initial: Arc::clone(&self.free.viewport),
-            namespace,
+            namespace: open.namespace,
         }));
         bus.set_output_source(Arc::clone(&state) as Arc<dyn OutputSource>);
-        let parts: Arc<dyn CallParts> = state;
-        let bus = Arc::new(LocalBus::new(bus, parts, upgrades));
-        Ok(ComposedProject { bus: Arc::clone(&bus), guard: ProjectGuard { bus: Some(bus), hold: Some(guard) } })
+        let parts: Arc<dyn CallParts> = state.clone();
+        Ok((Arc::new(LocalBus::new(bus, parts, upgrades)), state))
+    }
+
+    /// The bus of `branch`, which another branch's head was forked to and which has no entry of
+    /// its own yet: the branch of a program run (`crate::runs`).
+    pub(crate) fn forked_bus(&self, open: &Arc<OpenProject>, branch: &str) -> Result<ForkedBus, BusError> {
+        let table = open.history.branches()?;
+        let from = table.head(branch).ok_or_else(|| invariant(&format!("{branch} has no fork point")))?;
+        if open.record.branch_head(branch)?.is_some() {
+            return Err(invariant(&format!("{branch} has entries already")));
+        }
+        let path = undo_tree(&open.store)?.entry_path(from).map_err(|e| undo_bus_error(&e))?;
+        let held = fold(&open.store, payloads_of(&open.store, &path)?)?.held(open.namespace, Arc::clone(&open.base))?;
+        let from = Digest(from.to_bytes());
+        let (bus, state) = self.branch_bus(open, branch, held, from, from)?;
+        Ok(ForkedBus { bus, state })
+    }
+}
+
+/// The bus of a run's branch and the state behind it.
+pub(crate) struct ForkedBus {
+    pub(crate) bus: Arc<LocalBus>,
+    state: Arc<ProjectState>,
+}
+
+impl ForkedBus {
+    /// The state at the branch's head.
+    pub(crate) fn view(&self) -> Result<Box<dyn StateView>, BusError> {
+        self.state.view()
+    }
+}
+
+/// What every bus of one open project is made from.
+pub(crate) struct OpenProject {
+    store: Arc<Store>,
+    pub(crate) record: Arc<dyn RecordJournal>,
+    /// The journal of a writable project and the identity its upgrade records go under.
+    journal: Option<(JournalId, Arc<Journal>)>,
+    table: Option<Arc<BranchHook>>,
+    history: Arc<History>,
+    namespace: Uuid,
+    identified: bool,
+    base: Arc<GeometryState>,
+    scan: Arc<crate::scan::Host>,
+    root: PathBuf,
+    ids: SharedSource,
+    /// The state of the working branch.
+    working: OnceLock<Arc<ProjectState>>,
+}
+
+impl OpenProject {
+    /// Whether the project is open for writing.
+    pub(crate) fn is_writable(&self) -> bool {
+        self.journal.is_some()
+    }
+
+    /// The state at the head of the working branch.
+    pub(crate) fn view(&self) -> Result<Box<dyn StateView>, BusError> {
+        self.working.get().ok_or_else(|| invariant("the project has no working branch state"))?.view()
+    }
+
+    /// What the program commands of `branch` read of the project.
+    pub(crate) fn programs(&self, free: &FreeParts, branch: &str) -> crate::programs::Host {
+        let history = || Arc::clone(&self.history);
+        crate::programs::Host::over(history(), history(), history(), free, Arc::clone(&self.ids), branch)
     }
 }
 
@@ -700,6 +804,7 @@ impl ProjectHold {
 /// project, its write lock, once no port is attached to the bus any more (REQ-013).
 pub struct ProjectGuard {
     bus: Option<Arc<LocalBus>>,
+    open: Option<Arc<OpenProject>>,
     hold: Option<ProjectHold>,
 }
 
@@ -721,6 +826,9 @@ impl ProjectGuard {
     pub(crate) fn current_bus(&self) -> Option<Arc<LocalBus>> {
         self.bus.clone()
     }
+    pub(crate) fn open(&self) -> Option<Arc<OpenProject>> {
+        self.open.clone()
+    }
     /// Whether the project is open with the write lock.
     pub fn is_writable(&self) -> bool {
         matches!(self.hold, Some(ProjectHold::Writable(_)))
@@ -729,8 +837,9 @@ impl ProjectGuard {
 
 impl Drop for ProjectGuard {
     fn drop(&mut self) {
-        // The bus first (it holds the journal), then the project.
+        // The bus and its parts first (they hold the journal), then the project.
         self.bus = None;
+        self.open = None;
         self.hold = None;
     }
 }
@@ -1188,6 +1297,8 @@ struct ProjectState {
     cell: Mutex<Cell>,
     journal: Arc<dyn RecordJournal>,
     branch: String,
+    /// The head of the branch while it has no entry of its own.
+    unborn: Digest,
     /// Where the state at the head, or an earlier one, is read back from.
     past: Option<Past>,
     /// Set when the project is open for reading: other processes write it then, and no commit hook
@@ -1240,7 +1351,7 @@ impl ProjectState {
     /// The head of the branch, with the state in `cell` that belongs to it.
     fn current(&self, cell: &mut Cell) -> Result<Digest, BusError> {
         for _ in 0..4 {
-            let head = self.journal.branch_head(&self.branch)?.unwrap_or(GENESIS_PREV);
+            let head = self.journal.branch_head(&self.branch)?.unwrap_or(self.unborn);
             let Some(past) = self.past.as_ref().filter(|_| self.reads_only && head != cell.at) else { return Ok(head) };
             (cell.held, cell.at) = (past.now(&self.branch)?, head);
         }
@@ -1339,6 +1450,13 @@ impl GeometryHost for ProjectState {
 
 impl CallParts for ProjectState {
     fn inputs(&self, _channel: &dyn Channel) -> Result<(Box<dyn StateView>, Box<dyn PredContext>), BusError> {
+        Ok((self.view()?, Box::new(crate::programs::CallRoots)))
+    }
+}
+
+impl ProjectState {
+    /// The state at the head of the branch.
+    fn view(&self) -> Result<Box<dyn StateView>, BusError> {
         let mut cell = self.cell.lock().map_err(|_| poisoned())?;
         if cell.pending > 0 {
             return Err(BusError::Conflict(
@@ -1348,7 +1466,7 @@ impl CallParts for ProjectState {
         }
         let head = self.current(&mut cell)?;
         let view = ProjectView { held: cell.held.clone(), head };
-        Ok((Box::new(view), Box::new(crate::programs::CallRoots)))
+        Ok(Box::new(view))
     }
 }
 
@@ -1637,6 +1755,7 @@ mod tests {
         for kind in fid_program_rec::state::program_events() {
             assert!(PROJECT_OPERATIONS.contains(&kind), "{kind}");
         }
+        assert!(fid_run::bus::RUN_EVENTS.iter().all(|kind| PROJECT_OPERATIONS.contains(kind)));
     }
 
     fn state() -> ProjectState {
@@ -1655,6 +1774,7 @@ mod tests {
             }),
             journal: Arc::new(NoProjectJournal),
             branch: WORKING_BRANCH.to_string(),
+            unborn: GENESIS_PREV,
             past: None,
             reads_only: false,
         }

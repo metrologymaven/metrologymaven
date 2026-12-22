@@ -76,7 +76,8 @@ use std::fmt;
 
 /// The command that creates the run branch.
 pub const CREATE_BRANCH_COMMAND: &str = "journal.create_branch@1";
-/// The command that writes the Run entity as the run branch's first entry.
+/// The command that writes the Run entity as the run branch's first entry, on a bus that does not
+/// override [`RunBus::start_run`].
 pub const CREATE_RUN_COMMAND: &str = "project.create_run@1";
 /// The command that writes the Run entity's final outcome.
 pub const FINALISE_RUN_COMMAND: &str = "project.finalise_run@1";
@@ -100,6 +101,18 @@ pub trait RunBus {
     fn run_record(&self, branch: &str, run_id: Uuid7) -> Result<Option<RunRecord>, BusError>;
     /// Runs `inv` through the bus under `principal`, committed on exactly `branch` (trait docs).
     fn execute(&self, principal: &Principal, branch: &str, inv: &Invocation) -> Result<CommandResult, BusError>;
+
+    /// Commits the Run entity of `record`, whose branch is `branch`, as that branch's first entry
+    /// or not at all. The default sends [`CREATE_RUN_COMMAND`] with the record. The project's
+    /// bus commits `program.run@1` with the run's parameters instead (decision D-081): its
+    /// `RunStarted` event is the Run entity ([`crate::ledger`]).
+    fn start_run(&self, principal: &Principal, branch: &str, record: &RunRecord) -> Result<CommandResult, BusError> {
+        let id = CommandId::parse(CREATE_RUN_COMMAND)
+            .map_err(|_| BusError::Internal(InternalReason::InvariantViolated, Detail::new("command id")))?;
+        let mut inv = Invocation::new(id, obj([("record", record.to_value())]));
+        inv.expected_head = Some(GENESIS_PREV);
+        self.execute(principal, branch, &inv)
+    }
 }
 
 /// The step of [`open_run_target`] that failed.
@@ -299,12 +312,14 @@ impl RunTarget {
 }
 
 /// Whether a run step may issue `command` through [`RunTarget::commit`]: never a `journal.*`
-/// command (branch creation, protection, co-editing, promotion and its requests) nor one of
-/// the two Run entity writes of this module, at any major version.
+/// command (branch creation, protection, co-editing, promotion and its requests), nor a
+/// `program.*` or `script.*` command (a run neither starts another run nor changes programs), nor
+/// one of the two Run entity writes of this module, at any major version.
 pub fn step_allowed(command: &CommandId) -> bool {
     let name = command.name();
     let entity_write = [CREATE_RUN_COMMAND, FINALISE_RUN_COMMAND].iter().any(|c| c.split('@').next() == Some(name));
-    !(name.starts_with("journal.") || entity_write)
+    let managed = ["journal.", "program.", "script."].iter().any(|domain| name.starts_with(domain));
+    !(managed || entity_write)
 }
 
 fn command(id: &str) -> Result<CommandId, &'static str> {
@@ -380,11 +395,8 @@ pub fn open_run_target(bus: &dyn RunBus, plan: &RunPlan, principal: &Principal) 
     // 4. Run entity, the branch's first entry.
     let stage = SetupStage::RunEntity;
     let entity = record.clone().with_branch(name.as_str());
-    let create_run = command(CREATE_RUN_COMMAND).map_err(|w| refused(stage, Some(&name), w))?;
-    let mut inv = Invocation::new(create_run, obj([("record", entity.to_value())]));
-    inv.expected_head = Some(GENESIS_PREV);
     let result =
-        bus.execute(principal, name.as_str(), &inv).map_err(|e| setup(stage, Some(&name), SetupCause::Bus(e)))?;
+        bus.start_run(principal, name.as_str(), &entity).map_err(|e| setup(stage, Some(&name), SetupCause::Bus(e)))?;
     let run_entry = committed(result).map_err(|w| refused(stage, Some(&name), w))?;
 
     Ok(RunTarget { run_id, branch: name, fork_point, run_entity, run_entry, principal: principal.clone() })

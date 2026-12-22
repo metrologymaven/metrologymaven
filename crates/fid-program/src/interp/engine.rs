@@ -748,10 +748,10 @@ impl RunHandle {
         false
     }
 
-    /// Stops the run where a hook holds it, before the step (a host that decides a hold itself).
-    /// `false` when no hook holds it.
-    pub fn stop_held(&mut self, stop: Stop, events: &mut dyn FnMut(&RunEvent)) -> bool {
-        let Phase::Held { key, .. } = &self.phase else { return false };
+    /// Stops the run where a hook holds it or an operator step waits (a host that decides that
+    /// itself). `false`, and nothing stopped, when it is at neither.
+    pub fn stop_waiting(&mut self, stop: Stop, events: &mut dyn FnMut(&RunEvent)) -> bool {
+        let (Phase::Held { key, .. } | Phase::Waiting { key, .. }) = &self.phase else { return false };
         let key = key.clone();
         self.halt(Halt::Stop(stop), &key, events);
         true
