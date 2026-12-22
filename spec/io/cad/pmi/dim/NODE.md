@@ -88,7 +88,7 @@ Maps semantic dimensions (sizes such as diameter, radius, length, angle and thic
 - **Algorithm:** ascending entity number; table lookup; the parts go through `Characteristic::new`, whose refusal makes the dimension `unsupported` with its reason.
 - **Errors:** `limit_exceeded` (REQ-013); everything else is an `unsupported` entry.
 - **Determinism:** D0.
-- **Performance budget:** 10^5 pairs of a dimension and a face in < 1 s. A result grows with dimensions times faces and with texts that several dimensions share, so all of it is charged to `max_alloc_bytes` of the caller (REQ-013).
+- **Performance budget:** 10^5 pairs of a dimension and a face in < 1 s. A result grows with dimensions times faces and with texts that several dimensions share, so all of it, type names included, is charged to `max_alloc_bytes` of the caller (REQ-013).
 - **Crate:** `fid-io-pmi` (depends on `fid-gdt`, same layer; `fid-gdt` does not depend on it).
 
 ## Test fixtures
