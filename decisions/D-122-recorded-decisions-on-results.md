@@ -44,7 +44,8 @@ The third option: `check.record_decision@1` (W2).
 5. **Whoever records it, it counts.** Each decision names who did: a person, a script, or an assistant with the name that it gives itself ([D-072](D-072-who-counts-as-a-person.md)). An earlier draft of this decision kept what an agent records as a proposal; the owner decided otherwise.
 6. **Without a decision** the list shows `NOT_EVALUATED` with `not_decided_yet`.
 7. **The trial stays.** `check.decide_result@1` stores nothing, says so, and names the command that does.
-8. **Undo** takes a decision back like any other change; the one before counts again.
+8. **Undo** takes a decision back like any other change; the one before counts again. Recording the same decision twice adds none, but the call is a step of its own for undo.
+9. **What it rests on goes with it.** The decision, its row in the list and the decision commands of `fid-dec` name in `judged_on` each thing that the program cannot check, a sentence each. The plain output of `fid` prints them on lines of their own.
 
 ## Consequences
 

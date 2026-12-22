@@ -71,6 +71,8 @@ Keeps the catalog current. For each registered project, the indexer reads journa
 ## Open questions
 
 - 2026-12-22 (D-083, item 12): the catalog covers every project that the user registered, so no agent has these commands. The `mcp` list still has the reserved name, because `tools/scope.py` wants one for every feature leaf (CONSTITUTION C3 and C4); no such tool exists.
+- **Built beyond the requirements: the checks of a branch.** A GD&T check or a decision that is made on the branch of an agent is not indexed when it is made. The promotion of that branch into `main` brings them all in, in their order and at the position of the promotion, so a later check on `main` supersedes them. Nothing that `main` had before is read twice.
+- An undo takes nothing out of the catalog: a check that was undone stays in it as it was. This holds for imports as well.
 
 ## Children
 
