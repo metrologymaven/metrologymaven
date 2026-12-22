@@ -29,6 +29,7 @@ use fid_canon::CValue;
 use fid_kunc::model::ValidModel;
 use fid_kunc::prop::estimates::{EstimateError, Estimates};
 use fid_kunc::prop::propagate::LpuError;
+use fid_kunc::{EvidenceClass, Mark};
 use fid_registry::{CommandDef, FidSchema};
 use fid_types::Digest;
 use std::collections::BTreeMap;
@@ -170,12 +171,25 @@ struct Prepared {
     output: usize,
     estimates: Estimates,
     released: ReleaseManifest,
+    in_force: Option<InForceRow>,
 }
 
 impl Prepared {
+    /// What is doubtful, for a model with the value `y` at the estimates.
+    ///
+    /// A model whose value is not the measured one corrects it, maybe for the second time, or has nothing to do
+    /// with it. The operators do not say that: a sum corrects as soon as an input that nobody measured has a
+    /// mean other than zero. The two are compared bit for bit, so a value that is only rounded differently
+    /// counts too.
+    fn marks(&self, y: f64) -> Vec<Mark> {
+        let differs = |m: &Mark| if *m == Mark::ValueDiffers { y != self.value } else { false };
+        let known = self.inputs.marks();
+        Mark::ALL.iter().copied().filter(|m| known.contains(m) || differs(m)).collect()
+    }
+
     /// What keeps a release from resting on the number, with a reason of the propagation itself.
-    fn held_back_by(&self, own: Option<&str>) -> Vec<String> {
-        let marks = self.inputs.marks();
+    fn held_back_by(&self, y: f64, own: Option<&str>) -> Vec<String> {
+        let marks = self.marks(y);
         let marks = marks.iter().filter(|m| m.blocks_release()).map(|m| m.wire());
         marks.chain((!self.answered).then_some(NOT_ANSWERED_FOR)).chain(own).map(str::to_owned).collect()
     }
@@ -196,15 +210,45 @@ fn prepare(ctx: &PropagateCtx<'_>, result: &str) -> Result<Prepared, PropagateEr
     if unit != Some(node.unit.as_str()) {
         return Err(PropagateError::UnitDiffers { output: node.id.clone() });
     }
+    let before = ctx.declarations.in_force(&evaluated).map_err(|e| PropagateError::Inputs(e.into()))?.statement;
+    let in_force = (before.class() != EvidenceClass::Uec0).then(|| InForceRow {
+        statement_digest: before.digest().as_str().to_owned(),
+        class: before.class().wire().to_owned(),
+        method: before.method().map(|m| m.wire().to_owned()),
+        u: before.expanded().map(|e| shortest(e.value)),
+        k: before.expanded().map(|e| shortest(e.k)),
+    });
     let value = evaluated.value.map_err(PropagateError::Project)?.nearest;
     let estimates = Estimates::new(&model, &inputs.measured()).map_err(PropagateError::Estimates)?;
     let answered = ctx.bindings.answers_for(ctx.models, &characteristic, &bound.model.digest, Some(&bound.id));
     ctx.go_on()?;
-    Ok(Prepared { value, inputs, answered, model, output, estimates, released })
+    Ok(Prepared { value, inputs, answered, model, output, estimates, released, in_force })
 }
 
 fn unavailable(e: fid_kci::KernelError) -> PropagateError {
     PropagateError::Store(StoreError::KernelUnavailable { code: e.code() })
+}
+
+/// An uncertainty that a result has already.
+#[derive(FidSchema, Debug, Clone, PartialEq, Eq)]
+pub struct InForceRow {
+    #[fid(description = "SHA-256 of its statement (unc.show_statement@1).", pattern = Digest::PATTERN)]
+    pub statement_digest: String,
+    #[fid(description = "The evidence class, UEC-1 to UEC-3.")]
+    pub class: String,
+    #[fid(description = "The method, for example DECLARED.")]
+    pub method: Option<String>,
+    #[fid(rename = "U", description = "Expanded uncertainty in the unit of the result.")]
+    pub u: Option<String>,
+    #[fid(description = "Coverage factor of U.")]
+    pub k: Option<String>,
+}
+
+impl InForceRow {
+    fn to_value(&self) -> CValue {
+        let maybe = [("method", &self.method), ("U", &self.u), ("k", &self.k)];
+        CValue::Obj(object(&[("statement_digest", &self.statement_digest), ("class", &self.class)], &maybe))
+    }
 }
 
 /// One input of the model.

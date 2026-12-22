@@ -30,6 +30,8 @@ pub enum LpuError {
     OperatorFailed { code: &'static str, detail: Option<&'static str> },
     /// The combination failed, codes of [`CombError`].
     Comb(CombError),
+    /// `cancelled`: the caller ended the assessment of the nonlinearity.
+    Cancelled,
 }
 
 impl LpuError {
@@ -39,6 +41,7 @@ impl LpuError {
             LpuError::Kernel(e) => e.code(),
             LpuError::OperatorFailed { .. } => "operator_failed",
             LpuError::Comb(e) => e.code(),
+            LpuError::Cancelled => "cancelled",
         }
     }
 }
@@ -58,6 +61,7 @@ impl fmt::Display for LpuError {
             LpuError::OperatorFailed { code, detail: Some(d) } => write!(f, "{}: {code}: {d}", self.code()),
             LpuError::OperatorFailed { code, detail: None } => write!(f, "{}: {code}", self.code()),
             LpuError::Comb(e) => write!(f, "{e}"),
+            LpuError::Cancelled => f.write_str(self.code()),
         }
     }
 }

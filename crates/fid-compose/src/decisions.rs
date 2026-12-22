@@ -78,6 +78,7 @@ fn text<'a>(v: &'a CValue, path: &[&str]) -> Option<&'a str> {
 /// One stored transcription, not read further before a call asks for it.
 struct Row<'a> {
     plan: Uuid,
+    stage: Uuid,
     id: &'a str,
     characteristic: &'a str,
     body: &'a CValue,
@@ -168,7 +169,7 @@ impl<'a> Transcribed<'a> {
                 let at = out.rows.len();
                 out.by_characteristic.entry(characteristic).or_default().entry(plan).or_default().push(at);
                 out.by_id.entry(id).or_default().entry(plan).or_default().push(at);
-                out.rows.push(Row { plan, id, characteristic, body, digest, active: *stage == active });
+                out.rows.push(Row { plan, stage: *stage, id, characteristic, body, digest, active: *stage == active });
             }
         }
         Ok(out)
@@ -309,11 +310,13 @@ impl<'a> Transcribed<'a> {
             id: wide(&row.plan, row.id),
             digest: row.digest,
             part: self.part(row),
+            measurement: row.stage.to_string(),
             characteristic: self.characteristic(&wide(&row.plan, row.characteristic))?,
             value: self.number(row, &["value", "text"]).and_then(|v| v.ok_or(ResultsError::NotANumber)),
             quantity: self.quantity(row),
             limits,
             statement,
+            uncertainty_reported: text(row.body, &["as_reported", "uncertainty"]).is_some_and(|u| !u.trim().is_empty()),
             missing: Uec0Reason::UMissing,
             basis: Basis::Transcribed { status: text(row.body, &["as_reported", "status"]).map(str::to_owned) },
         })
@@ -456,6 +459,17 @@ impl Results for Transcribed<'_> {
             (Some(row), None) => self.facts(row),
             (Some(_), Some(_)) => Err(ResultsError::ResultAmbiguous),
             (None, _) if named.is_some() => Err(ResultsError::ResultAmbiguous),
+            (None, _) => Err(ResultsError::ResultNotFound),
+        }
+    }
+
+    fn result_beside(&self, characteristic: &str, other: &ResultFacts) -> Result<ResultFacts, ResultsError> {
+        let place = self.find_characteristic(characteristic)?.ok_or(ResultsError::ResultNotFound)?;
+        let rows = self.rows_at(&self.by_characteristic, place);
+        let mut same = rows.iter().filter(|r| r.stage.to_string() == other.measurement);
+        match (same.next(), same.next()) {
+            (Some(row), None) => self.facts(row),
+            (Some(_), Some(_)) => Err(ResultsError::ResultAmbiguous),
             (None, _) => Err(ResultsError::ResultNotFound),
         }
     }

@@ -14,8 +14,8 @@
 
 use super::trials::{self, Plan, MAX_THREADS};
 use super::{
-    bad, object, operators, pairs, prepare, rows, texts, Document, InputRow, OperatorRow, Prepared, PropagateCtx,
-    PropagateError,
+    bad, object, operators, pairs, prepare, rows, texts, Document, InForceRow, InputRow, OperatorRow, Prepared,
+    PropagateCtx, PropagateError,
 };
 use crate::results::{shortest, MAX_ID_BYTES};
 use fid_canon::CValue;
@@ -123,6 +123,10 @@ pub struct PropagateMcmResult {
         description = "Everything that keeps a release from resting on this uncertainty. Empty does not mean released: this command attaches nothing to the result."
     )]
     pub held_back_by: Vec<String>,
+    #[fid(
+        description = "The uncertainty that the result has now. This command does not change it; a new one would take its place."
+    )]
+    pub in_force: Option<InForceRow>,
     #[fid(description = "The inputs of the model.")]
     pub inputs: Vec<InputRow>,
     #[fid(description = "SHA-256 of what the trials are drawn from, with the estimates.", pattern = Digest::PATTERN)]
@@ -342,8 +346,9 @@ fn report(
         seed: found.seed.to_string(),
         profile: PROFILE.to_owned(),
         profile_digest: found.profile_digest.as_str().to_owned(),
-        marks: inputs.marks().iter().map(|m| m.wire().to_owned()).collect(),
-        held_back_by: prepared.held_back_by(step.not_converged().then_some(FLAG_NOT_CONVERGED)),
+        marks: prepared.marks(run.fx).iter().map(|m| m.wire().to_owned()).collect(),
+        held_back_by: prepared.held_back_by(run.fx, step.not_converged().then_some(FLAG_NOT_CONVERGED)),
+        in_force: prepared.in_force.clone(),
         inputs: rows(prepared, None)?,
         inputs_digest: found.sampling.digest().as_str().to_owned(),
         correlation_not_declared: pairs(inputs),
@@ -404,6 +409,7 @@ impl PropagateMcmResult {
             ("operators".to_owned(), CValue::Arr(self.operators.iter().map(OperatorRow::to_value).collect())),
             ("mcm_result".to_owned(), self.mcm_result.0.clone()),
         ]);
+        out.extend(self.in_force.as_ref().map(|f| ("in_force".to_owned(), f.to_value())));
         CValue::Obj(out)
     }
 }

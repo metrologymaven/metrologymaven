@@ -89,6 +89,10 @@ impl Results for Project {
             limits_differ: false,
         })
     }
+    fn result_beside(&self, characteristic: &str, _: &ResultFacts) -> Result<ResultFacts, ResultsError> {
+        self.result(characteristic)
+    }
+
     fn result(&self, _: &str) -> Result<ResultFacts, ResultsError> {
         Err(ResultsError::ResultNotFound)
     }
@@ -515,6 +519,10 @@ fn an_input_never_comes_from_another_plan() {
                 limits_differ: false,
             })
         }
+        fn result_beside(&self, characteristic: &str, _: &ResultFacts) -> Result<ResultFacts, ResultsError> {
+            self.result(characteristic)
+        }
+
         fn result(&self, _: &str) -> Result<ResultFacts, ResultsError> {
             Err(ResultsError::ResultNotFound)
         }

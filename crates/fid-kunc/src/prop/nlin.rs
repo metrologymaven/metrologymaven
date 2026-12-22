@@ -242,6 +242,9 @@ struct Prober<'k> {
     f0: Vec<f64>,
     /// Scratch, one per value slot.
     v: Vec<f64>,
+    /// Whether the caller wants no more probes.
+    stop: &'k dyn Fn() -> bool,
+    stopped: bool,
 }
 
 /// A probe at which the model has no finite value.
@@ -250,6 +253,10 @@ struct Failed;
 impl Prober<'_> {
     /// The model with every input `i` that `to` gives moved to that value.
     fn probe(&mut self, to: impl Iterator<Item = (usize, f64)>) -> Result<Probe, Failed> {
+        self.stopped = self.stopped || (self.stop)();
+        if self.stopped {
+            return Err(Failed);
+        }
         self.v[..self.x.len()].copy_from_slice(&self.x);
         let mut steps = Vec::new();
         for (i, value) in to {
@@ -545,6 +552,17 @@ pub fn assess_nonlinearity(
     engine: &Engine<'_>,
     lpu: &LpuResult,
 ) -> Result<Vec<NlinOutcome>, LpuError> {
+    assess_nonlinearity_until(model, engine, lpu, &|| false)
+}
+
+/// [`assess_nonlinearity`], which ends with `cancelled` once `stop` says so. It is asked before each
+/// evaluation of the model; there are two for each input, and up to about 3000 for each output.
+pub fn assess_nonlinearity_until(
+    model: &ValidModel,
+    engine: &Engine<'_>,
+    lpu: &LpuResult,
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<NlinOutcome>, LpuError> {
     let m = model.model();
     let n = m.inputs().len();
     let fits = lpu.model_digest == m.digest()
@@ -563,7 +581,7 @@ pub fn assess_nonlinearity(
         u.push(input.distribution.std_uncertainty().map_err(CombError::from)?);
     }
     let v = vec![0.0; bound.slots()];
-    let mut p = Prober { f0: vec![0.0; m.outputs().len()], bound, x, u, v };
+    let mut p = Prober { f0: vec![0.0; m.outputs().len()], bound, x, u, v, stop, stopped: false };
     let mut probes = match p.probe(std::iter::empty()) {
         Ok(at_estimates) => {
             p.f0 = at_estimates.change;
@@ -609,6 +627,10 @@ pub fn assess_nonlinearity(
             }
             (Err(reason), _) => out.reason = Some(reason),
             _ => out.reason = Some(NlinReason::NotFinite),
+        }
+        // What was found without the probes that are missing says nothing.
+        if p.stopped {
+            return Err(LpuError::Cancelled);
         }
         outcomes.push(out);
     }

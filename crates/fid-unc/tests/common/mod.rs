@@ -198,6 +198,10 @@ impl Results for Project {
         })
     }
 
+    fn result_beside(&self, characteristic: &str, _: &ResultFacts) -> Result<ResultFacts, ResultsError> {
+        self.result(characteristic)
+    }
+
     fn result(&self, id: &str) -> Result<ResultFacts, ResultsError> {
         if id != "R-1" {
             return Err(ResultsError::ResultNotFound);
@@ -207,6 +211,8 @@ impl Results for Project {
             id: id.into(),
             digest: sha256_digest(b"R-1"),
             part: String::new(),
+            measurement: String::new(),
+            uncertainty_reported: false,
             characteristic: self.characteristic("C-1")?,
             value: Ok(Si { nearest: decimal.to_f64().unwrap(), decimal }),
             quantity: Some(Quantity::Length),

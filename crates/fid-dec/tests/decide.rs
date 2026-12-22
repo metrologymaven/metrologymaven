@@ -110,6 +110,10 @@ impl Results for Project {
         })
     }
 
+    fn result_beside(&self, characteristic: &str, _: &ResultFacts) -> Result<ResultFacts, ResultsError> {
+        self.result(characteristic)
+    }
+
     fn result(&self, id: &str) -> Result<ResultFacts, ResultsError> {
         let characteristic = self.characteristic(id).map_err(|_| ResultsError::ResultNotFound)?;
         if characteristic.results.is_empty() {
@@ -125,6 +129,8 @@ impl Results for Project {
             id: id.to_owned(),
             digest: fid_types::Digest::from_bytes([0; 32]),
             part: String::new(),
+            measurement: String::new(),
+            uncertainty_reported: false,
             characteristic,
             value: mm(if id == "B-1" { "n/a" } else { "0.009" }),
             quantity: Some(Quantity::Length),
@@ -582,6 +588,10 @@ fn a_change_too_large_for_one_event_is_refused() {
             c.results = (0..60_000).map(|i| format!("{i:0>250}")).collect();
             Ok(c)
         }
+        fn result_beside(&self, characteristic: &str, _: &ResultFacts) -> Result<ResultFacts, ResultsError> {
+            self.result(characteristic)
+        }
+
         fn result(&self, _: &str) -> Result<ResultFacts, ResultsError> {
             Project.result("F-1")
         }

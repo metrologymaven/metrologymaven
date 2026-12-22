@@ -198,26 +198,59 @@ impl Drop for Project {
 impl Project {
     /// C01 and C02 in one file, C03 in another one.
     fn new(name: &str) -> Project {
+        let p = Project::empty(name);
+        p.import("one", &[("C01", "10.004"), ("C02", "10.008")]);
+        p.import("two", &[("C03", "9.999")]);
+        p
+    }
+
+    fn empty(name: &str) -> Project {
         let p = Project(temp_dir(name));
         new_project(&p.0);
         std::fs::create_dir(p.0.join("in")).unwrap();
         std::fs::write(p.0.join("in/map.json"), MAP).unwrap();
-        for (file, rows) in
-            [("one", "C01;10.004;mm;9.99;10.01\nC02;10.008;mm;9.99;10.01\n"), ("two", "C03;9.999;mm;9.99;10.01\n")]
-        {
-            let text = format!("characteristic_id;actual;unit;lsl;usl\n{rows}");
-            std::fs::write(p.0.join(format!("in/{file}.csv")), text).unwrap();
-            let source = format!("root:in/{file}.csv");
-            let params = [
-                ("source", s(&source)),
-                ("map", s("root:in/map.json")),
-                ("source_software", s("Other CMM")),
-                ("source_version", s("1")),
-                ("create_missing", CValue::Bool(true)),
-            ];
-            p.done(false, "import.results_csv@1", &params);
-        }
         p
+    }
+
+    /// Imports a file with these values, in mm, into the active stage.
+    fn import(&self, file: &str, values: &[(&str, &str)]) {
+        let rows: String = values.iter().map(|(c, v)| format!("{c};{v};mm;9.99;10.01\n")).collect();
+        let text = format!("characteristic_id;actual;unit;lsl;usl\n{rows}");
+        std::fs::write(self.0.join(format!("in/{file}.csv")), text).unwrap();
+        let source = format!("root:in/{file}.csv");
+        let params = [
+            ("source", s(&source)),
+            ("map", s("root:in/map.json")),
+            ("source_software", s("Other CMM")),
+            ("source_version", s("1")),
+            ("create_missing", CValue::Bool(true)),
+        ];
+        self.done(false, "import.results_csv@1", &params);
+    }
+
+    /// Makes something and returns its ID, the member `what` of the answer.
+    fn make(&self, command: &str, params: &[(&str, &str)], what: &str) -> String {
+        let params: Vec<_> = params.iter().map(|(k, v)| (*k, s(v))).collect();
+        text(&self.done(true, command, &params), what)
+    }
+
+    /// A new part with a revision, a plan and a run.
+    fn run(&self, part: &str) -> String {
+        let part = self.make("project.create_part@1", &[("label", part)], "part");
+        let revision = self.make("project.create_revision@1", &[("part", &part), ("label", "A")], "revision");
+        let plan = self.make("project.create_plan@1", &[("revision", &revision)], "plan");
+        self.make("project.create_run@1", &[("plan", &plan), ("revision", &revision)], "run")
+    }
+
+    /// A new stage of `run`, which is active from now on.
+    fn stage(&self, run: &str, serial: &str) {
+        let stage = self.make("project.add_stage@1", &[("run", run), ("label", serial), ("serial", serial)], "stage");
+        self.done(true, "project.set_active_stage@1", &[("stage", s(&stage))]);
+    }
+
+    /// The ID of the result of C01 in the active stage.
+    fn result(&self) -> String {
+        text(&self.done(false, "decide.evaluate_rule@1", &[("result", s("C01"))]), "result")
     }
 
     fn call_with(
@@ -436,24 +469,32 @@ fn the_value_of_another_characteristic() {
     let got = p.lpu();
     close(number(&got, "u_c"), u_c("difference"));
     assert!((number(&got, "y") + 4e-6).abs() < 1e-17, "10.004 mm - 10.008 mm");
-    assert_eq!(texts(&got, "marks"), ["value_uncertainty_unknown"]);
-    assert_eq!(texts(&got, "held_back_by"), ["value_uncertainty_unknown", "model_not_answered_for"]);
+    // The difference is not what was measured of C01.
+    assert_eq!(texts(&got, "marks"), ["value_differs", "value_uncertainty_unknown"]);
+    let held = ["value_differs", "value_uncertainty_unknown", "model_not_answered_for"];
+    assert_eq!(texts(&got, "held_back_by"), held);
 
     let silent = p.store(difference("silent", None));
     p.bound(false, &silent, &["a:value", "b:C02.value"]);
     let got = p.lpu();
     close(number(&got, "u_c"), 5e-7);
-    assert_eq!(texts(&got, "marks"), ["correlation_not_declared", "value_uncertainty_unknown"]);
+    assert_eq!(texts(&got, "marks"), ["correlation_not_declared", "value_differs", "value_uncertainty_unknown"]);
     assert_eq!(texts(&got, "correlation_not_declared"), ["a/b"]);
 
     // C03 is in another file, and nobody has said that it is for the same part.
     p.bound(false, &stated, &["a:value", "b:C03.value"]);
-    assert_eq!(texts(&p.lpu(), "marks"), ["part_unclear", "value_uncertainty_unknown"]);
+    assert_eq!(texts(&p.lpu(), "marks"), ["part_unclear", "value_differs", "value_uncertainty_unknown"]);
 
     // Its own uncertainty is an obstacle, and that of the evaluated one is not.
     let declare = |id: &str| [("char", s(id)), ("U", s("0.001")), ("unit", s("mm")), ("source", s("gauge cert 1"))];
     p.done(false, "unc.declare_uncertainty@1", &declare("C01"));
-    p.lpu();
+    // It is shown, because a new one would take its place.
+    let shown = p.lpu();
+    let shown = get(&shown, "in_force");
+    assert_eq!(
+        (text(shown, "U"), text(shown, "k"), text(shown, "method")),
+        ("1e-6".into(), "2.0".into(), "DECLARED".into())
+    );
     p.done(false, "unc.declare_uncertainty@1", &declare("C03"));
     let (code, why) = p.refused(&[("result", s("C01"))]);
     assert_eq!(code, ErrorCode::PreconditionFailed, "{why}");
@@ -475,7 +516,62 @@ fn a_one_sided_effect_gets_no_value() {
     assert!(why.contains("one_sided_distribution_mapped: b"), "{why}");
     p.bound(false, &model, &["a:value", "b:model"]);
     // Its mean of 1 um is part of what the model says.
-    assert!((number(&p.lpu(), "y") - 0.010005).abs() < 1e-17);
+    let got = p.lpu();
+    assert!((number(&got, "y") - 0.010005).abs() < 1e-17);
+    assert_eq!(texts(&got, "marks"), ["value_differs"]);
+}
+
+/// A stage is one measured part. The other value is that of the same part, whichever stage is active.
+#[test]
+fn the_other_value_is_of_the_same_part() {
+    let p = Project::empty("lpu-stages");
+    let run = p.run("P1");
+    p.stage(&run, "SN-1");
+    p.import("sn1", &[("C01", "10.004"), ("C02", "10.001")]);
+    let first = p.result();
+    p.bound(false, &p.store(difference("stated", Some(0.9))), &["a:value", "b:C02.value"]);
+    let of = |result: &str| p.done(false, LPU, &[("result", s(result))]);
+    let alone = of(&first);
+    assert!((number(&alone, "y") - 3e-6).abs() < 1e-17);
+
+    p.stage(&run, "SN-2");
+    p.import("sn2", &[("C01", "10.007"), ("C02", "9.992")]);
+    assert_eq!(of(&first), alone, "10.004 mm - 10.001 mm, and not - 9.992 mm");
+    assert!((number(&of("C01"), "y") - 15e-6).abs() < 1e-17);
+
+    // A part without the other value has no number, and what is missing is said.
+    p.stage(&run, "SN-3");
+    p.import("sn3", &[("C01", "10.002")]);
+    let (code, why) = p.refused(&[("result", s("C01"))]);
+    assert_eq!(code, ErrorCode::PreconditionFailed, "{why}");
+    assert!(why.contains("result_not_found") && why.contains("has none of it"), "{why}");
+
+    // Nor does it matter that the active stage is of another plan.
+    p.stage(&p.run("P2"), "SN-1");
+    p.import("other", &[("C01", "10.000"), ("C02", "9.991")]);
+    assert_eq!(of(&first), alone);
+}
+
+/// D-089 rule 1: a sum corrects the value as well, once an input that nobody measured has a mean. People answer
+/// for model and map here, so nothing else holds it back.
+#[test]
+fn a_model_whose_value_is_not_the_measured_one_is_held_back() {
+    let p = Project::new("lpu-differs");
+    let terms = [
+        (1.0, input("indication", "length", normal(0.0, 4e-7, M))),
+        (-1.15e-7, input("temperature", "temperature", normal(2.0, 0.3, K))),
+    ];
+    let model = p.store(budget("corrects", "C01", &terms, None));
+    p.bound(true, &model, &["indication:value", "temperature:model"]);
+    p.done(true, "unc.adopt_model@1", &[("model", s(&model))]);
+    let got = p.lpu();
+    assert!((number(&got, "y") - (0.010004 - 2.3e-7)).abs() < 1e-15);
+    assert_eq!(texts(&got, "held_back_by"), ["value_differs"]);
+    // Nor does it use the value at all.
+    p.bound(true, &model, &["indication:model", "temperature:model"]);
+    let got = p.lpu();
+    assert!((number(&got, "y") + 2.3e-7).abs() < 1e-20);
+    assert_eq!(texts(&got, "held_back_by"), ["value_differs"]);
 }
 
 /// Rules 1 and 6: a model with the shipped thermal operator is made for one length and corrects the value.
@@ -530,7 +626,7 @@ fn a_model_with_the_thermal_operator_is_held_back() {
     let model = p.store(parts);
     p.bound(false, &model, &["indication:value", "alpha:model", "t:model"]);
     let got = p.lpu();
-    assert_eq!(texts(&got, "marks"), ["corrections_unknown", "operator_size_fixed"]);
+    assert_eq!(texts(&got, "marks"), ["corrections_unknown", "operator_size_fixed", "value_differs"]);
     let [note] = rows(&got, "operators") else { panic!("{got:?}") };
     assert_eq!((text(note, "operator"), text(note, "size")), ("thermal".into(), "length=0.01".into()));
     // By hand: 2 K above 20 degrees make 10 mm of steel 0.23 um longer, which the model takes off.

@@ -66,8 +66,9 @@ impl Operator {
     pub const fn traits(self) -> Traits {
         match self {
             // Its factors are part of the model and say nothing about a size or a correction. What it adds to
-            // the value are the results of other operators and inputs, and these have entries or sources of
-            // their own.
+            // the value are the results of other operators, which have entries of their own, and inputs. An
+            // input with a mean that nobody measured corrects the value. That is seen at the value of the
+            // whole model and not here (`fid_kunc::Mark::ValueDiffers`).
             Operator::Linear => Traits { holds_size: false, corrects_value: false },
             // The deviation of the tip radius has the expectation zero. It adds uncertainty and no correction.
             Operator::StylusRadius => Traits { holds_size: false, corrects_value: false },

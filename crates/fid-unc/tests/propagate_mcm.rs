@@ -149,6 +149,30 @@ fn a_cancelled_run_keeps_nothing() {
     }
 }
 
+/// The probes of the nonlinearity can take long for a large model, so each asks.
+#[test]
+fn a_cancelled_linear_propagation_stops_between_the_probes() {
+    let result = ("result", CValue::Str("R-1".into()));
+    let mut w = sum();
+    let asked = std::rc::Rc::new(Cell::new(0));
+    let count = asked.clone();
+    w.cancelled = Box::new(move || {
+        count.set(count.get() + 1);
+        false
+    });
+    w.call(PROPAGATE_LPU, std::slice::from_ref(&result)).unwrap();
+    let all = asked.get();
+    assert!(all > 1000, "{all}");
+    for stop in [1, 4, 5, 100, all - 1, all] {
+        let asked = Cell::new(0);
+        w.cancelled = Box::new(move || {
+            asked.set(asked.get() + 1);
+            asked.get() >= stop
+        });
+        assert_eq!(w.call(PROPAGATE_LPU, std::slice::from_ref(&result)).unwrap_err(), PropagateError::Cancelled);
+    }
+}
+
 #[test]
 fn parameters_are_checked() {
     let w = sum();

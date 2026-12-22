@@ -11,7 +11,7 @@
 //!   compares with.
 //! - `marks` are those of D-089, and `held_back_by` is all that keeps a release from resting on it.
 //! - `y` is the output of the model and `value` the measured value. They differ if the model corrects the
-//!   value or does not use it.
+//!   value or does not use it, and then the mark `value_differs` holds back a release.
 //!
 //! The coverage factor is 2 (`lpu-profile@1` with a fixed `k`). A `k` from effective degrees of freedom needs
 //! those of the type A inputs, which `uncertainty-model/v1` cannot declare.
@@ -19,15 +19,15 @@
 //! Numbers are the shortest decimals that read back as the same binary64; `lpu_result` has the bits.
 
 use super::{
-    object, operators, pairs, prepare, rows, texts, unavailable, Document, InputRow, OperatorRow, Prepared,
+    object, operators, pairs, prepare, rows, texts, unavailable, Document, InForceRow, InputRow, OperatorRow, Prepared,
     PropagateCtx, PropagateError,
 };
 use crate::results::{shortest, MAX_ID_BYTES};
 use fid_canon::CValue;
 use fid_kunc::contrib::operators::tangents;
 use fid_kunc::prop::lpu::comb::{Dof, LpuProfile, LpuResult, PROFILE_VERSION};
-use fid_kunc::prop::nlin::{assess_nonlinearity, NlinOutcome};
-use fid_kunc::prop::propagate::{propagate_lpu_at, Engine};
+use fid_kunc::prop::nlin::{assess_nonlinearity_until, NlinOutcome};
+use fid_kunc::prop::propagate::{propagate_lpu_at, Engine, LpuError};
 use fid_registry::{fid_command, fid_commands, CommandDef, FidSchema};
 use fid_types::Digest;
 use std::collections::BTreeMap;
@@ -91,6 +91,10 @@ pub struct PropagateLpuResult {
         description = "Everything that keeps a release from resting on this uncertainty. Empty does not mean released: this command attaches nothing to the result."
     )]
     pub held_back_by: Vec<String>,
+    #[fid(
+        description = "The uncertainty that the result has now. This command does not change it; a new one would take its place."
+    )]
+    pub in_force: Option<InForceRow>,
     #[fid(description = "The inputs of the model.")]
     pub inputs: Vec<InputRow>,
     #[fid(
@@ -153,7 +157,11 @@ pub fn propagate_lpu(
             let lpu = propagate_lpu_at(model, &engine, &prepared.estimates, &[], &LpuProfile::DEFAULT)
                 .map_err(PropagateError::Engine)?;
             ctx.go_on()?;
-            let linear = assess_nonlinearity(model, &engine, &lpu).map_err(PropagateError::Engine)?;
+            let linear = assess_nonlinearity_until(model, &engine, &lpu, ctx.cancelled);
+            let linear = linear.map_err(|e| match e {
+                LpuError::Cancelled => PropagateError::Cancelled,
+                e => PropagateError::Engine(e),
+            })?;
             ctx.go_on()?;
             Ok((lpu, linear))
         };
@@ -177,7 +185,7 @@ fn report(prepared: &Prepared, lpu: &LpuResult, linear: &NlinOutcome) -> Result<
     let document = fid_canon::parse(&bytes).map_err(|_| PropagateError::Internal("the result cannot be read back"))?;
     let inputs = &prepared.inputs;
     let reportable = linear.lpu_reportable();
-    let held_back_by = prepared.held_back_by((!reportable).then_some(NOT_REPORTABLE));
+    let held_back_by = prepared.held_back_by(out.y, (!reportable).then_some(NOT_REPORTABLE));
     let flags = [
         ("cancelled", out.cancelled),
         ("dof_floor", out.dof_floor),
@@ -203,8 +211,9 @@ fn report(prepared: &Prepared, lpu: &LpuResult, linear: &NlinOutcome) -> Result<
         linearity_ratio: linear.ratio.map(shortest),
         linearity_reason: linear.reason.map(|r| r.code().to_owned()),
         flags: flags.into_iter().filter(|(_, on)| *on).map(|(flag, _)| flag.to_owned()).collect(),
-        marks: inputs.marks().iter().map(|m| m.wire().to_owned()).collect(),
+        marks: prepared.marks(out.y).iter().map(|m| m.wire().to_owned()).collect(),
         held_back_by,
+        in_force: prepared.in_force.clone(),
         inputs: rows(prepared, Some(&out.sensitivities))?,
         correlation_not_declared: pairs(inputs),
         operators: operators(inputs),
@@ -255,6 +264,7 @@ impl PropagateLpuResult {
             ("operators".to_owned(), CValue::Arr(self.operators.iter().map(OperatorRow::to_value).collect())),
             ("lpu_result".to_owned(), self.lpu_result.0.clone()),
         ]);
+        out.extend(self.in_force.as_ref().map(|f| ("in_force".to_owned(), f.to_value())));
         CValue::Obj(out)
     }
 }

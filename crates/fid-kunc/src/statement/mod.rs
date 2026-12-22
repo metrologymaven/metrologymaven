@@ -231,6 +231,9 @@ wire_enum! {
         PartUnclear => "part_unclear",
         /// A moved distribution has values below zero, which its quantity cannot have (rule 5).
         ReachesBelowZero => "reaches_below_zero",
+        /// The value of the model at the estimates is not the measured one: it corrects the value or does not
+        /// use it (rule 1).
+        ValueDiffers => "value_differs",
         /// The value of another characteristic has no known uncertainty (rule 3).
         ValueUncertaintyUnknown => "value_uncertainty_unknown",
     }

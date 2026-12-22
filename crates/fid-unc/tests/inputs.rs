@@ -45,6 +45,10 @@ impl Results for Project {
         })
     }
 
+    fn result_beside(&self, characteristic: &str, _: &ResultFacts) -> Result<ResultFacts, ResultsError> {
+        self.result(characteristic)
+    }
+
     fn result(&self, id: &str) -> Result<ResultFacts, ResultsError> {
         let (characteristic, value, statement) = match id {
             "DIM-1" => return Err(ResultsError::ResultAmbiguous),
@@ -52,7 +56,7 @@ impl Results for Project {
             "r2" => ("DIM-1", 0.0252, Some("uec2_lpu.json")),
             "C-2" => (id, 0.002, None),
             "C-3" => (id, 0.003, None),
-            "C-5" | "C-6" => (id, 0.005, None),
+            "C-5" | "C-6" | "C-7" => (id, 0.005, None),
             "C-4" => (id, 0.004, Some("uec1_declared.json")),
             "A-1" | "B-1" => (id, 0.1, None),
             _ => return Err(ResultsError::ResultNotFound),
@@ -61,6 +65,8 @@ impl Results for Project {
         Ok(ResultFacts {
             id: format!("result of {id}"),
             digest: fid_types::Digest::from_bytes([value.to_bits() as u8; 32]),
+            measurement: String::new(),
+            uncertainty_reported: id == "C-7",
             part: if id == "C-5" { "file-2/" } else { "file-1/" }.into(),
             characteristic: self.characteristic(characteristic)?,
             value: if id == "B-1" { Err(ResultsError::NotANumber) } else { Ok(si) },
@@ -139,6 +145,7 @@ fn the_own_characteristic_is_the_result_of_the_call() {
 fn what_is_refused_and_what_is_marked() {
     let code = |own: &[(&str, &str)]| get("r1", own).unwrap_err().code();
     assert_eq!(code(&[("form", "C-4.value")]), "value_uncertainty_unresolved");
+    assert_eq!(code(&[("form", "C-7.value")]), "value_uncertainty_unresolved", "its file reports one");
     assert_eq!(code(&[("probe_r", "C-2.value"), ("form", "C-2.value")]), "value_used_twice");
     assert_eq!(code(&[("probe_r", "value"), ("form", "DIM-1.value")]), "value_used_twice");
     assert_eq!(code(&[("form", "A-1.value")]), "unit_differs");

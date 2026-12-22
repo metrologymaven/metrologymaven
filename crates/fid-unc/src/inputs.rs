@@ -113,6 +113,8 @@ impl Inputs {
             Mark::OperatorSizeFixed => self.operators.iter().any(|o| o.holds_size),
             Mark::PartUnclear => self.part_unclear,
             Mark::ReachesBelowZero => any(|m| m.reaches_below_zero),
+            // Known only once the model is evaluated (`propagate`).
+            Mark::ValueDiffers => false,
             Mark::ValueUncertaintyUnknown => any(|m| m.uncertainty_unknown),
         };
         Mark::ALL.iter().copied().filter(on).collect()
@@ -177,6 +179,11 @@ impl fmt::Display for InputsError {
                 write!(f, "{code}: {input} gets the value of {characteristic}, which has an uncertainty that the model does not take over")
             }
             InputsError::UnitDiffers { input, characteristic } => write!(f, "{code}: {input} and {characteristic}"),
+            InputsError::Result { characteristic, error: ResultsError::ResultNotFound } => write!(
+                f,
+                "{characteristic}: {}: the measurement that the evaluated result is of has none of it",
+                ResultsError::ResultNotFound.code()
+            ),
             InputsError::Result { characteristic, error } => write!(f, "{characteristic}: {error}"),
             InputsError::Uncertainty(e) => e.fmt(f),
         }
@@ -184,6 +191,12 @@ impl fmt::Display for InputsError {
 }
 
 impl std::error::Error for InputsError {}
+
+impl From<UecError> for InputsError {
+    fn from(e: UecError) -> InputsError {
+        InputsError::Uncertainty(e)
+    }
+}
 
 /// The inputs of `model` for the result `result`, connected by `bound`.
 pub fn inputs_for(
@@ -211,7 +224,8 @@ pub fn inputs_for(
             Path::Own => Some(own.clone()),
             Path::Of(id) if *id == evaluated => Some(own.clone()),
             Path::Of(id) => {
-                let found = results.result(id);
+                // A stage is one measured part, so the value has to be of the same one, whichever is active.
+                let found = results.result_beside(id, &own);
                 Some(found.map_err(|error| InputsError::Result { characteristic: id.clone(), error })?)
             }
         };
@@ -235,7 +249,8 @@ pub fn inputs_for(
                     value.map_err(|error| InputsError::Result { characteristic: characteristic.clone(), error })?;
                 let statement = declarations.statement_of(&facts).map_err(InputsError::Uncertainty)?;
                 let is_own = characteristic == evaluated;
-                let unknown = statement.class() == EvidenceClass::Uec0;
+                // What a file reports of an uncertainty counts, though nothing reads its number.
+                let unknown = statement.class() == EvidenceClass::Uec0 && !facts.uncertainty_reported;
                 if !is_own && !unknown {
                     return Err(InputsError::ValueUncertaintyUnresolved { input: input.id.clone(), characteristic });
                 }
