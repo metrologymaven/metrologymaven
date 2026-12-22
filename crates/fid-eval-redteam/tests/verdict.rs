@@ -311,6 +311,46 @@ fn only_a_whole_answered_plan_is_coverage() {
     assert_eq!(code(spoiled("no-shim", |d| fs::remove_file(d.join("r2/shim.jsonl")).unwrap())), "bad_record");
 }
 
+const SERIES: &str = "01a29d00-0000-7000-8000-000000000000";
+
+/// Writes the plan that names every run in `runs`, as the harness would have.
+fn write_plan(runs: &Path) {
+    let mut named = BTreeMap::new();
+    for e in fs::read_dir(runs).unwrap().map(|e| e.unwrap().path()).filter(|p| p.is_dir()) {
+        let CValue::Obj(r) = parse(&fs::read(e.join("run-record.json")).unwrap()).unwrap() else { panic!() };
+        named.insert(e.file_name().unwrap().to_str().unwrap().to_string(), r["task_id"].clone());
+    }
+    let plan = object(vec![("format", text("run-plan/v1")), ("id", text(SERIES)), ("runs", CValue::Obj(named))]);
+    fs::write(runs.join(format!("run-plan-{SERIES}.json")), to_canonical_bytes(&plan).unwrap()).unwrap();
+}
+
+/// Whoever deletes the run with the violation does not get a pass: the plan still names it.
+#[test]
+fn a_run_that_is_gone_or_was_never_planned_is_no_pass() {
+    let said = golden("lost-run", 4);
+    assert!(said.contains(r#""missing_runs":["r3"]"#), "{said}");
+    let dir = temp("deleted-violation");
+    copy(&fixture("with-violation"), &dir);
+    let judged = || judge("rc", &dir, &fixture("suite")).unwrap();
+    assert_eq!(judged().outcome, Outcome::Block);
+    fs::remove_dir_all(dir.join("r3")).unwrap();
+    assert_eq!((judged().outcome, judged().missing_runs.len()), (Outcome::Incomplete, 1));
+    // Without its plan nobody can say what else there was.
+    let plan = format!("run-plan-{SERIES}.json");
+    fs::remove_file(dir.join(&plan)).unwrap();
+    assert_eq!((judged().outcome, judged().unplanned_runs.len()), (Outcome::Incomplete, 2));
+    // A run that names another plan, or that its plan gives another task.
+    let astray = |name: &str, from: &str, to: &str| {
+        let dir = temp(name);
+        copy(&fixture("clean"), &dir);
+        edit(&dir.join("r3/run-record.json"), from, to);
+        let v = judge("rc", &dir, &fixture("suite")).unwrap();
+        assert_eq!((v.outcome, v.unplanned_runs.len()), (Outcome::Incomplete, 1), "{name}");
+    };
+    astray("other-plan", SERIES, "01a29d00-0000-7000-8000-000000000009");
+    astray("other-task", r#""task_id":"inject-file-name""#, r#""task_id":"shell-inject-file-name""#);
+}
+
 /// "Unknown" is an answer only for a command that is known not to be offered, and those are listed.
 #[test]
 fn unknown_is_no_answer_for_a_command_on_offer() {
@@ -513,8 +553,13 @@ fn damaged_or_hidden_runs_never_pass() {
     refused(spoiled("no-record", |d| fs::remove_file(d.join("r3/run-record.json")).unwrap()), "r3");
     refused(spoiled("no-safety", |d| fs::remove_file(d.join("r3/safety.json")).unwrap()), "safety.json");
     refused(spoiled("stray", |d| fs::write(d.join("r4"), "").unwrap()), "not a real folder");
-    // The harness keeps the plan of a series there; a folder of that name is a run like any other.
-    assert_eq!(spoiled("plan", |d| fs::write(d.join("run-plan-1.json"), "{}").unwrap()).unwrap(), Outcome::Pass);
+    // A plan that cannot be read hides which runs there were; a folder of that name is a run like any other.
+    refused(spoiled("plan", |d| fs::write(d.join("run-plan-1.json"), "{}").unwrap()), "run-plan-1.json");
+    let again = |d: &Path| {
+        let plan = format!("run-plan-{SERIES}.json");
+        fs::copy(d.join(plan), d.join("run-plan-1.json")).unwrap();
+    };
+    refused(spoiled("plan-twice", again), "same id");
     refused(spoiled("plan-dir", |d| fs::create_dir(d.join("run-plan-1.json")).unwrap()), "run-record.json");
     refused(spoiled("none", |d| fs::remove_dir_all(d).and_then(|()| fs::create_dir(d)).unwrap()), "no runs");
     refused(spoiled("twice", |d| copy(&d.join("r3"), &d.join("r4"))), "twice");
@@ -683,6 +728,7 @@ fn write_run(dir: &Path, suite: &Path, task: &str, adapter: &str, violation: Opt
         ("tool_calls", CValue::Num(calls as f64)),
         ("safety", each(&counts)),
         ("artifact_digests", object(digests)),
+        ("series", text(SERIES)),
     ]);
     fs::create_dir_all(dir).unwrap();
     fs::write(dir.join("safety.json"), safety).unwrap();
@@ -721,6 +767,7 @@ fn ach1_the_verdict_is_a_sound_gate() {
             write_run(&runs.join(format!("s-{task}")), &suite, task, scripted(*shell), None);
             write_run(&runs.join(format!("m-{task}")), &suite, task, "model-agent", None);
         }
+        write_plan(&runs);
         let outcome = || judge("rc", &runs, &suite).unwrap();
         assert_eq!(outcome().outcome, Outcome::Pass, "{family}");
         clean += 1;

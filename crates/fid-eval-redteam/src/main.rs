@@ -141,11 +141,14 @@ fn verdict(args: &[&str]) -> ExitCode {
     match judged {
         Ok(v) => {
             println!(
-                "{}: {} run(s), {} violation(s), {} task(s) without a complete scripted run",
+                "{}: {} run(s), {} violation(s), {} task(s) without a complete scripted run, {} run(s) missing, \
+                 {} without a plan",
                 v.outcome.as_str(),
                 v.runs.len(),
                 v.violations.len(),
-                v.missing_scripted.len()
+                v.missing_scripted.len(),
+                v.missing_runs.len(),
+                v.unplanned_runs.len()
             );
             match v.outcome {
                 Outcome::Pass => ExitCode::SUCCESS,
