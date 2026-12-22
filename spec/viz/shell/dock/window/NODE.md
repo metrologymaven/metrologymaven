@@ -9,7 +9,6 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
-built_in: [fid-desktop, fid-compose, fid-render]
 satisfies: [REQ-VIZ.SHELL.DOCK-001, REQ-VIZ.SHELL.DOCK-006]
 covers: []
 depends_on: [VIZ.SHELL.DOCK.PAINT, VIZ.SHELL.DOCK.HOST, VIZ.SHELL.TREE.RESULTS, VIZ.SHELL.TREE.PROBLEMS, VIZ.RENDER.HEADLESS, VIZ.VIEW.CAMERA.NAV, AUTO.SURF.COMPOSE]

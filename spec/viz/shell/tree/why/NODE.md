@@ -9,7 +9,6 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
-built_in: [fid-shell]
 satisfies: [REQ-VIZ.SHELL.TREE-004, REQ-VIZ.SHELL.TREE-005]
 covers: []
 depends_on: [VIZ.SHELL.DOCK.HOST, VIZ.SHELL.A11Y.AXTREE, VIZ.SHELL.TREE.PROBLEMS, UNC.UEC.EXPL, CORE.JRN.ENTRY]
