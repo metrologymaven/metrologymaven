@@ -36,7 +36,7 @@ impl DeclaredTrend {
             id,
             value: SiValue::from_bits(0x3f84_7b67_7f6b_1a2a), // 10.001 mm in SI
             basis: EvaluationBasis::Points,
-            decision: &self.decision,
+            decision: (&self.decision).into(),
             statement: &self.statement,
             acceptance: None,
             transcription: None,

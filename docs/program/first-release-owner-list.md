@@ -63,7 +63,7 @@ Three keys: one for releases, one for nightly builds, one for the Linux `.rpm`.
 |---|---|
 | **Without them** | Nobody can check that a download is ours, updates cannot be trusted, and the gate stops releases. |
 | **Cost** | None. |
-| **Time** | About an hour for you, once the signing tool exists. It is not built yet. |
+| **Time** | About an hour for you. The tool that signs releases is built, with test keys only. It cannot use a hardware key yet, and it does not sign updates for installed programs or the change to a new key; those need another tool that is not built. |
 
 A person has to make them, and never in a chat or on a shared computer. Decide first where the spare is kept
 and who can reach it if you cannot. If the release key is lost without a spare, installed programs cannot
@@ -73,8 +73,10 @@ take over a new one by themselves.
 
 ### 5. Who approves a release
 
-Name at least one person, better two; a computer account is not allowed. GitHub's approval step is
-[free for public repositories][gh-env]. Two people also allow the rule that nobody approves their own release.
+Name two people; a computer account is not allowed. The signing tool refuses a release that was approved by the
+person who started it, so with one person nothing can be signed. Tell us if you want to start alone: that rule
+then has to change. GitHub's approval step is
+[free for public repositories][gh-env].
 **Without it** nothing is signed.
 
 ### 6. Names

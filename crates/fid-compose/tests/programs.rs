@@ -2071,12 +2071,10 @@ fn every_free_text_parameter_is_known() {
     let known: std::collections::BTreeSet<&str> =
         PLAIN.split_whitespace().chain(fid_program::refs::NAMED.iter().map(|n| n.0)).collect();
     let mut unknown = std::collections::BTreeSet::new();
-    for d in manifest
-        .commands
-        .values()
-        .filter(|d| fid_program::check::run_may_issue(&d.id))
-        .filter(|d| !fid_program::stage::is_never(&d.id))
-    {
+    let held = |d: &&fid_registry::CommandDef| {
+        fid_program::check::run_may_issue(&d.id) && !fid_program::stage::is_never(&d.id)
+    };
+    for d in manifest.commands.values().filter(held) {
         if !matches!(d.side_effect, fid_types::SideEffect::W1 | fid_types::SideEffect::W2) {
             continue;
         }

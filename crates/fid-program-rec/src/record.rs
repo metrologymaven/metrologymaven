@@ -117,7 +117,7 @@ pub(crate) fn rows() -> [Draft; 4] {
             "program.record_start",
             "Start recording",
             "Starts to record a program: every command that changes the project from here on becomes a step when the recording is stopped.",
-            r#""title":{"type":"string","minLength":1,"maxLength":256}"#,
+            r#""title":{"type":"string","minLength":1,"maxLength":256,"description":"The title of the program that the recording becomes."}"#,
         ),
         mark(
             "program.record_pause",

@@ -32,14 +32,15 @@
 //! |---|---|---|---|
 //! | all (primary) | any | free normal, certified | free direction, certified, cross-checked |
 //! | `rz` only | parallel to `nz` | normal fixed at `+-z` | direction fixed at `+-z` (global) |
-//! | `rz` only | perpendicular to `nz` | normal perpendicular to `z`, free about it | refused, `orientation_constraint_unsupported{label}` |
+//! | `rz` only | perpendicular to `nz` | normal perpendicular to `z`, free about it | direction perpendicular to `z`, free about it (`fid_fit::held_cyl`, proven in its region) |
 //! | none | parallel to `nz`, or (secondary a plane) to its `y` or `x` | normal fixed at that measured axis | direction fixed at that measured axis (global) |
 //! | none, after two parallel axes | not parallel to `nz` | refused, `orientation_constraint_unsupported{label}` | same |
 //! | any | any other angle | refused, `oblique_datum_unsupported{label}` | same |
 //!
-//! "Fixed" directions are signed by the nominal. A cylinder whose axis would have to stay
-//! perpendicular to `z` but rotate about it (a cross hole or a horizontal shaft after a primary
-//! plane) is refused because `KRN.ENV.MCC.CYL` takes a free or a fully fixed direction only.
+//! "Fixed" directions are signed by the nominal. A cross hole or a horizontal shaft after a primary plane is
+//! held square to `z` only, by the held variant of the envelope that the chain names; the datum records that
+//! one's ID (`fit.cylinder.mi_held@1.0.0`, `fit.cylinder.mc_held@1.0.0`). **Its height above the plane is not held**: the features here come without a
+//! nominal location. `bore_sim::simulate_held` takes one.
 //! The simulated axis is the fit's axis through the foot of the points' centroid, its direction
 //! signed by the nominal.
 //!
@@ -48,7 +49,7 @@
 //! D0: `fid-fit`'s envelope with the pinned seed [`MCC_SEED`] (eight seeded starts for a free
 //! direction, one for a fixed one), and the planar path's own D0 rules.
 
-use super::bore_sim::simulate_bore;
+use super::bore_sim::{across_z, simulate_bore};
 use super::build::{build_drf, DatumKind, Dof, DrfError, SimGeometry, SimulatedDatum, MAX_DATUMS, UNIT_TOL};
 use super::plane_sim::{
     about_z, cross, norm, parallel, perpendicular, plane_of, reject, sign_toward, unit, variant_of, Ctx, DatumEvidence,
@@ -452,13 +453,14 @@ pub fn build_measured_drf(
             MeasuredKind::Cylinder(side) => {
                 let sim = if side == CylinderSide::Internal { &sims.bore } else { &sims.cylinder };
                 let alg = sim.as_ref().ok_or_else(none)?;
-                let fixed = match hold {
-                    Hold::Free => None,
-                    Hold::Fixed(axis) => Some(sign_toward(axis, nominal)),
-                    Hold::AboutZ(_) => return Err(SimError::OrientationUnsupported { label: f.label.to_owned() }),
+                let named = |r: (V3, V3, DatumEvidence)| (r.0, r.1, r.2, alg.clone());
+                let (point, d, ev, alg) = match hold {
+                    Hold::Free => named(fit_cylinder(f.label, f.xyz, side, None)?),
+                    Hold::Fixed(axis) => named(fit_cylinder(f.label, f.xyz, side, Some(sign_toward(axis, nominal)))?),
+                    // The held variant of the envelope that the chain names has an ID of its own.
+                    Hold::AboutZ(z) => across_z(f.label, side, f.xyz, z, nominal)?,
                 };
-                let (point, d, ev) = fit_cylinder(f.label, f.xyz, side, fixed)?;
-                (SimGeometry::Axis { point, direction: sign_toward(d, nominal) }, ev, alg.clone())
+                (SimGeometry::Axis { point, direction: sign_toward(d, nominal) }, ev, alg)
             }
         };
         datums.push(SimulatedDatum { label: f.label.to_owned(), geometry, alg, dmt_row: row.clone() });

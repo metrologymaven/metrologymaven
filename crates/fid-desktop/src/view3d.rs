@@ -1,0 +1,217 @@
+//! The 3D view: one renderer, drawn again only when what it shows changes.
+use crate::DesktopError;
+use fid_render::frame::graph::{Backend, FrameGraph, FrameTargets, Rect as Pixels, WgpuSource};
+use fid_render::frame::tier::RenderInfo;
+use fid_render::headless::{HeadlessError, Options, Renderer};
+use fid_render::shade::oit::Quality;
+use fid_render_oracle::raster;
+use fid_shell::Rgb8;
+use fid_view::draw::{Id, Scene};
+use fid_view::state::ViewState;
+
+/// How far from the pointer a click still finds an element, in physical pixels.
+pub const PICK_REACH: u32 = 3;
+
+/// How often the view was drawn and read back.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Metrics {
+    pub passes: u64,
+    /// Copies of a frame from the GPU to the CPU.
+    pub readbacks: u64,
+}
+
+/// What a frame was drawn from. The scene is known by its revision number.
+#[derive(Debug, Clone, PartialEq)]
+struct Key {
+    revision: u64,
+    view: ViewState,
+    size: [u32; 2],
+    clear: [u8; 3],
+}
+
+enum Engine {
+    Gpu(Box<Renderer>),
+    Cpu,
+}
+
+/// Draws scenes into an image or into a texture of the window's device.
+pub struct View3d {
+    engine: Engine,
+    drawn: Option<Key>,
+    image: Option<(Key, Vec<u8>)>,
+    /// The IDs of the last image, where the CPU drew it.
+    ids: Option<(Key, Vec<Id>)>,
+    metrics: Metrics,
+}
+
+impl std::fmt::Debug for View3d {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("View3d").field("adapter", &self.adapter()).field("metrics", &self.metrics).finish()
+    }
+}
+
+fn linear(c: u8) -> f64 {
+    let x = f64::from(c) / 255.;
+    if x <= 0.04045 {
+        x / 12.92
+    } else {
+        ((x + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+impl View3d {
+    /// The best adapter of `source`, a software one included, or the CPU where there is none.
+    pub fn new(source: &WgpuSource) -> Self {
+        let gpu = Renderer::on(source, false).ok().map(Box::new);
+        Self::with(gpu.map_or(Engine::Cpu, Engine::Gpu))
+    }
+    /// The CPU rasterizer, whatever adapters there are.
+    pub fn cpu() -> Self {
+        Self::with(Engine::Cpu)
+    }
+    fn with(engine: Engine) -> Self {
+        Self { engine, drawn: None, image: None, ids: None, metrics: Metrics::default() }
+    }
+
+    pub fn metrics(&self) -> Metrics {
+        self.metrics
+    }
+    pub fn is_cpu(&self) -> bool {
+        matches!(self.engine, Engine::Cpu)
+    }
+    /// The backend and the adapter, or `cpu`.
+    pub fn adapter(&self) -> String {
+        match self.graph() {
+            Some(g) => format!("{} / {}", g.backend().as_str(), g.adapter_info().name),
+            None => "cpu".into(),
+        }
+    }
+    /// Whether the adapter is itself a program on the CPU.
+    pub fn is_software_adapter(&self) -> bool {
+        self.graph().is_some_and(|g| g.backend() == Backend::Software)
+    }
+    pub fn graph(&self) -> Option<&FrameGraph> {
+        match &self.engine {
+            Engine::Gpu(r) => Some(r.graph()),
+            Engine::Cpu => None,
+        }
+    }
+    pub fn render_info(&self) -> Option<RenderInfo> {
+        self.graph().map(FrameGraph::render_info)
+    }
+
+    /// Draws into a texture, unless it already holds this frame, and copies nothing to the CPU.
+    /// `None` when the view is drawn on the CPU.
+    pub fn texture(
+        &mut self,
+        (scene, revision): (&Scene, u64),
+        view: &ViewState,
+        size: [u32; 2],
+        clear: Rgb8,
+    ) -> Result<Option<&FrameTargets>, DesktopError> {
+        let Engine::Gpu(renderer) = &mut self.engine else { return Ok(None) };
+        let key = Key { revision, view: view.clone(), size, clear: clear.to_array() };
+        if self.drawn.as_ref() != Some(&key) {
+            let [r, g, b] = key.clear.map(linear);
+            let opts = Options { quality: Quality::REPORT, read_ids: false, ..Options::default() };
+            self.drawn = None;
+            renderer.follow_scene(Some(revision));
+            renderer.draw(scene, view, size, opts, wgpu::Color { r, g, b, a: 1. }).map_err(render)?;
+            self.metrics.passes += 1;
+            self.drawn = Some(key);
+        }
+        Ok(renderer.targets())
+    }
+
+    /// The texture of the last [`View3d::texture`], while it still holds that frame.
+    pub fn targets(&self) -> Option<&FrameTargets> {
+        match &self.engine {
+            Engine::Gpu(r) if self.drawn.is_some() => r.targets(),
+            _ => None,
+        }
+    }
+
+    /// The render ID nearest to a pixel of the frame, at most [`PICK_REACH`] pixels away, or `None`
+    /// over the background. It reads a few pixels of the ID target back, only when asked.
+    pub fn pick(
+        &mut self,
+        scene: (&Scene, u64),
+        view: &ViewState,
+        size: [u32; 2],
+        clear: Rgb8,
+        at: [u32; 2],
+    ) -> Result<Option<Id>, DesktopError> {
+        let [x, y] = at;
+        if x >= size[0] || y >= size[1] {
+            return Ok(None);
+        }
+        let from = at.map(|v| v.saturating_sub(PICK_REACH));
+        let to = [0, 1].map(|k: usize| (at[k] + PICK_REACH).min(size[k] - 1));
+        let [w, h] = [to[0] - from[0] + 1, to[1] - from[1] + 1];
+        let near: Vec<Id> = if self.is_cpu() {
+            self.pixels(scene, view, size, clear)?;
+            let ids = self.ids.as_ref().map(|(_, ids)| ids.as_slice()).unwrap_or_default();
+            let row = |r: u32| (r as usize * size[0] as usize + from[0] as usize, w as usize);
+            (from[1]..=to[1])
+                .map(row)
+                .flat_map(|(start, n)| ids.get(start..start + n).unwrap_or_default().iter().copied())
+                .collect()
+        } else {
+            self.texture(scene, view, size, clear)?;
+            let Some((graph, targets)) = self.graph().zip(self.targets()) else { return Ok(None) };
+            let rect = Pixels { x: from[0], y: from[1], width: w, height: h };
+            graph.read_id(targets, rect).map_err(|e| DesktopError::Render(format!("{e:?}")))?
+        };
+        let away = |i: usize| {
+            let i = i as u32;
+            (from[0] + i % w).abs_diff(x).pow(2) + (from[1] + i / w).abs_diff(y).pow(2)
+        };
+        let hit = near.iter().enumerate().filter(|(_, id)| id[0] != 0).min_by_key(|(i, _)| away(*i));
+        Ok(hit.map(|(_, id)| *id))
+    }
+
+    /// The frame as RGBA8 pixels, for an image file or a window without a GPU surface.
+    pub fn pixels(
+        &mut self,
+        (scene, revision): (&Scene, u64),
+        view: &ViewState,
+        size: [u32; 2],
+        clear: Rgb8,
+    ) -> Result<&[u8], DesktopError> {
+        let key = Key { revision, view: view.clone(), size, clear: clear.to_array() };
+        if self.image.as_ref().is_none_or(|(k, _)| *k != key) {
+            let rgba = match &mut self.engine {
+                Engine::Gpu(renderer) => {
+                    let [r, g, b] = key.clear.map(linear);
+                    let opts = Options { quality: Quality::REPORT, read_ids: false, ..Options::default() };
+                    self.drawn = None;
+                    renderer.follow_scene(Some(revision));
+                    let image = renderer
+                        .render_over(scene, view, size, opts, wgpu::Color { r, g, b, a: 1. })
+                        .map_err(render)?;
+                    self.metrics.readbacks += 1;
+                    image.rgba.concat()
+                }
+                Engine::Cpu => {
+                    let image = raster::render_over(scene, view, size, raster::Path::Mesh, key.clear)
+                        .map_err(|e| DesktopError::Scene(format!("{e:?}")))?;
+                    self.ids = Some((key.clone(), image.ids));
+                    image.rgba.concat()
+                }
+            };
+            self.metrics.passes += 1;
+            self.image = Some((key, rgba));
+        }
+        Ok(self.image.as_ref().map(|(_, rgba)| rgba.as_slice()).unwrap_or_default())
+    }
+}
+
+fn render(e: HeadlessError) -> DesktopError {
+    let why = format!("{e:?}");
+    match e {
+        HeadlessError::MeshTooLarge | HeadlessError::InvalidGeometry | HeadlessError::NonFiniteVertex => {
+            DesktopError::Scene(why)
+        }
+        _ => DesktopError::Render(why),
+    }
+}

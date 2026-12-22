@@ -189,10 +189,6 @@ pub struct ParamSpec {
     /// Unambiguous named presets alongside structured JSON alternatives.
     pub presets: Vec<String>,
     pub array_input: Option<ArrayInput>,
-    /// `description`, when declared: what the parameter is, for whoever gives it.
-    pub description: Option<String>,
-    /// The values of its `enum`, when declared, as they are given; `null` is left out.
-    pub values: Vec<String>,
 }
 
 /// Help text of a command, from the definition's `title` and `description`.
@@ -466,8 +462,6 @@ fn params_of(schema: &CValue, command: &str) -> Result<Vec<ParamSpec>, ProjError
             None
         };
         out.push(ParamSpec {
-            description: opt_str(p, "description", &pat)?,
-            values: values_of(p),
             array_input,
             presets,
             name: name.clone(),
@@ -482,21 +476,6 @@ fn params_of(schema: &CValue, command: &str) -> Result<Vec<ParamSpec>, ProjError
         });
     }
     Ok(out)
-}
-
-/// The values that a parameter, or each element of a list, is one of.
-fn values_of(p: &BTreeMap<String, CValue>) -> Vec<String> {
-    let own = p.get("enum").or_else(|| match p.get("items") {
-        Some(CValue::Obj(item)) => item.get("enum"),
-        _ => None,
-    });
-    let Some(CValue::Arr(values)) = own else { return Vec::new() };
-    let shown = |v: &CValue| match v {
-        CValue::Null => None,
-        CValue::Str(s) => Some(s.clone()),
-        v => fid_canon::to_canonical_bytes(v).ok().and_then(|b| String::from_utf8(b).ok()),
-    };
-    values.iter().filter_map(shown).collect()
 }
 
 /// Number of `"path_like": true` keywords anywhere in `v` (the same count CORE.BUS.POL.FS

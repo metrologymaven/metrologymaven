@@ -92,10 +92,10 @@ const FINALISE_DEF: &str = r#"{
  "description":"Writes the outcome of a program run on the run's own branch, once. The process that runs the program issues it; on any other branch it is refused.",
  "params_schema":{"type":"object","additionalProperties":false,"required":["outcome","run"],"properties":{
   "failure":{"type":"object","additionalProperties":false,"required":["code","step","text"],"description":"Why the run failed and at which step; none if it failed before its first step or at its end.","properties":{"code":{"type":"string","minLength":1,"maxLength":200},"step":{"type":["string","null"]},"text":{"type":"string","minLength":1,"maxLength":500}}},
-  "outcome":{"enum":["succeeded","failed","cancelled"]},
+  "outcome":{"enum":["succeeded","failed","cancelled"],"description":"How the run ended."},
   "steps":{"type":"array","maxItems":20000,"description":"The steps the run sent, in that order: the entry each wrote or, if it wrote none, the digest of its result. They are compared with the entries of the branch.","items":{"type":"object","additionalProperties":false,"required":["entry","iteration_path","result","step"],"properties":{"entry":{"type":["string","null"],"pattern":"^sha256:[0-9a-f]{64}$"},"iteration_path":{"type":"array","maxItems":64,"items":{"type":"integer","minimum":0}},"result":{"type":["string","null"],"pattern":"^sha256:[0-9a-f]{64}$"},"step":{"type":"string"}}}},
   "steps_missing":{"type":"string","maxLength":500,"description":"Why there is no list of steps. Such a run cannot be compared."},
-  "run":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"},
+  "run":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","description":"The run, by its run_id."},
   "unrecorded_files":{"type":"array","maxItems":1000,"description":"Files that a step read although the program names them nowhere, such as those a list of files names, with what they held.","items":{"type":"object","additionalProperties":false,"required":["digest","handle","step"],"properties":{"digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},"handle":{"type":"string","minLength":1,"maxLength":4096},"step":{"type":"string"}}}}}},
  "result_schema":{"type":"object","additionalProperties":false,"required":["outcome","run"],"properties":{
   "outcome":{"type":"string"},"run":{"type":"string"},

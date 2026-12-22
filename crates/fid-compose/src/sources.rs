@@ -56,6 +56,9 @@ pub struct ProjectParts {
     /// The project namespace (the identity record's, or the layout UUID of a project whose
     /// Record Journal is empty).
     pub namespace: Uuid,
+    /// The ID that names the project to people and in reports: the identity record's, or the layout
+    /// UUID. A copy made by save-as has another one, but the same namespace.
+    pub project: Uuid,
     /// The observation source of new IDs (the system clock and the OS CSPRNG).
     pub ids: SharedSource,
     /// The working branch calls commit to.
@@ -232,7 +235,7 @@ pub const HANDLER_SOURCES: [HandlerSource; 43] = [
     reads!("fid-registry", |set, parts: &FreeParts| reads::registry(set, &parts.commands)),
     src("fid-report", crate::inspection::report),
     src("fid-report-forms", crate::inspection::forms),
-    src("fid-report-out", none),
+    src("fid-report-out", crate::reporting::exports),
     src("fid-run", crate::programs::runs),
     src("fid-scan-cmd", crate::scan::commands),
     src("fid-scan-mesh-cmd", none),
@@ -289,8 +292,6 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("report.enter_reading@1", "no handler in fid-report"),
     ("report.enter_series_reading@1", "no handler in fid-report"),
     ("report.export_balloon_pack@1", "no handler in fid-report"),
-    ("report.export_csv@1", "no project report resolver and export journal adapter yet"),
-    ("report.export_spreadsheet@1", "no project report resolver and export journal adapter yet"),
     ("report.generate_fai@1", "no project FAI, balloon register and run snapshot adapter yet"),
     ("report.group_block_layout@1", "no project report layout adapter yet"),
     ("report.list_balloon@1", "no handler in fid-report"),

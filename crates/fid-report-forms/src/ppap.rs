@@ -4,7 +4,7 @@ use crate::{
     hdr::{validate_fai_text, PartRevisionId},
     layout::{
         ppap::{resolve_ppap_form, ResolvedPpapReport, DEFAULT_MAX_PARTS_PER_GROUP, DEFAULT_PPAP_ROWS_PER_PAGE},
-        FormNumericFormatter,
+        printed, FormNumericFormatter,
     },
 };
 use fid_kdec::Outcome;
@@ -215,15 +215,7 @@ impl Store {
                 let (val, why) = match latest.get(&(*part, b.characteristic)) {
                     Some(r) => {
                         let formatted = formatter.format_result(&r.id).map_err(|_| Error::Layout)?;
-                        let shown = formatted.text();
-                        let mut fragments = vec![shown.display];
-                        let symbol = shown.unit.symbol();
-                        if symbol != "1" {
-                            fragments.push(symbol);
-                        }
-                        fragments.extend(shown.markers.iter().map(|m| m.text.as_str()));
-                        fragments.extend(shown.labels.iter().map(|l| l.text.as_str()));
-                        (text(&fragments.join(" "))?, r.outcome.wire())
+                        (text(&printed(&formatted))?, r.outcome.wire())
                     }
                     None => (text("no result")?, "missing"),
                 };

@@ -219,6 +219,10 @@ pub fn terms(rule: &DecisionRule) -> Vec<String> {
     out
 }
 
+/// Whether people answer for the model with this digest, and for the binding that connected it to the
+/// characteristic, if the statement names one: characteristic, model, binding.
+pub type ModelAnswered<'a> = dyn Fn(&str, &Digest, Option<&str>) -> bool + 'a;
+
 /// What the decisions rest on.
 pub struct Inputs<'a> {
     /// The rules chosen on the branch.
@@ -227,9 +231,8 @@ pub struct Inputs<'a> {
     pub book: &'a RuleBook,
     /// The declared uncertainties.
     pub declarations: &'a Declarations,
-    /// Whether people answer for the model with this digest and for what connected it to the
-    /// characteristic. It is asked for an evaluated uncertainty.
-    pub model_answered: &'a dyn Fn(&str, &Digest) -> bool,
+    /// It is asked for an evaluated uncertainty.
+    pub model_answered: &'a ModelAnswered<'a>,
 }
 
 fn limit(si: &Option<Si>) -> Option<Decimal> {
@@ -351,8 +354,9 @@ pub fn evaluate(
     let answered = !provenance.proposal || provenance.adopted_by.is_some();
     // A claimed uncertainty was not computed by its model, so there is no binding to answer for.
     let computed = statement.class() != fid_kunc::EvidenceClass::Uec0 && !statement.is_claimed();
-    let model_answered =
-        !computed || statement.model().is_some_and(|m| (inputs.model_answered)(&result.characteristic.id, &m.digest));
+    let ask =
+        |m: &fid_kunc::ModelRef| (inputs.model_answered)(&result.characteristic.id, &m.digest, statement.binding());
+    let model_answered = !computed || statement.model().is_some_and(ask);
     if !model_answered {
         flags.push("model_not_answered_for".to_owned());
     }
@@ -376,6 +380,13 @@ pub fn evaluate(
     if part_unclear {
         flags.push(PART_UNCLEAR.to_owned());
     }
+    // What the statement says of its own inputs. `part_unclear` can come from either.
+    for mark in statement.marks() {
+        if !flags.iter().any(|f| f == mark.wire()) {
+            flags.push(mark.wire().to_owned());
+        }
+    }
+    let inputs_clear = !statement.marks().iter().any(|m| m.blocks_release());
     let view = DecisionView {
         result: result.id.clone(),
         characteristic: result.characteristic.id.clone(),
@@ -386,6 +397,7 @@ pub fn evaluate(
         what_if: what_if.is_some(),
         releasable: what_if.is_none()
             && !part_unclear
+            && inputs_clear
             && !limits_differ
             && model_answered
             && !resolution.proposal

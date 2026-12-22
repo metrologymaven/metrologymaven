@@ -52,7 +52,7 @@ pub(crate) fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let state = format!(
         r#"{{"id":"program.get_run_state","major":1,"title":"Get run state",
  "description":"Says how a program run ended or how far it came: its state, and the last entry it wrote with the step that wrote it. Which step that was is known only once the run has an outcome.",
- "params_schema":{{"type":"object","additionalProperties":false,"required":["run"],"properties":{{"run":{{{RUN_ID}}}}}}},
+ "params_schema":{{"type":"object","additionalProperties":false,"required":["run"],"properties":{{"run":{{{RUN_ID},"description":"The run, by its run_id."}}}}}},
  "result_schema":{{"type":"object","additionalProperties":false,"required":["last_committed",{RUN_KEYS}],"properties":{{
   "last_committed":{{"type":["object","null"],"additionalProperties":false,"required":["command","entry","iteration_path","step"],"properties":{{
    "command":{{"type":"string"}},"entry":{{"type":"string"}},"iteration_path":{{"type":["array","null"],"items":{{"type":"integer"}}}},"step":{{"type":["string","null"]}}}}}},

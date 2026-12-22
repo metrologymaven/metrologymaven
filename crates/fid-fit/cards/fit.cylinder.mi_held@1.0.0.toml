@@ -1,0 +1,20 @@
+# Spec card (KRN.ENV.MIC.CYL). Cite designators and clause numbers only; never paste standards text.
+id = "fit.cylinder.mi_held@1.0.0"
+title = "Maximum inscribed cylinder held by other datums"
+method = "The largest radius r with every point at least r from an axis that is held: square to a given direction (and at a given height), along a given direction through a line or at a given distance from a parallel axis, or given wholly. At most three variables are left. A branch and bound over boxes of them, each within a required fraction of the least-squares radius: the distances are bounded by their tangents and a term of the second order, a linear program gives the best weights, and the bound is computed from the weights. It ends when the radius is proven to 1e-9 of itself or at its limits; what is left open is the gap."
+applicability = "At least 5 points of rank 3 around a bore, for an axis square to a direction of a half length of at least 0.05 radii, near the given place or direction."
+references = [
+  "ISO 5459:2011, Geometrical product specifications (GPS) - Geometrical tolerancing - Datums and datum systems (associated features under constraints) [unverified].",
+  "Horst, R. and Tuy, H. (1996). Global Optimization: Deterministic Approaches. Springer [unverified chapter].",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "The best axis is at the end of the region: UnboundedEnvelope, and no cylinder.",
+  "The limits of the search are reached, for example when one point decides and the axis can slide: the result has a larger gap.",
+  "Points of one section, or a cross bore without length: Coplanar, IllConditioned (length_over_radius).",
+  "A hold that is not about the feature still gives a cylinder: compare radius with seen_radius, the least-squares one.",
+  "Directions that are nearly parallel where they must be square: InvalidDirection; a circle of less than 0.01 radii: InvalidParams.",
+  "The radius is proven and not the axis: several axes can be as good, which axis_span::held_axis_span tells.",
+]
+validation = "crates/fid-fit/tests/held_cyl.rs: dense scans of the one free variable, random walks in two and three, and bores with contacts planted square to the given direction, whose free fit agrees. No reference data of a national institute exists [unverified]."

@@ -16,7 +16,7 @@ use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
 use fid_surface::{ArrayInput, ItemSpec, JsonTypes, ParamSpec, Projection};
 use fid_types::{CommandId, CommandName, Determinism, Digest, SideEffect};
 
-use crate::dispatch::{flag_of, has_flag, params_only};
+use crate::dispatch::params_only;
 
 /// Surface name owned by the CLI emitter.
 pub const SURFACE: &str = "cli";
@@ -54,10 +54,6 @@ pub struct CliParam {
     /// String enum options of a string-or-structure schema.
     pub presets: Vec<String>,
     pub array_input: Option<ArrayInput>,
-    /// What the parameter is, as the registry describes it.
-    pub description: Option<String>,
-    /// The values it can have, when there are only these.
-    pub values: Vec<String>,
 }
 
 impl CliParam {
@@ -74,8 +70,6 @@ impl CliParam {
             items: spec.items.clone(),
             presets: spec.presets.clone(),
             array_input: spec.array_input,
-            description: spec.description.clone(),
-            values: spec.values.clone(),
         }
     }
 
@@ -83,12 +77,6 @@ impl CliParam {
         let mut o = BTreeMap::new();
         if let Some(input) = self.array_input {
             o.insert("array_input".into(), CValue::Str(input.as_str().into()));
-        }
-        if let Some(text) = &self.description {
-            o.insert("description".into(), CValue::Str(text.clone()));
-        }
-        if !self.values.is_empty() {
-            o.insert("values".into(), CValue::Arr(self.values.iter().cloned().map(CValue::Str).collect()));
         }
         if !self.presets.is_empty() {
             o.insert("presets".into(), CValue::Arr(self.presets.iter().cloned().map(CValue::Str).collect()));
@@ -127,43 +115,25 @@ impl CliParam {
             }
             _ => return Err(CliTreeError::Parse(format!("{at}: items must be an object or null"))),
         };
-        let texts = |key: &str| {
-            let invalid = || CliTreeError::Parse(format!("{at}: {key} must be a string array"));
-            match o.get(key) {
-                None => Ok(vec![]),
-                Some(CValue::Arr(values)) => values
-                    .iter()
-                    .map(|value| match value {
-                        CValue::Str(name) => Ok(name.clone()),
-                        _ => Err(invalid()),
-                    })
-                    .collect::<Result<Vec<_>, _>>(),
-                _ => Err(invalid()),
-            }
+        let invalid = || CliTreeError::Parse(format!("{at}: presets must be a string array"));
+        let presets = match o.get("presets") {
+            None => vec![],
+            Some(CValue::Arr(values)) => values
+                .iter()
+                .map(|value| match value {
+                    CValue::Str(name) => Ok(name.clone()),
+                    _ => Err(invalid()),
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+            _ => return Err(invalid()),
         };
-        let (presets, values) = (texts("presets")?, texts("values")?);
         let array_input = match opt_str_val(o, "array_input", at)?.as_deref() {
             None => None,
             Some(key) => {
                 Some(ArrayInput::parse(key).ok_or_else(|| CliTreeError::Parse(format!("{at}: bad array input")))?)
             }
         };
-        let description = opt_str_val(o, "description", at)?;
-        Ok(Self {
-            description,
-            values,
-            name,
-            ty,
-            quantity_kind,
-            unit,
-            default,
-            required,
-            path_like,
-            accepts,
-            items,
-            presets,
-            array_input,
-        })
+        Ok(Self { name, ty, quantity_kind, unit, default, required, path_like, accepts, items, presets, array_input })
     }
 }
 
@@ -437,7 +407,9 @@ impl CliTree {
     }
 
     /// Renders `fid <domain> <verb-object> [--major <N>] --help` text (REQ-AUTO.CLI.TREE-004, AC-2).
-    pub fn render_command_help(&self, cmd: &CliCommand, major: &CliMajor) -> String {
+    /// `schema` is the parameter schema of that major in the manifest of this tree. With it the help says
+    /// what each parameter means; the tree alone has only their types.
+    pub fn render_command_help(&self, cmd: &CliCommand, major: &CliMajor, schema: Option<&CValue>) -> String {
         let mut out = String::new();
         out.push_str(&format!("{}\n", cmd.path.join(" ")));
         out.push_str(&format!("{}\n\n", major.summary));
@@ -453,47 +425,15 @@ impl CliTree {
             majors_list.join(", "),
             cmd.default_major().map_or(major.major, |m| m.major)
         ));
+        if let Some(schema) = schema {
+            out.push_str(&crate::help::params(cmd, major, schema));
+            return out;
+        }
         out.push_str("\nParameters:\n");
         if major.params.is_empty() {
             out.push_str("    (none)\n");
-        } else {
-            for p in &major.params {
-                let mut meta = vec![p.ty.clone()];
-                if let Some(qk) = &p.quantity_kind {
-                    meta.push(format!("quantity={qk}"));
-                }
-                if let Some(u) = &p.unit {
-                    meta.push(format!("unit={u}"));
-                }
-                if p.required {
-                    meta.push("required".to_string());
-                }
-                if let Some(d) = &p.default {
-                    if let Ok(raw) = to_canonical_bytes(d) {
-                        if let Ok(s) = std::str::from_utf8(&raw) {
-                            meta.push(format!("default={s}"));
-                        }
-                    }
-                }
-                let (flag, meta) = (flag_of(&p.name), meta.join(", "));
-                if has_flag(&p.name) {
-                    out.push_str(&format!("    {flag} ({meta})\n"));
-                } else {
-                    out.push_str(&format!("    {} ({meta}; only through --params)\n", p.name));
-                }
-                if !p.values.is_empty() {
-                    out.push_str(&format!("        one of: {}\n", p.values.join(", ")));
-                }
-                if let Some(text) = &p.description {
-                    out.push_str(&format!("        {text}\n"));
-                }
-            }
         }
-        out.push_str("\nFor every command:\n");
-        for line in OPTIONS.lines().filter(|l| major.dry_run || !l.contains("--dry-run ")) {
-            out.push_str(line);
-            out.push('\n');
-        }
+        major.params.iter().for_each(|p| out.push_str(&crate::help::heading(p)));
         out
     }
 
@@ -502,17 +442,6 @@ impl CliTree {
         format!("fid {version} (manifest {})", self.manifest_digest.as_str())
     }
 }
-
-/// The flags that every command takes.
-const OPTIONS: &str =
-    "    --project <handle>  the project, such as root:work/housing; else the variable FID_PROJECT names it
-    --json              print the whole answer as one line of JSON
-    --dry-run           show what the command would do, and write nothing
-    --confirm-human     ask the person at this computer to confirm the command, for what only a person may do
-    --params -          read parameters from standard input as one JSON object
-A file or folder is named by an approved folder and the path in it, such as root:work/parts/a.csv
-(docs/cli/first-project.md). A list is given by its flag once for each item. The value of an object is JSON, such as '{\"scan\":\"root:in/a.stl\"}'.
-";
 
 /// What a person has to know before the commands of a domain are of use to them.
 fn domain_note(domain: &str) -> Option<&'static str> {

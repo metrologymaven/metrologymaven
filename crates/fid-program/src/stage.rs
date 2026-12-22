@@ -23,7 +23,7 @@ pub const STAGE_COMMANDS: [&str; 4] =
     ["project.add_stage", "project.remove_stage", "project.reorder_stages", "project.set_active_stage"];
 
 /// Commands that have no form that keeps to the active stage.
-const NEVER: [&str; 49] = [
+const NEVER: [&str; 59] = [
     "accept.evaluate_gate",
     "accept.show_study",
     "align.adopt_alignment",
@@ -50,7 +50,12 @@ const NEVER: [&str; 49] = [
     "project.save_project_as",
     "rdl.freeze_release",
     "rdl.run_suite",
+    "report.export_csv",
+    "report.export_html",
+    "report.export_pdf",
+    "report.export_spreadsheet",
     "report.generate_ppap",
+    "report.generate_report",
     "request.list_requests",
     "request.reject_request",
     "request.withdraw_request",
@@ -64,6 +69,8 @@ const NEVER: [&str; 49] = [
     "unc.derive_instrument_model",
     "unc.explain_result",
     "unc.import_instrument_model",
+    "unc.propagate_lpu",
+    "unc.propagate_mcm",
     "unc.show_statement",
     "unc.validate_model",
     "view.highlight",
@@ -72,6 +79,9 @@ const NEVER: [&str; 49] = [
     "view.pick_point",
     "view.reject_proposal",
     "view.resolve_lasso",
+    "view.set_clip",
+    "view.set_transparency",
+    "view.set_visibility",
     "view.show_proposal",
 ];
 
@@ -270,6 +280,11 @@ pub fn is_known(command: &str) -> bool {
     let name = command.split('@').next().unwrap_or_default();
     [&STAGE_COMMANDS[..], &NEVER].iter().any(|list| list.contains(&name))
         || [&CONDITIONAL[..], &ALLOWED].iter().any(|list| list.contains(&command))
+}
+
+/// Whether no program may hold the command `id`, named without its major.
+pub fn is_never(id: &str) -> bool {
+    NEVER.contains(&id)
 }
 
 /// An argument as far as it is known.

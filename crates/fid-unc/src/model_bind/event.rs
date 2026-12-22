@@ -242,14 +242,22 @@ impl ModelBindings {
     }
 
     /// Whether people answer for an evaluated uncertainty of `characteristic` under the model with this
-    /// digest: for the model, and for the map that connected it. A statement does not name its binding, which
-    /// may have been replaced since. So a person has to have chosen every map that this model ever had
-    /// for the characteristic; one that only an agent or a script chose could be that of the statement.
-    pub fn answers_for(&self, models: &ModelStore, characteristic: &str, model: &Digest) -> bool {
+    /// digest: for the model, and for the map of the `binding` that connected it. A person answers for a
+    /// map if they chose it, in this binding or in another one of that model for the characteristic. A
+    /// statement from before it named its binding may be of any of them, so then a person has to have chosen
+    /// every map that the model ever had for the characteristic.
+    pub fn answers_for(
+        &self,
+        models: &ModelStore,
+        characteristic: &str,
+        model: &Digest,
+        binding: Option<&str>,
+    ) -> bool {
         let of_model = || self.history(characteristic).iter().filter(|b| b.model.digest == *model);
+        let meant = || of_model().filter(|b| binding.is_none_or(|id| b.id == id));
         self.releasable(models, model)
-            && of_model().next().is_some()
-            && of_model().all(|b| of_model().any(|own| !own.is_proposal() && own.map == b.map))
+            && meant().next().is_some()
+            && meant().all(|b| of_model().any(|own| !own.is_proposal() && own.map == b.map))
     }
 
     /// Takes over a committed event, whole or not at all. `models` are those stored before it; the
@@ -354,6 +362,11 @@ pub(super) fn output_for<'a>(
         (None, _, [None]) => Ok(0),
         _ => Err(BindError::OutputUnclear { characteristic: characteristic.to_owned() }),
     }
+}
+
+/// The ordinal of the output of `model` that is for `characteristic`, or `output_unclear`.
+pub fn output_index(model: &fid_kunc::model::UncertaintyModel, characteristic: &str) -> Result<usize, BindError> {
+    output_for(model.outputs().iter().map(|o| o.characteristic.as_deref()), local_id(characteristic))
 }
 
 /// Whether `map` names every input and nothing else (REQ-UNC.MODEL.BIND-002).

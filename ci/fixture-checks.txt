@@ -376,6 +376,7 @@ python fixtures/rel/guide/make_fixtures.py --check
 python fixtures/rel/notices/make_fixtures.py --check
 python fixtures/rel/runbook/make_fixtures.py --check
 python fixtures/rel/sbom/make_fixtures.py --check
+python fixtures/rel/sign/make_fixtures.py --check
 python fixtures/replay/compare/make_cases.py --check
 python fixtures/replay/kart/make_fixtures.py --check
 python fixtures/replay/sandbox/make_fixtures.py --check
@@ -472,6 +473,7 @@ python fixtures/unc/mcm/block/make_fixtures.py --check
 python fixtures/unc/mcm/intvl/make_fixtures.py --check
 python fixtures/unc/mcm/samp/make_fixtures.py --check
 python fixtures/unc/model/contrib/make_fixtures.py --check
+python fixtures/unc/model/contrib/make_linear_cases.py --check
 python fixtures/unc/model/contrib/make_stylus_cases.py --check
 python fixtures/unc/model/contrib/make_therm_cases.py --check
 python fixtures/unc/model/graph/make_check_fixtures.py --check

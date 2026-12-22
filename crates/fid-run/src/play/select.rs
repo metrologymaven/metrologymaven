@@ -33,7 +33,7 @@ fn def_text() -> String {
 const DEF: &str = r#"{
  "id":"program.list_operator_programs","major":1,"title":"List operator programs",
  "description":"Lists the programs an operator may run: the newest released version of each, with its variants and the parameters it needs, which are those without a default and the files of the part. With a station, only programs whose meta.stations names it. A program that cannot run now is listed with the reason, and one without a released version stands apart.",
- "params_schema":{"type":"object","additionalProperties":false,"properties":{"station":{"type":"string","minLength":1,"maxLength":64,"description":"The name of the station, as meta.stations of the programs has it."}}},
+ "params_schema":{"type":"object","additionalProperties":false,"properties":{"station":{"type":"string","minLength":1,"maxLength":64,"description":"Only programs for this station, by the name that programs give it."}}},
  "result_schema":{"type":"object","additionalProperties":false,"required":["not_released","programs"],"properties":{
   "not_released":{"type":"array","description":"Programs without a released version. Only their authors run them, as a trial.","items":{"type":"object","additionalProperties":false,"required":["program_id","title"],"properties":{"program_id":{"type":"string"},"title":{"x-untrusted":true}}}},
   "programs":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["asks_person","blocked","may_stop","needs_serial","program_digest","program_id","required_params","serial_pattern","title","variants","version"],"properties":{

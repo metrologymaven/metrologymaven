@@ -88,8 +88,8 @@ pub(crate) struct Draft {
     pub(crate) id: &'static str,
     pub(crate) title: &'static str,
     pub(crate) description: &'static str,
-    /// Properties of the parameters and of the result, in which `ID`, `DIGEST` and `COUNTS` stand
-    /// for the schemas above.
+    /// Properties of the parameters and of the result, in which `ID`, `DIGEST`, `COUNTS`, `PROGRAM`, `SEEN`,
+    /// `STEP` and `STEPS` stand for the schemas of these names.
     pub(crate) params: &'static str,
     pub(crate) required: &'static str,
     pub(crate) result: &'static str,
@@ -103,6 +103,13 @@ pub(crate) struct Draft {
 /// The parameter that lists what every run shares.
 pub(crate) const SHARED: &str = r#""shared":{"type":"array","maxItems":10000,"items":{"type":"string","minLength":1,"maxLength":4096},"description":"Files, by their handle, and elements, by identifier or by the name a command was given, that were there before the recording and that every run uses as they are, for example the nominal. Any other element the program does not make itself refuses the conversion."}"#;
 
+/// The parameters that several commands have, with what a person gives there.
+const PROGRAM: &str = r#"{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","description":"The program, by its program_id."}"#;
+const SEEN: &str = r#"{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","description":"The digest of the open draft you have looked at. If the draft has changed since, the call is refused."}"#;
+const STEP: &str = r#"{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","description":"The step, by its step_id."}"#;
+const STEPS: &str =
+    r#"{"type":"array","minItems":1,"maxItems":10000,"items":ID,"description":"The steps, by their step_id."}"#;
+
 const COUNTS: &str = r#""draft_digest":DIGEST,"program_id":ID,"step_count":{"type":"integer","minimum":0}"#;
 
 fn drafts() -> [Draft; 4] {
@@ -111,7 +118,7 @@ fn drafts() -> [Draft; 4] {
             id: "program.from_journal",
             title: "Make program from journal",
             description: "Makes a draft program from a range of a branch's journal: one step per recorded command that changed the project, with the arguments as entered.",
-            params: r#""branch":{"type":"string","minLength":1,"maxLength":255,"description":"The branch to read; default: the working branch."},"from":DIGEST,"title":{"type":"string","minLength":1,"maxLength":256},"to":DIGEST,SHARED"#,
+            params: r#""branch":{"type":"string","minLength":1,"maxLength":255,"description":"The branch to read; default: the working branch."},"from":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","description":"The journal entry of the first command to take, by its hash."},"title":{"type":"string","minLength":1,"maxLength":256,"description":"The title of the new program."},"to":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","description":"The journal entry of the last command to take, by its hash."},SHARED"#,
             required: r#""from","to""#,
             result: r#"COUNTS,"skipped":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["entry","reason"],"properties":{"entry":DIGEST,"reason":{"enum":["class","program_command","branch_command","stage_command","view_command"]}}}}"#,
             fs_effect: "none",
@@ -122,7 +129,7 @@ fn drafts() -> [Draft; 4] {
             id: "program.import_draft",
             title: "Import draft program",
             description: "Reads a program file and makes it the open draft of its program ID. A file that is not in canonical form is canonicalised. Replacing an open draft needs its digest.",
-            params: r#""expected_digest":DIGEST,"source":{"type":"string","minLength":1,"maxLength":4096,"path_like":true,"x-extensions":["json"],"description":"The program file, as a read-root handle."}"#,
+            params: r#""expected_digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","description":"The digest of the open draft to replace. Leave it out if the program has none."},"source":{"type":"string","minLength":1,"maxLength":4096,"path_like":true,"x-extensions":["json"],"description":"The program file, as a read-root handle."}"#,
             required: r#""source""#,
             result: "COUNTS",
             fs_effect: "read_root",
@@ -133,7 +140,7 @@ fn drafts() -> [Draft; 4] {
             id: "program.lift_parameters",
             title: "Lift program parameters",
             description: "Turns every file the steps of a draft program read into a declared program parameter whose default is the recorded file, so the program can run on another part's files.",
-            params: r#""expected_digest":DIGEST,"program":ID"#,
+            params: r#""expected_digest":SEEN,"program":PROGRAM"#,
             required: r#""expected_digest","program""#,
             result: r#""draft_digest":DIGEST,"program_id":ID,"report":{"type":"object","additionalProperties":false,"required":["lifted","outcome","outputs","step_id","unlifted"],"properties":{"lifted":{"type":"array","items":{"type":"object"}},"outputs":{"type":"array","items":{"type":"object"}},"outcome":{"enum":["lifted","not_identical"]},"step_id":{"type":["string","null"]},"unlifted":{"type":"array","items":{"type":"object"}}}}"#,
             fs_effect: "none",
@@ -144,7 +151,7 @@ fn drafts() -> [Draft; 4] {
             id: "program.lift_value",
             title: "Lift program value",
             description: "Turns a recorded literal of a draft program into a declared program parameter whose default is the recorded value, so another part can have another one. A value of record stays a literal.",
-            params: r#""all_equal":{"type":"boolean","description":"Also every other literal of the same type and value."},"arg":{"type":"string","minLength":1,"maxLength":64},"description":{"type":"string","minLength":1,"maxLength":1024},"expected_digest":DIGEST,"name":{"type":"string","pattern":"^[A-Za-z_][A-Za-z0-9_]{0,63}$"},"program":ID,"step":ID"#,
+            params: r#""all_equal":{"type":"boolean","description":"Also every other literal of the same type and value."},"arg":{"type":"string","minLength":1,"maxLength":64,"description":"The argument of the step whose value becomes the parameter."},"description":{"type":"string","minLength":1,"maxLength":1024,"description":"What the new parameter is for, as people see it who run the program."},"expected_digest":SEEN,"name":{"type":"string","pattern":"^[A-Za-z_][A-Za-z0-9_]{0,63}$","description":"The name of the new parameter: a letter or _, then letters, digits and _."},"program":PROGRAM,"step":STEP"#,
             required: r#""arg","expected_digest","name","program","step""#,
             result: r#""draft_digest":DIGEST,"program_id":ID,"rewritten":{"type":"array","items":ID}"#,
             fs_effect: "none",
@@ -162,8 +169,17 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
 }
 
 fn definition(d: &Draft) -> Result<CommandDef, DefError> {
-    let fill =
-        |t: &str| t.replace("COUNTS", COUNTS).replace("SHARED", SHARED).replace("DIGEST", DIGEST).replace("ID", ID);
+    let words = [
+        ("COUNTS", COUNTS),
+        ("SHARED", SHARED),
+        ("PROGRAM", PROGRAM),
+        ("SEEN", SEEN),
+        ("STEPS", STEPS),
+        ("STEP", STEP),
+        ("DIGEST", DIGEST),
+        ("ID", ID),
+    ];
+    let fill = |t: &str| words.iter().fold(t.to_owned(), |t, (word, schema)| t.replace(word, schema));
     let web = if d.web_note.is_empty() {
         r#""web":"available""#.to_owned()
     } else {
@@ -194,48 +210,7 @@ fn definition(d: &Draft) -> Result<CommandDef, DefError> {
         result = fill(d.result),
         fs = d.fs_effect,
     );
-    let mut value = parse(text.as_bytes()).unwrap_or(CValue::Null);
-    describe(&mut value);
-    CommandDef::from_value(value)
-}
-
-/// What a parameter of these commands is, where its schema does not say it.
-fn described(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "arg" => "The parameter of the command, as the step names it, whose value becomes the parameter of the program.",
-        "at" => "Where to insert: <block>:<index>, as program.show@1 gives it for each step.",
-        "cursor" => "The value of next in the page before this one.",
-        "declaration_step" => "The step that makes the variable, if several do.",
-        "description" => "What the parameter is, for whoever runs the program.",
-        "expected_digest" => {
-            "The state of the draft that you have seen: draft_digest in the answer of the last command that changed it, or program_digest in that of program.show@1. The command is refused if the draft has changed since."
-        }
-        "from" => "The first journal entry of the range: its hash, as the command that wrote it gave it.",
-        "name" => "The new name: letters, digits and underscores.",
-        "new" => "The new name of the variable.",
-        "old" => "The name of the variable now.",
-        "patch" => "The members of the step to replace, as JSON.",
-        "program" => "The program: program_id in the answer of the command that made it.",
-        "step" => "The step: step_id in the answer of program.show@1.",
-        "steps" => "The steps: step_id in the answer of program.show@1.",
-        "title" => "The name of the program, for people.",
-        "to" => "The last journal entry of the range, or where to move the steps: <block>:<index>.",
-        "view" => "command: every step with its arguments. summary: the steps in groups, with a title each.",
-        _ => return None,
-    })
-}
-
-/// Describes every parameter of a definition that has no description.
-fn describe(def: &mut CValue) {
-    let CValue::Obj(def) = def else { return };
-    let Some(CValue::Obj(schema)) = def.get_mut("params_schema") else { return };
-    let Some(CValue::Obj(props)) = schema.get_mut("properties") else { return };
-    for (name, p) in props {
-        let CValue::Obj(p) = p else { continue };
-        if let Some(text) = described(name).filter(|_| !p.contains_key("description")) {
-            p.insert("description".to_owned(), CValue::Str(text.to_owned()));
-        }
-    }
+    CommandDef::from_value(parse(text.as_bytes()).unwrap_or(CValue::Null))
 }
 
 // ------------------------------------------------------------------ errors

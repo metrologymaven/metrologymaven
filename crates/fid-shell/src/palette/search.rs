@@ -139,6 +139,9 @@ pub struct PaletteScope {
     pub namespaces: BTreeSet<String>,
     pub forbidden_classes: BTreeSet<SideEffect>,
     pub include_deprecated: bool,
+    /// Also lists commands declared for the command line only. For a host whose bus port is a
+    /// command-line one (`fid-desktop`): the bus gives it exactly those commands.
+    pub include_cli: bool,
 }
 
 impl PaletteScope {
@@ -153,7 +156,14 @@ impl PaletteScope {
             namespaces: namespaces.into_iter().map(Into::into).collect(),
             forbidden_classes: BTreeSet::new(),
             include_deprecated: true,
+            include_cli: false,
         }
+    }
+
+    /// Sets whether commands declared for the command line only are listed (default: `false`).
+    pub const fn with_include_cli(mut self, include_cli: bool) -> Self {
+        self.include_cli = include_cli;
+        self
     }
 
     /// Replaces the forbidden side-effect class set (defense-in-depth with `ECO.APPS.MANIFEST`).
@@ -171,7 +181,7 @@ impl PaletteScope {
     /// Returns `true` iff `def` satisfies all four GUI-visibility predicates under this scope.
     pub fn allows(&self, def: &PaletteCommandDef) -> bool {
         self.namespaces.contains(&def.namespace)
-            && def.is_gui_exposed()
+            && (def.is_gui_exposed() || self.include_cli && def.exposure.iter().any(|s| s == "cli"))
             && def.is_lifecycle_visible(self.include_deprecated)
             && !self.forbidden_classes.contains(&def.class)
     }

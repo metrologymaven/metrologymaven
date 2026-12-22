@@ -70,9 +70,9 @@ use fid_project::{
 use fid_project_cmd::tree::TreeState;
 use fid_project_cmd::SharedSource;
 use fid_registry::manifest::ManifestInForce;
-use fid_registry::{Catalogue, CommandDef, PredContext, Undo};
+use fid_registry::{Catalogue, CommandDef, FsEffect, PredContext, Undo};
 use fid_run::bus::RUN_STAGE_OPENED;
-use fid_store::{OpenMode, ProjectLocation, Store};
+use fid_store::{OpenMode, ProjectLocation, Store, StoreWarning};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -103,6 +103,11 @@ const PROJECT_OPERATIONS: &[&str] = &[
     "report.add_page@1",
     "report.apply_template@1",
     "report.create_report@1",
+    // An export keeps the filled-in report, which later exports name by its digest.
+    "report.export_csv@1",
+    "report.export_html@1",
+    "report.export_pdf@1",
+    "report.export_spreadsheet@1",
     "report.remove_block@1",
     "report.remove_page@1",
     "report.save_template@1",
@@ -118,6 +123,7 @@ const PROJECT_OPERATIONS: &[&str] = &[
     "NamedViewDeleted",
     "NamedViewRestored",
     "ViewportLayoutSet",
+    "ViewportStateSet",
     "program.adopt_steps@1",
     "program.deprecate@1",
     "program.edit_delete_steps@1",
@@ -297,6 +303,11 @@ impl fmt::Debug for Composition {
 }
 
 impl Composition {
+    /// What the user has to know, of every project that this process opens.
+    pub(crate) fn warnings(&self) -> &crate::lifecycle::Warnings {
+        &self.free.life.warnings
+    }
+
     /// The shipped composition: the manifest in force over `fid_registry_build::SOURCES` and
     /// its merged quantity catalogue, [`HANDLER_SOURCES`] and [`crate::UNWIRED`].
     pub fn workspace() -> Result<Composition, BusError> {
@@ -375,6 +386,7 @@ impl Composition {
         let namespace = Uuid::from_u128(0x0190_0000_0000_4000_8000_0000_0000_0001);
         let parts = ProjectParts {
             namespace,
+            project: namespace,
             revisions: None,
             scan: None,
             tree: None,
@@ -550,13 +562,20 @@ impl Composition {
         // Read first: what is written during the fold moves the head on.
         let at = head_of(&scan, WORKING_BRANCH)?;
         let folded = fold(&scan, head_payloads(&scan, WORKING_BRANCH)?)?;
-        let namespace = namespace_of(&scan, folded.identified)?;
+        let (namespace, project_id) = identity_of(&scan, folded.identified)?;
         let root = scan.location().root().to_path_buf();
         // No state comes before the entry that made the project, whatever its definition says.
         let undoable: BTreeSet<String> = self
             .defs
             .iter()
             .filter(|(id, def)| def.undo == Undo::HeadMove && id.as_str() != "project.create_project@1")
+            .map(|(id, _)| id.clone())
+            .collect();
+        // What only writes a file to an export folder changes nothing in the project.
+        let exports = self
+            .defs
+            .iter()
+            .filter(|(_, def)| def.side_effect == fid_types::SideEffect::W1 && def.fs_effect == FsEffect::WriteRoot)
             .map(|(id, _)| id.clone())
             .collect();
         let history = Arc::new(History {
@@ -567,6 +586,7 @@ impl Composition {
                 Arc::new(crate::seen::Seen::new(Arc::clone(&scan), undoable.clone(), writable))
             },
             undoable,
+            exports,
         });
         // A project open for reading commits nothing, so nothing is routed by the table. One whose
         // damage the fold above does not meet, as on another branch, still opens that way, so that
@@ -612,6 +632,7 @@ impl Composition {
             table,
             history,
             namespace,
+            project: project_id,
             identified,
             base,
             scan: Arc::new(scan_host),
@@ -623,7 +644,7 @@ impl Composition {
         let (bus, state) = self.branch_bus(&open, WORKING_BRANCH, held, at, None)?;
         // Set once, here: the cell is new.
         let _ = open.working.set(state);
-        let guard = ProjectGuard { bus: Some(Arc::clone(&bus)), open: Some(open), hold: Some(guard) };
+        let guard = ProjectGuard { bus: Some(Arc::clone(&bus)), open: Some(open), hold: Some(guard), namespace };
         Ok(ComposedProject { bus, guard })
     }
 
@@ -663,6 +684,7 @@ impl Composition {
         });
         let parts = ProjectParts {
             namespace: open.namespace,
+            project: open.project,
             revisions: Some(state.clone()),
             scan: Some(Arc::clone(&open.scan)),
             geometry: state.clone(),
@@ -769,6 +791,8 @@ pub(crate) struct OpenProject {
     table: Option<Arc<BranchHook>>,
     history: Arc<History>,
     namespace: Uuid,
+    /// The ID that names the project to people ([`ProjectParts::project`]).
+    project: Uuid,
     identified: bool,
     base: Arc<GeometryState>,
     scan: Arc<crate::scan::Host>,
@@ -843,6 +867,7 @@ enum Inner {
 /// rules before it opens one.
 pub struct OpenedProject {
     inner: Inner,
+    lock_warnings: Vec<StoreWarning>,
 }
 
 impl fmt::Debug for OpenedProject {
@@ -866,7 +891,7 @@ impl OpenedProject {
         match mode {
             OpenMode::Read => {
                 let store = Store::open(path, OpenMode::Read).map_err(store_error)?;
-                Ok(OpenedProject { inner: Inner::ReadOnly { store: Arc::new(store) } })
+                Ok(OpenedProject::read_only(store))
             }
             OpenMode::Write => {
                 let (location, lock) =
@@ -886,6 +911,7 @@ impl OpenedProject {
         path: &Path,
     ) -> Result<OpenedProject, crate::HostError> {
         let id = location.folder_id().map_err(|e| crate::HostError::from_store(&e))?;
+        let lock_warnings = lock.warnings().to_vec();
         let journal = Journal::open(location, lock, RECORD_STREAM).map_err(|e| crate::HostError::from_journal(&e))?;
         journal.location().check_identity(id).map_err(|e| crate::HostError::from_store(&e))?;
         // Commands ask for the head of their own branch only. A cache row that is wrong for a branch nobody
@@ -893,12 +919,18 @@ impl OpenedProject {
         let _ = journal.heads();
         let scan = Store::open(path, OpenMode::Read).map_err(store_error)?;
         scan.location().check_identity(id).map_err(|e| crate::HostError::from_store(&e))?;
-        Ok(OpenedProject { inner: Inner::Writable { journal: Arc::new(journal), scan: Arc::new(scan) } })
+        let inner = Inner::Writable { journal: Arc::new(journal), scan: Arc::new(scan) };
+        Ok(OpenedProject { inner, lock_warnings })
     }
 
     /// The read-only form of an already opened store.
     pub(crate) fn read_only(store: Store) -> OpenedProject {
-        OpenedProject { inner: Inner::ReadOnly { store: Arc::new(store) } }
+        OpenedProject { inner: Inner::ReadOnly { store: Arc::new(store) }, lock_warnings: Vec::new() }
+    }
+
+    /// What was found when the write lock was taken.
+    pub(crate) fn lock_warnings(&self) -> &[StoreWarning] {
+        &self.lock_warnings
     }
 
     /// Whether the project was opened with the write lock.
@@ -936,6 +968,7 @@ pub struct ProjectGuard {
     bus: Option<Arc<LocalBus>>,
     open: Option<Arc<OpenProject>>,
     hold: Option<ProjectHold>,
+    namespace: Uuid,
 }
 
 impl fmt::Debug for ProjectGuard {
@@ -956,6 +989,10 @@ impl ProjectGuard {
     pub(crate) fn current_bus(&self) -> Option<Arc<LocalBus>> {
         self.bus.clone()
     }
+    pub(crate) fn namespace(&self) -> Uuid {
+        self.namespace
+    }
+
     pub(crate) fn open(&self) -> Option<Arc<OpenProject>> {
         self.open.clone()
     }
@@ -996,14 +1033,16 @@ impl ComposedProject {
 
 // ------------------------------------------------------------------ reading a project
 
-/// The project namespace: the namespace of its identity record when the working branch holds a
-/// `ProjectIdentified` event (a record that does not verify is refused), else the layout UUID
-/// of `CORE.STO.LAYOUT`.
-fn namespace_of(store: &Store, identified: bool) -> Result<Uuid, BusError> {
+/// The namespace and the ID of a project: those of its identity record when the working branch
+/// holds a `ProjectIdentified` event (a record that does not verify is refused), else the layout
+/// UUID of `CORE.STO.LAYOUT` for both.
+fn identity_of(store: &Store, identified: bool) -> Result<(Uuid, Uuid), BusError> {
     if identified {
-        return Ok(fid_project_cmd::lifecycle::read_store_identity(store)?.namespace());
+        let identity = fid_project_cmd::lifecycle::read_store_identity(store)?;
+        return Ok((identity.namespace(), identity.project()));
     }
-    Uuid::parse(store.location().uuid()).map_err(|e| invariant(&format!("layout uuid: {e:?}")))
+    let layout = Uuid::parse(store.location().uuid()).map_err(|e| invariant(&format!("layout uuid: {e:?}")))?;
+    Ok((layout, layout))
 }
 
 /// The payload digests of the commands that lead to the head of `branch`, in their order. Without
@@ -1247,6 +1286,8 @@ struct History {
     folds: Arc<crate::seen::Seen>,
     /// The commands (`name@major`) that an undo may cross.
     undoable: BTreeSet<String>,
+    /// The commands that an undo passes over without counting them.
+    exports: BTreeSet<String>,
 }
 
 impl fid_inbox::EntrySource for History {
@@ -1299,10 +1340,13 @@ impl BranchSource for History {
 
 impl UndoSource for History {
     fn tree(&self) -> Result<UndoTree, UndoError> {
-        if let Some(tree) = self.folds.tree() {
-            return Ok(tree);
-        }
-        undo_store(&self.store, RECORD_STREAM, |id, major| self.undoable.contains(&format!("{id}@{major}")))
+        let tree = match self.folds.tree() {
+            Some(tree) => tree,
+            None => {
+                undo_store(&self.store, RECORD_STREAM, |id, major| self.undoable.contains(&format!("{id}@{major}")))?
+            }
+        };
+        Ok(tree.pass_over(|command| self.exports.contains(command)))
     }
 
     /// Every session works on this branch.

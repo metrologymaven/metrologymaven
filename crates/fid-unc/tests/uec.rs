@@ -110,6 +110,10 @@ impl Results for Project {
         }
     }
 
+    fn result_beside(&self, characteristic: &str, _: &ResultFacts) -> Result<ResultFacts, ResultsError> {
+        self.result(characteristic)
+    }
+
     fn result(&self, id: &str) -> Result<ResultFacts, ResultsError> {
         let (statement, missing) = match id {
             "R0" => (None, Uec0Reason::InstrumentMissing),
@@ -119,6 +123,10 @@ impl Results for Project {
         };
         Ok(ResultFacts {
             id: id.to_owned(),
+            digest: fid_types::Digest::from_bytes([0; 32]),
+            part: String::new(),
+            measurement: String::new(),
+            uncertainty_reported: false,
             characteristic: self.characteristic(&format!("C-{id}"))?,
             value: to_si("25.01", "mm", Quantity::Length, &catalogue()),
             quantity: Some(Quantity::Length),

@@ -17,7 +17,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-22
 ---
 
 # VIZ.SHELL.DOCK.RAIL: Workflow rail driven by the dependency graph
@@ -66,6 +66,10 @@ A non-modal stepper (import, align, inspect, report, for example) whose step com
 ## Open questions
 
 - App manifests (`ECO.APPS.MANIFEST.SCHEMA`) depend on `VIZ.SHELL.DOCK`, so the rail receives its `RailSpec` as data rather than through a code edge to ECO.
+- The completion query is the entity query of `VIZ.VIEW.VISIB.MODEL`; `GEO.SEL.QUERY` cannot select elements.
+- **Blocked** is a mark beside the state and not a state: AC-1 wants step 4 to be `todo` although step 3 is not done.
+- An element that is out of date counts for a step whatever status its query asks for. Otherwise a step that asks for decided results would fall back to `todo`.
+- 10 steps over 10^4 elements took 21 ms in an unoptimised build; the unverified 1 ms budget was not measured in an optimised one.
 
 ## Children
 

@@ -443,6 +443,30 @@ impl BlockSummary {
     }
 }
 
+/// The standard uncertainty of all trials, `u(y)` of rule 3, from the count, mean and standard uncertainty
+/// of each block: `sqrt(sum ((n - 1) u^2 + n (mean - m)^2) / (N - 1))` with `m = sum n mean / N`. It is that of
+/// `summarize` over all values up to rounding, without going through them again after every block.
+/// Errors: fewer than 2 trials (`too_few_trials`), and a value that is not finite (`numeric`).
+pub fn pooled_u(blocks: &[(u64, f64, f64)]) -> Result<f64, McmError> {
+    const OP: &str = "mcm.adapt.pooled";
+    let trials: u64 = blocks.iter().map(|(n, ..)| n).sum();
+    if trials < 2 {
+        return Err(McmError::TooFewTrials { m: trials, min: 2 });
+    }
+    // Differences to the first mean, so that a mean that is large beside `u` costs no digits.
+    let origin = blocks.first().map_or(0.0, |(_, mean, _)| *mean);
+    let mut parts = Vec::new();
+    parts.try_reserve_exact(2 * blocks.len()).map_err(|_| McmError::Allocation)?;
+    parts.extend(blocks.iter().map(|(n, mean, _)| *n as f64 * (mean - origin)));
+    let shift = red::sum(&parts)? / trials as f64;
+    parts.clear();
+    for (n, mean, u) in blocks {
+        parts.push(f::sqrt(n.saturating_sub(1) as f64)? * u);
+        parts.push(f::sqrt(*n as f64)? * ((mean - origin) - shift));
+    }
+    Ok(check_finite(OP, red::norm2(&parts)? / f::sqrt((trials - 1) as f64)?)?)
+}
+
 /// The rule's decision after a block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
