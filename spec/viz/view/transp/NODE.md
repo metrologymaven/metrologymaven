@@ -9,6 +9,7 @@ phase: P1a
 size: S
 owners: []
 claimed_by:
+built_in: [fid-view, fid-view-defs, fid-compose]
 satisfies: [REQ-VIZ.VIEW-005]
 covers: [GOM.VIZ.03]
 depends_on: [VIZ.VIEW.STATE, CORE]
@@ -17,7 +18,7 @@ determinism: D0
 cli: [fid view set-transparency]
 mcp: [view_set_transparency]
 journal: [view.set_transparency@1]
-updated: 2026-11-16
+updated: 2026-12-22
 ---
 
 # VIZ.VIEW.TRANSP: Per-entity and per-group transparency

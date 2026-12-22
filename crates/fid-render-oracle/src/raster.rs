@@ -381,13 +381,24 @@ fn lines(cam: &CameraMap, mesh: &Mesh, view: &ViewState, buffer: &mut Buffer) ->
 }
 
 pub fn render(scene: &Scene, view: &ViewState, size: [u32; 2], path: Path) -> Result<Image, Error> {
+    render_over(scene, view, size, path, [0, 0, 0])
+}
+
+/// [`render`] over a background of one colour, which shows through transparent surfaces.
+pub fn render_over(
+    scene: &Scene,
+    view: &ViewState,
+    size: [u32; 2],
+    path: Path,
+    [r, g, b]: [u8; 3],
+) -> Result<Image, Error> {
     let [w, h] = size.map(|v| v as usize);
     if !(1..=8192).contains(&w) || !(1..=8192).contains(&h) || w * h > 16_777_216 {
         return Err(Error::Size);
     }
     view.validate().map_err(|_| Error::InvalidScene)?;
     let map = CameraMap::new(view.camera, w, h);
-    let image = Image { rgba: vec![[0, 0, 0, 255]; w * h], ids: vec![[0, 0]; w * h], depth: vec![0.; w * h] };
+    let image = Image { rgba: vec![[r, g, b, 255]; w * h], ids: vec![[0, 0]; w * h], depth: vec![0.; w * h] };
     let mut buffer = Buffer { image, blend: BTreeMap::new(), count: 0 };
     for m in &scene.meshes {
         if path == Path::Edges && m.mode == MeshDisplayMode::Shaded {

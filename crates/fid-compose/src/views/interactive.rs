@@ -11,10 +11,15 @@ use fid_render::{
 };
 use fid_scan_cmd::Element;
 use fid_view::{
+    clip,
     draw::{Mesh, MeshDisplayMode, Scene, Sprite, Triangle, Vertex},
     edit, interaction, multi,
     state::ViewState,
-    visib,
+    transp,
+    visib::{
+        self,
+        model::{EntityQuery, ExplorerFilter, FilterAction},
+    },
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -209,6 +214,41 @@ impl Interactive {
         Ok((targets, colours, hidden))
     }
 }
+impl Interactive {
+    /// Runs a command that changes one view, and gives the members of its result.
+    fn edit(
+        &self,
+        state: &dyn StateView,
+        c: &HandlerCtx,
+        (store, viewport, heads): (&Store, &str, &multi::Branches),
+        next: &mut ViewState,
+        params: &CValue,
+    ) -> Result<BTreeMap<String, CValue>, HandlerError> {
+        let fault = |e: &dyn std::fmt::Display| invalid(&e.to_string());
+        let number = |n: u32| CValue::Num(f64::from(n));
+        // What the call adds may ask for more of the document than the view does so far: a view
+        // with its query, applied to no document, says what to read. A fault shows again below.
+        let mut asked = next.clone();
+        if self.tool == "view_set_visibility" {
+            let _ = visib::cmd::set_visibility(&mut asked, &[], params);
+        } else if let CValue::Obj(args) = params {
+            let query = args.get("query").and_then(|v| if let CValue::Str(t) = v { Some(t) } else { None });
+            if let Some(Ok(query)) = query.map(|t| EntityQuery::parse(t)) {
+                asked.filters = vec![ExplorerFilter { id: 1, query, action: FilterAction::Hide }];
+            }
+        }
+        let source = self.source(store, viewport, heads)?;
+        let (_, _, document) = self.read(state, c, source, &[&*next, &asked])?;
+        if self.tool == "view_set_transparency" {
+            transp::set_transparency(next, &document.facts(), params).map_err(|e| fault(&e))?;
+            return Ok(BTreeMap::new());
+        }
+        let done = visib::cmd::set_visibility(next, &document.facts(), params).map_err(|e| fault(&e))?;
+        let mut out: BTreeMap<_, _> = done.id.map(|id| ("id".to_string(), number(id))).into_iter().collect();
+        out.insert("visible_count".into(), CValue::Num(document.visible_count(next) as f64));
+        Ok(out)
+    }
+}
 impl Handler for Interactive {
     fn run(&self, state: &dyn StateView, p: &ValidParams, c: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
         self.run_with_result(state, p, c).map(|(events, _)| events)
@@ -232,31 +272,17 @@ impl Handler for Interactive {
                 let event = interaction::layout_event(&store)?;
                 Ok((vec![event], Some(result)))
             }
-            "view_set_visibility" => {
+            "view_set_visibility" | "view_set_transparency" => {
                 let CValue::Obj(args) = p.value() else { return Err(invalid("InvalidParams").into()) };
                 let Some(CValue::Str(viewport)) = args.get("viewport") else {
                     return Err(invalid("UnknownViewport").into());
                 };
-                let source = self.source(&store, viewport, &heads)?;
                 let view = store.viewports.get(viewport).ok_or_else(|| invalid("UnknownViewport"))?;
                 let mut next = view.clone();
-                // What the call adds may ask for more than the view does so far: try it without a
-                // document first. Any other fault shows again below.
-                let mut asked = view.clone();
-                let _ = visib::cmd::set_visibility(&mut asked, &[], p.value());
-                let (_, _, document) = self.read(state, c, source, &[&asked])?;
-                let done = visib::cmd::set_visibility(&mut next, &document.facts(), p.value())
-                    .map_err(|e| invalid(&e.to_string()))?;
-                let count = document.visible_count(&next);
+                let mut result = self.edit(state, c, (&store, viewport, &heads), &mut next, p.value())?;
                 store.viewports.insert(viewport.clone(), next);
                 let (event, digest) = edit::state_event(&store, viewport)?;
-                let mut result = BTreeMap::from([
-                    ("view_state_digest".to_string(), CValue::Str(digest.as_str().into())),
-                    ("visible_count".to_string(), CValue::Num(count as f64)),
-                ]);
-                if let Some(id) = done.id {
-                    result.insert("id".into(), CValue::Num(f64::from(id)));
-                }
+                result.insert("view_state_digest".into(), CValue::Str(digest.as_str().into()));
                 Ok((vec![event], Some(CValue::Obj(result))))
             }
             "view_highlight" => {

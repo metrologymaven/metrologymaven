@@ -23,5 +23,6 @@ pub mod interaction;
 pub mod multi;
 pub mod named;
 pub mod nav;
+pub mod transp;
 pub mod visib;
 pub use fid_view_state::{draw, state};

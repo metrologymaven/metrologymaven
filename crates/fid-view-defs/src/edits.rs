@@ -1,4 +1,5 @@
-//! Declarations of the commands that change what one viewport shows (`VIZ.VIEW.VISIB.CMD`).
+//! Declarations of the commands that change what one viewport shows (`VIZ.VIEW.VISIB.CMD`,
+//! `VIZ.VIEW.TRANSP`).
 //! Each is journaled as one `ViewportStateSet` event with the resulting view state.
 use crate::inbox::{hash, obj, s, strings, text};
 use crate::interaction::{array_input, command, params};
@@ -77,6 +78,25 @@ fn set_visibility() -> Result<CommandDef, DefError> {
     )
 }
 
+fn set_transparency() -> Result<CommandDef, DefError> {
+    let args = params(
+        [
+            ("viewport", text(64, "Viewport ID.")),
+            ("entities", array_input(text(36, "Entity UUID."), 10_000, "csv")),
+            ("query", text(65_536, "Entity query in place of a list, for example: type = mesh.")),
+            ("opacity", text(8, "Decimal from 0 to 1 with at most 3 decimals. 1 is opaque.")),
+        ],
+        &["viewport", "opacity"],
+    );
+    edit(
+        "view.set_transparency",
+        "Set transparency",
+        "Set the opacity of entities, named by ID or by a query, in one viewport.",
+        args,
+        result([("view_state_digest", hash())], &["view_state_digest"]),
+    )
+}
+
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
-    Ok(vec![set_visibility()?])
+    Ok(vec![set_transparency()?, set_visibility()?])
 }

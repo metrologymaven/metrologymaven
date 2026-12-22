@@ -191,13 +191,8 @@ impl View3d {
                     image.rgba.concat()
                 }
                 Engine::Cpu => {
-                    let mut image = raster::render(scene, view, size, raster::Path::Mesh)
+                    let image = raster::render_over(scene, view, size, raster::Path::Mesh, key.clear)
                         .map_err(|e| DesktopError::Render(format!("{e:?}")))?;
-                    for (px, id) in image.rgba.iter_mut().zip(&image.ids) {
-                        if *id == [0, 0] {
-                            *px = [key.clear[0], key.clear[1], key.clear[2], 255];
-                        }
-                    }
                     self.ids = Some((key.clone(), image.ids));
                     image.rgba.concat()
                 }
