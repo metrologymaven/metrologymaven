@@ -78,6 +78,10 @@ impl SelfTestKernel for Running<'_> {
         self.manifest
     }
 
+    fn version(&self, _: &str) -> String {
+        FIT_VERSION.to_owned()
+    }
+
     fn cancelled(&self) -> bool {
         self.ctx.cancel().is_cancelled()
     }
@@ -323,8 +327,10 @@ fn freeze_error(e: &FreezeError) -> BusError {
             ReleaseError::Internal => failed(e),
             _ => artifact(e),
         },
-        FreezeError::ReleaseExists { .. } | FreezeError::SourceDiffers { .. } => differs(e),
-        FreezeError::SourceDigestInvalid => invalid(e),
+        FreezeError::ReleaseExists { .. } | FreezeError::SourceDiffers { .. } | FreezeError::ResultDiffers { .. } => {
+            differs(e)
+        }
+        FreezeError::DigestInvalid => invalid(e),
         FreezeError::TooLarge => BusError::Validation(ValidationReason::InputLimit, Detail::new(&e.to_string())),
         FreezeError::ReleaseNotFound { .. } => unknown(e),
         FreezeError::SourceInvalid(_) | FreezeError::Points { .. } | FreezeError::FileUnreadable { .. } => artifact(e),
@@ -377,6 +383,7 @@ impl Releases {
             name: Self::text(p, "name")?,
             from: Self::text(p, "from")?,
             source_digest: Self::text(p, "source_digest")?,
+            result_digest: Self::text(p, "result_digest")?,
             select: Self::text(p, "select")?,
         };
         let handle = params.from.clone();

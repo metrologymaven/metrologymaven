@@ -53,7 +53,7 @@ fn it_is_complete_and_can_be_frozen() {
     // The sheet has the digest to give and those that come out.
     let sheet = std::fs::read_to_string(candidate().join("REVIEW.md")).unwrap();
     assert!(sheet.contains(&format!("--source-digest {}", release.suite_digest().as_str())));
-    assert!(sheet.contains(would_be.release.suite_digest().as_str()));
+    assert!(sheet.contains(&format!("--result-digest {}", would_be.release.suite_digest().as_str())));
     // Nothing else is in the directory, such as a release somebody has frozen.
     let mut names: Vec<_> =
         std::fs::read_dir(candidate()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();

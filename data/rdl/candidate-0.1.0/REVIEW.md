@@ -19,7 +19,7 @@ All of it was made by this project's own generator. It has no measured data, no 
 
 1. **Two programs agree.** Each answer was computed twice, in different languages with different methods. The largest difference is 2e-55. That is far better than needed: the limits used for the fits are 1e-8 m, 1e-8 rad and, for the residual, 1e-9 m. Both programs were written in this project and follow the same description, so a mistake in that description would be in both. This is the main thing to be sure of.
 2. **Our fits refuse 4 of the 64.** These are the circle and the sphere with points on only 5° and 10°. Those two fits are built to refuse points on a small angle, because such a result would be unreliable. In this check the limit is 20°. The fit commands that people use are stricter and refuse below 30°. The cylinder fit has no such rule: it answers its cases with 5° and 10°, and passes. In all, 60 pass, with deviations of at most 5e-13 m and 5e-12 rad.
-   - The self-test of the program has these four refusals written down with their reason. It counts them on their own and answers "passed except stated refusals": not "passed" and not "failed". Any other refusal is a failure, and so is an answer to one of the four.
+   - The self-test of the program has these four refusals written down with their reason. It counts them on their own and answers "passed except stated refusals": not "passed" and not "failed". Any other refusal is a failure. If a later version of the fits answers one of the four, the answer is compared like any other.
    - The longer report on a release of the calculations does not have that yet. With these four it says "failed".
    - If you leave them out (copy `selection.txt` to another place and delete the lines with `cov5` and `cov10` of `circle3` and `sphere` there), both checks can pass, but the release no longer shows that the fits refuse them.
    - **Question for you: is it acceptable that a frozen set has four cases that our own fits refuse?** The suggestion is yes, keep them. Leaving out what our own program cannot answer would make the data look better than it is.
@@ -49,9 +49,10 @@ When both exist, this will be the command, with full paths:
 fid rdl freeze-release --project <project> --confirm-human --name rdl-release-0.1.0 \
     --from <repository>/data/rdl/candidate-0.1.0/release \
     --source-digest sha256:37eb8737511982336293d37cff51128bbe260fa75156bdb5ad45e6bb7e2c2095 \
+    --result-digest sha256:bdd050964ed6cb28aac126fc93ba1dca79fabaa7aa1fd069f028e367a57a00fc \
     --select <repository>/data/rdl/candidate-0.1.0/selection.txt
 ```
 
-The source digest is that of this candidate. If the folder has other data, nothing is frozen. The answer has to be 64 data sets and the digest `sha256:bdd050964ed6cb28aac126fc93ba1dca79fabaa7aa1fd069f028e367a57a00fc`. It is not that of the candidate, because the name is part of it.
+The source digest is that of this candidate. If the folder has other data, nothing is frozen. The result digest is that of the release that comes out, with this name and all 64 data sets. With another selection or name nothing is frozen. If you leave cases out, ask for a new sheet with its own digest.
 
 If you do not agree, do nothing. The candidate stays a candidate.

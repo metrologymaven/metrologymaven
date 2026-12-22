@@ -66,6 +66,9 @@ fn hex(x: f64) -> CValue {
 }
 
 impl SelfTestKernel for ByReference {
+    fn version(&self, _: &str) -> String {
+        "1.0.0".into()
+    }
     fn manifest_digest(&self) -> Option<Digest> {
         Some(Digest::from_bytes([7; 32]))
     }
@@ -192,6 +195,9 @@ fn ac4_an_aim_the_kernel_lacks_is_counted_on_its_own() {
 
     struct Without;
     impl SelfTestKernel for Without {
+        fn version(&self, _: &str) -> String {
+            "1.0.0".into()
+        }
         fn manifest_digest(&self) -> Option<Digest> {
             None
         }
@@ -207,13 +213,13 @@ fn ac4_an_aim_the_kernel_lacks_is_counted_on_its_own() {
     assert_eq!(case(&r, CYLINDER_1).verdict, Verdict::Error("too_few_points".into()));
 }
 
-/// REQ-007: a case that a fit is specified to refuse is neither passed nor failed if it is refused for
-/// that reason, and fails with an answer or another reason. No other refusal is excused.
+/// REQ-007: a case that a version of a fit is specified to refuse is neither passed nor failed if it is
+/// refused for that reason. No other refusal is excused, and an answer is compared like any other.
 #[test]
 fn a_stated_refusal_is_counted_on_its_own() {
-    const STATED: &str = "rdl:G/fit.sphere.ls/seed7-cov10/0002";
-    let files = edited(|t| *t = t.replace("fit.sphere.ls/seed7/0002", "fit.sphere.ls/seed7-cov10/0002"));
-    struct Refuses(ByReference, &'static str, bool);
+    const STATED: &str = "rdl:G/fit.sphere.ls/seed20261222-cov10/0001";
+    let files = edited(|t| *t = t.replace("fit.sphere.ls/seed7/0002", "fit.sphere.ls/seed20261222-cov10/0001"));
+    struct Refuses(ByReference, &'static str, &'static str, bool);
     impl SelfTestKernel for Refuses {
         fn manifest_digest(&self) -> Option<Digest> {
             None
@@ -221,43 +227,51 @@ fn a_stated_refusal_is_counted_on_its_own() {
         fn artifact_digest(&self) -> Option<Digest> {
             None
         }
+        fn version(&self, _: &str) -> String {
+            self.2.into()
+        }
         fn evaluate(&self, aim: &str, points: &[[f64; 3]]) -> Result<Answer, String> {
             let stated = mini().read(&input_of("rdl:G/fit.sphere.ls/seed7/0002"), 1 << 24).unwrap();
-            if self.2 || fid_rdl::parse_points(&stated).unwrap() == points {
+            if self.3 || fid_rdl::parse_points(&stated).unwrap() == points {
                 return Ok(Answer::Refused(self.1.into()));
             }
             self.0.evaluate(aim, points)
         }
     }
-    let ran = |code, all| run(&Refuses(right(), code, all), BUILTIN_RELEASE, &files, None).unwrap();
+    let ran = |code, version, all| run(&Refuses(right(), code, version, all), BUILTIN_RELEASE, &files, None).unwrap();
     let counts = |r: &RunRecord| (r.passed_cases(), r.failed_cases(), r.refused_as_stated_cases());
+    let reason = "algorithm_failed: insufficient_coverage";
 
-    let r = ran("algorithm_failed: insufficient_coverage", false);
+    let r = ran(reason, "1.0.0", false);
     assert_eq!((counts(&r), r.outcome(), r.passed()), ((11, 0, 1), "passed_except_stated_refusals", false));
     assert!(matches!(case(&r, STATED).verdict, Verdict::RefusedAsStated(_)));
-    // Another reason, and a reason that only contains the stated one.
-    for code in ["algorithm_failed: not_converged", "algorithm_failed", "insufficient_coverage_x"] {
-        let r = ran(code, false);
-        assert_eq!((counts(&r), r.outcome()), ((11, 1, 0), "failed"), "{code}");
+    // Another reason, one that only contains the stated one, and another version of the fit.
+    for (code, version) in [
+        ("algorithm_failed: not_converged", "1.0.0"),
+        ("algorithm_failed", "1.0.0"),
+        ("insufficient_coverage_x", "1.0.0"),
+        (reason, "1.1.0"),
+    ] {
+        let r = ran(code, version, false);
+        assert_eq!((counts(&r), r.outcome()), ((11, 1, 0), "failed"), "{code} {version}");
     }
     // The reason that is right for one case excuses no other.
-    let r = ran("algorithm_failed: insufficient_coverage", true);
+    let r = ran(reason, "1.0.0", true);
     assert_eq!((counts(&r), r.outcome()), ((0, 11, 1), "failed"));
-    // An answer, even the right one.
+    // An answer is compared: the right one passes, and a wrong one fails.
     let r = run(&right(), BUILTIN_RELEASE, &files, None).unwrap();
-    assert_eq!((counts(&r), r.outcome()), ((11, 1, 0), "failed"));
-    assert_eq!(case(&r, STATED).verdict, Verdict::Error("answered_a_stated_refusal".into()));
+    assert_eq!((counts(&r), r.outcome()), ((12, 0, 0), "passed"));
+    let wrong = ByReference(records(&mini()), |id, v| {
+        if id.ends_with("fit.sphere.ls/seed7/0002") {
+            v.insert("radius".into(), Value::Scalar(1.0));
+        }
+    });
+    let r = run(&wrong, BUILTIN_RELEASE, &files, None).unwrap();
+    assert_eq!((counts(&r), case(&r, STATED).verdict.clone()), ((11, 1, 0), Verdict::Failed));
 
-    assert_eq!(stated_refusal("rdl:G/fit.circle3.ls/seed1-cov5/0001"), Some("insufficient_coverage"));
-    for other in [
-        "rdl:G/fit.cylinder.ls/seed1-cov5/0001",
-        "rdl:G/fit.circle3.ls/seed1-cov50/0001",
-        "rdl:G/fit.circle3.ls/seed1-cov15/0001",
-        "rdl:G/fit.circle3.ls/seed1/0001",
-        "rdl:X/fit.circle3.ls/seed1-cov5/0001",
-        "no id",
-    ] {
-        assert_eq!(stated_refusal(other), None, "{other}");
+    assert!(refusal_is_stated(STATED, "1.0.0", reason));
+    for other in ["rdl:G/fit.sphere.ls/seed1-cov10/0001", "rdl:G/fit.cylinder.ls/seed20261222-cov10/0001", ""] {
+        assert!(!refusal_is_stated(other, "1.0.0", reason), "{other}");
     }
 }
 
@@ -367,6 +381,9 @@ fn the_limit_is_met_exactly() {
     fn by(r: f64) -> RunRecord {
         struct Off(ByReference, f64);
         impl SelfTestKernel for Off {
+            fn version(&self, _: &str) -> String {
+                "1.0.0".into()
+            }
             fn manifest_digest(&self) -> Option<Digest> {
                 None
             }
@@ -393,6 +410,9 @@ fn the_limit_is_met_exactly() {
 fn a_stopped_run_leaves_no_record() {
     struct Stops(ByReference, std::cell::Cell<u32>);
     impl SelfTestKernel for Stops {
+        fn version(&self, _: &str) -> String {
+            "1.0.0".into()
+        }
         fn manifest_digest(&self) -> Option<Digest> {
             None
         }

@@ -11,11 +11,11 @@
 //! exactly, so rounding never lets a case pass. The run passes only if every case does. A case whose
 //! aim the kernel does not have is `not_applicable`: it is counted on its own and is not a pass.
 //!
-//! **Stated refusals** `rdl-refusals@1` ([`STATED_REFUSALS`]) are cases that a fit is specified to
-//! refuse, each with the reason. If the fit refuses such a case with that reason, the case is
-//! `refused_as_stated`: neither passed nor failed, and counted on its own. With another reason, or
-//! with an answer, it fails, and so does every refusal that is not stated. A run with stated refusals
-//! has the outcome `passed_except_stated_refusals` and not `passed`.
+//! **Stated refusals** `rdl-refusals@1` ([`STATED_REFUSALS`]) are cases that a version of a fit is
+//! specified to refuse, each with the exact reason. If it refuses such a case with that reason, the
+//! case is `refused_as_stated`: neither passed nor failed, and counted on its own. Every other refusal
+//! fails. An answer is compared like any other. A run with stated refusals has the outcome
+//! `passed_except_stated_refusals` and not `passed`.
 //!
 //! **The deviations** ([`deviations`]) are those of the geometry and not of its description:
 //!
@@ -39,7 +39,7 @@
 //! has none, and its record says so (`null`): it shows what was computed, not by which release.
 
 use crate::points::{parse_points, MAX_POINTS_BYTES};
-use crate::record::{parse_id, RdlDataset, RefOutput, Tier, Unit, MAX_RECORD_BYTES};
+use crate::record::{RdlDataset, RefOutput, Unit, MAX_RECORD_BYTES};
 use crate::release::{check_input, input_path, parse_selection, record_path, RdlRelease, RELEASE_FILE};
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue};
 use fid_num::f::{atan2, sqrt, tan};
@@ -58,24 +58,38 @@ pub const MPE_TABLE: &str = "rdl-mpe@1";
 pub const RECORD_SCHEMA: &str = "rdl-selftest-run/v2";
 /// Version of [`STATED_REFUSALS`].
 pub const REFUSALS_TABLE: &str = "rdl-refusals@1";
-/// The cases that a fit is specified to refuse: the aim, the angle in the ID of the case (`-cov<n>`)
-/// and the reason. The fits of circle and sphere refuse points on less than 20 degrees with their
-/// default parameters, because such a result would be unreliable (`KRN.MAN.VAL.TRUTH`). The cylinder
-/// fit has no such rule.
-pub const STATED_REFUSALS: [(&str, u32, &str); 4] = [
-    ("fit.circle3.ls", 5, "insufficient_coverage"),
-    ("fit.circle3.ls", 10, "insufficient_coverage"),
-    ("fit.sphere.ls", 5, "insufficient_coverage"),
-    ("fit.sphere.ls", 10, "insufficient_coverage"),
+/// A case that a fit is specified to refuse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatedRefusal {
+    /// The data set.
+    pub id: &'static str,
+    /// The version of the fit. Another version is judged without this.
+    pub version: &'static str,
+    /// The exact reason.
+    pub reason: &'static str,
+}
+
+const fn uncovered(id: &'static str) -> StatedRefusal {
+    StatedRefusal { id, version: "1.0.0", reason: "insufficient_coverage" }
+}
+
+/// The stated refusals. The fits of circle and sphere refuse points on less than 20 degrees with their
+/// default parameters, because such a result would be unreliable (`KRN.MAN.VAL.TRUTH`). They are kept
+/// here and not in a release, because they are about the fits and not about the data.
+pub const STATED_REFUSALS: [StatedRefusal; 4] = [
+    uncovered("rdl:G/fit.circle3.ls/seed20261222-cov10/0001"),
+    uncovered("rdl:G/fit.circle3.ls/seed20261222-cov5/0001"),
+    uncovered("rdl:G/fit.sphere.ls/seed20261222-cov10/0001"),
+    uncovered("rdl:G/fit.sphere.ls/seed20261222-cov5/0001"),
 ];
 
-/// The reason that is stated for the refusal of the generated case `id`.
-pub fn stated_refusal(id: &str) -> Option<&'static str> {
-    let (_, aim) = parse_id(id).filter(|(tier, _)| *tier == Tier::G)?;
-    let case = id.rsplit('/').nth(1)?;
-    let stated = |(of, angle, _): &&(&str, u32, &str)| *of == aim && case.ends_with(&format!("-cov{angle}"));
-    STATED_REFUSALS.iter().find(stated).map(|(_, _, reason)| *reason)
+/// Whether it is stated that version `version` of the fit refuses the case `id` with the code `code` of
+/// the kernel, whose last part is the reason.
+pub fn refusal_is_stated(id: &str, version: &str, code: &str) -> bool {
+    let reason = code.rsplit(": ").next();
+    STATED_REFUSALS.iter().any(|s| s.id == id && s.version == version && Some(s.reason) == reason)
 }
+
 /// Most cases of one run.
 pub const MAX_CASES: usize = 10_000;
 
@@ -179,6 +193,8 @@ pub trait SelfTestKernel {
     fn artifact_digest(&self) -> Option<Digest>;
     /// Runs the algorithm of `aim` (`fit.<feature>.ls`) with its default parameters on points in m.
     fn evaluate(&self, aim: &str, points: &[Vec3]) -> Result<Answer, String>;
+    /// The version of the algorithm of `aim`.
+    fn version(&self, aim: &str) -> String;
     /// Whether the run shall stop. It is asked before each case.
     fn cancelled(&self) -> bool {
         false
@@ -562,16 +578,13 @@ fn run_case(
         .map(|[x, y, z]| Some([metres(*x, input.unit)?, metres(*y, input.unit)?, metres(*z, input.unit)?]))
         .collect();
     let Some(si) = si else { return without(error("input_unit")) };
-    let stated = stated_refusal(&id);
     let output = match kernel.evaluate(record.aim(), &si) {
         Ok(Answer::NotProvided) => return without(Verdict::NotApplicable),
-        // The reason is the last part of the code of the kernel.
-        Ok(Answer::Refused(code)) if stated.is_some_and(|s| code.rsplit(": ").next() == Some(s)) => {
+        Ok(Answer::Refused(code)) if refusal_is_stated(&id, &kernel.version(record.aim()), &code) => {
             return without(Verdict::RefusedAsStated(code))
         }
         Ok(Answer::Refused(code)) => return without(Verdict::Error(code)),
         Err(e) => return without(Verdict::Error(e)),
-        Ok(Answer::Output(_)) if stated.is_some() => return without(error("answered_a_stated_refusal")),
         Ok(Answer::Output(output)) => output,
     };
     let Some(reference) = reference_of(&record.reference().outputs) else { return without(error("reference")) };
