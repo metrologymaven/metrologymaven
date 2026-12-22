@@ -133,7 +133,7 @@ fn result() -> CValue {
             ("schema", obj([("type", text("string")), ("enum", strs(&[REPORT_SCHEMA]))])),
             ("mode", obj([("type", text("string")), ("enum", strs(&["exact"]))])),
             ("branch", string("The branch.")),
-            ("head", string("Hash of the last entry that was replayed.")),
+            ("head", string("Hash of the last entry of the branch that the replay reached.")),
             ("from_seq", number("First sequence of the span.")),
             ("to_seq", number("Last sequence of the span.")),
             ("registry", digests("registry")),
@@ -142,7 +142,14 @@ fn result() -> CValue {
             ("cancelled", flag("The replay was cancelled, so later entries are missing.")),
             ("first_divergence", number("Sequence of the first DIVERGENT entry.")),
             ("entries", list("One item for each entry that changes the project.", entry)),
-            ("skipped", list("Entries of the span that change nothing in the project and were not replayed.", skipped)),
+            (
+                "skipped",
+                list(
+                    "Entries of the span with no command to run again, such as an undo. An undo moves the head; the \
+                     entries after it are replayed from where it moved to.",
+                    skipped,
+                ),
+            ),
         ]),
     )
 }

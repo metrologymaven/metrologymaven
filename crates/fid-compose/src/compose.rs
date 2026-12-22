@@ -1145,6 +1145,16 @@ impl Held {
         distinct(&self.containers, &self.tree, &self.geometry)
     }
 
+    /// Notes the operations among the `events` of the entry with `hash`, which [`Held::apply`] leaves
+    /// out because an event does not know its entry.
+    fn note_operations(&mut self, hash: Digest, events: &[Event]) -> Result<(), BusError> {
+        for event in events.iter().filter(|e| PROJECT_OPERATIONS.contains(&e.type_id().as_str())) {
+            without_metadata(event)?;
+            Arc::make_mut(&mut self.operations).push((hash, Arc::new(event.clone())));
+        }
+        Ok(())
+    }
+
     fn body(&self, id: &Uuid) -> Option<&CValue> {
         self.containers
             .get(id)
@@ -1395,27 +1405,33 @@ impl OutputSource for ProjectState {
         }
         let before = self.base_of(&*self.cell.lock().map_err(|_| poisoned())?, branch)?;
         let after = self.after(&before, branch, events)?;
-        let mut outputs = after.changed_from(&before)?;
-        for event in events.iter().filter(|e| e.type_id().as_str() == "ProjectOperation") {
-            let CValue::Obj(m) = event.body() else { continue };
-            let Some(values) = m.get("project_outputs") else { continue };
-            let CValue::Arr(items) = values else { return Err(invariant("bad project output list")) };
-            for item in items {
-                let CValue::Obj(row) = item else { return Err(invariant("bad project output")) };
-                let (Some(CValue::Str(id)), Some(CValue::Str(hash))) = (row.get("element"), row.get("digest")) else {
-                    return Err(invariant("incomplete project output"));
-                };
-                let id = Uuid::parse(id).map_err(|_| invariant("invalid project output ID"))?;
-                let digest = fid_types::Digest::parse(hash).map_err(|_| invariant("invalid project output digest"))?;
-                outputs.push(OutputDigest { entity: Some(id.to_string()), digest: Digest(digest.to_bytes()) });
-            }
-        }
-        outputs.sort_by(|a, b| a.entity.cmp(&b.entity));
-        if outputs.windows(2).any(|w| w[0].entity == w[1].entity) {
-            return Err(invariant("duplicate project output"));
-        }
-        Ok(outputs)
+        outputs_between(&before, &after, events)
     }
+}
+
+/// The outputs of a commit of `events` that leads from `before` to `after`: every entity that
+/// changed, and what an operation says it made.
+fn outputs_between(before: &Held, after: &Held, events: &[Event]) -> Result<Vec<OutputDigest>, BusError> {
+    let mut outputs = after.changed_from(before)?;
+    for event in events.iter().filter(|e| e.type_id().as_str() == "ProjectOperation") {
+        let CValue::Obj(m) = event.body() else { continue };
+        let Some(values) = m.get("project_outputs") else { continue };
+        let CValue::Arr(items) = values else { return Err(invariant("bad project output list")) };
+        for item in items {
+            let CValue::Obj(row) = item else { return Err(invariant("bad project output")) };
+            let (Some(CValue::Str(id)), Some(CValue::Str(hash))) = (row.get("element"), row.get("digest")) else {
+                return Err(invariant("incomplete project output"));
+            };
+            let id = Uuid::parse(id).map_err(|_| invariant("invalid project output ID"))?;
+            let digest = fid_types::Digest::parse(hash).map_err(|_| invariant("invalid project output digest"))?;
+            outputs.push(OutputDigest { entity: Some(id.to_string()), digest: Digest(digest.to_bytes()) });
+        }
+    }
+    outputs.sort_by(|a, b| a.entity.cmp(&b.entity));
+    if outputs.windows(2).any(|w| w[0].entity == w[1].entity) {
+        return Err(invariant("duplicate project output"));
+    }
+    Ok(outputs)
 }
 
 fn poisoned() -> BusError {
@@ -1573,10 +1589,7 @@ impl StagedFold for StagedState<'_> {
             held = past.after(&header.branch, &moved.from, &moved.to)?;
         } else {
             held = state.after(&held, &header.branch, events)?;
-            for event in events.iter().filter(|e| PROJECT_OPERATIONS.contains(&e.type_id().as_str())) {
-                without_metadata(event)?;
-                Arc::make_mut(&mut held.operations).push((record.hash(), Arc::new(event.clone())));
-            }
+            held.note_operations(record.hash(), events)?;
         }
         if !working {
             // What an agent proposes closes no viewport of the working branch.

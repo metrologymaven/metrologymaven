@@ -15,10 +15,18 @@
 //! an event with any other difference still differs. If more than one ID was taken and the events
 //! differ, the order may be what is wrong, so the entry is `NOT_REPLAYABLE` instead of `DIVERGENT`.
 //!
+//! # Who runs it
+//!
+//! Some events name the principal that made them. A recorded change of a script or an agent runs on a
+//! port of that kind with the recorded identity. Nothing here can be a person: that takes a
+//! confirmation. A change that a person recorded runs as a script of the same identity, and in the
+//! event of a new container the kind is then put back as the entry has it ([`as_recorded`]).
+//!
 //! # What is not replayed
 //!
 //! Only commands of [`DOMAINS`], whose handlers depend on nothing but the project state, the
-//! parameters and new IDs. Every other change is `NOT_REPLAYABLE` with the reason. None of these
+//! parameters, the principal and new IDs. The compound constructions also read geometry that the
+//! program supplied and the journal does not hold, so they are left out. Every other change is `NOT_REPLAYABLE` with the reason. None of these
 //! domains makes conformance decisions; a domain that does may only be added together with the
 //! recorded decisions, which `StoreSpanSource` does not supply.
 
@@ -26,7 +34,7 @@ use super::*;
 use fid_bus::error::{NotFoundReason, ValidationReason};
 use fid_bus::handler::CancelToken;
 use fid_bus::port::{LocalPort, SessionHost};
-use fid_bus::principal::SessionId;
+use fid_bus::principal::{ClientId, OsUser, SessionId};
 use fid_bus_api::{ApiReply, BusCall, BusPort, PortKind};
 use fid_journal::replay::REPORT_SCHEMA;
 use fid_journal::{Field, HeaderBody};
@@ -44,6 +52,12 @@ use std::collections::VecDeque;
 
 /// The domains whose changes can be replayed.
 const DOMAINS: [&str; 4] = ["construct", "fit", "geo", "project"];
+/// Most entries of one replay. The bus cannot interrupt a command yet, so its work is bounded here.
+const MAX_ENTRIES: usize = 10_000;
+/// Earlier states that are kept. They share what did not change.
+const MAX_STATES: usize = 64;
+/// Principals whose port is kept open.
+const MAX_PORTS: usize = 64;
 
 // ------------------------------------------------------------------ the IDs
 
@@ -129,18 +143,23 @@ impl RecordJournal for Still {
     }
 }
 
-/// What the next entry starts from, kept to save reading the journal from its start each time.
+/// The ports, and what the next entries start from, kept to save reading the journal from its start
+/// each time.
 #[derive(Default)]
 struct Steps {
-    port: Option<LocalPort>,
-    /// The state after the entry with this hash.
-    last: Option<(Digest, Held)>,
+    /// By kind and identity of the principal.
+    ports: BTreeMap<(&'static str, String), LocalPort>,
+    /// The states after the last entries, by the hash of the entry.
+    states: VecDeque<(Digest, Held)>,
     /// New IDs taken from the events, by sequence.
     taken: BTreeMap<u64, usize>,
 }
 
 struct Replay<'a> {
     past: &'a Past,
+    bus: Arc<LocalBus>,
+    /// The commands that read what the recording program supplied.
+    supplied: BTreeSet<String>,
     entries: BTreeMap<u64, &'a ReplayEntry>,
     state: Arc<ProjectState>,
     journal: Arc<Still>,
@@ -159,10 +178,74 @@ fn recorded_events(entry: &ReplayEntry) -> Result<Vec<Event>, BusStepError> {
     events.iter().map(|e| Event::from_value(e.clone())).collect::<Result<_, _>>().map_err(cannot)
 }
 
+/// The replayed `events` of a change that a person recorded and a script ran again: a new container
+/// says who made it. Only the kind of exactly that principal is put back, so whatever else differs
+/// still does.
+fn as_recorded(events: &mut [CValue], identity: &str) {
+    let principal = |kind: &str| object(vec![("id", text(identity)), ("kind", text(kind))]);
+    for event in events {
+        let CValue::Obj(event) = event else { continue };
+        if event.get("type") != Some(&text(CONTAINER_CREATED)) {
+            continue;
+        }
+        if let Some(CValue::Obj(body)) = event.get_mut("body") {
+            if body.get("created_by") == Some(&principal("script")) {
+                body.insert("created_by".to_string(), principal("human"));
+            }
+        }
+    }
+}
+
 impl Replay<'_> {
+    /// Runs one call as a dry run for the principal of `entry`; also whether a person recorded it,
+    /// and the identity.
+    fn call(
+        &self,
+        steps: &mut Steps,
+        entry: &ReplayEntry,
+        call: &BusCall,
+    ) -> Result<(ApiReply, bool, String), BusStepError> {
+        let identity = entry.payload.as_ref().and_then(|p| p.values.get(&Field::Identity));
+        let Some(CValue::Str(identity)) = identity else {
+            return Err(cannot("who recorded the entry is not in the project"));
+        };
+        let recorded = entry.header.principal.kind;
+        let (name, kind) = match recorded {
+            fid_types::PrincipalKind::Script | fid_types::PrincipalKind::Human => ("script", PortKind::Cli),
+            fid_types::PrincipalKind::Agent => ("agent", PortKind::Mcp),
+            other => return Err(cannot(format!("a change of a {other} principal is not replayed"))),
+        };
+        let person = recorded == fid_types::PrincipalKind::Human;
+        let key = (name, identity.clone());
+        if !steps.ports.contains_key(&key) {
+            if steps.ports.len() >= MAX_PORTS {
+                steps.ports.clear();
+            }
+            steps.ports.insert(key.clone(), self.open(kind, identity).map_err(cannot)?);
+        }
+        let port = steps.ports.get_mut(&key).ok_or_else(|| cannot("the replay has no port"))?;
+        Ok((port.call(call), person, identity.clone()))
+    }
+
+    fn open(&self, kind: PortKind, identity: &str) -> Result<LocalPort, BusError> {
+        let bad = |what: &str, why: String| invariant(&format!("{what}: {why}"));
+        let user = OsUser::new(identity).map_err(|e| bad("the recorded identity", format!("{e:?}")))?;
+        let host = Arc::new(SessionHost::new(user, None, Box::new(SystemUpgradeClock))?);
+        let label = SessionId::new("fid-compose/replay").map_err(|e| bad("session label", format!("{e:?}")))?;
+        let bus = Arc::clone(&self.bus);
+        let port = if kind == PortKind::Mcp {
+            let client = ClientId::new("replay").map_err(|e| bad("agent name", format!("{e:?}")))?;
+            host.open_agent(label, client, bus)
+        } else {
+            // A script: nobody has confirmed anything.
+            host.open(kind, label, bus)
+        };
+        port.map_err(|e| bad("the replay port", e.detail().to_string()))
+    }
+
     fn before(&self, steps: &Steps, parent: Digest) -> Result<Held, BusStepError> {
-        match &steps.last {
-            Some((at, held)) if *at == parent => Ok(held.clone()),
+        match steps.states.iter().find(|(at, _)| *at == parent) {
+            Some((_, held)) => Ok(held.clone()),
             _ => self.past.at(&parent).map_err(|e| cannot(format!("the state before the entry: {e}"))),
         }
     }
@@ -173,12 +256,23 @@ impl Replay<'_> {
         if !DOMAINS.contains(&domain) {
             return Err(cannot(format!("commands of the domain {domain} are not replayed yet")));
         }
+        if self.supplied.contains(command.as_str()) {
+            return Err(cannot("the command reads geometry that the recording program supplied, not the project"));
+        }
         let seq = ctx.observations.seq();
         let entry = self.entries.get(&seq).ok_or_else(|| cannot("the entry is not in the span"))?;
         let recorded = recorded_events(entry)?;
         let parent = entry.header.logical_parent.unwrap_or(GENESIS_PREV);
         let mut steps = self.steps.borrow_mut();
         let before = self.before(&steps, parent)?;
+        // The next entry starts from what was recorded, whatever this replay gives.
+        let mut after = before.clone();
+        if after.apply(&recorded).and_then(|()| after.note_operations(entry.header.hash, &recorded)).is_ok() {
+            if steps.states.len() >= MAX_STATES {
+                steps.states.pop_front();
+            }
+            steps.states.push_back((entry.header.hash, after));
+        }
 
         let mut known = Vec::new();
         ids_in(&ctx.call.args, &mut known);
@@ -193,8 +287,8 @@ impl Replay<'_> {
             let mut cell = self.state.cell.lock().map_err(|_| locked(()))?;
             (cell.held, cell.at) = (before.clone(), parent);
         }
-        let port = steps.port.as_mut().ok_or_else(|| cannot("the replay has no port"))?;
-        let reply = port.call(&BusCall { command: command.clone(), params: ctx.call.args.clone(), dry_run: true });
+        let call = BusCall { command: command.clone(), params: ctx.call.args.clone(), dry_run: true };
+        let (reply, person, identity) = self.call(&mut steps, entry, &call)?;
         let (given, short) = {
             let taken = self.ids.lock().map_err(|_| locked(()))?;
             (taken.given, taken.short)
@@ -203,32 +297,42 @@ impl Replay<'_> {
         if short {
             return Err(cannot("the command draws a value that the journal does not record"));
         }
-        let events = match reply {
+        let mut events = match reply {
             ApiReply::DryRun { result: CValue::Obj(mut o) } => match o.remove("events") {
                 Some(CValue::Arr(events)) => events,
                 _ => return Err(cannot("the command would file a request instead of running")),
             },
+            // An input that the state does not hold: it came from outside the journal.
+            ApiReply::Failed(e) if e.code() == "not_found" => {
+                return Err(cannot(format!("an input is missing: {}", e.detail())))
+            }
             // The recorded call succeeded, so this is a difference.
             ApiReply::Failed(e) => return Err(BusStepError::new(e.code(), format!("{}: {}", e.reason(), e.detail()))),
             _ => return Err(cannot("a dry run of the command gives no events")),
         };
+        // The bus opens the branch of an agent with its first change, in front of the command's events.
+        // What that event has to say follows from the header; that of the dry run names the replay.
+        let opens = |e: &CValue| matches!(e, CValue::Obj(o) if o.get("type") == Some(&text("BranchCreated")));
+        events.retain(|e| !opens(e));
+        if recorded.first().is_some_and(|e| e.type_id().as_str() == "BranchCreated") {
+            let body = object(vec![("from", text(&parent.to_string())), ("name", text(&entry.header.branch))]);
+            events.insert(0, object(vec![("body", body), ("type", text("BranchCreated"))]));
+        }
+        if person {
+            as_recorded(&mut events, &identity);
+        }
         if given > 1 && events != recorded.iter().map(Event::to_value).collect::<Vec<_>>() {
             return Err(cannot(format!(
                 "the events differ, and the order in which the command drew its {given} IDs is not recorded"
             )));
         }
 
-        // The next entry starts from what was recorded, whatever this replay gave.
-        let mut after = before.clone();
-        after.apply(&recorded).map_err(|e| cannot(format!("the recorded events: {e}")))?;
-        steps.last = Some((entry.header.hash, after));
-
         let replayed: Vec<Event> =
             events.iter().map(|e| Event::from_value(e.clone())).collect::<Result<_, _>>().map_err(cannot)?;
         let mut now = before.clone();
         let failed = |e: BusError| BusStepError::new("replayed_events", e.to_string());
         now.apply(&replayed).map_err(failed)?;
-        let outputs = now.changed_from(&before).map_err(failed)?;
+        let outputs = outputs_between(&before, &now, &replayed).map_err(failed)?;
         let outputs = outputs
             .into_iter()
             .map(|o| {
@@ -306,12 +410,12 @@ fn run_error(e: &RunError) -> BusError {
 impl Replayer {
     /// The bus that runs the replayed commands: the handlers of the project over a state that each
     /// step sets, a journal that refuses every append, and `ids` in place of clock and random bits.
-    fn port(
+    fn bus(
         &self,
         state: &Arc<ProjectState>,
         journal: &Arc<Still>,
         ids: &Arc<Mutex<Taken>>,
-    ) -> Result<LocalPort, BusError> {
+    ) -> Result<Arc<LocalBus>, BusError> {
         let tree_state = Arc::clone(state);
         let parts = ProjectParts {
             revisions: None,
@@ -337,12 +441,7 @@ impl Replayer {
         let record: Arc<dyn RecordJournal> = Arc::clone(journal) as Arc<dyn RecordJournal>;
         let activity = std::env::temp_dir().join("fid-replay-activity");
         let bus = self.composition.bus(handlers, record, None, router_for(None)?, activity)?;
-        let bus = Arc::new(LocalBus::new(bus, Arc::clone(state) as Arc<dyn CallParts>, None));
-        // A port of kind `cli` is a script: nobody has confirmed anything.
-        let user = crate::process_os_user()?;
-        let host = Arc::new(SessionHost::new(user, None, Box::new(SystemUpgradeClock))?);
-        let label = SessionId::new("fid-compose/replay").map_err(|e| invariant(&format!("session label: {e:?}")))?;
-        host.open(PortKind::Cli, label, bus).map_err(|e| invariant(&format!("the replay port: {}", e.detail())))
+        Ok(Arc::new(LocalBus::new(bus, Arc::clone(state) as Arc<dyn CallParts>, None)))
     }
 
     fn span(&self, query: &ReplayQuery) -> Result<Span, BusError> {
@@ -359,6 +458,11 @@ impl Replayer {
             .map_err(storage)?;
         let seq = |n: i64| u64::try_from(n).map_err(|_| invariant("a sequence is negative"));
         let (Some(first), Some(last)) = ends else {
+            let table = replay_branches_store(&self.past.store, RECORD_STREAM).map_err(|e| journal_error(&e))?;
+            if table.get(&query.branch).is_some() {
+                let detail = format!("the branch {} has no entries of its own to replay", query.branch);
+                return Err(BusError::Validation(ValidationReason::BadRange, Detail::new(&detail)));
+            }
             let detail = format!("there is no entry on a branch {}", query.branch);
             return Err(BusError::NotFound(NotFoundReason::UnknownBranch, Detail::new(&detail)));
         };
@@ -377,6 +481,11 @@ impl ReplayHost for Replayer {
         let span = self.span(query)?;
         let source = StoreSpanSource::from_store(&self.past.store);
         let entries = source.entries(&span).map_err(|e| run_error(&e))?;
+        if entries.len() > MAX_ENTRIES {
+            let detail =
+                format!("one replay takes at most {MAX_ENTRIES} entries; name a part with from_seq and to_seq");
+            return Err(BusError::Validation(ValidationReason::InputLimit, Detail::new(&detail)));
+        }
         let recorded = span_to_recorded_span(&entries).map_err(|e| run_error(&e))?;
         let blobs = StoreBlobSource::new(self.past.store.blobs());
         let observations = Observations::new(&recorded, &blobs);
@@ -401,7 +510,13 @@ impl ReplayHost for Replayer {
         let bus = Replay {
             past: &self.past,
             entries: entries.iter().map(|e| (e.header.seq, e)).collect(),
-            steps: RefCell::new(Steps { port: Some(self.port(&state, &journal, &ids)?), ..Steps::default() }),
+            bus: self.bus(&state, &journal, &ids)?,
+            supplied: fid_construct_cmd::compound::command_defs()
+                .map_err(|e| invariant(&format!("constructions: {e}")))?
+                .iter()
+                .map(|d| format!("{}@{}", d.id, d.major))
+                .collect(),
+            steps: RefCell::default(),
             state,
             journal,
             ids,
@@ -489,6 +604,7 @@ impl Replayer {
         let replayed: BTreeSet<u64> = run.steps.iter().map(|s| s.seq).collect();
         let last = entries.iter().map(|e| e.header.seq).max().filter(|_| !run.cancelled);
         let reached = last.or_else(|| replayed.last().copied()).unwrap_or(0);
+        let at = entries.iter().find(|e| e.header.seq == reached).map_or(GENESIS_PREV, |e| e.header.hash);
         let skipped = entries
             .iter()
             .filter(|e| !replayed.contains(&e.header.seq) && e.header.seq <= reached)
@@ -511,7 +627,7 @@ impl Replayer {
             ("schema", text(REPORT_SCHEMA)),
             ("mode", text("exact")),
             ("branch", text(&run.span.branch)),
-            ("head", text(&entries.last().map_or(GENESIS_PREV, |e| e.header.hash).to_string())),
+            ("head", text(&at.to_string())),
             ("from_seq", number(run.span.from_seq)),
             ("to_seq", number(run.span.to_seq)),
             (

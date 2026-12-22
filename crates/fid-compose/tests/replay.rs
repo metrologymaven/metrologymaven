@@ -176,8 +176,8 @@ fn committed_fits_replay_identically() {
     assert_eq!(journal_headers(&dir), before);
 }
 
-/// Undo moves the head; what follows is replayed from the state it really started from. The undo
-/// itself changes nothing that a handler computes, so it is listed and not counted as a match.
+/// Undo moves the head; what follows is replayed from the state it really started from. There is no
+/// command to run again in the undo itself, so it is listed as skipped.
 #[test]
 fn a_replay_follows_undo() {
     let base = temp_dir("replay-undo");
@@ -188,11 +188,69 @@ fn a_replay_follows_undo() {
     assert_eq!(send(&mut t, "journal.undo@1", obj(&[])).outcome, Outcome::Committed);
     made(&mut t, "fit.ls_circle3@1", &[("element", s(&ring)), ("name", s("kept"))]);
     let report = replay(&mut t, &[]);
-    for (command, outcome) in outcomes(&report) {
-        let expected = if command.starts_with("journal.") { "NOT_REPLAYABLE" } else { "IDENTICAL" };
-        assert_eq!(outcome, expected, "{command}: {report:?}");
+    assert!(outcomes(&report).iter().all(|(_, o)| o == "IDENTICAL"), "{report:?}");
+    assert_eq!((outcomes(&report).len(), at(&report, &["aggregate"]).as_str()), (3, "IDENTICAL"));
+    let [undo] = list(&report, "skipped") else { panic!("{report:?}") };
+    assert_eq!((at(undo, &["seq"]).as_str(), at(undo, &["kind"]).as_str()), ("3", "head_move"));
+}
+
+/// A container says who made it. What an agent, a script and a person recorded is run again for each
+/// of them, whoever asks for the replay.
+#[test]
+fn a_replay_acts_for_whoever_recorded_the_change() {
+    let base = temp_dir("replay-who");
+    let dir = new_project(&base);
+    let part = |t: &mut Track| {
+        let e = send(t, "project.create_part@1", obj(&[("label", s("P"))]));
+        assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+    };
+    part(&mut open(&base, OpenMode::Write));
+    let mut person = host(confirming_host(), PortKind::Cli, roots("work", "export", &base));
+    person.confirm_human().unwrap();
+    person.open_project(ProjectRef::Handle("root:work/p".to_string()), OpenMode::Write).unwrap();
+    part(&mut tracker(person.into_transport()));
+    let agent = |mode| {
+        let composition = fid_compose::Composition::workspace().unwrap();
+        let roots = roots("work", "export", &base);
+        let mut h = fid_compose::InProcessHost::with_agent(plain_host(), "claude", roots, composition).unwrap();
+        h.open_project(ProjectRef::Handle("root:work/p".to_string()), mode).unwrap();
+        tracker(h.into_transport())
+    };
+    part(&mut agent(OpenMode::Write));
+    let kinds: Vec<String> = journal_headers(&dir).iter().map(|h| at(h, &["principal", "kind"])).collect();
+    assert!(["script", "human", "agent"].iter().all(|k| kinds.iter().any(|x| x == k)), "{kinds:?}");
+
+    for mut t in [open(&base, OpenMode::Read), agent(OpenMode::Read)] {
+        for (branch, entries) in [("main", 2), ("agent/claude/1", 1)] {
+            let report = replay(&mut t, &[("branch", s(branch))]);
+            assert_eq!(outcomes(&report).len(), entries, "{report:?}");
+            assert_eq!(at(&report, &["aggregate"]), "IDENTICAL", "{branch}: {report:?}");
+        }
     }
-    assert_eq!(outcomes(&report).len() + list(&report, "skipped").len(), 4);
+}
+
+/// A conversion names its output in the event only, and the next one reads that event. The result
+/// does not depend on where the replay begins.
+#[test]
+fn conversions_replay_from_any_entry() {
+    let base = temp_dir("replay-chunks");
+    new_project(&base);
+    let mut t = open(&base, OpenMode::Write);
+    let ring = points(&mut t, "ring", &ring(0.0));
+    let sizes = |to: &str| vec![("to", s(to))];
+    let chunked = {
+        let mut p = sizes("chunked");
+        p.extend([("element", s(&ring)), ("max_chunk_points", CValue::Num(8.0))]);
+        made(&mut t, "geo.convert_chunks@1", &p)
+    };
+    let mut p = sizes("memory");
+    p.push(("element", s(&chunked)));
+    made(&mut t, "geo.convert_chunks@1", &p);
+    for from in ["1", "2", "3"] {
+        let report = replay(&mut t, &[("from_seq", s(from))]);
+        assert_eq!(at(&report, &["aggregate"]), "IDENTICAL", "from {from}: {report:?}");
+        assert!(list(&report, "skipped").is_empty());
+    }
 }
 
 fn entries(dir: &Path, to: u64) -> Vec<ReplayEntry> {
@@ -309,6 +367,8 @@ fn what_cannot_be_compared_is_not_a_match() {
 
     for (params, code) in [
         (vec![("branch", s("nowhere"))], ErrorCode::NotFound),
+        // It exists and has no entry.
+        (vec![("branch", s("trial"))], ErrorCode::ValidationError),
         (vec![("from_seq", s("2")), ("to_seq", s("1"))], ErrorCode::ValidationError),
         (vec![("to_seq", s("99"))], ErrorCode::ValidationError),
         (vec![("to_seq", s("99999999999999999999"))], ErrorCode::ValidationError),
