@@ -1,0 +1,26 @@
+[package]
+name = "fid-ors-gen"
+description = "Generators of the Metrology Maven Open Reference Suites: alignment cases with an exact solution and best fits (spec nodes UNC.ORS.ALN.EXACT, UNC.ORS.ALN.BEST and UNC.ORS.ALN.CONSTR)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+# RFC 8785 canonical JSON and SHA-256 of cases and inputs. Layer model.
+fid-canon = { path = "../fid-canon" }
+# The random numbers of the kernel (KRN.NUM.RNG). Layer num.
+fid-num = { path = "../fid-num" }
+# The case and suite formats and their checker. Layer services.
+fid-ors = { path = "../fid-ors" }
+# The rdl-dataset/v1 record in every case. Layer services.
+fid-rdl = { path = "../fid-rdl" }
+# 256-bit arithmetic, rounding to 16 digits, the seeded generator and the cross-check. Layer app.
+fid-rdl-gen = { path = "../fid-rdl-gen" }
+# Shared `sha256:` digest type. Layer num.
+fid-types = { path = "../fid-types" }
+
+[lints]
+workspace = true

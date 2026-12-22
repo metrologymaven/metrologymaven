@@ -17,7 +17,8 @@ determinism: D0
 cli: [fid align set-active]
 mcp: [align_set_active]
 journal: [align.set_active@1]
-updated: 2026-11-16
+built_in: [fid-align]
+updated: 2026-12-22
 ---
 
 # ALN.MODEL.ACTIVE: Active alignment and result stamping

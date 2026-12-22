@@ -1,0 +1,66 @@
+{
+ "map_id": "mpe-map/example@1.0.0",
+ "review": {
+  "authors": [
+   "example_author"
+  ],
+  "edition_held": true,
+  "reviewers": [
+   "example_reviewer"
+  ],
+  "status": "reviewed"
+ },
+ "schema": "mpe-map/v1",
+ "standard": {
+  "designator": "EXAMPLE_1",
+  "edition": "2026"
+ },
+ "terms": [
+  {
+   "applicability": {
+    "max_length": {
+     "unit": "m",
+     "value": "2"
+    },
+    "task_kinds": [
+     "length",
+     "size"
+    ]
+   },
+   "clause": "4.1",
+   "contributor_id": "uc:example-length@1.0.0",
+   "distribution": {
+    "kind": "rectangular"
+   },
+   "formula": {
+    "kind": "constant_plus_length",
+    "length_unit": "mm",
+    "unit": "um"
+   },
+   "note": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "symbol": "EX_L"
+  },
+  {
+   "applicability": {
+    "max_length": {
+     "unit": "m",
+     "value": "2"
+    },
+    "task_kinds": [
+     "form",
+     "size"
+    ]
+   },
+   "clause": "4.2",
+   "contributor_id": "uc:example-probing@1.0.0",
+   "distribution": {
+    "kind": "rectangular"
+   },
+   "formula": {
+    "kind": "constant",
+    "unit": "um"
+   },
+   "symbol": "EX P term"
+  }
+ ]
+}

@@ -91,7 +91,7 @@ pub fn import(bytes: &[u8], input: &Input<'_>) -> Result<Batch> {
     if count.map(|n| n as usize) != Some(fields.len()) || rows.is_empty() {
         return Err(Error::malformed(1, "K0100"));
     }
-    let mut batch = input.batch(bytes, "results_aqdef", software.as_deref(), &rows, raw)?;
+    let mut batch = input.batch(bytes, "results_aqdef", software.as_deref(), &rows, raw, vec![])?;
     batch.normalized = normalized;
     batch.warnings = warnings;
     Ok(batch)

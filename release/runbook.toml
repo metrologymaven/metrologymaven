@@ -43,8 +43,11 @@ gates = ["pkg-plan"]
 channels = ["nightly", "beta", "stable", "lts"]
 status = "planned"
 notes = """
-Planned: ECO.REL.PKG (package plan and builds) is not built yet. The package-build gate
-`pkg-plan` is evaluated from the file this step writes.
+The tools exist. `cargo xtask rel pkg-plan` writes the package plan, `pkg-linux`, `pkg-win` and
+`pkg-mac` build the packages (spec nodes ECO.REL.PKG.LINUX, WIN and MAC), and `pkg-gate` compares the
+plan with the support matrix and the build results; the gate `pkg-plan` is evaluated from the file it
+writes. Planned: the job that runs them. The Windows and macOS packages of this step hold unsigned
+programs, for the gates and the approval; step `package-signed` builds the ones that are published.
 """
 
 [[step]]
@@ -59,7 +62,7 @@ notes = "Planned: ECO.REL.WEB is not built yet."
 
 [[step]]
 id = "sbom"
-title = "Generate the SBOMs for every artefact"
+title = "Generate the SBOMs the gates read"
 performer = "ci"
 job = "sbom"
 gates = []
@@ -94,7 +97,12 @@ job = "platform-gate"
 gates = ["plat-matrix"]
 channels = ["nightly", "beta", "stable", "lts"]
 status = "planned"
-notes = "Planned: the gate file is produced by PLAT.MATRIX.CI, which is not built yet."
+notes = """
+The tool exists: `cargo xtask plat-matrix jobs --phase <P>` prints the jobs CI has to run and
+`cargo xtask plat-matrix gate --jobs <file> --results <file>` prints the gate file
+`platform/gate.json` (spec node PLAT.MATRIX.CI). Planned: the workflow that runs the jobs and
+collects their results (ECO.REL.PROC.FLOW).
+"""
 
 [[step]]
 id = "evidence-complete"
@@ -235,19 +243,72 @@ notes = """
 The only step a person performs. Who may hold the release-approver role is set by
 GOVERNANCE.md (D-003); this runbook names the role, not people. The approval mechanism
 (a protected signing environment that only accepts an approval naming the pre-sign digest)
-is planned in ECO.REL.PROC.FLOW and ECO.REL.SIGN.CUSTODY and does not exist yet. Nightly
-builds need no approval: they are signed with a separate nightly key.
+is planned in ECO.REL.PROC.FLOW and does not exist yet; `cargo xtask rel presign-digest` prints
+the digest, `rel approval-record` writes `approval.json` and `rel sign` refuses anything else.
+Nightly builds need no approval: they are signed with a separate nightly key.
+"""
+
+[[step]]
+id = "sign-programs"
+title = "Sign the programs, before they are packaged"
+performer = "ci"
+job = "sign-programs"
+gates = []
+channels = ["beta", "stable", "lts"]
+status = "planned"
+notes = """
+Planned: ECO.REL.SIGN.OSSIGN is not built yet. Nothing in this repository signs or notarises today.
+Windows: every .exe, with a timestamp. macOS: the command-line programs and app bundles.
+
+This comes before packaging because signing changes a program and each package lists the digests of
+its files. A program that is signed afterwards is reported as modified by
+`fid doctor --check-install` on every computer.
+"""
+
+[[step]]
+id = "package-signed"
+title = "Build the packages from the signed programs"
+performer = "ci"
+job = "package-signed"
+gates = []
+channels = ["beta", "stable", "lts"]
+status = "planned"
+tool = "cargo xtask rel pkg-win --plan <package-plan.json> --bin <signed programs> --require-signed yes --out <dir>"
+notes = """
+The builders exist (ECO.REL.PKG.LINUX, WIN and MAC; `pkg-mac` and `pkg-linux` take the same options but
+the last). `--require-signed yes` refuses a Windows program without a signature. Planned: the job. These
+packages take the place of those of step `build-packages`, whose programs are not signed.
 """
 
 [[step]]
 id = "os-sign"
-title = "OS code signing and notarisation of the installers"
+title = "Sign and notarise the packages"
 performer = "ci"
 job = "os-sign"
 gates = ["os-sign"]
 channels = ["beta", "stable", "lts"]
 status = "planned"
-notes = "Planned: ECO.REL.SIGN.OSSIGN is not built yet. Nothing in this repository signs or notarises today."
+notes = """
+Planned: ECO.REL.SIGN.OSSIGN is not built yet. Signs the .msi and .rpm, notarises and staples the .dmg.
+The gate `os-sign` blocks until the tools of Windows and macOS have verified chain, publisher and
+timestamp or notarisation of every program and package, and `rpm --checksig` the .rpm; that a signature
+is there is not enough. Nightly is not covered, so no job may publish nightly packages before it is.
+Then one package of each kind is installed and `fid doctor --check-install` has to find it intact.
+"""
+
+[[step]]
+id = "sbom-signed"
+title = "Write the SBOMs again, for the signed packages"
+performer = "ci"
+job = "sbom-signed"
+gates = []
+channels = ["beta", "stable", "lts"]
+status = "available"
+tool = "cargo xtask rel sbom --plan <package-plan.json> --workspace . --native release/native-components.toml --artefacts <signed packages> --out <dir>"
+notes = """
+An SBOM names its package by SHA-256, and signing changed that. The components are those of step `sbom`,
+which the vulnerability gate has read; only these SBOMs are published.
+"""
 
 [[step]]
 id = "gates-publication"
@@ -288,8 +349,15 @@ gates = []
 channels = ["nightly", "beta", "stable", "lts"]
 status = "planned"
 notes = """
-Planned: signing (ECO.REL.SIGN) is not built yet. Releases are signed with the release key
-after sign-approval; nightly builds with the separate nightly key.
+`cargo xtask rel sign` signs them (spec node ECO.REL.SIGN.CUSTODY): releases with the release key
+after sign-approval, nightly builds with the separate nightly key. It reads no finished statement: the
+drafts of the manifest, the feed and the evidence statement are among the files that were approved, so
+`rel manifest` and `rel feed` run before sign-approval, and it puts in the digests of the files that the
+systems signed. For those it needs os-readiness.json with each file, its digest and `verified`.
+`rel sign-check` writes the same without a key, with signing-record.json: which files the systems changed.
+Who reads that record before `publish` is open, see the leaf. The step `feeds` then only publishes the feed. It does not sign update bundles
+(PLAT.DEPLOY.UPDATE) or key transitions, and takes no hardware token. Planned: the job, the keys and the
+protected environment `release-signing` that alone holds the release key.
 """
 
 [[step]]
@@ -313,7 +381,10 @@ job = "feeds"
 gates = []
 channels = ["nightly", "beta", "stable", "lts"]
 status = "planned"
-notes = "Planned: ECO.REL.PROC.CHANNEL is not built yet."
+notes = """
+`cargo xtask rel feed` writes the feed (spec node ECO.REL.PROC.CHANNEL). Planned: the job that signs
+and publishes it.
+"""
 
 [[step]]
 id = "rebuild-compare"

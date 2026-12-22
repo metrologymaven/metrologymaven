@@ -50,7 +50,7 @@ use sys_windows as sys;
 mod folder;
 pub use folder::{CopyTarget, FolderId, VerifiedFolder};
 mod copy;
-pub use copy::{set_copy_hook, CopyStep, COPY_PREFIX};
+pub use copy::{set_copy_fault, set_copy_hook, CopyStep, Published, COPY_PREFIX};
 
 /// Layout version this build writes and the newest it can open.
 pub const LAYOUT_VERSION: u32 = 1;
@@ -150,12 +150,16 @@ pub enum StoreWarning {
     /// The lock file named a holder on this host whose OS lock was gone (a crashed process);
     /// the lock was taken over. Carries the previous holder.
     StaleLockTaken(LockInfo),
+    /// The system does not say whether the files are on this computer ([`Drive::Unknown`]). If they are
+    /// not, the lock may not keep other computers out. Carries the name of the file system.
+    UnknownDrive(String),
 }
 
 impl StoreWarning {
     pub fn code(&self) -> &'static str {
         match self {
             StoreWarning::StaleLockTaken(_) => "stale_lock_taken",
+            StoreWarning::UnknownDrive(_) => "unknown_drive",
         }
     }
 }
@@ -165,6 +169,10 @@ impl StoreWarning {
 pub enum StoreError {
     /// Another process holds the write lock. `None` if the holder's record could not be read.
     Locked(Option<LockInfo>),
+    /// No process here holds the write lock, but the lock file names a process on another computer. It
+    /// may have the project open, or have ended without closing it; that cannot be told from here, so
+    /// the lock is not taken. The code is `locked` too.
+    LockedElsewhere(LockInfo),
     /// The project folder is on a network file system; write opens are refused.
     NetworkFsUnsupported,
     /// `format` names a newer layout than this build supports.
@@ -214,7 +222,7 @@ impl StoreError {
     /// Stable snake_case code.
     pub fn code(&self) -> &'static str {
         match self {
-            StoreError::Locked(_) => "locked",
+            StoreError::Locked(_) | StoreError::LockedElsewhere(_) => "locked",
             StoreError::NetworkFsUnsupported => "network_fs_unsupported",
             StoreError::LayoutTooNew { .. } => "layout_too_new",
             StoreError::PathTooLong { .. } => "path_too_long",
@@ -240,6 +248,9 @@ impl fmt::Display for StoreError {
         match self {
             StoreError::Locked(Some(i)) => write!(f, "locked: held by pid {} on host {}", i.pid, i.host),
             StoreError::Locked(None) => write!(f, "locked: held by another process"),
+            StoreError::LockedElsewhere(i) => {
+                write!(f, "locked: the lock file names pid {} on another computer, {}", i.pid, i.host)
+            }
             StoreError::NetworkFsUnsupported => write!(f, "network_fs_unsupported: write opens need a local disk"),
             StoreError::LayoutTooNew { found, supported } => {
                 write!(f, "layout_too_new: layout {found}, this build supports up to {supported}")
@@ -345,18 +356,8 @@ impl ProjectLocation {
         if !dir.entries()?.is_empty() {
             return Err(StoreError::NotEmpty);
         }
-        if dir.is_network()? {
-            return Err(StoreError::NetworkFsUnsupported);
-        }
-        let locked = acquire(&dir)?;
-        for d in [BLOBS_DIR, KERNELS_DIR, TMP_DIR] {
-            dir.sub(d, true)?;
-        }
-        dir.write_file(DB_FILE, b"")?;
-        let uuid = new_uuid();
-        // Written last: a folder without `format` is not a project.
-        dir.write_file(FORMAT_FILE, format_text(LAYOUT_VERSION, &uuid).as_bytes())?;
-        Ok((ProjectLocation { root, uuid, layout_version: LAYOUT_VERSION, dir }, locked))
+        let locked = acquire_on_local_disk(&dir)?;
+        Ok((lay_out(root, dir)?, locked))
     }
 
     /// Opens the project in `path`. `Write` takes the write lock and fails with `locked`,
@@ -383,10 +384,7 @@ impl ProjectLocation {
         match mode {
             OpenMode::Read => Ok((loc, None)),
             OpenMode::Write => {
-                if loc.dir.is_network()? {
-                    return Err(StoreError::NetworkFsUnsupported);
-                }
-                let locked = acquire(&loc.dir)?;
+                let locked = acquire_on_local_disk(&loc.dir)?;
                 Ok((loc, Some(locked)))
             }
         }
@@ -549,6 +547,32 @@ fn list_into(dir: &sys::Dir, prefix: &str, depth: u32, out: &mut Vec<String>) ->
     Ok(())
 }
 
+/// Writes the layout of a new project into `dir`, whose lock the caller holds.
+fn lay_out(root: PathBuf, dir: sys::Dir) -> Result<ProjectLocation, StoreError> {
+    for d in [BLOBS_DIR, KERNELS_DIR, TMP_DIR] {
+        dir.sub(d, true)?;
+    }
+    dir.write_file(DB_FILE, b"")?;
+    let uuid = new_uuid();
+    // Written last: a folder without `format` is not a project.
+    dir.write_file(FORMAT_FILE, format_text(LAYOUT_VERSION, &uuid).as_bytes())?;
+    Ok(ProjectLocation { root, uuid, layout_version: LAYOUT_VERSION, dir })
+}
+
+/// [`acquire`], unless the files are on another computer. If the system does not say where they are, the
+/// lock comes with a warning.
+fn acquire_on_local_disk(dir: &sys::Dir) -> Result<Locked, StoreError> {
+    let drive = dir.drive()?;
+    if drive == Drive::OtherComputer {
+        return Err(StoreError::NetworkFsUnsupported);
+    }
+    let mut locked = acquire(dir)?;
+    if let Drive::Unknown(name) = drive {
+        locked.warnings.push(StoreWarning::UnknownDrive(name));
+    }
+    Ok(locked)
+}
+
 /// Takes the write lock on `dir/lock` (REQ-003..005).
 fn acquire(dir: &sys::Dir) -> Result<Locked, StoreError> {
     let mut handle = match dir.try_lock(LOCK_FILE)? {
@@ -568,9 +592,9 @@ fn acquire(dir: &sys::Dir) -> Result<Locked, StoreError> {
             handle.release();
             return Err(StoreError::LockFileInvalid);
         };
-        if prev.host != me.host {
+        if !same_host(&prev.host, &me.host) {
             handle.release();
-            return Err(StoreError::Locked(Some(prev)));
+            return Err(StoreError::LockedElsewhere(prev));
         }
         warnings.push(StoreWarning::StaleLockTaken(prev));
     }
@@ -578,14 +602,31 @@ fn acquire(dir: &sys::Dir) -> Result<Locked, StoreError> {
     Ok(Locked { handle: Some(handle), dir: dir.try_clone()?, info: me, warnings })
 }
 
-/// This machine's host name as recorded in lock files.
+/// Recorded when the system gives no name.
+const UNKNOWN_HOST: &str = "unknown-host";
+
+/// This machine's host name as recorded in lock files. It comes from the system, never from a variable
+/// of the process.
 pub fn host_name() -> String {
     let h: String = sys::host_name().chars().filter(|c| !c.is_control()).take(255).collect();
     if h.is_empty() {
-        "unknown-host".to_string()
+        UNKNOWN_HOST.to_string()
     } else {
         h
     }
+}
+
+/// Whether `host` is no name of a computer's own: many computers have it. `(none)` is what Linux says
+/// when no name was set, and `localhost` is what many systems use then.
+pub fn is_nameless(host: &str) -> bool {
+    let host = host.trim().to_ascii_lowercase();
+    host.is_empty() || host == UNKNOWN_HOST || host == "(none)" || host == "localhost" || host.starts_with("localhost.")
+}
+
+/// Whether a lock record names this computer. Two computers without a name of their own are not the same
+/// one, so their locks are never taken over.
+fn same_host(recorded: &str, here: &str) -> bool {
+    !is_nameless(here) && recorded == here
 }
 
 fn unix_now() -> u64 {
@@ -783,6 +824,52 @@ pub fn is_network_fs_magic(f_type: u64) -> bool {
     NETWORK_FS_MAGIC.contains(&(f_type & 0xFFFF_FFFF))
 }
 
+/// Where the files of a folder are, as far as the system tells.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Drive {
+    /// Nothing says that they are elsewhere.
+    ThisComputer,
+    /// On another computer or in a cloud store: no write lock is safe there.
+    OtherComputer,
+    /// A FUSE file system that is not on the list of [`fuse_drive`], by its name.
+    Unknown(String),
+}
+
+/// `f_type` of every FUSE file system on Linux, whether its files are on this computer or on another.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const FUSE_MAGIC: u64 = 0x6573_5546;
+
+/// FUSE file systems on Linux whose files are on another computer or in a cloud store, by the name after
+/// `fuse.` in the list of mounts [unverified, and not complete].
+#[rustfmt::skip]
+pub const NETWORK_FUSE_NAMES: [&str; 18] = [
+    "sshfs", "rclone", "s3fs", "goofys", "gcsfuse", "blobfuse", "blobfuse2", "glusterfs", "ceph-fuse", "ceph",
+    "juicefs", "curlftpfs", "davfs", "smbnetfs", "cvmfs2", "gvfsd-fuse", "kio-fuse", "vmhgfs-fuse",
+];
+
+/// Where the files of the FUSE mount with the device number `major:minor` are, by the text of
+/// `/proc/self/mountinfo`. `fuseblk` is on a disk of this computer. Otherwise the name tells, or a URL as
+/// the source; a mount that says neither, or that is not in the text, is [`Drive::Unknown`].
+pub fn fuse_drive(mountinfo: &str, major: u32, minor: u32) -> Drive {
+    let device = format!("{major}:{minor}");
+    let found = mountinfo.lines().find_map(|line| {
+        // `36 35 98:0 /root /mount options optional... - type source options`
+        let (mount, file_system) = line.split_once(" - ")?;
+        let mut fields = file_system.split(' ');
+        let (kind, source) = (fields.next().unwrap_or(""), fields.next().unwrap_or(""));
+        (mount.split(' ').nth(2) == Some(device.as_str()) && kind.starts_with("fuse")).then_some((kind, source))
+    });
+    let Some((kind, source)) = found else { return Drive::Unknown("fuse".to_owned()) };
+    let name = kind.strip_prefix("fuse.").unwrap_or(kind);
+    if NETWORK_FUSE_NAMES.contains(&name) || source.contains("://") {
+        Drive::OtherComputer
+    } else if kind == "fuseblk" || kind.starts_with("fuseblk.") {
+        Drive::ThisComputer
+    } else {
+        Drive::Unknown(name.to_owned())
+    }
+}
+
 /// macOS `f_fstypename` values of network file systems.
 pub const NETWORK_FS_NAMES: [&str; 6] = ["nfs", "smbfs", "afpfs", "webdav", "cifs", "ftp"];
 
@@ -833,4 +920,21 @@ pub fn parse_storage_writers(text: &str) -> Result<Vec<String>, String> {
         allowed = Some(names);
     }
     allowed.ok_or_else(|| "missing [storage_writers] allowed".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn computers_without_a_name_are_never_the_same_one() {
+        assert!(same_host("bench-3", "bench-3"));
+        assert!(!same_host("bench-4", "bench-3"));
+        for none in ["", " ", UNKNOWN_HOST, "(none)", "localhost", "LocalHost", "localhost.localdomain"] {
+            assert!(is_nameless(none));
+            assert!(!same_host(none, none), "{none:?}");
+            assert!(!same_host(none, "bench-3"), "{none:?}");
+            assert!(!same_host("bench-3", none), "{none:?}");
+        }
+    }
 }

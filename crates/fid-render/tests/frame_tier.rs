@@ -82,7 +82,7 @@ fn ac1_software_adapter_golden_cube_reports_12_triangles_and_valid_render_info()
     let mut graph = match FrameGraph::create(&source, &[Backend::Software], None) {
         Ok(g) => g,
         Err(GraphError::NoAdapter { tried }) if !cfg!(windows) && tried.iter().all(|a| absent(&a.reason)) => {
-            eprintln!("AC-1 not run on this host (no software adapter): {tried:?}");
+            fid_render_oracle::gate::unchecked(&format!("VIZ.RENDER.FRAME.TIER AC-1 {tried:?}")).unwrap();
             return;
         }
         Err(e) => panic!("AC-1 needs the software adapter: {e}"),

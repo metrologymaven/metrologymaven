@@ -9,6 +9,7 @@ phase: P1a
 size: S
 owners: []
 claimed_by:
+built_in: [fid-kunc, fid-unc]
 satisfies: [REQ-UNC.MODEL.CONTRIB-003, REQ-UNC.MODEL.CONTRIB-005]
 covers: []
 depends_on: [UNC.MODEL.CONTRIB.CONTRACT, KRN.NUM]
@@ -71,7 +72,7 @@ The thermal contributor `uc:thermal@1.0.0`: the length deviation caused by part 
 
 - Default valid ranges are project choices and should be reviewed [unverified]. Some materials have a coefficient below zero; the operator takes it, the shipped ranges do not.
 - Part and scale temperatures read with one thermometer share its error. The sub-graph takes all inputs as independent, which overstates the uncertainty when both coefficients are positive. A correlation between contributor inputs cannot be given to `expand` yet (owned by UNC.MODEL.CONTRIB.CONTRACT).
-- Build status (partial, PR #892): code in `fid-kunc` (`contrib::thermal`) and `fid-unc` (`contrib::thermal`, two data files). AC-1, AC-2 and AC-4 are met and tested. `built_in` is not set for two reasons. The LPU engine does not exist (`UNC.PROP.LPU.COMB`), so REQ-004 and AC-3 are tested by combining the registered Jacobian of the expanded sub-graph with the input uncertainties in the test. And `contributor/v1` attaches sources to input nodes only, so the source of the length is checked and then not recorded, as for the parameters of UNC.MODEL.CONTRIB.STYLUS.
+- **As built.** Code in `fid-kunc` (`contrib::thermal`) and `fid-unc` (`contrib::thermal`, two data files). REQ-004 and AC-3 are tested on the expanded sub-graph through the combination of `UNC.PROP.LPU.COMB`. `model/v1` attaches sources to input nodes only, so the source of the length, a parameter of the operator, is carried by `SubGraph::parameter_sources` beside the model and is not in the sub-graph's digest.
 - REQ-004 asks for the first-order budget, which leaves out L·u(α)·u(t) near 20 °C (see Design). Open: whether the sub-graph should carry that term itself, so that a linear budget is right there too, or whether a thermal budget near 20 °C has to be checked by `UNC.PROP.VALID` before it counts [needs an uncertainty expert].
 - A `contributor/v1` file has no place to say that its spreads are placeholders. `README.md` of the fixtures and the module say it; a field for it is up to UNC.MODEL.CONTRIB.CONTRACT.
 - Units: the model's unit codes gained `si:K` and `si:K-1` with this leaf (see UNC.MODEL.GRAPH.SCHEMA).

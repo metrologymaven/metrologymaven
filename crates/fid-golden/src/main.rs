@@ -31,7 +31,7 @@ fn check(entry: &Entry, device: Option<&mut Renderer>, reason: Option<&str>) -> 
         "transp-stack" => Route::Transp,
         "points-grid" => Route::Points,
         "points-bins" => Route::Lut,
-        "cube-clipcap" => Route::Clipcap,
+        "cube-clipcap" | "cube-clipbox" => Route::Clipcap,
         _ if entry.mode.contains("edges") => Route::Edges,
         _ => Route::Mesh,
     };

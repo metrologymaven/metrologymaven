@@ -26,8 +26,8 @@ pub use id::{
     ReplaySource, SystemSource, Uuid, V7_RANDOM_BITS,
 };
 pub use query::{
-    describe_element, describe_element_tree, list_elements, list_elements_tree, ListParams, PageToken,
-    DESCRIBE_ELEMENT, LIST_ELEMENTS, MAX_PAGE_SIZE, MAX_TOKEN_BYTES,
+    describe_element, describe_element_tree, list_elements, list_elements_counted, list_elements_tree, ListParams,
+    PageToken, DESCRIBE_ELEMENT, LIST_ELEMENTS, MAX_PAGE_SIZE, MAX_TOKEN_BYTES,
 };
 pub use stage::{
     add_stage, list_stages, remove_stage, reorder_stages, stage_list_id, Stage, StageListing, ADD_STAGE,
@@ -42,8 +42,9 @@ pub use template_pkg::{
     blob_filename, sort_summaries, truncate_summary_error, validate_rfc3339_utc, ElementDef, GroupDef, LoadLimits,
     MemoryPackageSource, PackageEntry, PackageEntryKind, PackageListing, PackageSource, Template, TemplateError,
     TemplateManifest, TemplateStatus, TemplateSummary, LIST_TEMPLATES, MANIFEST_FILE, MAX_BLOBS, MAX_BLOB_BYTES,
-    MAX_ELEMENTS, MAX_GROUPS, MAX_MANIFEST_BYTES, MAX_MANIFEST_DEPTH, MAX_MANIFEST_ELEMENTS, MAX_PACKAGE_ENTRIES,
-    MAX_SETTINGS, MAX_SUMMARY_ERROR_CHARS, STREAM_BUF_BYTES, TEMPLATE_SCHEMA_VERSION, UNNAMED_ENTRY_LABEL,
+    MAX_ELEMENTS, MAX_GROUPS, MAX_MANIFEST_BYTES, MAX_MANIFEST_DEPTH, MAX_MANIFEST_ELEMENTS, MAX_PACKAGE_BYTES,
+    MAX_PACKAGE_ENTRIES, MAX_SETTINGS, MAX_SUMMARY_ERROR_CHARS, STREAM_BUF_BYTES, TEMPLATE_SCHEMA_VERSION,
+    UNNAMED_ENTRY_LABEL,
 };
 pub use tree::{
     group_list_id, tree_index_id, DomainTranslate, Element, ElementName, ElementState, ElementTypeDef,

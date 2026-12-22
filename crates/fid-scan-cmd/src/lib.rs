@@ -5,6 +5,8 @@ mod cloud;
 mod compare;
 pub use compare::SURFACE_BIN;
 mod mesh;
+mod overlap_view;
+pub use overlap_view::ChunkedScan;
 mod poly;
 use args::{Args, Spec};
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue};

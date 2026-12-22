@@ -13,9 +13,25 @@
     "source_version": { "type": "string", "minLength": 1, "maxLength": 4096, "description": "The source's version text, or 'unknown' when the source states none." },
     "file_sha256": { "$ref": "#/$defs/digest" },
     "imported_at": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$" },
-    "format": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$" }
+    "format": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$" },
+    "raw_fields": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "Fields of the file that no column of a result takes, as written. Absent if there are none." },
+    "skipped_rows": { "type": "array", "minItems": 1, "maxItems": 1000, "items": { "$ref": "#/$defs/skipped_row" }, "description": "The first rows that the import left out on request, in the order of the file. Absent if there are none." },
+    "skipped_row_count": { "type": "integer", "minimum": 1, "description": "All rows that were left out." }
   },
   "$defs": {
+    "skipped_row": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["at", "column", "reason", "characteristic", "value", "status"],
+      "properties": {
+        "at": { "type": "string", "description": "The line of the file, or the sheet and cell." },
+        "column": { "type": "string", "description": "The field that could not be read, or empty." },
+        "reason": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+        "characteristic": { "type": ["string", "null"], "description": "Untrusted text of the file, as are value and status; at most 200 bytes, then an ellipsis." },
+        "value": { "type": ["string", "null"] },
+        "status": { "type": ["string", "null"] }
+      }
+    },
     "uuid": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$" },
     "digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
   }

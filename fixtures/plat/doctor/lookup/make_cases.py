@@ -9,12 +9,14 @@ file used (or null for "no profile file"), the phase, and the expected assessmen
 canonical JSON object `fid_doctor::lookup::Assessment::to_json` must produce byte for byte.
 The matrix is always fixtures/plat/matrix/valid.toml.
 
-Rules implemented (REQ-PLAT.DOCTOR.LOOKUP-001..006):
+Rules implemented (REQ-PLAT.DOCTOR.LOOKUP-001..007):
   tier      matrix row for (os family, version, arch): tier if since_phase <= phase, else
             planned; no row -> not_listed; os or arch unknown -> unknown (reason copied).
             Versions are 1 to 4 dot-separated runs of 1-10 ASCII digits, each a u32,
             compared with missing parts as 0; a probed version that does not parse -> unknown
             (reason error), since it was never compared with the matrix.
+  ram       meets from 15/16 of the profile's value on (REQ-007), so 15 for 16 and 30 for 32; a
+            shortfall still names the profile's value.
   fields    cpu_level, cores, ram_gib (total RAM), gpu_class, vram_gib, storage_free_gib
             (install volume), display (both dimensions), in that order.
   gpu class fallback or device_type cpu -> software; integrated -> integrated; discrete with
@@ -41,6 +43,7 @@ import re
 import sys
 import tomllib
 import unicodedata
+from fractions import Fraction
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, "..", "..", "..", ".."))
@@ -187,7 +190,9 @@ def check(field, prof, snap):
             found = inst[0]["free_gib"] if inst else None
         if found is None:
             return "unknown"
-        return "meets" if found >= prof[field] else (prof[field], found)
+        # Exact arithmetic: 16 * found >= 15 * required.
+        enough = 16 * Fraction(found) >= 15 * prof[field] if field == "ram_gib" else found >= prof[field]
+        return "meets" if enough else (prof[field], found)
     if field == "gpu_class":
         c = None if gpu is None else gpu_class(gpu)
         req = prof["gpu_class"]
@@ -327,9 +332,13 @@ CASES = [
      PROFILES, "P1a"),
     ("cores_3_below", mutate("env-win11-discrete.json", cpu__value__physical_cores=3), PROFILES, "P1a"),
     ("cores_4_min_only", mutate("env-win11-discrete.json", cpu__value__physical_cores=4), PROFILES, "P1a"),
-    ("ram_31_84_below_recommended", mutate("env-win11-discrete.json", ram__value__total_gib=31.84), PROFILES, "P1a"),
+    ("ram_31_84_sold_as_32", mutate("env-win11-discrete.json", ram__value__total_gib=31.84), PROFILES, "P1a"),
     ("ram_16_exact_min", mutate("env-win11-discrete.json", ram__value__total_gib=16), PROFILES, "P1a"),
-    ("ram_15_5_below", mutate("env-win11-discrete.json", ram__value__total_gib=15.5), PROFILES, "P1a"),
+    ("ram_30_least_for_recommended", mutate("env-win11-discrete.json", ram__value__total_gib=30), PROFILES, "P1a"),
+    ("ram_29_99_below_recommended", mutate("env-win11-discrete.json", ram__value__total_gib=29.99), PROFILES, "P1a"),
+    ("ram_15_7_sold_as_16", mutate("env-win11-discrete.json", ram__value__total_gib=15.7), PROFILES, "P1a"),
+    ("ram_15_least_for_minimum", mutate("env-win11-discrete.json", ram__value__total_gib=15), PROFILES, "P1a"),
+    ("ram_14_99_below", mutate("env-win11-discrete.json", ram__value__total_gib=14.99), PROFILES, "P1a"),
     ("storage_data_only", mutate("env-win11-discrete.json",
                                  storage__value=[{"free_gib": 450, "role": "data", "total_gib": 1024}]), PROFILES,
      "P1a"),

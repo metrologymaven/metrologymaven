@@ -20,7 +20,7 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 
 use super::{ImplError, IoKind};
 
@@ -155,7 +155,43 @@ impl TrackedFiles {
 /// global configuration, no prompts, no lazy fetch, every transport protocol disabled, no
 /// fsmonitor and no hooks. `safe.directory` is never widened. Paths are relative to
 /// `workspace`.
+///
+/// Git before 2.44 cannot be told not to fetch lazily (`--no-lazy-fetch`). The listing reads only
+/// the index, and with every transport disabled a fetch could not reach anything; so that this
+/// holds, such a Git refuses a repository whose own settings allow a transport not named here.
 pub fn git_tracked_files(workspace: &Path) -> Result<TrackedFiles, ImplError> {
+    let shown = workspace.display().to_string();
+    let fault = |reason: String| ImplError::Git { path: shown.clone(), reason };
+    let run = |no_lazy_fetch: bool, args: &[&str]| {
+        hardened_git(workspace, no_lazy_fetch, args)
+            .output()
+            .map_err(|e| fault(format!("cannot run git: {}", e.kind())))
+    };
+    // Any Git that knows the option prints its version.
+    let no_lazy_fetch = run(true, &["version"])?.status.success();
+    if !no_lazy_fetch {
+        // Lists the settings given on the command line as well.
+        let found = run(false, &["config", "--name-only", "--get-regexp", r"^protocol\..*allow$"])?;
+        if !found.status.success() {
+            return Err(fault(said(&found)));
+        }
+        let own = |line: &str| PROTOCOLS.iter().any(|p| line == format!("protocol{p}.allow"));
+        if let Some(other) = String::from_utf8_lossy(&found.stdout).lines().find(|l| !own(l)) {
+            let other: String = other.chars().filter(|c| !c.is_control()).take(100).collect();
+            return Err(fault(format!("the setting {other} of the repository needs git 2.44 or later")));
+        }
+    }
+    let out = run(no_lazy_fetch, &["ls-files", "-z", "--stage"])?;
+    if !out.status.success() {
+        return Err(fault(said(&out)));
+    }
+    TrackedFiles::from_ls_files_stage(&out.stdout)
+}
+
+/// The transports disabled on the command line, which outranks the settings of the repository.
+const PROTOCOLS: [&str; 7] = ["", ".file", ".ext", ".ssh", ".git", ".http", ".https"];
+
+fn hardened_git(workspace: &Path, no_lazy_fetch: bool, args: &[&str]) -> Command {
     let devnull = if cfg!(windows) { "NUL" } else { "/dev/null" };
     let mut cmd = Command::new("git");
     cmd.env_clear();
@@ -167,26 +203,25 @@ pub fn git_tracked_files(workspace: &Path) -> Result<TrackedFiles, ImplError> {
     cmd.env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", devnull)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .arg("--no-lazy-fetch");
-    for proto in ["", ".file", ".ext", ".ssh", ".git", ".http", ".https"] {
+        .env("GIT_TERMINAL_PROMPT", "0");
+    if no_lazy_fetch {
+        cmd.arg("--no-lazy-fetch");
+    }
+    for proto in PROTOCOLS {
         cmd.arg("-c").arg(format!("protocol{proto}.allow=never"));
     }
-    cmd.arg("-c")
-        .arg("core.fsmonitor=false")
-        .arg("-c")
-        .arg(format!("core.hooksPath={devnull}"))
-        .arg("-C")
-        .arg(workspace)
-        .args(["ls-files", "-z", "--stage"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null());
-    let shown = workspace.display().to_string();
-    let out = cmd.output().map_err(|_| io(&shown, IoKind::Git))?;
-    if !out.status.success() {
-        return Err(io(&shown, IoKind::Git));
+    cmd.args(["-c", "core.fsmonitor=false", "-c"]).arg(format!("core.hooksPath={devnull}"));
+    cmd.arg("-C").arg(workspace).args(args).stdin(Stdio::null());
+    cmd
+}
+
+/// The first line Git wrote on standard error, at most 300 characters, else its exit status.
+fn said(out: &Output) -> String {
+    let text = String::from_utf8_lossy(&out.stderr);
+    match text.lines().map(str::trim).find(|l| !l.is_empty()) {
+        Some(line) => line.chars().filter(|c| !c.is_control()).take(300).collect(),
+        None => out.status.to_string(),
     }
-    TrackedFiles::from_ls_files_stage(&out.stdout)
 }
 
 /// A workspace checked out at a directory, with its tracked-file list.

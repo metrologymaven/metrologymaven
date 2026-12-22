@@ -13,6 +13,7 @@
 use fid_canon::CValue;
 use fid_num::fmt::Unit;
 use fid_report::bind::{GeneratedBlock, ResolvedReport, UnitOverrideMode};
+use fid_report_pdf::layout::content::outside;
 use fid_types::text::is_forbidden_char;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -59,10 +60,14 @@ impl SafeText {
     /// Puts an apostrophe in front if the text starts with a tab, a line feed or a carriage return, or
     /// if its first visible character is `=`, `+`, `-`, `@` or the full-width form of one of them. A
     /// reader may drop what comes before that, such as a byte order mark at the start of a file.
+    ///
+    /// `U+FFFD` stands for a character that changes the direction of the text, as in the HTML export: it could
+    /// make a number look like another one.
     pub fn new(source: &str) -> SafeText {
         let formula = source.starts_with(['\t', '\n', '\r'])
             || source.chars().find(|&c| !is_invisible(c)).is_some_and(starts_formula);
-        let safe = if formula { format!("'{source}") } else { source.to_owned() };
+        let shown = source.replace(turns_text, "\u{fffd}");
+        let safe = if formula { format!("'{shown}") } else { shown };
         SafeText { safe, source: source.to_owned() }
     }
 
@@ -75,6 +80,11 @@ impl SafeText {
     pub fn source(&self) -> &str {
         &self.source
     }
+}
+
+/// Whether `c` changes the direction of the text around it.
+pub(crate) const fn turns_text(c: char) -> bool {
+    matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 /// Whether a spreadsheet can take a cell that starts with `c` for a formula.
@@ -123,12 +133,20 @@ pub fn tables(report: &ResolvedReport, si: bool) -> Result<Vec<SheetTable>, Shee
         return Err(SheetError::UnitsMismatch);
     }
     let blocks = report.pages.iter().flat_map(|p| &p.blocks).filter(|b| b.kind.as_str() == "table");
-    let tables = blocks.enumerate().map(|(i, block)| {
+    let grids = blocks.map(|block| {
         let refused = |reason| SheetError::UnsupportedBlock { block: Some(block.id.to_string()), reason };
-        let (header, rows) = grid(block).map_err(refused)?.into_cells();
-        Ok(SheetTable { name: format!("table_{:02}", i + 1), block: block.id.to_string(), header, rows })
+        Ok((block, grid(block).map_err(refused)?))
     });
-    let tables = tables.collect::<Result<Vec<_>, _>>()?;
+    let mut grids = grids.collect::<Result<Vec<_>, _>>()?;
+    // A table without a row says nothing, unless the report has no other one.
+    if grids.iter().any(|(_, grid)| !grid.rows.is_empty()) {
+        grids.retain(|(_, grid)| !grid.rows.is_empty());
+    }
+    let tables = grids.into_iter().enumerate().map(|(i, (block, grid))| {
+        let (header, rows) = grid.into_cells();
+        SheetTable { name: format!("table_{:02}", i + 1), block: block.id.to_string(), header, rows }
+    });
+    let tables: Vec<_> = tables.collect();
     if tables.is_empty() {
         return Err(SheetError::UnsupportedBlock { block: None, reason: "no table" });
     }
@@ -224,7 +242,7 @@ impl Grid {
                 for (row, raw) in rows.iter_mut().zip(&column) {
                     row.push(match raw {
                         Raw::Number { canonical, unit: own } if *own == unit => {
-                            let decimals = canonical.split_once('.').map_or(0, |(_, digits)| digits.len());
+                            let decimals = decimal_places(canonical);
                             Cell::Number { canonical: canonical.clone(), decimals }
                         }
                         Raw::Text(text) if only || unit.is_empty() => Cell::Text(SafeText::new(text)),
@@ -321,6 +339,9 @@ fn by_stage(payload: &Object) -> Result<Grid, Refusal> {
             }
             let mut notes = Notes::default();
             out.push(optional(of_stage, "measured", &mut notes, value)?);
+            if let Some(CValue::Obj(measured)) = of_stage.get("measured") {
+                outside(measured).into_iter().for_each(|words| notes.add(words));
+            }
             out.push(optional(of_stage, "deviation", &mut notes, value)?);
             out.push(optional(of_stage, "uncertainty", &mut notes, cell)?);
             out.push(optional(of_stage, "decision", &mut notes, outcome)?);
@@ -357,7 +378,7 @@ fn plain(payload: &Object) -> Result<Grid, Refusal> {
 fn cell(v: &CValue, notes: &mut Notes) -> Result<Raw, Refusal> {
     let o = object(v)?;
     match text(o, "kind")? {
-        "text" | "missing" | "uncertainty_not_evaluated" | "uncertainty_class" => {
+        "text" | "source_value" | "missing" | "uncertainty_not_evaluated" | "uncertainty_class" => {
             Ok(Raw::Text(text(o, "text")?.to_owned()))
         }
         "value" => value(member(o, "value")?, notes),
@@ -412,6 +433,15 @@ fn outcome(v: &CValue, notes: &mut Notes) -> Result<Raw, Refusal> {
         notes.add(text(o, "rule")?);
     }
     Ok(Raw::Text(text(o, "text")?.to_owned()))
+}
+
+fn decimal_places(canonical: &str) -> usize {
+    canonical.split_once('.').map_or(0, |(_, digits)| digits.len())
+}
+
+/// Public renderers also accept cells built directly by callers, outside `tables`.
+pub(crate) fn valid_number(canonical: &str, decimals: usize) -> bool {
+    is_decimal(canonical) && decimal_places(canonical) == decimals
 }
 
 /// Digits, with a minus sign and a decimal point where there is one, and no zeros before the first digit.

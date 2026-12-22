@@ -17,7 +17,7 @@ determinism: D0
 cli: [fid align adopt-alignment]
 mcp: [align_adopt_alignment]
 journal: [align.adopt_alignment@1]
-updated: 2026-11-16
+updated: 2026-12-22
 ---
 
 # ALN.MODEL.ADOPT: Agent provenance and human adoption of alignments
@@ -81,6 +81,19 @@ Implements CONSTITUTION C5 for alignments: an alignment created or changed by an
 
 ## Open questions
 
+- **Build status (`built_in` not set):** built in `fid-align` (`adopt.rs`). AC-1 to AC-4 are met on a chain of the test's own, and through the CLI with a person that the test host confirms. AC-5 is met with `align.set_parent@1`, because no command edits the parameters of an alignment. AC-6 is open: the projection rule makes the call a request, but the composed host has no agent identity to write with, so filing one is not tested end to end. The shipped `fid` has no way yet to confirm a person, so there the command is refused.
+- **Build notes:**
+  - A session and an adoption are kept beside the element (`Custody`), whose stored form does not change. Reads show them as `custody`. The session is the number the host gave it, which is unique within one run of the program only.
+  - `release_block` stands on a record of contents (`lineage.rs`): for each content an alignment ever had, whether a person stands behind it, whether its fit was finished, and what went into it (the parent of a solved alignment, the frame that locks are named in, an alignment it was moved out of). A frame and a result keep the contents they were made from. So neither a deletion nor a later change or adoption of another content clears a block.
+  - An adoption takes over what went into the content, so an alignment below a deleted proposal can be released again. It clears no bad status, and nothing of a parent that is still there. A frame made from a proposal that is deleted has to be made again.
+  - A change by a person also ends an adoption: it was for another digest. What a person made returns to `human` then, and what an agent made to `proposed`. REQ-002 and REQ-007 do not say this.
+  - `not_converged`, `ambiguous` and `failed` keep blocking when the alignment becomes `outdated`. `outdated` alone does not block, as REQ-003 lists the states.
+  - A block names the alignment and whether it is about the content it has now (`current`). One about an earlier content goes when what was made from that is made again or adopted itself.
+  - **Frames have no provenance.** The Scope says "every `align.*` W2 command", but the requirements speak of alignments only. A nested frame that an agent creates below an alignment of a person blocks nothing, and neither does what is locked in it. This needs a decision before a release command relies on the query.
+  - An unknown element is `not_found`, not an empty list. So is a result that was evaluated in no alignment: the release command has to know that case.
+  - Re-parentings and deletions of older projects name no caller. What an agent changed there still shows as `human`.
+  - `recompute` is not journaled yet. An adoption of a recomputed content needs that first.
+  - No release command calls `release_block` yet (`TRUST`, `RPT`), and the 20 ms budget is not measured.
 - **Revise for D-036/D-037 (accepted 2026-11-17):** an adoption command is now an item of the H2 batched release-and-adoption queue (AGENT.GATEPREP), not a separate stop; keep it `human_only`.
 - Classing adoption as W3 is this leaf's reading of CONSTITUTION §3 (adoption gates release of controlled records). The parent listed adopt without an MCP pattern; the W3 projection keeps it out of agents' reach while still letting an agent ask a human. Reviewers should confirm.
 - This leaf takes the principal kind (human or agent) as CORE.BUS supplies it. How a human at the CLI or a Python script is classed is open in D-012; this leaf does not depend on the outcome, but its test principals must follow whatever D-012 decides.

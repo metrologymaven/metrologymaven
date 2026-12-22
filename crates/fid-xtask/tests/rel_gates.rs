@@ -197,7 +197,7 @@ fn the_list_of_this_repository_is_whole() {
         },
         other => other,
     };
-    let pkg = match with(verdict("verdict", "pass", None), Some("blocked"), Some("notes")) {
+    let pkg = match with(verdict("verdict", "pass", Some("release")), Some("blocked"), Some("notes")) {
         Adapter::Verdict { field, pass, release, reasons, notes, expect, .. } => {
             Adapter::Verdict { field, pass, release, reasons, notes, expect, closes_venues: Some("internal".into()) }
         }
@@ -210,7 +210,15 @@ fn the_list_of_this_repository_is_whole() {
             release,
             reasons,
             notes,
-            expect: vec![("channel".into(), "<channel>".into()), ("mode".into(), "production".into())],
+            expect: [
+                ("channel", "<channel>"),
+                ("macos_signatures", "verified"),
+                ("mode", "production"),
+                ("rpm_signatures", "verified"),
+                ("windows_signatures", "verified"),
+            ]
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .to_vec(),
             closes_venues,
         },
         other => other,
@@ -270,7 +278,7 @@ fn the_release_notes_can_read_the_verdict() {
     const { assert!(MAX_LINE_BYTES + 3 <= MAX_NOTE_BYTES) };
     let dir = folder("notes");
     let text = "Tier 2 build failed: ".to_string() + &"\u{e9}".repeat(600);
-    let doc = format!("{{\"blocked\":[],\"internal\":false,\"notes\":[\"{text}\"],\"verdict\":\"pass\"}}");
+    let doc = format!("{{\"blocked\":[],\"internal\":false,\"notes\":[\"{text}\"],\"release\":\"v1.4.0-beta.1\",\"verdict\":\"pass\"}}");
     put(&dir.join("inputs/packages/gate.json"), doc.as_bytes());
     let written = gate(&dir, &BETA).2.unwrap();
     let read = notes::parse_gates(&written, "v1.4.0-beta.1", Channel::Beta).unwrap();
@@ -408,7 +416,7 @@ fn wrong_calls_and_lists_give_no_verdict() {
         ("adapter = \"redteam\"", "adapter = \"eu-counsel\"", "more than one gate has the adapter eu-counsel"),
         ("adapter = \"evidence\"", "adapter = \"xart\"", "more than one gate has the adapter xart"),
         ("adapter = \"evidence\"", "adapter = \"validation\"", "more than one gate has the adapter validation"),
-        ("mode = \"production\" }", "mode = 1 }", "expect must give a text"),
+        ("mode = \"production\", ", "mode = 1, ", "expect must give a text"),
         ("expect = { channel", "expect = \"x\"\nx = { channel", "expect must be a table"),
         ("closes_venues = \"internal\"", "closes_venues = 1", "closes_venues must be a text"),
         (

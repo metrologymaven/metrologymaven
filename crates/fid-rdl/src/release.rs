@@ -192,7 +192,8 @@ fn members_value(members: &BTreeMap<String, Digest>) -> CValue {
 }
 
 impl RdlRelease {
-    fn new(name: &str, members: BTreeMap<String, Digest>) -> Result<RdlRelease, ReleaseError> {
+    /// The release of data sets that were checked already.
+    pub(crate) fn new(name: &str, members: BTreeMap<String, Digest>) -> Result<RdlRelease, ReleaseError> {
         let covered = obj([
             ("members", members_value(&members)),
             ("name", CValue::Str(name.to_string())),
@@ -283,12 +284,17 @@ impl RdlRelease {
 
     /// The release file: RFC 8785 JSON of `{members, name, schema, suite_digest}`.
     pub fn canonical_bytes(&self) -> Result<Vec<u8>, ReleaseError> {
-        canonical(&obj([
+        canonical(&self.to_value())
+    }
+
+    /// The release file as a value.
+    pub fn to_value(&self) -> CValue {
+        obj([
             ("members", members_value(&self.members)),
             ("name", CValue::Str(self.name.clone())),
             ("schema", CValue::Str(RELEASE_SCHEMA.to_string())),
             ("suite_digest", CValue::Str(self.suite_digest.as_str().to_string())),
-        ]))
+        ])
     }
 
     /// The name, `rdl-release-<version>`.

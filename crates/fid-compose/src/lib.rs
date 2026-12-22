@@ -24,26 +24,36 @@
 
 mod cli;
 mod compose;
+mod decisions;
+pub mod doctor;
 mod host;
 pub mod inspection;
 mod interop;
+mod lifecycle;
 mod nominal;
 pub mod presence;
 mod quality;
 mod quality_io;
 mod reads;
+mod refdata;
+mod reporting;
 pub mod scan;
+mod scan_mesh;
 mod sources;
+pub mod suites;
+pub mod uncertainty;
 mod views;
 
-pub use cli::{workspace_tree, HostConnector};
+pub use cli::{workspace_params, workspace_tree, HostConnector};
 pub use compose::{
     host_time, workspace_defs, ComposedProject, Composition, OpenedProject, ProjectGuard, SystemUpgradeClock,
     NO_KERNEL_MANIFEST, RECORD_STREAM, UNFOLDED_EVENTS, WORKING_BRANCH,
 };
+pub use fid_bus::port::CallCanceller;
+pub use fid_overlay::cmap::shade::{MAP_BACKGROUND, NO_DATA_COLOURS};
 pub use host::{
-    port_kind_for, presence_provider, process_label, process_os_user, roots_from_settings, HostError, HostTransport,
-    InProcessHost, Platform, ProjectRef, PRESENCE_PROVIDERS,
+    open_json_input, port_kind_for, presence_provider, process_label, process_os_user, roots_from_settings, HostError,
+    HostPort, HostTransport, InProcessHost, Platform, ProjectRef, PRESENCE_PROVIDERS,
 };
 pub use interop::TreeSnapshot;
 pub use reads::Commands;
@@ -51,4 +61,4 @@ pub use sources::{
     coverage, not_wired_detail, unwired_list, FreeParts, FreeRegister, HandlerSource, ProjectParts, ProjectRegister,
     Revision, RevisionSource, HANDLER_SOURCES, NO_PROJECT_OPEN, UNWIRED,
 };
-pub use views::interactive::{DisplayFrame, Displays};
+pub use views::interactive::{Applied, DisplayFrame, Displays, Extreme, KeyRow, Made, MappedField};

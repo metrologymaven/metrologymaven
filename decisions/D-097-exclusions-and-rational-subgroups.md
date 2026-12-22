@@ -1,0 +1,47 @@
+---
+id: D-097
+title: Excluded readings and fixed subgroups
+status: accepted
+raised_by: review of RPT.STATS.SPC.SUB on 2026-12-22
+blocks: []
+decide_by: 2026-12-22
+updated: 2026-12-22
+---
+
+# D-097: Excluded readings and fixed subgroups
+
+`interpretation: provisional`. No SPC expert has reviewed this rule.
+
+## Question
+
+A user excludes a reading of a characteristic whose control chart has fixed subgroups. Which readings form the subgroups afterwards, and what happens to the moving ranges of individuals next to the gap?
+
+## Context
+
+`FIXED_SIZE{n}` of [RPT.STATS.SPC.SUB](../spec/rpt/stats/spc/sub/NODE.md) makes consecutive blocks of the readings that remain. If n = 5 and reading 3 is excluded, the first subgroup is 1, 2, 4, 5, 6, and every later subgroup shifts by one reading. Subgroups then join readings of different production times. The spread within them grows, the limits get wider, and a signal can disappear because of an exclusion elsewhere.
+
+A rational subgroup holds readings that were made under the same conditions, so its members are set when the readings are made and not when one is removed (Shewhart, 1931; ISO 7870-2 [unverified edition and clause]).
+
+## Options
+
+| Option | For | Against |
+|---|---|---|
+| Blocks of the readings that remain (as built) | Uses every remaining reading | One exclusion changes all later subgroups and the limits |
+| Blocks before the exclusions, drop a block that loses a reading | An exclusion changes its own block only | Uses up to n − 1 good readings fewer for each exclusion |
+| Blocks before the exclusions, keep the short block with its own limits | Uses every remaining reading | Needs limits that vary by subgroup, which are out of scope |
+
+## Decision
+
+Under [D-052](D-052-autonomous-zero-human-bottlenecks.md), the second option, provisionally:
+
+1. Fixed blocks are formed in data-set order before the `USER` exclusions of the definition are applied.
+2. A block that loses a reading becomes `INCOMPLETE_SUBGROUP`. Its other readings are listed with that reason. They stay in the overall population of Pp and Ppk.
+3. For individuals, no moving range is formed across an excluded reading. The two readings beside it are not consecutive.
+4. `BY_PIECE{n}` is unchanged. A piece that loses a reading is already `INCOMPLETE_SUBGROUP`.
+
+Readings with an automatic reason, such as `NOT_DECIDABLE` or `NO_VALUE`, are not covered by point 1. Whether they also hold their place in a block is open. A reading without an ordering key has no place to hold.
+
+## Consequences
+
+- The code does not follow this rule yet. The change touches `subgroup()` and the moving ranges in `fid-stats`, the order in which `RPT.STATS.DSET.MAT` hands over the exclusions, and the data for `RPT.STATS.SPC.LIM`, `RPT.STATS.SPC.CHART` and `RPT.STATS.CAP.CMD`. The algorithm IDs of the limits and of the capability indices then need a new version.
+- The requirements and criteria of `RPT.STATS.SPC.SUB` change in the same pull request as the code, so that the leaf never claims what the program does not do.

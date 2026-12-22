@@ -81,6 +81,7 @@ The three built-in templates that put FAI data on pages: form 1 (part number acc
 ## Open questions
 
 - Whether auditors accept an original arrangement in practice is [unverified]; collect feedback from design partners before 1.0.
+- **Missing values (2026-12-22).** The resolver prints "not provided" for a field or a cell without a source value and names it in `warnings`. The reason for a partial report stays blank on a full one. Before, both were blank without a warning.
 
 ## Children
 

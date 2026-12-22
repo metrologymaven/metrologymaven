@@ -70,8 +70,8 @@ Golden resolved reports and the golden workbook `bracket.xlsx` under `fixtures/r
 
 The workbook, the dry run, the two steps of the write and the event are built. Open before this node counts as built:
 
-- The command `report.export_spreadsheet@1` is not in the registry, so nothing journals the event yet and the CLI and MCP do not offer the export. Fetching the resolved report by digest or report ID belongs to it.
-- AC-3, the comparison with the PDF, waits for `RPT.OUTPUT.PDF.WRITE`.
+- The command `report.export_spreadsheet@1` is in the registry, but `crates/fid-compose/src/sources.rs` lists it in `UNWIRED` (no project report resolver and export journal adapter). A user cannot run it, and nothing journals the event yet. Fetching the resolved report by digest or report ID belongs to it.
+- AC-3, the comparison with the PDF, has no test. The PDF writer exists now, and the CSV export has such a test.
 - The file has been read with the Python standard library and, by hand, with openpyxl 3.1.5. It has not been opened in Excel, LibreOffice or another spreadsheet application. What they show for a number follows from the format's rules, not from a test.
 - AC-5 has been run on x86-64 only. No CI job builds this crate for wasm32, because the store under it has SQLite.
 - The performance budget has not been measured in a release build.

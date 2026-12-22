@@ -14,6 +14,10 @@
 //! every card of `fid-fit` is either registered or named as not yet registered, with the reason,
 //! in `tests/table.rs`.
 //!
+//! The operators of uncertainty models of `fid-kunc` ([`fid_kunc::contrib::operators`]): the weighted sum of
+//! a budget, the thermal deviation and the stylus radius. Their parameters and values have the encodings
+//! of `UNC.PROP.MCM.BLOCK`, not those of the fits, and they take no seed.
+//!
 //! # Rules
 //!
 //! 1. **One encoding per value.** Bytes that are not exactly what the encoder writes are refused,
@@ -48,6 +52,7 @@ pub mod points;
 use core::fmt;
 
 use fid_kci::{parse_card, AlgorithmTable, CardError, CardRegistry, Digest, KernelAlgorithm, KernelError};
+use fid_kunc::contrib::operators::{Operator, OperatorAlgorithm};
 
 /// Why the table could not be put together. It depends on this crate's sources alone, so a test
 /// that builds the table once shows that it does not happen.
@@ -126,11 +131,14 @@ pub fn with_embedded_digest(table: AlgorithmTable, embedded: Option<&str>) -> Re
 
 /// The algorithms of the kernel with their spec cards and, in a release build, its manifest core digest.
 pub fn table() -> Result<AlgorithmTable, AssemblyError> {
-    let algorithms: Vec<Box<dyn KernelAlgorithm>> =
+    let mut algorithms: Vec<Box<dyn KernelAlgorithm>> =
         fits::FITS.iter().map(|f| Box::new(*f) as Box<dyn KernelAlgorithm>).collect();
+    for operator in Operator::ALL {
+        algorithms.push(Box::new(OperatorAlgorithm::new(operator).map_err(AssemblyError::Card)?));
+    }
     let ids: Vec<_> = algorithms.iter().map(|a| a.id()).collect();
     let mut cards = Vec::new();
-    for text in fid_fit::cards::CARDS {
+    for text in fid_fit::cards::CARDS.iter().chain(&fid_kunc::cards::CARDS) {
         let card = parse_card(text).map_err(AssemblyError::Card)?;
         if ids.contains(&card.id) {
             cards.push(card);

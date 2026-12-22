@@ -29,7 +29,9 @@
 //! artifact itself) and must never derive it from the manifest file, which would compare the
 //! file with itself. Then every operator's algorithm must be in the kernel's table with a
 //! spec card whose `input_arity` accepts the operator's input-port count
-//! (`unsupported_model{operator_not_in_kernel}`, `unsupported_model{operator_arity}`).
+//! (`unsupported_model{operator_not_in_kernel}`, `unsupported_model{operator_arity}`), and the ports of an
+//! operator of this crate have to be those it reads, by name, order and unit
+//! (`unsupported_model{operator_ports}`, [`crate::contrib::operators::ports_fit`]).
 //!
 //! # Inputs and sampling address (pinned)
 //!
@@ -46,6 +48,10 @@
 //! `{"algorithm","model","samplers":[{"inputs":[<id>...],"kind","stream"}...]}` (samplers in
 //! ascending stream order, `stream` as a decimal string, `kind` the distribution kind or
 //! `mv_normal`); [`SamplingPlan::digest`] is SHA-256 over it, the block's *inputs digest*.
+//!
+//! [`SamplingPlan::at`] is the plan for given estimates ([`crate::prop::estimates`]): a draw `x` of a
+//! mapped input becomes `estimate + (x - expectation)`. If an input is mapped, the canonical JSON has the
+//! member `estimates` with the bits of all of them in input order, so that blocks at other estimates have another inputs digest.
 //!
 //! # Trials (pinned order)
 //!
@@ -100,6 +106,7 @@ use super::McmError;
 use crate::dist::{Correlation, DistError, Distribution, Kind, MvNormal, Params, Quantity};
 use crate::dist::{MAX_GAMMA_INDEX, MAX_MV_INDEX};
 use crate::model::{ValidModel, VALUE_PORT};
+use crate::prop::estimates::Estimates;
 
 /// Algorithm ID of this rule set.
 pub const ALGORITHM_ID: &str = "unc.prop.mcm_block@1.0.0";
@@ -217,6 +224,8 @@ impl Sampler {
 pub struct SamplingPlan {
     model_digest: Digest,
     samplers: Vec<Sampler>,
+    /// The estimates, if an input is mapped.
+    estimates: Option<Estimates>,
     inputs: usize,
     canonical: Vec<u8>,
     digest: Digest,
@@ -241,6 +250,19 @@ fn unsupported(detail: &'static str) -> McmError {
 impl SamplingPlan {
     /// The plan of `model`'s inputs.
     pub fn new(model: &ValidModel) -> Result<SamplingPlan, McmError> {
+        SamplingPlan::plan(model, None)
+    }
+
+    /// The plan of `model`'s inputs at `estimates`. Those for another model are refused
+    /// (`block_spec_mismatch{estimates}`).
+    pub fn at(model: &ValidModel, estimates: &Estimates) -> Result<SamplingPlan, McmError> {
+        if estimates.model_digest() != model.model().digest() {
+            return Err(McmError::BlockSpecMismatch { field: "estimates" });
+        }
+        SamplingPlan::plan(model, Some(estimates).filter(|e| e.is_mapped()))
+    }
+
+    fn plan(model: &ValidModel, mapped: Option<&Estimates>) -> Result<SamplingPlan, McmError> {
         let m = model.model();
         let inputs = m.inputs();
         let ordinal = |id: &str| inputs.binary_search_by(|n| n.id.as_bytes().cmp(id.as_bytes())).ok();
@@ -291,14 +313,25 @@ impl SamplingPlan {
             ]));
         }
         let samplers: Vec<Sampler> = order.iter().map(|&i| samplers[i].clone()).collect();
-        let doc = Json::Obj(vec![
+        let mut doc = vec![
             ("algorithm".to_owned(), Json::Str(ALGORITHM_ID.to_owned())),
             ("model".to_owned(), Json::Str(m.digest().as_str().to_owned())),
             ("samplers".to_owned(), Json::Arr(docs)),
-        ]);
-        let canonical = to_canonical(&doc).map_err(|_| McmError::Internal { detail: "plan_encoding" })?;
+        ];
+        if let Some(e) = mapped {
+            let bits = e.values().iter().map(|x| Json::Str(format!("{:016x}", x.to_bits())));
+            doc.push(("estimates".to_owned(), Json::Arr(bits.collect())));
+        }
+        let canonical = to_canonical(&Json::Obj(doc)).map_err(|_| McmError::Internal { detail: "plan_encoding" })?;
         let digest = sha256_digest(&canonical);
-        Ok(SamplingPlan { model_digest: m.digest(), samplers, inputs: inputs.len(), canonical, digest })
+        Ok(SamplingPlan {
+            model_digest: m.digest(),
+            samplers,
+            estimates: mapped.cloned(),
+            inputs: inputs.len(),
+            canonical,
+            digest,
+        })
     }
 
     /// The inputs digest: SHA-256 of [`Self::canonical_json`].
@@ -408,6 +441,10 @@ impl<'k> BlockModel<'k> {
             if !card.input_arity.accepts(op.ports_in.len()) {
                 return Err(unsupported("operator_arity"));
             }
+            // Values reach an operator without a name or a unit, so the ports are looked at here.
+            if !crate::contrib::operators::ports_fit(op) {
+                return Err(unsupported("operator_ports"));
+            }
             let params = to_canonical(&op.params).map_err(|_| McmError::Internal { detail: "operator_params" })?;
             let mut ports_in = Vec::with_capacity(op.ports_in.len());
             for p in &op.ports_in {
@@ -475,6 +512,9 @@ fn trial(model: &BlockModel<'_>, plan: &SamplingPlan, seed: u64, t: u64, v: &mut
                 }
             }
         }
+    }
+    if let Some(estimates) = &plan.estimates {
+        estimates.place(&mut v[..model.inputs]);
     }
     // REQ-UNC.PROP.MCM.BLOCK-004 for samples (the samplers already refuse non-finite draws).
     if v[..model.inputs].iter().any(|x| !x.is_finite()) {

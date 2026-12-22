@@ -1,0 +1,130 @@
+# Your first project
+
+New here? [From installation to the first report](first-report.md) takes you through one small job.
+
+`fid` reads and writes only in folders that the administrator of the computer has approved. So there is one step to do once, with administrator rights, before the first project.
+
+## 1. Approve a folder
+
+Choose the folder that will hold your projects, and create it. Then add it to the settings file of the computer:
+
+| System | File |
+|---|---|
+| Linux | `/etc/fiducial/settings.json` |
+| macOS | `/Library/Application Support/fiducial/settings.json` |
+| Windows | not possible yet; it will be `C:\Program Files\Fiducial\settings.json` |
+
+```json
+{
+  "format": "fid-settings/1",
+  "values": {
+    "bus.fs_roots": [
+      { "id": "work", "kind": "export", "path": "/home/ada/metrology" }
+    ]
+  }
+}
+```
+
+- `id` is the name you use for the folder. A project in it is then `root:work/<name>`.
+- `kind` is `export` for a folder that `fid` may write to, and `import` for one that it may only read. Projects are created in an `export` folder.
+- `path` is the full path of a folder that exists.
+
+If the file exists already, add your folder to its list.
+
+`fid` uses the file only if nobody but an administrator can change it, and says so if that is not the case. No `fid` command changes this setting, so whoever can only run commands of `fid`, such as an agent that is connected to it, cannot approve a folder.
+
+The setting is no protection against programs that run under your user account. They can read and write your files without `fid`, and can start `fid` with other settings.
+
+**Linux and macOS:** the file and the folder `fiducial` have to belong to `root`, without write permission for a group or for others, and must not be links. What `root` creates there is like that as a rule. On macOS write `/Library/Application Support` in place of `/etc`:
+
+```sh
+sudo mkdir /etc/fiducial
+sudo nano /etc/fiducial/settings.json
+```
+
+**If `fid` says that others can change the file or the folder,** do not just correct the owner and the permissions. Somebody may have written to the file already, and a program that opened it before can still write to it. Make both anew:
+
+1. Move the old folder away: `sudo mv /etc/fiducial /etc/fiducial.old`
+2. Create the folder and the file as above. Look at the old file, and take over only the folders and destinations that you know and want. Do not copy or move the file itself.
+3. If `fid` still says it, set the permissions of the new ones: `sudo chmod 755 /etc/fiducial` and `sudo chmod 644 /etc/fiducial/settings.json`
+4. Delete the old folder: `sudo rm -r /etc/fiducial.old`
+
+**Windows: Project folders cannot be approved on Windows yet.** So `fid` cannot create or open a project there. The check that only an administrator can change the settings is built, but has not passed its tests on a real Windows. The place will be the `Program Files` folder. An administrator will create the file in a command window that was opened with "Run as administrator":
+
+```bat
+mkdir "C:\Program Files\Fiducial"
+notepad "C:\Program Files\Fiducial\settings.json"
+```
+
+Create the file there and do not move it there from another folder, because a moved file keeps the rights that it had. What was said above about making both anew holds on Windows too. A file in `C:\ProgramData` is not used, because ordinary users can put files there.
+
+## 2. Create the project
+
+```sh
+fid project create-project --target root:work/housing --label "Housing"
+export FID_PROJECT=root:work/housing
+```
+
+`FID_PROJECT` names the project for the commands that follow. You can also give `--project root:work/housing` with each command, which wins over the variable.
+
+## 3. Work in it
+
+Each command prints the ID of what it made. Use it in the next command in place of `<part>`, `<revision>` and `<plan>`. With `--json` the answer is one line of JSON.
+
+```sh
+fid project create-part --label "Housing"
+fid project create-revision --part <part> --label A
+fid project create-plan --revision <revision>
+fid project create-run --plan <plan> --revision <revision>
+fid project add-stage --run <run> --label "1"
+fid geo create-point-set --name Top --unit mm --coordinates "0 0 0; 100 0 0; 0 50 0"
+fid project list-elements
+```
+
+`--dry-run` shows what a command would do and writes nothing.
+
+## 4. Undo and check
+
+```sh
+fid journal undo
+fid journal redo
+fid journal verify-chain
+```
+
+Undo adds an entry to the journal and deletes none. It does not undo the creation of the project, and it does not go back past a `save-project-as` of the project: what you did before the copy stays.
+
+## 5. Open, copy and close
+
+```sh
+fid project open-project --source root:work/housing
+fid project save-project-as --target root:work/housing-copy
+fid project close-project
+fid project list-projects
+```
+
+`create-project`, `open-project`, `save-project-as` and `list-projects` show the ID, the folder and the name of each project in a line of its own:
+
+```text
+project 01a29cf0-fc87-75b0-873f-d624d8084919 in root:work/housing: Housing
+```
+
+`open-project` checks the project and shows what it is. It does not change which project the next command uses: `FID_PROJECT` and `--project` do. Every command opens the project and closes it again, so `close-project` is only needed to add a checkpoint before you copy or archive the folder.
+
+`list-projects` shows the projects that you created, opened or copied on this computer, the latest first.
+
+A new project and a copy go into a folder of their own. `fid` refuses a target inside another project.
+
+## 6. If a project stays locked
+
+Only one process at a time writes to a project. If `fid` says that the project is open for writing in a process, close that program or wait for it.
+
+If `fid` says that the project is locked and names a different computer, it cannot see whether the project is still open there. Close it there. If the program ended there without closing the project, run `fid project close-project` for the project on that computer: that clears the lock.
+
+If that computer no longer exists, if it is this one under an older name, or if it has no name of its own but only `localhost`, a person can clear the lock by hand. No command does it.
+
+1. Make sure that no computer has the project open. Think of shared disks, and of computers that are started again from a backup.
+2. Copy the project folder to a safe place.
+3. Delete the file `lock` in the project folder. Do not change any other file there.
+4. Run `fid journal verify-chain` for the project.
+
+**Keep projects on a local disk of one computer.** `fid` does not write to a project on a network drive that it recognises. It does not recognise every kind; for some it says that it does not know the drive. It cannot recognise a folder that a program such as Dropbox, OneDrive or Syncthing keeps the same on several computers. The lock does not reach the other computers there, so two of them can write at the same time and damage the project. If you use such a folder, only one computer may use the project, and only after the folder has finished copying. To pass a project on, close it and copy its folder.

@@ -544,6 +544,19 @@ impl BenchSolver for BestfitSolver {
     }
 
     fn solve(&mut self, case: &BenchCase, cloud: Cloud) -> Result<Pose, SolverFailure> {
+        let pts = match cloud {
+            Cloud::Clean => case.measured(),
+            Cloud::Noisy => case.noisy(),
+        };
+        let out = self.fit(case, pts)?;
+        let pose = out.final_pose().ok_or_else(|| failure("not_converged"))?.pose();
+        Ok(Pose { r: pose.r(), t: pose.t() })
+    }
+}
+
+impl BestfitSolver {
+    /// The fit of the points `pts` to the reference of `case`, with its history.
+    pub fn fit(&self, case: &BenchCase, pts: &[V3]) -> Result<fid_align_solve::BestfitOutput, SolverFailure> {
         use core::sync::atomic::AtomicBool;
         use fid_align_solve::{
             bestfit, validate, BestfitParams, DofLocks, FrameContext, LockFrameRef, Reference, Scope, Threshold,
@@ -559,10 +572,6 @@ impl BenchSolver for BestfitSolver {
         let bvh = PrimitiveBvh::build(mesh, &payload, self.threads).map_err(|_| failure("bvh_refused"))?;
         let target = MeshTarget::new(mesh, &bvh).map_err(|_| failure("mesh_target_refused"))?;
         let signed = SignTarget::new(target).map_err(|_| failure("sign_target_refused"))?;
-        let pts = match cloud {
-            Cloud::Clean => case.measured(),
-            Cloud::Noisy => case.noisy(),
-        };
         let measured = PointSet::from_points(super::corpus::FRAME, pts).map_err(|_| failure("points_refused"))?;
         let tree = FrameTree::new();
         let ctx = FrameContext { tree: &tree, parent: FrameId::WORLD };
@@ -580,9 +589,6 @@ impl BenchSolver for BestfitSolver {
             threads: self.threads,
             cond_threshold: Threshold::DEFAULT,
         };
-        let out = bestfit(&measured, Reference::Mesh(&signed), &params, &AtomicBool::new(false))
-            .map_err(|e| failure(e.code()))?;
-        let pose = out.final_pose().ok_or_else(|| failure("not_converged"))?.pose();
-        Ok(Pose { r: pose.r(), t: pose.t() })
+        bestfit(&measured, Reference::Mesh(&signed), &params, &AtomicBool::new(false)).map_err(|e| failure(e.code()))
     }
 }

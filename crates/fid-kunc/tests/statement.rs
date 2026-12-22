@@ -8,8 +8,9 @@
 
 use fid_kunc::statement::{MAX_INPUT_BYTES, SCHEMA, UNITS};
 use fid_kunc::{
-    Contributor, CoverageInterval, EvidenceClass, Expanded, IntervalKind, Method, ModelRef, NlinVerdict, Nonlinearity,
-    PrincipalKind, Provenance, SourceKind, SourceRef, StatementParts, StmtError, Uec0Reason, UncertaintyStatement,
+    Contributor, CoverageInterval, EvidenceClass, Expanded, IntervalKind, Mark, Method, ModelRef, NlinVerdict,
+    Nonlinearity, PrincipalKind, Provenance, SourceKind, SourceRef, StatementParts, StmtError, Uec0Reason,
+    UncertaintyStatement,
 };
 use fid_num::rng::{Address, Cursor};
 use fid_types::Digest;
@@ -359,6 +360,27 @@ fn samples_digest_binds_monte_carlo_samples_only() {
     assert_eq!(v.samples_digest(), Some(&digest_of("mcm-samples:run-0042")));
 }
 
+/// The binding and what is doubtful about the inputs (D-089). Only `reaches_below_zero` lets a result be
+/// released.
+#[test]
+fn an_evaluated_statement_names_its_binding_and_its_marks() {
+    let plain = UncertaintyStatement::new(complete(EvidenceClass::Uec1, Method::Lpu)).unwrap();
+    assert_eq!((plain.binding(), plain.marks()), (None, &[][..]));
+    // Absent and then not written: earlier bytes and digests are unchanged.
+    let text = String::from_utf8(plain.canonical_json().to_vec()).unwrap();
+    assert!(!text.contains("binding") && !text.contains("marks"), "{text}");
+    let mut p = complete(EvidenceClass::Uec1, Method::Lpu);
+    p.binding = Some("b-1".into());
+    p.marks = vec![Mark::PartUnclear, Mark::CorrectionsUnknown];
+    let s = UncertaintyStatement::new(p).unwrap();
+    assert_eq!((s.binding(), s.marks()), (Some("b-1"), &[Mark::CorrectionsUnknown, Mark::PartUnclear][..]));
+    assert_eq!(UncertaintyStatement::parse_canonical(s.canonical_json()).unwrap(), s);
+    let stored = UncertaintyStatement::parse_canonical(&read("valid/uec1_lpu_marks.json")).unwrap();
+    assert_eq!(stored.marks().iter().filter(|m| m.blocks_release()).count(), 2);
+    let free: Vec<_> = Mark::ALL.iter().filter(|m| !m.blocks_release()).collect();
+    assert_eq!(free, [&Mark::ReachesBelowZero]);
+}
+
 #[test]
 fn uec2_and_uec3_need_the_assignment() {
     assert_eq!(StmtError::ClassRequiresAssignment.code(), "class_requires_assignment");
@@ -417,6 +439,11 @@ fn agent_statements_are_proposals() {
     assert_eq!(err(p.clone()), StmtError::ClassMismatch { field: "provenance.proposal" });
     p.provenance.proposal = true;
     UncertaintyStatement::new(p.clone()).unwrap();
+    // Nobody has answered for what a script says either.
+    p.provenance.principal_kind = Some(PrincipalKind::Script);
+    UncertaintyStatement::new(p.clone()).unwrap();
+    p.provenance.proposal = false;
+    assert_eq!(err(p), StmtError::ClassMismatch { field: "provenance.proposal" });
     let mut q = complete(EvidenceClass::Uec1, Method::Lpu);
     q.provenance.adopted_by = Some("person:b".into());
     assert_eq!(err(q), StmtError::ClassMismatch { field: "provenance.proposal" });
@@ -655,6 +682,11 @@ impl Gen {
                 p.samples_digest = Some(self.digest());
             }
             if !claimed && self.coin() {
+                p.binding = Some(self.token("b"));
+                p.marks = Mark::ALL.iter().copied().filter(|_| self.coin()).collect();
+                p.marks.reverse();
+            }
+            if !claimed && self.coin() {
                 p.nonlinearity = Some(Nonlinearity {
                     version: self.token("nlin@"),
                     verdict: self.pick(NlinVerdict::ALL),
@@ -685,7 +717,9 @@ impl Gen {
         if self.coin() {
             pv.adopted_by = Some(self.token("person:"));
         }
-        pv.proposal = pv.principal_kind == Some(PrincipalKind::Agent) || pv.adopted_by.is_some() || self.coin();
+        pv.proposal = matches!(pv.principal_kind, Some(PrincipalKind::Agent | PrincipalKind::Script))
+            || pv.adopted_by.is_some()
+            || self.coin();
         if self.coin() {
             pv.supersedes = Some(self.digest());
         }

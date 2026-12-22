@@ -82,6 +82,7 @@ The `stats.build_control_chart@1` command: for one characteristic it plots the s
 ## Open questions
 
 - Applying only `beyond_limits@1` to the dispersion chart is a conservative default pending SPC expert review [unverified].
+- **Not marked built (2026-12-22):** the command `stats.build_control_chart@1` has no project handler, so a user cannot run it: `crates/fid-compose/src/sources.rs` lists it in `UNWIRED` (no project data-set reader adapter). The library functions and their tests exist.
 
 ## Children
 

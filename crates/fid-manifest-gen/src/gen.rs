@@ -28,7 +28,7 @@
 //! | `algorithms` | `[[algorithm]]` (ID, registering crate, card file), `metadata`, `allowlist` | card digest (KRN.MAN.CARD), implementation digest (KRN.MAN.MANI.IMPL) |
 //! | `facade_selftest_digest` | the `fid-num` self-test, run in this tool | SHA-256 of canonical `{"functions":[{"inputs","name","outputs"},..],"inputs_per_fn":"10000"}` |
 //! | `solver_limits_digest` | `solver_limits` (KRN.SOLV.CONIC) | SHA-256 of the canonical file |
-//! | `reference_suite_digest`, `reference_results_digest` | `rdl_release`, the `release.json` of a frozen release (UNC.RDL.FREEZE.SET) without a pre-release part in its name | its suite digest (data sets and name) and its members digest (data sets alone) |
+//! | `reference_suite_digest`, `reference_results_digest` | `rdl_release`, the `release.json` of a frozen release (UNC.RDL.FREEZE.SET) without a pre-release part in its name, and `rdl_freeze`, the event that froze it (UNC.RDL.FREEZE.CMD) | its suite digest (data sets and name) and its members digest (data sets alone) |
 //! | `native_gate` | `native_gate_policy` | its `native_gate` value |
 //!
 //! A source that is not configured or whose file does not exist is
@@ -54,6 +54,7 @@ use fid_kci::{
     evaluate, parse_card, AlgorithmId, AlgorithmTable, CardRegistry, Digest, KernelCall, MANIFEST_CORE_DIGEST_QUERY,
 };
 use fid_num::f::{selftest_inputs, selftest_outputs, FnId, SELFTEST_INPUTS_PER_FN};
+use fid_rdl::freeze::FreezeEvent;
 use fid_rdl::{RdlRelease, MAX_RELEASE_BYTES};
 use toml::{Table, Value};
 
@@ -223,6 +224,7 @@ pub struct AlgorithmSource {
 /// replay_runtime = "crates/fid-kernel-wasm/wasm-runtime.toml"
 /// solver_limits = "crates/fid-solv/solver-limits.json"
 /// rdl_release = "<release file>"
+/// rdl_freeze = "<freeze event file>"
 /// native_gate_policy = "native-gate.toml"
 /// allowlist = ["fid-kci", "fid-num"]
 ///
@@ -248,12 +250,14 @@ pub struct Config {
     pub replay_runtime: Option<PathBuf>,
     pub solver_limits: Option<PathBuf>,
     pub rdl_release: Option<PathBuf>,
+    /// The event of `rdl.freeze_release@1` as the journal has it (`rdl-freeze/v1`, canonical).
+    pub rdl_freeze: Option<PathBuf>,
     pub native_gate_policy: Option<PathBuf>,
     pub allowlist: Vec<String>,
     pub algorithms: Vec<AlgorithmSource>,
 }
 
-const CONFIG_KEYS: [&str; 15] = [
+const CONFIG_KEYS: [&str; 16] = [
     "algorithm",
     "allowlist",
     "constant",
@@ -261,6 +265,7 @@ const CONFIG_KEYS: [&str; 15] = [
     "name",
     "native_gate_policy",
     "numeric_profile",
+    "rdl_freeze",
     "rdl_release",
     "replay_runtime",
     "schema",
@@ -362,6 +367,7 @@ impl Config {
             replay_runtime: path("replay_runtime")?,
             solver_limits: path("solver_limits")?,
             rdl_release: path("rdl_release")?,
+            rdl_freeze: path("rdl_freeze")?,
             native_gate_policy: path("native_gate_policy")?,
             allowlist,
             algorithms,
@@ -613,11 +619,21 @@ fn reference_digests(config: &Config) -> Result<(Digest, Digest), GenError> {
     let f = field::REFERENCE_SUITE;
     let missing = GenError::MissingSource { field: f };
     let path = config.rdl_release.as_deref().ok_or(missing.clone())?;
-    let bytes = read_optional(path, f, MAX_RELEASE_BYTES as u64)?.ok_or(missing)?;
+    let bytes = read_optional(path, f, MAX_RELEASE_BYTES as u64)?.ok_or(missing.clone())?;
     let release = RdlRelease::from_json(&bytes).map_err(|e| invalid(f, e.to_string()))?;
-    // A kernel release names a final release of reference data. Who froze it is not in the file.
+    // A kernel release names a final release of reference data.
     if release.is_pre_release() {
         return Err(invalid(f, format!("{} is a pre-release", release.name())));
+    }
+    // A name can be given to any list of data sets, also to a renamed candidate. The event says that this
+    // one was frozen. That a person did it is in the journal entry around the event, which is not read here.
+    let path = config.rdl_freeze.as_deref().ok_or(missing.clone())?;
+    let bytes = read_optional(path, f, MAX_RELEASE_BYTES as u64)?.ok_or(missing)?;
+    let event = fid_canon::parse_with_limits(&bytes, MAX_RELEASE_BYTES, fid_canon::MAX_DEPTH);
+    let event = event.map_err(|e| invalid(f, format!("the freeze event is not JSON: {}", e.code())))?;
+    let event = FreezeEvent::from_value(&event).map_err(|e| invalid(f, format!("the freeze event: {e}")))?;
+    if event.release != release {
+        return Err(invalid(f, format!("the event froze another release than {}", release.name())));
     }
     let members = release.members_digest().map_err(|e| invalid(field::REFERENCE_RESULTS, e.to_string()))?;
     Ok((*release.suite_digest(), members))

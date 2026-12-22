@@ -86,6 +86,7 @@ fn ac4_stage_one_is_identical_across_directories_and_after_embedding() {
 fn ac4_missing_sources_name_their_field() {
     let cases = [
         ("rdl-release.json", field::REFERENCE_SUITE),
+        ("rdl-freeze.json", field::REFERENCE_SUITE),
         ("solver-limits.json", field::SOLVER_LIMITS),
         ("toolchain-record.json", field::TOOLCHAIN),
         ("wasm-runtime.toml", field::REPLAY_RUNTIME),
@@ -128,6 +129,23 @@ fn constant_inside_an_implementation_closure_is_refused() {
         core_in(&dir).unwrap_err(),
         GenError::ConstantInClosure { constant: "crates/knum/src/lib.rs".to_string() }
     );
+}
+
+/// A list of data sets that only has the name of a final release was frozen by nobody.
+#[test]
+fn a_release_needs_the_event_that_froze_it() {
+    let dir = copy("freeze-other");
+    // The same data sets under another final name, with its own right digest.
+    let text = String::from_utf8(read("rdl-release.json")).unwrap();
+    let covered = text.split(",\"suite_digest\"").next().unwrap().replace("rdl-release-0.1.0", "rdl-release-0.2.0");
+    let digest = sha256_digest(format!("{covered}}}").as_bytes());
+    fs::write(dir.join("rdl-release.json"), format!("{covered},\"suite_digest\":\"{digest}\"}}")).unwrap();
+    let e = core_in(&dir).unwrap_err().to_string();
+    assert!(e.contains("froze another release than rdl-release-0.2.0"), "{e}");
+    let dir = copy("freeze-broken");
+    let event = String::from_utf8(read("rdl-freeze.json")).unwrap().replace("rdl-freeze/v1", "rdl-freeze/v0");
+    fs::write(dir.join("rdl-freeze.json"), event).unwrap();
+    assert!(core_in(&dir).unwrap_err().to_string().contains("freeze event"));
 }
 
 /// The limits of the real solver can be in a manifest.

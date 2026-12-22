@@ -25,7 +25,7 @@ use fid_align_solve::{
     SURFACE_BLOCK, SURFACE_DETERMINISM, SURFACE_SIDE_EFFECT,
 };
 use fid_geo_dist::{MeshTarget, SignTarget};
-use fid_geo_frame::Rigid;
+use fid_geo_frame::{Rigid, Transform};
 use fid_geo_index::PrimitiveBvh;
 use fid_geo_types::{FrameRef, Mesh, PointSet};
 use fid_kci::kci::{to_hex, Sha256};
@@ -779,4 +779,131 @@ fn ac1_gap_at_default_threshold_is_pinned() {
     assert_eq!(p.points[worst.0].name, "s4");
     assert!(worst.1 > LOCKED_TOL, "AC-1 is not met at the defaults: {:e} m", worst.1);
     assert!(worst.1 < 1e-8, "the gap is small: {:e} m", worst.1);
+}
+
+/// What a threshold costs and gives on the panel (the numbers of D-091): the largest locked deviation and
+/// the number of solves.
+#[test]
+fn a_tighter_threshold_costs_few_solves() {
+    let p = panel();
+    let target = SignTarget::new(MeshTarget::new(&p.mesh, &p.bvh).unwrap()).unwrap();
+    let mut seen = Vec::new();
+    for threshold in [1e-6, 1e-7, 1e-8, 1e-9, 1e-10, 1e-11, 1e-12, 1e-13] {
+        let provider =
+            SurfaceProvider::new(MeasuredSource::Mesh(&target), frame(), &p.points, &SurfaceParams::DEFAULT).unwrap();
+        let params = VectorParams::new(threshold, 50).unwrap();
+        let out = solve_vector_points(&p.points, &provider, &params, &Rigid::IDENTITY).unwrap();
+        assert_eq!(out.status(), VectorStatus::Converged, "{threshold:e}");
+        let locked = out.points().iter().zip(&p.points).filter(|(_, q)| q.locked);
+        let worst = locked.map(|(r, _)| r.deviation_m.unwrap().abs()).fold(0.0f64, |m, d| if d > m { d } else { m });
+        seen.push((threshold, out.last_iteration(), worst));
+    }
+    let solves: Vec<_> = seen.iter().map(|s| s.1).collect();
+    assert_eq!(solves, [3, 3, 4, 5, 5, 6, 6, 7]);
+    for ((threshold, _, worst), most) in seen.iter().zip([2.2e-9, 2.2e-9, 5e-11, 2e-13, 2e-13, 1e-14, 1e-14, 1e-15]) {
+        assert!(*worst <= most, "{threshold:e}: {worst:e}");
+    }
+}
+
+/// A curved panel with a side and an end flange, made here: the skin z = x^2 / (2 r) over |x| <= a, |y| <= b
+/// with `n` cells a side and its vertices on the surface, both flanges down to z = -a / 2.
+struct Made {
+    a: f64,
+    b: f64,
+    r: f64,
+    n: usize,
+    /// Where on the skin the four locks along the normal are, as grid indices from the middle.
+    clamps: [(i32, i32); 4],
+    /// Where along the side flange its three locks are, in parts of `a`.
+    side: [f64; 3],
+}
+
+fn made(m: &Made) -> (Mesh, PrimitiveBvh, Vec<VectorPoint>) {
+    let z = |x: f64| x * x / (2.0 * m.r);
+    let at = |i: usize, half: f64| half * (2.0 * i as f64 / m.n as f64 - 1.0);
+    let (mut verts, mut tris): (Vec<V3>, Vec<[u64; 3]>) = (Vec::new(), Vec::new());
+    let mut quad = |p: [V3; 4]| {
+        let k = verts.len() as u64;
+        verts.extend(p);
+        tris.extend([[k, k + 1, k + 2], [k, k + 2, k + 3]]);
+    };
+    let low = -m.a / 2.0;
+    for i in 0..m.n {
+        let (x0, x1, y0, y1) = (at(i, m.a), at(i + 1, m.a), at(i, m.b), at(i + 1, m.b));
+        for j in 0..m.n {
+            let (v0, v1) = (at(j, m.b), at(j + 1, m.b));
+            quad([[x0, v0, z(x0)], [x1, v0, z(x1)], [x1, v1, z(x1)], [x0, v1, z(x0)]]);
+        }
+        quad([[x1, m.b, low], [x0, m.b, low], [x0, m.b, z(x0)], [x1, m.b, z(x1)]]);
+        quad([[m.a, y0, low], [m.a, y1, low], [m.a, y1, z(m.a)], [m.a, y0, z(m.a)]]);
+    }
+    // The data lie about 0.1 degree and 1 mm off.
+    let (s, c) = (0.0017f64.sin(), 0.0017f64.cos());
+    let turn =
+        Transform::Rigid(Rigid::new([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], [0.0006, -0.0005, 0.0007]).unwrap());
+    let tilt = Transform::Rigid(Rigid::new([[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]], [0.0; 3]).unwrap());
+    let data: Vec<V3> = verts.iter().map(|v| turn.apply_point(&tilt.apply_point(v).unwrap()).unwrap()).collect();
+    let mesh = Mesh::from_points(frame(), &data, &tris).unwrap();
+    let bvh = PrimitiveBvh::build(&mesh, &(0..tris.len() as u64).collect::<Vec<_>>(), 1).unwrap();
+    let mut points = Vec::new();
+    let mut lock = |name: String, nominal: V3, vector: V3| {
+        points.push(VectorPoint { name, nominal, vector, locked: true, source: SourceRef::Surface(1) });
+    };
+    for (k, (i, j)) in m.clamps.into_iter().enumerate() {
+        let index = |d: i32| (m.n as i32 / 2 + d) as usize;
+        let (x, y) = (at(index(i), m.a), at(index(j), m.b));
+        let size = (1.0 + (x / m.r) * (x / m.r)).sqrt();
+        lock(format!("s{k}"), [x, y, z(x)], [-x / m.r / size, 0.0, 1.0 / size]);
+    }
+    for (k, x) in m.side.into_iter().enumerate() {
+        lock(format!("f{k}"), [x * m.a, m.b, low * 0.6], [0.0, 1.0, 0.0]);
+    }
+    lock("e".into(), [m.a, m.b * 0.1, low * 0.5], [1.0, 0.0, 0.0]);
+    (mesh, bvh, points)
+}
+
+/// D-091 on panels of other size, curvature, mesh and clamping. When a solve shrinks the deviations by the
+/// factor q, a change of at most T leaves at most `T q / (1 - q)`, which is below T for every q below 1/2.
+/// So 1e-9 m meets REQ-ALN.RPS.VECTOR-005 there, and the default 1e-6 m does not have to.
+#[test]
+fn the_change_threshold_bounds_the_deviation_on_other_panels() {
+    let panels = [
+        // A small bracket, strongly curved and coarsely meshed, clamped close to the middle.
+        Made { a: 0.06, b: 0.04, r: 0.08, n: 8, clamps: [(-1, -1), (1, -1), (-1, 1), (2, 1)], side: [-0.2, 0.1, 0.3] },
+        // A large panel, nearly flat, clamped at the corners.
+        Made {
+            a: 1.2,
+            b: 0.7,
+            r: 9.0,
+            n: 24,
+            clamps: [(-11, -11), (11, -11), (-11, 11), (11, 11)],
+            side: [-0.9, 0.0, 0.9],
+        },
+        // The same with all clamps on one side: soft against turning.
+        Made { a: 1.2, b: 0.7, r: 9.0, n: 24, clamps: [(8, -2), (10, -2), (8, 2), (10, 2)], side: [0.6, 0.7, 0.8] },
+    ];
+    for (k, m) in panels.iter().enumerate() {
+        let (mesh, bvh, points) = made(m);
+        let target = SignTarget::new(MeshTarget::new(&mesh, &bvh).unwrap()).unwrap();
+        for threshold in [1e-6, 1e-9, 1e-12] {
+            let provider =
+                SurfaceProvider::new(MeasuredSource::Mesh(&target), frame(), &points, &SurfaceParams::DEFAULT).unwrap();
+            let params = VectorParams::new(threshold, 50).unwrap();
+            let out = solve_vector_points(&points, &provider, &params, &Rigid::IDENTITY).unwrap();
+            let changes: Vec<f64> = out.iterations().iter().filter_map(|i| i.max_change_m).collect();
+            let worst = out.points().iter().map(|r| r.deviation_m.unwrap().abs()).fold(0.0, f64::max);
+            assert_eq!(out.status(), VectorStatus::Converged, "panel {k} at {threshold:e}");
+            let n = changes.len();
+            // The factor differs from solve to solve: the largest one of the run bounds what is left.
+            let q = changes.windows(2).map(|w| w[1] / w[0]).fold(0.0, f64::max);
+            assert!(q < 0.1, "panel {k}: {q}");
+            // 1e-14 m is above the rounding of coordinates of 1 m.
+            assert!(worst <= changes[n - 1] * q / (1.0 - q) + 1e-14, "panel {k} at {threshold:e}: {worst:e}");
+            assert!(worst <= threshold);
+            if threshold == 1e-6 {
+                // The small bracket is what the default threshold is too coarse for.
+                assert_eq!(worst > 1e-9, k == 0, "panel {k}: {worst:e}");
+            }
+        }
+    }
 }

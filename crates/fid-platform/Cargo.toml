@@ -24,11 +24,8 @@ toml = { version = "0.8", default-features = false, features = ["parse"] }
 # fid-types supplies the shared `sha256:` digest type (AGENTS.md rule 14).
 fid-canon = { path = "../fid-canon" }
 fid-types = { path = "../fid-types" }
-# PLAT.DEPLOY.OFFLINE.BUNDLE: the shared per-segment relative-path rule (`RelPath`, services
-# layer, already in the workspace) and streaming SHA-256 of bundled files (the same sha2 0.10
-# that fid-canon and fid-xtask already use, so no new crate in the graph).
-fid-io-reg = { path = "../fid-io-reg" }
-sha2 = "0.10"
+# PLAT.DEPLOY.OFFLINE.BUNDLE: the install manifest and bundle formats, below the tool layer.
+fid-install = { path = "../fid-install" }
 # PLAT.GPU.POLICY and the OS, architecture and version types, moved below the tool layer for
 # PLAT.GPU.DETECT (layer model); re-exported from `gpu_policy` and `matrix`.
 fid-gpu-policy = { path = "../fid-gpu-policy" }

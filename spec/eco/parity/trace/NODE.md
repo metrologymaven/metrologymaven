@@ -9,6 +9,8 @@ phase: P0
 size: M
 owners: []
 claimed_by:
+built_in: [fid-xtask]
+built_pr: 861
 satisfies: [REQ-ECO.PARITY-002]
 covers: []
 depends_on: [ECO.COMM.SCOPE, ECO.CI.WF, CORE.REG]
@@ -76,6 +78,7 @@ A miniature spec tree with its own seed file, a hand-written manifest and two te
 ## Open questions
 
 - Cross-domain: the registry manifest contract (CORE.REG) must at least expose `commands[].id`; confirm when CORE.REG is expanded.
+- **Live commands (2026-12-22).** A command counts as available only if it has a handler: commands in `UNWIRED` of `crates/fid-compose/src/sources.rs` do not, and a seed lists the commands of its built leaves only. The trace reads that table from the source, because the registry manifest does not say it.
 
 ## Children
 

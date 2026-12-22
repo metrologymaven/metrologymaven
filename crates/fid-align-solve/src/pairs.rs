@@ -15,7 +15,7 @@ use crate::report::{Disposition, Entry, EntryKind, EntryRef, ReportBuilder, Resi
 use core::cmp::Ordering;
 use core::fmt;
 use fid_geo_frame::xform::{mat_mul, mat_vec, transpose};
-use fid_geo_frame::{Matrix3, Rigid};
+use fid_geo_frame::{Matrix3, Rigid, Similarity};
 use fid_num::f as numf;
 use fid_num::la::{svd, Mat};
 
@@ -207,7 +207,61 @@ pub fn point_pairs_rigid(
         Some(cs) => pairs_locked::solve(measured, reference, &w_vec, w_sum, cs)?,
     };
 
-    build_solution(transform, measured, reference, &w_vec, weights.is_some(), iterations)
+    build_solution(transform, 1.0, measured, reference, &w_vec, weights.is_some(), iterations)
+}
+
+/// Algorithm ID of [`point_pairs_similarity`].
+pub const SIMILARITY_ALGORITHM_ID: &str = "align.xfm.similarity@1.0.0";
+
+/// Solution of [`point_pairs_similarity`] (`REQ-ALN.XFM.SCALE-001`, `-002`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SimilaritySolution {
+    pub transform: Similarity,
+    /// The scale relative to 1, in parts per million.
+    pub scale_ppm: f64,
+    /// The residuals under `transform`. The member `transform` in here is its rigid part.
+    pub pairs: PairSolution,
+}
+
+/// The similarity transform `s R x + t` that maps `measured` onto `reference` in weighted least squares
+/// (Umeyama 1991).
+///
+/// The best rotation does not depend on the scale, so it is that of [`point_pairs_rigid`] with its
+/// refinement and its refusals. Then `s = sum w q . R p / sum w |p|^2` over the centred points, and `t` maps
+/// one centroid onto the other. A scale that is not above 0 is `solve_failed`.
+pub fn point_pairs_similarity(
+    measured: &[[f64; 3]],
+    reference: &[[f64; 3]],
+    weights: Option<&[f64]>,
+) -> Result<SimilaritySolution, PairsError> {
+    let r = point_pairs_rigid(measured, reference, weights, None)?.transform.r();
+    let w: Vec<f64> = match weights {
+        Some(ws) => ws.iter().map(|w| canonical_zero(*w)).collect(),
+        None => vec![1.0; measured.len()],
+    };
+    let sum = |x: &[f64]| fid_num::red::sum(x).map_err(|_| PairsError::NanInput);
+    let total = sum(&w)?;
+    let mean = |points: &[[f64; 3]]| -> Result<[f64; 3], PairsError> {
+        let mut out = [0.0; 3];
+        for (k, o) in out.iter_mut().enumerate() {
+            *o = sum(&points.iter().zip(&w).map(|(p, w)| w * p[k]).collect::<Vec<_>>())? / total;
+        }
+        Ok(out)
+    };
+    let (p_bar, q_bar) = (mean(measured)?, mean(reference)?);
+    let (mut along, mut size) = (Vec::with_capacity(w.len()), Vec::with_capacity(w.len()));
+    for ((p, q), w) in measured.iter().zip(reference).zip(&w) {
+        let u = mat_vec(&r, &sub(*p, p_bar));
+        along.push(w * dot(sub(*q, q_bar), u));
+        size.push(w * dot(u, u));
+    }
+    let s = sum(&along)? / sum(&size)?;
+    let moved = scale(mat_vec(&r, &p_bar), s);
+    let t = core::array::from_fn(|k| canonical_zero(q_bar[k] - moved[k]));
+    let rigid = Rigid::new(r, t).map_err(|_| PairsError::SolveFailed("non_rigid_svd"))?;
+    let transform = Similarity::new(rigid, s).map_err(|_| PairsError::SolveFailed("scale"))?;
+    let pairs = build_solution(rigid, s, measured, reference, &w, weights.is_some(), 0)?;
+    Ok(SimilaritySolution { transform, scale_ppm: canonical_zero((s - 1.0) * 1e6), pairs })
 }
 
 /// The weighted RMS radius of the centred points, refusing a collinear set (`REQ-004`).
@@ -386,6 +440,7 @@ pub(crate) fn small_rotation(w: [f64; 3]) -> Matrix3 {
 
 fn build_solution(
     transform: Rigid,
+    s: f64,
     measured: &[[f64; 3]],
     reference: &[[f64; 3]],
     w_vec: &[f64],
@@ -402,7 +457,8 @@ fn build_solution(
     let mut max_len = 0.0_f64;
 
     for i in 0..n {
-        let pred = add(mat_vec(&r, &measured[i]), t);
+        let turned = mat_vec(&r, &measured[i]);
+        let pred = add(if s == 1.0 { turned } else { scale(turned, s) }, t);
         let diff_raw = sub(pred, reference[i]);
         let vec_m = [canonical_zero(diff_raw[0]), canonical_zero(diff_raw[1]), canonical_zero(diff_raw[2])];
         let len_m = canonical_zero(norm3(vec_m)?);

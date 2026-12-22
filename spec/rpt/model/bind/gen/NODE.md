@@ -87,6 +87,8 @@ The generation entry point and the `ResolvedReport` contract that output, previe
 
 ## Open questions
 
+- **Edited reports (2026-12-22).** A report made from a template is filled in from its own pages. A block that is still the template's keeps the slot of the template; a block that somebody added or changed is filled in as it stands; a removed block stays away. A page without blocks is left out.
+- **Records without an uncertainty (2026-12-22).** A record of class UEC-0 needs no statement: its value is shown with "not evaluated" and the reason why nothing was decided. A record of another class whose statement is missing is refused.
 - **Limits (REQ-009, 2026-12-13).** They are the specification limits. A decision with a guard band also has acceptance limits, which no record gives to the generator yet. So generating a report fails if such a decision is `CONFORMS` or `NONCONFORMS` (`acceptance_limits_missing`), and with another outcome the report shows the specification limits only. Limits are those of the characteristic at the report's journal head. Stored limits that cannot be read, with an unknown member, or in a unit other than `si` and `deg`, are refused as `store_invalid`; they were taken for absent before. Reports made before have no member `limits`, and the exports say so or leave the columns out.
 - The locale is part of the digest, so a German and an English rendering of the same journal are different resolved reports; ResultRecord digests and decisions never change (REQ-I18N.LOCALE-007).
 
