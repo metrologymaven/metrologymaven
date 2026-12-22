@@ -236,6 +236,42 @@ fn a_shown_request_says_that_its_text_is_from_an_agent() {
     assert!(texts.iter().all(|marked| *marked), "{result:?}");
 }
 
+/// What the Inbox shows of its only proposal.
+fn inbox(t: &mut Track) -> CValue {
+    let list = send(t, "view.list_proposals@1", obj(&[]));
+    let Some(CValue::Arr(proposals)) = &list.result else { panic!("{list:?}") };
+    assert_eq!(proposals.len(), 1, "{proposals:?}");
+    let id = text_at(&proposals[0], &["id"]).unwrap();
+    let shown = send(t, "view.show_proposal@1", obj(&[("id", s(&id))]));
+    assert_eq!(shown.outcome, Outcome::Computed, "{shown:?}");
+    shown.result.unwrap()
+}
+
+/// VIZ.INBOX.DIFF: the first command of a project may be that of an agent, and a proposal may change
+/// what is no result record. The Inbox shows both, and calls nothing missing that is there.
+#[test]
+fn the_inbox_shows_ordinary_elements_also_on_an_empty_main() {
+    for with_main in [false, true] {
+        let base = temp_dir(if with_main { "inbox-main" } else { "inbox-empty" });
+        new_project(&base);
+        if with_main {
+            let mut t = script(&base);
+            group(&mut t, "first");
+        }
+        let mut t = agent(&base, "claude");
+        group(&mut t, "one");
+        drop(t);
+        let shown = inbox(&mut script(&base));
+        let CValue::Obj(o) = &shown else { panic!() };
+        assert_eq!(o["results"], CValue::Arr(vec![]), "{shown:?}");
+        let CValue::Obj(semantic) = &o["semantic"] else { panic!() };
+        let CValue::Arr(added) = &semantic["added"] else { panic!("{semantic:?}") };
+        assert_eq!(added.len(), 1, "{shown:?}");
+        let CValue::Arr(commands) = &o["commands"] else { panic!() };
+        assert_eq!(commands.len(), 1, "{shown:?}");
+    }
+}
+
 /// What is no result record is not listed. The impact has to say that there is something.
 #[test]
 fn an_empty_impact_does_not_hide_other_changes() {

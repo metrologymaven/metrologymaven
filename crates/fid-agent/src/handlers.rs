@@ -27,6 +27,7 @@ use fid_types::{Digest, SideEffect};
 use fid_uuid::Uuid;
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
+use std::fmt;
 use std::sync::Arc;
 
 /// The project's journal and object store. The entries come verified, in their order, with their content.
@@ -41,10 +42,16 @@ pub trait ProposalSource: Send + Sync {
 /// Makes the ID of a new entry; what it draws is recorded, so that a replay makes the same one.
 pub type NewId = Arc<dyn Fn() -> Result<Uuid, BusError> + Send + Sync>;
 
+/// Reads one object of the store, no longer than the bound.
+type ReadObject<'a> = &'a dyn Fn(&Digest, usize) -> ObjectRead;
+/// The project as it is at a head, `None` where the host has no states.
+type ReadState<'a> = &'a dyn Fn(Digest) -> Result<Option<Box<dyn StateView>>, BusError>;
+
 /// The objects that the diff of a branch can name: those in the store, and the entities as they are at the two
 /// heads.
-struct Objects<'a> {
-    source: &'a dyn ProposalSource,
+pub struct Objects<'a> {
+    read: ReadObject<'a>,
+    state: ReadState<'a>,
     heads: Vec<Digest>,
     payload: Option<(Digest, Vec<u8>)>,
     /// Which entity an entry has named with a digest.
@@ -52,11 +59,39 @@ struct Objects<'a> {
     states: OnceCell<Result<Vec<Box<dyn StateView>>, BusError>>,
 }
 
-impl Objects<'_> {
+impl fmt::Debug for Objects<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Objects").field("heads", &self.heads).field("named", &self.named.len()).finish_non_exhaustive()
+    }
+}
+
+/// Notes in `named` which entity each output of `entry` names with its digest.
+pub fn name_entities(entry: &VerifiedEntry, named: &mut BTreeMap<Digest, EntityId>) {
+    if let HeaderBody::Command(c) = &entry.header.body {
+        for out in &c.outputs {
+            if let Some(id) = out.entity.as_deref().and_then(|e| EntityId::new(e).ok()) {
+                named.insert(Digest::from_bytes(out.digest.0), id);
+            }
+        }
+    }
+}
+
+impl<'a> Objects<'a> {
+    /// `named` comes from [`name_entities`] over the entries. A head before the first entry has no state.
+    pub fn new(
+        read: ReadObject<'a>,
+        state: ReadState<'a>,
+        heads: impl IntoIterator<Item = Digest>,
+        named: BTreeMap<Digest, EntityId>,
+    ) -> Objects<'a> {
+        let heads = heads.into_iter().filter(|h| !h.is_tombstone()).collect();
+        Objects { read, state, heads, named, payload: None, states: OnceCell::new() }
+    }
+
     /// The canonical body of an entity that has this digest at one of the heads.
     fn entity(&self, digest: &Digest) -> Result<Option<Vec<u8>>, BusError> {
         let Some(id) = self.named.get(digest) else { return Ok(None) };
-        let read = || self.heads.iter().map(|h| self.source.state(*h)).collect();
+        let read = || self.heads.iter().filter_map(|h| (self.state)(*h).transpose()).collect();
         for state in self.states.get_or_init(read).as_ref().map_err(Clone::clone)? {
             let Some(found) = state.entity(id) else { continue };
             let bytes = to_canonical_bytes(found.body).map_err(|_| invariant("an entity has no canonical body"))?;
@@ -73,7 +108,7 @@ impl ObjectSource for Objects<'_> {
         if let Some((_, bytes)) = self.payload.as_ref().filter(|(d, _)| d == digest) {
             return if bytes.len() > max_len { ObjectRead::TooLarge } else { ObjectRead::Bytes(bytes.clone()) };
         }
-        match self.source.read_object(digest, max_len) {
+        match (self.read)(digest, max_len) {
             ObjectRead::Missing => match self.entity(digest) {
                 Ok(Some(bytes)) if bytes.len() > max_len => ObjectRead::TooLarge,
                 Ok(Some(bytes)) => ObjectRead::Bytes(bytes),
@@ -158,12 +193,8 @@ fn read(source: &dyn ProposalSource, branch: &str, ctx: &HandlerCtx, max_rows: u
         let header = to_canonical_bytes(&h.to_value()).map_err(|_| invariant("a verified header has no bytes"))?;
         let seq = i64::try_from(h.seq).map_err(|_| invariant("a sequence number is out of range"))?;
         let mut refs = Vec::new();
+        name_entities(&entry, &mut named);
         if let HeaderBody::Command(c) = &h.body {
-            for out in &c.outputs {
-                if let Some(id) = out.entity.as_deref().and_then(|e| EntityId::new(e).ok()) {
-                    named.insert(Digest::from_bytes(out.digest.0), id);
-                }
-            }
             // The store has this content under the same digest; the entry has been checked against its header.
             if h.branch == branch && format!("{}@{}", c.id, c.major) == ATTACH_BRIEF {
                 let bytes = to_canonical_bytes(&entry.payload.to_value());
@@ -239,8 +270,10 @@ impl AgentHandler {
         // The branch it was made from is the one it can be promoted to.
         let from = branches.get(name).and_then(|b| b.created_from);
         let target = from.and_then(|f| rows.iter().find(|r| r.hash == f.as_str())).map_or(MAIN, |r| r.branch.as_str());
-        let heads = [name, target].iter().filter_map(|b| branches.head(b)).collect();
-        let objects = Objects { source: self.source.as_ref(), heads, named, payload, states: OnceCell::new() };
+        let heads = [name, target].into_iter().filter_map(|b| branches.head(b));
+        let read_object = |digest: &Digest, max_len: usize| self.source.read_object(digest, max_len);
+        let state = |head: Digest| self.source.state(head).map(Some);
+        let objects = Objects { payload, ..Objects::new(&read_object, &state, heads, named) };
         let stream = rows.first().map(|r| r.stream.clone()).ok_or_else(|| invariant("the journal is empty"))?;
         let classes: &dyn CommandClasses = self.classes.as_ref();
         let project =

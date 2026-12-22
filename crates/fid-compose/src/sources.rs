@@ -24,7 +24,8 @@ use std::sync::Arc;
 use crate::reads::{self, Commands};
 
 /// The detail of every no-project stub (REQ-005).
-pub const NO_PROJECT_OPEN: &str = "no project open";
+pub const NO_PROJECT_OPEN: &str =
+    "no project open; a person names one with `--project root:<root id>/<project>` when the program is started";
 
 /// The detail of the stub of an unwired major (REQ-003).
 pub fn not_wired_detail(id: &str) -> String {
@@ -141,10 +142,6 @@ fn fit_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     fid_fit_cmd::register(set, parts.namespace, &parts.ids)
 }
 
-fn inbox(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
-    fid_inbox::register(set, Arc::clone(&parts.branches), Arc::clone(&parts.entries), parts.branch.clone())
-}
-
 /// Point creation, inline NURBS operations and the journal-backed CAD document.
 fn geo_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     crate::scan::chunks(set, parts)?;
@@ -216,7 +213,7 @@ pub const HANDLER_SOURCES: [HandlerSource; 42] = [
     src("fid-fit-cmd", fit_cmd),
     src("fid-geo-cmd", geo_cmd),
     src("fid-hal-runtime", none),
-    src("fid-inbox", inbox),
+    src("fid-inbox", crate::proposals::inbox),
     src("fid-io-cad-export", crate::quality_io::cad),
     HandlerSource { krate: "fid-io-mesh", project: crate::quality_io::mesh, free: Some(crate::quality_io::score) },
     src("fid-io-res", crate::interop::results),
