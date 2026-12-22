@@ -481,6 +481,22 @@ impl<T: McpTransport> McpTransport for ModeTransport<T> {
     fn set_waker(&mut self, wake: Box<dyn Fn() + Send>) {
         self.inner.set_waker(wake);
     }
+
+    fn accepts_early(&self) -> bool {
+        self.inner.accepts_early()
+    }
+
+    fn is_job(&self, key: crate::session::Uuid) -> bool {
+        self.inner.is_job(key)
+    }
+
+    fn withdraw(&mut self, key: crate::session::Uuid) -> bool {
+        self.inner.withdraw(key)
+    }
+
+    fn failure(&self) -> Option<String> {
+        self.inner.failure()
+    }
 }
 
 // ------------------------------------------------------------------ the session

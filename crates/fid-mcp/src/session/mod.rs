@@ -71,6 +71,9 @@ pub const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
 /// Most calls whose answer the client still waits for; a further one is not run.
 pub const MAX_PENDING_CALLS: usize = 64;
 
+/// The kind of the read error that says that the operator stopped the session.
+pub const STOPPED: io::ErrorKind = io::ErrorKind::ConnectionAborted;
+
 /// How long the calls that are under way may still take when the client has closed its input.
 pub const END_GRACE: Duration = Duration::from_secs(30);
 
@@ -184,6 +187,8 @@ struct PendingCall {
     last_progress: f64,
     /// The client cancelled the request, so nothing more is sent for it.
     cancelled: bool,
+    /// A handshake client is told `accepted` if this turns out to be a job.
+    tell_job: bool,
 }
 
 /// What wakes the live loop.
@@ -191,6 +196,16 @@ enum Live {
     Frame(io::Result<FrameLine>),
     /// The transport has something to receive.
     Bus,
+}
+
+/// What a client sends to answer a question of the server. This server asks a client for nothing, so
+/// an answer is to nothing it asked. Above all it is not a person's approval (REQ-AUTO.MCP-013).
+const INPUT_KEYS: [&str; 2] = ["inputResponses", "requestState"];
+const NO_INPUT: &str = "this server asks for no input, so `inputResponses` and `requestState` are refused; a person \
+                        decides a filed request in the application";
+
+fn answers_input(params: Option<&CValue>) -> bool {
+    matches!(params, Some(CValue::Obj(p)) if INPUT_KEYS.iter().any(|k| p.contains_key(*k)))
 }
 
 struct LongRunningCall<'a> {
@@ -729,6 +744,28 @@ pub trait McpTransport: BusTransport {
     /// Takes a function to call, from any thread, when there is something to receive. A transport
     /// that never calls it is looked at regularly instead.
     fn set_waker(&mut self, _wake: Box<dyn Fn() + Send>) {}
+
+    /// True if an accepted command need not be a job of the bus: it may be waiting, or run inside the
+    /// send. The session then tells a client `accepted` only once [`McpTransport::is_job`] says so,
+    /// because the result of anything else comes to nobody but the caller.
+    fn accepts_early(&self) -> bool {
+        false
+    }
+
+    /// Whether the bus runs the command sent under `key` as a job of its own.
+    fn is_job(&self, _key: Uuid) -> bool {
+        true
+    }
+
+    /// Takes back the command sent under `key`. True if it had not begun and never will.
+    fn withdraw(&mut self, _key: Uuid) -> bool {
+        false
+    }
+
+    /// Why the bus ended although nobody ended it.
+    fn failure(&self) -> Option<String> {
+        None
+    }
 }
 
 impl McpTransport for fid_surface::inproc::InProcTransport {
@@ -1128,9 +1165,24 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
     /// tests. Always cancels any remaining active jobs before returning, including on `BrokenPipe`.
     pub fn serve_stdio_sync<R: BufRead, W: Write>(&mut self, reader: R, mut writer: W) -> Result<(), SessionError> {
         let res = self.serve_stdio_sync_loop(reader, &mut writer);
+        self.finish(res, &mut writer)
+    }
+
+    /// Ends a served session: what is still unanswered is answered with what is certain, jobs are
+    /// cancelled and subscriptions closed. A bus that ended by itself is an error.
+    fn finish<W: Write>(&mut self, res: Result<(), SessionError>, out: &mut W) -> Result<(), SessionError> {
         let _ = self.cancel_active_jobs();
-        self.close_subscriptions(&mut writer);
-        res
+        if res.is_ok() {
+            for inv in self.pending.keys().copied().collect::<Vec<_>>() {
+                self.settle(inv, out)?;
+            }
+        }
+        self.close_subscriptions(out);
+        res?;
+        match self.tracker.transport().failure() {
+            Some(why) => Err(SessionError::Io(why)),
+            None => Ok(()),
+        }
     }
 
     fn serve_stdio_sync_loop<R: BufRead, W: Write>(&mut self, reader: R, writer: &mut W) -> Result<(), SessionError> {
@@ -1166,9 +1218,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
         poll_interval: Duration,
     ) -> Result<(), SessionError> {
         let res = self.serve_stdio_live_loop(reader, &mut writer, poll_interval);
-        let _ = self.cancel_active_jobs();
-        self.close_subscriptions(&mut writer);
-        res
+        self.finish(res, &mut writer)
     }
 
     fn serve_stdio_live_loop<R: Read + Send + 'static, W: Write>(
@@ -1217,6 +1267,13 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
                         self.wait_for_calls(Some(deadline), writer)?;
                         break;
                     }
+                }
+                // The operator ends the session: nothing more begins, and what runs is waited for.
+                Ok(Live::Frame(Err(e))) if e.kind() == STOPPED => {
+                    let _ = self.cancel_active_jobs();
+                    let deadline = self.now().saturating_add(END_GRACE);
+                    self.wait_for_calls(Some(deadline), writer)?;
+                    break;
                 }
                 Ok(Live::Frame(Err(e))) => return Err(SessionError::Io(e.to_string())),
                 Ok(Live::Bus) => {}
@@ -1308,6 +1365,9 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             Err(error) => return Ok(write_canonical_line(out, &error)?),
         };
         if self.era == Era::Modern {
+            if answers_input(params.as_ref()) {
+                return self.refuse(&id, ERR_INVALID_PARAMS, NO_INPUT, out);
+            }
             return match method {
                 "server/discover" => self.handle_discover(&id, out),
                 "tools/list" => self.handle_modern_list(&id, params, out),
@@ -1518,12 +1578,10 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             return Ok(());
         };
 
-        // This server asks a client for nothing, so an answer is to nothing it asked. Above all it
-        // is not a person's approval (REQ-AUTO.MCP-013).
-        if obj.contains_key("inputResponses") || obj.contains_key("requestState") {
-            let message = "this server asks for no input, so `inputResponses` and `requestState` are refused; \
-                           a person decides a filed request in the application";
-            return self.refuse(&id, ERR_INVALID_PARAMS, message, out);
+        for key in INPUT_KEYS {
+            if obj.contains_key(key) {
+                return self.refuse(&id, ERR_INVALID_PARAMS, NO_INPUT, out);
+            }
         }
 
         let Some(CValue::Str(tool_name)) = obj.remove("name") else {
@@ -1616,7 +1674,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             || self.config.long_running_commands.contains(&call.entry.tool.command))
             && call.entry.tool.kind == ToolKind::Direct;
 
-        if is_long_running && self.era == Era::Handshake {
+        if is_long_running && self.era == Era::Handshake && !self.tracker.transport().accepts_early() {
             self.run_long_running_call(call, out)
         } else {
             self.start_call(call, is_long_running, out)
@@ -1790,7 +1848,8 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             return self.reply(&id, result, out);
         };
         self.in_flight_invs.insert(inv_id);
-        let progress_token = progress_token.filter(|_| self.era == Era::Modern);
+        let tell_job = long_running && self.era == Era::Handshake;
+        let progress_token = progress_token.filter(|_| self.era == Era::Modern || tell_job);
         let call = PendingCall {
             id,
             entry: entry.clone(),
@@ -1799,6 +1858,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             progress_token,
             last_progress: -1.0,
             cancelled: false,
+            tell_job,
         };
         self.pending.insert(inv_id, call);
         Ok(())
@@ -1819,7 +1879,45 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
         for inv in over {
             self.settle(inv, out)?;
         }
+        let jobs: Vec<InvocationId> = self
+            .pending
+            .iter()
+            .filter(|(inv, call)| {
+                let key = self.tracker.key(**inv);
+                call.tell_job && !call.cancelled && key.is_some_and(|k| self.tracker.transport().is_job(k))
+            })
+            .map(|(inv, _)| *inv)
+            .collect();
+        for inv in jobs {
+            self.tell_accepted(inv, out)?;
+        }
         Ok(())
+    }
+
+    /// Answers a handshake client that its call has become a job, which is tracked from here on.
+    fn tell_accepted<W: Write>(&mut self, inv_id: InvocationId, out: &mut W) -> Result<(), SessionError> {
+        let Some(State::Accepted { job }) = self.tracker.state(inv_id).cloned() else { return Ok(()) };
+        let Some(call) = self.pending.remove(&inv_id) else { return Ok(()) };
+        self.in_flight_invs.remove(&inv_id);
+        self.active_req_to_inv.insert(call.id.clone(), inv_id);
+        let command = call.entry.tool.command.clone();
+        let envelope =
+            Envelope { job_id: Some(job.to_string()), ..Envelope::bare(command.as_str(), Outcome::Accepted) };
+        self.active_jobs_by_inv.insert(
+            inv_id,
+            ActiveJob {
+                job_id: job,
+                req_id: call.id.clone(),
+                tool_name: call.entry.tool.name.clone(),
+                command,
+                kind: call.entry.tool.kind,
+                progress_token: call.progress_token,
+                last_progress: call.last_progress.max(0.0),
+                cancel_requested: false,
+            },
+        );
+        let result = format_call_tool_result(&envelope, call.entry.result_schema.as_ref(), &call.warnings);
+        self.reply_as(call.era, &call.id, result, out)
     }
 
     /// Answers one pending call with its result, or with what is certain if it has none.
@@ -1827,8 +1925,13 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
         let Some(call) = self.pending.remove(&inv_id) else { return Ok(()) };
         self.in_flight_invs.remove(&inv_id);
         let command = call.entry.tool.command.as_str();
+        // A call that ran out of time must not begin after the client was told so.
+        let late = self.tracker.report(inv_id).is_some_and(|r| r.reason == Reason::Deadline);
+        let key = self.tracker.key(inv_id);
+        let withdrawn = late && key.is_some_and(|k| self.tracker.transport_mut().withdraw(k));
         let env = if matches!(self.tracker.state(inv_id), Some(State::Finished(_)) | None) {
             match self.tracker.take(inv_id) {
+                Some(_) if withdrawn => Envelope::bare(command, Outcome::NotRun),
                 Some(report) => {
                     let tool = call.entry.tool.name.as_str();
                     self.record_protocol_violation_if_any(tool, &call.entry.tool.command, &report);
@@ -2247,11 +2350,12 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             self.abandoned_invs.remove(&inv_id);
         }
 
-        self.pending.retain(|inv, _| !matches!(self.tracker.state(*inv), Some(State::Finished(_)) | None));
         let finished_in_flight: Vec<InvocationId> = self
             .in_flight_invs
             .iter()
             .copied()
+            // A pending call is taken when it is answered.
+            .filter(|id| !self.pending.contains_key(id))
             .filter(|id| matches!(self.tracker.state(*id), Some(State::Finished(_)) | None))
             .collect();
         for inv_id in finished_in_flight {

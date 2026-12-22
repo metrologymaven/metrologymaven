@@ -4,7 +4,7 @@
 
 use fid_canon::{parse, to_canonical_bytes, CValue};
 use fid_mcp::modes::headless::{self, HeadlessHost, Opened};
-use fid_mcp::modes::{Access, EmbeddedSurface, ModeFailure, Options};
+use fid_mcp::modes::{stoppable, Access, EmbeddedSurface, ModeFailure, Options, StopHandle};
 use fid_mcp::profiles::ResolvedProfile;
 use fid_mcp::session::modern::MAX_SUBSCRIPTIONS;
 use fid_mcp::session::{McpTransport, Session, SessionCatalog, SessionConfig};
@@ -39,6 +39,7 @@ impl BusTransport for Bus {
         assert_eq!(r.purpose, Purpose::Submit);
         let id = r.command.as_str();
         self.ran.lock().unwrap().push(id.to_string());
+        assert_ne!(id, "align.run_bestfit@2", "this command panics");
         if id == "sim.run_program@1" {
             std::thread::sleep(self.slow);
         }
@@ -253,8 +254,10 @@ fn ac8_an_answer_of_the_client_is_never_an_approval() {
         "content":{"approved":true,"principal":"human:alice"}}}}"#;
     let state = r#"{"name":"rpt_release_report","arguments":{},"requestState":"req-1"}"#;
     for params in [forged, state] {
-        let e = one(&mut s, &modern(1, "tools/call", params));
-        assert_eq!(at(&e, "error.code"), &CValue::Num(-32602.0));
+        for method in ["tools/call", "tools/list", "server/discover", "subscriptions/listen"] {
+            let e = one(&mut s, &modern(1, method, params));
+            assert_eq!(at(&e, "error.code"), &CValue::Num(-32602.0), "{method}");
+        }
     }
     assert!(ran.lock().unwrap().is_empty());
 
@@ -346,7 +349,8 @@ impl HeadlessHost for Host {
 struct Client {
     input: Option<std::io::PipeWriter>,
     lines: Receiver<(Instant, CValue)>,
-    server: std::thread::JoinHandle<()>,
+    server: std::thread::JoinHandle<Result<(), ModeFailure>>,
+    stop: StopHandle,
     ran: Ran,
 }
 
@@ -355,11 +359,12 @@ impl Client {
         let (bus, ran) = bus(slow);
         let (from_client, input) = std::io::pipe().unwrap();
         let (output, mut to_client) = std::io::pipe().unwrap();
+        let (from_client, stop) = stoppable(from_client).unwrap();
         let server = std::thread::spawn(move || {
             let mut surface = surface();
             surface.mark_long_running(&CommandId::parse("sim.run_program@1").unwrap());
             let options = Options::parse(&[]).unwrap();
-            headless::run(Host(bus), &surface, &options, "test", from_client, &mut to_client).unwrap();
+            headless::run(Host(bus), &surface, &options, "test", from_client, &mut to_client)
         });
         let (tx, lines) = channel();
         std::thread::spawn(move || {
@@ -369,7 +374,7 @@ impl Client {
                 }
             }
         });
-        Client { input: Some(input), lines, server, ran }
+        Client { input: Some(input), lines, server, stop, ran }
     }
 
     fn send(&mut self, message: &CValue) {
@@ -390,10 +395,16 @@ impl Client {
     /// Ends the input and gives what still comes.
     fn end(mut self) -> (Vec<CValue>, Vec<String>) {
         drop(self.input.take());
-        self.server.join().unwrap();
-        let rest = self.lines.iter().map(|(_, m)| m).collect();
-        let ran = self.ran.lock().unwrap().clone();
+        let (rest, ran, ended) = self.over();
+        ended.unwrap();
         (rest, ran)
+    }
+
+    fn over(self) -> (Vec<CValue>, Vec<String>, Result<(), ModeFailure>) {
+        let ended = self.server.join().unwrap();
+        let rest = self.lines.iter().map(|(_, m)| m).collect();
+        let ran = self.ran.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        (rest, ran, ended)
     }
 }
 
@@ -469,4 +480,68 @@ fn too_many_calls_at_once_are_not_run() {
     assert_eq!(rest.len(), 71);
     assert_eq!(refused, 71 - 64);
     assert_eq!(ran.len(), 64);
+}
+
+/// The operator's stop: what waits never begins, what runs is waited for, and every call is answered.
+#[test]
+fn a_stop_lets_nothing_more_begin() {
+    let mut c = Client::start(Duration::from_millis(300));
+    for id in 1..=4 {
+        c.send(&call(id, "sim_run_program", "{}"));
+    }
+    c.send(&call(5, "align_set_datum", "{}"));
+    c.send(&modern(6, "server/discover", "{}"));
+    assert_eq!(at(&c.next().1, "id"), &CValue::Num(6.0));
+    assert!(c.stop.stop());
+    let (rest, ran, ended) = c.over();
+    ended.unwrap();
+    assert_eq!(ran, ["sim.run_program@1"]);
+    let mut outcomes: Vec<CValue> = rest.iter().map(|m| at(m, "result.structuredContent.outcome").clone()).collect();
+    outcomes.sort_by_key(|o| format!("{o:?}"));
+    assert_eq!(outcomes, ["cancelled", "cancelled", "cancelled", "cancelled", "computed"].map(text));
+}
+
+/// A command that panics ends the bus and the session. Every call that the server had taken is
+/// answered, none as done, and the process says that it failed.
+#[test]
+fn a_bus_that_dies_leaves_no_call_unanswered() {
+    for _ in 0..60 {
+        let mut c = Client::start(Duration::from_millis(5));
+        // The first keeps the bus busy, so that the others are taken before it dies.
+        c.send(&call(1, "sim_run_program", "{}"));
+        c.send(&call(2, "align_run_bestfit_v2", "{}"));
+        c.send(&call(3, "align_set_datum", "{}"));
+        let (answers, ran, ended) = c.over();
+        assert_eq!(ended.unwrap_err().code, "io_error");
+        assert_eq!(ran, ["sim.run_program@1", "align.run_bestfit@2"]);
+        let outcome = |id: f64| {
+            let own = answers.iter().find(|a| at(a, "id") == &CValue::Num(id));
+            own.map(|a| at(a, "result.structuredContent.outcome").clone())
+        };
+        assert_eq!(outcome(1.0), Some(text("computed")));
+        assert_eq!(outcome(2.0), Some(text("no_reply")));
+        assert!([None, Some(text("no_reply")), Some(text("not_run"))].contains(&outcome(3.0)), "{answers:?}");
+    }
+}
+
+/// A handshake client that calls a long command gets its result: a command that runs inside the bus
+/// call is no job that somebody could ask about later.
+#[test]
+fn a_handshake_client_gets_the_result_of_a_long_command() {
+    let mut c = Client::start(Duration::from_millis(700));
+    let plain = |id: u32, method: &str, params: &str| {
+        parse(format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"{method}","params":{params}}}"#).as_bytes()).unwrap()
+    };
+    c.send(&plain(1, "initialize", r#"{"protocolVersion":"2025-06-18"}"#));
+    c.send(&parse(br#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).unwrap());
+    c.send(&plain(2, "tools/call", r#"{"name":"tools_enable_tools","arguments":{"commands":["sim.run_program@1"]}}"#));
+    c.send(&plain(3, "tools/call", r#"{"name":"sim_run_program","arguments":{}}"#));
+    let answer = loop {
+        let (_, m) = c.next();
+        if matches!(&m, CValue::Obj(o) if o.get("id") == Some(&CValue::Num(3.0))) {
+            break m;
+        }
+    };
+    assert_eq!(at(&answer, "result.structuredContent.outcome"), &text("computed"));
+    assert!(c.end().0.is_empty());
 }

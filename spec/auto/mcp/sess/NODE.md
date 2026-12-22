@@ -91,7 +91,7 @@ Recorded JSON-RPC transcripts under `fixtures/mcp/` (project-authored); fake bus
 
 ## Open questions
 
-- **AC-10 evidence** (2026-12-22, by hand): `fixtures/mcp/interop.py` with the official Python client 2.4.0, and the official TypeScript client 2.6.0, against the debug `fid mcp` on a project. Each spoke 2026-07-28 by default and 2025-11-25 when told to, listed tools and completed calls. A client of 2025-06-18 is covered by the project's own test only.
+- **AC-10 evidence** (2026-12-22, by hand, debug build). Each client listed tools and completed a call that the server answers itself and one that the bus runs. 2026-07-28: the official Python client 2.4.0 (`fixtures/mcp/interop.py`) and TypeScript client 2.6.0. 2025-11-25: the same two when told to. 2025-06-18: the official TypeScript SDK 1.17.0, whose newest revision that is.
 - **Conformance:** `make_modern.py --schema` checks the expected answers of AC-6 against the published JSON Schema (13 of 13). The schema is not kept in this repository.
 - A command inside the bus cannot be interrupted, so a cancelled one that has begun still commits to the agent's branch. That needs a cancellation token in `CORE.BUS`.
 

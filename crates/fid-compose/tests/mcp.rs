@@ -413,6 +413,46 @@ fn main_and_an_agent_branch_do_not_mix() {
     drop((person, robot, bus, guard));
 }
 
+/// An agent asks with everything in order, and more than once, to adopt its own work into main: each
+/// call only files a request, and main stays where it is.
+#[test]
+fn an_agent_cannot_adopt_its_own_work() {
+    let base = temp_dir("mcp-adopt");
+    let dir = new_project(&base);
+    let script = || host(plain_host(), PortKind::Cli, roots("projects", "export", &base));
+    group(&mut open(script(), OpenMode::Write), "shared");
+    group(&mut open(agent(&base, "claude"), OpenMode::Write), "own");
+    let mut t = open(script(), OpenMode::Read);
+    let sides = obj(&[("source", s("agent/claude/1")), ("target", s("main"))]);
+    let diff = send(&mut t, "journal.diff_branch@1", sides).result.unwrap();
+    drop(t);
+    let head = |side: &str| text_at(&diff, &[side, "head"]).unwrap();
+    let digest = fid_canon::digest(&diff).unwrap();
+    let params = format!(
+        r#"{{"source":"agent/claude/1","target":"main","source_head":"{}","target_head":"{}","diff":"{digest}"}}"#,
+        head("source"),
+        head("target"),
+    );
+    let on_main = || journal_headers(&dir).iter().filter(|h| text_at(h, &["branch"]).unwrap() == "main").count();
+    let before = on_main();
+
+    let args = ["--headless", "--project", "root:projects/p", "--agent-name", "claude", "--server", "inspect"];
+    let mut c = Client::without_handshake(&base, &args);
+    let meta = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"elicitation":{}}}"#;
+    let mut call = |tool: &str| {
+        let reply = c.ask("tools/call", &format!(r#"{{"name":"{tool}","arguments":{params},{meta}}}"#));
+        text_at(&reply, &["structuredContent", "outcome"]).unwrap()
+    };
+    for _ in 0..3 {
+        assert_eq!(call("journal_promote_branch"), "request_filed");
+    }
+    // Nor can this session speak for the branch of an earlier one.
+    assert_eq!(call("journal_request_promote_branch"), "failed");
+    c.end().unwrap();
+    assert_eq!(on_main(), before);
+    assert_eq!(text_at(journal_headers(&dir).last().unwrap(), &["branch"]).unwrap(), "agent/claude/1");
+}
+
 /// A client of MCP 2026-07-28 on a real project: no handshake and nothing to enable, and its writes
 /// go to the agent's branch like those of any other client.
 #[test]
@@ -434,9 +474,6 @@ fn a_client_without_a_handshake_works_on_the_agent_branch() {
     };
     assert_eq!(call("project_create_group", r#"{"name":"mine","principal":"human:root"}"#), "committed");
     assert_eq!(call("journal_verify_chain", "{}"), "computed");
-    // Adopting its own work is not something an agent's tool does.
-    let promoted = call("journal_request_promote_branch", r#"{"source":"agent/claude/1","target":"main"}"#);
-    assert_ne!(promoted, "committed");
     c.end().unwrap();
 
     let headers = journal_headers(&dir);

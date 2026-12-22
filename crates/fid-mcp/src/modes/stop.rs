@@ -2,9 +2,10 @@
 //!
 //! A session waits for its client in a blocking read, which no signal ends in safe Rust. So a
 //! thread reads the real input and hands its bytes over a channel, and [`StopHandle::stop`] puts an
-//! end on the same channel. The session then sees the end of its input, as when the client closes
-//! it, and ends the same way: it cancels its jobs and releases the project.
+//! end on the same channel. The session then starts nothing more, cancels its jobs and releases the
+//! project.
 
+use crate::session::STOPPED;
 use std::io::{self, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
@@ -40,7 +41,8 @@ impl StopHandle {
     }
 }
 
-/// An input that ends when its source does or when its [`StopHandle`] says so.
+/// An input that ends when its source does. When its [`StopHandle`] says so, a read fails once with
+/// [`STOPPED`], by which the session tells a stop from a client that has nothing more to ask.
 #[derive(Debug)]
 pub struct StoppableInput {
     stopped: Arc<AtomicBool>,
@@ -80,13 +82,16 @@ impl Read for StoppableInput {
             return Ok(0);
         }
         while self.at >= self.block.len() {
-            if self.ended || self.stopped.load(Ordering::SeqCst) {
-                self.ended = true;
+            if self.ended {
                 return Ok(0);
             }
+            if self.stopped.load(Ordering::SeqCst) {
+                self.ended = true;
+                return Err(io::Error::from(STOPPED));
+            }
             match self.blocks.recv_timeout(LOOK) {
-                // An empty block is the end of the source, or a stop.
-                Ok(Ok(block)) if block.is_empty() => self.ended = true,
+                // An empty block is the end of the source, or a stop, which the next turn sees.
+                Ok(Ok(block)) if block.is_empty() => self.ended = !self.stopped.load(Ordering::SeqCst),
                 Ok(Ok(block)) => (self.block, self.at) = (block, 0),
                 Ok(Err(e)) => {
                     self.ended = true;

@@ -346,10 +346,10 @@ fn a_stoppable_input_gives_every_byte_and_then_ends() {
     assert!(read == bytes);
     assert!(stop.stop());
     assert!(!stop.stop());
-    // A source that never ends: the stop does.
+    // A source that never ends: the stop ends it, and is told apart from the end of the source.
     let (never, _open) = std::io::pipe().unwrap();
     let (mut input, stop) = stoppable(never).unwrap();
     let reader = std::thread::spawn(move || input.read_to_end(&mut Vec::new()));
     stop.stop();
-    assert_eq!(reader.join().unwrap().unwrap(), 0);
+    assert_eq!(reader.join().unwrap().unwrap_err().kind(), fid_mcp::session::STOPPED);
 }

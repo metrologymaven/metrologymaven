@@ -14,7 +14,7 @@ use fid_canon::CValue;
 use fid_surface::jobs::{BusEvent, BusRequest, BusTransport, KeySource, Purpose, SendError, SystemKeySource, Uuid};
 use fid_surface::{Envelope, Outcome};
 use fid_types::{CommandId, PrincipalKind};
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
 use std::io;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -36,6 +36,8 @@ struct Shared {
     sending: Option<Uuid>,
     events: VecDeque<BusEvent>,
     wake: Option<Box<dyn Fn() + Send>>,
+    /// The keys of the commands that the bus runs as jobs of its own.
+    jobs: BTreeSet<Uuid>,
     stop: bool,
 }
 
@@ -48,6 +50,10 @@ impl Desk {
     /// The state holds whole values only, so that of a thread that panicked is still good.
     fn lock(&self) -> MutexGuard<'_, Shared> {
         self.shared.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn note_jobs(&self, open: &[Sent]) {
+        self.lock().jobs = open.iter().filter(|s| s.theirs.is_some()).map(|s| s.key).collect();
     }
 
     fn tell(&self, events: Vec<BusEvent>) {
@@ -172,6 +178,7 @@ fn work<T: McpTransport>(mut bus: T, desk: &Desk) {
             open.clear();
             events.push(BusEvent::Disconnected);
         }
+        desk.note_jobs(&open);
         desk.tell(events);
     }
 }
@@ -272,6 +279,26 @@ impl McpTransport for WorkerTransport {
 
     fn set_waker(&mut self, wake: Box<dyn Fn() + Send>) {
         self.desk.lock().wake = Some(wake);
+    }
+
+    fn accepts_early(&self) -> bool {
+        true
+    }
+
+    fn is_job(&self, key: Uuid) -> bool {
+        self.desk.lock().jobs.contains(&key)
+    }
+
+    fn withdraw(&mut self, key: Uuid) -> bool {
+        let mut shared = self.desk.lock();
+        let before = shared.queue.len();
+        shared.queue.retain(|(request, _)| request.key != key);
+        shared.queue.len() < before
+    }
+
+    /// The thread only ends by itself when a command panics.
+    fn failure(&self) -> Option<String> {
+        (!self.running()).then(|| "the bus of this process ended unexpectedly".to_string())
     }
 }
 
