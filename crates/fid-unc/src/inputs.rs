@@ -20,7 +20,8 @@
 //! - correlated inputs that are not normal: the Monte Carlo engine cannot draw them, so nothing can check the normal
 //!   distribution that the limits of linear propagation rest on (D-118);
 //! - an operator that corrects the value, because no result says which corrections it has already (rule 1),
-//!   or that is made for one size (rule 6). One that this program does not know counts as both;
+//!   or that is made for one size (rule 6), also as a product with a length that the model has. One that this program
+//!   does not know counts as both;
 //! - a moved distribution that reaches below zero (rule 5). Only this mark lets a result be released.
 
 use crate::model_bind::{Bound, Path};
@@ -28,7 +29,7 @@ use crate::results::{Results, ResultsError};
 use crate::uec::{Declarations, UecError};
 use fid_kci::kci::json::Json;
 use fid_kunc::contrib::operators::{traits, Operator};
-use fid_kunc::dist::Params;
+use fid_kunc::dist::{Params, UnitCode};
 use fid_kunc::model::{InputNode, InputSourceKind, OperatorNode, UncertaintyModel};
 use fid_kunc::prop::estimates::{reaches_below_zero, ONE_SIDED};
 use fid_kunc::{EvidenceClass, Mark};
@@ -319,12 +320,16 @@ pub fn inputs_for(
         characteristic: evaluated,
         binding: bound.id.clone(),
         model: model.digest(),
-        inputs,
         correlation_not_declared,
         part_unclear: part_unclear || parts.len() > 1,
         dof_unknown: model.inputs().iter().filter(|i| without_dof(i)).map(|i| i.id.clone()).collect(),
         correlated_shapes: correlated_shapes(model),
-        operators: model.operators().iter().filter_map(note).collect(),
+        operators: model
+            .operators()
+            .iter()
+            .filter_map(|op| note(op).or_else(|| length_inside(op, model, &inputs)))
+            .collect(),
+        inputs,
     })
 }
 
@@ -357,6 +362,27 @@ fn note(op: &OperatorNode) -> Option<OperatorNote> {
         holds_size: known.holds_size,
         size,
         corrects_value: known.corrects_value,
+    })
+}
+
+/// A product with a length of the model in it, such as `L alpha dT` with L as an input that stays as the model has it:
+/// made for one size like an operator that holds it as a parameter. A length with the mean zero is a deviation.
+fn length_inside(op: &OperatorNode, model: &UncertaintyModel, inputs: &[Input]) -> Option<OperatorNote> {
+    let algorithm = format!("{}@{}", op.algorithm_id, op.algorithm_version);
+    if Operator::find(&algorithm) != Some(Operator::Product) || op.ports_in.len() < 2 {
+        return None;
+    }
+    let lengths = op.ports_in.iter().filter(|p| p.unit == UnitCode::Metre);
+    let from =
+        |port: &str| model.edges().iter().find(|e| e.to.node == op.id && e.to.port == port).map(|e| &e.from.node);
+    let fixed = |id: &String| inputs.iter().find(|i| i.id == *id && i.measured.is_none() && i.mean != 0.0);
+    let input = lengths.filter_map(|p| from(&p.name)).find_map(fixed)?;
+    Some(OperatorNote {
+        id: op.id.clone(),
+        algorithm,
+        holds_size: true,
+        size: Some((input.id.clone(), input.mean)),
+        corrects_value: false,
     })
 }
 

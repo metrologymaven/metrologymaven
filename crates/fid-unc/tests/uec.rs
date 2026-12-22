@@ -466,6 +466,61 @@ fn a_declared_proposal_pushes_nothing_aside() {
     assert!(text(at(&e, "method"), "U") == "2e-6" && !o.contains_key("proposed"));
 }
 
+/// Earlier versions let a script's declaration take the place of a person's, so the next one named that as superseded.
+/// Such journals still load, and by the rules of today: person, script, person; and person, script, script.
+#[test]
+fn journals_of_earlier_versions_still_load() {
+    let of = |u: &str| format!(r#"{{"char":"C-R0","U":"{u}","unit":"um","source":"s"}}"#);
+    let bot = principal(PrincipalKind::Script, "bot");
+    for last_is_a_person in [true, false] {
+        let mut w = World::default();
+        w.declare(&of("5")).unwrap();
+        w.run(&bot, MAIN, DECLARE_UNCERTAINTY, &of("0.1")).unwrap();
+        match last_is_a_person {
+            true => w.declare(&of("2")).unwrap(),
+            false => w.run(&bot, MAIN, DECLARE_UNCERTAINTY, &of("0.2")).unwrap(),
+        };
+        // Each event as it was written then: it names the one before.
+        let mut before: Option<fid_types::Digest> = None;
+        let mut old = Vec::new();
+        for bytes in &w.journal.events {
+            let CValue::Obj(mut event) = parse(bytes).unwrap() else { panic!() };
+            let CValue::Obj(statement) = &event["statement"] else { panic!() };
+            let made = to_canonical_bytes(&CValue::Obj(statement.clone())).unwrap();
+            let mut parts = UncertaintyStatement::parse_canonical(&made).unwrap().to_parts();
+            parts.provenance.supersedes = before;
+            let made = UncertaintyStatement::new(parts).unwrap();
+            before = Some(made.digest());
+            event.insert("statement".into(), parse(made.canonical_json()).unwrap());
+            old.push(to_canonical_bytes(&CValue::Obj(event)).unwrap());
+        }
+        let (outcome, state) = replay(&Declarations::default(), &catalogue(), &old);
+        assert_eq!(outcome, ReplayOutcome::Identical, "{last_is_a_person}");
+        let u = |s: &UncertaintyStatement| s.expanded().unwrap().value;
+        let in_force = u(&state.get("C-R0").unwrap().statement);
+        let proposed = state.proposed("C-R0").map(u);
+        assert_eq!((in_force, proposed), if last_is_a_person { (2e-6, None) } else { (5e-6, Some(2e-7)) });
+        // Anything else is still refused.
+        old.swap(1, 2);
+        assert_eq!(replay(&Declarations::default(), &catalogue(), &old).0, ReplayOutcome::Divergent);
+    }
+}
+
+/// A script's 0.1 um goes before the uncertainty that the results file claims, which is shown beside it. A person who
+/// declares one has seen the file.
+#[test]
+fn a_proposal_does_not_hide_a_claimed_uncertainty() {
+    let of = r#"{"char":"C-R1","U":"0.1","unit":"um","source":"s"}"#;
+    let mut w = World::default();
+    let claimed = Project.result("R1").unwrap().statement.unwrap();
+    assert!(claimed.is_claimed());
+    w.run(&principal(PrincipalKind::Script, "bot"), MAIN, DECLARE_UNCERTAINTY, of).unwrap();
+    let now = |w: &World| w.declarations.in_force(&Project.result("R1").unwrap()).unwrap();
+    assert_eq!((now(&w).statement.expanded().unwrap().value, now(&w).not_used), (1e-7, Some(claimed)));
+    w.declare(of).unwrap();
+    assert_eq!(now(&w).not_used, None);
+}
+
 /// 1 in is 0.0254 m exactly; a limit in degrees has no exact decimal.
 #[test]
 fn a_value_becomes_the_exact_decimal_of_its_si_unit() {

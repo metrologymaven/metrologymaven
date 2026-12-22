@@ -251,7 +251,7 @@ pub struct InForce {
     /// For a declaration, that nobody gave its coverage factor.
     pub k_assumed: bool,
     /// For a declaration, the calculated uncertainty that it goes before: a proposal, or one of a program that is
-    /// not released (D-108). Whoever shows the declared one
+    /// not released (D-108). For a declared proposal also one that the results file claims. Whoever shows the declared one
     /// has to show this one too, so that nobody picks the smaller of two without a word.
     pub not_used: Option<UncertaintyStatement>,
     /// What an agent or a script declared after that, which nobody answers for.
@@ -296,8 +296,10 @@ impl Declarations {
         let before = self.get(event.characteristic()).map(|d| d.statement.digest());
         let supersedes = event.statement.provenance().supersedes;
         let replaces = self.replaces(event.characteristic(), is_open(&event.statement));
-        // Earlier versions let a proposal name the declaration of a person as superseded. It is none the less.
-        if supersedes != before && (replaces || supersedes.is_some()) {
+        // Earlier versions let a proposal name the declaration of a person as superseded, and the next one name that
+        // proposal. It is none the less.
+        let proposed = self.proposed(event.characteristic()).map(|p| p.digest());
+        if supersedes != before && supersedes != proposed && (replaces || supersedes.is_some()) {
             return Err(UecError::BadEvent("the superseded statement is not the one in force"));
         }
         if !replaces {
@@ -355,7 +357,12 @@ impl Declarations {
                 coverage_p: declared.coverage_p,
                 k_assumed: declared.k_assumed,
                 proposed: self.proposed(&result.characteristic.id).cloned(),
-                not_used: result.statement.clone().filter(|s| s.class() != EvidenceClass::Uec0 && !s.is_claimed()),
+                // What a file claims is another statement of somebody. A person who declares one goes before it, but a
+                // proposal must not hide it.
+                not_used: result
+                    .statement
+                    .clone()
+                    .filter(|s| s.class() != EvidenceClass::Uec0 && !(s.is_claimed() && stated)),
             });
         }
         if let Some(own) = &result.statement {

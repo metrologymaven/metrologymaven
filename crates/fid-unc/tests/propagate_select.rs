@@ -43,7 +43,7 @@ fn commit(w: &World, seed: u32, kind: &str, digest: &str) -> Result<CValue, Prop
 fn statement(answer: &CValue) -> UncertaintyStatement {
     let made = UncertaintyStatement::parse_canonical(&to_canonical_bytes(get(answer, "statement")).unwrap()).unwrap();
     assert_eq!(made.digest().as_str(), text(answer, "statement_digest"));
-    assert_eq!((made.selection_rule(), made.estimate_convention()), (Some("unc-select@1"), Some("est-policy@1")));
+    assert_eq!((made.selection_rule(), made.estimate_convention()), (Some("unc-select@2"), Some("est-policy@1")));
     assert_eq!((made.provenance().principal.as_ref(), made.provenance().proposal), (None, false));
     made
 }
@@ -548,6 +548,38 @@ fn a_leaning_output_is_not_propagated_linearly() {
         assert!((end - far).abs() < 0.05, "{name}: {end}");
     }
     assert_eq!(statement(&auto(&curved(1e-6, 1e-5))).method(), Some(Method::Lpu));
+}
+
+/// `y = a + 0.001 (x_1^2 + ... + x_60^2)` in standard uncertainties: no term shows, and together they move the mean by
+/// 0.06 u, more than the tolerance of 0.05 u.
+#[test]
+fn many_small_curves_move_the_mean_together() {
+    let names: Vec<String> = (0..60).map(|i| format!("x{i}")).collect();
+    let all: Vec<_> = std::iter::once("a").chain(names.iter().map(String::as_str)).collect();
+    let mut parts = budget(&all.iter().map(|n| (*n, "length", normal(0.0, 1e-6, M))).collect::<Vec<_>>());
+    // x x / k: the length k = 1 mm is a constant, written as a very narrow distribution.
+    parts.inputs.extend(budget(&[("k", "length", normal(1e-3, 1e-12, M))]).inputs);
+    let (id, version) = fid_kunc::contrib::product::ALGORITHM_ID.split_once('@').unwrap();
+    let at = |node: &str, port: &str| Endpoint { node: node.into(), port: port.into() };
+    for name in &names {
+        let powers = [(name.as_str(), 2), ("k", -1)].map(|(port, power)| Power { port: port.into(), unit: M, power });
+        let square = ProductParams::new(1.0, powers.to_vec(), M).unwrap();
+        let mut op = parts.operators[0].clone();
+        op.id = format!("of-{name}");
+        (op.algorithm_id, op.algorithm_version, op.params) = (id.into(), version.into(), square.to_json());
+        op.ports_in.retain(|p| p.name == *name);
+        op.ports_in.push(InPort { name: "k".into(), ..op.ports_in[0].clone() });
+        parts.edges.push(Edge { from: at("k", "value"), to: at(&op.id, "k") });
+        let old = parts.edges.iter_mut().find(|e| e.from.node == *name).unwrap();
+        *old = Edge { from: at(name, "value"), to: at(&op.id, name) };
+        parts.edges.push(Edge { from: at(&op.id, "y"), to: at("sum", name) });
+        parts.operators.push(op);
+    }
+    let w = World::new(parts, &[]);
+    let lpu = w.call(PROPAGATE_LPU, &[("result", CValue::Str("R-1".into()))]).unwrap();
+    assert_eq!(text(&lpu, "linearity"), "linear_adequate");
+    let got = auto(&w);
+    assert_eq!((texts(&got, "why"), statement(&got).method()), (vec!["not_normal".into()], Some(Method::Mcm)));
 }
 
 /// A t distribution with 5 degrees of freedom has longer tails than the normal one of the same standard uncertainty.

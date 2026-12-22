@@ -2,6 +2,8 @@
 //! `fixtures/unc/model/graph/bore_ls.json`. Its lengths are `probe_r`, `pts_noise` and `form`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod common;
+
 use fid_kunc::dist::{Distribution, Quantity as Q, UnitCode};
 use fid_kunc::model::{CorrelationGroup, UncertaintyModel};
 use fid_kunc::{Mark, Uec0Reason, UncertaintyStatement};
@@ -13,8 +15,6 @@ use fid_unc::results::{Basis, Characteristic, Quantity, ResultFacts, Results, Re
 use fid_unc::uec::Declarations;
 use std::collections::BTreeMap;
 use std::sync::Arc;
-
-const INPUTS: [&str; 6] = ["probe_r", "pts_noise", "form", "thermal_strain", "scale_err", "tilt"];
 
 fn model() -> UncertaintyModel {
     UncertaintyModel::parse(include_bytes!("../../../fixtures/unc/model/graph/bore_ls.json")).unwrap()
@@ -83,7 +83,7 @@ impl Results for Project {
 /// The bore model with the paths `own` for its inputs; all others stay as they are.
 fn bound(model: &UncertaintyModel, own: &[(&str, &str)]) -> Bound {
     let path = |i: &str| own.iter().find(|(n, _)| *n == i).map_or(Path::Model, |(_, p)| Path::parse(p).unwrap());
-    let map: BTreeMap<String, Path> = INPUTS.iter().map(|i| ((*i).to_owned(), path(i))).collect();
+    let map: BTreeMap<String, Path> = model.inputs().iter().map(|i| (i.id.clone(), path(&i.id))).collect();
     Bound { id: "binding-7".into(), model: model.model_ref(), map: Arc::new(map), author_kind: AuthorKind::Human }
 }
 
@@ -232,6 +232,34 @@ fn operators_that_hold_a_size_or_correct() {
         let input = model.inputs().iter().find(|i| i.id == *id).unwrap();
         assert!(!matches!(input.distribution.params(), fid_kunc::dist::Params::Normal { .. }), "{id}");
     }
+}
+
+/// Rule 6 again: `L alpha dT` with the length as an input that stays as the model has it is made for one size, whatever its
+/// distribution is. A length that is measured is not, nor is a deviation around zero.
+#[test]
+fn a_length_of_the_model_inside_a_product_is_a_size() {
+    use common::{budget, normal, PER_K};
+    use fid_kunc::contrib::product::{Power, ProductParams, ALGORITHM_ID};
+    let marks = |mean: f64, own: &[(&str, &str)]| {
+        let mut parts = budget(&[
+            ("l", "length", normal(mean, 1e-9, common::M)),
+            ("alpha", "cte", normal(1e-5, 1e-6, PER_K)),
+            ("dt", "temperature", normal(0.0, 0.1, common::K)),
+        ]);
+        let term = |port: &str, unit| Power { port: port.into(), unit, power: 1 };
+        let params =
+            ProductParams::new(1.0, vec![term("l", common::M), term("alpha", PER_K), term("dt", common::K)], common::M)
+                .unwrap();
+        let (id, version) = ALGORITHM_ID.split_once('@').unwrap();
+        let op = &mut parts.operators[0];
+        (op.algorithm_id, op.algorithm_version, op.params) = (id.into(), version.into(), params.to_json());
+        let model = UncertaintyModel::new(parts).unwrap();
+        let found = inputs_for(&model, &bound(&model, own), "r1", &Project, &Declarations::default()).unwrap();
+        (found.marks(), found.operators.first().and_then(|o| o.size.clone()))
+    };
+    assert_eq!(marks(0.025, &[]), (vec![Mark::OperatorSizeFixed], Some(("l".into(), 0.025))));
+    assert_eq!(marks(0.025, &[("l", "value")]), (vec![], None));
+    assert_eq!(marks(0.0, &[]), (vec![], None));
 }
 
 /// Rule 7: a group states the correlation, also one with zeros.

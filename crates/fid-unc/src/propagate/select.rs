@@ -1,7 +1,7 @@
 //! `unc.propagate_auto@1` and `unc.compare_methods@1`: linear propagation or Monte Carlo, and the uncertainty
 //! statement of what came out. Spec node `UNC.PROP.SELECT`.
 //!
-//! **The rule `unc-select@1`.** Linear propagation, unless one of these holds ([`Selection::why`]):
+//! **The rule `unc-select@2`.** Linear propagation, unless one of these holds ([`Selection::why`]):
 //!
 //! - `nonsmooth_operator`: an operator on the way to the output matches [`NONSMOOTH_OPS`];
 //! - the code of the engine, such as `no_derivative`: it cannot say how the output changes with the inputs;
@@ -55,7 +55,7 @@ pub const PROPAGATE_AUTO: &str = "unc.propagate_auto@1";
 /// `unc.compare_methods@1`.
 pub const COMPARE_METHODS: &str = "unc.compare_methods@1";
 /// The rule that chooses the method.
-pub const SELECTION_RULE: &str = "unc-select@1";
+pub const SELECTION_RULE: &str = "unc-select@2";
 /// The rule for the reported value.
 pub const ESTIMATE_POLICY: &str = "est-policy@1";
 /// The version of [`NONSMOOTH_OPS`].
