@@ -141,6 +141,22 @@ fn turned_solids() {
 #[test]
 fn cone_with_its_apex() {
     check(Shape::Cone(9.0, 0.0, 14.0), 40);
+    // Lead-in chamfers and drill tips: the seam ends on the axis, where rounding may leave the
+    // last sample on it exactly.
+    for angle in [0.1_f64, 5.0, 31.0, 45.0, 80.0] {
+        check(Shape::Cone(9.0, 0.0, 9.0 * angle.to_radians().tan()), 10);
+    }
+}
+
+/// A ball end whose surface axis lies across the pin: the rim runs through both poles.
+#[test]
+fn ball_ends() {
+    let mut rng = Rng::new("ball-ends");
+    for _ in 0..4 {
+        let lean = rng.within(0.0, 6.0);
+        check(Shape::Pin(5.0, 12.0, std::f64::consts::FRAC_PI_2, lean), 20);
+        check(Shape::Pin(5.0, 12.0, rng.within(0.1, 3.0), lean), 20);
+    }
 }
 
 /// A ball whose seam is a great circle but no meridian of its surface (or another meridian than

@@ -14,7 +14,7 @@ use fid_geo_cad::{
 };
 use fid_geo_nurbs::{invert_surface, Curve, NurbsSurface, NurbsSurfaceParts, Status, Surface};
 
-const FIXTURES: [&str; 9] = [
+const FIXTURES: [&str; 10] = [
     "plate_with_hole_nopcurve",
     "plate_with_hole_offset",
     "cylinder_band",
@@ -22,6 +22,7 @@ const FIXTURES: [&str; 9] = [
     "cylinder_band_pcurve_off",
     "sphere_meridian",
     "sphere_pole_straddle",
+    "sphere_pole_miss",
     "cone_apex_sector",
     "torus_tubes",
 ];
@@ -213,7 +214,7 @@ fn check_fixture(name: &str) -> (Body, Pcurves) {
                 let want = x.get("best_deviation_m").f();
                 assert!(*best_deviation_m > DEFAULT_TOL_M);
                 if want < 1e-4 {
-                    // Pole straddle: the oracle's own refinement fails at the same segment.
+                    // Beside a pole: the oracle's own refinement fails at the same segment.
                     assert!((best_deviation_m - want).abs() <= 1e-6 * want, "{name} {lab}: {best_deviation_m:e}");
                 } else {
                     assert!((best_deviation_m - want).abs() <= 1e-15, "{name} {lab}: {best_deviation_m:e}");
@@ -381,9 +382,24 @@ fn sphere_poles_inherit_and_duplicate() {
     assert!(p.windings.is_empty());
 }
 
+/// A curve through a pole that no uniform sample hits: the pole becomes a sample, with the
+/// azimuths of both sides, and the loop closes without winding.
 #[test]
-fn pole_between_samples_fails_at_the_depth_limit() {
+fn pole_between_samples_is_a_sample() {
     let (body, p) = check_fixture("sphere_pole_straddle");
+    let Ok(TrimCurve::Derived { uv, t, .. }) = &p.curves[coedge(&body, "c-meridian").index()] else { panic!() };
+    let dups: Vec<usize> = (1..t.len()).filter(|&k| t[k].to_bits() == t[k - 1].to_bits()).collect();
+    assert_eq!(dups.len(), 2, "one duplicate vertex per pole");
+    for (k, at) in dups.into_iter().zip([0.5, 1.5]) {
+        assert!((t[k] - at * core::f64::consts::PI).abs() < 1e-15);
+        assert!(((uv[k][0] - uv[k - 1][0]).abs() - core::f64::consts::PI).abs() < 1e-12, "half a turn");
+    }
+    assert_eq!(p.charts[0].loop_periods, vec![Some([0, 0])]);
+}
+
+#[test]
+fn pole_missed_between_samples_fails_at_the_depth_limit() {
+    let (body, p) = check_fixture("sphere_pole_miss");
     match &p.curves[coedge(&body, "c-meridian").index()] {
         Err(PcurveError::PcurveFailed { reason: FailReason::Tolerance, best_deviation_m, .. }) => {
             assert!(*best_deviation_m > DEFAULT_TOL_M)

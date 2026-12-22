@@ -280,9 +280,11 @@ pub fn turned_bodies(r: &mut Report) -> Res<()> {
 /// meridian of it. Half of the queries lie on the part's axis.
 pub fn flat_cones_and_ball_ends(r: &mut Report) -> Res<()> {
     let mut rng = Rng::new("flat cones and ball ends");
-    for k in 0..24i32 {
+    for k in 0..72i32 {
         let shape = match k % 4 {
             0 => Shape::Cone(10.0, 0.0, 10.0 * [0.1f64, 1.0, 5.0][k as usize / 4 % 3].to_radians().tan()),
+            // The ball's poles on its rim.
+            1 => Shape::Pin(5.0, 12.0, std::f64::consts::FRAC_PI_2, rng.within(0.0, 6.0)),
             _ => Shape::Pin(5.0, 12.0, rng.within(0.1, 3.0), rng.within(0.0, 6.0)),
         };
         let part =
@@ -293,10 +295,13 @@ pub fn flat_cones_and_ball_ends(r: &mut Report) -> Res<()> {
         let (near, rays) = (Nearest::boundary(&own).map_err(err)?, Rays::new(&own).map_err(err)?);
         let top = part.local_box()[1][2];
         for i in 0..30 {
-            let l = if i % 2 == 0 {
+            let l = if i % 3 == 0 {
                 // From 0.1 um to 10 mm above the tip, and as far below it as the part goes.
                 let by = 10f64.powf(rng.within(-4.0, 1.0));
-                [0.0, 0.0, if i % 4 == 0 || by > 0.9 * top { top + by } else { top - by }]
+                [0.0, 0.0, if i % 6 == 0 || by > 0.9 * top { top + by } else { top - by }]
+            } else if i % 3 == 1 {
+                // In the half plane of the seam, about the tip: the foot lies on the seam.
+                [rng.within(0.0, 8.0), 0.0, top + rng.within(-5.0, 5.0)]
             } else {
                 rng.point(part.local_box(), 5.0)
             };
@@ -316,9 +321,7 @@ pub fn flat_cones_and_ball_ends(r: &mut Report) -> Res<()> {
                         r.yes(side_id, Who::Ours, inside == (x < 0.0), here);
                     }
                 }
-                e => r.refused("3 flat cones and ball ends: distance [O11]", Who::Ours, T_FACE, "mm", || {
-                    format!("{} {:?}", here(), e.as_ref().err())
-                }),
+                e => r.refused(dist_id, Who::Ours, T_FACE, "mm", || format!("{} {:?}", here(), e.as_ref().err())),
             }
             match near.to(v3(p)) {
                 Ok(c) => r.diff(dist_id, Who::Springrep, c.distance - x.abs(), T_FACE, "mm", here),

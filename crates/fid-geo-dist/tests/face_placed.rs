@@ -168,8 +168,6 @@ fn above_the_apex_of_a_flat_cone() {
                 }
                 let hit = match t.project(metres(at.point(l)), &ProjectionOptions::default()) {
                     Ok(Projection::Hit(hit)) => hit,
-                    // At some placements the seam into the apex has no pcurve: refused, not wrong.
-                    Err(e) if format!("{e:?}").contains("PcurveFailed") => continue,
                     got => panic!("{got:?}"),
                 };
                 let off = hit.distance * 1e3 - shape.sdf(l);
@@ -192,7 +190,8 @@ fn above_the_apex_of_a_flat_cone() {
 }
 
 /// A line that passes 5 nm over the apex of a flat cone meets the other nappe tens of micrometres
-/// away, but not the cone; a line through the apex meets it there.
+/// away, but not the cone; a line 5 nm below the apex enters the cone where the slope says. A
+/// line through the apex itself only touches it: rounding decides between the apex and no hit.
 #[test]
 fn a_line_over_the_apex_of_a_flat_cone_misses_it() {
     let h = 10.0 * 0.01_f64.to_radians().tan();
@@ -204,14 +203,14 @@ fn a_line_over_the_apex_of_a_flat_cone_misses_it() {
             let from = metres(at.point([-20.0, 0.0, h + up]));
             t.project_along(from, at.dir([1.0, 0.0, 0.0]), &ProjectionOptions::default())
         };
-        // At some placements the seam into the apex has no pcurve: refused, not wrong.
-        if format!("{:?}", (line(0.0), line(5e-6))).contains("PcurveFailed") {
-            continue;
-        }
         let along = |up: f64| line(up).unwrap();
         assert_eq!(along(5e-6), Projection::NoHit, "{at:?}");
-        let Projection::Hit(hit) = along(0.0) else { panic!("{at:?}: no hit at the apex") };
-        assert!((hit.distance * 1e3 - 20.0).abs() < 1e-4, "{at:?}: {}", hit.distance * 1e3);
+        let Projection::Hit(hit) = along(-5e-6) else { panic!("{at:?}: no hit below the apex") };
+        let want = 20.0 - 5e-6 * 10.0 / h;
+        assert!((hit.distance * 1e3 - want).abs() < 1e-4, "{at:?}: {}, exact {want}", hit.distance * 1e3);
+        if let Projection::Hit(hit) = along(0.0) {
+            assert!((hit.distance * 1e3 - 20.0).abs() < 1e-4, "{at:?}: {}", hit.distance * 1e3);
+        }
     }
 }
 
@@ -259,7 +258,8 @@ fn a_ball_end_with_its_own_axis() {
     let mut out = Vec::new();
     let mut rng = Rng::new("ball-end");
     for at in [IDENTITY, SKEW].into_iter().chain(turns(40)) {
-        for tilt in [0.0, 0.8, rng.within(0.05, 1.5), rng.within(1.6, 3.1)] {
+        // At a right angle the ball's poles lie on the rim.
+        for tilt in [0.0, 0.8, FRAC_PI_2, rng.within(0.05, 1.5), rng.within(1.6, 3.1)] {
             let shape = Shape::Pin(5.0, 12.0, tilt, rng.within(0.0, 6.0));
             let body = shape.body(at).unwrap().body;
             let t = BodyTarget::new(&body, FrameRef::from_bytes([7; 16])).unwrap();

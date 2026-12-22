@@ -218,15 +218,31 @@ fn undecidable_faces_never_guess() {
     assert!(idx.segments().is_empty());
     // The tolerance and domain are still checked first.
     assert!(matches!(classify_uv(&idx, 0.09, 0.07, 0.0), Err(TrimError::BadTolerance { .. })));
-    let straddle = fixture_index("sphere_pole_straddle", "f-hemisphere");
+    let miss = fixture_index("sphere_pole_miss", "f-hemisphere");
     assert!(matches!(
-        classify_uv(&straddle, 1.0, 0.0, 1e-7),
+        classify_uv(&miss, 1.0, 0.0, 1e-7),
         Err(TrimError::Undecidable(Undecidable::PcurveFailed { .. }))
     ));
     let torus = fixture_index("torus_tubes", "f-torus");
     match classify_uv(&torus, 1.0, 0.01, 1e-7) {
         Err(TrimError::Undecidable(Undecidable::Winding { periods: p, .. })) => assert_eq!(p, [0, 1]),
         other => panic!("torus_tubes: {other:?}"),
+    }
+}
+
+/// The hemisphere y < 0: its boundary runs from +x to +z, so -y lies on the left seen from
+/// outside. It passes both poles, on samples or between them.
+#[test]
+fn a_hemisphere_through_both_poles() {
+    for name in ["sphere_meridian", "sphere_pole_straddle"] {
+        let ix = fixture_index(name, "f-hemisphere");
+        for k in 0..64 {
+            let u = (f64::from(k) + 0.5) * TAU / 64.0;
+            for v in [-1.57, -1.5, -0.7, 0.0, 0.3, 1.5, 1.57] {
+                let want = if u.sin() < 0.0 { TrimClass::Inside } else { TrimClass::Outside };
+                assert_eq!(classify_uv(&ix, u, v, 1e-7), Ok(want), "{name} {u} {v}");
+            }
+        }
     }
 }
 
