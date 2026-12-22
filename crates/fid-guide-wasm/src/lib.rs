@@ -107,6 +107,11 @@ pub fn dispatch(input: &[u8]) -> (u8, Vec<u8>) {
         "workbench.cad_export_plan" => workbench::adv3d_ops::cad_export_plan(params),
         "workbench.solver_bench" => workbench::adv3d_ops::solver_bench(params),
         "workbench.hal_encode" => workbench::adv3d_ops::hal_encode(params),
+        "workbench.thread_3wire" => workbench::calc_ops::thread_3wire(params),
+        "workbench.surface_roughness" => workbench::calc_ops::surface_roughness(params),
+        "workbench.taper_sine" => workbench::calc_ops::taper_sine(params),
+        "workbench.cap_nonnormal" => workbench::calc_ops::cap_nonnormal(params),
+        "workbench.cmm_sampling" => workbench::calc_ops::cmm_sampling(params),
         _ => Err(LabError::new("unknown_op", format!("unsupported lab operation `{op}`"))),
     };
 

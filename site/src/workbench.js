@@ -380,6 +380,7 @@
     { id: "kernel", label: "Kernel, QIF & Replay", tabs: ["kernel", "qif", "replay", "units", "solv", "hal"] },
     { id: "trust", label: "Crypto & Governance", tabs: ["dsse", "chain", "profile", "uuid", "vocab"] },
     { id: "msa", label: "Shop-Floor MSA & Cal", tabs: ["msa", "bias", "thermal", "cmm10360", "stackup"] },
+    { id: "calc", label: "Precision Calculators", tabs: ["thread", "surface", "taper", "nonnormal", "sampling"] },
   ];
 
   const TAB_CLI_SNIPPETS = {
@@ -421,6 +422,11 @@
     cadexport: `echo '{"op":"workbench.cad_export_plan","params":{"preset":"datum_frame_assembly","margin_mm":2.5}}' | cargo run -q -p fid-guide-wasm`,
     solv: `echo '{"op":"workbench.solver_bench","params":{"benchmark":"circle_ls_eccentric","method":"lm","starts":6,"seed":2026}}' | cargo run -q -p fid-guide-wasm`,
     hal: `echo '{"op":"workbench.hal_encode","params":{"scenario":"cmm_full_session","raw_counts":250018,"scale":1e-7,"unit":"m"}}' | cargo run -q -p fid-guide-wasm`,
+    thread: `echo '{"op":"workbench.thread_3wire","params":{"preset":"m10x1_5_6g"}}' | cargo run -q -p fid-guide-wasm`,
+    surface: `echo '{"op":"workbench.surface_roughness","params":{"preset":"honed_plateau_bore"}}' | cargo run -q -p fid-guide-wasm`,
+    taper: `echo '{"op":"workbench.taper_sine","params":{"preset":"iso_7_24_cat40"}}' | cargo run -q -p fid-guide-wasm`,
+    nonnormal: `echo '{"op":"workbench.cap_nonnormal","params":{"preset":"unilateral_true_pos"}}' | cargo run -q -p fid-guide-wasm`,
+    sampling: `echo '{"op":"workbench.cmm_sampling","params":{"preset":"trilobe_under_sampled"}}' | cargo run -q -p fid-guide-wasm`,
   };
 
   const SPC_CLI_SNIPPET = `echo '{"op":"workbench.spc_analyze","params":{"unit":"mm","lsl":19.98,"usl":20.02,"rule_set":"nelson","values":[20.001,19.999,20.002,19.998,20.0,20.001,19.999,20.0,19.998,20.001,19.999,20.0,19.997,19.999,20.001,20.003,20.005,20.007,20.009,20.012]}}' | cargo run -q -p fid-guide-wasm`;

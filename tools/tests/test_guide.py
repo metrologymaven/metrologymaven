@@ -501,7 +501,7 @@ if (single.exitCode !== 0 || !single.response.ok || single.response.result.canon
                              f"disallowed script tag on workbench page: <script{attrs}>")
 
         wb_scripts = sorted((ROOT / "site" / "src").glob("workbench*.js"))
-        self.assertGreaterEqual(len(wb_scripts), 8)
+        self.assertGreaterEqual(len(wb_scripts), 9)
         for js_path in wb_scripts:
             src_txt = js_path.read_text(encoding="utf-8")
             self.assertIsNone(re.search(r"\.style\.", src_txt), f"{js_path.name} must not write inline styles")
@@ -594,6 +594,11 @@ if (single.exitCode !== 0 || !single.response.ok || single.response.result.canon
             {"op": "workbench.cad_export_plan", "params": {"preset": "datum_frame_assembly", "margin_mm": 2.5}},
             {"op": "workbench.solver_bench", "params": {"benchmark": "circle_ls_eccentric", "method": "lm", "starts": 6, "seed": 2026}},
             {"op": "workbench.hal_encode", "params": {"scenario": "cmm_full_session", "raw_counts": 250018, "scale": 1e-7, "unit": "m"}},
+            {"op": "workbench.thread_3wire", "params": {"preset": "m10x1_5_6g"}},
+            {"op": "workbench.surface_roughness", "params": {"preset": "honed_plateau_bore"}},
+            {"op": "workbench.taper_sine", "params": {"preset": "iso_7_24_cat40"}},
+            {"op": "workbench.cap_nonnormal", "params": {"preset": "unilateral_true_pos"}},
+            {"op": "workbench.cmm_sampling", "params": {"preset": "trilobe_under_sampled"}},
         ]
         native_digests = []
         for req in wb_requests:
@@ -662,7 +667,7 @@ if (vBad.response.result.error_code !== "pkg.digest_mismatch") {
         self.assertIn("Workbench WASM D0 parity", nproc.stdout)
 
     def test_ac9_benchmarks_quickstart_and_workbench_ux_contracts(self) -> None:
-        """Verifies static zero-JS /benchmarks/ and /quickstart/, homepage hygiene, scoreboard parity, and 38-tab UX maps."""
+        """Verifies static zero-JS /benchmarks/ and /quickstart/, homepage hygiene, scoreboard parity, and 43-tab UX maps."""
         proc = subprocess.run([sys.executable, str(ROOT / "site" / "build.py")], cwd=ROOT,
                               capture_output=True, text=True, check=False)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -717,7 +722,7 @@ if (vBad.response.result.error_code !== "pkg.digest_mismatch") {
         # Verify zero third-party loads across the full rebuilt dist/.
         self.assertEqual(_third_party_loads(DIST), [])
 
-        # Verify Workbench 38-tab discipline category map & CLI snippet coverage via Node.
+        # Verify Workbench 43-tab discipline category map & CLI snippet coverage via Node.
         node = shutil.which("node")
         if node is None:
             if REQUIRE_WASM:
@@ -732,6 +737,7 @@ if (vBad.response.result.error_code !== "pkg.digest_mismatch") {
             "dsse", "chain", "profile", "uuid", "vocab",
             "msa", "bias", "thermal", "cmm10360", "stackup",
             "multireg", "select", "cadexport", "solv", "hal",
+            "thread", "surface", "taper", "nonnormal", "sampling",
         ]
         ux_js = r"""
 const path = require("path");
@@ -773,7 +779,7 @@ console.log(JSON.stringify(all));
             parsed = json.loads(res.stdout.decode("utf-8"))
             self.assertTrue(parsed.get("ok"), f"CLI snippet for #{tab_id} returned ok!=true: {parsed}")
             executed += 1
-        self.assertGreaterEqual(executed, 38, f"expected >= 38 executable fid-guide-wasm snippets, ran {executed}")
+        self.assertGreaterEqual(executed, 43, f"expected >= 43 executable fid-guide-wasm snippets, ran {executed}")
 
 
 if __name__ == "__main__":
