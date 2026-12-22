@@ -460,6 +460,122 @@
    }
   },
   {
+   "id": "align.run_elements",
+   "title": "Align elements by priority",
+   "description": "Moves measured features onto their nominals, priority 1 first. A lower priority moves the part only in the directions that the higher ones leave free, so it never disturbs them. Reports what each pair fixes and what stays free.",
+   "algorithms": [
+    "align.elements.priority_lsq@1.0.0"
+   ],
+   "params": {
+    "pairs": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "measured",
+       "nominal",
+       "priority"
+      ],
+      "properties": {
+       "measured": {
+        "type": "string"
+       },
+       "nominal": {
+        "type": "string"
+       },
+       "weight": {
+        "type": "number",
+        "x-quantity": "dimensionless",
+        "x-unit": "1"
+       },
+       "length_scale": {
+        "type": "number",
+        "x-quantity": "length",
+        "x-unit": "m"
+       },
+       "priority": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "1 is the highest."
+       }
+      }
+     },
+     "description": "The pairs: the measured and the nominal feature by ID or by unique name, the priority, and optionally a weight and a length scale."
+    },
+    "unconstrained": {
+     "type": "string",
+     "enum": [
+      "keep_parent",
+      "reject"
+     ],
+     "description": "What to do with directions that no pair fixes: leave them as the parent has them (default), or refuse."
+    },
+    "max_iterations": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "translation_tol": {
+     "type": "number",
+     "x-quantity": "length",
+     "x-unit": "m"
+    },
+    "rotation_tol": {
+     "type": "number",
+     "x-quantity": "angle",
+     "x-unit": "rad"
+    },
+    "objective_rel_tol": {
+     "type": "number",
+     "x-quantity": "dimensionless",
+     "x-unit": "1"
+    },
+    "divergence_window": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "parent": {
+     "type": "string",
+     "description": "The alignment to start from and to be placed in, by ID."
+    }
+   },
+   "required": [
+    "pairs"
+   ],
+   "result": {
+    "per_pair_dof": {
+     "type": "array",
+     "items": {
+      "type": "object"
+     }
+    },
+    "free_dof": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "not_converged_level": {
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "components": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "record": {
+     "type": "object"
+    },
+    "record_digest": {
+     "type": "string"
+    }
+   }
+  },
+  {
    "id": "align.run_pick_pairs",
    "title": "Align roughly by picked point pairs",
    "description": "Rough start for a best-fit from three or more corresponding points, each given by coordinates or as one point of an element. The preset quick takes 3 to 6 pairs and marks the alignment as coarse.",

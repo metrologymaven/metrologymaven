@@ -17,7 +17,8 @@ determinism: D0
 cli: [fid align run-elements]
 mcp: [align_run_elements]
 journal: [align.run_elements@1]
-updated: 2026-11-17
+built_in: [fid-align]
+updated: 2026-12-22
 ---
 
 # ALN.DATUM.ELEM.CMD: Element alignment command and alignment wrapping

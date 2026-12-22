@@ -17,7 +17,8 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+built_in: [fid-align-solve]
+updated: 2026-12-22
 ---
 
 # ALN.DATUM.ELEM.LEVELS: Priority-level element solve with DoF projectors

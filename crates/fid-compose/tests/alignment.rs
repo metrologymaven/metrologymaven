@@ -570,6 +570,25 @@ fn features_are_fitted_to_their_nominals() {
     let one = [("pairs", V::Arr(vec![pair]))];
     refused(&base, "align.run_bestfit_features@1", &one, "underdetermined_feature_set");
 
+    // ALN.DATUM.ELEM.CMD as typed: the top first, then the hole, and the front turns the part.
+    let mut argv = vec!["align", "run-elements", "--unconstrained", "reject"];
+    let row = |name: &str, level: u32| {
+        format!(r#"{{"measured":"{name} actual","nominal":"{name} nominal","priority":{level}}}"#)
+    };
+    let rows = [row("top", 1), row("hole", 2), row("front", 3)];
+    argv.extend(rows.iter().flat_map(|r| ["--pairs", r.as_str()]));
+    let before = journal_headers(&base.join("p")).len();
+    ran(&base, &[&argv[..], &["--dry-run"]].concat());
+    assert_eq!(journal_headers(&base.join("p")).len(), before);
+    let made = ran(&base, &argv);
+    assert_eq!(journal_headers(&base.join("p")).len(), before + 1);
+    assert!(miss(&Pose::of(&made), &moved, &points) < 1e-9);
+    let effective: Vec<f64> =
+        arr(at(&made, &["per_pair_dof"])).iter().map(|d| num(at(d, &["effective_dof"]))).collect();
+    assert_eq!((effective, arr(at(&made, &["free_dof"])).len()), (vec![3.0, 2.0, 1.0], 0));
+    let (exit, env) = typed(&base, &argv[..6]);
+    assert!(exit != ExitCode::Success && format!("{env:?}").contains("underconstrained"), "{env:?}");
+    assert_eq!(journal_headers(&base.join("p")).len(), before + 1);
     close();
     std::fs::remove_dir_all(base).unwrap();
 }

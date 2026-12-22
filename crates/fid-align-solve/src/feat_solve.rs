@@ -329,8 +329,9 @@ impl Run<'_> {
     }
 }
 
-/// The upper triangle of the QR factorisation of the row-major `data`, `n` columns, in blocks.
-fn triangle(mut data: Vec<f64>, n: usize) -> Result<Mat, FeatError> {
+/// The row-major `data`, `n` columns, reduced to at most one block of rows by QR factorisations: the same
+/// `A^T A`, and not triangular when `data` was small already.
+pub(crate) fn triangle(mut data: Vec<f64>, n: usize) -> Result<Mat, FeatError> {
     let numeric = |_| FeatError::Numeric("factorisation");
     let block = (fid_num::la::MAX_DIM / n) * n * n;
     while data.len() > block {
@@ -343,7 +344,7 @@ fn triangle(mut data: Vec<f64>, n: usize) -> Result<Mat, FeatError> {
     Mat::new(data.len() / n, n, data).map_err(numeric)
 }
 
-fn position(f: &FittedFeature) -> V3 {
+pub(crate) fn position(f: &FittedFeature) -> V3 {
     match *f {
         FittedFeature::Point { position } | FittedFeature::VectorPoint { position } => position,
         FittedFeature::Plane { centroid, .. } => centroid,

@@ -89,6 +89,8 @@ fn geo_frame_alone_still_refuses_the_job_kinds() {
         unknown("align.run_bestfit", "/params_schema/properties/weights/items/x-quantity"),
         unknown("align.run_bestfit_features", "/params_schema/properties/objective_rel_tol/x-quantity"),
         unknown("align.run_bestfit_features", "/params_schema/properties/pairs/items/properties/weight/x-quantity"),
+        unknown("align.run_elements", "/params_schema/properties/objective_rel_tol/x-quantity"),
+        unknown("align.run_elements", "/params_schema/properties/pairs/items/properties/weight/x-quantity"),
         unknown("align.run_point_pairs", "/params_schema/properties/pairs/items/properties/weight/x-quantity"),
         unknown("align.run_point_pairs", "/result_schema/properties/scale/x-quantity"),
         unknown("align.run_point_pairs", "/result_schema/properties/scale_ppm/x-quantity"),

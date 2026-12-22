@@ -74,6 +74,8 @@
 //!   nearest descriptors and the 24 matches of the principal axes.
 //! - `ALN.PRE.GLOBAL.SCORE`: [`pre_score`], their refinement on the reference surface, the inlier score, the
 //!   merging of equal poses and the ranked candidates.
+//! - `ALN.DATUM.ELEM.LEVELS`: [`elements`], the alignment of features by priority, where a lower level moves
+//!   only in the directions that the higher ones leave free.
 //! - `ALN.BFIT.FEAT.SOLVE`: [`bestfit_features`] in [`feat_solve`], the weighted best-fit of features in 3D
 //!   or in a working plane, with the refusal of feature sets that leave a direction open.
 //! - `ALN.QA.CMP`: [`cmp`], how far two alignments are apart: the relative transform in closed form, the
@@ -86,6 +88,7 @@ pub mod cmp;
 pub mod cond;
 pub mod constr;
 pub mod dof;
+pub mod elements;
 pub mod feat_dev;
 pub mod feat_solve;
 pub mod hist;
