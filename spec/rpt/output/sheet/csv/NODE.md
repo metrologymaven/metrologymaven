@@ -58,7 +58,7 @@ Writes each table block of a resolved report as one CSV file in a stated dialect
 
 ## Design
 
-- **Registry command:** `report.export_csv@1(resolved: Sha256 | ReportId, root: ExportRootHandle, base: ExportName, overwrite: bool, dry_run: bool) -> ExportResult` (W1, `write_root`).
+- **Registry command:** `report.export_csv@1(resolved?: Sha256 | ReportId, root?: ExportRootHandle, base?: ExportName, overwrite: bool, dry_run: bool) -> ExportResult` (W1, `write_root`). What is left out follows REQ-RPT.OUTPUT.META-009 to -012; a `.csv` at the end of `base` is not part of it.
 - **Functions:** `files` (names and bytes), `check` (dry run), `prepare` -> `PreparedCsv` with `receipts`, `event` and `place`. A command journals between `prepare` and `place`, as the exports of `IO.REG.ENV.EXPORT` do.
 - **Errors:** `report.unsupported_block`, `report.units_mismatch`, `report.export_partial`, sink errors.
 - **Determinism:** D0.

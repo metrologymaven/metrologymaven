@@ -42,7 +42,7 @@ Serialises laid-out, painted pages into PDF bytes that are identical every time 
 - **REQ-RPT.OUTPUT.PDF.WRITE-005** If the painter check reports `report.unsupported_block`, then the command shall fail with that error naming the block ID, write no file and journal nothing.
 - **REQ-RPT.OUTPUT.PDF.WRITE-006** With `--dry-run`, the command shall render fully and return the byte count and SHA-256 it would write, without writing or journaling.
 - **REQ-RPT.OUTPUT.PDF.WRITE-007** Rendering and writing a 50-page report with 20 images shall complete in under 10 s on reference hardware [unverified].
-- **REQ-RPT.OUTPUT.PDF.WRITE-008** If the file name does not end with `.pdf`, then the export shall fail with error `report.export_name_invalid`.
+- **REQ-RPT.OUTPUT.PDF.WRITE-008** If the file name that the writer gets does not end with `.pdf` (the command adds it, REQ-RPT.OUTPUT.META-013), then the export shall fail with error `report.export_name_invalid`.
 - **REQ-RPT.OUTPUT.PDF.WRITE-009** If the page set-up names a page that the report does not have, then the export shall fail with error `report.layout_invalid`.
 
 ## Acceptance criteria
@@ -57,7 +57,7 @@ Serialises laid-out, painted pages into PDF bytes that are identical every time 
 
 ## Design
 
-- **Registry command:** `report.export_pdf@1(resolved: Sha256 | ReportId, page_setup: Setup, root: ExportRootHandle, name: ExportName, overwrite: bool, dry_run: bool) -> ExportResult` (W1, `fs_effect: write_root`).
+- **Registry command:** `report.export_pdf@1(resolved?: Sha256 | ReportId, page_setup: Setup, root?: ExportRootHandle, name?: ExportName, overwrite: bool, dry_run: bool) -> ExportResult` (W1, `fs_effect: write_root`). What is left out follows REQ-RPT.OUTPUT.META-009 to -012.
 - **Algorithm:** load the resolved report -> layout, which checks every block -> paint -> write objects in fixed order (catalog, page tree, information dictionary, fonts in font-ID order, images in digest order, then each page with its content stream) -> xref -> trailer with derived `/ID` -> write the file under a temporary name (`ExportSink::prepare`) -> journal the event -> move the file to its name (`place`). If the move fails after the event is journaled, the command has to say so.
 - **Errors:** of the layout and the writer `report.unsupported_block`, `report.layout_invalid`, `report.resolved_invalid`, `report.too_many_pages`, `report.text_limit` and `report.font_invalid`; of the sink `raw_path_forbidden`, `root_not_found`, `report.export_root_not_local`, `report.export_name_invalid`, `report.export_exists` and `report.export_io`; of the command `report.resolved_not_found`.
 - **Determinism:** D0; renderer version recorded.

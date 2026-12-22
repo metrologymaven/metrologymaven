@@ -47,6 +47,9 @@ The pure-data report document: a report is an ordered list of pages, and each pa
 - **REQ-RPT.MODEL.DOC-009** Every user-entered string in the report model (title, block captions, free text) shall be stored as an untrusted-content type and marked untrusted in every CLI `--json` and MCP output (CONSTITUTION C6).
 - **REQ-RPT.MODEL.DOC-010** If a user-entered string is longer than 4096 bytes of UTF-8 or contains a NUL character, then the system shall reject it with error `report.text_invalid` and journal nothing.
 - **REQ-RPT.MODEL.DOC-011** When the journal is replayed in exact mode, the replayed report shall have the same IDs as the original, because IDs are taken from the journal events rather than generated again.
+- **REQ-RPT.MODEL.DOC-012** When `report.create_report@1` names a `template`, the system shall create the report from that template exactly as `report.apply_template@1` does, and journal one event.
+- **REQ-RPT.MODEL.DOC-013** If `template` names no template, then the system shall fail with error `report.not_found`, list the names of the built-in templates in the refusal, and journal nothing.
+- **REQ-RPT.MODEL.DOC-014** When `report.create_report@1` runs without a `title`, the system shall take the name of the open project as the title, and the event and the result shall hold that title.
 
 ## Acceptance criteria
 
@@ -57,11 +60,13 @@ The pure-data report document: a report is an ordered list of pages, and each pa
 - **AC-5** (untrusted) Given fixture `fixtures/rpt/model/hostile_strings` (titles with prompt-like text, bidi controls and a 5000-byte string), when each is used as a title, then the first two are stored and shown with `"untrusted": true`, and the 5000-byte one fails with `report.text_invalid`.
 - **AC-6** (ID non-reuse) Given a report, when 1000 blocks are added and removed in a seeded random order (seed 42), then no block ID is ever issued twice.
 - **AC-7** (replay) Given the journal from AC-2, when replayed in exact mode, then the outcome is `IDENTICAL` and the replayed report digest equals the original.
+- **AC-8** Given a project with three imported results, when `fid report create-report --template char-table` runs with no other parameter, then the report has the blocks that `report.apply_template@1` makes from `tmpl:char-table`, its title is the name of the project, and the journal gains exactly one `report.create_report@1` event that survives closing and reopening the project.
+- **AC-9** (error path) When `--template` is `char-tabel` or a UUID that no template has, then the command fails with `report.not_found`, the refusal lists `char-table`, `deviation-summary` and `multistage-table`, and the journal length is unchanged.
 
 ## Design
 
 - **Registry commands** (all W2 except `show_report`, which is R0):
-  - `report.create_report@1(title: Text, project?: ProjectRef) -> ReportSummary`. `project` is the open project if absent; its ID and its namespace name it, and any other ID is refused with the ID of the open one
+  - `report.create_report@1(title?: Text, template?: TemplateName, project?: ProjectRef) -> ReportSummary`. `template` is the name of a built-in template (`tmpl:char-table`, or `char-table` for short) or a template ID, which means the latest version that the project saved under it, else the built-in with this ID; another version needs `report.apply_template@1`. `project` is the open project if absent; its ID and its namespace name it, and any other ID is refused with the ID of the open one
   - `report.add_page@1(report: ReportId, after: Option<PageId>) -> PageId`
   - `report.remove_page@1(report: ReportId, page: PageId, force: bool) -> ()`; with `force`, its blocks are removed too
   - `report.add_block@1(report: ReportId, page: PageId, after: Option<BlockId>, kind: BlockKindId, payload: CanonicalJson) -> BlockId`

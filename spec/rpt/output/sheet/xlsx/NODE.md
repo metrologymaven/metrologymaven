@@ -42,7 +42,7 @@ Writes a resolved report's table blocks as an Office Open XML spreadsheet (ISO/I
 - **REQ-RPT.OUTPUT.SHEET.XLSX-005** If a table exceeds 1 048 576 rows (the header included) or 16 384 columns, or a text exceeds 32 767 UTF-16 units [unverified format limits], or the report has more than 65 528 tables, then the export shall fail with error `report.unsupported_block` naming the block and write nothing.
 - **REQ-RPT.OUTPUT.SHEET.XLSX-006** If a spreadsheet application would not show a number as it is, because it has more than 15 significant digits, more than 15 digits before its point, more than 20 decimals, or a minus sign on a zero, then the exporter shall write its digits as a text.
 - **REQ-RPT.OUTPUT.SHEET.XLSX-007** Every column shall be wider than its longest number, so that no application shows `###` in place of digits.
-- **REQ-RPT.OUTPUT.SHEET.XLSX-008** If the file name does not end with `.xlsx`, then the export shall fail with error `report.export_name_invalid`.
+- **REQ-RPT.OUTPUT.SHEET.XLSX-008** If the file name that the writer gets does not end with `.xlsx` (the command adds it, REQ-RPT.OUTPUT.META-013), then the export shall fail with error `report.export_name_invalid`.
 
 ## Acceptance criteria
 
@@ -54,7 +54,7 @@ Writes a resolved report's table blocks as an Office Open XML spreadsheet (ISO/I
 
 ## Design
 
-- **Registry command:** `report.export_spreadsheet@1(resolved: Sha256 | ReportId, root: ExportRootHandle, name: ExportName, overwrite: bool, dry_run: bool, units: AuthoredOrSi) -> ExportResult` (W1, `write_root`).
+- **Registry command:** `report.export_spreadsheet@1(resolved?: Sha256 | ReportId, root?: ExportRootHandle, name?: ExportName, overwrite: bool, dry_run: bool, units: AuthoredOrSi) -> ExportResult` (W1, `write_root`). What is left out follows REQ-RPT.OUTPUT.META-009 to -012.
 - **Functions:** `workbook` (bytes), `check` (dry run), `prepare` -> `PreparedXlsx` with `receipt`, `event` and `place`, in the same two steps as the CSV export.
 - **Algorithm:** build parts as XML strings (fixed attribute order, inline strings to avoid a shared-string order dependency) -> ZIP with fixed entry order and timestamps -> sink. Characters that XML cannot hold or would change are written as `_x000D_`, as the format has it, and a `_` that would start such a sequence in the file as `_x005F_`.
 - **Errors:** `report.unsupported_block`, `report.units_mismatch`, sink errors.

@@ -20,7 +20,7 @@ mcp: []
 journal: []
 built_in: [fid-report-out]
 built_pr: 788
-updated: 2026-12-13
+updated: 2026-12-22
 ---
 
 # RPT.OUTPUT.META: Export envelope: metadata and export-root writes
@@ -45,6 +45,12 @@ The shared envelope every RPT export uses: it builds the export metadata record 
 - **REQ-RPT.OUTPUT.META-006** If the target file exists and overwrite was not requested, then the sink shall fail with error `report.export_exists` and leave the file unchanged.
 - **REQ-RPT.OUTPUT.META-007** The sink shall write atomically (temporary file in the same root, flush, rename), so that after a crash the target is either the old file or the complete new file.
 - **REQ-RPT.OUTPUT.META-008** After a successful write, the sink shall return an `ExportReceipt` with root handle, file name, byte count and SHA-256 of the written bytes, for the calling command's journal event.
+- **REQ-RPT.OUTPUT.META-009** When a report export command runs without `resolved`, the system shall export the report that was made or changed last at the head of the journal, and if the project has no report, then it shall fail with error `report.not_found`, say in words how to make one, and write nothing.
+- **REQ-RPT.OUTPUT.META-010** When a report export command fills a report in, its result shall hold the ID of that report as `report_id`.
+- **REQ-RPT.OUTPUT.META-011** When a report export command runs without `root`, the system shall write into the only approved export folder that takes this kind of file, and if there is none or more than one, then it shall fail with error `root_not_found`, name the folders to choose from, and write nothing.
+- **REQ-RPT.OUTPUT.META-012** When a report export command runs without a file name, the system shall make the name from the title of the report, by the rule in the Design, so that it is valid by REQ-005.
+- **REQ-RPT.OUTPUT.META-013** When a file name lacks the extension of the format, the system shall add it, and if the name ends in the extension of another report format, then the export shall fail with error `report.export_name_invalid`.
+- **REQ-RPT.OUTPUT.META-014** If the target file exists and overwrite was not requested, then the refusal of a report export command shall name the file and the two ways on: another name, or `overwrite`.
 
 ## Acceptance criteria
 
@@ -55,6 +61,9 @@ The shared envelope every RPT export uses: it builds the export metadata record 
 - **AC-5** Given an existing `report_a.pdf`, when written again without overwrite, then it fails with `report.export_exists`; with overwrite, the file is replaced and the receipt reflects the new bytes.
 - **AC-6** (error path) Given a root that the caller does not name as local, or one on a network share, when a write is attempted, then it fails with `report.export_root_not_local` and nothing is left in the root.
 - **AC-7** (crash safety) Given a fault injected after the temporary write and before the rename, when the sink runs, then the target file is unchanged, and a sink call on that root removes the temporary file once it is an hour old.
+- **AC-8** Given a computer with one approved export folder and a project named `Gehäuse 7/2` with a report made from `tmpl:char-table`, when `fid report export-pdf` runs with no parameter, then the file `Gehaeuse-7-2.pdf` is in that folder and the result holds the ID of the report. The same holds for HTML, CSV and the spreadsheet with their extensions.
+- **AC-9** Given two reports, when a block is added to the first after the second was made, then an export without `resolved` writes the first; after an undo of that block it writes the second.
+- **AC-10** (error path) Given a project without a report, no approved export folder, two approved export folders, or a file of that name, when `fid report export-pdf` runs with no parameter, then it fails with a sentence that names the next step, and no file and no journal entry is written.
 
 ## Design
 
@@ -62,6 +71,7 @@ The shared envelope every RPT export uses: it builds the export metadata record 
 - **Data structures:** `ExportMeta { report_digest: Sha256, template: Option<(TemplateId, u32)>, kernel_version, formatters: Vec<(FormatterId, Version)> (sorted), renderer: (RendererId, Version) }`; `ExportReceipt { root: ExportRootHandle, name: ExportName, bytes: u64, sha256: Sha256 }`; `ExportName` is a validated newtype.
 - **Interfaces consumed:** `RootSet` (`IO.REG.ROOTS`) for the handle and `AtomicWriter` (`IO.REG.WRITE`) for the write. The caller names the roots that are meant as local; `fid_store::layout::is_network_folder` checks their folders.
 - **Algorithm:** validate name -> parse handle -> look the root up -> local check -> resolve the root -> `AtomicWriter` (exists and overwrite check, stale temporary files, write, sync, move, SHA-256) -> receipt. `prepare` stops before the move, for exports of several files; `check` is the dry run.
+- **Name from a title (REQ-012):** ASCII letters, digits, `.` and `_` stay; `ä ö ü ß` and their capitals become `ae oe ue ss`; every run of other characters becomes one `-`; `.` and `-` at both ends go; at most 100 bytes stay. If nothing is left, or the rest is no valid name on some platform (`CON`), the name is `report`. A report that is named by the digest of an earlier export has no title at hand: its name is `report-` and the first eight digits of the digest.
 - **Errors:** `raw_path_forbidden`, `report.export_root_not_local`, `report.export_name_invalid`, `report.export_exists`, `root_not_found`, `report.export_renderer_invalid`, `report.export_io { kind }`. On Windows a file that is open in another program gives the kind `permission_denied`, as a read-only one does. A link with the name of the export that leaves the root gives `path_outside_root`, also without overwrite. One that stays inside gives `report.export_exists`, or `not_a_regular_file` with overwrite.
 - **Determinism:** D0 for metadata bytes; file writing is I/O with a deterministic result.
 - **Performance budget:** write throughput limited by disk; metadata build under 1 ms [unverified until measured].
