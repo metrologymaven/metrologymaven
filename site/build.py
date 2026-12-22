@@ -39,6 +39,8 @@ HOME_PATH_RES = (
 SLUG_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 sys.path.insert(0, str(ROOT / "tools"))
 import scope  # noqa: E402
+sys.path.insert(0, str(SITE))
+import videos  # noqa: E402
 
 DIST = SITE / "dist"
 ORIGIN = "https://metrologymaven.io"
@@ -169,15 +171,17 @@ def load():
             "leaves": sum(1 for n in nodes if n.status == "leaf"),
             "built": sum(1 for n in nodes if n.lst("built_in")),
             "open": sum(1 for n in nodes if n.status == "open"),
+            "videos": videos.load(),
             "rev": git_rev(), "date": revision_date()}
 
 
 # ---------------------------------------------------------------- layout
 
 def page(path: str, title: str, desc: str, body: str, d, extra_head: str = "") -> tuple[str, str]:
+    links = NAV[:3] + [("/videos/", "Videos")] + NAV[3:] if d.get("videos") else NAV
     nav = "".join(
         f'<a href="{h}"{" aria-current=page" if (h == path or (h != "/" and path.startswith(h))) else ""}>{t}</a>'
-        for h, t in NAV
+        for h, t in links
     )
     full = f"{title} · Metrology Maven" if path != "/" else "Metrology Maven: open-source dimensional metrology"
     out = f"""<!doctype html>
@@ -255,7 +259,7 @@ def home(d):
 <div class="btns"><a class="btn primary" href="/guide/">Interactive Field Guide</a><a class="btn" href="{REPO}">See it on GitHub</a><a class="btn" href="/status/">Live status</a><a class="btn" href="/how-it-works/">How it works</a></div>
 {notice(d)}
 </section>
-<section class="sheet" aria-labelledby="apps-h">
+{videos.slot(d["videos"], fcf)}<section class="sheet" aria-labelledby="apps-h">
 {fcf("1", "FOUR APPS", "ONE CORE")}
 <h2 id="apps-h">Four focused apps on one shared core</h2>
 <p class="muted">Each app does one job people already understand. Under the hood they share one math kernel, one file format (QIF-native), one command list and one 3D viewer, so results move between them without conversion.</p>
@@ -738,6 +742,7 @@ def main() -> int:
     pages = [home(d), apps_index(d), guide_index(d), how(d), status(d), roadmap(d), contribute(d), company(d), not_found(d)]
     pages += [app_page(a, d) for a in APPS]
     pages += [guide_topic_page(t, d) for t in d["topics"]]
+    pages += videos.pages(d["videos"], page, fcf, d)
     if DIST.exists():
         shutil.rmtree(DIST)
     DIST.mkdir(parents=True)
@@ -751,7 +756,9 @@ def main() -> int:
         wasm_out.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(WASM_SRC, wasm_out)
     urls = []
+    package_sizes = videos.stage(d["videos"], DIST)
     for path, text in pages:
+        text = text.replace("@@PACKAGE_SIZE@@", package_sizes.get(path, ""))
         if path == "/404":
             out = DIST / "404.html"
         else:
@@ -760,7 +767,7 @@ def main() -> int:
         out.parent.mkdir(parents=True, exist_ok=True)
         # Keep canonical public addresses, but resolve every local path from this page.
         base = "../" * len(out.parent.relative_to(DIST).parts) or "./"
-        text = re.sub(r'(\s(?:href|src|data-wasm-url)=")/(?!/)', lambda m: m[1] + base, text)
+        text = re.sub(r'(\s(?:href|src|poster|data-wasm-url)=")/(?!/)', lambda m: m[1] + base, text)
         out.write_text(text, encoding="utf-8", newline="\n")
     (DIST / "robots.txt").write_text(f"User-agent: *\nAllow: /\nSitemap: {ORIGIN}/sitemap.xml\n", encoding="utf-8", newline="\n")
     sm = "".join(f"<url><loc>{ORIGIN}{u}</loc><lastmod>{d['date']}</lastmod></url>" for u in urls)
