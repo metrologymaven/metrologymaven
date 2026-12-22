@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Shows a window while it is installed. For the test of unattended installs (spec node PLAT.DEPLOY.SILENT.WIN). -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="6d1c1b52-6f1e-4f0e-9a53-7c2e0a4b1101" Name="Metrology Maven test shows-window" Language="1033" Version="1.0.0" Manufacturer="Test" UpgradeCode="6d1c1b52-6f1e-4f0e-9a53-7c2e0a4b1102">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine"/>
+    <Media Id="1" Cabinet="files.cab" EmbedCab="yes"/>
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLDIR" Name="Metrology Maven test shows-window">
+          <Component Id="c1" Guid="6d1c1b52-6f1e-4f0e-9a53-7c2e0a4b1103" Win64="yes">
+            <File Id="f1" Name="program.txt" Source="window.cs" KeyPath="yes"/>
+          </Component>
+        </Directory>
+      </Directory>
+    </Directory>
+    <Feature Id="Main" Level="1">
+      <ComponentRef Id="c1"/>
+    </Feature>
+    <Binary Id="window" SourceFile="window.exe"/>
+    <CustomAction Id="ShowWindow" BinaryKey="window" ExeCommand="" Execute="immediate" Return="check"/>
+    <InstallExecuteSequence>
+      <Custom Action="ShowWindow" Before="InstallInitialize">NOT Installed</Custom>
+    </InstallExecuteSequence>
+  </Product>
+</Wix>

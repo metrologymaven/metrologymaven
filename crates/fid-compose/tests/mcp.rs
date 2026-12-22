@@ -467,7 +467,7 @@ fn main_and_an_agent_branch_do_not_mix() {
 }
 
 /// The catalog of the user holds the results of every project. An agent started for one project cannot
-/// read it, and its asking does not make the user's store.
+/// read it: for it there are no such commands (D-035). Its asking does not make the user's store.
 #[test]
 fn an_agent_does_not_see_the_results_of_other_projects() {
     let base = temp_dir("mcp-catalog");
@@ -480,7 +480,7 @@ fn an_agent_does_not_see_the_results_of_other_projects() {
         ("stats.register_catalog@1", obj(&[("project", s("root://projects/p"))])),
     ] {
         let e = send(&mut t, command, params);
-        assert_eq!((e.outcome, e.error.unwrap().code), (Outcome::Failed, ErrorCode::RootEscape), "{command}");
+        assert_eq!((e.outcome, e.error.unwrap().code), (Outcome::Failed, ErrorCode::NotFound), "{command}");
     }
     assert!(!settings.exists());
     assert_eq!(send(&mut t, "project.create_group@1", obj(&[("name", s("g"))])).outcome, Outcome::Committed);

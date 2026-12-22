@@ -490,3 +490,89 @@ fn an_invalid_setting_of_what_to_do_without_an_app_is_told() {
         assert!(!err.contains("alwayss") && !err.contains("view.other"), "{err}");
     }
 }
+
+/// LIFE AC-8 as a user meets it: a project that was written, read and closed is copied into an import
+/// folder and read there. Nothing in the folder changes, and nothing is written.
+#[test]
+fn a_used_project_opens_from_an_import_folder() {
+    let pc = Computer::new("import");
+    let (work, inbox) = (pc.base.join("work"), pc.base.join("in"));
+    pc.approve(&[("work", "export", &work), ("in", "import", &inbox)]);
+    let project = Some("root:work/p");
+    pc.done(None, &["project", "create-project", "--target", "root:work/p", "--label", "P"]);
+    pc.done(project, &["project", "create-part", "--label", "Bracket"]);
+    let (_, there) = pc.done(project, &["project", "list-elements"]);
+    assert!(work.join("p/project.db-wal").exists(), "the case of this test: a read left an empty log");
+    let copied = Command::new("cp").arg("-r").arg(work.join("p")).arg(&inbox).status().unwrap();
+    assert!(copied.success());
+    let files = || {
+        let listed = Command::new("sh")
+            .args(["-c", r#"cd "$0" && find . -type f -exec sha256sum {} + | sort -k2 && find . -type d | sort"#])
+            .arg(inbox.join("p"))
+            .output()
+            .unwrap();
+        String::from_utf8(listed.stdout).unwrap()
+    };
+    let before = files();
+    assert!(before.contains("project.db"));
+    let (_, opened) = pc.done(None, &["project", "open-project", "--source", "root:in/p"]);
+    let CValue::Obj(opened) = opened else { panic!("{opened:?}") };
+    assert_eq!(opened.get("read_only"), Some(&CValue::Bool(true)));
+    assert_eq!(pc.done(Some("root:in/p"), &["project", "list-elements"]).1, there);
+    pc.refused(Some("root:in/p"), &["project", "create-part", "--label", "No"]);
+    assert_eq!(files(), before);
+}
+
+/// A document in an approved folder, as people save one: `--params root:in/<name>.json`.
+#[test]
+fn a_params_document_is_read_from_an_approved_folder_only() {
+    let c = Computer::new("params-file");
+    c.approve(&[("work", "export", &c.base.join("work")), ("in", "import", &c.base.join("in"))]);
+    let put = |name: &str, bytes: &[u8]| std::fs::write(c.base.join(name), bytes).unwrap();
+    let create = ["project", "create-project", "--target", "root:work/p", "--params"];
+    let document = r#"{"label":"Gehäuse Ø 5"}"#;
+
+    // Nothing is made while a document is refused.
+    put("in/latin.json", b"{\"label\":\"Geh\xe4use\"}");
+    let units = |swap: bool| -> Vec<u8> {
+        let pair = |u: u16| if swap { u.to_be_bytes() } else { u.to_le_bytes() };
+        std::iter::once(0xfeff).chain(document.encode_utf16()).flat_map(pair).collect()
+    };
+    put("in/utf16.json", &units(false));
+    put("in/utf16be.json", &units(true));
+    put("in/params.txt", document.as_bytes());
+    put("work/params.json", document.as_bytes());
+    put("home/params.json", document.as_bytes());
+    std::os::unix::fs::symlink(c.base.join("home/params.json"), c.base.join("in/outside.json")).unwrap();
+    std::os::unix::fs::symlink(c.base.join("home"), c.base.join("in/folder")).unwrap();
+    let folder = "a .json file in an approved import folder";
+    for (file, why) in [
+        // `>` in Windows PowerShell 5.1 writes this.
+        ("root:in/utf16.json", "is UTF-16; save it as UTF-8"),
+        ("root:in/utf16be.json", "is UTF-16; save it as UTF-8"),
+        ("root:in/latin.json", "is not valid JSON"),
+        ("root:in/params.txt", folder),
+        ("root:in/none.json", folder),
+        // A folder for writing, one that nobody approved, and ways out of the approved one.
+        ("root:work/params.json", folder),
+        ("root:home/params.json", folder),
+        ("root:in/outside.json", folder),
+        ("root:in/folder/params.json", folder),
+        ("root:in/../home/params.json", ""),
+    ] {
+        let (_, message) = c.refused(None, &[&create[..], &[file]].concat());
+        assert!(message.contains(why), "{file}: {message}");
+        assert!(!message.contains(c.base.to_str().unwrap()), "{message}");
+        assert!(!c.base.join("work/p").exists(), "{file}");
+    }
+
+    // With the byte order mark that Notepad and `Set-Content -Encoding utf8` write; and umlauts arrive.
+    put("in/notepad.json", format!("\u{feff}{}\r\n", document).as_bytes());
+    c.done(None, &[&create[..], &["root:in/notepad.json"]].concat());
+    let projects = c.done(None, &["project", "list-projects"]).1;
+    assert_eq!(text(&items(&projects, "projects")[0], "label"), "Gehäuse Ø 5");
+    // A link that stays in the approved folder leads to an approved file.
+    put("in/plain.json", br#"{"label":"Teil"}"#);
+    std::os::unix::fs::symlink("plain.json", c.base.join("in/link.json")).unwrap();
+    c.done(Some("root:work/p"), &["project", "create-part", "--params", "root:in/link.json"]);
+}

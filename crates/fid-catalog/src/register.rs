@@ -9,10 +9,8 @@ use fid_io_reg::{Principal, RootHandle};
 use fid_project::{ObservationSource, Uuid};
 pub const REGISTER: &str = "stats.register_catalog@1";
 pub const UNREGISTER: &str = "stats.unregister_catalog@1";
-pub const COMMANDS: [(&str, &str, &str); 2] = [
-    (REGISTER, "fid stats register-catalog", "stats_register_catalog"),
-    (UNREGISTER, "fid stats unregister-catalog", "stats_unregister_catalog"),
-];
+pub const COMMANDS: [(&str, &str); 2] =
+    [(REGISTER, "fid stats register-catalog"), (UNREGISTER, "fid stats unregister-catalog")];
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     Registered { project: Uuid, handle: CatalogText },
@@ -77,6 +75,9 @@ impl Commands<'_> {
         Ok(())
     }
     pub fn register(&mut self, principal: Principal, handle: &str) -> Result<Registration, Error> {
+        // The file policy writes a handle `root:id/...`, and the catalog keeps `root://id/...`.
+        let kept = handle.strip_prefix("root:").filter(|rest| !rest.starts_with("//")).map(|r| format!("root://{r}"));
+        let handle = kept.as_deref().unwrap_or(handle);
         if handle.starts_with("root://") {
             let h = RootHandle::parse(handle).map_err(|_| Error::Forbidden)?;
             if h.rel.is_empty() {

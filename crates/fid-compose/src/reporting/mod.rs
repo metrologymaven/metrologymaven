@@ -13,6 +13,7 @@ mod refusals;
 mod run;
 mod scans;
 
+use crate::inspection::align::Poses;
 use crate::interop::{bad, fields, get, root_set, text, who, Fields, Reply, TreeSnapshot};
 use crate::ProjectParts;
 use data::Data;
@@ -102,6 +103,7 @@ struct Host {
     roots: Arc<Roots>,
     tree: Option<TreeSnapshot>,
     scan: Option<Arc<crate::scan::Host>>,
+    poses: Arc<Poses>,
     namespace: Uuid,
     project: Uuid,
     undo: Arc<dyn UndoSource>,
@@ -232,9 +234,9 @@ impl Host {
             Some(host) => {
                 let only = own.as_ref().map(|own| own.compared(view));
                 let remark = |scan: &Uuid| own.as_ref()?.remark(scan).map(str::to_owned);
-                scans::read(host, view, state.tree(), only.as_ref(), &remark, ctx.cancel())?
+                scans::read(host, &self.poses, view, ctx, state.tree(), only.as_ref(), &remark)?
             }
-            None => vec![],
+            None => scans::Comparisons::default(),
         };
         let of = match params.report.as_deref().map(Uuid::parse) {
             Some(Ok(id)) => {
@@ -437,12 +439,14 @@ fn register(
     parts: &ProjectParts,
     defs: Result<Vec<CommandDef>, DefError>,
 ) -> Result<(), BusError> {
+    let poses = Arc::new(Poses::of(parts));
     for def in defs.map_err(|e| BusError::Internal(InternalReason::InvariantViolated, Detail::new(&e.to_string())))? {
         let host = Host {
             def: def.clone(),
             roots: Arc::clone(&parts.free.roots),
             tree: parts.tree.clone(),
             scan: parts.scan.clone(),
+            poses: Arc::clone(&poses),
             namespace: parts.namespace,
             project: parts.project,
             undo: Arc::clone(&parts.undo),
