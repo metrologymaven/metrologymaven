@@ -1,0 +1,98 @@
+//! Registering one scan onto another (spec node `SCAN.CLOUD.REG.PAIR`).
+use super::*;
+use fid_scan_cloud::reg::global::filled;
+use fid_scan_cloud::reg::pair::{self, Dof, DofLocks, Metric};
+use fid_scan_cloud::{rigid_from_matrix4, Bitmask, ScanInput};
+
+pub const SPEC: Spec = Spec {
+    id: "cloud.register_pair",
+    title: "Register one scan onto another by best fit",
+    fields: &[
+        ("moving", "id"),
+        ("fixed", "id"),
+        ("transform?", "numbers"),
+        ("alignment?", "id"),
+        ("metric?", "point_to_plane|point_to_point"),
+        ("max_corr_distance?", "number"),
+        ("max_samples?", "integer"),
+        ("overlap_distance?", "number"),
+        ("max_iterations?", "integer"),
+        ("translation_tol?", "number"),
+        ("rotation_tol?", "number"),
+        ("dof_locks?", "string"),
+        ("accept_not_converged?", "boolean"),
+    ],
+};
+
+/// The locks of a list such as `tz,rx,ry`.
+fn locks(names: &str) -> Result<DofLocks> {
+    names.split(',').try_fold(DofLocks::NONE, |locks, name| {
+        Dof::ALL.into_iter().find(|d| d.name() == name).map(|d| locks.with(d)).ok_or_else(bad)
+    })
+}
+
+pub(super) fn run(p: &Project, a: &Args) -> Result<Pending> {
+    let ids = [a.id("moving")?, a.id("fixed")?];
+    if ids[0] == ids[1] || (a.has("transform") && a.has("alignment")) {
+        return Err(bad());
+    }
+    let [moving, fixed] = [p.cloud(ids[0])?, p.cloud(ids[1])?];
+    let mut inputs = ids.to_vec();
+    let mut opts = pair::Params::default();
+    if a.has("transform") {
+        let m: [f64; 16] = a.numbers("transform")?.try_into().map_err(|_| bad())?;
+        let rows = std::array::from_fn(|r| std::array::from_fn(|c| m[4 * r + c]));
+        opts.start = Some(rigid_from_matrix4(&rows).map_err(|e| Error::with(e.code(), e.to_string()))?);
+    } else if a.has("alignment") {
+        let key = a.id("alignment")?;
+        let Some(Element::Alignment { from, to, pose }) = p.elements.get(&key) else { return Err(bad()) };
+        if (*from, *to) != (moving.data.frame(), fixed.data.frame()) {
+            return Err(Error::new("geo.frame.mismatch"));
+        }
+        inputs.push(key);
+        opts.start = Some(*pose);
+    }
+    if a.string("metric") == Ok("point_to_point") {
+        opts.metric = Metric::PointToPoint;
+    }
+    if a.has("dof_locks") {
+        opts.locks = locks(a.string("dof_locks")?)?;
+    }
+    opts.max_corr_distance = a.num("max_corr_distance").ok();
+    opts.overlap_distance = a.num("overlap_distance").ok();
+    opts.max_samples = a.int("max_samples").unwrap_or(opts.max_samples);
+    opts.stop.max_iterations = a.int("max_iterations").unwrap_or(opts.stop.max_iterations);
+    opts.stop.translation_tol = a.num("translation_tol").unwrap_or(opts.stop.translation_tol);
+    opts.stop.rotation_tol = a.num("rotation_tol").unwrap_or(opts.stop.rotation_tol);
+    opts.accept_not_converged = a.flag("accept_not_converged");
+
+    // Partial normals: a dense copy and the mask of the valid ones.
+    let dense = |c: &Cloud| -> Result<Option<(PointCloud, Bitmask)>> {
+        let Some(n) = &c.sparse else { return Ok(None) };
+        Ok(Some((filled(&c.data, n).map_err(|_| bad())?, n.valid.clone())))
+    };
+    let (moving_dense, fixed_dense) = (dense(moving)?, dense(fixed)?);
+    let all = |c: &Cloud| Bitmask::filled(c.data.len(), true).map_err(|e| Error::new(e.code()));
+    let masks = [all(moving)?, all(fixed)?];
+    let m = match &moving_dense {
+        Some((cloud, valid)) => ScanInput { cloud, valid },
+        None => ScanInput { cloud: &moving.data, valid: &masks[0] },
+    };
+    let f = match &fixed_dense {
+        Some((cloud, valid)) => ScanInput { cloud, valid },
+        None => ScanInput { cloud: &fixed.data, valid: &masks[1] },
+    };
+    let out = pair::register_pair(&m, &f, Some([&moving.data, &fixed.data]), &opts)
+        .map_err(|e| Error::with(e.code(), e.to_string()))?;
+    let registration = fid_canon::parse_with_limits(out.report.canonical_json(), 64 << 20, 16).map_err(|_| bad())?;
+    let report = obj([
+        ("condition_number", out.condition_number.map_or(CValue::Null, CValue::Num)),
+        ("group_id", text(&out.report.group_id_string())),
+        ("max_corr_distance", CValue::Num(out.max_corr_distance)),
+        ("overlap_distance", CValue::Num(out.overlap_distance)),
+        ("registration", registration),
+        ("warnings", CValue::Arr(out.warnings.iter().map(|w| text(w)).collect())),
+    ]);
+    let outputs = out.version.map(|v| cloud::registered(moving, v)).transpose()?.into_iter().collect();
+    Ok(Pending { inputs, outputs, report })
+}

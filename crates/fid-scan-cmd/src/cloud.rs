@@ -197,19 +197,7 @@ fn register(p: &Project, a: &Args) -> Result<Pending> {
     let report = fid_canon::parse_with_limits(result.report.canonical_json(), 64 << 20, 16).map_err(|_| bad())?;
     let mut outputs = Vec::with_capacity(clouds.len());
     for (source, version) in clouds.iter().zip(result.versions) {
-        let (data, input_digest, marker) = version.into_parts();
-        let mut cloud = Cloud::new(data);
-        if let Some(n) = &source.sparse {
-            let transform = fid_geo_frame::Transform::Rigid(marker.pose());
-            let transformed = n
-                .vectors
-                .iter()
-                .map(|v| v.as_ref().map(|n| transform.apply_dir(n).map_err(|_| bad())).transpose())
-                .collect::<Result<Vec<_>>>()?;
-            cloud.sparse = Some(Normals::from_vectors(&cloud.data, transformed)?.into());
-        }
-        cloud.registration = Some(Registration { input_digest, source_digest: source.digest(), marker });
-        outputs.push(Element::Cloud(Box::new(cloud)));
+        outputs.push(registered(source, version)?);
     }
     Ok(Pending {
         inputs: ids,
@@ -220,6 +208,22 @@ fn register(p: &Project, a: &Args) -> Result<Pending> {
             ("gauge", text(a.string("gauge").unwrap_or("fixed_scan"))),
         ]),
     })
+}
+/// The new version of `source` with its partial normals turned along.
+pub(super) fn registered(source: &Cloud, version: fid_scan_cloud::NewCloudVersion) -> Result<Element> {
+    let (data, input_digest, marker) = version.into_parts();
+    let mut cloud = Cloud::new(data);
+    if let Some(n) = &source.sparse {
+        let transform = fid_geo_frame::Transform::Rigid(marker.pose());
+        let transformed = n
+            .vectors
+            .iter()
+            .map(|v| v.as_ref().map(|n| transform.apply_dir(n).map_err(|_| bad())).transpose())
+            .collect::<Result<Vec<_>>>()?;
+        cloud.sparse = Some(Normals::from_vectors(&cloud.data, transformed)?.into());
+    }
+    cloud.registration = Some(Registration { input_digest, source_digest: source.digest(), marker });
+    Ok(Element::Cloud(Box::new(cloud)))
 }
 fn count(v: u64) -> CValue {
     CValue::Num(v as f64)

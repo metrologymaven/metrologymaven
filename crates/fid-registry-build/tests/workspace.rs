@@ -84,6 +84,7 @@ fn geo_frame_alone_still_refuses_the_job_kinds() {
         unknown("compare.surface_actual", "/params_schema/properties/min_valid_normal_fraction/x-quantity"),
         unknown("cloud.estimate_normals", "/params_schema/properties/rank_threshold/x-quantity"),
         unknown("cloud.register_global", "/params_schema/properties/min_overlap/x-quantity"),
+        unknown("cloud.register_pair", "/params_schema/properties/transform/items/x-quantity"),
         unknown("cloud.remove_outliers", "/params_schema/properties/multiplier/x-quantity"),
         unknown("cloud.subsample_random", "/params_schema/properties/fraction/x-quantity"),
         unknown("mesh.clip_box", "/params_schema/properties/transform/items/x-quantity"),

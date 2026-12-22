@@ -189,6 +189,17 @@ pub fn register_global(scans: &[ScanInput<'_>], p: &Params) -> Result<Registered
     solve(scans, scans, p)
 }
 
+/// `c` with the partial channel `n` as dense normals. Invalid slots are filled only to satisfy the
+/// dense representation: graph construction and ICP index exactly the set bits of `n.valid`.
+pub fn filled(
+    c: &fid_geo_types::PointCloud,
+    n: &crate::process::normals::Normals,
+) -> std::result::Result<fid_geo_types::PointCloud, fid_geo_types::GeoTypeError> {
+    let mut attrs = c.attributes().clone();
+    attrs.normal = Some(std::array::from_fn(|k| n.vectors.iter().map(|v| v.unwrap_or([0., 0., 1.])[k]).collect()));
+    fid_geo_types::PointCloud::new(c.frame(), c.buffer().clone(), attrs)
+}
+
 /// Valid normals may live beside a measured cloud. Only marked targets are
 /// used by the overlap graph and ICP. The report and registered versions refer
 /// to the original measured clouds, never the dense scratch representation.
@@ -214,13 +225,7 @@ pub fn register_partial(
         {
             return Err(Error::Invalid);
         }
-        // Fill invalid slots only to satisfy the dense channel representation.
-        // Both graph construction and ICP index exactly the set bits.
-        let mut attrs = c.attributes().clone();
-        attrs.normal = Some(std::array::from_fn(|k| n.vectors.iter().map(|v| v.unwrap_or([0., 0., 1.])[k]).collect()));
-        scratch.push(Some(
-            fid_geo_types::PointCloud::new(c.frame(), c.buffer().clone(), attrs).map_err(|_| Error::Invalid)?,
-        ));
+        scratch.push(Some(filled(c, n).map_err(|_| Error::Invalid)?));
     }
     let targets = scans
         .iter()

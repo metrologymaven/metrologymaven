@@ -25,8 +25,8 @@ pub use bestfit::{
 };
 
 pub use corr::{
-    correspond, CadReference, CorrError, CorrNote, CorrOptions, CorrOutput, CorrSummary, NoteKind, PointError,
-    Reference, MAX_DISTANCE_FLOOR_M,
+    correspond, CadReference, CorrError, CorrNote, CorrOptions, CorrOutput, CorrSummary, NoteKind, OrientedFoot,
+    OrientedReference, PointError, Reference, MAX_DISTANCE_FLOOR_M,
 };
 
 pub use metric::{

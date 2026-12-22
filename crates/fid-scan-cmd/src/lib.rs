@@ -9,6 +9,7 @@ pub use compare::SURFACE_BIN;
 mod group;
 mod label;
 mod mesh;
+mod pair;
 mod poly;
 mod recompute;
 mod record;
@@ -69,7 +70,7 @@ fn specs() -> impl Iterator<Item = &'static Spec> {
         .chain(decim::SPECS)
         .chain(repair::SPECS)
         .chain(group::SPECS)
-        .chain([&scans::SPEC])
+        .chain([&scans::SPEC, &pair::SPEC])
 }
 pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
     specs().map(Spec::definition).collect()
@@ -292,6 +293,8 @@ impl Project {
             group::run(self, spec.id, a)
         } else if spec.id == scans::SPEC.id {
             scans::run(self, a)
+        } else if spec.id == pair::SPEC.id {
+            pair::run(self, a)
         } else if spec.id.starts_with("mesh.") {
             mesh::run(self, spec.id, a)
         } else {
@@ -300,7 +303,11 @@ impl Project {
     }
     fn publish(&mut self, spec: &Spec, params: CValue, pending: Pending) -> Result<CValue> {
         if pending.outputs.is_empty() {
-            return Ok(pending.report);
+            // A read returns its answer; a write that made nothing says so.
+            if spec.reads() {
+                return Ok(pending.report);
+            }
+            return Ok(obj([("outputs", CValue::Arr(Vec::new())), ("report", pending.report)]));
         }
         let inputs = pending
             .inputs

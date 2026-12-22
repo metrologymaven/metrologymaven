@@ -78,6 +78,11 @@ Registers one moving scan to one fixed scan by calling ALN's best-fit loop with 
 ## Open questions
 
 - If ALN later offers a general data-to-data alignment command, this command may become a thin wrapper over it (parent question).
+- As built: the command exists (`fid-scan-cloud` `reg::pair`, `fid-scan-cmd` `pair.rs`, tests `tests/pair.rs`) but the leaf is not flagged built because REQ-006, and with it AC-1, cannot hold on `three_scans_known` with 10 µm noise: its surface is quadratic and shallow, so a shift along it is made up for by a tilt. The least-squares covariance of the 121 shared points at that noise puts the standard deviation of the in-plane position above 0.3 m. Without noise the pose comes back within 1e-9 m and rad from a start 2 mm and 2 degrees off. On a synthetic part with bumps, 10 µm noise and that start, a 3 mm run followed by one with the default limit leaves no point more than 5 µm off. The fixture needs a surface that fixes all six motions.
+- As built: AC-2 asks for an overlap near 0.35; scans 1 and 0 of the fixture share 121 of 187 points (0.65).
+- As built: ALN does not warn about that fixture: the condition number is 1.3e6 and its unverified default threshold is 1e8. The command therefore always reports `condition_number` (14 for the bumpy part) beside the `warnings`.
+- As built: ALN could only align to a mesh or CAD faces. `Reference::Oriented` with the trait `OrientedReference` was added to `fid-align-solve` for the cloud target.
+- As built: the start pose is `transform` (16 numbers by row) or `alignment`; the stop criteria offered are `max_iterations`, `translation_tol` and `rotation_tol`. The default correspondence limit is the overlap distance. A larger limit lets points outside the overlap pull on the edge of the fixed scan, so its result should be registered once more with the default. Both scans need normals, for the overlap in both directions.
 
 ## Children
 

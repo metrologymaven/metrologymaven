@@ -294,7 +294,7 @@ impl Projection<'_> {
     // A stage switch must not silently substitute a different set of points
     // during replay. Persist the digest of the slot resolved at call time.
     fn bindings(&self, view: &dyn StateView, params: &V) -> Result<V, HandlerError> {
-        let mut candidates: Vec<&V> = ["cloud", "element", "actual", "reference", "source"]
+        let mut candidates: Vec<&V> = ["cloud", "element", "actual", "reference", "source", "moving", "fixed"]
             .iter()
             .filter_map(|key| member(params, key))
             .collect();
@@ -339,10 +339,11 @@ impl Projection<'_> {
     // Share the approved geometry importer's immutable base. Materialize
     // only assets referred to by the call or the replayed operation.
     fn imported(&mut self, params: &V) -> Result<(), HandlerError> {
-        let mut candidates: Vec<&V> = ["cloud", "element", "actual", "reference", "nominal", "mesh", "source"]
-            .iter()
-            .filter_map(|key| member(params, key))
-            .collect();
+        let mut candidates: Vec<&V> =
+            ["cloud", "element", "actual", "reference", "nominal", "mesh", "source", "moving", "fixed"]
+                .iter()
+                .filter_map(|key| member(params, key))
+                .collect();
         for key in ["scans", "clouds", "meshes"] {
             if let Some(V::Arr(ids)) = member(params, key) {
                 candidates.extend(ids);
