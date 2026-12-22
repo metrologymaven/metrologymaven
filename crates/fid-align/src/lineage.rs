@@ -3,17 +3,23 @@
 //! A release has to know every alignment behind a result, also when a link to it is gone: the alignment was
 //! deleted, it was changed, or the frame that locks were named in does not exist any more. So the project
 //! keeps, for every content an alignment ever had, whether a person stands behind it, whether its fit was
-//! finished, and which contents went into it. Contents are never removed.
+//! finished, and which contents went into it. Contents are never removed. A named frame has contents as well.
 
 use crate::{
-    adopt::Blocker, library::AlignmentDefinition, rps_run::Actor, workspace::Workspace, AlignmentStatus, PrincipalKind,
-    ProvenanceState,
+    adopt::Blocker,
+    element::{id_value, obj},
+    library::AlignmentDefinition,
+    rps_run::Actor,
+    runs::value_digest,
+    workspace::{missing, text, Workspace, R},
+    AlignmentStatus, PrincipalKind, ProvenanceState,
 };
+use fid_canon::CValue as V;
 use fid_types::Digest;
 use fid_uuid::Uuid;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// An alignment with one of the contents it had.
+/// An alignment or a named frame with one of the contents it had.
 pub(crate) type Version = (Uuid, Digest);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -36,6 +42,8 @@ pub(crate) struct Lineage {
     contents: BTreeMap<Version, Content>,
     /// What went into a frame or a result when it was made or moved.
     taken: BTreeMap<Uuid, BTreeSet<Version>>,
+    /// The content that a named frame has now.
+    frames: BTreeMap<Uuid, Version>,
     /// The definition that an alignment was recalled from.
     recalled: BTreeMap<Uuid, Version>,
 }
@@ -104,7 +112,47 @@ impl Lineage {
 
 impl Workspace {
     fn version(&self, key: Uuid) -> Option<Version> {
-        self.model.get(&key).map(|a| (key, a.digest()))
+        self.model.get(&key).map(|a| (key, a.digest())).or_else(|| self.lineage.frames.get(&key).copied())
+    }
+
+    /// The content of the frame `key`: what the place it was given, and what has moved it since, are in.
+    pub fn frame_digest(&self, key: Uuid) -> Option<Digest> {
+        self.lineage.frames.get(&key).map(|v| v.1)
+    }
+
+    /// The frame `key` was made with the content `made` by `actor`, from what `behind` says.
+    pub(crate) fn frame_made(&mut self, key: Uuid, made: Digest, actor: Option<&Actor<'_>>, behind: BTreeSet<Version>) {
+        let accepted = actor.is_some_and(|a| a.kind == PrincipalKind::Human);
+        self.lineage.put((key, made), Content { accepted, behind, ..Content::default() });
+        self.lineage.frames.insert(key, (key, made));
+    }
+
+    /// A deletion moved the frame `key`, by which `more` went into its place. What was adopted before stays so.
+    pub(crate) fn frame_moved(&mut self, key: Uuid, more: BTreeSet<Version>) -> R<()> {
+        let before = *self.lineage.frames.get(&key).ok_or_else(missing)?;
+        let one = |v: &Version| V::Arr(vec![id_value(&v.0), text(v.1.as_str())]);
+        let now = value_digest(&obj([("from", one(&before)), ("with", V::Arr(more.iter().map(one).collect()))]))?;
+        let accepted = self.lineage.contents.get(&before).is_some_and(|c| c.accepted);
+        let behind = more.into_iter().filter(|v| *v != before).chain([before]).collect();
+        self.lineage.put((key, now), Content { accepted, behind, ..Content::default() });
+        self.lineage.frames.insert(key, (key, now));
+        Ok(())
+    }
+
+    pub(crate) fn frame_gone(&mut self, key: Uuid) {
+        self.lineage.frames.remove(&key);
+    }
+
+    /// Whether a person made or adopted the content that the frame `key` has.
+    pub(crate) fn frame_accepted(&self, key: Uuid) -> bool {
+        let content = self.version(key).and_then(|v| self.lineage.contents.get(&v));
+        content.is_some_and(|c| c.accepted)
+    }
+
+    /// What went into the result `key`. For a frame its content says that, and who has adopted it.
+    fn results_took(&self, key: Uuid) -> impl Iterator<Item = &Version> {
+        let frame = self.lineage.frames.contains_key(&key);
+        self.lineage.taken.get(&key).filter(|_| !frame).into_iter().flatten()
     }
 
     /// The contents that make the place of `key` now, of all its parents too.
@@ -115,7 +163,7 @@ impl Workspace {
                 continue;
             }
             out.extend(self.version(k));
-            out.extend(self.lineage.taken.get(&k).into_iter().flatten());
+            out.extend(self.results_took(k));
             if let Some(a) = self.model.get(&k) {
                 next.extend(a.parent().map(|p| p.id));
             } else if self.frame(k).is_some() {
@@ -192,7 +240,7 @@ impl Workspace {
         while let Some(k) = next.pop() {
             if seen.insert(k) {
                 from.extend(self.version(k));
-                from.extend(self.lineage.taken.get(&k).into_iter().flatten());
+                from.extend(self.results_took(k));
                 next.extend(self.edges.inputs_of(&k).into_iter().flatten());
             }
         }

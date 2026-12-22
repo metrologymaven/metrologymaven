@@ -42,7 +42,7 @@ pub struct Custody {
     pub lapsed: Option<Adoption>,
 }
 
-/// An alignment that stands in the way of a release (REQ-003). It can be one that is deleted, or a content
+/// An alignment or a named frame that stands in the way of a release (REQ-003). It can be one that is deleted, or a content
 /// that the alignment no longer has.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Blocker {
@@ -115,12 +115,15 @@ impl Workspace {
         let key = id(field(p, "alignment")?)?;
         let expected = Digest::parse(string(field(p, "expected_digest")?)?)
             .map_err(|_| EditError::with("invalid_params", text("expected_digest")))?;
-        let a = self.model.get(&key).ok_or_else(missing)?;
-        if a.digest() != expected {
-            return Err(EditError::with("digest_mismatch", text(a.digest().as_str())));
+        let a = self.model.get(&key);
+        let now = a.map(Alignment::digest).or_else(|| self.frame_digest(key)).ok_or_else(missing)?;
+        if now != expected {
+            return Err(EditError::with("digest_mismatch", text(now.as_str())));
         }
         let mut stage = self.clone();
-        stage.set_state(key, None, ProvenanceState::Adopted)?;
+        if a.is_some() {
+            stage.set_state(key, None, ProvenanceState::Adopted)?;
+        }
         let custody = stage.custody.entry(key).or_default();
         custody.lapsed = None;
         custody.adopted = Some(Adoption { by: actor.principal.into(), at: at.into(), digest: expected });
@@ -147,7 +150,7 @@ impl Workspace {
         };
         let V::Obj(p) = params else { return Err(invalid()) };
         let (key, digest) = (id(field(p, "alignment")?)?, string(field(p, "expected_digest")?)?);
-        if self.model.get(&key).is_some() {
+        if self.model.get(&key).is_some() || self.frame(key).is_some() {
             let digest = Digest::parse(digest).map_err(|_| invalid())?;
             let given = Adoption { by: actor.principal.into(), at: at.into(), digest };
             self.custody.entry(key).or_default().lapsed = Some(given);
@@ -215,17 +218,39 @@ impl Workspace {
         Ok(self.blockers(key).into_values().collect())
     }
 
-    /// What a read shows of the provenance of `key`.
+    /// Whether a frame that nobody stands behind has a part in the place of the frame `key`.
+    pub fn frame_unadopted(&self, key: Uuid) -> bool {
+        self.behind(key).into_iter().any(|k| self.frame(k).is_some() && !self.frame_accepted(k))
+    }
+
+    /// What a read shows of the provenance of `key`, an alignment or a frame.
     pub(crate) fn shown_custody(&self, key: Uuid) -> V {
-        let Some(a) = self.model.get(&key) else { return V::Null };
-        let from = a.provenance();
-        let mut out: Fields = [
-            ("state".to_string(), text(if self.is_proposed(a) { "proposed" } else { from.state().as_str() })),
-            ("principal".into(), text(from.principal())),
-            ("kind".into(), text(from.kind().as_str())),
-        ]
-        .into();
-        if let Some(c) = self.custody.get(&key) {
+        let mut custody = self.custody.get(&key).cloned().unwrap_or_default();
+        let (state, by) = if let Some(a) = self.model.get(&key) {
+            let from = a.provenance();
+            let state = if self.is_proposed(a) { "proposed" } else { from.state().as_str() };
+            (state, Some((from.principal().to_string(), from.kind())))
+        } else if let Some(f) = self.frame(key) {
+            // An adoption was for the content that the frame had then.
+            let now = self.frame_digest(key);
+            custody.adopted = custody.adopted.filter(|x| Some(x.digest) == now);
+            let state = match &f.creator {
+                _ if custody.adopted.is_some() => "adopted",
+                Some((_, PrincipalKind::Human)) => "human",
+                _ if self.frame_accepted(key) => "adopted",
+                Some(_) => "proposed",
+                None => "not_known",
+            };
+            (state, f.creator.clone())
+        } else {
+            return V::Null;
+        };
+        let mut out = Fields::from([("state".to_string(), text(state))]);
+        if let Some((principal, kind)) = by {
+            out.extend([("principal".into(), text(&principal)), ("kind".into(), text(kind.as_str()))]);
+        }
+        {
+            let c = &custody;
             out.extend(c.session.map(|n| ("session".to_string(), text(&n.to_string()))));
             if let Some(x) = &c.lapsed {
                 let given = [("by", text(&x.by)), ("at", text(&x.at)), ("digest", text(x.digest.as_str()))];

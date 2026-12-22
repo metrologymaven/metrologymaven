@@ -7,7 +7,7 @@ use crate::{
     hier::{check_parent_link as check_parent, compose_to_root, mirror_frame_id, AlignmentHierarchy},
     lineage::Lineage,
     rps_run::Actor,
-    Alignment, AlignmentModel, AlignmentStatus, ElementRef, ResidualStore, Transform,
+    Alignment, AlignmentModel, AlignmentStatus, ElementRef, PrincipalKind, ResidualStore, Transform,
 };
 use fid_canon::{to_canonical_bytes, CValue as V};
 use fid_dep::{EdgeIndex, EdgesSet, ElementState, ElementStates};
@@ -113,6 +113,8 @@ pub struct NamedFrame {
     pub source: Option<ElementRef>,
     /// What was doubtful about the alignments behind it when the last of them was deleted.
     pub doubt: Doubt,
+    /// Who made it, as the journal says. `None` in projects of earlier versions, which did not record it.
+    pub creator: Option<(String, PrincipalKind)>,
 }
 /// Why the place of a frame must not be used, or only as a rough one.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -184,7 +186,7 @@ impl Workspace {
         self.groups.get(&key)
     }
     /// A frame with all frames and alignments above it and the alignments they were taken from.
-    fn behind(&self, key: Uuid) -> BTreeSet<Uuid> {
+    pub(crate) fn behind(&self, key: Uuid) -> BTreeSet<Uuid> {
         let (mut next, mut seen) = (vec![key], BTreeSet::new());
         while let Some(k) = next.pop() {
             if !seen.insert(k) || self.model.get(&k).is_some() {
@@ -295,7 +297,7 @@ impl Workspace {
             }
         }
         let result = match command {
-            "align.create_frame@1" => stage.create_frame(entity.ok_or_else(invalid)?, p)?,
+            "align.create_frame@1" => stage.create_frame(entity.ok_or_else(invalid)?, p, actor)?,
             "align.create_group@1" | "align.edit_group@1" => stage.modify_group(entity, p)?,
             DELETE => stage.delete(p, actor, outdated)?,
             crate::SET_PARENT => stage.set_parent(params, actor)?,
@@ -364,7 +366,7 @@ impl Workspace {
         inputs.extend(add);
         self.set_edges(key, inputs)
     }
-    fn create_frame(&mut self, key: Uuid, p: &Fields) -> R<V> {
+    fn create_frame(&mut self, key: Uuid, p: &Fields, actor: Option<&Actor<'_>>) -> R<V> {
         let name = string(field(p, "name")?)?;
         let mut tree = self.tree()?;
         if tree.find_by_name(name).is_some() {
@@ -428,19 +430,27 @@ impl Workspace {
         tree.insert(f.clone()).map_err(|_| EditError::new("invalid_frame"))?;
         // A snapshot has what the source was then, whatever becomes of that. Its transform is relative to the
         // owner, so that it has what that was then as well.
+        let mut behind = BTreeSet::new();
         for k in source.iter().map(|s| s.id).chain(owner.filter(|_| source.is_some())) {
-            let from = self.contents_of(k);
-            self.lineage.take(key, from);
+            behind.extend(self.contents_of(k));
         }
+        self.lineage.take(key, behind.iter().copied());
         self.set_edges(key, owner)?;
-        self.frames.insert(key, NamedFrame { frame: f, source, doubt: Doubt::default() });
-        Ok(obj([
+        let creator = actor.map(|a| (a.principal.to_string(), a.kind));
+        if let Some(a) = actor {
+            self.custody.insert(key, Custody { session: a.session, ..Default::default() });
+        }
+        self.frames.insert(key, NamedFrame { frame: f, source, doubt: Doubt::default(), creator });
+        let made = obj([
             ("id", id_value(&key)),
             ("transform", transform_value(&local)),
             ("conversions", V::Arr(conversions)),
             ("source", source.as_ref().map_or(V::Null, ElementRef::to_value)),
             ("source_changed", V::Bool(false)),
-        ]))
+        ]);
+        let content = obj([("made", made.clone()), ("owner", owner.as_ref().map_or(V::Null, id_value))]);
+        self.frame_made(key, crate::runs::value_digest(&content)?, actor, behind);
+        Ok(made)
     }
 
     pub(crate) fn invalidate(&mut self, key: Uuid) -> R<()> {
@@ -595,7 +605,8 @@ impl Workspace {
                     }
                     if self.frames.get(&d).is_some_and(|v| v.source.is_some()) {
                         let from = self.contents_of(d);
-                        self.lineage.take(d, from);
+                        self.lineage.take(d, from.iter().copied());
+                        self.frame_moved(d, from)?;
                         let tree = self.tree()?;
                         let world = tree.resolve(mirror_frame_id(d), tree.world()).map_err(graph)?;
                         let frame = &mut self.frames.get_mut(&d).ok_or_else(missing)?.frame;
@@ -636,6 +647,7 @@ impl Workspace {
                     f.frame.to_parent = a.transform().compose(&f.frame.to_parent).map_err(graph)?;
                     f.frame.parent = Some(parent.map_or(FrameId::WORLD, |v| mirror_frame_id(v.id)));
                     self.lineage.take(d, [(key, a.digest())]);
+                    self.frame_moved(d, BTreeSet::from([(key, a.digest())]))?;
                     moved.insert(d);
                 } else {
                     self.states.insert(d, ElementState::Outdated);
@@ -669,7 +681,10 @@ impl Workspace {
         self.states = kept;
         for &d in deleted.iter().filter(|&&x| x != key).chain(std::iter::once(&key)) {
             self.edges.remove_leaf(&d).map_err(graph)?;
-            self.frames.remove(&d);
+            if self.frames.remove(&d).is_some() {
+                self.frame_gone(d);
+                self.custody.remove(&d);
+            }
             if let Some(x) = self.model.get(&d) {
                 let report = x.report().id;
                 self.model.remove(&d);

@@ -155,7 +155,7 @@ fn a_deletion_adopts_nothing() {
     matrix(&mut w, 4, Some(3), PERSON);
     let frame = |w: &mut Workspace, n: u8, source: u8| {
         let p = format!(r#"{{"name":"f{n}","mode":"from_alignment","source":"{}"}}"#, key(source));
-        w.execute("align.create_frame@1", Some(key(n)), &json(&p)).unwrap();
+        w.execute_by("align.create_frame@1", Some(key(n)), &json(&p), Some(&PERSON), &BTreeSet::new()).unwrap();
     };
     frame(&mut w, 0x20, 3);
     frame(&mut w, 0x21, 2);
@@ -199,7 +199,7 @@ fn on_mcp_the_adoption_is_a_request() {
 fn everything_behind_a_result_counts() {
     let mut w = chain();
     let p = format!(r#"{{"name":"axes","mode":"from_alignment","source":"{}"}}"#, key(3));
-    w.execute("align.create_frame@1", Some(key(0x20)), &json(&p)).unwrap();
+    w.execute_by("align.create_frame@1", Some(key(0x20)), &json(&p), Some(&PERSON), &BTreeSet::new()).unwrap();
     let pair = |a: [i32; 3]| format!(r#"{{"measured":{a:?},"reference":{a:?}}}"#);
     let pairs = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]].map(pair).join(",");
     let run = format!(r#"{{"pairs":[{pairs}],"dof_locks":["rz"],"lock_frame":"axes"}}"#);
@@ -226,7 +226,11 @@ fn everything_behind_a_result_counts() {
 }
 
 fn frame(w: &mut Workspace, n: u8, how: &str) {
-    w.execute("align.create_frame@1", Some(key(n)), &json(&format!(r#"{{"name":"f{n}",{how}}}"#))).unwrap();
+    frame_by(w, n, how, Some(&PERSON));
+}
+fn frame_by(w: &mut Workspace, n: u8, how: &str, by: Option<&Actor<'_>>) {
+    let p = json(&format!(r#"{{"name":"f{n}",{how}}}"#));
+    w.execute_by("align.create_frame@1", Some(key(n)), &p, by, &BTreeSet::new()).unwrap();
 }
 fn snapshot(w: &mut Workspace, n: u8, source: u8) {
     frame(w, n, &format!(r#""mode":"from_alignment","source":"{}""#, key(source)));
@@ -571,4 +575,67 @@ fn an_adoption_of_another_content_is_not_given() {
     let forged = text.replace(r#""kind":"human""#, r#""kind":"agent""#);
     assert_ne!(forged, text);
     assert_eq!(chain().replay(forged.as_bytes()).unwrap_err().code, "adopter_not_human");
+}
+
+/// A frame counts like an alignment: an agent's blocks what was made with it until a person adopts it.
+#[test]
+fn a_frame_has_a_maker() {
+    let nested = |of: u8| format!(r#""mode":"nested","parent_alignment":"{}","translate":[1,0,0]"#, key(of));
+    let row = |w: &Workspace| {
+        let V::Obj(o) = w.list_frames(&json("{}")).unwrap() else { panic!() };
+        let V::Arr(rows) = &o["frames"] else { panic!() };
+        let V::Obj(row) = rows[0].clone() else { panic!() };
+        let V::Obj(custody) = row["custody"].clone() else { panic!() };
+        let warned = row["warnings"] == V::Arr(vec![V::Str("frame_not_adopted".into())]);
+        (custody["state"].clone(), warned, row["digest"].clone())
+    };
+    let adopted = |w: &mut Workspace| {
+        let V::Str(digest) = row(w).2 else { panic!() };
+        let p = json(&format!(r#"{{"alignment":"{}","expected_digest":"{digest}"}}"#, key(0x20)));
+        w.adopt(&p, &PERSON, AT).unwrap();
+    };
+    let is = |state: &str, warned: bool| (V::Str(state.into()), warned);
+    let shown = |w: &Workspace| (row(w).0, row(w).1);
+
+    let mut w = chain();
+    frame_by(&mut w, 0x20, &nested(1), Some(&AGENT));
+    locked(&mut w, 5, "f32");
+    w.add_result(key(0x31), key(0x20)).unwrap();
+    assert_eq!(shown(&w), is("proposed", true));
+    for k in [0x20, 5, 0x31] {
+        assert_eq!(blocks(&w, k), [key(0x20)], "{k:x}");
+    }
+    let event = String::from_utf8(w.journal().last().unwrap().clone()).unwrap();
+    assert!(event.contains(r#""lock_frame_adopted":false"#), "the run says so");
+    adopted(&mut w);
+    assert_eq!(shown(&w), is("adopted", false));
+    for k in [0x20, 5, 0x31] {
+        assert_eq!(blocks(&w, k), [], "{k:x}");
+    }
+    // Moved out of a parent that a person made, it is still what the person adopted. Out of a proposal, not.
+    let mut w = chain();
+    frame_by(&mut w, 0x20, &nested(1), Some(&AGENT));
+    adopted(&mut w);
+    delete(&mut w, 1, "re_parent", Some(&AGENT));
+    assert_eq!((shown(&w), blocks(&w, 0x20)), (is("adopted", false), vec![]));
+    replays(&w);
+
+    // A person's frame below a proposal is a person's; the proposal blocks. Deleted, it still does.
+    let mut w = chain();
+    frame_by(&mut w, 0x20, &nested(3), Some(&PERSON));
+    assert_eq!((shown(&w), blocks(&w, 0x20)), (is("human", false), vec![key(3)]));
+    delete(&mut w, 3, "re_parent", Some(&PERSON));
+    assert_eq!((shown(&w), blocks(&w, 0x20)), (is("human", false), vec![key(3)]));
+    // The person can take over the place it has now.
+    adopted(&mut w);
+    assert_eq!((shown(&w), blocks(&w, 0x20)), (is("adopted", false), vec![]));
+    replays(&w);
+
+    // An earlier version did not record who made a frame.
+    let mut w = chain();
+    frame_by(&mut w, 0x20, &nested(1), None);
+    locked(&mut w, 5, "f32");
+    assert_eq!((shown(&w), blocks(&w, 5)), (is("not_known", true), vec![key(0x20)]));
+    let event = String::from_utf8(w.journal().last().unwrap().clone()).unwrap();
+    assert!(!event.contains("lock_frame_adopted"), "an old run replays as it is");
 }

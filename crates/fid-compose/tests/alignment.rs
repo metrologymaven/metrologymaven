@@ -860,7 +860,7 @@ fn a_comparison_is_made_in_the_active_alignment() {
         let argv = ["align", "create-frame", "--name", "taken", "--mode", "from_alignment", "--source", &cut];
         let made_frame = ran(&base, &argv);
         assert_eq!(at(&made_frame, &["status"]), &s("not_converged"));
-        assert_eq!(at(&made_frame, &["warnings"]), &V::Arr(vec![s("alignment_not_usable")]));
+        assert_eq!(at(&made_frame, &["warnings"]), &V::Arr(vec![s("alignment_not_usable"), s("frame_not_adopted")]));
         let taken = text_at(&made_frame, &["id"]).unwrap();
         // The figures of the run say themselves that they are not those of a finished fit.
         for read in ["get-residuals", "get-diagnostics"] {
@@ -897,6 +897,10 @@ fn a_comparison_is_made_in_the_active_alignment() {
         let snap = frame(&["--name", "snap", "--mode", "from_alignment", "--source", &id]);
         let below = frame(&["--name", "below", "--mode", "nested", "--parent-frame", &snap]);
         let in_frames = [&snap, &below].map(|f| field(&ran(&base, &[&compare[..], &["--alignment", f]].concat())));
+        for f in &in_frames {
+            let warnings = arr(at(&bins(f), &["alignment", "warnings"])).to_vec();
+            assert!(warnings.contains(&s("frame_not_adopted")), "the frames are those of a script: {warnings:?}");
+        }
         let states = || in_frames.each_ref().map(|f| text_at(&bins(f), &["alignment_state"]).unwrap());
         assert_eq!(states(), ["current", "current"]);
 
@@ -992,6 +996,28 @@ fn a_person_adopts_what_a_script_proposed() {
     let (after, same) = custody();
     assert_eq!((text_at(&after, &["state"]).as_deref(), same), (Some("adopted"), digest));
     assert!(text_at(&after, &["adopted_at"]).unwrap().ends_with('Z'));
+    // A named frame of a script waits for a person in the same way.
+    let made = ran(&base, &["align", "create-frame", "--name", "jig", "--mode", "nested"]);
+    let frame = || at(&arr(at(&ran(&base, &["align", "list-frames"]), &["frames"]))[0], &[]).clone();
+    let (jig, id) = (frame(), text_at(&made, &["id"]).unwrap());
+    assert_eq!(text_at(&jig, &["custody", "state"]).as_deref(), Some("proposed"));
+    assert_eq!(at(&jig, &["warnings"]), &V::Arr(vec![s("frame_not_adopted")]));
+    assert_eq!(at(&made, &["warnings"]), at(&jig, &["warnings"]));
+    let pair = |p: [f64; 3]| {
+        obj(&[("measured", V::Arr(p.map(V::Num).to_vec())), ("reference", V::Arr(p.map(V::Num).to_vec()))])
+    };
+    let pairs = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]].map(pair).to_vec();
+    let locks = V::Arr(vec![s("rz")]);
+    let run = [("pairs", V::Arr(pairs)), ("dof_locks", locks), ("lock_frame", s("jig"))];
+    let tied = done(&base, "align.run_point_pairs@1", &run);
+    assert_eq!(at(&tied, &["lock_frame_adopted"]), &V::Bool(false));
+    close();
+    let digest = text_at(&jig, &["digest"]).unwrap();
+    let adopt = ["align", "adopt-alignment", "--alignment", &id, "--expected-digest", &digest];
+    assert_eq!(typed_by_person(&base, &adopt).0, ExitCode::Success);
+    let jig = frame();
+    assert_eq!(text_at(&jig, &["custody", "state"]).as_deref(), Some("adopted"));
+    assert_eq!(at(&jig, &["warnings"]), &V::Arr(vec![]));
     // It is a released record: undo stops there, so no redo can bring it back either.
     close();
     let (exit, shown) = typed_by_person(&base, &["journal", "undo"]);

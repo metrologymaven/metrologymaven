@@ -86,6 +86,14 @@
         "coarse": {
           "type": "boolean"
         },
+        "digest": {
+          "type": "string",
+          "description": "The content of the frame, for an adoption."
+        },
+        "custody": {
+          "type": "object",
+          "description": "Who made the frame and who adopted it."
+        },
         "poor_fit": {
           "type": "boolean"
         },

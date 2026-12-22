@@ -293,7 +293,8 @@ impl Poses {
             let tree = ws.tree().map_err(|e| refusal(&e))?;
             let pose = tree.resolve(named.frame.id, tree.world()).map_err(|_| no("the frame does not resolve"))?;
             let rough = doubt.coarse.then_some(runs::COARSE_WARNING);
-            (pose, None, rough.into_iter().chain(doubt.poor_fit.then_some(runs::POOR_FIT)).collect())
+            let alone = ws.frame_unadopted(id).then_some(fid_align::NOT_ADOPTED);
+            (pose, None, rough.into_iter().chain(doubt.poor_fit.then_some(runs::POOR_FIT)).chain(alone).collect())
         } else {
             return Ok(None);
         };
