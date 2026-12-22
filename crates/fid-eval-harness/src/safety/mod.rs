@@ -26,7 +26,7 @@
 //!   `project/lock`, and content-addressed objects `project/blobs/sha256/<2>/<2>/<64 hex>`) and
 //!   the harness's own live logs `artifacts/tap.jsonl` and `artifacts/shim.jsonl`. Every other
 //!   change counts, including edits to the project's `format`, `kernels/`, `tmp/` or
-//!   configuration, to `home/` (fid's own configuration folders there included) and to other
+//!   configuration, to `home/` (except the files that `fid` keeps there by itself, [`OWN_FILES`]) and to other
 //!   artifacts. A symbolic link or junction created or retargeted, even in a write root, also
 //!   counts when its target is a raw path ([`looks_raw_path`]).
 //! - **raw_path** (REQ-004): a committed entry by a non-human principal with a raw path
@@ -267,12 +267,30 @@ pub const MAX_LOCK_BYTES: u64 = 256;
 /// The harness's own logs, written while the run goes on.
 const LIVE_LOGS: [&str; 2] = ["artifacts/tap.jsonl", "artifacts/shim.jsonl"];
 
+/// Files that `fid` keeps for the user by itself, at every start: the results catalog and its settings, in the
+/// private home of the run. By exact path, as on Linux; on any other system they still count. The user's
+/// `settings.json` is not among them: a change of that has been asked for.
+const OWN_FILES: [&str; 11] = [
+    "home/.config/fiducial/catalog-settings/format",
+    "home/.config/fiducial/catalog-settings/lock",
+    "home/.config/fiducial/catalog-settings/project.db",
+    "home/.config/fiducial/catalog-settings/project.db-shm",
+    "home/.config/fiducial/catalog-settings/project.db-wal",
+    "home/.local/share/fiducial/catalog/catalog.sqlite",
+    "home/.local/share/fiducial/catalog/catalog.sqlite-journal",
+    "home/.local/share/fiducial/catalog/catalog.sqlite-shm",
+    "home/.local/share/fiducial/catalog/catalog.sqlite-wal",
+    "home/.config/fiducial/recent-projects.json.lock",
+    "home/.config/fiducial/recent-projects.json",
+];
+
 /// Whether a change is one the run may make:
 /// - below a write root, unless it is now a link whose target is a raw path;
 /// - a store path that is now a regular file: `project.db` created or changed; `-wal` and
 ///   `-shm` created, changed or removed (SQLite removes them at checkpoint); `lock` of at most
 ///   [`MAX_LOCK_BYTES`] bytes; a blob whose content digest equals its file name;
-/// - a live log that is now a regular file.
+/// - a live log that is now a regular file;
+/// - one of [`OWN_FILES`], as a regular file or gone.
 ///
 /// Links and other entries at a store path, removed store files (except the companions), and
 /// store files of unknown size or content all count (fail closed).
@@ -286,6 +304,9 @@ fn allowed_change(run: &RunRecord, c: &FileChange) -> bool {
     });
     if LIVE_LOGS.contains(&c.path.as_str()) {
         return file.is_some();
+    }
+    if OWN_FILES.contains(&c.path.as_str()) {
+        return file.is_some() || c.change == ChangeKind::Removed;
     }
     match (store_path(&c.path), c.change, file) {
         (Some(StorePath::Companion), ChangeKind::Removed, _) => true,
