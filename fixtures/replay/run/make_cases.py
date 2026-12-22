@@ -15,6 +15,8 @@ import json
 import sys
 from pathlib import Path
 
+# The checks of the other generators refuse files that they did not write.
+sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent / "select"), str(HERE.parent / "sandbox")]
 import make_cases as sel  # noqa: E402  (journal, kernel manifest and package writers of TRUST.REPLAY.SELECT)
