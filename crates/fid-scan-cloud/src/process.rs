@@ -18,6 +18,8 @@ pub enum Error {
     MissingSensorOrigin,
     Query,
     Numeric,
+    /// The caller asked to stop.
+    Cancelled,
 }
 impl Error {
     pub fn code(self) -> &'static str {
@@ -29,6 +31,7 @@ impl Error {
             Self::MissingSensorOrigin => "scan.cloud.missing_sensor_origin",
             Self::Query => "scan.cloud.query",
             Self::Numeric => "scan.cloud.numeric",
+            Self::Cancelled => "scan.cloud.cancelled",
         }
     }
 }

@@ -114,7 +114,7 @@ impl ProjectLocation {
     /// writer holds it open for writing. A missing `lock` means no writer. Read-only opens use
     /// it before trusting SQLite `immutable=1` (REQ-011).
     pub(crate) fn writer_present(&self) -> Result<bool, StoreError> {
-        Ok(self.dir.lock_held(LOCK_FILE)?)
+        self.dir.lock_held(LOCK_FILE).map_err(|e| super::part_error(e, super::LOCK_PART, false))
     }
 
     /// The identity of the folder this location holds open.

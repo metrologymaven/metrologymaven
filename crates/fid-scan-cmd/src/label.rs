@@ -1,0 +1,315 @@
+//! Extremes of a field and deviation labels (spec nodes `SCAN.CMP.EXTR` and `SCAN.CMP.LABEL`).
+//!
+//! A label holds the value of the field point it reads, copied bit for bit, with the field and its
+//! digest. A label on a comparison point holds its latest result (`fid-scan-cpt` keeps it).
+use super::*;
+use fid_geo_index::PointTree;
+use fid_geo_types::PointBuffer;
+use fid_scan_cmp::extreme::{extremes, Extreme, ExtremeError, Rows as Columns};
+use fid_scan_cmp::DevStatus;
+
+pub const SPECS: &[Spec] = &[
+    Spec {
+        id: "compare.extreme_search",
+        title: "Find the largest deviations of each sign, spaced apart",
+        fields: &[("field", "id"), ("count", "integer"), ("separation", "number"), ("selection?", "id")],
+    },
+    Spec {
+        id: "compare.point_add_label",
+        title: "Label the value of a field at a position",
+        fields: &[("source", "id"), ("at?", "numbers"), ("snap?", "number")],
+    },
+    Spec {
+        id: "compare.point_add_labels_extremes",
+        title: "Label every extreme of a search",
+        fields: &[("extremes", "id")],
+    },
+];
+const DEFAULT_SNAP: f64 = 0.001;
+
+impl From<ExtremeError> for Error {
+    fn from(e: ExtremeError) -> Self {
+        Error::with(e.code(), format!("{e:?}"))
+    }
+}
+fn invalid() -> Error {
+    Error::new("scan.cmp.invalid_parameter")
+}
+fn missing() -> Error {
+    Error::new("scan.cmp.field_not_found")
+}
+
+pub(super) fn run(p: &Project, id: &str, a: &Args) -> Result<Pending> {
+    match id {
+        "compare.extreme_search" => search(p, a),
+        "compare.point_add_label" => label(p, a),
+        "compare.point_add_labels_extremes" => labels(p, a),
+        _ => Err(bad()),
+    }
+}
+
+/// The points a field has one row for: those of a cloud or the vertices of a mesh.
+pub(super) fn points(p: &Project, source: Uuid, rows: usize) -> Result<&PointBuffer> {
+    let points = match p.elements.get(&source) {
+        Some(Element::Cloud(c)) => c.data.buffer(),
+        _ => p.mesh(source).map_err(|_| missing())?.mesh().vertices(),
+    };
+    if points.len() == rows as u64 {
+        Ok(points)
+    } else {
+        Err(missing())
+    }
+}
+
+fn search(p: &Project, a: &Args) -> Result<Pending> {
+    let id = a.id("field")?;
+    let field = p.scalar(id).ok_or_else(missing)?;
+    let mask = p.selection(a, "selection", field.source, "geo.selection.stale", Rows::Points)?;
+    let points = points(p, field.source, field.values.len())?;
+    // A ball held by a side is no place where the wall is thin (D-095).
+    let open: Option<Vec<bool>> = field
+        .marked
+        .map(|m| m.iter().enumerate().map(|(i, m)| !m && mask.is_none_or(|s| s.get(i) == Some(&true))).collect());
+    let left_out = field.marked.map_or(0, |m| {
+        m.iter().enumerate().filter(|(i, m)| **m && mask.is_none_or(|s| s.get(*i) == Some(&true))).count()
+    });
+    let rows = Columns {
+        values: field.values,
+        status: field.status,
+        position: &|i| points.point(i),
+        signed: matches!(p.elements.get(&id), Some(Element::Field { .. })),
+    };
+    let count = a.size("count")?;
+    let found = extremes(&rows, open.as_deref().or(mask), count, a.num("separation")?)?;
+    let list = |v: &[Extreme]| {
+        CValue::Arr(
+            v.iter()
+                .map(|e| {
+                    obj([
+                        ("index", CValue::Num(e.index as f64)),
+                        ("position", sect::numbers(&e.position)),
+                        ("value", CValue::Num(e.value)),
+                    ])
+                })
+                .collect(),
+        )
+    };
+    let short = |v: &[Extreme]| CValue::Num((count - v.len()) as f64);
+    let value = obj([
+        ("field_digest", text(field.digest.as_str())),
+        ("positive", list(&found.positive)),
+        ("negative", list(&found.negative)),
+        ("edge_limited", CValue::Num(left_out as f64)),
+        ("shortfall", obj([("positive", short(&found.positive)), ("negative", short(&found.negative))])),
+    ]);
+    // The positions come from the measured element, so it is an input too.
+    let mut inputs = a.inputs(id)?;
+    inputs.push(field.source);
+    Ok(Pending { inputs, outputs: vec![Record::element("extremes", id, value.clone())?], report: value, effect: None })
+}
+
+/// What a label shows and where: all that a drawing or a report needs of it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Label {
+    /// The place it points to, in metres, in `frame`.
+    pub anchor: [f64; 3],
+    pub frame: fid_geo_types::FrameRef,
+    /// The value in metres; `None` where there was none, which is shown as such and not as zero.
+    pub value: Option<f64>,
+    /// `deviation` or `thickness`.
+    pub quantity: String,
+    /// The field or comparison point it was read from and the digest that had.
+    pub source: Uuid,
+    pub source_digest: Digest,
+    /// The wall may be thicker there than the value says (D-095).
+    pub edge_limited: bool,
+    /// What must be shown with the value, for example that points were left out.
+    pub note: Option<String>,
+    /// The source is gone or has another digest than the value was read from. It must be shown.
+    pub stale: bool,
+    /// For a comparison point its limits and what was decided; `None` for a field and when `stale`.
+    pub judged: Option<Judged>,
+}
+
+/// What was decided about a comparison point. The label does not hold it: it is read from the result
+/// that the label's value came from, so the two always belong together.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Judged {
+    pub characteristic: String,
+    /// In metres.
+    pub lower: f64,
+    pub upper: f64,
+    /// Whether the value lies within these limits: a comparison, never a decision.
+    pub inside: Option<bool>,
+    /// `CONFORMS`, `NONCONFORMS`, `NOT_DECIDABLE` and what else a decision rule gives.
+    pub decision: String,
+    /// Why it is not decidable, and what a user can do about it.
+    pub reason: Option<String>,
+    pub help: Option<String>,
+    /// The evidence: the digest of the result record; `None` where the point got none.
+    pub record: Option<Digest>,
+    pub evaluation_basis: Option<String>,
+    /// The class of the uncertainty that was used.
+    pub uncertainty: Option<String>,
+    /// The reading of the rules is not signed off. It must be shown.
+    pub provisional: bool,
+}
+
+impl Judged {
+    fn of(r: &Record) -> Option<Judged> {
+        let string = |k: &str| if let Some(CValue::Str(s)) = r.get(k) { Some(s.clone()) } else { None };
+        let number = |k: &str| if let Some(CValue::Num(x)) = r.get(k) { Some(*x) } else { None };
+        Some(Judged {
+            characteristic: string("char")?,
+            lower: number("lower")?,
+            upper: number("upper")?,
+            inside: if let Some(CValue::Bool(b)) = r.get("inside") { Some(*b) } else { None },
+            decision: string("decision")?,
+            reason: string("reason"),
+            help: string("help"),
+            record: string("record").and_then(|d| Digest::parse(&d).ok()),
+            evaluation_basis: string("evaluation_basis"),
+            uncertainty: string("uncertainty"),
+            provisional: r.get("provisional") != Some(&CValue::Bool(false)),
+        })
+    }
+}
+
+impl Project {
+    /// The label `id`; `None` for any other element.
+    pub fn label(&self, id: Uuid) -> Option<Label> {
+        let r = self.record(id, "label")?;
+        let string = |k: &str| if let Some(CValue::Str(s)) = r.get(k) { Some(s.as_str()) } else { None };
+        let Some(CValue::Arr(at)) = r.get("anchor") else { return None };
+        let at: Vec<f64> = at.iter().filter_map(|v| if let CValue::Num(x) = v { Some(*x) } else { None }).collect();
+        let source_digest = Digest::parse(string("source_digest")?).ok()?;
+        let point = self.record(r.source, point::POINT_RESULT);
+        let now = point.map(Record::digest).or_else(|| self.scalar(r.source).map(|f| f.digest));
+        let stale = now.as_ref() != Some(&source_digest);
+        Some(Label {
+            anchor: at.try_into().ok()?,
+            frame: fid_geo_types::FrameRef::from_bytes(*Uuid::parse(string("frame")?).ok()?.as_bytes()),
+            value: if let Some(CValue::Num(v)) = r.get("value") { Some(*v) } else { None },
+            quantity: string("quantity")?.to_owned(),
+            source: r.source,
+            source_digest,
+            edge_limited: r.get("edge_limited") == Some(&CValue::Bool(true)),
+            note: string("points_left_out").map(str::to_owned),
+            stale,
+            judged: point.filter(|_| !stale).and_then(Judged::of),
+        })
+    }
+    /// Every label with its ID, in the order of the IDs.
+    pub fn labels(&self) -> impl Iterator<Item = (Uuid, Label)> + '_ {
+        self.elements.keys().filter_map(|id| Some((*id, self.label(*id)?)))
+    }
+
+    /// What the values of a field are and the frame of its places.
+    fn field_kind(&self, id: Uuid) -> Result<[(&'static str, CValue); 2]> {
+        let (quantity, source) = match self.elements.get(&id) {
+            Some(Element::Thickness { source, .. }) => ("thickness", *source),
+            Some(Element::Field { actual, .. }) => ("deviation", *actual),
+            _ => return Err(missing()),
+        };
+        Ok([("frame", frame_text(self.frame_of(source)?)), ("quantity", text(quantity))])
+    }
+}
+/// A frame as its ID is written.
+pub fn frame_text(frame: fid_geo_types::FrameRef) -> CValue {
+    text(&Uuid::from_bytes(frame.to_bytes()).to_string())
+}
+
+fn label_value(
+    [frame, quantity]: [(&'static str, CValue); 2],
+    anchor: &[f64],
+    field: Digest,
+    hit: Option<(u64, f64)>,
+    limited: bool,
+) -> CValue {
+    obj([
+        ("edge_limited", CValue::Bool(limited)),
+        ("anchor", sect::numbers(anchor)),
+        frame,
+        quantity,
+        ("point", hit.map_or(CValue::Null, |(i, _)| CValue::Num(i as f64))),
+        ("points_left_out", CValue::Null),
+        ("source_digest", text(field.as_str())),
+        ("status", text(if hit.is_some() { DevStatus::Valid } else { DevStatus::NoMatch }.as_str())),
+        ("value", hit.map_or(CValue::Null, |(_, v)| CValue::Num(v))),
+    ])
+}
+
+fn label(p: &Project, a: &Args) -> Result<Pending> {
+    let id = a.id("source")?;
+    if let Some(r) = p.record(id, point::POINT_RESULT) {
+        // It has one place and one value.
+        if a.has("at") || a.has("snap") {
+            return Err(invalid());
+        }
+        let member = |k: &str| r.get(k).cloned().ok_or_else(invalid);
+        let value = member("value")?;
+        let status = if value == CValue::Null { DevStatus::NoMatch } else { DevStatus::Valid };
+        let value = obj([
+            ("anchor", member("position")?),
+            ("edge_limited", CValue::Bool(false)),
+            ("frame", member("frame")?),
+            ("quantity", member("quantity")?),
+            ("point", CValue::Null),
+            ("points_left_out", member("points_left_out")?),
+            ("source_digest", text(r.digest().as_str())),
+            ("status", text(status.as_str())),
+            ("value", value),
+        ]);
+        let outputs = vec![Record::element("label", id, value.clone())?];
+        return Ok(Pending { inputs: vec![id], outputs, report: value, effect: None });
+    }
+    let field = p.scalar(id).ok_or_else(missing)?;
+    let at: [f64; 3] = a.numbers("at")?.try_into().map_err(|_| invalid())?;
+    let snap = if a.has("snap") { a.num("snap")? } else { DEFAULT_SNAP };
+    if snap < 0. {
+        return Err(invalid());
+    }
+    let points = points(p, field.source, field.values.len())?;
+    let mut hit = None;
+    if !points.is_empty() {
+        let tree = PointTree::build(points, 1).map_err(|_| invalid())?;
+        // Nearest first, ties by lowest index.
+        let near = tree.knn(points, at, 1).map_err(|_| invalid())?;
+        hit = near.first().filter(|n| n.dist2 <= snap * snap).and_then(|n| {
+            let i = n.index as usize;
+            let valid = field.status.get(i) == Some(&DevStatus::Valid);
+            field.values.get(i).filter(|_| valid).map(|v| (n.index, *v))
+        });
+    }
+    let limited = hit.is_some_and(|(i, _)| field.marked.is_some_and(|m| m.get(i as usize) == Some(&true)));
+    let value = label_value(p.field_kind(id)?, &at, field.digest, hit, limited);
+    let inputs = vec![id, field.source];
+    Ok(Pending { inputs, outputs: vec![Record::element("label", id, value.clone())?], report: value, effect: None })
+}
+
+fn labels(p: &Project, a: &Args) -> Result<Pending> {
+    let id = a.id("extremes")?;
+    let found = p.record(id, "extremes").ok_or_else(|| Error::new("scan.cmp.extremes_not_found"))?;
+    let field = p.scalar(found.source).ok_or_else(missing)?;
+    if found.get("field_digest") != Some(&text(field.digest.as_str())) {
+        return Err(Error::new("scan.cmp.stale_extremes"));
+    }
+    let (mut outputs, mut placed) = (Vec::new(), Vec::new());
+    for side in ["positive", "negative"] {
+        let Some(CValue::Arr(list)) = found.get(side) else { return Err(invalid()) };
+        for e in list {
+            let CValue::Obj(e) = e else { return Err(invalid()) };
+            let (Some(CValue::Num(i)), Some(CValue::Arr(at))) = (e.get("index"), e.get("position")) else {
+                return Err(invalid());
+            };
+            let at: Vec<f64> = at.iter().filter_map(|v| if let CValue::Num(x) = v { Some(*x) } else { None }).collect();
+            let v = field.values.get(*i as usize).ok_or_else(invalid)?;
+            let value = label_value(p.field_kind(found.source)?, &at, field.digest, Some((*i as u64, *v)), false);
+            placed.push(obj([("anchor", sect::numbers(&at)), ("value", CValue::Num(*v))]));
+            outputs.push(Record::element("label", found.source, value)?);
+        }
+    }
+    // In the order of the outputs.
+    let report = obj([("labels", CValue::Num(outputs.len() as f64)), ("placed", CValue::Arr(placed))]);
+    Ok(Pending { inputs: vec![id, found.source], outputs, report, effect: None })
+}

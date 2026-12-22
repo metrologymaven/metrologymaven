@@ -9,6 +9,7 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
+built_in: [fid-scan-mesh, fid-scan-cmd]
 satisfies: [REQ-SCAN.MESHOP.REPAIR-005, REQ-SCAN.MESHOP.REPAIR-006]
 covers: []
 depends_on: [SCAN.MESHOP.REPAIR.DETECT, SCAN.MESHOP.PROV, SCAN.MESHOP.HOLES.FLAT]
@@ -69,6 +70,7 @@ Removes self-intersections by cutting out the triangles involved, growing the re
 ## Open questions
 
 - Exact resolution (splitting along intersection curves) could be added later as a separate method if users need to keep measured triangles near intersections.
+- As built: a hole whose rim runs along an edge that was open before is not filled. A round that would leave no triangle, or a hole that cannot be triangulated, changes nothing, and the next round takes a larger region. The detector runs on the whole mesh in every round, not only on the touched region.
 
 ## Children
 

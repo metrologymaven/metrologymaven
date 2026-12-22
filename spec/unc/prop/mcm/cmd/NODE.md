@@ -88,9 +88,11 @@ The registry command that runs adaptive Monte Carlo on the model bound to a resu
   - Only the values of the evaluated output are kept for the whole run. Those of others are kept as long as the sample set is within its size.
   - A thread that fails or panics counts where its block would have been looked at. The caller gets an error and no panic.
 - **Not flagged as built**, because these are open:
-  - The shipped program refuses with `kernel_manifest_unset` (D-108).
+  - No version of the program has been released. The shipped one calculates in the state `kernel_unreleased`, which holds back every release and decision (D-108).
   - AC-1 names a minimum-zone roundness of `ring.fidproj`. That project does not exist, and no fit is an operator that a model of a stored result can use. The same bytes for 1, 2, 3 and 8 threads are shown for a sum.
   - AC-2 and AC-3 name fixtures with test operators, which no released kernel has. The tests use the operators of `fid-kunc`: a sum of two normal inputs, and the thermal operator with 1 % of its temperatures below 0 K.
+  - A cancellation is looked for between pieces of 500 trials in each thread, and not within one. With the operators there are now that is milliseconds; a slow operator would need a look of its own.
+  - An input from repeated readings without a scaled t distribution is drawn from the normal one of the model and held back with `dof_unknown`.
   - The command has cancellation and no progress: a handler has no way to report it yet.
   - AC-H1 to AC-H3 have not been measured. They need operators for products and quotients in the kernel, and AC-H2 the harness of `UNC.ORS.UNC`.
 - The 0.1 % failure limit is from the parent and unreviewed [unverified].

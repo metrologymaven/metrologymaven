@@ -71,3 +71,4 @@ CONTRACT (plug-in contract and expansion), THERM, STYLUS, SAMPLE, REG (one leaf 
 | UNC.MODEL.CONTRIB.SAMPLE | Sampling and unsampled-form contributor | 004 005 | none |
 | UNC.MODEL.CONTRIB.REG | Scan registration contributor | 005 | none |
 | UNC.MODEL.CONTRIB.LIN | Weighted sum of a budget (leaf) | 002 | none |
+| UNC.MODEL.CONTRIB.PROD | Product and quotient of a budget (leaf) | 002 | none |

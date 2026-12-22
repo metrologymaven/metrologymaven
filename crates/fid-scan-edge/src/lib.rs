@@ -26,8 +26,11 @@
 //!   depart from the nominal normal by more than a threshold angle for a stated number of
 //!   consecutive samples, interpolated to the threshold and projected onto the station plane.
 //!
-//! The default method per data kind (`SCAN.EDGE.EST.DEFS`) is not built yet.
+//! * `SCAN.EDGE.EST.DEFS`: [`est::defaults`], the method per data kind when none is named.
+//!
+//! * `SCAN.EDGE.EDEV`: [`dev::deviations`], trim and normal deviation at the stations.
 
+pub mod dev;
 pub mod est;
 pub mod extract;
 pub mod nominal;
