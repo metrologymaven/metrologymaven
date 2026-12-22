@@ -124,22 +124,22 @@ pub(super) fn around(centre: Point, radius: f64) -> impl Iterator<Item = Point> 
 }
 
 /// Where the free area ends, as the tangent of the angle from the direction of view: right, left, up, down.
-fn limits(fov_y: f64, [w, h]: [u32; 2], reserved: f64) -> [f64; 4] {
+fn limits(fov_y: f64, [w, h]: [u32; 2], [left, right]: [f64; 2]) -> [f64; 4] {
     let (w, h) = (f64::from(w), f64::from(h));
     let per_px = 2. * (fov_y / 2.).tan() / h;
-    let margin = MARGIN * (w - reserved).min(h);
-    [w / 2. - margin, w / 2. - reserved - margin, h / 2. - margin, h / 2. - margin].map(|px| px * per_px)
+    let margin = MARGIN * (w - left - right).min(h);
+    [w / 2. - right - margin, w / 2. - left - margin, h / 2. - margin, h / 2. - margin].map(|px| px * per_px)
 }
 
 /// Moves `start` without turning it. `cameras` are `start` itself or `start` turned with the part, and each of
-/// them moves with it; `points` are seen by all. `reserved` pixels on the left are not free. The camera stays
+/// them moves with it; `points` are seen by all. `reserved` pixels on the left and on the right are not free. The camera stays
 /// where it is when there is nothing to frame.
 ///
 /// In the axes of a camera a point is at `(a, b, z)`. It is left of the right limit `t` when `a - t z <= 0`.
 /// Moving the camera by `(x, y, d)` makes that `a - t z <= x - t d`, so of all points only the largest
 /// `a - t z` counts, for each of the four limits. Two opposite limits leave room for `x` as long as `d` is not
 /// larger than what follows from both.
-pub(super) fn closer(start: &mut Camera, cameras: &[Camera], points: &Cloud, size: [u32; 2], reserved: f64) {
+pub(super) fn closer(start: &mut Camera, cameras: &[Camera], points: &Cloud, size: [u32; 2], reserved: [f64; 2]) {
     let Projection::Perspective { fov_y_rad } = start.projection else { return };
     let limit = limits(fov_y_rad, size, reserved);
     let mut most = [f64::NEG_INFINITY; 4];
@@ -257,7 +257,7 @@ mod tests {
             for eye in [[1., -1., 1.], [0.3, 0.1, 2.], [5., 0., 0.4]] {
                 let mut c = camera(eye);
                 let seen = [c];
-                closer(&mut c, &seen, &Cloud::of(part().into_iter()), size, reserved);
+                closer(&mut c, &seen, &Cloud::of(part().into_iter()), size, [reserved, 0.]);
                 let at: Vec<_> = part().iter().map(|p| pixel(&c, *p, size)).collect();
                 let range = |k: usize| at.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p[k]), b.max(p[k])));
                 let (free, high) = (f64::from(size[0]) - reserved, f64::from(size[1]));
@@ -287,7 +287,7 @@ mod tests {
         let points: Vec<Point> = part().into_iter().map(|p| [p[0] + 0.07, p[1], p[2]]).collect();
         let mut c = camera([1., -1., 1.]);
         let all: Vec<_> = (0..24).map(|i| turned(&c, i)).collect();
-        closer(&mut c, &all, &Cloud::of(points.iter().copied()), size, 560.);
+        closer(&mut c, &all, &Cloud::of(points.iter().copied()), size, [560., 0.]);
         let margin = MARGIN * 1080.;
         let mut least = f64::MAX;
         for i in 0..24 {
@@ -303,11 +303,11 @@ mod tests {
     fn nothing_and_next_to_nothing_do_not_move_the_camera_into_it() {
         let mut c = camera([1., -1., 1.]);
         let seen = [c];
-        closer(&mut c, &seen, &Cloud::of(std::iter::empty()), [800, 600], 0.);
+        closer(&mut c, &seen, &Cloud::of(std::iter::empty()), [800, 600], [0.; 2]);
         assert_eq!(c.eye_m, [1., -1., 1.]);
         for points in [vec![[0.; 3]], vec![[0.; 3], [0.1, -0.1, 0.1]], vec![[1., -1., 1.]]] {
             let mut c = camera([1., -1., 1.]);
-            closer(&mut c, &seen, &Cloud::of(points.into_iter()), [800, 600], 0.);
+            closer(&mut c, &seen, &Cloud::of(points.into_iter()), [800, 600], [0.; 2]);
             assert!(c.near_m >= 0. && c.eye_m.iter().chain(&c.target_m).all(|v| v.is_finite()), "{c:?}");
         }
     }
@@ -343,12 +343,40 @@ mod tests {
             start.camera = camera([1. + next(), -1. + next(), 1. + next()]);
             let (total, looked) = turn(angle, count);
             let seen: Vec<_> = turntable(&start, &axis, total, looked).unwrap().iter().map(|v| v.camera).collect();
-            closer(&mut start.camera, &seen, &Cloud::of(points.iter().copied()), size, reserved);
+            closer(&mut start.camera, &seen, &Cloud::of(points.iter().copied()), size, [reserved, 0.]);
             for (i, v) in turntable(&start, &axis, angle, count).unwrap().iter().enumerate() {
                 for p in &points {
                     let [x, y] = pixel(&v.camera, *p, size);
                     let inside = x >= reserved && x <= 1280. && (0. ..=720.).contains(&y);
                     assert!(inside, "{angle} degrees, frame {i} of {count}: {x} {y}");
+                }
+            }
+        }
+    }
+
+    /// A part far from the axis bows out of a short arc: the first and the last camera do not see it.
+    #[test]
+    fn a_short_turn_far_from_the_axis_is_looked_at_in_between() {
+        use fid_capture::anim::{turntable, Axis};
+        use fid_view::state::default_view_state;
+        let (size, reserved) = ([1080, 1920], 400.);
+        let axis = Axis::new([0.; 3], [0., 0., 1.]).unwrap();
+        // Where the middle of the arc is the furthest right, and where it is the furthest up.
+        for at in 0..48 {
+            let a = (f64::from(at) * 7.5).to_radians();
+            // As wide as makes it tight on both sides, beside a turn that goes up the picture.
+            let points = [-0.11, 0.11].map(|w| [2.5 * a.cos() + w, 2.5 * a.sin(), 0.]);
+            let mut start = default_view_state(size[0], size[1]);
+            start.camera = camera([2.5 * a.cos(), 2.5 * a.sin(), 1.]);
+            start.camera.target_m = [2.5 * a.cos(), 2.5 * a.sin(), 0.];
+            start.camera.up = [0., 1., 0.];
+            let (total, looked) = turn(15., 120);
+            let seen: Vec<_> = turntable(&start, &axis, total, looked).unwrap().iter().map(|v| v.camera).collect();
+            closer(&mut start.camera, &seen, &Cloud::of(points.into_iter()), size, [reserved, 0.]);
+            for v in turntable(&start, &axis, 15., 120).unwrap() {
+                for p in points {
+                    let [x, y] = pixel(&v.camera, p, size);
+                    assert!((reserved..=1080.).contains(&x) && (0. ..=1920.).contains(&y), "{at}: {x} {y}");
                 }
             }
         }

@@ -112,6 +112,9 @@ pub struct Content {
     pub state: Option<DisplayState>,
     /// What has to be said about the decision and the values.
     pub remarks: Vec<String>,
+    /// A surface lies before the point in this view. The mark is then a frame and not a dot, because the
+    /// colour under it belongs to that surface.
+    pub behind: bool,
 }
 
 /// Longest name that is written whole.
@@ -173,7 +176,15 @@ pub fn resolve(source: &Source, template: &Template, unit: LengthUnit, pen: &Pen
         remarks.extend(holds.then(|| text.to_owned()));
     }
     remarks.extend(source.note.as_deref().map(|n| written(n, pen, None)));
-    Ok(Content { id: source.id, source_digest: source.digest, anchor_m: source.anchor_m, lines, state, remarks })
+    Ok(Content {
+        id: source.id,
+        source_digest: source.digest,
+        anchor_m: source.anchor_m,
+        lines,
+        state,
+        remarks,
+        behind: false,
+    })
 }
 
 /// The row of a field that has numbers, or says that it has none.
@@ -467,11 +478,30 @@ impl Placed {
             || self.contents.iter().zip(&self.at).zip(&self.anchors).filter_map(|((c, r), a)| r.map(|r| (c, r, *a)));
         // Dark lines with a light edge can be seen on every colour. All edges first, so that none cuts a line.
         for (wide, colour) in [(0.26, TEXT), (0.12, PANEL)] {
-            for (_, r, a) in all().filter(|(_, _, a)| a[0].is_finite()) {
-                stroke(&mut panel, a, r.nearest(a), size * wide, colour);
+            for (c, r, a) in all().filter(|(_, _, a)| a[0].is_finite()) {
                 let dot = size * (wide + 0.12);
-                // A square, twice as wide as `dot`.
-                stroke(&mut panel, [a[0] - 0.01, a[1]], [a[0] + 0.01, a[1]], dot * 2., colour);
+                let end = r.nearest(a);
+                if !c.behind {
+                    stroke(&mut panel, a, end, size * wide, colour);
+                    // A square, twice as wide as `dot`.
+                    stroke(&mut panel, [a[0] - 0.01, a[1]], [a[0] + 0.01, a[1]], dot * 2., colour);
+                    continue;
+                }
+                // The line ends at the frame.
+                let half = size * 0.42;
+                let (dx, dy) = (end[0] - a[0], end[1] - a[1]);
+                let long = dx.abs().max(dy.abs());
+                if long > half {
+                    let from = [a[0] + dx / long * half, a[1] + dy / long * half];
+                    stroke(&mut panel, from, end, size * wide, colour);
+                }
+                let at = |x: f64, y: f64| [a[0] + x * half, a[1] + y * half];
+                let corners = [at(-1., -1.), at(1., -1.), at(1., 1.), at(-1., 1.), at(-1., -1.)];
+                for pair in corners.windows(2) {
+                    if let [p, q] = pair {
+                        stroke(&mut panel, *p, *q, size * wide, colour);
+                    }
+                }
             }
             panel.raise();
         }

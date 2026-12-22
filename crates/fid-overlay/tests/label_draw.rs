@@ -250,6 +250,14 @@ fn twenty_labels_are_all_in_the_picture() {
         let panel = [0x20, 0x28, 0x31];
         let shown: Vec<_> = placed.shown().collect();
         assert!(shown.iter().all(|(_, r)| !r.overlaps(&part)), "at {size:?}");
+        // The mark of a point behind something is open: what is under it can be seen.
+        let far: Vec<_> = contents().into_iter().take(1).map(|c| Content { behind: true, ..c }).collect();
+        let far = Placed::new(far, &|_| None, &pen, &view, text, vec![legend], Some(part)).unwrap();
+        let mesh = far.draw(&pen, &view, Uuid::from_u128(99), &mut IdTable::new()).unwrap();
+        let open = gpu.render(&Scene { meshes: vec![mesh], points: vec![] }, &view, size, Options::default()).unwrap();
+        let [x, y] = project(&view, contents()[0].anchor_m).unwrap();
+        let pixel = |x: f64| open.ids[y as usize * size[0] as usize + x as usize][0];
+        assert!(pixel(x) == 0 && pixel(x - text * 0.42) != 0, "a frame around nothing");
         for (c, r) in &shown {
             for (x, y) in [(r.x + 3., r.y + 3.), (r.x + r.w - 3., r.y + 3.), (r.x + 3., r.y + r.h - 3.)] {
                 assert!(near(at(x, y), panel), "corner of {:?} at {size:?}: {:?}", c.lines, at(x, y));

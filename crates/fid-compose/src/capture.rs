@@ -473,7 +473,7 @@ impl Shared {
             } else {
                 framing::Cloud::of(points.into_iter())
             };
-            framing::closer(c, &seen, &cloud, size, reserved(parts, size));
+            framing::closer(c, &seen, &cloud, size, [reserved(parts, size), 0.]);
             view
         } else {
             views::interactive::view_state(store, &obj([("view", text(name))]))?.1
@@ -571,7 +571,7 @@ impl Animation {
                     let seen = anim::turntable(&start, &axis, total, looked).map_err(Refusal::from)?;
                     let seen: Vec<_> = seen.iter().map(|v| v.camera).collect();
                     let cloud = framing::Cloud::of(parts.iter().flat_map(Subject::points));
-                    framing::closer(&mut start.camera, &seen, &cloud, size, reserved(&parts, size));
+                    framing::closer(&mut start.camera, &seen, &cloud, size, [reserved(&parts, size), 0.]);
                 }
                 anim::turntable(&start, &axis, angle, count).map_err(Refusal::from)?
             }
