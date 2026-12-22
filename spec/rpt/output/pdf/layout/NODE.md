@@ -48,6 +48,11 @@ Turns a `ResolvedReport` into positioned pages: page size and body area, block p
 - **REQ-RPT.OUTPUT.PDF.LAYOUT-011** The engine shall break a value or a decision only at a space.
 - **REQ-RPT.OUTPUT.PDF.LAYOUT-012** When a characteristic has a name that another one has, or that a reader could not tell from another one, the engine shall show its ID with the name.
 - **REQ-RPT.OUTPUT.PDF.LAYOUT-013** When the template of a table by stage asks for a column of characteristics that the report does not have, the engine shall say so in a note and report warning `report.column_absent`.
+- **REQ-RPT.OUTPUT.PDF.LAYOUT-014** When the formatter found a value outside its limits, the engine shall add words that say on which side, and set the value and the name of its characteristic in bold.
+- **REQ-RPT.OUTPUT.PDF.LAYOUT-015** When no result of a table by stage has an uncertainty, or none has a decision and all for the same reason, and every label of these decisions is with the values as well, the engine shall say so once in a note instead of in a row for each characteristic.
+- **REQ-RPT.OUTPUT.PDF.LAYOUT-016** If a character has no glyph in the fonts, then the engine shall name it in a text on the first page, or on a page of its own at the end if the first page has designer frames, because a reader of the page does not see the warning.
+- **REQ-RPT.OUTPUT.PDF.LAYOUT-017** When a table has no titles, the engine shall start it with its first row.
+- **REQ-RPT.OUTPUT.PDF.LAYOUT-018** The text about characters without a glyph shall refer to the HTML export only for characters that the HTML export shows.
 
 ## Acceptance criteria
 
@@ -56,12 +61,14 @@ Turns a `ResolvedReport` into positioned pages: page size and body area, block p
 - **AC-3** Given a table of 12 columns that do not fit next to each other, when laid out, then groups of columns come below each other and each repeats the first column.
 - **AC-4** Given a text and a table row that are higher than a page, when laid out, then they go on on the next pages and all their words are there in order.
 - **AC-5** Given a report with designer frames, when laid out, then each framed block's box equals its frame converted exactly from 0.01 mm to µm, a text without values that is higher than its frame gives `report.block_overflow`, and a table or a text with a value whose rows, words or notes the frame would cut fails with `report.unsupported_block`.
+- **AC-6** Given a report with a value above its limit and no uncertainty, when `fid report export-pdf` writes it, then the value has the words "above max", and "Uncertainty of every value: not evaluated." is there once.
+- **AC-7** Given a characteristic with a name in Chinese characters and no font for them, then the first page names the code points that boxes stand for.
 
 ## Design
 
 - **Input:** the canonical JSON of the resolved report, not its Rust type: `fid-report` needs a database, and this crate also runs on wasm32 (AC-1). The page set-up is a plain struct in 0.01 mm with the fields of `RPT.DESIGN.PAGE`.
 - **Data structures:** `Layout { pages: Vec<LaidPage { width, height, boxes: Vec<LaidBox { block, rect, items }> }>, warnings }`; `Item` is a line of shaped text at its baseline or a filled rectangle. A painter draws items and knows nothing of tables.
-- **Tables by stage:** four rows for each characteristic (measured, deviation, uncertainty, decision) and one column for each stage, because four columns for each stage do not fit on A4 with several stages. The four rows stay together if they fit on a page. The titles are fixed, not those of the template's `columns`. The limits stand below the nominal value, as `min` and `max`. A column of characteristics that the resolved report does not have, such as the type, gives a note under the table; a template that asks for anything else, such as counts of outcomes, is refused.
+- **Tables by stage:** up to four rows for each characteristic (measured, deviation, and the uncertainty and the decision unless REQ-015 has them in a note) and one column for each stage, because four columns for each stage do not fit on A4 with several stages. The four rows stay together if they fit on a page. The titles are fixed, not those of the template's `columns`. The limits stand below the nominal value, as `min` and `max`. A column of characteristics that the resolved report does not have, such as the type, gives a note under the table; a template that asks for anything else, such as counts of outcomes, is refused.
 - **Names:** one of printable ASCII and Latin-1 characters with single spaces, which no other characteristic has, stands alone. Every other name is followed by the ID, and all are if the template has the column `id`. The starter templates' `char_id` shows the name.
 - **Columns:** as wide as their longest text up to 40 mm. Columns that do not fit come in further groups with the first columns repeated (three for a table by stage, else one). If the repeated columns and one more do not fit, names and texts give way, down to 10 mm, but values do not: then the table is refused.
 - **Algorithm:** greedy pagination in document order and greedy line breaking at UAX 14 opportunities. A word wider than its line is broken between characters, unless it is a value. Up to four headings stay with the first line or the first group of rows after them, or with its first line if they are higher than a page together. Headers and footers are laid out after the pages are counted; their height is taken before, with the widest numbers.
@@ -83,7 +90,7 @@ Texts, headers, footers and tables are laid out. Open before this node counts as
 - Images, views, drawings, charts and form fields are refused. They need a `Measure` per kind from `RPT.OUTPUT.PDF.DRAW` and `.CHART`.
 - Tables by run or element, and template tables without a repeated row, are refused, as in `RPT.OUTPUT.SHEET.CELL`.
 - Blocks with a designer frame are placed at it (REQ-002). A text without values that is higher than its frame is clipped with a warning. A table, or a text with a value, is refused.
-- The type and other columns of characteristics are missing in the resolved report. Reports made before 2026-12-13 have no limits either, which a note says if the template asks for them. The first table of `deviation-summary`, which counts outcomes, is refused.
+- The type and other columns of characteristics are missing in the resolved report. Reports made before 2026-12-13 have no limits either, which a note says if the template asks for them.
 - The warnings of the report itself are not on its pages. The caller has them.
 - The table of a column group does not say which stage a number stands for: a group with many columns is split into several tables, and each counts from 1. The IDs tell.
 - Without a report ID the generator leaves headers and footers empty.

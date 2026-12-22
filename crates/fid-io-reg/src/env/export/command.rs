@@ -4,7 +4,7 @@
 //!
 //! Both are W1 with `fs_effect: write_root` (CONSTITUTION §3.1), `exposed` on MCP (the
 //! loosest projection W1 allows), D0, `idempotency: none` (a second identical run fails
-//! `target_exists`) and `not_undoable` (the file is outside the project). `target` is
+//! `target_exists`) and undo `head_move`: the file is outside the project, so an undo passes over it. `target` is
 //! `path_like`, so the bus's root guard (CORE.BUS.POL.FS) applies; its `x-extensions` list is
 //! every extension the registry's export descriptors declare, so a human's
 //! `force_extension` to another format's extension can still pass the guard. The result is
@@ -233,7 +233,7 @@ fn def_value(id: &str, title: &str, description: &str, params: CValue) -> CValue
         ("determinism", text("D0")),
         ("idempotency", text("none")),
         ("fs_effect", text("write_root")),
-        ("undo", text("not_undoable")),
+        ("undo", text("head_move")),
         ("preconditions", CValue::Arr(Vec::new())),
         ("effects", strs([id])),
         ("algorithms", CValue::Arr(Vec::new())),

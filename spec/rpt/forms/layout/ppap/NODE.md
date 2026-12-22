@@ -74,6 +74,7 @@ The built-in template that puts PPAP dimensional data on pages: a header block a
 
 ## Open questions
 
+- **Missing values (2026-12-22).** A header field, a cell or a part column without a source shows "not provided" and is named in `warnings`, as in the FAI forms. A blank would read as a field that somebody left empty on purpose. A result is printed with its unit, markers and labels, because its canonical text has none of them.
 - The column-group default (6) and whether customers prefer one row per part instead of one column per part are [unverified]; both are template data.
 - Column repetition (`column slot`) must be supported by `RPT.MODEL.TMPL.SLOT` and the PDF layout engine; it is named there.
 

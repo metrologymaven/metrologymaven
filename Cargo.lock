@@ -1665,6 +1665,8 @@ dependencies = [
  "fid-replay",
  "fid-report",
  "fid-report-forms",
+ "fid-report-out",
+ "fid-report-pdf",
  "fid-scan-cmd",
  "fid-scan-cmp",
  "fid-scan-preview",
