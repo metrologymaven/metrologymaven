@@ -269,3 +269,45 @@ fn an_agent_sees_no_folder() {
     assert!(shown.contains("jane.doe"));
     assert!(project.exists());
 }
+
+/// A change that was cut off after its entry: the file counts and the list says that they differ.
+/// A consent counts only while the journal does not take it back.
+#[test]
+fn a_file_that_the_journal_does_not_agree_with_is_named() {
+    let base = temp_dir("settings-cut");
+    let file = base.join("user/settings.json");
+    let set = |value: f64| {
+        let mut t = tracker(session(&base, false, PortKind::Cli).into_transport());
+        let params = [("key", s("report.grid_pitch")), ("scope", s("user")), ("value", CValue::Num(value))];
+        assert_eq!(send(&mut t, "settings.set_value@1", obj(&params)).outcome, Outcome::Committed);
+    };
+    let row = || {
+        let mut t = tracker(session(&base, false, PortKind::Cli).into_transport());
+        let Some(CValue::Arr(rows)) = send(&mut t, "settings.list_values@1", obj(&[])).result else { panic!() };
+        let row = rows.into_iter().find(|r| text_at(r, &["key"]).as_deref() == Some("report.grid_pitch"));
+        let row = fields(row);
+        (row["value"].clone(), row.get("journal_differs").cloned())
+    };
+    set(50.0);
+    assert_eq!(row(), (CValue::Num(50.0), None));
+    let before = std::fs::read(&file).unwrap();
+    set(75.0);
+    std::fs::write(&file, before).unwrap();
+    assert_eq!(row(), (CValue::Num(50.0), Some(CValue::Bool(true))));
+    set(75.0);
+    assert_eq!(row(), (CValue::Num(75.0), None));
+
+    let consent =
+        |on: bool| ask(&mut person(&base), "settings.set_telemetry_consent@1", obj(&[("consent", CValue::Bool(on))]));
+    let shown = || {
+        let mut t = tracker(session(&base, false, PortKind::Cli).into_transport());
+        fields(send(&mut t, "settings.show_privacy@1", obj(&[])).result)
+    };
+    assert_eq!(consent(true).outcome, Outcome::Committed);
+    assert_eq!(shown()["consent"], CValue::Bool(true));
+    let given = std::fs::read(&file).unwrap();
+    assert_eq!(consent(false).outcome, Outcome::Committed);
+    std::fs::write(&file, given).unwrap();
+    let state = shown();
+    assert_eq!((&state["consent"], &state["reason"]), (&CValue::Bool(false), &s("withdrawn_in_journal")));
+}

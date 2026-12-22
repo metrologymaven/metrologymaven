@@ -27,7 +27,6 @@
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue};
 use fid_types::Digest;
 use std::collections::BTreeMap;
-use std::ffi::OsString;
 use std::fmt;
 use std::fs::File;
 use std::io::{ErrorKind, Read};
@@ -42,12 +41,15 @@ pub const MAX_POLICY_BYTES: usize = 256 * 1024;
 /// The table about the file itself; it locks nothing.
 const META: &str = "meta";
 
-/// The policy file for `os` (a value of `std::env::consts::OS`), from environment variables:
-/// Windows `%ProgramData%\Fiducial`; macOS `/Library/Application Support/Fiducial`; other
-/// `/etc/fiducial`. `None` when Windows does not name its folder.
-pub fn policy_path(os: &str, env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+/// The policy file for `os` (a value of `std::env::consts::OS`): macOS
+/// `/Library/Application Support/Fiducial`; other `/etc/fiducial`.
+///
+/// `None` on Windows, where no policy is read for now. The folder its specification names,
+/// `%ProgramData%\Fiducial`, can be made by any user before an administrator does, and the variable
+/// is the user's to set, so nothing there shows that an administrator wrote it.
+pub fn policy_path(os: &str) -> Option<PathBuf> {
     let folder = match os {
-        "windows" => env("ProgramData").filter(|p| !p.is_empty()).map(|p| PathBuf::from(p).join("Fiducial"))?,
+        "windows" => return None,
         "macos" | "ios" => PathBuf::from("/Library/Application Support/Fiducial"),
         _ => PathBuf::from("/etc/fiducial"),
     };
@@ -128,17 +130,20 @@ impl fmt::Display for PolicyError {
 
 impl std::error::Error for PolicyError {}
 
-/// Something about the policy file that an administrator should know. The policy applies anyway.
+/// Something about the policy file that an administrator should know. See each for whether the policy applies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PolicyWarning {
     /// The user of this program, who is no administrator, can change the file.
     PolicyWritableByUser,
+    /// There is a policy file on a system where none is read ([`policy_path`]). It locks nothing.
+    NotReadHere,
 }
 
 impl PolicyWarning {
     pub fn as_str(self) -> &'static str {
         match self {
             PolicyWarning::PolicyWritableByUser => "policy_writable_by_user",
+            PolicyWarning::NotReadHere => "policy_not_read_here",
         }
     }
 }
@@ -154,6 +159,11 @@ pub struct ManagedPolicy {
 }
 
 impl ManagedPolicy {
+    /// No policy, on a system where the file that is there is not read.
+    pub fn not_read_here() -> ManagedPolicy {
+        ManagedPolicy { warnings: vec![PolicyWarning::NotReadHere], ..ManagedPolicy::default() }
+    }
+
     /// Reads the policy file at `path`, if there is one. `administrator` says whether the user of
     /// this program is one, who may of course change the file.
     pub fn load(path: &Path, schema: &dyn SettingsSchema, administrator: bool) -> Result<ManagedPolicy, PolicyError> {

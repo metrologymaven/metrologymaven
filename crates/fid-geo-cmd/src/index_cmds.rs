@@ -1040,6 +1040,16 @@ fn element_ref_schema(desc: &str) -> CValue {
     obj([("type", text("string")), ("pattern", text(ID_PATTERN)), ("description", text(desc))])
 }
 
+/// Where an answer begins. The bus adapter reads it; the functions here give all neighbours at once.
+fn start_schema() -> CValue {
+    obj([
+        ("type", text("integer")),
+        ("minimum", CValue::Num(0.0)),
+        ("maximum", CValue::Num(MAX_RESULT_ENTRIES as f64)),
+        ("description", text("The neighbour to begin with, counted through all queries: `next` of the answer before.")),
+    ])
+}
+
 fn query_result_schema() -> CValue {
     let hit = obj([
         ("type", text("object")),
@@ -1061,7 +1071,17 @@ fn query_result_schema() -> CValue {
             "properties",
             obj([
                 ("results", obj([("type", text("array")), ("items", obj([("type", text("array")), ("items", hit)]))])),
-                ("truncated", obj([("type", text("boolean"))])),
+                (
+                    "next",
+                    obj([
+                        ("type", text("integer")),
+                        ("description", text("Where the rest begins; the same call with it as `start` goes on.")),
+                    ]),
+                ),
+                (
+                    "truncated",
+                    obj([("type", text("boolean")), ("description", text("Whether there are more neighbours."))]),
+                ),
             ]),
         ),
     ])
@@ -1157,6 +1177,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                 ),
                 ("points", points_array.clone()),
                 ("selection", uuid_schema("Optional selection handle providing query points.")),
+                ("start", start_schema()),
             ]),
         ),
     ]);
@@ -1179,6 +1200,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                     ]),
                 ),
                 ("selection", uuid_schema("Optional selection handle providing query points.")),
+                ("start", start_schema()),
             ]),
         ),
     ]);
@@ -1194,6 +1216,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                 ("frame", uuid_schema("Optional frame UUID of the query box.")),
                 ("max", point3_schema()),
                 ("min", point3_schema()),
+                ("start", start_schema()),
             ]),
         ),
     ]);

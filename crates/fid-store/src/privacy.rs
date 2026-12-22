@@ -47,6 +47,10 @@ pub const SHOW_PRIVACY: &str = "settings.show_privacy@1";
 pub const REASON_DESCRIPTION_CHANGED: &str = "description_changed";
 /// Reason reported when the policy file of an administrator keeps telemetry off.
 pub const REASON_MANAGED: &str = "managed";
+/// Reason reported when the file says yes and the last journaled change says no.
+pub const REASON_WITHDRAWN: &str = "withdrawn_in_journal";
+/// Reason reported when the file says yes and the journal that would confirm it cannot be read.
+pub const REASON_UNCONFIRMED: &str = "journal_unreadable";
 /// `format` of `telemetry-description.json`.
 pub const TELEMETRY_DESCRIPTION_FORMAT: &str = "fid-telemetry-description/1";
 /// `format` of `offline_session.json`.

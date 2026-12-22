@@ -651,6 +651,7 @@ impl Composition {
             namespace,
         }));
         bus.register_hook(Arc::new(crate::ledger::Guard(ledger)));
+        bus.register_hook(Arc::new(crate::jobs::CancelHook(free.jobs.clone())));
         if let Some(files) = free.settings.files.as_ref().filter(|_| free.settings.user_journal) {
             bus.register_hook(Arc::new(crate::settings::FileHook(Arc::clone(files))));
         }

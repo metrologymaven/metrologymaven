@@ -57,6 +57,7 @@ LISTED = obj(
             "minItems": 1,
             "maxItems": 3,
         },
+        "journal_differs": {"type": "boolean"},
     },
     ["key", "value", "source_scope", "default", "allowed_scopes", "admin"],
 )

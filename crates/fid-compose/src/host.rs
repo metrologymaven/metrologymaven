@@ -471,6 +471,7 @@ impl InProcessHost {
     /// parameter can name one. Only before the session is used. Changes also need the user's own
     /// journal ([`InProcessHost::with_catalog_settings`]).
     pub fn with_settings_files(mut self, files: SettingsFiles) -> Result<Self, HostError> {
+        let files = files.with_journal(self.catalog_settings.clone());
         self.composition.set_settings(Some(Arc::new(files)));
         self.compose_again()?;
         Ok(self)

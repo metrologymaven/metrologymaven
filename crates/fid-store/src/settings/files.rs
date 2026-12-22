@@ -136,6 +136,11 @@ impl FileStore {
         &self.path
     }
 
+    /// What the file holds for `key`, whether or not it is valid; `None` too when it is unreadable.
+    pub fn stored(&self, key: &str) -> Option<CValue> {
+        self.load().values.remove(key)
+    }
+
     /// Reads the file. A missing file is empty; an unreadable one is reported, not an error.
     pub(crate) fn load(&self) -> Loaded {
         let bytes = match read_bounded(&self.path) {

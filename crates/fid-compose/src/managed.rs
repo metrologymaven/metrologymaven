@@ -57,8 +57,11 @@ fn administrator() -> bool {
 /// The policy of this computer; one that locks nothing without a policy file.
 pub fn managed_policy() -> Result<ManagedPolicy, HostError> {
     let failed = |detail: String| HostError::Store { code: POLICY_FILE_ERROR.to_string(), detail, holder: None };
-    let Some(path) = policy_path(std::env::consts::OS, |k| std::env::var_os(k)) else {
-        return Err(failed("the folder of the policy file is unknown: ProgramData is not set".to_string()));
+    let Some(path) = policy_path(std::env::consts::OS) else {
+        // Where a file might be that somebody trusts in. It is only looked for, to say so.
+        let folder = std::env::var_os("ProgramData").map(std::path::PathBuf::from);
+        let there = folder.is_some_and(|f| f.join("Fiducial").join(fid_policy::POLICY_FILE).exists());
+        return Ok(if there { ManagedPolicy::not_read_here() } else { ManagedPolicy::default() });
     };
     // Without a file there is nothing to check, and the settings need not be collected.
     let unread = |e: std::io::Error| failed(format!("the policy file {} cannot be read: {e}", path.display()));

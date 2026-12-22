@@ -159,8 +159,16 @@ impl HandleReader for CliInputs {
 /// Runs a registry command (`fid_cli::target::run`) over the in-process host.
 fn invoke(tree: &CliTree, version: &str, args: &[String]) -> ExitCode {
     let host = InProcessHost::for_process(port_kind_for(args)).and_then(|host| {
-        if host.policy().warnings().contains(&PolicyWarning::PolicyWritableByUser) {
-            eprintln!("warning: this user can change the policy file of the administrator; its settings apply");
+        for warning in host.policy().warnings() {
+            eprintln!(
+                "warning: {}",
+                match warning {
+                    PolicyWarning::PolicyWritableByUser =>
+                        "this user can change the policy file of the administrator; its settings apply",
+                    PolicyWarning::NotReadHere =>
+                        "there is a policy file, but this version reads none on Windows; it locks NOTHING",
+                }
+            );
         }
         HostConnector::new(host)
     });

@@ -172,11 +172,11 @@ fn every_form_of_a_key_is_read_and_everything_else_refused() {
 
 #[test]
 fn the_place_of_the_file() {
-    let none = |_: &str| None;
-    assert_eq!(policy_path("linux", none).unwrap(), PathBuf::from("/etc/fiducial/policy.toml"));
+    assert_eq!(policy_path("linux").unwrap(), PathBuf::from("/etc/fiducial/policy.toml"));
     let mac = "/Library/Application Support/Fiducial/policy.toml";
-    assert_eq!(policy_path("macos", none).unwrap(), PathBuf::from(mac));
-    assert_eq!(policy_path("windows", none), None);
-    let env = |k: &str| (k == "ProgramData").then(|| "C:/ProgramData".into());
-    assert_eq!(policy_path("windows", env).unwrap(), PathBuf::from("C:/ProgramData/Fiducial/policy.toml"));
+    assert_eq!(policy_path("macos").unwrap(), PathBuf::from(mac));
+    // Any user can make the folder there first.
+    assert_eq!(policy_path("windows"), None);
+    let policy = ManagedPolicy::not_read_here();
+    assert!(policy.locked().is_empty() && policy.warnings() == [PolicyWarning::NotReadHere]);
 }

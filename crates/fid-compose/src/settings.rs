@@ -28,18 +28,21 @@ use fid_bus::principal::Principal;
 use fid_bus::PrincipalKind;
 use fid_bus_api::{BusCall, PortKind};
 use fid_canon::CValue;
+use fid_journal::{Field, Journal};
 use fid_registry::Surface;
 use fid_store::privacy::{
     self, NoopTelemetry, PrivacyCtx, SetTelemetryConsentParams, ShowPrivacyParams, TelemetryController,
-    TelemetryDescription, SET_TELEMETRY_CONSENT, SHOW_PRIVACY,
+    TelemetryDescription, REASON_UNCONFIRMED, REASON_WITHDRAWN, SET_TELEMETRY_CONSENT, SHOW_PRIVACY,
+    TELEMETRY_CONSENT_KEY,
 };
 use fid_store::settings::{
     self, encode_record, list_to_value, list_values, plan_change, ActivityLog, Caller, ChangeEntry, FileStore,
     JournalTarget, ListValuesParams, ListedValue, ProjectScope, ProjectValues, Scope, SettingWarning, SettingsCtx,
     SettingsError, SettingsJournal, SettingsRegistry, Source, LIST_VALUES, RESET_VALUE, SET_ADMIN_VALUE, SET_VALUE,
 };
+use fid_store::{OpenMode, Store};
 
-use crate::compose::{host_time, invariant, WORKING_BRANCH};
+use crate::compose::{host_time, invariant, RECORD_STREAM, WORKING_BRANCH};
 use crate::lifecycle::Open;
 use crate::sources::{FreeParts, ProjectParts};
 
@@ -51,13 +54,51 @@ pub(crate) const EVENTS: [&str; 4] = [SET_VALUE, RESET_VALUE, SET_ADMIN_VALUE, S
 pub struct SettingsFiles {
     user: FileStore,
     machine: FileStore,
+    /// The folder of the user's journal, where there is one.
+    journal: Option<std::path::PathBuf>,
 }
+
+/// The last journaled value of each setting of the user or the computer; `None` for a reset.
+type Journaled = BTreeMap<(Scope, String), Option<CValue>>;
 
 impl SettingsFiles {
     /// The files at these paths. Only the program that owns the process may name them.
     pub fn new(user: std::path::PathBuf, machine: std::path::PathBuf) -> Result<SettingsFiles, BusError> {
         let store = |scope, path| FileStore::new(scope, path).map_err(refusal);
-        Ok(SettingsFiles { user: store(Scope::User, user)?, machine: store(Scope::Machine, machine)? })
+        Ok(SettingsFiles { user: store(Scope::User, user)?, machine: store(Scope::Machine, machine)?, journal: None })
+    }
+
+    pub(crate) fn with_journal(mut self, folder: Option<std::path::PathBuf>) -> SettingsFiles {
+        self.journal = folder;
+        self
+    }
+
+    /// What the user's journal says. The file is written after the entry, so a change that was cut
+    /// off in between is in the journal only; and a person may edit the file.
+    fn journaled(&self) -> Result<Journaled, BusError> {
+        let mut last = Journaled::new();
+        let Some(folder) = self.journal.as_deref() else { return Ok(last) };
+        let unread = |e: &dyn fmt::Display| {
+            BusError::Internal(InternalReason::Storage, Detail::new(&format!("the user's journal: {e}")))
+        };
+        if !folder.join(fid_store::layout::FORMAT_FILE).try_exists().map_err(|e| unread(&e))? {
+            return Ok(last);
+        }
+        let store = Store::open(folder, OpenMode::Read).map_err(|e| unread(&e))?;
+        let read = Journal::visit_verified_store(&store, RECORD_STREAM, |e| -> Result<(), BusError> {
+            let Some(CValue::Arr(events)) = e.payload.values.get(&Field::Events) else { return Ok(()) };
+            for event in events {
+                let event = Event::from_value(event.clone())?;
+                let kind = event.type_id().as_str();
+                if EVENTS.contains(&kind) {
+                    let entry = committed(kind, event.body())?;
+                    last.insert((entry.scope(), entry.key().to_string()), entry.value().cloned());
+                }
+            }
+            Ok(())
+        });
+        read.map_err(|e| unread(&e))??;
+        Ok(last)
     }
 
     /// What a reader of a setting outside a project reads from.
@@ -68,7 +109,7 @@ impl SettingsFiles {
     /// The files on a computer with this policy.
     pub fn with_policy(self, policy: &fid_policy::ManagedPolicy) -> SettingsFiles {
         let managed = || policy.locked().clone();
-        SettingsFiles { user: self.user.with_managed(managed()), machine: self.machine.with_managed(managed()) }
+        SettingsFiles { user: self.user.with_managed(managed()), machine: self.machine.with_managed(managed()), ..self }
     }
 
     fn apply(&self, entry: &ChangeEntry) -> Result<(), SettingsError> {
@@ -256,7 +297,22 @@ impl Command {
             };
             if command == SHOW_PRIVACY {
                 let params = ShowPrivacyParams::from_value(params).map_err(refusal)?;
-                return Ok((Vec::new(), privacy::show_privacy(&ctx, params).map_err(refusal)?.to_value()));
+                let mut shown = privacy::show_privacy(&ctx, params).map_err(refusal)?;
+                if shown.consent {
+                    // Off, when in doubt: a withdrawal may have been cut off before the file.
+                    let key = (Scope::User, TELEMETRY_CONSENT_KEY.to_string());
+                    let off =
+                        |v: &CValue| matches!(v, CValue::Obj(o) if o.get("consent") == Some(&CValue::Bool(false)));
+                    let doubt = match files.journaled() {
+                        Err(_) => Some(REASON_UNCONFIRMED),
+                        Ok(last) => {
+                            last.get(&key).is_some_and(|v| v.as_ref().is_none_or(off)).then_some(REASON_WITHDRAWN)
+                        }
+                    };
+                    shown.consent = doubt.is_none();
+                    shown.reason = doubt.map(str::to_string);
+                }
+                return Ok((Vec::new(), shown.to_value()));
             }
             let params = SetTelemetryConsentParams::from_value(params).map_err(refusal)?;
             let (entry, result) = privacy::plan_telemetry_consent(&ctx, params).map_err(refusal)?;
@@ -280,6 +336,17 @@ impl Command {
             if command == LIST_VALUES {
                 let params = ListValuesParams::from_value(params).map_err(refusal)?;
                 let mut rows = list_values(&ctx, params).map_err(refusal)?;
+                // Without its journal a setting is still the one in the file.
+                let last = files.journaled().unwrap_or_default();
+                for row in &mut rows {
+                    let differs = |scope: Scope, file: &FileStore| {
+                        let said = last.get(&(scope, row.key.clone()));
+                        said.is_some_and(|v| *v != file.stored(&row.key))
+                    };
+                    if differs(Scope::User, &files.user) || differs(Scope::Machine, &files.machine) {
+                        row.journal_differs = Some(true);
+                    }
+                }
                 if sees_no_paths(who) {
                     rows.iter_mut().for_each(without_paths);
                 }

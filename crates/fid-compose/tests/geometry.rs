@@ -310,8 +310,25 @@ fn indexes_are_kept_and_large_answers_are_refused() {
     let CValue::Arr(rows) = &all["results"] else { panic!() };
     assert!(rows.len() == 40 && rows.iter().all(|r| matches!(r, CValue::Arr(hits) if hits.len() == 5000)));
     assert_eq!(all["truncated"], CValue::Bool(false));
-    let refusal = no(&mut t, "geo.query_radius", &far(41));
-    assert!(refusal.contains("205000 neighbours are more than the 200000"), "{refusal}");
+    // More come in several answers, a million at most.
+    let (mut start, mut seen, mut answers) = (0.0, vec![0usize; 210], 0);
+    loop {
+        let mut ask = far(210).to_vec();
+        ask.push(("start", CValue::Num(start)));
+        let CValue::Obj(o) = ok(&mut t, "geo.query_radius", &ask) else { panic!() };
+        let CValue::Arr(rows) = &o["results"] else { panic!() };
+        for (row, seen) in rows.iter().zip(&mut seen) {
+            let CValue::Arr(hits) = row else { panic!() };
+            *seen += hits.len();
+        }
+        answers += 1;
+        assert_eq!(o["truncated"], CValue::Bool(true));
+        match o.get("next") {
+            Some(CValue::Num(next)) => start = *next,
+            _ => break,
+        }
+    }
+    assert_eq!((answers, seen.iter().sum::<usize>(), seen[0], seen[199]), (5, 1_000_000, 5000, 5000));
 
     let many = CValue::Arr(vec![CValue::Arr(vec![CValue::Num(0.0); 3]); 10_001]);
     let refusal = no(&mut t, "geo.query_knn", &[("element", s(&element)), ("k", CValue::Num(1.0)), ("points", many)]);

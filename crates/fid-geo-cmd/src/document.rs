@@ -59,7 +59,7 @@ use crate::frame_cmds::{
 };
 use crate::geometry::bus::{GeometryHost, GeometryState};
 use crate::given::{framed_points_of, framed_value, POINT_SET_TYPE};
-use crate::index_cmds::{self, SelectionPoints, MAX_INLINE_QUERIES};
+use crate::index_cmds::{self, SelectionPoints, MAX_INLINE_QUERIES, MAX_RESULT_ENTRIES};
 use crate::sel_cmds::{self, from_sel_entity, parse_domain, sel_content_digest, to_sel_entity, StoredSelection};
 use crate::valued::{self, current_value};
 use crate::{
@@ -484,9 +484,8 @@ fn select(scene: &mut Scene<'_>, command: &str, params: &CValue) -> Reply {
 
 /// Most memory for the indexes that one open project keeps, in bytes.
 const INDEX_MEMORY: u64 = 512 * 1024 * 1024;
-/// Most neighbours that an answer of the bus has room for (`fid_bus::validate`: 2^20 values of 16
-/// MiB; a neighbour counts as five with its two names). It is less than the limit of the command, so a larger
-/// answer is refused here and not cut: a caller could not tell it from one cut at that limit.
+/// Most neighbours of one answer: the bus has room for 2^20 values of 16 MiB, and a neighbour counts
+/// as five with its two names. The next answer begins where this one ends ([`page`]).
 const MAX_ANSWER: usize = 200_000;
 
 /// The index and neighbour commands. They write nothing; the indexes stay in `cache` for the next
@@ -508,18 +507,36 @@ fn neighbours(
         }
     }
     let mut cache = cache.lock().map_err(|_| broken("the index lock is poisoned"))?;
-    let found = index_cmds::dispatch(&scene.tree, &points, &mut cache, command, params).map_err(|e| refusal(&e))?;
-    if let CValue::Obj(o) = &found {
-        if let Some(CValue::Arr(rows)) = o.get("results") {
-            let count: usize = rows.iter().map(|r| if let CValue::Arr(hits) = r { hits.len() } else { 0 }).sum();
-            if count > MAX_ANSWER {
-                let d =
-                    format!("{count} neighbours are more than the {MAX_ANSWER} of one answer; ask for less at once");
-                return Err(BusError::Validation(ValidationReason::InputLimit, Detail::new(&d)));
-            }
-        }
-    }
+    let mut asked = o.clone();
+    let start = match asked.remove("start") {
+        Some(CValue::Num(n)) if n >= 0.0 && n <= MAX_RESULT_ENTRIES as f64 && n.fract() == 0.0 => n as usize,
+        None => 0,
+        Some(_) => return Err(refusal(&GeoCmdError::BadParams("start is a number of neighbours, up to 1000000"))),
+    };
+    let found = index_cmds::dispatch(&scene.tree, &points, &mut cache, command, &CValue::Obj(asked));
+    let mut found = found.map_err(|e| refusal(&e))?;
+    page(&mut found, start);
     Ok(found)
+}
+
+/// Leaves of the neighbours, counted through all queries, those from `start` on that one answer has
+/// room for. Every query keeps its row. `next` is where the rest begins, if there is more.
+fn page(found: &mut CValue, start: usize) {
+    let CValue::Obj(o) = found else { return };
+    let Some(CValue::Arr(rows)) = o.get_mut("results") else { return };
+    let end = start.saturating_add(MAX_ANSWER);
+    let mut at = 0usize;
+    for row in rows {
+        let CValue::Arr(hits) = row else { continue };
+        let (first, len) = (at, hits.len());
+        at = at.saturating_add(len);
+        hits.truncate(end.saturating_sub(first).min(len));
+        hits.drain(..start.saturating_sub(first).min(hits.len()));
+    }
+    if at > end {
+        o.insert("next".to_string(), CValue::Num(end as f64));
+        o.insert("truncated".to_string(), CValue::Bool(true));
+    }
 }
 
 /// The points that a selection holds, as they are now.

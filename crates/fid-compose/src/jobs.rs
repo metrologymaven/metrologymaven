@@ -7,17 +7,19 @@
 //! server of an agent, shows the jobs of all its sessions to a person and its own ones to
 //! everybody else.
 //!
-//! **Cancelling** takes effect at once and is journaled after that, so it is refused before
-//! anything happens where nothing can be journaled. A job that has ended, or was asked to stop
-//! already, is answered with its status and without an entry (REQ-CORE.JOB.CMD-007).
+//! **Cancelling** is journaled first and takes effect after that ([`CancelHook`]), so no job stops
+//! without an entry that says who wanted it. A job that has ended, or was asked to stop already, is
+//! answered with its status and without an entry (REQ-CORE.JOB.CMD-007).
 
-use std::sync::{Arc, OnceLock};
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use fid_bus::error::{BusError, Detail, PolicyReason, PreconditionReason};
 use fid_bus::handler::{
     Event, EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet, StateView, ValidParams,
 };
+use fid_bus::pipeline::{CommitHook, CommitRecord, StagedFold, Watch};
 use fid_bus::principal::Principal;
 use fid_bus::PrincipalKind as Kind;
 use fid_bus_api::BusCall;
@@ -25,7 +27,7 @@ use fid_canon::{digest_bytes, CValue};
 use fid_jobs::commands::{
     self, Caller, JobParams, JobService, PrincipalId, WaitParams, CANCEL_JOB, SHOW_STATUS, WAIT_JOB,
 };
-use fid_jobs::{Jobs, JobsConfig, NullLifecycleSink, PrincipalKind, Progress};
+use fid_jobs::{JobId, Jobs, JobsConfig, NullLifecycleSink, PrincipalKind, Progress};
 
 use fid_registry::PredContext;
 
@@ -40,6 +42,8 @@ const WAIT_SLICE: Duration = Duration::from_millis(50);
 #[derive(Clone, Default)]
 pub struct JobPool {
     service: Arc<OnceLock<Service>>,
+    /// The jobs whose cancellation is in the journal.
+    cancelled: Arc<Mutex<BTreeSet<JobId>>>,
     /// Whether the program ends with the command, as `fid` does.
     pub(crate) one_command: bool,
 }
@@ -187,14 +191,19 @@ impl Command {
         }
         let never = Progress::with_system_clock().cancel_token();
         if self.id == CANCEL_JOB {
-            let status = service.show_status(&caller, &JobParams::from_value(params)?)?;
-            if dry_run || status.state.is_terminal() {
+            let job = JobParams::from_value(params)?;
+            let status = service.show_status(&caller, &job)?;
+            let asked = self.pool.cancelled.lock().map_err(|_| poisoned())?.contains(&job.job);
+            if asked || status.state.is_terminal() {
                 return Ok((Vec::new(), Some(status.to_value())));
             }
-            if !self.journaled {
+            if !self.journaled && !dry_run {
                 let d = "cancelling a job is journaled; open a project for writing";
                 return Err(BusError::Precondition(PreconditionReason::False, Detail::new(d)).into());
             }
+            let body = [("job".to_string(), CValue::Str(job.job.to_string()))].into();
+            let event = Event::new(EventType::new(CANCEL_JOB)?, CValue::Obj(body));
+            return Ok((vec![event], Some(status.to_value())));
         }
         let mut done = service.invoke(&caller, &self.id, params, &never)?;
         if let CValue::Obj(o) = &mut done.result {
@@ -202,11 +211,7 @@ impl Command {
                 o.insert("note".to_string(), CValue::Str(NO_JOBS.to_string()));
             }
         }
-        let event = |effect: commands::JournalEffect| -> Result<Event, BusError> {
-            let body = [("job".to_string(), CValue::Str(effect.job.to_string()))].into();
-            Ok(Event::new(EventType::new(effect.event_type)?, CValue::Obj(body)))
-        };
-        Ok((done.commit.map(event).transpose()?.into_iter().collect(), Some(done.result)))
+        Ok((Vec::new(), Some(done.result)))
     }
 }
 
@@ -228,6 +233,51 @@ impl Handler for Command {
         caps: &ExecCaps<'_, '_>,
     ) -> Result<HandlerOutcome, HandlerError> {
         self.answered(params.value(), ctx, caps.dry_run()).map(|(e, r)| HandlerOutcome::with_result(e, r))
+    }
+}
+
+fn poisoned() -> BusError {
+    invariant("the lock of the cancelled jobs is poisoned")
+}
+
+/// Stops a job once the entry that asks for it is in the journal.
+pub(crate) struct CancelHook(pub JobPool);
+
+struct StagedCancel<'a> {
+    pool: &'a JobPool,
+    jobs: Vec<JobId>,
+}
+
+impl CommitHook for CancelHook {
+    fn name(&self) -> &str {
+        "fid-compose cancelled jobs"
+    }
+
+    fn watch(&self) -> Watch {
+        Watch::Effects([CANCEL_JOB.to_string()].into())
+    }
+
+    fn stage(&self) -> Result<Box<dyn StagedFold + '_>, BusError> {
+        Ok(Box::new(StagedCancel { pool: &self.0, jobs: Vec::new() }))
+    }
+}
+
+impl StagedFold for StagedCancel<'_> {
+    fn precommit(&mut self, _: &CommitRecord<'_>, events: &[Event]) -> Result<(), BusError> {
+        for e in events.iter().filter(|e| e.type_id().as_str() == CANCEL_JOB) {
+            self.jobs.push(JobParams::from_value(e.body())?.job);
+        }
+        Ok(())
+    }
+
+    fn install(self: Box<Self>) -> Result<(), BusError> {
+        let mut cancelled = self.pool.cancelled.lock().map_err(|_| poisoned())?;
+        for job in self.jobs {
+            // One that has ended meanwhile, or is forgotten, needs nothing more.
+            let _ = self.pool.jobs()?.cancel(job);
+            cancelled.insert(job);
+        }
+        Ok(())
     }
 }
 
