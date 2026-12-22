@@ -138,6 +138,7 @@ jobs:
         with:
           name: metrologymaven-linux
           path: dist
+          retention-days: 1
           if-no-files-found: error
 
   windows:
@@ -290,6 +291,7 @@ jobs:
         with:
           name: metrologymaven-windows
           path: dist
+          retention-days: 1
           if-no-files-found: error
 
   windows-2022:
@@ -345,7 +347,8 @@ jobs:
           cp target/release/fid target/release/fid-verify target/release/fid-desktop signed
           codesign --force --options runtime --sign - signed/fid signed/fid-verify signed/fid-desktop
           for p in fid fid-verify fid-desktop; do
-            ! cmp -s "target/release/$p" "signed/$p"
+            # With `!` before it a command never ends the script.
+            if cmp -s "target/release/$p" "signed/$p"; then exit 1; fi
             cargo xtask rel same "target/release/$p" "signed/$p"
           done
           cargo xtask rel pkg-mac --plan plan.json --bin signed --out dist-signed
@@ -404,6 +407,9 @@ jobs:
           chmod -R a+rX "$share"
           cd "$share/work"
           packaging/macos/unattended.sh mmsmoke fid-xtask dist/*.tar.gz dist/*.dmg stub/*.tar.gz stub/*.dmg
+          # Everybody with a GitHub account can download what is uploaded here. The app for macOS has no notices
+          # of the software of others yet, so its disk image stays on this machine.
+          rm dist/*.dmg
           tar -czf "$GITHUB_WORKSPACE/macos-next.tar.gz" -C "$share" work
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -415,7 +421,11 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         with:
           name: metrologymaven-macos
-          path: dist
+          # Without the app: it has no notices of the software of others yet.
+          path: |
+            dist
+            !dist/*.dmg
+          retention-days: 1
           if-no-files-found: error
 
   macos-newest:
@@ -450,8 +460,5 @@ jobs:
         run: |
           set -euo pipefail
           cd "$WORK"
-          packaging/macos/unattended.sh mmsmoke fid-xtask dist/*.tar.gz dist/*.dmg stub/*.tar.gz stub/*.dmg
-      - name: Install the app and open its window
-        run: |
-          cd "$WORK"
-          packaging/macos/window.sh dist inspect fid-desktop
+          # The app itself is tried on macOS 15 only until it may be uploaded; its stub is here.
+          packaging/macos/unattended.sh mmsmoke fid-xtask dist/*.tar.gz stub/*.tar.gz stub/*.dmg
