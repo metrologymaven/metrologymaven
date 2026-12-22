@@ -91,6 +91,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     defs.extend(chars::cmds::command_defs()?);
     defs.extend(resolve::command_defs()?);
     defs.extend([
+        chars::list::command_def()?,
         chars::record::command_def()?,
         dmt_flow::status::command_def()?,
         drf::datum::command::command_def()?,
@@ -161,10 +162,41 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             for (name, schema) in conform::params(&def.id) {
                 add_member(&mut def.params_schema, name, schema, false);
             }
+            for (name, schema) in repeated_schemas() {
+                add_member(&mut def.result_schema, name, schema, true);
+            }
+        }
+        if def.id.starts_with("check.") {
+            add_member(&mut def.result_schema, "changes", chars::changes::schema(), true);
+            add_member(&mut def.result_schema, "notice", chars::list::notice_schema(), true);
         }
     }
     // Through the checks of a definition again.
     defs.into_iter().map(|d| CommandDef::from_value(d.to_value())).collect()
+}
+
+/// What a check says when its characteristic already has a result in the run (D-105).
+fn repeated_schemas() -> [(&'static str, CValue); 2] {
+    let text = |s: &str| CValue::Str(s.to_owned());
+    let obj = |items: Vec<(&str, CValue)>| CValue::Obj(items.into_iter().map(|(k, v)| (k.to_owned(), v)).collect());
+    let nullable = |t: &str| CValue::Arr(vec![text(t), text("null")]);
+    let string = || obj(vec![("type", text("string"))]);
+    let existing = obj(vec![
+        ("additionalProperties", CValue::Bool(false)),
+        ("description", text("Who had this result calculated and when, if nothing that it depends on has changed since. The check then calculated it again, with the same outcome, and stored no second one.")),
+        ("properties", obj(vec![
+            ("by", string()),
+            ("entry", string()),
+            ("when", obj(vec![("type", nullable("string"))])),
+        ])),
+        ("required", CValue::Arr(vec![text("by"), text("entry"), text("when")])),
+        ("type", nullable("object")),
+    ]);
+    let supersedes = obj(vec![
+        ("description", text("The journal entry of the earlier result that this one replaces, because something that it depends on has changed.")),
+        ("type", nullable("string")),
+    ]);
+    [("existing", existing), ("supersedes", supersedes)]
 }
 
 /// Adds a property to the schema of an object.

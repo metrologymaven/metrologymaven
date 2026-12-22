@@ -301,16 +301,16 @@ fn a_dry_run_has_no_event_and_no_record() {
 }
 
 #[test]
-fn an_agent_commits_to_the_agent_branch() {
+fn a_result_of_an_agent_is_there_for_everybody() {
     let w = world();
     let mut store = ResultStore::new();
     let ev = w.eval(&store, A, Measure::Radius, "rad-1", "f-circle2", None).unwrap();
-    assert_eq!(ev.branch().as_str(), "agent");
+    assert_eq!(ev.branch().as_str(), "working");
     assert_eq!(commit(&mut store, H, &ev, entry(2)).unwrap_err().to_string(), "bad_params{principal_mismatch}");
     commit(&mut store, A, &ev, entry(2)).unwrap();
     let (run, char) = (RunId::parse("run-1").unwrap(), fid_gdt::chars::dprof::CharId::parse("rad-1").unwrap());
     assert!(store.get(A, &run, &char).is_ok());
-    assert_eq!(store.get(H, &run, &char).unwrap_err().code(), "not_found");
+    assert_eq!(store.get(H, &run, &char), store.get(A, &run, &char));
 }
 
 // ------------------------------------------------------------------ AC-2 (open), AC-3, AC-4, AC-5

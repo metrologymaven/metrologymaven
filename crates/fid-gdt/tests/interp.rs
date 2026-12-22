@@ -803,24 +803,17 @@ fn the_canonical_json_always_holds_interpretation() {
 // ------------------------------------------------------------------ person / agent branches
 
 #[test]
-fn agent_records_keep_the_label_and_never_reach_the_persons_branch() {
+fn agent_records_keep_the_label_for_everybody() {
     let r = build("position_mmc_mixed");
     let (run, ch) = (r.run().as_str().to_owned(), r.characteristic().as_str().to_owned());
     let mut store = ResultStore::new();
     store.commit(A, r).unwrap();
     let agent = invoke_cli(&store, A, &[GET_RESULT_CLI, "--run", &run, "--char", &ch]).unwrap();
     assert!(lines(&agent).iter().any(|l| l == PROVISIONAL_LABEL_TEXT));
-    // A person does not see the agent's record ...
-    let e = invoke_cli(&store, H, &[GET_RESULT_CLI, "--run", &run, "--char", &ch]).unwrap_err();
-    assert_eq!(e, RecordError::NotFound);
-    // ... and their own record, on the working branch, carries its own label.
-    store.commit(H, build("no_register")).unwrap();
+    // A person reads the same record with the same label (D-105), and has no second one.
     let person = invoke_cli(&store, H, &[GET_RESULT_CLI, "--run", &run, "--char", &ch]).unwrap();
-    assert!(lines(&person).iter().any(|l| l == PROVISIONAL_LABEL_TEXT));
-    assert!(lines(&person).iter().any(|l| l == "interpretation_register: none"));
-    // The agent still reads its own record first.
-    let again = invoke_cli(&store, A, &[GET_RESULT_CLI, "--run", &run, "--char", &ch, "--json"]).unwrap();
-    assert!(String::from_utf8(again).unwrap().contains("position/mmc"));
+    assert_eq!(person, agent);
+    assert_eq!(store.commit(H, build("no_register")), Err(RecordError::DuplicateResult));
 }
 
 #[test]

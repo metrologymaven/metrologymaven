@@ -91,7 +91,7 @@ impl PublishEvent {
         if file.is_empty() || file.len() > MAX_FILE_PARAM_LEN {
             return Err(bad("bad_file"));
         }
-        Ok(PublishEvent { file: file.to_owned(), principal, branch: Branch::for_principal(principal), reference })
+        Ok(PublishEvent { file: file.to_owned(), principal, branch: Branch::of_author(principal), reference })
     }
 
     /// The `file` parameter as given.
@@ -208,10 +208,10 @@ fn reference(o: &Obj, k: &str) -> Result<ProfileRef, DprofError> {
     ProfileRef::parse(text(o, k)?).ok_or_else(|| bad("bad_ref"))
 }
 
-fn who(o: &Obj) -> Result<(Principal, Branch), DprofError> {
+fn who(o: &Obj, of: fn(Principal) -> Branch) -> Result<(Principal, Branch), DprofError> {
     let p = parse_principal(text(o, "principal")?).ok_or_else(|| bad("bad_principal"))?;
     let b = Branch::parse(text(o, "branch")?).ok_or_else(|| bad("bad_branch"))?;
-    if Branch::for_principal(p) != b {
+    if of(p) != b {
         return Err(bad("branch_principal_mismatch"));
     }
     Ok((p, b))
@@ -270,12 +270,12 @@ impl DprofEvent {
             if file.is_empty() || file.len() > MAX_FILE_PARAM_LEN {
                 return Err(bad("bad_file"));
             }
-            let (principal, _) = who(o)?;
+            let (principal, _) = who(o, Branch::of_author)?;
             return Ok(DprofEvent::Publish(PublishEvent::new(file, principal, reference(o, "ref")?)?));
         }
         if command == REPOINT_COMMAND {
             let o = keys(&v, &["branch", "changes", "command", "principal", "to"])?;
-            let (principal, _) = who(o)?;
+            let (principal, _) = who(o, Branch::for_principal)?;
             let to = reference(o, "to")?;
             let list = match o.get("changes") {
                 Some(CValue::Arr(a)) => a,

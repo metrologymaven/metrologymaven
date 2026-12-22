@@ -1,22 +1,19 @@
 //! Governing specs per characteristic, plan and tenant defaults, the W2 command
 //! `gdt.set_governing_spec@1`, creation-time inheritance and the evaluation gate.
 //!
-//! **Branches (CONSTITUTION §3 W2, C5; the rule of `GDT.CHAR.DPROF`).** A human principal
-//! writes the working branch; agents and scripts write an agent overlay that sees the working
-//! branch beneath it. Nothing an agent does changes or blocks the working branch: an
-//! agent-created characteristic or an agent-set spec lives only in the overlay, and the
-//! working branch can only name profiles held on the working branch, so an agent-published
-//! profile is `defaults_profile_unknown` there until a human adopts it.
+//! **One state (D-105).** Everybody reads and writes the same specs, whoever makes the call. Only a
+//! profile that a program published cannot be named: it is `defaults_profile_unknown` until a
+//! person adopts it (`GDT.CHAR.DPROF`). The maps of [`Branch::Agent`] hold what a file from before
+//! D-105 has there, and nothing is added to them.
 //!
 //! **Bindings.** The profile store of `GDT.CHAR.DPROF` keeps a per-characteristic profile
 //! binding, which its re-point command reads and moves. Here the governing spec is the
 //! authority and the binding its mirror: each successful create or set writes the binding of
-//! the characteristic on the principal's branch, [`SpecState::repoint_defaults_profile`]
+//! the characteristic, [`SpecState::repoint_defaults_profile`]
 //! moves both together, and the gate refuses a characteristic whose binding and spec differ.
 //!
 //! **Case.** Characteristic and plan IDs may hold upper case. Two IDs that differ only in
-//! ASCII case are refused (`char_case_conflict`, `bad_request{plan_case_conflict}`); the
-//! working branch is checked on its own, so an agent-branch ID never blocks a human.
+//! ASCII case are refused (`char_case_conflict`, `bad_request{plan_case_conflict}`).
 
 use super::event::SpecEvent;
 use super::types::{parse_dialect_wire, GoverningSpec, InheritedFrom, PlanId, Standards, StdRef, MAX_STANDARDS};
@@ -154,8 +151,7 @@ pub fn check_profile(store: &DprofState, branch: Branch, r: &ProfileRef) -> Resu
     }
 }
 
-/// Governing specs of every characteristic on the working branch and the agent overlay, and
-/// the plan and tenant defaults.
+/// Governing specs of every characteristic, and the plan and tenant defaults.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SpecState {
     pub(super) working: BTreeMap<CharId, Option<GoverningSpec>>,
@@ -264,7 +260,7 @@ impl SpecState {
     /// `inherited_from: plan|tenant`. Nothing is journaled when nothing is inherited (the
     /// characteristic then has no governing spec). Checks, in order: `bad_request{bad_plan_id}`,
     /// `bad_request{plan_case_conflict}`, `bad_request{bad_char_id}`, `char_exists` /
-    /// `char_case_conflict` (the working branch; an agent also its overlay),
+    /// `char_case_conflict`,
     /// `bad_request{too_many_chars}`. A dry run changes nothing and returns no event.
     pub fn create_characteristic(
         &mut self,
@@ -411,9 +407,8 @@ impl SpecState {
         Ok(())
     }
 
-    /// The gate every `check.eval_*` command calls before computing (REQ-003). The branch is
-    /// the principal's ([`Branch::for_principal`]): a human sees the working branch only, an
-    /// agent or script its overlay over it. Checks, in
+    /// The gate every `check.eval_*` command calls before computing (REQ-003), the same for
+    /// everybody ([`Branch::for_principal`]). Checks, in
     /// order: `bad_request{bad_char_id}`, `char_case_conflict`, `char_unknown`, no spec
     /// (`governing_spec_missing{dialect}`), the profile in `store` on `branch`
     /// (`defaults_profile_digest_mismatch`, `defaults_profile_unknown`), the store's binding

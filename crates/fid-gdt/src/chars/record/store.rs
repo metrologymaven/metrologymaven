@@ -19,16 +19,8 @@ type Key = (Branch, RunId, CharId, Option<StageId>);
 pub const MAX_RECORDS: usize = 1_000_000;
 
 /// The committed ResultRecords, keyed by (branch, run, characteristic, stage). A characteristic
-/// has one result in a run, or one for each stage that was measured, never both. The branch is
-/// derived from the principal ([`Branch::for_principal`]), with the overlay rule of
-/// `chars::dprof`:
-///
-/// - a person commits to and reads from the working branch only, so agent work never
-///   reaches it; a person may commit for a (run, characteristic) an agent already proposed
-///   a record for, and that agent record stays on the agent branch, shadowed;
-/// - an agent or a script commits to the agent branch, refused with `duplicate_result` when
-///   either branch already holds a record in its way; it reads the agent branch
-///   first, then the working branch.
+/// has one result in a run, or one for each stage that was measured, never both. Everybody commits
+/// to and reads the same records ([`Branch::for_principal`], D-105).
 #[derive(Debug, Clone, Default)]
 pub struct ResultStore {
     records: BTreeMap<Key, ResultRecord>,
@@ -48,8 +40,7 @@ impl ResultStore {
     /// Commits `record` on `principal`'s branch and returns its digest. `duplicate_result`
     /// (REQ-GDT.CHAR.RECORD-006), whatever the content, when a record for the same
     /// (run, characteristic) and stage, or one for the whole run where this one names a stage or
-    /// the other way round, is visible to the committer: on the working branch for a
-    /// person; on the agent or the working branch for an agent or a script. A full store is
+    /// the other way round, is there already. A full store is
     /// `store_full`.
     pub fn commit(&mut self, principal: Principal, record: ResultRecord) -> Result<Digest, RecordError> {
         let branch = Branch::for_principal(principal);
@@ -110,25 +101,20 @@ impl ResultStore {
         Ok(())
     }
 
-    /// The voided records of (run, characteristic), of every stage, that `principal` sees, for each
-    /// branch in the order in which they were voided. A person sees those of the working branch; an
-    /// agent or a script those of the agent branch, then those of the working branch, as with
-    /// [`ResultStore::get`].
+    /// The voided records of (run, characteristic), of every stage, in the order in which they
+    /// were voided.
     pub fn voided(&self, principal: Principal, run: &RunId, char: &CharId) -> Vec<&ResultRecord> {
         let of = |b: &Branch| self.voided.get(&(*b, run.clone(), char.clone()));
         seen_by(Branch::for_principal(principal)).iter().filter_map(of).flatten().collect()
     }
 
-    /// The record of (run, characteristic) for the whole run as `principal` sees it (`not_found`,
-    /// also when its stages have results): a person reads the working branch only; an agent or a
-    /// script reads the agent branch, then the working branch.
+    /// The record of (run, characteristic) for the whole run (`not_found`, also when its stages have
+    /// results).
     pub fn get(&self, principal: Principal, run: &RunId, char: &CharId) -> Result<&ResultRecord, RecordError> {
         self.get_stage(principal, run, char, None)
     }
 
-    /// [`ResultStore::get`] for one stage of the run, or for the whole run without one. A record of
-    /// the working branch that cannot stand beside one of the agent branch, because one of them is
-    /// for a stage and the other for the whole run, is `not_found` to an agent or a script.
+    /// [`ResultStore::get`] for one stage of the run, or for the whole run without one.
     pub fn get_stage(
         &self,
         principal: Principal,

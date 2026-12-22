@@ -6,13 +6,15 @@
 //! of a check. The state is made by running the records again in their
 //! order, so a journal that no longer gives the same records is refused.
 
-use super::{failed, obj, refuse, text_of};
+use super::history::{char_name, datum_name, History};
+use super::{failed, obj, refuse, text, text_of};
 use fid_bus::error::BusError;
 use fid_bus::handler::{Event, EventType, StateView};
 use fid_canon::{to_canonical_bytes, CValue};
 use fid_gdt::chars::cmds::{self, GdtState};
 use fid_gdt::chars::dprof::store::parse_principal;
 use fid_gdt::chars::dprof::{Branch, CharId, ProfileContent};
+use fid_gdt::chars::model::Wire;
 use fid_gdt::chars::record::{ResultStore, RunId};
 use fid_gdt::chars::spec::{plan, SET_COMMAND};
 use fid_gdt::drf::build::{DrfEvent, DrfStore, BUILD_COMMAND};
@@ -48,6 +50,9 @@ pub(crate) const EVENTS: &[&str] = &[
     "gdt.set_plan_spec@1",
 ];
 
+/// Those that change what a check asks for.
+const CHANGES: [&str; 4] = [cmds::CREATE_COMMAND, cmds::EDIT_COMMAND, SET_COMMAND, DEFINE_COMMAND];
+
 /// The GD&T state of a project at one point of its journal.
 pub(super) struct State {
     pub rules: RuleSet,
@@ -55,12 +60,16 @@ pub(super) struct State {
     pub in_use: Option<Digest>,
     pub gdt: GdtState,
     pub datums: BTreeMap<String, DatumModel>,
-    /// The stated direction of each datum, by plan, branch and label.
-    directions: BTreeMap<(String, Branch, String), [f64; 3]>,
+    /// The stated direction of each datum, by plan and label.
+    directions: BTreeMap<(String, String), [f64; 3]>,
     pub drfs: DrfStore,
     /// The plans whose datums each frame was built from.
     pub drf_plans: BTreeMap<String, BTreeSet<String>>,
+    /// Always empty: what the journal holds does not keep a check from running again
+    /// (`Call::check`).
     pub results: ResultStore,
+    /// The last change of every field.
+    pub history: History,
 }
 
 /// Profiles come into a project only with the rules, never by an event of their own.
@@ -118,18 +127,52 @@ impl State {
             drfs: DrfStore::new(),
             drf_plans: BTreeMap::new(),
             results: ResultStore::new(),
+            history: History::default(),
         };
-        for (_, event) in view.project_events().iter().take(n) {
+        let theirs = plans_of_persons(view, n)?;
+        for (hash, event) in view.project_events().iter().take(n) {
             let kind = event.type_id().as_str();
             if EVENTS.contains(&kind) {
-                state.apply(kind, event.body())?;
+                state.apply(kind, event.body(), Digest::from_bytes(hash.0), &theirs)?;
             }
         }
         Ok(state)
     }
 
-    fn apply(&mut self, kind: &str, body: &CValue) -> Result<(), BusError> {
+    fn apply(
+        &mut self,
+        kind: &str,
+        body: &CValue,
+        entry: Digest,
+        theirs: &BTreeMap<String, String>,
+    ) -> Result<(), BusError> {
         let (record, context) = unwrap(body)?;
+        let (mut record, layered) = one_layer(record);
+        if layered && CHANGES.contains(&kind) {
+            self.history.hidden += 1;
+        }
+        if layered {
+            let id = text_of(&record, "char").or_else(|| text_of(part(&record, "characteristic").ok()?, "id"));
+            let id = id.unwrap_or_default().to_owned();
+            let plan = theirs.get(&id);
+            if kind == cmds::CREATE_COMMAND && plan.is_some_and(|p| Some(p.as_str()) != text_of(&record, "plan")) {
+                self.history.apart.insert(id.clone());
+            }
+            if self.history.apart.contains(&id) {
+                return Ok(());
+            }
+        }
+        // In a project that was written with two layers, an event can disagree with what the other
+        // layer holds.
+        let given = kind;
+        let mut kind = kind;
+        if self.history.hidden > 0 {
+            kind = self.join(kind, &mut record)?;
+        }
+        let whole = given == cmds::CREATE_COMMAND;
+        let record = &record;
+        let by = text_of(record, "principal").and_then(parse_principal);
+        let by = by.ok_or_else(|| failed(kind, &"no principal"))?;
         let bytes = to_canonical_bytes(record).map_err(|e| failed(kind, &e))?;
         let identical = |outcome: fid_replay::ReplayOutcome| {
             if outcome == fid_replay::ReplayOutcome::Identical {
@@ -148,8 +191,30 @@ impl State {
             plan::SET_PLAN_COMMAND => {
                 plan::apply_plan_event(&mut self.gdt.specs, &self.gdt.dprof, record).map_err(|e| failed(kind, &e))
             }
-            cmds::CREATE_COMMAND | cmds::EDIT_COMMAND | SET_COMMAND => {
-                identical(cmds::step(&mut self.gdt, &bytes, &NoProfiles, self.rules.vocabulary()))
+            cmds::CREATE_COMMAND | cmds::EDIT_COMMAND => {
+                let id = part(record, "characteristic")?;
+                let id = text_of(id, "id").and_then(CharId::parse).ok_or_else(|| failed(kind, &"no ID"))?;
+                let old = self.gdt.get(Branch::Working, &id).map(|s| s.characteristic().clone());
+                identical(cmds::step(&mut self.gdt, &bytes, &NoProfiles, self.rules.vocabulary()))?;
+                let new = self.gdt.get(Branch::Working, &id).ok_or_else(|| failed(kind, &"lost"))?;
+                let old = old.map(|c| c.to_value());
+                let name = char_name(new.plan().as_str(), id.as_str());
+                let after = new.characteristic();
+                self.history.note(name.clone(), (by, entry), whole, old.as_ref(), &after.to_value());
+                self.history.compare(&name, after);
+                Ok(())
+            }
+            SET_COMMAND => {
+                let id = text_of(record, "char").and_then(CharId::parse).ok_or_else(|| failed(kind, &"no ID"))?;
+                identical(cmds::step(&mut self.gdt, &bytes, &NoProfiles, self.rules.vocabulary()))?;
+                // One that a characteristic gets with its creation is no change of its own.
+                if let (Some(of), CValue::Null) = (self.gdt.get(Branch::Working, &id), part(record, "plan")?) {
+                    let under = |v: &CValue| obj([("rules", v.clone())]);
+                    let name = char_name(of.plan().as_str(), id.as_str());
+                    let old = under(part(record, "old")?);
+                    self.history.note(name, (by, entry), false, Some(&old), &under(part(record, "new")?));
+                }
+                Ok(())
             }
             DEFINE_COMMAND => {
                 let plan = text_of(record, "plan").ok_or_else(|| failed(kind, &"no plan"))?.to_owned();
@@ -161,16 +226,23 @@ impl State {
                 identical(datum::replay::step(model, &bytes))?;
                 let label = text_of(datum, "label").map(str::to_owned);
                 let direction = part(context, "direction").ok().and_then(vector);
-                let principal = text_of(record, "principal").and_then(parse_principal);
-                let (Some(label), Some(direction), Some(principal)) = (label, direction, principal) else {
-                    return Err(failed(kind, &"no label, direction or principal"));
+                let (Some(label), Some(direction)) = (label, direction) else {
+                    return Err(failed(kind, &"no label or direction"));
                 };
-                self.directions.insert((plan, Branch::for_principal(principal), label), direction);
+                let whole = |datum: &CValue, direction: &[f64; 3]| {
+                    let direction = CValue::Arr(direction.map(CValue::Num).to_vec());
+                    obj([("datum", datum.clone()), ("direction", direction)])
+                };
+                let before = self.directions.insert((plan.clone(), label.clone()), direction);
+                let old = part(record, "old")?;
+                let old = before.filter(|_| *old != CValue::Null).map(|d| whole(old, &d));
+                let new = whole(datum, &direction);
+                self.history.note(datum_name(&plan, &label), (by, entry), true, old.as_ref(), &new);
                 Ok(())
             }
             BUILD_COMMAND => {
                 let event = DrfEvent::from_canonical_bytes(&bytes).map_err(|e| failed(kind, &e))?;
-                let stored = self.gdt.get(event.branch(), event.char());
+                let stored = self.gdt.get(Branch::Working, event.char());
                 let plan = stored.ok_or_else(|| failed(kind, &"no such characteristic"))?.plan().as_str().to_owned();
                 self.drf_plans.entry(event.drf_id().as_str().to_owned()).or_default().insert(plan);
                 self.drfs.restore(&event).map_err(|e| failed(kind, &e))
@@ -178,14 +250,49 @@ impl State {
             _ => {
                 let id = |k: &str| text_of(record, k).ok_or_else(|| failed(kind, &"no run or characteristic"));
                 let (run, char) = (RunId::parse(id("run")?), CharId::parse(id("char")?));
-                let principal = id("principal").ok().and_then(parse_principal);
-                let (Ok(run), Some(char), Some(principal)) = (run, char, principal) else {
-                    return Err(failed(kind, &"a bad run, characteristic or principal"));
-                };
-                self.results.reserve(principal, run, char);
+                if run.is_err() || char.is_none() {
+                    return Err(failed(kind, &"a bad run or characteristic"));
+                }
                 Ok(())
             }
         }
+    }
+
+    /// Fits an event from the time of two layers to the one state, where the layer that its author did
+    /// not see holds something already: the event then replaces it. Gives the command to read it as.
+    fn join<'a>(&mut self, kind: &'a str, record: &mut CValue) -> Result<&'a str, BusError> {
+        let CValue::Obj(o) = record else { return Ok(kind) };
+        let named = |o: &BTreeMap<String, CValue>, k: &str| match o.get(k) {
+            Some(CValue::Str(s)) => Some(s.clone()),
+            _ => None,
+        };
+        match kind {
+            cmds::CREATE_COMMAND => {
+                let id = o.get("characteristic").and_then(|c| text_of(c, "id")).and_then(CharId::parse);
+                if id.is_some_and(|id| self.gdt.get(Branch::Working, &id).is_some()) {
+                    o.retain(|k, _| ["branch", "characteristic", "command", "principal"].contains(&k.as_str()));
+                    o.insert("command".to_owned(), text(cmds::EDIT_COMMAND));
+                    return Ok(cmds::EDIT_COMMAND);
+                }
+            }
+            SET_COMMAND if o.get("plan") == Some(&CValue::Null) => {
+                let id = named(o, "char").and_then(|c| CharId::parse(&c));
+                if let Some(held) = id.and_then(|id| self.gdt.specs.governing_spec(Branch::Working, &id)) {
+                    o.insert("old".to_owned(), held.map_or(CValue::Null, |s| s.to_cvalue()));
+                }
+            }
+            DEFINE_COMMAND => {
+                let label = o.get("new").and_then(|d| text_of(d, "label")).map(str::to_owned);
+                if let (Some(plan), Some(label)) = (named(o, "plan"), label) {
+                    if let Some(held) = self.datums_of(&plan)?.datum(Principal::Human, &label) {
+                        o.insert("old".to_owned(), held.to_cvalue());
+                        o.insert("replace".to_owned(), CValue::Bool(true));
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(kind)
     }
 
     /// The datums of a plan, which are none until the first is defined.
@@ -197,10 +304,9 @@ impl State {
         self.datums.get_mut(plan).ok_or_else(|| failed("datums", &"lost"))
     }
 
-    /// The direction stated with the datum that `principal` sees.
-    pub fn direction(&self, principal: Principal, plan: &str, label: &str) -> Option<[f64; 3]> {
-        let on = |b: Branch| self.directions.get(&(plan.to_owned(), b, label.to_owned())).copied();
-        on(Branch::for_principal(principal)).or_else(|| on(Branch::Working))
+    /// The direction stated with the datum.
+    pub fn direction(&self, plan: &str, label: &str) -> Option<[f64; 3]> {
+        self.directions.get(&(plan.to_owned(), label.to_owned())).copied()
     }
 
     /// Refuses an evaluation before the project has rules.
@@ -215,33 +321,51 @@ impl State {
     }
 }
 
-/// The last event of a check on `run` and `char` that `principal` sees, and its place.
+/// The check that gives the result of `char` in `run`, which is the last one: its place, its command
+/// and its journal entry.
 pub(super) fn find_check(
     view: &dyn StateView,
-    principal: Principal,
     run: &str,
     char: &str,
 ) -> Result<Option<(usize, String, Digest)>, BusError> {
-    let mut found = None;
-    let agent = principal != Principal::Human;
-    for (i, (hash, event)) in view.project_events().iter().enumerate() {
+    for (i, (hash, event)) in view.project_events().iter().enumerate().rev() {
         let kind = event.type_id().as_str();
         if !(kind.starts_with("check.eval_") && EVENTS.contains(&kind)) {
             continue;
         }
         let (record, _) = unwrap(event.body())?;
-        let theirs = text_of(record, "principal") != Some("human");
-        let same = text_of(record, "run") == Some(run) && text_of(record, "char") == Some(char);
-        // An agent's own result comes before the working one, and a person never sees the agent's.
-        let better = match &found {
-            None => agent || !theirs,
-            Some(_) => agent && theirs,
-        };
-        if same && better {
-            found = Some((i, kind.to_owned(), Digest::from_bytes(hash.0)));
+        if text_of(record, "run") == Some(run) && text_of(record, "char") == Some(char) {
+            return Ok(Some((i, kind.to_owned(), Digest::from_bytes(hash.0))));
         }
     }
-    Ok(found)
+    Ok(None)
+}
+
+/// The plan of each characteristic that a person created in the first `n` events. A program could
+/// use the same imported ID in another plan before D-105, because neither saw the other.
+fn plans_of_persons(view: &dyn StateView, n: usize) -> Result<BTreeMap<String, String>, BusError> {
+    let mut out = BTreeMap::new();
+    for (_, event) in view.project_events().iter().take(n) {
+        if event.type_id().as_str() == cmds::CREATE_COMMAND {
+            let (record, _) = unwrap(event.body())?;
+            let id = text_of(part(record, "characteristic")?, "id");
+            if let (Some("human"), Some(id), Some(plan)) = (text_of(record, "principal"), id, text_of(record, "plan")) {
+                out.insert(id.to_owned(), plan.to_owned());
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// An event as it reads since D-105. Before, the change of a program went to a layer of its own
+/// (`branch: agent`), which persons did not see. Gives also whether it was such a change.
+pub(super) fn one_layer(record: &CValue) -> (CValue, bool) {
+    let mut record = record.clone();
+    let layered = text_of(&record, "branch") == Some("agent") && text_of(&record, "principal") != Some("human");
+    if let (true, CValue::Obj(o)) = (layered, &mut record) {
+        o.insert("branch".to_owned(), text(Branch::Working.as_str()));
+    }
+    (record, layered)
 }
 
 /// Three numbers that are not all 0.
@@ -250,4 +374,153 @@ pub(super) fn vector(v: &CValue) -> Option<[f64; 3]> {
     let [CValue::Num(x), CValue::Num(y), CValue::Num(z)] = a.as_slice() else { return None };
     let v = [*x, *y, *z];
     (v.iter().all(|x| x.is_finite()) && v.iter().any(|x| *x != 0.0)).then_some(v)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::super::history::{char_name, datum_name};
+    use super::*;
+    use fid_bus::handler::{EntityId, EntityRef, SettingKey};
+    use fid_canon::{digest_bytes, parse};
+    use std::sync::Arc;
+
+    /// The events of a project from the time of two layers, in their order.
+    struct Old(Vec<(fid_canon::Digest, Arc<Event>)>);
+
+    impl StateView for Old {
+        fn project_events(&self) -> &[(fid_canon::Digest, Arc<Event>)] {
+            &self.0
+        }
+        fn entity(&self, _: &EntityId) -> Option<EntityRef<'_>> {
+            None
+        }
+        fn head(&self) -> fid_canon::Digest {
+            digest_bytes(b"head")
+        }
+        fn setting(&self, _: &SettingKey) -> Option<CValue> {
+            None
+        }
+    }
+
+    impl Old {
+        fn add(&mut self, record: CValue, context: CValue) {
+            let command = text_of(&record, "command").unwrap().to_owned();
+            let event = journaled(&command, &to_canonical_bytes(&record).unwrap(), context).unwrap();
+            self.0.push((digest_bytes(&self.0.len().to_be_bytes()), Arc::new(event)));
+        }
+
+        /// A characteristic that `by` creates, or edits without a plan.
+        fn char(&mut self, by: &str, id: &str, tolerance: &str, plan: Option<&str>) {
+            let branch = if by == "human" { "working" } else { "agent" };
+            let (command, more) = match plan {
+                Some(plan) => (
+                    cmds::CREATE_COMMAND,
+                    format!(r#","governing_spec":null,"plan":"{plan}","qpid":{{"source":"imported","text":"{id}"}}"#),
+                ),
+                None => (cmds::EDIT_COMMAND, String::new()),
+            };
+            let record = format!(
+                r#"{{"branch":"{branch}","characteristic":{{"definition":{{}},"fcf":{{"segments":[{{"tolerance":
+                {{"text":"{tolerance}","unit":"mm"}}}}],"symbol":"Flatness"}},"id":"{id}","kind":{{"qif":"Flatness"}}}},
+                "command":"{command}","principal":"{by}"{more}}}"#
+            );
+            // As the model writes it.
+            let mut record = parse(record.as_bytes()).unwrap();
+            if let CValue::Obj(o) = &mut record {
+                let char = fid_gdt::chars::model::Characteristic::from_value(&o["characteristic"]).unwrap();
+                o.insert("characteristic".to_owned(), char.to_value());
+            }
+            self.add(record, obj([]));
+        }
+    }
+
+    const C1: &str = "0b0a7c56-6c0b-4a38-9c56-1d2f4c6d8e01";
+    const C2: &str = "0b0a7c56-6c0b-4a38-9c56-1d2f4c6d8e02";
+
+    struct NoTimes;
+    impl fid_inbox::EntrySource for NoTimes {
+        fn visit(&self, _: &mut dyn FnMut(fid_journal::VerifiedEntry) -> Result<(), BusError>) -> Result<(), BusError> {
+            Ok(())
+        }
+    }
+
+    fn tolerance(state: &State, id: &str) -> String {
+        let char = state.gdt.get(Branch::Working, &CharId::parse(id).unwrap()).unwrap();
+        let limits = fid_gdt::decide::limits(char.characteristic()).unwrap();
+        format!("{:?}", limits.usl.unwrap())
+    }
+
+    /// Before D-105 neither saw the edits of the other. Now they count in the order in which they were
+    /// made, and the project says how many a person did not see.
+    #[test]
+    fn hidden_edits_count_and_are_counted() {
+        let mut old = Old(Vec::new());
+        old.char("human", C1, "0.012", Some("p1"));
+        old.char("script", C1, "0.050", None);
+        old.char("script", C2, "0.1", Some("p1"));
+        let state = State::read(&old).unwrap();
+        let name = char_name("p1", C1);
+        let (_, lines) = state.history.of(std::slice::from_ref(&name), &NoTimes).unwrap();
+        assert!(lines[0].contains("was 0.012 mm and is 0.050 mm; the tolerance is wider"), "{lines:?}");
+        let [line] = &state.history.joined()[..] else { panic!() };
+        assert!(line.starts_with("2 changes that programs made"), "{line}");
+        assert!(state.gdt.get(Branch::Working, &CharId::parse(C2).unwrap()).is_some());
+
+        // The person goes on from what they saw then.
+        let hidden = tolerance(&state, C1);
+        old.char("human", C1, "0.014", None);
+        let state = State::read(&old).unwrap();
+        assert_ne!(tolerance(&state, C1), hidden);
+        assert!(state.history.of(&[name], &NoTimes).unwrap().1.is_empty());
+    }
+
+    /// The same imported ID, once by a person and once by a program that did not see it.
+    #[test]
+    fn an_id_that_both_used_is_that_of_the_person() {
+        for program_first in [true, false] {
+            let mut old = Old(Vec::new());
+            let (by, plan) = if program_first { ("script", "p2") } else { ("human", "p1") };
+            old.char(by, C1, "0.012", Some(plan));
+            let (by, plan) = if program_first { ("human", "p1") } else { ("script", "p2") };
+            old.char(by, C1, "0.012", Some(plan));
+            old.char("script", C1, "0.050", None);
+            let state = State::read(&old).unwrap();
+            let held = state.gdt.get(Branch::Working, &CharId::parse(C1).unwrap()).unwrap();
+            assert_eq!(held.plan().as_str(), "p1");
+            assert!(state.history.of(&[char_name("p1", C1)], &NoTimes).unwrap().1.is_empty());
+            assert!(state.history.joined().iter().any(|l| l.contains(C1)), "{:?}", state.history.joined());
+        }
+        // In the same plan it is the same characteristic, and the later one counts.
+        let mut old = Old(Vec::new());
+        old.char("human", C1, "0.012", Some("p1"));
+        old.char("script", C1, "0.050", Some("p1"));
+        let state = State::read(&old).unwrap();
+        let (_, lines) = state.history.of(&[char_name("p1", C1)], &NoTimes).unwrap();
+        assert!(lines[0].contains("the tolerance is wider"), "{lines:?}");
+    }
+
+    /// Both defined a datum A, each without seeing that of the other.
+    #[test]
+    fn a_datum_that_both_defined_is_the_later_one() {
+        let mut old = Old(Vec::new());
+        let pattern = fid_gdt::drf::datum::LabelPattern::parse("[A-Z]{1,2}").unwrap();
+        for (by, feature) in [("human", "f1"), ("script", "f2")] {
+            let mut model = DatumModel::new("p1").unwrap();
+            model.ensure_feature(feature, "plane", &["n"]).unwrap();
+            let raw = format!(r#"{{"faces":["n"],"feature":"{feature}","feature_type":"plane","label":"A"}}"#);
+            let who = parse_principal(by).unwrap();
+            let done = datum::invoke_mcp(&mut model, who, &pattern, datum::DEFINE_DATUM_MCP, raw.as_bytes()).unwrap();
+            let mut record = parse(&done.event().unwrap().canonical_bytes().unwrap()).unwrap();
+            if let (CValue::Obj(o), "script") = (&mut record, by) {
+                o.insert("branch".to_owned(), text("agent"));
+            }
+            old.add(record, obj([("direction", CValue::Arr([0.0, 0.0, 1.0].map(CValue::Num).to_vec()))]));
+        }
+        let state = State::read(&old).unwrap();
+        let held = state.datums["p1"].datum(Principal::Human, "A").unwrap();
+        assert_eq!(held.feature_ref().as_str(), "f2");
+        let (_, lines) = state.history.of(&[datum_name("p1", "A")], &NoTimes).unwrap();
+        assert!(lines.iter().any(|l| l.contains("was f1 and is f2")), "{lines:?}");
+    }
 }

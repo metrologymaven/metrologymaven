@@ -7,6 +7,7 @@
 
 mod check;
 mod elements;
+mod history;
 mod state;
 
 use crate::sources::ProjectParts;
@@ -20,6 +21,8 @@ use fid_canon::{to_canonical_bytes, CValue};
 use fid_gdt::chars::cmds::{self, CreateEnv, PlanIndex};
 use fid_gdt::chars::dprof::store::parse_principal;
 use fid_gdt::chars::dprof::{Branch, CharId, ProfileRef};
+use fid_gdt::chars::list::LIST_CHARACTERISTICS_COMMAND;
+use fid_gdt::chars::model::Wire;
 use fid_gdt::chars::qpid::QpidAssigner;
 use fid_gdt::chars::record::{self, ResultStore, GET_RESULT_COMMAND, GET_RESULT_MCP};
 use fid_gdt::chars::spec::{plan, PlanId, SetRequest, SET_COMMAND};
@@ -31,10 +34,13 @@ use fid_gdt::requirement;
 use fid_gdt::resolve::{self, CharacteristicRef, CHAR_SCHEMA, GET_DMT_ROW_COMMAND, RESOLVE_CHAIN_COMMAND};
 use fid_gdt::rules::{self, RuleSet};
 use fid_gps::drf::nominal::square_nominals;
+use fid_inbox::EntrySource;
 use fid_io_reg::Principal;
 use fid_project::{Container, ContainerKind, Hierarchy, IdIndex, StageListing, Uuid};
 use fid_project_cmd::{BusView, SharedSource};
-use state::{find_check, journaled, unwrap, State};
+use fid_types::Digest;
+use history::{char_name, datum_name, times};
+use state::{find_check, journaled, one_layer, unwrap, State};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
@@ -117,16 +123,12 @@ fn is_container(view: &BusView<'_>, id: &str, kind: ContainerKind) -> bool {
 /// The characteristic of a call that names it as `<plan>/<ID>`, without the plan. It has to be the
 /// plan of that characteristic, so a mixed-up part is refused before anything is read or changed. The
 /// ID alone is that of one characteristic of the project, so no plan has to be guessed without one.
-fn without_plan(
-    view: &dyn StateView,
-    principal: Principal,
-    params: &BTreeMap<String, CValue>,
-) -> Result<Option<CValue>, BusError> {
+fn without_plan(view: &dyn StateView, params: &BTreeMap<String, CValue>) -> Result<Option<CValue>, BusError> {
     let Some(CValue::Str(given)) = params.get("char") else { return Ok(None) };
     let Some((plan, char)) = given.split_once('/') else { return Ok(None) };
     let state = State::read(view)?;
     let id = CharId::parse(char).ok_or_else(|| refuse("bad_params", "char"))?;
-    let stored = state.gdt.get(Branch::for_principal(principal), &id).ok_or_else(|| refuse("not_found", given))?;
+    let stored = state.gdt.get(Branch::Working, &id).ok_or_else(|| refuse("not_found", given))?;
     if stored.plan().as_str() != plan {
         let m = format!("characteristic {char} is of plan {}, not of plan {plan}", stored.plan().as_str());
         return Err(refuse("characteristic_of_another_plan", &m));
@@ -142,6 +144,7 @@ struct Call<'a> {
     dry_run: bool,
     namespace: Uuid,
     ids: &'a SharedSource,
+    entries: &'a dyn EntrySource,
 }
 
 type Reply = Result<(Vec<Event>, CValue), BusError>;
@@ -151,6 +154,7 @@ struct Adapter {
     command: String,
     namespace: Uuid,
     ids: SharedSource,
+    entries: Arc<dyn EntrySource>,
 }
 
 impl Adapter {
@@ -168,10 +172,11 @@ impl Adapter {
         let mut params = params.clone();
         let principal = parse_principal(c.principal().kind().as_str())
             .ok_or_else(|| refuse("bad_principal", c.principal().kind().as_str()))?;
-        if let Some(char) = without_plan(view, principal, &params)? {
+        if let Some(char) = without_plan(view, &params)? {
             params.insert("char".to_owned(), char);
         }
-        let call = Call { view, params, principal, dry_run, namespace: self.namespace, ids: &self.ids };
+        let (ids, entries) = (&self.ids, &*self.entries);
+        let call = Call { view, params, principal, dry_run, namespace: self.namespace, ids, entries };
         let (events, result) = call.run(&self.command)?;
         Ok(HandlerOutcome::with_result(events, Some(wire(&result)?)))
     }
@@ -207,8 +212,8 @@ pub(crate) fn register(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(),
         if UNWIRED.contains(&command.as_str()) {
             continue;
         }
-        let ids = Arc::clone(&parts.ids);
-        set.register(def, Box::new(Adapter { command, namespace: parts.namespace, ids }))?;
+        let (ids, entries) = (Arc::clone(&parts.ids), Arc::clone(&parts.entries));
+        set.register(def, Box::new(Adapter { command, namespace: parts.namespace, ids, entries }))?;
     }
     Ok(())
 }
@@ -222,6 +227,7 @@ impl Call<'_> {
             plan::SET_PLAN_COMMAND => self.set_spec(true),
             cmds::CREATE_COMMAND => self.create(),
             cmds::EDIT_COMMAND => self.edit(),
+            LIST_CHARACTERISTICS_COMMAND => self.list_characteristics(),
             RESOLVE_CHAIN_COMMAND => self.resolve(),
             GET_DMT_ROW_COMMAND => self.dmt_row(),
             DEFINE_COMMAND => self.define_datum(),
@@ -368,6 +374,46 @@ impl Call<'_> {
         Ok((vec![journaled(cmds::EDIT_COMMAND, &event, obj([]))?], done.to_value()))
     }
 
+    fn list_characteristics(&self) -> Reply {
+        let state = State::read(self.view)?;
+        let wanted = |k: &str, v: &str| self.params.get(k).is_none_or(|w| *w == text(v));
+        let (mut chars, mut datums, mut names) = (Vec::new(), Vec::new(), Vec::new());
+        for (id, stored) in state.gdt.characteristics(Branch::Working) {
+            let (id, plan) = (id.as_str(), stored.plan().as_str());
+            if wanted("char", id) && wanted("plan", plan) {
+                let name = char_name(plan, id);
+                chars.push(obj([
+                    ("changes", state.history.of(std::slice::from_ref(&name), self.entries)?.0),
+                    ("char", text(id)),
+                    ("characteristic", stored.characteristic().to_value()),
+                    ("name", text(&name)),
+                    ("plan", text(plan)),
+                ]));
+                names.push(name);
+            }
+        }
+        chars.sort_by(|a, b| text_of(a, "name").cmp(&text_of(b, "name")));
+        for (plan, model) in state.datums.iter().filter(|(p, _)| wanted("plan", p) && !self.params.contains_key("char"))
+        {
+            for datum in model.datums(Branch::Working) {
+                let label = datum.label().as_str();
+                let name = datum_name(plan, label);
+                datums.push(obj([
+                    ("changes", state.history.of(std::slice::from_ref(&name), self.entries)?.0),
+                    ("datum", datum.to_cvalue()),
+                    ("label", text(label)),
+                    ("plan", text(plan)),
+                ]));
+                names.push(name);
+            }
+        }
+        let mut notice = state.history.joined();
+        notice.extend(state.history.of(&names, self.entries)?.1);
+        let result =
+            obj([("characteristics", CValue::Arr(chars)), ("datums", CValue::Arr(datums)), ("notice", lines(&notice))]);
+        Ok((Vec::new(), result))
+    }
+
     fn resolve(&self) -> Reply {
         let state = State::read(self.view)?;
         state.need_rules()?;
@@ -461,8 +507,7 @@ impl Call<'_> {
         let mut state = State::read(self.view)?;
         state.need_rules()?;
         let char = CharId::parse(self.str("char")?).ok_or_else(|| refuse("bad_params", "char"))?;
-        let branch = Branch::for_principal(self.principal);
-        let stored = state.gdt.get(branch, &char).ok_or_else(|| refuse("not_found", char.as_str()))?;
+        let stored = state.gdt.get(Branch::Working, &char).ok_or_else(|| refuse("not_found", char.as_str()))?;
         let plan = stored.plan().as_str().to_owned();
         let labels: Vec<&str> = match self.params.get("datums") {
             Some(CValue::Arr(a)) => {
@@ -510,7 +555,7 @@ impl Call<'_> {
         let Ok(Container::Run(found)) = Hierarchy::new(&view).expect(&id, ContainerKind::Run, "run") else {
             return Err(refuse("run_not_found", run));
         };
-        let stored = CharId::parse(char).and_then(|c| state.gdt.get(Branch::for_principal(self.principal), &c));
+        let stored = CharId::parse(char).and_then(|c| state.gdt.get(Branch::Working, &c));
         let plan = stored.ok_or_else(|| refuse("not_found", char))?.plan().as_str();
         if Uuid::parse(plan).ok() != Some(found.plan) {
             let m = format!("run {run} is of plan {}, and characteristic {char} is of plan {plan}", found.plan);
@@ -532,27 +577,94 @@ impl Call<'_> {
         state.need_rules()?;
         let run = self.str("run")?;
         let stage = self.stage_of(&state, run, self.str("char")?)?;
-        let done =
-            Check { view: self.view, state: &state, stage, principal: self.principal, command }.run(&self.params)?;
+        let check = Check { view: self.view, state: &state, stage, principal: self.principal, command };
+        let done = check.run(&self.params)?;
+        let char = CharId::parse(self.str("char")?).ok_or_else(|| refuse("bad_params", "char"))?;
+        let event = parsed(&done.event)?;
+        // What the result rests on is stored with it, and not only shown. It is an input too: what a
+        // script stated is another ground than the same words of a person.
+        let shown = |k: &str| if let CValue::Obj(o) = &done.result { o.get(k).cloned() } else { None };
+        let [judged_on, stated_by] = [JUDGED_ON, STATED_BY].map(|k| shown(k).unwrap_or(CValue::Null));
+        let ground = [judged_on.clone(), stated_by.clone()];
+        let inputs = self.inputs(&state, command, &stage, &char, &event, ground)?;
+        let earlier = match find_check(self.view, run, char.as_str())? {
+            Some((at, _, entry)) => self.view.project_events().get(at).map(|(_, e)| (e, entry)),
+            None => None,
+        };
+        let mut events = Vec::new();
+        let (mut existing, mut supersedes) = (CValue::Null, CValue::Null);
+        if let Some((before, entry)) = earlier {
+            let (before, context) = unwrap(before.body())?;
+            if text_of(context, "inputs") == Some(inputs.as_str()) {
+                if apart_from_author(before) != apart_from_author(&event) {
+                    let m = format!("nothing changed since entry {entry}, and the check gives something else; please report this error");
+                    return Err(refuse("result_not_reproduced", &m));
+                }
+                let when = times(BTreeSet::from([entry]), self.entries)?.remove(&entry);
+                existing = obj([
+                    ("by", text(text_of(before, "principal").unwrap_or_default())),
+                    ("entry", text(entry.as_str())),
+                    ("when", when.map_or(CValue::Null, |w| text(&w))),
+                ]);
+            } else {
+                supersedes = text(entry.as_str());
+            }
+        }
+        if existing == CValue::Null {
+            let context = obj([
+                (JUDGED_ON, judged_on),
+                (STATED_BY, stated_by),
+                ("inputs", text(inputs.as_str())),
+                ("params", CValue::Obj(self.params.clone())),
+                ("stage", text(&stage.to_string())),
+                ("supersedes", supersedes.clone()),
+            ]);
+            events.push(journaled(command, &done.event, context)?);
+        }
+        let (changes, notice) = state.history.of(&names_of(&state, &char), self.entries)?;
         let mut result = fid_gdt::with_measured(done.result);
         if let CValue::Obj(o) = &mut result {
+            o.insert("changes".to_owned(), changes);
             o.insert("dry_run".to_owned(), CValue::Bool(self.dry_run));
+            o.insert("existing".to_owned(), existing);
+            o.insert("notice".to_owned(), lines(&notice));
+            o.insert("supersedes".to_owned(), supersedes);
         }
-        // What the result rests on is stored with it, and not only shown.
-        let shown = |k: &str| if let CValue::Obj(o) = &result { o.get(k).cloned() } else { None };
-        let context = obj([
-            (JUDGED_ON, shown(JUDGED_ON).unwrap_or(CValue::Null)),
-            (STATED_BY, shown(STATED_BY).unwrap_or(CValue::Null)),
+        Ok((events, result))
+    }
+
+    /// The digest of everything that the result of a check depends on. The check of the same inputs
+    /// has to give the same result.
+    fn inputs(
+        &self,
+        state: &State,
+        command: &str,
+        stage: &Uuid,
+        char: &CharId,
+        event: &CValue,
+        ground: [CValue; 2],
+    ) -> Result<Digest, BusError> {
+        let CValue::Obj(event) = event else { return Err(failed("event", "not an object")) };
+        // Each evaluator names what it measured under one of these.
+        let of = ["chain", "input_digest", "input_digests", "measurement", "source_digest"];
+        let data = event.iter().filter(|(k, _)| of.contains(&k.as_str()));
+        let all = obj([
+            ("asked", asked(state, char, true)),
+            ("command", text(command)),
+            ("data", CValue::Obj(data.map(|(k, v)| (k.clone(), v.clone())).collect())),
+            ("ground", CValue::Arr(ground.to_vec())),
             ("params", CValue::Obj(self.params.clone())),
+            ("program", text(env!("CARGO_PKG_VERSION"))),
             ("stage", text(&stage.to_string())),
         ]);
-        Ok((vec![journaled(command, &done.event, context)?], result))
+        let bytes = to_canonical_bytes(&all).map_err(|e| failed("inputs", &e))?;
+        Ok(Digest::from_bytes(fid_canon::digest_bytes(&bytes).0))
     }
 
     /// Runs a journaled check again on the state it ran on. It has to give the event it gave then.
     fn again(&self, run: &str, char: &str) -> Result<(CValue, Evidence, record::ResultRecord), BusError> {
         let missing = || refuse("result_not_found", &format!("run {run} has no result for {char}"));
-        let (at, command, entry) = find_check(self.view, self.principal, run, char)?.ok_or_else(missing)?;
+        let (at, command, entry) = find_check(self.view, run, char)?.ok_or_else(missing)?;
         let (_, event) = self.view.project_events().get(at).ok_or_else(missing)?;
         let (recorded, context) = unwrap(event.body())?;
         let part = |k: &str| if let CValue::Obj(o) = context { o.get(k) } else { None };
@@ -563,7 +675,7 @@ impl Call<'_> {
         let principal = text_of(recorded, "principal").and_then(parse_principal).ok_or_else(missing)?;
         let state = State::until(self.view, at)?;
         let done = Check { view: self.view, state: &state, stage, principal, command: &command }.run(params)?;
-        if parsed(&done.event)? != *recorded {
+        if one_layer(&parsed(&done.event)?).0 != one_layer(recorded).0 {
             let m = "the elements or the program changed since; the check no longer gives the recorded result";
             return Err(refuse("result_not_reproduced", m));
         }
@@ -582,7 +694,7 @@ impl Call<'_> {
             .map_err(|e| refuse(e.code(), &e))?;
         // What the check stored about what its result rests on. The first checks did not store it.
         let mut result = parsed(&bytes)?;
-        let at = find_check(self.view, self.principal, run, char)?.map(|(at, ..)| at);
+        let at = find_check(self.view, run, char)?.map(|(at, ..)| at);
         let event = at.and_then(|at| self.view.project_events().get(at));
         if let (CValue::Obj(o), Some((_, event))) = (&mut result, event) {
             let (_, context) = unwrap(event.body())?;
@@ -593,34 +705,37 @@ impl Call<'_> {
         Ok((Vec::new(), result))
     }
 
-    /// Refuses a result of a characteristic that asks for something else since. Only its limits may
-    /// have changed: they are what a decision reads, and no value depends on them.
-    fn unchanged(&self, state: &State, run: &str, char: &str, id: &CharId) -> Result<(), BusError> {
-        let Some((at, ..)) = find_check(self.view, self.principal, run, char)? else { return Ok(()) };
+    /// Refuses a result whose characteristic, datums or rules are others since. Only the limits may
+    /// have changed: they are what a decision reads, and no value depends on them. Says whether they
+    /// have.
+    fn unchanged(&self, state: &State, at: usize, id: &CharId) -> Result<bool, BusError> {
         let then = State::until(self.view, at)?;
-        let branch = Branch::for_principal(self.principal);
-        let asked = |s: &State| {
-            let char = s.gdt.get(branch, id)?.characteristic();
-            let size = requirement::size_characteristic(char).and_then(|c| s.gdt.get(branch, &c));
-            Some((requirement::without_limits(char), size.map(|s| s.characteristic().clone())))
-        };
-        if asked(&then) == asked(state) {
-            return Ok(());
+        let (before, now) = (asked(&then, id, false), asked(state, id, false));
+        let (CValue::Obj(before), CValue::Obj(now)) = (before, now) else { return Err(failed("inputs", "none")) };
+        let other: Vec<&str> =
+            now.iter().filter(|(k, v)| before.get(*k) != Some(*v)).map(|(k, _)| k.as_str()).collect();
+        if !other.is_empty() {
+            let m = format!("the result was made before a change of its {}; evaluate it again", other.join(" and "));
+            return Err(refuse("characteristic_changed", &m));
         }
-        Err(refuse("characteristic_changed", "it was edited after the check; evaluate it again in another run"))
+        Ok(asked(&then, id, true) != asked(state, id, true))
     }
 
     fn decide(&self) -> Reply {
         let (run, char) = (self.str("run")?, self.str("char")?);
         let state = State::read(self.view)?;
         let id = CharId::parse(char).ok_or_else(|| refuse("bad_params", "char"))?;
-        let stored =
-            state.gdt.get(Branch::for_principal(self.principal), &id).ok_or_else(|| refuse("not_found", char))?;
-        // What the characteristic asks for now has to be something that the check answers.
-        if let Some((_, command, _)) = find_check(self.view, self.principal, run, char)? {
+        let stored = state.gdt.get(Branch::Working, &id).ok_or_else(|| refuse("not_found", char))?;
+        let (changes, mut notice) = state.history.of(&names_of(&state, &id), self.entries)?;
+        if let Some((at, command, _)) = find_check(self.view, run, char)? {
+            // What the characteristic asks for now has to be something that the check answers.
             readable(stored.characteristic(), &command)?;
+            if self.unchanged(&state, at, &id)? {
+                notice.push(
+                    "the tolerance was changed after the check; the decision is made with the new one".to_owned(),
+                );
+            }
         }
-        self.unchanged(&state, run, char, &id)?;
         let (result, proof, _) = self.again(run, char)?;
         let (value, _) = fid_gdt::value_of(&result).ok_or_else(|| failed("result", "no value"))?;
         let bonus = fid_gdt::loc::bonus_of(&result);
@@ -645,9 +760,62 @@ impl Call<'_> {
             for k in ["char", "interpretation", "label", "run"] {
                 o.insert(k.to_owned(), text(text_of(&result, k).unwrap_or_default()));
             }
+            o.insert("changes".to_owned(), changes);
+            o.insert("notice".to_owned(), lines(&notice));
         }
         Ok((Vec::new(), out))
     }
+}
+
+fn lines(notice: &[String]) -> CValue {
+    CValue::Arr(notice.iter().map(|l| text(l)).collect())
+}
+
+/// The record of a check without who made it.
+fn apart_from_author(record: &CValue) -> CValue {
+    let mut record = one_layer(record).0;
+    if let CValue::Obj(o) = &mut record {
+        o.remove("principal");
+    }
+    record
+}
+
+/// The labels of the datums that a characteristic refers to, without a material condition.
+fn labels_of(char: &fid_gdt::chars::model::Characteristic) -> Vec<String> {
+    let labels = requirement::datum_labels(char);
+    labels.iter().map(|l| l.split('(').next().unwrap_or(l).to_owned()).collect()
+}
+
+/// What the project asks of a characteristic: itself (its limits too if `limits`), the characteristic
+/// that gives its size, its datums, its governing spec and the rules.
+fn asked(state: &State, id: &CharId, limits: bool) -> CValue {
+    let Some(stored) = state.gdt.get(Branch::Working, id) else { return CValue::Null };
+    let (char, plan) = (stored.characteristic(), stored.plan().as_str());
+    let size = requirement::size_characteristic(char).and_then(|c| state.gdt.get(Branch::Working, &c));
+    let datums = labels_of(char).into_iter().map(|label| {
+        let datum = state.datums.get(plan).and_then(|m| m.datum(Principal::Human, &label));
+        let direction = state.direction(plan, &label).map(|d| CValue::Arr(d.map(CValue::Num).to_vec()));
+        let all = [datum.map(|d| d.to_cvalue()), direction].map(|v| v.unwrap_or(CValue::Null));
+        (label, CValue::Arr(all.into()))
+    });
+    let spec = state.gdt.specs.governing_spec(Branch::Working, id).flatten();
+    obj([
+        ("characteristic", if limits { char.to_value() } else { requirement::without_limits(char) }),
+        ("datums", CValue::Obj(datums.collect())),
+        ("governing spec", spec.map_or(CValue::Null, |s| s.to_cvalue())),
+        ("rules", state.in_use.map_or(CValue::Null, |d| text(d.as_str()))),
+        ("size characteristic", size.map_or(CValue::Null, |s| s.characteristic().to_value())),
+    ])
+}
+
+/// The names under which the history has a characteristic and everything that it refers to.
+fn names_of(state: &State, id: &CharId) -> Vec<String> {
+    let Some(stored) = state.gdt.get(Branch::Working, id) else { return Vec::new() };
+    let (char, plan) = (stored.characteristic(), stored.plan().as_str());
+    let mut names = vec![char_name(plan, id.as_str())];
+    names.extend(requirement::size_characteristic(char).map(|c| char_name(plan, c.as_str())));
+    names.extend(labels_of(char).iter().map(|l| datum_name(plan, l)));
+    names
 }
 
 const SIDE_MISSING: &str =
@@ -669,7 +837,7 @@ fn datum_points(
         // The label of a reference can carry a material condition.
         let label = label.split('(').next().unwrap_or(label);
         if let Some(datum) = model.datum(principal, label) {
-            let direction = state.direction(principal, plan, label);
+            let direction = state.direction(plan, label);
             found.push((datum, direction.ok_or_else(|| failed("datums", "a datum without its direction"))?));
         }
     }

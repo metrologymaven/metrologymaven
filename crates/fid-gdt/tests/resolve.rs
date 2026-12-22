@@ -7,7 +7,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_canon::CValue;
-use fid_gdt::chars::dprof::{parse_profile, Branch, DprofState, KeyVocabulary, ProfileRef};
+use fid_gdt::chars::dprof::{parse_profile, DprofState, KeyVocabulary, ProfileRef};
 use fid_gdt::chars::spec::{load_project, project_bytes, SetRequest, SpecState};
 use fid_gdt::dmt_flow::roster::Dialect;
 use fid_gdt::resolve::{
@@ -148,20 +148,26 @@ fn ac4_ac5_profile_and_override_through_the_command_layer() {
 }
 
 #[test]
-fn agent_profile_choices_do_not_reach_the_human_branch_before_adoption() {
+fn a_profile_of_an_agent_is_chosen_only_after_adoption_and_then_holds_for_everybody() {
     let (mut st, mut dp) = project();
     let t = table();
     let pos = char_doc("pos-1", "position", &[], None);
-    let human_before = printed(&resolve_chain(&st, &dp, H, &pos, Some(&t)));
-    let r = point_pos_at_axis_profile(&mut st, &mut dp, A);
-    // The agent sees its own overlay ...
-    assert_eq!(printed(&resolve_chain(&st, &dp, A, &pos, Some(&t))), expected("position_profile_axis"));
-    // ... the human branch is unchanged: same spec, same profile, same outcome.
-    assert_eq!(printed(&resolve_chain(&st, &dp, H, &pos, Some(&t))), human_before);
-    assert!(dp.resolve(Branch::Working, &r).is_err());
-    // Adoption alone does not re-point the human's characteristic either.
+    let before = printed(&resolve_chain(&st, &dp, H, &pos, Some(&t)));
+    let doc = parse_profile(&read("resolve", "profile_position_axis.json"), &dmt_vocab()).unwrap();
+    let r = dp.publish(doc, A, "root://imports/profile_position_axis.json", false).unwrap().reference().clone();
+    let named = r.to_string();
+    let req = SetRequest { char: "pos-1", dialect: "ASME", standards: &[ASME_STD], defaults_profile: &named };
+    for who in [H, A] {
+        assert_eq!(st.set_governing_spec(&mut dp, who, &req, false).unwrap_err().code(), "defaults_profile_unknown");
+        assert_eq!(printed(&resolve_chain(&st, &dp, who, &pos, Some(&t))), before);
+    }
+    // Adoption alone does not point the characteristic at it.
     dp.adopt(H, &r).unwrap();
-    assert_eq!(printed(&resolve_chain(&st, &dp, H, &pos, Some(&t))), human_before);
+    assert_eq!(printed(&resolve_chain(&st, &dp, H, &pos, Some(&t))), before);
+    st.set_governing_spec(&mut dp, A, &req, false).unwrap();
+    for who in [H, A] {
+        assert_eq!(printed(&resolve_chain(&st, &dp, who, &pos, Some(&t))), expected("position_profile_axis"));
+    }
 }
 
 #[test]

@@ -620,14 +620,14 @@ fn every_drf_carries_the_interpretation_block_and_shows_the_provisional_label() 
 // ------------------------------------------------------------------ branches
 
 #[test]
-fn agent_drfs_stay_on_the_overlay() {
+fn everybody_has_the_same_frames() {
     let w = world("minimax");
     let mut store = DrfStore::new();
     let mine = w.build(&mut store, H, &["A", "B"], false).unwrap();
     let theirs = w.build(&mut store, A, &["A", "B", "C"], false).unwrap();
-    assert_eq!(theirs.branch(), fid_gdt::chars::dprof::Branch::Agent);
-    assert_eq!(store.len(fid_gdt::chars::dprof::Branch::Working), 1);
-    assert!(get_drf(&store, H, theirs.id().as_str()).is_err());
+    assert_eq!(theirs.branch(), fid_gdt::chars::dprof::Branch::Working);
+    assert_eq!(store.len(fid_gdt::chars::dprof::Branch::Working), 2);
+    assert_eq!(get_drf(&store, H, theirs.id().as_str()).unwrap(), theirs.drf_bytes());
     assert_eq!(get_drf(&store, A, theirs.id().as_str()).unwrap(), theirs.drf_bytes());
     assert_eq!(get_drf(&store, A, mine.id().as_str()).unwrap(), mine.drf_bytes());
 }

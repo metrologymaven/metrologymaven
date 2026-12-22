@@ -228,8 +228,8 @@ impl GdtState {
         Ok(made.spec().cloned())
     }
 
-    /// `gdt.edit_characteristic@1`: sets fields of a characteristic on the caller's branch. An
-    /// agent's edit of a working characteristic goes to its overlay. The identity stays: a path
+    /// `gdt.edit_characteristic@1`: sets fields of a characteristic for everybody who reads
+    /// the state. The identity stays: a path
     /// `id` with another value is `identity_immutable`, with the same value it has no effect.
     pub fn edit(
         &mut self,

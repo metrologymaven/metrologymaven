@@ -80,7 +80,7 @@ def create(name, plan, given, who="human", dry_run=False, qpid=None):
     """A call that succeeds. Returns the new ID."""
     new = qpid.lower() if qpid else next(ids)
     made = {**deepcopy(given), "id": new}
-    branch = "working" if who == "human" else "agent"
+    branch = "working"
     spec = HANDED_DOWN if plan == "plan-1" else None
     params = {"plan": plan, "characteristic": deepcopy(given)}
     if qpid:
@@ -111,7 +111,7 @@ def create(name, plan, given, who="human", dry_run=False, qpid=None):
 
 def edit(name, char, fields, after, who="human", dry_run=False):
     """A call that succeeds and leaves the characteristic as `after`."""
-    branch = "working" if who == "human" else "agent"
+    branch = "working"
     made = {**deepcopy(after), "id": char.lower()}
     step = {
         "name": name,
@@ -204,16 +204,17 @@ def main():
     refused("qpid_taken", "create", {"plan": "plan-1", "characteristic": DIAMETER, "qpid": kept}, "id_collision")
     refused("bad_qpid", "create", {"plan": "plan-1", "characteristic": DIAMETER, "qpid": "12"}, "malformed_qpid")
 
-    # An agent works on an overlay: the working branch keeps its state.
-    a = deepcopy(c)
-    a["definition"]["description"] = "Seen from side B.\nCheck the datum."
-    edit("agent_edit", pos, [("definition/description", "Seen from side B.\nCheck the datum.")], a, who="agent")
-    del a["fcf"]["segments"][1]
-    edit("agent_edits_its_own_copy", pos, [("fcf/segments/1", None)], a, who="agent")
+    # An agent and a person change the same characteristic (D-105): each finds what the other left.
+    c["definition"]["description"] = "Seen from side B.\nCheck the datum."
+    edit("agent_edit", pos, [("definition/description", "Seen from side B.\nCheck the datum.")], c, who="agent")
+    second = c["fcf"]["segments"].pop()
+    edit("agent_removes_a_segment", pos, [("fcf/segments/1", None)], c, who="agent")
     c["definition"]["free_state"] = True
-    edit("human_sees_no_agent_edit", pos, [("definition/free_state", True)], c)
+    c["fcf"]["segments"].append(second)
+    edit("human_puts_it_back", pos, [("fcf/segments/1", second), ("definition/free_state", True)], c)
     mine = create("agent_create", "plan-1", DIAMETER, who="agent")
-    refused_edit("human_sees_no_agent_characteristic", mine, [("item", {"designator": "1"})], "not_found")
+    m = {**deepcopy(DIAMETER), "item": {"designator": "1"}}
+    edit("human_edits_what_an_agent_created", mine, [("item", {"designator": "1"})], m)
 
     five = deepcopy(POSITION)
     five["fcf"]["segments"] = [deepcopy(lower) for _ in range(5)]

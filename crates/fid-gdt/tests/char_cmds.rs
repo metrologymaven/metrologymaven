@@ -176,7 +176,7 @@ fn every_step_gives_what_the_reference_says() {
             (got, _) => panic!("{name}: {:?}", got.map(|d| d.to_value())),
         }
     }
-    assert_eq!((ok, run.steps.len() - ok), (16, 29));
+    assert_eq!((ok, run.steps.len() - ok), (17, 28));
 }
 
 /// The journal event holds the characteristic as the state has it (REQ-GDT.CHAR.MODEL-005), and a
@@ -191,7 +191,7 @@ fn the_state_is_the_last_event_of_each_characteristic() {
         last.insert((e.branch(), e.characteristic().parts().id.clone()), e);
     }
     let working = run.state.characteristics(Branch::Working).count();
-    assert_eq!((working, run.state.characteristics(Branch::Agent).count()), (4, 5));
+    assert_eq!((working, run.state.characteristics(Branch::Agent).count()), (5, 5));
     for ((branch, id), e) in &last {
         assert_eq!(run.state.get(*branch, id).unwrap().characteristic(), e.characteristic());
     }
@@ -230,8 +230,8 @@ fn a_taken_identity_is_refused() {
 #[test]
 fn exact_replay_is_identical() {
     let run = Run::all();
-    assert_eq!(run.journal.len(), 14);
-    assert_eq!(run.replay(&run.journal), (ReplayOutcome::Identical, 14));
+    assert_eq!(run.journal.len(), 15);
+    assert_eq!(run.replay(&run.journal), (ReplayOutcome::Identical, 15));
 }
 
 /// An explicit governing spec between the events of this node replays with them.
@@ -266,7 +266,7 @@ fn a_changed_journal_does_not_replay() {
         run.replay(&events)
     };
     let text = |t: &str| CValue::Str(t.to_owned());
-    assert_eq!(changed(0, &|_| {}), (ReplayOutcome::Identical, 14));
+    assert_eq!(changed(0, &|_| {}), (ReplayOutcome::Identical, 15));
     // Readable, but not what the commands give.
     assert_eq!(changed(0, &|m| drop(m.insert("governing_spec".into(), CValue::Null))), (ReplayOutcome::Divergent, 1));
     assert_eq!(changed(0, &|m| drop(m.insert("plan".into(), text("plan-2")))), (ReplayOutcome::Divergent, 1));
@@ -290,7 +290,7 @@ fn a_changed_journal_does_not_replay() {
     for (source, spelling, want) in [
         ("assigned", "4f2a9c3e-1b7d-4e8a-9c21-7d3b5e6f8a10", unreadable),
         ("given", "", unreadable),
-        ("imported", "", (ReplayOutcome::Identical, 14)),
+        ("imported", "", (ReplayOutcome::Identical, 15)),
     ] {
         let got = changed(0, &|m| {
             let mut q = obj(&m["qpid"]).clone();
@@ -502,22 +502,23 @@ fn the_limits_of_an_edit() {
     assert_eq!(e.code(), "field_absent");
 }
 
-/// What an agent does is seen on its branch only and is never in the way of a human.
+/// What an agent does is there for a person too, and the other way round (D-105).
 #[test]
-fn the_branches_are_apart() {
+fn a_person_and_an_agent_have_one_state() {
     let mut run = Run::new();
     let step = named(&run, "imported_qpid");
     let params = &step["params"];
     let made = run.call(CREATE_COMMAND, Principal::Agent, params, false).unwrap().characteristic().clone();
     let id = made.parts().id.clone();
-    assert!(run.state.get(Branch::Working, &id).is_none());
-    run.call(CREATE_COMMAND, Principal::Human, params, false).unwrap();
-    let rename = vec![SetField { path: "definition/name".into(), value: CValue::Str("by agent".into()) }];
+    assert_eq!(run.state.get(Branch::Working, &id).unwrap().characteristic(), &made);
+    let e = run.call(CREATE_COMMAND, Principal::Human, params, false).unwrap_err();
+    assert_eq!(e.code(), "id_collision");
+    let rename = vec![SetField { path: "definition/name".into(), value: CValue::Str("by a person".into()) }];
     let patch = FieldPatch::new(rename).unwrap();
-    let edited = run.state.edit(Principal::Agent, id.as_str(), &patch, false).unwrap();
+    let edited = run.state.edit(Principal::Human, id.as_str(), &patch, false).unwrap();
     let on = |b: Branch| run.state.characteristics(b).map(|(_, s)| s.characteristic().clone()).collect::<Vec<_>>();
-    assert_eq!(on(Branch::Agent), [edited.characteristic().clone()]);
-    assert_eq!(on(Branch::Working), [made]);
+    assert_eq!(on(Branch::Working), [edited.characteristic().clone()]);
+    assert_eq!(on(Branch::Agent), on(Branch::Working));
 }
 
 /// No identity is drawn for a call that is wrong in anything else.

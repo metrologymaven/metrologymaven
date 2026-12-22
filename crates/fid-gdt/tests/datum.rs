@@ -213,11 +213,11 @@ fn ac5_exact_replay_of_ac1_and_ac3_is_identical() {
     // Another plan.
     let other = String::from_utf8(e1.clone()).unwrap().replace("block-1", "block-2");
     assert_eq!(replay(&start, &[other.into_bytes()]).outcome, ReplayOutcome::Divergent);
-    // The agent event replays onto the agent branch.
+    // The event of an agent is read, and its datum is there for everybody (D-105).
     let r = replay(&start, &[exp("agent_event").into_bytes()]);
     assert_eq!(r.outcome, ReplayOutcome::Identical);
-    assert!(r.model.datum(H, "B").is_none());
-    assert!(r.model.datum(A, "B").is_some());
+    assert!(r.model.datum(H, "B").is_some());
+    assert_eq!(r.model.datum(H, "B"), r.model.datum(A, "B"));
 }
 
 // ------------------------------------------------------------------ REQ-003, feature type
@@ -458,7 +458,7 @@ fn an_agent_published_profile_is_not_active_for_a_person() {
 // ------------------------------------------------------------------ branches
 
 #[test]
-fn agent_work_never_reaches_or_blocks_the_persons_branch() {
+fn a_person_and_an_agent_have_the_same_datums() {
     let mut m = plan();
     let b = cli(
         &mut m,
@@ -466,42 +466,29 @@ fn agent_work_never_reaches_or_blocks_the_persons_branch() {
         &["--label", "B", "--feature", "f2", "--faces", "face:13", "--type", "plane", "--target", "B1,point,pt:3"],
     )
     .unwrap();
-    assert_eq!(b.branch(), Branch::Agent);
+    assert_eq!(b.branch(), Branch::Working);
     assert_eq!(ev(&b), exp("agent_event"));
-    assert!(m.datum(H, "B").is_none());
-    assert_eq!(m.datums(Branch::Working).count(), 0);
-    // The person can still declare B on the working branch, and sees their own.
-    let hb = define(&mut m, H, "B", "f3", &["face:14"], "plane").unwrap();
-    assert_eq!(hb.branch(), Branch::Working);
-    assert_eq!(m.datum(H, "B").unwrap().feature_ref().as_str(), "f3");
-    // The agent sees its overlay first.
-    assert_eq!(m.datum(A, "B").unwrap().feature_ref().as_str(), "f2");
-
-    // The agent sees the person's A: no silent duplicate.
+    assert_eq!(m.datum(H, "B"), m.datum(A, "B"));
+    // Nobody declares a label twice without saying so.
+    for who in [H, A, Principal::Script] {
+        assert_eq!(err(define(&mut m, who, "B", "f3", &["face:14"], "plane")), "datum_label_exists{B}");
+    }
     cli(&mut m, H, &AC1).unwrap();
-    assert_eq!(err(define(&mut m, A, "A", "f2", &["face:13"], "plane")), "datum_label_exists{A}");
-    // An agent replace shadows A in the overlay; the working branch is unchanged.
-    let working_before: Vec<_> = m.datums(Branch::Working).cloned().collect();
+    // An agent replaces what a person declared, and the event says who did.
     let req = DefineRequest {
         label: "A",
-        feature: "f2",
-        faces: &["face:13"],
+        feature: "f3",
+        faces: &["face:14"],
         feature_type: "plane",
         targets: &[],
         replace: true,
         side: None,
     };
     let d = m.define_datum(A, &pat(), &req, false).unwrap();
-    assert_eq!(d.branch(), Branch::Agent);
     assert_eq!(d.old().unwrap().feature_ref().as_str(), "f1");
-    assert_eq!(m.datum(H, "A").unwrap().feature_ref().as_str(), "f1");
-    assert_eq!(m.datum(A, "A").unwrap().feature_ref().as_str(), "f2");
-    let working_after: Vec<_> = m.datums(Branch::Working).cloned().collect();
-    assert_eq!(working_before, working_after);
-    // Scripts are agents for branch purposes.
-    let s = define(&mut m, Principal::Script, "C", "f3", &["face:14"], "plane").unwrap();
-    assert_eq!(s.branch(), Branch::Agent);
-    assert_eq!(s.event().unwrap().branch(), Branch::Agent);
+    assert!(ev(&d).contains(r#""principal":"agent""#), "{}", ev(&d));
+    assert_eq!(m.datum(H, "A").unwrap().feature_ref().as_str(), "f3");
+    assert_eq!((m.datums(Branch::Working).count(), m.datums(Branch::Agent).count()), (2, 0));
 }
 
 #[test]

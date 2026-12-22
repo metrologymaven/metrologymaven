@@ -12,7 +12,7 @@
 //!   every constructor applies the same rules as the loaders, so no value of these types can
 //!   hold something a loader would refuse.
 //! - [`model`]: [`DatumModel`], the plan's measured features, nominal faces and target
-//!   geometry, the datums on the working branch and the agent overlay, the command
+//!   geometry, the datums, the command
 //!   [`DatumModel::define_datum`], and [`active_label_pattern`], which reads the label
 //!   pattern from the plan's active defaults profile.
 //! - [`event`]: the `gdt.define_datum@1` journal event (canonical JSON, strict reader).
@@ -21,9 +21,7 @@
 //!   byte for byte).
 //! - [`command`]: the CLI and MCP entry points and the registry definition.
 //!
-//! **Branches.** The branch is derived from the principal ([`Branch::for_principal`]): a
-//! person writes and reads the working branch only, so agent work never reaches it; an agent
-//! or a script writes an overlay that sees the working branch beneath it.
+//! **One state (D-105).** Everybody reads and writes the same datums.
 //!
 //! **Labels.** A label is one to three ASCII capital letters, and must match the
 //! `gdt.datum.label_pattern` of the plan's active defaults profile. Lower case, digits and

@@ -308,20 +308,22 @@ fn ac6_agent_publish_lands_on_agent_branch_until_a_human_adopts_it() {
 }
 
 #[test]
-fn agent_repoint_writes_the_agent_overlay_only() {
+fn a_repoint_by_an_agent_holds_for_everybody_and_needs_an_adopted_profile() {
     let (mut st, r100, r110, _, _) = three_chars_on_100();
     let out = st.repoint(Principal::Agent, &["c1"], &r110.to_string(), false).unwrap();
-    assert_eq!(out.branch(), Branch::Agent);
-    assert_eq!(st.binding(Branch::Working, &cid("c1")), Some(&r100));
-    assert_eq!(st.binding(Branch::Agent, &cid("c1")), Some(&r110));
-    assert_eq!(st.binding(Branch::Agent, &cid("c2")), Some(&r100));
-    // A human cannot re-point onto an unadopted agent profile.
+    assert_eq!(out.branch(), Branch::Working);
+    assert_eq!(st.binding(Branch::Working, &cid("c1")), Some(&r110));
+    assert_eq!(st.binding(Branch::Working, &cid("c2")), Some(&r100));
+    // Neither a human nor an agent can re-point onto an unadopted agent profile.
     let mut st2 = DprofState::new();
     let r = publish(&mut st2, Principal::Human, A100).unwrap().reference().clone();
     st2.bind(Principal::Human, &cid("c1"), Dialect::Asme, &r).unwrap();
     let agent = publish(&mut st2, Principal::Agent, A110).unwrap().reference().clone();
-    let err = st2.repoint(Principal::Human, &["c1"], &agent.to_string(), false).unwrap_err();
-    assert_eq!(err.code(), "defaults_profile_unknown");
+    for who in [Principal::Human, Principal::Agent] {
+        let err = st2.repoint(who, &["c1"], &agent.to_string(), false).unwrap_err();
+        assert_eq!(err.code(), "defaults_profile_unknown");
+    }
+    st2.adopt(Principal::Human, &agent).unwrap();
     assert!(st2.repoint(Principal::Agent, &["c1"], &agent.to_string(), false).is_ok());
 }
 

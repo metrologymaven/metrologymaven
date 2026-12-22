@@ -19,7 +19,7 @@
 //!    (`bad_params`, `no_datums`, `too_many_datums`, `bad_datum_reference`,
 //!    `duplicate_datum_label`);
 //! 2. every reference at RMB (`unsupported_material_boundary{label}`);
-//! 3. every label declared on the principal's branch (`GDT.DRF.DATUM`; `datum_undefined{label}`),
+//! 3. every label declared (`GDT.DRF.DATUM`; `datum_undefined{label}`),
 //!    planar or cylindrical (`unsupported_datum_type_p1a{label}`) and without targets;
 //! 4. the interpretation chain: `gdt.resolve_chain@1`'s resolver for the characteristic type
 //!    [`FRAME_CHARACTERISTIC`] with the modifier `rmb`, behind the governing-spec gate (errors
@@ -41,7 +41,7 @@
 //!    builder's, such as `degenerate_datum_pair{A,B}`, `flagged_fit{B}` or, for an oval
 //!    cross-section, `simulation_failed{B:solver}`, pass through);
 //! 7. the document ([`DRF_SCHEMA`]), its ID (the `sha256:` digest of its canonical bytes),
-//!    the store on the principal's branch and the event.
+//!    the store and the event.
 //!
 //! **Values.** Every value in a DRF comes from measured points through a certified (free
 //! normal or free axis direction, the latter globally cross-checked), closed-form (constrained
@@ -57,8 +57,7 @@
 //! `fid.gdt-result` records only, so today every DRF shows `interpretation: provisional`
 //! (fail closed; see the leaf's Open questions).
 //!
-//! **Branches.** As for datums: a person writes and reads the working branch only; an agent or
-//! a script writes the agent overlay and reads it over the working branch.
+//! **One state (D-105).** As for datums: everybody reads and writes the same frames.
 //!
 //! Floats in the document are written as `0x` + 16 lowercase hex digits of their bits, so the
 //! bytes are exact and the same on every target (D0).
@@ -151,7 +150,7 @@ pub enum BuildError {
         /// `mmb` or `lmb`.
         boundary: &'static str,
     },
-    /// `datum_undefined{label}`: no datum with this label on the principal's branch.
+    /// `datum_undefined{label}`: no datum with this label.
     DatumUndefined {
         /// The label.
         label: String,
@@ -473,8 +472,7 @@ impl DrfStore {
         DrfStore::default()
     }
 
-    /// The bytes of DRF `id` as `principal` sees it: a person the working branch only; an
-    /// agent or a script the overlay first, then the working branch.
+    /// The bytes of DRF `id` the same for every `principal`.
     pub fn get(&self, principal: Principal, id: &str) -> Option<&[u8]> {
         match Branch::for_principal(principal) {
             Branch::Working => self.working.get(id),
@@ -724,7 +722,7 @@ fn simulators(chain: &fid_gps::dmt::OperatorChain) -> Result<Simulators, BuildEr
 }
 
 /// `gdt.build_drf@1` (W2; dry run R1): the pipeline of the module documentation. Returns the
-/// DRF and, unless `dry_run`, stores it on the principal's branch and returns its event.
+/// DRF and, unless `dry_run`, stores it and returns its event.
 pub fn build_drf(
     store: &mut DrfStore,
     inp: &BuildInputs<'_>,

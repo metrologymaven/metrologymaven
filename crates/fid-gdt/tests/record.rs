@@ -425,10 +425,7 @@ fn ac9_a_voided_reading_makes_room_for_another() {
     assert_eq!(store.void(H, &first), Err(RecordError::NotFound));
     store.commit(H, first.clone()).unwrap();
     assert_eq!(store.commit(H, second.clone()), Err(RecordError::DuplicateResult));
-    // Nobody voids what is on another branch, not even where it is seen.
     assert!(store.get(A, &run, &ch).is_ok());
-    assert_eq!(store.void(A, &first), Err(RecordError::NotFound));
-
     assert_eq!(store.void(H, &second), Err(RecordError::NotCurrent));
     assert_eq!(store.get(H, &run, &ch), Ok(&first));
     assert_eq!(store.void(H, &first), Ok(()));
@@ -443,14 +440,17 @@ fn ac9_a_voided_reading_makes_room_for_another() {
     store.void(H, &second).unwrap();
     store.commit(H, third.clone()).unwrap();
     assert_eq!(store.voided(H, &run, &ch), [&first, &second]);
-    // An agent sees them like the records of the working branch, after its own.
+    // Who voids makes no difference: there is one list, in the order of the voids (D-105).
     assert_eq!(store.voided(A, &run, &ch), [&first, &second]);
     let mut agent = ResultStore::new();
     agent.commit(A, second.clone()).unwrap();
     agent.void(A, &second).unwrap();
     agent.commit(H, first.clone()).unwrap();
     agent.void(H, &first).unwrap();
-    assert_eq!((agent.voided(H, &run, &ch), agent.voided(A, &run, &ch)), (vec![&first], vec![&second, &first]));
+    assert_eq!(
+        (agent.voided(H, &run, &ch), agent.voided(A, &run, &ch)),
+        (vec![&second, &first], vec![&second, &first])
+    );
     assert_eq!((store.len(), store.get(H, &run, &ch)), (1, Ok(&third)));
 
     // An evaluation is not a person's observation: it is repeated in a new run.
@@ -543,23 +543,14 @@ fn ac10_one_result_for_each_stage_or_one_for_the_run() {
     let b = ResultRecordBuilder::new(RunId::parse("run-a").unwrap(), CharId::parse("flat-1").unwrap());
     store.commit(H, like(b, 1.0).interpretation(&[], Some(&profile()), &no_register()).finish().unwrap()).unwrap();
     assert_eq!(store.len(), 3);
-    // What an agent proposes is not in the way of a person.
+    // Who committed a record makes no difference (D-105).
     let mut store = ResultStore::new();
     store.commit(A, one.clone()).unwrap();
-    store.commit(H, whole.clone()).unwrap();
-    assert_eq!((store.get(H, &run, &ch), store.get_stage(A, &run, &ch, Some(&stage("1")))), (Ok(&whole), Ok(&one)));
-    // The agent sees its own form only, and the stages of both branches together.
-    assert_eq!(store.get(A, &run, &ch), Err(RecordError::NotFound));
-    store.void(H, &whole).unwrap();
-    store.commit(H, two.clone()).unwrap();
-    assert_eq!(store.get_stage(A, &run, &ch, Some(&stage("1"))), Ok(&one));
-    assert_eq!(store.get_stage(A, &run, &ch, Some(&stage("2"))), Ok(&two));
-    let mut store = ResultStore::new();
-    store.commit(A, whole.clone()).unwrap();
-    store.commit(H, one.clone()).unwrap();
-    assert_eq!(store.get(A, &run, &ch), Ok(&whole));
-    assert_eq!(store.get_stage(A, &run, &ch, Some(&stage("1"))), Err(RecordError::NotFound));
+    assert_eq!(store.commit(H, whole.clone()), Err(RecordError::DuplicateResult));
     assert_eq!(store.get_stage(H, &run, &ch, Some(&stage("1"))), Ok(&one));
+    store.void(H, &one).unwrap();
+    store.commit(H, whole.clone()).unwrap();
+    assert_eq!(store.get(A, &run, &ch), Ok(&whole));
 }
 
 /// AC-10: both surfaces find the result of a stage, and only under its name.
@@ -585,17 +576,16 @@ fn ac10_the_command_reads_a_stage() {
 }
 
 #[test]
-fn agent_records_never_reach_the_working_branch() {
+fn agent_records_are_there_for_everybody() {
     let o = inputs();
     let mut store = ResultStore::new();
     store.commit(A, ac1_record()).unwrap();
     let (run, ch) = (s(&o, "run"), s(&o, "characteristic"));
-    assert_eq!(get_result(&store, H, run, ch, None).unwrap_err(), RecordError::NotFound);
-    assert_eq!(get_result(&store, Principal::Script, run, ch, None).unwrap(), ac1_record().canonical_json());
-    assert_eq!(store.commit(Principal::Script, ac1_record()).unwrap_err(), RecordError::DuplicateResult);
-    // The person's own record is separate.
-    store.commit(H, ac1_record()).unwrap();
-    assert_eq!(store.len(), 2);
+    for who in [H, A, Principal::Script] {
+        assert_eq!(get_result(&store, who, run, ch, None).unwrap(), ac1_record().canonical_json());
+        assert_eq!(store.commit(who, ac1_record()).unwrap_err(), RecordError::DuplicateResult);
+    }
+    assert_eq!(store.len(), 1);
 }
 
 #[test]
@@ -770,22 +760,18 @@ fn person_then_agent_is_a_duplicate_and_the_agent_reads_the_persons_result() {
 }
 
 #[test]
-fn agent_then_person_is_accepted_and_the_agent_record_is_shadowed() {
+fn agent_then_person_is_a_duplicate_too() {
     let o = inputs();
     let (run, ch) = (s(&o, "run"), s(&o, "characteristic"));
     let mut store = ResultStore::new();
-    // The agent's proposal: same (run, characteristic), different content.
-    let proposal =
-        builder_with(&o, "", Some(Uncertainty::of(&statement("uec2_lpu.json"))), None, None).finish().unwrap();
-    store.commit(A, proposal.clone()).unwrap();
-    assert_eq!(get_result(&store, H, run, ch, None).unwrap_err(), RecordError::NotFound);
-    store.commit(H, ac1_record()).unwrap();
-    // The person sees only the working record; the agent still sees its own first.
-    assert_eq!(get_result(&store, H, run, ch, None).unwrap(), ac1_record().canonical_json());
-    assert_eq!(get_result(&store, A, run, ch, None).unwrap(), proposal.canonical_json());
-    // And the person cannot commit twice.
+    // The agent's record: same (run, characteristic), different content.
+    let first = builder_with(&o, "", Some(Uncertainty::of(&statement("uec2_lpu.json"))), None, None).finish().unwrap();
+    store.commit(A, first.clone()).unwrap();
+    // The person reads it and cannot put another one beside it.
+    assert_eq!(get_result(&store, H, run, ch, None).unwrap(), first.canonical_json());
     assert_eq!(store.commit(H, ac1_record()).unwrap_err(), RecordError::DuplicateResult);
-    assert_eq!(store.len(), 2);
+    assert_eq!(get_result(&store, A, run, ch, None).unwrap(), first.canonical_json());
+    assert_eq!(store.len(), 1);
 }
 
 /// GDT never decides conformance: no source file of this crate builds a UNC decision or

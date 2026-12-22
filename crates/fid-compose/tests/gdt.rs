@@ -8,6 +8,8 @@
 mod common;
 #[path = "gdt/counterexamples.rs"]
 mod counterexamples;
+#[path = "gdt/one_state.rs"]
+mod one_state;
 
 use common::*;
 use fid_bus_api::PortKind;
@@ -268,7 +270,10 @@ fn points_to_datums_to_results_to_decisions() {
     let again = id(&ok(&mut t, "project.create_run@1", &[plan_p.clone(), ("revision", s(&revision))]), "run");
     let section = [("char", s(&diameter)), ("run", s(&again)), ("feature", s(&circle))];
     measured(&ok(&mut t, "check.eval_diameter@1", &section), 10.020, "mm");
-    refused(&mut t, "check.eval_diameter@1", &section, "duplicate_result");
+    // The same check again gives the result that is there.
+    let same = ok(&mut t, "check.eval_diameter@1", &section);
+    measured(&same, 10.020, "mm");
+    assert_eq!(id(&member(&same, &["existing"]), "by"), "human");
 
     // Datums on the measured faces, with outward normals as somebody reads them off the machine.
     for (label, face, n) in

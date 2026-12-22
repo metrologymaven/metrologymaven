@@ -6,8 +6,8 @@
 //!   [`Standards`], [`InheritedFrom`] and [`PlanId`]. Every field is private and every
 //!   constructor applies the same rules as the loaders, so no value of these types can
 //!   hold something a loader would refuse.
-//! - [`state`]: [`SpecState`], the per-characteristic governing specs on the working branch
-//!   and the agent overlay, the plan and tenant defaults, the command
+//! - [`state`]: [`SpecState`], the governing specs of the characteristics, the plan and tenant
+//!   defaults, the command
 //!   `gdt.set_governing_spec@1`, creation-time inheritance, the gate
 //!   [`SpecState::require_governing_spec`] and [`SpecState::evaluate`], and the re-point
 //!   wrapper that keeps governing specs and `GDT.CHAR.DPROF` bindings in step.
@@ -19,9 +19,7 @@
 //!   byte for byte).
 //!
 //! The defaults profiles themselves, their store and their branch rules come from
-//! [`super::dprof`]: a governing spec may only name a profile selectable on the principal's
-//! branch, so an agent-branch profile is refused on the working branch until a human adopts
-//! it. No floating point is used anywhere (D0), and nothing here panics.
+//! [`super::dprof`]: a governing spec may only name a profile that a person published or adopted. No floating point is used anywhere (D0), and nothing here panics.
 
 pub mod event;
 pub mod plan;
