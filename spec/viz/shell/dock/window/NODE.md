@@ -53,6 +53,7 @@ The application a person starts. It opens a project through the composition root
 - **REQ-VIZ.SHELL.DOCK.WINDOW-020** The window shall draw the sign of a status as a shape and not as characters in brackets, and shall not do so for a name that comes from a project.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-021** When an input changes the panels and the last picture of the same elements in the same size took longer than 80 ms, the window shall show the panels over that picture before it draws the next one, without any mark that was placed for another camera.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-022** When the project holds a shape that is not hidden and that the view cannot draw, the window shall say so in the view, by name.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-023** When the host has something to tell that no answer says, the window shall show a control with the number of such messages, and their whole text when it is pressed, without stopping the person.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-014** While a project is open only for reading, the window shall show a lasting sign of it, also in its title and in the accessibility tree, and shall offer every command that writes as disabled with that reason.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-013** When the first step of the workflow is pressed, the application shall list the files of an approved import folder from `import.list_files@1`, where this version has that command, by handle and never by path.
 
@@ -77,6 +78,7 @@ The application a person starts. It opens a project through the composition root
 - **AC-17** Given a virtual screen, when it starts with `--exit-after-first-frame`, then it prints one line with the time and ends with 0.
 - **AC-18** Given a selected imported mesh, then the details name its size and its number of triangles, and no line says that something is unavailable.
 - **AC-19** Given a picture that takes long, when a row of the tree is pressed, then the next frame shows the row as selected over the old picture, and the one after it the new picture; when the elements have changed, then no old picture is shown.
+- **AC-20** Given a project whose last program ended without closing it, when it is opened, then the view has the control, and pressing it tells that the lock was taken over.
 
 ## Design
 
