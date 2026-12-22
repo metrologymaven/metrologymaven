@@ -765,6 +765,31 @@ fn an_agent_may_tidy_up_after_itself() {
     replays(&w);
 }
 
+/// REQ-008: a person had a part in an alignment that is a proposal too: recalled from what an agent had saved, or put
+/// elsewhere. An agent that takes it away has narrowed the choice.
+#[test]
+fn a_proposal_of_a_person_is_no_agents_own() {
+    for recalled in [true, false] {
+        let mut w = chain();
+        if recalled {
+            save_as(&mut w, 0, "base", &AGENT);
+            recall_as(&mut w, 0x20, "base", PERSON);
+        }
+        save_as(&mut w, 0, "base", &PERSON);
+        save_as(&mut w, 1, "child", &PERSON);
+        if !recalled {
+            recall_as(&mut w, 0x20, "base", AGENT);
+            put(&mut w, 0x20, &key(2).to_string(), &PERSON);
+        }
+        assert_eq!(state(&w, 0x20), ProvenanceState::Proposed);
+        assert!(w.plan_recall(&json(r#"{"name":"child"}"#), &|_| vec![]).is_err());
+        delete(&mut w, 0x20, "reject", Some(&AGENT));
+        recall_as(&mut w, 0x21, "child", PERSON);
+        assert_eq!(state(&w, 0x21), ProvenanceState::Proposed, "{recalled}");
+        replays(&w);
+    }
+}
+
 /// REQ-003: what a frame was taken from is known after the frames in between are gone, and an adoption is shown only
 /// while nothing unadopted came in after it.
 #[test]

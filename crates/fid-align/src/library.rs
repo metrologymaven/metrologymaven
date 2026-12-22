@@ -353,11 +353,11 @@ impl Workspace {
         std::iter::once(self.saved(&d.name)).chain(named).collect()
     }
 
-    /// The alignments of persons that stand for each definition: made or adopted by one at some time.
+    /// The alignments of persons that stand for each definition: made, changed or adopted by one at some time.
     pub(crate) fn standing_of_persons(&self) -> BTreeMap<String, BTreeSet<Uuid>> {
         let mut out = self.standing();
         for keys in out.values_mut() {
-            keys.retain(|k| self.was_a_persons(*k));
+            keys.retain(|k| self.is_a_persons(*k));
         }
         out
     }

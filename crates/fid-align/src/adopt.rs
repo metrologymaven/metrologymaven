@@ -135,6 +135,7 @@ impl Workspace {
             ("adopted_digest", text(expected.as_str())),
         ]);
         stage.accept(key);
+        stage.touched_by_a_person(key);
         stage.record(ADOPT_ALIGNMENT, None, params, &result, Some(actor))?;
         *self = stage;
         Ok(result)
@@ -192,6 +193,9 @@ impl Workspace {
         before: Digest,
         more: Option<(Uuid, Digest)>,
     ) -> R<()> {
+        if actor.is_some_and(|by| by.kind == PrincipalKind::Human) {
+            self.touched_by_a_person(key);
+        }
         let a = self.model.get(&key).ok_or_else(missing)?;
         let agent = actor.filter(|by| by.kind == PrincipalKind::Agent);
         if agent.is_none() && more.is_none() && a.digest() == before {

@@ -50,6 +50,8 @@ pub(crate) struct Lineage {
     recalled: BTreeMap<Uuid, BTreeSet<Version>>,
     /// Which save stands behind the name of a definition now.
     defined: BTreeMap<String, Version>,
+    /// The alignments that a person made, changed or adopted at some time, also as a proposal.
+    persons: BTreeSet<Uuid>,
     /// The names for which an agent has taken away an alignment that stood for them, and that choice.
     narrowed: BTreeMap<String, Version>,
 }
@@ -194,6 +196,9 @@ impl Workspace {
     pub(crate) fn made(&mut self, key: Uuid, lock: Option<Uuid>) {
         let Some((a, version)) = self.model.get(&key).zip(self.version(key)) else { return };
         let stated = self.runs.get(&key).is_some_and(|r| r.0 == crate::SET_MATRIX);
+        if a.provenance().kind() == PrincipalKind::Human {
+            self.lineage.persons.insert(key);
+        }
         let content = Content {
             accepted: a.provenance().state() == ProvenanceState::Human,
             adopted: false,
@@ -231,11 +236,14 @@ impl Workspace {
         Ok(())
     }
 
-    /// Whether a person made or adopted a content that the alignment `key` had at some time.
-    pub(crate) fn was_a_persons(&self, key: Uuid) -> bool {
-        let all = Digest::from_bytes([0; 32])..=Digest::from_bytes([255; 32]);
-        let (from, to) = all.into_inner();
-        self.lineage.contents.range((key, from)..=(key, to)).any(|(_, c)| c.accepted)
+    /// A person had a part in the alignment `key`.
+    pub(crate) fn touched_by_a_person(&mut self, key: Uuid) {
+        self.lineage.persons.insert(key);
+    }
+
+    /// Whether a person had a part in the alignment `key` at some time.
+    pub(crate) fn is_a_persons(&self, key: Uuid) -> bool {
+        self.lineage.persons.contains(&key)
     }
 
     /// The names had the alignments `before` standing for them until `actor` did something. A recall takes the one
