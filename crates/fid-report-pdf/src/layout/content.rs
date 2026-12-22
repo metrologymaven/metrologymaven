@@ -323,17 +323,24 @@ fn by_stage(payload: &Object) -> Result<Table, Refusal> {
         if ids || !is_plain(&name) || named.get(name.as_str()).is_some_and(|n| *n > 1) {
             name = format!("{name}\n{}", text(row, "characteristic_id")?);
         }
-        let mut required: [String; RESULTS.len()] = Default::default();
-        required[0] = shown(row, "nominal", "", &mut notes)?;
+        let nominal = shown(row, "nominal", "", &mut notes)?;
+        let (mut lower, mut upper) = (String::new(), String::new());
         if limits && member(row, "limits")? != &CValue::Null {
             let of_row = object(member(row, "limits")?)?;
-            required[1] = shown(of_row, "lower", "min ", &mut notes)?;
-            required[2] = shown(of_row, "upper", "max ", &mut notes)?;
+            lower = shown(of_row, "lower", "min ", &mut notes)?;
+            upper = shown(of_row, "upper", "max ", &mut notes)?;
         }
-        if kept.len() < 3 {
+        let asked = if kept.len() < 3 {
             // One row for the nominal value and one for both limits.
-            let limits = [&required[1], &required[2]].map(String::as_str);
-            required[1] = limits.into_iter().filter(|l| !l.is_empty()).collect::<Vec<_>>().join(", ");
+            let limits = [lower, upper].into_iter().filter(|l| !l.is_empty()).collect::<Vec<_>>();
+            vec![nominal, limits.join(", ")]
+        } else {
+            vec![nominal, lower, upper]
+        };
+        // They stand in the rows that are kept, whichever those are: a limit must not go with a row left out.
+        let mut required: [String; RESULTS.len()] = Default::default();
+        for (i, text) in kept.iter().zip(asked) {
+            required[*i] = text;
         }
         let mut group: Vec<Vec<Shown>> = RESULTS
             .iter()

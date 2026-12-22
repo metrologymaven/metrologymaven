@@ -1069,6 +1069,37 @@ fn limits_are_shown() {
     }
 }
 
+/// Both limits stay in the table, whichever rows of results it leaves out because all of them say the same.
+#[test]
+fn a_limit_does_not_go_with_a_row_that_is_left_out() {
+    let of = |uncertainty: [&str; 2], decision: [&str; 2]| {
+        let row = |i: usize| {
+            let uncertainty = format!(r#"{{"kind":"uncertainty_{}","text":"{}"}}"#, uncertainty[i], uncertainty[i]);
+            let decision = format!(r#"{{"labels":[],"outcome":"NOT_DECIDABLE","rule":null,"text":"{}"}}"#, decision[i]);
+            let cells = format!(
+                r#"{{"stage_id":"s","measured":{},"deviation":null,"uncertainty":{uncertainty},"decision":{decision}}}"#,
+                value("1", "mm", &[], &[])
+            );
+            let [nominal, lower, upper] = ["10", "9", "11"].map(|n| value(n, "mm", &[], &[]));
+            let limits = format!(r#"{{"lower":{lower},"upper":{upper}}}"#);
+            format!(
+                r#"{{"name":"A{i}","characteristic_id":"i{i}","limits":{limits},"nominal":{nominal},"cells":[{cells}]}}"#
+            )
+        };
+        let rows = [row(0), row(1)].join(",");
+        let table = format!(r#"{{"schema":"resolved_table@1","stages":["s"],"rows":[{rows}]}}"#);
+        shown(&laid(&report(&[&[block("t", "table", &table)]]), &Setup::default()).unwrap().pages[0]).join(" | ")
+    };
+    for uncertainty in [["not_evaluated"; 2], ["not_evaluated", "class"]] {
+        for decision in [["one"; 2], ["one", "other"]] {
+            let texts = of(uncertainty, decision);
+            for limit in ["10 mm", "min 9 mm", "max 11 mm"] {
+                assert_eq!(texts.matches(limit).count(), 2, "{limit}: {texts}");
+            }
+        }
+    }
+}
+
 /// Tables with notes, groups of columns and a heading, at many places of the page: nothing is below the
 /// margin, and no heading stands alone.
 #[test]
