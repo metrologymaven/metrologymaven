@@ -6,7 +6,6 @@ mod common;
 #[path = "common/lab.rs"]
 mod lab;
 
-use common::*;
 use fid_canon::CValue::{self, Bool};
 use lab::*;
 

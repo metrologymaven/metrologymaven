@@ -59,7 +59,7 @@ pub fn kinds() -> String {
     EXAMPLES.map(|e| e.kind).join(", ")
 }
 
-/// All kinds with their examples, one below the other.
+/// All kinds with their examples. Agents get no line breaks in the text of a command.
 pub fn help() -> String {
-    EXAMPLES.iter().map(|e| format!("\n{}: {}.\n    {}", e.kind, e.what, e.payload)).collect()
+    EXAMPLES.iter().map(|e| format!(" {}: {}. For example {}.", e.kind, e.what, e.payload)).collect()
 }
