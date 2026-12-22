@@ -12,6 +12,7 @@ pub const REASONS: &[(&str, &str)] = &[
     ("doubtful_registration", "it is in doubt or not known how well the scans are placed to each other"),
     ("exclusion_not_accepted", "an agent or a script left measured points out and no person has accepted that"),
     ("instrument_missing", "no measuring device was named for the uncertainty"),
+    ("kernel_unreleased", "the uncertainty was calculated by a version that has not been released"),
     ("label_only", "taken over from another program and not decided here"),
     ("model_missing", "no measurement model was given for the uncertainty"),
     ("no_rule_bound", "no decision rule was set"),
