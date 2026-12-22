@@ -317,6 +317,7 @@ impl RunProject for Host {
             .elements()
             .flat_map(|e| e.slots().iter().filter(|(s, _)| **s != stage).filter_map(|(_, slot)| slot.digest))
             .collect();
+        let mut inputs = BTreeMap::new();
         let made = |e: &fid_project::Element| {
             let slot = e.slots().get(&stage)?;
             if matches!(e.type_id(), "results.transcribed_result" | "results.transcription_record") {
@@ -327,14 +328,18 @@ impl RunProject for Host {
                 return None;
             }
             // The stage opens with what the program shares and what the caller named.
-            let kept = e.slots().iter().any(|(s, other)| *s != stage && other.digest == slot.digest);
+            let kept =
+                slot.digest.is_some() && e.slots().iter().any(|(s, other)| *s != stage && other.digest == slot.digest);
             let origin = match (kept, given.contains(&e.id().to_string())) {
                 (true, true) => Origin::Caller,
                 (true, false) => Origin::Program,
                 (false, _) => Origin::Run,
             };
             let found = slot.digest.and_then(|d| view.entity(&EntityId::new(d.as_str()).ok()?));
-            let value = found.filter(|v| v.kind == fid_fit_cmd::FEATURE_VALUE_KIND).map(|v| v.body.clone());
+            if let Some(v) = &found {
+                inputs.insert(e.id().to_string(), inputs_of(v.body));
+            }
+            let value = found.filter(|v| v.kind == fid_fit_cmd::FEATURE_VALUE_KIND).map(|v| without_residuals(v.body));
             Some(Made {
                 element: e.id().to_string(),
                 name: e.name().as_untrusted_str().to_owned(),
@@ -346,14 +351,24 @@ impl RunProject for Host {
             })
         };
         let mut elements: Vec<Made> = tree.elements().filter_map(made).collect();
-        // What is fitted to such a value is no more of this part than the value is.
-        let written: BTreeSet<String> = elements
+        // What is made from such values alone is no more of this part than they are, however often.
+        let mut written: BTreeSet<String> = elements
             .iter()
             .filter(|e| e.origin == Origin::Program || (e.origin == Origin::Run && e.same_outside))
             .map(|e| e.element.clone())
             .collect();
-        for e in elements.iter_mut().filter(|e| e.origin == Origin::Run) {
-            e.same_outside |= fitted_to(e.value.as_ref()).is_some_and(|input| written.contains(input));
+        loop {
+            let before = written.len();
+            for e in elements.iter_mut().filter(|e| e.origin == Origin::Run && !e.same_outside) {
+                let of = inputs.get(&e.element).filter(|of| !of.is_empty());
+                if of.is_some_and(|of| of.iter().all(|i| written.contains(i))) {
+                    e.same_outside = true;
+                    written.insert(e.element.clone());
+                }
+            }
+            if written.len() == before {
+                break;
+            }
         }
         Ok(RunResults { results, elements })
     }
@@ -367,16 +382,27 @@ impl RunProject for Host {
     }
 }
 
-/// The element that a fitted feature was fitted to.
-fn fitted_to(value: Option<&CValue>) -> Option<&str> {
-    let CValue::Obj(o) = value? else { return None };
-    match o.get("input")? {
-        CValue::Obj(input) => match input.get("element")? {
-            CValue::Str(id) => Some(id),
+/// The elements that a feature was fitted to or constructed from.
+fn inputs_of(value: &CValue) -> Vec<String> {
+    let CValue::Obj(o) = value else { return Vec::new() };
+    let one = |v: &CValue| match v {
+        CValue::Obj(input) => match input.get("element") {
+            Some(CValue::Str(id)) => Some(id.clone()),
             _ => None,
         },
         _ => None,
-    }
+    };
+    let many = match o.get("inputs") {
+        Some(CValue::Arr(list)) => list.iter().filter_map(one).collect(),
+        _ => Vec::new(),
+    };
+    o.get("input").and_then(one).into_iter().chain(many).collect()
+}
+
+/// A feature without the residual of each point, of which there can be millions; its statistics stay.
+fn without_residuals(value: &CValue) -> CValue {
+    let CValue::Obj(o) = value else { return value.clone() };
+    CValue::Obj(o.iter().filter(|(k, _)| *k != "residuals").map(|(k, v)| (k.clone(), v.clone())).collect())
 }
 
 /// Whether file parameter `param` of `def` takes files with extension `ext`.

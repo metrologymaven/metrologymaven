@@ -14,6 +14,7 @@ Parameters:
     --angle (number, quantity=angle, unit=deg, default=0.25)
     --frame (#/$defs/frame_ref)
     --mode (string, default="exact")
+        one of: fast, exact
     --note (null|string)
     --offset (number, quantity=length, unit=mm, required, default=0)
     --source (string, required)

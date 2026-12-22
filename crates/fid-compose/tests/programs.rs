@@ -3328,6 +3328,21 @@ fn a_row_that_was_cut_off_is_shown_alike_everywhere() {
     }
 }
 
+/// The requests of a project can be asked for, by a script and by a person. An agent gets no branch of its own
+/// in this build and so files none yet; what the records say is tested in `fid-bus`.
+#[test]
+fn the_requests_of_a_project_can_be_listed() {
+    let base = temp_dir("programs-requests");
+    new_project(&base);
+    for human in [false, true] {
+        let mut t = open(&base, human);
+        let listed = done(send(&mut t, "request.list_requests@1", obj(&[("state", s("pending"))])));
+        assert_eq!(field(&listed, "requests"), Some(CValue::Arr(vec![])));
+        let gone = [("request", s(WRITTEN))];
+        assert!(!refused(send(&mut t, "request.withdraw_request@1", obj(&gone))).1.contains("not wired"));
+    }
+}
+
 /// A desk that keeps the summary of a cycle, as the kiosk does.
 struct Tally(Arc<Mutex<fid_kiosk::cycle::Summary>>);
 

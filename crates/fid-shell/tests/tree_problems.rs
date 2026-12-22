@@ -224,6 +224,7 @@ fn make_surface_projection(
                 presets: vec![],
                 array_input: None,
                 description: None,
+                values: vec![],
             })
             .collect(),
         result: "object".to_string(),

@@ -56,6 +56,8 @@ pub struct CliParam {
     pub array_input: Option<ArrayInput>,
     /// What the parameter is, as the registry describes it.
     pub description: Option<String>,
+    /// The values it can have, when there are only these.
+    pub values: Vec<String>,
 }
 
 impl CliParam {
@@ -73,6 +75,7 @@ impl CliParam {
             presets: spec.presets.clone(),
             array_input: spec.array_input,
             description: spec.description.clone(),
+            values: spec.values.clone(),
         }
     }
 
@@ -83,6 +86,9 @@ impl CliParam {
         }
         if let Some(text) = &self.description {
             o.insert("description".into(), CValue::Str(text.clone()));
+        }
+        if !self.values.is_empty() {
+            o.insert("values".into(), CValue::Arr(self.values.iter().cloned().map(CValue::Str).collect()));
         }
         if !self.presets.is_empty() {
             o.insert("presets".into(), CValue::Arr(self.presets.iter().cloned().map(CValue::Str).collect()));
@@ -121,18 +127,21 @@ impl CliParam {
             }
             _ => return Err(CliTreeError::Parse(format!("{at}: items must be an object or null"))),
         };
-        let invalid = || CliTreeError::Parse(format!("{at}: presets must be a string array"));
-        let presets = match o.get("presets") {
-            None => vec![],
-            Some(CValue::Arr(values)) => values
-                .iter()
-                .map(|value| match value {
-                    CValue::Str(name) => Ok(name.clone()),
-                    _ => Err(invalid()),
-                })
-                .collect::<Result<Vec<_>, _>>()?,
-            _ => return Err(invalid()),
+        let texts = |key: &str| {
+            let invalid = || CliTreeError::Parse(format!("{at}: {key} must be a string array"));
+            match o.get(key) {
+                None => Ok(vec![]),
+                Some(CValue::Arr(values)) => values
+                    .iter()
+                    .map(|value| match value {
+                        CValue::Str(name) => Ok(name.clone()),
+                        _ => Err(invalid()),
+                    })
+                    .collect::<Result<Vec<_>, _>>(),
+                _ => Err(invalid()),
+            }
         };
+        let (presets, values) = (texts("presets")?, texts("values")?);
         let array_input = match opt_str_val(o, "array_input", at)?.as_deref() {
             None => None,
             Some(key) => {
@@ -142,6 +151,7 @@ impl CliParam {
         let description = opt_str_val(o, "description", at)?;
         Ok(Self {
             description,
+            values,
             name,
             ty,
             quantity_kind,
@@ -470,6 +480,9 @@ impl CliTree {
                     out.push_str(&format!("    {flag} ({meta})\n"));
                 } else {
                     out.push_str(&format!("    {} ({meta}; only through --params)\n", p.name));
+                }
+                if !p.values.is_empty() {
+                    out.push_str(&format!("        one of: {}\n", p.values.join(", ")));
                 }
                 if let Some(text) = &p.description {
                     out.push_str(&format!("        {text}\n"));

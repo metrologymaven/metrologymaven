@@ -205,3 +205,16 @@ fn tree_file_roundtrip_and_malformed_refusal() {
         assert!(parse_tree(bad).is_err(), "expected error for {bad:?}");
     }
 }
+
+/// The help says what a parameter is and which values it takes, as the registry has it.
+#[test]
+fn the_help_describes_a_parameter_and_its_values() {
+    let mut tree = parse_tree(&read("fixtures/cli/min-classes.tree.json")).unwrap();
+    let command = tree.domains.values_mut().flatten().find(|c| !c.majors[0].params.is_empty()).unwrap().clone();
+    let mut major = command.majors[0].clone();
+    major.params.truncate(1);
+    major.params[0].description = Some("What it is.".into());
+    major.params[0].values = vec!["a".into(), "b".into()];
+    let help = tree.render_command_help(&command, &major);
+    assert!(help.contains(")\n        one of: a, b\n        What it is.\n"), "{help}");
+}

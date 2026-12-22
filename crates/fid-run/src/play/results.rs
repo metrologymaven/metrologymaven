@@ -70,7 +70,7 @@ pub struct Made {
     pub name: String,
     pub kind: String,
     pub origin: Origin,
-    /// Something outside the run has just this value, or the feature is fitted to such a value. For an element of the run it means that the value was
+    /// Something outside the run has just this value, or everything it is made from is such a value. For an element of the run it means that the value was
     /// written into the program, such as recorded coordinates, or follows from what the program shares.
     pub same_outside: bool,
     /// Whether the value holds with what the project has at the end of the run.
@@ -90,7 +90,7 @@ const DEF: &str = r#"{
  "description":"Shows what a program run measured: the characteristics with their values and limits, and the elements it made, such as fitted features. The values of a run are in a stage of its own and do not appear in the working state of the project. Clouds, meshes, alignments, comparisons and reports have no stage and are not listed here. Nothing is decided here: an outcome is the one that was stored with an imported result.",
  "params_schema":{"type":"object","additionalProperties":false,"required":["run"],"properties":{"run":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","description":"The run: run_id in the answer of program.run@1 or program.list_runs@1."}}},
  "result_schema":{"type":"object","additionalProperties":false,"required":["elements","elements_total","results","results_total","run_id","serial","stage","state","trial","warnings","why"],"properties":{
-  "elements":{"type":"array","maxItems":500,"items":{"type":"object","additionalProperties":false,"required":["current","element","name","origin","same_outside","type","value"],"properties":{"current":{"type":"boolean"},"origin":{"enum":["run","caller","program"],"description":"run: a step of the run made it. caller: it was named for this run. program: the program shares it, such as a nominal, and it says nothing of this part."},"same_outside":{"type":"boolean","description":"Something outside the run has just this value, or the feature is fitted to such a value. If the origin is run, the value was written into the program, such as coordinates typed in while recording, or follows from what the program shares: then it was not measured on this part. False proves nothing: program.check@1 names the steps with values that were typed in."},"element":{"type":"string"},"name":{"x-untrusted":true},"type":{"type":"string"},"value":{"description":"Null if it is no fitted feature, has no value, or is too long to show."}}}},
+  "elements":{"type":"array","maxItems":500,"items":{"type":"object","additionalProperties":false,"required":["current","element","name","origin","same_outside","type","value"],"properties":{"current":{"type":"boolean"},"origin":{"enum":["run","caller","program"],"description":"run: a step of the run made it. caller: it was named for this run. program: the program shares it, such as a nominal, and it says nothing of this part."},"same_outside":{"type":"boolean","description":"Something outside the run has just this value, or everything it is fitted to or constructed from is such a value. If the origin is run, the value was written into the program, such as coordinates typed in while recording, or follows from what the program shares: then it was not measured on this part. False proves nothing: program.check@1 names the steps with values that were typed in."},"element":{"type":"string"},"name":{"x-untrusted":true},"type":{"type":"string"},"value":{"description":"A fitted or constructed feature without the residual of each point. Null if it is no feature or has no value, and if there was no room for it, which a warning says."}}}},
   "elements_total":{"type":"integer","minimum":0},
   "results":{"type":"array","maxItems":500,"items":{"type":"object","additionalProperties":false,"required":["characteristic","lower_limit","name","part","reported_outcome","source_software","unit","upper_limit","value"],"properties":{"characteristic":{"x-untrusted":true},"lower_limit":{"type":["string","null"]},"name":{"x-untrusted":true},"part":{"x-untrusted":true},"reported_outcome":{"type":["string","null"],"description":"The outcome stored with the result when it was imported: what its source reported, or that it cannot be said, as NOT_DECIDABLE. It is no decision of this program."},"source_software":{"x-untrusted":true},"unit":{"type":["string","null"]},"upper_limit":{"type":["string","null"]},"value":{"type":"string"}}}},
   "results_total":{"type":"integer","minimum":0},
@@ -156,12 +156,13 @@ fn answer(run: &RunRecord, writable: bool, stage: String, found: &RunResults) ->
             ("value", s(&r.value)),
         ])
     };
-    let mut room = MAX_VALUES_BYTES;
+    let (mut room, mut no_room) = (MAX_VALUES_BYTES, 0usize);
     let element = |e: &Made| {
         let mut short = |v: &&CValue| {
             let size = to_canonical_bytes(v).map_or(usize::MAX, |b| b.len());
             let left = room.checked_sub(size).filter(|_| size <= MAX_VALUE_BYTES);
             room = left.unwrap_or(room);
+            no_room = no_room.saturating_add(usize::from(left.is_none()));
             left.is_some()
         };
         obj([
@@ -176,9 +177,14 @@ fn answer(run: &RunRecord, writable: bool, stage: String, found: &RunResults) ->
     };
     let mut warnings = warnings_of(remarks(run.steps_missing(), run.unrecorded().len()));
     warnings.extend(warnings_of(left_out(found)));
+    let elements: Vec<CValue> = found.elements.iter().take(MAX_ROWS).map(element).collect();
+    if no_room > 0 {
+        let what = format!("the values of {no_room} listed elements are left out, because there was no room for them");
+        warnings.extend(warnings_of(vec![("cut", what)]));
+    }
     let count = |n: usize| CValue::Num(n as f64);
     obj([
-        ("elements", CValue::Arr(found.elements.iter().take(MAX_ROWS).map(element).collect())),
+        ("elements", CValue::Arr(elements)),
         ("elements_total", count(found.elements.len())),
         ("results", CValue::Arr(found.results.iter().take(MAX_ROWS).map(result).collect())),
         ("results_total", count(found.results.len())),
@@ -263,6 +269,8 @@ mod tests {
         assert!(
             text.contains("only the first 500 of 501 results") && text.contains("only the first 500 of 700 elements")
         );
+        let values = text.matches("xxxx\"").count();
+        assert!(values > 50 && text.contains(&format!("the values of {} listed elements", 500 - values)), "{values}");
         assert_eq!((&o["state"], &o["elements_total"]), (&s("failed"), &CValue::Num(700.0)));
         assert!(matches!(&o["why"], CValue::Str(w) if w.starts_with("The program that ran it ended")));
         let (_, text) = show(&RunResults::default());

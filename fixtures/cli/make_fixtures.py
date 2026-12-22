@@ -117,6 +117,19 @@ def items_of(schema, defs):
     return {"accepts": type_names(accepts(items, defs)), "quantity_kind": kind}
 
 
+def described(schema: dict) -> dict:
+    """The description and the allowed values of a parameter, each only if the schema has them."""
+    out = {}
+    if schema.get("description"):
+        out["description"] = schema["description"]
+    items = schema.get("items")
+    values = schema.get("enum") or (items.get("enum") if isinstance(items, dict) else None) or []
+    shown = [v if isinstance(v, str) else canon(v).decode("utf-8") for v in values if v is not None]
+    if shown:
+        out["values"] = shown
+    return out
+
+
 def stamp_json_member(header_text: str, body: bytes) -> bytes:
     assert body.startswith(b"{")
     prefix = ('{"_header":' + json.dumps(header_text, ensure_ascii=False) + ",").encode("utf-8")
@@ -210,6 +223,7 @@ def build_tree_object(manifest_bytes: bytes) -> tuple[str, dict]:
                     "required": pname in req_set,
                     "ty": type_of(ps),
                     "unit": ps.get("x-unit"),
+                    **described(ps),
                 }
             )
         entry = grouped.setdefault((domain, verb), {"command_id": cid, "majors": [], "path": path})
@@ -284,6 +298,8 @@ def render_help(tree: dict, domain: str, verb: str, major: int | None = None) ->
             if p["default"] is not None:
                 meta.append("default=" + canon(p["default"]).decode("utf-8"))
             lines.append(f"    --{p['name'].replace('_', '-')} ({', '.join(meta)})")
+            if p.get("values"):
+                lines.append("        one of: " + ", ".join(p["values"]))
             if p.get("description"):
                 lines.append("        " + p["description"])
     lines += [
