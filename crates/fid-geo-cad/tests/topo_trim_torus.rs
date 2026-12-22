@@ -8,14 +8,14 @@ mod solids;
 #[path = "common/torus.rs"]
 mod torus;
 
-use std::f64::consts::TAU;
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use fid_geo_cad::{
-    classify_uv, derive_pcurves, mesh_face, tessellate_edges, EdgeTessParams, FaceFailReason, FaceIx, FaceMeshParams,
-    Sense, TrimClass, TrimIndex, DEFAULT_TOL_M,
+    classify_uv, derive_pcurves, mesh_face, tessellate_edges, validate, EdgeTessParams, FaceFailReason, FaceIx,
+    FaceMeshParams, Sense, TrimClass, TrimIndex, DEFAULT_TOL_M, DEFAULT_VALID_TOL_M,
 };
-use solids::{turns, Rng, IDENTITY, SKEW};
-use torus::{holds, torus_face, Rect};
+use solids::{turns, Rng, Shape, IDENTITY, SKEW};
+use torus::{band_face, holds, torus_face, Band, Rect};
 
 /// One window; two windows, one of them across both period lines; a patch with a hole; a patch
 /// that covers most of the torus.
@@ -68,6 +68,84 @@ fn every_point_is_on_its_side_of_the_loops() {
     }
     assert!(done > 15_000, "{done}");
     assert!(bad.is_empty(), "{} of {done} wrong, first {}", bad.len(), bad[0]);
+}
+
+/// Bands round the tube and round the axis, thin to nearly whole, with and without a seam, with
+/// windows, and one whose circles start anywhere.
+#[test]
+fn bands_that_wind() {
+    let (mut done, mut bad) = (0, Vec::new());
+    let mut rng = Rng::new("torus-bands");
+    let window = |round: usize, [lo, hi]: [f64; 2]| {
+        let (a, b) = ([lo + 0.3 * (hi - lo), lo + 0.6 * (hi - lo)], [2.0, 2.9]);
+        if round == 1 {
+            Rect::new(a, b, true)
+        } else {
+            Rect::new(b, a, true)
+        }
+    };
+    for at in [IDENTITY, SKEW].into_iter().chain(turns(8)) {
+        for round in [0, 1] {
+            for range in [[0.3, 1.4], [-0.5, 0.01], [0.2, 6.2], [2.0, 2.0 + 1e-3], [0.0, FRAC_PI_2], [-PI, 0.0]] {
+                for seam in [false, true] {
+                    for start in [0.0, PI, rng.within(0.1, 1.5)] {
+                        for windows in [vec![], vec![window(round, range)]] {
+                            for sense in [Sense::Same, Sense::Reversed] {
+                                let band = Band { round, range, start, seam };
+                                let body = band_face(at, 30.0, 10.0, sense, band, &windows).unwrap();
+                                let pc = derive_pcurves(&body, DEFAULT_TOL_M).unwrap();
+                                let ix = TrimIndex::build(&body, &pc, body.loops()[0].face()).unwrap();
+                                let name = format!("{at:?} {band:?} {windows:?} {sense:?}");
+                                assert_eq!(ix.undecidable(), None, "{name}");
+                                let v = validate(&body, DEFAULT_VALID_TOL_M, None).unwrap();
+                                assert!(v.defects.is_empty() && v.unchecked.is_empty(), "{name}: {v:?}");
+                                for i in 0..16 {
+                                    let mut uv = [rng.within(-TAU, 2.0 * TAU), rng.within(-TAU, 2.0 * TAU)];
+                                    if i % 4 == 0 {
+                                        // Level with the corners, and in the band.
+                                        uv[round] = start;
+                                        uv[1 - round] = rng.within(range[0], range[1]);
+                                    }
+                                    let d = band.depth(uv);
+                                    let near = windows.iter().any(|r| r.depth(uv).abs() < 1e-6);
+                                    if d.abs() < 1e-6 || near {
+                                        continue;
+                                    }
+                                    done += 1;
+                                    let inside = d > 0.0 && holds(&windows, uv);
+                                    let want = if inside { TrimClass::Inside } else { TrimClass::Outside };
+                                    let got = classify_uv(&ix, uv[0], uv[1], 1e-8).unwrap();
+                                    if got != want {
+                                        bad.push(format!("{name} at {uv:?}: {got:?}"));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(done > 15_000, "{done}");
+    assert!(bad.is_empty(), "{} of {done} wrong, first {}", bad.len(), bad[0]);
+}
+
+/// A whole torus, bounded only by its two seams: every point is on it.
+#[test]
+fn a_whole_torus() {
+    let mut rng = Rng::new("torus-whole");
+    for at in [IDENTITY, SKEW].into_iter().chain(turns(100)) {
+        let body = Shape::Torus(30.0, 7.0).body(at).unwrap().body;
+        let pc = derive_pcurves(&body, DEFAULT_TOL_M).unwrap();
+        let ix = TrimIndex::build(&body, &pc, body.loops()[0].face()).unwrap();
+        let v = validate(&body, DEFAULT_VALID_TOL_M, None).unwrap();
+        assert!(v.defects.is_empty() && v.unchecked.is_empty(), "{at:?}: {v:?}");
+        for _ in 0..40 {
+            let uv = [rng.within(-TAU, 2.0 * TAU), rng.within(-TAU, 2.0 * TAU)];
+            assert_eq!(classify_uv(&ix, uv[0], uv[1], 1e-8), Ok(TrimClass::Inside), "{at:?} {uv:?}");
+        }
+        assert_eq!(classify_uv(&ix, 0.0, 0.0, 1e-8), Ok(TrimClass::Inside), "{at:?}: the corner of the seams");
+    }
 }
 
 /// A patch meshes. A face bounded by windows only is refused, because the mesher has no chart

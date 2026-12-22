@@ -77,11 +77,6 @@ fn project_all(pr: &Prepared<'_>, p: [f64; 3], opts: FaceQueryOptions) -> Result
     Ok(best)
 }
 
-/// The torus segment's face F1 (a band of the torus, closed in v by a seam edge) cannot be
-/// classified by GEO.CAD.TOPO.TRIM, which refuses a seam on a doubly periodic surface; the
-/// projection reports that instead of guessing (open item in NODE.md).
-const TRIM_GAP: &str = "torus_segment.json";
-
 fn hit_bytes(h: &mut Sha256, r: &Result<FaceProjection, FaceError>) {
     match r {
         Ok(FaceProjection::Hit(x)) => {
@@ -108,7 +103,7 @@ fn hit_bytes(h: &mut Sha256, r: &Result<FaceProjection, FaceError>) {
 
 /// Regression pin over every face result of every query of `ref_v1` (AC-5); see the module
 /// documentation.
-const OUTPUT_PIN: &str = "769eb531c323d5bea1c7d42460bd7a2c76c6cebc6f3dd4053bb2f142e587a7fc";
+const OUTPUT_PIN: &str = "dbec8781926b57f4755603d784828b2a590bff954ce9deeb5c63c20fa6455782";
 
 /// AC-1: every single-face query of the reference bodies agrees with the oracle: foot and
 /// distance within 1e-9 m and the feature by the fixture rule (the body answer is the
@@ -127,16 +122,6 @@ fn ac1_ac5_reference_fixtures_and_output_pin() {
         for q in &fx.queries {
             for f in &pr.faces {
                 hit_bytes(&mut pin, &f.project(q.p, opts));
-            }
-            if fx.file == TRIM_GAP {
-                let f1 = pr.faces.iter().find(|f| label(f.face_id()) == "F1").unwrap();
-                match f1.project(q.p, opts) {
-                    Err(FaceError::Trim(fid_geo_cad::TrimError::Undecidable(u))) => {
-                        assert_eq!(u.code(), "DoublyPeriodicSeam", "{}", q.id)
-                    }
-                    other => panic!("{} {}: the trim gap has closed ({other:?}); compare it", fx.file, q.id),
-                }
-                continue;
             }
             total += 1;
             let h = match project_all(&pr, q.p, opts) {
@@ -169,7 +154,7 @@ fn ac1_ac5_reference_fixtures_and_output_pin() {
         eprintln!("{b}");
     }
     assert!(bad.is_empty(), "{} of {total} queries disagree with the oracle", bad.len());
-    assert!(total >= 1100, "only {total} queries compared");
+    assert!(total >= 1260, "only {total} queries compared");
     let got = to_hex(&pin.finish());
     assert_eq!(got, OUTPUT_PIN, "AC-5 output pin");
 }

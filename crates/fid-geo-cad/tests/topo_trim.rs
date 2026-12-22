@@ -10,7 +10,7 @@ mod common;
 use core::cmp::Ordering;
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
-use common::{build, load, J};
+use common::{build, builder, load, J};
 use fid_geo_cad::topo::trim::exact::{orient, Shifted};
 use fid_geo_cad::{
     classify_uv, derive_pcurves, Body, BodyBuilder, Curve2, EntityIx, FaceIx, FailReason, Label, Sense, SurfaceDef,
@@ -223,10 +223,36 @@ fn undecidable_faces_never_guess() {
         classify_uv(&miss, 1.0, 0.0, 1e-7),
         Err(TrimError::Undecidable(Undecidable::PcurveFailed { .. }))
     ));
-    let torus = fixture_index("torus_tubes", "f-torus");
+    // Two circles that wind the same way bound nothing.
+    let mut script = load("torus_tubes.json");
+    if let J::Obj(m) = &mut script {
+        if let Some(J::Arr(cs)) = m.get_mut("coedges") {
+            if let Some(J::Obj(c)) = cs.get_mut(1) {
+                c.insert("sense".into(), J::Str("same".into()));
+            }
+        }
+    }
+    let same_way = builder(&script).build().unwrap();
+    let torus = index(&same_way, face(&same_way, "f-torus"));
     match classify_uv(&torus, 1.0, 0.01, 1e-7) {
         Err(TrimError::Undecidable(Undecidable::Winding { periods: p, .. })) => assert_eq!(p, [0, 1]),
         other => panic!("torus_tubes: {other:?}"),
+    }
+}
+
+/// Two tube circles, the one at u = pi/6 along +v: its left is -u, so the face is what the
+/// circles leave outside [pi/6, 5 pi/6].
+#[test]
+fn a_tube_between_two_circles() {
+    let ix = fixture_index("torus_tubes", "f-torus");
+    for i in 0..60 {
+        for j in 0..7 {
+            let (u, v) = ((f64::from(i) + 0.5) * TAU / 60.0, f64::from(j) * 0.9 - 2.0);
+            let want = if u > PI / 6.0 && u < 5.0 * PI / 6.0 { TrimClass::Outside } else { TrimClass::Inside };
+            for turns in [-3.0, 0.0, 5.0] {
+                assert_eq!(classify_uv(&ix, u + turns * TAU, v - turns * TAU, 1e-7), Ok(want), "{u} {v} {turns}");
+            }
+        }
     }
 }
 

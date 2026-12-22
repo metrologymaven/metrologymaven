@@ -90,9 +90,10 @@
 //!   3-D curve is unchecked (`NoEdgeCurve`).
 //! - **PcurveFailed**, passed through from [`derive_pcurves`] at `tol_m`: the coedge, the
 //!   [`FailReason`] and the best deviation measured (infinite when none was).
-//! - **SeamWinding**, passed through from [`derive_pcurves`] for a loop on a surface periodic
-//!   in both directions (a torus or a doubly periodic NURBS), where TRIM cannot use a winding
-//!   loop, and for a loop that winds more than one period in either direction. On a surface
+//! - **SeamWinding**, passed through from [`derive_pcurves`] for a winding loop on a surface
+//!   periodic in both directions (a torus or a doubly periodic NURBS) when the windings of the
+//!   face's loops do not add up to zero, so that they bound nothing, and for a loop that winds
+//!   more than one period in either direction. On a surface
 //!   periodic in one direction a loop winding once is a valid band or cap
 //!   (GEO.CAD.TOPO.PCURVE REQ-004) and is not a defect.
 //!
@@ -188,7 +189,7 @@ pub enum Defect {
     PcurveMismatch { coedge: TopologyId, deviation_m: f64 },
     /// GEO.CAD.TOPO.PCURVE REQ-003: no trimming curve for the coedge.
     PcurveFailed { coedge: TopologyId, reason: FailReason, best_deviation_m: f64 },
-    /// GEO.CAD.TOPO.PCURVE REQ-004 on a doubly periodic surface.
+    /// GEO.CAD.TOPO.PCURVE REQ-004: a winding loop that cannot bound its face (module docs).
     SeamWinding { r#loop: TopologyId, periods: [i64; 2] },
 }
 
@@ -958,7 +959,16 @@ fn pcurve_reports(body: &Body, pcurves: &Pcurves, acc: &mut Acc) {
         let Some(face) = body.r#loop(*r#loop).map(|l| l.face()) else { continue };
         let doubly = pcurves.charts.get(face.index()).is_some_and(|c| c.period_u.is_some() && c.period_v.is_some());
         let more_than_once = periods.iter().any(|p| p.unsigned_abs() > 1);
-        if doubly || more_than_once {
+        // The other loops of the face have a report of their own when they wind.
+        let mut total = [0i64; 2];
+        for x in &pcurves.windings {
+            if let PcurveError::SeamWinding { r#loop: l, periods } = x {
+                if body.r#loop(*l).map(|l| l.face()) == Some(face) {
+                    total = [total[0] + periods[0], total[1] + periods[1]];
+                }
+            }
+        }
+        if (doubly && total != [0, 0]) || more_than_once {
             if let Some(id) = loop_id(body, *r#loop) {
                 acc.defect(Defect::SeamWinding { r#loop: id, periods: *periods });
             }

@@ -65,7 +65,6 @@ fn read_back(part: &Part, o: &crate::parts::Ours) -> Res<(Brep, Vec<FaceId>)> {
 }
 
 pub fn signed_distance(r: &mut Report, part: &Part) -> Res<()> {
-    let tag = part.tag();
     let o = part.body()?;
     let t = target(&o.body)?;
     let own = part.springrep()?;
@@ -110,8 +109,7 @@ pub fn signed_distance(r: &mut Report, part: &Part) -> Res<()> {
         match project(&t, p, None) {
             Ok(Some(h)) => {
                 // Our trim tolerance is 1e-8 m; nearer than that to the skin is a finding of its own.
-                let near = x.abs() < 1e-5 && tag.is_empty();
-                let tag = if near { " within 1e-5 mm of it" } else { tag };
+                let tag = if x.abs() < 1e-5 { " within 1e-5 mm of it" } else { "" };
                 let id = format!("3 body: distance to the boundary{tag}");
                 r.diff(&id, Who::Ours, h.distance * 1e3 - x.abs(), T_FACE, "mm", here);
                 let sign = match h.sign {
@@ -135,9 +133,9 @@ pub fn signed_distance(r: &mut Report, part: &Part) -> Res<()> {
             }
             other => {
                 let tag = match part.shape {
-                    Shape::Round(..) if x.abs() < 1e-5 && tag.is_empty() => " beside a sphere's pole [O8]",
+                    Shape::Round(..) if x.abs() < 1e-5 => " beside a sphere's pole [O8]",
                     Shape::Dome(..) => " beside a trimmed B-spline [O9]",
-                    _ => tag,
+                    _ => "",
                 };
                 let id = format!("3 body: distance to the boundary{tag}");
                 r.refused(&id, Who::Ours, T_FACE, "mm", || format!("{} {:?}", here(), other.as_ref().err()));
@@ -163,7 +161,6 @@ pub fn signed_distance(r: &mut Report, part: &Part) -> Res<()> {
 /// Seeded rays: every springrep crossing on the exact boundary, an even number of them, and the
 /// nearest one where our directional projection puts it.
 pub fn rays(r: &mut Report, part: &Part) -> Res<()> {
-    let tag = part.tag();
     let o = part.body()?;
     let t = target(&o.body)?;
     let own = part.springrep()?;
@@ -189,25 +186,16 @@ pub fn rays(r: &mut Report, part: &Part) -> Res<()> {
         match project(&t, p, Some(d)) {
             Ok(Some(h)) => {
                 let on = part.sdf(part.at.local_dd(mm(h.foot)).map(|x| x.hi));
-                r.diff(&format!("3 rays: crossings on the exact boundary{tag}"), Who::Ours, on, T_FACE, "mm", here);
+                r.diff("3 rays: crossings on the exact boundary", Who::Ours, on, T_FACE, "mm", here);
                 // A slanting crossing moves along the ray by the offset over the sine of incidence;
                 // 1e-2 is shallower than any of these seeded rays meets.
-                r.diff(
-                    &format!("3 rays: nearest crossing{tag}"),
-                    Who::Between,
-                    h.distance * 1e3 - first,
-                    T_FACE * 1e2,
-                    "mm",
-                    here,
-                );
+                r.diff("3 rays: nearest crossing", Who::Between, h.distance * 1e3 - first, T_FACE * 1e2, "mm", here);
             }
-            Ok(None) => r.yes(&format!("3 rays: both hit or both miss{tag}"), Who::Between, hits.is_empty(), here),
+            Ok(None) => r.yes("3 rays: both hit or both miss", Who::Between, hits.is_empty(), here),
             Err(e) if e == "along_unsupported" => refused += 1,
-            Err(e) => {
-                r.refused(&format!("3 rays: our projection along a direction answers{tag}"), Who::Ours, 0.0, "", || {
-                    format!("{} {e}", here())
-                })
-            }
+            Err(e) => r.refused("3 rays: our projection along a direction answers", Who::Ours, 0.0, "", || {
+                format!("{} {e}", here())
+            }),
         }
     }
     if refused > 0 {
@@ -459,8 +447,8 @@ pub fn grazing(r: &mut Report) -> Res<()> {
                                 h.map(|h| h.distance * 1e3)
                             }
                             Err(x) => {
-                                let id = format!("3 rays: our projection along a direction answers{}", part.tag());
-                                r.refused(&id, Who::Ours, 0.0, "", || format!("{}: {x}", here()));
+                                let id = "3 rays: our projection along a direction answers";
+                                r.refused(id, Who::Ours, 0.0, "", || format!("{}: {x}", here()));
                                 None
                             }
                         };
@@ -592,7 +580,7 @@ pub fn tessellation(r: &mut Report, part: &Part) -> Res<()> {
     }
     let tag = match part.shape {
         Shape::Cone(_, 0.0, _) => " of a pointed cone [O10]",
-        _ => part.tag(),
+        _ => "",
     };
     if missing.is_empty() {
         r.yes(&format!("4 our mesher meshes every face{tag}"), Who::Ours, true, || label.clone());

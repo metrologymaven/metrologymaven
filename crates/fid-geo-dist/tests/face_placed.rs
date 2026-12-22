@@ -303,6 +303,12 @@ fn a_ball_end_with_its_own_axis() {
     assert!(out.is_empty(), "{} faults, first {}", out.len(), out[0]);
 }
 
+/// A torus, whose one face has two seams and no other edge.
+#[test]
+fn a_whole_torus() {
+    check(Shape::Torus(30.0, 7.0));
+}
+
 /// Whole balls: with a seam that is no meridian of the surface, and without any edge.
 #[test]
 fn whole_balls() {

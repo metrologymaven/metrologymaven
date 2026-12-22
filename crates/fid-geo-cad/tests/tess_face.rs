@@ -110,6 +110,15 @@ fn analytic_check(surface: &J, sense: &str, p: [f64; 3]) -> (f64, [f64; 3]) {
             let n = unit(d);
             ((norm(d) - surface.get("radius").f()).abs(), [s * n[0], s * n[1], s * n[2]])
         }
+        "torus" => {
+            // From the nearest point of the centre circle.
+            let h = dot(d, z);
+            let radial = unit(sub(d, [h * z[0], h * z[1], h * z[2]]));
+            let big = surface.get("major_radius").f();
+            let t = sub(d, [big * radial[0], big * radial[1], big * radial[2]]);
+            let n = unit(t);
+            ((norm(t) - surface.get("minor_radius").f()).abs(), [s * n[0], s * n[1], s * n[2]])
+        }
         t => panic!("no closed form for {t}"),
     }
 }
@@ -156,9 +165,7 @@ fn boundary_edges(m: &FaceMesh) -> BTreeMap<(u64, u64), usize> {
 
 /// AC-1: every face the spec rules let be meshed is meshed at t = 1e-5 m: interior vertices
 /// within 1e-9 m of the closed-form surface, every TESS.EDGE segment an edge of exactly one
-/// triangle (per chart side), every centroid Inside, every normal outward. The torus fails
-/// closed (GEO.CAD.TOPO.TRIM cannot decide a seamed doubly periodic face): the AC-1 gap the
-/// leaf records under Open questions.
+/// triangle (per chart side), every centroid Inside, every normal outward.
 #[test]
 fn ac1_analytic_set() {
     let e = expected();
@@ -694,9 +701,9 @@ fn reason_codes_and_display() {
         assert_eq!(r.code(), code);
         assert!(!r.to_string().is_empty());
     }
-    let r = analytic("torus");
-    let err = mesh(&r, "f-torus", &params()).unwrap_err();
-    assert!(err.to_string().contains("f-torus"), "{err}");
+    let r = analytic("plate_offset");
+    let err = mesh(&r, "f-plate", &params()).unwrap_err();
+    assert!(err.to_string().contains("f-plate"), "{err}");
 }
 
 /// The GEO.CAD.TOPO fixtures beyond the analytic set: a seam-crossing window on a cylinder
