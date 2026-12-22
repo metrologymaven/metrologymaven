@@ -70,13 +70,82 @@ enum Quantity {
 /// `result` with its lengths and angles in `units`, by the result schema of the command, if there is
 /// one. What has no known quantity is unchanged.
 pub fn readable(result: &CValue, schema: Option<&CValue>, units: Units) -> CValue {
-    let walk = Walk { root: schema, units };
+    let walk = Walk { root: schema, units, people: false, whole: false };
     walk.value(result, &walk.expand(schema.into_iter().collect(), result), None, 1.0, 0)
 }
+
+/// [`readable`] for a person at a terminal: a number that is none of the three, by its schema or by the unit
+/// beside it, becomes a text or a whole number, so that what is left as a number is one about which nothing is
+/// known. A length whose frame has no known scale says so. Without `units`, in SI with every digit.
+pub fn for_people(result: &CValue, schema: Option<&CValue>, units: Option<Units>) -> CValue {
+    let si = Units { length: Unit::M, angle: Unit::Rad };
+    let walk = Walk { root: schema, units: units.unwrap_or(si), people: true, whole: units.is_none() };
+    walk.value(result, &walk.expand(schema.into_iter().collect(), result), None, 1.0, 0)
+}
+
+/// The command that shows a stored value, whose result schema also describes the values in the events of a dry
+/// run.
+pub(crate) const SHOWS: &str = "project.show_value@1";
+
+/// The result schema of a dry run: the events, each with a value as `shows` describes it.
+pub(crate) fn of_events(shows: Option<&CValue>) -> Option<CValue> {
+    let CValue::Obj(root) = shows? else { return None };
+    let value = member(root.get("properties")?, "value")?;
+    let object = |key: &str, v: CValue| {
+        let properties = CValue::Obj(BTreeMap::from([(key.to_string(), v)]));
+        CValue::Obj(BTreeMap::from([("properties".to_string(), properties)]))
+    };
+    let events = CValue::Obj(BTreeMap::from([("items".to_string(), object("body", object("value", value.clone())))]));
+    let mut out = BTreeMap::new();
+    // Where the references of the value lead.
+    if let Some(defs) = root.get("$defs") {
+        out.insert("$defs".to_string(), defs.clone());
+    }
+    if let CValue::Obj(events) = object("events", events) {
+        out.extend(events);
+    }
+    Some(CValue::Obj(out))
+}
+
+/// The events of a dry run, where a value in another frame than that of the part says that its scale is not
+/// known: the event does not have it.
+pub(crate) fn scales(result: &CValue) -> CValue {
+    let world = |frame: &CValue| matches!(frame, CValue::Str(s) if s.bytes().all(|b| b == b'0' || b == b'-'));
+    let mut out = result.clone();
+    let CValue::Obj(o) = &mut out else { return out };
+    let Some(CValue::Arr(events)) = o.get_mut("events") else { return out };
+    for event in events {
+        let CValue::Obj(event) = event else { continue };
+        let Some(CValue::Obj(body)) = event.get_mut("body") else { continue };
+        let Some(CValue::Obj(value)) = body.get_mut("value") else { continue };
+        if value.get("frame").is_some_and(|frame| !world(frame)) {
+            value.entry("metres_per_unit".to_string()).or_insert(CValue::Null);
+        }
+    }
+    out
+}
+
+/// What to send for a typed text or number of a kind, with the unit that the schema declares.
+pub(crate) type Say<'a> = dyn Fn(&CValue, &str, Option<&str>) -> Result<CValue, String> + 'a;
+
+/// Checks the lengths, areas and angles in `value`, a parameter that was typed as JSON, by its schema: each
+/// has its unit, as a text or beside the value, unless it is zero. `say` gives what to send for a text, or why
+/// it cannot be read, and refuses a number.
+pub(crate) fn typed(value: &CValue, schema: &CValue, root: &CValue, say: &Say<'_>) -> Result<CValue, String> {
+    let si = Units { length: Unit::M, angle: Unit::Rad };
+    let walk = Walk { root: Some(root), units: si, people: false, whole: false };
+    walk.typed(value, &walk.expand(vec![schema], value), say, 0)
+}
+
+const NO_SCALE: &str = "in units of the frame, whose scale is not known";
 
 struct Walk<'s> {
     root: Option<&'s CValue>,
     units: Units,
+    /// See [`for_people`].
+    people: bool,
+    /// Every digit of a number, and not 15.
+    whole: bool,
 }
 
 fn member<'v>(v: &'v CValue, key: &str) -> Option<&'v CValue> {
@@ -150,7 +219,77 @@ fn fits(schema: &CValue, value: &CValue) -> bool {
         })
 }
 
+/// Whether the schemas say that a number is a count or a pure one.
+fn is_pure(schemas: &[&CValue]) -> bool {
+    schemas.iter().any(|s| {
+        let whole = |ty: &CValue| str_of(Some(ty)) == Some("integer");
+        let count = match member(s, "type") {
+            Some(CValue::Arr(types)) => {
+                types.iter().any(whole) && !types.iter().any(|t| str_of(Some(t)) == Some("number"))
+            }
+            Some(ty) => whole(ty),
+            None => false,
+        };
+        count || str_of(member(s, "x-quantity")).is_some_and(|q| !["length", "area", "angle"].contains(&q))
+    })
+}
+
+/// `v` as something that is no number any more, so that nobody asks for its unit.
+fn told(v: &CValue) -> CValue {
+    match v {
+        CValue::Num(x) | CValue::F64Bits(x) => fid_canon::format_number(*x).map_or_else(|_| v.clone(), CValue::Str),
+        CValue::Str(s) => match number(v).and_then(|x| fid_canon::format_number(x).ok()) {
+            Some(x) => CValue::Str(format!("{s} ({x})")),
+            None => v.clone(),
+        },
+        CValue::Arr(all) => CValue::Arr(all.iter().map(told).collect()),
+        CValue::Obj(o) => CValue::Obj(o.iter().map(|(k, v)| (k.clone(), told(v))).collect()),
+        _ => v.clone(),
+    }
+}
+
+/// Whether `o` is a rigid motion as this program writes it: the rotation `r`, three rows, and the translation
+/// `t`, which is in metres. A scale is `s`.
+fn is_motion(o: &BTreeMap<String, CValue>) -> bool {
+    let three = |v: Option<&CValue>| if let Some(CValue::Arr(all)) = v { all.len() == 3 } else { false };
+    let numbers = |v: &CValue| if let CValue::Arr(all) = v { all.iter().all(|x| number(x).is_some()) } else { false };
+    three(o.get("r"))
+        && three(o.get("t"))
+        && o.get("t").is_some_and(numbers)
+        && matches!(o.get("r"), Some(CValue::Arr(rows)) if rows.iter().all(numbers))
+}
+
 impl<'s> Walk<'s> {
+    fn typed(&self, v: &CValue, schemas: &[&'s CValue], say: &Say<'_>, depth: usize) -> Result<CValue, String> {
+        if depth > MAX_DEPTH {
+            return Ok(v.clone());
+        }
+        let kind = match self.quantity(schemas, None) {
+            Some(Quantity::Length) => Some("length"),
+            Some(Quantity::Area) => Some("area"),
+            Some(Quantity::Angle) => Some("angle"),
+            None => None,
+        };
+        let unit = schemas.iter().find_map(|s| str_of(member(s, "x-unit")));
+        let text = schemas.iter().any(|s| str_of(member(s, "type")) == Some("string"));
+        Ok(match (v, kind) {
+            (CValue::Num(_), Some(kind)) => say(v, kind, unit)?,
+            (CValue::Str(_), Some(kind)) if !text => say(v, kind, unit)?,
+            (CValue::Arr(all), _) => CValue::Arr(
+                all.iter()
+                    .enumerate()
+                    .map(|(i, x)| self.typed(x, &self.of_item(schemas, i, x), say, depth + 1))
+                    .collect::<Result<_, _>>()?,
+            ),
+            (CValue::Obj(o), None) => CValue::Obj(
+                o.iter()
+                    .map(|(k, x)| Ok((k.clone(), self.typed(x, &self.of_member(schemas, k, x), say, depth + 1)?)))
+                    .collect::<Result<_, String>>()?,
+            ),
+            _ => v.clone(),
+        })
+    }
+
     /// The plain schemas that `value` stands under: references followed, and of a choice the branches
     /// that it fits.
     fn expand(&self, mut open: Vec<&'s CValue>, value: &CValue) -> Vec<&'s CValue> {
@@ -228,13 +367,30 @@ impl<'s> Walk<'s> {
                 let one = |(x, s): &(&CValue, Vec<&'s CValue>)| Some((number(x)?, self.quantity_of(x, s, said)?));
                 // Numbers of one quantity are one text, `[0, 50, 0] mm`: a unit behind each is hard to read.
                 let all: Option<Vec<_>> = each.iter().map(one).collect();
-                if let Some(text) = all.and_then(|all| self.list(&all, metres)) {
-                    return CValue::Str(text);
+                if let Some(all) = all.filter(|all| !all.is_empty()) {
+                    if let Some(text) = self.list(&all, metres) {
+                        return CValue::Str(text);
+                    }
+                    // Lengths in a frame without a known scale.
+                    if self.people && all.iter().all(|(_, q)| *q != Quantity::Angle) && metres.is_nan() {
+                        let raw: Vec<String> =
+                            all.iter().filter_map(|(x, _)| fid_canon::format_number(*x).ok()).collect();
+                        return CValue::Str(format!("[{}] {NO_SCALE}", raw.join(", ")));
+                    }
                 }
                 CValue::Arr(each.iter().map(|(x, s)| self.value(x, s, said, metres, depth + 1)).collect())
             }
             CValue::Obj(o) if said.is_none() || number(v).is_none() => self.object(o, schemas, metres, depth),
-            _ => said.and_then(|q| self.text(number(v)?, q, metres)).map_or_else(|| v.clone(), CValue::Str),
+            _ => match said.and_then(|q| self.text(number(v)?, q, metres)) {
+                Some(text) => CValue::Str(text),
+                None if !self.people => v.clone(),
+                None => match (number(v), said) {
+                    (Some(x), Some(_)) if metres.is_nan() => fid_canon::format_number(x)
+                        .map_or_else(|_| v.clone(), |x| CValue::Str(format!("{x} {NO_SCALE}"))),
+                    (Some(_), None) if is_pure(schemas) => told(v),
+                    _ => v.clone(),
+                },
+            },
         }
     }
 
@@ -253,9 +409,19 @@ impl<'s> Walk<'s> {
         if let Some(pair) = self.pair(o, metres, depth) {
             return pair;
         }
+        let motion = is_motion(o);
         let mut out = BTreeMap::new();
         for (key, v) in o {
             let next = self.of_member(schemas, key, v);
+            if motion && ["r", "s", "t"].contains(&key.as_str()) {
+                let shown = match key.as_str() {
+                    "t" => self.value(v, &next, Some(Quantity::Length), 1.0, depth + 1),
+                    _ if self.people => told(v),
+                    _ => v.clone(),
+                };
+                out.insert(key.clone(), shown);
+                continue;
+            }
             // Metadata and marked texts are what somebody wrote, their names too.
             if key == "metadata" || next.iter().any(|s| member(s, "x-untrusted") == Some(&CValue::Bool(true))) {
                 out.insert(key.clone(), v.clone());
@@ -276,7 +442,16 @@ impl<'s> Walk<'s> {
                 if named.is_some() && shown != *v && !short.is_empty() && !o.contains_key(short) { short } else { key };
             out.insert(name.to_string(), shown);
         }
-        CValue::Obj(out)
+        // Beside the scale of a frame, a number without a unit is counted in units of that frame.
+        let scaled = |key: &str| {
+            let one = |v: &CValue| matches!(v, CValue::Str(s) if s == "1") || *v == CValue::Num(1.0);
+            o.get(key).is_some_and(|v| !one(v))
+        };
+        let out = CValue::Obj(out);
+        if self.people && ["metres_per_unit", "to_metres_per_unit"].into_iter().any(scaled) {
+            return told(&out);
+        }
+        out
     }
 
     /// An object with the SI unit code of the decisions: its numbers with their unit, and without the code.
@@ -387,6 +562,15 @@ impl<'s> Walk<'s> {
 
     fn digits_to(&self, x: f64, q: Quantity, metres: f64, precision: Precision) -> Option<String> {
         let length = self.units.length;
+        if self.whole {
+            let x = match q {
+                Quantity::Length if !metres.is_nan() => x * metres,
+                Quantity::Area if !metres.is_nan() => x * metres * metres,
+                Quantity::Angle => x,
+                _ => return None,
+            };
+            return fid_canon::format_number(x).ok();
+        }
         let (formatter, unit, x) = match q {
             Quantity::Length | Quantity::Area if metres.is_nan() => return None,
             Quantity::Length if metres != 1.0 => (FormatterId::LENGTH_V1, length, x * metres),

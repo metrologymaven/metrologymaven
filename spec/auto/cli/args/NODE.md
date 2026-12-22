@@ -53,6 +53,7 @@ Turns command-line tokens into the typed parameter object the bus expects, using
 - **REQ-AUTO.CLI.ARGS-009** The parser shall take the unit of a number neither from SI nor from a setting of the user.
 - **REQ-AUTO.CLI.ARGS-010** Where a parameter takes a length, an area or an angle as a text or with its unit in another parameter, the parser shall apply REQ-002, REQ-008 and REQ-009 to it as well.
 - **REQ-AUTO.CLI.ARGS-011** The parser shall take a list of numbers as one text with commas between the values, such as `--at 30mm,20mm,20mm`, and as the flag once for each value, with the unit rules for each value; if it cannot read a value, then it shall say how a list is written.
+- **REQ-AUTO.CLI.ARGS-012** A length, an area or an angle in JSON that is typed as a flag shall have its unit, as a text such as `"1mm"` or beside the value, unless it is zero; where the command has no place for it, the parser shall refuse the parameter and name `--params`. In a file, for `--params` or for a parameter, such numbers are in the units of the schema.
 
 ## Acceptance criteria
 
@@ -65,6 +66,7 @@ Turns command-line tokens into the typed parameter object the bus expects, using
 - **AC-7** Given a parameter of kind `dimensionless` and the text `0.50`, then the bus receives value `"0.50"` and unit `"1"`.
 - **AC-8** Given each parameter for a length, an area or an angle of every command of the program, then `0.1` alone is refused with what to type, and `0` alone is not refused for its unit; and each other parameter whose name means such a quantity is on the list of those written as a text, or on a list with the reason why it is none.
 - **AC-9** Given each parameter of the program that is a list of numbers, then the form with commas gives the same parameters as the flag once for each value, and a value without its unit is refused in both.
+- **AC-10** (error path) Given `--pairs` with a point at 1, then the refusal says `"1mm"` or `"1in"` and that a file has metres; with `"1mm"` the bus receives the value 1 and the unit mm; `--point 0,0,5` of a clip is refused, and `0,0,5mm` is not.
 
 ## Design
 

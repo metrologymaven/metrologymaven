@@ -86,7 +86,7 @@ pub(crate) fn unit_note(major: &CliMajor) -> &'static str {
     if major.command_id.as_str() == "align.set_matrix@1" {
         "\nA translation needs --length-unit, such as mm or in, unless it is zero.\n"
     } else if typed || crate::written::takes(major.command_id.as_str()) {
-        "\nA length, area or angle needs its unit, such as 0.1mm or 0.1in, 0.1m2, 0.1deg or 0.1rad; only 0\nmay stand alone. In JSON, as in --params, it is a number in SI: m, m2 or rad.\n"
+        "\nA length, area or angle needs its unit, such as 0.1mm or 0.1in, 0.1m2, 0.1deg or 0.1rad; only 0\nmay stand alone, also in JSON that you type. In a file, as for --params, it is in SI: m, m2 or rad.\n"
     } else {
         ""
     }

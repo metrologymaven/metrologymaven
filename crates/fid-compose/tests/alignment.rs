@@ -603,6 +603,18 @@ fn features_are_fitted_to_their_nominals() {
     std::fs::remove_dir_all(base).unwrap();
 }
 
+/// `point` as a person types it: each coordinate has its unit.
+fn as_typed(point: &V) -> String {
+    let with_unit = |v: &V| match v {
+        V::Arr(all) => V::Arr(all.iter().map(|x| s(&format!("{}m", num(x)))).collect()),
+        other => other.clone(),
+    };
+    let V::Obj(o) = point else { panic!("{point:?}") };
+    let lengths = |k: &str| ["measured", "nominal", "reference"].contains(&k);
+    let all = o.iter().map(|(k, v)| (k.clone(), if lengths(k) { with_unit(v) } else { v.clone() })).collect();
+    String::from_utf8(fid_canon::to_canonical_bytes(&V::Obj(all)).unwrap()).unwrap()
+}
+
 /// ALN.RPS.LOCK AC-1 to AC-3 as typed, on the panel whose pose `make_body_rps6.py` planted.
 #[test]
 fn reference_points_with_locks_from_the_command_line() {
@@ -614,7 +626,7 @@ fn reference_points_with_locks_from_the_command_line() {
     let argv = |points: &[V], mode: &str| -> Vec<String> {
         let mut argv = vec!["align".to_string(), "run-rps".into(), "--mode".into(), mode.into()];
         for p in points {
-            argv.extend(["--points".into(), String::from_utf8(fid_canon::to_canonical_bytes(p).unwrap()).unwrap()]);
+            argv.extend(["--points".into(), as_typed(p)]);
         }
         argv
     };
@@ -736,7 +748,7 @@ fn point_pairs_with_a_scale_from_the_command_line() {
     let pairs: Vec<String> = sides
         .map(|(m, r)| {
             let pair = obj(&[("measured", m.clone()), ("reference", r.clone())]);
-            String::from_utf8(fid_canon::to_canonical_bytes(&pair).unwrap()).unwrap()
+            as_typed(&pair)
         })
         .collect();
     let mut argv = vec!["align", "run-point-pairs", "--scale"];

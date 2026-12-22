@@ -253,7 +253,7 @@ fn sent(value: &str, unit: &str) -> CValue {
     ]))
 }
 
-fn quantity_value(raw: &str, kind: &str, declared_unit: Option<&str>) -> Result<CValue, String> {
+pub(crate) fn quantity_value(raw: &str, kind: &str, declared_unit: Option<&str>) -> Result<CValue, String> {
     let accepted = || match (UNITS.iter().find(|(k, _)| *k == kind), declared_unit) {
         (Some((_, units)), _) => format!("accepted units: {}", units.join(", ")),
         (None, Some(unit)) => format!("declared unit: {unit}"),

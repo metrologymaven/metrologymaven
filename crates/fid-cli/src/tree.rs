@@ -314,6 +314,8 @@ pub struct CliTree {
     pub results: Arc<BTreeMap<String, CValue>>,
     /// The parameters that mean an entity, from the same manifest ([`crate::names`]).
     pub refs: Arc<crate::names::Refs>,
+    /// The parameter schemas likewise, for what is typed as JSON ([`crate::written`]).
+    pub params: Arc<BTreeMap<String, CValue>>,
     /// The units of the readable text, those of the user (`I18N.UNITS.PREF`).
     pub units: Units,
     /// The columns of the terminal that the answer goes to; `None` for a pipe or a file ([`crate::show`]).
@@ -334,28 +336,27 @@ impl CliTree {
         CliTree { units, ..self }
     }
 
-    /// The tree with the result schemas of the manifest it was made from.
+    /// The tree with the schemas of the manifest it was made from.
     pub fn with_result_schemas(self, manifest: &[u8]) -> Result<CliTree, CliTreeError> {
         let bad = |m: &str| CliTreeError::Parse(format!("result schemas: {m}"));
         let manifest = fid_canon::parse(manifest).map_err(|e| bad(e.code()))?;
         let CValue::Obj(mut top) = manifest else { return Err(bad("the manifest is not an object")) };
         let Some(CValue::Arr(commands)) = top.remove("commands") else { return Err(bad("there are no commands")) };
-        let mut results = BTreeMap::new();
-        let mut refs = BTreeMap::new();
+        let (mut results, mut params, mut refs) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
         for command in commands {
             let CValue::Obj(mut c) = command else { return Err(bad("a command is not an object")) };
-            if let (Some(CValue::Str(id)), Some(CValue::Num(major)), Some(schema)) =
-                (c.get("id"), c.get("major"), c.get("params_schema"))
-            {
-                refs.insert(format!("{id}@{major}"), crate::names::refs_of(schema));
-            }
+            let taken = c.remove("params_schema");
             if let (Some(CValue::Str(id)), Some(CValue::Num(major)), Some(schema)) =
                 (c.remove("id"), c.remove("major"), c.remove("result_schema"))
             {
+                if let Some(taken) = taken {
+                    refs.insert(format!("{id}@{major}"), crate::names::refs_of(&taken));
+                    params.insert(format!("{id}@{major}"), taken);
+                }
                 results.insert(format!("{id}@{major}"), schema);
             }
         }
-        Ok(CliTree { results: Arc::new(results), refs: Arc::new(refs), ..self })
+        Ok(CliTree { results: Arc::new(results), params: Arc::new(params), refs: Arc::new(refs), ..self })
     }
 
     fn missing(&self, major: &CliMajor) -> bool {
@@ -429,7 +430,7 @@ impl CliTree {
         out.push_str("    fid --version\n");
         out.push_str("    fid --help [--json]\n\n");
         out.push_str(
-            "Without --json, lengths, areas and angles that a command declares are shown in mm, mm^2\nand deg, or as the settings units.length (mm, in) and units.angle (deg, rad) of the user\nsay, with 15 digits; a number without a unit is SI. --si shows all of them in SI, with\nevery digit of the stored number. --show-ids adds the IDs to tables. In a pipe, the result is one\nline of JSON.\n\nA length, area or angle that you type needs its unit, such as 0.1mm or 0.1in, whatever the\nsettings say; only 0 may stand alone. A number in JSON, as in --params, is in SI.\n\n",
+            "Without --json, lengths, areas and angles that a command declares are shown in mm, mm^2\nand deg, or as the settings units.length (mm, in) and units.angle (deg, rad) of the user\nsay, with 15 digits; a number without a unit is SI. --si shows all of them in SI, with\nevery digit of the stored number. --show-ids adds the IDs to tables. In a pipe, the result is one\nline of JSON.\n\nA length, area or angle that you type needs its unit, such as 0.1mm or 0.1in, whatever the\nsettings say; only 0 may stand alone, also in JSON that you type. In a file, as\nfor --params, a number is in SI.\n\n",
         );
         out.push_str("DOMAINS:\n");
         for (domain, cmds) in &self.domains {
@@ -621,6 +622,7 @@ pub fn build(p: &Projection) -> Result<(CliTree, Vec<CommandId>), CliTreeError> 
         domains,
         results: Arc::default(),
         refs: Arc::default(),
+        params: Arc::default(),
         units: Units::default(),
         terminal: None,
         not_available: BTreeSet::new(),
@@ -662,6 +664,7 @@ pub fn parse_tree(bytes: &[u8]) -> Result<CliTree, CliTreeError> {
         domains,
         results: Arc::default(),
         refs: Arc::default(),
+        params: Arc::default(),
         units: Units::default(),
         terminal: None,
         not_available: BTreeSet::new(),

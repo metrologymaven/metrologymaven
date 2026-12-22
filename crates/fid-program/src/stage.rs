@@ -23,7 +23,7 @@ pub const STAGE_COMMANDS: [&str; 4] =
     ["project.add_stage", "project.remove_stage", "project.reorder_stages", "project.set_active_stage"];
 
 /// Commands that have no form that keeps to the active stage.
-const NEVER: [&str; 84] = [
+const NEVER: [&str; 85] = [
     "accept.evaluate_gate",
     "accept.show_study",
     "agent.attach_brief",
@@ -45,6 +45,7 @@ const NEVER: [&str; 84] = [
     "doctor.run_check",
     "doctor.show_report",
     "geo.create_selection",
+    "geo.reevaluate_selection",
     "geo.resolve_selection",
     "geo.set_transform",
     "job.cancel_job",
@@ -135,7 +136,7 @@ pub const CONDITIONAL: [&str; 18] = [
 /// Commands that work in the active stage, or only on what their arguments name: somebody has read the
 /// handler of each. A command in none of these lists is refused ([`is_known`]), so whoever wires one
 /// says first where it belongs.
-pub const ALLOWED: [&str; 173] = [
+pub const ALLOWED: [&str; 172] = [
     "accept.check_fixes@1",
     "accept.import_timing@1",
     "align.compare_alignments@1",
@@ -245,7 +246,6 @@ pub const ALLOWED: [&str; 173] = [
     "geo.query_box@1",
     "geo.query_knn@1",
     "geo.query_radius@1",
-    "geo.reevaluate_selection@1",
     "geo.rename_group@1",
     "geo.rename_layer@1",
     "geo.resolve_transform@1",
