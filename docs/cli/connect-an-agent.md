@@ -43,6 +43,18 @@ If nothing is missing, it prints `fid mcp: headless mode (flag)` and waits for a
 
 ## What the agent may do
 
-- It reads the project and changes it on a branch of its own, `agent/<name>/<n>`. Your branch `main` stays as it is until you adopt a change.
+- It reads the project and changes it on a branch of its own, `agent/<name>/<n>`. Your branch `main` stays as it is.
 - Releases, sending data out and commands to devices are never run for it. It can only file a request that you decide.
 - While the client has the project open, no other program can write to it. If you have it open for writing already, the agent can only read.
+
+## What you can do with its work
+
+To adopt a change into `main`, a person has to confirm it. **This version cannot take that confirmation yet**, so `fid journal promote-branch` refuses. Until then you can look at the work and repeat what you want to keep. Close the client first if a command says that the project is in use.
+
+```sh
+export FID_PROJECT=root:work/housing
+fid view list-proposals
+fid view show-proposal --id <id>
+```
+
+`show-proposal` lists the commands of the agent with their parameters. Run those that you want in `main` yourself; what you do on the command line goes to `main`. The IDs of new elements will be other ones. The branch of the agent stays as it is.

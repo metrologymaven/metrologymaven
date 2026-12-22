@@ -379,6 +379,8 @@ fn a_person_who_connects_an_agent_is_told_the_next_step() {
     told(&["--project", "root:work/part"], 4, &["root:work/part is no project", CREATE]);
     std::fs::create_dir(work.join("notes")).unwrap();
     told(&["--project", "root:work/notes"], 4, &["root:work/notes is no project", CREATE]);
+    pc.approve(&[("work", "export", &work), ("usb", "export", &pc.base.join("unplugged"))]);
+    told(&["--project", "root:usb/part"], 4, &["root_missing", "approved as root:usb is not there", "drive"]);
     told(&["--project", "root:work"], 2, &["root:<root id>/<project>"]);
 
     // Without a project the client is told at once, and again when it tries.
@@ -395,6 +397,15 @@ fn a_person_who_connects_an_agent_is_told_the_next_step() {
     assert!(answers[3].contains("no project open; a person names one with `--project"), "{out}");
     let modern = r#"{"id":1,"jsonrpc":"2.0","method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#;
     assert!(pc.mcp(&["--headless"], &[modern]).1.contains("No project is open"));
+
+    // Adopting what an agent did needs a person, and the command line says so.
+    pc.done(None, &["project", "create-project", "--target", "root:work/adopt", "--label", "A"]);
+    let none = format!("sha256:{}", "0".repeat(64));
+    let promote = ["journal", "promote-branch", "--source", "agent/x/1", "--target", "main", "--source-head", &none];
+    let promote = [&promote[..], &["--target-head", &none, "--diff", &none]].concat();
+    let (code, message) = pc.refused(Some("root:work/adopt"), &promote);
+    assert!(code == ErrorCode::PolicyRefused && message.contains("confirmation of a person"), "{message}");
+    assert!(message.contains(GUIDE), "{message}");
 
     // As the guide says it, it works, and nothing is said of a missing project.
     pc.done(None, &["project", "create-project", "--target", "root:work/part", "--label", "Part"]);
