@@ -1386,6 +1386,7 @@ dependencies = [
  "fid-bus-api",
  "fid-canon",
  "fid-ctrl",
+ "fid-num",
  "fid-registry-build",
  "fid-surface",
  "fid-types",

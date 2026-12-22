@@ -183,6 +183,20 @@ pub fn register(set: &mut HandlerSet, namespace: Uuid, source: &SharedSource) ->
     value::register(set, namespace)
 }
 
+/// [`register`], where `project.show_value@1` says what the composition knows beside a value.
+pub fn register_with(
+    set: &mut HandlerSet,
+    namespace: Uuid,
+    source: &SharedSource,
+    beside: Arc<dyn value::Beside>,
+) -> Result<(), BusError> {
+    register_containers(set, namespace, source)?;
+    stage::register(set, namespace, source)?;
+    tree_cmds::register(set, namespace, source)?;
+    query::register(set, namespace)?;
+    value::register_with(set, namespace, Some(beside))
+}
+
 /// Registers the four container create handlers only, each with its definition from
 /// [`container_defs`].
 pub fn register_containers(set: &mut HandlerSet, namespace: Uuid, source: &SharedSource) -> Result<(), BusError> {

@@ -1,0 +1,131 @@
+//! REQ-AUTO.CLI.OUT-005 to -007: lengths and angles of the readable output.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use fid_canon::{parse, to_canonical_bytes, CValue};
+use fid_cli::units::{readable, Units};
+use fid_cli::Output;
+use fid_surface::Envelope;
+
+fn json(text: &str) -> CValue {
+    parse(text.as_bytes()).unwrap_or_else(|e| panic!("{text}: {e:?}"))
+}
+
+fn shown(result: &str, schema: Option<&str>) -> String {
+    let schema = schema.map(json);
+    let out = readable(&json(result), schema.as_ref(), Units::default());
+    String::from_utf8(to_canonical_bytes(&out).unwrap()).unwrap()
+}
+
+const LENGTH: &str = r#"{"type":"number","x-quantity":"length","x-unit":"m"}"#;
+const ANGLE: &str = r#"{"type":"number","x-quantity":"angle","x-unit":"rad"}"#;
+const RATIO: &str = r#"{"type":"number","x-quantity":"dimensionless","x-unit":"1"}"#;
+
+#[test]
+fn a_number_is_shown_by_what_the_schema_says_it_is() {
+    let schema = format!(
+        r#"{{"type":"object","properties":{{"r":{LENGTH},"at":{{"type":"array","items":{LENGTH}}},"half":{ANGLE},"n":{{"type":"array","items":{RATIO}}},"count":{{"type":"integer"}}}}}}"#
+    );
+    assert_eq!(
+        shown(
+            r#"{"at":[0,0.05,-0.0000025],"count":3,"half":0.7853981633974483,"n":[0,0,1],"r":0.0127}"#,
+            Some(&schema)
+        ),
+        r#"{"at":"[0, 50, -0.0025] mm","count":3,"half":"45 deg","n":[0,0,1],"r":"12.7 mm"}"#
+    );
+    // Without the schema nothing is known, and a guess would be wrong for a count or a direction.
+    assert_eq!(shown(r#"{"n":[0,0,1],"r":0.0127}"#, None), r#"{"n":[0,0,1],"r":0.0127}"#);
+}
+
+#[test]
+fn a_reference_and_a_choice_are_followed() {
+    let schema = format!(
+        r##"{{"$defs":{{"len":{LENGTH},"self":{{"$ref":"#/$defs/self"}}}},"properties":{{
+            "a":{{"$ref":"#/$defs/len"}},"loop":{{"$ref":"#/$defs/self"}},"gone":{{"$ref":"#/$defs/none"}},
+            "b":{{"oneOf":[{LENGTH},{{"type":"null"}}]}},
+            "torn":{{"anyOf":[{LENGTH},{ANGLE}]}},
+            "v":{{"anyOf":[
+              {{"type":"object","required":["kind"],"properties":{{"kind":{{"const":"turn"}},"x":{ANGLE}}}}},
+              {{"type":"object","required":["kind"],"properties":{{"kind":{{"const":"way"}},"x":{LENGTH}}}}}]}}}}}}"##
+    );
+    let case = |result: &str, want: &str| assert_eq!(shown(result, Some(&schema)), want);
+    case(r#"{"a":0.001,"b":null,"gone":1,"loop":1}"#, r#"{"a":"1 mm","b":null,"gone":1,"loop":1}"#);
+    case(r#"{"v":{"kind":"way","x":1}}"#, r#"{"v":{"kind":"way","x":"1000 mm"}}"#);
+    case(r#"{"v":{"kind":"turn","x":0}}"#, r#"{"v":{"kind":"turn","x":"0 deg"}}"#);
+    // Two branches that disagree say nothing.
+    case(r#"{"torn":1}"#, r#"{"torn":1}"#);
+}
+
+#[test]
+fn a_result_without_a_schema_is_read_by_its_own_names() {
+    for (result, want) in [
+        (r#"{"rms":{"unit":"m","value":0.00002}}"#, r#"{"rms":"0.02 mm"}"#),
+        // A double by its bits: 0.001 and 0.5.
+        (r#"{"max_m":"0x3f50624dd2f1a9fc"}"#, r#"{"max":"1 mm"}"#),
+        (r#"{"rms":{"unit":"m","value":"0x3fe0000000000000"}}"#, r#"{"rms":"500 mm"}"#),
+        (r#"{"v":{"unit":"m","value":[0,1]}}"#, r#"{"v":"[0, 1000] mm"}"#),
+        (r#"{"distance_m":1,"turn_rad":0}"#, r#"{"distance":"1000 mm","turn":"0 deg"}"#),
+        // The short name is taken, so the long one stays.
+        (r#"{"a":1,"a_m":1}"#, r#"{"a":1,"a_m":"1000 mm"}"#),
+        // With a note beside it, and with a number of which nobody says what it is.
+        (r#"{"unit":"m","value":1,"why":"x"}"#, r#"{"value":"1000 mm","why":"x"}"#),
+        (r#"{"limit":2,"unit":"m","value":1}"#, r#"{"limit":2,"unit":"m","value":1}"#),
+        // What somebody wrote, and units that are no SI, stay as they are.
+        (r#"{"value":{"text":"0,0100","unit":"mm"}}"#, r#"{"value":{"text":"0,0100","unit":"mm"}}"#),
+        (r#"{"unit":"m","value":"12.70"}"#, r#"{"unit":"m","value":"12.70"}"#),
+        (r#"{"unit":"in","value":1}"#, r#"{"unit":"in","value":1}"#),
+        (r#"{"area_m2":1,"n":[],"none_m":null}"#, r#"{"area_m2":1,"n":[],"none_m":null}"#),
+    ] {
+        assert_eq!(shown(result, None), want, "{result}");
+    }
+    // A name from outside says nothing: here the keys of a map.
+    let map = r#"{"type":"object","additionalProperties":{"type":"number"}}"#;
+    assert_eq!(shown(r#"{"lot_m":7}"#, Some(map)), r#"{"lot_m":7}"#);
+}
+
+#[test]
+fn a_frame_with_a_scale_counts() {
+    let schema = format!(r#"{{"properties":{{"value":{{"properties":{{"p":{LENGTH},"t":{ANGLE}}}}}}}}}"#);
+    let result = |m: &str| format!(r#"{{{m}"value":{{"p":2,"t":0}}}}"#);
+    assert_eq!(
+        shown(&result(r#""metres_per_unit":"0.0254","#), Some(&schema)).split(r#""value":"#).nth(1).unwrap(),
+        r#"{"p":"50.8 mm","t":"0 deg"}}"#
+    );
+    assert_eq!(shown(&result(""), Some(&schema)), r#"{"value":{"p":"2000 mm","t":"0 deg"}}"#);
+}
+
+#[test]
+fn very_small_and_very_large_numbers_are_still_right() {
+    let one = |x: &str| shown(&format!(r#"{{"x_m":{x}}}"#), None);
+    for (x, want) in [
+        ("3.308722450212111e-24", "3.30872245021211e-21 mm"),
+        ("-1e-12", "-1e-9 mm"),
+        ("5e-324", "4.94065645841247e-321 mm"),
+        ("1.7976931348623157e308", "1.79769313486232e311 mm"),
+        ("1e-9", "0.000001 mm"),
+        ("0.1", "100 mm"),
+        ("-0", "0 mm"),
+        ("0.000012345678901234567", "0.0123456789012346 mm"),
+    ] {
+        assert_eq!(one(x), format!(r#"{{"x":"{want}"}}"#), "{x}");
+    }
+    // Bits that are no number.
+    assert_eq!(one(r#""0x7ff8000000000000""#), r#"{"x_m":"0x7ff8000000000000"}"#);
+}
+
+#[test]
+fn json_stays_si_and_the_readable_text_does_not() {
+    let mut env = Envelope::computed("demo.show_thing@1", json(r#"{"r":0.0127}"#));
+    let schema = json(&format!(r#"{{"properties":{{"r":{LENGTH}}}}}"#));
+    let print = |env: &Envelope, as_json: bool, units: bool| {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let sink = Output::new(as_json, &mut out, &mut err);
+        if units { sink.in_units(Units::default(), Some(&schema)) } else { sink }.finish(env);
+        String::from_utf8(out).unwrap()
+    };
+    assert!(print(&env, true, true).contains(r#""r":0.0127"#));
+    assert!(print(&env, false, true).contains(r#"result: {"r":"12.7 mm"}"#));
+    assert!(print(&env, false, false).contains(r#"result: {"r":0.0127}"#));
+    // A name that turns the text round shows that something was there.
+    env.result = Some(json("{\"name\":\"a\u{202e}b\u{2028}c\"}"));
+    assert!(print(&env, false, true).contains("a\u{fffd}b\u{fffd}c"));
+}

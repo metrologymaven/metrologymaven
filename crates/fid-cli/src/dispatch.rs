@@ -47,11 +47,22 @@ use crate::args::{read_json, Fault};
 use crate::exit::ExitCode;
 use crate::output::Output;
 use crate::tree::{nearest_match, resolve_args, CliCommand, CliMajor, CliParam, CliTree, ResolveOutcome};
+use crate::units::Units;
 
 /// Flags every major shares (REQ-003). A property whose flag would equal one has no flag and is
 /// given through `--params`.
-pub const RESERVED_FLAGS: [&str; 9] =
-    ["--json", "--dry-run", "--major", "--help", "--params", "--project", "--app", "--confirm-human", "--version"];
+pub const RESERVED_FLAGS: [&str; 10] = [
+    "--json",
+    "--dry-run",
+    "--major",
+    "--help",
+    "--params",
+    "--project",
+    "--app",
+    "--confirm-human",
+    "--version",
+    "--si",
+];
 
 /// Reserved flags that take a value.
 const VALUE_FLAGS: [&str; 2] = ["--params", "--project"];
@@ -105,7 +116,12 @@ fn filter_tree(tree: &CliTree, keep: impl Fn(&CliCommand, &CliMajor) -> bool) ->
             domains.insert(domain.clone(), kept);
         }
     }
-    CliTree { schema: tree.schema.clone(), manifest_digest: tree.manifest_digest, domains }
+    CliTree {
+        schema: tree.schema.clone(),
+        manifest_digest: tree.manifest_digest,
+        domains,
+        results: tree.results.clone(),
+    }
 }
 
 /// REQ-011: resolves `args` as against a tree without the majors absent for `kind`.
@@ -392,6 +408,8 @@ pub struct ReservedFlags {
     pub app: bool,
     pub confirm_human: bool,
     pub version: bool,
+    /// SI in the readable output ([`crate::units`]).
+    pub si: bool,
 }
 
 /// What the pre-send steps hand to the tracker (Design: `Invocation`).
@@ -505,6 +523,7 @@ fn map_flags(
                 "--app" => reserved.app = true,
                 "--confirm-human" => reserved.confirm_human = true,
                 "--version" => reserved.version = true,
+                "--si" => reserved.si = true,
                 // `--major` and `--help` were consumed by the tree's resolution.
                 _ => {}
             }
@@ -735,22 +754,23 @@ pub fn run<C: MonotonicClock, K: KeySource>(
     stderr: &mut dyn Write,
 ) -> ExitCode {
     let kind = target.principal_kind();
-    let (invocation, json, view) = match prepare(d.tree, kind, argv, d.args, d.gate) {
+    let (invocation, form, view) = match prepare(d.tree, kind, argv, d.args, d.gate) {
         Prepared::Render { outcome, tree } => return crate::render_outcome(&tree, d.version, outcome, stdout, stderr),
         Prepared::Refused { envelope, json } => return Output::new(json, stdout, stderr).finish(&envelope),
-        Prepared::Send { invocation, json, view, .. } => (invocation, json, view),
+        Prepared::Send { invocation, json, view, reserved } => (invocation, (json, reserved.si), view),
     };
-    deliver(target, invocation, &view, json, (d.version, d.timeout), argv, clock, keys, progress, stdout, stderr)
+    deliver(target, invocation, &view, form, (d.version, d.timeout), argv, clock, keys, progress, stdout, stderr)
 }
 
-/// The send and the answer of a prepared invocation over `target`, which is open. `of` is the
+/// The send and the answer of a prepared invocation over `target`, which is open. The answer is JSON,
+/// or readable text, if wanted in SI. `of` is the
 /// version of the program and the deadline.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn deliver<C: MonotonicClock, K: KeySource>(
     target: &mut dyn TargetTransport,
     invocation: Invocation,
     view: &CliTree,
-    json: bool,
+    (json, si): (bool, bool),
     of: (&str, Duration),
     argv: &[String],
     clock: C,
@@ -779,7 +799,8 @@ pub(crate) fn deliver<C: MonotonicClock, K: KeySource>(
         let (outcome, tree) = absent_refusal(view, &id, argv);
         return crate::render_outcome(&tree, version, outcome, stdout, stderr);
     }
-    Output::new(json, stdout, stderr).finish(&envelope)
+    let out = Output::new(json, stdout, stderr);
+    if si { out } else { out.in_units(Units::default(), view.results.get(id.as_str())) }.finish(&envelope)
 }
 
 /// REQ-001: exactly one invocation through the tracker; waits for its final envelope.

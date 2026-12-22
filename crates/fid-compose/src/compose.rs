@@ -892,8 +892,8 @@ type Values = BTreeMap<EntityId, (&'static str, Arc<CValue>)>;
 /// Adds the value that an event brings, if it brings one.
 fn add_value(values: &mut Values, kind: &str, body: &CValue) -> Result<(), BusError> {
     if crate::interop::IMPORTS.contains(&kind) {
-        for (id, value) in crate::interop::values(kind, body)? {
-            values.entry(id).or_insert_with(|| ("ImportedValue", Arc::new(value.clone())));
+        for (id, held, value) in crate::interop::values(kind, body)? {
+            values.entry(id).or_insert_with(|| (held, Arc::new(value.clone())));
         }
         return Ok(());
     }

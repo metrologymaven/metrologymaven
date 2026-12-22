@@ -5,7 +5,8 @@
 //! [`Output::finish`], which consumes the sink.
 
 use crate::exit::ExitCode;
-use fid_canon::to_canonical_bytes;
+use crate::units::{readable, Units};
+use fid_canon::{to_canonical_bytes, CValue};
 use fid_surface::{valid_command_id, Envelope, ErrorCode};
 use std::io::Write;
 
@@ -19,12 +20,21 @@ pub struct Output<'a> {
     json: bool,
     stdout: &'a mut dyn Write,
     stderr: &'a mut dyn Write,
+    /// How the readable text shows lengths and angles; `None` is SI.
+    units: Option<(Units, Option<CValue>)>,
 }
 
 impl<'a> Output<'a> {
     /// A sink rendering JSON (`json == true`) or human-readable text.
     pub fn new(json: bool, stdout: &'a mut dyn Write, stderr: &'a mut dyn Write) -> Self {
-        Output { json, stdout, stderr }
+        Output { json, stdout, stderr, units: None }
+    }
+
+    /// Shows the lengths and angles of the readable text in `units` (REQ-AUTO.CLI.OUT-005), by the
+    /// result schema of the command. JSON stays SI.
+    pub fn in_units(mut self, units: Units, schema: Option<&CValue>) -> Self {
+        self.units = Some((units, schema.cloned()));
+        self
     }
 
     /// Whether `--json` is in effect.
@@ -78,7 +88,7 @@ impl<'a> Output<'a> {
         } else {
             env
         };
-        let Output { json, stdout, stderr } = self;
+        let Output { json, stdout, stderr, units } = self;
         let bytes = match env.encode() {
             Ok(b) => b,
             Err(e) => return internal(json, stderr, &env.command_id, &format!("envelope could not be encoded: {e}")),
@@ -88,7 +98,13 @@ impl<'a> Output<'a> {
             b.push(b'\n');
             b
         } else {
-            render_human(env).into_bytes()
+            match (&units, &env.result) {
+                (Some((units, schema)), Some(result)) => {
+                    let result = readable(result, schema.as_ref(), *units);
+                    render_human(&Envelope { result: Some(result), ..env.clone() }).into_bytes()
+                }
+                _ => render_human(env).into_bytes(),
+            }
         };
         match stdout.write_all(&text).and_then(|()| stdout.flush()) {
             Ok(()) => ExitCode::from_envelope(env),
@@ -145,8 +161,15 @@ pub fn render_human(env: &Envelope) -> String {
     s
 }
 
-/// Replaces control characters (including newlines and escape sequences) so untrusted
-/// text cannot forge extra lines or drive the terminal.
+/// The characters that change the direction of text, and the separators of lines.
+const BIDI: [char; 14] = [
+    '\u{061c}', '\u{200e}', '\u{200f}', '\u{2028}', '\u{2029}', '\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}',
+    '\u{202e}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
+];
+
+/// Replaces control characters (including newlines and escape sequences) and those that change the
+/// direction of text, so that untrusted text cannot forge extra lines, drive the terminal or show
+/// something else than it says.
 fn sanitize(s: &str) -> String {
-    s.chars().map(|c| if c.is_control() { '\u{fffd}' } else { c }).collect()
+    s.chars().map(|c| if c.is_control() || BIDI.contains(&c) { '\u{fffd}' } else { c }).collect()
 }

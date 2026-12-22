@@ -187,7 +187,7 @@ pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
             ("counts", ty("object")),
             ("surface_kinds", ty("object")),
             ("curve_kinds", ty("object")),
-            ("aabb", ty("object")),
+            ("aabb", lengths(&[], &["max", "min"])),
             ("body_digest", ty("string")),
             ("ids", array_of(ty("string"))),
             ("page", ty("integer")),

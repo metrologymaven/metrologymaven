@@ -46,22 +46,25 @@ impl Computer {
         std::fs::write(self.base.join("etc/fiducial/settings.json"), text).unwrap();
     }
 
-    /// One `fid` process; `project` is what `FID_PROJECT` names.
-    pub fn fid(&self, project: Option<&str>, args: &[&str]) -> (i32, Envelope) {
-        let out = Command::new("unshare")
+    fn process(&self, project: Option<&str>, args: &[&str]) -> std::process::Output {
+        Command::new("unshare")
             .args(self.unshare)
             .args(["sh", "-c", r#"mount --bind "$0" /etc && exec "$@""#])
             .arg(self.base.join("etc"))
             .arg(env!("CARGO_BIN_EXE_fid"))
             .args(args)
-            .arg("--json")
             .env_remove("FID_PROJECT")
             .env_remove("XDG_CONFIG_HOME")
             .env("HOME", self.base.join("home"))
             .envs(project.map(|p| ("FID_PROJECT", p)))
             .stdin(Stdio::null())
             .output()
-            .unwrap();
+            .unwrap()
+    }
+
+    /// One `fid` process; `project` is what `FID_PROJECT` names.
+    pub fn fid(&self, project: Option<&str>, args: &[&str]) -> (i32, Envelope) {
+        let out = self.process(project, &[args, &["--json"]].concat());
         let text = String::from_utf8(out.stdout).unwrap();
         let envelope = Envelope::decode(text.trim_end().as_bytes())
             .unwrap_or_else(|e| panic!("{args:?}: {e:?}\n{text}\n{}", String::from_utf8_lossy(&out.stderr)));
@@ -101,6 +104,14 @@ impl Computer {
     /// The result of a command on that project.
     pub fn run(&self, args: &[&str]) -> CValue {
         self.done(Some("root:work/p"), args).1
+    }
+
+    /// What a person reads of a command on that project.
+    pub fn read(&self, args: &[&str]) -> String {
+        let out = self.process(Some("root:work/p"), args);
+        let (text, err) = (String::from_utf8(out.stdout).unwrap(), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "{args:?}: {text}{err}");
+        text
     }
 
     /// The refusal of a command on that project.

@@ -5,8 +5,12 @@
 //! whose ID is that digest. [`show_value`] follows the slot and gives the value as it is stored, with
 //! the state of the slot, so that a reader sees when it is outdated. A removed stage keeps its slots,
 //! so the stage has to be a live one, as for a command that writes.
+//!
+//! What stands beside a value and is no part of it, such as the file it was read from, belongs to
+//! crates this one does not know: the composition brings it as [`Beside`].
 
 use std::fmt;
+use std::sync::Arc;
 
 use fid_bus::error::{BusError, Detail, InternalReason, PreconditionReason, ValidationReason};
 use fid_bus::handler::{EntityId, Event, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams};
@@ -24,6 +28,18 @@ pub const SHOW_VALUE: &str = "project.show_value";
 
 /// What the kind of an entity starts with that is a value.
 pub const VALUE_KIND_PREFIX: &str = "value.";
+
+/// What the result says beside the value: members of the result by name, only those that the schema
+/// has (`metres_per_unit`, `source`).
+pub trait Beside: Send + Sync {
+    /// `element` is the element as the state view holds it. An error refuses the command.
+    fn of(
+        &self,
+        view: &dyn StateView,
+        element: &CValue,
+        value: &CValue,
+    ) -> Result<Vec<(&'static str, CValue)>, BusError>;
+}
 
 const LIFECYCLE_SINCE: &str = "2026-12-15";
 
@@ -48,6 +64,15 @@ fn unmet(m: &str) -> BusError {
 
 /// Evaluates `project.show_value@1` on a state view (REQ-CORE.PRJ.TREE.VALUE-001 to -004).
 pub fn show_value(view: &dyn StateView, call: &CValue, namespace: Uuid) -> Result<CValue, BusError> {
+    show_value_with(view, call, namespace, None)
+}
+
+fn show_value_with(
+    view: &dyn StateView,
+    call: &CValue,
+    namespace: Uuid,
+    beside: Option<&dyn Beside>,
+) -> Result<CValue, BusError> {
     let tree_error = |e: TreeError| to_bus_error(&e);
     let id = member(call, "id").cloned().unwrap_or(CValue::Null);
     let element = describe_element(&BusView(view), &obj([("id", id.clone())])).map_err(tree_error)?;
@@ -71,27 +96,44 @@ pub fn show_value(view: &dyn StateView, call: &CValue, namespace: Uuid) -> Resul
     let CValue::Str(digest) = get(slot, "digest") else {
         return Err(unmet(&format!("the element has no value in stage {stage}")));
     };
-    let Some(value) = view.entity(&EntityId::new(&digest)?).filter(|e| e.kind.starts_with(VALUE_KIND_PREFIX)) else {
-        return Err(unmet(&format!("the value {digest} is not held in the project state")));
+    let value = match view.entity(&EntityId::new(&digest)?) {
+        Some(value) if value.kind.starts_with(VALUE_KIND_PREFIX) => value,
+        Some(_) => {
+            let m = format!("the value {digest} is not a document, so it cannot be shown here; a mesh is such a value");
+            return Err(unmet(&m));
+        }
+        None => return Err(unmet(&format!("the value {digest} is not held in the project state"))),
     };
-    Ok(obj([
+    let more = match (beside, &id) {
+        (Some(beside), CValue::Str(id)) => match view.entity(&EntityId::new(id)?) {
+            Some(element) => beside.of(view, element.body, value.body)?,
+            None => Vec::new(),
+        },
+        _ => Vec::new(),
+    };
+    let mut shown = obj([
         ("digest", text(&digest)),
         ("id", id),
         ("stage", text(&stage)),
         ("state", get(slot, "state")),
         ("type", get(&element, "type")),
         ("value", value.body.clone()),
-    ]))
+    ]);
+    if let CValue::Obj(o) = &mut shown {
+        o.extend(more.into_iter().map(|(k, v)| (k.to_string(), v)));
+    }
+    Ok(shown)
 }
 
 /// The handler of `project.show_value@1`.
 pub struct ShowValue {
     namespace: Uuid,
+    beside: Option<Arc<dyn Beside>>,
 }
 
 impl fmt::Debug for ShowValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ShowValue").field("namespace", &self.namespace).finish()
+        f.debug_struct("ShowValue").field("namespace", &self.namespace).finish_non_exhaustive()
     }
 }
 
@@ -110,19 +152,134 @@ impl Handler for ShowValue {
         if ctx.cancel().is_cancelled() {
             return Err(HandlerError::Cancelled);
         }
-        Ok((Vec::new(), Some(show_value(view, params.value(), self.namespace)?)))
+        Ok((Vec::new(), Some(show_value_with(view, params.value(), self.namespace, self.beside.as_deref())?)))
     }
 }
 
 /// Registers the handler with its definition.
 pub fn register(set: &mut HandlerSet, namespace: Uuid) -> Result<(), BusError> {
+    register_with(set, namespace, None)
+}
+
+/// [`register`], with what the result says beside the value.
+pub fn register_with(set: &mut HandlerSet, namespace: Uuid, beside: Option<Arc<dyn Beside>>) -> Result<(), BusError> {
     let defs = command_defs().map_err(|e| {
         BusError::Internal(InternalReason::InvariantViolated, Detail::new(&format!("value definition: {e}")))
     })?;
     for def in defs {
-        set.register(def, Box::new(ShowValue { namespace }))?;
+        set.register(def, Box::new(ShowValue { namespace, beside: beside.clone() }))?;
     }
     Ok(())
+}
+
+/// The value as an object. The branches are the values that this program makes itself; they are there
+/// for the units of their numbers. The last one is any other value, such as an imported result.
+fn value_schema() -> CValue {
+    let of =
+        |kind: &str, unit: &str| obj([("type", text("number")), ("x-quantity", text(kind)), ("x-unit", text(unit))]);
+    let (length, angle) = (|| of("length", "m"), || of("angle", "rad"));
+    let list = |items: CValue| obj([("type", text("array")), ("items", items)]);
+    let some = |names: &[&str], schema: &dyn Fn() -> CValue| {
+        names.iter().map(|n| ((*n).to_string(), schema())).collect::<Vec<_>>()
+    };
+    let with = |members: Vec<(String, CValue)>| {
+        obj([("type", text("object")), ("properties", CValue::Obj(members.into_iter().collect()))])
+    };
+    let branch = |required: &[&str], members: Vec<(String, CValue)>| {
+        let required = required.iter().map(|s| text(s)).collect();
+        let CValue::Obj(mut o) = with(members) else { return CValue::Null };
+        o.insert("required".to_string(), CValue::Arr(required));
+        CValue::Obj(o)
+    };
+    let feature = [
+        some(&["a", "b", "length", "r", "width"], &length),
+        some(&["apex", "c", "p"], &|| list(length())),
+        some(&["half_angle"], &angle),
+    ];
+    let distances =
+        ["axial", "axis_distance", "distance", "radial", "signed_distance", "skew_distance", "tangency_margin"];
+    let measured =
+        [some(&distances, &length), some(&["angle", "angle_to_normal"], &angle), some(&["at"], &|| list(length()))];
+    let measured = || with(measured.concat());
+    let points =
+        vec![("kind".to_string(), obj([("const", text("point_set"))])), ("points".to_string(), list(list(length())))];
+    let made = vec![
+        ("diagnostics".to_string(), measured()),
+        ("feature".to_string(), with(feature.concat())),
+        ("residuals".to_string(), list(length())),
+        ("stats".to_string(), with(some(&["max", "mean", "min", "rms", "std_dev"], &length))),
+    ];
+    let related =
+        vec![("angle".to_string(), angle()), ("diagnostics".to_string(), measured()), ("length".to_string(), length())];
+    obj([
+        ("type", text("object")),
+        (
+            "description",
+            text(
+                "The value as it is stored. Its members depend on the type. Every number that is a length is in \
+                 metres, and every angle in radians; what a caller or a file wrote is a text with its unit.",
+            ),
+        ),
+        (
+            "anyOf",
+            CValue::Arr(vec![
+                branch(&["kind", "points"], points),
+                branch(&["algorithm", "feature"], made),
+                branch(&["algorithm", "target"], related),
+                obj([("type", text("object"))]),
+            ]),
+        ),
+    ])
+}
+
+/// Where an imported value came from.
+fn source_schema() -> CValue {
+    let described = |ty: &str, d: &str| obj([("type", text(ty)), ("description", text(d))]);
+    obj([
+        ("type", text("object")),
+        ("additionalProperties", CValue::Bool(false)),
+        ("required", CValue::Arr(["file", "format", "sha256"].map(text).to_vec())),
+        ("description", text("Only for an imported value: the file it was read from.")),
+        (
+            "properties",
+            obj([
+                (
+                    "file",
+                    obj([
+                        ("type", CValue::Arr(vec![text("object"), text("null")])),
+                        ("description", text("The name of the file, without its folder; untrusted text.")),
+                        ("additionalProperties", CValue::Bool(false)),
+                        ("required", CValue::Arr(vec![text("text"), text("untrusted")])),
+                        (
+                            "properties",
+                            obj([
+                                ("text", obj([("type", text("string")), ("x-untrusted", CValue::Bool(true))])),
+                                ("untrusted", obj([("const", CValue::Bool(true))])),
+                            ]),
+                        ),
+                    ]),
+                ),
+                ("format", described("string", "The format it was read as.")),
+                (
+                    "reading",
+                    described(
+                        "integer",
+                        "The how-manieth reading taken from the file, from 1. It is no row: rows that were left out, \
+                         and the header, are not counted.",
+                    ),
+                ),
+                ("row", described("integer", "The row in the file, from 1, with the header.")),
+                (
+                    "sha256",
+                    obj([
+                        ("type", text("string")),
+                        ("pattern", text(DIGEST_PATTERN)),
+                        ("description", text("The digest of the file.")),
+                    ]),
+                ),
+            ]),
+        ),
+    ])
 }
 
 /// The definition of `project.show_value@1`.
@@ -155,16 +312,22 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                 ]),
             ),
             ("id", id("Element ID.")),
+            (
+                "metres_per_unit",
+                obj([
+                    ("type", text("string")),
+                    ("pattern", text("^[0-9.e-]{1,32}$")),
+                    (
+                        "description",
+                        text("Only for a value in a frame with a scale: every length in `value` times this decimal is metres."),
+                    ),
+                ]),
+            ),
+            ("source", source_schema()),
             ("stage", id("The stage whose value this is.")),
             ("state", state),
             ("type", described("string", "Registered element type ID.")),
-            (
-                "value",
-                described(
-                    "object",
-                    "The value as it is stored. Its members depend on the type. Every number that is a length is in metres; what a caller wrote is a text with its unit.",
-                ),
-            ),
+            ("value", value_schema()),
         ]),
     );
     let call = object(
@@ -180,7 +343,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         ("title", text("Show value")),
         (
             "description",
-            text("Shows the stored value of an element in one stage, such as the points of a point set or a fitted feature with its residuals."),
+            text("Shows the stored value of an element in one stage, such as the points of a point set, a fitted feature with its residuals or an imported result with its file and row."),
         ),
         ("params_schema", call),
         ("result_schema", result),

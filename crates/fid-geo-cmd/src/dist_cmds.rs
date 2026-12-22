@@ -235,8 +235,11 @@ pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
     let result = schema(
         &["summary"],
         obj([
-            ("summary", ty("object")),
-            ("results", array_of(obj([("oneOf", V::Arr(vec![ty("object"), ty("string")]))]))),
+            ("summary", lengths(&["max_signed", "mean_signed", "min_signed"], &[])),
+            (
+                "results",
+                array_of(obj([("oneOf", V::Arr(vec![lengths(&["signed_distance_m"], &["foot"]), ty("string")]))])),
+            ),
         ]),
     );
     Ok(vec![build_cmd(PROJECT_POINTS,"Project points","Project points onto a mesh or CAD body. Return foot points and signed distances, or a summary for large inputs.","R1","not_undoable",&[],params,result)?])

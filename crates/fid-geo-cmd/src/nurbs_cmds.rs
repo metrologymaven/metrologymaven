@@ -363,7 +363,13 @@ pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
             "not_undoable",
             &[],
             call,
-            schema(&["results"], obj([("results", array_of(ty("object")))])),
+            schema(
+                &["results"],
+                obj([(
+                    "results",
+                    array_of(if name == INVERT_POINT { lengths(&["distance_m"], &["foot"]) } else { ty("object") }),
+                )]),
+            ),
         )?);
     }
     Ok(defs)

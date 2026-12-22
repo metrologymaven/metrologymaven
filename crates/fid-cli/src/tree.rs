@@ -11,6 +11,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::Arc;
 
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
 use fid_surface::{ArrayInput, ItemSpec, JsonTypes, ParamSpec, Projection};
@@ -307,9 +308,30 @@ pub struct CliTree {
     pub schema: String,
     pub manifest_digest: Digest,
     pub domains: BTreeMap<String, Vec<CliCommand>>,
+    /// The result schemas of the manifest by command ID, for the units of the readable output
+    /// ([`crate::units`]). They are not part of the file; a tree without them shows fewer units.
+    pub results: Arc<BTreeMap<String, CValue>>,
 }
 
 impl CliTree {
+    /// The tree with the result schemas of the manifest it was made from.
+    pub fn with_result_schemas(self, manifest: &[u8]) -> Result<CliTree, CliTreeError> {
+        let bad = |m: &str| CliTreeError::Parse(format!("result schemas: {m}"));
+        let manifest = fid_canon::parse(manifest).map_err(|e| bad(e.code()))?;
+        let CValue::Obj(mut top) = manifest else { return Err(bad("the manifest is not an object")) };
+        let Some(CValue::Arr(commands)) = top.remove("commands") else { return Err(bad("there are no commands")) };
+        let mut results = BTreeMap::new();
+        for command in commands {
+            let CValue::Obj(mut c) = command else { return Err(bad("a command is not an object")) };
+            if let (Some(CValue::Str(id)), Some(CValue::Num(major)), Some(schema)) =
+                (c.remove("id"), c.remove("major"), c.remove("result_schema"))
+            {
+                results.insert(format!("{id}@{major}"), schema);
+            }
+        }
+        Ok(CliTree { results: Arc::new(results), ..self })
+    }
+
     /// Looks up a command by `(domain, verb-object)`.
     pub fn find(&self, domain: &str, verb: &str) -> Option<&CliCommand> {
         self.domains.get(domain)?.iter().find(|c| c.verb() == Some(verb))
@@ -369,10 +391,13 @@ impl CliTree {
         out.push_str(&format!("fid {version}\n"));
         out.push_str(&format!("Manifest: {}\n\n", self.manifest_digest.as_str()));
         out.push_str("USAGE:\n");
-        out.push_str("    fid <domain> <command> [--major <N>] [--json] [--help]\n");
+        out.push_str("    fid <domain> <command> [--major <N>] [--json] [--si] [--help]\n");
         out.push_str("    fid <host-subcommand> [args...]\n");
         out.push_str("    fid --version\n");
         out.push_str("    fid --help [--json]\n\n");
+        out.push_str(
+            "Without --json, lengths are shown in mm and angles in degrees; --si shows metres and radians.\n\n",
+        );
         out.push_str("DOMAINS:\n");
         for (domain, cmds) in &self.domains {
             out.push_str(&format!("    {domain:<16} {} command(s)\n", cmds.len()));
@@ -569,7 +594,12 @@ pub fn build(p: &Projection) -> Result<(CliTree, Vec<CommandId>), CliTreeError> 
         domains.entry(domain).or_default().push(cli_cmd);
     }
 
-    let tree = CliTree { schema: TREE_SCHEMA.to_string(), manifest_digest: p.manifest_digest, domains };
+    let tree = CliTree {
+        schema: TREE_SCHEMA.to_string(),
+        manifest_digest: p.manifest_digest,
+        domains,
+        results: Arc::default(),
+    };
     Ok((tree, covered))
 }
 
@@ -601,7 +631,7 @@ pub fn parse_tree(bytes: &[u8]) -> Result<CliTree, CliTreeError> {
         }
         domains.insert(dom.clone(), cmds);
     }
-    Ok(CliTree { schema, manifest_digest, domains })
+    Ok(CliTree { schema, manifest_digest, domains, results: Arc::default() })
 }
 
 /// Result of resolving CLI arguments against a [`CliTree`].

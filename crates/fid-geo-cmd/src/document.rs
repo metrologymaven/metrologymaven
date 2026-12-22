@@ -349,6 +349,11 @@ pub fn derive(state: &mut GeometryState, id: Uuid, mut inputs: Vec<Uuid>) -> Res
     run().map_err(broken)
 }
 
+/// How many metres of the part one unit of the coordinates in the frame `id` is.
+pub fn metres_per_unit(state: &GeometryState, id: &Uuid) -> Result<f64, BusError> {
+    frame_cmds::metres_per_unit(&state.frames, FrameId::from_bytes(*id.as_bytes())).map_err(|e| refusal(&e))
+}
+
 // ------------------------------------------------------------------ selections
 
 /// The indexes of a set as text: inclusive ranges in ascending order, such as `1-10,20`.

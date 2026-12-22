@@ -102,9 +102,17 @@ pub(crate) fn file(roots: &Roots, ctx: &HandlerCtx, def: &CommandDef, k: &str, p
     fs::resolve(ctx.principal(), def, k, &path, roots)?;
     Ok(if path.starts_with("root:") { path.replacen("root:", "root://", 1) } else { path })
 }
+/// The kind of the state entity that holds an imported value. `project.show_value@1` shows it.
+pub(crate) const VALUE_KIND: &str = "value.imported";
+/// An imported value that is no document but bytes, such as a mesh. Nothing shows it.
+pub(crate) const BYTES_KIND: &str = "imported.bytes";
+/// The record of where an import came from (`IO.REG.PROV`), under its digest, which the imported
+/// elements name.
+pub(crate) const PROVENANCE_KIND: &str = "imported.provenance";
+
 pub(crate) fn payload<'a>(view: &'a dyn StateView, key: &fid_types::Digest) -> Result<&'a CValue, BusError> {
     view.entity(&EntityId::new(key.as_str())?)
-        .filter(|v| v.kind == "ImportedValue")
+        .filter(|v| [VALUE_KIND, BYTES_KIND].contains(&v.kind))
         .map(|v| v.body)
         .ok_or_else(|| missing("import payload unavailable"))
 }

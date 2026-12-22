@@ -75,6 +75,15 @@ pub(crate) fn ty(name: &str) -> V {
 pub(crate) fn array_of(item: V) -> V {
     obj([("type", text("array")), ("items", item)])
 }
+/// An object whose members `numbers` are lengths and whose members `lists` are lists of lengths, in
+/// metres. It may have others.
+pub(crate) fn lengths(numbers: &[&str], lists: &[&str]) -> V {
+    let or_null = || obj([("oneOf", V::Arr(vec![length_schema(), ty("null")]))]);
+    let one = numbers.iter().map(|k| ((*k).to_string(), or_null()));
+    let many = lists.iter().map(|k| ((*k).to_string(), array_of(length_schema())));
+    obj([("type", text("object")), ("properties", V::Obj(one.chain(many).collect()))])
+}
+
 pub(crate) fn schema(required: &[&str], fields: V) -> V {
     obj([
         ("type", text("object")),

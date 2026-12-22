@@ -381,6 +381,7 @@ fn units_of_two_kinds_are_not_converted() {
 fn lengths_in_a_scaled_frame_are_those_of_the_part() {
     let base = fresh("units-scale");
     let mut t = open(&base, OpenMode::Write);
+    let results = fid_compose::workspace_tree().unwrap().results;
     // Eleven points, 1 mm apart, on the x axis.
     let rows =
         (0..11).map(|i| CValue::Arr(vec![CValue::Num(f64::from(i) * 0.001), CValue::Num(0.0), CValue::Num(0.0)]));
@@ -404,6 +405,17 @@ fn lengths_in_a_scaled_frame_are_those_of_the_part() {
         };
         let aabb = get(&ok(&mut t, "geo.describe_element", &[("element", s(&placed))]), "aabb");
         near(num(&first(get(&aabb, "max"))[0]), 0.01);
+        // The stored coordinates come back as they are, with their scale, and a person reads the part.
+        let shown = ok(&mut t, "project.show_value", &[("id", s(&placed))]);
+        let scale = text_at(&shown, &["metres_per_unit"]).map(|m| m.parse::<f64>().unwrap());
+        assert_eq!(scale.is_none(), frame == "world");
+        let points = first(get(&get(&shown, "value"), "points"));
+        near(num(&first(points[10].clone())[0]) * scale.unwrap_or(1.0), 0.01);
+        let schema = results.get("project.show_value@1");
+        let read = fid_cli::units::readable(&shown, schema, fid_cli::units::Units::default());
+        let CValue::Str(last) = &first(get(&get(&read, "value"), "points"))[10] else { panic!("{read:?}") };
+        let (x, rest) = last.trim_start_matches('[').split_once(',').unwrap();
+        assert!((x.parse::<f64>().unwrap() - 10.0).abs() < 1e-9 && rest == " 0, 0] mm", "{frame}: {last}");
 
         // 2.5 mm around the first point: 0, 1 and 2 mm.
         let one = [("domain", s("points")), ("indices", nums([0])), ("target", s(&placed))];

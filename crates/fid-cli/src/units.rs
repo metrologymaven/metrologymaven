@@ -1,0 +1,301 @@
+//! Lengths and angles as people read them (REQ-AUTO.CLI.OUT-005 to -007).
+//!
+//! Every result is SI. [`readable`] is the one place where the readable output turns it into the
+//! units of the shop floor: a length into millimetres, an angle into degrees, each with its unit
+//! beside it. It works on any command, because it goes by what the result says about itself:
+//!
+//! 1. the result schema of the command, where a number has `x-quantity` and `x-unit`;
+//! 2. an object `{"unit": "m", "value": ...}`;
+//! 3. a member whose name ends with `_m` or `_rad`, which is how this program names SI numbers.
+//!
+//! A number about which none of the three says anything stays as it is: a guess could turn a count
+//! into a length. A text that somebody wrote, such as `12.70 mm`, is never touched. A
+//! `metres_per_unit` in an object says that its lengths are counted in the units of a frame.
+//!
+//! The digits come from `fid_num::fmt` (`fmt.length@1`, `fmt.angle@1`): 15 significant ones, without
+//! the zeros at the end. That hides the noise of a conversion and nothing else.
+
+use std::collections::BTreeMap;
+
+use fid_canon::CValue;
+use fid_num::fmt::{self, FormatSpec, FormatterId, Precision, Unit};
+
+/// The units of the readable output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Units {
+    pub length: Unit,
+    pub angle: Unit,
+}
+
+impl Default for Units {
+    /// Millimetres and degrees. No project says anything else yet (`I18N.UNITS` is open).
+    fn default() -> Units {
+        Units { length: Unit::Mm, angle: Unit::Deg }
+    }
+}
+
+const DIGITS: Precision = Precision::SigDigits(15);
+/// Below this, and from its inverse on, a number is written with an exponent.
+const SMALL: f64 = 1e-9;
+/// A result is at most as deep as the JSON reader takes; the schemas are the program's own.
+const MAX_DEPTH: usize = 128;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Quantity {
+    Length,
+    Angle,
+}
+
+/// `result` with its lengths and angles in `units`, by the result schema of the command, if there is
+/// one. What has no known quantity is unchanged.
+pub fn readable(result: &CValue, schema: Option<&CValue>, units: Units) -> CValue {
+    let walk = Walk { root: schema, units };
+    walk.value(result, &walk.expand(schema.into_iter().collect(), result), None, 1.0, 0)
+}
+
+struct Walk<'s> {
+    root: Option<&'s CValue>,
+    units: Units,
+}
+
+fn member<'v>(v: &'v CValue, key: &str) -> Option<&'v CValue> {
+    if let CValue::Obj(o) = v {
+        o.get(key)
+    } else {
+        None
+    }
+}
+
+fn str_of(v: Option<&CValue>) -> Option<&str> {
+    if let Some(CValue::Str(s)) = v {
+        Some(s)
+    } else {
+        None
+    }
+}
+
+/// The number that `v` is: plain, or its bits as 16 hexadecimal digits.
+fn number(v: &CValue) -> Option<f64> {
+    match v {
+        CValue::Num(x) | CValue::F64Bits(x) => Some(*x),
+        CValue::Str(s) if s.len() == 18 => {
+            u64::from_str_radix(s.strip_prefix("0x")?, 16).ok().map(f64::from_bits).filter(|x| x.is_finite())
+        }
+        _ => None,
+    }
+}
+
+/// Whether `value` can be what the branch `schema` of a choice describes.
+fn fits(schema: &CValue, value: &CValue) -> bool {
+    if let Some(want) = member(schema, "const") {
+        return want == value;
+    }
+    if let Some(CValue::Arr(all)) = member(schema, "enum") {
+        return all.contains(value);
+    }
+    let is = |ty: &str| match value {
+        CValue::Null => ty == "null",
+        CValue::Bool(_) => ty == "boolean",
+        CValue::Num(_) => ty == "number" || ty == "integer",
+        CValue::Str(_) | CValue::I64(_) | CValue::U64(_) | CValue::F64Bits(_) => ty == "string",
+        CValue::Arr(_) => ty == "array",
+        CValue::Obj(_) => ty == "object",
+    };
+    let typed = match member(schema, "type") {
+        Some(CValue::Str(ty)) => is(ty),
+        Some(CValue::Arr(types)) => types.iter().any(|t| str_of(Some(t)).is_some_and(is)),
+        _ => true,
+    };
+    let CValue::Obj(o) = value else { return typed };
+    let known = member(schema, "properties");
+    let required = match member(schema, "required") {
+        Some(CValue::Arr(keys)) => keys.iter().all(|k| str_of(Some(k)).is_none_or(|k| o.contains_key(k))),
+        _ => true,
+    };
+    let closed = member(schema, "additionalProperties") == Some(&CValue::Bool(false));
+    typed
+        && required
+        && o.iter().all(|(k, v)| match known.and_then(|p| member(p, k)) {
+            // Only what names a branch: a text or a choice. The rest is not checked again here.
+            Some(s) => member(s, "const").is_none_or(|c| c == v),
+            None => !closed,
+        })
+}
+
+impl<'s> Walk<'s> {
+    /// The plain schemas that `value` stands under: references followed, and of a choice the branches
+    /// that it fits.
+    fn expand(&self, mut open: Vec<&'s CValue>, value: &CValue) -> Vec<&'s CValue> {
+        let mut out: Vec<&'s CValue> = Vec::new();
+        while let Some(schema) = open.pop() {
+            // A schema that refers to itself ends here.
+            if out.len() >= MAX_DEPTH || out.iter().any(|s| std::ptr::eq(*s, schema)) {
+                continue;
+            }
+            out.push(schema);
+            if let Some(target) = str_of(member(schema, "$ref")).and_then(|r| r.strip_prefix("#/")) {
+                let step = |at: &'s CValue, key: &str| member(at, &key.replace("~1", "/").replace("~0", "~"));
+                open.extend(self.root.and_then(|root| target.split('/').try_fold(root, step)));
+            }
+            for key in ["anyOf", "oneOf", "allOf"] {
+                let Some(CValue::Arr(branches)) = member(schema, key) else { continue };
+                open.extend(branches.iter().filter(|b| key == "allOf" || fits(b, value)));
+            }
+        }
+        out
+    }
+
+    /// What the schemas say that the number is. Two that disagree say nothing.
+    fn quantity(&self, schemas: &[&CValue]) -> Option<Quantity> {
+        let mut found = schemas.iter().filter_map(|s| {
+            match (str_of(member(s, "x-quantity"))?, str_of(member(s, "x-unit")).unwrap_or_default()) {
+                ("length", "m") => Some(Some(Quantity::Length)),
+                ("angle", "rad") => Some(Some(Quantity::Angle)),
+                _ => Some(None),
+            }
+        });
+        let first = found.next()?;
+        first.filter(|_| found.all(|q| q == first))
+    }
+
+    fn of_member(&self, schemas: &[&'s CValue], key: &str, value: &CValue) -> Vec<&'s CValue> {
+        let next = schemas.iter().filter_map(|s| {
+            member(s, "properties")
+                .and_then(|p| member(p, key))
+                .or_else(|| member(s, "additionalProperties").filter(|a| matches!(a, CValue::Obj(_))))
+        });
+        self.expand(next.collect(), value)
+    }
+
+    fn of_item(&self, schemas: &[&'s CValue], i: usize, value: &CValue) -> Vec<&'s CValue> {
+        let next = schemas.iter().filter_map(|s| match (member(s, "prefixItems"), member(s, "items")) {
+            (Some(CValue::Arr(first)), rest) => first.get(i).or(rest),
+            (_, rest) => rest,
+        });
+        self.expand(next.collect(), value)
+    }
+
+    /// `named` is what the name of a member says about the numbers in it.
+    fn value(&self, v: &CValue, schemas: &[&'s CValue], named: Option<Quantity>, metres: f64, depth: usize) -> CValue {
+        if depth > MAX_DEPTH {
+            return v.clone();
+        }
+        let said = self.quantity(schemas).or(named);
+        match v {
+            CValue::Arr(items) => {
+                let each: Vec<_> = items.iter().enumerate().map(|(i, x)| (x, self.of_item(schemas, i, x))).collect();
+                let one = |(x, s): &(&CValue, Vec<&'s CValue>)| Some((number(x)?, self.quantity(s).or(said)?));
+                // Numbers of one quantity are one text, `[0, 50, 0] mm`: a unit behind each is hard to read.
+                let all: Option<Vec<_>> = each.iter().map(one).collect();
+                if let Some(text) = all.and_then(|all| self.list(&all, metres)) {
+                    return CValue::Str(text);
+                }
+                CValue::Arr(each.iter().map(|(x, s)| self.value(x, s, said, metres, depth + 1)).collect())
+            }
+            CValue::Obj(o) => self.object(o, schemas, metres, depth),
+            _ => said.and_then(|q| self.text(number(v)?, q, metres)).map_or_else(|| v.clone(), CValue::Str),
+        }
+    }
+
+    fn object(&self, o: &BTreeMap<String, CValue>, schemas: &[&'s CValue], metres: f64, depth: usize) -> CValue {
+        let scale = match o.get("metres_per_unit") {
+            Some(CValue::Num(x)) => *x,
+            Some(CValue::Str(x)) => x.parse().unwrap_or(1.0),
+            _ => 1.0,
+        };
+        let metres = if scale.is_finite() && scale > 0.0 { metres * scale } else { metres };
+        if let Some(pair) = self.pair(o, metres, depth) {
+            return pair;
+        }
+        let mut out = BTreeMap::new();
+        for (key, v) in o {
+            let next = self.of_member(schemas, key, v);
+            // A map with free keys holds names from outside, which say nothing.
+            let ours = schemas.iter().all(|s| {
+                !matches!(member(s, "additionalProperties"), Some(CValue::Obj(_)))
+                    || member(s, "properties").is_some_and(|p| member(p, key).is_some())
+            });
+            let (short, named) = match key.strip_suffix("_m").map(|k| (k, Quantity::Length)) {
+                Some((k, q)) => (k, Some(q)),
+                None => key.strip_suffix("_rad").map_or((key.as_str(), None), |k| (k, Some(Quantity::Angle))),
+            };
+            let named = named.filter(|_| ours);
+            let shown = self.value(v, &next, named, metres, depth + 1);
+            // `distance_m` is no name for millimetres.
+            let name =
+                if named.is_some() && shown != *v && !short.is_empty() && !o.contains_key(short) { short } else { key };
+            out.insert(name.to_string(), shown);
+        }
+        CValue::Obj(out)
+    }
+
+    /// `{"unit": "m", "value": ...}` as one text; with other members, which must hold no number, as
+    /// the object without `unit`.
+    fn pair(&self, o: &BTreeMap<String, CValue>, metres: f64, depth: usize) -> Option<CValue> {
+        let q = match o.get("unit") {
+            Some(CValue::Str(u)) if u == "m" => Quantity::Length,
+            Some(CValue::Str(u)) if u == "rad" => Quantity::Angle,
+            _ => return None,
+        };
+        let value = o.get("value")?;
+        let others = || o.iter().filter(|(k, _)| *k != "unit" && *k != "value");
+        let quiet = |v: &CValue| matches!(v, CValue::Null | CValue::Bool(_) | CValue::Str(_)) && number(v).is_none();
+        if !others().all(|(_, v)| quiet(v)) {
+            return None;
+        }
+        let shown = self.value(value, &[], Some(q), metres, depth + 1);
+        if shown == *value {
+            return None;
+        }
+        if o.len() == 2 {
+            return Some(shown);
+        }
+        let mut out: BTreeMap<_, _> = others().map(|(k, v)| (k.clone(), v.clone())).collect();
+        out.insert("value".to_string(), shown);
+        Some(CValue::Obj(out))
+    }
+
+    fn unit(&self, q: Quantity) -> Unit {
+        match q {
+            Quantity::Length => self.units.length,
+            Quantity::Angle => self.units.angle,
+        }
+    }
+
+    fn text(&self, x: f64, q: Quantity, metres: f64) -> Option<String> {
+        Some(format!("{} {}", self.digits(x, q, metres)?, self.unit(q).symbol()))
+    }
+
+    fn list(&self, all: &[(f64, Quantity)], metres: f64) -> Option<String> {
+        let q = all.first()?.1;
+        if all.iter().any(|(_, other)| *other != q) {
+            return None;
+        }
+        let each: Option<Vec<_>> = all.iter().map(|(x, q)| self.digits(*x, *q, metres)).collect();
+        Some(format!("[{}] {}", each?.join(", "), self.unit(q).symbol()))
+    }
+
+    /// The digits of `x` in the unit of `q`. `None` for a number that has none.
+    fn digits(&self, x: f64, q: Quantity, metres: f64) -> Option<String> {
+        let (formatter, x) = match q {
+            Quantity::Length if metres != 1.0 => (FormatterId::LENGTH_V1, x * metres),
+            Quantity::Length => (FormatterId::LENGTH_V1, x),
+            Quantity::Angle => (FormatterId::ANGLE_V1, x),
+        };
+        let spec = FormatSpec { formatter, unit: self.unit(q), precision: DIGITS, limits: None };
+        let text = fmt::format(x, &spec).ok()?.value;
+        let plain =
+            |s: &str| if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.') } else { s }.to_string();
+        if x == 0.0 || (SMALL..1.0 / SMALL).contains(&x.abs()) {
+            return Some(plain(&text));
+        }
+        // The digits are those of the formatter; only the point moves.
+        let (sign, abs) = text.strip_prefix('-').map_or(("", text.as_str()), |t| ("-", t));
+        let point = abs.find('.').unwrap_or(abs.len());
+        let digits: String = abs.chars().filter(char::is_ascii_digit).collect();
+        let first = digits.find(|c| c != '0')?;
+        let exponent = i64::try_from(point).ok()? - i64::try_from(first).ok()? - 1;
+        let (lead, rest) = digits.get(first..)?.split_at_checked(1)?;
+        Some(format!("{sign}{}e{exponent}", plain(&format!("{lead}.{rest}"))))
+    }
+}

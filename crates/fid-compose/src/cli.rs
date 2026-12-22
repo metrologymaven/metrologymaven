@@ -24,7 +24,8 @@ pub fn workspace_tree() -> Result<CliTree, HostError> {
     let manifest = fid_registry_build::build_workspace(&catalogue).map_err(|e| failed("manifest", &e))?;
     let projection = project(&manifest.bytes).map_err(|e| failed("projection", &e))?;
     let file = emit(&projection).map_err(|e| failed("command tree", &e))?;
-    parse_tree(&file.bytes).map_err(|e| failed("command tree", &e))
+    let tree = parse_tree(&file.bytes).map_err(|e| failed("command tree", &e))?;
+    tree.with_result_schemas(&manifest.bytes).map_err(|e| failed("command tree", &e))
 }
 
 /// The session of one `fid` process, before a target is chosen.
