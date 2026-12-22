@@ -576,7 +576,13 @@ pub fn solve_elements(
         }
         levels.push(Level { priority, verdict: Some(outcome.verdict()), iterations: outcome.last_iteration() });
         if last.as_ref().is_none_or(|(ok, _)| *ok) {
-            (rest, advice) = (outcome.rest(), outcome.advice());
+            // The error of a level that is done stays in all that is fitted after it.
+            rest = match (rest, outcome.rest()) {
+                (Some(a), Some(b)) => Some(crate::stop::larger_rest(a, b)),
+                (None, b) if levels.iter().filter(|l| l.verdict.is_some()).count() == 1 => b,
+                _ => None,
+            };
+            advice = outcome.advice();
             last = Some((outcome.status() == FitStatus::Ok, outcome.stopped_by().map_err(ElemError::History)?));
         }
     }

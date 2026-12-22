@@ -131,19 +131,23 @@ LEAST = 2.0 ** -50
 
 class Track:
     def __init__(self):
-        self.last, self.settled, self.ratios, self.steps = None, False, [], [0.0, 0.0]
+        self.last, self.settled, self.ratios, self.steps = None, False, [], []
 
     def step(self, s):
-        self.steps = [self.steps[1], s]
+        self.steps = (self.steps + [s])[-4:]
         s = max(s, ROUNDING)
         self.settled = self.last == ROUNDING and s == ROUNDING
         if self.last is not None and not self.settled:
             self.ratios = (self.ratios + [s / self.last])[-3:]
         self.last = s
 
+    def stuck(self):
+        return self.settled or (len(self.steps) == 4 and max(self.steps[2:]) >= 0.95 * max(self.steps[:2]))
+
     def rest(self):
         s = self.last
-        before, now = (max(x, LEAST) for x in self.steps)
+        now = max(self.steps[-1], LEAST)
+        before = max(self.steps[-2], LEAST) if len(self.steps) > 1 else now
         if self.settled:
             return 2.0 * max(before, now) / (1.0 - max([q for q in self.ratios if q < 1.0], default=0.0))
         if not self.ratios or (len(self.ratios) == 1 and s > ROUNDING):
@@ -151,6 +155,8 @@ class Track:
         q = max(self.ratios)
         if q >= 1.0 or any(self.ratios[-1] - e > (1.0 - q) / 2.0 for e in self.ratios[:-1]):
             return None
+        if s == ROUNDING:
+            return 2.0 * now / (1.0 - q)
         return max(2.0 * now * q / (1.0 - q), 2.0 * LEAST)
 
 
@@ -175,16 +181,12 @@ def run(criteria, f0, steps):
         known = None not in rest
         inside = lambda r: r[0] <= criteria["translation_tol"] and r[1] <= criteria["rotation_tol"]
         near = known and inside(rest) and inside((dt, dr))
-        if near:
-            # The next step is not shown, so the last one stands for it.
-            rest = [max(rest[0], 2.0 * dt), max(rest[1], 2.0 * dr)]
-            near = inside(rest)
         full = max(len(t.ratios) for t in tracks) == 3
         if rise >= criteria["divergence_window"]:
             verdict = "stopped(diverged)"
         elif near:
             verdict = "converged(increment)"
-        elif (small >= 2 and full and not known) or (tracks[0].settled and tracks[1].settled):
+        elif (small >= 2 and full and not known and tracks[0].stuck() and tracks[1].stuck()) or (tracks[0].settled and tracks[1].settled):
             verdict = "stopped(stalled)"
         elif k >= criteria["max_iterations"]:
             verdict = "stopped(max_iterations)"

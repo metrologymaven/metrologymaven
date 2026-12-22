@@ -152,7 +152,7 @@ fn exact_replay_restore_and_reports_on_demand() {
     let written = live.journal().concat();
     assert_eq!(
         fid_canon::digest_bytes(&written).to_string(),
-        "sha256:25bbae58aa28100d2ceb7502ff97b64b478b797ea642f69c44c5f79464239768"
+        "sha256:e36900cc917a904e9de421a9951a34da98e64c418db873d0699bf54ba9652ca0"
     );
     assert_eq!(restored.journal(), live.journal());
     assert!(restored.reports.is_empty());
@@ -212,6 +212,17 @@ fn a_project_of_an_earlier_version_opens() {
         }
     }
     assert_eq!(refused, 2);
+    // Another scan: a fit of the earlier version is not solved by this one under the old name, and says why.
+    let mut now = sources.clone();
+    now.points.insert(key(1), cloud(&scan([5e-4, 0., 0.])));
+    let entry = w.recompute(&[key(1)], Arc::new(now)).unwrap();
+    let old = |i: &&fid_align::RecomputeItem| {
+        let command = w.typed_command(i.id).unwrap();
+        command.contains("run-bestfit")
+    };
+    let why: Vec<_> = entry.items.iter().filter(old).map(|i| (i.status, i.failure.as_deref())).collect();
+    assert!(!why.is_empty(), "{entry:?}");
+    assert!(why.iter().all(|w| *w == (AlignmentStatus::Failed, Some("algorithm_changed"))), "{why:?}");
 }
 
 /// A changed input outdates what was solved with it and what hangs below; a recompute solves both again

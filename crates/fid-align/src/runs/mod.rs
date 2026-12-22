@@ -265,7 +265,7 @@ pub(crate) fn nearness(rest: Option<Rest>, advice: Option<&'static str>) -> [(St
     let shown = |r: Rest| obj([("translation", V::Num(r.translation)), ("rotation", V::Num(r.rotation))]);
     let note = match rest {
         Some(_) => "estimated from how the steps of the run shrink; not a proven bound",
-        None => "no estimate: too few steps, or steps that do not shrink steadily",
+        None => "no estimate: too few steps, steps that do not shrink steadily, or an open direction",
     };
     [
         ("estimated_rest".into(), rest.map_or(V::Null, shown)),
@@ -745,6 +745,10 @@ impl AlignmentSolver for Recipes {
             .recipe()
             .and_then(|d| self.recipes.get(&d))
             .ok_or_else(|| SolverError::from_run("recipe_missing"))?;
+        // Another version could give another pose under the name of this one.
+        if !crate::library::available(&recipe.command, &self.algorithm.to_string()) {
+            return Err(SolverError::from_run("algorithm_changed"));
+        }
         let call = Call {
             p: &recipe.params,
             sources: &self.sources,
@@ -754,7 +758,7 @@ impl AlignmentSolver for Recipes {
             },
         };
         let solved = solve(&recipe.command, &call).map_err(|e| SolverError::from_run(&e.code))?;
-        if solved.inputs != inputs || solved.params != *params || solved.algorithm != self.algorithm.to_string() {
+        if solved.inputs != inputs || solved.params != *params {
             return Err(SolverError::from_run("stale_input"));
         }
         Ok(SolverOutput {

@@ -36,7 +36,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// Registry command ID of the automatic prealignment.
 pub const PREALIGN_CMD: &str = "align.run_prealign@1";
 /// The algorithm ID of the whole search. The method that proposed the pose is in the record.
-pub const PREALIGN_ALGORITHM_ID: &str = "align.prealign.global@1.0.0";
+pub const PREALIGN_ALGORITHM_ID: &str = "align.prealign.global@1.1.0";
 const MAX_WORKERS: usize = 16;
 /// The best candidates are refined again with this limit. Within the ten steps of the first pass some stop on
 /// the way to a pose that others reach, are not merged with it, and a part without a symmetry looks

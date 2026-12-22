@@ -1014,6 +1014,7 @@ fn a_part_that_can_slide_is_not_ok() {
     };
     let out = fitted(DofLocks::NONE);
     assert_eq!(out.status(), FitStatus::NotConverged, "{:?}", out.verdict());
-    assert!(out.last_iteration() < 10 && out.advice().is_some(), "{}", out.last_iteration());
+    assert!(out.last_iteration() < 10 && out.rest().is_none(), "{} {:?}", out.last_iteration(), out.rest());
+    assert!(out.advice().unwrap().contains("a direction is open"), "{:?}", out.advice());
     assert_eq!(fitted(plane_locks()).status(), FitStatus::Ok);
 }

@@ -654,7 +654,7 @@
       "object",
       "null"
      ],
-     "description": "What is estimated to be left between this place and the one the fit is heading for: translation in metres, rotation in radians. An estimate from the steps of the run, not a proven bound. For a run that did not converge it is about the last step, not about this place. With several priorities it is about the last level that was fitted.",
+     "description": "What is estimated to be left between this place and the one the fit is heading for: translation in metres, rotation in radians. An estimate from the steps of the run, not a proven bound. For a run that did not converge it is about the last step, not about this place. With several priorities it is the largest of all levels.",
      "properties": {
       "translation": {
        "type": "number",
@@ -1040,7 +1040,7 @@
    "description": "Finds the pose of a scan on its reference mesh without a start and without picked points, as the start of a best-fit. When several poses fit alike, as on a symmetric part, the best one is stored with status ambiguous and all are listed; candidate_index or a hint settles it.",
    "algorithms": [
     "align.prealign.consensus@1.0.0",
-    "align.prealign.global@1.0.0",
+    "align.prealign.global@1.1.0",
     "align.prealign.principal_axes@1.0.0"
    ],
    "params": {

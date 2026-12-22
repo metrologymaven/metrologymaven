@@ -179,7 +179,7 @@ fn a_hypothesis_is_near_and_the_best_candidate_is_the_pose() {
     // Pinned from x86-64 Linux, so that a run on any other platform is compared with it.
     assert_eq!(
         digest_bytes(&bytes).to_string(),
-        "sha256:8d6c858b8df4ed10d25881be94d681ed173ca053ff69f020e2514c4f7e8279c7"
+        "sha256:d3b8070faa1c212912875fe8c12fcedc0657d35dcb552c222db2f320893e5956"
     );
 }
 

@@ -337,12 +337,12 @@ impl Run<'_> {
         Ok(out)
     }
 
-    /// Where the measured features are at `pose`, in the lock frame: the extent of the set.
     fn in_lock_frame(&self, p: &V3) -> Result<V3, FeatError> {
         let numeric = |_| FeatError::Numeric("feature position");
         Transform::Rigid(self.lock).inverse().map_err(numeric)?.apply_point(p).map_err(numeric)
     }
 
+    /// Where the measured features are at `pose`, in the lock frame: the extent of the set.
     fn places(&self, pose: &Rigid) -> Result<Vec<V3>, FeatError> {
         let numeric = |_| FeatError::Numeric("feature position");
         let back = Transform::Rigid(self.lock).inverse().map_err(numeric)?;

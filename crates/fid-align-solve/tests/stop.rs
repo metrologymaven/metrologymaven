@@ -365,7 +365,7 @@ fn negative_zero_tolerance_is_zero() {
 /// jitter are settled then, and an estimate says no less than they were.
 #[test]
 fn rounding_follows_the_extent_of_the_data() {
-    let jitter = [(1e-3, 1e-3), (3e-12, 2e-14), (4e-12, 3e-14), (3.5e-12, 1e-14)];
+    let jitter = [(1e-3, 1e-3), (3e-12, 2e-14), (4e-12, 3e-14), (3.5e-12, 1e-14), (4e-12, 3e-14)];
     let run = |reach: f64, size: f64| {
         let mut m = StopMonitor::new(StopCriteria::default(), 1.0).unwrap().with_extent(reach, size, 0.0);
         for (k, (dt, dr)) in jitter.into_iter().enumerate() {

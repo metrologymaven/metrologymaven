@@ -16,7 +16,7 @@ type P3 = [f64; 3];
 const RADIUS: f64 = 0.01;
 const HALF: f64 = 0.03;
 
-/// A cylinder about X.
+/// A cylinder about X, with an end face at its far end.
 fn shaft() -> Body {
     let mut b = BodyBuilder::new(*b"aln-bfit-valley1");
     let (axis, up) = ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
@@ -37,13 +37,29 @@ fn shaft() -> Body {
     let ring = ring.map(|(e, s)| b.add_coedge(e, s, None, None)).to_vec();
     let ring = b.add_loop(ring, true, None);
     let face = b.add_face(s, Same, vec![ring], None);
-    b.add_shell(vec![face], false);
+    let frame = CadFrame { origin: [HALF, 0.0, 0.0], axis, ref_dir: up };
+    let edge = b.add_coedge(c1, Same, None, None);
+    let ring = b.add_loop(vec![edge], true, None);
+    let end = b.add_face(SurfaceDef::analytic(SurfaceParams::Plane { frame }).unwrap(), Same, vec![ring], None);
+    b.add_shell(vec![face, end], false);
     b.build().unwrap()
 }
 
 /// Points over the angle `arc` to both sides of the top, scanned `off` too far out. The height is locked, so the
 /// fit cannot take that up; sideways only the curvature holds the part. By symmetry the start error is the answer.
 fn fit(metric: Metric, arc: f64, off: f64, start: &Rigid, limit: u64) -> Result<BestfitOutput, BestfitError> {
+    solve(metric, arc, off, start, limit, false)
+}
+
+/// With `face` there are points on the end face too, and the length is free.
+fn solve(
+    metric: Metric,
+    arc: f64,
+    off: f64,
+    start: &Rigid,
+    limit: u64,
+    face: bool,
+) -> Result<BestfitOutput, BestfitError> {
     let frame = FrameRef::from_bytes([1; 16]);
     let body = shaft();
     let target = BodyTarget::new(&body, frame).unwrap();
@@ -55,7 +71,13 @@ fn fit(metric: Metric, arc: f64, off: f64, start: &Rigid, limit: u64) -> Result<
             points.push([0.8 * HALF * f64::from(i) / 5.0, (RADIUS + off) * s, (RADIUS + off) * c]);
         }
     }
-    let locks = [Dof::Tx, Dof::Tz, Dof::Rx].iter().fold(0u8, |b, d| b | 1 << *d as u8);
+    let mut locks = vec![Dof::Tz, Dof::Rx];
+    if face {
+        points.extend((0..12).map(|k| (TAU * f64::from(k) / 12.0).sin_cos()).map(|(s, c)| [HALF, 7e-3 * c, 7e-3 * s]));
+    } else {
+        locks.push(Dof::Tx);
+    }
+    let locks = locks.iter().fold(0u8, |b, d| b | 1 << *d as u8);
     let tree = FrameTree::new();
     let ctx = FrameContext { tree: &tree, parent: FrameId::WORLD };
     let locks = DofLocks::from_bits(locks).unwrap();
@@ -108,4 +130,32 @@ fn a_flat_valley_is_never_ok_too_early() {
     }
     // Every kind of end happens.
     assert!(ok > 60 && open > 20 && tipped > 10, "{ok} {open} {tipped}");
+}
+
+/// A fast part of the motion hides the slow one: the length and the tilt settle in two steps, while sideways a step
+/// makes 1 to 10 % of the way. The first version ended here with 9e-9 m left and stated 6e-10 m. By symmetry the
+/// part belongs in the middle.
+#[test]
+fn a_fast_part_does_not_hide_the_slow_one() {
+    let mut ok = 0;
+    for metric in [Metric::PointToPlane, Metric::PointToPoint] {
+        for (arc, part) in [(0.1f64, 0.9), (0.1, 0.97), (0.2, 0.95), (0.3, 0.9), (0.2, 0.5)] {
+            // At this size the middle would be no minimum any more.
+            let flat = (-10..=10).map(|j| (arc * f64::from(j) / 10.0).sin().powi(2)).sum::<f64>() / 21.0;
+            for tilt in [1e-4f64, 1e-3, 1e-2] {
+                for (along, side) in [(0.0, 3e-9), (1e-4, 1e-8), (1e-3, 3e-9), (1e-3, 5e-8)] {
+                    let (s, c) = tilt.sin_cos();
+                    let turn = [[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]];
+                    let start = Rigid::new(turn, [along, side, 0.0]).unwrap();
+                    let out = solve(metric, arc, -RADIUS * flat * part, &start, 100, true).unwrap();
+                    let Some(pose) = out.final_pose() else { continue };
+                    let (y, rest) = (pose.pose().t()[1].abs(), out.rest().unwrap());
+                    let what = format!("{metric:?}, arc {arc}, part {part}, tilt {tilt}, start {along:e} {side:e}");
+                    assert!(y <= 1e-9 && y <= rest.translation, "{what}: {y:e} of {rest:?}");
+                    ok += 1;
+                }
+            }
+        }
+    }
+    assert!(ok > 60, "{ok} of 120");
 }

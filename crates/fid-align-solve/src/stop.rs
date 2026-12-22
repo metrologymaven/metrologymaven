@@ -54,8 +54,8 @@
 //!    - `converged(increment)` when `dt <= translation_tol` and `dr <= rotation_tol`, the estimated
 //!      [`Rest`] of both is within these too, and the full step from the new pose confirms it
 //!      ([`StopMonitor::update_with`]);
-//!    - `stopped(stalled)` when the small-change run has reached 2, three shrink factors are known and there
-//!      is no estimate, or when only rounding is left and the tolerances are below it;
+//!    - `stopped(stalled)` when the small-change run has reached 2, there is no estimate and neither kind of
+//!      step has become shorter over the last four, or when only rounding is left and the tolerances are below it;
 //!    - `stopped(max_iterations)` when `k == max_iterations`;
 //!    - `continue` otherwise.
 //!
@@ -72,7 +72,8 @@
 //!
 //! Steps can hide a slow part of the motion behind a fast one, or be short by chance when a part changes its
 //! sign. So before a run ends, the full step from the pose just reached is calculated and not taken (REQ-010).
-//! It has to be within the tolerances as well, twice, and the estimate is never less than twice that step.
+//! Its ratio to the last step counts as the newest one, and the estimate contains twice that step and what the
+//! steps after it would add. That has to be within the tolerances too.
 //! It is still an estimate and no proven bound.
 //!
 //! All comparisons are IEEE total order on finite values ([`f64::total_cmp`]); the maximum is
@@ -458,6 +459,8 @@ pub struct StopOutcome {
     rest: Option<Rest>,
     /// Too few steps to tell how they shrink.
     few: bool,
+    /// The steps came to rest, but the full step did not confirm that.
+    open: bool,
 }
 
 impl StopOutcome {
@@ -474,6 +477,7 @@ impl StopOutcome {
             (Verdict::Stopped(Stopped::Diverged), _) => {
                 Some("the fit gets worse: start nearer to the solution, or leave out points that do not belong to it")
             }
+            (Verdict::Stopped(Stopped::Stalled), _) if self.open => Some(ADVICE_OPEN),
             (Verdict::Stopped(Stopped::Stalled), Some(_)) => {
                 Some("the tolerances are below the rounding of the data: allow at least the estimated rest")
             }
@@ -489,7 +493,7 @@ impl StopOutcome {
     /// The run did not converge because its steps do not shrink steadily, or go on for too long.
     pub fn unsteady(&self) -> bool {
         let stopped = matches!(self.verdict, Verdict::Stopped(Stopped::MaxIterations | Stopped::Stalled));
-        stopped && self.rest.is_none() && !self.few
+        stopped && self.rest.is_none() && !self.few && !self.open
     }
 
     /// The terminal verdict (never `continue`).
@@ -553,6 +557,8 @@ const PART: f64 = 0.125;
 pub const REST_SAFETY: f64 = 2.0;
 /// How many of the last shrink factors an estimate looks at.
 const RATIOS: usize = 3;
+/// Steps that shrink by less than this over two steps do not get smaller.
+const STUCK: f64 = 0.95;
 
 /// What is estimated to be left between the pose of an iteration and the pose the run is heading for. An
 /// estimate from the steps of the run, not a proven bound.
@@ -573,14 +579,23 @@ fn larger(a: f64, b: f64) -> f64 {
     }
 }
 
+/// What to do when no full step confirms the end.
+pub(crate) const ADVICE_OPEN: &str =
+    "nothing confirms the end, because a direction is open or nearly so: lock it, or add points that hold it";
+
+/// The larger one of each.
+pub(crate) fn larger_rest(a: Rest, b: Rest) -> Rest {
+    Rest { translation: larger(a.translation, b.translation), rotation: larger(a.rotation, b.rotation) }
+}
+
 /// The steps of one quantity.
 #[derive(Debug, Clone, Default)]
 struct Track {
     floor: f64,
     /// No estimate is below twice this.
     least: f64,
-    /// The last two steps as they are.
-    steps: [f64; 2],
+    /// The last steps as they are, the newest last.
+    steps: Vec<f64>,
     /// The last step, not below `floor`.
     last: Option<f64>,
     /// The last two steps were rounding.
@@ -591,7 +606,10 @@ struct Track {
 
 impl Track {
     fn step(&mut self, step: f64) {
-        self.steps = [self.steps[1], step];
+        if self.steps.len() > RATIOS {
+            self.steps.remove(0);
+        }
+        self.steps.push(step);
         let step = if step.total_cmp(&self.floor) == Ordering::Less { self.floor } else { step };
         self.settled = self.last == Some(self.floor) && step == self.floor;
         if let Some(last) = self.last.filter(|_| !self.settled) {
@@ -606,11 +624,30 @@ impl Track {
     fn restart(&mut self) {
         (self.last, self.settled) = (None, false);
         self.ratios.clear();
+        self.steps.clear();
+    }
+
+    /// The last two steps are about as long as the two before, or all is rounding. In pairs, because long and short
+    /// steps can take turns while both shrink.
+    fn stuck(&self) -> bool {
+        let pair = |s: &[f64]| s.iter().copied().fold(0.0, larger);
+        let (old, new) = self.steps.split_at(self.steps.len() / 2);
+        let same = pair(new).total_cmp(&(STUCK * pair(old))) != Ordering::Less;
+        self.settled || self.steps.len() > RATIOS && same
+    }
+
+    /// What is left when the next full step is `next`: that, and what the steps after it add.
+    fn rest_with(&self, next: f64) -> Option<f64> {
+        let mut then = self.clone();
+        then.step(next);
+        Some(REST_SAFETY * next + then.rest()?)
     }
 
     fn rest(&self) -> Option<f64> {
         let step = self.last?;
-        let [before, now] = self.steps.map(|s| larger(s, self.least));
+        let mut newest = self.steps.iter().rev().map(|s| larger(*s, self.least));
+        let now = newest.next()?;
+        let before = newest.next().unwrap_or(now);
         if self.settled {
             let q = self.ratios.iter().copied().filter(|q| q.total_cmp(&1.0) == Ordering::Less).fold(0.0, larger);
             return Some(REST_SAFETY * larger(before, now) / (1.0 - q));
@@ -625,7 +662,10 @@ impl Track {
         if room.total_cmp(&0.0) != Ordering::Greater || rose {
             return None;
         }
-        // Never less than the rounding: that is in the pose as well.
+        // Never less than the rounding: that is in the pose as well. A step of rounding says nothing better.
+        if step == self.floor {
+            return Some(REST_SAFETY * now / room);
+        }
         Some(larger(REST_SAFETY * now * q / room, REST_SAFETY * self.least))
     }
 }
@@ -711,8 +751,12 @@ impl StopMonitor {
     /// shrink factor rises, or when there are too few of them.
     pub fn rest(&self) -> Option<Rest> {
         let (mut rotation, mut translation) = (self.rotation.rest()?, self.translation.rest()?);
+        if self.unconfirmed && self.next.is_none() {
+            return None;
+        }
         if let Some((dt, dr)) = self.next {
-            (translation, rotation) = (larger(translation, REST_SAFETY * dt), larger(rotation, REST_SAFETY * dr));
+            translation = larger(translation, self.translation.rest_with(dt)?);
+            rotation = larger(rotation, self.rotation.rest_with(dr)?);
         }
         Some(Rest { translation: translation + self.lever * rotation, rotation })
     }
@@ -727,9 +771,9 @@ impl StopMonitor {
         self.last_iteration
     }
 
-    /// [`StopMonitor::update_with`] for a caller that has no next step to show: the last one counts.
+    /// [`StopMonitor::update_with`] for a caller that has no full step to show. Then nothing confirms the end.
     pub fn update(&mut self, iter: u64, dt: f64, dr: f64, objective: f64) -> Result<Verdict, StopError> {
-        self.update_with(iter, dt, dr, objective, || Some((dt, dr)))
+        self.feed(iter, [dt, dr, objective], None::<fn() -> Option<(f64, f64)>>)
     }
 
     /// Feeds iteration `iter` and returns the verdict (rules in the [module documentation](self)). A refused
@@ -738,7 +782,9 @@ impl StopMonitor {
     /// `next` is asked when everything else speaks for an end. It gives the shift and the turn of the full step
     /// from the pose that was just reached, without taking it: the step of Gauss and Newton on the distances, in
     /// all free directions at once. That goes to where the linearised distances are smallest, so it is about as
-    /// long as what is left. `None` says that there is no such step, and then nothing confirms the end.
+    /// long as what is left. Its ratio to the last step counts like any other, so that a slow direction shows that
+    /// the last step still hid behind a fast one. `None` says that there is no such step: a direction is open, and
+    /// the run does not end `ok`.
     pub fn update_with(
         &mut self,
         iter: u64,
@@ -746,6 +792,15 @@ impl StopMonitor {
         dr: f64,
         objective: f64,
         next: impl FnOnce() -> Option<(f64, f64)>,
+    ) -> Result<Verdict, StopError> {
+        self.feed(iter, [dt, dr, objective], Some(next))
+    }
+
+    fn feed(
+        &mut self,
+        iter: u64,
+        [dt, dr, objective]: [f64; 3],
+        next: Option<impl FnOnce() -> Option<(f64, f64)>>,
     ) -> Result<Verdict, StopError> {
         if self.terminal.is_some() {
             return Err(StopError::Finished);
@@ -780,6 +835,7 @@ impl StopMonitor {
         self.translation.step(dt);
         self.rotation.step(dr);
         let within = |x: f64, tol: f64| x.total_cmp(&tol) != Ordering::Greater;
+        let before = core::mem::replace(&mut self.unconfirmed, false);
         self.next = None;
         let near = |m: &Self| {
             m.rest().is_some_and(|r| {
@@ -788,19 +844,25 @@ impl StopMonitor {
         };
         let small = within(dt, self.criteria.translation_tol) && within(dr, self.criteria.rotation_tol);
         let ends = small && near(self);
-        if ends {
+        let mut confirmed = ends;
+        if let Some(next) = next.filter(|_| ends) {
             let real = |x: &f64| x.is_finite() && x.total_cmp(&0.0) != Ordering::Less;
             self.next = next().map(|(t, r)| (plus_zero(t), plus_zero(r))).filter(|(t, r)| real(t) && real(r));
+            confirmed = self.next.is_some() && near(self);
         }
-        let confirmed = ends && self.next.is_some() && near(self);
+        self.unconfirmed = ends && !confirmed;
         let rest = self.rest();
         let full = self.translation.ratios.len() == RATIOS || self.rotation.ratios.len() == RATIOS;
         let verdict = if rise_run >= self.criteria.divergence_window {
             Verdict::Stopped(Stopped::Diverged)
         } else if confirmed {
             Verdict::Converged(Converged::Increment)
-        } else if (small_run >= OBJECTIVE_RUN && full && rest.is_none())
-            || (self.translation.settled && self.rotation.settled && (!ends || self.unconfirmed))
+        } else if (small_run >= OBJECTIVE_RUN
+            && full
+            && rest.is_none()
+            && self.translation.stuck()
+            && self.rotation.stuck())
+            || (self.translation.settled && self.rotation.settled && (!ends || before))
         {
             Verdict::Stopped(Stopped::Stalled)
         } else if iter >= self.criteria.max_iterations {
@@ -809,7 +871,6 @@ impl StopMonitor {
             Verdict::Continue
         };
 
-        self.unconfirmed = ends && !confirmed;
         self.last_iteration = iter;
         self.prev_objective = f;
         self.small_run = small_run;
@@ -844,7 +905,15 @@ impl StopMonitor {
         };
         let rest = self.rest();
         let few = self.translation.ratios.len().max(self.rotation.ratios.len()) < 2;
-        Some(StopOutcome { verdict, last_iteration: self.last_iteration, pose_iteration, pose_objective, rest, few })
+        Some(StopOutcome {
+            verdict,
+            last_iteration: self.last_iteration,
+            pose_iteration,
+            pose_objective,
+            rest,
+            few,
+            open: self.unconfirmed,
+        })
     }
 }
 

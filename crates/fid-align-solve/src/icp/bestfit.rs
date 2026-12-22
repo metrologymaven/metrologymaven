@@ -244,7 +244,7 @@ use crate::hist::{ConvergenceHistory, HistError, HistoryRecorder, IterationRow};
 use crate::report::{
     Disposition, Entry, EntryKind, EntryRef, RejectReason, ReportBuilder, ReportError, ResidualReport,
 };
-use crate::stop::{extent, FitStatus, Rest, StopCriteria, StopError, StopMonitor, Verdict, STEP_ROUNDING};
+use crate::stop::{extent, FitStatus, Rest, StopCriteria, StopError, StopMonitor, Verdict, ADVICE_OPEN, STEP_ROUNDING};
 
 type V3 = [f64; 3];
 
@@ -1583,6 +1583,13 @@ pub fn bestfit(
     } else {
         best.filter(|b| b.iteration == pose_iteration).ok_or(BestfitError::Internal("best state"))?
     };
+    // Its own rows hold every direction, so that only these show that the part can slide.
+    let open = outcome.unsteady()
+        && params.metric == Metric::PointToPoint
+        && distance_rows(&fin, cs, blur, 0.0, pose_iteration)?.is_none_or(|(rows, _)| {
+            diagnose_reduced(&rows, cs.locks(), &fin.used_l, params.cond_threshold)
+                .is_ok_and(|d| !d.warnings().is_empty())
+        });
     let stopped_by = outcome.stopped_by().map_err(BestfitError::History)?;
     let history = recorder.finish(stopped_by, cs, fin.lin.certified()).map_err(BestfitError::History)?;
     let diagnostics = diagnose_reduced(&fin.jp, cs.locks(), &fin.used_l, params.cond_threshold)
@@ -1624,6 +1631,7 @@ pub fn bestfit(
         verdict: outcome.verdict(),
         rest: outcome.rest(),
         advice: match (params.metric, outcome.advice()) {
+            (Metric::PointToPoint, Some(_)) if open => Some(ADVICE_OPEN),
             (Metric::PointToPoint, Some(_)) if outcome.unsteady() => Some(ADVICE_PLANE),
             (_, advice) => advice,
         },
