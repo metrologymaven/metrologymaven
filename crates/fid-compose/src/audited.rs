@@ -10,6 +10,7 @@ pub const AUDITED: &[&str] = &[
     "accept.import_timing@1",
     "align.adopt_alignment@1",
     "align.create_frame@1",
+    "align.delete_alignment@1",
     "align.recall_alignment@1",
     "align.run_321@1",
     "align.run_bestfit@1",

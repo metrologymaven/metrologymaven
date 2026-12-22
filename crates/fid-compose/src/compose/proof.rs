@@ -344,6 +344,9 @@ pub(super) fn refused_parameters(entry: &VerifiedEntry) -> Option<String> {
         }
     }
     let Some(CValue::Str(target)) = args.get("target") else { return Some("the entry names no target".to_string()) };
+    if target.is_empty() {
+        return Some("the target is empty".to_string());
+    }
     if fid_types::kept_path(target) != *target {
         return Some("the entry holds a whole path; the program that recorded it did not shorten it".to_string());
     }

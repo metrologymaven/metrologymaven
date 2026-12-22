@@ -334,7 +334,7 @@ fn a_project_that_is_not_what_its_first_entries_say_is_no_match() {
     for (key, value, says) in [
         ("target", "/home/jane.doe/acme/p", "whole path"),
         ("target", "file:p", "nobody but a person"),
-        ("target", "", "whole path"),
+        ("target", "", "the target is empty"),
         ("target", "root:../../x", "no handle"),
         ("target", "root:work/", "no handle"),
         ("label", "", "refuses the label"),

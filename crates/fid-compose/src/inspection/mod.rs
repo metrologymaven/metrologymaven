@@ -117,14 +117,10 @@ struct Adapter {
     entries: Arc<dyn fid_inbox::EntrySource>,
     roots: Arc<fid_bus::policy::fs::Roots>,
     catalog_path: Option<std::path::PathBuf>,
-    host_inputs: bool,
     execute: Execute,
 }
 impl Adapter {
     fn call(&self, v: &dyn StateView, p: &V, c: &HandlerCtx, preview: bool) -> Reply {
-        if self.host_inputs {
-            crate::observe::gap(crate::observe::HOST_INPUTS)?;
-        }
         (self.execute)(self, v, p, c, preview)
     }
 }
@@ -178,7 +174,6 @@ fn register(
                 entries: p.entries.clone(),
                 roots: p.free.roots.clone(),
                 catalog_path: p.free.catalog_path.clone(),
-                host_inputs: p.free.host_inspection,
                 execute,
             }),
         )?;

@@ -724,11 +724,43 @@ fn alignments_replay_from_their_entries() {
     l.run("align.set_parent@1", &[("alignment", s(&classic)), ("parent", s(&known))]);
     l.run("align.set_active@1", &[("alignment", s(&fine))]);
     l.run("align.recall_alignment@1", &[("name", s("block321"))]);
+    let unused = id(&l.run("align.run_321@1", &three));
+    l.run("align.delete_alignment@1", &[("alignment", s(&unused))]);
     let shown = send(&mut open(&l.base), "align.get_alignment@1", obj(&[("id", s(&fine))])).result.unwrap();
     let digest = text_at(&shown, &["digest"]).unwrap();
     l.step("align.adopt_alignment@1", &[("alignment", s(&fine)), ("expected_digest", s(&digest))], Who::Human);
     assert_eq!(check(&lab), BTreeMap::new());
     fs::remove_dir_all(&lab.base).unwrap();
+}
+
+/// What a host gives a composition is in no entry, so every command that could read it says so, and a
+/// program without it calls none of them different.
+#[test]
+fn what_a_host_supplies_is_a_gap() {
+    let base = temp_dir("replay-host-inputs");
+    new_project(&base);
+    let mut alignments = fid_align::workspace::Workspace::default();
+    let frame = "017f22e2-79b0-7cc3-98c4-dc0c0c07398f";
+    let params = [("mode", s("nested")), ("name", s("Fixture of the host"))];
+    let id = fid_project::Uuid::parse(frame).unwrap();
+    alignments.execute("align.create_frame@1", Some(id), &obj(&params)).unwrap();
+    let inputs = fid_compose::inspection::Inputs { alignments, ..Default::default() };
+    let program = fid_compose::Composition::workspace().unwrap().with_inspection(inputs);
+    let roots = || roots("work", "export", &base);
+    let mut h = fid_compose::InProcessHost::with_host(plain_host(), PortKind::Cli, roots(), program).unwrap();
+    h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+    let child = [("mode", s("nested")), ("name", s("Child")), ("parent_frame", s(frame))];
+    let made = send(&mut tracker(h.into_transport()), "align.create_frame@1", obj(&child));
+    assert_eq!(made.outcome, Outcome::Committed, "{made:?}");
+    let all = entries(&base.join("p"));
+    assert!(record_of(all.last().unwrap()).gaps.contains(fid_compose::observe::HOST_INPUTS));
+
+    let mut h = host(plain_host(), PortKind::Cli, roots());
+    h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Read).unwrap();
+    let report = send(&mut tracker(h.into_transport()), "journal.replay_exact@1", obj(&[])).result.unwrap();
+    assert_eq!(text_at(&report, &["aggregate"]).unwrap(), "NOT_REPLAYABLE", "{report:?}");
+    assert_eq!(text_at(&report, &["counts", "divergent"]).unwrap(), "0", "{report:?}");
+    fs::remove_dir_all(&base).unwrap();
 }
 
 /// An uncertainty, rules and their adoption. The IDs of the bindings are drawn.
@@ -1088,14 +1120,13 @@ const NOT_RUN: &[(&str, &str)] = &[
     ("rdl.run_selftest@1", NOT_AUDITED),
     ("rdl.freeze_release@1", NOT_AUDITED),
     ("unc.create_model@1", NOT_AUDITED),
-    ("unc.bind_model@1", NOT_AUDITED),
-    ("unc.adopt_model@1", NOT_AUDITED),
+    ("unc.bind_model@1", NO_MODEL),
+    ("unc.adopt_model@1", NO_MODEL),
     ("unc.import_instrument_model@1", NOT_AUDITED),
     ("unc.bind_instrument_model@1", NOT_AUDITED),
     ("unc.derive_instrument_model@1", NOT_AUDITED),
     ("align.create_group@1", NO_ALIGNMENTS),
     ("align.edit_group@1", NO_ALIGNMENTS),
-    ("align.delete_alignment@1", NO_ALIGNMENTS),
     ("align.run_321_iterative@1", NO_ALIGNMENTS),
     ("align.run_rps_vector@1", NO_ALIGNMENTS),
     ("construct.create_system_element@1", NO_KERNEL_INPUTS),
@@ -1112,7 +1143,9 @@ const NOT_RUN: &[(&str, &str)] = &[
 const CHECKED: &str = "it appends its own entry: a replay checks that and runs nothing (tests/replay_life.rs)";
 const NOT_AUDITED: &str =
     "it reads files or devices that its entry does not keep, so its entries say that they have a gap";
-const NO_ALIGNMENTS: &str = "it needs alignments and measurements that a host supplies; `fid` supplies none";
+const NO_MODEL: &str = "it needs a stored model, which needs a released kernel; `fid` has none yet";
+const NO_ALIGNMENTS: &str =
+    "no test here makes the groups or points that it needs, so nobody has shown that it replays";
 const NO_KERNEL_INPUTS: &str = "it needs geometry that a host supplies; `fid` supplies none";
 const NO_CAD: &str = "it needs a CAD body, and no import of `fid` makes one";
 

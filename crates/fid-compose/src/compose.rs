@@ -456,6 +456,8 @@ impl Composition {
         [
             (self.geometry_loader.is_some(), crate::observe::HOST_GEOMETRY),
             (self.scan_loader.is_some(), crate::observe::HOST_SCAN),
+            // Alignments, decisions, reports and suites read them, each at a place of its own.
+            (self.free.host_inspection, crate::observe::HOST_INPUTS),
             (!self.free.viewport.viewports.is_empty(), crate::observe::HOST_VIEWPORTS),
         ]
         .into_iter()
