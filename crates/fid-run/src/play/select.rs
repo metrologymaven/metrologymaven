@@ -11,7 +11,7 @@ use crate::bus::{invariant, text, RunProject};
 use fid_bus::error::BusError;
 use fid_bus::handler::{Event, Handler, HandlerCtx, HandlerError, StateView, ValidParams};
 use fid_canon::{parse, CValue};
-use fid_program::{Family, ParamDecl, Program, Uuid7};
+use fid_program::{Family, ParamDecl, ParamType, Program, Uuid7};
 use fid_program_rec::bus::state_at;
 use fid_program_rec::life::{ArtifactId, LifeState};
 use fid_registry::{CommandDef, DefError};
@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 const DEF: &str = r#"{
  "id":"program.list_operator_programs","major":1,"title":"List operator programs",
- "description":"Lists the programs an operator may run: the newest released version of each, with its variants and the parameters it needs. With a station, only programs whose meta.stations names it.",
+ "description":"Lists the programs an operator may run: the newest released version of each, with its variants and the parameters it needs, which are those without a default and the files of the part. With a station, only programs whose meta.stations names it.",
  "params_schema":{"type":"object","additionalProperties":false,"properties":{"station":{"type":"string","minLength":1,"maxLength":64}}},
  "result_schema":{"type":"object","additionalProperties":false,"required":["programs"],"properties":{"programs":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["program_digest","program_id","required_params","serial_pattern","title","variants","version"],"properties":{
   "program_digest":{"type":"string"},"program_id":{"type":"string"},
@@ -97,6 +97,12 @@ fn list(project: &dyn RunProject, view: &dyn StateView, station: Option<&str>) -
         }
         let family = Family::from_program(&program, project.manifest().catalogue())
             .map_err(|_| invariant("a released version has bad parameters"))?;
+        // The recorded file of a parameter is one part's, so a run needs its own (decision D-099).
+        let used = fid_program::output::words(&program);
+        let needed = |p: &&ParamDecl| match p.default {
+            None => p.required,
+            Some(_) => p.ty == ParamType::DataHandle && used.contains(&p.name),
+        };
         let title = text(program.meta.get("title")).map_or_else(|| program_id.to_string(), str::to_owned);
         out.push(Entry {
             title,
@@ -105,7 +111,7 @@ fn list(project: &dyn RunProject, view: &dyn StateView, station: Option<&str>) -
             digest: v.digest.as_str().to_owned(),
             variants: family.variants().iter().map(|v| v.name.clone()).collect(),
             serial_pattern: text(program.meta.get("serial_pattern")).map(str::to_owned),
-            required: family.params().iter().filter(|p| p.required && p.default.is_none()).cloned().collect(),
+            required: family.params().iter().filter(needed).cloned().collect(),
         });
     }
     out.sort_by(|a, b| (a.title.as_bytes(), a.id).cmp(&(b.title.as_bytes(), b.id)));

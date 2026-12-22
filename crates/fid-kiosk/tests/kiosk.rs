@@ -115,6 +115,28 @@ fn a_serial_is_checked_in_full() {
     }
 }
 
+/// What was chosen, scanned and named reaches the run.
+#[test]
+fn a_choice_starts_a_run_of_this_part() {
+    let list = listed("sha256:aa");
+    let text = String::from_utf8(fid_canon::to_canonical_bytes(&list).unwrap()).unwrap();
+    let file = r#""required_params":[{"name":"scan","quantity_kind":null,"type":"data_handle"},{"name":"gap","quantity_kind":"length","type":"quantity"}]"#;
+    let shown = choices(&json(&text.replace(r#""required_params":[]"#, file))).unwrap();
+    assert_eq!(shown[0].files, ["scan"]);
+    let files = std::collections::BTreeMap::from([("scan".to_string(), "root:in/p7.ply".to_string())]);
+    let got = shown[0].run_params(Some("B-120"), Some("AB123456"), &files).unwrap();
+    let want = format!(
+        r#"{{"inputs":{{"scan":"root:in/p7.ply"}},"program":"{}","program_digest":"sha256:aa","serial":"AB123456","variant":"B-120"}}"#,
+        id(1)
+    );
+    assert_eq!(got, json(&want));
+    let none = std::collections::BTreeMap::new();
+    assert_eq!(shown[0].run_params(None, None, &none), Err(PickError::FileMissing("scan".into())));
+    for bad in ["é", "A B", "../A", "A."] {
+        assert_eq!(shown[0].run_params(None, Some(bad), &files).unwrap_err().code(), "SerialInvalid", "{bad}");
+    }
+}
+
 // ------------------------------------------------------------------ FORM
 
 #[test]

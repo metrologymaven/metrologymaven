@@ -6,7 +6,9 @@
 //! meantime is not started; the start of the run checks it once more.
 
 use fid_canon::CValue;
+use fid_program::output::is_serial;
 use fid_program::Uuid7;
+use std::collections::BTreeMap;
 use std::fmt;
 
 /// Longest serial, in characters.
@@ -28,6 +30,8 @@ pub struct Choice {
     pub variants: Vec<String>,
     /// What a serial must look like, if the program says so.
     pub serial_pattern: Option<String>,
+    /// The parameters that take a file of the part: every run names its own.
+    pub files: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +44,8 @@ pub enum PickError {
     BadPattern,
     /// The result is not one of `program.list_operator_programs@1`.
     BadList,
+    /// The part's file for this parameter is missing.
+    FileMissing(String),
 }
 
 impl PickError {
@@ -50,6 +56,7 @@ impl PickError {
             PickError::SerialInvalid => "SerialInvalid",
             PickError::BadPattern => "BadPattern",
             PickError::BadList => "BadList",
+            PickError::FileMissing(_) => "FileMissing",
         }
     }
 }
@@ -80,7 +87,16 @@ pub fn choices(result: &CValue) -> Result<Vec<Choice>, PickError> {
         let CValue::Obj(o) = v else { return None };
         let Some(CValue::Num(version)) = o.get("version") else { return None };
         let Some(CValue::Arr(variants)) = o.get("variants") else { return None };
+        let Some(CValue::Arr(required)) = o.get("required_params") else { return None };
+        let mut files = Vec::new();
+        for p in required {
+            let CValue::Obj(p) = p else { return None };
+            if text(p.get("type"))? == "data_handle" {
+                files.push(text(p.get("name"))?.to_owned());
+            }
+        }
         Some(Choice {
+            files,
             program: Uuid7::parse(text(o.get("program_id"))?)?,
             digest: text(o.get("program_digest"))?.to_owned(),
             version: *version as u32,
@@ -92,6 +108,38 @@ pub fn choices(result: &CValue) -> Result<Vec<Choice>, PickError> {
     let CValue::Obj(o) = result else { return Err(PickError::BadList) };
     let Some(CValue::Arr(programs)) = o.get("programs") else { return Err(PickError::BadList) };
     programs.iter().map(one).collect::<Option<_>>().ok_or(PickError::BadList)
+}
+
+impl Choice {
+    /// The parameters of `program.run@1` for one part: this version, the chosen variant, the serial
+    /// and the part's files by parameter. A serial that [`serial`] took and no run would, since it can
+    /// become part of a file name, is refused here, before the operator clamps the part.
+    pub fn run_params(
+        &self,
+        variant: Option<&str>,
+        serial: Option<&str>,
+        files: &BTreeMap<String, String>,
+    ) -> Result<CValue, PickError> {
+        if serial.is_some_and(|s| !is_serial(s)) {
+            return Err(PickError::SerialInvalid);
+        }
+        let open = self.files.iter().find(|f| !files.contains_key(*f));
+        // A variant may name files itself; the run says which it leaves open.
+        if let Some(missing) = open.filter(|_| variant.is_none()) {
+            return Err(PickError::FileMissing(missing.clone()));
+        }
+        let s = |t: &str| CValue::Str(t.to_owned());
+        let opt = |t: Option<&str>| t.map_or(CValue::Null, s);
+        let inputs = files.iter().map(|(k, v)| (k.clone(), s(v))).collect();
+        let pairs = [
+            ("inputs", CValue::Obj(inputs)),
+            ("program", s(&self.program.to_string())),
+            ("program_digest", s(&self.digest)),
+            ("serial", opt(serial)),
+            ("variant", opt(variant)),
+        ];
+        Ok(CValue::Obj(pairs.map(|(k, v)| (k.to_owned(), v)).into()))
+    }
 }
 
 /// The touched program as the list read just now has it: still there, and the same version.
