@@ -1867,6 +1867,7 @@ version = "0.0.1"
 dependencies = [
  "fid-align-solve",
  "fid-canon",
+ "fid-chain",
  "fid-construct",
  "fid-filter",
  "fid-fit",
@@ -1883,14 +1884,19 @@ dependencies = [
  "fid-kunc",
  "fid-num",
  "fid-pkg",
+ "fid-profile",
  "fid-report-pdf",
  "fid-scan-cmp",
  "fid-scan-edge",
  "fid-scan-mesh",
  "fid-scan-poly",
  "fid-scan-sect",
+ "fid-sign-core",
  "fid-stats",
+ "fid-trust-canon",
  "fid-types",
+ "fid-uuid",
+ "fid-vocab",
  "fid-vreplay",
 ]
 

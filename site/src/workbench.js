@@ -10,7 +10,59 @@
   const encoder = new TextEncoder();
   const decoder = new TextDecoder("utf-8");
 
-  // ---------------------------------------------------------------- WASI Host
+  // ---------------------------------------------------------------- WASI Host & Async Pool
+  // Chrome caps synchronous `new WebAssembly.Instance` on the main thread at 8 MiB, whereas
+  // async `WebAssembly.instantiate` has no 8 MiB cap. A tiny WeakMap-keyed pool of pre-instantiated
+  // WASI instances (with a per-call proxy) keeps `runKernelWasm` synchronous for all UI tabs and
+  // zero-overhead while supporting arbitrary WASM sizes across Chrome, Safari and Firefox.
+  const WASI_IMPORT_NAMES = [
+    "args_sizes_get", "args_get", "environ_sizes_get", "environ_get",
+    "clock_time_get", "random_get", "fd_read", "fd_write", "fd_close",
+    "fd_seek", "fd_fdstat_get", "fd_filestat_get", "fd_prestat_get",
+    "fd_prestat_dir_name", "path_open", "proc_exit",
+  ];
+  const wasmPools = new WeakMap();
+  const WASM_POOL_TARGET = 12;
+
+  async function spawnPooledInstance(wasmModule) {
+    let active = null;
+    const proxy = {};
+    for (const fn of WASI_IMPORT_NAMES) {
+      proxy[fn] = (...args) => (active ? active[fn](...args) : 52);
+    }
+    const instance = await WebAssembly.instantiate(wasmModule, { wasi_snapshot_preview1: proxy });
+    return { instance, setActive: (w) => { active = w; } };
+  }
+
+  function topUpWasmPool(wasmModule, target) {
+    let ps = wasmPools.get(wasmModule);
+    if (!ps) {
+      ps = { ready: [], inflight: 0, lastError: null };
+      wasmPools.set(wasmModule, ps);
+    }
+    const goal = target || WASM_POOL_TARGET;
+    const pending = [];
+    while (ps.ready.length + ps.inflight < goal) {
+      ps.inflight += 1;
+      const p = spawnPooledInstance(wasmModule)
+        .then((entry) => {
+          ps.lastError = null;
+          ps.ready.push(entry);
+        })
+        .catch((err) => {
+          ps.lastError = err;
+        })
+        .finally(() => { ps.inflight -= 1; });
+      pending.push(p);
+    }
+    return Promise.all(pending).then(() => {
+      if (ps.ready.length === 0 && ps.lastError) {
+        throw ps.lastError;
+      }
+      return ps.ready.length;
+    });
+  }
+
   function runKernelWasm(wasmModule, requestObj) {
     const stdinBytes = encoder.encode(JSON.stringify(requestObj));
     let stdinOffset = 0;
@@ -97,14 +149,26 @@
     };
 
     let instance;
-    try {
-      instance = new WebAssembly.Instance(wasmModule, { wasi_snapshot_preview1: wasi });
-    } catch (err) {
-      return {
-        exitCode: 3,
-        raw: "",
-        response: { ok: false, code: "wasm_instantiate", message: String(err && err.message ? err.message : err) },
-      };
+    let releaseActive = null;
+    const ps = wasmPools.get(wasmModule);
+    const pooled = ps && ps.ready.length > 0 ? ps.ready.pop() : null;
+    if (pooled) {
+      pooled.setActive(wasi);
+      instance = pooled.instance;
+      releaseActive = () => pooled.setActive(null);
+      topUpWasmPool(wasmModule, WASM_POOL_TARGET).catch(() => {});
+    } else {
+      if (ps) topUpWasmPool(wasmModule, WASM_POOL_TARGET).catch(() => {});
+      try {
+        instance = new WebAssembly.Instance(wasmModule, { wasi_snapshot_preview1: wasi });
+      } catch (err) {
+        const cause = ps && ps.lastError ? ps.lastError : err;
+        return {
+          exitCode: 3,
+          raw: "",
+          response: { ok: false, code: "wasm_instantiate", message: String(cause && cause.message ? cause.message : cause) },
+        };
+      }
     }
     memRef = instance.exports.memory;
     try {
@@ -117,6 +181,8 @@
           response: { ok: false, code: "wasm_trap", message: String(err && err.message ? err.message : err) },
         };
       }
+    } finally {
+      if (releaseActive) releaseActive();
     }
 
     const totalLen = stdoutChunks.reduce((acc, c) => acc + c.length, 0);
@@ -312,6 +378,7 @@
     { id: "gdt", label: "GD&T & Uncertainty", tabs: ["dmt", "fcf", "pattern", "unc", "risk"] },
     { id: "geom", label: "Geometry & Alignment", tabs: ["primitives", "filter", "construct", "align", "nurbs"] },
     { id: "kernel", label: "Kernel, QIF & Replay", tabs: ["kernel", "qif", "replay", "units"] },
+    { id: "trust", label: "Crypto & Governance", tabs: ["dsse", "chain", "profile", "uuid", "vocab"] },
   ];
 
   const TAB_CLI_SNIPPETS = {
@@ -338,6 +405,11 @@
     replay: `echo '{"op":"workbench.replay_compare","params":{"determinism":"D1","same_manifest":false,"same_platform_class":false,"delta_nm":0.4}}' | cargo run -q -p fid-guide-wasm`,
     units: `echo '{"op":"workbench.num_convert","params":{"mode":"length","value":25.00004,"decimals":3,"lower_limit":24.98,"upper_limit":25.0,"nominal_mm":25.0,"fit_code":"H7/g6"}}' | cargo run -q -p fid-guide-wasm`,
     fai: `echo '{"op":"workbench.fai_export","params":{"preset":"aerospace_manifold_16","rule":"iso_guard_band"}}' | cargo run -q -p fid-guide-wasm`,
+    dsse: `echo '{"op":"workbench.dsse_verify","params":{"preset":"ed25519_valid"}}' | cargo run -q -p fid-guide-wasm`,
+    chain: `echo '{"op":"workbench.chain_audit","params":{"attack":"clean"}}' | cargo run -q -p fid-guide-wasm`,
+    profile: `echo '{"op":"workbench.profile_inspect","params":{"profile":"regulated","tenant_preset":"two_stage_qa"}}' | cargo run -q -p fid-guide-wasm`,
+    uuid: `echo '{"op":"workbench.uuid_derive","params":{"namespace":"qif_project","part_number":"MM-AERO-401","revision":"Rev-C"}}' | cargo run -q -p fid-guide-wasm`,
+    vocab: `echo '{"op":"workbench.vocab_lint","params":{"preset":"clean_fai_report"}}' | cargo run -q -p fid-guide-wasm`,
   };
 
   const SPC_CLI_SNIPPET = `echo '{"op":"workbench.spc_analyze","params":{"unit":"mm","lsl":19.98,"usl":20.02,"rule_set":"nelson","values":[20.001,19.999,20.002,19.998,20.0,20.001,19.999,20.0,19.998,20.001,19.999,20.0,19.997,19.999,20.001,20.003,20.005,20.007,20.009,20.012]}}' | cargo run -q -p fid-guide-wasm`;
@@ -2019,6 +2091,7 @@
       const bytes = await resp.arrayBuffer();
       await verifyWasmDigest(bytes, expectedSha);
       const compiled = await WebAssembly.compile(bytes);
+      await topUpWasmPool(compiled, WASM_POOL_TARGET);
       const probe = runKernelWasm(compiled, { op: "canon.digest", params: { json_a: "{\"b\":1,\"a\":2}" } });
       if (probe.exitCode !== 0 || !probe.response || !probe.response.ok) {
         throw new Error((probe.response && probe.response.message) || "WASM self-probe failed");

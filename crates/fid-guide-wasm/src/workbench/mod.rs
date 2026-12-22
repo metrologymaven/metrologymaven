@@ -13,6 +13,7 @@ pub mod inspect;
 pub mod mesh_io;
 pub mod mesh_scan;
 pub mod scan;
+pub mod trust_ops;
 pub mod verify;
 pub mod xml_audit;
 

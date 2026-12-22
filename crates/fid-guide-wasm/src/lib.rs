@@ -92,6 +92,11 @@ pub fn dispatch(input: &[u8]) -> (u8, Vec<u8>) {
         "workbench.replay_compare" => workbench::dev_ops::replay_compare(params),
         "workbench.num_convert" => workbench::dev_ops::num_convert(params),
         "workbench.fai_export" => workbench::dev_ops::fai_export(params),
+        "workbench.dsse_verify" => workbench::trust_ops::dsse_verify(params),
+        "workbench.chain_audit" => workbench::trust_ops::chain_audit(params),
+        "workbench.profile_inspect" => workbench::trust_ops::profile_inspect(params),
+        "workbench.uuid_derive" => workbench::trust_ops::uuid_derive(params),
+        "workbench.vocab_lint" => workbench::trust_ops::vocab_lint(params),
         _ => Err(LabError::new("unknown_op", format!("unsupported lab operation `{op}`"))),
     };
 
