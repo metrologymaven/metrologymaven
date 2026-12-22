@@ -9,6 +9,7 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
+built_in: [fid-construct]
 satisfies: [REQ-KRN.CONS.DERIV.SECT-001, REQ-KRN.CONS.DERIV.SECT-003, REQ-KRN.CONS.DERIV.SECT-004]
 covers: [GOM.CON.10]
 depends_on: [KRN.CONS.DERIV.SECT.MODEL, KRN.NUM.PRED.ORIENT, GEO.TYPES.MESH]
@@ -97,8 +98,8 @@ Computes the exact piecewise-linear intersection between a cutting `SectionPlane
 
 ## Open questions
 
-- AC-3 asked for equal bytes after permuting the triangles as well. The bytes hold the triangle numbers, which such a permutation changes, so the criterion now compares the branches.
-- AC-5 asks for zero findings of `fid-knp1-lint`. The scan cannot resolve the re-exported `ConstructError` and reports `KNP1-PARSE-RESOLVE` ("alias chain is cyclic") wherever the module names it. It finds nothing else here. The leaf stays unflagged until the scan can resolve it.
+- AC-3 asked for equal bytes after permuting the triangles as well. The bytes hold the triangle numbers, which such a permutation changes, so the order of the triangles may change the bytes, and the criterion compares the branches.
+- AC-5: the digest is pinned in `crates/fid-construct/tests/deriv_sect_mesh.rs` and holds on x86-64, on ARM64 (emulated with qemu) and on `wasm32-wasip1` (Node). `fid-knp1-lint`, both passes, has no finding in the module; the other modules of the crate have some, among them false ones (`use super::Name;`, `fid_num::f::sqrt`).
 
 ## Children
 

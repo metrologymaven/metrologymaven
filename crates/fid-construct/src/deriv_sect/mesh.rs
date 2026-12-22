@@ -36,8 +36,9 @@ use fid_geo_types::Mesh;
 use fid_num::pred::{plane_side, Sign};
 use fid_num::{red, NumError};
 
-use super::model::{allocation_failed, Exact};
-use super::{plane_misses_surface, MeshView, SectionBranch, SectionParams, SectionPlane, SectionResult};
+use super::model::{
+    allocation_failed, plane_misses_surface, Exact, MeshView, SectionBranch, SectionParams, SectionPlane, SectionResult,
+};
 use crate::contract::ConstructError;
 
 const OP: &str = "deriv_sect.mesh";
