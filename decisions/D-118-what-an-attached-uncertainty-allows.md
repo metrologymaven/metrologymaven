@@ -39,5 +39,5 @@ interpretation: provisional
 
 - An uncertainty of a program that is not released follows D-108 first.
 - The comparison uses k of the normal distribution also if an input has degrees of freedom, because rule 3 takes it as leave to use a normal distribution. That leave is only given with a statement of linear propagation, so never to a model that rule 4 sends to Monte Carlo.
-- **Gap:** the Monte Carlo engine cannot draw correlated inputs that are not normal. For such a model there is only linear propagation, the comparison ends with an error, and by rule 3 a probability releases nothing.
+- **Gap:** the Monte Carlo engine cannot draw correlated inputs that are not normal. For such a model there is only linear propagation. Its statement has the mark `shape_not_checked`, which blocks a release under every rule, and the answer says in a sentence which inputs they are and that the limits rest on a normal distribution that nothing has checked. A comparison, or a model for which a straight line is not good enough, ends with `no_trials`. The mark is there however little such inputs contribute.
 - Rule 4 is a first-order estimate and only chooses. It gives 0.08 u for one rectangle, where 0.31 u is true [unverified for other shapes].

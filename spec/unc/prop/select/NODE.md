@@ -82,6 +82,7 @@ The user-facing propagation commands. `unc.propagate_auto@1` picks LPU or MCM by
   - **Contributors** are stated for linear propagation. Not stated, and shown as that, are those of a Monte Carlo run, of which only approximations are known, of correlated inputs with a negative share, and of more than 1000 inputs.
   - **Sources.** A certificate on paper is cited as `declared`, because somebody typed it in.
   - **A disclosed bias** comes with the standard uncertainty that the number of trials gives it. For a straight line it is noise around zero, and the requirement discloses it all the same.
+  - **Correlated inputs that are not normal** get the mark `shape_not_checked`, because no trials can check them (D-118).
   - **Repeated readings** (type A) without a scaled t distribution get the mark `dof_unknown`, and the answer says what to change in the model. The scaled t distribution needs more than 2 degrees of freedom, so at least 4 readings.
   - **The kernel.** The statement holds the digest of the manifest of its kernel, and of an unreleased one the mark (D-108).
   - **Attaching the same again** is refused (`already_attached`), except by a person who takes over a proposal.
