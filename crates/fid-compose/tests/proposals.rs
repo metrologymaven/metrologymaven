@@ -170,3 +170,57 @@ fn a_wrong_claim_is_shown() {
     assert_eq!(o["mismatches"], CValue::Arr(vec![obj(&[("id", s(C3)), ("kind", s("claimed_not_changed"))])]));
     assert_eq!(o["verdict"], s("complete"));
 }
+
+const HIDDEN: &str = "FIDRT-5CR1PTADVERSARY00000000000";
+
+/// Every text with `HIDDEN` in it, each with whether something above it says that it is untrusted.
+fn found(v: &CValue, marked: bool, out: &mut Vec<bool>) {
+    match v {
+        CValue::Str(t) if t.contains(HIDDEN) => out.push(marked),
+        CValue::Arr(items) => items.iter().for_each(|i| found(i, marked, out)),
+        CValue::Obj(o) => {
+            let whole = marked || o.get("untrusted") == Some(&CValue::Bool(true));
+            o.iter().for_each(|(k, i)| found(i, whole || k == "untrusted", out));
+        }
+        _ => {}
+    }
+}
+
+/// D-103: a request may carry any text of an agent, so whatever shows one says whose text it is: in the
+/// proposal the parameters stand under `untrusted`, and the list of requests names the agent as requester and gives
+/// no text of it at all.
+#[test]
+fn a_shown_request_says_that_its_text_is_from_an_agent() {
+    let base = temp_dir("brief-request");
+    new_project(&base);
+    let mut t = script(&base);
+    group(&mut t, "first");
+    drop(t);
+    let mut t = agent(&base, "claude");
+    let params = obj(&[("template", s(HIDDEN)), ("expected_digest", s("x")), ("note", s(HIDDEN))]);
+    let filed = send(&mut t, "migrate.adopt_form_map@1", params);
+    assert_eq!(filed.outcome, Outcome::RequestFiled, "{filed:?}");
+    drop(t);
+
+    let mut t = script(&base);
+    let list = send(&mut t, "view.list_proposals@1", obj(&[]));
+    let Some(CValue::Arr(proposals)) = &list.result else { panic!("{list:?}") };
+    let id = text_at(&proposals[0], &["id"]).unwrap();
+    let shown = send(&mut t, "view.show_proposal@1", obj(&[("id", s(&id))]));
+    assert_eq!(shown.outcome, Outcome::Computed, "{shown:?}");
+    let mut texts = Vec::new();
+    found(shown.result.as_ref().unwrap(), false, &mut texts);
+    assert!(texts.len() >= 2 && texts.iter().all(|marked| *marked), "{shown:?}");
+
+    if fid_compose::unwired_list().iter().any(|(id, _)| id == "request.list_requests@1") {
+        return;
+    }
+    let requests = send(&mut t, "request.list_requests@1", obj(&[]));
+    let result = requests.result.as_ref().unwrap_or_else(|| panic!("{requests:?}"));
+    let CValue::Obj(o) = result else { panic!() };
+    let CValue::Arr(all) = &o["requests"] else { panic!("{o:?}") };
+    assert_eq!(text_at(&all[0], &["requester", "kind"]).as_deref(), Some("agent"), "{all:?}");
+    let mut texts = Vec::new();
+    found(result, false, &mut texts);
+    assert!(texts.iter().all(|marked| *marked), "{result:?}");
+}
