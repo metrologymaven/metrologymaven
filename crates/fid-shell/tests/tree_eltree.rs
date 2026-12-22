@@ -207,7 +207,7 @@ fn ac4_a_read_only_row_says_who_made_it_and_refuses_edits() {
     assert_eq!(tree.begin_rename(&uid(2)).unwrap_err(), refused);
     assert_eq!(tree.rename(&mut port, &uid(2), "x").unwrap_err(), refused);
     assert_eq!(tree.move_to(&mut port, &[&uid(5), &uid(2)], &uid(3)).unwrap_err(), refused);
-    assert_eq!(tree.set_visible(&mut port, &[&uid(2)], false).unwrap_err(), refused);
+    assert_eq!(tree.set_visible(&mut port, "main", &[&uid(2)], false).unwrap_err(), refused);
     assert!(calls.lock().unwrap().is_empty());
     let ax = ax(tree);
     let badge = ax.get_str(&format!("viz.tree/{}/read_only", uid(2))).unwrap();
@@ -230,7 +230,7 @@ fn ac5_rows_and_actions_have_stable_ids_and_commands() {
         assert_eq!(node.role, AxRole::TreeItem);
         assert_eq!(node.attrs.entity_id, Some(uid(n)));
         let act = ax.get_str(&format!("viz.tree/{}/visibility", uid(n))).unwrap();
-        assert_eq!(act.attrs.command.as_ref().unwrap().as_str(), TREE_VISIBILITY_CMD);
+        assert_eq!(act.attrs.command.as_ref().unwrap().as_str(), "view.set_visibility@1");
     }
     // The chip has an icon and a text, never the colour alone.
     let chip = ax.get_str(&format!("viz.tree/{}/status", uid(2))).unwrap();
@@ -271,8 +271,8 @@ fn hiding_a_group_hides_the_elements_in_it() {
     let (mut port, calls) = bus(vec![ApiReply::Committed { entry: Digest::from_bytes([7; 32]), result: None }]);
     let mut tree = ElementTree::default();
     tree.set_rows(small()).unwrap();
-    tree.set_visible(&mut port, &[&uid(1)], false).unwrap();
-    let args = json(&format!(r#"{{"ids":["{}","{}"],"visible":false}}"#, uid(2), uid(4)));
+    tree.set_visible(&mut port, "main", &[&uid(1)], false).unwrap();
+    let args = json(&format!(r#"{{"viewport":"main","op":"hide","entities":["{}","{}"]}}"#, uid(2), uid(4)));
     assert_eq!(*calls.lock().unwrap(), [(TREE_VISIBILITY_CMD.to_string(), args)]);
 }
 

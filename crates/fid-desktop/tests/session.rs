@@ -250,11 +250,56 @@ fn the_hidden_element_leaves_the_view() {
     let mut session = project.open(OpenMode::Write);
     let id = points(&mut session, "Scan", sheet(4, |_, _| 0.));
     let shown = |s: &fid_desktop::Session| s.scene().0.points.len();
+    let eye = |s: &mut fid_desktop::Session, id: &str| assert!(s.activate(&format!("viz.tree/{id}/visibility")));
     assert_eq!(shown(&session), 1);
-    session.activate(&format!("viz.tree/{id}/visibility"));
+    eye(&mut session, &id);
     assert_eq!(shown(&session), 0);
-    session.activate(&format!("viz.tree/{id}/visibility"));
+    assert!(!session.tree().row(&id).unwrap().visible);
+    let count = project.entries();
+    eye(&mut session, &id);
+    assert_eq!((shown(&session), project.entries()), (1, count + 1));
+    // A flag saved with the element hides it in every view; its eye clears the flag.
+    let ids = V::Arr(vec![s(&id)]);
+    session.submit("project.set_visibility@1", obj(&[("ids", ids), ("visible", V::Bool(false))])).unwrap();
+    assert_eq!(shown(&session), 0);
+    eye(&mut session, &id);
     assert_eq!(shown(&session), 1);
+}
+
+#[test]
+fn a_hidden_scan_result_keeps_its_row_and_can_come_back() {
+    let (project, mut session) = project_with_map("hidden-mesh");
+    let mesh = session.scene().0.meshes[0].entity.to_string();
+    assert!(session.activate(&format!("viz.tree/{mesh}/visibility")));
+    assert!(session.scene().0.meshes.is_empty());
+    assert!(!session.tree().row(&mesh).unwrap().visible);
+    // The view is part of the project: opened again, the mesh is still hidden and still listed.
+    drop(session);
+    let mut session = project.open(OpenMode::Write);
+    assert!(session.scene().0.meshes.is_empty());
+    assert!(session.activate(&format!("viz.tree/{mesh}/visibility")));
+    assert_eq!(session.scene().0.meshes[0].entity.to_string(), mesh);
+}
+
+/// VIZ.VIEW.VISIB.CMD AC-2: the call that `fid-compose` sends from the command line and as a script,
+/// sent from the application and from a command-line port, gives one digest.
+#[test]
+fn a_view_command_of_the_application_gives_the_digest_of_the_other_surfaces() {
+    let project = Project::new("digests");
+    let mut session = project.open(OpenMode::Write);
+    let id = points(&mut session, "Scan", sheet(4, |_, _| 0.));
+    points(&mut session, "Other", sheet(3, |_, _| 1.));
+    let params = [("viewport", s("main")), ("op", s("isolate")), ("entities", V::Arr(vec![s(&id)]))];
+    let gui = session.submit("view.set_visibility@1", obj(&params)).unwrap();
+    session.submit("journal.undo@1", obj(&[])).unwrap();
+    drop(session);
+    let mut host = project.host();
+    host.open_project(fid_compose::ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+    let mut port = fid_shell::ShellBus::new(Box::new(host.into_port()));
+    let command = fid_types::CommandId::parse("view.set_visibility@1").unwrap();
+    let cli = port.submit(command, obj(&params));
+    assert_eq!(gui.outcome, fid_surface::Outcome::Committed, "{gui:?}");
+    assert_eq!(gui.result, cli.result);
 }
 
 #[test]

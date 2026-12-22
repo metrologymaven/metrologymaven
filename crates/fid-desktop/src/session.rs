@@ -103,6 +103,8 @@ pub struct Session {
     dialog: Option<PanelId>,
     why: Arc<Mutex<WhyPanel>>,
     read_only: bool,
+    /// Elements whose saved visibility flag is off, which no viewport shows.
+    saved_off: BTreeSet<String>,
     /// The camera waits for the first painted size to fit the scene.
     unfitted: bool,
 }
@@ -201,6 +203,7 @@ impl Session {
             dialog: None,
             why,
             read_only: false,
+            saved_off: BTreeSet::new(),
             unfitted: true,
         };
         session.look_along(StdView::Isometric);
@@ -226,7 +229,8 @@ impl Session {
         match ElementTree::read(&mut self.bus) {
             Ok(rows) => {
                 self.publish();
-                let rows = self.with_unlisted(rows);
+                self.saved_off = rows.iter().filter(|r| !r.visible).map(|r| r.entity_id.clone()).collect();
+                let rows = self.with_view(rows);
                 if let Err(e) = lock(&self.tree).set_rows(rows) {
                     self.report(e.code(), &e.to_string());
                 }
@@ -253,27 +257,27 @@ impl Session {
         }
     }
 
-    /// Elements of the scene that the element list leaves out (clouds and meshes made by scan
-    /// commands are not in the element tree yet) get a row, so that all that is shown is listed.
-    fn with_unlisted(&self, mut rows: Vec<TreeRowModel>) -> Vec<TreeRowModel> {
-        let listed: BTreeSet<&str> = rows.iter().map(|r| r.entity_id.as_str()).collect();
-        let shown = self.scene.meshes.iter().map(|m| (m.entity, "scan.mesh"));
-        let shown = shown.chain(self.scene.points.iter().map(|(e, _)| (*e, "scan.cloud")));
-        let mut extra = Vec::new();
-        for (entity, kind) in shown {
-            let id = entity.to_string();
-            if !listed.contains(id.as_str()) {
-                extra.push(TreeRowModel {
-                    name: format!("{kind} {}", id.get(..8).unwrap_or_default()),
-                    entity_id: id,
-                    parent: None,
-                    kind: kind.into(),
-                    status: ResultOutcome::NotEvaluated,
-                    visible: true,
-                });
-            }
+    /// The rows with what the viewport hides marked. Clouds and meshes made by scan commands are
+    /// not in the element list, so they get a row here: all that can be shown is listed.
+    fn with_view(&self, mut rows: Vec<TreeRowModel>) -> Vec<TreeRowModel> {
+        let hidden: BTreeMap<String, &str> =
+            self.frame.iter().flat_map(|f| f.hidden.iter()).map(|(id, kind)| (id.to_string(), kind.as_str())).collect();
+        let listed: BTreeSet<String> = rows.iter().map(|r| r.entity_id.clone()).collect();
+        let shown = self.scene.meshes.iter().map(|m| (m.entity.to_string(), "scan.mesh"));
+        let shown = shown.chain(self.scene.points.iter().map(|(e, _)| (e.to_string(), "scan.cloud")));
+        let all: BTreeMap<String, &str> = hidden.clone().into_iter().chain(shown).collect();
+        let extra = all.into_iter().filter(|(id, _)| !listed.contains(id));
+        rows.extend(extra.map(|(id, kind)| TreeRowModel {
+            name: format!("{kind} {}", id.get(..8).unwrap_or_default()),
+            entity_id: id,
+            parent: None,
+            kind: kind.into(),
+            status: ResultOutcome::NotEvaluated,
+            visible: true,
+        }));
+        for row in &mut rows {
+            row.visible &= !hidden.contains_key(&row.entity_id);
         }
-        rows.append(&mut extra);
         rows
     }
 
@@ -685,10 +689,16 @@ impl Session {
             self.publish();
             return Ok(());
         }
+        if self.saved_off.contains(entity) {
+            let ids = CValue::Arr(vec![CValue::Str(entity.into())]);
+            let args = BTreeMap::from([("ids".into(), ids), ("visible".into(), CValue::Bool(true))]);
+            self.submit("project.set_visibility@1", CValue::Obj(args))?;
+            return Ok(());
+        }
         let reply = {
             let tree = lock(&self.tree);
             let visible = tree.row(entity).is_some_and(|r| r.visible);
-            tree.set_visible(&mut self.bus, &[entity], !visible)
+            tree.set_visible(&mut self.bus, VIEWPORT, &[entity], !visible)
         };
         match reply {
             Ok(reply) => self.after(&reply),

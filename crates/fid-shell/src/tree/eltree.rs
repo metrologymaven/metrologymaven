@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 /// The panel's stable ID.
 pub const TREE_PANEL_ID: &str = "viz.tree";
 /// Changes what a viewport shows.
-pub const TREE_VISIBILITY_CMD: &str = "project.set_visibility@1";
+pub const TREE_VISIBILITY_CMD: &str = "view.set_visibility@1";
 /// Renames an element or a group.
 pub const TREE_RENAME_CMD: &str = "project.rename_element@1";
 /// Moves elements and groups under another group.
@@ -687,8 +687,14 @@ impl ElementTree {
         Ok(bus.submit(command(TREE_MOVE_CMD)?, args))
     }
 
-    /// Shows or hides elements. A group stands for the elements in it.
-    pub fn set_visible(&self, bus: &mut ShellBus, ids: &[&str], visible: bool) -> Result<Envelope, TreeError> {
+    /// Shows or hides elements in a viewport. A group stands for the elements in it.
+    pub fn set_visible(
+        &self,
+        bus: &mut ShellBus,
+        viewport: &str,
+        ids: &[&str],
+        visible: bool,
+    ) -> Result<Envelope, TreeError> {
         let mut leaves = BTreeSet::new();
         let mut stack = Vec::new();
         for id in ids {
@@ -703,7 +709,12 @@ impl ElementTree {
             }
         }
         let list = leaves.into_iter().map(CValue::Str).collect();
-        let args = params([("ids", CValue::Arr(list)), ("visible", CValue::Bool(visible))]);
+        let op = if visible { "show" } else { "hide" };
+        let args = params([
+            ("viewport", CValue::Str(viewport.into())),
+            ("op", CValue::Str(op.into())),
+            ("entities", CValue::Arr(list)),
+        ]);
         Ok(bus.submit(command(TREE_VISIBILITY_CMD)?, args))
     }
 
