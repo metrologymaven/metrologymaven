@@ -258,7 +258,8 @@ fn no_ball_reports_the_mesh_size_at_a_sharp_edge() {
         let (mesh, local) = block(h, r, apart);
         let surface = SurfaceView::mesh(&mesh, &|_| false).unwrap();
         let field = measure(&surface, Definition::Sphere, &WallParams::new(0.02), 4);
-        let (mut walls, mut rims) = (0, 0);
+        let (mut walls, mut rims, mut beside) = (0, 0, 0);
+        let mut lowest = f64::INFINITY;
         for (i, q) in local.iter().enumerate() {
             let gap: Vec<f64> = (0..3).map(|k| q[k].min(size[k] - q[k])).collect();
             let on: Vec<usize> = (0..3).filter(|&k| gap[k] < 1e-9).collect();
@@ -270,9 +271,21 @@ fn no_ball_reports_the_mesh_size_at_a_sharp_edge() {
                 walls += 1;
                 let want = 1e-3 * size[on[0]].min(2. * side);
                 assert!((field.value(i).unwrap() - want).abs() < 1e-9, "{h} {q:?} {:?} {want}", field.value(i));
+                // A side limits it exactly when it is nearer than half the wall.
+                let gap = 2. * side - size[on[0]];
+                if gap.abs() > 1e-9 {
+                    assert_eq!(field.is_edge_limited(i), gap < 0., "{h} {q:?}");
+                }
+                beside += u64::from(field.is_edge_limited(i));
+                lowest = lowest.min(want);
             }
         }
         assert!(walls > 10 && rims > 50, "{walls} {rims}");
+        // The headline is the thinnest wall at every cell size; the edges are told apart.
+        let all = stats(&field, &Limits::new(0.0029, 0.0031).unwrap(), None).unwrap();
+        assert!((all.min.unwrap() - 0.003).abs() < 1e-9 && all.below == 0, "{all:?}");
+        assert_eq!((all.edge_limited, all.no_match), (beside, rims));
+        assert!((all.min_with_edges.unwrap() - lowest).abs() < 1e-9);
     }
 }
 

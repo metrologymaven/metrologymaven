@@ -7,7 +7,13 @@
 //!
 //! SHA-256 of `"FIDTHK" | 1 | provenance length u64 | provenance canonical JSON | n u64 |
 //! n x (status u8, value f64)`, little-endian; a point without a value has `+0.0`. The status bytes
-//! are those of a deviation field.
+//! are those of a deviation field. A field with marked points continues with `"edge_limited"` and
+//! n bytes, 1 for a marked point.
+//!
+//! # Marked points
+//!
+//! A `VALID` point is marked when a face beside it limits its ball, not one opposite (D-095). Its value
+//! is no wall thickness, so [`stats`] counts it apart.
 
 use crate::ThkError;
 use fid_kci::kci::json::{to_canonical, Json};
@@ -90,6 +96,7 @@ impl ThicknessProvenance {
 pub struct ThicknessField {
     values: Vec<f64>,
     status: Vec<DevStatus>,
+    edge_limited: Vec<bool>,
     provenance: ThicknessProvenance,
     provenance_json: Vec<u8>,
     digest: Digest,
@@ -111,6 +118,14 @@ impl ThicknessField {
     }
     pub fn status(&self, i: usize) -> Option<DevStatus> {
         self.status.get(i).copied()
+    }
+    /// Whether point `i` is marked.
+    pub fn is_edge_limited(&self, i: usize) -> bool {
+        self.edge_limited.get(i) == Some(&true)
+    }
+    /// One flag per point.
+    pub fn edge_limited(&self) -> &[bool] {
+        &self.edge_limited
     }
     /// The value column, `+0.0` where a point has none.
     pub fn values(&self) -> &[f64] {
@@ -136,11 +151,17 @@ pub struct ThicknessFieldBuilder {
     provenance: ThicknessProvenance,
     values: Vec<f64>,
     status: Vec<Option<DevStatus>>,
+    edge_limited: Vec<bool>,
 }
 
 impl ThicknessFieldBuilder {
     pub fn new(points: usize, provenance: ThicknessProvenance) -> ThicknessFieldBuilder {
-        ThicknessFieldBuilder { provenance, values: vec![0.0; points], status: vec![None; points] }
+        ThicknessFieldBuilder {
+            provenance,
+            values: vec![0.0; points],
+            status: vec![None; points],
+            edge_limited: vec![false; points],
+        }
     }
 
     fn set(&mut self, index: usize, status: DevStatus, value: f64) -> Result<(), ThkError> {
@@ -171,6 +192,13 @@ impl ThicknessFieldBuilder {
     pub(crate) fn outcome(&mut self, index: usize, outcome: Outcome) -> Result<(), ThkError> {
         match outcome {
             Outcome::Valid(t) => self.valid(index, t),
+            Outcome::EdgeLimited(t) => {
+                self.valid(index, t)?;
+                if let Some(m) = self.edge_limited.get_mut(index) {
+                    *m = true;
+                }
+                Ok(())
+            }
             Outcome::NoMatch => self.no_match(index),
             Outcome::Excluded => self.excluded(index),
         }
@@ -195,9 +223,14 @@ impl ThicknessFieldBuilder {
             row[1..].copy_from_slice(&v.to_bits().to_le_bytes());
             h.update(&row);
         }
+        if self.edge_limited.contains(&true) {
+            h.update(b"edge_limited");
+            h.update(&self.edge_limited.iter().map(|m| u8::from(*m)).collect::<Vec<_>>());
+        }
         Ok(ThicknessField {
             values: self.values,
             status,
+            edge_limited: self.edge_limited,
             provenance: self.provenance,
             provenance_json,
             digest: Digest::from_bytes(h.finish()),
@@ -209,6 +242,8 @@ impl ThicknessFieldBuilder {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Outcome {
     Valid(f64),
+    /// A value limited by a face beside the point.
+    EdgeLimited(f64),
     NoMatch,
     Excluded,
 }
@@ -236,7 +271,8 @@ impl Limits {
     }
 }
 
-/// Counts and statistics of one region. A value on a limit is within.
+/// Counts and statistics of one region. A value on a limit is within. Marked points are in none of the
+/// three classes and not in `min`, `max` and `mean`.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct RegionStats {
     pub below: u64,
@@ -244,6 +280,9 @@ pub struct RegionStats {
     pub above: u64,
     pub no_match: u64,
     pub excluded: u64,
+    /// The marked points, and the smallest value when they are counted too.
+    pub edge_limited: u64,
+    pub min_with_edges: Option<f64>,
     pub min: Option<f64>,
     pub max: Option<f64>,
     pub mean: Option<f64>,
@@ -257,6 +296,8 @@ pub fn stats(field: &ThicknessField, limits: &Limits, region: Option<&[bool]>) -
     }
     let mut out = RegionStats::default();
     let mut values = Vec::new();
+    let mut lowest: Option<f64> = None;
+    let bad = |_| ThkError::BadValue { index: 0 };
     for (i, (s, &v)) in field.status.iter().zip(&field.values).enumerate() {
         if region.is_some_and(|r| r.get(i) != Some(&true)) {
             continue;
@@ -264,6 +305,10 @@ pub fn stats(field: &ThicknessField, limits: &Limits, region: Option<&[bool]>) -
         match s {
             DevStatus::NoMatch => out.no_match += 1,
             DevStatus::Excluded => out.excluded += 1,
+            DevStatus::Valid if field.is_edge_limited(i) => {
+                out.edge_limited += 1;
+                lowest = Some(lowest.map_or(Ok(v), |l| f::total_min(l, v)).map_err(bad)?);
+            }
             DevStatus::Valid => {
                 if v < limits.min {
                     out.below += 1;
@@ -277,7 +322,6 @@ pub fn stats(field: &ThicknessField, limits: &Limits, region: Option<&[bool]>) -
         }
     }
     if let Some((&first, rest)) = values.split_first() {
-        let bad = |_| ThkError::BadValue { index: 0 };
         let (mut lo, mut hi) = (first, first);
         for &v in rest {
             lo = f::total_min(lo, v).map_err(bad)?;
@@ -287,5 +331,9 @@ pub fn stats(field: &ThicknessField, limits: &Limits, region: Option<&[bool]>) -
         out.max = Some(hi);
         out.mean = Some(red::mean(&values).map_err(bad)?);
     }
+    out.min_with_edges = match (out.min, lowest) {
+        (Some(a), Some(b)) => Some(f::total_min(a, b).map_err(bad)?),
+        (a, b) => a.or(b),
+    };
     Ok(out)
 }

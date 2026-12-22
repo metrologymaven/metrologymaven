@@ -9,6 +9,7 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
+built_in: [fid-scan-thk, fid-scan-cmd]
 satisfies: [REQ-SCAN.THK-003, REQ-SCAN.THK-005, REQ-SCAN.THK-006, REQ-SCAN.THK-007]
 covers: [GOM.SRF.07]
 depends_on: [SCAN.THK.RAY, SCAN.THK.TFIELD, GEO.INDEX, GEO.DIST]
@@ -79,7 +80,7 @@ The alternative wall-thickness definition: at each surface point, the diameter o
 ## Open questions
 
 - As built: REQ-004 is read as leaving out every triangle that touches the start vertex: the facets of a curved surface cut into any ball at their common vertex, so with them no curved wall would have a thickness. A first ball that is already empty is `NO_MATCH`, as the thickness is not known to be within the maximum.
-- As built: `edge_limited` (REQ-007, D-095) is not built yet, so the leaf is not flagged built.
+- As built: the pitch is the longest edge at the point, or in a cloud the distance to its sixth neighbour; an own face may turn 20 degrees from the tangent plane before it counts as a sharp edge [unverified]. In a colour map the marked points are the bin `EDGE_LIMITED`, neutral and hatched.
 - As built: `max_angle` and `corridor` are refused with this method.
 
 ## Children

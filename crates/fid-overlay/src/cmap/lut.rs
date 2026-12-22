@@ -5,7 +5,7 @@ use fid_render::lod::{
     attr::{Attributes, Material},
     raster::Chunk,
 };
-use fid_scan_cmp::band::{Binned, NO_DATA};
+use fid_scan_cmp::band::{Binned, EDGE_LIMITED, NO_DATA};
 use fid_types::Digest;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,6 +66,10 @@ impl Lut {
         let mut hatch = false;
         let index = if bin == NO_DATA {
             self.count + 2
+        } else if bin == EDGE_LIMITED {
+            // Neutral like a point without a value, but hatched: it has one that is no wall thickness.
+            hatch = true;
+            self.count + 2
         } else if usize::from(bin) > self.edges.len() {
             return Err(Error::InvalidField);
         } else if self.mode == Mode::Stepped {
@@ -113,7 +117,7 @@ impl Lut {
             .zip(&binned.bins)
             .map(|(&v, &bin)| {
                 let x = v as f32;
-                if bin == NO_DATA {
+                if bin == NO_DATA || bin == EDGE_LIMITED {
                     Ok(0.)
                 } else if x.is_finite() {
                     Ok(x)

@@ -27,7 +27,8 @@
 //!   edge at the start point, or in a cloud the distance to its sixth neighbour.
 //!
 //! A larger ball that rests on a side wall is the largest one there is, and is reported: next to an edge
-//! the thickness falls to zero by this definition.
+//! the thickness falls to zero by this definition. The point is marked `edge_limited` (D-095), so that
+//! no statistic takes it for a wall.
 
 use crate::field::{Outcome, ThicknessFieldBuilder};
 use crate::wall::{along, cross, dot, sub, unit, Cancel, CloudSurface, Kind, MeshSurface, SurfaceView, WallParams, V3};
@@ -84,6 +85,8 @@ fn verdict(r: f64, contact: &Contact, n: &V3, cut: bool, pitch: f64) -> Outcome 
     let side = contact.normal.is_none_or(|m| dot(&m, n) > 0.0 - SIDE_COS);
     if cut || (side && r <= pitch) {
         Outcome::NoMatch
+    } else if side {
+        Outcome::EdgeLimited(2.0 * r)
     } else {
         Outcome::Valid(2.0 * r)
     }

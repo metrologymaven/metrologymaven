@@ -14,7 +14,7 @@ use fid_render_oracle::{
     raster,
 };
 use fid_scan_cmp::{
-    band::{Binned, ScalarField, NO_DATA},
+    band::{Binned, ScalarField, EDGE_LIMITED, NO_DATA},
     DevStatus,
 };
 use fid_types::Digest;
@@ -165,4 +165,21 @@ fn rounded_values_never_override_kernel_outliers_or_no_data() {
         assert!(solid > 0);
         assert_eq!(dark > 0, i < 2);
     }
+}
+
+/// A point limited by an edge looks neither like its value nor like a point without one.
+#[test]
+fn edge_limited_points_are_a_class_of_their_own() {
+    let values = [0.; 3];
+    let (lut, mut bins) = setup(&values, &[DevStatus::Valid; 3], false);
+    let positions = [[0.; 3]; 3];
+    let mut look = |bin: u16| {
+        bins.bins[0] = bin;
+        format!("{:?}", lut.stepped(&bins, &positions).unwrap().0)
+    };
+    let own = bins_of(&mut look);
+    assert!(own[0] != own[1] && own[0] != own[2]);
+}
+fn bins_of(look: &mut dyn FnMut(u16) -> String) -> [String; 3] {
+    [EDGE_LIMITED, NO_DATA, 2].map(look)
 }

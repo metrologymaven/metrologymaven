@@ -61,6 +61,8 @@ pub struct Scalar<'a> {
     pub digest: Digest,
     pub values: &'a [f64],
     pub status: &'a [fid_scan_cmp::DevStatus],
+    /// Points kept out of the bands, for a field that can have them.
+    pub marked: Option<&'a [bool]>,
 }
 pub const SURFACE_BIN: &str = "compare.surface_bin@1";
 impl Project {
@@ -71,12 +73,15 @@ impl Project {
                 digest: field.digest(),
                 values: field.values(),
                 status: field.statuses(),
+                marked: None,
             }),
             Element::Thickness { source, field } => Some(Scalar {
                 source: *source,
                 digest: field.digest(),
                 values: field.values(),
                 status: field.statuses(),
+                marked: (field.provenance().definition == fid_scan_thk::Definition::Sphere)
+                    .then_some(field.edge_limited()),
             }),
             _ => None,
         }
@@ -103,13 +108,14 @@ impl Project {
         }
         let weights =
             self.mesh(scalar.source).ok().map(|m| band::vertex_weights_cancellable(m.mesh(), cancel)).transpose()?;
+        let marked = scalar.marked;
         let scalar = band::ScalarField {
             digest: expected,
             values: scalar.values,
             status: scalar.status,
             weights: weights.as_deref(),
         };
-        band::surface_bin_cancellable(scalar, bands, selected, cancel)
+        band::surface_bin_marked(scalar, marked, bands, selected, cancel)
     }
 
     pub fn invoke_surface_bin(&self, raw: &[u8], cancel: &dyn Fn() -> bool) -> Result<CValue> {

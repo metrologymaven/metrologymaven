@@ -103,10 +103,22 @@ fn the_ball_takes_no_ray_options() {
         assert_eq!(cli(&mut p, &line).unwrap_err().code, "scan.thk.bad_parameter");
     }
     assert!(p.journal.is_empty());
-    // On the whole plate, rims included, nothing thinner than two cells of 1 mm is reported.
+    // The thinnest wall of the whole plate is found although the plate has edges.
     let line = format!("compare thickness-wall --source {} --method sphere --max-thickness 0.01", id(PLATE));
-    let report = cli(&mut p, &line).unwrap().1;
-    assert!(num(field(&report, "min")) >= 0.0015, "{report:?}");
+    let (made, report) = cli(&mut p, &line).unwrap();
+    assert!((num(field(&report, "min")) - 0.002).abs() < 1e-6, "{report:?}");
+    let marked = num(field(&report, "edge_limited"));
+    assert!(marked > 0. && num(field(&report, "min_with_edges")) <= num(field(&report, "min")), "{report:?}");
+    let f = thickness(&p, made[0]).clone();
+    assert_eq!(f.edge_limited().iter().filter(|m| **m).count() as f64, marked);
+    // A colour map has them in a class of their own.
+    let flags = format!("--field {} --bands 0.0025,0.0035", made[0]);
+    let bins = p.invoke_cli("compare", "surface-bin", &flags.split(' ').collect::<Vec<_>>()).unwrap();
+    assert_eq!(num(field(&bins, "edge_limited_count")), marked);
+    for (i, bin) in list(field(&bins, "bins")).iter().enumerate() {
+        assert_eq!(num(bin) == f64::from(fid_scan_cmp::band::EDGE_LIMITED), f.is_edge_limited(i));
+    }
+    replays(&p, plate());
 }
 
 #[test]
