@@ -1,0 +1,19 @@
+{
+  "format": "fid-i18n-catalog@1",
+  "locale": "en",
+  "messages": {
+    "desktop.view.canvas": "3D view",
+    "desktop.view.cpu": "Drawn on the CPU: no graphics adapter can present",
+    "desktop.view.empty": "Nothing to show",
+    "desktop.view.fit": "Fit",
+    "desktop.view.front": "Front",
+    "desktop.view.iso": "Isometric",
+    "desktop.view.mode_edges": "Edges",
+    "desktop.view.mode_shaded": "Shaded",
+    "desktop.view.right": "Right",
+    "desktop.view.title": "3D view",
+    "desktop.view.tools": "View",
+    "desktop.view.top": "Top"
+  },
+  "version": 1
+}

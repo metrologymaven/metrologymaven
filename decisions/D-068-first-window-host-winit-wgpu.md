@@ -21,11 +21,11 @@ updated: 2026-12-22
 - D-055 chose GPUI, provisional on evidence of zero-copy viewport composition, and says to reopen the decision if that is missing. `VIZ.SHELL.SPKGPUI` did not measure it (CONSTITUTION §2).
 - D-057 forbids any shipped crate from reaching `ttf-parser`, and its addendum asks for a decision before a product crate uses a GPUI fork.
 
-Checked on 2026-12-22 on Linux, from the published crates:
+Checked on 2026-12-22 on Linux, from the published crates and the crate `fid-desktop` on this branch:
 
 | Point | GPUI (`gpui` + `gpui_platform` 0.3.0, the upstream crates) | `winit` 0.30 + `wgpu` 27 + `accesskit_winit` 0.34 + `softbuffer` 0.4 + `swash` 0.2 |
 |---|---|---|
-| Rust version | No MSRV promise ("latest stable"); the `msrv` job builds every crate except `fid-spike-gpui` on 1.89 | Not yet built on 1.89 when this was written; the crate declares the workspace MSRV |
+| Rust version | No MSRV promise ("latest stable"); the `msrv` job builds every crate except `fid-spike-gpui` on 1.89 | `cargo +1.89 check -p fid-desktop --all-targets` passes |
 | `ttf-parser` | Reached directly and through `cosmic-text` | Not in the graph |
 | `cargo deny check` with this repository's `deny.toml` | Licences fail: `cbindgen`, `dwrote` and `option-ext` are `MPL-2.0` | Passes |
 | Sharing `fid-render`'s `wgpu` 27 texture | Renders with `wgpu` 31 (Linux), Metal or Direct3D 11; no external-texture entry point found in its public API except a macOS video surface | Same `wgpu` device, so the texture is sampled directly |

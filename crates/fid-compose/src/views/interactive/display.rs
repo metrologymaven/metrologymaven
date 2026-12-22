@@ -13,6 +13,8 @@ pub struct DisplayFrame {
     pub view: ViewState,
     pub labels: Vec<ProposalLabel>,
     pub table: IdTable,
+    /// The deviation fields whose colour maps the scene shows.
+    pub fields: Arc<[MappedField]>,
 }
 
 struct Published {
@@ -20,6 +22,7 @@ struct Published {
     actor: PrincipalKind,
     client: String,
     table: IdTable,
+    fields: Arc<[MappedField]>,
     frame: Arc<DisplayFrame>,
 }
 
@@ -29,7 +32,7 @@ fn compose(
     client: &str,
     viewport: &str,
     now: Duration,
-    mut table: IdTable,
+    (mut table, fields): (IdTable, Arc<[MappedField]>),
 ) -> Result<Arc<DisplayFrame>, BusError> {
     let context = Context {
         store: &session.store,
@@ -46,7 +49,7 @@ fn compose(
             table.register(Some(Identity::Derived(DerivedId { source, op: ViewOp::Ghost }))).ok().map(|rid| rid.get())
         })
         .map_err(|e| invalid(&format!("{e:?}")))?;
-    Ok(Arc::new(DisplayFrame { scene, view, labels, table }))
+    Ok(Arc::new(DisplayFrame { scene, view, labels, table, fields }))
 }
 
 type Surfaces = BTreeMap<(Uuid, String), Published>;
@@ -87,7 +90,8 @@ impl Displays {
         let count = item.session.highlights.count(viewport);
         item.session.highlights.tick(now);
         if item.session.highlights.count(viewport) != count {
-            item.frame = compose(&mut item.session, item.actor, &item.client, viewport, now, item.table.clone())?;
+            let layers = (item.table.clone(), Arc::clone(&item.fields));
+            item.frame = compose(&mut item.session, item.actor, &item.client, viewport, now, layers)?;
         }
         Ok(Some(Arc::clone(&item.frame)))
     }
@@ -97,7 +101,7 @@ impl Displays {
         namespace: Uuid,
         viewport: &str,
         mut session: interaction::Session,
-        table: IdTable,
+        (table, fields): (IdTable, Arc<[MappedField]>),
         params: &CValue,
         ctx: &HandlerCtx,
     ) -> Result<CValue, BusError> {
@@ -118,9 +122,9 @@ impl Displays {
         }
         let now = self.epoch.elapsed();
         let result = session.invoke_mcp("view_highlight", params, actor, client, now)?;
-        let frame = compose(&mut session, actor, client, viewport, now, table.clone())?;
+        let frame = compose(&mut session, actor, client, viewport, now, (table.clone(), Arc::clone(&fields)))?;
         surfaces.retain(|(ns, id), _| *ns != namespace || session.store.viewports.contains_key(id));
-        surfaces.insert(key, Published { session, actor, client: client.to_owned(), table, frame });
+        surfaces.insert(key, Published { session, actor, client: client.to_owned(), table, fields, frame });
         Ok(result)
     }
 }

@@ -546,6 +546,11 @@ impl InProcessHost {
         self.project.as_ref().map(ProjectGuard::namespace)
     }
 
+    /// The frames that viewport commands publish for the surface of this process.
+    pub fn displays(&self) -> crate::Displays {
+        self.composition.free_parts().displays.clone()
+    }
+
     pub(crate) fn into_settings_transport(self) -> Result<HostTransport, HostError> {
         let (port, closed, project) = self.split();
         let mut port = port.ok_or(HostError::Bus(closed.error))?;

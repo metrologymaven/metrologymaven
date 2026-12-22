@@ -23,6 +23,8 @@ use std::collections::BTreeMap;
 pub enum Target {
     /// An interactive widget of a panel.
     Widget { id: String, command: Option<CommandId> },
+    /// The mark that opens and closes a tree item.
+    Expand(String),
     /// The tab of a panel.
     Tab(PanelId),
 }
@@ -134,6 +136,8 @@ struct Painter<'a> {
     scroll_x: f32,
     /// The widest content of the panel being drawn.
     widest: f32,
+    /// Chips of the tree being drawn show their sign only.
+    short_chips: bool,
 }
 
 impl Painter<'_> {
@@ -268,6 +272,7 @@ pub fn paint_window(
         panel: None,
         scroll_x: 0.,
         widest: 0.,
+        short_chips: false,
     };
     let mut area = window;
     if !top.is_empty() {

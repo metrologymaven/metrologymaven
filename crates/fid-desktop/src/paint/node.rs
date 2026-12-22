@@ -25,7 +25,7 @@ fn kind(node: &UiNode) -> Kind {
 /// What a leaf shows: a value of record shows its value.
 pub(super) fn text(node: &UiNode) -> &str {
     match (&node.ax.role_override, &node.ax.value) {
-        (Some(AxRole::ValueOfRecord), Some(v)) if !v.is_empty() => v,
+        (Some(AxRole::ValueOfRecord | AxRole::TextField), Some(v)) if !v.is_empty() => v,
         _ => &node.label,
     }
 }
@@ -103,6 +103,8 @@ impl Painter<'_> {
             Kind::Table => self.table(node, at, clip),
             Kind::Tree => {
                 let mut y = at.y;
+                // One rule for the whole tree, so that its chips line up.
+                self.short_chips = node.children.iter().any(|item| self.is_tight(item, at));
                 for item in &node.children {
                     self.tree_item(item, Rect { y, h: d.row, ..at }, clip);
                     y += d.row;
@@ -248,6 +250,20 @@ impl Painter<'_> {
         self.label(text(node), face, d.font, inner, ink, clip);
     }
 
+    /// Where the name of a tree item starts.
+    fn name_start(&self, node: &UiNode, rect: Rect) -> f32 {
+        let d = self.dims;
+        let level = node.ax.position.as_ref().and_then(|p| p.level).unwrap_or(1).clamp(1, 32);
+        rect.x + d.pad / 2. + level as f32 * 14. * d.unit + d.unit * 2.
+    }
+    /// Whether the name and the full chips of a tree item do not fit beside each other.
+    fn is_tight(&self, node: &UiNode, rect: Rect) -> bool {
+        let d = self.dims;
+        let name = self.fonts.width(Face::Regular, d.font, text(node)).ceil();
+        let chips: f32 = node.children.iter().map(|c| self.natural(c) + d.gap).sum();
+        self.name_start(node, rect) + name + chips > rect.right()
+    }
+
     fn tree_item(&mut self, node: &UiNode, rect: Rect, clip: Rect) {
         if rect.intersect(clip).is_empty() {
             return;
@@ -263,23 +279,30 @@ impl Painter<'_> {
             let fill = self.colour(under);
             self.canvas.fill(rect, fill, clip);
         }
-        let level = node.ax.position.as_ref().and_then(|p| p.level).unwrap_or(1).clamp(1, 32);
         let step = 14. * d.unit;
-        let x = rect.x + d.pad / 2. + (level - 1) as f32 * step;
+        let at = self.name_start(node, rect);
+        let x = at - step - d.unit * 2.;
         if let Some(open) = node.ax.expanded {
-            self.chevron(Rect::new(x, rect.y, step, rect.h), open, clip);
+            let cell = Rect::new(x, rect.y, step, rect.h);
+            self.chevron(cell, open, clip);
+            let target = Target::Expand(node.widget_id.clone());
+            self.hits.push(Hit { panel: self.panel.clone(), target, rect: cell.intersect(clip) });
         }
         let ink = self.ink(node);
-        let at = x + step + d.unit * 2.;
-        let inner = Rect::new(at, rect.y, (rect.right() - at).max(0.), rect.h);
-        self.label(text(node), Face::Regular, d.font, inner, ink, clip);
-        // Chips and actions that belong to the item stand at its right end.
+        // Chips and actions that belong to the item stand at its right end. Where the name needs
+        // the room, a chip shows its sign only; its text stays in the accessibility tree.
+        let tight = self.short_chips;
         let mut right = rect.right();
         for child in node.children.iter().rev() {
-            let w = self.natural(child);
+            let sign = child.label.split(' ').next().filter(|_| tight && is_chip(child));
+            let short = sign.map(|sign| UiNode { label: sign.to_string(), ..child.clone() });
+            let shown = short.as_ref().unwrap_or(child);
+            let w = self.natural(shown).min((right - at).max(0.));
             right -= w + d.gap;
-            self.leaf_node(child, Rect::new(right, rect.y, w, rect.h), clip);
+            self.leaf_node(shown, Rect::new(right, rect.y, w, rect.h), clip);
         }
+        let inner = Rect::new(at, rect.y, (right - at).max(0.), rect.h);
+        self.label(text(node), Face::Regular, d.font, inner, ink, clip);
     }
 
     /// A small triangle that points right, or down when the item is open.

@@ -1,0 +1,270 @@
+//! Acceptance tests of `VIZ.SHELL.DOCK.WINDOW` that need no display.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod common;
+use common::*;
+use fid_canon::CValue as V;
+use fid_desktop::a11y::tree_update;
+use fid_desktop::input::{Key, Mods};
+use fid_desktop::session::{pixels, Drag};
+use fid_desktop::view3d::View3d;
+use fid_render::frame::graph::WgpuSource;
+use fid_shell::{ThemeId, UiStyleToken};
+use fid_store::OpenMode;
+
+#[test]
+fn ac1_a_project_with_two_point_sets_is_shown_and_not_changed() {
+    let project = Project::new("two-sets");
+    let mut writer = project.open(OpenMode::Write);
+    let flat = points(&mut writer, "Reference sheet", sheet(20, |_, _| 0.));
+    let wave = points(&mut writer, "Measured sheet", sheet(20, |x, y| 5. + (x * 0.5).sin() + (y * 0.4).cos()));
+    drop(writer);
+    let before = project.entries();
+    let mut session = project.open(OpenMode::Read);
+    let mut view = View3d::new(&WgpuSource::new());
+    println!("adapter: {}", view.adapter());
+    let still = still(&mut session, &mut view, [1280, 800]);
+    keep("two-sets", &still);
+    let ax = session.ax_tree(&still.frame).unwrap();
+    for (id, name) in [(&flat, "Reference sheet"), (&wave, "Measured sheet")] {
+        assert_eq!(ax.get_str(&format!("viz.tree/{id}")).unwrap().name, name);
+    }
+    assert_eq!(project.entries(), before);
+}
+
+#[test]
+fn ac7_the_measured_surface_shows_the_bins_of_its_colour_map() {
+    let (_project, mut session) = project_with_map("map");
+    let mut view = View3d::new(&WgpuSource::new());
+    keep("deviation", &still(&mut session, &mut view, [1280, 800]));
+    // Seen from above, the light falls straight on the sheet and leaves the colours as they are.
+    session.key(Key::Char('5'), Mods::default());
+    let still = still(&mut session, &mut view, [1280, 800]);
+    keep("deviation-top", &still);
+    let slot = still.frame.viewports[0].rect;
+    let mut colours = std::collections::BTreeMap::new();
+    for y in slot.y as usize..slot.bottom() as usize {
+        for x in slot.x as usize..slot.right() as usize {
+            let at = (y * 1280 + x) * 4;
+            *colours.entry(still.rgba[at..at + 3].to_vec()).or_insert(0) += 1;
+        }
+    }
+    let shown = |hex: &str| {
+        let rgb: Vec<u8> = (1..6).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
+        colours.iter().any(|(c, n)| *n > 20 && c.iter().zip(&rgb).all(|(a, b)| a.abs_diff(*b) <= 2))
+    };
+    let palette = fid_canon::parse(include_bytes!("../../../design/tokens/palettes/pal.step.cvd@1.json")).unwrap();
+    let V::Obj(palette) = palette else { panic!() };
+    let V::Arr(swatches) = &palette["colors"] else { panic!() };
+    let seen = swatches.iter().filter(|c| matches!(c, V::Str(c) if shown(c))).count();
+    assert!(seen >= 2, "{seen} of {swatches:?}");
+}
+
+fn project_with_map(name: &str) -> (Project, fid_desktop::Session) {
+    let project = Project::new(name);
+    let mut session = project.open(OpenMode::Write);
+    let (_, field) = compared(&mut session);
+    let spec = fid_canon::parse(include_bytes!("../../../fixtures/viz/devfield-10k/cmap-5bin.json")).unwrap();
+    commit(&mut session, "view.set_colormap@1", &[("field", s(&field)), ("spec", spec)]);
+    (project, session)
+}
+
+#[test]
+fn ac2_a_project_that_is_not_there_is_an_error_with_its_code() {
+    let project = Project::new("none");
+    let e = project.try_open("root:work/nothing", OpenMode::Read).unwrap_err();
+    assert!(!e.code().is_empty() && !e.to_string().is_empty(), "{e:?}");
+    // The executable: a refused project fails with the code, and wrong arguments are told apart.
+    let run =
+        |args: &[&str]| std::process::Command::new(env!("CARGO_BIN_EXE_fid-desktop")).args(args).output().unwrap();
+    let image = project.0.join("frame.png");
+    let refused = run(&["root:nowhere/p", "--headless", image.to_str().unwrap()]);
+    assert_eq!(refused.status.code(), Some(1));
+    let said = String::from_utf8(refused.stderr).unwrap();
+    assert!(said.starts_with("fid-desktop: bad_"), "{said}");
+    assert!(!image.exists());
+    for wrong in [&[][..], &["root:a/b", "--size", "0x0"], &["root:a/b", "--wat"], &["root:a/b", "--scale", "20"]] {
+        assert_eq!(run(wrong).status.code(), Some(2), "{wrong:?}");
+    }
+}
+
+#[test]
+fn ac4_panel_frames_run_no_3d_pass_and_copy_nothing_back() {
+    let (_project, mut session) = project_with_map("passes");
+    let mut view = View3d::new(&WgpuSource::new());
+    if view.is_cpu() {
+        println!("skipped: this host has no Vulkan, Direct3D 12 or software adapter");
+        return;
+    }
+    let mut fonts = fid_desktop::paint::Fonts::bundled().unwrap();
+    let mut draw = |session: &mut fid_desktop::Session, view: &mut View3d| {
+        let frame = session.paint(&mut fonts, [1280, 800], 1.).unwrap();
+        let size = pixels(frame.viewports[0].rect);
+        let clear = session.theme().active_tokens().unwrap().color_of(UiStyleToken::SurfaceSunken);
+        let state = session.view_state(size);
+        assert!(view.texture(session.scene(), &state, size, clear).unwrap().is_some());
+        frame
+    };
+    draw(&mut session, &mut view);
+    session.drag(Drag::Orbit, 40., 10.);
+    let frame = draw(&mut session, &mut view);
+    let passes = view.metrics().passes;
+    assert!(passes >= 2);
+    for i in 0..50 {
+        let hit = frame.hits[i % frame.hits.len()].clone();
+        session.set_hover(Some(&hit));
+        session.scroll(&frame, 700., 700., [0., -1.], 1.);
+        draw(&mut session, &mut view);
+    }
+    assert_eq!(view.metrics().passes, passes);
+    assert_eq!(view.metrics().readbacks, 0);
+}
+
+#[test]
+fn ac5_without_an_adapter_the_cpu_draws_the_same_scene_and_says_so() {
+    let (_project, mut session) = project_with_map("cpu");
+    let mut view = View3d::cpu();
+    let cpu = still(&mut session, &mut view, [1280, 800]);
+    keep("cpu", &cpu);
+    let ax = session.ax_tree(&cpu.frame).unwrap();
+    assert!(ax.get_str("viz.viewport/cpu").unwrap().name.contains("CPU"));
+    let mut gpu = View3d::new(&WgpuSource::new());
+    if gpu.is_cpu() {
+        println!("not compared: this host has no adapter");
+        return;
+    }
+    let other = still(&mut session, &mut gpu, [1280, 800]);
+    assert!(session.ax_tree(&other.frame).unwrap().get_str("viz.viewport/cpu").is_none());
+    let slot = cpu.frame.viewports[0].rect;
+    let (mut same, mut all) = (0, 0);
+    for y in slot.y as usize..slot.bottom() as usize {
+        for x in slot.x as usize..slot.right() as usize {
+            let at = (y * 1280 + x) * 4;
+            all += 1;
+            same += usize::from((0..3).all(|k| cpu.rgba[at + k].abs_diff(other.rgba[at + k]) <= 3));
+        }
+    }
+    assert!(same * 100 >= all * 98, "{same} of {all}");
+}
+
+#[test]
+fn ac6_navigation_changes_the_camera_and_not_the_journal() {
+    let (project, mut session) = project_with_map("camera");
+    let mut view = View3d::new(&WgpuSource::new());
+    still(&mut session, &mut view, [1280, 800]);
+    let before = project.entries();
+    let mut last = session.camera().live;
+    let mut moved = |session: &mut fid_desktop::Session, what: &str| {
+        session.settle();
+        assert_ne!(session.camera().live, last, "{what}");
+        last = session.camera().live;
+    };
+    session.drag(Drag::Orbit, 60., 20.);
+    moved(&mut session, "orbit");
+    session.drag(Drag::Pan, 30., -10.);
+    moved(&mut session, "pan");
+    session.zoom(3., Some([100., 100.]));
+    moved(&mut session, "zoom");
+    for key in ['1', '5', '0', '+', 'f'] {
+        session.key(Key::Char(key), Mods::default());
+        moved(&mut session, &key.to_string());
+    }
+    assert!(session.activate("viz.viewport/front"));
+    moved(&mut session, "front");
+    // The view range follows a deep zoom: the surface is not cut away.
+    session.key(Key::Char('f'), Mods::default());
+    session.settle();
+    session.zoom(10., None);
+    let state = session.view_state([900, 400]);
+    assert!(state.camera.near_m > 0. && state.camera.near_m < state.camera.far_m);
+    state.validate().unwrap();
+    assert_eq!(project.entries(), before);
+}
+
+#[test]
+fn ac8_every_accessible_node_reaches_the_platform_tree() {
+    let (_project, mut session) = project_with_map("ax");
+    let mut view = View3d::cpu();
+    let still = still(&mut session, &mut view, [1280, 800]);
+    session.key(Key::Tab, Mods::default());
+    let tree = session.ax_tree(&still.frame).unwrap();
+    let update = tree_update(&tree);
+    assert_eq!(update.nodes.len(), tree.len());
+    let wire = tree.to_accesskit_update();
+    let mut focus = 0;
+    for ((id, node), (_, sent)) in update.nodes.iter().zip(&wire.nodes) {
+        let source = tree.get_by_accesskit_id(fid_shell::AxNodeId::new(id.0).unwrap()).unwrap();
+        assert_eq!(node.author_id(), Some(source.id.as_str()));
+        assert_eq!(node.label(), Some(source.name.as_str()));
+        let b = node.bounds().unwrap();
+        assert_eq!([b.x0, b.y0], [source.bounds.x(), source.bounds.y()]);
+        assert!(
+            (b.x1 - b.x0 - source.bounds.width()).abs() < 1e-9 && (b.y1 - b.y0 - source.bounds.height()).abs() < 1e-9
+        );
+        let role = format!("{:?}", node.role()).to_lowercase();
+        assert_eq!(role, sent.role.as_camel_str().to_lowercase());
+        focus += usize::from(*id == update.focus);
+    }
+    assert_eq!(focus, 1);
+    // What is drawn has a place in the tree.
+    for id in still.frame.bounds.keys() {
+        assert!(tree.get_str(id).is_some(), "{id}");
+    }
+}
+
+#[test]
+fn a_rename_is_one_entry_and_undo_takes_it_back() {
+    let project = Project::new("rename");
+    let mut session = project.open(OpenMode::Write);
+    let id = points(&mut session, "Scan", sheet(4, |_, _| 0.));
+    let before = project.entries();
+    session.activate(&format!("viz.tree/{id}"));
+    session.key(Key::F2, Mods::default());
+    for _ in 0..4 {
+        session.key(Key::Backspace, Mods::default());
+    }
+    for c in "Plate".chars() {
+        session.key(Key::Char(c), Mods::default());
+    }
+    session.key(Key::Enter, Mods::default());
+    assert_eq!(project.entries(), before + 1);
+    assert_eq!(session.tree().row(&id).unwrap().name, "Plate");
+    session.key(Key::Char('z'), Mods { command: true, shift: false });
+    assert_eq!(session.tree().row(&id).unwrap().name, "Scan");
+}
+
+#[test]
+fn a_refused_command_is_a_row_in_the_problems_panel() {
+    let project = Project::new("refused");
+    let mut writer = project.open(OpenMode::Write);
+    let id = points(&mut writer, "Scan", sheet(4, |_, _| 0.));
+    drop(writer);
+    let mut session = project.open(OpenMode::Read);
+    assert!(session.problems().is_empty());
+    assert!(session.activate(&format!("viz.tree/{id}/visibility")));
+    assert_eq!(session.problems().len(), 1);
+}
+
+#[test]
+fn the_hidden_element_leaves_the_view() {
+    let project = Project::new("hide");
+    let mut session = project.open(OpenMode::Write);
+    let id = points(&mut session, "Scan", sheet(4, |_, _| 0.));
+    let shown = |s: &fid_desktop::Session| s.scene().0.points.len();
+    assert_eq!(shown(&session), 1);
+    session.activate(&format!("viz.tree/{id}/visibility"));
+    assert_eq!(shown(&session), 0);
+    session.activate(&format!("viz.tree/{id}/visibility"));
+    assert_eq!(shown(&session), 1);
+}
+
+#[test]
+fn every_theme_and_scale_paints() {
+    let (_project, mut session) = project_with_map("themes");
+    let mut view = View3d::cpu();
+    for theme in ThemeId::ALL {
+        session.set_theme(theme);
+        let frame = still(&mut session, &mut view, [1280, 800]);
+        keep(&format!("theme-{}", theme.as_str()), &frame);
+        assert!(frame.rgba.chunks_exact(4).all(|p| p[3] == 255));
+    }
+}

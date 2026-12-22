@@ -20,6 +20,7 @@ use std::{collections::BTreeMap, sync::Mutex, time::Instant};
 mod colour;
 mod display;
 mod points;
+pub use colour::MappedField;
 pub use display::{DisplayFrame, Displays};
 
 struct Interactive {
@@ -145,7 +146,7 @@ impl Interactive {
         active: &dyn StateView,
         ctx: &HandlerCtx,
         source: Option<Digest>,
-    ) -> Result<(Targets, colour::Colours), HandlerError> {
+    ) -> Result<(Targets, colour::Mapped), HandlerError> {
         let revision = source
             .map(|head| self.revisions.as_ref().ok_or_else(|| invalid("UnknownRevision"))?.revision(head))
             .transpose()?;
@@ -161,7 +162,7 @@ impl Interactive {
                 }
             }
         }
-        let mut colours = colour::Colours::new();
+        let mut colours = colour::Mapped::default();
         if let Some(host) = &self.scan {
             let snapshot = host.snapshot(state, ctx.cancel())?;
             colours = colour::of(&snapshot, ctx)?;
@@ -216,7 +217,8 @@ impl Handler for Interactive {
                 };
                 let source = self.source(&store, viewport, &heads)?;
                 let (targets, colours) = self.targets(state, c, source)?;
-                let (working, table) = scene(&targets, &colours)?;
+                let (working, table) = scene(&targets, &colours.colours)?;
+                let fields: Arc<[MappedField]> = colours.fields.into();
                 let mut session = interaction::Session { store, heads, working, ..Default::default() };
                 let mut names = std::collections::BTreeSet::new();
                 if let Some(CValue::Arr(rows)) = args.get("ghosts") {
@@ -236,10 +238,10 @@ impl Handler for Interactive {
                 for name in names {
                     let head = session.heads.get(name).copied().ok_or_else(|| invalid("UnknownBranch"))?;
                     let (targets, colours) = self.targets(state, c, Some(head))?;
-                    let (branch, _) = scene(&targets, &colours)?;
+                    let (branch, _) = scene(&targets, &colours.colours)?;
                     session.branches.insert(name.to_owned(), branch);
                 }
-                let result = self.displays.publish(self.namespace, viewport, session, table, p.value(), c)?;
+                let result = self.displays.publish(self.namespace, viewport, session, (table, fields), p.value(), c)?;
                 Ok((vec![], Some(result)))
             }
             _ => {
@@ -248,7 +250,7 @@ impl Handler for Interactive {
                 let (targets, colours) = self.targets(state, c, source)?;
                 let mut session = fid_pick::Session { targets, ..Default::default() };
                 if self.tool == "view_pick_point" {
-                    let (scene, table) = scene(&session.targets, &colours)?;
+                    let (scene, table) = scene(&session.targets, &colours.colours)?;
                     let size = [view.viewport.width_px, view.viewport.height_px];
                     let frame = render_offscreen(&scene, &view, size, Options::default())
                         .map_err(|_| invalid("RenderUnavailable"))?;

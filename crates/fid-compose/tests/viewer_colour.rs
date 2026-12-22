@@ -78,7 +78,12 @@ fn a_mapped_field_colours_the_measured_points_by_kernel_bins() {
 
     let spec = fid_canon::parse(include_bytes!("../../../fixtures/viz/devfield-10k/cmap-5bin.json")).unwrap();
     call(&mut port, "view.set_colormap@1", &[("field", text(&field)), ("spec", spec)]);
-    let mapped = colours(&shown(&mut port));
+    let frame = shown(&mut port);
+    let legend = &frame.fields[0];
+    assert_eq!((legend.element, legend.field.to_string()), (id, field.clone()));
+    assert_eq!((legend.swatches.len(), legend.no_data), (5, 0));
+    assert_eq!(legend.counts, [12, 36, 48, 36, 12]);
+    let mapped = colours(&frame);
     // The deviations run from -0.55 mm to +0.55 mm in steps of 0.1 mm, one step per column.
     let bin = |x: usize| mapped[x];
     assert_eq!(distinct(&mapped), 5);

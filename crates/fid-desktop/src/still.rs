@@ -1,0 +1,62 @@
+//! One frame of the application as an image: the window without a window
+//! (REQ-VIZ.SHELL.DOCK.WINDOW-007).
+use crate::paint::{Fonts, Frame};
+use crate::session::{pixels, Session};
+use crate::view3d::View3d;
+use crate::DesktopError;
+use std::path::Path;
+
+/// A finished frame: opaque RGBA8 pixels, and the painted panels they came from.
+#[derive(Debug, Clone)]
+pub struct Still {
+    pub size: [u32; 2],
+    pub rgba: Vec<u8>,
+    pub frame: Frame,
+}
+
+/// Paints the panels and puts the 3D view into its slots.
+pub fn compose(
+    session: &mut Session,
+    view: &mut View3d,
+    fonts: &mut Fonts,
+    size: [u32; 2],
+    scale: f32,
+) -> Result<Still, DesktopError> {
+    let frame = session.paint(fonts, size, scale)?;
+    let clear = session
+        .theme()
+        .active_tokens()
+        .map(|t| t.color_of(fid_shell::UiStyleToken::SurfaceSunken))
+        .ok_or_else(|| DesktopError::Shell("no theme".into()))?;
+    let mut rgba = frame.canvas.rgba().to_vec();
+    for slot in &frame.viewports {
+        let [w, h] = pixels(slot.rect);
+        let state = session.view_state([w, h]);
+        let under = view.pixels(session.scene(), &state, [w, h], clear)?;
+        let [x0, y0] = [slot.rect.x, slot.rect.y].map(|v| v.round() as usize);
+        let stride = size[0] as usize * 4;
+        for (row, line) in under.chunks_exact(w as usize * 4).enumerate() {
+            let start = (y0 + row) * stride + x0 * 4;
+            let end = (start + line.len()).min((y0 + row + 1) * stride);
+            let Some(target) = rgba.get_mut(start..end) else { break };
+            for (over, under) in target.chunks_exact_mut(4).zip(line.chunks_exact(4)) {
+                if let [_, _, _, 0] = over {
+                    over.copy_from_slice(under);
+                }
+            }
+        }
+    }
+    Ok(Still { size, rgba, frame })
+}
+
+/// Writes a frame as a PNG file.
+pub fn write_png(path: &Path, still: &Still) -> Result<(), DesktopError> {
+    let io = |e: &dyn std::fmt::Display| DesktopError::Io(format!("{}: {e}", path.display()));
+    let file = std::fs::File::create(path).map_err(|e| io(&e))?;
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), still.size[0], still.size[1]);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().map_err(|e| io(&e))?;
+    writer.write_image_data(&still.rgba).map_err(|e| io(&e))?;
+    writer.finish().map_err(|e| io(&e))
+}

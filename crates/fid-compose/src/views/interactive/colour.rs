@@ -6,13 +6,35 @@ use crate::scan::Snapshot;
 use fid_overlay::cmap::{
     lut::Lut,
     rebin::Command as _,
-    spec::{to_band_set, Catalogue, Mode, Resolution},
+    spec::{to_band_set, Catalogue, ColorMapSpec, Mode, Resolution},
 };
 use fid_scan_cmp::band::NO_DATA;
 use fid_view::draw::{cross, dot, sub, unit, Point, Rgb};
 
 /// Two faces that meet at more than this angle keep separate normals (cosine of 40 degrees).
 const CREASE_COS: f64 = 0.766;
+
+/// A deviation field that colours an element of a frame.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MappedField {
+    /// The element whose samples are coloured.
+    pub element: Uuid,
+    pub field: Uuid,
+    pub spec: ColorMapSpec,
+    /// sRGB colours of the map: one per bin, or the ramp of a continuous map.
+    pub swatches: Vec<[u8; 3]>,
+    /// Samples in each bin, from below the first edge to above the last one.
+    pub counts: Vec<u64>,
+    /// Samples without a deviation.
+    pub no_data: u64,
+}
+
+/// The colours of a scene and the fields they come from.
+#[derive(Default)]
+pub(super) struct Mapped {
+    pub colours: Colours,
+    pub fields: Vec<MappedField>,
+}
 
 /// The display colour of each sample of an element, with the size of its deviation (0 for none).
 pub(super) type Colours = BTreeMap<Uuid, Vec<(Rgb, f64)>>;
@@ -28,8 +50,8 @@ fn linear(c: u8) -> f32 {
 
 /// The colours of every element that a mapped field measures. When several fields measure one
 /// element, the field with the highest ID wins: IDs grow with time, so that is the latest one.
-pub(super) fn of(snapshot: &Snapshot, ctx: &HandlerCtx) -> Result<Colours, BusError> {
-    let mut out = Colours::new();
+pub(super) fn of(snapshot: &Snapshot, ctx: &HandlerCtx) -> Result<Mapped, BusError> {
+    let mut out = Mapped::default();
     for (id, spec) in &snapshot.color_maps {
         let Some(Element::Field { actual, field }) = snapshot.project.elements.get(id) else { continue };
         let resolution = if spec.input().edges_m.len() == 4 { Resolution::FiveStepCvd } else { Resolution::Native };
@@ -69,7 +91,16 @@ pub(super) fn of(snapshot: &Snapshot, ctx: &HandlerCtx) -> Result<Colours, BusEr
             })
             .collect::<Option<Vec<_>>>()
             .ok_or_else(|| invalid("InvalidColourMap"))?;
-        out.insert(*actual, colours);
+        out.colours.insert(*actual, colours);
+        out.fields.retain(|f| f.element != *actual);
+        out.fields.push(MappedField {
+            element: *actual,
+            field: *id,
+            spec: spec.clone(),
+            swatches: swatches.iter().take(steps).map(|c| [c[0], c[1], c[2]]).collect(),
+            counts: binned.summary.iter().map(|b| b.count).collect(),
+            no_data: binned.no_data_count,
+        });
     }
     Ok(out)
 }
