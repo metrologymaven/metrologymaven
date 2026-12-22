@@ -47,6 +47,7 @@ use crate::profiles::ResolvedProfile;
 use crate::taint::{escape_delimiters, render_untrusted_text, taint_and_render, taint_envelope};
 use crate::text::first_forbidden;
 use crate::tools::{tool_for, McpError, McpTool, ToolKind};
+use crate::watch::ClientWatch;
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue};
 use fid_surface::jobs::{
     classify, BusEvent, BusRequest, BusTransport, CancelState, CancelStatus, InvocationId, KeySource, MonotonicClock,
@@ -470,6 +471,9 @@ pub struct SessionConfig {
     /// `AUTO.MCP.MODES.SELECT`). Reserved session keys (`agentPrincipal`, `branch`, `profile`,
     /// `sessionId`) cannot be overridden.
     pub init_meta: BTreeMap<String, CValue>,
+    /// Asked while a job or a call runs, so that neither runs on for a client that has gone
+    /// (REQ-AUTO.MCP.SESS-018).
+    pub watch: ClientWatch,
 }
 
 impl Default for SessionConfig {
@@ -486,6 +490,7 @@ impl Default for SessionConfig {
             long_running_timeout: DEFAULT_LONG_RUNNING_TIMEOUT,
             long_running_commands: BTreeSet::new(),
             init_meta: BTreeMap::new(),
+            watch: ClientWatch::default(),
         }
     }
 }
@@ -1261,6 +1266,10 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
                 break;
             }
             let busy = self.has_active_jobs() || !self.pending.is_empty();
+            if busy && self.config.watch.is_gone() {
+                // As the next write would find out, if there were one.
+                return Err(FrameWriteError::Io(std::io::ErrorKind::BrokenPipe.into()).into());
+            }
             let received = if busy || self.tracker.transport().watched() {
                 let wait = if busy { poll } else { WATCH_INTERVAL.max(poll) };
                 rx.recv_timeout(wait)

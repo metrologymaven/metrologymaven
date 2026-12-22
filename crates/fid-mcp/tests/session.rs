@@ -1847,65 +1847,98 @@ impl Write for FailAfterLinesWriter {
     }
 }
 
+/// The result of `thread`, or a failure when it does not end in 30 s.
+fn join_soon<T>(thread: thread::JoinHandle<T>, what: &str) -> T {
+    let start = Instant::now();
+    while !thread.is_finished() {
+        assert!(start.elapsed() < Duration::from_secs(30), "{what}: still running after 30 s");
+        thread::sleep(Duration::from_millis(5));
+    }
+    thread.join().unwrap_or_else(|_| panic!("{what}: panicked"))
+}
+
 #[test]
 fn fix2_broken_pipe_stdout_write_failure_still_cancels_active_jobs() {
-    // A. Live pipe (`serve_stdio_live`): drop stdout read end BEFORE closing stdin.
-    let catalog = load_session_catalog();
-    let profile = full_test_profile();
-    let bus = FakeSessionBus::new(BusMode::Normal);
-    let config = SessionConfig { agent_name: "pipe-agent".to_string(), ..SessionConfig::default() };
+    // A. Live pipe (`serve_stdio_live`): drop stdout read end BEFORE closing stdin. Without the watch the next
+    // progress line fails; with it the job has nothing more to say, and the session notices all the same.
+    let unread = |watch: bool| {
+        let catalog = load_session_catalog();
+        let profile = full_test_profile();
+        let bus = FakeSessionBus::new(BusMode::Normal);
+        let (mut client_to_srv, srv_stdin) = mem_pipe();
+        let (srv_to_client, srv_stdout) = std::io::pipe().unwrap();
+        let mut config = SessionConfig { agent_name: "pipe-agent".to_string(), ..SessionConfig::default() };
+        #[cfg(unix)]
+        if watch {
+            let out = srv_stdout.try_clone().unwrap();
+            config.watch = fid_mcp::watch::ClientWatch::new(move || fid_mcp::watch::reader_gone(&out));
+        }
+        let bus_for_srv = bus.clone();
 
-    let (mut client_to_srv, srv_stdin) = mem_pipe();
-    let (srv_stdout, srv_to_client) = mem_pipe();
-    let bus_for_srv = bus.clone();
+        let server_handle = thread::spawn(move || {
+            let mut session =
+                Session::new(profile, catalog, bus_for_srv, InstantClock::new(), SystemKeySource::new(), config)
+                    .unwrap();
+            let res = session.serve_stdio_live(srv_stdin, srv_stdout, Duration::from_millis(5));
+            (res, session)
+        });
 
-    let server_handle = thread::spawn(move || {
-        let mut session =
-            Session::new(profile, catalog, bus_for_srv, InstantClock::new(), SystemKeySource::new(), config).unwrap();
-        let res = session.serve_stdio_live(srv_stdin, srv_stdout, Duration::from_millis(5));
-        (res, session)
-    });
+        let mut client_in = BufReader::new(srv_to_client);
+        let mut read_msg = || -> CValue {
+            let mut line = String::new();
+            let n = client_in.read_line(&mut line).expect("read from server");
+            assert!(n > 0, "unexpected EOF from server");
+            parse(line.trim_end_matches(['\r', '\n']).as_bytes()).expect("valid JSON line")
+        };
 
-    let mut client_in = BufReader::new(srv_to_client);
-    let mut read_msg = || -> CValue {
-        let mut line = String::new();
-        let n = client_in.read_line(&mut line).expect("read from server");
-        assert!(n > 0, "unexpected EOF from server");
-        parse(line.trim_end_matches(['\r', '\n']).as_bytes()).expect("valid JSON line")
-    };
-
-    client_to_srv
-        .write_all(
-            br#"{"id":1,"jsonrpc":"2.0","method":"initialize","params":{}}
+        client_to_srv
+            .write_all(
+                br#"{"id":1,"jsonrpc":"2.0","method":"initialize","params":{}}
 {"jsonrpc":"2.0","method":"notifications/initialized"}
 {"id":2,"jsonrpc":"2.0","method":"tools/call","params":{"_meta":{"progressToken":"bp-tok"},"arguments":{"points":500},"name":"demo_fit_large"}}
 "#,
-        )
-        .unwrap();
-    let _init = read_msg();
-    let acc = read_msg();
-    let env = obj_get(obj_get(&acc, "result"), "structuredContent");
-    assert_eq!(as_str(obj_get(env, "outcome")), "accepted");
-    let job_id_str = as_str(obj_get(env, "job_id")).to_string();
-    let job_id = Uuid::parse(&job_id_str).expect("valid job_id");
+            )
+            .unwrap();
+        let _init = read_msg();
+        let acc = read_msg();
+        let env = obj_get(obj_get(&acc, "result"), "structuredContent");
+        assert_eq!(as_str(obj_get(env, "outcome")), "accepted");
+        let job_id_str = as_str(obj_get(env, "job_id")).to_string();
+        let job_id = Uuid::parse(&job_id_str).expect("valid job_id");
+        // The fake bus tells of progress twice by itself.
+        for _ in 0..2 {
+            assert_eq!(as_str(obj_get(&read_msg(), "method")), "notifications/progress");
+        }
 
-    // Simulate abrupt client stdout disconnect (BrokenPipe) WHILE stdin (`client_to_srv`) stays open!
-    drop(client_in);
+        // Simulate abrupt client stdout disconnect (BrokenPipe) WHILE stdin (`client_to_srv`) stays open!
+        drop(client_in);
+        if !watch {
+            let more = BusEvent::Progress { job: job_id, fraction: 0.75, stage: "fitting".to_string() };
+            bus.state.lock().unwrap().events.push_back(more);
+        }
 
-    let (res, session) = server_handle.join().expect("server thread must exit on BrokenPipe");
-    assert!(matches!(res, Err(SessionError::FrameWrite(_))), "expected FrameWrite error on BrokenPipe, got {res:?}");
-    assert_eq!(session.active_job_count(), 0, "active job must be cancelled and reaped on BrokenPipe");
+        let (res, session) = join_soon(server_handle, "the server after its client closed the output");
+        assert!(
+            matches!(res, Err(SessionError::FrameWrite(_))),
+            "expected FrameWrite error on BrokenPipe, got {res:?}"
+        );
+        assert_eq!(session.active_job_count(), 0, "active job must be cancelled and reaped on BrokenPipe");
 
-    let cancel_call = bus
-        .calls()
-        .into_iter()
-        .find(|c| c.request.purpose == Purpose::Cancel && c.request.command.as_str() == "job.cancel_job@1")
-        .expect("job.cancel_job@1 must be dispatched on BrokenPipe");
-    assert_eq!(cancel_call.request.params, parse(format!(r#"{{"job":"{job_id_str}"}}"#).as_bytes()).unwrap());
-    assert_eq!(bus.job_state(job_id).as_deref(), Some("cancelled"));
+        let cancel_call = bus
+            .calls()
+            .into_iter()
+            .find(|c| c.request.purpose == Purpose::Cancel && c.request.command.as_str() == "job.cancel_job@1")
+            .expect("job.cancel_job@1 must be dispatched on BrokenPipe");
+        assert_eq!(cancel_call.request.params, parse(format!(r#"{{"job":"{job_id_str}"}}"#).as_bytes()).unwrap());
+        assert_eq!(bus.job_state(job_id).as_deref(), Some("cancelled"));
 
-    // Cleanly close stdin after server exit.
-    drop(client_to_srv);
+        // Cleanly close stdin after server exit.
+        drop(client_to_srv);
+    };
+    unread(false);
+    if cfg!(unix) {
+        unread(true);
+    }
 
     // B. Synchronous loop (`serve_stdio_sync`): BrokenPipe on 3rd line still cancels active job.
     let bus_sync = FakeSessionBus::new(BusMode::Normal);

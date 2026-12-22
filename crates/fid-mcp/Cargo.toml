@@ -27,6 +27,11 @@ fid-types = { path = "../fid-types" }
 # Bounded TOML profile parser (AUTO.MCP.SRV).
 toml = { version = "0.8", default-features = false, features = ["parse"] }
 
+# Whether the reader of the output is gone (REQ-AUTO.MCP.SESS-018), with no `unsafe` here: rustix 1, already in the
+# lock through fid-ctrl.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["event", "stdio"] }
+
 # Dev-only (ignored by the crate-graph lint): the tests check that the projection agrees with
 # the bus's own decision (CORE.BUS.POL.PROJ) for every command of the workspace registry and
 # every class, and file a real pending request through it. fid-bus builds SQLite, so these

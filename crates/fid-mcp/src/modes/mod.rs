@@ -33,6 +33,7 @@ use crate::session::{
     SessionConfig, DEFAULT_AGENT_NAME, DEFAULT_CALL_TIMEOUT,
 };
 use crate::skills::{self, Skill};
+use crate::watch::ClientWatch;
 use fid_canon::CValue;
 use fid_surface::jobs::SystemKeySource;
 use fid_surface::jobs::{BusEvent, BusRequest, BusTransport, InstantClock, KeySource, Purpose, SendError};
@@ -125,6 +126,8 @@ pub struct Options {
     pub agent_name: String,
     /// List only the front door to clients of MCP 2026-07-28 (`--tools front-door`).
     pub front_door: bool,
+    /// Not from the command line: how the session learns that its client is gone.
+    pub watch: ClientWatch,
 }
 
 impl Options {
@@ -141,6 +144,7 @@ impl Options {
             server: None,
             agent_name: DEFAULT_AGENT_NAME.to_string(),
             front_door: false,
+            watch: ClientWatch::default(),
         };
         let (mut agent, mut tools) = (None, None);
         let mut rest = args.iter();
@@ -535,6 +539,7 @@ where
         tell_branch: branch_index.is_some(),
         list_front_door: options.front_door,
         call_timeout: transport.call_timeout,
+        watch: options.watch.clone(),
         init_meta: BTreeMap::from([
             ("manifestDigest".to_string(), text(surface.manifest_digest())),
             ("mode".to_string(), text(mode)),

@@ -32,6 +32,7 @@ pub mod skills;
 pub mod taint;
 pub mod text;
 pub mod tools;
+pub mod watch;
 
 pub use adapter::{
     call_tool, call_tool_tainted, AgentSession, AuditSink, BusCall, McpBus, Refusal, Severity, ToolTable, Violation,

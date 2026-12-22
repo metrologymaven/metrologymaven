@@ -17,6 +17,7 @@ use fid_mcp::modes::select::{
 use fid_mcp::modes::{headless, stoppable, Access, EmbeddedSurface, ModeFailure, Options, EXIT_FAILED, EXIT_POLICY};
 use fid_mcp::profiles::EXIT_USAGE;
 use fid_mcp::session::McpTransport;
+use fid_mcp::watch::ClientWatch;
 use fid_store::settings::{
     machine_config_dir, resolve as resolve_settings, user_config_dir, FileStore, Scope, SettingsRegistry, Sources,
 };
@@ -210,7 +211,7 @@ fn configured_action() -> AppClosedAction {
 }
 
 fn serve(args: &[String]) -> Result<(), ModeFailure> {
-    let options = Options::parse(args)?;
+    let options = Options { watch: ClientWatch::stdout(), ..Options::parse(args)? };
     let surface = served_surface()?;
     crate::leftover::check();
     // A usage error is reported before an app or a project is looked for.
