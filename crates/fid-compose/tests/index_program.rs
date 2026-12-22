@@ -129,3 +129,101 @@ fn neighbours_are_found_and_nothing_is_written() {
     }
     assert_eq!(pc.entries(), before + 2, "only the selection and the frame are new");
 }
+
+/// A ZIP archive with the files as they are, without compression.
+fn archive(files: &[(&str, &str)]) -> Vec<u8> {
+    let crc = |data: &[u8]| {
+        !data.iter().fold(!0u32, |c, b| {
+            (0..8).fold(c ^ u32::from(*b), |c, _| (c >> 1) ^ (0xEDB8_8320 & (c & 1).wrapping_neg()))
+        })
+    };
+    let (mut out, mut list) = (Vec::new(), Vec::new());
+    for (name, text) in files {
+        let at = out.len() as u32;
+        let (len, name_len) = (text.len() as u32, name.len() as u16);
+        // Version, flags, method, time, date; then the check sum, the two sizes and the two lengths.
+        let mut head = [20u16, 0, 0, 0, 0x21].map(u16::to_le_bytes).concat();
+        head.extend([crc(text.as_bytes()), len, len].map(u32::to_le_bytes).concat());
+        head.extend([name_len, 0].map(u16::to_le_bytes).concat());
+        out.extend(b"PK\x03\x04");
+        out.extend(&head);
+        out.extend(name.as_bytes());
+        out.extend(text.as_bytes());
+        list.extend(b"PK\x01\x02\x14\x00");
+        list.extend(&head);
+        list.extend([0u8; 10]);
+        list.extend(at.to_le_bytes());
+        list.extend(name.as_bytes());
+    }
+    let (at, len, count) = (out.len() as u32, list.len() as u32, files.len() as u16);
+    out.extend(list);
+    out.extend(b"PK\x05\x06\0\0\0\0");
+    out.extend([count, count].map(u16::to_le_bytes).concat());
+    out.extend([len, at].map(u32::to_le_bytes).concat());
+    out.extend([0, 0]);
+    out
+}
+
+/// The points and queries of `fixtures/geo/index/uniform_1e5`, by the generator that is written down
+/// there (seed 21).
+fn uniform_1e5() -> (Vec<[f64; 3]>, Vec<[f64; 3]>) {
+    let mut state = 21u64;
+    let mut next = move || {
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let z = (state ^ (state >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        let z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    };
+    let unit = |n: u64| (n >> 11) as f64 * (1.0 / 9_007_199_254_740_992.0);
+    let points: Vec<[f64; 3]> = (0..100_000).map(|_| [0; 3].map(|_| unit(next()) * 0.125)).collect();
+    let queries = (0..32)
+        .map(|i| match i % 10 {
+            0 => points[(next() % 100_000) as usize],
+            _ => [0; 3].map(|_| unit(next()) * 0.140625 - 0.0078125),
+        })
+        .collect();
+    (points, queries)
+}
+
+/// AC-1 with its own fixture. A point set has at most 10,000 points, so the 100,000 come as the corners
+/// of a mesh of 25,000 tetrahedra.
+#[test]
+fn sixteen_neighbours_among_a_hundred_thousand_points() {
+    let (points, queries) = uniform_1e5();
+    let vertices: String = points.iter().map(|[x, y, z]| format!("<vertex x=\"{x}\" y=\"{y}\" z=\"{z}\"/>")).collect();
+    let faces = [[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]];
+    let triangles: String = (0..25_000)
+        .flat_map(|t| faces.map(|f| f.map(|i| 4 * t + i)))
+        .map(|[a, b, c]| format!("<triangle v1=\"{a}\" v2=\"{b}\" v3=\"{c}\"/>"))
+        .collect();
+    let model = format!(
+        "<model xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\" unit=\"meter\"><resources>\
+         <object id=\"1\" type=\"model\"><mesh><vertices>{vertices}</vertices><triangles>{triangles}</triangles></mesh>\
+         </object></resources><build><item objectid=\"1\"/></build></model>"
+    );
+    let types = "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" \
+                 ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"model\" \
+                 ContentType=\"application/vnd.ms-package.3dmanufacturing-3dmodel+xml\"/></Types>";
+    let links = "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship \
+                 Id=\"r1\" Type=\"http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel\" \
+                 Target=\"/3D/a.model\"/></Relationships>";
+    let pc = Computer::with_project("index-1e5");
+    let file = archive(&[("[Content_Types].xml", types), ("_rels/.rels", links), ("3D/a.model", &model)]);
+    std::fs::write(pc.base.join("in/a.3mf"), file).unwrap();
+    pc.run(&["import", "mesh-3mf", "--source", "root:in/a.3mf"]);
+    let CValue::Obj(listed) = pc.run(&["project", "list-elements"]) else { panic!() };
+    let CValue::Arr(listed) = &listed["elements"] else { panic!() };
+    let id = text_at(&listed[0], &["id"]).unwrap();
+    let rows: Vec<String> = queries.iter().map(|[x, y, z]| format!("[{x},{y},{z}]")).collect();
+    std::fs::write(pc.base.join("in/q.json"), format!("[{}]", rows.join(","))).unwrap();
+
+    let before = pc.entries();
+    let found = hits(&pc.run(&["geo", "query-knn", &id, "--k", "16", "--points", "root:in/q.json"]));
+    assert_eq!(found.len(), 32);
+    for (found, q) in found.iter().zip(&queries) {
+        let mut all: Vec<(u64, f64)> = (0..).zip(points.iter().map(|p| distance(p, q))).collect();
+        all.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+        same(found, &all[..16]);
+    }
+    assert_eq!(pc.entries(), before, "a query writes nothing");
+}

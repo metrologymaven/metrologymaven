@@ -312,23 +312,32 @@ fn indexes_are_kept_and_large_answers_are_refused() {
     assert_eq!(all["truncated"], CValue::Bool(false));
     // More come in several answers, a million at most.
     let (mut start, mut seen, mut answers) = (0.0, vec![0usize; 210], 0);
+    let (mut indexes, mut state) = (Vec::new(), None);
     loop {
         let mut ask = far(210).to_vec();
         ask.push(("start", CValue::Num(start)));
+        ask.extend(state.clone().map(|state| ("state", state)));
         let CValue::Obj(o) = ok(&mut t, "geo.query_radius", &ask) else { panic!() };
         let CValue::Arr(rows) = &o["results"] else { panic!() };
         for (row, seen) in rows.iter().zip(&mut seen) {
             let CValue::Arr(hits) = row else { panic!() };
             *seen += hits.len();
+            indexes
+                .extend(hits.iter().map(|h| id(&CValue::Obj([("i".to_string(), s(&format!("{h:?}")))].into()), "i")));
         }
         answers += 1;
         assert_eq!(o["truncated"], CValue::Bool(true));
         match o.get("next") {
-            Some(CValue::Num(next)) => start = *next,
+            Some(CValue::Num(next)) => (start, state) = (*next, Some(o["state"].clone())),
             _ => break,
         }
+        assert!(state.is_some());
     }
     assert_eq!((answers, seen.iter().sum::<usize>(), seen[0], seen[199]), (5, 1_000_000, 5000, 5000));
+    // All queries are the same point, so together the parts are one row again and again, in one order.
+    let row = &indexes[..5000];
+    assert!(indexes.chunks(5000).all(|r| r == row));
+    assert_eq!(row.iter().collect::<std::collections::BTreeSet<_>>().len(), 5000);
 
     let many = CValue::Arr(vec![CValue::Arr(vec![CValue::Num(0.0); 3]); 10_001]);
     let refusal = no(&mut t, "geo.query_knn", &[("element", s(&element)), ("k", CValue::Num(1.0)), ("points", many)]);
@@ -344,6 +353,37 @@ fn indexes_are_kept_and_large_answers_are_refused() {
     assert!(no(&mut t, "geo.query_knn", &by(&element)).contains("frame_mismatch"));
     ok(&mut t, "geo.set_transform", &[("frame", s(&part)), ("translation", at("2", "mm"))]);
     assert!(no(&mut t, "geo.query_knn", &by(&element)).contains("stale_selection"));
+}
+
+/// GEO.INDEX.CMD AC-2: an answer in parts goes on only while it would still be the same answer.
+#[test]
+fn the_parts_of_an_answer_belong_together() {
+    let base = fresh("index-parts");
+    let mut t = open(&base, OpenMode::Write);
+    let element = points(&mut t, 5000);
+    let part = frame(&mut t, "part", "world", "1");
+    let placed = id(&ok(&mut t, "geo.apply_transform", &[("element", s(&element)), ("to", s("part"))]), "id");
+    let origin = CValue::Arr(vec![CValue::Arr(vec![CValue::Num(0.0); 3]); 50]);
+    let ask = |radius: &str, more: &[(&'static str, CValue)]| {
+        let ask = [("element", s(&placed)), ("points", origin.clone()), ("radius", s(radius))];
+        [&ask[..], more].concat()
+    };
+    let first = ok(&mut t, "geo.query_radius", &ask("10000m", &[]));
+    let CValue::Obj(first) = first else { panic!() };
+    let on = [("start", first["next"].clone()), ("state", first["state"].clone())];
+    ok(&mut t, "geo.query_radius", &ask("10000m", &on));
+    // An answer in one part has neither.
+    let CValue::Obj(short) = ok(&mut t, "geo.query_radius", &ask("0m", &[])) else { panic!() };
+    assert!(!short.contains_key("next") && !short.contains_key("state"));
+
+    let refused =
+        |t: &mut Track, radius: &str, more: &[(&'static str, CValue)]| no(t, "geo.query_radius", &ask(radius, more));
+    assert!(refused(&mut t, "10000m", &on[..1]).contains("needs the state"));
+    assert!(refused(&mut t, "9000m", &on).contains("changed_between_pages"));
+    // Another scale of the frame would make every distance another one: the element is outdated with it.
+    ok(&mut t, "geo.set_transform", &[("frame", s(&part)), ("scale", s("2")), ("translation", at("1", "mm"))]);
+    let refusal = refused(&mut t, "10000m", &on);
+    assert!(refusal.contains("no current value"), "{refusal}");
 }
 
 /// A length is never read as an angle, and what is not zero is not shown as zero.

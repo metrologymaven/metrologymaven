@@ -513,17 +513,59 @@ fn neighbours(
         None => 0,
         Some(_) => return Err(refusal(&GeoCmdError::BadParams("start is a number of neighbours, up to 1000000"))),
     };
+    let before = asked.remove("state");
+    let state = if command == index_cmds::BUILD_INDEX { None } else { asked_of(scene, command, &asked, &points)? };
+    match before {
+        None | Some(CValue::Null) if start == 0 => {}
+        None | Some(CValue::Null) => {
+            return Err(refusal(&GeoCmdError::BadParams("start needs the state of the answer before")))
+        }
+        Some(CValue::Str(given)) if state.as_ref().is_some_and(|now| now.as_str() == given) => {}
+        Some(CValue::Str(_)) => return Err(refusal(&GeoCmdError::ChangedBetweenPages)),
+        Some(_) => return Err(refusal(&GeoCmdError::BadParams("state is a digest"))),
+    }
     let found = index_cmds::dispatch(&scene.tree, &points, &mut cache, command, &CValue::Obj(asked));
     let mut found = found.map_err(|e| refusal(&e))?;
-    page(&mut found, start);
+    if page(&mut found, start) {
+        if let (CValue::Obj(o), Some(state)) = (&mut found, state) {
+            o.insert("state".to_string(), text(state.as_str()));
+        }
+    }
     Ok(found)
 }
 
+/// The digest of what an answer to a neighbour query depends on: the query, the element as it is now,
+/// the scale of its frame and the points of the selection. `None` when there is no such element; the
+/// command says so.
+fn asked_of(
+    scene: &Scene<'_>,
+    command: &str,
+    asked: &Fields,
+    points: &BTreeMap<Uuid, SelectionPoints>,
+) -> Result<Option<Digest>, BusError> {
+    let Some(id) = given_id(asked, "element") else { return Ok(None) };
+    let Some(TreeEntry::Geometry(entry)) = ElementTree::get(&scene.tree, &id) else { return Ok(None) };
+    let metres = scene.tree.metres_per_unit(entry.facts.frame).map_err(|e| refusal(&e))?;
+    let of_selection = points
+        .values()
+        .flat_map(|s| s.points.iter().map(|p| CValue::Arr(p.iter().map(|c| CValue::F64Bits(*c)).collect())))
+        .collect();
+    let all = obj([
+        ("asked", CValue::Obj(asked.clone())),
+        ("command", text(command)),
+        ("element", text(entry.facts.digest.to_digest().as_str())),
+        ("metres_per_unit", CValue::F64Bits(metres)),
+        ("points", CValue::Arr(of_selection)),
+    ]);
+    crate::valued::digest_of(&all).map(Some).map_err(broken)
+}
+
 /// Leaves of the neighbours, counted through all queries, those from `start` on that one answer has
-/// room for. Every query keeps its row. `next` is where the rest begins, if there is more.
-fn page(found: &mut CValue, start: usize) {
-    let CValue::Obj(o) = found else { return };
-    let Some(CValue::Arr(rows)) = o.get_mut("results") else { return };
+/// room for. Every query keeps its row. `next` is where the rest begins, if there is more, and then
+/// this is true.
+fn page(found: &mut CValue, start: usize) -> bool {
+    let CValue::Obj(o) = found else { return false };
+    let Some(CValue::Arr(rows)) = o.get_mut("results") else { return false };
     let end = start.saturating_add(MAX_ANSWER);
     let mut at = 0usize;
     for row in rows {
@@ -537,6 +579,7 @@ fn page(found: &mut CValue, start: usize) {
         o.insert("next".to_string(), CValue::Num(end as f64));
         o.insert("truncated".to_string(), CValue::Bool(true));
     }
+    at > end
 }
 
 /// The points that a selection holds, as they are now.

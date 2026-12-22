@@ -9,6 +9,8 @@ phase: P0
 size: S
 owners: []
 claimed_by:
+built_in: [fid-geo-cmd]
+built_pr: 476
 satisfies: [REQ-GEO.INDEX-001, REQ-GEO.INDEX-006, REQ-GEO.INDEX-008]
 covers: []
 depends_on: [GEO.INDEX.BUDGET, GEO.TYPES.REG, CORE.REG]

@@ -268,7 +268,11 @@ fn source_schema() -> CValue {
                          and the header, are not counted.",
                     ),
                 ),
-                ("row", described("integer", "The row in the file, from 1, with the header.")),
+                (
+                    "line",
+                    described("integer", "The line of a text file in which the entry begins, from 1, with the header."),
+                ),
+                ("row", described("integer", "The row of a sheet, from 1, with the header.")),
                 (
                     "sha256",
                     obj([

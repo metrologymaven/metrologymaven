@@ -60,6 +60,8 @@ pub enum GeoCmdError {
     NotOrthonormal(String),
     /// A selection's target digest no longer matches the current element (`REQ-GEO.SEL.CMD-003`).
     StaleSelection(Uuid),
+    /// An answer in parts was asked to go on, but the element or the query is another one now.
+    ChangedBetweenPages,
     /// Two selections in a set combination refer to different target elements (`GEO.SEL.CMD`).
     ElementMismatch(String),
     /// Selection domain does not match element kind or sibling operand (`GEO.SEL.CMD`).
@@ -114,6 +116,7 @@ impl GeoCmdError {
             GeoCmdError::Cycle(_) => "cycle",
             GeoCmdError::NotOrthonormal(_) => "not_orthonormal",
             GeoCmdError::StaleSelection(_) => "stale_selection",
+            GeoCmdError::ChangedBetweenPages => "changed_between_pages",
             GeoCmdError::ElementMismatch(_) => "element_mismatch",
             GeoCmdError::DomainMismatch(_) => "domain_mismatch",
             GeoCmdError::BadCamera(_) => "bad_camera",
@@ -138,7 +141,9 @@ impl GeoCmdError {
     pub fn bus_error(&self) -> (&'static str, &'static str) {
         match self {
             GeoCmdError::IdCollision(_) => ("conflict", "id_collision"),
-            GeoCmdError::DigestMismatch(_) | GeoCmdError::StaleSelection(_) => ("conflict", "expected_digest_mismatch"),
+            GeoCmdError::DigestMismatch(_) | GeoCmdError::StaleSelection(_) | GeoCmdError::ChangedBetweenPages => {
+                ("conflict", "expected_digest_mismatch")
+            }
             GeoCmdError::NotFound(_) | GeoCmdError::UnknownFrame(_) => ("not_found", "unknown_entity"),
             GeoCmdError::UnknownCommand(_) => ("not_found", "unknown_command"),
             GeoCmdError::Edge(e) if e.code() == "not_found" => ("not_found", "unknown_entity"),
@@ -189,6 +194,9 @@ impl fmt::Display for GeoCmdError {
             | GeoCmdError::DuplicateInput(id)
             | GeoCmdError::DigestMismatch(id)
             | GeoCmdError::StaleSelection(id) => write!(f, ": {id}"),
+            GeoCmdError::ChangedBetweenPages => f.write_str(
+                ": the element or the query is no longer the one of the answer before; ask from the beginning",
+            ),
             GeoCmdError::Geometry(e) => write!(f, ": {e}"),
             GeoCmdError::BadParams(s)
             | GeoCmdError::BadSourceId(s)

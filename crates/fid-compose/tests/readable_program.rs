@@ -54,19 +54,19 @@ fn an_imported_result_is_shown_with_its_value_and_its_file() {
     assert_eq!(text(&["value", "characteristic"]).as_deref(), Some("C03"));
     assert_eq!(text(&["source", "file", "text"]).as_deref(), Some("cmm.csv"));
     assert_eq!(text(&["source", "sha256"]), Some(digest_bytes(table.as_bytes()).to_string()));
-    // It is the second reading, and stands in row 4: what is not known is not claimed.
-    let (row, reading) = (number(&shown, &["source", "row"]), number(&shown, &["source", "reading"]));
-    assert!(matches!((row, reading), (Some(4.0), None) | (None, Some(2.0))), "{row:?} {reading:?}");
+    // It is the second reading, and stands in line 4: what is not known is not claimed.
+    let (line, reading) = (number(&shown, &["source", "line"]), number(&shown, &["source", "reading"]));
+    assert!(matches!((line, reading), (Some(4.0), None) | (None, Some(2.0))), "{line:?} {reading:?}");
     let CValue::Obj(o) = &shown else { panic!() };
     let digest = digest_bytes(&to_canonical_bytes(&o["value"]).unwrap()).to_string();
     assert_eq!(text(&["digest"]), Some(digest));
 
     let read = pc.read(&["project", "show-value", "--id", &results[0]]);
     assert!(read.contains(r#""value":{"text":"0.0100","unit":"mm"}"#) && read.contains("cmm.csv"), "{read}");
-    // The import itself has a file and no row.
+    // The import itself has a file and no line.
     let record = pc.run(&["project", "show-value", "--id", &of("results.transcription_record")[0]]);
     assert_eq!(text_at(&record, &["source", "file", "text"]).as_deref(), Some("cmm.csv"));
-    assert_eq!((number(&record, &["source", "row"]), number(&record, &["source", "reading"])), (None, None));
+    assert_eq!((number(&record, &["source", "line"]), number(&record, &["source", "reading"])), (None, None));
     // An undone import leaves nothing to show.
     pc.run(&["journal", "undo"]);
     assert_eq!(pc.no(&["project", "show-value", "--id", &results[0]]).0, ErrorCode::NotFound);

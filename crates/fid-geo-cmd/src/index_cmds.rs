@@ -1054,6 +1054,10 @@ fn start_schema() -> CValue {
     ])
 }
 
+fn state_schema(desc: &str) -> CValue {
+    obj([("type", text("string")), ("pattern", text("^sha256:[0-9a-f]{64}$")), ("description", text(desc))])
+}
+
 fn query_result_schema() -> CValue {
     let hit = obj([
         ("type", text("object")),
@@ -1079,9 +1083,13 @@ fn query_result_schema() -> CValue {
                     "next",
                     obj([
                         ("type", text("integer")),
-                        ("description", text("Where the rest begins; the same call with it as `start` goes on.")),
+                        (
+                            "description",
+                            text("Where the rest begins; the same call with it as `start`, and with `state`, goes on."),
+                        ),
                     ]),
                 ),
+                ("state", state_schema("What this answer was made from, if there is a `next`.")),
                 (
                     "truncated",
                     obj([("type", text("boolean")), ("description", text("Whether there are more neighbours."))]),
@@ -1182,6 +1190,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                 ("points", points_array.clone()),
                 ("selection", uuid_schema("Optional selection handle providing query points.")),
                 ("start", start_schema()),
+                ("state", state_schema("The `state` of the answer before; needed with `start`. Refused when the project has changed since.")),
             ]),
         ),
     ]);
@@ -1205,6 +1214,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                 ),
                 ("selection", uuid_schema("Optional selection handle providing query points.")),
                 ("start", start_schema()),
+                ("state", state_schema("The `state` of the answer before; needed with `start`. Refused when the project has changed since.")),
             ]),
         ),
     ]);
@@ -1221,6 +1231,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                 ("max", point3_schema()),
                 ("min", point3_schema()),
                 ("start", start_schema()),
+                ("state", state_schema("The `state` of the answer before; needed with `start`. Refused when the project has changed since.")),
             ]),
         ),
     ]);
@@ -1237,21 +1248,21 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         build_r1_command(
             "geo.query_knn",
             "Query k-nearest neighbours",
-            "Returns the k nearest neighbours in metres for each query point in deterministic (distance, index) order, capped at 1,000,000 entries.",
+            "Returns the k nearest neighbours in metres for each query point in deterministic (distance, index) order, capped at 1,000,000 entries. A long answer comes in parts: go on with `next` and `state`.",
             knn_params,
             q_res.clone(),
         )?,
         build_r1_command(
             "geo.query_radius",
             "Query neighbours within radius",
-            "Returns every neighbour within an authored length radius in deterministic (distance, index) order, capped at 1,000,000 entries.",
+            "Returns every neighbour within an authored length radius in deterministic (distance, index) order, capped at 1,000,000 entries. A long answer comes in parts: go on with `next` and `state`.",
             radius_params,
             q_res.clone(),
         )?,
         build_r1_command(
             "geo.query_box",
             "Query points inside axis-aligned box",
-            "Returns every point inside an axis-aligned bounding box in ascending index order, capped at 1,000,000 entries.",
+            "Returns every point inside an axis-aligned bounding box in ascending index order, capped at 1,000,000 entries. A long answer comes in parts: go on with `next` and `state`.",
             box_params,
             q_res,
         )?,

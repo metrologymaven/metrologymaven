@@ -50,20 +50,24 @@ fn source(view: &dyn StateView, element: &CValue, value: &CValue) -> Result<Opti
         _ => CValue::Null,
     };
     let mut out = vec![("file", file), ("format", part("format")), ("sha256", part("sha256"))];
-    out.extend(place(value));
+    let sheet =
+        matches!(at(record.body, &["source_name"]), Some(CValue::Str(n)) if n.to_lowercase().ends_with(".xlsx"));
+    out.extend(place(value, sheet));
     Ok(Some(CValue::Obj(out.into_iter().map(|(k, v)| (k.to_string(), v)).collect())))
 }
 
-/// Where in the file a result stands: its row, if the import kept it, else which reading it was.
+/// Where in the file a result stands: its row in a sheet or its line in a text file, if the import kept
+/// it, else which reading it was. A quoted field can hold a line break, so a line is no row.
 /// `source_row` counts what was taken from the file, so it is no row when some rows were left out.
-fn place(value: &CValue) -> Option<(&'static str, CValue)> {
+fn place(value: &CValue, sheet: bool) -> Option<(&'static str, CValue)> {
     let count = |key: &str| match at(value, &[key]) {
         Some(CValue::U64(n)) => Some(*n),
         Some(CValue::Str(n)) => n.parse().ok(),
         Some(CValue::Num(n)) if *n >= 0.0 && n.fract() == 0.0 => Some(*n as u64),
         _ => None,
     };
-    let row = count("source_line").map(|n| ("row", CValue::Num(n as f64)));
+    let place = if sheet { "row" } else { "line" };
+    let row = count("source_line").map(|n| (place, CValue::Num(n as f64)));
     row.or_else(|| count("source_row").map(|n| ("reading", CValue::Num(n.saturating_add(1) as f64))))
 }
 
@@ -86,13 +90,15 @@ mod tests {
 
     #[test]
     fn a_reading_is_not_called_a_row() {
-        let of = |members: &[(&str, CValue)]| {
-            place(&CValue::Obj(members.iter().map(|(k, v)| ((*k).to_string(), v.clone())).collect()))
+        let of = |members: &[(&str, CValue)], sheet: bool| {
+            place(&CValue::Obj(members.iter().map(|(k, v)| ((*k).to_string(), v.clone())).collect()), sheet)
         };
         let (second, seventh) = (CValue::Str("1".into()), CValue::U64(7));
-        assert_eq!(of(&[("source_row", second.clone())]), Some(("reading", CValue::Num(2.0))));
-        assert_eq!(of(&[("source_row", second), ("source_line", seventh)]), Some(("row", CValue::Num(7.0))));
-        assert_eq!(of(&[("source_line", CValue::Str("x".into()))]), None);
-        assert_eq!(of(&[]), None);
+        assert_eq!(of(&[("source_row", second.clone())], true), Some(("reading", CValue::Num(2.0))));
+        let both = [("source_row", second), ("source_line", seventh)];
+        assert_eq!(of(&both, true), Some(("row", CValue::Num(7.0))));
+        assert_eq!(of(&both, false), Some(("line", CValue::Num(7.0))));
+        assert_eq!(of(&[("source_line", CValue::Str("x".into()))], true), None);
+        assert_eq!(of(&[], false), None);
     }
 }
