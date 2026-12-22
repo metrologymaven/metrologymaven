@@ -17,7 +17,7 @@ const REC: &str = "0190a3b2-0000-7000-8000-000000000001";
 fn text(s: &str) -> V {
     V::Str(s.into())
 }
-fn entry(seq: u64, prev: fid_canon::Digest, track: bool, args: V) -> Entry {
+fn entry(seq: u64, prev: fid_canon::Digest, id: &str, args: V, events: Vec<V>) -> Entry {
     let draft = EntryDraft {
         stream: "record".into(),
         branch: "main".into(),
@@ -30,13 +30,13 @@ fn entry(seq: u64, prev: fid_canon::Digest, track: bool, args: V) -> Entry {
         human_assertion: None,
         agent_coedited: false,
         body: DraftBody::Command(CommandDraft {
-            id: if track { "capture.attach_track_segment" } else { "capture.attach_segment" }.into(),
+            id: id.into(),
             major: 1,
             class: SideEffect::W2,
             determinism: Determinism::D0,
             seed: 0,
             args,
-            events: vec![],
+            events,
             inputs: vec![],
             consumed_r1: vec![],
             outputs: vec![],
@@ -103,7 +103,13 @@ fn recording(name: &str, without: &[usize], cut: &[usize]) -> Recording {
             continue;
         }
         seq += 1;
-        let e = entry(seq, prev, track, V::Obj(args));
+        let e = entry(
+            seq,
+            prev,
+            if track { "capture.attach_track_segment" } else { "capture.attach_segment" },
+            V::Obj(args),
+            vec![],
+        );
         prev = e.header.hash;
         if !cut.contains(&i) {
             commit(&store, &e);
@@ -200,4 +206,30 @@ fn ac3_a_removed_entry_breaks_the_chain_and_a_number_never_used_is_a_gap() {
     assert!(verify_recording(&store, "record", REC).is_ok());
     drop(store);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// An animation names its segments, so the last one cannot go missing unnoticed either.
+#[test]
+fn a_segment_that_was_made_but_never_attached_is_a_gap() {
+    let r = recording("animation", &[0, 1, 2, 3, 4, 5], &[]);
+    let obj = |fields: Vec<(&str, V)>| V::Obj(fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect());
+    let made = [0., 1., 2.].map(|n| obj(vec![("seq", V::Num(n)), ("segment", text("x"))]));
+    let body = obj(vec![("recording_id", text(REC)), ("segments", V::Arr(made.to_vec()))]);
+    let event = obj(vec![("type", text("ProjectOperation")), ("body", body)]);
+    let first = entry(1, fid_journal::GENESIS_PREV, "capture.render_animation", obj(vec![]), vec![event]);
+    commit(&r.store, &first);
+    let gaps = |r: &Recording| {
+        let V::Arr(gaps) = r.report()["gaps"].clone() else { panic!() };
+        gaps.iter().map(|g| if let V::Obj(g) = g { g["seq"].clone() } else { panic!() }).collect::<Vec<_>>()
+    };
+    assert_eq!(gaps(&r), [V::Num(0.), V::Num(1.), V::Num(2.)], "none was attached");
+    let args = obj(vec![
+        ("recording_id", text(REC)),
+        ("source", text("animation")),
+        ("seq", V::Num(0.)),
+        ("segment", text(r.video[0].as_str())),
+    ]);
+    commit(&r.store, &entry(2, first.header.hash, "capture.attach_segment", args, vec![]));
+    assert_eq!((r.faults(), gaps(&r)), ((1, vec![]), vec![V::Num(1.), V::Num(2.)]));
+    r.end();
 }

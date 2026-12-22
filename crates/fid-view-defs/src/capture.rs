@@ -89,6 +89,10 @@ fn def(d: Spec) -> Result<CommandDef, DefError> {
     ]))
 }
 
+/// Set when the command is done but media of it could not be attached to the journal.
+fn unattached() -> V {
+    field("string", "Why media could not be attached to the journal. Absent when all of it was.")
+}
 fn animation() -> Spec {
     let segment = record(
         &["seq", "segment", "manifest"],
@@ -152,6 +156,7 @@ fn animation() -> Spec {
                 ("frame_count", count(1., 3600., "Stored frames.")),
                 ("recording_id", field("string", "Recording the video segments belong to.")),
                 ("segments", obj([("type", s("array")), ("items", segment)])),
+                ("unattached", unattached()),
             ],
         ),
     }
@@ -309,6 +314,7 @@ fn stop() -> Spec {
                     "segments",
                     obj([("type", s("array")), ("items", field("string", "SHA-256 of an attached segment."))]),
                 ),
+                ("unattached", unattached()),
                 ("stopped_mono_ns", field("string", "Monotonic stop time of the journal's clock, in nanoseconds.")),
             ],
         ),
@@ -330,6 +336,7 @@ fn status() -> Spec {
                 ("mandated", field("boolean", "Whether the policy mandates recording.")),
                 ("sources", sources(0.)),
                 ("segment_count", count(0., 9e15, "Segments attached so far.")),
+                ("unattached", unattached()),
                 ("recording_id", field("string", "Recording ID.")),
                 ("started_mono_ns", field("string", "Monotonic start time of the journal's clock, in nanoseconds.")),
             ],

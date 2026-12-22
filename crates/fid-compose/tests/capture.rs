@@ -147,6 +147,9 @@ fn ac5_refusals_journal_nothing() {
         assert!(format!("{e:?}").contains(reason), "{reason}: {e:?}");
     };
     refused(&mut t, turntable(5000., &[]), "AnimationTooLarge");
+    // 3600 frames of 1024 x 768 are allowed, but not when nine times as many pixels are rendered.
+    let large = [("width", n(1024.)), ("height", n(768.)), ("supersample", n(3.))];
+    refused(&mut t, turntable(3600., &large), "AnimationTooLarge");
     refused(&mut t, turntable(4., &[("axis", text("0,0,0:0,0,0"))]), "InvalidAxis");
     refused(&mut t, turntable(4., &[("start_view", text("nowhere"))]), "UnknownView");
     refused(&mut t, turntable(4., &[("width", n(9000.))]), "SizeExceedsAdapterLimit");

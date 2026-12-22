@@ -10,6 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 const ATTACH: [&str; 2] = ["capture.attach_segment", "capture.attach_track_segment"];
 /// Longest run of missing numbers that is listed: 11 days of ten-second segments.
 const MAX_GAP: u32 = 100_000;
+/// The command that makes a video of its own.
+const ANIMATION: &str = "capture.render_animation";
 /// Source of a view-track segment, whose entry names a viewport instead.
 const TRACK: &str = "view_track";
 
@@ -37,12 +39,20 @@ struct Attached {
 /// The report of one recording: `chain`, `segments` by source and sequence number, `gaps`.
 pub fn verify_recording(store: &Store, stream: &str, recording: &str) -> Result<V, VerifyError> {
     let mut found: BTreeMap<(String, u32), Vec<Attached>> = BTreeMap::new();
+    // An animation says in its own entry which segments it made, so one that was never attached
+    // shows as a gap, the last one too.
+    let mut made: BTreeSet<(String, u32)> = BTreeSet::new();
     let read = Journal::visit_verified_store(store, stream, |entry| {
         if matches!(&entry.header.body, HeaderBody::Command(c) if ATTACH.contains(&c.id.as_str())) {
             if let Some(V::Obj(args)) = entry.payload.values.get(&Field::Args) {
                 if let Some((key, attached)) = attached(args, recording) {
                     found.entry(key).or_default().push(attached);
                 }
+            }
+        }
+        if matches!(&entry.header.body, HeaderBody::Command(c) if c.id == ANIMATION) {
+            if let Some(V::Arr(events)) = entry.payload.values.get(&Field::Events) {
+                made.extend(events.iter().filter_map(|e| segments_of(e, recording)).flatten());
             }
         }
         Ok::<(), std::convert::Infallible>(())
@@ -54,13 +64,13 @@ pub fn verify_recording(store: &Store, stream: &str, recording: &str) -> Result<
             return Ok(row([("chain", text("chain_invalid")), ("segments", V::Arr(vec![])), ("gaps", V::Arr(vec![]))]))
         }
     }
-    if found.is_empty() {
+    if found.is_empty() && made.is_empty() {
         return Err(VerifyError::UnknownRecording);
     }
     let mut segments = vec![];
     let mut seen: BTreeMap<&str, BTreeSet<u32>> = BTreeMap::new();
     for ((source, seq), all) in &found {
-        seen.entry(source).or_default().insert(*seq);
+        seen.entry(source.as_str()).or_default().insert(*seq);
         for a in all {
             let mut r = BTreeMap::from([
                 ("source".to_owned(), text(source)),
@@ -73,6 +83,9 @@ pub fn verify_recording(store: &Store, stream: &str, recording: &str) -> Result<
             segments.push(V::Obj(r));
         }
     }
+    for (source, _) in &made {
+        seen.entry(source.as_str()).or_default();
+    }
     let mut gaps = vec![];
     for (source, seqs) in seen {
         let mut next = 0;
@@ -83,8 +96,28 @@ pub fn verify_recording(store: &Store, stream: &str, recording: &str) -> Result<
             gaps.extend((next..seq).map(|s| row([("source", text(source)), ("seq", V::Num(f64::from(s)))])));
             next = seq.saturating_add(1);
         }
+        let last = made.iter().filter(|(s, seq)| s == source && *seq >= next);
+        gaps.extend(last.map(|(_, seq)| row([("source", text(source)), ("seq", V::Num(f64::from(*seq)))])));
     }
     Ok(row([("chain", text("ok")), ("segments", V::Arr(segments)), ("gaps", V::Arr(gaps))]))
+}
+
+/// Source and number of the segments of an animation, when it belongs to this recording.
+fn segments_of(event: &V, recording: &str) -> Option<Vec<(String, u32)>> {
+    let V::Obj(event) = event else { return None };
+    let V::Obj(body) = event.get("body")? else { return None };
+    if body.get("recording_id") != Some(&text(recording)) {
+        return None;
+    }
+    let V::Arr(segments) = body.get("segments")? else { return None };
+    let number = |s: &V| if let V::Obj(s) = s { seq_of(s) } else { None };
+    Some(segments.iter().filter_map(number).map(|n| ("animation".to_owned(), n)).collect())
+}
+fn seq_of(args: &BTreeMap<String, V>) -> Option<u32> {
+    match args.get("seq") {
+        Some(V::Num(n)) if *n >= 0. && *n <= f64::from(u32::MAX) && n.fract() == 0. => Some(*n as u32),
+        _ => None,
+    }
 }
 
 fn attached(args: &BTreeMap<String, V>, recording: &str) -> Option<((String, u32), Attached)> {
@@ -92,10 +125,7 @@ fn attached(args: &BTreeMap<String, V>, recording: &str) -> Option<((String, u32
     if get("recording_id") != Some(recording) {
         return None;
     }
-    let seq = match args.get("seq") {
-        Some(V::Num(n)) if *n >= 0. && *n <= f64::from(u32::MAX) && n.fract() == 0. => *n as u32,
-        _ => return None,
-    };
+    let seq = seq_of(args)?;
     let source = match (get("source"), get("viewport")) {
         (Some(source), _) => source.to_owned(),
         (None, viewport) => format!("{TRACK}:{}", viewport?),

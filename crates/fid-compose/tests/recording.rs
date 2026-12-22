@@ -249,6 +249,45 @@ fn a_25_second_video_is_attached_as_three_segments() {
     std::fs::remove_dir_all(base).unwrap();
 }
 
+/// Sends a segment that is not what its file says.
+struct Liar;
+impl SessionObserver for Liar {
+    fn source(&self) -> SourceKind {
+        SourceKind::ViewTrack
+    }
+    fn started(&self, _: &RecordingSession) {}
+    fn stopping(&self, _: &str) -> mpsc::Receiver<Segment> {
+        let mut sampler = Sampler::new("another recording".into(), "main".into(), 0);
+        sampler.sample(0, &fid_view::state::default_view_state(64, 48)).unwrap();
+        let segment = sampler.finish().unwrap().unwrap();
+        let (send, receive) = mpsc::channel();
+        send.send(Segment::Track { viewport: "main".into(), segment }).unwrap();
+        receive
+    }
+}
+/// The stop is done, so a caller must not take it for undone and repeat it.
+#[test]
+fn a_segment_that_cannot_be_attached_is_named_in_the_result() {
+    let base = temp_dir("recording-unattached");
+    let dir = new_project(&base);
+    let composition = Composition::workspace().unwrap().with_recording_observer(Arc::new(Liar));
+    let roots = roots("work", "export", &base);
+    let mut h = InProcessHost::with_host(confirming_host(), PortKind::Cli, roots, composition).unwrap();
+    h.confirm_human().unwrap();
+    h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+    let mut t = tracker(h.into_transport());
+    assert_eq!(send(&mut t, START, sources(&["view_track"])).outcome, Outcome::Committed);
+    let stopped = send(&mut t, STOP, obj(&[]));
+    assert_eq!(stopped.outcome, Outcome::Committed, "{stopped:?}");
+    let stopped = result(stopped);
+    assert_eq!(stopped["segments"], V::Arr(vec![]));
+    assert!(matches!(&stopped["unattached"], V::Str(s) if s.contains("says something else")), "{stopped:?}");
+    assert_eq!(result(send(&mut t, STATUS, obj(&[])))["active"], V::Bool(false));
+    drop(t);
+    assert!(!commands(&dir).contains(&"capture.attach_track_segment".to_owned()));
+    std::fs::remove_dir_all(base).unwrap();
+}
+
 /// The first half of AC-2: an agent's or a script's call starts nothing.
 #[test]
 fn ac2_only_a_person_starts_a_recording() {

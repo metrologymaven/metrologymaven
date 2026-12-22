@@ -11,7 +11,7 @@ use fid_bus::{
     error::{BusError, Detail, PolicyReason},
     handler::{Event, EventType, Handler, HandlerCtx, HandlerError, StateView, ValidParams},
 };
-use fid_bus_api::{ApiReply, BusCall, BusPort};
+use fid_bus_api::{ApiError, ApiReply, BusCall, BusPort};
 use fid_canon::CValue as V;
 use fid_capture::rec::{
     policy::{RecordingPolicy, UtcInstant},
@@ -295,10 +295,22 @@ pub(crate) fn call(port: &mut dyn BusPort, live: &Live, policy: &RecordingPolicy
             _ => {}
         }
     }
-    match (failed, reply) {
-        // The recording is stopped all the same; what was not kept is reported.
-        (Some(f), ApiReply::Committed { .. } | ApiReply::Computed { .. }) => f,
-        (_, reply) => reply,
+    unattached(reply, failed)
+}
+
+/// The call is done, so it is not reported as failed: a caller would repeat it, and have the work
+/// twice. Its result says that media is missing instead, and why.
+pub(crate) fn unattached(reply: ApiReply, why: Option<ApiError>) -> ApiReply {
+    let Some(why) = why else { return reply };
+    let add = |result: Option<V>| {
+        let Some(V::Obj(mut o)) = result else { return result };
+        o.insert("unattached".into(), text(&format!("{}: {}", why.reason(), why.detail())));
+        Some(V::Obj(o))
+    };
+    match reply {
+        ApiReply::Committed { entry, result } => ApiReply::Committed { entry, result: add(result) },
+        ApiReply::Computed { result } => ApiReply::Computed { result: add(result) },
+        other => other,
     }
 }
 
@@ -309,7 +321,7 @@ fn drain(
     recording: String,
     rest: Receiver<Segment>,
     deadline: Instant,
-) -> Result<(), ApiReply> {
+) -> Result<(), ApiError> {
     use std::sync::mpsc::RecvTimeoutError::{Disconnected, Timeout};
     loop {
         match rest.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
@@ -332,7 +344,7 @@ fn internal(port: &mut dyn BusPort, command: &str, params: V) -> ApiReply {
 }
 
 /// Stores a segment and commits the entry that names it.
-fn attach(port: &mut dyn BusPort, live: &Live, recording: &str, segment: Segment) -> Result<(), ApiReply> {
+fn attach(port: &mut dyn BusPort, live: &Live, recording: &str, segment: Segment) -> Result<(), ApiError> {
     // A segment that is not in the store is refused by the attach command, with its reason.
     let put = |bytes: &[u8]| {
         if let Some(store) = live.store.get().and_then(Weak::upgrade) {
@@ -363,7 +375,7 @@ fn attach(port: &mut dyn BusPort, live: &Live, recording: &str, segment: Segment
         ),
     };
     match internal(port, command, params) {
-        refused @ ApiReply::Failed(_) => Err(refused),
+        ApiReply::Failed(refused) => Err(refused),
         _ => Ok(()),
     }
 }

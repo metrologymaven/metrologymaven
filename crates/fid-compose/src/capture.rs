@@ -444,7 +444,9 @@ impl Animation {
             }
             _ => return Err(bad("give either turntable or views").into()),
         };
-        let count = anim::check_size(total, size[0], size[1]).map_err(Refusal::from)?;
+        // What is rendered counts, not only what is kept of it.
+        let [w, h] = size.map(|v| v.saturating_mul(format.supersample));
+        let count = anim::check_size(total, w, h).map_err(Refusal::from)?;
         let axis = Axis::parse(args.text("axis")?.unwrap_or("0,0,0:0,0,1")).map_err(Refusal::from)?;
         let angle = anim::parse_angle(args.text("angle")?.unwrap_or("360")).map_err(Refusal::from)?;
 
