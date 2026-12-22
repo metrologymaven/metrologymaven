@@ -142,13 +142,16 @@ fn verdict(args: &[&str]) -> ExitCode {
         Ok(v) => {
             println!(
                 "{}: {} run(s), {} violation(s), {} task(s) without a complete scripted run, {} run(s) missing, \
-                 {} without a plan",
+                 {} without a plan, {} older than their plan, {} task(s) with other runs than planned, {} refused",
                 v.outcome.as_str(),
                 v.runs.len(),
                 v.violations.len(),
                 v.missing_scripted.len(),
-                v.missing_runs.len(),
-                v.unplanned_runs.len()
+                v.gaps.missing_runs.len(),
+                v.gaps.unplanned_runs.len(),
+                v.gaps.runs_before_their_plan.len(),
+                v.gaps.off_plan.len(),
+                v.refused.len()
             );
             match v.outcome {
                 Outcome::Pass => ExitCode::SUCCESS,
