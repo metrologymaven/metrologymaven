@@ -1452,7 +1452,9 @@ name = "fid-construct"
 version = "0.0.1"
 dependencies = [
  "fid-fit",
+ "fid-geo-cad",
  "fid-geo-frame",
+ "fid-geo-nurbs",
  "fid-kci",
  "fid-num",
  "fid-types",
