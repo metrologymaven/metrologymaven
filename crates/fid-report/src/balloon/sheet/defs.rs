@@ -124,8 +124,8 @@ fn revision_schema() -> CValue {
                 ]),
             ),
             ("drawing_number", untrusted_text_schema("Drawing number (untrusted text, <= 256 bytes).")),
-            ("id", id("Drawing revision ID (UUIDv7).")),
-            ("part_rev", id("Part revision ID (UUIDv7).")),
+            ("id", id("The ID of the drawing revision, as `fid report list-drawing-balloon` shows it.")),
+            ("part_rev", id("The ID of the revision of the part.")),
             ("revision_label", untrusted_text_schema("Revision label (untrusted text, <= 256 bytes).")),
             ("sheets", obj([("type", text("array")), ("items", id("Drawing sheet ID (UUIDv7)."))])),
             ("source_digest", digest()),
@@ -205,10 +205,10 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                         ("type", text("string")),
                         ("minLength", num(1)),
                         ("maxLength", num(MAX_FILE_PARAM_BYTES)),
-                        ("description", text("Approved import-root handle (root://<id>/<rel>).")),
+                        ("description", text("The PDF, PNG or TIFF file in an approved import folder, for example root:src/drawing.pdf.")),
                     ]),
                 ),
-                ("part_rev", id("Part revision ID (UUIDv7).")),
+                ("part_rev", id("The ID of the revision of the part.")),
                 (
                     "revision_label",
                     obj([
@@ -305,7 +305,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         params: object(
             &["sheet", "size"],
             obj([
-                ("sheet", id("Target raster sheet ID (UUIDv7).")),
+                ("sheet", id("The ID of a sheet that is a picture, as `fid report list-drawing-balloon` shows it.")),
                 ("size", obj([("anyOf", CValue::Arr(vec![size_width, size_dpi]))])),
             ]),
         ),
@@ -324,7 +324,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         params: object(
             &["from", "to"],
             obj([
-                ("from", id("Source drawing revision ID (UUIDv7).")),
+                ("from", id("The ID of the old drawing revision, whose balloons are copied.")),
                 (
                     "sheet_map",
                     obj([
@@ -333,7 +333,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                         ("items", pair("Source sheet ID (UUIDv7).", "Target sheet ID (UUIDv7).")),
                     ]),
                 ),
-                ("to", id("Target drawing revision ID (UUIDv7).")),
+                ("to", id("The ID of the new drawing revision, which gets the balloons.")),
             ]),
         ),
         result: object(
@@ -370,5 +370,5 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         since: "2026-12-13",
     })?;
 
-    Ok(vec![add, list, set_size, carry])
+    fid_registry::explain(vec![add, list, set_size, carry], include_bytes!("help.json"))
 }

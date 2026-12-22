@@ -1,0 +1,9 @@
+{
+  "commands": {
+    "report.set_drawing_balloon": {
+      "params": {
+        "crop": "Show only this part of the sheet: its corners in 0.01 mm from the top left corner of the sheet."
+      }
+    }
+  }
+}

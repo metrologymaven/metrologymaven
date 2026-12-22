@@ -1,0 +1,34 @@
+{
+  "shared": {
+    "create_missing": "Create the characteristics of the file that the project does not have yet. Without it they are an error.",
+    "source_software": "The program that the results come from. It is needed if the file does not name it.",
+    "source_version": "The version of that program.",
+    "stages": "The stage to write, by its name or ID; `active` for the current one, or the first and the last of several with two dots between, for example S1..S3. A stage has one value of each characteristic here."
+  },
+  "commands": {
+    "export.results_aqdef": {
+      "params": {"profile": "piweb writes the fields that PiWeb reads; default writes all that the program knows."},
+      "example": {"stages": "active", "target": "root:work/results.dfq"}
+    },
+    "export.results_piweb": {
+      "params": {"target_dir": "The approved folder to write into, for example root:work. The name of the file is made from the stages."},
+      "example": {"stages": "active", "target_dir": "root:work"}
+    },
+    "import.results_aqdef": {
+      "example": {"source": "root:src/results.dfq", "create_missing": true}
+    },
+    "import.results_csv": {
+      "params": {
+        "map": "The file that says which column holds what, for example root:src/map.json. Give this or a built-in map.",
+        "sheet": "The sheet of an Excel workbook.",
+        "skip_bad_rows": "Leave out rows that cannot be read and name them. Without it the first one stops the import."
+      },
+      "example": {
+        "source": "root:src/parts.csv",
+        "map": "root:src/map.json",
+        "source_software": "CMM",
+        "create_missing": true
+      }
+    }
+  }
+}

@@ -67,7 +67,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let required = ["balloon", "branch", "characteristic", "dialect", "dry_run", "governing_spec", "plan"];
     let result = with_defs(object(&required, result), defs);
 
-    Ok(vec![def_since(
+    let def = def_since(
         Spec {
             name: "report.add_char_balloon",
             title: "Create a characteristic with its balloon",
@@ -78,5 +78,6 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             write: true,
         },
         LIFECYCLE_SINCE,
-    )?])
+    )?;
+    fid_registry::explain(vec![def], include_bytes!("help.json"))
 }

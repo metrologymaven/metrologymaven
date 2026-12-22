@@ -88,7 +88,7 @@ pub(in crate::balloon) fn balloon_schema() -> CValue {
         obj([
             ("anchor", point("Anchor on the callout.")),
             ("characteristic", pattern(CHAR_PATTERN, "Linked characteristic.")),
-            ("drawing_rev", id("Drawing revision ID (UUIDv7).")),
+            ("drawing_rev", id("The ID of the drawing revision, as `fid report list-drawing-balloon` shows it.")),
             ("id", id("Balloon ID (UUIDv7, never reused).")),
             ("label", point("Label position.")),
             ("number", pattern(NUMBER_PATTERN, "Balloon number, unique per drawing revision.")),
@@ -101,12 +101,12 @@ pub(in crate::balloon) fn balloon_schema() -> CValue {
 /// The parameters of `Placement`, all but the characteristic of an add.
 pub(in crate::balloon) fn placement_schema() -> [(&'static str, CValue); 7] {
     [
-        ("anchor", point("Anchor on the callout, in 0.01 mm sheet coordinates.")),
-        ("drawing_rev", id("Drawing revision ID (UUIDv7).")),
-        ("label", point("Label position, in 0.01 mm sheet coordinates.")),
+        ("anchor", point("Where the tip points on the drawing: x and y from the top left corner of the sheet, in 0.01 mm.")),
+        ("drawing_rev", id("The ID of the drawing revision, as `fid report list-drawing-balloon` shows it.")),
+        ("label", point("Where the number stands: x and y from the top left corner of the sheet, in 0.01 mm.")),
         ("mode", obj([("type", text("string")), ("enum", strs(&["set", "insert"])), ("default", text("set"))])),
-        ("number", nullable(NUMBER_PATTERN, "Explicit balloon number; mode insert needs one.")),
-        ("sheet", id("Sheet ID (UUIDv7) on the drawing revision.")),
+        ("number", nullable(NUMBER_PATTERN, "The number; the next free one if left out. Mode insert needs one.")),
+        ("sheet", id("The ID of the sheet, as `fid report list-drawing-balloon` shows it.")),
         (
             "zone",
             obj([
@@ -185,7 +185,8 @@ fn def_for(s: Spec, class: &str, human_only: bool, since: &str) -> Result<Comman
 /// `report.remove_balloon@1`, `report.list_balloon@1`.
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let [anchor, drawing_rev, label, mode, number, sheet, zone] = placement_schema();
-    let characteristic = ("characteristic", pattern(CHAR_PATTERN, "Characteristic to link."));
+    let characteristic =
+        ("characteristic", pattern(CHAR_PATTERN, "The ID of the characteristic that the balloon stands for."));
     let with_characteristic = [anchor, characteristic, drawing_rev, label, mode, number, sheet, zone];
     let add = def(Spec {
         name: "report.add_balloon",
@@ -206,9 +207,12 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             &["balloon"],
             obj([
                 ("anchor", nullable_point("New anchor.")),
-                ("balloon", id("Balloon ID (UUIDv7).")),
+                ("balloon", id("The ID of the balloon, as `fid report list-balloon` shows it.")),
                 ("label", nullable_point("New label position.")),
-                ("sheet", nullable(ID_PATTERN, "New sheet (UUIDv7) on the same drawing revision.")),
+                (
+                    "sheet",
+                    nullable(ID_PATTERN, "The ID of another sheet of the same drawing revision, to move it there."),
+                ),
             ]),
         ),
         result: balloon_schema(),
@@ -218,7 +222,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let change = object(
         &["balloon", "new", "old"],
         obj([
-            ("balloon", id("Balloon ID (UUIDv7).")),
+            ("balloon", id("The ID of the balloon, as `fid report list-balloon` shows it.")),
             ("new", pattern(NUMBER_PATTERN, "New number.")),
             ("old", pattern(NUMBER_PATTERN, "Old number.")),
         ]),
@@ -232,10 +236,10 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         params: object(
             &["drawing_rev", "mode"],
             obj([
-                ("balloon", nullable(ID_PATTERN, "Balloon to renumber (set and insert).")),
-                ("drawing_rev", id("Drawing revision ID (UUIDv7).")),
+                ("balloon", nullable(ID_PATTERN, "The ID of the balloon that gets the number (set and insert).")),
+                ("drawing_rev", id("The ID of the drawing revision, as `fid report list-drawing-balloon` shows it.")),
                 ("mode", obj([("type", text("string")), ("enum", strs(&["set", "insert", "compact"]))])),
-                ("number", nullable(NUMBER_PATTERN, "Target number (set and insert).")),
+                ("number", nullable(NUMBER_PATTERN, "The number it gets (set and insert).")),
             ]),
         ),
         result: object(&["changes"], obj([("changes", obj([("type", text("array")), ("items", change)]))])),
@@ -249,8 +253,8 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         params: object(
             &["balloon", "characteristic"],
             obj([
-                ("balloon", id("Balloon ID (UUIDv7).")),
-                ("characteristic", pattern(CHAR_PATTERN, "Characteristic to link.")),
+                ("balloon", id("The ID of the balloon, as `fid report list-balloon` shows it.")),
+                ("characteristic", pattern(CHAR_PATTERN, "The ID of the characteristic that the balloon stands for.")),
             ]),
         ),
         result: balloon_schema(),
@@ -261,7 +265,10 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         name: "report.remove_balloon",
         title: "Remove a balloon",
         description: "Removes a balloon; its number becomes free and its ID is never reused.",
-        params: object(&["balloon"], obj([("balloon", id("Balloon ID (UUIDv7)."))])),
+        params: object(
+            &["balloon"],
+            obj([("balloon", id("The ID of the balloon, as `fid report list-balloon` shows it."))]),
+        ),
         result: object(&[], obj([])),
         write: true,
     })?;
@@ -270,10 +277,16 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         name: "report.list_balloon",
         title: "List the balloons of a drawing revision",
         description: "Lists a drawing revision's balloons by ascending number.",
-        params: object(&["drawing_rev"], obj([("drawing_rev", id("Drawing revision ID (UUIDv7)."))])),
+        params: object(
+            &["drawing_rev"],
+            obj([(
+                "drawing_rev",
+                id("The ID of the drawing revision, as `fid report list-drawing-balloon` shows it."),
+            )]),
+        ),
         result: object(&["balloons"], obj([("balloons", obj([("type", text("array")), ("items", balloon_schema())]))])),
         write: false,
     })?;
 
-    Ok(vec![add, mv, renumber, relink, remove, list])
+    fid_registry::explain(vec![add, mv, renumber, relink, remove, list], include_bytes!("help.json"))
 }

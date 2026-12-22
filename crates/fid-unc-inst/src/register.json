@@ -6,6 +6,9 @@
   "description": "Adds a hand gauge or a measuring instrument with its resolution, range and calibration. The entry says who made it.",
   "params_schema": {
    "type": "object",
+   "examples": [
+    {"id": "CAL-001", "kind": "hand_gauge", "name": "Caliper 3", "resolution": "0.01mm", "range": "0mm:150mm", "calibrated_on": "2026-03-01", "cal_due": "2027-03-01", "certificate": "DK-1"}
+   ],
    "additionalProperties": false,
    "required": [
     "id",
@@ -158,6 +161,9 @@
   "description": "Records a new calibration or another change from a date on. Readings from before that date are still judged by the state of their day.",
   "params_schema": {
    "type": "object",
+   "examples": [
+    {"id": "CAL-001", "calibrated_on": "2027-02-15", "cal_due": "2028-02-15", "certificate": "DK-2"}
+   ],
    "additionalProperties": false,
    "required": [
     "id"
@@ -321,6 +327,9 @@
   "description": "Takes an entry out of use from a date on. It stays in the register with its history.",
   "params_schema": {
    "type": "object",
+   "examples": [
+    {"id": "CAL-001", "effective": "2027-06-01", "reason": "Dropped"}
+   ],
    "additionalProperties": false,
    "required": [
     "effective",
@@ -405,6 +414,9 @@
   "description": "Lists the entries of the instrument register with their state and whether their calibration covers the date given.",
   "params_schema": {
    "type": "object",
+   "examples": [
+    {"on_date": "2026-12-01", "status": "active"}
+   ],
    "additionalProperties": false,
    "required": [
     "on_date"
@@ -684,6 +696,9 @@
   "description": "Shows every state of one entry of the instrument register, the oldest first, with who entered it.",
   "params_schema": {
    "type": "object",
+   "examples": [
+    {"id": "CAL-001"}
+   ],
    "additionalProperties": false,
    "required": [
     "id"
@@ -912,6 +927,9 @@
   "description": "Takes over gauges and instruments from a CSV file, for example the gauge list of the site or that of another project. Every entry shows where it came from and when. An entry that the project has already is only changed by a newer calibration.",
   "params_schema": {
    "type": "object",
+   "examples": [
+    {"file": "root:src/gauges.csv", "origin": "Gauge list of plant 2", "taken_on": "2026-12-01"}
+   ],
    "additionalProperties": false,
    "required": [
     "file",

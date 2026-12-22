@@ -1,0 +1,42 @@
+{
+  "shared": {
+    "char": "Only this characteristic.",
+    "cursor": "Continue after this place: the text `next` of the page before, with the same filters.",
+    "decision_outcome": "Only results with this decision: CONFORMS, NONCONFORMS, INDETERMINATE or NOT_DECIDABLE.",
+    "entry_status": "Only entries in this state: ok, unverified, stale (the project has changed since) or unavailable (it cannot be read).",
+    "evaluation_basis": "Only results from this source: POINTS, FEATURES, RESULTS_ONLY (taken over from another program) or DIRECT_READING (read from a hand gauge).",
+    "from": "Only results from this moment on, in universal time, for example 2026-12-01T00:00:00Z. For results taken over from a file it is the moment of the import.",
+    "page_size": "How many results at most, 1 to 10000; 500 if left out.",
+    "part": "Only this part.",
+    "record_status": "Only results in this state: active, voided or superseded.",
+    "revision": "Only this revision of the part.",
+    "sort": "What to sort by, the most important first: part, revision, characteristic, timestamp, stage, decision_outcome, evaluation_basis, record_status or entry_status.",
+    "stage": "Only this stage.",
+    "tag": "Only results with this tag.",
+    "until": "Only results before this moment, in universal time, for example 2027-01-01T00:00:00Z. For results taken over from a file it is the moment of the import."
+  },
+  "commands": {
+    "stats.query_results": {
+      "example": {"part": "P01", "sort": ["characteristic", "timestamp"]}
+    },
+    "stats.register_catalog": {
+      "params": {"project": "The folder of the project, for example root:work/bracket."},
+      "example": {"project": "root:work/p"}
+    },
+    "stats.reindex_catalog": {
+      "params": {"project": "The ID of one registered project; all of them if left out. register-catalog shows the ID."},
+      "example": {}
+    },
+    "stats.save_query_catalog": {
+      "params": {
+        "id": "The ID of a saved query that gets a new version; a new query if left out.",
+        "name": "A name for the query, so that you find it again."
+      },
+      "example": {"name": "Bores", "char": "Bore"}
+    },
+    "stats.unregister_catalog": {
+      "params": {"project_id": "The ID that register-catalog showed. The project itself stays as it is."},
+      "example": {"project_id": "PROJECT_ID"}
+    }
+  }
+}

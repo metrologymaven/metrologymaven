@@ -125,5 +125,5 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         ("web", text("available")),
         ("cli_bare", CValue::Bool(false)),
     ]))?;
-    Ok(vec![def])
+    fid_registry::explain(vec![def], include_bytes!("help.json"))
 }

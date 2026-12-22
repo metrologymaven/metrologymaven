@@ -321,5 +321,5 @@ pub fn command_defs() -> std::result::Result<Vec<fid_registry::CommandDef>, fid_
             })?);
         }
     }
-    Ok(defs)
+    fid_registry::explain(defs, include_bytes!("help.json"))
 }

@@ -1,0 +1,7 @@
+{
+  "commands": {
+    "report.export_balloon_pack": {
+      "example": {"drawing_rev": "DRAWING_ID", "out_dir": "root:work", "base": "bracket"}
+    }
+  }
+}

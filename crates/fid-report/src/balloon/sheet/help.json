@@ -1,0 +1,33 @@
+{
+  "commands": {
+    "report.add_drawing_balloon": {
+      "params": {
+        "drawing_number": "The number of the drawing, as it stands in the title block.",
+        "revision_label": "The revision of the drawing, as it stands in the title block, for example B.",
+        "title": "The title of the drawing."
+      },
+      "example": {
+        "part_rev": "PART_REVISION_ID",
+        "file": "root:src/drawing.pdf",
+        "drawing_number": "D-100",
+        "revision_label": "A"
+      }
+    },
+    "report.carry_drawing_balloon": {
+      "params": {
+        "sheet_map": "Which sheet of the old revision is which of the new one. Without it they go by their order."
+      },
+      "example": {"from": "DRAWING_ID", "to": "NEW_DRAWING_ID"}
+    },
+    "report.list_drawing_balloon": {
+      "params": {"part_rev": "Only the drawings of this revision of a part, by its ID."},
+      "example": {}
+    },
+    "report.set_size_drawing_balloon": {
+      "params": {
+        "size": "The width of the sheet in 0.01 mm (29700 for A4 across), or how many pixels an inch the picture has in both directions."
+      },
+      "example": {"sheet": "SHEET_ID", "size": {"kind": "width", "cmm": "29700"}}
+    }
+  }
+}

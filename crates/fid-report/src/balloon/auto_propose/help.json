@@ -1,0 +1,10 @@
+{
+  "commands": {
+    "report.propose_balloons": {
+      "params": {
+        "zone_grid": "How the zones of the sheet are numbered, so that each callout gets its zone, for example B3."
+      },
+      "example": {"drawing_rev": "DRAWING_ID", "dialect": "ISO", "default_unit": "mm"}
+    }
+  }
+}

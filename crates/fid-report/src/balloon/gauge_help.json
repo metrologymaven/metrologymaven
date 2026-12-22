@@ -1,0 +1,7 @@
+{
+  "commands": {
+    "report.check_gauge": {
+      "example": {"gauge": "CAL-001", "date": "2026-11-30", "unit": "mm"}
+    }
+  }
+}

@@ -36,7 +36,10 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                     ("description", text("What the two file names start with, before a hyphen.")),
                 ]),
             ),
-            ("drawing_rev", pattern(ID_PATTERN, "Drawing revision ID (UUIDv7).")),
+            (
+                "drawing_rev",
+                pattern(ID_PATTERN, "The ID of the drawing revision, as `fid report list-drawing-balloon` shows it."),
+            ),
             ("include_unmeasured", flag(true, "Give a row to characteristics without a result too.")),
             (
                 "out_dir",
@@ -99,5 +102,5 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         ("web_note", text("Writes into a local export root; the web build has no file-system roots.")),
         ("cli_bare", CValue::Bool(false)),
     ]))?;
-    Ok(vec![def])
+    fid_registry::explain(vec![def], include_bytes!("help.json"))
 }

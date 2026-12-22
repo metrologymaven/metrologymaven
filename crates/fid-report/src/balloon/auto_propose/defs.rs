@@ -175,7 +175,7 @@ fn params() -> CValue {
         obj([
             ("default_unit", or_null(unit)),
             ("dialect", or_null(dialect)),
-            ("drawing_rev", id("Drawing revision ID (UUIDv7).")),
+            ("drawing_rev", id("The ID of the drawing revision, as `fid report list-drawing-balloon` shows it.")),
             ("ocr_candidates", candidates),
             ("sheets", or_null(array(id("Sheet ID (UUIDv7)."), "Only these sheets; all if left out."))),
             ("zone_grid", or_null(grid)),
@@ -189,7 +189,13 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let zone = or_null(pattern("^[A-HJ-NP-Z][1-9][0-9]?$", "The drawing zone of the callout."));
     let proposal = obj([
         ("anchor", point("Where the leader line ends, on the callout.")),
-        ("balloons", array(id("Balloon ID (UUIDv7)."), "The balloons that were on the callout already.")),
+        (
+            "balloons",
+            array(
+                id("The ID of the balloon, as `fid report list-balloon` shows it."),
+                "The balloons that were on the callout already.",
+            ),
+        ),
         ("callout", callout()),
         ("characteristic", or_null(CharacteristicInput::schema(&mut defs))),
         ("label", point("The middle of the balloon.")),
@@ -209,7 +215,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         &["dialect", "drawing_rev", "proposals", "sheets"],
         obj([
             ("dialect", or_null(words(&["ASME", "ISO"], "The dialect as given."))),
-            ("drawing_rev", id("Drawing revision ID (UUIDv7).")),
+            ("drawing_rev", id("The ID of the drawing revision, as `fid report list-drawing-balloon` shows it.")),
             ("proposals", proposals),
             ("sheets", array(summary(), "What else is on the sheets, in their order.")),
         ]),
@@ -227,5 +233,5 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         result,
         write: true,
     };
-    Ok(vec![def_of_class(spec, "W1", LIFECYCLE_SINCE)?])
+    fid_registry::explain(vec![def_of_class(spec, "W1", LIFECYCLE_SINCE)?], include_bytes!("help.json"))
 }

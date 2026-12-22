@@ -349,7 +349,10 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             ("type", text("string")),
             ("minLength", num(1)),
             ("maxLength", num(GaugeId::MAX_BYTES)),
-            ("description", text("Gauge ID in the instrument and gauge register: at most 128 bytes of UTF-8 without control characters or spaces at the ends.")),
+            (
+                "description",
+                text("The gauge, by its ID in the register of gauges. `fid unc list-instrument` shows them."),
+            ),
         ])
     };
     let one_of = |values: &[&str]| obj([("type", text("string")), ("enum", strs(values))]);
@@ -448,5 +451,5 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         ("web", text("available")),
         ("cli_bare", CValue::Bool(false)),
     ]))?;
-    Ok(vec![def])
+    fid_registry::explain(vec![def], include_bytes!("gauge_help.json"))
 }

@@ -1,0 +1,7 @@
+{
+  "commands": {
+    "report.list_reading": {
+      "example": {"run": "run-1"}
+    }
+  }
+}

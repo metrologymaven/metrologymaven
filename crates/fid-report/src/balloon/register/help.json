@@ -1,0 +1,34 @@
+{
+  "shared": {
+    "mode": "set gives the number if it is free; insert gives it and moves the balloons from there on up by one."
+  },
+  "commands": {
+    "report.add_balloon": {
+      "example": {
+        "drawing_rev": "DRAWING_ID",
+        "sheet": "SHEET_ID",
+        "characteristic": "CHARACTERISTIC_ID",
+        "anchor": {"x": "3000", "y": "2000"},
+        "label": {"x": "3500", "y": "2500"}
+      }
+    },
+    "report.list_balloon": {"example": {"drawing_rev": "DRAWING_ID"}},
+    "report.move_balloon": {
+      "params": {
+        "anchor": "The new place of its tip on the drawing: x and y from the top left corner of the sheet, in 0.01 mm.",
+        "label": "The new place of its number: x and y from the top left corner of the sheet, in 0.01 mm."
+      },
+      "example": {"balloon": "BALLOON_ID", "label": {"x": "1600", "y": "2600"}}
+    },
+    "report.relink_balloon": {
+      "example": {"balloon": "BALLOON_ID", "characteristic": "CHARACTERISTIC_ID"}
+    },
+    "report.remove_balloon": {"example": {"balloon": "BALLOON_ID"}},
+    "report.renumber_balloon": {
+      "params": {
+        "mode": "set gives one balloon a free number; insert gives it a number and moves the others up; compact numbers all of them from 1 without gaps."
+      },
+      "example": {"drawing_rev": "DRAWING_ID", "mode": "compact"}
+    }
+  }
+}

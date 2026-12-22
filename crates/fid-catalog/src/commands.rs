@@ -16,7 +16,8 @@ pub fn definitions() -> Result<Vec<CommandDef>, fid_registry::DefError> {
     else {
         return Err(fid_registry::DefError::Json("commands"));
     };
-    v.into_iter().map(CommandDef::from_value).collect()
+    let defs = v.into_iter().map(CommandDef::from_value).collect::<Result<_, _>>()?;
+    fid_registry::explain(defs, include_bytes!("help.json"))
 }
 
 fn invalid() -> Error {

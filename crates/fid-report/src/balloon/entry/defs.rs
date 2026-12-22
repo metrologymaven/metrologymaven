@@ -239,5 +239,5 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         },
         LIFECYCLE_SINCE,
     )?;
-    Ok(vec![enter, void, list, series_def()?])
+    fid_registry::explain(vec![enter, void, list, series_def()?], include_bytes!("help.json"))
 }

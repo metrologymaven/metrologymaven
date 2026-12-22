@@ -1,0 +1,53 @@
+{
+  "commands": {
+    "report.add_char_balloon": {
+      "params": {
+        "characteristic": "What the drawing asks for at this place: the dimension with its nominal value and its limits.",
+        "mode": "set gives the number if it is free; insert gives it and moves the balloons from there on up by one."
+      },
+      "example": {
+        "plan": "PLAN_ID",
+        "dialect": "ISO",
+        "characteristic": {
+          "definition": {},
+          "dimension": {
+            "limits": {
+              "linear": {
+                "as_limits": false,
+                "max": {
+                  "text": "+0.020",
+                  "unit": "mm"
+                },
+                "min": {
+                  "text": "-0.020",
+                  "unit": "mm"
+                }
+              }
+            }
+          },
+          "kind": {
+            "qif": "Diameter"
+          },
+          "nominal": {
+            "target": {
+              "length": {
+                "text": "25.000",
+                "unit": "mm"
+              }
+            }
+          }
+        },
+        "drawing_rev": "DRAWING_ID",
+        "sheet": "SHEET_ID",
+        "anchor": {
+          "x": "1000",
+          "y": "2000"
+        },
+        "label": {
+          "x": "1500",
+          "y": "2500"
+        }
+      }
+    }
+  }
+}
