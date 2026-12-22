@@ -127,6 +127,79 @@ class Videos(unittest.TestCase):
             self.assertEqual(self.really_released("v0.1.0", clone), tagged)
             self.assertFalse(self.really_released("v0.2.0", clone))
 
+    def test_the_page_can_only_show_numbers_of_the_recording(self) -> None:
+        """Forgeries that a renewed review would cover: the journal itself has to refuse them."""
+        import json
+        journal, track = self.root / "journal/entries.jsonl", self.root / "viewtrack/animation.json"
+        record = next((self.root / "segments").glob("*.segment.json"))
+        files = [journal, track, self.root / "about.json", self.root / "video.md", self.root / "edit.toml"]
+        kept = {f: f.read_bytes() for f in files}
+
+        def forged(change) -> str:
+            for f, data in kept.items():
+                f.write_bytes(data)
+            change()
+            (self.root / "about.json").write_text(json.dumps(videos.about(track, record)), encoding="utf-8")
+            manifest = self.root / "video.md"
+            manifest.write_text(re.sub(r"journal_sha256: .*", f"journal_sha256: {sha(journal)}",
+                                       manifest.read_text(encoding="utf-8")), encoding="utf-8")
+            self.review()
+            self.assertEqual(videos.load(), [])
+            return " ".join(self.gaps())
+
+        def smaller() -> None:
+            old = sha(track)
+            track.write_bytes(kept[track].replace(b'"count":"59"', b'"count":"0"'))
+            self.assertNotEqual(sha(track), old)
+            journal.write_bytes(kept[journal].replace(old.encode(), sha(track).encode()))
+
+        self.assertIn("header commits to", forged(smaller))
+
+        def rehashed(edit) -> None:
+            """As above by somebody who also recomputes every commitment, hash and link."""
+            entries = [videos.read_canonical(x) for x in journal.read_text(encoding="utf-8").splitlines()]
+            edit(entries)
+            before = "sha256:" + "0" * 64
+            for i, x in enumerate(entries, 1):
+                h = x["header"]
+                h["seq"], h["prev"] = str(i), before
+                if "payload" in x:
+                    for name in ["args", "events"]:
+                        opened = bytes.fromhex(x["payload"]["salts"][name]) + videos.canonical(x["payload"][name]).encode()
+                        h["command"][f"{name}_commit"] = videos.digest(opened)
+                h.pop("hash")
+                h["hash"] = before = videos.digest(videos.canonical(h).encode())
+            journal.write_text("".join(videos.canonical(x) + "\n" for x in entries), encoding="utf-8")
+
+        def another_animation() -> None:
+            track.write_bytes(kept[track].replace(b'"count":"59"', b'"count":"0"'))
+
+            def add(entries: list) -> None:
+                found = next(e for e in entries if e["header"]["command"]["id"] == "capture.render_animation")
+                x = videos.read_canonical(videos.canonical(found))
+                body = x["payload"]["events"][0]["body"]
+                body["manifest_digest"], body["recording_id"] = f"sha256:{sha(track)}", "another"
+                entries.append(x)
+            rehashed(add)
+
+        self.assertIn("one recording", forged(another_animation))
+        rehashed_only = forged(lambda: (self.root / "edit.toml").write_bytes(
+            kept[self.root / "edit.toml"].replace(b"start_s = 0", b"start_s = 3")))
+        self.assertIn("whole segment", rehashed_only)
+
+    def test_a_field_has_one_spelling_and_the_text_is_reviewed(self) -> None:
+        manifest = self.root / "video.md"
+        text = manifest.read_text(encoding="utf-8")
+        self.review()
+        manifest.write_text(manifest.read_text(encoding="utf-8") + "\nverified_release: Certified.\n", encoding="utf-8")
+        self.assertEqual(videos.load(), [], "text added after the review")
+        for line in [" verified_release: v0.1.0", "Author: x", "author: second", "no colon"]:
+            with self.assertRaises(ValueError):
+                videos.front(text.replace("kind: video\n", f"kind: video\n{line}\n"))
+        manifest.write_text(text.replace("author: claude-code", "author: Reviewer-A"), encoding="utf-8")
+        self.review()
+        self.assertEqual(videos.load(), [], "the author in other letters")
+
     def test_a_video_of_several_results_has_a_titled_table_for_each(self) -> None:
         """Made from the recorded manifest by splitting it, since no such video is recorded yet."""
         import json
