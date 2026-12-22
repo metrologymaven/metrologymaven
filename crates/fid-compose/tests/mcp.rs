@@ -14,6 +14,7 @@ use fid_mcp::modes::{headless, stoppable, ModeFailure, Options, StopHandle};
 use fid_mcp::profiles::check_all_served;
 use fid_store::OpenMode;
 use fid_surface::{Envelope, ErrorCode, Outcome};
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, PipeReader, PipeWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -78,14 +79,19 @@ impl Client {
     }
 
     fn ask(&mut self, method: &str, params: &str) -> CValue {
+        let mut reply = self.reply(method, params);
+        reply.remove("result").unwrap_or_else(|| panic!("{reply:?}"))
+    }
+
+    fn reply(&mut self, method: &str, params: &str) -> BTreeMap<String, CValue> {
         let id = self.next;
         self.next += 1;
         self.write(&format!(r#"{{"id":{id},"jsonrpc":"2.0","method":"{method}","params":{params}}}"#));
         loop {
             // Notifications come in between.
-            if let CValue::Obj(mut reply) = self.read() {
+            if let CValue::Obj(reply) = self.read() {
                 if reply.contains_key("id") {
-                    return reply.remove("result").unwrap_or_else(|| panic!("{reply:?}"));
+                    return reply;
                 }
             }
         }
@@ -341,6 +347,14 @@ fn a_command_that_cannot_work_is_not_offered() {
     );
     assert!(!format!("{:?}", c.ask("tools/call", &search)).contains(&tool), "{tool}");
     assert!(!format!("{:?}", c.ask("tools/list", &format!("{{{meta}}}"))).contains(&format!("{tool:?}")), "{tool}");
+    // Who knows its name gets the answer that a made-up one gets, but for the name.
+    let mut call = |name: &str| {
+        let reply = c.reply("tools/call", &format!(r#"{{"name":"{name}","arguments":{{}},{meta}}}"#));
+        format!("{:?}", reply["error"]).replace(name, "<name>")
+    };
+    let known = call(&tool);
+    assert!(known.contains("-32602") && known.contains("unknown tool"), "{known}");
+    assert_eq!(known, call("no_such_tool"));
     c.end().unwrap();
 }
 
@@ -524,6 +538,9 @@ fn a_request_cannot_name_a_file_outside_its_root() {
     let mut ask = |file: &str| send(&mut t, "accept.import_timing@1", obj(&[("source", s(file))]));
     for out in ["root:projects/../times.json", "root:projects/a/../../times.json"] {
         assert_eq!(ask(out).error.unwrap().code, ErrorCode::RootEscape, "{out}");
+    }
+    for none in ["root:projects//etc/times.json", "root:projects/C:\\times.json", "root:Projects/times.json"] {
+        assert_eq!(ask(none).outcome, Outcome::Failed, "{none}");
     }
     assert_eq!(journal_headers(&dir).len(), before);
     assert_eq!(ask("root:projects/times.json").outcome, Outcome::RequestFiled);

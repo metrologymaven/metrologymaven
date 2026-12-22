@@ -10,7 +10,7 @@
 //!    (R0, R1) that carries `expected_head`, `idempotency_key` or `consumed_r1` is
 //!    `validation/schema`, since a read has no branch head to guard and no entry to carry
 //!    them;
-//! 3. **authorise**: [`check_raw_paths`] (CORE.BUS.POL.FS REQ-001), then
+//! 3. **authorise**: [`check_raw_paths`] and [`check_handles`] (CORE.BUS.POL.FS REQ-001, REQ-029), then
 //!    [`authorise`] (projection, approval and class checks): run, run as an approval, or
 //!    file a pending request;
 //! 4. **precondition**: [`Resolved::check_preconditions`];
@@ -130,7 +130,7 @@ use crate::handler::{
     HandlerCtx, HandlerSet, StateView,
 };
 use crate::policy::egress::{permits_network, EgressApproval, EgressDecision, SEND_COMMAND};
-use crate::policy::fs::check_raw_paths;
+use crate::policy::fs::{check_handles, check_raw_paths};
 use crate::policy::projection::{
     authorise, Decision, EntryOrigin, Filing, RecordContext, RequestId, FILE_REQUEST, REQUEST_APPROVED, REQUEST_FILED,
 };
@@ -1781,6 +1781,7 @@ impl Bus {
         // 3. authorise
         self.enter(at, Stage::Authorise)?;
         check_raw_paths(&derived, def, &inv.params)?;
+        check_handles(def, &inv.params)?;
         let ExecuteExtras { egress_approval, owned_view, job_opts } = extras;
         let (principal, exec_mode, idem_kind) = if def.side_effect == SideEffect::X1 {
             let (principal, decision) = authorise_egress(
