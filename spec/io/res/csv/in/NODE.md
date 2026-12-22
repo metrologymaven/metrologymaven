@@ -77,7 +77,7 @@ updated: 2026-11-17
 
 ## Open questions
 
-- None.
+- **Built beyond the requirements: which characteristic a row is linked to.** The run that receives the rows has one plan, and IDs are those of this plan. A row may name it as `<plan>/<ID>`; with another plan it is not found. An ID that two QIF documents of the run give to characteristics with different names links nothing (`characteristic_ambiguous`), unless the name in the row leads to one characteristic with another ID. `import.results_aqdef@1` does the same. Exported files keep the customer's IDs without the plan, because an export is of one run.
 
 ## Children
 

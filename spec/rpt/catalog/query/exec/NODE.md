@@ -71,7 +71,7 @@ Answers `stats.query_results@1`: a typed `CatalogQuery` (filters, sort keys, pag
 
 ## Open questions
 
-- None yet.
+- **Built beyond the requirements: the characteristic with its plan.** An ID belongs to its plan, so the same ID in two plans of a project is two characteristics. The filter takes `<plan>/<ID>` or the ID alone. An ID alone that more than one plan of one project has, within the part and revision of the query, is refused with `stats.characteristic_ambiguous`, and the message names each of them with its plan. Imported results have the import in place of a plan and are never the reason for a refusal. Between projects there is no refusal, because nothing says whether two plans are the same drawing: each row shows its plan.
 
 ## Children
 
