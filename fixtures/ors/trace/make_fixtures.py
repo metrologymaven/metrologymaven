@@ -226,6 +226,8 @@ def components(c, out):
         out.append(("case_invalid", "acceptance_tolerance"))
     if "dataset" in c:
         truth = {(o["name"], SI[o["kind"]], o["value_hex"]) for o in c["dataset"]["reference"]["outputs"]}
+        if len(lists["expected"]) < len(c["dataset"]["reference"]["outputs"]):
+            out.append(("case_invalid", "expected"))
         seen = set()
         for i, x in enumerate(lists["expected"]):
             if (x["name"], x["unit"], x["value_hex"]) not in truth or x["name"] in seen:
@@ -509,6 +511,7 @@ def several_values(digest):
         ("no_tolerance", lambda b: b.pop("acceptance_tolerance"), [("case_incomplete", "acceptance_tolerance")]),
         ("empty", lambda b: b.__setitem__("expected", []), [("case_invalid", "expected")]),
         ("a_tolerance_is_missing", lambda b: t(b).pop(), [("case_invalid", "acceptance_tolerance")]),
+        ("an_output_is_missing", lambda b: (e(b).pop(), t(b).pop()), [("case_invalid", "expected")]),
         ("tolerances_in_another_order", lambda b: t(b).reverse(), [("case_invalid", "acceptance_tolerance")]),
         ("another_value_than_the_data_set", lambda b: e(b)[1].__setitem__("value_hex", hx(0.25)), [("case_invalid", "expected.1")]),
         ("not_in_the_data_set", lambda b: (e(b)[1].__setitem__("name", "r_y"), t(b)[1].__setitem__("name", "r_y")),

@@ -39,7 +39,7 @@ fn the_exact_alignments_have_no_findings() {
         let e = send(&mut tracker(h.into_transport()), "rdl.check_suite@1", params);
         assert_eq!(e.outcome, Outcome::Computed, "{e:?}");
         let CValue::Obj(report) = e.result.unwrap() else { panic!() };
-        assert_eq!((&report["passed"], &report["cases"]), (&CValue::Bool(true), &CValue::Num(18.0)));
+        assert_eq!((&report["passed"], &report["cases"]), (&CValue::Bool(true), &CValue::Num(19.0)));
         assert_eq!(report["findings"], CValue::Arr(Vec::new()));
     }
 }

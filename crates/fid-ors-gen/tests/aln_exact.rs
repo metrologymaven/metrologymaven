@@ -80,7 +80,7 @@ fn ac1_the_committed_suite() {
     let suite = suite(&committed);
     assert_eq!(suite.handle(), "ors-aln@0.1.0");
     let report = fid_ors::check::check_suite(&suite, None, None).unwrap();
-    assert_eq!((report.passed(), report.cases, report.coverage.closed_form_math), (true, 18, 18));
+    assert_eq!((report.passed(), report.cases, report.coverage.closed_form_math), (true, 19, 19));
     // Another seed gives other cases, and the results of the oracle are not theirs.
     let other = generate(SEED + 1).unwrap();
     assert!(other.iter().zip(cases()).all(|(a, b)| a.input() != b.input()));

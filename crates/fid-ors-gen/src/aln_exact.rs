@@ -195,14 +195,13 @@ impl Pose {
         }
     }
 
-    /// The poses for an aim. Points of a 3-2-1 frame can be anywhere on their plane or line anyway,
-    /// and point pairs have no free direction.
+    /// The poses for an aim. Point pairs have no free direction.
     fn of(aim: Aim) -> &'static [Pose] {
         let all = &[Pose::Generic, Pose::NearIdentity, Pose::LargeRotation, Pose::UnlockedOffset];
-        if aim.has_start() {
-            all
-        } else {
+        if aim == Aim::Pairs {
             &all[..3]
+        } else {
+            all
         }
     }
 }
@@ -472,7 +471,8 @@ fn make(aim: Aim, pose: Pose, seed: u64, stream: u64) -> Result<Case, GenError> 
         input.insert("secondary_axis".to_owned(), text("+X"));
     }
     if aim.has_start() {
-        // Up to about 5 degrees and 5 mm from the chosen transform.
+        // Turned by up to 5 degrees about the origin and then shifted by up to 5 mm. The turn moves the
+        // points and the translation by up to a few centimetres.
         let turn = scale(draw.direction()?, draw.between(dec("0.02")?, dec("0.08")?));
         let near = truth.then(turn, draw.near(["0", "0", "0"], ["0.005", "0.005", "0.005"])?)?;
         let start = [("rotation_vector", near.rotation()?), ("translation", near.translation())];
@@ -543,7 +543,10 @@ fn make(aim: Aim, pose: Pose, seed: u64, stream: u64) -> Result<Case, GenError> 
         tags.push("xfm_reference");
     }
     let note = match (aim.has_start(), pose) {
-        (_, Pose::UnlockedOffset) => {
+        (false, Pose::UnlockedOffset) => {
+            "The measured points are off by up to 1 mm in the directions in which they are not held. There is only one solution."
+        }
+        (true, Pose::UnlockedOffset) => {
             "The measured points are off by up to 1 mm in the directions in which they are not held. The solution is the one next to the start."
         }
         (true, _) => "The solution is the one next to the start.",

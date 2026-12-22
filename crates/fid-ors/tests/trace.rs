@@ -480,7 +480,7 @@ fn a_case_with_several_values() {
     let good = check_suite(&suite(get(&doc, "good")), None, None).unwrap();
     assert_eq!((rows(&good), coverage(&good)), (Vec::new(), (1, 0, 0)));
     let faults = arr(get(&doc, "faults"));
-    assert_eq!(faults.len(), 21);
+    assert_eq!(faults.len(), 22);
     for fault in faults {
         // A case document names its findings without the case, as there is only one.
         let r = check_suite(&suite(get(fault, "suite")), None, None).unwrap();

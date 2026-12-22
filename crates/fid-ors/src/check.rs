@@ -278,6 +278,10 @@ fn components(o: &Map, out: &mut Out) {
     }
     // An invalid data set has its own finding.
     let Some(record) = o.get("dataset").and_then(|d| RdlDataset::from_value(d).ok()) else { return };
+    // A transform without its rotation is not the result.
+    if expected.len() < record.reference().outputs.len() {
+        out.push("case_invalid", "expected");
+    }
     let mut seen = BTreeSet::new();
     for (i, (name, unit, value)) in expected.iter().filter_map(component).enumerate() {
         let same = record.reference().outputs.iter().any(|r| {

@@ -111,7 +111,7 @@ def swapped_points(doc):
 
 
 ALL = ("run_321", "run_321_iterative", "run_rps", "run_rps_vector", "run_point_pairs")
-LOCKED = ("run_321_iterative", "run_rps", "run_rps_vector")
+LOCKED = ("run_321", "run_321_iterative", "run_rps", "run_rps_vector")
 MUTANTS = {
     "rotation vector with the other sign": (sign_flip, ALL),
     "matrix transposed": (transposed, ALL),
@@ -130,7 +130,7 @@ class AlignOracle(unittest.TestCase):
         self.addCleanup(context.__exit__, None, None, None)
 
     def test_ac3_the_expected_transform_moves_the_points_to_the_nominal_ones(self):
-        self.assertEqual(len(CASES), 18)
+        self.assertEqual(len(CASES), 19)
         offset = 0
         for name, doc, case in CASES:
             values = [Decimal(o["value_dec"]) for o in case["dataset"]["reference"]["outputs"]]
@@ -145,8 +145,8 @@ class AlignOracle(unittest.TestCase):
                     offset += max(map(abs, miss)) > Decimal("1e-5")
                 else:
                     self.assertLess(oracle.dot(miss, miss).sqrt(), Decimal("1e-12"), name)
-        # All points of the three cases but the first one of run_rps, which is held in every direction.
-        self.assertEqual(offset, 6 + 2 + 6)
+        # All points of the four cases but the first one of run_rps, which is held in every direction.
+        self.assertEqual(offset, 6 + 6 + 2 + 6)
 
     def test_the_script_gives_the_expected_values(self):
         for name, doc, case in CASES:
@@ -167,7 +167,7 @@ class AlignOracle(unittest.TestCase):
                         found = True
                 if not found:
                     missed.append((fault, aim))
-        self.assertEqual((missed, total), ([], 23))
+        self.assertEqual((missed, total), ([], 24))
 
     def test_only_a_free_direction_finds_a_solver_that_ignores_locks(self):
         for name, doc, case in CASES:
