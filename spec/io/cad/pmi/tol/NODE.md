@@ -49,7 +49,7 @@ Takes each geometric tolerance of a `PmiGraph` over as a characteristic of `GDT.
 - **REQ-IO.CAD.PMI.TOL-005** Tolerances of one kind and one set of faces that the file ties as `composite` shall become the segments of one frame in the order of the file; if one of them is unsupported or the order is not clear, then all of them shall be `unsupported`.
 - **REQ-IO.CAD.PMI.TOL-006** The displacement of an unequal zone shall be kept as authored, and its meaning (the part of the zone outside the material, or the shift of its middle) shall be named in `asks`, as shall the referenced component of datums; the characteristic shall be made only with the answers.
 - **REQ-IO.CAD.PMI.TOL-007** If the file has no zone for a tolerance whose kind needs one, then the mapper shall take the zone that has no diameter sign and, where a toleranced face is a cylinder or a sphere, say so in `doubts`.
-- **REQ-IO.CAD.PMI.TOL-008** If a value has another unit than the geometry or a unit read by its factor alone, is negative, is zero without a material modifier, a lower segment is larger than the one above, a kind that needs a datum has none, or the datum system has doubts, then `doubts` shall say so.
+- **REQ-IO.CAD.PMI.TOL-008** If a value has a length unit that no dimension of the file uses, a unit at least a hundred times that of the geometry, or a unit read by its factor alone, is negative, is zero without a material modifier, a lower segment is larger than the one above, a kind that needs a datum has none, or the datum system has doubts, then `doubts` shall say so.
 - **REQ-IO.CAD.PMI.TOL-009** What the file says about a tolerance and the characteristic has no member for shall be listed in `remarks`.
 - **REQ-IO.CAD.PMI.TOL-010** Every zone, zone form, projected zone and relationship of tolerances that no tolerance uses shall be listed in `unused`.
 - **REQ-IO.CAD.PMI.TOL-011** If the result would need more memory than the caller allows, then the mapper shall fail with `limit_exceeded` before it uses it.
@@ -64,8 +64,8 @@ Takes each geometric tolerance of a `PmiGraph` over as a characteristic of `GDT.
 - **AC-6** Given `fixtures/io/cad/pmi/tol/composite.stp` (position 0.5 to A|B|C over 0.2 to A), then one frame with two segments in this order; given a third tied to the second, then three; given another kind, other faces, a ring or two lower ones for one upper, then all are `unsupported`.
 - **AC-7** Given each modifier of the table on a kind that has its member, then that member is set; on another kind the tolerance is `unsupported`.
 - **AC-8** Given a position without a zone on a hole, then `no_diameter_sign`; on planes, then no such doubt.
-- **AC-9** Given each fault of REQ-008, then its doubt, and the value unchanged; given 0.05 with the unit metre on a part in millimetres, then `unit_not_of_part`.
-- **AC-10** Given the parts of `fixtures/io/cad/pmi/occt/` with tolerances, then kind, value as written, zone, modifiers, datums and faces are those the case asked for, and `unit_not_of_part` marks the wrong unit that this exporter writes.
+- **AC-9** Given each fault of REQ-008, then its doubt, and the value unchanged; given 0.05 with the unit metre on a part in millimetres, then `unit_beyond_part`; given a tolerance in millimetres in a file whose dimensions are in inches, then `unit_not_of_dimensions`; given a part in millimetres with all PMI in inches, then neither.
+- **AC-10** Given the parts of `fixtures/io/cad/pmi/occt/` with tolerances, then kind, value as written, zone, modifiers, datums and faces are those the case asked for, and `unit_beyond_part` marks the wrong unit that this exporter writes.
 - **AC-11** Given the 17 AP242 files of the NIST MBE PMI project in a local folder (not in the repository, D-038), then their tolerances are those of `fixtures/io/cad/pmi/nist/expected-tolerances.txt`, which was compared with the drawings and indexes of NIST.
 - **AC-12** Given changed fixtures and arbitrary bytes, then no panic, and every tolerance, zone and relationship is in a result.
 - **AC-13** (error path) Given many tolerances on one large feature and a small allowance, then `limit_exceeded`.
@@ -98,6 +98,7 @@ Hand-written AP242 fixtures under `fixtures/io/cad/pmi/tol/` (CC-BY-4.0), made b
 
 - 2026-12-22: the target was changed from the QIF types to the characteristic model of GDT, as for `IO.CAD.PMI.DIM`. An acceptance criterion with a value for the whole and one per area in one tolerance was dropped, because the file has one value for a tolerance.
 - The displacement: the three unequal profiles of the NIST files have the number that stands after the U sign on the drawing. Whether other exporters write the shift of the middle there is not known, so it is asked for.
+- One NIST file (`ftc_09`) has its dimensions in inches and all geometric tolerances with the inch numbers in millimetres, 25 times too small. The doubt `unit_not_of_dimensions` answers it. Four files have the geometry in millimetres and all PMI in inches, which is no fault.
 - That a missing zone means no diameter sign is a reading of how exporters write files [unverified].
 
 ## Children
