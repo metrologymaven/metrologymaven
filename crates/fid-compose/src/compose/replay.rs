@@ -553,18 +553,7 @@ impl<'a> Replay<'a> {
                 steps.stopped = Some(entry.header().seq);
                 Err(cannot(CANCELLED))
             }
-            (Err(NotRun::NotAllowed(why)), _) => {
-                let kind = entry.header().principal.kind;
-                let why = format!("a {kind} principal cannot have made the entry: {why}");
-                // Under other rules it may have been allowed.
-                let same = entry.header().manifests.registry == self.composition.manifests.registry
-                    && record.context.get(POLICY) == Some(&policy_rules());
-                Err(if same {
-                    differs("not_allowed", why)
-                } else {
-                    cannot(format!("{why}, by the rules of this program"))
-                })
-            }
+            (Err(NotRun::NotAllowed(why)), _) => Err(self.not_allowed(entry.header(), record, &why)),
             // What the command gave means nothing if it did not read what was recorded.
             (Err(NotRun::Failed(e)), Err(_)) => Err(differs("observation_mismatch", failed(&e))),
             (_, Err(e)) => Err(differs("observation_mismatch", format!("the command reads other inputs: {e:?}"))),
@@ -612,6 +601,19 @@ impl<'a> Replay<'a> {
         Ok(out)
     }
 
+    /// The principal that `header` names cannot have made its entry. That is a difference under the rules that the
+    /// entry names. Under other rules it may have been allowed.
+    fn not_allowed(&self, header: &EntryHeader, record: &ReplayRecord, why: &str) -> BusStepError {
+        let why = format!("a {} principal cannot have made the entry: {why}", header.principal.kind);
+        let same = header.manifests.registry == self.composition.manifests.registry
+            && record.context.get(POLICY) == Some(&policy_rules());
+        if same {
+            differs("not_allowed", why)
+        } else {
+            cannot(format!("{why}, by the rules of this program"))
+        }
+    }
+
     /// Runs the recorded command of `ctx` and compares all of its entry that the loop does not.
     fn step(&self, ctx: ReplayDispatchContext<'_, '_>) -> Result<DispatchOutput, BusStepError> {
         let command = &ctx.call.command;
@@ -634,6 +636,10 @@ impl<'a> Replay<'a> {
         self.replays_branch()?;
         if ctx.call.command != ctx.call.recorded_command {
             return Err(cannot("the command was changed since, and no change of old arguments is known here"));
+        }
+        // Before what this program does not run: what is closed to a principal is among that.
+        if let Err(NotRun::NotAllowed(why)) = self.run.may(&verified(entry, payload)?, command) {
+            return Err(self.not_allowed(&entry.header, &record, &why));
         }
         // The loop has asked for a complete record. The program has to know the command as one whose
         // record can be complete.

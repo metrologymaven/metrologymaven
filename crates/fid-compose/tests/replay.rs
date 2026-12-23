@@ -549,7 +549,8 @@ fn a_cloud_of_more_chunks_than_an_entry_names_replays() {
 /// D-107, 5: a replay runs a command as the kind of principal that its entry names. Until D-072 a script could not
 /// have made this entry, and the replay called it a difference. Now a script may do what a person may, so it is
 /// a match, whatever the rules were when it was made. No command that a replay runs is left that a script may
-/// not call. What it does not run is an entry of a principal that it cannot stand for.
+/// not call ([`an_entry_that_its_principal_cannot_have_made_is_found`] has those it does not run). What it
+/// cannot judge is an entry of a principal that it cannot stand for.
 #[test]
 fn an_entry_is_replayed_as_the_principal_that_it_names() {
     let base = temp_dir("replay-rights");
@@ -592,6 +593,54 @@ fn an_entry_is_replayed_as_the_principal_that_it_names() {
         if outcome != "IDENTICAL" {
             assert!(at(item, &["reason"]).contains("a change of a service principal is not replayed"), "{item:?}");
         }
+    }
+}
+
+/// D-107, 5, after D-072: what stays closed to a script is motion, signatures and the two commands of the person or
+/// the administrator of the computer. An entry that says a script made one of them is a difference under the rules
+/// that it names. Of a person it is only not run again.
+#[test]
+fn an_entry_that_its_principal_cannot_have_made_is_found() {
+    let base = temp_dir("replay-closed");
+    let dir = new_project(&base);
+    points(&mut open(&base, OpenMode::Write), "ring", &ring(0.0));
+    let last = journal_all(&dir);
+    let like = entries(&dir, last).pop().unwrap();
+    let (now, other) = (like.header.manifests.registry, fid_canon::Digest([9; 32]));
+    let cases = [
+        ("script", "settings.set_admin_value", PrincipalKind::Script, now, "DIVERGENT", "cannot have made the entry"),
+        (
+            "consent",
+            "settings.set_telemetry_consent",
+            PrincipalKind::Script,
+            now,
+            "DIVERGENT",
+            "cannot have made the entry",
+        ),
+        (
+            "older",
+            "settings.set_admin_value",
+            PrincipalKind::Script,
+            other,
+            "NOT_REPLAYABLE",
+            "by the rules of this program",
+        ),
+        ("person", "settings.set_admin_value", PrincipalKind::Human, now, "NOT_REPLAYABLE", "nobody has checked"),
+    ];
+    for (name, command, kind, registry, outcome, why) in cases {
+        std::fs::create_dir(base.join(name)).unwrap();
+        let copy = base.join(name).join("p");
+        copy_dir(&dir, &copy);
+        let mut like = like.clone();
+        let HeaderBody::Command(c) = &mut like.header.body else { panic!() };
+        c.id = command.to_string();
+        let record = like.payload.as_ref().unwrap().values.get(&Field::Replay);
+        // Neither command writes anything into a project.
+        append_as(&copy, "main", &like, record, by(kind, &like), registry, |events| *events = CValue::Arr(vec![]));
+        let report = replay(&mut open(&base.join(name), OpenMode::Read), &[]);
+        let item = list(&report, "entries").last().unwrap();
+        assert_eq!(at(item, &["outcome"]), outcome, "{name}: {report:?}");
+        assert!(format!("{item:?}").contains(why), "{name}: {item:?}");
     }
 }
 
