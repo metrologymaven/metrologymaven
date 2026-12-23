@@ -11,6 +11,7 @@ accesskit_macos 0.27.3 | MIT OR Apache-2.0 | standard text of Apache-2.0 | https
 accesskit_windows 0.35.3 | MIT OR Apache-2.0 | standard text of Apache-2.0 | https://github.com/AccessKit/accesskit | fid-desktop on windows
 accesskit_winit 0.34.3 | Apache-2.0 | standard text of Apache-2.0 | https://github.com/AccessKit/accesskit | fid-desktop on linux, fid-desktop on macos, fid-desktop on windows
 block2 0.5.1 | MIT | MISSING | https://github.com/madsmtm/objc2 | fid-desktop on macos
+block2 0.6.2 | MIT | MISSING | https://github.com/madsmtm/objc2 | fid-desktop on macos
 dispatch 0.2.0 | MIT | MISSING | http://github.com/SSheldon/rust-dispatch | fid-desktop on macos
 dispatch2 0.3.1 | Zlib OR Apache-2.0 OR MIT | standard text of Apache-2.0 | https://github.com/madsmtm/objc2 | fid-desktop on macos
 gpu-alloc 0.6.2 | MIT OR Apache-2.0 | standard text of Apache-2.0 | https://github.com/zakarumych/gpu-alloc | fid on linux, fid-desktop on linux, fid on macos, fid-desktop on macos, fid on windows, fid-desktop on windows
@@ -22,6 +23,7 @@ objc-sys 0.3.5 | MIT | MISSING | https://github.com/madsmtm/objc2 | fid-desktop 
 objc2 0.5.3 | MIT | MISSING | https://github.com/madsmtm/objc2 | fid-desktop on macos
 objc2 0.6.5 | MIT | MISSING | https://github.com/madsmtm/objc2 | fid-desktop on macos
 objc2-app-kit 0.2.2 | MIT | MISSING | https://github.com/madsmtm/objc2 | fid-desktop on macos
+objc2-app-kit 0.3.2 | Zlib OR Apache-2.0 OR MIT | standard text of Apache-2.0 | https://github.com/madsmtm/objc2 | fid-desktop on macos
 objc2-core-data 0.2.2 | MIT | MISSING | https://github.com/madsmtm/objc2 | fid-desktop on macos
 objc2-core-foundation 0.3.2 | Zlib OR Apache-2.0 OR MIT | standard text of Apache-2.0 | https://github.com/madsmtm/objc2 | fid-desktop on macos
 objc2-core-graphics 0.3.2 | Zlib OR Apache-2.0 OR MIT | standard text of Apache-2.0 | https://github.com/madsmtm/objc2 | fid-desktop on macos
