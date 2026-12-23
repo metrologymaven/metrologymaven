@@ -169,7 +169,7 @@ fn what_is_written_as_a_text_needs_the_unit_too() {
         assert!(why.contains(".5") && why.contains("such as"), "{id} {name}: {why}");
     }
     // Names that mean a length, an area or an angle, and what these are here instead.
-    const OTHER: [(&str, &str, &str); 13] = [
+    const OTHER: [(&str, &str, &str); 15] = [
         ("capture.render_animation@1", "angle", "how far the camera of a film turns, in degrees; it measures nothing"),
         (
             "report.enter_reading@1",
@@ -182,6 +182,8 @@ fn what_is_written_as_a_text_needs_the_unit_too() {
         ("report.enter_series_reading@1", "values", "as in report.enter_reading"),
         ("compare.edge_trim@1", "nominal", "an element"),
         ("compare.section_create@1", "nominal", "an element"),
+        ("compare.point_create@1", "nominal", "an element"),
+        ("compare.point_evaluate@1", "points", "elements"),
         ("compare.surface_cad@1", "nominal", "an element"),
         ("compare.surface_cad@1", "nominal_selection", "a selection"),
         ("compare.surface_preview@1", "nominal", "an element"),

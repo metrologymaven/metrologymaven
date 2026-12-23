@@ -139,6 +139,7 @@ pub(crate) fn lengths(v: &V, u: &str, conversions: &mut Vec<V>) -> R<[f64; 3]> {
     }
     Ok(t)
 }
+const MISMATCH: &str = "replay_mismatch";
 /// Whether an entry that was made again is the recorded one. Until 2026-12-23 a call could be made with `-0.0`; the
 /// result kept the sign and the parameters in the entry did not, so that no project with such an entry could be read.
 /// The two zeros are the same place, so in a result this difference is none. Every other one is.
@@ -252,6 +253,9 @@ pub struct Workspace {
     pub(crate) lifted: BTreeMap<Uuid, Option<Uuid>>,
     pub(crate) custody: BTreeMap<Uuid, Custody>,
     pub(crate) lineage: Lineage,
+    /// Results that were evaluated without an alignment after they had one, with that and the state they had.
+    /// Until 2026-12-23 they stayed its dependents, and entries of that time say so.
+    released: BTreeMap<Uuid, (Uuid, ElementState)>,
 }
 impl Workspace {
     pub fn journal(&self) -> &[Vec<u8>] {
@@ -319,11 +323,28 @@ impl Workspace {
         }
         let from = self.contents_of(on);
         self.lineage.take(result, from);
+        if let Some((_, state)) = self.released.remove(&result) {
+            self.states.insert(result, state);
+        }
         self.set_edges(result, [on])
+    }
+    /// Takes a result that was evaluated again without an alignment off the one it had. It is no dependent any
+    /// more; an entry that still counted it as one can be replayed all the same.
+    pub fn release_result(&mut self, result: Uuid) -> R<()> {
+        let on = self.edges.inputs_of(&result).and_then(BTreeSet::first).copied();
+        let had = on.zip(self.states.get(&result));
+        if had.is_some() {
+            self.remove_result(result)?;
+        }
+        if let Some(had) = had.filter(|_| !self.edges.contains(&result)) {
+            self.released.insert(result, had);
+        }
+        Ok(())
     }
     /// Forgets a result that was registered by [`Workspace::add_result`] and is deleted; anything else is
     /// left as it is.
     pub fn remove_result(&mut self, result: Uuid) -> R<()> {
+        self.released.remove(&result);
         let own = self.model.get(&result).is_some()
             || self.frames.contains_key(&result)
             || self.groups.contains_key(&result)
@@ -432,6 +453,25 @@ impl Workspace {
         Ok(())
     }
     pub fn replay(&mut self, event: &[u8]) -> R<V> {
+        match self.replay_entry(event) {
+            Err(e) if e.code == MISMATCH && !self.released.is_empty() => {
+                // As it was made then, with every released result still a dependent. It has to match as exactly.
+                let mut then = self.clone();
+                let released: Vec<_> = self.released.iter().map(|(result, (on, _))| (*result, *on)).collect();
+                for &(result, on) in &released {
+                    then.add_result(result, on)?;
+                }
+                let result = then.replay_entry(event)?;
+                for (released, _) in released {
+                    then.release_result(released)?;
+                }
+                *self = then;
+                Ok(result)
+            }
+            done => done,
+        }
+    }
+    fn replay_entry(&mut self, event: &[u8]) -> R<V> {
         let V::Obj(o) = fid_canon::parse(event).map_err(graph)? else { return Err(invalid()) };
         if matches!(string(field(&o, "command")?)?, crate::library::SAVE_ALIGNMENT | crate::library::RECALL_ALIGNMENT) {
             return self.replay_library(event, &o);
@@ -454,7 +494,7 @@ impl Workspace {
             stage.execute_by(command, optional(o.get("entity"))?, params, actor.as_ref(), &outdated)?
         };
         if !stage.journal.last().is_some_and(|own| same_entry(own, event)) {
-            return Err(EditError::new("replay_mismatch"));
+            return Err(EditError::new(MISMATCH));
         }
         *self = stage;
         Ok(result)
@@ -555,7 +595,13 @@ impl Workspace {
     }
 
     pub(crate) fn invalidate(&mut self, key: Uuid) -> R<()> {
-        for node in self.edges.transitive_dependents(&key).map_err(graph)? {
+        let nodes = self.edges.transitive_dependents(&key).map_err(graph)?;
+        for (on, state) in self.released.values_mut() {
+            if (*on == key || nodes.contains(on)) && fid_dep::is_markable(*state) {
+                *state = ElementState::Outdated;
+            }
+        }
+        for node in nodes {
             if self.states.get(&node).is_some_and(fid_dep::is_markable) {
                 self.states.insert(node, ElementState::Outdated);
             }
