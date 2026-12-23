@@ -563,8 +563,10 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
         *first = event;
         all_kept = Some(all);
     }
+    // One that is in and cannot be read any more is no missing file for the statistics, so nothing is kept of it.
+    let in_before = faulty.iter().any(|(name, _)| known.has_place(&place_of(name)));
     let kept = if let Some(all) = all_kept {
-        all
+        all && !in_before
     } else {
         let live = tree.live_stages();
         let missing = crate::statistics::files_missing(view, &|stage| live.contains(stage))?;

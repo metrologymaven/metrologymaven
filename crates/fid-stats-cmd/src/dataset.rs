@@ -666,8 +666,19 @@ pub struct Source {
     /// Characteristics of which the import of a file left out every row, at the place of the file: the readings of
     /// `rows_left_out.0` are missing before the one that follows.
     pub missing: Vec<Candidate>,
-    /// How many files were left out when a folder was imported, with the run and the stage of the others.
-    pub files_left_out: Vec<(String, String, u32)>,
+    /// The files that were left out when a folder was imported.
+    pub files_left_out: Vec<FilesLeftOut>,
+}
+
+/// What the imports into one stage left out.
+#[derive(Debug, Clone, Default)]
+pub struct FilesLeftOut {
+    pub run: String,
+    pub stage: String,
+    /// One mark for each file. A file that several stages lack has the same mark in each.
+    pub marks: BTreeSet<String>,
+    /// How many more there are without a mark.
+    pub unnamed: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -1054,8 +1065,12 @@ impl Snapshot {
         }
         let of_run = |run: &str| selected.runs.as_ref().is_none_or(|set| set.contains(run));
         let of_stage = |stage: &str| selected.stages.as_ref().is_none_or(|set| set.contains(stage));
-        let files = selected.source.files_left_out.iter().filter(|(run, stage, _)| of_run(run) && of_stage(stage));
-        let files = files.fold(0_u32, |sum, (_, _, n)| sum.saturating_add(*n));
+        let (mut marks, mut files) = (BTreeSet::new(), 0_u32);
+        for left in selected.source.files_left_out.iter().filter(|left| of_run(&left.run) && of_stage(&left.stage)) {
+            marks.extend(&left.marks);
+            files = files.saturating_add(left.unnamed);
+        }
+        let files = files.saturating_add(u32::try_from(marks.len()).unwrap_or(u32::MAX));
         for col in columns.values_mut() {
             col.files_left_out = files;
             col.of_catalog = matches!(def.source, DataSetSource::Catalog { .. });

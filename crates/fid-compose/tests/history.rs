@@ -74,6 +74,11 @@ fn table(part: &str, values: &[&str]) -> String {
     format!("part;char;value;unit\n{rows}")
 }
 
+fn number_at(answer: &CValue, path: &[&str]) -> f64 {
+    let CValue::Num(n) = at(answer, path) else { unreachable!("{path:?}: {answer:?}") };
+    *n
+}
+
 fn files(answer: &CValue, key: &str) -> Vec<String> {
     let name = |v: &CValue| if let Str(t) = v { t.clone() } else { text_at(v, &["file"]).unwrap() };
     list(answer, &[key]).iter().map(name).collect()
@@ -525,17 +530,29 @@ fn a_duplicate_is_one_of_a_stage_that_is_still_there() {
 fn a_file_that_two_stages_did_not_take_counts_once() {
     let h = History::new("history-two-stages");
     let run = h.run();
-    for label in ["One", "Two"] {
-        h.make("project.add_stage@1", &[("run", s(&run)), ("label", s(label))], "stage");
-    }
+    let stages =
+        ["One", "Two"].map(|label| h.make("project.add_stage@1", &[("run", s(&run)), ("label", s(label))], "stage"));
     let of_pin = |part: &str| table(part, &["1"]).replace("Bore", "Pin");
     h.write("good.csv", &table("P1", &["1"]));
     h.take(&[("stage", s("One"))]);
-    let source = CValue::Obj([("runs".to_owned(), s("all"))].into());
-    let def =
-        [("name", s("n")), ("source", source), ("order", s("part-sequence")), ("chars", CValue::Arr(vec![s("Bore")]))];
-    let def = CValue::Obj(def.map(|(key, value)| (key.to_owned(), value)).into());
-    let set = h.make("stats.save_dataset@1", &[("def", def)], "id");
+    let saved = |stages: &[String]| {
+        let mut source = std::collections::BTreeMap::from([("runs".to_owned(), s("all"))]);
+        if !stages.is_empty() {
+            source.insert("stages".to_owned(), CValue::Arr(stages.iter().map(|id| s(id)).collect()));
+        }
+        let chars = CValue::Arr(vec![s("Bore")]);
+        let def = [("name", s("n")), ("source", CValue::Obj(source)), ("order", s("part-sequence")), ("chars", chars)];
+        let def = CValue::Obj(def.map(|(key, value)| (key.to_owned(), value)).into());
+        h.make("stats.save_dataset@1", &[("def", def)], "id")
+    };
+    let set = saved(&[]);
+    // Each stage lacks the files that an import into it passed over, also when the next import goes into another one.
+    let of_stages = || {
+        stages.each_ref().map(|stage| {
+            let data = h.0.ok("stats.compute_dataset@1", &[("dataset", s(&saved(std::slice::from_ref(stage))))]);
+            number_at(&data, &["chars", "0", "files_left_out"])
+        })
+    };
     let seen = |count: f64| {
         let data = h.0.ok("stats.compute_dataset@1", &[("dataset", s(&set))]);
         let summary = h.0.ok("stats.compute_summary@1", &[("dataset", s(&set))]);
@@ -551,6 +568,7 @@ fn a_file_that_two_stages_did_not_take_counts_once() {
         h.write(&format!("pin{n}.csv"), &of_pin(&format!("P4{n}")));
         h.take(&[("stage", s(stage)), ("skip_faulty", Bool(true))]);
         assert_eq!(seen(2.0), digest);
+        assert_eq!(of_stages(), [2.0, if n == 0 { 0.0 } else { 2.0 }]);
     }
     // The last content of the one, and the other one corrected.
     h.write("good2.csv", &table("P21", &["2"]).replace("Bore", "Pin"));
@@ -560,6 +578,18 @@ fn a_file_that_two_stages_did_not_take_counts_once() {
     std::fs::rename(h.0 .0.join("in/history/good.csv"), h.0 .0.join("in/history/good3.csv")).unwrap();
     h.take(&[("stage", s("One"))]);
     assert_ne!(seen(0.0), digest);
+    assert_eq!(of_stages(), [0.0, 0.0]);
+    // One that is in and cannot be read any more: the answer is the same with and without a new file beside it.
+    #[cfg(unix)]
+    {
+        let good = h.0 .0.join("in/history/good2.csv");
+        std::fs::remove_file(&good).unwrap();
+        std::os::unix::fs::symlink("nowhere", &good).unwrap();
+        let kept = || at(&h.take(&[("skip_faulty", Bool(true))]), &["faulty_kept"]).clone();
+        h.write("pin9.csv", &of_pin("P9"));
+        assert_eq!((kept(), kept()), (Bool(false), Bool(false)));
+        seen(0.0);
+    }
 }
 
 #[test]

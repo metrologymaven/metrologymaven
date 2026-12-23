@@ -95,6 +95,11 @@ impl Known {
         self.places.insert(place.to_owned(), content);
     }
 
+    /// Whether a file came in from this place, with whatever content.
+    pub fn has_place(&self, place: &str) -> bool {
+        self.places.contains_key(place)
+    }
+
     pub fn standing(&self, place: &str, content: &Digest) -> Standing {
         if let Some(first) = self.content.get(content) {
             Standing::Duplicate(first.clone())

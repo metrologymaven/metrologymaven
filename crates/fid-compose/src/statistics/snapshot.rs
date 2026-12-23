@@ -26,7 +26,7 @@ use fid_io_res::csv::units::is_known_unit;
 use fid_io_res::trans::model::MeasuredAt;
 use fid_project::{Tree, Uuid};
 use fid_stats_cmd::dataset::{
-    Candidate, CatalogSnapshot, CatalogStatus, Column, Limit, Reading, Snapshot, Source, StatedLimits,
+    Candidate, CatalogSnapshot, CatalogStatus, Column, FilesLeftOut, Limit, Reading, Snapshot, Source, StatedLimits,
 };
 use fid_types::text::is_forbidden_char;
 use fid_types::Digest;
@@ -293,9 +293,9 @@ pub(crate) fn files_missing(
 ) -> Result<BTreeMap<Uuid, (BTreeSet<String>, u32)>, BusError> {
     let broken = || failed("an import without a record");
     let mut out: BTreeMap<Uuid, (BTreeSet<String>, u32)> = BTreeMap::new();
-    // What was seen last at each place: into which stage it would have gone and, of a file that came again with other
-    // readings, their content.
-    let mut seen: BTreeMap<String, (Uuid, Option<String>)> = BTreeMap::new();
+    // What was seen last at each place: the stages that lack it and, of a file that came again with other readings,
+    // their content.
+    let mut seen: BTreeMap<String, (BTreeSet<Uuid>, Option<String>)> = BTreeMap::new();
     let (mut places, mut contents) = (BTreeSet::new(), BTreeSet::new());
     for (_, event) in view.project_events() {
         if !IMPORTS.contains(&event.type_id().as_str()) {
@@ -328,16 +328,21 @@ pub(crate) fn files_missing(
         *unnamed = (*unnamed).max(count.saturating_sub(u32::try_from(marks.len()).unwrap_or(u32::MAX)));
         for mark in marks {
             if let Some((place, content)) = change_in(&mark) {
-                seen.insert(place.to_owned(), (stage, Some(content.to_owned())));
+                let (stages, last) = seen.entry(place.to_owned()).or_default();
+                stages.insert(stage);
+                *last = Some(content.to_owned());
             } else if !places.contains(&mark) {
                 // One that is in and cannot be read any more says nothing of other readings.
-                seen.insert(mark, (stage, None));
+                seen.entry(mark).or_default().0.insert(stage);
             }
         }
     }
-    for (place, (stage, content)) in seen {
+    for (place, (stages, content)) in seen {
         if content.as_ref().is_none_or(|content| !contents.contains(content)) {
-            out.entry(stage).or_default().0.insert(place + &content.unwrap_or_default());
+            let mark = place + &content.unwrap_or_default();
+            for stage in stages {
+                out.entry(stage).or_default().0.insert(mark.clone());
+            }
         }
     }
     Ok(out)
@@ -504,9 +509,9 @@ impl Project {
         note(&out.snapshot.project.records, usize::MAX)?;
         out.snapshot.project.missing = missing;
         for (stage, (marks, unnamed)) in files_missing(view, &|stage| positions.contains_key(stage))? {
-            let n = u32::try_from(marks.len()).unwrap_or(u32::MAX).saturating_add(unnamed);
             let run = tree.stage(&stage).map_or(stage, fid_project::Stage::run).to_string();
-            out.snapshot.project.files_left_out.push((run, stage.to_string(), n));
+            let left = FilesLeftOut { run, stage: stage.to_string(), marks, unnamed };
+            out.snapshot.project.files_left_out.push(left);
         }
         series(&mut out.snapshot.project.records, counted);
         out.snapshot.project.columns = columns(&out.snapshot.project.records);
