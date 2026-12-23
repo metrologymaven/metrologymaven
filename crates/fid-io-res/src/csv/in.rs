@@ -433,6 +433,11 @@ fn sentence(row: &SourceRow, input: &Input<'_>) -> String {
         (None, Some(high)) => text.push_str(&format!(", upper limit {high}")),
         (None, None) => text.push_str(", no limits"),
     }
+    let of = &row.deviations;
+    if of.lower.is_some() || of.upper.is_some() {
+        let stated = |d: &Option<String>| get(d).unwrap_or_else(|| "nothing".to_owned());
+        text.push_str(&format!(" from {} and {}", stated(&of.lower), stated(&of.upper)));
+    }
     if let Some(status) = get(&row.status_text) {
         text.push_str(&format!(", status {status}"));
     }
@@ -603,6 +608,8 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
     }
     let mut rows: Vec<Row> = rows.collect();
     let mut calculated = super::deviations::Calculated::default();
+    let limits_are = map.limits_are().or(reading.and_then(|r| r.limits_are));
+    let limits_are_said = limits_are.is_some() || map.has_field(Field::LimitsAre);
     let read = |i: usize| feature == Some(i) || slots.iter().any(|(_, pos)| *pos == i);
     let header = |i: usize| hdr.get(i).copied().filter(|h| !h.trim().is_empty());
     let shown = |i: usize| header(i).map_or_else(|| format!("column {}", i + 1), |h| h.chars().take(100).collect());
@@ -737,7 +744,8 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
             ("limits_unclear", text)
         })
     };
-    let why = match limits::judge(rows.iter(), &place_of) {
+    let judged = if limits_are_said { Judged::Limits(vec![]) } else { limits::judge(rows.iter(), &place_of) };
+    let why = match judged {
         Judged::Limits(lines) => {
             warnings.extend(unclear(&lines));
             None
@@ -1035,7 +1043,7 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
             }
             // The units of the headings are those of the numbers in the file, before anything is added.
             let in_file: Vec<Field> = fields.keys().copied().collect();
-            let deviations = calculated.apply(&mut fields, measured, row.line)?;
+            let (deviations, limits_are) = calculated.apply(&mut fields, measured, row.line, limits_are)?;
             if deviations.value.is_some() {
                 if let Some(unit) = own.remove(&Field::Deviation) {
                     own.insert(Field::Actual, unit);
@@ -1058,7 +1066,9 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
                 software = Some(name.clone())
             }
             let source_line = u32::try_from(row.line).ok();
-            let result = SourceRow { source_line, angle: turned, deviations, ..source_row(&fields, char_id) };
+            let result =
+                SourceRow { source_line, angle: turned, deviations, limits_are, ..source_row(&fields, char_id) };
+            let result = result.as_form();
             // An angle by its name gets no length of the table, and its numbers stand in the same columns all the same.
             let stated = result.unit.as_deref().or(own.get(&Field::Actual).map(String::as_str));
             let of_table_too = unit_of_headings.as_deref().filter(|_| !no_unit);

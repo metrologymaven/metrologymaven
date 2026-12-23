@@ -175,7 +175,8 @@ fn ac4_builtin_layouts() {
     let long = builtin(LONG_REF).unwrap();
     assert_eq!(long.layout(), Layout::Long);
     // Pinned v1 built-ins predate the optional interpretation column, and they have the limits themselves.
-    let later = |f| matches!(f, Field::Interpretation | Field::LowerDeviation | Field::UpperDeviation);
+    let later =
+        |f| matches!(f, Field::Interpretation | Field::LowerDeviation | Field::UpperDeviation | Field::LimitsAre);
     for f in Field::ALL.iter().filter(|f| !later(**f)) {
         assert!(long.has_field(*f), "long lacks {f}");
     }

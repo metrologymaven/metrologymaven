@@ -257,6 +257,46 @@ fn a_value_in_an_unknown_unit_is_not_used() {
     assert_eq!((at(&torque, &["status"]), number(&torque, &["n"])), (&s("OK"), 30.0));
 }
 
+/// A size beside allowed deviations goes into no index until a person has left it out, and then the others count.
+#[test]
+fn a_value_that_cannot_be_compared_with_its_limits_is_not_used() {
+    let lab = Lab::new("stats-other-kind");
+    let good = |name: &'static str| (0..30).map(move |i| format!("P{i};{name};300.0{};mm;299;301;", i % 4));
+    let size = |i: u32| format!("P{i};Size;300.0{};mm;-0.5;0.5;", i % 4);
+    let deviation = |i: u32| format!("P{i};Form;0.0{};mm;-0.5;0.5;", i % 4);
+    let odd = "P30;Mixed;0.004;mm;299;301;OK".to_owned();
+    let rows = (0..30).map(size).chain((0..30).map(deviation)).chain(good("Mixed")).chain([odd]).chain(good("Good"));
+    fs::write(lab.0.join("in/r.csv"), table(rows)).unwrap();
+    let files = [("source", s("root:src/r.csv")), ("map", s("root:src/map.json"))];
+    let how = [("source_software", s("G")), ("create_missing", CValue::Bool(true))];
+    let said = format!("{:?}", lab.ok("import.results_csv@1", &[&files[..], &how[..]].concat()));
+    assert!(said.contains("limits_not_comparable") && said.contains("31 results are not compared"), "{said}");
+    let set = lab.everything();
+    for (name, status, n) in [
+        ("Size", "LIMITS_NOT_COMPARABLE", 0.0),
+        ("Mixed", "LIMITS_NOT_COMPARABLE", 30.0),
+        ("Form", "OK", 30.0),
+        ("Good", "OK", 30.0),
+    ] {
+        let row = capability(&lab, &set, name);
+        assert_eq!((at(&row, &["status"]), number(&row, &["n"])), (&s(status), n), "{name}");
+        assert_eq!(matches!(at(&row, &["ppk"]), Num(_)), status == "OK", "{name}");
+    }
+    for (command, more) in
+        [("stats.compute_limits@1", ("chart", s("imr"))), ("stats.build_chart@1", ("kind", s("histogram")))]
+    {
+        let why = lab.refused(command, &[("dataset", s(&set)), ("char", s("Mixed")), more]);
+        assert!(why.contains("stats.limits_not_comparable") && why.contains("lower_deviation"), "{why}");
+    }
+    let row = capability(&lab, &set, "Mixed");
+    let record = text_at(&row, &["excluded", "0", "record"]).unwrap();
+    assert_eq!(at(&row, &["excluded", "0", "reason"]), &s("LIMITS_NOT_COMPARABLE"));
+    let note = [("dataset", s(&set)), ("record", s(&record)), ("reason", s("written as a deviation"))];
+    lab.ok("stats.exclude_dataset@1", &note);
+    let row = capability(&lab, &set, "Mixed");
+    assert_eq!((at(&row, &["status"]), number(&row, &["n"])), (&s("OK"), 30.0));
+}
+
 /// The last row of a file keeps its place before the first one of the next file.
 #[test]
 fn a_row_left_out_at_the_end_of_a_file_keeps_its_place() {

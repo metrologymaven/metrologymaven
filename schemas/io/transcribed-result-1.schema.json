@@ -181,7 +181,8 @@
             "no_source_status",
             "status_unrecognized",
             "pass_outside_limit",
-            "unit_unknown"
+            "unit_unknown",
+            "limits_not_comparable"
           ]
         }
       }
@@ -274,6 +275,23 @@
         },
         "upper_limit": {
           "$ref": "#/$defs/opt_text"
+        },
+        "lower_deviation": {
+          "$ref": "#/$defs/text"
+        },
+        "upper_deviation": {
+          "$ref": "#/$defs/text"
+        },
+        "value_deviation": {
+          "$ref": "#/$defs/text"
+        },
+        "limits_are": {
+          "enum": [
+            "sizes",
+            "deviations",
+            "form",
+            "format"
+          ]
         },
         "nominal": {
           "$ref": "#/$defs/text"

@@ -179,7 +179,7 @@ fn not_ok(i: &Imported) -> bool {
 
 /// Whether the value is not between its limits, or has none that can be right.
 fn misplaced(i: &Imported) -> bool {
-    matches!(i.place, Place::Above | Place::Below | Place::Contradiction)
+    matches!(i.place, Place::Above | Place::Below | Place::Contradiction | Place::OtherKind(_))
 }
 
 /// Whether a person should look at the value first.
@@ -364,6 +364,23 @@ fn first_facts(all: &[Imported], files: &[SourceFile]) -> Vec<String> {
         ["has limits that cannot be read", "have limits that cannot be read"],
         &bad,
     );
+    let apart: Vec<&Imported> = all.iter().filter(|i| matches!(i.place, Place::OtherKind(_))).collect();
+    if !apart.is_empty() {
+        let [has, them, are] = match apart.len() {
+            1 => ["its limits", "it", "It is only in the tables of the source file and not counted as an outcome"],
+            _ => ["their limits", "them", "They are only in the tables of the source file and not counted as outcomes"],
+        };
+        let names = names(apart.iter().map(|i| (Some(i.name.as_str()), bad(i))), apart.len());
+        lines.push(format!(
+            "{} cannot be compared with {has}, because one is a size and the other a deviation from the nominal, or \
+             nothing shows which it is: {names}.",
+            how_many(apart.len(), lines.is_empty())
+        ));
+        lines.push(format!(
+            "{are}. To compare {them}, undo the import, or use another stage, and import the file again with its columns as \
+             lower_deviation, upper_deviation or deviation, or with limits_are=sizes."
+        ));
+    }
     let unchecked: Vec<&Imported> = all.iter().filter(|i| i.unit_unchecked.is_some()).collect();
     if !unchecked.is_empty() {
         let units = unchecked.iter().map(|i| (Some(i.name.as_str()), i.unit_unchecked.clone()));
@@ -373,6 +390,28 @@ fn first_facts(all: &[Imported], files: &[SourceFile]) -> Vec<String> {
             "{} {was} imported by an earlier version that did not compare the unit with the headings of the file: {names}. \
              Import the file again to be certain.",
             count(unchecked.len(), "value")
+        ));
+    }
+    let unconfirmed = all.iter().filter(|i| i.unconfirmed).count();
+    if unconfirmed > 0 {
+        lines.push(format!(
+            "The limits of {} are taken as they stand: the file has no nominal that confirms that they are no deviations.",
+            count(unconfirmed, "value")
+        ));
+    }
+    let calculated = |of: &dyn Fn(&Imported) -> bool| all.iter().filter(|i| of(i)).count();
+    let (limits, values) = (calculated(&|i| i.calculated.limits), calculated(&|i| i.calculated.value));
+    if limits > 0 {
+        lines.push(format!(
+            "The limits of {} are calculated: the nominal of the file with its deviations added.",
+            count(limits, "value")
+        ));
+    }
+    if values > 0 {
+        let are = if values == 1 { "is" } else { "are" };
+        lines.push(format!(
+            "{} {are} calculated: the nominal of the file with its deviation added.",
+            count(values, "value")
         ));
     }
     let by_row = files.iter().filter(|f| f.limits_by_row).count();
@@ -403,7 +442,8 @@ fn first_facts(all: &[Imported], files: &[SourceFile]) -> Vec<String> {
         lines.push(format!("{} {are}.", how_many(inside, lines.is_empty())));
     }
     // These are in one of the lines above as well.
-    let hidden: Vec<&Imported> = all.iter().filter(|i| !i.shown && i.place != Place::Contradiction).collect();
+    let hidden: Vec<&Imported> =
+        all.iter().filter(|i| !i.shown && !matches!(i.place, Place::Contradiction | Place::OtherKind(_))).collect();
     if !hidden.is_empty() {
         let what = if hidden.len() == 1 {
             "has a unit or a number that the other tables cannot show, so it is only in the tables of the source \
@@ -733,6 +773,8 @@ mod tests {
             uncertainty: None,
             measured: None,
             file: 0,
+            unconfirmed: false,
+            calculated: Default::default(),
             shown: true,
             unit_unchecked: None,
         }

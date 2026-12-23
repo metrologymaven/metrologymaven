@@ -16,6 +16,7 @@ use fid_bus::error::BusError;
 use fid_bus::handler::StateView;
 use fid_canon::CValue::{self, Null, Str};
 use fid_io_res::csv::units::is_known_unit;
+use fid_io_res::trans::model::compare::{stored, stored_mismatch};
 use fid_io_res::trans::model::{decimal_places, transcribe, SourceInfo};
 use fid_num::kdec::Decimal;
 use fid_project::{uuid_v5, IdService, ReplaySource, Tree, Uuid};
@@ -24,6 +25,7 @@ use fid_report::bind::{
     ResultItem, RunItem, StageItem, RESULT_RECORD_SCHEMA_V2,
 };
 use fid_report::fmt::{Characteristic, LimitSet, LimitUnit, SiValue, ValueKind};
+use fid_types::kinds::{Kinds, Mismatch};
 use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -41,6 +43,8 @@ pub(super) enum Place {
     Contradiction,
     /// Nobody knows the unit, so nobody knows how large the value is.
     UnitUnknown,
+    /// One of value and limits is a size and the other a deviation, or nothing shows which it is.
+    OtherKind(Mismatch),
     Unknown,
 }
 
@@ -53,9 +57,19 @@ impl Place {
             Place::NoLimits => "no limits in the file",
             Place::Contradiction => "limits contradict each other",
             Place::UnitUnknown => "not compared, the unit is not known",
+            Place::OtherKind(Mismatch::LimitsAreDeviations) => "not comparable, the limits look like deviations",
+            Place::OtherKind(Mismatch::ValueIsDeviation) => "not comparable, the value looks like a deviation",
+            Place::OtherKind(Mismatch::Unclear) => "not comparable, these can be sizes or deviations",
             Place::Unknown => "cannot be compared",
         }
     }
+}
+
+/// Which numbers are not those of the file, but its nominal with its deviation added.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Calculated {
+    pub limits: bool,
+    pub value: bool,
 }
 
 /// What the source file says about one value.
@@ -74,6 +88,10 @@ pub(super) struct Imported {
     pub measured: Option<String>,
     /// Its file, as an index into [`Data::files`].
     pub file: usize,
+    /// It is compared with its limits, and nothing in the file confirms that these are of its kind.
+    pub unconfirmed: bool,
+    /// Which of its numbers the import calculated from the nominal and the deviations of the file.
+    pub calculated: Calculated,
     /// Whether the table of results has the value too.
     pub shown: bool,
     /// The unit, if an earlier version imported the value without comparing it with the headings of the file, and it is
@@ -241,7 +259,10 @@ fn quantity(result: &Fields, name: &str, stage: Uuid) -> Result<Option<Found>, B
     let Some((symbol, unit)) = optional(value, "unit").and_then(|s| Some((s, unit(s)?))) else { return Ok(None) };
     let number = text(value, "text")?;
     let asked = ["nominal", "lower_limit", "upper_limit"].map(|key| optional(reported, key).map(str::to_owned));
-    if asked.iter().flatten().any(|n| unit.scaled(n).is_none()) || contradict(reported) {
+    if asked.iter().flatten().any(|n| unit.scaled(n).is_none())
+        || contradict(reported)
+        || stored_mismatch(&CValue::Obj(result.clone())).is_some()
+    {
         return Ok(None);
     }
     let Some(si) = unit.si(number) else { return Ok(None) };
@@ -343,10 +364,16 @@ fn imported(result: &Fields, file: usize, name: &str, stage: Uuid) -> Result<Imp
     let limit = |key, word| optional(reported, key).map(|n| format!("{word} {}", with_unit(n)));
     let limits: Vec<String> =
         [limit("lower_limit", "min"), limit("upper_limit", "max")].into_iter().flatten().collect();
+    let (other_kind, unconfirmed) = match stored(&CValue::Obj(result.clone())) {
+        Kinds::Different(why) => (Some(why), false),
+        found => (None, found == Kinds::Unsaid),
+    };
     let place = match (text(result, "side")?, limits.is_empty()) {
         _ if contradict(reported) => Place::Contradiction,
         // Also of a project that an earlier version wrote, which compared such a value.
         (_, false) if unit.is_some_and(|unit| !is_known_unit(unit)) => Place::UnitUnknown,
+        // The same.
+        _ if other_kind.is_some() => other_kind.map_or(Place::Unknown, Place::OtherKind),
         ("INSIDE", _) => Place::Inside,
         ("ABOVE_UPPER", _) => Place::Above,
         ("BELOW_LOWER", _) => Place::Below,
@@ -372,6 +399,11 @@ fn imported(result: &Fields, file: usize, name: &str, stage: Uuid) -> Result<Imp
             _ => None,
         },
         file,
+        unconfirmed: unconfirmed && matches!(place, Place::Inside | Place::Above | Place::Below),
+        calculated: Calculated {
+            limits: ["lower_deviation", "upper_deviation"].iter().any(|key| optional(reported, key).is_some()),
+            value: optional(reported, "value_deviation").is_some(),
+        },
         shown: false,
         unit_unchecked: None,
     })
@@ -677,6 +709,27 @@ mod tests {
         assert_eq!(place("mm"), "inside");
         assert_eq!(place("N"), "inside");
         assert_eq!(place("Hundertstel"), "not compared, the unit is not known");
+    }
+
+    /// The same for a size that an earlier version compared with deviations.
+    #[test]
+    fn a_stored_size_beside_deviations_is_not_inside() {
+        let place = |value: &str, side: &str, limits: &str| {
+            let text = format!(
+                r#"{{"value":{{"text":"{value}","unit":"mm"}},"side":"{side}","as_reported":{{"nominal":"300",{limits}}}}}"#
+            );
+            let Ok(CValue::Obj(result)) = fid_canon::parse(text.as_bytes()) else { return "no result" };
+            let stage = fid_project::Uuid::parse("018ee362-73fa-7000-8000-000000000001");
+            stage.ok().and_then(|s| super::imported(&result, 0, "Bore", s).ok()).map_or("refused", |i| i.place.words())
+        };
+        let both = r#""lower_limit":"-0.01","upper_limit":"0.01""#;
+        let limits = "not comparable, the limits look like deviations";
+        assert_eq!(place("299.5", "INSIDE", r#""lower_limit":"-0.01""#), limits);
+        assert_eq!(place("300.001", "ABOVE_UPPER", both), limits);
+        assert_eq!(place("0.004", "INSIDE", both), "inside");
+        let value = "not comparable, the value looks like a deviation";
+        assert_eq!(place("0.5", "INSIDE", r#""upper_limit":"300.01""#), value);
+        assert_eq!(place("300.02", "ABOVE_UPPER", r#""upper_limit":"300.01""#), "above the upper limit");
     }
 
     #[test]

@@ -40,6 +40,13 @@
     "UNIT_MISMATCH"
   ],
   [
+    "other-kind",
+    [
+      "LIMITS_NOT_COMPARABLE"
+    ],
+    "LIMITS_NOT_COMPARABLE"
+  ],
+  [
     "decision",
     [
       "NOT_DECIDABLE"
@@ -76,5 +83,13 @@
       "NO_VALUE"
     ],
     "NO_VALUE"
+  ],
+  [
+    "unit-and-other-kind",
+    [
+      "UNIT_MISMATCH",
+      "LIMITS_NOT_COMPARABLE"
+    ],
+    "UNIT_MISMATCH"
   ]
 ]

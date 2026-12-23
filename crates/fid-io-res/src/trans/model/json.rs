@@ -126,6 +126,9 @@ pub(in crate::trans) fn result_value(r: &TranscribedResult) -> Result<CValue, Tr
                 fields.insert(key.into(), t(&SourceText::new(text)));
             }
         }
+        if let Some(limits) = a.limits_are {
+            fields.insert("limits_are".into(), s(limits.as_str()));
+        }
         if a.time_unplaced {
             fields.insert("time_unplaced".into(), CValue::Bool(true));
         }

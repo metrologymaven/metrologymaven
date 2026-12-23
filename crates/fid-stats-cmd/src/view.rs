@@ -143,6 +143,7 @@ fn common_status(rows: &[CValue]) -> Option<&'static str> {
         "LIMITS_INVALID",
         "UNITS_DIFFER",
         "VALUES_UNREADABLE",
+        "LIMITS_NOT_COMPARABLE",
         "TIMES_MISSING",
         "TIMES_NOT_COMPARABLE",
         "NOMINALS_DIFFER",

@@ -7,6 +7,7 @@ use fid_io_res::aqdef::r#in as dfq;
 use fid_io_res::csv::{map::load_user_map_bytes, r#in as csv};
 use fid_io_res::dmis;
 use fid_io_res::exchange::Input;
+use fid_io_res::trans::model::compare::LimitsAre;
 use fid_io_res::trans::model::{load_rows, transcribe, SourceInfo, SourceRow, SourceStatus, Transcription};
 use fid_io_res::trans::table::{Table, TableError};
 use fid_project::{IdService, ReplaySource, Uuid};
@@ -468,4 +469,21 @@ fn the_bounds_count_what_the_source_wrote() {
     let rules = (0..90).map(|i| Str(format!("rule-set-{i:03}@1"))).collect();
     *at(&mut value, &["uncertainty", "provenance", "rule_sets"]) = Arr(rules);
     assert!(matches!(read(&value), Err(TableError::Malformed("uncertainty", _))));
+}
+
+/// REQ-010: only a table that needs them has the members, and what they say comes back.
+#[test]
+fn deviations_of_the_source_are_kept() {
+    let plain = transcription(&[row("Bore", "300")]);
+    assert!(!String::from_utf8(bytes(&Table::new(&plain).unwrap())).unwrap().contains("limits_are"));
+    let mut calculated = row("Bore", "300.001");
+    (calculated.nominal, calculated.upper_limit) = (Some("300".into()), Some("300.01".into()));
+    calculated.deviations.upper = Some("0.01".into());
+    calculated.limits_are = Some(LimitsAre::Deviations);
+    let source = transcription(&[row("Pin", "1"), calculated]);
+    let table = from_bytes(&bytes(&Table::new(&source).unwrap())).unwrap();
+    for (i, result) in source.results().iter().enumerate() {
+        let back = with_ids(|ids| table.result(i, ids)).unwrap();
+        assert_eq!(back.to_canonical_json().unwrap(), result.to_canonical_json().unwrap());
+    }
 }

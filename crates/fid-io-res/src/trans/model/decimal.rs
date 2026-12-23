@@ -87,6 +87,9 @@ pub fn decimal_places(text: &str) -> Option<usize> {
     usize::try_from(places.max(0)).ok()
 }
 
+/// Most decimal places of a [`sum`].
+const MAX_PLACES: u32 = 60;
+
 /// `a` + `b` with every digit of both; `None` for numbers that no instrument writes.
 pub(crate) fn sum(a: &str, b: &str) -> Option<String> {
     /// `text` in units of its last decimal place, and how many places it has.
@@ -102,6 +105,10 @@ pub(crate) fn sum(a: &str, b: &str) -> Option<String> {
     }
     let ((a, of_a), (b, of_b)) = (whole(a)?, whole(b)?);
     let places = of_a.max(of_b);
+    // 0e-70000 has so many places as well, and no text of that length is made.
+    if places > MAX_PLACES {
+        return None;
+    }
     let scaled = |n: i128, of: u32| n.checked_mul(10_i128.checked_pow(places - of)?);
     let sum = scaled(a, of_a)?.checked_add(scaled(b, of_b)?)?;
     let places = usize::try_from(places).ok()?;

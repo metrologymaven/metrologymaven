@@ -52,6 +52,7 @@ impl ChartError {
             Self::Limits("LIMITS_DIFFER") => "stats.limits_differ",
             Self::Limits("UNITS_DIFFER") => "stats.units_differ",
             Self::Limits("VALUES_UNREADABLE") => "stats.values_unreadable",
+            Self::Limits("LIMITS_NOT_COMPARABLE") => "stats.limits_not_comparable",
             Self::Limits("TIMES_MISSING") => "stats.times_missing",
             Self::Limits("TIMES_NOT_COMPARABLE") => "stats.times_not_comparable",
             Self::Limits("NOMINALS_DIFFER") => "stats.nominals_differ",
@@ -84,6 +85,13 @@ impl fmt::Display for ChartError {
             Self::Limits("VALUES_UNREADABLE") => {
                 write!(f, "{}: some values are no finite number; exclude them, with a reason", self.code())
             }
+            Self::Limits("LIMITS_NOT_COMPARABLE") => write!(
+                f,
+                "{}: some values cannot be compared with their limits, because one is a size and the other a deviation, or \
+                 nothing shows which it is; undo their import and repeat it with lower_deviation and upper_deviation, or \
+                 exclude them, with a reason",
+                self.code()
+            ),
             Self::Limits("TIMES_MISSING") => write!(
                 f,
                 "{}: some values have no time that can be read; exclude them, with a reason, or use the order \

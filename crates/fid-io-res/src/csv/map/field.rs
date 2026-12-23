@@ -24,6 +24,8 @@ pub enum Field {
     LowerDeviation,
     /// The upper limit as a deviation from nominal.
     UpperDeviation,
+    /// Whether the limits of the row are `sizes` or `deviations` from nominal.
+    LimitsAre,
     /// Unit of the values.
     Unit,
     /// Decision outcome.
@@ -89,6 +91,7 @@ impl Field {
         Field::UpperLimit,
         Field::LowerDeviation,
         Field::UpperDeviation,
+        Field::LimitsAre,
         Field::Unit,
         Field::Status,
         Field::EvaluationBasis,
@@ -119,6 +122,7 @@ impl Field {
             Field::UpperLimit => "upper_limit",
             Field::LowerDeviation => "lower_deviation",
             Field::UpperDeviation => "upper_deviation",
+            Field::LimitsAre => "limits_are",
             Field::Unit => "unit",
             Field::Status => "status",
             Field::EvaluationBasis => "evaluation_basis",

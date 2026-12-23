@@ -539,6 +539,48 @@ fn a_row_with_contradicting_limits_does_not_stop_the_report() {
     }
 }
 
+/// A size beside allowed deviations is neither inside nor outside in any format, and the page says what to do.
+#[test]
+fn a_size_beside_deviations_is_not_judged() {
+    let pc = Computer::new("other-kind");
+    let rows = [
+        "Bad,300,299.5,-0.01,,mm,OK",
+        "Good,300,300.001,-0.01,0.01,mm,OK",
+        "Delta,300,0.5,,300.01,mm,OK",
+        "Fine,300,300.002,299.99,300.01,mm,OK",
+    ];
+    write_file(&pc, "kinds", &rows.map(str::to_owned));
+    import(&pc, "kinds", &[]);
+    for (format, shown) in all_formats(&pc, &new_report(&pc), "kinds") {
+        assert!(shown.contains("not comparable, the limits look like deviations"), "{format}: {shown}");
+        assert!(shown.contains("not comparable, the value looks like a deviation"), "{format}: {shown}");
+        assert!(!shown.contains("above") && !shown.contains("below"), "{format}: {shown}");
+        if matches!(format, "PDF" | "HTML") {
+            for fact in [
+                "3 of 4 values cannot be compared with their limits, because one is a size and the other a deviation \
+                 from the nominal, or nothing shows which it is: Bad, Good, Delta.",
+                "import the file again with its columns as lower_deviation, upper_deviation or deviation, or with limits_are=sizes.",
+                "1 value is inside its limits.",
+            ] {
+                assert!(shown.contains(fact), "{format}: {fact}: {shown}");
+            }
+        }
+    }
+    // Read as what they are, they are judged.
+    let reading =
+        "separator=comma,decimal=point,characteristic=1,nominal=2,actual=3,lower_deviation=4,upper_deviation=5,\
+                   unit=6,status=7";
+    write_file(&pc, "again", &rows[..2].iter().map(|r| (*r).to_owned()).collect::<Vec<_>>());
+    let source = ["import", "results-csv", "--source", "root:in/again.csv", "--reading", reading];
+    pc.done(&[&source[..], &["--source-software", "Shop CMM", "--create-missing", "true"]].concat());
+    for (format, shown) in all_formats(&pc, &new_report(&pc), "again") {
+        assert!(shown.contains("below the lower limit") && shown.contains("299.99"), "{format}: {shown}");
+        if matches!(format, "PDF" | "HTML") {
+            assert!(shown.contains("The limits of 2 values are calculated"), "{format}: {shown}");
+        }
+    }
+}
+
 /// A part that its file calls bad never reads as fine, also where there are no limits to compare with.
 #[test]
 fn a_bad_part_without_limits_does_not_read_as_fine() {

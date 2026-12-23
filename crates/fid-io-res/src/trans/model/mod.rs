@@ -55,9 +55,9 @@
 //!   `Deref`, no `Display`; [`SourceText::escaped`] is the only view for people, and the
 //!   canonical JSON writer escapes control characters (RFC 8785).
 
+pub mod compare;
 mod decimal;
 pub(in crate::trans) mod json;
-pub mod kind;
 mod rows;
 mod time;
 
@@ -215,7 +215,8 @@ pub enum Side {
     BelowLower,
     /// Above the upper limit.
     AboveUpper,
-    /// No limit is violated, but there is no limit or a stated limit is not decimal text.
+    /// No limit is violated, but there is no limit or a stated limit is not decimal text, or value and limits cannot
+    /// be compared ([`compare`]).
     Undecidable,
 }
 
@@ -247,6 +248,9 @@ pub enum NotDecidableReason {
     PassOutsideLimit,
     /// The source passes a value whose unit nobody knows.
     UnitUnknown,
+    /// The source passes a value, and one of value and limits is a size and the other a deviation, or it cannot be
+    /// known ([`compare`]).
+    LimitsNotComparable,
 }
 
 impl NotDecidableReason {
@@ -257,6 +261,7 @@ impl NotDecidableReason {
             NotDecidableReason::StatusUnrecognized => "status_unrecognized",
             NotDecidableReason::PassOutsideLimit => "pass_outside_limit",
             NotDecidableReason::UnitUnknown => "unit_unknown",
+            NotDecidableReason::LimitsNotComparable => "limits_not_comparable",
         }
     }
 }
@@ -294,6 +299,8 @@ pub struct SourceRow {
     pub lower_limit: Option<String>,
     /// Upper limit as the source states it (decimal text, the row's unit).
     pub upper_limit: Option<String>,
+    /// What the limits are, if it is known without the numbers.
+    pub limits_are: Option<compare::LimitsAre>,
     /// The lower limit, the upper one and the value as deviations from the nominal, where the source states them so.
     /// `lower_limit`, `upper_limit` and `value` are what follows from them.
     pub deviations: Deviations,
@@ -558,6 +565,7 @@ pub struct AsReported {
     pub lower_limit: Option<SourceText>,
     pub upper_limit: Option<SourceText>,
     pub deviations: Deviations,
+    pub limits_are: Option<compare::LimitsAre>,
     pub nominal: Option<SourceText>,
     pub measured_at: Option<SourceText>,
     pub time_unplaced: bool,
@@ -737,6 +745,20 @@ fn check_format(s: &str) -> bool {
         && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_')
 }
 
+impl SourceRow {
+    /// What decides whether its value and its limits can be compared.
+    pub(crate) fn numbers(&self) -> compare::Numbers<'_> {
+        compare::Numbers {
+            value: self.value.as_deref().unwrap_or_default(),
+            nominal: self.nominal.as_deref(),
+            lower: self.lower_limit.as_deref(),
+            upper: self.upper_limit.as_deref(),
+            limits_are: self.limits_are,
+            value_calculated: self.deviations.value.is_some(),
+        }
+    }
+}
+
 fn blank(s: &Option<String>) -> bool {
     s.as_deref().map_or(true, |t| t.trim().is_empty())
 }
@@ -796,6 +818,9 @@ fn too_long(row: &SourceRow) -> bool {
         &row.lower_limit,
         &row.upper_limit,
         &row.measured_at,
+        &row.deviations.lower,
+        &row.deviations.upper,
+        &row.deviations.value,
     ]
     .iter()
     .any(|f| f.as_ref().is_some_and(|s| s.len() > MAX_TEXT_BYTES))
@@ -909,7 +934,9 @@ pub fn transcribe_with_fields(
             continue;
         }
         let known = row.unit.as_deref().is_none_or(crate::csv::units::is_known_unit);
-        let side = if known { side_of(&value, &row.lower_limit, &row.upper_limit) } else { Side::Undecidable };
+        let other_kind = compare::mismatch(row.numbers()).is_some();
+        let side =
+            if known && !other_kind { side_of(&value, &row.lower_limit, &row.upper_limit) } else { Side::Undecidable };
         let worded = !blank(&row.status_text);
         let not_decidable = |r| (Outcome::NotDecidable, Some(r));
         let (outcome, reason) = match row.status {
@@ -920,6 +947,7 @@ pub fn transcribe_with_fields(
             SourceStatus::Unrecognized => not_decidable(NotDecidableReason::StatusUnrecognized),
             SourceStatus::Pass if side.is_violation() => not_decidable(NotDecidableReason::PassOutsideLimit),
             SourceStatus::Pass if !known => not_decidable(NotDecidableReason::UnitUnknown),
+            SourceStatus::Pass if other_kind => not_decidable(NotDecidableReason::LimitsNotComparable),
             SourceStatus::Pass => (Outcome::Conforms, None),
             SourceStatus::Fail => (Outcome::Nonconforms, None),
             SourceStatus::Undecided => (Outcome::Indeterminate, None),
@@ -965,6 +993,7 @@ pub fn transcribe_with_fields(
                 measured_at: text(&row.measured_at),
                 time_unplaced: row.time_unplaced,
                 deviations: row.deviations.clone(),
+                limits_are: row.limits_are,
                 lower_limit: text(&row.lower_limit),
                 upper_limit: text(&row.upper_limit),
             },

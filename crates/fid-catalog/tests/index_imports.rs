@@ -36,11 +36,15 @@ fn batch(command: &str) -> (V, Value) {
     at_stage(command, Uuid::from_u128(301))
 }
 fn at_stage(command: &str, stage: Uuid) -> (V, Value) {
+    changed(command, stage, |_| {})
+}
+fn changed(command: &str, stage: Uuid, change: impl Fn(&mut Value)) -> (V, Value) {
     let mut source: Value =
         serde_json::from_slice(include_bytes!("../../../fixtures/io/res/trans/model/rows_basic.out.json")).unwrap();
     // The transcription model accepts 4096 bytes, including multibyte text.
     source["results"][0]["characteristic"] = json!("é".repeat(2048));
     source["results"][0]["part"] = json!("P".repeat(4096));
+    change(&mut source);
     let input = Digest::parse(source["record"]["file_sha256"].as_str().unwrap()).unwrap();
     let mut entities = Vec::new();
     let mut hashes = Vec::new();
@@ -207,6 +211,37 @@ fn imported_rows_retain_source_claims_and_lexical_values_without_platform_uncert
         }
         assert_eq!(log.reads.get(), 1);
     }
+}
+/// An earlier version stored that 299.5 is inside of -0.01. The catalog does not repeat it, and finds it under no such
+/// outcome.
+#[test]
+fn a_size_that_was_compared_with_a_deviation_conforms_no_more() {
+    let mut catalog = catalog();
+    let mut log = Log::new(CSV);
+    (log.body, _) = changed(CSV, Uuid::from_u128(301), |source| {
+        let result = &mut source["results"][0];
+        result["value"]["text"] = json!("299.5");
+        for (key, text) in [("value", "299.5"), ("nominal", "300"), ("lower_limit", "-0.01")] {
+            result["as_reported"][key] = json!(text);
+        }
+        result["as_reported"]["upper_limit"] = Value::Null;
+        assert_eq!((&result["side"], &result["decision"]["outcome"]), (&json!("INSIDE"), &json!("CONFORMS")));
+    });
+    index::catch_up(&mut catalog, &log).unwrap();
+    let mut ask = |params: &str| {
+        let mut settings = UserSettings::default();
+        let page = Commands { catalog: &mut catalog, settings: &mut settings, sources: &log }
+            .dispatch(query::COMMAND, params.as_bytes(), Principal::Human, &mut SystemSource)
+            .unwrap();
+        let of = |row: &Value| row["transcription"]["result"]["value"]["text"] == "299.5";
+        page["entries"].as_array().unwrap().iter().find(|row| of(row)).cloned()
+    };
+    let row = ask("{}").unwrap();
+    assert_eq!(row["decision_outcome"], "NOT_DECIDABLE");
+    let result = &row["transcription"]["result"];
+    assert_eq!((&result["side"], &result["decision"]["reason"]), (&json!("UNDECIDABLE"), &json!("limits_not_comparable")));
+    assert_eq!(ask(r#"{"decision_outcome":"CONFORMS"}"#), None);
+    assert!(ask(r#"{"decision_outcome":"NOT_DECIDABLE"}"#).is_some());
 }
 #[test]
 fn unrelated_supersession_is_skipped_then_both_released_records_are_retained() {

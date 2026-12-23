@@ -56,6 +56,7 @@ fn refusal(e: &DispatchError) -> BusError {
         | "stats.limits_differ"
         | "stats.units_differ"
         | "stats.values_unreadable"
+        | "stats.limits_not_comparable"
         | "stats.times_missing"
         | "stats.times_not_comparable"
         | "stats.nominals_differ"

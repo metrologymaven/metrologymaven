@@ -121,6 +121,7 @@ struct Row {
     unit: String,
     outcome: String,
     contradicted: bool,
+    not_comparable: bool,
     unit_given: bool,
     limits: StatedLimits,
     nominal: Option<Limit>,
@@ -177,6 +178,7 @@ fn row(body: &CValue) -> Option<Row> {
         unit,
         outcome: text(body, &["decision", "outcome"])?.to_owned(),
         contradicted: text(body, &["decision", "reason"]) == Some("pass_outside_limit"),
+        not_comparable: fid_io_res::trans::model::compare::stored_mismatch(body).is_some(),
         unit_given: matches!(body, CValue::Obj(o) if o.get("unit_given") == Some(&CValue::Bool(true))),
         limits: limits(body),
         rows_left_out: left_out(body),
@@ -195,6 +197,7 @@ impl Row {
         c.outcome = self.outcome;
         c.stated = true;
         c.contradicted = self.contradicted;
+        c.not_comparable = self.not_comparable;
         c.unit_given = self.unit_given;
         c.rows_left_out = self.rows_left_out;
         c.limits = self.limits;
@@ -548,6 +551,7 @@ impl Project {
                         unit,
                         outcome,
                         contradicted: false,
+                        not_comparable: false,
                         unit_given: false,
                         rows_left_out: (0, 0),
                         limits: StatedLimits::default(),
@@ -647,5 +651,7 @@ mod tests {
         assert_ne!(Limit::parse("25.02"), Limit::parse("25.0200000000000000001"));
         assert_eq!(Limit::parse("-0.0"), Limit::parse("0"));
         assert_eq!(row(&body("1e999")).unwrap().value, None);
+        // An earlier version stored it as any other value.
+        assert!(!r.not_comparable && row(&body("0.020")).unwrap().not_comparable);
     }
 }

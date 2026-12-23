@@ -8,6 +8,7 @@ use crate::{
 };
 use fid_canon::{to_canonical_bytes, CValue as V};
 use fid_io_reg::env::import::ImportEvent;
+use fid_io_res::trans::model::compare::{stored_mismatch, stored_outcome};
 use fid_io_res::trans::model::{DECISION_RULE, RECORD_SCHEMA, RESULT_SCHEMA, STATUS_TRANSCRIBED};
 use fid_project::Uuid;
 use fid_types::Digest;
@@ -120,7 +121,6 @@ impl Source<'_> {
         if evaluation_basis == EvaluationBasis::DirectReading {
             return Err(bad());
         }
-        let decision = get(result, "decision")?;
         // IO.RES identifies the source reading independently of its placement.
         // The same bytes may be placed into multiple stages of one project.
         // Keep the validated source ID in the evidence, and key the catalog
@@ -139,7 +139,7 @@ impl Source<'_> {
             characteristic: CatalogText::new(text(result, "characteristic")?),
             timestamp: CatalogText::new(text(&self.metadata, "imported_at")?),
             value: None,
-            decision_outcome: DecisionOutcome::parse(text(decision, "outcome")?).ok_or_else(bad)?,
+            decision_outcome: stored_outcome(result).and_then(DecisionOutcome::parse).ok_or_else(bad)?,
             rule_id: Some(CatalogText::new(DECISION_RULE)),
             evaluation_basis,
             uec_class: UecClass::Uec0,
@@ -230,6 +230,32 @@ pub fn transcription_changes(project: Uuid, command: &str, body: &V) -> Result<C
     Ok(Change::Batch(results.iter().map(|(hash, doc, id)| source.row(doc, *hash, *id)).collect::<Result<_>>()?))
 }
 
+/// The document with the side and the outcome that this version gives a value that cannot be compared with its limits, or
+/// whose unit nobody knows.
+fn as_judged_now(mut document: V) -> V {
+    let V::Obj(all) = &mut document else { return document };
+    let Some(result) = all.get_mut("result") else { return document };
+    let (apart, outcome) = (stored_mismatch(result).is_some(), stored_outcome(result).map(str::to_owned));
+    let V::Obj(result) = result else { return document };
+    let changed = matches!((result.get("decision"), &outcome), (Some(V::Obj(d)), Some(o)) if d.get("outcome") != Some(&V::Str(o.clone())));
+    if !apart && !changed {
+        return document;
+    }
+    let reason = if apart { "limits_not_comparable" } else { "unit_unknown" };
+    result.insert("side".into(), V::Str("UNDECIDABLE".into()));
+    if let (Some(V::Obj(decision)), Some(outcome)) = (result.get_mut("decision"), outcome) {
+        if decision.get("outcome") != Some(&V::Str(outcome.clone())) {
+            decision.insert("reason".into(), V::Str(reason.into()));
+            decision.insert("outcome".into(), V::Str(outcome));
+        }
+        // An earlier version compared them.
+        if decision.get("reason") == Some(&V::Str("pass_outside_limit".into())) {
+            decision.insert("reason".into(), V::Str(reason.into()));
+        }
+    }
+    document
+}
+
 impl Catalog {
     /// Original source metadata and lexical result, including the three
     /// external claim flags. No value is promoted to platform evidence.
@@ -255,12 +281,14 @@ impl Catalog {
             || entity != e.record_id.raw()
             || text(result, "characteristic")? != e.characteristic.raw()
             || text(result, "evaluation_basis")? != e.evaluation_basis.as_str()
+            // A catalog of an earlier version has the outcome as it was stored.
             || text(get(result, "decision")?, "outcome")? != e.decision_outcome.as_str()
+                && stored_outcome(result) != Some(e.decision_outcome.as_str())
             || text(source, "id")? != e.run.raw()
             || text(source, "imported_at")? != e.timestamp.raw()
         {
             return Err(bad());
         }
-        Ok(Some(document))
+        Ok(Some(as_judged_now(document)))
     }
 }

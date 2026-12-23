@@ -160,6 +160,15 @@ pub(super) fn is_plain_name(heading: &str) -> bool {
     // Forms number their columns, as in `9. Results`.
     let numbered = text.split_once(". ").filter(|(n, _)| n.len() < 3 && n.bytes().all(|b| b.is_ascii_digit()));
     let text = numbered.map_or(text.as_str(), |(_, rest)| rest);
+    // `+Tol` and `Tol -` say which of the two deviations it is.
+    let signed = [text.strip_prefix(['+', '-']), text.strip_suffix(['+', '-'])];
+    let of_tolerance = |bare: &str| {
+        let tolerance = NAMES.iter().any(|(name, list)| *name == Name::Tolerance && is_one_of(bare, list));
+        tolerance || is_one_of(bare, "tol|tolerance|toleranz")
+    };
+    if signed.into_iter().flatten().any(|bare| of_tolerance(bare.trim().trim_end_matches('.'))) {
+        return true;
+    }
     if !text.chars().all(sign) || text.starts_with(['-', '.']) || text.ends_with(['-', '_']) {
         return false;
     }
@@ -336,6 +345,7 @@ fn field_text(field: Field) -> &'static str {
         Field::UpperLimit => "upper limit",
         Field::LowerDeviation => "lower deviation",
         Field::UpperDeviation => "upper deviation",
+        Field::LimitsAre => "what the limits are",
         Field::Unit => "unit",
         Field::Status => "status",
         Field::PartId => "part",
@@ -937,7 +947,7 @@ pub(super) fn recognise(
     if let Some((line, names)) = unclear {
         let why = format!(
             "limits or allowed deviations, which the numbers do not show, for example in line {line}, so not read. \
-             Write the limits themselves, with the nominals beside them, or say with --map that these are limits"
+             Write the limits themselves, with the nominals beside them, or, if they are limits, name their columns in the reading and add `,limits_are=sizes`"
         );
         say("tolerances_not_read", names, &why);
     }

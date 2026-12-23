@@ -10,6 +10,7 @@ use super::map::{DecimalMark, Delimiter, Field};
 use super::r#in::Row;
 use super::units::is_known_unit;
 use crate::exchange::{Error, Result};
+use crate::trans::model::compare::LimitsAre;
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -59,6 +60,8 @@ pub struct Reading {
     pub all: Option<String>,
     /// The unit that a person gave for the limits and nominals, or `row`: each row has them in the unit of its value.
     pub limits: Option<String>,
+    /// What a person says of all limits: `sizes` or `deviations`. A column can say it for each row instead.
+    pub limits_are: Option<LimitsAre>,
 }
 
 fn short(bytes: &[u8]) -> String {
@@ -133,6 +136,7 @@ impl Reading {
             feature: found.feature,
             all: found.unit.as_deref().map(unit),
             limits: None,
+            limits_are: None,
         }
     }
 
@@ -188,11 +192,22 @@ impl Reading {
         if limits.as_deref().is_some_and(|word| !is_word_of_limits(word)) {
             return Err(invalid("limits is a unit, such as mm, or row"));
         }
+        // The number of a column is one of the keys above.
+        let limits_are = match given.remove("limits_are") {
+            None => None,
+            Some(value) if value.bytes().all(|b| b.is_ascii_digit()) => {
+                columns.insert(Field::LimitsAre, column("limits_are", value)?);
+                None
+            }
+            Some(word) => {
+                Some(LimitsAre::said(word).ok_or_else(|| invalid("limits_are is sizes, deviations or a column"))?)
+            }
+        };
         if let Some(key) = given.keys().next() {
             let known = KEYS.map(|(key, _)| key).join(", ");
-            return Err(invalid(format!("{key:?} is not known; the columns are {known} and feature")));
+            return Err(invalid(format!("{key:?} is not known; the columns are {known}, limits_are and feature")));
         }
-        let reading = Reading { file, headings, separator, decimal, columns, feature, all, limits };
+        let reading = Reading { file, headings, separator, decimal, columns, feature, all, limits, limits_are };
         reading.check()?;
         Ok(reading)
     }
@@ -205,6 +220,9 @@ impl Reading {
             return Err(invalid("it needs actual, and characteristic or id"));
         }
         if let Some(why) = super::deviations::contradiction(&has) {
+            return Err(invalid(why));
+        }
+        if let Some(why) = super::deviations::said_twice(self.limits_are, &has) {
             return Err(invalid(why));
         }
         if self.feature.is_some() && !has(Field::CharacteristicName) {
@@ -288,9 +306,13 @@ impl fmt::Display for Reading {
         if let Some(unit) = &self.all {
             write!(f, ",all={unit}")?;
         }
-        match &self.limits {
-            Some(unit) => write!(f, ",limits={unit}"),
-            None => Ok(()),
+        if let Some(unit) = &self.limits {
+            write!(f, ",limits={unit}")?;
+        }
+        match (self.limits_are, self.columns.get(&Field::LimitsAre)) {
+            (Some(word), _) => write!(f, ",limits_are={}", word.as_str()),
+            (None, Some(i)) => write!(f, ",limits_are={}", i + 1),
+            (None, None) => Ok(()),
         }
     }
 }

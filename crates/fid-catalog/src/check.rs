@@ -192,6 +192,14 @@ pub(crate) fn indexed_value(
 ) -> Result<CValue, CatalogError> {
     let mut value = entry_value(e, tags);
     if let (CValue::Obj(fields), Some(source)) = (&mut value, catalog.transcription(e)?) {
+        // An earlier version could have indexed another one.
+        let outcome = match &source {
+            CValue::Obj(source) => source.get("result").and_then(fid_io_res::trans::model::compare::stored_outcome),
+            _ => None,
+        };
+        if let Some(outcome) = outcome {
+            fields.insert("decision_outcome".into(), CValue::Str(outcome.to_owned()));
+        }
         fields.insert("transcription".into(), source);
     }
     Ok(value)

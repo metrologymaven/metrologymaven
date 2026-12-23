@@ -140,7 +140,7 @@ fn a_reading_can_name_deviations() {
     let said = shown.warnings.iter().find(|w| w.0 == "tolerances_not_read").unwrap().1.clone();
     assert!(said.contains("lower_deviation=4,upper_deviation=5"), "{said}");
     assert_eq!(one(&shown), "300.001 in null to null UNDECIDABLE");
-    let reading = shown.shown.unwrap().reading.to_string() + ",lower_deviation=4,upper_deviation=5,limits=mm";
+    let reading = shown.shown.unwrap().reading.to_string() + ",lower_deviation=4,upper_deviation=5";
     let reading = Reading::parse(&reading).unwrap();
     let batch = csv::read(table.as_bytes(), csv::How::Reading(&reading), None, false, &input()).unwrap();
     assert_eq!(one(&batch), "300.001 in 299.99 to 300.01 INSIDE");
@@ -148,4 +148,165 @@ fn a_reading_can_name_deviations() {
     let text = reading.to_string();
     assert!(Reading::parse(&(text.clone() + ",lower=1")).is_err());
     assert!(Reading::parse(&text.replace("nominal=2,", "")).is_err());
+}
+
+/// REQ-IO.RES.TRANS.MODEL: a value and its limits that are not of one kind give no side, and no pass.
+#[test]
+fn a_size_is_not_compared_with_deviations() {
+    let limits = ["characteristic_name", "nominal", "actual", "lower_limit", "upper_limit", "unit", "status"];
+    for (row, side, outcome) in [
+        // A bad part that was accepted, a good one that was rejected, and a deviation that was accepted.
+        ("Bore;300;299.5;-0.01;;mm;OK", "299.5 in -0.01 to null UNDECIDABLE", "NOT_DECIDABLE"),
+        ("Bore;300;300.001;-0.01;0.01;mm;OK", "300.001 in -0.01 to 0.01 UNDECIDABLE", "NOT_DECIDABLE"),
+        ("Bore;300;0.5;;300.01;mm;OK", "0.5 in null to 300.01 UNDECIDABLE", "NOT_DECIDABLE"),
+        ("Force;;0.5;;300.01;mm;OK", "0.5 in null to 300.01 UNDECIDABLE", "NOT_DECIDABLE"),
+        ("Position X;;0.5;;300.01;mm;OK", "0.5 in null to 300.01 UNDECIDABLE", "NOT_DECIDABLE"),
+        ("Bore;;300.001;-0.01;0.01;mm;OK", "300.001 in -0.01 to 0.01 UNDECIDABLE", "NOT_DECIDABLE"),
+        // What the file rejects stays rejected.
+        ("Bore;300;300.001;-0.01;0.01;mm;NOK", "300.001 in -0.01 to 0.01 UNDECIDABLE", "NONCONFORMS"),
+        // Nothing shows whether a wall has to be 0.2, or 0.2 more than 0.5.
+        ("Wall;0.5;0.5;0.2;;mm;OK", "0.5 in 0.2 to null UNDECIDABLE", "NOT_DECIDABLE"),
+    ] {
+        let batch = read(&limits, row).unwrap();
+        assert_eq!(one(&batch), side, "{row}");
+        let result = &batch.transcription.results()[0];
+        assert_eq!(result.outcome().as_str(), outcome, "{row}");
+        if outcome == "NOT_DECIDABLE" {
+            assert_eq!(result.reason().unwrap().as_str(), "limits_not_comparable", "{row}");
+        }
+        let said = batch.warnings.iter().find(|(code, _)| *code == "limits_not_comparable").unwrap();
+        assert!(said.1.contains("lower_deviation and upper_deviation"), "{}", said.1);
+    }
+    for (row, side) in [
+        ("Bore;300;300.02;299.99;300.01;mm;OK", "300.02 in 299.99 to 300.01 ABOVE_UPPER"),
+        ("Shaft;5;5.1;4.5;5.5;mm;OK", "5.1 in 4.5 to 5.5 INSIDE"),
+        ("Form;300;0.03;;0.05;mm;OK", "0.03 in null to 0.05 INSIDE"),
+        // The most common row of all, which only its name tells.
+        ("Flatness A;;0.01;;0.02;mm;OK", "0.01 in null to 0.02 INSIDE"),
+        ("Flatness;0.1;0.005;;0.1;mm;OK", "0.005 in null to 0.1 INSIDE"),
+        ("Rundlauf;;0.03;0;0.02;mm;NOK", "0.03 in 0 to 0.02 ABOVE_UPPER"),
+        ("Delta;300;0.004;-0.01;0.01;mm;OK", "0.004 in -0.01 to 0.01 INSIDE"),
+    ] {
+        let batch = read(&limits, row).unwrap();
+        assert_eq!(one(&batch), side, "{row}");
+        assert!(!batch.warnings.iter().any(|(code, _)| *code == "limits_not_comparable"), "{row}");
+    }
+    // The limits that are calculated are sizes, however small they are.
+    let wall = read(&TOLERANCES, "Wall;0.5;0.5;-0.3;;mm").unwrap();
+    assert_eq!(one(&wall), "0.5 in 0.2 to null INSIDE");
+}
+
+/// What the answer offers is what the reader takes, with the unit in the headings or in a column.
+#[test]
+fn the_offered_reading_is_taken_word_by_word() {
+    for (low, high) in [("-Tol", "+Tol"), ("Tol -", "Tol +"), ("Lower tolerance", "Upper tolerance"), ("LTOL", "UTOL")]
+    {
+        let headed =
+            format!("Characteristic;Nominal [mm];Actual [mm];{low} [mm];{high} [mm]\nBore;300;300.001;-0.01;0.01\n");
+        let column = format!("Characteristic;Nominal;Actual;{low};{high};Unit\nBore;300;300.001;-0.01;0.01;mm\n");
+        for table in [headed, column] {
+            let shown = csv::import(table.as_bytes(), None, None, false, &input()).unwrap();
+            let said = &shown.warnings.iter().find(|w| w.0 == "tolerances_not_read").unwrap().1;
+            let (_, rest) = said.split_once("the reading below and `").unwrap();
+            let more = rest.split('`').next().unwrap();
+            let reading = Reading::parse(&(shown.shown.unwrap().reading.to_string() + more)).unwrap();
+            let batch = csv::read(table.as_bytes(), csv::How::Reading(&reading), None, false, &input());
+            assert_eq!(one(&batch.unwrap_or_else(|e| panic!("{table}: {e:?}"))), "300.001 in 299.99 to 300.01 INSIDE");
+        }
+    }
+}
+
+/// A limit that is taken for a deviation would give a limit of 600, and a hostile exponent a text without end.
+#[test]
+fn what_is_no_deviation_is_refused() {
+    let why = |row: &str| read(&TOLERANCES, row).unwrap_err().code;
+    assert_eq!(why("Bore;300;305;;300.01;mm"), "deviations_are_sizes");
+    assert_eq!(why("Bore;300;305;299.99;300.01;mm"), "deviations_are_sizes");
+    for row in ["Bore;1e-70000;1;-1e-70000;1e-70000;mm", "Bore;0e-70000;1;-0.1;0.1;mm", "Bore;1;1;-1e-70000;0.1;mm"] {
+        assert_eq!(why(row), "malformed", "{row}");
+    }
+    let fields = ["characteristic_name", "nominal", "deviation", "lower_deviation", "upper_deviation", "unit"];
+    assert_eq!(read(&fields, "Bore;300;300.001;-0.01;0.01;mm").unwrap_err().code, "deviations_are_sizes");
+    // Position 0.1 off a coordinate of 0.1, and a value far from its nominal that was calculated from its deviation.
+    assert_eq!(one(&read(&TOLERANCES, "X;0.1;0.15;-0.1;0.1;mm").unwrap()), "0.15 in 0.0 to 0.2 INSIDE");
+    assert_eq!(one(&read(&fields, "Wall;1;-0.95;-0.1;0.1;mm").unwrap()), "0.05 in 0.9 to 1.1 BELOW_LOWER");
+}
+
+/// The schema has a member for everything that the program writes.
+#[test]
+fn the_schema_knows_the_deviations() {
+    let schema = include_str!("../../../schemas/io/transcribed-result-1.schema.json");
+    let fields = ["characteristic_name", "nominal", "deviation", "lower_deviation", "upper_deviation", "unit"];
+    let batch = read(&fields, "Wall;1;-0.05;-0.1;0.1;mm").unwrap();
+    let json = String::from_utf8(batch.transcription.results()[0].to_canonical_json().unwrap()).unwrap();
+    for member in ["lower_deviation", "upper_deviation", "value_deviation"] {
+        assert!(json.contains(&format!("\"{member}\":")) && schema.contains(&format!("\"{member}\":")), "{member}");
+    }
+    assert!(schema.contains("\"limits_not_comparable\""));
+}
+
+/// What a person says of the limits goes before what the numbers look like: for the table, and for each row.
+#[test]
+fn a_person_can_say_what_the_limits_are() {
+    let fields = ["characteristic_name", "nominal", "actual", "lower_limit", "upper_limit", "limits_are", "unit"];
+    let all = |word: &str, rows: &str| {
+        let column = |(i, f): (usize, &&str)| format!(r#"{{"field":"{f}","index":{i},"required":false}}"#);
+        let columns: Vec<String> = fields.iter().enumerate().map(column).collect();
+        let text = format!(
+            r#"{{"schema":"colmap@1","id":"m","version":"1.0.0","layout":"long","limits_are":"{word}","dialect":{{"delimiter":"semicolon","decimal_mark":".","header":true,"quote":"rfc4180","encoding":"utf-8"}},"columns":[{}]}}"#,
+            columns.join(",")
+        );
+        let map = load_user_map_bytes(text.as_bytes()).map_err(|e| format!("{e:?}"))?;
+        let table = format!("{}\n{rows}\n", fields.join(";"));
+        csv::import(table.as_bytes(), Some(&map), None, false, &input()).map_err(|e| format!("{} {}", e.code, e.column))
+    };
+    let is = |word, row, want| assert_eq!(one(&all(word, row).unwrap()), want, "{word} {row}");
+    is("sizes", "Wall;0.5;0.5;0.2;;;mm", "0.5 in 0.2 to null INSIDE");
+    is("sizes", "Force;;0.5;;300.01;;mm", "0.5 in null to 300.01 INSIDE");
+    is("deviations", "Bore;300;300.001;-0.01;0.01;;mm", "300.001 in 299.99 to 300.01 INSIDE");
+    is("deviations", "Bore;300;299.5;-0.01;;;mm", "299.5 in 299.99 to null BELOW_LOWER");
+    // The row goes before the table.
+    is("sizes", "Bore;300;300.001;-0.01;0.01;Deviations;mm", "300.001 in 299.99 to 300.01 INSIDE");
+    is("deviations", "Bore;300;300.001;299.99;300.01;sizes;mm", "300.001 in 299.99 to 300.01 INSIDE");
+    let why = |word: &str, row: &str| all(word, row).map(|_| ()).unwrap_err();
+    assert!(why("both", "Bore;300;300;;;;mm").contains("bad_limits_are"));
+    assert!(why("form", "Bore;300;300;;;;mm").contains("bad_limits_are"));
+    assert!(why("sizes", "Bore;300;300;299;301;relative;mm").contains("limits_are_unknown"));
+    assert!(why("deviations", "Bore;;300;-1;1;;mm").contains("nominal_missing"));
+    // It is kept with the result, for the decision and the report.
+    let kept = all("sizes", "Wall;0.5;0.5;0.2;;;mm").unwrap();
+    let json = String::from_utf8(kept.transcription.results()[0].to_canonical_json().unwrap()).unwrap();
+    assert!(json.contains(r#""limits_are":"sizes""#), "{json}");
+    assert!(!kept.warnings.iter().any(|(code, _)| code.starts_with("limits_not")), "{:?}", kept.warnings);
+}
+
+/// The same in a reading, and what a reading shows is what it takes.
+#[test]
+fn a_reading_can_say_what_the_limits_are() {
+    let table = "Characteristic;Actual;Lower limit;Kind;Unit\nWall;0.5;0.2;sizes;mm\nRib;0.6;0.2;sizes;mm\n";
+    let shown = csv::import(table.as_bytes(), None, None, false, &input()).unwrap();
+    let said = shown.warnings.iter().find(|w| w.0 == "limits_not_comparable").unwrap();
+    assert!(said.1.starts_with("2 results are") && said.1.contains("limits_are=sizes"), "{}", said.1);
+    let plain = shown.shown.unwrap().reading.to_string();
+    for more in ["sizes", "4"] {
+        let text = format!("{plain},limits_are={more}");
+        let reading = Reading::parse(&text).unwrap();
+        assert_eq!(reading.to_string(), text);
+        let batch = csv::read(table.as_bytes(), csv::How::Reading(&reading), None, false, &input()).unwrap();
+        assert_eq!(one(&batch), "0.5 in 0.2 to null INSIDE");
+    }
+    for wrong in ["form", "deviations", "99999999", ""] {
+        assert!(Reading::parse(&format!("{plain},limits_are={wrong}")).is_err(), "{wrong}");
+    }
+}
+
+/// Two limits without a nominal are compared, and the answer says that nothing confirms them.
+#[test]
+fn what_nothing_confirms_is_said() {
+    let fields = ["characteristic_name", "actual", "lower_limit", "upper_limit", "unit"];
+    let batch = read(&fields, "Bore;5.1;4.5;5.5;mm\nBore 2;5.7;4.5;5.5;mm\nFlatness;0.1;0;0.2;mm").unwrap();
+    assert_eq!(one(&batch), "5.1 in 4.5 to 5.5 INSIDE");
+    let said = |code: &str| batch.warnings.iter().find(|w| w.0 == code).map(|w| w.1.clone()).unwrap_or_default();
+    assert!(said("limits_not_confirmed").contains("2 results are") && said("limits_not_confirmed").contains("Bore 2"));
+    assert!(said("read_as_form").contains("1 result is") && said("read_as_form").contains("Flatness"));
 }

@@ -74,6 +74,7 @@
       "unit": "mm",
       "status": "pass",
       "status_text": "OK",
+      "nominal": "0",
       "lower_limit": "0"
     },
     {
@@ -91,6 +92,7 @@
       "unit": "mm",
       "status": "pass",
       "status_text": "OK",
+      "nominal": "10",
       "lower_limit": "n/a",
       "upper_limit": "10"
     },
@@ -109,6 +111,7 @@
       "unit": "mm",
       "status": "pass",
       "status_text": "OK",
+      "nominal": "8",
       "lower_limit": "n/a",
       "upper_limit": "10"
     },
@@ -178,6 +181,15 @@
       "unit": "mm",
       "status": "undecided",
       "status_text": "CHECK"
+    },
+    {
+      "characteristic": "E25",
+      "value": "299.5",
+      "unit": "mm",
+      "status": "pass",
+      "status_text": "OK",
+      "nominal": "300",
+      "lower_limit": "-0.01"
     }
   ]
 }

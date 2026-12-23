@@ -3,6 +3,7 @@
 //! kept beside them.
 use super::map::Field;
 use crate::exchange::{Error, Result};
+use crate::trans::model::compare::LimitsAre;
 use crate::trans::model::{sum, Decimal, Deviations};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -18,6 +19,15 @@ pub(super) fn contradiction(has: &dyn Fn(Field) -> bool) -> Option<&'static str>
     }
     let needed = deviations.into_iter().any(has) || has(Field::Deviation) && !has(Field::Actual);
     (needed && !has(Field::Nominal)).then_some("deviation_without_nominal")
+}
+
+/// Why what is said of all limits does not go with the columns, if it does not.
+pub(super) fn said_twice(limits_are: Option<LimitsAre>, has: &dyn Fn(Field) -> bool) -> Option<&'static str> {
+    let by_column = has(Field::LowerDeviation) || has(Field::UpperDeviation);
+    if by_column && (limits_are.is_some() || has(Field::LimitsAre)) {
+        return Some("limits_are_beside_deviations");
+    }
+    (limits_are == Some(LimitsAre::Deviations) && !has(Field::Nominal)).then_some("deviation_without_nominal")
 }
 
 /// What the numbers of a file say. A plus before them is no other number.
@@ -48,7 +58,26 @@ impl Calculated {
         fields: &mut BTreeMap<Field, String>,
         measured: bool,
         line: usize,
-    ) -> Result<Deviations> {
+        limits_are: Option<LimitsAre>,
+    ) -> Result<(Deviations, Option<LimitsAre>)> {
+        let cell = fields.remove(&Field::LimitsAre).filter(|cell| !cell.trim().is_empty());
+        let of_row = match &cell {
+            None => limits_are,
+            Some(cell) => Some(LimitsAre::said(cell.trim().to_lowercase().as_str()).ok_or_else(|| {
+                let cell: String = cell.trim().chars().take(30).collect();
+                let column = format!("the row says {cell:?} of its limits, and that is sizes or deviations");
+                Error { code: "limits_are_unknown", at: line.to_string(), column }
+            })?),
+        };
+        if of_row == Some(LimitsAre::Deviations) {
+            for (limit, deviation) in
+                [(Field::LowerLimit, Field::LowerDeviation), (Field::UpperLimit, Field::UpperDeviation)]
+            {
+                if let Some(number) = fields.remove(&limit) {
+                    fields.insert(deviation, number);
+                }
+            }
+        }
         let value = if measured { None } else { fields.remove(&Field::Deviation) };
         let stated = Deviations {
             lower: fields.remove(&Field::LowerDeviation),
@@ -58,13 +87,30 @@ impl Calculated {
         let all =
             [(Field::LowerLimit, &stated.lower), (Field::UpperLimit, &stated.upper), (Field::Actual, &stated.value)];
         if all.iter().all(|(_, deviation)| deviation.is_none()) {
-            return Ok(stated);
+            return Ok((stated, of_row.filter(|l| *l == LimitsAre::Sizes)));
         }
         let error = |code, column: String| Error { code, at: line.to_string(), column };
         let Some(nominal) = fields.get(&Field::Nominal).cloned() else {
             let column = "the row states deviations and no nominal that they could be added to".to_owned();
             return Err(error("nominal_missing", column));
         };
+        // The other mistake: 300.01 for 300 is a limit, and the sum of both is none.
+        let near = |deviation: &str| {
+            let number = |text: &str| text.trim().parse::<f64>().ok();
+            let (Some(deviation), Some(nominal)) = (number(deviation), number(&nominal)) else { return false };
+            deviation != 0.0 && (deviation - nominal).abs() <= nominal.abs() / 10.0
+        };
+        let zero = |deviation: &&String| !against_zero(deviation).is_eq();
+        let limits: Vec<&String> = [&stated.lower, &stated.upper].into_iter().flatten().filter(zero).collect();
+        let sizes = !limits.is_empty() && limits.iter().all(|limit| near(limit));
+        if sizes || stated.value.as_deref().is_some_and(near) {
+            let (what, field) = if sizes { ("tolerances", "lower_limit and upper_limit") } else { ("value", "actual") };
+            let column = format!(
+                "the {what} of the row are sizes close to the nominal {nominal}, and no deviations from it. Read them as \
+                 {field}"
+            );
+            return Err(error("deviations_are_sizes", column));
+        }
         for (field, deviation) in all {
             let Some(deviation) = deviation else { continue };
             let sum = sum(nominal.trim(), deviation.trim());
@@ -101,7 +147,8 @@ impl Calculated {
             });
         }
         self.values += usize::from(stated.value.is_some());
-        Ok(stated)
+        let by_deviations = stated.lower.is_some() || stated.upper.is_some();
+        Ok((stated, if by_deviations { Some(LimitsAre::Deviations) } else { of_row }))
     }
 
     pub(super) fn say(self) -> Vec<(&'static str, String)> {

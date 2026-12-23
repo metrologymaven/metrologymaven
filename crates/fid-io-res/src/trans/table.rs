@@ -27,6 +27,7 @@
 //! A table comes from a project file, so it is hostile input: [`Table::from_value`] checks all of it before a
 //! row is made.
 
+use super::model::compare::LimitsAre;
 use super::model::{
     json, key_form, AsReported, Decimal, EvaluationBasis, LeftOut, NotDecidableReason, Outcome, Side, SourceText,
     TransError, TranscribedResult, Transcription, MAX_ROWS, MAX_TEXT_BYTES,
@@ -109,6 +110,7 @@ enum Kind {
     Outcome,
     Reason,
     Side,
+    LimitsAre,
 }
 
 /// Every member that a table stores, in the order of its names.
@@ -137,10 +139,21 @@ const MEMBERS: [(&str, Kind); 23] = [
     ("unit", Kind::Free),
     ("unit_given", Kind::Flag),
 ];
+/// Members that only a table with such a row has.
+const OPTIONAL: [(&str, Kind); 4] = [
+    ("as_reported.limits_are", Kind::LimitsAre),
+    ("as_reported.lower_deviation", Kind::Free),
+    ("as_reported.upper_deviation", Kind::Free),
+    ("as_reported.value_deviation", Kind::Free),
+];
 const VALUE: (&str, Kind) = ("value", Kind::Decimal);
 
 fn members() -> impl Iterator<Item = (&'static str, Kind)> {
-    MEMBERS.into_iter().chain([VALUE])
+    MEMBERS.into_iter().chain(OPTIONAL).chain([VALUE])
+}
+
+fn is_optional(member: &str) -> bool {
+    OPTIONAL.iter().any(|(name, _)| *name == member)
 }
 
 fn basis(name: &str) -> Option<EvaluationBasis> {
@@ -156,8 +169,10 @@ fn outcome(name: &str) -> Option<Outcome> {
 }
 
 fn reason(name: &str) -> Option<NotDecidableReason> {
-    use NotDecidableReason::{NoSourceStatus, PassOutsideLimit, StatusUnrecognized, UnitUnknown};
-    [NoSourceStatus, StatusUnrecognized, PassOutsideLimit, UnitUnknown].into_iter().find(|r| r.as_str() == name)
+    use NotDecidableReason::{LimitsNotComparable, NoSourceStatus, PassOutsideLimit, StatusUnrecognized, UnitUnknown};
+    [NoSourceStatus, StatusUnrecognized, PassOutsideLimit, UnitUnknown, LimitsNotComparable]
+        .into_iter()
+        .find(|r| r.as_str() == name)
 }
 
 fn side(name: &str) -> Option<Side> {
@@ -177,7 +192,7 @@ impl Kind {
 
     fn allows(self, value: Option<&str>) -> bool {
         let Some(text) = value else {
-            return matches!(self, Kind::Free | Kind::Part | Kind::Number | Kind::Reason);
+            return matches!(self, Kind::Free | Kind::Part | Kind::Number | Kind::Reason | Kind::LimitsAre);
         };
         text.len() <= MAX_TEXT_BYTES
             && match self {
@@ -191,6 +206,7 @@ impl Kind {
                 Kind::Outcome => outcome(text).is_some(),
                 Kind::Reason => reason(text).is_some(),
                 Kind::Side => side(text).is_some(),
+                Kind::LimitsAre => LimitsAre::parse(text).is_some(),
             }
     }
 }
@@ -485,6 +501,10 @@ fn member_of(r: &TranscribedResult, member: &str) -> Text {
         "rows_left_out.before" => counted(r.left_out.before),
         "reason" => r.reason.and_then(|c| name(c.as_str())),
         "as_reported.decision_rule" => own(a.decision_rule.as_ref()),
+        "as_reported.limits_are" => a.limits_are.and_then(|l| name(l.as_str())),
+        "as_reported.lower_deviation" => a.deviations.lower.as_deref().map(Box::from),
+        "as_reported.upper_deviation" => a.deviations.upper.as_deref().map(Box::from),
+        "as_reported.value_deviation" => a.deviations.value.as_deref().map(Box::from),
         "as_reported.lower_limit" => own(a.lower_limit.as_ref()),
         "as_reported.measured_at" => own(a.measured_at.as_ref()),
         "as_reported.nominal" => own(a.nominal.as_ref()),
@@ -521,7 +541,10 @@ impl Table {
             record_digest: source.record().digest()?,
             uncertainty,
             rows: results.len(),
-            columns: members().map(|(member, _)| (member, column(member))).collect(),
+            columns: members()
+                .map(|(member, _)| (member, column(member)))
+                .filter(|(member, column)| !is_optional(member) || !matches!(column, Column::All(None)))
+                .collect(),
         };
         table.check_size()?;
         Ok(table)
@@ -580,13 +603,23 @@ impl Table {
             None => return Err(wrong("rows", "it is not a number of rows")),
         };
         let Obj(given) = columns else { return Err(wrong("columns", "it is not an object")) };
-        if given.len() != MEMBERS.len() + 1 {
+        let more = OPTIONAL.iter().filter(|(member, _)| given.contains_key(*member)).count();
+        if given.len() != MEMBERS.len() + more + 1 {
             return Err(wrong("columns", "it has not the members that it should have"));
         }
         let mut read = BTreeMap::new();
         for (member, kind) in members() {
-            let column = given.get(member).ok_or(wrong(member, "it is missing"))?;
-            read.insert(member, Column::from_value(column, rows, member, kind)?);
+            let Some(column) = given.get(member) else {
+                if is_optional(member) {
+                    continue;
+                }
+                return Err(wrong(member, "it is missing"));
+            };
+            let column = Column::from_value(column, rows, member, kind)?;
+            if is_optional(member) && column == Column::All(None) {
+                return Err(wrong(member, "no row has it"));
+            }
+            read.insert(member, column);
         }
         let table = Table {
             file: digest(file, "file_sha256")?,
@@ -718,7 +751,12 @@ impl Table {
                 outcome: own("as_reported.outcome"),
                 lower_limit: own("as_reported.lower_limit"),
                 upper_limit: own("as_reported.upper_limit"),
-                deviations: Default::default(),
+                deviations: super::model::Deviations {
+                    lower: get("as_reported.lower_deviation").map(Cow::into_owned),
+                    upper: get("as_reported.upper_deviation").map(Cow::into_owned),
+                    value: get("as_reported.value_deviation").map(Cow::into_owned),
+                },
+                limits_are: get("as_reported.limits_are").and_then(|l| LimitsAre::parse(&l)),
                 nominal: own("as_reported.nominal"),
                 measured_at: own("as_reported.measured_at"),
                 time_unplaced: flag("as_reported.time_unplaced"),

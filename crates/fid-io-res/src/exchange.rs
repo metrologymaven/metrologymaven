@@ -367,12 +367,18 @@ impl Input<'_> {
         let mut replay = ReplaySource::new(vec![]);
         let existing = Vec::new();
         let ids = IdService::new(self.project, &mut replay, &existing);
-        let (rows, units_filled, warnings) = self.units(rows, place)?;
+        let (mut rows, units_filled, mut warnings) = self.units(rows, place)?;
+        let table = format == "results_csv";
+        // DFQ and DMIS define what stands there as limits.
+        for row in rows.iter_mut().filter(|_| !table) {
+            row.limits_are = row.limits_are.or(Some(compare::LimitsAre::Format));
+        }
         let transcription = transcribe_with_fields(&rows, &source, &ids, beside).map_err(|e| e.code())?;
         if let Some(drop) = transcription.dropped().first() {
             let line = rows.get(drop.row).and_then(|row| row.source_line).map_or(drop.row + 1, |line| line as usize);
             return Err(Error::malformed(line, drop.reason.as_str()));
         }
+        warnings.extend(compare::warnings(&rows, table));
         Ok(Batch {
             transcription,
             normalized: 0,

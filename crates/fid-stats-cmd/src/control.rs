@@ -32,6 +32,8 @@ pub enum ControlError {
     UnitsDiffer,
     /// Some values are no finite number, and no user has left them out.
     ValuesUnreadable,
+    /// Some values and their limits are a size and a deviation, and no user has left them out.
+    LimitsNotComparable,
     /// The values are asked for in the order of their times, and some have none.
     TimesMissing,
     /// Some times state their zone and some do not.
@@ -50,6 +52,7 @@ impl ControlError {
             Self::InvalidMinimum => "stats.invalid_min_subgroups",
             Self::UnitsDiffer => "stats.units_differ",
             Self::ValuesUnreadable => "stats.values_unreadable",
+            Self::LimitsNotComparable => "stats.limits_not_comparable",
             Self::TimesMissing => "stats.times_missing",
             Self::TimesNotComparable => "stats.times_not_comparable",
             Self::NominalsDiffer => "stats.nominals_differ",
@@ -70,6 +73,13 @@ impl fmt::Display for ControlError {
             Self::ValuesUnreadable => {
                 write!(f, "{}: some values are no finite number; exclude them, with a reason", self.code())
             }
+            Self::LimitsNotComparable => write!(
+                f,
+                "{}: some values cannot be compared with their limits, because one is a size and the other a deviation, or \
+                 nothing shows which it is; undo their import and repeat it with lower_deviation and upper_deviation, or \
+                 exclude them, with a reason",
+                self.code()
+            ),
             Self::TimesMissing => write!(
                 f,
                 "{}: some values have no time that can be read; exclude them, with a reason, or use the order \
@@ -126,6 +136,7 @@ pub(crate) fn complete(column: &Column) -> Result<(), ControlError> {
     match column.limits {
         LimitState::Units => Err(ControlError::UnitsDiffer),
         LimitState::Values => Err(ControlError::ValuesUnreadable),
+        LimitState::Kinds => Err(ControlError::LimitsNotComparable),
         LimitState::Times => Err(ControlError::TimesMissing),
         LimitState::TimesMixed => Err(ControlError::TimesNotComparable),
         LimitState::Nominals => Err(ControlError::NominalsDiffer),

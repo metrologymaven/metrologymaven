@@ -82,6 +82,7 @@ fn exclusion_fixture_covers_every_reason_and_precedence() {
                 "VOIDED" => c.voided = true,
                 "NO_VALUE" => c.value = None,
                 "UNIT_MISMATCH" => c.unit = "inch".into(),
+                "LIMITS_NOT_COMPARABLE" => c.not_comparable = true,
                 "NOT_DECIDABLE" => c.outcome = f.clone(),
                 "MISSING_ORDER_KEY" => c.order_key = None,
                 _ => panic!("unknown fixture flag"),

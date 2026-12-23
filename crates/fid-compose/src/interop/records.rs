@@ -1,7 +1,7 @@
 //! Resolve transcriptions and their immutable source identity at this head.
 use super::unchecked::{unchecked, Value};
 use super::*;
-use fid_io_res::csv::units::is_known_unit;
+use fid_io_res::trans::model::compare::stored_outcome;
 pub(super) type Rows = BTreeMap<Uuid, Vec<ResultRow>>;
 
 /// What an import links to: the IDs, the names that stand for one ID, and those that stand for several.
@@ -108,14 +108,6 @@ pub(super) fn rows(tree: &Tree, view: &dyn StateView) -> Result<Rows, BusError> 
     rows_in(tree, view, None)
 }
 
-/// An earlier version of this program let a value conform whose unit nobody knows.
-fn decided<'a>(unit: Option<&CValue>, outcome: &'a str) -> &'a str {
-    match unit {
-        Some(Str(unit)) if outcome == "CONFORMS" && !is_known_unit(unit) => "NOT_DECIDABLE",
-        _ => outcome,
-    }
-}
-
 /// [`rows`], of one stage only if `only` names one: what is wrong in another stage is not its business.
 fn rows_in(tree: &Tree, view: &dyn StateView, only: Option<&Uuid>) -> Result<Rows, BusError> {
     let mut rows = Rows::new();
@@ -124,7 +116,8 @@ fn rows_in(tree: &Tree, view: &dyn StateView, only: Option<&Uuid>) -> Result<Row
         let Some(element) = tree.element(id).filter(|e| e.type_id() == "results.transcribed_result") else { continue };
         for (stage, slot) in element.slots().iter().filter(|(s, _)| only.is_none_or(|o| o == *s)) {
             let Some(digest) = slot.digest else { continue };
-            let result = fields(payload(view, &digest)?)?;
+            let stored = payload(view, &digest)?;
+            let result = fields(stored)?;
             let value = fields(get(result, "value")?)?;
             let reported = fields(get(result, "as_reported")?)?;
             let rec = fields(get(result, "record")?)?;
@@ -134,7 +127,7 @@ fn rows_in(tree: &Tree, view: &dyn StateView, only: Option<&Uuid>) -> Result<Row
                 return Err(failure("transcription record mismatch"));
             }
             let decision = fields(get(result, "decision")?)?;
-            let outcome = decided(value.get("unit"), text(decision, "outcome")?);
+            let outcome = stored_outcome(stored).ok_or_else(|| failure("missing outcome"))?;
             let mut row = ResultRow::new(text(result, "id")?)
                 .with(Field::CharacteristicId, text(result, "characteristic")?)
                 .with(Field::Actual, text(value, "text")?)
@@ -240,18 +233,4 @@ pub(super) fn stages<'a>(
         stages.push(command::Stage { name, rows: input.get(id).map_or(&[], Vec::as_slice) });
     }
     Ok((stages, own.unwrap_or_else(|| run.unwrap_or(lo).to_string())))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_value_in_an_unknown_unit_conforms_in_no_export() {
-        let unit = |unit: &str| Str(unit.to_owned());
-        assert_eq!(decided(Some(&unit("Hundertstel")), "CONFORMS"), "NOT_DECIDABLE");
-        assert_eq!(decided(Some(&unit("Hundertstel")), "NONCONFORMS"), "NONCONFORMS");
-        assert_eq!(decided(Some(&unit("mm")), "CONFORMS"), "CONFORMS");
-        assert_eq!(decided(None, "CONFORMS"), "CONFORMS");
-    }
 }

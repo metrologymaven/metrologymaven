@@ -27,6 +27,8 @@ pub enum ExclusionReason {
     Voided,
     NoValue,
     UnitMismatch,
+    /// One of value and limits is a size and the other a deviation, or it cannot be known.
+    LimitsNotComparable,
     NotDecidable,
     MissingOrderKey,
     User,
@@ -40,6 +42,7 @@ impl ExclusionReason {
             Self::Voided => "VOIDED",
             Self::NoValue => "NO_VALUE",
             Self::UnitMismatch => "UNIT_MISMATCH",
+            Self::LimitsNotComparable => "LIMITS_NOT_COMPARABLE",
             Self::NotDecidable => "NOT_DECIDABLE",
             Self::MissingOrderKey => "MISSING_ORDER_KEY",
             Self::User => "USER",
@@ -140,6 +143,8 @@ pub enum LimitState {
     Units,
     /// The source states something that is no finite number, and no user has left it out.
     Values,
+    /// A value and its limits are a size and a deviation, or nobody can know, and no user has left it out.
+    Kinds,
     /// The values are asked for in the order of their times, and some have none.
     Times,
     /// The values are asked for in the order of their times, and some state their time zone and some do not.
@@ -153,7 +158,9 @@ impl LimitState {
     pub fn fault(self) -> Option<&'static str> {
         match self {
             Self::Model | Self::Rows(_) | Self::Differ | Self::Invalid => None,
-            Self::Units | Self::Values | Self::Times | Self::TimesMixed | Self::Nominals => self.refusal(),
+            Self::Units | Self::Values | Self::Kinds | Self::Times | Self::TimesMixed | Self::Nominals => {
+                self.refusal()
+            }
         }
     }
 
@@ -165,6 +172,7 @@ impl LimitState {
             Self::Invalid => Some("LIMITS_INVALID"),
             Self::Units => Some("UNITS_DIFFER"),
             Self::Values => Some("VALUES_UNREADABLE"),
+            Self::Kinds => Some("LIMITS_NOT_COMPARABLE"),
             Self::Times => Some("TIMES_MISSING"),
             Self::TimesMixed => Some("TIMES_NOT_COMPARABLE"),
             Self::Nominals => Some("NOMINALS_DIFFER"),
@@ -219,6 +227,9 @@ pub struct Candidate {
     pub stated: bool,
     /// The source passes a value that lies beyond the limits it states itself.
     pub contradicted: bool,
+    /// The value and the limits that the source states are not of one kind, so neither belongs into a statistic of
+    /// the other.
+    pub not_comparable: bool,
     /// The source states no unit; that of the value was given at the import.
     pub unit_given: bool,
     /// The source gives several values for this characteristic and does not say whether they are of
@@ -267,6 +278,7 @@ impl Candidate {
             outcome: entry.outcome,
             stated: entry.stated,
             contradicted: entry.contradicted,
+            not_comparable: false,
             unit_given: entry.unit_given,
             repeat_of: None,
             limits: entry.limits,
@@ -327,6 +339,7 @@ pub fn auto_exclusion(c: &Candidate) -> Option<ExclusionReason> {
         _ if c.value.is_none() => Some(NoValue),
         // A source value without a unit is no measurement.
         _ if c.unit != c.char_unit || (c.stated && c.unit.is_empty()) => Some(UnitMismatch),
+        _ if c.not_comparable => Some(LimitsNotComparable),
         _ if c.outcome == "NOT_DECIDABLE" && !c.stated => Some(NotDecidable),
         _ if c.order_key.is_none() => Some(MissingOrderKey),
         _ => None,
@@ -805,7 +818,12 @@ fn is_fault(c: &Candidate, reason: Option<ExclusionReason>) -> bool {
     c.stated
         && matches!(
             reason,
-            Some(ExclusionReason::UnitMismatch | ExclusionReason::NoValue | ExclusionReason::MissingOrderKey)
+            Some(
+                ExclusionReason::UnitMismatch
+                    | ExclusionReason::NoValue
+                    | ExclusionReason::LimitsNotComparable
+                    | ExclusionReason::MissingOrderKey
+            )
         )
 }
 
@@ -1014,11 +1032,18 @@ impl Snapshot {
                     // The first of these faults is named, in this order.
                     let state = match reason {
                         ExclusionReason::UnitMismatch => LimitState::Units,
+                        ExclusionReason::LimitsNotComparable => LimitState::Kinds,
                         ExclusionReason::MissingOrderKey => LimitState::Times,
                         _ if c.unreadable => LimitState::Values,
                         _ => LimitState::Model,
                     };
-                    let rank = [LimitState::Units, LimitState::Values, LimitState::Times, LimitState::Model];
+                    let rank = [
+                        LimitState::Units,
+                        LimitState::Values,
+                        LimitState::Kinds,
+                        LimitState::Times,
+                        LimitState::Model,
+                    ];
                     if let Some(first) = rank.into_iter().find(|s| [state, column.limits].contains(s)) {
                         column.limits = first;
                     }

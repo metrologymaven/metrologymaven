@@ -18,7 +18,7 @@ Outside a terminal, and with `--json`, nothing is asked and nothing is stored. T
 fid import results-csv --source root:in/parts.csv --source-software PC-DMIS --create-missing --reading "file=3f2a91c04d5e6f70,headings=0b1c2d3e4f506172,separator=semicolon,decimal=comma,characteristic=1,part=2,nominal=4,lower=5,upper=6,actual=3,all=mm"
 ```
 
-- Each column is a number, counted from 1: `id`, `characteristic`, `feature`, `part`, `nominal`, `lower`, `upper`, `actual`, `unit`, `status`, `time` and `software`. Change a number, or take a column out.
+- Each column is a number, counted from 1: `id`, `characteristic`, `feature`, `part`, `nominal`, `lower`, `upper`, `lower_deviation`, `upper_deviation`, `actual`, `deviation`, `unit`, `status`, `time` and `software`. Change a number, or take a column out.
 - `all` is the unit of the rows that state none. An angle does not get it. A result counts as an angle if its name says so, as `Angle 1`, `Winkel` or `Axis A` do. A name that can be either, such as `Pitch` or `CYL1 A`, takes the unit of the table, and the answer says so on a line of its own. If it is an angle, give the table a column with the units.
 - `limits` is the unit that you gave for the limits and nominals with `--limit-unit`, or `row`.
 - `file` and `headings` tie the reading to this file, and to its sheet if it is a workbook. If one byte of it changes, the import refuses the reading. Without `file=…,` the reading holds for every table with the same headings, and nothing is compared any more but this: numbers below the limits that are allowed deviations are refused.
@@ -40,6 +40,30 @@ The first command makes a report with one line for each imported characteristic.
 - `export-html`, `export-spreadsheet` and `export-csv` write the same report for a browser, for Excel and as plain tables.
 - `fid` states no measurement uncertainty and makes no decision for imported values. The report says so.
 
+## Tolerances as deviations
+
+Many tables give a nominal of 300 with the tolerances -0.01 and +0.01. Say so in the reading, with `lower_deviation=4,upper_deviation=5` in place of `lower=4,upper=5`, or with the same names as `field` in a map. `fid` then adds each one to the nominal, digit by digit: the limits are 299.99 and 300.01. The answer and the report say that they are calculated, and the project keeps the numbers of the file beside them. A row without a nominal is refused. A lower tolerance needs its minus.
+
+If the table has no measured value but its deviation from the nominal, take that column as `deviation`.
+
+You can also say what the numbers under the limits are:
+
+- `limits_are=sizes` or `limits_are=deviations` at the end of the reading, or `"limits_are": "sizes"` beside `"columns"` in a map, says it for the whole table.
+- `limits_are=7`, or a column with the field `limits_are`, says it for each row. Its words are `sizes` and `deviations`.
+
+### Not comparable
+
+A size cannot be compared with deviations, nor a deviation with sizes. Where the numbers of a result show that, or do not show what they are, `fid` says "not comparable" in place of inside or outside. The most common case is one limit without a nominal: 0.5 with an upper limit of 300.01 can be a small size or a deviation from 300. This holds also for results that an earlier version imported.
+
+- The answer to the import names them (`limits_not_comparable`). Undo the import and import the file again with the right columns, or with `limits_are=sizes` if all numbers are sizes. For `deviation` no column may be read as `actual`.
+- The report names them on its first page and counts them as no outcome.
+- Statistics leave them out, and give no index for their characteristic until you have excluded them with a reason.
+- What the source file calls bad stays bad.
+
+Forms and positions have the nominal 0. `fid` knows them by their names, such as Flatness, Roundness, True position or Rundlauf, and the answer names them (`read_as_form`). `Position X` is a coordinate and none of them.
+
+Two limits without a nominal are compared, and the answer and the report say that nothing confirms them (`limits_not_confirmed`). A table with nominals is safer.
+
 ## Headings that are recognised
 
 Capital and small letters do not matter. The headings may stand in one of the first 30 rows.
@@ -60,7 +84,7 @@ Capital and small letters do not matter. The headings may stand in one of the fi
 A table needs the characteristic and the measured value. Several parts need a column that tells them apart.
 
 - The separator (semicolon, tab or comma) and the decimal mark are recognised too.
-- Tolerances such as `+0.05` and `-0.05` are allowed deviations from nominal. They are named in the answer and not taken as limits. For results with limits the table needs the limits themselves. If the numbers can be the one or the other and no row shows which, they are not read either, and the answer says so: add a column with the nominals, or say with `--map` that they are limits.
+- Tolerances such as `+0.05` and `-0.05` are allowed deviations from nominal. They are named in the answer and not taken as limits. The answer offers the reading that takes them as what they are: see [tolerances as deviations](#tolerances-as-deviations). If the numbers can be the one or the other and no row shows which, they are not read either, and the answer says so: add a column with the nominals, or name their columns in the reading and add `limits_are=sizes`.
 - Limits and nominals need a unit of their own if only the heading of the values names one: see [the unit of the limits](#the-unit-of-the-limits).
 - `Min` and `Max` are not read, because they can be limits or measured values. Call limits `Lower limit` and `Upper limit`.
 - A unit can also stand above the table, as in `Units: inch`. If two headings name different units, or a unit column says another length than the headings, the table is refused. An angle gets no unit of length from above the table.
@@ -144,7 +168,7 @@ If the headings are not recognised, a file says which column holds what. Put it 
 ```
 
 - `delimiter` is `semicolon`, `comma` or `tab`; `decimal_mark` is `,` or `.`.
-- `field` is one of `characteristic_id`, `characteristic_name`, `actual`, `unit`, `part_id`, `nominal`, `lower_limit`, `upper_limit`, `status`, `timestamp_text`, `source_software`, `deviation` and `comment`. The last two are read and not kept.
+- `field` is one of `characteristic_id`, `characteristic_name`, `actual`, `unit`, `part_id`, `nominal`, `lower_limit`, `upper_limit`, `status`, `lower_deviation`, `upper_deviation`, `limits_are`, `deviation`, `timestamp_text`, `source_software` and `comment`. The last one is read and not kept, and so is `deviation` in a table with measured values.
 - `header` is the heading as it stands in the table. For a table without headings write `"header": false` in `dialect` and `"index"` in each column, counted from 0.
 - `required` refuses a row with an empty cell. `--skip-bad-rows` leaves such rows out and names them. In the statistics a row that was left out keeps its place: its subgroup is incomplete and the ones behind it keep their members. The answers count such rows as `rows_left_out`. A catalog does not know a characteristic of which a file had no readable row at all, so control charts, limits, Cp and Cpk are refused for a data set from a saved catalog query: take the project itself as the source. Pp, Ppk, the summary, the trend and the histogram need no neighbours and are there.
 
