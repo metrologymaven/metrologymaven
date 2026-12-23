@@ -42,7 +42,8 @@ interpretation: provisional
 - **REQ-UNC.MODEL.CONTRIB.PAIR-005** If a standard uncertainty is missing or not greater than zero, or the correlation is not between -1 and 1, then the command shall be refused.
 - **REQ-UNC.MODEL.CONTRIB.PAIR-006** The answer shall have the distance or the angle that it was made for, and shall say what the model takes for granted.
 - **REQ-UNC.MODEL.CONTRIB.PAIR-007** If both features were fitted to the same points and the correlation is given as zero, then the answer shall say that this contradicts itself.
-- **REQ-UNC.MODEL.CONTRIB.PAIR-009** If two planes are more than 0.01 rad from parallel, then their distance shall be refused; if their distance changes over 10 mm by more than its standard uncertainty, then the answer shall say so, and `fid` shall print it on a line of its own.
+- **REQ-UNC.MODEL.CONTRIB.PAIR-009** If two planes are more than 0.01 rad from parallel, then their distance shall be refused; otherwise the answer shall say at which place the distance is; if it changes by more than its standard uncertainty over 10 mm, or over the way between the two planes where that is longer, then the answer shall say so, and `fid` shall print it on a line of its own.
+- **REQ-UNC.MODEL.CONTRIB.PAIR-010** The centre of a circle that was fitted in a plane shall be at the height of its points, whatever plane the fit was given; if the points lie at heights so different that the distance depends on where along its axis the circle is, then the command shall be refused.
 - **REQ-UNC.MODEL.CONTRIB.PAIR-008** The commands shall store nothing.
 
 ## Acceptance criteria
@@ -55,6 +56,8 @@ interpretation: provisional
 - **AC-6** (error path) Given no correlation, then `correlation_unknown`; given 1, -1, 1.5, an uncertainty of zero, the same feature twice, a line for a distance, a sphere for an angle, or a plane that is not a least-squares one, then each is refused with its reason, and the journal has no new entry.
 - **AC-8** Given a correlation of 0.999 and 10 um for each of two points 50 um apart, then `near_zero`, although the uncertainty along the line is 0.45 um; given 0.9 at the limit and errors across the line that are not correlated, then the trials of AC-4 agree within 2 %.
 - **AC-9** Given a point over the centre of a plane and a tilt whose second order is too large, then `not_linear`; given two planes 0.02 rad apart, then `not_parallel`; given 1 mrad and 1 um, then the doubt of REQ-009.
+- **AC-10** Given a circle fitted in a plane through the origin to points at a height of 100 mm, then its distance to a plane at 20 mm is 80 mm, and to a plane across, whose centre is at 0, it has a lever of 100 mm; given points at 100 and 101 mm, then the first is refused with `depth_unknown` and the distance to a circle beside it is not.
+- **AC-11** Given the models of a point beside a plane and of an angle with a correlation, stored and bound, then `unc.propagate_auto@1` reports the uncertainty that the command showed, for the angle also with a value in degrees.
 - **AC-7** Given two planes fitted to the same points element and the correlation 0, then the answer has the doubt of REQ-007.
 
 ## Design
