@@ -49,8 +49,8 @@ Moves characteristic results in and out. Inbound, it turns third-party results (
 - **REQ-IO.RES-004** The source's own pass/fail status shall be mapped to the constitution's outcome enum, and a value with no source status shall get outcome `NOT_DECIDABLE`.
 - **REQ-IO.RES-005** Every export and every MCP or CLI view of a transcribed record shall show its record status `transcribed` and its source software, so it is never presented as re-evaluated.
 - **REQ-IO.RES-006** When a result table is imported through a versioned column map, the map's ID and digest shall be journaled.
-- **REQ-IO.RES-015** If a result table is imported without a column map and its headings do not show which column is which, then the import shall fail and ask for a map.
-- **REQ-IO.RES-016** Where the headings show which column is which, the import shall read a result table without a column map, but store nothing before the caller, a person or an agent, has confirmed the reading that it showed; the import entry keeps this reading.
+- **REQ-IO.RES-015** If a result table is imported without a column map and its headings do not show which column is which, and no reading is given or known for them, then the import shall fail and ask for a map.
+- **REQ-IO.RES-016** Where the headings show which column is which, the import shall read a result table without a column map, but store nothing until the caller, a person or an agent, gives the reading by which it is stored; the import entry keeps this reading.
 - **REQ-IO.RES-007** The system shall export ResultRecords to CSV and generic tables through versioned column maps, keeping each value's authored decimal form and unit.
 - **REQ-IO.RES-008** The system shall export ResultRecords to QIF Results documents that validate against the pinned QIF 3.0 XSDs, carrying value, unit, uncertainty class, decision rule and outcome.
 - **REQ-IO.RES-009** The system shall export multi-part results to QIF Statistics documents that validate against the pinned QIF 3.0 XSDs.

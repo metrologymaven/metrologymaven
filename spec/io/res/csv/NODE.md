@@ -42,8 +42,8 @@ Moves characteristic results in and out of delimited tables through versioned co
 - **REQ-IO.RES.CSV-002** When ResultRecords are exported, each value shall be written in its authored decimal form with its unit in the column the map names.
 - **REQ-IO.RES.CSV-003** Export maps shall include columns for `evaluation_basis`, uncertainty class, decision rule and record status by default, and a map that omits them shall be flagged `lossy` in the export report.
 - **REQ-IO.RES.CSV-004** If an imported row lacks a column the map marks required, then the import shall fail with `malformed` naming the line and column.
-- **REQ-IO.RES.CSV-005** If a result table is imported without a column map and its headings do not show which column is which, then the import shall fail, name the headings and ask for a map.
-- **REQ-IO.RES.CSV-006** Where the headings show which column is which, the import shall read a result table without a column map, but store nothing before the caller, a person or an agent, has confirmed the reading that it showed; the import entry keeps this reading.
+- **REQ-IO.RES.CSV-005** If a result table is imported without a column map and its headings do not show which column is which, and no reading is given or known for them, then the import shall fail, name the headings and ask for a map.
+- **REQ-IO.RES.CSV-006** Where the headings show which column is which, the import shall read a result table without a column map, but store nothing until the caller, a person or an agent, gives the reading by which it is stored; the import entry keeps this reading.
 
 ## Interfaces
 
