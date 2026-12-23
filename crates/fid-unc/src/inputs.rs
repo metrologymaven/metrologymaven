@@ -118,6 +118,8 @@ pub struct Inputs {
     pub into_metres: Vec<String>,
     /// The products that take a deviation for a length, with the characteristic that it is the value of.
     pub deviations_as_lengths: Vec<(String, String)>,
+    /// The model has the uncertainty of an alignment in it, which is that of one scan and one alignment.
+    pub has_pose: bool,
     /// The inputs whose value the model takes for the whole length, with the characteristic.
     pub whole_lengths: Vec<(String, String)>,
     /// The operators whose result depends on the form of the part, which is not in the model.
@@ -168,6 +170,12 @@ impl Inputs {
                 "{op}: the length in this product is the value of {characteristic}, which is a deviation from the nominal value and not the whole length. What grows with the length is then far too small: use the whole measured length"
             )
         }));
+        if self.has_pose {
+            out.push(
+                "The model has the uncertainty of one alignment of one scan in it. The project does not know whether this result is of that scan and that alignment: after a new one make a new model (unc.derive_place_model@1)"
+                    .to_owned(),
+            );
+        }
         out.extend(self.whole_lengths.iter().map(|(id, characteristic)| {
             format!(
                 "{id}: the value of {characteristic} is taken for the whole length, because the error of the instrument grows with it. If it is only the deviation from the nominal length, this uncertainty is too small"
@@ -192,6 +200,9 @@ impl Inputs {
 
 /// The quantity kind of an input that is the size of a length and never negative.
 pub const UNSIGNED_LENGTH: &str = "unsigned_length";
+
+/// The quantity kinds of the inputs for how a scan was placed.
+pub const POSE_KINDS: [&str; 2] = ["pose_shift", "pose_turn"];
 
 /// Why there are no inputs.
 #[derive(Debug, Clone, PartialEq)]
@@ -388,6 +399,7 @@ pub fn inputs_for(
             .flat_map(|op| into_metres(op).map(|p| format!("{}.{}", op.id, p.name)))
             .collect(),
         deviations_as_lengths: deviations_as_lengths(model, &fixed, &inputs),
+        has_pose: model.inputs().iter().any(|i| POSE_KINDS.contains(&i.quantity_kind.as_str())),
         whole_lengths: model
             .inputs()
             .iter()

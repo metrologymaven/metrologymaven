@@ -317,9 +317,9 @@ pub fn derive_distance_model(
             )))
         }
     };
-    let part = |id, u, factor| Part { id, u, unit: UnitCode::Metre, factor };
+    let part = |id, u, factor| Part { id, kind: "length", u, unit: UnitCode::Metre, factor };
     let mut parts = vec![part(FIRST, u_first, 1.0), part(SECOND, u_second, -1.0)];
-    parts.extend(used.map(|u| Part { id: TILT, u, unit: UnitCode::Radian, factor: lever }));
+    parts.extend(used.map(|u| Part { id: TILT, kind: "angle", u, unit: UnitCode::Radian, factor: lever }));
     let u = spread(u_first, u_second, asked.correlation, lever * used.unwrap_or(0.0)).map_err(numeric)?;
     // Between points an error across the line counts once they are close. The distance from a plane has no such part.
     let loose = if to_plane { 0.0 } else { spread(u_first, u_second, 0.0, 0.0).map_err(numeric)? };
@@ -386,7 +386,7 @@ pub fn derive_angle_model(
             if mixed { "0 or 90 degrees between a line and a plane" } else { "0" }
         )));
     }
-    let part = |id, u, factor| Part { id, u, unit: UnitCode::Radian, factor };
+    let part = |id, u, factor| Part { id, kind: "angle", u, unit: UnitCode::Radian, factor };
     let parts = [part(FIRST, t_first, 1.0), part(SECOND, t_second, -1.0)];
     let mut answer = asked.answer(DERIVE_ANGLE_MODEL, author, (&first, &second), &parts, UnitCode::Radian)?;
     if square {

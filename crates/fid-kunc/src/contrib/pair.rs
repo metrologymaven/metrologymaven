@@ -1,5 +1,5 @@
 //! The distance or the angle between two features, and how their uncertainties reach it. Spec node
-//! `UNC.MODEL.CONTRIB.PAIR`.
+//! `UNC.MODEL.CONTRIB.PAIR`. [`reach`] is the same for one place of a part that is shifted and turned (`UNC.XFM.PLACE`).
 //!
 //! To first order a distance changes by the difference of the errors of its ends along the line between them, and an
 //! angle by the difference of the tilts of its sides in their common plane. [`spread`] is the standard uncertainty of
@@ -49,6 +49,33 @@ pub struct Foot {
 pub fn over(point: V3, centre: V3, n: V3) -> Result<Foot, NumError> {
     let away = minus(point, centre);
     Ok(Foot { distance: red::dot(&away, &n)?.abs(), lever: red::norm2(&cross(away, n))? })
+}
+
+/// How a small shift and turn of a part reach the deviation along the normal at one place.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Reach {
+    /// The unit normal: the factors of a shift along the axes.
+    pub normal: V3,
+    /// The factors of a turn about the axes.
+    pub turns: V3,
+    /// How far the place is from the centre of the turn.
+    pub lever: f64,
+}
+
+/// [`Reach`] at `place` for a part that turns about `centre`, or nothing if `normal` has no length.
+pub fn reach(place: V3, centre: V3, normal: V3) -> Result<Option<Reach>, NumError> {
+    let length = red::norm2(&normal)?;
+    if length == 0.0 {
+        return Ok(None);
+    }
+    let (q, normal) = (minus(place, centre), normal.map(|x| x / length));
+    Ok(Some(Reach { normal, turns: cross(q, normal), lever: red::norm2(&q)? }))
+}
+
+/// Whether a deviation this far from the centre follows a turn in a straight line. The turn moves the place by about
+/// `lever turn^2 / 2` besides.
+pub fn turn_is_small(lever: f64, turn: f64, u: f64) -> bool {
+    lever * turn * turn / 2.0 <= SHIFT * u
 }
 
 /// The angle between two directions as lines, 0 to a right angle.

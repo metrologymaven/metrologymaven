@@ -1,6 +1,7 @@
 //! Uncertainty Models made from the fitted features of a project. Spec nodes `UNC.MODEL.CONTRIB.FEAT`:
 //! `unc.derive_circle_model@1`, the model of the diameter of a least-squares circle, and `UNC.MODEL.CONTRIB.PAIR`: the
 //! models of a distance and of an angle between two features ([`pair`]). `UNC.INST.MPE.CMM.MODEL` makes one from the datasheet of a CMM ([`cmm`]).
+//! `UNC.XFM.PLACE` makes one of a deviation at one place of a scan ([`place`]).
 //! `UNC.PROP.STACK` adds up a chain of tolerances ([`stack`]).
 //!
 //! A person names the circle and gives the standard uncertainty of one point. The rest is in the project: the points
@@ -14,6 +15,7 @@
 pub mod cmm;
 mod def;
 pub mod pair;
+pub mod place;
 pub mod stack;
 mod sum;
 
@@ -36,6 +38,7 @@ use fid_project_cmd::BusView;
 use cmm::{derive_cmm_model, DERIVE_CMM_MODEL};
 pub use def::command_defs;
 use pair::{derive_angle_model, derive_distance_model, DERIVE_ANGLE_MODEL, DERIVE_DISTANCE_MODEL};
+use place::{derive_place_model, DERIVE_PLACE_MODEL};
 use stack::{compute_stack, COMPUTE_STACK};
 use sum::{Named, Part};
 
@@ -259,7 +262,7 @@ fn basis(asked: &Asked, circle: &Circle, a: &Arrangement) -> CValue {
 
 /// `y = points + 2 common`, with the measured value as the mean of `points`.
 fn model(asked: &Asked, author: &str, source: &CValue, u_points: f64) -> Result<UncertaintyModel, BusError> {
-    let part = |id, u, factor| Part { id, u, unit: UnitCode::Metre, factor };
+    let part = |id, u, factor| Part { id, kind: "length", u, unit: UnitCode::Metre, factor };
     let mut parts = vec![part(POINTS, u_points, 1.0)];
     parts.extend(asked.u_common.map(|u| part(COMMON, u, 2.0)));
     let named = Named { name: &asked.name, semver: &asked.semver, author, source, operator: "diameter" };
@@ -339,6 +342,7 @@ impl Handler for Derive {
         let answer = match self.command.as_str() {
             DERIVE_CIRCLE_MODEL => derive_circle_model(view, params, author, space)?.to_value()?,
             DERIVE_DISTANCE_MODEL => derive_distance_model(view, params, author, space)?.to_value()?,
+            DERIVE_PLACE_MODEL => derive_place_model(params, author)?.to_value()?,
             COMPUTE_STACK => compute_stack(params, &|| !ctx.cancel().is_cancelled())?,
             DERIVE_CMM_MODEL => {
                 let (answer, terms) = derive_cmm_model(params, author)?;

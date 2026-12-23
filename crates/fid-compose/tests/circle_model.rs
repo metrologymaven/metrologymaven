@@ -824,3 +824,180 @@ fn a_stack_is_added_up_from_the_command_line() {
     assert!(conforms(&def.result_schema, &made), "{made:?}");
     assert_eq!(journal_headers(&p.0.join("p")).len(), before);
 }
+
+// ------------------------------------------------------------------ one place of a scan (UNC.XFM.PLACE)
+
+const PLACE: &str = "unc.derive_place_model@1";
+const CENTRE: V3 = [0.5, -0.2, 0.1];
+
+type V3 = [f64; 3];
+type Asked = Vec<(&'static str, CValue)>;
+
+/// A place of a scan that is one view, with the shift and turn of its alignment.
+fn place(at: V3, normal: V3, shift: V3, turn: V3) -> Asked {
+    let mut out = vec![("name", s("door")), ("place", nums(&at)), ("normal", nums(&normal)), ("centre", nums(&CENTRE))];
+    out.extend([("shift", nums(&shift)), ("turn", nums(&turn)), ("u_noise", n(1e-5))]);
+    out.extend([("scan", s("scan-3")), ("alignment", s("fit-1")), ("registration", s("none"))]);
+    out
+}
+
+fn with(ask: Asked, more: &[(&'static str, CValue)]) -> Asked {
+    let mut out: Asked = ask.into_iter().filter(|(k, _)| more.iter().all(|(m, _)| m != k)).collect();
+    out.extend(more.iter().filter(|(_, v)| *v != CValue::Null).cloned());
+    out
+}
+
+fn registered(centre: V3, shift: V3, turn: V3) -> Asked {
+    vec![
+        ("registration", s("stated")),
+        ("registration_centre", nums(&centre)),
+        ("registration_shift", nums(&shift)),
+        ("registration_turn", nums(&turn)),
+    ]
+}
+
+/// AC-1.
+#[test]
+fn a_turn_counts_with_its_distance() {
+    let p = Project::new("place-chain");
+    let ask = place([0.7, -0.2, 0.1], [0.0, 0.0, 4.0], [5e-6; 3], [5e-5; 3]);
+    let made = p.done(false, PLACE, &ask);
+    near(number(&made, &["u_alignment"]), 125f64.sqrt() * 1e-6, 1e-9);
+    near(number(&made, &["u_deviation"]), 1.5e-5, 1e-9);
+    near(number(&made, &["lever"]), 0.2, 1e-12);
+    assert_eq!(texts(&made, "map"), ["noise:value", "shift_z:model", "turn_y:model"]);
+    assert!(texts(&made, "doubts").is_empty());
+    let said = texts(&made, "assumptions").join(" ");
+    for words in ["this scan and this alignment only", "one view", "(u_scanner)", "(u_surface)"] {
+        assert!(said.contains(words), "{words}: {said}");
+    }
+
+    std::fs::write(p.0.join("map.json"), MAP).unwrap();
+    std::fs::write(p.0.join("one.csv"), "characteristic_id;actual;unit;lsl;usl\nP17;0.12;mm;-0.5;0.5\n").unwrap();
+    let import = [
+        ("source", s("root:in/one.csv")),
+        ("map", s("root:in/map.json")),
+        ("source_software", s("Other scanner")),
+        ("source_version", s("1")),
+        ("create_missing", CValue::Bool(true)),
+    ];
+    p.done(false, "import.results_csv@1", &import);
+    let member = |k: &str| if let CValue::Obj(o) = &made { o[k].clone() } else { panic!() };
+    p.done(false, "unc.create_model@1", &[("inline", member("model"))]);
+    let bind = [("model", member("reference")), ("chars", CValue::Arr(vec![s("P17")])), ("map", member("map"))];
+    p.done(true, "unc.bind_model@1", &bind);
+    let got = p.done(false, "unc.propagate_auto@1", &[("result", s("P17")), ("seed", n(7.0))]);
+    near(number(&got, &["uncertainty", "U"]), 3e-5, 1e-9);
+    assert_eq!(number(&got, &["y"]), 1.2e-4);
+    // Every evaluation says that the model is of one scan and one alignment.
+    assert_eq!(fid_unc_fit::place::POSE_KINDS, fid_unc::inputs::POSE_KINDS);
+    assert!(texts(&got, "advice").iter().any(|a| a.contains("one alignment of one scan")), "{got:?}");
+    let defs = fid_unc_fit::command_defs().unwrap();
+    let def = defs.iter().find(|d| d.id == "unc.derive_place_model").unwrap();
+    assert!(conforms(&def.result_schema, &made), "{made:?}");
+
+    // The registration has a centre of its own, and what else is stated adds up.
+    let more = [
+        registered([0.7, -0.2, 0.0], [0.0, 0.0, 8e-6], [3e-5; 3]),
+        vec![("u_scanner", n(1.2e-5)), ("u_surface", n(4e-6))],
+    ];
+    let whole = p.done(false, PLACE, &with(ask, &more.concat()));
+    near(number(&whole, &["registration_lever"]), 0.1, 1e-12);
+    near(number(&whole, &["u_registration"]), 8e-6, 1e-9);
+    near(number(&whole, &["u_deviation"]), (225.0 + 64.0 + 144.0 + 16.0_f64).sqrt() * 1e-6, 1e-9);
+    assert!(conforms(&def.result_schema, &whole), "{whole:?}");
+    let said = texts(&whole, "assumptions").join(" ");
+    assert!(!said.contains("one view") && !said.contains("Not stated"), "{said}");
+    assert!(texts(
+        &p.done(false, "unc.validate_model@1", &[("inline", s(&text_at(&whole, &["model"]).unwrap()))]),
+        "findings"
+    )
+    .is_empty());
+}
+
+/// `q` turned about the vector `r` by its length and shifted by `t`.
+fn turned(q: V3, r: V3, t: V3) -> V3 {
+    let angle = dot(r, r).sqrt();
+    let a = r.map(|x| x / angle);
+    let across = [a[1] * q[2] - a[2] * q[1], a[2] * q[0] - a[0] * q[2], a[0] * q[1] - a[1] * q[0]];
+    let (sin, cos) = angle.sin_cos();
+    [0, 1, 2].map(|k| q[k] * cos + across[k] * sin + a[k] * dot(a, q) * (1.0 - cos) + t[k])
+}
+
+/// AC-2: the part is shifted and turned at random, first by the registration and then by the alignment, as whole
+/// rotations. The spread is that of the model, and the interval holds the true deviation as often as it says.
+#[test]
+fn the_interval_holds_the_true_deviation() {
+    const DRAWS: usize = 10_000;
+    let p = Project::new("place-trials");
+    let mut draws = Draws(11);
+    for (at, normal, view) in [
+        ([0.9, 0.3, -0.4], [2.0 / 3.0, -1.0 / 3.0, 2.0 / 3.0], [0.4, 0.4, 0.0]),
+        ([0.5, -0.2, 0.1], [0.0, 1.0, 0.0], [2.0, -0.2, 0.1]),
+    ] {
+        let (shift, turn) = ([5e-6, 2e-5, 1e-5], [3e-5, 1e-5, 6e-5]);
+        let (first_shift, first_turn) = ([1e-5, 1e-5, 3e-5], [2e-5, 4e-5, 1e-5]);
+        let ask = with(place(at, normal, shift, turn), &registered(view, first_shift, first_turn));
+        let u = number(&p.done(false, PLACE, &ask), &["u_deviation"]);
+        let mut errors = Vec::new();
+        for _ in 0..DRAWS {
+            let mut here = at;
+            for (centre, shift, turn) in [(view, first_shift, first_turn), (CENTRE, shift, turn)] {
+                let [r, t] = draws.two(1.0, 1.0, 0.0);
+                let q = [0, 1, 2].map(|k| here[k] - centre[k]);
+                let q = turned(q, [0, 1, 2].map(|k| r[k] * turn[k]), [0, 1, 2].map(|k| t[k] * shift[k]));
+                here = [0, 1, 2].map(|k| q[k] + centre[k]);
+            }
+            errors.push(1e-5 * draws.normal() + (0..3).map(|k| normal[k] * (here[k] - at[k])).sum::<f64>());
+        }
+        near(deviation(&errors), u, 0.03);
+        let held = errors.iter().filter(|e| e.abs() <= 2.0 * u).count() as f64 / DRAWS as f64;
+        // 95.45 % for a normal distribution, with four standard deviations of the count.
+        assert!((held - 0.9545).abs() < 0.0084, "{held}");
+    }
+}
+
+/// AC-3 to AC-5.
+#[test]
+fn what_nobody_stated_about_a_scan_is_not_zero() {
+    let p = Project::new("place-refused");
+    let (at, up) = ([0.7, -0.2, 0.1], [0.0, 0.0, 1.0]);
+    let full = || place(at, up, [5e-6; 3], [5e-5; 3]);
+    let none = CValue::Null;
+    let some = |k: &'static str| [("registration", s("stated")), (k, none.clone())];
+    for (without, code, helps) in [
+        (vec![("shift", none.clone())], "alignment_not_stated", "--turn 0.003deg"),
+        (vec![("turn", none.clone())], "alignment_not_stated", "not zero"),
+        (vec![("u_noise", none.clone())], "noise_not_stated", "--u-noise 0.01mm"),
+        (vec![("registration", none.clone())], "registration_not_stated", "one view"),
+        (some("registration_shift").to_vec(), "registration_not_stated", "registration_turn"),
+    ] {
+        let why = p.refused_by(PLACE, &with(full(), &without));
+        assert!(why.contains(code) && why.contains(helps), "{why}");
+    }
+    let mut unclear = registered(CENTRE, [1e-6; 3], [1e-6; 3]);
+    unclear[0].1 = s("none");
+    for (ask, code) in [
+        (place(at, up, [0.0; 3], [0.0; 3]), "bad_uncertainty"),
+        (place(at, up, [5e-6, -5e-6, 0.0], [5e-5; 3]), "bad_uncertainty"),
+        (place(at, up, [5e-6, 0.05, 0.0], [5e-5; 3]), "more than 10 mm"),
+        (place(at, [0.0; 3], [5e-6; 3], [5e-5; 3]), "bad_normal"),
+        (place([0.5, -0.2, 0.3], up, [5e-6; 3], [0.0, 0.02, 0.0]), "not_linear"),
+        (with(full(), &registered([0.7, -0.2, 0.0], [5e-6; 3], [0.0, 0.05, 0.0])), "turns of the registration"),
+        (with(full(), &unclear), "registration_unclear"),
+        (with(full(), &[("u_noise", n(0.0))]), "bad_uncertainty"),
+        (with(full(), &[("u_scanner", n(20.0))]), "more than 10 mm"),
+        (with(full(), &[("scan", CValue::Null)]), "scan"),
+    ] {
+        let why = p.refused_by(PLACE, &ask);
+        assert!(why.contains(code), "{code}: {why}");
+    }
+    let made = p.done(false, PLACE, &place(at, up, [5e-6, 5e-6, 0.0], [5e-5; 3]));
+    let [doubt] = texts(&made, "doubts").try_into().unwrap();
+    assert!(doubt.starts_with("shift_z: stated to be known exactly"), "{doubt}");
+    // Another scan or another alignment is another model.
+    let digest =
+        |more: &[(&'static str, CValue)]| text_at(&p.done(false, PLACE, &with(full(), more)), &["model_digest"]);
+    let own = digest(&[]);
+    assert!(own != digest(&[("scan", s("scan-4"))]) && own != digest(&[("alignment", s("fit-2"))]));
+}

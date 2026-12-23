@@ -13,6 +13,8 @@ use fid_kunc::model::{
 /// An error with a normal distribution about zero.
 pub(crate) struct Part {
     pub(crate) id: &'static str,
+    /// Its quantity kind.
+    pub(crate) kind: &'static str,
     /// Its standard uncertainty.
     pub(crate) u: f64,
     pub(crate) unit: UnitCode,
@@ -31,7 +33,8 @@ pub(crate) struct Named<'a> {
     pub(crate) operator: &'static str,
 }
 
-fn kind(unit: UnitCode) -> &'static str {
+/// The quantity kind of an error in this unit that has no other.
+pub(crate) fn kind(unit: UnitCode) -> &'static str {
     if unit == UnitCode::Radian {
         "angle"
     } else {
@@ -55,7 +58,7 @@ pub(crate) fn model(
         let distribution =
             Distribution::normal(q(0.0), q(part.u)).map_err(|_| schema("bad_uncertainty: out of range"))?;
         let source = Some(SourceRef { kind: InputSourceKind::Declared, digest, author: named.author.to_owned() });
-        let (id, quantity_kind) = (part.id.to_owned(), kind(part.unit).to_owned());
+        let (id, quantity_kind) = (part.id.to_owned(), part.kind.to_owned());
         edges.push(Edge { from: at(&id, "value"), to: at(named.operator, &id) });
         ports.push(InPort { name: id.clone(), quantity_kind: quantity_kind.clone(), unit: part.unit, arity: 1 });
         factors.push(Term { port: id.clone(), unit: part.unit, factor: part.factor });
