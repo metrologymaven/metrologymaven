@@ -25,7 +25,7 @@ use fid_compose::{
 use fid_geo_frame::{FrameId, FrameTree};
 use fid_overlay::cmap::metal;
 use fid_render::scene::idtab::Slot;
-use fid_render::shade::real::{self, Instead, Look as Light};
+use fid_render::shade::real::{self, Instead};
 use fid_shell::{
     Args, AxTree, Catalog, CatalogSet, CatalogUiText, DockArea, DockHost, DockTree, ElementState, ElementTree,
     EntityRef, FixActivation, FixContext, LanguageTag, MessageId, PanelDecl, PanelHost, PanelId, PanelScaleContext,
@@ -110,6 +110,8 @@ struct ViewportChrome {
     /// The realistic look is chosen, why it is not drawn, and whether it waits until the part stands still.
     realistic: bool,
     look: (Option<&'static str>, bool),
+    /// The measuring look is drawn while the part is turned.
+    look_waits: bool,
     /// The viewport is too small for a key.
     key_missing: bool,
     /// How little of the keys is on show, see [`KEY_LEVELS`].
@@ -120,6 +122,13 @@ struct ViewportChrome {
     wait: bool,
     /// The window closes when nothing runs any more.
     closing: bool,
+}
+
+impl ViewportChrome {
+    /// Whether the picture has the realistic look, and not the measuring one in its place.
+    fn is_realistic(&self) -> bool {
+        self.realistic && !self.cpu && self.look.0.is_none() && !self.look_waits
+    }
 }
 
 /// The key of a colour map.
@@ -314,6 +323,8 @@ struct ViewportText {
     metal: MessageId,
     hollows: MessageId,
     look: MessageId,
+    /// Both in a small view.
+    look_short: [MessageId; 2],
     fault: MessageId,
     read_only: MessageId,
     stale: MessageId,
@@ -393,8 +404,6 @@ pub struct Session {
     scene: Arc<Scene>,
     /// The same with metal within its band, while the realistic look is asked for (D-135).
     dressed: Option<Arc<Scene>>,
-    /// The look of the next picture: the measuring one while the part is turned and the other one is slow.
-    look: Light,
     /// When a person or an animation turned the view last.
     turned: Option<Instant>,
     revision: u64,
@@ -751,7 +760,6 @@ impl Session {
             fitted: None,
             scene: Arc::default(),
             dressed: None,
-            look: Light::Measuring,
             turned: None,
             revision: 0,
             content: 0,
@@ -1575,7 +1583,11 @@ impl Session {
     fn dress(&mut self) {
         self.dressed = lock(&self.chrome).realistic.then(|| {
             let mut scene = Scene::clone(&self.scene);
-            let maps = self.frame.iter().flat_map(|f| f.fields.iter()).map(|f| (f.element, f.metal)).collect();
+            // A comparison that is not in the view takes the metal from nothing.
+            let shown =
+                |id: &Uuid| scene.meshes.iter().any(|m| m.entity == *id) || scene.points.iter().any(|(e, _)| e == id);
+            let fields = self.frame.iter().flat_map(|f| f.fields.iter()).filter(|f| shown(&f.element));
+            let maps = fields.map(|f| (f.element, f.metal)).collect();
             metal::dress(&mut scene, &maps);
             Arc::new(scene)
         });
@@ -1591,8 +1603,8 @@ impl Session {
     /// realistic look still has to come when the part stands still.
     pub fn choose_look(&mut self, view: &mut View3d) -> bool {
         let waits = self.dressed.is_some() && !self.stands_still() && view.is_look_slow();
-        self.look = if self.dressed.is_some() && !waits { Light::Realistic } else { Light::Measuring };
-        view.set_look(self.look);
+        view.set_look(self.dressed.clone().filter(|_| !waits));
+        lock(&self.chrome).look_waits = waits;
         waits
     }
 
@@ -2344,10 +2356,9 @@ impl Session {
         self.camera.step(1e6);
     }
 
-    /// The scene and its revision, and the view of it at a size.
+    /// The scene of the measuring look and its revision, and the view of it at a size.
     pub fn scene(&self) -> (&Scene, u64) {
-        let dressed = self.dressed.as_ref().filter(|_| self.look == Light::Realistic);
-        (dressed.unwrap_or(&self.scene), 2 * self.revision + u64::from(dressed.is_some()))
+        (&self.scene, self.revision)
     }
     /// The number of what the scene shows, for [`View3d::can_follow`].
     pub fn content(&self) -> u64 {
@@ -3057,7 +3068,7 @@ impl Session {
             };
             if meta.id.as_str() == VIEWPORT_PANEL_ID {
                 let chrome = lock(&self.chrome);
-                let is_realistic = chrome.realistic && !chrome.cpu && chrome.look.0.is_none();
+                let is_realistic = chrome.is_realistic();
                 for (k, key) in chrome.keys.iter().enumerate() {
                     let id = key_id(k);
                     for (i, r) in key.rows.iter().enumerate() {
@@ -4176,6 +4187,7 @@ fn viewport_panel(chrome: Arc<Mutex<ViewportChrome>>) -> Result<PanelDecl, Deskt
         metal: msg("desktop.key.metal")?,
         hollows: msg("desktop.key.hollows")?,
         look: msg("desktop.key.look")?,
+        look_short: [msg("desktop.key.look_short")?, msg("desktop.key.look_hollows")?],
         fault: msg("desktop.view.fault")?,
         stale: msg("desktop.view.stale")?,
         read_only: msg("desktop.read_only.sign")?,
@@ -4275,7 +4287,8 @@ fn draw_viewport(ui: &mut PanelUi, text: &ViewportText, chrome: &ViewportChrome)
             ui.ax_button_described(name, label.clone(), None, None, None, ink, under, state);
         }
         // Why the measuring look is drawn although the other one was chosen.
-        if let Some(why) = chrome.look.0.filter(|_| chrome.realistic && !chrome.cpu) {
+        let turned = chrome.look_waits.then_some("turned");
+        if let Some(why) = chrome.look.0.or(turned).filter(|_| chrome.realistic && !chrome.cpu) {
             if let Ok(id) = MessageId::parse(&format!("desktop.view.look_{why}")) {
                 ui.text("look", id, UiStyleToken::TextSecondary, raised);
             }
@@ -4339,7 +4352,7 @@ fn draw_viewport(ui: &mut PanelUi, text: &ViewportText, chrome: &ViewportChrome)
         };
         let selected = chrome.selected && k + 1 == chrome.keys.len();
         let beside = [selected.then_some(&text.selected), beside];
-        let realistic = chrome.realistic && !chrome.cpu && chrome.look.0.is_none();
+        let realistic = chrome.is_realistic();
         draw_key(ui, text, key, &key_id(k), chrome.key_level, beside, realistic);
     }
 }
@@ -4424,6 +4437,10 @@ fn draw_key(
                 label = ui.message(&text.metal, &Args::new().with_text("range", label.as_str()));
             }
             line(ui, &format!("{id}_bin_{i}"), label);
+        }
+        if realistic && level >= 3 {
+            let [look, hollows] = &text.look_short;
+            line(ui, &format!("{id}_look"), ui.message(if key.hollows { hollows } else { look }, &Args::new()));
         }
         if realistic && level < 3 {
             line(ui, &format!("{id}_look"), ui.message(&text.look, &Args::new()));
