@@ -1028,13 +1028,30 @@ pub(crate) fn outputs(body: &V) -> Vec<Uuid> {
     rows.iter().filter_map(|o| id(o, "element").ok()).collect()
 }
 
-/// The scans that a scan event worked on: not what it compared them with.
+/// The parameters that name what was measured, or something that was read out of it.
+const MEASURED: [&str; 11] = [
+    "actual",
+    "cloud",
+    "edge_comparison",
+    "element",
+    "extremes",
+    "field",
+    "mesh",
+    "moving",
+    "section",
+    "slice",
+    "source",
+];
+/// The same for parameters that name several.
+const MEASURED_LISTS: [&str; 3] = ["scans", "clouds", "meshes"];
+
+/// The scans and results of scans that a scan event worked on: not what it compared them with.
 pub(crate) fn worked_on(body: &V) -> Vec<Uuid> {
     let Some(params) = member(body, "params").filter(|_| string(body, "domain").ok() == Some(DOMAIN)) else {
         return Vec::new();
     };
-    let one = ["cloud", "element", "actual", "mesh", "moving"].iter().filter_map(|key| id(params, key).ok());
-    let many = ["scans", "clouds", "meshes"].iter().filter_map(|key| match member(params, key) {
+    let one = MEASURED.iter().filter_map(|key| id(params, key).ok());
+    let many = MEASURED_LISTS.iter().filter_map(|key| match member(params, key) {
         Some(V::Arr(scans)) => Some(scans),
         _ => None,
     });
@@ -1052,6 +1069,11 @@ pub(crate) fn with_sources(view: &dyn StateView, mut used: BTreeSet<Uuid>) -> BT
     used
 }
 
+/// Whether a command puts places on a result of a scan.
+fn is_place_on_a_result(command: &str) -> bool {
+    command.split('@').next().is_some_and(|c| c.starts_with("compare.") && c.ends_with("_create_points"))
+}
+
 /// The elements of the tree that the scan `result` was made from, each with the digest that it had then: a point set
 /// has a value in every stage.
 pub(crate) fn measured_from(view: &dyn StateView, result: Uuid) -> Vec<(Uuid, Digest)> {
@@ -1062,7 +1084,14 @@ pub(crate) fn measured_from(view: &dyn StateView, result: Uuid) -> Vec<(Uuid, Di
     let mut open = vec![(result, events.len())];
     while let Some((made, before)) = open.pop() {
         let earlier = events.get(..before).unwrap_or_default();
-        let by = earlier.iter().rposition(|(_, e)| outputs(e.body()).contains(&made));
+        let makes = |(_, e): &(_, Arc<Event>)| outputs(e.body()).contains(&made);
+        // A place on a result, such as a wall thickness, has its value from there, however it was evaluated later. A
+        // place on a nominal was made without a scan, so its latest value says which one it was read from.
+        let first = earlier.iter().position(makes).filter(|at| {
+            let body = earlier.get(*at).map(|(_, e)| e.body());
+            body.is_some_and(|b| string(b, "command").is_ok_and(is_place_on_a_result))
+        });
+        let by = first.or_else(|| earlier.iter().rposition(makes));
         let Some((at, body)) = by.and_then(|at| Some((at, earlier.get(at)?.1.body()))) else { continue };
         for from in worked_on(body) {
             let bound = member(body, "bindings").and_then(|b| member(b, &from.to_string()));
@@ -1345,6 +1374,40 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
 
+    /// A command with a new parameter for an element has to say whether that was measured. Otherwise a report does not
+    /// know what a result came from, and shows it after its scan is gone.
+    #[test]
+    fn it_is_known_of_every_parameter_whether_it_names_what_was_measured() {
+        const COMPARED_WITH_OR_CHOSEN: [&str; 13] = [
+            "actual_selection",
+            "alignment",
+            "boundary_edge",
+            "faces",
+            "fixed",
+            "frame",
+            "nominal",
+            "nominal_selection",
+            "opposite_faces",
+            // The places themselves: `measured_from` follows them to where they were made.
+            "points",
+            "reference",
+            "regions",
+            "selection",
+        ];
+        for spec in fid_scan_cmd::specs().chain(fid_scan_cpt::specs()) {
+            for (key, kind) in spec.fields.iter().filter(|(_, kind)| ["id", "ids"].contains(kind)) {
+                let key = key.trim_end_matches('?');
+                let measured = MEASURED.contains(&key) || MEASURED_LISTS.contains(&key);
+                assert!(
+                    measured != COMPARED_WITH_OR_CHOSEN.contains(&key),
+                    "{}: say in one of the lists whether {key} ({kind}) was measured",
+                    spec.id
+                );
+            }
+            assert_eq!(is_place_on_a_result(spec.id), spec.id.ends_with("_create_points"), "{}", spec.id);
+        }
+    }
+
     #[test]
     fn a_project_of_an_earlier_version_is_not_called_damaged() {
         let result = |more: f64| obj([("outputs", V::Arr(Vec::new())), ("report", obj([("points", V::Num(more))]))]);
@@ -1380,6 +1443,59 @@ mod tests {
         fn setting(&self, _: &fid_bus::handler::SettingKey) -> Option<V> {
             None
         }
+    }
+
+    /// The value of a place is from the scan that it was read from last, or from the result that it was put on, also if one
+    /// command evaluated both.
+    #[test]
+    fn a_place_is_followed_to_the_scan_that_its_value_is_from() {
+        let [nominal, first, second, fine, wall, edge] = [1, 2, 3, 4, 5, 6].map(Uuid::from_u128);
+        let [on_nominal, on_wall, on_edge] = [11, 12, 13].map(Uuid::from_u128);
+        let id = |id: Uuid| text(&id.to_string());
+        let ids = |all: &[Uuid]| V::Arr(all.iter().map(|one| id(*one)).collect());
+        let at = |scan: Uuid| format!("sha256:{:064x}", scan.as_u128());
+        let event = |command: &str, params: &[(&str, V)], bound: &[Uuid], made: &[Uuid]| {
+            let rows = made.iter().map(|one| obj([("element", id(*one))])).collect();
+            let bindings = bound.iter().map(|one| (one.to_string(), text(&at(*one)))).collect();
+            let params = params.iter().map(|(key, is)| ((*key).to_owned(), is.clone())).collect();
+            let body = obj([
+                ("bindings", V::Obj(bindings)),
+                ("command", text(command)),
+                ("domain", text(DOMAIN)),
+                ("params", V::Obj(params)),
+                ("project_outputs", V::Arr(rows)),
+            ]);
+            (fid_canon::Digest([0; 32]), Arc::new(Event::new(EventType::new(OPERATION).unwrap(), body)))
+        };
+        let read = |scan: Uuid, places: &[Uuid]| {
+            let params = [("points", ids(places)), ("actual", id(scan))];
+            event("compare.point_evaluate@1", &params, &[scan], places)
+        };
+        let journal = Journal(vec![
+            event("mesh.refine@1", &[("mesh", id(first))], &[first], &[fine]),
+            event("compare.thickness_wall@1", &[("source", id(fine))], &[], &[wall]),
+            event(
+                "compare.edge_trim@1",
+                &[("actual", id(first)), ("nominal", id(nominal))],
+                &[first, nominal],
+                &[edge],
+            ),
+            event("compare.point_create@1", &[("nominal", id(nominal))], &[nominal], &[on_nominal]),
+            event("compare.thickness_create_points@1", &[("field", id(wall))], &[], &[on_wall]),
+            event("compare.edge_create_points@1", &[("edge_comparison", id(edge))], &[], &[on_edge]),
+            read(first, &[on_nominal]),
+            event("compare.point_evaluate@1", &[("points", ids(&[on_edge]))], &[], &[on_edge]),
+            read(second, &[on_nominal, on_wall]),
+        ]);
+        let from = |one: Uuid| measured_from(&journal, one);
+        let of = |scan: Uuid| vec![(scan, Digest::parse(&at(scan)).unwrap())];
+        assert_eq!(from(on_nominal), of(second));
+        assert_eq!(from(on_wall), of(first));
+        assert_eq!(from(on_edge), of(first));
+        // What a report with these places used is not named as unused.
+        let used = with_sources(&journal, BTreeSet::from([on_wall, on_edge]));
+        assert!([wall, fine, edge, first].iter().all(|one| used.contains(one)), "{used:?}");
+        assert_eq!(points::nominals(&journal, &used), BTreeSet::from([nominal]));
     }
 
     /// A comparison that is left out takes along what it said of the points that it did not judge, also what an

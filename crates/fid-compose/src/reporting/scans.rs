@@ -399,10 +399,17 @@ fn unused(names: &Names<'_>, id: &Uuid, element: &Element) -> Result<Option<Left
     Ok(Some(left))
 }
 
-/// The label of the removed stage in which the scan of the comparison `id` was measured, if it is in no other one.
-fn removed(view: &dyn StateView, tree: &Tree, id: &Uuid) -> Option<Option<String>> {
+/// In which stages the scans of the result `id` were measured.
+enum MeasuredIn {
+    Live(BTreeSet<Uuid>),
+    /// One of them is in no stage any more but this removed one, by its label.
+    Removed(Option<String>),
+}
+
+fn measured_in(view: &dyn StateView, tree: &Tree, id: &Uuid) -> MeasuredIn {
     let live = tree.live_stages();
-    crate::scan::measured_from(view, *id).into_iter().find_map(|(scan, digest)| {
+    let mut found = BTreeSet::new();
+    let removed = crate::scan::measured_from(view, *id).into_iter().find_map(|(scan, digest)| {
         let of: Vec<Uuid> = tree
             .element(&scan)?
             .slots()
@@ -410,9 +417,20 @@ fn removed(view: &dyn StateView, tree: &Tree, id: &Uuid) -> Option<Option<String
             .filter(|(_, slot)| slot.digest == Some(digest))
             .map(|(stage, _)| *stage)
             .collect();
-        let gone = of.first().filter(|_| !of.iter().any(|stage| live.contains(stage)))?;
+        let is_live = |stage: &&Uuid| live.contains(*stage);
+        found.extend(of.iter().filter(is_live));
+        let gone = of.first().filter(|_| !of.iter().any(|stage| is_live(&stage)))?;
         Some(super::data::label(tree, gone))
-    })
+    });
+    removed.map_or(MeasuredIn::Live(found), MeasuredIn::Removed)
+}
+
+/// The label of the removed stage in which the scan of the comparison `id` was measured, if it is in no other one.
+fn removed(view: &dyn StateView, tree: &Tree, id: &Uuid) -> Option<Option<String>> {
+    match measured_in(view, tree, id) {
+        MeasuredIn::Live(_) => None,
+        MeasuredIn::Removed(label) => Some(label),
+    }
 }
 
 /// What the project knows about the alignment of a comparison.
@@ -582,12 +600,21 @@ pub(super) fn read(
         let open = Open::of(&field.provenance().alignment_id, applied.behind.as_ref());
         out.open.extend(open.into_iter().map(|open| (open, out.all.len())));
     }
-    // The table of the places has no column for the stage either.
     let places = points.ids();
-    for id in &places {
-        if let Some(stage) = removed(view, tree, id).filter(|_| only.is_none()) {
-            out.left_out.extend(points.leave_out(id, stage));
+    // A run has one stage.
+    if only.is_none() {
+        let mut stages = BTreeMap::new();
+        for id in &places {
+            match measured_in(view, tree, id) {
+                MeasuredIn::Removed(stage) => out.left_out.extend(points.leave_out(id, stage)),
+                MeasuredIn::Live(of) => {
+                    let labels = of.iter().filter_map(|stage| super::data::label(tree, stage));
+                    stages.insert(*id, labels.collect::<Vec<_>>().join(", "));
+                }
+            }
         }
+        // A project with one stage has nothing to tell apart.
+        points.stages = (tree.live_stages().len() > 1).then_some(stages);
     }
     let [shown, omitted_now] = &mut out.results;
     omitted_now.extend(points.omit(omitted));
@@ -595,8 +622,10 @@ pub(super) fn read(
     let references: BTreeSet<_> = fields().map(|(.., field)| field.provenance().nominal_digest).collect();
     let used = elements.iter().filter(|(_, element)| references.contains(&element.digest())).map(|(id, _)| *id);
     // What a scan was made from is behind the comparison too.
-    let used = used.chain(fields().map(|(_, actual, _)| *actual)).chain(crate::scan::points::nominals(view, &places));
-    let used = crate::scan::with_sources(view, used.chain(places).collect());
+    let used = used.chain(fields().map(|(_, actual, _)| *actual)).chain(places);
+    let mut used = crate::scan::with_sources(view, used.collect());
+    used.extend(crate::scan::points::nominals(view, &used));
+    let used = crate::scan::with_sources(view, used);
     let mut not_shown = vec![];
     for (id, element) in elements {
         if matches!(element, Element::Field { .. } | Element::Alignment { .. }) {

@@ -79,7 +79,8 @@ fn wrong(why: impl Into<String>) -> Error {
 fn hash(v: &CValue) -> Result<Digest> {
     Ok(Digest::from_bytes(digest_bytes(&to_canonical_bytes(v).map_err(|_| bad())?).0))
 }
-fn specs() -> impl Iterator<Item = &'static Spec> {
+/// Every command, with the kinds of its parameters.
+pub fn specs() -> impl Iterator<Item = &'static Spec> {
     cloud::SPECS
         .iter()
         .chain([&poly::SPEC])
