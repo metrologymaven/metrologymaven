@@ -58,7 +58,7 @@ Turns a `DataSetDef` into a `DataSet`: per characteristic, the ordered list of u
 - **REQ-RPT.STATS.DSET.MAT-012** The answers of `stats.compute_dataset@1`, `stats.compute_capability@1` and `stats.build_control_chart@1`, and the chart and capability tiles of a dashboard, shall give the number of such rows beside the readings (`rows_left_out`).
 - **REQ-RPT.STATS.DSET.MAT-013** A stated value whose unit is a word that is no known unit shall be excluded like one without a unit.
 - **REQ-RPT.STATS.DSET.MAT-014** If a data set comes from a saved catalog query and subgroups or moving ranges are asked for, in a chart, limits, a capability or a dashboard tile, then the system shall refuse with `stats.catalog_subgroups` and name the project as the source that works, because a catalog does not know every row that an import left out; the answers over such a data set shall give no number of rows or files left out.
-- **REQ-RPT.STATS.DSET.MAT-015** The answers of REQ-012 shall give the number of files that were left out at the imports into the selected runs and stages and of which none with the same place has been imported since (`files_left_out`), also where the file is no longer in its folder.
+- **REQ-RPT.STATS.DSET.MAT-015** The answers of REQ-012 shall give the number of files that were left out at the imports into the selected runs and stages and of which none with the same place has been imported since (`files_left_out`), also where the file is no longer in its folder, and of the files that were not imported because an earlier content under the same place was, until that content is.
 
 ## Acceptance criteria
 
