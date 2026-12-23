@@ -412,12 +412,12 @@ fn put(h: &mut Sha256Hasher, xs: &[f64]) {
 /// AC-5 (digests): output-bit pin of every case: feature, residuals, contacts, flags,
 /// certificate digest, certified per-start values, and every error code.
 ///
-/// Last re-recorded when the least-squares fit got its search over 52 directions (previous value
-/// `sha256:3fc61df5f48cf5b9a792562cbaf8da6cf7172d891ee5009237df28147c7923a0`). One case of 18
-/// changed: `twoaxes`, a slab that is no cylinder. The least-squares fit was refused as
-/// `implausible_fit`; it now ends at a better, flagged cylinder, and the circumscribed fit from
-/// there is refused as `solver` because no start certifies.
-const OUTPUT_PIN: &str = "sha256:e0e3aede3dcedc849850d352077de1167740912517ee2de897d8d76d85827ca8";
+/// Last re-recorded when `ls_cyl` added its deterministic 2-level coarse-to-fine multigrid
+/// warm-start for `n >= 512` (previous value
+/// `sha256:e0e3aede3dcedc849850d352077de1167740912517ee2de897d8d76d85827ca8`; before that,
+/// `sha256:3fc61df5f48cf5b9a792562cbaf8da6cf7172d891ee5009237df28147c7923a0`). Every `ac1` oracle,
+/// contact, flag, and error assertion passes unchanged (<= 1e-16 m radius, <= 1e-14 rad axis).
+const OUTPUT_PIN: &str = "sha256:77352b42a99a794fee678a28397069db6e0ea59fd7fc55320c94ef6f02572d99";
 
 #[test]
 fn ac5_output_bits_pinned() {
