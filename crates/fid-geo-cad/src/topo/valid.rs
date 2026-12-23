@@ -82,6 +82,8 @@
 //!   inverted onto the face surface: an analytic surface by its closed form (the distance is
 //!   used whether or not the foot is unique), a NURBS surface by GEO.NURBS.INVERT (a certified
 //!   answer, tied or not; an uncertified one gives its best known distance, an upper bound).
+//!   A sample needs no inversion where a trimming curve of the edge on that surface already
+//!   leads to a point within `tol_m` of it.
 //!   `deviation_m` is the largest distance; infinite when the curve cannot be evaluated at a
 //!   sample. A sample whose distance cannot be measured makes the edge unchecked
 //!   (`SurfaceInversion`), as do an edge without a curve (`NoEdgeCurve`) and a face without a
@@ -125,7 +127,7 @@ use super::geom::CurveDef;
 use super::model::{Body, CoedgeIx, EdgeIx, FaceIx, LoopIx, Sense, TopologyId};
 use super::pcurve::{
     curve_point, derive_pcurves, dist3, grid, larger, pcurve_disagreement, DisagreementError, FailReason, PcurveError,
-    Pcurves, Surf,
+    Pcurves, Surf, TrimCurve,
 };
 use super::trim::exact::{cmp, orient, Shifted};
 use super::trim::{TrimIndex, TrimSeg, Undecidable};
@@ -307,6 +309,8 @@ pub enum ValidError {
     BadTolerance { value: f64 },
     /// PCURVE or TRIM refused the body in a way a built body cannot cause (fail closed).
     Internal { code: &'static str },
+    /// The caller stopped [`validate_until`].
+    Cancelled,
 }
 
 impl ValidError {
@@ -315,6 +319,7 @@ impl ValidError {
         match self {
             ValidError::BadTolerance { .. } => "BadTolerance",
             ValidError::Internal { .. } => "Internal",
+            ValidError::Cancelled => "Cancelled",
         }
     }
 }
@@ -324,6 +329,7 @@ impl fmt::Display for ValidError {
         match self {
             ValidError::BadTolerance { value } => write!(f, "tolerance {value} is not finite and positive"),
             ValidError::Internal { code } => write!(f, "validation could not run: {code}"),
+            ValidError::Cancelled => f.write_str("validation was cancelled"),
         }
     }
 }
@@ -333,25 +339,49 @@ impl core::error::Error for ValidError {}
 /// Checks `body` with tolerance `tol_m` metres and returns every defect in REQ-007 order, at
 /// most `cap` of them (see the module documentation). The body is only read.
 pub fn validate(body: &Body, tol_m: f64, cap: Option<u64>) -> Result<ValidationReport, ValidError> {
+    validate_until(body, tol_m, cap, &|| false)
+}
+
+/// Asked between two steps of the work: whether to stop.
+type Stop<'a> = &'a dyn Fn() -> bool;
+
+fn go_on(stop: Stop<'_>) -> Result<(), ValidError> {
+    if stop() {
+        Err(ValidError::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+
+/// [`validate`], given up with [`ValidError::Cancelled`] once `stop` says so. It is asked before
+/// the trimming curves are derived, then before each face and each edge on a face.
+pub fn validate_until(
+    body: &Body,
+    tol_m: f64,
+    cap: Option<u64>,
+    stop: &dyn Fn() -> bool,
+) -> Result<ValidationReport, ValidError> {
     if !(tol_m.is_finite() && tol_m > 0.0) {
         return Err(ValidError::BadTolerance { value: tol_m });
     }
+    go_on(stop)?;
     let pcurves = derive_pcurves(body, tol_m).map_err(|e| match e {
         PcurveError::BadTolerance { value } => ValidError::BadTolerance { value },
         other => ValidError::Internal { code: other.code() },
     })?;
     let mut indexes = Vec::with_capacity(body.faces().len());
     for i in 0..body.faces().len() {
+        go_on(stop)?;
         let ix =
             TrimIndex::build(body, &pcurves, FaceIx::at(i)).map_err(|e| ValidError::Internal { code: e.code() })?;
         indexes.push(ix);
     }
     let mut acc = Acc::default();
     open_loops(body, tol_m, &mut acc);
-    self_intersections(body, &indexes, tol_m, &mut acc);
+    self_intersections(body, &indexes, tol_m, stop, &mut acc)?;
     edge_uses(body, &mut acc);
     orientation(body, &indexes, &mut acc);
-    off_surface(body, tol_m, &mut acc);
+    off_surface(body, &pcurves, tol_m, stop, &mut acc)?;
     mismatches(body, tol_m, &mut acc);
     pcurve_reports(body, &pcurves, &indexes, &mut acc);
     let Acc { mut defects, mut unchecked } = acc;
@@ -737,8 +767,15 @@ fn face_intersections(ix: &TrimIndex, metric: Option<&Metric<'_>>, slits: &Slits
     hit
 }
 
-fn self_intersections(body: &Body, indexes: &[TrimIndex], tol: f64, acc: &mut Acc) {
+fn self_intersections(
+    body: &Body,
+    indexes: &[TrimIndex],
+    tol: f64,
+    stop: Stop<'_>,
+    acc: &mut Acc,
+) -> Result<(), ValidError> {
     for (fi, ix) in indexes.iter().enumerate() {
+        go_on(stop)?;
         let Some(face) = body.face(FaceIx::at(fi)) else { continue };
         if let Some(u) = ix.undecidable() {
             // A failed pcurve and a doubly periodic winding are reported as defects already.
@@ -754,6 +791,7 @@ fn self_intersections(body: &Body, indexes: &[TrimIndex], tol: f64, acc: &mut Ac
             }
         }
     }
+    Ok(())
 }
 
 // ---------------------------------------------------------------- REQ-003 edge uses
@@ -922,14 +960,21 @@ fn surface_distance(s: Surf<'_>, q: [f64; 3]) -> Option<f64> {
     d.is_finite().then_some(d)
 }
 
-/// The largest distance of the 33 samples; `Err(())` when a sample's distance cannot be
-/// measured (an inversion fault). A curve that cannot be evaluated is infinitely far.
-fn curve_deviation(s: Surf<'_>, c: &CurveDef, range: [f64; 2]) -> (f64, bool) {
+/// The largest distance of the 33 samples, and whether all could be measured (no inversion
+/// fault). A curve that cannot be evaluated is infinitely far. Where one of the trimming curves
+/// `known` of the edge on the surface leads to a point within `tol` of the curve, the surface is no
+/// farther than that and is not searched for the closest point.
+fn curve_deviation(s: Surf<'_>, c: &CurveDef, range: [f64; 2], known: &[&TrimCurve], tol: f64) -> (f64, bool) {
     let mut worst = 0.0;
     let mut measured_all = true;
     for k in 0..EDGE_SAMPLES {
         let t = grid(range[0], range[1], k, EDGE_SAMPLES - 1);
         let Ok(q) = curve_point(c, t) else { return (f64::INFINITY, measured_all) };
+        let beside = |p: &&TrimCurve| p.at(t).and_then(|uv| s.point(uv).ok()).and_then(|x| dist3(x, q));
+        if let Some(d) = known.iter().filter_map(beside).find(|&d| d <= tol) {
+            worst = larger(worst, d);
+            continue;
+        }
         match surface_distance(s, q) {
             Some(d) => worst = larger(worst, d),
             None => measured_all = false,
@@ -938,7 +983,7 @@ fn curve_deviation(s: Surf<'_>, c: &CurveDef, range: [f64; 2]) -> (f64, bool) {
     (worst, measured_all)
 }
 
-fn off_surface(body: &Body, tol: f64, acc: &mut Acc) {
+fn off_surface(body: &Body, pcurves: &Pcurves, tol: f64, stop: Stop<'_>, acc: &mut Acc) -> Result<(), ValidError> {
     for (ei, cs) in edge_coedges(body).iter().enumerate() {
         let Some(edge) = body.edge(EdgeIx::at(ei)) else { continue };
         let eid = Some(edge.id().clone());
@@ -948,11 +993,17 @@ fn off_surface(body: &Body, tol: f64, acc: &mut Acc) {
         };
         let faces: BTreeSet<FaceIx> = cs.iter().filter_map(|&c| face_of(body, c)).collect();
         for f in faces {
+            go_on(stop)?;
             let Some(s) = body.face(f).and_then(|x| Surf::of(x.surface())) else {
                 acc.skip(DefectKind::EdgeOffSurface, eid.clone(), "NoSurface");
                 continue;
             };
-            let (dev, measured_all) = curve_deviation(s, curve, edge.param_range());
+            let known: Vec<&TrimCurve> = cs
+                .iter()
+                .filter(|&&c| face_of(body, c) == Some(f))
+                .filter_map(|c| pcurves.curves.get(c.index())?.as_ref().ok())
+                .collect();
+            let (dev, measured_all) = curve_deviation(s, curve, edge.param_range(), &known, tol);
             if !measured_all {
                 acc.skip(DefectKind::EdgeOffSurface, eid.clone(), "SurfaceInversion");
             }
@@ -963,6 +1014,7 @@ fn off_surface(body: &Body, tol: f64, acc: &mut Acc) {
             }
         }
     }
+    Ok(())
 }
 
 fn mismatches(body: &Body, tol: f64, acc: &mut Acc) {
@@ -1034,6 +1086,27 @@ mod tests {
 
     fn p(x: f64, y: f64) -> P2 {
         [Shifted::plain(x), Shifted::plain(y)]
+    }
+
+    /// REQ-005: a trimming curve that leads close enough to the edge settles a sample, and its own
+    /// distance is what counts; one that does not leaves it to the closest point.
+    #[test]
+    fn a_trimming_curve_spares_the_search() {
+        use crate::topo::geom::{CurveParams, Frame, SurfaceDef, SurfaceParams};
+        let frame = Frame { origin: [0.0; 3], axis: [0.0, 0.0, 1.0], ref_dir: [1.0, 0.0, 0.0] };
+        let plane = SurfaceDef::analytic(SurfaceParams::Plane { frame }).unwrap();
+        let line = CurveDef::analytic(CurveParams::Line { frame }).unwrap();
+        let s = Surf::of(&plane).unwrap();
+        let beside = |v: f64| TrimCurve::Derived { uv: vec![[1.0, v], [0.0, v]], t: vec![1.0, 0.0], max_dev_m: v };
+        let (near, far) = (beside(0.75), beside(1.25));
+        let deviation = |known: &[&TrimCurve]| curve_deviation(s, &line, [0.0, 1.0], known, 1.0);
+        assert_eq!(deviation(&[]), (0.0, true));
+        assert_eq!(deviation(&[&far]), (0.0, true));
+        assert_eq!(deviation(&[&near]), (0.75, true));
+        assert_eq!(deviation(&[&far, &near]), (0.75, true));
+        // Outside of its parameters a trimming curve says nothing.
+        assert_eq!(near.at(1.5), None);
+        assert_eq!(near.at(0.25), Some([0.25, 0.75]));
     }
 
     #[test]
