@@ -364,6 +364,17 @@ fn first_facts(all: &[Imported], files: &[SourceFile]) -> Vec<String> {
         ["has limits that cannot be read", "have limits that cannot be read"],
         &bad,
     );
+    let unchecked: Vec<&Imported> = all.iter().filter(|i| i.unit_unchecked.is_some()).collect();
+    if !unchecked.is_empty() {
+        let units = unchecked.iter().map(|i| (Some(i.name.as_str()), i.unit_unchecked.clone()));
+        let names = names(units, unchecked.len());
+        let was = if unchecked.len() == 1 { "was" } else { "were" };
+        lines.push(format!(
+            "{} {was} imported by an earlier version that did not compare the unit with the headings of the file: {names}. \
+             Import the file again to be certain.",
+            count(unchecked.len(), "value")
+        ));
+    }
     if all.is_empty() && !files.is_empty() {
         lines.push("No value was imported.".to_owned());
     }
@@ -716,6 +727,7 @@ mod tests {
             measured: None,
             file: 0,
             shown: true,
+            unit_unchecked: None,
         }
     }
 
@@ -800,6 +812,15 @@ mod tests {
         };
         let none = first_facts(&[], &[file()]);
         assert_eq!((none.len(), none[0].as_str()), (2, "No value was imported."));
+        let old = Imported { unit_unchecked: Some("dm".to_owned()), ..value("Bore", Place::Inside, None) };
+        assert_eq!(
+            first_facts(&[old, value("Pin", Place::Inside, None)], &[]),
+            [
+                "1 value was imported by an earlier version that did not compare the unit with the headings of the file: \
+                 Bore (dm). Import the file again to be certain.",
+                "All 2 values are inside their limits.",
+            ]
+        );
         let hidden = Imported { shown: false, ..value("Hardness", Place::Inside, None) };
         assert_eq!(
             first_facts(&[hidden], &[file()]),

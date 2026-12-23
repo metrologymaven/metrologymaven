@@ -14,7 +14,10 @@ use crate::interop::{bad, fields, get, payload, text, Fields};
 use fid_bus::error::BusError;
 use fid_bus::handler::StateView;
 use fid_canon::CValue::{self, Null, Str};
-use fid_io_res::csv::units::is_known_unit;
+use fid_io_reg::env::import::ImportEvent;
+use fid_io_res::csv::r#in::COMMAND as RESULTS_CSV;
+use fid_io_res::csv::units::{is_known_unit, metres};
+use fid_io_res::exchange::UNITS_COMPARED_SINCE;
 use fid_io_res::trans::model::{decimal_places, transcribe, SourceInfo};
 use fid_num::kdec::Decimal;
 use fid_project::{uuid_v5, IdService, ReplaySource, Tree, Uuid};
@@ -75,6 +78,9 @@ pub(super) struct Imported {
     pub file: usize,
     /// Whether the table of results has the value too.
     pub shown: bool,
+    /// The unit, if an earlier version imported the value without comparing it with the headings of the file, and it is
+    /// not the usual one. The file has to say whether the limits are in it.
+    pub unit_unchecked: Option<String>,
 }
 
 /// A row of a source file that the import left out.
@@ -280,6 +286,26 @@ fn difference(a: &str, b: &str) -> Option<String> {
     Some(if places == 0 { format!("{sign}{before}") } else { format!("{sign}{before}.{after}") })
 }
 
+fn compares_units(reader_version: Option<&CValue>) -> bool {
+    matches!(reader_version, Some(Str(v)) if v.parse::<u32>().is_ok_and(|v| v >= UNITS_COMPARED_SINCE))
+}
+
+/// The elements that a table brought before the import compared the unit of a value with the headings.
+fn imported_before_units(view: &dyn StateView) -> Result<BTreeSet<Uuid>, BusError> {
+    let mut out = BTreeSet::new();
+    for (_, event) in view.project_events() {
+        if event.type_id().as_str() != RESULTS_CSV {
+            continue;
+        }
+        let CValue::Obj(body) = event.body() else { return Err(bad("an import without a record")) };
+        let event = ImportEvent::from_value(get(body, "record")?).map_err(|e| bad(e.to_string()))?;
+        if !compares_units(fields(&event.provenance)?.get("reader_version")) {
+            out.extend(event.entities);
+        }
+    }
+    Ok(out)
+}
+
 /// Whether the lower limit is above the upper one.
 fn contradict(reported: &Fields) -> bool {
     let limit = |key| optional(reported, key).and_then(decimal);
@@ -366,6 +392,7 @@ fn imported(result: &Fields, file: usize, name: &str, stage: Uuid) -> Result<Imp
         },
         file,
         shown: false,
+        unit_unchecked: None,
     })
 }
 
@@ -491,6 +518,8 @@ impl Data {
             }
         }
         let mut found = Vec::new();
+        let old = imported_before_units(view)?;
+        let mut lengths = Vec::new();
         let mut taken: BTreeSet<(Uuid, Requirement)> = BTreeSet::new();
         for id in tree.tree_order() {
             let Some(element) = tree.element(id).filter(|e| e.type_id() == "results.transcribed_result") else {
@@ -517,7 +546,26 @@ impl Data {
                     }
                     found.push((one, record, self.imported.len()));
                 }
-                self.imported.push(imported(result, file, &name, *stage)?);
+                let one = imported(result, file, &name, *stage)?;
+                let unit = optional(fields(get(result, "value")?)?, "unit");
+                if let Some((unit, size)) = unit.and_then(|u| Some((u, metres(u)?))) {
+                    let doubtful = old.contains(id) && !one.limits.is_empty();
+                    lengths.push((self.imported.len(), file, unit.to_owned(), size.to_bits(), doubtful));
+                }
+                self.imported.push(one);
+            }
+        }
+        let usual = |of: &dyn Fn(usize) -> bool| {
+            let mut counts: BTreeMap<u64, usize> = BTreeMap::new();
+            lengths.iter().filter(|(_, file, ..)| of(*file)).for_each(|l| *counts.entry(l.3).or_default() += 1);
+            counts.into_iter().max_by_key(|(_, n)| *n).map(|(size, _)| size)
+        };
+        let of_project = usual(&|_| true);
+        let of_files: Vec<Option<u64>> = (0..self.files.len()).map(|i| usual(&|file| file == i)).collect();
+        for (i, file, unit, size, _) in lengths.iter().filter(|l| l.4) {
+            let is_usual = of_project == Some(*size) && of_files.get(*file) == Some(&Some(*size));
+            if let Some(one) = self.imported.get_mut(*i).filter(|_| !is_usual) {
+                one.unit_unchecked = Some(unit.clone());
             }
         }
         // All values of a row get the same decimals. Where that is more digits than a binary number gives
@@ -642,6 +690,13 @@ impl JournalReads for Data {
 #[cfg(test)]
 mod tests {
     use fid_canon::CValue;
+
+    #[test]
+    fn an_import_knows_whether_it_compared_units() {
+        let version = |v: &str| super::compares_units(Some(&CValue::Str(v.to_owned())));
+        assert_eq!(["1", "2", "3", "4", "10", "x", ""].map(version), [false, false, false, true, true, false, false]);
+        assert!(!super::compares_units(None));
+    }
 
     /// A project of an earlier version has the side of such a value stored.
     #[test]

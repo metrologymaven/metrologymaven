@@ -790,6 +790,14 @@ fn cut_text(text: &str) -> String {
     text.trim().chars().take(30).collect()
 }
 
+/// How many metres a unit of length has. `None` for any other one.
+pub fn metres(text: &str) -> Option<f64> {
+    match read(text)? {
+        Unit::Size(size) if size.of == LENGTH && size.turns == 0 => Some(size.scale),
+        _ => None,
+    }
+}
+
 /// Whether two texts are one unit.
 fn same(a: &str, b: &str) -> bool {
     matches!((read(a), read(b)), (Some(a), Some(b)) if one(&a, &b))

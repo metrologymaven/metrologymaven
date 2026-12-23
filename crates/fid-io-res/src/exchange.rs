@@ -112,6 +112,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub const READING: &str = "reading";
 pub const LINE: usize = 65536;
 pub const MAX_INPUT: usize = 64 << 20;
+/// Before this version of the reader a value in dm was compared with limits below `Upper limit [mm]`.
+pub const UNITS_COMPARED_SINCE: u32 = 4;
 pub type Warning = (&'static str, String);
 /// Where a file states its units, as far as the import can see.
 pub(crate) enum UnitPlace {
@@ -411,8 +413,9 @@ pub fn import_command<'a>(input: Input<'a>, table: Table<'a>) -> Result<import::
     };
     let info = ReaderInfo {
         id: ReaderId::new(format).map_err(|_| "invalid_reader")?,
-        // 2 keeps the nominal and the time of measurement, 3 says what became of rows without a unit.
-        version: VersionToken::new("3").map_err(|_| "invalid_reader")?,
+        // 2 keeps the nominal and the time of measurement, 3 says what became of rows without a unit, and
+        // [`UNITS_COMPARED_SINCE`] holds the unit of a row against the headings of its numbers.
+        version: VersionToken::new("4").map_err(|_| "invalid_reader")?,
     };
     import::ImportCommand::new(
         Reader { format: FormatId::new(format).map_err(|_| "invalid_reader")?, info, input, table },
