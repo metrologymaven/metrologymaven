@@ -330,7 +330,7 @@ fn ac22_from_an_empty_project_to_colours_and_back_again() {
     let person = &mut stage.person;
     person.take_window();
     person.see("start again", light);
-    person.click(500, 360);
+    person.click(500, 387);
     person.see("opened again", |s| shows_colours(s) && shows_key(s));
     person.click(690, 102);
     let again = person.see("whole part again", |s| shows_colours(s) && shows_key(s));

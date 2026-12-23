@@ -177,6 +177,13 @@ fn is_held(frame: &DisplayFrame, fit: &Fit) -> bool {
 /// do anything about it, so only the details tell it.
 pub(crate) const ABOVE_BEST: &str = "converged_above_best";
 
+/// How many triangles or points a body of the picture has.
+pub(crate) fn samples(frame: &DisplayFrame, id: &str) -> Option<usize> {
+    let is = |of: &Uuid| of.to_string() == id;
+    let mesh = frame.scene.meshes.iter().find(|m| is(&m.entity)).map(|m| m.triangles.len());
+    mesh.or_else(|| frame.scene.points.iter().find(|(of, _)| is(of)).map(|(_, all)| all.len()))
+}
+
 /// How far across a body of the picture is, in metres.
 pub(crate) fn across(frame: &DisplayFrame, id: &Uuid) -> Option<f64> {
     let mesh = frame.scene.meshes.iter().find(|m| m.entity == *id);

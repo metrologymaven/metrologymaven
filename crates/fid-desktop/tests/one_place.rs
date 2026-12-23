@@ -1007,3 +1007,69 @@ fn the_realistic_look_is_a_choice_and_changes_the_picture_only() {
     };
     assert!(view_of(&again) == view_of(&measuring));
 }
+
+/// Undo and redo say which step they took back or did again, with the other one as a button.
+#[test]
+fn undo_says_what_it_took_back() {
+    let (_project, mut session, [block, a, _, _]) = opened("one-place-undone", ["block", "a", "b", "c"], blocks);
+    let session = &mut session;
+    fit(session, &a, &block);
+    session.activate("viz.viewport/undo");
+    assert_eq!(said(session, "one-place-undone", "Undone: Fit a scan to its target").len(), 1);
+    click(session, &mut View3d::cpu(), [1280, 800], "viz.notice/next");
+    assert_eq!(said(session, "one-place-redone", "Done again: Fit a scan to its target").len(), 1);
+    click(session, &mut View3d::cpu(), [1280, 800], "viz.notice/next");
+    assert_eq!(said(session, "one-place-undone", "Undone: Fit a scan to its target").len(), 1);
+}
+
+/// Two parts have two colours, a step that is not needed says so, and an empty table is not there.
+#[test]
+fn parts_are_told_apart_and_nothing_empty_is_offered() {
+    let (_project, mut session, [block, a, b, _]) = opened("one-place-apart", ["block", "a", "b", "c"], blocks);
+    session.key(Key::Escape, Default::default());
+    let colours = |session: &Session| -> Vec<[u32; 3]> {
+        let of = |id: &String| {
+            let scene = session.scene().0;
+            let mesh = scene.meshes.iter().find(|m| m.entity.to_string() == *id).unwrap();
+            mesh.triangles[0].colour.map(f32::to_bits)
+        };
+        [&block, &a, &b].map(of).to_vec()
+    };
+    let three = colours(&session);
+    assert!(three[0] != three[1] && three[1] != three[2] && three[0] != three[2], "{three:?}");
+    session.activate("viz.rail/surface/start");
+    assert_eq!(session.dialog(), None);
+    assert_eq!(said(&mut session, "one-place-apart", "Nothing to do here: this step makes a surface").len(), 1);
+    assert!(said(&mut session, "one-place-apart", "Characteristics").is_empty());
+}
+
+/// A scan that is much coarser than its target is asked about before the fit, and not after it.
+#[test]
+fn a_scan_and_a_target_that_seem_exchanged_are_asked_about() {
+    let make = |folder: &Path| {
+        block(&folder.join("fine.3mf"), Some(0.2));
+        coarse(&folder.join("coarse.3mf"));
+    };
+    let (_project, mut session, [fine, coarse]) = opened("one-place-exchanged", ["fine", "coarse"], make);
+    let mut ask = |scan: &String, target: &String| {
+        let args = [("measured".to_string(), s(scan)), ("reference".to_string(), s(target))];
+        session.open_form(&CommandId::parse(FIT).unwrap(), &BTreeMap::from(args));
+        said(&mut session, "one-place-exchanged", "Are the two the right way round?").len()
+    };
+    assert_eq!((ask(&coarse, &fine) > 0, ask(&fine, &coarse)), (true, 0));
+}
+
+/// Entries that belong together stand below their common name, each as wide as something can be typed into it.
+#[test]
+fn nested_entries_have_names_and_room() {
+    let project = Project::new("one-place-nested");
+    let mut session = project.open(fid_store::OpenMode::Write);
+    session.open_form(&CommandId::parse("report.add_char_balloon@1").unwrap(), &BTreeMap::new());
+    let shown = still(&mut session, &mut View3d::cpu(), [1280, 900]);
+    keep("one-place-nested", &shown);
+    let ax = session.ax_tree(&shown.frame).unwrap();
+    let fields = ax.iter().filter(|n| matches!(n.role, fid_shell::AxRole::TextField | fid_shell::AxRole::ComboBox));
+    let seen: Vec<_> = fields.filter_map(|n| shown.frame.bounds.get(n.id.as_str())).collect();
+    let in_form: Vec<_> = seen.iter().filter(|r| r.x > 330. && r.y > 100.).collect();
+    assert!(in_form.len() > 5 && in_form.iter().all(|r| r.w > 300.), "{in_form:?}");
+}

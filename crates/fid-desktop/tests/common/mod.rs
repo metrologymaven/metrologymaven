@@ -231,6 +231,22 @@ pub fn partial(file: &Path, keep: impl Fn(usize, bool, [f64; 3]) -> bool, place:
 pub fn in_unit(file: &Path, unit: &str) {
     written(file, unit, |_, _, _| true, |p| p);
 }
+const HEAD_MM: &str = r#"<?xml version="1.0"?><model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources><object id="1" type="model"><mesh><vertices>"#;
+
+/// The block in the few triangles that a CAD program gives it: two for each side.
+pub fn coarse(file: &Path) {
+    let mut model = String::from(HEAD_MM);
+    for i in 0..8 {
+        let [x, y, z] = [(i & 1) * 60, (i >> 1 & 1) * 40, (i >> 2) * 20];
+        model += &format!(r#"<vertex x="{x}" y="{y}" z="{z}"/>"#);
+    }
+    model += "</vertices><triangles>";
+    let sides = [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]];
+    for [a, b, c, d] in sides {
+        model += &format!(r#"<triangle v1="{a}" v2="{b}" v3="{c}"/><triangle v1="{a}" v2="{c}" v3="{d}"/>"#);
+    }
+    pack(file, model);
+}
 fn written(
     file: &Path,
     unit: &str,
@@ -267,9 +283,7 @@ fn written(
             faces.extend(two);
         }
     }
-    let mut model = format!(
-        r#"<?xml version="1.0"?><model unit="{unit}" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources><object id="1" type="model"><mesh><vertices>"#,
-    );
+    let mut model = HEAD_MM.replace("millimeter", unit);
     for [x, y, z] in points.iter().map(|p| place(p.map(f64::from))) {
         model += &format!(r#"<vertex x="{x:.6}" y="{y:.6}" z="{z:.6}"/>"#);
     }
@@ -277,6 +291,9 @@ fn written(
     for [a, b, c] in faces {
         model += &format!(r#"<triangle v1="{a}" v2="{b}" v3="{c}"/>"#);
     }
+    pack(file, model);
+}
+fn pack(file: &Path, mut model: String) {
     model += r#"</triangles></mesh></object></resources><build><item objectid="1"/></build></model>"#;
     let opc = "http://schemas.openxmlformats.org/package/2006";
     let types = format!(

@@ -394,6 +394,8 @@ fn a_clip_and_an_opacity_change_the_picture_and_undo_restores_it() {
         assert!(near * 100 >= a.len() / 4 * 98, "{near} of {}", a.len() / 4);
     }
     session.submit("journal.undo@1", obj(&[])).unwrap();
+    // The message about the undo lies over the picture until a key ends it.
+    session.key(Key::Escape, Mods::default());
     // The details below the tree and the bar at the bottom show the journal head, which has moved.
     let undone = shot(&mut session, "clip-undone");
     let left = still(&mut session, &mut View3d::cpu(), [1280, 800]).frame.viewports[0].rect.x as usize;
@@ -509,8 +511,8 @@ fn derived_elements_have_names_and_places_and_do_not_cover_the_colours() {
     assert_eq!(line("id"), format!("ID: {field}"));
     assert!(line("journal_head").starts_with("Journal: "));
     assert!(ax.get_str("shell.status_bar/journal_head").is_none());
-    assert!(ax.get_str("viz.results/filters").is_none());
-    assert!(ax.get_str("viz.results/empty").unwrap().name.starts_with("No results yet"));
+    // Without a characteristic there is no empty table to look at.
+    assert!(ax.iter().all(|n| n.id.panel_id() != "viz.results"));
     assert!(session.problems().is_empty());
 }
 

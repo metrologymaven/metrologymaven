@@ -237,11 +237,13 @@ pub(crate) fn panel(start: Arc<Mutex<Start>>) -> Result<PanelDecl, DesktopError>
                             ui.button(&format!("place_{i}"), line, None, "enabled");
                         }
                     }
-                    if let Some(folder) = folder(&start.name) {
-                        let args = Args::new().with_text("place", place).with_text("folder", folder);
-                        let line = say(ui, "goes_to", &args);
-                        ui.text("goes_to", line, soft, ground);
-                    }
+                    // The line is there before the first letter, so that the buttons do not move under a hand.
+                    let args = Args::new().with_text("place", place);
+                    let line = match folder(&start.name) {
+                        Some(folder) => say(ui, "goes_to", &args.with_text("folder", folder)),
+                        None => say(ui, "goes_in", &args),
+                    };
+                    ui.text("goes_to", line, soft, ground);
                     // Without the list of files the second button would lead nowhere useful.
                     let imports = start.lists_files && !start.imports.is_empty();
                     ui.ax_group("actions", fresh.clone(), "enabled", |ui| {

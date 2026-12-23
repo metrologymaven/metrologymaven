@@ -57,6 +57,11 @@ fn is_field(node: &UiNode) -> bool {
     matches!(node.ax.role_override, Some(AxRole::TextField | AxRole::ComboBox))
 }
 
+/// Whether a group has a field, or groups that do.
+fn has_field(node: &UiNode) -> bool {
+    is_field(node) || node.children.iter().any(has_field)
+}
+
 pub(super) fn is_button(node: &UiNode) -> bool {
     node.role == UiRole::Button && node.ax.role_override != Some(AxRole::ListItem)
 }
@@ -274,6 +279,14 @@ impl Painter<'_> {
                 self.whole = before;
                 y - at.y
             }
+            // Entries that belong together: their common name, and below it each with its own.
+            Kind::Group if self.named_fields && has_field(node) => {
+                let ink = self.colour(UiStyleToken::TextPrimary);
+                self.label(&node.label, Face::Bold, d.font, Rect { h: d.line, ..at }, ink, clip);
+                let inner: Vec<&UiNode> = node.children.iter().collect();
+                let within = Rect::new(at.x + d.pad, at.y + d.line - d.gap, (at.w - d.pad).max(0.), at.h);
+                d.line + self.stack(&inner, within, clip)
+            }
             Kind::Group if node.children.iter().all(|c| c.children.is_empty()) => {
                 let leaves: Vec<&UiNode> = node.children.iter().collect();
                 self.wrap(&leaves, at, clip)
@@ -452,7 +465,10 @@ impl Painter<'_> {
         if is_button(node) || is_chip(node) || field {
             let bounds = if is_chip(node) { chip(rect, d) } else { rect.inset(d.unit) };
             let radius = if is_chip(node) { bounds.h / 2. } else { 4. * d.unit };
-            let edge = self.colour(node.border.unwrap_or(UiStyleToken::BorderSubtle));
+            // The line at the lower edge only tells: an outline there would look like a button.
+            let tells = is_chip(node) && node.widget_id.starts_with("shell.status_bar/");
+            let edge = if tells { node.bg } else { node.border.unwrap_or(UiStyleToken::BorderSubtle) };
+            let edge = self.colour(edge);
             // A filled button keeps its fill: its text is made for it.
             let plain = matches!(node.bg, UiStyleToken::SurfaceRaised | UiStyleToken::SurfaceBase);
             let under = if field || (hover && plain) { UiStyleToken::SurfaceSunken } else { node.bg };

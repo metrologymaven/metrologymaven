@@ -157,6 +157,8 @@ pub(crate) struct Dialogs {
     pair: Mutex<Option<[Option<String>; 2]>>,
     /// How far across the elements are in metres, and the unit that lengths are said in.
     sizes: BTreeMap<String, f64>,
+    /// How many triangles or points they have.
+    samples: BTreeMap<String, usize>,
     unit: Option<String>,
     /// The form asks which part is the scan and which its target, as nothing says it.
     asks: bool,
@@ -223,6 +225,7 @@ impl Dialogs {
             names: Vec::new(),
             pair: Mutex::default(),
             sizes: BTreeMap::new(),
+            samples: BTreeMap::new(),
             unit: None,
             asks: false,
             was: BTreeMap::new(),
@@ -357,6 +360,7 @@ impl Dialogs {
         self.fits = fits.to_vec();
         self.names = elements.iter().map(|e| (e.id.clone(), e.label.clone())).collect();
         self.sizes = elements.iter().filter_map(|e| Some((e.id.clone(), e.across_m?))).collect();
+        self.samples = elements.iter().filter_map(|e| Some((e.id.clone(), e.samples?))).collect();
         self.unit = units.get("length").map(str::to_string);
         *lock(&self.pair) = Some(pair(&form));
         // The parts are shown to choose from; which of them is the scan is never guessed.
@@ -664,7 +668,13 @@ impl Dialogs {
         let left = left.map(|usual| {
             format!("But after this fit they are still {usual} apart (RMS). Check that they are the same part")
         });
-        form.set_caution(differ.or(left));
+        let count = |id: &Option<String>| self.samples.get(id.as_ref()?).copied();
+        let exchanged = count(&is_scan).zip(count(&is_target));
+        // Who fitted the two so before has decided that.
+        let is_new =
+            !self.fits.iter().any(|f| f.measured.is_some() && f.measured == is_scan && f.reference == is_target);
+        let exchanged = exchanged.filter(|_| is_new).and_then(|(a, b)| crate::guide::seems_exchanged(a, b));
+        form.set_caution(differ.or(exchanged).or(left));
         let ask = |is_next: bool, asked: &'static str, usual: &'static str| {
             if self.asks && is_next {
                 asked

@@ -500,7 +500,9 @@ fn nothing_but_the_start_screen_can_be_reached() {
     // A shortcut writes nothing into the name, and Escape closes nothing.
     session.key(Key::Char('v'), Mods { command: true, ..Mods::default() });
     session.key(Key::Escape, Mods::default());
-    assert!(name(&seen(&mut session, "start-alone"), "goes_to").is_none());
+    let ax = seen(&mut session, "start-alone");
+    // No letter came through: the line names the folder alone.
+    assert_eq!(name(&ax, "goes_to").as_deref(), Some("Kept in the folder work"));
 }
 
 #[test]

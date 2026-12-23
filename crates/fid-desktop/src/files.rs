@@ -518,7 +518,7 @@ impl Session {
             let args = Args::new().with_text("name", elsewhere.join(", ")).with_text("places", places);
             let said = names::say(self.words(), id, &args);
             self.say(&said);
-            self.remark("import", &said);
+            self.list_refusal("import", &said);
         }
         lock(&self.files).waiting = handles;
         self.import_next();
@@ -540,7 +540,7 @@ impl Session {
             let args = Args::new().with_text("name", name).with_text("ends", self.reads());
             let said = names::say(self.words(), "desktop.files.no_reader", &args);
             self.say(&said);
-            self.remark("import", &said);
+            self.list_refusal("import", &said);
             // The others can still be read.
             return self.import_next();
         };
@@ -554,7 +554,7 @@ impl Session {
         }
         let names: Vec<&str> = left.iter().filter_map(|h| h.rsplit('/').next()).collect();
         let args = Args::new().with_text("name", names.join(", "));
-        self.remark("import", &names::say(self.words(), "desktop.files.left", &args));
+        self.list_refusal("import", &names::say(self.words(), "desktop.files.left", &args));
     }
 
     /// Shows an approved folder; the one that is on show is listed again where the person is in it.

@@ -217,10 +217,17 @@ impl Drop for Search {
     }
 }
 
+/// The colours of the second part and those after it (linear RGB); then the first one comes again. None is near the
+/// yellow of what is selected, nor red or green, which would judge.
+const OTHERS: [[f32; 3]; 2] = [[0.62, 0.45, 0.78], [0.5, 0.52, 0.55]];
+
 /// Whether elements of a kind are CAD models.
 fn is_cad(kind: &str) -> bool {
     matches!(kind, "scan.cad" | "geo.cad_body")
 }
+
+/// After so many seconds a person wonders whether it goes on.
+const LONG_S: u64 = 10;
 
 /// Turns the faces of a mesh round.
 const TURN_CMD: &str = "mesh.invert_normals@1";
@@ -323,6 +330,7 @@ struct ViewportText {
     reference: MessageId,
     key_missing: MessageId,
     running: MessageId,
+    running_long: MessageId,
     wait: MessageId,
     closing: MessageId,
     cancel: MessageId,
@@ -502,6 +510,8 @@ pub struct Session {
     /// about a control, by its ID.
     originals: Mutex<BTreeMap<String, String>>,
     show_folder: FolderOpener,
+    /// The names of the steps that this window took, by their entries in the history.
+    steps: BTreeMap<String, String>,
     /// Something was committed in this window.
     has_changed: bool,
     /// The shapes that the view has had.
@@ -816,6 +826,7 @@ impl Session {
             names: Vec::new(),
             originals: Mutex::new(BTreeMap::from([("viz.viewport/realistic".to_string(), look_hint)])),
             show_folder: Arc::new(crate::system::show_folder),
+            steps: BTreeMap::new(),
             has_changed: false,
             met: BTreeSet::new(),
             refused: BTreeSet::new(),
@@ -1314,6 +1325,11 @@ impl Session {
     fn take_offer(&mut self, next: &Next) {
         match &next.does {
             Does::Command(command, _) if command.name() == "journal.undo" => self.step_back(),
+            Does::Command(command, _) if command.name() == "journal.redo" => {
+                if !self.must_wait() && !self.refuse_write() {
+                    let _ = self.later(|s| s.submit("journal.redo@1", CValue::Obj(BTreeMap::new())));
+                }
+            }
             Does::Command(command, args) => self.open_form(command, args),
             Does::Folder(name) => {
                 if !self.places.folder(name).is_some_and(|folder| (self.show_folder)(folder)) {
@@ -1327,6 +1343,37 @@ impl Session {
     pub fn set_folder_opener(&mut self, show: FolderOpener) {
         self.show_folder = show;
     }
+    /// Notes a step that was taken, by its place in the history, and for one that went back or forth says which it was,
+    /// with the way to the other side as a button.
+    fn step_taken(&mut self, reply: &Envelope) -> Option<(String, Option<Next>)> {
+        let hash = |key: &str| match &reply.result {
+            Some(CValue::Obj(o)) => match o.get(key) {
+                Some(CValue::Str(s)) => Some(s.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        // Going back leaves the state that a step made, and going forth comes to it.
+        let (id, other, at) = match reply.command_id.as_str() {
+            "journal.undo@1" => ("undone", "journal.redo@1", hash("from")),
+            "journal.redo@1" => ("redone", "journal.undo@1", hash("to")),
+            _ => {
+                let title = self.dialogs.title(&CommandId::parse(&reply.command_id).ok()?, self.text.as_ref());
+                self.steps.insert(reply.journal_entry_hash.clone()?, title);
+                return None;
+            }
+        };
+        let text = self.text.as_ref();
+        let said = match at.and_then(|at| self.steps.get(&at)) {
+            Some(name) => names::say(text, &format!("desktop.undo.{id}"), &Args::new().with_text("name", name)),
+            // It was made before this window was opened, or by someone else.
+            None => names::say(text, &format!("desktop.undo.{id}_one"), &Args::new()),
+        };
+        let other = CommandId::parse(other).ok().filter(|c| self.dialogs.knows(c));
+        let next = other.map(|c| Next { label: self.dialogs.title(&c, text), does: Does::Command(c, BTreeMap::new()) });
+        Some((said, next))
+    }
+
     /// Undoes the last step of the project.
     pub(crate) fn step_back(&mut self) {
         if !self.must_wait() && !self.refuse_write() {
@@ -1345,6 +1392,26 @@ impl Session {
     fn scales_now(&self) -> BTreeMap<Uuid, String> {
         let fields = self.frame.iter().flat_map(|f| f.fields.iter());
         fields.map(|f| (f.field, format!("{:?}", f.spec.input()))).collect()
+    }
+
+    /// Gives the parts of the project colours of their own, in the order in which they came. What was made from one has
+    /// the colour of that. The colours say nothing else: neither is one the target, nor is one good.
+    fn tell_apart(&self, frame: &DisplayFrame, scene: &mut Scene) {
+        let from = fid_compose::beginnings(&frame.made);
+        let began = |id: &Uuid| from.get(id).copied().unwrap_or(*id);
+        let mut order: Vec<Uuid> = Vec::new();
+        let listed = self.listed.iter().flatten().filter_map(|r| Uuid::parse(&r.entity_id).ok());
+        for id in listed.filter(|id| scene.meshes.iter().any(|m| began(&m.entity) == *id)) {
+            order.push(id);
+        }
+        for mesh in &mut scene.meshes {
+            let at = order.iter().position(|id| *id == began(&mesh.entity)).unwrap_or(0);
+            let Some(colour) = at.checked_sub(1).and_then(|n| OTHERS.get(n % (OTHERS.len() + 1))) else { continue };
+            // A selected one keeps the colour that says so.
+            for t in mesh.triangles.iter_mut().filter(|t| t.colour == fid_compose::BODY) {
+                t.colour = *colour;
+            }
+        }
     }
 
     /// Takes the scene of the frame, without what would cover a coloured surface.
@@ -1387,6 +1454,7 @@ impl Session {
             };
             scene.meshes.iter_mut().flat_map(|m| &mut m.triangles).for_each(|t| own(&mut t.colour));
             scene.points.iter_mut().flat_map(|(_, all)| all).for_each(|p| own(&mut p.colour));
+            self.tell_apart(frame, &mut scene);
         }
         let target_shown = self.uncovered.iter().any(|id| self.behind.contains(id));
         lock(&self.chrome).reference = (left_out > 0).then_some(target_shown);
@@ -1743,6 +1811,11 @@ impl Session {
         }
     }
 
+    /// Lists something that was refused, until something else was done: it was about the state before.
+    pub(crate) fn list_refusal(&self, key: &str, text: &str) {
+        self.list_as(ProblemSeverity::Warning, key, text, fid_shell::ProblemSource::BusError);
+    }
+
     /// Says something to the person in the problems panel: a sentence, without a code.
     pub(crate) fn remark(&self, key: &str, text: &str) {
         self.list(key, text, fid_shell::ProblemSource::Diagnostic);
@@ -1881,7 +1954,13 @@ impl Session {
                 if reply.command_id == format!("{}@1", crate::scale::COMMAND) {
                     self.scales = self.scales_now();
                 }
+                let undone = self.step_taken(reply);
                 self.refresh();
+                if let Some((said, next)) = undone {
+                    self.say(&said);
+                    let mut notice = lock(&self.notice);
+                    (notice.outcome, notice.next) = (true, next);
+                }
                 self.tell_file(reply);
                 self.say_attention(reply);
                 if Self::is_removal(&reply.command_id) {
@@ -2148,7 +2227,7 @@ impl Session {
             let said = names::say(self.text.as_ref(), "desktop.fit.too_far", &Args::new());
             self.say(&said);
             lock(&self.notice).outcome = true;
-            self.remark("fit", &said);
+            self.list_refusal("fit", &said);
             return self.offer("align.run_prealign@1", args);
         }
         if waited.form && failed && !unsure && self.dialog.is_none() {
@@ -2645,6 +2724,22 @@ impl Session {
         self.theme.panel_scale_context().unwrap_or_default()
     }
 
+    /// The table with every column stands behind the results as soon as it has a row: an empty one only asks what is
+    /// missing.
+    fn show_table(&mut self) -> Result<(), DesktopError> {
+        let (table, results) = (panel(RESULTS_PANEL_ID)?, panel(FINDINGS_PANEL_ID)?);
+        if self.is_start() || lock(&self.results).total_len() == 0 || self.dock.open_panel_ids().contains(&table) {
+            return Ok(());
+        }
+        let before = self.dock.focused().cloned();
+        self.dock.tab_panel(&results, &table)?;
+        self.dock.focus(&results)?;
+        if let Some(before) = before {
+            self.dock.focus(&before)?;
+        }
+        Ok(())
+    }
+
     /// The notice is a panel of its own while something is said, so that a screen reader has it too.
     fn float_notice(&mut self) -> Result<(), DesktopError> {
         let id = panel(NOTICE_PANEL_ID)?;
@@ -2672,6 +2767,7 @@ impl Session {
         self.scale = scale;
         self.fill_details();
         self.float_notice()?;
+        self.show_table()?;
         let mut frame = self.paint_once(fonts, size, scale)?;
         // A key that hides much of the part, or does not fit, says less.
         let room = frame.viewports.first().map(|v| (pixels(v.rect), scale.to_bits()));
@@ -3229,7 +3325,7 @@ impl Session {
             Target::Tab(_) | Target::Notice => return Ok(()),
             Target::Locked { why, .. } => {
                 self.say(why);
-                self.remark("locked", why);
+                self.list_refusal("locked", why);
                 return Ok(());
             }
             Target::Outside => {
@@ -3291,6 +3387,10 @@ impl Session {
                 Some(_) if self.refuse_write() => {}
                 // The first step brings in a file of any kind.
                 Some(start) if start.as_str().starts_with("import.") => self.open_files(),
+                // Only a scan that is points needs a surface.
+                Some(start) if start.as_str() == "mesh.polygonize_cloud@1" && !self.has_points() => {
+                    self.say(&names::say(self.text.as_ref(), "desktop.surface.not_needed", &Args::new()));
+                }
                 // A page without a result is no report that anybody wants.
                 Some(start)
                     if start.as_str() == CREATE_REPORT_CMD && self.frame.iter().all(|f| f.fields.is_empty()) =>
@@ -3317,6 +3417,12 @@ impl Session {
             self.press_results(&name, command)?;
         }
         Ok(())
+    }
+
+    /// Whether the project has points without a surface.
+    fn has_points(&self) -> bool {
+        let is_points = |kind: &str| matches!(kind, "scan.cloud" | "element.point_set");
+        lock(&self.tree).rows().any(|r| is_points(&r.kind))
     }
 
     fn press_view(&mut self, name: &str) {
@@ -3685,6 +3791,7 @@ impl Session {
                 selected: !is_old
                     && (tree.selection().contains(&r.entity_id)
                         || (tree.selection().is_empty() && self.brought.contains(&r.entity_id))),
+                samples: self.frame.as_deref().and_then(|f| fits::samples(f, &r.entity_id)),
                 across_m: self
                     .frame
                     .as_deref()
@@ -4152,8 +4259,7 @@ fn default_layout() -> Result<DockTree, DesktopError> {
     };
     let tabs = vec![panel(PROBLEMS_PANEL_ID)?, panel(WHY_PANEL_ID)?];
     let beside = DockTree::Leaf { tabs, active: 0 };
-    // The results to read, and the table with every column behind them.
-    let results = DockTree::Leaf { tabs: vec![panel(FINDINGS_PANEL_ID)?, panel(RESULTS_PANEL_ID)?], active: 0 };
+    let results = leaf(FINDINGS_PANEL_ID)?;
     let below = split(SplitAxis::Horizontal, 6500, results, beside);
     let main = split(SplitAxis::Vertical, 6800, leaf(VIEWPORT_PANEL_ID)?, below);
     let left = split(SplitAxis::Vertical, 5000, leaf(TREE_PANEL_ID)?, leaf(DETAILS_PANEL_ID)?);
@@ -4183,6 +4289,7 @@ fn viewport_panel(chrome: Arc<Mutex<ViewportChrome>>) -> Result<PanelDecl, Deskt
         reference: msg("desktop.view.reference")?,
         key_missing: msg("desktop.key.missing")?,
         running: msg("desktop.view.running")?,
+        running_long: msg("desktop.view.running_long")?,
         projects: msg("desktop.view.projects")?,
         wait: msg("desktop.view.wait")?,
         closing: msg("desktop.view.closing")?,
@@ -4281,11 +4388,13 @@ fn draw_viewport(ui: &mut PanelUi, text: &ViewportText, chrome: &ViewportChrome)
             }
         }
         if let Some((name, seconds, can_cancel)) = &chrome.running {
+            let is_long = *seconds >= LONG_S;
             let seconds = UiNumber::Count(i64::try_from(*seconds).unwrap_or(i64::MAX));
             let args = Args::new().with_text("name", name).with_ui_number("seconds", seconds);
             let how = match (chrome.closing, chrome.wait) {
                 (true, _) => &text.closing,
                 (_, true) => &text.wait,
+                _ if is_long => &text.running_long,
                 _ => &text.running,
             };
             let line = ui.message(how, &args);

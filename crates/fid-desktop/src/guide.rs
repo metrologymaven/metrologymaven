@@ -80,6 +80,8 @@ pub(crate) struct Offered {
     pub selected: bool,
     /// How far across it is in metres, where the view has it. Turning it hardly changes that.
     pub across_m: Option<f64>,
+    /// How many triangles or points it has.
+    pub samples: Option<usize>,
 }
 
 /// An alignment that a comparison can use: what was moved, and onto what.
@@ -178,6 +180,13 @@ pub(crate) fn sizes_differ(scan: f64, target: f64, unit: Option<&str>) -> Option
         "But the scan is {scan_is} across and its target {target_is}. Check that they are the same part, and the unit \
          of their files"
     ))
+}
+/// What to look at when the scan is much coarser than its target. A target from CAD mostly has few triangles and a scan
+/// many; the other way round can be right, so it is a question.
+pub(crate) fn seems_exchanged(scan: usize, target: usize) -> Option<String> {
+    (scan > 0 && scan.saturating_mul(10) <= target).then(|| {
+        format!("But the scan is much coarser than its target ({scan} against {target} parts). Are the two the right way round?")
+    })
 }
 /// A length in three digits with its unit.
 pub(crate) fn length_said(m: f64, unit: Option<&str>) -> Option<String> {
@@ -475,6 +484,7 @@ mod tests {
             kind: kind.into(),
             selected,
             across_m: None,
+            samples: None,
         };
         let (scan, part) = (element("s", "geo.mesh", false), element("n", "geo.mesh", true));
         let (cloud, cad) = (element("c", "scan.cloud", false), element("b", "scan.cad", false));
