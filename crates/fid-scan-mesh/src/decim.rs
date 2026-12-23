@@ -568,7 +568,7 @@ pub fn thin(
     let goal = target.unwrap_or(0) as usize;
     let mut steps = 0u64;
     while work.left > goal {
-        if steps.is_multiple_of(1024) {
+        if steps.is_multiple_of(64) {
             input.poll()?;
         }
         steps += 1;
@@ -616,7 +616,7 @@ pub fn thin(
     // The nearest triangle of every input vertex.
     let mut to_output: Vec<Option<Nearest>> = Vec::with_capacity(used.len());
     for (v, used) in (0u64..).zip(&used) {
-        if v.is_multiple_of(4096) {
+        if v.is_multiple_of(256) {
             input.poll()?;
         }
         // A vertex without a triangle belongs to no surface.
@@ -633,7 +633,8 @@ pub fn thin(
         }
     }
     let mut inside = 0.;
-    let near = Target::new(&output, &made_bvh, (mesh, &bvh))?;
+    let poll = || input.poll();
+    let near = Target::new(&output, &made_bvh, (mesh, &bvh), &poll)?;
     let followed = !input.view().shifts().is_empty();
     for found in distances(&input, &near, &to_output, followed, threads)? {
         inside = if found.inside > inside { found.inside } else { inside };
@@ -771,6 +772,8 @@ struct Target<'t, 'm> {
     /// [`walls`] of every triangle.
     walls: Vec<Walls>,
     input: (&'t fid_geo_types::Mesh, &'t PrimitiveBvh),
+    /// Fails once the caller has cancelled.
+    poll: &'t (dyn Fn() -> Result<()> + Sync),
     /// No place of the input is further than this from any place of the surface.
     size: f64,
 }
@@ -827,9 +830,11 @@ fn walls([a, b, c]: [V; 3]) -> Result<Walls> {
     }
     Ok(out)
 }
-/// Whether a place is certainly further than `dist` from the triangle with these walls.
+/// Whether a place is certainly further than `dist` from the triangle with these walls. The margin is more than
+/// the rounding of the two heights and of the distance, which grows with how far away from the origin they are.
 fn beyond(walls: &Walls, q: V, dist: f64) -> bool {
-    walls.iter().any(|&(d, most)| dot(d, q) - most > dist + THIN)
+    let rounding = 16. * f64::EPSILON * (q[0].abs() + q[1].abs() + q[2].abs() + dist);
+    walls.iter().any(|&(d, most)| dot(d, q) - most > dist + THIN + rounding)
 }
 /// The root as the projection takes it.
 fn root(x: f64) -> Result<f64> {
@@ -854,6 +859,7 @@ impl<'t, 'm> Target<'t, 'm> {
         surface: &'t MeshTarget<'m>,
         bvh: &'t PrimitiveBvh,
         input: (&'t fid_geo_types::Mesh, &'t PrimitiveBvh),
+        poll: &'t (dyn Fn() -> Result<()> + Sync),
     ) -> Result<Target<'t, 'm>> {
         let mesh = surface.mesh();
         let mut boundary = vec![Vec::new(); mesh.triangle_count() as usize];
@@ -866,7 +872,7 @@ impl<'t, 'm> Target<'t, 'm> {
         let normals = (0..mesh.triangle_count()).map(|t| normal(mesh, t)).collect::<Result<_>>()?;
         let walls =
             mesh.triangles().map(|t| walls(t.map(|v| mesh.vertex(v).unwrap_or_default()))).collect::<Result<_>>()?;
-        Ok(Target { surface, bvh, boundary, normals, walls, input, size: extent(input.0)? + extent(mesh)? })
+        Ok(Target { surface, bvh, boundary, normals, walls, input, poll, size: extent(input.0)? + extent(mesh)? })
     }
 
     /// All triangles whose boxes are within `reach` of `at`, taken from `wider` if that holds them all.
@@ -1036,6 +1042,8 @@ fn surface_distance(
     around: Option<&Around>,
     hit: &mut dyn FnMut(u64, f64, f64),
 ) -> Result<()> {
+    // One long triangle can have hundreds of pieces, each near a great part of the surface.
+    (target.poll)()?;
     let [a, b, c] = p;
     let mut most = 0.;
     let mut edge = 0.;
@@ -1217,7 +1225,7 @@ mod tests {
             let ids: Vec<u64> = (0..surface.triangle_count()).collect();
             let bvh = PrimitiveBvh::build(surface, &ids, 1).unwrap();
             let on = MeshTarget::new(surface, &bvh).unwrap();
-            let target = Target::new(&on, &bvh, (&mesh, &bvh)).unwrap();
+            let target = Target::new(&on, &bvh, (&mesh, &bvh), &|| Ok(())).unwrap();
             for _ in 0..4000 {
                 let near =
                     target.near([0., 0., 0.].map(|x| x + 2.4e-3 * dice.next()), 1e-3 * dice.next(), None).unwrap();
@@ -1230,6 +1238,40 @@ mod tests {
                 assert_eq!(target.closest(q, &near, guess).unwrap(), nearest(&on, q).unwrap().unwrap());
             }
         }
+    }
+
+    /// Far from the origin the coordinates are rounded to more than the margin near it.
+    #[test]
+    fn far_from_the_origin_no_nearer_triangle_is_passed_over() {
+        let mut dice = Dice(11);
+        for away in [0., 1e5, 1e6, 1e7] {
+            for _ in 0..200_000 {
+                let mut place = |size: f64| -> V { std::array::from_fn(|_| away + size * (dice.next() - 0.5)) };
+                let (corners, q) = ([place(1e-2), place(1e-2), place(1e-2)], place(2e-2));
+                let foot = closest_on_triangle(q, corners[0], corners[1], corners[2]).unwrap();
+                assert!(!beyond(&walls(corners).unwrap(), q, root(foot.dist2).unwrap()), "{away} {corners:?} {q:?}");
+            }
+        }
+    }
+
+    /// The whole measurement of a mesh is given up soon after the caller says so, not after a block of it.
+    #[test]
+    fn a_cancel_is_heard_within_one_block() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let mesh = sheet(16, &mut Dice(3));
+        assert!((mesh.triangle_count() as usize) < BLOCK);
+        let asked = AtomicU64::new(0);
+        let run = |limit: u64| {
+            asked.store(0, Ordering::Relaxed);
+            let cancelled = || asked.fetch_add(1, Ordering::Relaxed) >= limit;
+            let view = MeshView::unflagged(&mesh).asking(&cancelled);
+            thin(view.verified(&view.digest()).unwrap(), None, Some(1e-5), None, 1).map(|_| ())
+        };
+        run(u64::MAX).unwrap();
+        let all = asked.load(Ordering::Relaxed);
+        assert!(all > mesh.triangle_count(), "{all}");
+        assert!(run(all - 10).is_err());
+        assert_eq!(asked.load(Ordering::Relaxed), all - 9);
     }
 
     #[test]
