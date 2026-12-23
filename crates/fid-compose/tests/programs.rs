@@ -1633,7 +1633,7 @@ impl RunHost for Desk {
             for file in std::fs::read_dir(folder).unwrap().map(|e| e.unwrap().path()) {
                 if file.file_name().unwrap().to_string_lossy().starts_with("t-") {
                     std::fs::copy(folder.join("cube.3mf"), &file).unwrap();
-                    std::fs::OpenOptions::new().append(true).open(&file).unwrap().set_len(1).unwrap();
+                    std::fs::OpenOptions::new().write(true).open(&file).unwrap().set_len(1).unwrap();
                 }
             }
         }
@@ -2575,9 +2575,9 @@ fn a_new_order_of_the_parameters_is_shown() {
 /// the recorded part's file from its own. Those here are known not to; a new one fails.
 #[test]
 fn every_file_parameter_is_declared() {
-    // Neither is lifted, listed as `recorded_input` or followed. `fill_form` takes only the form that
-    // was imported, by its digest; the other is not wired.
-    const KNOWN: [&str; 2] = ["migrate.fill_form.form", "report.add_drawing_balloon.file"];
+    // It is not lifted, listed as `recorded_input` or followed. `fill_form` takes only the form that
+    // was imported, by its digest.
+    const KNOWN: [&str; 1] = ["migrate.fill_form.form"];
     let later = |_: &str| fid_program::stage::Given::Later;
     let force = fid_registry_build::manifest_in_force(fid_registry_build::workspace_catalogue().unwrap()).unwrap();
     let manifest = fid_registry::Manifest::from_json(&force.export().bytes).unwrap();
@@ -3572,6 +3572,18 @@ fn a_file_replaced_while_a_batch_runs_fails_its_rows_only() {
         let writer = {
             let (stop, base) = (Arc::clone(&stop), base.clone());
             std::thread::spawn(move || {
+                // Windows refuses a change while the program has the file open; then once more.
+                let change = |act: &dyn Fn() -> std::io::Result<()>| loop {
+                    match act() {
+                        Err(e) if cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied => {
+                            if stop.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(1));
+                        }
+                        other => return other.unwrap(),
+                    }
+                };
                 let file = base.join("in/part2.csv");
                 let mut content = std::fs::read(&file).unwrap();
                 // The first row is done, so the batch has the digests it started with.
@@ -3582,13 +3594,13 @@ fn a_file_replaced_while_a_batch_runs_fails_its_rows_only() {
                     content.push(b'\n');
                     if how == "renamed" {
                         std::fs::write(base.join("in/new.tmp"), &content).unwrap();
-                        std::fs::rename(base.join("in/new.tmp"), &file).unwrap();
+                        change(&|| std::fs::rename(base.join("in/new.tmp"), &file));
                     } else {
-                        std::fs::write(&file, &content).unwrap();
+                        change(&|| std::fs::write(&file, &content));
                     }
                     std::thread::sleep(std::time::Duration::from_millis(2));
                     if how == "deleted" {
-                        std::fs::remove_file(&file).unwrap();
+                        change(&|| std::fs::remove_file(&file));
                         std::thread::sleep(std::time::Duration::from_millis(2));
                     }
                 }
@@ -3930,7 +3942,7 @@ fn sample(command: &str, param: &str, schema: &CValue, known: &std::collections:
 
 /// Arguments for the commands whose schema alone does not say what they accept. `$X` stands for a
 /// thing of [`shared_things`].
-const ARGUMENTS: [(&str, &str); 110] = [
+const ARGUMENTS: [(&str, &str); 111] = [
     ("accept.import_timing", r#"{"source":"root:in/timing.json"}"#),
     ("import.qif_json", r#"{"source":"root:in/plan.json","unit":"mm"}"#),
     ("import.results_aqdef", r#"{"create_missing":true,"source":"root:in/r.dfq"}"#),
@@ -4066,6 +4078,7 @@ const ARGUMENTS: [(&str, &str); 110] = [
     ("unc.bind_instrument_model", r#"{"model":"im:x@1.0.0","project":true}"#),
     ("unc.bind_model", r#"{"chars":["C01"],"map":["a:model"],"model":"um:x@1.0.0"}"#),
     ("unc.declare_uncertainty", r#"{"U":"0.001","char":"C01","source":"S","unit":"mm"}"#),
+    ("unc.derive_circle_model", r#"{"element":"$C1","name":"m","u_point":0.000001}"#),
     ("unc.propagate_lpu", r#"{"result":"C01"}"#),
     ("unc.propagate_mcm", r#"{"result":"C01","seed":1}"#),
     ("unc.show_contributor", r#"{"id":"$UC"}"#),
@@ -4131,10 +4144,14 @@ const NOT_SENT: [(&str, &str); 2] =
 
 /// What the commands about results, uncertainties and decisions say in the run. It cannot be compared with
 /// the working branch, which has other results.
-const REFUSED_WITH_RESULTS: [(&str, &str); 8] = [
+const REFUSED_WITH_RESULTS: [(&str, &str); 9] = [
     ("export.results_piweb", "part_required"),
     ("unc.bind_instrument_model", "model_not_found: im:x@1.0.0"),
     ("unc.bind_model", "model_not_valid: model_not_found: um:x@1.0.0"),
+    (
+        "unc.derive_circle_model",
+        "not_least_squares: the circle comes from construct.build_circle.centre_axis_radius@1.0.0; only the diameter of a least-squares circle follows from its points in a straight line",
+    ),
     // The result of the run is found, and no model is bound to its characteristic.
     ("unc.propagate_lpu", "model_missing: no model is bound to C01; bind one with unc.bind_model@1"),
     ("unc.propagate_mcm", "model_missing: no model is bound to C01; bind one with unc.bind_model@1"),
@@ -4372,7 +4389,10 @@ fn stages(t: &mut Track) -> Vec<(String, String)> {
 /// The words of an HTML report, one text after the other.
 fn words_of(html: &[u8]) -> String {
     let html = String::from_utf8(html.to_vec()).unwrap();
-    let body = html.split_once("<body>").unwrap().1;
+    // A span keeps some letters of one text together.
+    let body = html.split_once("<body>").unwrap().1.replace("</span>", "");
+    let body: String =
+        body.split("<span").enumerate().map(|(i, s)| if i == 0 { s } else { &s[s.find('>').unwrap() + 1..] }).collect();
     body.split('<').filter_map(|part| part.split_once('>')).map(|(_, text)| text).collect::<Vec<_>>().join("|")
 }
 
@@ -4472,7 +4492,8 @@ fn the_last_step_of_a_program_writes_the_report_of_its_own_part() {
             "This is a trial",
             "Features, distances and angles|",
             "|face||plane|",
-            "Not measured on this part.",
+            // The run was given files, and one of them could hold just these values.
+            "written into the program, or given to the run as an input.",
             run,
             "Bracket",
         ] {
@@ -4481,12 +4502,12 @@ fn the_last_step_of_a_program_writes_the_report_of_its_own_part() {
         assert!(shown.contains(&format!("Serial: {serial}")), "{shown}");
         // What is made from typed values alone was not measured, also after a choice, and so is the scan.
         for (name, remark) in [
-            ("half||plane", "Follows from values written into the program."),
+            ("half||plane", "Follows from values that are also outside this run: written into the program"),
             ("tilt||angle||45.0000 deg||Asked for: nominal 44 deg. Not compared.", "Follows from values"),
             ("above||plane", "No point of this part is in it."),
-            ("corner||point", "Follows from values written into the program."),
+            ("corner||point", "Follows from values that are also outside this run: written into the program"),
             ("Remark on the scan||Follows", " from values"),
-            ("Remark on the scan||Calculated from a scan of which this holds:", "Not measured on this part."),
+            ("Remark on the scan||Calculated from a scan of which this holds:", "also outside this run"),
         ] {
             let row = shown.split_once(name).unwrap_or_else(|| panic!("{name}: {shown}")).1;
             assert!(row.chars().take(200).collect::<String>().contains(remark), "{name}: {row}");
@@ -4539,6 +4560,127 @@ fn a_shared_report_shows_nothing_of_the_recorded_part() {
         assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
         let shown = words_of(&std::fs::read(base.join(format!("r-{}.html", text(&ran, "run_id")))).unwrap());
         assert!(shown.contains("This run has no results so far.") && !shown.contains("0.0123"), "{shown}");
+    }
+}
+
+/// D-125 with a program that measures: a plane is fitted to the points of each part, and its distance to a nominal
+/// plane is compared with limits. The report of a run has its own height, says what of the run it leaves out, and
+/// names nothing of the other parts, neither of those of other runs nor of the one that a person measured by hand.
+#[test]
+fn every_part_that_a_program_measures_has_its_own_values_in_its_report() {
+    let base = two_parts("programs-report-measured");
+    let mut t = open(&base, true);
+    // By hand: another part, with a distance that has changed since and one that is in the limits.
+    let points = |z: &str| format!("0 0 {z}; 50 0 {z}; 0 30 {z}; 50 30 {z}");
+    let floor = "0 0 0; 50 0 0; 0 30 0; 50 30 0";
+    let plane = |t: &mut Track, name: &str, xyz: &str| {
+        let args = [("coordinates", s(xyz)), ("name", s(&format!("{name} dots"))), ("unit", s("mm"))];
+        let (entry, dots) = go(t, "geo.create_point_set@1", &args);
+        let fit = [("element", s(&text(&dots, "element"))), ("name", s(name))];
+        (entry, text(&go(t, "fit.ls_plane@1", &fit).1, "element"))
+    };
+    let height = |t: &mut Track, name: &str, top: &str, floor: &str| {
+        let args = [
+            ("angular_threshold", CValue::Num(0.002)),
+            ("inputs", CValue::Arr(vec![s(top), s(floor)])),
+            ("lower_deviation", s("-0.05 mm")),
+            ("name", s(name)),
+            ("nominal", s("20 mm")),
+            ("upper_deviation", s("0.05 mm")),
+            ("variant", s("plane_plane_distance")),
+        ];
+        go(t, "construct.relate_elements@1", &args);
+    };
+    let hand = [plane(&mut t, "Hand top", &points("20.031")), plane(&mut t, "Hand floor", floor)];
+    height(&mut t, "Hand height", &hand[0].1, &hand[1].1);
+    // The part that the program is recorded from.
+    let (from, top) = plane(&mut t, "Top", &points("20.084"));
+    let below = plane(&mut t, "Floor", floor).1;
+    height(&mut t, "Height", &top, &below);
+    let template = [("template", s("tmpl:char-table")), ("title", s("Block"))];
+    let report = text(&go(&mut t, "report.apply_template@1", &template).1, "report_id");
+    let mut to = String::new();
+    for (command, name, file) in [
+        ("report.export_html@1", "name", "block.html"),
+        ("report.export_pdf@1", "name", "block.pdf"),
+        ("report.export_csv@1", "base", "block"),
+    ] {
+        to = go(&mut t, command, &[("resolved", s(&report)), ("root", s("root:work")), (name, s(file))]).0;
+    }
+    let (id, digest) = program_of(&mut t, &from, &to, &[]);
+    let mut digest = lifted(&mut t, &id, &digest);
+    let steps: Vec<String> = items(&show(&mut t, &id, "command")).iter().map(|r| text(r, "step_id")).collect();
+    for (step, name) in [(&steps[0], "measured"), (&steps[2], "floor")] {
+        let value = [
+            ("arg", s("coordinates")),
+            ("expected_digest", s(&digest)),
+            ("name", s(name)),
+            ("program", s(&id)),
+            ("step", s(step)),
+        ];
+        digest = text(&go(&mut t, "program.lift_value@1", &value).1, "draft_digest");
+    }
+    let mut runs = Vec::new();
+    // The last two have the coordinates of the part that was measured by hand and of the recorded one.
+    for (serial, z) in [("SN-1", "20.012"), ("SN-2", "20.074"), ("SN-3", "20.031"), ("SN-4", "20.084")] {
+        let binding = obj(&[("floor", s(floor)), ("measured", s(&points(z)))]);
+        let ran = trial(&mut t, &id, &digest, &[("binding", binding), ("serial", s(serial))]);
+        assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+        runs.push(text(&ran, "run_id"));
+    }
+    let read = |name: &str| std::fs::read(base.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+    // Nobody can tell whether such a height was measured on this part. The first page says that it is not among the
+    // values, and above all that it is outside its limits.
+    for (run, height) in runs[2..].iter().zip(["Height.", "Height (outside its limits)."]) {
+        let shown = words_of(&read(&format!("block-{run}.html")));
+        let line = format!(
+            "1 distance or angle is not among the values, because this report cannot say that it was measured on this \
+             part: {height} See the remarks in"
+        );
+        let at = shown.find(&line);
+        assert!(at.is_some() && at < shown.find("Features, distances and angles|"), "{line}: {shown}");
+        assert!(shown.contains("Not compared."), "{shown}");
+    }
+    for (run, (serial, own, off, other)) in runs
+        .iter()
+        .zip([("SN-1", "20.012", "0.012", ["SN-2", "20.074"]), ("SN-2", "20.074", "0.074", ["SN-1", "20.012"])])
+    {
+        let shown = words_of(&read(&format!("block-{run}.html")));
+        let not_here = shown.split_once("Not in this report").unwrap_or_else(|| panic!("{shown}")).1;
+        assert!(not_here.contains("2 point sets are not in this report: Top dots, Floor dots."), "{not_here}");
+        for expected in [
+            own,
+            off,
+            "19.95",
+            "20.05",
+            "Measured in this run",
+            "measured in this run (distance",
+            "|Top||plane|",
+            // The floor was given to the run, and the recorded part has the same one.
+            "Follows from values that are also outside this run: written into the program, or given to the run as an \
+             input.",
+        ] {
+            assert!(shown.contains(expected), "{expected}: {shown}");
+        }
+        assert_eq!(shown.contains("is outside its limits"), serial == "SN-2", "{shown}");
+        // The height is among the values, with its limits, so it is not listed a second time as not compared.
+        assert!(!shown.contains("Not compared.") && !shown.contains("in this project"), "{shown}");
+        assert!(!shown.contains("not among the values"), "{shown}");
+        assert!(
+            shown.contains(&format!("Serial: {serial}")) || shown.contains(&format!("Serial: |{serial}")),
+            "{shown}"
+        );
+        assert!(read(&format!("block-{run}.pdf")).starts_with(b"%PDF"));
+        let tables: Vec<_> = std::fs::read_dir(&base)
+            .unwrap()
+            .filter_map(|e| Some(e.unwrap().file_name().into_string().unwrap()).filter(|n| n.contains(run)))
+            .filter(|n| n.ends_with(".csv"))
+            .collect();
+        let tables: String = tables.iter().map(|n| String::from_utf8(read(n)).unwrap()).collect();
+        assert!(tables.contains(own), "{tables}");
+        for strange in ["Hand", "20.031", "20.084", other[0], other[1]] {
+            assert!(!shown.contains(strange) && !tables.contains(strange), "{strange}: {shown}\n{tables}");
+        }
     }
 }
 

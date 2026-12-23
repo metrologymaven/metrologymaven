@@ -5,7 +5,7 @@ use fid_canon::CValue;
 use fid_io_reg::{Principal, RootAccess, RootId, RootSet};
 use fid_report::bind::ResolvedReport;
 use fid_report_out::html::{check, html, prepare, HtmlRequest};
-use fid_report_out::{ExportError, ExportSink};
+use fid_report_out::ExportSink;
 use fid_report_pdf::layout::{lay_out, Item, Setup};
 use fid_report_pdf::text::FontSet;
 use std::collections::BTreeSet;
@@ -33,6 +33,8 @@ fn with_first_text(value: &str) -> ResolvedReport {
 fn every_value_of_the_pdf_is_in_the_html() {
     let report = bracket();
     let page = text(&report);
+    // Without the marks that keep a number and its unit on one line.
+    let plain = page.replace("<span class=\"w\">", "").replace("</span>", "");
     let layout = lay_out(&report.to_value(), &Setup::default(), &FontSet::bundled().unwrap()).unwrap();
     let mut lines = 0;
     for block in layout.pages.iter().flat_map(|p| &p.boxes) {
@@ -41,7 +43,8 @@ fn every_value_of_the_pdf_is_in_the_html() {
             let line: String = runs.iter().map(|r| r.text.as_str()).collect();
             if line.contains(" mm") {
                 lines += 1;
-                assert!(page.contains(&format!(">{line}</td>")), "{line}");
+                assert!(plain.contains(&format!(">{line}</td>")), "{line}");
+                assert!(!page.contains(&format!(">{line}</td>")), "{line} can be broken");
             }
         }
     }
@@ -90,6 +93,287 @@ fn the_file_and_the_event_have_the_receipt_of_the_dry_run() {
     // Neither over a file nor under a name with another ending.
     assert!(prepare(&request, &sink, Principal::Agent).is_err());
     let other = HtmlRequest { name: "bracket.txt", ..request };
-    assert_eq!(check(&other, &sink, Principal::Agent).unwrap_err().to_string(), ExportError::NameInvalid.to_string());
+    let said = "report.export_name_invalid: the name of this file has to end with .html.";
+    assert_eq!(check(&other, &sink, Principal::Agent).unwrap_err().to_string(), said);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A form shows the same looks as in the PDF, and none of them is only a colour.
+#[test]
+fn a_form_has_its_looks() {
+    let ResolvedReport { provenance, mut pages, warnings, .. } = bracket();
+    let block = pages[0].blocks.iter_mut().find(|b| b.kind.as_str() == "table").unwrap();
+    let payload = r#"{"schema":"resolved_table@1","header":["",""],"row_notes":[[],["[a] a note"]],
+        "form_look":{"band":"Part <1>","widths":["40","60"]},"rows":[
+        [{"kind":"text","text":"Name","look":"label"},{"kind":"text","text":"not given","look":"faint"}],
+        [{"kind":"text","text":"Size","look":"label"},{"kind":"text","text":"8.031 mm","look":"marked"}]]}"#;
+    block.payload = fid_canon::parse(payload.as_bytes()).unwrap();
+    let page = text(&ResolvedReport::finalize(provenance, pages, warnings).unwrap());
+    for shown in [
+        "<table class=\"f\">\n<caption>Part <span class=\"w\">&lt;1&gt;</span></caption>\n<colgroup><col style=\"width:30%\"><col",
+        "<th scope=\"row\" class=\"t l\">Name</th><td class=\"t g\">not given</td>",
+        // A row that is copied out of the file keeps what its signs stand for.
+        "<td class=\"t s m\"><span class=\"w\">8.031 mm</span></td><td class=\"t n\">[a] a note</td></tr>",
+    ] {
+        assert!(page.contains(shown), "{shown}");
+    }
+    assert_eq!(page.matches("[a] a note").count(), 1);
+}
+
+/// The looks of forms change nothing for a report without a form. The digests are new since a value outside a form
+/// is marked to stay on one line, since no row goes over to the next page on paper, and since the page keeps a pixel
+/// beside the tables on paper, with version 1.3.0 of the renderer.
+#[test]
+fn a_report_without_a_form_stays_as_it_was() {
+    let digest = |report: &ResolvedReport| {
+        fid_types::Digest::from_bytes(fid_canon::digest_bytes(&html(report).unwrap().0).0).as_str().to_owned()
+    };
+    assert_eq!(digest(&bracket()), "sha256:b6feda1de9b45b6689027997908a2bb88d7685e76598b84d019ce044d498eca7");
+    let ResolvedReport { provenance, mut pages, warnings, .. } = bracket();
+    let block = pages[0].blocks.iter_mut().find(|b| b.kind.as_str() == "table").unwrap();
+    let payload = r#"{"schema":"resolved_table@1","header":["Name",""],
+        "rows":[[{"kind":"text","text":"Bore"},{"kind":"missing","text":"not provided"}]]}"#;
+    block.payload = fid_canon::parse(payload.as_bytes()).unwrap();
+    assert_eq!(
+        digest(&ResolvedReport::finalize(provenance, pages, warnings).unwrap()),
+        "sha256:2867c7074d82aee19c104f7a7a1b9752296655df0c2cec807cec2e05a8a2614d"
+    );
+}
+
+/// A form as a first article inspection has it, with larger numbers than usual.
+fn large_values() -> ResolvedReport {
+    let ResolvedReport { provenance, mut pages, warnings, .. } = bracket();
+    let long = "Q".repeat(200);
+    let form = |header: &str, widths: &str, cells: &[(&str, &str)]| {
+        let cells: Vec<_> = cells.iter().map(|(k, t)| format!(r#"{{"kind":"{k}","text":"{t}"}}"#)).collect();
+        let payload = format!(
+            r#"{{"schema":"resolved_table@1","header":[{header}],"form_look":{{"widths":[{widths}]}},"rows":[[{}]],"row_notes":[["[a] interpretation: provisional"]]}}"#,
+            cells.join(",")
+        );
+        fid_canon::parse(payload.as_bytes()).unwrap()
+    };
+    let characteristics = form(
+        r#""Balloon","Design requirement","Measured result [a]","Conformance decision","Evaluation basis","Inspection equipment""#,
+        r#""8","26","18","18","15","15""#,
+        &[
+            ("source_value", "C1021"),
+            ("text", "Diameter: 12500.000000 mm +0.025000 / 0\\nOther limits in the source file: min 12499.950000 mm"),
+            ("text", "-12500.012345 mm, below min"),
+            ("text", "not decided"),
+            ("text", "result of another program"),
+            ("text", "transcribed: Shop CMM 4.2"),
+        ],
+    );
+    let part = [("text", "Part identifier"), ("text", &long), ("text", "Serial"), ("source_value", "SN-2026-000123-A")];
+    let part = form(r#""","","","""#, r#""24","26","24","26""#, &part);
+    let mut tables = pages[0].blocks.iter_mut().filter(|b| b.kind.as_str() == "table");
+    tables.next().unwrap().payload = characteristics;
+    let mut second = pages[0].blocks.iter().find(|b| b.kind.as_str() == "table").unwrap().clone();
+    second.id = fid_project::Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0099);
+    second.payload = part;
+    pages[0].blocks.push(second);
+    ResolvedReport::finalize(provenance, pages, warnings).unwrap()
+}
+
+/// What must stay on one line, also on paper.
+const KEPT: [&str; 7] = [
+    "C1021",
+    "12500.000000 mm",
+    "+0.025000 / 0",
+    "12499.950000 mm",
+    "-12500.012345 mm",
+    "SN-2026-000123-A",
+    "Conformance",
+];
+
+/// A number stays with its unit, and only a long word can be broken. The first one of `KEPT` has nothing in it at
+/// which a browser would break it.
+#[test]
+fn numbers_are_marked_to_stay_whole() {
+    let page = text(&large_values());
+    for kept in &KEPT[1..6] {
+        assert!(page.contains(&format!("<span class=\"w\">{kept}")), "{kept}: {page}");
+    }
+    assert!(page.contains(&format!("<span class=\"b\">{}</span>", "Q".repeat(200))));
+    // Any other word that can be broken is a long one, and one with digits a very long one.
+    let broken = page.split("<span class=\"b\">").skip(1).filter_map(|rest| rest.split('<').next());
+    for word in broken {
+        let named = word.contains(|c: char| c.is_ascii_digit());
+        assert!(word.len() > if named { 24 } else { 6 }, "{word}");
+    }
+}
+
+/// A browser breaks a word only at certain signs, so a number without them needs no mark. A digest goes on in the next
+/// line, because the paper would cut it off.
+#[test]
+fn a_paragraph_keeps_its_numbers() {
+    let ResolvedReport { provenance, mut pages, warnings, .. } = bracket();
+    let digest = format!("sha256:{}", "ab".repeat(32));
+    let said = format!("Limits 8.000-8.025 mm, value 8.031, file {digest}");
+    let payload = format!(r#"{{"schema":"resolved_text@1","runs":[{{"kind":"literal","text":"{said}"}}]}}"#);
+    let block = pages[0].blocks.iter_mut().find(|b| b.kind.as_str() == "text").unwrap();
+    block.payload = fid_canon::parse(payload.as_bytes()).unwrap();
+    let page = text(&ResolvedReport::finalize(provenance, pages, warnings).unwrap());
+    let shown =
+        format!("Limits <span class=\"w\">8.000-8.025 mm,</span> value <span class=\"w\">8.031,</span> file {digest}");
+    assert!(page.contains(&shown) && page.contains(",p,h1,caption{overflow-wrap:anywhere}"), "{page}");
+}
+
+/// The lines of the file as Chromium prints it on A4, in the order of the cells. What is cut off at the edge of the
+/// paper is not among them.
+fn printed(html: &str) -> Vec<String> {
+    use std::process::Command;
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("fid-html-print-{}-{next}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (page, paper) = (dir.join("page.html"), dir.join("page.pdf"));
+    // A4, as in most of the world; the browser of the test would take Letter. The font is a wide one, where there is
+    // one: each computer has its own.
+    std::fs::write(&page, html.replace("@page{", "@page{size:A4;").replace("sans-serif", "'DejaVu Sans'")).unwrap();
+    let print = |browser: &str| {
+        Command::new(browser)
+            .args(["--headless", "--no-sandbox", "--disable-gpu", "--no-pdf-header-footer"])
+            .arg(format!("--user-data-dir={}", dir.join("profile").display()))
+            .arg(format!("--print-to-pdf={}", paper.display()))
+            .arg(format!("file://{}", page.display()))
+            .stdin(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    assert!(["google-chrome", "chromium", "chromium-browser"].into_iter().any(print), "no browser");
+    let read = Command::new("pdftotext").arg("-raw").arg(&paper).arg("-").output().unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    String::from_utf8(read.stdout).unwrap().lines().map(str::to_owned).collect()
+}
+
+fn without_blanks(text: &str) -> String {
+    text.split_whitespace().collect()
+}
+
+/// `large_values` on paper: Chromium prints the file, and `pdftotext` reads the lines back. Run it with
+/// `--ignored` where both programs are.
+#[test]
+#[ignore = "needs google-chrome or chromium, and pdftotext"]
+fn no_number_is_broken_on_paper() {
+    let shown = printed(&text(&large_values()));
+    for kept in KEPT {
+        assert!(shown.iter().any(|line| line.contains(kept)), "{kept}: {shown:?}");
+    }
+    assert_eq!(shown.concat().matches('Q').count(), 200, "nothing is cut off at the edge: {shown:?}");
+}
+
+/// `bracket` with one table: its titles and its rows, each cell with its kind.
+fn with_table(titles: &[&str], rows: &[Vec<(&str, String)>]) -> ResolvedReport {
+    let ResolvedReport { provenance, mut pages, warnings, .. } = bracket();
+    let cell = |(kind, text): &(&str, String)| {
+        fid_canon::CValue::Obj(
+            [("kind", (*kind).to_owned()), ("text", text.clone())]
+                .map(|(key, text)| (key.to_owned(), fid_canon::CValue::Str(text)))
+                .into(),
+        )
+    };
+    let list = fid_canon::CValue::Arr;
+    let payload = [
+        ("schema", fid_canon::CValue::Str("resolved_table@1".to_owned())),
+        ("header", list(titles.iter().map(|t| fid_canon::CValue::Str((*t).to_owned())).collect())),
+        ("rows", list(rows.iter().map(|row| list(row.iter().map(cell).collect())).collect())),
+    ];
+    let mut block = pages[0].blocks.iter().find(|b| b.kind.as_str() == "table").unwrap().clone();
+    block.payload = fid_canon::CValue::Obj(payload.map(|(key, v)| (key.to_owned(), v)).into());
+    pages.truncate(1);
+    pages[0].blocks = vec![block];
+    ResolvedReport::finalize(provenance, pages, warnings).unwrap()
+}
+
+/// Every cell of a table is on the paper, whatever the names are, with every value on one line. Where that cannot be,
+/// the export says so.
+#[test]
+#[ignore = "needs google-chrome or chromium, and pdftotext"]
+fn every_cell_is_on_the_paper() {
+    let titles = [
+        "Characteristic",
+        "Value",
+        "Nominal",
+        "Deviation",
+        "Limits",
+        "Compared with the limits",
+        "Status in the file",
+        "Uncertainty in the file",
+        "Measured",
+        "Source",
+    ];
+    let long = "GEHAEUSE_LAGERSITZ_LINKS_VORDERSEITE_BOHRUNG_";
+    let names = ["C1".to_owned(), long.repeat(2)[..66].to_owned(), long.repeat(3)[..130].to_owned()];
+    for columns in [7, 8, 10] {
+        let row = |name: &String| {
+            let texts = [
+                ("text", name.as_str()),
+                ("source_value", "25.031 mm"),
+                ("source_value", "25.000 mm"),
+                ("source_value", "0.031 mm"),
+                ("text", "min 24.980 mm, max 25.020 mm"),
+                ("text", "above the upper limit"),
+                ("text", "NOK"),
+                ("source_value", "2.5E-05 / mm"),
+                ("text", "2026-12-22T08:14:05Z"),
+                ("text", "file 1 (Shop CMM 4.2), SN-HOUSING-2026-0001 / 23"),
+            ];
+            texts[..columns].iter().map(|(kind, text)| (*kind, (*text).to_owned())).collect::<Vec<_>>()
+        };
+        let rows: Vec<_> = names.iter().map(row).collect();
+        let report = with_table(&titles[..columns], &rows);
+        let (bytes, warnings) = html(&report).unwrap();
+        assert!(warnings.is_empty(), "{columns}: {warnings:?}");
+        let shown = printed(&String::from_utf8(bytes).unwrap());
+        let all = without_blanks(&shown.concat());
+        let of_titles = titles[..columns].iter().copied();
+        for text in rows.iter().flatten().map(|(_, text)| text.as_str()).chain(of_titles) {
+            assert!(all.contains(&without_blanks(text)), "{columns}: {text}: {shown:?}");
+        }
+        for value in ["25.031 mm", "25.000 mm", "0.031 mm", "24.980 mm", "25.020 mm"] {
+            let lines = shown.iter().filter(|line| line.contains(value)).count();
+            assert!(lines >= names.len(), "{columns}: {value}: {shown:?}");
+        }
+    }
+
+    let twelve = (0..12).map(|n| ("source_value", format!("{n}2.500 mm"))).collect::<Vec<_>>();
+    let shown = printed(&text(&with_table(&["T"; 12], std::slice::from_ref(&twelve))));
+    assert!(twelve.iter().all(|(_, value)| shown.iter().any(|line| line.contains(value.as_str()))), "{shown:?}");
+}
+
+/// What has no room on the paper is said: a form is refused as in the PDF, and another table has a warning.
+#[test]
+fn a_table_that_is_too_wide_is_not_silent() {
+    let titles: Vec<String> = (1..=12).map(|n| format!("T{n}")).collect();
+    let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
+    let row = vec![("source_value", "123456789012.12345678 mm".to_owned()); 12];
+    let mut report = with_table(&titles, &[row]);
+    let warnings = html(&report).unwrap().1;
+    assert_eq!(warnings.iter().map(|w| w.code()).collect::<Vec<_>>(), ["report.table_wide"]);
+    let fid_canon::CValue::Obj(payload) = &mut report.pages[0].blocks[0].payload else { panic!() };
+    payload.insert("form_look".to_owned(), fid_canon::CValue::Obj(Default::default()));
+    let ResolvedReport { provenance, pages, warnings, .. } = report;
+    let report = ResolvedReport::finalize(provenance, pages, warnings).unwrap();
+    let refused = html(&report).unwrap_err().to_string();
+    assert_eq!(refused, fid_report_out::pdf::pdf(&report, &Default::default()).unwrap_err().to_string());
+    assert!(refused.contains("a form with values too wide for the page"), "{refused}");
+}
+
+/// A table that is too wide loses no word of an outcome to it, and the warning says what a browser does.
+#[test]
+fn a_short_word_stays_whole_in_a_wide_table() {
+    let titles: Vec<String> = (1..=12).map(|n| format!("T{n}")).collect();
+    let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
+    let mut row = vec![("source_value", "123456789012.12345678 mm".to_owned()); 10];
+    row.push(("text", "NOK".to_owned()));
+    row.push(("source_value", "below the lower limit".to_owned()));
+    let (bytes, warnings) = html(&with_table(&titles, &[row])).unwrap();
+    assert_eq!(warnings.len(), 1);
+    let file = String::from_utf8(bytes).unwrap();
+    // Only a word in a span of the class `b` can be broken.
+    assert!(!file.contains("<span class=\"b\">"), "{file}");
+    let said = fid_canon::to_canonical_bytes(&fid_report_out::commands::warning_value(&warnings[0])).unwrap();
+    let said = String::from_utf8(said).unwrap();
+    assert!(said.contains("prints the page smaller or without the last columns"), "{said}");
 }

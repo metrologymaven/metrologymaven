@@ -10,7 +10,7 @@
 //!   the faces and edges their shape aspects resolve to through the usage entities
 //!   (`links`), the PMI items they refer to (`refs`), the presentations linked to them
 //!   (`presented_by`), and their numeric values as authored lexemes with the unit of their
-//!   representation context (`values`).
+//!   representation context or, if none assigns it, the one the unit entity defines (`values`).
 //! - A reference to an entity number the file does not define is kept as
 //!   `link_unresolved`, never dropped.
 //! - Presentation items (annotation occurrences and callouts) are `semantic` when an
@@ -24,14 +24,19 @@
 //! structurally impossible reference is a typed [`PmiError::Malformed`]; nothing panics.
 //! Output is deterministic (D0): items in ascending entity number, lists sorted.
 
+pub mod callouts;
 pub mod context;
+pub mod dat;
+pub mod dim;
 pub mod names;
 mod read;
+pub mod texts;
+pub mod tol;
 
 pub use read::{read_pmi, read_pmi_with};
 
-use fid_io_step::{AngleUnit, Ident, Param, StepLengthUnit};
-use std::collections::BTreeMap;
+use fid_io_step::{AngleUnit, Ident, Param, StepLengthUnit, StepText};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 /// Default limit on the number of graph items.
@@ -39,7 +44,7 @@ pub const DEFAULT_MAX_ITEMS: usize = 1_000_000;
 /// Default limit on the tracked allocation of the graph and its indexes, in bytes.
 pub const DEFAULT_MAX_ALLOC_BYTES: u64 = 1 << 30;
 /// Default limit on work steps (parameters visited, index entries, closure steps).
-pub const DEFAULT_MAX_WORK: u64 = 200_000_000;
+pub const DEFAULT_MAX_WORK: u64 = 20_000_000;
 
 /// Nominal bytes charged per graph item: the item, its map entry and node share.
 pub const ITEM_COST: u64 = 512;
@@ -52,7 +57,7 @@ pub const LINK_COST: u64 = 16;
 /// Nominal bytes charged per index or visited-set entry (map node share included).
 pub const INDEX_COST: u64 = 64;
 /// Nominal bytes charged per value, on top of its lexeme length.
-pub const VALUE_COST: u64 = 160;
+pub const VALUE_COST: u64 = 256;
 
 /// The three-way classification (REQ-IO.CAD.PMI.READ-001).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -91,6 +96,10 @@ pub enum PmiKind {
     ToleranceValue,
     /// A limits-and-fits designation.
     LimitsAndFits,
+    /// A tolerance zone, its form or its projection.
+    ToleranceZone,
+    /// A relationship between two geometric tolerances.
+    ToleranceRelation,
     /// A shape aspect (plain or composite).
     ShapeAspect,
     /// A datum feature.
@@ -119,6 +128,8 @@ impl PmiKind {
             PmiKind::PlusMinus => "plus_minus",
             PmiKind::ToleranceValue => "tolerance_value",
             PmiKind::LimitsAndFits => "limits_and_fits",
+            PmiKind::ToleranceZone => "tolerance_zone",
+            PmiKind::ToleranceRelation => "tolerance_relation",
             PmiKind::ShapeAspect => "shape_aspect",
             PmiKind::DatumFeature => "datum_feature",
             PmiKind::Datum => "datum",
@@ -169,15 +180,14 @@ impl UnsupportedReason {
     }
 }
 
-/// The unit of a value, read from its unit context.
+/// The unit of a value: that of its context or, if none assigns it, what its entity defines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ValueUnit {
     /// The context's effective length unit.
     Length(StepLengthUnit),
     /// The context's plane-angle unit.
     Angle(AngleUnit),
-    /// No context assigns the measure's unit, or the unit is neither a length nor a
-    /// plane angle, or it is not defined.
+    /// The unit is neither a length nor a plane angle, or it is not defined or not known.
     Unresolved,
 }
 
@@ -197,6 +207,8 @@ impl ValueUnit {
 pub struct PmiValue {
     /// The measure-with-unit instance carrying the value.
     pub measure: u64,
+    /// The name of the representation item that carries it. Text of the file: untrusted.
+    pub name: Option<StepText>,
     /// The measure type name (`LENGTH_MEASURE`, ...), when the value is typed.
     pub measure_type: Option<Ident>,
     /// For a real, its authored lexeme as the file spells it. For an integer, its decimal
@@ -208,6 +220,79 @@ pub struct PmiValue {
     /// The representation context the unit is read from.
     pub unit_ctx: Option<u64>,
     /// The unit.
+    pub unit: ValueUnit,
+}
+
+/// An entry in the representation of a dimension that is no value, or a qualifier of a value
+/// (REQ-IO.CAD.PMI.READ-006 and -009). Its texts are text of the file: untrusted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PmiNote {
+    /// The entity number.
+    pub entity: u64,
+    /// Its type names.
+    pub types: Vec<Ident>,
+    /// The name of the item, if it has one.
+    pub name: Option<StepText>,
+    /// The text of a descriptive item or the name of a qualifier.
+    pub text: Option<StepText>,
+    /// For a qualifier, the value it belongs to.
+    pub measure: Option<u64>,
+}
+
+/// The position of a datum target (REQ-IO.CAD.PMI.READ-011): numbers as the file spells them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PmiPlacement {
+    /// The entity number.
+    pub entity: u64,
+    /// Its name, if it has one. Text of the file: untrusted.
+    pub name: Option<StepText>,
+    /// The coordinates of its point.
+    pub location: [Box<str>; 3],
+    /// The direction of its axis, if the file has one.
+    pub axis: Option<[Box<str>; 3]>,
+    /// Its reference direction, if the file has one.
+    pub ref_direction: Option<[Box<str>; 3]>,
+    /// The representation context.
+    pub unit_ctx: Option<u64>,
+    /// The length unit of that context.
+    pub unit: ValueUnit,
+}
+
+/// A relationship of a datum, a datum feature or a datum target that adds no geometry or has
+/// texts (REQ-IO.CAD.PMI.READ-013). Its texts are text of the file: untrusted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PmiRelation {
+    /// The entity number.
+    pub entity: u64,
+    /// The relating side.
+    pub relating: u64,
+    /// The related side.
+    pub related: u64,
+    /// Whether geometry was taken along it.
+    pub followed: bool,
+    /// The name, if it has one.
+    pub name: Option<StepText>,
+    /// The description, if it has one.
+    pub description: Option<StepText>,
+}
+
+/// The radius of a cylindrical or spherical face (REQ-IO.CAD.PMI.READ-014).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PmiRadius {
+    /// The number as the file spells it.
+    pub lexeme: Box<str>,
+    /// The length unit of the representation that the usage names.
+    pub unit: ValueUnit,
+}
+
+/// The plane of a face (REQ-IO.CAD.PMI.READ-014), for comparisons only.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PmiPlane {
+    /// A point of it.
+    pub point: [f64; 3],
+    /// Its normal, of length one.
+    pub normal: [f64; 3],
+    /// The length unit of the representation that the usage names.
     pub unit: ValueUnit,
 }
 
@@ -229,15 +314,109 @@ pub struct PmiItem {
     /// Entity numbers the item refers to (directly or through its aspects, usages,
     /// measures or associations) that the file does not define, sorted.
     pub link_unresolved: Vec<u64>,
+    /// Shape aspects of the item that lead to no geometry, and identified items in `links`
+    /// that are neither a face nor an edge, sorted.
+    pub link_gaps: Vec<u64>,
     /// The PMI items this item refers to (for a linked presentation: the semantic items
     /// it presents), sorted.
     pub refs: Vec<u64>,
     /// The presentation items linked to this item, sorted.
     pub presented_by: Vec<u64>,
+    /// For a datum, the features and targets that establish it; for a datum target, the shape
+    /// aspects it lies on; sorted.
+    pub defined_by: Vec<u64>,
+    /// For a shape aspect, those whose geometry it has: the members of a group, or the aspect that a
+    /// datum feature is; sorted.
+    pub members: Vec<u64>,
+    /// Relationships of a datum, a datum feature or a datum target that say something else.
+    pub relations: Vec<PmiRelation>,
+    /// The positions in the shape representation of a datum target.
+    pub placements: Vec<PmiPlacement>,
     /// Numeric values in parameter order.
     pub values: Vec<PmiValue>,
+    /// What the representation of a dimension has besides values, and the qualifiers of values.
+    pub notes: Vec<PmiNote>,
     /// The instance's parts as parsed.
     pub raw: Vec<(Ident, Vec<Param>)>,
+}
+
+/// What a [`PmiLoose`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum LooseKind {
+    /// The representation of a dimension that no dimension has.
+    Representation,
+    /// What ties qualifiers to something that is no value of an item.
+    Qualification,
+    /// A value that is qualified, or named as a limit or a nominal value.
+    Value,
+    /// A qualifier such as `maximum`. Last, because each of the others can hold one.
+    Qualifier,
+}
+
+impl LooseKind {
+    /// The stable wire name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LooseKind::Representation => "shape_dimension_representation",
+            LooseKind::Qualification => "qualification",
+            LooseKind::Qualifier => "qualifier",
+            LooseKind::Value => "value",
+        }
+    }
+}
+
+/// An entity that belongs to a dimension and that no item uses (REQ-IO.CAD.PMI.READ-017). Its
+/// texts are text of the file: untrusted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PmiLoose {
+    /// The entity number.
+    pub entity: u64,
+    /// What it is.
+    pub what: LooseKind,
+    /// Its type names.
+    pub types: Vec<Ident>,
+    /// Names and qualifiers, its own and of what it holds.
+    pub texts: Vec<StepText>,
+    /// For a qualification, the entity that it names as its value.
+    pub of: Option<u64>,
+    /// Whether the file defines that entity.
+    pub of_is_defined: bool,
+    /// Its numbers.
+    pub values: Vec<PmiValue>,
+}
+
+/// A property that ties texts to an entity (REQ-IO.CAD.PMI.READ-018). Untrusted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PmiText {
+    /// The entity number of the property.
+    pub entity: u64,
+    /// The texts in the order of the file; none if they could not be read.
+    pub texts: Vec<StepText>,
+}
+
+/// What a validation property says about a callout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CalloutKind {
+    /// Its whole text.
+    Text,
+    /// The labels of its datums.
+    Datums,
+}
+
+/// The text of a callout, which the file has to check what was read (REQ-IO.CAD.PMI.READ-020).
+/// Untrusted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PmiCallout {
+    /// The entity number of the property.
+    pub entity: u64,
+    /// What the property names: an item, or a presentation of items.
+    pub on: u64,
+    /// The PMI items it is about, by entity number.
+    pub about: Vec<u64>,
+    /// What it says.
+    pub what: CalloutKind,
+    /// The text.
+    pub text: StepText,
 }
 
 /// The PMI graph of one file.
@@ -245,6 +424,24 @@ pub struct PmiItem {
 pub struct PmiGraph {
     /// Optional suggestion for operator review, never an adopted interpretation.
     pub proposed_context: Option<context::ProposedSpecContext>,
+    /// The contexts of the representations that the usages take geometry from.
+    pub body_contexts: BTreeSet<u64>,
+    /// The length units of the representations that the usages take geometry from.
+    pub body_units: BTreeSet<StepLengthUnit>,
+    /// The radii of the faces that usages name, where the surface has one.
+    pub radii: BTreeMap<u64, PmiRadius>,
+    /// The planes of the faces that usages name.
+    pub planes: BTreeMap<u64, PmiPlane>,
+    /// Unit entities that were read by their factor alone, and the contexts that assign one.
+    pub guessed_units: BTreeSet<u64>,
+    /// The product definition behind each product definition shape.
+    pub products: BTreeMap<u64, u64>,
+    /// The texts that the file ties to an entity, which need not be an item, by its number.
+    pub texts: BTreeMap<u64, Vec<PmiText>>,
+    /// The texts of callouts, by the entity number of the property.
+    pub callouts: Vec<PmiCallout>,
+    /// Parts of dimensions that no item uses, by entity number.
+    pub loose: Vec<PmiLoose>,
     /// Every PMI-related instance, by entity number.
     pub items: BTreeMap<u64, PmiItem>,
 }

@@ -1,13 +1,15 @@
 //! The scan comparisons of a project, as the facts that a report shows of each.
 
+use super::left_out::{LeftOut, Why};
 use crate::inspection::align::{Behind, Poses};
 use crate::interop::bad;
 use fid_bus::error::BusError;
 use fid_bus::handler::{HandlerCtx, HandlerError, StateView};
-use fid_canon::CValue::{Arr, Obj, Str};
+use fid_canon::CValue::{self, Arr, Obj, Str};
 use fid_num::fmt::{format, FormatSpec, FormatterId, Precision, Unit};
+use fid_overlay::legend::Unjudged;
 use fid_project::{Tree, Uuid};
-use fid_scan_cmd::Element;
+use fid_scan_cmd::{Element, Record, POINT_RESULT};
 use fid_scan_cmp::DeviationField;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -15,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) type Facts = Vec<(String, String)>;
 
 /// Millimetres to 0.1 µm. `None` stands for a comparison without a compared point.
-fn millimetres(metres: Option<f64>) -> Result<String, BusError> {
+pub(super) fn millimetres(metres: Option<f64>) -> Result<String, BusError> {
     metres.map_or_else(|| Ok("none, because no point was compared".to_owned()), length)
 }
 
@@ -83,15 +85,69 @@ impl Open {
                  changed since."
             ),
             (Self::Proposed, true) => format!(
-                "The alignment of scan comparison {of} is only proposed: an agent or a script made or changed it, \
-                 and nobody has adopted it."
+                "An agent or a script made or changed the alignment of scan comparison {of}. It is a proposal and has \
+                 not been adopted."
             ),
             (Self::Proposed, false) => format!(
-                "The alignments of scan comparisons {of} are only proposed: an agent or a script made or changed \
-                 them, and nobody has adopted them."
+                "An agent or a script made or changed the alignments of scan comparisons {of}. They are proposals and \
+                 have not been adopted."
             ),
         }
     }
+}
+
+/// Measured points of a comparison that have no reference within the search distance. The worst place of the part can be
+/// among them, and no deviation of the report shows it.
+struct Far {
+    /// The number of the comparison, counted from 1.
+    of: usize,
+    points: u64,
+    /// The distance of the farthest, with "at least" where the distance of some is not known. `None` where that says no
+    /// more than the search distance.
+    farthest: Option<String>,
+    searched: String,
+}
+
+impl Far {
+    fn of(of: usize, points: &Unjudged) -> Result<Option<Self>, BusError> {
+        if points.far == 0 {
+            return Ok(None);
+        }
+        let searched = length(points.radius_m)?;
+        let farthest = Some(points.least_m).filter(|m| *m > points.radius_m).map(length).transpose()?;
+        let farthest = farthest.filter(|far| *far != searched).map(|far| match points.farthest_m {
+            Some(_) => far,
+            None => format!("at least {far}"),
+        });
+        Ok(Some(Self { of, points: points.far, farthest, searched }))
+    }
+
+    /// The sentence for the first page.
+    fn said(&self) -> String {
+        let Self { of, points, farthest, searched } = self;
+        let [points_are, were, the_farthest] = match points {
+            1 => ["point of scan comparison", "was", "it"],
+            _ => ["points of scan comparison", "were", "the farthest"],
+        };
+        let away = farthest.as_ref().map_or_else(String::new, |far| format!(": {the_farthest} is {far} away"));
+        format!(
+            "{points} measured {points_are} {of} {were} not judged, because the reference is more than {searched} \
+             away{away}. The deviations of this comparison do not show this. Compare again with a larger search distance."
+        )
+    }
+}
+
+/// The sentence for the first page about `points` of the comparison `of` for which no nearest point of the reference was
+/// found. They are not too far away, or nobody knows it, so a larger search distance does not help.
+fn unanswered(&(of, points): &(usize, usize)) -> String {
+    let [points_are, were, them, they_are] = match points {
+        1 => ["point of scan comparison", "was", "it", "it is"],
+        _ => ["points of scan comparison", "were", "them", "they are"],
+    };
+    format!(
+        "{points} measured {points_are} {of} {were} not judged, because no nearest point of the reference was found for \
+         {them}. No deviation is known there, and {they_are} within no limits."
+    )
 }
 
 /// The comparisons of a project.
@@ -100,15 +156,46 @@ pub(super) struct Comparisons {
     pub all: Vec<Facts>,
     /// What is open about them, each with the number of the comparison, counted from 1.
     pub open: Vec<(Open, usize)>,
+    /// Those with points that are too far away to be judged.
+    far: Vec<Far>,
+    /// Those with points that have no answer, and how many.
+    unanswered: Vec<(usize, usize)>,
+    /// All scans and models, and what was made from them.
+    pub elements: BTreeSet<Uuid>,
+    /// What the project has of scans and the report does not show.
+    pub left_out: Vec<LeftOut>,
+    /// Results that cannot be read; each has a section of its own among `all`.
+    pub unread: Vec<Uuid>,
 }
 
 impl Comparisons {
     /// What a person must know before looking at the numbers, the worst first.
     pub fn first(&self) -> Vec<String> {
+        /// More names say nothing more.
+        const NAMES: usize = 5;
+        let named: Vec<String> = self.unread.iter().take(NAMES).map(Uuid::to_string).collect();
+        let more = self.unread.len().saturating_sub(NAMES);
+        let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+        let missing = match self.unread.len() {
+            0 => None,
+            1 => Some("1 result of a scan command cannot be read and is not in this report".to_owned()),
+            n => Some(format!("{n} results of scan commands cannot be read and are not in this report")),
+        };
+        let missing = missing.map(|what| format!("{what}: {}{more}.", named.join(", ")));
         let numbers =
             |open: Open| self.open.iter().filter(|(o, _)| *o == open).map(|(_, n)| *n).collect::<Vec<usize>>();
         let found = Open::ALL.into_iter().map(|open| (open, numbers(open)));
-        found.filter(|(_, numbers)| !numbers.is_empty()).map(|(open, numbers)| open.said(&numbers)).collect()
+        let open = found.filter(|(_, numbers)| !numbers.is_empty()).map(|(open, numbers)| open.said(&numbers));
+        let more = |all: usize| {
+            let more = all.checked_sub(NAMES).filter(|n| *n > 0);
+            more.map(|n| {
+                let comparisons = if n == 1 { "comparison" } else { "comparisons" };
+                format!("The same is true of points of {n} more scan {comparisons}.")
+            })
+        };
+        let far = self.far.iter().take(NAMES).map(Far::said).chain(more(self.far.len()));
+        let lost = self.unanswered.iter().take(NAMES).map(unanswered).chain(more(self.unanswered.len()));
+        missing.into_iter().chain(open).chain(far).chain(lost).collect()
     }
 }
 
@@ -117,6 +204,7 @@ fn doubt(code: &str) -> String {
     match code {
         "coarse_alignment" => "It is only a rough one.".to_owned(),
         "poor_fit" => "The parts fit badly in it.".to_owned(),
+        fid_align::OLD_321_ORIGIN => format!("{}.", fid_align::OLD_321_ORIGIN_WORDS),
         "actual_not_an_input" => "It was made from another scan.".to_owned(),
         "alignment_without_inputs" => {
             "It was made from numbers only, so nothing shows that it belongs to this scan.".to_owned()
@@ -156,7 +244,7 @@ fn alignment(id: &str, behind: Option<&Behind>, from: &[String], doubts: &[Strin
     }
     said.push_str(&format!(" ({id})."));
     if behind.proposed {
-        said.push_str(" Only proposed: an agent or a script made or changed it, and nobody has adopted it.");
+        said.push_str(" An agent or a script made or changed it. It is a proposal and has not been adopted.");
     }
     for code in doubts {
         said.push(' ');
@@ -195,6 +283,124 @@ fn name(tree: &Tree, id: &Uuid, element: Option<&Element>) -> String {
     format!("{what} ({})", id.split('-').next().unwrap_or(&id))
 }
 
+/// Whether `element` is a scan or a model, and if it is not, what it is in words. None for what is no result: a
+/// selection and a group say what somebody chose. A comparison and an alignment are named elsewhere.
+fn kind(element: &Element) -> Option<(Why, &'static str)> {
+    Some(match element {
+        Element::Cloud(_) | Element::Mesh(_) | Element::DerivedMesh(_) | Element::Cad { .. } => (Why::Scan, ""),
+        Element::Field { .. } | Element::Alignment { .. } | Element::Region(_) => return None,
+        Element::SectionComparison { .. } => (Why::ScanResult, "section comparison"),
+        Element::Thickness { .. } => (Why::ScanResult, "wall thickness"),
+        Element::Section(_) => (Why::ScanDetail, "section"),
+        Element::Slice(_) => (Why::ScanDetail, "slice"),
+        Element::Record(record) => return kind_of_record(record.kind),
+    })
+}
+
+/// The same of what a scan command read out of a scan or a comparison.
+fn kind_of_record(kind: &str) -> Option<(Why, &'static str)> {
+    Some(match kind {
+        "cloud_group" => return None,
+        POINT_RESULT => (Why::ScanResult, "comparison point"),
+        "edge_comparison" => (Why::ScanResult, "edge comparison"),
+        "slice_fit" => (Why::ScanResult, "fit to a slice"),
+        // It compares the wall thickness with limits.
+        "thickness_stats" => (Why::ScanResult, "statistics of a wall thickness"),
+        "extremes" => (Why::ScanDetail, "largest deviations"),
+        "label" => (Why::ScanDetail, "label"),
+        _ => (Why::ScanDetail, "scan result of a kind that this version does not know"),
+    })
+}
+
+/// Whether a member at any depth says that something is not between its limits, for a record of any kind: `inside` is
+/// false, points are counted in `below` or `above`, or it is decided that it does not conform.
+fn outside(value: &CValue) -> bool {
+    match value {
+        Obj(members) => members.iter().any(|(key, value)| match (key.as_str(), value) {
+            ("inside", CValue::Bool(inside)) => !inside,
+            ("below" | "above", CValue::Num(points)) => *points > 0.,
+            ("decision" | "outcome", Str(decided)) => decided == "NONCONFORMS",
+            (_, value) => outside(value),
+        }),
+        Arr(all) => all.iter().any(outside),
+        _ => false,
+    }
+}
+
+/// What a record says of the limits that something in it is outside of.
+fn limits_broken(record: &Record) -> Result<Option<String>, BusError> {
+    if !outside(&record.value) {
+        return Ok(None);
+    }
+    let general = "outside its limits".to_owned();
+    // The first region is the whole wall, and each other one a part of it.
+    let (Some(Arr(limits)), Some(Arr(regions))) = (record.get("limits"), record.get("regions")) else {
+        return Ok(Some(general));
+    };
+    let ([CValue::Num(min), CValue::Num(max)], Some(Obj(whole))) = (limits.as_slice(), regions.first()) else {
+        return Ok(Some(general));
+    };
+    let mut said = vec![];
+    for (side, limit) in [("below", min), ("above", max)] {
+        if let Some(CValue::Num(points)) = whole.get(side).filter(|points| **points != CValue::Num(0.)) {
+            let are = if *points == 1. { "point is" } else { "points are" };
+            said.push(format!("{points} {are} {side} {}", length(*limit)?));
+        }
+    }
+    Ok(Some(if said.is_empty() { general } else { format!("outside its limits: {}", said.join(" and ")) }))
+}
+
+/// What the report leaves out of an element that no comparison used.
+fn unused(tree: &Tree, id: &Uuid, element: &Element) -> Result<Option<LeftOut>, BusError> {
+    let Some((why, what)) = kind(element) else { return Ok(None) };
+    if why == Why::Scan {
+        return Ok(Some(LeftOut::new(why, name(tree, id, Some(element)))));
+    }
+    let named = tree.element(id).map(|e| e.name().as_untrusted_str().trim()).filter(|name| !name.is_empty());
+    let mut left = LeftOut::new(why, named.map_or_else(|| what.to_owned(), |name| format!("{what} {name}")));
+    if let Element::Record(record) = element {
+        left.bad = limits_broken(record)?;
+        if let Some(Str(characteristic)) = record.get("char") {
+            left.name = format!("{what} {characteristic}");
+        }
+    }
+    Ok(Some(left))
+}
+
+/// In which stages the scans of the result `id` were measured.
+enum MeasuredIn {
+    Live(BTreeSet<Uuid>),
+    /// One of them is in no stage any more but this removed one, by its label.
+    Removed(Option<String>),
+}
+
+fn measured_in(view: &dyn StateView, tree: &Tree, id: &Uuid) -> MeasuredIn {
+    let live = tree.live_stages();
+    let mut found = BTreeSet::new();
+    let removed = crate::scan::measured_from(view, *id).into_iter().find_map(|(scan, digest)| {
+        let of: Vec<Uuid> = tree
+            .element(&scan)?
+            .slots()
+            .iter()
+            .filter(|(_, slot)| slot.digest == Some(digest))
+            .map(|(stage, _)| *stage)
+            .collect();
+        let is_live = |stage: &&Uuid| live.contains(*stage);
+        found.extend(of.iter().filter(is_live));
+        let gone = of.first().filter(|_| !of.iter().any(|stage| is_live(&stage)))?;
+        Some(super::data::label(tree, gone))
+    });
+    removed.map_or(MeasuredIn::Live(found), MeasuredIn::Removed)
+}
+
+/// The label of the removed stage in which the scan of the comparison `id` was measured, if it is in no other one.
+fn removed(view: &dyn StateView, tree: &Tree, id: &Uuid) -> Option<Option<String>> {
+    match measured_in(view, tree, id) {
+        MeasuredIn::Live(_) => None,
+        MeasuredIn::Removed(label) => Some(label),
+    }
+}
+
 /// What the project knows about the alignment of a comparison.
 #[derive(Default)]
 struct Applied {
@@ -216,7 +422,7 @@ fn facts(
         .map_or_else(|| "not in the project any more".to_owned(), |(id, element)| name(tree, id, Some(element)));
     let made_from = applied.behind.iter().flat_map(|b| &b.from);
     let made_from: Vec<String> = made_from.map(|id| name(tree, id, elements.get(id))).collect();
-    let what = [
+    let mut what = vec![
         ("Scan", name(tree, actual, elements.get(actual))),
         ("Reference", reference),
         ("Points compared", stats.valid.to_string()),
@@ -230,11 +436,45 @@ fn facts(
         ("Method", from.algorithm_id.to_string()),
         ("Search distance", millimetres(Some(from.max_distance_m))?),
     ];
+    // Said only where it is so, right below the points that they are among.
+    let below = what.iter().position(|(what, _)| *what == "Points left out").unwrap_or(what.len());
+    what.splice(below..below, unsure(field)?);
     Ok(what.into_iter().map(|(what, is)| (what.to_owned(), is)).collect())
+}
+
+/// What a person must know of points without an answer, and of deviations that the reference itself makes uncertain.
+fn unsure(field: &DeviationField) -> Result<Vec<(&'static str, String)>, BusError> {
+    let mut out = Vec::new();
+    let lost = field.not_judged().len();
+    if lost > 0 {
+        let said = format!(
+            "{lost} of the points without a match. No nearest point of the reference was found for them, so no \
+             deviation is known there, and they are within no limits."
+        );
+        out.push(("Points not judged", said));
+    }
+    let loose = field.at_loose_edges();
+    if let Some(most) = loose.iter().map(|x| x.1).max_by(f64::total_cmp) {
+        let said = format!(
+            "{}, measured to edges of the reference that lie off their faces. They are uncertain by up to {}.",
+            loose.len(),
+            millimetres(Some(most))?
+        );
+        out.push(("Uncertain deviations", said));
+    }
+    Ok(out)
 }
 
 /// What the report of a run says of a scan.
 type Remark<'a> = &'a dyn Fn(&Uuid) -> Option<String>;
+
+/// Which results a report shows, and what the report of a run says of the scans in them.
+pub(super) struct Wanted<'a> {
+    /// `None` for all.
+    pub only: Option<&'a BTreeSet<Uuid>>,
+    pub remark: Remark<'a>,
+    pub of_reference: Remark<'a>,
+}
 
 /// Every comparison at the head of `view`, in the order of their IDs, or those among `only`.
 pub(super) fn read(
@@ -243,14 +483,15 @@ pub(super) fn read(
     view: &dyn StateView,
     ctx: &HandlerCtx,
     tree: &Tree,
-    only: Option<&BTreeSet<Uuid>>,
-    [remark, of_reference]: [Remark<'_>; 2],
+    Wanted { only, remark, of_reference }: &Wanted<'_>,
+    points: &mut super::places::Points,
 ) -> Result<Comparisons, BusError> {
     let told = |e: HandlerError| match e {
         HandlerError::Refused(e) => e,
         _ => bad("the scans of the project cannot be read"),
     };
     let state = host.snapshot(view, ctx.cancel()).map_err(told)?;
+    points.fill(&state.project, &crate::scan::points::created(view), *only);
     let elements = &state.project.elements;
     let fields = || {
         let of_run = elements.iter().filter(|(id, _)| only.is_none_or(|only| only.contains(*id)));
@@ -267,6 +508,12 @@ pub(super) fn read(
     };
     let mut out = Comparisons::default();
     for (id, actual, field) in fields() {
+        // Its values are not in the report either. The stage of a run is never removed while it runs.
+        if let Some(stage) = removed(view, tree, id).filter(|_| only.is_none()) {
+            let scan = name(tree, actual, elements.get(actual));
+            out.left_out.push(LeftOut { stage, ..LeftOut::new(Why::RemovedComparison, scan) });
+            continue;
+        }
         let doubts = match records.get(id) {
             Some(Obj(record)) => record.get("warnings").and_then(|w| if let Arr(w) = w { Some(w) } else { None }),
             _ => None,
@@ -287,11 +534,62 @@ pub(super) fn read(
         out.all.push(said);
         let open = Open::of(&field.provenance().alignment_id, applied.behind.as_ref());
         out.open.extend(open.into_iter().map(|open| (open, out.all.len())));
+        if let Some(points) = state.unjudged.get(id) {
+            out.far.extend(Far::of(out.all.len(), points)?);
+        }
+        let lost = field.not_judged().len();
+        out.unanswered.extend((lost > 0).then_some((out.all.len(), lost)));
+    }
+    let places = points.ids();
+    // A run has one stage.
+    if only.is_none() {
+        let mut stages = BTreeMap::new();
+        for id in &places {
+            match measured_in(view, tree, id) {
+                MeasuredIn::Removed(stage) => out.left_out.extend(points.leave_out(id, stage)),
+                MeasuredIn::Live(of) => {
+                    let labels = of.iter().filter_map(|stage| super::data::label(tree, stage));
+                    stages.insert(*id, labels.collect::<Vec<_>>().join(", "));
+                }
+            }
+        }
+        // A project with one stage has nothing to tell apart.
+        points.stages = (tree.live_stages().len() > 1).then_some(stages);
+    }
+    let references: BTreeSet<_> = fields().map(|(.., field)| field.provenance().nominal_digest).collect();
+    let used = elements.iter().filter(|(_, element)| references.contains(&element.digest())).map(|(id, _)| *id);
+    // What a scan was made from is behind the comparison too.
+    let used = used.chain(fields().map(|(_, actual, _)| *actual)).chain(places);
+    let mut used = crate::scan::with_sources(view, used.collect());
+    used.extend(crate::scan::points::nominals(view, &used));
+    let used = crate::scan::with_sources(view, used);
+    let mut not_shown = vec![];
+    for (id, element) in elements {
+        if matches!(element, Element::Field { .. } | Element::Alignment { .. }) {
+            continue;
+        }
+        out.elements.insert(*id);
+        if only.is_some_and(|only| !only.contains(id)) {
+            continue;
+        }
+        if !used.contains(id) {
+            not_shown.extend(unused(tree, id, element)?);
+        }
+    }
+    // Their IDs have no order that a person sees.
+    not_shown.sort_by_cached_key(|left| super::data::natural(&left.name));
+    out.left_out.extend(not_shown);
+    // What could not be read is named, so that nobody takes the report for complete.
+    for (id, why) in state.unread.iter().filter(|(id, _)| only.is_none_or(|only| only.contains(*id))) {
+        out.unread.push(*id);
+        out.elements.insert(*id);
+        out.all.push(vec![("Result".to_owned(), id.to_string()), ("Not shown".to_owned(), format!("{why}."))]);
     }
     Ok(out)
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -324,14 +622,120 @@ mod tests {
         let codes = ["coarse_alignment", "poor_fit", "actual_not_an_input", "alignment_without_inputs", "new_doubt"];
         let shown = alignment(ID, Some(&behind(false, true)), &from[..1], &codes.map(str::to_owned));
         assert!(shown.starts_with("OUTDATED: "), "{shown}");
-        for said in ["Only proposed", "a rough one", "fit badly", "another scan", "numbers only", "know: new_doubt"] {
+        for said in [
+            "An agent or a script made or changed it",
+            "has not been adopted",
+            "a rough one",
+            "fit badly",
+            "another scan",
+            "numbers only",
+            "know: new_doubt",
+        ] {
             assert!(shown.contains(said), "{said}: {shown}");
         }
     }
 
+    /// A label is no scan, and a group is a choice. What has a value of its own is named with the missing values.
+    #[test]
+    fn a_record_is_named_by_what_it_is() {
+        let of = |kind: &str| kind_of_record(kind).map(|(why, what)| (why == Why::ScanResult, what));
+        assert_eq!(of("cloud_group"), None);
+        for (kind, value, what) in [
+            (POINT_RESULT, true, "comparison point"),
+            ("edge_comparison", true, "edge comparison"),
+            ("slice_fit", true, "fit to a slice"),
+            ("thickness_stats", true, "statistics of a wall thickness"),
+            ("extremes", false, "largest deviations"),
+            ("label", false, "label"),
+            ("new", false, "scan result of a kind that this version does not know"),
+        ] {
+            assert_eq!(of(kind), Some((value, what)), "{kind}");
+        }
+    }
+
+    /// Whatever member of a record says so, and however deep it is.
+    #[test]
+    fn limits_that_are_not_met_are_found_in_every_form() {
+        let of = |text: &str| outside(&fid_canon::parse(text.as_bytes()).unwrap());
+        for bad in [
+            r#"{"inside":false}"#,
+            r#"{"regions":[{"below":0,"above":0},{"below":0,"above":2}]}"#,
+            r#"{"regions":[{"below":1,"above":0}]}"#,
+            r#"{"decision":"NONCONFORMS"}"#,
+            r#"{"result":{"outcome":"NONCONFORMS"}}"#,
+        ] {
+            assert!(of(bad), "{bad}");
+        }
+        for good in [
+            r#"{"inside":true,"decision":"NOT_DECIDABLE"}"#,
+            r#"{"regions":[{"below":0,"above":0,"within":5}]}"#,
+            r#"{"side":"below","above":null}"#,
+        ] {
+            assert!(!of(good), "{good}");
+        }
+    }
+
+    /// Every command that writes a result and takes limits, and where the first page finds what is outside of them. A
+    /// new one has to be added here, and to the report.
+    #[test]
+    fn every_command_with_limits_is_known() {
+        const LIMITS: [&str; 14] = [
+            "min",
+            "max",
+            "lower",
+            "upper",
+            "lower_limit",
+            "upper_limit",
+            "lower_deviation",
+            "upper_deviation",
+            "limits",
+            "tolerance",
+            "tol",
+            "usl",
+            "lsl",
+            "zone",
+        ];
+        let defs = fid_registry_build::declarations(&fid_registry_build::SOURCES).unwrap();
+        let takes = |of: &CValue| {
+            let Obj(schema) = of else { return false };
+            let Some(Obj(of)) = schema.get("properties") else { return false };
+            of.keys().any(|key| LIMITS.contains(&key.as_str()))
+        };
+        let writer = |def: &CValue| {
+            let Obj(def) = def else { return None };
+            let writes = def.get("side_effect") == Some(&Str("W2".to_owned()));
+            let Some(Str(id)) = def.get("id").filter(|_| writes && def.get("params_schema").is_some_and(takes)) else {
+                return None;
+            };
+            Some(id.clone())
+        };
+        let found: BTreeSet<String> = defs.iter().filter_map(|decl| writer(&decl.0)).collect();
+        let known = [
+            // `places`: every kind of comparison point is a place of its own in the table.
+            "compare.edge_create_points",
+            "compare.point_create",
+            "compare.thickness_create_points",
+            // `limits_broken` above.
+            "compare.thickness_stats",
+            // `measured` and `data`: a value of its own in the table.
+            "construct.relate_elements",
+            // How closely a feature follows its model. No result is compared with it.
+            "geo.extract_nominal",
+            // The corners of a box, and what is selected.
+            "mesh.clip_box",
+            "mesh.select_curvature",
+            // What a balloon of a drawing asks for. Its value is a result of its own.
+            "report.add_balloon",
+            "report.add_char_balloon",
+        ];
+        assert_eq!(found, known.map(str::to_owned).into());
+    }
+
     #[test]
     fn what_is_open_is_said_the_worst_first() {
-        let of = |open: &[(Open, usize)]| Comparisons { all: vec![vec![]; 3], open: open.to_vec() }.first();
+        let of = |open: &[(Open, usize)]| {
+            Comparisons { all: vec![vec![]; 3], open: open.to_vec(), ..Default::default() }.first()
+        };
         assert!(of(&[]).is_empty());
         let one = "Scan comparison 2 is outdated: its alignment, or what went into it, has changed since. Do not use \
                    the deviations; compare again.";
@@ -348,10 +752,59 @@ mod tests {
             "The alignment of scan comparison 3 was deleted.",
             "Scan comparisons 1, 3 are outdated: their",
             "This project does not follow what became of the alignment of scan comparison 2: it can",
-            "The alignments of scan comparisons 1, 3 are only proposed: an agent",
+            "An agent or a script made or changed the alignments of scan comparisons 1, 3. They",
         ];
         assert_eq!(all.len(), starts.len());
         assert!(all.iter().zip(starts).all(|(said, start)| said.starts_with(start)), "{all:?}");
+    }
+
+    /// The first page says so of each, with the distance if it is known.
+    #[test]
+    fn points_too_far_away_to_be_judged_are_on_the_first_page() {
+        let far = |of, far, farthest_m, least_m| {
+            let points = Unjudged { far, farthest_m, least_m, radius_m: 0.0002, unmatched: 7, no_answer: 2 };
+            Far::of(of, &points).unwrap()
+        };
+        assert!(far(1, 0, Some(0.), 0.).is_none());
+        let first = |far: Vec<Far>| Comparisons { far, ..Default::default() }.first();
+        let known = far(1, 105, Some(0.0004), 0.0004).unwrap();
+        assert_eq!(
+            first(vec![known]),
+            ["105 measured points of scan comparison 1 were not judged, because the reference is more than 0.2000 mm \
+              away: the farthest is 0.4000 mm away. The deviations of this comparison do not show this. \
+              Compare again with a larger search distance."]
+        );
+        let some_unknown = first(vec![far(1, 105, None, 0.0004).unwrap()]).remove(0);
+        assert!(some_unknown.contains("away: the farthest is at least 0.4000 mm away."), "{some_unknown}");
+        // A distance that is not known, or that reads like the search distance, says nothing more.
+        for unknown in [far(2, 1, None, 0.0002), far(2, 1, Some(0.000_200_01), 0.000_200_01)] {
+            assert_eq!(
+                first(vec![unknown.unwrap()]),
+                ["1 measured point of scan comparison 2 was not judged, because the reference is more than 0.2000 mm \
+                  away. The deviations of this comparison do not show this. Compare again with a larger search distance."]
+            );
+        }
+        let many = (1..=7).map(|of| far(of, 3, Some(0.0004), 0.0004).unwrap()).collect();
+        let said = first(many);
+        assert_eq!(said.len(), 6);
+        assert_eq!(said[5], "The same is true of points of 2 more scan comparisons.");
+    }
+
+    /// Points without an answer are not said to be too far away, and nothing says that a larger search distance helps.
+    #[test]
+    fn points_without_an_answer_are_on_the_first_page() {
+        let first = |unanswered| Comparisons { unanswered, ..Default::default() }.first();
+        assert_eq!(
+            first(vec![(1, 1), (3, 2)]),
+            [
+                "1 measured point of scan comparison 1 was not judged, because no nearest point of the reference was \
+                 found for it. No deviation is known there, and it is within no limits.",
+                "2 measured points of scan comparison 3 were not judged, because no nearest point of the reference was \
+                 found for them. No deviation is known there, and they are within no limits."
+            ]
+        );
+        let said = first((1..=6).map(|of| (of, 1)).collect());
+        assert_eq!((said.len(), said[5].as_str()), (6, "The same is true of points of 1 more scan comparison."));
     }
 
     #[test]

@@ -21,8 +21,9 @@ If the terminal does not know `fid`, open a new one. On Linux and macOS, `~/.loc
 ## 2. Allow two folders (once, as administrator)
 
 `fid` reads and writes only in folders that an administrator of the computer has allowed. Make a folder for this
-work, and in it the folders `projects` and `incoming`. Then an administrator saves this text in the settings file,
-with the path of your folder in place of `<folder>`:
+work, and in it the folders `projects` and `incoming`. Do that with your own account, for example in your user folder,
+so that you may write there. Only the settings file needs an administrator, who saves this text in it, with the path of
+your folder in place of `<folder>`:
 
 ```json settings
 {
@@ -38,12 +39,18 @@ with the path of your folder in place of `<folder>`:
 
 | System | Settings file |
 |---|---|
-| Windows | `%ProgramData%\fiducial\settings.json` |
+| Windows | `C:\Program Files\Fiducial\settings.json` |
 | Linux | `/etc/fiducial/settings.json` |
 | macOS | `/Library/Application Support/fiducial/settings.json` |
 
 Write the path with `/`, on Windows too: `C:/Users/ada/metrology/projects`. If the file is there already, add the two
 lines to its list. No `fid` command can change this list.
+
+If the administrator makes the folder, you need the right to write in it. A new folder directly on drive `C:` normally
+gives that to everybody with an account on the computer. On Linux and macOS the administrator has to give the folder to
+you: `sudo chown -R <your name> <folder>`.
+
+After this step nothing here needs an administrator.
 
 `fid` writes to an `export` folder and only reads from an `import` folder. From now on `root:work/` means the first
 one and `root:in/` the second.
@@ -57,6 +64,7 @@ fid project create-project --target root:work/block --label "Block"
 ```text
 project.create_project@1: committed
 journal entry: sha256:…
+project <project> in root:work/block: Block
 result: {…"project":"<project>"}
 ```
 
@@ -215,7 +223,7 @@ result: {…"element":"<hole>","feature":{…"kind":"circle3",…"r":0.005007506
 ```
 
 **Answers are always in metres**, whatever unit you typed. The radius `r` is 0.0050075 m, so the hole is
-10.015 mm wide. `fid` cannot compare a diameter with its limits yet; you do that yourself.
+10.015 mm wide. `fid` cannot compare the diameter of a fitted circle with its limits yet; you do that yourself.
 
 ## 6. Measure the height
 
@@ -232,8 +240,8 @@ journal entry: sha256:…
 result: {…"element":"<height>",…"length":0.02001,…}
 ```
 
-The block is 20.01 mm high. `fid` keeps the limits with the value, but **it does not say yet whether the value is
-within them**: 20.01 lies between 19.95 and 20.05, so this one is good.
+The block is 20.01 mm high. `fid` keeps the limits with the value. This answer does not say whether the value is
+within them; the report in step 9 does.
 
 You can look at a value again at any time:
 
@@ -298,9 +306,7 @@ journal entry: sha256:…
 result: {"dropped":[],…"entity_counts":{"results.transcribed_result":"3","results.transcription_record":"1"},…"warnings":[],…}
 ```
 
-All three rows are in the project and nothing was dropped. `fid` does not say that the width is wrong: 60.14 is more
-than the 60.1 that the table allows. Look at your limits yourself for now. **This version cannot show the imported values again**, so
-keep your table.
+All three rows are in the project and nothing was dropped. This answer does not compare them with their limits either.
 
 ## 8. Take something back, and check the record
 
@@ -339,8 +345,44 @@ result: {…"ok":true}
 
 ## 9. The report
 
-**Comes with the next version.** The report commands are in the program, but they do not work from the command line
-yet. Until then, `fid project show-value` gives you each value for a report of your own.
+Make a report from a template that lists every characteristic:
+
+```sh
+fid report apply-template --template tmpl:char-table --title "Block"
+```
+
+```text
+report.apply_template@1: committed
+journal entry: sha256:…
+result: {…"report_id":"<report>"…}
+```
+
+Write it as a PDF into the folder `projects`:
+
+```sh
+fid report export-pdf --root root:work --name block.pdf --resolved <report>
+```
+
+```text
+report.export_pdf@1: committed
+journal entry: sha256:…
+result: {…"name":"block.pdf"…"warning_count":0…}
+```
+
+Open `block.pdf`. It says that 1 of 4 values is outside its limits: the width, 60.14 mm, where 60.1 mm is the most
+that is allowed. The other three are inside: the height and the hole diameter from the table of step 7, and the height
+that `fid` measured itself in step 6. For each value, the report says where it comes from.
+
+- **The report does not decide whether the block is good**, because the uncertainty of the values is not known.
+- At its end it names what the project has and the report does not show, such as the points and the fitted planes.
+
+The same report for other programs:
+
+- `fid report export-html --root root:work --name block.html --resolved <report>` for a browser.
+- `fid report export-spreadsheet --root root:work --name block.xlsx --resolved <report>` for a spreadsheet.
+- `fid report export-csv --root root:work --base block --resolved <report>` for a file of plain text for each table.
+  A spreadsheet that is set to decimal commas, as in Germany, reads `20.013` in such a file as 20013. For it, take the
+  `.xlsx` file, or add `--decimal-mark comma`.
 
 ## When something does not work
 

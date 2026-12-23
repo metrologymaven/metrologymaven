@@ -150,31 +150,74 @@ fn ac3_a_path_is_not_a_root() {
 }
 
 #[test]
-fn ac4_names_are_plain() {
+fn ac4_a_refused_name_is_told_why() {
     let r = Roots::new("ac4");
-    let long = "a".repeat(129);
+    let (long, umlauts) = ("a".repeat(129), "\u{e4}".repeat(65));
     let bad = [
-        "../x.pdf",
-        ".hidden",
-        "a/b.pdf",
-        &long,
-        "",
-        "a b.pdf",
-        "a\\b",
-        "a:b",
-        "\u{e9}.pdf",
-        "a\0",
-        "..",
-        "a.",
-        "con.pdf",
+        ("../x.pdf", "cannot have the character / in it"),
+        (".hidden", "cannot start with a dot"),
+        ("a/b.pdf", "the character /"),
+        (&long, "It has 129 bytes, and 128 are allowed"),
+        (&umlauts, "It has 130 bytes"),
+        ("", "has no name"),
+        ("a\\b", "the character \\"),
+        ("a:b", "the character :"),
+        ("a*.pdf", "the character *"),
+        ("a?.pdf", "the character ?"),
+        ("\"a\".pdf", "the character \""),
+        ("<a.pdf", "the character <"),
+        ("a>.pdf", "the character >"),
+        ("a|b.pdf", "the character |"),
+        ("a\0", "the invisible character U+0000"),
+        ("a\nb.pdf", "the invisible character U+000A"),
+        ("a\u{202e}fdp.exe", "the invisible character U+202E"),
+        ("..", "cannot start with a dot"),
+        ("a.", "cannot end with a dot"),
+        (" a.pdf", "cannot start with a blank"),
+        ("a.pdf ", "cannot end with a blank"),
+        ("a.pdf\u{3000}", "cannot end with the invisible character U+3000"),
+        ("con.pdf", "the name con: Windows"),
+        ("NUL", "the name NUL"),
+        ("lpt1.x.pdf", "the name lpt1"),
     ];
-    for name in bad {
+    for (name, why) in bad {
         let e = r.write("root://exports", name, b"x", true).unwrap_err();
         assert_eq!(e.code(), "report.export_name_invalid", "{name:?}");
+        assert!(e.to_string().contains(why), "{name:?}: {e}");
     }
     assert_eq!(r.files(), [""; 0]);
-    for name in [&long[..128], "A-b_c.1.pdf", "-x", "com.pdf"] {
+    let joined = "\u{645}\u{6cc}\u{200c}\u{62e}.pdf";
+    for name in [
+        &long[..128],
+        "A-b_c.1.pdf",
+        "-x",
+        "com.pdf",
+        "Pr\u{fc}f block.pdf",
+        "\u{691c}\u{67fb}\u{6210}\u{7e3e}\u{66f8} 1.pdf",
+        "a (2), b & c's #1 100%.pdf",
+        joined,
+    ] {
         assert_eq!(ExportName::parse(name).unwrap().as_str(), name);
+        let receipt = r.write("root://exports", name, name.as_bytes(), false).unwrap();
+        assert_eq!((receipt.name.as_str(), r.read(name)), (name, name.as_bytes().to_vec()));
+    }
+}
+
+/// A letter with a mark can be one character or two. It is the same name, so there is one file, also if another program
+/// wrote the file that is there.
+#[test]
+fn a_name_that_is_composed_differently_is_the_same_file() {
+    let (one, two) = ("Pr\u{fc}f.pdf", "Pru\u{308}f.pdf");
+    assert_ne!(one, two);
+    assert_eq!(ExportName::parse(two).unwrap(), ExportName::parse(one).unwrap());
+    for (before, after) in [(one, two), (two, one)] {
+        let r = Roots::new("nfc");
+        fs::write(r.base.join("exports").join(before), b"first").unwrap();
+        let e = r.write("root://exports", after, b"second", false).unwrap_err();
+        assert_eq!(e.code(), "report.export_exists");
+        let receipt = r.write("root://exports", after, b"second", true).unwrap();
+        assert_eq!(r.files().len(), 1);
+        assert_eq!(r.read(receipt.name.as_str()), b"second");
     }
 }
 

@@ -82,6 +82,52 @@
     "next": {
       "type": ["string", "null"],
       "description": "Head-bound continuation token, or null on the last page."
+    },
+    "scan_results": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cannot_be_read", "count", "results"],
+      "description": "What the scan commands made; left out on later pages and with a filter.",
+      "properties": {
+        "cannot_be_read": {
+          "type": ["integer", "null"],
+          "description": "How many cannot be read; null when that was not checked."
+        },
+        "count": {
+          "type": "integer",
+          "description": "How many there are."
+        },
+        "results": {
+          "type": "array",
+          "maxItems": 5000,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "made_by", "readable"],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "description": "ID of the result."
+              },
+              "made_by": {
+                "type": "string",
+                "description": "The command that made it."
+              },
+              "readable": {
+                "type": "string",
+                "enum": ["yes", "no", "not_checked", "made_by_another_version"],
+                "description": "Whether it can still be read. Only check_scan_results finds out; a result that another version of the program made may not be readable."
+              },
+              "why": {
+                "type": "string",
+                "description": "Why it cannot be read."
+              }
+            }
+          },
+          "description": "Results of scan commands, the oldest first."
+        }
+      }
     }
   }
 }

@@ -2,7 +2,7 @@
 //! with the real program.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use fid_xtask::page_run::{fill, matches, parse, settings_path, Step};
+use fid_xtask::page_run::{check_answer, fill, matches, parse, settings_path, Step};
 use std::collections::BTreeMap;
 
 const A: &str = "01a29d28-4995-7d59-b08f-bb7b80472102";
@@ -84,6 +84,25 @@ fn an_answer_is_compared_with_names_and_gaps() {
     assert!(fill("fid x <unknown>", &ids).is_err());
 }
 
+#[test]
+fn an_answer_may_say_more_than_the_page_but_not_less() {
+    let check = |page, answer| check_answer(page, answer, &mut BTreeMap::new());
+    assert_eq!(check("a\nc", "a\nc").unwrap(), [""; 0]);
+    assert_eq!(check("a\nc", "x\na\nb\nc\nd").unwrap(), ["x", "b", "d"]);
+    for (page, answer, why) in [
+        ("a\nc", "a\nb", "the page says\n  c\nbut the answer is\n  b"),
+        ("a\nc", "a", "(nothing)"),
+        ("a\nc", "c\na", "the page says\n  c"),
+        ("a\na", "a", "(nothing)"),
+        ("a", "a\nwarning: old", "not on the page:\n  warning: old"),
+        ("a", "  Error x\na", "not on the page"),
+    ] {
+        let e = check(page, answer).unwrap_err();
+        assert!(e.contains(why), "{page} {answer}: {e}");
+    }
+    assert!(check("a\nwarning: old", "a\nwarning: old").is_ok());
+}
+
 #[cfg(unix)]
 #[test]
 fn a_wrong_answer_or_a_failure_is_found() {
@@ -112,9 +131,9 @@ fn a_wrong_answer_or_a_failure_is_found() {
     let start = "```csv t.csv\n1,2\n```\n```sh\nexport V=v\n```\n```powershell\n$env:V = \"v\"\n```\n```sh\nfid new\n```\n```text\nid <one>\n```\n";
     let show = |answer: &str| format!("{start}```sh\nfid show <one>\n```\n```text\n{answer}\n```\n");
     assert_eq!(run(&show("<one> v\n1,2")), (0, String::new()));
+    assert_eq!(run(&show("<one> v")), (0, String::new()));
     for (page, why) in [
         (show("<one> w\n1,2"), "the page says"),
-        (show("<one> v"), "not on the page"),
         (show("<one> v\n1,2\n3"), "(nothing)"),
         (format!("{start}```sh\nfid gone\n```\n```text\nx\n```\n"), "exit status: 4"),
     ] {

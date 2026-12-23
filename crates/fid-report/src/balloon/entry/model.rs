@@ -1,14 +1,14 @@
-//! What a person did: a reading and its void.
+//! What somebody did: a reading and its void.
 
 use super::error::EntryError;
 use super::{MAX_REMARK_BYTES, MAX_VALUE_BYTES};
 use crate::doc::model::{is_v7, obj, parse_canonical_uuid};
 use crate::doc::text::{Text, Untrusted};
 use crate::fmt::GaugeId;
+use fid_bus::principal::{PrincipalId, PrincipalKind, PrincipalRef};
 use fid_canon::CValue;
 use fid_gdt::chars::dprof::CharId;
 use fid_gdt::chars::record::{RunId, StageId};
-use fid_gdt::dmt_flow::roster::PrincipalIdentity;
 use fid_gdt::dmt_flow::status::Utc;
 use fid_project::Uuid;
 use std::collections::{BTreeMap, BTreeSet};
@@ -65,6 +65,27 @@ impl ReadingFlag {
     }
 }
 
+/// Who entered or voided a reading: a person, an agent or a script, by the name that the bus knows (D-072).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Actor(pub PrincipalRef);
+
+impl Actor {
+    /// Reads `human:`, `agent:` or `script:` and a name.
+    pub fn parse(s: &str) -> Option<Actor> {
+        let (kind, name) = s.split_once(':')?;
+        let kind = [PrincipalKind::Human, PrincipalKind::Agent, PrincipalKind::Script]
+            .into_iter()
+            .find(|k| k.as_str() == kind)?;
+        Some(Actor(PrincipalRef { kind, id: PrincipalId::new(name).ok()? }))
+    }
+}
+
+impl fmt::Display for Actor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}", self.0.kind.as_str(), self.0.id)
+    }
+}
+
 /// One reading as entered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManualReading {
@@ -77,7 +98,7 @@ pub struct ManualReading {
     pub value: Untrusted<Text>,
     pub gauge: GaugeId,
     pub flags: BTreeSet<ReadingFlag>,
-    pub operator: PrincipalIdentity,
+    pub operator: Actor,
     pub entered_at: Utc,
     pub note: Option<Untrusted<Text>>,
 }
@@ -92,7 +113,7 @@ impl ManualReading {
             ("gauge", text(self.gauge.as_str())),
             ("id", text(&self.id.to_string())),
             ("note", self.note.as_ref().map_or(CValue::Null, Untrusted::to_value)),
-            ("operator", text(self.operator.as_str())),
+            ("operator", text(&self.operator.to_string())),
             ("run", text(self.run.as_str())),
             ("value", self.value.to_value()),
         ]);
@@ -122,7 +143,7 @@ impl ManualReading {
             value: untrusted(m, "value", MAX_VALUE_BYTES)?.ok_or(EntryError::Event("value"))?,
             gauge: GaugeId::new(string(m, "gauge")?).ok_or(EntryError::Event("gauge"))?,
             flags: flags.iter().map(flag).collect::<Option<_>>().ok_or(EntryError::Event("flags"))?,
-            operator: PrincipalIdentity::parse(string(m, "operator")?).map_err(|_| EntryError::Event("operator"))?,
+            operator: Actor::parse(string(m, "operator")?).ok_or(EntryError::Event("operator"))?,
             entered_at: Utc::parse(string(m, "entered_at")?).ok_or(EntryError::Event("entered_at"))?,
             note: untrusted(m, "note", MAX_REMARK_BYTES)?,
         })
@@ -133,21 +154,21 @@ impl ManualReading {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VoidInfo {
     pub reason: Untrusted<Text>,
-    pub by: PrincipalIdentity,
+    pub by: Actor,
     pub at: Utc,
 }
 
 impl VoidInfo {
     /// Canonical machine form.
     pub fn to_value(&self) -> CValue {
-        obj([("at", text(self.at.as_str())), ("by", text(self.by.as_str())), ("reason", self.reason.to_value())])
+        obj([("at", text(self.at.as_str())), ("by", text(&self.by.to_string())), ("reason", self.reason.to_value())])
     }
 
     pub(super) fn from_value(v: &CValue) -> Result<VoidInfo, EntryError> {
         let m = members(v, &["at", "by", "reason"])?;
         Ok(VoidInfo {
             reason: untrusted(m, "reason", MAX_REMARK_BYTES)?.ok_or(EntryError::Event("reason"))?,
-            by: PrincipalIdentity::parse(string(m, "by")?).map_err(|_| EntryError::Event("by"))?,
+            by: Actor::parse(string(m, "by")?).ok_or(EntryError::Event("by"))?,
             at: Utc::parse(string(m, "at")?).ok_or(EntryError::Event("at"))?,
         })
     }

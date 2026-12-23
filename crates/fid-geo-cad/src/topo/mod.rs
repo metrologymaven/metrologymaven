@@ -20,6 +20,7 @@ pub mod encode;
 pub mod geom;
 pub mod model;
 pub mod pcurve;
+mod side;
 pub mod trim;
 pub(crate) mod uuid;
 pub mod valid;
@@ -38,5 +39,6 @@ pub use pcurve::{
 };
 pub use trim::{classify_uv, TrimClass, TrimError, TrimIndex, TrimSeg, Undecidable};
 pub use valid::{
-    validate, Defect, DefectKind, Unchecked, ValidError, ValidationReport, DEFAULT_VALID_TOL_M, EDGE_SAMPLES,
+    validate, validate_until, Defect, DefectKind, Unchecked, ValidError, ValidationReport, DEFAULT_VALID_TOL_M,
+    EDGE_SAMPLES,
 };

@@ -18,6 +18,7 @@ determinism: D0
 cli: [fid capture verify-media]
 mcp: [capture_verify_media]
 journal: [capture.verify_media@1]
+built_in: [fid-capture, fid-compose]
 updated: 2026-11-17
 ---
 

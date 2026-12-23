@@ -365,10 +365,13 @@ pub struct StepHeaderInfo {
     pub description: FileDescription,
     /// Every context with a length unit (declared or given), by entity number.
     pub contexts: BTreeMap<u64, UnitContext>,
-    /// Contexts that declare no length unit and need none: those that own no geometry (when
-    /// the caller gave no unit), and the two-dimensional parametric contexts of pcurves, whose
-    /// coordinates are surface parameters (a caller unit is not applied to them).
+    /// Contexts that declare no length unit and need none, ascending: those that own no geometry
+    /// (when the caller gave no unit), and the two-dimensional parametric contexts of pcurves,
+    /// whose coordinates are surface parameters (a caller unit is not applied to them).
     pub unitless: Vec<u64>,
+    /// How many of `unitless` are two-dimensional parametric contexts, the parameter space of
+    /// pcurves (REQ-IO.CAD.STEP.HDR-005).
+    pub parametric: u64,
     /// Factor warnings, sorted by entity and code, without repeats.
     pub warnings: Vec<HeaderWarning>,
 }
@@ -1056,6 +1059,8 @@ pub fn resolve_header(file: &P21File, opts: &HeaderOptions) -> Result<StepHeader
     let given = opts.unit.map(StepLengthUnit::from);
 
     let mut context_ids = BTreeSet::new();
+    let mut unitless = Vec::new();
+    let mut parametric = 0u64;
     for (n, inst) in &file.data {
         let mut marks = 0usize;
         for (p, _) in &inst.parts {
@@ -1067,6 +1072,12 @@ pub fn resolve_header(file: &P21File, opts: &HeaderOptions) -> Result<StepHeader
             0 => {}
             1 => {
                 bounded(inst)?;
+                // There is one for every pcurve, so those without any unit count towards no limit.
+                if part(inst, *n, "GLOBAL_UNIT_ASSIGNED_CONTEXT")?.is_none() && is_parameter_space(inst, *n)? {
+                    parametric = parametric.saturating_add(1);
+                    unitless.push(*n);
+                    continue;
+                }
                 if context_ids.len() >= opts.max_contexts {
                     return Err(limit(HeaderBound::Contexts, opts.max_contexts));
                 }
@@ -1079,7 +1090,6 @@ pub fn resolve_header(file: &P21File, opts: &HeaderOptions) -> Result<StepHeader
 
     let mut walk = Walk::new(file);
     let mut contexts = BTreeMap::new();
-    let mut unitless = Vec::new();
     for &c in &context_ids {
         let inst = get(file, c)?;
         let unit_part = part(inst, c, "GLOBAL_UNIT_ASSIGNED_CONTEXT")?;
@@ -1126,6 +1136,7 @@ pub fn resolve_header(file: &P21File, opts: &HeaderOptions) -> Result<StepHeader
         if length.is_none() && is_parameter_space(inst, c)? {
             // Its coordinates are surface parameters: no length to scale, by the file's unit
             // or the caller's.
+            parametric = parametric.saturating_add(1);
             unitless.push(c);
             continue;
         }
@@ -1175,6 +1186,7 @@ pub fn resolve_header(file: &P21File, opts: &HeaderOptions) -> Result<StepHeader
         );
     }
 
+    unitless.sort_unstable();
     Ok(StepHeaderInfo {
         schema,
         raw_schema,
@@ -1183,6 +1195,7 @@ pub fn resolve_header(file: &P21File, opts: &HeaderOptions) -> Result<StepHeader
         description,
         contexts,
         unitless,
+        parametric,
         warnings: walk.warnings.into_iter().collect(),
     })
 }

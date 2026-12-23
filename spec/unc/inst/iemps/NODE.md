@@ -31,7 +31,7 @@ Ingests Instrument Error Model Parameter Sets (IEMPS): maker- or user-supplied p
 **In:**
 - IEMPS data format: an `instrument-model/v1` model of kind `iemps` with an `iemps` extension block (error-map grids, probe parameters, thermal terms, validity period, anchor reference)
 - The acceptance record: machine identity, test kind (`acceptance | reverification`), test date, verdict, issuer, certificate document digest
-- `unc.import_acceptance_record@1` (W2, `human_only: true`): transcription of an externally performed test
+- `unc.import_acceptance_record@1` (W2): transcription of an externally performed test
 - `unc.import_iemps@1` (W2) with the anchoring check and bounded grids
 - `unc.show_iemps@1` (R0)
 - `iemps_bindable(digest, on_date) -> Bindability`, the predicate every simulation binding calls
@@ -49,7 +49,7 @@ Ingests Instrument Error Model Parameter Sets (IEMPS): maker- or user-supplied p
 - **REQ-UNC.INST.IEMPS-003** When `iemps_bindable` is called for an IEMPS digest and a date, the system shall re-evaluate the anchoring rules for that date and return `bindable` or `not_bindable` with the reason, so that a binding for simulation fails on any IEMPS that is not bindable on that date.
 - **REQ-UNC.INST.IEMPS-004** Every IEMPS shall carry its source kind (`maker | user`), semver and SHA-256 digest of its RFC 8785 canonical form, and the import result shall return that digest for results to reference.
 - **REQ-UNC.INST.IEMPS-005** If an imported IEMPS has more than 10^6 error-map grid nodes in total [unverified: default bound] or any grid whose declared node count disagrees with its value array, then import shall fail with `grid_too_large` or `grid_inconsistent` and commit nothing.
-- **REQ-UNC.INST.IEMPS-006** If `unc.import_acceptance_record@1` is called by an agent or script principal, then it shall fail with `principal_not_human` and commit nothing.
+- **REQ-UNC.INST.IEMPS-006** When `unc.import_acceptance_record@1` runs, the system shall record and show who imported the record and what they are, and shall refuse nobody for being an agent or a script (D-072).
 - **REQ-UNC.INST.IEMPS-007** The acceptance record's issuer and every free-text field of an IEMPS shall be stored as untrusted text of at most 4 096 bytes and never interpreted (CONSTITUTION C6).
 
 ## Acceptance criteria
@@ -58,19 +58,19 @@ Ingests Instrument Error Model Parameter Sets (IEMPS): maker- or user-supplied p
 - **AC-2** (expired) Given AC-1's IEMPS, when `iemps_bindable(digest, 2027-07-01)` is called, then it returns `not_bindable` with `anchor_expired`.
 - **AC-3** (error paths) Given `iemps_fail_anchor.json`, `iemps_other_machine.json` and `iemps_no_anchor.json`, when imported, then each is stored `not_bindable` with `anchor_failed`, `anchor_machine_mismatch` and `anchor_missing` respectively.
 - **AC-4** (bounds) Given `iemps_huge_grid.json` (1 000 001 nodes) and `iemps_grid_mismatch.json`, when imported, then they fail with `grid_too_large` and `grid_inconsistent` and the journal head is unchanged.
-- **AC-5** (principal) Given a script principal calling `unc.import_acceptance_record@1`, then it fails with `principal_not_human`; and the MCP tool list generated from the registry offers it only as a request-only projection.
+- **AC-5** (principal) Given a script principal calling `unc.import_acceptance_record@1`, then the record is stored and names it, and an IEMPS that is anchored to it shows that.
 - **AC-6** Given AC-1, when `fid unc show-iemps --id <id> --json` runs, then it returns source kind, semver, digest, machine identity, anchor digest, state and reason.
 - **AC-7** (replay) Given the journal from AC-1 and AC-3, when replayed in exact mode, then the outcome is `IDENTICAL`.
 
 ## Design
 
 - **Registry command(s):**
-  - `unc.import_acceptance_record@1` (W2, `human_only: true`; params `machine: DeviceId`, `kind: acceptance|reverification`, `test_date: Date`, `verdict: pass|fail`, `issuer: UntrustedText`, `document: ImportHandle`; result `AcceptanceRecordRef { digest }`).
+  - `unc.import_acceptance_record@1` (W2; params `machine: DeviceId`, `kind: acceptance|reverification`, `test_date: Date`, `verdict: pass|fail`, `issuer: UntrustedText`, `document: ImportHandle`; result `AcceptanceRecordRef { digest }`).
   - `unc.import_iemps@1` (W2; params `file: ImportHandle`, `on_date: Date`; result `IempsImport { id, digest, state, reason }`). Dry-run supported.
   - `unc.show_iemps@1` (R0; `id`).
 - **Data structures:** `AcceptanceRecord { machine, kind, test_date, verdict, issuer: UntrustedText, document_digest }`; `IempsBlock { machine, source: maker|user, validity_days: u32, anchor: Digest, error_maps: Vec<ErrorMap{ name, axis, start, step, count, unit, values }>, probe: Vec<Param>, thermal: Vec<Param>, signature: Option<OpaqueBlock> }`; `Bindability = Bindable | NotBindable{reason}`. Error-map names are project-defined identifiers (axis and component), never standards text.
 - **Algorithm:** bounded parse (≤ 64 MB, depth ≤ 32) through `UNC.INST.SCHEMA` validation of the base model; check the IEMPS block; count grid nodes before allocating; store the document blob in the content-addressed store; evaluate the anchor rules with `on_date` as an explicit, journaled input (never the wall clock).
-- **Errors:** `grid_too_large`, `grid_inconsistent`, `principal_not_human`, `schema_invalid{field}` (from SCHEMA), `version_conflict`.
+- **Errors:** `grid_too_large`, `grid_inconsistent`, `schema_invalid{field}` (from SCHEMA), `version_conflict`.
 - **Determinism:** D0; the evaluation date is an input.
 - **Performance budget:** import of a 10^6-node IEMPS in under 2 s [unverified until measured].
 - **Crate:** `fid-unc-inst` (module `iemps`).
@@ -82,7 +82,7 @@ Ingests Instrument Error Model Parameter Sets (IEMPS): maker- or user-supplied p
 ## Build prompt
 
 > In crate `fid-unc-inst`, module `iemps`, add the IEMPS extension of `instrument-model/v1` (kind `iemps`): machine identity, source `maker|user`, `validity_days`, anchor digest, error-map grids `{name, axis, start, step, count, unit, values}`, probe and thermal parameters, optional opaque signature block (not verified here). Reuse the `fid-unc-inst` schema validation and canonical SHA-256 digest (RFC 8785).
-> Implement registry commands: `unc.import_acceptance_record@1` (W2, `human_only: true`, CLI `fid unc import-acceptance-record`, no MCP tool beyond the generated request-only projection; refuses agent and script principals with `principal_not_human`; stores the certificate document via the content-addressed store), `unc.import_iemps@1` (W2, CLI `fid unc import-iemps`, MCP `unc_import_iemps`; import-root handle only; `on_date` input) and `unc.show_iemps@1` (R0). Provide `iemps_bindable(digest, date) -> Bindable | NotBindable{reason}` with reasons `anchor_missing`, `anchor_failed`, `anchor_machine_mismatch`, `anchor_expired` (test date earlier than date minus validity). Not-bindable IEMPS are stored, never rejected. Fail closed with `grid_too_large` (> 10^6 total nodes, counted before allocation) or `grid_inconsistent`, committing nothing. Untrusted text ≤ 4 096 bytes, never interpreted (C6).
+> Implement registry commands: `unc.import_acceptance_record@1` (W2, CLI `fid unc import-acceptance-record`; records the principal and its kind; stores the certificate document via the content-addressed store), `unc.import_iemps@1` (W2, CLI `fid unc import-iemps`, MCP `unc_import_iemps`; import-root handle only; `on_date` input) and `unc.show_iemps@1` (R0). Provide `iemps_bindable(digest, date) -> Bindable | NotBindable{reason}` with reasons `anchor_missing`, `anchor_failed`, `anchor_machine_mismatch`, `anchor_expired` (test date earlier than date minus validity). Not-bindable IEMPS are stored, never rejected. Fail closed with `grid_too_large` (> 10^6 total nodes, counted before allocation) or `grid_inconsistent`, committing nothing. Untrusted text ≤ 4 096 bytes, never interpreted (C6).
 > Tests: AC-1..AC-7 with `fixtures/unc/inst/iemps/`. `--json` and `--dry-run`. No panic, `unwrap`, `expect` or `unsafe`; BTreeMap only (CONSTITUTION §8).
 
 ## Notes

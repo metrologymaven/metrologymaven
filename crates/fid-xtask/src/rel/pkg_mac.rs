@@ -50,9 +50,16 @@ fn archive(b: &Build, e: &Entry) -> Result<Vec<u8>, String> {
 
 /// The app bundle, below its own folder name.
 fn bundle(b: &Build, e: &Entry, registration: &Path) -> Result<Tree, String> {
-    let m = pkg::meta(&b.workspace, e.kind)?;
+    let m = pkg::meta(&b.workspace, e)?;
     let reg = pkg::registration(registration, &e.package)?;
+    // Only an app that opens files is offered for them.
+    let types = match m.opens_files {
+        true => read_text(&b.workspace.join("packaging/macos/types.plist.in"))?,
+        false => String::new(),
+    };
     let slots = [
+        // First, since it has a slot of its own.
+        ("TYPES", types),
         ("BUNDLE_ID", reg.bundle_id),
         ("TITLE", e.title()),
         ("BINARY", e.binary.clone()),
@@ -62,10 +69,17 @@ fn bundle(b: &Build, e: &Entry, registration: &Path) -> Result<Tree, String> {
     ];
     let slots: Vec<(&str, &str)> = slots.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let plist = fill(&read_text(&b.workspace.join("packaging/macos/Info.plist.in"))?, &slots)?;
+    let notices = pkg::notices::tree(b, e)?;
+    // Beside the app too, where it is seen when the image is opened.
+    let mark = notices.get(pkg::notices::NOT_FOR_RELEASE).cloned();
     let mut tree = below("Contents/Resources", b.assets(e)?);
+    tree.extend(below("Contents/Resources", notices));
+    tree.insert("Contents/Resources/app.icns".into(), Node::file(0o644, pkg::icon(&b.workspace, "icns")?));
     tree.insert("Contents/Info.plist".into(), Node::file(0o644, plist.into_bytes()));
     tree.insert(format!("Contents/MacOS/{}", e.binary), Node::file(0o755, b.program(e)?));
-    Ok(below(&format!("{}.app", e.title()), tree))
+    let mut image = below(&format!("{}.app", e.title()), tree);
+    image.extend(mark.map(|node| ("NOT-FOR-RELEASE.txt".to_string(), node)));
+    Ok(image)
 }
 
 /// The oldest macOS version the support matrix lists for the architecture.
@@ -151,6 +165,30 @@ mod tests {
         assert_eq!(value("LSItemContentTypes").as_deref(), Some("io.metrologymaven.project"));
         assert_eq!(value("LSMinimumSystemVersion").as_deref(), Some("15.0"));
         assert!(tree.contains_key("Metrology Maven Report.app/Contents/MacOS/report"));
+        // Of the software of others, as in every other package.
+        for notice in [pkg::notices::THIRD_PARTY, pkg::notices::STANDARD_LIBRARY] {
+            assert!(tree.contains_key(&format!("Metrology Maven Report.app/Contents/Resources/{notice}")), "{notice}");
+        }
+        assert!(!tree.contains_key("NOT-FOR-RELEASE.txt"));
+        Ok(())
+    }
+
+    /// An app that takes no file is not offered for any, and has an icon as every app.
+    #[test]
+    fn an_app_that_opens_no_files_does_not_say_it_does() -> Result<(), String> {
+        let (b, mut e) = inputs("report")?;
+        let of = |b: &Build, e: &Entry| -> Result<(String, bool), String> {
+            let tree = bundle(b, e, &b.workspace.join("packaging/registration.toml"))?;
+            let app = format!("{}.app/Contents", e.title());
+            let plist = tree.get(&format!("{app}/Info.plist")).ok_or("no Info.plist")?;
+            let icon = tree.contains_key(&format!("{app}/Resources/app.icns"));
+            Ok((String::from_utf8_lossy(plist.data()).into_owned(), icon))
+        };
+        let (plist, icon) = of(&b, &e)?;
+        assert!(plist.contains("CFBundleDocumentTypes") && icon);
+        e.package = "inspect".into();
+        let (plist, icon) = of(&b, &e)?;
+        assert!(!plist.contains("DocumentTypes") && !plist.contains("UTExported") && icon, "{plist}");
         Ok(())
     }
 

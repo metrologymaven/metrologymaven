@@ -2,13 +2,18 @@
 //!
 //! Each result JSON object names `os`, `arch`, `package` and `status`. A
 //! `success` must also identify the planned release by `version` or the
-//! versioned `file_name`. Every supplied identifier must agree with the plan.
+//! versioned `file_name`, and give the SHA-256 of every file it made in `files`,
+//! the planned one among them. The gate compares them with the files in
+//! `--packages`, the ones to be released: a package that was made anew or
+//! changed after its build is refused (`PKG-CHANGED`).
+//! Every supplied identifier must agree with the plan.
 //! Failed builds can predate file creation and need neither. Package metadata
 //! and branding can be nested under `metadata` and `branding`. Diagnostic text
 //! and status strings are build evidence only, never product copy.
 
 use super::{entry, flag, flags, json, linked, read, required, string, text, write, Fields, MAX_ENTRIES, MAX_PLAN};
 use crate::plat_matrix_tiers::Tier;
+use crate::rel::sums::{hash_file, is_valid_name};
 use crate::rel::version::{parse_version, Channel};
 use fid_canon::CValue;
 use std::collections::BTreeMap;
@@ -170,7 +175,27 @@ pub(super) fn validate(doc: &CValue) -> Result<Plan<'_>, String> {
     Ok(Plan { version, internal, expected })
 }
 
-fn evidence(dir: &Path, plan: &mut Plan<'_>) -> Result<BTreeMap<String, bool>, String> {
+/// The files of a successful build are the ones in `packages`, byte for byte.
+fn unchanged(key: &str, planned: &str, fields: &Fields, packages: &Path) -> Result<(), String> {
+    let Some(CValue::Obj(files)) = fields.get("files") else {
+        return Err(format!("successful build for {key} requires files"));
+    };
+    if !files.contains_key(planned) {
+        return Err(format!("successful build for {key} did not make {planned}"));
+    }
+    for name in files.keys() {
+        if !is_valid_name(name) {
+            return Err(format!("invalid file name of {key}"));
+        }
+        let (now, _) = hash_file(&packages.join(name)).map_err(|e| format!("PKG-CHANGED {name}: {e}"))?;
+        if string(files, name)? != now.to_string() {
+            return Err(format!("PKG-CHANGED {name} is not the file that was built"));
+        }
+    }
+    Ok(())
+}
+
+fn evidence(dir: &Path, packages: &Path, plan: &mut Plan<'_>) -> Result<BTreeMap<String, bool>, String> {
     let meta = fs::symlink_metadata(dir).map_err(|e| e.to_string())?;
     if !meta.is_dir() || linked(&meta) {
         return Err("invalid results directory".into());
@@ -208,6 +233,9 @@ fn evidence(dir: &Path, plan: &mut Plan<'_>) -> Result<BTreeMap<String, bool>, S
         if success && !fields.contains_key("version") && !fields.contains_key("file_name") {
             return Err(format!("successful build for {key} requires version or file_name"));
         }
+        if success {
+            unchanged(&key, file, fields, packages)?;
+        }
         if results.insert(key, success).is_some() {
             return Err("duplicate build result".into());
         }
@@ -216,13 +244,8 @@ fn evidence(dir: &Path, plan: &mut Plan<'_>) -> Result<BTreeMap<String, bool>, S
     Ok(results)
 }
 
-pub(super) fn run(args: &[String]) -> Result<bool, String> {
-    let opts = flags(
-        args,
-        &["--plan", "--results", "--branding", "--channel", "--out", "--matrix", "--apps", "--status", "--phase"],
-    )?;
-    // Withdraw the verdict of an earlier run first: any refusal below must leave none to read.
-    let out = Path::new(required(&opts, "--out")?);
+/// Remove the verdict of an earlier run below `out`.
+fn withdraw(out: &Path) -> Result<(), String> {
     let packages = out.join("packages");
     for dir in [out, packages.as_path()] {
         if fs::symlink_metadata(dir).is_ok_and(|m| linked(&m)) {
@@ -230,9 +253,32 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
         }
     }
     match fs::remove_file(packages.join("gate.json")) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("gate.json: {e}")),
-        _ => {}
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("gate.json: {e}")),
+        _ => Ok(()),
     }
+}
+
+pub(super) fn run(args: &[String]) -> Result<bool, String> {
+    // Before anything can be refused, the flags included: a refusal must leave no verdict to read.
+    for pair in args.windows(2).filter(|pair| pair[0] == "--out" && !pair[1].starts_with("--")) {
+        withdraw(Path::new(&pair[1]))?;
+    }
+    let opts = flags(
+        args,
+        &[
+            "--plan",
+            "--results",
+            "--packages",
+            "--branding",
+            "--channel",
+            "--out",
+            "--matrix",
+            "--apps",
+            "--status",
+            "--phase",
+        ],
+    )?;
+    let packages = Path::new(required(&opts, "--out")?).join("packages");
     let doc = json(&read(Path::new(required(&opts, "--plan")?), MAX_PLAN)?)?;
     let mut plan = validate(&doc)?;
     // A plan that leaves out a platform or an app would pass without its build.
@@ -244,7 +290,10 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
     }
     let channel = Channel::parse(required(&opts, "--channel")?).ok_or("invalid release channel")?;
     plan.internal |= branding(Path::new(required(&opts, "--branding")?))?;
-    let results = evidence(Path::new(required(&opts, "--results")?), &mut plan)?;
+    let results = {
+        let results = Path::new(required(&opts, "--results")?);
+        evidence(results, Path::new(required(&opts, "--packages")?), &mut plan)?
+    };
     let mut blocked = Vec::new();
     let mut notes = Vec::new();
     for (key, (tier, _)) in &plan.expected {

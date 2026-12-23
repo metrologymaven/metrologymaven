@@ -30,9 +30,11 @@ The user-facing `import.cad_step@1` command: it stores the original STEP bytes a
 ## Scope
 
 **In:**
-- `import.cad_step@1` (W2) on the `IO.REG.ENV` format-command skeleton: `source`, `unit?`, `stage?`, `dry_run?`, `limits?`
+- `import.cad_step@1` (W2) on the `IO.REG.ENV` format-command skeleton: `source`, `unit?`, `stage?`, `dry_run?`
 - Storing the source bytes in CORE.STO.CAS and linking every created body to the blob's SHA-256
-- Running `CadWorker::load_step`, rebuilding GEO bodies, parts and instances from validated records, deriving UUIDv5 IDs from (blob digest, entity number)
+- Running `CadWorker::load_step`, rebuilding GEO bodies, parts and instances from validated records, deriving UUIDv5 IDs from (blob digest, entity number). Until the worker is there, the same reader runs inside the program under the conditions of [D-121](../../../../../decisions/D-121-step-reader-inside-the-program-first.md)
+- How a body stands in the project (Design)
+- An answer that a person understands without the format: name of the part, bodies, faces, extent and unit
 - `StepImportReport`: schema, units, bodies, faces, edges, instances, approximations, skipped entities, omitted faces, validation defects, sandbox level
 - `StepEntityMap` (entity number → created entity ID) kept with the import for PMI
 - Registering the STEP format descriptor (signature `ISO-10303-21;`, extensions `.stp .step .p21`)
@@ -47,9 +49,12 @@ The user-facing `import.cad_step@1` command: it stores the original STEP bytes a
 - **REQ-IO.CAD.STEP.CMD-001** When a STEP file is imported, the command shall store the original bytes as a content-addressed blob before reading and every created body shall reference that blob's SHA-256.
 - **REQ-IO.CAD.STEP.CMD-002** The command shall run the STEP reader only through the isolated CAD worker, so a worker failure fails the import with `reader_crashed` or `limit_exceeded` and leaves the document unchanged.
 - **REQ-IO.CAD.STEP.CMD-003** When the import succeeds, bodies, parts, instances and their frames shall be committed in one transaction producing one journal event, whose result digest covers the created entities and the report.
-- **REQ-IO.CAD.STEP.CMD-004** Created topology entities shall keep their STEP entity numbers as imported IDs, and their document IDs shall be UUIDv5 values derived from the blob digest and entity number, so that re-importing the same bytes yields the same IDs.
+- **REQ-IO.CAD.STEP.CMD-004** Created topology entities shall keep their STEP entity numbers as imported IDs, and the ID of each body (the namespace of its derived IDs) shall be a UUIDv5 value derived from the blob digest and entity number, so that re-importing the same bytes yields the same IDs. The ID of the element that holds the body follows IO.REG.ENV.IMPORT (project, source digest, stage, position).
 - **REQ-IO.CAD.STEP.CMD-005** The import report shall list schema, units, per-type counts, approximation errors per face, skipped entities, omitted faces and validation defects, each with its STEP entity number.
 - **REQ-IO.CAD.STEP.CMD-006** The command shall keep a `StepEntityMap` for each import, readable by `IO.CAD.PMI`, mapping every imported STEP entity number to its created entity ID.
+- **REQ-IO.CAD.STEP.CMD-007** The answer shall name the part as the file names it, the number of bodies and faces, the extent of all bodies in the length unit of the file, that unit, and what was left out, each with a count of zero when there is nothing.
+- **REQ-IO.CAD.STEP.CMD-008** If the file places parts in an assembly and the placements are not applied, then the answer shall say so with the number of placements left out.
+- **REQ-IO.CAD.STEP.CMD-009** If no body can be created, then the command shall fail with `no_bodies` and say what the file holds instead.
 
 ## Acceptance criteria
 
@@ -61,12 +66,16 @@ The user-facing `import.cad_step@1` command: it stores the original STEP bytes a
 - **AC-6** Given `--dry-run`, then the report is returned and no blob is referenced from the document and nothing is journaled.
 - **AC-7** Given every `accept` entry of `corpus/step.toml`, then the import succeeds and counts match the manifest; given every `reject` entry, the expected error code is returned.
 - **AC-8** (replay) Given the journal of AC-1, when replayed exactly, then `IDENTICAL`.
+- **AC-9** Given an imported body, then `geo.describe_body@1`, `geo.validate_body@1`, `geo.extract_nominal@1` and `compare.surface_cad@1` accept its element ID in the same session and after the project was closed and opened again; after `journal.undo` the body is gone.
+- **AC-10** (error path) Given a file with curves and no body, then `no_bodies`; given a file cut off in the middle, then `truncated_file` or `malformed`; in both cases the project is byte-identical to before.
+- **AC-11** Given a cancellation while the file is read, then the outcome is `cancelled` and nothing is journaled.
 
 ## Design
 
 - **Registry commands:** `import.cad_step@1` (W2; params `source: RootHandle`, `unit?: LengthUnit`, `stage?: StageId`, `dry_run?: bool`, `limits?: Limits` (lower only for agents and scripts); result `StepImportReport`). CLI `fid import cad-step`, MCP `import_cad_step`.
 - **Library entries:** `import_step_bytes(blob, opts)` (used by `IO.CAD.PMI.CMD` and `IO.CAD.XLATE.BRIDGE`) and `rebuild_records(records)` (used by `IO.CAD.XLATE.DIRECT`), so every path shares one rebuild and validation.
 - **Data structures:** `StepImportReport`; `StepEntityMap { blob: Sha256, map: BTreeMap<u64, EntityId> }` stored as a derived blob linked from the import's provenance.
+- **How a body stands in the project:** one element of type `geo.cad_body` per body, named as in the file. Its slot holds `body_digest`, the SHA-256 of the canonical encoding v1. The encoding and the bytes of the file are objects of the project's store, and the event holds their addresses. At each head the geometry of the project (`fid_geo_cmd::geometry::bus::GeometryState`) has the `CadBodyRef` under the same element ID, in the world frame, in metres. A CAD body is nominal by its type: no command takes one as measured data.
 - **Algorithm:** resolve handle → read bytes under limits → put blob → `CadWorker::load_step` → rebuild GEO bodies (re-validate topology on the host) → create parts and instances (GEO.CAD.ASSY) → stage → one bus transaction via the `IO.REG.ENV` skeleton.
 - **Errors:** `reader_crashed`, `limit_exceeded`, `step_schema_unsupported`, `unit_required`, `malformed`, `cancelled`, plus envelope errors (`raw_path_forbidden`, `path_outside_root`, `stage_not_found`).
 - **Determinism:** D1: entity creation is deterministic per platform; the worker's wall-time cap is the only `N` outcome.

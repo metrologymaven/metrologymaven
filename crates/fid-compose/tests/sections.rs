@@ -64,7 +64,12 @@ fn twenty_sections_are_cut_and_compared_on_the_project_bus() {
     let section = commit(
         &mut t,
         "compare.section_create@1",
-        &[("definition", text("parallel:x0=0.0015,step=0.003,count=20")), ("actual", id(2)), ("nominal", id(1))],
+        &[
+            ("definition", text("parallel:x0=0.0015,step=0.003,count=20")),
+            ("actual", id(2)),
+            ("nominal", id(1)),
+            ("alignment", text("none")),
+        ],
     );
     let handle = first(&section);
     let params = [("section", text(&handle)), ("spacing", V::Num(0.001)), ("max_distance", V::Num(0.0005))];

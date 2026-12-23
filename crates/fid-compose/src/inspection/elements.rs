@@ -150,6 +150,17 @@ impl Elements {
         host.digest_of(id).or_else(|| self.outside(view, None, id).ok().flatten().map(|(digest, _)| digest))
     }
 
+    /// Whether an element still has the content that `r` names: one of the tree in any stage that is not removed.
+    pub(super) fn holds(&self, view: &dyn StateView, r: &fid_align::ElementRef, host: &Sources) -> bool {
+        let Ok(tree) = self.tree(view) else { return false };
+        let Some(element) = tree.tree().element(&r.id) else {
+            return self.digest(view, &r.id, host) == Some(r.digest);
+        };
+        let live = tree.tree().live_stages();
+        let same = |slot: &fid_project::Slot| slot.state.as_str() == "current" && slot.digest == Some(r.digest);
+        element.slots().iter().any(|(stage, slot)| live.contains(stage) && same(slot))
+    }
+
     /// A scan, a mesh or a body that is not in the element tree.
     fn outside(
         &self,
@@ -177,6 +188,9 @@ impl Elements {
         let Some(scan) = &self.scan else { return Ok(None) };
         let idle = fid_bus::handler::CancelToken::never();
         let snapshot = scan.snapshot(view, ctx.map_or(&idle, HandlerCtx::cancel))?;
+        if let Some(why) = snapshot.unread.get(id) {
+            return Err(BusError::Precondition(PreconditionReason::False, Detail::new(why)).into());
+        }
         let Some(element) = snapshot.project.elements.get(id) else { return Ok(None) };
         let loaded = match element {
             Element::Cloud(c) => {

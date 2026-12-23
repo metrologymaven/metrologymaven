@@ -23,7 +23,7 @@ pub const STAGE_COMMANDS: [&str; 4] =
     ["project.add_stage", "project.remove_stage", "project.reorder_stages", "project.set_active_stage"];
 
 /// Commands that have no form that keeps to the active stage.
-const NEVER: [&str; 94] = [
+const NEVER: [&str; 107] = [
     "accept.evaluate_gate",
     "accept.show_study",
     "agent.attach_brief",
@@ -34,18 +34,31 @@ const NEVER: [&str; 94] = [
     "align.list_frames",
     "align.recall_alignment",
     "align.save_alignment",
+    "capture.attach_segment",
+    "capture.attach_track_segment",
+    "capture.export_media",
+    "capture.get_recording_status",
+    "capture.render_animation",
+    "capture.start_recording",
+    "capture.stop_recording",
+    "capture.take_screenshot",
+    "capture.verify_media",
     "cloud.group_clouds",
     "cloud.merge_clouds",
     "cloud.register_pair",
     "cloud.split_cloud",
+    "compare.edge_create_points",
     "compare.edge_trim",
     "compare.extreme_search",
     "compare.point_add_label",
     "compare.point_add_labels_extremes",
+    "compare.point_create",
+    "compare.point_evaluate",
     "compare.section_compare",
     "compare.section_create",
     "compare.section_fit_slice",
     "compare.section_slice_cloud",
+    "compare.thickness_create_points",
     "compare.thickness_material",
     "compare.thickness_stats",
     "compare.thickness_wall",
@@ -149,7 +162,7 @@ pub const CONDITIONAL: [&str; 22] = [
 /// Commands that work in the active stage, or only on what their arguments name: somebody has read the
 /// handler of each. A command in none of these lists is refused ([`is_known`]), so whoever wires one
 /// says first where it belongs.
-pub const ALLOWED: [&str; 178] = [
+pub const ALLOWED: [&str; 179] = [
     "accept.check_fixes@1",
     "accept.import_timing@1",
     "align.compare_alignments@1",
@@ -316,6 +329,7 @@ pub const ALLOWED: [&str; 178] = [
     "unc.bind_instrument_model@1",
     "unc.bind_model@1",
     "unc.declare_uncertainty@1",
+    "unc.derive_circle_model@1",
     "unc.list_contributor@1",
     "unc.propagate_lpu@1",
     "unc.propagate_mcm@1",

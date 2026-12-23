@@ -446,7 +446,7 @@ fn ac4_unknown_surface_is_skipped_and_the_plane_is_mapped() {
 #[test]
 fn extrusion_and_revolution_are_exact_nurbs() {
     let file = "swept.stp";
-    let m = map(file);
+    let m = map_with(file, None, &GeomOptions::default());
     check_skips(file, &m);
     // Extrusion of a B-spline: exact against the rational oracle, STEP parameters kept.
     let (s, exact, defaulted) = match surface(&m, 11) {
@@ -501,7 +501,7 @@ fn extrusion_and_revolution_are_exact_nurbs() {
 #[test]
 fn pcurves_and_surface_curves() {
     let file = "swept.stp";
-    let m = map(file);
+    let m = map_with(file, None, &GeomOptions::default());
     let pc = &m.pcurves[&36];
     assert_eq!((pc.surface, pc.representation, pc.curve_entity), (30, 35, 34));
     assert!(pc.param_exact);
@@ -635,7 +635,8 @@ fn unitless_2d_context_is_still_parameter_space() {
     let bytes = std::fs::read(dir().join("swept.stp")).unwrap();
     let file = parse(&bytes).unwrap();
     let header = resolve_header(&file, &HeaderOptions::default()).unwrap();
-    assert_eq!(header.unitless, [9205]);
+    assert_eq!((header.unitless.as_slice(), header.parametric), ([9205].as_slice(), 1));
+    assert!(!header.contexts.contains_key(&9205));
     let m = map_geometry(&file, &header, &GeomOptions::default()).unwrap();
     let given = map_with("swept.stp", Some(LengthUnit::Mm), &GeomOptions::default());
     assert_eq!(m.to_records(), given.to_records());

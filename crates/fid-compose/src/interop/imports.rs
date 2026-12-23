@@ -30,7 +30,7 @@ pub(crate) const IMPORTS: [&str; 13] = [
     "import.cad_step@1",
 ];
 /// The types of imported geometry: elements whose payloads are in the project store.
-pub(crate) const GEOMETRY: [&str; 3] = ["geo.mesh", "geo.point_set", cad::ELEMENT_TYPE];
+pub(crate) const GEOMETRY: [&str; 3] = [crate::scan_mesh::MESH_TYPE, "geo.point_set", cad::ELEMENT_TYPE];
 const DOCUMENTS: [&str; 4] =
     ["qif.document", "qif.entity", "results.transcription_record", "results.transcribed_result"];
 

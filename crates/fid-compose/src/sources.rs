@@ -105,6 +105,12 @@ pub struct FreeParts {
     pub viewport: Arc<fid_view::named::Store>,
     pub roots: Arc<fid_bus::policy::fs::Roots>,
     pub commands: Arc<Commands>,
+    /// The org recording policy the capture commands ask first.
+    pub capture_policy: fid_capture::rec::policy::RecordingPolicy,
+    /// Makes the encoder for videos, in a host that has one.
+    pub video_encoder: Option<crate::capture::VideoEncoder>,
+    /// The recording of the open project.
+    pub live: crate::capture::session::Live,
     pub(crate) life: crate::lifecycle::LifeParts,
 }
 
@@ -161,7 +167,10 @@ fn geo_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
 /// (`CORE.PRJ.TREE.GROUP`), its two queries (`CORE.PRJ.TREE.QUERY`) and the project lifecycle
 /// (`CORE.PRJ.CONT.LIFE`).
 fn project_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
-    fid_project_cmd::register(set, parts.namespace, &parts.ids)?;
+    let scans = parts.scan.clone().map(|host| -> fid_project_cmd::query::ScanResults {
+        Arc::new(move |view, check, ctx| crate::scan::list(&host, view, check, ctx.cancel()))
+    });
+    fid_project_cmd::register_with(set, parts.namespace, &parts.ids, scans)?;
     crate::lifecycle::project(set, parts)
 }
 
@@ -201,7 +210,7 @@ macro_rules! reads {
 }
 
 /// One entry per `fid_registry_build::SOURCES` entry, same crates, same order (REQ-001).
-pub const HANDLER_SOURCES: [HandlerSource; 45] = [
+pub const HANDLER_SOURCES: [HandlerSource; 48] = [
     HandlerSource {
         krate: "fid-accept",
         project: |set, parts| crate::quality::accept(set, &parts.free, true),
@@ -210,6 +219,7 @@ pub const HANDLER_SOURCES: [HandlerSource; 45] = [
     src("fid-agent", crate::proposals::agent),
     src("fid-align", crate::inspection::align::register),
     src("fid-bus", crate::requests::register),
+    src("fid-capture", crate::capture::register),
     src("fid-catalog", crate::inspection::catalog),
     src("fid-construct-cmd", construct_cmd),
     src("fid-dec", crate::decisions::register),
@@ -249,10 +259,12 @@ pub const HANDLER_SOURCES: [HandlerSource; 45] = [
     src("fid-report-out", crate::reporting::exports),
     src("fid-run", crate::programs::runs),
     src("fid-scan-cmd", crate::scan::commands),
+    src("fid-scan-cpt", crate::scan::points::commands),
     src("fid-scan-preview", crate::scan::preview),
     src("fid-stats-cmd", none),
     src("fid-store", none),
     HandlerSource { krate: "fid-unc", project: crate::uncertainty::models, free: Some(|set, _| reads::unc(set)) },
+    src("fid-unc-fit", |set, parts| fid_unc_fit::register(set, parts.namespace)),
     src("fid-unc-inst", crate::uncertainty::instruments),
     src("fid-view", crate::views::register),
 ];
