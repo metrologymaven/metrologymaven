@@ -1,0 +1,43 @@
+# Temporary, for one run: which tests check nothing on the three systems, for ci/not-checked.txt. To be taken back.
+name: not-checked-once
+on:
+  push:
+    branches: [claude/mm-release]
+permissions:
+  contents: read
+jobs:
+  look:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, system: linux, py: python3 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+      FID_REQUIRE_GPU: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+          components: clippy
+          targets: x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu,wasm32-unknown-unknown,aarch64-apple-darwin,x86_64-pc-windows-msvc
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2
+        with:
+          tool: nextest
+      - run: sudo apt-get update -q && sudo apt-get install -q -y --no-install-recommends mesa-vulkan-drivers libvulkan1 libxkbcommon-x11-0
+      - run: cargo fetch
+      - if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - shell: bash
+        run: |
+          c=
+          for p in fid-bus-api fid-bus fid-ctrl fid-eval-harness fid-eval-suite fid-golden fid-inbox fid-io-corp fid-outreach fid-overlay fid-pick fid-pkg fid-render fid-solv fid-desktop fid-xtask fid-store; do c="$c -p $p"; done
+          cargo nextest run --profile ci $c --no-fail-fast
+          cargo nextest run -p fid-compose --test bin --no-fail-fast --success-output immediate a_leftover
+          ls -l target/nextest/ci
+          ${{ matrix.py }} tools/not_checked.py --system ${{ matrix.system }} --summary "$GITHUB_STEP_SUMMARY"
+
