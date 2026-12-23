@@ -243,8 +243,17 @@ fn the_list_has_the_schema_of_a_header() {
     let page = |header: &CValue| CValue::Obj([("headers".to_string(), CValue::Arr(vec![header.clone()]))].into());
     let fits = |header: &CValue| schema.evaluate(&page(header), &NoHooks).is_ok();
 
-    let vectors = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/core/jrn/entry/vectors.json");
-    let CValue::Arr(vectors) = parse(&std::fs::read(vectors).unwrap()).unwrap() else { panic!("vectors") };
+    // Of every schema version.
+    let mut vectors = Vec::new();
+    for file in ["vectors", "replay_record", "profile_digest", "promoted"] {
+        let file = format!("{}/../../fixtures/core/jrn/entry/{file}.json", env!("CARGO_MANIFEST_DIR"));
+        let mut read = parse(&std::fs::read(file).unwrap()).unwrap();
+        if let CValue::Obj(o) = &mut read {
+            read = o.remove("vectors").unwrap();
+        }
+        let CValue::Arr(read) = read else { panic!("vectors") };
+        vectors.extend(read);
+    }
     let mut keys = std::collections::BTreeSet::new();
     for v in &vectors {
         let CValue::Obj(v) = v else { panic!("a vector") };

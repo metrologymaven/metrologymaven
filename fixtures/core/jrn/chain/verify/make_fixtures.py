@@ -45,8 +45,11 @@ Then the entries in sequence order, position p = 1, 2, ... For each row:
  4. header bytes not canonical: `hash`/`non_canonical`.
  5. not an object, or `hash` missing or not a digest: `hash`/`schema`.
  6. SHA-256 of the canonical header without `hash` != header.hash: `hash`/`hash_mismatch`.
- 7. schema_version is not the number 1 or 2: `hash`/`unknown_version` (version 2, CORE.JRN.ENTRY
-    REQ-013..015, adds `agent_coedited` and `command.event_sources`).
+ 7. schema_version is not the number 1, 2, 3, 4 or 5: `hash`/`unknown_version` (version 2, CORE.JRN.ENTRY
+    REQ-013..015, adds `agent_coedited` and `command.event_sources`). A whole number above them is of a
+    newer program only where the entry has its place (VERIFY REQ-012). Else: hash column != header.hash is
+    `hash`/`column_mismatch`; header.prev != the hash of the entry before, prev_hash column != header.prev,
+    or prev_hash column of the entry after != header.hash is `link`/`broken`.
  8. header fails the entry schema: `hash`/`schema`.
  9. hash column != header.hash: `hash`/`column_mismatch`.
 10. header.seq != column seq: `sequence`/`header_seq`.
@@ -55,7 +58,7 @@ Then the entries in sequence order, position p = 1, 2, ... For each row:
 13. prev_hash column != header.prev: `link`/`column_mismatch`.
 14. header.prev != hash of the entry before (zero digest at sequence 1): `link`/`genesis`
     at sequence 1, else `link`/`broken`.
-15. entry_blobs roles: a role other than payload/ref: `blob`/`unknown_role`; no payload row:
+15. entry_blobs roles: a role other than payload/ref/source: `blob`/`unknown_role`; no payload row:
     `blob`/`payload_ref_missing`; more than one: `blob`/`payload_ref_duplicate`.
 16. payload blob: absent from the blob store -> counted as without payload (not a failure);
     stored bytes not hashing to the digest: `blob`/`corrupt`; payload not strict canonical
@@ -525,6 +528,10 @@ def decode_checkpoint(body):
     return seq, v["head"], v["stream"]
 
 
+def is_digest(v):
+    return isinstance(v, str) and DIGEST_RE.match(v) is not None
+
+
 def schema_ok(h):
     """The entry-schema checks a tampered-but-rehashed header can reach in these cases."""
     required = {"schema_version", "kind", "stream", "seq", "prev", "branch", "logical_parent", "time",
@@ -534,19 +541,41 @@ def schema_ok(h):
     kind = h.get("kind")
     if kind not in body_of:
         return False
-    allowed = required | {"reason_commit", "human_assertion", "agent_coedited", body_of[kind]}
+    allowed = required | {"reason_commit", "human_assertion", "agent_coedited", "promoted_from", "promoted_entry", body_of[kind]}
     if not required.issubset(h) or body_of[kind] not in h or any(k not in allowed for k in h):
         return False
     # Version 2 (CORE.JRN.ENTRY REQ-013..015): agent_coedited required, and on a command the
     # event sources; version 1 has neither. A version 2 header records a non-default value.
-    v2 = h["schema_version"] == 2
+    # Version 3 (D-076): a command header with the commitment to a replay record.
+    # Version 4: a session header that names a profile.
+    # Version 5 (D-126): as version 3, with the origin of a promoted copy.
+    v5 = h["schema_version"] == 5
+    if any((k in h) != v5 for k in ("promoted_from", "promoted_entry")):
+        return False
+    if v5 and any(not is_digest(h[k]) or h[k] == ZERO for k in ("promoted_from", "promoted_entry")):
+        return False
+    v4 = h["schema_version"] == 4
+    if v4 and (kind != "session_header" or h.get("agent_coedited") is not False):
+        return False
+    if kind == "session_header" and isinstance(h["session"], dict) and ("profile_digest" in h["session"]) != v4:
+        return False
+    if v4 and not is_digest(h["session"]["profile_digest"]):
+        return False
+    v2 = h["schema_version"] in (2, 3, 4, 5)
+    v3 = h["schema_version"] in (3, 5)
+    if v3 and kind != "command":
+        return False
+    if kind == "command" and isinstance(h["command"], dict) and ("replay_commit" in h["command"]) != v3:
+        return False
     if ("agent_coedited" in h) != v2:
         return False
     if v2:
         sources = h["command"].get("event_sources") if kind == "command" and isinstance(h["command"], dict) else None
-        if kind == "command" and not isinstance(sources, list):
+        if kind == "command" and not isinstance(sources, list) and not (v3 and sources is None):
             return False
-        if not (h["agent_coedited"] is True or any(x != "handler" for x in sources or [])):
+        if v3 and sources is not None and all(x == "handler" for x in sources):
+            return False
+        if not (v3 or v4 or h["agent_coedited"] is True or any(x != "handler" for x in sources or [])):
             return False
     elif kind == "command" and isinstance(h["command"], dict) and "event_sources" in h["command"]:
         return False
@@ -560,7 +589,8 @@ def schema_ok(h):
 
 COMMITTED = [("identity", ("principal", "commit")), ("on_behalf_of", ("principal", "on_behalf_of_commit")),
              ("reason", ("reason_commit",)), ("args", ("command", "args_commit")),
-             ("events", ("command", "events_commit")), ("upgrade_identity", ("upgrade", "identity_commit"))]
+             ("events", ("command", "events_commit")), ("upgrade_identity", ("upgrade", "identity_commit")),
+             ("replay", ("command", "replay_commit"))]
 
 
 def commitments_of(h):
@@ -673,7 +703,7 @@ def check_row(r, p, stream):
     if sha(cbytes(bare)) != h["hash"]:
         raise Fail(p, "hash", "hash_mismatch")
     sv = h.get("schema_version")
-    if not (type(sv) in (int, float) and sv in (1, 2)):
+    if not (type(sv) in (int, float) and sv in (1, 2, 3, 4, 5)):
         raise Fail(p, "hash", "unknown_version")
     if not schema_ok(h):
         raise Fail(p, "hash", "schema")
@@ -688,6 +718,19 @@ def check_row(r, p, stream):
     if r["prev_hash"] != h["prev"]:
         raise Fail(p, "link", "column_mismatch")
     return h
+
+
+def of_newer_program(r):
+    """Whether steps 2 to 6 hold for row r and its version is a whole number above those known."""
+    try:
+        h = strict_parse(r["header"], MAX_HEADER)
+    except Malformed:
+        return False
+    if len(r["header"]) > MAX_HEADER or not is_canonical(r["header"], h) or not isinstance(h, dict):
+        return False
+    bare = {k: v for k, v in h.items() if k != "hash"}
+    sv = h.get("schema_version")
+    return h.get("hash") == sha(cbytes(bare)) and type(sv) in (int, float) and sv > 5 and sv == int(sv)
 
 
 def walk(m, stream, first, prev, trusted):
@@ -706,11 +749,18 @@ def walk(m, stream, first, prev, trusted):
             raise Fail(p, "sequence", "extended")
         if r["seq"] != p:
             raise Fail(p, "sequence", "gap" if r["seq"] > p else "reorder")
+        if of_newer_program(r):
+            n = strict_parse(r["header"], MAX_HEADER)
+            after = [x["prev_hash"] for x in rows if x["seq"] > p][:1]
+            if r["hash"] != n["hash"]:
+                raise Fail(p, "hash", "column_mismatch")
+            if n.get("prev") != prev or r["prev_hash"] != prev or after not in ([], [n["hash"]]):
+                raise Fail(p, "link", "broken")
         h = check_row(r, p, stream)
         if h["prev"] != prev:
             raise Fail(p, "link", "genesis" if p == 1 else "broken")
         roles = [role for role, _ in r["refs"]]
-        if any(x not in ("payload", "ref") for x in roles):
+        if any(x not in ("payload", "ref", "source") for x in roles):
             raise Fail(p, "blob", "unknown_role")
         payloads = [dg for role, dg in r["refs"] if role == "payload"]
         if not payloads:
@@ -725,7 +775,12 @@ def walk(m, stream, first, prev, trusted):
                 raise Fail(p, "blob", "corrupt")
             if not payload_ok(h, pb):
                 raise Fail(p, "blob", "payload_mismatch")
-        for dg in sorted(dg for role, dg in r["refs"] if role == "ref"):
+            # D-076, 11: the source rows are the files that the replay record names.
+            record = json.loads(pb).get("replay", {"observations": []})
+            if {dg for role, dg in r["refs"] if role == "source"} != {
+                    o["blob"] for o in record["observations"] if "blob" in o}:
+                raise Fail(p, "blob", "source_ref")
+        for dg in sorted({dg for role, dg in r["refs"] if role in ("ref", "source")}):
             if dg in checked_blobs:
                 continue
             b = m["store"].get(dg)
@@ -896,7 +951,8 @@ def cases(good):
 
     # Header variants with a valid hash.
     for name, edit in [
-        ("unknown_version", lambda h: h.__setitem__("schema_version", 3)),
+        ("unknown_version", lambda h: h.__setitem__("schema_version", 6)),
+        ("schema_v3_without_new_fields", lambda h: h.__setitem__("schema_version", 3)),
         ("schema_v2_without_new_fields", lambda h: h.__setitem__("schema_version", 2)),
         ("schema_missing_branch", lambda h: h.pop("branch")),
         ("schema_unknown_field", lambda h: h.__setitem__("extra", "x")),
@@ -906,6 +962,52 @@ def cases(good):
         h = rehash(h)
         add(name, [{"op": "set_header", "seq": 77, "header": canon(h)},
                    {"op": "set_column", "seq": 77, "column": "hash", "value": h["hash"]}])
+    # Of a newer program (REQ-012): the last entry, and the same where it does not follow from entry 499 or its
+    # column names another hash.
+    for name, edit, column in [
+        ("newer_last", lambda h: None, None),
+        ("newer_unknown_member", lambda h: h.__setitem__("later", "x"), None),
+        ("newer_not_linked", lambda h: h.__setitem__("prev", sha(b"another entry")), None),
+        ("newer_other_column", lambda h: None, sha(b"another entry")),
+    ]:
+        h = header_of(good, 500)
+        h["schema_version"] = 6
+        edit(h)
+        h = rehash(h)
+        add(name, [{"op": "set_header", "seq": 500, "header": canon(h)},
+                   {"op": "set_column", "seq": 500, "column": "prev_hash", "value": h["prev"]},
+                   {"op": "set_column", "seq": 500, "column": "hash", "value": column or h["hash"]}])
+    # Versions 4 and 5, each well formed and not. After the well-formed v4 the next entry
+    # links to another hash; that v5 commits to a replay record that its payload does not hold.
+    def v4(h, profile=sha(b"lean")):
+        h.update(schema_version=4, agent_coedited=False)
+        h["session"]["profile_digest"] = profile
+
+    def v5(h, origin=sha(b"source head"), entry=sha(b"source entry")):
+        h.update(schema_version=5, agent_coedited=False, promoted_from=origin, promoted_entry=entry)
+        h["command"]["replay_commit"] = sha(b"record")
+
+    command = next(e["seq"] for e in good["entries"] if json.loads(e["header"])["kind"] == "command")
+    for name, seq, edit in [
+        ("v4_header", 1, v4),
+        ("v4_profile_not_a_digest", 1, lambda h: v4(h, "lean")),
+        ("v4_profile_null", 1, lambda h: v4(h, None)),
+        ("v4_without_profile", 1, lambda h: (v4(h), h["session"].pop("profile_digest"))),
+        ("v4_on_a_command", command, lambda h: h.update(schema_version=4, agent_coedited=False)),
+        ("v5_header", command, v5),
+        ("v5_origin_not_a_digest", command, lambda h: v5(h, origin="main")),
+        ("v5_origin_zero", command, lambda h: v5(h, origin=ZERO)),
+        ("v5_entry_zero", command, lambda h: v5(h, entry=ZERO)),
+        ("v5_without_entry", command, lambda h: (v5(h), h.pop("promoted_entry"))),
+        ("v5_without_record", command, lambda h: (v5(h), h["command"].pop("replay_commit"))),
+        ("v5_on_a_session", 1, lambda h: h.update(schema_version=5, agent_coedited=False,
+                                                  promoted_from=sha(b"a"), promoted_entry=sha(b"b"))),
+    ]:
+        h = header_of(good, seq)
+        edit(h)
+        h = rehash(h)
+        add(name, [{"op": "set_header", "seq": seq, "header": canon(h)},
+                   {"op": "set_column", "seq": seq, "column": "hash", "value": h["hash"]}])
     hb = good["entries"][87]["header"]  # seq 88: human principal, branch main
     assert hb.startswith('{"ai_assistance":"none","branch":"main",')
     add("non_canonical_whitespace", [{"op": "set_header", "seq": 88, "header": hb.replace(",", ", ", 1)}])
@@ -940,6 +1042,8 @@ def cases(good):
                              [["ref", r] for r in e["refs"]]}])
     add("unknown_role", [{"op": "set_refs", "seq": 49, "refs": [["payload", e["payload_digest"]],
                                                               ["thumbnail", e["refs"][0]]]}])
+    add("source_without_a_record", [{"op": "set_refs", "seq": 49, "refs": [["payload", e["payload_digest"]],
+                                                                         ["source", e["refs"][0]]]}])
     forged = json.loads(e["payload"])
     forged["args"] = {"target": "F-9999", "tags": ["t0"]}
     fb = canon(forged)

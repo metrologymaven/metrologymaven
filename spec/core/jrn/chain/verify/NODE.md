@@ -9,7 +9,6 @@ phase: P0
 size: M
 owners: []
 claimed_by:
-built_in: [fid-journal, fid-journal-cmd]
 built_pr: 351
 satisfies: [REQ-CORE.JRN.CHAIN-006, REQ-CORE.JRN.CHAIN-007, REQ-CORE.JRN.CHAIN-008]
 covers: []
@@ -43,6 +42,12 @@ The two read commands over the physical journal. `journal.verify_chain@1` recomp
 - **REQ-CORE.JRN.CHAIN.VERIFY-006** Both commands shall be side-effect class R0 and shall write nothing to the Record Journal.
 - **REQ-CORE.JRN.CHAIN.VERIFY-007** When payloads have been removed, verification shall still pass for headers and blobs and shall report the number of entries without payload.
 
+- **REQ-CORE.JRN.CHAIN.VERIFY-008** (D-076) While the payload of an entry is present, verification shall fail with kind `blob` unless the blobs in the rows of role `source` of the entry are exactly those that its replay record names.
+- **REQ-CORE.JRN.CHAIN.VERIFY-009** (D-077) When verification succeeds, the result shall report the sequence of the last checkpoint of the journal, if there is one, and the number of verified entries after it; a failed verification shall report neither.
+- **REQ-CORE.JRN.CHAIN.VERIFY-011** If an entry is the first that does not verify and a newer version of the program wrote it (`CORE.JRN.ENTRY` REQ-022), then the failure of a verification and the refusal of a listing shall say so in words, and the refusal shall be `precondition/false`, not damage.
+- **REQ-CORE.JRN.CHAIN.VERIFY-012** An entry of a higher schema version shall count as one of a newer program (REQ-011) only if it follows from the entry before it, the entry after it follows from it and its columns name its hash; else, and if anything before it does not verify, the project shall be called damaged, with the first entry that does not verify, and nobody shall be told that a newer program would help.
+- **REQ-CORE.JRN.CHAIN.VERIFY-010** (D-077) Verification shall check every checkpoint of the journal, whatever their number, in memory that does not grow with it.
+
 ## Acceptance criteria
 
 - **AC-1** Given fixture `fixtures/core/jrn/chain/verify/good` (500 entries, 20 blobs, 2 checkpoints), when `fid journal verify-chain --json` runs, then the result is `ok` with counts 500, 20 and 2, and the Record Journal is unchanged.
@@ -50,6 +55,11 @@ The two read commands over the physical journal. `journal.verify_chain@1` recomp
 - **AC-3** Given `good` with all payloads removed, then the result is `ok` and reports 500 entries without payload.
 - **AC-4** Given `good`, when `fid journal list-entries --branch main --command project.set_tags@1 --json` runs, then exactly the matching headers are returned in sequence order; with 2,500 matches, three pages are returned.
 - **AC-5** Given a recording session active, when `fid journal verify-chain` runs, then one Activity Log record exists and the Record Journal is unchanged.
+
+- **AC-6** (D-076) Given an entry whose record names two sources, when one of its `source` rows is removed together with its blob, renamed to `ref`, or joined by a row that the record does not name, then verification fails with kind `blob` at that entry; given the payload removed, then the rows are not compared.
+- **AC-7** (D-077) Given a journal with 65,537 checkpoints, then verification is `ok`, counts them all and reports the last one with the entries after it; with the last of them naming another head, then it fails with kind `checkpoint`.
+- **AC-8** (error path) Given a journal whose last entry has schema version 6 and the hash of its own header, when it is verified and listed, then the failure is at that entry with the reason `unknown_version` and a `note` that a newer version of the program wrote it, and the listing is refused with `precondition/false` and the same words; with the version changed and the old `hash`, then the failure is `hash_mismatch` without a note and the listing is refused with `internal/invariant_violated`.
+- **AC-9** (error path) (REQ-012) Given a journal in which an entry was changed to a higher version with its own new hash, when the entry after it still names the old one, or the entry itself names another one before it, then the failure is `link/broken` at that entry; given an entry of a newer program at the end and a damaged entry before it, when the project is opened for writing, for reading or by `project.open_project@1`, then each refusal names the damaged entry and none says to update the program.
 
 ## Design
 

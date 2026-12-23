@@ -91,7 +91,7 @@ impl<'a> Places<'a> {
         };
         let read = Journal::visit_verified_store(store, crate::RECORD_STREAM, |e| {
             // Only the way to a head is asked for, so what may be undone does not matter here.
-            p.tree.apply(&UndoEntry::from_header(&e.header, |_, _| true)).map_err(storage)?;
+            p.tree.apply(&UndoEntry::from_header(e.header(), |_, _| true)).map_err(storage)?;
             p.note(&e);
             Ok::<(), BusError>(())
         });
@@ -108,14 +108,14 @@ impl<'a> Places<'a> {
     }
 
     fn note(&mut self, e: &VerifiedEntry) {
-        let h = &e.header;
+        let h = e.header();
         let hash = own(h.hash);
         self.last = Some(hash);
         self.at.insert(hash, EntryPosition { stream: h.stream.clone(), branch: h.branch.clone(), seq: h.seq });
         if matches!(h.body, HeaderBody::SessionHeader(_)) {
             self.sessions.push(h.seq);
         }
-        let Some(Arr(events)) = e.payload.values.get(&Field::Events) else { return };
+        let Some(Arr(events)) = e.payload().values.get(&Field::Events) else { return };
         for event in events {
             let Obj(event) = event else { continue };
             let (Some(Str(kind)), Some(Obj(body))) = (event.get("type"), event.get("body")) else { continue };
@@ -165,14 +165,14 @@ impl JournalRead for Places<'_> {
         each: &mut dyn FnMut(SourceEntry) -> Result<(), PkgError>,
     ) -> Result<(), PkgError> {
         let read = Journal::visit_verified_store(self.store, stream, |e| {
-            if !(first..=last).contains(&e.header.seq) {
+            if !(first..=last).contains(&e.header().seq) {
                 return Ok(());
             }
-            let withheld = e.payload.values.keys().filter(|f| **f != Field::Events);
+            let withheld = e.payload().values.keys().filter(|f| **f != Field::Events);
             each(SourceEntry {
                 redacted: withheld.map(|f| f.as_str().to_owned()).collect(),
-                header: e.header.to_value(),
-                payload: Some(e.payload.to_value()),
+                header: e.header().to_value(),
+                payload: Some(e.payload().to_value()),
             })
         });
         read.map_err(|e| PkgError::Io(e.to_string()))?

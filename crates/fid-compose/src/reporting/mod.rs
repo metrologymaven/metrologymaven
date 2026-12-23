@@ -305,13 +305,20 @@ impl Host {
         let name = text(args, "name").or_else(|_| text(args, "base"))?;
         // The policy of the bus: the folder is approved for exports and takes this kind of file.
         let first = if self.def.id == trimmed(csv::EXPORT_CSV) { format!("{name}-meta.json") } else { name.to_owned() };
-        match fs::resolve(ctx.principal(), &self.def, "root", &format!("root:{id}/{first}"), &self.roots) {
-            Err(BusError::Policy(fid_bus::error::PolicyReason::WouldOverwrite, _)) if overwrite => {}
-            checked => drop(checked?),
+        let again = crate::observe::replay_roots();
+        // The recorded call has passed the policy, and a replay looks at no folder of this computer.
+        if again.is_none() {
+            match fs::resolve(ctx.principal(), &self.def, "root", &format!("root:{id}/{first}"), &self.roots) {
+                Err(BusError::Policy(fid_bus::error::PolicyReason::WouldOverwrite, _)) if overwrite => {}
+                checked => drop(checked?),
+            }
         }
         let roots = root_set(&self.roots)?;
         // Every folder in the settings of this computer is a local one.
-        let local: BTreeSet<RootId> = self.roots.iter().filter_map(|r| RootId::new(r.id().as_str())).collect();
+        let local: BTreeSet<RootId> = match again {
+            Some(folders) => folders.keys().filter_map(|id| RootId::new(id)).collect(),
+            None => self.roots.iter().filter_map(|r| RootId::new(r.id().as_str())).collect(),
+        };
         let sink = ExportSink::new(&roots, &local);
         let request = Request { report: &report, root: &root, name, overwrite, si: args.get("units") == Some(&si()) };
         let dry = dry || flag(args, "preview");

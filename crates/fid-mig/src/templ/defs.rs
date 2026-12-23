@@ -48,11 +48,15 @@ pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
             ("additionalProperties", Bool(false)),
         ]);
         let result = obj([("type", s("object")), ("properties", obj([])), ("additionalProperties", Bool(true))]);
+        let description = match id {
+            "migrate.import_form" => format!("{title}. The project keeps a copy of each file, up to 8 MiB."),
+            _ => title.to_string(),
+        };
         defs.push(CommandDef::from_value(obj([
             ("id", s(id)),
             ("major", CValue::Num(1.0)),
             ("title", s(title)),
-            ("description", s(title)),
+            ("description", s(description)),
             ("params_schema", params),
             ("result_schema", result),
             ("side_effect", s(effect)),

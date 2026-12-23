@@ -650,6 +650,7 @@ impl Filing {
             reason: None,
             human_assertion: None,
             agent_coedited: false,
+            promoted: None,
             body: DraftBody::Command(CommandDraft {
                 id: FILE_REQUEST.to_string(),
                 major: 1,
@@ -669,6 +670,7 @@ impl Filing {
                 }],
                 algorithms: Vec::new(),
                 event_sources: Vec::new(),
+                replay: None,
             }),
         };
         journal.append(&draft)?;

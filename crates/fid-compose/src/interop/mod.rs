@@ -4,6 +4,7 @@
 mod forms;
 pub(crate) mod imports;
 pub(crate) mod records;
+use crate::observe::{self, Files};
 use crate::ProjectParts;
 use fid_bus::{
     error::{BusError, Detail, InternalReason, PreconditionReason, ValidationReason},
@@ -91,6 +92,13 @@ pub(crate) fn who(ctx: &HandlerCtx) -> Principal {
 }
 pub(crate) fn root_set(roots: &Roots) -> Result<RootSet, BusError> {
     let mut io = RootSet::new();
+    if let Some(folders) = observe::replay_roots() {
+        for (id, folder) in folders {
+            io.insert(RootId::new(&id).ok_or_else(|| bad("invalid root ID"))?, RootAccess::Export, folder);
+        }
+        io.seal();
+        return Ok(io);
+    }
     for r in roots.iter() {
         let access = match r.kind() {
             RootKind::Import => RootAccess::Import,
@@ -108,7 +116,13 @@ pub(crate) fn root_set(roots: &Roots) -> Result<RootSet, BusError> {
 /// Direct IO.REG uses root://id/..., while policy::fs uses root:id/....
 pub(crate) fn file(roots: &Roots, ctx: &HandlerCtx, def: &CommandDef, k: &str, path: &str) -> Result<String, BusError> {
     let path = path.replacen("root://", "root:", 1);
-    fs::resolve(ctx.principal(), def, k, &path, roots)?;
+    // The recorded call has passed the policy, and a replay reaches no root of this computer.
+    if observe::replay_roots().is_none() {
+        fs::resolve(ctx.principal(), def, k, &path, roots)?;
+    } else if let Some(name) = path.strip_prefix(fid_types::FILE_LABEL) {
+        // What the entry has kept of the path of a person. The record has the file under this name.
+        return Ok(name.to_string());
+    }
     Ok(if path.starts_with("root:") { path.replacen("root:", "root://", 1) } else { path })
 }
 pub(crate) fn payload<'a>(view: &'a dyn StateView, key: &fid_types::Digest) -> Result<&'a CValue, BusError> {
@@ -124,8 +138,22 @@ pub(crate) struct Host {
     ids: fid_project_cmd::SharedSource,
     tree: Option<TreeSnapshot>,
     pub(crate) namespace: Uuid,
+    project_root: Option<Arc<std::path::PathBuf>>,
     pub(crate) def: CommandDef,
     pub(crate) id: String,
+}
+impl Host {
+    /// Records the files with these handles before the command reads them. A dry run keeps no copy.
+    pub(crate) fn files(
+        &self,
+        roots: &RootSet,
+        principal: Principal,
+        handles: &[&str],
+        dry: bool,
+    ) -> Result<Files, BusError> {
+        let store = if dry { None } else { Some(observe::blobs(self.project_root.as_deref().map(|p| p.as_path()))?) };
+        Files::observe(roots, principal, handles, store)
+    }
 }
 pub(crate) type Run = fn(&Host, &dyn StateView, &Tree, &HandlerCtx, &Fields, bool) -> Reply;
 struct Adapter(Host, Run);
@@ -160,6 +188,7 @@ pub(crate) fn register(
             ids: Arc::clone(&parts.ids),
             tree: parts.tree.clone(),
             namespace: parts.namespace,
+            project_root: parts.free.project_root.clone(),
             def: def.clone(),
             id,
         };
@@ -211,17 +240,19 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
                 values.insert(k.into(), Str(translated));
             }
         }
+        let handles: Vec<&str> = ["source", "map"].into_iter().filter_map(|k| text(&values, k).ok()).collect();
+        let files = host.files(&roots, who(ctx), &handles, dry)?;
         let env = ImportEnv::new(&reg, &roots, who(ctx), ctx.entry_principal()?, tree, host.namespace);
         let mut blobs = MemoryBlobs::default();
         let plan = if host.id == cmd::IMPORT {
             let params = ImportParams::from_value(&Obj(values), false).map_err(bad)?;
             cmd::import_command().map_err(|e| bad(e.code))?.prepare(&env, &params, Some(&mut blobs))
         } else {
-            let time = crate::host_time();
+            let now = observe::utc_now()?;
             let (by_id, by_name) = records::characteristics(tree, view, args)?;
             let input = exchange::Input {
                 project: host.namespace,
-                imported_at: &time.utc,
+                imported_at: &now,
                 software: None,
                 version: None,
                 by_id,
@@ -231,6 +262,7 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
             command::prepare(&host.id, &env, &Obj(values), input, Some(&mut blobs))
         }
         .map_err(bad)?;
+        files.keep(&roots)?;
         return imports::staged_import(&plan, blobs);
     }
     let env = ExportEnv::new(&reg, &roots, who(ctx));

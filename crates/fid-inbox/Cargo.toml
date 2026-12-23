@@ -31,6 +31,7 @@ fid-surface = { path = "../fid-surface", optional = true }
 fid-registry = { path = "../fid-registry" }
 
 [dev-dependencies]
+fid-journal = { path = "../fid-journal", features = ["store", "test-hooks"] }
 fid-gdt = { path = "../fid-gdt" }
 fid-io-reg = { path = "../fid-io-reg" }
 fid-kdec = { path = "../fid-kdec" }

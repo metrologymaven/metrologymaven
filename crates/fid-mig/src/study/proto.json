@@ -2,7 +2,7 @@
   "id": "correlate.declare_study",
   "major": 1,
   "title": "Record an immutable correlation protocol and dataset identities",
-  "description": "Record an immutable correlation protocol and dataset identities.",
+  "description": "Record an immutable correlation protocol and dataset identities. The project keeps a copy of the file.",
   "params_schema": {
     "type": "object",
     "additionalProperties": false,

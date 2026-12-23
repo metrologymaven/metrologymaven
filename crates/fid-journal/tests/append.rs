@@ -10,8 +10,9 @@
 use fid_canon::{parse, to_canonical_bytes, CValue, Digest};
 use fid_journal::{
     build, parse_digest, utc_instant, utc_order, verify_header_value, Append, AppendRequest, Clock, CrashPoint,
-    DraftBody, EntryDraft, Field, Journal, JournalError, RecordedSalts, Salt, GENESIS_PREV, MAX_AHEAD_SECS, MAX_BATCH,
-    MAX_BLOBS, MAX_QUEUE, ROLE_PAYLOAD, ROLE_REF, SYNCHRONOUS_FULL,
+    DraftBody, EntryDraft, Field, Journal, JournalError, ObservedInput, RecordedSalts, ReplayRecord, Salt,
+    VerifiedEntry, GENESIS_PREV, MAX_AHEAD_SECS, MAX_BATCH, MAX_BLOBS, MAX_QUEUE, ROLE_PAYLOAD, ROLE_REF,
+    SYNCHRONOUS_FULL,
 };
 use fid_store::cas::{BlobStore, PutOpts};
 use fid_store::schema::{is_append_only, open_read, open_write};
@@ -138,7 +139,7 @@ fn request(e: &Obj) -> AppendRequest {
             .collect(),
     );
     let blobs = arr(e, "blobs").iter().map(|b| digest(st(obj(b), "digest"))).collect();
-    AppendRequest { draft, blobs, expected_prev: None, salts: Some(salts) }
+    AppendRequest { draft, blobs, expected_prev: None, salts: Some(salts), opening: None }
 }
 
 /// Puts the fixture entry's referenced blobs into the project's blob store.
@@ -318,6 +319,65 @@ fn schema_v2_entries_continue_a_v1_chain() {
     assert!(read(&stored[fx.len() + 1]).agent_coedited);
     drop(j);
     assert_eq!(reopen(&root).tail().unwrap().unwrap().seq, (fx.len() + v2.len()) as u64);
+}
+
+/// CORE.JRN.ENTRY REQ-016, D-076: an entry with a replay record is stored, read back with its
+/// commitments checked and verified; one that names a blob it does not reference is refused.
+#[test]
+fn an_entry_with_a_replay_record_is_stored_and_verified() {
+    let (_t, root, j) = new_journal("replay-record");
+    let file = j.blobs().put_bytes(b"a,b\n1,2\n", PutOpts::default()).unwrap().digest();
+    let file = Digest(file.to_bytes());
+    let mut record = ReplayRecord::default();
+    for i in 0..4u64 {
+        let ms = parse(format!(r#"{{"kind":"now_ms","value":"{}"}}"#, 1_797_900_000_000 + i).as_bytes()).unwrap();
+        let bits = parse(br#"{"kind":"random_bits","value":"0x2af00000000000000ff","width":"74"}"#).unwrap();
+        record.observations.push(ObservedInput::Inline { kind: "clock".into(), value: ms });
+        record.observations.push(ObservedInput::Inline { kind: "random_bits".into(), value: bits });
+    }
+    let size = |record: &ReplayRecord| to_canonical_bytes(&record.to_value().unwrap()).unwrap().len();
+    let ids = (size(&record) - size(&ReplayRecord::default())) / 4;
+    assert!((100..=170).contains(&ids), "D-076 states 100 to 170 bytes for each ID, not {ids}");
+    assert!(size(&ReplayRecord::default()) <= 120);
+    record.observations.push(ObservedInput::Blob { kind: "external_file".into(), digest: file });
+
+    let plain = w2("main", "2026-11-17T08:00:00Z", 1, 0);
+    let mut req = plain.clone();
+    let DraftBody::Command(c) = &mut req.draft.body else { panic!() };
+    c.replay = Some(Box::new(record.clone()));
+    // The file has to be there.
+    let mut absent = req.clone();
+    let DraftBody::Command(c) = &mut absent.draft.body else { panic!() };
+    let other = Digest([9; 32]);
+    c.replay.as_mut().unwrap().observations.push(ObservedInput::Blob { kind: "external_file".into(), digest: other });
+    assert_eq!(j.append(absent).unwrap_err().code(), "missing_blob");
+    assert_eq!(tail_hash(&j), None);
+    j.append(plain).unwrap();
+    j.append(req).unwrap();
+    drop(j);
+    let role = |r: &Row| r.refs.iter().find(|(_, d)| *d == file.to_string()).map(|(role, _)| role.clone());
+    assert_eq!(role(&rows(&root)[1]).as_deref(), Some(fid_journal::ROLE_SOURCE));
+
+    let j = reopen(&root);
+    let mut seen = Vec::new();
+    j.for_each_verified_entry::<()>(|e| {
+        seen.push((e.header().schema_version(), e.payload().values.get(&Field::Replay).cloned()));
+        Ok(())
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(seen[0], (1, None));
+    assert_eq!((seen[1].0, ReplayRecord::from_value(seen[1].1.as_ref().unwrap()).unwrap()), (3, record));
+    drop(j);
+    let store = fid_store::Store::open(&root, OpenMode::Read).unwrap();
+    let report = fid_journal::verify_store(&store, STREAM, &Default::default()).unwrap();
+    assert!(report.failure.is_none(), "{report:?}");
+    assert_eq!((report.checked.entries, report.checked.blobs), (2, 1));
+    // The size that D-076 states for the header.
+    let len = |r: &Row| to_canonical_bytes(&parse(&r.header).unwrap()).unwrap().len();
+    let rows = rows(&root);
+    let more = len(&rows[1]) - len(&rows[0]);
+    assert!((105..=120).contains(&more), "a header grows by {more} bytes");
 }
 
 #[test]
@@ -1655,8 +1715,11 @@ fn for_each_verified_entry_streams_all_kinds_and_fails_closed_on_tamper_and_miss
 
     let mut req2 = w2("main", "2026-11-19T10:00:01Z", 2, 0);
     req2.draft.logical_parent = Some(h1);
-    req2.draft.body =
-        DraftBody::SessionHeader(SessionInfo { app_version: "0.1.0".into(), session_id: "sess-1".into() });
+    req2.draft.body = DraftBody::SessionHeader(SessionInfo {
+        app_version: "0.1.0".into(),
+        session_id: "sess-1".into(),
+        profile_digest: None,
+    });
     let h2 = j.append(req2).unwrap();
 
     let mut req3 = w2("main", "2026-11-19T10:00:02Z", 3, 0);
@@ -1682,22 +1745,22 @@ fn for_each_verified_entry_streams_all_kinds_and_fails_closed_on_tamper_and_miss
     .unwrap()
     .unwrap();
     assert_eq!(seen.len(), 4);
-    assert_eq!((seen[0].header.seq, seen[0].header.hash, seen[0].decided_at), (1, h1, GENESIS_PREV));
-    assert_eq!(seen[0].payload.values.get(&Field::Reason), Some(&CValue::Str("initial release".into())));
-    assert!(matches!(seen[0].header.body, HeaderBody::Command(_)));
-    assert_eq!((seen[1].header.seq, seen[1].header.hash, seen[1].decided_at), (2, h2, h1));
-    assert!(matches!(seen[1].header.body, HeaderBody::SessionHeader(_)));
-    assert_eq!((seen[2].header.seq, seen[2].header.hash, seen[2].decided_at), (3, h3, h2));
-    assert!(matches!(seen[2].header.body, HeaderBody::PrincipalUpgrade(_)));
-    assert_eq!(seen[2].payload.values.get(&Field::UpgradeIdentity), Some(&CValue::Str("alice".into())));
-    assert_eq!((seen[3].header.seq, seen[3].header.hash, seen[3].decided_at), (4, h4, h3));
-    assert!(matches!(seen[3].header.body, HeaderBody::HeadMove(_)));
+    assert_eq!((seen[0].header().seq, seen[0].header().hash, seen[0].decided_at()), (1, h1, GENESIS_PREV));
+    assert_eq!(seen[0].payload().values.get(&Field::Reason), Some(&CValue::Str("initial release".into())));
+    assert!(matches!(seen[0].header().body, HeaderBody::Command(_)));
+    assert_eq!((seen[1].header().seq, seen[1].header().hash, seen[1].decided_at()), (2, h2, h1));
+    assert!(matches!(seen[1].header().body, HeaderBody::SessionHeader(_)));
+    assert_eq!((seen[2].header().seq, seen[2].header().hash, seen[2].decided_at()), (3, h3, h2));
+    assert!(matches!(seen[2].header().body, HeaderBody::PrincipalUpgrade(_)));
+    assert_eq!(seen[2].payload().values.get(&Field::UpgradeIdentity), Some(&CValue::Str("alice".into())));
+    assert_eq!((seen[3].header().seq, seen[3].header().hash, seen[3].decided_at()), (4, h4, h3));
+    assert!(matches!(seen[3].header().body, HeaderBody::HeadMove(_)));
 
     // Visitor early abort stops immediately and propagates the visitor's error cleanly.
     let mut visited = 0u64;
     let res: Result<Result<(), &'static str>, _> = j.for_each_verified_entry(|entry| {
         visited += 1;
-        if entry.header.seq == 2 {
+        if entry.header().seq == 2 {
             return Err("stop-at-2");
         }
         Ok(())
@@ -1789,4 +1852,181 @@ fn for_each_verified_entry_streams_all_kinds_and_fails_closed_on_tamper_and_miss
         let err = js.for_each_verified_entry::<()>(|_| Ok(())).unwrap_err();
         assert_eq!(err.code(), "chain_invalid", "substituted payload blob must fail closed: {err}");
     }
+}
+
+// ------------------------------------------------------------------ two entries in one transaction (D-077)
+
+/// An entry with an opening entry is in the journal with it or not at all, whatever refuses it and
+/// wherever a fault strikes in either of them.
+#[test]
+fn an_opening_entry_and_its_follower_stand_or_fall_together() {
+    let (_t, root, j) = new_journal("opening");
+    let first = j.append(w2("main", "2026-11-19T10:00:00Z", 1, 0)).unwrap();
+    let pair = || {
+        let mut opening = w2("main", "2026-11-19T10:00:01Z", 2, 0);
+        opening.expected_prev = Some(first);
+        let mut req = w2("main", "2026-11-19T10:00:02Z", 3, 0);
+        req.opening = Some(Box::new(opening));
+        req
+    };
+    // Each point before the commit, the first and the second time it is reached.
+    let mut reached = 0;
+    for p in CrashPoint::ALL.iter().copied().filter(|p| p.before_commit()) {
+        for time in 1..=2 {
+            let seen = Arc::new(std::sync::atomic::AtomicU32::new(0));
+            let count = Arc::clone(&seen);
+            j.set_fault_hook(Some(Arc::new(move |q: CrashPoint| {
+                q != p || count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1 != time
+            })));
+            // Only what is done for each entry is reached twice.
+            if time == 2 && !(CrashPoint::HeadChecked..=CrashPoint::SavepointReleased).contains(&p) {
+                continue;
+            }
+            assert_eq!(j.append(pair()).unwrap_err().code(), "append_failed", "{} {time}", p.as_str());
+            j.set_fault_hook(None);
+            assert_eq!(verify_chain(&root).len(), 1, "{} {time}", p.as_str());
+            reached += 1;
+        }
+    }
+    assert_eq!(reached, 27);
+    j.set_fault_hook(None);
+
+    // The journal refuses the second entry, or the first.
+    let mut large = pair();
+    let DraftBody::Command(c) = &mut large.draft.body else { panic!() };
+    c.args = CValue::Str("x".repeat(9 << 20));
+    assert_eq!(j.append(large).unwrap_err().code(), "input_limit");
+    let mut moved = pair();
+    moved.opening.as_mut().unwrap().expected_prev = Some(GENESIS_PREV);
+    assert_eq!(j.append(moved).unwrap_err().code(), "head_moved");
+    let mut nested = pair();
+    nested.opening.as_mut().unwrap().opening = Some(Box::new(w2("main", "2026-11-19T10:00:01Z", 4, 0)));
+    assert_eq!(j.append(nested).unwrap_err().code(), "schema");
+    assert_eq!(verify_chain(&root).len(), 1);
+
+    // Both, next to appends of other threads, which must not come between them.
+    let j = Arc::new(j);
+    let mut free = pair();
+    free.opening.as_mut().unwrap().expected_prev = None;
+    let both = std::thread::scope(|s| {
+        for n in 0..8 {
+            let j = Arc::clone(&j);
+            s.spawn(move || j.append(w2("main", "2026-11-19T10:00:02Z", 100 + n, 0)).unwrap());
+        }
+        s.spawn(|| {
+            // Time runs forward in a journal, so all of them have the same.
+            free.opening.as_mut().unwrap().draft.time.utc = "2026-11-19T10:00:02Z".into();
+            j.append(free).unwrap()
+        })
+        .join()
+        .unwrap()
+    });
+    let stored = verify_chain(&root);
+    assert_eq!(stored.len(), 11);
+    // Nothing is between the two: the opening entry is the one whose argument `n` is 2.
+    let at = stored.iter().position(|r| r.hash == both.to_string()).unwrap();
+    let mut blob = None;
+    for (role, digest) in &stored[at - 1].refs {
+        if role == "payload" {
+            blob = Some(j.blobs().read_object(&fid_types::Digest::parse(digest).unwrap(), 1 << 20).unwrap());
+        }
+    }
+    let payload = parse(&blob.unwrap()).unwrap();
+    assert_eq!(obj(obj(&payload).get("args").unwrap()).get("n"), Some(&CValue::Str("2".into())));
+}
+
+/// The same with a process that dies at each point.
+#[test]
+fn a_crash_leaves_an_opening_entry_and_its_follower_or_neither() {
+    let exe = std::env::current_exe().unwrap();
+    let points: Vec<_> = CrashPoint::ALL.iter().copied().filter(|p| *p >= CrashPoint::HeadChecked).collect();
+    for p in points {
+        let (_t, root, j) = new_journal(&format!("opening-crash{}", p.number()));
+        drop(j);
+        let status = std::process::Command::new(&exe)
+            .args(["opening_crash_child", "--exact", "--ignored", "--nocapture", "--test-threads=1"])
+            .env("FID_JRN_CRASH_ROOT", &root)
+            .env("FID_JRN_CRASH_POINT", p.number().to_string())
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(CRASH_EXIT), "{}", p.as_str());
+        drop(reopen(&root));
+        assert_eq!(verify_chain(&root).len(), if p.before_commit() { 0 } else { 2 }, "{}", p.as_str());
+    }
+}
+
+#[test]
+#[ignore = "run by a_crash_leaves_an_opening_entry_and_its_follower_or_neither"]
+fn opening_crash_child() {
+    let (Ok(root), Ok(point)) = (std::env::var("FID_JRN_CRASH_ROOT"), std::env::var("FID_JRN_CRASH_POINT")) else {
+        return;
+    };
+    let n: u32 = point.parse().unwrap();
+    let j = reopen(Path::new(&root));
+    let times = std::sync::atomic::AtomicU32::new(0);
+    // The last time a point is reached: with the first entry staged where there is one.
+    let twice = (CrashPoint::HeadChecked.number()..=CrashPoint::SavepointReleased.number()).contains(&n);
+    j.set_fault_hook(Some(Arc::new(move |p: CrashPoint| {
+        if p.number() == n && times.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == u32::from(twice) {
+            std::process::exit(CRASH_EXIT);
+        }
+        true
+    })));
+    let mut req = w2("main", "2026-11-19T10:00:02Z", 2, 0);
+    req.opening = Some(Box::new(w2("main", "2026-11-19T10:00:01Z", 1, 0)));
+    let _ = j.append(req);
+    std::process::exit(0);
+}
+
+/// D-107, 2: an entry that is made from its parts passes the checks of one that was read.
+#[test]
+fn a_verified_entry_is_made_only_from_parts_that_a_journal_would_accept() {
+    let (_dir, root, journal) = new_journal("verified");
+    drop(root);
+    journal.append(w2("main", "2026-12-22T00:00:00Z", 1, 1)).unwrap();
+    let mut read = Vec::new();
+    journal
+        .for_each_verified_entry::<()>(|e| {
+            read.push(e);
+            Ok(())
+        })
+        .unwrap()
+        .unwrap();
+    let good = read.pop().unwrap();
+    let (header, payload) = good.clone().into_parts();
+    assert_eq!(VerifiedEntry::check(header.clone(), payload.clone()).unwrap(), good);
+
+    // Not the hash of the header.
+    let mut other = header.clone();
+    other.time.mono_ns += 1;
+    assert!(VerifiedEntry::check(other.clone(), payload.clone()).is_err());
+    other.hash = other.compute_hash().unwrap();
+    VerifiedEntry::check(other, payload.clone()).unwrap();
+    // A fitting hash over a header that the schema refuses.
+    let mut other = header.clone();
+    let fid_journal::HeaderBody::Command(c) = &mut other.body else { panic!() };
+    c.id = "NOT an id".into();
+    other.hash = other.compute_hash().unwrap();
+    assert!(VerifiedEntry::check(other, payload.clone()).is_err());
+    // A value that is missing, another one, and one that nothing commits to.
+    let mut other = payload.clone();
+    other.values.remove(&Field::Args);
+    assert!(VerifiedEntry::check(header.clone(), other).is_err());
+    let mut other = payload.clone();
+    other.values.insert(Field::Args, CValue::Null);
+    assert!(VerifiedEntry::check(header.clone(), other).is_err());
+    let mut other = payload.clone();
+    other.values.insert(Field::Replay, CValue::Null);
+    assert!(VerifiedEntry::check(header.clone(), other).is_err());
+    // Events that are no array, with a commitment that fits.
+    let mut other = payload.clone();
+    other.values.insert(Field::Events, CValue::Str("no array".into()));
+    let commit = fid_journal::commitment(&payload.salts[&Field::Events], &other.values[&Field::Events]).unwrap();
+    let mut forged = header;
+    let fid_journal::HeaderBody::Command(c) = &mut forged.body else { panic!() };
+    c.events_commit = commit;
+    forged.hash = forged.compute_hash().unwrap();
+    let e = VerifiedEntry::check(forged, other).unwrap_err();
+    assert!(e.to_string().contains("not an array"), "{e}");
 }

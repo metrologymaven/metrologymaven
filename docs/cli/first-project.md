@@ -144,6 +144,11 @@ project 01a29cf0-fc87-75b0-873f-d624d8084919 in root:work/housing: Housing
 
 A new project and a copy go into a folder of their own. `fid` refuses a target inside another project.
 
+If the computer or `fid` stops in the middle of one of these two, nothing is damaged, but `fid` does not say it when it runs the next time:
+
+- **`save-project-as`**: the copy can be there and complete, while the project does not say that it was copied. You can use the copy, or delete its folder and copy again.
+- **An export**: the project can say that a file was exported, while the file is not there. Export it again.
+
 ## 6. If a project stays locked
 
 Only one process at a time writes to a project. If `fid` says that the project is open for writing in a process, close that program or wait for it.

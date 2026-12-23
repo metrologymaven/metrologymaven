@@ -5,8 +5,8 @@
 use super::{
     parse_digest, parse_principal_kind, AiAssistance, CommandDraft, CommandHeader, ConfirmMethod, DraftBody,
     EntryDraft, EntryError, EntryHeader, EntryKind, EntryTime, EventSource, HeadMove, HeaderBody, Manifests,
-    OutputDigest, PrincipalCommit, PrincipalDraft, SessionInfo, TaggedDigest, UpgradeDraft, UpgradeHeader,
-    R1_RESULT_TAG, SCHEMA_V1, SCHEMA_V2, TOMBSTONE,
+    OutputDigest, PrincipalCommit, PrincipalDraft, Promoted, ReplayRecord, SessionInfo, TaggedDigest, UpgradeDraft,
+    UpgradeHeader, GENESIS_PREV, R1_RESULT_TAG, SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, TOMBSTONE,
 };
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue, Digest};
 use fid_kci::AlgorithmId;
@@ -222,21 +222,31 @@ fn event_sources(c: &Obj, at: &str) -> Result<Vec<EventSource>, EntryError> {
     Ok(out)
 }
 
-/// The schema version of a header: 1 or 2.
+/// The schema version of a header: 1 to 5. A higher one is of a newer program.
 fn version(o: &Obj, at: &str) -> Result<u32, EntryError> {
-    match get(o, "schema_version", at)? {
+    known_version(get(o, "schema_version", at)?, at)
+}
+
+pub(crate) fn known_version(version: &CValue, at: &str) -> Result<u32, EntryError> {
+    match version {
         CValue::Num(f) if *f == f64::from(SCHEMA_V1) => Ok(SCHEMA_V1),
         CValue::Num(f) if *f == f64::from(SCHEMA_V2) => Ok(SCHEMA_V2),
-        _ => Err(err(at, "schema_version must be 1 or 2")),
+        CValue::Num(f) if *f == f64::from(SCHEMA_V3) => Ok(SCHEMA_V3),
+        CValue::Num(f) if *f == f64::from(SCHEMA_V4) => Ok(SCHEMA_V4),
+        CValue::Num(f) if *f == f64::from(SCHEMA_V5) => Ok(SCHEMA_V5),
+        // Exact in an f64, and so in a u64.
+        CValue::Num(f) if *f > f64::from(SCHEMA_V5) && *f <= 9_007_199_254_740_992.0 && f.fract() == 0.0 => {
+            Err(EntryError::Newer(*f as u64))
+        }
+        _ => Err(err(at, "schema_version must be 1, 2, 3, 4 or 5")),
     }
 }
 
-/// A field that exists only from schema version 2 on: absent in version 1, required in
-/// version 2.
+/// A field that exists only from schema version 2 on: absent in version 1, required after it.
 fn v2_field<'a>(o: &'a Obj, k: &str, version: u32, at: &str) -> Result<Option<&'a CValue>, EntryError> {
     match (o.get(k), version) {
         (None, SCHEMA_V1) => Ok(None),
-        (None, _) => Err(err(at, &format!("missing field {k} (schema version 2)"))),
+        (None, _) => Err(err(at, &format!("missing field {k} (schema version {version})"))),
         (Some(_), SCHEMA_V1) => Err(err(&format!("{at}.{k}"), "not a field of schema version 1")),
         (Some(v), _) => Ok(Some(v)),
     }
@@ -282,7 +292,23 @@ fn session(o: &Obj, at: &str) -> Result<SessionInfo, EntryError> {
     let here = format!("{at}.session");
     let s = obj(get(o, "session", at)?, &here)?;
     shaped(s, &here, &SESSION_SHAPE)?;
-    Ok(SessionInfo { session_id: text(s, "session_id", &here)?, app_version: text(s, "app_version", &here)? })
+    Ok(SessionInfo {
+        session_id: text(s, "session_id", &here)?,
+        app_version: text(s, "app_version", &here)?,
+        profile_digest: opt_digest(s, "profile_digest", &here)?,
+    })
+}
+
+/// `promoted_from` and `promoted_entry`: both or neither, and never the zero digest.
+fn promoted(o: &Obj, at: &str) -> Result<Option<Promoted>, EntryError> {
+    let both = (opt_digest(o, "promoted_from", at)?, opt_digest(o, "promoted_entry", at)?);
+    match both {
+        (None, None) => Ok(None),
+        (Some(from), Some(entry)) if from != GENESIS_PREV && entry != GENESIS_PREV => {
+            Ok(Some(Promoted { from, entry }))
+        }
+        _ => Err(err(at, "promoted_from and promoted_entry name two entries, or both are absent")),
+    }
 }
 
 /// `logical_parent`: a digest or `null`, never the zero digest (one encoding for "none").
@@ -342,13 +368,14 @@ pub const BODY_KEYS: [&str; 4] = ["command", "session", "upgrade", "head_move"];
 pub fn validate_header_value(v: &CValue) -> Result<(), EntryError> {
     let at = "header";
     let o = obj(v, at)?;
+    // First: what else a newer version has is not known here, and is no damage.
+    let version = version(o, at)?;
     let kind = EntryKind::parse(string(o, "kind", at)?)?;
     let body = body_key(kind);
     let mut required = HEADER_SHAPE.required.to_vec();
     required.push(body);
     let optional: Vec<&str> = HEADER_SHAPE.optional.iter().copied().filter(|k| !BODY_KEYS.contains(k)).collect();
     fields(o, at, &required, &optional)?;
-    let version = version(o, at)?;
     let coedited = match v2_field(o, "agent_coedited", version, at)? {
         None | Some(CValue::Bool(false)) => false,
         Some(CValue::Bool(true)) => true,
@@ -398,12 +425,23 @@ pub fn validate_header_value(v: &CValue) -> Result<(), EntryError> {
                 }
             }
             algorithms(c, &here)?;
-            if v2_field(c, "event_sources", version, &here)?.is_some() {
+            let replayed = matches!(version, SCHEMA_V3 | SCHEMA_V5);
+            let optional = replayed && !c.contains_key("event_sources");
+            if !optional && v2_field(c, "event_sources", version, &here)?.is_some() {
                 bus_added = event_sources(c, &here)?.iter().any(|e| *e != EventSource::Handler);
+            }
+            let recorded = opt_digest(c, "replay_commit", &here)?.is_some();
+            if recorded != replayed {
+                return Err(err(&here, "replay_commit is a field of schema versions 3 and 5, and required there"));
+            }
+            if replayed && !optional && !bus_added {
+                return Err(err(&here, "schema versions 3 and 5 leave out event_sources that are all handler"));
             }
         }
         EntryKind::SessionHeader => {
-            session(o, at)?;
+            if session(o, at)?.profile_digest.is_some() != (version == SCHEMA_V4) {
+                return Err(err(&here, "profile_digest is a field of schema version 4, and required there"));
+            }
         }
         EntryKind::PrincipalUpgrade => {
             let u = obj(get(o, body, at)?, &here)?;
@@ -417,6 +455,15 @@ pub fn validate_header_value(v: &CValue) -> Result<(), EntryError> {
             head_move(o, at)?;
         }
     }
+    if matches!(version, SCHEMA_V3 | SCHEMA_V5) && kind != EntryKind::Command {
+        return Err(err(at, "only a command header has schema version 3 or 5"));
+    }
+    if promoted(o, at)?.is_some() != (version == SCHEMA_V5) {
+        return Err(err(at, "promoted_from and promoted_entry are fields of schema version 5, and required there"));
+    }
+    if version == SCHEMA_V4 && (kind != EntryKind::SessionHeader || coedited) {
+        return Err(err(at, "only a session_header that no agent has co-edited has schema version 4"));
+    }
     // One encoding per content: a version 2 header records something version 1 cannot.
     if version == SCHEMA_V2 && !coedited && !bus_added {
         return Err(err(
@@ -428,16 +475,21 @@ pub fn validate_header_value(v: &CValue) -> Result<(), EntryError> {
 }
 
 /// Checks a recorded header on its own (no payload needed): the schema rules, then
-/// that `hash` equals SHA-256 of the RFC 8785 header without `hash`. Returns the hash.
+/// that `hash` equals SHA-256 of the RFC 8785 header without `hash`. Returns the hash. A newer version is
+/// one only with its own `hash`; otherwise the version is what was damaged (REQ-022).
 pub fn verify_header_value(v: &CValue) -> Result<Digest, EntryError> {
-    validate_header_value(v)?;
+    let newer = match validate_header_value(v) {
+        Ok(()) => None,
+        Err(e @ EntryError::Newer(_)) => Some(e),
+        Err(e) => return Err(e),
+    };
     let mut o = obj(v, "header")?.clone();
     let recorded = match o.remove("hash") {
         Some(h) => digest_value(&h, "header.hash")?,
         None => return Err(err("header", "missing field hash")),
     };
     if digest_bytes(&to_canonical_bytes(&CValue::Obj(o))?) == recorded {
-        Ok(recorded)
+        newer.map_or(Ok(recorded), Err)
     } else {
         Err(EntryError::HashMismatch)
     }
@@ -483,6 +535,7 @@ pub(super) fn header_from_value(v: &CValue) -> Result<EntryHeader, EntryError> {
                 outputs,
                 algorithms: algorithms(c, &here)?,
                 event_sources: sources,
+                replay_commit: opt_digest(c, "replay_commit", &here)?,
             })
         }
         EntryKind::SessionHeader => HeaderBody::SessionHeader(session(o, at)?),
@@ -510,6 +563,7 @@ pub(super) fn header_from_value(v: &CValue) -> Result<EntryHeader, EntryError> {
         reason_commit: opt_digest(o, "reason_commit", at)?,
         human_assertion: opt_text(o, "human_assertion", at)?,
         agent_coedited: matches!(o.get("agent_coedited"), Some(CValue::Bool(true))),
+        promoted: promoted(o, at)?,
         body,
         hash,
     };
@@ -528,7 +582,7 @@ pub(super) fn draft_from_value(v: &CValue) -> Result<EntryDraft, EntryError> {
     let key = body_key(kind);
     let required =
         ["kind", "stream", "branch", "logical_parent", "time", "principal", "ai_assistance", "manifests", key];
-    fields(o, at, &required, &["reason", "human_assertion", "agent_coedited"])?;
+    fields(o, at, &required, &["reason", "human_assertion", "agent_coedited", "promoted_from", "promoted_entry"])?;
     let agent_coedited = match o.get("agent_coedited") {
         None | Some(CValue::Bool(false)) => false,
         Some(CValue::Bool(true)) => true,
@@ -552,7 +606,7 @@ pub(super) fn draft_from_value(v: &CValue) -> Result<EntryDraft, EntryError> {
                 c,
                 &here,
                 &["id", "major", "class", "determinism", "seed", "args", "events", "inputs", "outputs", "algorithms"],
-                &["consumed_r1", "event_sources"],
+                &["consumed_r1", "event_sources", "replay"],
             )?;
             let inputs = tagged_inputs(c, &here)?;
             if inputs.iter().any(|t| t.tag == R1_RESULT_TAG) {
@@ -597,6 +651,7 @@ pub(super) fn draft_from_value(v: &CValue) -> Result<EntryDraft, EntryError> {
                 outputs,
                 algorithms: algorithms(c, &here)?,
                 event_sources: if c.contains_key("event_sources") { event_sources(c, &here)? } else { Vec::new() },
+                replay: c.get("replay").map(ReplayRecord::from_value).transpose()?.map(Box::new),
             })
         }
         EntryKind::SessionHeader => DraftBody::SessionHeader(session(o, at)?),
@@ -625,6 +680,7 @@ pub(super) fn draft_from_value(v: &CValue) -> Result<EntryDraft, EntryError> {
         reason: o.get("reason").map(|r| as_str(r, "draft.reason").map(str::to_string)).transpose()?,
         human_assertion: opt_text(o, "human_assertion", at)?,
         agent_coedited,
+        promoted: promoted(o, at)?,
         body,
     })
 }

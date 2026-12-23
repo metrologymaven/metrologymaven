@@ -24,13 +24,15 @@ use fid_journal::entry::{
     parse_digest, session_start, AiAssistance, CommandDraft, DraftBody, EntryDraft, EntryTime, Field, Manifests,
     OsSalts, OutputDigest, PrincipalDraft, RecordedSalts, SaltSource, SessionInfo, GENESIS_PREV,
 };
-use fid_journal::verify::{verify_store, VerifyOptions, VerifyReport};
+use fid_journal::verify::{
+    damage_beside_newer, verify_store, verify_store_with, CancelFlag, VerifyOptions, VerifyReport, Walked,
+};
 use fid_project::container::ID_PATTERN;
 use fid_project::id::{uuid_v7, ObservationSource};
 use fid_project::lifecycle::{
-    read_identity, Identity, IdentityError, IdentityRecord, JournalEntry, RecordBlobs, SavedAsRecord, SourceRef,
-    CLOSE_PROJECT, CREATE_PROJECT, LIST_PROJECTS, MAIN, OPEN_PROJECT, PROJECT_COPIED_FROM, PROJECT_IDENTIFIED,
-    PROJECT_SAVED_AS, RECORD_STREAM, SAVE_PROJECT_AS,
+    read_identity, Identity, IdentityError, IdentityRecord, JournalEntry, RecordBlobs, Refusal, SavedAsRecord,
+    SourceRef, CLOSE_PROJECT, CREATE_PROJECT, LIST_PROJECTS, MAIN, OPEN_PROJECT, PROJECT_COPIED_FROM,
+    PROJECT_IDENTIFIED, PROJECT_SAVED_AS, RECORD_STREAM, SAVE_PROJECT_AS,
 };
 use fid_project::{ContainerKind, Uuid};
 use fid_registry::{CommandDef, DefError};
@@ -311,6 +313,7 @@ pub fn save_project_as_def() -> Result<CommandDef, DefError> {
                 ("project", id_prop("New UUIDv7 project ID of the copy.")),
                 ("source_head", obj([("type", text("string"))])),
                 ("source_project", id_prop("Source project UUIDv7 ID.")),
+                ("whole_paths", whole_paths_prop()),
             ]),
         ),
         ("required", strs(&["handle", "label", "namespace", "project", "source_head", "source_project"])),
@@ -320,7 +323,7 @@ pub fn save_project_as_def() -> Result<CommandDef, DefError> {
         Agents::No,
         SAVE_PROJECT_AS,
         "Save project as",
-        "Atomically copies the open project into an approved export root with a new project ID and identical entity IDs.",
+        "Atomically copies the open project into an approved export root with a new project ID and identical entity IDs. The copy also holds the source files of imports, which the project keeps.",
         "W1",
         "write_root",
         "not_undoable",
@@ -498,7 +501,8 @@ pub fn list_projects(recent: &RecentProjects) -> CValue {
 
 // ------------------------------------------------------------------ store identity read
 
-struct StoreRecordBlobs<'a>(&'a BlobStore);
+/// The records of a project's blob store, for the read of its identity.
+pub struct StoreRecordBlobs<'a>(pub &'a BlobStore);
 
 impl RecordBlobs for StoreRecordBlobs<'_> {
     fn object(&self, digest: &CanonDigest, max_bytes: usize) -> Result<Option<Vec<u8>>, String> {
@@ -511,7 +515,11 @@ impl RecordBlobs for StoreRecordBlobs<'_> {
 }
 
 fn identity_bus_error(e: &IdentityError) -> BusError {
-    BusError::Internal(InternalReason::InvariantViolated, d(e))
+    match e.refusal {
+        // Its detail says what to do.
+        Refusal::Newer => BusError::Precondition(PreconditionReason::False, d(&e.detail)),
+        _ => BusError::Internal(InternalReason::InvariantViolated, d(e)),
+    }
 }
 
 /// What a person can do about a lock that this computer cannot check (`CORE.STO.LAYOUT`, "Manual
@@ -620,6 +628,7 @@ fn journal_error_to_bus(e: JournalError) -> BusError {
     match e {
         JournalError::HeadMoved { .. } => BusError::Conflict(ConflictReason::HeadMoved, d(e)),
         JournalError::ReadOnly(_) => BusError::Policy(PolicyReason::BadRoot, d(e)),
+        JournalError::Newer(_) => BusError::Precondition(PreconditionReason::False, d(e)),
         other => BusError::Internal(InternalReason::Storage, d(other)),
     }
 }
@@ -683,7 +692,13 @@ pub fn read_store_identity(store: &Store) -> Result<Identity, BusError> {
         entries.push(JournalEntry { header, payload, promoted_from });
     }
 
-    read_identity(entries, StoreRecordBlobs(blobs)).map_err(|e| identity_bus_error(&e))
+    read_identity(entries, StoreRecordBlobs(blobs)).map_err(|e| {
+        let newer = e.refusal == Refusal::Newer;
+        match newer.then(|| damage_beside_newer(store, RECORD_STREAM)).flatten() {
+            Some(damage) => BusError::Internal(InternalReason::InvariantViolated, d(damage)),
+            None => identity_bus_error(&e),
+        }
+    })
 }
 
 fn read_branches_and_head(store: &Store) -> Result<(Vec<String>, CanonDigest), BusError> {
@@ -906,6 +921,8 @@ pub struct SaveAsResult {
     /// The source's `ProjectSavedAs` entry.
     pub entry: CanonDigest,
     pub target_handle: String,
+    /// What was found of old entries with whole paths, if somebody looked ([`WholePaths::of`]).
+    pub whole_paths: Option<WholePaths>,
     /// The label of the copy.
     pub label: String,
     /// The folder of the copy, for what the user has to know about its place. Not in the answer.
@@ -914,13 +931,122 @@ pub struct SaveAsResult {
 
 impl SaveAsResult {
     pub fn to_value(&self) -> CValue {
-        obj([
+        let mut out = obj([
             ("handle", text(&self.target_handle)),
             ("label", text(&self.label)),
             ("namespace", text(&self.namespace.to_string())),
             ("project", text(&self.project.to_string())),
             ("source_head", text(&self.source_head.to_string())),
             ("source_project", text(&self.source_project.to_string())),
+        ]);
+        if let (CValue::Obj(o), Some(paths)) = (&mut out, &self.whole_paths) {
+            o.insert("whole_paths".to_string(), paths.to_value());
+        }
+        out
+    }
+}
+
+/// Most entries that [`WholePaths`] names.
+const MAX_NAMED: usize = 100;
+
+/// The entries of older programs that hold the whole path of a file or folder of a person (D-110, 7). The
+/// copy holds them too. The paths themselves are not told: the answer may be passed on as well.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WholePaths {
+    /// Every entry was looked at. Else the project could not be read to its end, or is too large.
+    pub complete: bool,
+    pub count: u64,
+    /// The sequence numbers of the first ones.
+    pub first: Vec<u64>,
+}
+
+/// The schema of [`WholePaths::to_value`].
+fn whole_paths_prop() -> CValue {
+    let described = |ty: &str, d: &str| obj([("type", text(ty)), ("description", text(d))]);
+    obj([
+        ("type", text("object")),
+        (
+            "description",
+            text(
+                "Entries of older programs that hold whole paths of files, which can tell names of people and \
+                  customers. The copy holds them too.",
+            ),
+        ),
+        ("additionalProperties", CValue::Bool(false)),
+        ("required", strs(&["complete", "count", "first"])),
+        (
+            "properties",
+            obj([
+                ("complete", described("boolean", "Every entry was looked at.")),
+                ("count", described("string", "How many there are (decimal).")),
+                (
+                    "first",
+                    obj([
+                        ("type", text("array")),
+                        ("items", described("string", "Sequence of an entry (decimal).")),
+                        ("description", text("The first ones, at most 100.")),
+                    ]),
+                ),
+            ]),
+        ),
+    ])
+}
+
+/// Whether `value` is a path that names a folder: more than a project keeps of one today.
+fn tells_a_folder(value: &CValue) -> bool {
+    match value {
+        CValue::Str(s) => s.contains(['/', '\\']) && fid_types::kept_path(s) != *s,
+        _ => false,
+    }
+}
+
+/// Whether an object in `value` has a whole path as its `source`, as the events of imports and exports did.
+fn a_source_tells(value: &CValue) -> bool {
+    match value {
+        CValue::Obj(o) => o.get("source").is_some_and(tells_a_folder) || o.values().any(a_source_tells),
+        CValue::Arr(items) => items.iter().any(a_source_tells),
+        _ => false,
+    }
+}
+
+impl WholePaths {
+    /// Looks at every entry in `store`. `names` gives the parameters of a command (`name@major`) that name a
+    /// file or folder; `None` for a command that it does not know, of which every parameter counts.
+    pub fn of(store: &Store, names: &dyn Fn(&str) -> Option<Vec<String>>, cancel: CancelFlag) -> WholePaths {
+        let opts = VerifyOptions { cancel: Some(cancel), ..VerifyOptions::default() };
+        let (mut count, mut first) = (0_u64, Vec::new());
+        let mut each = |entry: Walked<'_>| {
+            let member = |v: Option<&CValue>, k: &str| match v {
+                Some(CValue::Obj(o)) => o.get(k).cloned(),
+                _ => None,
+            };
+            let (Some(payload), command) = (entry.payload, entry.header.get("command")) else { return };
+            let (Some(CValue::Str(id)), Some(CValue::Num(major))) = (member(command, "id"), member(command, "major"))
+            else {
+                return;
+            };
+            let Some(CValue::Obj(args)) = payload.get("args") else { return };
+            let names = names(&format!("{id}@{major}"));
+            let named = |k: &String| names.as_ref().is_none_or(|names| names.contains(k));
+            let file = names.as_ref().is_none_or(|names| !names.is_empty());
+            let told = args.iter().any(|(k, v)| named(k) && tells_a_folder(v))
+                || (file && payload.get("events").is_some_and(a_source_tells));
+            if told {
+                count += 1;
+                if first.len() < MAX_NAMED {
+                    first.push(entry.seq);
+                }
+            }
+        };
+        let done = verify_store_with(store, RECORD_STREAM, &opts, &mut each);
+        WholePaths { complete: done.is_ok_and(|report| report.ok()), count, first }
+    }
+
+    pub fn to_value(&self) -> CValue {
+        obj([
+            ("complete", CValue::Bool(self.complete)),
+            ("count", text(&self.count.to_string())),
+            ("first", CValue::Arr(self.first.iter().map(|n| text(&n.to_string())).collect())),
         ])
     }
 }
@@ -936,6 +1062,8 @@ pub struct ProjectSession {
     commit_lock: Mutex<()>,
     clock: Arc<dyn Clock>,
     manifests: Manifests,
+    /// The `session_header` of a project that was opened, until the first entry of the session.
+    opening: Mutex<Option<EntryDraft>>,
 }
 
 impl fmt::Debug for ProjectSession {
@@ -993,6 +1121,26 @@ impl ProjectSession {
             ));
         }
         Ok(())
+    }
+
+    /// Appends an entry, with the header of this session directly before it in the same transaction if it is
+    /// the first one (D-077). A session that appends nothing leaves the project as it was.
+    fn append(&self, mut req: AppendRequest) -> Result<CanonDigest, JournalError> {
+        let jr = Journal::on_store_with_clock(&self.store, RECORD_STREAM, Arc::clone(&self.clock))?;
+        let mut opening = self
+            .opening
+            .lock()
+            .map_err(|_| JournalError::AppendFailed("the session header lock is poisoned".into()))?;
+        if let Some(header) = opening.as_ref() {
+            let mut first = AppendRequest::new(header.clone());
+            first.draft.time = req.draft.time.clone();
+            // The entry follows the header, and the header what the entry was to follow.
+            first.expected_prev = req.expected_prev.take();
+            req.opening = Some(Box::new(first));
+        }
+        let hash = jr.append(req)?;
+        *opening = None;
+        Ok(hash)
     }
 
     /// Runs `fid journal verify-chain` over this session's store (`AC-3`).
@@ -1075,9 +1223,10 @@ impl ProjectSession {
             .lock()
             .map_err(|_| BusError::Internal(InternalReason::InvariantViolated, d("commit lock poisoned")))?;
         let existing = self.load_containers()?;
-        let jr = Journal::on_store_with_clock(&self.store, RECORD_STREAM, Arc::clone(&self.clock))
+        // Given back before the append, which takes the store's append path itself.
+        let tail = Journal::on_store_with_clock(&self.store, RECORD_STREAM, Arc::clone(&self.clock))
+            .and_then(|jr| jr.tail())
             .map_err(journal_error_to_bus)?;
-        let tail = jr.tail().map_err(journal_error_to_bus)?;
         let expected_prev = tail.map(|t| t.hash).unwrap_or(GENESIS_PREV);
 
         let mut indexed: BTreeMap<Uuid, (EntityId, String, CValue)> = BTreeMap::new();
@@ -1105,6 +1254,7 @@ impl ProjectSession {
             reason: None,
             human_assertion: None,
             agent_coedited: false,
+            promoted: None,
             body: DraftBody::Command(CommandDraft {
                 id: kind.command().to_owned(),
                 major: 1,
@@ -1118,11 +1268,12 @@ impl ProjectSession {
                 outputs: vec![OutputDigest { entity: Some(c.id().to_string()), digest: out_digest }],
                 algorithms: Vec::new(),
                 event_sources: Vec::new(),
+                replay: None,
             }),
         };
         let mut req = AppendRequest::new(draft);
         req.expected_prev = Some(expected_prev);
-        let h = jr.append(req).map_err(journal_error_to_bus)?;
+        let h = self.append(req).map_err(journal_error_to_bus)?;
         Ok((c.id(), h))
     }
 
@@ -1205,7 +1356,8 @@ pub fn create_project(
     clock: Arc<dyn Clock>,
     manifests: Manifests,
 ) -> Result<(ProjectSession, CreateResult), BusError> {
-    let (made, published) = make_project(principal, roots, recent, params, source, Arc::clone(&clock), manifests)?;
+    let by = Program { manifests, profile: None };
+    let (made, published) = make_project(principal, roots, recent, params, source, Arc::clone(&clock), by)?;
     let store = published.open().map_err(txn_error_to_bus)?;
     let identity = read_store_identity(&store)?;
     let session = ProjectSession {
@@ -1218,8 +1370,17 @@ pub fn create_project(
         commit_lock: Mutex::new(()),
         clock,
         manifests,
+        opening: Mutex::new(None),
     };
     Ok((session, made))
+}
+
+/// What the entries that make a project say of the program that writes them.
+#[derive(Debug, Clone, Copy)]
+pub struct Program {
+    pub manifests: Manifests,
+    /// The profile that governs the session, if the program knows one (CORE.JRN.ENTRY REQ-020).
+    pub profile: Option<CanonDigest>,
 }
 
 /// The work of `project.create_project@1`. The project appears at its target with both its first
@@ -1232,8 +1393,9 @@ pub fn make_project(
     params: &CValue,
     source: &mut dyn ObservationSource,
     clock: Arc<dyn Clock>,
-    manifests: Manifests,
+    by: Program,
 ) -> Result<(CreateResult, Published), BusError> {
+    let Program { manifests, profile } = by;
     let target_handle = req_str_param(params, "target")?;
     let label = req_str_param(params, "label")?;
     validate_label(label)?;
@@ -1266,14 +1428,18 @@ pub fn make_project(
             j_prin.clone(),
             AiAssistance::None,
             manifests,
-            SessionInfo { session_id: sess_id, app_version: env!("CARGO_PKG_VERSION").to_owned() },
+            SessionInfo {
+                session_id: sess_id,
+                app_version: env!("CARGO_PKG_VERSION").to_owned(),
+                profile_digest: profile,
+            },
         );
         let mut s_req = AppendRequest::new(s_draft);
         s_req.expected_prev = Some(GENESIS_PREV);
         s_req.salts = Some(s_salts);
         let s_hash = jr.append(s_req).map_err(journal_error_to_bus)?;
 
-        let g_args = obj([("label", text(label)), ("target", text(target_handle))]);
+        let g_args = obj([("label", text(label)), ("target", text(&fid_types::kept_path(target_handle)))]);
         let g_draft = EntryDraft {
             stream: RECORD_STREAM.to_owned(),
             branch: MAIN.to_owned(),
@@ -1285,6 +1451,7 @@ pub fn make_project(
             reason: None,
             human_assertion: None,
             agent_coedited: false,
+            promoted: None,
             body: DraftBody::Command(CommandDraft {
                 id: CREATE_PROJECT.to_owned(),
                 major: 1,
@@ -1298,6 +1465,7 @@ pub fn make_project(
                 outputs: vec![OutputDigest { entity: Some(project_id.to_string()), digest: record_digest }],
                 algorithms: Vec::new(),
                 event_sources: Vec::new(),
+                replay: None,
             }),
         };
         let mut g_req = AppendRequest::new(g_draft);
@@ -1363,21 +1531,26 @@ pub fn open_project(
     let identity = read_store_identity(&store)?;
     let label = read_project_label(&store);
 
-    if !read_only {
-        let jr =
-            Journal::on_store_with_clock(&store, RECORD_STREAM, Arc::clone(&clock)).map_err(journal_error_to_bus)?;
+    // Written with the first entry: opening alone changes nothing (REQ-002).
+    let opening = if read_only {
+        None
+    } else {
         let sess_id = draw_uuid_v7(source)?.to_string();
-        let s_draft = session_start(
+        Some(session_start(
             RECORD_STREAM,
             MAIN,
             make_time(&*clock, 0),
-            to_journal_principal(principal),
+            // The program, not whoever opens it (D-077, 3).
+            PrincipalDraft { kind: fid_types::PrincipalKind::System, identity: text("fid"), on_behalf_of: None },
             AiAssistance::None,
             manifests,
-            SessionInfo { session_id: sess_id, app_version: env!("CARGO_PKG_VERSION").to_owned() },
-        );
-        jr.append(AppendRequest::new(s_draft)).map_err(journal_error_to_bus)?;
-    }
+            SessionInfo {
+                session_id: sess_id,
+                app_version: env!("CARGO_PKG_VERSION").to_owned(),
+                profile_digest: None,
+            },
+        ))
+    };
 
     let (branches, head) = read_branches_and_head(&store)?;
     recent.record(source_handle, identity.project(), &label, format_utc_rfc3339(clock.now().as_secs()));
@@ -1401,15 +1574,23 @@ pub fn open_project(
         commit_lock: Mutex::new(()),
         clock,
         manifests,
+        opening: Mutex::new(opening),
     };
     Ok((session, res))
 }
 
 /// Runs `project.close_project@1` (`REQ-003`, `REQ-012`, `AC-2`): writes a `close` checkpoint
-/// (skipped on read-only sessions) and drops the store to release the OS lock.
+/// (skipped on read-only sessions, and if the newest entry has one) and drops the store to release the OS
+/// lock.
 pub fn close_project(session: ProjectSession) -> Result<CloseResult, BusError> {
-    let checkpoint = if session.read_only {
-        None
+    let sealed = match session.read_only {
+        true => None,
+        false => Journal::on_store_with_clock(&session.store, RECORD_STREAM, Arc::clone(&session.clock))
+            .and_then(|jr| jr.sealed(CheckpointReason::Close))
+            .map_err(journal_error_to_bus)?,
+    };
+    let checkpoint = if session.read_only || sealed.is_some() {
+        sealed
     } else {
         let tail_row: Option<(i64, String)> = session
             .store
@@ -1487,9 +1668,7 @@ pub fn save_project_as_with_hook(
     before_publish: Option<&dyn Fn(&ProjectSession)>,
 ) -> Result<SaveAsResult, BusError> {
     session.require_writable()?;
-    let append = |req: AppendRequest| {
-        Journal::on_store_with_clock(&session.store, RECORD_STREAM, Arc::clone(&session.clock))?.append(req)
-    };
+    let append = |req: AppendRequest| session.append(req);
     let open = SaveSource {
         store: &session.store,
         blobs: session.store.blobs(),
@@ -1500,6 +1679,7 @@ pub fn save_project_as_with_hook(
         branch: &session.branch,
         clock: Arc::clone(&session.clock),
         manifests: session.manifests,
+        profile: None,
     };
     let hook = || {
         if let Some(hook) = before_publish {
@@ -1527,6 +1707,8 @@ pub struct SaveSource<'a> {
     pub branch: &'a str,
     pub clock: Arc<dyn Clock>,
     pub manifests: Manifests,
+    /// The profile that the session of the copy names, if the program knows one.
+    pub profile: Option<CanonDigest>,
 }
 
 /// [`save_project_as`] for a project that a [`SaveSource`] describes. `before_publish` runs between
@@ -1578,7 +1760,7 @@ pub fn save_open_project_as(
     let copy_sess_id = draw_uuid_v7(source)?.to_string();
 
     let mut args_map = BTreeMap::new();
-    args_map.insert("target".to_owned(), text(target_handle));
+    args_map.insert("target".to_owned(), text(&fid_types::kept_path(target_handle)));
     if let Some(lbl) = label_override {
         args_map.insert("label".to_owned(), text(lbl));
     }
@@ -1620,7 +1802,11 @@ pub fn save_open_project_as(
                 j_prin.clone(),
                 AiAssistance::None,
                 manifests,
-                SessionInfo { session_id: copy_sess_id.clone(), app_version: env!("CARGO_PKG_VERSION").to_owned() },
+                SessionInfo {
+                    session_id: copy_sess_id.clone(),
+                    app_version: env!("CARGO_PKG_VERSION").to_owned(),
+                    profile_digest: session.profile,
+                },
             );
             let mut s_req = AppendRequest::new(s_draft);
             s_req.expected_prev = Some(h0);
@@ -1639,6 +1825,7 @@ pub fn save_open_project_as(
                 reason: None,
                 human_assertion: None,
                 agent_coedited: false,
+                promoted: None,
                 body: DraftBody::Command(CommandDraft {
                     id: SAVE_PROJECT_AS.to_owned(),
                     major: 1,
@@ -1652,6 +1839,7 @@ pub fn save_open_project_as(
                     outputs: vec![OutputDigest { entity: Some(copy_id.to_string()), digest: copy_rec_digest }],
                     algorithms: Vec::new(),
                     event_sources: Vec::new(),
+                    replay: None,
                 }),
             };
             let mut g_req = AppendRequest::new(g_draft);
@@ -1705,6 +1893,7 @@ pub fn save_open_project_as(
                     reason: None,
                     human_assertion: None,
                     agent_coedited: false,
+                    promoted: None,
                     body: DraftBody::Command(CommandDraft {
                         id: SAVE_PROJECT_AS.to_owned(),
                         major: 1,
@@ -1718,6 +1907,7 @@ pub fn save_open_project_as(
                         outputs: vec![OutputDigest { entity: Some(source_project.to_string()), digest: sa_digest }],
                         algorithms: Vec::new(),
                         event_sources: Vec::new(),
+                        replay: None,
                     }),
                 };
                 let mut sa_req = AppendRequest::new(sa_draft);
@@ -1790,6 +1980,7 @@ pub fn save_open_project_as(
         source_head: h0,
         entry,
         target_handle: target_handle.to_owned(),
+        whole_paths: None,
         label: copy_label,
         published,
     })

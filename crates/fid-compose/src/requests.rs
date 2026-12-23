@@ -35,7 +35,7 @@ fn field<'a>(value: &'a CValue, key: &str) -> Option<&'a CValue> {
 
 /// The first event about a request in `entry`.
 pub(crate) fn about(entry: &VerifiedEntry) -> Option<&CValue> {
-    let Some(CValue::Arr(events)) = entry.payload.values.get(&Field::Events) else { return None };
+    let Some(CValue::Arr(events)) = entry.payload().values.get(&Field::Events) else { return None };
     events.iter().find(|e| matches!(field(e, "type"), Some(CValue::Str(kind)) if EVENTS.contains(&kind.as_str())))
 }
 
@@ -55,10 +55,10 @@ pub(crate) struct Requests {
 impl Requests {
     /// Notes what `entry` says of requests. Any command can carry an approval, so the events are looked at.
     pub(crate) fn note(&mut self, entry: &VerifiedEntry) -> Result<(), BusError> {
-        let values = &entry.payload.values;
+        let values = &entry.payload().values;
         let Some(request) = about(entry) else { return Ok(()) };
         self.book.apply_verified(entry)?;
-        if matches!(&entry.header.body, HeaderBody::Command(c) if c.id == FILE_REQUEST) {
+        if matches!(&entry.header().body, HeaderBody::Command(c) if c.id == FILE_REQUEST) {
             let id = field(request, "body").and_then(|b| field(b, "request"));
             let asked = values.get(&Field::Args).and_then(|a| field(a, "params"));
             if let (Some(CValue::Str(id)), Some(asked)) = (id, asked) {

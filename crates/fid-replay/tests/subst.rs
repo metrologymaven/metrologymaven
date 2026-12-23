@@ -86,6 +86,7 @@ fn expected_missing(v: &CValue) -> Vec<MissingItem> {
                 "command" => MissingKind::Command,
                 "payload" => MissingKind::Payload,
                 "kernel" => MissingKind::Kernel,
+                "record" => MissingKind::Record,
                 other => panic!("unknown kind {other}"),
             };
             let steps = arr(&m["steps"])

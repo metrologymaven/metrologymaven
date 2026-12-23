@@ -13,15 +13,15 @@ use fid_canon::{digest_bytes, parse, to_canonical_bytes, CValue};
 use fid_journal::undo::{UndoEntry, UndoTree};
 use fid_journal::{
     build, AiAssistance, AppendRequest, Clock, CommandDraft, ConfirmMethod, DraftBody, EntryDraft, EntryTime, Field,
-    Journal, Manifests, OutputDigest, PrincipalDraft, PrincipalKind, RecordedSalts, Salt, SessionInfo, UpgradeDraft,
-    VerifyOptions, GENESIS_PREV, ROLE_PAYLOAD,
+    Journal, Manifests, ObservedInput, OutputDigest, OutputValue, PrincipalDraft, PrincipalKind, RecordedSalts,
+    ReplayRecord, Salt, SessionInfo, UpgradeDraft, VerifyOptions, GENESIS_PREV, ROLE_PAYLOAD,
 };
 use fid_registry::State;
 use fid_replay::{
-    content_digest, replay_span, span_to_recorded_span, BusStepError, Determinism, DispatchOutput, DocState, EventBody,
-    FoldError, MemSpanSource, NeverCancel, ObservationSource, RecordedOutput, RecordingSink, ReplayCatalog,
-    ReplayConfig, ReplayDispatchTable, ReplayOutcome, Requester, RunError, ScratchSink, Span, SpanSource,
-    StoreBlobSource, StoreSpanSource, Tolerance,
+    content_digest, replay_span, span_to_recorded_span, span_to_recorded_span_trusting, BusStepError, Determinism,
+    DispatchOutput, DocState, EventBody, FoldError, MemSpanSource, NeverCancel, ObservationKind, ObservationSource,
+    RecordedOutput, RecordingSink, ReplayCatalog, ReplayConfig, ReplayDispatchTable, ReplayOutcome, Requester,
+    RunError, ScratchSink, Span, SpanSource, StoreBlobSource, StoreSpanSource, Tolerance,
 };
 use fid_store::cas::PutOpts;
 use fid_store::{OpenMode, ProjectLocation, Store, Value};
@@ -213,6 +213,7 @@ fn ac1_store_sqlite_zero_source_writes_and_identical_50_step_replay() {
                 reason: None,
                 human_assertion: None,
                 agent_coedited: false,
+                promoted: None,
                 body: DraftBody::Command(CommandDraft {
                     id: "demo.set".to_string(),
                     major: 1,
@@ -226,6 +227,7 @@ fn ac1_store_sqlite_zero_source_writes_and_identical_50_step_replay() {
                     outputs,
                     algorithms: Vec::new(),
                     event_sources: Vec::new(),
+                    replay: None,
                 }),
             };
 
@@ -235,6 +237,7 @@ fn ac1_store_sqlite_zero_source_writes_and_identical_50_step_replay() {
                     blobs: Vec::new(),
                     expected_prev: Some(prev),
                     salts: Some(RecordedSalts(salt_map)),
+                    opening: None,
                 })
                 .unwrap();
             prev = hash;
@@ -266,7 +269,7 @@ fn ac1_store_sqlite_zero_source_writes_and_identical_50_step_replay() {
         let loaded_entries = span_source.entries(&span).unwrap();
         assert_eq!(loaded_entries.len(), 50);
 
-        let rec_span = span_to_recorded_span(&loaded_entries).unwrap();
+        let rec_span = span_to_recorded_span_trusting(&loaded_entries).unwrap();
         let obs = ObservationSource::new(&rec_span, &blob_source);
 
         let mut catalog = ReplayCatalog::new();
@@ -368,6 +371,7 @@ fn store_detached_payload_blob_is_not_replayable_without_writing_source() {
             reason: None,
             human_assertion: None,
             agent_coedited: false,
+            promoted: None,
             body: DraftBody::Command(CommandDraft {
                 id: "demo.set".into(),
                 major: 1,
@@ -381,6 +385,7 @@ fn store_detached_payload_blob_is_not_replayable_without_writing_source() {
                 outputs: Vec::new(),
                 algorithms: Vec::new(),
                 event_sources: Vec::new(),
+                replay: None,
             }),
         };
         entry_hash = Digest::from_bytes(journal.append(AppendRequest::new(draft)).unwrap().0);
@@ -404,7 +409,7 @@ fn store_detached_payload_blob_is_not_replayable_without_writing_source() {
         assert_eq!(entries.len(), 1);
         assert!(entries[0].payload.is_none());
 
-        let rec_span = span_to_recorded_span(&entries).unwrap();
+        let rec_span = span_to_recorded_span_trusting(&entries).unwrap();
         let obs = ObservationSource::new(&rec_span, &blob_source);
         let mut catalog = ReplayCatalog::new();
         catalog.register_command(CommandId::parse("demo.set@1").unwrap(), State::Active).unwrap();
@@ -472,6 +477,7 @@ fn w2_sec_3_sqlite_multi_branch_valid_replay_succeeds() {
                     reason: None,
                     human_assertion: None,
                     agent_coedited: false,
+                    promoted: None,
                     body: DraftBody::Command(CommandDraft {
                         id: "demo.set".into(),
                         major: 1,
@@ -485,6 +491,7 @@ fn w2_sec_3_sqlite_multi_branch_valid_replay_succeeds() {
                         outputs: Vec::new(),
                         algorithms: Vec::new(),
                         event_sources: Vec::new(),
+                        replay: None,
                     }),
                 }
             };
@@ -521,7 +528,7 @@ fn w2_sec_3_sqlite_multi_branch_valid_replay_succeeds() {
             assert_eq!(entries[0].header.seq, 1);
             assert_eq!(entries[1].header.seq, 3);
 
-            let rec_span = span_to_recorded_span(&entries).unwrap();
+            let rec_span = span_to_recorded_span_trusting(&entries).unwrap();
             let obs = ObservationSource::new(&rec_span, &blob_source);
             let mut catalog = ReplayCatalog::new();
             catalog.register_command(CommandId::parse("demo.set@1").unwrap(), State::Active).unwrap();
@@ -595,6 +602,7 @@ fn build_journal_entry_raw(
         reason: None,
         human_assertion: None,
         agent_coedited: false,
+        promoted: None,
         body: DraftBody::Command(CommandDraft {
             id: "demo.set".into(),
             major: 1,
@@ -608,6 +616,7 @@ fn build_journal_entry_raw(
             outputs: Vec::new(),
             algorithms: Vec::new(),
             event_sources: Vec::new(),
+            replay: None,
         }),
     };
     let mut salts = BTreeMap::new();
@@ -771,6 +780,7 @@ fn w3_w2_1_sqlite_multisession_principal_upgrade_and_forked_branch_replay() {
         reason: None,
         human_assertion: None,
         agent_coedited: false,
+        promoted: None,
         body,
     };
 
@@ -791,6 +801,7 @@ fn w3_w2_1_sqlite_multisession_principal_upgrade_and_forked_branch_replay() {
             outputs: Vec::new(),
             algorithms: Vec::new(),
             event_sources: Vec::new(),
+            replay: None,
         })
     };
 
@@ -823,7 +834,11 @@ fn w3_w2_1_sqlite_multisession_principal_upgrade_and_forked_branch_replay() {
                     "main",
                     None,
                     1,
-                    DraftBody::SessionHeader(SessionInfo { session_id: "s1".into(), app_version: "1.0.0".into() }),
+                    DraftBody::SessionHeader(SessionInfo {
+                        session_id: "s1".into(),
+                        app_version: "1.0.0".into(),
+                        profile_digest: None,
+                    }),
                 )))
                 .unwrap();
             let h2 = journal.append(AppendRequest::new(mk_draft("main", None, 2, mk_cmd("k1", "v1", 2)))).unwrap();
@@ -832,7 +847,11 @@ fn w3_w2_1_sqlite_multisession_principal_upgrade_and_forked_branch_replay() {
                     "main",
                     None,
                     3,
-                    DraftBody::SessionHeader(SessionInfo { session_id: "s2".into(), app_version: "1.0.0".into() }),
+                    DraftBody::SessionHeader(SessionInfo {
+                        session_id: "s2".into(),
+                        app_version: "1.0.0".into(),
+                        profile_digest: None,
+                    }),
                 )))
                 .unwrap();
             let h4 = journal.append(AppendRequest::new(mk_draft("main", Some(h2), 4, mk_cmd("k2", "v2", 4)))).unwrap();
@@ -876,7 +895,7 @@ fn w3_w2_1_sqlite_multisession_principal_upgrade_and_forked_branch_replay() {
                 let span = Span::new("main", from, to).unwrap();
 
                 let loaded_store = span_source.entries(&span).unwrap();
-                let rec_store = span_to_recorded_span(&loaded_store).unwrap();
+                let rec_store = span_to_recorded_span_trusting(&loaded_store).unwrap();
                 let obs_store = ObservationSource::new(&rec_store, &blob_source);
                 let mut sink_store = ScratchSink::new();
                 let run_store = replay_span(
@@ -900,7 +919,7 @@ fn w3_w2_1_sqlite_multisession_principal_upgrade_and_forked_branch_replay() {
                 assert!(!obs_store.poisoned());
 
                 let loaded_mem = mem_source.entries(&span).unwrap();
-                let rec_mem = span_to_recorded_span(&loaded_mem).unwrap();
+                let rec_mem = span_to_recorded_span_trusting(&loaded_mem).unwrap();
                 let obs_mem = ObservationSource::new(&rec_mem, &blob_source);
                 let mut sink_mem = ScratchSink::new();
                 let run_mem = replay_span(
@@ -939,7 +958,11 @@ fn w3_w2_1_sqlite_multisession_principal_upgrade_and_forked_branch_replay() {
                     "main",
                     None,
                     1,
-                    DraftBody::SessionHeader(SessionInfo { session_id: "m1".into(), app_version: "1.0.0".into() }),
+                    DraftBody::SessionHeader(SessionInfo {
+                        session_id: "m1".into(),
+                        app_version: "1.0.0".into(),
+                        profile_digest: None,
+                    }),
                 )))
                 .unwrap();
             let h2 = journal.append(AppendRequest::new(mk_draft("main", None, 2, mk_cmd("k1", "v1", 2)))).unwrap();
@@ -948,7 +971,11 @@ fn w3_w2_1_sqlite_multisession_principal_upgrade_and_forked_branch_replay() {
                     "agent/fork/1",
                     None,
                     3,
-                    DraftBody::SessionHeader(SessionInfo { session_id: "f1".into(), app_version: "1.0.0".into() }),
+                    DraftBody::SessionHeader(SessionInfo {
+                        session_id: "f1".into(),
+                        app_version: "1.0.0".into(),
+                        profile_digest: None,
+                    }),
                 )))
                 .unwrap();
             let h4 = journal
@@ -970,7 +997,7 @@ fn w3_w2_1_sqlite_multisession_principal_upgrade_and_forked_branch_replay() {
         let loaded = span_source.entries(&span).unwrap();
         assert_eq!(loaded.iter().map(|e| e.header.seq).collect::<Vec<_>>(), vec![3, 4, 5]);
 
-        let rec = span_to_recorded_span(&loaded).unwrap();
+        let rec = span_to_recorded_span_trusting(&loaded).unwrap();
         let obs = ObservationSource::new(&rec, &blob_source);
         let mut sink = ScratchSink::new();
         let run = replay_span(
@@ -1162,6 +1189,7 @@ fn w3_sec_1_sqlite_untrusted_branch_kind_truncation_blob_types_and_gap_dos() {
             reason: None,
             human_assertion: None,
             agent_coedited: false,
+            promoted: None,
             body: DraftBody::PrincipalUpgrade(UpgradeDraft {
                 session_id: "s1".into(),
                 method: ConfirmMethod::OsPresence,
@@ -1329,5 +1357,154 @@ fn a_store_that_does_not_hold_the_whole_span_is_refused() {
             assert!(matches!(res, Err(RunError::SpanInvalid(_))), "{tag}: {res:?}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// CORE.RPL.EXEC.SUBST AC-6 (D-076): an entry of an older program is not replayable, although its
+/// handler reads nothing, because nobody recorded that. The same command with an empty record is
+/// identical. A gap, a changed decision or a changed observation is not.
+#[test]
+fn ac6_only_an_entry_with_a_complete_record_replays() {
+    let file = b"content of a file".to_vec();
+    let file_digest = fid_canon::digest_bytes(&file);
+    let clock = ObservedInput::Inline { kind: "clock".into(), value: CValue::Str("noon".into()) };
+    let blob = ObservedInput::Blob { kind: "external_file".into(), digest: file_digest };
+    let entity = || OutputValue { entity: "F-1".into(), quantity: "length".into(), value: 0.25 };
+    let reads = ReplayRecord { observations: vec![clock.clone(), blob.clone()], ..Default::default() };
+    let gap = ReplayRecord { gaps: ["b.c".to_string(), "a".to_string()].into(), ..Default::default() };
+    let decided = ReplayRecord { decisions: vec!["CONFORMS".into()], values: vec![entity()], ..Default::default() };
+    // (name, record, does the handler read, its decision, outcome)
+    type Case = (&'static str, Option<ReplayRecord>, bool, Option<&'static str>, ReplayOutcome);
+    // As many as a record holds: no limit of the run may stop at them (AC-7).
+    let most = ReplayRecord { decisions: vec!["CONFORMS".into(); 65_536], ..Default::default() };
+    let cases: [Case; 10] = [
+        ("most-decisions", Some(most), false, Some("CONFORMS"), ReplayOutcome::Identical),
+        ("none", None, false, None, ReplayOutcome::NotReplayable),
+        ("empty", Some(ReplayRecord::default()), false, None, ReplayOutcome::Identical),
+        ("gap", Some(gap), false, None, ReplayOutcome::NotReplayable),
+        ("reads", Some(reads.clone()), true, None, ReplayOutcome::Identical),
+        ("reads-unrecorded", Some(ReplayRecord::default()), true, None, ReplayOutcome::Divergent),
+        ("record-unread", Some(reads), false, None, ReplayOutcome::Divergent),
+        ("decided", Some(decided.clone()), false, Some("CONFORMS"), ReplayOutcome::Identical),
+        ("decided-otherwise", Some(decided.clone()), false, Some("NONCONFORMS"), ReplayOutcome::Divergent),
+        ("decision-gone", Some(decided), false, None, ReplayOutcome::Divergent),
+    ];
+    for (name, record, reads, decision, want) in cases {
+        let dir = temp_dir(name);
+        let proj = dir.join("proj");
+        let output = fid_canon::Digest([0x77; 32]);
+        let mut raw = build_journal_entry_raw(1, GENESIS_PREV, "main", None, "k1", "v1");
+        {
+            let (location, lock) = ProjectLocation::create(&proj).unwrap();
+            let clock = Arc::new(FixedClock(Duration::from_secs(1_797_242_500)));
+            let journal = Journal::open_with_clock(location, lock, "record", clock).unwrap();
+            journal.blobs().put(&file[..], PutOpts::default()).unwrap();
+            let args = raw.payload.values.remove(&Field::Args).unwrap();
+            let draft = EntryDraft {
+                stream: "record".into(),
+                branch: "main".into(),
+                logical_parent: None,
+                time: raw.header.time.clone(),
+                principal: PrincipalDraft {
+                    kind: PrincipalKind::Human,
+                    identity: CValue::Str("op".into()),
+                    on_behalf_of: None,
+                },
+                ai_assistance: AiAssistance::None,
+                manifests: raw.header.manifests,
+                reason: None,
+                human_assertion: None,
+                agent_coedited: false,
+                promoted: None,
+                body: DraftBody::Command(CommandDraft {
+                    id: "demo.set".into(),
+                    major: 1,
+                    class: SideEffect::W2,
+                    determinism: Determinism::D0,
+                    seed: 1,
+                    args,
+                    events: vec![make_event("k1", "v1")],
+                    inputs: Vec::new(),
+                    consumed_r1: Vec::new(),
+                    outputs: vec![OutputDigest { entity: Some("F-1".into()), digest: output }],
+                    algorithms: Vec::new(),
+                    event_sources: Vec::new(),
+                    replay: record.clone().map(Box::new),
+                }),
+            };
+            let req = AppendRequest::new(draft);
+            journal.append(req).unwrap();
+        }
+        let ro = Store::open(&proj, OpenMode::Read).unwrap();
+        let source = StoreSpanSource::from_store(&ro);
+        let blobs = StoreBlobSource::new(ro.blobs());
+        let span = Span::new("main", 1, 1).unwrap();
+        let entries = source.entries(&span).unwrap();
+        let recorded = span_to_recorded_span(&entries).unwrap();
+        let obs = ObservationSource::new(&recorded, &blobs);
+        let id = CommandId::parse("demo.set@1").unwrap();
+        let mut catalog = ReplayCatalog::new();
+        catalog.register_command(id.clone(), State::Active).unwrap();
+        let ran = std::rc::Rc::new(std::cell::Cell::new(false));
+        let times = record.as_ref().map_or(1, |r| r.decisions.len().max(1));
+        let decisions: Vec<String> = decision.map(|d| vec![d.to_string(); times]).unwrap_or_default();
+        let seen = std::rc::Rc::clone(&ran);
+        let mut bus = ReplayDispatchTable::new();
+        bus.register_fn(id, State::Active, move |ctx| {
+            seen.set(true);
+            if reads {
+                for (kind, bytes) in
+                    [(ObservationKind::Clock, &b"\"noon\""[..]), (ObservationKind::ExternalFile, b"content of a file")]
+                {
+                    let got = ctx.observations.observe(&kind).map_err(|e| BusStepError::new(e.code(), "observe"))?;
+                    assert_eq!(got.bytes, bytes);
+                }
+            }
+            Ok(DispatchOutput {
+                events: vec![make_event("k1", "v1")],
+                outputs: vec![RecordedOutput::new("F-1", Some(0.25), Digest::from_bytes(output.0))],
+                decisions: decisions.clone(),
+                limits: Vec::new(),
+            })
+        })
+        .unwrap();
+        let mut sink = ScratchSink::new();
+        let run = replay_span(
+            span,
+            &source,
+            &obs,
+            &catalog,
+            &bus,
+            Requester::new(PrincipalKind::Human, "op").unwrap(),
+            DemoKvState::default(),
+            &mut sink,
+            &NeverCancel,
+            ReplayConfig::new(Digest::from_bytes([0x55; 32]), true),
+        )
+        .unwrap();
+        let table: BTreeMap<String, Tolerance> = BTreeMap::new();
+        assert_eq!(run.aggregate_outcome(&table, Some(&obs)).unwrap(), want, "{name}: {:?}", run.steps[0]);
+
+        let complete = record.as_ref().is_some_and(ReplayRecord::is_complete);
+        assert_eq!(ran.get(), complete, "{name}: the handler of an incomplete entry does not run");
+        let commands = fid_replay::CommandCatalog::new(&[], &[]).unwrap();
+        let missing = fid_replay::preflight(&recorded, &blobs, &commands, &NoKernels);
+        let listed: Vec<_> = missing.iter().filter(|m| m.kind == fid_replay::MissingKind::Record).collect();
+        assert_eq!(listed.is_empty(), complete, "{name}: {missing:?}");
+        if let Some(item) = listed.first() {
+            let entry = entries[0].header.hash.to_string();
+            let want = if record.is_some() { format!("{entry} a,b.c") } else { entry };
+            assert_eq!((&item.id, item.steps.as_slice()), (&want, &[1][..]), "{name}");
+            assert_eq!(run.steps[0].comparison.missing, Some(format!("record {want}")), "{name}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+struct NoKernels;
+
+impl fid_replay::KernelSource for NoKernels {
+    fn has(&self, _: &Digest) -> bool {
+        false
     }
 }

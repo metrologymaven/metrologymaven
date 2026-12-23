@@ -1,5 +1,5 @@
-//! The registry definition of `journal.replay_exact@1` (spec node `CORE.RPL.EXEC.REPORT`). The
-//! handler is in `fid-journal-cmd`; what replays a journal is the composition root, the only place
+//! The registry definitions of `journal.replay_exact@1` and `journal.replay_verify@1` (spec node
+//! `CORE.RPL.EXEC.REPORT`). The handler is in `fid-journal-cmd`; what replays a journal is the composition root, the only place
 //! that has the handlers of every command.
 
 use fid_canon::CValue;
@@ -8,6 +8,82 @@ use std::collections::BTreeMap;
 
 /// `journal.replay_exact@1`.
 pub const REPLAY_EXACT: &str = "journal.replay_exact";
+/// `journal.replay_verify@1`.
+pub const REPLAY_VERIFY: &str = "journal.replay_verify";
+/// What a report says next to its outcome when entries name a person (D-107).
+pub const NOT_CHECKED: &str = "The file says a person made these entries. This was not checked. IDENTICAL confirms \
+                               the calculation, not an approval.";
+/// What a report says when a session ran under another profile than the replay.
+pub const OTHER_PROFILE: &str = "A session was recorded under another profile than the one this program runs under. \
+                                 No command reads the profile, so this changes no outcome.";
+/// What decides which sentences [`does_not_show`] gives.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NotShown {
+    /// The journal was checked.
+    pub checked: bool,
+    /// The check of the journal stopped at damage.
+    pub stopped: bool,
+    /// The caller named an end of the span.
+    pub part: bool,
+    /// The entries after the last checkpoint, if the journal is sound.
+    pub after: Option<u64>,
+    /// The last entry of the journal has the hash that the caller trusts.
+    pub whole: bool,
+    /// The project is a copy, and this is its first entry of its own.
+    pub copied: Option<u64>,
+}
+
+/// What the outcome of a replay does not show, in words for its report (REQ-018).
+pub fn does_not_show(of: &NotShown) -> Vec<String> {
+    let NotShown { checked, stopped, part, after, whole, copied } = *of;
+    let looked_at = if checked {
+        "Only the journal, its payloads, blobs, checkpoints and heads were looked at. The tables for settings, \
+         idempotency, snapshots and anchors were not, but for whether what they name is there."
+    } else {
+        "The journal was not checked, and so nothing in this project was."
+    };
+    let mut out = vec![
+        "What a command read from outside its project (the context, observed values, files, times and random \
+         numbers) is copied from the recording. The replay does not show that it was true."
+            .to_string(),
+        looked_at.to_string(),
+        "No signature was checked. Whoever can write the project can also have written the whole journal anew, \
+         and that can be IDENTICAL."
+            .to_string(),
+    ];
+    if part {
+        out.push(
+            "Only the span was replayed. Of the entries before it, the journal was checked and not the calculation; \
+             those after it are not replayed either."
+                .to_string(),
+        );
+    }
+    if stopped {
+        out.push(
+            "The check of the journal stopped at the damage, so what comes after it was not looked at. The list of \
+             projects may lack this one, if it is a copy."
+                .to_string(),
+        );
+    }
+    if let Some(from) = copied {
+        out.push(format!(
+            "This project is a copy. Its own journal starts at entry {from}. The entries before were recorded in \
+             another project; this one holds them, but whether that one still does was not looked at."
+        ));
+    }
+    if !whole {
+        let after = match after {
+            Some(n) => format!("{n} entries follow the last checkpoint"),
+            None => "how many entries follow the last checkpoint is not known".to_string(),
+        };
+        out.push(format!(
+            "Entries that were cut from the end are only noticed if a checkpoint after them is left ({after}). \
+             Replay the whole branch with the hash of the last entry as trusted_head to know that none is missing."
+        ));
+    }
+    out
+}
+
 /// The value of `schema` in the result.
 pub const REPORT_SCHEMA: &str = "replay-report@1";
 
@@ -60,22 +136,45 @@ fn status(values: &[&str], description: &str) -> CValue {
     obj([("type", text("string")), ("enum", strs(values)), ("description", text(description))])
 }
 
-fn params() -> CValue {
+fn params(verify: bool) -> CValue {
     let seq =
         |d: &str| obj([("type", text("string")), ("pattern", text("^[1-9][0-9]{0,19}$")), ("description", text(d))]);
-    object(
-        &[],
-        obj([
-            ("branch", string("The branch to replay; main when omitted.")),
+    let digest =
+        |d: &str| obj([("type", text("string")), ("pattern", text("^sha256:[0-9a-f]{64}$")), ("description", text(d))]);
+    let mut properties = BTreeMap::from(
+        [
+            (
+                "branch",
+                string(
+                    "The branch to replay. When omitted it is main, and an entry of the span on another branch then \
+                     keeps the outcome from being IDENTICAL.",
+                ),
+            ),
             ("from_seq", seq("First sequence to replay (decimal); the first entry of the branch when omitted.")),
             ("to_seq", seq("Last sequence to replay (decimal); the head of the branch when omitted.")),
-        ]),
-    )
+            (
+                "trusted_head",
+                digest(
+                    "Hash that the last entry must have, taken from somewhere else than the project. The report says \
+                     whether it is the same.",
+                ),
+            ),
+        ]
+        .map(|(k, v)| (k.to_string(), v)),
+    );
+    if verify {
+        let kernel = digest(
+            "Kernel manifest to replay with. Without a program that has it, every entry is NOT_REPLAYABLE; the \
+             program's own when omitted.",
+        );
+        properties.insert("kernel".to_string(), kernel);
+    }
+    object(&[], CValue::Obj(properties))
 }
 
 fn result() -> CValue {
     let entry = object(
-        &["seq", "entry", "command", "outcome", "events_compared", "ids_from_events"],
+        &["seq", "entry", "command", "outcome", "events_compared"],
         obj([
             ("seq", number("Sequence of the entry.")),
             ("entry", string("Hash of the entry.")),
@@ -89,18 +188,14 @@ fn result() -> CValue {
             ("reason", string("Why the outcome is not IDENTICAL.")),
             ("events_compared", flag("The events were compared with the recorded ones, bit by bit.")),
             ("events_differ", flag("The compared events differ.")),
-            (
-                "ids_from_events",
-                number(
-                    "How many new IDs were taken from the recorded events, because a replay cannot draw them again.",
-                ),
-            ),
         ]),
     );
-    let skipped = object(
-        &["seq", "kind"],
-        obj([("seq", number("Sequence of the entry.")), ("kind", string("Kind of the entry, or its command."))]),
-    );
+    let other = || {
+        object(
+            &["seq", "kind"],
+            obj([("seq", number("Sequence of the entry.")), ("kind", string("Kind of the entry, or its command."))]),
+        )
+    };
     let digests = |what: &str| {
         object(
             &["recorded", "used"],
@@ -133,22 +228,49 @@ fn result() -> CValue {
             "to_seq",
             "registry",
             "kernel",
+            "profile",
             "signature",
             "trusted_head",
+            "journal",
+            "does_not_show",
+            "recorded_by",
             "aggregate",
             "cancelled",
             "entries",
             "skipped",
+            "no_change",
+            "checked",
+            "projects",
+            "other_branches",
+            "counts",
         ],
         obj([
             ("schema", obj([("type", text("string")), ("enum", strs(&[REPORT_SCHEMA]))])),
-            ("mode", obj([("type", text("string")), ("enum", strs(&["exact"]))])),
+            ("mode", obj([("type", text("string")), ("enum", strs(&["exact", "verify"]))])),
             ("branch", string("The branch.")),
             ("head", string("Hash of the last entry of the branch that the replay reached.")),
             ("from_seq", number("First sequence of the span.")),
             ("to_seq", number("Last sequence of the span.")),
             ("registry", digests("registry")),
             ("kernel", kernel),
+            (
+                "profile",
+                object(
+                    &["recorded"],
+                    obj([
+                        (
+                            "recorded",
+                            list(
+                                "The profile of every session in which an entry of the span was recorded, if its \
+                                 header names one. An empty list says that none was recorded, not that there was none.",
+                                string("Digest."),
+                            ),
+                        ),
+                        ("used", string("The profile under which this program runs, if it knows.")),
+                        ("note", string("That a recorded profile is not the one in use.")),
+                    ]),
+                ),
+            ),
             (
                 "signature",
                 status(
@@ -164,37 +286,153 @@ fn result() -> CValue {
                     "Whether the head is the one that the reader has from another source and trusts.",
                 ),
             ),
-            ("aggregate", outcome("The worst outcome of the entries; NOT_REPLAYABLE if nothing was replayed.")),
+            (
+                "journal",
+                object(
+                    &["state"],
+                    obj([
+                        (
+                            "state",
+                            status(
+                                &["sound", "damaged", "not_checked"],
+                                "Whether the whole journal is sound up to its last entry: its chain, every payload, \
+                                 blob and checkpoint. The outcome is only IDENTICAL if it is.",
+                            ),
+                        ),
+                        ("reason", string("What is damaged first, or why it was not checked.")),
+                        ("seq", number("Sequence of the first damaged entry.")),
+                        ("entries", number("Entries that were checked.")),
+                        ("last_checkpoint", number("Sequence of the last checkpoint.")),
+                        (
+                            "after_checkpoint",
+                            number(
+                                "Entries after the last checkpoint. Nothing in the project tells whether others \
+                                 followed and were removed.",
+                            ),
+                        ),
+                    ]),
+                ),
+            ),
+            ("does_not_show", list("What the outcome does not show.", string("One sentence or two."))),
+            (
+                "recorded_by",
+                object(
+                    &["kinds"],
+                    obj([
+                        ("kinds", list("The kinds of principal that the entries name. Not checked.", string("Kind."))),
+                        ("note", string("What that means for the outcome, if a person is among them.")),
+                    ]),
+                ),
+            ),
+            (
+                "aggregate",
+                outcome(
+                    "IDENTICAL only if the whole journal is sound and every entry of the span was visited, carried \
+                     out again and came out the same. DIVERGENT if sound inputs gave another result. NOT_REPLAYABLE \
+                     in every other case.",
+                ),
+            ),
+            (
+                "reason",
+                string("Why the aggregate is NOT_REPLAYABLE, if nothing in the lists says it."),
+            ),
             ("cancelled", flag("The replay was cancelled, so later entries are missing.")),
             ("first_divergence", number("Sequence of the first DIVERGENT entry.")),
+            (
+                "os_network_denial",
+                flag(
+                    "In mode verify: the process that replayed had no network interface but the loopback. False if \
+                     that is not known.",
+                ),
+            ),
             ("entries", list("One item for each entry that changes the project.", entry)),
             (
                 "skipped",
                 list(
-                    "Entries of the span with no command to run again, such as an undo. An undo moves the head; the \
-                     entries after it are replayed from where it moved to.",
-                    skipped,
+                    "Entries with a change that nothing here can replay. With one, the aggregate is no match.",
+                    other(),
                 ),
+            ),
+            (
+                "other_branches",
+                list(
+                    "Entries of the span on other branches. This replay did not visit them.",
+                    object(
+                        &["seq", "branch", "kind"],
+                        obj([
+                            ("seq", number("Sequence of the entry.")),
+                            ("branch", string("Its branch.")),
+                            ("kind", string("Kind of the entry.")),
+                        ]),
+                    ),
+                ),
+            ),
+            (
+                "counts",
+                object(
+                    &["identical", "divergent", "not_replayable", "checked", "skipped", "other_branches"],
+                    obj([
+                        ("identical", number("Entries that came out the same.")),
+                        ("divergent", number("Entries that came out different.")),
+                        ("not_replayable", number("Entries that could not be carried out again.")),
+                        ("checked", number("Entries in the list checked.")),
+                        ("skipped", number("Entries in the list skipped.")),
+                        ("other_branches", number("Entries in the list other_branches.")),
+                    ]),
+                ),
+            ),
+            (
+                "checked",
+                list(
+                    "Entries that made this project or a copy of it. Nothing runs them again: their parameters, their \
+                     record and the project they name were compared with what the project holds, and agree.",
+                    other(),
+                ),
+            ),
+            (
+                "projects",
+                list(
+                    "The projects that the journal comes from, this one last: more than one if it is a copy. It \
+                     ends where the check of the journal stopped.",
+                    object(
+                        &["from_seq", "project"],
+                        obj([
+                            ("from_seq", number("The first entry that was recorded in the project.")),
+                            ("project", string("ID of the project.")),
+                        ]),
+                    ),
+                ),
+            ),
+            (
+                "no_change",
+                list("Entries without a change: the header of a session, and an entry that claims the confirmation of a person.", other()),
             ),
         ]),
     )
 }
 
-/// The definition.
+/// The two definitions.
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
+    let exact = "Runs every recorded change of a branch again, with its recorded inputs and from the state it started \
+                 from, and compares the whole entry bit by bit with the recording. Writes nothing. An entry that \
+                 cannot be replayed is reported as NOT_REPLAYABLE, never as a match.";
+    let verify =
+        "Replays a branch like journal.replay_exact, in a process of its own that only reads the project and, \
+                  where the system allows it, has no network. For a project that somebody else sent. It checks the \
+                  calculation, not who made the entries nor that anybody approved them.";
+    Ok(vec![
+        definition(REPLAY_EXACT, "Replay journal exactly", exact, params(false))?,
+        definition(REPLAY_VERIFY, "Verify journal by replay", verify, params(true))?,
+    ])
+}
+
+fn definition(id: &str, title: &str, description: &str, params: CValue) -> Result<CommandDef, DefError> {
     let def = obj([
-        ("id", text(REPLAY_EXACT)),
+        ("id", text(id)),
         ("major", CValue::Num(1.0)),
-        ("title", text("Replay journal exactly")),
-        (
-            "description",
-            text(
-                "Runs every recorded change of a branch again from the state it started from and compares events and \
-                 outputs bit by bit with the recording. Writes nothing. An entry that cannot be replayed is reported \
-                 as NOT_REPLAYABLE, never as a match.",
-            ),
-        ),
-        ("params_schema", params()),
+        ("title", text(title)),
+        ("description", text(description)),
+        ("params_schema", params),
         ("result_schema", result()),
         ("side_effect", text("R1")),
         ("mcp_projection", text("exposed")),
@@ -213,5 +451,5 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         ("web_note", text("Needs the project's own storage: desktop and server only.")),
         ("cli_bare", CValue::Bool(false)),
     ]);
-    Ok(vec![CommandDef::from_value(def)?])
+    CommandDef::from_value(def)
 }

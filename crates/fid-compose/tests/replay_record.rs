@@ -1,0 +1,1534 @@
+//! AC-18 of `AUTO.SURF.COMPOSE` (D-076): what an exact replay needs of each committed command is
+//! in the journal.
+//!
+//! A project is changed by the commands of the composition that `fid` runs. Before each one the
+//! project folder is copied. Afterwards the project is opened again, and each command runs a
+//! second time on its copy, that is on the state it was decided at, with nothing but what its
+//! entry holds: the arguments, the observations and the copies of the files it read. The clock
+//! and the random source are not reachable then. The events and outputs must be the recorded
+//! ones. A command whose entry has a gap is named instead, with the reason.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+
+mod common;
+#[path = "replay_record/overlay.rs"]
+mod overlay;
+
+use common::*;
+use fid_bus::policy::fs::Roots;
+use fid_bus_api::PortKind;
+use fid_canon::CValue::{self, Arr, Bool, Num, Obj, Str};
+use fid_canon::{digest_bytes, to_canonical_bytes};
+use fid_compose::observe::{
+    with_recorded, Mismatch, AUDITED, EXTERNAL_FILE, FILE_FACTS, JOURNAL_TAIL, OTHER_PROJECTS, REPLAYED, UNAUDITED,
+};
+use fid_compose::ProjectRef;
+use fid_journal::{Field, HeaderBody, Journal, ObservedInput, RecordedSalts, ReplayRecord, VerifiedEntry, SCHEMA_V3};
+use fid_store::{OpenMode, Store};
+use fid_surface::{Envelope, Outcome};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn s(t: &str) -> CValue {
+    Str(t.into())
+}
+
+fn nums(v: &[f64]) -> CValue {
+    Arr(v.iter().map(|x| Num(*x)).collect())
+}
+
+fn list(v: &[&str]) -> CValue {
+    Arr(v.iter().map(|x| s(x)).collect())
+}
+
+/// Opens the project `p` in `base` with an export root `work` there and an import root `src` in
+/// `in`, both the same for a command and its second run.
+fn open(base: &Path) -> Track {
+    open_as(base, Who::Script)
+}
+
+/// Who sends a command.
+#[derive(Clone, Copy, PartialEq)]
+enum Who {
+    Script,
+    /// A person who has confirmed the session, which is an entry of its own.
+    Human,
+}
+
+fn open_as(base: &Path, who: Who) -> Track {
+    let root = |dir: PathBuf, id: &str, kind: &str| {
+        obj(&[("id", s(id)), ("kind", s(kind)), ("path", s(dir.to_str().unwrap()))])
+    };
+    let roots = [root(base.to_path_buf(), "work", "export"), root(base.join("in"), "src", "import")];
+    let session = if who == Who::Human { confirming_host() } else { plain_host() };
+    let mut h = host(session, PortKind::Cli, Roots::from_value(&Arr(roots.to_vec())).unwrap());
+    h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+    let mut transport = h.into_transport();
+    if who == Who::Human {
+        transport.confirm_human().unwrap();
+    }
+    tracker(transport)
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &to.join(entry.file_name()));
+        } else {
+            fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+        }
+    }
+}
+
+/// Every entry of the project in `dir`, verified, in order.
+fn entries(dir: &Path) -> Vec<VerifiedEntry> {
+    let store = Store::open(dir, OpenMode::Read).unwrap();
+    let mut out = Vec::new();
+    Journal::visit_verified_store(&store, "record", |e| {
+        out.push(e);
+        Ok::<(), ()>(())
+    })
+    .unwrap()
+    .unwrap();
+    out
+}
+
+fn record_of(entry: &VerifiedEntry) -> ReplayRecord {
+    ReplayRecord::from_value(&entry.payload().values[&Field::Replay]).unwrap()
+}
+
+struct Step {
+    command: String,
+    params: CValue,
+    /// The folder with the project as it was before the command.
+    before: PathBuf,
+    who: Who,
+}
+
+struct Lab {
+    base: PathBuf,
+    steps: Vec<Step>,
+}
+
+impl Lab {
+    fn new(name: &str) -> Lab {
+        let base = temp_dir(name);
+        new_project(&base);
+        for dir in ["in", "piweb"] {
+            fs::create_dir(base.join(dir)).unwrap();
+        }
+        Lab { base, steps: Vec::new() }
+    }
+
+    /// Runs a command that commits, in a session of its own, and returns its result.
+    fn run(&mut self, command: &str, params: &[(&str, CValue)]) -> CValue {
+        self.step(command, params, Who::Script)
+    }
+
+    fn step(&mut self, command: &str, params: &[(&str, CValue)], who: Who) -> CValue {
+        let before = self.base.join(format!("before-{:02}", self.steps.len()));
+        copy_dir(&self.base.join("p"), &before.join("p"));
+        for dir in ["in", "piweb"] {
+            fs::create_dir(before.join(dir)).unwrap();
+        }
+        let envelope: Envelope = send(&mut open_as(&self.base, who), command, obj(params));
+        assert_eq!(envelope.outcome, Outcome::Committed, "{command}: {envelope:?}");
+        self.steps.push(Step { command: command.to_string(), params: obj(params), before, who });
+        envelope.result.unwrap_or(CValue::Null)
+    }
+
+    fn fixture(&self, path: &str, name: &str) {
+        let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures").join(path);
+        fs::copy(from, self.base.join("in").join(name)).unwrap();
+    }
+
+    fn points(&mut self, name: &str, points: &[[f64; 3]]) -> String {
+        let rows = Arr(points.iter().map(|p| nums(p)).collect());
+        text_at(&self.run("geo.create_point_set@1", &[("name", s(name)), ("points", rows)]), &["element"]).unwrap()
+    }
+
+    fn fit(&mut self, kind: &str, element: &str) -> String {
+        let params = [("element", s(element)), ("name", s(kind))];
+        text_at(&self.run(&format!("fit.ls_{kind}@1"), &params), &["element"]).unwrap()
+    }
+}
+
+/// Puts the copies of the files that `record` names where the arguments of the command name them.
+fn restore_files(step: &Step, record: &ReplayRecord, project: &Path) {
+    let Obj(params) = &step.params else { panic!() };
+    let handles = ["source", "map", "form", "bindings", "declaration"].iter().filter_map(|k| match params.get(*k) {
+        // A path of the machine, which only a person may give, names the same place in every copy.
+        Some(Str(h)) if Path::new(h).is_absolute() => Some(PathBuf::from(h)),
+        Some(Str(h)) => {
+            let name = h.strip_prefix("root:src/").or_else(|| h.strip_prefix("root://src/"))?;
+            Some(step.before.join("in").join(name))
+        }
+        _ => None,
+    });
+    let files = record.observations.iter().filter_map(|o| match o {
+        ObservedInput::Blob { kind, digest } if kind == EXTERNAL_FILE => Some(*digest),
+        _ => None,
+    });
+    let (handles, files): (Vec<_>, Vec<_>) = (handles.collect(), files.collect());
+    assert_eq!(handles.len(), files.len(), "{}: a file that it read is not recorded", step.command);
+    let store = Store::open(project, OpenMode::Read).unwrap();
+    for (name, digest) in handles.iter().zip(files) {
+        let bytes = store.blobs().read_object(&fid_types::Digest::from_bytes(digest.0), 8 << 20).unwrap();
+        assert_eq!(digest_bytes(&bytes), digest);
+        fs::create_dir_all(name.parent().unwrap()).unwrap();
+        fs::write(name, bytes).unwrap();
+    }
+}
+
+/// The parts of an entry that a replay has to give again.
+fn produced(e: &VerifiedEntry) -> (Vec<u8>, CValue) {
+    let bytes = |f: Field| e.payload().values.get(&f).map(|v| to_canonical_bytes(v).unwrap()).unwrap_or_default();
+    let body = match &e.header().body {
+        HeaderBody::Command(c) => {
+            // The seed of a D2 command is one of its arguments.
+            assert!(matches!(c.determinism.as_str(), "D0" | "D2"), "{} is {:?}", c.id, c.determinism);
+            let of = |d: &fid_journal::OutputDigest| s(&format!("{:?} {}", d.entity, d.digest));
+            Arr(c.outputs.iter().map(of).collect())
+        }
+        HeaderBody::HeadMove(m) => list(&[&m.from.to_string(), &m.to.to_string()]),
+        other => panic!("{other:?}"),
+    };
+    ([bytes(Field::Args), bytes(Field::Events)].concat(), body)
+}
+
+fn shown((bytes, body): &(Vec<u8>, CValue)) -> String {
+    format!("{} {body:?}", String::from_utf8_lossy(bytes))
+}
+
+/// Runs `step` again with the recorded inputs and returns what it committed.
+fn again(step: &Step, record: &ReplayRecord, salts: &RecordedSalts) -> (VerifiedEntry, Result<(), Mismatch>) {
+    let mut t = open_as(&step.before, step.who);
+    let (envelope, verdict) = with_recorded(record, salts, || send(&mut t, &step.command, step.params.clone()));
+    drop(t);
+    assert_eq!(envelope.outcome, Outcome::Committed, "{}: {verdict:?} {envelope:?}", step.command);
+    (entries(&step.before.join("p")).pop().unwrap(), verdict)
+}
+
+/// What the command of `entry` recorded of the journal must be true.
+fn check_tail(all: &[VerifiedEntry], entry: &VerifiedEntry, record: &ReplayRecord) {
+    let state = |e: &&VerifiedEntry| matches!(e.header().body, HeaderBody::Command(_) | HeaderBody::HeadMove(_));
+    let earlier = all.iter().take_while(|e| e.header().hash != entry.header().hash);
+    let before = earlier.filter(state).last().map_or(CValue::Null, |e| s(&e.header().hash.to_string()));
+    for read in record.observations.iter().filter(|o| o.kind() == JOURNAL_TAIL) {
+        let ObservedInput::Inline { value, .. } = read else { panic!() };
+        assert_eq!(*value, before, "{:?}", entry.header().body);
+    }
+}
+
+/// What the entries of `lab` lack, by command. Fails if a command without a gap cannot be
+/// replayed exactly.
+fn check(lab: &Lab) -> BTreeMap<String, BTreeSet<String>> {
+    let project = lab.base.join("p");
+    // The sources of the imports are gone: only the copies are left.
+    fs::remove_dir_all(lab.base.join("in")).unwrap();
+    let all = entries(&project);
+    let states: Vec<_> =
+        all.iter().filter(|e| matches!(e.header().body, HeaderBody::Command(_) | HeaderBody::HeadMove(_))).collect();
+    assert_eq!(states.len(), lab.steps.len());
+    let mut gaps = BTreeMap::new();
+    for (step, entry) in lab.steps.iter().zip(states) {
+        let name = &step.command;
+        let record = match &entry.header().body {
+            HeaderBody::Command(c) => {
+                assert_eq!(format!("{}@{}", c.id, c.major), *name);
+                assert_eq!(entry.header().schema_version(), SCHEMA_V3, "{name}");
+                record_of(entry)
+            }
+            // An undo or a redo moves the head: the two states are all there is to it.
+            _ => ReplayRecord::default(),
+        };
+        if !record.is_complete() {
+            gaps.insert(name.clone(), record.gaps.clone());
+            continue;
+        }
+        check_tail(&all, entry, &record);
+        overlay::follows_its_view(step, entry, &project);
+        restore_files(step, &record, &project);
+        let (second, verdict) = again(step, &record, &entry.payload().recorded_salts());
+        assert_eq!(verdict, Ok(()), "{name}");
+        let (new, old) = (produced(&second), produced(entry));
+        assert!(new == old, "{name}: the second run gives something else\n{}\n{}", shown(&new), shown(&old));
+        if let HeaderBody::Command(_) = &entry.header().body {
+            let redone = record_of(&second);
+            assert!(redone.observations.is_empty(), "{name}: the second run read the host");
+            // Its own entry must not pass for one with every input.
+            assert_eq!(redone.gaps, [REPLAYED.to_string()].into(), "{name}");
+            assert_eq!((redone.decisions, redone.values), (record.decisions, record.values), "{name}");
+        }
+    }
+    replayed_by_the_program(lab, &all, &gaps);
+    gaps
+}
+
+/// The commands of a person that `journal.replay_exact@1` never runs: they are W3 (D-107).
+const NEVER_RUN: [&str; 2] = ["align.adopt_alignment@1", "journal.protect_branch@1"];
+
+/// `journal.replay_exact@1` says the same of the project: every entry but those of `gaps` is
+/// identical, and the project is as it was.
+fn replayed_by_the_program(lab: &Lab, all: &[VerifiedEntry], gaps: &BTreeMap<String, BTreeSet<String>>) {
+    let roots = roots("work", "export", &lab.base);
+    let mut h = host(plain_host(), PortKind::Cli, roots);
+    h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Read).unwrap();
+    let envelope = send(&mut tracker(h.into_transport()), "journal.replay_exact@1", obj(&[]));
+    assert_eq!(envelope.outcome, Outcome::Computed, "{envelope:?}");
+    let report = envelope.result.unwrap();
+    let Obj(fields) = &report else { panic!() };
+    let Arr(items) = &fields["entries"] else { panic!() };
+    assert_eq!(items.len(), lab.steps.len());
+    let (mut wrong, mut whole) = (Vec::new(), true);
+    for (item, step) in items.iter().zip(&lab.steps) {
+        assert_eq!(text_at(item, &["command"]).unwrap(), step.command);
+        let refused = NEVER_RUN.contains(&step.command.as_str());
+        let expected = if refused || gaps.contains_key(&step.command) { "NOT_REPLAYABLE" } else { "IDENTICAL" };
+        whole &= expected == "IDENTICAL";
+        if let Some(gaps) = gaps.get(&step.command) {
+            let reason = text_at(item, &["reason"]).unwrap();
+            assert!(gaps.iter().all(|gap| reason.contains(gap)), "{}: {reason}", step.command);
+        }
+        if text_at(item, &["outcome"]).unwrap() != expected {
+            wrong.push(format!("{}: {:?}", step.command, text_at(item, &["reason"])));
+        }
+    }
+    assert!(wrong.is_empty(), "{} of {}:\n{}", wrong.len(), items.len(), wrong.join("\n"));
+    let note = lab.steps.iter().any(|s| s.who == Who::Human).then(|| fid_journal::replay::NOT_CHECKED.to_string());
+    assert_eq!(text_at(&report, &["recorded_by", "note"]), note);
+    let aggregate = if whole { "IDENTICAL" } else { "NOT_REPLAYABLE" };
+    assert_eq!(text_at(&report, &["aggregate"]).unwrap(), aggregate);
+    let after: Vec<_> = entries(&lab.base.join("p")).iter().map(|e| e.header().hash).collect();
+    assert_eq!(after, all.iter().map(|e| e.header().hash).collect::<Vec<_>>());
+}
+
+/// Runs a command whose result is one ID, whatever it is called, and returns that.
+fn made(lab: &mut Lab, command: &str, params: &[(&str, CValue)]) -> String {
+    match lab.run(command, params) {
+        Obj(result) => match result.into_values().collect::<Vec<_>>().as_slice() {
+            [Str(id)] => id.clone(),
+            other => panic!("{command}: {other:?}"),
+        },
+        other => panic!("{command}: {other:?}"),
+    }
+}
+
+fn stage(lab: &mut Lab, name: &str, run: &str) -> String {
+    text_at(&lab.run("project.add_stage@1", &[("run", s(run)), ("label", s(name))]), &["stage"]).unwrap()
+}
+
+/// The entity of this type that the last command, an import, made.
+fn imported(lab: &Lab, kind: &str) -> CValue {
+    fn find(v: &CValue, kind: &str) -> Option<CValue> {
+        match v {
+            Obj(o) if o.get("type") == Some(&s(kind)) && o.contains_key("id") => Some(o["id"].clone()),
+            Obj(o) => o.values().find_map(|v| find(v, kind)),
+            Arr(a) => a.iter().find_map(|v| find(v, kind)),
+            _ => None,
+        }
+    }
+    let last = entries(&lab.base.join("p")).pop().unwrap();
+    find(&last.payload().values[&Field::Events], kind).unwrap()
+}
+
+/// Containers, stages, groups, points, fits, constructions, branches, undo and redo.
+#[test]
+fn commands_on_the_project_tree_replay_from_their_entries() {
+    let mut lab = Lab::new("replay-tree");
+    let part = made(&mut lab, "project.create_part@1", &[("label", s("P"))]);
+    let revision = made(&mut lab, "project.create_revision@1", &[("part", s(&part)), ("label", s("A"))]);
+    let plan = made(&mut lab, "project.create_plan@1", &[("revision", s(&revision)), ("label", s("M"))]);
+    let run =
+        made(&mut lab, "project.create_run@1", &[("plan", s(&plan)), ("revision", s(&revision)), ("label", s("R"))]);
+    let first = stage(&mut lab, "one", &run);
+    stage(&mut lab, "two", &run);
+    lab.run("project.set_active_stage@1", &[("stage", s(&first))]);
+    let group = made(&mut lab, "project.create_group@1", &[("name", s("g"))]);
+    lab.run("project.rename_element@1", &[("id", s(&group)), ("name", s("h"))]);
+    lab.run("journal.undo@1", &[]);
+    lab.run("journal.redo@1", &[]);
+    let floor = lab.points("floor", &[[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.1, 0.1, 0.0], [0.0, 0.1, 0.0]]);
+    let wall = lab.points("wall", &[[0.0, 0.0, 0.0], [0.0, 0.1, 0.0], [0.0, 0.1, 0.1], [0.0, 0.0, 0.1]]);
+    let floor = lab.fit("plane", &floor);
+    let wall = lab.fit("plane", &wall);
+    lab.run("construct.intersect_elements@1", &[("inputs", list(&[&floor, &wall])), ("name", s("edge"))]);
+    let head = entries(&lab.base.join("p")).last().unwrap().header().hash.to_string();
+    lab.run("journal.create_branch@1", &[("name", s("trial")), ("from", s(&head))]);
+    lab.run("view.save_view@1", &[("viewport", s("main")), ("name", s("V"))]);
+    lab.run("view.set_viewports@1", &[("layout", s("quad"))]);
+    let main = || ("viewport", s("main"));
+    lab.run("view.set_visibility@1", &[main(), ("op", s("isolate")), ("entities", list(&[&floor]))]);
+    lab.run("view.set_transparency@1", &[main(), ("entities", list(&[&floor])), ("opacity", s("0.4"))]);
+    let plane = [("shape", s("plane")), ("point", s("0,0,0")), ("normal", s("0,0,1"))];
+    lab.run("view.set_clip@1", &[&[main(), ("op", s("add"))], &plane[..]].concat());
+    assert_eq!(check(&lab), BTreeMap::new());
+    fs::remove_dir_all(&lab.base).unwrap();
+}
+
+/// Alignments, reports and forms.
+#[test]
+fn alignment_and_report_commands_replay_from_their_entries() {
+    let mut lab = Lab::new("replay-report");
+    let frame = lab.run("align.create_frame@1", &[("mode", s("nested")), ("name", s("Fixture"))]);
+    let frame = text_at(&frame, &["id"]).unwrap();
+    lab.run("align.create_frame@1", &[("mode", s("nested")), ("name", s("Part")), ("parent_frame", s(&frame))]);
+    let project = Store::open(&lab.base.join("p"), OpenMode::Read).unwrap().location().uuid().to_owned();
+    let report = lab.run("report.create_report@1", &[("title", s("Part A")), ("project", s(&project))]);
+    let report = s(&text_at(&report, &["report_id"]).unwrap());
+    lab.run("report.set_style@1", &[("report", report), ("role", s("body")), ("size", s("9.5pt"))]);
+    let ids = ["0190a3b2-0000-7000-8000-000000000012", "0190a3b2-0000-7000-8000-000000000014"];
+    lab.run("report.create_ppap@1", &[("part_rev", s(ids[0])), ("drawing_rev", s(ids[1]))]);
+    assert_eq!(check(&lab), BTreeMap::new());
+    fs::remove_dir_all(&lab.base).unwrap();
+}
+
+/// Imports and exports, whose inputs are files.
+#[test]
+fn import_and_export_commands_replay_from_the_copies_of_their_files() {
+    let mut lab = Lab::new("replay-files");
+    lab.fixture("io/res/csv/in/cmm_export.csv", "measurements.csv");
+    lab.fixture("io/res/csv/in/user_map.json", "map.json");
+    lab.fixture("io/qif/json/cmd/ok.json", "data.json");
+    lab.fixture("io/mesh/tmf/component.3mf", "component.3mf");
+    lab.fixture("mig/templ/map/acme-form.xlsx", "blank.xlsx");
+    lab.fixture("mig/templ/map/bindings.json", "bindings.json");
+    lab.run(
+        "import.results_csv@1",
+        &[
+            ("source", s("root:src/measurements.csv")),
+            ("map", s("root:src/map.json")),
+            ("source_software", s("Caliper")),
+            ("source_version", s("1.5")),
+            ("create_missing", Bool(true)),
+        ],
+    );
+    lab.run("import.qif_json@1", &[("source", s("root:src/data.json"))]);
+    let mesh = lab.run("import.mesh_3mf@1", &[("source", s("root:src/component.3mf"))]);
+    drop(mesh);
+    lab.run("export.results_aqdef@1", &[("stages", s("active")), ("target", s("root:work/out.dfq"))]);
+    let saved = lab.run(
+        "migrate.import_form@1",
+        &[("name", s("qa")), ("form", s("root:src/blank.xlsx")), ("bindings", s("root:src/bindings.json"))],
+    );
+    drop(saved);
+    let points = lab.points("p", &[[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.1, 0.05, 0.0], [0.0, 0.05, 0.0]]);
+    let plane = lab.fit("plane", &points);
+    lab.run(
+        "export.cad_step@1",
+        &[
+            ("elements", list(&[&plane])),
+            ("target", s("root:work/plane.step")),
+            ("unit", s("mm")),
+            ("frame", s("world")),
+        ],
+    );
+    assert_eq!(check(&lab), BTreeMap::new());
+    // The decision of each transcribed result is recorded, and only an import of results has any.
+    let decisions: BTreeMap<String, usize> = entries(&lab.base.join("p"))
+        .iter()
+        .filter_map(|e| match &e.header().body {
+            HeaderBody::Command(c) => Some((c.id.clone(), record_of(e).decisions.len())),
+            _ => None,
+        })
+        .filter(|(_, n)| *n > 0)
+        .collect();
+    assert_eq!(decisions.keys().collect::<Vec<_>>(), ["import.results_csv"], "{decisions:?}");
+    fs::remove_dir_all(&lab.base).unwrap();
+}
+
+/// The check above can fail: another recorded ID gives other events, and a missing or a surplus
+/// observation is noticed.
+#[test]
+fn a_replay_with_other_observations_is_noticed() {
+    let mut lab = Lab::new("replay-other");
+    lab.run("project.create_group@1", &[("name", s("g"))]);
+    let entry = entries(&lab.base.join("p")).pop().unwrap();
+    let record = record_of(&entry);
+    let step = &lab.steps[0];
+    assert_eq!(record.observations.iter().map(ObservedInput::kind).collect::<Vec<_>>(), ["clock", "random_bits"]);
+
+    let rerun = |record: &ReplayRecord| {
+        copy_dir(&step.before, &lab.base.join("again"));
+        let step = Step {
+            command: step.command.clone(),
+            params: step.params.clone(),
+            before: lab.base.join("again"),
+            who: Who::Script,
+        };
+        let mut t = open(&step.before);
+        let (envelope, verdict) = with_recorded(record, &entry.payload().recorded_salts(), || {
+            send(&mut t, &step.command, step.params.clone())
+        });
+        drop(t);
+        let last = entries(&step.before.join("p")).pop();
+        fs::remove_dir_all(&step.before).unwrap();
+        (envelope.outcome, verdict, last)
+    };
+    let (outcome, verdict, last) = rerun(&record);
+    assert_eq!((outcome, verdict), (Outcome::Committed, Ok(())));
+    assert_eq!(produced(&last.unwrap()), produced(&entry));
+
+    let mut other = record.clone();
+    let ObservedInput::Inline { value: Obj(bits), .. } = &mut other.observations[1] else { panic!() };
+    bits.insert("value".into(), s("0x1"));
+    let (_, verdict, last) = rerun(&other);
+    assert_eq!(verdict, Ok(()));
+    assert_ne!(produced(&last.unwrap()), produced(&entry), "the ID is not taken from the record");
+
+    let mut short = record.clone();
+    short.observations.pop();
+    let (outcome, verdict, last) = rerun(&short);
+    assert_eq!(outcome, Outcome::Failed, "nothing is drawn in its place");
+    assert_eq!(verdict, Err(Mismatch::Kind { asked: "random_bits", recorded: None }));
+    assert!(last.is_none(), "and nothing is committed");
+
+    let mut long = record.clone();
+    long.observations.push(record.observations[0].clone());
+    assert_eq!(rerun(&long).1, Err(Mismatch::Unread(1)));
+    fs::remove_dir_all(&lab.base).unwrap();
+}
+
+/// Collections, views, visibility, the order of stages and the policy of a branch.
+#[test]
+fn commands_on_collections_and_views_replay_from_their_entries() {
+    let mut lab = Lab::new("replay-views");
+    let id = |v: CValue, key: &str| s(&text_at(&v, &[key]).unwrap());
+    let part = made(&mut lab, "project.create_part@1", &[("label", s("P"))]);
+    let revision = made(&mut lab, "project.create_revision@1", &[("part", s(&part)), ("label", s("A"))]);
+    let plan = made(&mut lab, "project.create_plan@1", &[("revision", s(&revision))]);
+    let run = made(&mut lab, "project.create_run@1", &[("plan", s(&plan)), ("revision", s(&revision))]);
+    let (one, two, three) = (stage(&mut lab, "1", &run), stage(&mut lab, "2", &run), stage(&mut lab, "3", &run));
+    lab.run("project.set_active_stage@1", &[("stage", s(&one))]);
+    lab.run("project.remove_stage@1", &[("stage", s(&two))]);
+    lab.run("project.reorder_stages@1", &[("run", s(&run)), ("order", list(&[&three, &one]))]);
+    lab.run("geo.create_group@1", &[("name", s("g"))]);
+    lab.run("geo.rename_group@1", &[("group", s("g")), ("name", s("h"))]);
+    lab.run("geo.delete_group@1", &[("group", s("h"))]);
+    lab.run("geo.create_layer@1", &[("name", s("a"))]);
+    lab.run("geo.rename_layer@1", &[("layer", s("a")), ("name", s("b"))]);
+    lab.run("geo.hide_layer@1", &[("layer", s("b"))]);
+    lab.run("geo.show_layer@1", &[("layer", s("b"))]);
+    lab.run("geo.delete_layer@1", &[("layer", s("b"))]);
+    let view = id(lab.run("view.save_view@1", &[("viewport", s("main")), ("name", s("V"))]), "view_id");
+    lab.run("view.rename_view@1", &[("view_id", view.clone()), ("name", s("W"))]);
+    lab.run("view.restore_view@1", &[("view_id", view.clone())]);
+    lab.run("view.delete_view@1", &[("view_id", view)]);
+    let group = made(&mut lab, "project.create_group@1", &[("name", s("G"))]);
+    let points = lab.points("p", &[[0.0, 0.0, 0.0]]);
+    lab.run("project.move_element@1", &[("ids", list(&[&points])), ("to", s(&group))]);
+    lab.run("project.set_visibility@1", &[("ids", list(&[&points])), ("visible", Bool(false))]);
+    assert_eq!(check(&lab), BTreeMap::new());
+    fs::remove_dir_all(&lab.base).unwrap();
+}
+
+/// Reports, their templates and styles.
+#[test]
+fn commands_on_reports_replay_from_their_entries() {
+    let mut lab = Lab::new("replay-layout");
+    let id = |v: CValue, key: &str| s(&text_at(&v, &[key]).unwrap());
+    let project = Store::open(&lab.base.join("p"), OpenMode::Read).unwrap().location().uuid().to_owned();
+    let report = id(lab.run("report.create_report@1", &[("title", s("A")), ("project", s(&project))]), "report_id");
+    let page = id(lab.run("report.add_page@1", &[("report", report.clone())]), "page_id");
+    let text = obj(&[
+        ("schema", s("text_block@1")),
+        (
+            "runs",
+            Arr(vec![obj(&[("kind", s("literal")), ("text", obj(&[("text", s("hi")), ("untrusted", Bool(true))]))])]),
+        ),
+    ]);
+    let place = [("report", report.clone()), ("page", page.clone()), ("kind", s("text")), ("payload", text)];
+    let block = id(lab.run("report.add_block@1", &place), "block_id");
+    let sizes = [("role", s("body")), ("size", s("9pt"))];
+    let styled = [&[("block", block.clone()), ("report", report.clone())], &sizes[..]].concat();
+    lab.run("report.set_block_style@1", &styled);
+    let template = s("0190a3b2-0000-7000-8000-000000000021");
+    lab.run("report.save_template@1", &[("template", template.clone()), ("from_report", report.clone())]);
+    lab.run("report.save_style@1", &[("report", report.clone()), ("template", template.clone()), ("name", s("S"))]);
+    lab.run("report.apply_template@1", &[("template", template), ("title", s("B"))]);
+    let plain = fid_report::style::defaults::built_in().unwrap().encode().unwrap();
+    let plain = fid_canon::parse(plain.as_bytes()).unwrap();
+    lab.run("report.apply_style@1", &[("report", report.clone()), ("style", plain)]);
+    // Each writes a file into a folder that the parameters name apart from it.
+    let file = |name: &str| [("resolved", report.clone()), ("root", s("root:work")), ("name", s(name))];
+    lab.run("report.export_pdf@1", &file("a.pdf"));
+    lab.run("report.export_html@1", &file("a.html"));
+    let tables = [("resolved", report.clone()), ("root", s("root:work")), ("base", s("a"))];
+    lab.run("report.export_csv@1", &tables);
+    lab.run("report.export_spreadsheet@1", &file("a.xlsx"));
+    lab.run("report.remove_block@1", &[("report", report.clone()), ("block", block)]);
+    lab.run("report.remove_page@1", &[("report", report), ("page", page)]);
+    assert_eq!(check(&lab), BTreeMap::new());
+    fs::remove_dir_all(&lab.base).unwrap();
+}
+
+/// Fits and constructions, all with a drawn ID and nothing else from outside.
+#[test]
+fn fits_and_constructions_replay_from_their_entries() {
+    let mut lab = Lab::new("replay-construct");
+    let l = &mut lab;
+    let element = |v: CValue| text_at(&v, &["element"]).unwrap();
+    fn named<'a>(inputs: &[&str], more: &[(&'a str, CValue)]) -> Vec<(&'a str, CValue)> {
+        [&[("inputs", list(inputs)), ("name", s("c"))], more].concat()
+    }
+    let square = [[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.1, 0.1, 0.0], [0.0, 0.1, 0.0]];
+    let square = l.points("square", &square);
+    let ramp = l.points("ramp", &[[0.02, 0.0, 0.0], [0.02, 0.1, 0.0], [-0.01, 0.1, 0.04], [-0.01, 0.0, 0.04]]);
+    let ball = l.points(
+        "ball",
+        &[
+            [0.01, 0.05, 0.0],
+            [0.03, 0.05, 0.0],
+            [0.02, 0.04, 0.0],
+            [0.02, 0.06, 0.0],
+            [0.02, 0.05, -0.01],
+            [0.02, 0.05, 0.01],
+        ],
+    );
+    let up = ("plane_normal", nums(&[0.0, 0.0, 1.0]));
+    let of = |points: &str| vec![("element", s(points)), ("name", s("f"))];
+    let floor = element(l.run("fit.ls_plane@1", &of(&square)));
+    let ramp = element(l.run("fit.ls_plane@1", &of(&ramp)));
+    let point = element(l.run("fit.ls_point@1", &of(&ball)));
+    let line = l.points("line", &[[0.0, 0.0, 0.0], [0.05, 0.0, 0.0], [0.1, 0.0, 0.0]]);
+    l.run("fit.ls_line3@1", &of(&line));
+    l.run("fit.ls_line2@1", &[&of(&line)[..], std::slice::from_ref(&up)].concat());
+    l.run("fit.ls_circle2@1", &[&of(&square)[..], &[up]].concat());
+    let ring = element(l.run("fit.ls_circle3@1", &of(&square)));
+    let ball = element(l.run("fit.ls_sphere@1", &of(&ball)));
+    let num = Num;
+
+    l.run("construct.bisect_elements@1", &named(&[&floor, &ramp], &[("branch", s("acute"))]));
+    l.run("construct.midpoint_elements@1", &named(&[&point, &ring], &[]));
+    let away = [("distance", num(0.005)), ("toward", nums(&[0.0, 0.0, 1.0]))];
+    let higher = element(l.run("construct.offset_element@1", &named(&[&floor], &away)));
+    l.run("construct.symmetry_elements@1", &named(&[&floor, &higher], &[]));
+    l.run("construct.project_element@1", &named(&[&point, &higher], &[]));
+    let by = |variant: &str| ("variant", s(variant));
+    l.run(
+        "construct.relate_elements@1",
+        &named(&[&point, &higher], &[by("point_plane"), ("toward", nums(&[0.0, 0.0, 1.0]))]),
+    );
+    let at = |l: &mut Lab, x: f64, y: f64, z: f64| {
+        let place = [by("coords"), ("x", num(x)), ("y", num(y)), ("z", num(z))];
+        element(l.run("construct.build_point@1", &named(&[], &place)))
+    };
+    let here = at(l, 0.01, 0.02, 0.0);
+    let there = at(l, 0.04, 0.02, 0.0);
+    let above = at(l, 0.01, 0.02, 0.05);
+    let aside = at(l, 0.01, 0.07, 0.0);
+    l.run("construct.fit_centres@1", &named(&[&here, &there, &aside], &[("primitive", s("circle3"))]));
+    let axis = element(l.run("construct.build_line@1", &named(&[&floor, &here], &[by("normal_through")])));
+    let y = element(l.run("construct.build_line@1", &named(&[&here, &aside], &[by("two_points")])));
+    let hole = |l: &mut Lab, centre: &str, r: f64| {
+        let size = [by("centre_axis_radius"), ("radius", num(r))];
+        element(l.run("construct.build_circle@1", &named(&[centre, &axis], &size)))
+    };
+    let (one, two) = (hole(l, &here, 0.004), hole(l, &there, 0.004));
+    let (same, half) = (hole(l, &above, 0.004), hole(l, &above, 0.002));
+    l.run("construct.build_plane@1", &named(&[&axis, &there], &[by("line_point")]));
+    l.run("construct.build_sphere@1", &named(&[&here], &[by("centre_radius"), ("radius", num(0.001))]));
+    l.run("construct.build_slot@1", &named(&[&one, &two], &[by("two_circles")]));
+    l.run("construct.build_cylinder@1", &named(&[&one, &same], &[by("two_circles")]));
+    l.run("construct.build_cone@1", &named(&[&one, &half], &[by("two_circles")]));
+    let sizes = [by("centre_dir_sizes"), ("length", num(0.04)), ("width", num(0.01))];
+    l.run("construct.build_rectangle@1", &named(&[&here, &floor, &y], &sizes));
+    let _ = ball;
+    assert_eq!(check(&lab), BTreeMap::new());
+    fs::remove_dir_all(&lab.base).unwrap();
+}
+
+/// Every way to align, with what is done to an alignment afterwards. The scans lie a little beside their
+/// place.
+#[test]
+fn alignments_replay_from_their_entries() {
+    type P3 = [f64; 3];
+    let mut lab = Lab::new("replay-align");
+    lab.fixture("aln/bfit/icp/wedge.3mf", "wedge.3mf");
+    let l = &mut lab;
+    // A turn of 0.02 rad about z and a shift.
+    let moved = |p: P3| {
+        let (s, c) = 0.02_f64.sin_cos();
+        [c * p[0] - s * p[1] + 0.001, s * p[0] + c * p[1] - 0.0005, p[2] + 0.0008]
+    };
+    l.run("import.mesh_3mf@1", &[("source", s("root:src/wedge.3mf"))]);
+    // The wedge of the file, in millimetres, and points inside of each of its triangles.
+    let corners: [P3; 8] = [
+        [0., 0., 0.],
+        [120., 0., 0.],
+        [120., 70., 0.],
+        [0., 70., 0.],
+        [0., 0., 30.],
+        [120., 0., 45.],
+        [110., 65., 60.],
+        [5., 70., 38.],
+    ]
+    .map(|p: P3| p.map(|x| x * 1e-3));
+    let faces: [[usize; 3]; 12] = [
+        [0, 2, 1],
+        [0, 3, 2],
+        [4, 5, 6],
+        [4, 6, 7],
+        [0, 1, 5],
+        [0, 5, 4],
+        [1, 2, 6],
+        [1, 6, 5],
+        [2, 3, 7],
+        [2, 7, 6],
+        [3, 0, 4],
+        [3, 4, 7],
+    ];
+    let mut scan = Vec::new();
+    for [a, b, c] in faces.map(|f| f.map(|i| corners[i])) {
+        for (u, v) in (1..6).flat_map(|i| (1..=(6 - i)).map(move |j| (f64::from(i) / 7.0, f64::from(j) / 7.0))) {
+            scan.push(moved(std::array::from_fn(|k| a[k] + u * (b[k] - a[k]) + v * (c[k] - a[k]))));
+        }
+    }
+    let scan = l.points("scan", &scan);
+    let id = |v: &CValue| text_at(v, &["alignment"]).unwrap();
+    let pair = |i: usize| obj(&[("measured", nums(&moved(corners[i]))), ("reference", nums(&corners[i]))]);
+    let pairs = || ("pairs", Arr([0, 1, 2, 6].map(pair).to_vec()));
+    let rough = id(&l.run("align.run_pick_pairs@1", &[pairs(), ("preset", s("quick"))]));
+    l.run("align.run_point_pairs@1", &[pairs()]);
+    let near = [("measured", s(&scan)), ("reference", s("3mf-1-0"))];
+    l.run("align.run_prealign@1", &[&near[..], &[("seed", Num(1.0))]].concat());
+    let fit = [&near[..], &[("metric", s("point_to_plane")), ("parent", s(&rough))]].concat();
+    let fine = id(&l.run("align.run_bestfit@1", &fit));
+
+    // Features, each nominal and as it was measured.
+    let face = |o: P3, u: P3, v: P3| -> Vec<P3> {
+        [(0.1, 0.1), (0.9, 0.1), (0.9, 0.8), (0.1, 0.9), (0.4, 0.6)]
+            .map(|(a, b)| std::array::from_fn(|k| o[k] + a * u[k] + b * v[k]))
+            .to_vec()
+    };
+    let (x, y, z) = ([0.1, 0., 0.], [0., 0.06, 0.], [0., 0., 0.04]);
+    let sides = [("top", face(z, x, y)), ("front", face([0.; 3], x, z)), ("side", face([0.; 3], y, z))];
+    for (name, points) in &sides {
+        for (what, points) in [("nominal", points.clone()), ("actual", points.iter().map(|p| moved(*p)).collect())] {
+            let points = l.points(&format!("{name} {what} points"), &points);
+            l.run("fit.ls_plane@1", &[("element", s(&points)), ("name", s(&format!("{name} {what}")))]);
+        }
+    }
+    let both = |i: usize| {
+        let name = sides[i].0;
+        vec![("measured", s(&format!("{name} actual"))), ("nominal", s(&format!("{name} nominal")))]
+    };
+    let features = Arr((0..3).map(|i| obj(&both(i))).collect());
+    l.run("align.run_bestfit_features@1", &[("pairs", features)]);
+    let level = |i: usize| obj(&[both(i), vec![("priority", Num(1.0 + i as f64))]].concat());
+    l.run("align.run_elements@1", &[("pairs", Arr((0..3).map(level).collect())), ("unconstrained", s("reject"))]);
+    let end = l.points("end", &[moved([0., 0.03, 0.01])]);
+    let three = [("primary", s("top actual")), ("secondary", s("front actual")), ("tertiary", s(&end))];
+    let classic = id(&l.run("align.run_321@1", &three));
+
+    let body = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/aln/rps/body-rps6/body.json");
+    let Obj(body) = fid_canon::parse(&fs::read(body).unwrap()).unwrap() else { panic!() };
+    l.run("align.run_rps@1", &[("mode", s("exact")), ("points", body["exact"].clone())]);
+    let matrix = ["1", "0", "0", "250", "0", "1", "0", "0", "0", "0", "1", "-40", "0", "0", "0", "1"];
+    let known = [
+        ("form", s("matrix4")),
+        ("order", s("row_major")),
+        ("length_unit", s("mm")),
+        ("direction", s("data_to_reference")),
+        ("matrix", list(&matrix)),
+    ];
+    let known = id(&l.run("align.set_matrix@1", &known));
+    l.run("align.save_alignment@1", &[("alignment", s(&classic)), ("name", s("block321"))]);
+    l.run("align.set_parent@1", &[("alignment", s(&classic)), ("parent", s(&known))]);
+    l.run("align.set_active@1", &[("alignment", s(&fine))]);
+    l.run("align.recall_alignment@1", &[("name", s("block321"))]);
+    let unused = id(&l.run("align.run_321@1", &three));
+    l.run("align.delete_alignment@1", &[("alignment", s(&unused))]);
+    let shown = send(&mut open(&l.base), "align.get_alignment@1", obj(&[("id", s(&fine))])).result.unwrap();
+    let digest = text_at(&shown, &["digest"]).unwrap();
+    l.step("align.adopt_alignment@1", &[("alignment", s(&fine)), ("expected_digest", s(&digest))], Who::Human);
+    assert_eq!(check(&lab), BTreeMap::new());
+    fs::remove_dir_all(&lab.base).unwrap();
+}
+
+/// What a host gives a composition is in no entry, so every command that could read it says so, and a
+/// program without it calls none of them different.
+#[test]
+fn what_a_host_supplies_is_a_gap() {
+    let base = temp_dir("replay-host-inputs");
+    new_project(&base);
+    let mut alignments = fid_align::workspace::Workspace::default();
+    let frame = "017f22e2-79b0-7cc3-98c4-dc0c0c07398f";
+    let params = [("mode", s("nested")), ("name", s("Fixture of the host"))];
+    let id = fid_project::Uuid::parse(frame).unwrap();
+    alignments.execute("align.create_frame@1", Some(id), &obj(&params)).unwrap();
+    let inputs = fid_compose::inspection::Inputs { alignments, ..Default::default() };
+    let program = fid_compose::Composition::workspace().unwrap().with_inspection(inputs);
+    let roots = || roots("work", "export", &base);
+    let mut h = fid_compose::InProcessHost::with_host(plain_host(), PortKind::Cli, roots(), program).unwrap();
+    h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+    let child = [("mode", s("nested")), ("name", s("Child")), ("parent_frame", s(frame))];
+    let made = send(&mut tracker(h.into_transport()), "align.create_frame@1", obj(&child));
+    assert_eq!(made.outcome, Outcome::Committed, "{made:?}");
+    let all = entries(&base.join("p"));
+    assert!(record_of(all.last().unwrap()).gaps.contains(fid_compose::observe::HOST_INPUTS));
+
+    let mut h = host(plain_host(), PortKind::Cli, roots());
+    h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Read).unwrap();
+    let report = send(&mut tracker(h.into_transport()), "journal.replay_exact@1", obj(&[])).result.unwrap();
+    assert_eq!(text_at(&report, &["aggregate"]).unwrap(), "NOT_REPLAYABLE", "{report:?}");
+    assert_eq!(text_at(&report, &["counts", "divergent"]).unwrap(), "0", "{report:?}");
+    fs::remove_dir_all(&base).unwrap();
+}
+
+/// An uncertainty, rules and their adoption. The IDs of the bindings are drawn.
+#[test]
+fn decisions_replay_from_their_entries() {
+    let mut lab = Lab::new("replay-decide");
+    let (map, csv) = (
+        r#"{"schema":"colmap@1","id":"example.results","version":"1.0.0","layout":"long",
+"dialect":{"delimiter":"semicolon","decimal_mark":",","header":true,"quote":"rfc4180","encoding":"utf-8","line_ending":"lf"},
+"columns":[{"field":"characteristic_id","header":"characteristic_id","required":true},
+{"field":"actual","header":"actual","required":true},{"field":"unit","header":"unit","required":true},
+{"field":"lower_limit","header":"lsl","required":false},{"field":"upper_limit","header":"usl","required":false},
+{"field":"status","header":"status","required":false}]}"#,
+        "characteristic_id;actual;unit;lsl;usl;status\nC01;10,004;mm;9,99;10,01;OK\n",
+    );
+    fs::write(lab.base.join("in/map.json"), map).unwrap();
+    fs::write(lab.base.join("in/results.csv"), csv).unwrap();
+    let l = &mut lab;
+    let rule = || ("rule", s("dr:guard-band(r=1)@1"));
+    let part = text_at(&l.run("project.create_part@1", &[("label", s("P"))]), &["part"]).unwrap();
+    let revision = [("part", s(&part)), ("label", s("A"))];
+    let revision = text_at(&l.run("project.create_revision@1", &revision), &["revision"]).unwrap();
+    let plan = text_at(&l.run("project.create_plan@1", &[("revision", s(&revision))]), &["plan"]).unwrap();
+    let run = [("plan", s(&plan)), ("revision", s(&revision))];
+    let run = text_at(&l.run("project.create_run@1", &run), &["run"]).unwrap();
+    let stage = text_at(&l.run("project.add_stage@1", &[("run", s(&run)), ("label", s("S"))]), &["stage"]).unwrap();
+    l.run("project.set_active_stage@1", &[("stage", s(&stage))]);
+    l.step("decide.bind_rule@1", &[("plan_default", Bool(true)), rule()], Who::Human);
+    l.run(
+        "import.results_csv@1",
+        &[
+            ("source", s("root:src/results.csv")),
+            ("map", s("root:src/map.json")),
+            ("source_software", s("Other CMM")),
+            ("source_version", s("1")),
+            ("create_missing", Bool(true)),
+        ],
+    );
+    let declared = [("char", s("C01")), ("U", s("0.004")), ("unit", s("mm")), ("source", s("cert 123"))];
+    l.run("unc.declare_uncertainty@1", &declared);
+    l.step("unc.declare_uncertainty@1", &declared, Who::Human);
+    let changed = [("chars", list(&["C01"])), ("rule", s("dr:simple-acceptance@1")), ("reason", s("nightly"))];
+    let Obj(changed) = l.run("decide.change_rule@1", &changed) else { panic!() };
+    let Arr(bindings) = &changed["bindings"] else { panic!() };
+    let binding = text_at(&bindings[0], &["binding"]).unwrap();
+    l.step("decide.adopt_rule@1", &[("binding", s(&binding))], Who::Human);
+    assert_eq!(check(&lab), BTreeMap::new());
+    fs::remove_dir_all(&lab.base).unwrap();
+}
+
+/// A ring of 24 points about `(0.03, -0.02)` with three lobes of 10 um.
+fn lobes(z: f64) -> Vec<[f64; 3]> {
+    (0..24)
+        .map(|i| {
+            let a = std::f64::consts::TAU * f64::from(i) / 24.0;
+            let r = 0.01 + 1e-5 * (3.0 * a).cos();
+            [0.03 + r * a.cos(), -0.02 + r * a.sin(), z]
+        })
+        .collect()
+}
+
+/// The other fits: minimum zones, envelopes, contacting features, the shapes with an edge, and a fit
+/// without its outliers. The searches among them start from a seed that their entry has.
+#[test]
+fn zones_envelopes_and_contacts_replay_from_their_entries() {
+    let mut lab = Lab::new("replay-zones");
+    let l = &mut lab;
+    let shaft: Vec<[f64; 3]> = (0..4).flat_map(|k| lobes(0.01 * f64::from(k))).collect();
+    let cone: Vec<[f64; 3]> = shaft
+        .iter()
+        .map(|p| {
+            let f = 1.0 - 10.0 * p[2];
+            [0.03 + (p[0] - 0.03) * f, -0.02 + (p[1] + 0.02) * f, p[2]]
+        })
+        .collect();
+    let oval: Vec<[f64; 3]> = lobes(0.0).iter().map(|p| [p[0], 0.5 * p[1], 0.0]).collect();
+    let ball: Vec<[f64; 3]> = (0..60)
+        .map(|i| {
+            let (h, a) = (-0.95 + 1.9 * f64::from(i) / 59.0, f64::from(i) * 2.399_963);
+            let (r, w) = (0.01 + 1e-5 * (5.0 * a).sin(), (1.0_f64 - h * h).sqrt());
+            [r * w * a.cos(), r * w * a.sin(), r * h]
+        })
+        .collect();
+    let wave = |i: i32| 1e-5 * (f64::from(i) * 1.7).sin();
+    let edge: Vec<[f64; 3]> = (0..12).map(|i| [0.01 * f64::from(i), wave(i), 0.0]).collect();
+    let face: Vec<[f64; 3]> = (0..25).map(|i| [0.01 * f64::from(i % 5), 0.01 * f64::from(i / 5), wave(i)]).collect();
+    let mut frame = Vec::new();
+    for i in 0..8 {
+        let t = 0.005 + 0.0043 * f64::from(i);
+        frame.extend([[t, 0.0, 0.0], [t, 0.03, 0.0]]);
+        let t = 0.75 * t;
+        frame.extend([[0.0, t, 0.0], [0.04, t, 0.0]]);
+    }
+    let mut slot = Vec::new();
+    for i in 0..9 {
+        let (t, a) = (0.0025 * f64::from(i), std::f64::consts::PI * (f64::from(i) / 8.0 - 0.5));
+        slot.extend([[t, 0.005, 0.0], [t, -0.005, 0.0]]);
+        slot.extend([[0.02 + 0.005 * a.cos(), 0.005 * a.sin(), 0.0], [-0.005 * a.cos(), 0.005 * a.sin(), 0.0]]);
+    }
+    let [section, shaft, cone, oval, ball, edge, face, frame, slot] =
+        [&lobes(0.004), &shaft, &cone, &oval, &ball, &edge, &face, &frame, &slot]
+            .map(|points| l.points("points", points));
+    fn of<'a>(points: &str, more: &[(&'a str, CValue)]) -> Vec<(&'a str, CValue)> {
+        [&[("element", s(points)), ("name", s("f"))], more].concat()
+    }
+    let up = || ("plane_normal", nums(&[0.0, 0.0, 1.0]));
+    let trust = || ("tr_fraction", Num(0.25));
+    let along = || ("direction", nums(&[0.0, 0.0, 1.0]));
+    l.run("fit.ls_cylinder@1", &of(&shaft, &[]));
+    l.run("fit.ls_cone@1", &of(&cone, &[]));
+    l.run("fit.ls_ellipse@1", &of(&oval, &[up()]));
+    l.run("fit.ls_slot@1", &of(&slot, &[up()]));
+    l.run("fit.ls_rectangle@1", &of(&frame, &[up(), ("corner", s("sharp"))]));
+    l.run("fit.mz_line2@1", &of(&edge, &[up()]));
+    l.run("fit.mz_line3@1", &of(&edge, &[]));
+    l.run("fit.mz_plane@1", &of(&face, &[]));
+    l.run("fit.mz_circle2@1", &of(&section, &[up()]));
+    l.run("fit.mz_sphere@1", &of(&ball, &[]));
+    l.run("fit.mz_cylinder@1", &of(&shaft, &[]));
+    l.run("fit.mc_circle2@1", &of(&section, &[up()]));
+    l.run("fit.mc_sphere@1", &of(&ball, &[]));
+    l.run("fit.mc_cylinder@1", &of(&shaft, &[]));
+    l.run("fit.mi_circle2@1", &of(&section, &[up(), trust()]));
+    l.run("fit.mi_sphere@1", &of(&ball, &[trust()]));
+    l.run("fit.mi_cylinder@1", &of(&shaft, &[trust()]));
+    let outward = |v: [f64; 3]| ("outward", nums(&v));
+    let least = || ("variant", s("constrained_l2"));
+    l.run("fit.tan_plane@1", &of(&face, &[outward([0.0, 0.0, 1.0]), least()]));
+    l.run("fit.tan_line2@1", &of(&edge, &[up(), outward([0.0, 1.0, 0.0]), least()]));
+    l.run("fit.tan_cylinder@1", &of(&shaft, &[along(), ("side", s("outer")), least()]));
+    let cut = [("fit", s("fit.plane.ls")), ("max_iterations", Num(3.0)), ("k", Num(2.5)), ("policy", s("nsigma"))];
+    l.run("fit.reject_outliers@1", &of(&face, &cut));
+    assert_eq!(check(&lab), BTreeMap::new());
+    fs::remove_dir_all(&lab.base).unwrap();
+}
+
+/// Clouds, the meshes made of them, and a comparison with its colours.
+#[test]
+fn commands_on_clouds_and_meshes_replay_from_their_entries() {
+    let mut lab = Lab::new("replay-scan");
+    let l = &mut lab;
+    let first = |v: CValue| match v {
+        Obj(o) => match &o["outputs"] {
+            Arr(a) => s(&text_at(&a[0], &["element"]).unwrap()),
+            _ => panic!(),
+        },
+        _ => panic!(),
+    };
+    let grid = |shift: f64| -> Vec<[f64; 3]> {
+        let at = |i: i32| (f64::from(i % 12) * 0.001, f64::from(i / 12) * 0.001);
+        (0..144).map(at).map(|(x, y)| [x, y, shift + 20.0 * x * x + 10.0 * y * y * y / 0.01]).collect()
+    };
+    let cloud = s(&l.points("one", &grid(0.0)));
+    let others = [s(&l.points("two", &grid(0.0001))), s(&l.points("three", &grid(0.0002)))];
+    let of = ("cloud", cloud.clone());
+    let n = Num;
+    let filter = [of.clone(), ("method", s("statistical")), ("k", n(8.0)), ("multiplier", n(2.0))];
+    l.run("cloud.remove_outliers@1", &filter);
+    l.run("cloud.subsample_grid@1", &[of.clone(), ("spacing", n(0.002))]);
+    l.run("cloud.subsample_count@1", &[of.clone(), ("target", n(32.0))]);
+    l.run("cloud.subsample_random@1", &[of.clone(), ("seed", n(7.0)), ("target", n(32.0))]);
+    l.run("cloud.subsample_curvature@1", &[of.clone(), ("min_spacing", n(0.001)), ("max_spacing", n(0.004))]);
+    let chunks = [("element", cloud.clone()), ("to", s("chunked")), ("max_chunk_points", n(32.0))];
+    l.run("geo.convert_chunks@1", &chunks);
+    let mut scans = vec![cloud.clone()];
+    for other in &others {
+        let estimated = l.run("cloud.estimate_normals@1", &[("cloud", other.clone()), ("k", n(8.0))]);
+        scans.push(first(estimated));
+    }
+    let normals = first(l.run("cloud.estimate_normals@1", &[of.clone(), ("k", n(8.0))]));
+    scans[0] = normals.clone();
+    let accept = ("accept_not_converged", Bool(true));
+    l.run("cloud.register_global@1", &[("scans", Arr(scans)), ("max_corr_distance", n(0.002)), accept]);
+    let up = [("cloud", normals), ("mode", s("sensor_origin")), ("origin", nums(&[0.0, 0.0, 1.0]))];
+    let normals = first(l.run("cloud.orient_normals@1", &up));
+    let fine = [("cloud", normals), ("resolution", n(0.001)), ("max_gap", n(0.002))];
+    let mesh = first(l.run("mesh.polygonize_cloud@1", &fine));
+    l.run("mesh.smooth@1", &[("mesh", mesh.clone()), ("max_displacement", n(0.0001))]);
+    l.run("mesh.remove_spikes@1", &[("mesh", mesh.clone()), ("threshold", n(1.0))]);
+    l.run("mesh.remove_noise@1", &[("mesh", mesh.clone()), ("min_triangles", n(2.0))]);
+    let filled = l.run("mesh.fill_holes@1", &[("mesh", mesh.clone()), ("max_perimeter", n(0.1))]);
+    let Obj(filled) = filled else { panic!() };
+    let Obj(report) = &filled["report"] else { panic!() };
+    let Arr(holes) = &report["holes"] else { panic!() };
+    let Obj(hole) = &holes[0] else { panic!() };
+    l.run("mesh.fill_hole@1", &[("mesh", mesh.clone()), ("loop_id", hole["loop_id"].clone())]);
+    let near = [("actual", cloud), ("reference", mesh), ("method", s("shortest")), ("max_distance", n(0.01))];
+    let field = first(l.run("compare.surface_actual@1", &near));
+    let spec = fid_canon::parse(include_bytes!("../../../fixtures/viz/devfield-10k/cmap-5bin.json")).unwrap();
+    l.run("view.set_colormap@1", &[("field", field), ("spec", spec)]);
+    assert_eq!(check(&lab), BTreeMap::new());
+    fs::remove_dir_all(&lab.base).unwrap();
+}
+
+/// An import puts the name of its file and, in its report, the number of hard links in its event.
+/// The copy has neither, so both come from the record.
+#[cfg(unix)]
+#[test]
+fn an_import_through_links_replays_from_its_entry() {
+    let mut lab = Lab::new("replay-links");
+    lab.fixture("io/qif/json/cmd/ok.json", "2026-12.json");
+    let folder = lab.base.join("in");
+    std::os::unix::fs::symlink("2026-12.json", folder.join("latest.json")).unwrap();
+    fs::hard_link(folder.join("2026-12.json"), folder.join("again.json")).unwrap();
+    // Below a root the policy refuses such a file. A person may give its path.
+    let path = folder.join("latest.json").to_str().unwrap().to_string();
+    lab.step("import.qif_json@1", &[("source", s(&path))], Who::Human);
+    let entry = entries(&lab.base.join("p")).pop().unwrap();
+    let facts = record_of(&entry).observations.into_iter().find(|o| o.kind() == FILE_FACTS).unwrap();
+    let ObservedInput::Inline { value, .. } = facts else { panic!() };
+    assert_eq!(value, obj(&[("hard_links", list(&["2"])), ("path", s("latest.json"))]));
+    assert_eq!(check(&lab), BTreeMap::new());
+    fs::remove_dir_all(&lab.base).unwrap();
+}
+
+/// A file that is too large for one blob is imported without a copy, and the entry says so.
+#[test]
+fn a_file_over_the_bound_is_a_gap() {
+    let mut lab = Lab::new("replay-large");
+    lab.fixture("io/res/csv/in/user_map.json", "map.json");
+    // A column that the map does not name, wide enough to pass the bound with few rows.
+    let mut csv = "characteristic_id;actual;unit;note\n".to_string();
+    for row in 0..180 {
+        csv.push_str(&format!("C{row};0,0100;mm;{}\n", "x".repeat(50_000)));
+    }
+    assert!(csv.len() > 8 << 20);
+    fs::write(lab.base.join("in/large.csv"), csv).unwrap();
+    let params = [
+        ("source", s("root:src/large.csv")),
+        ("map", s("root:src/map.json")),
+        ("source_software", s("Caliper")),
+        ("create_missing", Bool(true)),
+    ];
+    lab.run("import.results_csv@1", &params);
+    let record = record_of(&entries(&lab.base.join("p")).pop().unwrap());
+    assert_eq!(record.gaps, ["external_file.size".to_string()].into());
+    assert_eq!(record.blobs().len(), 1, "the map is kept");
+    fs::remove_dir_all(&lab.base).unwrap();
+}
+
+/// The other file formats, a form filled from results and a declared study.
+#[test]
+fn other_file_commands_replay_from_the_copies_of_their_files() {
+    let mut lab = Lab::new("replay-more-files");
+    lab.fixture("io/mesh/tmf/component.3mf", "component.3mf");
+    lab.fixture("io/qif/json/cmd/ok.json", "data.json");
+    lab.fixture("mig/templ/map/acme-form.xlsx", "blank.xlsx");
+    lab.fixture("mig/templ/map/bindings.json", "bindings.json");
+    let file = lab.base.join("in/bindings.json");
+    let labelled = r#""field": "actual", "labels_for": "actual""#;
+    let bindings = fs::read_to_string(&file).unwrap().replace(r#""field": "characteristic_id""#, labelled);
+    fs::write(file, bindings).unwrap();
+    lab.fixture("mig/study/proto/ref-decl.json", "ref-decl.json");
+    lab.run("correlate.declare_study@1", &[("declaration", s("root:src/ref-decl.json"))]);
+    lab.run("import.mesh_3mf@1", &[("source", s("root:src/component.3mf"))]);
+    let mesh = imported(&lab, "geo.mesh");
+    lab.run("export.mesh_3mf@1", &[("meshes", mesh), ("target", s("root:work/out.3mf"))]);
+    lab.run("import.qif_json@1", &[("source", s("root:src/data.json"))]);
+    let document = imported(&lab, "qif.document");
+    lab.run("export.qif_json@1", &[("source", document), ("target", s("root:work/out.json"))]);
+    let text = "K0100 1\nK1001 P1\nK1900 source_software=Gauge\nK2001/1 C1\nK2002/1 Bore\nK2142/1 mm\nK0001/1/1 3.5\n";
+    fs::write(lab.base.join("in/series.dfq"), text).unwrap();
+    lab.run("import.results_aqdef@1", &[("source", s("root:src/series.dfq")), ("create_missing", Bool(true))]);
+    let form = [("name", s("qa")), ("form", s("root:src/blank.xlsx")), ("bindings", s("root:src/bindings.json"))];
+    let form = lab.run("migrate.import_form@1", &form);
+    let template = s(&text_at(&form, &["template_version"]).unwrap());
+    lab.run(
+        "migrate.fill_form@1",
+        &[
+            ("template", template),
+            ("run", s("active")),
+            ("form", s("root://src/blank.xlsx")),
+            ("target", s("root:work/filled.xlsx")),
+        ],
+    );
+    lab.run("export.results_piweb@1", &[("stages", s("active")), ("target_dir", s("root:work/piweb"))]);
+    assert_eq!(check(&lab), BTreeMap::new());
+    fs::remove_dir_all(&lab.base).unwrap();
+}
+
+/// What only a person does: the policy of a branch and a form map that they adopt.
+#[test]
+fn commands_of_people_replay_from_their_entries() {
+    let mut lab = Lab::new("replay-people");
+    lab.fixture("mig/templ/map/acme-form.xlsx", "blank.xlsx");
+    lab.fixture("mig/templ/map/bindings.json", "bindings.json");
+    let form = [("name", s("qa")), ("form", s("root:src/blank.xlsx")), ("bindings", s("root:src/bindings.json"))];
+    let form = lab.run("migrate.import_form@1", &form);
+    let of = |key: &str| s(&text_at(&form, &[key]).unwrap());
+    let adopt = [("template", of("template_version")), ("expected_digest", of("form_map_digest"))];
+    lab.step("migrate.adopt_form_map@1", &adopt, Who::Human);
+    let session = [("agent_session", s("a1")), ("allow", Bool(true))];
+    lab.step("journal.set_branch_coediting@1", &[&[("branch", s("main"))], &session[..]].concat(), Who::Human);
+    lab.step("journal.protect_branch@1", &[("branch", s("main"))], Who::Human);
+    // The timing of a study needs the store of the acceptance tests in the project.
+    let project = lab.base.join("p");
+    fs::create_dir_all(project.join("acceptance/store")).unwrap();
+    fs::write(project.join("acceptance/suite.json"), "{}").unwrap();
+    lab.fixture("flow/study/valid.json", "study.json");
+    lab.step("accept.import_timing@1", &[("source", s("root:src/study.json"))], Who::Human);
+    assert_eq!(check(&lab), BTreeMap::new());
+    fs::remove_dir_all(&lab.base).unwrap();
+}
+
+/// The commands of the user's catalog read other projects, and no entry holds those: each says so.
+/// Their journal is the one of the settings.
+#[test]
+fn commands_of_the_catalog_name_the_projects_as_a_gap() {
+    let mut lab = Lab::new("replay-catalog");
+    lab.run("project.create_part@1", &[("label", s("P"))]);
+    let settings = lab.base.join("settings");
+    let run = |command: &str, params: &[(&str, CValue)]| {
+        let h = host(plain_host(), PortKind::Cli, roots("work", "export", &lab.base))
+            .with_catalog_settings(settings.clone());
+        let envelope = send(&mut tracker(h.into_transport()), command, obj(params));
+        assert_eq!(envelope.outcome, Outcome::Committed, "{command}: {envelope:?}");
+        envelope.result.unwrap()
+    };
+    let registered = run("stats.register_catalog@1", &[("project", s("root://work/p"))]);
+    run("stats.reindex_catalog@1", &[]);
+    run("stats.save_query_catalog@1", &[("name", s("all"))]);
+    run("stats.unregister_catalog@1", &[("project_id", s(&text_at(&registered, &["project_id"]).unwrap()))]);
+    let named: Vec<_> =
+        entries(&settings).iter().filter(|e| e.payload().values.contains_key(&Field::Replay)).map(record_of).collect();
+    assert_eq!(named.len(), 4);
+    for record in named {
+        assert_eq!(record.gaps, [OTHER_PROJECTS.to_string(), UNAUDITED.to_string()].into());
+    }
+    fs::remove_dir_all(&lab.base).unwrap();
+}
+
+/// A command that refuses its file leaves no copy of it.
+#[test]
+fn a_refused_import_keeps_no_copy() {
+    let lab = Lab::new("replay-refused");
+    fs::write(lab.base.join("in/bad.json"), "not a document").unwrap();
+    let count = || -> usize {
+        fn files(dir: &Path) -> usize {
+            let of = |e: fs::DirEntry| if e.path().is_dir() { files(&e.path()) } else { 1 };
+            fs::read_dir(dir).unwrap().map(|e| of(e.unwrap())).sum()
+        }
+        files(&lab.base.join("p/blobs"))
+    };
+    let before = count();
+    let refused = send(&mut open(&lab.base), "import.qif_json@1", obj(&[("source", s("root:src/bad.json"))]));
+    assert_eq!(refused.outcome, Outcome::Failed, "{refused:?}");
+    assert_eq!(count(), before);
+    fs::remove_dir_all(&lab.base).unwrap();
+}
+
+/// The wired commands that commit and that no test here runs, with the reason.
+const NOT_RUN: &[(&str, &str)] = &[
+    ("project.create_project@1", CHECKED),
+    ("project.save_project_as@1", CHECKED),
+    ("decide.set_default_rule@1", "it is of class A0, and no replay runs one (D-107)"),
+    ("rdl.run_suite@1", NOT_AUDITED),
+    ("rdl.run_selftest@1", NOT_AUDITED),
+    ("rdl.freeze_release@1", NOT_AUDITED),
+    ("unc.create_model@1", NOT_AUDITED),
+    ("unc.bind_model@1", NO_MODEL),
+    ("unc.adopt_model@1", NO_MODEL),
+    ("unc.import_instrument_model@1", NOT_AUDITED),
+    ("unc.bind_instrument_model@1", NOT_AUDITED),
+    ("unc.derive_instrument_model@1", NOT_AUDITED),
+    ("align.create_group@1", NO_ALIGNMENTS),
+    ("align.edit_group@1", NO_ALIGNMENTS),
+    ("align.run_321_iterative@1", NO_ALIGNMENTS),
+    ("align.run_rps_vector@1", NO_ALIGNMENTS),
+    ("construct.create_system_element@1", NO_KERNEL_INPUTS),
+    ("construct.make_set@1", NO_KERNEL_INPUTS),
+    ("construct.auto_from_cad@1", NO_KERNEL_INPUTS),
+    ("expr.evaluate_formula@1", NO_KERNEL_INPUTS),
+    ("geo.extract_nominal@1", NO_CAD),
+    ("geo.assign_group@1", NO_CAD),
+    ("geo.assign_layer@1", NO_CAD),
+    ("compare.surface_cad@1", NO_CAD),
+    ("report.set_header_ppap@1", "it needs the revisions of parts, which `fid` supplies to no project"),
+    ("agent.attach_brief@1", NOBODY_LOOKED),
+    ("journal.promote_branch@1", MOVES_BRANCHES),
+    ("journal.promote_protected_branch@1", MOVES_BRANCHES),
+    ("journal.request_promote_branch@1", MOVES_BRANCHES),
+    ("program.adopt_steps@1", PROGRAMS),
+    ("program.answer_step@1", PROGRAMS),
+    ("program.deprecate@1", PROGRAMS),
+    ("program.edit_delete_steps@1", PROGRAMS),
+    ("program.edit_extract_subroutine@1", PROGRAMS),
+    ("program.edit_insert_steps@1", PROGRAMS),
+    ("program.edit_move_steps@1", PROGRAMS),
+    ("program.edit_rename_variable@1", PROGRAMS),
+    ("program.edit_update_step@1", PROGRAMS),
+    ("program.edit_wrap_steps@1", PROGRAMS),
+    ("program.from_journal@1", PROGRAMS),
+    ("program.import_draft@1", PROGRAMS),
+    ("program.lift_parameters@1", PROGRAMS),
+    ("program.lift_value@1", PROGRAMS),
+    ("program.open_draft@1", PROGRAMS),
+    ("program.record_pause@1", PROGRAMS),
+    ("program.record_resume@1", PROGRAMS),
+    ("program.record_start@1", PROGRAMS),
+    ("program.record_stop@1", PROGRAMS),
+    ("program.register@1", PROGRAMS),
+    ("program.release@1", PROGRAMS),
+    ("program.resume_batch@1", PROGRAMS),
+    ("program.run@1", PROGRAMS),
+    ("program.run_batch@1", PROGRAMS),
+    ("program.unregister@1", PROGRAMS),
+    ("project.finalise_run@1", PROGRAMS),
+    ("project.record_batch_run@1", PROGRAMS),
+    ("script.adopt_version@1", PROGRAMS),
+    ("script.deprecate@1", PROGRAMS),
+    ("script.open_draft@1", PROGRAMS),
+    ("script.register@1", PROGRAMS),
+    ("script.release@1", PROGRAMS),
+    ("script.unregister@1", PROGRAMS),
+    ("view.reject_proposal@1", NOBODY_LOOKED),
+    ("mesh.invert_normals@1", NOBODY_LOOKED),
+    ("compare.section_create@1", NOBODY_LOOKED),
+    ("compare.section_compare@1", NOBODY_LOOKED),
+    ("compare.section_slice_cloud@1", NOBODY_LOOKED),
+    ("compare.section_fit_slice@1", NOBODY_LOOKED),
+    ("compare.thickness_wall@1", NOBODY_LOOKED),
+    ("compare.thickness_material@1", NOBODY_LOOKED),
+    ("compare.thickness_stats@1", NOBODY_LOOKED),
+    ("compare.extreme_search@1", NOBODY_LOOKED),
+    ("compare.point_add_label@1", NOBODY_LOOKED),
+    ("compare.point_add_labels_extremes@1", NOBODY_LOOKED),
+    ("mesh.cut_plane@1", NOBODY_LOOKED),
+    ("mesh.clip_halfspace@1", NOBODY_LOOKED),
+    ("mesh.clip_box@1", NOBODY_LOOKED),
+    ("mesh.merge_meshes@1", NOBODY_LOOKED),
+    ("mesh.cut_curve@1", NOBODY_LOOKED),
+    ("mesh.cut_selection@1", NOBODY_LOOKED),
+    ("mesh.select_patch@1", NOBODY_LOOKED),
+    ("mesh.select_curvature@1", NOBODY_LOOKED),
+    ("mesh.select_on_surface@1", NOBODY_LOOKED),
+    ("mesh.select_visible@1", NOBODY_LOOKED),
+    ("mesh.delete_selection@1", NOBODY_LOOKED),
+    ("mesh.isolate_selection@1", NOBODY_LOOKED),
+    ("mesh.thin@1", NOBODY_LOOKED),
+    ("mesh.refine@1", NOBODY_LOOKED),
+    ("mesh.repair@1", NOBODY_LOOKED),
+    ("mesh.close@1", NOBODY_LOOKED),
+    ("cloud.group_clouds@1", NOBODY_LOOKED),
+    ("cloud.split_cloud@1", NOBODY_LOOKED),
+    ("cloud.merge_clouds@1", NOBODY_LOOKED),
+    ("mesh.polygonize_scans@1", NOBODY_LOOKED),
+    ("cloud.register_pair@1", NOBODY_LOOKED),
+    ("compare.edge_trim@1", NOBODY_LOOKED),
+    ("unc.propagate_commit@1", NOBODY_LOOKED),
+    ("request.file_request@1", NOBODY_LOOKED),
+    ("request.withdraw_request@1", NOBODY_LOOKED),
+    ("request.reject_request@1", NOBODY_LOOKED),
+    ("sign.export_package@1", NOBODY_LOOKED),
+];
+const CHECKED: &str = "it appends its own entry: a replay checks that and runs nothing (tests/replay_life.rs)";
+const NOT_AUDITED: &str =
+    "it reads files or devices that its entry does not keep, so its entries say that they have a gap";
+const NOBODY_LOOKED: &str = "nobody has checked what it reads, so its entries have the gap `reads.unaudited`";
+const PROGRAMS: &str =
+    "it reads programs, runs and drafts from the journal or files, and nobody has checked that its entry has them";
+const MOVES_BRANCHES: &str = "it changes branches and not the project, and nobody has checked what it reads";
+const NO_MODEL: &str = "it needs a stored model, which needs a released kernel; `fid` has none yet";
+const NO_ALIGNMENTS: &str =
+    "no test here makes the groups or points that it needs, so nobody has shown that it replays";
+const NO_KERNEL_INPUTS: &str = "it needs geometry that a host supplies; `fid` supplies none";
+const NO_CAD: &str = "it needs a CAD body, and no import of `fid` makes one";
+
+/// Every wired command that commits is run by a test of this file or named in [`NOT_RUN`].
+#[test]
+fn every_command_that_commits_is_replayed_or_named() {
+    let source = include_str!("replay_record.rs");
+    let wired = fid_compose::Composition::workspace().unwrap().wired().unwrap();
+    let mut missing = Vec::new();
+    let mut ran = BTreeSet::new();
+    for def in fid_compose::workspace_defs().unwrap() {
+        let id = format!("{}@{}", def.id, def.major);
+        let read = matches!(def.side_effect.as_str(), "R0" | "R1");
+        let called = source.match_indices(&format!("\"{id}\",")).any(|(i, _)| {
+            let before = source[..i].trim_end();
+            ["run(", "step(", "made(&mut lab,"].iter().any(|call| before.ends_with(call))
+        });
+        let fit = matches!(def.id.strip_prefix("fit.ls_"), Some("plane"));
+        let run = called || fit;
+        let named = NOT_RUN.iter().any(|(n, _)| *n == id);
+        if wired.contains(&id) && !read {
+            // The gap of the catalog commands is no lack of an audit, but they are not complete either.
+            if run && !id.starts_with("stats.") {
+                ran.insert(id.clone());
+            }
+            if !run && !named {
+                missing.push(id);
+            }
+        } else {
+            assert!(!named, "{id} is named, but does not commit or is not wired");
+        }
+    }
+    assert_eq!(missing, Vec::<String>::new());
+    // The list of the audited commands is what this file runs, no more and no less.
+    let audited: Vec<_> = AUDITED.iter().map(|id| (*id).to_string()).collect();
+    assert_eq!(audited, ran.into_iter().collect::<Vec<_>>());
+}
+
+/// REPORT AC-3: without the copy of its file an import is not replayed, the report names the file, and
+/// what comes after the import is still checked.
+#[test]
+fn an_import_without_its_file_is_named() {
+    let mut lab = Lab::new("replay-lost");
+    lab.fixture("io/qif/json/cmd/ok.json", "data.json");
+    lab.run("import.qif_json@1", &[("source", s("root:src/data.json"))]);
+    lab.points("after", &[[0.0, 0.0, 0.0], [0.001, 0.0, 0.0]]);
+    let project = lab.base.join("p");
+    let record = record_of(&entries(&project)[1]);
+    let Some(ObservedInput::Blob { digest, .. }) = record.observations.iter().find(|o| o.kind() == EXTERNAL_FILE)
+    else {
+        panic!("{record:?}")
+    };
+    let store = Store::open(&project, OpenMode::Read).unwrap();
+    let file = store.blobs().path_of(&fid_types::Digest::from_bytes(digest.0));
+    drop(store);
+    fs::remove_file(file).unwrap();
+
+    let mut h = host(plain_host(), PortKind::Cli, roots("work", "export", &lab.base));
+    h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Read).unwrap();
+    let report = send(&mut tracker(h.into_transport()), "journal.replay_exact@1", obj(&[])).result.unwrap();
+    assert_eq!(text_at(&report, &["aggregate"]).unwrap(), "NOT_REPLAYABLE", "{report:?}");
+    let Obj(fields) = &report else { panic!() };
+    let Arr(items) = &fields["entries"] else { panic!() };
+    let outcomes: Vec<_> = items.iter().map(|i| text_at(i, &["outcome"]).unwrap()).collect();
+    assert_eq!(outcomes, ["NOT_REPLAYABLE", "IDENTICAL"], "{report:?}");
+    assert!(text_at(&items[0], &["reason"]).unwrap().contains(&digest.to_string()), "{report:?}");
+    fs::remove_dir_all(&lab.base).unwrap();
+}
+
+/// D-107, 6 and 8: an import by a person is replayed from the copy of its file, by handle too. An export by
+/// a person is named and never run. The report says that nobody checked who it was.
+#[test]
+fn an_export_of_a_person_is_never_run() {
+    let mut lab = Lab::new("replay-person-export");
+    lab.fixture("io/qif/json/cmd/ok.json", "data.json");
+    lab.step("import.qif_json@1", &[("source", s("root:src/data.json"))], Who::Human);
+    let document = imported(&lab, "qif.document");
+    lab.step("export.qif_json@1", &[("source", document), ("target", s("root:work/out.json"))], Who::Human);
+    let written = fs::read(lab.base.join("out.json")).unwrap();
+    let mut h = host(plain_host(), PortKind::Cli, roots("work", "export", &lab.base));
+    h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Read).unwrap();
+    let report = send(&mut tracker(h.into_transport()), "journal.replay_exact@1", obj(&[])).result.unwrap();
+    let Obj(fields) = &report else { panic!() };
+    let Arr(items) = &fields["entries"] else { panic!() };
+    let outcomes: Vec<_> = items.iter().map(|i| text_at(i, &["outcome"]).unwrap()).collect();
+    assert_eq!(outcomes, ["IDENTICAL", "NOT_REPLAYABLE"], "{report:?}");
+    assert!(text_at(&items[1], &["reason"]).unwrap().contains("an export that a person made"), "{report:?}");
+    assert_eq!(text_at(&report, &["recorded_by", "note"]).unwrap(), fid_journal::replay::NOT_CHECKED);
+    assert_eq!(fs::read(lab.base.join("out.json")).unwrap(), written);
+    fs::remove_dir_all(&lab.base).unwrap();
+}
+
+/// Appends the entry `like` to the project in `dir`, past the bus, with a flag and a reason that the
+/// command did not give. Hash and commitments fit.
+fn append_with_a_reason(dir: &Path, like: &VerifiedEntry) {
+    forge(dir, like, |draft| {
+        draft.reason = Some("reviewed and released by QA".into());
+        draft.agent_coedited = true;
+    });
+}
+
+/// Appends the entry `like` to the project in `dir`, past the bus, after `change`.
+fn forge(dir: &Path, like: &VerifiedEntry, change: impl FnOnce(&mut fid_journal::EntryDraft)) {
+    use fid_journal::append::AppendRequest;
+    use fid_journal::{CommandDraft, DraftBody, EntryDraft, PrincipalDraft};
+    let (header, payload) = (like.header(), like.payload());
+    let HeaderBody::Command(c) = &header.body else { panic!() };
+    let Arr(events) = payload.values[&Field::Events].clone() else { panic!() };
+    let (location, lock) = fid_store::ProjectLocation::open(dir, OpenMode::Write).unwrap();
+    let journal = Journal::open(location, lock.unwrap(), "record").unwrap();
+    let mut draft = EntryDraft {
+        stream: "record".into(),
+        branch: "main".into(),
+        logical_parent: journal.tail().unwrap().map(|t| t.hash),
+        time: header.time.clone(),
+        principal: PrincipalDraft {
+            kind: header.principal.kind,
+            identity: payload.values[&Field::Identity].clone(),
+            on_behalf_of: None,
+        },
+        ai_assistance: header.ai_assistance,
+        manifests: header.manifests,
+        reason: None,
+        human_assertion: None,
+        agent_coedited: false,
+        promoted: None,
+        body: DraftBody::Command(CommandDraft {
+            id: c.id.clone(),
+            major: c.major,
+            class: c.class,
+            determinism: c.determinism,
+            seed: c.seed,
+            args: payload.values[&Field::Args].clone(),
+            events,
+            inputs: vec![],
+            consumed_r1: vec![],
+            outputs: c.outputs.clone(),
+            algorithms: c.algorithms.clone(),
+            event_sources: vec![],
+            replay: Some(Box::new(record_of(like))),
+        }),
+    };
+    change(&mut draft);
+    let mut salts = payload.recorded_salts();
+    if draft.reason.is_some() {
+        salts.0.insert(Field::Reason, payload.salts[&Field::Args]);
+    }
+    let mut req = AppendRequest::new(draft);
+    req.salts = Some(salts);
+    journal.append(req).unwrap();
+}
+
+/// REPORT-009: a header that says more than the command gave is a difference, whatever its events hold.
+/// The events of imports and exports hold integers, which a handler gives in another form than a journal
+/// that was read.
+#[test]
+fn a_header_that_the_command_does_not_give_is_no_match() {
+    let mut lab = Lab::new("replay-header");
+    lab.fixture("io/qif/json/cmd/ok.json", "data.json");
+    lab.run("import.qif_json@1", &[("source", s("root:src/data.json"))]);
+    let document = imported(&lab, "qif.document");
+    lab.run("export.qif_json@1", &[("source", document), ("target", s("root:work/out.json"))]);
+    forged_headers_differ(lab);
+    let mut lab = Lab::new("replay-header-person");
+    lab.fixture("io/qif/json/cmd/ok.json", "data.json");
+    lab.step("import.qif_json@1", &[("source", s("root:src/data.json"))], Who::Human);
+    lab.points("cloud", &[[0.0, 0.0, 0.0], [0.001, 0.0, 0.0]]);
+    forged_headers_differ(lab);
+}
+
+fn forged_headers_differ(lab: Lab) {
+    let project = lab.base.join("p");
+    let commands = entries(&project).into_iter().filter(|e| matches!(e.header().body, HeaderBody::Command(_)));
+    for (step, like) in lab.steps.iter().zip(commands) {
+        let copy = step.before.join("p");
+        copy_dir(&project.join("blobs"), &copy.join("blobs"));
+        append_with_a_reason(&copy, &like);
+        let mut h = host(plain_host(), PortKind::Cli, roots("work", "export", &step.before));
+        h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Read).unwrap();
+        let report = send(&mut tracker(h.into_transport()), "journal.replay_exact@1", obj(&[])).result.unwrap();
+        assert_eq!(text_at(&report, &["aggregate"]).unwrap(), "DIVERGENT", "{}: {report:?}", step.command);
+        let Obj(fields) = &report else { panic!() };
+        let Arr(items) = &fields["entries"] else { panic!() };
+        let reason = text_at(items.last().unwrap(), &["reason"]).unwrap();
+        assert!(reason.contains("agent_coedited") && reason.contains("reason_commit"), "{reason}");
+    }
+    fs::remove_dir_all(&lab.base).unwrap();
+}
+
+/// D-107, 5: a path of the computer is for a person only, so an entry of a script with one is never a
+/// match. That is a rule of the program that no entry names, so it does not accuse the entry either.
+#[test]
+fn a_script_with_the_path_of_a_person_is_no_match() {
+    let mut lab = Lab::new("replay-raw-script");
+    lab.fixture("io/qif/json/cmd/ok.json", "data.json");
+    let path = lab.base.join("in/data.json").to_str().unwrap().to_string();
+    lab.step("import.qif_json@1", &[("source", s(&path))], Who::Human);
+    let project = lab.base.join("p");
+    let like = entries(&project).pop().unwrap();
+    for n in 0..3 {
+        let base = lab.base.join(format!("forged-{n}"));
+        copy_dir(&lab.steps[0].before.join("p"), &base.join("p"));
+        copy_dir(&project.join("blobs"), &base.join("p/blobs"));
+        forge(&base.join("p"), &like, |draft| {
+            draft.principal.kind = fid_types::PrincipalKind::Script;
+            draft.ai_assistance = fid_journal::AiAssistance::None;
+            let fid_journal::DraftBody::Command(c) = &mut draft.body else { panic!() };
+            match n {
+                // Another registry, or another matrix of rights.
+                1 => draft.manifests.registry = fid_canon::Digest([9; 32]),
+                2 => {
+                    c.replay.as_mut().unwrap().context.insert("policy".into(), "other".into());
+                }
+                _ => {}
+            }
+        });
+        let mut h = host(plain_host(), PortKind::Cli, roots("work", "export", &base));
+        h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Read).unwrap();
+        let report = send(&mut tracker(h.into_transport()), "journal.replay_exact@1", obj(&[])).result.unwrap();
+        assert_eq!(text_at(&report, &["aggregate"]).unwrap(), "NOT_REPLAYABLE", "{n}: {report:?}");
+        assert!(format!("{report:?}").contains("this program refuses the command"), "{report:?}");
+    }
+    fs::remove_dir_all(&lab.base).unwrap();
+}
+
+/// Every file below `dir` that holds `text`.
+fn holding(dir: &Path, text: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            out.extend(holding(&path, text));
+        } else if fs::read(&path).unwrap().windows(text.len()).any(|w| w == text.as_bytes()) {
+            out.push(path);
+        }
+    }
+    out
+}
+
+/// D-110: whatever a person imports or exports by a path, no byte of the project tells the folders of it,
+/// and what can be replayed is.
+#[test]
+fn no_file_of_a_project_holds_the_folders_of_a_person() {
+    let mut lab = Lab::new("whole-paths");
+    let private = lab.base.join("jane.doe/acme");
+    fs::create_dir_all(&private).unwrap();
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+    for (path, name) in [
+        ("io/res/csv/in/cmm_export.csv", "measurements.csv"),
+        ("io/res/csv/in/user_map.json", "map.json"),
+        ("io/qif/json/cmd/ok.json", "data.json"),
+    ] {
+        fs::copy(from.join(path), private.join(name)).unwrap();
+    }
+    let at = |name: &str| s(private.join(name).to_str().unwrap());
+    let results = [
+        ("source", at("measurements.csv")),
+        ("map", at("map.json")),
+        ("source_software", s("Caliper")),
+        ("source_version", s("1.5")),
+        ("create_missing", Bool(true)),
+    ];
+    lab.step("import.results_csv@1", &results, Who::Human);
+    lab.step("import.qif_json@1", &[("source", at("data.json"))], Who::Human);
+    lab.step("export.results_aqdef@1", &[("stages", s("active")), ("target", at("out.dfq"))], Who::Human);
+    assert!(private.join("out.dfq").is_file());
+    let project = lab.base.join("p");
+    for text in ["jane.doe", "acme/"] {
+        assert_eq!(holding(&project, text), Vec::<PathBuf>::new(), "{text}");
+    }
+    let args: Vec<CValue> =
+        entries(&project).iter().filter_map(|e| e.payload().values.get(&Field::Args).cloned()).collect();
+    assert_eq!(text_at(&args[0], &["source"]).unwrap(), "file:measurements.csv");
+    assert_eq!(text_at(&args[2], &["target"]).unwrap(), "file:out.dfq");
+
+    // The imports come out again; the export of a person is not run.
+    let mut h = host(plain_host(), PortKind::Cli, roots("work", "export", &lab.base));
+    h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Read).unwrap();
+    let report = send(&mut tracker(h.into_transport()), "journal.replay_exact@1", obj(&[])).result.unwrap();
+    let Obj(fields) = &report else { panic!() };
+    let Arr(items) = &fields["entries"] else { panic!() };
+    let outcomes: Vec<String> = items.iter().map(|i| text_at(i, &["outcome"]).unwrap()).collect();
+    assert_eq!(outcomes, ["IDENTICAL", "IDENTICAL", "NOT_REPLAYABLE"], "{report:?}");
+
+    // What the project has kept names no file, for nobody.
+    for who in [Who::Script, Who::Human] {
+        let source = [("source", s("file:data.json"))];
+        let refused = send(&mut open_as(&lab.base, who), "import.qif_json@1", obj(&source));
+        assert_eq!(refused.outcome, Outcome::Failed, "{refused:?}");
+    }
+    fs::remove_dir_all(&lab.base).unwrap();
+}

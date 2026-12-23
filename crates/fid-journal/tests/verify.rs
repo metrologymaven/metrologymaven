@@ -19,8 +19,8 @@ use fid_journal::verify::{
 };
 use fid_journal::{
     build, command_defs, parse_digest, verify_store, AiAssistance, AppendRequest, Clock, CommandDraft, DraftBody,
-    EntryDraft, EntryTime, Field, Journal, Manifests, OsSalts, PrincipalDraft, PrincipalKind, RecordedSalts, Salt,
-    GENESIS_PREV,
+    EntryDraft, EntryTime, Field, Journal, Manifests, OsSalts, PrincipalDraft, PrincipalKind, RecordedSalts,
+    ReplayRecord, Salt, GENESIS_PREV,
 };
 use fid_store::cas::PutOpts;
 use fid_store::schema::open_write;
@@ -636,7 +636,8 @@ fn every_refusal_and_failure_maps_into_bus_catalogue_v3() {
 
 #[test]
 fn literal_sql_bounds_match_the_constants() {
-    // store.rs writes these as literals into its SQL.
+    // store.rs writes the first and the last as literals into its SQL. Checkpoints have no bound there
+    // (D-077); the one on `verify_rows` is for rows that are held in memory.
     assert_eq!(MAX_ENTRY_REFS + 1, 4098);
     assert_eq!(MAX_CHECKPOINTS + 1, 65_537);
     assert_eq!(MAX_CHECKPOINT_BYTES + 1, 4097);
@@ -706,6 +707,7 @@ fn draft(seq: u64, command: &str) -> EntryDraft {
         reason: None,
         human_assertion: None,
         agent_coedited: false,
+        promoted: None,
         body: DraftBody::Command(CommandDraft {
             id: command.into(),
             major: 1,
@@ -719,6 +721,7 @@ fn draft(seq: u64, command: &str) -> EntryDraft {
             outputs: Vec::new(),
             algorithms: Vec::new(),
             event_sources: Vec::new(),
+            replay: None,
         }),
     }
 }
@@ -1027,7 +1030,7 @@ fn request(e: &Obj) -> AppendRequest {
             .collect(),
     );
     let blobs = arr(e, "blobs").iter().map(|b| digest(st(obj(b), "digest"))).collect();
-    AppendRequest { draft, blobs, expected_prev: None, salts: Some(salts) }
+    AppendRequest { draft, blobs, expected_prev: None, salts: Some(salts), opening: None }
 }
 
 /// A journal written by `Journal::append` and checkpointed by `Journal::checkpoint` verifies,
@@ -1082,4 +1085,128 @@ fn draft_helper_builds_valid_entries() {
     // Guards the paging test's draft: it must hash and validate.
     let e = build(&draft(1, "project.set_tags"), 1, GENESIS_PREV, &mut OsSalts).unwrap();
     assert!(e.header.verify_hash().is_ok());
+}
+
+// ------------------------------------------------------------------ the sources of an entry (D-076)
+
+/// AC-6: the rows of an entry's sources are outside its hash, so they are compared with its record.
+#[test]
+fn ac6_the_source_rows_are_those_of_the_record() {
+    let files = [b"one".to_vec(), b"two".to_vec(), b"three".to_vec()];
+    let digests = files.clone().map(|f| digest_bytes(&f));
+    let mut d = draft(1, "import.demo");
+    let DraftBody::Command(c) = &mut d.body else { panic!() };
+    let observed = |digest: Digest| fid_journal::ObservedInput::Blob { kind: "external_file".into(), digest };
+    let observations = digests[..2].iter().copied().map(observed).collect();
+    c.replay = Some(Box::new(ReplayRecord { observations, ..Default::default() }));
+    let e = build(&d, 1, GENESIS_PREV, &mut OsSalts).unwrap();
+    let payload = to_canonical_bytes(&e.payload.to_value()).unwrap();
+    let header = to_canonical_bytes(&e.header.to_value()).unwrap();
+    let mut store: BTreeMap<_, _> = files.iter().map(|f| (digest_bytes(f).0, f.clone())).collect();
+    store.insert(digest_bytes(&payload).0, payload.clone());
+    let row = |refs: &[(&str, Digest)]| {
+        let mut all = vec![("payload".to_string(), digest_bytes(&payload).to_string())];
+        all.extend(refs.iter().map(|(role, d)| ((*role).to_string(), d.to_string())));
+        StoredEntry {
+            seq: 1,
+            hash: e.header.hash.to_string(),
+            stream: STREAM.into(),
+            branch: "main".into(),
+            kind: "command".into(),
+            prev_hash: Some(GENESIS_PREV.to_string()),
+            header_len: header.len() as u64,
+            header: header.clone(),
+            refs: all,
+        }
+    };
+    let verify = |refs: &[(&str, Digest)], without: &[Digest]| {
+        let mut store = store.clone();
+        without.iter().for_each(|d| drop(store.remove(&d.0)));
+        let m = Model { rows: vec![row(refs)], checkpoints: Vec::new(), heads: Vec::new(), store };
+        let r = verify_model(&m, &VerifyOptions::default()).unwrap();
+        (r.failure.map(|f| (f.kind, f.reason, f.seq)), r.checked.blobs, r.checked.after_checkpoint)
+    };
+    let failed = |reason| Some((FailureKind::Blob, reason, Some(1)));
+    let [one, two, three] = digests;
+    let both = [("source", one), ("source", two)];
+    assert_eq!(verify(&both, &[]), (None, 2, Some(1)));
+    // One that the state is read from as well.
+    assert_eq!(verify(&[both[0], both[1], ("ref", one), ("ref", three)], &[]).0, None);
+    assert_eq!(verify(&both, &[two]).0, failed("missing"), "a removed source is missing");
+    assert_eq!(verify(&both[..1], &[two]).0, failed("source_ref"), "removed with its row");
+    assert_eq!(verify(&[both[0], ("ref", two)], &[]).0, failed("source_ref"), "another role");
+    assert_eq!(verify(&[both[0], both[1], ("source", three)], &[]).0, failed("source_ref"), "not in the record");
+    // Without the payload nobody knows the record.
+    assert_eq!(verify(&both[..1], &[digest_bytes(&payload), two]).0, None);
+}
+
+/// REQ-009 in a partial verification, whose checkpoint is before its start, and after a failure.
+#[test]
+fn the_last_checkpoint_is_reported_wherever_it_is() {
+    let base = good();
+    let last =
+        base.checkpoints.iter().map(|c| fid_journal::Checkpoint::from_bytes(&c.body).unwrap().seq).max().unwrap();
+    let ends = |m: &Model, from: u64| {
+        let trusted = TrustedHead { seq: from - 1, head: digest(&base.rows[from as usize - 2].hash), exact: false };
+        let opts = VerifyOptions { from_seq: Some(from), trusted: Some(trusted), ..VerifyOptions::default() };
+        let r = verify_model(m, &opts).unwrap();
+        (r.ok(), r.checked.last_checkpoint, r.checked.after_checkpoint)
+    };
+    let mut m = base.clone();
+    assert_eq!(ends(&m, last - 1), (true, Some(last), Some(500 - last)));
+    m.checkpoints.truncate(1);
+    let first = fid_journal::Checkpoint::from_bytes(&m.checkpoints[0].body).unwrap().seq;
+    assert_eq!(ends(&m, first + 11), (true, Some(first), Some(490 - first)), "only what was verified counts");
+    m.checkpoints.clear();
+    assert_eq!(ends(&m, 401), (true, None, Some(100)));
+    flip(&mut m.rows[449].header, 9);
+    assert_eq!(ends(&m, 401), (false, None, None));
+}
+
+// ------------------------------------------------------------------ checkpoints without a bound (D-077)
+
+/// AC-7: more checkpoints than any number the verifier once refused, stored out of order, are all
+/// checked, and the last one that differs is found.
+#[test]
+fn ac7_any_number_of_checkpoints_is_checked() {
+    let mut m = good();
+    let one = m.checkpoints[0].clone();
+    let n = MAX_CHECKPOINTS as i64 + 1;
+    let last = m.checkpoints.iter().map(|c| c.id).max().unwrap();
+    let before = m.checkpoints.len();
+    m.checkpoints.extend((1..=n - before as i64).map(|i| CheckpointRow { id: last + i, ..one.clone() }));
+    assert_eq!(m.checkpoints.len(), 65_537);
+    let (_t, root) = project_of("many-checkpoints", &m, &m);
+    let verify = || {
+        let store = Store::open(&root, OpenMode::Read).unwrap();
+        verify_store(&store, STREAM, &VerifyOptions::default()).unwrap()
+    };
+    let report = verify();
+    assert!(report.ok(), "{:?}", report.failure);
+    assert_eq!(report.checked.checkpoints, 65_537);
+    let last = m.checkpoints.iter().map(|c| fid_journal::Checkpoint::from_bytes(&c.body).unwrap().seq).max().unwrap();
+    assert_eq!((report.checked.last_checkpoint, report.checked.after_checkpoint), (Some(last), Some(500 - last)));
+
+    let mut forged = fid_journal::Checkpoint::from_bytes(&one.body).unwrap();
+    forged.head = digest(&m.rows[0].hash);
+    let (loc, lock) = ProjectLocation::open(&root, OpenMode::Write).unwrap();
+    let db = open_write(&loc, &lock.unwrap()).unwrap();
+    let id = m.checkpoints.iter().map(|c| c.id).max().unwrap() + 1;
+    db.connection()
+        .execute(
+            "INSERT INTO checkpoints (id, stream, entry_hash, body) VALUES (?1, ?2, ?3, ?4)",
+            [
+                Value::Integer(id),
+                Value::Text(STREAM.into()),
+                Value::Text(forged.head.to_string()),
+                Value::Blob(forged.canonical_bytes().unwrap()),
+            ],
+        )
+        .unwrap();
+    drop(db);
+    let f = verify().failure.unwrap();
+    assert_eq!(
+        (f.kind, f.reason, f.checkpoint, f.seq),
+        (FailureKind::Checkpoint, "forked_head", Some(id), Some(forged.seq))
+    );
 }

@@ -13,52 +13,52 @@ use fid_types::CommandId;
 
 /// Reconstructs the [`CommitRecord`] and decoded [`Event`] list for one verified journal entry.
 fn record_from_verified<'a>(entry: &'a VerifiedEntry) -> Result<(CommitRecord<'a>, Vec<Event>), BusError> {
-    match &entry.header.body {
+    match &entry.header().body {
         HeaderBody::Command(cmd) => {
-            let Some(CValue::Arr(raw_events)) = entry.payload.values.get(&Field::Events) else {
-                return Err(invariant(&format!("verified command entry {} lacks events array", entry.header.seq)));
+            let Some(CValue::Arr(raw_events)) = entry.payload().values.get(&Field::Events) else {
+                return Err(invariant(&format!("verified command entry {} lacks events array", entry.header().seq)));
             };
             let events = raw_events
                 .iter()
                 .map(|v| {
                     Event::from_value(v.clone())
-                        .map_err(|e| invariant(&format!("verified entry {} event envelope: {e}", entry.header.seq)))
+                        .map_err(|e| invariant(&format!("verified entry {} event envelope: {e}", entry.header().seq)))
                 })
                 .collect::<Result<Vec<_>, BusError>>()?;
-            let Some(args) = entry.payload.values.get(&Field::Args) else {
-                return Err(invariant(&format!("verified command entry {} lacks args opening", entry.header.seq)));
+            let Some(args) = entry.payload().values.get(&Field::Args) else {
+                return Err(invariant(&format!("verified command entry {} lacks args opening", entry.header().seq)));
             };
-            let Some(CValue::Str(ident_str)) = entry.payload.values.get(&Field::Identity) else {
+            let Some(CValue::Str(ident_str)) = entry.payload().values.get(&Field::Identity) else {
                 return Err(invariant(&format!(
                     "verified command entry {} principal identity is not a string",
-                    entry.header.seq
+                    entry.header().seq
                 )));
             };
             let pid = PrincipalId::new(ident_str).map_err(|_| {
-                invariant(&format!("verified command entry {} identity is malformed", entry.header.seq))
+                invariant(&format!("verified command entry {} identity is malformed", entry.header().seq))
             })?;
             let command = CommandId::parse(&format!("{}@{}", cmd.id, cmd.major)).map_err(|_| {
-                invariant(&format!("verified command entry {} command id is malformed", entry.header.seq))
+                invariant(&format!("verified command entry {} command id is malformed", entry.header().seq))
             })?;
             let pc = params_commitment(args).map_err(|_| {
-                invariant(&format!("verified command entry {} arguments have no canonical form", entry.header.seq))
+                invariant(&format!("verified command entry {} arguments have no canonical form", entry.header().seq))
             })?;
-            let origin = EntryOrigin::new(PrincipalRef { kind: entry.header.principal.kind, id: pid }, command, pc);
+            let origin = EntryOrigin::new(PrincipalRef { kind: entry.header().principal.kind, id: pid }, command, pc);
             let journal = JournalOrigin {
-                kind: entry.header.principal.kind,
+                kind: entry.header().principal.kind,
                 command: cmd.id.clone(),
                 major: cmd.major,
                 class: cmd.class,
-                branch: entry.header.branch.clone(),
+                branch: entry.header().branch.clone(),
                 source: EventSource::Handler,
-                human_assertion: entry.header.human_assertion.clone(),
+                human_assertion: entry.header().human_assertion.clone(),
             };
             let record = CommitRecord {
                 origin: Some(origin),
                 journal: Some(journal),
-                decided_at: entry.decided_at,
-                header: &entry.header,
-                payload: &entry.payload,
+                decided_at: entry.decided_at(),
+                header: entry.header(),
+                payload: entry.payload(),
                 args: Some(args),
             };
             Ok((record, events))
@@ -67,13 +67,13 @@ fn record_from_verified<'a>(entry: &'a VerifiedEntry) -> Result<(CommitRecord<'a
             let record = CommitRecord {
                 origin: None,
                 journal: None,
-                decided_at: entry.decided_at,
-                header: &entry.header,
-                payload: &entry.payload,
+                decided_at: entry.decided_at(),
+                header: entry.header(),
+                payload: entry.payload(),
                 args: None,
             };
-            let events = match &entry.header.body {
-                HeaderBody::HeadMove(moved) => vec![super::head_move::event_of(&entry.header.branch, moved)?],
+            let events = match &entry.header().body {
+                HeaderBody::HeadMove(moved) => vec![super::head_move::event_of(&entry.header().branch, moved)?],
                 _ => Vec::new(),
             };
             Ok((record, events))
@@ -115,7 +115,7 @@ impl Bus {
         let mut count: u64 = 0;
         let mut last_hash = GENESIS_PREV;
         self.handle.journal.for_each_verified_entry(&mut |entry| {
-            let hash = entry.header.hash;
+            let hash = entry.header().hash;
             let (record, events) = record_from_verified(&entry)?;
             staged.precommit_entry(&record, &events)?;
             last_hash = hash;

@@ -37,8 +37,8 @@
 //!   assertion if a protected promotion names one (no check wired
 //!   `precondition/capability_missing`, not confirmed over the pre-image
 //!   `policy/no_assertion`); then fast-forward or rebase.
-//! - **Fast-forward** when the target is in the state of the diff's ancestor, by itself or because
-//!   what it had more was undone and the source has none of that: mode `fast_forward`, no entries, the [`Rebaser`] is not called. **Otherwise** the Rebaser (none wired:
+//! - **Fast-forward** when the diff's ancestor is the target head: mode `fast_forward`, no
+//!   entries, the [`Rebaser`] is not called. **Otherwise** the Rebaser (none wired:
 //!   `precondition/capability_missing`): no steps `precondition/false`, more than
 //!   [`MAX_STEPS`] `validation/input_limit`, the first step not `IDENTICAL` or `EQUIVALENT`
 //!   `precondition/divergent_step` naming it (1-based); else mode `rebased` with every step.
@@ -638,7 +638,7 @@ pub fn plan(
     if p.diff.is_some_and(|approved| approved != diff) {
         return Err(PromoteError::DigestMismatch);
     }
-    if p.target_head == Some(p.source_head) || d.ancestor == Some(p.source_head) {
+    if p.target_head == Some(p.source_head) || d.source_at_ancestor {
         return Err(PromoteError::NotPromotable(format!("{} has nothing {} lacks", source.name, target.name)));
     }
     let binding = Binding {
@@ -664,7 +664,8 @@ pub fn plan(
         }
     }
     let protected = op == PromoteOp::Protected;
-    if d.fast_forward {
+    // After an undo the head is an entry that stands for an earlier state, and that is what counts.
+    if d.target_at_ancestor {
         return Ok(PromoEvent::Promoted(Promotion {
             protected,
             binding,

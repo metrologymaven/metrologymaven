@@ -17,7 +17,9 @@
 //!   has no `digest` column on `heads`, so the "stored digest" of the spec is this
 //!   comparison of the cached entry hash with the journal's, which is at least as strong.
 //!   `fid-store` offers no delete, so a stale row for a branch that has no entry cannot be
-//!   removed; it is never answered (the journal says there is no head).
+//!   removed; it is never answered (the journal says there is no head). An append writes the row of its
+//!   branch in its own transaction, so a rebuild happens only for a cache that was lost or damaged, or
+//!   that an earlier program left behind.
 //! - **Rebuild.** One read of `entries` (the last entry of every branch, through the
 //!   `entries_by_branch` index), then one transaction upserting every row that differs, both
 //!   under the journal's store lock so no append interleaves. At most [`MAX_BRANCHES`]
@@ -172,6 +174,27 @@ impl Core<'_> {
         Ok(rows)
     }
 
+    /// [`Journal::sealed`].
+    pub(crate) fn sealed(&self, reason: Reason) -> Result<Option<Checkpoint>, JournalError> {
+        self.check_poison()?;
+        let Some(tail) = read_tail(self.store, self.stream)? else { return Ok(None) };
+        let sql = "SELECT body FROM checkpoints WHERE stream = ?1 AND entry_hash = ?2 ORDER BY id DESC LIMIT 1000";
+        let bodies: Vec<Vec<u8>> = self
+            .store
+            .read(|conn| {
+                let mut st = conn.prepare(sql)?;
+                let rows = st.query_map([self.stream, &tail.hash.to_string()], |r| r.get(0))?;
+                rows.collect()
+            })
+            .map_err(|e| failed("read checkpoints", e))?;
+        let seals = |c: &Checkpoint| {
+            (c.stream == self.stream && c.head == tail.hash && c.seq == tail.seq && c.count == tail.seq)
+                && c.reason == reason
+                && c.ledger.is_none()
+        };
+        Ok(bodies.iter().filter_map(|b| Checkpoint::from_bytes(b).ok()).find(seals))
+    }
+
     /// Rebuilds the head cache from the entries: one row per branch, in one transaction.
     pub(crate) fn rebuild_heads(&self) -> Result<HeadsRebuilt, JournalError> {
         self.check_poison()?;
@@ -315,6 +338,13 @@ impl Journal {
             return Err(bad("row columns differ from the body".into()));
         }
         Ok(Some(StoredCheckpoint { id, digest: fid_canon::digest_bytes(&body), checkpoint }))
+    }
+
+    /// The checkpoint for `reason` that seals the newest entry, if there is one: it names the entry, its
+    /// sequence and the count, and no Access Ledger, whose head can be another one by now. A row that cannot
+    /// be read is none; the verification names it.
+    pub fn sealed(&self, reason: Reason) -> Result<Option<Checkpoint>, JournalError> {
+        self.core().sealed(reason)
     }
 
     /// Checks `cp` against this journal's stored chain ([`super::verify`]), streaming the

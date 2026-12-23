@@ -418,3 +418,95 @@ fn a_rejection_is_undone() {
     moves(&mut t, "journal.redo@1");
     assert_eq!(state_of(&mut t, BRANCH), "rejected");
 }
+
+/// AC-5, REQ-008 (D-072): a script promotes as a person does, and the entry says that it was a script. One
+/// undo takes the whole promotion back.
+#[test]
+fn ac5_a_script_promotes_and_is_named() {
+    let base = temp_dir("promote-script");
+    let (shared, own) = proposal(&base);
+    let dir = base.join("p");
+    let mut t = script(&base, OpenMode::Write);
+    let params = binding(&mut t, BRANCH);
+    // Claims in the parameters change nothing: they are no parameters.
+    let claimed = send(&mut t, PROMOTE, with(&params, "principal", s("human:root")));
+    assert_eq!(claimed.outcome, Outcome::Failed, "{claimed:?}");
+    committed(send(&mut t, PROMOTE, params));
+    let headers = journal_headers(&dir);
+    let entry = headers.last().unwrap();
+    assert_eq!(text_at(entry, &["principal", "kind"]).as_deref(), Some("script"));
+    assert!(!format!("{entry:?}").contains("human"), "{entry:?}");
+    assert_eq!(rename(&mut t, &own), Outcome::Committed);
+    // The new name, and then the promotion.
+    committed(send(&mut t, "journal.undo@1", obj(&[])));
+    committed(send(&mut t, "journal.undo@1", obj(&[])));
+    assert_eq!(rename(&mut t, &own), Outcome::Failed, "the group of the agent is gone from main");
+    committed(send(&mut t, "journal.redo@1", obj(&[])));
+    assert_eq!(rename(&mut t, &own), Outcome::Committed, "and back with one redo");
+    committed(send(&mut t, "journal.undo@1", obj(&[("steps", CValue::Num(2.0))])));
+    assert_eq!(rename(&mut t, &own), Outcome::Failed);
+    assert_eq!(rename(&mut t, &shared), Outcome::Committed);
+    drop(t);
+    let mut t = script(&base, OpenMode::Read);
+    let report = send(&mut t, "journal.replay_exact@1", obj(&[])).result.unwrap();
+    assert_eq!(text_at(&report, &["counts", "divergent"]).as_deref(), Some("0"), "{report:?}");
+    let CValue::Obj(o) = &report else { panic!() };
+    let CValue::Arr(entries) = &o["entries"] else { panic!() };
+    let moves: Vec<_> = entries.iter().filter(|e| text_at(e, &["command"]).unwrap().ends_with("do@1")).collect();
+    assert_eq!(moves.len(), 4, "{report:?}");
+    assert!(moves.iter().all(|e| text_at(e, &["outcome"]).as_deref() == Some("IDENTICAL")), "{moves:?}");
+}
+
+/// JRN.UNDO.MOVE REQ-012: a redo on main does not step onto the branch of an agent, which nobody promoted.
+#[test]
+fn a_redo_is_no_promotion() {
+    let base = temp_dir("promote-redo");
+    let (shared, own) = proposal(&base);
+    let first = journal_headers(&base.join("p"));
+    let first = first.iter().find(|h| text_at(h, &["branch"]).as_deref() == Some(BRANCH)).unwrap();
+    let state = s(&text_at(first, &["hash"]).unwrap());
+    let mut t = script(&base, OpenMode::Write);
+    assert_eq!(reason(&send(&mut t, "journal.redo@1", obj(&[]))), "nothing_to_redo");
+    assert_eq!(reason(&send(&mut t, "journal.redo@1", obj(&[("child", state)]))), "nothing_to_redo");
+    assert_eq!(rename(&mut t, &own), Outcome::Failed);
+    // What was undone on main itself comes back, also beside that branch.
+    assert_eq!(rename(&mut t, &shared), Outcome::Committed);
+    committed(send(&mut t, "journal.undo@1", obj(&[])));
+    committed(send(&mut t, "journal.redo@1", obj(&[])));
+    assert_eq!(rename(&mut t, &own), Outcome::Failed);
+}
+
+/// AC-7: what was done on main and undone again keeps nobody from a fast-forward, also where the agent began
+/// with an undo of its own; and what was promoted and undone can be promoted again.
+#[test]
+fn ac7_undone_work_on_main_needs_no_rebase() {
+    let base = temp_dir("promote-undone");
+    new_project(&base);
+    let mut t = script(&base, OpenMode::Write);
+    group(&mut t, "shared");
+    group(&mut t, "undone");
+    committed(send(&mut t, "journal.undo@1", obj(&[])));
+    drop(t);
+    let mut a = agent(&base);
+    group(&mut a, "not this");
+    committed(send(&mut a, "journal.undo@1", obj(&[])));
+    let own = group(&mut a, "own");
+    drop(a);
+    let mut t = script(&base, OpenMode::Write);
+    group(&mut t, "undone as well");
+    committed(send(&mut t, "journal.undo@1", obj(&[])));
+    for _ in 0..2 {
+        let params = binding(&mut t, BRANCH);
+        let result = committed(send(&mut t, PROMOTE, params));
+        assert_eq!(text_at(&result, &["promotion", "mode"]).as_deref(), Some("fast_forward"));
+        assert_eq!(rename(&mut t, &own), Outcome::Committed);
+        let none = binding(&mut t, BRANCH);
+        assert_eq!(send(&mut t, PROMOTE, none).outcome, Outcome::Failed, "there is nothing left to promote");
+        committed(send(&mut t, "journal.undo@1", obj(&[("steps", CValue::Num(2.0))])));
+        assert_eq!(rename(&mut t, &own), Outcome::Failed);
+    }
+    // Work on main that stays needs one.
+    group(&mut t, "stays");
+    let params = binding(&mut t, BRANCH);
+    assert_eq!(reason(&send(&mut t, PROMOTE, params)), "capability_missing");
+}

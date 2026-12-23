@@ -125,7 +125,7 @@ fn in_open_project(a: &Adapter, args: &V) -> Result<V, BusError> {
 }
 pub(super) fn dispatch(a: &Adapter, view: &dyn StateView, args: &V, _: &HandlerCtx, _: bool) -> Reply {
     let mut book = book(a.project, view)?;
-    let mut ids = Recording::new(SystemSource);
+    let mut ids = Recording::new(crate::observe::ids());
     let cmd = a.command.as_str();
     let named = (cmd == doc::CREATE_REPORT).then(|| in_open_project(a, args)).transpose()?;
     let args = named.as_ref().unwrap_or(args);
@@ -170,15 +170,15 @@ pub(super) fn form(a: &Adapter, view: &dyn StateView, args: &V, _: &HandlerCtx, 
             .map_err(|e| bad(e.code()))?;
         verify(old, &value, &ids)?;
     }
-    let mut ids = Recording::new(SystemSource);
+    let mut ids = Recording::new(crate::observe::ids());
     // Result positions count verified journal entries. Report events alone
     // skip intervening measurements and project operations.
     let wanted = view.head();
     let mut position = (wanted == fid_journal::GENESIS_PREV).then_some(0);
     if position.is_none() {
         a.entries.visit(&mut |entry| {
-            if entry.header.hash == wanted {
-                position = Some(entry.header.seq)
+            if entry.header().hash == wanted {
+                position = Some(entry.header().seq)
             }
             Ok(())
         })?;
@@ -204,6 +204,7 @@ mod tests {
     use super::*;
     use fid_bus::handler::{EntityId, EntityRef, SettingKey};
     use fid_canon::Digest;
+    use fid_project::SystemSource;
 
     const NAMESPACE: Uuid = Uuid::from_u128(0x0190_0000_0000_4000_8000_0000_0000_0001);
     const PROJECT: Uuid = Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0002);

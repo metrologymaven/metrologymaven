@@ -778,7 +778,7 @@ impl BusPort for ScriptedStatbarPort {
     fn confirm_human(&mut self) -> Result<(), ApiError> {
         Ok(())
     }
-    fn call(&mut self, call: &BusCall) -> ApiReply {
+    fn call_cancellable(&mut self, call: &BusCall, _: std::sync::Arc<dyn fid_bus_api::CancelFlag>) -> ApiReply {
         let mode = self.reply_mode.lock().unwrap().clone();
         match call.command.as_str() {
             VIEW_GET_RENDER_INFO_CMD => {

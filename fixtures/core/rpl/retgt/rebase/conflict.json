@@ -1,0 +1,96 @@
+{
+ "name": "conflict",
+ "common": [
+  {
+   "command": "demo.add@1",
+   "args": {
+    "id": "a",
+    "value": 506
+   }
+  },
+  {
+   "command": "demo.add@1",
+   "args": {
+    "id": "b",
+    "value": 940
+   }
+  },
+  {
+   "command": "demo.add@1",
+   "args": {
+    "id": "c",
+    "value": 195
+   }
+  },
+  {
+   "command": "demo.add@1",
+   "args": {
+    "id": "d",
+    "value": 94
+   }
+  }
+ ],
+ "main": [
+  {
+   "command": "demo.set@1",
+   "args": {
+    "id": "d",
+    "value": 659
+   }
+  },
+  {
+   "command": "demo.drop@1",
+   "args": {
+    "id": "c"
+   }
+  }
+ ],
+ "agent": [
+  {
+   "command": "demo.set@1",
+   "args": {
+    "id": "a",
+    "value": 394
+   }
+  },
+  {
+   "command": "demo.add@1",
+   "args": {
+    "id": "p",
+    "value": 98
+   }
+  },
+  {
+   "command": "demo.set@1",
+   "args": {
+    "id": "c",
+    "value": 866
+   }
+  },
+  {
+   "command": "demo.set@1",
+   "args": {
+    "id": "b",
+    "value": 679
+   }
+  }
+ ],
+ "expected": {
+  "steps": [
+   {
+    "before": 394,
+    "after": 394,
+    "outcome": "IDENTICAL"
+   },
+   {
+    "before": 98,
+    "after": 98,
+    "outcome": "IDENTICAL"
+   }
+  ],
+  "conflict": {
+   "step": 3,
+   "code": "precondition"
+  }
+ }
+}

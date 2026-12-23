@@ -163,7 +163,8 @@ impl DiffError {
     pub fn bus_code(&self) -> (&'static str, &'static str) {
         match self {
             DiffError::UnknownBranch(_) => ("not_found", "unknown_branch"),
-            DiffError::Corrupt(_) | DiffError::Tampered(_) => ("internal", "invariant_violated"),
+            DiffError::Corrupt(f) => f.bus_code(),
+            DiffError::Tampered(_) => ("internal", "invariant_violated"),
             DiffError::InputLimit(_) => ("validation", "input_limit"),
             DiffError::Cancelled => ("cancelled", "requested"),
             DiffError::Read(e) => e.bus_code(),
@@ -287,14 +288,17 @@ impl BranchSide {
 pub struct BranchDiff {
     /// The nearest common ancestor, `None` when the heads share none.
     pub ancestor: Option<Digest>,
-    /// Whether the target can take the source as it is: it is at the ancestor, or an undo brought it back there and the
-    /// source has nothing that was undone on the target. The wire result does not say it.
-    pub fast_forward: bool,
     pub source: BranchSide,
     pub target: BranchSide,
     pub added: Vec<EntityDelta>,
     pub removed: Vec<EntityDelta>,
     pub changed: Vec<EntityDelta>,
+    /// Whether the target is at the ancestor: after it there are only undos and redos on the target, which led
+    /// back to it, and the source has nothing that was undone there. Then the source can be taken over as it is.
+    /// Not part of the result document.
+    pub target_at_ancestor: bool,
+    /// The same of the source, which then has nothing that the ancestor lacks. Not part of the document.
+    pub source_at_ancestor: bool,
 }
 
 impl BranchDiff {
@@ -477,6 +481,26 @@ impl Walk {
         Ok(out)
     }
 
+    /// The command that left the state that `head` is, below the undos and redos that led back to it. `None`
+    /// for the empty state.
+    fn stands_for(&self, head: Option<usize>, budget: &mut Budget) -> Result<Option<usize>, DiffError> {
+        let mut at = head;
+        while let Some(i) = at {
+            budget.charge(PATH_COST, 0)?;
+            let node = self.node(i)?;
+            if node.command.is_some() {
+                break;
+            }
+            // A session header has the state before it, and a head move the one that it goes to.
+            let next = if node.state == Some(i) { node.parent } else { node.state };
+            if next.is_some_and(|p| p >= i) {
+                return Err(tampered("a logical parent is not below its child"));
+            }
+            at = next;
+        }
+        Ok(at)
+    }
+
     /// Folds the path slice `nodes` (head first, so strictly decreasing; folded from its end,
     /// in sequence order, without a copy) into entity -> last value, and with `refs` the
     /// commands that output each entity.
@@ -562,7 +586,9 @@ where
                 let i = w.lookup(&Digest::from_bytes(d.0)).ok_or_else(|| {
                     tampered(format!("entry {p}: logical_parent {d} names no entry verified before it"))
                 })?;
-                Some(i)
+                // The next command names the newest entry of its branch. One that says who works on the
+                // project stands for the state before it (as `CORE.JRN.UNDO.MOVE` has it).
+                w.node(i)?.state
             }
             _ => return Err(tampered("verified logical_parent is not a digest or null")),
         };
@@ -593,7 +619,8 @@ where
             }
             Some(i)
         } else {
-            w.last_state.get(branch).copied()
+            // Before the first command of the branch it is the state that it names itself, if any.
+            w.last_state.get(branch).copied().or(parent)
         };
         let hash = Digest::from_bytes(hash.0);
         if command.is_some() && branch == target {
@@ -714,14 +741,12 @@ where
     }
     let hash_of =
         |i: Option<usize>| -> Result<Option<Digest>, DiffError> { i.map(|i| w.node(i).map(|n| n.hash)).transpose() };
-    // What stands on the target's own branch and not on its path was undone there; a promotion does not bring it back.
-    let mut fast_forward = tside.is_empty() || !spath.iter().any(|i| w.on_target.contains(i));
-    for i in tside {
-        fast_forward &= w.node(*i)?.command.is_none();
-    }
+    let at = w.stands_for(ancestor, &mut budget)?;
     Ok(BranchDiff {
+        // A command of the target that is on the source's side only was undone on the target.
+        target_at_ancestor: w.stands_for(th, &mut budget)? == at && !spath.iter().any(|i| w.on_target.contains(i)),
+        source_at_ancestor: w.stands_for(sh, &mut budget)? == at,
         ancestor: hash_of(ancestor)?,
-        fast_forward,
         source: BranchSide { branch: src.name.as_str().to_string(), head: hash_of(sh)?, owner: src.owner() },
         target: BranchSide { branch: tgt.name.as_str().to_string(), head: hash_of(th)?, owner: tgt.owner() },
         added,

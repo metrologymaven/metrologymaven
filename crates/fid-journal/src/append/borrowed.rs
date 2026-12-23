@@ -168,13 +168,13 @@ impl<'s> JournalRef<'s> {
     /// its hash once the COMMIT returned. `head_moved` if `expected_prev` is set and is not
     /// the tail hash.
     pub fn append(&self, req: AppendRequest) -> Result<EntryHash, JournalError> {
-        self.append_inner(PendingBody::Record { req, idem: None })
+        self.append_inner(PendingBody::record(req, None))
     }
 
     /// Appends one entry and inserts its idempotency row in the same SQLite transaction
     /// ([`Journal::append_idempotent`]).
     pub fn append_idempotent(&self, req: AppendRequest, idem: IdempotencyWrite) -> Result<EntryHash, JournalError> {
-        self.append_inner(PendingBody::Record { req, idem: Some(idem) })
+        self.append_inner(PendingBody::record(req, Some(idem)))
     }
 
     /// Appends one Access Ledger entry in its own transaction ([`Journal::append_ledger`]).
@@ -264,6 +264,11 @@ impl<'s> JournalRef<'s> {
     /// The head of every branch, as [`Journal::heads`].
     pub fn heads(&self) -> Result<Vec<BranchHead>, JournalError> {
         self.core().heads()
+    }
+
+    /// The checkpoint for `reason` that seals the newest entry ([`Journal::sealed`]).
+    pub fn sealed(&self, reason: crate::checkpoint::Reason) -> Result<Option<crate::Checkpoint>, JournalError> {
+        self.core().sealed(reason)
     }
 
     /// `journal.verify_chain@1` over this stream of the lent store ([`Journal::verify_chain`]).

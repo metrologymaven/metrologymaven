@@ -25,6 +25,7 @@
 //! manifest digest it returns the manifest bytes. A consumer that must send exactly the bytes
 //! of a digest (egress) also checks that the result hashes to it.
 
+mod carry;
 mod refs;
 pub use refs::{reference_group, MAX_REFERENCES};
 
@@ -39,6 +40,7 @@ use std::io::{self, Read, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 
 /// Chunk size, and the largest object stored as a single blob (REQ-CORE.STO.CAS-003).
 pub const CHUNK_SIZE: u64 = 8 * 1024 * 1024;
@@ -363,6 +365,8 @@ impl Drop for Charge<'_> {
 pub struct BlobStore {
     root: PathBuf,
     counters: Counters,
+    /// The first failure of the disk, as [`BlobStore::disk_error`] tells it.
+    failed: OnceLock<String>,
 }
 
 impl BlobStore {
@@ -373,7 +377,7 @@ impl BlobStore {
         for d in [SHA256_DIR, TMP_DIR] {
             make_dir(&root.join(d))?;
         }
-        Ok(BlobStore { root, counters: Counters::default() })
+        Ok(BlobStore { root, counters: Counters::default(), failed: OnceLock::new() })
     }
 
     /// Opens an existing store without creating anything (read-only projects,
@@ -386,7 +390,28 @@ impl BlobStore {
             Ok(_) => return Err(not_regular()),
             Err(e) => return Err(e.into()),
         }
-        Ok(BlobStore { root, counters: Counters::default() })
+        Ok(BlobStore { root, counters: Counters::default(), failed: OnceLock::new() })
+    }
+
+    /// The first time that a blob, or the database of its project, could not be written or read because
+    /// of the system: a full disk, no free file handle, a defect. A blob that is missing or has other bytes is no such thing. Who runs
+    /// code that may not pass such an error on asks here.
+    pub fn disk_error(&self) -> Option<&str> {
+        self.failed.get().map(String::as_str)
+    }
+
+    fn noted<T>(&self, result: Result<T, CasError>) -> Result<T, CasError> {
+        match &result {
+            // Somebody asked to stop.
+            Err(CasError::Io(e)) if e.kind() != io::ErrorKind::Interrupted => self.note(e.to_string()),
+            _ => {}
+        }
+        result
+    }
+
+    /// Notes a failure of the disk. Only the first one counts.
+    pub(crate) fn note(&self, why: String) {
+        let _ = self.failed.set(why);
     }
 
     /// The store in the `blobs/` directory of a project (`CORE.STO.LAYOUT`).
@@ -487,6 +512,10 @@ impl BlobStore {
 
     /// True if a regular file is stored under `digest`.
     pub fn has_blob(&self, digest: &Digest) -> Result<bool, CasError> {
+        self.noted(self.try_has_blob(digest))
+    }
+
+    fn try_has_blob(&self, digest: &Digest) -> Result<bool, CasError> {
         match fs::symlink_metadata(self.path_of(digest)) {
             Ok(m) => Ok(m.is_file()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -500,10 +529,25 @@ impl BlobStore {
     /// Reads in small pieces (no whole-blob buffer) and writes nothing. On success returns the
     /// digests to flush with [`BlobStore::flush_stored`]: the blob, then its chunks.
     pub(crate) fn check_stored(&self, digest: &Digest) -> Result<Stored, CasError> {
-        self.check_stored_inner(digest, true)
+        self.check_stored_inner(digest, true, &|| false)
     }
 
-    fn check_stored_inner(&self, digest: &Digest, allow_groups: bool) -> Result<Stored, CasError> {
+    /// `stop` is asked before each chunk; once it says so, the error is `io` of the kind `Interrupted`.
+    fn check_stored_inner(
+        &self,
+        digest: &Digest,
+        allow_groups: bool,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Stored, CasError> {
+        self.noted(self.try_check_stored_inner(digest, allow_groups, stop))
+    }
+
+    fn try_check_stored_inner(
+        &self,
+        digest: &Digest,
+        allow_groups: bool,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Stored, CasError> {
         let len = match fs::symlink_metadata(self.path_of(digest)) {
             Ok(m) if m.is_file() => m.len(),
             Ok(_) => return Err(not_regular()),
@@ -522,7 +566,7 @@ impl BlobStore {
         let mut head = [0u8; 14];
         let n = fill(&mut self.open_blob(digest)?, &mut head)?;
         if &head == refs::MAGIC {
-            return self.check_group(digest, allow_groups);
+            return self.check_group(digest, allow_groups, stop);
         }
         if head.get(..n) != Some(b"{\"chunk_size\":".as_slice()) {
             return Ok(Stored::Sound(flush));
@@ -534,6 +578,9 @@ impl BlobStore {
             return Ok(Stored::Sound(flush));
         };
         for (i, chunk) in manifest.chunks.iter().enumerate() {
+            if stop() {
+                return Err(io::Error::from(io::ErrorKind::Interrupted).into());
+            }
             if !self.has_blob(chunk)? {
                 return Ok(Stored::Missing(*chunk));
             }
@@ -547,6 +594,10 @@ impl BlobStore {
 
     /// `sync_all` on a stored blob file and on its two fan-out directories and `sha256/`.
     pub(crate) fn flush_stored(&self, digest: &Digest) -> Result<(), CasError> {
+        self.noted(self.try_flush_stored(digest))
+    }
+
+    fn try_flush_stored(&self, digest: &Digest) -> Result<(), CasError> {
         let target = self.path_of(digest);
         // Write access: `FlushFileBuffers` refuses a read-only handle on Windows.
         OpenOptions::new().write(true).open(&target)?.sync_all()?;
@@ -705,6 +756,10 @@ impl BlobStore {
     /// Names are not typed: plain data whose bytes are exactly a `put`-shaped manifest is read
     /// as the object it names (see the Open questions of CORE.STO.CAS).
     pub fn read_object(&self, digest: &Digest, max_len: u64) -> Result<Vec<u8>, CasError> {
+        self.noted(self.try_read_object(digest, max_len))
+    }
+
+    fn try_read_object(&self, digest: &Digest, max_len: u64) -> Result<Vec<u8>, CasError> {
         let too_long = |size: u64| CasError::OutOfRange { start: 0, end: size, size: max_len };
         // The caller's bound limits the read itself: at most `limit` + 1 bytes are read.
         let limit = max_len.min(MAX_BLOB_READ);
@@ -784,6 +839,10 @@ impl BlobStore {
     /// Reads and verifies one blob of at most `limit` bytes. Low-level: the digest of a
     /// chunked object gives its manifest; see [`BlobStore::read_object`].
     fn read_blob(&self, digest: &Digest, limit: u64) -> Result<Vec<u8>, CasError> {
+        self.noted(self.try_read_blob(digest, limit))
+    }
+
+    fn try_read_blob(&self, digest: &Digest, limit: u64) -> Result<Vec<u8>, CasError> {
         let mut f = self.open_blob(digest)?;
         let mut buf = Vec::new();
         Read::by_ref(&mut f).take(limit).read_to_end(&mut buf)?;
@@ -800,6 +859,10 @@ impl BlobStore {
 
     /// Reads chunk `digest` (expected `len` bytes) into `buf`, verifies it and returns `len`.
     fn read_chunk(&self, digest: &Digest, len: u64, buf: &mut [u8]) -> Result<usize, CasError> {
+        self.noted(self.try_read_chunk(digest, len, buf))
+    }
+
+    fn try_read_chunk(&self, digest: &Digest, len: u64, buf: &mut [u8]) -> Result<usize, CasError> {
         let n = usize::try_from(len).unwrap_or(usize::MAX);
         let target = buf.get_mut(..n).ok_or_else(|| invalid("chunk longer than chunk_size"))?;
         let mut f = self.open_blob(digest)?;
@@ -850,6 +913,10 @@ impl BlobStore {
     }
 
     fn open_blob(&self, digest: &Digest) -> Result<File, CasError> {
+        self.noted(self.try_open_blob(digest))
+    }
+
+    fn try_open_blob(&self, digest: &Digest) -> Result<File, CasError> {
         let path = self.path_of(digest);
         match fs::symlink_metadata(&path) {
             Ok(m) if m.is_file() => {}
@@ -862,6 +929,10 @@ impl BlobStore {
 
     /// Stores one blob (at most a chunk or a manifest) and returns its reference.
     fn write_blob(&self, bytes: &[u8], opts: PutOpts) -> Result<BlobRef, CasError> {
+        self.noted(self.try_write_blob(bytes, opts))
+    }
+
+    fn try_write_blob(&self, bytes: &[u8], opts: PutOpts) -> Result<BlobRef, CasError> {
         let digest = Digest::from_bytes(Sha256::digest(bytes).into());
         let blob = BlobRef { digest, size: bytes.len() as u64 };
         let target = self.path_of(&digest);

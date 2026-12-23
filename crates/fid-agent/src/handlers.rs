@@ -67,7 +67,7 @@ impl fmt::Debug for Objects<'_> {
 
 /// Notes in `named` which entity each output of `entry` names with its digest.
 pub fn name_entities(entry: &VerifiedEntry, named: &mut BTreeMap<Digest, EntityId>) {
-    if let HeaderBody::Command(c) = &entry.header.body {
+    if let HeaderBody::Command(c) = &entry.header().body {
         for out in &c.outputs {
             if let Some(id) = out.entity.as_deref().and_then(|e| EntityId::new(e).ok()) {
                 named.insert(Digest::from_bytes(out.digest.0), id);
@@ -189,7 +189,7 @@ fn read(source: &dyn ProposalSource, branch: &str, ctx: &HandlerCtx, max_rows: u
             let why = format!("the journal has more than {max_rows} entries");
             return Err(BusError::Validation(ValidationReason::InputLimit, Detail::new(&why)));
         }
-        let h = &entry.header;
+        let h = entry.header();
         let header = to_canonical_bytes(&h.to_value()).map_err(|_| invariant("a verified header has no bytes"))?;
         let seq = i64::try_from(h.seq).map_err(|_| invariant("a sequence number is out of range"))?;
         let mut refs = Vec::new();
@@ -197,7 +197,7 @@ fn read(source: &dyn ProposalSource, branch: &str, ctx: &HandlerCtx, max_rows: u
         if let HeaderBody::Command(c) = &h.body {
             // The store has this content under the same digest; the entry has been checked against its header.
             if h.branch == branch && format!("{}@{}", c.id, c.major) == ATTACH_BRIEF {
-                let bytes = to_canonical_bytes(&entry.payload.to_value());
+                let bytes = to_canonical_bytes(&entry.payload().to_value());
                 let bytes = bytes.map_err(|_| invariant("the content of an entry has no bytes"))?;
                 let digest = Digest::from_bytes(fid_canon::digest_bytes(&bytes).0);
                 refs.push((ROLE_PAYLOAD.to_string(), digest.to_string()));

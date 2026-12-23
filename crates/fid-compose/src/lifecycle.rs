@@ -20,7 +20,7 @@
 //! convenience: a file that cannot be read counts as an empty list, and a list that cannot be
 //! written does not undo or fail the command that has done its work.
 
-use fid_bus::error::{BusError, Detail, InternalReason, PolicyReason};
+use fid_bus::error::{BusError, CancelledReason, Detail, InternalReason, PolicyReason};
 use fid_bus::handler::{
     Event, EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet, StateView, ValidParams,
 };
@@ -39,6 +39,7 @@ use fid_project_cmd::template_pkg::{register_template_pkg, RootsSource, StaticRo
 use fid_registry::{CommandDef, DefError};
 use fid_store::settings::machine_config_dir;
 use fid_store::{Store, StoreWarning};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{Read as _, Write as _};
@@ -48,6 +49,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::compose::{invariant, WORKING_BRANCH};
+use crate::session::Opening;
 use crate::sources::{FreeParts, ProjectParts};
 
 /// The file of the recent projects, beside the user's settings file.
@@ -63,8 +65,8 @@ const MAX_RECENT_WAIT: Duration = Duration::from_secs(2);
 /// The project a bus is composed for, as close and save-as need it.
 #[derive(Clone)]
 pub(crate) enum Open {
-    /// Open for writing: the journal owns the lock, the store reads.
-    Writable { journal: Arc<Journal>, store: Arc<Store> },
+    /// Open for writing: the journal owns the lock, the store reads, the session has the entry that opens it.
+    Writable { journal: Arc<Journal>, store: Arc<Store>, session: Arc<Opening> },
     /// Open for reading, without the lock.
     ReadOnly,
 }
@@ -73,10 +75,14 @@ pub(crate) enum Open {
 #[derive(Clone, Default)]
 pub(crate) struct LifeParts {
     pub manifests: Option<Manifests>,
+    /// The profile in force, if the program says which one that is.
+    pub profile: Option<fid_canon::Digest>,
     /// Where the recent projects are; none are kept without it.
     pub recent: Option<PathBuf>,
     /// The open project, if any.
     pub open: Option<Open>,
+    /// The parameters of each command (`name@major`) that name a file or folder.
+    pub path_params: Arc<BTreeMap<String, Vec<String>>>,
     pub warnings: Warnings,
 }
 
@@ -315,7 +321,7 @@ impl Lifecycle {
             params,
             &mut SystemSource,
             Arc::new(SystemClock),
-            self.manifests()?,
+            life::Program { manifests: self.manifests()?, profile: self.parts.profile },
         )?;
         caps.set_committed(made.head);
         self.parts.warnings.lock_taken(published.uuid(), published.warnings());
@@ -332,7 +338,7 @@ impl Lifecycle {
             return Err(BusError::Policy(
                 PolicyReason::AgentWriteForbidden,
                 Detail::new(
-                    "opening a project for writing takes its lock and writes to `main`; an agent opens a project of \
+                    "opening a project for writing takes its lock, and its commands write to `main`; an agent opens a project of \
                      an import root, for reading",
                 ),
             ));
@@ -364,11 +370,15 @@ impl Lifecycle {
     fn close(&self, caps: &ExecCaps<'_, '_>) -> Result<HandlerOutcome, BusError> {
         let checkpointed = match &self.parts.open {
             Some(Open::Writable { journal, .. }) if !caps.dry_run() => {
-                match journal.checkpoint(Reason::Close) {
-                    Ok(_) => true,
+                let failed = |e: fid_journal::JournalError| {
+                    BusError::Internal(InternalReason::Storage, Detail::new(&e.to_string()))
+                };
+                match (journal.tail().map_err(failed)?, journal.sealed(Reason::Close).map_err(failed)?) {
                     // Nothing was ever recorded, so there is nothing to seal.
-                    Err(fid_journal::JournalError::EmptyStream(_)) => false,
-                    Err(e) => return Err(BusError::Internal(InternalReason::Storage, Detail::new(&e.to_string()))),
+                    (None, _) => false,
+                    // The newest entry is sealed already, and closing changes nothing.
+                    (_, Some(_)) => true,
+                    _ => journal.checkpoint(Reason::Close).map(|_| true).map_err(failed)?,
                 }
             }
             Some(_) => false,
@@ -379,8 +389,8 @@ impl Lifecycle {
     }
 
     fn save_as(&self, params: &CValue, ctx: &HandlerCtx, caps: &ExecCaps<'_, '_>) -> Result<HandlerOutcome, BusError> {
-        let (journal, store) = match &self.parts.open {
-            Some(Open::Writable { journal, store }) => (journal, store),
+        let (journal, store, session) = match &self.parts.open {
+            Some(Open::Writable { journal, store, session }) => (journal, store, session),
             Some(Open::ReadOnly) => {
                 let d = "the project is open for reading; saving it under another name records that in the project";
                 return Err(BusError::Policy(PolicyReason::BadRoot, Detail::new(d)));
@@ -391,7 +401,7 @@ impl Lifecycle {
             self.check_target(params, ctx)?;
             return Ok(HandlerOutcome::events_only(Vec::new()));
         }
-        let append = |req| journal.append(req);
+        let append = |req| session.append(req);
         let source = SaveSource {
             store,
             blobs: journal.blobs(),
@@ -403,9 +413,16 @@ impl Lifecycle {
             branch: WORKING_BRANCH,
             clock: Arc::new(SystemClock),
             manifests: self.manifests()?,
+            profile: self.parts.profile,
         };
         let mut touched = RecentProjects::new();
-        let saved = life::save_open_project_as(
+        let flag = ctx.cancel().clone();
+        let names = |command: &str| self.parts.path_params.get(command).cloned();
+        let whole = life::WholePaths::of(store, &names, Arc::new(move || flag.is_cancelled()));
+        if ctx.cancel().is_cancelled() {
+            return Err(BusError::Cancelled(CancelledReason::Requested, Detail::new("before the copy was made")));
+        }
+        let mut saved = life::save_open_project_as(
             &source,
             ctx.principal(),
             &self.roots,
@@ -415,6 +432,7 @@ impl Lifecycle {
             &|| {},
         )?;
         caps.set_committed(saved.entry);
+        saved.whole_paths = Some(whole);
         if let Some(copy) = &saved.published {
             self.parts.warnings.lock_taken(copy.uuid(), copy.warnings());
         }

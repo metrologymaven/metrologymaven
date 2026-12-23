@@ -20,13 +20,16 @@ use fid_registry::decl::rt::AlgorithmId;
 use fid_registry::{Lifecycle, LifecycleDecl, MigratorRecord, State};
 use fid_replay::{
     aggregate, classify, content_digest, is_replay_engine_principal, is_w_class, payload_from_value, replay_span,
-    span_to_recorded_span, Annotation, BusStepError, CallerPrincipal, Determinism, DispatchOutput, DocState, EventBody,
-    FoldError, JournalSink, Limit, MemSpanSource, MigratorId, NeverCancel, ObservationKind, ObservationSource,
-    PrincipalCheck, RecordedObservation, RecordedOutput, RecordingSink, ReplayBus, ReplayCall, ReplayCancelSource,
-    ReplayCatalog, ReplayConfig, ReplayCursor, ReplayDispatchContext, ReplayDispatchTable, ReplayEntry, ReplayLimits,
-    ReplayMigrator, ReplayOutcome, ReplayPrincipal, Requester, RunError, ScratchCommit, ScratchSink, Span, SpanSource,
-    StepComparison, StepError, StepRecord, Storage, Tolerance, REPLAY_PRINCIPAL_ID,
+    Annotation, BusStepError, CallerPrincipal, Determinism, DispatchOutput, DocState, EventBody, FoldError,
+    JournalSink, Limit, MemSpanSource, MigratorId, NeverCancel, ObservationKind, ObservationSource, PrincipalCheck,
+    RecordedObservation, RecordedOutput, RecordingSink, ReplayBus, ReplayCall, ReplayCancelSource, ReplayCatalog,
+    ReplayConfig, ReplayCursor, ReplayDispatchContext, ReplayDispatchTable, ReplayEntry, ReplayLimits, ReplayMigrator,
+    ReplayOutcome, ReplayPrincipal, Requester, RunError, ScratchCommit, ScratchSink, Span, SpanSource, StepComparison,
+    StepError, StepRecord, Storage, Tolerance, REPLAY_PRINCIPAL_ID,
 };
+// The fixtures of this file were written without replay records; their handlers observe what the
+// entries say, and nothing else.
+use fid_replay::span_to_recorded_span_trusting as span_to_recorded_span;
 use fid_types::{CommandId, CommandName, Digest, SideEffect};
 
 const FIXTURE_SESSION_50: &str = include_str!("../../../fixtures/core/rpl/exec/loop/session_50.json");
@@ -314,6 +317,7 @@ fn build_synthetic_command_entry(
         reason: None,
         human_assertion: None,
         agent_coedited: false,
+        promoted: None,
         body: DraftBody::Command(CommandDraft {
             id: cmd_id.to_string(),
             major,
@@ -327,6 +331,7 @@ fn build_synthetic_command_entry(
             outputs: header_outputs,
             algorithms: Vec::new(),
             event_sources: Vec::new(),
+            replay: None,
         }),
     };
     let mut salt_map = BTreeMap::new();
@@ -489,6 +494,92 @@ fn ac1_session_50_zero_source_writes_and_50_scratch_commits() {
         assert_eq!(commit.commitments.get(&Field::Events), Some(&rec_events_commit));
     }
     assert_eq!(run.aggregate_outcome(&empty_tol, Some(&obs)).unwrap(), ReplayOutcome::Identical);
+}
+
+/// SUBST AC-8 (D-076, 12): the same entries in memory, asked for their records, replay to nothing:
+/// no handler runs and no step is a match.
+#[test]
+fn entries_in_memory_without_a_record_are_not_replayable() {
+    let fx = load_fixture(FIXTURE_SESSION_50);
+    let source = MemSpanSource::new(fx.entries.clone());
+    let recorded = fid_replay::span_to_recorded_span(&fx.entries).unwrap();
+    let blobs: BTreeMap<Digest, Vec<u8>> = BTreeMap::new();
+    let obs = ObservationSource::new(&recorded, &blobs);
+    let catalog = ReplayCatalog::from_decls(&fx.decls, &ReplayLimits::default()).unwrap();
+    let mut bus = ReplayDispatchTable::new();
+    let ran = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = std::rc::Rc::clone(&ran);
+    bus.register_fn(CommandId::parse("demo.set@1").unwrap(), State::Active, move |ctx| {
+        count.set(count.get() + 1);
+        demo_set_v1_handler(ctx)
+    })
+    .unwrap();
+    let run = replay_span(
+        Span::new(&fx.branch, 1, 50).unwrap(),
+        &source,
+        &obs,
+        &catalog,
+        &bus,
+        requester(),
+        DemoKvState::default(),
+        &mut ScratchSink::new(),
+        &NeverCancel,
+        ReplayConfig::new(fx.kernel_manifest, true),
+    )
+    .unwrap();
+    assert_eq!(ran.get(), 0);
+    let none: BTreeMap<String, Tolerance> = BTreeMap::new();
+    for step in &run.steps {
+        assert_eq!(step.classify(&none, Some(&obs)).unwrap().outcome, ReplayOutcome::NotReplayable);
+    }
+    assert_eq!(run.aggregate_outcome(&none, Some(&obs)).unwrap(), ReplayOutcome::NotReplayable);
+}
+
+/// The header commits to the record, not to what a span source says beside it.
+#[test]
+fn an_entry_that_differs_from_its_record_is_refused() {
+    let fx = load_fixture(FIXTURE_SESSION_50);
+    let clock = fid_journal::ObservedInput::Inline { kind: "clock".into(), value: CValue::Str("noon".into()) };
+    let record = fid_journal::ReplayRecord { observations: vec![clock], ..Default::default() };
+    let mut entry = fx.entries[0].clone();
+    entry.payload.as_mut().unwrap().values.insert(Field::Replay, record.to_value().unwrap());
+    entry.observations.clear();
+    entry.recorded_decisions.clear();
+    // Left out by the source, the observation still has to be read.
+    let step = fid_replay::entry_to_recorded_step(&entry).unwrap();
+    assert_eq!(step.observations.len(), 1);
+    assert_eq!(step.payload.unwrap().inline[&step.observations[0].digest], b"\"noon\"");
+    let (other, _) = RecordedObservation::unrecorded("x");
+    entry.observations = vec![other];
+    assert!(fid_replay::entry_to_recorded_step(&entry).is_err());
+    entry.observations.clear();
+    entry.recorded_decisions = vec!["CONFORMS".into()];
+    assert!(fid_replay::entry_to_recorded_step(&entry).is_err());
+}
+
+/// SUBST AC-8: no crate can switch that off in a program.
+#[test]
+fn no_crate_of_the_product_enables_the_test_support() {
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut seen = 0;
+    for entry in std::fs::read_dir(crates).unwrap() {
+        let Ok(manifest) = std::fs::read_to_string(entry.unwrap().path().join("Cargo.toml")) else { continue };
+        let mut section = String::new();
+        for line in manifest.lines() {
+            if line.starts_with('[') {
+                section = line.to_string();
+            } else if line.starts_with("fid-replay") {
+                seen += 1;
+                let test_only = section.contains("dev-dependencies");
+                assert!(test_only || !line.contains("test-support"), "{manifest}");
+            } else if section.contains("fid-replay") && !section.contains("dev-dependencies") {
+                assert!(!line.contains("test-support"), "a dependency table enables it: {manifest}");
+            } else if line.contains("fid-replay/test-support") {
+                panic!("a feature enables it: {line}");
+            }
+        }
+    }
+    assert!(seen > 3, "{seen}");
 }
 
 // ------------------------------------------------------------------ AC-2
@@ -1340,6 +1431,7 @@ fn w_class_filtering_replays_w1_w2_w3_and_skips_r0_r1_and_non_command_entries() 
             reason: None,
             human_assertion: None,
             agent_coedited: false,
+            promoted: None,
             body,
         };
         let mut salts = BTreeMap::new();
@@ -1358,7 +1450,11 @@ fn w_class_filtering_replays_w1_w2_w3_and_skips_r0_r1_and_non_command_entries() 
     let e1 = mk_non_cmd(
         1,
         GENESIS_PREV,
-        DraftBody::SessionHeader(SessionInfo { session_id: "s-1".into(), app_version: "0.1.0".into() }),
+        DraftBody::SessionHeader(SessionInfo {
+            session_id: "s-1".into(),
+            app_version: "0.1.0".into(),
+            profile_digest: None,
+        }),
     );
     let d_ok = sha_prefixed(b"demo.w@1:", &CValue::Obj(BTreeMap::new()));
     let mk_cmd = |seq: u64, prev: fid_canon::Digest, class: SideEffect| {
@@ -2467,6 +2563,7 @@ fn w2_sec_2_payload_commitment_1to1_symmetry_and_on_behalf_of_format() {
         reason: None,
         human_assertion: None,
         agent_coedited: false,
+        promoted: None,
         body: DraftBody::Command(CommandDraft {
             id: "demo.obo".into(),
             major: 1,
@@ -2480,6 +2577,7 @@ fn w2_sec_2_payload_commitment_1to1_symmetry_and_on_behalf_of_format() {
             outputs: vec![],
             algorithms: vec![],
             event_sources: vec![],
+            replay: None,
         }),
     };
     let s_obo = deterministic_salt(4, 1, 3);
@@ -2532,6 +2630,7 @@ fn w2_sec_2_payload_commitment_1to1_symmetry_and_on_behalf_of_format() {
         reason: None,
         human_assertion: None,
         agent_coedited: true,
+        promoted: None,
         body: DraftBody::Command(CommandDraft {
             id: "demo.obo".into(),
             major: 1,
@@ -2545,6 +2644,7 @@ fn w2_sec_2_payload_commitment_1to1_symmetry_and_on_behalf_of_format() {
             outputs: vec![],
             algorithms: vec![],
             event_sources: vec![EventSource::BusRoute],
+            replay: None,
         }),
     };
     let mut salts_v2 = BTreeMap::new();
@@ -3218,6 +3318,7 @@ fn build_synthetic_entry_with_body(
         reason: None,
         human_assertion: None,
         agent_coedited: false,
+        promoted: None,
         body,
     };
     let mut salts = BTreeMap::new();
@@ -3255,6 +3356,7 @@ fn w3_w2_1_multisession_principal_upgrade_forked_branch_and_negative_splices() {
             outputs: Vec::new(),
             algorithms: Vec::new(),
             event_sources: Vec::new(),
+            replay: None,
         })
     };
 
@@ -3271,7 +3373,11 @@ fn w3_w2_1_multisession_principal_upgrade_forked_branch_and_negative_splices() {
         "main",
         None,
         kernel,
-        DraftBody::SessionHeader(SessionInfo { session_id: "sess-1".into(), app_version: "1.0.0".into() }),
+        DraftBody::SessionHeader(SessionInfo {
+            session_id: "sess-1".into(),
+            app_version: "1.0.0".into(),
+            profile_digest: None,
+        }),
     );
     let e2 = build_synthetic_entry_with_body(2, e1.header.hash, "main", None, kernel, mk_cmd_body(2, "k1", "v1"));
     let e3 = build_synthetic_entry_with_body(
@@ -3280,7 +3386,11 @@ fn w3_w2_1_multisession_principal_upgrade_forked_branch_and_negative_splices() {
         "main",
         None,
         kernel,
-        DraftBody::SessionHeader(SessionInfo { session_id: "sess-2".into(), app_version: "1.0.0".into() }),
+        DraftBody::SessionHeader(SessionInfo {
+            session_id: "sess-2".into(),
+            app_version: "1.0.0".into(),
+            profile_digest: None,
+        }),
     );
     let e4 = build_synthetic_entry_with_body(
         4,
@@ -3382,7 +3492,11 @@ fn w3_w2_1_multisession_principal_upgrade_forked_branch_and_negative_splices() {
         "agent/fork/1",
         None,
         kernel,
-        DraftBody::SessionHeader(SessionInfo { session_id: "fork-1".into(), app_version: "1.0.0".into() }),
+        DraftBody::SessionHeader(SessionInfo {
+            session_id: "fork-1".into(),
+            app_version: "1.0.0".into(),
+            profile_digest: None,
+        }),
     );
     let f4 = build_synthetic_entry_with_body(
         4,
@@ -3475,7 +3589,11 @@ fn w3_w2_1_multisession_principal_upgrade_forked_branch_and_negative_splices() {
         "main",
         None,
         kernel,
-        DraftBody::SessionHeader(SessionInfo { session_id: "s3".into(), app_version: "1.0.0".into() }),
+        DraftBody::SessionHeader(SessionInfo {
+            session_id: "s3".into(),
+            app_version: "1.0.0".into(),
+            profile_digest: None,
+        }),
     );
     let c4 = build_synthetic_entry_with_body(
         4,
@@ -3522,6 +3640,7 @@ fn w3_sec_2_mem_span_source_rejects_forged_splices_deleted_head_move_and_broken_
                 outputs: Vec::new(),
                 algorithms: Vec::new(),
                 event_sources: Vec::new(),
+                replay: None,
             }),
         )
     };
@@ -3606,7 +3725,11 @@ fn w3_sec_2_mem_span_source_rejects_forged_splices_deleted_head_move_and_broken_
         "main",
         None,
         kernel,
-        DraftBody::SessionHeader(SessionInfo { session_id: "s3".into(), app_version: "1.0.0".into() }),
+        DraftBody::SessionHeader(SessionInfo {
+            session_id: "s3".into(),
+            app_version: "1.0.0".into(),
+            profile_digest: None,
+        }),
     );
     let forged_e5 = mk_cmd(5, fid_canon::Digest([0xDE; 32]), Some(fid_canon::Digest([0xAD; 32])), "k5", "forged");
     let res_2c = MemSpanSource::new(vec![s3, forged_e5]).entries(&Span::new("main", 3, 5).unwrap());

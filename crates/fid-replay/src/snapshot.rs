@@ -161,6 +161,7 @@ impl SnapshotWarning {
             reason: Some(self.code().to_string()),
             human_assertion: None,
             agent_coedited: false,
+            promoted: None,
             body: DraftBody::Command(CommandDraft {
                 id: ACTIVITY_WARNING_COMMAND.to_string(),
                 major: 1,
@@ -177,6 +178,7 @@ impl SnapshotWarning {
                 }],
                 algorithms: Vec::new(),
                 event_sources: Vec::new(),
+                replay: None,
             }),
         }
     }

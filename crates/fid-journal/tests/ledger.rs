@@ -147,6 +147,7 @@ fn sample_record_draft(utc: &str) -> EntryDraft {
         reason: None,
         human_assertion: None,
         agent_coedited: false,
+        promoted: None,
         body: DraftBody::Command(CommandDraft {
             id: "test.op".into(),
             major: 1,
@@ -160,6 +161,7 @@ fn sample_record_draft(utc: &str) -> EntryDraft {
             outputs: Vec::new(),
             algorithms: Vec::new(),
             event_sources: Vec::new(),
+            replay: None,
         }),
     }
 }

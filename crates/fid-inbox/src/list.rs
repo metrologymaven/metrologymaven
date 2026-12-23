@@ -37,7 +37,7 @@ pub trait EntrySource: Send + Sync {
         None
     }
     fn span(&self, entry: &VerifiedEntry) -> Result<Option<String>, BusError> {
-        let Some(tag) = entry.payload.values.get(&Field::Args).and_then(|args| field(args, "span_id")) else {
+        let Some(tag) = entry.payload().values.get(&Field::Args).and_then(|args| field(args, "span_id")) else {
             return Ok(None);
         };
         match tag {
@@ -150,7 +150,7 @@ impl Reviews {
     /// Rejections count from every branch, for an agent writes only to its own. A promotion counts
     /// where it stands, which is the target.
     fn read(&mut self, e: &VerifiedEntry, target: &str) -> Result<(), BusError> {
-        let h = &e.header;
+        let h = &e.header();
         let HeaderBody::Command(c) = &h.body else { return Ok(()) };
         let event_type = match (c.id.as_str(), c.major, c.class) {
             (reject::COMMAND, 1, SideEffect::W2) => reject::EVENT,
@@ -166,7 +166,7 @@ impl Reviews {
         if !matches!(h.principal.kind, PrincipalKind::Human | PrincipalKind::Agent | PrincipalKind::Script) {
             return Err(journal_error());
         }
-        let Some(CValue::Arr(events)) = e.payload.values.get(&Field::Events) else { return Err(journal_error()) };
+        let Some(CValue::Arr(events)) = e.payload().values.get(&Field::Events) else { return Err(journal_error()) };
         let mut found = false;
         for (i, event) in events.iter().enumerate() {
             if text(event, "type") != Some(event_type) {
@@ -225,12 +225,12 @@ impl Reviews {
 }
 
 fn model(e: &VerifiedEntry) -> Result<Option<UntrustedText>, BusError> {
-    let identity = e.payload.values.get(&Field::Identity);
+    let identity = e.payload().values.get(&Field::Identity);
     let declared = identity
         .and_then(|v| text(v, "declared_model").or_else(|| text(v, "model")))
         .or_else(|| identity.and_then(|v| field(v, "self_asserted")).and_then(|v| text(v, "model")));
-    let brief = if matches!(&e.header.body, HeaderBody::Command(c) if c.id=="agent.attach_brief" && c.major==1) {
-        e.payload.values.get(&Field::Args).and_then(|v| field(v, "brief")).and_then(|v| text(v, "model"))
+    let brief = if matches!(&e.header().body, HeaderBody::Command(c) if c.id=="agent.attach_brief" && c.major==1) {
+        e.payload().values.get(&Field::Args).and_then(|v| field(v, "brief")).and_then(|v| text(v, "model"))
     } else {
         None
     };
@@ -259,7 +259,7 @@ pub fn snapshot(
     let mut last = 0;
     let mut bytes = 0usize;
     entries.visit(&mut |e| {
-        let h = &e.header;
+        let h = &e.header();
         if h.seq <= last {
             return Err(journal_error());
         }

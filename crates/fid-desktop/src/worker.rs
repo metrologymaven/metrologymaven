@@ -5,7 +5,7 @@
 //! [`Worker::later`], the next call gets a ticket at once and its reply comes with
 //! [`Worker::done`]. A ticket is a [`ApiReply::RequestFiled`] that only [`Worker::ticket`] reads.
 use crate::session::lock;
-use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, ChannelInfo, PrincipalKind};
+use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, CancelFlag, ChannelInfo, PrincipalKind};
 use fid_compose::{CallCanceller, HostPort};
 use fid_surface::Envelope;
 use std::collections::VecDeque;
@@ -17,8 +17,8 @@ use std::thread::JoinHandle;
 const TICKET: &str = "fid-desktop-ticket-";
 
 enum Order {
-    Now(BusCall, Sender<ApiReply>),
-    Later(u64, BusCall),
+    Now(BusCall, Arc<dyn CancelFlag>, Sender<ApiReply>),
+    Later(u64, BusCall, Arc<dyn CancelFlag>),
     Confirm(Sender<(Result<(), ApiError>, PrincipalKind)>),
 }
 
@@ -118,17 +118,21 @@ fn run(call: impl FnOnce() -> ApiReply, fault: &ApiError) -> ApiReply {
 fn work(mut port: HostPort, inbox: &Receiver<Order>, shared: &Shared, [stopped, fault]: &[ApiError; 2]) {
     while let Ok(order) = inbox.recv() {
         match order {
-            Order::Now(call, reply) => {
-                let _ = reply.send(run(|| port.call(&call), fault));
+            Order::Now(call, cancel, reply) => {
+                let _ = reply.send(run(|| port.call_cancellable(&call, cancel), fault));
             }
             Order::Confirm(reply) => {
                 let done = port.confirm_human();
                 let _ = reply.send((done, port.principal_kind()));
             }
-            Order::Later(ticket, call) => {
+            Order::Later(ticket, call, cancel) => {
                 *lock(&shared.running) = Some(ticket);
                 let dropped = shared.closing.load(Ordering::Acquire) || lock(&shared.dropped).contains(&ticket);
-                let reply = if dropped { ApiReply::Failed(stopped.clone()) } else { run(|| port.call(&call), fault) };
+                let reply = if dropped {
+                    ApiReply::Failed(stopped.clone())
+                } else {
+                    run(|| port.call_cancellable(&call, cancel), fault)
+                };
                 *lock(&shared.running) = None;
                 lock(&shared.dropped).retain(|t| *t != ticket);
                 lock(&shared.done).push_back((ticket, reply));
@@ -158,15 +162,15 @@ impl BusPort for WorkerPort {
             Err(_) => Err(self.gone.clone()),
         }
     }
-    fn call(&mut self, call: &BusCall) -> ApiReply {
+    fn call_cancellable(&mut self, call: &BusCall, cancel: Arc<dyn CancelFlag>) -> ApiReply {
         if self.shared.later.swap(false, Ordering::AcqRel) {
             let ticket = self.shared.next.fetch_add(1, Ordering::Relaxed);
-            if self.send(Order::Later(ticket, call.clone())) {
+            if self.send(Order::Later(ticket, call.clone(), Arc::clone(&cancel))) {
                 return ApiReply::RequestFiled { request_id: format!("{TICKET}{ticket}") };
             }
         }
         let (reply, answer) = channel();
-        self.send(Order::Now(call.clone(), reply));
+        self.send(Order::Now(call.clone(), cancel, reply));
         answer.recv().unwrap_or_else(|_| ApiReply::Failed(self.gone.clone()))
     }
 }

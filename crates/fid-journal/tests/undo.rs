@@ -134,6 +134,7 @@ fn cmd_draft(
         reason: None,
         human_assertion: None,
         agent_coedited: false,
+        promoted: None,
         body: DraftBody::Command(CommandDraft {
             id: cmd.to_string(),
             major: 1,
@@ -147,6 +148,7 @@ fn cmd_draft(
             outputs: Vec::new(),
             algorithms: Vec::new(),
             event_sources: Vec::new(),
+            replay: None,
         }),
     }
 }
@@ -173,6 +175,7 @@ fn head_move_draft(branch: &str, from: Digest, to: Digest, seq_hint: u64) -> Ent
         reason: None,
         human_assertion: None,
         agent_coedited: false,
+        promoted: None,
         body: DraftBody::HeadMove(fid_journal::HeadMove { from: from_c, to: to_c }),
     }
 }
@@ -196,7 +199,9 @@ fn ac1_ac2_ac5_linear_undo_sibling_redo_and_reopen_replay() {
     for (i, (name, entry)) in fixture.iter().enumerate() {
         let UndoEntryKind::Command { command, class, .. } = &entry.kind else { panic!() };
         let draft = cmd_draft("main", prev_state, command, *class, i as u64 + 1);
-        let app = j.append(AppendRequest { draft, expected_prev: None, blobs: Vec::new(), salts: None }).unwrap();
+        let app = j
+            .append(AppendRequest { draft, expected_prev: None, blobs: Vec::new(), salts: None, opening: None })
+            .unwrap();
         let d = Digest::from_bytes(app.0);
         hashes.insert(name.clone(), d);
         prev_state = Some(app);
@@ -208,7 +213,7 @@ fn ac1_ac2_ac5_linear_undo_sibling_redo_and_reopen_replay() {
         let moved = tree.plan_undo("main", 1).unwrap();
         assert_eq!(moved.type_id(), HEAD_MOVED);
         let draft = head_move_draft("main", moved.from, moved.to, 10 + step);
-        j.append(AppendRequest { draft, expected_prev: None, blobs: Vec::new(), salts: None }).unwrap();
+        j.append(AppendRequest { draft, expected_prev: None, blobs: Vec::new(), salts: None, opening: None }).unwrap();
     }
     let tree = j.undo_tree(is_undoable_policy).unwrap();
     assert_eq!(tree.head("main"), Some(hashes["s3"]));
@@ -223,6 +228,7 @@ fn ac1_ac2_ac5_linear_undo_sibling_redo_and_reopen_replay() {
             expected_prev: None,
             blobs: Vec::new(),
             salts: None,
+            opening: None,
         })
         .unwrap();
     let s_new = Digest::from_bytes(new_app.0);
@@ -244,6 +250,7 @@ fn ac1_ac2_ac5_linear_undo_sibling_redo_and_reopen_replay() {
         expected_prev: None,
         blobs: Vec::new(),
         salts: None,
+        opening: None,
     })
     .unwrap();
 
@@ -256,6 +263,7 @@ fn ac1_ac2_ac5_linear_undo_sibling_redo_and_reopen_replay() {
         expected_prev: None,
         blobs: Vec::new(),
         salts: None,
+        opening: None,
     })
     .unwrap();
 
@@ -486,8 +494,11 @@ fn head_path_agrees_with_the_tree() {
                     draft = head_move_draft(branch, head, to, n);
                 }
                 (2, _) => {
-                    draft.body =
-                        DraftBody::SessionHeader(SessionInfo { app_version: "0.1.0".into(), session_id: "s-1".into() });
+                    draft.body = DraftBody::SessionHeader(SessionInfo {
+                        app_version: "0.1.0".into(),
+                        session_id: "s-1".into(),
+                        profile_digest: None,
+                    });
                 }
                 (3, _) => {
                     draft.body = DraftBody::PrincipalUpgrade(UpgradeDraft {
@@ -500,7 +511,9 @@ fn head_path_agrees_with_the_tree() {
                 _ => {}
             }
             let is_state = matches!(draft.body, DraftBody::Command(_));
-            let hash = j.append(AppendRequest { draft, expected_prev: None, blobs: Vec::new(), salts: None }).unwrap();
+            let hash = j
+                .append(AppendRequest { draft, expected_prev: None, blobs: Vec::new(), salts: None, opening: None })
+                .unwrap();
             let hash = Digest::from_bytes(hash.0);
             newest.insert(branch, hash);
             if is_state {
@@ -526,7 +539,7 @@ fn head_path_agrees_with_the_tree() {
 fn head_path_refuses_an_entry_that_leads_to_itself() {
     let (_dir, root, j) = new_journal("loop");
     let append = |draft: EntryDraft| {
-        let request = AppendRequest { draft, expected_prev: None, blobs: Vec::new(), salts: None };
+        let request = AppendRequest { draft, expected_prev: None, blobs: Vec::new(), salts: None, opening: None };
         Digest::from_bytes(j.append(request).unwrap().0)
     };
     let one = append(cmd_draft("main", None, "feature.fit_plane", SideEffect::W2, 1));
@@ -669,10 +682,93 @@ fn ac7_redo_begins_before_the_exports_at_the_head() {
     assert_eq!(last.plan_redo("main", None, 1).unwrap().to, hash(2));
 }
 
-/// AC-8 (REQ-011): the undo of a promotion is one step to the head that the branch had, whatever the source
+/// An entry `n` whose hash is `n` in every byte.
+fn numbered(n: u8, branch: &str, parent: Option<u8>, kind: UndoEntryKind) -> UndoEntry {
+    let hash = |n: u8| Digest::from_bytes([n; 32]);
+    UndoEntry { seq: u64::from(n), hash: hash(n), branch: branch.into(), logical_parent: parent.map(hash), kind }
+}
+
+fn called(command: &str, class: SideEffect) -> UndoEntryKind {
+    UndoEntryKind::Command { command: command.into(), major: 1, class, undoable: true }
+}
+
+/// AC-8, REQ-011: an undo of a promotion takes all of it back, to the head that the branch had, and stops at
+/// what cannot be undone in it; the request for the promotion is no such thing.
+#[test]
+fn ac8_an_undo_takes_a_whole_promotion_back() {
+    let at = |n: u8| Digest::from_bytes([n; 32]);
+    let write = || called("t.write", SideEffect::W2);
+    let journal = |released: bool| {
+        let class = if released { SideEffect::W3 } else { SideEffect::W2 };
+        UndoTree::fold(&[
+            numbered(1, "main", None, write()),
+            numbered(2, "main", Some(1), write()),
+            numbered(3, "agent/a/1", Some(2), called("t.release", class)),
+            numbered(4, "agent/a/1", Some(3), write()),
+            numbered(5, "agent/a/1", Some(4), called("journal.request_promote_branch", SideEffect::W1)),
+            numbered(6, "main", Some(5), called("journal.promote_branch", SideEffect::W2)),
+            numbered(7, "main", Some(6), write()),
+        ])
+        .unwrap()
+    };
+    let tree = journal(false);
+    assert_eq!(tree.plan_undo("main", 1).unwrap().to, at(6));
+    assert_eq!(tree.plan_undo("main", 2).unwrap().to, at(2), "not a state of the agent");
+    assert_eq!(tree.plan_undo("main", 3).unwrap().to, at(1));
+    // On its own branch the work of the agent is undone one by one, and never past where it began.
+    assert_eq!(tree.plan_undo("agent/a/1", 2).unwrap().to, at(3));
+    let released = journal(true);
+    assert_eq!(released.plan_undo("main", 1).unwrap().to, at(6));
+    assert_eq!(released.plan_undo("main", 2).unwrap_err().bus_code(), ("precondition", "released_record"));
+
+    let mut back = tree.clone();
+    back.apply(&numbered(8, "main", Some(2), UndoEntryKind::HeadMove { from: at(7), to: at(2) })).unwrap();
+    assert_eq!(back.plan_redo("main", None, 1).unwrap().to, at(6));
+    assert_eq!(back.plan_redo("main", None, 2).unwrap().to, at(7));
+    assert_eq!(back.plan_redo("main", Some(at(6)), 2).unwrap().to, at(7));
+    assert_eq!(back.plan_redo("main", Some(at(3)), 1).unwrap_err().bus_code(), ("precondition", "nothing_to_redo"));
+}
+
+/// AC-9, REQ-012: redo goes only to states of its own branch, whatever was visited last.
+#[test]
+fn ac9_a_redo_stays_on_its_branch() {
+    let at = |n: u8| Digest::from_bytes([n; 32]);
+    let write = || called("t.write", SideEffect::W2);
+    let none = ("precondition", "nothing_to_redo");
+    let mut tree = UndoTree::fold(&[
+        numbered(1, "main", None, write()),
+        numbered(2, "agent/a/1", Some(1), write()),
+        numbered(3, "agent/a/1", Some(2), write()),
+    ])
+    .unwrap();
+    assert_eq!(tree.plan_redo("main", None, 1).unwrap_err().bus_code(), none);
+    assert_eq!(tree.plan_redo("main", Some(at(2)), 1).unwrap_err().bus_code(), none);
+    // An undo on main, and then the agent works on: what main had comes back all the same.
+    for entry in [
+        numbered(4, "main", Some(1), write()),
+        numbered(5, "main", Some(1), UndoEntryKind::HeadMove { from: at(4), to: at(1) }),
+        numbered(6, "agent/a/1", Some(1), UndoEntryKind::HeadMove { from: at(3), to: at(1) }),
+        numbered(7, "agent/a/1", Some(2), UndoEntryKind::HeadMove { from: at(1), to: at(2) }),
+    ] {
+        tree.apply(&entry).unwrap();
+    }
+    assert_eq!(tree.plan_redo("main", None, 1).unwrap().to, at(4));
+    assert_eq!(tree.plan_redo("agent/a/1", None, 1).unwrap().to, at(3));
+    // A branch that begins where main was goes over the states before it as well.
+    let trial = [
+        numbered(8, "trial", Some(4), write()),
+        numbered(9, "trial", Some(1), UndoEntryKind::HeadMove { from: at(8), to: at(1) }),
+    ];
+    for entry in &trial {
+        tree.apply(entry).unwrap();
+    }
+    assert_eq!(tree.plan_redo("trial", None, 2).unwrap().to, at(8));
+}
+
+/// REQ-011 with a request in the promoted work: the undo of a promotion is one step to the head that the branch had, whatever the source
 /// holds, and redo returns to the promotion. Only a released record that came in with it is a barrier.
 #[test]
-fn ac8_a_promotion_is_undone_in_one_step() {
+fn a_request_does_not_stop_the_undo_of_a_promotion() {
     let hash = |n: u8| Digest::from_bytes([n; 32]);
     let entry = |n: u8, branch: &str, parent: Option<u8>, command: &str, class, undoable| UndoEntry {
         seq: u64::from(n),

@@ -89,7 +89,7 @@ impl Seen {
             let through = limit.map_or(i64::MAX, |n| last.saturating_add(n));
             Journal::visit_verified_range(&self.store, RECORD_STREAM, after, through, |e| {
                 read.add(&e, &self.undoable)?;
-                read.at = Some((e.header.seq, e.header.hash));
+                read.at = Some((e.header().seq, e.header().hash));
                 Ok::<(), BusError>(())
             })
         };
@@ -182,17 +182,17 @@ impl Read {
     }
 
     fn add(&mut self, e: &VerifiedEntry, undoable: &BTreeSet<String>) -> Result<(), BusError> {
-        let hash = Digest::from_bytes(e.header.hash.0);
+        let hash = Digest::from_bytes(e.header().hash.0);
         // The runs first: nothing else may stand when an entry is refused, for it is read again.
-        if let HeaderBody::Command(c) = &e.header.body {
-            let meta = meta_of(&e.header, c);
+        if let HeaderBody::Command(c) = &e.header().body {
+            let meta = meta_of(e.header(), c);
             if [PROGRAM_RUN, FINALISE_RUN_COMMAND].contains(&meta.command.as_str()) {
                 self.add_run(e, &meta)?;
             }
-            if !e.header.branch.starts_with("run/") {
+            if !e.header().branch.starts_with("run/") {
                 let mut own = BTreeSet::new();
                 for field in [Field::Args, Field::Events] {
-                    e.payload.values.get(&field).into_iter().for_each(|v| identities(v, &mut own));
+                    e.payload().values.get(&field).into_iter().for_each(|v| identities(v, &mut own));
                 }
                 self.named.insert(hash, own);
             }
@@ -204,9 +204,9 @@ impl Read {
                 }
             }
         }
-        let tree = self.tree.take().filter(|_| e.header.seq <= MAX_TREE_ENTRIES);
+        let tree = self.tree.take().filter(|_| e.header().seq <= MAX_TREE_ENTRIES);
         self.tree = tree.and_then(|mut tree| {
-            let entry = UndoEntry::from_header(&e.header, |id, major| undoable.contains(&format!("{id}@{major}")));
+            let entry = UndoEntry::from_header(e.header(), |id, major| undoable.contains(&format!("{id}@{major}")));
             tree.apply(&entry).ok().map(|()| tree)
         });
         let branches = self.branches.take();
@@ -215,7 +215,7 @@ impl Read {
     }
 
     fn add_run(&mut self, e: &VerifiedEntry, meta: &EntryMeta) -> Result<(), BusError> {
-        let Some(CValue::Arr(events)) = e.payload.values.get(&Field::Events) else {
+        let Some(CValue::Arr(events)) = e.payload().values.get(&Field::Events) else {
             return Err(invariant("a run entry has no readable events"));
         };
         let runs = Arc::make_mut(&mut self.runs);
@@ -231,7 +231,8 @@ impl Read {
 
 /// `table` after `e`, by the rules of [`fid_journal::replay_branches_store`]; `None` when it breaks one.
 fn with_entry(mut table: Branches, e: &VerifiedEntry) -> Option<Branches> {
-    if let (HeaderBody::Command(_), Some(CValue::Arr(events))) = (&e.header.body, e.payload.values.get(&Field::Events))
+    if let (HeaderBody::Command(_), Some(CValue::Arr(events))) =
+        (&e.header().body, e.payload().values.get(&Field::Events))
     {
         for (i, event) in events.iter().enumerate() {
             let CValue::Obj(o) = event else { continue };
@@ -241,13 +242,13 @@ fn with_entry(mut table: Branches, e: &VerifiedEntry) -> Option<Branches> {
                 continue;
             };
             let body = o.get("body").filter(|_| o.len() == 2)?;
-            let origin = EntryOrigin::of_event(&e.header, i).ok()?;
+            let origin = EntryOrigin::of_event(e.header(), i).ok()?;
             table.apply(&origin, &BranchEvent::from_parts(kind, body).ok()?).ok()?;
         }
     }
-    if let Ok(name) = BranchName::parse(&e.header.branch) {
-        if table.get(name.as_str()).is_some() {
-            table.set_head(&name, Digest::from_bytes(e.header.hash.0)).ok()?;
+    if let Ok(name) = BranchName::parse(&e.header().branch) {
+        if !e.header().body.says_who_works() && table.get(name.as_str()).is_some() {
+            table.set_head(&name, Digest::from_bytes(e.header().hash.0)).ok()?;
         }
     }
     Some(table)
@@ -284,9 +285,9 @@ pub fn compare_with_full_reads(store: Store) -> Result<usize, String> {
     // The same by the plainest way, with nothing kept from entry to entry but what is asked for.
     let (mut metas, mut runs, mut named) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
     Journal::visit_verified_store(&store, RECORD_STREAM, |e| {
-        let HeaderBody::Command(c) = &e.header.body else { return Ok(()) };
-        let (hash, meta) = (Digest::from_bytes(e.header.hash.0), meta_of(&e.header, c));
-        if let Some(CValue::Arr(events)) = e.payload.values.get(&Field::Events) {
+        let HeaderBody::Command(c) = &e.header().body else { return Ok(()) };
+        let (hash, meta) = (Digest::from_bytes(e.header().hash.0), meta_of(e.header(), c));
+        if let Some(CValue::Arr(events)) = e.payload().values.get(&Field::Events) {
             for event in events.iter().filter_map(|e| if let CValue::Obj(o) = e { Some(o) } else { None }) {
                 if RUN_EVENTS.iter().any(|t| event.get("type") == Some(&CValue::Str((*t).to_owned()))) {
                     fold_run(&mut runs, &meta, event.get("body").unwrap_or(&CValue::Null))?;
@@ -295,7 +296,7 @@ pub fn compare_with_full_reads(store: Store) -> Result<usize, String> {
         }
         let mut own = BTreeSet::new();
         for field in [Field::Args, Field::Events] {
-            e.payload.values.get(&field).into_iter().for_each(|v| identities(v, &mut own));
+            e.payload().values.get(&field).into_iter().for_each(|v| identities(v, &mut own));
         }
         named.insert(hash, own);
         metas.insert(hash, meta);

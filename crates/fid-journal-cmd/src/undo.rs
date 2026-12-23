@@ -33,6 +33,7 @@ pub fn undo_bus_error(e: &UndoError) -> BusError {
         UndoError::Schema(_) => BusError::Validation(ValidationReason::Schema, d),
         UndoError::InputLimit(_) => BusError::Validation(ValidationReason::InputLimit, d),
         UndoError::Storage(_) => BusError::Internal(InternalReason::Storage, d),
+        UndoError::Corrupt(f) if f.newer().is_some() => BusError::Precondition(PreconditionReason::False, d),
         UndoError::Tampered(_) | UndoError::Corrupt(_) => BusError::Internal(InternalReason::InvariantViolated, d),
     }
 }

@@ -147,14 +147,15 @@ pub(crate) fn meta_of(header: &EntryHeader, c: &CommandHeader) -> EntryMeta {
 }
 
 fn recorded(e: VerifiedEntry) -> Result<Option<RecordedCommand>, BusError> {
-    let HeaderBody::Command(c) = &e.header.body else { return Ok(None) };
-    let mut values = e.payload.values;
-    let bad = || invariant(&format!("entry {} has no readable payload", e.header.hash));
+    let header = e.header().clone();
+    let HeaderBody::Command(c) = &header.body else { return Ok(None) };
+    let mut values = e.into_payload().values;
+    let bad = || invariant(&format!("entry {} has no readable payload", header.hash));
     let Some(CValue::Str(id)) = values.remove(&Field::Identity) else { return Err(bad()) };
-    let principal = PrincipalRef { kind: e.header.principal.kind, id: PrincipalId::new(&id).map_err(|_| bad())? };
+    let principal = PrincipalRef { kind: header.principal.kind, id: PrincipalId::new(&id).map_err(|_| bad())? };
     let Some(CValue::Arr(events)) = values.remove(&Field::Events) else { return Err(bad()) };
     Ok(Some(RecordedCommand {
-        entry: Digest::from_bytes(e.header.hash.0),
+        entry: Digest::from_bytes(header.hash.0),
         principal,
         command: c.id.clone(),
         major: c.major,
@@ -171,8 +172,8 @@ impl ProgramHost for Host {
         }
         let mut out = BTreeMap::new();
         self.entries.visit(&mut |e| {
-            if let HeaderBody::Command(c) = &e.header.body {
-                let meta = meta_of(&e.header, c);
+            if let HeaderBody::Command(c) = &e.header().body {
+                let meta = meta_of(e.header(), c);
                 out.insert(meta.hash, meta);
             }
             Ok(())
@@ -185,7 +186,7 @@ impl ProgramHost for Host {
         let place: BTreeMap<Digest, usize> = path.iter().enumerate().map(|(i, d)| (*d, i)).collect();
         let mut out: Vec<Option<RecordedCommand>> = path.iter().map(|_| None).collect();
         self.entries.visit(&mut |e| {
-            let at = place.get(&Digest::from_bytes(e.header.hash.0)).copied();
+            let at = place.get(&Digest::from_bytes(e.header().hash.0)).copied();
             if let Some(slot) = at.and_then(|i| out.get_mut(i)) {
                 *slot = recorded(e)?;
             }

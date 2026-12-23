@@ -26,4 +26,4 @@ mod port;
 pub use call::{ApiReply, BusCall};
 pub use error::{ApiError, ApiStage, InvalidApiError, INVALID_API_ERROR, MAX_CODE_BYTES, MAX_DETAIL_CHARS};
 pub use fid_types::PrincipalKind;
-pub use port::{BusPort, ChannelInfo, PortKind};
+pub use port::{BusPort, CancelFlag, ChannelInfo, PortKind};

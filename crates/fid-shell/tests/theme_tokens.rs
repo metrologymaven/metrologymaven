@@ -928,7 +928,7 @@ fn set_theme_via_bus_reconciles_effective_setting_under_scope_precedence() {
         fn confirm_human(&mut self) -> Result<(), ApiError> {
             Ok(())
         }
-        fn call(&mut self, call: &BusCall) -> ApiReply {
+        fn call_cancellable(&mut self, call: &BusCall, _: std::sync::Arc<dyn fid_bus_api::CancelFlag>) -> ApiReply {
             match call.command.as_str() {
                 "settings.set_value@1" => {
                     if let CValue::Obj(obj) = &call.params {

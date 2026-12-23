@@ -140,6 +140,7 @@ impl From<EntryError> for LedgerError {
             EntryError::RngUnavailable => LedgerError::RngUnavailable,
             EntryError::HashMismatch => LedgerError::HashMismatch,
             EntryError::MissingSalt(f) => LedgerError::Schema(format!("missing salt for {f}")),
+            newer @ EntryError::Newer(_) => LedgerError::Schema(newer.to_string()),
         }
     }
 }

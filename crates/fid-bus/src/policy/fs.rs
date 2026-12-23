@@ -102,6 +102,8 @@
 //! state, which is an observed input.
 
 use crate::error::{BusError, Detail, InternalReason, PolicyReason, PreconditionReason};
+use crate::handler::Event;
+use crate::observe::CallRecord;
 use crate::principal::{forbidden, Principal, PrincipalKind};
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::Dir;
@@ -112,6 +114,7 @@ use fid_store::layout::{
 };
 use fid_store::settings::{resolve as resolve_settings, Scope, SettingWarning, SettingsRegistry, Sources};
 use fid_store::StoreError;
+use fid_types::{kept_path, FILE_LABEL};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -946,20 +949,218 @@ fn raw_refused(kind: PrincipalKind) -> BusError {
     )
 }
 
+/// Whether a principal of this kind may pass `value`, which is no handle. What a project has kept of a path
+/// (`file:<name>`, D-110) names no file, whoever passes it.
+fn check_raw(kind: PrincipalKind, value: &str) -> Result<(), BusError> {
+    if !may_pass_raw(kind) {
+        return Err(raw_refused(kind));
+    }
+    if value.starts_with(FILE_LABEL) {
+        return Err(bad_handle("this is what a project has kept of a path, and names no file"));
+    }
+    Ok(())
+}
+
+/// The `path_like` parameters in `params` that are no handles, with their names.
+fn raw_paths(def: &CommandDef, params: &CValue) -> Vec<(String, String)> {
+    let CValue::Obj(values) = params else { return Vec::new() };
+    let raw = |name: String| match values.get(&name) {
+        Some(CValue::Str(s)) if !is_handle(s) => Some((name, s.clone())),
+        _ => None,
+    };
+    path_like_params(def).into_iter().filter_map(raw).collect()
+}
+
+/// Whether `params` hold a path of this computer (D-110: such a call takes no idempotency key).
+pub(crate) fn has_raw_path(def: &CommandDef, params: &CValue) -> bool {
+    !raw_paths(def, params).is_empty()
+}
+
+/// `params` as a project keeps them (D-110): each path as [`kept_path`] gives it.
+pub(crate) fn kept_params(def: &CommandDef, mut params: CValue) -> CValue {
+    let raw = raw_paths(def, &params);
+    if let CValue::Obj(values) = &mut params {
+        for (name, path) in raw {
+            values.insert(name, CValue::Str(kept_path(&path)));
+        }
+    }
+    params
+}
+
+/// How many paths a handler may leave out of its arguments (`Handler::kept_params`): each is looked for in
+/// all that the entry holds.
+const MAX_LEFT_OUT: usize = 256;
+
+/// Refuses `events` and a `record` in which a string contains a path of this computer from `params`, the
+/// same path after links are resolved, or the folder of either (D-110), written with `/` or `\\` and with one
+/// or more of them between two names. What stands in a file that the call has read is from there, and what
+/// the caller has typed into another parameter is text of theirs: the arguments hold it already. A folder of
+/// one component, such as `/tmp`, says nothing and is in many paths.
+pub(crate) fn no_full_paths(
+    def: &CommandDef,
+    params: &CValue,
+    kept: &CValue,
+    events: &[Event],
+    record: &CallRecord,
+) -> Result<(), BusError> {
+    let mut wanted = BTreeSet::new();
+    let raw = raw_paths(def, params);
+    for path in raw.iter().map(|(_, path)| path) {
+        // What a replay passes names no file.
+        if !path.starts_with(FILE_LABEL) {
+            paths_of(path, &mut wanted);
+        }
+    }
+    // What the handler has left out may not come back.
+    let mut stays = BTreeSet::new();
+    texts_of(kept, &mut |text| {
+        stays.insert(text);
+    });
+    let mut left_out = BTreeSet::new();
+    texts_of(params, &mut |text| {
+        let known = stays.contains(text) || raw.iter().any(|(_, path)| path == text);
+        if text.contains(['/', '\\']) && !known {
+            left_out.insert(text);
+        }
+    });
+    let mut forms = BTreeSet::new();
+    let mut count = 0usize;
+    for text in left_out {
+        // A name after a handle can be the rest of that handle, whose file name holds a comma.
+        let of_handle = |item: &str| is_handle(text) && !item.contains(':') && !item.starts_with(['/', '\\', '~', '.']);
+        let single = |item: &str| is_handle(item) && item.matches(':').count() == 1;
+        let items = text.split([';', ',', '|', '\n']).filter(|item| item.contains(['/', '\\'])).map(trim_quotes);
+        let before = count;
+        for item in items.filter(|item| !single(item) && !of_handle(item)) {
+            // `file://host/path`, where the host is mostly empty.
+            let is_url = item.get(..7).is_some_and(|start| start.eq_ignore_ascii_case("file://"));
+            if let Some((_, path)) = item.get(7..).filter(|_| is_url).and_then(|rest| rest.split_once('/')) {
+                forms.insert(format!("/{path}"));
+            }
+            forms.insert(item.to_string());
+            for part in item.split(':').filter(|part| part.contains(['/', '\\'])) {
+                forms.insert(trim_quotes(part).to_string());
+                count = count.saturating_add(1);
+                // Each is looked for in all that the entry holds.
+                if count > MAX_LEFT_OUT {
+                    let why = format!("the handler leaves more than {MAX_LEFT_OUT} paths out of its arguments");
+                    return Err(invariant(&why));
+                }
+            }
+        }
+        if count > before {
+            forms.insert(trim_quotes(text).to_string());
+        }
+    }
+    for form in &forms {
+        paths_of(form, &mut wanted);
+    }
+    if wanted.is_empty() {
+        return Ok(());
+    }
+    let mut told = Vec::new();
+    let mut tells = |text: &str| told.extend(with_slashes(text));
+    events.iter().for_each(|e| texts_of(e.body(), &mut |text| tells(text)));
+    record.each_text(&mut tells)?;
+    let paths = path_like_params(def);
+    let mut typed = Vec::new();
+    if let CValue::Obj(all) = kept {
+        for (_, value) in all.iter().filter(|(name, _)| !paths.contains(*name)) {
+            texts_of(value, &mut |text| typed.extend(with_slashes(text)));
+        }
+    }
+    let holds = |all: &[String], path: &str| all.iter().any(|text| text.contains(path));
+    for path in wanted {
+        if holds(&told, &path) && !holds(&typed, &path) && !record.in_content(&path)? {
+            let why = "an event or a recorded input holds a path of this computer; use a handle below an approved root";
+            return Err(invariant(why));
+        }
+    }
+    Ok(())
+}
+
+/// `text` without the blanks, quotes and brackets around it.
+fn trim_quotes(text: &str) -> &str {
+    let around = |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '<' | '>' | '(' | ')' | '[' | ']');
+    text.trim_matches(around)
+}
+
+/// `text` with one `/` for each run of `/` and `\\`, or nothing if it has none and so holds no path.
+fn with_slashes(text: &str) -> Option<String> {
+    let mut last = false;
+    let same = |c: char| {
+        let slash = matches!(c, '/' | '\\');
+        let again = std::mem::replace(&mut last, slash) && slash;
+        (!again).then_some(if slash { '/' } else { c })
+    };
+    text.contains(['/', '\\']).then(|| text.chars().filter_map(same).collect())
+}
+
+/// Adds `path`, the same after links are resolved and the folder of either to `wanted`, as
+/// [`with_slashes`] writes them, if they name more than one folder or file.
+fn paths_of(path: &str, wanted: &mut BTreeSet<String>) {
+    let mut add = |path: &str| {
+        let Some(path) = with_slashes(path) else { return };
+        let path = path.trim_end_matches('/');
+        let names = |p: &str| p.split('/').filter(|n| !matches!(*n, "" | "." | ".." | "~")).count();
+        let folder = path.rsplit_once('/').map(|(folder, _)| folder);
+        wanted.extend([Some(path), folder].into_iter().flatten().filter(|p| names(p) > 1).map(str::to_string));
+    };
+    add(path);
+    let path = Path::new(path);
+    if path.is_absolute() {
+        // The file of an export is not there yet.
+        let folder = path.parent().and_then(|p| std::fs::canonicalize(p).ok());
+        let real = std::fs::canonicalize(path).ok().or_else(|| Some(folder?.join(path.file_name()?)));
+        if let Some(real) = real.as_deref().and_then(Path::to_str) {
+            add(real);
+        }
+    }
+}
+
+/// Gives every string in `value`, and every name of a member, to `found`.
+pub(crate) fn texts_of<'a>(value: &'a CValue, found: &mut dyn FnMut(&'a str)) {
+    match value {
+        CValue::Str(s) => found(s),
+        CValue::Arr(items) => items.iter().for_each(|v| texts_of(v, found)),
+        CValue::Obj(o) => {
+            for (name, v) in o {
+                found(name);
+                texts_of(v, found);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// REQ-001 for a whole call: every `path_like` parameter present in `params` must hold a string,
 /// and, for any principal but `human`, a handle. Commits nothing; run it before anything else. Every
 /// surface applies the same rule before it calls the bus (`AUTO.SURF.ROOTS`).
 /// Errors: `policy/raw_path_refused`, `policy/bad_handle` (a non-string value);
 /// `internal/invariant_violated` for a nested `path_like` declaration.
 pub fn check_raw_paths(principal: &Principal, def: &CommandDef, params: &CValue) -> Result<(), BusError> {
+    check_paths(principal, def, params, false)
+}
+
+/// [`check_raw_paths`]. A call that is `recorded` holds its paths as the project has kept them, and its
+/// files come from the record (D-110, D-107).
+pub(crate) fn check_paths(
+    principal: &Principal,
+    def: &CommandDef,
+    params: &CValue,
+    recorded: bool,
+) -> Result<(), BusError> {
     no_nested_path_like(def)?;
     let CValue::Obj(values) = params else { return Ok(()) };
     for name in path_like_params(def) {
         match values.get(&name) {
             None => {}
             Some(CValue::Str(s)) => {
-                if !is_handle(s) && !may_pass_raw(principal.kind()) {
-                    return Err(raw_refused(principal.kind()));
+                if recorded && s.starts_with(FILE_LABEL) && may_pass_raw(principal.kind()) {
+                    continue;
+                }
+                if !is_handle(s) {
+                    check_raw(principal.kind(), s)?;
                 }
             }
             Some(_) => return Err(bad_handle("a path_like parameter must be a string")),
@@ -1395,9 +1596,7 @@ pub fn resolve(
     let kind = principal.kind();
     let access = Access::from_fs_effect(def.fs_effect);
     if !is_handle(value) {
-        if !may_pass_raw(kind) {
-            return Err(raw_refused(kind));
-        }
+        check_raw(kind, value)?;
         let access = access.ok_or_else(|| policy(PolicyReason::BadRoot, "the command declares no file effect"))?;
         let mut path = resolve_raw(access, value, &allowed).inspect_err(|e| tell(roots, access, value, e))?;
         path.guard = roots.guard.clone().map(|g| (g, value.to_owned()));
@@ -2078,9 +2277,7 @@ fn resolve_folder_for(
         rel.push(last);
         (dir, canon, root_key, rel, Some(root.kind), root.extensions.clone())
     } else {
-        if !may_pass_raw(kind) {
-            return Err(raw_refused(kind));
-        }
+        check_raw(kind, value)?;
         if value.len() > MAX_RAW_PATH_BYTES || value.contains('\0') {
             return Err(bad_handle("the raw path is too long or holds NUL"));
         }

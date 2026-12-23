@@ -242,7 +242,7 @@ impl BusPort for GuiBusPort {
         Ok(())
     }
 
-    fn call(&mut self, call: &BusCall) -> ApiReply {
+    fn call_cancellable(&mut self, call: &BusCall, _: std::sync::Arc<dyn fid_bus_api::CancelFlag>) -> ApiReply {
         let head = match self.journal.branch_head("main") {
             Ok(Some(h)) => h,
             Ok(None) => GENESIS_PREV,

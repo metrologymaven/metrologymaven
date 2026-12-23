@@ -366,24 +366,14 @@ pub fn open_read_with(loc: &ProjectLocation, plan: &MigrationPlan) -> Result<Dat
 /// Opens `project.db` of a read-only project folder (`CORE.STO.LAYOUT` REQ-011, a folder
 /// resolved in an import root) so that no file is created or written: SQLite's `immutable=1`
 /// with `mode=ro`, which takes no lock and never touches a `-wal` or `-shm` file. Every read of a
-/// project that can be written leaves an empty `-wal` and a `-shm`, which hold no data: they are
-/// ignored. A `-wal` or a `-journal` with content means that the database file alone may not be the
+/// project that can be written leaves an empty `-wal` and a `-shm`, its index, which hold no data: such
+/// a project opens. A `-wal` or a `-journal` with content means that the database file alone may not be the
 /// whole state, so the open fails with `read_only_unavailable` or `leftover_journal`. The same schema and integrity checks as
 /// [`open_read`] run.
 pub fn open_read_immutable(loc: &ProjectLocation) -> Result<Database, SchemaError> {
     PLAN.validate()?;
     let root = std::fs::canonicalize(loc.root()).map_err(StoreError::Io)?;
-    for suffix in ["-wal", "-journal"] {
-        match std::fs::symlink_metadata(root.join(format!("{DB_FILE}{suffix}"))) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(StoreError::Io(e).into()),
-            Ok(m) if m.is_file() && m.len() == 0 => {}
-            Ok(_) if suffix == "-journal" => {
-                return Err(StoreError::LeftoverJournal(format!("{DB_FILE}{suffix}")).into())
-            }
-            Ok(_) => return Err(StoreError::ReadOnlyUnavailable(ReadOnlyCause::Unmerged).into()),
-        }
-    }
+    nothing_beside(&root)?;
     let path = root.join(DB_FILE);
     let meta = match std::fs::symlink_metadata(&path) {
         Ok(meta) => meta,
@@ -399,6 +389,8 @@ pub fn open_read_immutable(loc: &ProjectLocation) -> Result<Database, SchemaErro
     loc.check_permitted(DB_FILE, DB_PART, false)?;
     let conn = connect_immutable(&path)?.ok_or(StoreError::ReadOnlyUnavailable(ReadOnlyCause::Path))?;
     let version = filled(checked_version(&conn, &PLAN, Content::Alone(meta.len()))?, loc)?;
+    // Somebody may have begun to write in the meantime.
+    nothing_beside(&root)?;
     Ok(Database { conn, version, mode: OpenMode::Read })
 }
 
@@ -565,6 +557,27 @@ fn pages_in_log(path: &Path, page: u64) -> std::io::Result<BTreeSet<u64>> {
         at += size;
     }
     Ok(committed)
+}
+
+/// Checks that no file beside the database holds commits that it lacks. `-shm` is the index of the WAL.
+/// With content it is only accepted next to an empty `-wal`: alone it says that a `-wal` was lost, as
+/// when a project in use is copied.
+fn nothing_beside(root: &Path) -> Result<(), SchemaError> {
+    let size = |suffix: &str| match std::fs::symlink_metadata(root.join(format!("{DB_FILE}{suffix}"))) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(StoreError::Io(e)),
+        Ok(m) if m.is_file() => Ok(Some(m.len())),
+        Ok(_) => Err(StoreError::ReadOnlyUnavailable(ReadOnlyCause::Unmerged)),
+    };
+    let (wal, index, journal) = (size("-wal")?, size("-shm")?, size("-journal")?);
+    if journal.unwrap_or(0) > 0 {
+        return Err(StoreError::LeftoverJournal(format!("{DB_FILE}-journal")).into());
+    }
+    let index_fits = index.unwrap_or(0) == 0 || wal == Some(0);
+    if wal.unwrap_or(0) > 0 || !index_fits {
+        return Err(StoreError::ReadOnlyUnavailable(ReadOnlyCause::Unmerged).into());
+    }
+    Ok(())
 }
 
 /// `file:` URI of a canonical absolute path with `mode=ro&immutable=1`. Every byte but

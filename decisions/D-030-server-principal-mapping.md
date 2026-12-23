@@ -16,7 +16,7 @@ When a caller reaches the optional self-hosted server (ENT) through an OIDC or S
 
 ## Context
 
-REQ-ENT-002 requires the server to map identity-provider users to principals and roles, with principals taken only from the authenticated channel (CONSTITUTION §3). `CORE.BUS.PRIN` defines a closed, exhaustive mapping from channel kind to principal kind (gui to human, cli/python/control to script, mcp to agent, service, device, internal to system). It has no channel kind for a remote, network-authenticated session, so ENT cannot add one without a change to `CORE.BUS.PRIN` (and that node is itself waiting on D-012).
+REQ-ENT-002 requires the server to map identity-provider users to principals and roles, with principals taken only from the authenticated channel (CONSTITUTION §3). `CORE.BUS.PRIN` defines a closed, exhaustive mapping from channel kind to principal kind (gui to human, cli/python/control to script (control to agent since 2026-12-22, see `CORE.BUS.PRIN`), mcp to agent, service, device, internal to system). It has no channel kind for a remote, network-authenticated session, so ENT cannot add one without a change to `CORE.BUS.PRIN` (and that node is itself waiting on D-012).
 
 The cases are:
 - a person in the self-hosted web client (WASM build) after an interactive IdP sign-in;

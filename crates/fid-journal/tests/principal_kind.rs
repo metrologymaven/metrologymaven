@@ -32,7 +32,7 @@ fn header_for(kind: PrincipalKind) -> EntryHeader {
         PrincipalDraft { kind, identity: CValue::Str("op-1".into()), on_behalf_of: None },
         AiAssistance::None,
         Manifests { registry: TOMBSTONE, kernel: TOMBSTONE },
-        SessionInfo { session_id: "s-1".into(), app_version: "0.0.1".into() },
+        SessionInfo { session_id: "s-1".into(), app_version: "0.0.1".into(), profile_digest: None },
     );
     build(&draft, FIRST_SEQ, GENESIS_PREV, &mut OsSalts).unwrap().header
 }

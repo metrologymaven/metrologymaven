@@ -35,7 +35,7 @@
 //! digests derive solely from authenticated inputs and durable journal state.
 
 use crate::error::{BusError, ConflictReason, Detail, InternalReason, NotFoundReason, PolicyReason, ValidationReason};
-use crate::handler::Event;
+use crate::handler::{CancelToken, Event};
 use crate::pipeline::{is_read, CommitHook, CommitRecord, RecordJournal, Router, StagedFold, Watch};
 use crate::principal::{forbidden, Channel, Principal, PrincipalKind, SessionKey};
 use fid_canon::{digest as canon_digest, digest_bytes, CValue, Digest};
@@ -50,6 +50,7 @@ use fid_types::{CommandId, Digest as TypesDigest, SideEffect};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 use unicode_normalization::is_nfc;
 
 /// Maximum length in bytes of a reduced agent `<client>` branch segment (REQ-001).
@@ -262,6 +263,12 @@ impl BranchHook {
         Ok(BranchHook::new(branches))
     }
 
+    /// Puts `branches` in place of the table, for a replay that moves through a journal.
+    pub fn replace(&self, branches: Branches) -> Result<(), BusError> {
+        *self.lock_branches()? = branches;
+        Ok(())
+    }
+
     fn lock_branches(&self) -> Result<MutexGuard<'_, Branches>, BusError> {
         self.branches.lock().map_err(|_| invariant("the branch hook's lock is poisoned"))
     }
@@ -347,7 +354,7 @@ impl StagedFold for BranchStage<'_> {
             self.copy.apply(&origin, &branch_ev).map_err(|e| branch_error_to_bus(&e))?;
         }
         if let Ok(bname) = BranchName::parse(&hdr.branch) {
-            if self.copy.get(bname.as_str()).is_some() {
+            if !hdr.body.says_who_works() && self.copy.get(bname.as_str()).is_some() {
                 self.copy
                     .set_head(&bname, TypesDigest::from_bytes(record.hash().0))
                     .map_err(|e| branch_error_to_bus(&e))?;
@@ -512,6 +519,13 @@ impl SessionRouter {
     /// Returns `None` for tentative (uncommitted / dry-run / failed) allocations.
     pub fn agent_branch_of(&self, session: &SessionKey) -> Result<Option<BranchName>, BusError> {
         Ok(self.agent_branch_state()?.committed.get(&session_id(session)).cloned())
+    }
+
+    /// For a replay (D-107): the calls of `session` go to the agent branch `branch`, as if the session had
+    /// committed there before. If the branch does not exist yet, the next commit creates it.
+    pub(crate) fn assume_agent_branch(&self, session: &SessionKey, branch: BranchName) -> Result<(), BusError> {
+        self.agent_branch_state()?.committed.insert(session_id(session), branch);
+        Ok(())
     }
 
     /// Forgets the open branch, any committed agent branch, and any bound agent client name
@@ -876,12 +890,17 @@ pub fn check_expected_head(branch: &str, expected: Option<Digest>, current: Dige
 
 // ------------------------------------------------------------------ branch locks
 
+/// How often a caller that waits for a branch looks whether it was cancelled.
+const CANCEL_POLL: Duration = Duration::from_millis(50);
+
 /// One branch's ticket counters: `next` is the next ticket to hand out, `serving` the ticket
-/// that holds the branch. `next - serving` callers hold or wait for the branch.
+/// that holds the branch. `next - serving` callers, without those that `left`, hold or wait for it.
 #[derive(Debug, Default)]
 struct Queue {
     next: u64,
     serving: u64,
+    /// Tickets whose callers have given up waiting.
+    left: BTreeSet<u64>,
 }
 
 #[derive(Debug, Default)]
@@ -897,6 +916,28 @@ impl LocksInner {
     /// lost, and every later writer of the branch would wait forever).
     fn queues(&self) -> MutexGuard<'_, BTreeMap<String, Queue>> {
         self.queues.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl LocksInner {
+    /// Ends the turn that is served on `branch` and begins the next one whose caller still waits.
+    fn pass_on(&self, branch: &str) {
+        let mut queues = self.queues();
+        let empty = match queues.get_mut(branch) {
+            Some(q) => {
+                q.serving = q.serving.saturating_add(1);
+                while q.left.remove(&q.serving) {
+                    q.serving = q.serving.saturating_add(1);
+                }
+                q.serving >= q.next
+            }
+            None => false,
+        };
+        if empty {
+            queues.remove(branch);
+        }
+        drop(queues);
+        self.turn.notify_all();
     }
 }
 
@@ -932,50 +973,84 @@ impl BranchLocks {
     /// the order they took their tickets. Must not be called while holding a ticket of the
     /// same branch, nor while holding the bus's commit lock (module docs).
     pub fn acquire(&self, branch: &BranchName) -> Result<BranchTicket, BusError> {
-        let name = branch.as_str();
-        let mut queues = self.inner.queues();
-        let queue = queues.entry(name.to_string()).or_default();
-        let ticket = queue.next;
-        queue.next = ticket.checked_add(1).ok_or_else(|| invariant("branch ticket counter overflow"))?;
-        // From here the ticket is taken: every exit must serve it, which the ticket's drop does.
-        let held = BranchTicket { inner: Arc::clone(&self.inner), branch: name.to_string() };
+        self.acquire_unless(branch, &CancelToken::never())
+    }
+
+    /// [`BranchLocks::acquire`] that gives up with `cancelled/requested` once `cancel` is set (REQ-009).
+    /// The callers behind it keep their order.
+    pub fn acquire_unless(&self, branch: &BranchName, cancel: &CancelToken) -> Result<BranchTicket, BusError> {
+        let mut place = {
+            let mut queues = self.inner.queues();
+            let queue = queues.entry(branch.as_str().to_string()).or_default();
+            let ticket = queue.next;
+            queue.next = ticket.checked_add(1).ok_or_else(|| invariant("branch ticket counter overflow"))?;
+            Place { inner: &self.inner, branch: branch.as_str(), ticket, waits: true }
+        };
         loop {
-            let served = queues.get(name).map(|q| q.serving == ticket);
-            match served {
-                Some(true) => break,
-                Some(false) => {}
-                None => {
-                    // Release the map before `held` is dropped: its drop locks the map.
-                    drop(queues);
-                    return Err(invariant("a branch queue vanished while a ticket was waiting"));
+            // The flag may be code of the caller, so no lock is held here.
+            cancel.check("cancel requested while the call waited for the branch")?;
+            let mut queues = self.inner.queues();
+            let served = |queues: &BTreeMap<String, Queue>| {
+                let queue = queues.get(branch.as_str());
+                queue
+                    .map(|q| q.serving == place.ticket)
+                    .ok_or_else(|| invariant("a branch queue vanished while a ticket was waiting"))
+            };
+            while !served(&queues)? {
+                if !cancel.can_be_set() {
+                    queues = self.inner.turn.wait(queues).unwrap_or_else(PoisonError::into_inner);
+                    continue;
                 }
+                // Nobody wakes this thread when the flag is set.
+                queues = self.inner.turn.wait_timeout(queues, CANCEL_POLL).unwrap_or_else(PoisonError::into_inner).0;
+                break;
             }
-            queues = self.inner.turn.wait(queues).unwrap_or_else(PoisonError::into_inner);
+            if served(&queues)? {
+                break;
+            }
         }
-        drop(queues);
-        Ok(held)
+        place.waits = false;
+        Ok(BranchTicket { inner: Arc::clone(&self.inner), branch: branch.as_str().to_string() })
     }
 
     /// How many callers hold or wait for `branch` (0 when it is free).
     pub fn queued(&self, branch: &str) -> u64 {
-        self.inner.queues().get(branch).map_or(0, |q| q.next.saturating_sub(q.serving))
+        self.inner
+            .queues()
+            .get(branch)
+            .map_or(0, |q| q.next.saturating_sub(q.serving).saturating_sub(q.left.len() as u64))
     }
 }
 
 impl Drop for BranchTicket {
     fn drop(&mut self) {
-        let mut queues = self.inner.queues();
-        let empty = match queues.get_mut(&self.branch) {
-            Some(q) => {
-                q.serving = q.serving.saturating_add(1);
-                q.serving >= q.next
-            }
-            None => false,
-        };
-        if empty {
-            queues.remove(&self.branch);
+        self.inner.pass_on(&self.branch);
+    }
+}
+
+/// A place in the queue of a branch. Dropped while it still waits, also by a panic, it is given up.
+struct Place<'a> {
+    inner: &'a LocksInner,
+    branch: &'a str,
+    ticket: u64,
+    waits: bool,
+}
+
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        if !self.waits {
+            return;
         }
-        drop(queues);
-        self.inner.turn.notify_all();
+        let mut queues = self.inner.queues();
+        match queues.get_mut(self.branch) {
+            Some(q) if q.serving != self.ticket => {
+                q.left.insert(self.ticket);
+            }
+            // Its turn has come in the meantime.
+            _ => {
+                drop(queues);
+                self.inner.pass_on(self.branch);
+            }
+        }
     }
 }

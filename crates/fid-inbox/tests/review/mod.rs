@@ -48,13 +48,14 @@ impl Port {
             BranchSide { branch: name.to_owned(), head: Some(b.head), owner: b.owner() }
         };
         BranchDiff {
-            fast_forward: true,
             source: side(source),
             target: side(target),
             ancestor: Some(j.main()),
             added: vec![],
             changed: vec![],
             removed: vec![],
+            target_at_ancestor: true,
+            source_at_ancestor: false,
         }
     }
     fn new(source: &Arc<Source>, kind: PrincipalKind, fail: Option<Digest>) -> Self {
@@ -74,7 +75,7 @@ impl BusPort for Port {
     fn confirm_human(&mut self) -> Result<(), ApiError> {
         Ok(())
     }
-    fn call(&mut self, call: &BusCall) -> ApiReply {
+    fn call_cancellable(&mut self, call: &BusCall, _: std::sync::Arc<dyn fid_bus_api::CancelFlag>) -> ApiReply {
         assert_eq!(self.kind, PrincipalKind::Human);
         let params = &call.params;
         let name = call.command.name();
@@ -86,7 +87,7 @@ impl BusPort for Port {
             "journal.create_branch" => {
                 let mut j = self.source.0.lock().unwrap();
                 let create = branch::plan_create(&j.branches, arg("name"), arg("from"), &|h| {
-                    j.entries.iter().any(|e| e.header.hash.0 == h.to_bytes())
+                    j.entries.iter().any(|e| e.header().hash.0 == h.to_bytes())
                 })
                 .unwrap();
                 j.branches

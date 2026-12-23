@@ -33,7 +33,7 @@
       "session": "ctl-1",
       "identity": { "subject": "alice", "os_user": "alice" },
       "params": {},
-      "expect": { "kind": "script", "id": "alice", "on_behalf_of": null }
+      "expect": { "kind": "agent", "id": "alice", "on_behalf_of": null }
     },
     {
       "name": "mcp",

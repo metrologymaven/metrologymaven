@@ -2616,8 +2616,36 @@
      "kind": "genesis"
     },
     "failure": {
+     "kind": "link",
+     "reason": "broken",
+     "seq": 77
+    },
+    "from_seq": "1",
+    "ok": false
+   },
+   "mutations": [
+    {
+     "header": "{\"ai_assistance\":\"suggested\",\"branch\":\"main\",\"command\":{\"algorithms\":[],\"args_commit\":\"sha256:22c108f1be3d8ae26d295a3508f9d1607a5d16ec018c7d5921c7b72fe331da07\",\"class\":\"W2\",\"determinism\":\"D0\",\"events_commit\":\"sha256:c71cfdb37655c0595fed2edabd4d09da845e24c47c1edbac22212b91ff3b1cce\",\"id\":\"program.add_step\",\"inputs\":[],\"major\":1,\"outputs\":[{\"digest\":\"sha256:f6aed0dc74197e71ee7adeb46ab2781d9eaa3470a00c5cd6fbadb0141efdc1dc\",\"entity\":\"F-0077\"}],\"seed\":\"77\"},\"hash\":\"sha256:0d8b900c2c25cac9c51ca06d34a1987603b9b173a674a1935a785f7f8c5725d3\",\"kind\":\"command\",\"logical_parent\":\"sha256:43d784dd0e54fe40daded0946966e37da2298185c9a1fb8c6ee7762018f959b0\",\"manifests\":{\"kernel\":\"sha256:5bf2be5c36b9d800533dab97aa7d165e0ac4e36d38b2de380700847be076c0e4\",\"registry\":\"sha256:394784942a994228af453d977670d5762fd2c1602264091365342efa0091c857\"},\"prev\":\"sha256:43d784dd0e54fe40daded0946966e37da2298185c9a1fb8c6ee7762018f959b0\",\"principal\":{\"commit\":\"sha256:da4e2f93301da80f8738820018d8f1ef9ec69236c408d3c6bc50fa80849652da\",\"kind\":\"agent\",\"on_behalf_of_commit\":\"sha256:d23e21364b65be1cadd9a39cc11cf3fa5710e30e02ab0ea65c4d98a41569c0bf\"},\"reason_commit\":\"sha256:f65693e25afe37176808ee84f75dad096e19ef407cdc47d01f8a955fb5d4fc1c\",\"schema_version\":6,\"seq\":\"77\",\"stream\":\"record\",\"time\":{\"mono_ns\":\"540000000000\",\"sync\":\"synced\",\"utc\":\"2026-11-01T08:08:59Z\"}}",
+     "op": "set_header",
+     "seq": 77
+    },
+    {
+     "column": "hash",
+     "op": "set_column",
+     "seq": 77,
+     "value": "sha256:0d8b900c2c25cac9c51ca06d34a1987603b9b173a674a1935a785f7f8c5725d3"
+    }
+   ],
+   "name": "unknown_version"
+  },
+  {
+   "expect": {
+    "anchor": {
+     "kind": "genesis"
+    },
+    "failure": {
      "kind": "hash",
-     "reason": "unknown_version",
+     "reason": "schema",
      "seq": 77
     },
     "from_seq": "1",
@@ -2636,7 +2664,7 @@
      "value": "sha256:56d0eaf96433d1a5e362670ecb39b6ef632b1acbc45059c857fa0ca3bc215168"
     }
    ],
-   "name": "unknown_version"
+   "name": "schema_v3_without_new_fields"
   },
   {
    "expect": {
@@ -2721,6 +2749,478 @@
     }
    ],
    "name": "schema_unknown_field"
+  },
+  {
+   "expect": {
+    "anchor": {
+     "kind": "genesis"
+    },
+    "failure": {
+     "kind": "hash",
+     "reason": "unknown_version",
+     "seq": 500
+    },
+    "from_seq": "1",
+    "ok": false
+   },
+   "mutations": [
+    {
+     "header": "{\"ai_assistance\":\"none\",\"branch\":\"main\",\"hash\":\"sha256:1dbe73bbd6bb8c93ce571d6f39f743624898bb391a82c4965d1fba15550ca541\",\"head_move\":{\"from\":\"sha256:989ac57668c49ddc0ec313d39033d24fef2e9465be81a5b70a66538b1064bea7\",\"to\":\"sha256:7fb9211fac247c12343fae962f2fae302678f7156dde388993c09265530c9b7b\"},\"kind\":\"head_move\",\"logical_parent\":\"sha256:83b7f9b5ac6d1ebdcac985f92b61832493e5754eb0acb1214eacfa4f0625f17a\",\"manifests\":{\"kernel\":\"sha256:5bf2be5c36b9d800533dab97aa7d165e0ac4e36d38b2de380700847be076c0e4\",\"registry\":\"sha256:394784942a994228af453d977670d5762fd2c1602264091365342efa0091c857\"},\"prev\":\"sha256:83b7f9b5ac6d1ebdcac985f92b61832493e5754eb0acb1214eacfa4f0625f17a\",\"principal\":{\"commit\":\"sha256:d8ed2201910270b4af5a0e60048af3939a02e04ba38abf5b464682b762c4d2b3\",\"kind\":\"human\"},\"schema_version\":6,\"seq\":\"500\",\"stream\":\"record\",\"time\":{\"mono_ns\":\"3501000000000\",\"sync\":\"synced\",\"utc\":\"2026-11-01T08:58:20Z\"}}",
+     "op": "set_header",
+     "seq": 500
+    },
+    {
+     "column": "prev_hash",
+     "op": "set_column",
+     "seq": 500,
+     "value": "sha256:83b7f9b5ac6d1ebdcac985f92b61832493e5754eb0acb1214eacfa4f0625f17a"
+    },
+    {
+     "column": "hash",
+     "op": "set_column",
+     "seq": 500,
+     "value": "sha256:1dbe73bbd6bb8c93ce571d6f39f743624898bb391a82c4965d1fba15550ca541"
+    }
+   ],
+   "name": "newer_last"
+  },
+  {
+   "expect": {
+    "anchor": {
+     "kind": "genesis"
+    },
+    "failure": {
+     "kind": "hash",
+     "reason": "unknown_version",
+     "seq": 500
+    },
+    "from_seq": "1",
+    "ok": false
+   },
+   "mutations": [
+    {
+     "header": "{\"ai_assistance\":\"none\",\"branch\":\"main\",\"hash\":\"sha256:68897be656556099f172ef981db163bc8ac504f417ada020b69648b3656da570\",\"head_move\":{\"from\":\"sha256:989ac57668c49ddc0ec313d39033d24fef2e9465be81a5b70a66538b1064bea7\",\"to\":\"sha256:7fb9211fac247c12343fae962f2fae302678f7156dde388993c09265530c9b7b\"},\"kind\":\"head_move\",\"later\":\"x\",\"logical_parent\":\"sha256:83b7f9b5ac6d1ebdcac985f92b61832493e5754eb0acb1214eacfa4f0625f17a\",\"manifests\":{\"kernel\":\"sha256:5bf2be5c36b9d800533dab97aa7d165e0ac4e36d38b2de380700847be076c0e4\",\"registry\":\"sha256:394784942a994228af453d977670d5762fd2c1602264091365342efa0091c857\"},\"prev\":\"sha256:83b7f9b5ac6d1ebdcac985f92b61832493e5754eb0acb1214eacfa4f0625f17a\",\"principal\":{\"commit\":\"sha256:d8ed2201910270b4af5a0e60048af3939a02e04ba38abf5b464682b762c4d2b3\",\"kind\":\"human\"},\"schema_version\":6,\"seq\":\"500\",\"stream\":\"record\",\"time\":{\"mono_ns\":\"3501000000000\",\"sync\":\"synced\",\"utc\":\"2026-11-01T08:58:20Z\"}}",
+     "op": "set_header",
+     "seq": 500
+    },
+    {
+     "column": "prev_hash",
+     "op": "set_column",
+     "seq": 500,
+     "value": "sha256:83b7f9b5ac6d1ebdcac985f92b61832493e5754eb0acb1214eacfa4f0625f17a"
+    },
+    {
+     "column": "hash",
+     "op": "set_column",
+     "seq": 500,
+     "value": "sha256:68897be656556099f172ef981db163bc8ac504f417ada020b69648b3656da570"
+    }
+   ],
+   "name": "newer_unknown_member"
+  },
+  {
+   "expect": {
+    "anchor": {
+     "kind": "genesis"
+    },
+    "failure": {
+     "kind": "link",
+     "reason": "broken",
+     "seq": 500
+    },
+    "from_seq": "1",
+    "ok": false
+   },
+   "mutations": [
+    {
+     "header": "{\"ai_assistance\":\"none\",\"branch\":\"main\",\"hash\":\"sha256:556b471c6babc4b9f921e8e85371b4940b32d0ae9e63198bcdbcc0ae949d421b\",\"head_move\":{\"from\":\"sha256:989ac57668c49ddc0ec313d39033d24fef2e9465be81a5b70a66538b1064bea7\",\"to\":\"sha256:7fb9211fac247c12343fae962f2fae302678f7156dde388993c09265530c9b7b\"},\"kind\":\"head_move\",\"logical_parent\":\"sha256:83b7f9b5ac6d1ebdcac985f92b61832493e5754eb0acb1214eacfa4f0625f17a\",\"manifests\":{\"kernel\":\"sha256:5bf2be5c36b9d800533dab97aa7d165e0ac4e36d38b2de380700847be076c0e4\",\"registry\":\"sha256:394784942a994228af453d977670d5762fd2c1602264091365342efa0091c857\"},\"prev\":\"sha256:26bd8b9c7d1c8949f9306ab509203b3afb25007ac9ffed879c1c9e6c29d9b6a6\",\"principal\":{\"commit\":\"sha256:d8ed2201910270b4af5a0e60048af3939a02e04ba38abf5b464682b762c4d2b3\",\"kind\":\"human\"},\"schema_version\":6,\"seq\":\"500\",\"stream\":\"record\",\"time\":{\"mono_ns\":\"3501000000000\",\"sync\":\"synced\",\"utc\":\"2026-11-01T08:58:20Z\"}}",
+     "op": "set_header",
+     "seq": 500
+    },
+    {
+     "column": "prev_hash",
+     "op": "set_column",
+     "seq": 500,
+     "value": "sha256:26bd8b9c7d1c8949f9306ab509203b3afb25007ac9ffed879c1c9e6c29d9b6a6"
+    },
+    {
+     "column": "hash",
+     "op": "set_column",
+     "seq": 500,
+     "value": "sha256:556b471c6babc4b9f921e8e85371b4940b32d0ae9e63198bcdbcc0ae949d421b"
+    }
+   ],
+   "name": "newer_not_linked"
+  },
+  {
+   "expect": {
+    "anchor": {
+     "kind": "genesis"
+    },
+    "failure": {
+     "kind": "hash",
+     "reason": "column_mismatch",
+     "seq": 500
+    },
+    "from_seq": "1",
+    "ok": false
+   },
+   "mutations": [
+    {
+     "header": "{\"ai_assistance\":\"none\",\"branch\":\"main\",\"hash\":\"sha256:1dbe73bbd6bb8c93ce571d6f39f743624898bb391a82c4965d1fba15550ca541\",\"head_move\":{\"from\":\"sha256:989ac57668c49ddc0ec313d39033d24fef2e9465be81a5b70a66538b1064bea7\",\"to\":\"sha256:7fb9211fac247c12343fae962f2fae302678f7156dde388993c09265530c9b7b\"},\"kind\":\"head_move\",\"logical_parent\":\"sha256:83b7f9b5ac6d1ebdcac985f92b61832493e5754eb0acb1214eacfa4f0625f17a\",\"manifests\":{\"kernel\":\"sha256:5bf2be5c36b9d800533dab97aa7d165e0ac4e36d38b2de380700847be076c0e4\",\"registry\":\"sha256:394784942a994228af453d977670d5762fd2c1602264091365342efa0091c857\"},\"prev\":\"sha256:83b7f9b5ac6d1ebdcac985f92b61832493e5754eb0acb1214eacfa4f0625f17a\",\"principal\":{\"commit\":\"sha256:d8ed2201910270b4af5a0e60048af3939a02e04ba38abf5b464682b762c4d2b3\",\"kind\":\"human\"},\"schema_version\":6,\"seq\":\"500\",\"stream\":\"record\",\"time\":{\"mono_ns\":\"3501000000000\",\"sync\":\"synced\",\"utc\":\"2026-11-01T08:58:20Z\"}}",
+     "op": "set_header",
+     "seq": 500
+    },
+    {
+     "column": "prev_hash",
+     "op": "set_column",
+     "seq": 500,
+     "value": "sha256:83b7f9b5ac6d1ebdcac985f92b61832493e5754eb0acb1214eacfa4f0625f17a"
+    },
+    {
+     "column": "hash",
+     "op": "set_column",
+     "seq": 500,
+     "value": "sha256:26bd8b9c7d1c8949f9306ab509203b3afb25007ac9ffed879c1c9e6c29d9b6a6"
+    }
+   ],
+   "name": "newer_other_column"
+  },
+  {
+   "expect": {
+    "anchor": {
+     "kind": "genesis"
+    },
+    "failure": {
+     "kind": "link",
+     "reason": "broken",
+     "seq": 2
+    },
+    "from_seq": "1",
+    "ok": false
+   },
+   "mutations": [
+    {
+     "header": "{\"agent_coedited\":false,\"ai_assistance\":\"none\",\"branch\":\"main\",\"hash\":\"sha256:09da51b8a2e254945fba1332be661919124a0b6716a5715cedc3eea8f533686c\",\"kind\":\"session_header\",\"logical_parent\":null,\"manifests\":{\"kernel\":\"sha256:5bf2be5c36b9d800533dab97aa7d165e0ac4e36d38b2de380700847be076c0e4\",\"registry\":\"sha256:394784942a994228af453d977670d5762fd2c1602264091365342efa0091c857\"},\"prev\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"principal\":{\"commit\":\"sha256:f976fb3f5150ee1e6ce46774d1cd9da3af3d059d6694ee0e96c6328623b6a31f\",\"kind\":\"human\"},\"schema_version\":4,\"seq\":\"1\",\"session\":{\"app_version\":\"0.1.0\",\"profile_digest\":\"sha256:92e89a1ed0d392158c9144cd57e48a1545e46928d65d2e4a382f7af577e38190\",\"session_id\":\"s-0001\"},\"stream\":\"record\",\"time\":{\"mono_ns\":\"8000000000\",\"sync\":\"synced\",\"utc\":\"2026-11-01T08:00:07Z\"}}",
+     "op": "set_header",
+     "seq": 1
+    },
+    {
+     "column": "hash",
+     "op": "set_column",
+     "seq": 1,
+     "value": "sha256:09da51b8a2e254945fba1332be661919124a0b6716a5715cedc3eea8f533686c"
+    }
+   ],
+   "name": "v4_header"
+  },
+  {
+   "expect": {
+    "anchor": {
+     "kind": "genesis"
+    },
+    "failure": {
+     "kind": "hash",
+     "reason": "schema",
+     "seq": 1
+    },
+    "from_seq": "1",
+    "ok": false
+   },
+   "mutations": [
+    {
+     "header": "{\"agent_coedited\":false,\"ai_assistance\":\"none\",\"branch\":\"main\",\"hash\":\"sha256:868d89e55712fb1af2f920df7741352902e12435ac083b85f92cc9f9116a4faf\",\"kind\":\"session_header\",\"logical_parent\":null,\"manifests\":{\"kernel\":\"sha256:5bf2be5c36b9d800533dab97aa7d165e0ac4e36d38b2de380700847be076c0e4\",\"registry\":\"sha256:394784942a994228af453d977670d5762fd2c1602264091365342efa0091c857\"},\"prev\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"principal\":{\"commit\":\"sha256:f976fb3f5150ee1e6ce46774d1cd9da3af3d059d6694ee0e96c6328623b6a31f\",\"kind\":\"human\"},\"schema_version\":4,\"seq\":\"1\",\"session\":{\"app_version\":\"0.1.0\",\"profile_digest\":\"lean\",\"session_id\":\"s-0001\"},\"stream\":\"record\",\"time\":{\"mono_ns\":\"8000000000\",\"sync\":\"synced\",\"utc\":\"2026-11-01T08:00:07Z\"}}",
+     "op": "set_header",
+     "seq": 1
+    },
+    {
+     "column": "hash",
+     "op": "set_column",
+     "seq": 1,
+     "value": "sha256:868d89e55712fb1af2f920df7741352902e12435ac083b85f92cc9f9116a4faf"
+    }
+   ],
+   "name": "v4_profile_not_a_digest"
+  },
+  {
+   "expect": {
+    "anchor": {
+     "kind": "genesis"
+    },
+    "failure": {
+     "kind": "hash",
+     "reason": "schema",
+     "seq": 1
+    },
+    "from_seq": "1",
+    "ok": false
+   },
+   "mutations": [
+    {
+     "header": "{\"agent_coedited\":false,\"ai_assistance\":\"none\",\"branch\":\"main\",\"hash\":\"sha256:6cded56d66a4e5a4d5dfb2b89cf23b0790f0750ee4ccd7d94740912a4c032891\",\"kind\":\"session_header\",\"logical_parent\":null,\"manifests\":{\"kernel\":\"sha256:5bf2be5c36b9d800533dab97aa7d165e0ac4e36d38b2de380700847be076c0e4\",\"registry\":\"sha256:394784942a994228af453d977670d5762fd2c1602264091365342efa0091c857\"},\"prev\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"principal\":{\"commit\":\"sha256:f976fb3f5150ee1e6ce46774d1cd9da3af3d059d6694ee0e96c6328623b6a31f\",\"kind\":\"human\"},\"schema_version\":4,\"seq\":\"1\",\"session\":{\"app_version\":\"0.1.0\",\"profile_digest\":null,\"session_id\":\"s-0001\"},\"stream\":\"record\",\"time\":{\"mono_ns\":\"8000000000\",\"sync\":\"synced\",\"utc\":\"2026-11-01T08:00:07Z\"}}",
+     "op": "set_header",
+     "seq": 1
+    },
+    {
+     "column": "hash",
+     "op": "set_column",
+     "seq": 1,
+     "value": "sha256:6cded56d66a4e5a4d5dfb2b89cf23b0790f0750ee4ccd7d94740912a4c032891"
+    }
+   ],
+   "name": "v4_profile_null"
+  },
+  {
+   "expect": {
+    "anchor": {
+     "kind": "genesis"
+    },
+    "failure": {
+     "kind": "hash",
+     "reason": "schema",
+     "seq": 1
+    },
+    "from_seq": "1",
+    "ok": false
+   },
+   "mutations": [
+    {
+     "header": "{\"agent_coedited\":false,\"ai_assistance\":\"none\",\"branch\":\"main\",\"hash\":\"sha256:9dc266de6a02321c1dc002e9e04a1b96166d8827359f036767dc980591ed2bd5\",\"kind\":\"session_header\",\"logical_parent\":null,\"manifests\":{\"kernel\":\"sha256:5bf2be5c36b9d800533dab97aa7d165e0ac4e36d38b2de380700847be076c0e4\",\"registry\":\"sha256:394784942a994228af453d977670d5762fd2c1602264091365342efa0091c857\"},\"prev\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"principal\":{\"commit\":\"sha256:f976fb3f5150ee1e6ce46774d1cd9da3af3d059d6694ee0e96c6328623b6a31f\",\"kind\":\"human\"},\"schema_version\":4,\"seq\":\"1\",\"session\":{\"app_version\":\"0.1.0\",\"session_id\":\"s-0001\"},\"stream\":\"record\",\"time\":{\"mono_ns\":\"8000000000\",\"sync\":\"synced\",\"utc\":\"2026-11-01T08:00:07Z\"}}",
+     "op": "set_header",
+     "seq": 1
+    },
+    {
+     "column": "hash",
+     "op": "set_column",
+     "seq": 1,
+     "value": "sha256:9dc266de6a02321c1dc002e9e04a1b96166d8827359f036767dc980591ed2bd5"
+    }
+   ],
+   "name": "v4_without_profile"
+  },
+  {
+   "expect": {
+    "anchor": {
+     "kind": "genesis"
+    },
+    "failure": {
+     "kind": "hash",
+     "reason": "schema",
+     "seq": 2
+    },
+    "from_seq": "1",
+    "ok": false
+   },
+   "mutations": [
+    {
+     "header": "{\"agent_coedited\":false,\"ai_assistance\":\"none\",\"branch\":\"main\",\"command\":{\"algorithms\":[],\"args_commit\":\"sha256:bdf6e5b49a28850cc939b5e4cd6a16e56f54600972d32aebb4631b530f89eb67\",\"class\":\"W2\",\"determinism\":\"D0\",\"events_commit\":\"sha256:0d7b88594b0f7efd70c2d8149c1e0e0addb7f06f91de029a06c594c57e6399e8\",\"id\":\"program.add_step\",\"inputs\":[],\"major\":1,\"outputs\":[{\"digest\":\"sha256:63cb01b1fd20f9a3cf99915131bc939fb6cb753d1b06644e92ec8a656c848c6c\",\"entity\":\"F-0002\"}],\"seed\":\"2\"},\"hash\":\"sha256:af769def6e42e31dcb9a862e5f833b322ef580770e46d0530eb32d5faf0ca471\",\"kind\":\"command\",\"logical_parent\":\"sha256:a1b0c14dc67431e85e374b1fcabb8000bd202c37a34196da980bffb7bf50b62a\",\"manifests\":{\"kernel\":\"sha256:5bf2be5c36b9d800533dab97aa7d165e0ac4e36d38b2de380700847be076c0e4\",\"registry\":\"sha256:394784942a994228af453d977670d5762fd2c1602264091365342efa0091c857\"},\"prev\":\"sha256:a1b0c14dc67431e85e374b1fcabb8000bd202c37a34196da980bffb7bf50b62a\",\"principal\":{\"commit\":\"sha256:b0040ffc43fc29f794cbd633597d4b9c2e6b1921874131d581534684c4032e29\",\"kind\":\"script\"},\"schema_version\":4,\"seq\":\"2\",\"stream\":\"record\",\"time\":{\"mono_ns\":\"15000000000\",\"sync\":\"synced\",\"utc\":\"2026-11-01T08:00:14Z\"}}",
+     "op": "set_header",
+     "seq": 2
+    },
+    {
+     "column": "hash",
+     "op": "set_column",
+     "seq": 2,
+     "value": "sha256:af769def6e42e31dcb9a862e5f833b322ef580770e46d0530eb32d5faf0ca471"
+    }
+   ],
+   "name": "v4_on_a_command"
+  },
+  {
+   "expect": {
+    "anchor": {
+     "kind": "genesis"
+    },
+    "failure": {
+     "kind": "blob",
+     "reason": "payload_mismatch",
+     "seq": 2
+    },
+    "from_seq": "1",
+    "ok": false
+   },
+   "mutations": [
+    {
+     "header": "{\"agent_coedited\":false,\"ai_assistance\":\"none\",\"branch\":\"main\",\"command\":{\"algorithms\":[],\"args_commit\":\"sha256:bdf6e5b49a28850cc939b5e4cd6a16e56f54600972d32aebb4631b530f89eb67\",\"class\":\"W2\",\"determinism\":\"D0\",\"events_commit\":\"sha256:0d7b88594b0f7efd70c2d8149c1e0e0addb7f06f91de029a06c594c57e6399e8\",\"id\":\"program.add_step\",\"inputs\":[],\"major\":1,\"outputs\":[{\"digest\":\"sha256:63cb01b1fd20f9a3cf99915131bc939fb6cb753d1b06644e92ec8a656c848c6c\",\"entity\":\"F-0002\"}],\"replay_commit\":\"sha256:70ce871f8a3d3fb449bc3c3ace6547cef02dfc74ffe48d912532a724bfdbe5b9\",\"seed\":\"2\"},\"hash\":\"sha256:8e193f98b25201352d3d6a8b87eaf8e2a98c4e1ad3f127a693058e77393213fb\",\"kind\":\"command\",\"logical_parent\":\"sha256:a1b0c14dc67431e85e374b1fcabb8000bd202c37a34196da980bffb7bf50b62a\",\"manifests\":{\"kernel\":\"sha256:5bf2be5c36b9d800533dab97aa7d165e0ac4e36d38b2de380700847be076c0e4\",\"registry\":\"sha256:394784942a994228af453d977670d5762fd2c1602264091365342efa0091c857\"},\"prev\":\"sha256:a1b0c14dc67431e85e374b1fcabb8000bd202c37a34196da980bffb7bf50b62a\",\"principal\":{\"commit\":\"sha256:b0040ffc43fc29f794cbd633597d4b9c2e6b1921874131d581534684c4032e29\",\"kind\":\"script\"},\"promoted_entry\":\"sha256:2809967df9117cd4fb353902c04b007caec86b44898198fdc1c724f8130b89ee\",\"promoted_from\":\"sha256:ae1e24ccec76dbe72bc2528dbf89f70a16f483b3d68bd8a4eebdac76a3eeb036\",\"schema_version\":5,\"seq\":\"2\",\"stream\":\"record\",\"time\":{\"mono_ns\":\"15000000000\",\"sync\":\"synced\",\"utc\":\"2026-11-01T08:00:14Z\"}}",
+     "op": "set_header",
+     "seq": 2
+    },
+    {
+     "column": "hash",
+     "op": "set_column",
+     "seq": 2,
+     "value": "sha256:8e193f98b25201352d3d6a8b87eaf8e2a98c4e1ad3f127a693058e77393213fb"
+    }
+   ],
+   "name": "v5_header"
+  },
+  {
+   "expect": {
+    "anchor": {
+     "kind": "genesis"
+    },
+    "failure": {
+     "kind": "hash",
+     "reason": "schema",
+     "seq": 2
+    },
+    "from_seq": "1",
+    "ok": false
+   },
+   "mutations": [
+    {
+     "header": "{\"agent_coedited\":false,\"ai_assistance\":\"none\",\"branch\":\"main\",\"command\":{\"algorithms\":[],\"args_commit\":\"sha256:bdf6e5b49a28850cc939b5e4cd6a16e56f54600972d32aebb4631b530f89eb67\",\"class\":\"W2\",\"determinism\":\"D0\",\"events_commit\":\"sha256:0d7b88594b0f7efd70c2d8149c1e0e0addb7f06f91de029a06c594c57e6399e8\",\"id\":\"program.add_step\",\"inputs\":[],\"major\":1,\"outputs\":[{\"digest\":\"sha256:63cb01b1fd20f9a3cf99915131bc939fb6cb753d1b06644e92ec8a656c848c6c\",\"entity\":\"F-0002\"}],\"replay_commit\":\"sha256:70ce871f8a3d3fb449bc3c3ace6547cef02dfc74ffe48d912532a724bfdbe5b9\",\"seed\":\"2\"},\"hash\":\"sha256:97a2d2982bc7a9d40c944d895d15d78ad825d12f91655c239dbef7e870ff1050\",\"kind\":\"command\",\"logical_parent\":\"sha256:a1b0c14dc67431e85e374b1fcabb8000bd202c37a34196da980bffb7bf50b62a\",\"manifests\":{\"kernel\":\"sha256:5bf2be5c36b9d800533dab97aa7d165e0ac4e36d38b2de380700847be076c0e4\",\"registry\":\"sha256:394784942a994228af453d977670d5762fd2c1602264091365342efa0091c857\"},\"prev\":\"sha256:a1b0c14dc67431e85e374b1fcabb8000bd202c37a34196da980bffb7bf50b62a\",\"principal\":{\"commit\":\"sha256:b0040ffc43fc29f794cbd633597d4b9c2e6b1921874131d581534684c4032e29\",\"kind\":\"script\"},\"promoted_entry\":\"sha256:2809967df9117cd4fb353902c04b007caec86b44898198fdc1c724f8130b89ee\",\"promoted_from\":\"main\",\"schema_version\":5,\"seq\":\"2\",\"stream\":\"record\",\"time\":{\"mono_ns\":\"15000000000\",\"sync\":\"synced\",\"utc\":\"2026-11-01T08:00:14Z\"}}",
+     "op": "set_header",
+     "seq": 2
+    },
+    {
+     "column": "hash",
+     "op": "set_column",
+     "seq": 2,
+     "value": "sha256:97a2d2982bc7a9d40c944d895d15d78ad825d12f91655c239dbef7e870ff1050"
+    }
+   ],
+   "name": "v5_origin_not_a_digest"
+  },
+  {
+   "expect": {
+    "anchor": {
+     "kind": "genesis"
+    },
+    "failure": {
+     "kind": "hash",
+     "reason": "schema",
+     "seq": 2
+    },
+    "from_seq": "1",
+    "ok": false
+   },
+   "mutations": [
+    {
+     "header": "{\"agent_coedited\":false,\"ai_assistance\":\"none\",\"branch\":\"main\",\"command\":{\"algorithms\":[],\"args_commit\":\"sha256:bdf6e5b49a28850cc939b5e4cd6a16e56f54600972d32aebb4631b530f89eb67\",\"class\":\"W2\",\"determinism\":\"D0\",\"events_commit\":\"sha256:0d7b88594b0f7efd70c2d8149c1e0e0addb7f06f91de029a06c594c57e6399e8\",\"id\":\"program.add_step\",\"inputs\":[],\"major\":1,\"outputs\":[{\"digest\":\"sha256:63cb01b1fd20f9a3cf99915131bc939fb6cb753d1b06644e92ec8a656c848c6c\",\"entity\":\"F-0002\"}],\"replay_commit\":\"sha256:70ce871f8a3d3fb449bc3c3ace6547cef02dfc74ffe48d912532a724bfdbe5b9\",\"seed\":\"2\"},\"hash\":\"sha256:265b30703f8c86661bde2cae756be3c38c726dbc68cc1d4fe81643b3b96ad9e4\",\"kind\":\"command\",\"logical_parent\":\"sha256:a1b0c14dc67431e85e374b1fcabb8000bd202c37a34196da980bffb7bf50b62a\",\"manifests\":{\"kernel\":\"sha256:5bf2be5c36b9d800533dab97aa7d165e0ac4e36d38b2de380700847be076c0e4\",\"registry\":\"sha256:394784942a994228af453d977670d5762fd2c1602264091365342efa0091c857\"},\"prev\":\"sha256:a1b0c14dc67431e85e374b1fcabb8000bd202c37a34196da980bffb7bf50b62a\",\"principal\":{\"commit\":\"sha256:b0040ffc43fc29f794cbd633597d4b9c2e6b1921874131d581534684c4032e29\",\"kind\":\"script\"},\"promoted_entry\":\"sha256:2809967df9117cd4fb353902c04b007caec86b44898198fdc1c724f8130b89ee\",\"promoted_from\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"schema_version\":5,\"seq\":\"2\",\"stream\":\"record\",\"time\":{\"mono_ns\":\"15000000000\",\"sync\":\"synced\",\"utc\":\"2026-11-01T08:00:14Z\"}}",
+     "op": "set_header",
+     "seq": 2
+    },
+    {
+     "column": "hash",
+     "op": "set_column",
+     "seq": 2,
+     "value": "sha256:265b30703f8c86661bde2cae756be3c38c726dbc68cc1d4fe81643b3b96ad9e4"
+    }
+   ],
+   "name": "v5_origin_zero"
+  },
+  {
+   "expect": {
+    "anchor": {
+     "kind": "genesis"
+    },
+    "failure": {
+     "kind": "hash",
+     "reason": "schema",
+     "seq": 2
+    },
+    "from_seq": "1",
+    "ok": false
+   },
+   "mutations": [
+    {
+     "header": "{\"agent_coedited\":false,\"ai_assistance\":\"none\",\"branch\":\"main\",\"command\":{\"algorithms\":[],\"args_commit\":\"sha256:bdf6e5b49a28850cc939b5e4cd6a16e56f54600972d32aebb4631b530f89eb67\",\"class\":\"W2\",\"determinism\":\"D0\",\"events_commit\":\"sha256:0d7b88594b0f7efd70c2d8149c1e0e0addb7f06f91de029a06c594c57e6399e8\",\"id\":\"program.add_step\",\"inputs\":[],\"major\":1,\"outputs\":[{\"digest\":\"sha256:63cb01b1fd20f9a3cf99915131bc939fb6cb753d1b06644e92ec8a656c848c6c\",\"entity\":\"F-0002\"}],\"replay_commit\":\"sha256:70ce871f8a3d3fb449bc3c3ace6547cef02dfc74ffe48d912532a724bfdbe5b9\",\"seed\":\"2\"},\"hash\":\"sha256:bcc74a59e2ed2cc9c9eb6ff70f199998080a2e462e3164c2561fd859b1717a6f\",\"kind\":\"command\",\"logical_parent\":\"sha256:a1b0c14dc67431e85e374b1fcabb8000bd202c37a34196da980bffb7bf50b62a\",\"manifests\":{\"kernel\":\"sha256:5bf2be5c36b9d800533dab97aa7d165e0ac4e36d38b2de380700847be076c0e4\",\"registry\":\"sha256:394784942a994228af453d977670d5762fd2c1602264091365342efa0091c857\"},\"prev\":\"sha256:a1b0c14dc67431e85e374b1fcabb8000bd202c37a34196da980bffb7bf50b62a\",\"principal\":{\"commit\":\"sha256:b0040ffc43fc29f794cbd633597d4b9c2e6b1921874131d581534684c4032e29\",\"kind\":\"script\"},\"promoted_entry\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"promoted_from\":\"sha256:ae1e24ccec76dbe72bc2528dbf89f70a16f483b3d68bd8a4eebdac76a3eeb036\",\"schema_version\":5,\"seq\":\"2\",\"stream\":\"record\",\"time\":{\"mono_ns\":\"15000000000\",\"sync\":\"synced\",\"utc\":\"2026-11-01T08:00:14Z\"}}",
+     "op": "set_header",
+     "seq": 2
+    },
+    {
+     "column": "hash",
+     "op": "set_column",
+     "seq": 2,
+     "value": "sha256:bcc74a59e2ed2cc9c9eb6ff70f199998080a2e462e3164c2561fd859b1717a6f"
+    }
+   ],
+   "name": "v5_entry_zero"
+  },
+  {
+   "expect": {
+    "anchor": {
+     "kind": "genesis"
+    },
+    "failure": {
+     "kind": "hash",
+     "reason": "schema",
+     "seq": 2
+    },
+    "from_seq": "1",
+    "ok": false
+   },
+   "mutations": [
+    {
+     "header": "{\"agent_coedited\":false,\"ai_assistance\":\"none\",\"branch\":\"main\",\"command\":{\"algorithms\":[],\"args_commit\":\"sha256:bdf6e5b49a28850cc939b5e4cd6a16e56f54600972d32aebb4631b530f89eb67\",\"class\":\"W2\",\"determinism\":\"D0\",\"events_commit\":\"sha256:0d7b88594b0f7efd70c2d8149c1e0e0addb7f06f91de029a06c594c57e6399e8\",\"id\":\"program.add_step\",\"inputs\":[],\"major\":1,\"outputs\":[{\"digest\":\"sha256:63cb01b1fd20f9a3cf99915131bc939fb6cb753d1b06644e92ec8a656c848c6c\",\"entity\":\"F-0002\"}],\"replay_commit\":\"sha256:70ce871f8a3d3fb449bc3c3ace6547cef02dfc74ffe48d912532a724bfdbe5b9\",\"seed\":\"2\"},\"hash\":\"sha256:57ab97ddb32c4d7cd6f785a2948e5ce22dcc2847d832fd8d005516d0a1caf893\",\"kind\":\"command\",\"logical_parent\":\"sha256:a1b0c14dc67431e85e374b1fcabb8000bd202c37a34196da980bffb7bf50b62a\",\"manifests\":{\"kernel\":\"sha256:5bf2be5c36b9d800533dab97aa7d165e0ac4e36d38b2de380700847be076c0e4\",\"registry\":\"sha256:394784942a994228af453d977670d5762fd2c1602264091365342efa0091c857\"},\"prev\":\"sha256:a1b0c14dc67431e85e374b1fcabb8000bd202c37a34196da980bffb7bf50b62a\",\"principal\":{\"commit\":\"sha256:b0040ffc43fc29f794cbd633597d4b9c2e6b1921874131d581534684c4032e29\",\"kind\":\"script\"},\"promoted_from\":\"sha256:ae1e24ccec76dbe72bc2528dbf89f70a16f483b3d68bd8a4eebdac76a3eeb036\",\"schema_version\":5,\"seq\":\"2\",\"stream\":\"record\",\"time\":{\"mono_ns\":\"15000000000\",\"sync\":\"synced\",\"utc\":\"2026-11-01T08:00:14Z\"}}",
+     "op": "set_header",
+     "seq": 2
+    },
+    {
+     "column": "hash",
+     "op": "set_column",
+     "seq": 2,
+     "value": "sha256:57ab97ddb32c4d7cd6f785a2948e5ce22dcc2847d832fd8d005516d0a1caf893"
+    }
+   ],
+   "name": "v5_without_entry"
+  },
+  {
+   "expect": {
+    "anchor": {
+     "kind": "genesis"
+    },
+    "failure": {
+     "kind": "hash",
+     "reason": "schema",
+     "seq": 2
+    },
+    "from_seq": "1",
+    "ok": false
+   },
+   "mutations": [
+    {
+     "header": "{\"agent_coedited\":false,\"ai_assistance\":\"none\",\"branch\":\"main\",\"command\":{\"algorithms\":[],\"args_commit\":\"sha256:bdf6e5b49a28850cc939b5e4cd6a16e56f54600972d32aebb4631b530f89eb67\",\"class\":\"W2\",\"determinism\":\"D0\",\"events_commit\":\"sha256:0d7b88594b0f7efd70c2d8149c1e0e0addb7f06f91de029a06c594c57e6399e8\",\"id\":\"program.add_step\",\"inputs\":[],\"major\":1,\"outputs\":[{\"digest\":\"sha256:63cb01b1fd20f9a3cf99915131bc939fb6cb753d1b06644e92ec8a656c848c6c\",\"entity\":\"F-0002\"}],\"seed\":\"2\"},\"hash\":\"sha256:d44fcda2ec2fc132504f9d6fd6d119d201d74eec7b6b58338d5b76f216fa77a2\",\"kind\":\"command\",\"logical_parent\":\"sha256:a1b0c14dc67431e85e374b1fcabb8000bd202c37a34196da980bffb7bf50b62a\",\"manifests\":{\"kernel\":\"sha256:5bf2be5c36b9d800533dab97aa7d165e0ac4e36d38b2de380700847be076c0e4\",\"registry\":\"sha256:394784942a994228af453d977670d5762fd2c1602264091365342efa0091c857\"},\"prev\":\"sha256:a1b0c14dc67431e85e374b1fcabb8000bd202c37a34196da980bffb7bf50b62a\",\"principal\":{\"commit\":\"sha256:b0040ffc43fc29f794cbd633597d4b9c2e6b1921874131d581534684c4032e29\",\"kind\":\"script\"},\"promoted_entry\":\"sha256:2809967df9117cd4fb353902c04b007caec86b44898198fdc1c724f8130b89ee\",\"promoted_from\":\"sha256:ae1e24ccec76dbe72bc2528dbf89f70a16f483b3d68bd8a4eebdac76a3eeb036\",\"schema_version\":5,\"seq\":\"2\",\"stream\":\"record\",\"time\":{\"mono_ns\":\"15000000000\",\"sync\":\"synced\",\"utc\":\"2026-11-01T08:00:14Z\"}}",
+     "op": "set_header",
+     "seq": 2
+    },
+    {
+     "column": "hash",
+     "op": "set_column",
+     "seq": 2,
+     "value": "sha256:d44fcda2ec2fc132504f9d6fd6d119d201d74eec7b6b58338d5b76f216fa77a2"
+    }
+   ],
+   "name": "v5_without_record"
+  },
+  {
+   "expect": {
+    "anchor": {
+     "kind": "genesis"
+    },
+    "failure": {
+     "kind": "hash",
+     "reason": "schema",
+     "seq": 1
+    },
+    "from_seq": "1",
+    "ok": false
+   },
+   "mutations": [
+    {
+     "header": "{\"agent_coedited\":false,\"ai_assistance\":\"none\",\"branch\":\"main\",\"hash\":\"sha256:e5151fcda439e1970bcf601f5aa109d30e5474a1d3beeb1005fcce86f0183c5f\",\"kind\":\"session_header\",\"logical_parent\":null,\"manifests\":{\"kernel\":\"sha256:5bf2be5c36b9d800533dab97aa7d165e0ac4e36d38b2de380700847be076c0e4\",\"registry\":\"sha256:394784942a994228af453d977670d5762fd2c1602264091365342efa0091c857\"},\"prev\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"principal\":{\"commit\":\"sha256:f976fb3f5150ee1e6ce46774d1cd9da3af3d059d6694ee0e96c6328623b6a31f\",\"kind\":\"human\"},\"promoted_entry\":\"sha256:3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d\",\"promoted_from\":\"sha256:ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb\",\"schema_version\":5,\"seq\":\"1\",\"session\":{\"app_version\":\"0.1.0\",\"session_id\":\"s-0001\"},\"stream\":\"record\",\"time\":{\"mono_ns\":\"8000000000\",\"sync\":\"synced\",\"utc\":\"2026-11-01T08:00:07Z\"}}",
+     "op": "set_header",
+     "seq": 1
+    },
+    {
+     "column": "hash",
+     "op": "set_column",
+     "seq": 1,
+     "value": "sha256:e5151fcda439e1970bcf601f5aa109d30e5474a1d3beeb1005fcce86f0183c5f"
+    }
+   ],
+   "name": "v5_on_a_session"
   },
   {
    "expect": {
@@ -3040,6 +3540,37 @@
     }
    ],
    "name": "unknown_role"
+  },
+  {
+   "expect": {
+    "anchor": {
+     "kind": "genesis"
+    },
+    "failure": {
+     "kind": "blob",
+     "reason": "source_ref",
+     "seq": 49
+    },
+    "from_seq": "1",
+    "ok": false
+   },
+   "mutations": [
+    {
+     "op": "set_refs",
+     "refs": [
+      [
+       "payload",
+       "sha256:72588f370da2e219236ce925c6e252c5ee1d7d0d826a1fac6a5c7185656c4c79"
+      ],
+      [
+       "source",
+       "sha256:48e4758ba5d7ec3352eed24180233e123fe93cffc3757cdb9bd8c52b42b97e21"
+      ]
+     ],
+     "seq": 49
+    }
+   ],
+   "name": "source_without_a_record"
   },
   {
    "expect": {

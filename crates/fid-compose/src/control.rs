@@ -5,8 +5,10 @@
 //! whole call and handed to the command of the bus that runs just now, if one does.
 
 use fid_bus::port::CallCanceller;
+use fid_bus_api::CancelFlag;
 use fid_mcp::modes::worker::{Report, RunningCall};
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 type Hook = Arc<dyn Fn() + Send + Sync>;
@@ -15,7 +17,6 @@ type Hook = Arc<dyn Fn() + Send + Sync>;
 struct State {
     /// A call is under way.
     runs: bool,
-    cancelled: bool,
     hooks: Vec<Hook>,
     report: Option<Arc<Report>>,
 }
@@ -24,20 +25,22 @@ struct State {
 #[derive(Clone, Default)]
 pub struct CallControl {
     state: Arc<Mutex<State>>,
+    /// Somebody asked the call that runs to stop.
+    asked: Arc<AtomicBool>,
     bus: CallCanceller,
 }
 
 impl fmt::Debug for CallControl {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let state = self.lock();
-        f.debug_struct("CallControl").field("runs", &state.runs).field("cancelled", &state.cancelled).finish()
+        f.debug_struct("CallControl").field("runs", &state.runs).field("cancelled", &self.is_cancelled()).finish()
     }
 }
 
 impl CallControl {
     /// The control of the port whose commands `bus` cancels.
     pub fn new(bus: CallCanceller) -> CallControl {
-        CallControl { state: Arc::default(), bus }
+        CallControl { bus, ..CallControl::default() }
     }
 
     /// The state holds whole values only, so that of a thread that panicked is still good.
@@ -47,14 +50,19 @@ impl CallControl {
 
     /// Whether somebody asked this call to stop. It stays so until the call ends.
     pub fn is_cancelled(&self) -> bool {
-        self.lock().cancelled
+        self.asked.load(Ordering::Acquire)
+    }
+
+    /// A flag that is set when this call is asked to stop or `other` is set. It takes no lock.
+    pub(crate) fn or(&self, other: Arc<dyn CancelFlag>) -> Arc<dyn CancelFlag> {
+        Arc::new(Either(Arc::clone(&self.asked), other))
     }
 
     /// Has `hook` called when the call is asked to stop, on the thread that asks; at once if it was already.
     /// Nobody can ask a call that no [`RunningCall::begin`] announced, as on the command line.
     pub fn on_cancel(&self, hook: impl Fn() + Send + Sync + 'static) {
         let mut state = self.lock();
-        if state.cancelled {
+        if self.is_cancelled() {
             drop(state);
             hook();
         } else if state.runs {
@@ -71,17 +79,27 @@ impl CallControl {
     }
 }
 
+struct Either(Arc<AtomicBool>, Arc<dyn CancelFlag>);
+
+impl CancelFlag for Either {
+    fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::Acquire) || self.1.is_cancelled()
+    }
+}
+
 impl RunningCall for CallControl {
     fn begin(&self) {
         let mut state = self.lock();
-        (state.runs, state.cancelled) = (true, false);
+        state.runs = true;
+        self.asked.store(false, Ordering::Release);
         state.hooks.clear();
         self.bus.arm();
     }
 
     fn end(&self) {
         let mut state = self.lock();
-        (state.runs, state.cancelled) = (false, false);
+        state.runs = false;
+        self.asked.store(false, Ordering::Release);
         state.hooks.clear();
         self.bus.disarm();
     }
@@ -92,7 +110,7 @@ impl RunningCall for CallControl {
             if !state.runs {
                 return false;
             }
-            state.cancelled = true;
+            self.asked.store(true, Ordering::Release);
             std::mem::take(&mut state.hooks)
         };
         self.bus.cancel();
@@ -109,7 +127,7 @@ impl RunningCall for CallControl {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
 
     #[test]
     fn a_wish_to_stop_belongs_to_one_call() {

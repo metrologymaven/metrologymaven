@@ -104,7 +104,12 @@ pub(super) fn dispatch(a: &Adapter, view: &dyn StateView, args: &V, c: &HandlerC
             }
         }
     }
-    let mut ids = Recording::new(SystemSource);
+    // Every command but a query brings the index up to date with the registered projects first, and
+    // an index on disk may hold what an earlier command read from them.
+    if cmd != query::COMMAND {
+        crate::observe::gap(crate::observe::OTHER_PROJECTS)?;
+    }
+    let mut ids = Recording::new(crate::observe::ids());
     let value = send(&mut commands, cmd, args, actor, &mut ids)?;
     let events = if cmd == query::COMMAND || (cmd == REGISTER && text(&value, "status") == Some("already_registered")) {
         vec![]

@@ -371,6 +371,34 @@ fn guided_fixes_preserve_diagnostics_and_use_the_check_status() {
     }
 }
 
+/// REQ-AUTO.CLI.OUT-005: only a replay that checked everything and found it the same is a success.
+#[test]
+fn a_replay_report_decides_the_exit_code() {
+    let code = |aggregate: &str, trusted_head: &str, signature: &str, cancelled: bool| {
+        let text = |s: &str| CValue::Str(s.to_string());
+        let report = [
+            ("aggregate", text(aggregate)),
+            ("cancelled", CValue::Bool(cancelled)),
+            ("signature", text(signature)),
+            ("trusted_head", text(trusted_head)),
+        ];
+        let report = CValue::Obj(report.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
+        ["journal.replay_exact@1", "journal.replay_verify@1"]
+            .map(|id| ExitCode::from_envelope(&Envelope::computed(id, report.clone())).code())
+    };
+    assert_eq!(code("IDENTICAL", "not_checked", "not_checked", false), [0, 0]);
+    assert_eq!(code("IDENTICAL", "same", "valid", false), [0, 0]);
+    assert_eq!(code("IDENTICAL", "other", "valid", false), [9, 9]);
+    assert_eq!(code("IDENTICAL", "same", "invalid", false), [9, 9]);
+    assert_eq!(code("DIVERGENT", "same", "valid", true), [9, 9]);
+    assert_eq!(code("NOT_REPLAYABLE", "same", "valid", false), [10, 10]);
+    assert_eq!(code("NOT_REPLAYABLE", "same", "valid", true), [5, 5]);
+    assert_eq!(code("EQUIVALENT", "same", "valid", false), [10, 10]);
+    // A report without an outcome is no success either.
+    let empty = Envelope::computed("journal.replay_exact@1", CValue::Obj(Default::default()));
+    assert_eq!(ExitCode::from_envelope(&empty).code(), 10);
+}
+
 /// Decision D-081: a program run commits whatever its outcome is, so the exit code reads the
 /// outcome; one it cannot read is no success.
 #[test]
