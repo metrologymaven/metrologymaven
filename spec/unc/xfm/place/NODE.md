@@ -17,7 +17,7 @@ determinism: D0
 cli: [fid unc derive-place-model]
 mcp: [unc_derive_place_model]
 journal: []
-updated: 2026-12-22
+updated: 2026-12-23
 interpretation: provisional
 ---
 
@@ -25,46 +25,47 @@ interpretation: provisional
 
 ## Purpose
 
-`unc.derive_place_model@1` makes the Uncertainty Model of a deviation along the surface normal at one place, such as a comparison point of a scan. A person states how noisy the scan is there and how well the alignment is known. The command works out how a shift and a turn of the part reach this place, which is what people leave out most often: far from the centre of the alignment a small turn is the largest part.
+`unc.derive_place_model@1` makes the Uncertainty Model of a deviation along the surface normal at one place of a scan, such as a comparison point. A person states how noisy the scan is there and how well the steps are known that placed it. The command works out how a shift and a turn reach this place, which is what people leave out most often: far from the centre of the alignment a small turn is the largest part.
 
 ## Scope
 
-**In:** the deviation along the normal at a place that is given with its normal; an alignment uncertainty that somebody states as standard uncertainties of shift and turn about three axes; the noise of the scan at the place.
+**In:** the deviation along the normal at a place that is given with its normal; the stated uncertainty of the alignment and of one registration before it, as standard uncertainties of shift and turn about three axes, each at a centre of its own; the noise of the scan at the place; the errors of the scanner over its volume and of the surface, if somebody states them.
 
-**Out:** working out the uncertainty of an alignment (`UNC.XFM.TCOV`); a full covariance matrix (`UNC.XFM.APPLY`); reading place and normal from a comparison point (`SCAN.CMP.CPT`, once a project has them); deviations along another direction; the uncertainty of the scanner over its volume (`UNC.XFM.FIELD`).
+**Out:** working out the uncertainty of an alignment (`UNC.XFM.TCOV`); taking anything from the residuals of a fit; a full covariance matrix (`UNC.XFM.APPLY`); all points of a comparison at once; a verdict for a whole colour map, whose points share errors; deviations along another direction; more than one registration.
 
 ## Requirements
 
 - **REQ-UNC.XFM.PLACE-001** When the command gets a place with its normal, the noise there and the uncertainty of the alignment, the system shall return a valid Uncertainty Model of the deviation, with one input for the noise and one for each shift and turn that reaches the place.
-- **REQ-UNC.XFM.PLACE-002** If the uncertainty of the alignment is not given, then the command shall be refused and shall say that it is not stated, and shall not take it for zero.
-- **REQ-UNC.XFM.PLACE-003** If all parts of the alignment uncertainty are zero, or one is negative, or the noise is not greater than zero, then the command shall be refused. If some are zero, then the answer shall name them as stated to be exactly known.
-- **REQ-UNC.XFM.PLACE-004** If a turn is so large for the distance from the centre of the alignment that the deviation does not follow it in a straight line, then the command shall be refused.
-- **REQ-UNC.XFM.PLACE-005** The answer shall have the part of the noise and the part of the alignment beside the whole, and what the model takes for granted.
+- **REQ-UNC.XFM.PLACE-002** If the noise or the uncertainty of the alignment is not given, or it is not said whether there was a registration, then the command shall be refused, shall not take it for zero, and shall say where a person finds the numbers with an example that can be typed.
+- **REQ-UNC.XFM.PLACE-003** If all parts of the uncertainty of a step are zero, one is negative, a length is above 10 mm, or the noise is not greater than zero, then the command shall be refused. If some are zero, then the answer shall name them as stated to be exactly known.
+- **REQ-UNC.XFM.PLACE-004** If a turn is so large for the distance from its centre that the deviation does not follow it in a straight line, then the command shall be refused.
+- **REQ-UNC.XFM.PLACE-005** The answer shall have the part of each error beside the whole, what the model takes for granted, and shall name the errors of scanner and surface as not in the model if they were not stated.
 - **REQ-UNC.XFM.PLACE-006** The command shall store nothing.
+- **REQ-UNC.XFM.PLACE-007** The model shall be made for one named scan and one named alignment, and every evaluation with it shall say that it is out of date after a new scan or a new alignment.
 
 ## Acceptance criteria
 
-- **AC-1** Given a place 200 mm beside the centre with the normal upwards, a noise of 10 um, a shift of 5 um along each axis and a turn of 50 urad about each, then the alignment has sqrt(5^2 + 10^2) um and the whole sqrt(10^2 + 5^2 + 10^2) um = 15 um, and after the calls that the answer names `unc.propagate_auto@1` reports it for the measured deviation.
-- **AC-2** Given shifts and turns drawn at random for a tilted normal and a place away from the centre, then the spread of 200 000 deviations from a plane through the place agrees with the model within 1 %.
-- **AC-3** (error path) Given no alignment uncertainty, then `alignment_not_stated`; given all zero, a negative one, a normal of length zero or a noise of zero, then each is refused with its reason; given one shift of zero, then the answer names it.
-- **AC-4** (error path) Given a turn of 20 mrad and a place 200 mm from the centre along the normal, where a turn has no effect of the first order, then `not_linear`.
-- **AC-5** Given any call, then the journal has no new entry.
+- **AC-1** Given a place 200 mm beside the centre with the normal upwards, a noise of 10 um, a shift of 5 um along each axis and a turn of 50 urad about each, then the alignment has sqrt(5^2 + 10^2) um and the whole 15 um, and after the calls that the answer names `unc.propagate_auto@1` reports it for the measured deviation, with the advice of REQ-007; given a registration, a scanner and a surface as well, then all add up in squares.
+- **AC-2** Given a registration and an alignment that shift and turn the part at random as whole rotations, for a tilted normal and a place away from both centres, then the spread of 10 000 deviations agrees with the model within 3 %, and the interval of two standard uncertainties holds the true deviation in 95.45 % of them within four standard deviations of the count.
+- **AC-3** (error path) Given no noise, no shift, no turn, or nothing about a registration, then `noise_not_stated`, `alignment_not_stated` or `registration_not_stated` with an example; given values for a registration that is `none`, then `registration_unclear`; given all zero, a negative one, a length above 10 mm, a normal of length zero or a noise of zero, then each is refused with its reason.
+- **AC-4** (error path) Given a turn of 20 mrad and a place 200 mm from the centre along the normal, where a turn has no effect of the first order, then `not_linear`, also for the registration.
+- **AC-5** Given any call, then the journal has no new entry; given another scan or another alignment, then the model has another digest.
 
 ## Design
 
-- **Registry command:** `unc.derive_place_model@1` (R1). Parameters: `name`, `place`, `normal`, `u_noise`, `centre`, `shift`, `turn`, optional `semver`. `place`, `centre` and `shift` are three lengths, `turn` three angles, `normal` three numbers of any length, all along the axes of the frame of the nominal geometry.
-- **What the uncertainties mean:** `u_noise` is the standard uncertainty of the deviation at the place from the scan alone, for example the scatter of the points about the local surface; it is not divided by a number of points. `shift` and `turn` are standard uncertainties of the pose about the axes at `centre`, where shift and turn are taken as independent. For a best fit that is about the centre of the points that were aligned.
-- **Calculation:** with `n` the unit normal and `q = place - centre`, the deviation changes by `n . s + (q x n) . r` for a small shift `s` and turn `r`.
-- **Model:** `unc.op.linear@1.0.0` with `noise` (mapped to the measured value), `shift_x` to `shift_z` with the parts of `n` and `turn_x` to `turn_z` with those of `q x n`. Parts whose factor is only a rounding are left out.
+- **Registry command:** `unc.derive_place_model@1` (R1). Parameters: `name`, `scan`, `alignment` (names or IDs), `place`, `normal`, `u_noise`, `centre`, `shift`, `turn`, `registration` (`none` or `stated`), with `registration_centre`, `registration_shift` and `registration_turn`, optional `u_scanner`, `u_surface` and `semver`. Places, centres and shifts are three lengths, turns three angles, `normal` three numbers of any length, all along the axes of the frame of the nominal geometry.
+- **What the uncertainties mean:** all are standard uncertainties. `u_noise` is that of the deviation at the place from the scan alone, for example the scatter of the points about the local surface; it is not divided by a number of points. An error limit of a datasheet is divided by the root of 3 first, which is the caller's to do. Shift and turn are those of the pose about the axes at the centre, where they are taken as independent. For a best fit that is about the centre of the points that were aligned.
+- **Calculation:** with `n` the unit normal and `q = place - centre`, the deviation changes by `n . s + (q x n) . r` for a small shift `s` and turn `r`; the steps add up in squares.
+- **Model:** `unc.op.linear@1.0.0` with `noise` (mapped to the measured value), `scanner`, `surface`, `shift_x` to `turn_z` and `registration_shift_x` to `registration_turn_z`. Parts whose factor is only a rounding are left out. The kinds `pose_shift` and `pose_turn` are what an evaluation recognises for REQ-007. The names of scan and alignment are in the digest of the source.
 - **Straight line:** a turn `r` moves the place by about `|q| r^2 / 2` besides; that may be a tenth of the whole uncertainty [limit provisional].
-- **Result:** `model`, `reference`, `model_digest`, `map`, `u_noise`, `u_alignment`, `u_deviation`, `lever`, `assumptions`, `doubts`, `interpretation`.
-- **Errors:** `alignment_not_stated`, `bad_uncertainty`, `bad_normal`, `not_linear`.
-- **The form of what is known of a pose** is that of `align.get_alignment@1`: `uncertainty.state` is `not_stated` until a method or a person states one. This command takes the stated numbers and nothing from an alignment itself.
+- **Decision:** the same rule as for every other result (`UNC.DEC`); nothing here decides.
+- **Result:** `model`, `reference`, `model_digest`, `map`, `u_noise`, `u_scanner`, `u_surface`, `u_registration`, `u_alignment`, `u_deviation`, `lever`, `registration_lever`, `assumptions`, `doubts`, `interpretation`.
+- **Errors:** `noise_not_stated`, `alignment_not_stated`, `registration_not_stated`, `registration_unclear`, `bad_uncertainty`, `bad_normal`, `not_linear`.
 - **Crate:** `fid-unc-fit`, module `place`; the numbers in `fid_kunc::contrib::pair`.
 
 ## Test fixtures
 
-Made in the tests. The trials of AC-2 use a fixed seed.
+Made in the tests, with a fixed seed.
 
 ## Build prompt
 
@@ -72,7 +73,8 @@ Made in the tests. The trials of AC-2 use a fixed seed.
 
 ## Open questions
 
-- **Neighbouring points of one scan share errors** of the scanner that a scatter does not show. They belong into `u_noise` until `UNC.XFM.FIELD` has them.
+- **The project cannot tell that a model bound by hand is out of date,** because the result of a file does not say which scan and alignment it is of. So every evaluation says it (REQ-007). A command that states the uncertainty for the points of one stored comparison can compare the digests and refuse.
+- **Neighbouring points of one scan share errors** of the scanner that a scatter does not show. They belong into `u_scanner`.
 - **On a curved surface** a shift along the surface changes the deviation by about `s^2 / (2 radius)`, which is left out.
 
 ## Children
