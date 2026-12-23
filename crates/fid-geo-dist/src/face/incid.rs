@@ -1663,10 +1663,14 @@ impl<'b> Incid<'b> {
                 let edge = self.coedge(c).ok()?.1;
                 let [t0, t1] = edge.param_range();
                 let Some(curve) = edge.curve() else { continue };
-                for k in 0..5 {
-                    let p = curve_point(curve, t0 + (t1 - t0) * (f64::from(k) / 4.0))?;
-                    let d = dot3(sub3(p, at), into);
-                    far = if d > far { d } else { far };
+                // The edges that begin at the knife can turn away after a short while.
+                let mut part = 1.0;
+                for _ in 0..12 {
+                    for t in [t0 + (t1 - t0) * part, t1 - (t1 - t0) * part] {
+                        let d = dot3(sub3(curve_point(curve, t)?, at), into);
+                        far = if d > far { d } else { far };
+                    }
+                    part *= 0.5;
                 }
             }
         }
