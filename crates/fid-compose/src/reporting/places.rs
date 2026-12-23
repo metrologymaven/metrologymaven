@@ -31,20 +31,25 @@ const NAMED: usize = 5;
 #[derive(Default)]
 pub(super) struct Points {
     results: Vec<(Uuid, PointResult)>,
-    /// The numbers of the places without a name, which count all of the project.
+    /// The numbers of the places without a name, which count all that were ever made in the project. So a place keeps its
+    /// number from one report to the next.
     numbers: BTreeMap<Uuid, usize>,
     /// In which stage the scan of each was measured, if the project has several.
     pub stages: Option<BTreeMap<Uuid, String>>,
     pub states: BTreeMap<Uuid, &'static str>,
 }
 
-/// A number for each place that nobody named, in the order in which they were made, as their IDs have it. It is not one
-/// that a name has already.
-fn numbers<'a>(all: impl Iterator<Item = (Uuid, Option<&'a str>)> + Clone) -> BTreeMap<Uuid, usize> {
-    let names: BTreeSet<&str> = all.clone().filter_map(|(_, name)| name).collect();
-    let free = (1..).filter(|n| !names.contains(unnamed(*n).as_str()));
-    let without: BTreeSet<Uuid> = all.filter(|(_, name)| name.is_none()).map(|(id, _)| id).collect();
-    without.into_iter().zip(free).collect()
+/// The number of each place of `created` that nobody named, in the order in which they were made. The number in a name
+/// such as "place 2" is given to none of them.
+fn numbers(created: &[(Uuid, Option<String>)]) -> BTreeMap<Uuid, usize> {
+    let names: BTreeSet<&str> = created.iter().filter_map(|(_, name)| name.as_deref()).collect();
+    let mut found = BTreeMap::new();
+    let mut last = 0;
+    for (id, _) in created.iter().filter(|(_, name)| name.is_none()) {
+        last = (last + 1..).find(|n| !names.contains(unnamed(*n).as_str())).unwrap_or(last);
+        found.entry(*id).or_insert(last);
+    }
+    found
 }
 
 fn unnamed(number: usize) -> String {
@@ -63,11 +68,13 @@ fn compared(of: &PointResult) -> Option<Place> {
 }
 
 impl Points {
-    /// Takes over what `project` has, or those among `only`.
-    pub fn fill(&mut self, project: &Project, only: Option<&BTreeSet<Uuid>>) {
-        let all: Vec<(Uuid, PointResult)> = project.point_results().collect();
-        self.numbers = numbers(all.iter().map(|(id, of)| (*id, of.name.as_deref())));
-        self.results = all.into_iter().filter(|(id, _)| only.is_none_or(|only| only.contains(id))).collect();
+    /// Takes over what `project` has, or those among `only`. `created` are all that were ever made.
+    pub fn fill(&mut self, project: &Project, created: &[(Uuid, Option<String>)], only: Option<&BTreeSet<Uuid>>) {
+        self.numbers = numbers(created);
+        self.results = project.point_results().filter(|(id, _)| only.is_none_or(|only| only.contains(id))).collect();
+        // In the order in which they were made. Their IDs have none.
+        let order: BTreeMap<Uuid, usize> = created.iter().zip(0..).map(|((id, _), at)| (*id, at)).collect();
+        self.results.sort_by_key(|(id, _)| order.get(id).copied().unwrap_or(usize::MAX));
     }
 
     /// The name that a person gave the place, or else its number.
@@ -187,8 +194,14 @@ mod tests {
 
     #[test]
     fn places_without_a_name_have_a_number_of_their_own() {
-        let id = |n: u128| Uuid::from_u128(n);
-        let all = [(id(9), None), (id(3), None), (id(4), Some("place 2")), (id(5), None), (id(6), Some("Foot"))];
-        assert_eq!(numbers(all.into_iter()), BTreeMap::from([(id(3), 1), (id(5), 3), (id(9), 4)]));
+        let place = |id: u128, name: Option<&str>| (Uuid::from_u128(id), name.map(str::to_owned));
+        let mut all = vec![place(9, None), place(4, Some("place 2")), place(3, None), place(6, Some("Foot"))];
+        let of = |all: &[(Uuid, Option<String>)]| -> Vec<(u128, usize)> {
+            numbers(all).into_iter().map(|(id, number)| (id.as_u128(), number)).collect()
+        };
+        assert_eq!(of(&all), [(3, 3), (9, 1)]);
+        // Whatever ID the next one has, the others keep their numbers.
+        all.push(place(1, None));
+        assert_eq!(of(&all), [(1, 4), (3, 3), (9, 1)]);
     }
 }

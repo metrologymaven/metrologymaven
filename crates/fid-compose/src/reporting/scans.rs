@@ -105,7 +105,8 @@ struct Far {
     /// The number of the comparison, counted from 1.
     of: usize,
     points: u64,
-    /// The distance of the farthest and the search distance. `None` if it is not known how far they are.
+    /// The largest distance that is known, and the search distance. Points whose distance is not known are counted with
+    /// the search distance, so the farthest one can be farther away than this. `None` where that says nothing more.
     farthest: Option<String>,
     searched: String,
 }
@@ -115,8 +116,9 @@ impl Far {
         if points.far == 0 {
             return Ok(None);
         }
+        let searched = length(points.radius_m)?;
         let farthest = Some(points.farthest_m).filter(|m| *m > points.radius_m).map(length).transpose()?;
-        Ok(Some(Self { of, points: points.far, farthest, searched: length(points.radius_m)? }))
+        Ok(Some(Self { of, points: points.far, farthest: farthest.filter(|far| *far != searched), searched }))
     }
 
     /// The sentence for the first page.
@@ -126,10 +128,10 @@ impl Far {
             1 => ["point of scan comparison", "was", "it"],
             _ => ["points of scan comparison", "were", "the farthest"],
         };
-        let away = farthest.as_ref().map_or_else(String::new, |far| format!(": {the_farthest} is {far} away"));
+        let away = farthest.as_ref().map_or_else(String::new, |far| format!(": {the_farthest} is at least {far} away"));
         format!(
             "{points} measured {points_are} {of} {were} not judged, because the reference is more than {searched} \
-             away{away}. No deviation in this report shows this. Compare again with a larger search distance."
+             away{away}. The deviations of this comparison do not show this. Compare again with a larger search distance."
         )
     }
 }
@@ -575,7 +577,7 @@ pub(super) fn read(
         _ => bad("the scans of the project cannot be read"),
     };
     let state = host.snapshot(view, ctx.cancel()).map_err(told)?;
-    points.fill(&state.project, only);
+    points.fill(&state.project, &crate::scan::points::created(view), only);
     let elements = &state.project.elements;
     let fields = || {
         let of_run = elements.iter().filter(|(id, _)| only.is_none_or(|only| only.contains(*id)));
@@ -895,14 +897,16 @@ mod tests {
         assert_eq!(
             first(vec![known]),
             ["105 measured points of scan comparison 1 were not judged, because the reference is more than 0.2000 mm \
-              away: the farthest is 0.4000 mm away. No deviation in this report shows this. Compare again with a \
-              larger search distance."]
+              away: the farthest is at least 0.4000 mm away. The deviations of this comparison do not show this. \
+              Compare again with a larger search distance."]
         );
+        // A distance that is not known, or that reads like the search distance, says nothing more.
+        assert_eq!(far(1, 1, 0.000_200_01).unwrap().unwrap().farthest, None);
         let unknown = far(2, 1, 0.).unwrap().unwrap();
         assert_eq!(
             first(vec![unknown]),
             ["1 measured point of scan comparison 2 was not judged, because the reference is more than 0.2000 mm away. \
-              No deviation in this report shows this. Compare again with a larger search distance."]
+              The deviations of this comparison do not show this. Compare again with a larger search distance."]
         );
         let many = (1..=7).map(|of| far(of, 3, 0.0004).unwrap().unwrap()).collect();
         let said = first(many);

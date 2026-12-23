@@ -40,6 +40,19 @@ pub(super) fn evaluated_by(command: &str, params: &V) -> BTreeSet<Uuid> {
     points.iter().filter_map(|p| if let V::Str(p) = p { Uuid::parse(p).ok() } else { None }).collect()
 }
 
+/// Every comparison point that was ever made in the project, in that order, with the name that it was given.
+pub(crate) fn created(view: &dyn StateView) -> Vec<(Uuid, Option<String>)> {
+    let made = view.project_events().iter().map(|(_, event)| event.body()).filter(|body| {
+        let event = member(body, EVENT).and_then(|event| member(event, "created"));
+        event.is_some()
+    });
+    made.flat_map(|body| {
+        let name = member(body, "params").and_then(|params| string(params, "name").ok()).map(str::to_owned);
+        super::outputs(body).into_iter().map(move |id| (id, name.clone()))
+    })
+    .collect()
+}
+
 /// What the results `made` were compared with, or put on.
 pub(crate) fn nominals(view: &dyn StateView, made: &BTreeSet<Uuid>) -> BTreeSet<Uuid> {
     let events = view.project_events().iter().map(|(_, event)| event.body());

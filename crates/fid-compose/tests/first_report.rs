@@ -1367,8 +1367,13 @@ fn a_place_on_a_wall_goes_with_the_stage_of_its_scan() {
     let CValue::Obj(done) = pc.done(&[&on[..], &at, &limits].concat()) else { panic!() };
     let CValue::Arr(outputs) = &done["outputs"] else { panic!("{done:?}") };
     let [CValue::Str(first), CValue::Str(second)] = outputs.as_slice() else { panic!("{done:?}") };
-    pc.done(&["compare", "point-evaluate", "--points", first, "--points", second]);
+    // The numbers are those of the places that were made, whether they have a value yet or not.
+    pc.done(&["compare", "point-evaluate", "--points", second]);
     let report = new_report(&pc);
+    pc.done(&["report", "export-html", "--resolved", &report, "--root", "root:out", "--name", "second.html"]);
+    let shown = html_texts(&std::fs::read_to_string(pc.base.join("out/second.html")).unwrap()).join(" ");
+    assert!(shown.contains("place 2 at ") && !shown.contains("place 1"), "{shown}");
+    pc.done(&["compare", "point-evaluate", "--points", first]);
     let places = "2 of 2 places on a scan are outside their limits: place 1, place 2.";
     for (format, shown) in all_formats(&pc, &report, "there") {
         assert!(shown.contains("place 1 at ") && shown.contains("place 2 at "), "{format}: {shown}");
@@ -1752,6 +1757,6 @@ fn points_beyond_the_search_distance_are_on_the_first_page() {
     pc.done(&["report", "export-pdf", "--resolved", &id, "--root", "root:out", "--name", "a.pdf"]);
     let shown = pdf_pages(&std::fs::read(pc.base.join("out/a.pdf")).unwrap()).swap_remove(0);
     let said = "2 measured points of scan comparison 1 were not judged, because the reference is more than 1.0000 mm \
-                away: the farthest is 5.0000 mm away.";
+                away: the farthest is at least 5.0000 mm away.";
     assert!(shown.contains(said), "{shown}");
 }
