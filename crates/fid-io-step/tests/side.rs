@@ -54,7 +54,7 @@ fn is_bound(r: &str) -> bool {
 }
 
 fn volume(b: &StepBody) -> f64 {
-    let m = measure::measure(&b.body, [0.0; 3]);
+    let m = measure::measure(&b.body);
     assert!(m.undecided.is_empty(), "{:?}", m.undecided);
     m.volume * 1e9
 }
@@ -218,7 +218,7 @@ fn a_torus_written_against_its_neighbours_is_turned() {
         assert!(b.body.shells().iter().all(|s| s.closed()), "{name}");
         let codes: Vec<_> = b.adjustments.iter().map(|a| a.code).collect();
         assert_eq!(codes, [AdjustmentCode::BoundsTurned], "{name}");
-        let m = measure::measure(&b.body, b.body.vertices()[0].point());
+        let m = measure::measure(&b.body);
         for (got, want) in [(m.area * 1e6, value("area")), (m.volume * 1e9, value("volume"))] {
             assert!((got - want).abs() < 1e-6 * want, "{name}: {got}, not {want}");
         }
@@ -236,7 +236,7 @@ fn rounded_edges_are_read_as_they_are_meant() {
         assert!(got.len() == 1 && !refused(&got[0]) && !told(&got[0]), "{name}");
         assert!(got[0].body.shells().iter().all(|s| s.closed()), "{name}");
         let turned = got[0].adjustments.iter().filter(|a| a.code == AdjustmentCode::BoundsTurned).count();
-        let m = measure::measure(&got[0].body, [0.0; 3]);
+        let m = measure::measure(&got[0].body);
         assert!(m.undecided.is_empty(), "{name}");
         (turned, m.area * 1e6, m.volume * 1e9)
     };

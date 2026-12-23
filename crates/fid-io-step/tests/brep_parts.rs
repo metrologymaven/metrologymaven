@@ -46,7 +46,7 @@ fn case(name: &str) -> BrepBuild {
 /// Volume of the only body, in mm^3.
 fn volume(b: &BrepBuild) -> f64 {
     assert_eq!(b.bodies.len(), 1);
-    let m = measure::measure(&b.bodies[0].body, [0.0; 3]);
+    let m = measure::measure(&b.bodies[0].body);
     assert!(m.undecided.is_empty(), "{:?}", m.undecided);
     m.volume * 1e9
 }
@@ -192,7 +192,7 @@ fn styles_of_other_systems() {
 #[test]
 fn curves_over_their_seam_and_conics() {
     use core::f64::consts::PI;
-    let area = |b: &BrepBuild| measure::measure(&b.bodies[0].body, [0.0; 3]).area * 1e6;
+    let area = |b: &BrepBuild| measure::measure(&b.bodies[0].body).area * 1e6;
     let b = case("hand/spline_seam.stp");
     clean(&b);
     assert_eq!(b.bodies[0].body.edges().len(), 2);
@@ -320,7 +320,7 @@ fn compare(part: usize, of: usize) {
         }
         let (mut area, mut volume) = (0.0, 0.0);
         for body in &b.bodies {
-            let m = measure::measure(&body.body, body.body.vertices().first().map_or([0.0; 3], |v| v.point()));
+            let m = measure::measure(&body.body);
             assert!(m.undecided.is_empty(), "{n}: {:?}", m.undecided);
             area += m.area * 1e6;
             volume += m.volume * 1e9;

@@ -1,5 +1,5 @@
-//! Which side of its loops a face lies on. Helper of [`trim`](super::trim) (spec node
-//! `GEO.CAD.TOPO.TRIM`).
+//! Which side of its loops a face lies on. Helper of [`trim`](super::trim) and [`valid`](super::valid)
+//! (spec node `GEO.CAD.TOPO.TRIM`).
 //!
 //! # The loops of a face on a periodic surface
 //!
@@ -45,9 +45,9 @@ pub(crate) enum Fault {
 }
 
 /// A crossing of the boundary with a line of constant `p`.
-struct Hit {
-    n: f64,
-    enters: bool,
+pub(crate) struct Hit {
+    pub n: f64,
+    pub enters: bool,
     /// How far the curve tolerance can move it.
     by: f64,
 }
@@ -85,7 +85,7 @@ impl View<'_> {
 
     /// The crossings of `segments` with the line `p = at` in all its copies, in ascending order along `n`
     /// (within one period where `n` has one).
-    fn hits<'s>(&self, p: usize, at: f64, segments: impl Iterator<Item = &'s TrimSeg>) -> Option<Vec<Hit>> {
+    pub fn hits<'s>(&self, p: usize, at: f64, segments: impl Iterator<Item = &'s TrimSeg>) -> Option<Vec<Hit>> {
         let (n, period) = (1 - p, self.periods[p]?);
         let mut out = Vec::new();
         for g in segments {
@@ -117,7 +117,7 @@ impl View<'_> {
     }
 
     /// Whether the crossings enter and leave by turns; `None` when their order is not clear.
-    fn turns(&self, p: usize, hits: &[Hit]) -> Option<bool> {
+    pub fn turns(&self, p: usize, hits: &[Hit]) -> Option<bool> {
         let mut good = true;
         for w in hits.windows(2) {
             let [a, b] = w else { continue };

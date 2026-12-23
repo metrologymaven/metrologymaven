@@ -484,6 +484,17 @@ impl<'a> Surf<'a> {
         vs.into_iter().filter_map(|v| Some(([0.0, v], self.point([0.0, v]).ok()?))).collect()
     }
 
+    /// `S`, `Su` and `Sv` at `uv`.
+    pub(crate) fn frame(&self, uv: [f64; DIM]) -> Option<[[f64; 3]; 3]> {
+        let [u, v] = self.param(uv);
+        let d = match self {
+            Surf::A(a) => a.eval(u, v, 1),
+            Surf::N(n) => n.eval(u, v, 1),
+        };
+        let d = d.ok()?;
+        Some([d.p, d.su?, d.sv?])
+    }
+
     /// `[|Su|, |Sv|]` at `uv`, `None` when the surface or a length cannot be evaluated.
     pub(crate) fn speeds(&self, uv: [f64; DIM]) -> Option<[f64; DIM]> {
         let [u, v] = self.param(uv);

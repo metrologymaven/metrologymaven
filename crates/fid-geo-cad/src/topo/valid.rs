@@ -48,7 +48,9 @@
 //!   ends up to the common point included) lies within `tol_m` of the vertex in space. It is
 //!   decided without computing the common point: each segment is cut back to the tolerance
 //!   and the exact predicates are asked again. A crossing that cuts off anything longer, a
-//!   retraced side made of two edges, and any contact of two loops are still reported.
+//!   retraced side made of two edges are still reported.
+//!   *Two loops* (REQ-011) are reported when one has points farther than `tol_m` from the other on both
+//!   of its sides, or when they run along each other; not when they only touch ([`touch`](super::touch)).
 //!   *Slits.* An edge that a loop runs out and back along (a sphere's seam through a pole, a
 //!   cut into a face) touches itself all along: contacts of its two uses do not count, and
 //!   where such an edge ends, neither does a contact of two segments that reach coedge ends joined
@@ -63,20 +65,32 @@
 //!   faces; `uses` is the face count.
 //! - **InconsistentOrientation** (REQ-004). TRIM's convention is that the material of a face
 //!   lies left of each loop in the `(u, v)` chart for a `Same` face and right of it for a
-//!   `Reversed` face. Each loop's signed area (shoelace over the rounded segment ends, relative
+//!   `Reversed` face. On a surface with a period the loops are followed along lines of the chart
+//!   ([`side`](super::side)): the boundary must enter and leave the material by turns, and the
+//!   material may run up to an end of the surface only at a pole or an apex. Otherwise the reasons are
+//!   `LoopsDisagree`, `AreaUndecided` (crossings too close to tell) and `LoopWinds` (a winding loop that
+//!   leaves the material without an end), and loops round nothing that leave it without an end
+//!   disagree. On a sphere or a torus both sides of a loop are a face, so its loops never disagree
+//!   with its sense; there the edges tell ([`fold`](super::fold)): a group of such faces that is folded
+//!   back at every face it meets *disagrees*, and one that is so somewhere, goes on smoothly nowhere
+//!   and has sharp edges too is undetermined (`FoldedBack`). On other surfaces each loop's signed area (shoelace over the rounded segment ends, relative
 //!   to the loop's first vertex) gives its turning sense. Relative to the face sense the outer
 //!   loop (the one marked outer, else the only loop, else the loop of strictly largest area)
 //!   must turn counter-clockwise and every inner loop clockwise: then the face *agrees* with
 //!   its sense; all of them the other way round, it *disagrees*. Anything else leaves the
 //!   face undetermined, with the reason `NoLoops`, `NoBoundary` (TRIM could not assemble it),
-//!   `LoopWinds` (a loop winds a period, as on a band or hemisphere), `AreaUndecided`
-//!   (`|area| <= 2^-40 sum |terms|` or not finite), `OuterUnknown` or `LoopsDisagree`. The
-//!   builder already makes the two coedges of a closed-shell edge opposite in sense, so they
+//!   `AreaUndecided` (`|area| <= 2^-40 sum |terms|` or not finite), `OuterUnknown` or `LoopsDisagree`. The
+//!   builder already makes the two coedges of an edge opposite in sense and puts them in one shell, so they
 //!   traverse the edge in the same direction relative to their face senses exactly when one of
 //!   their two faces agrees and the other disagrees: such an edge (two coedges in two faces of
-//!   a closed shell) is reported. When either face is undetermined the edge is unchecked
+//!   one shell, closed or open) is reported. When either face is undetermined the edge is unchecked
 //!   (entity the edge, reason the lesser code of its undetermined faces); an undetermined face
 //!   never counts as agreeing.
+//! - **InsideOut** (REQ-008). The closed shell that encloses the most must enclose a positive volume
+//!   ([`volume`](super::volume)). Smaller closed shells, voids or separate pieces, are not judged. A
+//!   volume within its error (`VolumeUndecided`) or a face whose side is not known (`NoBoundary`,
+//!   `NoVolume`) leaves the shell unchecked. No volume is taken where faces of a shell look
+//!   different ways: its edges say so.
 //! - **EdgeOffSurface** (REQ-005). For every edge with a curve and every distinct face of its
 //!   coedges, the curve at the 33 parameters `t0 + ((t1 - t0) k) / 32` (`t_32 = t1`) is
 //!   inverted onto the face surface: an analytic surface by its closed form (the distance is
@@ -123,14 +137,18 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use fid_geo_nurbs::{invert_surface, InvertError};
 
+use super::fold::folded;
 use super::geom::CurveDef;
 use super::model::{Body, CoedgeIx, EdgeIx, FaceIx, LoopIx, Sense, TopologyId};
 use super::pcurve::{
     curve_point, derive_pcurves, dist3, grid, larger, pcurve_disagreement, DisagreementError, FailReason, PcurveError,
     Pcurves, Surf, TrimCurve,
 };
+use super::side::{self, Fault};
+use super::touch::Touch;
 use super::trim::exact::{cmp, orient, Shifted};
 use super::trim::{TrimIndex, TrimSeg, Undecidable};
+use super::volume;
 
 /// Default validation tolerance in metres [unverified: needs evidence from IO.CORP STEP
 /// corpora].
@@ -154,6 +172,7 @@ pub enum DefectKind {
     PcurveMismatch,
     PcurveFailed,
     SeamWinding,
+    InsideOut,
 }
 
 impl DefectKind {
@@ -169,6 +188,7 @@ impl DefectKind {
             DefectKind::PcurveMismatch => "PcurveMismatch",
             DefectKind::PcurveFailed => "PcurveFailed",
             DefectKind::SeamWinding => "SeamWinding",
+            DefectKind::InsideOut => "InsideOut",
         }
     }
 }
@@ -195,6 +215,8 @@ pub enum Defect {
     PcurveFailed { coedge: TopologyId, reason: FailReason, best_deviation_m: f64 },
     /// GEO.CAD.TOPO.PCURVE REQ-004: a winding loop that cannot bound its face (module docs).
     SeamWinding { r#loop: TopologyId, periods: [i64; 2] },
+    /// REQ-008: the closed shell encloses less than nothing: its faces look inwards.
+    InsideOut { shell: TopologyId, volume_m3: f64 },
 }
 
 impl Defect {
@@ -210,10 +232,11 @@ impl Defect {
             Defect::PcurveMismatch { .. } => DefectKind::PcurveMismatch,
             Defect::PcurveFailed { .. } => DefectKind::PcurveFailed,
             Defect::SeamWinding { .. } => DefectKind::SeamWinding,
+            Defect::InsideOut { .. } => DefectKind::InsideOut,
         }
     }
 
-    /// The primary entity: the loop, edge or coedge the defect is about.
+    /// The primary entity: the loop, edge, coedge or shell the defect is about.
     pub fn entity(&self) -> &TopologyId {
         match self {
             Defect::OpenLoop { r#loop, .. }
@@ -224,6 +247,7 @@ impl Defect {
             | Defect::InconsistentOrientation { edge }
             | Defect::EdgeOffSurface { edge, .. } => edge,
             Defect::PcurveMismatch { coedge, .. } | Defect::PcurveFailed { coedge, .. } => coedge,
+            Defect::InsideOut { shell, .. } => shell,
         }
     }
 
@@ -380,7 +404,11 @@ pub fn validate_until(
     open_loops(body, tol_m, &mut acc);
     self_intersections(body, &indexes, tol_m, stop, &mut acc)?;
     edge_uses(body, &mut acc);
-    orientation(body, &indexes, &mut acc);
+    let mut flips: Vec<_> = indexes.iter().enumerate().map(|(fi, ix)| flipped(body, fi, ix)).collect();
+    let uses = edge_coedges(body);
+    folded(body, &pcurves, &indexes, &uses, &mut flips);
+    orientation(body, &uses, &flips, &mut acc);
+    inside_out(body, &indexes, &flips, stop, &mut acc)?;
     off_surface(body, &pcurves, tol_m, stop, &mut acc)?;
     mismatches(body, tol_m, &mut acc);
     pcurve_reports(body, &pcurves, &indexes, &mut acc);
@@ -737,6 +765,8 @@ fn face_intersections(ix: &TrimIndex, metric: Option<&Metric<'_>>, slits: &Slits
     });
     let max_margin = segs.iter().fold(0.0, |m, s| larger(m, s.margin));
     let mut hit = BTreeSet::new();
+    // Contacts of two loops, by the places of the loops and of the segments in them.
+    let mut contacts: BTreeMap<(usize, usize), Vec<(usize, usize)>> = BTreeMap::new();
     let mut active: Vec<usize> = Vec::new();
     for &j in &order {
         let Some(s) = segs.get(j) else { continue };
@@ -758,11 +788,32 @@ fn face_intersections(ix: &TrimIndex, metric: Option<&Metric<'_>>, slits: &Slits
             };
             let corner = |m: &Metric<'_>| m.corner(&segs, &next, i, j) || m.corner(&segs, &next, j, i);
             if meet && !metric.is_some_and(|m| corner(m) || slits.allow(m, &segs, i, j)) {
-                hit.insert(g.loop_pos);
-                hit.insert(s.loop_pos);
+                if g.loop_pos == s.loop_pos {
+                    hit.insert(g.loop_pos);
+                    continue;
+                }
+                let (x, y) = if g.loop_pos < s.loop_pos { (i, j) } else { (j, i) };
+                let of = |k: usize| segs.get(k).map_or(0, |s| s.loop_pos);
+                contacts.entry((of(x), of(y))).or_default().push((x, y));
             }
         }
         active.push(j);
+    }
+    let row = |pos: usize| {
+        let from = ix.segments().partition_point(|g| g.loop_ix < pos);
+        let to = ix.segments().partition_point(|g| g.loop_ix <= pos);
+        (from, ix.segments().get(from..to).unwrap_or(&[]))
+    };
+    let touch = metric.map(|m| Touch { s: m.surf, periods, tol: m.tol });
+    let torus = periods.iter().all(Option::is_some);
+    for ((x, y), pairs) in contacts {
+        let ((ka, a), (kb, b)) = (row(x), row(y));
+        let pairs: Vec<(usize, usize)> = pairs.iter().map(|&(i, j)| (i - ka, j - kb)).collect();
+        let sided = !torus || (ix.turns(x) == [0, 0] && ix.turns(y) == [0, 0]);
+        if !(sided && touch.as_ref().is_some_and(|t| t.only(a, b, &pairs))) {
+            hit.insert(x);
+            hit.insert(y);
+        }
     }
     hit
 }
@@ -837,11 +888,13 @@ fn flipped(body: &Body, fi: usize, ix: &TrimIndex) -> Result<bool, &'static str>
     if face.loops().is_empty() {
         return Err("NoLoops");
     }
-    if ix.undecidable().is_some() {
-        return Err("NoBoundary");
+    match ix.undecidable() {
+        Some(Undecidable::LoopsDisagree { .. }) => return Err("LoopsDisagree"),
+        Some(_) => return Err("NoBoundary"),
+        None => {}
     }
-    if !(0..face.loops().len()).all(|j| ix.turns(j) == [0, 0]) {
-        return Err("LoopWinds");
+    if ix.chart().period_u.is_some() || ix.chart().period_v.is_some() {
+        return periodic_flipped(ix);
     }
     // Signed area per loop, each relative to its first vertex.
     let n = face.loops().len();
@@ -914,17 +967,39 @@ fn flipped(body: &Body, fi: usize, ix: &TrimIndex) -> Result<bool, &'static str>
     }
 }
 
-fn orientation(body: &Body, indexes: &[TrimIndex], acc: &mut Acc) {
-    let flips: Vec<Result<bool, &'static str>> =
-        indexes.iter().enumerate().map(|(fi, ix)| flipped(body, fi, ix)).collect();
-    for (ei, cs) in edge_coedges(body).iter().enumerate() {
+/// [`flipped`] on a surface with a period, where no loop need be the outer one.
+fn periodic_flipped(ix: &TrimIndex) -> Result<bool, &'static str> {
+    let view = ix.view().ok_or("NoBoundary")?;
+    if view.cycle.is_empty() {
+        // Seams and slits only: the whole surface.
+        return Ok(false);
+    }
+    ix.loops_agree().map_err(|f| match f {
+        Fault::Disagree(_) => "LoopsDisagree",
+        Fault::Unclear => "AreaUndecided",
+    })?;
+    if let Some((p, material, turns)) = ix.reaches() {
+        // Material that runs up to an end of the surface needs a pole or an apex there.
+        let ends = side::ends(&view, p, true);
+        if material.iter().zip(ends).any(|(&m, e)| m && e.is_none()) {
+            return if turns == 0 { Ok(true) } else { Err("LoopWinds") };
+        }
+    }
+    Ok(false)
+}
+
+/// Per face what [`flipped`] says.
+type Flips = [Result<bool, &'static str>];
+
+fn orientation(body: &Body, uses: &[Vec<CoedgeIx>], flips: &Flips, acc: &mut Acc) {
+    for (ei, cs) in uses.iter().enumerate() {
         let [a, b] = cs.as_slice() else { continue };
         let (Some(fa), Some(fb)) = (face_of(body, *a), face_of(body, *b)) else { continue };
         if fa == fb {
             continue;
         }
-        let closed = body.face(fa).and_then(|f| body.shell(f.shell())).is_some_and(|s| s.closed());
-        if !closed {
+        let shell = |f| body.face(f).map(|f| f.shell());
+        if shell(fa) != shell(fb) {
             continue;
         }
         let id = edge_id(body, EdgeIx::at(ei));
@@ -943,6 +1018,45 @@ fn orientation(body: &Body, indexes: &[TrimIndex], acc: &mut Acc) {
             (Err(r), Err(q)) => acc.skip(DefectKind::InconsistentOrientation, id, if q < r { q } else { r }),
         }
     }
+}
+
+// ---------------------------------------------------------------- REQ-008 inside out
+
+/// The closed shell that encloses most must enclose more than nothing.
+fn inside_out(
+    body: &Body,
+    indexes: &[TrimIndex],
+    flips: &Flips,
+    stop: Stop<'_>,
+    acc: &mut Acc,
+) -> Result<(), ValidError> {
+    let mut most: Option<(TopologyId, f64, f64)> = None;
+    for shell in body.shells().iter().filter(|s| s.closed()) {
+        let mut ways = shell.faces().iter().map(|f| flips.get(f.index()).copied().unwrap_or(Err("NoFace")));
+        // Faces that look different ways are a defect already.
+        if ways.clone().any(|w| w == Ok(true)) && ways.any(|w| w == Ok(false)) {
+            return Ok(());
+        }
+        go_on(stop)?;
+        match volume::shell_volume(body, shell, indexes) {
+            Ok((v, e)) => {
+                if most.as_ref().map_or(true, |m| abs(v) > abs(m.1)) {
+                    most = Some((shell.id().clone(), v, e));
+                }
+            }
+            Err(reason) => {
+                acc.skip(DefectKind::InsideOut, Some(shell.id().clone()), reason);
+                return Ok(());
+            }
+        }
+    }
+    let Some((shell, volume_m3, error)) = most else { return Ok(()) };
+    if abs(volume_m3) <= error {
+        acc.skip(DefectKind::InsideOut, Some(shell), "VolumeUndecided");
+    } else if volume_m3 < 0.0 {
+        acc.defect(Defect::InsideOut { shell, volume_m3 });
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------- REQ-005 deviations

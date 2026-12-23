@@ -1,5 +1,6 @@
-//! Which side of its loops a face lies on (GEO.CAD.TOPO.TRIM, amendment of
-//! 2026-12-23): tori whose seam a window cuts, against closed forms, and bodies cut by an independent program, against its areas and volumes.
+//! Which side of its loops a face lies on (GEO.CAD.TOPO.TRIM, amendment of 2026-12-23) and what a
+//! body encloses (GEO.CAD.TOPO.VALID, REQ-004 and REQ-008): tori whose seam a window cuts, against closed
+//! forms, and bodies cut by an independent program, against its areas and volumes.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -13,8 +14,9 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 
 use common::J;
 use fid_geo_cad::{
-    classify_uv, derive_pcurves, validate, Body, BodyBuilder, CurveDef, CurveParams, EntityIx, Frame, Sense,
-    SurfaceDef, SurfaceParams, TrimClass, TrimError, TrimIndex, Undecidable, DEFAULT_TOL_M, DEFAULT_VALID_TOL_M,
+    classify_uv, derive_pcurves, validate, Body, BodyBuilder, CurveDef, CurveParams, Defect, DefectKind, EntityIx,
+    Frame, Sense, SurfaceDef, SurfaceParams, TrimClass, TrimError, TrimIndex, Undecidable, DEFAULT_TOL_M,
+    DEFAULT_VALID_TOL_M,
 };
 use fid_geo_nurbs::{AnalyticSurface, NurbsSurface, NurbsSurfaceParts, Surface};
 use solids::{metres, turns, Place, Rng, IDENTITY, P3, SKEW};
@@ -271,6 +273,14 @@ fn a_spline_ball_without_edges() {
         for uv in [[0.3, 0.4], [-2.7, 1.0], [0.0, 0.0], [1.0, 0.99]] {
             assert_eq!(classify_uv(&ix, uv[0], uv[1], 1e-8), Ok(TrimClass::Inside));
         }
+        let v = validate(&body, DEFAULT_VALID_TOL_M, None).unwrap();
+        if sense == Sense::Same {
+            assert!(v.defects.is_empty(), "{v:?}");
+        } else {
+            let [Defect::InsideOut { volume_m3, .. }] = v.defects.as_slice() else { panic!("{v:?}") };
+            let ball = 4.0 / 3.0 * std::f64::consts::PI * 0.02f64.powi(3);
+            assert!((volume_m3 + ball).abs() < 1e-3 * ball, "{volume_m3}");
+        }
     }
 }
 
@@ -328,6 +338,33 @@ fn place(x: &J, at: Place) -> J {
         J::Bool(b) => J::Bool(*b),
         J::Null => J::Null,
     }
+}
+
+/// The same body with its faces looking the other way.
+fn inside_out(x: &J) -> J {
+    let turn = |s: &J| J::Str(if s.str() == "same" { "reversed" } else { "same" }.into());
+    let J::Obj(m) = x else { panic!() };
+    let mut m = m.clone();
+    for list in ["coedges", "faces"] {
+        let items = m[list].arr().iter().map(|c| {
+            let J::Obj(c) = c else { panic!() };
+            let mut c = c.clone();
+            c.insert("sense".into(), turn(&c["sense"]));
+            J::Obj(c)
+        });
+        let items = J::Arr(items.collect());
+        m.insert(list.into(), items);
+    }
+    let loops = m["loops"].arr().iter().map(|l| {
+        let J::Obj(l) = l else { panic!() };
+        let mut l = l.clone();
+        let back = J::Arr(l["coedges"].arr().iter().rev().map(|c| J::Num(c.f())).collect());
+        l.insert("coedges".into(), back);
+        J::Obj(l)
+    });
+    let loops = J::Arr(loops.collect());
+    m.insert("loops".into(), loops);
+    J::Obj(m)
 }
 
 /// Area and volume of a body, summed over a grid of its charts from what TRIM says of each point.
@@ -393,10 +430,96 @@ fn bodies_of_an_independent_program() {
         for (k, at) in places.into_iter().enumerate() {
             let script = place(script, at);
             let body = common::builder(&script).build().unwrap();
+            let v = validate(&body, DEFAULT_VALID_TOL_M, None).unwrap();
+            assert!(!v.defects.iter().any(|d| of_side(d.kind())), "{name} {k}: {:?}", v.defects);
+            assert!(!v.unchecked.iter().any(|u| of_side(u.check)), "{name} {k}: {:?}", v.unchecked);
             let (a, w) = sampled(&body, 28);
             assert!((a - area).abs() < 0.1 * area, "{name} {k}: area {a}, not {area}");
             // A point of a surface is at most 0.08 m from the first vertex.
             assert!((w - volume).abs() < 0.1 * area * 0.08 / 3.0, "{name} {k}: volume {w}, not {volume}");
+            let turned = common::builder(&inside_out(&script)).build().unwrap();
+            let v = validate(&turned, DEFAULT_VALID_TOL_M, None).unwrap();
+            let sides: Vec<&Defect> = v.defects.iter().filter(|d| of_side(d.kind())).collect();
+            let [Defect::InsideOut { volume_m3, .. }] = sides.as_slice() else { panic!("{name} {k}: {v:?}") };
+            assert!((volume_m3 + volume).abs() < 1e-5 * volume, "{name} {k}: {volume_m3}, not -{volume}");
         }
     }
+}
+
+fn of_side(k: DefectKind) -> bool {
+    matches!(k, DefectKind::InconsistentOrientation | DefectKind::InsideOut)
+}
+
+/// The body with the sense of face `f` turned round and nothing else.
+fn wrong_sense(x: &J, f: usize) -> J {
+    let J::Obj(m) = x else { panic!() };
+    let mut m = m.clone();
+    let mut faces = m["faces"].arr().to_vec();
+    let J::Obj(face) = &mut faces[f] else { panic!() };
+    let other = if face["sense"].str() == "same" { "reversed" } else { "same" };
+    face.insert("sense".into(), J::Str(other.into()));
+    m.insert("faces".into(), J::Arr(faces));
+    J::Obj(m)
+}
+
+/// AC-7. A few chords of each edge do not even give the sign of what these enclose.
+#[test]
+fn slim_rings_and_slices() {
+    let cases = common::load("slim.json");
+    let cases = cases.get("bodies").arr();
+    assert_eq!(cases.len(), 8);
+    for case in cases {
+        let (name, volume) = (case.get("name").str(), case.get("volume_m3").f());
+        let script = case.get("script");
+        let v = validate(&common::builder(script).build().unwrap(), DEFAULT_VALID_TOL_M, None).unwrap();
+        if name == "foil" {
+            // 10 nm thick, no more than the curves are known to: no sign.
+            assert!(v.unchecked.iter().any(|u| u.reason == "VolumeUndecided"), "{name}: {v:?}");
+            continue;
+        }
+        assert!(v.is_valid(), "{name}: {v:?}");
+        let v = validate(&common::builder(&inside_out(script)).build().unwrap(), DEFAULT_VALID_TOL_M, None).unwrap();
+        let [Defect::InsideOut { volume_m3, .. }] = v.defects.as_slice() else { panic!("{name}: {v:?}") };
+        assert!((volume_m3 + volume).abs() < 0.02 * volume, "{name}: {volume_m3}, not -{volume}");
+    }
+}
+
+/// AC-8: a patch of a ball or a torus with the wrong sense folds back on the tangent faces beside it.
+#[test]
+fn a_rounded_corner_with_the_wrong_sense() {
+    let cases = common::load("rounds.json");
+    let mut patches = 0;
+    for case in cases.get("bodies").arr() {
+        let name = case.get("name").str();
+        let script = case.get("script");
+        let v = validate(&common::builder(script).build().unwrap(), DEFAULT_VALID_TOL_M, None).unwrap();
+        assert!(v.is_valid(), "{name}: {v:?}");
+        for (f, face) in script.get("faces").arr().iter().enumerate() {
+            let kind = face.get("surface").get("type").str();
+            if ["knife", "bore_beside_seam"].contains(&name) || !["sphere", "torus"].contains(&kind) {
+                continue;
+            }
+            patches += 1;
+            let body = common::builder(&wrong_sense(script, f)).build().unwrap();
+            let v = validate(&body, DEFAULT_VALID_TOL_M, None).unwrap();
+            // Every edge to another face, and nothing else about sides.
+            let uses = |g: usize| -> Vec<usize> {
+                let loops = script.get("faces").arr()[g].get("loops").arr().iter().map(J::u);
+                let coedges = loops.flat_map(|l| script.get("loops").arr()[l].get("coedges").arr().iter().map(J::u));
+                coedges.map(|c| script.get("coedges").arr()[c].get("edge").u()).collect()
+            };
+            let own = uses(f);
+            let edges = own.iter().filter(|e| own.iter().filter(|o| o == e).count() == 1).count();
+            if name == "boss_cut" {
+                // It has sharp edges as well: said to be undecided.
+                let n = v.unchecked.iter().filter(|u| u.reason == "FoldedBack").count();
+                assert!(n > 0 && !v.is_valid(), "{name} {f}: {v:?}");
+                continue;
+            }
+            let hit = v.defects.iter().filter(|d| d.kind() == DefectKind::InconsistentOrientation).count();
+            assert_eq!(hit, edges, "{name} {f} {kind}: {v:?}");
+            assert_eq!(v.defects.iter().filter(|d| of_side(d.kind())).count(), hit, "{name} {f}: {v:?}");
+        }
+    }
+    assert!(patches >= 11, "{patches}");
 }

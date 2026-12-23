@@ -299,7 +299,7 @@ def defect_fixtures():
 
 def capped_band(top_sense="same", band_sense="same"):
     """Closed cylinder r 0.5, height 1: a seamless band (two circle loops, each winding once in
-    u, so its orientation is undetermined) and two planar caps whose loops agree with their
+    u) and two planar caps whose loops agree with their
     outward axes. With top_sense "reversed" the top cap disagrees with its sense."""
     s = Sheet()
     v0, v1 = s.vertex([0.5, 0.0, 0.0], "v-bottom"), s.vertex([0.5, 0.0, 1.0], "v-top")
@@ -650,6 +650,29 @@ def loop_area(sh):
     return OR.dec_of(a / 2)
 
 
+def rings_flipped(body, fi):
+    """[`face_flipped`] for whole circles round a cylinder: from below, the material begins at a circle
+    that runs with the angle and ends at one that runs against it (the other way on a Reversed
+    face). Two next to each other that run the same way disagree; one alone leaves no end."""
+    f = body.F[fi]
+    assert f["surface"]["type"] == "cylinder"
+    rings = []
+    for li in f["loops"]:
+        (ci,) = body.L[li]["coedges"]
+        e = body.E[body.C[ci]["edge"]]
+        height = local(f["surface"], curve_point(e["curve"], D(0)))[2]
+        w = winding(body, li)[0]
+        assert abs(w) == 1
+        rings.append((height, w))
+    rings.sort()
+    ways = [w for _, w in rings]
+    if any(a == b for a, b in zip(ways, ways[1:])):
+        return "LoopsDisagree"
+    if len(ways) % 2:
+        return "LoopWinds"
+    return (ways[0] > 0) != (f["sense"] == "same")
+
+
 def face_flipped(body, fi, failed):
     """True/False when the loops disagree/agree with the face sense, or the reason code why it
     cannot be told (the rules of the module documentation of valid.rs)."""
@@ -661,7 +684,7 @@ def face_flipped(body, fi, failed):
         return "NoBoundary"
     shapes = [loop_shape(body, li) for li in loops]
     if any(sh[0] == "winding" for sh in shapes):
-        return "LoopWinds"
+        return rings_flipped(body, fi)
     areas = [loop_area(sh) for sh in shapes]
     if any(a == 0 for a in areas):
         return "AreaUndecided"
@@ -954,14 +977,16 @@ def build_all():
         found, unchecked = check(parsed)
         assert found == [] and unchecked == [], (name, found, unchecked)
         reports[name] = report(found, unchecked)
-    # The band winds, so its orientation is undetermined: both circle edges are unchecked,
-    # however the caps or the band are marked (hand-labelled, and found by the checker).
-    winds = [("InconsistentOrientation", "e-bottom", "LoopWinds"), ("InconsistentOrientation", "e-top", "LoopWinds")]
-    for name, top, band in (("capped_band", "same", "same"), ("capped_band_top_reversed", "reversed", "same"),
-                            ("capped_band_flipped", "same", "reversed")):
+    # Two circles round the band, the lower one with the angle and the upper one against it: the band
+    # agrees with its sense. Marked Reversed it disagrees at both edges, and a cap at its own
+    # (hand-labelled, and found by the checker).
+    bottom, top_edge = ("InconsistentOrientation", "e-bottom"), ("InconsistentOrientation", "e-top")
+    for name, top, band, seeded in (("capped_band", "same", "same", []),
+                                    ("capped_band_top_reversed", "reversed", "same", [top_edge]),
+                                    ("capped_band_flipped", "same", "reversed", [bottom, top_edge])):
         files[f"{name}.json"] = dump(capped_band(top, band))
         found, unchecked = check(json.loads(files[f"{name}.json"], object_pairs_hook=no_dup_keys))
-        assert found == [] and unchecked == winds, (name, found, unchecked)
+        assert found == seeded and unchecked == [], (name, found, unchecked)
         reports[name] = report(found, unchecked)
     c50 = cap50()
     files["valid_cap50.json"] = dump(c50)

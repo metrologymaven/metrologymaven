@@ -145,55 +145,36 @@
    "cap": null,
    "defects": [],
    "truncated": 0,
-   "unchecked": [
-    {
-     "check": "InconsistentOrientation",
-     "entity": "e-bottom",
-     "reason": "LoopWinds"
-    },
-    {
-     "check": "InconsistentOrientation",
-     "entity": "e-top",
-     "reason": "LoopWinds"
-    }
-   ],
-   "canonical": "{\"defects\":[],\"tolerance_m\":\"3e7ad7f29abcaf48\",\"truncated\":0,\"unchecked\":[{\"check\":\"InconsistentOrientation\",\"entity\":\"e-bottom\",\"reason\":\"LoopWinds\"},{\"check\":\"InconsistentOrientation\",\"entity\":\"e-top\",\"reason\":\"LoopWinds\"}]}"
+   "unchecked": [],
+   "canonical": "{\"defects\":[],\"tolerance_m\":\"3e7ad7f29abcaf48\",\"truncated\":0,\"unchecked\":[]}"
   },
   "capped_band_top_reversed": {
    "cap": null,
-   "defects": [],
-   "truncated": 0,
-   "unchecked": [
+   "defects": [
     {
-     "check": "InconsistentOrientation",
-     "entity": "e-bottom",
-     "reason": "LoopWinds"
-    },
-    {
-     "check": "InconsistentOrientation",
-     "entity": "e-top",
-     "reason": "LoopWinds"
+     "kind": "InconsistentOrientation",
+     "entity": "e-top"
     }
    ],
-   "canonical": "{\"defects\":[],\"tolerance_m\":\"3e7ad7f29abcaf48\",\"truncated\":0,\"unchecked\":[{\"check\":\"InconsistentOrientation\",\"entity\":\"e-bottom\",\"reason\":\"LoopWinds\"},{\"check\":\"InconsistentOrientation\",\"entity\":\"e-top\",\"reason\":\"LoopWinds\"}]}"
+   "truncated": 0,
+   "unchecked": [],
+   "canonical": "{\"defects\":[{\"edge\":\"e-top\",\"kind\":\"InconsistentOrientation\"}],\"tolerance_m\":\"3e7ad7f29abcaf48\",\"truncated\":0,\"unchecked\":[]}"
   },
   "capped_band_flipped": {
    "cap": null,
-   "defects": [],
-   "truncated": 0,
-   "unchecked": [
+   "defects": [
     {
-     "check": "InconsistentOrientation",
-     "entity": "e-bottom",
-     "reason": "LoopWinds"
+     "kind": "InconsistentOrientation",
+     "entity": "e-bottom"
     },
     {
-     "check": "InconsistentOrientation",
-     "entity": "e-top",
-     "reason": "LoopWinds"
+     "kind": "InconsistentOrientation",
+     "entity": "e-top"
     }
    ],
-   "canonical": "{\"defects\":[],\"tolerance_m\":\"3e7ad7f29abcaf48\",\"truncated\":0,\"unchecked\":[{\"check\":\"InconsistentOrientation\",\"entity\":\"e-bottom\",\"reason\":\"LoopWinds\"},{\"check\":\"InconsistentOrientation\",\"entity\":\"e-top\",\"reason\":\"LoopWinds\"}]}"
+   "truncated": 0,
+   "unchecked": [],
+   "canonical": "{\"defects\":[{\"edge\":\"e-bottom\",\"kind\":\"InconsistentOrientation\"},{\"edge\":\"e-top\",\"kind\":\"InconsistentOrientation\"}],\"tolerance_m\":\"3e7ad7f29abcaf48\",\"truncated\":0,\"unchecked\":[]}"
   },
   "valid_cap50": {
    "cap": null,

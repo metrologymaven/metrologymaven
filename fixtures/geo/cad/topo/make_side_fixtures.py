@@ -7,10 +7,11 @@ program (Open CASCADE, through the Python package `cadquery-ocp`; a tool, never 
 measures area and volume; this script writes its topology as a body script of the tests, in metres.
 No reader of this repository has a part in it.
 
-    python3 make_side_fixtures.py            writes sides.json
-    python3 make_side_fixtures.py --check    looks at the file without Open CASCADE
+    python3 make_side_fixtures.py            writes sides.json, slim.json and rounds.json
+    python3 make_side_fixtures.py --check    looks at the files without Open CASCADE
 
-The file is not rebuilt in CI: the digits of the curves are those of the version of Open CASCADE.
+slim.json has rings and slices of balls, rounds.json parts with rounded edges and with holes and slots that
+touch each other. The files are not rebuilt in CI: the digits of the curves are those of the version of Open CASCADE.
 """
 import json
 import math
@@ -120,11 +121,17 @@ def script(shape):
     def vector(d):
         return [d.X(), d.Y(), d.Z()]
 
-    def frame(ax2):
+    def left(ax2):
+        """Whether the frame is left-handed, as the mirrored patches of a rounded part have it."""
         x, y, z = (vector(d) for d in (ax2.XDirection(), ax2.YDirection(), ax2.Direction()))
         turn = [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]]
-        assert sum(a * b for a, b in zip(turn, z)) > 0.5, "left-handed frame"
-        return {"origin": point(ax2.Location()), "axis": z, "ref_dir": x}
+        return sum(a * b for a, b in zip(turn, z)) < 0
+
+    def frame(ax2, turned=False):
+        assert left(ax2) == turned, "left-handed frame"
+        z = vector(ax2.Direction())
+        return {"origin": point(ax2.Location()), "axis": [-c for c in z] if turned else z,
+                "ref_dir": vector(ax2.XDirection())}
 
     def curve(edge):
         a = BRepAdaptor_Curve(edge)
@@ -153,25 +160,30 @@ def script(shape):
                           "ctrl": [point(b.Pole(i)) for i in range(1, b.NbPoles() + 1)]}
 
     def surface(face):
+        """The surface, and whether its own normal is the other one than in Open CASCADE."""
         a = BRepAdaptor_Surface(face, False)
         kind = a.GetType()
         at = {S.GeomAbs_Plane: a.Plane, S.GeomAbs_Cylinder: a.Cylinder, S.GeomAbs_Cone: a.Cone,
               S.GeomAbs_Sphere: a.Sphere, S.GeomAbs_Torus: a.Torus}[kind]()
-        out = frame(at.Position())
+        turned = left(at.Position())
+        assert not (turned and kind == S.GeomAbs_Cone), "left-handed cone"
+        out = frame(at.Position(), turned)
         if kind == S.GeomAbs_Plane:
-            return {"type": "plane", **out}
+            # X x Y either way.
+            return {"type": "plane", **out}, False
         if kind == S.GeomAbs_Cylinder:
-            return {"type": "cylinder", **out, "radius": at.Radius() / MM}
+            return {"type": "cylinder", **out, "radius": at.Radius() / MM}, turned
         if kind == S.GeomAbs_Sphere:
-            return {"type": "sphere", **out, "radius": at.Radius() / MM}
+            return {"type": "sphere", **out, "radius": at.Radius() / MM}, turned
         if kind == S.GeomAbs_Torus:
-            return {"type": "torus", **out, "major_radius": at.MajorRadius() / MM, "minor_radius": at.MinorRadius() / MM}
+            radii = {"major_radius": at.MajorRadius() / MM, "minor_radius": at.MinorRadius() / MM}
+            return {"type": "torus", **out, **radii}, turned
         angle, radius = at.SemiAngle(), at.RefRadius()
         if angle < 0:
             # The same cone with its axis turned: the half angle positive, the normal the same.
             out = {"origin": out["origin"], "axis": [-c for c in out["axis"]], "ref_dir": out["ref_dir"]}
             angle = -angle
-        return {"type": "cone", **out, "radius": radius / MM, "half_angle": angle}
+        return {"type": "cone", **out, "radius": radius / MM, "half_angle": angle}, False
 
     def all_of(kind, of):
         e = TopExp_Explorer(of, kind)
@@ -190,7 +202,7 @@ def script(shape):
         face = TopoDS.Face_s(face)
         plain, looks = TopoDS.Face_s(face.Oriented(TopAbs_FORWARD)), face.Orientation() == TopAbs_REVERSED
         outer, loops = BRepTools.OuterWire_s(plain), []
-        surf = surface(plain)
+        surf, turned = surface(plain)
         # A cone whose axis was turned keeps its normal, so its sense stays too.
         for wire in all_of(TopAbs_WIRE, plain):
             uses, walk = [], BRepTools_WireExplorer(TopoDS.Wire_s(wire), plain)
@@ -213,18 +225,90 @@ def script(shape):
             if uses:
                 loops.append(len(out["loops"]))
                 out["loops"].append({"coedges": list(range(first, first + len(uses))), "outer": wire.IsSame(outer)})
-        out["faces"].append({"surface": surf, "sense": "reversed" if looks else "same", "loops": loops})
+        out["faces"].append({"surface": surf, "sense": "reversed" if looks != turned else "same", "loops": loops})
     out["shells"].append({"faces": list(range(len(out["faces"]))), "closed": True})
     return out
 
 
-def build():
+def slim():
+    """Rings cut askew from a tube, slices of a ball, and a plate of 10 nm."""
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakeSphere
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+
+    def cylinder(r):
+        return BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, -200), gp_Dir(0, 0, 1)), r, 400).Shape()
+
+    for r, wall, width, tilt, turn in ((33, 0.5, 0.3, 45, 90), (33, 0.5, 0.3, 45, 270), (33, 0.05, 0.3, 45, 30),
+                                       (15, 0.1, 1, 30, 60), (10, 0.05, 0.3, 20, 0)):
+        a, b = math.radians(tilt), math.radians(turn)
+        d = (math.sin(a) * math.cos(b), math.sin(a) * math.sin(b), math.cos(a))
+        lower = gp_Pnt(*(-width / 2 * x for x in d))
+        disc = BRepPrimAPI_MakeCylinder(gp_Ax2(lower, gp_Dir(*d)), 300, width).Shape()
+        tube = BRepAlgoAPI_Cut(cylinder(r), cylinder(r - wall)).Shape()
+        yield f"ring_{r}_{wall}_{width}_{tilt}_{turn}", BRepAlgoAPI_Common(tube, disc).Shape()
+    for width in (0.01, 0.05):
+        ball = BRepPrimAPI_MakeSphere(20.0).Shape()
+        slab = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, -30), gp_Pnt(30, width, 30)).Shape()
+        yield f"slice_{width}", BRepAlgoAPI_Common(ball, slab).Shape()
+    yield "foil", BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), gp_Pnt(20, 20, 0.00001)).Shape()
+
+
+def rounds():
+    """A box with rounded edges, bosses with a rounded foot, a knife edge, a ball with a bore that touches its seam."""
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakeWire
+    from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
+    from OCP.BRepPrimAPI import (BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakeRevol,
+                                 BRepPrimAPI_MakeSphere)
+    from OCP.GC import GC_MakeArcOfCircle
+    from OCP.GeomAbs import GeomAbs_Circle
+    from OCP.gp import gp_Ax1, gp_Ax2, gp_Dir, gp_Pnt
+    from OCP.TopAbs import TopAbs_EDGE
+    from OCP.TopExp import TopExp
+    from OCP.TopoDS import TopoDS
+    from OCP.TopTools import TopTools_IndexedMapOfShape
+
+    def box(a, b):
+        return BRepPrimAPI_MakeBox(gp_Pnt(*a), gp_Pnt(*b)).Shape()
+
+    def cylinder(r, h, p):
+        return BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(*p), gp_Dir(0, 0, 1)), r, h).Shape()
+
+    def rounded(shape, r, circles):
+        edges, make = TopTools_IndexedMapOfShape(), BRepFilletAPI_MakeFillet(shape)
+        TopExp.MapShapes_s(shape, TopAbs_EDGE, edges)
+        for i in range(1, edges.Extent() + 1):
+            edge = TopoDS.Edge_s(edges.FindKey(i))
+            if not circles or BRepAdaptor_Curve(edge).GetType() == GeomAbs_Circle:
+                make.Add(r, edge)
+        return make.Shape()
+
+    yield "box", rounded(box((0, 0, 0), (30, 20, 10)), 2, False)
+    boss = rounded(BRepAlgoAPI_Fuse(box((-20, -20, 0), (20, 20, 8)), cylinder(8, 20, (0, 0, 0))).Shape(), 1.5, True)
+    yield "boss", boss
+    yield "boss_cut", BRepAlgoAPI_Cut(boss, box((0, 0, -1), (90, 90, 30))).Shape()
+    # A hole whose rounded mouth runs out to nothing on the lower side: a true knife edge.
+    wire = BRepBuilderAPI_MakeWire()
+    corners = [gp_Pnt(6, 0, 0), gp_Pnt(20, 0, 0), gp_Pnt(20, 0, 8), gp_Pnt(8, 0, 8), gp_Pnt(8, 0, 2)]
+    for a, b in zip(corners, corners[1:]):
+        wire.Add(BRepBuilderAPI_MakeEdge(a, b).Edge())
+    middle = gp_Pnt(6 + math.sqrt(2), 0, 2 - math.sqrt(2))
+    wire.Add(BRepBuilderAPI_MakeEdge(GC_MakeArcOfCircle(corners[-1], middle, corners[0]).Value()).Edge())
+    profile = BRepBuilderAPI_MakeFace(wire.Wire()).Face()
+    yield "knife", BRepPrimAPI_MakeRevol(profile, gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1))).Shape()
+    ball = BRepPrimAPI_MakeSphere(20.0).Shape()
+    yield "bore_beside_seam", BRepAlgoAPI_Cut(ball, cylinder(4, 60, (8, 4, -30))).Shape()
+
+
+def build(shapes):
     from OCP.BRepCheck import BRepCheck_Analyzer
     from OCP.BRepGProp import BRepGProp
     from OCP.GProp import GProp_GProps
 
     bodies = []
-    for name, shape in chain(shapes(), tori()):
+    for name, shape in shapes:
         assert BRepCheck_Analyzer(shape).IsValid(), name
         volume, area = GProp_GProps(), GProp_GProps()
         BRepGProp.VolumeProperties_s(shape, volume, 1e-9)
@@ -238,17 +322,18 @@ def build():
 
 
 def main():
-    path = HERE / "sides.json"
-    if "--check" in sys.argv[1:]:
-        for b in json.loads(path.read_text(encoding="utf-8"))["bodies"]:
-            s = b["script"]
-            uses = [c["edge"] for c in s["coedges"]]
-            assert sorted(uses) == sorted(list(range(len(s["edges"]))) * 2), b["name"]
-            assert b["volume_m3"] > 0 and b["area_m2"] > 0, b["name"]
-        print("ok")
-    else:
-        path.write_text(build(), encoding="utf-8", newline="\n")
-        print("written")
+    files = {"sides.json": lambda: chain(shapes(), tori()), "slim.json": slim, "rounds.json": rounds}
+    for name, make in files.items():
+        path = HERE / name
+        if "--check" in sys.argv[1:]:
+            for b in json.loads(path.read_text(encoding="utf-8"))["bodies"]:
+                s = b["script"]
+                uses = [c["edge"] for c in s["coedges"]]
+                assert sorted(uses) == sorted(list(range(len(s["edges"]))) * 2), b["name"]
+                assert b["volume_m3"] > 0 and b["area_m2"] > 0, b["name"]
+        else:
+            path.write_text(build(make()), encoding="utf-8", newline="\n")
+    print("ok" if "--check" in sys.argv[1:] else "written")
     return 0
 
 

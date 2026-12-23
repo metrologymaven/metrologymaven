@@ -143,6 +143,7 @@ fn defect(d: &Defect) -> V {
             ("reason", text(format!("{reason:?}"))),
             ("best_deviation_m", if best_deviation_m.is_finite() { V::Num(*best_deviation_m) } else { V::Null }),
         ]),
+        Defect::InsideOut { volume_m3, .. } => obj([("kind", kind), ("shell", id), ("volume_m3", V::Num(*volume_m3))]),
         Defect::SeamWinding { periods, .. } => {
             obj([("kind", kind), ("loop", id), ("periods", V::Arr(periods.map(|p| V::Num(p as f64)).to_vec()))])
         }

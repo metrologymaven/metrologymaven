@@ -17,13 +17,16 @@
 
 pub mod adj;
 pub mod encode;
+mod fold;
 pub mod geom;
 pub mod model;
 pub mod pcurve;
 mod side;
+mod touch;
 pub mod trim;
 pub(crate) mod uuid;
 pub mod valid;
+mod volume;
 
 pub use adj::{AdjError, Adjacency};
 pub use encode::{body_digest, decode, encode, DecodeError, MAX_ENCODED_BYTES, VERSION};
@@ -42,3 +45,4 @@ pub use valid::{
     validate, validate_until, Defect, DefectKind, Unchecked, ValidError, ValidationReport, DEFAULT_VALID_TOL_M,
     EDGE_SAMPLES,
 };
+pub use volume::{measures, Measures};

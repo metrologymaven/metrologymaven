@@ -85,8 +85,7 @@ fn probe(path: &str, with_measure: bool) -> Result<String, String> {
             line += &format!(",\"unsure\":{:?}", b.unsure.iter().collect::<Vec<_>>());
         }
         if with_measure {
-            let origin = b.body.vertices().first().map_or([0.0; 3], |v| v.point());
-            let m = measure::measure(&b.body, origin);
+            let m = measure::measure(&b.body);
             line += &format!(",\"area\":{:e},\"volume\":{:e},\"undecided\":{}", m.area, m.volume, m.undecided.len());
         }
         if let Some((lo, hi)) = b.extent_m {

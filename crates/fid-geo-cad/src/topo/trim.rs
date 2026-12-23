@@ -1476,6 +1476,12 @@ impl TrimIndex {
         Ok(())
     }
 
+    /// [`TrimIndex::agree`] of a decided face.
+    pub(crate) fn loops_agree(&self) -> Result<(), side::Fault> {
+        let (Some(s), Ok(asm)) = (Surf::of(&self.surface), &self.asm) else { return Err(side::Fault::Unclear) };
+        self.agree(s, asm)
+    }
+
     /// With one period, its direction, whether the material reaches the lower and the upper end of the
     /// surface, and the net winding.
     fn reached(&self, cycle: &[TrimSeg], rule: Rule) -> Result<Option<Reach>, Undecidable> {
@@ -1484,8 +1490,28 @@ impl TrimIndex {
         Ok(Some((p, [far_end != (turns % 2 != 0), far_end], turns)))
     }
 
+    pub(crate) fn reaches(&self) -> Option<Reach> {
+        let asm = self.asm.as_ref().ok()?;
+        self.reached(&asm.cycle, asm.rule).ok().flatten()
+    }
+
     fn look<'a>(&'a self, s: Surf<'a>, cycle: &'a [TrimSeg]) -> View<'a> {
         View { s, cycle, reversed: self.reversed, periods: self.periods, domain: self.domain, tol: self.curve_tol() }
+    }
+
+    /// The boundary as [`side`] needs it; `None` when the face is undecidable.
+    pub(crate) fn view(&self) -> Option<View<'_>> {
+        Some(self.look(Surf::of(&self.surface)?, &self.asm.as_ref().ok()?.cycle))
+    }
+
+    /// Whether the face has no loops.
+    pub(crate) fn unlimited(&self) -> bool {
+        !self.has_loops
+    }
+
+    /// Whether a loop winds in direction `i`.
+    pub(crate) fn winds(&self, i: usize) -> bool {
+        self.asm.as_ref().is_ok_and(|a| a.winds.iter().any(|w| w[i] != 0))
     }
 
     /// Whether `b` runs `away` periods beside `a` at every vertex of `a` (module docs, seams).

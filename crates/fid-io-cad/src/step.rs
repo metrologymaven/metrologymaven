@@ -336,6 +336,16 @@ impl Listed<'_> {
             let text = defect(*kind, at.len(), *most, !(b.turned.is_empty() && b.unsure.is_empty()));
             self.group(&words(name), b.entity, at, &text)?;
         }
+        let folded = checked.unchecked.iter().filter(|u| u.reason == "FoldedBack");
+        let folded: Vec<u64> = folded.map(|u| number(&u.entity).unwrap_or(b.entity)).collect();
+        if !folded.is_empty() {
+            let text = format!(
+                "CHECK THE SIGN: at {} edges a face on a ball or a ring runs back beside its neighbour as if it were the \
+                 rest of the ball or the ring. Compare the shape with the drawing",
+                folded.len()
+            );
+            self.group("face_folded_back", b.entity, &folded, &text)?;
+        }
         if checked.truncated > 0 {
             let text = format!("{} more defects of the file are not listed", checked.truncated);
             self.group("more_defects", b.entity, &[], &text)?;
@@ -455,8 +465,8 @@ fn defect(what: DefectKind, n: usize, most: f64, turned: bool) -> String {
             length(most)
         ),
         DefectKind::SelfIntersectingLoop => format!(
-            "{n} outlines of faces touch or cross themselves. If one crosses itself, a point there can be compared \
-             with a part of the surface that is not on the body"
+            "{n} outlines of faces cross or run along each other or themselves. A point there can be compared with a \
+             part of the surface that is not on the body"
         ),
         DefectKind::EdgeOffSurface => format!(
             "{n} edges lie at most {} off their faces. Beside them a deviation can be off by that much",
@@ -467,14 +477,17 @@ fn defect(what: DefectKind, n: usize, most: f64, turned: bool) -> String {
              can be wrong"
         ),
         DefectKind::InconsistentOrientation if !turned => format!(
-            "{n} edges have faces whose outlines do not run as on a flat face. That is usual where a face goes round \
-             a ball or a ring, and no face was found to be turned"
+            "{n} edges have two faces that do not agree about the side the material is on, though no face was found \
+             to be turned. Check the sign of a deviation beside them"
         ),
         DefectKind::InconsistentOrientation => {
             format!("{n} edges have two faces that do not agree about the side the material is on")
         }
         DefectKind::DanglingEdge => {
             format!("{n} edges have a face on one side only. Near them a deviation can go to the edge")
+        }
+        DefectKind::InsideOut => {
+            "CHECK THE SIGN: the body encloses less than nothing, so its material may be on the wrong side".into()
         }
         _ => format!("{n} edges have more than two faces. Beside them a point can get no sign"),
     }

@@ -109,6 +109,9 @@ fn canonical(r: &ValidationReport) -> String {
                 periods[0],
                 periods[1]
             ),
+            Defect::InsideOut { shell, volume_m3 } => {
+                format!("{{\"kind\":\"InsideOut\",\"shell\":{},\"volume_m3\":{}}}", q(&id(shell)), q(&hex(*volume_m3)))
+            }
         })
         .collect();
     let unchecked: Vec<String> = r
@@ -280,41 +283,85 @@ fn capped_cylinder_is_clean() {
 }
 
 #[test]
-fn an_undetermined_face_never_counts_as_agreeing() {
-    // The band of a closed cylinder winds around its surface, so its orientation cannot be
-    // measured. Oracle-checked: as built, with the top cap marked Reversed and with the band
-    // marked Reversed, both circle edges are unchecked (LoopWinds), the report is never empty
-    // and the body is never valid.
+fn a_band_without_a_seam_is_measured() {
+    // The band of a closed cylinder winds round its surface. Oracle-checked: as built the body is
+    // clean; with the top cap marked Reversed its own edge is inconsistent, and with the band marked
+    // Reversed both circle edges are.
     let exp = expected();
-    for name in ["capped_band", "capped_band_top_reversed", "capped_band_flipped"] {
+    for (name, defects) in [("capped_band", 0), ("capped_band_top_reversed", 1), ("capped_band_flipped", 2)] {
         let r = validate(&build(name), TOL, None).unwrap();
         check_report(name, &r, exp.get("reports").get(name));
-        assert!(!r.is_valid() && r.defects.is_empty() && r.unchecked.len() == 2, "{name}");
+        assert!(r.is_valid() == (defects == 0) && r.defects.len() == defects && r.unchecked.is_empty(), "{name}");
     }
 }
 
 #[test]
-fn other_valid_bodies_are_clean_or_unchecked() {
+fn other_valid_bodies_are_clean() {
     // Hand-labelled: well-formed bodies of the MODEL and PCURVE fixtures. The bands wind once
-    // around a singly periodic surface, which is not a defect. The two hemispheres form a
-    // closed shell whose loops wind, so the equator's orientation is unchecked.
+    // around a singly periodic surface, which is not a defect.
     // Only the MODEL cube gives its line directions in `axis` (see common::curve_with).
-    for (name, swap) in [("cube_unlabelled", true), ("plate_with_hole_nopcurve", false), ("cylinder_band", false)] {
+    for (name, swap) in [
+        ("cube_unlabelled", true),
+        ("plate_with_hole_nopcurve", false),
+        ("cylinder_band", false),
+        ("sphere_hemispheres", false),
+    ] {
         let body = builder_with(&load(&format!("{name}.json")), swap).build().unwrap();
         let r = validate(&body, TOL, None).unwrap();
         assert!(r.is_valid(), "{name}: {:?} {:?}", r.defects, r.unchecked);
     }
-    let body = build("sphere_hemispheres");
-    let r = validate(&body, TOL, None).unwrap();
-    assert!(r.defects.is_empty(), "{:?}", r.defects);
-    assert_eq!(
-        r.unchecked,
-        vec![Unchecked {
-            check: DefectKind::InconsistentOrientation,
-            entity: body.edges()[0].id().clone(),
-            reason: "LoopWinds"
-        }]
-    );
+}
+
+/// Two squares side by side in the plane z = 0 that share the edge x = 0, in one open shell. The second
+/// one is looked at from above, or from below: by its sense, or by the axis of its plane.
+fn two_squares(first: Sense, second: Sense, axis: f64) -> Body {
+    let mut b = BodyBuilder::new([7; 16]);
+    let v = [[0.0, 0.0], [0.0, 1.0], [-1.0, 1.0], [-1.0, 0.0], [1.0, 0.0], [1.0, 1.0]]
+        .map(|[x, y]| b.add_vertex([x, y, 0.0], None));
+    let at = [[0.0, 0.0], [0.0, 1.0], [-1.0, 1.0], [-1.0, 0.0], [1.0, 0.0], [1.0, 1.0]];
+    let mut line = |i: usize, j: usize| {
+        let d = [at[j][0] - at[i][0], at[j][1] - at[i][1], 0.0];
+        let frame = Frame { origin: [at[i][0], at[i][1], 0.0], axis: [0.0, 0.0, 1.0], ref_dir: d };
+        let c = CurveDef::analytic(CurveParams::Line { frame }).unwrap();
+        b.add_edge(Some(c), v[i], v[j], [0.0, 1.0], Some(&format!("e{i}{j}")))
+    };
+    let shared = line(0, 1);
+    let left = [line(1, 2), line(2, 3), line(3, 0)];
+    let right = [line(0, 4), line(4, 5), line(5, 1)];
+    let mut face = |edges: [(usize, Sense); 4], sense: Sense, axis: f64| {
+        let cs = edges.map(|(e, s)| b.add_coedge(e, s, None, None)).to_vec();
+        let l = b.add_loop(cs, true, None);
+        let frame = Frame { origin: [0.0; 3], axis: [0.0, 0.0, axis], ref_dir: [1.0, 0.0, 0.0] };
+        b.add_face(SurfaceDef::analytic(SurfaceParams::Plane { frame }).unwrap(), sense, vec![l], None)
+    };
+    let s = Sense::Same;
+    // Both loops run counter-clockwise seen from above.
+    let faces = vec![
+        face([(shared, s), (left[0], s), (left[1], s), (left[2], s)], first, 1.0),
+        face([(right[0], s), (right[1], s), (right[2], s), (shared, Sense::Reversed)], second, axis),
+    ];
+    b.add_shell(faces, false);
+    b.build().unwrap()
+}
+
+#[test]
+fn a_reversed_face_of_an_open_shell_is_reported() {
+    // Hand-labelled: the shared edge is reported when exactly one of the squares looks down.
+    let (s, r) = (Sense::Same, Sense::Reversed);
+    for (first, second, axis, bad) in [
+        (s, s, 1.0, false),
+        (s, r, 1.0, true),
+        (s, s, -1.0, true),
+        (s, r, -1.0, false),
+        (r, s, -1.0, false),
+        (r, r, 1.0, false),
+    ] {
+        let report = validate(&two_squares(first, second, axis), TOL, None).unwrap();
+        let got: Vec<(DefectKind, String)> = report.defects.iter().map(|d| (d.kind(), id(d.entity()))).collect();
+        let want = vec![(DefectKind::InconsistentOrientation, "e01".to_string())];
+        assert_eq!(got, if bad { want } else { vec![] }, "{first:?} {second:?} {axis}");
+        assert!(report.unchecked.is_empty(), "{:?}", report.unchecked);
+    }
 }
 
 #[test]
@@ -571,6 +618,62 @@ fn two_loops_that_cross_are_both_reported() {
         ]
     );
     assert!(validate(&plate_with_hole(0.5, 0.25), TOL, None).unwrap().defects.is_empty());
+}
+
+fn crossed(body: &Body) -> usize {
+    let v = validate(body, TOL, None).unwrap();
+    assert!(v.unchecked.is_empty(), "{:?}", v.unchecked);
+    v.defects.iter().filter(|d| d.kind() == DefectKind::SelfIntersectingLoop).count()
+}
+
+/// A plate of one metre with square holes, each by two opposite corners.
+fn plate_with_squares(holes: &[[f64; 4]]) -> Body {
+    let mut b = BodyBuilder::new([8; 16]);
+    let mut square = |[x0, y0, x1, y1]: [f64; 4], hole: bool| {
+        let mut pts = [[x0, y0, 0.0], [x1, y0, 0.0], [x1, y1, 0.0], [x0, y1, 0.0]];
+        if hole {
+            pts.reverse();
+        }
+        let vs = pts.map(|p| b.add_vertex(p, None));
+        let mut cs = Vec::new();
+        for i in 0..4 {
+            let (p, q) = (pts[i], pts[(i + 1) % 4]);
+            let d = [q[0] - p[0], q[1] - p[1]];
+            let len = d[0].abs() + d[1].abs();
+            let line = line_def(p, [d[0] / len, d[1] / len, 0.0]);
+            let e = b.add_edge(Some(line), vs[i], vs[(i + 1) % 4], [0.0, len], None);
+            cs.push(b.add_coedge(e, Sense::Same, None, None));
+        }
+        b.add_loop(cs, !hole, None)
+    };
+    let mut loops = vec![square([0.0, 0.0, 1.0, 1.0], false)];
+    loops.extend(holes.iter().map(|&h| square(h, true)));
+    let plane = SurfaceDef::analytic(SurfaceParams::Plane { frame: plane_frame(0.0) }).unwrap();
+    let f = b.add_face(plane, Sense::Same, loops, None);
+    b.add_shell(vec![f], false);
+    b.build().unwrap()
+}
+
+/// AC-9 (hand-labelled): touching is not crossing.
+#[test]
+fn loops_that_only_touch_are_no_defect() {
+    // A round hole up to the edge, within the tolerance on either side of it, and 1 um over it.
+    for (beyond, defects) in [(0.0, 0), (-5e-8, 0), (5e-8, 0), (1e-6, 2), (-1e-6, 0)] {
+        assert_eq!(crossed(&plate_with_hole(0.75 + beyond, 0.25)), defects, "{beyond}");
+        assert_eq!(crossed(&plate_with_hole(0.25 - beyond, 0.25)), defects, "{beyond}");
+    }
+    // A corner in common.
+    assert_eq!(crossed(&plate_with_squares(&[[0.2, 0.2, 0.4, 0.4], [0.4, 0.4, 0.6, 0.6]])), 0);
+    // A side in common, a part of a side in common, a hole on the edge of the plate.
+    assert_eq!(crossed(&plate_with_squares(&[[0.2, 0.2, 0.4, 0.4], [0.4, 0.2, 0.6, 0.4]])), 2);
+    assert_eq!(crossed(&plate_with_squares(&[[0.2, 0.2, 0.4, 0.4], [0.4, 0.3, 0.6, 0.5]])), 2);
+    assert_eq!(crossed(&plate_with_squares(&[[0.8, 0.3, 1.0, 0.6]])), 2);
+    // A slot 10 um wide across another, and one that ends on the far side of it.
+    assert_eq!(crossed(&plate_with_squares(&[[0.1, 0.400_01, 0.9, 0.400_02], [0.4, 0.1, 0.6, 0.9]])), 2);
+    assert_eq!(crossed(&plate_with_squares(&[[0.4, 0.1, 0.6, 0.9], [0.1, 0.400_01, 0.7, 0.400_02]])), 2);
+    // Crossing without a corner of one in the other, and one 1 um into the other.
+    assert_eq!(crossed(&plate_with_squares(&[[0.1, 0.4, 0.9, 0.6], [0.4, 0.1, 0.6, 0.9]])), 2);
+    assert_eq!(crossed(&plate_with_squares(&[[0.2, 0.2, 0.4, 0.4], [0.399_999, 0.399_999, 0.6, 0.6]])), 2);
 }
 
 #[test]
