@@ -21,7 +21,8 @@ fn failed(error: PointError) -> DevError {
 ///
 /// # Errors
 ///
-/// As [`deviation`]; `scan.cmp.invalid_parameter` for a nominal that is neither a mesh nor a CAD body.
+/// As [`deviation`], but a search without an answer for this point is an error here too
+/// ([`DevError::of_the_point`]); `scan.cmp.invalid_parameter` for a nominal that is neither a mesh nor a CAD body.
 pub fn nearest(point: [f64; 3], nominal: NominalRef<'_, '_>, reach: f64) -> Result<Option<Nearest>, DevError> {
     DevParams { method: Method::Normal, max_distance: reach, max_angle: PI }.check()?;
     check_point(point, None)?;
@@ -56,7 +57,8 @@ pub enum Crossing {
     /// At this parameter.
     At(f64),
     Nothing,
-    /// The search along the line did not come to an end.
+    /// The search along the line did not come to an end, or the search for the nearest point had no answer at one
+    /// of its steps.
     Unknown,
 }
 
@@ -151,7 +153,13 @@ fn walk(
         }
         let q = [0, 1, 2].map(|k| point[k] + t * way[k]);
         let left = to - t + TOUCHES;
-        let Some(near) = nearest(q, nominal, left)? else { return Ok(Crossing::Nothing) };
+        let near = match nearest(q, nominal, left) {
+            Ok(Some(near)) => near,
+            Ok(None) => return Ok(Crossing::Nothing),
+            // Nobody knows how far the next step may go.
+            Err(e) if e.of_the_point().is_some() => return Ok(Crossing::Unknown),
+            Err(e) => return Err(e),
+        };
         let d = near.distance.abs();
         if d <= TOUCHES {
             if near.normal.is_some_and(|n| dot(&n, &direction) >= least) {

@@ -3261,6 +3261,7 @@ dependencies = [
  "fid-gdt",
  "fid-geo-cad",
  "fid-geo-frame",
+ "fid-geo-nurbs",
  "fid-geo-types",
  "fid-gps",
  "fid-io-reg",

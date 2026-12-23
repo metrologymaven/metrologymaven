@@ -32,6 +32,7 @@ pub(crate) fn of(item: &Item, b: &Before) -> Vec<String> {
         item.value.is_none(),
         a.is_some_and(|a| a.outside > 0),
         a.is_some_and(|a| a.unclear > 0),
+        a.is_some_and(|a| a.no_answer > 0),
         a.is_some_and(|a| a.thin.is_some()),
         a.is_none(),
         b.removed && !b.followed,
