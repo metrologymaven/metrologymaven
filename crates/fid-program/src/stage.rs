@@ -23,7 +23,7 @@ pub const STAGE_COMMANDS: [&str; 4] =
     ["project.add_stage", "project.remove_stage", "project.reorder_stages", "project.set_active_stage"];
 
 /// Commands that have no form that keeps to the active stage.
-const NEVER: [&str; 106] = [
+const NEVER: [&str; 110] = [
     "accept.evaluate_gate",
     "accept.show_study",
     "agent.attach_brief",
@@ -120,11 +120,15 @@ const NEVER: [&str; 106] = [
     "unc.propagate_commit",
     "unc.show_statement",
     "unc.validate_model",
+    "view.add_label",
+    "view.edit_label",
     "view.highlight",
+    "view.layout_labels",
     "view.list_proposals",
     "view.list_views",
     "view.pick_point",
     "view.reject_proposal",
+    "view.remove_label",
     "view.resolve_lasso",
     "view.set_clip",
     "view.set_transparency",
