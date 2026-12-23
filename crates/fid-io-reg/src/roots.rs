@@ -647,23 +647,29 @@ impl RootSet {
         if !meta.is_file() {
             return Err(not_a_file());
         }
-        Ok(match link_count(&meta) {
+        Ok(match link_count(file, &meta)? {
             Some(links) if links > 1 => vec![RootWarning::HardLinked { links }],
             _ => Vec::new(),
         })
     }
 }
 
+/// How many names the open file has; `None` where the system does not say.
 #[cfg(unix)]
-fn link_count(meta: &std::fs::Metadata) -> Option<u64> {
+fn link_count(_file: &File, meta: &std::fs::Metadata) -> Result<Option<u64>, IoError> {
     use std::os::unix::fs::MetadataExt;
-    Some(meta.nlink())
+    Ok(Some(meta.nlink()))
 }
 
-/// Windows exposes the link count only through an unstable std API; not reported there.
-#[cfg(not(unix))]
-fn link_count(_meta: &std::fs::Metadata) -> Option<u64> {
-    None
+/// From the handle, as the standard library does not have it in its metadata.
+#[cfg(windows)]
+fn link_count(file: &File, _meta: &std::fs::Metadata) -> Result<Option<u64>, IoError> {
+    winx::winapi_util::file::information(file).map(|i| Some(i.number_of_links())).map_err(io_err)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn link_count(_file: &File, _meta: &std::fs::Metadata) -> Result<Option<u64>, IoError> {
+    Ok(None)
 }
 
 /// Windows `FILE_ATTRIBUTE_REPARSE_POINT`: set on symbolic links, junctions and every

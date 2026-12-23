@@ -4,6 +4,7 @@
 //! Only one thing is changed, and only when it is beyond doubt: a file whose shells are all closed and which
 //! encloses less than nothing is turned round as a whole. Everything else that looks wrong is named. A nominal in
 //! which a shell seems to be inside out is refused, until the caller says with `flip` what is to be done.
+use fid_geo_dist::surface::{joined, Joined};
 use fid_geo_types::Mesh;
 use fid_io_reg::env::import::StageSink;
 use fid_io_reg::report::{Code, ReportBuilder};
@@ -74,7 +75,7 @@ pub(crate) struct Seen {
     pub(crate) unlooked: usize,
     /// Shells that face inwards and lie in the material of another.
     pub(crate) hollows: usize,
-    /// Edges where more than two triangles meet.
+    /// Edges where the loose triangles of several bodies meet, or more than two triangles.
     pub(crate) crowded: u64,
     /// Edges that two triangles run along in the same direction, so that one of the two is the wrong way round.
     pub(crate) against: u64,
@@ -99,31 +100,6 @@ fn filled(p: V3, triangle: [V3; 3]) -> Option<f64> {
     let over = dot(a, cross(b, c));
     let under = x * y * z + dot(a, b) * z + dot(b, c) * x + dot(c, a) * y;
     Some(fid_num::f::atan2(over, under).ok()? / std::f64::consts::TAU)
-}
-
-/// The first vertex at the place of each, so that triangles that share no vertex by number are joined.
-fn places(mesh: &Mesh) -> Option<Vec<u32>> {
-    let n = u32::try_from(mesh.vertex_count()).ok().filter(|n| *n < u32::MAX / 4)?;
-    let size = (n as usize * 2).next_power_of_two().max(16);
-    let mut slots = vec![u32::MAX; size];
-    let mut first = Vec::with_capacity(n as usize);
-    for i in 0..n {
-        let bits = mesh.vertex(u64::from(i))?.map(|x| (x + 0.).to_bits());
-        let mixed = bits.iter().fold(0u64, |h, b| (h ^ b).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(29));
-        let mut at = (mixed ^ (mixed >> 32)) as usize & (size - 1);
-        first.push(loop {
-            let slot = slots.get_mut(at)?;
-            if *slot == u32::MAX {
-                *slot = i;
-                break i;
-            }
-            if mesh.vertex(u64::from(*slot))?.map(|x| (x + 0.).to_bits()) == bits {
-                break *slot;
-            }
-            at = (at + 1) & (size - 1);
-        });
-    }
-    Some(first)
 }
 
 fn root(parent: &mut [u32], mut i: u32) -> u32 {
@@ -178,112 +154,10 @@ fn around<'a>(edges: &'a [Edge], ends: &'a [u32]) -> impl Iterator<Item = &'a [E
     })
 }
 
-/// Which vertex stands for each: one for all those that are the same corner of one surface. Vertices at one place
-/// are the same when that joins two loose edges, as at a seam or between triangles that share no vertex. Bodies
-/// that only touch each other stay apart, as far as that can be told.
-pub(crate) fn joined(mesh: &Mesh) -> Option<Vec<u32>> {
-    let first = places(mesh)?;
-    if first.iter().zip(0u32..).all(|(first, i)| *first == i) {
-        return Some(first);
-    }
-    let count = u32::try_from(mesh.triangle_count()).ok().filter(|n| *n < u32::MAX / 6)?;
-    let faces: Vec<[u32; 3]> = mesh.triangles().map(|t| t.map(|v| v as u32)).collect();
-    let place = |v: u32| first.get(v as usize).copied();
-    let corners = || {
-        let whole = |[a, b, c]: &[u32; 3]| a != b && b != c && c != a;
-        let at = move |t: &[u32; 3]| Some([place(t[0])?, place(t[1])?, place(t[2])?]).filter(whole);
-        (0..count).zip(&faces).filter_map(move |(i, t)| Some((i, at(t)?)))
-    };
-    let (edges, ends) = edges(&first, corners)?;
-    let mut same: Vec<u32> = (0..first.len() as u32).collect();
-    let mut shell: Vec<u32> = (0..count).collect();
-    let unite = |parent: &mut [u32], x: u32, y: u32| {
-        let (x, y) = (root(parent, x), root(parent, y));
-        if let Some(p) = parent.get_mut(x.max(y) as usize) {
-            *p = x.min(y);
-        }
-    };
-    // The two vertices of the file at the ends of an edge at these places, and the triangle.
-    type Loose = (u32, u32, u32);
-    let mut crowded: Vec<(u32, u32)> = Vec::new();
-    let mut loose: Vec<Loose> = Vec::new();
-    let mut start = 0;
-    for (low, end) in (0u32..).zip(&ends) {
-        for group in edges.get(start..*end as usize)?.chunk_by(|x, y| x.0 == y.0) {
-            loose_edges(low, group, &faces, place, &mut loose, |x, y| unite(&mut shell, x, y));
-            if let [x, y] = loose.as_slice() {
-                unite(&mut same, x.0, y.0);
-                unite(&mut same, x.1, y.1);
-                unite(&mut shell, x.2, y.2);
-            } else if loose.len() > 2 {
-                crowded.push((low, start as u32));
-            }
-            start += group.len();
-        }
-    }
-    // Where more loose edges meet, the two of one body belong together. What is left is joined as one, and has
-    // more than two triangles at the edge.
-    for (low, start) in crowded {
-        let group = edges.get(start as usize..)?.chunk_by(|x, y| x.0 == y.0).next()?;
-        loose_edges(low, group, &faces, place, &mut loose, |_, _| ());
-        for e in &mut loose {
-            // The triangle is not needed any more, but its body.
-            e.2 = root(&mut shell, e.2);
-        }
-        loose.sort_unstable_by_key(|e| e.2);
-        let mut left: Option<Loose> = None;
-        for own in loose.chunk_by(|x, y| x.2 == y.2) {
-            let with = if own.len() == 2 { *own.first()? } else { *left.get_or_insert(*own.first()?) };
-            for e in own {
-                unite(&mut same, with.0, e.0);
-                unite(&mut same, with.1, e.1);
-            }
-        }
-    }
-    Some((0..first.len() as u32).map(|v| root(&mut same, v)).collect())
-}
-
-/// The edges of `group`, which begin at the place `low`, that no other triangle shares by the numbers of the file.
-/// Gives the triangles of the others in pairs to `shared`.
-fn loose_edges(
-    low: u32,
-    group: &[Edge],
-    faces: &[[u32; 3]],
-    place: impl Fn(u32) -> Option<u32>,
-    loose: &mut Vec<(u32, u32, u32)>,
-    mut shared: impl FnMut(u32, u32),
-) {
-    loose.clear();
-    loose.extend(group.iter().filter_map(|(high, x)| {
-        let t = faces.get((x / 2) as usize)?;
-        let at = |p: u32| t.iter().copied().find(|v| place(*v) == Some(p));
-        Some((at(low)?, at(*high)?, x / 2))
-    }));
-    loose.sort_unstable();
-    let same = |x: &(u32, u32, u32), y: &(u32, u32, u32)| (x.0, x.1) == (y.0, y.1);
-    let mut single = 0;
-    let mut start = 0;
-    while let Some(first) = loose.get(start).copied() {
-        let mut end = start + 1;
-        while let Some(next) = loose.get(end).filter(|e| same(&first, e)) {
-            shared(first.2, next.2);
-            end += 1;
-        }
-        if end == start + 1 {
-            if let Some(slot) = loose.get_mut(single) {
-                *slot = first;
-            }
-            single += 1;
-        }
-        start = end;
-    }
-    loose.truncate(single);
-}
-
 /// Looks at the mesh. `flip` is what the caller decided about
 /// turning it. `None` when it is too large to look at.
 pub(crate) fn look(mesh: &Mesh, flip: Option<bool>) -> Option<Seen> {
-    let first = joined(mesh)?;
+    let Joined { same: first, doubtful, .. } = joined(mesh)?;
     let count = u32::try_from(mesh.triangle_count()).ok().filter(|n| *n < u32::MAX / 6)?;
     let corner = |t: [u64; 3]| {
         let [a, b, c] = t.map(|v| first.get(v as usize).copied());
@@ -294,7 +168,7 @@ pub(crate) fn look(mesh: &Mesh, flip: Option<bool>) -> Option<Seen> {
     // Triangles belong together across an edge that only the two of them have. Bodies that touch along an edge
     // or a side stay apart.
     let mut parent: Vec<u32> = (0..count).collect();
-    let (mut against, mut crowded) = (0, 0);
+    let (mut against, mut crowded) = (0, doubtful.len() as u64);
     for pair in around(&edges, &ends) {
         crowded += u64::from(pair.len() > 2);
         let [(_, x), (_, y)] = pair else { continue };
@@ -598,9 +472,8 @@ pub(crate) fn outward(
         say(
             "bodies_touch",
             &format!(
-                "at {} edges more than two triangles meet, as where bodies touch with a whole side. A comparison \
-                 finds no value on those bodies, not even far from there. Give each body vertices of its own, or \
-                 a file of its own",
+                "at {} edges it cannot be told which triangles belong together, as where bodies touch with a whole \
+                 side. A comparison finds no value there. Give each body vertices of its own, or a file of its own",
                 seen.crowded
             ),
         );
@@ -669,7 +542,7 @@ mod tests {
     }
     /// The mesh as every command reads it.
     fn vertices(m: &Mesh) -> usize {
-        let of = joined(m).unwrap();
+        let of = joined(m).unwrap().same;
         of.iter().zip(0u32..).filter(|(of, i)| **of == *i).count()
     }
     /// Each group of triangles with vertices of its own, shared within it.

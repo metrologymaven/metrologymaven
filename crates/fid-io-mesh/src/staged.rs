@@ -90,22 +90,28 @@ pub fn decode(bytes: &[u8], unit: LengthUnit, frame: FrameRef, budget: &mut Budg
         }
         Some(b"FID3MF01") => {
             let item = tmf::decode_item(bytes, budget).map_err(|e| malformed(0, e.code))?;
-            joined(placed(&item.geometry, &item.frames, frame, budget)?, budget).map(Staged::Mesh)
+            placed(&item.geometry, &item.frames, frame, budget).map(Staged::Mesh)
         }
         Some(m) if m == POINTS_MAGIC => points(bytes, unit, frame, budget).map(Staged::Points),
         _ => Err(malformed(0, "unknown_staged_payload")),
     }
 }
 
-/// The mesh with the vertices joined that are one corner of a surface, in the order of the file: triangles that share
-/// no vertex by number, and those on the two sides of a seam, are then one surface. Bodies that touch each other
-/// keep vertices of their own. A mesh without equal vertices is as it was.
-pub fn joined(mesh: Mesh, budget: &mut Budget) -> Result<Mesh, IoError> {
-    if mesh.vertex_attrs() != &AttributeSet::default() {
+/// A mesh of loose triangles, as an STL file has them, with the vertices joined that are one corner of a surface, in
+/// order of first use. Bodies that touch each other keep vertices of their own. Any other mesh is as it was: its
+/// vertices have the numbers of its file, and whoever asks for the side of a point joins its pieces for that
+/// ([`fid_geo_dist::surface`]).
+fn joined(mesh: Mesh, budget: &mut Budget) -> Result<Mesh, IoError> {
+    // One that was turned round has the corners of each triangle in another order.
+    let loose = mesh.triangles().zip(0u64..).all(|([a, b, c], i)| {
+        let own = 3 * i..3 * i + 3;
+        a != b && b != c && c != a && [a, b, c].iter().all(|v| own.contains(v))
+    });
+    if !loose || mesh.vertex_count() != 3 * mesh.triangle_count() || mesh.vertex_attrs() != &AttributeSet::default() {
         return Ok(mesh);
     }
     budget.charge_alloc(mesh.vertex_count().saturating_mul(96), Position::byte(0))?;
-    let first = crate::outward::joined(&mesh).ok_or(malformed(0, "too_many_vertices"))?;
+    let first = fid_geo_dist::surface::joined(&mesh).ok_or(malformed(0, "too_many_vertices"))?.same;
     if first.iter().zip(0u32..).all(|(first, i)| *first == i) {
         return Ok(mesh);
     }
@@ -207,19 +213,18 @@ mod tests {
     }
 
     #[test]
-    fn triangles_are_joined_at_equal_corners_only() {
+    fn loose_triangles_are_joined_at_equal_corners_only() {
         let corners = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [1., 0., 0.], [1., 1., 0.], [-0., 1., 0.]];
         let mesh = Mesh::from_points(WORLD, &corners, &[[0, 1, 2], [3, 4, 5]]).unwrap();
         let bytes = stl::encode_staged_mesh_payload(&mesh);
         let Staged::Mesh(back) = decode(&bytes, LengthUnit::M, WORLD, &mut budget()).unwrap() else { panic!() };
         assert_eq!(back.vertex_count(), 4);
         assert_eq!(back.triangles().collect::<Vec<_>>(), [[0, 1, 2], [1, 3, 2]]);
-        // So are the two sides of a seam in a mesh whose other triangles share vertices.
+        // A mesh whose triangles share vertices keeps two at one place, as at a seam.
         let mesh = Mesh::from_points(WORLD, &corners, &[[0, 1, 2], [3, 4, 5], [0, 1, 4]]).unwrap();
         let bytes = stl::encode_staged_mesh_payload(&mesh);
         let Staged::Mesh(back) = decode(&bytes, LengthUnit::M, WORLD, &mut budget()).unwrap() else { panic!() };
-        assert_eq!(back.vertex_count(), 4);
-        assert_eq!(back.triangles().collect::<Vec<_>>(), [[0, 1, 2], [1, 3, 2], [0, 1, 3]]);
+        assert_eq!(back.vertex_count(), 6);
     }
 
     /// The build transform is outside the component's: the component's applies first. A mirror

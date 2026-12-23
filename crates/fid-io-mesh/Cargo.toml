@@ -14,6 +14,7 @@ flate2 = {version="1",default-features=false,features=["rust_backend"]}
 crc32fast = "1"
 
 fid-canon = { path = "../fid-canon" }
+fid-geo-dist = { path = "../fid-geo-dist" }
 fid-geo-frame = { path = "../fid-geo-frame" }
 fid-geo-types = { path = "../fid-geo-types" }
 fid-io-reg = { path = "../fid-io-reg" }

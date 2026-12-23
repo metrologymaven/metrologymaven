@@ -992,8 +992,7 @@ fn detection_and_declared_format_agree() {
 }
 
 /// A hard-linked source (IO.REG.ROOTS `RootWarning::HardLinked`) imports with a report
-/// warning `hard_linked` (no position, detail `2 links`). Windows reports no link count.
-#[cfg(unix)]
+/// warning `hard_linked` (no position, detail `2 links`).
 #[test]
 fn hard_linked_source_is_reported() {
     let tmp = Tmp::new("hardlink");

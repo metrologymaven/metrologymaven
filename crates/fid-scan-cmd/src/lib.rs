@@ -302,6 +302,9 @@ pub struct Project {
     /// Whether a statement about a place says how large a defect could be missed. Off: two readers found cases in
     /// which the size was too small (D-130).
     pub sizes: bool,
+    /// Takes every piece of a mesh whose file splits its surface for a surface with a border, as versions did that
+    /// did not join them. The host sets it only to compute again what such a version recorded.
+    pub pieces: bool,
 }
 
 /// What meshing a cloud, or taking points out of it, did to the shape.
@@ -427,13 +430,21 @@ impl Project {
         let mut outputs = Vec::new();
         let mut results = Vec::new();
         let params_hash = hash(&params)?;
+        // The same call to a version that did not join the pieces of a surface gave other values. Its result stays
+        // in the project, so this one has another name.
+        let split = |id: &Uuid| {
+            self.elements.get(id).is_some_and(|e| !matches!(e, Element::Cloud(_)))
+                && self.mesh(*id).is_ok_and(|m| fid_geo_dist::surface::joined(m.mesh()).is_some_and(|j| j.in_pieces()))
+        };
+        let joined = !self.pieces && spec.id.starts_with("compare.") && pending.inputs.iter().any(split);
+        let kind = if joined { "surface" } else { "scan" };
         for (i, out) in pending.outputs.iter().enumerate() {
             let id = derive_id(
                 self.namespace,
                 &Derivation {
                     command: command.clone(),
                     params: params_hash,
-                    output: format!("scan_{i}"),
+                    output: format!("{kind}_{i}"),
                     inputs: inputs.clone(),
                 },
             )
@@ -491,6 +502,7 @@ impl Default for Project {
             copies: BTreeMap::new(),
             indexes: Indexes::default(),
             sizes: false,
+            pieces: false,
         }
     }
 }
