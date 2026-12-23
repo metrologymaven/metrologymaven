@@ -71,6 +71,12 @@ Screenshots as commands: render a viewport (or a NamedView) at a requested resol
 
 - This leaf defines the org-policy key `capture.screenshots` (`allowed` or `forbidden`, read from CORE settings) because screenshots ship in P1a; VIZ.CAPTURE.REC (P1b) adds the recording keys to the same policy record.
 - `capture.screenshots` is already declared in `fid_capture::rec::policy::capture_settings` (admin, machine scope only, default `allowed`; VIZ.CAPTURE.REC.POLICY, PR #589). This leaf must not declare it again; it checks the policy with `RecordingPolicy::check(MediaKind::Screenshot)`, which fails closed (`Forbid { cause: Unknown }`) on an unreadable or invalid machine value.
+- Open, a picture without a colour map: a comparison whose colour map was never set is refused with the bare code `unknown_color_map`. Wanted: the picture takes the scale that the report chooses (D-138, one function for both) and says so in the answer and the key; `view.set_colormap` gets plain flags for the usual case, descriptions and an example; every refusal of this command says in words what to do.
+- Open, time and memory of large pictures: a comparison of 880 002 points and 1.76 million triangles at 1280 by 720 was reported to take 31 s and 2.1 GB on the software adapter (release build, measured by another session, not repeated here). Wanted: measured by step, then below 10 s and 1 GB with the same picture. If triangles smaller than a pixel are thinned, the worst value of a pixel stays visible and the counts of the key come from all points.
+- Open, front and back of a comparison: the renderer takes them from the winding of the triangles. They should come from the outward side of the reference, so that a scan with reversed triangles is not drawn as a back.
+- Open, a key for white paper: pictures with a colour map stand on one grey ground (D-094). A light key on white needs that decision amended.
+- Open, a label can lie close to the place it points at: the layout should keep the nearest surroundings of every anchor free.
+- Open, `fit:best`: asking the reference where outside is cannot be cancelled, and eight small pictures are looked at in full, which took tens of seconds on a scan of 4.5 million triangles.
 
 ## Children
 
