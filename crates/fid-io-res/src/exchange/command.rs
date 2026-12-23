@@ -9,7 +9,7 @@ use crate::{
 };
 use fid_canon::CValue::{Arr, Bool, Num, Obj, Str};
 use fid_io_reg::env::{
-    export::{ExportEnv, ExportOutput, ExportParams, ExportRun},
+    export::{command::set_example, ExportEnv, ExportOutput, ExportParams, ExportRun},
     import::{ImportEnv, ImportError, ImportParams, ImportRun, PreparedImport},
 };
 use fid_registry::{CommandDef, DefError};
@@ -72,6 +72,19 @@ pub(super) fn project(mut def: CommandDef) -> std::result::Result<CommandDef, De
         }
     };
     schema.insert("required".into(), Arr(required.iter().map(|k| Str((*k).into())).collect()));
+    let text = |s: &str| Str(s.to_owned());
+    match name.as_str() {
+        "import.results_csv" => {
+            set_example(schema, [("map", text("root:in/columns.json")), ("source", text("root:in/results.csv"))]);
+        }
+        "export.results_aqdef" => {
+            set_example(schema, [("stages", text("active")), ("target", text("root:out/results.dfq"))]);
+        }
+        "export.results_piweb" => {
+            set_example(schema, [("stages", text("active")), ("target_dir", text("root:out/piweb"))]);
+        }
+        _ => {}
+    }
     Ok(def)
 }
 

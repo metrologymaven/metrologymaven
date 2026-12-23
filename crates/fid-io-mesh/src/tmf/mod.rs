@@ -62,6 +62,8 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         ])),
     );
     schema.insert("required".into(), Arr(vec![Str("meshes".into()), Str("target".into())]));
+    let call = [("meshes", Arr(vec![Str("MESH_ID".into())])), ("target", Str("root:out/part.3mf".into()))];
+    export::command::set_example(schema, call);
     Ok(vec![read, write])
 }
 

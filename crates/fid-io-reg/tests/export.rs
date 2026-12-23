@@ -805,7 +805,7 @@ fn conforms(schema: &CValue, v: &CValue, at: &str) -> Result<(), String> {
     for (k, kv) in s {
         let ok = match (k.as_str(), kv) {
             ("description", _) | ("default", _) | ("x-ref", _) | ("x-selector", _) | ("x-untrusted", _) => true,
-            ("path_like", _) | ("x-extensions", _) => true,
+            ("path_like", _) | ("x-extensions", _) | ("examples", _) => true,
             ("type", CValue::Str(t)) => type_ok(t, v),
             ("type", CValue::Arr(ts)) => ts.iter().any(|t| matches!(t, CValue::Str(t) if type_ok(t, v))),
             ("pattern", CValue::Str(p)) => match v {

@@ -784,7 +784,7 @@ fn imported_values_do_not_use_the_best_fit_of_the_project() {
         }
     }
     pc.done(&["geo", "create-point-set", "--name", "scan", "--unit", "mm", "--coordinates", &on.join("; ")]);
-    let fit = ["align", "run-bestfit", "--measured", "scan", "--reference", "3mf-1-0", "--metric", "point_to_plane"];
+    let fit = ["align", "run-bestfit", "--measured", "scan", "--reference", "wedge", "--metric", "point_to_plane"];
     pc.done(&fit);
     for (format, shown) in all_formats(&pc, &new_report(&pc), "bestfit") {
         if matches!(format, "PDF" | "HTML") {

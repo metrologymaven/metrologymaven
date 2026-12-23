@@ -262,6 +262,12 @@ pub fn command_defs() -> std::result::Result<Vec<fid_registry::CommandDef>, fid_
     ]);
     schema.insert("dependentSchemas".into(), Obj(entered));
     schema.insert("required".into(), Arr(["elements", "unit", "target"].into_iter().map(|s| Str(s.into())).collect()));
+    let call = [
+        ("elements", Arr(vec![Str("ELEMENT_ID".into())])),
+        ("target", Str("root:out/part.step".into())),
+        ("unit", Str("mm".into())),
+    ];
+    export::command::set_example(schema, call);
     Ok(vec![def])
 }
 

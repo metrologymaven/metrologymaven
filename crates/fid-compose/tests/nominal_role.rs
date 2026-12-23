@@ -131,24 +131,56 @@ fn corner() -> Vec<[f64; 3]> {
     points
 }
 
+/// Where the plate is cut, in metres.
+const HALF: [f64; 3] = [0.0052, 0.0, 0.0];
+fn point(p: [f64; 3]) -> V {
+    V::Arr(p.map(V::Num).to_vec())
+}
+/// Things made from one part, by their `$` names.
+struct Source {
+    names: Vec<(&'static str, String)>,
+    corners: [String; 3],
+}
+
 /// The scan commands that make a cloud or a mesh, each with what it is given: `$cloud`, `$normals`
-/// (a cloud with normals), `$mesh`, `$corners` (three clouds with normals).
+/// (a cloud with normals), `$mesh`, `$half` (a part of that mesh), `$patch` (the triangles of the mesh in that part), `$corners` (three clouds with
+/// normals), of which `$one` and `$two` are the first, and `$placed` (the three, registered).
 const MAKERS: &[(&str, &str)] = &[
     ("cloud.estimate_normals@1", r#"{"cloud":"$cloud","k":12}"#),
+    ("cloud.merge_clouds@1", r#"{"clouds":["$cloud","$normals"]}"#),
     ("cloud.orient_normals@1", r#"{"cloud":"$normals","mode":"propagate","axis":"z"}"#),
     ("cloud.register_global@1", r#"{"scans":["$corners"]}"#),
+    ("cloud.register_pair@1", r#"{"moving":"$two","fixed":"$one","accept_not_converged":true}"#),
     ("cloud.remove_outliers@1", r#"{"cloud":"$cloud","method":"statistical","k":8,"multiplier":3}"#),
+    ("cloud.split_cloud@1", r#"{"cloud":"$cloud","by":"grid","cell":0.01}"#),
     ("cloud.subsample_count@1", r#"{"cloud":"$cloud","target":100}"#),
     ("cloud.subsample_curvature@1", r#"{"cloud":"$cloud","min_spacing":0.001,"max_spacing":0.003}"#),
     ("cloud.subsample_grid@1", r#"{"cloud":"$cloud","spacing":0.002}"#),
     ("cloud.subsample_random@1", r#"{"cloud":"$cloud","seed":1,"target":100}"#),
     ("geo.convert_chunks@1", r#"{"element":"$cloud","to":"chunked","max_chunk_points":100}"#),
-    ("mesh.fill_hole@1", r#"{"mesh":"$mesh","loop_id":0}"#),
+    ("mesh.clip_box@1", r#"{"mesh":"$mesh","min":[-1,-1,-1],"max":[$x,1,1]}"#),
+    ("mesh.clip_halfspace@1", r#"{"mesh":"$mesh","point":[$x,0,0],"normal":[1,0,0]}"#),
+    ("mesh.close@1", r#"{"mesh":"$mesh"}"#),
+    ("mesh.cut_curve@1", r#"{"mesh":"$mesh","polyline":[$loop],"direction":[0,0,-1],"side":"both"}"#),
+    ("mesh.cut_plane@1", r#"{"mesh":"$mesh","point":[$x,0,0],"normal":[1,0,0],"side":"both"}"#),
+    ("mesh.cut_selection@1", r#"{"mesh":"$mesh","selection":"$patch","mode":"keep"}"#),
+    ("mesh.delete_selection@1", r#"{"mesh":"$mesh","selection":"$patch"}"#),
+    ("mesh.fill_hole@1", r#"{"mesh":"$mesh","aroundid":0}"#),
     ("mesh.fill_holes@1", r#"{"mesh":"$mesh","max_perimeter":0.03}"#),
+    ("mesh.invert_normals@1", r#"{"mesh":"$mesh"}"#),
+    ("mesh.isolate_selection@1", r#"{"mesh":"$mesh","selection":"$patch"}"#),
+    ("mesh.merge_meshes@1", r#"{"meshes":["$mesh","$half"]}"#),
     ("mesh.polygonize_cloud@1", r#"{"cloud":"$normals","resolution":0.0005,"max_gap":0.0015}"#),
+    (
+        "mesh.polygonize_scans@1",
+        r#"{"scans":["$placed"],"rule":"local_noise","overlap_distance":0.001,"resolution":0.0005,"max_gap":0.0015}"#,
+    ),
+    ("mesh.refine@1", r#"{"mesh":"$mesh","max_edge":0.0003}"#),
     ("mesh.remove_noise@1", r#"{"mesh":"$mesh","min_triangles":2}"#),
     ("mesh.remove_spikes@1", r#"{"mesh":"$mesh","threshold":3}"#),
+    ("mesh.repair@1", r#"{"mesh":"$mesh"}"#),
     ("mesh.smooth@1", r#"{"mesh":"$mesh","max_displacement":0.0001}"#),
+    ("mesh.thin@1", r#"{"mesh":"$mesh","target_triangles":200}"#),
 ];
 /// The imports that make a cloud, a mesh or a body. A cloud table has to state the role, a body is the
 /// design, and the others can state it. Without that the project knows only the files that it wrote itself.
@@ -163,9 +195,10 @@ const IMPORTS: &[&str] = &[
     "import.mesh_ply@1",
     "import.mesh_stl@1",
 ];
-/// Commands of these domains that make neither a cloud nor a mesh, or only one that a person types in,
+/// Commands of these domains that make neither a cloud nor a mesh but a group or a selection, or only one that a person types in,
 /// for which nobody states a role.
 const OTHERS: &[&str] = &[
+    "cloud.group_clouds@1",
     "geo.assign_group@1",
     "geo.assign_layer@1",
     "geo.create_group@1",
@@ -181,6 +214,10 @@ const OTHERS: &[&str] = &[
     "import.qif_json@1",
     "import.results_aqdef@1",
     "import.results_csv@1",
+    "mesh.select_curvature@1",
+    "mesh.select_on_surface@1",
+    "mesh.select_patch@1",
+    "mesh.select_visible@1",
 ];
 
 /// The exports of clouds and meshes with the file that the test below writes and reads again.
@@ -220,7 +257,7 @@ fn every_command_that_makes_geometry_is_known_here() {
 }
 
 #[test]
-fn what_is_made_from_the_design_is_the_design() {
+fn what_is_foundfrom_the_design_is_the_design() {
     let mut bench = Bench::new("role-derived");
     let mut sources = Vec::new();
     // The project does not take the same points twice, so each import is of others.
@@ -237,13 +274,34 @@ fn what_is_made_from_the_design_is_the_design() {
             let scan = bench.points(&format!("corner-{role}-{more}"), role, &beside(corner(), by + more));
             element(&bench.commit("cloud.estimate_normals@1", &[("cloud", s(&scan)), ("k", V::Num(8.0))]))
         });
-        sources.push((cloud, normals, mesh, corners));
+        let half = [("mesh", s(&mesh)), ("point", point(HALF)), ("normal", point([1.0, 0.0, 0.0]))];
+        let half = element(&bench.commit("mesh.clip_halfspace@1", &half));
+        let patch = [("mesh", s(&mesh)), ("reference", s(&half)), ("distance", V::Num(1e-6))];
+        let patch = element(&bench.commit("mesh.select_on_surface@1", &patch));
+        let scans = V::Arr(corners.iter().map(|c| s(c)).collect());
+        let placed = elements(&bench.commit("cloud.register_global@1", &[("scans", scans)]));
+        let around = [[0.002, 0.002], [0.007, 0.002], [0.007, 0.007], [0.002, 0.007], [0.002, 0.002]];
+        let around: Vec<String> = around.iter().map(|[x, y]| format!("{x},{y},0")).collect();
+        sources.push(Source {
+            names: vec![
+                ("$cloud", cloud),
+                ("$normals", normals),
+                ("$mesh", mesh),
+                ("$half", half),
+                ("$patch", patch),
+                ("$one", corners[0].clone()),
+                ("$two", corners[1].clone()),
+                ("$corners", corners.join("\",\"")),
+                ("$placed", placed.join("\",\"")),
+                ("$x", HALF[0].to_string()),
+                ("$loop", around.join(",")),
+            ],
+            corners,
+        });
     }
     for (command, template) in MAKERS {
-        for (of, (cloud, normals, mesh, corners)) in sources.iter().enumerate() {
-            let corners = corners.join("\",\"");
-            let names = [("$cloud", cloud), ("$normals", normals), ("$mesh", mesh), ("$corners", &corners)];
-            let text = names.iter().fold(template.to_string(), |t, (k, v)| t.replace(k, v));
+        for (of, source) in sources.iter().enumerate() {
+            let text = source.names.iter().fold(template.to_string(), |t, (k, v)| t.replace(k, v));
             let answer = send(&mut bench.bus, command, fid_canon::parse(text.as_bytes()).unwrap());
             assert_eq!(answer.outcome, Outcome::Committed, "{command}: {answer:?}");
             let made = elements(&answer.result.unwrap());
@@ -254,11 +312,22 @@ fn what_is_made_from_the_design_is_the_design() {
         }
     }
     // One of the scans is the design, so none of the registered ones counts as measured.
-    let scans = vec![s(&sources[1].3[0]), s(&sources[0].3[1]), s(&sources[1].3[2])];
-    let mixed = bench.commit("cloud.register_global@1", &[("scans", V::Arr(scans))]);
-    assert_eq!(elements(&mixed).len(), 3);
-    for made in elements(&mixed) {
-        assert!(bench.refused_as_actual(&made));
+    let [design, actual] = &sources[..] else { panic!() };
+    let scans = vec![s(&actual.corners[0]), s(&design.corners[1]), s(&actual.corners[2])];
+    let of = |source: &Source, name: &str| s(&source.names.iter().find(|n| n.0 == name).unwrap().1);
+    let mixed = [
+        ("cloud.register_global@1", vec![("scans", V::Arr(scans))], 3),
+        ("cloud.register_pair@1", vec![("moving", of(actual, "$two")), ("fixed", of(design, "$one"))], 2),
+        ("cloud.register_pair@1", vec![("moving", of(design, "$two")), ("fixed", of(actual, "$one"))], 2),
+        ("cloud.merge_clouds@1", vec![("clouds", V::Arr(vec![of(actual, "$cloud"), of(design, "$cloud")]))], 1),
+        ("mesh.merge_meshes@1", vec![("meshes", V::Arr(vec![of(actual, "$mesh"), of(design, "$half")]))], 1),
+    ];
+    for (command, params, made) in mixed {
+        let found = elements(&bench.commit(command, &params));
+        assert_eq!(found.len(), made, "{command}");
+        for element in found {
+            assert!(bench.refused_as_actual(&element), "{command}");
+        }
     }
 }
 

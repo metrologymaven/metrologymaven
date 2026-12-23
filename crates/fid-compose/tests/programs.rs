@@ -2154,7 +2154,7 @@ fn no_registered_command_can_name_a_recorded_element_unnoticed() {
 /// until somebody looked at its handler.
 #[test]
 fn every_free_text_parameter_is_known() {
-    const PLAIN: &str = "U add alignment allowed_axes anchor angle_unit base binding bindings block body branch caption char characteristic chars chart_type clear colour command coordinates coverage_p crop cursor dashboard dataset decision_outcome def default_unit device dh dialect dof_locks drawing_number drawing_rev dw dx dy edges entry_status evaluation_basis expect expected_digest faces field file footer form from gauge h head header height id inline inputs ir k key kind kinds label layout length_unit lower_deviation map margins matrix measured members merge_angle merge_tolerance metric min_area mode model mpe_table name nominal note number orientation pairs parent_alignment part part_rev parts payload plan points ppap primary project project_id radius reason record record_status reference release remove rename repeat_header_rows report revision revision_label role rule scale scale_factor scans secondary selection serial series set_alignment sheet size snapshot sort source source_software source_version subgroup suites symbol symmetry sync tag template tertiary title to tolerance translation unit until upper_deviation value values version vertices view_id viewport w width x x_label y y_label zone zone_grid";
+    const PLAIN: &str = "U add alignment allowed_axes anchor angle_unit base binding bindings block body branch caption char characteristic chars chart_type clear colour command coordinates coverage_p crop cursor dashboard dataset decision_outcome def default_unit device dh dialect dof_locks drawing_number drawing_rev dw dx dy edges entry_status evaluation_basis expect expected_digest faces field file footer form format from gauge h head header height id inline inputs ir k key kind kinds label layout length_unit lower_deviation map margins matrix measured members merge_angle merge_tolerance metric min_area mode model mpe_table name nominal note number orientation pairs parent_alignment part part_rev parts payload plan points ppap primary project project_id radius reason record record_status reference release remove rename repeat_header_rows report revision revision_label role rule scale scale_factor scans secondary selection serial series set_alignment sheet size snapshot sort source source_software source_version subgroup suites symbol symmetry sync tag template tertiary title to tolerance translation unit until upper_deviation value values version vertices view_id viewport w width x x_label y y_label zone zone_grid";
     let force = fid_registry_build::manifest_in_force(fid_registry_build::workspace_catalogue().unwrap()).unwrap();
     let manifest = fid_registry::Manifest::from_json(&force.export().bytes).unwrap();
     let known: std::collections::BTreeSet<&str> =
@@ -3930,9 +3930,25 @@ fn sample(command: &str, param: &str, schema: &CValue, known: &std::collections:
 
 /// Arguments for the commands whose schema alone does not say what they accept. `$X` stands for a
 /// thing of [`shared_things`].
-const ARGUMENTS: [(&str, &str); 110] = [
+const ARGUMENTS: [(&str, &str); 123] = [
     ("accept.import_timing", r#"{"source":"root:in/timing.json"}"#),
     ("import.qif_json", r#"{"source":"root:in/plan.json","unit":"mm"}"#),
+    ("import.cad_step", r#"{"source":"root:in/cube.stp"}"#),
+    (
+        "import.cloud_ascii",
+        r#"{"options":{"map":"x=x,y=y,z=z","role":"actual"},"source":"root:in/points.csv","unit":"mm"}"#,
+    ),
+    ("import.cloud_e57", r#"{"source":"root:in/points.e57"}"#),
+    ("import.cloud_las", r#"{"source":"root:in/points.las"}"#),
+    ("import.file", r#"{"source":"root:in/cube.stl","unit":"mm"}"#),
+    ("import.mesh_obj", r#"{"source":"root:in/cube.obj","unit":"mm"}"#),
+    ("import.mesh_ply", r#"{"source":"root:in/cube.ply","unit":"mm"}"#),
+    ("import.mesh_stl", r#"{"source":"root:in/cube.stl","unit":"mm"}"#),
+    ("export.cloud_ascii", r#"{"options":{"unit":"mm"},"source":"$E","target":"root:work/{run}.csv"}"#),
+    ("export.cloud_las", r#"{"source":"$E","target":"root:work/{run}.las"}"#),
+    ("export.mesh_obj", r#"{"options":{"unit":"mm"},"source":"$M","target":"root:work/{run}.obj"}"#),
+    ("export.mesh_ply", r#"{"options":{"unit":"mm"},"source":"$M","target":"root:work/{run}.ply"}"#),
+    ("export.mesh_stl", r#"{"options":{"unit":"mm"},"source":"$M","target":"root:work/{run}.stl"}"#),
     ("import.results_aqdef", r#"{"create_missing":true,"source":"root:in/r.dfq"}"#),
     ("migrate.import_form", r#"{"form":"root:in/form.xlsx","name":"N"}"#),
     ("align.compare_alignments", r#"{"a":"$AL","b":"$AL"}"#),
@@ -4170,6 +4186,17 @@ fn every_command_inside_a_run(explicit: bool) {
     std::fs::copy(fixtures.join("io/res/aqdef/out/r.golden.dfq"), base.join("in/r.dfq")).unwrap();
     std::fs::copy(fixtures.join("mig/templ/map/acme-form.xlsx"), base.join("in/form.xlsx")).unwrap();
     std::fs::write(base.join("in/timing.json"), "{}").unwrap();
+    for (from, to) in [
+        ("cad/step/brep/cube_ap242.stp", "cube.stp"),
+        ("cloud/e57/read/two_scans.e57", "points.e57"),
+        ("cloud/las/cmd/small_mm.las", "points.las"),
+        ("mesh/obj/cube_quads.obj", "cube.obj"),
+        ("mesh/ply/cube_ascii.ply", "cube.ply"),
+        ("mesh/stl/cube_ascii.stl", "cube.stl"),
+    ] {
+        std::fs::copy(fixtures.join("io").join(from), base.join("in").join(to)).unwrap();
+    }
+    std::fs::write(base.join("in/points.csv"), "x,y,z\n0,0,0\n10,0,0\n10,5,0\n0,5,1\n").unwrap();
     std::fs::write(base.join("in/plan.json"), r#"{"$form":"qif-json/lossless@1"}"#).unwrap();
     let mut t = open(&base, true);
     let first = if explicit { stages(&mut t) } else { Vec::new() };
@@ -4275,9 +4302,17 @@ fn every_command_inside_a_run(explicit: bool) {
 #[test]
 fn every_file_a_command_reads_is_a_parts_unless_listed() {
     use fid_program::output::{is_part_file, AUXILIARY_FILES};
-    const PARTS: [&str; 7] = [
+    const PARTS: [&str; 15] = [
         "accept.import_timing.source",
+        "import.cad_step.source",
+        "import.cloud_ascii.source",
+        "import.cloud_e57.source",
+        "import.cloud_las.source",
+        "import.file.source",
         "import.mesh_3mf.source",
+        "import.mesh_obj.source",
+        "import.mesh_ply.source",
+        "import.mesh_stl.source",
         "import.qif_json.source",
         "import.results_aqdef.source",
         "import.results_csv.source",
