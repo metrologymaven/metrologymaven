@@ -593,8 +593,8 @@ fn field_subject(
     let metal_words = legend::metal_line(metal, map, &shading)?.into_iter().collect();
     let mut said = placed.notes;
     let mut hints = Vec::new();
-    if state.reversed.contains(&id) {
-        said.insert(0, fid_scan_cmd::INSIDE_OUT.to_owned());
+    if let Some(sentence) = state.reversed.get(&id) {
+        said.insert(0, sentence.to_string());
     }
     if let Some(points) = legend.facts.unjudged {
         said.extend(points.notes(input.display_unit)?);
@@ -881,8 +881,8 @@ impl Shared {
                 let shown = maps::record([id, field], digest, map, &shading, &counted, &snapshot.project);
                 maps.push(shown.ok_or_else(|| missing("unknown_color_map"))?);
                 facts.push((id, name_of(id, state), counted, map.input().display_unit));
-                if snapshot.reversed.contains(field) && !said.iter().any(|s| s == fid_scan_cmd::INSIDE_OUT) {
-                    said.insert(0, fid_scan_cmd::INSIDE_OUT.to_owned());
+                if let Some(sentence) = snapshot.reversed.get(field).filter(|x| !said.iter().any(|s| **s == ***x)) {
+                    said.insert(0, sentence.to_string());
                 }
                 let of = Metal::of(&shading, surface);
                 metal.insert(*id, of);

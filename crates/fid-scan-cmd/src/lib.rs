@@ -8,7 +8,7 @@ mod cut;
 mod decim;
 mod earlier;
 mod edge;
-pub use compare::{behind, INSIDE_OUT, SURFACE_BIN};
+pub use compare::{behind, SURFACE_BIN};
 mod group;
 mod help;
 mod index;
@@ -296,9 +296,6 @@ pub struct Project {
     pub effects: BTreeMap<Uuid, Effect>,
     /// Where elements that no scan command made come from, as `imported from part.3mf`. The host fills it in.
     pub origins: BTreeMap<Uuid, String>,
-    /// Meshes of which the caller decided at the import, with `flip`, which way they face. Nothing is remarked on
-    /// that. The host fills it in.
-    pub facing_decided: BTreeSet<Uuid>,
     /// Elements that hold the data of others and that no scan command made: a cloud stored in another way,
     /// or a file that this project wrote and read again. They keep the history of those others. The host
     /// fills it in.
@@ -492,7 +489,6 @@ impl Default for Project {
             threads: 1,
             effects: BTreeMap::new(),
             origins: BTreeMap::new(),
-            facing_decided: BTreeSet::new(),
             copies: BTreeMap::new(),
             indexes: Indexes::default(),
             sizes: false,

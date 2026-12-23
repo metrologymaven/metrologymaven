@@ -4,7 +4,7 @@
 //! Only one thing is changed, and only when it is beyond doubt: a file whose shells are all closed and which
 //! encloses less than nothing is turned round as a whole. Everything else that looks wrong is named. A nominal in
 //! which a shell seems to be inside out is refused, until the caller says with `flip` what is to be done.
-use fid_geo_dist::surface::{joined, Joined};
+use fid_geo_dist::surface::{joined, places, Joined};
 use fid_geo_types::Mesh;
 use fid_io_reg::env::import::StageSink;
 use fid_io_reg::report::{Code, ReportBuilder};
@@ -71,6 +71,8 @@ pub(crate) struct Seen {
     pub(crate) doubts: Vec<Doubt>,
     /// Shells of which it is not known, because they have a border or because others touch them.
     pub(crate) unknown: usize,
+    /// Shells of these that face inwards.
+    pub(crate) undecided: usize,
     /// Shells that face inwards and were not looked at any more, because there are too many.
     pub(crate) unlooked: usize,
     /// Shells that face inwards and lie in the material of another.
@@ -213,9 +215,9 @@ pub(crate) fn look(mesh: &Mesh, flip: Option<bool>) -> Option<Seen> {
     let mut seen = Seen { shells: shells.len(), inside_out, against, crowded, ..Default::default() };
     seen.unknown = shells.iter().filter(|s| !s.solid()).count();
     // Only a shell that faces inwards can be wrong. It is right as a hollow in the material of another.
-    let inward: Vec<(usize, &Shell)> =
+    let facing_in: Vec<(usize, &Shell)> =
         shells.iter().enumerate().filter(|(_, s)| s.solid() && turn * s.volume < 0.).collect();
-    if inward.is_empty() {
+    if facing_in.is_empty() {
         return Some(seen);
     }
     let mut order: Vec<(u32, u32)> = of.iter().copied().zip(0..count).filter(|x| x.0 != u32::MAX).collect();
@@ -229,8 +231,8 @@ pub(crate) fn look(mesh: &Mesh, flip: Option<bool>) -> Option<Seen> {
         })
     };
     let mut looks = 0u64;
-    let count = inward.len();
-    for (done, (n, shell)) in inward.into_iter().enumerate() {
+    let count = facing_in.len();
+    for (done, (n, shell)) in facing_in.into_iter().enumerate() {
         // A hollow lies in the material as a whole. A body that is sunk into another does so only in part, so it is
         // looked at from the corners that are furthest out, and the middles of some triangles all over it.
         let mut from: Vec<V3> = Vec::with_capacity(14);
@@ -287,9 +289,62 @@ pub(crate) fn look(mesh: &Mesh, flip: Option<bool>) -> Option<Seen> {
             seen.hollows += 1;
         } else {
             seen.unknown += 1;
+            seen.undecided += 1;
         }
     }
     Some(seen)
+}
+
+/// Whether every edge is run along as often one way as the other, and the whole encloses less than nothing. That holds
+/// for bodies that touch with a whole side too, although it cannot be told which triangles there belong together.
+fn closed_inwards(mesh: &Mesh) -> Option<bool> {
+    let first = places(mesh)?;
+    let count = u32::try_from(mesh.triangle_count()).ok().filter(|n| *n < u32::MAX / 6)?;
+    let corner = |t: [u64; 3]| {
+        let [a, b, c] = t.map(|v| first.get(v as usize).copied());
+        Some([a?, b?, c?]).filter(|[a, b, c]| a != b && b != c && c != a)
+    };
+    let corners = || (0..count).zip(mesh.triangles()).filter_map(|(i, t)| Some((i, corner(t)?)));
+    let (edges, ends) = edges(&first, corners)?;
+    if around(&edges, &ends).any(|all| all.iter().filter(|e| e.1 & 1 == 0).count() * 2 != all.len()) {
+        return Some(false);
+    }
+    let origin = mesh.vertex(0)?;
+    let (mut volume, mut size) = (0., 0.);
+    for (_, t) in corners() {
+        let [a, b, c] = t.map(|v| mesh.vertex(u64::from(v)).map(|p| sub(p, origin)));
+        let (a, n) = (a?, cross(b?, c?));
+        volume += dot(a, n);
+        size += (a[0] * n[0]).abs() + (a[1] * n[1]).abs() + (a[2] * n[2]).abs();
+    }
+    Some(volume < -1e-9 * size)
+}
+
+/// What to say of a mesh that is in a project, when it or shells of it face into what they enclose and are not seen
+/// to be hollows. An import asks about that now, but the project can have the mesh from before. A pocket alone faces
+/// this way too and is right, and nobody can know that from the mesh.
+pub fn facing_inwards(mesh: &Mesh) -> Option<String> {
+    let seen = look(mesh, Some(false))?;
+    let some = seen.doubts.len() + seen.undecided;
+    // Turned round, all of it would be right.
+    let right = |s: Seen| s.doubts.is_empty() && s.undecided == 0 && s.unlooked == 0;
+    let inward = seen.inside_out || (seen.crowded > 0 && closed_inwards(mesh) == Some(true));
+    if (inward || (some > 0 && some == seen.shells)) && look(mesh, Some(true)).is_some_and(right) {
+        return Some(
+            "The triangles of the reference mesh face into what they enclose, as those of a hollow do. If it is a \
+             body, it is inside out and every sign of this result is the opposite of what it should be: then turn it \
+             round with `mesh invert-normals`, and compare again with the mesh that this makes"
+                .to_owned(),
+        );
+    }
+    (some > 0).then(|| {
+        format!(
+            "{some} of the {} shells of the reference mesh face into what they enclose, and do not seem to be hollows \
+             of another. If they are bodies, they are inside out and every deviation from them has the opposite sign: \
+             then repair the file, import it, and compare with that",
+            seen.shells
+        )
+    })
 }
 
 /// Finds the shells with gaps, and covers each gap from its middle: the volume is then that of a closed shell, and
@@ -712,6 +767,24 @@ mod tests {
         assert_eq!(of(&[gap]), (false, vec![1], 0));
     }
 
+    #[test]
+    fn a_mesh_in_a_project_that_faces_inwards_is_named() {
+        let said = |all: &[Faces]| facing_inwards(&mesh(all)).unwrap_or_default();
+        let (good, far, bad) = (cube(0., 9.), cube(20., 40.), inv(cube(0., 9.)));
+        let beside = |x: f64| block([x, 0., 0.], [x + 9., 9., 9.], 2);
+        assert_eq!(said(&[good.clone()]), "");
+        assert_eq!(said(&[cube(-5., 15.), bad.clone()]), "", "a hollow in a part");
+        assert_eq!(said(&[beside(0.), beside(9.)]), "", "two that touch");
+        // All of it: closed, with a gap, and two that touch with a whole side.
+        let gap = bad.iter().skip(1).copied().collect::<Faces>();
+        for all in [vec![bad.clone()], vec![gap], vec![inv(beside(0.)), inv(beside(9.))]] {
+            assert!(said(&all).contains("every sign of this result"), "{}", said(&all));
+        }
+        assert!(said(&[inv(cube(-5., 15.)), good]).contains("every sign of this result"), "a part with a hollow");
+        // One of two, also when it is the larger one.
+        assert!(said(&[inv(cube(-50., -20.)), far.clone()]).starts_with("1 of the 2 shells"));
+        assert!(said(&[bad, far]).starts_with("1 of the 2 shells of the reference mesh face"), "one beside another");
+    }
     #[test]
     fn a_sheet_is_not_judged() {
         let mut open = inv(cube(0., 1.));

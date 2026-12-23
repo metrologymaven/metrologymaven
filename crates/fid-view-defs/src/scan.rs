@@ -75,6 +75,7 @@ pub fn preview() -> Result<Vec<CommandDef>, DefError> {
             ("actual_digest", ty("string")),
             ("nominal_digest", ty("string")),
             ("alignment", ty("object")),
+            ("attention", ty("array")),
         ],
     );
     let resident = rec(
@@ -84,6 +85,7 @@ pub fn preview() -> Result<Vec<CommandDef>, DefError> {
             ("badge", ty("string")),
             ("point_count", ty("integer")),
             ("alignment", ty("object")),
+            ("attention", ty("array")),
         ],
     );
     let result = obj([("type", s("object")), ("oneOf", V::Arr(vec![result, resident]))]);
@@ -95,6 +97,6 @@ pub fn colormap() -> Result<Vec<CommandDef>, DefError> {
         "Set a field colour map",
         true,
         rec(&["field", "spec"], [("field", ty("string")), ("spec", ty("object"))]),
-        rec(&["spec_id", "digest"], [("spec_id", ty("string")), ("digest", ty("string"))]),
+        rec(&["spec_id", "digest"], [("spec_id", ty("string")), ("digest", ty("string")), ("attention", ty("array"))]),
     )?])
 }

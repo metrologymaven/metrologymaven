@@ -759,23 +759,6 @@ impl PseudoNormals {
         Ok(PseudoNormals { vertex, edge: edges, triangle: tri_status, same: None })
     }
 
-    /// The same as [`SignTarget::inside_out`] of the mesh that this was made of.
-    pub fn inside_out(&self, mesh: &Mesh) -> bool {
-        let closed = |e: &EdgeNormal| matches!(e.feature.status, None | Some(SignUndefined::Degenerate));
-        let Some(o) = mesh.vertex(0).filter(|_| self.edge.iter().all(closed)) else { return false };
-        let (mut volume, mut size) = (0.0, 0.0);
-        for t in mesh.triangles() {
-            let [Some(a), Some(b), Some(c)] = t.map(|v| mesh.vertex(v)) else { return false };
-            let [a, b, c] = [a, b, c].map(|p| [p[0] - o[0], p[1] - o[1], p[2] - o[2]]);
-            let x = a[0] * (b[1] * c[2] - b[2] * c[1]);
-            let y = a[1] * (b[2] * c[0] - b[0] * c[2]);
-            let z = a[2] * (b[0] * c[1] - b[1] * c[0]);
-            volume += (x + y) + z;
-            size += (x.abs() + y.abs()) + z.abs();
-        }
-        volume < -1e-9 * size
-    }
-
     /// The pseudo-normal and status of vertex `v`.
     pub fn vertex(&self, v: u64) -> Option<&FeatureNormal> {
         usize::try_from(self.one(v)).ok().and_then(|i| self.vertex.get(i))
@@ -1061,12 +1044,6 @@ impl<'m> SignTarget<'m> {
     pub fn without_side(&self) -> u64 {
         let bad = |t: &&Topology| matches!(t, Some(SignUndefined::NonManifold | SignUndefined::Misoriented));
         self.normals.triangle.iter().filter(bad).count() as u64
-    }
-
-    /// Whether the mesh is closed and its triangles face into it, so that every sign is the opposite of what the
-    /// surface of a body has. Six times the volume is summed as it comes; what rounding could turn is not said.
-    pub fn inside_out(&self) -> bool {
-        self.normals.inside_out(self.target.mesh())
     }
 
     /// The pseudo-normals.
