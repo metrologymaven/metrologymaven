@@ -17,6 +17,10 @@ fid-view-defs = { path = "../fid-view-defs" }
 # The display status a scene node carries (VIZ.RENDER.SCENE.PROJ, same layer) and the kernel
 # outcome inside it (UNC.DEC, kernel layer).
 fid-render = { path = "../fid-render" }
+# Scene meshes and the view the legend is laid out for (same layer).
+fid-view-state = { path = "../fid-view-state" }
+# The bundled fonts and their outlines (RPT.OUTPUT.PDF.TEXT, services layer).
+fid-report-pdf = { path = "../fid-report-pdf" }
 fid-kdec = { path = "../fid-kdec" }
 # RFC 8785 canonical JSON and SHA-256 (CORE.JRN.CANON, model layer).
 fid-canon = { path = "../fid-canon" }
@@ -31,7 +35,6 @@ fid-registry = { path = "../fid-registry" }
 
 [dev-dependencies]
 fid-render-oracle = { path = "../fid-render-oracle" }
-fid-view-state = { path = "../fid-view-state" }
 # D-045: the tests feed `fid_gdt::requires_provisional_label_bytes` into the item builder and
 # check the label constants. Test-only, so the viewer's runtime graph stays free of fid-gdt.
 fid-gdt = { path = "../fid-gdt" }

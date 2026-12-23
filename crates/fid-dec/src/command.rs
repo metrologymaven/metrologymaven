@@ -2,7 +2,7 @@
 
 use crate::bind::{self, Author, Named, MAX_REASON_CHARS};
 use crate::evaluate::{
-    evaluate, explain, terms, DecisionExplanation, DecisionView, Inputs, ModelAnswered, PROVISIONAL,
+    evaluate, explain, terms, DecisionExplanation, DecisionView, Inputs, ModelConnected, PROVISIONAL,
 };
 use crate::resolve::RuleBook;
 use crate::store::{DecEvent, Rules, Target, MAX_EVENT_BYTES, MAX_TARGETS};
@@ -52,8 +52,9 @@ pub struct DecCtx<'a> {
     pub results: &'a dyn Results,
     /// The declared uncertainties of that branch.
     pub declarations: &'a Declarations,
-    /// Whether people answer for a model and for what connected it to a characteristic (`fid_unc::model_bind::ModelBindings::answers_for`).
-    pub model_answered: &'a ModelAnswered<'a>,
+    /// Whether a model and a binding connect a characteristic in this project
+    /// (`fid_unc::model_bind::ModelBindings::connects`).
+    pub model_connected: &'a ModelConnected<'a>,
     /// The rules there are.
     pub book: &'a RuleBook,
     /// The rules chosen on that branch.
@@ -70,7 +71,8 @@ impl DecCtx<'_> {
             rules: self.rules,
             book: self.book,
             declarations: self.declarations,
-            model_answered: self.model_answered,
+            model_connected: self.model_connected,
+            results: self.results,
         }
     }
 
@@ -220,10 +222,10 @@ pub struct BindResult {
     pub bindings: Vec<BindingRow>,
     #[fid(description = "The rule.")]
     pub rule: String,
-    #[fid(
-        description = "True when the author is no person: decisions under it are not releasable until a person adopts it."
-    )]
-    pub proposal: bool,
+    #[fid(description = "Who chose the rule.")]
+    pub by: String,
+    #[fid(description = "What that author is: human, agent or script.")]
+    pub author_kind: String,
     #[fid(description = "The results marked rule_changed_after_measurement.")]
     pub marked_results: Vec<String>,
 }
@@ -338,7 +340,7 @@ pub fn list_rule(ctx: &mut DecCtx<'_>, params: ListParams) -> Result<RuleList, D
 }
 
 fn bound(event: &DecEvent) -> Result<BindResult, DecError> {
-    let DecEvent::Bind { bindings, rule, change, author_kind, .. } = event else {
+    let DecEvent::Bind { bindings, rule, change, author_kind, by, .. } = event else {
         return Err(DecError::Internal("not a binding"));
     };
     let rows = bindings.iter().map(|(target, id)| BindingRow {
@@ -355,7 +357,8 @@ fn bound(event: &DecEvent) -> Result<BindResult, DecError> {
     Ok(BindResult {
         bindings: rows.collect(),
         rule: rule.to_string(),
-        proposal: *author_kind != AuthorKind::Human,
+        by: by.clone(),
+        author_kind: author_kind.as_str().to_owned(),
         marked_results: change.iter().flat_map(|(_, marks)| marks).map(|m| m.result.clone()).collect(),
     })
 }
@@ -364,7 +367,7 @@ fn bound(event: &DecEvent) -> Result<BindResult, DecError> {
     id = "decide.bind_rule",
     major = 1,
     title = "Bind decision rule",
-    description = "Binds a decision rule to characteristics, or as the default of the plan, before there is any result. Once a characteristic has a result, decide.change_rule@1 changes its rule. What an agent or a script binds is a proposal that a person adopts.",
+    description = "Binds a decision rule to characteristics, or as the default of the plan, before there is any result. Once a characteristic has a result, decide.change_rule@1 changes its rule. The record names who bound it, and it counts the same whoever that is.",
     side_effect = W2,
     mcp_projection = Exposed,
     determinism = D0,
@@ -423,9 +426,9 @@ pub fn change_rule(ctx: &mut DecCtx<'_>, params: ChangeParams) -> Result<BindRes
     id = "decide.adopt_rule",
     major = 1,
     title = "Adopt decision rule",
-    description = "A person adopts the rule an agent or a script bound. Decisions under it can be released from then on.",
+    description = "Records that the caller accepts the rule that an agent or a script bound. The record names who did it. Nothing waits for it: decisions under the rule can be released without it.",
     side_effect = W2,
-    mcp_projection = Never,
+    mcp_projection = Exposed,
     determinism = D0,
     idempotency = None,
     fs_effect = None,
@@ -433,15 +436,11 @@ pub fn change_rule(ctx: &mut DecCtx<'_>, params: ChangeParams) -> Result<BindRes
     preconditions = [],
     effects = [ADOPT_RULE],
     algorithms = [],
-    exposure = [Cli, Gui],
-    human_only = true,
+    exposure = [Cli, Gui, Mcp],
     lifecycle(state = "active", since = "2026-12-22"),
     web = Available,
 )]
 pub fn adopt_rule(ctx: &mut DecCtx<'_>, params: AdoptParams) -> Result<AdoptResult, DecError> {
-    if AuthorKind::of(ctx.principal.kind()) != Some(AuthorKind::Human) {
-        return Err(DecError::PrincipalNotHuman);
-    }
     authorise(ctx.principal, &__fid_command_adopt_rule().def)?;
     let event = bind::adopt(ctx.rules, &params.binding, ctx.author()?)?;
     ctx.commit(&event)?;
@@ -468,9 +467,6 @@ pub fn adopt_rule(ctx: &mut DecCtx<'_>, params: AdoptParams) -> Result<AdoptResu
     web = Available,
 )]
 pub fn set_default_rule(ctx: &mut DecCtx<'_>, params: SetDefaultParams) -> Result<SetDefaultResult, DecError> {
-    if AuthorKind::of(ctx.principal.kind()) != Some(AuthorKind::Human) {
-        return Err(DecError::PrincipalNotHuman);
-    }
     authorise(ctx.principal, &__fid_command_set_default_rule().def)?;
     let author = ctx.author()?;
     let event = bind::set_default(ctx.rules, ctx.book, ctx.results, &params.rule, params.reason.as_deref(), author)?;
@@ -566,7 +562,8 @@ fn bound_value(r: &BindResult) -> CValue {
     obj([
         ("bindings", Some(CValue::Arr(rows.collect()))),
         ("marked_results", Some(texts(&r.marked_results))),
-        ("proposal", Some(CValue::Bool(r.proposal))),
+        ("author_kind", Some(text(&r.author_kind))),
+        ("by", Some(text(&r.by))),
         ("rule", Some(text(&r.rule))),
     ])
 }

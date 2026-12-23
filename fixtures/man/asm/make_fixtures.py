@@ -277,6 +277,10 @@ OPERATORS = [
                                     {"port": "alpha", "power": "2", "unit": "si:1"},
                                     {"port": "n", "power": "-1", "unit": "si:1"}], "unit": "si:m"},
      [0.1, 0.3, 7.0]),
+    # Four points at quarter turns: each counts for a half in the least-squares diameter.
+    ("fit-circle", "unc.op.fit_circle@1.0.0",
+     {"directions": [[bits(1), bits(0)], [bits(0), bits(1)], [bits(-1), bits(0)], [bits(0), bits(-1)]],
+      "method": "ls", "output": "diameter"}, [3e-6, -1e-6, 2.5e-7, 1e-6]),
     # Refused: a value is missing, and it is not read as zero.
     ("linear-one-missing", "unc.op.linear@1.0.0",
      {"terms": [{"factor": bits(1), "port": "a", "unit": "si:m"},
@@ -289,6 +293,9 @@ def answer_of(name, params, x):
     number = lambda h: struct.unpack(">d", bytes.fromhex(h))[0]  # noqa: E731
     if name == "linear":
         exact = sum(Q(number(t["factor"])) * Q(v) for t, v in zip(params["terms"], x))
+        return exact.numerator / exact.denominator
+    if name == "fit-circle":
+        exact = sum(Q(v) for v in x) / 2
         return exact.numerator / exact.denominator
     if name == "product":
         above, below = number(params["factor"]), 1.0

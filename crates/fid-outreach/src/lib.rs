@@ -77,4 +77,5 @@ pub mod survey;
 pub mod tut_check;
 pub mod video_captions;
 pub mod video_edl;
+mod video_encoded;
 pub mod video_package;

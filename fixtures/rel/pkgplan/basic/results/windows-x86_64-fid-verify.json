@@ -1,1 +1,1 @@
-{"arch":"x86_64","os":"windows","package":"fid-verify","status":"success","version":"0.0.1"}
+{"arch":"x86_64","files":{"metrologymaven-fid-verify-0.0.1-windows-x86_64.msi":"sha256:b35ca3b62129cb3e69b5690546a3c773cd5e3d535434401b400151d9886cf6e2"},"os":"windows","package":"fid-verify","status":"success","version":"0.0.1"}
