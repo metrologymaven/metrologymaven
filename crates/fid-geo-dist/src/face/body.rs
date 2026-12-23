@@ -1222,10 +1222,16 @@ impl<'b> FaceSetTarget<'b> {
                 continue;
             }
             let f = a.invert(x).map_err(|_| eval())?;
-            let uv = [wrap_param(a, f.u), f.v];
-            if let Some((va, side)) = mm.nappe {
-                if (uv[1] - va) * side < -self.tol {
-                    continue;
+            let mut uv = [wrap_param(a, f.u), f.v];
+            if let (AnalyticSurface::Cone(s), Some((va, side))) = (a, mm.nappe) {
+                // Past the apex there is no face; within the tolerance of it, the apex.
+                let past = (va - uv[1]) * side;
+                if past > 0.0 {
+                    let k = fid_num::f::tan(s.half_angle()).map_err(|_| eval())?;
+                    if past * hypot(1.0, k).ok_or_else(eval)? > self.tol {
+                        continue;
+                    }
+                    uv[1] = va;
                 }
             }
             match classify_uv(trim, uv[0], uv[1], self.tol) {

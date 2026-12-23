@@ -177,7 +177,7 @@ fn try_go(
     let mut manifest = Manifest::from_json(&read("fixtures/manifest/prog-demo.json")).unwrap();
     let offset = manifest.commands.get_mut(&CommandRef { id: "demo.set_offset".into(), major: 2 }).unwrap();
     let text = |t: &str| fid_canon::parse(t.as_bytes()).unwrap();
-    offset.result_schema = text(r#"{"type":"object","properties":{"made":{"type":"string"}}}"#);
+    offset.result_schema = text(r#"{"type":"object","required":["made"],"properties":{"made":{"type":"string"}}}"#);
     offset.fs_effect = fid_registry::FsEffect::WriteRoot;
     let CValue::Obj(params) = &mut offset.params_schema else { panic!() };
     let Some(CValue::Obj(params)) = params.get_mut("properties") else { panic!() };

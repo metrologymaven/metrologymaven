@@ -479,7 +479,7 @@ fn call_ac5_only_marked_result_fields_are_of_record() {
     let key = CommandRef { id: "demo.measure".into(), major: 1 };
     let def = s.manifest.commands.get_mut(&key).unwrap();
     def.result_schema = parse(
-        br#"{"type":"object","properties":{"value":{"type":"number","x-quantity":"length","x-unit":"m","value_of_record":true},"name":{"type":"string"}}}"#,
+        br#"{"type":"object","required":["name","value"],"properties":{"value":{"type":"number","x-quantity":"length","x-unit":"m","value_of_record":true},"name":{"type":"string"}}}"#,
     )
     .unwrap();
     let main = format!(

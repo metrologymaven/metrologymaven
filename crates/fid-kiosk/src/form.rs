@@ -87,6 +87,12 @@ impl Form {
         self.descriptor.prompt.as_str()
     }
 
+    /// What can hurt the operator or the machine at this step, to be shown apart from the prompt and before
+    /// it. Untrusted.
+    pub fn warning(&self) -> Option<&str> {
+        self.descriptor.warning.as_ref().map(|w| w.as_str())
+    }
+
     fn field(&mut self, name: &str) -> Option<&mut FormField> {
         self.fields.iter_mut().find(|f| f.name == name)
     }

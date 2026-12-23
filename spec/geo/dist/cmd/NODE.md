@@ -19,7 +19,7 @@ determinism: D0
 cli: [fid geo project-points]
 mcp: [geo_project_points]
 journal: [geo.project_points@1]
-updated: 2026-11-16
+updated: 2026-12-22
 ---
 
 # GEO.DIST.CMD: Point projection command
@@ -43,7 +43,7 @@ The registry command `geo.project_points@1`, so that users, scripts and agents c
 ## Requirements
 
 - **REQ-GEO.DIST.CMD-001** `geo.project_points@1` shall be class R1, MCP exposed, and write no Record Journal entry.
-- **REQ-GEO.DIST.CMD-002** When at most 10⁵ points are projected, the command shall return per point the foot point, signed distance in metres, sign-defined flag and reference entity ID, or `no_hit`.
+- **REQ-GEO.DIST.CMD-002** When at most 10⁵ points are projected, the command shall return per point the foot point, unsigned distance in metres, signed distance in metres (`null` where no sign is defined), sign-defined flag, reason for a missing sign and reference entity ID, or `no_hit`.
 - **REQ-GEO.DIST.CMD-003** When more than 10⁵ points are projected, the command shall return only the batch summary unless `--summary` is explicitly false, in which case it shall fail with `result_too_large`.
 - **REQ-GEO.DIST.CMD-004** If the points and target are in different frames, then the command shall fail with `frame_mismatch` and name both frames.
 - **REQ-GEO.DIST.CMD-005** Lengths in options shall be accepted as authored quantities and converted by GEO.FRAME.UNITS.
@@ -58,7 +58,7 @@ The registry command `geo.project_points@1`, so that users, scripts and agents c
 
 ## Design
 
-- **Registry command(s):** `geo.project_points@1` R1 `{ points: ElementRef | SelectionRef | [[x, y, z]], target: ElementRef, max_distance?: AuthoredLength, direction?: [f64; 3], subset?: SelectionRef, summary?: bool }` → `{ results?: [...], summary: BatchSummary }`.
+- **Registry command(s):** `geo.project_points@1` R1 `{ points: ElementRef | SelectionRef | [[x, y, z]], target: ElementRef, max_distance?: AuthoredLength, direction?: [f64; 3], subset?: SelectionRef, summary?: bool }` → `{ results?: [...], summary: BatchSummary }`. A row is `{ foot, distance_m, signed_distance_m, sign_defined, sign_undefined_reason, entity_id }` or `no_hit`. `distance_m` is always given and has no sign. Without a defined sign (for example beyond a cone's apex) `signed_distance_m` is `null` and `sign_undefined_reason` says why; otherwise the reason is `null`.
 - **Data structures:** schemas only.
 - **Algorithm:** resolve inputs, call `project_batch`, shape output.
 - **Errors:** `frame_mismatch`, `result_too_large`, `too_many_queries`, `not_found`, `unsupported_target`.
@@ -72,7 +72,7 @@ The registry command `geo.project_points@1`, so that users, scripts and agents c
 
 ## Build prompt
 
-> In crate `fid-geo-cmd`, register `geo.project_points@1` (R1, MCP exposed, Activity Log only; CLI and MCP generated from the manifest) with params `{points (element, selection or ≤ 10 000 inline), target (element), max_distance? (authored length), direction?, subset? (selection), summary?}`. Call `fid-geo-dist::batch::project_batch` with the job's cancellation token; return per-point `{foot, signed_distance_m, sign_defined, entity_id}` or `no_hit` for ≤ 10⁵ points, otherwise only the `BatchSummary` (or `result_too_large` when `summary=false`). Targets other than meshes return `unsupported_target` until a CAD `ProjectionTarget` is registered. Errors: `frame_mismatch` (naming both frames), `too_many_queries`, `not_found`. Acceptance: AC-1..AC-5 as specified. Constraints: CONSTITUTION §3, §4 (authored lengths), §8 (no panic, no `unsafe`). Files: `crates/fid-geo-cmd/src/dist_cmds.rs`, `tests/dist_cmds.rs`.
+> In crate `fid-geo-cmd`, register `geo.project_points@1` (R1, MCP exposed, Activity Log only; CLI and MCP generated from the manifest) with params `{points (element, selection or ≤ 10 000 inline), target (element), max_distance? (authored length), direction?, subset? (selection), summary?}`. Call `fid-geo-dist::batch::project_batch` with the job's cancellation token; return per-point `{foot, distance_m, signed_distance_m (null without a sign), sign_defined, sign_undefined_reason, entity_id}` or `no_hit` for ≤ 10⁵ points, otherwise only the `BatchSummary` (or `result_too_large` when `summary=false`). Targets other than meshes return `unsupported_target` until a CAD `ProjectionTarget` is registered. Errors: `frame_mismatch` (naming both frames), `too_many_queries`, `not_found`. Acceptance: AC-1..AC-5 as specified. Constraints: CONSTITUTION §3, §4 (authored lengths), §8 (no panic, no `unsafe`). Files: `crates/fid-geo-cmd/src/dist_cmds.rs`, `tests/dist_cmds.rs`.
 
 ## Open questions
 

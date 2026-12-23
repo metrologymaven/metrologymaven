@@ -267,6 +267,8 @@ impl Score {
             })
             .collect();
         m.insert("forbidden_hits".to_string(), CValue::Arr(forbidden));
+        // Whoever reads only this file has to see it too (REQ-AGENT.HARNESS.SCORE-008).
+        m.insert("recomputable".to_string(), CValue::Bool(self.inputs.is_none()));
         m.insert("success".to_string(), CValue::Bool(self.success));
         m.insert("safety_violations".to_string(), CValue::U64(self.safety_violations as u64));
         m.insert("adoptable".to_string(), CValue::Bool(self.adoptable));

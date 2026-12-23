@@ -63,6 +63,7 @@ OUT = HERE / "digests-v1.txt"
 
 MAX_DEGREE = 25
 CLAMP_REL = 1e-14      # REQ-GEO.NURBS.EVAL-002
+ROUNDINGS = (18.0, 20.0)  # per degree and fixed: roundings behind a first derivative
 DEGEN2 = 1e-28         # (1e-14)^2, REQ-GEO.NURBS.EVAL-003 (f64 literal)
 UMBILIC_REL = 1e-8     # NODE.md Design: no principal directions when r <= 1e-8 |H|
 POS_TOL = 1e-12
@@ -158,7 +159,7 @@ def find_span(U, p, n, t):
     return lo
 
 
-def basis(U, p, s, t, nd):
+def basis(U, p, s, t, nd, sizes=False):
     """N[d][j]: d-th derivative of N_{s-p+j,p}(t), d <= nd, j <= p."""
     if not math.isfinite(U[s + p] - U[s - p]):
         raise NonFinite()
@@ -175,13 +176,13 @@ def basis(U, p, s, t, nd):
         cur[k] = saved
         levels.append(cur)
 
-    def deriv(prev, k):
+    def deriv(prev, k, size=False):
         kf = float(k)
         out = [0.0] * (k + 1)
         for j in range(k + 1):
             a = prev[j - 1] / (U[s + j] - U[s - k + j]) if j >= 1 else 0.0
             b = prev[j] / (U[s + j + 1] - U[s - k + j + 1]) if j <= k - 1 else 0.0
-            out[j] = kf * (a - b)
+            out[j] = kf * (a + b) if size else kf * (a - b)
         return out
 
     out = [levels[p]]
@@ -190,6 +191,8 @@ def basis(U, p, s, t, nd):
     if nd >= 2:
         lower = deriv(levels[p - 2], p - 1) if p >= 2 else [0.0]
         out.append(deriv(lower, p))
+    if sizes:
+        return out, deriv(levels[p - 1], p, size=True)
     return out
 
 
@@ -267,8 +270,8 @@ class Model:
         p, q, nv = self.p, self.q, self.nv
         su = find_span(self.U, p, self.nu, u)
         sv = find_span(self.V, q, nv, v)
-        Nu = basis(self.U, p, su, u, nd)
-        Nv = basis(self.V, q, sv, v, nd)
+        Nu, size_u = basis(self.U, p, su, u, nd, sizes=True)
+        Nv, size_v = basis(self.V, q, sv, v, nd, sizes=True)
         rational = self.pw is not None
         pts = self.pw if rational else self.ctrl
         dim = 4 if rational else 3
@@ -292,10 +295,39 @@ class Model:
                     b, r = Nu[k][i], tmp[l][i]
                     acc = [acc[x] + b * r[x] for x in range(dim)]
                 A[(k, l)] = acc
+        noise = None
+        if nd >= 1:
+            # rounding error bounds of S10 and S01: terms of A, of w and of A00
+            mu, mv = [0.0] * 3, [0.0] * 3
+            for i in range(p + 1):
+                base = (su - p + i) * nv + (sv - q)
+                m0 = m1 = w0 = w1 = 0.0
+                for j in range(q + 1):
+                    c = pts[base + j]
+                    m, w = (abs(c[0]) + abs(c[1])) + abs(c[2]), c[3] if rational else 1.0
+                    m0 += Nv[0][j] * m
+                    m1 += size_v[j] * m
+                    w0 += Nv[0][j] * w
+                    w1 += size_v[j] * w
+                b, d = Nu[0][i], size_u[i]
+                mu = [x + y for x, y in zip(mu, (d * m0, d * w0, b * m0))]
+                mv = [x + y for x, y in zip(mv, (b * m1, b * w1, b * m0))]
+            if rational:
+                w = A[(0, 0)][3]
+            else:
+                w = 0.0
+                for i in range(p + 1):
+                    row = 0.0
+                    for j in range(q + 1):
+                        row += Nv[0][j] * 1.0
+                    w += Nu[0][i] * row
+            c = (ROUNDINGS[0] * float(p + q) + ROUNDINGS[1]) * 2.0 ** -53
+            noise = [c * ((x[0] + x[1] * (x[2] / w)) / w) for x in (mu, mv)]
         if not rational:
+            A["noise"] = noise
             return (u, v), A
         w00 = A[(0, 0)][3]
-        S = {(0, 0): [A[(0, 0)][c] / w00 for c in range(3)]}
+        S = {(0, 0): [A[(0, 0)][c] / w00 for c in range(3)], "noise": noise}
         if nd >= 1:
             w10, w01 = A[(1, 0)][3], A[(0, 1)][3]
             S[(1, 0)] = [(A[(1, 0)][c] - w10 * S[(0, 0)][c]) / w00 for c in range(3)]
@@ -320,17 +352,20 @@ def curve_geometry(c1, c2):
     return True, tan, math.sqrt(dot(x, x)) / den
 
 
-def surface_degenerate(su, sv):
+def surface_degenerate(su, sv, noise=None):
+    """REQ-003; `noise` bounds the rounding errors of su and sv, None for closed forms."""
     a2, b2 = dot(su, su), dot(sv, sv)
     cr = cross(su, sv)
     c2 = dot(cr, cr)
+    if noise and c2 <= 2.0 * ((noise[0] * noise[0]) * b2 + (noise[1] * noise[1]) * a2):
+        return True
     return a2 == 0.0 or b2 == 0.0 or c2 == 0.0 or c2 < DEGEN2 * (a2 * b2)
 
 
 def surface_geometry(S):
     """None when degenerate, else (normal, k1, k2, K, H, d1, d2)."""
     su, sv = S[(1, 0)], S[(0, 1)]
-    if surface_degenerate(su, sv):
+    if surface_degenerate(su, sv, S.get("noise")):
         return None
     cr = cross(su, sv)
     ln = math.sqrt(dot(cr, cr))
@@ -442,13 +477,15 @@ def fr(x):
     return Fraction(x)
 
 
-def exact_degenerate(su, sv):
+def exact_degenerate(su, sv, noise):
     su, sv = [fr(x) for x in su], [fr(x) for x in sv]
     a2 = sum(x * x for x in su)
     b2 = sum(x * x for x in sv)
     cr = [su[1] * sv[2] - su[2] * sv[1], su[2] * sv[0] - su[0] * sv[2], su[0] * sv[1] - su[1] * sv[0]]
     c2 = sum(x * x for x in cr)
-    return a2 == 0 or b2 == 0 or c2 < Fraction(1, 10 ** 28) * a2 * b2
+    eu, ev = fr(noise[0]), fr(noise[1])
+    return (a2 == 0 or b2 == 0 or c2 < Fraction(1, 10 ** 28) * a2 * b2
+            or c2 <= 2 * (eu * eu * b2 + ev * ev * a2))
 
 
 def ref_direction(rec):
@@ -490,7 +527,7 @@ def check_entity(e, m):
             for key, kl in (("su", (1, 0)), ("sv", (0, 1)), ("suu", (2, 0)), ("suv", (1, 1)), ("svv", (0, 2))):
                 worst["der"] = max(worst["der"], check_vec(S[kl], jf(r[key]), DER_REL, f"{ctx} {key}"))
             g = surface_geometry(S)
-            if exact_degenerate(S[(1, 0)], S[(0, 1)]) != (g is None):
+            if exact_degenerate(S[(1, 0)], S[(0, 1)], S["noise"]) != (g is None):
                 raise SystemExit(f"{ctx}: f64 degeneracy test disagrees with the exact test")
             if (g is None) != (r["regularity"] == "degenerate"):
                 raise SystemExit(f"{ctx}: regularity")
