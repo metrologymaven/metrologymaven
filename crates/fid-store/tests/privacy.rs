@@ -270,8 +270,8 @@ fn ac3_agent_over_mcp_has_no_tool_and_direct_call_returns_policy() {
 
     for caller in [
         Caller { kind: PrincipalKind::Agent, surface: Surface::Mcp },
-        Caller { kind: PrincipalKind::Agent, surface: Surface::Python },
-        Caller { kind: PrincipalKind::Agent, surface: Surface::Control },
+        Caller { kind: PrincipalKind::Agent, surface: Surface::Cli },
+        Caller { kind: PrincipalKind::Agent, surface: Surface::Gui },
         Caller { kind: PrincipalKind::Human, surface: Surface::Mcp },
         Caller { kind: PrincipalKind::Human, surface: Surface::Python },
         Caller { kind: PrincipalKind::Human, surface: Surface::Control },
@@ -294,12 +294,12 @@ fn ac3_agent_over_mcp_has_no_tool_and_direct_call_returns_policy() {
     assert_eq!(telemetry.stop_count(), 0);
 }
 
-// ------------------------------------------------------------------ AC-4: the record names who did it
+// ------------------------------------------------------------------ AC-4: script principal refused
 
-/// AC-4 (D-072): a `script` or `agent` principal sets the consent on and off from the CLI or the GUI, and the
-/// entry, the stored value and `show_privacy` say which of them it was. Over MCP nobody does.
+/// AC-4: a `script` principal calling `settings.set_telemetry_consent@1` from CLI fails with
+/// `policy` and journals nothing.
 #[test]
-fn ac4_a_script_is_named_as_who_changed_the_consent() {
+fn ac4_script_principal_on_cli_fails_with_policy() {
     let tmp = TempDir::new("ac4");
     let user = tmp.user_store();
     let journal = RecordingJournal::default();
@@ -307,6 +307,33 @@ fn ac4_a_script_is_named_as_who_changed_the_consent() {
     let telemetry = RecordingTelemetry::default();
     let desc = TelemetryDescription::shipped().unwrap();
 
+    let ctx = PrivacyCtx {
+        caller: Caller { kind: PrincipalKind::Script, surface: Surface::Cli },
+        user: &user,
+        journal: &journal,
+        log: &log,
+        description: &desc,
+        telemetry: &telemetry,
+        now: "2026-11-22T02:00:00Z",
+    };
+    let err = set_telemetry_consent(&ctx, SetTelemetryConsentParams { consent: true }).unwrap_err();
+    assert_eq!(err.code(), "policy");
+    assert!(matches!(&err, SettingsError::Policy(why) if why.contains("confirmation in person")), "{err:?}");
+    assert!(journal.snapshot().is_empty());
+    assert!(!user.path().exists());
+    assert_eq!(telemetry.stop_count(), 0);
+}
+
+/// AC-7: everybody turns the consent of a person off, on every surface, and is named; what an agent
+/// or a script left behind as turned on is damaged and counts as off.
+#[test]
+fn ac7_everybody_turns_it_off_and_is_named() {
+    let tmp = TempDir::new("ac7");
+    let user = tmp.user_store();
+    let journal = RecordingJournal::default();
+    let log = RecordingLog::default();
+    let telemetry = RecordingTelemetry::default();
+    let desc = TelemetryDescription::shipped().unwrap();
     let by = |kind, surface| PrivacyCtx {
         caller: Caller { kind, surface },
         user: &user,
@@ -316,27 +343,30 @@ fn ac4_a_script_is_named_as_who_changed_the_consent() {
         telemetry: &telemetry,
         now: "2026-11-22T02:00:00Z",
     };
-    for consent in [true, false] {
-        let ctx = by(PrincipalKind::Script, Surface::Mcp);
-        let err = set_telemetry_consent(&ctx, SetTelemetryConsentParams { consent }).unwrap_err();
-        assert_eq!(err.code(), "policy");
-    }
-    assert!(journal.snapshot().is_empty());
-    assert!(!user.path().exists());
-    let (script, agent) = (PrincipalKind::Script, PrincipalKind::Agent);
-    for (kind, surface, consent) in [
-        (script, Surface::Cli, true),
-        (script, Surface::Cli, false),
-        (agent, Surface::Cli, true),
-        (agent, Surface::Gui, false),
-    ] {
-        let ctx = by(kind, surface);
-        set_telemetry_consent(&ctx, SetTelemetryConsentParams { consent }).unwrap();
-        let shown = show_privacy(&ctx, ShowPrivacyParams {}).unwrap();
-        assert_eq!((shown.consent, shown.changed_by_kind.as_deref()), (consent, Some(kind.as_str())));
+    let person = by(PrincipalKind::Human, Surface::Gui);
+    let state = || {
+        let shown = show_privacy(&person, ShowPrivacyParams {}).unwrap();
+        (shown.consent, shown.changed_by_kind)
+    };
+    let off = [
+        (PrincipalKind::Script, Surface::Cli),
+        (PrincipalKind::Script, Surface::Python),
+        (PrincipalKind::Agent, Surface::Cli),
+        (PrincipalKind::Agent, Surface::Mcp),
+    ];
+    for (n, (kind, surface)) in off.into_iter().enumerate() {
+        set_telemetry_consent(&person, SetTelemetryConsentParams { consent: true }).unwrap();
+        assert_eq!(state(), (true, Some("human".to_string())));
+        set_telemetry_consent(&by(kind, surface), SetTelemetryConsentParams { consent: false }).unwrap();
+        assert_eq!(state(), (false, Some(kind.as_str().to_string())));
         assert_eq!(journal.snapshot().last().unwrap().1.principal(), kind);
+        assert_eq!(telemetry.stop_count(), n + 1);
     }
-    assert_eq!(telemetry.stop_count(), 2);
+    let stored = fs::read_to_string(user.path()).unwrap();
+    let forged = stored.replace(r#""consent":false"#, r#""consent":true"#);
+    assert_ne!(stored, forged);
+    fs::write(user.path(), forged).unwrap();
+    assert!(!state().0);
 }
 
 // ------------------------------------------------------------------ AC-5: description digest change lapses consent
@@ -534,10 +564,10 @@ fn corrupt_stored_consent_fails_closed_with_warning() {
     let tmp = TempDir::new("corrupt");
     let user = tmp.user_store();
     fs::create_dir_all(user.path().parent().unwrap()).unwrap();
-    // Tampered file: changed_by_kind is not a kind that can call.
+    // Tampered file: changed_by_kind is "agent" instead of "human".
     fs::write(
         user.path(),
-        br#"{"format":"fid-settings/1","values":{"privacy.telemetry_consent":{"changed_at":"2026-11-22T00:00:00Z","changed_by_kind":"device","consent":true,"description_digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}}}"#,
+        br#"{"format":"fid-settings/1","values":{"privacy.telemetry_consent":{"changed_at":"2026-11-22T00:00:00Z","changed_by_kind":"agent","consent":true,"description_digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}}}"#,
     )
     .unwrap();
 

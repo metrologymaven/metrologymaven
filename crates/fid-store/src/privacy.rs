@@ -6,16 +6,17 @@
 //!    opening, editing, saving, closing and reopening a project uses only local storage
 //!    (`ProjectLocation`, `Store`, `BlobStore`, `FileStore`) with zero network interfaces and no
 //!    user account or sign-in.
-//! 2. **Explicit, revocable telemetry consent** (REQ-CORE.STO.PRIV-003 to -007):
+//! 2. **Explicit, revocable telemetry consent of a person** (REQ-CORE.STO.PRIV-003 to -007):
 //!    - Setting key [`TELEMETRY_CONSENT_KEY`] (`privacy.telemetry_consent`, user scope,
 //!      `admin: false`) defaults to off (`{"consent": false}`) and is written only by
 //!      `settings.set_telemetry_consent@1` (never by generic `settings.set_value@1` /
 //!      `settings.reset_value@1` / `settings.set_admin_value@1`).
-//!    - `settings.set_telemetry_consent@1` is W3, never projected to MCP (`mcp_projection = Never`,
-//!      `exposure = [Cli, Gui]`), and commits only for a caller on `Surface::Cli | Surface::Gui`.
-//!      The entry and the stored value name the kind of the caller, whoever it is (D-072). The
-//!      declaration still says `human_only`, and until the bus follows D-072 it lets only a
-//!      [`PrincipalKind::Human`] through.
+//!    - `settings.set_telemetry_consent@1` is W3 and never projected to MCP (`mcp_projection = Never`,
+//!      `exposure = [Cli, Gui]`). Only a [`PrincipalKind::Human`] caller on `Surface::Cli |
+//!      Surface::Gui` turns the consent on: that data leaves the computer is agreed to by the person
+//!      whose data it is. Anybody may turn it off, and the entry and the stored value name the kind of
+//!      the caller. The bus lets only a person call the command, so that today this matters to a
+//!      host without that rule.
 //!    - Turning consent on records the RFC 8785 canonical SHA-256 digest of the active
 //!      [`TelemetryDescription`] (`telemetry-description.json`). Effective consent reported by
 //!      `settings.show_privacy@1` (R0, exposed on MCP as `settings_show_privacy`) is `true` only
@@ -259,7 +260,7 @@ pub struct ShowPrivacyResult {
     /// RFC 3339 UTC timestamp of the last recorded consent change, if any.
     #[fid(min_length = 20, max_length = 64)]
     pub changed_at: Option<String>,
-    /// Principal kind of the last recorded consent change (as `"script"`), if any.
+    /// Principal kind of the last recorded consent change (as `"human"`), if any.
     #[fid(max_length = 32)]
     pub changed_by_kind: Option<String>,
     /// RFC 8785 canonical SHA-256 digest of the shipped telemetry data description in force.
@@ -368,7 +369,12 @@ fn parse_stored_consent(v: &CValue, schema: &CValue) -> Option<StoredConsent> {
     };
     let changed_by_kind = match o.get("changed_by_kind") {
         None => None,
-        Some(CValue::Str(s)) if PrincipalKind::parse(s).is_some() => Some(s.clone()),
+        // Nobody but a person turns it on, so a record that says so is damaged.
+        Some(CValue::Str(s)) => match PrincipalKind::parse(s)? {
+            PrincipalKind::Human => Some(s.clone()),
+            _ if !*consent => Some(s.clone()),
+            _ => return None,
+        },
         Some(_) => return None,
     };
     Some(StoredConsent { consent: *consent, description_digest, changed_at, changed_by_kind })
@@ -438,10 +444,14 @@ pub fn set_telemetry_consent(
     params: SetTelemetryConsentParams,
 ) -> Result<SetTelemetryConsentResult, SettingsError> {
     // 1. Surface and principal check (REQ-CORE.STO.PRIV-004, AC-3, AC-4).
-    if !matches!(ctx.caller.surface, Surface::Cli | Surface::Gui) {
-        return Err(SettingsError::Policy(format!(
-            "{SET_TELEMETRY_CONSENT} is available only from the CLI and the GUI"
-        )));
+    // Turning it off is open to everybody.
+    let person = ctx.caller.kind == PrincipalKind::Human && matches!(ctx.caller.surface, Surface::Cli | Surface::Gui);
+    if params.consent && !person {
+        return Err(SettingsError::Policy(
+            "only the user can agree to sending data from this computer, by a confirmation in person; this version \
+             cannot ask for one yet and sends nothing. Anybody can turn it off with `consent` false"
+                .into(),
+        ));
     }
     // 2. Scope check: telemetry consent is a user-scope setting.
     if ctx.user.scope() != Scope::User {
