@@ -86,6 +86,7 @@ None; the tests make a project with the real program.
 - Decided 2026-12-22 ([D-123](../../../../decisions/D-123-a-reference-to-any-entity.md)): `x-ref: "entity"` marks a parameter that takes any entity. `project.*` and `geo.*` have it; `mesh.*`, `scan.*` and `align.*` get it from their owners.
 - Groups, stages, frames and selections have IDs, but the list of elements does not have them, so their names are not looked up yet. An alignment has no name in `align.list_alignments@1`, only its ID and its algorithm; once it has one, that list can be used in the same way.
 - Another process can rename an element between the lookup and the call. The ID that was said is the one that is used.
+- **Open: commands that are built and not offered.** 117 commands that nodes flagged built name are not in `fid`, each with its reason in `crates/fid-compose/tests/not_offered.txt`; the test `offered` keeps that list right. Next to connect: `project.set_tags`, `project.set_metadata`, `project.find_elements_by_tag` and `project.replace_input`. `ci/built-without-command.md` lists the built nodes without a command, was made once and is to move to `docs/`; whether what it calls contained is also used was not checked by hand.
 
 ## Children
 
