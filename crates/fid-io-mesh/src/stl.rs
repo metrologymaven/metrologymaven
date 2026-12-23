@@ -926,6 +926,11 @@ impl StlReader {
 }
 
 impl Reader for StlReader {
+    /// A scan is larger than one blob. The budget limits it: 24 bytes for each vertex and triangle of the file.
+    fn max_payload(&self) -> u64 {
+        u64::MAX
+    }
+
     fn format(&self) -> &FormatId {
         &self.format
     }
