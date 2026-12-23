@@ -3,9 +3,10 @@
 //! An export never replaces a file, so a program that names one fixed file runs once. In a file
 //! that a step writes, `{run}` stands for the run ID and `{serial}` for the serial of the part. Only
 //! a run replaces them, in the file parameters of a command: a step can read what an earlier one
-//! wrote. A command that writes into a **folder** names the files itself.
+//! wrote. A command that writes into a **folder** names the files itself. The report exports take the
+//! folder and the name in two parameters ([`APART`]): there the name has the placeholder.
 
-use crate::fmt::{Arg, Program, StepKind, Uuid7};
+use crate::fmt::{Arg, Program, Step, StepKind, Uuid7};
 use crate::interp::links::Elements;
 use crate::refs::is_file;
 use fid_bus::policy::fs::plain_segment;
@@ -13,6 +14,37 @@ use fid_canon::CValue;
 use fid_registry::{CommandDef, CommandRef, FsEffect, Manifest};
 use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
+
+/// A command that takes the folder of its file and the name of it in two parameters.
+struct Apart {
+    command: &'static str,
+    folder: &'static str,
+    name: &'static str,
+    /// What the command puts behind the name. An export of tables writes one more file for each table; this
+    /// one is there in every case.
+    ending: &'static str,
+}
+
+const fn apart(command: &'static str, name: &'static str, ending: &'static str) -> Apart {
+    Apart { command, folder: "root", name, ending }
+}
+
+/// What an export of tables puts behind the name of the file that it writes in every case.
+const TABLES_ENDING: &str = "-meta.json";
+const APART: [Apart; 4] = [
+    apart("report.export_csv", "base", TABLES_ENDING),
+    apart("report.export_html", "name", ""),
+    apart("report.export_pdf", "name", ""),
+    apart("report.export_spreadsheet", "name", ""),
+];
+/// The longest name that such a command takes, in bytes: `fid_report_out::MAX_EXPORT_NAME_BYTES`.
+const MAX_APART_BYTES: usize = 128;
+/// The longest name of a file on common disks, in bytes.
+const MAX_NAME_BYTES: usize = 255;
+
+fn apart_of(command: &str) -> Option<&'static Apart> {
+    APART.iter().find(|a| a.command == command)
+}
 
 /// The placeholder of the run ID.
 pub const RUN: &str = "{run}";
@@ -33,8 +65,22 @@ pub fn is_serial(s: &str) -> bool {
         && plain_segment(s)
 }
 
+/// Whether `name` of `def` gives a file that the command writes its name: the file itself, or its name in
+/// a folder.
+pub fn names_output(def: &CommandDef, name: &str) -> bool {
+    writes_file(def, name) || apart_of(&def.id).is_some_and(|a| a.name == name)
+}
+
+/// Whether argument `name` of `def` can have a placeholder: a file, or the name of one.
+pub fn takes_placeholder(def: &CommandDef, name: &str) -> bool {
+    is_file(def, name) || names_output(def, name)
+}
+
 /// Whether `name` of `def` is a file it writes, and not a folder: a file has its extensions declared.
 pub fn writes_file(def: &CommandDef, name: &str) -> bool {
+    if apart_of(&def.id).is_some_and(|a| a.folder == name) {
+        return false;
+    }
     let CValue::Obj(schema) = &def.params_schema else { return false };
     let Some(CValue::Obj(props)) = schema.get("properties") else { return false };
     let extensions = matches!(props.get(name), Some(CValue::Obj(p)) if p.contains_key("x-extensions"));
@@ -62,19 +108,138 @@ pub fn per_run(file: &str) -> String {
     format!("{stem}-{RUN}{ext}")
 }
 
-/// Every file that a step of `program` writes under a fixed handle: command, major, parameter and
-/// handle.
-pub fn written(program: &Program, manifest: &Manifest) -> Vec<(CommandRef, String, String)> {
+/// A file that a call writes under a fixed handle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Output {
+    /// The parameter that has its name.
+    pub param: String,
+    /// The parameter that the file policy judges it by.
+    pub judged: String,
+    pub file: String,
+    /// The longest name the command takes, in bytes.
+    pub longest: usize,
+    /// Whether the command writes numbered tables beside the file ([`tables_beside`]).
+    pub tables: bool,
+}
+
+/// The names that the tables beside `file` can have. How many there are shows only when the report is written,
+/// so a run looks for all of them before it starts.
+pub fn tables_beside(file: &str) -> impl Iterator<Item = String> + '_ {
+    /// `fid_report_out::sheet::csv::MAX_TABLES`.
+    const MAX_TABLES: usize = 200;
+    let base = file.strip_suffix(TABLES_ENDING).unwrap_or(file);
+    (1..=MAX_TABLES).map(move |n| format!("{base}-{n:02}.csv"))
+}
+
+/// The files that a call of `def` with `args` writes under fixed handles.
+pub fn outputs(def: &CommandDef, args: &BTreeMap<String, Arg>) -> Vec<Output> {
+    let fixed = |name: &str| match args.get(name) {
+        Some(Arg::Literal(CValue::Str(s))) => Some(s.as_str()),
+        _ => None,
+    };
+    if let Some(a) = apart_of(&def.id) {
+        let (Some(folder), Some(name)) = (fixed(a.folder), fixed(a.name)) else { return Vec::new() };
+        // `root:out` and `root://out` are one folder, and only the first is the start of a file.
+        let folder = folder.strip_prefix("root:").unwrap_or(folder).trim_start_matches('/');
+        let file = format!("root:{folder}/{name}{}", a.ending);
+        let (param, judged) = (a.name.to_owned(), a.folder.to_owned());
+        return vec![Output { param, judged, file, longest: MAX_APART_BYTES, tables: !a.ending.is_empty() }];
+    }
+    let files = args.keys().filter(|name| writes_file(def, name));
+    let output = |name: &String| {
+        let file = fixed(name)?.to_owned();
+        Some(Output { param: name.clone(), judged: name.clone(), file, longest: MAX_NAME_BYTES, tables: false })
+    };
+    files.filter_map(output).collect()
+}
+
+/// The one file that a call of `def` writes into a folder under a name given apart; `None` for a command that
+/// names files itself.
+pub fn one_file(def: &CommandDef, args: &BTreeMap<String, CValue>) -> Option<String> {
+    let a = apart_of(&def.id).filter(|a| a.ending.is_empty())?;
+    let text = |name: &str| if let Some(CValue::Str(s)) = args.get(name) { Some(s.clone()) } else { None };
+    let args = [a.folder, a.name].map(|k| Some((k.to_owned(), Arg::Literal(CValue::Str(text(k)?)))));
+    let args = args.into_iter().collect::<Option<BTreeMap<_, _>>>()?;
+    outputs(def, &args).pop().map(|o| o.file)
+}
+
+/// The exports of a report after which something can still fail or change (decision D-125): the file would
+/// look finished, whatever became of the run. After the first export of a report there may only be others.
+pub fn reports_not_last(program: &Program) -> BTreeSet<Uuid7> {
+    let mut out = BTreeSet::new();
+    last_steps(&program.main, &mut out);
+    for sub in &program.subroutines {
+        exports_in(&sub.body, &mut out);
+    }
+    out
+}
+
+fn is_report_export(step: &Step) -> bool {
+    matches!(&step.kind, StepKind::Invoke { command, .. } if apart_of(command).is_some())
+}
+
+/// Every export of a report in `steps`, however deep.
+fn exports_in(steps: &[Step], out: &mut BTreeSet<Uuid7>) {
+    for step in steps {
+        match &step.kind {
+            _ if is_report_export(step) => {
+                out.insert(step.step_id);
+            }
+            StepKind::If { branches, else_body } => {
+                branches.iter().for_each(|b| exports_in(&b.body, out));
+                exports_in(else_body, out);
+            }
+            StepKind::Loop { body, .. } => exports_in(body, out),
+            _ => {}
+        }
+    }
+}
+
+fn last_steps(steps: &[Step], out: &mut BTreeSet<Uuid7>) {
+    /// Whether nothing but reports comes of `step`.
+    fn quiet(step: &Step) -> bool {
+        match &step.kind {
+            StepKind::Invoke { command, .. } => apart_of(command).is_some(),
+            StepKind::If { branches, else_body } => branches.iter().flat_map(|b| &b.body).chain(else_body).all(quiet),
+            StepKind::Comment { .. } | StepKind::Label { .. } | StepKind::Return { .. } => true,
+            _ => false,
+        }
+    }
+    let loud = steps.iter().rposition(|s| !quiet(s)).unwrap_or(0);
+    for (i, step) in steps.iter().enumerate() {
+        match &step.kind {
+            // The last step that does more may still end with reports itself.
+            StepKind::If { branches, else_body } if i >= loud => {
+                branches.iter().for_each(|b| last_steps(&b.body, out));
+                last_steps(else_body, out);
+            }
+            StepKind::Loop { .. } => exports_in(std::slice::from_ref(step), out),
+            _ if i < loud => exports_in(std::slice::from_ref(step), out),
+            _ => {}
+        }
+    }
+}
+
+/// `args` as they are in a run: some run ID and serial stand for the placeholders in the name of a file,
+/// which the schema of the command does not know.
+pub(crate) fn as_in_a_run(def: &CommandDef, args: &BTreeMap<String, Arg>) -> BTreeMap<String, Arg> {
+    const SOME_RUN: &str = "00000000-0000-7000-8000-000000000000";
+    let mut out = args.clone();
+    let name = apart_of(&def.id).and_then(|a| out.get_mut(a.name));
+    if let Some(Arg::Literal(CValue::Str(name))) = name {
+        *name = name.replace(RUN, SOME_RUN).replace(SERIAL, "S");
+    }
+    out
+}
+
+/// Every file that a step of `program` writes under a fixed handle.
+pub fn written(program: &Program, manifest: &Manifest) -> Vec<(CommandRef, Output)> {
     let mut out = Vec::new();
     crate::check::each_step(program, &mut |s| {
         let StepKind::Invoke { command, major, args, .. } = &s.kind else { return };
         let key = CommandRef { id: command.clone(), major: *major };
         let Some(def) = manifest.commands.get(&key) else { return };
-        for (name, a) in args.iter().filter(|(name, _)| writes_file(def, name)) {
-            if let Arg::Literal(CValue::Str(file)) = a {
-                out.push((key.clone(), name.clone(), file.clone()));
-            }
-        }
+        out.extend(outputs(def, args).into_iter().map(|o| (key.clone(), o)));
     });
     out
 }
@@ -189,7 +354,7 @@ pub fn wants_serial(program: &Program, manifest: &Manifest) -> bool {
             Arg::Literal(_) => false,
             Arg::Expr(e) => e.contains(SERIAL),
         };
-        found |= args.iter().any(|(k, a)| is_file(def, k) && serial(a));
+        found |= args.iter().any(|(k, a)| takes_placeholder(def, k) && serial(a));
     });
     found
 }
@@ -197,6 +362,7 @@ pub fn wants_serial(program: &Program, manifest: &Manifest) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fmt::Branch;
 
     #[test]
     fn names_of_written_files() {
@@ -218,5 +384,42 @@ mod tests {
             assert!(!is_serial(bad), "{bad}");
         }
         assert!(is_serial("SN-7_a.1"));
+    }
+
+    /// A report is written when nothing can fail any more but another export of a report.
+    #[test]
+    fn a_report_comes_last() {
+        let step = |n: u8, kind: StepKind| Step { step_id: Uuid7::from_parts(1, [n; 10]), kind };
+        let call = |n: u8, command: &str| {
+            step(n, StepKind::Invoke { command: command.into(), major: 1, args: BTreeMap::new(), bind: None })
+        };
+        let (pdf, csv) = (|n| call(n, "report.export_pdf"), |n| call(n, "report.export_csv"));
+        let fit = |n| call(n, "fit.ls_plane");
+        let when = |n, body: Vec<Step>, else_body: Vec<Step>| {
+            step(n, StepKind::If { branches: vec![Branch { cond: "true".into(), body }], else_body })
+        };
+        let comment = |n| step(n, StepKind::Comment { text: "c".into() });
+        let again = |n, body| {
+            let mode = crate::fmt::LoopMode::While { cond: "true".into() };
+            step(n, StepKind::Loop { mode, max_iterations: 2, body })
+        };
+        for (steps, wrong) in [
+            (vec![fit(1), pdf(2), comment(3), csv(4)], vec![]),
+            (vec![fit(1), when(2, vec![pdf(3)], vec![]), csv(4)], vec![]),
+            (vec![when(1, vec![fit(2), pdf(3)], vec![fit(4)]), csv(5)], vec![]),
+            (vec![fit(1), pdf(2), step(3, StepKind::Label { name: "end".into() })], vec![]),
+            (vec![pdf(1), call(2, "report.generate_report")], vec![1]),
+            (vec![pdf(1), step(2, StepKind::Jump { label: "a".into(), cond: None })], vec![1]),
+            (vec![pdf(1), fit(2), csv(3)], vec![1]),
+            (vec![when(1, vec![pdf(2), fit(3)], vec![csv(4)]), pdf(5)], vec![2]),
+            (vec![when(1, vec![pdf(2)], vec![]), fit(3)], vec![2]),
+            (vec![again(1, vec![pdf(2)])], vec![2]),
+            (vec![fit(1), pdf(2), again(3, vec![fit(4)])], vec![2]),
+        ] {
+            let mut found = BTreeSet::new();
+            last_steps(&steps, &mut found);
+            let wrong: BTreeSet<Uuid7> = wrong.into_iter().map(|n| Uuid7::from_parts(1, [n; 10])).collect();
+            assert_eq!(found, wrong, "{steps:?}");
+        }
     }
 }

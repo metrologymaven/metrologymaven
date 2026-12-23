@@ -68,6 +68,7 @@ pub(crate) struct Reader {
     poses: Poses,
     programs: Arc<dyn ProgramHost>,
     views: Arc<fid_view::named::Store>,
+    namespace: Uuid,
 }
 
 struct Seen<'a> {
@@ -143,6 +144,7 @@ impl Reader {
             poses: Poses::of(parts),
             programs: crate::programs::host(parts),
             views: Arc::clone(&parts.free.viewport),
+            namespace: parts.namespace,
         }
     }
 
@@ -270,7 +272,8 @@ impl Reader {
                 }
             }
         }
-        for (plan, characteristic, needs) in crate::decisions::bound_by_one(seen.tree, view, ctx, ids)? {
+        for (plan, characteristic, needs) in crate::decisions::bound_by_one(seen.tree, view, ctx, self.namespace, ids)?
+        {
             add("characteristic", plan.to_string(), Some(&characteristic), needs, BINDING);
         }
         Ok(out)

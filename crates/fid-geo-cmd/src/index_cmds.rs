@@ -1242,7 +1242,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     ]);
 
     let q_res = query_result_schema();
-    Ok(vec![
+    let defs = vec![
         build_r1_command(
             "geo.build_index",
             "Build spatial index",
@@ -1271,5 +1271,6 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             box_params,
             q_res,
         )?,
-    ])
+    ];
+    Ok(defs.into_iter().map(fid_registry::say_units).collect())
 }

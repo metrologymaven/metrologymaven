@@ -873,7 +873,16 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         (
             "properties",
             obj([
-                ("camera", obj([("type", text("object")), ("description", text("Explicit CPU camera parameters."))])),
+                (
+                    "camera",
+                    obj([
+                        ("type", text("object")),
+                        (
+                            "description",
+                            text("Explicit CPU camera parameters. Places and sizes are in metres, angles in radians."),
+                        ),
+                    ]),
+                ),
                 ("domain", domain_schema()),
                 ("lasso", obj([("type", text("object")), ("description", text("Screen-space closed polygon."))])),
                 ("mode", obj([("type", text("string")), ("enum", strs(&["through", "visible"]))])),

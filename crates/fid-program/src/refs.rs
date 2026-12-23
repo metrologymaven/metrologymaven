@@ -35,6 +35,7 @@
 use crate::flow::{Cfg, EdgeKind, FlowReport, SubId, Target};
 use crate::fmt::{Arg, Program, Step, StepKind, Uuid7};
 use crate::interp::links::{fixed_identities, identities, identities_in_source, is_identity, Elements, FileLink};
+use crate::output::takes_placeholder;
 use crate::stage::{is_stage_arg, RecordedStage, ACTIVE, NOT_STAGE_BOUND, STAGE_READ_ONLY};
 use fid_canon::CValue;
 use fid_registry::{CommandDef, CommandRef, FsEffect, Manifest};
@@ -134,7 +135,7 @@ fn is_own_stage(name: &str, v: &CValue, own: Option<&RecordedStage>) -> bool {
 /// The arguments of `def` that may name an element: all but its file handles and the recorded
 /// stage `own`.
 pub fn naming(def: &CommandDef, args: &BTreeMap<String, CValue>, own: Option<&RecordedStage>) -> CValue {
-    let named = args.iter().filter(|(k, v)| !is_file(def, k) && !is_own_stage(k, v, own));
+    let named = args.iter().filter(|(k, v)| !takes_placeholder(def, k) && !is_own_stage(k, v, own));
     CValue::Obj(named.map(|(k, v)| (k.clone(), v.clone())).collect())
 }
 
@@ -159,7 +160,7 @@ fn uses(step: &Step, manifest: &Manifest, own: Option<&RecordedStage>) -> (BTree
             let def = manifest.commands.get(&CommandRef { id: command.clone(), major: *major });
             for (name, a) in args {
                 if let Arg::Literal(v) = a {
-                    if !def.is_some_and(|d| is_file(d, name)) && !is_own_stage(name, v, own) {
+                    if !def.is_some_and(|d| takes_placeholder(d, name)) && !is_own_stage(name, v, own) {
                         identities(v, &mut all);
                         fixed_identities(v, &mut fixed);
                     }

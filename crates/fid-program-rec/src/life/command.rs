@@ -645,14 +645,18 @@ pub(crate) fn registered_by(
 }
 
 /// Checks one call against `view` and returns the event to commit and the result, changing
-/// nothing: the form a bus handler needs, whose commit comes after it returns.
+/// nothing: the form a bus handler needs, whose commit comes after it returns. With `before_request` the caller only
+/// wants to ask a person for it, so whether the caller itself may do it does not count.
 pub(crate) fn plan(
     view: &View<'_>,
     principal: &Principal,
     branch: &str,
+    before_request: bool,
     call: &LifeCall,
 ) -> Result<(LifeEvent, LifeResult), LifeError> {
-    authorise(principal, branch, &def_for(call.verb, call.kind))?;
+    if !before_request {
+        authorise(principal, branch, &def_for(call.verb, call.kind))?;
+    }
     let id = ArtifactId::parse(call.kind, &call.artifact)?;
     let expected = Digest::parse(&call.expected_digest)
         .map_err(|_| LifeError::bad("expected_digest is not sha256:<64 lowercase hex>"))?;
@@ -707,7 +711,7 @@ fn run(
     id = "program.register",
     major = 1,
     title = "Register program",
-    description = "Freezes the draft program, assigns the next version number of its lineage and identifies it by the SHA-256 of its canonical bytes. Agents register on their agent branch.",
+    description = "Freezes the draft program, assigns the next version number of its lineage and identifies it by the SHA-256 of its canonical bytes. Agents register on their agent branch. In this version an agent cannot run a program nor try it out: a person starts the run, with fid program run.",
     side_effect = W2,
     mcp_projection = Exposed,
     determinism = D0,

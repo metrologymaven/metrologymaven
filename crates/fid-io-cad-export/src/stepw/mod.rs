@@ -223,7 +223,12 @@ pub fn command_defs() -> std::result::Result<Vec<fid_registry::CommandDef>, fid_
             ("minimum".into(), Num(0.0)),
         ])),
     );
-    props.insert("extents".into(), prop("object"));
+    let mut extents = prop("object");
+    if let Obj(o) = &mut extents {
+        let says = "How large an element without borders is drawn, by its ID, in metres and radians.";
+        o.insert("description".into(), Str(says.into()));
+    }
+    props.insert("extents".into(), extents);
     props.insert("skip_unsupported".into(), prop("boolean"));
     schema.insert("required".into(), Arr(["elements", "unit", "target"].into_iter().map(|s| Str(s.into())).collect()));
     Ok(vec![def])

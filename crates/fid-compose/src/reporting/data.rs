@@ -415,17 +415,19 @@ fn bytes(value: &CValue) -> Result<Vec<u8>, BusError> {
 }
 
 impl Data {
+    /// The results at the head of `view`, of every stage or of `only` one.
     pub(super) fn read(
         view: &dyn StateView,
         tree: &Tree,
         head: &Digest,
         namespace: Uuid,
         project: Uuid,
+        only: Option<Uuid>,
     ) -> Result<Data, BusError> {
         let mut runs: Vec<Uuid> = Vec::new();
         let mut stages = Vec::new();
         let mut labels = Vec::new();
-        for id in tree.stages() {
+        for id in tree.stages().iter().filter(|id| only.is_none_or(|only| only == **id)) {
             // A project without stages of its own has one that nobody named and that belongs to no run.
             let (run, removed, label) = match tree.stage(id) {
                 Some(stage) => (stage.run(), stage.removed(), stage.label().as_untrusted_str()),

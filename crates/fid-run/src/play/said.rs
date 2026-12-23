@@ -127,6 +127,11 @@ pub(crate) const SCHEMA: &str = r#"{"type":["object","null"],"additionalProperti
 /// The members of a detail without a message, such as `max_iterations: 20`.
 fn facts(detail: &CValue) -> String {
     let CValue::Obj(o) = detail else { return String::new() };
+    if let Some(CValue::Arr(found)) = o.get("diagnostics") {
+        // The report of a check: its errors, of which the first say enough.
+        let errors = found.iter().filter(|d| member(d, "severity") == Some("error"));
+        return errors.filter_map(|d| member(d, "message")).take(3).collect::<Vec<_>>().join("; ");
+    }
     let one = |(k, v): (&String, &CValue)| {
         let v = match v {
             CValue::Str(s) => s.clone(),
@@ -182,6 +187,7 @@ pub fn field(e: &FieldError) -> &'static str {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use fid_bus::error::{Detail, PreconditionReason};
@@ -219,6 +225,9 @@ mod tests {
         let many = CValue::Obj(BTreeMap::from([("max_iterations".to_owned(), CValue::Num(20.0))]));
         let text = said("iteration_limit", &many).text;
         assert!(text.starts_with("A loop was run") && text.ends_with("(max iterations: 20)"), "{text}");
+        let report = r#"{"diagnostics":[{"message":"fixed_output: a","severity":"warning"},{"message":"bad_arguments: b","severity":"error"}],"passed":false}"#;
+        let report = said("program_check_failed", &fid_canon::parse(report.as_bytes()).unwrap());
+        assert_eq!(report.text, "The program has errors. (bad_arguments: b)");
         let job = said("no_reply", &detail(&[("job_id", "j-7")]));
         assert!(job.text.contains("may still be running") && job.text.contains("j-7"), "{job:?}");
         let disk = said("internal/storage", &detail(&[("detail", "no space left")]));

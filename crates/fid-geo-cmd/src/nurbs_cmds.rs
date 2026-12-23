@@ -164,14 +164,8 @@ fn curve(c: &dyn Curve, t: f64, order: usize) -> Result<V> {
 }
 fn surface(s: &dyn Surface, u: f64, v: f64, order: usize) -> Result<V> {
     let d = s.eval(u, v, order).map_err(eval)?;
-    let normal = match (d.su, d.sv) {
-        (Some(a), Some(b)) => n::surface_normal(a, b).map_err(eval)?,
-        _ => None,
-    };
-    let curvature = match (d.su, d.sv, d.suu, d.suv, d.svv) {
-        (Some(a), Some(b), Some(c), Some(e), Some(f)) => n::surface_curvature(a, b, c, e, f).map_err(eval)?,
-        _ => None,
-    };
+    let normal = if order >= 1 { d.normal().map_err(eval)? } else { None };
+    let curvature = if order >= 2 { d.curvature().map_err(eval)? } else { None };
     let k = curvature.map_or(V::Null, |k| {
         obj([
             ("k1", exact(k.k1)),
@@ -452,7 +446,7 @@ pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
             schema(&["results"], obj([("results", array_of(found_schema(name)))])),
         )?);
     }
-    Ok(defs)
+    Ok(defs.into_iter().map(fid_registry::say_units).collect())
 }
 
 #[cfg(not(target_family = "wasm"))]

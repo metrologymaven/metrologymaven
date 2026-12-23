@@ -448,6 +448,8 @@ fn a_person_who_connects_an_agent_is_told_the_next_step() {
     told(&["--project", "root:work/part"], 4, &["root:work/part is no project", CREATE]);
     std::fs::create_dir(work.join("notes")).unwrap();
     told(&["--project", "root:work/notes"], 4, &["root:work/notes is no project", CREATE]);
+    pc.approve(&[("work", "export", &work), ("usb", "export", &pc.base.join("unplugged"))]);
+    told(&["--project", "root:usb/part"], 4, &["root_missing", "approved as root:usb cannot be reached", "drive"]);
     told(&["--project", "root:work"], 2, &["root:<root id>/<project>"]);
 
     // Without a project the client is told at once, and again when it tries.
@@ -465,11 +467,43 @@ fn a_person_who_connects_an_agent_is_told_the_next_step() {
     let modern = r#"{"id":1,"jsonrpc":"2.0","method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#;
     assert!(pc.mcp(&["--headless"], &[modern]).1.contains("No project is open"));
 
+    // Adopting what an agent did needs a person, and the command line says so.
+    pc.done(None, &["project", "create-project", "--target", "root:work/adopt", "--label", "A"]);
+    let none = format!("sha256:{}", "0".repeat(64));
+    let promote = ["journal", "promote-branch", "--source", "agent/x/1", "--target", "main", "--source-head", &none];
+    let promote = [&promote[..], &["--target-head", &none, "--diff", &none]].concat();
+    let (code, message) = pc.refused(Some("root:work/adopt"), &promote);
+    assert!(code == ErrorCode::PolicyRefused && message.contains("confirmation of a person"), "{message}");
+    assert!(message.contains(GUIDE), "{message}");
+
     // As the guide says it, it works, and nothing is said of a missing project.
     pc.done(None, &["project", "create-project", "--target", "root:work/part", "--label", "Part"]);
     let (code, out, err) = pc.mcp(&["--project", "root:work/part"], &[HELLO, READY, &enable, &list]);
     assert_eq!(code, 0, "{err}");
     assert!(!out.contains("o project") && out.contains("\"outcome\":\"computed\""), "{out}");
+
+    // Also the brief: the commands for it are there without another option.
+    let brief =
+        std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/agent/propose/brief-valid.json"));
+    let brief = String::from_utf8(fid_canon::to_canonical_bytes(&fid_canon::parse(&brief.unwrap()).unwrap()).unwrap());
+    let enable = call("tools_enable_tools", r#"{"commands":["project.create_group@1","agent.attach_brief@1"]}"#);
+    let group = call("project_create_group", r#"{"name":"Top"}"#);
+    let attach = call("agent_attach_brief", &format!(r#"{{"branch":"agent/fid-mcp/1","brief":{}}}"#, brief.unwrap()));
+    let numbered = |call: &str, id: u32| call.replacen(r#""id":2"#, &format!(r#""id":{id}"#), 1);
+    let (_, out, _) =
+        pc.mcp(&["--project", "root:work/part"], &[HELLO, READY, &enable, &numbered(&group, 3), &numbered(&attach, 4)]);
+    assert_eq!(out.matches(r#""outcome":"committed""#).count(), 2, "{out}");
+
+    // A client that shows `brief` as an object only is told its members, in the definition and, all at once, in the
+    // refusal.
+    let describe = call("tools_describe_tool", r#"{"command":"agent.attach_brief@1"}"#);
+    let empty = call("agent_attach_brief", r#"{"branch":"agent/fid-mcp/1","brief":{"goal":"g"}}"#);
+    let (_, out, _) = pc
+        .mcp(&["--project", "root:work/part"], &[HELLO, READY, &enable, &numbered(&describe, 3), &numbered(&empty, 4)]);
+    let members = "assumptions, claimed_characteristics, client, confidence, confidence_reasons, goal, model, rationale, skills_used";
+    assert!(out.contains(&format!("an object with all of these members: {members}.")), "{out}");
+    let missing = members.replace("goal, ", "").replace(", ", "`, `");
+    assert!(out.contains(&format!("required members are missing: `{missing}`")), "{out}");
 }
 
 /// D-101, point 3: a value of the setting that is not valid stops the program with the reason, without the value. A

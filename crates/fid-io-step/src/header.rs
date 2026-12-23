@@ -334,7 +334,9 @@ pub struct StepHeaderInfo {
     pub description: FileDescription,
     /// Every context with a length unit (declared or given), by entity number.
     pub contexts: BTreeMap<u64, UnitContext>,
-    /// Contexts that declare no length unit, own no geometry, and got no caller unit.
+    /// Contexts that declare no length unit and need none: those that own no geometry (when
+    /// the caller gave no unit), and the two-dimensional parametric contexts of pcurves, whose
+    /// coordinates are surface parameters (a caller unit is not applied to them).
     pub unitless: Vec<u64>,
     /// Factor warnings, sorted by entity and code, without repeats.
     pub warnings: Vec<HeaderWarning>,
@@ -410,7 +412,7 @@ pub enum HeaderError {
         /// The identifier as written.
         raw: UntrustedText,
     },
-    /// A context owning geometry declares no length unit and the caller gave none, or
+    /// A context owning geometry with lengths declares no length unit and the caller gave none, or
     /// `override_unit` was set without a unit (REQ-IO.CAD.STEP.HDR-003).
     UnitRequired {
         /// The context, if one is concerned.
@@ -858,6 +860,14 @@ fn ref_list(ctx: u64, params: &[Param], max: usize, bound: HeaderBound) -> Resul
         .collect()
 }
 
+/// Whether context `n` is the plane of a surface's two parameters: a parametric context
+/// that states two dimensions.
+fn is_parameter_space(inst: &Instance, n: u64) -> Result<bool, HeaderError> {
+    let parametric = part(inst, n, "PARAMETRIC_REPRESENTATION_CONTEXT")?.is_some();
+    let dimension = part(inst, n, "GEOMETRIC_REPRESENTATION_CONTEXT")?;
+    Ok(parametric && matches!(dimension, Some([Param::Int(2)])))
+}
+
 /// The entity numbers among `contexts` that some other instance refers to.
 fn owned_contexts(file: &P21File, contexts: &BTreeSet<u64>) -> BTreeSet<u64> {
     let mut owned = BTreeSet::new();
@@ -998,6 +1008,12 @@ pub fn resolve_header(file: &P21File, opts: &HeaderOptions) -> Result<StepHeader
             }
         }
         let owns_geometry = owned.contains(&c);
+        if length.is_none() && is_parameter_space(inst, c)? {
+            // Its coordinates are surface parameters: no length to scale, by the file's unit
+            // or the caller's.
+            unitless.push(c);
+            continue;
+        }
         let (effective, source) = match (length, given) {
             (None, None) if owns_geometry => return Err(HeaderError::UnitRequired { context: Some(c) }),
             (None, None) => {

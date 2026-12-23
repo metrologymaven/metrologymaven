@@ -19,7 +19,7 @@ mcp: []
 journal: []
 built_in: [fid-cli, fid-surface]
 built_pr: 853
-updated: 2026-12-15
+updated: 2026-12-23
 ---
 
 # AUTO.CLI.ARGS: Typed and unit-bearing parameter parsing
@@ -42,7 +42,7 @@ Turns command-line tokens into the typed parameter object the bus expects, using
 
 ## Requirements
 
-- **REQ-AUTO.CLI.ARGS-001** When a quantity parameter is given as a decimal followed by a unit symbol, with or without a space, the parser shall pass the decimal digits exactly as typed and the unit symbol exactly as typed to the bus. The sign for micro, which the bus does not know, is refused with `um` as what to type.
+- **REQ-AUTO.CLI.ARGS-001** When a quantity parameter is given as a decimal followed by a unit symbol, with or without a space, the parser shall pass the decimal digits exactly as typed and the unit symbol exactly as typed to the bus. The sign for micro, which the bus does not know, is passed as `u`, and an area in cm2, mm2, um2, in2 or ft2 as the exact decimal of its square metres, the only unit of an area that the bus has.
 - **REQ-AUTO.CLI.ARGS-002** If a quantity parameter of another kind than `dimensionless` is given without a unit, and REQ-008 does not cover it, then the parser shall fail with `usage_error` naming the parameter, its accepted units and, for a length, an area or an angle, what to type (`Say the unit: 0.1mm or 0.1in`), and shall send nothing.
 - **REQ-AUTO.CLI.ARGS-003** The parser shall never convert, round or reformat the decimal of a quantity, including leading and trailing zeros and exponent notation.
 - **REQ-AUTO.CLI.ARGS-004** When `--params` names a JSON document, the parser shall read it with a bounded reader (1 MiB, depth 32) and merge explicit flags over it, explicit flags winning.
@@ -104,7 +104,7 @@ Fixture manifest `fixtures/manifest/cli-args.json` declaring `demo.set_offset@1`
 - **`--params` reads standard input or a root handle only.** A raw path is refused for every principal. Nothing implements `HandleReader` yet; that belongs to `AUTO.CLI.TARGET`.
 - **No guessed unit (REQ-008 and REQ-009, decided 2026-12-22):** the scan commands took a number alone as metres or radians, so `--spacing 0.1` meant 100 mm. A setting for inches must not change what a script means either. So a unit is always typed. JSON, as in `--params`, stays in the units of its schema.
 - **A unit beside a length that has its own:** `align.create_frame@1`, `align.run_321_iterative@1` and `align.run_rps_vector@1` read a typed length, which is in metres by then, once more in `unit`. The parser refuses the two together; the commands themselves are to be corrected (`ALN`).
-- **Quantities as text (REQ-010):** the schema of these parameters does not say what they are, so `fid-cli` has a list of them (`written::WRITTEN`). `mesh.remove_noise@1` takes an area as the bare number of square metres; the parser asks for `m2` and leaves it out of what it sends. JSON typed for a list of points or pairs is JSON, in metres.
+- **Quantities as text (REQ-010):** the schema of these parameters does not say what they are, so `fid-cli` has a list of them (`written::WRITTEN`). `mesh.remove_noise@1` takes an area as the bare number of square metres; the parser asks for a unit of area and sends the number of square metres. The steps of a program that are typed as JSON go through the same lists: a step by its command and with its own `unit`, a change of a step, which does not name the command, by the names of its arguments. JSON typed for a list of points or pairs is JSON, in metres.
 - **Pure numbers (REQ-007, added later):** `--plane-normal "0 1"` was the only way to type a component of a direction. The kind `dimensionless` has one unit in the catalogue, so a number without a unit can mean nothing else. A test fails when the catalogue gives that kind a second unit, or the unit `1` to another kind. The unit still goes to the bus, so the journal holds the same as before. Where a manifest declares another unit for the kind, the number needs its unit. Spec and code change in one PR under the maintainer's waiver of AGENTS rule 1 (2026-12-15).
 
 ## Children

@@ -40,7 +40,7 @@ fn help_of(tree: &CliTree, command: &CliCommand, major: &CliMajor) -> String {
 fn advice(kind: &str, value: &str) -> Option<String> {
     Some(match kind {
         "length" => format!("Say the unit: {value}mm or {value}in"),
-        "area" => format!("Say the unit: {value}m2"),
+        "area" => format!("Say the unit: {value}mm2 or {value}m2"),
         "angle" => format!("Say the unit: {value}deg or {value}rad"),
         _ => return None,
     })
@@ -143,6 +143,24 @@ fn what_is_written_as_a_text_needs_the_unit_too() {
             argv.push(format!("--{}={raw}", name.replace('_', "-")));
             said(&tree, &argv.iter().map(String::as_str).collect::<Vec<_>>())
         };
+        if kind == "planes" {
+            for bare in [
+                "single:z=10",
+                "parallel:x0=0,step=5,count=3",
+                "parallel:x0=0mm,step=5mm,extent=1",
+                "single:point=0/1/0,normal=0/0/1",
+            ] {
+                assert!(run(bare).unwrap_or_default().contains("has no unit. Say the unit: "), "{id} {bare}");
+            }
+            let turn = "radial:point=0/0/0,axis=0/0/1,ref=1/0/0,step=30,count=6";
+            assert!(run(turn).unwrap().contains("30deg or 30rad"), "{id}");
+            for good in
+                ["single:z=10mm", "single:z=0", "parallel:x0=0mm,step=5mm,count=10", &turn.replace("30", "30deg")]
+            {
+                assert!(!run(good).unwrap_or_default().contains("unit"), "{id} {good}: {:?}", run(good));
+            }
+            continue;
+        }
         let kind = if ["value", "metres"].contains(&kind) { "length" } else { kind };
         let why = run("0.1").unwrap_or_default();
         assert!(why.contains(&advice(kind, "0.1").unwrap()), "{id} {name}: {why}");
@@ -215,9 +233,11 @@ fn what_else_was_taken_without_a_unit() {
     let tree = workspace_tree().unwrap();
     let id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     let noise = |area: &str| said(&tree, &["mesh", "remove-noise", "--mesh", id, "--min-area", area]);
-    assert!(noise("0.0001").unwrap().contains("Say the unit: 0.0001m2"));
-    assert!(noise("100mm2").unwrap().contains("0.0001m2"));
-    assert_eq!(noise("0.0001m2"), None);
+    assert!(noise("2").unwrap().contains("Say the unit: 2mm2 or 2m2"));
+    assert!(noise("2 acres").unwrap().contains("such as 100mm2"));
+    for area in ["0.0001m2", "100mm2", "1cm2", "0.2 in2"] {
+        assert_eq!(noise(area), None, "{area}");
+    }
     let shift = |x: &str| format!("1,0,0,{x},0,1,0,0,0,0,1,0,0,0,0,1");
     let start =
         ["align", "set-matrix", "--form", "matrix4", "--direction", "data_to_reference", "--order", "row_major"];
@@ -390,6 +410,45 @@ fn a_length_in_typed_json_has_its_unit() {
     };
     assert!(patch("25.4").unwrap_err().contains("25.4mm"), "{:?}", patch("25.4"));
     assert!(patch(r#"{"unit":"mm","value":"25.4"}"#).is_ok());
+    let mixed = patch(r#""25.4mm""#);
+    // `x` is a text in `report.move_block_layout` and a length elsewhere, and a patch does not say which.
+    assert!(mixed.unwrap_err().contains(r#"write {"literal": {"unit":"mm","value":"25.4"}}"#));
+    // The rules of a flag hold for the step of its command, whatever says that a number is a length.
+    let one = |command: &str, args: &str| {
+        let json = format!(r#"{{"args":{{{args}}},"command":"{command}","kind":"invoke","major":1}}"#);
+        edit("edit-insert-steps", "--steps", &json)
+    };
+    let literal = |name: &str, v: &str| format!(r#""{name}":{{"literal":{v}}}"#);
+    for (command, name, kind) in fid_cli::written::WRITTEN {
+        let id = command.trim_end_matches("@1");
+        if ["align.set_matrix@1", "geo.create_frame@1", "geo.set_transform@1"].contains(&command) {
+            continue;
+        }
+        for bare in ["5", "\"5\""] {
+            let bare = if kind == "planes" { "\"single:z=5\"" } else { bare };
+            let why = one(id, &literal(name, bare)).unwrap_err();
+            assert!(why.contains("Say the unit") && why.contains(&format!("in the step of {command}")), "{why}");
+        }
+    }
+    let point = r#"[{"measured":[0,0,6],"name":"a","nominal":[0,0,5],"normal":[0,0,1]}]"#;
+    let why = one("align.run_rps_vector", &literal("points", point)).unwrap_err();
+    assert!(why.contains(r#"Say the unit: "unit": {"literal": "mm"} beside it"#), "{why}");
+    let with = format!("{},{}", literal("points", point), literal("unit", "\"mm\""));
+    assert!(one("align.run_rps_vector", &with).is_ok());
+    let later = format!(r#"{},"unit":{{"expr":"u"}}"#, literal("points", point));
+    assert!(one("align.run_rps_vector", &later).is_ok_and(|sent| sent.contains(r#""unit":{"expr":"u"}"#)));
+    let plane = r#"{"placement":{"axis":[0,0,1],"origin":[0,0,1]},"type":"plane"}"#;
+    assert!(one("geo.invert_point", &literal("def", plane)).unwrap_err().contains("in metres and radians"));
+    let turn = r#"[1,0,0,10,0,1,0,0,0,0,1,0,0,0,0,1]"#;
+    let why = one("align.set_matrix", &literal("matrix", turn)).unwrap_err();
+    assert!(why.contains(r#""length_unit": {"literal": "mm"}"#), "{why}");
+    let mixed = one("align.create_frame", &literal("translate", r#"["10mm",0,0]"#)).unwrap();
+    assert!(mixed.contains(r#"{"unit":"mm","value":"10"}"#), "{mixed}");
+    // As people write a number beside its unit.
+    let number = patch(r#"{"unit":"mm","value":25.4}"#);
+    assert!(number.is_ok(), "{number:?}");
+    let build = r#"{"unit":"mm","value":25.4}"#;
+    assert!(edit("edit-insert-steps", "--steps", &step(build)).unwrap().contains(r#""value":"25.4""#));
     // What the schema does not describe.
     let rps = |more: &[&str]| {
         let point = r#"{"measured":[1,0,0],"nominal":[0,0,0],"normal":[0,0,1]}"#;
@@ -431,4 +490,44 @@ fn a_length_in_typed_json_has_its_unit() {
     assert!(clip("0,0,5").unwrap_err().contains("5mm or 5in"));
     assert!(clip("0,0,5mm").unwrap().contains(r#""point":"0,0,5e-3""#), "{:?}", clip("0,0,5mm"));
     assert!(clip("1in,0,-2.5cm").unwrap().contains(r#""point":"254e-4,0,-25e-3""#), "{:?}", clip("1in,0,-2.5cm"));
+}
+
+/// A caller that sends JSON reads the description of a parameter, and there it learns what a plain number is.
+/// The help says so for a file, and that what is typed needs its unit.
+#[test]
+fn a_list_of_lengths_says_what_a_plain_number_is() {
+    use fid_canon::CValue;
+    fn has(v: &CValue) -> bool {
+        match v {
+            CValue::Obj(o) => {
+                let kind = matches!(o.get("x-quantity"), Some(CValue::Str(q)) if ["angle", "area", "length"].contains(&q.as_str()));
+                kind || o.values().any(has)
+            }
+            CValue::Arr(all) => all.iter().any(has),
+            _ => false,
+        }
+    }
+    let member = |v: &CValue, key: &str| if let CValue::Obj(o) = v { o.get(key).cloned() } else { None };
+    let mut seen = 0;
+    for def in fid_compose::workspace_defs().unwrap() {
+        let Some(CValue::Obj(params)) = member(&def.params_schema, "properties") else { continue };
+        for (name, schema) in params {
+            let plain = member(&schema, "x-quantity").is_some();
+            let inside = ["align.run_321_iterative", "align.run_rps_vector"].contains(&def.id.as_str())
+                && ["points", "primary", "secondary", "tertiary"].contains(&name.as_str());
+            if plain || !(has(&schema) || inside) {
+                continue;
+            }
+            let Some(CValue::Str(says)) = member(&schema, "description") else {
+                panic!("{} {name} has no description", def.id)
+            };
+            assert!(says.contains("metre") || says.contains("radian"), "{} {name}: {says}", def.id);
+            seen += 1;
+        }
+    }
+    assert!(seen > 30, "{seen}");
+    let tree = workspace_tree().unwrap();
+    let command = tree.domains.values().flatten().find(|c| c.path.join(" ") == "fid align run-pick-pairs").unwrap();
+    let help = help_of(&tree, command, &command.majors[0]);
+    assert!(help.contains("From a file or a program, plain numbers") && help.contains("needs its unit"), "{help}");
 }

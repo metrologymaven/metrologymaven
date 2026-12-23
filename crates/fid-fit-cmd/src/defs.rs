@@ -396,5 +396,5 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let mut algorithms: Vec<String> = reject::fits().filter_map(algorithm).map(|r| r.algorithm.to_string()).collect();
     algorithms.extend(reject::policy_algorithms());
     defs.push(reject::def(&algorithms, common_params(), REJECT_SINCE)?);
-    Ok(defs)
+    Ok(defs.into_iter().map(fid_registry::say_units).collect())
 }

@@ -90,7 +90,7 @@ fn specs() -> impl Iterator<Item = &'static Spec> {
         .chain([&scans::SPEC, &pair::SPEC, &edge::SPEC])
 }
 pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
-    specs().map(Spec::definition).collect()
+    specs().map(|spec| spec.definition().map(fid_registry::say_units)).collect()
 }
 
 /// Immutable evidence retained on a registered cloud version. A merge of versions of one registration
