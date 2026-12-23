@@ -119,6 +119,11 @@ Synthetic projects under `fixtures/core/rpl/exec/report/` from the seeded fixtur
 
 ## Open questions
 
+- **Old projects, open:** those of 468a48c95 and 54f4681a3 were not replayed with this version. Those of f450c4d70 and c2fbdc2a5 were, with the state of 6a976fb10: the only differences were the version of the scan reports and two entries that a test had forged.
+- **If the header of an entry differs as well as its events,** the reason names the members of the header only and begins with "events and outputs are the same", which is not true then.
+- **REQ-029** has no check yet that a change of a result raises the version of its form.
+- **Numbers:** REQ-024, REQ-025, AC-18 and AC-19 have the numbers of other requirements on `claude/mm-core`; those here move when the two are merged.
+- **Promotion onto a moved `main`** (D-126) is not built: the engine is in `fid-replay/src/rebase.rs`, the interface of `fid_journal::promote` is not.
 - **Partial build (2026-12-22; not marked `built_in`).** Both commands work on a project: `fid journal replay-exact | replay-verify [--branch B] [--from-seq N] [--to-seq N] [--trusted-head H]`. The definitions are in `fid-journal` (`replay`), the handlers in `fid-journal-cmd`, and the replay itself in `fid-compose` (`compose/replay.rs`, `compose/worker.rs`), because only the composition root has the handlers of every command.
 - **How an entry is replayed.** Its command goes the whole way through the bus to the commit, with the recorded observations, salts and seed, on a scratch project that holds the recorded entries before it. The journal at the end keeps the new entry and appends nothing. If events, outputs and decisions are the same, the entry is built once more with the time, manifests and replay record of the recording, and its hash has to be the recorded one. So nothing in an entry can differ unnoticed. An undo or redo is planned again in the same way.
 - **Not built:** the published JSON Schema file (the registry has the schema of the result); per-characteristic outcomes; causes from `CORE.RPL.BISECT` (the report has only the sequence of the first divergence); migrators; the REP table version; the fixture projects of AC-1 to AC-3; the check of a signature.
