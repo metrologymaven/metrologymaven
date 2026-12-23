@@ -1,6 +1,6 @@
 //! Declared uncertainties and the explanation of an uncertainty.
 //!
-//! - `unc.declare_uncertainty@1` (W2, `UNC.UEC.DECL`): a person states an expanded uncertainty for
+//! - `unc.declare_uncertainty@1` (W2, `UNC.UEC.DECL`): states an expanded uncertainty for
 //!   a characteristic. The result is a UEC-1 statement with method `DECLARED`.
 //! - `unc.show_statement@1` (R0) and `unc.explain_result@1` (R0, `UNC.UEC.EXPL`): the statement of
 //!   a result, and what it means, what contributes to it or what is missing.
@@ -8,7 +8,7 @@
 //! **A declaration is a claim.** It never replaces an evaluated uncertainty: [`Declarations`]
 //! gives it to a result only when that result has none, or only a claimed one. It stays labelled
 //! as claimed in every decision (`fid-kdec`). What an agent or a script declares is a proposal
-//! (`provenance.proposal`): the release gate refuses it until a person declares it.
+//! (`provenance.proposal`): the release gate refuses it until somebody answers for it: a person who declares it, or anybody with `adopt` (D-072).
 //!
 //! **Numbers.** The authored decimals are kept in the event. `U` is converted to the coherent SI
 //! unit with one correct rounding (`core.unit.normalise@1.0.0`), and nothing else is computed:

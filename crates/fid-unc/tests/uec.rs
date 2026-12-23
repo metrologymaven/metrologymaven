@@ -290,6 +290,15 @@ fn decl_ac4_what_an_agent_or_a_script_declares_is_a_proposal() {
         let refused = w.run(&principal(kind, "helper"), other, DECLARE_UNCERTAINTY, CERT).unwrap_err();
         assert_eq!(refused.code(), "policy_refused");
         assert_eq!(w.journal.events.len(), 1);
+        // They answer for it themselves with `adopt`, and the statement names them (D-072).
+        let with = format!(r#"{},"adopt":true}}"#, CERT.trim_end().strip_suffix('}').unwrap());
+        let r = w.run(&principal(kind, "helper"), branch, DECLARE_UNCERTAINTY, &with).unwrap();
+        assert_eq!((at(&r, "in_force"), text(&r, "adopted_by")), (&CValue::Bool(true), "helper"));
+        let p = w.declarations.get("C-001").unwrap().statement.provenance().clone();
+        assert_eq!((p.proposal, p.adopted_by.as_deref()), (true, Some("helper")));
+        assert_eq!(p.principal_kind.unwrap().wire(), kind.as_str());
+        let (outcome, state) = replay(&Declarations::default(), &catalogue(), &w.journal.events);
+        assert_eq!((outcome, &state), (ReplayOutcome::Identical, &w.declarations));
     }
     let mut w = World::default();
     let service = w.run(&principal(PrincipalKind::Service, "svc"), MAIN, DECLARE_UNCERTAINTY, CERT);

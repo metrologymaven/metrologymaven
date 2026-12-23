@@ -95,7 +95,7 @@ impl RuleBook {
 pub struct Resolution {
     /// The rule, with the level that gave it. `None`: the result cannot be decided.
     pub rule: Option<(RuleRef, Level)>,
-    /// The rule was chosen by an agent or a script, and no person has adopted it.
+    /// The rule was chosen by an agent or a script, and nobody has adopted it.
     pub proposal: bool,
 }
 

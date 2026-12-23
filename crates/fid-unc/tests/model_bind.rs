@@ -339,7 +339,7 @@ fn ac2_what_does_not_fit_commits_nothing() {
 }
 
 #[test]
-fn ac3_ac4_a_proposal_waits_for_a_person_and_exactly_its_digest() {
+fn ac3_ac4_a_proposal_waits_for_its_adoption_and_exactly_its_digest() {
     let mut w = World::new();
     let digest = |v: &str, free| model(v, free).digest();
     let adopt = |v: &str, d: Digest| format!(r#"{{"model":"um:bore-ls@{v}#{d}"}}"#);
@@ -347,9 +347,20 @@ fn ac3_ac4_a_proposal_waits_for_a_person_and_exactly_its_digest() {
         let d = digest(semver, free);
         assert!(!w.bindings.releasable(&w.models, &d));
         assert!(!yes(&w.person(BIND_MODEL, &bind(semver, chars, "value")).unwrap(), "model_releasable"));
+        // An agent and a script may adopt, and are named (D-072). Each in a project of its own.
         for (kind, branch) in [(PrincipalKind::Agent, AGENT_BRANCH), (PrincipalKind::Script, "main")] {
-            let e = w.on(kind, branch, ADOPT_MODEL, &adopt(semver, d)).unwrap_err();
-            assert_eq!(e.code(), "principal_not_human");
+            let mut own = World::new();
+            let r = own.on(kind, branch, ADOPT_MODEL, &adopt(semver, d)).unwrap();
+            assert_eq!(text(&r, "adopted_by_kind"), kind.as_str());
+            assert!(own.bindings.releasable(&own.models, &d));
+            let run = |entries: &[RecordedEntry]| replay(&ModelBindings::default(), &own.models, &own.blobs, entries).0;
+            assert_eq!(run(&own.journal.entries), ReplayOutcome::Identical);
+            let mut entries = own.journal.entries.clone();
+            let event = String::from_utf8(entries[0].event.clone()).unwrap();
+            let named = format!(r#""author_kind":"{}","#, kind.as_str());
+            assert!(event.contains(&named), "{event}");
+            entries[0].event = event.replace(&named, "").into_bytes();
+            assert_eq!(run(&entries), ReplayOutcome::Divergent, "it says that a person adopted");
         }
         // Without the digest nobody knows what was read, and another one is another model.
         let bare = format!(r#"{{"model":"um:bore-ls@{semver}"}}"#);
@@ -366,9 +377,34 @@ fn ac3_ac4_a_proposal_waits_for_a_person_and_exactly_its_digest() {
     assert_eq!(w.person(ADOPT_MODEL, &adopt("1.0.0", person)).unwrap_err().code(), "not_a_proposal");
     assert!(!w.bindings.releasable(&w.models, &Digest::from_bytes([3; 32])));
     for def in command_defs() {
-        assert_eq!(def.mcp_projection == Projection::Never, def.id == "unc.adopt_model", "{}", def.id);
-        assert_eq!(def.human_only, def.id == "unc.adopt_model");
+        assert_eq!(def.mcp_projection, Projection::Exposed, "{}", def.id);
+        assert!(!def.human_only);
     }
+}
+
+/// D-072: a binding by an agent or a script is answered for with `adopt`, by them too, and the same again is only
+/// a change when somebody answers for it now.
+#[test]
+fn a_binding_is_answered_for_with_adopt() {
+    for (kind, branch) in [(PrincipalKind::Agent, AGENT_BRANCH), (PrincipalKind::Script, "main")] {
+        let mut w = World::new();
+        let params = bind("1.0.0", "\"DIM-1\"", "value");
+        let with = format!(r#"{},"adopt":true}}"#, params.trim_end().strip_suffix('}').unwrap());
+        assert!(yes(&w.on(kind, branch, BIND_MODEL, &params).unwrap(), "proposal"));
+        assert!(!w.bindings.binding_releasable(&w.models, "DIM-1"));
+        assert_eq!(w.on(kind, branch, BIND_MODEL, &params).unwrap_err().code(), "binding_unchanged");
+        assert!(!yes(&w.on(kind, branch, BIND_MODEL, &with).unwrap(), "proposal"));
+        assert!(w.bindings.binding_releasable(&w.models, "DIM-1"));
+        assert_eq!(w.bindings.get("DIM-1").unwrap().author_kind.as_str(), kind.as_str());
+        assert_eq!(w.on(kind, branch, BIND_MODEL, &with).unwrap_err().code(), "binding_unchanged");
+        let (outcome, state) = replay(&ModelBindings::default(), &w.models, &w.blobs, &w.journal.entries);
+        assert_eq!((outcome, &state), (ReplayOutcome::Identical, &w.bindings));
+    }
+    // A person answers without a word, and the event does not say `adopted`.
+    let mut w = World::new();
+    w.on(PrincipalKind::Script, "main", BIND_MODEL, &bind("1.0.0", "\"DIM-1\"", "value")).unwrap();
+    assert!(!yes(&w.person(BIND_MODEL, &bind("1.0.0", "\"DIM-1\"", "value")).unwrap(), "proposal"));
+    assert!(w.journal.entries.iter().all(|e| !String::from_utf8_lossy(&e.event).contains("adopted")));
 }
 
 /// An agent writes to its agent branch and nowhere else, everybody else never there (CONSTITUTION §3).
@@ -460,6 +496,7 @@ fn the_largest_binding_stays_small() {
         model: large.model_ref(),
         map,
         author_kind: AuthorKind::Human,
+        adopted: false,
         by: "alice".to_owned(),
         branch: "main".to_owned(),
     };

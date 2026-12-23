@@ -75,7 +75,7 @@ pub(crate) fn echo(s: &str) -> String {
 // ------------------------------------------------------------------ author kind
 
 /// The kind of principal that created a model version (`UNC.MODEL.BIND` reads it: a model
-/// authored by an agent is a proposal until a person adopts its digest).
+/// authored by an agent is a proposal until somebody adopts its digest).
 #[derive(FidSchema, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AuthorKind {
     /// A person.

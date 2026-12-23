@@ -23,7 +23,7 @@ use fid_bus::{
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue as V};
 use fid_mig::study::proto;
 use fid_store::cas::BlobStore;
-use fid_types::{Digest, PrincipalKind};
+use fid_types::Digest;
 use std::{
     collections::BTreeMap,
     fs,
@@ -215,9 +215,6 @@ impl Adapter {
                 result
             }
             IMPORT => {
-                if ctx.principal().kind() != PrincipalKind::Human {
-                    return Err(bad("human_only").into());
-                }
                 let base = root()?;
                 let mut store = timing(state, base)?;
                 let handle = text(args, "source").ok_or_else(|| bad("invalid_params"))?;
@@ -226,7 +223,7 @@ impl Adapter {
                     Some(raw) => raw.to_vec(),
                     None => source.read(handle, MAX_FILE).map_err(study_error)?,
                 };
-                let result = store.import_timing(PrincipalKind::Human, &Contents(&raw), handle).map_err(study_error)?;
+                let result = store.import_timing(&Contents(&raw), handle).map_err(study_error)?;
                 let event = store.journal().last().ok_or_else(|| bad("missing study event"))?;
                 let blobs = if publish { Some(observe::blobs(Some(base))?) } else { None };
                 let hash = observe::record_file(&raw, blobs.as_ref())?.to_string();

@@ -84,7 +84,13 @@ impl Results for Project {
 fn bound(model: &UncertaintyModel, own: &[(&str, &str)]) -> Bound {
     let path = |i: &str| own.iter().find(|(n, _)| *n == i).map_or(Path::Model, |(_, p)| Path::parse(p).unwrap());
     let map: BTreeMap<String, Path> = INPUTS.iter().map(|i| ((*i).to_owned(), path(i))).collect();
-    Bound { id: "binding-7".into(), model: model.model_ref(), map: Arc::new(map), author_kind: AuthorKind::Human }
+    Bound {
+        id: "binding-7".into(),
+        model: model.model_ref(),
+        map: Arc::new(map),
+        author_kind: AuthorKind::Human,
+        adopted: false,
+    }
 }
 
 fn get(result: &str, own: &[(&str, &str)]) -> Result<Inputs, InputsError> {

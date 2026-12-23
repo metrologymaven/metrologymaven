@@ -175,6 +175,7 @@ wire_enum!(
     PrincipalKind {
         Human => "human",
         Agent => "agent",
+        Script => "script",
     }
 );
 
@@ -438,8 +439,8 @@ impl Provenance {
         if !ok {
             return Err(AlignError::BadParams("principal must be 1..=128 printable ASCII, no space, no upper case"));
         }
-        if kind == PrincipalKind::Agent && state == ProvenanceState::Human {
-            return Err(AlignError::BadParams("an agent principal cannot have provenance state human"));
+        if kind != PrincipalKind::Human && state == ProvenanceState::Human {
+            return Err(AlignError::BadParams("only a human principal can have provenance state human"));
         }
         Ok(Provenance { principal: principal.to_string(), kind, state })
     }
@@ -449,7 +450,7 @@ impl Provenance {
     pub fn for_creation(principal: &str, kind: PrincipalKind) -> Result<Provenance, AlignError> {
         let state = match kind {
             PrincipalKind::Human => ProvenanceState::Human,
-            PrincipalKind::Agent => ProvenanceState::Proposed,
+            PrincipalKind::Agent | PrincipalKind::Script => ProvenanceState::Proposed,
         };
         Provenance::new(principal, kind, state)
     }
@@ -815,7 +816,8 @@ mod tests {
             assert_eq!(AlignmentStatus::parse(s.as_str()), Ok(*s));
         }
         assert_eq!(AlignmentStatus::parse("OK"), Err(AlignError::UnknownKind("OK".into())));
-        assert!(PrincipalKind::parse("script").is_err());
+        assert_eq!(PrincipalKind::parse("script"), Ok(PrincipalKind::Script));
+        assert!(PrincipalKind::parse("service").is_err());
         assert!(ProvenanceState::parse("").is_err());
     }
 }

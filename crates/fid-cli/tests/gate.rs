@@ -78,7 +78,17 @@ impl HandleReader for NoFiles {
 
 /// Runs `fid demo <args> --json`; the exit code, the envelope and the requests the bus got.
 fn fid(manifest: &str, principal: PrincipalKind, args: &[&str], broken: bool) -> (ExitCode, Envelope, Vec<BusRequest>) {
-    let argv: Vec<String> = ["demo"].iter().chain(args).chain(&["--json"]).map(|a| (*a).to_string()).collect();
+    words(manifest, principal, &[&["demo"], args].concat(), broken)
+}
+
+/// The same for `fid <args> --json`.
+fn words(
+    manifest: &str,
+    principal: PrincipalKind,
+    args: &[&str],
+    broken: bool,
+) -> (ExitCode, Envelope, Vec<BusRequest>) {
+    let argv: Vec<String> = args.iter().chain(&["--json"]).map(|a| (*a).to_string()).collect();
     let mut bus = FakeBus { principal, sent: vec![], inbox: VecDeque::new(), broken };
     let mut parser = Args { stdin: &mut std::io::empty(), handles: &mut NoFiles };
     let tree = tree(manifest);
@@ -137,7 +147,8 @@ fn ac2_to_ac4_every_class() {
         (C::D1, None, false),
         (C::M1, Some(("approval_station", "approval station")), false),
         (C::S1, Some(("out_of_band_signing", "out-of-band signing path")), false),
-        (C::A0, Some(("admin_settings", "settings page")), false),
+        // The class alone closes nothing (D-072): `ac3_the_administrators_settings`.
+        (C::A0, None, false),
     ];
     assert_eq!(table.len(), SideEffect::ALL.len());
     for (class, place, dry) in table {
@@ -149,11 +160,6 @@ fn ac2_to_ac4_every_class() {
                 let (exit, envelope, sent) = gate(principal, &args);
                 let error = envelope.error.as_ref();
                 match place {
-                    // Absent for everybody but a person, as if it did not exist.
-                    Some(_) if class == C::A0 && principal != PrincipalKind::Human => {
-                        assert_eq!((exit, sent), (ExitCode::Usage, 0), "{at}");
-                        assert!(!error.unwrap().message.contains("settings"), "{at}");
-                    }
                     Some((hint, words)) => {
                         assert_eq!((exit, sent), (ExitCode::PolicyRefused, 0), "{at}");
                         let error = error.unwrap();
@@ -175,8 +181,31 @@ fn ac2_to_ac4_every_class() {
             }
         }
     }
-    let hints: Vec<_> = SideEffect::ALL.iter().filter_map(|c| Hint::of(*c)).map(Hint::code).collect();
+    let hints: Vec<_> = SideEffect::ALL.iter().filter_map(|c| Hint::of(*c, false)).map(Hint::code).collect();
+    assert_eq!(hints, ["approval_station", "out_of_band_signing"]);
+}
+
+/// What the administrator decides: absent for everybody but a person, as if it did not exist, and a person is told
+/// where it is done.
+#[test]
+fn ac3_the_administrators_settings() {
+    let of = |c: &SideEffect| Hint::of(*c, true).map(Hint::code);
+    let hints: Vec<_> = SideEffect::ALL.iter().filter_map(of).collect();
     assert_eq!(hints, ["approval_station", "out_of_band_signing", "admin_settings"]);
+    for &principal in PrincipalKind::ALL {
+        for argv in [["settings", "set-admin-value"], ["settings", "set-roots"]] {
+            let (exit, envelope, sent) = words("roots-config.json", principal, &argv, false);
+            assert_eq!(sent.len(), 0, "{principal} {argv:?}");
+            let error = envelope.error.unwrap();
+            if principal == PrincipalKind::Human {
+                assert_eq!((exit, error.code), (ExitCode::PolicyRefused, ErrorCode::PolicyRefused));
+                assert!(error.message.contains("settings page"), "{}", error.message);
+            } else {
+                assert_eq!(exit, ExitCode::Usage, "{principal} {argv:?}");
+                assert!(!error.message.contains("settings page"), "{principal}: {}", error.message);
+            }
+        }
+    }
 }
 
 #[test]

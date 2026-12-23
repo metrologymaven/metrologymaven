@@ -453,7 +453,7 @@ fn the_settings_commands_are_in_the_workspace_manifest() {
 /// itself: both `settings.set_admin_value@1` (A0) and `settings.set_telemetry_consent@1` (W3)
 /// have no MCP exposure (surfaces cli and gui only, projection `never`, `human_only`), the
 /// settings tools an MCP client can see are the three ordinary ones plus `settings.show_privacy@1`,
-/// and no A0 command of the workspace is projected to MCP.
+/// and of the A0 commands of the workspace only the one that changes no setting of the computer is.
 #[test]
 fn set_admin_value_has_no_mcp_exposure_in_the_exported_manifest() {
     let commands = workspace_commands();
@@ -480,7 +480,8 @@ fn set_admin_value_has_no_mcp_exposure_in_the_exported_manifest() {
         .filter(|(_, o)| on_mcp(o) && matches!(o.get("side_effect"), Some(CValue::Str(c)) if c == "A0"))
         .map(|(id, _)| id.as_str())
         .collect();
-    assert!(a0_on_mcp.is_empty(), "{a0_on_mcp:?}");
+    // The class alone closes nothing (D-072). A new one needs a look here.
+    assert_eq!(a0_on_mcp, ["decide.set_default_rule@1"]);
 }
 
 // ------------------------------------------------------------------ settings manifest

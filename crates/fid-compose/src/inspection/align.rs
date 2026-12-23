@@ -69,7 +69,6 @@ pub(super) fn refusal(e: &EditError) -> BusError {
         "invalid_params" | "bad_params" | "convention_unspecified" | "unit_unknown" | "invalid_metric" => {
             BusError::Validation(ValidationReason::Schema, detail)
         }
-        "adopter_not_human" => BusError::Policy(fid_bus::error::PolicyReason::HumanOnly, detail),
         _ => BusError::Precondition(PreconditionReason::False, detail),
     }
 }
@@ -80,13 +79,13 @@ struct Command {
     elements: Elements,
 }
 
-/// The kind of the caller as an alignment stores it. The element knows people and agents only
-/// (REQ-ALN.MODEL.ELEM-001). A script is no person, so what it creates stays `proposed` until a person
-/// adopts it; the journal entry has the exact kind of the caller.
+/// The kind of the caller as an alignment stores it (REQ-ALN.MODEL.ELEM-001). What an agent or a script creates
+/// stays `proposed` until somebody adopts it.
 fn creator(ctx: &HandlerCtx) -> PrincipalKind {
     match ctx.principal().kind() {
         fid_types::PrincipalKind::Human => PrincipalKind::Human,
-        _ => PrincipalKind::Agent,
+        fid_types::PrincipalKind::Agent => PrincipalKind::Agent,
+        _ => PrincipalKind::Script,
     }
 }
 

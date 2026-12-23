@@ -1,9 +1,10 @@
 //! Who stands behind an alignment (spec node `ALN.MODEL.ADOPT`, CONSTITUTION C5).
 //!
-//! What an agent or a script makes or changes is `proposed`. Only a person takes it over, with
-//! `align.adopt_alignment@1` and the content digest that the person looked at. The adoption holds for that
-//! content and for what went into it: any later change by an agent makes the alignment `proposed` again, and one
-//! by a person ends the adoption.
+//! What an agent or a script makes or changes is `proposed` until somebody takes it over, with
+//! `align.adopt_alignment@1` and the content digest that they looked at. A person, an agent or a script may do
+//! that (D-072), and the record says which of them it was. The adoption holds for that content and for what went
+//! into it: any later change by an agent or a script makes the alignment `proposed` again, and one by a person
+//! ends the adoption.
 //!
 //! [`Workspace::release_block`] tells a release command what still stands in its way.
 
@@ -22,10 +23,11 @@ pub const ADOPT_ALIGNMENT: &str = "align.adopt_alignment@1";
 /// Longest note of an adoption, in bytes.
 pub const MAX_NOTE_BYTES: usize = 1024;
 
-/// A person's adoption of an alignment (REQ-004).
+/// The adoption of an alignment (REQ-004).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Adoption {
     pub by: String,
+    pub kind: PrincipalKind,
     /// UTC, RFC 3339.
     pub at: String,
     /// The content that was adopted.
@@ -35,7 +37,7 @@ pub struct Adoption {
 /// What the project knows about the provenance of an alignment besides the element itself.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Custody {
-    /// The session of the agent that made or last changed it (REQ-001).
+    /// The session of the agent that made or last changed it (REQ-001). A person and a script have none.
     pub session: Option<u64>,
     pub adopted: Option<Adoption>,
 }
@@ -89,12 +91,10 @@ impl Workspace {
         }
     }
 
-    /// Takes a person's adoption of the content `expected_digest` at the time `at`. An error changes nothing.
+    /// Takes the adoption of the content `expected_digest` by `actor` at the time `at`. An error changes
+    /// nothing.
     pub fn adopt(&mut self, params: &V, actor: &Actor<'_>, at: &str) -> R<V> {
         let V::Obj(p) = params else { return Err(invalid()) };
-        if actor.kind != PrincipalKind::Human {
-            return Err(EditError::new("adopter_not_human"));
-        }
         if p.keys().any(|k| !matches!(k.as_str(), "alignment" | "expected_digest" | "note")) || at.is_empty() {
             return Err(invalid());
         }
@@ -111,11 +111,13 @@ impl Workspace {
         let mut stage = self.clone();
         stage.set_state(key, None, ProvenanceState::Adopted)?;
         let custody = stage.custody.entry(key).or_default();
-        custody.adopted = Some(Adoption { by: actor.principal.into(), at: at.into(), digest: expected });
+        custody.adopted =
+            Some(Adoption { by: actor.principal.into(), kind: actor.kind, at: at.into(), digest: expected });
         let result = obj([
             ("alignment", id_value(&key)),
             ("state", text(ProvenanceState::Adopted.as_str())),
             ("adopted_by", text(actor.principal)),
+            ("adopted_by_kind", text(actor.kind.as_str())),
             ("adopted_at", text(at)),
             ("adopted_digest", text(expected.as_str())),
         ]);
@@ -135,8 +137,8 @@ impl Workspace {
         self.model.replace_alignment(updated).map_err(|e| EditError::new(e.code()))
     }
 
-    /// `key` had the content `before` and was changed, by which the content `more` went into it. By an agent it
-    /// is a proposal of that agent now. By a person a proposal stays one, and an adoption ends with the content
+    /// `key` had the content `before` and was changed, by which the content `more` went into it. By an agent or a
+    /// script it is a proposal of theirs now. By a person a proposal stays one, and an adoption ends with the content
     /// it was for. What a person made stays that person's, unless something nobody adopted went into it.
     pub(crate) fn changed(
         &mut self,
@@ -146,18 +148,18 @@ impl Workspace {
         more: Option<(Uuid, Digest)>,
     ) -> R<()> {
         let a = self.model.get(&key).ok_or_else(missing)?;
-        let agent = actor.filter(|by| by.kind == PrincipalKind::Agent);
-        if agent.is_none() && more.is_none() && a.digest() == before {
+        let program = actor.filter(|by| by.kind != PrincipalKind::Human);
+        if program.is_none() && more.is_none() && a.digest() == before {
             return Ok(());
         }
         let own = a.provenance().kind() == PrincipalKind::Human && a.provenance().state() != ProvenanceState::Proposed;
-        if let Some(by) = agent {
+        if let Some(by) = program {
             self.custody.insert(key, Custody { session: by.session, adopted: None });
         } else {
             self.custody.entry(key).or_default().adopted = None;
         }
-        let state = if agent.is_none() && own { ProvenanceState::Human } else { ProvenanceState::Proposed };
-        self.set_state(key, agent, state)?;
+        let state = if program.is_none() && own { ProvenanceState::Human } else { ProvenanceState::Proposed };
+        self.set_state(key, program, state)?;
         self.remade(key, before, more);
         if state == ProvenanceState::Human && self.gives_unadopted(key) {
             self.set_state(key, None, ProvenanceState::Proposed)?;
@@ -189,6 +191,7 @@ impl Workspace {
             out.extend(c.session.map(|n| ("session".to_string(), text(&n.to_string()))));
             if let Some(x) = &c.adopted {
                 out.insert("adopted_by".into(), text(&x.by));
+                out.insert("adopted_by_kind".into(), text(x.kind.as_str()));
                 out.insert("adopted_at".into(), text(&x.at));
             }
         }

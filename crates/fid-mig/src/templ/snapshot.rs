@@ -1,6 +1,7 @@
 //! Immutable, journaled template versions. Reopen reconstructs the report
 //! template from the validated map, without re-reading a local workbook.
 use super::*;
+use fid_types::PrincipalKind;
 type Fields = BTreeMap<String, CValue>;
 fn text<'a>(o: &'a Fields, k: &str) -> Result<&'a str> {
     match o.get(k) {
@@ -44,9 +45,22 @@ impl Store {
         }
         let provenance = match text(p, "state")? {
             "human" => Provenance::Human,
-            "proposed" => Provenance::Proposed { agent: text(p, "agent")?.into(), session: text(p, "session")?.into() },
+            "proposed" if p.contains_key("script") => {
+                Provenance::Proposed { by: text(p, "script")?.into(), session: None }
+            }
+            "proposed" => {
+                Provenance::Proposed { by: text(p, "agent")?.into(), session: Some(text(p, "session")?.into()) }
+            }
             "adopted" if text(p, "digest")? == form.digest.as_str() => {
-                Provenance::Adopted { by: text(p, "by")?.into(), at: text(p, "at")?.into(), digest: form.digest }
+                let kind = match p.get("kind") {
+                    None => PrincipalKind::Human,
+                    Some(_) => match text(p, "kind")? {
+                        "agent" => PrincipalKind::Agent,
+                        "script" => PrincipalKind::Script,
+                        _ => return Err("template_store_invalid".into()),
+                    },
+                };
+                Provenance::Adopted { by: text(p, "by")?.into(), kind, at: text(p, "at")?.into(), digest: form.digest }
             }
             _ => return Err("template_store_invalid".into()),
         };

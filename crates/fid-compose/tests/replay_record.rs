@@ -267,7 +267,7 @@ fn check(lab: &Lab) -> BTreeMap<String, BTreeSet<String>> {
     gaps
 }
 
-/// The commands of a person that `journal.replay_exact@1` never runs: they are W3 (D-107).
+/// The commands that `journal.replay_exact@1` never runs: they are W3 (D-107).
 const NEVER_RUN: [&str; 2] = ["align.adopt_alignment@1", "journal.protect_branch@1"];
 
 /// `journal.replay_exact@1` says the same of the project: every entry but those of `gaps` is
@@ -743,7 +743,7 @@ fn alignments_replay_from_their_entries() {
     l.run("align.delete_alignment@1", &[("alignment", s(&unused))]);
     let shown = send(&mut open(&l.base), "align.get_alignment@1", obj(&[("id", s(&fine))])).result.unwrap();
     let digest = text_at(&shown, &["digest"]).unwrap();
-    l.step("align.adopt_alignment@1", &[("alignment", s(&fine)), ("expected_digest", s(&digest))], Who::Human);
+    l.run("align.adopt_alignment@1", &[("alignment", s(&fine)), ("expected_digest", s(&digest))]);
     assert_eq!(check(&lab), BTreeMap::new());
     fs::remove_dir_all(&lab.base).unwrap();
 }
@@ -803,7 +803,7 @@ fn decisions_replay_from_their_entries() {
     let run = text_at(&l.run("project.create_run@1", &run), &["run"]).unwrap();
     let stage = text_at(&l.run("project.add_stage@1", &[("run", s(&run)), ("label", s("S"))]), &["stage"]).unwrap();
     l.run("project.set_active_stage@1", &[("stage", s(&stage))]);
-    l.step("decide.bind_rule@1", &[("plan_default", Bool(true)), rule()], Who::Human);
+    l.run("decide.bind_rule@1", &[("plan_default", Bool(true)), rule()]);
     l.run(
         "import.results_csv@1",
         &[
@@ -821,7 +821,7 @@ fn decisions_replay_from_their_entries() {
     let Obj(changed) = l.run("decide.change_rule@1", &changed) else { panic!() };
     let Arr(bindings) = &changed["bindings"] else { panic!() };
     let binding = text_at(&bindings[0], &["binding"]).unwrap();
-    l.step("decide.adopt_rule@1", &[("binding", s(&binding))], Who::Human);
+    l.run("decide.adopt_rule@1", &[("binding", s(&binding))]);
     assert_eq!(check(&lab), BTreeMap::new());
     fs::remove_dir_all(&lab.base).unwrap();
 }
@@ -1056,26 +1056,27 @@ fn other_file_commands_replay_from_the_copies_of_their_files() {
     fs::remove_dir_all(&lab.base).unwrap();
 }
 
-/// What only a person does: the policy of a branch and a form map that they adopt.
+/// What only a person could do before D-072: the policy of a branch, a form map that they adopt and the times of a
+/// study. A script does it here.
 #[test]
-fn commands_of_people_replay_from_their_entries() {
-    let mut lab = Lab::new("replay-people");
+fn commands_once_kept_for_people_replay_from_their_entries() {
+    let mut lab = Lab::new("replay-policy");
     lab.fixture("mig/templ/map/acme-form.xlsx", "blank.xlsx");
     lab.fixture("mig/templ/map/bindings.json", "bindings.json");
     let form = [("name", s("qa")), ("form", s("root:src/blank.xlsx")), ("bindings", s("root:src/bindings.json"))];
     let form = lab.run("migrate.import_form@1", &form);
     let of = |key: &str| s(&text_at(&form, &[key]).unwrap());
     let adopt = [("template", of("template_version")), ("expected_digest", of("form_map_digest"))];
-    lab.step("migrate.adopt_form_map@1", &adopt, Who::Human);
+    lab.run("migrate.adopt_form_map@1", &adopt);
     let session = [("agent_session", s("a1")), ("allow", Bool(true))];
-    lab.step("journal.set_branch_coediting@1", &[&[("branch", s("main"))], &session[..]].concat(), Who::Human);
-    lab.step("journal.protect_branch@1", &[("branch", s("main"))], Who::Human);
+    lab.run("journal.set_branch_coediting@1", &[&[("branch", s("main"))], &session[..]].concat());
+    lab.run("journal.protect_branch@1", &[("branch", s("main"))]);
     // The timing of a study needs the store of the acceptance tests in the project.
     let project = lab.base.join("p");
     fs::create_dir_all(project.join("acceptance/store")).unwrap();
     fs::write(project.join("acceptance/suite.json"), "{}").unwrap();
     lab.fixture("flow/study/valid.json", "study.json");
-    lab.step("accept.import_timing@1", &[("source", s("root:src/study.json"))], Who::Human);
+    lab.run("accept.import_timing@1", &[("source", s("root:src/study.json"))]);
     assert_eq!(check(&lab), BTreeMap::new());
     fs::remove_dir_all(&lab.base).unwrap();
 }
@@ -1225,6 +1226,7 @@ const NOT_RUN: &[(&str, &str)] = &[
     ("cloud.register_pair@1", NOBODY_LOOKED),
     ("compare.edge_trim@1", NOBODY_LOOKED),
     ("unc.propagate_commit@1", NOBODY_LOOKED),
+    ("request.approve_request@1", APPROVED),
     ("request.file_request@1", NOBODY_LOOKED),
     ("request.withdraw_request@1", NOBODY_LOOKED),
     ("request.reject_request@1", NOBODY_LOOKED),
@@ -1233,6 +1235,7 @@ const NOT_RUN: &[(&str, &str)] = &[
 const CHECKED: &str = "it appends its own entry: a replay checks that and runs nothing (tests/replay_life.rs)";
 const NOT_AUDITED: &str =
     "it reads files or devices that its entry does not keep, so its entries say that they have a gap";
+const APPROVED: &str = "its entry is that of the command it runs, which has the approval (tests/requests.rs)";
 const NOBODY_LOOKED: &str = "nobody has checked what it reads, so its entries have the gap `reads.unaudited`";
 const PROGRAMS: &str =
     "it reads programs, runs and drafts from the journal or files, and nobody has checked that its entry has them";

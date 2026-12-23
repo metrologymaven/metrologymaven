@@ -102,7 +102,7 @@ pub struct PropagateLpuResult {
     )]
     pub in_force: Option<InForceRow>,
     #[fid(
-        description = "A calculated uncertainty that was not used, because a declared one goes before what a version that is not released calculated, and one that a person declared before a proposal."
+        description = "A calculated uncertainty that was not used, because a declared one goes before what a version that is not released calculated, and one that was declared by a person or adopted before a proposal."
     )]
     pub calculated_not_used: Option<InForceRow>,
     #[fid(

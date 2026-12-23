@@ -97,7 +97,7 @@
       }
     },
     "side_effect": "W2",
-    "mcp_projection": "request_only",
+    "mcp_projection": "exposed",
     "determinism": "D0",
     "idempotency": "none",
     "fs_effect": "read_root",
@@ -115,7 +115,7 @@
       "state": "active",
       "since": "2026-12-20"
     },
-    "human_only": true,
+    "human_only": false,
     "network": "none",
     "web": "unavailable",
     "cli_bare": false,
