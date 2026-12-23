@@ -57,6 +57,8 @@ Turns a `DataSetDef` into a `DataSet`: per characteristic, the ordered list of u
 - **REQ-RPT.STATS.DSET.MAT-011** In the order of time, where the place of such a row is not known, `without_place` shall count it.
 - **REQ-RPT.STATS.DSET.MAT-012** The answers of `stats.compute_dataset@1`, `stats.compute_capability@1` and `stats.build_control_chart@1`, and the chart and capability tiles of a dashboard, shall give the number of such rows beside the readings (`rows_left_out`).
 - **REQ-RPT.STATS.DSET.MAT-013** A stated value whose unit is a word that is no known unit shall be excluded like one without a unit.
+- **REQ-RPT.STATS.DSET.MAT-014** If a data set comes from a saved catalog query and consecutive subgroups of more than one value are asked for, then the system shall refuse with `stats.catalog_subgroups` and name the project as the source that works, because a catalog does not know every row that an import left out.
+- **REQ-RPT.STATS.DSET.MAT-015** The answers of REQ-012 shall give the number of files that were left out at the imports into the selected runs and stages and did not come in later (`files_left_out`).
 
 ## Acceptance criteria
 
@@ -67,6 +69,8 @@ Turns a `DataSetDef` into a `DataSet`: per characteristic, the ordered list of u
 - **AC-5** (catalog source) Given fixture `fixtures/rpt/stats/catalog_two_projects` (two registered projects, one `STALE` entry), when a catalog-sourced definition is materialised, then the `STALE` entry is excluded with reason `STALE` and the data set records both project journal heads.
 - **AC-6** (error path) Given the limit set to 10 and a source with 11 candidates, when the command runs, then it fails with `stats.dataset_too_large` and nothing beyond the failed call is written to the Activity Log.
 - **AC-7** Given 125 stated values in groups of five and one row that the import left out, then the group of that row is `INCOMPLETE_SUBGROUP`, every other group keeps its members, no moving range spans the place, and `rows_left_out` is 1; with the order of time `without_place` is 1.
+- **AC-8** (error path) Given a data set from a saved catalog query, when a capability, a chart, limits or frozen limits with `fixed:5` are asked for, then each is refused with `stats.catalog_subgroups`; single values are read.
+- **AC-9** Given a folder with two unreadable files that a person left out, then `files_left_out` is 2, and 1 after one of them was corrected and imported.
 
 ## Design
 
