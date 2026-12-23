@@ -34,7 +34,7 @@ Defines the `DecisionRule` value type, the rule-ID grammar, the four-valued `Out
 - `DecisionRule { id, version, standards_ref, kind, params, pdf_source, risk_reporting }`
 - Kinds: `conformance_probability`, `simple_acceptance`, `guard_band`, `label_only`
 - Rule-ID grammar: `dr:iso14253-1:2017/default`, `dr:simple-acceptance`, `dr:guard-band(r=<decimal>)`, `dr:customer/<tenant>/<id>`, `dr:as-reported-by-source`, each with `@<version>`
-- `Outcome = CONFORMS | NONCONFORMS | INDETERMINATE | NOT_DECIDABLE` and `NotDecidableReason = u_missing | rule_missing | pdf_unavailable | label_only`
+- `Outcome = CONFORMS | NONCONFORMS | INDETERMINATE | NOT_DECIDABLE` and `NotDecidableReason = u_missing | rule_missing | pdf_unavailable | label_only | kernel_unreleased` (the last one by D-108)
 - Built-in catalog `dr-catalog@1` with digest; validation of customer rule parameters
 
 **Out:**

@@ -873,7 +873,8 @@ fn a_non_empty_rollback_journal_is_refused() {
     let (_t, p) = new_catalog("journal");
     let j = PathBuf::from(format!("{}-journal", p.display()));
     std::fs::write(&j, b"leftover").unwrap();
-    assert_refused_unchanged(&p, "stats.catalog_corrupt");
+    // It proves no damage.
+    assert_refused_unchanged(&p, "stats.catalog_io");
 }
 
 #[test]
@@ -961,4 +962,45 @@ fn v2_migration_keeps_native_entries_tags_and_project_position() {
     assert_eq!(cat.tags(&native.project_id, &native.record_id).unwrap(), [tag]);
     assert_eq!(fid_catalog::content_digest(&cat).unwrap(), before);
     assert!(cat.transcription(&native).unwrap().is_none());
+}
+
+/// An interruption while the catalog was made leaves none, or in older versions an empty file with a journal.
+/// The next command makes it, and nothing of the first attempt stays or gets into the new one.
+#[test]
+fn an_unfinished_catalog_is_made_again() {
+    let t = TempDir::new("unfinished");
+    let p = t.0.join("c.sqlite");
+    let beside = |suffix: &str| t.0.join(format!("c.sqlite{suffix}"));
+    std::fs::write(&p, b"").unwrap();
+    for (suffix, len) in [
+        ("-journal", 512),
+        ("-wal", 5000),
+        (".new", 8192),
+        (".new-wal", 4152),
+        (".new-shm", 32768),
+        (".new-journal", 512),
+        (".creating", 0),
+    ] {
+        std::fs::write(beside(suffix), vec![7u8; len]).unwrap();
+    }
+    assert_eq!(Catalog::open(&p, Mode::ReadOnly).unwrap_err().code(), "stats.catalog_missing");
+    let id = open_fixed(&p, Mode::ReadWrite, PLAN).unwrap().catalog_id();
+    let files: Vec<_> = std::fs::read_dir(&t.0).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(files, ["c.sqlite"]);
+    assert_eq!(open_existing(&p, Mode::ReadOnly, PLAN).unwrap().catalog_id(), id);
+}
+
+/// Commands that make the catalog at the same time end with the same one.
+#[test]
+fn one_catalog_from_many_first_commands() {
+    let t = TempDir::new("first");
+    for round in 0..10 {
+        let p = t.0.join(format!("c{round}.sqlite"));
+        let ids: Vec<_> = std::thread::scope(|s| {
+            let open = || Catalog::open(&p, Mode::ReadWrite).unwrap().catalog_id();
+            let all: Vec<_> = (0..6).map(|_| s.spawn(open)).collect();
+            all.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        assert!(ids.iter().all(|id| *id == ids[0]), "{ids:?}");
+    }
 }

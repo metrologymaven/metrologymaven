@@ -73,7 +73,7 @@ Reuses `fixtures/unc/select/ring.fidproj` (CC-BY-4.0).
 - **What a mapped measured value does** is [D-089](../../../../../decisions/D-089-mapped-value-replaces-the-mean.md) (accepted 2026-12-22, provisional).
 - **Built (2026-12-22)** in `fid_unc::propagate`, over `fid_unc::inputs`. The result shows each input with its estimate, what the model declares, and the digest of the result the value comes from (D-089 rule 8), the marks of D-089, and the verdict of `UNC.PROP.NLIN`: `reportable` is false if linear propagation is not good enough here, and `held_back_by` lists all that keeps a release from resting on the number. Tested through the bus on a project with results from a file (`crates/fid-compose/tests/propagation.rs`), with the kernel of the program and a manifest that the test writes.
 - **Not flagged as built**, because these are open:
-  - The shipped program refuses with `kernel_manifest_unset`. There is no released manifest yet (D-108).
+  - No version of the program has been released. The shipped one calculates in the state `kernel_unreleased`, which holds back every release and decision (D-108).
   - `fixtures/unc/select/ring.fidproj` (AC-1) does not exist, and no result that this program evaluates is stored in a project yet. The tests use a results file instead.
   - AC-4 replays a Command Program, and `fid-program` has no handler in the program yet. The tests show that the same call gives the same bytes in another session.
   - AC-H1 needs operators for products and ratios in the kernel, and for H.1 a coverage factor from effective degrees of freedom. Neither the operators nor a place for the degrees of freedom of an input in `uncertainty-model/v1` exist. The hypothesis is untested, neither supported nor refuted.

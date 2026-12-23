@@ -363,7 +363,7 @@ fn every_suggested_command_exists() {
 /// active stage, and never the other one silently.
 #[test]
 fn one_result_id_in_two_stages_means_that_of_the_active_one() {
-    let csv = "characteristic_id;before;after;unit;lsl;usl;status\nC01;10,004;10,020;mm;9,99;10,01;OK\n";
+    let csv = "characteristic_id;before;after;third;unit;lsl;usl;status\nC01;10,004;10,020;10,006;mm;9,99;10,01;OK\n";
     let p = Project::empty("decide-stages");
     std::fs::write(p.0.join("in/results.csv"), csv).unwrap();
     let map = |column: &str, id: &str| {
@@ -397,6 +397,63 @@ fn one_result_id_in_two_stages_means_that_of_the_active_one() {
     let changed = p.done(true, "decide.change_rule@1", &change(&["C01"], Some("r")));
     let CValue::Obj(o) = &changed else { panic!() };
     assert_eq!(o["marked_results"], CValue::Arr(vec![s(&id)]));
+    let marks = || {
+        let d = p.done(false, "decide.evaluate_rule@1", &[("result", s("C01"))]);
+        let CValue::Obj(o) = &d else { panic!() };
+        let CValue::Arr(changes) = &o["rule_changes"] else { panic!() };
+        changes.len()
+    };
+    assert_eq!(marks(), 1);
+    // The same file once more with a third column has the ID again and a value that was not there at the change.
+    activate("C");
+    map("third", "example.third");
+    p.import();
+    assert_eq!(marks(), 0);
+}
+
+/// Importing the file again does not make a new measurement of it: the mark of the changed rule stays, whoever is
+/// named as the source, and also if the limits are left out.
+#[test]
+fn a_file_imported_again_keeps_the_mark_of_a_changed_rule() {
+    let p = Project::empty("decide-again");
+    let map = MAP.replace(r#""decimal_mark":",""#, r#""decimal_mark":".""#);
+    std::fs::write(p.0.join("in/map.json"), &map).unwrap();
+    let csv = "characteristic_id;actual;unit;lsl;usl;status\nC02;10.008;mm;9.99;10.01;OK\n";
+    std::fs::write(p.0.join("in/results.csv"), csv).unwrap();
+    let make = |command: &str, params: &[(&str, CValue)], name: &str| text(&p.done(true, command, params), name);
+    let part = make("project.create_part@1", &[("label", s("P"))], "part");
+    let revision = make("project.create_revision@1", &[("part", s(&part)), ("label", s("A"))], "revision");
+    let plan = make("project.create_plan@1", &[("revision", s(&revision))], "plan");
+    let run = make("project.create_run@1", &[("plan", s(&plan)), ("revision", s(&revision))], "run");
+    let activate = |label: &str| {
+        let stage = make("project.add_stage@1", &[("run", s(&run)), ("label", s(label))], "stage");
+        p.done(true, "project.set_active_stage@1", &[("stage", s(&stage))]);
+    };
+    let decided = || {
+        let d = p.done(false, "decide.evaluate_rule@1", &[("result", s("C02"))]);
+        let CValue::Obj(o) = &d else { panic!() };
+        let CValue::Arr(changes) = &o["rule_changes"] else { panic!() };
+        (text(&d, "result"), text(&d, "outcome"), changes.len())
+    };
+    activate("A");
+    p.import();
+    p.done(true, "unc.declare_uncertainty@1", &declare("C02", "0.004", "mm"));
+    for (rule, outcome, marks) in [(GUARD, "NONCONFORMS", 1), (SIMPLE, "CONFORMS", 2)] {
+        let change = [("chars", CValue::Arr(vec![s("C02")])), ("rule", s(rule)), ("reason", s("r"))];
+        p.done(true, "decide.change_rule@1", &change);
+        assert_eq!((decided().1.as_str(), decided().2), (outcome, marks));
+    }
+    let (id, ..) = decided();
+    activate("B");
+    p.import();
+    assert_eq!(decided(), (id.clone(), "CONFORMS".into(), 2));
+    // Without the upper limit there is another decision, but no other measurement.
+    let open = map.replace(r#",{"field":"upper_limit","header":"usl","required":false}"#, "");
+    assert_ne!(open, map);
+    activate("C");
+    std::fs::write(p.0.join("in/map.json"), open.replace("example.results", "example.open")).unwrap();
+    p.import();
+    assert_eq!((decided().0, decided().2), (id, 2));
 }
 
 /// Two parts whose plans both have a characteristic C01. What is declared or chosen for one says

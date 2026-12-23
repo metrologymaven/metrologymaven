@@ -2,7 +2,7 @@
 //! process, in a mount namespace whose `/etc` is a temporary folder with the approved folders.
 #![allow(dead_code)]
 
-use crate::common::temp_dir;
+use crate::common::{temp_dir, text_at};
 use fid_canon::CValue;
 use fid_surface::{Envelope, ErrorCode};
 use std::path::{Path, PathBuf};
@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 /// A computer of its own: `etc`, a home and the folder to be approved.
 pub struct Computer {
     pub base: PathBuf,
-    unshare: &'static [&'static str],
+    pub unshare: &'static [&'static str],
 }
 
 /// Changes the permissions of a file or folder.
@@ -54,6 +54,10 @@ impl Computer {
             .collect();
         let text = format!(r#"{{"format":"fid-settings/1","values":{{"bus.fs_roots":[{}]}}}}"#, roots.join(","));
         self.administer("settings.json", &text);
+    }
+
+    pub fn settings(&self) -> PathBuf {
+        self.base.join("etc/fiducial/settings.json")
     }
 
     /// Writes a file of the administrator.
@@ -256,6 +260,16 @@ impl Computer {
     /// How many entries its journal has; the journal is verified for it.
     pub fn entries(&self) -> usize {
         let checked = self.run(&["journal", "verify-chain"]);
-        crate::common::text_at(&checked, &["checked", "entries"]).unwrap().parse().unwrap()
+        text_at(&checked, &["checked", "entries"]).unwrap().parse().unwrap()
     }
+}
+
+pub fn items<'a>(v: &'a CValue, key: &str) -> &'a [CValue] {
+    let CValue::Obj(o) = v else { panic!("{v:?}") };
+    let Some(CValue::Arr(items)) = o.get(key) else { panic!("{key}: {v:?}") };
+    items
+}
+
+pub fn text(v: &CValue, key: &str) -> String {
+    text_at(v, &[key]).unwrap_or_else(|| panic!("{key}: {v:?}"))
 }

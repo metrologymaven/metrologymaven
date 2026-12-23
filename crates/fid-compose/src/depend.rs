@@ -54,20 +54,19 @@ pub(crate) fn made_from(kind: &str, body: &CValue) -> Option<(Uuid, Vec<Uuid>)> 
     Some((id(member(body, "id"))?, one.chain(many).filter_map(|i| id(member(i, "element"))).collect()))
 }
 
-/// The parameters of the scan commands that name an element they read.
-const SCAN_INPUTS: [&str; 11] = [
-    "actual",
-    "actual_selection",
-    "boundary_edge",
-    "cloud",
-    "element",
-    "field",
-    "mesh",
-    "nominal",
-    "nominal_selection",
-    "reference",
-    "selection",
-];
+/// The parameters of the scan commands that say where something is, and are no input.
+const PLACES: [&str; 3] = ["alignment", "frame", "frames"];
+
+/// Every ID in the parameters of a scan command. A new command has new names for its inputs, so none is
+/// looked for by its name.
+fn named_in(params: &CValue, out: &mut BTreeSet<Uuid>) {
+    match params {
+        CValue::Str(s) => out.extend(Uuid::parse(s)),
+        CValue::Arr(all) => all.iter().for_each(|v| named_in(v, out)),
+        CValue::Obj(o) => o.iter().filter(|(k, _)| !PLACES.contains(&k.as_str())).for_each(|(_, v)| named_in(v, out)),
+        _ => {}
+    }
+}
 
 /// Adds what the scan commands made.
 fn scanned(index: &mut EdgeIndex, view: &dyn StateView) -> Result<(), BusError> {
@@ -83,10 +82,8 @@ fn scanned(index: &mut EdgeIndex, view: &dyn StateView) -> Result<(), BusError> 
         index.remove_all(&crate::scan::deleted_with(body).into_iter().collect()).map_err(broken)?;
         let Some(CValue::Arr(outputs)) = member(body, "project_outputs") else { continue };
         let Some(params) = member(body, "params") else { continue };
-        let mut inputs: BTreeSet<Uuid> = SCAN_INPUTS.iter().filter_map(|key| id(member(params, key))).collect();
-        if let Some(CValue::Arr(scans)) = member(params, "scans") {
-            inputs.extend(scans.iter().filter_map(|s| id(Some(s))));
-        }
+        let mut inputs = BTreeSet::new();
+        named_in(params, &mut inputs);
         for output in outputs.iter().filter_map(|o| id(member(o, "element"))) {
             inputs.remove(&output);
         }

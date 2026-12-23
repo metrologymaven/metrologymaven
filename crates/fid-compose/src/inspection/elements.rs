@@ -120,7 +120,14 @@ fn scanned(element: &Element, derived: impl FnOnce() -> Result<Mesh, BusError>) 
         Element::Mesh(m) => Loaded::Mesh((**m).clone()),
         Element::DerivedMesh(_) => Loaded::Mesh(derived()?),
         Element::Cad { body, frame } => Loaded::Cad(body.clone(), *frame),
-        Element::Alignment { .. } | Element::Field { .. } => return Ok(None),
+        Element::Alignment { .. }
+        | Element::Field { .. }
+        | Element::Section(_)
+        | Element::SectionComparison { .. }
+        | Element::Slice(_)
+        | Element::Thickness { .. }
+        | Element::Record(_)
+        | Element::Region(_) => return Ok(None),
     }))
 }
 

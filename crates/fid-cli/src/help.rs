@@ -270,14 +270,25 @@ fn words<'a>(v: &'a CValue, out: &mut Vec<&'a str>) {
     }
 }
 
+/// `{"unit": "mm", "value": "2"}` as a person types it: `2mm`.
+fn quantity(v: &CValue) -> Option<String> {
+    let q = object(v).filter(|o| o.len() == 2)?;
+    Some(format!("{}{}", string(q.get("value")?)?, string(q.get("unit")?)?))
+}
+
 /// The values as flags. `None` when one has no flag or cannot be typed in every shell.
 fn typed(values: &Obj) -> Option<String> {
     let mut line = String::new();
     for (name, value) in values {
         let list = match value {
             // One flag for each ID or name.
-            CValue::Arr(items) if !items.is_empty() && items.iter().all(|i| string(i).is_some()) => items.as_slice(),
-            CValue::Arr(_) | CValue::Obj(_) | CValue::Null => return None,
+            CValue::Arr(items)
+                if !items.is_empty() && items.iter().all(|i| string(i).is_some() || quantity(i).is_some()) =>
+            {
+                items.as_slice()
+            }
+            CValue::Arr(_) | CValue::Null => return None,
+            CValue::Obj(_) if quantity(value).is_none() => return None,
             other => std::slice::from_ref(other),
         };
         for value in list {
@@ -286,7 +297,7 @@ fn typed(values: &Obj) -> Option<String> {
             }
             let word = match value {
                 CValue::Str(s) => s.clone(),
-                other => json(other)?,
+                other => quantity(other).map_or_else(|| json(other), Some)?,
             };
             line.push_str(&format!(" {} {}", flag_of(name), quoted(&word)?));
         }
@@ -496,6 +507,8 @@ Example:
         assert!(got.ends_with(want), "{got}");
         assert!(schema(r#"{"a":"5 $"}"#).contains("--params root:in/params.json"));
         assert!(schema(r#"{"a":"Top","p":["x","y"]}"#).ends_with("\nExample:\n    fid x y --a Top --p x --p y\n"));
+        let lengths = r#"{"a":{"unit":"mm","value":"2"},"p":[{"unit":"mm","value":"-0.5"}]}"#;
+        assert!(schema(lengths).ends_with("\nExample:\n    fid x y --a 2mm --p -0.5mm\n"));
     }
 
     #[test]

@@ -66,6 +66,11 @@ impl RunningKernel for AlgorithmTable {
 pub trait ReleaseManifestSource {
     /// The bytes of the release manifest file.
     fn release_manifest(&self) -> Result<Vec<u8>, String>;
+
+    /// Whether this is no release but what the build of the program says of its own kernel (D-108).
+    fn unreleased(&self) -> bool {
+        false
+    }
 }
 
 /// The manifest core digest the running kernel reports (step 1 of the module docs).
@@ -95,9 +100,16 @@ pub fn running_core_digest(kernel: &dyn RunningKernel) -> Result<Digest, StoreEr
 pub struct ReleaseManifest {
     manifest: KernelManifest,
     digest: Digest,
+    unreleased: bool,
 }
 
 impl ReleaseManifest {
+    /// Whether the program has not been released: the manifest is what its build says of its own kernel (D-108).
+    /// Everything that comes from it has to say so.
+    pub fn is_unreleased(&self) -> bool {
+        self.unreleased
+    }
+
     /// The manifest.
     pub fn manifest(&self) -> &KernelManifest {
         &self.manifest
@@ -129,5 +141,5 @@ pub fn bind_release_manifest(
         return Err(StoreError::KernelManifestMismatch { running: Box::new(running), manifest: Box::new(core) });
     }
     let digest = manifest.manifest_digest();
-    Ok(ReleaseManifest { manifest, digest })
+    Ok(ReleaseManifest { manifest, digest, unreleased: source.unreleased() })
 }

@@ -176,6 +176,10 @@ pub struct CreateModelResult {
     pub author_kind: AuthorKind,
     #[fid(description = "What the command did.")]
     pub outcome: CreateOutcome,
+    #[fid(
+        description = "True, and otherwise missing, when the version that ran this command and checked the model has not been released. A released version checks it again before it uses it."
+    )]
+    pub kernel_unreleased: Option<bool>,
 }
 
 impl CreateModelResult {
@@ -186,6 +190,7 @@ impl CreateModelResult {
         o.insert("digest".to_owned(), text(&self.digest));
         o.insert("model".to_owned(), text(&self.model));
         o.insert("outcome".to_owned(), text(self.outcome.as_str()));
+        put_unreleased(&mut o, self.kernel_unreleased);
         CValue::Obj(o)
     }
 }
@@ -203,6 +208,10 @@ pub struct ValidateModelResult {
     pub findings: Vec<String>,
     #[fid(description = "Digest of the release kernel manifest validated against.", pattern = Digest::PATTERN)]
     pub kernel_manifest_digest: String,
+    #[fid(
+        description = "True, and otherwise missing, when the model was validated by a version that has not been released. A released version checks it again before it uses it."
+    )]
+    pub kernel_unreleased: Option<bool>,
 }
 
 impl ValidateModelResult {
@@ -212,6 +221,7 @@ impl ValidateModelResult {
         o.insert("digest".to_owned(), text(&self.digest));
         o.insert("findings".to_owned(), CValue::Arr(self.findings.iter().map(|f| text(f)).collect()));
         o.insert("kernel_manifest_digest".to_owned(), text(&self.kernel_manifest_digest));
+        put_unreleased(&mut o, self.kernel_unreleased);
         o.insert("model".to_owned(), text(&self.model));
         o.insert("valid".to_owned(), CValue::Bool(self.valid));
         CValue::Obj(o)
@@ -229,6 +239,10 @@ pub struct ShowModelResult {
     pub author_kind: AuthorKind,
     #[fid(description = "Digest of the kernel manifest it was validated against at creation.", pattern = Digest::PATTERN)]
     pub kernel_manifest_digest: String,
+    #[fid(
+        description = "True, and otherwise missing, when the model was validated by a version that has not been released. A released version checks it again before it uses it."
+    )]
+    pub kernel_unreleased: Option<bool>,
     #[fid(description = "The stored canonical model document (RFC 8785 JSON text).")]
     pub canonical: String,
 }
@@ -241,9 +255,15 @@ impl ShowModelResult {
         o.insert("canonical".to_owned(), text(&self.canonical));
         o.insert("digest".to_owned(), text(&self.digest));
         o.insert("kernel_manifest_digest".to_owned(), text(&self.kernel_manifest_digest));
+        put_unreleased(&mut o, self.kernel_unreleased);
         o.insert("model".to_owned(), text(&self.model));
         CValue::Obj(o)
     }
+}
+
+/// A result of a released version is written as it was before there were others.
+fn put_unreleased(o: &mut BTreeMap<String, CValue>, unreleased: Option<bool>) {
+    o.extend(unreleased.map(|u| ("kernel_unreleased".to_owned(), CValue::Bool(u))));
 }
 
 fn text(s: &str) -> CValue {
@@ -336,6 +356,7 @@ pub(crate) fn stored_from(e: &CreateModelEvent, entry: u64) -> StoredModel {
         created_entry: entry,
         blob: e.blob,
         kernel_manifest_digest: e.kernel_manifest_digest,
+        kernel_unreleased: e.kernel_unreleased,
     }
 }
 
@@ -360,11 +381,12 @@ fn create(
     let release = bind_release_manifest(ctx.release_manifest, ctx.kernel)?;
     let bytes = read_input(ctx.files, file, inline)?;
     let model = parse_model(&bytes)?;
-    let result = |author_kind: AuthorKind, outcome: CreateOutcome| CreateModelResult {
+    let result = |author_kind: AuthorKind, outcome: CreateOutcome, unreleased: bool| CreateModelResult {
         model: model.id(),
         digest: model.digest().as_str().to_owned(),
         author_kind,
         outcome,
+        kernel_unreleased: unreleased.then_some(true),
     };
     match check_create(ctx.store, &model, &release)? {
         Plan::AlreadyStored(kind) => {
@@ -374,12 +396,12 @@ fn create(
                 .get(model.name(), model.semver())
                 .ok_or(StoreError::Internal { reason: "a stored version vanished from the index" })?;
             read_back(stored, ctx.blobs)?;
-            return Ok(result(kind, CreateOutcome::AlreadyStored));
+            return Ok(result(kind, CreateOutcome::AlreadyStored, release.is_unreleased()));
         }
         Plan::New => {}
     }
     if dry_run {
-        return Ok(result(author, CreateOutcome::DryRun));
+        return Ok(result(author, CreateOutcome::DryRun, release.is_unreleased()));
     }
     let blob = put_verified(ctx.blobs, &model)?;
     let event = CreateModelEvent {
@@ -391,12 +413,13 @@ fn create(
         by: ctx.principal.id().as_str().to_owned(),
         branch: ctx.branch.to_owned(),
         kernel_manifest_digest: release.manifest_digest(),
+        kernel_unreleased: release.is_unreleased(),
     };
     // The journal writes these bytes; refuse before committing if they cannot be written.
     event.to_canonical_bytes().map_err(|_| StoreError::Internal { reason: "the event has no canonical form" })?;
     let entry = ctx.journal.commit(&event).map_err(|d| StoreError::Journal { detail: echo(&d) })?;
     ctx.store.insert(stored_from(&event, entry))?;
-    Ok(result(author, CreateOutcome::Stored))
+    Ok(result(author, CreateOutcome::Stored, release.is_unreleased()))
 }
 
 fn validate_doc(
@@ -421,6 +444,7 @@ fn validate_doc(
         valid: findings.is_empty(),
         findings,
         kernel_manifest_digest: release.manifest_digest().as_str().to_owned(),
+        kernel_unreleased: release.is_unreleased().then_some(true),
     })
 }
 
@@ -438,6 +462,7 @@ fn show(ctx: &mut UncCtx<'_>, reference: &str) -> Result<ShowModelResult, StoreE
         digest: model.digest().as_str().to_owned(),
         author_kind: stored.author_kind,
         kernel_manifest_digest: stored.kernel_manifest_digest.as_str().to_owned(),
+        kernel_unreleased: stored.kernel_unreleased.then_some(true),
         canonical,
     })
 }

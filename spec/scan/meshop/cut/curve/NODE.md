@@ -9,6 +9,7 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
+built_in: [fid-scan-mesh, fid-scan-cmd]
 satisfies: [REQ-SCAN.MESHOP.CUT-001, REQ-SCAN.MESHOP.CUT-003, REQ-SCAN.MESHOP.CUT-007]
 covers: [GOM.MSH.08, PW.PCL.04]
 depends_on: [SCAN.MESHOP.CUT.PLANE, SCAN.MESHOP.PROV, GEO.SEL.MODEL, GEO.INDEX.BVH, KRN.NUM]
@@ -71,6 +72,12 @@ Cuts a mesh along a closed curve projected onto it along a stated direction (kee
 ## Open questions
 
 - Shares the `KRN.NUM` predicates gap noted in `SCAN.MESHOP.CUT.PLANE`.
+- As built: the splitter works on edges in the plane across the direction instead of calling the plane cut per segment: the corners of the curve are inserted first, then each segment splits the edges it crosses, for all their triangles alike. Triangles seen edge-on are cut too.
+- As built: `side` also takes `both`, which the Scope names; it gives the inside, then the outside.
+- As built: `layers` is the largest number of places where the line through a corner of the curve meets the mesh.
+- As built: `mesh.cut_selection@1` reports the loops that have an edge which was not on the boundary of the input.
+- As built: the operation record names the polyline by its digest, because records hold few parameters; the journal has the points. Candidates come from strips of the projected mesh, not from a BVH, whose boxes do not follow a slanted direction.
+- As built: `grid_plate` and `sphere_ico5` are generated in the test. Run time on large meshes was not measured.
 
 ## Children
 

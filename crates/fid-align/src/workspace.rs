@@ -86,9 +86,39 @@ pub(crate) fn length(v: &V, u: &str) -> R<AuthoredQuantity> {
     let s = match v {
         V::Num(x) if x.is_finite() => x.to_string(),
         V::Str(x) => x.clone(),
+        // It states its own unit, and `u` is for numbers that do not.
+        V::Obj(o) if o.len() == 2 => match (field(o, "value")?, field(o, "unit")?) {
+            (V::Obj(_), _) => return Err(invalid()),
+            (value, own) => return length(value, string(own)?),
+        },
         _ => return Err(invalid()),
     };
     AuthoredQuantity::parse(&s, unit).map_err(|_| invalid())
+}
+/// The commands that take a `unit` for their plain numbers. A host gives them the parameters as entered, because in
+/// the normalised ones a length that stated its unit is a plain number in metres.
+pub const WITH_UNIT: [&str; 3] = ["align.create_frame@1", crate::rps_run::ITERATIVE, crate::rps_run::VECTOR];
+/// The `unit` of a call that has the lengths `values`: metres when it names none. One that no number is left for, and
+/// that differs from what the values state, is refused: one of the two is a mistake.
+pub(crate) fn unit_for<'a>(p: &'a Fields, values: impl IntoIterator<Item = &'a V>) -> R<&'a str> {
+    let Some(unit) = p.get("unit").map(string).transpose()? else { return Ok("m") };
+    let stated = |v: &V| match v {
+        V::Obj(o) => o.get("unit") != Some(&text(unit)),
+        _ => false,
+    };
+    let (mut differs, mut plain) = (false, false);
+    for v in values {
+        differs |= stated(v);
+        plain |= !matches!(v, V::Obj(_));
+    }
+    if differs && !plain {
+        let why = format!(
+            "every length has its own unit, and it is not the {unit} that `unit` names; leave `unit` out, or give \
+             the lengths as plain numbers in {unit}"
+        );
+        return Err(EditError::with("unit_conflict", text(&why)));
+    }
+    Ok(unit)
 }
 pub(crate) fn lengths(v: &V, u: &str, conversions: &mut Vec<V>) -> R<[f64; 3]> {
     let mut t = [0.; 3];
@@ -104,8 +134,17 @@ pub(crate) fn lengths(v: &V, u: &str, conversions: &mut Vec<V>) -> R<[f64; 3]> {
     Ok(t)
 }
 pub(crate) fn vector(v: &V) -> R<[f64; 3]> {
-    let [V::Num(x), V::Num(y), V::Num(z)] = arr(v)? else { return Err(invalid()) };
-    Ok([*x, *y, *z])
+    let number = |v: &V| match v {
+        V::Num(x) => Ok(*x),
+        // As a caller may write a number without a dimension.
+        V::Obj(o) if o.len() == 2 && o.get("unit") == Some(&text("1")) => {
+            let x = string(field(o, "value")?)?.parse::<f64>().map_err(|_| invalid())?;
+            x.is_finite().then_some(x).ok_or_else(invalid)
+        }
+        _ => Err(invalid()),
+    };
+    let [x, y, z] = arr(v)? else { return Err(invalid()) };
+    Ok([number(x)?, number(y)?, number(z)?])
 }
 #[derive(Clone, Debug)]
 pub struct NamedFrame {
@@ -417,7 +456,7 @@ impl Workspace {
                 }
                 let t = match p.get("translate") {
                     None => [0.; 3],
-                    Some(v) => lengths(v, p.get("unit").map(string).transpose()?.unwrap_or("m"), &mut conversions)?,
+                    Some(v) => lengths(v, unit_for(p, arr(v)?)?, &mut conversions)?,
                 };
                 let rotation = match p.get("rotation") {
                     None => Transform::IDENTITY.rotation(),

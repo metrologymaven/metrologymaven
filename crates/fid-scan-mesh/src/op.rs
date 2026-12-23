@@ -127,7 +127,8 @@
 //! [`MeshView::verified`] so the digest they were given is checked against the content.
 //!
 //! The record's canonical JSON (kernel canonical JSON: keys in byte order, numbers as
-//! strings) has the keys `determinism`, `inputs`, `kind` (`scan.mesh_op_record@1`), `op`,
+//! strings) has the keys `change` (its [`ShapeChange`]), `determinism`, `inputs`, `kind`
+//! (`scan.mesh_op_record@1`), `op`,
 //! `output`, `params`, `quality_after`, `quality_before` (one report per input),
 //! `quality_threshold` (the degenerate-area threshold in m², ECMAScript number form, as a
 //! string), `seed` (decimal string or `null`), `synthesized` and `triangles`; its SHA-256 is
@@ -149,10 +150,14 @@ use fid_types::{CommandId, Determinism, Digest};
 use crate::number::es_number;
 use crate::quality::{mesh_quality, MeshQualityReport, QualityError, DEFAULT_DEGENERATE_AREA};
 
+mod change;
 mod params;
+mod shift;
 mod synth;
 
+pub use change::ShapeChange;
 pub use params::{OpParams, ParamsWriter, MAX_KEY_BYTES, MAX_PARAMS_BYTES, MAX_PARAM_ENTRIES};
+pub use shift::{Shift, MAX_SHIFTS};
 pub use synth::Synthesized;
 
 /// The most input meshes one operation may take.
@@ -290,6 +295,15 @@ fn view_digest(mesh: &Mesh, flags: Option<&Synthesized>) -> Result<Digest, MeshO
     }
 }
 
+/// Whether the caller wants the operation to stop.
+#[derive(Clone, Copy, Default)]
+struct Asked<'a>(Option<&'a (dyn Fn() -> bool + Sync + 'a)>);
+impl fmt::Debug for Asked<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Asked({})", self.0.is_some())
+    }
+}
+
 /// A read-only input of an operation: a mesh, its optional `synthesized` attribute and its
 /// version digest (computed from the content, never taken on trust).
 #[derive(Debug, Clone, Copy)]
@@ -297,26 +311,39 @@ pub struct MeshView<'a> {
     mesh: &'a Mesh,
     flags: Option<&'a Synthesized>,
     digest: Digest,
+    asked: Asked<'a>,
+    shifts: &'a [Shift],
 }
 
 impl<'a> MeshView<'a> {
     /// A mesh without the attribute: every triangle counts as measured (REQ-004). Its
     /// digest is the GEO.TYPES element digest.
     pub fn unflagged(mesh: &'a Mesh) -> MeshView<'a> {
-        MeshView { mesh, flags: None, digest: digest_mesh(mesh).to_digest() }
+        MeshView { mesh, flags: None, digest: digest_mesh(mesh).to_digest(), asked: Asked::default(), shifts: &[] }
     }
 
     /// A mesh with its attribute; `flags` must have one value per triangle. Crate-private:
     /// callers get flagged views only from outputs ([`MeshView::of_output`]).
     pub(crate) fn flagged(mesh: &'a Mesh, flags: &'a Synthesized) -> Result<MeshView<'a>, MeshOpError> {
         let digest = derived_digest(mesh, flags)?;
-        Ok(MeshView { mesh, flags: Some(flags), digest })
+        Ok(MeshView { mesh, flags: Some(flags), digest, asked: Asked::default(), shifts: &[] })
     }
 
     /// The output of an earlier operation, flags included (its digest is recomputed and
     /// equals [`MeshOpOutput::output_digest`]).
     pub fn of_output(out: &'a MeshOpOutput) -> Result<MeshView<'a>, MeshOpError> {
-        MeshView::flagged(&out.mesh, &out.flags)
+        Ok(MeshView { shifts: &out.shifts, ..MeshView::flagged(&out.mesh, &out.flags)? })
+    }
+
+    /// The same mesh with what is known of its displacement by the step that made it, for a mesh that no
+    /// operation of this crate made. Every shift must have one value per triangle.
+    pub fn displaced_by(self, shifts: &'a [Shift]) -> MeshView<'a> {
+        MeshView { shifts, ..self }
+    }
+
+    /// The displacement of the surface by every step so far (REQ-007).
+    pub fn shifts(&self) -> &'a [Shift] {
+        self.shifts
     }
 
     /// This view, verified, if its content digest is `expected`, else
@@ -328,6 +355,25 @@ impl<'a> MeshView<'a> {
             Ok(VerifiedMeshView(self))
         } else {
             Err(MeshOpError::DigestMismatch)
+        }
+    }
+
+    /// This view with a question that long operations on it ask now and then; once it answers true they
+    /// fail with `scan.mesh.cancelled` and make nothing.
+    pub fn asking(self, cancelled: &'a (dyn Fn() -> bool + Sync + 'a)) -> MeshView<'a> {
+        MeshView { asked: Asked(Some(cancelled)), ..self }
+    }
+
+    /// Whether the operation is to stop.
+    pub fn is_cancelled(&self) -> bool {
+        self.asked.0.is_some_and(|cancelled| cancelled())
+    }
+
+    /// Fails when the operation is to stop.
+    pub fn poll(&self) -> Result<(), MeshOpError> {
+        match self.asked.0 {
+            Some(cancelled) if cancelled() => Err(MeshOpError::Op { code: "scan.mesh.cancelled" }),
+            _ => Ok(()),
         }
     }
 
@@ -373,6 +419,11 @@ impl<'a> VerifiedMeshView<'a> {
     /// The mesh.
     pub fn mesh(&self) -> &'a Mesh {
         self.0.mesh
+    }
+
+    /// As [`MeshView::poll`].
+    pub fn poll(&self) -> Result<(), MeshOpError> {
+        self.0.poll()
     }
 
     /// The version digest (equal to the expected digest it was verified against).
@@ -468,6 +519,8 @@ pub struct MeshOpBuilder<'b, 'a> {
     vertex_attrs: AttributeSet,
     /// Per-triangle attributes of the output (none unless an in-crate operation sets them).
     triangle_attrs: TriangleAttrs,
+    tally: change::Tally,
+    carried: shift::Carried,
 }
 
 fn grow<T>(v: &mut Vec<T>) -> Result<(), MeshOpError> {
@@ -490,6 +543,8 @@ impl<'b, 'a> MeshOpBuilder<'b, 'a> {
             vmap,
             vertex_attrs: AttributeSet::default(),
             triangle_attrs: TriangleAttrs::default(),
+            tally: change::Tally::new(inputs)?,
+            carried: shift::Carried::new(inputs)?,
         })
     }
 
@@ -520,6 +575,7 @@ impl<'b, 'a> MeshOpBuilder<'b, 'a> {
         self.x.push(p[0]);
         self.y.push(p[1]);
         self.z.push(p[2]);
+        self.tally.vertex_added()?;
         Ok(self.vertex_count() - 1)
     }
 
@@ -544,7 +600,60 @@ impl<'b, 'a> MeshOpBuilder<'b, 'a> {
         if let Some(slot) = self.vmap.get_mut(input).and_then(|m| m.get_mut(vi)) {
             *slot = o;
         }
+        self.stands_for(input, v, o)?;
         Ok(o)
+    }
+
+    /// Declares that output vertex `output` is where vertex `v` of input `input` went. How far it moved
+    /// goes into the record; an output vertex that stands for none is an added point, and an input
+    /// vertex nothing stands for a removed one.
+    pub fn stands_for(&mut self, input: usize, v: u64, output: u64) -> Result<(), MeshOpError> {
+        let (from, to) = self.pair(input, v, output)?;
+        if from == to {
+            return Ok(());
+        }
+        let d: [f64; 3] = core::array::from_fn(|k| to[k] - from[k]);
+        let far = fid_num::f::sqrt((d[0] * d[0] + d[1] * d[1]) + d[2] * d[2]).map_err(|_| MeshOpError::NonFinite)?;
+        // A square too small to hold is still a move.
+        self.tally.moved_to(output, if far > 0. { far } else { f64::MIN_POSITIVE })
+    }
+
+    /// As [`stands_for`](Self::stands_for), for an operation that measures the distance between the
+    /// surfaces itself and declares it with [`displaced`](Self::displaced).
+    pub(crate) fn keeps(&mut self, input: usize, v: u64, output: u64) -> Result<(), MeshOpError> {
+        self.pair(input, v, output).map(|_| ())
+    }
+
+    /// The largest distance in metres between the input and the output surface.
+    pub(crate) fn displaced(&mut self, distance: f64) -> Result<(), MeshOpError> {
+        self.tally.moved(distance)
+    }
+
+    /// Declares that the surface near output triangle `t` was displaced by `amount` metres, counting for
+    /// places within `reach` of it.
+    pub(crate) fn raise(&mut self, t: u64, amount: f64, reach: f64) -> Result<(), MeshOpError> {
+        self.carried.raise(t, amount, reach)
+    }
+
+    /// Declares that output triangle `t` lies where input triangle `src` was, within `extra` metres,
+    /// although it does not come from it.
+    pub(crate) fn absorbs(&mut self, src: TriRef, t: u64, extra: f64) -> Result<(), MeshOpError> {
+        let view = *self.input(src.input)?;
+        self.carried.follow(view.shifts, src.input, src.triangle, t, extra)
+    }
+
+    /// Marks both vertices and returns their positions.
+    fn pair(&mut self, input: usize, v: u64, output: u64) -> Result<([f64; 3], [f64; 3]), MeshOpError> {
+        let wrong = MeshOpError::InvalidIndex { input: input as u64, index: v };
+        let at = usize::try_from(output).map_err(|_| wrong.clone())?;
+        let from = self.input(input)?.mesh.vertex(v);
+        let to = [&self.x, &self.y, &self.z].map(|c| c.get(at).copied());
+        match (from, to) {
+            (Some(from), [Some(x), Some(y), Some(z)]) if self.tally.stands_for(input, v, output) => {
+                Ok((from, [x, y, z]))
+            }
+            _ => Err(wrong),
+        }
     }
 
     /// Adds a new vertex (for example a split midpoint or a moved position). Coordinates
@@ -566,6 +675,9 @@ impl<'b, 'a> MeshOpBuilder<'b, 'a> {
             if v >= self.vertex_count() {
                 return Err(MeshOpError::InvalidIndex { input: u64::MAX, index: v });
             }
+        }
+        if self.triangle_count().is_multiple_of(4096) {
+            self.inputs.iter().try_for_each(VerifiedMeshView::poll)?;
         }
         if self.triangle_count() >= self.limits.max_triangles {
             return Err(MeshOpError::LimitExceeded);
@@ -590,7 +702,10 @@ impl<'b, 'a> MeshOpBuilder<'b, 'a> {
         for (o, &v) in out.iter_mut().zip(tri.iter()) {
             *o = self.copy_vertex(src.input, v)?;
         }
-        self.push_triangle(out, flag)
+        self.tally.used(src.input, src.triangle);
+        let t = self.push_triangle(out, flag)?;
+        self.absorbs(src, t, 0.)?;
+        Ok(t)
     }
 
     /// A triangle produced from input triangles (split, collapse, moved vertices): flagged
@@ -603,13 +718,20 @@ impl<'b, 'a> MeshOpBuilder<'b, 'a> {
         let mut flag = false;
         for &s in sources {
             flag |= self.source_flag(s)?;
+            self.tally.used(s.input, s.triangle);
         }
-        self.push_triangle(verts, flag)
+        let t = self.push_triangle(verts, flag)?;
+        for &s in sources {
+            self.absorbs(s, t, 0.)?;
+        }
+        Ok(t)
     }
 
     /// A triangle that bridges or fills area no input triangle covers: always synthesized.
     pub fn create_triangle(&mut self, verts: [u64; 3]) -> Result<u64, MeshOpError> {
-        self.push_triangle(verts, true)
+        let t = self.push_triangle(verts, true)?;
+        self.tally.created += 1;
+        Ok(t)
     }
 
     /// Sets the per-vertex channels of the output (normals, intensity, colour, ...).
@@ -726,7 +848,8 @@ impl<O: MeshOp> Registered<O> {
             check_input_intact(v.view(), d).map_err(|_| MeshOpError::InputMutated { input: i as u64 })?;
         }
 
-        let MeshOpBuilder { x, y, z, triangles, flags, vertex_attrs, triangle_attrs, .. } = b;
+        let MeshOpBuilder { x, y, z, triangles, flags, vertex_attrs, triangle_attrs, tally, carried, .. } = b;
+        let mut shifts = carried.finish(Digest::TOMBSTONE, &triangles, tally.moves())?;
         let opts = MeshOptions {
             triangle_attrs,
             work_budget_bytes: options.limits.work_budget_bytes,
@@ -747,12 +870,18 @@ impl<O: MeshOp> Registered<O> {
             quality_before,
             quality_after,
             quality_threshold,
+            change: tally.finish(),
+            shifts: Vec::new(),
             output,
             record_json: Vec::new(),
             record_digest: Digest::TOMBSTONE,
         };
         out.record_json = out.render_record()?;
         out.record_digest = Digest::from_bytes(sha256(&out.record_json));
+        if let Some(own) = shifts.last_mut().filter(|s| *s.key() == Digest::TOMBSTONE) {
+            own.name(out.record_digest);
+        }
+        out.shifts = shifts;
         Ok(out)
     }
 }
@@ -771,6 +900,8 @@ pub struct MeshOpOutput {
     quality_before: Vec<MeshQualityReport>,
     quality_after: MeshQualityReport,
     quality_threshold: String,
+    change: ShapeChange,
+    shifts: Vec<Shift>,
     output: Digest,
     record_json: Vec<u8>,
     record_digest: Digest,
@@ -830,6 +961,16 @@ impl MeshOpOutput {
         &self.quality_threshold
     }
 
+    /// What the operation did to the shape (REQ-006).
+    pub fn change(&self) -> &ShapeChange {
+        &self.change
+    }
+
+    /// The displacement of the surface by every step so far (REQ-007).
+    pub fn shifts(&self) -> &[Shift] {
+        &self.shifts
+    }
+
     /// The derived-mesh digest of the output (mesh and flags).
     pub fn output_digest(&self) -> Digest {
         self.output
@@ -852,7 +993,9 @@ impl MeshOpOutput {
             o.extend_from_slice(s);
             Ok(())
         };
-        put(&mut o, b"{\"determinism\":\"")?;
+        put(&mut o, b"{\"change\":")?;
+        put(&mut o, self.change.json()?.as_bytes())?;
+        put(&mut o, b",\"determinism\":\"")?;
         put(&mut o, self.determinism.as_str().as_bytes())?;
         put(&mut o, b"\",\"inputs\":[")?;
         for (i, d) in self.inputs.iter().enumerate() {

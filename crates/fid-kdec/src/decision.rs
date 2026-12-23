@@ -26,7 +26,7 @@
 //! `k`, interval ends and `p`) are subnormal, with `invalid_number{field}`; `fid-kunc`
 //! already refuses NaN and infinities.
 
-use fid_kunc::{EvidenceClass, Method, UncertaintyStatement};
+use fid_kunc::{EvidenceClass, Mark, Method, UncertaintyStatement};
 use fid_types::Digest;
 
 use crate::rule::{DecError, DecisionRule, NotDecidableReason, Outcome, PdfSource, RuleKind, RuleParams, RuleRef};
@@ -39,6 +39,7 @@ pub struct EvidenceBasis {
     claimed: bool,
     declared_input: bool,
     uncharacterized_input: bool,
+    unreleased: bool,
     statement: Digest,
 }
 
@@ -72,6 +73,7 @@ impl EvidenceBasis {
             claimed: stmt.is_claimed(),
             declared_input: stmt.rests_on_declared_input(),
             uncharacterized_input: stmt.rests_on_uncharacterized_input(),
+            unreleased: stmt.marks().contains(&Mark::KernelUnreleased),
             statement: stmt.digest(),
         })
     }
@@ -95,6 +97,10 @@ impl EvidenceBasis {
     /// The value rests on at least one uncharacterized input.
     pub fn rests_on_uncharacterized_input(&self) -> bool {
         self.uncharacterized_input
+    }
+    /// A program that has not been released calculated the value. Nothing can be decided with it (D-108).
+    pub fn is_unreleased(&self) -> bool {
+        self.unreleased
     }
     /// Digest of the statement.
     pub fn statement(&self) -> Digest {
@@ -144,6 +150,12 @@ impl Decision {
         if unbound && !exempt {
             return Err(DecError::InvalidRule { param: "r" });
         }
+        // Both ways: also a decision that is rebuilt from a record cannot state a verdict here.
+        let unreleased = basis.as_ref().is_some_and(EvidenceBasis::is_unreleased);
+        mismatch(
+            (unreleased && !exempt) == (outcome == Outcome::NotDecidable(NotDecidableReason::KernelUnreleased)),
+            "kernel_unreleased",
+        )?;
         match outcome {
             Outcome::NotDecidable(NotDecidableReason::UMissing) => mismatch(!has_u, "u_missing")?,
             Outcome::Conforms | Outcome::Nonconforms | Outcome::Indeterminate => mismatch(has_u, "basis")?,
@@ -152,6 +164,7 @@ impl Decision {
                     && rule.is_some_and(|r| r.pdf_source() != PdfSource::NotUsed),
                 "pdf_unavailable",
             )?,
+            Outcome::NotDecidable(NotDecidableReason::KernelUnreleased) => {}
             Outcome::NotDecidable(NotDecidableReason::RuleMissing | NotDecidableReason::LabelOnly) => {}
         }
         Ok(Decision { rule: rule.map(DecisionRule::rule_ref), outcome, basis })
