@@ -5,8 +5,11 @@ instruction: `fid-xtask page-run` runs it in a folder in which docs/cli/first-re
 nominal.3mf and scan.3mf in `incoming`. The two files are from make.py. Later versions may say more, but what they
 no longer read is a fault of the update.
 
-older-label.tar.xz is such a project (`scan`), made with a development version from before dd021ed30, which gave the
-labels more members. It is kept to try whether a later version still reads it.
+The archives in `older` are such projects, each made by an older version and named after the commit of that version.
+The walk of the update opens each of them with the newer version, since the two versions of a CI run are built from
+one commit and store everything alike. Add one, as small as these, when a version changes what is stored:
+
+- labels-b31e89d34: from before dd021ed30, which gave the labels more members.
 
 ```sh
 fid project create-project --target root:work/scan --label "Scan"

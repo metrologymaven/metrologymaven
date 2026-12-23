@@ -82,6 +82,13 @@ again() {
 }
 again block tmpl:char-table 60.14
 again scan tmpl:deviation-summary 0.2500
+# Projects that were kept from older versions, made in the same way.
+for kept in "$scan"/older/*.tar.gz; do
+    tar -xzf "$kept" -C "$folder/projects"
+    kept=${kept##*/}
+    again "${kept%.tar.gz}" tmpl:deviation-summary 0.2500
+    echo "reads the older project ${kept%.tar.gz}"
+done
 window 'export FID_PROJECT=root:work/block; fid project create-part --label "After the update" && fid journal verify-chain'
 after=$(window 'fid --version')
 [ "$before" != "$after" ] || fail "still $after after the update"

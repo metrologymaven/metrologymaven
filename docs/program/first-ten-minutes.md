@@ -25,8 +25,8 @@ c2fbdc2a5 to one of f450c4d70, a few hours apart: the older project is read, rep
 
 The scan came later, and has been tried on Linux only (Ubuntu 24.04, Fedora 43). It found that **f450c4d70 does not read
 a project with labels on a comparison that an older development version made**: no report and no scan command works in it. That is to be
-repaired. In CI both versions are built from the same commit, so a change like this one shows only when somebody runs
-the walk with a package of an older version.
+repaired. In CI both versions are built from the same commit, so the walk also opens the
+[projects kept from older versions](../../packaging/scan/older) with the newer one.
 
 ## Repaired
 

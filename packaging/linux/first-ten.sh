@@ -75,6 +75,13 @@ if [ "${1:-}" = person ]; then
         }
         again block tmpl:char-table 60.14
         again scan tmpl:deviation-summary 0.2500
+        # Projects that were kept from older versions, made in the same way.
+        for kept in /scan/older/*.tar.gz; do
+            tar -xzf "$kept" -C "$folder/projects"
+            kept=${kept##*/}
+            again "${kept%.tar.gz}" tmpl:deviation-summary 0.2500
+            echo "reads the older project ${kept%.tar.gz}"
+        done
         session 'FID_PROJECT=root:work/block fid project create-part --label "After the update"'
         session 'FID_PROJECT=root:work/block fid journal verify-chain --json' | grep -q '"ok":true'
         old=$(cat "$HOME/version") new=$(session 'fid --version')

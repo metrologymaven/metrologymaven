@@ -143,6 +143,15 @@ Ask | Set-Content -Encoding utf8 C:\mm-first-ten\after
 if (Compare-Object (Get-Content -Encoding utf8 C:\mm-first-ten\before) (Get-Content -Encoding utf8 C:\mm-first-ten\after)) { throw 'the project is another one after the update' }
 # What was done with the old program: read it, report it again, undo the last step and redo it.
 Again scan tmpl:deviation-summary '0.2500'
+# Projects that were kept from older versions, made in the same way.
+$kept = @(Get-ChildItem C:\mm-first-ten\scan\older -Filter *.tar.gz)
+if ($kept.Count -lt 1) { throw 'no older project' }
+foreach ($k in $kept) {
+    & "$env:SystemRoot\System32\tar.exe" -xzf $k.FullName -C "$folder\projects"; Must 'tar'
+    $name = $k.Name -replace '\.tar\.gz$', ''
+    Again $name tmpl:deviation-summary '0.2500'
+    "reads the older project $name"
+}
 Again block tmpl:char-table '60.14'
 fid project create-part --label 'After the update'; Must 'create-part'
 fid journal verify-chain; Must 'verify-chain'
