@@ -231,7 +231,7 @@ fn facts(
         .map_or_else(|| "not in the project any more".to_owned(), |(id, element)| name(tree, id, Some(element)));
     let made_from = applied.behind.iter().flat_map(|b| &b.from);
     let made_from: Vec<String> = made_from.map(|id| name(tree, id, elements.get(id))).collect();
-    let what = [
+    let mut what = vec![
         ("Scan", name(tree, actual, elements.get(actual))),
         ("Reference", reference),
         ("Points compared", stats.valid.to_string()),
@@ -245,7 +245,33 @@ fn facts(
         ("Method", from.algorithm_id.to_string()),
         ("Search distance", millimetres(Some(from.max_distance_m))?),
     ];
+    // Said only where it is so, right below the points that they are among.
+    let below = what.iter().position(|(what, _)| *what == "Points left out").unwrap_or(what.len());
+    what.splice(below..below, unsure(field)?);
     Ok(what.into_iter().map(|(what, is)| (what.to_owned(), is)).collect())
+}
+
+/// What a person must know of points without an answer, and of deviations that the reference itself makes uncertain.
+fn unsure(field: &DeviationField) -> Result<Vec<(&'static str, String)>, BusError> {
+    let mut out = Vec::new();
+    let lost = field.not_judged().len();
+    if lost > 0 {
+        let said = format!(
+            "{lost} of the points without a match. No nearest point of the reference was found for them, so no \
+             deviation is known there, and they are within no limits."
+        );
+        out.push(("Points not judged", said));
+    }
+    let loose = field.at_loose_edges();
+    if let Some(most) = loose.iter().map(|x| x.1).max_by(f64::total_cmp) {
+        let said = format!(
+            "{}, measured to edges of the reference that lie off their faces. They are uncertain by up to {}.",
+            loose.len(),
+            millimetres(Some(most))?
+        );
+        out.push(("Uncertain deviations", said));
+    }
+    Ok(out)
 }
 
 /// What the report of a run says of a scan.

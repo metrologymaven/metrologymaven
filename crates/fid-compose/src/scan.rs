@@ -314,7 +314,7 @@ fn named(params: &V) -> Vec<&V> {
 /// Names the members that the reports of the scan commands have. Before the first release it changes
 /// whenever a member is added or changed; from then on such a change needs a new major of the command or
 /// a stated default, so that a saved project still opens (`SCAN.CMP.CPT`).
-const REPORTS: &str = "2026-12-23.20";
+const REPORTS: &str = "2026-12-23.23";
 
 /// Whether a command run again gave what the project recorded. An event of an earlier development version
 /// can differ although nothing is damaged.
@@ -590,7 +590,10 @@ impl Projection<'_> {
         let report = member(result, "report");
         let of_far = |key: &str| report.and_then(|r| member(r, "not_judged")).and_then(|f| number(member(f, key)));
         let all = report.and_then(|r| number(member(r, "no_match"))).filter(|n| *n > 0.);
-        let (far, farthest_m) = (of_far("count").unwrap_or(0.), of_far("largest_distance").unwrap_or(0.));
+        let (far, farthest_m) = (
+            of_far("count").unwrap_or(0.),
+            of_far("largest_distance").or((of_far("distance_unknown").is_none()).then_some(0.)),
+        );
         for made in rows.iter().filter_map(|r| id(r, "element").ok()) {
             // Made again, the field may have none any more.
             self.unjudged.remove(&made);
@@ -598,7 +601,11 @@ impl Projection<'_> {
                 continue;
             };
             let radius_m = field.provenance().max_distance_m;
-            let unjudged = Unjudged { far: far as u64, farthest_m, radius_m, unmatched: (all - far).max(0.) as u64 };
+            // The report counts these together with those that are too far away.
+            let no_answer = field.not_judged().len() as u64;
+            let far = (far as u64).saturating_sub(no_answer);
+            let unmatched = (all as u64).saturating_sub(far).saturating_sub(no_answer);
+            let unjudged = Unjudged { far, farthest_m, radius_m, unmatched, no_answer };
             self.unjudged.insert(made, unjudged);
         }
     }
@@ -620,15 +627,15 @@ impl Projection<'_> {
         }
         let params = member(body, "params").ok_or_else(mismatch)?;
         let result = self.apply(command, params, false, member(body, "manifest"))?;
-        if !self.first_labels(body) {
+        if !self.as_recorded(body) {
             same_result(body, &result)?;
         }
         self.keep_unjudged(&result);
         Ok(())
     }
 
-    /// Whether the event made labels in the form of an earlier version; then they are what it recorded.
-    fn first_labels(&mut self, body: &V) -> bool {
+    /// Whether an earlier version recorded the event and what was made now is that, whatever it is called there.
+    fn as_recorded(&mut self, body: &V) -> bool {
         if string(body, "reports").ok() == Some(REPORTS) {
             return false;
         }
@@ -637,7 +644,7 @@ impl Projection<'_> {
         };
         let one = |row: &V| Some((id(row, "element").ok()?, Digest::parse(string(row, "digest").ok()?).ok()?));
         let rows: Vec<_> = rows.iter().map(one).collect();
-        rows.into_iter().all(|row| row.is_some_and(|(i, digest)| self.project.as_first_recorded(i, digest)))
+        rows.into_iter().all(|row| row.is_some_and(|(i, digest)| self.project.as_recorded(i, digest)))
     }
 
     /// Computes the recorded scan commands again, with `call` those that it depends on. One that does not give

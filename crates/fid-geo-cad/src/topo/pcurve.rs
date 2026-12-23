@@ -148,6 +148,27 @@ pub enum TrimCurve {
     Derived { uv: Vec<[f64; 2]>, t: Vec<f64>, max_dev_m: f64 },
 }
 
+impl TrimCurve {
+    /// The chart point at edge parameter `t`, a derived curve's between its vertices; `None`
+    /// outside of it.
+    pub(crate) fn at(&self, t: f64) -> Option<[f64; DIM]> {
+        let (uv, ts) = match self {
+            TrimCurve::Imported(p) => return pcurve_point(p, t).ok(),
+            TrimCurve::Derived { uv, t, .. } => (uv, t),
+        };
+        let up = ts.first()? <= ts.last()?;
+        // The first vertex at or beyond `t`.
+        let k = ts.partition_point(|&x| if up { x < t } else { x > t });
+        let (b, tb) = (uv.get(k)?, *ts.get(k)?);
+        if tb == t {
+            return Some(*b);
+        }
+        let (a, ta) = (uv.get(k.checked_sub(1)?)?, *ts.get(k.checked_sub(1)?)?);
+        let w = (t - ta) / (tb - ta);
+        Some(core::array::from_fn(|i| a[i] + (b[i] - a[i]) * w))
+    }
+}
+
 /// Why an inversion was not accepted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InversionFault {

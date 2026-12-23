@@ -67,6 +67,16 @@ fn projects_of_earlier_versions_are_read_and_worked_on() {
         pc.done(PROJECT, &["compare", "point-add-labels-extremes", "--extremes", &found]);
         let at = ["--at", "5mm", "--at", "5mm", "--at", "0mm"];
         pc.done(PROJECT, &[&["compare", "point-add-label", "--source", &field], &at[..]].concat());
+        pc.done(PROJECT, &["journal", "undo", "--steps", "4"]);
+        pc.done(PROJECT, &["journal", "redo", "--steps", "4"]);
+        // The two imported meshes, compared again with another search distance.
+        let V::Obj(rows) = &pc.done(PROJECT, &["project", "list-elements"]).1 else { panic!() };
+        let V::Arr(rows) = &rows["elements"] else { panic!() };
+        let meshes: Vec<String> =
+            rows.iter().filter(|r| text(r, "type") == "geo.mesh").map(|r| text(r, "id")).collect();
+        let on = ["--actual", &meshes[1], "--nominal", &meshes[0], "--alignment", "none", "--method", "normal"];
+        let how = ["--max-distance", "3mm", "--max-angle", "45deg"];
+        pc.done(PROJECT, &[&["compare", "surface-cad"], &on[..], &how].concat());
         let list = pc.done(PROJECT, &["project", "list-elements", "--check-scan-results", "true"]).1;
         let V::Obj(list) = &list else { panic!() };
         let V::Obj(scans) = &list["scan_results"] else { panic!() };
