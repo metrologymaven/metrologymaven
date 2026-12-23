@@ -138,7 +138,8 @@ fn off(p: P3, a: P3, b: P3) -> f64 {
 /// The error of an edge counts for the spline face and for the plane face beside it.
 #[test]
 fn a_wavy_side_keeps_the_chord() {
-    let sides = [4, 8, 12, 16].map(|n| Side::waves(n, 2e-3)).into_iter();
+    let raised = Side::new((0..100).map(|i| if i == 37 { 0.02 } else { 0.0 }).collect());
+    let sides = [4, 8, 12, 16].map(|n| Side::waves(n, 2e-3)).into_iter().chain([raised]);
     for (k, side) in sides.enumerate() {
         for t in [1e-5, 1e-4] {
             let m = mesh(&side.block(0.0), t);

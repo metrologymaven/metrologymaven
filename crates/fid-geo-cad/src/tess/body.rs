@@ -46,7 +46,7 @@ use std::collections::BTreeMap;
 use super::edge::{
     curve_point, tessellate_edges, tessellate_edges_finer, EdgeReport, EdgeTess, EdgeTessError, EdgeTessParams,
 };
-use super::face::{dot3, mesh_face, norm3, unit_normal, FaceFailReason, FaceMesh, FaceMeshParams, VertexRef};
+use super::face::{dot3, mesh_face, norm3, unit_normal, FaceFailReason, FaceMesh, FaceMeshParams, FaceNote, VertexRef};
 use super::refine::{refine_until, RefineParams, ToleranceCause, DEFAULT_MAX_TRIS_FACE};
 use crate::topo::model::{Body, CoedgeIx, FaceIx, Sense, TopologyId};
 use crate::topo::pcurve::{derive_pcurves, hypot, larger, Pcurves, Surf, DEFAULT_TOL_M};
@@ -247,6 +247,18 @@ impl Job<'_> {
             Err(e) => return Done { mesh: Err(e.reason), coarse: None, achieved: [0.0; 2] },
         };
         let (achieved, coarse) = self.refined(&mut mesh, &[]);
+        // What the seeds alone could not do has to be done now (GEO.CAD.TESS.FACE rule 9).
+        let left = mesh.notes().iter().find_map(|n| match n {
+            FaceNote::LeftToRefine { limit_m } => Some(*limit_m),
+            _ => None,
+        });
+        if let Some(limit_m) = left.filter(|l| achieved[0].is_nan() || achieved[0] > *l) {
+            let reason = FaceFailReason::FarFromSurface { deviation_m: achieved[0], limit_m };
+            return Done { mesh: Err(reason), coarse: None, achieved: [0.0; 2] };
+        }
+        if left.is_some() && (achieved[1].is_nan() || achieved[1] >= core::f64::consts::FRAC_PI_2) {
+            return Done { mesh: Err(FaceFailReason::OrientationMismatch), coarse: None, achieved: [0.0; 2] };
+        }
         self.triangles.fetch_add(mesh.tris().len(), Ordering::Relaxed);
         Done { mesh: Ok(mesh), coarse, achieved }
     }

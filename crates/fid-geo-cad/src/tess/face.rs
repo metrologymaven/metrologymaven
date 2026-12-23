@@ -97,7 +97,7 @@
 //!    face and reversed for a `Reversed` one. Then, for every triangle: its centroid
 //!    `((a + b) + c) / 3` in uv must be [`TrimClass::Inside`] at `trim_tol_m`, or lie no farther from a trim
 //!    curve than a boundary segment, which is straight in the chart, is from its edge: beside a curve
-//!    that bows into the face a narrow triangle can lie between the two
+//!    that bows into the face by more than `trim_tol_m` a narrow triangle can lie between the two
 //!    ([`FaceFailReason::CentroidNotInside`], REQ-003), and its 3-D normal
 //!    `(B - A) x (C - A)` must agree with the face's outward normal `+-(S_u x S_v)` at the
 //!    centroid by more than [`ORIENT_MARGIN`] times the product of their lengths
@@ -122,7 +122,11 @@
 //!    ([`FaceNote::SeedsCloser`]), as long as that helps. A NURBS surface is meshed again from
 //!    [`NEAR_CHORDS`]` * t` on, first with the curvature at [`SPAN_PROBES`]^2 points of every knot span in
 //!    rule 5. A face that stays farther away is [`FaceFailReason::FarFromSurface`]. So a triangle that
-//!    runs through the inside of a part never comes out. A face with so few points that two triangles have an edge
+//!    runs through the inside of a part never comes out. Where only a small part of a NURBS surface is bent, as beside a
+//!    pole with a large weight or at a steep fold, no even grid of seeds does, and a triangle over a fold can even look the
+//!    other way. For a mesh that is refined afterwards the best attempt is then given with
+//!    [`FaceNote::LeftToRefine`], and GEO.CAD.TESS.BODY holds the refined mesh to the same limit and to less than a
+//!    right angle between a triangle and the surface at its corners. A face with so few points that two triangles have an edge
 //!    between the same points twice is meshed again with closer seeds too.
 //!
 //! # Bounds
@@ -410,6 +414,9 @@ pub enum FaceNote {
     /// too far from the surface (rule 9). The same as `chordal_m` when a NURBS surface was only asked
     /// for its curvature at more places.
     SeedsCloser { chordal_m: f64 },
+    /// No seeds brought the mesh of a NURBS surface as near as `limit_m` (rule 9). Only with
+    /// [`FaceMeshParams::refined_to`], and then the refinement has to.
+    LeftToRefine { limit_m: f64 },
 }
 
 /// How many checks [`mesh_face`] made on its result.
@@ -1529,13 +1536,28 @@ fn close(
     params: &FaceMeshParams,
     turned: Option<&AnalyticSurface>,
 ) -> Result<FaceMesh, Fail> {
+    let mut best: Option<(FaceMesh, f64)> = None;
     let mut seeded = *params;
     let mut far = None;
     let mut last = f64::INFINITY;
     let (mut spans, mut coarse) = (false, false);
     let spline = body.face(face).is_some_and(|f| f.surface().as_nurbs().is_some());
+    let mut against = false;
     for _ in 0..=MAX_CLOSER {
-        match run(body, pcurves, edges, face, [params, &seeded], spans, turned) {
+        let attempt =
+            run(body, pcurves, edges, face, [params, &seeded], spans, turned).and_then(|(m, limit_m, bad)| {
+                against = bad;
+                // A triangle that looks the other way is off, too, whatever the distance says.
+                let deviation_m = if bad { larger(m.deviation_m, 2.0 * limit_m) } else { m.deviation_m };
+                if deviation_m <= limit_m {
+                    return Ok(m);
+                }
+                if deviation_m.is_finite() && best.as_ref().is_none_or(|(b, _)| deviation_m < b.deviation_m) {
+                    best = Some((m, limit_m));
+                }
+                Err(Fail::FarFromSurface { deviation_m, limit_m })
+            });
+        match attempt {
             Err(Fail::FarFromSurface { deviation_m, limit_m }) => {
                 far = Some(Fail::FarFromSurface { deviation_m, limit_m });
                 if deviation_m.is_infinite() || deviation_m > 0.75 * last {
@@ -1562,10 +1584,18 @@ fn close(
                 m.notes.push(FaceNote::SeedsCloser { chordal_m: seeded.chordal_m });
                 return Ok(m);
             }
+            Err(_) if best.is_some() => break,
             Err(e) if !coarse => return Err(far.unwrap_or(e)),
             Err(_) => break,
             ok => return ok,
         }
+    }
+    if let Some((mut m, limit_m)) = best.filter(|_| spline && params.refined_to_rad.is_some()) {
+        m.notes.push(FaceNote::LeftToRefine { limit_m });
+        return Ok(m);
+    }
+    if against {
+        return Err(Fail::OrientationMismatch);
     }
     Err(far.unwrap_or(if coarse { Fail::BoundaryNotConforming } else { Fail::Triangulation }))
 }
@@ -1774,7 +1804,7 @@ fn bow(body: &Body, edges: &EdgeTess, face: FaceIx, s: Surf<'_>, bpts: &[BPt], s
     most + edge.map(|e| e.achieved_m).filter(|e| e.is_finite()).fold(0.0, larger)
 }
 
-/// One attempt; `params` are the caller's and those the seeds are set for.
+/// One attempt, with how far it may be from the surface; `params` are the caller's and those the seeds are set for.
 fn run(
     body: &Body,
     pcurves: &Pcurves,
@@ -1783,7 +1813,7 @@ fn run(
     [asked, params]: [&FaceMeshParams; 2],
     spans: bool,
     turned: Option<&AnalyticSurface>,
-) -> Result<FaceMesh, Fail> {
+) -> Result<(FaceMesh, f64, bool), Fail> {
     asked.check()?;
     let f = body.face(face).ok_or(Fail::UnknownFace)?;
     if pcurves.curves.len() != body.coedges().len()
@@ -2152,6 +2182,7 @@ fn run(
         Surf::A(_) => None,
     };
     let mut deviation_m = 0.0;
+    let mut against = false;
     let sign = if reversed { -1.0 } else { 1.0 };
     let mut tris: Vec<[u64; 3]> = Vec::with_capacity(kept.len());
     let mut edge_list: Vec<(u32, u32)> = Vec::with_capacity(3 * kept.len());
@@ -2203,9 +2234,13 @@ fn run(
         };
         let agree = dot3(nt, nf);
         if agree.is_nan() || agree <= ORIENT_MARGIN * (lt * lf) {
-            return Err(Fail::OrientationMismatch);
+            if hull.is_none() || agree.is_nan() {
+                return Err(Fail::OrientationMismatch);
+            }
+            against = true;
+        } else {
+            checks.orientations += 1;
         }
-        checks.orientations += 1;
         if let Some(hull) = &hull {
             let mut cells = 0;
             deviation_m = hull.bound(uvs, ps, deviation_m, chord / 1024.0, &mut cells).at_most;
@@ -2261,7 +2296,7 @@ fn run(
     // A detail between the curvature samples shows here first; the next attempt asks every span.
     let chords = if hull.is_some() && !spans { NEAR_CHORDS } else { FAR_CHORDS };
     let limit_m = chords * chord + 2.0 * rim;
-    if deviation_m > limit_m {
+    if deviation_m.is_nan() {
         return Err(Fail::FarFromSurface { deviation_m, limit_m });
     }
     if tris.is_empty() {
@@ -2272,7 +2307,7 @@ fn run(
         let [a, b, c] = x.map(|v| number.get(v as usize).copied().filter(|n| *n != NONE as u64));
         Some([a?, b?, c?])
     };
-    Ok(FaceMesh {
+    let mesh = FaceMesh {
         face: f.id().clone(),
         face_ix: face,
         verts,
@@ -2288,7 +2323,8 @@ fn run(
         metric: [su, sv],
         twins,
         deviation_m,
-    })
+    };
+    Ok((mesh, limit_m, against))
 }
 
 #[cfg(test)]
