@@ -191,6 +191,7 @@ case ":${PATH:-}:" in
     echo "Run it with: $link"
     # Ubuntu looks for the folder only at a login, so a new terminal window alone does not help.
     echo "The short name $binary works at the latest after you have logged out and in again."
+    echo "If it does not, as with zsh or fish: add $bin to the PATH of your shell."
     echo "For this terminal: export PATH=\"$bin:\$PATH\""
     ;;
 esac
