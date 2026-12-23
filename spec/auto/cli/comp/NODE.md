@@ -17,7 +17,8 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-12-19
+updated: 2026-12-22
+built_in: [fid-cli, fid-surface-gen]
 ---
 
 # AUTO.CLI.COMP: Generated shell completions
@@ -56,7 +57,7 @@ Completion scripts for bash, zsh, fish and PowerShell, generated from the same C
 - **Algorithm:** template per shell over the ordered tree; quoting rules per shell.
 - **Errors:** none at run time; generation errors propagate from the emitter.
 - **Determinism:** D0.
-- **Performance budget:** completion response < 100 ms in bash with 5,000 commands [unverified until measured].
+- **Performance budget:** completion response < 100 ms in bash with 5,000 commands (measured in `bash_answers_within_the_budget`).
 - **Crate:** `fid-cli` (module `completion`); the emitter that writes the scripts is `CompletionsEmitter` in `fid-surface-gen`. REQ-001's "CLI emitter" is met by this emitter over the same `CliTree` as `CliEmitter`: a surface of its own keeps the `cli` surface's index and file set as they are, so the completion scripts can change without regenerating the CLI documents.
 - **Surface.** The scripts are a surface of their own, `completions`, beside `cli`: `<out>/completions/fid.bash`, `_fid`, `fid.fish`, `fid.ps1` and its `surface-index.json`. Its index lists the command majors the scripts offer (`completion::covers`): those `AUTO.CLI.DISPATCH` shows to a human. The header is three `#` lines at the top, as AC-1 asks, so zsh cannot find a `#compdef` line there: `_fid` is loaded with `source _fid` after `compinit`, not from `fpath`.
 - **What is completed.** First word: the domains, the host subcommands `ctrl` and `mcp`, and `--help`, `--version` and `help`. Second: the verb-objects of the domain. Then the flags of the command: the reserved flags and one per parameter that has a flag, over every live major. A flag's value: for a quantity (or an array of quantities) the typed number followed by each unit of its kind (`3` gives `3cm` ... `3um`), the number read by the grammar of `AUTO.CLI.ARGS`; `true` and `false` for a boolean; the live majors for `--major`; file names for a `path_like` parameter and `--project`; `-` for `--params`, which reads standard input or a handle, never a path (a handle such as `@root:in/p.json` is typed in full); nothing for any other value. A kind whose only unit is `1` offers none, because that unit may be left out.
@@ -74,19 +75,12 @@ Completion scripts for bash, zsh, fish and PowerShell, generated from the same C
 
 ## Open questions
 
-- **Enum values are not completed.** The CLI tree (`cli-tree-v4`) does not carry a parameter's `enum`, so the scripts cannot offer it. Completing enum values needs the tree to carry them first (a new tree schema, `AUTO.CLI.TREE`).
+- **Listed texts (solved 2026-12-22).** The tree of the program carries the texts that a parameter's `enum` lists (`choices`), and the scripts offer them after its flag. A text that a script would have to quote is not offered, and the help shows all of them.
 - **zsh and fish** scripts are checked byte for byte against the independent generator, but no test loads them in zsh or fish: CI has neither shell.
 - **The host subcommands** `ctrl` and `mcp` are offered as first words; their own arguments are not completed.
 - **Windows PowerShell 5.1** does not call a native completer for a bare `-` or `--`, so `--<Tab>` offers nothing there (`--o<Tab>` works). Where a script offers nothing (a free value, an empty number), PowerShell falls back to file names.
 - **zsh, fish and PowerShell** do not complete the `--flag=value` form; they offer nothing after it.
 - **A value that looks like a flag** (`--note --offset 3`) is read by the scripts as a flag, so units are offered where the CLI reads the value of `--note`.
-
-## Partial build (PR #927, not marked built)
-
-`fid-cli` (module `completion`) and `fid-surface-gen` (`CompletionsEmitter`) write the four scripts; AC-1 to AC-4 are tested (AC-2 and AC-3 in bash on Linux and in Windows PowerShell). Open before this node counts as built:
-
-- Enum values (Scope, In) are not completed; see Open questions.
-- The performance budget (completion under 100 ms in bash with 5,000 commands) is not measured.
 
 Maintainer waiver 2026-12-19 (AGENTS rule 1), by the maintainer's agent under the standing delegation of such decisions: this page's Design, Test fixtures and Open questions were changed in the PR with the code, to record the decisions the build had to make (the separate surface, the header and zsh, the value rules, `--flag=value` in bash, quoting).
 
