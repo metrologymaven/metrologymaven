@@ -72,8 +72,10 @@ The bus-side guard for file-system parameters. Agents and scripts never pass raw
 - **REQ-CORE.BUS.POL.FS-035** The folders that stand for a missing `bus.own_folders` shall be made by the first `project.create_project@1` that names one of them, and by no read and no dry run.
 - **REQ-CORE.BUS.POL.FS-036** The bus shall take each folder of `bus.folder_limit`, and of `bus.fs_roots` unless `bus.folder_limit` is `"any"`, as it is written, and shall follow a link in its path only on a system with Unix owners and only if the link and every folder above it belong to user 0 and no folder above it is writable for a group or for others.
 - **REQ-CORE.BUS.POL.FS-037** If the path of such a folder has any other link in it, then the bus shall let that folder allow nothing, and shall name the link in the refusal.
-- **REQ-CORE.BUS.POL.FS-038** If the machine settings hold a key that starts with `bus.` and that no setting has, then `settings.list_folders@1` on the command line and `fid doctor` shall name the file, the key and the nearest name of a setting.
+- **REQ-CORE.BUS.POL.FS-038** If the machine settings hold a key that no setting has and that starts with `bus.` or is a slip away from a setting of the bus, then `settings.list_folders@1`, in the `notes` of its result, and `fid doctor` shall name the file, the key and the nearest name of a setting.
 - **REQ-CORE.BUS.POL.FS-039** If `bus.own_folders` or the settings file of the user is damaged, then `settings.list_folders@1` and `settings.remove_folder@1` shall fail with the name of the file, and `settings.add_folder@1` shall keep the damaged file beside it, start a new list and name the kept file.
+- **REQ-CORE.BUS.POL.FS-040** When a command reads or writes in an approved root, the bus shall open the folder of the root component by component without following a link, and shall reach everything below it through the folder that it opened and never again by the path.
+- **REQ-CORE.BUS.POL.FS-041** If no folder can be used in a folder of `bus.folder_limit`, because it is not there or its path stands for no place, then `settings.list_folders@1`, in the `notes` of its result, and `fid doctor` shall name the file, the folder and the reason.
 
 ## Acceptance criteria
 
@@ -107,6 +109,8 @@ The bus-side guard for file-system parameters. Agents and scripts never pass raw
 - **AC-28** Given a running `fid mcp`, when it adds a folder itself, and when another process adds or removes one, then its next call uses the list as it is then.
 - **AC-29** (security) Given a limit in a folder that a user may rename, when the folder of the limit, or one above it, is replaced by a link to another place, then no folder can be added or used through it, for a new program and for one that runs, and the refusal names the link; and a link that belongs to the administrator in folders that only they can write to is followed.
 - **AC-30** (error path) Given a misspelled key of the bus in the machine settings, or a damaged settings file of the user, then the user is told as REQ-038 and REQ-039 say, and one `settings.add_folder@1` leaves a list that works.
+- **AC-31** (security) Given a program that exchanges the folder of a root and a link to another place without a pause, when a fixed number of exports, staged files and new projects are written into the root, then nothing is written where the link leads.
+- **AC-32** Given a limit whose only folder is not there, when `settings.list_folders@1` or `fid doctor` runs, then the user is told as REQ-041 says.
 
 ## Design
 
@@ -238,6 +242,7 @@ The trees of AC-9 to AC-23 are built by the tests at run time in a temporary fol
 
 - 2026-12-23 (D-131): REQ-030 to REQ-035 and AC-24 to AC-28 added: folders that a user allows, the administrator's limit and roots that follow the settings; REQ-010 says where the path of a root may be shown.
 - 2026-12-23 (D-131): REQ-036 to REQ-039 and AC-29 and AC-30 added: a link does not move the administrator's limit, a misspelled key and a damaged list are told.
+- 2026-12-23: REQ-040, REQ-041, AC-31 and AC-32 added; REQ-038 has the notes in the result, for every surface, and slips in the first part of a key.
 
 ## Children
 
