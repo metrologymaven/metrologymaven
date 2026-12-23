@@ -157,6 +157,19 @@ mod tests {
         assert!(!made(parts));
     }
 
+    /// The program is told from another by the sources of every crate that calculates, on every platform alike.
+    #[test]
+    fn the_sources_of_the_program_have_its_crates() {
+        let crates: Vec<&str> = env!("FID_CRATES").split(' ').collect();
+        for name in ["crates/fid-scan-thk", "crates/fid-scan-cmp", "crates/fid-kernel", "crates/fid-ctrl-acl"] {
+            assert!(crates.contains(&name), "{name}: {crates:?}");
+        }
+        let text =
+            "[dependencies]\na = { path = \"../a\" }\n[target.'cfg(windows)'.dependencies]\nb = { path = \"../b\" }\n\
+                    [dev-dependencies]\nc = { path = \"../c\" }\n[build-dependencies]\nd = { path = \"../d\" }\n";
+        assert_eq!(dependencies::anywhere(text), ["../a", "../b"]);
+    }
+
     /// Whatever way a dependency is written in, it is found or stops the build.
     #[test]
     fn no_dependency_is_passed_over() {

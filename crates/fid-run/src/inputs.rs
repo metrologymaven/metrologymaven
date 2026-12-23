@@ -28,19 +28,22 @@ pub const MAX_ROWS: usize = 10_000;
 /// The schema of the rows.
 pub(crate) const ROWS: &str = r#"{"type":"array","maxItems":10000,"description":"The elements that steps of the run made with a value of an input, sorted by element: a parameter of the program that the run was given, or what an operator entered. An element that is not listed came from the program or from other elements.","items":{"type":"object","additionalProperties":false,"required":["digest","element","input","parameter","step"],"properties":{"digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","description":"Of the file, or of the value."},"element":{"type":"string"},"input":{"type":"string","minLength":1,"maxLength":256,"description":"The parameter of the program, or answer:<step_id>."},"parameter":{"type":"string","minLength":1,"maxLength":256,"description":"The argument of the command that got it."},"step":{"type":"string"}}}}"#;
 
-const DEF: &str = r#"{
+pub(crate) const DEF: &str = r#"{
  "id":"project.record_run_inputs","major":1,"title":"Record run inputs",
- "description":"Notes on the run's own branch which elements its steps made from its inputs so far, before a step makes a report. The process that runs the program issues it.",
- "params_schema":{"type":"object","additionalProperties":false,"required":["from_inputs","run"],
+ "description":"Notes on the run's own branch which elements its steps made from its inputs so far and what they calculated with, before a step makes a report. The process that runs the program issues it.",
+ "params_schema":{"type":"object","additionalProperties":false,"required":["run"],
   "examples":[{"from_inputs":[],"run":"0193a5b0-1c2d-7e3f-8a4b-5c6d7e8f9a0b"}],
-  "properties":{"from_inputs":{ROWS},"run":{"type":"string","description":"The run, by its run_id."}}},
+  "properties":{"calculated":{CALCULATED},"from_inputs":{ROWS},"run":{"type":"string","description":"The run, by its run_id."}}},
  "result_schema":{"type":"object","additionalProperties":false,"required":["run"],"properties":{"run":{"type":"string"}}},
  "side_effect":"W2","mcp_projection":"never","determinism":"D0","idempotency":"none","fs_effect":"none","undo":"not_undoable",
  "preconditions":[],"effects":["RunInputsRecorded"],"algorithms":[],"exposure":["cli"],
  "lifecycle":{"state":"active","since":"2026-12-23"},"human_only":false,"network":"none","web":"available","cli_bare":false}"#;
 
 pub(crate) fn command_def() -> Result<CommandDef, DefError> {
-    CommandDef::from_value(parse(DEF.replace("{ROWS}", ROWS).as_bytes()).unwrap_or(CValue::Null))
+    CommandDef::from_value(
+        parse(DEF.replace("{ROWS}", ROWS).replace("{CALCULATED}", crate::recalc::SCHEMA).as_bytes())
+            .unwrap_or(CValue::Null),
+    )
 }
 
 /// An element that a step made with a value of an input.
@@ -119,8 +122,11 @@ impl Record {
         if *record.principal() != ctx.principal().reference() {
             return Err(BusError::Policy(PolicyReason::NotJobOwner, Detail::new("the run is another principal's")));
         }
-        if o.get("from_inputs").and_then(FromInput::rows).is_none() {
+        if o.get("from_inputs").is_some_and(|rows| FromInput::rows(rows).is_none()) {
             return Err(schema(&"a row of from_inputs does not read"));
+        }
+        if o.get("calculated").is_some_and(|v| crate::recalc::Calculated::read(v).is_none()) {
+            return Err(schema(&"what the steps calculated with does not read"));
         }
         Ok(Event::new(EventType::new(RUN_INPUTS_RECORDED)?, params.clone()))
     }

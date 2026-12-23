@@ -40,10 +40,6 @@ fn known(code: &str) -> Option<(&'static str, Option<&'static str>)> {
         "foreign_element" => {
             ("The step names something that this run did not make and that the program does not share.", None)
         }
-        "human_required" => (
-            "This step needs an answer from a person, and no person has confirmed to be here.",
-            Some("Confirm that you are here, then start the part again."),
-        ),
         "input_changed" => {
             ("A file of this part is not the one it was before.", Some("Check the file, then start again."))
         }
@@ -53,7 +49,10 @@ fn known(code: &str) -> Option<(&'static str, Option<&'static str>)> {
         "expression_value_of_record" => {
             ("The step would hand in a computed value where only a measured one may stand.", None)
         }
-        "internal/storage" => ("The project could not be read or written.", Some("Check the disk, then start again.")),
+        "internal/storage" => (
+            "The project or a file could not be read or written.",
+            Some("Check the disk and the folder, then start again."),
+        ),
         "iteration_limit" => ("A loop was run as often as the program allows, and was not finished.", None),
         "interrupted" => (
             "The program that ran it ended before the run did. What its steps recorded until then is kept.",
@@ -80,6 +79,10 @@ fn known(code: &str) -> Option<(&'static str, Option<&'static str>)> {
         "output_unusable" => (
             "A file that the program writes cannot be written.",
             Some("If a file of that name is there already, move it to another folder. Then start the part again."),
+        ),
+        "policy/would_overwrite" => (
+            "A file that the program writes is there already, and no run replaces a file.",
+            Some("Move it to another folder, then start the part again."),
         ),
         "paused" => ("The run is paused before its next step.", None),
         "placeholder_input" => ("A file of the part is named with a placeholder.", None),

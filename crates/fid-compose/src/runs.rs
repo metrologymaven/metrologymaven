@@ -55,7 +55,6 @@ use fid_run::play::going::whereabouts;
 use fid_run::play::live::{noted, BatchNow, RowNow, RunInfo};
 use fid_run::play::said::{refusal, said};
 use fid_run::play::state::{warnings, INTERRUPTED};
-use fid_run::recalc::{told, ALGORITHM_CHANGED};
 use fid_run::record::OTHER_PART;
 use fid_run::steps::SentStep;
 use fid_run::{
@@ -163,6 +162,10 @@ impl RunBus for Session<'_> {
         runs_at(&host, forked.view()?.as_ref(), run_id)
     }
 
+    fn sources(&self) -> Option<fid_types::Digest> {
+        self.composition.free_parts().sources
+    }
+
     fn unrecorded_files(&self) -> Vec<UnrecordedFile> {
         self.pins.unrecorded()
     }
@@ -171,8 +174,7 @@ impl RunBus for Session<'_> {
         // An outcome is written in any case. What cannot be read here fails where somebody asks for it.
         let (names, against) = self.names().unwrap_or_default();
         let against = against.map(|text| Note { code: OTHER_PART, text });
-        let anew = told(self.record.recalculated()).map(|text| Note { code: ALGORITHM_CHANGED, text });
-        (anew.into_iter().chain(against).chain(self.imports.borrow().iter().cloned()).collect(), names)
+        (against.into_iter().chain(self.imports.borrow().iter().cloned()).collect(), names)
     }
 
     fn refused_file(&self) -> Option<(&'static str, String)> {
@@ -558,14 +560,14 @@ fn batch(
     Ok(ApiReply::Committed { entry, result: Some(batch.to_value(&runs, true)) })
 }
 
-/// The runs of row `e` that were cut off or cancelled, and whether a file that one of them wrote may still be there
+/// Whether runs of row `e` were cut off or cancelled or could not write a file, and whether a file that one of them wrote may still be there
 /// ([`crate::leftovers`]).
 fn cut_before((place, on): (&Place<'_>, &str), e: &Entry) -> Result<(bool, bool), BusError> {
     let host = place.open.programs(place.composition.free_parts(), on);
     let runs = host.runs()?;
     let cut = e.attempts.iter().chain(&e.run_id).filter(|r| {
         let run = runs.get(r);
-        run.is_some_and(|r| matches!(r.outcome(), Outcome::Pending | Outcome::Cancelled))
+        run.is_some_and(|r| matches!(r.outcome(), Outcome::Pending | Outcome::Cancelled) || r.could_not_write())
     });
     let cut: Vec<&Uuid7> = cut.collect();
     if cut.is_empty() {

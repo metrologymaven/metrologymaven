@@ -107,7 +107,7 @@ pub fn per_run(file: &str) -> String {
 
 /// What stands in the names of the files of a run that measures a part again, whose names may be taken
 /// (decision D-125).
-fn again(run: &str) -> String {
+pub fn again(run: &str) -> String {
     format!("resumed-{}", run.rsplit('-').next().unwrap_or(run))
 }
 
@@ -153,6 +153,11 @@ impl Output {
             None => before_extension(&self.file, &again(run)),
         }
     }
+}
+
+/// Whether `file` is what an export of tables writes in every case, with its tables beside it.
+pub fn is_tables(file: &str) -> bool {
+    file.ends_with(TABLES_ENDING)
 }
 
 /// The names that the tables beside `file` can have. How many there are shows only when the report is written,
@@ -261,6 +266,46 @@ pub(crate) fn as_in_a_run(def: &CommandDef, args: &BTreeMap<String, Arg>) -> BTr
     let name = apart_of(&def.id).and_then(|a| out.get_mut(a.name));
     if let Some(Arg::Literal(CValue::Str(name))) = name {
         *name = name.replace(RUN, SOME_RUN).replace(SERIAL, "S");
+    }
+    out
+}
+
+/// `program` with the value of a parameter in place of an argument that is nothing but the parameter, if the
+/// argument is the name or the folder of a file that the command writes. `value` gives the text of a parameter in a
+/// run. So the names of the files are known before it starts, whoever chose them. A name that a step computes is not.
+pub fn with_names(program: &Program, manifest: &Manifest, value: &dyn Fn(&str) -> Option<String>) -> Program {
+    fn walk(steps: &mut [Step], manifest: &Manifest, value: &dyn Fn(&str) -> Option<String>) {
+        for step in steps {
+            match &mut step.kind {
+                StepKind::Invoke { command, major, args, .. } => {
+                    let key = CommandRef { id: command.clone(), major: *major };
+                    let Some(def) = manifest.commands.get(&key) else { continue };
+                    let folder = apart_of(&def.id).map(|a| a.folder);
+                    for (name, arg) in args.iter_mut() {
+                        if !(names_output(def, name) || folder == Some(name.as_str())) {
+                            continue;
+                        }
+                        let given = if let Arg::Expr(e) = &*arg { value(e.trim()) } else { None };
+                        if let Some(text) = given {
+                            *arg = Arg::Literal(CValue::Str(text));
+                        }
+                    }
+                }
+                StepKind::If { branches, else_body } => {
+                    branches.iter_mut().for_each(|b| walk(&mut b.body, manifest, value));
+                    walk(else_body, manifest, value);
+                }
+                StepKind::Loop { body, .. } => walk(body, manifest, value),
+                _ => {}
+            }
+        }
+    }
+    let mut out = program.clone();
+    walk(&mut out.main, manifest, value);
+    for sub in &mut out.subroutines {
+        // Inside, a parameter of the subroutine hides one of the program.
+        let own: BTreeSet<String> = sub.params.iter().map(|p| p.name.clone()).collect();
+        walk(&mut sub.body, manifest, &|name| value(name).filter(|_| !own.contains(name)));
     }
     out
 }
@@ -418,6 +463,22 @@ mod tests {
             assert!(!is_serial(bad), "{bad}");
         }
         assert!(is_serial("SN-7_a.1"));
+    }
+
+    /// The other name goes before the ending that an export puts behind it, and a name that no other run has stays.
+    #[test]
+    fn names_of_a_part_that_is_measured_again() {
+        let run = "0190d000-0000-7000-8000-00000000abcd";
+        for (file, tables, want) in [
+            ("root:w/A.html", false, "root:w/A-resumed-00000000abcd.html"),
+            ("root:w/A-meta.json", true, "root:w/A-resumed-00000000abcd-meta.json"),
+            ("root:w/A-meta.json", false, "root:w/A-meta-resumed-00000000abcd.json"),
+            ("root:w/A-{run}.html", false, "root:w/A-{run}.html"),
+        ] {
+            let output =
+                Output { param: "f".into(), judged: "f".into(), file: file.into(), longest: MAX_NAME_BYTES, tables };
+            assert_eq!(output.other(run), want);
+        }
     }
 
     /// A report is written when nothing can fail any more but another export of a report.

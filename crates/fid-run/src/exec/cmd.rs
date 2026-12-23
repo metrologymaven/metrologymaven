@@ -36,13 +36,14 @@
 //! (REQ-009), and each step start with the step's place in the program (REQ-006): the fraction is
 //! `(index - 1) / count`, by document position, so it moves back when a loop starts again.
 
-use super::branch::{finalise_with, ExecError, FinalOutcome, RunBus, RunTarget, UnrecordedFile};
+use super::branch::{finalise_with, ExecError, FinalOutcome, Known, RunBus, RunTarget, UnrecordedFile};
 use super::retarget::{GateDecision, RetargetGuard, StepGate, StepInfo, StepKey, StepResult};
 use crate::inputs::FromInput;
 use crate::play::answer::OperatorStep;
 use crate::play::live::{BatchPlace, Live, Route, RunClosed, RunInfo, StepDone, StepNow};
 use crate::play::said::{refusal, said, Said};
 use crate::prepare::RunPlan;
+use crate::recalc::{told, Calculated, ALGORITHM_CHANGED};
 use crate::record::{Note, Outcome, RunRecord, SameFile};
 use crate::steps::{listable, SentStep};
 use fid_bus::error::{BusError, Detail, PreconditionReason};
@@ -213,9 +214,14 @@ struct TargetBus<'a> {
     sent: Vec<SentStep>,
     /// The inputs that reach each argument of each step.
     reaching: BTreeMap<Uuid7, BTreeMap<String, Inputs>>,
-    /// The elements that came from one, and how many of them the journal has; `None` before the first note.
+    /// The elements that came from one.
     from_inputs: BTreeSet<FromInput>,
-    noted: Option<usize>,
+    /// What the steps calculated with, and what those of the last run of the program did.
+    calculated: Calculated,
+    last: Option<&'a Calculated>,
+    place: &'a BTreeMap<Uuid7, usize>,
+    /// How many elements and which calculations the journal has; `None` before the first note.
+    noted: Option<(usize, Calculated)>,
     /// The entry of the last of them, for who watches.
     wrote: Rc<RefCell<Option<(StepKey, Digest)>>>,
 }
@@ -466,19 +472,20 @@ impl TargetBus<'_> {
     /// asks for them.
     fn note_inputs(&mut self, command: &str) -> Result<(), ExecError> {
         const REPORTS: [&str; 2] = ["report.apply_template", "report.generate_report"];
-        if !REPORTS.contains(&command) || self.noted == Some(self.from_inputs.len()) {
+        let now = (self.from_inputs.len(), self.calculated.clone());
+        if !REPORTS.contains(&command) || self.noted.as_ref() == Some(&now) {
             return Ok(());
         }
-        if let Some(rows) = self.rows() {
-            self.target.record_inputs(self.bus, rows)?;
-            self.noted = Some(self.from_inputs.len());
-        }
+        self.target.record_inputs(self.bus, self.known())?;
+        self.noted = Some(now);
         Ok(())
     }
 
-    fn rows(&self) -> Option<CValue> {
+    fn known(&self) -> Known {
         let rows: Vec<FromInput> = self.from_inputs.iter().cloned().collect();
-        crate::inputs::member(&rows)
+        let changed = self.last.map(|last| crate::recalc::compare(last, &self.calculated));
+        let note = changed.as_ref().and_then(told).map(|text| Note { code: ALGORITHM_CHANGED, text });
+        Known { from_inputs: crate::inputs::member(&rows), calculated: Some(self.calculated.to_value()), note }
     }
 
     /// `step` wrote an entry with `events`: what it made came from the inputs that reached it.
@@ -544,6 +551,9 @@ impl TargetBus<'_> {
                 if entry.is_some() {
                     self.came(step, &events);
                 }
+                if let (Some(def), Some(index)) = (def, self.place.get(&step.step.step_id)) {
+                    self.calculated.step(*index, def, &result, &events);
+                }
                 self.elements.made(&result, entry.is_some());
                 self.elements.entry(step.step.step_id, &events);
                 if self.stage.left(&events) {
@@ -586,6 +596,13 @@ fn advice(command: &str, args: &BTreeMap<String, CValue>, e: &BusError) -> Optio
         return Some(
             "this run has no results of its own to export, or not the same characteristics for every part: \
              a step before the export has to measure or import the results of this part"
+                .to_owned(),
+        );
+    }
+    if says("scan.replay_mismatch") {
+        return Some(
+            "this version of fid calculates a scan result otherwise that the project has from another version. \
+             Run the program with that version, or take it into a new project with program.import_draft"
                 .to_owned(),
         );
     }
@@ -655,7 +672,9 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
     };
     let not_started = |desk: Desk<'_>, error: (String, CValue)| {
         let why = said(&error.0, &error.1);
-        if let Err(e) = finalise_with(bus, target, FinalOutcome::Failed, Some(Ok(&[])), None, Some((&why, None))) {
+        if let Err(e) =
+            finalise_with(bus, target, FinalOutcome::Failed, Some(Ok(&[])), Known::default(), Some((&why, None)))
+        {
             return Err(desk.broke(target.run_id(), 0, e));
         }
         let out = RunOutcome {
@@ -711,6 +730,9 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
         sent: Vec::new(),
         reaching,
         from_inputs: BTreeSet::new(),
+        calculated: Calculated { fid: bus.sources(), ..Calculated::default() },
+        last: plan.record.last_calculated.as_ref(),
+        place: &place,
         noted: None,
         wrote,
     };
@@ -766,15 +788,16 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
         (None, _) => None,
     };
     let failure = error.as_ref().and(why.as_ref()).map(|w| (w, failed_step.as_ref()));
+    let known = port.known();
     // The outcome is written in any case. Without the list the run cannot be compared, and it says why.
     let listed = match listable(&port.sent) {
-        Ok(steps) => finalise_with(bus, target, outcome, Some(Ok(steps)), port.rows(), failure),
+        Ok(steps) => finalise_with(bus, target, outcome, Some(Ok(steps)), known.clone(), failure),
         Err(why) => Err(ExecError::Bus(BusError::Precondition(PreconditionReason::False, Detail::new(&why)))),
     };
     let written = match listed {
         Err(ExecError::Bus(e @ (BusError::Precondition(..) | BusError::Validation(..)))) => {
             let why = e.detail().as_untrusted_str();
-            finalise_with(bus, target, outcome, Some(Err(why)), None, failure).map(|_| Some(why.to_owned()))
+            finalise_with(bus, target, outcome, Some(Err(why)), known.clone(), failure).map(|_| Some(why.to_owned()))
         }
         listed => listed.map(|_| None),
     };
@@ -790,7 +813,7 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
         steps_run,
         unrecorded_files: bus.unrecorded_files(),
         same_files: plan.record.same_files().to_vec(),
-        notes: bus.notes().0,
+        notes: known.note.into_iter().chain(bus.notes().0).collect(),
         steps_missing,
     };
     desk.ended(&out, why);

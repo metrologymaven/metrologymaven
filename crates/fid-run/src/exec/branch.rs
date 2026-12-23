@@ -128,6 +128,11 @@ pub trait RunBus {
         (Vec::new(), Vec::new())
     }
 
+    /// The digest of the sources of the program that runs the steps ([`crate::recalc`]). The default does not know it.
+    fn sources(&self) -> Option<Digest> {
+        None
+    }
+
     /// Commits the Run entity of `record`, whose branch is `branch`, as that branch's first entry
     /// or not at all. The default sends [`CREATE_RUN_COMMAND`] with the record. The project's
     /// bus commits `program.run@1` with the run's parameters instead (decision D-081): its
@@ -361,11 +366,11 @@ impl RunTarget {
     }
 
     /// Notes which elements came from the inputs so far ([`crate::inputs`]), before a step that makes a report.
-    pub(crate) fn record_inputs(&self, bus: &dyn RunBus, rows: CValue) -> Result<(), ExecError> {
+    pub(crate) fn record_inputs(&self, bus: &dyn RunBus, known: Known) -> Result<(), ExecError> {
         let id = command(crate::inputs::RECORD_INPUTS)
             .map_err(|w| ExecError::Bus(BusError::NotFound(NotFoundReason::UnknownCommand, Detail::new(w))))?;
         let run = CValue::Str(self.run_id.to_string());
-        let params = BTreeMap::from([("from_inputs".to_owned(), rows), ("run".to_owned(), run)]);
+        let params = known.members().chain([("run".to_owned(), run)]).collect();
         committed(self.send(bus, &Invocation::new(id, CValue::Obj(params)))?)
             .map(|_| ())
             .map_err(|w| ExecError::Bus(BusError::Internal(InternalReason::InvariantViolated, Detail::new(w))))
@@ -468,7 +473,25 @@ pub fn open_run_target(bus: &dyn RunBus, plan: &RunPlan, principal: &Principal) 
 /// Writes the run's final `outcome` to its Run entity on the run branch, once (module docs):
 /// `already_final` if the entity's outcome is not `pending`. Returns the entry hash.
 pub fn finalise(bus: &dyn RunBus, target: &RunTarget, outcome: FinalOutcome) -> Result<EntryHash, ExecError> {
-    finalise_with(bus, target, outcome, None, None, None)
+    finalise_with(bus, target, outcome, None, Known::default(), None)
+}
+
+/// What a run knows of its steps so far.
+#[derive(Default, Clone)]
+pub(crate) struct Known {
+    /// The rows of [`crate::inputs`]; `None` if there are too many.
+    pub from_inputs: Option<CValue>,
+    /// What they calculated with ([`crate::recalc`]).
+    pub calculated: Option<CValue>,
+    /// What of it is not as in the last run.
+    pub note: Option<Note>,
+}
+
+impl Known {
+    fn members(&self) -> impl Iterator<Item = (String, CValue)> {
+        let calculated = self.calculated.clone().map(|v| ("calculated".to_owned(), v));
+        self.from_inputs.clone().map(|rows| ("from_inputs".to_owned(), rows)).into_iter().chain(calculated)
+    }
 }
 
 /// [`finalise`] with the list of the steps that the run sent, or why there is none (decision D-109), and
@@ -478,7 +501,7 @@ pub(crate) fn finalise_with(
     target: &RunTarget,
     outcome: FinalOutcome,
     steps: Option<Result<&[SentStep], &str>>,
-    from_inputs: Option<CValue>,
+    known: Known,
     failure: Option<(&Said, Option<&StepKey>)>,
 ) -> Result<EntryHash, ExecError> {
     let branch = target.branch();
@@ -506,7 +529,8 @@ pub(crate) fn finalise_with(
         let files = files.iter().map(UnrecordedFile::to_value).collect();
         params.insert("unrecorded_files".to_owned(), CValue::Arr(files));
     }
-    let (notes, names) = bus.notes();
+    let (mut notes, names) = bus.notes();
+    notes.splice(0..0, known.note.clone());
     // A file of many parts says nothing of one serial.
     let names: Vec<CValue> = names.into_iter().filter(|n| n.len() <= 200).take(20).map(CValue::Str).collect();
     if !names.is_empty() {
@@ -534,7 +558,7 @@ pub(crate) fn finalise_with(
         Some(Err(why)) => params.insert("steps_missing".to_owned(), CValue::Str(why.chars().take(500).collect())),
         None => None,
     };
-    params.extend(from_inputs.map(|rows| ("from_inputs".to_owned(), rows)));
+    params.extend(known.members());
     let params = CValue::Obj(params);
     let mut inv = Invocation::new(id, params);
     inv.expected_head = Some(head);

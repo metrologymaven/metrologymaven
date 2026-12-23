@@ -65,5 +65,38 @@ mod tests {
         let mut out = BTreeSet::new();
         receipts(&fid_canon::parse(v.as_bytes()).unwrap(), &mut out);
         assert_eq!(out.into_iter().collect::<Vec<_>>(), ["root:work/t.csv"]);
+        // An export of a report has no argument that is its file: only the receipt says it.
+        let done = RecordedCommand {
+            entry: fid_types::Digest::from_bytes([1; 32]),
+            command: "report.export_csv".to_owned(),
+            major: 1,
+            principal: fid_bus::principal::PrincipalRef {
+                kind: fid_types::PrincipalKind::Script,
+                id: fid_bus::principal::PrincipalId::new("a").unwrap(),
+            },
+            class: fid_types::SideEffect::W1,
+            args: CValue::Obj(Default::default()),
+            events: vec![fid_canon::parse(v.as_bytes()).unwrap()],
+        };
+        let manifest = Manifest {
+            format: 1,
+            quantity_catalogue_digest: fid_types::Digest::from_bytes([0; 32]),
+            commands: Default::default(),
+        };
+        assert_eq!(written(&[done], &manifest).into_iter().collect::<Vec<_>>(), ["root:work/t.csv"]);
+    }
+
+    #[test]
+    fn a_file_is_gone_only_if_its_place_says_so() {
+        let dir = std::env::temp_dir().join(format!("fid-leftovers-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.dfq"), "x").unwrap();
+        let root = format!(r#"[{{"id":"work","kind":"export","path":{:?}}}]"#, dir.to_string_lossy());
+        let roots = Roots::from_value(&fid_canon::parse(root.as_bytes()).unwrap()).unwrap();
+        assert!(may_be_there(&roots, "root:work/a.dfq"));
+        assert!(!may_be_there(&roots, "root:work/b.dfq"));
+        // Of a folder that is not known any more nobody can tell.
+        assert!(may_be_there(&roots, "root:other/a.dfq"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

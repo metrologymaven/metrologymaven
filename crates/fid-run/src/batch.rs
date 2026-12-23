@@ -27,7 +27,7 @@ use fid_bus::handler::{Event, EventType, Handler, HandlerCtx, HandlerError, Hand
 use fid_bus::principal::{Principal, PrincipalId, PrincipalKind, PrincipalRef};
 use fid_canon::{parse, CValue};
 use fid_io_res::csv::map::{DecimalMark, Delimiter, Dialect, LineEnding};
-use fid_program::output::is_serial;
+use fid_program::output::{again, is_serial, is_tables, tables_beside};
 use fid_program::{binding_from_value, binding_to_value, Binding, Family, Program, Uuid7};
 use fid_program_rec::bus::state_at;
 use fid_program_rec::life::{ArtifactId, LifeState};
@@ -61,7 +61,7 @@ pub(crate) const RESULT: &str = r#"{"type":"object","additionalProperties":false
   "runs":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["attempts","error","index","run_id","serial","state"],"properties":{
    "attempts":{"type":"array","items":{"type":"string"}},"error":{"type":["string","null"],"description":"Why the row failed or could not start; null for a failed run of an older build, which did not note it."},"index":{"type":"integer","minimum":0},
    "run_id":{"type":["string","null"]},"serial":{"type":["string","null"]},"state":{"enum":["pending","running","succeeded","failed","cancelled","not_run"]}}}},
-  "warnings":{"type":"array","description":"Rows that measure one file, or files with the same content: one part may be there under two serials. Rows whose runs read files that the program does not name. Rows whose runs cannot be compared with another. What the runs themselves warn of. And rows that were cut off before, whose files have other names now.","items":{"type":"object","additionalProperties":false,"required":["code","files","message","rows"],"properties":{"code":{"enum":["algorithm_changed","import_warning","other_names","other_part","same_content","same_file","steps_missing","unrecorded_files"]},"files":{"type":"array","items":{"type":"string"}},"message":{"type":"string"},"rows":{"type":"array","items":{"type":"integer","minimum":1}}}}}}}"#;
+  "warnings":{"type":"array","description":"Rows that measure one file, or files with the same content: one part may be there under two serials. Rows with one serial and different files. Rows whose runs read files that the program does not name. Rows whose runs cannot be compared with another. What the runs themselves warn of. And rows that were measured again, whose files have other names now.","items":{"type":"object","additionalProperties":false,"required":["code","files","message","rows"],"properties":{"code":{"enum":["algorithm_changed","import_warning","other_names","other_part","same_content","same_file","same_serial","steps_missing","unrecorded_files"]},"files":{"type":"array","items":{"type":"string"}},"message":{"type":"string"},"rows":{"type":"array","items":{"type":"integer","minimum":1}}}}}}}"#;
 
 struct Row {
     id: &'static str,
@@ -209,13 +209,16 @@ pub struct Entry {
     pub attempts: Vec<Uuid7>,
     /// Why its run could not start.
     pub error: Option<String>,
+    /// Its run failed because it could not write a file ([`RunRecord::could_not_write`]).
+    pub not_written: bool,
 }
 
 impl Entry {
     /// Whether a resumed batch leaves the entry alone (REQ-004): its run ended. A run that could not
-    /// start is no run, and what stopped it, such as a file in the way, may be gone by now.
+    /// start is no run, and what stopped it, such as a file in the way, may be gone by now. The same holds for
+    /// a run that could not write a file, such as on a full disk (decision D-125, 15).
     pub fn is_final(&self) -> bool {
-        self.error.is_none() && matches!(self.state, State::Succeeded | State::Failed)
+        self.error.is_none() && !self.not_written && matches!(self.state, State::Succeeded | State::Failed)
     }
 }
 
@@ -255,7 +258,8 @@ impl Batch {
             failed |= state == State::Failed;
             let earlier = tries.iter().take(tries.len().saturating_sub(1));
             let attempts = earlier.filter_map(|a| if let Attempt::Run(id) = a { Some(*id) } else { None }).collect();
-            Entry { index, run_id, state, attempts, error }
+            let not_written = run_id.and_then(|r| runs.get(&r)).is_some_and(RunRecord::could_not_write);
+            Entry { index, run_id, state, attempts, error, not_written }
         };
         self.attempts.iter().enumerate().map(one).collect()
     }
@@ -318,7 +322,35 @@ impl Batch {
                 ("rows", CValue::Arr(at.into_iter().map(|r| CValue::Num(r as f64)).collect())),
             ])
         };
-        rows.into_values().filter(|(_, at)| at.len() > 1).map(one).collect()
+        rows.into_values().filter(|(_, at)| at.len() > 1).map(one).chain(self.one_serial()).collect()
+    }
+
+    /// Rows with one serial that read different files: a part that was measured twice, or a wrong serial.
+    fn one_serial(&self) -> Vec<CValue> {
+        type Files<'a> = Option<&'a BTreeMap<String, Digest>>;
+        let mut rows: BTreeMap<&str, Vec<(usize, Files<'_>)>> = BTreeMap::new();
+        for (i, b) in self.bindings.iter().enumerate() {
+            if let Some(serial) = &b.serial {
+                rows.entry(serial).or_default().push((i.saturating_add(1), b.files.as_ref()));
+            }
+        }
+        let content = |files: &Files<'_>| files.map(|f| f.values().copied().collect::<BTreeSet<Digest>>());
+        let differ =
+            |all: &Vec<(usize, Files<'_>)>| all.iter().map(|(_, f)| content(f)).collect::<BTreeSet<_>>().len() > 1;
+        let one = |(serial, all): (&str, Vec<(usize, Files<'_>)>)| {
+            let at: Vec<String> = all.iter().map(|(row, _)| row.to_string()).collect();
+            let message = format!(
+                "rows {} have the serial {serial} and different files: was one part measured twice, or is a serial wrong?",
+                at.join(", ")
+            );
+            obj([
+                ("code", s("same_serial")),
+                ("files", CValue::Arr(Vec::new())),
+                ("message", s(&message)),
+                ("rows", CValue::Arr(all.iter().map(|(row, _)| CValue::Num(*row as f64)).collect())),
+            ])
+        };
+        rows.into_iter().filter(|(_, all)| differ(all)).map(one).collect()
     }
 
     /// The result of the batch commands: the entries, and the results table over their runs. `writable` says
@@ -397,7 +429,7 @@ impl Batch {
         // Whoever finds two files of a part has to know which of them counts.
         let moved = entries.iter().filter_map(|e| {
             let run = runs.get(&e.run_id?)?;
-            let names = run.other_names().filter(|names| !names.is_empty())?;
+            let names = run.other_names()?;
             let row = e.index.saturating_add(1);
             let now: BTreeSet<&String> = names.values().collect();
             let list = |all: &mut dyn Iterator<Item = &String>| {
@@ -405,14 +437,27 @@ impl Batch {
                 all.join(", ")
             };
             let earlier: Vec<String> = e.attempts.iter().map(Uuid7::to_string).collect();
-            let message = format!(
-                "row {row} was cut off before. The files of its run {} are {}. What is still under {} is not of that \
-                 run: it may be of the interrupted {}, or of somebody else",
-                run.run_id(),
-                list(&mut now.iter().copied()),
-                list(&mut names.keys()),
-                earlier.join(", "),
-            );
+            let (id, earlier) = (run.run_id(), earlier.join(", "));
+            let first = now.iter().find(|f| is_tables(f)).and_then(|f| tables_beside(f).next());
+            let tables = first.map_or(String::new(), |first| {
+                let first = first.rsplit('/').next().unwrap_or(&first);
+                format!(" The tables of an export are beside its -meta.json under the same name, such as {first}.")
+            });
+            let message = if names.is_empty() {
+                // The steps compute the names, so only what is common to them is known.
+                format!(
+                    "row {row} was measured again. The files of its run {id} have -{} in their names. One without it is \
+                     not of that run: it may be of the earlier {earlier}, or of somebody else",
+                    again(&id.to_string())
+                )
+            } else {
+                format!(
+                    "row {row} was measured again. The files of its run {id} are {}.{tables} What is still under {} is \
+                     not of that run: it may be of the earlier {earlier}, or of somebody else",
+                    list(&mut now.iter().copied()),
+                    list(&mut names.keys()),
+                )
+            };
             Some(obj([
                 ("code", s("other_names")),
                 ("files", CValue::Arr(now.into_iter().map(|f| s(f)).collect())),
@@ -786,6 +831,32 @@ fn not_found() -> BusError {
     BusError::NotFound(NotFoundReason::UnknownEntity, Detail::new("batch_not_found"))
 }
 
+/// Why there is no batch to resume: all have ended, or it is on a branch that the caller does not work on. The
+/// branches of an agent go with its session, so a new session does not see what the last one started.
+fn none_here(project: &dyn RunProject, view: &dyn StateView, named: Option<Uuid7>) -> Result<BusError, BusError> {
+    let here = batches_at(project, view)?;
+    let (metas, on) = (project.metas()?, project.branch());
+    let others = metas.values().filter(|m| m.command == RUN_BATCH && m.branch != on && m.branch != "main");
+    let others: BTreeSet<&str> = others.map(|m| m.branch.as_str()).collect();
+    let others: Vec<&str> = others.iter().rev().take(5).copied().collect();
+    let elsewhere = if others.is_empty() {
+        String::new()
+    } else {
+        let on = others.join(", ");
+        format!(
+            ". Batches were also started on {on}: if you mean one of those, take its branch into main with \
+             journal.promote_branch@1 first, then resume it by its ID"
+        )
+    };
+    if let (None, Some(last)) = (named, here.last()) {
+        let id = last.id;
+        let what = format!("batch_complete: every row of every batch on {on} has ended, last of {id}{elsewhere}");
+        return Ok(BusError::Precondition(PreconditionReason::False, Detail::new(&what)));
+    }
+    let what = format!("batch_not_found: {on} has no such batch{elsewhere}");
+    Ok(BusError::NotFound(NotFoundReason::UnknownEntity, Detail::new(&what)))
+}
+
 /// Whether the version that `batch` runs is still released, so that it can be resumed.
 pub(crate) fn resumable(state: &ProgramState, batch: &Batch) -> bool {
     let version = state.life().by_digest(&ArtifactId::Program(batch.program), &batch.digest);
@@ -812,7 +883,10 @@ fn resume(
             found => found,
         },
     };
-    let (batch, runs) = found.ok_or_else(not_found)?;
+    let (batch, runs) = match found {
+        Some(found) => found,
+        None => return Err(none_here(project, view, named)?),
+    };
     let refuse = |what: &str| BusError::Precondition(PreconditionReason::False, Detail::new(what));
     if !left(&batch, &runs) {
         return Err(refuse("batch_complete: every entry has ended"));

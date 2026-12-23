@@ -360,6 +360,7 @@ impl Composition {
             live: Default::default(),
             life: LifeParts::default(),
             version: Arc::from(env!("CARGO_PKG_VERSION")),
+            sources: fid_types::Digest::parse(env!("FID_SOURCES")).ok(),
         };
         let table = CommandTable::build(
             manifest_digest,
@@ -486,6 +487,13 @@ impl Composition {
     /// the version hold it.
     pub fn with_program_version(mut self, version: &str) -> Self {
         self.free.version = Arc::from(version);
+        self
+    }
+
+    /// For a program that is made of other sources than this crate: a run is compared with the last one, and says so
+    /// if another program made that ([`fid_run::recalc`]).
+    pub fn with_sources(mut self, sources: fid_types::Digest) -> Self {
+        self.free.sources = Some(sources);
         self
     }
 

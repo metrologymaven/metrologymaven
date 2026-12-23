@@ -22,6 +22,7 @@ use crate::ledger::{run_started, RunEntry, RunLedger, RUN_STARTED};
 use crate::prepare::{
     prepare_run, BindCtx, BindingSource, InputSource, ProgramRef, RunError, RunFlags, RunIds, RunPlan,
 };
+use crate::recalc::Calculated;
 use crate::record::{run_branch, run_stage, NamesBefore, Outcome, RunRecord, SameFile};
 use fid_bus::error::{BusError, ConflictReason, Detail, InternalReason, NotFoundReason, PolicyReason};
 use fid_bus::error::{PreconditionReason, ValidationReason};
@@ -33,8 +34,8 @@ use fid_bus::principal::Principal;
 use fid_canon::{parse, CValue};
 use fid_program::interp::links::{identities, Elements};
 use fid_program::output::{
-    call_files, has_placeholder, is_part_file, is_serial, outputs, reads, resolve, tables_beside, wants_serial, words,
-    written, Output, RUN,
+    call_files, has_placeholder, is_part_file, is_serial, outputs, reads, resolve, tables_beside, wants_serial,
+    with_names, words, written, Output, RUN,
 };
 use fid_program::{
     binding_from_value, binding_to_value, Binding, BoundValue, Family, ParamType, Program, StepKind, Uuid7,
@@ -95,6 +96,7 @@ const FINALISE_DEF: &str = r#"{
  "id":"project.finalise_run","major":1,"title":"Finalise run",
  "description":"Writes the outcome of a program run on the run's own branch, once. The process that runs the program issues it; on any other branch it is refused.",
  "params_schema":{"type":"object","additionalProperties":false,"required":["outcome","run"],"properties":{
+  "calculated":{CALCULATED},
   "failure":{"type":"object","additionalProperties":false,"required":["code","step","text"],"description":"Why the run failed and at which step; none if it failed before its first step or at its end.","properties":{"code":{"type":"string","minLength":1,"maxLength":200},"step":{"type":["string","null"]},"text":{"type":"string","minLength":1,"maxLength":500}}},
   "from_inputs":{ROWS},
   "notes":{"type":"array","maxItems":50,"description":"What a person has to know of the run all the same: what an import warned of, or that a file names another part than the serial.","items":{"type":"object","additionalProperties":false,"required":["code","text"],"properties":{"code":{"enum":["algorithm_changed","import_warning","other_part"]},"text":{"type":"string","minLength":1,"maxLength":500}}}},
@@ -128,7 +130,9 @@ fn own_defs() -> Result<Vec<CommandDef>, DefError> {
         .into_iter()
         .map(|t| {
             crate::play::going::filled(
-                &t.replace("{WARN}", crate::play::state::WARNINGS).replace("{ROWS}", crate::inputs::ROWS),
+                &t.replace("{WARN}", crate::play::state::WARNINGS)
+                    .replace("{ROWS}", crate::inputs::ROWS)
+                    .replace("{CALCULATED}", crate::recalc::SCHEMA),
             )
         })
         .map(|t| CommandDef::from_value(parse(t.as_bytes()).unwrap_or(CValue::Null)))
@@ -396,7 +400,7 @@ pub fn plan(
         let registered = versions.iter().any(|v| v.state == LifeState::Registered);
         let how = match (registered, state.draft(&program).is_some()) {
             (true, _) => "it is registered: release it, or give its program_digest with trial",
-            (false, true) => "it is a draft: a person can try it out with trial",
+            (false, true) => "it is a draft: give its program_digest with trial to try it out",
             (false, false) => "the project has no draft of it either",
         };
         let what = format!("program_not_found: {program} has no released version; {how}");
@@ -482,6 +486,15 @@ pub fn plan(
     };
     let mut plan = prepare_run(&mut ctx, program, binding, principal, request.flags).map_err(|e| from_run(&e))?;
     let manifest = &*project.parsed_manifest()?;
+    // The program with the names of the files that this run writes, also where a parameter gives them.
+    let named = with_names(&parsed, manifest, &|param| match plan.record.binding().get(param) {
+        Some(BoundValue::Text(given)) => Some(given.clone()),
+        Some(_) => None,
+        None => {
+            let own = parsed.params.iter().find(|d| text(d.get("name")) == Some(param));
+            own.and_then(|d| text(d.get("default"))).map(str::to_owned)
+        }
+    });
     if !request.use_recorded_inputs {
         let place =
             |file: &str| resolve(file, &run_id.to_string(), request.serial.as_deref()).and_then(|f| project.place(&f));
@@ -508,14 +521,14 @@ pub fn plan(
             return Err(schema(&text));
         }
     }
-    if request.serial.is_none() && wants_serial(&parsed, manifest) {
+    if request.serial.is_none() && wants_serial(&named, manifest) {
         return Err(schema(&"serial_missing: the program writes a file named by the serial, so a run needs one"));
     }
     plan.record.shared_files = shared_files(project, principal, &parsed, manifest, &elements, known)?;
     // Whatever else a step reads by its name, so that the record says it and nobody replaces it on the way.
     let here = |file: &str| resolve(file, &run_id.to_string(), request.serial.as_deref());
     let mine: BTreeSet<_> =
-        written(&parsed, manifest).iter().filter_map(|(_, o)| project.place(&here(&o.file)?)).collect();
+        written(&named, manifest).iter().filter_map(|(_, o)| project.place(&here(&o.file)?)).collect();
     let mut looked = BTreeSet::new();
     for r in reads(&parsed, manifest).into_iter().filter(|r| !elements.shared.contains(&r.file)) {
         let Some(file) = here(&r.file) else { continue };
@@ -532,7 +545,7 @@ pub fn plan(
     }
     // One after the other in the main program, so both would run: the second would find the file.
     let mut twice = BTreeSet::new();
-    for step in &parsed.main {
+    for step in &named.main {
         let StepKind::Invoke { command, major, args, .. } = &step.kind else { continue };
         let key = CommandRef { id: command.clone(), major: *major };
         let Some(def) = manifest.commands.get(&key) else { continue };
@@ -551,7 +564,7 @@ pub fn plan(
     let mut files = BTreeSet::new();
     let run = run_id.to_string();
     let mut others = BTreeMap::new();
-    for (command, output) in written(&parsed, manifest) {
+    for (command, output) in written(&named, manifest) {
         if let Some(own) = here(&output.file).filter(|_| request.other_names && !output.file.contains(RUN)) {
             let other = here(&output.other(&run)).ok_or_else(|| invariant("a name lost its serial"))?;
             others.insert(plain(&own), other);
@@ -671,10 +684,15 @@ pub fn fold_run(runs: &mut BTreeMap<Uuid7, RunRecord>, meta: &EntryMeta, body: &
         None => None,
         Some(rows) => Some(crate::inputs::FromInput::rows(rows).ok_or_else(|| refuse("an input does not read"))?),
     };
+    let calculated = match body.get("calculated") {
+        None => None,
+        Some(v) => Some(crate::recalc::Calculated::read(v).ok_or_else(|| refuse("a calculation does not read"))?),
+    };
     if meta.command == crate::inputs::RECORD_INPUTS {
         let pending = |r: &&mut RunRecord| r.outcome() == Outcome::Pending && r.principal().kind == meta.kind;
-        let run = runs.get_mut(&id).filter(pending).filter(|_| own(id) && from_inputs.is_some());
-        run.ok_or_else(|| refuse("the inputs do not follow from their entry"))?.from_inputs = from_inputs;
+        let run = runs.get_mut(&id).filter(pending).filter(|_| own(id));
+        let run = run.ok_or_else(|| refuse("the inputs do not follow from their entry"))?;
+        (run.from_inputs, run.calculated) = (from_inputs, calculated);
         return Ok(());
     }
     let outcome = text(body.get("outcome")).and_then(Outcome::parse).ok_or_else(|| refuse("no outcome"))?;
@@ -702,7 +720,7 @@ pub fn fold_run(runs: &mut BTreeMap<Uuid7, RunRecord>, meta: &EntryMeta, body: &
         let wrote = |r: &&CValue| matches!(r, CValue::Obj(r) if matches!(r.get("entry"), Some(CValue::Str(_))));
         record.last_row = rows.iter().rfind(wrote).cloned();
     }
-    record.from_inputs = from_inputs;
+    (record.from_inputs, record.calculated) = (from_inputs, calculated);
     record.steps_missing = text(body.get("steps_missing")).map(str::to_owned);
     if let Some(CValue::Obj(f)) = body.get("failure") {
         let part = |k: &str| text(f.get(k)).map(str::to_owned).ok_or_else(|| refuse("a failure without its reason"));
@@ -757,41 +775,30 @@ fn same_files(record: &RunRecord, runs: &BTreeMap<Uuid7, RunRecord>, imported: &
 struct Start(Arc<dyn RunProject>);
 
 impl Start {
-    /// Notes the calculations of the program, and those that were others in its last run.
-    fn calculations(
+    /// What the last run of the program that `record` is of calculated with.
+    fn last_calculated(
         &self,
-        state: &ProgramState,
-        record: &mut RunRecord,
+        record: &RunRecord,
         runs: &BTreeMap<Uuid7, RunRecord>,
-    ) -> Result<(), BusError> {
-        let project = self.0.as_ref();
-        let (id, digest) = (record.program_id, record.program_digest);
-        let program = match state.draft(&id).filter(|p| p.digest().ok() == Some(digest)) {
-            Some(p) => p.clone(),
-            None => {
-                let parsed = bytes_of(state, id, &digest).and_then(|b| Program::parse(b).ok());
-                parsed.ok_or_else(|| invariant("the run's program version is gone"))?
-            }
-        };
-        let manifest = project.parsed_manifest()?;
-        let now = crate::recalc::of_steps(&crate::play::live::plan_steps(&program, &manifest), &manifest);
+    ) -> Result<Option<Calculated>, BusError> {
         // A trial shows a change first, and the first run after it must still tell it.
         let ended = |r: &&RunRecord| {
             let counts = record.trial || !r.trial;
-            r.program_id == id && r.run_id < record.run_id && r.outcome == Outcome::Succeeded && counts
+            r.program_id == record.program_id && r.run_id < record.run_id && r.outcome == Outcome::Succeeded && counts
         };
-        let mut before = BTreeSet::new();
-        if let Some(last) = runs.values().rev().find(ended).filter(|_| !now.is_empty()) {
-            before.clone_from(&last.algorithms);
-            if before.is_empty() {
-                let (branch, metas) = (run_branch(last.run_id), project.metas()?);
-                let steps = project.history(&branch)?;
-                let own = steps.iter().filter(|c| metas.get(&c.entry).is_some_and(|m| m.branch == branch));
-                own.flat_map(|c| &c.events).for_each(|e| crate::recalc::named_in(e, &mut before));
-            }
+        let Some(last) = runs.values().rev().find(ended) else { return Ok(None) };
+        if last.calculated.is_some() {
+            return Ok(last.calculated.clone());
         }
-        crate::recalc::note(record, &now, &before);
-        Ok(())
+        // A run of an older build has not noted it. What the events of its steps name is what is left.
+        let project = self.0.as_ref();
+        let (branch, metas) = (run_branch(last.run_id), project.metas()?);
+        let mut named = BTreeSet::new();
+        let steps = project.history(&branch)?;
+        let own = steps.iter().filter(|c| metas.get(&c.entry).is_some_and(|m| m.branch == branch));
+        own.flat_map(|c| &c.events).for_each(|e| crate::recalc::named_in(e, &mut named));
+        let algorithms = named.into_iter().map(|id| (id, BTreeSet::new())).collect();
+        Ok(Some(Calculated { fid: None, algorithms, unnamed: BTreeSet::new() }))
     }
 
     fn answer(
@@ -820,7 +827,7 @@ impl Start {
         let same =
             |r: &&RunRecord| r.program_id == record.program_id && r.variant == record.variant && r.run_id < run_id;
         record.names_before = NamesBefore::of(runs.values().filter(same));
-        self.calculations(&state, &mut record, &runs)?;
+        record.last_calculated = self.last_calculated(&record, &runs)?;
         record.same_files = same_files(&record, &*project.runs()?, &*project.imported()?);
         let event = run_started(&record)?;
         let stage = project.open_stage(view, &record, &kept_by(&state, &record)?)?;
@@ -901,6 +908,7 @@ impl Finalise {
         result.remove("notes");
         result.remove("part_names");
         result.remove("from_inputs");
+        result.remove("calculated");
         Ok((Event::new(EventType::new(RUN_FINISHED)?, params.clone()), CValue::Obj(result)))
     }
 

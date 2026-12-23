@@ -39,7 +39,7 @@
 //! `AUTO.RUN.EXEC.CMD` takes exactly this object as its parameters, so the bus's parameters
 //! commitment of the entry binds the run to the program, binding, inputs and flags asked for.
 
-use crate::recalc::{Recalculated, ALGORITHM_CHANGED};
+use crate::recalc::{Calculated, ALGORITHM_CHANGED};
 use fid_bus::principal::{PrincipalId, PrincipalKind, PrincipalRef};
 use fid_canon::{parse, to_canonical_bytes, CValue};
 use fid_program::output::is_serial;
@@ -50,11 +50,11 @@ use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Members of a record, sorted.
-pub const RECORD_KEYS: [&str; 24] = [
-    "algorithms",
+pub const RECORD_KEYS: [&str; 23] = [
     "binding",
     "branch",
     "inputs",
+    "last_calculated",
     "lifecycle_state",
     "other_names",
     "outcome",
@@ -63,7 +63,6 @@ pub const RECORD_KEYS: [&str; 24] = [
     "program_digest",
     "program_id",
     "program_version",
-    "recalculated",
     "run_id",
     "same_files",
     "seen_parts",
@@ -80,10 +79,9 @@ pub const RECORD_KEYS: [&str; 24] = [
 /// The members that records of older builds do not have: they gave no serial, shared no files that they knew of,
 /// and nobody said that recorded files may be read. A record has [`NamesBefore`] and `same_files` only if there is
 /// something to say.
-const LATER_KEYS: [&str; 11] = [
-    "algorithms",
+const LATER_KEYS: [&str; 10] = [
+    "last_calculated",
     "other_names",
-    "recalculated",
     "same_files",
     "seen_parts",
     "serial",
@@ -311,10 +309,10 @@ pub struct RunRecord {
     /// The part is measured again, and the names of its files may be taken: each file that is known before the run
     /// starts, with the name that this run gives it.
     pub(crate) other_names: Option<BTreeMap<String, String>>,
-    /// The calculations that the commands of the program have ([`crate::recalc`]).
-    pub(crate) algorithms: BTreeSet<String>,
-    /// Those that had another version in the last run of the program.
-    pub(crate) recalculated: Vec<Recalculated>,
+    /// What the last run of the program calculated with ([`crate::recalc`]).
+    pub(crate) last_calculated: Option<Calculated>,
+    /// What this one calculated with, from its outcome or, before that, from what it noted; no member of the record.
+    pub(crate) calculated: Option<Calculated>,
     /// The names of parts and pieces in the results, from its outcome; no member of the record.
     pub(crate) part_names: BTreeSet<String>,
     /// The notes of its outcome; no member of the record.
@@ -410,11 +408,6 @@ impl RunRecord {
         self.other_names.as_ref()
     }
 
-    /// The calculations of the program that had another version in its last run.
-    pub fn recalculated(&self) -> &[Recalculated] {
-        &self.recalculated
-    }
-
     /// What the files of the earlier runs of the program called their parts.
     pub fn names_before(&self) -> &NamesBefore {
         &self.names_before
@@ -430,11 +423,14 @@ impl RunRecord {
         self.last_row.as_ref()
     }
 
-    /// The record with the elements that `event`, the last of the run so far, says came from an input.
+    /// The record with what `event`, the last of the run so far, says: the elements that came from an input, and what
+    /// the steps calculated with.
     pub fn with_inputs_of(mut self, event: &CValue) -> Result<RunRecord, RecordError> {
         let CValue::Obj(event) = event else { return Err(RecordError("from_inputs")) };
         let read = |rows| crate::inputs::FromInput::rows(rows).ok_or(RecordError("from_inputs"));
         self.from_inputs = event.get("from_inputs").map(read).transpose()?;
+        let read = |v| Calculated::read(v).ok_or(RecordError("calculated"));
+        self.calculated = event.get("calculated").map(read).transpose()?;
         Ok(self)
     }
 
@@ -452,6 +448,14 @@ impl RunRecord {
     /// Why the run failed. `None` for any other run, and for a failed one of an older build.
     pub fn failure(&self) -> Option<&Failure> {
         self.failure.as_ref()
+    }
+
+    /// Whether the run failed because it could not write a file: the disk was full, the folder closed or the name
+    /// taken. That says nothing of the part, so a batch that is resumed measures it again (decision D-125, 15).
+    pub fn could_not_write(&self) -> bool {
+        const CODES: [&str; 2] = ["internal/storage", "policy/would_overwrite"];
+        let code = self.failure.as_ref().map(|f| f.code.split(": ").next().unwrap_or_default());
+        self.outcome == Outcome::Failed && code.is_some_and(|c| CODES.contains(&c))
     }
 
     /// The files that steps read and that the record does not name, once the run has ended.
@@ -534,14 +538,11 @@ impl RunRecord {
         ];
         let same = self.same_files.iter().map(SameFile::to_value).collect();
         let same = (!self.same_files.is_empty()).then_some(("same_files", CValue::Arr(same)));
-        let algorithms = self.algorithms.iter().cloned().map(CValue::Str).collect();
-        let algorithms = (!self.algorithms.is_empty()).then_some(("algorithms", CValue::Arr(algorithms)));
-        let anew = self.recalculated.iter().map(Recalculated::to_value).collect();
-        let anew = (!self.recalculated.is_empty()).then_some(("recalculated", CValue::Arr(anew)));
+        let last = self.last_calculated.as_ref().map(|c| ("last_calculated", c.to_value()));
         let other = self.other_names.as_ref().map(|names| {
             ("other_names", CValue::Obj(names.iter().map(|(file, name)| (file.clone(), s(name))).collect()))
         });
-        let more = same.into_iter().chain(algorithms).chain(anew).chain(other);
+        let more = same.into_iter().chain(last).chain(other);
         CValue::Obj(
             pairs.into_iter().chain(more).chain(self.names_before.members()).map(|(k, v)| (k.to_owned(), v)).collect(),
         )
@@ -659,21 +660,11 @@ impl RunRecord {
                 }
                 Some(_) => return Err(RecordError("other_names")),
             },
-            algorithms: match o.get("algorithms") {
-                None => BTreeSet::new(),
-                Some(CValue::Arr(all)) => {
-                    let one = |v: &CValue| if let CValue::Str(s) = v { Some(s.clone()) } else { None };
-                    all.iter().map(one).collect::<Option<_>>().ok_or(RecordError("algorithms"))?
-                }
-                Some(_) => return Err(RecordError("algorithms")),
+            last_calculated: match o.get("last_calculated") {
+                None => None,
+                Some(v) => Some(Calculated::read(v).ok_or(RecordError("last_calculated"))?),
             },
-            recalculated: match o.get("recalculated") {
-                None => Vec::new(),
-                Some(CValue::Arr(all)) => {
-                    all.iter().map(Recalculated::read).collect::<Option<_>>().ok_or(RecordError("recalculated"))?
-                }
-                Some(_) => return Err(RecordError("recalculated")),
-            },
+            calculated: None,
             part_names: BTreeSet::new(),
             notes: Vec::new(),
             unrecorded: BTreeSet::new(),
@@ -715,7 +706,7 @@ pub(crate) fn older_params(record: &RunRecord) -> Option<CValue> {
         && record.shared_files.is_empty()
         && record.same_files.is_empty()
         && record.names_before == NamesBefore::default()
-        && record.algorithms.is_empty()
+        && record.last_calculated.is_none()
         && record.other_names.is_none()
         && record.step_files.is_empty();
     let CValue::Obj(mut params) = run_params(record) else { return None };
@@ -810,20 +801,18 @@ pub const RECORD_SCHEMA: &str = r#"{
       }
     },
     "other_names": {"type": "object", "additionalProperties": {"type": "string"}},
-    "algorithms": {"type": "array", "minItems": 1, "maxItems": 200, "items": {"type": "string"}},
-    "recalculated": {
-      "type": "array",
-      "minItems": 1,
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["algorithm", "now", "steps", "was"],
-        "properties": {
-          "algorithm": {"type": "string"},
-          "now": {"type": "string"},
-          "steps": {"type": "array", "items": {"type": "integer", "minimum": 1}},
-          "was": {"type": "string"}
-        }
+    "last_calculated": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["algorithms", "unnamed"],
+      "properties": {
+        "algorithms": {
+          "type": "object",
+          "maxProperties": 200,
+          "additionalProperties": {"type": "array", "items": {"type": "integer", "minimum": 1}}
+        },
+        "fid": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "unnamed": {"type": "array", "items": {"type": "integer", "minimum": 1}}
       }
     },
     "seen_parts": {"type": "array", "minItems": 1, "maxItems": 20, "uniqueItems": true, "items": {"type": "string"}},

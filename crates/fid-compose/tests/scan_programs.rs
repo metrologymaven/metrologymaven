@@ -76,7 +76,11 @@ fn part(seed: u64, excess: f64) -> Mesh {
 }
 
 fn session(base: &Path) -> Track {
-    let composition = Composition::workspace().unwrap().with_geometry_loader(|_, state| {
+    session_of(base, Composition::workspace().unwrap())
+}
+
+fn session_of(base: &Path, program: Composition) -> Track {
+    let composition = program.with_geometry_loader(|_, state| {
         let mut bodies = BTreeMap::new();
         let mut cad = |body: &Body, low: [f64; 3], high: [f64; 3]| {
             let digest = body_digest(body);
@@ -185,7 +189,13 @@ fn made_on(dir: &Path, branch: &str) -> Vec<(String, CValue)> {
 
 /// Records `steps` on the first part, makes a program of them, runs it on the next part and does the same
 /// there by hand. `own` are the names of the things of a part, and `shared` those of the program.
-fn on_the_next_part(name: &str, before: &[Step], steps: &[Step], own: &[(&str, u128)], shared: &[(&str, u128)]) {
+fn on_the_next_part(
+    name: &str,
+    before: &[Step],
+    steps: &[Step],
+    own: &[(&str, u128)],
+    shared: &[(&str, u128)],
+) -> Again {
     let base = temp_dir(name);
     let dir = new_project(&base);
     let mut t = session(&base);
@@ -251,6 +261,27 @@ fn on_the_next_part(name: &str, before: &[Step], steps: &[Step], own: &[(&str, u
         assert_eq!(run, hand, "{} on the next part", run.0);
         assert!(run != recorded, "{} has the recorded part", run.0);
     }
+    Again { base, ask: ask.map(|(k, v)| (k, v)).into() }
+}
+
+/// The run of the program on the next part, to be sent again.
+struct Again {
+    base: std::path::PathBuf,
+    ask: Vec<(&'static str, CValue)>,
+}
+
+impl Again {
+    /// What a run by a `fid` made of the sources `of` warns of; `None` is this program.
+    fn told(&self, of: Option<u8>) -> String {
+        let program = Composition::workspace().unwrap();
+        let program = match of {
+            Some(n) => program.with_sources(fid_types::Digest::from_bytes([n; 32])),
+            None => program,
+        };
+        let ran = go(&mut session_of(&self.base, program), "program.run@1", &self.ask);
+        assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+        list(&ran, "warnings").iter().map(|w| text(w, "message")).collect()
+    }
 }
 
 #[test]
@@ -304,7 +335,7 @@ fn parts_of_a_mesh_are_selected_part_by_part() {
 
 #[test]
 fn a_part_is_compared_and_measured_part_by_part() {
-    on_the_next_part(
+    let again = on_the_next_part(
         "scan-programs-compare",
         &[("bottom", "mesh.select_patch", r#"{"max_dihedral":0.1,"mesh":"$mesh","seed_triangle":3700}"#)],
         &[
@@ -328,6 +359,12 @@ fn a_part_is_compared_and_measured_part_by_part() {
         &[("part", PART)],
         &[("nominal", NOMINAL), ("mesh", NOMINAL_MESH)],
     );
+    // D-125, 13: with the same fid nothing is told. Another one says once which steps it cannot judge.
+    assert_eq!(again.told(None), "");
+    let other = again.told(Some(9));
+    assert!(other.contains("another version of fid, and nobody can tell whether steps "), "{other}");
+    assert_eq!(again.told(Some(9)), "");
+    assert_eq!(again.told(None), other);
 }
 
 #[test]
