@@ -107,6 +107,7 @@ fn ac1_ac6_the_kernel_passes_and_the_journal_keeps_the_record() {
     assert_eq!(summary(&record), [12.0, 0.0, 0.0], "{record:?}");
     let manifest = toy("toy_manifest_digest").as_str().to_owned();
     assert_eq!(text_at(&record, &["kernel_manifest_digest"]), Some(manifest));
+    assert_eq!(text_at(&record, &["kernel_note"]), None, "a released kernel has a digest");
     assert_eq!(text_at(&record, &["mpe_table"]).as_deref(), Some("rdl-mpe@1"));
     let headers = journal_headers(&base.join("p"));
     assert_eq!(headers.len(), before + 1);
@@ -131,6 +132,10 @@ fn ac5_a_dry_run_leaves_the_journal() {
     t.pump(&mut ());
     let e = t.take(id).unwrap().envelope;
     assert_eq!(e.outcome, Outcome::DryRun, "{e:?}");
+    // A dry run answers with the events it would commit, and the record is one of them.
+    let answer = String::from_utf8(fid_canon::to_canonical_bytes(&e.result.unwrap()).unwrap()).unwrap();
+    let note = r#""kernel_note":"no released version was tested: this record names no kernel manifest""#;
+    assert!(answer.contains(note), "{answer}");
     drop(t);
     assert_eq!(journal_headers(&base.join("p")).len(), before);
     std::fs::remove_dir_all(base).unwrap();

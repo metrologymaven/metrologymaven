@@ -132,12 +132,18 @@ rustix = { version = "1", features = ["fs", "process"] }
 [target.'cfg(windows)'.dependencies]
 fid-ctrl-acl = { path = "../fid-ctrl-acl" }
 
+# The digest of the kernel sources of this build (D-108): the SHA-256 that the program itself uses.
+[build-dependencies]
+fid-canon = { path = "../fid-canon" }
+
 [dev-dependencies]
 # A package of the real program is calculated again by the verifier (TRUST.REPLAY.VALUE).
 fid-verify = { path = "../fid-verify" }
 fid-vreplay = { path = "../fid-vreplay" }
 # A program run through the kiosk logic on a real project (VIZ.KIOSK). Test-only.
 fid-kiosk = { path = "../fid-kiosk" }
+# The synthetic parts of fid-scan-cmd's tests.
+fid-uuid = { path = "../fid-uuid" }
 fid-hal-idl = { path = "../fid-hal-idl" }
 # Build approved-root snapshots in unit and integration tests without changing machine settings.
 fid-bus = { path = "../fid-bus", features = ["test-support"] }

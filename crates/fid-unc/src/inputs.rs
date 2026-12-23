@@ -15,6 +15,10 @@
 //! - values of different characteristics whose correlation the model does not state (rule 7);
 //! - values that may have been measured on different parts: in the implicit stage of a project nobody has said
 //!   for which part a file is, and a file can name several parts;
+//! - an input from repeated readings (a type A dataset) that is not a scaled t distribution: the model then does
+//!   not say how many readings there were, and with few of them the uncertainty is too small;
+//! - correlated inputs that are not normal: the Monte Carlo engine cannot draw them, so nothing can check the normal
+//!   distribution that the limits of linear propagation rest on (D-118);
 //! - an operator that corrects the value, because no result says which corrections it has already (rule 1),
 //!   or that is made for one size (rule 6). One that this program does not know counts as both;
 //! - a moved distribution that reaches below zero (rule 5). Only this mark lets a result be released.
@@ -24,7 +28,8 @@ use crate::results::{Results, ResultsError};
 use crate::uec::{Declarations, UecError};
 use fid_kci::kci::json::Json;
 use fid_kunc::contrib::operators::{traits, Operator};
-use fid_kunc::model::{InputNode, OperatorNode, UncertaintyModel};
+use fid_kunc::dist::Params;
+use fid_kunc::model::{InputNode, InputSourceKind, OperatorNode, UncertaintyModel};
 use fid_kunc::prop::estimates::{reaches_below_zero, ONE_SIDED};
 use fid_kunc::{EvidenceClass, Mark};
 use fid_types::Digest;
@@ -99,6 +104,10 @@ pub struct Inputs {
     pub correlation_not_declared: Vec<(String, String)>,
     /// Whether the values may have been measured on different parts.
     pub part_unclear: bool,
+    /// The inputs from repeated readings without degrees of freedom.
+    pub dof_unknown: Vec<String>,
+    /// The inputs that are not normal and in a correlation group.
+    pub correlated_shapes: Vec<String>,
     /// The operators that hold a size or correct the value, in the order of the model.
     pub operators: Vec<OperatorNote>,
 }
@@ -110,14 +119,33 @@ impl Inputs {
         let on = |mark: &Mark| match mark {
             Mark::CorrelationNotDeclared => !self.correlation_not_declared.is_empty(),
             Mark::CorrectionsUnknown => self.operators.iter().any(|o| o.corrects_value),
+            Mark::DofUnknown => !self.dof_unknown.is_empty(),
+            Mark::ShapeNotChecked => !self.correlated_shapes.is_empty(),
             Mark::OperatorSizeFixed => self.operators.iter().any(|o| o.holds_size),
             Mark::PartUnclear => self.part_unclear,
             Mark::ReachesBelowZero => any(|m| m.reaches_below_zero),
             // Known only once the model is evaluated (`propagate`).
-            Mark::ValueDiffers => false,
+            Mark::ValueDiffers | Mark::KernelUnreleased => false,
             Mark::ValueUncertaintyUnknown => any(|m| m.uncertainty_unknown),
         };
         Mark::ALL.iter().copied().filter(on).collect()
+    }
+
+    /// What a person has to know about a mark that comes from the model itself.
+    pub fn advice(&self) -> Vec<String> {
+        let say = |id: &String| {
+            format!(
+                "{id} comes from repeated readings, and the model does not say how many, so with few readings the uncertainty is too small: give it a scaled t distribution with its degrees of freedom (readings - 1), which takes at least 4 readings"
+            )
+        };
+        let mut out: Vec<String> = self.dof_unknown.iter().map(say).collect();
+        if !self.correlated_shapes.is_empty() {
+            out.push(format!(
+                "{}: correlated and not normal, which the Monte Carlo method cannot draw yet; so linear propagation is the only method, and its limits rest on a normal distribution that nothing has checked",
+                self.correlated_shapes.join(", ")
+            ));
+        }
+        out
     }
 
     /// The measured value of each input, for `fid_kunc::prop::estimates::Estimates::new`.
@@ -294,8 +322,22 @@ pub fn inputs_for(
         inputs,
         correlation_not_declared,
         part_unclear: part_unclear || parts.len() > 1,
+        dof_unknown: model.inputs().iter().filter(|i| without_dof(i)).map(|i| i.id.clone()).collect(),
+        correlated_shapes: correlated_shapes(model),
         operators: model.operators().iter().filter_map(note).collect(),
     })
+}
+
+/// Whether the input is from repeated readings and does not say how many. Only a scaled t distribution does.
+fn without_dof(input: &InputNode) -> bool {
+    let repeated = input.source.as_ref().is_some_and(|s| s.kind == InputSourceKind::TypeADataset);
+    repeated && !matches!(input.distribution.params(), Params::ScaledT { .. })
+}
+
+fn correlated_shapes(model: &UncertaintyModel) -> Vec<String> {
+    let grouped: BTreeSet<&String> = model.correlations().iter().flat_map(|g| &g.inputs).collect();
+    let shaped = |i: &&InputNode| grouped.contains(&i.id) && !matches!(i.distribution.params(), Params::Normal { .. });
+    model.inputs().iter().filter(shaped).map(|i| i.id.clone()).collect()
 }
 
 fn note(op: &OperatorNode) -> Option<OperatorNote> {

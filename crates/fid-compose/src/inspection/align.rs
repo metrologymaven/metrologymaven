@@ -414,7 +414,9 @@ impl Handler for Command {
         if ctx.cancel().is_cancelled() {
             return Err(HandlerError::Cancelled);
         }
-        let done = self.execute(view, params.value(), ctx);
+        // These take a unit for their plain numbers, so they have to know which values stated one of their own.
+        let with_unit = fid_align::WITH_UNIT.contains(&self.id.as_str());
+        let done = self.execute(view, if with_unit { params.entered() } else { params.value() }, ctx);
         if ctx.cancel().is_cancelled() {
             return Err(HandlerError::Cancelled);
         }

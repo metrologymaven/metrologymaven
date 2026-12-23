@@ -510,7 +510,8 @@ pub fn append_outcome(e: &JournalError) -> AppendOutcome {
         | JournalError::TimeRegressed { .. }
         | JournalError::TimeAhead { .. }
         | JournalError::EmptyStream(_)
-        | JournalError::ReadOnly(_) => AppendOutcome::NotAppended,
+        | JournalError::ReadOnly(_)
+        | JournalError::NotOpened { .. } => AppendOutcome::NotAppended,
     }
 }
 
@@ -538,7 +539,8 @@ pub fn journal_error(e: &JournalError) -> BusError {
         JournalError::AppendFailed(_)
         | JournalError::MissingBlob(_)
         | JournalError::ChainInvalid(_)
-        | JournalError::EmptyStream(_) => BusError::Internal(InternalReason::JournalUnavailable, d),
+        | JournalError::EmptyStream(_)
+        | JournalError::NotOpened { .. } => BusError::Internal(InternalReason::JournalUnavailable, d),
     }
 }
 
