@@ -68,7 +68,7 @@ What is in the settings file of the computer holds for everybody who uses it:
 
 Write the place itself in both settings. `fid` follows a link in such a path only if the link and every folder above it belong to `root` and nobody else can write to these folders, as with `/tmp` on macOS. On Windows it follows none. With any other link the folder allows nothing, because whoever can change the link could move your limit; the refusal names the link. For `bus.fs_roots` that holds unless `bus.folder_limit` is `"any"`.
 
-A name that no setting has, such as `bus.folder_limits`, has no effect, and in a folder of the limit that is not there nobody can have one. `fid settings list-folders`, under `notes`, and `fid doctor` say so.
+A name that no setting has, such as `bus.folder_limits`, has no effect in `values`, and in a folder of the limit that is not there nobody can have one. `fid settings list-folders`, under `notes`, and `fid doctor` say so.
 
 `fid` uses the file only if nobody but an administrator can change it, and says so if that is not the case. No `fid` command changes these settings.
 
@@ -118,14 +118,15 @@ An administrator can lock settings for everybody on the computer. Write them und
 }
 ```
 
-- What is in `values` is a default for the computer. A user can change it where the setting allows that; the approved folders are a setting that only the administrator sets.
+- What is in `values` is a default for the computer. A user can change it where the setting allows that; `bus.fs_roots` and `bus.folder_limit` only the administrator sets, so they hold in either of the two.
 - What is in `locked` holds before everything else. `fid settings list-values` shows such a setting with the source `managed` and names the file.
+- A locked `bus.own_folders` is the list of folders of every user, and nobody can add to it. `[]` allows none but those of `bus.fs_roots`.
 - To lock something in a file with the format `fid-settings/1`, change the format to `fid-settings/2` too.
-- A setting can be in one of the two only. A name that is no setting, or a wrong value in `locked`, stops `fid` with a message that names it.
+- A setting can be in one of the two only. A name that is no setting, or a wrong value in `locked`, stops `fid` with a message that names it. A wrong `bus.fs_roots` or `bus.folder_limit` stops it in `values` too. An assistant or an app that runs already opens no file any more from then on.
 
 **A file `policy.toml`** in the same folder is not read by any version of `fid`. `fid` does not run while it is there. Move what it locks into `locked` of `settings.json`, and remove it.
 
-**Containers:** a container often does not know the user `root` of the computer. Without the folder `fiducial` the commands that need no project work there. A project does not, because no folder is approved, and the settings are not used if the container cannot show who can change them. Run `fid` outside of the container then, or start the container so that it knows that user.
+**Containers:** a container often does not know the user `root` of the computer. Without the folder `fiducial` everything works there, with the folders of the user. With it, the settings are not used if the container cannot show who can change them. Run `fid` outside of the container then, or start the container so that it knows that user.
 
 **Windows:** the folder `Fiducial` and the file have to belong to the group Administrators, and nobody but administrators may change them. That is so for what an administrator makes in a command window or a PowerShell window that was opened with "Run as administrator":
 

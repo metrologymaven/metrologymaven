@@ -15,7 +15,7 @@
 use std::sync::OnceLock;
 
 use fid_bus::error::{BusError, Detail, PreconditionReason};
-use fid_bus::policy::fs::{check_limit_value, check_roots_value, Folders, Roots, LIMIT_KEY, ROOTS_KEY};
+use fid_bus::policy::fs::{check_limit_value, check_roots_value, Folders, LIMIT_KEY, ROOTS_KEY};
 use fid_bus_api::PortKind;
 use fid_canon::CValue;
 use fid_catalog::{catalog_location, CATALOG_PATH_KEY};
@@ -163,11 +163,6 @@ impl Administrator {
             Some(why) => Err(why.to_owned()),
             None => crate::folders::read(user, &self.machine),
         }
-    }
-
-    /// The approved folders; with none, why.
-    pub fn roots(&self, user: &FileStore) -> Roots {
-        self.folders(user).map_or_else(|why| Roots::refused(&why), |folders| folders.roots())
     }
 }
 
