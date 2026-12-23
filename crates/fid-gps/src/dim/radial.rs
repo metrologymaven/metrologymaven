@@ -43,8 +43,8 @@
 
 use crate::dmt::AlgId;
 use fid_fit::contract::{
-    algorithm_id, encode, Fit, FitError, FitParams, FitResult, FittedFeature, Method, PointsView, Primitive,
-    DEFAULT_COND_MAX,
+    algorithm_id, encode, Constraint, Fit, FitError, FitParams, FitResult, FittedFeature, Method, PointsView,
+    Primitive, DEFAULT_COND_MAX,
 };
 use fid_fit::{ls_cyl, ls_rnd};
 use fid_types::Digest;
@@ -110,6 +110,11 @@ pub enum RadialError {
         /// The algorithm ID.
         alg: String,
     },
+    /// `near_not_applicable`: a direction for a feature that is not a cylinder.
+    NearNotApplicable,
+    /// `fit_refused{axis_ambiguous}`: the points lie on more than one cylinder. Holds the sentence of `fid-fit`, which
+    /// names them.
+    OtherCylinders(String),
     /// `fit_refused{code}`: `fid-fit` refused the fit, or its result is not a basis for a value
     /// (step 5). `code` is `fid-fit`'s error code, `ill_conditioned` or `bad_radius`.
     FitRefused {
@@ -133,7 +138,8 @@ impl RadialError {
             RadialError::FitMethodMismatch { .. } => "fit_method_mismatch",
             RadialError::AmbiguousAssociation { .. } => "ambiguous_association",
             RadialError::FitUnavailable { .. } => "fit_unavailable",
-            RadialError::FitRefused { .. } => "fit_refused",
+            RadialError::NearNotApplicable => "near_not_applicable",
+            RadialError::FitRefused { .. } | RadialError::OtherCylinders(_) => "fit_refused",
         }
     }
 
@@ -143,6 +149,9 @@ impl RadialError {
 
     /// The refusal of a `fid-fit` error, keeping the flags of a flagged fit.
     pub fn from_fit(e: &FitError) -> RadialError {
+        if let Some(says) = other_cylinders(e) {
+            return RadialError::OtherCylinders(says);
+        }
         match e {
             FitError::FlaggedFit { local_optimum_only, suspect_axis, .. } => RadialError::FitRefused {
                 code: e.code(),
@@ -176,12 +185,26 @@ impl fmt::Display for RadialError {
                 }
                 Ok(())
             }
-            RadialError::GaugePositionMissing | RadialError::GaugeNotApplicable => f.write_str(c),
+            RadialError::OtherCylinders(says) => write!(f, "{c}{{axis_ambiguous}}: {says}"),
+            RadialError::GaugePositionMissing | RadialError::GaugeNotApplicable | RadialError::NearNotApplicable => {
+                f.write_str(c)
+            }
         }
     }
 }
 
 impl std::error::Error for RadialError {}
+
+/// The sentence of a refusal because of other cylinders, with what to type if no direction was given.
+pub(crate) fn other_cylinders(e: &FitError) -> Option<String> {
+    match e {
+        FitError::AxisAmbiguous { near: false, .. } => {
+            Some(format!("{e} (parameter `near`, on the command line --near 0,0,1)"))
+        }
+        FitError::AxisAmbiguous { .. } => Some(e.to_string()),
+        _ => None,
+    }
+}
 
 /// The inputs of one evaluation.
 #[derive(Debug, Clone, Copy)]
@@ -196,6 +219,9 @@ pub struct RadialInput<'a> {
     pub xyz: &'a [f64],
     /// The gauge position (cones only).
     pub gauge: Option<Gauge>,
+    /// About where the axis of a cylinder points, if that is known: the direction of a plane's normal, of an axis or of
+    /// the nominal feature. Only cylinders within 30 degrees of it are looked at.
+    pub near: Option<[f64; 3]>,
 }
 
 /// The result of [`evaluate`].
@@ -269,13 +295,17 @@ fn available(primitive: Primitive) -> Option<(u32, u32, u32)> {
 // `FitError` is `fid-fit`'s own error (about 136 bytes, see the note in `fid-fit`); it is
 // returned at most once per evaluation and mapped at once, so it is not boxed.
 #[allow(clippy::result_large_err)]
-fn run_fit(primitive: Primitive, pts: &PointsView<'_>) -> Result<FitResult, FitError> {
+fn run_fit(primitive: Primitive, pts: &PointsView<'_>, near: Option<[f64; 3]>) -> Result<FitResult, FitError> {
     match primitive {
         Primitive::Circle2 => ls_rnd::Circle2Ls.fit(pts, &ls_rnd::default_params(), None),
         Primitive::Circle3 => ls_rnd::Circle3Ls.fit(pts, &ls_rnd::default_params(), None),
         Primitive::Sphere => ls_rnd::SphereLs.fit(pts, &ls_rnd::default_params(), None),
         // The trait entry point: a flagged cylinder is `FlaggedFit`, never returned.
-        Primitive::Cylinder => ls_cyl::CylinderLs.fit(pts, &FitParams::new(Method::LeastSquares), Some(0)),
+        Primitive::Cylinder => {
+            let mut params = FitParams::new(Method::LeastSquares);
+            params.constraints.extend(near.map(Constraint::NearAxisDirection));
+            ls_cyl::CylinderLs.fit(pts, &params, Some(0))
+        }
         _ => Err(FitError::MethodUndefined { primitive, method: Method::LeastSquares }),
     }
 }
@@ -313,6 +343,9 @@ pub fn evaluate(inp: &RadialInput<'_>) -> Result<RadialValue, RadialError> {
         (Primitive::Cone, Some(_)) | (_, None) => {}
         (_, Some(_)) => return Err(RadialError::GaugeNotApplicable),
     }
+    if inp.near.is_some() && primitive != Primitive::Cylinder {
+        return Err(RadialError::NearNotApplicable);
+    }
     match inp.association {
         [] => return Err(RadialError::FitMethodMismatch { feature: feature_alg.to_owned(), chain: "none".to_owned() }),
         [one] if one.as_str() != feature_alg => {
@@ -334,7 +367,7 @@ pub fn evaluate(inp: &RadialInput<'_>) -> Result<RadialValue, RadialError> {
         return Err(unavailable());
     }
     let pts = PointsView::new(inp.xyz, None).map_err(|e| RadialError::from_fit(&e))?;
-    let result = run_fit(primitive, &pts).map_err(|e| RadialError::from_fit(&e))?;
+    let result = run_fit(primitive, &pts, inp.near).map_err(|e| RadialError::from_fit(&e))?;
     if result.algorithm.to_string() != feature_alg {
         return Err(unavailable());
     }
@@ -417,8 +450,14 @@ mod tests {
         let pts = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0, 0.0, 0.0, -1.0, 0.0];
         for s in ["fit.circle3.mi@1.0.0", "fit.circle3.ls@2.0.0", "fit.cylinder.mc@1.0.0"] {
             let a = alg(s);
-            let inp =
-                RadialInput { measure: Measure::Radius, feature_fit: &a, association: &[&a], xyz: &pts, gauge: None };
+            let inp = RadialInput {
+                measure: Measure::Radius,
+                feature_fit: &a,
+                association: &[&a],
+                xyz: &pts,
+                gauge: None,
+                near: None,
+            };
             assert_eq!(evaluate(&inp).unwrap_err().to_string(), format!("fit_unavailable{{{s}}}"));
         }
     }

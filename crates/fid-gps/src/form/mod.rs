@@ -21,10 +21,12 @@ use crate::dmt::{OperatorChain, OperatorKind, Param};
 use core::cmp::Ordering;
 use core::fmt;
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue};
-use fid_fit::contract::{Fit, FitParams, FittedFeature, Method, PointsView};
+use fid_fit::contract::{Constraint, Fit, FitError, FitParams, FittedFeature, Method, PointsView};
 use fid_fit::mz_line3::{self, MzLine3Params};
 use fid_fit::{ls_cyl, ls_lin, ls_rnd, mz_cyl, mz_flat, vor};
 use fid_num::{f as numf, red};
+
+use crate::dim::radial::other_cylinders;
 use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -132,6 +134,9 @@ pub enum FormError {
     UnsupportedStep { alg: String },
     /// `fit_refused{code}`: pass-through error from KRN fit (degenerate set, unavailable fit, etc.).
     FitRefused { code: &'static str },
+    /// `fit_refused{axis_ambiguous}`: the points lie on more than one cylinder. Holds the sentence of `fid-fit`, which
+    /// names them.
+    OtherCylinders(String),
 }
 
 impl FormError {
@@ -142,7 +147,7 @@ impl FormError {
             FormError::NanInput => "nan_input",
             FormError::ResidualCountMismatch { .. } => "residual_count_mismatch",
             FormError::UnsupportedStep { .. } => "unsupported_step",
-            FormError::FitRefused { .. } => "fit_refused",
+            FormError::FitRefused { .. } | FormError::OtherCylinders(_) => "fit_refused",
         }
     }
 }
@@ -160,11 +165,16 @@ impl fmt::Display for FormError {
             }
             FormError::UnsupportedStep { alg } => write!(f, "unsupported_step{{{alg}}}"),
             FormError::FitRefused { code } => write!(f, "fit_refused{{{code}}}"),
+            FormError::OtherCylinders(says) => write!(f, "fit_refused{{axis_ambiguous}}: {says}"),
         }
     }
 }
 
 impl std::error::Error for FormError {}
+
+fn cylinder_refused(e: FitError) -> FormError {
+    other_cylinders(&e).map_or(FormError::FitRefused { code: e.code() }, FormError::OtherCylinders)
+}
 
 /// Common form evaluation payload (`GDT.FORM.FCORE` Scope & `REQ-001`..`REQ-006`).
 #[derive(Debug, Clone, PartialEq)]
@@ -256,6 +266,43 @@ pub trait FitProvider {
     fn fit_minimum_zone(&self, element: FormElement, points: &[[f64; 3]]) -> Result<FitOutcome, FormError>;
     /// Runs the least-squares fit for `element`.
     fn fit_least_squares(&self, element: FormElement, points: &[[f64; 3]]) -> Result<FitOutcome, FormError>;
+    /// The cylinder fit of `association` among the cylinders within 30 degrees of the direction `near`. A provider
+    /// without one refuses it.
+    fn fit_cylinder_near(
+        &self,
+        association: FormAssociation,
+        points: &[[f64; 3]],
+        near: [f64; 3],
+    ) -> Result<FitOutcome, FormError> {
+        let _ = (association, points, near);
+        Err(FormError::FitRefused { code: "near_unavailable" })
+    }
+}
+
+/// A provider whose cylinder fits look near a direction only.
+pub(super) struct NearProvider<'a> {
+    pub krn: &'a dyn FitProvider,
+    pub near: [f64; 3],
+}
+
+impl FitProvider for NearProvider<'_> {
+    fn mz_available(&self, element: FormElement) -> bool {
+        self.krn.mz_available(element)
+    }
+
+    fn fit_minimum_zone(&self, element: FormElement, points: &[[f64; 3]]) -> Result<FitOutcome, FormError> {
+        match element {
+            FormElement::Cylinder => self.krn.fit_cylinder_near(FormAssociation::MinimumZone, points, self.near),
+            _ => self.krn.fit_minimum_zone(element, points),
+        }
+    }
+
+    fn fit_least_squares(&self, element: FormElement, points: &[[f64; 3]]) -> Result<FitOutcome, FormError> {
+        match element {
+            FormElement::Cylinder => self.krn.fit_cylinder_near(FormAssociation::LeastSquares, points, self.near),
+            _ => self.krn.fit_least_squares(element, points),
+        }
+    }
 }
 
 /// Evaluates form deviation through the shared `GDT.FORM.FCORE` contract (`REQ-001`..`REQ-006`).
@@ -433,14 +480,16 @@ const FEW_POINTS: usize = 64;
 /// cylinder has a smaller sum of squares. With few scattered points the least-squares fit can end at a
 /// wrong cylinder without noticing. The minimum-zone fit searches every direction, so it finds most of
 /// these; a `false` proves nothing.
-fn is_beaten(points: &PointsView<'_>, coordinates: &[f64], residuals: &[f64]) -> Result<bool, FormError> {
+fn is_beaten(points: &PointsView<'_>, params: &FitParams, residuals: &[f64]) -> Result<bool, FormError> {
     let bad = |_| FormError::NanInput;
     let of_ls = red::norm2(residuals).map_err(bad)?;
     // Points that lie on the cylinder but for rounding have none that is better.
-    if residuals.len() > FEW_POINTS || of_ls <= 1e-14 * red::norm2(coordinates).map_err(bad)? {
+    if residuals.len() > FEW_POINTS || of_ls <= 1e-14 * red::norm2(points.xyz()).map_err(bad)? {
         return Ok(false);
     }
-    let Ok(mz) = mz_cyl::fit_mz_cylinder(points, &FitParams::new(Method::MinimumZone), Some(0), None) else {
+    let mut same = FitParams::new(Method::MinimumZone);
+    same.constraints.clone_from(&params.constraints);
+    let Ok(mz) = mz_cyl::fit_mz_cylinder(points, &same, Some(0), None) else {
         return Ok(false);
     };
     // About the radius that suits them best.
@@ -499,11 +548,7 @@ impl FitProvider for KrnFitProvider {
                     local_optimum_only: mz.local_optimum_only,
                 })
             }
-            FormElement::Cylinder => {
-                mz_cyl::fit_mz_cylinder(&view, &FitParams::new(Method::MinimumZone), Some(0), None)
-                    .map(of_mz_cylinder)
-                    .map_err(|e| FormError::FitRefused { code: e.code() })
-            }
+            FormElement::Cylinder => cylinder_mz(&view, &FitParams::new(Method::MinimumZone)),
         }
     }
 
@@ -564,25 +609,49 @@ impl FitProvider for KrnFitProvider {
                     local_optimum_only: false,
                 })
             }
-            FormElement::Cylinder => {
-                let cyl = ls_cyl::fit_cylinder(&view, &ls_params, Some(0))
-                    .map_err(|e| FormError::FitRefused { code: e.code() })?;
-                // The axis may be that of another cylinder, and the value then means nothing.
-                if cyl.suspect_axis {
-                    return Err(FormError::FitRefused { code: "suspect_axis" });
-                }
-                let residuals = signed_residuals_of(&cyl.result.feature, points)?;
-                let local_optimum_only = cyl.local_optimum_only || is_beaten(&view, &flat, &residuals)?;
-                Ok(FitOutcome {
-                    reference: cyl.result.feature,
-                    signed_residuals: residuals,
-                    active_zone_width: None,
-                    algorithm_id: cyl.result.algorithm.to_string(),
-                    local_optimum_only,
-                })
-            }
+            FormElement::Cylinder => cylinder_ls(&view, points, &ls_params),
         }
     }
+
+    fn fit_cylinder_near(
+        &self,
+        association: FormAssociation,
+        points: &[[f64; 3]],
+        near: [f64; 3],
+    ) -> Result<FitOutcome, FormError> {
+        let flat = flatten_3d(points);
+        let view = PointsView::new(&flat, None).map_err(|e| FormError::FitRefused { code: e.code() })?;
+        let params = |method| {
+            let mut params = FitParams::new(method);
+            params.constraints.push(Constraint::NearAxisDirection(near));
+            params
+        };
+        match association {
+            FormAssociation::MinimumZone => cylinder_mz(&view, &params(Method::MinimumZone)),
+            FormAssociation::LeastSquares => cylinder_ls(&view, points, &params(Method::LeastSquares)),
+        }
+    }
+}
+
+fn cylinder_mz(view: &PointsView<'_>, params: &FitParams) -> Result<FitOutcome, FormError> {
+    mz_cyl::fit_mz_cylinder(view, params, Some(0), None).map(of_mz_cylinder).map_err(cylinder_refused)
+}
+
+fn cylinder_ls(view: &PointsView<'_>, points: &[[f64; 3]], params: &FitParams) -> Result<FitOutcome, FormError> {
+    let cyl = ls_cyl::fit_cylinder(view, params, Some(0)).map_err(cylinder_refused)?;
+    // The axis may be that of another cylinder, and the value then means nothing.
+    if cyl.suspect_axis {
+        return Err(FormError::FitRefused { code: "suspect_axis" });
+    }
+    let residuals = signed_residuals_of(&cyl.result.feature, points)?;
+    let local_optimum_only = cyl.local_optimum_only || is_beaten(view, params, &residuals)?;
+    Ok(FitOutcome {
+        reference: cyl.result.feature,
+        signed_residuals: residuals,
+        active_zone_width: None,
+        algorithm_id: cyl.result.algorithm.to_string(),
+        local_optimum_only,
+    })
 }
 
 /// Computes signed geometric residuals against a canonical `FittedFeature` in fixed point order.
@@ -684,12 +753,12 @@ mod tests {
         let view = PointsView::new(&flat, None).unwrap();
         let params = FitParams::new(Method::LeastSquares);
         let good = ls_cyl::fit_cylinder(&view, &params, Some(0)).unwrap();
-        assert!(good.result.stats.rms < 2e-6 && !is_beaten(&view, &flat, &good.result.residuals).unwrap());
+        assert!(good.result.stats.rms < 2e-6 && !is_beaten(&view, &params, &good.result.residuals).unwrap());
         // The start that the fit had before it searched for a better one.
         let start = fid_fit::init::cylinder_start(&view, 0).unwrap();
         let wrong = ls_cyl::fit_cylinder_from(&view, &params, &start).unwrap();
         assert!(wrong.result.stats.rms > 1e-4 && !wrong.local_optimum_only && !wrong.suspect_axis);
-        assert!(is_beaten(&view, &flat, &wrong.result.residuals).unwrap());
+        assert!(is_beaten(&view, &params, &wrong.result.residuals).unwrap());
     }
 
     /// The kernel's fit proves nearly every small part, so its flag is set here.

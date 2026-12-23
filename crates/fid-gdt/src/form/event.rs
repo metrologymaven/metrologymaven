@@ -9,6 +9,7 @@ use super::{canonical, commit, eval_for, Check, EvalError, EvalInputs, Evaluated
 use crate::chars::dprof::store::parse_principal;
 use crate::chars::interp::{InterpretationPin, RegisterView};
 use crate::chars::record::ResultStore;
+use crate::dim::radial::event::unhex;
 use crate::dmt_flow::status::Purpose;
 use crate::drf::build::ReplayRegisters;
 use fid_canon::CValue;
@@ -112,7 +113,15 @@ fn read_request(event: &BTreeMap<String, CValue>) -> Option<(Check, Principal, I
         None => FormInput::Points(text("points")?),
         Some(v) => FormInput::Sections(section_names(v)?),
     };
-    Some((check, principal, pin, FormRequest { run: text("run")?, char: text("char")?, input, variant }))
+    let near = match event.get("near") {
+        None => None,
+        Some(CValue::Arr(a)) => match a.as_slice() {
+            [CValue::Str(x), CValue::Str(y), CValue::Str(z)] => Some([unhex(x).ok()?, unhex(y).ok()?, unhex(z).ok()?]),
+            _ => return None,
+        },
+        Some(_) => return None,
+    };
+    Some((check, principal, pin, FormRequest { run: text("run")?, char: text("char")?, input, variant, near }))
 }
 
 /// The names in a `sections` field.

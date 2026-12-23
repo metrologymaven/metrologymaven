@@ -324,15 +324,19 @@ pub fn derive_axis(call: &DeriveCall<'_>) -> Result<Produced, ImplError> {
 pub fn derive_axis_with_fit(call: &DeriveCall<'_>) -> Result<(AxialFit, Produced), ImplError> {
     let fit = associate(call)?;
     // With few points a cylinder that lies across the feature fits them as well.
-    if let Some(n) = call.request.nominal_direction {
+    let nominal = call.request.nominal_direction;
+    if let Some(n) = nominal {
         if !lean_from(fit.direction, n).is_some_and(|a| a <= MAX_AXIS_LEAN) {
             return Err(failed());
         }
-    } else if call.request.feature_kind == FeatureKind::Cylinder {
-        // Without a direction to go by, points that lie on two cylinders show no axis.
+    }
+    if call.request.feature_kind == FeatureKind::Cylinder {
+        // Points that lie on two cylinders show no axis, near the nominal direction or, without one, anywhere.
+        let mut known = FitParams::new(Method::LeastSquares);
+        known.constraints.extend(nominal.map(Constraint::NearAxisDirection));
         let xyz: Vec<f64> = call.request.points.iter().flatten().copied().collect();
         let view = PointsView::new(&xyz, None).map_err(fit_failed)?;
-        check_one_axis(&view, &FitParams::new(Method::LeastSquares), fit.direction).map_err(fit_failed)?;
+        check_one_axis(&view, &known, fit.direction).map_err(fit_failed)?;
     }
     let produced = axis_from_fit(call.request.points, call.request.nominal_direction, &fit)?;
     Ok((fit, produced))

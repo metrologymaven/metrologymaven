@@ -4,7 +4,7 @@
 use fid_canon::{parse, CValue};
 use fid_fit::contract::{FitParams, FittedFeature, Method, PointsView};
 use fid_gps::dmt::{AlgId, Operator, OperatorChain, OperatorKind, Param};
-use fid_gps::form::cyl::evaluate_cylindricity;
+use fid_gps::form::cyl::{evaluate_cylindricity, evaluate_cylindricity_near};
 use fid_gps::form::{FitOutcome, FitProvider, FormAssociation, FormElement, FormError, FormFlag, KrnFitProvider};
 use std::collections::BTreeMap;
 
@@ -330,9 +330,20 @@ fn few_scattered_points_give_the_right_least_squares_cylinder() {
         [0.018437499312806166, -0.014607846020218947, 0.01608938110679793],
         [0.0043531340543468576, -0.02512527932259906, 0.00042253762116349055],
     ];
-    let refused = FormError::FitRefused { code: "axis_ambiguous" };
-    assert_eq!(ls(&third).unwrap_err(), refused);
-    assert_eq!(evaluate_cylindricity(&third, &mz(), &KrnFitProvider).unwrap_err(), refused);
+    // With the direction of the part both give the value: r 19.999 mm, RMS 1.0 um.
+    let near = [0.9, -0.2, -0.3];
+    for e in [ls(&third).unwrap_err(), evaluate_cylindricity(&third, &mz(), &KrnFitProvider).unwrap_err()] {
+        let says = e.to_string();
+        assert!(says.starts_with("fit_refused{axis_ambiguous}: ") && says.contains("diameter 39.9"), "{says}");
+        assert!(says.contains("--near 0,0,1"), "{says}");
+    }
+    for chain in [chain(vec![assoc("fit.cylinder.ls@1.0.0")]), mz()] {
+        let p = evaluate_cylindricity_near(&third, near, &chain, &KrnFitProvider).unwrap();
+        // The minimum zone is found, and its proof does not end: it lies in a long flat valley.
+        assert!(p.value_si < 5e-6 && p.flags.iter().all(|f| *f == FormFlag::LocalOptimumOnly), "{:e}", p.value_si);
+        let FittedFeature::Cylinder { r, .. } = p.reference else { panic!() };
+        assert!((r - 0.019_999).abs() < 5e-6, "{r}");
+    }
     // A block is no cylinder, and the fit says that its axis means nothing.
     let block: Vec<[f64; 3]> = (0..27_i32)
         .filter(|i| *i != 13)

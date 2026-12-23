@@ -216,12 +216,15 @@ fn holes_get_an_answer_with_its_words() {
                 }
             }
             Err(e) => {
+                // Eight or twelve points at random places.
+                assert!(e.code() != "axis_ambiguous" || part.n < 20, "{k}: {e}");
                 *refused.entry(e.code()).or_insert(0) += 1;
             }
         }
     }
-    // Those have their axis at the end of the region: with few points the largest cylinder has no place.
-    assert!(proven > 190 && refused.keys().all(|c| *c == "unbounded_envelope"), "{proven} {open} {refused:?}");
+    // The unbounded ones have their axis at the end of the region: with few points the largest cylinder has no place.
+    let known = |c: &str| ["unbounded_envelope", "axis_ambiguous"].contains(&c);
+    assert!(proven > 190 && refused.keys().all(|c| known(c)), "{proven} {open} {refused:?}");
 }
 
 /// Few points can lie on two cylinders. The refusal names both, a direction from the user or the normals of the points
@@ -257,14 +260,14 @@ fn points_on_two_cylinders() {
             Err(_) => continue,
         };
         refused += 1;
-        let FitError::AxisAmbiguous { own, others } = e else { panic!() };
+        let FitError::AxisAmbiguous { own, others, .. } = e else { panic!() };
         let near_z = |s: &fid_fit::contract::Seen| s.direction[2] > 0.9 && (s.radius / r - 1.0).abs() < 0.05;
         across += usize::from(!near_z(&own));
         own_was_right += usize::from(near_z(&own));
         assert!([own].iter().chain(others.iter().flatten()).any(near_z), "{k}: the right one is not named: {e}");
         let says = e.to_string();
         for seen in [own].iter().chain(others.iter().flatten()) {
-            assert!(says.contains(&format!("radius {:.3} mm along [", seen.radius * 1e3)), "{says}");
+            assert!(says.contains(&format!("diameter {:.3} mm along [", seen.radius * 2e3)), "{says}");
         }
         assert!(says.contains("one more height") && says.contains("near = ["), "{says}");
 

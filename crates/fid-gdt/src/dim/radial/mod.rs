@@ -302,6 +302,8 @@ pub struct EvalRequest<'a> {
     pub variant: Option<&'a str>,
     /// `gauge`: the gauge position of a cone.
     pub gauge: Option<Gauge>,
+    /// `near`: about where the axis of a cylinder points, if that is known. A few points can lie on several cylinders.
+    pub near: Option<[f64; 3]>,
 }
 
 /// The result of an evaluation: the value with its fit and chain, the label, and (unless a dry
@@ -317,6 +319,7 @@ pub struct Evaluated {
     feature: String,
     variant: Option<String>,
     gauge: Option<Gauge>,
+    near: Option<[f64; 3]>,
     value: RadialValue,
     points_digest: Digest,
     row: String,
@@ -348,6 +351,63 @@ pub(crate) fn gauge_cvalue(g: Option<Gauge>) -> CValue {
         None => CValue::Null,
         Some(Gauge::FromApex(d)) => obj([("from_apex", hex(d))]),
     }
+}
+
+/// Adds the direction to the fields of an event or a result that has one. One without is as it was before there were
+/// any.
+pub(crate) fn with_near(v: CValue, near: Option<[f64; 3]>) -> CValue {
+    match (v, near) {
+        (CValue::Obj(mut fields), Some(near)) => {
+            fields.insert("near".to_owned(), CValue::Arr(near.map(hex).to_vec()));
+            CValue::Obj(fields)
+        }
+        (v, _) => v,
+    }
+}
+
+/// The `near` parameter of a check: three numbers.
+pub(crate) fn near_of(v: Option<&CValue>) -> Option<Option<[f64; 3]>> {
+    match v {
+        None => Some(None),
+        Some(CValue::Arr(a)) => match a.as_slice() {
+            [CValue::Num(x), CValue::Num(y), CValue::Num(z)] => Some(Some([*x, *y, *z])),
+            _ => None,
+        },
+        Some(_) => None,
+    }
+}
+
+/// The value of `--near X,Y,Z`.
+pub(crate) fn near_arg(text: &str) -> Option<CValue> {
+    let numbers: Result<Vec<CValue>, _> = text.split(',').map(|x| x.trim().parse().map(CValue::Num)).collect();
+    numbers.ok().map(CValue::Arr)
+}
+
+pub(crate) const NEAR_BAD: &str = "near is not three numbers";
+
+/// The schema of `near`.
+pub(crate) fn near_schema() -> CValue {
+    let text =
+        "About where the axis of the cylinder points, if that is known: the direction of a plane's normal, of an \
+                axis or of the nominal feature. A few points can lie on several cylinders, and only those within 30 \
+                degrees of it are looked at.";
+    obj([
+        ("description", s(text)),
+        ("items", obj([("type", s("number"))])),
+        ("maxItems", CValue::Num(3.0)),
+        ("minItems", CValue::Num(3.0)),
+        ("type", s("array")),
+    ])
+}
+
+/// The schema of `near` in a result: the bits of the three numbers.
+pub(crate) fn near_result_schema() -> CValue {
+    obj([
+        ("items", obj([("pattern", s("^0x[0-9a-f]{16}$")), ("type", s("string"))])),
+        ("maxItems", CValue::Num(3.0)),
+        ("minItems", CValue::Num(3.0)),
+        ("type", s("array")),
+    ])
 }
 
 impl Evaluated {
@@ -402,7 +462,7 @@ impl Evaluated {
     /// value in metres as `0x` + its bits; `fit` holds the algorithm ID of the fit that
     /// produced the feature and the digest of its canonical encoding.
     pub fn to_cvalue(&self) -> CValue {
-        obj([
+        let fields = obj([
             ("branch", s(self.branch.as_str())),
             (
                 "chain",
@@ -430,7 +490,8 @@ impl Evaluated {
             ("schema", s(RESULT_SCHEMA)),
             ("unit", s(UNIT)),
             ("value", hex(self.value.value())),
-        ])
+        ]);
+        with_near(fields, self.near)
     }
 
     /// The result as RFC 8785 canonical JSON bytes.
@@ -514,7 +575,8 @@ pub(crate) fn eval_for(
         res.chain().steps().iter().filter(|st| st.kind() == OperatorKind::Association).map(|st| st.alg()).collect();
 
     // 4. The value.
-    let input = RadialInput { measure, feature_fit: &m.fit, association: &association, xyz: &m.xyz, gauge: req.gauge };
+    let (gauge, near) = (req.gauge, req.near);
+    let input = RadialInput { measure, feature_fit: &m.fit, association: &association, xyz: &m.xyz, gauge, near };
     let value = evaluate(&input).map_err(EvalError::Radial)?;
 
     // 5. One record per (run, characteristic).
@@ -553,7 +615,8 @@ pub(crate) fn eval_for(
         char,
         feature: req.feature.to_owned(),
         variant: req.variant.map(str::to_owned),
-        gauge: req.gauge,
+        gauge,
+        near,
         value,
         points_digest: m.digest,
         row: res.row().as_str().to_owned(),

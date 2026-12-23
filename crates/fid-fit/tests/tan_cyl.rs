@@ -147,6 +147,8 @@ fn nothing_beats_a_result() {
         let r = match run(&q, &p, &how(v, side)) {
             Ok(r) => r,
             Err(FitError::UnboundedEnvelope { .. }) => continue,
+            // Without one of so few points, the diameter is another one by more than their form.
+            Err(FitError::AxisAmbiguous { .. }) if n < 10 && !held => continue,
             Err(e) => panic!("{name}: {e}"),
         };
         let global = r.optimality == Optimality::Global;

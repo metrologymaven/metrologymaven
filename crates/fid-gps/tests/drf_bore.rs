@@ -126,6 +126,44 @@ fn a_cross_hole_is_held_square_to_the_first_plane() {
     assert!(said.starts_with("flagged_fit{B}: ") && said.contains(" m, and ") && said.contains("check"), "{said}");
 }
 
+/// A cross hole of 20 mm that is probed at two depths with four or three points, form up to 4 um: the points alone lie on
+/// other cylinders too, and the plane and the nominal direction say which one is the datum.
+#[test]
+fn a_probed_cross_hole_is_a_datum() {
+    let a = plane();
+    let mut x = 88_172_645_463_325_252_u64;
+    let mut u = || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x >> 11) as f64 / (1_u64 << 53) as f64
+    };
+    let row = DmtKey::parse("dmt:asme/datum_frame/rmb@1").unwrap();
+    let chain = ["fit.plane.tan_minimax@1.0.0", "fit.cylinder.mi@1.0.0", "fit.cylinder.mc@1.0.0"];
+    for (n, apart) in [(4, 0.02), (4, 0.01), (3, 0.02), (4, 0.03)] {
+        for side in [CylinderSide::Internal, CylinderSide::External] {
+            for _ in 0..5 {
+                let mut b = Vec::new();
+                for i in 0..2 * n {
+                    let t = TAU * (0.1 + f64::from(i % n) / f64::from(n));
+                    let r = R + 4e-6 * (u() - 0.5);
+                    b.extend([X + apart * f64::from(i / n), Y + r * t.cos(), 0.025 + r * t.sin()]);
+                }
+                let kind = MeasuredKind::Cylinder(side);
+                let features = [
+                    MeasuredFeature { label: "A", xyz: &a, nominal: [0.0, 0.0, -1.0], kind: MeasuredKind::Plane },
+                    MeasuredFeature { label: "B", xyz: &b, nominal: [1.0, 0.0, 0.0], kind },
+                ];
+                let m = build_measured_drf(&features, &sims(&chain).unwrap(), &row);
+                let m = m.unwrap_or_else(|e| panic!("2x{n} {apart} {side:?}: {e}"));
+                let SimGeometry::Axis { point, direction } = m.datums()[1].geometry else { panic!() };
+                assert!(direction[0] > 0.999_99 && (point[2] - 0.025).abs() < 5e-6, "{point:?} {direction:?}");
+                assert!((m.evidence()[1].objective - R).abs() < 5e-6);
+            }
+        }
+    }
+}
+
 /// Each refusal of a held cylinder has its own reason.
 #[test]
 fn a_refused_held_cylinder_says_why() {

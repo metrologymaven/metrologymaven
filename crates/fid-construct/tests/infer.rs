@@ -173,3 +173,18 @@ fn the_row_is_a_read_and_has_a_card() {
     let card = include_str!("../cards/construct.infer_feature_type.rank@1.0.0.toml");
     assert!(card.contains(ALGORITHM) && row.algorithms()[0].to_string() == ALGORITHM);
 }
+
+/// Eight hits on a hole of 20 mm lie on two cylinders of 17.32 mm and on a sphere too. The ranking does not lose the
+/// cylinder, and says that it does not decide.
+#[test]
+fn eight_hits_of_a_hole_stay_ambiguous() {
+    let xyz: Vec<f64> = (0..8_u32)
+        .flat_map(|i| {
+            let t = core::f64::consts::FRAC_PI_2 * f64::from(i % 4);
+            [0.01 * t.cos(), 0.01 * t.sin(), 0.01 * f64::from(i / 4)]
+        })
+        .collect();
+    let r = ranked(&xyz, None, FORM, GATE);
+    let good: Vec<Primitive> = r.entries.iter().filter(|e| e.ineligible.is_none()).map(|e| e.primitive).collect();
+    assert_eq!((good, r.ambiguous), (vec![Primitive::Sphere, Primitive::Cylinder], true));
+}

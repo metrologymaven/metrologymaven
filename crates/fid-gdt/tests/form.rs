@@ -686,7 +686,9 @@ fn cyl_ac1_ac4_value_record_and_replay() {
     assert_eq!(ids, ["fit.cylinder.ls@1.0.0", "fit.cylinder.mz@1.0.0"]);
     let schema = obj(&def.result_schema);
     let keys: Vec<&String> = o.keys().collect();
-    assert_eq!(keys, obj(&schema["properties"]).keys().collect::<Vec<_>>());
+    // `near` is there only where the call has it.
+    let without_near: Vec<&String> = obj(&schema["properties"]).keys().filter(|k| *k != "near").collect();
+    assert_eq!(keys, without_near);
     assert_eq!(keys.len(), arr(&schema["required"]).len());
 
     let event = ev.event().unwrap().unwrap();
@@ -700,14 +702,52 @@ fn cyl_ac1_ac4_value_record_and_replay() {
         let outcome = replay_into(&w, &[(entry_digest(changed.as_bytes()), H, changed.as_bytes())]).0;
         assert_ne!(outcome, ReplayOutcome::Identical, "{other}");
     }
-    let sections =
-        FormRequest { run: "run-1", char: "flat-1", input: FormInput::Sections(vec!["shaft"]), variant: None };
+    let sections = FormRequest {
+        run: "run-1",
+        char: "flat-1",
+        input: FormInput::Sections(vec!["shaft"]),
+        variant: None,
+        near: None,
+    };
     let e = eval_cylindricity(&ResultStore::new(), &w.inputs(), H, &sections, true).unwrap_err();
     assert!(e.to_string().contains("sections are for roundness"), "{e}");
     let mut points = w.store.point_set("shaft").unwrap().points.clone();
     points[0][0] = f64::from_bits(points[0][0].to_bits() ^ 1);
     w.store.insert_point_set("shaft", points).unwrap();
     assert_eq!(replay_into(&w, &entries), (ReplayOutcome::Divergent, 0));
+}
+
+/// Eight points of a hole of 20 mm: they lie exactly on two others of 17.32 mm too. The refusal says what to type, and
+/// with that the value is that of the hole, in the result, the event and its replay.
+#[test]
+fn cyl_with_a_direction() {
+    let mut w = cyl_world();
+    let points = (0..8_u32).map(|i| {
+        let t = core::f64::consts::FRAC_PI_2 * f64::from(i % 4);
+        [0.01 * t.cos(), 0.01 * t.sin(), 0.01 * f64::from(i / 4)]
+    });
+    w.store.insert_point_set("hole", points.collect()).unwrap();
+    let results = ResultStore::new();
+    let line = CYL.replace("shaft", "hole");
+    let e = w.cli(&results, H, &line).unwrap_err().to_string();
+    for part in ["fit_refused{axis_ambiguous}: ", "diameters from 17.3", "20.000 mm", "--near 0,0,1"] {
+        assert!(e.contains(part), "{part}: {e}");
+    }
+    let ev = w.cli(&results, H, &format!("{line} --near 0,0,1")).unwrap();
+    let raw = br#"{"char":"flat-1","near":[0,0,1],"points":"hole","run":"run-1"}"#;
+    let mcp = invoke_mcp(&results, &w.inputs(), H, "check_eval_cylindricity", raw).unwrap();
+    assert_eq!(ev.to_canonical_bytes().unwrap(), mcp.to_canonical_bytes().unwrap());
+    let value = ev.to_value();
+    assert!(unhex(&obj(&value)["value_si"]).abs() < 1e-12);
+    assert_eq!(unhex(&arr(&obj(&value)["near"])[2]), 1.0);
+    let event = ev.event().unwrap().unwrap();
+    assert_eq!(replay_into(&w, &[(entry_digest(&event), H, event.as_slice())]), (ReplayOutcome::Identical, 1));
+    for bad in ["--near 0,0", "--near up", "--near 0,0,1 --near 0,0,1", "--near"] {
+        assert_eq!(w.cli(&results, H, &format!("{line} {bad}")).unwrap_err().code(), "bad_params", "{bad}");
+    }
+    assert_eq!(w.cli(&results, H, &format!("{line} --near 0,0,0")).unwrap_err().code(), "fit_refused");
+    let flat = CYL.replace("eval-cylindricity", "eval-flatness") + " --near 0,0,1";
+    assert_eq!(w.cli(&results, H, &flat).unwrap_err().code(), "bad_params");
 }
 
 /// A minimum zone that is not proven the narrowest.
@@ -766,7 +806,7 @@ fn cyl_errors() {
 fn every_check_is_its_own_command() {
     let (w, cyl, strip) = (round_world(), cyl_world(), line_world(|_| ()));
     let results = ResultStore::new();
-    let of = |input| FormRequest { run: "run-1", char: "flat-1", input, variant: None };
+    let of = |input| FormRequest { run: "run-1", char: "flat-1", input, variant: None, near: None };
     let command = |ev: Evaluated| st(&obj(&ev.to_value())["command"]).to_owned();
     let flat = eval_flatness(&results, &w.inputs(), H, &of(FormInput::Points("plate")), true).unwrap();
     let round = eval_roundness(&results, &w.inputs(), H, &of(FormInput::Sections(vec!["s5"])), true).unwrap();

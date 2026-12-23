@@ -85,7 +85,7 @@ Until 2026-12-13 `KRN.LSQ.AXIS.CYL` often ended at a wrong cylinder with few poi
 
 ## Open questions
 
-- None.
+- **A direction (2026-12-23).** Points at a few places can lie on several cylinders; the check then refuses with `fit_refused{axis_ambiguous}` and the sentence of the kernel, which names them. The optional `near` (`[x, y, z]`, on the command line `--near 0,0,1`), the normal of a plane, an axis or the nominal direction, says which one is meant. It is recorded in the event only where the call has it, so older events replay as before. References to a plane or an axis of the project wait for the connection of this command to the project.
 
 ## Children
 

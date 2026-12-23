@@ -84,6 +84,9 @@ const PASS_WORK: u64 = 2;
 const VOR_STRIP: f64 = 1e-9;
 /// The chord of 30 degrees.
 const NEAR_CHORD: f64 = 0.517_638_090_205_041_5;
+/// A cap with its centre outside those 30 degrees is done, once its chord radius is below this (about one degree) and a
+/// narrower zone was found at its centre: the proof is about the axes within 29 degrees at least.
+const RIM: f64 = 0.02;
 /// Furthest axis that counts as one, in sizes of the part.
 const MAX_OFFSET: f64 = 8192.0;
 
@@ -546,7 +549,11 @@ impl Check {
                 }
                 let (width, ends) = pts.measure(z.kind, e1, e2)?;
                 if width < target && outside > 0.0 {
-                    // One that is not looked for. A part of the cap can still hold others.
+                    // One that is not looked for. A part of the cap can still hold others, unless the cap is on the
+                    // rim: it would be split again and again there.
+                    if h < RIM {
+                        bound = target;
+                    }
                     break;
                 }
                 if width < target {

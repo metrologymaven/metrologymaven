@@ -28,7 +28,7 @@
 use std::fmt::Write as _;
 
 use fid_fit::contract::{Fit, FitError, FitParams, FitResult, FittedFeature, Method, PointsView, Primitive};
-use fid_fit::ls_cyl::CylinderLs;
+use fid_fit::ls_cyl::{fit_any_cylinder, CylinderFit, CylinderLs};
 use fid_fit::ls_lin::{Line3Ls, PlaneLs, PointLs};
 use fid_fit::ls_rnd::{Circle3Ls, SphereLs};
 use fid_kci::kci::sha256_digest;
@@ -262,16 +262,29 @@ fn normal_angle(feature: &FittedFeature, points: &[V3], normals: &[V3]) -> Resul
     Ok(Some(if same <= turned { same } else { turned }))
 }
 
+// The error is boxed for the caller; the closure is called once.
+#[allow(clippy::result_large_err)]
 fn fit(primitive: Primitive, points: &PointsView<'_>) -> Result<FitResult, Box<FitError>> {
     let lin = FitParams::new(Method::LeastSquares);
     let rnd = fid_fit::ls_rnd::default_params();
+    let any = |e: FitError| match e {
+        // The points lie on other cylinders too. For the ranking it counts that they lie on one.
+        FitError::AxisAmbiguous { .. } => match fit_any_cylinder(points, &lin, None) {
+            Ok(CylinderFit { suspect_axis: false, local_optimum_only: false, result, .. }) => Ok(result),
+            Ok(CylinderFit { suspect_axis, local_optimum_only, rms_ratio, .. }) => {
+                Err(FitError::FlaggedFit { local_optimum_only, suspect_axis, rms_ratio })
+            }
+            Err(_) => Err(e),
+        },
+        e => Err(e),
+    };
     let made = match primitive {
         Primitive::Point => PointLs.fit(points, &lin, None),
         Primitive::Line3 => Line3Ls.fit(points, &lin, None),
         Primitive::Plane => PlaneLs.fit(points, &lin, None),
         Primitive::Circle3 => Circle3Ls.fit(points, &rnd, None),
         Primitive::Sphere => SphereLs.fit(points, &rnd, None),
-        _ => CylinderLs.fit(points, &lin, None),
+        _ => CylinderLs.fit(points, &lin, None).or_else(any),
     };
     made.map_err(Box::new)
 }

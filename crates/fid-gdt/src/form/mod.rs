@@ -43,7 +43,7 @@ use crate::dmt_flow::status::Purpose;
 use crate::resolve::{resolve_chain, CommandError};
 use fid_canon::CValue;
 use fid_gps::dmt::{DmtTable, OperatorChain, OperatorKind};
-use fid_gps::form::cyl::evaluate_cylindricity;
+use fid_gps::form::cyl::{evaluate_cylindricity, evaluate_cylindricity_near};
 use fid_gps::form::flat::evaluate_flatness;
 use fid_gps::form::round::{evaluate_roundness, evaluate_roundness_3d, RoundError, RoundPayload, MAX_SECTIONS};
 use fid_gps::form::straightness::line_elements::{evaluate_line_elements, LineElementError, LineElementPayload};
@@ -171,12 +171,15 @@ pub struct EvalInputs<'a> {
 }
 
 /// Parameters of one form check.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FormRequest<'a> {
     pub run: &'a str,
     pub char: &'a str,
     pub input: FormInput<'a>,
     pub variant: Option<&'a str>,
+    /// About where the axis of a cylinder points, if that is known (cylindricity only). A few points can lie on several
+    /// cylinders.
+    pub near: Option<[f64; 3]>,
 }
 
 /// What a form check reads: names of stored point sets.
@@ -219,7 +222,7 @@ impl Outcome {
     fn compute(
         check: Check,
         sets: &[&[[f64; 3]]],
-        cut: bool,
+        (cut, near): (bool, Option<[f64; 3]>),
         chain: &OperatorChain,
         krn: &dyn FitProvider,
     ) -> Result<Outcome, EvalError> {
@@ -227,7 +230,11 @@ impl Outcome {
         match check {
             Check::Flatness => evaluate_flatness(first, chain, krn).map(Outcome::Whole).map_err(EvalError::Form),
             Check::Cylindricity => {
-                evaluate_cylindricity(first, chain, krn).map(Outcome::Whole).map_err(EvalError::Form)
+                let made = match near {
+                    Some(near) => evaluate_cylindricity_near(first, near, chain, krn),
+                    None => evaluate_cylindricity(first, chain, krn),
+                };
+                made.map(Outcome::Whole).map_err(EvalError::Form)
             }
             Check::Roundness if cut => {
                 evaluate_roundness_3d(first, chain, krn).map(Outcome::Round).map_err(EvalError::Round)
@@ -306,6 +313,7 @@ pub struct Evaluated {
     /// The field that names the input.
     input: (&'static str, CValue),
     variant: Option<String>,
+    near: Option<[f64; 3]>,
     outcome: Outcome,
     /// The evaluation that gives the value.
     payload: FormPayload,
@@ -353,7 +361,7 @@ impl Evaluated {
         let text = |v: &str| CValue::Str(v.to_owned());
         let digest = |d: Option<Digest>| d.map_or(CValue::Null, |d| text(d.as_str()));
         let r = &self.trial;
-        vec![
+        let mut fields = vec![
             ("branch", text(Branch::for_principal(self.principal).as_str())),
             (
                 "chain",
@@ -373,7 +381,12 @@ impl Evaluated {
             ("run", text(self.run.as_str())),
             ("unit", text(UNIT)),
             ("value_si", CValue::Str(hex(self.payload.value_si))),
-        ]
+        ];
+        // Not in an event or a result without one, which are as they were before there were any.
+        if let Some(near) = self.near {
+            fields.push(("near", CValue::Arr(near.map(|x| CValue::Str(hex(x))).to_vec())));
+        }
+        fields
     }
 
     /// Canonical JSON result payload (`fid.check-form-result/1`).
@@ -472,6 +485,9 @@ fn eval_for(
             }
         }
     }
+    if req.near.is_some() && check != Check::Cylindricity {
+        return Err(bad("near is for cylindricity"));
+    }
     if req.variant.is_some_and(|v| !is_id(v)) {
         return Err(bad("bad_variant"));
     }
@@ -508,7 +524,7 @@ fn eval_for(
         digests.push(set.digest);
     }
     let cut = matches!(req.input, FormInput::Points(_));
-    let outcome = Outcome::compute(check, &sets, cut, res.chain(), inp.krn)?;
+    let outcome = Outcome::compute(check, &sets, (cut, req.near), res.chain(), inp.krn)?;
     let payload = outcome.payload().cloned().ok_or(bad("no sections"))?;
     let (form, event_form) = outcome.values()?;
 
@@ -545,6 +561,7 @@ fn eval_for(
         check,
         input: req.input.field(),
         variant: req.variant.map(str::to_owned),
+        near: req.near,
         outcome,
         payload,
         dry_run,

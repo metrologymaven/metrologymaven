@@ -36,7 +36,7 @@ use fid_fit::contract::{
     PointsView,
 };
 use fid_fit::held_cyl::{fit_held_cylinder, HeldCylinder, Hold, Side, DEFAULT_REACH};
-use fid_fit::ls_cyl::fit_cylinder;
+use fid_fit::ls_cyl::{fit_any_cylinder, fit_cylinder_near};
 use fid_fit::mcc_cyl::{fit_mcc_cylinder, CrossOutcome, Optimality};
 use fid_fit::mic_cirsph::MicParams;
 use fid_fit::mic_cyl::{algorithm, fit_mic_cylinder, fit_mic_cylinder_near, to_fit_result, MicCylinder};
@@ -254,9 +254,15 @@ pub fn accept_held(
 
 /// The form of the points about their own least-squares axis, made square to `normal`: what a held cylinder that is
 /// about the feature shows but for a small factor.
-fn own_form(label: &str, pts: &PointsView<'_>, normal: V3) -> Result<f64, SimError> {
+fn own_form(label: &str, pts: &PointsView<'_>, normal: V3, held: V3) -> Result<f64, SimError> {
     let error = |e| fit_error(label, e);
-    let m = fit_cylinder(pts, &FitParams::new(Method::LeastSquares), None).map_err(error)?;
+    // A few points can lie on several cylinders. The one that is meant is near the held one.
+    let params = FitParams::new(Method::LeastSquares);
+    let m = match fit_cylinder_near(pts, &params, held, None) {
+        Err(FitError::Undefined { .. }) => fit_any_cylinder(pts, &params, None),
+        m => m,
+    }
+    .map_err(error)?;
     let FittedFeature::Cylinder { p, d, .. } = m.result.feature else {
         return Err(SimError::Fit { label: label.to_owned(), code: "not_a_cylinder" });
     };
@@ -342,7 +348,7 @@ fn accept_turn(label: &str, m: &HeldCylinder, pts: &PointsView<'_>) -> Result<Ax
         lo = if *r < lo { *r } else { lo };
         hi = if *r > hi { *r } else { hi };
     }
-    let (form, own) = (hi - lo, own_form(label, pts, normal)?);
+    let (form, own) = (hi - lo, own_form(label, pts, normal, m.direction)?);
     if form <= HELD_LOOSE * own + PROVEN_ABS {
         return lean(label, m, normal, form, pts);
     }

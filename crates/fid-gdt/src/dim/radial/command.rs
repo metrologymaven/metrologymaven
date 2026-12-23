@@ -9,9 +9,12 @@
 //!
 //! MCP parameters: `{"run": "run-1", "char": "dia-1", "feature": "f-1", "variant": "ls_circle3",
 //! "gauge": {"from_apex": 0.01}, "dry_run": false}` (`variant`, `gauge` and `dry_run`
-//! optional).
+//! optional). A cylinder takes `"near": [0, 0, 1]`, on the command line `--near 0,0,1`: about where its axis points.
 
-use super::{eval_radial, EvalError, EvalInputs, EvalRequest, Evaluated, EVAL_DIAMETER_COMMAND, EVAL_RADIUS_COMMAND};
+use super::{
+    eval_radial, near_arg, near_of, near_result_schema, near_schema, EvalError, EvalInputs, EvalRequest, Evaluated,
+    EVAL_DIAMETER_COMMAND, EVAL_RADIUS_COMMAND, NEAR_BAD,
+};
 use crate::chars::record::ResultStore;
 use fid_canon::{CValue, CanonError};
 use fid_gps::dim::radial::{Gauge, Measure};
@@ -32,10 +35,10 @@ pub const MAX_PARAMS_BYTES: usize = 4 * 1024;
 /// Deepest MCP parameter nesting: the object and `gauge`.
 const MAX_PARAMS_DEPTH: usize = 2;
 /// Most CLI arguments after `fid check`.
-const MAX_CLI_ARGS: usize = 14;
+const MAX_CLI_ARGS: usize = 16;
 const LIFECYCLE_SINCE: &str = "2026-11-21";
 const ID_PATTERN: &str = "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$";
-const PARAMS: [&str; 6] = ["char", "dry_run", "feature", "gauge", "run", "variant"];
+const PARAMS: [&str; 7] = ["char", "dry_run", "feature", "gauge", "near", "run", "variant"];
 
 fn bad(reason: &'static str) -> EvalError {
     EvalError::BadParams { reason }
@@ -80,7 +83,8 @@ fn run(
         Some(CValue::Bool(b)) => *b,
         Some(_) => return Err(bad("parameter is not a boolean")),
     };
-    let req = EvalRequest { run: run_id, char, feature, variant, gauge };
+    let near = near_of(o.get("near")).ok_or(bad(NEAR_BAD))?;
+    let req = EvalRequest { run: run_id, char, feature, variant, gauge, near };
     eval_radial(store, inp, principal, measure, &req, dry_run)
 }
 
@@ -147,6 +151,7 @@ pub fn invoke_cli(
             "--feature" => "feature",
             "--variant" => "variant",
             "--gauge-from-apex" => "gauge",
+            "--near" => "near",
             s if s.starts_with('-') => return Err(bad("unknown option")),
             _ => return Err(bad("unexpected argument")),
         };
@@ -156,6 +161,8 @@ pub fn invoke_cli(
             let mut g = BTreeMap::new();
             g.insert("from_apex".to_owned(), CValue::Num(d));
             CValue::Obj(g)
+        } else if key == "near" {
+            near_arg(value).ok_or(bad(NEAR_BAD))?
         } else {
             CValue::Str((*value).to_owned())
         };
@@ -267,6 +274,7 @@ pub fn result_schema(measure: Measure) -> CValue {
             ("interpretation", one_of(&["provisional", "signed_off"])),
             ("label", one_of(&[crate::chars::interp::PROVISIONAL_LABEL_TEXT, crate::chars::interp::SIGNED_OFF_LINE])),
             ("measure", one_of(&[measure.as_str()])),
+            ("near", near_result_schema()),
             ("points", typed("integer")),
             ("run", typed("string")),
             ("schema", one_of(&[super::RESULT_SCHEMA])),
@@ -316,6 +324,7 @@ fn params_schema() -> CValue {
                     ("description", text("Gauge position of a cone (required for a cone, refused otherwise).")),
                 ]),
             ),
+            ("near", near_schema()),
             (
                 "run",
                 obj([("type", text("string")), ("minLength", CValue::Num(1.0)), ("maxLength", CValue::Num(128.0))]),

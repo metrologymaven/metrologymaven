@@ -120,7 +120,14 @@ pub enum FitError {
     FlaggedFit { local_optimum_only: bool, suspect_axis: bool, rms_ratio: f64 },
     /// The points lie about as well on up to three other cylinders, whose axes are more than 30 degrees from that of the
     /// fit, so they do not show which one the feature is (`ls_cyl::check_one_axis`). Code `axis_ambiguous`.
-    AxisAmbiguous { own: Seen, others: [Option<Seen>; 3] },
+    AxisAmbiguous {
+        own: Seen,
+        others: [Option<Seen>; 3],
+        /// The least and the largest radius of all of them, metres.
+        radii: [f64; 2],
+        /// A direction was given, and all of them are within 30 degrees of it.
+        near: bool,
+    },
     /// Every start of a multi-start run (`fid_solv::mstart`) failed. `starts` is the number
     /// of starts and `first` the code of the primary start's error. Code `multi_start`.
     MultiStartFailed { starts: u32, first: &'static str },
@@ -278,7 +285,7 @@ impl fmt::Display for FitError {
             ),
             FitError::Undefined { reason: reason @ NO_AXIS_NEAR } => write!(
                 f,
-                "fit: undefined ({reason}): the cylinder found from the direction in `near` has its axis more than 30 degrees from it. Check that direction against the coordinates of the points, or leave it out"
+                "fit: undefined ({reason}): the cylinder found from the direction in `near` has its axis more than 30 degrees from it. If that direction is right, the points do not hold the feature well enough: measure more of them, over a longer part of it"
             ),
             FitError::Undefined { reason } => write!(f, "fit: undefined ({reason})"),
             FitError::UnboundedEnvelope { boundary_distance_m } => write!(
@@ -289,16 +296,23 @@ impl fmt::Display for FitError {
             FitError::ImplausibleFit { rms, bound } => {
                 write!(f, "fit: residual RMS {rms:e} m is not below the bounding plane's {bound:e} m (not the global optimum, or none exists)")
             }
-            FitError::AxisAmbiguous { own, others } => {
-                write!(f, "fit: the points lie on more than one cylinder and do not show which one the feature is: {own}")?;
+            FitError::AxisAmbiguous { own, others, radii: [least, most], near } => {
+                let mm = |r: f64| 2000.0 * r;
+                write!(
+                    f,
+                    "fit: not proven, because the points also lie on other cylinders{}, with diameters from {:.3} to {:.3} mm, and do not show which one the feature is: {own}",
+                    if *near { " near the given direction" } else { "" },
+                    mm(*least),
+                    mm(*most)
+                )?;
                 for other in others.iter().flatten() {
                     write!(f, ", or {other}")?;
                 }
-                let [x, y, z] = own.direction.map(tenths);
-                write!(
-                    f,
-                    ". Measure points at one more height, for example half way, or say about where the axis points, for example near = [{x}, {y}, {z}] for the first one"
-                )
+                if *near {
+                    write!(f, ". Measure points at one more height, for example half way, and more around it, or give the exact direction of the axis where the call takes a `direction`")
+                } else {
+                    write!(f, ". Measure points at one more height, for example half way, or say about where the axis of the feature points: near = [0, 0, 1] if that is along z")
+                }
             }
             FitError::FlaggedFit { suspect_axis: true, .. } => write!(
                 f,
@@ -344,7 +358,7 @@ fn tenths(x: f64) -> f64 {
 impl fmt::Display for Seen {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let [x, y, z] = self.direction.map(tenths);
-        write!(f, "radius {:.3} mm along [{x}, {y}, {z}]", self.radius * 1000.0)
+        write!(f, "diameter {:.3} mm along [{x}, {y}, {z}]", self.radius * 2000.0)
     }
 }
 
