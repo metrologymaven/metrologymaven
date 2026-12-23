@@ -84,6 +84,8 @@ Made in the tests: a closed plate with a dent on its underside, a cloud, and a p
 - A scan that belongs to another stage than the active one is drawn only if the active stage has the same points; otherwise the report gives the reason.
 - A scan that lies on its reference with the wrong side out: the window of the program finds this by a check of its own. The page of the comparison is to say it too, by the same check, once both can use it.
 - Tolerance limits of a comparison are not known to the project yet, so the picture marks the highest and the lowest deviation and calls nothing outside.
+- **Black and white (2026-12-23).** The two sides of the scale have nearly the same greys: 208, 167, 123 and 76 of 255 above zero, 200, 152, 104 and 57 below it. The sign can then be read at `A` and `B` only, and REQ-012 has the report say so. A pattern on one side would show it everywhere; it belongs to the colouring that the window has too (`fid-overlay`).
+- **A label over its place.** The label of a place can cover a part of the dent that it names. Where labels stand is decided by the drawing that all pictures share.
 
 ## Children
 
