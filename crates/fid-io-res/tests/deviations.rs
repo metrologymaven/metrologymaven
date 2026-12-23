@@ -215,7 +215,7 @@ fn the_offered_reading_is_taken_word_by_word() {
             let more = rest.split('`').next().unwrap();
             let reading = Reading::parse(&(shown.shown.unwrap().reading.to_string() + more)).unwrap();
             let batch = csv::read(table.as_bytes(), csv::How::Reading(&reading), None, false, &input());
-            assert_eq!(one(&batch.unwrap_or_else(|e| panic!("{table}: {e:?}"))), "300.001 in 299.99 to 300.01 INSIDE");
+            assert_eq!(one(&batch.unwrap()), "300.001 in 299.99 to 300.01 INSIDE", "{table}");
         }
     }
 }
