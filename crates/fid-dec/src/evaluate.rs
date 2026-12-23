@@ -620,7 +620,7 @@ fn kinds(result: &ResultFacts) -> Kinds {
 }
 
 /// What stands beside a decision about a result of another measurement of a characteristic that was scanned as well.
-const SCANNED_TOO: &str = "This characteristic was scanned as well, and this result was evaluated with a model for another measurement, such as with a probe. That is right only if it was measured that way: a place of a scan is described and not decided. For a scan evaluate it with the model of its place and attach that uncertainty.";
+const SCANNED_TOO: &str = "A model for one place of a scan was bound to this characteristic at some time, and this result was evaluated with a model for another measurement, such as with a probe. That is right only if it was measured that way: a place of a scan is described and not decided. For a scan evaluate it with the model of its place and attach that uncertainty.";
 /// What stands beside a decision about a result that can be of a place of a scan.
 fn may_be_scan(result: &str) -> String {
     format!("A model for one place of a scan was bound to this characteristic, and nothing says that this result is of another measurement. A place of a scan is described and not decided, whatever uncertainty is stated. Only if this very result was measured in another way, such as with a probe: bind the model of that measurement (unc.bind_model@1; unc.derive_cmm_model@1 makes one from a datasheet), evaluate this result by its ID {result} and not by the name of the characteristic, and attach the uncertainty to it (unc.propagate_auto@1, unc.propagate_commit@1). Never do that for a scan. Bind the model of the place again before you evaluate the next scan.")

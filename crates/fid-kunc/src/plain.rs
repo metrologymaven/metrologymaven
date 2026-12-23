@@ -17,7 +17,7 @@ pub fn mm(metres: f64) -> String {
 
 /// What to say of an expanded uncertainty in metres for a value in metres, if it is smaller than instruments reach.
 pub fn too_small(expanded: f64, value: Option<f64>) -> Option<String> {
-    const CHECK: &str = "That is right for a gauge block, a roughness or a laser, and for nothing that is measured on a coordinate measuring machine, a scanner or with a caliper. If it is none of the three, check the unit, mm or um, of every number that it was made from";
+    const CHECK: &str = "That is right for a gauge block, a roughness, a form on a form tester, a thin layer or a laser, and for nothing that is measured on a coordinate measuring machine, a scanner or with a caliper. If it was one of these, check the unit, mm or um, of every number that it was made from";
     if expanded < LEAST {
         return Some(format!(
             "An expanded uncertainty of {} is smaller than length measuring machines reach. {CHECK}",
