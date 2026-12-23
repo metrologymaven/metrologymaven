@@ -23,10 +23,10 @@ The seconds are those of the machine. A person also reads and types; nobody has 
 Run 51290496783 of the `packages` workflow. On Linux the update was also tried from a package of the shared version
 c2fbdc2a5 to one of f450c4d70, a few hours apart: the older project is read, reported again and undone.
 
-The scan came later, and has been tried on Linux only (Ubuntu 24.04, Fedora 43). It found that **f450c4d70 does not read
-a project with labels on a comparison that an older development version made**: no report and no scan command works in it. That is to be
-repaired. In CI both versions are built from the same commit, so the walk also opens the
-[projects kept from older versions](../../packaging/scan/older) with the newer one.
+The scan came later. It found that f450c4d70 did not read a project with labels on a comparison that an older
+development version had made: no report and no scan command worked in it. d25c6b9c6 reads them again. In CI both versions
+are built from the same commit, so the walk also opens the [projects kept from older versions](../../packaging/scan/older)
+with the newer one.
 
 ## Repaired
 
