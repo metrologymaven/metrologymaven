@@ -60,6 +60,7 @@ TCOV (transform covariance), APPLY (propagation into transformed entities), CHAI
 
 ## Open questions
 
+- **All points of a comparison at once** are not started. It needs a public function of the scan comparison that gives for each point the digest of its result, characteristic, place, normal, frame, value or the reason why it has none, and the scan and its steps with their digests. Points without a value, or with a doubt about the pose or the shape, get no uncertainty; there is no verdict and no decision.
 - The parameterisation of rotation covariance (Lie algebra vs Euler angles) is a design choice for a leaf, but reports must state it.
 
 ## Split rationale

@@ -78,6 +78,8 @@ Invented datasheet values in the tests.
 
 ## Open questions
 
+- **A model that was shown for one length** can be used for any other one, and nothing remarks on it. That is right for a length error that grows, and the shown numbers are then those of another length.
+- **Refusals without a next step:** `value_differs`, `shape_not_checked`, `not_parallel` and `near_zero` name the fault and not what to do.
 - A CMM is checked at its rated conditions. A workshop that is warmer than the datasheet allows has larger errors, and the model cannot know it.
 - Whether a diameter from many points deserves the whole size error needs an expert.
 
