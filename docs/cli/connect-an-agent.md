@@ -31,6 +31,8 @@ The client then offers the commands for projects, the folders they are in, the j
 
 If the client does not find `fid`, write the full path of the program in `command`. Restart the client after the change.
 
+To let the client begin without a project, for example so that it creates the first one, use `"args": ["mcp", "--headless"]`. It then has the commands that need no project: those for the folders, and those that create, open and list projects. Without `--headless` and without a project, `fid mcp` looks for the app and ends if it does not run.
+
 ## 3. Check it
 
 Ask the client to list the elements of the project. An older client shows only six tools at first and enables others when it needs them. If the client reports that the server has ended, start the same command in a terminal. It says on one line what is missing and what to do:

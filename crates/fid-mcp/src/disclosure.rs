@@ -259,6 +259,19 @@ fn entry_matches_needle(entry: &CatalogEntry, needle_lower: &[u8]) -> bool {
         || contains_ascii_lower_needle(&entry.projection.help.description, needle_lower)
 }
 
+/// Words that say nothing about a tool.
+const FILLERS: [&str; 10] = ["a", "an", "the", "to", "of", "for", "in", "my", "new", "with"];
+
+/// The words of a keyword of several, all of which a tool can have in any order: nobody guesses the very words of a
+/// title. Of a keyword that is one word there are none.
+fn words(needle_lower: &str) -> Vec<&str> {
+    let words: Vec<&str> = needle_lower.split_ascii_whitespace().collect();
+    if words.len() < 2 {
+        return Vec::new();
+    }
+    words.into_iter().filter(|word| !FILLERS.contains(word)).collect()
+}
+
 fn fold_matched_indices(matched: &[(usize, &CatalogEntry)]) -> (u64, u64) {
     let mut h1: u64 = 0xcbf2_9ce4_8422_2325;
     let mut h2: u64 = 0x8422_2325_cbf2_9ce4;
@@ -436,6 +449,7 @@ pub fn search_tools_counted(
     let needle_str = if raw_kw.is_empty() || keyword_too_long { String::new() } else { raw_kw.to_ascii_lowercase() };
     let needle_lower = needle_str.as_bytes();
     let needle_has_nul = needle_str.as_bytes().contains(&0);
+    let words = words(&needle_str);
 
     let matched: Vec<(usize, &CatalogEntry)> = if keyword_too_long {
         Vec::new()
@@ -455,6 +469,7 @@ pub fn search_tools_counted(
                     work.searched_bytes = work.searched_bytes.saturating_add(haystack.len());
                     let hit = if !needle_has_nul {
                         haystack.contains(needle_str.as_str())
+                            || !words.is_empty() && words.iter().all(|word| haystack.contains(word))
                     } else {
                         entry_matches_needle(entry, needle_lower)
                     };
@@ -860,7 +875,7 @@ fn search_tools_def() -> CValue {
                     obj([
                         (
                             "description",
-                            s("One word, or a part of one, in the ID, title or description of a tool, such as cylinder."),
+                            s("What the ID, title or description of a tool has in it, such as cylinder. Of several words all have to be there, in any order."),
                         ),
                         ("type", strs(&["string", "null"])),
                         ("x-untrusted", CValue::Bool(true)),
@@ -1108,6 +1123,12 @@ pub(crate) fn default_result_schema(command_id: &str) -> Option<CValue> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn several_words_are_looked_for_one_by_one() {
+        assert_eq!(words("create a project"), ["create", "project"]);
+        assert!(words("cylinder").is_empty() && words("a").is_empty() && words("to the").is_empty());
+    }
 
     #[test]
     fn ascii_case_fold_search_is_utf8_safe_and_exact() {
