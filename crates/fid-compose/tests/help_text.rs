@@ -47,13 +47,15 @@ fn the_help_has_every_description_and_choice_of_the_registry() {
         }
         // An example in the registry is a call that can be typed.
         if let Some(CValue::Arr(all)) = schema.get("examples") {
-            let CValue::Obj(e) = &all[0] else { panic!("{id}: an example is not an object") };
-            assert!(e.keys().all(|k| properties.contains_key(k)), "{id}: the example has unknown parameters");
-            if let Some(CValue::Arr(required)) = schema.get("required") {
-                assert!(required.iter().all(|r| matches!(r, CValue::Str(r) if e.contains_key(r))), "{id}: example");
+            for e in all {
+                let CValue::Obj(e) = e else { panic!("{id}: an example is not an object") };
+                assert!(e.keys().all(|k| properties.contains_key(k)), "{id}: the example has unknown parameters");
+                if let Some(CValue::Arr(required)) = schema.get("required") {
+                    assert!(required.iter().all(|r| matches!(r, CValue::Str(r) if e.contains_key(r))), "{id}: example");
+                }
             }
-            assert!(help.contains("Example:"), "{id}: the example cannot be written as a command line");
-            examples += 1;
+            assert_eq!(help.matches("Example:").count(), all.len(), "{id}: an example is not in the help");
+            examples += all.len();
         }
     }
     assert!(texts > 600, "{texts}");

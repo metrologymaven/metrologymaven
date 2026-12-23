@@ -1029,3 +1029,46 @@ fn a_result_in_a_stage_names_its_part() {
         assert_eq!(id(&found, k), want, "{k} {found:?}");
     }
 }
+
+/// Whoever has only the help can enter a parallelism and a position: the examples in it are typed here as they are,
+/// with the ID of the plan, and the checks take them.
+#[test]
+fn the_examples_of_the_help_can_be_checked() {
+    let command = CommandId::parse("gdt.create_characteristic@1").unwrap();
+    let schema = fid_compose::workspace_params(&command);
+    let tree = fid_compose::workspace_tree().unwrap();
+    let cmd = tree.domains.values().flatten().find(|c| c.command_id == "gdt.create_characteristic").unwrap();
+    let help = tree.render_command_help(cmd, &cmd.majors[0], schema.as_ref());
+    let examples: Vec<&str> = help.lines().map(str::trim).filter(|l| l.starts_with(r#"{"characteristic":"#)).collect();
+    let [parallelism, position] = examples[..] else { panic!("{help}") };
+
+    let base = temp_dir("gdt-help");
+    new_project(&base);
+    let mut t = open(&base, false);
+    let Part { plan, run, .. } = part(&mut t);
+    adopt(&mut t, &plan);
+    define_faces(&mut t, &plan);
+    let create = |t: &mut Track, example: &str| {
+        let made = done(send(t, "gdt.create_characteristic@1", json(&example.replace("PLAN_ID", &plan))));
+        text_at(&made, &["characteristic", "id"]).unwrap()
+    };
+
+    // The top is twisted: its corners stand 5 um up and down, so it lies between planes 10 um apart.
+    let char = create(&mut t, parallelism);
+    let top = given(&mut t, "top", &grid(|u, v| [50.0 * u, 30.0 * v, 20.0 + 0.005 * (u - 1.0) * (v - 1.0)]));
+    let params = [("char", s(&char)), ("run", s(&run)), ("points", s(&top))];
+    measured(&ok(&mut t, "check.eval_parallelism@1", &params), 0.010, "mm");
+
+    // The hole is off by (0.036, 0.048), so by 0.060 mm, and its position is twice that.
+    let char = create(&mut t, position);
+    let hole = given(&mut t, "hole", &tube([30.036, 20.048, 2.0], [0.0, 0.0, 1.0], 16.0));
+    let mm = |v: &[f64]| obj(&[("mm", CValue::Arr(v.iter().map(|x| CValue::Num(*x)).collect()))]);
+    let params = [
+        ("char", s(&char)),
+        ("run", s(&run)),
+        ("points", s(&hole)),
+        ("true_position", mm(&[30.0, -20.0, 0.0])),
+        ("ends", mm(&[-20.0, 0.0])),
+    ];
+    measured(&ok(&mut t, "check.eval_position@1", &params), 0.120, "mm");
+}

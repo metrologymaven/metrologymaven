@@ -91,11 +91,34 @@ fn def(c: Command) -> Result<CommandDef, DefError> {
     ]))
 }
 
+/// Parallelism to a datum, and the position of a hole in the frame of three datums, as a caller writes them. The
+/// parts of a feature control frame are too many to find in the schema.
+fn examples() -> CValue {
+    let datum = |label: &str, rank: &str| {
+        let datum = obj([("component", text("ACTUAL")), ("label", text(label)), ("material", text("NONE"))]);
+        obj([("datum", obj([("datum", datum)])), ("precedence", obj([("known", text(rank))]))])
+    };
+    let example = |symbol: &str, tolerance: &str, zone: &str, datums: Vec<CValue>| {
+        let segment = obj([
+            ("datums", CValue::Arr(datums)),
+            ("material", text("NONE")),
+            ("tolerance", obj([("text", text(tolerance)), ("unit", text("mm"))])),
+            ("zone_shape", obj([(zone, obj([]))])),
+        ]);
+        let frame = obj([("segments", CValue::Arr(vec![segment])), ("symbol", text(symbol))]);
+        let characteristic = obj([("definition", obj([])), ("fcf", frame), ("kind", obj([("qif", text(symbol))]))]);
+        obj([("characteristic", characteristic), ("plan", text("PLAN_ID"))])
+    };
+    let [a, b, c] = [("A", "PRIMARY"), ("B", "SECONDARY"), ("C", "TERTIARY")].map(|(l, r)| datum(l, r));
+    let parallelism = example("Parallelism", "0.050", "planar", vec![a.clone()]);
+    CValue::Arr(vec![parallelism, example("Position", "0.10", "diametrical", vec![a, b, c])])
+}
+
 /// `gdt.create_characteristic@1` and `gdt.edit_characteristic@1`, both W2.
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let mut defs = Defs::new();
     let characteristic = CharacteristicInput::schema(&mut defs);
-    let create_params = object(
+    let mut create_params = object(
         &["characteristic", "plan"],
         obj([
             ("characteristic", characteristic),
@@ -104,6 +127,9 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         ]),
         defs,
     );
+    if let CValue::Obj(o) = &mut create_params {
+        o.insert("examples".to_owned(), examples());
+    }
     let mut defs = Defs::new();
     let [branch, characteristic, dry_run] = result_members(&mut defs);
     let spec = obj([
