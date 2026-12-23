@@ -557,3 +557,19 @@ fn a_comparison_with_a_poor_fit_is_doubted_before_it_runs() {
     fit(session, &a, &block);
     assert_eq!(status(session, "one-place-good"), "Ready to run");
 }
+
+/// What was compared before it was fitted does not decide how fine the colours of the right comparison are.
+#[test]
+fn a_comparison_without_a_fit_does_not_flatten_the_scale() {
+    let (_project, mut session, [block, a]) = opened("one-place-flat", ["block", "a"], blocks);
+    let session = &mut session;
+    let above = |session: &mut Session, name: &str| said(session, name, "Above ").join("|");
+    compare(session, &a, &block, "none");
+    let rough = above(session, "one-place-flat-rough");
+    assert!(!rough.starts_with("Above 0.1"), "{rough}");
+    assert_eq!(said(session, "one-place-flat-rough", "No fit was used").len(), 1);
+    let by = fit(session, &a, &block);
+    compare(session, &a, &block, &by);
+    let fine = above(session, "one-place-flat-fine");
+    assert!(fine.starts_with("Above 0.1000"), "{fine}");
+}

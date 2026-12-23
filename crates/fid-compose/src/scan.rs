@@ -584,15 +584,32 @@ impl Projection<'_> {
             return;
         };
         let given: std::collections::BTreeSet<Uuid> = self.maps.keys().copied().collect();
-        // One scale for each target: the one that was given last, or as far as the largest of its fields asks.
+        // One scale for each target: the one that was given last, or as far as the largest of its fields asks. Of a
+        // scan only its last comparison counts, and one that was made without a fit only where there is no other: how
+        // far the parts lay from each other says nothing about their shape.
+        let mut last = BTreeMap::new();
+        for id in &self.map_order {
+            if let Some(Element::Field { actual, field, .. }) = self.project.elements.get(id) {
+                last.insert((field.provenance().nominal_digest, *actual), *id);
+            }
+        }
+        let is_fitted = |id: &Uuid| match self.project.elements.get(id) {
+            Some(Element::Field { field, .. }) => field.provenance().alignment_id.as_str() != "identity",
+            _ => false,
+        };
+        let with_fit: std::collections::BTreeSet<_> =
+            last.iter().filter(|(_, id)| is_fitted(id)).map(|((target, _), _)| *target).collect();
         let mut scales = BTreeMap::new();
         for id in &self.map_order {
-            let Some(Element::Field { field, .. }) = self.project.elements.get(id) else { continue };
+            let Some(Element::Field { actual, field, .. }) = self.project.elements.get(id) else { continue };
             let (set, most) = scales.entry(field.provenance().nominal_digest).or_insert((None, 0_f64));
             if let Some(spec) = self.maps.get(id).filter(|_| given.contains(id)) {
                 *set = Some(spec.input().clone());
             }
-            *most = most.max(usual::limit_for(field.values()));
+            let target = field.provenance().nominal_digest;
+            if last.get(&(target, *actual)) == Some(id) && (is_fitted(id) || !with_fit.contains(&target)) {
+                *most = most.max(usual::limit_for(field.values()));
+            }
         }
         for id in &self.map_order {
             if self.maps.contains_key(id) {
