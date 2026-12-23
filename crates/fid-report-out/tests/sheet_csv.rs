@@ -407,3 +407,26 @@ fn refusals_have_the_code_of_the_step() {
     }
     assert!(root.files().is_empty());
 }
+
+/// A signed number alone needs no protection. In the first cell it can be the start of a whole line, and there it has it.
+#[test]
+fn a_signed_number_is_written_as_it_is() {
+    use fid_report_out::sheet::cell::{Cell, HeaderCell, SafeText, SheetTable};
+    use fid_report_out::sheet::csv::render;
+
+    let text = |s: &str| Cell::Text(SafeText::new(s));
+    let row = |s: &str| vec![text(s), text(s)];
+    let head = |s: &str| HeaderCell { text: SafeText::new(s), unit: None };
+    let table = |s: &str| SheetTable {
+        name: "table_01".into(),
+        block: "test".into(),
+        header: vec![head("A"), head("B")],
+        rows: vec![row(s)],
+    };
+    for plain in ["+10.0", "-0.05", "-0.02 mm", "-3"] {
+        assert_eq!(render(&table(plain)), format!("A,B\r\n'{plain},{plain}\r\n"));
+    }
+    for other in ["-1+1", "-1 mm;=1", "+1e3", "-A1", "-1 cmd", "- 1", "-", "=1", "@1", "-1-2"] {
+        assert!(render(&table(other)).contains(",'"), "{other}");
+    }
+}

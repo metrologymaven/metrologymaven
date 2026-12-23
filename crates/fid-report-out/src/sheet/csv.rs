@@ -89,15 +89,30 @@ fn render_table(table: &SheetTable, allow_plus: bool) -> String {
     line(&mut out, &header);
     for (i, cells) in table.rows.iter().enumerate() {
         let mut row: Vec<String> = if numbered { vec![(i + 1).to_string()] } else { Vec::new() };
-        row.extend(cells.iter().map(|cell| match cell {
+        row.extend(cells.iter().enumerate().map(|(column, cell)| match cell {
             Cell::Number { canonical, decimals } if numeric(canonical, *decimals) => canonical.clone(),
             Cell::Number { canonical, .. } => field(&format!("'{canonical}")),
+            // A signed number alone is a number in every program. The first cell can be the start of the whole line.
+            Cell::Text(text) if !allow_plus && (column > 0 || numbered) && is_signed_number(text.source()) => {
+                field(text.source())
+            }
             Cell::Text(text) => field(text.safe()),
             Cell::Empty => String::new(),
         }));
         line(&mut out, &row);
     }
     out
+}
+
+/// `-0.05`, `+10.0` and `-0,05`, and the same with a unit behind a space, as in `-0.02 mm`: no formula can stand there.
+fn is_signed_number(text: &str) -> bool {
+    let Some(rest) = text.strip_prefix(['+', '-']) else { return false };
+    let (number, unit) = rest.split_once(' ').unwrap_or((rest, "mm"));
+    let (whole, part) = number.split_once(['.', ',']).unwrap_or((number, "0"));
+    let digits = |s: &str| (1..=30).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit());
+    digits(whole)
+        && digits(part)
+        && matches!(unit, "mm" | "in" | "um" | "\u{b5}m" | "m" | "cm" | "deg" | "\u{b0}" | "rad")
 }
 
 fn line(out: &mut String, fields: &[String]) {
