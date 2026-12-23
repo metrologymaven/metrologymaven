@@ -187,7 +187,10 @@ fn ac1_a_write_goes_to_the_agent_branch_and_the_lock_is_released() {
 fn an_agent_aligns_by_reference_points_first() {
     let base = temp_dir("mcp-rps");
     min_project(&base);
-    let mut c = Client::start(&base, &["--headless", "--project", "root:projects/min.fid", "--agent-name", "Claude X"]);
+    let mut c = Client::start(
+        &base,
+        &["--headless", "--project", "root:projects/min.fid", "--agent-name", "Claude X", "--server", "inspect"],
+    );
     let rows = [
         ([0.0, 0.0, 0.0], [0, 0, 1]),
         ([0.1, 0.0, 0.0], [0, 0, 1]),

@@ -71,7 +71,6 @@ The registry command `align.run_prealign@1` (GOM automatic prealignment) and the
 ## Open questions
 
 - **2026-12-23, a fault that breaks a near symmetry:** the search takes the place that fits best. On a part that nearly looks the same turned round, a real fault can make that the turned one, and neither the search nor the fit after it says so ([ALN.BFIT.ICP.CMD](../../../bfit/icp/cmd/NODE.md), Open questions). Next: always name the other place and where on the part the two differ, also when it fits worse.
-- None.
 
 ## Children
 

@@ -875,8 +875,16 @@ fn a_comparison_in_an_old_321_says_that_its_origin_can_be_wrong() {
     let recorded = "../../fixtures/aln/model/recorded/project-98f8ef799";
     std::fs::remove_dir_all(pc.base.join("work/p")).unwrap();
     copy(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(recorded), &pc.base.join("work/p"));
+    let old = "01a2a126-58c0-72e3-bf87-86220631be6d";
+    let compare = ["--method", "normal", "--max-distance", "0.5", "--alignment", old];
+    let pair =
+        ["--actual", "01a2a125-ec3f-725b-9ff9-8e65c6f7a7ad", "--reference", "ad240f6f-befb-5e71-a212-e98b242d4e6d"];
+    let made = pc.done(&[&["compare", "surface-actual"], &pair[..], &compare].concat());
+    // The same one as the program of that time gave.
+    let field = "88efeedf-f31b-5920-8ceb-af2d81d0b0b6";
+    assert!(format!("{made:?}").contains(field), "{made:?}");
     let bins = || {
-        let bins = ["compare", "surface-bin", "--field", "88efeedf-f31b-5920-8ceb-af2d81d0b0b6", "--bands", "0,1"];
+        let bins = ["compare", "surface-bin", "--field", field, "--bands", "0,1"];
         let CValue::Obj(made) = pc.done(&bins) else { panic!("an object") };
         made.get("alignment_warnings").cloned()
     };
@@ -895,7 +903,7 @@ fn a_comparison_in_an_old_321_says_that_its_origin_can_be_wrong() {
     assert!(at.is_some() && at < now.find("Scan comparison 1 of 1"), "{now}");
     assert!(now.contains("3-2-1 alignment of version 1.0.0"), "{now}");
     // Also when the alignment itself is gone.
-    let gone = ["--alignment", "01a2a126-58c0-72e3-bf87-86220631be6d", "--mode", "re_parent"];
+    let gone = ["--alignment", old, "--mode", "re_parent"];
     pc.done(&[&["align", "delete-alignment"], &gone[..]].concat());
     assert_eq!(bins(), said);
     let gone = shown("gone");

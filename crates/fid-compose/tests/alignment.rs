@@ -947,10 +947,10 @@ fn a_comparison_is_made_in_the_active_alignment() {
             let more = ["--max-distance", "5 mm", "--max-angle", "180 deg", "--alignment", alignment];
             at(&ran(&base, &[&argv[..], &more].concat()), &["report", "alignment", "warnings"]).clone()
         };
-        // It has some hundred points only, too few to tell whether it lies on the right faces.
-        assert_eq!(warned(&scan, &fine), V::Arr(vec![s("fit_not_checked")]));
+        // It has some hundred points only, which is a note and no warning.
+        assert_eq!(warned(&scan, &fine), V::Arr(vec![]));
         let second = self::given(&base, "second part", &points[..20]);
-        assert_eq!(warned(&second, &fine), V::Arr(vec![s("fit_not_checked"), s("actual_not_an_input")]));
+        assert_eq!(warned(&second, &fine), V::Arr(vec![s("actual_not_an_input")]));
         // A quick pick is a rough place, and every result in it says so, the bins too (ALN.PRE.PAIRS REQ-006).
         let quick = done(&base, "align.run_pick_pairs@1", &[("pairs", pairs.clone()), ("preset", s("quick"))]);
         let quick = text_at(&quick, &["alignment"]).unwrap();
