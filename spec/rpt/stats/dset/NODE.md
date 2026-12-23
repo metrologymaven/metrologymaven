@@ -44,7 +44,7 @@ A data set is the exact, ordered input of every statistic: for each characterist
 - **REQ-RPT.STATS.DSET-004** Records with decision `NOT_DECIDABLE`, voided readings and catalog entries marked `STALE` shall be excluded automatically with those reason codes.
 - **REQ-RPT.STATS.DSET-005** When the user excludes a record, the system shall require a reason text and journal the exclusion as a W2 command; the record itself shall not change.
 - **REQ-RPT.STATS.DSET-006** Materialising the same definition against the same project journals and catalog state shall give the same digest.
-- **REQ-RPT.STATS.DSET-007** If an import into the project left out rows or files that belong to the runs and stages of a data set, then the data set, and each summary, capability, control chart and dashboard tile over it, shall give the number of these rows and files. What the import itself keeps of them is said in `IO.RES.CSV.IN` and `RPT.CATALOG.IMPORT.BATCH`.
+- **REQ-RPT.STATS.DSET-007** If an import into the project left out rows or files that belong to the runs and stages of a data set, then the data set, and each summary, capability and control chart over it and each chart and capability tile of a dashboard, shall give the number of these rows and files. What the import itself keeps of them is said in `IO.RES.CSV.IN` and `RPT.CATALOG.IMPORT.BATCH`.
 - **REQ-RPT.STATS.DSET-008** A row that an import left out shall keep its place in the order of the data set, so that no subgroup and no moving range closes over it; where the order of time does not tell the place, the answer counts such rows.
 - **REQ-RPT.STATS.DSET-009** If the source of a data set does not know what the imports left out, then the system shall refuse subgroups and moving ranges over it.
 
