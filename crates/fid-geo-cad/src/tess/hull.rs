@@ -15,7 +15,7 @@
 
 use super::face::{abs, cross, dot3, norm3, sub3};
 use crate::topo::pcurve::larger;
-use fid_geo_nurbs::NurbsSurface;
+use fid_geo_nurbs::{NurbsSurface, MAX_DEGREE};
 
 /// How often a cell is cut in four at most.
 const DEPTH: u32 = 6;
@@ -67,14 +67,19 @@ impl Axis<'_> {
 }
 
 /// The Bezier coefficients on `[a, b]`, inside of knot span `k`, of the spline with the `p + 1`
-/// coefficients `c` that count there.
-fn restrict(knots: &[f64], k: usize, c: &[f64], [a, b]: [f64; 2]) -> Option<Vec<f64>> {
+/// coefficients `c` that count there, one after the other to `put`.
+fn restrict(
+    knots: &[f64],
+    k: usize,
+    c: &[f64],
+    [a, b]: [f64; 2],
+    mut put: impl FnMut(usize, f64) -> Option<()>,
+) -> Option<()> {
     let p = c.len().checked_sub(1)?;
-    let mut out = Vec::with_capacity(p + 1);
-    let mut d = Vec::with_capacity(p + 1);
+    let mut all = [0.0; MAX_DEGREE + 1];
+    let d = all.get_mut(..=p)?;
     for m in 0..=p {
-        d.clear();
-        d.extend_from_slice(c);
+        d.copy_from_slice(c);
         for r in 1..=p {
             let t = if r + m <= p { a } else { b };
             for j in (r..=p).rev() {
@@ -84,9 +89,9 @@ fn restrict(knots: &[f64], k: usize, c: &[f64], [a, b]: [f64; 2]) -> Option<Vec<
                 *d.get_mut(j)? = y;
             }
         }
-        out.push(*d.last()?);
+        put(m, *d.last()?)?;
     }
-    Some(out)
+    Some(())
 }
 
 /// What [`Hull::bound`] found.
@@ -152,15 +157,29 @@ impl<'a> Hull<'a> {
             at: None,
             out: least,
         };
-        for u in &us {
-            for v in &vs {
+        // The pair of spans whose control points are highest comes first: it raises the bar for the others, which follow
+        // in their order.
+        let mut cells = Vec::with_capacity(us.len() * vs.len());
+        for (i, u) in us.iter().enumerate() {
+            for (j, v) in vs.iter().enumerate() {
                 *work = work.saturating_add(1);
                 if at.apart(at.corners([u, v], [u.ends, v.ends])) {
                     continue;
                 }
-                let net = at.net([u, v])?;
-                at.cell([u, v], &net, [u.ends, v.ends], 0, work)?;
+                cells.push((at.highest([u, v])?, i, j));
             }
+        }
+        let highest = cells.iter().enumerate().reduce(|m, k| if k.1 .0 > m.1 .0 { k } else { m }).map(|x| x.0);
+        if let Some(part) = highest.and_then(|k| cells.get_mut(..=k)) {
+            part.rotate_right(1);
+        }
+        for (most, i, j) in cells {
+            let (u, v) = (us.get(i)?, vs.get(j)?);
+            if most <= at.out {
+                continue;
+            }
+            let net = at.net([u, v])?;
+            at.cell([u, v], &net, [u.ends, v.ends], 0, work)?;
         }
         Some(Far { at_most: at.out, at: at.at })
     }
@@ -208,6 +227,23 @@ impl Search<'_> {
         (0..3).any(|k| of.iter().all(|s| s[k].0 < -s[k].1))
     }
 
+    /// The largest height of a control point that counts in a pair of knot spans, rounded up: a bound for all
+    /// of the surface there.
+    fn highest(&self, [u, v]: [&Piece; 2]) -> Option<f64> {
+        let n = self.hull.n;
+        let (i0, j0) = (u.span.checked_sub(n.degree_u())?, v.span.checked_sub(n.degree_v())?);
+        let (from, across) = (norm3(self.origin)?, n.shape().1);
+        let mut most = 0.0;
+        for i in i0..=u.span {
+            for j in j0..=v.span {
+                n.weights().map_or(Some(&1.0), |w| w.get(i * across + j)).filter(|&&w| w > 0.0)?;
+                let d = sub3(*n.ctrl_at(i, j)?, self.origin);
+                most = larger(most, abs(dot3(self.normal, d)) + ROUNDING * (norm3(d)? + from));
+            }
+        }
+        Some(most)
+    }
+
     fn net(&self, [u, v]: [&Piece; 2]) -> Option<Net> {
         let n = self.hull.n;
         let (p, q) = (n.degree_u(), n.degree_v());
@@ -238,14 +274,21 @@ impl Search<'_> {
         let (m, l) = (ku.degree + 1, kv.degree + 1);
         let mut rows = Vec::with_capacity(m * l);
         for row in net.chunks_exact(l) {
-            rows.extend(restrict(kv.knots, v.span, row, b)?);
+            restrict(kv.knots, v.span, row, b, |_, x| {
+                rows.push(x);
+                Some(())
+            })?;
         }
         let mut out = vec![0.0; m * l];
+        let mut column = [0.0; MAX_DEGREE + 1];
         for j in 0..l {
-            let column: Vec<f64> = rows.iter().skip(j).step_by(l).copied().collect();
-            for (i, x) in restrict(ku.knots, u.span, &column, a)?.into_iter().enumerate() {
-                *out.get_mut(i * l + j)? = x;
+            for (to, x) in column.iter_mut().zip(rows.iter().skip(j).step_by(l)) {
+                *to = *x;
             }
+            restrict(ku.knots, u.span, column.get(..m)?, a, |i, x| {
+                *out.get_mut(i * l + j)? = x;
+                Some(())
+            })?;
         }
         Some(out)
     }

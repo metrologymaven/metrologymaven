@@ -77,28 +77,35 @@ pub(crate) fn basis(knots: &[f64], p: usize, s: usize, t: f64, order: usize) -> 
 
 fn basis_window(u: &[f64], p: usize, t: f64, order: usize) -> Basis {
     let s = p;
-    // Cox-de Boor triangle: lv[k][j] = N_{s-k+j,k}(t), k = 0..=p, j = 0..=k.
-    let mut lv = [[0.0_f64; W]; W];
-    lv[0][0] = 1.0;
+    // Cox-de Boor triangle, one row at a time: lv[j] = N_{s-k+j,k}(t), k = 0..=p, j = 0..=k. The
+    // derivatives need the rows p - 1 and p - 2 (all zero when there is none).
+    let mut lv = [0.0_f64; W];
+    let (mut one_less, mut two_less) = ([0.0_f64; W], [0.0_f64; W]);
+    lv[0] = 1.0;
     for k in 1..=p {
+        if order >= 1 && k == p {
+            one_less = lv;
+        } else if order >= 2 && k + 1 == p {
+            two_less = lv;
+        }
         let mut saved = 0.0_f64;
         for r in 0..k {
             let den = u[s + r + 1] - u[s + r + 1 - k];
-            let temp = lv[k - 1][r] / den;
-            lv[k][r] = saved + (u[s + r + 1] - t) * temp;
+            let temp = lv[r] / den;
+            lv[r] = saved + (u[s + r + 1] - t) * temp;
             saved = (t - u[s + r + 1 - k]) * temp;
         }
-        lv[k][k] = saved;
+        lv[k] = saved;
     }
     let mut out = [[0.0_f64; W]; MAX_ORDER + 1];
     let mut size1 = [0.0_f64; W];
-    out[0] = lv[p];
+    out[0] = lv;
     if order >= 1 {
-        (out[1], size1) = lower_derivative(u, s, &lv[p - 1], p);
+        (out[1], size1) = lower_derivative(u, s, &one_less, p);
     }
     if order >= 2 {
         // Derivative of the degree p-1 functions (zero for degree 0), then once more.
-        let lower = if p >= 2 { lower_derivative(u, s, &lv[p - 2], p - 1).0 } else { [0.0_f64; W] };
+        let lower = if p >= 2 { lower_derivative(u, s, &two_less, p - 1).0 } else { [0.0_f64; W] };
         out[2] = lower_derivative(u, s, &lower, p).0;
     }
     Basis { table: out, size1 }

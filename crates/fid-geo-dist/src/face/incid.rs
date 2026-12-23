@@ -94,7 +94,7 @@ use fid_geo_cad::{
     derive_pcurves, AdjError, Adjacency, Body, Coedge, CoedgeIx, Edge, EdgeIx, EntityIx, FaceIx, PcurveError, Pcurves,
     Sense, TopologyId, TrimCurve, VertexIx, DEFAULT_TOL_M,
 };
-use fid_geo_nurbs::{invert_curve, invert_surface, AnalyticSurface, Curve, NurbsSurface, Surface};
+use fid_geo_nurbs::{invert_curve, invert_surface, AnalyticSurface, Curve, NurbsSurface, Surface, SurfaceInverter};
 
 use super::one::{FaceFeature, FaceHit};
 use crate::sign::{cad_sign, SignError, SignStatus, SignUndefined, Signed};
@@ -402,12 +402,14 @@ impl<'a> Surf<'a> {
     }
 
     /// Certified surface parameters of a point on (or next to) the surface.
-    fn invert(&self, q: V3, face: &TopologyId) -> Result<[f64; 2], IncidError> {
+    fn invert(&self, q: V3, face: &TopologyId, inverter: Option<&SurfaceInverter<'_>>) -> Result<[f64; 2], IncidError> {
         let fail = || IncidError::Inversion { face: face.clone() };
         match *self {
             Surf::Analytic(s) => s.invert(q).map(|f| [f.u, f.v]).map_err(|_| fail()),
             // GEO.NURBS.INVERT returns `Ok` only for a certified answer (fail closed).
-            Surf::Nurbs(s) => invert_surface(s, q).map(|i| [i.u, i.v]).map_err(|_| fail()),
+            Surf::Nurbs(s) => {
+                inverter.map_or_else(|| invert_surface(s, q), |i| i.invert(q)).map(|i| [i.u, i.v]).map_err(|_| fail())
+            }
         }
     }
 }
@@ -420,6 +422,8 @@ impl<'a> Surf<'a> {
 pub struct Incid<'b> {
     adj: Adjacency<'b>,
     pcurves: Pcurves,
+    /// Per face: the inversion of a NURBS surface.
+    inverters: Vec<Option<SurfaceInverter<'b>>>,
 }
 
 /// A face's outward normal and whether the fallback gave it.
@@ -441,7 +445,8 @@ impl<'b> Incid<'b> {
         if pcurves.curves.len() != body.coedges().len() || pcurves.charts.len() != body.faces().len() {
             return Err(IncidError::BadPcurves);
         }
-        Ok(Incid { adj, pcurves })
+        let inverters = body.faces().iter().map(|f| f.surface().as_nurbs().map(SurfaceInverter::new)).collect();
+        Ok(Incid { adj, pcurves, inverters })
     }
 
     /// The body.
@@ -614,7 +619,8 @@ impl<'b> Incid<'b> {
     }
 
     fn verified_inversion(&self, surf: &Surf<'_>, id: &TopologyId, point: V3) -> Result<[f64; 2], IncidError> {
-        let uv = surf.invert(point, id)?;
+        let inverter = self.inverters.get(self.face_ix(id)?.index()).and_then(Option::as_ref);
+        let uv = surf.invert(point, id, inverter)?;
         let dev = deviation(surf, uv, point)?;
         if dev <= MAP_TOL_M {
             Ok(uv)

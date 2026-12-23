@@ -18,7 +18,7 @@
 //!
 //! **Inversion.** Each sample point `C(t)` is inverted onto the face surface: analytic
 //! surfaces by their closed form ([`AnalyticSurface::invert`]), NURBS surfaces by the global
-//! [`invert_surface`] of GEO.NURBS.INVERT (it takes no seed: the previous sample's uv is used
+//! [`fid_geo_nurbs::invert_surface`] of GEO.NURBS.INVERT (it takes no seed: the previous sample's uv is used
 //! for unwrapping, not for seeding; see the PR). An inversion that is not a certified unique
 //! answer never yields a pcurve: `Unresolved` (and `InvertError::NonConvergence`), a certified
 //! `tie`, an analytic `NonUnique` foot and any inversion error all fail the coedge with
@@ -110,8 +110,8 @@ use core::f64::consts::{FRAC_PI_2, TAU};
 use core::fmt;
 
 use fid_geo_nurbs::{
-    invert_curve, invert_surface, AnalyticCurve, AnalyticSurface, Curve, EvalError, Inversion, InvertError,
-    NurbsSurface, Reason, Status, Surface, Uniqueness,
+    invert_curve, AnalyticCurve, AnalyticSurface, Curve, EvalError, Inversion, InvertError, NurbsSurface, Reason,
+    Status, Surface, SurfaceInverter, Uniqueness,
 };
 
 use super::geom::{Curve2, CurveDef, SurfaceDef};
@@ -473,18 +473,40 @@ impl<'a> Surf<'a> {
         let d = d.ok()?;
         Some([dist3(d.su?, [0.0; 3])?, dist3(d.sv?, [0.0; 3])?])
     }
+}
+
+/// A surface for many inversions: a spline is taken apart once.
+pub(crate) enum Inverter<'a> {
+    A(&'a AnalyticSurface),
+    N(SurfaceInverter<'a>),
+}
+
+impl<'a> Inverter<'a> {
+    pub(crate) fn of(s: Surf<'a>) -> Inverter<'a> {
+        match s {
+            Surf::A(a) => Inverter::A(a),
+            Surf::N(n) => Inverter::N(SurfaceInverter::new(n)),
+        }
+    }
+
+    fn surf(&self) -> Surf<'a> {
+        match self {
+            Inverter::A(a) => Surf::A(a),
+            Inverter::N(n) => Surf::N(n.surface()),
+        }
+    }
 
     /// Accepted inversion `(uv, distance)`, or the fault and the best known distance.
     fn invert(&self, q: [f64; 3]) -> Result<([f64; DIM], f64), (InversionFault, Option<f64>)> {
         match self {
-            Surf::A(a) => match a.invert(q) {
+            Inverter::A(a) => match a.invert(q) {
                 Ok(f) => match f.uniqueness {
                     Uniqueness::Unique => Ok(([f.u, f.v], f.distance)),
                     Uniqueness::NonUnique => Err((InversionFault::NonUnique, Some(f.distance))),
                 },
                 Err(e) => Err((InversionFault::Error(e.code()), None)),
             },
-            Surf::N(n) => accept_nurbs(invert_surface(n, q)),
+            Inverter::N(n) => accept_nurbs(n.invert(q)),
         }
     }
 }
@@ -565,9 +587,10 @@ struct Raw {
 }
 
 /// Samples `t`: the curve point, the accepted inversion and its singular directions.
-fn sample(s: Surf<'_>, c: &CurveDef, t: f64, depth: u32, tol: f64) -> Result<Raw, (FailReason, Option<f64>)> {
+fn sample(on: &Inverter<'_>, c: &CurveDef, t: f64, depth: u32, tol: f64) -> Result<Raw, (FailReason, Option<f64>)> {
+    let s = on.surf();
     let q = curve_point(c, t).map_err(|_| (FailReason::CurveEval, None))?;
-    let (uv, dist) = match s.invert(q) {
+    let (uv, dist) = match on.invert(q) {
         Ok(f) => f,
         Err((f, d)) => {
             if f == InversionFault::NonUnique {
@@ -668,18 +691,18 @@ fn deviation(s: Surf<'_>, uv: [f64; DIM], q: [f64; 3]) -> Result<f64, FailReason
 /// Derives the polyline of one coedge over `[t0, t1]` (REQ-002, REQ-003). `reference` is the
 /// uv the first vertex is unwrapped against (the end of the previous coedge of the loop).
 fn derive(
-    s: Surf<'_>,
+    on: &Inverter<'_>,
     c: &CurveDef,
     range: [f64; 2],
     reversed: bool,
     tol: f64,
     reference: Option<[f64; DIM]>,
 ) -> Result<TrimCurve, Fail> {
-    let (mut out, turned) = sweep(s, c, range, reversed, tol, reference)?;
+    let (mut out, turned) = sweep(on, c, range, reversed, tol, reference)?;
     if turned && (reversed || reference.is_some()) {
         // Every way across a pole is valid and the choice can hang on the last bit, so both uses
         // of an edge take it from the same computation.
-        out = sweep(s, c, range, false, tol, None)?.0;
+        out = sweep(on, c, range, false, tol, None)?.0;
         if reversed {
             out.uv.reverse();
             out.t.reverse();
@@ -687,7 +710,7 @@ fn derive(
         let mut turns = [0.0; DIM];
         if let (Some(r), Some(f)) = (reference, out.uv.first()) {
             for (i, k) in turns.iter_mut().enumerate() {
-                if let Some(p) = s.periods()[i] {
+                if let Some(p) = on.surf().periods()[i] {
                     *k = floor((r[i] - f[i]) / p + 0.5) * p;
                 }
             }
@@ -706,13 +729,14 @@ fn derive(
 /// The polyline in the sweep direction, and whether it leaves a singular vertex inside the curve
 /// in a periodic direction (a pole or an apex).
 fn sweep(
-    s: Surf<'_>,
+    on: &Inverter<'_>,
     c: &CurveDef,
     range: [f64; 2],
     reversed: bool,
     tol: f64,
     reference: Option<[f64; DIM]>,
 ) -> Result<(Out, bool), Fail> {
+    let s = on.surf();
     let periods = s.periods();
     // 1. The 17 initial samples, all of them, so a failure reports the worst distance.
     let mut init: Vec<Raw> = Vec::with_capacity(INITIAL_SAMPLES);
@@ -721,7 +745,7 @@ fn sweep(
     let mut fault: Option<FailReason> = None;
     for k in 0..INITIAL_SAMPLES {
         let j = if reversed { INITIAL_SAMPLES - 1 - k } else { k };
-        match sample(s, c, grid(range[0], range[1], j, INITIAL_SAMPLES - 1), 0, tol) {
+        match sample(on, c, grid(range[0], range[1], j, INITIAL_SAMPLES - 1), 0, tol) {
             Ok(r) => {
                 worst = larger(worst, r.dist);
                 init.push(r);
@@ -822,7 +846,7 @@ fn sweep(
         if r.depth >= MAX_DEPTH || tm == l_t || tm == r.t {
             return Err(Fail { reason: FailReason::Tolerance, best });
         }
-        let m = sample(s, c, tm, r.depth + 1, tol).map_err(|(reason, d)| Fail {
+        let m = sample(on, c, tm, r.depth + 1, tol).map_err(|(reason, d)| Fail {
             reason,
             best: match d {
                 Some(d) => larger(best, d),
@@ -844,7 +868,7 @@ pub fn derive_coedge(body: &Body, coedge: CoedgeIx, tol_m: f64) -> Result<TrimCu
     check_tol(tol_m)?;
     let failed = |reason, best| PcurveError::PcurveFailed { coedge, best_deviation_m: best, reason };
     let surf = coedge_surface(body, coedge).ok_or(failed(FailReason::SurfaceEval, f64::INFINITY))?;
-    derive_one(body, coedge, surf, tol_m, None).map_err(|f| failed(f.reason, f.best))
+    derive_one(body, coedge, &Inverter::of(surf), tol_m, None).map_err(|f| failed(f.reason, f.best))
 }
 
 fn check_tol(tol_m: f64) -> Result<(), PcurveError> {
@@ -863,7 +887,7 @@ fn coedge_surface(body: &Body, coedge: CoedgeIx) -> Option<Surf<'_>> {
 fn derive_one(
     body: &Body,
     coedge: CoedgeIx,
-    s: Surf<'_>,
+    on: &Inverter<'_>,
     tol: f64,
     reference: Option<[f64; DIM]>,
 ) -> Result<TrimCurve, Fail> {
@@ -871,7 +895,7 @@ fn derive_one(
     let ce = body.coedge(coedge).ok_or(no_curve)?;
     let edge = body.edge(ce.edge()).ok_or(no_curve)?;
     let c = edge.curve().ok_or(no_curve)?;
-    derive(s, c, edge.param_range(), ce.sense() == Sense::Reversed, tol, reference)
+    derive(on, c, edge.param_range(), ce.sense() == Sense::Reversed, tol, reference)
 }
 
 // ---------------------------------------------------------------- loops and faces
@@ -919,12 +943,12 @@ struct LoopResult {
 
 fn process_loop(
     body: &Body,
-    s: Surf<'_>,
+    on: &Inverter<'_>,
     coedges: &[CoedgeIx],
     tol: f64,
     curves: &mut [Option<Result<TrimCurve, PcurveError>>],
 ) -> LoopResult {
-    let periods = s.periods();
+    let periods = on.surf().periods();
     let n = coedges.len();
     let start = coedges.iter().position(|&c| body.coedge(c).and_then(|ce| ce.pcurve()).is_some()).unwrap_or(0);
     let mut ends: Vec<Option<([f64; DIM], [f64; DIM])>> = vec![None; n];
@@ -940,7 +964,7 @@ fn process_loop(
                 ends[k] = e;
                 (Ok(TrimCurve::Imported(p.clone())), e.map(|x| x.1))
             }
-            None => match derive_one(body, cx, s, tol, prev_end) {
+            None => match derive_one(body, cx, on, tol, prev_end) {
                 Ok(tc) => {
                     let mut e = None;
                     if let TrimCurve::Derived { uv, .. } = &tc {
@@ -1004,10 +1028,11 @@ pub fn derive_pcurves(body: &Body, tol_m: f64) -> Result<Pcurves, PcurveError> {
         };
         let periods = s.periods();
         let lower = s.lower();
+        let on = Inverter::of(s);
         let mut results = Vec::with_capacity(face.loops().len());
         for &lx in face.loops() {
             let coedges = body.r#loop(lx).map(|l| l.coedges()).unwrap_or(&[]);
-            let r = process_loop(body, s, coedges, tol_m, &mut curves);
+            let r = process_loop(body, &on, coedges, tol_m, &mut curves);
             if let Some(p) = r.periods {
                 if p != [0, 0] {
                     wound.push((lx, p));

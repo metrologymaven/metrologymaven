@@ -73,11 +73,13 @@
 
 use core::fmt;
 
-use fid_geo_nurbs::{invert_surface, Curve, EvalError, InvertError, Status};
+use std::collections::BTreeMap;
+
+use fid_geo_nurbs::{Curve, EvalError, InvertError, Status};
 
 use crate::topo::geom::{Curve2, CurveDef};
 use crate::topo::model::{Body, CoedgeIx, EdgeIx, FaceIx, Sense, TopologyId};
-use crate::topo::pcurve::{dist3, hypot, larger, pcurve_point, PcurveError, Pcurves, Surf, TrimCurve};
+use crate::topo::pcurve::{dist3, hypot, larger, pcurve_point, Inverter, PcurveError, Pcurves, Surf, TrimCurve};
 
 /// REQ-004: bisection depth limit below the whole edge range.
 pub const MAX_DEPTH: u32 = 24;
@@ -489,13 +491,13 @@ enum Gap {
     Unmeasured,
 }
 
-fn surface_gap(s: Surf<'_>, q: [f64; 3]) -> Gap {
-    let g = match s {
-        Surf::A(a) => match a.invert(q) {
+fn surface_gap(on: &Inverter<'_>, q: [f64; 3]) -> Gap {
+    let g = match on {
+        Inverter::A(a) => match a.invert(q) {
             Ok(f) => Gap::Measured(f.distance),
             Err(_) => Gap::Unmeasured,
         },
-        Surf::N(n) => match invert_surface(n, q) {
+        Inverter::N(n) => match n.invert(q) {
             Ok(i) => match i.status {
                 Status::Certified { .. } => Gap::Measured(i.distance),
                 Status::Unresolved { .. } => Gap::UpperBound(i.distance),
@@ -608,6 +610,7 @@ pub fn tessellate_edges(body: &Body, pcurves: &Pcurves, params: &EdgeTessParams)
     }
 
     // Coedges of every edge, ascending coedge order.
+    let mut inverters: BTreeMap<FaceIx, Inverter<'_>> = BTreeMap::new();
     let mut of_edge: Vec<Vec<CoedgeIx>> = vec![Vec::new(); n_edges];
     for (k, c) in body.coedges().iter().enumerate() {
         let slot = of_edge.get_mut(c.edge().index()).ok_or(EdgeTessError::PcurvesMismatch)?;
@@ -735,10 +738,11 @@ pub fn tessellate_edges(body: &Body, pcurves: &Pcurves, params: &EdgeTessParams)
         let mut upper = false;
         for &f in &faces {
             let surf = body.face(f).and_then(|x| Surf::of(x.surface()));
+            let on = surf.map(|s| &*inverters.entry(f).or_insert_with(|| Inverter::of(s)));
             let mut ok = surf.is_some();
-            if let Some(s) = surf {
+            if let Some(on) = on {
                 for &q in &mesh_pts {
-                    match surface_gap(s, q) {
+                    match surface_gap(on, q) {
                         Gap::Measured(d) => max_gap = max_gap.map(|m| larger(m, d)),
                         Gap::UpperBound(d) => {
                             upper = true;
