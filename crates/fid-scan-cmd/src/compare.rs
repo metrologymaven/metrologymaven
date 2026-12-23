@@ -643,6 +643,17 @@ pub(super) fn surface_field(
              import a sound one; `mesh check-defects` names the places"
         ));
     }
+    if field.beyond_edge() > 0 {
+        let of = if is_actual { "reference" } else { "nominal" };
+        let points = if field.beyond_edge() == 1 { "1 measured point lies" } else { "measured points lie" };
+        let many = if field.beyond_edge() == 1 { String::new() } else { format!("{} ", field.beyond_edge()) };
+        let note = format!(
+            "{many}{points} beyond the edge of the {of}, or over a hole in it: there is nothing there to compare with. \
+             They have no deviation and are among no_match."
+        );
+        attention.push(note.clone());
+        entries.push(("beyond_edge", obj([("count", num(field.beyond_edge())), ("note", text(&note))])));
+    }
     if !attention.is_empty() {
         entries.push(("attention", CValue::Arr(attention.iter().map(|t| text(t)).collect())));
     }

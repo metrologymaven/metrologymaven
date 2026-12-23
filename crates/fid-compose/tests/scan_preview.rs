@@ -154,6 +154,7 @@ fn viewport_bins_match_a_cancellable_project_command_and_are_cached() {
         reversed: Default::default(),
         chunks: Default::default(),
         unread: Default::default(),
+        called: BTreeMap::new(),
     });
     let jobs = Jobs::new(JobsConfig { max_running: 1, ..Default::default() }, Arc::new(NullLifecycleSink)).unwrap();
     let mut viewport = Viewport::default();

@@ -109,6 +109,21 @@ fn the_ball_takes_no_ray_options() {
     assert!((num(field(&report, "min")) - 0.002).abs() < 1e-6, "{report:?}");
     let marked = num(field(&report, "edge_limited"));
     assert!(marked > 0. && num(field(&report, "min_with_edges")) <= num(field(&report, "min")), "{report:?}");
+    // Whoever looks for the thinnest wall is told of the points beside the edges.
+    let said = string(field(&report, "statistics_of"));
+    let [valid, lost] = ["valid", "no_match"].map(|k| num(field(&report, k)));
+    let start = format!("the smallest, largest and mean value are of {valid} of {} points. ", valid + lost + marked);
+    assert!(said.starts_with(&start), "{said}");
+    let floor = (num(field(&report, "min_with_edges")) * 1e5).floor() / 100.;
+    let beside = format!(
+        "{marked} lie beside an edge, where the ball rests on the next face, and are left out: the thinnest place of \
+         the wall can be there, but not thinner than {floor:.2} mm,"
+    );
+    assert!(said.contains(&beside), "{said}");
+    // The table by regions says the same.
+    let table = format!("compare thickness-stats --field {} --min 0.001 --max 0.005", made[0]);
+    let (_, rows) = cli(&mut p.clone(), &table).unwrap();
+    assert_eq!(string(field(&list(field(&rows, "regions"))[0], "statistics_of")), said);
     let f = thickness(&p, made[0]).clone();
     assert_eq!(f.edge_limited().iter().filter(|m| **m).count() as f64, marked);
     // A colour map has them in a class of their own.

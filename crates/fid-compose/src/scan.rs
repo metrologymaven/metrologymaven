@@ -115,6 +115,8 @@ pub struct Snapshot {
     /// Results that are left out, because computed again they are not what the project recorded, each with a
     /// sentence that names the command. Running the command again replaces them.
     pub unread: BTreeMap<Uuid, String>,
+    /// How a person knows them, for places on scans: by their names.
+    pub called: BTreeMap<Uuid, String>,
 }
 
 impl rebin::Command for Snapshot {
@@ -196,6 +198,7 @@ impl Host {
         cancel: &CancelToken,
     ) -> Result<Snapshot, HandlerError> {
         let state = self.project(view, cancel, None)?;
+        let called = state.unread.keys().map(|i| (*i, state.called(&[*i]))).collect();
         if let Some(observer) = &self.inputs.chunk_observer {
             state.unread.iter().for_each(|(id, why)| observer.unread(*id, why));
         }
@@ -208,6 +211,7 @@ impl Host {
             chunks: state.chunks.versions,
             buried: state.buried,
             unread: state.unread,
+            called,
         })
     }
 

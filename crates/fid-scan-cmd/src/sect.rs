@@ -484,16 +484,25 @@ fn plane_report(p: &PlaneSection) -> Result<CValue> {
 pub(crate) fn optional(v: Option<f64>) -> CValue {
     v.map_or(CValue::Null, |x| CValue::Num(x + 0.))
 }
+/// With two decimals, never more than it is.
+pub(crate) fn rounded_down(x: f64) -> String {
+    let cut = format!("{x:.6}");
+    cut.get(..cut.len().saturating_sub(4)).unwrap_or(&cut).to_owned()
+}
 /// Adds to a report how many places its smallest, largest and mean value stand for, where some have none. The element
 /// itself has the numbers and stays as it was.
 pub(crate) fn told_of(report: CValue, valid: u64, without: u64) -> CValue {
     let CValue::Obj(mut all) = report else { return report };
     if without > 0 {
         let of = valid + without;
-        let said = format!(
-            "the smallest, largest and mean value are of {valid} of {of}; {without} have none, and a smaller or larger \
-             one can be among them"
-        );
+        let said = if valid == 0 {
+            format!("none of the {of} has a value")
+        } else {
+            format!(
+                "the smallest, largest and mean value are of {valid} of {of}; {without} have none, and a smaller or \
+                 larger one can be among them"
+            )
+        };
         all.insert("statistics_of".into(), text(&said));
     }
     CValue::Obj(all)
