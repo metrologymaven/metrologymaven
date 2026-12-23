@@ -1,4 +1,5 @@
 //! Stable chunk-local vertex and uniform packing.
+use super::pass::transition::{self, Segment};
 use super::*;
 use crate::shade::clipr;
 use bytemuck::{Pod, Zeroable};
@@ -36,6 +37,58 @@ pub(super) struct Draw {
     pub stats: ShadeStats,
     pub points: u64,
     pub transparent: bool,
+    /// The render IDs of the opaque bodies whose contour is drawn, sorted.
+    pub contours: Vec<u32>,
+    /// How deep a step in the picture must be for a contour: a part that is the same everywhere and
+    /// one that grows with the device depth.
+    pub contour_step: [f32; 2],
+    /// The lines of nominal shapes on opaque bodies.
+    pub lines: Vec<Segment>,
+    pub line_view: transition::Uniform,
+}
+/// The view for lines whose points are given from the eye.
+fn line_view(view: &ViewState, size: [u32; 2]) -> transition::Uniform {
+    let camera = camera(view, size, view.camera.eye_m, false);
+    let [w, h, perspective, _] = camera.screen;
+    transition::Uniform {
+        right: camera.right,
+        up: camera.up,
+        forward: camera.forward,
+        eye: [0., 0., 0., perspective],
+        projection: camera.projection,
+        size: [w, h, nominal_line_width(size[1]), NOMINAL_LINE_STRENGTH],
+    }
+}
+fn lines(scene: &Scene, view: &ViewState) -> Result<Vec<Segment>, HeadlessError> {
+    let eye = view.camera.eye_m;
+    let mut out = Vec::new();
+    for l in scene.lines.iter().filter(|l| opacity(view, l.entity) == 1.) {
+        let Some(t) = scene.meshes.iter().find(|m| m.entity == l.entity).and_then(|m| m.triangles.first()) else {
+            continue;
+        };
+        for line in l.segments.iter().filter(|s| s.is_turned_to(&view.camera)) {
+            let [a, b] = &line.ends;
+            if a.iter().chain(b).any(|x| !x.is_finite()) || !l.within_m.is_finite() {
+                return Err(HeadlessError::NonFiniteVertex);
+            }
+            out.push(Segment {
+                a: vector(sub(*a, eye), l.within_m as f32),
+                b: vector(sub(*b, eye), NOMINAL_LINE_NEAR_PX),
+                body: t.id[0],
+            });
+        }
+    }
+    Ok(out)
+}
+/// [`CONTOUR_STEP_PX`] pixels in device depth, as [`Draw::contour_step`].
+fn contour_step(view: &ViewState, height: u32) -> [f32; 2] {
+    let c = view.camera;
+    let step = match c.projection {
+        // The depth is near / z, and a pixel grows with z.
+        Projection::Perspective { fov_y_rad } => [0., 2. * (fov_y_rad * 0.5).tan()],
+        Projection::Ortho { height_m } => [height_m / (c.far_m - c.near_m), 0.],
+    };
+    step.map(|v| (v * CONTOUR_STEP_PX / f64::from(height)) as f32)
 }
 fn vector(p: Point, w: f32) -> [f32; 4] {
     [p[0] as f32, p[1] as f32, p[2] as f32, w]
@@ -93,7 +146,17 @@ pub(super) fn prepare(
     opts: Options,
     edges: &mut EdgeCache,
 ) -> Result<Draw, HeadlessError> {
-    let mut draw = Draw { batches: vec![], caps: vec![], stats: ShadeStats::default(), points: 0, transparent: false };
+    let mut draw = Draw {
+        batches: vec![],
+        caps: vec![],
+        stats: ShadeStats::default(),
+        points: 0,
+        transparent: false,
+        contours: vec![],
+        contour_step: contour_step(view, size[1]),
+        lines: lines(scene, view)?,
+        line_view: line_view(view, size),
+    };
     for (place, mesh) in scene.meshes.iter().enumerate() {
         draw.stats.tri_total += mesh.triangles.len() as u64;
         let alpha = opacity(view, mesh.entity);
@@ -116,6 +179,17 @@ pub(super) fn prepare(
         // Unlit colours show no shape, so their outline is drawn, with the other lines or alone.
         let unlit = mesh.triangles.iter().any(|t| !t.paint.is_lit());
         let outlined = unlit && matches!(mode, MeshDisplayMode::Shaded | MeshDisplayMode::ShadedEdges);
+        // The cap of a cut body is drawn after the contour, so such a body has none.
+        let capped = mesh.cap_id.is_some() && !view.clips.is_empty();
+        if outlined && alpha == 1. && !capped {
+            for t in &mesh.triangles {
+                if draw.contours.last() != Some(&t.id[0]) {
+                    draw.contours.push(t.id[0]);
+                }
+            }
+            draw.contours.sort_unstable();
+            draw.contours.dedup();
+        }
         let edges = if lines || outlined { Some(edges.edges_at(place, mesh)?) } else { None };
         let features = edges.filter(|_| lines).map(|e| e.features.as_slice()).unwrap_or_default();
         let outline = edges.filter(|_| outlined).map(|e| e.outline(mesh, &view.camera)).unwrap_or_default();

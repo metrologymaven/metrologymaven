@@ -16,8 +16,9 @@ pub const NO_DATA_POINT: [u8; 3] = [0x30, 0x30, 0x30];
 /// The background of every picture that shows a map, in every theme and in captures. It is far from
 /// the mark of no data, from the outline and from the band around zero.
 pub const MAP_BACKGROUND: [u8; 3] = [0xc8, 0xc8, 0xc8];
-/// A body without a map beside one that has a map.
-pub const NEIGHBOUR_COLOUR: [u8; 3] = [0x69, 0x2d, 0x3c];
+/// A body without a map beside one that has a map: a dark grey, the most neutral colour that is in no scale in any
+/// kind of vision. A hue would read as a deviation.
+pub const NEIGHBOUR_COLOUR: [u8; 3] = [0x56, 0x50, 0x4a];
 
 /// How a colour is filled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +54,8 @@ pub struct Shade {
     pub class: Class,
     /// Distance from nominal in metres, zero without data.
     pub distance: f64,
+    /// Beyond the range of a continuous map, whose end colour alone would look like a value within it.
+    pub clamped: bool,
 }
 impl Shade {
     /// The sample that stands for several: the highest class, and within it the largest distance.
@@ -140,7 +143,13 @@ pub fn shade_field(
     for (&bin, &v) in binned.bins.iter().zip(values) {
         if bin == NO_DATA {
             let colour = NO_DATA_COLOURS[0];
-            samples.push(Shade { colour, pattern: Pattern::NoData, class: Class::NoData, distance: 0. });
+            samples.push(Shade {
+                colour,
+                pattern: Pattern::NoData,
+                class: Class::NoData,
+                distance: 0.,
+                clamped: false,
+            });
             continue;
         }
         if !v.is_finite() {
@@ -165,6 +174,7 @@ pub fn shade_field(
             },
             class,
             distance: v.abs(),
+            clamped: beyond && !stepped,
         });
     }
     let mut key = Vec::new();

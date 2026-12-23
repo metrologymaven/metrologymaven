@@ -87,7 +87,7 @@ fn stepped_500_kernel_probes_match_reference_swatches_and_gpu() {
             Sprite { id: [8, i as u32], position, colour: [r, g, b].map(linear), size_px: 4 }
         })
         .collect();
-    let scene = Scene { meshes: vec![], points: vec![(Uuid::from_u128(8), sprites)] };
+    let scene = Scene { meshes: vec![], points: vec![(Uuid::from_u128(8), sprites)], ..Scene::default() };
     let reference = raster::render(&scene, &view, [640, 640], raster::Path::Lut).unwrap();
     let ids: Vec<_> = (0..500).map(|i| [8, i * 37 % 10000]).collect();
     let verify = |rgba: &[[u8; 4]], pixels: &[[u32; 2]]| {

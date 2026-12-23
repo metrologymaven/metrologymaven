@@ -42,6 +42,18 @@ fn png(file: &Path) -> Vec<[u8; 3]> {
 fn ac3_the_window_shows_the_panels_and_the_view() {
     let demo = Path::new(env!("CARGO_BIN_EXE_fid-desktop")).with_file_name("examples").join("demo");
     assert!(demo.exists(), "build the example first: cargo build -p fid-desktop --example demo");
+    // An older one shows the window of an earlier version, and passes.
+    let made = |path: &Path| std::fs::metadata(path).unwrap().modified().unwrap();
+    let mut folders = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap().map(|e| e.unwrap().path()) {
+            if entry.is_dir() {
+                folders.push(entry);
+            } else {
+                assert!(made(&demo) >= made(&entry), "{} is newer: build the example again", entry.display());
+            }
+        }
+    }
     assert!(Command::new("Xvfb").arg("-help").output().is_ok(), "AC-3 needs a virtual display: install Xvfb");
     let project = Project::new("window");
     let folder = &project.0;

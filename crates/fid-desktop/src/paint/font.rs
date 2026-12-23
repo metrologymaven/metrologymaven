@@ -84,6 +84,64 @@ impl Fonts {
         text.chars().map(|c| advance(&metrics, map.map(c), px)).sum()
     }
 
+    /// The length in bytes of the longest start of `text` that is no wider than `max`, and at least of
+    /// its first character.
+    pub fn fitting(&self, face: Face, px: f32, text: &str, max: f32) -> usize {
+        let font = self.face(face);
+        let (map, metrics) = (font.charmap(), font.glyph_metrics(&[]).scale(px));
+        let mut width = 0.;
+        for (at, c) in text.char_indices() {
+            width += advance(&metrics, map.map(c), px);
+            if at > 0 && width > max {
+                return at;
+            }
+        }
+        text.len()
+    }
+
+    /// `text` in lines that are no wider than `max`, broken between words, and in a word only where it
+    /// is wider than a line: scripts without spaces, long names. No character but white space is lost.
+    pub fn lines(&self, face: Face, px: f32, text: &str, max: f32) -> Vec<String> {
+        let space = self.width(face, px, " ");
+        let (mut lines, mut used) = (vec![String::new()], 0.);
+        for mut word in text.split_whitespace() {
+            let mut w = self.width(face, px, word);
+            if used > 0. && used + space + w > max {
+                lines.push(String::new());
+                used = 0.;
+            }
+            while w > max {
+                let (start, rest) = word.split_at(self.fitting(face, px, word, max));
+                if rest.is_empty() {
+                    break;
+                }
+                if let Some(line) = lines.last_mut() {
+                    line.push_str(start);
+                }
+                lines.push(String::new());
+                (word, w) = (rest, self.width(face, px, rest));
+            }
+            if let Some(line) = lines.last_mut() {
+                if used > 0. {
+                    line.push(' ');
+                    used += space;
+                }
+                line.push_str(word);
+                used += w;
+            }
+        }
+        lines
+    }
+
+    /// The mark of a cut: a font without the character gets three stops.
+    pub fn dots(&self, face: Face) -> &'static str {
+        if self.face(face).charmap().map('…') == 0 {
+            "..."
+        } else {
+            "…"
+        }
+    }
+
     /// `text`, or its longest start that fits in `max` with an ellipsis after it.
     pub fn fit(&self, face: Face, px: f32, text: &str, max: f32) -> String {
         if self.width(face, px, text) <= max {
@@ -91,8 +149,7 @@ impl Fonts {
         }
         let font = self.face(face);
         let (map, metrics) = (font.charmap(), font.glyph_metrics(&[]).scale(px));
-        // A font without the character gets three stops.
-        let dots = if map.map('…') == 0 { "..." } else { "…" };
+        let dots = self.dots(face);
         let mut left = max - self.width(face, px, dots);
         let mut out = String::new();
         for c in text.chars() {

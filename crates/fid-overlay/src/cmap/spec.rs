@@ -143,35 +143,43 @@ fn strings(a: &[String]) -> V {
     V::Arr(a.iter().cloned().map(V::Str).collect())
 }
 fn canonical(field: &str, s: &Input) -> Result<Vec<u8>> {
-    let palette = V::Obj(BTreeMap::from([
-        ("id".into(), text(&s.palette.id)),
-        ("version".into(), V::Num(s.palette.version as f64)),
-    ]));
-    let mut map = BTreeMap::from([
-        ("field".into(), text(field)),
-        (
-            "mode".into(),
-            text(match s.mode {
-                Mode::Stepped => "stepped",
-                Mode::Continuous => "continuous",
-            }),
-        ),
-        ("edges_m".into(), strings(&s.edges_m)),
-        ("display_unit".into(), text(s.display_unit.symbol())),
-        ("palette".into(), palette),
-        (
-            "out_of_range".into(),
-            text(match s.out_of_range {
-                Style::ClampHatch => "clamp_hatch",
-                Style::Transparent => "transparent",
-                Style::Neutral => "neutral",
-            }),
-        ),
-    ]);
-    if let Some(bands) = &s.uncertainty_bands {
-        map.insert("uncertainty_bands".into(), strings(bands));
-    }
+    let V::Obj(mut map) = s.to_value() else { return Err(Error::BadSpec) };
+    map.insert("field".into(), text(field));
     to_canonical_bytes(&V::Obj(map)).map_err(|_| Error::BadSpec)
+}
+impl Input {
+    /// The member `spec` of `view.set_colormap@1`.
+    pub fn to_value(&self) -> V {
+        let s = self;
+        let palette = V::Obj(BTreeMap::from([
+            ("id".into(), text(&s.palette.id)),
+            ("version".into(), V::Num(s.palette.version as f64)),
+        ]));
+        let mut map = BTreeMap::from([
+            (
+                "mode".into(),
+                text(match s.mode {
+                    Mode::Stepped => "stepped",
+                    Mode::Continuous => "continuous",
+                }),
+            ),
+            ("edges_m".into(), strings(&s.edges_m)),
+            ("display_unit".into(), text(s.display_unit.symbol())),
+            ("palette".into(), palette),
+            (
+                "out_of_range".into(),
+                text(match s.out_of_range {
+                    Style::ClampHatch => "clamp_hatch",
+                    Style::Transparent => "transparent",
+                    Style::Neutral => "neutral",
+                }),
+            ),
+        ]);
+        if let Some(bands) = &s.uncertainty_bands {
+            map.insert("uncertainty_bands".into(), strings(bands));
+        }
+        V::Obj(map)
+    }
 }
 fn validate(s: &Input, c: &Catalogue) -> Result<()> {
     if s.edges_m.len() >= 64 {

@@ -143,7 +143,7 @@ fn ac5_sizes_axes_and_angles_are_refused() {
 }
 
 fn render(r: &mut Renderer, format: Format) -> Vec<u8> {
-    let scene = Scene { meshes: vec![cube()], points: vec![] };
+    let scene = Scene { meshes: vec![cube()], ..Scene::default() };
     let axis = Axis::parse("0,0,0:0,0,1").unwrap();
     let mut frames = vec![];
     for view in anim::turntable(&start(format.width, format.height), &axis, 360., 6).unwrap() {
@@ -180,7 +180,7 @@ fn ac2_two_renders_give_the_same_manifest_and_backgrounds_are_exact() {
         let V::Arr(rows) = &m["frames"] else { panic!() };
         assert_eq!((rows.len(), &m["frame_count"]), (6, &V::Num(6.)));
     }
-    let scene = Scene { meshes: vec![cube()], points: vec![] };
+    let scene = Scene { meshes: vec![cube()], ..Scene::default() };
     let mut corner = |background, supersample| {
         let format = Format {
             width: 160,

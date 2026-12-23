@@ -2,13 +2,14 @@
 //! [`fid_overlay::cmap::shade`], which captures use too; nothing here classifies a value.
 use super::*;
 use crate::scan::Snapshot;
-use fid_geo_frame::units::LengthUnit;
+use fid_geo_frame::{units::LengthUnit, Transform};
 use fid_num::fmt::{format, FormatSpec, FormatterId, Precision, Unit};
 use fid_overlay::cmap::{
     rebin::Command as _,
     shade::{shade_field, Class, KeyBand, Limits, Pattern, Shade, NO_DATA_POINT},
     spec::{to_band_set, Catalogue, ColorMapSpec, Resolution},
 };
+use fid_scan_cmp::{DevStatus, Method};
 use fid_view::draw::{cross, dot, sub, unit, Paint, Point, Rgb};
 
 /// Two faces that meet at more than this angle keep separate normals (cosine of 40 degrees).
@@ -20,11 +21,26 @@ pub struct MappedField {
     /// The element whose samples are coloured.
     pub element: Uuid,
     pub field: Uuid,
+    /// Where the comparison put the element, in the frame of what it was compared with; none when that alignment
+    /// is not in the project as it was then.
+    pub placed: Option<Transform>,
     pub spec: ColorMapSpec,
     /// The bands of the key, from the lowest to the highest.
     pub bands: Vec<KeyBand>,
     /// Samples without a deviation.
     pub no_data: u64,
+    /// Those of them for which no place of the nominal was taken: nothing lies within `search_m`, or what does faces
+    /// another way than the angle of the comparison allows, or has no side there. The field does not say which. They
+    /// can be the worst of the part.
+    pub no_match: u64,
+    pub search_m: f64,
+    /// The distances have no sign at the edge of what it was compared with, because that is an open surface: every
+    /// value there is positive.
+    pub unsigned_edge: bool,
+    /// The distances were taken straight out from the surface, and not to the nearest place.
+    pub straight: bool,
+    /// The place of the comparison in the history of the project, to tell what is newer.
+    pub at: usize,
     /// All samples, with and without a deviation.
     pub samples: u64,
     /// The tolerance limits that the colours show.
@@ -196,6 +212,14 @@ pub(crate) struct Mapped {
     pub colours: Colours,
     pub fields: Vec<MappedField>,
     pub made: Vec<Made>,
+    pub fits: Vec<Fit>,
+    pub files: BTreeMap<Uuid, String>,
+    pub units: BTreeMap<Uuid, String>,
+    pub reports: Vec<(Uuid, String)>,
+    /// The place in the history of the project where a report was written into a file last.
+    pub saved: Option<usize>,
+    /// What the coloured elements were compared with, for its lines.
+    pub nominal: Vec<nominal::Nominal>,
 }
 
 /// The display of each sample of an element.
@@ -212,9 +236,11 @@ pub(crate) fn paint(shade: Shade) -> Paint {
 /// The colour of a point. A point is too small for a pattern and takes one colour for it.
 pub(crate) fn point(shade: Shade) -> Rgb {
     match shade.pattern {
-        // The key counts the points outside the limits and leads to the worst.
-        Pattern::Plain | Pattern::Outside => rgb(shade.colour),
-        Pattern::Beyond => rgb(shade.colour).map(|c| c * 0.2),
+        // The key counts the points outside the limits and leads to the worst. One beyond the scale is
+        // dark, inside the limits and outside.
+        Pattern::Plain | Pattern::Beyond | Pattern::Outside => {
+            rgb(shade.colour).map(|c| if shade.clamped { c * 0.2 } else { c })
+        }
         Pattern::NoData => rgb(NO_DATA_POINT),
     }
 }
@@ -257,9 +283,15 @@ pub(crate) fn of(snapshot: &Snapshot, cancelled: &dyn Fn() -> bool) -> Result<Ma
         out.fields.push(MappedField {
             element: *actual,
             field: *id,
+            placed: nominal::placed(snapshot, field.provenance()),
             spec: spec.clone(),
             bands: shading.key,
             no_data: shading.no_data,
+            no_match: field.statuses().iter().filter(|s| **s == DevStatus::NoMatch).count() as u64,
+            search_m: field.provenance().max_distance_m,
+            unsigned_edge: false,
+            straight: field.provenance().method == Method::Normal,
+            at: 0,
             samples,
             limits: shading.limits,
             outside,
@@ -310,6 +342,17 @@ pub(super) fn corner_normals(points: &[Point], triangles: &[[u32; 3]]) -> Vec<[P
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_point_beyond_the_scale_is_dark_whatever_the_limits_say() {
+        let of = |pattern, clamped| {
+            let class = fid_overlay::cmap::shade::Class::OutsideLimits;
+            point(Shade { colour: [200, 100, 50], pattern, class, distance: 1., clamped })
+        };
+        assert_eq!(of(Pattern::Outside, true), of(Pattern::Beyond, true));
+        assert_eq!(of(Pattern::Outside, false), rgb([200, 100, 50]));
+        assert!(of(Pattern::Outside, true)[0] < of(Pattern::Outside, false)[0] / 4.);
+    }
 
     #[test]
     fn a_cube_corner_keeps_three_normals_and_a_flat_sheet_one() {

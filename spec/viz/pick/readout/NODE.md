@@ -38,6 +38,7 @@ Show what is under the pointer: entity name and type, coordinates in the active 
 - **REQ-VIZ.PICK.READOUT-003** When the pointer rests, the readout shall update within 50 ms on the reference profile [unverified].
 - **REQ-VIZ.PICK.READOUT-004** When the deviation shown is that of the nearest vertex rather than the exact hit point, the readout shall say so.
 - **REQ-VIZ.PICK.READOUT-005** Entity names from imported content shall be marked as untrusted text and shown as plain text.
+- **REQ-VIZ.PICK.READOUT-006** Where a deviation is read, the readout shall give the limits that are known and say whether the value of record is inside or outside them, that there are no limits, or that there is no value, and in the last case the status of the point.
 
 ## Acceptance criteria
 
@@ -46,6 +47,7 @@ Show what is under the pointer: entity name and type, coordinates in the active 
 - **AC-3** Given a mesh hit inside a triangle, then the readout states "nearest vertex" and shows that vertex's value of record.
 - **AC-4** (error path) Given an unknown entity ID, when the command runs, then it fails with `UnknownEntity` and returns no readout.
 - **AC-5** Given an entity whose name contains markup characters, then the readout returns it in an `untrusted_text` field unchanged.
+- **AC-6** Given limits of -0.1 and 0.2 mm, when points at 0.5, -0.085 and -0.5 mm and one without a match are read, then the answers are OUTSIDE, INSIDE, OUTSIDE and NO_VALUE with both limits as the kernel writes them; without limits the answer is NO_LIMITS.
 
 ## Design
 

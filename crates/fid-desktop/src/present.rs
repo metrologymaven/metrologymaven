@@ -119,7 +119,8 @@ impl GpuPresenter {
     }
 
     /// Shows a painting, known by its number, over the 3D views in its slots. Nothing is copied
-    /// back from the GPU, and the panels are sent to it only when their number changes.
+    /// back from the GPU, and the panels are sent to it only when their number changes. Returns whether
+    /// the picture was given to the window system.
     pub fn show(
         &mut self,
         (graph_device, queue): (&wgpu::Device, &wgpu::Queue),
@@ -127,11 +128,11 @@ impl GpuPresenter {
         number: u64,
         targets: Option<(&FrameTargets, Rect)>,
         over: Vec<(Rect, Vec<u8>)>,
-    ) -> Result<(), DesktopError> {
+    ) -> Result<bool, DesktopError> {
         let device = graph_device;
         let output = match self.surface.get_current_texture() {
             Ok(t) => t,
-            Err(wgpu::SurfaceError::Timeout) => return Ok(()),
+            Err(wgpu::SurfaceError::Timeout) => return Ok(false),
             Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
                 self.surface.configure(device, &self.config);
                 self.surface.get_current_texture().map_err(fault)?
@@ -153,7 +154,7 @@ impl GpuPresenter {
             queue.write_texture(texture.as_image_copy(), frame.canvas.rgba(), layout, size);
             self.panels = Some((texture, number));
         }
-        let Some((panels, _)) = &self.panels else { return Ok(()) };
+        let Some((panels, _)) = &self.panels else { return Ok(false) };
         let panels = panels.create_view(&Default::default());
         let over = over.into_iter().map(|(at, image)| {
             let size = wgpu::Extent3d { width: at.w as u32, height: at.h as u32, depth_or_array_layers: 1 };
@@ -211,7 +212,7 @@ impl GpuPresenter {
         }
         queue.submit([encoder.finish()]);
         output.present();
-        Ok(())
+        Ok(true)
     }
 }
 

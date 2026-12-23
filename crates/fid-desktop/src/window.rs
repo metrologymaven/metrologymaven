@@ -1,7 +1,7 @@
 //! The OS window and its event loop (REQ-VIZ.SHELL.DOCK.WINDOW-002, -004 .. -006, -008).
 use crate::input::{Key, Mods};
 use crate::paint::{Fonts, Frame};
-use crate::pointer::{Button, Pointer, Redraw};
+use crate::pointer::{Button, Pointer, Redraw, REST_MS};
 use crate::present::{CpuPresenter, GpuPresenter};
 use crate::session::{pixels, Session};
 use crate::still;
@@ -27,6 +27,12 @@ pub struct Options {
     pub scale: f32,
     /// Draw the 3D view on the CPU.
     pub cpu: bool,
+    /// End when the first picture was given to the window system, and say how long that took since
+    /// this moment.
+    pub until_first: Option<Instant>,
+    /// Whether the window may open smaller than `size` on a small screen. A size that was asked for is
+    /// kept.
+    pub fit_screen: bool,
 }
 
 /// What other parts tell the event loop.
@@ -52,6 +58,9 @@ const TICK: Duration = Duration::from_millis(16);
 /// Frames in a row that may fail before the application gives up.
 const MAX_FAULTS: u32 = 5;
 
+/// Tries in a row to give a picture to a window system that is busy.
+const MAX_MISSED: u32 = 20;
+
 enum Output {
     Gpu(Box<GpuPresenter>),
     Cpu(Box<CpuPresenter>),
@@ -73,12 +82,21 @@ struct App {
     fonts: Fonts,
     shown: Option<Shown>,
     frame: Option<Frame>,
+    /// A picture was given to the window system.
+    presented: bool,
+    /// Pictures in a row that it did not take.
+    missed: u32,
     /// Counts the paintings, so that the panels are sent to the GPU once each.
     painted: u64,
     /// The panels must be painted again.
     dirty: bool,
+    /// The last frame showed the panels over an older picture of the view, so that a press is answered
+    /// at once. The next one waits for the picture.
+    follows: bool,
     mods: Mods,
     pointer: Pointer,
+    /// When the pointer moved last, until what is under it was read.
+    moved_at: Option<Instant>,
     ticked: Instant,
     started: Instant,
     proxy: EventLoopProxy<Wake>,
@@ -90,7 +108,19 @@ struct App {
 /// Opens the window and runs until it is closed.
 pub fn run(session: Session, options: Options) -> Result<(), DesktopError> {
     let fault = |e: &dyn std::fmt::Display| DesktopError::Window(e.to_string());
-    let events = EventLoop::<Wake>::with_user_event().build().map_err(|e| fault(&e))?;
+    let screen = crate::system::ready()?;
+    let mut builder = EventLoop::<Wake>::with_user_event();
+    #[cfg(target_os = "linux")]
+    if screen == crate::system::Screen::X11 {
+        // By itself it takes Wayland when a setting names one, also one that has ended.
+        winit::platform::x11::EventLoopBuilderExtX11::with_x11(&mut builder);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = screen;
+    let events = builder.build();
+    // The library puts places of its own source before the cause.
+    let cause = |e: &dyn std::fmt::Display| e.to_string().rsplit(": ").next().unwrap_or_default().to_string();
+    let events = events.map_err(|e| crate::system::no_screen(&cause(&e)))?;
     let source = WgpuSource::new();
     let view = if options.cpu { View3d::cpu() } else { View3d::new(&source) };
     let now = Instant::now();
@@ -106,10 +136,14 @@ pub fn run(session: Session, options: Options) -> Result<(), DesktopError> {
         fonts: Fonts::bundled()?,
         shown: None,
         frame: None,
+        presented: false,
+        missed: 0,
         painted: 0,
         dirty: true,
+        follows: false,
         mods: Mods::default(),
         pointer: Pointer::default(),
+        moved_at: None,
         ticked: now,
         started: now,
         proxy: events.create_proxy(),
@@ -120,14 +154,40 @@ pub fn run(session: Session, options: Options) -> Result<(), DesktopError> {
     app.failed.map_or(Ok(()), Err)
 }
 
+/// The size of the window when it opens and, on a screen that is too small for it, its corner. The system
+/// does not say what its own bars take, so some room is left for them and for the frame of the window.
+fn first_place(wanted: [u32; 2], screen: Option<([f64; 2], [f64; 2])>) -> ([f64; 2], Option<[f64; 2]>) {
+    const BARS: [f64; 2] = [24., 110.];
+    let wanted = wanted.map(f64::from);
+    // Some systems do not know their screen and give it no size.
+    let Some((screen, at)) = screen.filter(|(s, _)| s[0] >= 480. && s[1] >= 320.) else { return (wanted, None) };
+    let room = [0, 1].map(|k: usize| screen[k] - BARS[k]);
+    if wanted[0] <= room[0] && wanted[1] <= room[1] {
+        return (wanted, None);
+    }
+    let size = [0, 1].map(|k: usize| wanted[k].min(room[k]).max([480., 320.][k]));
+    (size, Some([at[0] + (screen[0] - size[0]) / 2., at[1] + 10.]))
+}
+
 impl App {
     fn open(&mut self, events: &ActiveEventLoop) -> Result<Shown, DesktopError> {
-        let [w, h] = self.options.size;
+        let screen = events.primary_monitor().or_else(|| events.available_monitors().next());
+        let screen = screen.map(|m| {
+            let (size, at) =
+                (m.size().to_logical::<f64>(m.scale_factor()), m.position().to_logical::<f64>(m.scale_factor()));
+            ([size.width, size.height], [at.x, at.y])
+        });
+        let (size, corner) = first_place(self.options.size, screen.filter(|_| self.options.fit_screen));
+        let [w, h] = size;
         let look = Window::default_attributes()
-            .with_title("Metrology Maven")
+            .with_title(self.session.title())
             .with_visible(false)
             .with_inner_size(LogicalSize::new(w, h))
             .with_min_inner_size(LogicalSize::new(480, 320));
+        let look = match corner {
+            Some([x, y]) => look.with_position(winit::dpi::LogicalPosition::new(x, y)),
+            None => look,
+        };
         let window = events.create_window(look).map_err(|e| DesktopError::Window(e.to_string()))?;
         // The adapter must exist before the window is first shown.
         let adapter = Adapter::with_event_loop_proxy(events, &window, self.proxy.clone());
@@ -140,11 +200,27 @@ impl App {
             }
         };
         window.set_visible(true);
+        self.session.set_chooser(crate::chooser::of_system(&window));
         Ok(Shown { window, output, adapter })
     }
 
     fn scale(&self) -> f32 {
         self.shown.as_ref().map_or(1., |s| s.window.scale_factor() as f32) * self.options.scale
+    }
+
+    /// Puts the project that was chosen on the start screen into this window.
+    fn take_chosen(&mut self) {
+        if let Some(next) = self.session.next_session() {
+            self.session = next;
+            (self.frame, self.pointer) = (None, Pointer::default());
+            if let Some(shown) = &self.shown {
+                shown.window.set_title(&self.session.title());
+            }
+            self.touch();
+        } else if self.session.start_news() {
+            // The press that asked for it was painted before this.
+            self.touch();
+        }
     }
 
     fn redraw(&mut self) -> Result<(), DesktopError> {
@@ -160,6 +236,9 @@ impl App {
         let millis = u64::try_from(now.duration_since(self.started).as_millis()).unwrap_or(u64::MAX);
         self.dirty |= self.session.set_renderer(&self.view, millis);
         let (scale, passes) = (self.scale(), self.view.metrics().passes);
+        let mut drawing = now;
+        let soon = self.dirty && !self.follows;
+        self.follows = false;
         let Some(shown) = &mut self.shown else { return Ok(()) };
         match &mut shown.output {
             Output::Gpu(gpu) => {
@@ -173,10 +252,21 @@ impl App {
                 gpu.resize(&self.view, size);
                 let clear = self.session.backdrop()?;
                 let slot = frame.viewports.first().map(|v| v.rect);
+                drawing = Instant::now();
                 if let Some(rect) = slot {
                     let state = self.session.view_state(pixels(rect));
-                    match self.view.texture(self.session.scene(), &state, pixels(rect), clear) {
-                        Ok(_) => self.dirty |= self.session.view_failed(None),
+                    self.follows = soon && self.view.can_follow(&self.session, &state, pixels(rect), clear);
+                    let drawn = if self.follows {
+                        Ok(())
+                    } else {
+                        let drawn = self.view.texture(self.session.scene(), &state, pixels(rect), clear).map(|_| ());
+                        if drawn.is_ok() {
+                            self.view.shows(self.session.content());
+                        }
+                        drawn
+                    };
+                    match drawn {
+                        Ok(()) => self.dirty |= self.session.view_failed(None),
                         Err(DesktopError::Scene(why)) => self.dirty |= self.session.view_failed(Some(why)),
                         // The device failed, not the scene: go on without it.
                         Err(e) => return self.leave_gpu(&e),
@@ -184,20 +274,37 @@ impl App {
                 }
                 if let Some(graph) = self.view.graph() {
                     let targets = self.view.targets().zip(slot);
-                    let over = slot.map(|s| self.session.over_view(s, scale)).unwrap_or_default();
-                    if let Err(e) = gpu.show((graph.device(), graph.queue()), &frame, self.painted, targets, over) {
-                        return self.leave_gpu(&e);
+                    // A ring over an older picture would mark another place of the part.
+                    let in_place = |s: &crate::paint::Rect| self.view.is_seen_by(&self.session.view_state(pixels(*s)));
+                    let over = slot.filter(in_place).map(|s| self.session.over_view(s, scale)).unwrap_or_default();
+                    match gpu.show((graph.device(), graph.queue()), &frame, self.painted, targets, over) {
+                        Ok(true) => (self.presented, self.missed) = (true, 0),
+                        // The window system was busy: the picture comes with the next try. A window that is
+                        // covered stays so for long, and gets it with the next event.
+                        Ok(false) => {
+                            self.missed += 1;
+                            if self.missed < MAX_MISSED {
+                                shown.window.request_redraw();
+                            } else if self.options.until_first.is_some() {
+                                return Err(DesktopError::Window("the window system took no picture".into()));
+                            }
+                        }
+                        Err(e) => return self.leave_gpu(&e),
                     }
                 }
                 self.frame = Some(frame);
             }
             Output::Cpu(cpu) => {
-                let still = still::compose(&mut self.session, &mut self.view, &mut self.fonts, size, scale)?;
+                let (session, view, fonts) = (&mut self.session, &mut self.view, &mut self.fonts);
+                let (still, follows) = still::compose_with(session, view, fonts, size, scale, soon)?;
+                self.follows = follows;
                 cpu.show(&still)?;
+                self.presented = true;
                 self.frame = Some(still.frame);
             }
             Output::None => {}
         }
+        self.session.presented();
         if std::mem::take(&mut self.dirty) {
             if let Some(frame) = &self.frame {
                 // Without it the window can still be used, so a fault is shown and not fatal.
@@ -208,7 +315,11 @@ impl App {
             }
         }
         // The counts of a new 3D pass reach the status bar with the next frame.
-        if self.view.metrics().passes != passes || self.session.camera().anim.is_some() {
+        let drawn = self.view.metrics().passes != passes;
+        if drawn && !self.view.is_cpu() {
+            self.view.note(drawing.elapsed());
+        }
+        if drawn || self.follows || self.session.camera().anim.is_some() {
             shown.window.request_redraw();
         }
         Ok(())
@@ -267,11 +378,32 @@ impl App {
     fn moved(&mut self, to: [f64; 2]) {
         let Some(frame) = &self.frame else { return };
         let what = self.pointer.moved(to, self.mods, &mut self.session, frame);
+        self.moved_at = Some(Instant::now());
         if let Some(shown) = &self.shown {
             let icon = if self.pointer.over_widget(frame) { CursorIcon::Pointer } else { CursorIcon::Default };
             shown.window.set_cursor(icon);
         }
         self.follow(what);
+    }
+
+    /// Reads what is under a pointer that stands still. Returns how long it has to stand still yet.
+    fn rest(&mut self) -> Option<Duration> {
+        let since = self.moved_at?;
+        let left = Duration::from_millis(REST_MS).saturating_sub(since.elapsed());
+        if !left.is_zero() {
+            return Some(left);
+        }
+        // A picture that is not drawn yet is not what the person points at.
+        if self.dirty || self.follows || self.session.camera().anim.is_some() {
+            return Some(TICK);
+        }
+        self.moved_at = None;
+        let frame = self.frame.as_ref()?;
+        match self.pointer.rested(&mut self.session, &mut self.view, frame) {
+            Ok(what) => self.follow(what),
+            Err(e) => self.session.fail(e.code(), &e.to_string()),
+        }
+        None
     }
 
     fn button(&mut self, button: MouseButton, state: ElementState) -> Result<(), DesktopError> {
@@ -282,6 +414,8 @@ impl App {
             return Ok(());
         }
         let what = self.pointer.released(button, self.mods, &mut self.session, &mut self.view, frame)?;
+        // What the press has said stands where the hint would.
+        self.moved_at = None;
         self.follow(what);
         Ok(())
     }
@@ -318,19 +452,27 @@ impl App {
                     }
                     self.session.report(e.code(), &e.to_string());
                     self.touch();
+                } else if let Some(since) = self.options.until_first.filter(|_| self.presented) {
+                    // The system can ask for one more picture before it ends.
+                    self.options.until_first = None;
+                    // Who starts it so may not read what it says.
+                    let said = format!("first frame after {} ms", since.elapsed().as_millis());
+                    let _ = std::io::Write::write_all(&mut std::io::stdout(), format!("{said}\n").as_bytes());
+                    self.leave(events);
                 }
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.touch(),
             WindowEvent::CursorMoved { position, .. } => self.moved([position.x, position.y]),
             WindowEvent::CursorLeft { .. } => {
-                if self.session.set_hover(None) {
+                self.moved_at = None;
+                if self.session.end_rest() | self.session.set_hover(None) {
                     self.touch();
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 // A fault of one action is shown and the application goes on.
                 if let Err(e) = self.button(button, state) {
-                    self.session.report(e.code(), &e.to_string());
+                    self.session.fail(e.code(), &e.to_string());
                     self.touch();
                 }
             }
@@ -339,8 +481,15 @@ impl App {
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 let mut changed = false;
                 for key in keys(&event.logical_key) {
+                    // A key that is held down moves and writes, but it presses nothing twice, and it
+                    // undoes one step.
+                    let presses = key == Key::Enter || (key == Key::Char(' ') && !self.session.is_typing());
+                    if event.repeat && (presses || self.mods.command) {
+                        continue;
+                    }
                     changed |= self.session.key(key, self.mods);
                 }
+                changed |= self.session.read_aimed(&mut self.view)?;
                 if changed {
                     self.touch();
                 }
@@ -375,6 +524,7 @@ fn keys(key: &WinitKey) -> Vec<Key> {
         NamedKey::Enter => Key::Enter,
         NamedKey::Escape => Key::Escape,
         NamedKey::Backspace => Key::Backspace,
+        NamedKey::Delete => Key::Delete,
         NamedKey::Tab => Key::Tab,
         NamedKey::ArrowUp => Key::Up,
         NamedKey::ArrowDown => Key::Down,
@@ -413,6 +563,10 @@ impl ApplicationHandler<Wake> for App {
         let event = match event {
             Wake::Ax(event) => event,
             Wake::Answered => {
+                // An answer can turn the view, and that begins now and not when the window last moved.
+                if self.session.camera().anim.is_none() {
+                    self.ticked = Instant::now();
+                }
                 if self.session.poll() {
                     self.touch();
                 }
@@ -436,6 +590,9 @@ impl ApplicationHandler<Wake> for App {
                         _ => None,
                     };
                     self.session.accessible_action(&widget, request.action, value);
+                    if let Err(e) = self.session.read_aimed(&mut self.view) {
+                        self.session.fail(e.code(), &e.to_string());
+                    }
                 }
             }
             AxWindowEvent::AccessibilityDeactivated => return,
@@ -444,6 +601,7 @@ impl ApplicationHandler<Wake> for App {
     }
 
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        self.take_chosen();
         let moving = self.session.camera().anim.is_some();
         self.session.look_for_changes();
         let waiting = self.session.is_waiting();
@@ -456,6 +614,27 @@ impl ApplicationHandler<Wake> for App {
             (_, true) => LOOK,
             _ => IDLE,
         };
+        let next = self.rest().map_or(next, |left| next.min(left));
         events.set_control_flow(ControlFlow::WaitUntil(Instant::now() + next));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::first_place;
+
+    #[test]
+    fn the_first_window_fits_the_screen() {
+        let screen = |w, h, x| Some(([w, h], [x, 0.]));
+        for (screen, size, corner) in [
+            (None, [1440., 900.], None),
+            (screen(0., 0., 0.), [1440., 900.], None),
+            (screen(1920., 1080., 0.), [1440., 900.], None),
+            (screen(1024., 768., 0.), [1000., 658.], Some([12., 10.])),
+            // A second screen to the right, wide enough and not high enough.
+            (screen(1600., 900., 1920.), [1440., 790.], Some([2000., 10.])),
+        ] {
+            assert_eq!(first_place([1440, 900], screen), (size, corner));
+        }
     }
 }

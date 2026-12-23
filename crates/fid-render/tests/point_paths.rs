@@ -51,7 +51,7 @@ fn compact_grid_all_available_paths_match_independent_cpu_oracle() {
         .enumerate()
         .map(|(i, &position)| Sprite { id: [17, i as u32], colour: [1., 0.25, 0.], position, size_px: 1 })
         .collect();
-    let scene = Scene { meshes: vec![], points: vec![(Uuid::from_u128(17), sprites)] };
+    let scene = Scene { meshes: vec![], points: vec![(Uuid::from_u128(17), sprites)], ..Scene::default() };
     let expected = raster::render(&scene, &view, [512, 512], raster::Path::Points).unwrap();
     let before = pos.clone();
     let packed = Chunk::pack(&pos, None, &attrs).unwrap();

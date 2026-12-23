@@ -11,7 +11,7 @@ use fid_canon::CValue;
 use fid_types::CommandId;
 use fid_view_state::state::visib::{EntityFacts, EntityQuery};
 use fid_view_state::state::EntityId;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// Panel ID of the rail.
@@ -149,14 +149,39 @@ pub struct StepStatus {
     pub state: StepState,
     /// A step before this one is not done yet. This is advice: the step can still be chosen.
     pub blocked: bool,
+    /// It is done, and an earlier attempt failed.
+    pub failed_before: bool,
+    /// It was done for a part of what it is for; the state is [`StepState::Todo`].
+    pub partly: bool,
+}
+
+/// What the elements of a project say about the steps beside their own states. It is worked out from the document
+/// each time and never kept.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RailFacts {
+    /// Elements that a later attempt replaced, which succeeded (REQ-VIZ.SHELL.DOCK.RAIL-005).
+    pub replaced: BTreeSet<String>,
+    /// Steps that have results, but none yet for something that the step before made: `Todo`; or only older ones:
+    /// `Outdated` (REQ-VIZ.SHELL.DOCK.RAIL-006).
+    pub behind: BTreeMap<String, StepState>,
 }
 
 /// The state of every step for the elements of a project (REQ-VIZ.SHELL.DOCK.RAIL-001, -002, -004).
 pub fn evaluate(spec: &RailSpec, elements: &[TreeRowModel]) -> Vec<StepStatus> {
-    let facts: Vec<_> = elements.iter().filter_map(|row| Some((facts(row)?, row.state))).collect();
+    evaluate_with(spec, elements, &RailFacts::default())
+}
+
+/// The same, where elements that were replaced say nothing about the state of their step, and a step that is behind
+/// the one before it is not done.
+pub fn evaluate_with(spec: &RailSpec, elements: &[TreeRowModel], more: &RailFacts) -> Vec<StepStatus> {
+    let facts: Vec<_> = elements
+        .iter()
+        .filter_map(|row| Some((facts(row)?, row.state, more.replaced.contains(&row.entity_id))))
+        .collect();
     let mut open = false;
     let mut out = Vec::with_capacity(spec.steps.len());
     for step in &spec.steps {
+        let mut failed = false;
         let state = match &step.done_when {
             Err(_) => StepState::Unavailable,
             Ok(query) => {
@@ -164,7 +189,11 @@ pub fn evaluate(spec: &RailSpec, elements: &[TreeRowModel]) -> Vec<StepStatus> {
                 // whatever status the query asks for: the step was begun, and is not done.
                 let any = query.for_any_status();
                 let mut unfinished = false;
-                let worst = facts.iter().fold(StepState::Todo, |worst, (e, state)| {
+                let worst = facts.iter().fold(StepState::Todo, |worst, (e, state, is_replaced)| {
+                    if *is_replaced {
+                        failed |= *state == ElementState::Failed && any.matches(e);
+                        return worst;
+                    }
                     let now = match state {
                         ElementState::Failed if any.matches(e) => StepState::Failed,
                         ElementState::NotComputed if any.matches(e) => {
@@ -185,7 +214,10 @@ pub fn evaluate(spec: &RailSpec, elements: &[TreeRowModel]) -> Vec<StepStatus> {
                 }
             }
         };
-        out.push(StepStatus { state, blocked: open });
+        let behind = more.behind.get(&step.id).filter(|_| state == StepState::Done);
+        let state = behind.copied().unwrap_or(state);
+        let partly = behind.is_some() && state == StepState::Todo;
+        out.push(StepStatus { state, blocked: open, failed_before: failed && state == StepState::Done, partly });
         open |= state != StepState::Done;
     }
     out
@@ -227,7 +259,11 @@ impl WorkflowRail {
     }
     /// Reads the steps from the elements of the project again.
     pub fn update(&mut self, elements: &[TreeRowModel]) {
-        self.statuses = evaluate(&self.spec, elements);
+        self.update_with(elements, &RailFacts::default());
+    }
+    /// The same, with what else the document says about the steps.
+    pub fn update_with(&mut self, elements: &[TreeRowModel], more: &RailFacts) {
+        self.statuses = evaluate_with(&self.spec, elements, more);
     }
 
     /// The command whose form to open for a step. The rail submits nothing itself (REQ-003).
@@ -261,7 +297,11 @@ impl WorkflowRail {
                     (state, _) => state.as_str().to_string(),
                 };
                 ui.ax_action("start", label, step.start.clone(), &state);
-                let word = msg(status.state.message());
+                let word = msg(match status {
+                    s if s.failed_before => "rail.state.done_again",
+                    s if s.partly => "rail.state.partly",
+                    s => s.state.message(),
+                });
                 ui.ax_status_chip(
                     "state",
                     status.state.glyph(),

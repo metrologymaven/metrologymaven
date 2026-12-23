@@ -45,7 +45,7 @@ fn grid(wide: u32, high: u32, turned: bool, at: impl Fn(f64, f64) -> (Point, Poi
         cap_id: None,
         exaggeration: 1,
     };
-    Scene { meshes: vec![mesh], points: vec![] }
+    Scene { meshes: vec![mesh], points: vec![], lines: vec![] }
 }
 fn ball(cells: u32, turned: bool) -> Scene {
     use std::f64::consts::{PI, TAU};

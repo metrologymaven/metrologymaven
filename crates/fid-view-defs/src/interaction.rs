@@ -7,6 +7,16 @@ use fid_types::SideEffect;
 pub(crate) fn array(item: V, max: usize) -> V {
     obj([("type", s("array")), ("items", item), ("maxItems", V::Num(max as f64))])
 }
+/// The same parameter with its help text.
+pub(crate) fn told(description: &str, parameter: V) -> V {
+    match parameter {
+        V::Obj(mut o) => {
+            o.insert("description".into(), s(description));
+            V::Obj(o)
+        }
+        other => other,
+    }
+}
 /// Additional CLI spellings for explicitly annotated array fields. On the
 /// wire the argument is always the typed array, including for MCP clients.
 pub(crate) fn array_input(item: V, max: usize, input: &str) -> V {
@@ -59,6 +69,13 @@ pub(crate) fn command(
     ]))
 }
 
+const LAYOUT: &str =
+    "How the window is divided, into at most 8 viewports called main, v2, v3 and so on: single, split (two halves), \
+    quad (four), or an object with dir (H or V), ratio (decimal text from 0.1 to 0.9) and the two parts a and b, \
+    each again one of these.";
+const SYNC: &str =
+    "Which cameras move together: full links the whole camera and rotation only the direction of view, for all \
+    viewports; a list does so for groups of them. Default: every camera moves alone.";
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let entities = || array(text(36, "Entity UUID."), 100_000);
     let viewport = || text(64, "Viewport ID.");
@@ -69,11 +86,23 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let highlight = params(
         [
             ("viewport", viewport()),
-            ("entities", array_input(text(36, "Entity UUID."), 100_000, "csv")),
-            ("ghosts", ghosts),
+            (
+                "entities",
+                told(
+                    "Entities to highlight, each by its UUID. Default: none.",
+                    array_input(text(36, "Entity UUID."), 100_000, "csv"),
+                ),
+            ),
+            ("ghosts", told("Proposed entities of review branches to show as ghosts. Default: none.", ghosts)),
             ("ghost", text(36, "Proposed entity UUID in the calling branch.")),
             ("mode", text(5, "set, add or clear.")),
-            ("expiry_s", obj([("type", s("integer")), ("minimum", V::Num(0.)), ("maximum", V::Num(u32::MAX as f64))])),
+            (
+                "expiry_s",
+                told(
+                    "Seconds until the highlight goes away by itself. Default: it stays until it is changed or cleared.",
+                    obj([("type", s("integer")), ("minimum", V::Num(0.)), ("maximum", V::Num(u32::MAX as f64))]),
+                ),
+            ),
         ],
         &["viewport"],
     );
@@ -87,22 +116,37 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         [
             (
                 "layout",
-                obj([(
-                    "anyOf",
-                    V::Arr(vec![
-                        obj([("type", s("string")), ("enum", strings(["single", "split", "quad"]))]),
-                        obj([("type", s("object"))]),
-                    ]),
-                )]),
+                told(
+                    LAYOUT,
+                    obj([(
+                        "anyOf",
+                        V::Arr(vec![
+                            obj([("type", s("string")), ("enum", strings(["single", "split", "quad"]))]),
+                            obj([("type", s("object"))]),
+                        ]),
+                    )]),
+                ),
             ),
             (
                 "sync",
-                obj([(
-                    "anyOf",
-                    V::Arr(vec![obj([("type", s("string")), ("enum", strings(["full", "rotation"]))]), array(sync, 8)]),
-                )]),
+                told(
+                    SYNC,
+                    obj([(
+                        "anyOf",
+                        V::Arr(vec![
+                            obj([("type", s("string")), ("enum", strings(["full", "rotation"]))]),
+                            array(sync, 8),
+                        ]),
+                    )]),
+                ),
             ),
-            ("bindings", array(binding, 8)),
+            (
+                "bindings",
+                told(
+                    "What each viewport shows. A viewport without an entry shows the working state.",
+                    array(binding, 8),
+                ),
+            ),
         ],
         &["layout"],
     );

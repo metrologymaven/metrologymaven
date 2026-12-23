@@ -543,6 +543,9 @@ impl Composition {
     }
 
     /// Where the user's recent projects are kept.
+    pub(crate) fn recent_projects(&self) -> Option<&Path> {
+        self.free.life.recent.as_deref()
+    }
     pub(crate) fn set_recent_projects(&mut self, path: PathBuf) {
         self.free.life.warnings.remember_in(path.with_file_name(crate::lifecycle::DRIVES_FILE));
         self.free.life.recent = Some(path);
@@ -1502,6 +1505,9 @@ fn add_value(values: &mut Values, kind: &str, body: &CValue) -> Result<(), BusEr
     if crate::interop::IMPORTS.contains(&kind) {
         for (id, held, value) in crate::interop::values(kind, body)? {
             values.entry(id).or_insert_with(|| (held, Arc::new(value.clone())));
+        }
+        for (id, file) in crate::interop::source_files(body)? {
+            values.insert(id, ("SourceFile", Arc::new(file)));
         }
         // The elements name their import by the digest of its provenance.
         let (id, record) = crate::interop::import_record(body)?;

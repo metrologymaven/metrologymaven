@@ -1,5 +1,6 @@
 //! Declarations for viewer-only operations. The registry collector must not
 //! link a GPU device, renderer or preview payload type.
+use crate::interaction::told;
 use fid_canon::CValue as V;
 use fid_registry::{CommandDef, DefError};
 
@@ -91,9 +92,11 @@ pub fn preview() -> Result<Vec<CommandDef>, DefError> {
     let result = obj([("type", s("object")), ("oneOf", V::Arr(vec![result, resident]))]);
     Ok(vec![def("compare.surface_preview", "Preview surface deviations for display only", false, parameters, result)?])
 }
-const SPEC: &str = "The colour map: mode (stepped or continuous), edges_m (the edges between the colours, each a \
+const SPEC: &str =
+    "The colour map: mode (stepped or continuous), edges_m (the edges between the colours, rising, each a \
     decimal text in metres, such as \"0.0005\" for 0.5 mm, whatever display_unit says), display_unit (the unit of \
-    the legend), palette (its id and version), out_of_range and uncertainty_bands.";
+    the legend), palette (its id and version), out_of_range (clamp_hatch, transparent or neutral) and, if \
+    wanted, uncertainty_bands.";
 
 pub fn colormap() -> Result<Vec<CommandDef>, DefError> {
     Ok(vec![def(
@@ -102,7 +105,10 @@ pub fn colormap() -> Result<Vec<CommandDef>, DefError> {
         true,
         rec(
             &["field", "spec"],
-            [("field", ty("string")), ("spec", obj([("type", s("object")), ("description", s(SPEC))]))],
+            [
+                ("field", told("UUID of the deviation field whose colours are set.", ty("string"))),
+                ("spec", told(SPEC, ty("object"))),
+            ],
         ),
         rec(&["spec_id", "digest"], [("spec_id", ty("string")), ("digest", ty("string")), ("attention", ty("array"))]),
     )?])

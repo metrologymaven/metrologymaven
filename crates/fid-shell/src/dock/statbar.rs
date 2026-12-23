@@ -560,6 +560,8 @@ pub struct StatusBar {
     project_open: bool,
     layout_mode: StatusBarLayoutMode,
     brief: bool,
+    /// Fields without a source are left out instead of shown as unavailable.
+    known_only: bool,
     user_hidden: bool,
     focus_mode_active: bool,
     counts_refresh_interval_ms: u64,
@@ -589,6 +591,7 @@ impl StatusBar {
             project_open: true,
             layout_mode: StatusBarLayoutMode::Desktop,
             brief: false,
+            known_only: false,
             user_hidden: false,
             focus_mode_active: false,
             counts_refresh_interval_ms: COUNTS_REFRESH_INTERVAL_MS,
@@ -615,6 +618,13 @@ impl StatusBar {
     /// that sets this must offer them elsewhere (D-069).
     pub fn set_brief(&mut self, brief: bool) {
         self.brief = brief;
+        self.bump_epoch();
+    }
+
+    /// Leaves the fields without a source and the counts of what is drawn whole out of [`StatusBar::render_ui`], for a host whose readers have
+    /// no use for them.
+    pub fn set_known_only(&mut self, on: bool) {
+        self.known_only = on;
         self.bump_epoch();
     }
 
@@ -1191,31 +1201,30 @@ impl StatusBar {
                     return;
                 }
 
-                self.render_digest_widget(
-                    ui,
-                    StatbarField::KernelDigest,
-                    self.effective_kernel_digest(),
-                    MSG_KERNEL,
-                    MSG_KERNEL_UNAVAILABLE,
-                );
-                self.render_digest_widget(
-                    ui,
-                    StatbarField::ManifestDigest,
-                    self.model.manifest_digest,
-                    MSG_MANIFEST,
-                    MSG_MANIFEST_UNAVAILABLE,
-                );
-                self.render_digest_widget(
-                    ui,
-                    StatbarField::JournalHead,
-                    self.model.head,
-                    MSG_HEAD,
-                    MSG_HEAD_UNAVAILABLE,
-                );
-                self.render_units_widget(ui);
-                self.render_tier_widget(ui);
-                self.render_counts_widgets(ui);
-                self.render_recording_widget(ui, false);
+                let all = !self.known_only;
+                for (field, digest, known, unavailable) in [
+                    (StatbarField::KernelDigest, self.effective_kernel_digest(), MSG_KERNEL, MSG_KERNEL_UNAVAILABLE),
+                    (StatbarField::ManifestDigest, self.model.manifest_digest, MSG_MANIFEST, MSG_MANIFEST_UNAVAILABLE),
+                    (StatbarField::JournalHead, self.model.head, MSG_HEAD, MSG_HEAD_UNAVAILABLE),
+                ] {
+                    if all || digest.is_some() {
+                        self.render_digest_widget(ui, field, digest, known, unavailable);
+                    }
+                }
+                if all || self.model.units.is_some() {
+                    self.render_units_widget(ui);
+                }
+                if all || self.model.tier.is_some() {
+                    self.render_tier_widget(ui);
+                }
+                // A number of triangles tells whoever measures nothing, unless some are missing.
+                let is_reduced = self.valid_counts().is_some_and(|c| c.is_points_reduced() || c.is_triangles_reduced());
+                if all || is_reduced {
+                    self.render_counts_widgets(ui);
+                }
+                if all || self.model.recording.active {
+                    self.render_recording_widget(ui, false);
+                }
                 self.render_recording_announcement(ui);
             }
         }

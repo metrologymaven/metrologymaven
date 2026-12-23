@@ -1,5 +1,6 @@
 //! Keys, without the names of a windowing library.
 use crate::details::DETAILS_PANEL_ID;
+use crate::findings::FINDINGS_PANEL_ID;
 use crate::session::{Drag, Session};
 use fid_canon::CValue;
 use fid_shell::{SelectMode, TreeStep, PROBLEMS_PANEL_ID, RESULTS_PANEL_ID, TREE_PANEL_ID, WHY_PANEL_ID};
@@ -13,6 +14,7 @@ pub enum Key {
     Enter,
     Escape,
     Backspace,
+    Delete,
     Tab,
     Up,
     Down,
@@ -39,6 +41,37 @@ const NUDGE: f64 = 40.;
 impl Session {
     /// Acts on a key. Returns whether anything may have changed.
     pub fn key(&mut self, key: Key, mods: Mods) -> bool {
+        // The next action ends what was said about the last one.
+        self.end_rest();
+        // The way to the button in it, and a press on that, belong to it.
+        let has_button = self.offers_step();
+        let on_button = self.focused_widget() == Some(crate::notice::NEXT);
+        let stays = has_button && (key == Key::Tab || (on_button && matches!(key, Key::Enter | Key::Char(' '))));
+        let ended = !stays && self.end_notice();
+        // Escape is meant for what lies on top, and not for the form under it.
+        if ended && key == Key::Escape {
+            return true;
+        }
+        // Control and A marks the whole text of a field, and what is typed then takes its place.
+        if mods.command && matches!(key, Key::Char('a' | 'A')) && self.text_field().is_some() {
+            self.whole = true;
+            return true;
+        }
+        let whole = std::mem::take(&mut self.whole);
+        let types = !mods.command && matches!(key, Key::Char(c) if !c.is_control());
+        if let Some(field) = self.text_field().filter(|_| whole && (types || key == Key::Backspace)) {
+            self.accessible_action(&field, accesskit::Action::SetValue, Some(""));
+            if key == Key::Backspace {
+                return true;
+            }
+        }
+        self.act_on_key(key, mods) || ended
+    }
+    fn act_on_key(&mut self, key: Key, mods: Mods) -> bool {
+        if self.is_start() {
+            self.start_key(key, mods);
+            return true;
+        }
         if self.dialog().is_some() {
             self.dialog_key(key, mods);
             return true;
@@ -50,6 +83,11 @@ impl Session {
             return true;
         }
         match key {
+            // The button in a message comes first: it is the next step.
+            Key::Tab if self.offers_step() && self.focused_widget() != Some(crate::notice::NEXT) && !mods.shift => {
+                self.focus_on(crate::notice::NEXT);
+                return true;
+            }
             Key::Tab => {
                 self.focus_next(mods.shift);
                 return true;
@@ -74,10 +112,10 @@ impl Session {
 
     /// Whether a panel holds lines to read, which can be more than fit.
     fn has_lines(panel: &str) -> bool {
-        [RESULTS_PANEL_ID, PROBLEMS_PANEL_ID, WHY_PANEL_ID, DETAILS_PANEL_ID].contains(&panel)
+        [FINDINGS_PANEL_ID, RESULTS_PANEL_ID, PROBLEMS_PANEL_ID, WHY_PANEL_ID, DETAILS_PANEL_ID].contains(&panel)
     }
 
-    fn scroll_key(&mut self, panel: &str, key: Key) -> bool {
+    pub(crate) fn scroll_key(&mut self, panel: &str, key: Key) -> bool {
         const PAGE: f32 = 8.;
         // Further than any panel is long; painting brings it back to the end.
         const ALL: f32 = 100_000.;
@@ -101,13 +139,22 @@ impl Session {
             self.open_palette();
             return true;
         }
+        if let Key::Char('s' | 'S') = key {
+            // Every step is in the project as soon as it is done.
+            self.say_saved();
+            return true;
+        }
+        if let Key::Char('z' | 'Z') = key {
+            if !mods.shift {
+                self.step_back();
+                return true;
+            }
+        }
         let command = match key {
-            Key::Char('z' | 'Z') if !mods.shift => "journal.undo@1",
             Key::Char('z' | 'Z' | 'y' | 'Y') => "journal.redo@1",
             _ => return false,
         };
-        // A refusal shows in the problems panel.
-        if !self.is_busy() {
+        if !self.must_wait() && !self.refuse_write() {
             let _ = self.later(|s| s.submit(command, CValue::Obj(BTreeMap::new())));
         }
         true
@@ -160,11 +207,17 @@ impl Session {
                 return true;
             }
             Key::Enter => return self.press_focused(),
+            Key::Delete => return self.remove_key(),
             _ => return self.view_key(key),
         };
         let mode = if mods.shift { SelectMode::Extend } else { SelectMode::Replace };
         self.tree().step(step, mode);
         self.selection_changed();
+        true
+    }
+
+    fn remove_key(&mut self) -> bool {
+        self.ask_to_remove();
         true
     }
 
@@ -185,6 +238,7 @@ impl Session {
             Key::Up => self.drag(Drag::Orbit, 0., -NUDGE),
             Key::Down => self.drag(Drag::Orbit, 0., NUDGE),
             Key::Enter => return self.press_focused(),
+            Key::Delete => return self.remove_key(),
             _ => return false,
         }
         true

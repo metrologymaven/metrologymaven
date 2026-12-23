@@ -137,6 +137,28 @@ impl Canvas {
         }
     }
 
+    /// Lines of one thickness from point to point, all within `rect`. Where they cross, they are not
+    /// darker.
+    pub(super) fn lines(&mut self, lines: &[Vec<[f32; 2]>], rect: Rect, thick: f32, colour: Rgb8, clip: Rect) {
+        let [x0, x1, y0, y1] = self.span(rect, clip);
+        let rgb = colour.to_array();
+        let far = |p: [f32; 2], a: [f32; 2], b: [f32; 2]| {
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let along = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy).max(f32::MIN_POSITIVE);
+            let t = along.clamp(0., 1.);
+            (p[0] - a[0] - t * dx).hypot(p[1] - a[1] - t * dy)
+        };
+        for y in y0..y1 {
+            for (x, px) in (x0..x1).zip(self.row(y, x0, x1).chunks_exact_mut(4)) {
+                let p = [x as f32 + 0.5, y as f32 + 0.5];
+                let ends = lines.iter().flat_map(|line| line.iter().zip(line.iter().skip(1)));
+                let near = ends.map(|(a, b)| far(p, *a, *b)).fold(f32::INFINITY, f32::min);
+                let cover = (thick / 2. + 0.5 - near).clamp(0., 1.);
+                blend(px, rgb, (cover * 255.) as u8);
+            }
+        }
+    }
+
     /// Blends one glyph mask with its origin on the baseline at (`x`, `y`).
     pub(super) fn glyph(&mut self, mask: &Mask, x: i32, y: i32, colour: Rgb8, clip: Rect) {
         let clip = clip.intersect(self.bounds());

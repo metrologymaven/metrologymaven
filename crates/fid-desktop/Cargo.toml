@@ -27,6 +27,7 @@ fid-uuid = { path = "../fid-uuid" }
 fid-shell = { path = "../fid-shell" }
 # The 3D view: camera, GPU renderer, and the CPU rasterizer where no adapter can draw.
 fid-geo-frame = { path = "../fid-geo-frame" }
+fid-overlay = { path = "../fid-overlay" }
 fid-render = { path = "../fid-render" }
 fid-render-oracle = { path = "../fid-render-oracle" }
 fid-view = { path = "../fid-view" }
@@ -41,15 +42,29 @@ softbuffer = { version = "0.4.8", default-features = false, features = ["x11", "
 accesskit = "0.25.2"
 accesskit_winit = { version = "0.34.3", default-features = false, features = ["rwh_06"] }
 pollster = "0.4"
+# The dialog of the system for files and folders (D-137): on Linux the desktop portal, without zbus.
+rfd = { version = "0.17.2", default-features = false, features = ["xdg-portal"] }
 # Text. The bundled fonts are the project's own (fid-report-pdf); swash rasterizes them.
 fid-report-pdf = { path = "../fid-report-pdf" }
 swash = { version = "0.2.11", default-features = false, features = ["std", "scale", "render"] }
 png = "0.18"
 
+# The crates by which winit loads the system libraries of Linux, in its versions: asked whether they are
+# there before it ends the program (REQ-VIZ.SHELL.DOCK.WINDOW-017).
+[target.'cfg(target_os = "linux")'.dependencies]
+wayland-sys = { version = "0.31", default-features = false, features = ["client", "dlopen"] }
+x11-dl = "2.21"
+x11rb = "0.13"
+xkbcommon-dl = { version = "0.4.2", features = ["x11"] }
+
 [dev-dependencies]
 # Approved-root snapshots without changing machine settings.
 fid-bus = { path = "../fid-bus", features = ["test-support"] }
 fid-journal = { path = "../fid-journal", features = ["store"] }
+
+# The mouse and the keyboard of the test that works like a person.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+x11rb = { version = "0.13", features = ["xtest"] }
 
 [lints]
 workspace = true

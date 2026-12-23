@@ -33,12 +33,21 @@ fn split(axis: SplitAxis, ratio_bps: u16, first: DockTree, second: DockTree) -> 
 fn paint(size: [u32; 2], scale: f32, theme: ThemeId, dock: &DockTree, panels: &[(&str, PanelContent)]) -> Frame {
     let tokens = tokens(theme);
     let panels: BTreeMap<_, _> = panels.iter().map(|(k, v)| (id(k), v.clone())).collect();
-    let look = Look { tokens: &tokens, scale, focus: None, hover: None };
+    let look = Look {
+        tokens: &tokens,
+        scale,
+        focus: None,
+        hover: None,
+        whole: false,
+        names: &[],
+        originals: &BTreeMap::new(),
+        rest: None,
+    };
     paint_window(
         &mut Fonts::bundled().unwrap(),
         look,
         size,
-        Layers { dock: Some(dock), panels: &panels, top: &[], status: None, dialog: None },
+        Layers { dock: Some(dock), panels: &panels, top: &[], status: None, dialog: None, notice: None },
     )
     .unwrap()
 }
@@ -241,4 +250,22 @@ fn ac7_painting_repeats_byte_for_byte_and_scales() {
         a + d
     };
     assert!((height(21.) - 1.5 * height(14.)).abs() <= 1.);
+}
+
+/// Text in lines loses nothing but white space, and only a word wider than a line is broken.
+#[test]
+fn broken_lines_keep_every_character() {
+    let fonts = fid_desktop::paint::Fonts::bundled().unwrap();
+    let face = fid_desktop::paint::Face::Regular;
+    let word = "0123456789".repeat(30);
+    for text in ["", "one", "one two  three four five six", word.as_str(), &format!("a {word} b c"), "Maß und Zahl ßßß"]
+    {
+        let lines = fonts.lines(face, 14., text, 60.);
+        let bare = |s: &str| s.split_whitespace().collect::<String>();
+        assert_eq!(bare(&lines.concat()), bare(text));
+        assert!(lines.iter().all(|l| fonts.width(face, 14., l) <= 60.01), "{lines:?}");
+    }
+    assert_eq!(fonts.lines(face, 14., "one two three", 60.), ["one two", "three"]);
+    // Narrower than any character, it still ends.
+    assert_eq!(fonts.lines(face, 14., "abc", 0.).len(), 3);
 }

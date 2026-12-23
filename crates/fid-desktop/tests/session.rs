@@ -100,7 +100,7 @@ fn ac2_a_project_that_is_not_there_is_an_error_with_its_code() {
     let said = String::from_utf8(refused.stderr).unwrap();
     assert!(said.starts_with("fid-desktop: bad_"), "{said}");
     assert!(!image.exists());
-    for wrong in [&[][..], &["root:a/b", "--size", "0x0"], &["root:a/b", "--wat"], &["root:a/b", "--scale", "20"]] {
+    for wrong in [&["root:a/b", "--size", "0x0"][..], &["root:a/b", "--wat"], &["root:a/b", "--scale", "20"]] {
         assert_eq!(run(wrong).status.code(), Some(2), "{wrong:?}");
     }
 }
@@ -413,7 +413,8 @@ fn the_colour_key_shows_the_edges_and_counts_of_the_kernel_bins() {
     let ax = session.ax_tree(&shown.frame).unwrap();
     let name = |id: &str| ax.get_str(&format!("viz.viewport/{id}")).unwrap().name.clone();
     assert_eq!(name("key"), "Scan: Deviation from Nominal (mm)");
-    assert_eq!(name("key_limits"), "No tolerance given");
+    assert_eq!(name("key_limits"), "No fit was used, no tolerance given: no decision");
+    assert_eq!(name("key_sign"), "Plus: outside the other scan. Minus: inside");
     assert_eq!(name("key_worst"), "A triangle shows its worst corner");
     // cmap-5bin has its edges at -0.5, -0.2, 0.2 and 0.5 mm.
     let texts: Vec<String> = (0..5).map(|i| name(&format!("key_bin_{i}"))).collect();
@@ -468,7 +469,8 @@ fn derived_elements_have_names_and_places_and_do_not_cover_the_colours() {
     ];
     assert_eq!(tree, want);
     let steps: Vec<_> = session.rail().statuses().iter().map(|s| s.state).collect();
-    assert_eq!(steps, [fid_shell::StepState::Done; 3]);
+    let (done, todo) = (fid_shell::StepState::Done, fid_shell::StepState::Todo);
+    assert_eq!(steps, [done, done, todo, done, todo], "nothing was fitted");
 
     // Only the coloured surface is drawn, until the reference is asked for: all of it, or one.
     let drawn = |s: &fid_desktop::Session| (s.scene().0.meshes.len(), s.scene().0.points.len());
@@ -492,11 +494,17 @@ fn derived_elements_have_names_and_places_and_do_not_cover_the_colours() {
     // The details of the field, with the IDs and digests that the other panels leave out.
     let field = ids.last().unwrap();
     session.activate(&format!("viz.tree/{field}"));
+    // They are for whoever helps, so a person has to ask for them.
+    let shown = still(&mut session, &mut view, [1280, 800]);
+    let ax = session.ax_tree(&shown.frame).unwrap();
+    assert_eq!(ax.get_str("viz.details/made_by").unwrap().name, "Made by: Compare two scans");
+    assert!(["id", "command", "journal_head"].iter().all(|id| ax.get_str(&format!("viz.details/{id}")).is_none()));
+    session.activate("viz.details/support");
     let shown = still(&mut session, &mut view, [1280, 800]);
     let ax = session.ax_tree(&shown.frame).unwrap();
     let line = |id: &str| ax.get_str(&format!("viz.details/{id}")).unwrap().name.clone();
     assert_eq!(line("shown_as"), "Shown as: Deviation from Nominal");
-    assert_eq!(line("command"), "Made by: compare.surface_actual@1");
+    assert_eq!(line("command"), "Command: compare.surface_actual@1");
     assert_eq!(line("from"), "Made from: Scan / Surface, Nominal / With oriented normals");
     assert_eq!(line("id"), format!("ID: {field}"));
     assert!(line("journal_head").starts_with("Journal: "));
@@ -573,8 +581,12 @@ fn every_coloured_scan_has_its_own_key() {
         keep(name, &shown);
         let ax = session.ax_tree(&shown.frame).unwrap();
         let text = |id: &str| ax.get_str(&format!("viz.viewport/{id}")).map(|n| n.name.clone());
-        let line = |id: &str| Some((text(id)?, text(&format!("{id}_bin_2"))?.split(':').next()?.to_string()));
+        // The middle of the scale, which every key has.
+        let middle = |id: &str| text(&format!("{id}_bin_8")).and(text(&format!("{id}_bin_4")));
+        let middle = |id: &str| middle(id).or_else(|| text(&format!("{id}_bin_2")));
+        let line = |id: &str| Some((text(id)?, middle(id)?.split(':').next()?.to_string()));
         assert!(text("key_missing").is_none());
+        assert_eq!(text("key_sign").as_deref(), Some("Plus: outside the other scan. Minus: inside"));
         // Each key lies over the view, beside the others.
         let slot = shown.frame.viewports[0].rect;
         let boxes = ["key", "key_2"].map(|id| shown.frame.bounds.get(&format!("viz.viewport/{id}")).copied());
@@ -588,27 +600,31 @@ fn every_coloured_scan_has_its_own_key() {
     };
     let of = |scan: &str, range: &str| (format!("{scan}: Deviation from Nominal (mm)"), range.to_string());
     let (left, right) = (of("Left", "-0.1000 to 0.1000"), of("Right", "-0.3000 to 0.3000"));
-    assert_eq!(keys(&mut session, "two-keys"), [left.clone(), right.clone()]);
+    // Two scales in one picture: the titles say so.
+    let own = |(title, range): &(String, String)| (format!("{title}, own scale"), range.clone());
+    assert_eq!(keys(&mut session, "two-keys"), [own(&left), own(&right)]);
     // Without its key a colour can be misread, so a small view says that one is missing.
-    let small = still(&mut session, &mut View3d::cpu(), [760, 420]);
+    let small = still(&mut session, &mut View3d::cpu(), [620, 330]);
     let ax = session.ax_tree(&small.frame).unwrap();
     assert!(ax.get_str("viz.viewport/key_missing").is_some());
 
     assert!(session.activate(&format!("viz.tree/{second}/visibility")));
     assert_eq!(keys(&mut session, "two-keys-hidden"), vec![left.clone()]);
     assert!(session.activate(&format!("viz.tree/{second}/visibility")));
-    // Undo takes back showing, hiding and the second map, one after the other.
-    for want in [vec![left.clone()], vec![left.clone(), right.clone()], vec![left.clone()]] {
+    // Undo takes back showing, hiding and the second map, one after the other. Without its map the second scan has
+    // that of the first, which was compared with the same.
+    let same = of("Right", "-0.1000 to 0.1000");
+    for want in [vec![left.clone()], vec![own(&left), own(&right)], vec![same.clone(), left.clone()]] {
         session.submit("journal.undo@1", obj(&[])).unwrap();
         assert_eq!(keys(&mut session, "two-keys-undone"), want);
     }
-    // The first scan is compared again, with another map: its key follows, and there is only one.
+    // The first scan is compared again, with another map: its key follows, and it has only one.
     let again = compare(&mut session, &first, 0.0015);
     map(&mut session, &again, "0.0002");
     let shown = keys(&mut session, "two-keys-again");
-    assert_eq!(shown.len(), 1);
-    assert_eq!(shown[0].1, "-0.2000 to 0.2000");
-    assert!(shown[0].0.starts_with("Left: Deviation from Nominal"), "{shown:?}");
+    assert_eq!((shown.len(), &shown[0]), (2, &of("Right", "-0.2000 to 0.2000")));
+    assert_eq!(shown[1].1, "-0.2000 to 0.2000");
+    assert!(shown[1].0.starts_with("Left: Deviation from Nominal"), "{shown:?}");
 }
 
 /// A part within tolerance is almost as light as a light background; its outline shows it, in
@@ -698,6 +714,14 @@ fn a_project_with_groups_can_be_read() {
     session.activate(&format!("viz.tree/{inner}"));
     session.key(Key::F2, Mods::default());
     assert_eq!(session.tree().renaming().map(|(_, t)| t.to_string()), Some("Bores".into()));
+    // All of it is marked, so what is typed takes its place; after another key it stays.
+    session.key(Key::Char('H'), Mods::default());
+    session.key(Key::Enter, Mods::default());
+    assert_eq!(shown(&session), ["Datums / H", "Scan"]);
+    session.submit("journal.undo@1", obj(&[])).unwrap();
+    session.activate(&format!("viz.tree/{inner}"));
+    session.key(Key::F2, Mods::default());
+    session.key(Key::Right, Mods::default());
     session.key(Key::Char('2'), Mods::default());
     session.key(Key::Enter, Mods::default());
     assert_eq!(shown(&session), ["Datums / Bores2", "Scan"]);
@@ -751,6 +775,7 @@ fn no_two_rows_look_alike_and_a_stored_name_stays_what_it_is() {
         session.activate(&format!("viz.tree/{}", ids[0]));
         session.finish();
         session.key(Key::F2, Mods::default());
+        session.key(Key::Right, Mods::default());
         session.key(Key::Char('s'), Mods::default());
         session.key(Key::Enter, Mods::default());
         session.finish();
@@ -838,17 +863,26 @@ fn keys_of_scans_with_one_name_say_which_scan() {
         scans.push((cloud, field));
     }
     // The eye of a group acts on all in it, with what was made from its scan: it hides it all, and
-    // then shows what was shown before, so that nothing covers the colours.
+    // then shows what was shown before, so that nothing covers the colours. Scans in one place change
+    // places (REQ-036).
     let group = session.tree().row(&scans[0].0).and_then(|r| r.parent.clone());
     let group = session.tree().row(&group.unwrap()).and_then(|r| r.parent.clone()).unwrap();
     let all = |session: &fid_desktop::Session| session.scene().0.points.len();
+    // The second scan took the place of the first. The group of the first brings it back in the place of the second.
+    let one = all(&session);
+    session.activate(&format!("viz.tree/{group}/visibility"));
     let before = all(&session);
+    assert_eq!(before, one);
+    let shown = |session: &fid_desktop::Session, id: &str| session.tree().row(id).unwrap().visible;
+    assert_eq!((shown(&session, &scans[0].0), shown(&session, &scans[1].0)), (true, false));
     let mut seen = Vec::new();
     for _ in 0..3 {
         session.activate(&format!("viz.tree/{group}/visibility"));
-        seen.push((before as i64 - all(&session) as i64, session.tree().row(&group).unwrap().visible));
+        let second = shown(&session, &scans[1].0);
+        seen.push((all(&session) == before, session.tree().row(&group).unwrap().visible, second));
     }
-    assert_eq!(seen, [(1, false), (0, true), (1, false)]);
+    // With the first hidden, nothing lies where the second is.
+    assert_eq!(seen, [(true, false, true), (true, true, false), (true, false, true)]);
     session.activate(&format!("viz.tree/{group}/visibility"));
     // In a group of its own the nominal is kept back too, and there the eye does show it.
     let reply = session.submit("project.create_group@1", obj(&[("name", s("Nominals"))])).unwrap();
@@ -862,11 +896,17 @@ fn keys_of_scans_with_one_name_say_which_scan() {
     assert!(all(&session) > before, "the nominal is shown");
     session.activate(&format!("viz.tree/{group}/visibility"));
     assert_eq!((all(&session), session.tree().row(group).unwrap().visible), (before, false));
-    let shown = still(&mut session, &mut View3d::cpu(), [1280, 800]);
-    let ax = session.ax_tree(&shown.frame).unwrap();
-    let title = |id: &str| ax.get_str(&format!("viz.viewport/{id}")).unwrap().name.clone();
-    let titles = [title("key"), title("key_2")];
-    assert_eq!(titles, ["Line 1 / Scan: Deviation from Nominal (mm)", "Line 2 / Scan: Deviation from Nominal (mm)"]);
+    // They lie in one place, so one is on show at a time, and its key says whose it is.
+    for ((cloud, _), line) in scans.iter().zip(["Line 1", "Line 2"]) {
+        if !shown(&session, cloud) {
+            session.activate(&format!("viz.tree/{cloud}/visibility"));
+        }
+        let picture = still(&mut session, &mut View3d::cpu(), [1280, 800]);
+        let ax = session.ax_tree(&picture.frame).unwrap();
+        let title = |id: &str| ax.get_str(&format!("viz.viewport/{id}")).map(|n| n.name.clone());
+        assert_eq!(title("key"), Some(format!("{line} / Scan: Deviation from Nominal (mm)")));
+        assert_eq!(title("key_2"), None);
+    }
 
     // The caveats of a deviation stand in the details without a click, for the field and its cloud.
     for (id, size) in [(&scans[0].0, [1280, 800]), (&scans[0].1, [900, 600])] {
@@ -991,13 +1031,15 @@ fn a_deviation_in_an_outdated_alignment_says_so() {
     commit(&mut session, "import.mesh_3mf@1", &[("source", s("root:part/wedge.3mf"))]);
     let nominal = session.tree().shown().find(|id| !before.iter().any(|b| b == id)).unwrap().to_string();
     let scan = points(&mut session, "Scan", sheet(8, |_, _| 0.));
-    let matrix = |session: &mut fid_desktop::Session, x: &str| {
-        let rows = ["1", "0", "0", x, "0", "1", "0", "0", "0", "0", "1", "0", "0", "0", "0", "1"];
+    let matrix = |session: &mut fid_desktop::Session, rows: [&str; 16]| {
         let more = [("order", s("row_major")), ("length_unit", s("mm")), ("direction", s("data_to_reference"))];
         let args = [&[("form", s("matrix4")), ("matrix", V::Arr(rows.map(s).to_vec()))][..], &more].concat();
         commit(session, "align.set_matrix@1", &args)
     };
-    let [first, second] = ["0", "5"].map(|x| matrix(&mut session, x));
+    // A quarter turn, which leaves the shape as it is and not the way that it was moved.
+    let turned = ["0", "-1", "0", "0", "1", "0", "0", "0.05", "0", "0", "1", "0", "0", "0", "0", "1"];
+    let far = ["1", "0", "0", "5", "0", "1", "0", "0", "0", "0", "1", "0", "0", "0", "0", "1"];
+    let [first, second] = [turned, far].map(|rows| matrix(&mut session, rows));
     let of = [("actual", s(&scan)), ("nominal", s(&nominal)), ("alignment", s(&first)), ("method", s("shortest"))];
     let of = [&of[..], &[("max_distance", V::Num(0.1)), ("max_angle", V::Num(3.))]].concat();
     let field = commit(&mut session, "compare.surface_cad@1", &of);
@@ -1016,18 +1058,129 @@ fn a_deviation_in_an_outdated_alignment_says_so() {
     let (state, key, alignment, doubts, _) = said(&mut session);
     assert_eq!(state, ElementState::Current);
     assert_eq!(key, ["", "Doubtful alignment, see Details"]);
-    assert_eq!(alignment, "Alignment: applied, and it still holds");
+    assert_eq!(alignment, "Alignment: Alignment 1, and it still holds");
     assert!(doubts.contains("it was typed in"), "{doubts}");
 
     commit(&mut session, "align.set_parent@1", &[("alignment", s(&first)), ("parent", s(&second))]);
     let (state, key, alignment, _, step) = said(&mut session);
     assert_eq!(state, ElementState::Outdated);
     assert_eq!(key[0], "Out of date: compare again");
-    assert_eq!(alignment, "Alignment: applied, but it has changed since. Compare again");
+    assert_eq!(alignment, "Alignment: Alignment 1, but it has changed since. Compare again");
     assert!(step >= 2, "the row, the key and the step of the workflow: {step}");
     // Undone, it holds again.
     commit(&mut session, "journal.undo@1", &[]);
     assert_eq!(said(&mut session).0, ElementState::Current);
+}
+
+/// Where a rounding of the nominal shape begins and ends is drawn on the scan, where the comparison put
+/// it, and said to be nominal. Without the colours of a comparison there is nothing.
+#[test]
+fn the_roundings_of_the_nominal_shape_are_drawn_where_the_comparison_put_them() {
+    let project = Project::new("nominal");
+    let mut session = project.with_part(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/viz/nominal-lines"));
+    let import = |session: &mut fid_desktop::Session, file: &str| {
+        let before: Vec<String> = session.tree().shown().map(str::to_string).collect();
+        commit(session, "import.mesh_3mf@1", &[("source", s(&format!("root:part/{file}.3mf")))]);
+        let new = session.tree().shown().find(|id| !before.iter().any(|b| b == id)).unwrap().to_string();
+        new
+    };
+    let (nominal, scan) = (import(&mut session, "hub"), import(&mut session, "scan"));
+    let matrix = |session: &mut fid_desktop::Session, x: &str| {
+        let rows = ["1", "0", "0", x, "0", "1", "0", "0", "0", "0", "1", "0", "0", "0", "0", "1"];
+        let more = [("order", s("row_major")), ("length_unit", s("mm")), ("direction", s("data_to_reference"))];
+        let args = [&[("form", s("matrix4")), ("matrix", V::Arr(rows.map(s).to_vec()))][..], &more].concat();
+        commit(session, "align.set_matrix@1", &args)
+    };
+    let [first, second] = ["0.05", "5"].map(|x| matrix(&mut session, x));
+    let of = [("actual", s(&scan)), ("nominal", s(&nominal)), ("alignment", s(&first)), ("method", s("shortest"))];
+    let of = [&of[..], &[("max_distance", V::Num(0.1)), ("max_angle", V::Num(3.))]].concat();
+    let field = commit(&mut session, "compare.surface_cad@1", &of);
+    let shown = |session: &mut fid_desktop::Session| {
+        let shown = still(session, &mut View3d::cpu(), [1600, 1000]);
+        keep("nominal", &shown);
+        let ax = session.ax_tree(&shown.frame).unwrap();
+        let said = ax.get_str("viz.viewport/key_nominal").map(|n| n.name.clone());
+        let lines = &session.scene().0.lines;
+        (lines.iter().map(|l| (l.entity.to_string(), l.segments.clone())).collect::<Vec<_>>(), said)
+    };
+    // The comparison has colours without another command, and so it has lines.
+    assert_eq!(shown(&mut session).0.len(), 1);
+    let spec = fid_canon::parse(include_bytes!("../../../fixtures/viz/devfield-10k/cmap-5bin.json")).unwrap();
+    commit(&mut session, "view.set_colormap@1", &[("field", s(&field)), ("spec", spec)]);
+    let (lines, said) = shown(&mut session);
+    assert_eq!(said.as_deref(), Some("Pale lines: roundings of the nominal shape, as far as found"));
+    let [(on, segments)] = &lines[..] else { panic!("{}", lines.len()) };
+    assert_eq!((on, segments.len()), (&scan, 96));
+    // The scan stands where the alignment puts it, and the lines where the nominal shape has them.
+    for [x, y, z] in segments.iter().flat_map(|s| s.ends).map(|p| p.map(|v| v * 1e3)) {
+        let r = x.hypot(y);
+        let near = |a: f64, b: f64| (r - a).abs() < 1e-4 && (z - b).abs() < 1e-4;
+        assert!(near(32., 12.) || near(28., 16.), "{r} {z}");
+    }
+    assert!(segments.iter().filter(|l| l.ends[0][2] < 0.013).all(|l| l.normal[2] > 0.9), "they face up");
+    // Those of the wall face away from its axis, which a wrong turn of them would not keep.
+    for l in segments.iter().filter(|l| l.ends[0][2] > 0.013) {
+        let [x, y] = [l.ends[0][0], l.ends[0][1]];
+        assert!((x * l.normal[0] + y * l.normal[1]) / x.hypot(y) > 0.9, "{l:?}");
+    }
+    // On a body that is seen through they are not drawn, and the key does not speak of them.
+    let look = |session: &mut fid_desktop::Session, opacity: &str| {
+        let set = obj(&[("viewport", s("main")), ("entities", V::Arr(vec![s(&scan)])), ("opacity", s(opacity))]);
+        let reply = session.submit("view.set_transparency@1", set).unwrap();
+        assert_eq!(reply.outcome, fid_surface::Outcome::Committed, "{:?}", reply.error);
+    };
+    look(&mut session, "0.5");
+    assert!(shown(&mut session) == (vec![], None), "seen through");
+    look(&mut session, "1");
+    assert!(shown(&mut session).0 == lines);
+    // When the alignment changes, they stay where this comparison had them, and the key says that it is old.
+    commit(&mut session, "align.set_parent@1", &[("alignment", s(&first)), ("parent", s(&second))]);
+    assert!(shown(&mut session).0 == lines, "a later alignment moves nothing");
+    let ax = still(&mut session, &mut View3d::cpu(), [1280, 800]);
+    assert!(session.ax_tree(&ax.frame).unwrap().get_str("viz.viewport/key_outdated").is_some());
+}
+
+/// In a window the search for a free view runs beside it, and what it finds is shown when it comes.
+#[test]
+fn the_search_for_a_free_view_does_not_stop_the_window() {
+    let (_project, mut session) = project_with_map("search");
+    session.run_in_background(|| {});
+    session.finish();
+    // The first picture sets the camera.
+    still(&mut session, &mut View3d::cpu(), [1280, 800]);
+    let before = session.camera().live;
+    session.activate("viz.viewport/key_highest");
+    let shown = still(&mut session, &mut View3d::cpu(), [1280, 800]);
+    let ax = session.ax_tree(&shown.frame).unwrap();
+    assert!(ax.get_str("viz.viewport/searching").is_some());
+    assert_eq!(session.camera().live, before, "nothing moves until something is found");
+    session.finish();
+    session.settle();
+    assert_ne!(session.camera().live, before);
+    let shown = still(&mut session, &mut View3d::cpu(), [1280, 800]);
+    assert!(session.ax_tree(&shown.frame).unwrap().get_str("viz.viewport/searching").is_none());
+    // Other colours or lines on the same bodies do not end a search, and the ring stays.
+    session.activate("viz.viewport/key_lowest");
+    session.activate("viz.viewport/shaded");
+    let shown = still(&mut session, &mut View3d::cpu(), [1280, 800]);
+    assert!(session.ax_tree(&shown.frame).unwrap().get_str("viz.viewport/searching").is_some());
+    let before = session.camera().live;
+    session.finish();
+    session.settle();
+    assert_ne!(session.camera().live, before);
+    // Who turns the view, or looks at the whole part, looks at something else: no answer comes after.
+    session.activate("viz.viewport/key_highest");
+    session.drag(Drag::Orbit, 30., 0.);
+    let turned = session.camera().live;
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    session.poll();
+    session.settle();
+    assert_eq!(session.camera().live, turned);
+    session.activate("viz.viewport/key_lowest");
+    session.activate("viz.viewport/fit");
+    session.finish();
+    let ax = still(&mut session, &mut View3d::cpu(), [1280, 800]);
+    assert!(session.ax_tree(&ax.frame).unwrap().get_str("viz.viewport/searching").is_none());
 }
 
 /// What does not fit into a panel is read with the keys.
@@ -1035,9 +1188,10 @@ fn a_deviation_in_an_outdated_alignment_says_so() {
 fn the_details_scroll_by_keys() {
     let (_project, mut session) = project_with_map("keys-scroll");
     let mut view = View3d::cpu();
-    let size = [900, 600];
+    let size = [640, 400];
     let row = session.tree().shown().next().unwrap().to_string();
     session.activate(&format!("viz.tree/{row}"));
+    session.activate("viz.details/support");
     let shown = still(&mut session, &mut view, size);
     let button = "viz.details/element".to_string();
     assert!(session.ax_tree(&shown.frame).unwrap().focusable_order().iter().any(|w| w.as_str() == button));
@@ -1062,4 +1216,260 @@ fn the_details_scroll_by_keys() {
     assert!(start > one && one > end, "{start} {one} {end}");
     session.key(Key::Home, Mods::default());
     assert_eq!(top(&mut session), start);
+}
+
+/// The results to read: what needs attention is on top and alone, with why and what next.
+#[test]
+fn results_say_what_was_decided_why_and_what_next() {
+    let project = Project::new("findings");
+    let mut session = project.with_part(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/aln/bfit/icp"));
+    let row = |pairs: &[(&str, &str)], more: &[(&str, V)]| {
+        let texts = pairs.iter().map(|(k, v)| (*k, s(v)));
+        obj(&texts.chain(more.iter().cloned()).collect::<Vec<_>>())
+    };
+    let rows = vec![
+        row(
+            &[
+                ("characteristic", "Bore 12, diameter"),
+                ("value", "12.0112"),
+                ("unit", "mm"),
+                ("nominal", "12"),
+                ("lower", "12.0000"),
+                ("upper", "12.0180"),
+                ("uncertainty", "0.0021"),
+                ("uncertainty_kind", "calculated"),
+                ("decision", "CONFORMS"),
+                ("reason", "The limits leave room."),
+            ],
+            &[],
+        ),
+        row(
+            &[
+                ("characteristic", "Position of bore 12"),
+                ("value", "0.0480"),
+                ("unit", "mm"),
+                ("upper", "0.0500"),
+                ("uncertainty", "0.0010"),
+                ("uncertainty_kind", "declared"),
+                ("uncertainty_calculated", "0.0046"),
+                ("decision", "NOT_DECIDABLE"),
+                ("reason", "The value is nearer to the limit than its uncertainty."),
+                ("next_step", "Measure the bore again with more points."),
+                ("size_from", "drawing A-117"),
+            ],
+            &[("provisional", V::Bool(true)), ("left_out", V::Num(3.))],
+        ),
+        row(
+            &[
+                ("characteristic", "Flatness of face A"),
+                ("value", "0.0810"),
+                ("unit", "mm"),
+                ("upper", "0.0500"),
+                ("uncertainty", "0.0030"),
+                ("decision", "NONCONFORMS"),
+            ],
+            &[],
+        ),
+    ];
+    assert!(!session.show_findings(&V::Null));
+    assert!(session.show_findings(&obj(&[("results", V::Arr(rows))])));
+    let seen = |session: &mut fid_desktop::Session, name: &str| {
+        let shown = still(session, &mut View3d::cpu(), [1280, 800]);
+        keep(name, &shown);
+        let ax = session.ax_tree(&shown.frame).unwrap();
+        // Only what is really painted.
+        let painted = |n: &&fid_shell::AxNode| shown.frame.bounds.contains_key(n.id.as_str());
+        ax.iter()
+            .filter(painted)
+            .filter(|n| n.id.panel_id() == "viz.findings")
+            .map(|n| n.name.clone())
+            .collect::<Vec<_>>()
+    };
+    let lines = seen(&mut session, "findings");
+    let at = |lines: &[String], text: &str| lines.iter().position(|l| l.contains(text));
+    let place = |text: &str| at(&lines, text).unwrap_or_else(|| panic!("{text} in {lines:?}"));
+    assert!(place("Flatness of face A") < place("Position of bore 12"), "outside comes first");
+    // The whole list, and not only the part of it that fits.
+    let all_lines = |session: &mut fid_desktop::Session| {
+        let shown = still(session, &mut View3d::cpu(), [1280, 800]);
+        let ax = session.ax_tree(&shown.frame).unwrap();
+        ax.iter().filter(|n| n.id.panel_id() == "viz.findings").map(|n| n.name.clone()).collect::<Vec<_>>()
+    };
+    let whole = all_lines(&mut session);
+    assert!(at(&whole, "Position of bore 12").is_some());
+    assert_eq!(at(&whole, "Bore 12, diameter"), None, "in tolerance is not in this list");
+    place("To look at (2)");
+    place("uncertainty U 0.0010 mm (declared; calculated 0.0046 mm)");
+    place("Why: The value is nearer to the limit than its uncertainty.");
+    place("No decision");
+    place("Provisional");
+    place("0.0480 mm; at most 0.0500;");
+    // The rest of it is reached with the keys.
+    session.activate("viz.findings/attention");
+    session.key(Key::End, Mods::default());
+    let lines = seen(&mut session, "findings-more");
+    for text in ["Next: Measure the bore again", "Points left out by hand: 3", "Size stated by: drawing A-117"] {
+        assert!(at(&lines, text).is_some(), "{text} in {lines:?}");
+    }
+    session.activate("viz.findings/all");
+    let lines = seen(&mut session, "findings-all");
+    assert!(lines.iter().any(|l| l == "All (3)"));
+    session.key(Key::End, Mods::default());
+    let lines = seen(&mut session, "findings-end");
+    assert!(at(&lines, "Bore 12, diameter").is_some(), "{lines:?}");
+    assert!(at(&lines, "12.0112 mm; nominal 12; limits 12.0000 to 12.0180; uncertainty U 0.0021 mm").is_some());
+    assert!(at(&all_lines(&mut session), "Why: The limits leave room.").is_some());
+
+    // An answer that is no list is not the same as no results, and nothing old stays.
+    assert!(!session.show_findings(&V::Null));
+    let lines = all_lines(&mut session);
+    assert!(at(&lines, "The results could not be read.").is_some() && at(&lines, "Flatness").is_none(), "{lines:?}");
+
+    // What cannot be read is said, and never taken for missing.
+    let odd = row(
+        &[
+            ("characteristic", "Bore 3"),
+            ("id", "c-1"),
+            ("value", "1.5"),
+            ("lower", "1.0"),
+            ("uncertainty", "0.0010"),
+            ("uncertainty_kind", "DECLARED"),
+            ("uncertainty_calculated", "0.0046"),
+            ("decision", "CONFORMS"),
+        ],
+        &[("upper", V::Num(2.)), ("left_out", V::Bool(true))],
+    );
+    let gauge = row(&[("characteristic", "Bore 3"), ("id", "c-2"), ("decision", "NONCONFORMS")], &[]);
+    let strange = row(&[("value", "1"), ("unit", "mm"), ("decision", "PROBABLY")], &[]);
+    assert!(session.show_findings(&obj(&[("results", V::Arr(vec![odd, gauge, strange]))])));
+    let lines = all_lines(&mut session);
+    for text in [
+        "Bore 3 (c-1)",
+        "1.5 (no unit given); limits 1.0 to (cannot be read); uncertainty U 0.0010 (where it comes from cannot be read; calculated 0.0046)",
+        "A part of this result cannot be read",
+        "their number cannot be read",
+        "Bore 3 (c-2)",
+        "Out of tolerance",
+        "A result without a name",
+        "This version does not know the decision PROBABLY.",
+    ] {
+        assert!(at(&lines, text).is_some(), "{text} in {lines:?}");
+    }
+    assert_eq!(at(&lines, "In tolerance"), None);
+    seen(&mut session, "findings-odd");
+
+    // A sentence without spaces goes on in the next lines, and nothing of it is cut.
+    let long = "x".repeat(600);
+    let one = |reason: &str| {
+        let texts = [("characteristic", "Bore 1"), ("decision", "NOT_DECIDABLE"), ("reason", reason)];
+        obj(&[("results", V::Arr(vec![row(&texts, &[])]))])
+    };
+    let mut fonts = fid_desktop::paint::Fonts::bundled().unwrap();
+    let mut height = |reason: &str| {
+        session.show_findings(&one(reason));
+        let frame = session.paint(&mut fonts, [1280, 2400], 1.).unwrap();
+        frame.bounds.get("viz.findings/r0_reason").unwrap().h
+    };
+    assert!(height(&long) >= 2. * height("short"));
+
+    // A name too long for its line goes on too, so the ID after it is seen.
+    let name = "Position of the bore in the left bracket ".repeat(6);
+    let named = |id: &str| row(&[("characteristic", &name), ("id", id), ("decision", "NOT_DECIDABLE")], &[]);
+    session.show_findings(&obj(&[("results", V::Arr(vec![named("c-1"), named("c-2")]))]));
+    let frame = session.paint(&mut fonts, [1280, 2400], 1.).unwrap();
+    let line = |id: &str| frame.bounds.get(&format!("viz.findings/{id}")).unwrap().h;
+    assert!(line("r0_name") > line("r0_status"), "the name takes more than one line");
+
+    // A decision that is not shown is not explained as if it were.
+    let old = row(
+        &[("characteristic", "Bore 5"), ("value", "1"), ("decision", "CONFORMS"), ("reason", "There is room.")],
+        &[("outdated", V::Bool(true))],
+    );
+    let answer = [("results", V::Arr(vec![old])), ("complete", V::Bool(false))];
+    session.show_findings(&obj(&answer));
+    let lines = all_lines(&mut session);
+    assert!(at(&lines, "The project said about that decision: There is room.").is_some(), "{lines:?}");
+    assert!(at(&lines, "Why:").is_none() && at(&lines, "These are not all results").is_some());
+    // Without a decision the reason says why there is none.
+    let open = row(&[("characteristic", "Bore 6"), ("reason", "Too few points.")], &[]);
+    session.show_findings(&obj(&[("results", V::Arr(vec![open]))]));
+    assert!(at(&all_lines(&mut session), "Why: Too few points.").is_some());
+    session.show_findings(&obj(&[("results", V::Arr(vec![])), ("results_total", V::U64(2))]));
+    let lines = all_lines(&mut session);
+    assert!(at(&lines, "These are not all results").is_some() && at(&lines, "The project has no results").is_none());
+
+    // More than one page of them is reached with a button, and none is out of reach.
+    let bad = |i: usize| row(&[("characteristic", &format!("Hole {i}")), ("decision", "NONCONFORMS")], &[]);
+    session.show_findings(&obj(&[("results", V::Arr((0..203).map(bad).collect()))]));
+    let lines = all_lines(&mut session);
+    assert!(at(&lines, "Hole 202").is_none() && at(&lines, "Show more results (3 left)").is_some());
+    session.activate("viz.findings/more");
+    let lines = all_lines(&mut session);
+    assert!(at(&lines, "Hole 202").is_some() && at(&lines, "Show more").is_none());
+
+    // The window paints once for a key. The end of the list is there at once, and a shorter list after
+    // it begins at its top.
+    let mut painted = |session: &mut fid_desktop::Session, line: &str| {
+        let frame = session.paint(&mut fonts, [1280, 800], 1.).unwrap();
+        frame.bounds.contains_key(&format!("viz.findings/{line}"))
+    };
+    session.key(Key::End, Mods::default());
+    assert!(painted(&mut session, "r202_numbers"));
+    session.show_findings(&obj(&[("results", V::Arr((0..203).map(bad).collect()))]));
+    assert!(painted(&mut session, "r0_name"));
+    session.activate("viz.findings/more");
+    session.key(Key::End, Mods::default());
+    painted(&mut session, "");
+
+    seen(&mut session, "findings-203");
+    // When the project changes, what was decided about it is shown no longer.
+    session.refresh();
+    assert!(at(&all_lines(&mut session), "Hole 0").is_some(), "nothing has changed");
+    let tree_before = session.tree().len();
+    commit(&mut session, "import.mesh_3mf@1", &[("source", s("root:part/wedge.3mf"))]);
+    assert!(session.tree().len() > tree_before);
+    assert!(painted(&mut session, "changed"), "the sentence is on the screen at once");
+    let lines = all_lines(&mut session);
+    assert!(at(&lines, "The project has changed since").is_some() && at(&lines, "Hole 0").is_none(), "{lines:?}");
+    // A calculation that is not released is said to be that, in the line of its number.
+    let row = [("characteristic", "Lid"), ("value", "1"), ("unit", "mm"), ("upper", "2"), ("uncertainty", "0.1")];
+    let cells = row;
+    let row = |mark: &str| {
+        let kind = [("uncertainty_kind", s("calculated")), ("decision", s("CONFORMS"))];
+        let marks = [("marks", V::Arr(vec![s(mark)]))];
+        let pairs = row.iter().map(|(k, v)| (*k, s(v))).chain(kind).chain(marks);
+        obj(&[("results", V::Arr(vec![obj(&pairs.collect::<Vec<_>>())]))])
+    };
+    assert!(session.show_findings(&row("kernel_unreleased")));
+    let lines = seen(&mut session, "findings-unreleased");
+    let u = lines.iter().find(|l| l.contains("0.1")).unwrap();
+    assert!(u.contains("uncertainty U 0.1 mm, calculated by a version that has not been released"), "{u}");
+    assert!(lines.iter().any(|l| l.starts_with("No decision is made with an uncertainty")), "{lines:?}");
+    assert!(lines.iter().all(|l| !l.contains("kernel") && !l.contains("In tolerance")), "{lines:?}");
+    assert!(session.show_findings(&row("something_new")));
+    let lines = seen(&mut session, "findings-unknown-mark");
+    // Its number is there with a note, and no decision, whatever the answer says.
+    let note = "This result has a note that this version does not know.";
+    let noted =
+        |lines: &[String]| lines.iter().any(|l| l.contains("uncertainty U 0.1 mm")) && at(lines, note).is_some();
+    assert!(noted(&lines) && at(&lines, "No decision").is_some(), "{lines:?}");
+    assert!(lines.iter().all(|l| !l.contains("In tolerance") && !l.contains("something")), "{lines:?}");
+    let old = [("outdated", V::Bool(true)), ("marks", V::Arr(vec![s("something_new")]))];
+    let old = obj(&cells.iter().map(|(k, v)| (*k, s(v))).chain(old).collect::<Vec<_>>());
+    assert!(session.show_findings(&obj(&[("results", V::Arr(vec![old]))])));
+    let lines = seen(&mut session, "findings-old-mark");
+    assert!(at(&lines, "0.1 mm").is_some() && at(&lines, note).is_some(), "{lines:?}");
+    assert!(lines.iter().all(|l| !l.contains("In tolerance")), "{lines:?}");
+    // Codes come as sentences.
+    for (code, words) in
+        [("not_decided_yet", "Nobody has decided"), ("only_proposed_by_agent", "A decision is only proposed")]
+    {
+        let more =
+            [("decision", s("NOT_EVALUATED")), ("reason", s(code)), ("marks", V::Arr(vec![s("decided_before")]))];
+        let row = obj(&cells.iter().map(|(k, v)| (*k, s(v))).chain(more).collect::<Vec<_>>());
+        assert!(session.show_findings(&obj(&[("results", V::Arr(vec![row]))])));
+        let lines = seen(&mut session, &format!("findings-{code}"));
+        assert!(at(&lines, words).is_some() && at(&lines, "There are earlier decisions").is_some(), "{lines:?}");
+        assert!(lines.iter().all(|l| !l.contains('_')), "{lines:?}");
+    }
 }
