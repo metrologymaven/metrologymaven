@@ -1040,6 +1040,10 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
 
 fn accept_loss_def() -> Result<CommandDef, DefError> {
     let last = string(SEQ, "The last entry that is there, as the refusal of the project names it.");
+    let mut params = object(&["last_entry"], obj([("last_entry", last)]));
+    if let CValue::Obj(o) = &mut params {
+        o.insert("examples".to_string(), CValue::Arr(vec![obj([("last_entry", text("41"))])]));
+    }
     let result = object(
         &["known_lost", "last_entry"],
         obj([
@@ -1059,7 +1063,7 @@ fn accept_loss_def() -> Result<CommandDef, DefError> {
                  copy of the project is the better way.",
             ),
         ),
-        ("params_schema", object(&["last_entry"], obj([("last_entry", last)]))),
+        ("params_schema", params),
         ("result_schema", result),
         ("side_effect", text("W2")),
         ("mcp_projection", text("exposed")),

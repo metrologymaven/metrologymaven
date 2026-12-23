@@ -343,7 +343,9 @@ fn what_cannot_be_read_can_be_made_again() {
     std::fs::write(shop.pc.base.join("in/map.json"), format!(r#"{{"field":"{field}","spec":{spec}}}"#)).unwrap();
     let map = ["view", "set-colormap", "--params", "root:scans/map.json"];
     shop.made(&map).expect("a colour map");
-    let all = entries(&folder);
+    // Each command is a session of its own, whose header stands before its entry.
+    let mut all = entries(&folder);
+    all.retain(|e| matches!(e.header().body, HeaderBody::Command(_)));
     let [.., compared, mapped] = all.as_slice() else { panic!() };
     shop.pc.done(PROJECT, &["journal", "undo", "--steps", "2"]);
     record(&folder, compared, other(compared, Other::Digest).unwrap());
