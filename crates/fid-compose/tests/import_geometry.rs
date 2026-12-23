@@ -749,6 +749,99 @@ fn a_body_without_one_of_its_faces_is_not_a_nominal() {
     fs::remove_dir_all(base).unwrap();
 }
 
+/// IO.CAD.STEP.CMD AC-12: for every reason the import knows, a file that has it, and what each command
+/// that needs the shape of a body says. No command may get round it, in no session.
+#[test]
+fn a_body_that_nothing_can_be_compared_with_is_refused_by_every_command() {
+    // The file, its face, the reason in the report, and the word and the reason of the refusal.
+    let cases = [
+        ("brep/skipped_surface.stp", 144, "body_incomplete", "cad_body_incomplete", "not readable"),
+        ("brep/cut/knife.stp", 133, "faces_turned", "cad_body_faces_turned", "wrong sign"),
+        ("brep/hand/knob.stp", 46, "faces_unsure", "cad_body_faces_turned", "other part of the ball"),
+        ("brep/hand/outline_aside.stp", 38, "face_inside_undecided", "cad_body_not_comparable", "which part"),
+        ("brep/occt/revolve.stp", 17, "face_not_comparable", "cad_body_not_comparable", "a crease inside"),
+        ("brep/occt/ellipse_moved_in.stp", 17, "face_not_comparable", "cad_body_not_comparable", "no closest point"),
+        ("brep/hand/offset_ridge.stp", 45, "face_not_comparable", "cad_body_not_comparable", "too far off"),
+    ];
+    let base = start("import-unfit");
+    let (points, triangles) = scan(4);
+    fs::write(base.join("in/scan.ply"), ply(&points, &triangles)).unwrap();
+    let mm = ("unit", s("mm"));
+    let actual = imported(&commit(&base, "import.mesh_ply@1", &[("source", s("root:src/scan.ply")), mm]));
+    let alignment = align(&base, &actual);
+    for (file, face, warned, code, why) in cases {
+        let made = commit(&base, "import.cad_step@1", &[("source", step_fixture(&base, file))]);
+        let warnings = list(&made, "warnings");
+        let of = |w: &&V| text_at(w, &["code"]).as_deref() == Some(warned);
+        let warning = text_at(warnings.iter().find(of).unwrap(), &["detail", "text"]).unwrap();
+        assert!(warning.contains(&format!("(#{face})")), "{file}: {warning}");
+        let V::Obj(body) = &list(&made, "created")[0] else { panic!("{made:?}") };
+        assert_eq!(body.get("comparable"), Some(&V::Bool(false)), "{file}");
+        let nominal = imported(&made);
+        let (nominal, actual, alignment) = (s(&nominal), s(&actual), s(&alignment));
+        let before = journal_headers(&base.join("p")).len();
+        let lengths = |v: [f64; 3]| V::Arr(v.map(V::Num).to_vec());
+        let surface = [
+            ("actual", actual.clone()),
+            ("nominal", nominal.clone()),
+            ("alignment", alignment.clone()),
+            ("method", s("shortest")),
+            ("max_distance", V::Num(0.05)),
+            ("max_angle", V::Num(3.0)),
+        ];
+        let section = [
+            ("definition", s("single:z=0.005")),
+            ("actual", actual.clone()),
+            ("nominal", nominal.clone()),
+            ("alignment", alignment.clone()),
+        ];
+        let alone = [section[0].clone(), section[2].clone()];
+        let edge = [
+            ("actual", actual.clone()),
+            ("nominal", nominal.clone()),
+            ("alignment", alignment.clone()),
+            ("face", s("#17")),
+            ("edges", s("#20")),
+            ("search", V::Num(1e-3)),
+            ("spacing", V::Num(1e-3)),
+        ];
+        let point = [
+            ("nominal", nominal.clone()),
+            ("position", lengths([0.0, 0.0, 0.0])),
+            ("direction", lengths([0.0, 0.0, 1.0])),
+            ("search_radius", V::Num(1e-3)),
+            ("lower", V::Num(-1e-5)),
+            ("upper", V::Num(1e-5)),
+        ];
+        let near = [("mesh", actual.clone()), ("reference", nominal.clone()), ("distance", V::Num(1e-3))];
+        let fit = [("measured", actual.clone()), ("reference", nominal.clone()), ("metric", s("point_to_plane"))];
+        let calls: [(&str, &[(&str, V)]); 8] = [
+            ("compare.surface_cad@1", &surface),
+            ("compare.surface_preview@1", &surface),
+            ("compare.section_create@1", &section),
+            ("compare.section_create@1", &alone),
+            ("compare.edge_trim@1", &edge),
+            ("compare.point_create@1", &point),
+            ("mesh.select_on_surface@1", &near),
+            ("align.run_bestfit@1", &fit),
+        ];
+        let refused = |command: &str, answer: Envelope| {
+            assert_eq!(answer.outcome, Outcome::Failed, "{file} {command}: {answer:?}");
+            let text = refusal(answer);
+            assert!([code, why, &format!("(#{face})")].iter().all(|w| text.contains(w)), "{file} {command}: {text}");
+        };
+        let mut one = session(&base);
+        for (command, params) in calls {
+            refused(command, send(&mut one, command, obj(params)));
+        }
+        drop(one);
+        // The project is opened again.
+        refused(calls[0].0, call(&base, calls[0].0, calls[0].1));
+        assert_eq!(journal_headers(&base.join("p")).len(), before, "{file}");
+    }
+    fs::remove_dir_all(base).unwrap();
+}
+
 /// No closest point can be found on one face of this body, whose surface has a crease inside. The import
 /// names the face and offers no comparison, and one that is tried is refused.
 #[test]

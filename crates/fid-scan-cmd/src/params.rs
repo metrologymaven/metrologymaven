@@ -19,7 +19,7 @@ const TEXTS: &[(&str, &str)] = &[
     ("boundary_edge", "The hole, by one of its edges, instead of its number."),
     ("by", "What makes the parts: a selection, the scans the points came from, or cells of a grid."),
     ("cell", "With grid, the edge length of a cell."),
-    ("chordal_tolerance", "How far the drawn section of the CAD may be from the exact one. Default: 0.001 mm."),
+    ("chordal_tolerance", "How far the drawn section may be from that of the CAD body. Default: 0.001 mm."),
     ("cloud", "The point cloud."),
     ("mesh.polygonize_scans cloud", "One cloud merged from registered scans, instead of the scans."),
     ("clouds", "The point clouds, in their order."),

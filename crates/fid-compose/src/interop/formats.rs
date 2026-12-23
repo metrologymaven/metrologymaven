@@ -204,7 +204,7 @@ pub(crate) fn geometry(
         return match assets(host)?.load(view, &found, ctx.cancel())? {
             Asset::Mesh(mesh) => Ok(Staged::Mesh((*mesh).clone())),
             Asset::Cloud(cloud) => points(&cloud),
-            Asset::Cad(_) => Err(bad("an exact CAD body has no mesh or points to export")),
+            Asset::Cad(_) => Err(bad("a CAD body has no mesh or points to export")),
         };
     }
     let cancel: &CancelToken = ctx.cancel();

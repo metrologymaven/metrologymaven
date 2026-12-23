@@ -1005,9 +1005,9 @@ fn build_once(
     notes.dedup();
     let approximations = work.approximations;
     let mut blind = sides.blind;
-    let far =
-        approximations.iter().filter(|(_, a)| a.max_dev_m > MAX_APPROX_M).map(|(&n, _)| (n, "approximated_too_far"));
-    blind.extend(far);
+    // Not finite is too far as well.
+    let near = |a: &Approx| a.max_dev_m <= MAX_APPROX_M;
+    blind.extend(approximations.iter().filter(|(_, a)| !near(a)).map(|(&n, _)| (n, "approximated_too_far")));
     blind.extend(crossed(&body, &validation, &notes));
     blind.sort_unstable();
     blind.dedup_by_key(|b| b.0);
