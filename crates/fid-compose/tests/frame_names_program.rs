@@ -49,11 +49,22 @@ fn a_name_is_given_once() {
     let pc = Computer::with_project("frame-names");
     pc.run(&of(&geo_frame("FR", "10mm")));
     let (_, why) = pc.no(&of(&align_frame("fr", "20mm", &[])));
-    assert!(why.contains("frame_name_exists") && why.contains("geo.create_frame"), "{why}");
+    assert!(why.contains("frame_name_exists"), "{why}");
     pc.run(&of(&align_frame("Seat", "20mm", &[])));
     let (_, why) = pc.no(&of(&geo_frame("seat", "10mm")));
     assert!(why.contains("duplicate frame name"), "{why}");
     assert_eq!((at(&pc, "FR"), at(&pc, "Seat")), (0.01, 0.02));
+    // To a person these are the same too.
+    pc.run(&of(&align_frame("Ünit", "1mm", &[])));
+    pc.no(&of(&geo_frame("ünit", "1mm")));
+    pc.no(&of(&align_frame("ünit", "1mm", &[])));
+    // An ID is no name, so it always means the frame that has it.
+    let id = text_at(&pc.run(&of(&geo_frame("Own", "3mm"))), &["id"]).unwrap();
+    for bad in [&id, "World", "e\u{301}"] {
+        let (_, why) = pc.no(&of(&align_frame(bad, "77mm", &[])));
+        assert!(why.contains("bad_frame_name"), "{bad}: {why}");
+    }
+    assert_eq!(at(&pc, &id), 0.003);
 }
 
 #[test]
@@ -158,6 +169,67 @@ fn an_old_project_with_the_name_twice_stays_what_it_was() {
     // Neither command gives it a third time.
     pc.no(&of(&geo_frame("FR", "1mm")));
     pc.no(&of(&align_frame("FR", "1mm", &[])));
+}
+
+/// What becomes of the alignment is seen: a frame that goes with it, one that stays, and one that is not to be used.
+#[test]
+fn a_frame_is_what_its_alignment_left_of_it() {
+    let pc = Computer::with_project("frame-left");
+    let points = ["geo", "create-point-set", "--name", "P", "--unit", "mm", "--coordinates", "0 0 0; 10 0 0"];
+    let element = text_at(&pc.run(&points), &["element"]).unwrap();
+    let on = moved(&pc, "100");
+    pc.run(&of(&align_frame("Hung", "1mm", &["--parent-alignment", &on])));
+    let gone = ["align", "delete-alignment", "--alignment", &on, "--mode"];
+    pc.run(&[&gone[..], &["cascade"]].concat());
+    let (_, why) = pc.no(&["geo", "resolve-transform", "--from", "Hung", "--to", "world"]);
+    assert!(why.contains("unknown_frame"), "{why}");
+    pc.run(&of(&geo_frame("Hung", "7mm")));
+    assert_eq!(at(&pc, "Hung"), 0.007);
+
+    let on = moved(&pc, "100");
+    pc.run(&of(&align_frame("Stays", "1mm", &["--parent-alignment", &on])));
+    let gone = ["align", "delete-alignment", "--alignment", &on, "--mode", "re_parent"];
+    pc.run(&gone);
+    let told = pc.read(&["geo", "resolve-transform", "--from", "Stays", "--to", "world", "--json"]);
+    assert!(!told.contains("moves_with"), "{told}");
+    assert_eq!(at(&pc, "Stays"), 0.101);
+    pc.run(&["geo", "apply-transform", "--element", &element, "--to", "Stays"]);
+
+    // A fixed frame of an alignment that does not hold any more.
+    let (above, on) = (moved(&pc, "5"), moved(&pc, "100"));
+    pc.run(&["align", "set-parent", "--alignment", &on, "--parent", &above]);
+    let snapshot = ["align", "create-frame", "--name", "Snap", "--mode", "from_alignment", "--source", &on];
+    let made = pc.read(&[&snapshot[..], &["--json"]].concat());
+    if made.contains("alignment_not_usable") {
+        for args in [
+            &["geo", "resolve-transform", "--from", "Snap", "--to", "world"][..],
+            &["geo", "apply-transform", "--element", &element, "--to", "Snap"],
+        ] {
+            let (_, why) = pc.no(args);
+            assert!(why.contains("alignment_not_usable"), "{args:?}: {why}");
+        }
+    } else {
+        panic!("this test needs an alignment that does not hold: {made}");
+    }
+}
+
+/// A turn by 180 degrees gives a place with a negative zero, which is no other place than zero.
+#[test]
+fn a_negative_zero_is_a_place_like_any_other() {
+    let pc = Computer::with_project("frame-zero");
+    pc.run(&of(&align_frame("Z", "-0mm", &[])));
+    let start = ["align", "set-matrix", "--form", "matrix4", "--order", "row_major", "--length-unit", "mm"];
+    let set = |matrix: &str| {
+        let more = ["--direction", "data_to_reference", "--matrix", matrix];
+        text_at(&pc.run(&[&start[..], &more].concat()), &["alignment"]).unwrap()
+    };
+    let turned = set("-1,0,0,0,0,-1,0,0,0,0,1,0,0,0,0,1");
+    let placed = set("1,0,0,-5,0,1,0,0,0,0,1,-5,0,0,0,1");
+    let from = ["--mode", "from_alignment", "--source", &placed, "--parent-alignment", &turned];
+    pc.run(&[&["align", "create-frame", "--name", "S"][..], &from].concat());
+    assert!((at(&pc, "S") + 0.005).abs() < 1e-15);
+    assert_eq!(at(&pc, "Z"), 0.0);
+    pc.run(&["project", "list-elements"]);
 }
 
 /// A recording that uses a frame by its name: one that it makes itself, and one that was there before, which the

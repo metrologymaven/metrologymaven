@@ -85,8 +85,9 @@ pub struct GeometryState {
     /// Frames of this geometry snapshot. The host supplies them at open
     /// together with the referenced elements and verified CAD sources.
     pub frames: fid_geo_frame::FrameTree,
-    /// The frames that `align.create_frame@1` made ([`crate::document::frames`]).
-    pub aligned: BTreeMap<Uuid, crate::document::frames::Aligned>,
+    /// How many metres one unit is in the frames of the alignments that an element was placed in
+    /// ([`crate::document::frames`]).
+    pub aligned: BTreeMap<Uuid, f64>,
     pub tree: BTreeMap<Uuid, TreeEntry>,
     /// The frame of every element that `geo.apply_transform@1` made.
     pub placed: BTreeMap<Uuid, fid_geo_types::FrameRef>,
@@ -213,14 +214,13 @@ impl GeometryState {
 pub trait GeometryHost: Send + Sync {
     fn snapshot(&self, view: &dyn StateView) -> Result<Arc<GeometryState>, BusError>;
 
-    /// Where a frame that hangs on an alignment is now, in the world. Refused when that alignment does not hold.
-    fn aligned_pose(
+    /// The frames that `align.create_frame@1` made, as they are at the head of `view`.
+    fn aligned(
         &self,
         _: &dyn StateView,
         _: &HandlerCtx,
-        frame: &Uuid,
-    ) -> Result<crate::document::frames::Now, HandlerError> {
-        Err(invariant(format!("this host does not know where the frame {frame} is")).into())
+    ) -> Result<Vec<crate::document::frames::Aligned>, HandlerError> {
+        Ok(Vec::new())
     }
 
     /// Whether this is a replay of recorded calls, where a name means what it meant then.

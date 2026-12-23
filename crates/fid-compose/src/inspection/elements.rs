@@ -21,6 +21,7 @@ use fid_fit::contract::FittedFeature;
 use fid_fit_cmd::FEATURE_VALUE_KIND;
 use fid_geo_cmd::{
     cad_topo::load_body,
+    document::frames,
     geometry::bus::GeometryHost,
     given::{points_of, POINT_SET_VALUE_KIND},
     TreeEntry,
@@ -140,16 +141,27 @@ impl Elements {
         self.tree.as_ref().ok_or_else(|| broken("no element tree"))?(view)
     }
 
-    /// Refuses the name of a frame that `geo.create_frame@1` made: a coordinate system has one name in the project.
-    pub(super) fn no_frame_of_the_geometry(&self, view: &dyn StateView, name: &str) -> Result<(), BusError> {
-        match self.geometry.snapshot(view)?.frames.find_by_name(name) {
-            Some(id) => Err(BusError::Precondition(
-                PreconditionReason::False,
-                Detail::new(&format!(
-                    "frame_name_exists: the frame {}, which geo.create_frame made, has this name",
-                    Uuid::from_bytes(id.to_bytes())
-                )),
-            )),
+    /// Refuses a name that another frame of the project has, of the alignments (`aligned`) or of the geometry, and one
+    /// that no frame can have.
+    pub(super) fn free_for_a_frame(
+        &self,
+        view: &dyn StateView,
+        name: &str,
+        mut aligned: impl Iterator<Item = (Uuid, String)>,
+    ) -> Result<(), BusError> {
+        let no = |why: &str| Err(BusError::Precondition(PreconditionReason::False, Detail::new(why)));
+        if !frames::is_a_name(name) {
+            return no(
+                "bad_frame_name: a frame name is not empty, not `world`, not an ID, has no control characters and \
+                       is in Unicode form NFC",
+            );
+        }
+        let geometry = self.geometry.snapshot(view)?;
+        let own = geometry.frames.frames().find(|f| frames::same(name, &f.name));
+        let there = own.map(|f| Uuid::from_bytes(f.id.to_bytes()));
+        let there = there.or_else(|| aligned.find(|(_, other)| frames::same(name, other)).map(|(id, _)| id));
+        match there {
+            Some(id) => no(&format!("frame_name_exists: the frame {id} has this name")),
             None => Ok(()),
         }
     }

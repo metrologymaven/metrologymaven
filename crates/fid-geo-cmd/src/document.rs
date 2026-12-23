@@ -29,7 +29,6 @@
 //! **A transformed mesh** is not stored again. Its value names the mesh it came from and the exact
 //! transform ([`mesh_recipe`]), and the digest it must have when it is built from them.
 
-use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -41,7 +40,7 @@ use fid_bus::handler::{
 };
 use fid_canon::{to_canonical_bytes, CValue};
 use fid_dep::{EdgeIndex, EdgesSet, ElementState, ElementStates, RecomputeMode};
-use fid_geo_frame::{transform_element, FrameId, FrameTree, Transform};
+use fid_geo_frame::{transform_element, FrameId, Transform};
 use fid_geo_index::{IndexCache, MemoryBudget};
 use fid_geo_sel::{Domain, IndexSet, Selection, SelectionBody};
 use fid_geo_types::{digest as element_digest, ElementDigest, FrameRef, GeometryElement, PointSet};
@@ -74,6 +73,8 @@ pub mod query;
 
 /// The event of the commands that make a selection.
 pub const SELECTION_CREATED: &str = "SelectionCreated";
+/// The member of a [`APPLY_TRANSFORM`] event with the metres that one unit is, for a frame of the alignments.
+const METRES: &str = "metres_per_unit";
 /// Every event of this module.
 pub const EVENTS: [&str; 6] =
     [SELECTION_CREATED, CREATE_FRAME, SET_TRANSFORM, DELETE_FRAME, APPLY_TRANSFORM, ELEMENTS_DELETED];
@@ -243,7 +244,7 @@ struct Scene<'a> {
 }
 
 struct Overlay<'a> {
-    frames: Cow<'a, FrameTree>,
+    state: &'a GeometryState,
     base: &'a BTreeMap<Uuid, TreeEntry>,
     more: BTreeMap<Uuid, TreeEntry>,
 }
@@ -255,7 +256,7 @@ impl ElementTree for Overlay<'_> {
 
     /// Through every frame up to the world.
     fn metres_per_unit(&self, frame: FrameRef) -> Result<f64, GeoCmdError> {
-        frame_cmds::metres_per_unit(&self.frames, FrameId::from_bytes(frame.to_bytes()))
+        frames::metres(self.state, &Uuid::from_bytes(frame.to_bytes()))
     }
 
     fn insert(&mut self, id: Uuid, entry: TreeEntry) -> Result<(), GeoCmdError> {
@@ -273,7 +274,7 @@ impl ElementTree for Overlay<'_> {
 
 impl<'a> Scene<'a> {
     fn new(view: &'a dyn StateView, state: &'a GeometryState, decode: Decode) -> Scene<'a> {
-        let tree = Overlay { frames: frames::all(state), base: &state.tree, more: BTreeMap::new() };
+        let tree = Overlay { state, base: &state.tree, more: BTreeMap::new() };
         Scene { view, state, decode, stages: None, loaded: BTreeMap::new(), tree, fresh: BTreeMap::new() }
     }
 
@@ -361,7 +362,7 @@ pub fn derive(state: &mut GeometryState, id: Uuid, mut inputs: Vec<Uuid>) -> Res
 
 /// How many metres of the part one unit of the coordinates in the frame `id` is.
 pub fn metres_per_unit(state: &GeometryState, id: &Uuid) -> Result<f64, BusError> {
-    frame_cmds::metres_per_unit(&frames::all(state), FrameId::from_bytes(*id.as_bytes())).map_err(|e| refusal(&e))
+    frames::metres(state, id).map_err(|e| refusal(&e))
 }
 
 // ------------------------------------------------------------------ selections
@@ -694,13 +695,13 @@ fn frame(
     params: &CValue,
     source: &SharedSource,
     replays: bool,
-    pose: &frames::Pose<'_>,
+    aligned: &frames::Ask<'_>,
 ) -> Reply {
     let state = scene.state;
-    let found = frames::found(state, command, params, replays, pose)?;
-    let (o, mut frames) = (&found.params, found.frames.clone().into_owned());
+    let found = frames::found(state, command, params, replays, aligned)?;
+    let (o, mut frames) = (&found.params, found.frames.clone());
     if command == APPLY_TRANSFORM {
-        return place(scene, o, frames);
+        return place(scene, &found);
     }
     let reads = matches!(command, RESOLVE_TRANSFORM | CONVERT_UNITS);
     let (mut edges, mut states) = match command {
@@ -749,7 +750,8 @@ fn frame(
 }
 
 /// `geo.apply_transform@1`: the new element, with its value.
-fn place(scene: &mut Scene<'_>, o: &Fields, mut frames: FrameTree) -> Reply {
+fn place(scene: &mut Scene<'_>, found: &frames::Found) -> Reply {
+    let (o, mut frames) = (&found.params, found.frames.clone());
     let source = given_id(o, "element").ok_or_else(|| refusal(&GeoCmdError::BadParams("bad element")))?;
     scene.load(&source)?;
     let (mut edges, mut states) = (EdgeIndex::new(), ElementStates::new());
@@ -801,7 +803,7 @@ fn place(scene: &mut Scene<'_>, o: &Fields, mut frames: FrameTree) -> Reply {
     let origin = scene.view.entity(&EntityId::new(&source.to_string())?).ok_or_else(|| broken("no source"))?;
     let origin = fields(origin.body)?;
     let own = valued::digest_of(&value).map_err(|e| to_bus_error(&e))?;
-    let more = vec![
+    let mut more = vec![
         ("digest", text(own.as_str())),
         ("id", text(&id.to_string())),
         ("name", get(origin, "name")?.clone()),
@@ -811,6 +813,10 @@ fn place(scene: &mut Scene<'_>, o: &Fields, mut frames: FrameTree) -> Reply {
         ("type", text(element_type)),
         ("value", value),
     ];
+    // The geometry does not know the frames of the alignments, so the event says how large the element is.
+    if let Some(metres) = found.metres_of(scene.state, &to) {
+        more.push((METRES, CValue::F64Bits(metres)));
+    }
     Ok((vec![frame_event(APPLY_TRANSFORM, &entry, more)?], result))
 }
 
@@ -874,13 +880,14 @@ pub(crate) fn fold(state: &mut GeometryState, event: &Event) -> Result<(), BusEr
         }
         SET_TRANSFORM => exact(o, &["args", "outdated", "result_digest"])?,
         APPLY_TRANSFORM => {
-            exact(o, &["args", "digest", "id", "name", "new", "parent", "result_digest", "stage", "type", "value"])?;
+            let own = ["args", "digest", "id", "name", "new", "parent", "result_digest", "stage", "type", "value"];
+            let mut plain = o.clone();
+            let metres = plain.remove(METRES);
+            exact(&plain, &own)?;
             let args = fields(get(o, "args")?)?;
             let (id, to) = (uuid(o, "id")?, uuid(args, "to")?);
             let inputs: BTreeSet<Uuid> = [uuid(args, "element")?, uuid(args, "from")?, to].into_iter().collect();
-            if !frames::holds(state, &to) {
-                return Err(broken(format!("an element in the unknown frame {to}")));
-            }
+            frames::placed_in(state, to, metres.as_ref())?;
             check_placed(o, id, to)?;
             derive(state, id, inputs.into_iter().collect())?;
             state.placed.insert(id, FrameRef::from_bytes(*to.as_bytes()));
@@ -1039,16 +1046,16 @@ impl Handler for Command {
         } else if frame_cmds::command_ids().contains(&command) {
             // What is no refusal comes back as what it is.
             let other = RefCell::new(None);
-            let pose = |id: &Uuid| {
-                self.host.aligned_pose(view, ctx, id).map_err(|e| match e {
+            let aligned = || {
+                self.host.aligned(view, ctx).map_err(|e| match e {
                     HandlerError::Refused(why) => why,
                     e => {
                         *other.borrow_mut() = Some(e);
-                        broken("the frame was not found out")
+                        broken("the frames were not found out")
                     }
                 })
             };
-            let done = frame(&mut scene, command, params.value(), &self.ids, self.host.replays(), &pose);
+            let done = frame(&mut scene, command, params.value(), &self.ids, self.host.replays(), &aligned);
             if let Some(e) = other.take() {
                 return Err(e);
             }

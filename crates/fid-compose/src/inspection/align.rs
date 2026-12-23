@@ -22,11 +22,14 @@ use fid_bus::{
     handler::{EntityId, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams},
 };
 use fid_canon::{parse, to_canonical_bytes, Digest};
-use fid_geo_cmd::document::frames::{Aligned, Now, Parent};
+use fid_geo_cmd::document::frames::Aligned;
 use fid_geo_cmd::geometry::bus::{GeometryHost, GeometryState};
 use fid_geo_frame::{Rigid, Transform};
 use fid_project::{uuid_v7, ObservationSource, SystemSource, Uuid};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 /// The entity kind an alignment has in the project view, as `x-ref` names it.
 pub(crate) const KIND: &str = "alignment";
@@ -195,7 +198,7 @@ impl Command {
             }
             self.elements.clouds(view, ctx, &params, &mut ws)?;
             if let Some(name) = text(&params, "name").filter(|_| command == CREATE_FRAME) {
-                self.elements.no_frame_of_the_geometry(view, name)?;
+                self.elements.free_for_a_frame(view, name, ws.frames().map(|(id, f)| (*id, f.frame.name.clone())))?;
             }
             let creates = matches!(command, CREATE_FRAME | "align.create_group@1");
             let id = if creates { Some(draw()?) } else { None };
@@ -260,43 +263,7 @@ const NOT_AN_INPUT: &str = "actual_not_an_input";
 /// The alignment was made from numbers only, so nothing says which part it belongs to.
 const NO_INPUTS: &str = "alignment_without_inputs";
 
-/// `v` without the sign of a zero, which a typed rotation can have and which moves nothing.
-fn plus_zero(v: &V) -> V {
-    match v {
-        V::F64Bits(x) | V::Num(x) => V::F64Bits(x + 0.0),
-        V::Str(s) if s == "0x8000000000000000" => V::F64Bits(0.0),
-        V::Arr(all) => V::Arr(all.iter().map(plus_zero).collect()),
-        V::Obj(o) => V::Obj(o.iter().map(|(k, v)| (k.clone(), plus_zero(v))).collect()),
-        _ => v.clone(),
-    }
-}
-
-/// The frame that an alignment event made, if it made one, as the geometry of the project knows it.
-pub(crate) fn frame_made(body: &V) -> Result<Option<(Uuid, Aligned)>, BusError> {
-    if text(body, "inspection") != Some(KIND) {
-        return Ok(None);
-    }
-    let data = super::field(body, "data")?;
-    if text(data, "command") != Some(CREATE_FRAME) {
-        return Ok(None);
-    }
-    let params = super::field(data, "params")?;
-    let id = |v: &V, key: &str| -> Result<Option<Uuid>, BusError> {
-        text(v, key).map(|s| Uuid::parse(s).map_err(invalid)).transpose()
-    };
-    let parent = match (id(params, "parent_alignment")?, id(params, "parent_frame")?) {
-        (Some(on), _) => Parent::Alignment(on),
-        (None, Some(up)) => Parent::Frame(up),
-        (None, None) => Parent::World,
-    };
-    let made = id(data, "entity")?.ok_or_else(|| invalid("a frame without an ID"))?;
-    let name = text(params, "name").ok_or_else(|| invalid("a frame without a name"))?.to_string();
-    let to_parent = super::field(data, "result").and_then(|r| super::field(r, "transform"))?;
-    let to_parent = fid_align::transform_from(&plus_zero(to_parent)).map_err(invalid)?;
-    Ok(Some((made, Aligned { name, parent, to_parent })))
-}
-
-/// The geometry of the project, with the places of the frames that hang on alignments.
+/// The geometry of the project, with the frames of the alignments beside it.
 struct Frames {
     geometry: Arc<dyn GeometryHost>,
     poses: Poses,
@@ -307,12 +274,15 @@ impl GeometryHost for Frames {
         self.geometry.snapshot(view)
     }
 
-    fn aligned_pose(&self, view: &dyn StateView, ctx: &HandlerCtx, frame: &Uuid) -> Result<Now, HandlerError> {
-        let placed = self.poses.placed(view, ctx, Some(*frame), None)?;
-        let placed = placed.ok_or_else(|| invalid("the alignments do not have the frame"))?;
-        // What the alignment was made from does not matter here: nothing is placed.
-        let warnings = placed.warnings.iter().filter(|w| ![NO_INPUTS, NOT_AN_INPUT].contains(*w));
-        Ok(Now { at: Transform::Rigid(placed.pose), warnings: warnings.map(|w| (*w).to_string()).collect() })
+    fn aligned(&self, view: &dyn StateView, ctx: &HandlerCtx) -> Result<Vec<Aligned>, HandlerError> {
+        let of_a_frame = |e: &Event| {
+            super::field(e.body(), "data").is_ok_and(|data| text(data, "command") == Some(CREATE_FRAME))
+                && text(e.body(), "inspection") == Some(KIND)
+        };
+        if !view.project_events().iter().any(|(_, e)| of_a_frame(e)) {
+            return Ok(Vec::new());
+        }
+        self.poses.frames(view, ctx)
     }
 
     fn replays(&self) -> bool {
@@ -371,6 +341,58 @@ fn method_words(command: &str) -> &'static str {
     }
 }
 
+fn unusable(why: &str) -> BusError {
+    BusError::Precondition(PreconditionReason::False, Detail::new(why))
+}
+
+/// The alignment that a frame hangs on, itself or through the frames above it.
+fn hangs_on(ws: &Workspace, id: &Uuid) -> Option<Uuid> {
+    let mut seen = BTreeSet::new();
+    let mut at = *id;
+    while seen.insert(at) {
+        let up = Uuid::from_bytes(ws.frame(at)?.frame.parent?.to_bytes());
+        if ws.model.get(&up).is_some() {
+            return Some(up);
+        }
+        at = up;
+    }
+    None
+}
+
+type Stands = (Transform, Option<fid_align::AlignmentStamp>, Vec<&'static str>);
+
+/// Where the alignment or the frame `id` stands in the root frame, with what is doubtful about it; `None` when there
+/// is no such thing. One that does not hold is refused.
+fn stands(ws: &Workspace, id: Uuid) -> Result<Option<Stands>, BusError> {
+    let usable = |status: AlignmentStatus, of: Option<Uuid>| {
+        let again = match (status, of.and_then(|id| ws.typed_command(id))) {
+            (AlignmentStatus::Ok, _) => return Ok(()),
+            (AlignmentStatus::Ambiguous, _) => "; choose one of its candidates".to_string(),
+            (_, Some(command)) => format!("; run `{command}` again"),
+            _ => String::new(),
+        };
+        let what = if of.is_some() { "it" } else { "an alignment behind it" };
+        Err(unusable(&format!("alignment_not_usable: {id}: {what} is {}{again}", status.as_str())))
+    };
+    if let Some(alignment) = ws.model.get(&id) {
+        usable(alignment.status(), Some(id))?;
+        let stamp = ws.stamp(id).map_err(|e| refusal(&e))?;
+        let pose = fid_align::compose_to_root(&ws.model, id).map_err(|e| unusable(e.code()))?;
+        return Ok(Some((pose, Some(stamp), stamp.warnings())));
+    }
+    let Some(named) = ws.frame(id) else { return Ok(None) };
+    let doubt = ws.frame_doubt(id);
+    usable(doubt.status.unwrap_or(AlignmentStatus::Ok), None)?;
+    let tree = ws.tree().map_err(|e| refusal(&e))?;
+    let pose = tree.resolve(named.frame.id, tree.world()).map_err(|_| unusable("the frame does not resolve"))?;
+    let doubts = [
+        (doubt.coarse, runs::COARSE_WARNING),
+        (doubt.poor_fit, runs::POOR_FIT),
+        (doubt.old_origin, fid_align::OLD_321_ORIGIN),
+    ];
+    Ok(Some((pose, None, doubts.into_iter().filter(|(is, _)| *is).map(|(_, code)| code).collect())))
+}
+
 impl Poses {
     pub(crate) fn of(parts: &ProjectParts) -> Self {
         Self(Command { id: String::new(), inputs: Arc::clone(&parts.free.inspection), elements: Elements::of(parts) })
@@ -390,40 +412,7 @@ impl Poses {
         let mut ws = self.0.fold(view, ctx)?;
         let Some(id) = id.or(ws.active()) else { return Ok(None) };
         self.0.outdated(view, &mut ws)?;
-        let no = |why: &str| BusError::Precondition(PreconditionReason::False, Detail::new(why));
-        let usable = |status: AlignmentStatus, of: Option<Uuid>| {
-            let again = match (status, of.and_then(|id| ws.typed_command(id))) {
-                (AlignmentStatus::Ok, _) => return Ok(()),
-                (AlignmentStatus::Ambiguous, _) => "; choose one of its candidates".to_string(),
-                (_, Some(command)) => format!("; run `{command}` again"),
-                _ => String::new(),
-            };
-            let what = if of.is_some() { "it" } else { "an alignment behind it" };
-            Err(no(&format!("alignment_not_usable: {id}: {what} is {}{again}", status.as_str())))
-        };
-        let (placed, stamp, mut warnings) = if let Some(alignment) = ws.model.get(&id) {
-            usable(alignment.status(), Some(id))?;
-            let stamp = ws.stamp(id).map_err(|e| refusal(&e))?;
-            let pose = fid_align::compose_to_root(&ws.model, id).map_err(|e| no(e.code()))?;
-            (pose, Some(stamp), stamp.warnings())
-        } else if let Some(named) = ws.frame(id) {
-            let doubt = ws.frame_doubt(id);
-            usable(doubt.status.unwrap_or(AlignmentStatus::Ok), None)?;
-            let tree = ws.tree().map_err(|e| refusal(&e))?;
-            let pose = tree.resolve(named.frame.id, tree.world()).map_err(|_| no("the frame does not resolve"))?;
-            let rough = doubt.coarse.then_some(runs::COARSE_WARNING);
-            (
-                pose,
-                None,
-                rough
-                    .into_iter()
-                    .chain(doubt.poor_fit.then_some(runs::POOR_FIT))
-                    .chain(doubt.old_origin.then_some(fid_align::OLD_321_ORIGIN))
-                    .collect(),
-            )
-        } else {
-            return Ok(None);
-        };
+        let Some((placed, stamp, mut warnings)) = stands(&ws, id)? else { return Ok(None) };
         let data = ws.data_behind(id);
         let from = |r: &fid_align::ElementRef| Some(r.id) == actual || self.0.elements.fitted_to(view, r) == actual;
         if data.is_empty() {
@@ -433,8 +422,27 @@ impl Poses {
         }
         match placed {
             Transform::Rigid(pose) => Ok(Some(Placed { id, pose, stamp, warnings })),
-            Transform::Similarity(_) => Err(no("alignment_not_rigid: a scaled alignment changes the distances").into()),
+            Transform::Similarity(_) => {
+                Err(unusable("alignment_not_rigid: a scaled alignment changes the distances").into())
+            }
         }
+    }
+
+    /// Every frame of the alignments, as it is now.
+    fn frames(&self, view: &dyn StateView, ctx: &HandlerCtx) -> Result<Vec<Aligned>, HandlerError> {
+        let mut ws = self.0.fold(view, ctx)?;
+        self.0.outdated(view, &mut ws)?;
+        let one = |(id, named): (&Uuid, &fid_align::workspace::NamedFrame)| Aligned {
+            id: *id,
+            name: named.frame.name.clone(),
+            on: hangs_on(&ws, id),
+            place: match stands(&ws, *id) {
+                Ok(Some((at, _, warnings))) => Ok((at, warnings)),
+                Ok(None) => Err(unusable("the frame is not among the alignments")),
+                Err(why) => Err(why),
+            },
+        };
+        Ok(ws.frames().map(one).collect())
     }
 
     /// What has become of the alignment behind `result` since it was evaluated: `current` or `outdated`.
