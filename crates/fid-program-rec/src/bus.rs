@@ -455,9 +455,9 @@ impl Call<'_> {
         Ok((draft, digest))
     }
 
-    /// Whether the caller is a person.
+    /// Whether the caller is a person who has the rights of one. The window of the app only claims a person.
     pub(crate) fn is_person(&self) -> bool {
-        adopt::is_person(self.principal.kind())
+        adopt::is_person(self.principal.rights())
     }
 
     /// The registry as this caller sees it.

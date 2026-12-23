@@ -181,8 +181,8 @@ fn every_command_answers_a_script_and_an_agent_as_it_answers_a_person() {
         }
         let params = smallest(&d.params_schema);
         let [person, script, agent, window] = sessions.each_mut().map(|t| answer(t, &id, &params));
-        // It opens nothing that is closed to a script, but for what a handler of an area still asks a person for.
-        if window != script && !KEPT_BY_HANDLER.iter().any(|(k, _)| *k == id) {
+        // It opens nothing that is closed to a script.
+        if window != script {
             found.insert((id.clone(), Who::Window), (script.clone(), window));
         }
         if script != person {

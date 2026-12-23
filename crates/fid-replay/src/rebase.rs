@@ -545,12 +545,17 @@ fn made<'a>(
     match &new.replay {
         None => Err(Unfit::Other("replay record")),
         Some(read)
-            if !read.gaps.is_empty() || read.observations != record.observations || read.context != record.context =>
+            if !read.gaps.is_empty() || read.observations != record.observations || others(read) != others(record) =>
         {
             Err(Unfit::Inputs)
         }
         Some(read) => Ok((new, read)),
     }
+}
+
+/// The context of a record without the channel of the call: a command that runs again comes on another one.
+fn others(record: &ReplayRecord) -> Vec<(&String, &String)> {
+    record.context.iter().filter(|(name, _)| name.as_str() != "channel").collect()
 }
 
 /// Runs the commands of `source` since its nearest common ancestor with `target` on a copy of the project

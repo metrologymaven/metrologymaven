@@ -1757,7 +1757,8 @@ fn payload_fits(entry: &Entry) -> Result<bool, BusError> {
 }
 
 /// The key in the context of a replay record that names the channel of the call, such as `gui` or `cli`. It is what a
-/// record says beyond "a person" and "a script" (D-072), and no replay compares it.
+/// record says beyond "a person" and "a script" (D-072). A replay gives a person of the window the rights of the
+/// window, and otherwise takes no notice of it.
 pub const CHANNEL_CONTEXT: &str = "channel";
 
 /// Leaves only the context in the replay record of `draft`, and says so.

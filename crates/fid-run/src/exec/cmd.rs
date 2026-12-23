@@ -609,7 +609,7 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
                 }
             }
             RunState::Waiting { key } => {
-                let person = target.principal().kind() == PrincipalKind::Human;
+                let person = target.principal().rights() == PrincipalKind::Human;
                 let elements = &mut port.elements;
                 let mut step = OperatorStep { run: &mut run, key: &key, bus, target, elements, cancel: &cancel };
                 let refused = if !person {

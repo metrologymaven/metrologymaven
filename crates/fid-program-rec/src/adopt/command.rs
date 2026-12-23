@@ -321,7 +321,7 @@ fn require_person(principal: &Principal, def: &CommandDef) -> Result<(), AdoptEr
     }
     fid_bus::policy::class::authorise_class(principal, def)
         .map_err(|e| AdoptError::PolicyRefused { reason: e.reason() })?;
-    if is_person(principal.kind()) {
+    if is_person(principal.rights()) {
         Ok(())
     } else {
         Err(AdoptError::PolicyRefused { reason: "human_only" })

@@ -1117,7 +1117,8 @@ impl Findings {
             ("events_compared", CValue::Bool(false)),
         ];
         if let Some(why) = &moved.reason {
-            item.push(("reason", text(why)));
+            let other = moved.outcome == ReplayOutcome::Divergent && self.of_others.contains(&moved.seq);
+            item.push(("reason", text(&format!("{why}{}", if other { OTHER_PROGRAM } else { "" }))));
         }
         self.items.insert(moved.seq, (moved.outcome, object(item)));
     }
