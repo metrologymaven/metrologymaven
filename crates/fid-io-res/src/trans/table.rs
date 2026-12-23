@@ -687,6 +687,7 @@ impl Table {
             record_digest: self.record_digest,
             source_row: get("source_row").and_then(|n| n.parse().ok()).ok_or_else(none)?,
             source_line: small("source_line"),
+            left_out: Default::default(),
             characteristic: own("characteristic").ok_or_else(none)?,
             part: own("part"),
             source_occurrence: small("source_occurrence"),

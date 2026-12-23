@@ -1548,6 +1548,17 @@ fn a_reading_does_not_overrule_the_unit_of_the_file() {
     of(&none, &table("Report;1\n")).unwrap();
 }
 
+#[test]
+fn an_empty_line_below_a_map_says_what_it_is() {
+    let map = load_user_map_bytes(
+        br#"{"schema":"colmap@1","id":"t.t","version":"1.0.0","layout":"long","dialect":{"delimiter":"semicolon","decimal_mark":".","header":true,"quote":"rfc4180","encoding":"utf-8"},"columns":[{"field":"characteristic_name","index":0,"required":true},{"field":"actual","index":1,"required":true}]}"#,
+    )
+    .unwrap();
+    let e = csv::import(b"Name;Actual\nA;1\n\nB;2\n", Some(&map), None, false, &shop()).unwrap_err();
+    assert_eq!((e.at.as_str(), e.column.as_str()), ("3", "empty_line"));
+    assert!(fid_io_res::exchange::next_step(&e).unwrap().contains("empty line"));
+}
+
 /// A map says which column is what. The units in the headings say what they say.
 #[test]
 fn a_map_does_not_overrule_the_unit_of_a_heading() {

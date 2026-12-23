@@ -123,6 +123,7 @@ fn row_of(item: &CValue, n: usize) -> Result<SourceRow, TransError> {
         unit_given: false,
         angle: false,
         source_line: None,
+        left_out: Default::default(),
         has_points: flag(o, "has_points", at)?,
         has_features: flag(o, "has_features", at)?,
     })

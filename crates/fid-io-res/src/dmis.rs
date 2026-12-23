@@ -263,6 +263,7 @@ pub fn import(bytes: &[u8], said: Said, input: &Input<'_>) -> Result<Batch> {
     }
     let mut dropped = Vec::new();
     let mut skipped = Vec::new();
+    let mut left_out = Vec::new();
     let mut normalized = 0_usize;
     let mut read: Vec<(&TolRow, Cow<'_, str>)> = Vec::new();
     for row in &output.tolerances {
@@ -281,6 +282,8 @@ pub fn import(bytes: &[u8], said: Said, input: &Input<'_>) -> Result<Batch> {
             [] => "it has no number",
             _ => "it has more than one number",
         };
+        let label = Some(row.label.as_str()).filter(|l| !l.trim().is_empty());
+        left_out.push((read.len(), label.and_then(|l| input.link(Some(l), Some(l)).ok())));
         // A report names what the file has and this import does not.
         skipped.push(SkippedRow {
             at: row.line.to_string(),
@@ -420,6 +423,7 @@ pub fn import(bytes: &[u8], said: Said, input: &Input<'_>) -> Result<Batch> {
     }
     header(&output, &mut warnings);
     unread(&output.unread, &mut warnings);
+    crate::trans::model::place_left_out(&mut rows, &left_out);
     let mut batch = input.batch(bytes, "results_dmis", None, &rows, (vec![], skipped), &UnitPlace::Read)?;
     batch.dropped = dropped;
     batch.normalized = normalized;

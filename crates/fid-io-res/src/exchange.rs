@@ -42,6 +42,7 @@ pub fn next_step(e: &Error) -> Option<&'static str> {
         "malformed" if e.column == "record" => {
             "a quotation mark stands inside a cell. Write it twice and the whole cell in quotation marks"
         }
+        "malformed" if e.column == "empty_line" => "take the empty line out of the table",
         "malformed" if e.column == "source_software" => {
             "the table names two programs. Make one table for each, or say with --map which column to read"
         }

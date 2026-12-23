@@ -241,6 +241,8 @@ pub struct Candidate {
     pub unread_time: bool,
     pub part_sequence: Option<i64>,
     pub order_key: Option<OrderValue>,
+    /// How many readings the import left out right before this one, and right behind it.
+    pub rows_left_out: (u32, u32),
 }
 
 impl Candidate {
@@ -279,6 +281,7 @@ impl Candidate {
             unread_time: entry.unread_time,
             part_sequence: entry.part_sequence,
             order_key: Some(entry.key),
+            rows_left_out: (0, 0),
         }
     }
 
@@ -347,9 +350,11 @@ pub struct Column {
     /// How many readings a user excluded that have no time, in the order of time. Nobody knows their place, so
     /// a moving range or a subgroup can span it.
     pub without_place: u32,
-    /// The place of each reading that a user excluded or that states no usable value: the index of the entry that follows it. A
-    /// subgroup keeps its members and no moving range spans the gap (D-097).
+    /// The place of each reading that a user excluded, that states no usable value or that the import left out: the
+    /// index of the entry that follows it. A subgroup keeps its members and no moving range spans the gap (D-097).
     pub gaps: Vec<u32>,
+    /// How many readings beside the selected ones the import of their file left out.
+    pub rows_left_out: u32,
     pub excluded: Vec<(String, ExclusionReason)>,
 }
 impl Column {
@@ -367,6 +372,7 @@ impl Column {
             by_time: false,
             without_place: 0,
             gaps: Vec::new(),
+            rows_left_out: 0,
             excluded: Vec::new(),
         }
     }
@@ -434,13 +440,19 @@ impl Column {
             .iter()
             .map(|(record, reason)| obj([("record", text(record)), ("reason", text(reason.as_str()))]))
             .collect();
-        obj([
+        let mut value = obj([
             ("char", text(&self.characteristic)),
             ("kind", text(&self.kind)),
             ("unit", text(&self.unit)),
             ("entries", CValue::Arr(entries)),
             ("excluded", CValue::Arr(excluded)),
-        ])
+        ]);
+        // They change subgroups and moving ranges, so they belong to the digest where there are some.
+        if let (CValue::Obj(fields), true) = (&mut value, self.rows_left_out > 0) {
+            fields.insert("rows_left_out".into(), CValue::Num(f64::from(self.rows_left_out)));
+            fields.insert("gaps".into(), CValue::Arr(self.gaps.iter().map(|g| CValue::Num(f64::from(*g))).collect()));
+        }
+        value
     }
 }
 
@@ -462,6 +474,9 @@ pub struct Materialised {
     /// What the user said about several values of one characteristic in one file.
     pub rows_are: Option<RowsAre>,
 }
+
+/// Most places of missing readings in a column.
+const MAX_GAPS: usize = 10_000_000;
 
 /// What a source guarantees about the order of its values.
 pub const ROW_ORDER: &str = "in the order of the rows; the file states no times";
@@ -588,6 +603,9 @@ impl Materialised {
                         row.insert("excluded".into(), self.excluded_of(column));
                         row.insert("contradicted".into(), column.contradicted());
                         row.insert("units_given".into(), CValue::Num(column.units_given() as f64));
+                        row.insert("rows_left_out".into(), CValue::Num(f64::from(column.rows_left_out)));
+                        // Their places are in the digest, and mean nothing to a reader.
+                        row.remove("gaps");
                     }
                 }
             }
@@ -873,6 +891,7 @@ impl Snapshot {
         }
         let mut records = BTreeSet::new();
         let mut left_out: BTreeMap<&str, Vec<(OrderValue, &str)>> = BTreeMap::new();
+        let mut rows_out: BTreeMap<&str, Vec<(OrderValue, &str, (u32, u32))>> = BTreeMap::new();
         for candidate in selected.source.records.iter().filter(|c| selected.matches(c)) {
             if records.len() >= limit {
                 return Err(DataError::TooLarge);
@@ -909,6 +928,20 @@ impl Snapshot {
                 && matches!(automatic, None | Some(ExclusionReason::UnitMismatch))
             {
                 return Err(DataError::MixedUnits(c.characteristic));
+            }
+            let (before, after) = c.rows_left_out;
+            let rows = before.saturating_add(after);
+            if rows > 0 {
+                column.rows_left_out = column.rows_left_out.saturating_add(rows);
+                match c.order_key.filter(|_| def.order != OrderKey::RunTime) {
+                    Some(key) => rows_out.entry(&candidate.characteristic).or_default().push((
+                        key,
+                        &candidate.record,
+                        (before, after),
+                    )),
+                    // Nobody knows their times.
+                    None => column.without_place = column.without_place.saturating_add(rows),
+                }
             }
             let by_user = users.contains(c.record.as_str());
             let fault = is_fault(&c, automatic);
@@ -978,6 +1011,20 @@ impl Snapshot {
                 let place = col.entries.partition_point(|e| (e.key, e.record.as_str()) < (key, record));
                 col.gaps.push(u32::try_from(place).map_err(|_| DataError::TooLarge)?);
             }
+            for (key, record, (before, after)) in rows_out.remove(col.characteristic.as_str()).unwrap_or_default() {
+                let place = |behind: bool| {
+                    let it = (key, record);
+                    let before =
+                        |e: &Reading| (e.key, e.record.as_str()) < it || behind && (e.key, e.record.as_str()) == it;
+                    u32::try_from(col.entries.partition_point(before)).map_err(|_| DataError::TooLarge)
+                };
+                let (first, second) = (place(false)?, place(true)?);
+                if col.gaps.len().saturating_add(before as usize).saturating_add(after as usize) > MAX_GAPS {
+                    return Err(DataError::TooLarge);
+                }
+                col.gaps.extend((0..before).map(|_| first).chain((0..after).map(|_| second)));
+            }
+            col.gaps.sort_unstable();
         }
         let mut result = Materialised {
             def_digest: def.digest().map_err(DataError::Definition)?,

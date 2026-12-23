@@ -123,6 +123,25 @@ struct Row {
     nominal: Option<Limit>,
     time: Option<MeasuredAt>,
     unread_time: bool,
+    rows_left_out: (u32, u32),
+}
+
+/// How many readings the import left out right before and right behind a result.
+fn left_out(body: &CValue) -> (u32, u32) {
+    let counts = match body {
+        CValue::Obj(o) => o.get("rows_left_out"),
+        _ => None,
+    };
+    let count = |key: &str| match counts {
+        Some(CValue::Obj(o)) => match o.get(key) {
+            // As it is made, and as it is read back.
+            Some(CValue::U64(n)) => u32::try_from(*n).unwrap_or(u32::MAX),
+            Some(CValue::Str(n)) => n.parse().unwrap_or(0),
+            _ => 0,
+        },
+        _ => 0,
+    };
+    (count("before"), count("after"))
 }
 
 fn limits(body: &CValue) -> StatedLimits {
@@ -162,6 +181,7 @@ fn row(body: &CValue) -> Option<Row> {
         contradicted: text(body, &["decision", "reason"]) == Some("pass_outside_limit"),
         unit_given: matches!(body, CValue::Obj(o) if o.get("unit_given") == Some(&CValue::Bool(true))),
         limits: limits(body),
+        rows_left_out: left_out(body),
         nominal: text(body, &["as_reported", "nominal"]).and_then(Limit::parse),
         unread_time: (at.is_some() && time.is_none()) || unplaced,
         time,
@@ -178,6 +198,7 @@ impl Row {
         c.stated = true;
         c.contradicted = self.contradicted;
         c.unit_given = self.unit_given;
+        c.rows_left_out = self.rows_left_out;
         c.limits = self.limits;
         c.nominal = self.nominal;
         c.run_time = self.time.map(|t| t.ms);
@@ -364,6 +385,7 @@ impl Project {
                         outcome,
                         contradicted: false,
                         unit_given: false,
+                        rows_left_out: (0, 0),
                         limits: StatedLimits::default(),
                         nominal: None,
                         time: None,

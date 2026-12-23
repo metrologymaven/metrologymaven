@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use fid_canon::CValue;
 use fid_types::Digest;
 
-use super::{SkippedRow, SourceText, TransError, TranscribedResult, Transcription, TranscriptionRecord};
+use super::{LeftOut, SkippedRow, SourceText, TransError, TranscribedResult, Transcription, TranscriptionRecord};
 use super::{DECISION_RULE, RECORD_SCHEMA, RESULT_SCHEMA, STATUS_TRANSCRIBED, TRANSCRIPTION_SCHEMA};
 
 fn obj<const N: usize>(pairs: [(&str, CValue); N]) -> CValue {
@@ -158,6 +158,12 @@ pub(in crate::trans) fn result_value(r: &TranscribedResult) -> Result<CValue, Tr
     ]);
     if let (CValue::Obj(fields), true) = (&mut result, r.unit_given) {
         fields.insert("unit_given".into(), CValue::Bool(true));
+    }
+    // Only a result beside which the import left something out has it.
+    if let (CValue::Obj(fields), true) = (&mut result, r.left_out != LeftOut::default()) {
+        let LeftOut { before, after } = r.left_out;
+        let count = |n: u32| CValue::U64(n.into());
+        fields.insert("rows_left_out".into(), obj([("before", count(before)), ("after", count(after))]));
     }
     if let (CValue::Obj(fields), Some(line)) = (&mut result, r.source_line) {
         fields.insert("source_line".into(), CValue::U64(line.into()));

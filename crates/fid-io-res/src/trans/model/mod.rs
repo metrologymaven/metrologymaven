@@ -61,7 +61,7 @@ mod rows;
 mod time;
 
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use fid_kunc::{EvidenceClass, StatementParts, Uec0Reason, UncertaintyStatement};
@@ -299,6 +299,9 @@ pub struct SourceRow {
     /// Line of the value in the file as an editor counts it, from 1, or its row in a workbook. The place among
     /// the rows given here says less: an importer can have left some out.
     pub source_line: Option<u32>,
+    /// How many readings of this characteristic, or of nobody knows which, the import left out right before this
+    /// row, and behind it if it is the last one of its characteristic (see [`place_left_out`]).
+    pub left_out: LeftOut,
     /// The source also holds this value's measured points.
     pub has_points: bool,
     /// The source also holds this value's fitted features.
@@ -413,6 +416,49 @@ pub struct SkippedRow {
     pub status: Option<SourceText>,
 }
 
+/// Readings that an import left out beside a result, so that a subgroup of the ones behind them does not shift.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LeftOut {
+    pub before: u32,
+    pub after: u32,
+}
+
+/// Notes at the results where rows were left out: `out` has for each of them how many of `rows` stand before it,
+/// ascending, and its characteristic. One that names none can be of any characteristic, so each of them gets it. A
+/// characteristic of which no row is left has no result that could say so; the record of the import does.
+pub(crate) fn place_left_out(rows: &mut [SourceRow], out: &[(usize, Option<String>)]) {
+    if out.is_empty() {
+        return;
+    }
+    let mut waiting: BTreeMap<String, u32> = BTreeMap::new();
+    let mut nameless = 0_u32;
+    // The last result of each characteristic, and how many nameless ones it has seen.
+    let mut last: BTreeMap<String, (usize, u32)> = BTreeMap::new();
+    let mut out = out.iter().peekable();
+    let mut note = |waiting: &mut BTreeMap<String, u32>, nameless: &mut u32, until: usize| {
+        while let Some((_, name)) = out.next_if(|(at, _)| *at <= until) {
+            let n = match name {
+                Some(name) => waiting.entry(key_form(name)).or_default(),
+                None => &mut *nameless,
+            };
+            *n = n.saturating_add(1);
+        }
+    };
+    for (i, row) in rows.iter_mut().enumerate() {
+        note(&mut waiting, &mut nameless, i);
+        let name = key_form(row.characteristic.as_deref().unwrap_or_default());
+        let (_, seen) = last.get(&name).copied().unwrap_or_default();
+        row.left_out.before = waiting.remove(&name).unwrap_or(0).saturating_add(nameless.saturating_sub(seen));
+        last.insert(name, (i, nameless));
+    }
+    note(&mut waiting, &mut nameless, usize::MAX);
+    for (name, (i, seen)) in last {
+        if let Some(row) = rows.get_mut(i) {
+            row.left_out.after = waiting.remove(&name).unwrap_or(0).saturating_add(nameless.saturating_sub(seen));
+        }
+    }
+}
+
 /// One transcription record per source file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TranscriptionRecord {
@@ -504,6 +550,7 @@ pub struct TranscribedResult {
     pub(in crate::trans) value: SourceText,
     pub(in crate::trans) unit: Option<SourceText>,
     pub(in crate::trans) unit_given: bool,
+    pub(in crate::trans) left_out: LeftOut,
     pub(in crate::trans) uncertainty: UncertaintyStatement,
     pub(in crate::trans) outcome: Outcome,
     pub(in crate::trans) reason: Option<NotDecidableReason>,
@@ -868,6 +915,7 @@ pub fn transcribe_with_fields(
             value: SourceText::new(value_text),
             unit: text(&row.unit),
             unit_given: row.unit_given,
+            left_out: row.left_out,
             uncertainty: uncertainty.clone(),
             outcome,
             reason,

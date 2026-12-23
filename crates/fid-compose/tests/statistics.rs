@@ -157,6 +157,100 @@ fn an_excluded_reading_is_named_and_moves_no_other_subgroup() {
     assert!(why.contains("stats.not_excluded"), "{why}");
 }
 
+/// A row that the import leaves out keeps its place too: the subgroups behind it have the same members as before.
+#[test]
+fn a_row_left_out_at_the_import_moves_no_subgroup() {
+    let yes = CValue::Bool(true);
+    let grouped = |set: &str| [("dataset", s(set)), ("subgroup", s("fixed:5")), ("estimator", s("rbar_d2@1"))];
+    let lab = Lab::new("stats-rows-left-out");
+    fs::write(lab.0.join("in/map.json"), MAP).unwrap();
+    let import = |name: &str, text: &str| {
+        fs::write(lab.0.join("in").join(name), text).unwrap();
+        let files = [("source", s(&format!("root:src/{name}"))), ("map", s("root:src/map.json"))];
+        let how = [("source_software", s("G")), ("create_missing", yes.clone()), ("skip_bad_rows", yes.clone())];
+        lab.ok("import.results_csv@1", &[&files[..], &how[..]].concat())
+    };
+    let whole = worked();
+    let lines: Vec<&str> = whole.lines().collect();
+    let with = |at: usize, row: &str| {
+        let mut lines = lines.clone();
+        lines[at] = row;
+        lines.join("\n") + "\n"
+    };
+    // Without a number, without a value, without a name, and with another characteristic of its own beside it.
+    for (i, bad) in ["P7;Bore;n/a;mm;90;111;", "P7;Bore;;mm;90;111;", "P7;;99;mm;90;111;"].into_iter().enumerate() {
+        let text = with(7, bad).replace(";Bore;", &format!(";Bore{i};")) + "P1;Other;;mm;;;\n;;;;;;\n";
+        import(&format!("r{i}.csv"), &text);
+    }
+    let set = lab.everything();
+    let row = |name: &str| capability(&lab, &set, name);
+    for i in 0..3 {
+        let row = row(&format!("Bore{i}"));
+        assert_eq!(number(&row, &["n"]), 124.0, "{i}");
+        close(number(&row, &["ppk"]), 1.2689758556464659);
+        assert_eq!(number(&row, &["source", "rows_left_out"]), 1.0);
+    }
+    let all = lab.ok("stats.compute_capability@1", &grouped(&set));
+    for row in list(&all, &["indices"]) {
+        assert_eq!(number(row, &["within_n"]), 120.0);
+        close(number(row, &["cp"]), 2.03525);
+    }
+    // No moving range spans the place.
+    let chart = [("dataset", s(&set)), ("char", s("Bore0")), ("chart", s("imr"))];
+    let chart = lab.ok("stats.build_control_chart@1", &chart);
+    assert_eq!((number(&chart, &["rows_left_out"]), list(&chart, &["dispersion", "points"]).len()), (1.0, 122));
+    // In the order of time nobody knows the place, and the answer counts it.
+    let mut timed = "part;char;value;unit;lower;upper;status;time\n".to_owned();
+    for i in 10..40 {
+        let value = if i == 20 { "bad".to_owned() } else { format!("10.0{}", i % 7) };
+        timed.push_str(&format!("P{i};Timed;{value};mm;9;11;;2026-03-01T08:{i}:00Z\n"));
+    }
+    import("timed.csv", &timed);
+    let def = obj(&[("name", s("times")), ("source", obj(&[("runs", s("all"))])), ("order", s("run-time"))]);
+    let times = text_at(&lab.ok("stats.save_dataset@1", &[("def", def)]), &["id"]).unwrap();
+    let row = capability(&lab, &times, "Timed");
+    let count = |key: &str| number(&row, &["source", key]);
+    assert_eq!((count("without_place"), count("rows_left_out")), (1.0, 1.0), "{row:?}");
+}
+
+/// The last row of a file keeps its place before the first one of the next file.
+#[test]
+fn a_row_left_out_at_the_end_of_a_file_keeps_its_place() {
+    let lab = Lab::new("stats-row-at-the-end");
+    fs::write(lab.0.join("in/map.json"), MAP).unwrap();
+    let whole = worked();
+    let lines: Vec<&str> = whole.lines().collect();
+    let parts = [[&lines[..10], &["P10;Bore;bad;mm;90;111;"]].concat(), [&lines[..1], &lines[11..]].concat()];
+    for (i, part) in parts.iter().enumerate() {
+        let name = format!("part{i}.csv");
+        fs::write(lab.0.join("in").join(&name), part.join("\n") + "\n").unwrap();
+        let yes = CValue::Bool(true);
+        let how = [
+            ("source", s(&format!("root:src/{name}"))),
+            ("map", s("root:src/map.json")),
+            ("source_software", s("G")),
+            ("create_missing", yes.clone()),
+            ("skip_bad_rows", yes),
+        ];
+        lab.ok("import.results_csv@1", &how);
+    }
+    let set = lab.everything();
+    let grouped = [("dataset", s(&set)), ("subgroup", s("fixed:5")), ("estimator", s("rbar_d2@1"))];
+    let row = lab.ok("stats.compute_capability@1", &grouped);
+    let row = at(&row, &["indices", "0"]);
+    assert_eq!(number(row, &["source", "rows_left_out"]), 1.0);
+    let split = number(row, &["cp"]);
+    // As if the row had been there, and a person had left it out.
+    let whole = Lab::new("stats-row-in-the-middle");
+    whole.import("r.csv", &worked());
+    let set = whole.everything();
+    let tenth = [("dataset", s(&set)), ("record", s(&whole.record(&set, "P10"))), ("reason", s("bad"))];
+    whole.ok("stats.exclude_dataset@1", &tenth);
+    let grouped = [("dataset", s(&set)), ("subgroup", s("fixed:5")), ("estimator", s("rbar_d2@1"))];
+    let row = whole.ok("stats.compute_capability@1", &grouped);
+    close(split, number(at(&row, &["indices", "0"]), &["cp"]));
+}
+
 /// What the rows cannot support has no number. What a source states is never left out in silence:
 /// a value beyond its own limits stays and is named, and one in another unit stops the index.
 #[test]

@@ -108,7 +108,8 @@ fn delimited(bytes: &[u8], d: &map::Dialect, map: Option<Origin>) -> Result<Vec<
             let cells = if s.trim().is_empty() && !strict {
                 Vec::new()
             } else {
-                d.decode_record(s).map_err(|_| Error::malformed(line, "record"))?
+                d.decode_record(s)
+                    .map_err(|_| Error::malformed(line, if s.trim().is_empty() { "empty_line" } else { "record" }))?
             };
             let width = cells.len();
             // Only in the first row an empty cell says something: that its column has no heading.
@@ -311,6 +312,21 @@ fn states_units<'a>(header: Option<&str>, cells: impl Iterator<Item = &'a str>) 
     let mut words = header.split(|c: char| !c.is_alphanumeric());
     NAMES.contains(&header.as_str())
         || (header.contains("einheit") || words.any(|w| NAMES.contains(&w))) && cells.any(is_unit)
+}
+/// The characteristic of a row that is left out, as its result would have it. `None` if it does not say so.
+fn characteristic_of(
+    row: &Row,
+    said: &impl Fn(Field) -> Option<SourceText>,
+    feature: Option<usize>,
+    input: &Input<'_>,
+) -> Option<String> {
+    let text = |field| said(field).map(|t: SourceText| t.raw().to_owned());
+    let mut name = text(Field::CharacteristicName);
+    if let Some(feature) = feature {
+        let feature = row.cells.get(&feature).map(|c| c.trim()).filter(|c| !c.is_empty())?;
+        name = Some(format!("{feature} {}", name.unwrap_or_default().trim()).trim().to_owned());
+    }
+    input.link(text(Field::CharacteristicId).as_deref(), name.as_deref()).ok()
 }
 /// The dialect of a reading.
 fn dialect_of(reading: &Reading) -> Result<map::Dialect> {
@@ -710,6 +726,7 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
     }
     let mut dropped = vec![];
     let mut skipped = vec![];
+    let mut left_out = vec![];
     let mut values = vec![];
     let mut normalized = 0;
     let mut software = None;
@@ -964,6 +981,10 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
                     let (_, i) = slots.iter().find(|(c, _)| c.field == field)?;
                     row.cells.get(i).filter(|s| !s.trim().is_empty()).map(|s| SourceText::new(s))
                 };
+                // An empty line is no reading.
+                if row.cells.values().any(|cell| !cell.trim().is_empty()) {
+                    left_out.push((values.len(), characteristic_of(&row, &said, feature, input)));
+                }
                 skipped.push(SkippedRow {
                     at: e.at.clone(),
                     column: e.column.lines().next().unwrap_or_default().to_owned(),
@@ -1021,6 +1042,7 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
             format!("{}{more}: not known as passed or failed, so these results decide nothing", words.join(", "));
         warnings.push(("status_not_known", text));
     }
+    crate::trans::model::place_left_out(&mut values, &left_out);
     let mut batch = input.batch(bytes, "results_csv", software.as_deref(), &values, (vec![], skipped), &unit_place)?;
     warnings.splice(..0, said);
     if !guessed {
