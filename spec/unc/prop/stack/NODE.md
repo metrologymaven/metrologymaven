@@ -37,7 +37,7 @@ interpretation: provisional
 
 - **REQ-UNC.PROP.STACK-001** When the command gets a chain, the system shall return the nominal sum, the middle, and the lowest and highest value by worst case, by root sum of squares and by trials.
 - **REQ-UNC.PROP.STACK-002** The answer shall say what each method assumes, and that only the worst case holds without an assumption about the production.
-- **REQ-UNC.PROP.STACK-003** When limits are given, the system shall return for each method whether its range is within them, and the fraction of the trials outside; if no trial is outside, then the answer shall give the bound that the number of trials allows, and not zero.
+- **REQ-UNC.PROP.STACK-003** When limits are given, the system shall return for each method whether its range is within them, and the fraction of the trials outside; if no trial or every trial is outside, then the answer shall give the bound that the number of trials allows, and not a certainty.
 - **REQ-UNC.PROP.STACK-007** If a limit is so close to an end of the trials that another seed could say otherwise, then the answer shall say that and no verdict.
 - **REQ-UNC.PROP.STACK-004** The answer shall have the part of each dimension in the worst case and in the variance.
 - **REQ-UNC.PROP.STACK-005** If a line of the chain cannot be read, a lower deviation is above the upper one, or a name occurs twice, then the command shall be refused with the number of the line.
@@ -59,7 +59,8 @@ interpretation: provisional
 - **Assumptions:** normal means that the middle of the tolerance is the mean and its half width three standard deviations; parts outside are not sorted out. All dimensions are independent.
 - **Root sum of squares:** the middle plus and minus the root of the sum of the squared half widths, whatever the distributions are.
 - **Limits** that are met up to the rounding of binary numbers are met.
-- **Table:** enough decimals for three digits of the smallest tolerance.
+- **Table:** enough decimals for three digits of the smallest tolerance and for every digit of the call, with the limits above the ranges.
+- **Number in a refusal:** that of the line if the chain has several lines, as in a file, and else that of the dimension.
 - **Trials:** the range between the 0.135 % and the 99.865 % point of the sums, by order statistics.
 - **Result:** numbers in metres, and `printout`, a table in the unit of the call, which `fid` prints (`UNC.UEC.BUDGET`).
 - **Errors:** `bad_line{number}`, `name_twice`, `too_many`, `bad_limits`.
