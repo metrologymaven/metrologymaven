@@ -1,4 +1,4 @@
-//! The files that the kernel is made of, for the build scripts of this crate and of the program: every file of
+//! The files that the kernel is made of, for the build scripts of this crate and of `fid-compose`: every file of
 //! `fid-kernel` and of each crate it depends on by a path, except tests, benches and examples, with its path and its
 //! digest. Reads files of this repository only.
 

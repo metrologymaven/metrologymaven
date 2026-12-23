@@ -122,14 +122,6 @@ pub fn identity() -> Result<Identity, AssemblyError> {
     identity_of(manifest_core_digest::MANIFEST_CORE_DIGEST)
 }
 
-/// The name of the sources of this build (D-128): what an entry records for a kernel that has not been released. It is
-/// never the core digest of a release and never attached to [`table`], so whoever needs a released kernel gets none.
-/// `build.rs` makes it from the bytes of the kernel's crates, `Cargo.lock` and `kernel-build`, the same on every
-/// machine.
-pub fn development_core() -> Result<Digest, AssemblyError> {
-    Digest::parse(env!("FID_DEVELOPMENT_CORE")).map_err(|_| AssemblyError::CoreDigest)
-}
-
 /// `table` with the core digest `embedded`, if any. Text that is not a digest gives no table, never a wrong
 /// answer.
 pub fn with_embedded_digest(table: AlgorithmTable, embedded: Option<&str>) -> Result<AlgorithmTable, AssemblyError> {

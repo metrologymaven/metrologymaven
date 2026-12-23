@@ -36,11 +36,11 @@ fn the_name_is_that_of_the_committed_sources() {
     for file in &files {
         text += &format!("{} {file}\n", sha256_digest(&std::fs::read(root.join(file)).unwrap()).as_str());
     }
-    let name = fid_kernel::development_core().unwrap();
+    let name = fid_kernel_dev::development_core().unwrap();
     assert_eq!(name, sha256_digest(text.as_bytes()));
     // It is no digest of a release: the table does not have it.
     assert_eq!(fid_kernel::identity().unwrap(), fid_kernel::Identity::Unreleased);
-    assert!(files.iter().any(|f| f == "crates/fid-kernel/build.rs"));
+    assert!(files.iter().any(|f| f == "crates/fid-kernel/src/lib.rs"));
 }
 
 /// Whatever way a dependency is written in, it is found or stops the build.

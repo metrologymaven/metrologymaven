@@ -1,13 +1,13 @@
-//! One digest of the sources that the kernel of this program is made of (D-108): those that `fid-kernel` names for
-//! itself (`fid-kernel/build/sources.rs`), and `fid-unc` without what it depends on: it decides which trials of a
+//! One digest of the sources that the kernel of this program is made of (D-108): those that `fid-kernel-dev`
+//! names (`build/sources.rs` there), and `fid-unc` without what it depends on: it decides which trials of a
 //! Monte Carlo run count and when the run ends. Reads files of this repository only.
 use std::error::Error;
 use std::path::Path;
 use std::{env, fs, process::Command};
 
-#[path = "../fid-kernel/build/dependencies.rs"]
+#[path = "../fid-kernel-dev/build/dependencies.rs"]
 mod dependencies;
-#[path = "../fid-kernel/build/sources.rs"]
+#[path = "../fid-kernel-dev/build/sources.rs"]
 mod sources;
 
 fn digest(bytes: &[u8]) -> String {
