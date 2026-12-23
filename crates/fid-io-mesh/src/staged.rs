@@ -9,12 +9,14 @@
 //! at an edge. Reading it back therefore joins the vertices with equal coordinates: no vertex moves
 //! and no triangle changes shape.
 
+use crate::corners::Corners;
 use crate::tmf::{self, Transform};
 use crate::{stl, BuiltGeometry, BuiltMesh, BuiltPointSet, MeshImportCounts, SourcePrecision};
 use fid_geo_frame::LengthUnit;
 use fid_geo_types::{AttributeSet, FrameRef, Mesh, PointBuffer, PointSet};
 use fid_io_reg::env::import::{Counted, ElementSize};
-use fid_io_reg::{Budget, IoError, Position};
+use fid_io_reg::report::{Code, ReportBuilder};
+use fid_io_reg::{Budget, IoError, Position, UntrustedText};
 use std::collections::BTreeMap;
 
 /// The magic bytes of a staged point set (`IO.MESH.PLY` vertex-only files).
@@ -65,6 +67,27 @@ pub(crate) fn placed_size(mesh: &Mesh, frames: &[Transform]) -> ElementSize {
     ElementSize::around(Counted::Triangles, mesh.triangle_count(), (0..mesh.vertex_count()).filter_map(at))
 }
 
+/// What is wrong with the triangles of an imported mesh. All of them are kept.
+pub(crate) fn warn_of_faults(counts: &MeshImportCounts, report: &mut ReportBuilder) {
+    let faults = [
+        (
+            "degenerate_faces",
+            counts.degenerate_faces,
+            "triangles have no area (corners at one point, or all on one line). They were imported as they are",
+        ),
+        (
+            "non_manifold_edges",
+            counts.non_manifold_edges,
+            "edges have more than two triangles. They were imported as they are",
+        ),
+    ];
+    for (code, count, what) in faults {
+        if let (1.., Ok(code)) = (count, Code::new(code)) {
+            report.warn(&code, None, &UntrustedText::new(&format!("{count} {what}; mesh.repair@1 can mend the mesh")));
+        }
+    }
+}
+
 fn moved(p: [f64; 3], frames: &[Transform]) -> [f64; 3] {
     frames.iter().rev().fold(p, |p, m| apply(m, p))
 }
@@ -104,36 +127,17 @@ fn joined(mesh: Mesh, budget: &mut Budget) -> Result<Mesh, IoError> {
     if !loose || mesh.vertex_count() != 3 * mesh.triangle_count() || mesh.vertex_attrs() != &AttributeSet::default() {
         return Ok(mesh);
     }
-    budget.charge_alloc(mesh.vertex_count().saturating_mul(96), Position::byte(0))?;
-    let mut order = Vec::with_capacity(usize::try_from(mesh.vertex_count()).unwrap_or(0));
+    let at = Position::byte(0);
+    budget.charge_alloc(mesh.vertex_count().saturating_mul(32), at)?;
+    let (mut corners, mut kept) = (Corners::default(), Vec::<[f64; 3]>::new());
+    let mut place: Vec<u64> = Vec::with_capacity(usize::try_from(mesh.vertex_count()).unwrap_or(0));
     for i in 0..mesh.vertex_count() {
         let p = mesh.vertex(i).ok_or(malformed(0, "vertex_missing"))?;
-        // Adding 0.0 makes the two zeros one.
-        order.push((p.map(|x| (x + 0.0).to_bits()), i));
-    }
-    order.sort_unstable();
-    // The first use of each corner, and then its place among the kept vertices.
-    let mut first = vec![0u64; order.len()];
-    let mut run = None;
-    for (key, i) in &order {
-        let start = match run {
-            Some((k, start)) if k == key => start,
-            _ => *i,
-        };
-        run = Some((key, start));
-        if let Some(slot) = usize::try_from(*i).ok().and_then(|i| first.get_mut(i)) {
-            *slot = start;
-        }
-    }
-    let mut kept = Vec::new();
-    let mut place: Vec<u64> = Vec::with_capacity(first.len());
-    for (start, i) in first.iter().zip(0u64..) {
-        if *start == i {
-            place.push(u64::try_from(kept.len()).unwrap_or(u64::MAX));
-            kept.push(mesh.vertex(i).ok_or(malformed(0, "vertex_missing"))?);
-        } else {
-            let known = usize::try_from(*start).ok().and_then(|s| place.get(s)).copied();
-            place.push(known.ok_or(malformed(0, "vertex_missing"))?);
+        let there = |i| usize::try_from(i).ok().and_then(|i| kept.get(i)).copied();
+        let n = kept.len() as u64;
+        place.push(corners.number(p, n, there, budget, at)?);
+        if place.last() == Some(&n) {
+            kept.push(p);
         }
     }
     let faces: Vec<[u64; 3]> = place.chunks_exact(3).filter_map(|c| c.try_into().ok()).collect();

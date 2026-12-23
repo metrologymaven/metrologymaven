@@ -738,6 +738,7 @@ pub struct StageSink<'s, 'b> {
     file_label: String,
     /// Bytes of the file's name, which every element keeps.
     file_name_bytes: u64,
+    file_bytes: u64,
     /// The first text of the file that names a unit, and that unit.
     named_unit: Option<(String, LengthUnit)>,
 }
@@ -753,6 +754,11 @@ impl<'s> StageSink<'s, '_> {
     /// without its folder and its ending.
     pub fn file_label(&self) -> &str {
         &self.file_label
+    }
+
+    /// The size of the file, as the file system has it. The file may end earlier or later.
+    pub fn file_bytes(&self) -> u64 {
+        self.file_bytes
     }
 
     /// The caller's requested length unit, for readers that materialise SI geometry before staging.
@@ -966,12 +972,24 @@ pub trait Reader {
     /// Reader ID and version, journaled with every import.
     fn info(&self) -> &ReaderInfo;
 
+    /// The reader as an import with these effective options records it: that of the earlier version, where
+    /// [`Reader::recorded_options`] has the reader read as that one did.
+    fn info_with(&self, _effective: &CValue) -> &ReaderInfo {
+        self.info()
+    }
+
     /// Checks the caller's options and returns the effective options (defaults filled in).
     fn options(&self, given: &CValue) -> Result<CValue, &'static str> {
         match given {
             CValue::Obj(_) => Ok(given.clone()),
             _ => Err("options must be an object"),
         }
+    }
+
+    /// The effective options of a recorded import. A reader that writes something else than an earlier
+    /// version did shows it by an option, and reads as before when an entry does not have it.
+    fn recorded_options(&self, recorded: &CValue) -> Result<CValue, &'static str> {
+        self.options(recorded)
     }
 
     /// Reads [`StageSink::source`] with the effective options into `sink`, reporting to
@@ -1818,6 +1836,7 @@ fn tree_copy_cost(tree: &Tree) -> u64 {
 struct Authority {
     record_as: Principal,
     commit: PrincipalCommit,
+    replays: bool,
 }
 
 fn finished<T>(env: &ImportEnv<'_>, r: Result<T, IoError>) -> Result<T, ImportError> {
@@ -1883,7 +1902,8 @@ fn prepare_with<R: Reader + ?Sized>(
         return Err(IoError::FormatUnknown.into());
     }
     let (asked, role) = split_role(params, &format, env.registry)?;
-    let for_reader = normalise(&reader.options(&asked).map_err(ImportError::BadOptions)?)?;
+    let effective = if auth.replays { reader.recorded_options(&asked) } else { reader.options(&asked) };
+    let for_reader = normalise(&effective.map_err(ImportError::BadOptions)?)?;
     // What the record keeps: the options of the reader, with the role.
     let mut options = for_reader.clone();
     if let (Some(role), CValue::Obj(o)) = (role, &mut options) {
@@ -1957,6 +1977,7 @@ fn prepare_with<R: Reader + ?Sized>(
         cancelled: false,
         file_label: params.name.clone().unwrap_or_else(|| file_label(name.as_deref().unwrap_or_default(), known)),
         file_name_bytes: len64(name.as_ref().map_or(0, String::len)),
+        file_bytes: len,
         named_unit: None,
     };
     // A panic is a defect of a reader. It fails this import, which has staged nothing yet, and
@@ -2029,7 +2050,14 @@ fn prepare_with<R: Reader + ?Sized>(
     }
     doubt_sizes(&sizes, &entities, length, &mut report)?;
     let effective = EffectiveOptions::new(options.clone())?;
-    let mut b = SourceProvenance::builder(digest, detection, reader.info().clone(), auth.commit, effective, unit);
+    let mut b = SourceProvenance::builder(
+        digest,
+        detection,
+        reader.info_with(&for_reader).clone(),
+        auth.commit,
+        effective,
+        unit,
+    );
     if let Some(n) = &name {
         b.source_name(UntrustedText::new(n))?;
     }
@@ -2125,7 +2153,7 @@ fn prepare_with<R: Reader + ?Sized>(
 }
 
 fn caller(env: &ImportEnv<'_>) -> Authority {
-    Authority { record_as: env.principal, commit: env.principal_commit }
+    Authority { record_as: env.principal, commit: env.principal_commit, replays: false }
 }
 
 /// Phase one of the skeleton (see the module docs). Nothing in the project changes.
@@ -2167,14 +2195,14 @@ pub fn replay_import<R: Reader + ?Sized>(
     params.name = event.name.clone();
     params.stage = Some(event.stage.to_string());
     params.options = event.options.clone();
-    let auth = Authority { record_as: event.principal, commit: env.principal_commit };
+    let auth = Authority { record_as: event.principal, commit: env.principal_commit, replays: true };
     let earlier = Earlier::of(recorded_events);
     let mut p = prepare_with(env, &auth, command, reader, &params, None, earlier.as_ref())?;
     if p.out.event == *event && p.events == recorded_events {
         return Ok(ReplayOutcome::Identical);
     }
     // An earlier version did not warn of all that this one warns of, so its report can have another digest.
-    if earlier.is_some() && p.out.event.report_sha256 != event.report_sha256 {
+    if p.out.event.report_sha256 != event.report_sha256 {
         p.out.event.report_sha256 = event.report_sha256;
         if let (Some(last), true) = (p.events.last_mut(), p.out.event == *event) {
             *last = event.tree_event();
