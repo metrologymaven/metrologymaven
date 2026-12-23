@@ -96,7 +96,10 @@ Computes exact plane intersections against trimmed analytic CAD faces (`fid_geo_
 
 ## Open questions
 
-- None.
+- As built: planes and cylinders are cut (`fid-construct` `deriv_sect::analytic`, tests `tests/deriv_sect_analytic.rs`, every body as drawn and turned). Cones, tori and spheres are refused with `surface_not_supported`; with the fixture of AC-1 and the runs on other targets of AC-5 they are what keeps the leaf from being flagged built. It also waits for the correction of CAD trimming in `fid-geo-cad`, which decides what lies on a face.
+- As built: the curve is split where the edge curves themselves pass through the cutting plane, not where it meets the trim polylines. The end point is then the same, bit for bit, for both faces of an edge. On a spline edge the signs of the Bernstein coefficients of its height above the plane tell how many crossings a part can have, and a part that can have more than one is halved, so none is lost. An edge that runs along the plane for more than 0.1 mm and then leaves it is refused with `edge_along_plane` [unverified: a limit of this program].
+- As built: a piece that runs along an edge of the face is kept by both faces of that edge, so the stitching of KRN.CONS.DERIV.SECT.CMD has to drop one.
+- As built: `uv` of a piece are coordinates in the cutting plane. The graze angle is the least one along the kept pieces only.
 
 ## Children
 

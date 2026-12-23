@@ -101,6 +101,7 @@ const PROJECT_OPERATIONS: &[&str] = &[
     "decide.bind_rule@1",
     "decide.change_rule@1",
     "decide.set_default_rule@1",
+    "export.mesh_3mf@1",
     "rdl.freeze_release@1",
     "report.add_block@1",
     "report.add_page@1",
@@ -127,6 +128,7 @@ const PROJECT_OPERATIONS: &[&str] = &[
     "unc.declare_uncertainty@1",
     "unc.derive_instrument_model@1",
     "unc.import_instrument_model@1",
+    "unc.propagate_commit@1",
     "NamedViewSaved",
     "NamedViewRenamed",
     "NamedViewDeleted",
@@ -963,8 +965,8 @@ impl OpenedProject {
         path: &Path,
     ) -> Result<OpenedProject, crate::HostError> {
         let id = location.folder_id().map_err(|e| crate::HostError::from_store(&e))?;
-        let lock_warnings = lock.warnings().to_vec();
         let journal = Journal::open(location, lock, RECORD_STREAM).map_err(|e| crate::HostError::from_journal(&e))?;
+        let lock_warnings = journal.lock_warnings().to_vec();
         journal.location().check_identity(id).map_err(|e| crate::HostError::from_store(&e))?;
         // Commands ask for the head of their own branch only. A cache row that is wrong for a branch nobody
         // writes to any more is put right here. It is a cache: whoever needs a head reads the journal.
@@ -1221,8 +1223,11 @@ type Values = BTreeMap<EntityId, (&'static str, Arc<CValue>)>;
 fn add_value(values: &mut Values, kind: &str, body: &CValue) -> Result<(), BusError> {
     if crate::interop::IMPORTS.contains(&kind) {
         for (id, value) in crate::interop::values(kind, body)? {
-            values.entry(id).or_insert_with(|| ("ImportedValue", Arc::new(value.clone())));
+            values.entry(id).or_insert_with(|| (crate::interop::IMPORTED_VALUE, Arc::new(value.clone())));
         }
+        // The elements name their import by the digest of its provenance.
+        let (id, record) = crate::interop::import_record(body)?;
+        values.entry(id).or_insert_with(|| (crate::interop::IMPORT_RECORD, Arc::new(record.clone())));
         return Ok(());
     }
     let brought = match kind {

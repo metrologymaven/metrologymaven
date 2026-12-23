@@ -78,6 +78,10 @@ pub struct DeclareResult {
     pub supersedes: Option<String>,
     #[fid(description = "True when the author is no person, so a person must declare it before a release.")]
     pub proposal: bool,
+    #[fid(
+        description = "False when a person has declared another uncertainty for the characteristic. That one stays, and this one is shown beside it."
+    )]
+    pub in_force: bool,
 }
 
 const RESULT_DOC: &str = "The ID of the result, or of a characteristic that has exactly one result.";
@@ -154,7 +158,9 @@ pub fn declare_uncertainty(ctx: &mut UecCtx<'_>, params: DeclareParams) -> Resul
         coverage_p: params.coverage_p,
         source: params.source,
     };
-    let supersedes = ctx.declarations.get(&authored.characteristic).map(|d| d.statement.digest());
+    let in_force = ctx.declarations.replaces(&authored.characteristic, kind != AuthorKind::Human);
+    let before = ctx.declarations.get(&authored.characteristic).filter(|_| in_force);
+    let supersedes = before.map(|d| d.statement.digest());
     let statement = statement(&authored, characteristic.quantity, ctx.catalogue, &by, kind, supersedes)?;
     let event = DeclareEvent { authored, statement, author_kind: kind, by, branch: ctx.branch.to_owned() };
     event.to_canonical_bytes()?;
@@ -166,6 +172,7 @@ pub fn declare_uncertainty(ctx: &mut UecCtx<'_>, params: DeclareParams) -> Resul
         statement_digest: event.statement.digest().as_str().to_owned(),
         supersedes: supersedes.map(|d| d.as_str().to_owned()),
         proposal: event.statement.provenance().proposal,
+        in_force,
     })
 }
 
@@ -271,6 +278,7 @@ pub fn dispatch(ctx: &mut UecCtx<'_>, command: &str, params: &CValue) -> Result<
                 ("characteristic".to_owned(), text(r.characteristic)),
                 ("class".to_owned(), text(r.class)),
                 ("proposal".to_owned(), CValue::Bool(r.proposal)),
+                ("in_force".to_owned(), CValue::Bool(r.in_force)),
                 ("statement_digest".to_owned(), text(r.statement_digest)),
             ]);
             if let Some(s) = r.supersedes {

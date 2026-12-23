@@ -165,6 +165,7 @@ impl World {
                 by: "x".to_owned(),
                 branch: if author_kind == AuthorKind::Agent { AGENT_BRANCH } else { "main" }.to_owned(),
                 kernel_manifest_digest: Digest::from_bytes([1; 32]),
+                kernel_unreleased: false,
             };
             w.models.restore(&event, 1, &w.blobs).unwrap();
         }
@@ -449,6 +450,7 @@ fn the_largest_binding_stays_small() {
         by: "x".to_owned(),
         branch: "main".to_owned(),
         kernel_manifest_digest: Digest::from_bytes([1; 32]),
+        kernel_unreleased: false,
     };
     w.models.restore(&event, 1, &w.blobs).unwrap();
     let map: BTreeMap<String, Path> = large.inputs().iter().map(|i| (i.id.clone(), Path::Model)).collect();
@@ -488,6 +490,7 @@ fn a_temperature_is_never_the_value_of_a_result() {
         by: "x".to_owned(),
         branch: "main".to_owned(),
         kernel_manifest_digest: Digest::from_bytes([1; 32]),
+        kernel_unreleased: false,
     };
     w.models.restore(&event, 1, &w.blobs).unwrap();
     let good = bind("4.0.0", "\"X-1\"", "value");

@@ -1002,8 +1002,8 @@ impl Eval<'_> {
             if o.konst.as_ref().is_some_and(|k| *k != c) {
                 note(best, Fail::schema(ptr, "const", "value differs from the constant"));
             }
-            if o.enumeration.as_ref().is_some_and(|e| !e.contains(&c)) {
-                note(best, Fail::schema(ptr, "enum", "value is not one of the allowed values"));
+            if let Some(allowed) = o.enumeration.as_ref().filter(|e| !e.contains(&c)) {
+                note(best, Fail::schema(ptr, "enum", &super::allowed::message(allowed, &c)));
             }
         }
         if let CValue::Num(x) = inst {

@@ -37,7 +37,11 @@ use fid_project::{Tree, Uuid};
 use fid_project_cmd::tree::TreeState;
 use fid_qif::json::cmd;
 use fid_registry::CommandDef;
-pub(crate) use imports::{into_values, register_types, values, IMPORTS};
+pub(crate) use imports::{import_record, into_values, register_types, values, IMPORTS};
+/// The kind of a value that a file import brings.
+pub(crate) const IMPORTED_VALUE: &str = "ImportedValue";
+/// The kind of the record of a file import, found by the digest of its provenance.
+pub(crate) const IMPORT_RECORD: &str = "ImportRecord";
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -111,7 +115,7 @@ pub(crate) fn file(roots: &Roots, ctx: &HandlerCtx, def: &CommandDef, k: &str, p
 }
 pub(crate) fn payload<'a>(view: &'a dyn StateView, key: &fid_types::Digest) -> Result<&'a CValue, BusError> {
     view.entity(&EntityId::new(key.as_str())?)
-        .filter(|v| v.kind == "ImportedValue")
+        .filter(|v| v.kind == IMPORTED_VALUE)
         .map(|v| v.body)
         .ok_or_else(|| missing("import payload unavailable"))
 }

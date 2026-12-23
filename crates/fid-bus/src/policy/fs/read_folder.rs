@@ -423,7 +423,7 @@ pub fn resolve_root_folders(def: &CommandDef, root_id: &str, roots: &Roots) -> R
     let id = RootId::new(root_id).ok_or_else(|| policy(PolicyReason::BadRoot, "the root is not configured"))?;
     let root = roots.approved(&id, None)?;
     if root.kind() != RootKind::Import {
-        return Err(policy(PolicyReason::BadRoot, &format!("root {} is an export root", root.id())));
+        return Err(roots.wrong_kind(root, None));
     }
     let (canon, root_key, dir) = open_root(root)?;
     Ok(RootFolders { dir, canon, root_key, id: root.id().clone(), extensions: root.extensions().cloned() })

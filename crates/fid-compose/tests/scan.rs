@@ -131,11 +131,24 @@ fn conversion_and_copy(side: usize, count: u32, limit: u32) {
             first(commit(&mut t, "cloud.subsample_count@1", &[("cloud", text(&chunked)), ("target", V::Num(64.))]));
         assert_eq!(repeated, again);
     }
+    // Stored in another way it is still what is left of the original.
+    for (cloud, removed) in [(&cloud, false), (&chunked, (count as usize) < side * side)] {
+        let slab = [("definition", text("single:x=0.0021")), ("thickness", V::Num(0.003))];
+        let params: Vec<(&str, V)> = [("cloud", text(cloud))].into_iter().chain(slab).collect();
+        let answer = send(&mut t, "compare.section_slice_cloud@1", obj(&params));
+        assert_eq!(answer.outcome, Outcome::Committed, "{answer:?}");
+        let V::Obj(result) = answer.result.unwrap() else { panic!() };
+        let V::Obj(report) = &result["report"] else { panic!() };
+        assert_eq!(report.contains_key("changed_inputs"), removed, "{report:?}");
+        assert!(!report.contains_key("history_not_known"));
+        assert_eq!(send(&mut t, "journal.undo@1", obj(&[])).outcome, Outcome::Committed);
+    }
     let memory = commit(&mut t, "geo.convert_chunks@1", &[("element", text(&chunked)), ("to", text("memory"))]);
     assert_eq!(text_at(&memory, &["digest"]), text_at(&converted, &["original_digest"]));
     drop(t);
     let headers = journal_headers(&dir);
-    assert_eq!(headers.len(), initial + 7 + usize::from(limit > 1));
+    // Two slices were made and undone.
+    assert_eq!(headers.len(), initial + 7 + 4 + usize::from(limit > 1));
     for (header, output) in headers[initial + 1..initial + 3].iter().zip([&sample, &chunked]) {
         let raw = String::from_utf8(fid_canon::to_canonical_bytes(header).unwrap()).unwrap();
         assert!(raw.contains(output), "missing output {output} in {raw}");

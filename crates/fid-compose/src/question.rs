@@ -212,6 +212,13 @@ mod tests {
         assert!(String::from_utf8(out).unwrap().contains("[y 123/N]"));
     }
 
+    fn answer() -> Envelope {
+        let result = r#"{"metadata":{"reading":{"text":"file=1,actual=2","truncated":false},"results":{"text":"3","truncated":false}},"next":"fid import results-csv --reading \"file=1,actual=2\"","warnings":[{"code":"columns_recognised","detail":{"text":"\"Ist\" as measured value","truncated":false},"pos":null},{"code":"as_it_would_be_stored","detail":{"text":"line 2: D\u001b[2J1: measured 5 mm","truncated":false},"pos":null}]}"#;
+        let mut answer = Envelope::failed("import.results_csv@1", fid_surface::ErrorCode::InternalError, "", None);
+        answer.result = Some(fid_canon::parse(result.as_bytes()).unwrap());
+        answer
+    }
+
     fn answered(input: &str) -> (Decision, String) {
         let answer = answer();
         let mut out = Vec::new();
