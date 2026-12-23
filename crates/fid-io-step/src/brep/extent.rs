@@ -26,6 +26,11 @@ struct Extent {
 }
 
 impl Extent {
+    /// Whether `p` lies outside of the box.
+    fn grows(&self, p: [f64; 3]) -> bool {
+        (0..3).any(|k| p[k] < self.lo[k] || p[k] > self.hi[k])
+    }
+
     fn add(&mut self, p: [f64; 3]) {
         for k in 0..3 {
             if p[k] < self.lo[k] {
@@ -186,7 +191,7 @@ fn face(index: Option<&TrimIndex>, s: &SurfaceDef, out: &mut Extent, doubt: &mut
     };
     if let Some(a) = s.as_analytic() {
         let mut at = |u: f64, v: f64| {
-            if let Ok(d) = a.eval(u, v, 0) {
+            if let Some(d) = a.eval(u, v, 0).ok().filter(|d| out.grows(d.p)) {
                 match inside(u, v) {
                     Some(true) => out.add(d.p),
                     Some(false) => {}
@@ -253,59 +258,77 @@ fn patch(
     doubt: &mut Vec<[f64; 3]>,
 ) {
     let at = |k: usize, i: usize| r[k].0 + (r[k].1 - r[k].0) * (i as f64 + 0.5) / GRID as f64;
-    // The best samples of each axis and side, inside or not: a neighbour of an inner extreme may
-    // lie outside.
-    let mut best = [[(f64::INFINITY, [0.0; 2]), (f64::NEG_INFINITY, [0.0; 2])]; 3];
+    let mut seen: Vec<([usize; 2], [f64; 3])> = Vec::with_capacity(GRID * GRID);
     for i in 0..GRID {
         for j in 0..GRID {
-            let (u, v) = (at(0, i), at(1, j));
-            let Ok(d) = n.eval(u, v, 0) else { continue };
-            for (k, b) in best.iter_mut().enumerate() {
-                if d.p[k] < b[0].0 || d.p[k] > b[1].0 {
-                    match inside(u, v) {
-                        Some(true) => {}
-                        Some(false) => continue,
-                        None => {
-                            doubt.push(d.p);
-                            continue;
-                        }
+            if let Ok(d) = n.eval(at(0, i), at(1, j), 0) {
+                seen.push(([i, j], d.p));
+            }
+        }
+    }
+    // Whether a place belongs to the face is a dear question, so it is asked once, and only where the answer
+    // can matter: at a place that reaches further than what is known, or whose neighbours could.
+    let mut asked: BTreeMap<[usize; 2], Option<bool>> = BTreeMap::new();
+    for k in 0..3 {
+        for up in [false, true] {
+            let high = |x: f64| if up { x } else { -x };
+            let step = seen.windows(2).filter(|w| w[0].0[0] == w[1].0[0]).map(|w| (w[0].1[k] - w[1].1[k]).abs());
+            let mut slack = step.fold(0.0f64, f64::max);
+            let rows = seen.iter().zip(seen.iter().skip(GRID)).filter(|(a, b)| a.0[1] == b.0[1]);
+            slack = rows.map(|(a, b)| (a.1[k] - b.1[k]).abs()).fold(slack, f64::max);
+            let mut order: Vec<&([usize; 2], [f64; 3])> = seen.iter().collect();
+            order.sort_by(|a, b| high(b.1[k]).total_cmp(&high(a.1[k])));
+            for (place, p) in order {
+                let known = if up { out.hi[k] } else { -out.lo[k] };
+                if high(p[k]) + slack <= known {
+                    break;
+                }
+                let start = [at(0, place[0]), at(1, place[1])];
+                match *asked.entry(*place).or_insert_with(|| inside(start[0], start[1])) {
+                    Some(true) => {
+                        out.add(*p);
+                        climb(n, r, start, k, inside, out, doubt);
+                        break;
                     }
-                    if d.p[k] < b[0].0 {
-                        b[0] = (d.p[k], [u, v]);
-                    }
-                    if d.p[k] > b[1].0 {
-                        b[1] = (d.p[k], [u, v]);
-                    }
+                    Some(false) => {}
+                    None => doubt.push(*p),
                 }
             }
         }
     }
-    for (k, b) in best.iter().enumerate() {
-        for &(value, start) in b {
-            if !value.is_finite() {
-                continue;
-            }
-            let [mut u, mut v] = start;
-            for _ in 0..STEPS {
-                let Ok(d) = n.eval(u, v, 2) else { break };
-                match inside(u, v) {
-                    Some(true) => out.add(d.p),
-                    Some(false) => {}
-                    None => doubt.push(d.p),
-                }
-                let (Some(su), Some(sv), Some(a), Some(b), Some(c)) = (d.su, d.sv, d.suu, d.suv, d.svv) else { break };
-                let det = a[k] * c[k] - b[k] * b[k];
-                if det == 0.0 {
-                    break;
-                }
-                let du = (b[k] * sv[k] - c[k] * su[k]) / det;
-                let dv = (b[k] * su[k] - a[k] * sv[k]) / det;
-                let next = [(u + du).clamp(r[0].0, r[0].1), (v + dv).clamp(r[1].0, r[1].1)];
-                if next == [u, v] || !next.iter().all(|x| x.is_finite()) {
-                    break;
-                }
-                [u, v] = next;
+}
+
+/// Goes from `start` to the place where the surface is square to the axis `k`, by Newton steps.
+fn climb(
+    n: &NurbsSurface,
+    r: [(f64, f64); 2],
+    start: [f64; 2],
+    k: usize,
+    inside: &dyn Fn(f64, f64) -> Option<bool>,
+    out: &mut Extent,
+    doubt: &mut Vec<[f64; 3]>,
+) {
+    let [mut u, mut v] = start;
+    for _ in 0..STEPS {
+        let Ok(d) = n.eval(u, v, 2) else { break };
+        if out.grows(d.p) {
+            match inside(u, v) {
+                Some(true) => out.add(d.p),
+                Some(false) => {}
+                None => doubt.push(d.p),
             }
         }
+        let (Some(su), Some(sv), Some(a), Some(b), Some(c)) = (d.su, d.sv, d.suu, d.suv, d.svv) else { break };
+        let det = a[k] * c[k] - b[k] * b[k];
+        if det == 0.0 {
+            break;
+        }
+        let du = (b[k] * sv[k] - c[k] * su[k]) / det;
+        let dv = (b[k] * su[k] - a[k] * sv[k]) / det;
+        let next = [(u + du).clamp(r[0].0, r[0].1), (v + dv).clamp(r[1].0, r[1].1)];
+        if next == [u, v] || !next.iter().all(|x| x.is_finite()) {
+            break;
+        }
+        [u, v] = next;
     }
 }
