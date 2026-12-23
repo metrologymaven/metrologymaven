@@ -259,7 +259,10 @@ fn a_circumscribed_cylinder_states_the_gap_that_was_proven() {
     let pts = PointsView::new(&q, None).unwrap();
     let params = FitParams::new(Method::MinimumCircumscribed);
     let full = fit_mcc_cylinder(&pts, &params, Some(5)).unwrap();
-    let got = MccCylinderFit.fit(&pts, &params, Some(5)).unwrap();
+    // So few points also lie on a cylinder across this one; the direction says which is meant.
+    let mut known = params.clone();
+    known.constraints.push(Constraint::NearAxisDirection([-0.465, 0.76, 0.454]));
+    let got = MccCylinderFit.fit(&pts, &known, Some(5)).unwrap();
     assert_eq!(got.certificate.unwrap().gap, full.gap);
     assert!(full.gap >= mcc_cyl::CROSS_TOL * 0.01, "{:e}", full.gap);
 }

@@ -654,7 +654,9 @@ pub(super) fn others(
         }
     }
     if differ.is_empty() {
-        return Ok(None);
+        // Five places lie on a cylinder whatever they are of.
+        let few = near.is_none() && cloud.places <= 5.0;
+        return Ok(few.then_some(Doubt { others: Vec::new(), wide: true }));
     }
     let (mut others, mut wide) = (Vec::new(), false);
     for c in &differ {
