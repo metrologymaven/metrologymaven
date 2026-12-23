@@ -9,7 +9,7 @@
 #[path = "common/prism.rs"]
 mod prism;
 
-use fid_geo_cad::FaceIx;
+use fid_geo_cad::{Body, BodyBuilder, Curve2, CurveDef, CurveParams, FaceIx, Frame, Sense, SurfaceDef, SurfaceParams};
 use fid_geo_dist::{
     FaceSetTarget, HitSign, ProjectError, Projection, ProjectionOptions, ProjectionTarget, SignStatus, Unanswered,
 };
@@ -35,10 +35,9 @@ struct Count {
     /// On the wrong side, and the largest distance of one of them.
     wrong: usize,
     far: f64,
-    /// On the other side, but nearer to the surface than the gap: there the faces and the edges do not agree on
-    /// where the surface is.
+    /// Without a side because they are nearer to the surface than the gap.
     near: usize,
-    /// Without a side, and the largest distance of one of them.
+    /// Without a side though farther than that, and the largest distance of one of them.
     open: usize,
     open_far: f64,
     /// Refused, because the edge lies too far off its face.
@@ -69,15 +68,17 @@ fn judge(part: &Part, seed: u64, points: usize, reach: f64) -> Count {
         let out = match h.sign {
             HitSign::Cad(SignStatus::Outside) => true,
             HitSign::Cad(SignStatus::Inside) => false,
+            _ if h.distance <= gap => {
+                c.near += 1;
+                continue;
+            }
             _ => {
                 c.open += 1;
                 c.open_far = c.open_far.max(h.distance);
                 continue;
             }
         };
-        if out != part.outside(p) && h.distance <= gap {
-            c.near += 1;
-        } else if out != part.outside(p) {
+        if out != part.outside(p) {
             c.wrong += 1;
             c.far = c.far.max(h.distance);
         }
@@ -85,7 +86,7 @@ fn judge(part: &Part, seed: u64, points: usize, reach: f64) -> Count {
     c
 }
 
-/// No point farther from the surface than the gap is on the wrong side, and hardly any is without one.
+/// No point is on the wrong side, and hardly any farther from the surface than the gap is without one.
 #[test]
 fn the_side_beside_edges_off_their_faces() {
     use Side::{Arc, Flat, Spline};
@@ -124,7 +125,8 @@ fn the_side_beside_edges_off_their_faces() {
                 }
             }
         }
-        assert!(sum.open * 200 <= sum.points && sum.near * 200 <= sum.points, "{gap}: {sum:?}");
+        // One in a hundred of these points is nearer than 30 micrometres to the edge, the largest gap.
+        assert!(sum.open * 200 <= sum.points && sum.near * 50 <= sum.points, "{gap}: {sum:?}");
         if gap <= 1e-6 {
             assert!(sum.open + sum.near <= 1, "{gap}: {sum:?}");
         }
@@ -160,4 +162,125 @@ fn a_point_over_a_recessed_face_of_a_sharp_tip() {
             assert!((h.signed_distance + p[1]).abs() <= 1.1 * gap, "{gap} {p:?}: {}", h.signed_distance);
         }
     }
+}
+
+/// Nearer than the gap a point has no side of record, and a value with a sign tells twice the gap.
+#[test]
+fn nearer_than_the_gap_no_side_is_sure() {
+    let gap = 1e-5;
+    let part = Part { off: vec![gap, 0.0, 0.0], ..tip(90.0, [Side::Flat; 2]) };
+    let body = part.body();
+    let all: Vec<FaceIx> = body.shells().iter().flat_map(|s| s.faces().to_vec()).collect();
+    let set = FaceSetTarget::new(&body, FrameRef::from_bytes([7; 16]), &all).unwrap();
+    // The foot of the first is on the edge, that of the second inside a face beside it; the others are farther
+    // from the surface, or farther from the edge, than the gap.
+    for (p, near) in [
+        ([-2e-6, -3e-6, 0.03], true),
+        ([1.5e-5, -4e-6, 0.03], true),
+        ([1.5e-5, -2e-5, 0.03], false),
+        ([1e-4, -4e-6, 0.03], false),
+    ] {
+        let (_, hit) = set.closest(p, &ProjectionOptions::default()).unwrap().unwrap();
+        let s = set.incidence().signed(p, &hit).unwrap();
+        let told = set.incidence().incident_from(p, &hit).unwrap().iter().fold(0.0, |g: f64, i| g.max(i.gap_m));
+        assert_eq!(s.status == SignStatus::Undecidable, near, "{p:?}: {s:?}");
+        assert_eq!(told > 1.99 * gap && s.bound > 1.99 * gap, near, "{p:?}: {told} {s:?}");
+    }
+}
+
+/// A point of a plane and its outward normal.
+type Plane = ([f64; 3], [f64; 3]);
+
+/// A pyramid on a square of 2 `half`, its tip at the origin, `height` along z, every side moved out by `off`.
+/// The sides come first, then the base.
+fn pyramid(half: f64, height: f64, off: f64) -> (Body, Vec<Plane>) {
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let cross =
+        |a: [f64; 3], b: [f64; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let unit = |a: [f64; 3]| a.map(|x| x / dot(a, a).sqrt());
+    let base = [[half, half], [-half, half], [-half, -half], [half, -half]];
+    let mut at = vec![[0.0; 3]];
+    at.extend(base.map(|c| [c[0], c[1], height]));
+    let mut b = BodyBuilder::new([6; 16]);
+    for p in &at {
+        b.add_vertex(*p, None);
+    }
+    // Edges 0 to 3 lead up from the tip, 4 to 7 run around the base.
+    let ends: Vec<(usize, usize)> = (1..5).map(|k| (0, k)).chain((1..5).map(|k| (k, k % 4 + 1))).collect();
+    for &(p, q) in &ends {
+        let d = sub(at[q], at[p]);
+        let side = cross(d, if d[2] == 0.0 { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] });
+        let frame = Frame { origin: at[p], axis: unit(side), ref_dir: unit(d) };
+        let line = CurveDef::analytic(CurveParams::Line { frame }).unwrap();
+        b.add_edge(Some(line), p, q, [0.0, dot(d, d).sqrt()], None);
+    }
+    let mut loops: Vec<Vec<(usize, Sense)>> =
+        (0..4).map(|k| vec![((k + 1) % 4, Sense::Same), (4 + k, Sense::Reversed), (k, Sense::Reversed)]).collect();
+    loops.push((4..8).map(|k| (k, Sense::Same)).collect());
+    let (mut planes, mut faces) = (Vec::new(), Vec::new());
+    for (f, edges) in loops.iter().enumerate() {
+        let along = |(e, s): (usize, Sense)| {
+            let (p, q) = ends[e];
+            if s == Sense::Same {
+                sub(at[q], at[p])
+            } else {
+                sub(at[p], at[q])
+            }
+        };
+        let axis = unit(cross(along(edges[0]), along(edges[1])));
+        let (x, start) = (unit(along(edges[0])), at[ends[edges[0].0].0]);
+        let y = cross(axis, x);
+        let move_by = if f < 4 { off } else { 0.0 };
+        let origin = std::array::from_fn(|k| start[k] + move_by * axis[k]);
+        let mut members = Vec::new();
+        for &(e, s) in edges {
+            let (p, q) = ends[e];
+            let (w, d) = (sub(at[p], start), unit(sub(at[q], at[p])));
+            let pc = Curve2::line([dot(w, x), dot(w, y)], [dot(d, x), dot(d, y)]).unwrap();
+            members.push(b.add_coedge(e, s, Some(pc), None));
+        }
+        let lp = b.add_loop(members, true, None);
+        let frame = Frame { origin, axis, ref_dir: x };
+        faces.push(b.add_face(
+            SurfaceDef::analytic(SurfaceParams::Plane { frame }).unwrap(),
+            Sense::Same,
+            vec![lp],
+            None,
+        ));
+        planes.push((origin, axis));
+    }
+    b.add_shell(faces, true);
+    (b.build().unwrap(), planes)
+}
+
+/// A limit of the rule (module docs of `incid`): the opposite sides of a slender pyramid meet in its tip only and
+/// are not held against each other. Near the tip, where the material is thinner than the gap, a point can get the
+/// side of the far wall. Nowhere else.
+#[test]
+fn faces_that_meet_in_a_vertex_only_are_a_limit() {
+    let gap = 1e-5;
+    let angle = 5f64.to_radians();
+    let (body, planes) = pyramid(0.1 * (angle / 2.0).tan(), 0.1, -gap);
+    let all: Vec<FaceIx> = body.shells().iter().flat_map(|s| s.faces().to_vec()).collect();
+    let set = FaceSetTarget::new(&body, FrameRef::from_bytes([7; 16]), &all).unwrap();
+    let mut rng = Rng(SEED);
+    let (mut wrong, mut farthest) = (0, 0.0f64);
+    for _ in 0..4000 {
+        let mut c = || 2.0 * rng.next() - 1.0;
+        // Beside two opposite sides, near the tip: there the sides are some micrometres wide.
+        let p = [2e-4 * c(), 1e-5 * c(), 4e-4 * (1.0 + c())];
+        let Ok(Projection::Hit(h)) = set.project(p, &ProjectionOptions::default()) else { panic!("{p:?}") };
+        let out = planes.iter().any(|(o, n)| (0..3).map(|k| (p[k] - o[k]) * n[k]).sum::<f64>() > 0.0);
+        let told = match h.sign {
+            HitSign::Cad(SignStatus::Outside) => true,
+            HitSign::Cad(SignStatus::Inside) => false,
+            _ => continue,
+        };
+        if told != out {
+            wrong += 1;
+            farthest = farthest.max((h.foot[0].powi(2) + h.foot[1].powi(2) + h.foot[2].powi(2)).sqrt());
+        }
+    }
+    assert!(wrong > 0 && farthest <= 4.0 * gap / angle.sin(), "{wrong} {farthest}");
 }

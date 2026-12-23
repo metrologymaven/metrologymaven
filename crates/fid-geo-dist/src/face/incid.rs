@@ -84,8 +84,15 @@
 //! Near a sharp edge that lies off its faces the material (or the notch) is thinner than the gap, and the nearest
 //! place can be inside the face on its far side. A foot in the interior of a face within [`SHARP_REACH`] times
 //! `g / sin a` of such an edge, `a` the angle between the faces, is therefore held against the faces at the edge as
-//! well; `g` and `a` are the largest and the smallest at [`SHARP_PLACES`] places of the edge. \[unverified\] beyond those places, and
-//! faces that meet in a vertex only are not held against each other.
+//! well; `g` and `a` are the largest and the smallest at [`SHARP_PLACES`] places of the edge, \[unverified\] between
+//! them. Faces that meet in a vertex only are not held against each other: near the tip of a slender pyramid the
+//! side can be that of the far wall.
+//!
+//! **Nearer than the gap** to a face or an edge there is no sure side at all, because edges and faces do not agree on
+//! where the surface is. Such a point, with its foot on the edge or within [`SHARP_REACH`] gaps of it, has the
+//! status [`SignStatus::Undecidable`] from [`Incid::signed`], and [`Incid::incident_from`] gives twice the gap as
+//! [`Incident::gap_m`]: a value with the sign of these normals is uncertain by that. Everywhere else beside the
+//! edge the value is uncertain by the gap. [`Signed::bound`] holds either.
 //!
 //! # Degenerate normals (surface poles and apexes)
 //!
@@ -145,7 +152,7 @@ pub const MAP_TOL_M: f64 = 1e-6;
 /// [`MAP_TOL_M`] \[unverified\]: a chosen limit, 30 micrometres on a part of 300 mm.
 pub const GAP_REL: f64 = 1e-4;
 
-/// How far from a sharp edge off its faces the side is held against the faces there (module docs).
+/// How many gaps from an edge off its faces a foot counts as beside it (module docs).
 pub const SHARP_REACH: f64 = 4.0;
 
 /// Places at which an edge is measured for that.
@@ -190,6 +197,7 @@ pub struct Incident {
     pub fallback: bool,
     /// How far the foot is from the place of this face's surface where the normal is taken, metres: at an
     /// edge how far that lies off the face there. The distance at such a foot is uncertain by this much.
+    /// [`Incid::incident_from`] gives twice the gap for a point nearer than the gap.
     pub gap_m: f64,
 }
 
@@ -495,15 +503,36 @@ pub struct Incid<'b> {
     adj: Adjacency<'b>,
     pcurves: Pcurves,
     gap_limit_m: f64,
-    sharp: OnceLock<Vec<Vec<Sharp>>>,
+    loose: OnceLock<LooseEdges>,
 }
 
-/// A sharp edge of a face that lies off one of its faces.
+/// The edges that lie off a face by more than [`DEFAULT_TOL_M`].
+#[derive(Debug, Clone, Default)]
+struct LooseEdges {
+    of_face: Vec<Vec<Loose>>,
+    largest: f64,
+}
+
 #[derive(Debug, Clone, Copy)]
-struct Sharp {
+struct Loose {
     edge: EdgeIx,
-    /// How far from the edge the faces may cross.
-    reach: f64,
+    /// How far it lies off a face at most.
+    gap: f64,
+    /// How far from the edge the faces may cross, when they meet at a sharp angle.
+    crossing: Option<f64>,
+}
+
+/// What [`Incid::judged`] says of a point.
+struct Judged {
+    list: Vec<Incident>,
+    /// The faces of the list tell the side.
+    clear: bool,
+    /// The point is nearer than the gap of an edge there.
+    near: bool,
+}
+
+fn largest_gap_of(list: &[Incident]) -> f64 {
+    list.iter().fold(0.0, |g, i| if i.gap_m > g { i.gap_m } else { g })
 }
 
 /// A face's outward normal and whether the fallback gave it.
@@ -538,7 +567,7 @@ impl<'b> Incid<'b> {
         }
         let limit = GAP_REL * size;
         let gap_limit_m = if limit > MAP_TOL_M { limit } else { MAP_TOL_M };
-        Ok(Incid { adj, pcurves, gap_limit_m, sharp: OnceLock::new() })
+        Ok(Incid { adj, pcurves, gap_limit_m, loose: OnceLock::new() })
     }
 
     /// How far an edge may lie off its face here (module docs, [`GAP_REL`]).
@@ -594,15 +623,18 @@ impl<'b> Incid<'b> {
     /// result has status [`SignStatus::Undefined`] and the unsigned distance; that is not an
     /// error.
     pub fn signed(&self, p: [f64; 3], hit: &FaceHit) -> Result<Signed, IncidError> {
-        let (list, clear) = match self.judged(p, hit) {
-            Ok((list, clear)) => (Ok(list), clear),
-            Err(e) => (Err(e), true),
-        };
-        match list {
-            Ok(list) => {
+        match self.judged(p, hit) {
+            Ok(Judged { list, clear, near }) => {
                 let pairs: Vec<(V3, f64)> = list.iter().map(|i| (i.normal, i.angle)).collect();
-                let s = cad_sign(p, hit.foot, FOOT_ERROR_M, &pairs).map_err(IncidError::Sign)?;
-                Ok(if clear { s } else { Signed { distance: s.unsigned, status: SignStatus::Undecidable, ..s } })
+                let mut s = cad_sign(p, hit.foot, FOOT_ERROR_M, &pairs).map_err(IncidError::Sign)?;
+                let gap = largest_gap_of(&list);
+                if gap > DEFAULT_TOL_M {
+                    s.bound += gap;
+                }
+                if (near || !clear) && matches!(s.status, SignStatus::Inside | SignStatus::Outside) {
+                    s = Signed { distance: s.unsigned, status: SignStatus::Undecidable, ..s };
+                }
+                Ok(s)
             }
             Err(Undefined::Error(e)) => Err(e),
             Err(Undefined::Sign { reason, .. }) => {
@@ -629,29 +661,67 @@ impl<'b> Incid<'b> {
     /// [`Incid::incident_at`], or the one of them that `p` lies over when the edge or vertex at the foot lies
     /// off its faces (module docs). [`IncidError::Mapping`] where they do not tell the side.
     pub fn incident_from(&self, p: [f64; 3], hit: &FaceHit) -> Result<Vec<Incident>, Undefined> {
-        match self.judged(p, hit)? {
-            (list, true) => Ok(list),
-            (list, false) => {
-                let gap = list.iter().fold(0.0, |g, i| if i.gap_m > g { i.gap_m } else { g });
-                Err(IncidError::Mapping { face: hit.face.clone(), deviation_m: gap }.into())
-            }
+        let Judged { list, clear, .. } = self.judged(p, hit)?;
+        if clear {
+            return Ok(list);
         }
+        Err(IncidError::Mapping { face: hit.face.clone(), deviation_m: largest_gap_of(&list) }.into())
     }
 
     /// The faces that tell the side of `p`, and whether they do.
-    fn judged(&self, p: V3, hit: &FaceHit) -> Result<(Vec<Incident>, bool), Undefined> {
-        let a = self.around(hit)?;
+    fn judged(&self, p: V3, hit: &FaceHit) -> Result<Judged, Undefined> {
+        let around = self.around(hit)?;
+        let own_gap = around.gap();
+        let (mut list, clear) = self.telling(p, hit, around)?;
+        let gap = self.gap_beyond(hit, own_gap)?;
+        if let Some(gap) = gap {
+            list.iter_mut().for_each(|i| i.gap_m = 2.0 * gap);
+        }
+        Ok(Judged { list, clear, near: gap.is_some() })
+    }
+
+    /// The largest gap at or beside the foot that is not less than the distance. An edge farther off than any
+    /// may be counts with the limit: it says nothing of the inside of a face farther away.
+    fn gap_beyond(&self, hit: &FaceHit, own: f64) -> Result<Option<f64>, IncidError> {
+        let loose = self.loose_edges();
+        let mut most = if own > DEFAULT_TOL_M && own >= hit.distance { Some(own) } else { None };
+        if hit.distance > loose.largest {
+            return Ok(most);
+        }
+        let faces = match &hit.feature {
+            FaceFeature::Interior => vec![hit.face.clone()],
+            FaceFeature::Edge(id) => self.adj.faces_of_edge(id)?,
+            FaceFeature::Vertex(id) => self.adj.faces_of_vertex(id)?,
+        };
+        for id in &faces {
+            for e in loose.of_face.get(self.face_ix(id)?.index()).into_iter().flatten() {
+                let gap = if e.gap > self.gap_limit_m { self.gap_limit_m } else { e.gap };
+                if gap >= hit.distance
+                    && most.is_none_or(|m| gap > m)
+                    && self.place_on(e.edge, SHARP_REACH * gap, hit.foot)?.is_some()
+                {
+                    most = Some(gap);
+                }
+            }
+        }
+        Ok(most)
+    }
+
+    /// The faces that tell the side of `p` among those around its foot, and whether they do.
+    fn telling(&self, p: V3, hit: &FaceHit, a: Around) -> Result<(Vec<Incident>, bool), Undefined> {
         let one = |a: &Around, k: usize| a.list.get(k).copied().into_iter().collect::<Vec<_>>();
         if let (FaceFeature::Interior, [own]) = (&hit.feature, a.list.as_slice()) {
             let own_side = dot3(sub3(p, hit.foot), own.normal);
-            for near in self.sharp_edges(self.face_ix(&hit.face)?) {
-                let Some((id, at, t)) = self.place_on(near, hit.foot)? else { continue };
-                let Ok(around) = self.at_edge(self.face_ix(&hit.face)?, id, at, Some(t), f64::INFINITY) else {
+            let face = self.face_ix(&hit.face)?;
+            for e in self.loose_edges().of_face.get(face.index()).into_iter().flatten() {
+                let Some(reach) = e.crossing else { continue };
+                let Some((id, at, t)) = self.place_on(e.edge, reach, hit.foot)? else { continue };
+                let Ok(around) = self.at_edge(face, id, at, Some(t), f64::INFINITY) else {
                     return Ok((a.list, false));
                 };
                 match around.outside(p, at) {
                     Some(outside) if own_side != 0.0 && outside != (own_side > 0.0) => {
-                        self.within(self.face_ix(&hit.face)?, around.gap(), self.gap_limit_m)?;
+                        self.within(face, around.gap(), self.gap_limit_m)?;
                         let list = around.one_for(p, hit.foot, outside).map(|k| one(&around, k));
                         let clear = list.is_some();
                         let mut list = list.unwrap_or(around.list.clone());
@@ -671,60 +741,66 @@ impl<'b> Incid<'b> {
         })
     }
 
-    /// The sharp edges of face `f` that lie off a face (module docs).
-    fn sharp_edges(&self, f: FaceIx) -> &[Sharp] {
-        let all = self.sharp.get_or_init(|| {
-            let mut all = vec![Vec::new(); self.body().faces().len()];
+    fn loose_edges(&self) -> &LooseEdges {
+        self.loose.get_or_init(|| {
+            let mut all = LooseEdges { of_face: vec![Vec::new(); self.body().faces().len()], largest: 0.0 };
             for edge in self.body().edges() {
-                let Some(EntityIx::Edge(ix)) = self.body().lookup(edge.id()) else { continue };
-                let Some((reach, faces)) = self.sharp_reach(edge) else { continue };
+                let Some((loose, faces)) = self.looseness(edge) else { continue };
+                all.largest = if loose.gap > all.largest { loose.gap } else { all.largest };
                 for f in faces {
-                    if let Some(list) = all.get_mut(f.index()) {
-                        list.push(Sharp { edge: ix, reach });
+                    if let Some(list) = all.of_face.get_mut(f.index()) {
+                        list.push(loose);
                     }
                 }
             }
             all
-        });
-        all.get(f.index()).map_or(&[], Vec::as_slice)
+        })
     }
 
-    /// How far from `edge` its faces may cross, when they meet at a sharp angle and it lies off one of them.
-    fn sharp_reach(&self, edge: &Edge) -> Option<(f64, [FaceIx; 2])> {
+    /// How far `edge` lies off its two faces (module docs); `None` within [`DEFAULT_TOL_M`].
+    fn looseness(&self, edge: &Edge) -> Option<(Loose, [FaceIx; 2])> {
         let curve = edge.curve()?;
+        let Some(EntityIx::Edge(ix)) = self.body().lookup(edge.id()) else { return None };
         let uses = self.two_uses(edge.id()).ok()?;
         let [(_, a), (_, b)] = uses.as_slice() else { return None };
         let [t0, t1] = edge.param_range();
-        let at = |t: f64| -> Option<(f64, V3)> {
+        // The gap, and the sine of the angle between the faces where it is sharp.
+        let at = |k: u32, of: u32| -> Option<(f64, Option<f64>)> {
+            let t = t0 + (t1 - t0) * (f64::from(k) / f64::from(of - 1));
             let p = curve_point(curve, t)?;
-            let (mut gap, mut normals) = (0.0, [[0.0; 3]; 2]);
+            let (mut gap, mut normals) = (0.0, [None; 2]);
             for (c, n) in [*a, *b].into_iter().zip(&mut normals) {
                 let (uv, g) = self.nearest_uv(c, Some(t), p).ok()?;
                 gap = if g > gap { g } else { gap };
-                *n = self.outward(self.coedge(c).ok()?.2, uv).ok()??.0;
+                *n = self.outward(self.coedge(c).ok()?.2, uv).ok().flatten().map(|n| n.0);
             }
-            (dot3(normals[0], normals[1]) < 0.0).then(|| (gap, cross3(normals[0], normals[1])))
+            let sine = match normals {
+                [Some(m), Some(n)] if dot3(m, n) < 0.0 => norm3(cross3(m, n)),
+                _ => None,
+            };
+            Some((gap, sine))
         };
-        let place = |k: u32, of: u32| t0 + (t1 - t0) * (f64::from(k) / f64::from(of - 1));
-        // Most edges are not sharp: a few places tell.
-        if !(0..5).any(|k| at(place(k, 5)).is_some()) {
+        // Most edges lie on their faces: a few places tell.
+        if !(0..5).filter_map(|k| at(k, 5)).any(|(gap, sine)| gap > DEFAULT_TOL_M || sine.is_some()) {
             return None;
         }
-        let (mut most, mut least) = (0.0, 1.0);
-        for (gap, across) in (0..SHARP_PLACES).filter_map(|k| at(place(k, SHARP_PLACES))) {
-            most = if gap > most { gap } else { most };
-            let sine = norm3(across)?;
-            least = if sine < least { sine } else { least };
+        let (mut gap, mut least) = (0.0, None);
+        for (g, sine) in (0..SHARP_PLACES).filter_map(|k| at(k, SHARP_PLACES)) {
+            gap = if g > gap { g } else { gap };
+            least = match (sine, least) {
+                (Some(s), Some(l)) if s >= l => least,
+                (Some(s), _) => Some(s),
+                (None, _) => least,
+            };
         }
-        // Within the tolerance of the trim curves nothing crosses that could be told apart.
-        let sine = if least > 1e-3 { least } else { 1e-3 };
-        (most > DEFAULT_TOL_M)
-            .then_some((SHARP_REACH * most / sine, [self.coedge(*a).ok()?.2, self.coedge(*b).ok()?.2]))
+        let crossing = least.map(|s| SHARP_REACH * gap / if s > 1e-3 { s } else { 1e-3 });
+        (gap > DEFAULT_TOL_M)
+            .then_some((Loose { edge: ix, gap, crossing }, [self.coedge(*a).ok()?.2, self.coedge(*b).ok()?.2]))
     }
 
-    /// The place of the edge nearest to `foot`, when that is within its reach.
-    fn place_on(&self, near: &Sharp, foot: V3) -> Result<Option<(&'b TopologyId, V3, f64)>, IncidError> {
-        let edge = self.body().edge(near.edge).ok_or(IncidError::Eval)?;
+    /// The place of the edge nearest to `foot`, when that is within `reach`.
+    fn place_on(&self, e: EdgeIx, reach: f64, foot: V3) -> Result<Option<(&'b TopologyId, V3, f64)>, IncidError> {
+        let edge = self.body().edge(e).ok_or(IncidError::Eval)?;
         let Some(curve) = edge.curve() else { return Ok(None) };
         let [t0, t1] = edge.param_range();
         let t = if let Some(a) = curve.as_analytic() {
@@ -737,7 +813,7 @@ impl<'b> Incid<'b> {
             }
         } else {
             let n = curve.as_nurbs().ok_or(IncidError::Eval)?;
-            if !near_box(n.ctrl(), foot, near.reach) {
+            if !near_box(n.ctrl(), foot, reach) {
                 return Ok(None);
             }
             match invert_curve(n, foot) {
@@ -748,7 +824,7 @@ impl<'b> Incid<'b> {
         let t = clamp(t, t0, t1);
         let at = curve_point(curve, t).ok_or(IncidError::Eval)?;
         let d = norm3(sub3(at, foot)).ok_or(IncidError::Eval)?;
-        Ok((d <= near.reach).then(|| (edge.id(), at, t)))
+        Ok((d <= reach).then(|| (edge.id(), at, t)))
     }
 
     fn around(&self, hit: &FaceHit) -> Result<Around, Undefined> {
