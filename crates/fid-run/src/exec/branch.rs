@@ -122,9 +122,10 @@ pub trait RunBus {
         Vec::new()
     }
 
-    /// What a person has to know of what the steps did, asked once when they are done. The default knows nothing.
-    fn notes(&self) -> Vec<Note> {
-        Vec::new()
+    /// What a person has to know of what the steps did, and the names of parts and pieces in the results. The
+    /// default knows nothing.
+    fn notes(&self) -> (Vec<Note>, Vec<String>) {
+        (Vec::new(), Vec::new())
     }
 
     /// Commits the Run entity of `record`, whose branch is `branch`, as that branch's first entry
@@ -493,7 +494,12 @@ pub(crate) fn finalise_with(
         let files = files.iter().map(UnrecordedFile::to_value).collect();
         params.insert("unrecorded_files".to_owned(), CValue::Arr(files));
     }
-    let notes = bus.notes();
+    let (notes, names) = bus.notes();
+    // A file of many parts says nothing of one serial.
+    let names: Vec<CValue> = names.into_iter().filter(|n| n.len() <= 200).take(20).map(CValue::Str).collect();
+    if !names.is_empty() {
+        params.insert("part_names".to_owned(), CValue::Arr(names));
+    }
     if !notes.is_empty() {
         let notes = notes.iter().take(MAX_NOTES).map(Note::to_value).collect();
         params.insert("notes".to_owned(), CValue::Arr(notes));

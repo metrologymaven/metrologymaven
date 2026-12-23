@@ -147,6 +147,35 @@ fn rows_in(tree: &Tree, view: &dyn StateView, only: Option<&Uuid>) -> Result<Row
     }
     Ok(rows)
 }
+
+/// The parts that the results of `stage` name, and the pieces that the fields `K0014` of their AQDEF files name,
+/// which no field of a result takes.
+pub(crate) fn named(tree: &Tree, view: &dyn StateView, stage: &Uuid) -> Result<crate::part_names::Named, BusError> {
+    let mut out = crate::part_names::Named::default();
+    let mut read = BTreeSet::new();
+    for id in tree.tree_order() {
+        let Some(element) = tree.element(id).filter(|e| e.type_id() == "results.transcribed_result") else { continue };
+        let Some(digest) = element.slots().get(stage).and_then(|slot| slot.digest) else { continue };
+        let result = fields(payload(view, &digest)?)?;
+        if let Some(Str(part)) = result.get("part") {
+            out.parts.insert(part.clone());
+        }
+        let record = fid_types::Digest::parse(text(fields(get(result, "record")?)?, "digest")?).map_err(bad)?;
+        if !read.insert(record) {
+            continue;
+        }
+        if let Some(CValue::Arr(raw)) = fields(payload(view, &record)?)?.get("raw_fields") {
+            let raw = raw.iter().filter_map(|line| match line {
+                Str(line) => line.split_once(' '),
+                _ => None,
+            });
+            let piece = raw.filter(|(key, _)| key.split('/').next() == Some("K0014"));
+            out.pieces.extend(piece.map(|(_, name)| name.trim().to_owned()).filter(|name| !name.is_empty()));
+        }
+    }
+    Ok(out)
+}
+
 /// The results of `stage`, for whoever shows them ([`fid_run::play::results`]).
 pub(crate) fn measured(
     tree: &Tree,

@@ -678,13 +678,14 @@ pub const ALL_ARGUMENTS: &str = "(arguments)";
 
 /// Root `params_schema` keywords that constrain nothing beyond what the per-parameter checks
 /// cover (`properties`, `required`, `additionalProperties`, `type`) or assert nothing.
-const ROOT_PLAIN: [&str; 10] = [
+const ROOT_PLAIN: [&str; 11] = [
     "$comment",
     "$defs",
     "$id",
     "$schema",
     "additionalProperties",
     "description",
+    "examples",
     "properties",
     "required",
     "title",

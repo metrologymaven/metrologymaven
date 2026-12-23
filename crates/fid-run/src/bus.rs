@@ -95,6 +95,7 @@ const FINALISE_DEF: &str = r#"{
   "failure":{"type":"object","additionalProperties":false,"required":["code","step","text"],"description":"Why the run failed and at which step; none if it failed before its first step or at its end.","properties":{"code":{"type":"string","minLength":1,"maxLength":200},"step":{"type":["string","null"]},"text":{"type":"string","minLength":1,"maxLength":500}}},
   "notes":{"type":"array","maxItems":50,"description":"What a person has to know of the run all the same: what an import warned of, or that a file names another part than the serial.","items":{"type":"object","additionalProperties":false,"required":["code","text"],"properties":{"code":{"enum":["import_warning","other_part"]},"text":{"type":"string","minLength":1,"maxLength":500}}}},
   "outcome":{"enum":["succeeded","failed","cancelled"],"description":"How the run ended."},
+  "part_names":{"type":"array","maxItems":20,"items":{"type":"string","minLength":1,"maxLength":200},"description":"The names of parts and pieces in the results of the run, as its files write them."},
   "steps":{"type":"array","maxItems":20000,"description":"The steps the run sent, in that order: the entry each wrote or, if it wrote none, the digest of its result. They are compared with the entries of the branch.","items":{"type":"object","additionalProperties":false,"required":["entry","iteration_path","result","step"],"properties":{"entry":{"type":["string","null"],"pattern":"^sha256:[0-9a-f]{64}$"},"iteration_path":{"type":"array","maxItems":64,"items":{"type":"integer","minimum":0}},"result":{"type":["string","null"],"pattern":"^sha256:[0-9a-f]{64}$"},"step":{"type":"string"}}}},
   "steps_missing":{"type":"string","maxLength":500,"description":"Why there is no list of steps. Such a run cannot be compared."},
   "run":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","description":"The run, by its run_id."},
@@ -548,7 +549,11 @@ pub fn plan(
         };
         let def = manifest.commands.get(&command).ok_or_else(|| invariant("the command is gone"))?;
         let unusable = |file: &str, why: String| {
-            BusError::Precondition(PreconditionReason::False, Detail::new(&format!("output_unusable: {file}: {why}")))
+            BusError::Precondition(PreconditionReason::False, {
+                let what = "move it to another folder or name another serial";
+                let advice = if why.contains("exists") { format!("; {what}") } else { String::new() };
+                Detail::new(&format!("output_unusable: {file}: {why}{advice}"))
+            })
         };
         usable
             .and_then(|()| project.check_output(principal, def, &judged, &file))
@@ -636,6 +641,9 @@ pub fn fold_run(runs: &mut BTreeMap<Uuid7, RunRecord>, meta: &EntryMeta, body: &
         record.unrecorded =
             files.iter().map(handle).collect::<Option<_>>().ok_or_else(|| refuse("a file has no handle"))?;
     }
+    if let Some(CValue::Arr(names)) = body.get("part_names") {
+        record.part_names = names.iter().filter_map(|n| text(Some(n))).map(str::to_owned).collect();
+    }
     if let Some(CValue::Arr(notes)) = body.get("notes") {
         let notes = notes.iter().map(crate::record::Note::read).collect::<Option<_>>();
         record.notes = notes.ok_or_else(|| refuse("a note does not read"))?;
@@ -680,7 +688,7 @@ fn same_files(record: &RunRecord, runs: &BTreeMap<Uuid7, RunRecord>, imported: &
         let read = |run: &&RunRecord| {
             run.outcome() == Outcome::Succeeded
                 && run.trial() == record.trial()
-                && run.serial() != record.serial()
+                && (run.serial() != record.serial() || record.serial().is_none())
                 && (run.inputs().values().any(|i| i.sha256 == *digest) || run.step_files.values().any(|d| d == digest))
         };
         out.extend(runs.values().rev().find(read).map(|run| SameFile {
@@ -719,6 +727,8 @@ impl Start {
         let state = state_at(project, view)?;
         let record = plan(project, &state, ctx.principal(), &request, run_id, &Known::default())?.record;
         let mut record = if own.is_some() { record.with_branch(branch) } else { record };
+        let own_name = |r: &RunRecord| r.serial().is_some_and(|serial| r.part_names.contains(serial));
+        record.serial_names = project.runs()?.values().any(own_name);
         record.same_files = same_files(&record, &*project.runs()?, &*project.imported()?);
         let event = run_started(&record)?;
         let stage = project.open_stage(view, &record, &kept_by(&state, &record)?)?;
@@ -797,6 +807,7 @@ impl Finalise {
         result.remove("steps_missing");
         result.remove("failure");
         result.remove("notes");
+        result.remove("part_names");
         Ok((Event::new(EventType::new(RUN_FINISHED)?, params.clone()), CValue::Obj(result)))
     }
 

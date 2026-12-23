@@ -3770,6 +3770,74 @@ fn what_an_interrupted_run_wrote_does_not_stop_the_resume() {
         std::fs::remove_file(base.join("B.dfq")).unwrap();
         let last = done(send(&mut t, "program.resume_batch@1", obj(&[])));
         assert_eq!(states(&last), ["succeeded", "succeeded"]);
+        // Whoever looks later is told the same.
+        drop(t);
+        let shown = done(send(&mut open(&base, false), "program.show_batch@1", obj(&[])));
+        assert_eq!(field(&shown, "warnings"), field(&last, "warnings"));
+    }
+}
+
+/// Only what the interrupted run itself wrote gets another name: no file that a link leads to, none that somebody
+/// exported before the run with the same content, and none that a later run wrote.
+#[cfg(unix)]
+#[test]
+fn a_resume_renames_no_file_of_somebody_else() {
+    for how in ["link", "later run", "edited", "name taken"] {
+        let base = two_parts("programs-not-mine");
+        let archive = temp_dir("programs-not-mine-archive");
+        let mut t = open(&base, true);
+        let main = format!("{},{}", importing(1, INPUT_1), exporting_to(2, "root:work/{serial}.dfq"));
+        let main = format!("{main},{}", exporting_to(3, "root:work/{serial}-again.dfq"));
+        let param = file_param("input_1", "part1");
+        let doc = format!(r#"{MAPPED},"params":[{param}],"variables":[],"subroutines":[],"main":[{main}]"#);
+        let digest = written(&mut t, &base, &doc);
+        done(life(&mut t, "register", WRITTEN, &digest));
+        done(life(&mut t, "release", WRITTEN, &digest));
+        drop(t);
+        let (mut t, _) = open_desk(&base, false, Script { cancel_at: Some(2), ..Script::default() });
+        let row = obj(&[input("part2"), ("serial", s("A"))]);
+        let ask = obj(&[("bindings", CValue::Arr(vec![row])), ("program", s(WRITTEN))]);
+        assert_eq!(states(&done(send(&mut t, "program.run_batch@1", ask))), ["cancelled"]);
+        drop(t);
+        let file = base.join("A.dfq");
+        let was = std::fs::read(&file).unwrap();
+        let kept = match how {
+            "link" => {
+                std::fs::rename(&file, archive.join("A.dfq")).unwrap();
+                std::os::unix::fs::symlink(archive.join("A.dfq"), &file).unwrap();
+                archive.join("A.dfq")
+            }
+            "later run" => {
+                std::fs::remove_file(&file).unwrap();
+                let ask = [input("part2"), ("program", s(WRITTEN)), ("serial", s("A"))];
+                let ran = done(send(&mut open(&base, false), "program.run@1", obj(&ask)));
+                assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+                assert_eq!(std::fs::read(&file).unwrap(), was, "an export of the same part is the same file");
+                file.clone()
+            }
+            "edited" => {
+                std::fs::write(&file, "edited").unwrap();
+                file.clone()
+            }
+            _ => {
+                let branch = entries(&base.join("p")).iter().rev().find(|e| e.0.starts_with("run/")).unwrap().0.clone();
+                let end = branch.rsplit('-').next().unwrap();
+                std::fs::write(base.join(format!("A-interrupted-{end}.dfq")), "taken").unwrap();
+                file.clone()
+            }
+        };
+        let content = std::fs::read(&kept).unwrap();
+        let resumed = done(send(&mut open(&base, false), "program.resume_batch@1", obj(&[])));
+        assert_eq!(states(&resumed), ["failed"], "{how}: {resumed:?}");
+        assert_eq!(std::fs::read(&kept).unwrap(), content, "{how}");
+        let told = text_in(&resumed, "warnings", "message").concat();
+        let why = match how {
+            "link" => "it is a link or a folder",
+            "later run" => "has written a file of this name since",
+            "edited" => "it is not what the interrupted run wrote",
+            _ => "is taken",
+        };
+        assert!(told.contains("root:work/A.dfq keeps its name") && told.contains(why), "{how}: {told}");
     }
 }
 
@@ -3840,10 +3908,28 @@ fn a_run_says_what_speaks_against_its_file() {
     assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
     assert_eq!(text_in(&ran, "warnings", "code"), ["other_part", "import_warning"], "{ran:?}");
     let told = text_in(&ran, "warnings", "message");
-    assert!(told[0].contains("names the part SN-3") && told[1].contains("kfield_unmapped (K0014"), "{told:?}");
+    // The piece is another one; the kind of part says nothing, since no other is known here.
+    assert!(told[0].contains("names the piece X7") && !told[0].contains("SN-3"), "{told:?}");
+    assert!(told[1].contains("kfield_unmapped (K0014/1/1 X7"), "{told:?}");
     let shown = words_of(&std::fs::read(base.join(format!("r-{}.html", text(&ran, "run_id")))).unwrap());
-    let warned = shown.find("names another part, SN-3").unwrap_or_else(|| panic!("{shown}"));
+    let warned = shown.find("names the piece X7").unwrap_or_else(|| panic!("{shown}"));
     assert!(warned < shown.find("1 value").or(shown.find("The only value")).unwrap(), "{shown}");
+
+    // The name of the part alone: the kind of part, until a run has had its serial there.
+    let mut run = |name: &str, value: &str, serial: &str| {
+        let rows =
+            format!("K0100 1\nK1001 {name}\nK1900 source_software=C 1\nK2001/1 A\nK2142/1 mm\nK0001/1/1 {value}\n");
+        std::fs::write(base.join("in/k.dfq"), rows).unwrap();
+        let own = ("inputs", obj(&[("input_1", s("root:in/k.dfq"))]));
+        let ran = done(try_out(&mut t, &digest, &[own, ("serial", s(serial))]));
+        assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+        text_in(&ran, "warnings", "message").concat()
+    };
+    assert_eq!(run("Bracket", "1,011", "SN-20"), "");
+    assert_eq!(run("Bracket", "1,012", "SN-21"), "");
+    assert_eq!(run("SN-22", "1,013", "SN-22"), "");
+    assert!(run("SN-22", "1,014", "SN-23").contains("names the part SN-22, and the run was started for serial SN-23"));
+    assert!(run("sn-24", "1,015", "SN-24").contains("as sn-24 and the run as SN-24"));
 }
 
 /// Without an ID, a resume takes the batch that was cut off, not a later one that ended with a

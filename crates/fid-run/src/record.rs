@@ -49,7 +49,7 @@ use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Members of a record, sorted.
-pub const RECORD_KEYS: [&str; 18] = [
+pub const RECORD_KEYS: [&str; 19] = [
     "binding",
     "branch",
     "inputs",
@@ -63,6 +63,7 @@ pub const RECORD_KEYS: [&str; 18] = [
     "run_id",
     "same_files",
     "serial",
+    "serial_names",
     "shared_files",
     "step_files",
     "trial",
@@ -70,10 +71,11 @@ pub const RECORD_KEYS: [&str; 18] = [
     "variant",
 ];
 
-/// The members that records of older builds do not have, and `same_files` that a record has only if there are
-/// any: they gave no serial, shared no files that
+/// The members that records of older builds do not have, and `same_files` and `serial_names` that a record has only if there is
+/// something to say: they gave no serial, shared no files that
 /// they knew of, and nobody said that recorded files may be read.
-const LATER_KEYS: [&str; 5] = ["same_files", "serial", "shared_files", "step_files", "use_recorded_inputs"];
+const LATER_KEYS: [&str; 6] =
+    ["same_files", "serial", "serial_names", "shared_files", "step_files", "use_recorded_inputs"];
 
 /// Most bound inputs one record may name (the family's parameter limit).
 pub const MAX_INPUTS: usize = fid_program::family::MAX_PARAMS;
@@ -215,6 +217,10 @@ pub struct RunRecord {
     pub(crate) shared_files: BTreeMap<String, Digest>,
     pub(crate) step_files: BTreeMap<String, Digest>,
     pub(crate) same_files: Vec<SameFile>,
+    /// Whether an earlier run of the project had its serial in its results, so that the names there are serials.
+    pub(crate) serial_names: bool,
+    /// The names of parts and pieces in the results, from its outcome; no member of the record.
+    pub(crate) part_names: BTreeSet<String>,
     /// The notes of its outcome; no member of the record.
     pub(crate) notes: Vec<Note>,
     /// The handles that the outcome of the run lists as `unrecorded_files`. They come from there and are no
@@ -299,6 +305,11 @@ impl RunRecord {
     /// The files of the run that were in the project before, for another part or without a run.
     pub fn same_files(&self) -> &[SameFile] {
         &self.same_files
+    }
+
+    /// Whether an earlier run of the project had its serial in its results.
+    pub fn serial_names(&self) -> bool {
+        self.serial_names
     }
 
     /// The notes of the outcome, once the run has ended.
@@ -401,7 +412,8 @@ impl RunRecord {
         ];
         let same = self.same_files.iter().map(SameFile::to_value).collect();
         let same = (!self.same_files.is_empty()).then_some(("same_files", CValue::Arr(same)));
-        CValue::Obj(pairs.into_iter().chain(same).map(|(k, v)| (k.to_owned(), v)).collect())
+        let names = self.serial_names.then_some(("serial_names", CValue::Bool(true)));
+        CValue::Obj(pairs.into_iter().chain(same).chain(names).map(|(k, v)| (k.to_owned(), v)).collect())
     }
 
     /// The canonical bytes (RFC 8785).
@@ -501,6 +513,8 @@ impl RunRecord {
                 }
                 Some(_) => return Err(RecordError("same_files")),
             },
+            serial_names: o.contains_key("serial_names") && flag("serial_names")?,
+            part_names: BTreeSet::new(),
             notes: Vec::new(),
             unrecorded: BTreeSet::new(),
             last_row: None,
@@ -539,6 +553,7 @@ pub(crate) fn older_params(record: &RunRecord) -> Option<CValue> {
         && !record.use_recorded_inputs
         && record.shared_files.is_empty()
         && record.same_files.is_empty()
+        && !record.serial_names
         && record.step_files.is_empty();
     let CValue::Obj(mut params) = run_params(record) else { return None };
     params.retain(|k, _| !LATER_KEYS.contains(&k.as_str()));
@@ -616,6 +631,21 @@ pub const RECORD_SCHEMA: &str = r#"{
     "shared_files": {"type": "object", "additionalProperties": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}},
     "step_files": {"type": "object", "additionalProperties": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}},
     "serial": {"type": ["string", "null"], "pattern": "^[A-Za-z0-9]([A-Za-z0-9._-]{0,62}[A-Za-z0-9])?$"},
+    "same_files": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["file", "run", "serial"],
+        "properties": {
+          "file": {"type": "string", "minLength": 1},
+          "run": {"type": ["string", "null"]},
+          "serial": {"type": ["string", "null"]}
+        }
+      }
+    },
+    "serial_names": {"type": "boolean"},
     "trial": {"type": "boolean"},
     "use_recorded_inputs": {"type": "boolean"},
     "variant": {"type": ["string", "null"], "minLength": 1, "maxLength": 64}

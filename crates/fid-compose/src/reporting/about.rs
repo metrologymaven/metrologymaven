@@ -410,8 +410,7 @@ fn subject(data: &Data, run: Option<&RunPart>, state: &State) -> String {
     lines.extend(run.map(RunPart::subject));
     if !data.files.is_empty() {
         let parts: BTreeSet<&str> = parts;
-        let other = parts.first().filter(|_| parts.len() == 1).and_then(|part| run?.named(part)).unwrap_or_default();
-        lines.push(format!("Part: {}{other}", one_of(parts, "parts", "not named in the source file")));
+        lines.push(format!("Part: {}", one_of(parts, "parts", "not named in the source file")));
         lines.push(match (measured.first(), measured.last()) {
             (Some(first), Some(last)) if first == last => format!("Measured: {first}"),
             (Some(first), Some(last)) => format!("Measured: {first} to {last}"),
@@ -545,8 +544,7 @@ pub(super) fn add(
 
     blocks.add_text("subject", &subject(data, run, state))?;
     let known = !data.imported.is_empty() || data.files.iter().any(|f| f.skipped_count > 0);
-    let parts = data.imported.iter().filter_map(|i| i.part.as_deref()).collect();
-    let mut first = run.map(|run| run.first(&parts)).unwrap_or_default();
+    let mut first = run.map(RunPart::first).unwrap_or_default();
     first.extend(comparisons.first());
     first.extend(first_facts(&data.imported, &data.files));
     let undecided =

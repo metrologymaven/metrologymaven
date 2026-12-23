@@ -354,6 +354,8 @@ pub fn prepare_run(
         shared_files: BTreeMap::new(),
         step_files: BTreeMap::new(),
         same_files: Vec::new(),
+        serial_names: false,
+        part_names: BTreeSet::new(),
         notes: Vec::new(),
         unrecorded: BTreeSet::new(),
         last_row: None,

@@ -331,7 +331,12 @@ pub(crate) fn convert_if(
                 let CValue::Obj(args) = &c.args else { return Err(ConvError::BadEntry(c.entry)) };
                 let args = versioned.as_ref().unwrap_or(args);
                 let (mut named, mut fixed) = (BTreeSet::new(), BTreeSet::new());
-                let elements_of = naming(def, args, own);
+                // The step gets the digest of its own part from a step before it.
+                let mut naming_args = args.clone();
+                if (c.command.as_str(), c.major) == (ATTACH, 1) {
+                    naming_args.remove("statement");
+                }
+                let elements_of = naming(def, &naming_args, own);
                 identities(&elements_of, &mut named);
                 fixed_identities(&elements_of, &mut fixed);
                 used.extend(named.intersection(&elements.shared).cloned());

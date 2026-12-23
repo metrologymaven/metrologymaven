@@ -36,6 +36,7 @@ pub mod leftover;
 mod leftovers;
 mod lifecycle;
 pub mod mcp;
+mod part_names;
 mod pins;
 pub mod presence;
 mod programs;

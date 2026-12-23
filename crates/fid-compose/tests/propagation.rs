@@ -960,9 +960,12 @@ fn a_proposal_pushes_nothing_aside() {
 /// was typed is that of the recorded part, so the program has a step that finds the one of its own.
 #[test]
 fn a_recorded_uncertainty_is_attached_to_the_next_part() {
-    let p = Project::new("select-program");
+    let p = Project::empty("select-program");
+    let ring = p.run("Ring");
+    p.stage(&ring, "zero");
+    p.import("zero", &[("C01", "10.004")]);
     p.bound(true, &p.store(diameter()), &DIAMETER);
-    p.stage(&p.run("Ring"), "first");
+    p.stage(&ring, "first");
     let row = |file: &str, value: &str| {
         let text = format!("characteristic_id;actual;unit;lsl;usl\nC01;{value};mm;9.99;10.01\n");
         std::fs::write(p.0.join(format!("in/{file}.csv")), text).unwrap();
@@ -1010,5 +1013,6 @@ fn a_recorded_uncertainty_is_attached_to_the_next_part() {
     let [(main, first), (run, next)] = &attached[..] else { panic!("{attached:?}") };
     assert_eq!((main.as_str(), run), ("main", &text(&ran, "branch")));
     assert!(first.contains(&digest) && !next.contains(&digest));
-    assert!(next.contains("0.010007") && !next.contains("0.010003"), "{next}");
+    let stored = |value: f64| format!("{:016x}", value.to_bits());
+    assert!(next.contains(&stored(0.010007)) && !next.contains(&stored(0.010003)), "{next}");
 }

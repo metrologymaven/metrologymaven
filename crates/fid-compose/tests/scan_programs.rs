@@ -475,7 +475,8 @@ fn the_report_of_a_scanned_part_has_its_own_values() {
     };
     let (own, shown) = largest(&format!("first-{}.html", text(&ran, "run_id")));
     assert!(own.ends_with(" mm"), "{own}");
-    assert_eq!(own, largest("second.html").0);
+    // By hand the project has the comparisons of both parts, in the order of their IDs.
+    assert!(largest("second.html").1.contains(&format!(">{own}<")));
     assert_ne!(own, largest("first.html").0);
     assert!(!shown.contains("Remark on the scan"), "the scan is of this part: {shown}");
 

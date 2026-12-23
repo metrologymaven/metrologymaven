@@ -674,7 +674,7 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
         steps_run,
         unrecorded_files: bus.unrecorded_files(),
         same_files: plan.record.same_files().to_vec(),
-        notes: bus.notes(),
+        notes: bus.notes().0,
         steps_missing,
     };
     desk.ended(&out, why);

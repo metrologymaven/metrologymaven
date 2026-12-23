@@ -24,7 +24,7 @@
 //! a `fid` process has none.
 
 use crate::compose::{Composition, ForkedBus, OpenProject, WORKING_BRANCH};
-use crate::leftovers::set_aside;
+use crate::leftovers::{left, settle, written, Left};
 use crate::pins::Pins;
 use crate::programs::place as place_of;
 use fid_bus::error::{
@@ -98,16 +98,18 @@ impl Session<'_> {
 }
 
 impl Session<'_> {
-    /// The parts that the results of the run name.
-    fn parts(&self) -> Result<BTreeSet<String>, BusError> {
+    /// The names in the results of the run, and what they say against its serial.
+    fn names(&self) -> Result<(Vec<String>, Option<String>), BusError> {
         let run = self.run.borrow();
         let (branch, forked) = run.as_ref().ok_or_else(|| invariant("the run has no branch"))?;
         let head = self.open.record.branch_head(branch)?.ok_or_else(|| invariant("the run has no entry"))?;
         let at = forked.revision(fid_types::Digest::from_bytes(head.0))?;
         let stage = run_stage(self.open.namespace(), self.record.run_id());
         let stage = fid_project::Uuid::parse(&stage).map_err(|_| invariant("the stage of a run"))?;
-        let found = crate::interop::records::measured(at.tree.tree(), at.view.as_ref(), &stage)?;
-        Ok(found.into_iter().filter_map(|r| r.part).collect())
+        let (tree, view) = (at.tree.tree(), at.view.as_ref());
+        let named = crate::interop::records::named(tree, view, &stage)?;
+        let against = crate::part_names::other_part(tree, view, &stage, &self.record)?;
+        Ok((named.parts.into_iter().chain(named.pieces).collect(), against))
     }
 }
 
@@ -136,11 +138,11 @@ impl RunBus for Session<'_> {
         self.pins.unrecorded()
     }
 
-    fn notes(&self) -> Vec<Note> {
-        let imports = self.imports.borrow().clone();
+    fn notes(&self) -> (Vec<Note>, Vec<String>) {
         // An outcome is written in any case. What cannot be read here fails where somebody asks for it.
-        let parts = self.record.serial().and_then(|_| self.parts().ok()).unwrap_or_default();
-        other_part(self.record.serial(), &parts).into_iter().chain(imports).collect()
+        let (names, against) = self.names().unwrap_or_default();
+        let against = against.map(|text| Note { code: "other_part", text });
+        (against.into_iter().chain(self.imports.borrow().iter().cloned()).collect(), names)
     }
 
     fn refused_file(&self) -> Option<(&'static str, String)> {
@@ -254,17 +256,6 @@ impl RunDesk for Quiet {
     fn control(&mut self) -> RunControl {
         RunControl::new()
     }
-}
-
-/// What the file of a part says against the serial that the run was given.
-fn other_part(serial: Option<&str>, parts: &BTreeSet<String>) -> Option<Note> {
-    let serial = serial?;
-    let others: Vec<&str> = parts.iter().map(String::as_str).filter(|p| *p != serial).collect();
-    let first = others.first()?;
-    let more = others.len().saturating_sub(1);
-    let more = if more > 0 { format!(" and {more} more") } else { String::new() };
-    let text = format!("The file names the part {first}{more}, and the run was started for serial {serial}.");
-    Some(Note { code: "other_part", text })
 }
 
 /// What an import warned of: its codes, each with the first of what it is about.
@@ -433,8 +424,7 @@ fn batch(
     let mut now = BatchNow::new(&batch, &entries, &runs);
     now.resumed();
     desk.show(Live::Batch(now.clone()));
-    let mut moved = Vec::new();
-    if let Err(e) = rows(place, port, desk, (&batch, entries), &mut now, &mut moved) {
+    if let Err(e) = rows(place, port, desk, (&batch, entries), &mut now) {
         // What the journal says of the row that ran, if it can still be read: its run may have ended.
         let ran = now.current;
         if let Ok((batch, runs)) = read() {
@@ -450,48 +440,46 @@ fn batch(
         return Err(e);
     }
     let (batch, runs) = read()?;
-    let mut result = batch.to_value(&runs, true);
-    if let CValue::Obj(o) = &mut result {
-        if let Some(CValue::Arr(warnings)) = o.get_mut("warnings") {
-            warnings.append(&mut moved);
-        }
-    }
-    Ok(ApiReply::Committed { entry, result: Some(result) })
+    Ok(ApiReply::Committed { entry, result: Some(batch.to_value(&runs, true)) })
 }
 
-/// Moves away what the runs of row `e` that were cut off or cancelled have written, so that the part can be run again under the
-/// same names, and says so ([`crate::leftovers`]).
-fn free_names(place: &Place<'_>, e: &Entry) -> Result<Option<CValue>, BusError> {
+/// Gives what the runs of row `e` that were cut off or cancelled have written another name, so that the part can be
+/// run again under the same ones ([`crate::leftovers`]). `note` writes it into the batch before it is done.
+fn free_names(
+    place: &Place<'_>,
+    e: &Entry,
+    note: &mut dyn FnMut(CValue) -> Result<(), BusError>,
+) -> Result<(), BusError> {
     let host = place.open.programs(place.composition.free_parts(), WORKING_BRANCH);
     let runs = host.runs()?;
-    let cut = e
-        .attempts
-        .iter()
-        .chain(&e.run_id)
-        .filter_map(|r| runs.get(r))
-        .filter(|r| matches!(r.outcome(), Outcome::Pending | Outcome::Cancelled));
-    let (manifest, roots) = (host.parsed_manifest()?, &place.composition.free_parts().roots);
-    let mut moved = BTreeMap::new();
+    let own: Vec<Uuid7> = e.attempts.iter().chain(&e.run_id).copied().collect();
+    let cut = own.iter().filter_map(|r| runs.get(r));
+    let cut: Vec<&RunRecord> = cut.filter(|r| matches!(r.outcome(), Outcome::Pending | Outcome::Cancelled)).collect();
+    if cut.is_empty() {
+        return Ok(());
+    }
+    let (manifest, metas) = (host.parsed_manifest()?, host.metas()?);
+    // The history of a branch has what came before the run too: only the entries on the branch are the run's.
+    let files = |run: Uuid7| -> Result<BTreeMap<String, fid_types::Digest>, BusError> {
+        let branch = run_branch(run);
+        let mut done = host.history(&branch)?;
+        done.retain(|c| metas.get(&c.entry).is_some_and(|m| m.branch == branch));
+        Ok(written(&done, &manifest))
+    };
     for run in cut {
-        moved.extend(set_aside(run, &host.history(&run_branch(run.run_id()))?, &manifest, roots));
+        let mut since: BTreeMap<String, Uuid7> = BTreeMap::new();
+        let mine = files(run.run_id())?;
+        if mine.is_empty() {
+            continue;
+        }
+        for other in runs.keys().filter(|r| **r > run.run_id() && !own.contains(r)) {
+            since.extend(files(*other)?.into_keys().map(|f| (f, *other)));
+        }
+        let later = |file: &str| since.get(file).map(Uuid7::to_string);
+        let found = left(&run.run_id().to_string(), mine, &place.composition.free_parts().roots, &later);
+        settle(&found, note, &Left::rename)?;
     }
-    if moved.is_empty() {
-        return Ok(None);
-    }
-    let row = e.index.saturating_add(1);
-    let names: Vec<String> = moved.iter().map(|(from, to)| format!("{from} is now {to}")).collect();
-    let message = format!(
-        "row {row}: files of an interrupted run got another name, since no finished run stands behind them: {}",
-        names.join(", ")
-    );
-    let text = |t: &str| CValue::Str(t.to_owned());
-    let of = [
-        ("code", text("set_aside")),
-        ("files", CValue::Arr(moved.keys().map(|f| text(f)).collect())),
-        ("message", text(&message)),
-        ("rows", CValue::Arr(vec![CValue::Num(row as f64)])),
-    ];
-    Ok(Some(CValue::Obj(of.map(|(k, v)| (k.to_owned(), v)).into())))
+    Ok(())
 }
 
 /// Runs the open `entries` of `batch` in order, and keeps `now` and the screen up to date.
@@ -501,21 +489,16 @@ fn rows(
     desk: &mut dyn RunDesk,
     (batch, entries): (&Batch, Vec<Entry>),
     now: &mut BatchNow,
-    moved: &mut Vec<CValue>,
 ) -> Result<(), BusError> {
     let command = |name: &str| CommandId::parse(name).map_err(|_| invariant("command id"));
     let (id, count) = (batch.id, entries.len());
     for e in entries.into_iter().filter(|e| !e.is_final()) {
         let row = e.index.saturating_add(1);
-        moved.extend(free_names(place, &e)?);
-        let params = batch.run_params(e.index).ok_or_else(|| invariant("an entry has no binding"))?;
-        let prepared = prepare(port, &BusCall { command: command(PROGRAM_RUN)?, params, dry_run: true })?;
-        let changed = prepared.as_ref().ok().and_then(|record| batch.changed(e.index, record));
-        let note_down = |port: &mut LocalPort, what: &str, text: &str| {
+        let note = |port: &mut LocalPort, what: &str, value: CValue| {
             let note = BTreeMap::from([
                 ("batch".to_owned(), CValue::Str(id.to_string())),
                 ("index".to_owned(), CValue::Num(e.index as f64)),
-                (what.to_owned(), CValue::Str(text.chars().take(500).collect())),
+                (what.to_owned(), value),
             ]);
             let noted = BusCall { command: command(RECORD_BATCH_RUN)?, params: CValue::Obj(note), dry_run: false };
             match port.call(&noted) {
@@ -524,6 +507,13 @@ fn rows(
                 _ => Err(invariant("the batch record took no note")),
             }
         };
+        let note_down = |port: &mut LocalPort, what: &str, text: &str| {
+            note(port, what, CValue::Str(text.chars().take(500).collect()))
+        };
+        free_names(place, &e, &mut |files| note(port, "set_aside", files))?;
+        let params = batch.run_params(e.index).ok_or_else(|| invariant("an entry has no binding"))?;
+        let prepared = prepare(port, &BusCall { command: command(PROGRAM_RUN)?, params, dry_run: true })?;
+        let changed = prepared.as_ref().ok().and_then(|record| batch.changed(e.index, record));
         // The run of the row, or why there is none.
         let ran = match prepared {
             Ok(_) if changed.is_some() => Err(changed.unwrap_or_default()),

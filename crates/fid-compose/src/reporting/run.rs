@@ -26,6 +26,8 @@ pub(super) struct RunPart {
     remarks: BTreeMap<Uuid, String>,
     /// The characteristics that another part has a value of and the run has none, if it has any.
     missing: Vec<String>,
+    /// What the file says against the serial of the run.
+    other_part: Option<String>,
 }
 
 impl RunPart {
@@ -47,7 +49,8 @@ impl RunPart {
             remarks.extend(handed_on(&of, &made));
         }
         let missing = missing(tree, view, &run.stage)?;
-        Ok(RunPart { run, features: listed(features), remarks, missing })
+        let other_part = crate::part_names::other_part(tree, view, &run.stage, &run.record)?;
+        Ok(RunPart { run, features: listed(features), remarks, missing, other_part })
     }
 
     /// Why the points of `scan` were perhaps not measured on this part.
@@ -62,20 +65,8 @@ impl RunPart {
     }
 
     /// What a person should know first of the run, before any number.
-    /// `parts` are those that the files of the run name.
-    pub(super) fn first(&self, parts: &BTreeSet<&str>) -> Vec<String> {
-        let mut lines = Vec::new();
-        let serial = self.run.record.serial();
-        let others: Vec<&str> = parts.iter().copied().filter(|p| serial.is_some_and(|serial| serial != *p)).collect();
-        if let (Some(serial), Some(first)) = (serial, others.first()) {
-            let more = others.len().saturating_sub(1);
-            let more = if more > 0 { format!(" and {more} more") } else { String::new() };
-            lines.push(format!(
-                "The source file names another part, {}{more}, than the serial of the run, {serial}. Find out whose \
-                 values these are before you use them.",
-                super::about::claim(first)
-            ));
-        }
+    pub(super) fn first(&self) -> Vec<String> {
+        let mut lines: Vec<String> = self.other_part.iter().cloned().collect();
         lines.extend(fid_run::play::state::twice(self.run.record.same_files()));
         if self.run.record.trial() {
             lines.push(
@@ -108,12 +99,6 @@ impl RunPart {
             lines.push(format!("{missing} {what} no valid value: see \"Features, distances and angles\"."));
         }
         lines
-    }
-
-    /// What to say of the only part that the files name: it may be the name of another one.
-    pub(super) fn named(&self, part: &str) -> Option<&'static str> {
-        let serial = self.run.record.serial()?;
-        (serial != part).then_some(" (as the source file says; the run was started for the serial above)")
     }
 
     /// The remark on what a scan was compared with. Nobody can tell the nominal of a program from the scan of a
@@ -356,16 +341,13 @@ mod tests {
         ];
         let record = fid_run::RunRecord::from_value(&fid_canon::parse(record.as_bytes()).unwrap()).unwrap();
         let run = OwnRun { stage: Uuid::from_u128(1), record, before: 0 };
-        let part = RunPart { run, features: listed(all), remarks: BTreeMap::new(), missing: vec![] };
+        let part = RunPart { run, features: listed(all), remarks: BTreeMap::new(), missing: vec![], other_part: None };
         let rows: Vec<_> = part.features.iter().map(|e| row(e).unwrap()).collect();
         let lost = "No valid value: a step failed, or something it depends on changed.";
         assert_eq!(rows[0], ["lost points", "point set", "", "", lost]);
         assert_eq!(rows[1], ["z", "sphere", "", "", lost]);
         assert_eq!((rows[2][0].as_str(), rows[2][2].as_str(), rows[2][4].as_str()), ("a", "Diameter 10.0000 mm", ""));
         assert_eq!(rows.len(), 3);
-        assert_eq!(
-            part.first(&BTreeSet::new()),
-            ["2 elements have no valid value: see \"Features, distances and angles\"."]
-        );
+        assert_eq!(part.first(), ["2 elements have no valid value: see \"Features, distances and angles\"."]);
     }
 }
