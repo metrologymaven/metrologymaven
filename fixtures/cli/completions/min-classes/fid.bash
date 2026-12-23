@@ -52,10 +52,11 @@ _fid() {
         'align run-bestfit --project') _fid_files; return 0 ;;
         'align set-datum --angle') _fid_quantity arcmin arcsec deg gon rad; return 0 ;;
         'align set-datum --major') COMPREPLY=($(compgen -W '1' -- "$cur")); return 0 ;;
+        'align set-datum --mode') COMPREPLY=($(compgen -W 'fast exact' -- "$cur")); return 0 ;;
         'align set-datum --offset') _fid_quantity cm ft in m mm nm thou um; return 0 ;;
         'align set-datum --params') COMPREPLY=($(compgen -W '-' -- "$cur")); return 0 ;;
         'align set-datum --project'|'align set-datum --source') _fid_files; return 0 ;;
-        'align set-datum --frame'|'align set-datum --mode'|'align set-datum --note') return 0 ;;
+        'align set-datum --frame'|'align set-datum --note') return 0 ;;
         'egress send --major') COMPREPLY=($(compgen -W '1' -- "$cur")); return 0 ;;
         'egress send --params') COMPREPLY=($(compgen -W '-' -- "$cur")); return 0 ;;
         'egress send --tolerance') _fid_quantity cm ft in m mm nm thou um; return 0 ;;

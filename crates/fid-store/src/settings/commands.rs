@@ -10,10 +10,11 @@
 //! 1. the key is declared (`unknown_key`);
 //! 2. the admin flag: a W2 command on an admin key is `admin_setting` whatever the principal;
 //!    the A0 command on an ordinary key is `validation`;
-//! 3. surface and principal: the A0 command only for a `human` principal and only from the CLI
-//!    or the GUI (never MCP, Python or the control channel);
-//!    an agent (an `agent` principal, or any MCP caller) may change only project values, and
-//!    only on its agent branch `agent/<client>/<n>` (`policy`);
+//! 3. surface and principal: the A0 command only from the CLI or the GUI (never MCP, Python or the
+//!    control channel); who calls it there does not matter, since the operating system decides who can
+//!    write the file of the machine (D-072);
+//!    an agent (an `agent` principal, or any MCP caller) changes no value of the machine, which is the
+//!    administrator's, and project values only on its agent branch `agent/<client>/<n>` (`policy`);
 //! 4. the scope is allowed for the key (`scope_not_allowed`);
 //! 5. the value passes the key's schema (`validation`);
 //! 6. the scope's store is writable: a project is open and writable, or the settings file can
@@ -72,7 +73,7 @@ impl PrincipalKind {
         }
     }
 
-    fn parse(s: &str) -> Option<PrincipalKind> {
+    pub(crate) fn parse(s: &str) -> Option<PrincipalKind> {
         [PrincipalKind::Human, PrincipalKind::Agent, PrincipalKind::Script].into_iter().find(|k| k.as_str() == s)
     }
 }
@@ -558,14 +559,13 @@ fn change(
         if !matches!(caller.surface, Surface::Cli | Surface::Gui) {
             return Err(SettingsError::Policy(format!("{SET_ADMIN_VALUE} is available only from the CLI and the GUI")));
         }
-        if caller.kind != PrincipalKind::Human {
-            return Err(SettingsError::Policy(format!("{SET_ADMIN_VALUE} commits only for a human principal")));
+    }
+    if caller.is_agent() {
+        if scope == Scope::Machine {
+            let why = "the settings of the machine are the administrator's; an agent cannot change them";
+            return Err(SettingsError::Policy(why.into()));
         }
-    } else if caller.is_agent() {
-        if scope != Scope::Project {
-            return Err(SettingsError::Policy(format!("agents cannot change {scope}-scope values")));
-        }
-        if !ctx.project.as_ref().is_some_and(|p| is_agent_branch(&p.branch)) {
+        if scope == Scope::Project && !ctx.project.as_ref().is_some_and(|p| is_agent_branch(&p.branch)) {
             return Err(SettingsError::Policy("agents change project values only on their agent branch".into()));
         }
     }

@@ -97,6 +97,8 @@ const PROJECT_OPERATIONS: &[&str] = &[
     "BatchStarted",
     "OperatorAnswered",
     "ProjectOperation",
+    crate::settings::EVENTS[0],
+    crate::settings::EVENTS[1],
     "decide.adopt_rule@1",
     "decide.bind_rule@1",
     "decide.change_rule@1",
@@ -342,6 +344,8 @@ impl Composition {
             roots: Arc::default(),
             commands: Arc::new(Commands::new(manifest)),
             life: LifeParts::default(),
+            settings: Arc::default(),
+            jobs: Arc::default(),
         };
         let table = CommandTable::build(
             manifest_digest,
@@ -450,6 +454,14 @@ impl Composition {
     pub(crate) fn set_recent_projects(&mut self, path: PathBuf) {
         self.free.life.warnings.remember_in(path.with_file_name(crate::lifecycle::DRIVES_FILE));
         self.free.life.recent = Some(path);
+    }
+
+    pub(crate) fn set_settings(&mut self, host: crate::settings::SettingsHost) {
+        self.free.settings = Arc::new(host);
+    }
+
+    pub(crate) fn settings(&self) -> &crate::settings::SettingsHost {
+        &self.free.settings
     }
 
     pub(crate) fn set_catalog_path(&mut self, path: std::path::PathBuf) {

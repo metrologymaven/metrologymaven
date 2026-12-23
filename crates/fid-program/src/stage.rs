@@ -23,7 +23,7 @@ pub const STAGE_COMMANDS: [&str; 4] =
     ["project.add_stage", "project.remove_stage", "project.reorder_stages", "project.set_active_stage"];
 
 /// Commands that have no form that keeps to the active stage.
-const NEVER: [&str; 60] = [
+const NEVER: [&str; 74] = [
     "accept.evaluate_gate",
     "accept.show_study",
     "agent.attach_brief",
@@ -43,6 +43,10 @@ const NEVER: [&str; 60] = [
     "decide.set_default_rule",
     "doctor.run_check",
     "doctor.show_report",
+    "geo.resolve_transform",
+    "job.list_jobs",
+    "job.show_status",
+    "job.wait_job",
     "project.close_project",
     "project.create_project",
     "project.describe_element",
@@ -51,6 +55,7 @@ const NEVER: [&str; 60] = [
     "project.list_templates",
     "project.open_project",
     "project.save_project_as",
+    "project.show_dependencies",
     "rdl.freeze_release",
     "rdl.run_suite",
     "registry.diff_manifests",
@@ -60,6 +65,15 @@ const NEVER: [&str; 60] = [
     "report.export_spreadsheet",
     "report.generate_ppap",
     "report.generate_report",
+    "request.list_requests",
+    "request.reject_request",
+    "request.withdraw_request",
+    "settings.list_values",
+    "settings.reset_value",
+    "settings.set_admin_value",
+    "settings.set_telemetry_consent",
+    "settings.set_value",
+    "settings.show_privacy",
     "stats.query_results",
     "stats.register_catalog",
     "stats.reindex_catalog",
@@ -110,7 +124,7 @@ pub const CONDITIONAL: [&str; 17] = [
 /// Commands that work in the active stage, or only on what their arguments name: somebody has read the
 /// handler of each. A command in none of these lists is refused ([`is_known`]), so whoever wires one
 /// says first where it belongs.
-pub const ALLOWED: [&str; 159] = [
+pub const ALLOWED: [&str; 165] = [
     "accept.check_fixes@1",
     "accept.import_timing@1",
     "align.compare_alignments@1",
@@ -196,18 +210,24 @@ pub const ALLOWED: [&str; 159] = [
     "geo.assign_layer@1",
     "geo.build_lod@1",
     "geo.convert_chunks@1",
+    "geo.convert_units@1",
     "geo.create_group@1",
     "geo.create_layer@1",
     "geo.create_point_set@1",
     "geo.delete_group@1",
     "geo.delete_layer@1",
     "geo.describe_body@1",
+    "geo.describe_element@1",
+    "geo.describe_selection@1",
     "geo.evaluate_curve@1",
     "geo.evaluate_surface@1",
     "geo.extract_nominal@1",
     "geo.hide_layer@1",
     "geo.invert_point@1",
     "geo.project_points@1",
+    "geo.query_box@1",
+    "geo.query_knn@1",
+    "geo.query_radius@1",
     "geo.rename_group@1",
     "geo.rename_layer@1",
     "geo.show_layer@1",

@@ -314,11 +314,11 @@ fn ac4_set_admin_value_by_a_human_cli_session_commits_one_a0_entry() {
 }
 
 #[test]
-fn ac4_set_admin_value_is_human_only_and_never_from_mcp() {
+fn ac4_set_admin_value_is_never_for_an_agent_and_never_from_mcp() {
     let env = Env::new("ac4pol");
     for c in every_caller() {
-        let allowed = c.kind == PrincipalKind::Human && matches!(c.surface, Surface::Cli | Surface::Gui);
-        if allowed {
+        // Who else may write the file of the machine is up to the operating system (D-072, D-101).
+        if c.kind != PrincipalKind::Agent && matches!(c.surface, Surface::Cli | Surface::Gui) {
             continue;
         }
         let e = env.set_admin(c, MAIN, ROOTS, Scope::Machine, roots()).unwrap_err();
@@ -347,18 +347,29 @@ fn ac5_no_admin_tool_on_mcp() {
     assert!(admin.def.human_only && !admin.def.exposure.contains(&Surface::Mcp));
 }
 
+/// D-072: an agent sets and resets a value of the user as everybody can, and the entry names the agent.
+#[test]
+fn an_agent_changes_a_value_of_the_user_and_is_named() {
+    let env = Env::new("d072");
+    env.set(AGENT, None, TIPS, Scope::User, CValue::Bool(false)).unwrap();
+    env.reset(AGENT, MAIN, TIPS, Scope::User).unwrap();
+    let entries = env.rec.entries.borrow();
+    assert_eq!(entries.len(), 2);
+    for (target, _, entry) in entries.iter() {
+        assert_eq!((target, entry.principal()), (&JournalTarget::UserSettings, PrincipalKind::Agent));
+    }
+}
+
 #[test]
 fn ac5_agent_changes_project_values_only_on_its_branch() {
     let env = Env::new("ac5");
-    // User- and machine-scope changes: policy, whatever the branch.
-    for proj in [None, MAIN, AGENT_BRANCH] {
-        assert_eq!(env.set(AGENT, proj, LENGTH, Scope::User, num(1.0)).unwrap_err().code(), "policy");
-        assert_eq!(env.set(AGENT, proj, TIPS, Scope::User, CValue::Bool(false)).unwrap_err().code(), "policy");
-        assert_eq!(env.reset(AGENT, proj, TIPS, Scope::User).unwrap_err().code(), "policy");
-    }
+    // Machine-scope changes: policy, whatever the branch. The user's values are for everybody (below).
     // A human or script arriving over MCP is held to the agent rules.
-    for c in [caller(PrincipalKind::Human, Surface::Mcp), caller(PrincipalKind::Script, Surface::Mcp)] {
-        assert_eq!(env.set(c, MAIN, LENGTH, Scope::User, num(1.0)).unwrap_err().code(), "policy");
+    for proj in [None, MAIN, AGENT_BRANCH] {
+        for c in [AGENT, caller(PrincipalKind::Human, Surface::Mcp), caller(PrincipalKind::Script, Surface::Mcp)] {
+            assert_eq!(env.set(c, proj, LENGTH, Scope::Machine, num(1.0)).unwrap_err().code(), "policy");
+            assert_eq!(env.reset(c, proj, LENGTH, Scope::Machine).unwrap_err().code(), "policy");
+        }
     }
     // Project scope off the agent branch: policy.
     for proj in [MAIN, Some(("agent/claude", true)), Some(("agent/Claude/1", true)), Some(("agent/c/01", true))] {

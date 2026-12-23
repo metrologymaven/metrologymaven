@@ -77,6 +77,8 @@ pub struct FileStore {
 enum Origin {
     /// The file at the path, opened at each read.
     Path,
+    /// The file at the path, which the host writes ([`FileStore::apply`]) and no command.
+    Deferred,
     /// These bytes, read already; `None` if there was no file. The path only names it.
     Bytes(Option<Vec<u8>>),
 }
@@ -103,6 +105,25 @@ impl FileStore {
         Ok(store)
     }
 
+    /// A store of `scope` without values, which cannot be written: for a scope that has no file here.
+    pub fn empty(scope: Scope) -> Result<FileStore, SettingsError> {
+        Ok(FileStore { origin: Origin::Bytes(None), ..FileStore::new(scope, PathBuf::new())? })
+    }
+
+    /// The same file, for a host whose bus commits the entry of a change only after the command has
+    /// returned: a command reads it and checks that it can be written, and leaves it as it is. The host
+    /// writes it with [`FileStore::apply`] when the entry is committed.
+    pub fn deferred(self) -> FileStore {
+        let origin = if self.origin == Origin::Path { Origin::Deferred } else { self.origin };
+        FileStore { origin, ..self }
+    }
+
+    /// Writes a change whose entry is committed: the value, or none for a reset. Every other value stays.
+    /// Only for the host of a [`FileStore::deferred`] store: a change without an entry is not one.
+    pub fn apply(&self, key: &str, value: Option<&CValue>) -> Result<(), SettingsError> {
+        self.write_value(key, value)
+    }
+
     pub(super) fn read_already(path: PathBuf, bytes: Option<Vec<u8>>) -> FileStore {
         FileStore { scope: Scope::Machine, path, origin: Origin::Bytes(bytes) }
     }
@@ -120,7 +141,7 @@ impl FileStore {
     /// Reads the file. A missing file is empty; an unreadable one is reported, not an error.
     pub(crate) fn load(&self) -> Loaded {
         let bytes = match &self.origin {
-            Origin::Path => read_bounded(&self.path),
+            Origin::Path | Origin::Deferred => read_bounded(&self.path),
             Origin::Bytes(bytes) => Ok(bytes.clone()),
         };
         let bytes = match bytes {
@@ -155,8 +176,10 @@ impl FileStore {
     /// they are removed here.
     pub(crate) fn check_writable(&self) -> Result<Vec<PathBuf>, SettingsError> {
         let not_writable = |why: &str| SettingsError::ScopeNotWritable(format!("{} settings file: {why}", self.scope));
-        if self.origin != Origin::Path {
-            return Err(not_writable("only an administrator changes it, and by hand"));
+        match (&self.origin, self.scope) {
+            (Origin::Path | Origin::Deferred, _) => {}
+            (Origin::Bytes(_), Scope::User) => return Err(not_writable("there is no settings folder for this user")),
+            (Origin::Bytes(_), _) => return Err(not_writable("only an administrator changes it, and by hand")),
         }
         if self.load().unreadable {
             return Err(not_writable("the file is unreadable; repair or remove it by hand"));
@@ -189,6 +212,9 @@ impl FileStore {
     /// rename. Only the settings commands call this, after the journal commit.
     pub(crate) fn write_value(&self, key: &str, value: Option<&CValue>) -> Result<(), SettingsError> {
         let fault = |why: String| SettingsError::Storage(format!("{} settings file: {why}", self.scope));
+        if self.origin == Origin::Deferred {
+            return Ok(());
+        }
         if self.origin != Origin::Path {
             return Err(fault("only an administrator changes it, and by hand".into()));
         }

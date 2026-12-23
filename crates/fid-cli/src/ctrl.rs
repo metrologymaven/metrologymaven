@@ -77,8 +77,16 @@ fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result<Args, 
     let verb = match args.first().map(String::as_str) {
         Some("status") => Verb::Status,
         Some("ping") => Verb::Ping,
-        Some(other) => return Err(usage(crate::CLI_COMMAND_ID, &format!("unknown ctrl subcommand `{other}`"))),
-        None => return Err(usage(crate::CLI_COMMAND_ID, "expected `fid ctrl status` or `fid ctrl ping`")),
+        Some(other) => {
+            let msg = format!("unknown ctrl subcommand `{other}`; `fid ctrl --help` lists them");
+            return Err(usage(crate::CLI_COMMAND_ID, &msg));
+        }
+        None => {
+            return Err(usage(
+                crate::CLI_COMMAND_ID,
+                "expected `fid ctrl status` or `fid ctrl ping`; `fid ctrl --help` explains them",
+            ))
+        }
     };
     let id = verb.id();
     let mut runtime_dir = None;
@@ -233,6 +241,12 @@ pub fn run(
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
 ) -> ExitCode {
+    if args.iter().any(|a| matches!(a.as_str(), "--help" | "-h")) {
+        return match writeln!(stdout, "fid ctrl: talk to a running app\n\nUSAGE:\n{USAGE}") {
+            Ok(()) => ExitCode::Success,
+            Err(_) => ExitCode::Internal,
+        };
+    }
     let json = args.iter().any(|a| a == "--json");
     let out = Output::new(json, stdout, stderr);
     let env = match parse(args, env) {

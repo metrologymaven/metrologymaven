@@ -10,7 +10,7 @@
 
 mod common;
 
-use common::{lock_record, temp_dir, text_at};
+use common::{journal_headers, lock_record, temp_dir, text_at};
 use fid_canon::CValue;
 use fid_surface::{Envelope, ErrorCode, Outcome};
 use std::io::Write;
@@ -268,7 +268,7 @@ fn a_lock_left_by_another_computer_is_explained() {
         for (project, args, code) in attempts.clone() {
             let (refused, message) = pc.refused(project, args);
             assert_eq!(refused, code, "{message}");
-            for part in expected.iter().chain(&["the project is locked", "deletes the file `lock`"]) {
+            for part in expected.iter().chain(&["the project is locked", "delete the file `lock`"]) {
                 assert!(message.contains(part), "{part}: {message}");
             }
             assert!(!message.contains("is open for writing"), "{message}");
@@ -702,4 +702,164 @@ fn a_params_document_is_read_from_an_approved_folder_only() {
     put("in/plain.json", br#"{"label":"Teil"}"#);
     std::os::unix::fs::symlink("plain.json", c.base.join("in/link.json")).unwrap();
     c.done(Some("root:work/p"), &["project", "create-part", "--params", "root:in/link.json"]);
+}
+
+/// `CORE.STO.SET` AC-1, AC-4 and AC-6 with the settings that the program has, and `CORE.STO.PRIV`.
+#[test]
+fn a_user_reads_and_changes_settings() {
+    let c = Computer::new("settings");
+    let work = c.base.join("work");
+    c.approve(&[("work", "export", &work)]);
+    let file = c.base.join("home/.config/fiducial/settings.json");
+    let project = "root:work/p";
+    c.done(None, &["project", "create-project", "--target", project, "--label", "P"]);
+    let row = |project: Option<&str>, key: &str| {
+        let (_, rows) = c.done(project, &["settings", "list-values", "--prefix", key]);
+        let CValue::Arr(rows) = rows else { panic!("{rows:?}") };
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        let CValue::Obj(row) = &rows[0] else { panic!("{rows:?}") };
+        (row["value"].clone(), text(&rows[0], "source_scope"))
+    };
+    let (default, scope) = row(None, "report.grid_pitch");
+    assert_eq!(scope, "default");
+    assert!(!file.exists(), "a read writes nothing");
+
+    // What the user wrote by hand stays, and is read.
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, r#"{"format":"fid-settings/1","values":{"stats.catalog_path":7}}"#).unwrap();
+    let entries = journal_headers(&work.join("p")).len();
+    let set = ["settings", "set-value", "--key", "journal.activity_log_keep", "--scope", "user", "--value", "7"];
+    let (changed, result) = c.done(Some(project), &set);
+    assert_eq!(changed.outcome, Outcome::Committed);
+    assert_eq!(text(&result, "scope"), "user");
+    for project in [None, Some(project)] {
+        assert_eq!(row(project, "journal.activity_log_keep"), (CValue::Num(7.0), "user".to_owned()));
+    }
+    let stored = std::fs::read_to_string(&file).unwrap();
+    assert!(stored.contains(r#""stats.catalog_path":7"#) && stored.contains("activity_log_keep"), "{stored}");
+    // The entry is in the user's journal and not in the project's.
+    assert_eq!(journal_headers(&work.join("p")).len(), entries);
+    assert_eq!(journal_headers(&file.with_file_name("catalog-settings")).len(), 1);
+
+    // AC-3: a value that does not fit is not used, and the user is told.
+    let (code, _, messages) = c.fid_with_messages(None, &["settings", "list-values", "--prefix", "stats."]);
+    assert_eq!(code, 0);
+    assert!(messages.contains("stats.catalog_path") && messages.contains("not used"), "{messages}");
+    c.done(None, &["settings", "reset-value", "--key", "stats.catalog_path", "--scope", "user"]);
+    c.done(None, &["settings", "reset-value", "--key", "journal.activity_log_keep", "--scope", "user"]);
+    assert_eq!(row(None, "report.grid_pitch"), (default, "default".to_owned()));
+    assert!(!std::fs::read_to_string(&file).unwrap().contains("activity_log_keep"));
+
+    // What is refused changes nothing.
+    let before = std::fs::read(&file).unwrap();
+    let journal = journal_headers(&file.with_file_name("catalog-settings")).len();
+    let set = |command: &str, key: &str, scope: &str, value: &str| {
+        c.refused(None, &["settings", command, "--key", key, "--scope", scope, "--value", value])
+    };
+    for (command, key, scope, value, expected) in [
+        ("set-value", "bus.fs_roots", "machine", "[]", "admin_setting"),
+        ("set-value", "journal.activity_log_keep", "machine", "7", "scope_not_writable"),
+        ("set-value", "journal.activity_log_keep", "user", "-1", "validation"),
+        ("set-value", "report.grid_pitch", "machine", "1", "scope_not_allowed"),
+        ("set-value", "no.such_key", "user", "1", "unknown_key"),
+        ("set-value", "privacy.telemetry_consent", "user", "true", "settings.set_telemetry_consent@1"),
+        ("set-admin-value", "bus.fs_roots", "machine", "[]", "human"),
+    ] {
+        let (_, message) = set(command, key, scope, value);
+        assert!(message.contains(expected), "{command} {key} {scope}: {message}");
+    }
+    let (_, message) = c.refused(None, &["settings", "set-telemetry-consent", "--consent", "true"]);
+    assert!(message.contains("human"), "{message}");
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    assert_eq!(journal_headers(&file.with_file_name("catalog-settings")).len(), journal);
+    let (_, privacy) = c.done(None, &["settings", "show-privacy"]);
+    let CValue::Obj(privacy) = privacy else { panic!("{privacy:?}") };
+    assert_eq!(privacy["consent"], CValue::Bool(false));
+}
+
+/// The reads of a project that has something in it, and those that need none.
+#[test]
+fn a_user_looks_into_a_project() {
+    let c = Computer::new("reads");
+    let work = c.base.join("work");
+    c.approve(&[("work", "export", &work)]);
+    let p = "root:work/p";
+    c.done(None, &["project", "create-project", "--target", p, "--label", "P"]);
+    let project = Some(p);
+    let id = |field: &str, args: &[&str]| text(&c.done(project, args).1, field);
+    let part = id("part", &["project", "create-part", "--label", "Housing"]);
+    let revision = id("revision", &["project", "create-revision", "--part", &part, "--label", "A"]);
+    let plan = id("plan", &["project", "create-plan", "--revision", &revision]);
+    let run = id("run", &["project", "create-run", "--plan", &plan, "--revision", &revision]);
+    id("stage", &["project", "add-stage", "--run", &run, "--label", "1"]);
+    let corners = "0 0 0; 100 0 0; 100 50 0.012; 0 50 0";
+    let points = ["geo", "create-point-set", "--name", "Top", "--unit", "mm", "--coordinates", corners];
+    let points = id("element", &points);
+    let plane = id("element", &["fit", "ls-plane", "--element", &points, "--name", "A"]);
+    let entries = journal_headers(&work.join("p")).len();
+
+    // What was computed from what.
+    let edges = |element: &str| {
+        let found = c.done(project, &["project", "show-dependencies", "--element", element]).1;
+        let ids = |key: &str| match &found {
+            CValue::Obj(o) => o[key].clone(),
+            _ => panic!("{found:?}"),
+        };
+        (ids("dependencies"), ids("dependents"))
+    };
+    let (none, of) = (CValue::Arr(Vec::new()), |id: &str| CValue::Arr(vec![CValue::Str(id.to_owned())]));
+    assert_eq!(edges(&plane), (of(&points), none.clone()));
+    assert_eq!(edges(&points), (none, of(&plane)));
+    let unknown = "018f3a10-0000-7000-8000-000000000001";
+    // The bus knows by the schema that this names an element, and refuses before the command runs.
+    let (code, message) = c.refused(project, &["project", "show-dependencies", "--element", unknown]);
+    assert!(code == ErrorCode::ValidationError && message.contains("no entity with this ID exists"), "{message}");
+
+    // The points, by what they are and by what is near.
+    let described = c.done(project, &["geo", "describe-element", "--element", &points]).1;
+    assert_eq!(text(&described, "kind"), "point_set");
+    // Where a frame lies, by its name.
+    let frame = r#"{"mode":"nested","name":"Table","translate":["10","0","0"],"unit":"mm"}"#;
+    c.done(project, &["align", "create-frame", "--params", frame]);
+    let entries = entries + 1;
+    let between = |from: &str, to: &str| ["geo", "resolve-transform", "--from", from, "--to", to].map(str::to_owned);
+    let ask = |ends: [String; 6]| c.fid(project, &ends.each_ref().map(String::as_str));
+    let table = format!("{:?}", ask(between("Table", "world")).1.result.unwrap());
+    assert!(table.contains(r#"Str("0.01")"#), "{table}");
+    let (code, none) = ask(between("Table", "Chair"));
+    assert_eq!((code, none.error.unwrap().code), (4, ErrorCode::NotFound));
+    let near = |args: &[&str]| c.done(project, &[&["geo"], args, &["--element", &points]].concat()).1;
+    let at = "[[0.001,0,0]]";
+    for found in [
+        near(&["query-knn", "--k", "1", "--points", at]),
+        near(&["query-radius", "--radius", "5mm", "--points", at]),
+        near(&["query-box", "--min", "[-0.001,-0.001,-0.001]", "--max", "[0.001,0.001,0.001]"]),
+    ] {
+        let found = format!("{found:?}");
+        assert!(found.contains("Num(0.0)") && !found.contains("Num(2.0)"), "{found}");
+    }
+    assert_eq!(c.refused(project, &["geo", "describe-element", "--element", unknown]).0, ErrorCode::ValidationError);
+    assert_eq!(
+        text(
+            &c.done(None, &["geo", "convert-units", "--text", "1.5", "--unit", "in", "--to-unit", "mm"]).1,
+            "formatted"
+        ),
+        "38.1"
+    );
+
+    // Nothing is aligned, filed or running yet.
+    let found = c.done(project, &["align", "list-alignments"]).1;
+    assert_eq!(found, CValue::Arr(Vec::new()));
+    assert_eq!(c.refused(project, &["align", "get-alignment", "--id", unknown]).0, ErrorCode::NotFound);
+    assert!(items(&c.done(project, &["request", "list-requests"]).1, "requests").is_empty());
+    let (_, listed, messages) = c.fid_with_messages(None, &["job", "list-jobs"]);
+    assert!(items(&listed.result.unwrap(), "jobs").is_empty());
+    assert!(messages.contains("no command of this version runs in the background yet"), "{messages}");
+    // The results catalog takes the handle that all commands take.
+    let register = c.done(None, &["stats", "register-catalog", "--project", p]).1;
+    assert_eq!(text(&register, "status"), "registered");
+    for command in ["show-status", "wait-job"] {
+        assert_eq!(c.refused(project, &["job", command, "--job", unknown]).0, ErrorCode::NotFound, "{command}");
+    }
+    assert_eq!(journal_headers(&work.join("p")).len(), entries, "a read adds no entry");
 }

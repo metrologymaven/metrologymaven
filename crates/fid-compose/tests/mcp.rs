@@ -486,6 +486,35 @@ fn an_agent_does_not_see_the_results_of_other_projects() {
     assert_eq!(send(&mut t, "project.create_group@1", obj(&[("name", s("g"))])).outcome, Outcome::Committed);
 }
 
+/// D-072: a setting of the user is for an agent too, and the entry names it. It is in the journal of the user
+/// and not in that of the project.
+#[test]
+fn an_agent_changes_a_setting_of_the_user() {
+    let base = temp_dir("mcp-settings");
+    let dir = new_project(&base);
+    let (settings, file) = (base.join("settings"), base.join("settings.json"));
+    let host = || agent(&base, "claude").with_catalog_settings(settings.clone());
+    let mut t = open(host().with_user_settings(file.clone()).unwrap(), OpenMode::Write);
+    let change = |scope: &str, value: f64| {
+        obj(&[("key", s("journal.activity_log_keep")), ("scope", s(scope)), ("value", CValue::Num(value))])
+    };
+    for value in [7.0, 8.0] {
+        let set = send(&mut t, "settings.set_value@1", change("user", value));
+        assert_eq!(set.outcome, Outcome::Committed, "{set:?}");
+    }
+    assert_eq!(send(&mut t, "settings.set_value@1", change("machine", 9.0)).outcome, Outcome::Failed);
+    let list = send(&mut t, "settings.list_values@1", obj(&[("prefix", s("journal.activity_log_keep"))]));
+    assert!(format!("{list:?}").contains("Num(8.0)"), "{list:?}");
+    drop(t);
+    assert!(std::fs::read_to_string(&file).unwrap().contains(r#""journal.activity_log_keep":8"#));
+    let entries = journal_headers(&settings);
+    assert_eq!(entries.len(), 2);
+    for entry in &entries {
+        assert_eq!(text_at(entry, &["principal", "kind"]).unwrap(), "agent", "{entry:?}");
+    }
+    assert!(journal_headers(&dir).is_empty());
+}
+
 /// An agent asks with everything in order, and more than once, to adopt its own work into main: each
 /// call only files a request, and main stays where it is.
 #[test]

@@ -222,6 +222,7 @@ fn make_surface_projection(
                 accepts: JsonTypes::ALL,
                 items: None,
                 presets: vec![],
+                choices: vec![],
                 array_input: None,
             })
             .collect(),

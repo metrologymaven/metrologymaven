@@ -1649,6 +1649,7 @@ dependencies = [
  "fid-ctrl",
  "fid-ctrl-acl",
  "fid-dec",
+ "fid-dep",
  "fid-doctor",
  "fid-fit",
  "fid-fit-cmd",

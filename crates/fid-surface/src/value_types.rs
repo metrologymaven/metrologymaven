@@ -129,6 +129,44 @@ fn of(schema: &CValue, root: &CValue, depth: usize, steps: &mut usize) -> JsonTy
     set
 }
 
+/// The only texts that `schema` lets through besides `null`, in the order it lists them, or `None` if it
+/// lets through others or does not list them. `$ref` is looked up in the `$defs` of `root`.
+pub(crate) fn choices(schema: &CValue, root: &CValue) -> Option<Vec<String>> {
+    let mut steps = MAX_STEPS;
+    let mut found = Vec::new();
+    for text in listed(schema, root, MAX_DEPTH, &mut steps)? {
+        if !found.contains(&text) {
+            found.push(text);
+        }
+    }
+    (!found.is_empty()).then_some(found)
+}
+
+fn listed(schema: &CValue, root: &CValue, depth: usize, steps: &mut usize) -> Option<Vec<String>> {
+    let CValue::Obj(o) = schema else { return None };
+    if depth == 0 || *steps == 0 {
+        return None;
+    }
+    *steps -= 1;
+    let values = match (o.get("enum"), o.get("const"), o.get("type")) {
+        (Some(CValue::Arr(values)), _, _) => values.as_slice(),
+        (_, Some(value), _) => std::slice::from_ref(value),
+        (_, _, Some(CValue::Str(only))) if only == "null" => &[],
+        _ => {
+            if let Some(CValue::Str(target)) = o.get("$ref") {
+                return listed(definition(target, root)?, root, depth - 1, steps);
+            }
+            let Some(CValue::Arr(subs)) = o.get("anyOf").or(o.get("oneOf")) else {
+                return None;
+            };
+            let all: Option<Vec<_>> = subs.iter().map(|sub| listed(sub, root, depth - 1, steps)).collect();
+            return all.map(|all| all.concat());
+        }
+    };
+    let texts = values.iter().filter(|v| **v != CValue::Null);
+    texts.map(|v| if let CValue::Str(text) = v { Some(text.clone()) } else { None }).collect()
+}
+
 /// The schema at `#/$defs/<name>`. Any other form is left to the bus, which compiles it.
 fn definition<'a>(target: &str, root: &'a CValue) -> Option<&'a CValue> {
     let name = target.strip_prefix("#/$defs/")?;

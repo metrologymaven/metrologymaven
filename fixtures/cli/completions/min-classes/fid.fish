@@ -57,7 +57,7 @@ complete -c fid -n '__fid_cmd "align set-datum"' -l frame -x
 complete -c fid -n '__fid_cmd "align set-datum"' -l help
 complete -c fid -n '__fid_cmd "align set-datum"' -l json
 complete -c fid -n '__fid_cmd "align set-datum"' -l major -x -a '1'
-complete -c fid -n '__fid_cmd "align set-datum"' -l mode -x
+complete -c fid -n '__fid_cmd "align set-datum"' -l mode -x -a 'fast exact'
 complete -c fid -n '__fid_cmd "align set-datum"' -l note -x
 complete -c fid -n '__fid_cmd "align set-datum"' -l offset -x -a '(__fid_quantity cm ft in m mm nm thou um)'
 complete -c fid -n '__fid_cmd "align set-datum"' -l params -x -a '-'

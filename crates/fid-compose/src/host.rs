@@ -38,6 +38,7 @@
 use crate::compose::{Composition, OpenProject, OpenedProject, ProjectGuard, SystemUpgradeClock};
 use crate::lifecycle::Warnings;
 use crate::runs::{Quiet, RunDesk};
+use crate::settings::SettingsHost;
 use fid_bus::error::{
     BusError, Detail, InternalReason, PolicyReason, PreconditionReason, UnauthenticatedReason, ValidationReason,
 };
@@ -383,13 +384,14 @@ impl InProcessHost {
         let os_user = process_os_user().map_err(|e| HostError::bus(&e))?;
         let presence = presence_provider(Platform::current());
         let host = SessionHost::new(os_user, presence, Box::new(SystemUpgradeClock)).map_err(|e| HostError::bus(&e))?;
-        let composition = Composition::workspace().map_err(|e| HostError::bus(&e))?;
+        // `user_config_dir` names the settings file; what is kept beside it goes in its folder.
+        let user = user_config_dir(std::env::consts::OS, |key| std::env::var_os(key));
+        let mut composition = Composition::workspace().map_err(|e| HostError::bus(&e))?;
+        composition.set_settings(SettingsHost::new(user.clone(), true));
         let mut session = InProcessHost::build(Arc::new(host), kind, agent, roots_from_settings(), composition)?;
         if let Some(path) = fid_catalog::default_catalog_path(std::env::consts::OS, |key| std::env::var_os(key)) {
             session.composition.set_catalog_path(path);
         }
-        // `user_config_dir` names the settings file; what is kept beside it goes in its folder.
-        let user = user_config_dir(std::env::consts::OS, |key| std::env::var_os(key));
         if let Some(folder) = user.as_deref().and_then(Path::parent) {
             session.catalog_settings = Some(folder.join("catalog-settings"));
             session.set_recent_projects(folder.join(crate::lifecycle::RECENT_FILE))?;
@@ -519,8 +521,11 @@ impl InProcessHost {
     /// The majors that run on the no-project bus, as `name@major`.
     pub fn runs_without_project(&self) -> Result<BTreeSet<String>, HostError> {
         let mut ids = self.composition.wired_free().map_err(|e| HostError::bus(&e))?;
-        if self.catalog_settings.is_some() {
+        let agent = self.port.as_ref().is_none_or(|p| p.principal_kind() == PrincipalKind::Agent);
+        // The bus of the user's journal is not for agents.
+        if self.catalog_settings.is_some() && !agent {
             ids.extend(crate::inspection::SETTINGS_COMMANDS.map(String::from));
+            ids.extend(crate::settings::of_the_user());
         }
         Ok(ids)
     }
@@ -534,7 +539,11 @@ impl InProcessHost {
 
     fn set_recent_projects(&mut self, path: PathBuf) -> Result<(), HostError> {
         self.composition.set_recent_projects(path);
-        // The bus without a project was composed before the file was known.
+        self.renew_no_project_bus()
+    }
+
+    /// The bus without a project was composed before the files of the user were known.
+    fn renew_no_project_bus(&mut self) -> Result<(), HostError> {
         let bus = self.composition.no_project_bus().map_err(|e| HostError::bus(&e))?;
         if self.project.is_none() {
             let port = self.port.as_mut().ok_or_else(|| HostError::Bus(self.closed.clone()))?;
@@ -542,6 +551,14 @@ impl InProcessHost {
         }
         self.no_project = bus;
         Ok(())
+    }
+
+    /// Keeps the user's settings (`CORE.STO.SET`) in the file `path`, which the embedding host supplies; no
+    /// parameter can name it. There are no machine settings then. Only before the session is used.
+    pub fn with_user_settings(mut self, path: PathBuf) -> Result<Self, HostError> {
+        self.composition.set_settings(SettingsHost::new(Some(path), false));
+        self.renew_no_project_bus()?;
+        Ok(self)
     }
 
     /// The embedding host supplies its trusted per-user settings directory.
@@ -756,11 +773,13 @@ impl BusPort for ScopedPort {
         self.port.confirm_human()
     }
     fn call(&mut self, call: &BusCall) -> ApiReply {
-        // The catalog belongs to the person and holds the results of every project they registered. An agent
-        // works in the one project it was started for: its call stays there, where the bus does not know
-        // the command (D-035).
-        let user = self.port.principal_kind() != PrincipalKind::Agent
-            && crate::inspection::SETTINGS_COMMANDS.contains(&call.command.as_str());
+        // The user's journal belongs to the person: the catalog in it holds the results of every project they
+        // registered. An agent works in the one project it was started for: its call stays there, where the
+        // bus does not know the catalog's commands (D-035). A setting of the user is for everybody (D-072).
+        let kind = self.port.principal_kind();
+        let id = call.command.as_str();
+        let user = kind != PrincipalKind::Agent && crate::inspection::SETTINGS_COMMANDS.contains(&id)
+            || crate::settings::needs_user_journal(id, &call.params);
         if user != self.on_settings {
             let bus = if user {
                 match self.settings_bus() {
@@ -788,7 +807,14 @@ impl BusPort for ScopedPort {
                 ApiReply::Failed(to_api_error(&e, ApiStage::Handler).unwrap_or_else(|_| self.unavailable.clone()))
             });
         }
-        self.port.call(call)
+        let reply = self.port.call(call);
+        // The file of the user settings follows their journal.
+        match self.composition.settings().finish(matches!(reply, ApiReply::Committed { .. })) {
+            Ok(()) => reply,
+            Err(e) => {
+                ApiReply::Failed(to_api_error(&e, ApiStage::Session).unwrap_or_else(|_| self.unavailable.clone()))
+            }
+        }
     }
 }
 

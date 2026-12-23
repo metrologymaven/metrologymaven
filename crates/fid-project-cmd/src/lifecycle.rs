@@ -514,14 +514,14 @@ fn identity_bus_error(e: &IdentityError) -> BusError {
     BusError::Internal(InternalReason::InvariantViolated, d(e))
 }
 
-/// What a person can do about a lock that this computer cannot check (`CORE.STO.LAYOUT`, "Manual
+/// What can be done about a lock that this computer cannot check (`CORE.STO.LAYOUT`, "Manual
 /// recovery"), or `None` if `e` is not one: the lock file names a process on another computer, or cannot be
 /// read. On the computer that left it, the next command that writes takes it over.
 ///
-/// "A person": the text can reach an agent, which must not do this.
+/// The text can reach an agent as well as a person. Neither may skip the first step, and so it comes first.
 pub fn lock_advice(e: &StoreError) -> Option<String> {
-    const BY_HAND: &str = "a person makes sure that no computer has the project open, copies the project folder to a \
-                           safe place, and deletes the file `lock` in it";
+    const BY_HAND: &str = "make sure that no computer has the project open, copy the project folder to a safe \
+                           place, and delete the file `lock` in it";
     match e {
         StoreError::LockedElsewhere(i) if is_nameless(&i.host) => Some(format!(
             "Process {} opened the project for writing at {}, on a computer without a name of its own (`{}`), which \

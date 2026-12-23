@@ -222,6 +222,22 @@ impl Command {
     }
 }
 
+/// Refuses an alignment that did not come out well or that changed since: what it gives would look like a
+/// good result. `status` is that of `id` itself or, for a frame, of an alignment behind it.
+fn usable(ws: &Workspace, id: Uuid) -> Result<(), BusError> {
+    let own = ws.model.get(&id).map(|a| a.status());
+    let status = own.or(ws.frame_doubt(id).status).unwrap_or(AlignmentStatus::Ok);
+    let again = match (status, own.and_then(|_| ws.typed_command(id))) {
+        (AlignmentStatus::Ok, _) => return Ok(()),
+        (AlignmentStatus::Ambiguous, _) => "; choose one of its candidates".to_string(),
+        (_, Some(command)) => format!("; run `{command}` again"),
+        _ => String::new(),
+    };
+    let what = if own.is_some() { "it" } else { "an alignment behind it" };
+    let why = format!("alignment_not_usable: {id}: {what} is {}{again}", status.as_str());
+    Err(BusError::Precondition(PreconditionReason::False, Detail::new(&why)))
+}
+
 /// The alignments and frames of the project, read for the commands that evaluate points.
 pub(crate) struct Poses(Command);
 
@@ -306,24 +322,13 @@ impl Poses {
         let Some(id) = id.or(ws.active()) else { return Ok(None) };
         self.0.outdated(view, &mut ws)?;
         let no = |why: &str| BusError::Precondition(PreconditionReason::False, Detail::new(why));
-        let usable = |status: AlignmentStatus, of: Option<Uuid>| {
-            let again = match (status, of.and_then(|id| ws.typed_command(id))) {
-                (AlignmentStatus::Ok, _) => return Ok(()),
-                (AlignmentStatus::Ambiguous, _) => "; choose one of its candidates".to_string(),
-                (_, Some(command)) => format!("; run `{command}` again"),
-                _ => String::new(),
-            };
-            let what = if of.is_some() { "it" } else { "an alignment behind it" };
-            Err(no(&format!("alignment_not_usable: {id}: {what} is {}{again}", status.as_str())))
-        };
-        let (placed, stamp, mut warnings) = if let Some(alignment) = ws.model.get(&id) {
-            usable(alignment.status(), Some(id))?;
+        usable(&ws, id)?;
+        let (placed, stamp, mut warnings) = if ws.model.get(&id).is_some() {
             let stamp = ws.stamp(id).map_err(|e| refusal(&e))?;
             let pose = fid_align::compose_to_root(&ws.model, id).map_err(|e| no(e.code()))?;
             (pose, Some(stamp), stamp.warnings())
         } else if let Some(named) = ws.frame(id) {
             let doubt = ws.frame_doubt(id);
-            usable(doubt.status.unwrap_or(AlignmentStatus::Ok), None)?;
             let tree = ws.tree().map_err(|e| refusal(&e))?;
             let pose = tree.resolve(named.frame.id, tree.world()).map_err(|_| no("the frame does not resolve"))?;
             let rough = doubt.coarse.then_some(runs::COARSE_WARNING);
@@ -342,6 +347,26 @@ impl Poses {
             Transform::Rigid(pose) => Ok(Some(Placed { id, pose, stamp, warnings })),
             Transform::Similarity(_) => Err(no("alignment_not_rigid: a scaled alignment changes the distances").into()),
         }
+    }
+
+    /// The frames of the project, for a command that names the frames or alignments `ends`. One that
+    /// [`usable`] refuses must not be among them.
+    pub(crate) fn frames(
+        &self,
+        view: &dyn StateView,
+        ctx: &HandlerCtx,
+        ends: [&str; 2],
+    ) -> Result<fid_geo_frame::FrameTree, HandlerError> {
+        let mut ws = self.0.fold(view, ctx)?;
+        self.0.outdated(view, &mut ws)?;
+        let tree = ws.tree().map_err(|e| refusal(&e))?;
+        for end in ends {
+            let named = tree.find_by_name(end).map(|id| Uuid::from_bytes(id.to_bytes()));
+            if let Some(id) = named.or_else(|| Uuid::parse(end).ok()) {
+                usable(&ws, id)?;
+            }
+        }
+        Ok(tree)
     }
 
     /// What has become of the alignment behind `result` since it was evaluated: `current` or `outdated`.

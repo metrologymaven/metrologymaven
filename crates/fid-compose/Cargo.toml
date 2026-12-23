@@ -72,6 +72,7 @@ fid-fit-cmd = { path = "../fid-fit-cmd" }
 fid-construct-cmd = { path = "../fid-construct-cmd" }
 # The handler of geo.create_point_set@1 and what its event means (GEO.TYPES.GIVEN). Layer engine.
 fid-geo-cmd = { path = "../fid-geo-cmd" }
+fid-dep = { path = "../fid-dep" }
 # The reads of what is built into the program (module `reads`): the register of migration sources
 # and the shipped uncertainty contributors. Layers services and engine.
 fid-io-reg = { path = "../fid-io-reg" }

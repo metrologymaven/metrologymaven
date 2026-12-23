@@ -23,7 +23,7 @@ use fid_geo_cmd::{
     cad_topo::load_body,
     geometry::bus::GeometryHost,
     given::{points_of, POINT_SET_VALUE_KIND},
-    TreeEntry,
+    ElementFacts, GeoEntry, OriginKind, TreeEntry,
 };
 use fid_geo_frame::FrameId;
 use fid_geo_index::PrimitiveBvh;
@@ -36,7 +36,7 @@ use std::sync::Arc;
 /// The parameters with a list of element names.
 const LISTS: [&str; 3] = ["add", "members", "remove"];
 
-pub(super) struct Elements {
+pub(crate) struct Elements {
     tree: Option<TreeSnapshot>,
     scan: Option<Arc<crate::scan::Host>>,
     geometry: Arc<dyn GeometryHost>,
@@ -55,6 +55,11 @@ fn broken(why: &str) -> BusError {
 }
 fn unknown(key: &str) -> BusError {
     BusError::NotFound(NotFoundReason::UnknownEntity, Detail::new(&format!("element_not_found: {key}")))
+}
+
+fn no_value(id: &Uuid) -> BusError {
+    let why = format!("element {id} has no current value in the active stage");
+    BusError::Precondition(PreconditionReason::False, Detail::new(&why))
 }
 
 /// How far the points of a fit reach from the place of the feature.
@@ -113,7 +118,7 @@ fn current(tree: &Tree, id: &Uuid) -> Option<Digest> {
 }
 
 impl Elements {
-    pub(super) fn of(parts: &ProjectParts) -> Self {
+    pub(crate) fn of(parts: &ProjectParts) -> Self {
         Self { tree: parts.tree.clone(), scan: parts.scan.clone(), geometry: Arc::clone(&parts.geometry) }
     }
 
@@ -174,6 +179,45 @@ impl Elements {
         Ok(Some((element.digest(), loaded)))
     }
 
+    /// What `id` is for the commands that read geometry: its content in the active stage or, for a result
+    /// without geometry, only its kind. `None` when there is no such element.
+    pub(crate) fn entry(
+        &self,
+        view: &dyn StateView,
+        ctx: &HandlerCtx,
+        id: &Uuid,
+    ) -> Result<Option<TreeEntry>, HandlerError> {
+        if let Some(entry) = self.geometry.snapshot(view)?.tree.get(id) {
+            return Ok(Some(entry.clone()));
+        }
+        let other = |kind: &str| Ok(Some(TreeEntry::Other { kind: kind.to_owned() }));
+        let element = if let Some(element) = self.tree(view)?.tree().element(id) {
+            let digest = current(self.tree(view)?.tree(), id).ok_or_else(|| no_value(id))?;
+            match value(view, &digest)? {
+                Some(Loaded::Points(points)) => GeometryElement::PointSet(points),
+                Some(Loaded::Mesh(mesh)) => GeometryElement::Mesh(mesh),
+                _ => return other(element.type_id()),
+            }
+        } else {
+            let Some(scan) = &self.scan else { return Ok(None) };
+            let project = scan.snapshot(view, ctx.cancel())?.project;
+            match project.elements.get(id) {
+                Some(Element::Cloud(cloud)) => GeometryElement::PointCloud((*cloud.data).clone()),
+                Some(Element::Mesh(mesh)) => GeometryElement::Mesh((**mesh).clone()),
+                Some(Element::DerivedMesh(_)) => {
+                    let mesh = project.mesh(*id).map_err(|_| broken("derived mesh"))?;
+                    GeometryElement::Mesh(mesh.mesh().clone())
+                }
+                Some(_) => return other("ScanResult"),
+                None => return Ok(None),
+            }
+        };
+        let facts = ElementFacts::of(&element).map_err(|e| broken(&e.to_string()))?;
+        // The IDs that the program makes are UUIDv7.
+        let origin = if id.as_bytes()[6] >> 4 == 7 { OriginKind::New } else { OriginKind::Imported };
+        Ok(Some(TreeEntry::Geometry(Box::new(GeoEntry { element, facts, origin, source_id: None }))))
+    }
+
     /// Adds `id` to `sources`, as it is now or as it was with the digest `at`.
     fn load(
         &self,
@@ -191,10 +235,7 @@ impl Elements {
         }
         let tree = self.tree(view)?;
         let (digest, loaded) = if let Some(element) = tree.tree().element(&id) {
-            let digest = at.or_else(|| current(tree.tree(), &id)).ok_or_else(|| {
-                let why = format!("element {id} has no current value in the active stage");
-                BusError::Precondition(PreconditionReason::False, Detail::new(&why))
-            })?;
+            let digest = at.or_else(|| current(tree.tree(), &id)).ok_or_else(|| no_value(&id))?;
             let why = || {
                 let why = format!("element_unsupported: {id} is of type {}", element.type_id());
                 BusError::Precondition(PreconditionReason::False, Detail::new(&why))

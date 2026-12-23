@@ -2177,7 +2177,7 @@ fn a_step_this_build_cannot_run_is_a_check_error() {
     let (from, to) = record(&mut t);
     let made = done(send(&mut t, "program.from_journal@1", obj(&[("from", s(&from)), ("to", s(&to))])));
     let (id, digest) = (text(&made, "program_id"), text(&made, "draft_digest"));
-    for (command, code) in [("geo.convert_units", "command_unavailable"), ("program.run", "command_not_allowed")] {
+    for (command, code) in [("geo.build_index", "command_unavailable"), ("program.run", "command_not_allowed")] {
         let step = [("args", obj(&[])), ("command", s(command)), ("kind", s("invoke")), ("major", CValue::Num(1.0))];
         let more = [("at", s("main:0")), ("steps", CValue::Arr(vec![obj(&step)]))];
         let edited = done(edit(&mut t, "insert_steps", &id, &digest, &more));

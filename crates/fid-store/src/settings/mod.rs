@@ -28,11 +28,11 @@
 //! | `settings.list_values@1` | R0 | exposed | sorted by key (REQ-007) |
 //! | `settings.set_value@1` | W2 | exposed | refuses admin keys with `admin_setting` (REQ-005) |
 //! | `settings.reset_value@1` | W2 | exposed | as set |
-//! | `settings.set_admin_value@1` | A0 | never | `human_only`; human principal, CLI or GUI only (REQ-006) |
+//! | `settings.set_admin_value@1` | A0 | never | CLI or GUI only, not for an agent (REQ-006) |
 //!
 //! Every change is one [`ChangeEntry`] handed to the [`SettingsJournal`] seam: project scope to
 //! the project's Record Journal, user and machine scope to the per-user settings journal
-//! (REQ-008). Agents cannot change user or machine values (`policy`) and change project values
+//! (REQ-008). Agents cannot change machine values (`policy`) and change project values
 //! only on their agent branch `agent/<client>/<n>` (REQ-009). File scopes are written only after
 //! the journal commit; a refused command changes nothing (REQ-010).
 //!
@@ -201,7 +201,7 @@ impl SettingsError {
     /// | `journal_unavailable` | `internal` | `journal_unavailable` |
     /// | `storage` | `internal` | `storage` |
     ///
-    /// `policy` also covers the surface and human-principal checks of `set_admin_value`, which
+    /// `policy` also covers the surface and agent checks of `set_admin_value`, which
     /// are defence in depth behind the bus's own refusals: a command MCP never projects is
     /// `not_found/unknown_command` over MCP (D-035), and `policy/human_only` elsewhere.
     pub fn bus_code(&self) -> (&'static str, &'static str) {

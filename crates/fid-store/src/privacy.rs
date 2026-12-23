@@ -6,15 +6,16 @@
 //!    opening, editing, saving, closing and reopening a project uses only local storage
 //!    (`ProjectLocation`, `Store`, `BlobStore`, `FileStore`) with zero network interfaces and no
 //!    user account or sign-in.
-//! 2. **Explicit, human-only, revocable telemetry consent** (REQ-CORE.STO.PRIV-003 to -007):
+//! 2. **Explicit, revocable telemetry consent** (REQ-CORE.STO.PRIV-003 to -007):
 //!    - Setting key [`TELEMETRY_CONSENT_KEY`] (`privacy.telemetry_consent`, user scope,
 //!      `admin: false`) defaults to off (`{"consent": false}`) and is written only by
 //!      `settings.set_telemetry_consent@1` (never by generic `settings.set_value@1` /
 //!      `settings.reset_value@1` / `settings.set_admin_value@1`).
-//!    - `settings.set_telemetry_consent@1` is W3, `human_only = true`, never projected to MCP
-//!      (`mcp_projection = Never`, `exposure = [Cli, Gui]`), and commits only for a
-//!      [`PrincipalKind::Human`] caller on `Surface::Cli | Surface::Gui`. Any `agent` or `script`
-//!      principal fails with `SettingsError::Policy` and journals nothing.
+//!    - `settings.set_telemetry_consent@1` is W3, never projected to MCP (`mcp_projection = Never`,
+//!      `exposure = [Cli, Gui]`), and commits only for a caller on `Surface::Cli | Surface::Gui`.
+//!      The entry and the stored value name the kind of the caller, whoever it is (D-072). The
+//!      declaration still says `human_only`, and until the bus follows D-072 it lets only a
+//!      [`PrincipalKind::Human`] through.
 //!    - Turning consent on records the RFC 8785 canonical SHA-256 digest of the active
 //!      [`TelemetryDescription`] (`telemetry-description.json`). Effective consent reported by
 //!      `settings.show_privacy@1` (R0, exposed on MCP as `settings_show_privacy`) is `true` only
@@ -38,7 +39,7 @@ use std::path::Path;
 
 /// User-scope setting key owned by `CORE.STO.PRIV`.
 pub const TELEMETRY_CONSENT_KEY: &str = "privacy.telemetry_consent";
-/// `settings.set_telemetry_consent@1` (W3, human-only, never projected to MCP).
+/// `settings.set_telemetry_consent@1` (W3, never projected to MCP).
 pub const SET_TELEMETRY_CONSENT: &str = "settings.set_telemetry_consent@1";
 /// `settings.show_privacy@1` (R0, exposed on MCP as `settings_show_privacy`).
 pub const SHOW_PRIVACY: &str = "settings.show_privacy@1";
@@ -63,14 +64,14 @@ const MAX_JSON_DEPTH: usize = 16;
 /// Canonical bytes of the shipped `telemetry-description.json`.
 pub const SHIPPED_TELEMETRY_DESCRIPTION_BYTES: &[u8] = include_bytes!("../privacy/telemetry-description.json");
 
-const CONSENT_SCHEMA_JSON: &str = r#"{"additionalProperties":false,"properties":{"changed_at":{"maxLength":64,"minLength":20,"type":"string"},"changed_by_kind":{"enum":["human"],"type":"string"},"consent":{"type":"boolean"},"description_digest":{"maxLength":71,"minLength":71,"type":"string"}},"required":["consent"],"type":"object"}"#;
+const CONSENT_SCHEMA_JSON: &str = r#"{"additionalProperties":false,"properties":{"changed_at":{"maxLength":64,"minLength":20,"type":"string"},"changed_by_kind":{"enum":["agent","human","script"],"type":"string"},"consent":{"type":"boolean"},"description_digest":{"maxLength":71,"minLength":71,"type":"string"}},"required":["consent"],"type":"object"}"#;
 
 crate::fid_settings! {
     pub fn privacy_settings;
     {
         key: "privacy.telemetry_consent",
         owner: "privacy",
-        schema: r#"{"additionalProperties":false,"properties":{"changed_at":{"maxLength":64,"minLength":20,"type":"string"},"changed_by_kind":{"enum":["human"],"type":"string"},"consent":{"type":"boolean"},"description_digest":{"maxLength":71,"minLength":71,"type":"string"}},"required":["consent"],"type":"object"}"#,
+        schema: r#"{"additionalProperties":false,"properties":{"changed_at":{"maxLength":64,"minLength":20,"type":"string"},"changed_by_kind":{"enum":["agent","human","script"],"type":"string"},"consent":{"type":"boolean"},"description_digest":{"maxLength":71,"minLength":71,"type":"string"}},"required":["consent"],"type":"object"}"#,
         default: r#"{"consent":false}"#,
         scopes: [User],
         admin: false,
@@ -258,7 +259,7 @@ pub struct ShowPrivacyResult {
     /// RFC 3339 UTC timestamp of the last recorded consent change, if any.
     #[fid(min_length = 20, max_length = 64)]
     pub changed_at: Option<String>,
-    /// Principal kind of the last recorded consent change (`"human"`), if any.
+    /// Principal kind of the last recorded consent change (as `"script"`), if any.
     #[fid(max_length = 32)]
     pub changed_by_kind: Option<String>,
     /// RFC 8785 canonical SHA-256 digest of the shipped telemetry data description in force.
@@ -367,7 +368,7 @@ fn parse_stored_consent(v: &CValue, schema: &CValue) -> Option<StoredConsent> {
     };
     let changed_by_kind = match o.get("changed_by_kind") {
         None => None,
-        Some(CValue::Str(s)) if s == PrincipalKind::Human.as_str() => Some(s.clone()),
+        Some(CValue::Str(s)) if PrincipalKind::parse(s).is_some() => Some(s.clone()),
         Some(_) => return None,
     };
     Some(StoredConsent { consent: *consent, description_digest, changed_at, changed_by_kind })
@@ -442,9 +443,6 @@ pub fn set_telemetry_consent(
             "{SET_TELEMETRY_CONSENT} is available only from the CLI and the GUI"
         )));
     }
-    if ctx.caller.kind != PrincipalKind::Human {
-        return Err(SettingsError::Policy(format!("{SET_TELEMETRY_CONSENT} commits only for a human principal")));
-    }
     // 2. Scope check: telemetry consent is a user-scope setting.
     if ctx.user.scope() != Scope::User {
         return Err(SettingsError::ScopeNotAllowed(format!("{TELEMETRY_CONSENT_KEY} is stored only in scope user")));
@@ -457,7 +455,7 @@ pub fn set_telemetry_consent(
     let digest_str = ctx.description.digest().to_string();
     let stored_value = obj(vec![
         ("changed_at", text(ctx.now)),
-        ("changed_by_kind", text(PrincipalKind::Human.as_str())),
+        ("changed_by_kind", text(ctx.caller.kind.as_str())),
         ("consent", CValue::Bool(params.consent)),
         ("description_digest", text(&digest_str)),
     ]);
@@ -479,7 +477,7 @@ pub fn set_telemetry_consent(
         Scope::User,
         Some(stored_value.clone()),
         previous,
-        PrincipalKind::Human,
+        ctx.caller.kind,
         None,
     );
     if let Err(e) = ctx.journal.commit(&JournalTarget::UserSettings, &entry) {

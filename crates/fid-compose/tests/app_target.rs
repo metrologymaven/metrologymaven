@@ -117,7 +117,8 @@ fn the_lifecycle_of_projects_is_closed_to_the_control_channel() {
     ] {
         let (code, refused) = run(Some(&base), &[&["project"][..], command, &["--app"]].concat());
         // The bus of the app hides the command, and the program says of a hidden one that it knows none.
-        let unknown = format!("unknown command `project {}`", command[0]);
+        let unknown =
+            format!("unknown command `project {}`; `fid project --help` lists the commands of `project`", command[0]);
         assert_eq!((code, refused.error.unwrap().message), (2, unknown.clone()));
         // It does know the command where the caller is no agent.
         let (_, here) = run(None, &[&["project"][..], command].concat());
@@ -254,14 +255,14 @@ impl fid_bus::handler::Handler for Panics {
 /// A panic in one command must not stop every other one that makes an ID, for this client or the next.
 #[test]
 fn a_panic_does_not_keep_others_from_making_ids() {
-    const PANICS: &str = "settings.list_values@1";
+    const PANICS: &str = "device.show_devices@1";
     let base = temp_dir("app-panic");
     let dir = new_project(&base);
     let mut sources = fid_compose::HANDLER_SOURCES.to_vec();
     sources.push(fid_compose::HandlerSource {
         krate: "panics",
         project: |set, parts| {
-            let def = fid_compose::workspace_defs()?.into_iter().find(|d| d.id == "settings.list_values").unwrap();
+            let def = fid_compose::workspace_defs()?.into_iter().find(|d| d.id == "device.show_devices").unwrap();
             set.register(def, Box::new(Panics(Arc::clone(&parts.ids))))
         },
         free: None,
@@ -274,7 +275,7 @@ fn a_panic_does_not_keep_others_from_making_ids() {
     let server = serve(&base, Arc::new(control_handler(AppSessions::new(confirming_host(), bus)).unwrap()));
     let group = |name: &str| run(Some(&base), &["project", "create-group", "--name", name, "--app"]).1;
     assert_eq!(group("before").outcome, Outcome::Committed);
-    let (code, broken) = run(Some(&base), &["settings", "list-values", "--app"]);
+    let (code, broken) = run(Some(&base), &["device", "show-devices", "--app"]);
     assert_ne!(code, 0, "{broken:?}");
     // Each call of the program is a client of its own.
     for name in ["one", "two"] {

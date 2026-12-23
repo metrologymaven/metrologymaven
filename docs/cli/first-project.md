@@ -121,7 +121,7 @@ Only one process at a time writes to a project. If `fid` says that the project i
 
 If `fid` says that the project is locked and names a different computer, it cannot see whether the project is still open there. Close it there. If the program ended there without closing the project, run `fid project close-project` for the project on that computer: that clears the lock.
 
-If that computer no longer exists, if it is this one under an older name, or if it has no name of its own but only `localhost`, a person can clear the lock by hand. No command does it.
+If that computer no longer exists, if it is this one under an older name, or if it has no name of its own but only `localhost`, you can clear the lock by hand. No command does it.
 
 1. Make sure that no computer has the project open. Think of shared disks, and of computers that are started again from a backup.
 2. Copy the project folder to a safe place.

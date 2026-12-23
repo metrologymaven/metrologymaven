@@ -110,6 +110,10 @@ fn at<'a>(v: &'a V, path: &[&str]) -> &'a V {
     let get = |v: &'a V, k: &str| if let V::Obj(o) = v { o.get(k) } else { None };
     path.iter().fold(v, |v, k| get(v, k).unwrap_or_else(|| panic!("no {k} in {v:?}")))
 }
+fn decimal(v: &V) -> f64 {
+    let V::Str(x) = v else { panic!("{v:?}") };
+    x.parse().unwrap()
+}
 fn num(v: &V) -> f64 {
     if let V::Num(x) = v {
         *x
@@ -282,6 +286,16 @@ fn a_displaced_scan_is_recovered_from_the_command_line() {
     assert!(num(at(&read, &["summary", "max_abs", "value"])) < 1e-9);
     let read = ran(&base, &["align", "get-diagnostics", "--alignment", &id]);
     assert_eq!(text_at(&read, &["alignment"]).as_ref(), Some(&id), "{read:?}");
+
+    // The transform from it to the root is both together, and the imported part is geometry like any other.
+    let found = ran(&base, &["geo", "resolve-transform", "--from", &id, "--to", "world"]);
+    let column: Vec<f64> = arr(at(&found, &["matrix"]))[..3].iter().map(|row| decimal(&arr(row)[3])).collect();
+    let origin = whole([0.; 3]);
+    assert!((0..3).all(|k| (column[k] - origin[k]).abs() < 1e-12), "{found:?} {origin:?}");
+    let elements = ran(&base, &["project", "list-elements"]);
+    let part = arr(at(&elements, &["elements"])).iter().find(|e| format!("{e:?}").contains(REFERENCE)).unwrap();
+    let part = ran(&base, &["geo", "describe-element", "--element", &text_at(part, &["id"]).unwrap()]);
+    assert_eq!(text_at(&part, &["kind"]).as_deref(), Some("Mesh"), "{part:?}");
     close();
     std::fs::remove_dir_all(base).unwrap();
 }

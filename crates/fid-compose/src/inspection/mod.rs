@@ -2,7 +2,7 @@
 //! supply a project snapshot. Callers cannot supply paths or identity
 //! information in lieu of a verified document.
 pub(crate) mod align;
-mod elements;
+pub(crate) mod elements;
 mod kernel;
 pub(crate) mod registered;
 mod reports;

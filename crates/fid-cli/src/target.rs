@@ -252,6 +252,11 @@ fn not_confirmed(id: &CommandId, why: &str) -> Envelope {
     Envelope::failed(id.as_str(), ErrorCode::PolicyRefused, &m, d)
 }
 
+/// The commands that a person may confirm without a project, because their entry, and so that of the
+/// confirmation, is in the journal of the user's settings.
+const IN_USER_JOURNAL: [&str; 3] =
+    ["settings.set_admin_value@1", "settings.set_telemetry_consent@1", "stats.register_catalog@1"];
+
 /// Opens the target of `command` (REQ-AUTO.CLI.TARGET.HEADLESS-003 .. -006). `kind` is the
 /// principal kind the command was checked for; the session that comes back has it, or is dropped.
 fn connect(
@@ -274,7 +279,7 @@ fn connect(
             }
             return Ok(Box::new(crate::app::connect(connector.app(), manifest, command)?));
         }
-        Target::None if flags.confirm_human && id != "stats.register_catalog@1" => {
+        Target::None if flags.confirm_human && !IN_USER_JOURNAL.contains(&id) => {
             return Err(usage(TargetError::ConfirmNeedsProject));
         }
         Target::None => None,

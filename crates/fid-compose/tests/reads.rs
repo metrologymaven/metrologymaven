@@ -22,11 +22,15 @@ use std::path::{Path, PathBuf};
 /// - `project.list_templates`: a template is chosen before its project is made. It reads the import
 ///   roots only, which an agent may read too.
 /// - The others read what is built into the program, or a file in an import root.
-const READS: [&str; 21] = [
+const READS: [&str; 27] = [
     "accept.check_fixes@1",
     "doctor.run_check@1",
     "doctor.show_report@1",
+    "geo.convert_units@1",
     "import.score_fidelity@1",
+    "job.list_jobs@1",
+    "job.show_status@1",
+    "job.wait_job@1",
     "migrate.check_source@1",
     "migrate.list_sources@1",
     "project.list_projects@1",
@@ -42,6 +46,8 @@ const READS: [&str; 21] = [
     "registry.diff_manifests@1",
     "registry.list_commands@1",
     "registry.show_manifest@1",
+    "settings.list_values@1",
+    "settings.show_privacy@1",
     "unc.list_contributor@1",
     "unc.show_contributor@1",
 ];
@@ -56,13 +62,19 @@ const READS: [&str; 21] = [
 ///   `stats.query_results` too, although it changes no result: it reads the registrations from that
 ///   journal and answers from an index beside it (`catalog.sqlite`), which each call first brings in
 ///   line with the registrations.
+/// - The four that change settings. With the scope `user` or `machine` they run on that same journal, and
+///   the value goes into the user's `settings.json`. With the scope `project` they need a project.
 ///
 /// An agent has none of them but `project.open_project`, and that for a project of an import root,
 /// for reading. `project.save_project_as` copies the open project and `project.close_project` seals
 /// it, so neither runs without one.
-const WRITES: [&str; 7] = [
+const WRITES: [&str; 11] = [
     "project.create_project@1",
     "project.open_project@1",
+    "settings.reset_value@1",
+    "settings.set_admin_value@1",
+    "settings.set_telemetry_consent@1",
+    "settings.set_value@1",
     "stats.query_results@1",
     "stats.register_catalog@1",
     "stats.reindex_catalog@1",
@@ -128,7 +140,10 @@ fn ac10_these_and_no_others_run_without_a_project() {
         // As in the program, which keeps the catalog in the user's settings folder.
         let host = host(plain_host(), *kind, Roots::default()).with_catalog_settings(base.join("catalog-settings"));
         let free: Vec<String> = host.runs_without_project().unwrap().into_iter().collect();
-        assert_eq!(free, pinned, "{kind:?}");
+        let agent = [PortKind::Mcp, PortKind::Control].contains(kind);
+        let of_users = |id: &&str| id.starts_with("stats.") || WRITES.contains(id) && id.starts_with("settings.");
+        let expected: Vec<&str> = pinned.iter().copied().filter(|id| !agent || !of_users(id)).collect();
+        assert_eq!(free, expected, "{kind:?}");
     }
 }
 
@@ -475,6 +490,9 @@ fn ac10_the_same_with_a_project() {
     let asked = READS.map(|command| match command {
         "migrate.check_source@1" => (command, r#"{"format":"csv-points"}"#),
         "registry.describe_command@1" => (command, r#"{"id":"project.create_part"}"#),
+        "registry.diff_manifests@1" => (command, r#"{"a":"root:work/a.json","b":"root:work/b.json"}"#),
+        "geo.convert_units@1" => (command, r#"{"text":"1.5","unit":"in","to_unit":"mm"}"#),
+        "job.show_status@1" | "job.wait_job@1" => (command, r#"{"job":"018f3a10-0000-7000-8000-000000000001"}"#),
         "unc.show_contributor@1" => (command, contributor.as_str()),
         _ => (command, "{}"),
     });

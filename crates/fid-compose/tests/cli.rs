@@ -282,6 +282,35 @@ fn register_raw_source_confirms_only_on_the_settings_journal() {
     std::fs::remove_dir_all(base).unwrap();
 }
 
+/// `AUTO.CLI.DISPATCH` AC-8 with the real upgrade: a command that only a person may run is sent once the person
+/// has confirmed it, and not otherwise. Here it is one without a project, whose entry and confirmation are in the
+/// journal of the user's settings.
+#[test]
+fn dispatch_ac8_a_command_for_people_runs_once_confirmed() {
+    let base = temp_dir("cli-consent");
+    let (journal, file) = (base.join("settings"), base.join("settings.json"));
+    let session = |person: bool| {
+        let session = if person { confirming_host() } else { plain_host() };
+        let host = host(session, PortKind::Cli, Roots::default()).with_catalog_settings(journal.clone());
+        host.with_user_settings(file.clone()).unwrap()
+    };
+    let argv = ["settings", "set-telemetry-consent", "--consent", "true", "--confirm-human"];
+    for (person, argv) in [(true, &argv[..4]), (false, &argv[..])] {
+        let (exit, refused) = fid(session(person), argv);
+        assert_eq!((exit, refused.outcome), (ExitCode::PolicyRefused, Outcome::Failed), "{:?}", refused.error);
+        assert!(!file.exists());
+    }
+    let before = if journal.exists() { journal_headers(&journal).len() } else { 0 };
+    let (exit, given) = fid(session(true), &argv);
+    assert_eq!((exit, given.outcome), (ExitCode::Success, Outcome::Committed), "{:?}", given.error);
+    // The confirmation, which opens the session, and the change.
+    assert_eq!(journal_headers(&journal).len(), before + 2);
+    let shown = fid(session(false), &["settings", "show-privacy"]).1.result.unwrap();
+    assert!(format!("{shown:?}").contains(r#""consent": Bool(true)"#), "{shown:?}");
+    assert!(std::fs::read_to_string(&file).unwrap().contains("telemetry"));
+    std::fs::remove_dir_all(base).unwrap();
+}
+
 #[test]
 fn studies_reopen_from_committed_content_without_disclosing_individual_times() {
     use fid_canon::CValue as V;

@@ -188,3 +188,14 @@ fn usage_errors_are_exit_2_envelopes() {
         assert_eq!(env.error.unwrap().code, ErrorCode::UsageError, "{args:?}");
     }
 }
+
+#[test]
+fn help_is_help() {
+    for args in [&["ctrl", "--help"][..], &["ctrl", "ping", "-h"][..]] {
+        let r = fid(args, &[]);
+        assert_eq!((r.code, r.stderr.as_str()), (0, ""), "{args:?}");
+        assert!(r.stdout.contains("fid ctrl status") && r.stdout.contains("--runtime-dir DIR"), "{}", r.stdout);
+    }
+    let r = fid(&["ctrl"], &[]);
+    assert!(r.code == 2 && r.stdout.contains("fid ctrl --help"), "{}{}", r.stdout, r.stderr);
+}

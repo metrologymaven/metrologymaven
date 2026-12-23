@@ -98,6 +98,10 @@ impl Warnings {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).drives = Some(path);
     }
 
+    pub fn say(&self, text: String) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).texts.push((text, None));
+    }
+
     /// Adds what was found when the project with this UUID was locked.
     pub fn lock_taken(&self, uuid: &str, found: &[StoreWarning]) {
         let texts = found.iter().map(|w| {
