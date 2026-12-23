@@ -181,6 +181,93 @@ fn cmm_result() -> CValue {
     pair_result(own, &["terms"])
 }
 
+fn stack_params() -> CValue {
+    let one_of = |all: &[&str], d: &str| obj([("type", text("string")), ("enum", strs(all)), ("description", text(d))]);
+    let whole = |d: &str, low: f64, high: f64| {
+        obj([("type", text("integer")), ("minimum", num(low)), ("maximum", num(high)), ("description", text(d))])
+    };
+    let limit = |d: &str| matching("^ *[+-]?[0-9.]{1,20} *$", d);
+    let mut chain = described("string", "The dimensions, separated by semicolons or line ends. Each is a sign, a name, the nominal value and the deviations: + housing 50 +0.2 -0; - ring 20 +-0.1. A word at the end, normal or rectangular, is the distribution of that one.");
+    if let CValue::Obj(o) = &mut chain {
+        o.insert("minLength".to_owned(), num(1.0));
+        o.insert("maxLength".to_owned(), num(8000.0));
+    }
+    object(
+        &["chain", "unit"],
+        vec![
+            ("chain", chain),
+            ("distribution", one_of(&["normal", "rectangular"], "The distribution of every dimension without a word of its own. By default normal, with three standard deviations to each end of the tolerance.")),
+            ("lower", limit("The lower limit of the sum, in unit.")),
+            ("seed", whole("The seed of the trials, by default 1. The same seed gives the same answer.", 0.0, 4_294_967_295.0)),
+            ("trials", whole("How many trials, by default 100000.", 10_000.0, 1_000_000.0)),
+            ("unit", one_of(&["mm", "um", "m", "in"], "The unit of all numbers of the chain and of the limits.")),
+            ("upper", limit("The upper limit of the sum, in unit.")),
+        ],
+    )
+}
+
+fn stack_result() -> CValue {
+    let range = |d: &str| {
+        let within = described("boolean", "Whether the whole range is within the limits. Missing without limits.");
+        let ends = vec![
+            ("high", saying(length(), "The highest value.")),
+            ("low", saying(length(), "The lowest value.")),
+            ("within_limits", within),
+        ];
+        saying(object(&["high", "low"], ends), d)
+    };
+    let row = object(
+        &["name", "variance_part", "worst_case_part"],
+        vec![
+            ("name", described("string", "The dimension.")),
+            ("variance_part", saying(ratio(), "Its part of the variance of the sum, 1 for all of it.")),
+            ("worst_case_part", saying(ratio(), "Its part of the width of the worst case.")),
+        ],
+    );
+    let many = |item: CValue, d: &str| obj([("type", text("array")), ("items", item), ("description", text(d))]);
+    object(
+        &[
+            "assumptions",
+            "dimensions",
+            "interpretation",
+            "limits",
+            "middle",
+            "nominal",
+            "printout",
+            "rss",
+            "seed",
+            "trials",
+            "trials_made",
+            "worst_case",
+        ],
+        vec![
+            ("assumptions", list("What each way takes for granted.")),
+            ("dimensions", many(row, "How much each dimension matters.")),
+            ("interpretation", described("string", "provisional: no expert has reviewed these rules.")),
+            ("limits", many(length(), "The limits that were given, the lower one first.")),
+            ("middle", saying(length(), "The sum of the middles of the tolerances.")),
+            ("nominal", saying(length(), "The sum of the nominal values.")),
+            (
+                "outside",
+                saying(
+                    ratio(),
+                    "The part of the trials outside the limits. Missing without limits and if there is none.",
+                ),
+            ),
+            (
+                "outside_at_most",
+                saying(ratio(), "If no trial is outside: the bound that their number allows, at 95 %."),
+            ),
+            ("printout", list("The answer as a table in the unit of the call.")),
+            ("rss", range("By root sum of squares.")),
+            ("seed", described("integer", "The seed of the trials.")),
+            ("trials", range("99.73 % of the trials.")),
+            ("trials_made", described("integer", "How many trials.")),
+            ("worst_case", range("By worst case.")),
+        ],
+    )
+}
+
 /// The definitions of the commands.
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     [
@@ -212,6 +299,13 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             cmm_params(),
             cmm_result(),
         ),
+        command(
+            "unc.compute_stack",
+            "Add up a chain of tolerances",
+            "Adds up a chain of dimensions with their tolerances, for example the gap that is left between parts, by worst case, by root sum of squares and by random trials side by side, says what each of them assumes and which dimension matters most, and with limits how many of the sums lie outside. Nothing is stored.",
+            stack_params(),
+            stack_result(),
+        ),
     ]
     .into_iter()
     .collect()
@@ -234,6 +328,11 @@ fn example(id: &str) -> CValue {
         "unc.derive_angle_model" => {
             pair([("correlation", num(0.0)), ("tilt_first", num(1e-5)), ("tilt_second", num(1e-5))])
         }
+        "unc.compute_stack" => obj([
+            ("chain", text("+ housing 50 +0.2 -0; - ring 20 +-0.1; - shaft 29.5 +-0.1")),
+            ("lower", text("0.2")),
+            ("unit", text("mm")),
+        ]),
         _ => obj([
             ("e0", text("1.5 + L/333")),
             ("name", text("NAME")),

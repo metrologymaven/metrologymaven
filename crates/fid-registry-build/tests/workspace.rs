@@ -119,6 +119,13 @@ fn geo_frame_alone_still_refuses_the_domain_kinds() {
         unknown("job.show_status", "/result_schema/properties/progress/x-quantity"),
         unknown("job.wait_job", "/params_schema/properties/timeout/x-quantity"),
         unknown("job.wait_job", "/result_schema/properties/progress/x-quantity"),
+        unknown("unc.compute_stack", "/result_schema/properties/dimensions/items/properties/variance_part/x-quantity"),
+        unknown(
+            "unc.compute_stack",
+            "/result_schema/properties/dimensions/items/properties/worst_case_part/x-quantity",
+        ),
+        unknown("unc.compute_stack", "/result_schema/properties/outside/x-quantity"),
+        unknown("unc.compute_stack", "/result_schema/properties/outside_at_most/x-quantity"),
         unknown("unc.derive_angle_model", "/params_schema/properties/correlation/x-quantity"),
         unknown("unc.derive_circle_model", "/result_schema/properties/factor/x-quantity"),
         unknown("unc.derive_distance_model", "/params_schema/properties/correlation/x-quantity"),

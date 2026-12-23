@@ -1,6 +1,7 @@
 //! Uncertainty Models made from the fitted features of a project. Spec nodes `UNC.MODEL.CONTRIB.FEAT`:
 //! `unc.derive_circle_model@1`, the model of the diameter of a least-squares circle, and `UNC.MODEL.CONTRIB.PAIR`: the
 //! models of a distance and of an angle between two features ([`pair`]). `UNC.INST.MPE.CMM.MODEL` makes one from the datasheet of a CMM ([`cmm`]).
+//! `UNC.PROP.STACK` adds up a chain of tolerances ([`stack`]).
 //!
 //! A person names the circle and gives the standard uncertainty of one point. The rest is in the project: the points
 //! that the circle was fitted to. `fid_kunc::contrib::circle` works out how their errors reach the diameter. The answer
@@ -13,6 +14,7 @@
 pub mod cmm;
 mod def;
 pub mod pair;
+pub mod stack;
 mod sum;
 
 use std::collections::BTreeMap;
@@ -34,6 +36,7 @@ use fid_project_cmd::BusView;
 use cmm::{derive_cmm_model, DERIVE_CMM_MODEL};
 pub use def::command_defs;
 use pair::{derive_angle_model, derive_distance_model, DERIVE_ANGLE_MODEL, DERIVE_DISTANCE_MODEL};
+use stack::{compute_stack, COMPUTE_STACK};
 use sum::{Named, Part};
 
 /// The command.
@@ -336,6 +339,7 @@ impl Handler for Derive {
         let answer = match self.command.as_str() {
             DERIVE_CIRCLE_MODEL => derive_circle_model(view, params, author, space)?.to_value()?,
             DERIVE_DISTANCE_MODEL => derive_distance_model(view, params, author, space)?.to_value()?,
+            COMPUTE_STACK => compute_stack(params, &|| !ctx.cancel().is_cancelled())?,
             DERIVE_CMM_MODEL => {
                 let (answer, terms) = derive_cmm_model(params, author)?;
                 let mut value = answer.to_value()?;

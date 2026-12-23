@@ -770,3 +770,23 @@ fn a_datasheet_that_says_too_little_is_refused() {
         assert!(map.terms.iter().any(|t| t.symbol == symbol && t.clause == clause), "{symbol}");
     }
 }
+
+/// UNC.PROP.STACK as a person types it: the answer fits its schema, has the table, and leaves nothing behind.
+#[test]
+fn a_stack_is_added_up_from_the_command_line() {
+    let p = Project::new("stack");
+    let before = journal_headers(&p.0.join("p")).len();
+    let chain = "+ housing 50 +0.2 -0; - ring 20 +-0.1; - shaft 29.5 +-0.1";
+    let (exit, e) = p.typed(&["unc", "compute-stack", "--chain", chain, "--unit", "mm", "--lower", "0.35"]);
+    assert_eq!(exit, ExitCode::Success, "{e:?}");
+    let made = e.result.unwrap();
+    assert!((number(&made, &["worst_case", "low"]) - 3e-4).abs() < 1e-17);
+    assert!((number(&made, &["rss", "high"]) - (6e-4 + 1e-4 * 3f64.sqrt())).abs() < 1e-17);
+    assert!((number(&made, &["trials", "high"]) - number(&made, &["rss", "high"])).abs() < 4e-6);
+    let table = texts(&made, "printout").join("\n");
+    assert!(table.contains("worst case") && table.contains("beyond the limits"), "{table}");
+    let defs = fid_unc_fit::command_defs().unwrap();
+    let def = defs.iter().find(|d| d.id == "unc.compute_stack").unwrap();
+    assert!(conforms(&def.result_schema, &made), "{made:?}");
+    assert_eq!(journal_headers(&p.0.join("p")).len(), before);
+}
