@@ -270,11 +270,20 @@ fn no_number_stands_in_the_place_of_another() {
     let is =
         |text: &str, want: f64| assert!((text.parse::<f64>().unwrap() / want - 1.0).abs() < 1e-12, "{text} {want}");
     let (a, t, shape) = (row("a"), row("t"), row("w"));
-    (is(a[4], 3e-7), is(a[8], 2.0), is(a[9], 6e-7), is(a[10], 0.36e-12 / (u_c * u_c)));
-    (is(t[4], 5e-6), is(t[8], 0.2), is(t[9], 1e-6), is(t[10], 1e-12 / (u_c * u_c)));
+    is(a[4], 3e-7);
+    is(a[8], 2.0);
+    is(a[9], 6e-7);
+    is(a[10], 0.36e-12 / (u_c * u_c));
+    is(t[4], 5e-6);
+    is(t[8], 0.2);
+    is(t[9], 1e-6);
+    is(t[10], 1e-12 / (u_c * u_c));
     assert_eq!(shape[5], "triangular");
-    (is(row("u_c")[2], u_c), is(row("k")[2], 2.0), is(row("U")[2], 2.0 * u_c));
-    (is(row("measured value")[2], 0.010004), is(row("model value")[2], 0.020008));
+    is(row("u_c")[2], u_c);
+    is(row("k")[2], 2.0);
+    is(row("U")[2], 2.0 * u_c);
+    is(row("measured value")[2], 0.010004);
+    is(row("model value")[2], 0.020008);
     let table = printed(&w, "table");
     let line = |start: &str| table.lines().find(|l| l.starts_with(start)).unwrap().to_owned();
     for (start, parts) in [
