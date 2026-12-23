@@ -370,6 +370,15 @@ impl fmt::Debug for SessionHost {
 pub struct CallCanceller(Arc<Mutex<Option<CancelSource>>>);
 
 impl CallCanceller {
+    /// Prepares for the next call: from now on [`CallCanceller::cancel`] stops it, also before the bus has
+    /// begun with it.
+    pub fn arm(&self) {
+        *self.slot() = Some(CancelSource::new());
+    }
+    /// Forgets a prepared call that did not come.
+    pub fn disarm(&self) {
+        *self.slot() = None;
+    }
     /// Asks the running call to stop. Returns whether there was one that was not asked before.
     pub fn cancel(&self) -> bool {
         self.slot().as_ref().is_some_and(CancelSource::request_cancel)
@@ -592,7 +601,7 @@ impl LocalPort {
         inv.dry_run = call.dry_run;
         let table = self.host.read().map_err(session)?;
         let call = Call { sessions: &table, channel, view: &*view, roots: &*roots };
-        *channel.canceller.slot() = Some(CancelSource::new());
+        channel.canceller.slot().get_or_insert_with(CancelSource::new);
         let result = self.bus.bus.execute_staged(&call, &inv);
         *channel.canceller.slot() = None;
         Ok(reply(result.map_err(|(stage, e)| (api_stage(stage), e))?, &self.host))

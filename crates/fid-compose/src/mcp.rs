@@ -61,6 +61,10 @@ machine.
 ";
 
 impl McpTransport for HostTransport {
+    fn running_call(&self) -> Option<std::sync::Arc<dyn fid_mcp::modes::worker::RunningCall>> {
+        Some(std::sync::Arc::new(self.control()))
+    }
+
     fn principal_kind(&self) -> PrincipalKind {
         HostTransport::principal_kind(self)
     }

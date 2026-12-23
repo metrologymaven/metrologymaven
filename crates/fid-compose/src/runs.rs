@@ -24,6 +24,7 @@
 //! a `fid` process has none.
 
 use crate::compose::{Composition, ForkedBus, OpenProject, WORKING_BRANCH};
+use crate::control::CallControl;
 use crate::pins::Pins;
 use crate::programs::place as place_of;
 use fid_bus::error::{
@@ -253,8 +254,12 @@ pub(crate) fn run(
     port: &mut LocalPort,
     desk: &mut dyn RunDesk,
     call: &BusCall,
+    asked: &CallControl,
 ) -> Result<ApiReply, BusError> {
     let place = Place { composition, open, working, control: desk.control() };
+    // Whoever asked for the program may stop it, as a screen may.
+    let control = place.control.clone();
+    asked.on_cancel(move || control.cancel());
     if call.command.as_str() != PROGRAM_RUN {
         return batch(&place, port, desk, call);
     }

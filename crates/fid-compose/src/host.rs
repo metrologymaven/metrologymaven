@@ -36,6 +36,7 @@
 //! port first and then releases the project and its lock (REQ-013).
 
 use crate::compose::{Composition, OpenProject, OpenedProject, ProjectGuard, SystemUpgradeClock};
+use crate::control::CallControl;
 use crate::lifecycle::Warnings;
 use crate::runs::{Quiet, RunDesk};
 use fid_bus::error::{
@@ -645,11 +646,17 @@ impl InProcessHost {
     pub fn into_transport(self) -> HostTransport {
         let warnings = self.composition.warnings().clone();
         let (port, closed, project) = self.split();
+        let control = port.as_ref().map(|p| p.control.clone()).unwrap_or_default();
         let port: Box<dyn BusPort + Send> = match port {
             Some(port) => Box::new(port),
             None => Box::new(closed),
         };
-        HostTransport { transport: InProcTransport::new(port, Box::new(SystemKeySource::new())), project, warnings }
+        HostTransport {
+            transport: InProcTransport::new(port, Box::new(SystemKeySource::new())),
+            control,
+            project,
+            warnings,
+        }
     }
 
     /// Hands out the port itself, for a surface that calls in process and waits for each answer
@@ -683,6 +690,7 @@ impl InProcessHost {
         port.port.attach(bus).map_err(HostError::Bus)?;
         port.on_settings = true;
         Ok(HostTransport {
+            control: port.control.clone(),
             transport: InProcTransport::new(Box::new(port), Box::new(SystemKeySource::new())),
             project,
             warnings,
@@ -696,6 +704,7 @@ impl InProcessHost {
         let ordinary = project.as_ref().and_then(ProjectGuard::current_bus).unwrap_or(no_project);
         let open = project.as_ref().and_then(ProjectGuard::open).filter(|p| p.is_writable());
         let unavailable = ClosedPort { kind, identity: os_user.as_str().to_string(), error: closed.clone() };
+        let control = port.as_ref().map(|p| CallControl::new(p.canceller())).unwrap_or_default();
         let scoped = port.map(|port| ScopedPort {
             port,
             ordinary,
@@ -704,6 +713,7 @@ impl InProcessHost {
             directory: catalog_settings,
             settings: None,
             on_settings: false,
+            control,
             desk,
             unavailable: closed,
         });
@@ -723,6 +733,8 @@ struct ScopedPort {
     directory: Option<PathBuf>,
     settings: Option<crate::compose::ComposedProject>,
     on_settings: bool,
+    /// What other threads may do with the call that runs.
+    control: CallControl,
     desk: Box<dyn RunDesk>,
     unavailable: ApiError,
 }
@@ -782,8 +794,15 @@ impl BusPort for ScopedPort {
             self.on_settings = user;
         }
         if let Some(open) = self.open.as_ref().filter(|_| crate::runs::is_run(call)) {
-            let ran =
-                crate::runs::run(&self.composition, open, &self.ordinary, &mut self.port, self.desk.as_mut(), call);
+            let ran = crate::runs::run(
+                &self.composition,
+                open,
+                &self.ordinary,
+                &mut self.port,
+                self.desk.as_mut(),
+                call,
+                &self.control,
+            );
             return ran.unwrap_or_else(|e| {
                 ApiReply::Failed(to_api_error(&e, ApiStage::Handler).unwrap_or_else(|_| self.unavailable.clone()))
             });
@@ -856,6 +875,7 @@ impl BusPort for HostPort {
 /// its lock: fields drop in declaration order.
 pub struct HostTransport {
     transport: InProcTransport,
+    control: CallControl,
     project: Option<ProjectGuard>,
     warnings: Warnings,
 }
@@ -867,6 +887,11 @@ impl fmt::Debug for HostTransport {
 }
 
 impl HostTransport {
+    /// The call that this transport runs, for other threads.
+    pub fn control(&self) -> CallControl {
+        self.control.clone()
+    }
+
     /// The principal kind the bus derives for the port now (never set by the transport).
     pub fn principal_kind(&self) -> PrincipalKind {
         self.transport.principal_kind()

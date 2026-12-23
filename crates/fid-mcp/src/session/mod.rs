@@ -772,6 +772,11 @@ pub trait McpTransport: BusTransport {
         false
     }
 
+    /// What stops the command that this transport runs inside its send, if it can be stopped.
+    fn running_call(&self) -> Option<std::sync::Arc<dyn crate::modes::worker::RunningCall>> {
+        None
+    }
+
     /// Why the bus ended although nobody ended it.
     fn failure(&self) -> Option<String> {
         None
