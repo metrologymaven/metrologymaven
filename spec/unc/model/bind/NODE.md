@@ -1,6 +1,6 @@
 ---
 id: UNC.MODEL.BIND
-title: Model binding to characteristics and human adoption
+title: Model binding to characteristics and adoption
 level: 3
 parent: UNC.MODEL
 kind: feature
@@ -20,7 +20,7 @@ journal: [unc.bind_model@1, unc.adopt_model@1]
 updated: 2026-12-23
 ---
 
-# UNC.MODEL.BIND: Model binding to characteristics and human adoption
+# UNC.MODEL.BIND: Model binding to characteristics and adoption
 
 ## Purpose
 
@@ -74,10 +74,10 @@ Connects a validated Uncertainty Model version to the characteristics of a plan,
 
 ## Build prompt
 
-> In crate `fid-unc`, implement registry commands `unc.bind_model@1` (W2; CLI `fid unc bind-model`; MCP `unc_bind_model`; journal `unc.bind_model@1`) and `unc.adopt_model@1` (W2 with the registry `human_only` flag so the MCP projection omits it; CLI `fid unc adopt-model`; journal `unc.adopt_model@1`).
+> In crate `fid-unc`, implement registry commands `unc.bind_model@1` (W2; CLI `fid unc bind-model`; MCP `unc_bind_model`; journal `unc.bind_model@1`) and `unc.adopt_model@1` (W2, for a person, an agent and a script, D-072; CLI `fid unc adopt-model`; journal `unc.adopt_model@1`).
 > Bind: resolve the model reference to a validated model (else `model_not_valid`), check every characteristic exists (`char_not_found`) and every model input is mapped (`input_unmapped`), store `ModelBinding` with the model semver and digest, commit one event. Never rewrite the model reference on existing results when a binding changes.
-> Provenance: a model version created or edited by an agent principal is `agent_proposal`; expose `model_releasable(digest)` returning false until a human adopts that exact digest. Adopt: reject agent principals with `principal_not_human` (CONSTITUTION C5: agents never adopt their own proposals); record adopter and journal time.
-> Tests with `fixtures/unc/bind/bore.fidproj` and `um_bore_ls.json`: happy path; unmapped input; agent proposal blocked then adopted by a human; agent adopt refused and absent from the MCP tool list; old results keep `@1.0.0`; exact replay IDENTICAL. Support `--json` and `--dry-run`. No panics, no `unwrap`.
+> Provenance: a model version created or edited by an agent principal is `agent_proposal`; expose `model_releasable(digest)` returning false until somebody adopts that exact digest. Adopt: record the adopter with their kind and the journal time (D-072).
+> Tests with `fixtures/unc/bind/bore.fidproj` and `um_bore_ls.json`: happy path; unmapped input; agent proposal blocked then adopted by the agent, a script and a person, each named with their kind; old results keep `@1.0.0`; exact replay IDENTICAL. Support `--json` and `--dry-run`. No panics, no `unwrap`.
 
 ## Open questions
 

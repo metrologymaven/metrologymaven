@@ -1,6 +1,6 @@
 ---
 id: MIG.TEMPL.ADOPT
-title: Agent provenance and human adoption of form maps
+title: Provenance and adoption of form maps
 level: 3
 parent: MIG.TEMPL
 kind: feature
@@ -22,7 +22,7 @@ journal: [migrate.adopt_form_map@1]
 updated: 2026-12-23
 ---
 
-# MIG.TEMPL.ADOPT: Agent provenance and human adoption of form maps
+# MIG.TEMPL.ADOPT: Provenance and adoption of form maps
 
 ## Purpose
 
@@ -71,7 +71,7 @@ Implements CONSTITUTION C5 for form maps. A form map drafted or changed by an ag
 
 ## Build prompt
 
-> In crate `fid-mig`, add module `templ::adopt` and register `migrate.adopt_form_map@1` (W2, `human_only: true`; CLI `fid migrate adopt-form-map`, MCP `migrate_adopt_form_map` projected request-only). Implement spec node MIG.TEMPL.ADOPT: provenance `Human | Proposed{agent,session} | Adopted{by,at,digest}` on form maps; adoption requires a human principal (`adopter_not_human`) and the current digest (`digest_mismatch`), journals nothing on failure, and brings the version from the agent branch to the working branch as `adopted`; any agent edit yields a `proposed` version; `form_map_release_block` returns proposed versions. Tests for AC-1..AC-5. No `unwrap`/`expect`/`panic`/`unsafe`.
+> In crate `fid-mig`, add module `templ::adopt` and register `migrate.adopt_form_map@1` (W2; CLI `fid migrate adopt-form-map`, MCP `migrate_adopt_form_map`; for a person, an agent and a script, D-072). Implement spec node MIG.TEMPL.ADOPT: provenance `Human | Proposed{agent,session} | Adopted{by,at,digest}` on form maps; adoption names the adopter and their kind and requires the current digest (`digest_mismatch`), journals nothing on failure, and brings the version from the agent branch to the working branch as `adopted`; any agent edit yields a `proposed` version; `form_map_release_block` returns proposed versions. Tests for AC-1..AC-5. No `unwrap`/`expect`/`panic`/`unsafe`.
 
 ## Open questions
 
