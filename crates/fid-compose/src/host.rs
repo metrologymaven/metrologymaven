@@ -50,8 +50,8 @@ use fid_bus::principal::{
 use fid_bus::route::{next_agent_branch_number, reduce_client_name};
 use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, ChannelInfo, PortKind, PrincipalKind};
 use fid_journal::JournalError;
-use fid_store::layout::DB_COMPANIONS;
 use fid_store::cas::SHA256_DIR;
+use fid_store::layout::DB_COMPANIONS;
 use fid_store::layout::{BLOBS_DIR, CREATED_ENTRIES, DB_FILE};
 use fid_store::settings::{user_config_dir, FileStore, Scope, Sources};
 use fid_store::{LockInfo, OpenMode, ProjectLocation, Store, StoreError, TxnError, VerifiedFolder};

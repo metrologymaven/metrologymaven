@@ -403,6 +403,10 @@ pub struct Session {
     gone: Vec<String>,
     /// What was switched on last: at least one of these is seen.
     asked: Vec<String>,
+    /// Those that make no room for others because they were asked for, the last one first.
+    first: Vec<Uuid>,
+    /// What makes room for what, as long as nothing has moved.
+    rooms: fid_compose::Rooms,
     /// What was selected when a fit was made, until something is selected again: that is not chosen for the step
     /// after it.
     before_fit: Option<BTreeSet<String>>,
@@ -664,6 +668,8 @@ impl Session {
             aside: BTreeMap::new(),
             gone: Vec::new(),
             asked: Vec::new(),
+            first: Vec::new(),
+            rooms: fid_compose::Rooms::default(),
             before_fit: None,
             fit_is_usable: false,
             names: Vec::new(),
@@ -1033,7 +1039,7 @@ impl Session {
 
     /// Takes the scene of the frame, without what would cover a coloured surface.
     fn take_scene(&mut self) {
-        let Some(frame) = &self.frame else { return };
+        let Some(frame) = &self.frame.clone() else { return };
         // A coloured surface that the view hides has no colours to cover.
         let shown = || frame.fields.iter().filter(|f| !frame.hidden.contains_key(&f.element));
         let ids = |of: fn(&fid_compose::MappedField) -> Uuid| shown().map(|f| of(f).to_string()).collect();
@@ -1050,41 +1056,7 @@ impl Session {
         scene.points.retain(|(id, _)| keep(id));
         let moves = Moves::of_frame(frame);
         moves.apply(&mut scene);
-        let aside: BTreeMap<String, String> =
-            moves.aside(&scene).iter().map(|(id, of)| (id.to_string(), of.to_string())).collect();
-        // The target and the like are behind the colours already, and come and go with a button of their own.
-        // Who has asked for one sees it, until something is fitted or compared again.
-        let is_other = self.moves.as_ref().is_some_and(|before| moves.differs(before));
-        let was_seen = |id: &String| !self.aside.contains_key(id) || (is_other && self.uncovered.contains(id));
-        let is_new = |id: &&String| was_seen(id) && !self.behind.contains(*id);
-        let mut gone: Vec<String> = aside.keys().filter(is_new).cloned().collect();
-        self.aside = aside;
-        // What has just come into the project is seen, whatever it covers: who brought it looks for it.
-        let ids = frame.scene.meshes.iter().map(|m| &m.entity).chain(frame.scene.points.iter().map(|(id, _)| id));
-        let ids: BTreeSet<String> = ids.chain(frame.hidden.keys()).map(ToString::to_string).collect();
-        if self.has_changed {
-            let fresh = gone.iter().filter(|id| !self.met.contains(*id)).cloned().collect::<Vec<_>>();
-            gone.retain(|id| !fresh.contains(id));
-            self.uncovered.extend(fresh);
-        }
-        self.met.extend(ids);
-        self.uncovered.retain(|id| self.behind.contains(id) || (self.aside.contains_key(id) && !gone.contains(id)));
-        // What was just switched on is seen: of several the one that was worked on last.
-        let is_drawn = |id: &&Uuid| self.asked.contains(&id.to_string());
-        let drawn = scene.meshes.iter().map(|m| &m.entity).chain(scene.points.iter().map(|(id, _)| id));
-        let drawn: Vec<&Uuid> = drawn.filter(is_drawn).collect();
-        let is_seen = |id: &&Uuid| {
-            let id = id.to_string();
-            !self.aside.contains_key(&id) || self.uncovered.contains(&id)
-        };
-        if !drawn.is_empty() {
-            if !drawn.iter().any(is_seen) {
-                self.uncovered.extend(moves.newest(drawn).map(ToString::to_string));
-            }
-            self.asked.clear();
-        }
-        gone.retain(|id| !self.uncovered.contains(id));
-        self.gone = gone;
+        self.make_room(frame, &scene, &moves);
         let shows = |id: &Uuid| {
             let id = id.to_string();
             !self.aside.contains_key(&id) || self.uncovered.contains(&id)
@@ -1124,6 +1096,48 @@ impl Session {
         if let Some(button) = again {
             self.show_extreme(&button);
         }
+    }
+
+    /// Finds out what is left out of the view because its surface is there already, and what has just gone for it.
+    fn make_room(&mut self, frame: &DisplayFrame, scene: &fid_view::draw::Scene, moves: &Moves) {
+        // Who has asked for one sees it, until something is fitted or compared again.
+        if self.moves.as_ref().is_some_and(|before| moves.differs(before)) {
+            self.first.clear();
+            self.uncovered.retain(|id| self.behind.contains(id));
+        }
+        let there = || scene.meshes.iter().map(|m| &m.entity).chain(scene.points.iter().map(|(id, _)| id));
+        let mut aside = self.rooms.aside(moves, scene, &frame.facings, &self.first);
+        // What was just switched on is seen: of several the one that was worked on last.
+        let asked: Vec<&Uuid> = there().filter(|id| self.asked.contains(&id.to_string())).collect();
+        if !asked.is_empty() {
+            if asked.iter().all(|id| aside.contains_key(id)) {
+                self.first.splice(0..0, moves.newest(asked).copied());
+                aside = self.rooms.aside(moves, scene, &frame.facings, &self.first);
+            }
+            self.asked.clear();
+        }
+        self.aside = aside.iter().map(|(id, of)| (id.to_string(), of.to_string())).collect();
+        self.uncovered.retain(|id| self.behind.contains(id) || self.aside.contains_key(id));
+        // What was in the view or is new, and is not there now. The target and the like are behind the colours, and
+        // come and go with a button of their own.
+        let was_drawn = |id: &Uuid| {
+            self.scene.meshes.iter().any(|m| m.entity == *id) || self.scene.points.iter().any(|(of, _)| of == id)
+        };
+        let is_made = |id: &Uuid| frame.made.iter().any(|m| m.element == *id);
+        let mut gone = Vec::new();
+        for id in aside.keys() {
+            let name = id.to_string();
+            let is_new = !self.met.contains(&name);
+            if is_new && self.has_changed && !is_made(id) {
+                // What has just been imported is seen, whatever it covers: who brought it looks for it.
+                self.uncovered.insert(name);
+            } else if (is_new || was_drawn(id)) && !self.behind.contains(&name) && !self.uncovered.contains(&name) {
+                gone.push(name);
+            }
+        }
+        self.gone = gone;
+        let all = frame.scene.meshes.iter().map(|m| &m.entity).chain(frame.scene.points.iter().map(|(id, _)| id));
+        self.met.extend(all.chain(frame.hidden.keys()).map(ToString::to_string));
     }
 
     /// Whether an element is left out of the view although it is switched on.
@@ -1185,7 +1199,9 @@ impl Session {
                     newer_fit: self.frame.iter().any(|w| w.fits.iter().any(|fit| fits::is_newer(w, &f, fit))),
                     straight: f.straight,
                     outdated: applied.is_some_and(|a| a.current == Some(false)),
-                    doubtful: applied.and_then(|a| a.warnings.as_ref()).is_some_and(|w| !w.is_empty()),
+                    doubtful: applied
+                        .and_then(|a| a.warnings.as_ref())
+                        .is_some_and(|w| w.iter().any(|w| w != fits::ABOVE_BEST)),
                     // A point without a value is neither inside nor outside.
                     outside: f.outside.map(|n| [n, f.samples.saturating_sub(f.no_data)]),
                     extremes: f.extremes.iter().filter_map(|e| Some((f.text(e.value).ok()?, e.clone()))).collect(),
@@ -2446,7 +2462,14 @@ impl Session {
         }
         if self.is_kept_back(entity) && hidden {
             // Shown by the view and kept back by the colours it would cover: one press does both.
-            self.uncovered.insert(entity.to_string());
+            if self.behind.contains(entity) {
+                self.uncovered.insert(entity.to_string());
+            }
+        } else if self.aside.contains_key(entity) && !self.uncovered.contains(entity) {
+            self.asked = vec![entity.to_string()];
+            self.take_scene();
+            self.place_rows();
+            return Ok(());
         } else if self.is_kept_back(entity) {
             self.uncover(&[entity.to_string()], !self.uncovered.contains(entity));
             return Ok(());
@@ -2489,16 +2512,12 @@ impl Session {
             self.asked = shapes.clone();
         }
         let is_hidden = |id: &String| hidden.contains(id) || self.saved_off.contains(id);
-        if !visible && shapes.iter().any(|id| self.aside.contains_key(id)) {
-            // One that made room for another one comes back alone: what it was made from would cover it.
-            if !shapes.iter().any(is_hidden) {
-                self.take_scene();
-                self.place_rows();
-                return Ok(());
-            }
-        } else if !visible {
-            let kept: Vec<String> = shapes.iter().filter(|id| self.is_kept_back(id)).cloned().collect();
-            self.uncover(&kept, true);
+        if !visible && shapes.iter().all(|id| self.behind.contains(id)) {
+            self.uncover(&shapes, true);
+        } else if !visible && !shapes.iter().any(is_hidden) {
+            self.take_scene();
+            self.place_rows();
+            return Ok(());
         }
         let saved: Vec<CValue> =
             shapes.iter().filter(|id| !visible && self.saved_off.contains(*id)).cloned().map(CValue::Str).collect();

@@ -80,5 +80,6 @@ pub use sources::{
     Revision, RevisionSource, HANDLER_SOURCES, NO_PROJECT_OPEN, UNWIRED,
 };
 pub use views::interactive::{
-    beginnings, neighbour_colour, Applied, DisplayFrame, Displays, Extreme, Fit, KeyRow, Made, MappedField, Moves, BODY,
+    beginnings, neighbour_colour, Applied, DisplayFrame, Displays, Extreme, Fit, KeyRow, Made, MappedField, Moves,
+    Rooms, BODY,
 };

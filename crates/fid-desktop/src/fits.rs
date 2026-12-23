@@ -62,6 +62,10 @@ fn is_held(frame: &DisplayFrame, fit: &Fit) -> bool {
     fit.is_usable() && frame.fields.iter().any(|f| Some(f.element) == fit.measured && f.at < fit.at)
 }
 
+/// An earlier step of a fit came a little closer than its last one. Nearly every good fit has that, and nobody can
+/// do anything about it, so only the details tell it.
+pub(crate) const ABOVE_BEST: &str = "converged_above_best";
+
 /// What a fit came to, in a sentence: what stands on what now, and how far off it is.
 pub(crate) fn told(frame: &DisplayFrame, fit: &Fit, tree: &ElementTree, text: &dyn UiText) -> String {
     let name = |id: Option<Uuid>| id.and_then(|id| crate::names::path(tree, &id.to_string()));
@@ -82,7 +86,9 @@ pub(crate) fn told(frame: &DisplayFrame, fit: &Fit, tree: &ElementTree, text: &d
             let start = |id: Option<Uuid>| id.map(|id| from.get(&id).copied().unwrap_or(id));
             let same = |f: &&Fit| start(f.measured) == start(fit.measured) && f.reference == fit.reference;
             let earlier = frame.fits.iter().filter(same).any(|f| f.at < fit.at && f.is_usable());
-            match (fit.parent, earlier) {
+            // A place on another target is no better beginning than the file.
+            let is_begun = frame.fits.iter().filter(same).any(|f| Some(f.id) == fit.parent);
+            match (fit.parent.filter(|_| is_begun), earlier && fit.parent.is_none()) {
                 (Some(_), _) => "desktop.fit.not_settled_again",
                 (None, true) => "desktop.fit.not_settled_from_file",
                 (None, false) => "desktop.fit.not_settled",
@@ -116,7 +122,7 @@ pub(crate) fn told(frame: &DisplayFrame, fit: &Fit, tree: &ElementTree, text: &d
         vec![part(id)]
     };
     // All that the fit says against itself, beside its numbers. The words above have these two.
-    let told = |w: &&String| !matches!(w.as_str(), "coarse_alignment" | "poor_fit");
+    let told = |w: &&String| !matches!(w.as_str(), "coarse_alignment" | "poor_fit" | ABOVE_BEST);
     let doubts: BTreeSet<String> =
         fit.warnings.iter().filter(told).map(|w| say(text, crate::names::doubt(w), &Args::new())).collect();
     if !doubts.is_empty() {

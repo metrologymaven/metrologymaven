@@ -15,12 +15,29 @@ const COMPARE: &str = "compare.surface_cad@1";
 
 /// A target and two scans of it, which lie 0.3 mm above it.
 fn parts(name: &str) -> (Project, Session, [String; 3]) {
+    parts_from(name, |files| {
+        for (file, bump) in [("block", None), ("scan", Some(0.2)), ("scan2", Some(0.45))] {
+            block(&files.join(format!("{file}.3mf")), bump);
+        }
+    })
+}
+/// The same with scans of which each has another end of the part, so that both are seen.
+fn ends(name: &str) -> (Project, Session, [String; 3]) {
+    parts_from(name, |files| {
+        block(&files.join("block.3mf"), None);
+        for (file, high) in [("scan", false), ("scan2", true)] {
+            let keep = move |_: usize, _: bool, [x, ..]: [f64; 3]| (x > 30.) == high;
+            let bump = move |x: f64| if high { 0.45 * (-(x - 45.).powi(2) / 9.).exp() } else { 0.02 * (x * 0.2).sin() };
+            let place = move |[x, y, z]: [f64; 3]| [x, y, if z == 20. { z + bump(x) } else { z }];
+            partial(&files.join(format!("{file}.3mf")), keep, place);
+        }
+    })
+}
+fn parts_from(name: &str, make: impl Fn(&std::path::Path)) -> (Project, Session, [String; 3]) {
     let project = Project::new(name);
     let files = project.0.join("files");
     std::fs::create_dir(&files).unwrap();
-    for (file, bump) in [("block", None), ("scan", Some(0.2)), ("scan2", Some(0.45))] {
-        block(&files.join(format!("{file}.3mf")), bump);
-    }
+    make(&files);
     let mut session = project.with_part(&files.to_string_lossy());
     let ids = ["block", "scan", "scan2"].map(|file| {
         commit(&mut session, "import.mesh_3mf@1", &[("source", s(&format!("root:part/{file}.3mf")))]);
@@ -108,10 +125,10 @@ fn colours_stay_where_they_were_computed_when_a_relative_is_moved() {
     compare(&mut session, COMPARE, &smooth, &block, "none");
     let right = fit(&mut session, &scan, &block);
     compare(&mut session, COMPARE, &scan, &block, &right);
+    is_at(&session, &scan, 0.);
     // The newer colours are alone until the older ones are asked for.
     session.activate(&format!("viz.tree/{smooth}/visibility"));
     assert!((lowest(&session, &smooth) - before).abs() < 1e-9);
-    is_at(&session, &scan, 0.);
     see(&mut session, "placed-relative");
 }
 
@@ -209,10 +226,10 @@ fn a_fit_after_a_comparison_says_that_the_picture_is_older() {
     fit(&mut session, &second, &block);
     let has = |ax: &AxTree, words: &str| ax.iter().any(|n| n.name.contains(words));
     assert!(has(&see(&mut session, "placed-held-moved"), "was moved onto block.3mf"));
+    is_at(&session, &second, other - 0.3);
     session.activate(&format!("viz.tree/{first}/visibility"));
     let ax = see(&mut session, "placed-held-relative");
     assert!((lowest(&session, &first) - before).abs() < 1e-9);
-    is_at(&session, &second, other - 0.3);
     assert!(has(&ax, "Made before the last fit: compare again"));
     let own = fit(&mut session, &first, &block);
     let ax = see(&mut session, "placed-held");
@@ -279,13 +296,11 @@ fn a_fit_that_succeeded_stands_for_one_that_failed_before() {
 /// One colour then means two things in one picture.
 #[test]
 fn two_scales_in_one_picture_are_said() {
-    let (_project, mut session, [block, scan, scan2]) = parts("placed-scales");
+    let (_project, mut session, [block, scan, scan2]) = ends("placed-scales");
     let mut fields = Vec::new();
     for scan in [&scan, &scan2] {
-        let made = fit(&mut session, scan, &block);
-        fields.push(compare(&mut session, COMPARE, scan, &block, &made));
+        fields.push(compare(&mut session, COMPARE, scan, &block, "none"));
     }
-    session.activate(&format!("viz.tree/{scan}/visibility"));
     let own = |session: &mut Session| {
         let ax = see(session, "placed-scales");
         assert!(ax.get_str("viz.viewport/key_2").is_some() && ax.get_str("viz.viewport/key_missing").is_none());
@@ -411,7 +426,7 @@ fn a_second_scan_takes_the_place_of_the_first_and_has_its_own_fit() {
     session.key(Key::Enter, Default::default());
     assert_eq!((project.entries(), session.dialog()), (before + 1, None));
 
-    // One key, and with the first scan shown again two, which say whose they are and have one scale.
+    // One key, which says whose it is. The other scan is shown in its place on request, with the same scale.
     let keys = |ax: &AxTree| -> Vec<(String, String)> {
         let text = |id: String| ax.get_str(&id).map(|n| n.name.clone());
         let one = |k: &str| {
@@ -425,7 +440,6 @@ fn a_second_scan_takes_the_place_of_the_first_and_has_its_own_fit() {
     let one = keys(&see(&mut session, "placed-second-compared"));
     assert!(one.len() == 1 && one[0].0.starts_with("scan2.3mf"), "{one:?}");
     session.activate(&format!("viz.tree/{scan}/visibility"));
-    let two = keys(&see(&mut session, "placed-second-both"));
-    assert!(two.len() == 2 && two[0].1 == two[1].1, "{two:?}");
-    assert!(two.iter().any(|k| k.0.starts_with("scan.3mf")) && !two[0].0.contains("own scale"), "{two:?}");
+    let other = keys(&see(&mut session, "placed-second-other"));
+    assert!(other.len() == 1 && other[0].0.starts_with("scan.3mf") && other[0].1 == one[0].1, "{other:?}");
 }

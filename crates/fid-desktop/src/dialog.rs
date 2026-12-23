@@ -31,6 +31,8 @@ const ROUGH_FIT: &str = "Only a rough position: the distances have its error too
 const KIN_FIT: &str = "This fit was made for another part of the same scan.";
 const UNMOVED: &str =
     "The scan is compared where its file has it, not where it is shown now. Choose its fit to compare it here";
+const UNFITTED: &str =
+    "The scan is compared where its file has it, not where it is shown now. Better fit it to this target first";
 const SAME: &str = "Check: the scan and its target are the same element here.";
 
 /// What a dialog asks the session to do.
@@ -480,7 +482,14 @@ impl Dialogs {
             Some(f) if f.coarse => ROUGH_FIT,
             Some(f) if is_scan.is_some() && f.measured != is_scan => KIN_FIT,
             // The picture has the scan where a fit put it, and the comparison would not take that.
-            None if is_scan.as_ref().is_some_and(|id| self.fits.iter().any(|f| f.shows.contains(id))) => UNMOVED,
+            None if is_scan.as_ref().is_some_and(|id| self.fits.iter().any(|f| f.shows.contains(id))) => {
+                let of = is_scan.as_deref().zip(is_target.as_deref());
+                if of.is_some_and(|(scan, target)| crate::guide::fit_of(&self.fits, scan, target).is_none()) {
+                    UNFITTED
+                } else {
+                    UNMOVED
+                }
+            }
             _ => crate::guide::FIT_HINT,
         };
         let begin = chosen("parent").and_then(|id| self.fits.iter().find(|f| f.id == id));

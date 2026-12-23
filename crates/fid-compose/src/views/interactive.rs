@@ -41,8 +41,9 @@ mod shared;
 pub use colour::{Applied, KeyRow, Made, MappedField};
 pub use display::{DisplayFrame, Displays};
 pub use extreme::Extreme;
-pub use moves::{beginnings, Moves};
+pub use moves::{beginnings, Moves, Rooms};
 pub use origin::Fit;
+pub use shared::Facings;
 
 struct Interactive {
     tool: String,
@@ -294,7 +295,16 @@ impl Interactive {
         working.lines = lines.into_iter().flatten().collect();
         let made = mapped.made.clone().into();
         let (fits, files) = (mapped.fits.into(), mapped.files.into());
-        Ok((working, display::Extras { table, fields: fields.into(), hidden: hidden.into(), made, fits, files }))
+        let facings = targets.iter().filter_map(|(id, t)| {
+            let GeometryElement::PointCloud(cloud) = &t.geometry else { return None };
+            let normals: Option<Vec<_>> = (0..cloud.len()).map(|i| cloud.attributes().normal_at(i)).collect();
+            Some((*id, normals?))
+        });
+        let facings = Arc::new(facings.collect());
+        Ok((
+            working,
+            display::Extras { table, fields: fields.into(), hidden: hidden.into(), made, fits, files, facings },
+        ))
     }
 }
 impl Interactive {

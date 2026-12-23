@@ -1,10 +1,15 @@
 //! Where the parts of a project stand in a picture: a scan where its last alignment, or the comparison on show, has
 //! put it (REQ-VIZ.SHELL.DOCK.WINDOW-026, -032 and -036). The window, captures and films use the same places. Only
 //! the picture moves; the project keeps every point where it was measured.
-use super::shared::Shapes;
+use super::shared::{Facings, Shapes};
 use super::*;
 use fid_geo_frame::{Rigid, Transform};
 use fid_view::draw::{sub, unit, Point};
+
+/// How much of a surface has to be there again before it is left out, and how much of a coloured one may lie in
+/// something else.
+const ALL: f64 = 0.85;
+const MOST: f64 = 0.5;
 
 /// The element that each made element began with.
 pub fn beginnings(made: &[Made]) -> BTreeMap<Uuid, Uuid> {
@@ -212,37 +217,52 @@ impl Moves {
     }
 
     /// The elements that would lie in another scan of the same place or cover its colours, each with the one it
-    /// makes room for: of the scans in one place only the one that was fitted or compared last is shown. `scene`
-    /// has them in their places, and only what it has counts.
-    pub fn aside(&self, scene: &Scene) -> BTreeMap<Uuid, Uuid> {
-        let shapes = Shapes::of(scene);
-        let mut newest_first: Vec<&Uuid> = shapes.ids().collect();
-        newest_first.sort_by_key(|id| std::cmp::Reverse(self.age(id)));
+    /// makes room for: where the surface of a scan is there again in those that were fitted or compared later,
+    /// only these are shown. `scene` has all of them in their places, and only what it has counts. Those of
+    /// `first` come before all others; `facings` are the normals of the clouds as they were measured.
+    pub fn aside(&self, scene: &Scene, facings: &Facings, first: &[Uuid]) -> BTreeMap<Uuid, Uuid> {
+        let turned = |(id, all): (&Uuid, &Vec<Point>)| {
+            let to = |n: &Point| self.pose(id).map_or(*n, |pose| turn(pose, [0.; 3], *n));
+            (*id, all.iter().map(to).collect())
+        };
+        let shapes = Shapes::of(scene, facings.iter().map(turned).collect());
+        let mut in_turn: Vec<&Uuid> = shapes.ids().collect();
+        let place = |id: &Uuid| first.iter().position(|f| f == id).unwrap_or(first.len());
+        in_turn.sort_by_key(|id| (place(id), std::cmp::Reverse(self.age(id))));
         let (mut shown, mut out): (Vec<&Uuid>, _) = (Vec::new(), BTreeMap::new());
-        for id in newest_first {
-            let makes_room = |other: &Uuid| {
-                // Nothing is drawn into colours.
-                if self.coloured.contains(other) {
-                    return true;
-                }
-                let (own, others, has_colours) = (self.start(id), self.start(other), self.coloured.contains(id));
-                if own == others {
-                    return has_colours && self.used.contains_key(other);
-                }
-                let (Some(old), Some(new)) = (self.put.get(&own), self.put.get(&others)) else { return false };
-                // What a scan was put onto is seen with it, unless it has colours that the scan would cover.
-                let is_seen = |p: &Put| !p.onto.is_empty() || has_colours;
-                let is_target = new.onto.contains(&own) && self.targets.contains(id) && !has_colours;
-                is_seen(old) && !new.onto.is_empty() && !is_target
+        for id in in_turn {
+            let others: Vec<&Uuid> = shown.iter().copied().filter(|other| self.makes_room(id, other)).collect();
+            let all_there = shapes.on(id, &others).filter(|(part, _)| *part >= ALL).map(|(_, other)| other);
+            // Colours that cannot be seen are worth less than what would lie in them.
+            let covers = || {
+                let coloured = others.iter().filter(|other| self.coloured.contains(other));
+                let least = if self.coloured.contains(id) { ALL } else { MOST };
+                coloured.copied().find(|other| shapes.on(other, &[id]).is_some_and(|(part, _)| part >= least))
             };
-            match shown.iter().find(|other| makes_room(other) && shapes.is_one_in_the_other(other, id)) {
+            match all_there.or_else(covers) {
                 Some(other) => {
-                    out.insert(*id, **other);
+                    out.insert(*id, *other);
                 }
                 None => shown.push(id),
             }
         }
         out
+    }
+
+    /// Whether one is left out where another one shows the same surface.
+    fn makes_room(&self, id: &Uuid, other: &Uuid) -> bool {
+        // Nothing is drawn into colours.
+        if self.coloured.contains(other) {
+            return true;
+        }
+        let (own, others, has_colours) = (self.start(id), self.start(other), self.coloured.contains(id));
+        if own == others {
+            return has_colours && self.used.contains_key(other);
+        }
+        let (Some(old), Some(new)) = (self.put.get(&own), self.put.get(&others)) else { return false };
+        // What a scan was put onto is seen with it, unless it has colours that the scan would cover.
+        let is_target = new.onto.contains(&own) && self.targets.contains(id) && !has_colours;
+        (!old.onto.is_empty() || has_colours) && !new.onto.is_empty() && !is_target
     }
 
     /// Moves what a scene shows. A point that cannot be moved stays where it is.
@@ -289,6 +309,37 @@ fn place(pose: &Transform, p: Point) -> Point {
 fn turn(pose: &Transform, at: Point, normal: Point) -> Point {
     let tip = std::array::from_fn(|k| at[k] + normal[k]);
     unit(sub(place(pose, tip), place(pose, at)))
+}
+
+/// What makes room for what, kept while nothing has moved: to find it out takes long for many scans.
+#[derive(Debug, Default)]
+pub struct Rooms {
+    /// The question that was answered last, and its answer.
+    of: Option<(Moves, Vec<Uuid>, Vec<Shape>)>,
+    out: BTreeMap<Uuid, Uuid>,
+}
+/// An element of a scene, by what tells one state of it from another.
+type Shape = (Uuid, usize, Option<Point>, Option<Point>);
+
+impl Rooms {
+    /// The same as [`Moves::aside`].
+    pub fn aside(&mut self, moves: &Moves, scene: &Scene, facings: &Facings, first: &[Uuid]) -> BTreeMap<Uuid, Uuid> {
+        let meshes = scene.meshes.iter().map(|m| {
+            let end = |v: Option<&fid_view::draw::Vertex>| v.map(|v| v.position);
+            (m.entity, m.triangles.len(), end(m.vertices.first()), end(m.vertices.last()))
+        });
+        let clouds = scene.points.iter().map(|(id, all)| {
+            let end = |p: Option<&Sprite>| p.map(|p| p.position);
+            (*id, all.len(), end(all.first()), end(all.last()))
+        });
+        let shapes: Vec<Shape> = meshes.chain(clouds).collect();
+        let same = |(of, by, was): &(Moves, Vec<Uuid>, Vec<Shape>)| (of, by.as_slice(), was) == (moves, first, &shapes);
+        if !self.of.as_ref().is_some_and(same) {
+            self.out = moves.aside(scene, facings, first);
+            self.of = Some((moves.clone(), first.into(), shapes));
+        }
+        self.out.clone()
+    }
 }
 
 #[cfg(test)]

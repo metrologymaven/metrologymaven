@@ -30,7 +30,7 @@ pub(crate) fn doubt(code: &str) -> &'static str {
         "poor_fit" => "desktop.doubt.poor_fit",
         "actual_not_an_input" => "desktop.doubt.other_scan",
         "fits_another_way" => "desktop.doubt.another_way",
-        "converged_above_best" => "desktop.doubt.above_best",
+        crate::fits::ABOVE_BEST => "desktop.doubt.above_best",
         "final_state_unobservable" => "desktop.doubt.can_slide",
         "alignment_without_inputs" => "desktop.doubt.no_scan",
         _ => "desktop.doubt.other",
@@ -219,19 +219,27 @@ fn number(rows: &[TreeRowModel], labels: &mut BTreeMap<String, String>, text: &d
 /// The places at which a name differs from the others of `all`, in characters: as few as tell it from each.
 fn telling(name: &[char], all: &[String]) -> Vec<usize> {
     let others = all.iter().map(|other| other.chars().collect::<Vec<char>>());
-    let mut alike: Vec<Vec<char>> = others.filter(|other| other != name).collect();
-    let mut out = Vec::new();
-    // Behind the longest beginning that it shares with one of them, and again for those that this leaves alike.
+    // Each with how long they begin alike.
     let shared = |other: &Vec<char>| name.iter().zip(other).take_while(|(a, b)| a == b).count();
-    while let Some(at) = alike.iter().map(shared).max().filter(|_| out.len() < MOST_PLACES) {
+    let others = others.filter(|other| other != name).map(|other| (shared(&other), other));
+    let mut alike: Vec<(usize, Vec<char>)> = others.collect();
+    // Behind a part of another length the same letters stand at other places: there both ends count.
+    let tells = |at: usize, (first, other): &(usize, Vec<char>)| {
+        let is_other = |to: Option<usize>| to.and_then(|to| other.get(to)) != name.get(at);
+        let from_end = (at + other.len()).checked_sub(name.len());
+        at == *first || (at > *first && is_other(Some(at)) && is_other(from_end))
+    };
+    let mut out = Vec::new();
+    while !alike.is_empty() {
+        // The place that tells it from the most of them. One can only be longer: then that is seen at the end.
+        let differs = |at: usize| alike.iter().filter(|other| tells(at, other)).count();
+        let Some(at) = (0..=name.len()).max_by_key(|at| (differs(*at), std::cmp::Reverse(*at))) else { break };
         out.push(at);
-        alike.retain(|other| other.get(at) == name.get(at));
+        alike.retain(|other| !tells(at, other));
     }
     out.sort_unstable();
     out
 }
-/// The most places of a name that is cut: with more nobody could read it.
-const MOST_PLACES: usize = 4;
 
 /// A name that is too long, as much of it as `fits`: its beginning, and where it differs from the names that are
 /// like it. Two names that differ only behind a long beginning would look the same otherwise.
@@ -334,6 +342,18 @@ mod tests {
             let cuts: BTreeSet<String> =
                 all.iter().map(|n| cut(n, &all, "\u{2026}", |t| t.chars().count() <= most)).collect();
             assert_eq!(cuts.len(), 4, "{most}: {cuts:?}");
+        }
+        // Five places, of which the most frequent difference is not the last.
+        let mut all: Vec<String> = Vec::new();
+        for side in ["Links", "Rechts"] {
+            for (op, day) in [("Op10", 12), ("Op10", 13), ("Op20", 12), ("Op20", 13)] {
+                all.extend([1, 2, 11].map(|n| format!("Gehaeuse_{side}_{op}_2026-01-{day}_Scan_{n:03}.3mf")));
+            }
+        }
+        for most in 24..60 {
+            let cuts: BTreeSet<String> =
+                all.iter().map(|n| cut(n, &all, "\u{2026}", |t| t.chars().count() <= most)).collect();
+            assert_eq!(cuts.len(), all.len(), "{most}: {cuts:?}");
         }
         // The same name twice is no difference.
         let twice = ["Gehaeuse".to_string(), "Gehaeuse".to_string()];

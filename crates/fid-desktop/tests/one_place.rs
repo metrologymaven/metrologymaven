@@ -66,7 +66,7 @@ fn entries(session: &mut Session, command: &str, names: [&str; 3]) -> [Option<St
     out
 }
 
-/// Hidden and shown again, one press each, and never two in each other unless both were asked for.
+/// Hidden and shown again, one press each, and never two in each other.
 #[test]
 fn the_newest_scan_that_is_switched_on_is_shown_alone() {
     let (_project, mut session, [block, a, b, c]) = opened("one-place", ["block", "a", "b", "c"], blocks);
@@ -86,9 +86,17 @@ fn the_newest_scan_that_is_switched_on_is_shown_alone() {
     assert_eq!(drawn(session, [&a, &b, &c]), [false, false, true]);
     let told = said(session, "one-place-back", "Not shown now, because another scan lies in the same place: a.3mf.");
     assert_eq!(told.len(), 1);
-    eye(session, &b);
-    assert_eq!(drawn(session, [&a, &b, &c]), [false, true, true]);
+    eye(session, &a);
+    assert_eq!(drawn(session, [&a, &b, &c]), [true, false, false]);
+    // What was asked for stays when another one is hidden.
+    eye(session, &c);
+    assert_eq!(drawn(session, [&a, &b, &c]), [false, false, true]);
+    eye(session, &c);
+    assert_eq!(drawn(session, [&a, &b, &c]), [true, false, false]);
     // Until something is compared again.
+    eye(session, &c);
+    eye(session, &a);
+    assert_eq!(drawn(session, [&a, &b, &c]), [true, false, false]);
     let by = fit(session, &c, &block);
     compare(session, &c, &block, &by);
     assert_eq!(drawn(session, [&a, &b, &c]), [false, false, true]);
@@ -112,6 +120,66 @@ fn a_group_that_is_switched_on_shows_one_of_its_scans() {
         eye(session, &group);
         assert_eq!(drawn(session, [&a, &b]), [false, shown]);
     }
+}
+
+/// The target in a group does not come instead of its scans, whatever was pressed before.
+#[test]
+fn a_group_with_the_target_shows_a_scan() {
+    use fid_canon::CValue as V;
+    let (_project, mut session, [block, a, b, c]) = opened("one-place-target", ["block", "a", "b", "c"], blocks);
+    let session = &mut session;
+    let made = session.submit("project.create_group@1", obj(&[("name", s("Part"))])).unwrap();
+    let Some(V::Obj(made)) = made.result else { panic!() };
+    let V::Str(group) = made["group"].clone() else { panic!() };
+    commit(session, "project.move_element@1", &[("to", s(&group)), ("ids", V::Arr(vec![s(&block), s(&a), s(&b)]))]);
+    for scan in [&a, &b, &c] {
+        let by = fit(session, scan, &block);
+        compare(session, scan, &block, &by);
+    }
+    for _ in 0..2 {
+        eye(session, &group);
+        assert_eq!(drawn(session, [&block, &a, &b, &c]), [false, false, true, false]);
+        eye(session, &group);
+        assert_eq!(drawn(session, [&block, &a, &b, &c]), [false, false, false, true]);
+    }
+}
+
+/// Views that overlap stay as long as one of them has something that the others do not have.
+#[test]
+fn no_measured_surface_goes_from_the_picture() {
+    let files = ["block", "left", "middle", "right"];
+    let (_project, mut session, [block, left, middle, right]) = opened("one-place-views", files, |folder| {
+        blocks(folder);
+        for (name, from) in [("left", 0.), ("middle", 12.), ("right", 24.)] {
+            let keep = move |_: usize, _: bool, [x, ..]: [f64; 3]| x > from && x < from + 36.;
+            partial(&folder.join(format!("{name}.3mf")), keep, |p| p);
+        }
+    });
+    let session = &mut session;
+    compare(session, &left, &block, "none");
+    compare(session, &middle, &block, "none");
+    assert_eq!(drawn(session, [&left, &middle, &right]), [true, true, false]);
+    compare(session, &right, &block, "none");
+    assert_eq!(drawn(session, [&left, &middle, &right]), [true, true, true]);
+    said(session, "one-place-views", "");
+}
+
+/// A thin part on a base, and a table under it that is much larger, are no part of its surface.
+#[test]
+fn a_part_on_another_one_stays() {
+    let files = ["base", "sheet", "table"];
+    let (_project, mut session, [base, sheet, table]) = opened("one-place-stack", files, |folder| {
+        let file = |name: &str| folder.join(format!("{name}.3mf"));
+        partial(&file("base"), |_, _, _| true, |p| p);
+        partial(&file("sheet"), |_, _, _| true, |[x, y, z]| [x, y, 20. + z / 20.]);
+        partial(&file("table"), |axis, high, _| axis == 2 && high, |[x, y, _]| [(x - 30.) * 30., (y - 20.) * 30., 0.]);
+    });
+    let session = &mut session;
+    compare(session, &base, &sheet, "none");
+    assert_eq!(drawn(session, [&base, &sheet, &table]), [true, false, true]);
+    assert!(said(session, "one-place-stack", "Not shown now").is_empty());
+    session.activate("viz.viewport/reference");
+    assert_eq!(drawn(session, [&base, &sheet, &table]), [true; 3]);
 }
 
 /// Opposite sides of a part take the same room, and so does a fixture round it. None of them covers another.

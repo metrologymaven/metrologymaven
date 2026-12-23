@@ -23,6 +23,8 @@ pub struct DisplayFrame {
     pub fits: Arc<[Fit]>,
     /// The name of the file that each imported element was read from.
     pub files: Arc<BTreeMap<Uuid, String>>,
+    /// The normals of the clouds that have them, in the order of their points and as they were measured.
+    pub facings: Arc<Facings>,
 }
 
 /// What a frame holds besides the drawn layers.
@@ -34,6 +36,8 @@ pub(super) struct Extras {
     pub made: Arc<[Made]>,
     pub fits: Arc<[Fit]>,
     pub files: Arc<BTreeMap<Uuid, String>>,
+    /// The normals of the clouds that have them, in the order of their points and as they were measured.
+    pub facings: Arc<Facings>,
 }
 
 /// What a drawn revision depends on: its head and the state of the view.
@@ -54,7 +58,7 @@ fn compose(
     client: &str,
     viewport: &str,
     now: Duration,
-    Extras { mut table, fields, hidden, made, fits, files }: Extras,
+    Extras { mut table, fields, hidden, made, fits, files, facings }: Extras,
 ) -> Result<Arc<DisplayFrame>, BusError> {
     let context = Context {
         store: &session.store,
@@ -71,7 +75,7 @@ fn compose(
             table.register(Some(Identity::Derived(DerivedId { source, op: ViewOp::Ghost }))).ok().map(|rid| rid.get())
         })
         .map_err(|e| invalid(&format!("{e:?}")))?;
-    Ok(Arc::new(DisplayFrame { scene, view, labels, table, fields, hidden, made, fits, files }))
+    Ok(Arc::new(DisplayFrame { scene, view, labels, table, fields, hidden, made, fits, files, facings }))
 }
 
 type Surfaces = BTreeMap<(Uuid, String), Published>;
