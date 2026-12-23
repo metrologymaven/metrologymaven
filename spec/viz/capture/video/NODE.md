@@ -59,7 +59,7 @@ READBACK, ENCODE, SEGMENT, ATTACH, VERIFY, BUDGET.
 ## Open questions
 
 - Codec settled at leaf level under D-001's policy, without a new decision: AV1 (software encoder `rav1e`, BSD-2-Clause [unverified], on the ECO.RULES.SPDX allowlist) in WebM (IETF RFC 9559 subset), see `VIZ.CAPTURE.VIDEO.ENCODE`. Hardware encoding is a later addition behind the same trait. If the licence or royalty-free status fails review, a decision is needed.
-- `capture.attach_segment@1` is now exposure `internal` (written only by the pipeline), so it has no CLI or MCP projection; `capture.verify_media@1` (R0) is the user-facing command of this module.
+- `capture.attach_segment@1` is called by the program for every stored segment. It has no CLI projection, and exposure `mcp` only because the bus asks for it when the program itself calls the command for an assistant (2026-12-23; until then nothing that an assistant rendered was attached); the handler refuses every other call; `capture.verify_media@1` (R0) is the user-facing command of this module.
 - Split: the pipeline (PIPE) is the single entry for every frame source (READBACK now, `VIZ.CAPTURE.OSCAP.SRC` later); ENCODE isolates the codec dependency closure in its own crate; VERIFY is the read-only tamper check.
 
 ## Children
