@@ -43,6 +43,7 @@ A value that a user types keeps its text and its unit, whatever unit is shown. A
 - **REQ-I18N.UNITS.INPUT-001** When a user types a value, the system shall store it as an authored quantity with its original text and unit.
 - **REQ-I18N.UNITS.INPUT-002** The system shall not convert a typed value through another unit before it is stored.
 - **REQ-I18N.UNITS.INPUT-003** If a number without a unit is typed where no unit is shown beside the field, then the system shall refuse it and say what to type.
+- **REQ-I18N.UNITS.INPUT-004** Where a command takes a plain number in another unit than the SI unit of its kind, the system shall give the same result for that number as for the same quantity entered with its unit.
 
 ## Acceptance criteria
 
@@ -51,6 +52,8 @@ With the real program:
 - **AC-1** Given a user of inches and radians, when a point is built with `--x 1.000in --z "0.300 mm"`, then the journal keeps `1.000` with `in` and `0.300` with `mm`.
 - **AC-2** Given a user of millimetres and degrees who types the same, then the journal keeps the same parameters.
 - **AC-3** (error path) Given a user of inches who types `--x 1`, then the command is refused with `Say the unit: 1mm or 1in`, and the journal has no new entry.
+- **AC-4** Given the parameter and result schemas of every command of the program, then each length, area and angle has its SI unit, and a number under a key that names a unit is in that unit; a command whose plain numbers are in another unit is on a list with the reason.
+- **AC-5** Given each command on that list, when the same length is entered as a plain number and with its unit, in two units, then the results are the same.
 
 ## Design
 
