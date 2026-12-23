@@ -251,6 +251,10 @@ impl Told {
             ("search_radius".to_owned(), CValue::Num(self.radius)),
         ]);
         if let Some(a) = &self.around {
+            let given = |members: [(&str, CValue); 8]| {
+                let is = |(k, v): &(&str, CValue)| *k != "no_answer" || *v != CValue::Null;
+                CValue::Obj(members.into_iter().filter(is).map(|(k, v)| (k.to_owned(), v)).collect())
+            };
             let deviation = |k: usize| a.deviations.and_then(|d| d.get(k).copied()).map_or(CValue::Null, CValue::Num);
             let members = [
                 (
@@ -274,12 +278,14 @@ impl Told {
                 ),
                 (
                     "not_judged",
-                    obj([
+                    // The points without an answer only where there are some: what an earlier version kept of the
+                    // same place is then still the same.
+                    given([
                         ("beside_or_behind", count(a.behind)),
                         ("farthest", some(a.behind > 0, a.behind_farthest)),
                         ("other_faces", count(a.elsewhere)),
                         ("scan_in_doubt", count(a.unplaced)),
-                        ("no_answer", count(a.no_answer)),
+                        ("no_answer", some(a.no_answer > 0, a.no_answer as f64)),
                         ("left_out", count(a.left_out)),
                         ("left_out_outside_limits", count(a.left_out_outside)),
                         ("left_out_worst", some(a.left_out_outside > 0, a.left_out_worst)),

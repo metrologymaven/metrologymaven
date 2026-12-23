@@ -58,6 +58,17 @@ fn doubts(alignment: Option<&V>) -> Option<Vec<String>> {
 }
 
 impl Projection<'_> {
+    /// How a person knows these points: by their names, those without one by their IDs.
+    pub(super) fn called(&self, points: &[Uuid]) -> String {
+        let one = |id: &Uuid| {
+            let id = id.to_string();
+            let known = CharId::parse(&id).and_then(|c| self.points.get(Branch::Working, &c));
+            let name = known.and_then(|c| c.characteristic().parts().definition.name.as_ref());
+            name.map_or(id.clone(), |n| format!("{} ({id})", n.as_str()))
+        };
+        points.iter().map(one).collect::<Vec<_>>().join(", ")
+    }
+
     /// Runs `with` on the state of the points, which borrows the project for as long.
     fn with_points<T>(
         &mut self,

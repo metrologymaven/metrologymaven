@@ -315,7 +315,7 @@ fn named(params: &V) -> Vec<&V> {
 /// Names the members that the reports of the scan commands have. Before the first release it changes
 /// whenever a member is added or changed; from then on such a change needs a new major of the command or
 /// a stated default, so that a saved project still opens (`SCAN.CMP.CPT`).
-const REPORTS: &str = "2026-12-23.33";
+const REPORTS: &str = "2026-12-23.34";
 
 /// Whether an event is one of the scan commands.
 fn of_scans(e: &&Event) -> bool {
@@ -787,7 +787,17 @@ impl Projection<'_> {
                     let mut names = BTreeSet::new();
                     member(body, "params").into_iter().for_each(|p| needed::ids(p, &mut names));
                     let from = names.iter().find(|i| self.unread.contains_key(i) && !made.contains(i));
-                    let why = unread(command, &made, from, e);
+                    let why = if points::evaluates(command) && !made.is_empty() {
+                        let detail = e.into_bus_error();
+                        format!(
+                            "the results of compare.point_evaluate for the places {} cannot be read. Run it for them again: \
+                             the new results take the place of these; the rest of the project is not affected. {}",
+                            self.called(&made),
+                            detail.detail().as_untrusted_str()
+                        )
+                    } else {
+                        unread(command, &made, from, e)
+                    };
                     self.unread.extend(made.into_iter().map(|i| (i, why.clone())));
                 }
             }

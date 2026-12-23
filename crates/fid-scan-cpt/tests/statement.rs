@@ -89,6 +89,11 @@ fn all_show(w: &mut World, point: &str, actual: &[Uuid], wide: f64) -> Vec<V> {
 fn count(row: &V, of: &str, k: &str) -> f64 {
     num(field(field(field(row, "statement"), of), k))
 }
+/// The points around a place that have no answer; the member is there only where there are some.
+fn no_answer(row: &V) -> f64 {
+    let V::Obj(other) = field(field(row, "statement"), "not_judged") else { panic!("{row:?}") };
+    other.get("no_answer").map_or(0., num)
+}
 fn words(row: &V) -> &str {
     string(field(field(row, "statement"), "text"))
 }
@@ -694,10 +699,10 @@ fn a_point_without_an_answer_is_told_as_not_judged() {
         row(&report, &point).clone()
     };
     let whole = run(None);
-    assert_eq!(count(&whole, "not_judged", "no_answer"), 0., "{whole:?}");
+    assert_eq!(no_answer(&whole), 0., "{whole:?}");
     assert!(!words(&whole).contains("no answer"), "{}", words(&whole));
     let lost = run(Some(0.012));
-    assert_eq!(count(&lost, "not_judged", "no_answer"), 1., "{lost:?}");
+    assert_eq!(no_answer(&lost), 1., "{lost:?}");
     let sentence = "1 point was not judged: the search for the nearest point of the nominal had no answer there.";
     assert!(words(&lost).contains(sentence), "{}", words(&lost));
     assert!(against(&lost).contains(&"points_not_judged".to_owned()), "{lost:?}");
@@ -742,7 +747,7 @@ fn points_right_beside_a_riser_take_no_value_away() {
                 let report = w.run(&format!("{EVALUATE} {point} --actual {}", id(2))).unwrap();
                 let r = row(&report, &point);
                 assert!(num(field(r, "value")).abs() < 1e-8, "{beside}: {r:?}");
-                assert_eq!(count(r, "unclear", "count") + count(r, "not_judged", "no_answer"), 0., "{beside}: {r:?}");
+                assert_eq!(count(r, "unclear", "count") + no_answer(r), 0., "{beside}: {r:?}");
                 assert_eq!(against(r), Vec::<String>::new(), "{beside}");
             }
         }
