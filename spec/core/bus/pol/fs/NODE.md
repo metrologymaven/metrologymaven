@@ -74,7 +74,7 @@ The bus-side guard for file-system parameters. Agents and scripts never pass raw
 - **REQ-CORE.BUS.POL.FS-037** If the path of such a folder has any other link in it, then the bus shall let that folder allow nothing, and shall name the link in the refusal.
 - **REQ-CORE.BUS.POL.FS-038** If the machine settings hold a key that no setting has and that starts with `bus.` or is a slip away from a setting of the bus, then `settings.list_folders@1`, in the `notes` of its result, and `fid doctor` shall name the file, the key and the nearest name of a setting.
 - **REQ-CORE.BUS.POL.FS-039** If `bus.own_folders` or the settings file of the user is damaged, then `settings.list_folders@1` and `settings.remove_folder@1` shall fail with the name of the file, and `settings.add_folder@1` shall keep the damaged file beside it, start a new list and name the kept file.
-- **REQ-CORE.BUS.POL.FS-040** When a command reads or writes in an approved root, the bus shall open the folder of the root component by component without following a link, and shall reach everything below it through the folder that it opened and never again by the path.
+- **REQ-CORE.BUS.POL.FS-040** When a command reads or writes in an approved root, the bus shall open the folder that is at the resolved path of the root and shall refuse a link that has taken the place of a part of that path, and shall reach everything below the root through the folder that it opened and never again by the path.
 - **REQ-CORE.BUS.POL.FS-041** If no folder can be used in a folder of `bus.folder_limit`, because it is not there or its path stands for no place, then `settings.list_folders@1`, in the `notes` of its result, and `fid doctor` shall name the file, the folder and the reason.
 
 ## Acceptance criteria
@@ -109,7 +109,7 @@ The bus-side guard for file-system parameters. Agents and scripts never pass raw
 - **AC-28** Given a running `fid mcp`, when it adds a folder itself, and when another process adds or removes one, then its next call uses the list as it is then.
 - **AC-29** (security) Given a limit in a folder that a user may rename, when the folder of the limit, or one above it, is replaced by a link to another place, then no folder can be added or used through it, for a new program and for one that runs, and the refusal names the link; and a link that belongs to the administrator in folders that only they can write to is followed.
 - **AC-30** (error path) Given a misspelled key of the bus in the machine settings, or a damaged settings file of the user, then the user is told as REQ-038 and REQ-039 say, and one `settings.add_folder@1` leaves a list that works.
-- **AC-31** (security) Given a program that exchanges the folder of a root and a link to another place without a pause, when a fixed number of exports, staged files and new projects are written into the root, then nothing is written where the link leads.
+- **AC-31** (security) Given a program that exchanges the folder of a root and a link to another place without a pause, when a fixed number of exports, staged files and new projects are written into the root, then nothing is written where the link leads; and a root whose own path goes over a link of the system or of the user is resolved when it is allowed or the program starts, and works.
 - **AC-32** Given a limit whose only folder is not there, when `settings.list_folders@1` or `fid doctor` runs, then the user is told as REQ-041 says.
 
 ## Design
