@@ -287,10 +287,45 @@ fn is_motion(o: &BTreeMap<String, CValue>) -> bool {
         && matches!(o.get("r"), Some(CValue::Arr(rows)) if rows.iter().all(numbers))
 }
 
+/// The kind of a quantity that a command takes as `{"text": "2.5", "unit": "mm"}`, which its description says.
+fn as_written(schema: &CValue) -> Option<&'static str> {
+    let of = member(schema, "properties")?;
+    member(of, "text").and(member(of, "unit"))?;
+    let said = str_of(member(schema, "description"))?;
+    let kinds = [("A length as you write it", "length"), ("An angle as you write it", "angle")];
+    kinds.into_iter().find(|(start, _)| said.starts_with(start)).map(|(_, kind)| kind)
+}
+
+/// `v` in that form: from `"2.5mm"`, from a zero, or from `{"value": 2.5, "unit": "mm"}`.
+fn said_as_written(v: &CValue, kind: &str, say: &Say<'_>) -> Result<CValue, String> {
+    let text = match (v, member(v, "value"), member(v, "unit")) {
+        (CValue::Str(s), ..) => s.clone(),
+        (CValue::Num(x), ..) if *x == 0.0 => format!("0{}", if kind == "angle" { "deg" } else { "mm" }),
+        (CValue::Num(_), ..) => return say(v, kind, None),
+        (_, Some(CValue::Num(x)), Some(CValue::Str(unit))) => {
+            format!("{}{unit}", fid_canon::format_number(*x).unwrap_or_default())
+        }
+        (_, Some(CValue::Str(x)), Some(CValue::Str(unit))) => format!("{x}{unit}"),
+        _ => return Ok(v.clone()),
+    };
+    match say(&CValue::Str(text), kind, None)? {
+        CValue::Obj(mut o) => {
+            if let Some(value) = o.remove("value") {
+                o.insert("text".to_string(), value);
+            }
+            Ok(CValue::Obj(o))
+        }
+        other => Ok(other),
+    }
+}
+
 impl<'s> Walk<'s> {
     fn typed(&self, v: &CValue, schemas: &[&'s CValue], say: &Say<'_>, depth: usize) -> Result<CValue, String> {
         if depth > MAX_DEPTH {
             return Ok(v.clone());
+        }
+        if let Some(kind) = schemas.iter().find_map(|s| as_written(s)) {
+            return said_as_written(v, kind, say);
         }
         let kind = match self.quantity(schemas, None) {
             Some(Quantity::Length) => Some("length"),

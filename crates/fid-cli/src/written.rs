@@ -101,7 +101,7 @@ pub(crate) fn check(cmd: &str, typed: &BTreeSet<String>, values: &mut BTreeMap<S
             _ => continue,
         };
         let checked = match (*kind, *name) {
-            ("planes", _) => planes(text).map(|()| text.clone()),
+            ("planes", _) => planes(text),
             ("value", _) => plain(text, if angle { "angle" } else { "length" }),
             // Coordinates that the command takes as numbers in metres.
             ("metres", _) => {
@@ -200,7 +200,10 @@ pub(crate) fn typed(
             ));
         }
         if cmd.starts_with("program.edit_") {
-            steps(value, None, schemas, 0)?;
+            // A patch says nothing of the command of its step; [`crate::patches`] asks for it.
+            if !crate::patches::is_one(cmd, name) {
+                steps(value, None, schemas, 0)?;
+            }
             continue;
         }
         let Some(CValue::Obj(root)) = schema else { continue };
@@ -233,9 +236,9 @@ fn say(name: &str, v: &CValue, kind: &str, unit: Option<&str>) -> Result<CValue,
 }
 
 /// The steps of a program that are typed as JSON: the literal of an argument is what the schema of its command
-/// says. A change of one step does not name the command; there the name of the argument counts, in whatever
-/// command it means a length, an area or an angle.
-fn steps(
+/// says. `command` is that of the step whose fields `v` has, unless they name another one. The arguments of a
+/// call have no command: what they mean is what the subroutine does with them.
+pub(crate) fn steps(
     v: &mut CValue,
     command: Option<&str>,
     schemas: &BTreeMap<String, CValue>,
@@ -250,23 +253,27 @@ fn steps(
         }
         return Ok(());
     };
-    let own = match (o.get("command"), o.get("major")) {
-        (Some(CValue::Str(id)), Some(CValue::Num(major))) => Some(format!("{id}@{major}")),
-        (Some(CValue::Str(id)), _) => Some(format!("{id}@1")),
-        _ => command.map(str::to_string),
+    let text = |key: &str| if let Some(CValue::Str(s)) = o.get(key) { Some(s.as_str()) } else { None };
+    let major = if let Some(CValue::Num(major)) = o.get("major") { Some(major.to_string()) } else { None };
+    let (was, its) = command.and_then(|c| c.split_once('@')).unzip();
+    let its = if text("command").is_some() { None } else { its };
+    let own = match text("kind") {
+        None | Some("invoke") => text("command").or(was),
+        Some(_) => None,
     };
+    let own = own.map(|id| format!("{id}@{}", major.as_deref().or(its).unwrap_or("1")));
     for (key, x) in o.iter_mut() {
         let CValue::Obj(args) = x else {
-            steps(x, own.as_deref(), schemas, depth + 1)?;
+            steps(x, None, schemas, depth + 1)?;
             continue;
         };
         if key != "args" {
-            steps(x, own.as_deref(), schemas, depth + 1)?;
+            steps(x, None, schemas, depth + 1)?;
             continue;
         }
         match own.as_deref().filter(|own| schemas.contains_key(*own)) {
             Some(own) => step(own, args, schemas)?,
-            None => patch(args, schemas)?,
+            None => unnamed(args, schemas)?,
         }
     }
     Ok(())
@@ -328,7 +335,8 @@ fn step(cmd: &str, args: &mut BTreeMap<String, CValue>, schemas: &BTreeMap<Strin
     for name in &names {
         let (Some(value), Some(root)) = (values.get_mut(name), schemas.get(cmd)) else { continue };
         if let Some(schema) = param(root, name).filter(|_| !matches!(value, CValue::Arr(_) | CValue::Obj(_))) {
-            *value = crate::units::typed(value, schema, root, &|v, kind, unit| say(name, v, kind, unit))?;
+            *value =
+                crate::units::typed(value, schema, root, &|v, kind, unit| say(name, v, kind, unit)).map_err(of_step)?;
         }
     }
     for (name, value) in values {
@@ -343,9 +351,9 @@ fn step(cmd: &str, args: &mut BTreeMap<String, CValue>, schemas: &BTreeMap<Strin
     Ok(())
 }
 
-/// The arguments of a change to a step whose command is not named: a name counts in whatever command it means
-/// a length, an area or an angle.
-fn patch(args: &mut BTreeMap<String, CValue>, schemas: &BTreeMap<String, CValue>) -> Result<(), String> {
+/// The arguments of a call, or of a command that this program does not know: a name counts in whatever command it
+/// means a length, an area or an angle.
+fn unnamed(args: &mut BTreeMap<String, CValue>, schemas: &BTreeMap<String, CValue>) -> Result<(), String> {
     let in_unit = args.contains_key("unit") || args.contains_key("length_unit");
     for (arg, given) in args.iter_mut() {
         let Some(value) = literal(given) else { continue };
@@ -380,7 +388,7 @@ fn patch(args: &mut BTreeMap<String, CValue>, schemas: &BTreeMap<String, CValue>
             ([one, ..], true) if matches!(value, CValue::Str(_)) => {
                 let one = String::from_utf8(fid_canon::to_canonical_bytes(one).unwrap_or_default()).unwrap_or_default();
                 return Err(format!(
-                    "`{arg}` is a text in one command and a length, an area or an angle in another, and a patch does \
+                    "`{arg}` is a text in one command and a length, an area or an angle in another, and this step does \
                      not say which. For the second write {{\"literal\": {one}}}"
                 ));
             }
@@ -489,25 +497,35 @@ pub(crate) fn such_as(kind: &str) -> &'static str {
     }
 }
 
-/// Checks the planes of a section, `<kind>:<key>=<value>,...`: every place, step and extent has its unit.
-fn planes(raw: &str) -> Result<(), String> {
-    let Some((kind, keys)) = raw.split_once(':') else { return Ok(()) };
-    for (key, value) in keys.split(',').filter_map(|item| item.split_once('=')) {
-        let key = key.trim();
-        let kind = match key {
+/// The planes of a section, `<kind>:<key>=<value>,...`, with their units as the command knows them: every place,
+/// step and extent has one.
+fn planes(raw: &str) -> Result<String, String> {
+    let Some((kind, keys)) = raw.split_once(':') else { return Ok(raw.to_string()) };
+    let mut all = Vec::new();
+    for item in keys.split(',') {
+        let (key, value) = item.split_once('=').unwrap_or((item, ""));
+        let quantity = match key.trim() {
             "sweep" => "angle",
             "step" if kind.trim() == "radial" => "angle",
             "extent" | "point" | "step" | "x" | "x0" | "y" | "y0" | "z" | "z0" => "length",
-            _ => continue,
-        };
-        for part in value.split('/').map(str::trim) {
-            let bare = split_quantity(part).map_or(part.parse::<f64>().is_ok(), |(_, unit)| unit.is_empty());
-            if let Some(why) = without_unit(part, kind).err().filter(|_| bare) {
-                return Err(format!("`{}` of `{key}` has no unit{why}", escaped(part, 60)));
+            _ => {
+                all.push(item.to_string());
+                continue;
             }
+        };
+        let mut parts = Vec::new();
+        for part in value.split('/') {
+            let bare =
+                split_quantity(part.trim()).map_or(part.trim().parse::<f64>().is_ok(), |(_, unit)| unit.is_empty());
+            if let Some(why) = without_unit(part.trim(), quantity).err().filter(|_| bare) {
+                return Err(format!("`{}` of `{}` has no unit{why}", escaped(part.trim(), 60), key.trim()));
+            }
+            let known = letters(part.trim());
+            parts.push(if known == part.trim() { part.to_string() } else { known });
         }
+        all.push(if item.contains('=') { format!("{key}={}", parts.join("/")) } else { item.to_string() });
     }
-    Ok(())
+    Ok(format!("{kind}:{}", all.join(",")))
 }
 
 /// The translation of a typed rigid motion has the unit of `length_unit`, which nobody may leave out,

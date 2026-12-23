@@ -1005,6 +1005,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let authored_len = obj([
         ("type", text("object")),
         ("additionalProperties", CValue::Bool(false)),
+        ("description", text("A length as you write it, such as {\"text\": \"2.5\", \"unit\": \"mm\"}.")),
         ("required", strs(&["text", "unit"])),
         ("properties", obj([("text", obj([("type", text("string"))])), ("unit", obj([("type", text("string"))]))])),
     ]);

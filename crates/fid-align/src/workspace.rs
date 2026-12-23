@@ -120,7 +120,7 @@ pub(crate) fn unit_for<'a>(p: &'a Fields, values: impl IntoIterator<Item = &'a V
     if differs && !plain {
         let why = format!(
             "every length has its own unit, and it is not the {unit} that `unit` names; leave `unit` out, or give \
-             the lengths as plain numbers in {unit}"
+             the lengths in {unit}"
         );
         return Err(EditError::with("unit_conflict", text(&why)));
     }

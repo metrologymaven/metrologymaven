@@ -25,6 +25,7 @@ mod geo_args;
 mod help;
 pub mod names;
 pub mod output;
+mod patches;
 mod scan_args;
 pub mod show;
 pub mod target;

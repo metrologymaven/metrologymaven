@@ -382,6 +382,21 @@ fn a_length_in_typed_json_has_its_unit() {
         assert!(run("0").is_ok(), "{argv:?}");
         assert!(run("\"one\"").unwrap_err().contains("such as 0.1mm"), "{argv:?}");
     }
+    // A query, whose lengths and angles are written as `{"text", "unit"}`.
+    let query = |lengths: &str, angle: &str| {
+        let near = format!(r#"{{"in_box":{{"max":[{lengths},{lengths},{lengths}],"min":[0,0,0]}}}}"#);
+        let cone = format!(r#"{{"normal_cone":{{"axis":[0,0,1],"half_angle":{angle}}}}}"#);
+        let query = format!(r#"{{"domain":"points","v":1,"where":{{"and":[{near},{cone}]}}}}"#);
+        sent(&["geo", "query-selection", "--target", id, "--query", &query])
+    };
+    let right = query("\"10mm\"", "\"5deg\"").unwrap();
+    assert!(right.contains(r#""max":[{"text":"10","unit":"mm"}"#), "{right}");
+    assert!(right.contains(r#""min":[{"text":"0","unit":"mm"}"#), "{right}");
+    assert!(right.contains(r#""half_angle":{"text":"5","unit":"deg"}"#), "{right}");
+    assert_eq!(query(r#"{"text":"10","unit":"mm"}"#, r#"{"unit":"deg","value":5}"#).unwrap(), right);
+    assert!(query("10", "\"5deg\"").unwrap_err().contains("\"10mm\" or \"10in\""));
+    assert!(query("\"10\"", "\"5deg\"").unwrap_err().contains("has no unit"));
+    assert!(query("\"10mm\"", "5").unwrap_err().contains("\"5deg\" or \"5rad\""));
     // A step of a program, where the command says what a number is, or the name of the argument.
     let digest = format!("sha256:{}", "a".repeat(64));
     let edit = |verb: &str, flag: &str, json: &str| {
@@ -393,26 +408,6 @@ fn a_length_in_typed_json_has_its_unit() {
     };
     assert!(edit("edit-insert-steps", "--steps", &step("25.4")).unwrap_err().contains("25.4mm"));
     assert!(edit("edit-insert-steps", "--steps", &step("\"25.4mm\"")).unwrap().contains(r#""value":"25.4""#));
-    let patch = |x: &str| {
-        let json = format!(r#"{{"args":{{"k":{{"literal":3}},"x":{{"literal":{x}}}}}}}"#);
-        sent(&[
-            "program",
-            "edit-update-step",
-            "--program",
-            id,
-            "--expected-digest",
-            &digest,
-            "--step",
-            id,
-            "--patch",
-            &json,
-        ])
-    };
-    assert!(patch("25.4").unwrap_err().contains("25.4mm"), "{:?}", patch("25.4"));
-    assert!(patch(r#"{"unit":"mm","value":"25.4"}"#).is_ok());
-    let mixed = patch(r#""25.4mm""#);
-    // `x` is a text in `report.move_block_layout` and a length elsewhere, and a patch does not say which.
-    assert!(mixed.unwrap_err().contains(r#"write {"literal": {"unit":"mm","value":"25.4"}}"#));
     // The rules of a flag hold for the step of its command, whatever says that a number is a length.
     let one = |command: &str, args: &str| {
         let json = format!(r#"{{"args":{{{args}}},"command":"{command}","kind":"invoke","major":1}}"#);
@@ -449,8 +444,6 @@ fn a_length_in_typed_json_has_its_unit() {
     let mixed = one("align.create_frame", &literal("translate", r#"["10mm",0,0]"#)).unwrap();
     assert!(mixed.contains(r#"{"unit":"mm","value":"10"}"#), "{mixed}");
     // As people write a number beside its unit.
-    let number = patch(r#"{"unit":"mm","value":25.4}"#);
-    assert!(number.is_ok(), "{number:?}");
     let build = r#"{"unit":"mm","value":25.4}"#;
     assert!(edit("edit-insert-steps", "--steps", &step(build)).unwrap().contains(r#""value":"25.4""#));
     // What the schema does not describe.

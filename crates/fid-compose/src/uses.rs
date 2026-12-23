@@ -336,6 +336,7 @@ mod tests {
     const COMMANDS: &[(&str, &str)] = &[
         ("construct.", "edges"),
         ("decide.", "named: bindings; the rest is about characteristics"),
+        ("export.", "a written file stands for itself"),
         ("geo.apply_transform", "edges"),
         ("geo.create_frame", "a frame is made from no element"),
         ("geo.delete_frame", "takes out"),

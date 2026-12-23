@@ -903,6 +903,20 @@ pub(crate) fn deliver<C: MonotonicClock, K: KeySource>(
             }
         }
     }
+    if id.as_str().starts_with("program.") {
+        let command = match step_command(target, &invocation, &flags.typed, &clock, &mut keys, timeout) {
+            Ok(command) => command,
+            Err(mut refused) => {
+                refused.command_id = id.as_str().to_string();
+                return Output::new(json, stdout, stderr).finish(&target.advice().on(*refused));
+            }
+        };
+        let params = &mut invocation.params;
+        let checked = crate::patches::check(id.as_str(), &flags.typed, command.as_deref(), &view.params, params);
+        if let Err(why) = checked {
+            return Output::new(json, stdout, stderr).finish(&usage(&id, format!("{why}; nothing was run")));
+        }
+    }
     let units = (!flags.si).then_some(view.units);
     for (name, metres) in crate::written::understood(id.as_str(), &flags.typed, &invocation.params) {
         if let Some(said) = crate::units::lengths(&metres, units) {
@@ -932,6 +946,56 @@ pub(crate) fn deliver<C: MonotonicClock, K: KeySource>(
     if flags.si { out.in_si(schema) } else { out.in_units(view.units, schema) }.finish(&envelope)
 }
 
+/// Lends the clock and the keys to a question before the call, which needs them too.
+struct Lent<T>(T);
+
+impl<C: MonotonicClock> MonotonicClock for Lent<&C> {
+    fn now(&self) -> Duration {
+        self.0.now()
+    }
+}
+
+impl<K: KeySource> KeySource for Lent<&mut K> {
+    fn next_key(&mut self) -> Uuid {
+        self.0.next_key()
+    }
+}
+
+/// The command of the step whose arguments the call changes, if it does. None too for a step that the program does
+/// not have, which the call itself is refused for.
+fn step_command<C: MonotonicClock, K: KeySource>(
+    target: &mut dyn TargetTransport,
+    call: &Invocation,
+    typed: &BTreeSet<String>,
+    clock: &C,
+    keys: &mut K,
+    timeout: Duration,
+) -> Result<Option<String>, Box<Envelope>> {
+    use crate::patches::{asks, command_of, next, SHOW};
+    let broken = |why: &str| Box::new(Envelope::failed(SHOW, ErrorCode::InternalError, why, None));
+    let Some((program, step)) = asks(call.command_id.as_str(), typed, &call.params) else { return Ok(None) };
+    let Ok(command_id) = CommandId::parse(SHOW) else { return Err(broken("no such command")) };
+    let mut params = BTreeMap::from([("program".to_string(), CValue::Str(program.to_string()))]);
+    loop {
+        let show = Invocation { command_id: command_id.clone(), params: CValue::Obj(params.clone()), dry_run: false };
+        let answer = send(target, Lent(clock), Lent(&mut *keys), &mut (), show, timeout);
+        if answer.error.is_some() {
+            return Err(Box::new(answer));
+        }
+        let Some(page) = &answer.result else { return Err(broken("the steps of the program could not be read")) };
+        if let Some(found) = command_of(page, step) {
+            return Ok(found);
+        }
+        match next(page) {
+            // One that does not go on would never end.
+            Some(next) if params.get("cursor") != Some(next) => {
+                params.insert("cursor".to_string(), next.clone());
+            }
+            _ => return Ok(None),
+        }
+    }
+}
+
 /// The elements of the open project, for the names that were typed.
 fn all_elements<C: MonotonicClock, K: KeySource>(
     target: &mut dyn TargetTransport,
@@ -939,18 +1003,6 @@ fn all_elements<C: MonotonicClock, K: KeySource>(
     keys: &mut K,
     timeout: Duration,
 ) -> Result<Vec<crate::names::Element>, Box<Envelope>> {
-    /// Lends the clock and the keys, which the call itself needs too.
-    struct Lent<T>(T);
-    impl<C: MonotonicClock> MonotonicClock for Lent<&C> {
-        fn now(&self) -> Duration {
-            self.0.now()
-        }
-    }
-    impl<K: KeySource> KeySource for Lent<&mut K> {
-        fn next_key(&mut self) -> Uuid {
-            self.0.next_key()
-        }
-    }
     let broken = |why: &str| Box::new(Envelope::failed(crate::names::LIST, ErrorCode::InternalError, why, None));
     let Ok(command_id) = CommandId::parse(crate::names::LIST) else { return Err(broken("no such command")) };
     let mut all = Vec::new();
