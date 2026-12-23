@@ -657,6 +657,47 @@ fn an_entry_without_inputs_replays_from_its_event() {
     let like = entries(&dir, journal_all(&dir)).pop().unwrap();
     let blobs = dir.join("blobs");
     let (now, other) = (like.header.manifests.registry, fid_canon::Digest([9; 32]));
+    // A header that says something else, with every number right: another place in the project, or an approval.
+    let forged = |name: &str, change: &dyn Fn(&mut ReplayEntry)| {
+        let copy = base.join(name).join("p");
+        std::fs::create_dir(base.join(name)).unwrap();
+        copy_dir(&empty.join("p"), &copy);
+        copy_dir(&blobs, &copy.join("blobs"));
+        let mut like = like.clone();
+        change(&mut like);
+        append_as(&copy, "main", &like, None, by(PrincipalKind::Script, &like), other, |_| {});
+        let report = replay(&mut open(&base.join(name), OpenMode::Read), &[]);
+        let item = list(&report, "entries").last().unwrap();
+        assert_eq!(at(item, &["outcome"]), "DIVERGENT", "{name}: {item:?}");
+        assert!(at(item, &["reason"]).contains("the entry differs in"), "{name}: {item:?}");
+    };
+    forged("assistant", &|like| like.header.ai_assistance = fid_journal::AiAssistance::Executed);
+    // One that stands behind an entry from before a change drops that change from the project, with no undo.
+    {
+        std::fs::create_dir(base.join("parent")).unwrap();
+        let copy = base.join("parent").join("p");
+        copy_dir(&empty.join("p"), &copy);
+        let mut t = open(&base.join("parent"), OpenMode::Write);
+        let made = send(&mut t, "project.create_group@1", obj(&[("name", s("G"))]));
+        let id = text_at(made.result.as_ref().unwrap(), &["group"]).unwrap();
+        let first = made.journal_entry_hash.unwrap().to_string();
+        send(&mut t, "project.rename_element@1", obj(&[("id", s(&id)), ("name", s("H"))]));
+        drop(t);
+        copy_dir(&blobs, &copy.join("blobs"));
+        let mut like = like.clone();
+        like.header.logical_parent = Some(fid_canon::Digest(fid_types::Digest::parse(&first).unwrap().to_bytes()));
+        append_as(&copy, "main", &like, None, by(PrincipalKind::Script, &like), other, |_| {});
+        let mut t = open(&base.join("parent"), OpenMode::Read);
+        let whole = send(&mut t, "journal.replay_exact@1", obj(&[]));
+        assert_eq!(whole.outcome, Outcome::Failed);
+        assert!(format!("{whole:?}").contains("does not link to prior branch state"), "{whole:?}");
+        // Nor alone, where nothing before it is looked at.
+        let alone = journal_all(&copy).to_string();
+        let report = replay(&mut t, &[("from_seq", s(&alone))]);
+        let item = list(&report, "entries").last().unwrap();
+        assert_eq!(at(item, &["outcome"]), "DIVERGENT", "{item:?}");
+        assert!(at(item, &["reason"]).contains("logical_parent"), "{item:?}");
+    }
     let cases = [
         ("older", other, None, "IDENTICAL", ""),
         ("changed", other, Some(("ring", "disc")), "DIVERGENT", "differ"),

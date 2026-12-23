@@ -368,7 +368,8 @@ pub(crate) fn call(
     (asked, cancel): (&BusCall, Arc<dyn CancelFlag>),
 ) -> ApiReply {
     // Segments are attached for the person whose session is recorded, never for an agent.
-    // The window of the app has the rights of a script (CORE.BUS.PORT REQ-018), so it cannot start one yet.
+    // The window of the app has the rights of a script (CORE.BUS.PORT REQ-018), so it cannot start one yet, and a mandate
+    // does not record it: `capture.get_recording_status@1` then says `mandated` and not `active`.
     if port.principal_kind() != PrincipalKind::Human || port.channel().kind == PortKind::Gui {
         return port.call_cancellable(asked, cancel);
     }

@@ -358,7 +358,8 @@ impl RecordedRun {
         cancel: &CancelToken,
     ) -> Result<EntryDraft, NotRun> {
         let caller = caller(entry)?;
-        let person = caller.kind == ChannelKind::Gui;
+        // The window of the app can name no path of the computer, so its exports are like those of a script.
+        let (person, window) = (caller.kind == ChannelKind::Gui, caller.claimed);
         if let Some((_, branch)) = &caller.agent {
             self.router.assume_agent_branch(&self.key, branch.clone()).map_err(NotRun::Failed)?;
         }
@@ -371,7 +372,7 @@ impl RecordedRun {
             let class = def.side_effect.as_str();
             return Err(NotRun::Never(format!("a command of class {class} is never run again")));
         }
-        if person && def.fs_effect == FsEffect::WriteRoot {
+        if person && !window && def.fs_effect == FsEffect::WriteRoot {
             return Err(NotRun::Never("an export that a person made is never run again".to_string()));
         }
         authorise_class(&principal, def).map_err(|e| NotRun::NotAllowed(e.to_string()))?;

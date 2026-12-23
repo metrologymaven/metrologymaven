@@ -343,8 +343,7 @@ fn start() -> Spec {
         id: "capture.start_recording",
         title: "Start a recording",
         about:
-            "Starts recording the named sources into the project. Only a person starts one; the call of an agent or a \
-                script is refused. Nothing leaves this computer.",
+            "Starts recording the named sources into the project. Only a person who has confirmed to be at this computer starts one; every other call is refused. Nothing leaves this computer.",
         determinism: "D0",
         surfaces: &["cli", "mcp"],
         effect: Effect::Person,

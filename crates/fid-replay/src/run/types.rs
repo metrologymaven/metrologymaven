@@ -762,12 +762,13 @@ pub fn span_to_recorded_span(entries: &[ReplayEntry]) -> Result<RecordedSpan, Ru
 
 /// [`span_to_recorded_span`] for a caller that finds out by itself what the entries `known` read: they are taken as ones
 /// that observed nothing here. Whatever the caller finds, it has to give to the command, and it has to refuse an entry
-/// whose command asks for anything else.
+/// whose command asks for anything else. Only an entry without a replay record can be one of them.
 pub fn span_to_recorded_span_but(
     entries: &[ReplayEntry],
     known: &dyn Fn(&ReplayEntry) -> bool,
 ) -> Result<RecordedSpan, RunError> {
-    convert_span(entries, &|e| !known(e))
+    let without = |e: &ReplayEntry| e.payload.as_ref().is_some_and(|p| !p.values.contains_key(&Field::Replay));
+    convert_span(entries, &|e| !(without(e) && known(e)))
 }
 
 /// [`span_to_recorded_span`] that takes an entry without a replay record as one that observed

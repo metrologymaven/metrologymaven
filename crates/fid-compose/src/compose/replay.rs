@@ -24,7 +24,9 @@
 //! # What is not replayed
 //!
 //! A command that is not [audited](crate::observe::AUDITED) in this program, whatever its entry says
-//! of itself, and one whose entry lacks an input. Each is `NOT_REPLAYABLE` with the reason.
+//! of itself, and one whose entry lacks an input. Each is `NOT_REPLAYABLE` with the reason. Versions from before
+//! there were replay records kept no input. Where the only ones are new IDs, those stand in the event
+//! ([`found_in_events`]).
 
 use super::proof::{copied_at, makes_a_project, not_as_written, refused_parameters, Proof};
 use super::*;
@@ -802,12 +804,12 @@ impl<'a> Replay<'a> {
                     "{NOT_KEPT}. The events differ, and in which order the command drew its {taken} new IDs is not known"
                 )));
             }
-            // What such a version wrote into its header is not compared: later ones write more. The report says so.
-            steps.whole.insert(seq);
             steps.from_events.insert(seq, taken);
-        } else if !made.differs.is_empty() && (same || made.differs.iter().any(|name| name != "command")) {
+        }
+        if !made.differs.is_empty() && (same || made.differs.iter().any(|name| name != "command")) {
             return Err(header_differs(&made.differs));
-        } else if made.differs.is_empty() {
+        }
+        if made.differs.is_empty() {
             steps.whole.insert(seq);
         }
         let output = |o: &OutputDigest| {
