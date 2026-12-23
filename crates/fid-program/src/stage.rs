@@ -162,7 +162,7 @@ pub const CONDITIONAL: [&str; 22] = [
 /// Commands that work in the active stage, or only on what their arguments name: somebody has read the
 /// handler of each. A command in none of these lists is refused ([`is_known`]), so whoever wires one
 /// says first where it belongs.
-pub const ALLOWED: [&str; 176] = [
+pub const ALLOWED: [&str; 177] = [
     "accept.check_fixes@1",
     "accept.import_timing@1",
     "align.compare_alignments@1",
@@ -327,6 +327,7 @@ pub const ALLOWED: [&str; 176] = [
     "unc.bind_instrument_model@1",
     "unc.bind_model@1",
     "unc.declare_uncertainty@1",
+    "unc.derive_circle_model@1",
     "unc.list_contributor@1",
     "unc.propagate_lpu@1",
     "unc.propagate_mcm@1",

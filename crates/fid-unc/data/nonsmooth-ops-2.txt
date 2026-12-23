@@ -1,4 +1,4 @@
-# nonsmooth-ops@1 (UNC.PROP.SELECT): algorithms whose value has kinks, so that no straight line holds for them.
+# nonsmooth-ops@2 (UNC.PROP.SELECT): algorithms whose value has kinks, so that no straight line holds for them.
 # One pattern a line, for an algorithm ID without its version. A star stands for any characters.
 # Project-authored. A changed list is a new version of this file.
 

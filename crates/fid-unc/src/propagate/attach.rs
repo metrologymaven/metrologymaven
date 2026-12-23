@@ -5,9 +5,8 @@
 //! changed, the value, the model, its binding, another value or the kernel, another digest comes out and nothing is
 //! committed (`stale_statement`).
 //!
-//! **Who answers.** The statement that is stored names who attached it, so its digest is another one; the event has
-//! both. What an agent or a script attaches is a proposal, which a person takes over by attaching the same.
-//! Until then it does not push aside what a person attached or declared.
+//! **Who.** The statement that is stored names who attached it, so its digest is another one; the event has both. It
+//! counts the same whoever that is, and takes the place of the one before (D-072, D-118).
 //!
 //! **How long it holds.** A host gives it to its result while the result, and every other result whose value the
 //! model took, is stored as it was ([`Attached::of`]). A later binding changes nothing: the statement names its own.
@@ -17,9 +16,9 @@ use super::{bad, object, only, texts, InForceRow, PropagateCtx, PropagateError};
 use crate::model_store::command::branch_allowed;
 use crate::model_store::{AuthorKind, StoreError};
 use crate::results::MAX_ID_BYTES;
-use crate::uec::{is_open, token};
+use crate::uec::{token, InForce};
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
-use fid_kunc::{EvidenceClass, Mark, PrincipalKind, Provenance, UncertaintyStatement};
+use fid_kunc::{EvidenceClass, PrincipalKind, Provenance, UncertaintyStatement};
 use fid_registry::{fid_command, fid_commands, CommandDef, FidSchema};
 use fid_replay::ReplayOutcome;
 use fid_types::Digest;
@@ -241,8 +240,8 @@ impl Attached {
         self.unreadable.insert((result.to_owned(), measurement.to_owned()), why);
     }
 
-    /// The statement attached to `result` of `measurement`: the last one that a person answers for, else the last
-    /// proposal, or why it cannot be read. `is_stored` says whether a result of that measurement is
+    /// The statement attached to `result` of `measurement`: the last one, whoever attached it, or
+    /// why it cannot be read. `is_stored` says whether a result of that measurement is
     /// stored with this digest; if one of those that were used is not, the statement is of something else.
     pub fn of(
         &self,
@@ -256,8 +255,21 @@ impl Attached {
         }
         let holds =
             |e: &&CommitEvent| is_stored(result, &e.result_digest) && e.others.iter().all(|(id, d)| is_stored(id, d));
-        let all = || self.events.get(&key).into_iter().flatten().rev().filter(holds).map(|e| &e.statement);
-        Ok(all().find(|s| !is_open(s)).or_else(|| all().next()))
+        Ok(self.events.get(&key).into_iter().flatten().rev().find(holds).map(|e| &e.statement))
+    }
+
+    /// Every statement attached to `result` of `measurement` that holds, by the rule of [`Attached::of`], the oldest
+    /// first.
+    pub fn history(
+        &self,
+        result: &str,
+        measurement: &str,
+        is_stored: &dyn Fn(&str, &Digest) -> bool,
+    ) -> Vec<UncertaintyStatement> {
+        let key = (result.to_owned(), measurement.to_owned());
+        let holds =
+            |e: &&CommitEvent| is_stored(result, &e.result_digest) && e.others.iter().all(|(id, d)| is_stored(id, d));
+        self.events.get(&key).into_iter().flatten().filter(holds).map(|e| e.statement.clone()).collect()
     }
 
     /// The statement with this digest, also one that another one replaced.
@@ -300,16 +312,22 @@ pub struct CommitResult {
         description = "The statement that is attached now. Its digest is another one, because it names who attached it."
     )]
     pub attached: InForceRow,
-    #[fid(description = "True when no person attached it, so a person has to attach the same before a release.")]
-    pub proposal: bool,
-    #[fid(description = "Everything else that keeps a release from resting on this uncertainty.")]
+    #[fid(description = "Everything that keeps a release from resting on this uncertainty.")]
     pub held_back_by: Vec<String>,
     #[fid(
-        description = "False when another uncertainty goes before it: one that a person answers for before a proposal, and a declared one before that of a version that is not released."
+        description = "False when a declared uncertainty goes before it, because it was calculated by a version that is not released."
     )]
     pub in_force: bool,
     #[fid(description = "That other uncertainty.")]
     pub goes_before: Option<InForceRow>,
+    #[fid(
+        description = "The largest of all other uncertainties there were for this, with who stated it: earlier ones, and the one that the results file claims. The last one before is not always it."
+    )]
+    pub replaced: Option<InForceRow>,
+    #[fid(
+        description = "What to look at before relying on it, for example that it is much smaller than the one before."
+    )]
+    pub warnings: Vec<String>,
     #[fid(description = "SHA-256 of the statement that it replaces.", pattern = Digest::PATTERN)]
     pub supersedes: Option<String>,
 }
@@ -322,7 +340,8 @@ impl CommitResult {
             &[("notice", &self.notice), ("unit", &self.unit), ("supersedes", &self.supersedes)],
         );
         out.insert("attached".to_owned(), self.attached.to_value());
-        out.insert("proposal".to_owned(), CValue::Bool(self.proposal));
+        out.insert("warnings".to_owned(), texts(&self.warnings));
+        out.extend(self.replaced.as_ref().map(|r| ("replaced".to_owned(), r.to_value())));
         out.insert("held_back_by".to_owned(), texts(&self.held_back_by));
         out.insert("in_force".to_owned(), CValue::Bool(self.in_force));
         out.extend(self.goes_before.as_ref().map(|d| ("goes_before".to_owned(), d.to_value())));
@@ -339,10 +358,8 @@ fn event(
     author_kind: AuthorKind,
     branch: &str,
 ) -> Result<CommitEvent, PropagateError> {
-    // A proposal takes the place of nothing that a person answers for. What was not evaluated is no uncertainty.
-    let before = made.prepared.attached.as_ref();
-    let before =
-        before.filter(|s| s.class() != EvidenceClass::Uec0 && (author_kind == AuthorKind::Human || is_open(s)));
+    // What was not evaluated is no uncertainty.
+    let before = made.prepared.attached.as_ref().filter(|s| s.class() != EvidenceClass::Uec0);
     let before = before.map(UncertaintyStatement::digest);
     let inputs = &made.prepared.inputs;
     Ok(CommitEvent {
@@ -367,7 +384,7 @@ fn event(
     id = "unc.propagate_commit",
     major = 1,
     title = "Attach uncertainty",
-    description = "Attaches the statement that unc.propagate_auto or unc.compare_methods calculated to its result, so that explanations and decisions use it. Give the same result and seed and the digest of the statement: it is calculated again, and refused as stale_statement if anything has changed. What an agent or a script attaches is a proposal until a person attaches the same. An earlier statement is superseded, not removed.",
+    description = "Attaches the statement that unc.propagate_auto or unc.compare_methods calculated to its result, so that explanations and decisions use it. Give the same result and seed and the digest of the statement: it is calculated again, and refused as stale_statement if anything has changed. The statement names who attached it, and counts the same whoever that is. An earlier statement is superseded, not removed.",
     side_effect = W2,
     mcp_projection = Exposed,
     determinism = D2,
@@ -399,11 +416,10 @@ pub fn propagate_commit(ctx: &mut PropagateCtx<'_>, params: CommitParams) -> Res
         return Err(PropagateError::StaleStatement { now });
     }
     if let Some(attached) = &made.prepared.attached {
-        let taken_over = is_open(attached) && author_kind == AuthorKind::Human;
         // Only an evaluated one of this program can be the same.
         let same = attached.class() == EvidenceClass::Uec1
             && with(attached, made.statement.provenance().clone())?.digest() == now;
-        if same && !taken_over {
+        if same {
             return Err(PropagateError::AlreadyAttached);
         }
     }
@@ -413,14 +429,16 @@ pub fn propagate_commit(ctx: &mut PropagateCtx<'_>, params: CommitParams) -> Res
     CommitEvent::from_canonical_bytes(&bytes)?;
     ctx.go_on()?;
     ctx.journal.commit(&event).map_err(PropagateError::Journal)?;
-    let statement = &event.statement;
-    let open = is_open(statement);
-    let kept = made.prepared.attached.as_ref();
-    let kept = kept.filter(|s| open && s.class() != EvidenceClass::Uec0 && !s.is_claimed() && !is_open(s));
-    let declared = ctx.declarations.get(&event.characteristic).map(|d| &d.statement);
-    let marked = statement.marks().contains(&Mark::KernelUnreleased);
-    let declared = declared.filter(|d| (marked || open) && !is_open(d));
-    let before = kept.or(declared);
+    // The same rule as for every other reader, with the new statement in its place.
+    let mut facts = ctx.results.result(&params.result).map_err(PropagateError::Project)?;
+    facts.earlier.extend(facts.statement.replace(event.statement.clone()));
+    let in_force = ctx.declarations.in_force(&facts).map_err(|e| PropagateError::Inputs(e.into()))?;
+    let (now, before) = if in_force.statement == event.statement {
+        (in_force, None)
+    } else {
+        (InForce::attached(event.statement.clone(), &facts.earlier), Some(in_force.statement))
+    };
+    let statement = &now.statement;
     let attached = InForceRow::of(statement);
     Ok(CommitResult {
         result: event.result.clone(),
@@ -428,10 +446,11 @@ pub fn propagate_commit(ctx: &mut PropagateCtx<'_>, params: CommitParams) -> Res
         characteristic: event.characteristic.clone(),
         unit: statement.unit().map(str::to_owned),
         attached,
-        proposal: statement.provenance().proposal,
+        replaced: now.replaced.as_ref().map(InForceRow::of),
+        warnings: now.warnings(),
         held_back_by: made.held_back_by(),
         in_force: before.is_none(),
-        goes_before: before.map(InForceRow::of),
+        goes_before: before.as_ref().map(InForceRow::of),
         supersedes: statement.provenance().supersedes.map(|d| d.as_str().to_owned()),
     })
 }

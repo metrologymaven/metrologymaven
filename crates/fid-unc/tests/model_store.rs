@@ -996,6 +996,9 @@ fn conforms(schema: &CValue, v: &CValue, at: &str) -> Result<(), String> {
     for (k, kv) in s {
         let ok = match (k.as_str(), kv) {
             ("description" | "title" | "$schema" | "x-untrusted", _) => true,
+            // For the file policy of the bus, which looks at them before a handler runs.
+            ("path_like", CValue::Bool(true)) => matches!(v, CValue::Str(_)),
+            ("x-extensions", CValue::Arr(_)) => true,
             ("type", CValue::Str(t)) => matches!(
                 (t.as_str(), v),
                 ("object", CValue::Obj(_))

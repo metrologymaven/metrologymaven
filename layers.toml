@@ -144,6 +144,8 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 # Instrument uncertainty models (UNC.INST.SCHEMA): instrument-model/v1, import/show/bind commands
 # and the range check; needs fid-bus, fid-replay and fid-unc (engine), so engine.
 "fid-unc-inst" = "engine"
+# Uncertainty Models from fitted features (UNC.MODEL.CONTRIB.FEAT): needs fid-fit-cmd and fid-geo-cmd (engine).
+"fid-unc-fit" = "engine"
 # Decision rule commands (UNC.DEC.DEFAULT, UNC.DEC.BIND) over the kernel rules of fid-kdec; needs fid-unc (engine).
 "fid-dec" = "engine"
 "fid-surface" = "services"
