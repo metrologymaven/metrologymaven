@@ -6,11 +6,12 @@ use crate::inspection::align::{Behind, Poses};
 use crate::interop::bad;
 use fid_bus::error::BusError;
 use fid_bus::handler::{HandlerCtx, HandlerError, StateView};
-use fid_canon::CValue::{Arr, Obj, Str};
+use fid_canon::CValue::{self, Arr, Obj, Str};
 use fid_num::fmt::{format, FormatSpec, FormatterId, Precision, Unit};
 use fid_project::{Tree, Uuid};
-use fid_scan_cmd::{Element, POINT_RESULT};
+use fid_scan_cmd::{Element, Record, POINT_RESULT};
 use fid_scan_cmp::DeviationField;
+use fid_view::draw::Point;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What is known, and what it is.
@@ -176,72 +177,117 @@ fn alignment(id: &str, behind: Option<&Behind>, from: &[String], doubts: &[Strin
     said
 }
 
+/// Where an element was imported from.
+struct Import {
+    /// The name of the file, without its folder.
+    file: String,
+    /// The folder of the file, as the import names it.
+    folder: String,
+    /// The journal entry of the import.
+    entry: fid_canon::Digest,
+}
+
 /// The names of the elements of a project, as a report writes them.
 struct Names<'a> {
     tree: &'a Tree,
     elements: &'a BTreeMap<Uuid, Element>,
-    /// What stands behind the name of a scan or a model that another one has too.
-    behind: BTreeMap<Uuid, String>,
+    /// The names of the scans and models.
+    of_scans: BTreeMap<Uuid, String>,
 }
 
 impl<'a> Names<'a> {
-    /// `origin` gives the name of the file that an element was imported from, and when.
+    /// `time` gives the time of a journal entry.
     fn new(
         tree: &'a Tree,
         elements: &'a BTreeMap<Uuid, Element>,
-        origin: &dyn Fn(&Uuid) -> Option<(String, Option<String>)>,
+        view: &dyn StateView,
+        time: &dyn Fn(&fid_canon::Digest) -> Option<String>,
     ) -> Self {
-        let mut same: BTreeMap<String, Vec<Uuid>> = BTreeMap::new();
-        for (id, element) in elements {
-            if matches!(kind(element), Some((Why::Scan, _))) {
-                same.entry(name(tree, id, Some(element))).or_default().push(*id);
-            }
-        }
-        let mut behind = BTreeMap::new();
-        for ids in same.into_values().filter(|ids| ids.len() > 1) {
-            let from = |id: &Uuid| {
-                origin(id).map(|(file, at)| match at {
-                    Some(at) => format!("{file}, imported {}", super::about::time(&at)),
-                    None => file,
-                })
-            };
-            let from: Vec<Option<String>> = ids.iter().map(from).collect();
-            for (id, own) in ids.iter().zip(&from) {
-                // One file can have two parts of the same name.
-                let alone = own.is_some() && from.iter().filter(|other| *other == own).count() == 1;
-                let end = format!("ID ending {}", super::data::end_of(id, &ids));
-                let said = match own {
-                    Some(own) if alone => own.clone(),
-                    Some(own) => format!("{own}, {end}"),
-                    None => end,
-                };
-                behind.insert(*id, said);
-            }
-        }
-        Self { tree, elements, behind }
+        let (imports, renamed) = (imports(view), renamed(view));
+        let scans = elements.iter().filter(|(_, element)| matches!(kind(element), Some((Why::Scan, _))));
+        let all = scans.map(|(id, element)| {
+            let object = name(tree, id, Some(element));
+            // What a person called it, or its file. The name of an object in a file is often the same in every file.
+            let import = imports.get(id);
+            let first = import.filter(|_| !renamed.contains(id)).map_or(&object, |import| &import.file);
+            (*id, (first.clone(), object.clone(), import))
+        });
+        Self { tree, elements, of_scans: told_apart(all.collect(), time) }
     }
 
     fn of(&self, id: &Uuid) -> String {
-        let name = name(self.tree, id, self.elements.get(id));
-        match self.behind.get(id) {
-            Some(behind) => format!("{name} ({behind})"),
-            None => name,
-        }
+        let found = self.of_scans.get(id).cloned();
+        found.unwrap_or_else(|| name(self.tree, id, self.elements.get(id)))
     }
 }
 
-/// The file that each element was imported from, without its folder, and the journal entry of the import.
-fn files(view: &dyn StateView) -> BTreeMap<Uuid, (String, fid_canon::Digest)> {
+/// The names of `all`, each with the name of its object. Behind a name that several have stands the first of these
+/// that tells them apart: the object, the folder, the time of the import, the end of the ID.
+fn told_apart(
+    all: BTreeMap<Uuid, (String, String, Option<&Import>)>,
+    time: &dyn Fn(&fid_canon::Digest) -> Option<String>,
+) -> BTreeMap<Uuid, String> {
+    let mut same: BTreeMap<&str, Vec<Uuid>> = BTreeMap::new();
+    for (id, (first, ..)) in &all {
+        same.entry(first).or_default().push(*id);
+    }
+    let mut out = BTreeMap::new();
+    for (first, ids) in same {
+        if let [id] = ids.as_slice() {
+            out.insert(*id, first.to_owned());
+            continue;
+        }
+        let of = |id: &Uuid| all.get(id);
+        let object = |id: &Uuid| of(id).map(|(_, object, _)| object.clone()).filter(|object| object != first);
+        let import = |id: &Uuid| of(id).and_then(|(.., import)| *import);
+        let folder = |id: &Uuid| {
+            import(id)
+                .map(|i| if i.folder.is_empty() { "no folder".to_owned() } else { format!("folder {}", i.folder) })
+        };
+        let at = |id: &Uuid| time(&import(id)?.entry).map(|at| format!("imported {}", super::about::time(&at)));
+        let ways: [&dyn Fn(&Uuid) -> Option<String>; 3] = [&object, &folder, &at];
+        let told = ways.into_iter().find_map(|way| {
+            let told: Vec<String> = ids.iter().map(way).collect::<Option<_>>()?;
+            (told.iter().collect::<BTreeSet<_>>().len() == ids.len()).then_some(told)
+        });
+        let told = told.unwrap_or_else(|| {
+            let end = |id| format!("ID ending {}", super::data::end_of(id, &ids));
+            ids.iter().map(end).collect()
+        });
+        out.extend(ids.iter().zip(told).map(|(id, told)| (*id, format!("{first} ({told})"))));
+    }
+    out
+}
+
+/// What each element was imported from.
+fn imports(view: &dyn StateView) -> BTreeMap<Uuid, Import> {
     let mut found = BTreeMap::new();
     for (entry, event) in view.project_events() {
         let Obj(body) = event.body() else { continue };
         let Some(Obj(record)) = body.get("record") else { continue };
         let (Some(Str(source)), Some(Arr(made))) = (record.get("source"), record.get("entities")) else { continue };
-        let file = source.rsplit(['/', '\\', ':']).next().unwrap_or(source);
-        let ids = made.iter().filter_map(|id| if let Str(id) = id { Uuid::parse(id).ok() } else { None });
-        found.extend(ids.map(|id| (id, (file.to_owned(), *entry))));
+        let at = source.rfind(['/', '\\', ':']).map_or(0, |at| at + 1);
+        let (folder, file) = source.split_at(at);
+        for id in made {
+            let Str(id) = id else { continue };
+            if let Ok(id) = Uuid::parse(id) {
+                let folder = folder.trim_end_matches(['/', '\\', ':']).to_owned();
+                found.insert(id, Import { file: file.to_owned(), folder, entry: *entry });
+            }
+        }
     }
     found
+}
+
+/// The elements that somebody gave another name.
+fn renamed(view: &dyn StateView) -> BTreeSet<Uuid> {
+    let events = view.project_events().iter().filter(|(_, event)| event.type_id().as_str() == fid_project::RENAMED);
+    let id = |event: &fid_bus::handler::Event| {
+        let Obj(body) = event.body() else { return None };
+        let Some(Str(id)) = body.get("id") else { return None };
+        Uuid::parse(id).ok()
+    };
+    events.filter_map(|(_, event)| id(event)).collect()
 }
 
 /// The name that a person gave the element. What was calculated has none: then what it is, with the start of
@@ -294,31 +340,67 @@ fn kind_of_record(kind: &str) -> Option<(Why, &'static str)> {
         POINT_RESULT => (Why::ScanResult, "comparison point"),
         "edge_comparison" => (Why::ScanResult, "edge comparison"),
         "slice_fit" => (Why::ScanResult, "fit to a slice"),
-        "thickness_stats" => (Why::ScanDetail, "statistics of a wall thickness"),
+        // It compares the wall thickness with limits.
+        "thickness_stats" => (Why::ScanResult, "statistics of a wall thickness"),
         "extremes" => (Why::ScanDetail, "largest deviations"),
         "label" => (Why::ScanDetail, "label"),
         _ => (Why::ScanDetail, "scan result of a kind that this version does not know"),
     })
 }
 
+/// Whether a member at any depth says that something is not between its limits, for a record of any kind: `inside` is
+/// false, points are counted in `below` or `above`, or it is decided that it does not conform.
+fn outside(value: &CValue) -> bool {
+    match value {
+        Obj(members) => members.iter().any(|(key, value)| match (key.as_str(), value) {
+            ("inside", CValue::Bool(inside)) => !inside,
+            ("below" | "above", CValue::Num(points)) => *points > 0.,
+            ("decision" | "outcome", Str(decided)) => decided == "NONCONFORMS",
+            (_, value) => outside(value),
+        }),
+        Arr(all) => all.iter().any(outside),
+        _ => false,
+    }
+}
+
+/// What a record says of the limits that something in it is outside of.
+fn limits_broken(record: &Record) -> Result<Option<String>, BusError> {
+    if !outside(&record.value) {
+        return Ok(None);
+    }
+    let general = "outside its limits".to_owned();
+    // The first region is the whole wall, and each other one a part of it.
+    let (Some(Arr(limits)), Some(Arr(regions))) = (record.get("limits"), record.get("regions")) else {
+        return Ok(Some(general));
+    };
+    let ([CValue::Num(min), CValue::Num(max)], Some(Obj(whole))) = (limits.as_slice(), regions.first()) else {
+        return Ok(Some(general));
+    };
+    let mut said = vec![];
+    for (side, limit) in [("below", min), ("above", max)] {
+        if let Some(CValue::Num(points)) = whole.get(side).filter(|points| **points != CValue::Num(0.)) {
+            let are = if *points == 1. { "point is" } else { "points are" };
+            said.push(format!("{points} {are} {side} {}", length(*limit)?));
+        }
+    }
+    Ok(Some(if said.is_empty() { general } else { format!("outside its limits: {}", said.join(" and ")) }))
+}
+
 /// What the report leaves out of an element that no comparison used.
-fn unused(names: &Names<'_>, id: &Uuid, element: &Element) -> Option<LeftOut> {
-    let (why, what) = kind(element)?;
+fn unused(names: &Names<'_>, id: &Uuid, element: &Element) -> Result<Option<LeftOut>, BusError> {
+    let Some((why, what)) = kind(element) else { return Ok(None) };
     if why == Why::Scan {
-        return Some(LeftOut::new(why, names.of(id)));
+        return Ok(Some(LeftOut::new(why, names.of(id))));
     }
     let named = names.tree.element(id).map(|e| e.name().as_untrusted_str().trim()).filter(|name| !name.is_empty());
     let mut left = LeftOut::new(why, named.map_or_else(|| what.to_owned(), |name| format!("{what} {name}")));
     if let Element::Record(record) = element {
-        // A comparison point has limits of its own.
-        if record.get("inside") == Some(&fid_canon::CValue::Bool(false)) {
-            left.bad = Some("outside its limits".to_owned());
-        }
+        left.bad = limits_broken(record)?;
         if let Some(Str(characteristic)) = record.get("char") {
             left.name = format!("{what} {characteristic}");
         }
     }
-    Some(left)
+    Ok(Some(left))
 }
 
 /// The label of the removed stage in which the scan of the comparison `id` was measured, if it is in no other one.
@@ -350,6 +432,7 @@ fn facts(
     names: &Names<'_>,
     applied: &Applied,
     pictures: Option<&Pictures>,
+    places: Option<[Point; 2]>,
 ) -> Result<Facts, BusError> {
     let stats = field.stats().map_err(|_| bad("the deviations cannot be summed up"))?;
     let from = field.provenance();
@@ -363,7 +446,18 @@ fn facts(
     };
     let (smallest, largest) =
         (lettered("Smallest deviation", |p| &p.smallest), lettered("Largest deviation", |p| &p.largest));
-    let what = [
+    let place = |at: Point| {
+        let [x, y, z] = at.map(length);
+        Ok::<_, BusError>(format!("x {}, y {}, z {}", x?, y?, z?))
+    };
+    let values: Vec<f64> = field.valid_indexes().filter_map(|i| field.values().get(i).copied()).collect();
+    let rms = match values.len() {
+        0 => None,
+        n => Some(
+            (fid_num::red::sum_sq(&values).map_err(|_| bad("the deviations cannot be summed up"))? / n as f64).sqrt(),
+        ),
+    };
+    let mut what = vec![
         ("Scan", names.of(actual)),
         ("Reference", reference),
         ("Points compared", stats.valid.to_string()),
@@ -372,11 +466,18 @@ fn facts(
         (&smallest, millimetres(stats.min)?),
         (&largest, millimetres(stats.max)?),
         ("Mean deviation", millimetres(stats.mean)?),
+        ("RMS deviation", millimetres(rms)?),
         ("Uncertainty", "not evaluated".to_owned()),
         ("Alignment", alignment(&from.alignment_id, applied.behind.as_ref(), &made_from, &applied.doubts)),
         ("Method", from.algorithm_id.to_string()),
         ("Search distance", millimetres(Some(from.max_distance_m))?),
     ];
+    // In the coordinates of the reference, right below each of the two.
+    for (at, name) in places.into_iter().flatten().zip(["Largest deviation at", "Smallest deviation at"]) {
+        let after = if name.starts_with("Largest") { &largest } else { &smallest };
+        let row = what.iter().position(|(what, _)| *what == after.as_str()).map_or(what.len(), |row| row + 1);
+        what.insert(row, (name, place(at)?));
+    }
     let mut facts: Facts = what.into_iter().map(|(what, is)| (what.to_owned(), is)).collect();
     // A table that stands alone, as in a CSV file, says which pictures belong to it.
     let all = pictures.into_iter().flat_map(|pictures| &pictures.all);
@@ -420,12 +521,10 @@ pub(super) fn read(
         false => BTreeMap::new(),
     };
     let mut out = Comparisons::default();
-    let files = files(view);
-    let origin = |id: &Uuid| {
-        let (file, entry) = files.get(id)?;
-        Some((file.clone(), super::entry_time(host.store(), &fid_types::Digest::from_bytes(entry.0)).ok().flatten()))
+    let time = |entry: &fid_canon::Digest| {
+        super::entry_time(host.store(), &fid_types::Digest::from_bytes(entry.0)).ok().flatten()
     };
-    let names = Names::new(tree, elements, &origin);
+    let names = Names::new(tree, elements, view, &time);
     for (id, actual, field) in fields() {
         // Its values are not in the report either. The stage of a run is never removed while it runs.
         if let Some(stage) = removed(view, tree, id).filter(|_| only.is_none()) {
@@ -448,7 +547,13 @@ pub(super) fn read(
                 None
             }
         };
-        let mut said = facts(actual, field, &names, &applied, drawn.as_ref())?;
+        // A picture says the reason if they are not known.
+        let places = match crate::capture::report::places(*id, &state, poses, view, ctx) {
+            Ok(places) => places,
+            Err(Unpictured::Cancelled) => return Err(told(HandlerError::Cancelled)),
+            Err(Unpictured::Because(_)) => None,
+        };
+        let mut said = facts(actual, field, &names, &applied, drawn.as_ref(), places)?;
         if let Some(drawn) = drawn {
             out.pictures.insert(out.all.len(), Ok(drawn.all));
         }
@@ -480,7 +585,7 @@ pub(super) fn read(
             continue;
         }
         if !used.contains(id) {
-            not_shown.extend(unused(&names, id, element));
+            not_shown.extend(unused(&names, id, element)?);
         }
     }
     // Their IDs have no order that a person sees.
@@ -490,6 +595,7 @@ pub(super) fn read(
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -544,13 +650,87 @@ mod tests {
             (POINT_RESULT, true, "comparison point"),
             ("edge_comparison", true, "edge comparison"),
             ("slice_fit", true, "fit to a slice"),
-            ("thickness_stats", false, "statistics of a wall thickness"),
+            ("thickness_stats", true, "statistics of a wall thickness"),
             ("extremes", false, "largest deviations"),
             ("label", false, "label"),
             ("new", false, "scan result of a kind that this version does not know"),
         ] {
             assert_eq!(of(kind), Some((value, what)), "{kind}");
         }
+    }
+
+    /// Whatever member of a record says so, and however deep it is.
+    #[test]
+    fn limits_that_are_not_met_are_found_in_every_form() {
+        let of = |text: &str| outside(&fid_canon::parse(text.as_bytes()).unwrap());
+        for bad in [
+            r#"{"inside":false}"#,
+            r#"{"regions":[{"below":0,"above":0},{"below":0,"above":2}]}"#,
+            r#"{"regions":[{"below":1,"above":0}]}"#,
+            r#"{"decision":"NONCONFORMS"}"#,
+            r#"{"result":{"outcome":"NONCONFORMS"}}"#,
+        ] {
+            assert!(of(bad), "{bad}");
+        }
+        for good in [
+            r#"{"inside":true,"decision":"NOT_DECIDABLE"}"#,
+            r#"{"regions":[{"below":0,"above":0,"within":5}]}"#,
+            r#"{"side":"below","above":null}"#,
+        ] {
+            assert!(!of(good), "{good}");
+        }
+    }
+
+    /// Every command that writes a result and takes limits, and where the first page finds what is outside of them. A
+    /// new one has to be added here, and to the report.
+    #[test]
+    fn every_command_with_limits_is_known() {
+        const LIMITS: [&str; 14] = [
+            "min",
+            "max",
+            "lower",
+            "upper",
+            "lower_limit",
+            "upper_limit",
+            "lower_deviation",
+            "upper_deviation",
+            "limits",
+            "tolerance",
+            "tol",
+            "usl",
+            "lsl",
+            "zone",
+        ];
+        let defs = fid_registry_build::declarations(&fid_registry_build::SOURCES).unwrap();
+        let takes = |of: &CValue| {
+            let Obj(schema) = of else { return false };
+            let Some(Obj(of)) = schema.get("properties") else { return false };
+            of.keys().any(|key| LIMITS.contains(&key.as_str()))
+        };
+        let writer = |def: &CValue| {
+            let Obj(def) = def else { return None };
+            let writes = def.get("side_effect") == Some(&Str("W2".to_owned()));
+            let Some(Str(id)) = def.get("id").filter(|_| writes && def.get("params_schema").is_some_and(takes)) else {
+                return None;
+            };
+            Some(id.clone())
+        };
+        let found: BTreeSet<String> = defs.iter().filter_map(|decl| writer(&decl.0)).collect();
+        let known = [
+            // `limits_broken` above.
+            "compare.thickness_stats",
+            // `measured` and `data`: a value of its own in the table.
+            "construct.relate_elements",
+            // How closely a feature follows its model. No result is compared with it.
+            "geo.extract_nominal",
+            // The corners of a box, and what is selected.
+            "mesh.clip_box",
+            "mesh.select_curvature",
+            // What a balloon of a drawing asks for. Its value is a result of its own.
+            "report.add_balloon",
+            "report.add_char_balloon",
+        ];
+        assert_eq!(found, known.map(str::to_owned).into());
     }
 
     #[test]

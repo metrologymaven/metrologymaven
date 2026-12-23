@@ -161,6 +161,40 @@ fn extremes(field: &DeviationField) -> Option<[(usize, f64); 2]> {
     }))
 }
 
+fn placed_in(
+    id: Uuid,
+    snapshot: &Snapshot,
+    poses: &Poses,
+    state: &dyn StateView,
+    ctx: &HandlerCtx,
+) -> Result<placed::Placed, Unpictured> {
+    placed::of(id, snapshot, poses, state, ctx)?
+        .ok_or_else(|| because("the alignment that the scan was compared in is not in the project any more"))
+}
+
+/// Where the largest and the smallest deviation of the comparison `id` are, in metres, in the coordinates of the
+/// reference. `None` if none of its points was compared.
+pub(crate) fn places(
+    id: Uuid,
+    snapshot: &Snapshot,
+    poses: &Poses,
+    state: &dyn StateView,
+    ctx: &HandlerCtx,
+) -> Result<Option<[Point; 2]>, Unpictured> {
+    let Some(Element::Field { actual, field }) = snapshot.project.elements.get(&id) else { return Ok(None) };
+    let Some(both) = extremes(field) else { return Ok(None) };
+    if snapshot.project.elements.get(actual).map(Element::digest) != Some(field.provenance().actual_digest) {
+        return Err(because("the active stage has other points of this scan than those that were compared"));
+    }
+    let pose = Transform::Rigid(placed_in(id, snapshot, poses, state, ctx)?.pose);
+    let shape = super::shape::Shape::read(&snapshot.project, *actual, Ok)?;
+    let at = |(i, _): (usize, f64)| shape.points.get(i).and_then(|p| pose.apply_point(p).ok());
+    match both.map(at) {
+        [Some(high), Some(low)] => Ok(Some([high, low])),
+        _ => Err(because("a point of the scan is not in the project")),
+    }
+}
+
 /// A direction of view, the one that is up in it, and where the viewer stands.
 struct Side {
     dir: Point,
@@ -222,28 +256,17 @@ impl Drawer<'_> {
         state: &dyn StateView,
         ctx: &HandlerCtx,
     ) -> Result<Option<Pictures>, Unpictured> {
-        let Some(Element::Field { actual, field }) = snapshot.project.elements.get(&id) else { return Ok(None) };
+        let Some(Element::Field { field, .. }) = snapshot.project.elements.get(&id) else { return Ok(None) };
         let Some([high, low]) = extremes(field) else { return Ok(None) };
         allowed(&self.policy, MediaKind::Screenshot)
             .map_err(|_| because("the settings of this computer do not allow pictures"))?;
-        if snapshot.project.elements.get(actual).map(Element::digest) != Some(field.provenance().actual_digest) {
-            return Err(because("the active stage has other points of this scan than those that were compared"));
-        }
-        let placed = || {
-            placed::of(id, snapshot, self.poses, state, ctx)?
-                .ok_or_else(|| because("the alignment that the scan was compared in is not in the project any more"))
-        };
-        let pose = Transform::Rigid(placed()?.pose);
-        let shape = super::shape::Shape::read(&snapshot.project, *actual, Ok)?;
-        let mark = |letter: &str, (at, deviation): (usize, f64)| -> Result<Mark, Unpictured> {
-            let at = shape.points.get(at).and_then(|p| pose.apply_point(p).ok());
-            Ok(Mark { letter: letter.to_owned(), at: at.ok_or_else(|| because("InvalidGeometry"))?, deviation })
-        };
+        let placed = || placed_in(id, snapshot, self.poses, state, ctx);
+        let Some([at_high, at_low]) = places(id, snapshot, self.poses, state, ctx)? else { return Ok(None) };
+        let mark = |letter: &str, at, (_, deviation): (usize, f64)| Mark { letter: letter.to_owned(), at, deviation };
         let marks = match high.0 == low.0 {
-            true => vec![mark("A", high)?],
-            false => vec![mark("A", high)?, mark("B", low)?],
+            true => vec![mark("A", at_high, high)],
+            false => vec![mark("A", at_high, high), mark("B", at_low, low)],
         };
-        drop(shape);
         let own = match snapshot.color_maps.get(&id).filter(|map| map.input().mode == Mode::Stepped) {
             Some(_) => None,
             None => Some(own_map(&id, field).ok_or_else(|| because("no scale holds its deviations"))?),

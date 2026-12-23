@@ -2,6 +2,7 @@
 //! nothing of the recorded part.
 
 use super::bad;
+use super::data::was_outside;
 use super::scans::{length, Facts};
 use crate::run_stage::OwnRun;
 use fid_bus::error::BusError;
@@ -41,6 +42,9 @@ pub(super) struct RunPart {
     missing: Vec<String>,
     /// Whether the run was given values, such as coordinates, and not only elements that it names.
     given: bool,
+    /// The distances and angles of `features` that have a value and are not among the values of the report, since it is
+    /// not known that they were measured on this part. Each with a note if it is outside its limits, those first.
+    not_values: Vec<(String, Option<String>)>,
 }
 
 impl RunPart {
@@ -62,7 +66,16 @@ impl RunPart {
         }
         let missing = missing(tree, view, &run.stage)?;
         let (of_run, features) = shared_out(run.stage, features);
-        Ok(RunPart { run, features: listed(features), remarks, of_run, missing, given })
+        let features = listed(features);
+        let mut not_values = Vec::new();
+        for e in features.iter().filter(|e| e.kind.starts_with("relation.") && e.current && e.value.is_some()) {
+            let element = Uuid::parse(&e.element).ok().and_then(|id| tree.element(&id));
+            let slot = element.and_then(|element| element.slots().get(&run.stage));
+            let outside = was_outside(view, slot.and_then(|slot| slot.digest))?;
+            not_values.push((e.name.clone(), outside));
+        }
+        not_values.sort_by_key(|(_, outside)| outside.is_none());
+        Ok(RunPart { run, features, remarks, of_run, missing, given, not_values })
     }
 
     /// One feature in the words of [`HEADER`].
@@ -105,6 +118,21 @@ impl RunPart {
                 n => (format!("{n} characteristics"), "have"),
             };
             lines.push(format!("{n} {have} a value for another part in this project, but none in this run: {names}."));
+        }
+        if !self.not_values.is_empty() {
+            // Every one that is outside its limits is named.
+            let names = self.not_values.iter().map(|(name, outside)| (Some(name.as_str()), outside.clone()));
+            let outside = self.not_values.iter().filter(|(_, outside)| outside.is_some()).count();
+            let most = outside.max(super::about::MAX_NAMES);
+            let names = super::about::listed(names, self.not_values.len(), "of this name", most);
+            let (what, its) = match self.not_values.len() {
+                1 => ("1 distance or angle is".to_owned(), "it was"),
+                n => (format!("{n} distances or angles are"), "they were"),
+            };
+            lines.push(format!(
+                "{what} not among the values, because this report cannot say that {its} measured on this part: \
+                 {names}. See the remarks in \"Features, distances and angles\"."
+            ));
         }
         let missing = self.features.iter().filter(|e| !e.current).count();
         if missing > 0 {
@@ -423,6 +451,7 @@ mod tests {
             of_run: shared_out(Uuid::from_u128(1), vec![]).0,
             missing: vec![],
             given: false,
+            not_values: vec![],
         };
         let rows: Vec<_> = part.features.iter().map(|e| part.row(e).unwrap()).collect();
         let lost = "No valid value: a step failed, or something it depends on changed.";
