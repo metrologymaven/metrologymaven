@@ -83,6 +83,11 @@ fn a_score_that_nobody_can_check_says_so() {
     let said = |b: &[u8]| String::from_utf8_lossy(b).contains("must not be published");
     let json = run_cli(&["score", run.to_str().unwrap(), "--json"]);
     assert!(said(&json.stderr) && !said(&json.stdout));
+    let file = parse(&std::fs::read(run.join("artifacts/score.json")).unwrap()).unwrap();
+    assert_eq!(obj(&file)["recomputable"], CValue::Bool(false));
+    // Without a branch there is nothing that the product was asked.
+    let empty = score_run(&copy_run("no-branch", "checked"), &ScoreOptions::default()).unwrap().to_cvalue();
+    assert_eq!(obj(&empty)["recomputable"], CValue::Bool(true));
     let text = run_cli(&["score", run.to_str().unwrap()]);
     assert!(text.status.success() && said(&text.stdout), "{}", String::from_utf8_lossy(&text.stdout));
 }

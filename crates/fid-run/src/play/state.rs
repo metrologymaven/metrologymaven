@@ -10,9 +10,9 @@
 //! `interrupted`. If the project is open for reading here, nobody can tell from the journal; the run is
 //! `running`, with the reason `no_outcome_yet`.
 
-use crate::batch::{batch_with_runs, batches_at, resumable};
+use crate::batch::{batch_with_runs, batches_at, cannot_be_compared, resumable};
 use crate::bus::{invariant, schema, text, RunProject, NO_STEP};
-use crate::play::said::said;
+use crate::play::said::{said, Said};
 use crate::record::{run_branch, run_stage, Outcome, RunRecord};
 use fid_bus::error::{BusError, Detail, NotFoundReason};
 use fid_bus::handler::{Event, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams};
@@ -32,14 +32,14 @@ const RUN_ID: &str =
     r#""type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$""#;
 const RUN: &str = r#""advice":{"type":["string","null"],"description":"What a person can do now, if the run did not succeed."},
   "batch":{"type":["object","null"],"additionalProperties":false,"required":["batch_id","count","row"],"description":"The batch it belongs to, and its row in it, from 1.","properties":{"batch_id":{"type":"string"},"count":{"type":"integer","minimum":1},"row":{"type":"integer","minimum":1}}},
-  "can_resume":{"type":"boolean","description":"Whether program.resume_batch measures this part again. No run is continued where it ended: that is a new run, from the first step."},
+  "can_resume":{"type":"boolean","description":"Whether a person who resumes the batch gets this part measured again. No run is continued where it ended: that is a new run, from the first step."},
   "failed_step":{"type":["string","null"]},
   "program_digest":{"type":"string"},"program_id":{"type":"string"},"program_version":{"type":["integer","null"],"description":"Null for a draft."},
   "reason":{"type":["string","null"],"description":"The code of why. For a run without an outcome it is interrupted if its process ended before it, no_outcome_yet if another process may still be running it."},
   "run_id":{"type":"string"},"serial":{"type":["string","null"]},"stage":{"type":"string","description":"The stage that holds its results."},
-  "state":{"enum":["running","succeeded","failed","cancelled"]},"trial":{"type":"boolean"},"variant":{"x-untrusted":true},
+  "state":{"enum":["running","succeeded","failed","cancelled"]},"trial":{"type":"boolean"},"variant":{"x-untrusted":true},"warnings":{WARN},
   "why":{"type":["string","null"],"description":"Why the run did not succeed, in words. Null for one that did, and for a failed run of an older build, which did not note it."}"#;
-const RUN_KEYS: &str = r#""advice","batch","can_resume","failed_step","program_digest","program_id","program_version","reason","run_id","serial","stage","state","trial","variant","why""#;
+const RUN_KEYS: &str = r#""advice","batch","can_resume","failed_step","program_digest","program_id","program_version","reason","run_id","serial","stage","state","trial","variant","warnings","why""#;
 const REST: &str = r#""side_effect":"R0","mcp_projection":"exposed","determinism":"D0","idempotency":"natural","fs_effect":"none","undo":"not_undoable",
  "preconditions":[],"effects":[],"algorithms":[],"exposure":["cli","mcp","gui"],
  "lifecycle":{"state":"active","since":"2026-12-22"},"human_only":false,"network":"none","web":"available","cli_bare":false"#;
@@ -71,12 +71,15 @@ pub(crate) fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     );
     let batch = format!(
         r#"{{"id":"program.show_batch","major":1,"title":"Show program batch",
- "description":"Shows a batch with the state of every row and the table of its results, as program.run_batch does at its end.",
+ "description":"Shows a batch with the state of every row and the table of its results, as the batch gives them at its end.",
  "params_schema":{{"type":"object","additionalProperties":false,"properties":{{"batch":{{{RUN_ID},"description":"Default: the newest batch."}}}}}},
  "result_schema":{},{REST}}}"#,
         crate::batch::RESULT
     );
-    [state, list, batch].iter().map(|t| CommandDef::from_value(parse(t.as_bytes()).unwrap_or(CValue::Null))).collect()
+    [state, list, batch]
+        .iter()
+        .map(|t| CommandDef::from_value(parse(t.replace("{WARN}", WARNINGS).as_bytes()).unwrap_or(CValue::Null)))
+        .collect()
 }
 
 fn s(v: &str) -> CValue {
@@ -114,25 +117,58 @@ fn rows(project: &dyn RunProject, view: &dyn StateView) -> Result<Rows, BusError
     Ok(out)
 }
 
+/// How a run stands, and why if it did not succeed.
+pub(crate) struct Standing {
+    /// `running`, `succeeded`, `failed` or `cancelled`.
+    pub(crate) state: &'static str,
+    pub(crate) why: Option<Said>,
+}
+
+/// The one rule for a run wherever it is shown (module docs). `writable`: this process alone can have the
+/// project open for writing.
+pub(crate) fn standing(run: &RunRecord, writable: bool) -> Standing {
+    let say = |code: &str| Some(said(code, &CValue::Null));
+    let (state, why) = match run.outcome() {
+        Outcome::Succeeded => ("succeeded", None),
+        Outcome::Failed => ("failed", run.failure().map(crate::record::Failure::said)),
+        Outcome::Cancelled => ("cancelled", say("cancelled")),
+        Outcome::Pending if writable => ("failed", say(INTERRUPTED)),
+        Outcome::Pending => ("running", say(NO_OUTCOME_YET)),
+    };
+    Standing { state, why }
+}
+
+/// What a person has to know of a run that ended all the same: `(code, sentence)`.
+pub fn remarks(steps_missing: Option<&str>, unrecorded_files: usize) -> Vec<(&'static str, String)> {
+    let mut out: Vec<_> = steps_missing.map(|why| ("steps_missing", cannot_be_compared(why))).into_iter().collect();
+    if unrecorded_files > 0 {
+        out.push(("unrecorded_files", format!("the run read {unrecorded_files} files that the program does not name")));
+    }
+    out
+}
+
+/// [`remarks`] as the `warnings` of an answer.
+pub fn warnings(steps_missing: Option<&str>, unrecorded_files: usize) -> CValue {
+    CValue::Arr(warnings_of(remarks(steps_missing, unrecorded_files)))
+}
+
+pub(crate) fn warnings_of(remarks: Vec<(&'static str, String)>) -> Vec<CValue> {
+    let one = |(code, message): (&str, String)| {
+        CValue::Obj(BTreeMap::from([("code".to_owned(), s(code)), ("message".to_owned(), CValue::Str(message))]))
+    };
+    remarks.into_iter().map(one).collect()
+}
+
+/// The JSON Schema of [`warnings`].
+pub(crate) const WARNINGS: &str = r#"{"type":"array","description":"What a person has to know of a run that ended all the same: that it cannot be compared, or read files that the program does not name.","items":{"type":"object","additionalProperties":false,"required":["code","message"],"properties":{"code":{"enum":["steps_missing","unrecorded_files"]},"message":{"type":"string"}}}}"#;
+
 /// The members that both commands give of a run.
 fn describe(project: &dyn RunProject, rows: &Rows, run: &RunRecord) -> BTreeMap<String, CValue> {
     let id = run.run_id();
-    let (state, reason) = match run.outcome() {
-        Outcome::Succeeded => ("succeeded", None),
-        Outcome::Failed => ("failed", None),
-        Outcome::Cancelled => ("cancelled", None),
-        Outcome::Pending if project.is_writable() => ("failed", Some(INTERRUPTED)),
-        Outcome::Pending => ("running", Some(NO_OUTCOME_YET)),
-    };
+    let Standing { state, why } = standing(run, project.is_writable());
     let text = |t: Option<&str>| t.map_or(CValue::Null, s);
-    let again = rows.get(&id).is_some_and(|at| at.again) && reason != Some(NO_OUTCOME_YET);
+    let again = rows.get(&id).is_some_and(|at| at.again) && state != "running";
     let failure = run.failure();
-    let why = match (failure, reason) {
-        (Some(f), _) => Some(f.said()),
-        (None, Some(code)) => Some(said(code, &CValue::Null)),
-        (None, None) if state == "cancelled" => Some(said(state, &CValue::Null)),
-        (None, None) => None,
-    };
     let general = why.as_ref().and_then(|w| w.advice.as_deref());
     let advice =
         if again { Some("Resume the batch: it measures this part again, from the first step.") } else { general };
@@ -158,6 +194,7 @@ fn describe(project: &dyn RunProject, rows: &Rows, run: &RunRecord) -> BTreeMap<
         ("state", s(state)),
         ("trial", CValue::Bool(run.trial())),
         ("variant", text(run.variant())),
+        ("warnings", warnings(run.steps_missing(), run.unrecorded().len())),
         ("why", text(why.as_ref().map(|w| w.text.as_str()))),
     ];
     members.map(|(k, v)| (k.to_owned(), v)).into()
@@ -194,7 +231,7 @@ fn answer(project: &dyn RunProject, view: &dyn StateView, id: &str, params: &CVa
         let wanted = uuid("batch");
         let found = batch_with_runs(project, view, |b, _| wanted.is_none_or(|w| w == b.id))?;
         let (batch, runs) = found.ok_or_else(|| not_found("batch_not_found"))?;
-        return Ok(batch.to_value(&runs));
+        return Ok(batch.to_value(&runs, project.is_writable()));
     }
     let (runs, rows) = (project.runs()?, rows(project, view)?);
     if id == "program.get_run_state" {

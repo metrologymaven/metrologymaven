@@ -1,1 +1,1 @@
-{"fields":[],"format":"operator-v1","image":"root://shop/img/unload.png","prompt":"Remove the part.\nThen continue."}
+{"fields":[],"format":"operator-v1","image":"root://shop/img/unload.png","prompt":"Remove the part.\nThen continue.","warning":"The probe moves away first.\nStay outside the yellow line."}

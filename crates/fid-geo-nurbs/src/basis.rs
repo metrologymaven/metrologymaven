@@ -41,8 +41,17 @@ impl KnotVector {
         }
         let p = self.degree();
         let s = find_span(self.as_slice(), p, self.n_ctrl(), t).ok_or(EvalError::Inconsistent)?;
-        Ok((s - p, basis(self.as_slice(), p, s, t, order)?))
+        Ok((s - p, basis(self.as_slice(), p, s, t, order)?.table))
     }
+}
+
+/// The basis functions of one span with the size of what their first derivatives are made of.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Basis {
+    pub(crate) table: BasisTable,
+    /// `[j] = k * (a + b)` where the first derivative is `k * (a - b)`, `a, b >= 0`: a rounding
+    /// error in `a` or `b` is relative to this, not to the difference. Zero for `order == 0`.
+    pub(crate) size1: [f64; W],
 }
 
 /// Knot span `s` for parameter `t` in `[knots[p], knots[n]]`, `n` control points:
@@ -78,7 +87,7 @@ pub(crate) fn find_span(knots: &[f64], p: usize, n: usize, t: f64) -> Option<usi
 /// (`order <= MAX_ORDER`). `NonFinite` when the knot window `knots[s+p] - knots[s-p]` is not
 /// finite (every knot difference the recurrences use lies inside it, so none can overflow);
 /// `Inconsistent` only for input a validated curve or surface never gives.
-pub(crate) fn basis(knots: &[f64], p: usize, s: usize, t: f64, order: usize) -> Result<BasisTable, EvalError> {
+pub(crate) fn basis(knots: &[f64], p: usize, s: usize, t: f64, order: usize) -> Result<Basis, EvalError> {
     if p == 0 || p > MAX_DEGREE || order > MAX_ORDER {
         return Err(EvalError::Inconsistent);
     }
@@ -92,7 +101,7 @@ pub(crate) fn basis(knots: &[f64], p: usize, s: usize, t: f64, order: usize) -> 
     Ok(basis_window(window, p, t, order))
 }
 
-fn basis_window(u: &[f64], p: usize, t: f64, order: usize) -> BasisTable {
+fn basis_window(u: &[f64], p: usize, t: f64, order: usize) -> Basis {
     let s = p;
     // Cox-de Boor triangle: lv[k][j] = N_{s-k+j,k}(t), k = 0..=p, j = 0..=k.
     let mut lv = [[0.0_f64; W]; W];
@@ -108,31 +117,35 @@ fn basis_window(u: &[f64], p: usize, t: f64, order: usize) -> BasisTable {
         lv[k][k] = saved;
     }
     let mut out = [[0.0_f64; W]; MAX_ORDER + 1];
+    let mut size1 = [0.0_f64; W];
     out[0] = lv[p];
     if order >= 1 {
-        out[1] = lower_derivative(u, s, &lv[p - 1], p);
+        (out[1], size1) = lower_derivative(u, s, &lv[p - 1], p);
     }
     if order >= 2 {
         // Derivative of the degree p-1 functions (zero for degree 0), then once more.
-        let lower = if p >= 2 { lower_derivative(u, s, &lv[p - 2], p - 1) } else { [0.0_f64; W] };
-        out[2] = lower_derivative(u, s, &lower, p);
+        let lower = if p >= 2 { lower_derivative(u, s, &lv[p - 2], p - 1).0 } else { [0.0_f64; W] };
+        out[2] = lower_derivative(u, s, &lower, p).0;
     }
-    out
+    Basis { table: out, size1 }
 }
 
 /// One derivative step: given values `prev[m]` of the degree `k-1` functions `N_{s-k+1+m}`
 /// (`m < k`), returns for `j = 0..=k`
 /// `k * (prev[j-1] / (u[s+j] - u[s+j-k]) - prev[j] / (u[s+j+1] - u[s+j+1-k]))`,
-/// an absent term being the literal `0.0`. Denominators are positive on a non-empty span.
-fn lower_derivative(u: &[f64], s: usize, prev: &[f64; W], k: usize) -> [f64; W] {
+/// an absent term being the literal `0.0`, and the same with `+` in place of the middle `-`
+/// (the terms' size). Denominators are positive on a non-empty span.
+fn lower_derivative(u: &[f64], s: usize, prev: &[f64; W], k: usize) -> ([f64; W], [f64; W]) {
     let kf = k as f64;
     let mut out = [0.0_f64; W];
-    for (j, slot) in out.iter_mut().enumerate().take(k + 1) {
+    let mut size = [0.0_f64; W];
+    for (j, (slot, sum)) in out.iter_mut().zip(size.iter_mut()).enumerate().take(k + 1) {
         let a = if j >= 1 { prev[j - 1] / (u[s + j] - u[s + j - k]) } else { 0.0 };
         let b = if j < k { prev[j] / (u[s + j + 1] - u[s + j + 1 - k]) } else { 0.0 };
         *slot = kf * (a - b);
+        *sum = kf * (a + b);
     }
-    out
+    (out, size)
 }
 
 #[cfg(test)]
@@ -144,7 +157,7 @@ mod tests {
         let u = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
         let s = find_span(&u, 2, 3, 0.5).unwrap_or(99);
         assert_eq!(s, 2);
-        let b = basis(&u, 2, s, 0.5, 2).unwrap_or([[9.0; W]; 3]);
+        let b = basis(&u, 2, s, 0.5, 2).map_or([[9.0; W]; 3], |b| b.table);
         assert_eq!(&b[0][..3], &[0.25, 0.5, 0.25]);
         assert_eq!(&b[1][..3], &[-1.0, 0.0, 1.0]);
         assert_eq!(&b[2][..3], &[2.0, -4.0, 2.0]);

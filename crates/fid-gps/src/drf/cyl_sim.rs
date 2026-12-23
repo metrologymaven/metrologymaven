@@ -41,6 +41,8 @@
 //! held square to `z` only, by the held variant of the envelope that the chain names; the datum records that
 //! one's ID (`fit.cylinder.mi_held@1.0.0`, `fit.cylinder.mc_held@1.0.0`). **Its height above the plane is not held**: the features here come without a
 //! nominal location. `bore_sim::simulate_held` takes one.
+//! A free direction has to lie along the feature: more than [`MAX_AXIS_LEAN`] from the nominal axis is
+//! refused, `axis_across{label}`.
 //! The simulated axis is the fit's axis through the foot of the points' centroid, its direction
 //! signed by the nominal.
 //!
@@ -191,6 +193,29 @@ impl Simulators {
 pub const PROVEN_REL: f64 = 1e-4;
 /// The absolute limit, metres.
 pub const PROVEN_ABS: f64 = 1e-10;
+
+/// The largest angle between the axis of a free cylinder and its nominal axis, radians (10 degrees) \[unverified\].
+/// With few points another cylinder can lie across the feature and touch them all: of 6 000 random parts every wrong
+/// axis was more than 86 degrees off, and no other was off by more than its form explains.
+pub const MAX_AXIS_LEAN: f64 = 0.174_532_925_199_432_95;
+
+/// The angle between the lines along `d` and `nominal`, radians.
+pub(crate) fn lean_from(d: V3, nominal: V3) -> Option<f64> {
+    let along = d[0] * nominal[0] + d[1] * nominal[1] + d[2] * nominal[2];
+    fid_num::f::atan2(norm(cross(d, nominal))?, along.abs()).ok()
+}
+
+/// A cylinder that lies across the feature is never its datum.
+fn along_the_feature(label: &str, d: V3, nominal: V3) -> Result<(), SimError> {
+    match lean_from(d, nominal) {
+        Some(a) if a <= MAX_AXIS_LEAN => Ok(()),
+        // The angle is at most 90 degrees; one that cannot be calculated is refused as such.
+        a => Err(SimError::AxisAcross {
+            label: label.to_owned(),
+            degrees: a.map_or(90, |a| a.to_degrees().round() as u32),
+        }),
+    }
+}
 
 /// The orientation the predecessors impose on a datum.
 #[derive(Debug, Clone, Copy)]
@@ -480,7 +505,11 @@ pub fn build_measured_drf(
                 let alg = sim.as_ref().ok_or_else(none)?;
                 let named = |r: (V3, V3, DatumEvidence)| (r.0, r.1, r.2, alg.clone());
                 let (point, d, ev, alg) = match hold {
-                    Hold::Free => named(fit_cylinder(f.label, f.xyz, side, None)?),
+                    Hold::Free => {
+                        let made = fit_cylinder(f.label, f.xyz, side, None)?;
+                        along_the_feature(f.label, made.1, nominal)?;
+                        named(made)
+                    }
                     Hold::Fixed(axis) => named(fit_cylinder(f.label, f.xyz, side, Some(sign_toward(axis, nominal)))?),
                     // The held variant of the envelope that the chain names has an ID of its own.
                     Hold::AboutZ(z) => across_z(f.label, side, f.xyz, z, nominal)?,

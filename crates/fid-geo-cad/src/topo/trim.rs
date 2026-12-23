@@ -19,7 +19,7 @@
 //!   the spec's Design): the 17 parameters `t0 + ((t1 - t0) k) / 16` (`k = 16`: `t1`), then a
 //!   left-to-right stack; a chord `(L, R)` is accepted when the surface image of its uv midpoint
 //!   lies within `tol_m / 4` of the surface image of the pcurve at `(t_L + t_R) * 0.5`;
-//!   otherwise that parameter is inserted, at most `MAX_DEPTH` = 12 levels deep
+//!   otherwise that parameter is inserted, at most `FLATTEN_DEPTH` = 12 levels deep
 //!   ([`Undecidable::Flatten`] beyond). [`TrimIndex::build`] flattens at
 //!   [`DEFAULT_FLATTEN_TOL_M`]; [`classify_uv`] re-flattens a face that has NURBS pcurves when
 //!   `tol_m / 4` differs. A point classified Inside or Outside is farther than `tol_m` from the
@@ -27,7 +27,9 @@
 //!   test measures it), and cannot change side.
 //! - Polylines run in the coedge's direction. In a periodic direction every coedge after the
 //!   first of its loop gets `k = -floor((s - e) / P + 0.5)` (`s` its first vertex, `e` the
-//!   previous coedge's last vertex, both rounded), so a loop of imported pcurves that jumps a
+//!   previous coedge's last vertex, both rounded; after a pole or an apex, where the loop may go on
+//!   down the opposite side, a step within `2^-20 P` of `P / 2` goes to the side where the material
+//!   lies, not where rounding has it), so a loop of imported pcurves that jumps a
 //!   period stays continuous; then the loop's chart offset ([`FaceChart::loop_offsets`]),
 //!   `floor(offset / P + 0.5)` periods, is added.
 //! - **Sphere poles.** On a sphere a vertex with `|v - (+-pi/2)| <= 2^-40` gets `v = +-pi/2`
@@ -42,10 +44,21 @@
 //!   the second use is lifted one period to the side where the material lies: with material
 //!   on the left of the first use (on the right for a `Reversed` face), going `+v` puts it at
 //!   `-P` in `u`. A coincident use that does not move along the axis, or two uses that run the
-//!   same way, are [`Undecidable::SeamCoincident`]. The lift is carried
-//!   along the loop up to the next coedge that starts at a pole or an apex (`|S_p| <= 2^-40
+//!   same way, are [`Undecidable::SeamCoincident`]. Two uses that run opposite ways must be the same
+//!   curve, `k` periods apart from end to end: they are compared at the parameters of all their
+//!   vertices, each interpolated linearly between its own. Two derived uses may differ by 4 times
+//!   the curve tolerance in space (`|S_i| |d_i|`), a pair with an imported one by
+//!   [`SEAM_GAP_M`], and neither by more than a quarter period, except where that is within
+//!   the first bound (next to a pole). Any other pair is [`Undecidable::SeamCoincident`]: its
+//!   ends may agree although a part of it runs a period beside the other. A slit has the face on
+//!   both sides, so its two uses, one walked back on the other, cancel in every crossing count
+//!   and are left out of the counted cycle like a seam's (on a doubly periodic face every
+//!   coincident pair is a slit: two uses of a seam are kept a period apart by the loop that runs
+//!   between them): a ball whose seam is no meridian of its surface has nothing else on its loop
+//!   and is the whole sphere. The lift is carried along the loop up to the next coedge that starts at a pole or an apex (`|S_p| <= 2^-40
 //!   |S_n|`), where a jump of a whole period is one point of the surface, and the loop's
-//!   winding is corrected by it: a cone side `rim, seam up, seam down`, whose pcurves wind once
+//!   winding is corrected by it (with one periodic direction the winding is that of these shifts,
+//!   closing step included, not PCURVE's, whose half turns may go the other way): a cone side `rim, seam up, seam down`, whose pcurves wind once
 //!   ([`PcurveError::SeamWinding`]), becomes a closed rectangle. The lift only shapes
 //!   [`TrimIndex::segments`]; no crossing count depends on it.
 //! - **Connectors.** Each coedge's last vertex is joined to the next coedge's first vertex
@@ -55,11 +68,37 @@
 //!
 //! # Inside and outside
 //!
-//! - **No periodic direction (or two, e.g. a torus):** even-odd crossing number of the ray
-//!   `+u` from `q`, half-open rule (a segment counts when exactly one end has `v >= q.v` and
-//!   the crossing lies right of `q`); on a doubly periodic face over every chart copy, inside
-//!   if inside any. A doubly periodic face with a winding loop or a seam is
-//!   [`Undecidable::Winding`] / [`Undecidable::DoublyPeriodicSeam`].
+//! - **No periodic direction:** even-odd crossing number of the ray `+u` from `q`, half-open rule
+//!   (a segment counts when exactly one end has `v >= q.v` and the crossing lies right of `q`).
+//! - **Two periodic directions (e.g. a torus), no loop winds and no seam:** the crossings of the
+//!   same ray with the counted cycle (below) are counted over *all* chart copies together: their
+//!   parity is that of the number of times the loops go round `q` in any copy, so it does not
+//!   depend on which copy each loop was written in. `q` is inside when `far_end XOR (crossings
+//!   odd)`; here `far_end` says whether the material is what lies outside every loop. Loops that
+//!   enclose it (a patch, less its holes) have a positive signed area in total and loops that
+//!   only cut windows into the whole surface a negative one, by the argument below with both
+//!   directions capped at their periods.
+//! - **Two periodic directions, with a winding loop or a seam** (a tube between two circles, a
+//!   fillet that runs all round, a whole torus): no ray leaves such a surface, so `q` is compared
+//!   with a *reference* point `r` whose side is known: `q` is inside when `r` is, XOR the
+//!   number of crossings of the counted cycle with the path from `q` along `n` to the level of
+//!   `r` and then along `p` to `r` is odd. Each leg's crossings are those beyond its start less
+//!   those beyond its end, over the same chart copies, by the exact predicates of the column
+//!   rule. Two paths differ by closed curves on the surface, and the cycle bounds the material,
+//!   so it crosses every closed curve an even number of times: the choice of path does not matter.
+//!
+//!   *The reference* lies on the line `p = p_r` in the middle of the widest gap between the `p`
+//!   coordinates of all vertices of the cycle, so that every segment that crosses it does so
+//!   clearly. In cyclic order along `n` its crossings must enter and leave the material by
+//!   turns (material on the left of the curve, on the right for a `Reversed` face), each farther
+//!   from the next than 4 times what moving both by the curve tolerance `e` can do
+//!   (`e / |S_n| + |dn/dp| e / |S_p|` each), and the gap in `p` wider than 8 `e / |S_p|`;
+//!   otherwise the face is refused ([`Undecidable::FarEnd`]). `r` is the middle of the widest
+//!   gap between two crossings, inside when the first of them enters. If a path's corner falls
+//!   on the cycle, two other points of the same gap are tried. A loop that winds in `n` crosses
+//!   every line `p = const`, so when neither choice of `p` has a crossing nothing winds, and the
+//!   rule above applies. The windings of all loops must add up to zero
+//!   ([`Undecidable::Winding`]).
 //! - **One periodic direction `p` (cylinder, cone, sphere, NURBS periodic in one direction):**
 //!   the ray goes along the other direction `n` (`+v` for analytic surfaces). The crossings of
 //!   the *counted cycle* (all chart copies `k` in `p`) above `q` are counted with the half-open
@@ -103,14 +142,19 @@
 //!   edge: the largest of [`DEFAULT_TOL_M`] and the deviations PCURVE measured (its contract
 //!   checks every vertex and chord midpoint; rounding is some `10^7` times smaller). Moving a
 //!   segment by `e` moves it by at most `e / |S_p|` along `p` and `e / |S_n|` along `n`, so it
-//!   changes `A` by at most `|dn| e / |S_p| + |dp| e / |S_n|` to first order (`e / |S_p|` is
-//!   capped at `P`: two values of `p` are never farther apart modulo `P`, even at a pole). The far end is
-//!   decided only when `|A|` exceeds 4 times the sum of these over the cycle
-//!   (derivatives at the segment midpoints), so the sign of `A` is that of the exact boundary.
-//!   The factor covers the second-order terms and the change of `|S_p|` along a segment
-//!   [unverified as a proof near a pole, where `|S_p|` varies fast; tested there with injected
-//!   noise]. A face thinner than a few times `e` is refused ([`Undecidable::FarEnd`]).
-//! - A face whose loops hold nothing but seams is the whole closed surface.
+//!   changes `A` by at most the integral of `|dn| e / |S_p| + |dp| e / |S_n|` along it, to first
+//!   order (`e / |S_p|` is capped at `P`: two values of `p` are never farther apart modulo `P`,
+//!   even at a pole). `|S_p|` falls to nothing along an edge into a pole or an apex, so a segment
+//!   is halved, up to [`AREA_DEPTH`] times, until neither length changes by more than a factor of
+//!   two between the ends and the middle of a piece, and the smallest of the three stands for the
+//!   piece; on a cylinder, a cone and a sphere no point between has a smaller one. The far end is
+//!   decided only when `|A|` exceeds 4 times the sum over the cycle, so the sign of `A` is that of
+//!   the exact boundary; the factor is for the second-order terms and for tori and NURBS surfaces
+//!   [unverified as a proof]. A face thinner than a few times `e` is refused
+//!   ([`Undecidable::FarEnd`]).
+//! - A face whose loops hold nothing but seams and slits is the whole closed surface, and so is a
+//!   sphere face without loops. Nothing is counted then: the joints of a torus's two seams
+//!   are gaps of a few ulps, not curves.
 //!
 //! # The band (REQ-002)
 //!
@@ -151,7 +195,9 @@
 //!   (beyond: [`TrimError::OutsideDomain`]), so `D` stays below `2^-30 Lp P`.
 //!
 //! **Lipschitz bounds** `Lu >= |Su|`, `Lv >= |Sv|`: plane 1, 1; cylinder `r`, 1; cone
-//! `max |r0 + v tan a|` over the piece's end `v`, `hypot(1, tan a)`; sphere `r`, `r`; torus
+//! `max |r0 + v tan a|` over the piece's end `v`, `hypot(1, tan a)`; sphere
+//! `r (pi/2 - min |v| + 2^-50)` over the piece, at most `r` (`cos v <= pi/2 - |v|`; without it the
+//! search next to a pole would halve a line that is one point), and `r`; torus
 //! `R + r`, `r`; NURBS `2 p (w_max / w_min) diam / dmin` per direction (`p` the degree, `diam`
 //! the diagonal of the control points' bounding box, `dmin` the least positive
 //! `knot[i + p] - knot[i]`): `S_u = p sum_i N_{i,p-1} sum_j M_j (w_ij (P_ij - S) -
@@ -164,7 +210,7 @@
 //! coordinate inside the closed domain, a periodic one within `2^20` periods of the chart
 //! ([`TrimError::OutsideDomain`]); a face whose boundary is not known
 //! ([`TrimError::Undecidable`]: a failed pcurve, an incomplete loop, a flattening that does not
-//! converge, a doubly periodic winding or seam, more than two periods wide); a face with no
+//! converge, windings that do not add up, more than two periods wide); a face with no
 //! loops is Inside; then the exact pass, the band, the parity.
 //!
 //! # Determinism (D0, KNP-1)
@@ -186,7 +232,7 @@ use super::geom::{Curve2, SurfaceDef};
 use super::model::{Body, CoedgeIx, FaceIx, LoopIx, Sense};
 use super::pcurve::{
     dist3, floor, grid, hypot, larger, pcurve_point, FaceChart, FailReason, PcurveError, Pcurves, Surf, TrimCurve,
-    DEFAULT_TOL_M, MAX_DEPTH,
+    DEFAULT_TOL_M,
 };
 
 pub mod exact;
@@ -197,6 +243,13 @@ use exact::Shifted;
 pub const DEFAULT_FLATTEN_TOL_M: f64 = DEFAULT_TOL_M / 4.0;
 /// Initial chords of a flattened NURBS pcurve.
 pub const FLATTEN_INITIAL: usize = 16;
+/// Added to `pi/2 - |v|` as a bound of `cos v`: `2^-50`, for the rounding of `v` and of `pi/2`.
+const POLE_COS: f64 = 1.0 / 1_125_899_906_842_624.0;
+/// Bisection depth of an imported NURBS pcurve below its initial segments.
+const FLATTEN_DEPTH: u32 = 12;
+/// Largest distance in space between the two uses of a seam or slit when one of them is
+/// imported (metres) \[unverified as a survey of CAD writers\].
+pub const SEAM_GAP_M: f64 = 1e-5;
 /// Band resolution relative to `tol_m` (`2^-12`).
 pub const RESOLUTION_REL: f64 = 1.0 / 4096.0;
 /// Inflation of every Lipschitz bound (`1 + 2^-20`).
@@ -209,6 +262,8 @@ pub const MAX_BAND_PIECES: usize = 1 << 16;
 pub const MAX_EXTENT_PERIODS: f64 = 2.0;
 /// Largest chart copy index of a query.
 pub const MAX_COPY: i64 = 1 << 20;
+/// How near to half a period a step at a pole is a half turn, in periods.
+const HALF_BAND: f64 = 1.0 / 1_048_576.0;
 /// Distance from `+-pi/2` within which a sphere vertex is put on the pole (`2^-40`).
 pub const POLE_SNAP: f64 = 1.0 / 1_099_511_627_776.0;
 
@@ -225,6 +280,9 @@ const DRIFT_REL: f64 = 1.0 / 2_251_799_813_685_248.0;
 const WIND_SLACK: f64 = 1.0 / 1024.0;
 /// Factor on the first-order area error bound of the far-end decision.
 const AREA_SAFETY: f64 = 4.0;
+/// Halvings of a segment in the area error bound: beyond them a piece is `2^-40` of the segment
+/// and counts a whole period.
+const AREA_DEPTH: u32 = 40;
 
 const DIM: usize = 2;
 
@@ -270,8 +328,8 @@ pub enum Undecidable {
     Winding { r#loop: LoopIx, periods: [i64; 2] },
     /// A seam on a doubly periodic surface.
     DoublyPeriodicSeam { coedge: CoedgeIx },
-    /// The two uses of a seam coincide and the first does not move along the ray, or both run
-    /// the same way.
+    /// The two uses of a seam coincide and the first does not move along the ray, both run the
+    /// same way, or they do not run the same number of periods apart from end to end.
     SeamCoincident { coedge: CoedgeIx },
     /// The loops wind more than once in total, or enclose an area too small for the accuracy of
     /// their curves, so the far end cannot be decided.
@@ -397,16 +455,25 @@ pub struct TrimSeg {
 /// How inside and outside are decided.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Rule {
-    /// Even-odd with the ray `+u` (no or two periodic directions).
-    EvenOdd,
+    /// Even-odd with the ray `+u` (no or two periodic directions). `far_end`: what no loop
+    /// encloses is material (only on a doubly periodic face, whose loops are all windows).
+    EvenOdd { far_end: bool },
     /// The ray along `n`, periodic direction `p`, far end material or not.
     Column { p: usize, n: usize, far_end: bool },
+    /// The path along `n`, then along `p`, to one of the points `at`, which are all material or
+    /// all not (a doubly periodic face with a seam or a winding loop).
+    Reference { p: usize, n: usize, at: [[f64; DIM]; 3], inside: bool },
 }
 
 #[derive(Debug, Clone, PartialEq)]
 enum Src {
-    Poly(Vec<[f64; DIM]>),
-    Nurbs { curve: Curve2, range: [f64; 2], reversed: bool },
+    /// Vertices and their edge parameters.
+    Poly(Vec<[f64; DIM]>, Vec<f64>),
+    Nurbs {
+        curve: Curve2,
+        range: [f64; 2],
+        reversed: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -416,6 +483,7 @@ struct CoSrc {
     sense: Sense,
     /// Largest 3-D distance of the curve from its edge that PCURVE measured (0 when imported).
     dev: f64,
+    imported: bool,
     src: Src,
 }
 
@@ -433,12 +501,13 @@ type Piece = ([f64; 3], f64, f64);
 #[derive(Debug, Clone, PartialEq)]
 struct Asm {
     segments: Vec<TrimSeg>,
-    /// Column rule: the curves whose crossings are counted (module docs), else empty.
+    /// On a periodic face: the curves whose crossings are counted (module docs), else empty.
     cycle: Vec<TrimSeg>,
     /// Periods each loop of `segments` winds.
     winds: Vec<[i64; DIM]>,
-    /// Periods each coedge of `segments` was lifted, by loop and place in the loop.
-    lifts: Vec<Vec<i64>>,
+    /// Periods each coedge of `segments` was moved from its own pcurve, by loop and place in the
+    /// loop; without the loop's chart offset.
+    shifts: Vec<Vec<i64>>,
     roots: Vec<Option<Piece>>,
     lo: [f64; DIM],
     hi: [f64; DIM],
@@ -473,6 +542,8 @@ pub struct TrimIndex {
     cone: Option<(f64, f64)>,
     err: ErrModel,
     loops: Vec<LoopSrc>,
+    /// The loops of the face, as in `loops`.
+    loop_ids: Vec<LoopIx>,
     flat_tol: f64,
     asm: Result<Asm, Undecidable>,
 }
@@ -636,11 +707,11 @@ fn flatten(
     reversed: bool,
     coedge: CoedgeIx,
     flat: f64,
-) -> Result<Vec<[f64; DIM]>, Undecidable> {
+) -> Result<(Vec<[f64; DIM]>, Vec<f64>), Undecidable> {
     let at = |t: f64| pcurve_point(p, t).map_err(|_| Undecidable::ImportedEval { coedge });
     let fail = Undecidable::Flatten { coedge };
     let n = FLATTEN_INITIAL;
-    let mut stack: Vec<(f64, [f64; DIM], u32)> = Vec::with_capacity(n + 2 * MAX_DEPTH as usize + 1);
+    let mut stack: Vec<(f64, [f64; DIM], u32)> = Vec::with_capacity(n + 2 * FLATTEN_DEPTH as usize + 1);
     // Push right to left so the left-most chord is processed first.
     for k in 0..n {
         let j = if reversed { k } else { n - k };
@@ -650,7 +721,7 @@ fn flatten(
     let j0 = if reversed { n } else { 0 };
     let t0 = grid(range[0], range[1], j0, n);
     let mut left = (t0, at(t0)?);
-    let mut out = vec![left.1];
+    let (mut out, mut ts) = (vec![left.1], vec![left.0]);
     while let Some((tr, uvr, depth)) = stack.pop() {
         let tm = (left.0 + tr) * 0.5;
         let mid = [(left.1[0] + uvr[0]) * 0.5, (left.1[1] + uvr[1]) * 0.5];
@@ -659,16 +730,17 @@ fn flatten(
         let d = dist3(on, chord).ok_or(fail)?;
         if d <= flat {
             out.push(uvr);
+            ts.push(tr);
             left = (tr, uvr);
             continue;
         }
-        if depth >= MAX_DEPTH || tm == left.0 || tm == tr {
+        if depth >= FLATTEN_DEPTH || tm == left.0 || tm == tr {
             return Err(fail);
         }
         stack.push((tr, uvr, depth + 1));
         stack.push((tm, at(tm)?, depth + 1));
     }
-    Ok(out)
+    Ok((out, ts))
 }
 
 /// One coedge's trimming source.
@@ -679,16 +751,20 @@ fn coedge_source(body: &Body, pcurves: &Pcurves, cx: CoedgeIx) -> Result<CoSrc, 
     let reversed = ce.sense() == Sense::Reversed;
     let mut dev = 0.0;
     let src = match pcurves.curves.get(cx.index()).ok_or(missing)? {
-        Ok(TrimCurve::Derived { uv, max_dev_m, .. }) => {
+        Ok(TrimCurve::Derived { uv, t, max_dev_m }) => {
             dev = *max_dev_m;
-            Src::Poly(uv.clone())
+            Src::Poly(uv.clone(), t.clone())
         }
         Ok(TrimCurve::Imported(p)) => {
             let range = edge.param_range();
             if p.as_line().is_some() {
                 let at = |t: f64| pcurve_point(p, t).map_err(|_| Undecidable::ImportedEval { coedge: cx });
                 let (a, b) = (at(range[0])?, at(range[1])?);
-                Src::Poly(if reversed { vec![b, a] } else { vec![a, b] })
+                if reversed {
+                    Src::Poly(vec![b, a], vec![range[1], range[0]])
+                } else {
+                    Src::Poly(vec![a, b], range.to_vec())
+                }
             } else {
                 Src::Nurbs { curve: p.clone(), range, reversed }
             }
@@ -698,19 +774,42 @@ fn coedge_source(body: &Body, pcurves: &Pcurves, cx: CoedgeIx) -> Result<CoSrc, 
         }
         Err(_) => return Err(missing),
     };
-    Ok(CoSrc { cx, edge: ce.edge().index(), sense: ce.sense(), dev, src })
+    let imported = matches!(pcurves.curves.get(cx.index()), Some(Ok(TrimCurve::Imported(_))));
+    Ok(CoSrc { cx, edge: ce.edge().index(), sense: ce.sense(), dev, imported, src })
 }
 
 /// A coedge's chart vertices with its coedge, edge and seam flag.
 struct Part {
     pts: Vec<ChartPoint>,
+    /// Edge parameters of `pts`.
+    ts: Vec<f64>,
+    imported: bool,
     cx: CoedgeIx,
     edge: usize,
     sense: Sense,
     seam: bool,
-    /// Second use of a seam: the ends of the first use, walked back, for the counted cycle.
+    /// A use of a slit: boundary, but not counted.
+    slit: bool,
+    /// Second use of a seam or slit: the ends of the first use, walked back, for the counted cycle.
     from: Option<ChartPoint>,
     to: Option<ChartPoint>,
+}
+
+impl Part {
+    /// The chart point at edge parameter `t`, linear between the vertices.
+    fn at(&self, t: f64, per: &[Option<f64>; DIM]) -> Option<[f64; DIM]> {
+        let up = self.ts.first()? <= self.ts.last()?;
+        // The last segment that starts at or before `t` in the direction of travel.
+        let k = self.ts.partition_point(|&x| if up { x <= t } else { x >= t });
+        let j = k.clamp(1, self.ts.len().checked_sub(1)?.max(1));
+        let (a, b) = (self.pts.get(j - 1)?.approx(per), self.pts.get(j)?.approx(per));
+        let (ta, tb) = (*self.ts.get(j - 1)?, *self.ts.get(j)?);
+        if tb == ta {
+            return Some(b);
+        }
+        let w = (t - ta) / (tb - ta);
+        Some(core::array::from_fn(|i| a[i] + (b[i] - a[i]) * w))
+    }
 }
 
 /// Whether every vertex lies on a period line `lo + j P` (within `2^-40 P`) in each periodic
@@ -746,11 +845,11 @@ impl Emit {
         Emit { segs: Vec::new(), lo: [0.0; DIM], hi: [0.0; DIM], per }
     }
 
-    /// Lays loop `j`, its connectors included and its seam uses left out when `counted`.
+    /// Lays loop `j`, its connectors included and its seam and slit uses left out when `counted`.
     fn lay(&mut self, row: &[Part], j: usize, wind: [i64; DIM], counted: bool) {
         let n = row.len();
         for (k, part) in row.iter().enumerate() {
-            if !(counted && part.seam) {
+            if !(counted && (part.seam || part.slit)) {
                 for w in part.pts.windows(2) {
                     if let [a, b] = w {
                         self.push(*a, *b, j, part.cx, part.seam);
@@ -797,6 +896,28 @@ impl Emit {
     }
 }
 
+/// The way of a step by half a period.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Half {
+    Up,
+    Down,
+}
+
+/// Whole periods in a step `d` of the azimuth: the rest is the shorter way round. At a pole or an
+/// apex a step within [`HALF_BAND`] periods of half a period goes the way `half` says, not the way
+/// rounding has it.
+fn steps(d: f64, period: f64, half: Option<Half>) -> Option<i64> {
+    let x = d / period;
+    let below = floor(x);
+    match half {
+        Some(way) if abs((x - below) - 0.5) <= HALF_BAND => {
+            // Up leaves the rest at + 1/2, down at - 1/2.
+            round_k(if way == Half::Up { below } else { below + 1.0 })
+        }
+        _ => round_k(x),
+    }
+}
+
 /// `floor(x + 0.5)` as an integer, `None` when out of range.
 fn round_k(x: f64) -> Option<i64> {
     let k = floor(x + 0.5);
@@ -833,6 +954,7 @@ impl TrimIndex {
             cone: None,
             err: ErrModel::Nurbs { e: 0.0 },
             loops: Vec::new(),
+            loop_ids: f.loops().to_vec(),
             flat_tol: DEFAULT_FLATTEN_TOL_M,
             asm: Err(Undecidable::NoSurface),
         };
@@ -876,10 +998,6 @@ impl TrimIndex {
                     offset_k[i] = round_k(off[i] / p).ok_or(Undecidable::ChartExtent)?;
                 }
             }
-            let periodic = self.periods.iter().filter(|p| p.is_some()).count();
-            if periodic == 2 && wind != [0, 0] {
-                return Err(Undecidable::Winding { r#loop: lx, periods: wind });
-            }
             out.push(LoopSrc { offset_k, wind, coedges });
         }
         Ok(out)
@@ -887,17 +1005,19 @@ impl TrimIndex {
 
     /// Assembles the boundary of record with NURBS pcurves flattened at `flat` metres. `far` is
     /// the far end of the column rule when it is known already (it does not depend on `flat`).
-    fn assemble(&self, s: Surf<'_>, flat: f64, far: Option<bool>) -> Result<Asm, Undecidable> {
+    fn assemble(&self, s: Surf<'_>, flat: f64, known: Option<Rule>) -> Result<Asm, Undecidable> {
         let per = self.periods;
         let periodic: Vec<usize> = (0..DIM).filter(|&i| per[i].is_some()).collect();
         // 1. Chart vertices per coedge.
         let mut parts: Vec<Vec<Part>> = Vec::with_capacity(self.loops.len());
+        let mut winds: Vec<[i64; DIM]> = Vec::with_capacity(self.loops.len());
         for lp in &self.loops {
             let mut row: Vec<Part> = Vec::with_capacity(lp.coedges.len());
             let mut prev_end: Option<[f64; DIM]> = None;
+            let mut halves: Option<Half> = None;
             for c in &lp.coedges {
-                let mut base = match &c.src {
-                    Src::Poly(v) => v.clone(),
+                let (mut base, ts) = match &c.src {
+                    Src::Poly(v, t) => (v.clone(), t.clone()),
                     Src::Nurbs { curve, range, reversed } => {
                         flatten(s, &per, &self.domain, curve, *range, *reversed, c.cx, flat)?
                     }
@@ -915,7 +1035,7 @@ impl TrimIndex {
                 if let (Some(e), Some(st)) = (prev_end, base.first()) {
                     for &i in &periodic {
                         if let Some(p) = per[i] {
-                            kc[i] = 0 - round_k((st[i] - e[i]) / p).ok_or(Undecidable::ChartExtent)?;
+                            kc[i] = 0 - steps(st[i] - e[i], p, halves).ok_or(Undecidable::ChartExtent)?;
                         }
                     }
                 }
@@ -928,8 +1048,20 @@ impl TrimIndex {
                 }
                 // The continuity reference excludes the loop offset, like the shift itself.
                 prev_end = pts.last().map(|p| ChartPoint { x: p.x, k: kc }.approx(&per));
-                row.push(Part { pts, cx: c.cx, edge: c.edge, sense: c.sense, seam: false, from: None, to: None });
+                halves = self.half_turn(s, &base, &periodic);
+                let (seam, slit, from, to) = (false, false, None, None);
+                let imported = c.imported;
+                row.push(Part { pts, ts, imported, cx: c.cx, edge: c.edge, sense: c.sense, seam, slit, from, to });
             }
+            // With one period the winding is that of this very chain: PCURVE's own may have taken a
+            // half turn at a pole the other way.
+            let mut wind = lp.wind;
+            if let ([p], Some(e)) = (periodic.as_slice(), prev_end) {
+                if let (Some(per), Some(first)) = (per[*p], row.first().and_then(|a| a.pts.first())) {
+                    wind[*p] = 0 - steps(first.x[*p] - e[*p], per, halves).ok_or(Undecidable::ChartExtent)?;
+                }
+            }
+            winds.push(wind);
             parts.push(row);
         }
         // 2. Seams.
@@ -957,13 +1089,23 @@ impl TrimIndex {
                     }
                 }
                 let apart = away != [0, 0];
+                if pa.sense != pb.sense
+                    && !(self.beside(s, pa, pb, away) && self.beside(s, pb, pa, away.map(|k| 0 - k)))
+                {
+                    return Err(Undecidable::SeamCoincident { coedge: pb.cx });
+                }
                 // Coincident uses (k = 0) are a seam only when the edge lies on a period line
                 // (every vertex of the first use within 2^-40 P of the domain start plus whole
-                // periods): otherwise they are a slit, ordinary boundary on both uses.
-                if !apart && !on_period_line(&pa.pts, &per, &self.domain, &periodic) {
+                // periods) and the loop goes round a pole between them: otherwise they are a slit,
+                // ordinary boundary on both uses.
+                let slit = !apart
+                    && (periodic.len() == 2
+                        || !on_period_line(&pa.pts, &per, &self.domain, &periodic)
+                        || (ja == jb && self.between(s, parts.get(*ja), [*ka, *kb], winds.get(*ja))?));
+                if slit && pa.sense == pb.sense {
                     continue;
                 }
-                let lift = if apart {
+                let lift = if apart || slit {
                     0
                 } else {
                     let [pi] = periodic.as_slice() else {
@@ -983,9 +1125,6 @@ impl TrimIndex {
                         -1
                     }
                 };
-                if periodic.len() == 2 {
-                    return Err(Undecidable::DoublyPeriodicSeam { coedge: pb.cx });
-                }
                 if pa.sense == pb.sense {
                     return Err(Undecidable::SeamCoincident { coedge: pb.cx });
                 }
@@ -994,11 +1133,11 @@ impl TrimIndex {
                     |q: Option<&ChartPoint>| q.map(|q| ChartPoint { x: q.x, k: [q.k[0] + away[0], q.k[1] + away[1]] });
                 let ends = (back(pa.pts.last()), back(pa.pts.first()));
                 if let Some(part) = parts.get_mut(*jb).and_then(|r| r.get_mut(*kb)) {
-                    part.seam = true;
+                    (part.seam, part.slit) = (!slit, slit);
                     (part.from, part.to) = ends;
                 }
                 if let Some(part) = parts.get_mut(*ja).and_then(|r| r.get_mut(*ka)) {
-                    part.seam = true;
+                    (part.seam, part.slit) = (!slit, slit);
                 }
                 if let Some(l) = lifts.get_mut(*jb).and_then(|r| r.get_mut(*kb)) {
                     *l = lift;
@@ -1008,19 +1147,24 @@ impl TrimIndex {
         // 3. The counted cycle (before any lift), then the segments.
         let mut cycle: Vec<TrimSeg> = Vec::new();
         let mut span = None;
-        if let [_] = periodic.as_slice() {
+        // Of seams and slits alone nothing is counted, their joints included.
+        if !periodic.is_empty() && parts.iter().flatten().any(|part| !(part.seam || part.slit)) {
             let mut em = Emit::new(per);
             for (j, row) in parts.iter().enumerate() {
-                em.lay(row, j, self.wind(j), true);
+                em.lay(row, j, winds.get(j).copied().unwrap_or([0, 0]), true);
             }
             span = (!em.segs.is_empty()).then_some((em.lo, em.hi));
             cycle = em.segs;
         }
-        let mut winds: Vec<[i64; DIM]> = (0..parts.len()).map(|j| self.wind(j)).collect();
         if let [pi] = periodic.as_slice() {
             for ((row, lift), wind) in parts.iter_mut().zip(lifts.iter_mut()).zip(winds.iter_mut()) {
                 if row.iter().any(|part| part.seam) {
                     self.carry(s, row, lift, wind, *pi)?;
+                }
+            }
+            for ((row, lift), lp) in parts.iter().zip(lifts.iter_mut()).zip(&self.loops) {
+                for (part, l) in row.iter().zip(lift.iter_mut()) {
+                    *l = part.pts.first().map_or(0, |q| q.k[*pi] - lp.offset_k[*pi]);
                 }
             }
         }
@@ -1045,19 +1189,79 @@ impl TrimIndex {
             }
         }
         // 4. The rule.
-        let rule = match periodic.as_slice() {
-            [p] => {
+        let rule = match (known, periodic.as_slice()) {
+            (Some(rule), _) => rule,
+            (None, [p]) => {
                 let (p, n) = (*p, 1 - *p);
-                let far_end = match far {
-                    Some(f) => f,
-                    None => far_end(&cycle, s, self, p, n)?,
-                };
-                Rule::Column { p, n, far_end }
+                Rule::Column { p, n, far_end: far_end(&cycle, s, self, p, n)? }
             }
-            _ => Rule::EvenOdd,
+            // Seams and slits only: the whole closed surface.
+            (None, [_, _]) if cycle.is_empty() => Rule::EvenOdd { far_end: self.has_loops },
+            (None, [_, _]) => {
+                let winds = |i: usize| self.loops.iter().map(|l| l.wind[i]).sum::<i64>() != 0;
+                if winds(0) || winds(1) {
+                    return Err(self.winding());
+                }
+                let seam = parts.iter().flatten().any(|part| part.seam || part.slit);
+                let plain = !seam && self.loops.iter().all(|l| l.wind == [0, 0]);
+                let found = if plain { None } else { reference(&cycle, s, self)? };
+                match found {
+                    Some(rule) => rule,
+                    None => Rule::EvenOdd { far_end: !encloses(&cycle, s, self, 0, 1)? },
+                }
+            }
+            _ => Rule::EvenOdd { far_end: false },
         };
         let roots = segs.iter().map(|g| piece(self, s, g, 0.0, 1.0).ok()).collect();
-        Ok(Asm { segments: segs, cycle, winds, lifts, roots, lo, hi, rule })
+        Ok(Asm { segments: segs, cycle, winds, shifts: lifts, roots, lo, hi, rule })
+    }
+
+    /// Whether `b` runs `away` periods beside `a` at every vertex of `a` (module docs, seams).
+    fn beside(&self, s: Surf<'_>, a: &Part, b: &Part, away: [i64; DIM]) -> bool {
+        let near = 4.0 * self.curve_tol();
+        let gap = if a.imported || b.imported { larger(near, SEAM_GAP_M) } else { near };
+        if a.pts.len() != a.ts.len() || b.pts.len() != b.ts.len() {
+            return false;
+        }
+        a.pts.iter().zip(&a.ts).all(|(p, &t)| {
+            let x = p.approx(&self.periods);
+            let Some(y) = b.at(t, &self.periods) else { return false };
+            let Some(speed) = s.speeds(clamped(&self.periods, &self.domain, x)) else { return false };
+            (0..DIM).all(|i| {
+                let period = self.periods[i];
+                let d = abs((y[i] - x[i]) - period.map_or(0.0, |p| away[i] as f64 * p));
+                let far = speed[i] * d;
+                far <= near || (far <= gap && period.is_none_or(|p| d <= 0.25 * p))
+            })
+        })
+    }
+
+    /// Whether the loop comes back from the first of two coincident uses to the second, or on from
+    /// there to the first, without passing a pole and without winding: the edge is a slit.
+    fn between(
+        &self,
+        s: Surf<'_>,
+        row: Option<&Vec<Part>>,
+        [a, b]: [usize; 2],
+        wind: Option<&[i64; DIM]>,
+    ) -> Result<bool, Undecidable> {
+        let Some(row) = row else { return Ok(false) };
+        let poles = self.poles(s, row)?;
+        let free = |i: usize| poles.get(i) == Some(&false);
+        Ok((a..b).all(free) || (wind == Some(&[0, 0]) && (b..row.len()).chain(0..a).all(free)))
+    }
+
+    /// Whether each coedge of a loop ends where all of a parameter line is one point (a pole or an
+    /// apex), on a face with one periodic direction.
+    fn poles(&self, s: Surf<'_>, row: &[Part]) -> Result<Vec<bool>, Undecidable> {
+        let Some(p) = (0..DIM).find(|&i| self.periods[i].is_some()) else { return Ok(vec![false; row.len()]) };
+        row.iter()
+            .map(|part| {
+                let end = part.pts.last().ok_or(Undecidable::NoPcurve { coedge: part.cx })?.approx(&self.periods);
+                let speed = s.speeds(clamped(&self.periods, &self.domain, end)).ok_or(Undecidable::NoSurface)?;
+                Ok(speed[p] <= POLE_SNAP * speed[1 - p])
+            })
+            .collect()
     }
 
     /// Carries the seam lifts of one loop along it, so that the loop only jumps a period where
@@ -1070,12 +1274,7 @@ impl TrimIndex {
         wind: &mut [i64; DIM],
         p: usize,
     ) -> Result<(), Undecidable> {
-        let mut poles = Vec::with_capacity(row.len());
-        for part in row.iter() {
-            let end = part.pts.last().ok_or(Undecidable::NoPcurve { coedge: part.cx })?.approx(&self.periods);
-            let speed = s.speeds(clamped(&self.periods, &self.domain, end)).ok_or(Undecidable::NoSurface)?;
-            poles.push(speed[p] <= POLE_SNAP * speed[1 - p]);
-        }
+        let poles = self.poles(s, row)?;
         let mut carried = 0;
         let mut before: Option<(i64, bool)> = None;
         for ((part, l), &pole) in row.iter_mut().zip(lift.iter_mut()).zip(&poles) {
@@ -1099,8 +1298,58 @@ impl TrimIndex {
         Ok(())
     }
 
-    fn wind(&self, j: usize) -> [i64; DIM] {
-        self.loops.get(j).map_or([0, 0], |l| l.wind)
+    /// The first loop that winds, as the reason for a refusal.
+    fn winding(&self) -> Undecidable {
+        for (l, w) in self.loop_ids.iter().zip(&self.loops) {
+            if w.wind != [0, 0] {
+                return Undecidable::Winding { r#loop: *l, periods: w.wind };
+            }
+        }
+        Undecidable::FarEnd
+    }
+
+    /// The way a half turn goes after a coedge with the vertices `pts` that ends at a pole or an
+    /// apex: to the side where the material lies. `None` elsewhere.
+    fn half_turn(&self, s: Surf<'_>, pts: &[[f64; DIM]], periodic: &[usize]) -> Option<Half> {
+        let &[p] = periodic else { return None };
+        let n = 1 - p;
+        let (end, before) = (pts.last()?, pts.iter().rev().nth(1)?);
+        let speed = s.speeds(clamped(&self.periods, &self.domain, *end))?;
+        if speed[p] > POLE_SNAP * speed[n] || before[n] == end[n] {
+            return None;
+        }
+        // Material on the left: towards -u after a way up (p = u), towards +v after +u (p = v).
+        let up = before[n] < end[n];
+        Some(if (up == (p == 0)) != self.reversed { Half::Down } else { Half::Up })
+    }
+
+    /// How far a 3-D shift of `tol` moves the points of `g` in each parameter, averaged along `g`:
+    /// `tol / |S_i|`, at most a period (module docs).
+    fn reach(&self, s: Surf<'_>, g: &TrimSeg, tol: f64) -> Option<[f64; DIM]> {
+        let speeds = |t: f64| {
+            let uv = [g.a[0] + (g.b[0] - g.a[0]) * t, g.a[1] + (g.b[1] - g.a[1]) * t];
+            s.speeds(clamped(&self.periods, &self.domain, uv))
+        };
+        let mut out = [0.0; DIM];
+        let mut stack = vec![(0.0, 1.0, speeds(0.0)?, speeds(1.0)?, 0)];
+        while let Some((t0, t1, v0, v1, depth)) = stack.pop() {
+            let mid = (t0 + t1) * 0.5;
+            let vm = speeds(mid)?;
+            let range = |i: usize| {
+                let least = |a: f64, b: f64| if b < a { b } else { a };
+                (least(least(v0[i], v1[i]), vm[i]), larger(larger(v0[i], v1[i]), vm[i]))
+            };
+            if depth < AREA_DEPTH && (0..DIM).any(|i| range(i).1 > 2.0 * range(i).0) {
+                stack.push((mid, t1, vm, v1, depth + 1));
+                stack.push((t0, mid, v0, vm, depth + 1));
+                continue;
+            }
+            for (i, o) in out.iter_mut().enumerate() {
+                let by = tol / range(i).0;
+                *o += (t1 - t0) * self.periods[i].filter(|&p| by.is_nan() || by > p).unwrap_or(by);
+            }
+        }
+        Some(out)
     }
 
     /// Bound on how far the trimming curves lie from their edges in 3-D, metres.
@@ -1122,15 +1371,15 @@ impl TrimIndex {
         }
     }
 
-    /// Whether loop `j` of [`TrimIndex::segments`] closes without winding a period.
-    pub(crate) fn closes(&self, j: usize) -> bool {
-        self.asm.as_ref().is_ok_and(|a| a.winds.get(j) == Some(&[0, 0]))
+    /// Periods that loop `j` of [`TrimIndex::segments`] winds.
+    pub(crate) fn turns(&self, j: usize) -> [i64; DIM] {
+        self.asm.as_ref().ok().and_then(|a| a.winds.get(j)).copied().unwrap_or([0, 0])
     }
 
-    /// Whole periods that coedge `k` of loop `j` lies away from where the loop's pcurves,
-    /// joined end to end, would put it.
-    pub(crate) fn lift(&self, j: usize, k: usize) -> i64 {
-        self.asm.as_ref().ok().and_then(|a| a.lifts.get(j)?.get(k)).copied().unwrap_or(0)
+    /// Whole periods that coedge `k` of loop `j` lies away from its own pcurve, on a face with one
+    /// periodic direction.
+    pub(crate) fn shift(&self, j: usize, k: usize) -> i64 {
+        self.asm.as_ref().ok().and_then(|a| a.shifts.get(j)?.get(k)).copied().unwrap_or(0)
     }
 
     /// The inside/outside rule of the face, when it is decidable.
@@ -1151,10 +1400,10 @@ impl TrimIndex {
 
 /// Whether the far end of the ray (greatest `n`) is material (see the module docs).
 fn far_end(cycle: &[TrimSeg], s: Surf<'_>, index: &TrimIndex, p: usize, n: usize) -> Result<bool, Undecidable> {
-    let Some(first) = cycle.first() else {
-        // Seams only: the face is the whole closed surface.
-        return if index.has_loops { Ok(true) } else { Err(Undecidable::FarEnd) };
-    };
+    if cycle.is_empty() {
+        // Seams and slits only, or a sphere without loops: the face is the whole closed surface.
+        return if index.has_loops || index.sphere { Ok(true) } else { Err(Undecidable::FarEnd) };
+    }
     let period = index.periods[p].ok_or(Undecidable::FarEnd)?;
     // The net winding along `p`.
     let (mut turns, mut rest) = (0i64, 0.0);
@@ -1176,6 +1425,152 @@ fn far_end(cycle: &[TrimSeg], s: Surf<'_>, index: &TrimIndex, p: usize, n: usize
         _ => return Err(Undecidable::FarEnd),
     }
     // No net winding: both ends of the ray are alike, and the signed area tells which.
+    encloses(cycle, s, index, p, n).map(|patch| !patch)
+}
+
+/// The reference rule of a doubly periodic face (module docs); `None` when no segment of the
+/// cycle crosses the line tried in either direction, so that no loop winds.
+fn reference(cycle: &[TrimSeg], s: Surf<'_>, index: &TrimIndex) -> Result<Option<Rule>, Undecidable> {
+    let tol = index.curve_tol();
+    for p in 0..DIM {
+        let n = 1 - p;
+        let (Some(pp), Some(pn)) = (index.periods[p], index.periods[n]) else { return Err(Undecidable::FarEnd) };
+        let within = |x: f64, period: f64| x - floor(x / period) * period;
+        let Some((pr, width)) = widest(cycle.iter().map(|g| within(g.a[p], pp)).collect(), pp) else { continue };
+        // The crossings: place along `n`, whether it enters the material, how far it can move.
+        let mut hits: Vec<(f64, bool, f64)> = Vec::new();
+        let mut narrow = false;
+        for g in cycle {
+            let dp = g.b[p] - g.a[p];
+            let (lo, hi) = if dp < 0.0 { (g.b[p], g.a[p]) } else { (g.a[p], g.b[p]) };
+            let first = floor((lo - pr) / pp) as i64;
+            for k in first..=first + (MAX_EXTENT_PERIODS as i64 + 1) {
+                let line = pr + k as f64 * pp;
+                if !(lo < line && line < hi) {
+                    continue;
+                }
+                let slope = (g.b[n] - g.a[n]) / dp;
+                let place = g.a[n] + (line - g.a[p]) * slope;
+                let mut uv = [line; DIM];
+                uv[n] = place;
+                let speed = s.speeds(clamped(&index.periods, &index.domain, uv)).ok_or(Undecidable::FarEnd)?;
+                let wide = width > (8.0 * tol) / speed[p];
+                narrow |= !wide;
+                hits.push((
+                    within(place, pn),
+                    ((dp > 0.0) == (p == 0)) != index.reversed,
+                    tol / speed[n] + abs(slope) * (tol / speed[p]),
+                ));
+            }
+        }
+        if hits.is_empty() {
+            continue;
+        }
+        if narrow {
+            return Err(Undecidable::FarEnd);
+        }
+        hits.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut best: Option<(f64, f64, bool)> = None;
+        for (i, a) in hits.iter().enumerate() {
+            let (b, turn) = match hits.get(i + 1) {
+                Some(b) => (b, 0.0),
+                None => (hits.first().ok_or(Undecidable::FarEnd)?, pn),
+            };
+            let gap = (b.0 + turn) - a.0;
+            let clear = gap > AREA_SAFETY * (a.2 + b.2);
+            if a.1 == b.1 || !clear {
+                return Err(Undecidable::FarEnd);
+            }
+            if best.map_or(true, |w| gap > w.1) {
+                best = Some((a.0, gap, a.1));
+            }
+        }
+        let (from, gap, inside) = best.ok_or(Undecidable::FarEnd)?;
+        let at = [0.5, 0.375, 0.625].map(|t| {
+            let mut r = [pr; DIM];
+            r[n] = from + gap * t;
+            r
+        });
+        return Ok(Some(Rule::Reference { p, n, at, inside }));
+    }
+    Ok(None)
+}
+
+/// The middle and the width of the widest gap between `xs` on a circle of length `period`.
+fn widest(mut xs: Vec<f64>, period: f64) -> Option<(f64, f64)> {
+    xs.sort_by(f64::total_cmp);
+    let first = *xs.first()?;
+    let mut best: Option<(f64, f64)> = None;
+    for (i, a) in xs.iter().enumerate() {
+        let gap = xs.get(i + 1).copied().unwrap_or(first + period) - a;
+        if best.map_or(true, |w| gap > w.1) {
+            best = Some((a + gap * 0.5, gap));
+        }
+    }
+    best
+}
+
+/// Whether the path from `q` to the reference crosses the cycle an odd number of times; `None`
+/// when a corner of it lies on the cycle.
+fn crosses_odd(
+    index: &TrimIndex,
+    asm: &Asm,
+    q: [f64; DIM],
+    r: [f64; DIM],
+    p: usize,
+    n: usize,
+) -> Result<Option<bool>, TrimError> {
+    // The copy of `r` nearest to `q`: `r + kr P`.
+    let mut kr = [0i64; DIM];
+    let mut near = r;
+    for i in 0..DIM {
+        if let Some(per) = index.periods[i] {
+            kr[i] = round_k((q[i] - r[i]) / per).ok_or(TrimError::SurfaceEval)?;
+            near[i] = r[i] + kr[i] as f64 * per;
+        }
+    }
+    // Ends of the legs, with the periods added to each coordinate.
+    let corner = |to: usize, i: usize| if i == to { (r[i], kr[i]) } else { (q[i], 0) };
+    let legs = [
+        ([(q[0], 0), (q[1], 0)], n),
+        ([corner(n, 0), corner(n, 1)], n),
+        ([corner(n, 0), corner(n, 1)], p),
+        ([(r[0], kr[0]), (r[1], kr[1])], p),
+    ];
+    // The copies that can lie between the ends of a leg, the same for both ends.
+    let mut ranges = [(0i64, 0i64); DIM];
+    for i in 0..DIM {
+        if let Some(per) = index.periods[i] {
+            let (lo, hi) = if near[i] < q[i] { (near[i], q[i]) } else { (q[i], near[i]) };
+            ranges[i] = (floor((lo - asm.hi[i]) / per) as i64 - 1, floor((hi - asm.lo[i]) / per) as i64 + 1);
+        }
+    }
+    let mut odd = false;
+    for ku in ranges[0].0..=ranges[0].1 {
+        for kv in ranges[1].0..=ranges[1].1 {
+            let k = [ku, kv];
+            for (x, along) in legs {
+                let copy = core::array::from_fn(|i| Shifted {
+                    x: x[i].0,
+                    k: x[i].1 - k[i],
+                    p: index.periods[i].unwrap_or(0.0),
+                });
+                match column(index, asm, copy, 1 - along, along)? {
+                    Pass::Count(_, (c, false)) => odd ^= c % 2 == 1,
+                    // `q` itself was found off the boundary before.
+                    _ => return Ok(None),
+                }
+            }
+        }
+    }
+    Ok(Some(odd))
+}
+
+/// Whether the closed curves of `cycle`, which wind round nothing, enclose the material rather
+/// than what is missing (the sign of their area, module docs).
+fn encloses(cycle: &[TrimSeg], s: Surf<'_>, index: &TrimIndex, p: usize, n: usize) -> Result<bool, Undecidable> {
+    let first = cycle.first().ok_or(Undecidable::FarEnd)?;
+    let period = index.periods[p].ok_or(Undecidable::FarEnd)?;
     let tol = index.curve_tol();
     let reference = first.a[n];
     let (mut area, mut bound) = (0.0, 0.0);
@@ -1183,12 +1578,10 @@ fn far_end(cycle: &[TrimSeg], s: Surf<'_>, index: &TrimIndex, p: usize, n: usize
         let dp = (g.pb.x[p] - g.pa.x[p]) + (g.pb.k[p] - g.pa.k[p]) as f64 * period;
         let dn = g.b[n] - g.a[n];
         area += ((g.a[n] - reference) + (g.b[n] - reference)) * 0.5 * dp;
-        let mid = [(g.a[0] + g.b[0]) * 0.5, (g.a[1] + g.b[1]) * 0.5];
-        let speed = s.speeds(clamped(&index.periods, &index.domain, mid)).ok_or(Undecidable::FarEnd)?;
-        let along_p = tol / speed[p];
-        bound += abs(dn) * if along_p < period { along_p } else { period };
+        let by = index.reach(s, g, tol).ok_or(Undecidable::FarEnd)?;
+        bound += abs(dn) * by[p];
         if dp != 0.0 {
-            bound += abs(dp) * (tol / speed[n]);
+            bound += abs(dp) * by[n];
         }
     }
     // `area` is the integral of n dp: minus the area on the left when p = u, plus it when p = v.
@@ -1196,7 +1589,7 @@ fn far_end(cycle: &[TrimSeg], s: Surf<'_>, index: &TrimIndex, p: usize, n: usize
         return Err(Undecidable::FarEnd);
     }
     let left_inside = (area < 0.0) == (p == 0);
-    Ok(left_inside == index.reversed)
+    Ok(left_inside != index.reversed)
 }
 
 // ---------------------------------------------------------------- classification
@@ -1245,11 +1638,7 @@ pub fn classify_uv(index: &TrimIndex, u: f64, v: f64, tol_m: f64) -> Result<Trim
     let asm = match &index.asm {
         Ok(a) if !index.has_nurbs || flat == index.flat_tol => a,
         _ => {
-            let far = match &index.asm {
-                Ok(Asm { rule: Rule::Column { far_end, .. }, .. }) => Some(*far_end),
-                _ => None,
-            };
-            tmp = index.assemble(s, flat, far).map_err(TrimError::Undecidable)?;
+            tmp = index.assemble(s, flat, index.rule()).map_err(TrimError::Undecidable)?;
             &tmp
         }
     };
@@ -1275,11 +1664,11 @@ pub fn classify_uv(index: &TrimIndex, u: f64, v: f64, tol_m: f64) -> Result<Trim
                 Shifted { x: v, k: 0 - kv, p: index.periods[1].unwrap_or(0.0) },
             ];
             match asm.rule {
-                Rule::EvenOdd => match even_odd(index, asm, qs)? {
+                Rule::EvenOdd { .. } => match even_odd(index, asm, qs)? {
                     Pass::OnBoundary => return Ok(TrimClass::OnBoundary),
-                    Pass::Count(odd, _) => parity |= odd,
+                    Pass::Count(odd, _) => parity ^= odd,
                 },
-                Rule::Column { p, n, .. } => match column(index, asm, qs, p, n)? {
+                Rule::Column { p, n, .. } | Rule::Reference { p, n, .. } => match column(index, asm, qs, p, n)? {
                     Pass::OnBoundary => return Ok(TrimClass::OnBoundary),
                     Pass::Count(_, c) => {
                         crossings += c.0;
@@ -1303,8 +1692,19 @@ pub fn classify_uv(index: &TrimIndex, u: f64, v: f64, tol_m: f64) -> Result<Trim
         }
     }
     let inside = match asm.rule {
-        Rule::EvenOdd => parity,
+        Rule::EvenOdd { far_end } => far_end != parity,
         Rule::Column { far_end, .. } => on_seam || (far_end != (crossings % 2 == 1)),
+        Rule::Reference { .. } if on_seam => true,
+        Rule::Reference { p, n, at, inside } => {
+            let mut odd = None;
+            for r in at {
+                odd = crosses_odd(index, asm, q, r, p, n)?;
+                if odd.is_some() {
+                    break;
+                }
+            }
+            inside != odd.ok_or(TrimError::Undecidable(Undecidable::FarEnd))?
+        }
     };
     Ok(if inside { TrimClass::Inside } else { TrimClass::Outside })
 }
@@ -1354,17 +1754,40 @@ fn on_aligned(a: [Shifted; DIM], b: [Shifted; DIM], q: [Shifted; DIM], c: usize)
 }
 
 /// Even-odd with the ray `+u` for one chart copy.
+/// Whether the segment is certainly on neither side of `q` in coordinate `p`, or below it in
+/// coordinate `n`, so that it neither holds `q` nor crosses the ray from it along `n`. Rounded
+/// coordinates with a margin far above their rounding: a segment that is not clearly away goes on
+/// to the exact tests.
+fn clear_of(seg: &TrimSeg, q: [Shifted; DIM], per: &[Option<f64>; DIM], p: usize, n: usize) -> bool {
+    let at = |x: f64, k: i64, i: usize| -> (f64, f64) {
+        let turn = k as f64 * per[i].unwrap_or(0.0);
+        (x + turn, abs(x) + abs(turn))
+    };
+    let away = |i: usize, both: bool| -> bool {
+        let ((a, sa), (b, sb)) = (at(seg.pa.x[i], seg.pa.k[i], i), at(seg.pb.x[i], seg.pb.k[i], i));
+        let (x, sx) = at(q[i].x, q[i].k, i);
+        let margin = 1e-14 * (sa + sb + sx);
+        (a < x - margin && b < x - margin) || (both && a > x + margin && b > x + margin)
+    };
+    away(p, true) || away(n, false)
+}
+
 fn even_odd(index: &TrimIndex, asm: &Asm, q: [Shifted; DIM]) -> Result<Pass, TrimError> {
     let per = &index.periods;
     let mut odd = false;
     let plain_q = q[0].k == 0 && q[1].k == 0;
-    for seg in &asm.segments {
+    // On a periodic face seams and slits are left out of the cycle; without a period it is empty.
+    let counted = if per == &[None, None] { &asm.segments } else { &asm.cycle };
+    for seg in counted {
         // Quick rejection: with no period shifts the box is exact.
         if plain_q && seg.pa.k == [0, 0] && seg.pb.k == [0, 0] {
             let (vq, uq) = (q[1].x, q[0].x);
             if vq < seg.bbox[0][1] || vq > seg.bbox[1][1] || uq > seg.bbox[1][0] {
                 continue;
             }
+        }
+        if clear_of(seg, q, per, 1, 0) {
+            continue;
         }
         let (a, b) = (seg.pa.exact(per), seg.pb.exact(per));
         let ga = ord(a[1], q[1])? != Ordering::Less;
@@ -1403,6 +1826,9 @@ fn column(index: &TrimIndex, asm: &Asm, q: [Shifted; DIM], p: usize, n: usize) -
             if pq < seg.bbox[0][p] || pq > seg.bbox[1][p] || nq > seg.bbox[1][n] {
                 continue;
             }
+        }
+        if clear_of(seg, q, per, p, n) {
+            continue;
         }
         let (a, b) = (seg.pa.exact(per), seg.pb.exact(per));
         let ga = ord(a[p], q[p])? != Ordering::Less;
@@ -1449,6 +1875,16 @@ fn piece(index: &TrimIndex, s: Surf<'_>, seg: &TrimSeg, s0: f64, s1: f64) -> Res
         Some((r0, ta)) => {
             let (v0, v1) = (at(seg, s0)[1], at(seg, s1)[1]);
             larger(abs(r0 + v0 * ta), abs(r0 + v1 * ta))
+        }
+        None if index.sphere => {
+            let (v0, v1) = (at(seg, s0)[1], at(seg, s1)[1]);
+            let nearest = if (v0 < 0.0) != (v1 < 0.0) { 0.0 } else { 0.0 - larger(0.0 - abs(v0), 0.0 - abs(v1)) };
+            let cos = (FRAC_PI_2 - nearest) + POLE_COS;
+            if cos < 1.0 {
+                index.lip[0] * cos
+            } else {
+                index.lip[0]
+            }
         }
         None => index.lip[0],
     };

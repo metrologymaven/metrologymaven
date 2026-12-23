@@ -265,6 +265,15 @@ pub enum SimError {
         /// The datum.
         label: String,
     },
+    /// `axis_across{label}`: the axis of a free cylinder leans from the nominal axis by more than
+    /// [`MAX_AXIS_LEAN`](super::cyl_sim::MAX_AXIS_LEAN): with few points a cylinder that lies across the feature fits
+    /// them as well, or better.
+    AxisAcross {
+        /// The datum.
+        label: String,
+        /// The angle, whole degrees.
+        degrees: u32,
+    },
     /// `unsupported_datum_type_p1a{label}`: an internal cylindrical datum feature (a bore) whose
     /// simulator, the maximum inscribed cylinder (`KRN.ENV.MIC.CYL`), is not in the chain: no other
     /// fit stands in for it.
@@ -294,6 +303,7 @@ impl SimError {
             SimError::NotCertified { .. } => "not_certified",
             SimError::FlaggedFit { .. } | SimError::HeldFit { .. } => "flagged_fit",
             SimError::OffNominal { .. } => "off_nominal",
+            SimError::AxisAcross { .. } => "axis_across",
             SimError::UnsupportedDatumType { .. } => "unsupported_datum_type_p1a",
             SimError::OrientationUnsupported { .. } => "orientation_constraint_unsupported",
         }
@@ -313,6 +323,14 @@ impl fmt::Display for SimError {
             | SimError::UnsupportedDatumType { label: s }
             | SimError::OrientationUnsupported { label: s } => write!(f, "{}{{{}}}", self.code(), s.escape_debug()),
             SimError::HeldFit { label, why } => write!(f, "{}{{{}}}: {why}", self.code(), label.escape_debug()),
+            SimError::AxisAcross { label, degrees } => write!(
+                f,
+                "{}{{{}}}: the cylinder that fits the points has its axis {degrees} degrees from the nominal axis, so it \
+                 is no datum; measure more points, all around the feature and at three or more heights, and check that \
+                 the points are aligned to the part",
+                self.code(),
+                label.escape_debug()
+            ),
             SimError::Fit { label, code } => write!(f, "{}{{{}:{code}}}", self.code(), label.escape_debug()),
         }
     }

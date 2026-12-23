@@ -648,7 +648,10 @@ fn one_loop(body: &Body, l: &Loop, work: &Work<'_>, room: &mut usize) -> Result<
 /// chart is classified a little to each side of its longest segments. `None` if no segment decides, and
 /// where the classification itself goes by the direction of the loops.
 fn material_left(trim: &TrimIndex, at: usize, reversed: bool) -> Option<bool> {
-    if trim.rule() != Some(TrimRule::EvenOdd) {
+    let chart = trim.chart();
+    // On a doubly periodic face the even-odd rule too takes what lies far out from the direction of the loops.
+    let closed = chart.period_u.is_some() || chart.period_v.is_some();
+    if closed || !matches!(trim.rule(), Some(TrimRule::EvenOdd { .. })) {
         return None;
     }
     let mut segments: Vec<_> = trim.segments().iter().filter(|s| s.loop_ix == at && !s.seam).collect();

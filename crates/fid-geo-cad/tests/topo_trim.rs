@@ -10,7 +10,7 @@ mod common;
 use core::cmp::Ordering;
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
-use common::{build, load, J};
+use common::{build, builder, load, J};
 use fid_geo_cad::topo::trim::exact::{orient, Shifted};
 use fid_geo_cad::{
     classify_uv, derive_pcurves, Body, BodyBuilder, Curve2, EntityIx, FaceIx, FailReason, Label, Sense, SurfaceDef,
@@ -218,15 +218,52 @@ fn undecidable_faces_never_guess() {
     assert!(idx.segments().is_empty());
     // The tolerance and domain are still checked first.
     assert!(matches!(classify_uv(&idx, 0.09, 0.07, 0.0), Err(TrimError::BadTolerance { .. })));
-    let straddle = fixture_index("sphere_pole_straddle", "f-hemisphere");
-    assert!(matches!(
-        classify_uv(&straddle, 1.0, 0.0, 1e-7),
-        Err(TrimError::Undecidable(Undecidable::PcurveFailed { .. }))
-    ));
-    let torus = fixture_index("torus_tubes", "f-torus");
+    // Two circles that wind the same way bound nothing.
+    let mut script = load("torus_tubes.json");
+    if let J::Obj(m) = &mut script {
+        if let Some(J::Arr(cs)) = m.get_mut("coedges") {
+            if let Some(J::Obj(c)) = cs.get_mut(1) {
+                c.insert("sense".into(), J::Str("same".into()));
+            }
+        }
+    }
+    let same_way = builder(&script).build().unwrap();
+    let torus = index(&same_way, face(&same_way, "f-torus"));
     match classify_uv(&torus, 1.0, 0.01, 1e-7) {
         Err(TrimError::Undecidable(Undecidable::Winding { periods: p, .. })) => assert_eq!(p, [0, 1]),
         other => panic!("torus_tubes: {other:?}"),
+    }
+}
+
+/// Two tube circles, the one at u = pi/6 along +v: its left is -u, so the face is what the
+/// circles leave outside [pi/6, 5 pi/6].
+#[test]
+fn a_tube_between_two_circles() {
+    let ix = fixture_index("torus_tubes", "f-torus");
+    for i in 0..60 {
+        for j in 0..7 {
+            let (u, v) = ((f64::from(i) + 0.5) * TAU / 60.0, f64::from(j) * 0.9 - 2.0);
+            let want = if u > PI / 6.0 && u < 5.0 * PI / 6.0 { TrimClass::Outside } else { TrimClass::Inside };
+            for turns in [-3.0, 0.0, 5.0] {
+                assert_eq!(classify_uv(&ix, u + turns * TAU, v - turns * TAU, 1e-7), Ok(want), "{u} {v} {turns}");
+            }
+        }
+    }
+}
+
+/// The hemisphere y < 0: its boundary runs from +x to +z, so -y lies on the left seen from
+/// outside. It passes both poles, on samples or between them.
+#[test]
+fn a_hemisphere_through_both_poles() {
+    for name in ["sphere_meridian", "sphere_pole_straddle", "sphere_pole_miss"] {
+        let ix = fixture_index(name, "f-hemisphere");
+        for k in 0..64 {
+            let u = (f64::from(k) + 0.5) * TAU / 64.0;
+            for v in [-1.57, -1.5, -0.7, 0.0, 0.3, 1.5, 1.57] {
+                let want = if u.sin() < 0.0 { TrimClass::Inside } else { TrimClass::Outside };
+                assert_eq!(classify_uv(&ix, u, v, 1e-7), Ok(want), "{name} {u} {v}");
+            }
+        }
     }
 }
 
