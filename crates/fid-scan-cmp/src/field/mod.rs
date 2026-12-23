@@ -292,15 +292,13 @@ impl DeviationField {
         Ok(st)
     }
 
-    /// A field that was computed before, from its stored columns: the status bytes and values of the points, and what
-    /// [`DeviationField::not_judged`] and [`DeviationField::at_loose_edges`] gave. `rule` is the sign rule of a comparison
-    /// with another scan ([`crate::dev::NominalRef`]). It is made only when its digest, calculated anew over all but
-    /// these two lists, is the one that was `recorded`; whoever keeps the lists has to make sure of them.
+    /// A field that was computed before, from its stored columns: the status bytes and values of the points. `rule` is
+    /// the sign rule of a comparison with another scan ([`crate::dev::NominalRef`]). It is made only when its digest,
+    /// calculated anew over all of it, is the one that was `recorded`.
     pub fn recorded(
         provenance: FieldProvenance,
         rule: Option<&str>,
         (status, values): (&[u8], Vec<f64>),
-        (not_judged, loose): (Vec<(u64, Unanswered)>, Vec<(u64, f64)>),
         recorded: Digest,
     ) -> Option<DeviationField> {
         if status.len() != values.len() {
@@ -310,7 +308,7 @@ impl DeviationField {
         let status: Vec<DevStatus> = status.iter().map(of).collect::<Option<_>>()?;
         let provenance_json = provenance.wire(rule).ok()?;
         let digest = layout_digest(&provenance_json, &status, &values);
-        let field = DeviationField { values, status, provenance, provenance_json, digest, not_judged, loose };
+        let field = DeviationField { values, status, provenance, provenance_json, digest };
         (field.digest == recorded).then_some(field)
     }
 

@@ -421,6 +421,7 @@ fn field_subject(
     legend.facts.unjudged = state.unjudged.get(&id).copied();
     let shown = maps::record([actual, &id], field.digest(), map, &shading, &legend.facts, &state.project);
     let mut said = placed.notes;
+    said.extend(state.remarks.get(&id).map(|r| r.short().to_owned()));
     let mut hints = Vec::new();
     if let Some(points) = legend.facts.unjudged {
         said.extend(points.notes(input.display_unit)?);

@@ -6,7 +6,7 @@ use super::scans::millimetres;
 use fid_bus::error::BusError;
 use fid_canon::CValue;
 use fid_project::Uuid;
-use fid_scan_cmd::{PointResult, Project};
+use fid_scan_cmd::PointResult;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The head of the table.
@@ -30,6 +30,8 @@ const NAMED: usize = 5;
 pub(super) struct Points {
     results: Vec<(Uuid, PointResult)>,
     pub states: BTreeMap<Uuid, &'static str>,
+    /// What has to be known of some of the results.
+    remarks: BTreeMap<Uuid, crate::scan::Remark>,
 }
 
 /// The name that a person gave the place. Without one the start of its ID tells it from others.
@@ -50,9 +52,11 @@ fn compared(of: &PointResult) -> Option<Place> {
 }
 
 impl Points {
-    /// Takes over what `project` has, or those among `only`.
-    pub fn fill(&mut self, project: &Project, only: Option<&BTreeSet<Uuid>>) {
-        self.results = project.point_results().filter(|(id, _)| only.is_none_or(|only| only.contains(id))).collect();
+    /// Takes over what the project has, or those among `only`.
+    pub fn fill(&mut self, state: &crate::scan::Snapshot, only: Option<&BTreeSet<Uuid>>) {
+        self.remarks.clone_from(&state.remarks);
+        self.results =
+            state.project.point_results().filter(|(id, _)| only.is_none_or(|only| only.contains(id))).collect();
     }
 
     pub fn is_empty(&self) -> bool {
@@ -64,6 +68,7 @@ impl Points {
         let outdated = outdated.map(|_| "the alignment has changed since, so evaluate the place again".to_owned());
         let all = outdated
             .into_iter()
+            .chain(self.remarks.get(id).map(ToString::to_string))
             .chain(of.judged.told.reasons().map(|(_, means, _)| means.to_owned()))
             .chain(of.note.clone());
         let all: Vec<String> = all.collect();

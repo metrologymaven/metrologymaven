@@ -42,6 +42,7 @@ use std::{
 use std::{sync::Mutex, time::Duration};
 
 mod kept;
+pub use kept::Remark;
 mod needed;
 pub(crate) mod points;
 
@@ -110,7 +111,7 @@ pub struct Snapshot {
     pub unread: BTreeMap<Uuid, String>,
     /// What a person has to know of results that are here: that another version of the method made one, or that one
     /// was computed again because what was stored of it is missing or damaged.
-    pub remarks: BTreeMap<Uuid, String>,
+    pub remarks: BTreeMap<Uuid, Remark>,
 }
 
 impl rebin::Command for Snapshot {
@@ -328,13 +329,15 @@ fn named(params: &V) -> Vec<&V> {
 /// Names the members that the reports of the scan commands have. Before the first release it changes
 /// whenever a member is added or changed; from then on such a change needs a new major of the command or
 /// a stated default, so that a saved project still opens (`SCAN.CMP.CPT`).
-const REPORTS: &str = "2026-12-23.20";
+const REPORTS: &str = "2026-12-23.22";
 
 /// Whether a command run again gave what the project recorded. An event of an earlier development version
 /// can differ although nothing is damaged.
 fn same_result(body: &V, result: &V) -> Result<(), HandlerError> {
     let outputs = member(body, "project_outputs").is_none_or(|saved| saved == &output_rows(result));
-    if outputs && member(body, "result_digest") == Some(&digest(result)?) {
+    // Another version can say more or less of the same elements.
+    let said = member(body, "result_digest") == Some(&digest(result)?) || string(body, "reports").ok() != Some(REPORTS);
+    if outputs && said {
         return Ok(());
     }
     Err(differs(body))
@@ -345,8 +348,8 @@ fn differs(body: &V) -> HandlerError {
         return mismatch();
     }
     refused(
-        "scan.earlier_version: an earlier development version computed it and reported it differently; the project is \
-         not damaged",
+        "scan.earlier_version: an earlier version of the program computed it, did not store it, and this one computes \
+         something else; the project is not damaged",
     )
 }
 
@@ -389,7 +392,7 @@ struct Projection<'a> {
     /// Results that could not be computed again as they were recorded, each with a sentence.
     unread: BTreeMap<Uuid, String>,
     /// See [`Snapshot::remarks`].
-    remarks: BTreeMap<Uuid, String>,
+    remarks: BTreeMap<Uuid, Remark>,
     /// The stored results.
     kept: kept::Kept,
 }
@@ -636,10 +639,9 @@ impl Projection<'_> {
             kept::Read::Done => return Ok(()),
             kept::Read::Compute(stored) => stored,
         };
-        let done = self.project.journal.len();
         match (self.compute(entry, command, params, body), stored) {
             (Err(e), Some(bytes)) if !matches!(e, HandlerError::Cancelled) => {
-                if self.stands(command, params, body, &bytes, done) {
+                if self.stands(command, params, body, &bytes) {
                     Ok(())
                 } else {
                     Err(e)
@@ -656,6 +658,7 @@ impl Projection<'_> {
             self.note_unkept(entry, command, body, &V::Null);
             return Ok(());
         }
+        self.forget(body);
         let result = self.apply(command, params, false, member(body, "manifest"))?;
         same_result(body, &result)?;
         self.keep_unjudged(&result);
@@ -704,7 +707,10 @@ impl Projection<'_> {
                         self.map_order.retain(|of| *of != field);
                     }
                     let why = unread(command, &made, e);
-                    self.unread.extend(made.into_iter().map(|i| (i, why.clone())));
+                    self.unread.extend(made.into_iter().map(|i| match kept::recorded(body, &i) {
+                        Some(then) => (i, format!("{why}. Recorded when it was made: {then}")),
+                        None => (i, why.clone()),
+                    }));
                 }
             }
         }
@@ -1024,11 +1030,12 @@ fn output_rows(result: &V) -> V {
 /// The results of the scan commands of a project, for a list of its elements. To know whether one can be read all
 /// of them are computed again, which takes as long as they did the first time; that is done only when `check`.
 pub(crate) fn list(host: &Host, view: &dyn StateView, check: bool, stop: &CancelToken) -> Result<V, HandlerError> {
+    let known = kept::Kept::new(view, false);
     let checked = if check { Some(host.read(view, stop, true)?) } else { None };
     let unread = checked.as_ref().map(|c| &c.unread);
     let mut rows: BTreeMap<Uuid, V> = BTreeMap::new();
     let mut order: Vec<Uuid> = Vec::new();
-    for (_, event) in view.project_events() {
+    for (entry, event) in view.project_events() {
         let body = event.body();
         let command = string(body, "command").unwrap_or_default().to_owned();
         for made in outputs(body) {
@@ -1038,18 +1045,18 @@ pub(crate) fn list(host: &Host, view: &dyn StateView, check: bool, stop: &Cancel
             let read = match (&unread, why) {
                 (Some(_), None) => "yes",
                 (Some(_), Some(_)) => "no",
-                (None, _) if kept::is_stored(body) => "stored",
+                (None, _) if known.has(entry, body) => "stored",
                 (None, _) if same => "not_checked",
                 (None, _) => "made_by_another_version",
             };
-            let why = why.or(remark);
+            let why = why.cloned().or_else(|| remark.map(ToString::to_string));
             let mut row = BTreeMap::from([
                 ("id".to_owned(), text(&made.to_string())),
                 ("made_by".to_owned(), text(&command)),
                 ("readable".to_owned(), text(read)),
             ]);
             if let Some(why) = why {
-                row.insert("why".to_owned(), text(why));
+                row.insert("why".to_owned(), text(&why));
             }
             order.retain(|i| *i != made);
             order.push(made);
@@ -1063,6 +1070,12 @@ pub(crate) fn list(host: &Host, view: &dyn StateView, check: bool, stop: &Cancel
     let left_out = unread.as_ref().map_or(V::Null, |u| count(order.iter().filter(|i| u.contains_key(i)).count()));
     let shown: Vec<V> = order.iter().take(fid_project::MAX_PAGE_SIZE).filter_map(|i| rows.remove(i)).collect();
     Ok(obj([("count", count(order.len())), ("cannot_be_read", left_out), ("results", V::Arr(shown))]))
+}
+
+/// The elements that a result names as made.
+fn outputs_of(result: &V) -> Vec<Uuid> {
+    let V::Arr(rows) = output_rows(result) else { return Vec::new() };
+    rows.iter().filter_map(|row| id(row, "element").ok()).collect()
 }
 
 /// The elements that a scan event made.
@@ -1305,6 +1318,18 @@ impl Command {
             state.keep_results(&self.id, &mut body, &result, &store)?;
             events.push(Event::new(EventType::new(OPERATION)?, body));
         }
+        // What a person has to know of the results that the call names comes with its answer.
+        let mut named = BTreeSet::new();
+        needed::ids(params, &mut named);
+        let known = state.remarks.iter().filter(|(i, _)| named.contains(i) && !outputs_of(&result).contains(i));
+        let known: Vec<V> = known.map(|(i, r)| text(&format!("{i}: {r}"))).collect();
+        if let (V::Obj(o), false) = (&mut result, known.is_empty()) {
+            let report = if self.write { o.get_mut("report") } else { None };
+            let of = if let Some(V::Obj(report)) = report { report } else { o };
+            if let V::Arr(all) = of.entry("attention".into()).or_insert_with(|| V::Arr(Vec::new())) {
+                all.extend(known);
+            }
+        }
         // The report says what the points were placed with, after the digest that replay checks.
         if let (Some(e), V::Obj(o)) = (&evaluated, &mut result) {
             match o.get_mut("report") {
@@ -1369,8 +1394,12 @@ mod tests {
         };
         for reports in [None, Some("2026-01-01"), Some(REPORTS)] {
             assert!(same_result(&event(reports), &result(1.)).is_ok());
-            let refusal = format!("{:?}", same_result(&event(reports), &result(2.)).unwrap_err());
             let earlier = reports != Some(REPORTS);
+            // It may say more of the same elements, but not give others.
+            assert_eq!(same_result(&event(reports), &result(2.)).is_ok(), earlier);
+            let made = obj([("element", text("x")), ("digest", text("y"))]);
+            let other = obj([("outputs", V::Arr(vec![made])), ("report", obj([]))]);
+            let refusal = format!("{:?}", same_result(&event(reports), &other).unwrap_err());
             assert_eq!(refusal.contains("scan.earlier_version"), earlier, "{refusal}");
             assert_eq!(refusal.contains("not damaged"), earlier);
             assert_eq!(refusal.contains("scan.replay_mismatch"), !earlier);
@@ -1448,5 +1477,216 @@ mod tests {
         assert_eq!(read(&[true, false]), (vec![2], 0));
         drop(host);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A flat plate and a scan of three points above it, the comparison of the two and what the journal says of it.
+    struct Bench {
+        dir: std::path::PathBuf,
+        host: Host,
+        scan: Uuid,
+        field: Uuid,
+        body: V,
+    }
+    impl Bench {
+        fn new(name: &str) -> Bench {
+            let dir = std::env::temp_dir().join(format!("fid-scan-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let store = Arc::new(Store::create(&dir).unwrap());
+            let [namespace, nominal, scan] = [1, 2, 3].map(Uuid::from_u128);
+            let frame = FrameRef::from_bytes([1; 16]);
+            let mut project = Project { namespace, ..Default::default() };
+            let corners = [[0., 0., 0.], [0.2, 0., 0.], [0.2, 0.1, 0.], [0., 0.1, 0.]];
+            let mesh = Mesh::from_points(frame, &corners, &[[0, 1, 2], [0, 2, 3]]).unwrap();
+            project.elements.insert(nominal, Element::Mesh(Box::new(mesh)));
+            let cloud = [[0.01, 0.025, 1e-4], [0.03, 0.025, 2e-4], [0.04, 0.025, 3e-4]];
+            let cloud = Cloud::new(PointCloud::from_points(frame, &cloud).unwrap());
+            project.elements.insert(scan, Element::Cloud(Box::new(cloud)));
+            let geometry = Arc::new(GeometryState::new(namespace));
+            let host = Host::new(namespace, Inputs { project, ..Default::default() }, geometry, store).unwrap();
+            let id = |id: Uuid| text(&id.to_string());
+            let params = obj([
+                ("actual", id(scan)),
+                ("nominal", id(nominal)),
+                ("alignment", text(NONE)),
+                ("method", text("normal")),
+                ("max_distance", V::Num(0.01)),
+                ("max_angle", V::Num(1.)),
+            ]);
+            let (command, cancel) = ("compare.surface_cad@1", CancelToken::never());
+            let mut state = host.project(&Journal(Vec::new()), &cancel, None, false).unwrap();
+            let result = state.apply(command, &params, false, None).unwrap();
+            let mut body = obj([
+                ("bindings", obj([])),
+                ("blob_refs", V::Arr(Vec::new())),
+                ("command", text(command)),
+                ("domain", text(DOMAIN)),
+                ("params", params),
+                ("project_outputs", output_rows(&result)),
+                ("reports", text(REPORTS)),
+                ("result_digest", digest(&result).unwrap()),
+            ]);
+            let store = Storage { store: host.store.clone(), cancel: cancel.clone(), publish: true };
+            state.keep_results(command, &mut body, &result, &store).unwrap();
+            let field = outputs(&body)[0];
+            drop(state);
+            Bench { dir, host, scan, field, body }
+        }
+        fn journal(bodies: &[&V]) -> Journal {
+            let event = |(i, b): (usize, &&V)| {
+                let entry = fid_canon::Digest([i as u8 + 1; 32]);
+                (entry, Arc::new(Event::new(EventType::new(OPERATION).unwrap(), (*b).clone())))
+            };
+            Journal(bodies.iter().enumerate().map(event).collect())
+        }
+        fn read(&self, body: &V, verify: bool) -> Snapshot {
+            self.host.read(&Bench::journal(&[body]), &CancelToken::never(), verify).unwrap()
+        }
+        fn values(&self, s: &Snapshot) -> Option<Vec<f64>> {
+            let Some(Element::Field { field, .. }) = s.project.elements.get(&self.field) else { return None };
+            Some(field.values().to_vec())
+        }
+        /// The same event as another version of the method would have recorded it, with values of its own.
+        fn of_an_older_method(&self) -> V {
+            let kept = |body: &V| member(body, "kept").cloned().unwrap();
+            let store = |publish| Storage { store: self.host.store.clone(), cancel: CancelToken::never(), publish };
+            let address = Digest::parse(string(&kept(&self.body), "address").unwrap()).unwrap().to_bytes();
+            let size = string(&kept(&self.body), "bytes").unwrap().parse().unwrap();
+            let bytes = store(false).get_blob(&address, size).unwrap();
+            let (was, now) = ("normal@1.0.0", "normal@0.9.0");
+            let swap = |b: &[u8], from: &[u8], to: &[u8]| {
+                let mut b = b.to_vec();
+                for at in 0..b.len().saturating_sub(from.len() - 1) {
+                    if &b[at..at + from.len()] == from {
+                        b[at..at + from.len()].copy_from_slice(to);
+                    }
+                }
+                b
+            };
+            let older = |b: &[u8]| {
+                let b = swap(b, was.as_bytes(), now.as_bytes());
+                swap(&b, &2e-4f64.to_le_bytes(), &5e-4f64.to_le_bytes())
+            };
+            let s = self.read(&self.body, false);
+            let Some(Element::Field { field, .. }) = s.project.elements.get(&self.field) else { panic!() };
+            let mut layout = Vec::new();
+            field.write_layout(|b| layout.extend_from_slice(b));
+            let old = field.digest().as_str().to_owned();
+            let new = Digest::from_bytes(digest_bytes(&older(&layout)).0).as_str().to_owned();
+            // The digest of the field stands in the answer that is stored with it, and in the event.
+            let bytes = swap(&older(&bytes), old.as_bytes(), new.as_bytes());
+            let address = store(true).put_blob(&bytes).unwrap();
+            let mut body = parsed(&swap(&encoded(&self.body).unwrap(), old.as_bytes(), new.as_bytes()));
+            let V::Obj(o) = &mut body else { panic!() };
+            let place = [("address", text(Digest::from_bytes(address).as_str())), ("bytes", text(&size.to_string()))];
+            o.insert("kept".into(), obj(place));
+            o.insert("algorithm".into(), text(&format!("scan.cmp_dev.{now}")));
+            o.insert("reports".into(), text("2026-01-01"));
+            let answer = bytes_answer(&bytes);
+            o.insert("result_digest".into(), digest(&answer).unwrap());
+            body
+        }
+        /// Damages the stored result of `body`.
+        fn damage(&self, body: &V) {
+            let address = Digest::parse(string(member(body, "kept").unwrap(), "address").unwrap()).unwrap();
+            std::fs::remove_file(self.host.store.blobs().path_of(&address)).unwrap();
+        }
+    }
+    impl Drop for Bench {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+    fn parsed(bytes: &[u8]) -> V {
+        fid_canon::parse_with_limits(bytes, bytes.len(), 40).unwrap()
+    }
+    /// The answer in a stored result.
+    fn bytes_answer(bytes: &[u8]) -> V {
+        let at = bytes.iter().position(|b| *b == b'\n').unwrap() + 1;
+        let size = u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap()) as usize;
+        member(&parsed(&bytes[at + 8..at + 8 + size]), "result").unwrap().clone()
+    }
+
+    /// D-137: a result is read as it was made, also when this version would give other values, and is then said to be
+    /// of an older method. A full check does not call it lost.
+    #[test]
+    fn a_stored_result_stands_when_the_method_has_changed() {
+        let b = Bench::new("stored");
+        let s = b.read(&b.body, false);
+        assert_eq!((b.values(&s), s.remarks.len()), (Some(vec![1e-4, 2e-4, 3e-4]), 0));
+        let older = b.of_an_older_method();
+        for verify in [false, true] {
+            let s = b.read(&older, verify);
+            assert_eq!(b.values(&s), Some(vec![1e-4, 5e-4, 3e-4]), "{:?}", s.unread);
+            let Some(remark @ Remark::Older(was, now)) = s.remarks.get(&b.field) else { panic!("{:?}", s.remarks) };
+            assert!(was.ends_with("normal@0.9.0") && now.ends_with("normal@1.0.0"));
+            assert!(remark.to_string().contains("older method"), "{remark}");
+            // Run again, the same comparison has the values of this version and no remark.
+            let journal = Bench::journal(&[&older, &b.body]);
+            let s = b.host.read(&journal, &CancelToken::never(), verify).unwrap();
+            assert_eq!((b.values(&s), s.remarks.len()), (Some(vec![1e-4, 2e-4, 3e-4]), 0));
+        }
+    }
+
+    /// D-137: a damaged stored result is computed again with a word; where another version of the method would give
+    /// other values, it is named as lost with its main numbers instead.
+    #[test]
+    fn a_damaged_stored_result_is_never_replaced_in_silence() {
+        let b = Bench::new("damaged");
+        let older = b.of_an_older_method();
+        b.damage(&b.body);
+        let s = b.read(&b.body, false);
+        assert_eq!((b.values(&s), s.remarks.get(&b.field)), (Some(vec![1e-4, 2e-4, 3e-4]), Some(&Remark::Again)));
+        b.damage(&older);
+        let s = b.read(&older, false);
+        assert_eq!(b.values(&s), None);
+        let why = &s.unread[&b.field];
+        for word in ["surface_cad", "normal@0.9.0", "normal@1.0.0", "0.1000 mm to 0.3000 mm", "of 3 points"] {
+            assert!(why.contains(word), "{word}: {why}");
+        }
+    }
+
+    /// D-137: a stored result is not shown beside another scan under the ID of the one that was compared.
+    #[test]
+    fn a_stored_result_needs_the_scan_that_it_was_made_from() {
+        let mut b = Bench::new("other");
+        let cloud = PointCloud::from_points(FrameRef::from_bytes([1; 16]), &[[0.01, 0.025, 1e-4]; 3]).unwrap();
+        b.host.inputs.project.elements.insert(b.scan, Element::Cloud(Box::new(Cloud::new(cloud))));
+        let s = b.read(&b.body, false);
+        assert!(b.values(&s).is_none() && s.unread.contains_key(&b.field), "{:?}", s.unread);
+    }
+
+    /// D-137: a result of a version that stored none is computed, and the next command that writes stores it.
+    #[test]
+    fn a_result_without_a_stored_one_is_stored_by_the_next_command() {
+        let b = Bench::new("earlier");
+        let mut before = b.body.clone();
+        let V::Obj(o) = &mut before else { panic!() };
+        o.remove("kept");
+        let cancel = CancelToken::never();
+        let mut state = b.host.project(&Bench::journal(&[&before]), &cancel, None, false).unwrap();
+        let params = obj([("field", text(&b.field.to_string())), ("count", V::Num(1.)), ("separation", V::Num(0.))]);
+        let command = "compare.extreme_search@1";
+        let result = state.apply(command, &params, false, None).unwrap();
+        let mut next = obj([
+            ("bindings", obj([])),
+            ("blob_refs", V::Arr(Vec::new())),
+            ("command", text(command)),
+            ("domain", text(DOMAIN)),
+            ("params", params),
+            ("project_outputs", output_rows(&result)),
+            ("reports", text(REPORTS)),
+            ("result_digest", digest(&result).unwrap()),
+        ]);
+        let store = Storage { store: b.host.store.clone(), cancel: cancel.clone(), publish: true };
+        state.keep_results(command, &mut next, &result, &store).unwrap();
+        assert!(matches!(member(&next, "blob_refs"), Some(V::Arr(refs)) if refs.len() == 2), "{next:?}");
+        // From now on it is read: nothing is left to store.
+        let journal = Bench::journal(&[&before, &next]);
+        assert!(kept::Kept::new(&journal, false).has(&journal.0[0].0, &before));
+        let mut state = b.host.project(&journal, &cancel, None, false).unwrap();
+        let mut last = obj([("blob_refs", V::Arr(Vec::new())), ("project_outputs", V::Arr(Vec::new()))]);
+        state.keep_results(command, &mut last, &V::Null, &store).unwrap();
+        assert!(matches!(member(&last, "blob_refs"), Some(V::Arr(refs)) if refs.is_empty()));
+        assert_eq!(b.values(&b.host.snapshot(&journal, &cancel).unwrap()), Some(vec![1e-4, 2e-4, 3e-4]));
     }
 }

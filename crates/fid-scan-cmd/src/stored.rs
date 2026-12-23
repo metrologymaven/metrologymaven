@@ -10,7 +10,6 @@
 //! Kept are deviation and thickness fields, meshes, clouds, selections and the small records such as extremes,
 //! labels and the results of comparison points. Sections and slices are not: they are computed again.
 use super::*;
-use fid_geo_dist::Unanswered;
 use fid_geo_types::{ElementKind, FrameRef, PointCloud};
 use fid_scan_cloud::{process::normals::Normals, RegisteredMarker};
 use fid_scan_cmp::{DevStatus, DeviationField, FieldProvenance, Method};
@@ -115,16 +114,6 @@ fn read_columns<'a>(r: &mut Reader<'a>) -> Option<(&'a [u8], Vec<f64>)> {
 
 fn put_field(out: &mut Vec<u8>, f: &DeviationField) -> CValue {
     put_columns(out, f.statuses(), f.values());
-    put_number(out, f.not_judged().len() as u64);
-    for (i, why) in f.not_judged() {
-        put_number(out, *i);
-        put_bytes(out, why.code().as_bytes());
-    }
-    put_number(out, f.at_loose_edges().len() as u64);
-    for (i, off) in f.at_loose_edges() {
-        put_number(out, *i);
-        put_real(out, *off);
-    }
     let p = f.provenance();
     // The rule stands only in the written provenance.
     let rule = ["winding_normal", "reference_normal"].into_iter().find(|rule| {
@@ -165,17 +154,7 @@ fn read_field(h: &Head<'_>, r: &mut Reader<'_>, recorded: Digest) -> Option<Devi
         kernel_version: h.text("kernel_version")?.to_owned(),
     };
     let (status, values) = read_columns(r)?;
-    let mut lost = Vec::new();
-    for _ in 0..r.number()? {
-        let (i, code) = (r.number()?, r.bytes()?);
-        let all = [Unanswered::Search, Unanswered::Narrow, Unanswered::EdgeOffFace];
-        lost.push((i, all.into_iter().find(|w| w.code().as_bytes() == code)?));
-    }
-    let mut loose = Vec::new();
-    for _ in 0..r.number()? {
-        loose.push((r.number()?, r.real()?));
-    }
-    DeviationField::recorded(provenance, h.text("rule"), (status, values), (lost, loose), recorded)
+    DeviationField::recorded(provenance, h.text("rule"), (status, values), recorded)
 }
 
 fn thickness_head(f: &ThicknessField) -> Option<CValue> {

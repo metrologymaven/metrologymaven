@@ -7,7 +7,7 @@
 //! is missing or damaged: then with a word. A result of a version that stored none is computed, and the next command
 //! that needs it and writes stores it along with its own.
 use super::*;
-use fid_scan_cmp::DeviationField;
+use fid_scan_cmp::Method;
 
 /// The member of an event with the address of its stored result.
 const KEPT: &str = "kept";
@@ -54,6 +54,10 @@ impl Kept {
         }
         Kept { verify, later, without: Vec::new() }
     }
+    /// Whether the result of an event is stored.
+    pub fn has(&self, entry: &fid_canon::Digest, body: &V) -> bool {
+        member(body, KEPT).is_some() || self.later.contains_key(&entry_key(entry))
+    }
 }
 
 /// The elements that an event made, as it recorded them.
@@ -68,22 +72,86 @@ fn is_kept(command: &str) -> bool {
         && (!points::is(command) || points::evaluates(command))
 }
 
-/// Whether an event has its result stored with it.
-pub(super) fn is_stored(body: &V) -> bool {
-    member(body, KEPT).is_some()
+/// What a person has to know of a result that is there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Remark {
+    /// Another version of the method made it: that one, and the one of this program.
+    Older(String, String),
+    /// It was computed again, because what was stored of it is missing or damaged.
+    Again,
+    /// Computed again it is something else; the stored one is shown.
+    Differs,
+}
+impl Remark {
+    /// A few words, for a picture.
+    pub fn short(&self) -> &'static str {
+        match self {
+            Remark::Older(..) => "made with an older method",
+            Remark::Again => "computed again",
+            Remark::Differs => "cannot be reproduced",
+        }
+    }
+}
+impl std::fmt::Display for Remark {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Remark::Older(was, now) => {
+                write!(
+                    f,
+                    "made with an older method ({was}; this version has {now}); run the command again for its values"
+                )
+            }
+            Remark::Again => f.write_str("computed again, because what was stored of it is missing or damaged"),
+            Remark::Differs => {
+                f.write_str("computed again it is something else; shown is what was stored when it was made")
+            }
+        }
+    }
 }
 
-/// What to say of a comparison that another version of its method made; `None` for the method of this version.
-pub(super) fn older(field: &DeviationField) -> Option<String> {
-    let from = field.provenance();
-    let made = from.algorithm_id.to_string();
-    (made != from.method.algorithm()).then(|| {
-        format!(
-            "made with another version of the method ({made}, this program has {}); compare again for the values of \
-             this one",
-            from.method.algorithm()
-        )
-    })
+/// The member of an event with the method of a comparison or an evaluation.
+const ALGORITHM: &str = "algorithm";
+/// The member with the main numbers of a comparison, so that they are not lost with its stored result.
+const FIGURES: &str = "figures";
+
+/// The method that made the results of an event and the one that would make them now, where they have one.
+fn methods(body: &V, elements: &BTreeMap<Uuid, Element>) -> Option<(String, &'static str)> {
+    let was = string(body, ALGORITHM).ok().map(str::to_owned);
+    if string(body, "command").is_ok_and(points::evaluates) {
+        return Some((was?, Project::probe_algorithm()));
+    }
+    let method = string(member(body, "params")?, "method").ok();
+    let method = Method::ALL.into_iter().find(|m| Some(m.as_str()) == method);
+    let field = outputs(body).iter().find_map(|i| {
+        if let Some(Element::Field { field, .. }) = elements.get(i) {
+            Some(field.provenance())
+        } else {
+            None
+        }
+    });
+    let was = was.or_else(|| field.map(|f| f.algorithm_id.to_string()))?;
+    Some((was, field.map(|f| f.method).or(method)?.algorithm()))
+}
+
+/// What an event itself says of a result: its value or its main numbers, in words.
+pub(super) fn recorded(body: &V, of: &Uuid) -> Option<String> {
+    let mm = |v: Option<&V>| if let Some(V::Num(x)) = v { Some(format!("{:.4} mm", x * 1e3 + 0.)) } else { None };
+    if let Some(V::Arr(rows)) = member(body, points::EVENT).and_then(|e| member(e, "points")) {
+        let row = rows.iter().find(|r| id(r, "char").is_ok_and(|i| i == *of))?;
+        let value = mm(member(row, "value")).unwrap_or_else(|| "no value".to_owned());
+        let limits = member(row, "comparison")?;
+        return Some(format!("{value}, limits {} to {}", mm(member(limits, "lower"))?, mm(member(limits, "upper"))?));
+    }
+    let of = member(body, FIGURES)?;
+    let count = |k: &str| if let Some(V::Num(n)) = member(of, k) { Some(format!("{n:.0}")) } else { None };
+    Some(format!(
+        "deviations from {} to {}, {} on average, of {} points; {} without a match",
+        mm(member(of, "min"))?,
+        mm(member(of, "max"))?,
+        mm(member(of, "mean"))?,
+        count("valid")?,
+        count("no_match")?
+    ))
 }
 
 /// What reading the stored result of an event gave.
@@ -113,15 +181,27 @@ impl Projection<'_> {
         })
     }
 
+    /// Forgets what an earlier run of the same command gave under the same IDs. Another version of its method can have
+    /// given something else.
+    pub(super) fn forget(&mut self, body: &V) {
+        let ids = outputs(body);
+        for i in &ids {
+            self.project.elements.remove(i);
+            self.project.effects.remove(i);
+            self.unjudged.remove(i);
+        }
+        self.project.journal.retain(|e| !e.outputs.iter().any(|(i, _)| ids.contains(i)));
+    }
+
     /// Makes the elements of an event from its stored result; the answer that came with them.
     fn adopt(&mut self, command: &str, params: &V, body: &V, bytes: &[u8]) -> Option<V> {
         if !self.same_inputs(body, bytes) {
             return None;
         }
-        let done = self.project.journal.len();
+        self.forget(body);
         let result = self.project.adopt(command, params, &made(body)?, bytes)?;
         if !points::is(command) && same_result(body, &result).is_err() {
-            self.project.journal.truncate(done);
+            self.forget(body);
             return None;
         }
         self.keep_unjudged(&result);
@@ -148,45 +228,35 @@ impl Projection<'_> {
         let bytes = store.get_blob(&place.address, place.bytes);
         self.poll()?;
         let Ok(bytes) = bytes else {
-            let why = "computed again: what was stored of it is missing or damaged";
-            self.remarks.extend(ids.into_iter().map(|i| (i, why.to_owned())));
+            // Another version of the method would give other numbers under the name of the old ones.
+            if let Some((was, now)) = methods(body, &BTreeMap::new()).filter(|(was, now)| was != now) {
+                return Err(refused(&format!(
+                    "scan.not_stored: what was stored of it is missing or damaged, and this version has another method \
+                     ({now}) than the one that made it ({was})"
+                )));
+            }
+            self.remarks.extend(ids.into_iter().map(|i| (i, Remark::Again)));
             return Ok(Read::Compute(None));
         };
-        // An earlier run of the same command gave the same elements.
-        let before: Vec<_> = ids
-            .iter()
-            .map(|i| (*i, self.project.elements.get(i).cloned(), self.project.effects.get(i).cloned()))
-            .collect();
-        let done = self.project.journal.len();
         if self.adopt(command, params, body, &bytes).is_none() {
             return Ok(Read::Compute(None));
         }
-        let elements = &self.project.elements;
-        let other =
-            |i: &Uuid| if let Some(Element::Field { field, .. }) = elements.get(i) { older(field) } else { None };
-        let other: Vec<(Uuid, String)> = ids.iter().filter_map(|i| Some((*i, other(i)?))).collect();
+        let older = methods(body, &self.project.elements).filter(|(was, now)| was != now);
         // This version cannot check what another version of the method gave.
-        if !self.kept.verify || !other.is_empty() {
-            self.remarks.extend(other);
+        if !self.kept.verify || older.is_some() {
+            if let Some((was, now)) = older {
+                self.remarks.extend(ids.into_iter().map(|i| (i, Remark::Older(was.clone(), now.to_owned()))));
+            }
             return Ok(Read::Done);
-        }
-        self.project.journal.truncate(done);
-        for (i, element, effect) in before {
-            self.project.elements.remove(&i);
-            self.project.effects.remove(&i);
-            self.project.elements.extend(element.map(|e| (i, e)));
-            self.project.effects.extend(effect.map(|e| (i, e)));
         }
         Ok(Read::Compute(Some(bytes)))
     }
 
     /// Computed again, the result was another one or none: the stored one stands, with a word.
-    pub(super) fn stands(&mut self, command: &str, params: &V, body: &V, bytes: &[u8], done: usize) -> bool {
-        self.project.journal.truncate(done);
+    pub(super) fn stands(&mut self, command: &str, params: &V, body: &V, bytes: &[u8]) -> bool {
         let stands = self.adopt(command, params, body, bytes).is_some();
         if stands {
-            let why = "computed again it gives something else; what is stored stands";
-            self.remarks.extend(outputs(body).into_iter().map(|i| (i, why.to_owned())));
+            self.remarks.extend(outputs(body).into_iter().map(|i| (i, Remark::Differs)));
         }
         stands
     }
@@ -209,9 +279,24 @@ impl Projection<'_> {
         store: &Storage,
     ) -> Result<(), HandlerError> {
         let own = self.project.keep(result, &outputs(body)).filter(|_| is_kept(command));
+        let fields: Vec<_> = outputs(body)
+            .iter()
+            .filter_map(|i| {
+                if let Some(Element::Field { field, .. }) = self.project.elements.get(i) {
+                    Some(field.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
         let V::Obj(body) = body else { return Err(mismatch()) };
         let mut put = |bytes: &[u8]| -> Result<Place, HandlerError> {
-            let address = store.put_blob(bytes).map_err(|_| refused("chunk_staging_failed"))?;
+            let failed = |e: OocError| {
+                refused(&format!(
+                    "scan.not_stored: the result could not be stored in the project, which is as it was before: {e}"
+                ))
+            };
+            let address = store.put_blob(bytes).map_err(failed)?;
             if let Some(V::Arr(refs)) = body.get_mut("blob_refs") {
                 refs.push(text(Digest::from_bytes(address).as_str()));
             }
@@ -227,6 +312,19 @@ impl Projection<'_> {
             earlier.push(V::Obj(row));
         }
         body.extend(own.map(|p| (KEPT.to_owned(), V::Obj(p.value()))));
+        if points::evaluates(command) {
+            body.insert(ALGORITHM.into(), text(Project::probe_algorithm()));
+        }
+        if let [field] = &fields[..] {
+            body.insert(ALGORITHM.into(), text(&field.provenance().algorithm_id.to_string()));
+            if let Ok(s) = field.stats() {
+                let some = |x: Option<f64>| x.map_or(V::Null, V::Num);
+                let [max, mean, min] = [s.max, s.mean, s.min].map(some);
+                let [no_match, valid] = [s.no_match, s.valid].map(|n| V::Num(n as f64));
+                let rows = [("max", max), ("mean", mean), ("min", min), ("no_match", no_match), ("valid", valid)];
+                body.insert(FIGURES.into(), obj(rows));
+            }
+        }
         if !earlier.is_empty() {
             body.insert(EARLIER.into(), V::Arr(earlier));
         }

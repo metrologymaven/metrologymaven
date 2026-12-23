@@ -102,6 +102,8 @@ pub(super) struct Comparisons {
     pub open: Vec<(Open, usize)>,
     /// Results that cannot be read; each has a section of its own among `all`.
     pub unread: Vec<Uuid>,
+    /// Comparisons with a remark, by the number of the comparison.
+    pub remarks: Vec<(crate::scan::Remark, usize)>,
 }
 
 impl Comparisons {
@@ -122,7 +124,16 @@ impl Comparisons {
             |open: Open| self.open.iter().filter(|(o, _)| *o == open).map(|(_, n)| *n).collect::<Vec<usize>>();
         let found = Open::ALL.into_iter().map(|open| (open, numbers(open)));
         let open = found.filter(|(_, numbers)| !numbers.is_empty()).map(|(open, numbers)| open.said(&numbers));
-        missing.into_iter().chain(open).collect()
+        let mut remarks: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        for (remark, n) in &self.remarks {
+            remarks.entry(remark.short()).or_default().push(n.to_string());
+        }
+        let remarks = remarks.into_iter().map(|(what, of)| {
+            let one = of.len() == 1;
+            let subject = if one { "Scan comparison" } else { "Scan comparisons" };
+            format!("{subject} {}: {what}; see the remark there.", of.join(", "))
+        });
+        missing.into_iter().chain(open).chain(remarks).collect()
     }
 }
 
@@ -274,7 +285,7 @@ pub(super) fn read(
         _ => bad("the scans of the project cannot be read"),
     };
     let state = host.snapshot(view, ctx.cancel()).map_err(told)?;
-    points.fill(&state.project, *only);
+    points.fill(&state, *only);
     let elements = &state.project.elements;
     let fields = || {
         let of_run = elements.iter().filter(|(id, _)| only.is_none_or(|only| only.contains(*id)));
@@ -307,6 +318,11 @@ pub(super) fn read(
         if let Some(what) = reference.and_then(of_reference) {
             let at = said.iter().position(|(what, _)| what == "Reference").map_or(said.len(), |at| at + 1);
             said.insert(at, ("Remark on the reference".to_owned(), what));
+        }
+        if let Some(remark) = state.remarks.get(id) {
+            let at = said.iter().position(|(what, _)| what == "Method").map_or(said.len(), |at| at + 1);
+            said.insert(at, ("Remark on the result".to_owned(), remark.to_string()));
+            out.remarks.push((remark.clone(), out.all.len() + 1));
         }
         out.all.push(said);
         let open = Open::of(&field.provenance().alignment_id, applied.behind.as_ref());
@@ -360,8 +376,9 @@ mod tests {
 
     #[test]
     fn what_is_open_is_said_the_worst_first() {
-        let of =
-            |open: &[(Open, usize)]| Comparisons { all: vec![vec![]; 3], open: open.to_vec(), unread: vec![] }.first();
+        let of = |open: &[(Open, usize)]| {
+            Comparisons { all: vec![vec![]; 3], open: open.to_vec(), ..Default::default() }.first()
+        };
         assert!(of(&[]).is_empty());
         let one = "Scan comparison 2 is outdated: its alignment, or what went into it, has changed since. Do not use \
                    the deviations; compare again.";
