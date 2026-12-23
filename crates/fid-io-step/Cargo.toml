@@ -27,6 +27,8 @@ fid-geo-dist = { path = "../fid-geo-dist" }
 # IO.CAD.STEP.HDR tests build a real SourceProvenance, whose principal draft holds a CValue.
 # Already in the tree through fid-io-reg.
 fid-canon = { path = "../fid-canon" }
+# IO.CAD.STEP.BREP tests ask for signed distances, whose target needs the frame of the points.
+fid-geo-types = { path = "../fid-geo-types" }
 
 [lints]
 workspace = true

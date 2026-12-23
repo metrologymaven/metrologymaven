@@ -2493,6 +2493,7 @@ dependencies = [
  "fid-geo-dist",
  "fid-geo-frame",
  "fid-geo-nurbs",
+ "fid-geo-types",
  "fid-io-reg",
  "fid-num",
 ]
