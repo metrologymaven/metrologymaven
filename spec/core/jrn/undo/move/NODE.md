@@ -35,7 +35,7 @@ Undo and redo without deleting history, the CORE answer to the incumbents' undo 
 ## Requirements
 
 - **REQ-CORE.JRN.UNDO.MOVE-001** When `journal.undo@1` runs on a branch, the journal shall append a `head_move` entry from the current head to its logical parent and remove no entry.
-- **REQ-CORE.JRN.UNDO.MOVE-002** When `journal.redo@1` runs, the journal shall append a `head_move` entry to a child state of the current head: the named child if given, otherwise the most recently visited child.
+- **REQ-CORE.JRN.UNDO.MOVE-002** When `journal.redo@1` runs, the journal shall append a `head_move` entry to a child state of the current head: the named child if given, otherwise the child that this branch came to last.
 - **REQ-CORE.JRN.UNDO.MOVE-003** If redo is invoked on a head with no child state, then the journal shall return `precondition` with reason `nothing_to_redo`.
 - **REQ-CORE.JRN.UNDO.MOVE-004** When a command commits after an undo, the journal shall set its logical parent to the current head, making it a sibling of the undone state.
 - **REQ-CORE.JRN.UNDO.MOVE-005** If an undo would move the head across an entry of a W3 command, then the journal shall return `precondition` with reason `released_record` and commit nothing.
@@ -44,7 +44,7 @@ Undo and redo without deleting history, the CORE answer to the incumbents' undo 
 - **REQ-CORE.JRN.UNDO.MOVE-008** When undo or redo runs with `steps` n (1 to 100), the journal shall move n states in one `head_move` entry, refusing the whole move if any barrier lies on the path.
 - **REQ-CORE.JRN.UNDO.MOVE-009** When undo or redo without a named child counts its steps, the journal shall not count a state of a W1 command whose only effect is a file in an export root.
 - **REQ-CORE.JRN.UNDO.MOVE-010** While the head is a state that REQ-009 does not count, the journal shall take the children of the counted state before it for children of the head when redo runs.
-- **REQ-CORE.JRN.UNDO.MOVE-011** When an undo goes over a promotion, the journal shall take the head that the branch had before the promotion for the logical parent, count the promotion as one step, and refuse the move if the promotion brought an entry of a W3 command or of a `not_undoable` command other than `journal.request_promote_branch@1`; that head shall count the promotion among its children.
+- **REQ-CORE.JRN.UNDO.MOVE-011** When an undo goes over a promotion, the journal shall take the head that the branch had before the promotion for the logical parent, count the promotion as one step, and refuse the move if the promotion brought an entry of a W3 command or of a `not_undoable` command other than `journal.request_promote_branch@1` and those of requests (`request.*`), which change nothing in the project; if the branch had no command before the promotion, the undo shall be refused with `not_undoable`; that head shall count the promotion among its children.
 - **REQ-CORE.JRN.UNDO.MOVE-012** When redo runs on a branch, the journal shall move only to a state that was committed on that branch or that a state committed on it follows from, and shall otherwise return `precondition` with reason `nothing_to_redo`, also for a named child.
 
 ## Acceptance criteria
