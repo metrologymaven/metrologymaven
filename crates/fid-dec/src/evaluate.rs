@@ -311,8 +311,8 @@ pub fn terms(rule: &DecisionRule) -> Vec<String> {
     out
 }
 
-/// Whether the model in force for this characteristic is made for one place of a scan.
-pub type IsPlace<'a> = dyn Fn(&str) -> bool + 'a;
+/// Whether a model for one place of a scan was ever connected with this characteristic.
+pub type WasPlace<'a> = dyn Fn(&str) -> bool + 'a;
 /// Whether the model with this digest and the binding that the statement names, if it names one, connect the
 /// characteristic in this project: characteristic, model, binding.
 pub type ModelConnected<'a> = dyn Fn(&str, &Digest, Option<&str>) -> bool + 'a;
@@ -327,9 +327,9 @@ pub struct Inputs<'a> {
     pub declarations: &'a Declarations,
     /// It is asked for an evaluated uncertainty.
     pub model_connected: &'a ModelConnected<'a>,
-    /// Whether the model in force for a characteristic is made for one place of a scan
-    /// (`fid_unc::model_bind::ModelBindings::is_place`).
-    pub is_place: &'a IsPlace<'a>,
+    /// Whether a model for one place of a scan was ever connected with a characteristic
+    /// (`fid_unc::model_bind::ModelBindings::was_place`).
+    pub was_place: &'a WasPlace<'a>,
     /// The results, for an earlier uncertainty of one.
     pub results: &'a dyn Results,
 }
@@ -443,7 +443,11 @@ pub fn evaluate(
     let now = inputs.declarations.in_force(result)?;
     let (mut warnings, much_smaller) = (now.warnings(), now.much_smaller());
     // A scan samples a surface, so nothing is decided about a place of one, whatever uncertainty is used (D-130).
-    let of_place = now.of_place || (inputs.is_place)(&result.characteristic.id);
+    // An evaluation of this very result says what it is of. Without one, a model for a place that was ever bound means
+    // that the result can be of a scan: the binding of today may be for the next result.
+    let evaluated = |s: &UncertaintyStatement| s.class() != fid_kunc::EvidenceClass::Uec0 && !s.is_claimed();
+    let unspoken = !result.statement.as_ref().is_some_and(evaluated);
+    let of_place = now.of_place || unspoken && (inputs.was_place)(&result.characteristic.id);
     if of_place && !now.of_place {
         warnings.insert(0, PLACE_BOUND.to_owned());
     }
@@ -590,8 +594,8 @@ pub fn evaluate(
     Ok((view, rule))
 }
 
-/// What stands beside a decision about a characteristic whose model is made for a place of a scan.
-const PLACE_BOUND: &str = "The model that is bound to this characteristic is for one place of a scan. Such a place is described and not decided, whatever uncertainty is stated. If it was measured in another way, such as with a probe, bind the model of that measurement.";
+/// What stands beside a decision about a result that can be of a place of a scan.
+const PLACE_BOUND: &str = "A model for one place of a scan was bound to this characteristic, and nothing says that this result is of another measurement. A place of a scan is described and not decided, whatever uncertainty is stated. Only if this very result was measured in another way, such as with a probe: evaluate it with the model of that measurement and attach the uncertainty to it (unc.bind_model@1, unc.propagate_auto@1, unc.propagate_commit@1). Never do that for a scan.";
 const KERNEL_UNRELEASED: &str = "kernel_unreleased";
 /// What a person has to know before declaring an uncertainty next to a calculated one of an unreleased program.
 const OTHER_SOURCE: &str = "a declared uncertainty has to come from another source than the calculated one that is shown here, such as a certificate or a comparison, and has to name that source; if it is not larger than the calculated one, the result cannot be released";

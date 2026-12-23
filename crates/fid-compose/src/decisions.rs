@@ -991,7 +991,7 @@ fn decision(call: &Call<'_>, params: &CValue, journal: &mut Pending) -> Result<C
     let bindings = bindings(call, &models, &blobs)?;
     let mut ctx = DecCtx {
         model_connected: &|characteristic, model, binding| bindings.connects(&models, characteristic, model, binding),
-        is_place: &|characteristic| bindings.is_place(characteristic),
+        was_place: &|characteristic| bindings.was_place(characteristic),
         principal: call.ctx.principal(),
         branch: call.branch,
         results: call.results,

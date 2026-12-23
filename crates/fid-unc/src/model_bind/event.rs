@@ -235,10 +235,15 @@ impl ModelBindings {
         self.by_characteristic.get(characteristic).map_or(&[], Vec::as_slice)
     }
 
-    /// Whether the model in force for a characteristic is made for one place of a scan. Then nothing is decided about it,
-    /// whatever uncertainty is used (D-130).
-    pub fn is_place(&self, characteristic: &str) -> bool {
-        self.get(characteristic).and_then(|b| self.shapes.get(&b.model.digest)).is_some_and(|s| s.of_place)
+    /// Whether a model for one place of a scan was ever bound to a characteristic, or took its value. Then a result of it
+    /// that no other evaluation speaks for can be of a scan, and nothing is decided about it (D-130). The last binding
+    /// says nothing about the results before it.
+    pub fn was_place(&self, characteristic: &str) -> bool {
+        let of_place = |b: &&Bound| self.shapes.get(&b.model.digest).is_some_and(|s| s.of_place);
+        let takes = |b: &Bound| b.map.values().any(|p| matches!(p, Path::Of(id) if id == characteristic));
+        self.by_characteristic
+            .iter()
+            .any(|(id, bound)| bound.iter().filter(of_place).any(|b| id == characteristic || takes(b)))
     }
 
     /// A characteristic other than `own` that this model was ever bound to.
