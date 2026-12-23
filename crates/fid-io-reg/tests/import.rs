@@ -610,6 +610,31 @@ impl Reader for FlipReader<'_> {
     }
 }
 
+/// A reader with a defect.
+struct Panics(TestPoints);
+impl Reader for Panics {
+    fn format(&self) -> &FormatId {
+        self.0.format()
+    }
+    fn info(&self) -> &ReaderInfo {
+        self.0.info()
+    }
+    fn read(&self, _: &CValue, _: &mut StageSink<'_, '_>, _: &mut ReportBuilder) -> Result<(), IoError> {
+        panic!("a defect of this reader")
+    }
+}
+
+/// A panic of a reader fails its import and not the program.
+#[test]
+fn a_reader_that_panics_fails_its_import() {
+    let tmp = Tmp::new("panics");
+    let (reg, roots, tree) = (registry(), tmp.roots(), project());
+    let cmd = ImportCommand::new(Panics(test_points()), &[]).unwrap();
+    let e = env(&reg, &roots, &tree, Principal::Agent);
+    let err = cmd.prepare(&e, &ImportParams::new("root://in/ok.ftp"), None).unwrap_err();
+    assert_eq!((err.code(), err.bus_code()), ("reader_crashed", ("internal", "handler_failed")));
+}
+
 /// Cancellation inside the bounded source: the real flag, flipped mid-read, fails the very
 /// next read of the file and the import is `cancelled` with nothing to commit.
 #[test]
@@ -647,6 +672,14 @@ fn ac7_replay() {
     let h = env(&reg, &roots, &tree, Principal::Human);
     let raw = cmd.prepare(&h, &ImportParams::new(&tmp.raw_path("ok.ftp")), None).unwrap();
     assert_eq!(cmd.replay(&h, raw.event(), raw.events()).unwrap(), ReplayOutcome::NotReplayable);
+    // Of the path that a person gives, the record keeps the name of the file (D-110).
+    let record = String::from_utf8(raw.event().to_json().unwrap()).unwrap();
+    let report = String::from_utf8(fid_canon::to_canonical_bytes(&raw.report().to_cvalue()).unwrap()).unwrap();
+    let folder = tmp.raw_path("");
+    for text in [&record, &report] {
+        assert!(text.contains(r#""source":"file:ok.ftp""#) && !text.contains(folder.trim_matches('/')), "{text}");
+    }
+    assert_eq!(&ImportEvent::from_json(record.as_bytes()).unwrap(), raw.event());
 }
 
 // ---------------------------------------------------------------------------------------
@@ -858,6 +891,7 @@ fn every_record_is_readable_at_its_bounds() {
         format: FormatId::new("fid-test-points").unwrap(),
         format_named: true,
         unit: Some(LengthUnit::Mm),
+        name: Some("\u{1f529}".repeat(232)),
         stage: id,
         options,
         provenance: p,
@@ -988,14 +1022,58 @@ fn double_import_is_refused() {
     let cmd = generic(test_points(), test_mesh());
     let p =
         cmd.prepare(&env(&reg, &roots, &tree, Principal::Agent), &ImportParams::new("root://in/ok.ftp"), None).unwrap();
+    let there = p.event().entities[0];
     let mut t = tree.clone();
     p.commit(&mut t).unwrap();
     let before = digest(&t);
     let err = cmd
         .prepare(&env(&reg, &roots, &t, Principal::Agent), &ImportParams::new("root://in/ok.ftp"), None)
         .unwrap_err();
-    assert_eq!(err.bus_code(), ("conflict", "id_collision"));
+    assert_eq!((err.code(), err.bus_code()), ("id_collision", ("conflict", "id_collision")));
+    // It names the element that is there, also after somebody has called it otherwise.
+    let name = t.element(&there).unwrap().name().as_untrusted_str().to_string();
+    let said = err.to_string();
+    for part in [format!("\"{name}\""), there.to_string(), "undo that import".into(), "another stage".into()] {
+        assert!(said.contains(&part), "{part}: {said}");
+    }
     assert_eq!(digest(&t), before);
+}
+
+/// The name that the caller gives is that of the one new element. In an import of several it is for those
+/// without a name of their own, and the report says so. The record keeps it, so that a replay gives it again.
+#[test]
+fn the_caller_can_name_the_element() {
+    let tmp = Tmp::new("named");
+    let (reg, roots, tree) = (registry(), tmp.roots(), project());
+    let cmd = generic(test_points(), test_mesh());
+    let environment = env(&reg, &roots, &tree, Principal::Agent);
+    let mut params = ImportParams::new("root://in/ok.ftp");
+    let plain = cmd.prepare(&environment, &params, None).unwrap();
+    assert!(!obj(&plain.event().to_value()).contains_key("name"));
+    params.name = Some("Gehäuse links".into());
+    let named = cmd.prepare(&environment, &params, None).unwrap();
+    assert_eq!(named.event().entities, plain.event().entities);
+    let created = |params: &ImportParams| {
+        let p = cmd.prepare(&environment, params, None).unwrap();
+        let (ids, mut t) = (p.event().entities.clone(), tree.clone());
+        p.commit(&mut t).unwrap();
+        ids.iter().map(|id| t.element(id).unwrap().clone()).collect::<Vec<_>>()
+    };
+    let one = created(&params);
+    assert_eq!(one.len(), 1);
+    assert_eq!(one[0].name().as_untrusted_str(), "Gehäuse links");
+    assert_eq!(st(obj(get(obj(one[0].meta()), PROVENANCE_META_KEY)), "source_file"), "ok.ftp");
+    let json = named.event().to_json().unwrap();
+    let back = ImportEvent::from_json(&json).unwrap();
+    assert_eq!((back.name.as_deref(), &back), (Some("Gehäuse links"), named.event()));
+    assert_eq!(cmd.replay(&environment, &back, named.events()).unwrap(), ReplayOutcome::Identical);
+    assert_eq!(cmd.replay(&environment, plain.event(), plain.events()).unwrap(), ReplayOutcome::Identical);
+    params.source = "root://in/names.ftp".into();
+    let several = cmd.prepare(&environment, &params, None).unwrap();
+    let kept = created(&params).iter().filter(|e| !e.name().as_untrusted_str().starts_with("Gehäuse links")).count();
+    let said: Vec<_> = several.report().warnings().iter().filter(|w| w.code.as_str() == "name_not_for_all").collect();
+    assert_eq!(said.len(), 1);
+    assert!(said[0].detail.text().as_display().to_string().starts_with(&format!("{kept} of the 8 ")), "{said:?}");
 }
 
 /// Params and records are read strictly.
@@ -1007,6 +1085,11 @@ fn params_and_records_are_strict() {
         r#"{"source":"root://in/a.ftp","x":1}"#,
         r#"{"source":"root://in/a.ftp","unit":"furlong"}"#,
         r#"{"source":"root://in/a.ftp","stage":""}"#,
+        r#"{"source":"root://in/a.ftp","name":""}"#,
+        r#"{"source":"root://in/a.ftp","name":7}"#,
+        r#"{"source":"root://in/a.ftp","name":" a"}"#,
+        r#"{"source":"root://in/a.ftp","name":"a\u0007"}"#,
+        r#"{"source":"root://in/a.ftp","name":"a\u0308"}"#,
     ] {
         assert_eq!(ImportParams::from_json(bad.as_bytes(), true).unwrap_err().code(), "bad_params", "{bad}");
     }
@@ -1181,4 +1264,27 @@ fn cas_blobs_store_payloads() {
     assert_eq!(p.event().blob_count, 1);
     assert!(store.has_blob(&d).unwrap());
     assert!(store.has_blob(&p.event().blob_manifest).unwrap());
+}
+
+/// A payload above one blob is a chunked object. Its address is the same with the project store,
+/// in memory and on a dry run, and the store reads the payload back by that address.
+#[cfg(feature = "cas")]
+#[test]
+fn payloads_above_one_blob_are_chunked_objects() {
+    use fid_io_reg::env::import::{content_address, CasBlobs, MAX_PAYLOAD_BYTES};
+    let tmp = Tmp::new("cas-large");
+    let store = fid_store::cas::BlobStore::open(&tmp.raw.join("blobs")).unwrap();
+    let blob = usize::try_from(MAX_PAYLOAD_BYTES).unwrap();
+    for n in [0, 1, blob, blob + 1, 2 * blob, 2 * blob + 5] {
+        let bytes: Vec<u8> = (0..n).map(|i| (i % 251) as u8).collect();
+        let there = CasBlobs(&store).put(&bytes).unwrap();
+        assert_eq!(there, MemoryBlobs::default().put(&bytes).unwrap(), "{n}");
+        assert_eq!(Some(there), content_address(&bytes), "{n}");
+        let known = match fid_store::cas::address_of(&bytes).unwrap() {
+            fid_store::cas::Address::Blob(b) => b.digest,
+            fid_store::cas::Address::Object(o) => o.manifest_digest,
+        };
+        assert_eq!(there, known, "{n}");
+        assert!(store.read_object(&there, n as u64).unwrap() == bytes, "{n}");
+    }
 }

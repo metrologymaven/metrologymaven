@@ -1,7 +1,13 @@
 //! Scan commands on the open project's bus. The only mutable projection lives
 //! for one invocation. A losing concurrent call, a dry run or an undo cannot
 //! publish a stale handle. Imported assets come from the trusted host at open.
-use crate::{compose::invariant, inspection::align::Poses, scan_mesh, ProjectParts};
+use crate::{
+    assets::{self, Asset, Assets, Reference},
+    compose::invariant,
+    inspection::align::Poses,
+    role::{self, Roles},
+    scan_mesh, ProjectParts,
+};
 use fid_bus::error::{BusError, Detail, PreconditionReason};
 use fid_bus::handler::{
     CancelToken, EntityId, Event, EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet,
@@ -88,6 +94,7 @@ pub struct Host {
     inputs: Inputs,
     geometry: Arc<GeometryState>,
     store: Arc<Store>,
+    assets: Arc<Assets>,
 }
 
 /// Measurements, CPU-derived geometry and presentation state reconstructed
@@ -219,7 +226,13 @@ impl Host {
         if inputs.project.namespace != namespace || !inputs.project.journal.is_empty() {
             return Err(invariant("scan importer must supply base elements in this project only"));
         }
-        Ok(Self { inputs, geometry, store, display: Mutex::new(None) })
+        let assets = Arc::new(Assets::new(Arc::clone(&store)));
+        Ok(Self { inputs, geometry, store, assets, display: Mutex::new(None) })
+    }
+
+    /// The imported geometry of the project.
+    pub(crate) fn assets(&self) -> Arc<Assets> {
+        Arc::clone(&self.assets)
     }
 }
 
@@ -309,7 +322,7 @@ fn named(params: &V) -> Vec<&V> {
 /// Names the members that the reports of the scan commands have. Before the first release it changes
 /// whenever a member is added or changed; from then on such a change needs a new major of the command or
 /// a stated default, so that a saved project still opens (`SCAN.CMP.CPT`).
-const REPORTS: &str = "2026-12-23.6";
+const REPORTS: &str = "2026-12-23.7";
 
 /// Whether a command run again gave what the project recorded. An event of an earlier development version
 /// can differ although nothing is damaged.
@@ -421,26 +434,24 @@ impl Projection<'_> {
                 continue;
             }
             let handle = Uuid::parse(s).map_err(|_| invalid())?;
-            if let Some(key) = scan_mesh::current(view, namespace, &handle)? {
-                // What was exported later must not change what this call saw, so it is recorded with it.
-                let key = text(key.as_str());
-                let written = Self::written_from(view, &handle);
-                if let Some(V::Arr(ids)) = &written {
-                    open.extend(ids.iter().cloned());
-                }
-                let bound = written.map(|ids| obj([("digest", key.clone()), ("written_from", ids)])).unwrap_or(key);
-                bindings.insert(s.clone(), bound);
-                continue;
-            }
-            let entity = EntityId::new(s)?;
-            if view.entity(&entity).is_none_or(|e| e.kind != POINT_SET_TYPE) {
-                continue;
-            }
+            let Some(kind) = view.entity(&EntityId::new(s)?).map(|e| e.kind) else { continue };
             let stage = StageListing::read(&BusView(view), namespace)
                 .map_err(|e| fid_project_cmd::tree::to_bus_error(&e))?
                 .active_stage;
-            let (key, _) = valued::current_value(view, &handle, POINT_SET_TYPE, &stage)?;
-            bindings.insert(s.clone(), text(key.as_str()));
+            if kind == POINT_SET_TYPE {
+                let (key, _) = valued::current_value(view, &handle, POINT_SET_TYPE, &stage)?;
+                bindings.insert(s.clone(), text(key.as_str()));
+            } else if let Some(found) = assets::reference(view, &handle, Some(&stage))? {
+                let mut bound = found.to_value();
+                // What was exported later must not change what this call saw, so it is recorded with it.
+                if let (V::Obj(bound), Some(ids)) = (&mut bound, Self::written_from(view, &handle)) {
+                    if let V::Arr(ids) = &ids {
+                        open.extend(ids.iter().cloned());
+                    }
+                    bound.insert("written_from".into(), ids);
+                }
+                bindings.insert(s.clone(), bound);
+            }
         }
         Ok(V::Obj(bindings))
     }
@@ -454,21 +465,25 @@ impl Projection<'_> {
                 self.poses.insert(handle, scan_mesh::pose_of(key).ok_or_else(mismatch)?);
                 continue;
             }
+            // What was exported later must not change what this call saw, so it is recorded with it.
             let written_from = member(key, "written_from");
+            if let Some(found) = Reference::from_value(key) {
+                let element = match self.host.assets.load(view, &found, self.cancel)? {
+                    Asset::Mesh(mesh) => Element::Mesh(Box::new((*mesh).clone())),
+                    Asset::Cloud(data) => Element::Cloud(Box::new(Cloud { data, sparse: None, registration: None })),
+                    Asset::Cad(body) => Element::Cad { body: Box::new((*body).clone()), frame: assets::WORLD },
+                };
+                self.project.elements.insert(handle, element);
+                self.chunks.versions.remove(&handle);
+                copies.extend(self.origin(view, handle, written_from));
+                continue;
+            }
+            // How an earlier version bound an imported mesh.
             let key = if written_from.is_some() { member(key, "digest").ok_or_else(mismatch)? } else { key };
             let V::Str(key) = key else { return Err(mismatch()) };
             if view.entity(&EntityId::new(key)?).is_some_and(|e| e.kind == scan_mesh::VALUE_KIND) {
                 self.project.elements.insert(handle, Element::Mesh(Box::new(scan_mesh::stored(view, key)?)));
-                let Some(file) = Self::file_of(view, &handle) else { continue };
-                let Some(V::Arr(ids)) = written_from else {
-                    self.project.origins.insert(handle, format!("imported from {file}, earlier processing unknown"));
-                    continue;
-                };
-                let words = "which this project itself wrote: it is no new measurement";
-                self.project.origins.insert(handle, format!("imported from {file}, {words}"));
-                // It keeps the history of what it was written from.
-                let read = |v: &V| if let V::Str(s) = v { Uuid::parse(s).ok() } else { None };
-                copies.push((handle, ids.iter().filter_map(read).collect::<Vec<Uuid>>()));
+                copies.extend(self.origin(view, handle, written_from));
                 continue;
             }
             let entity =
@@ -521,6 +536,20 @@ impl Projection<'_> {
             self.project.elements.insert(key, element);
         }
         Ok(())
+    }
+
+    /// Notes where an imported element comes from. When this project wrote its file itself, the answer has
+    /// the elements it was written from: it keeps their history.
+    fn origin(&mut self, view: &dyn StateView, handle: Uuid, written_from: Option<&V>) -> Option<(Uuid, Vec<Uuid>)> {
+        let file = Self::file_of(view, &handle)?;
+        let Some(V::Arr(ids)) = written_from else {
+            self.project.origins.insert(handle, format!("imported from {file}, earlier processing unknown"));
+            return None;
+        };
+        let words = "which this project itself wrote: it is no new measurement";
+        self.project.origins.insert(handle, format!("imported from {file}, {words}"));
+        let read = |v: &V| if let V::Str(s) = v { Uuid::parse(s).ok() } else { None };
+        Some((handle, ids.iter().filter_map(read).collect()))
     }
 
     /// The import that brought an element, by the record that its provenance names.
@@ -655,6 +684,13 @@ impl Projection<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Whether a result has points or a mesh, which are the design or a measurement.
+    fn made_geometry(&self, result: &V) -> bool {
+        let V::Arr(outputs) = output_rows(result) else { return false };
+        let mut made = outputs.iter().filter_map(|o| self.project.elements.get(&id(o, "element").ok()?));
+        made.any(|e| matches!(e, Element::Cloud(_) | Element::Mesh(_) | Element::DerivedMesh(_)))
     }
 
     fn preview(&self, raw: &[u8], publish: bool) -> Result<V, HandlerError> {
@@ -988,6 +1024,15 @@ pub(crate) fn list(host: &Host, view: &dyn StateView, check: bool, stop: &Cancel
     Ok(obj([("count", count(order.len())), ("cannot_be_read", left_out), ("results", V::Arr(shown))]))
 }
 
+/// The parameters of a scan command and the elements it made; `None` for any other event.
+pub(crate) fn made(event: &Event) -> Option<(&V, Vec<Uuid>)> {
+    let body = event.body();
+    if event.type_id().as_str() != OPERATION || string(body, "domain").ok() != Some(DOMAIN) {
+        return None;
+    }
+    Some((member(body, "params")?, outputs(body)))
+}
+
 /// The elements that a scan event made.
 pub(crate) fn outputs(body: &V) -> Vec<Uuid> {
     let rows = member(body, "project_outputs").filter(|_| string(body, "domain").ok() == Some(DOMAIN));
@@ -1147,6 +1192,14 @@ impl Command {
             state.poll()?;
             return Ok((vec![], Some(report)));
         }
+        let roles = Roles::read(view)?;
+        if let Ok(actual) = id(params, "actual") {
+            roles.measured(&actual)?;
+        }
+        if let Ok(nominal) = id(params, "nominal") {
+            roles.designed(&nominal)?;
+        }
+        let doubts = roles.doubts(params)?;
         let mut bindings = Projection::bindings(state.project.namespace, view, params)?;
         let evaluated = self.evaluated(host, view, params, ctx)?;
         let params = evaluated.as_ref().map_or(params, |e| &e.params);
@@ -1214,6 +1267,10 @@ impl Command {
                 ("alignment", evaluated.as_ref().map_or(V::Null, |e| e.record.clone())),
                 ("reports", text(REPORTS)),
                 ("result_digest", digest(&result)?),
+                (
+                    role::KEY,
+                    if state.made_geometry(&result) { role::value(roles.of_sources(params)?) } else { V::Null },
+                ),
             ]);
             if let (Some((event, outputs)), V::Obj(o)) = (kept, &mut body) {
                 o.insert("project_outputs".into(), outputs);
@@ -1227,6 +1284,14 @@ impl Command {
                 Some(V::Obj(report)) => report.insert("alignment".into(), e.record.clone()),
                 _ => o.insert("alignment".into(), e.record.clone()),
             };
+        }
+        if let (false, V::Obj(o)) = (doubts.is_empty(), &mut result) {
+            let of = match o.get_mut("report") {
+                Some(V::Obj(report)) => report,
+                _ => o,
+            };
+            of.insert("warnings_total".into(), text(&doubts.len().to_string()));
+            of.insert("warnings".into(), V::Arr(doubts));
         }
         // Bins of a field say what the field was placed with, and whether that still holds.
         if self.id == fid_scan_cmd::SURFACE_BIN {

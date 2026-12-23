@@ -463,6 +463,10 @@ fn ac5_an_agent_with_a_raw_path_gets_raw_path_forbidden() {
     let event = out.journal().cloned().unwrap();
     assert!(event.target.as_handle().is_none());
     assert_eq!(ExportEvent::from_json(&event.to_json().unwrap()).unwrap(), event);
+    // Of the path that a person gives, the record keeps the name of the file (D-110).
+    let record = String::from_utf8(event.to_json().unwrap()).unwrap();
+    assert!(record.contains(r#""target":"file:a.ftp""#), "{record}");
+    assert!(!record.contains(t.out().to_str().unwrap()), "{record}");
     fs::remove_file(t.out().join("a.ftp")).unwrap();
     assert_eq!(generic(&w).replay(&human, &event, &src).unwrap(), ReplayOutcome::NotReplayable);
 }
@@ -898,9 +902,11 @@ fn real_params_and_results_conform_to_the_published_schemas() {
     let t = Tmp::new("schema");
     let (roots, src, w) = (t.roots(), points(), test_points());
     let env = ExportEnv::new(&reg, &roots, Principal::Script);
-    let real_params =
-        params_json(",\"options\":{\"stride\":3},\"overwrite\":false,\"dry_run\":false", "root://out/a.ftp");
+    let real_params = params_json(",\"options\":{\"stride\":3},\"dry_run\":false", "root://out/a.ftp");
     conforms(&file.params_schema, &real_params, "params").unwrap();
+    // The commands offer to replace a file (D-136).
+    let over = params_json(",\"overwrite\":true", "root://out/a.ftp");
+    conforms(&file.params_schema, &over, "overwrite").unwrap();
     let out = generic(&w).run_value(&env, &real_params, &src).unwrap();
     conforms(&file.result_schema, &wire(&out.report), "result").unwrap();
 

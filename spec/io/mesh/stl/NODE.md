@@ -80,6 +80,7 @@ Synthetic cubes and broken variants under `fixtures/io/mesh/stl/` (CC-BY-4.0, ge
 ## Open questions
 
 - Whether the importer should weld coincident vertices into an indexed mesh is a SCAN processing choice; this leaf keeps triangle soup to stay lossless.
+- Build: the stored payload stays triangle soup. `staged::decode`, through which every command reads imported geometry, joins vertices with equal coordinates (no tolerance, nothing moves), because holes, connected parts and edge normals need shared vertices.
 
 ## Children
 

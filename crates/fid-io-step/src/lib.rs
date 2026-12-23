@@ -25,7 +25,13 @@
 //! The [`geom`] module (spec node `IO.CAD.STEP.GEOM`) maps the geometric entities (points,
 //! placements, curves, surfaces, pcurves) to GEO analytic and NURBS types in metres, and
 //! approximates offset surfaces by NURBS with a recorded sampled error.
+//!
+//! The [`brep`] module (spec node `IO.CAD.STEP.BREP`) builds GEO CAD bodies from the topology,
+//! lists what it had to omit and every defect it found, and repairs nothing. The [`asm`] module
+//! (spec node `IO.CAD.STEP.ASM`) reads the parts, their occurrences and the placement of each.
 
+pub mod asm;
+pub mod brep;
 mod error;
 pub mod geom;
 pub mod header;
@@ -34,11 +40,13 @@ mod print;
 mod real;
 mod text;
 
+pub use asm::{read_products, AsmError, ProductTree};
+pub use brep::{build_bodies, BrepBuild, BrepError, BrepOptions, StepBody};
 pub use error::{Bound, StepError};
 pub use geom::{map_geometry, GeomError, GeomMap, GeomOptions};
 pub use header::{
-    resolve_header, AngleUnit, HeaderError, HeaderOptions, HeaderWarning, StepHeaderInfo, StepLengthUnit, StepSchema,
-    Uncertainty, UnitContext, WarningDetail,
+    defined_unit, resolve_header, AngleUnit, DefinedUnit, HeaderError, HeaderOptions, HeaderWarning, StepHeaderInfo,
+    StepLengthUnit, StepSchema, Uncertainty, UnitContext, WarningDetail,
 };
 pub use print::{print, print_with, PrintOptions, RealStyle};
 
@@ -353,6 +361,9 @@ pub struct ParseReport {
     pub instances: u64,
     /// Deepest list or typed-parameter nesting reached.
     pub max_depth: u32,
+    /// Instances with a typed parameter whose list had no brackets of its own and was read as
+    /// the list it stands for (REQ-IO.CAD.STEP.P21-008), in file order.
+    pub bare_lists: Vec<u64>,
 }
 
 /// A parsed exchange structure.

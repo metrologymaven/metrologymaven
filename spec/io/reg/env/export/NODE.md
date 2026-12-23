@@ -82,7 +82,10 @@ Test-only format `fid-test-points` (shared with `IO.REG.ENV.IMPORT`) and a faili
 
 - Built in `fid-io-reg` (`env::export`): prepare and place, `export.file@1`, `ExportCommand<W>`, the registry definitions, the journal record with replay, and the conformance kit (it takes the command under test and its definition, checks against a stored digest, cancels mid-write and checks that declared options matter). What waits for `CORE.BUS.PIPE.STAGE` (not built yet): the bus adapter that runs the command through `Bus::execute` (so the generated `fid export file` and MCP `export_file` reach it) and that honours the two obligations in Design. Until then AC-1 and AC-6 are tested through the command function.
 - Follow-ups for sibling nodes, proposed in a separate spec PR (this leaf does not edit them): CORE.BUS.PIPE.STAGE needs a requirement that handlers with `fs_effect` run prepare, journal commit, then place or discard, and that a bus `dry_run` maps to the handler's own dry run while still returning the would-be events; IO.REG.DETECT should state the narrowed format-ID alphabet (no `_`), which also governs IO.REG.PROV's `ReaderId`.
+- `overwrite` is a parameter of every registry command that exports a file ([D-136](../../../../../decisions/D-136-an-export-may-replace-a-file.md)). Without it an existing target is `would_overwrite` (CORE.BUS.POL.FS-005). With it an ordinary file is replaced; a link, a folder and a read-only file are still refused.
 - The bus catalogue v3 has no reason finer than `internal/storage` for an OS permission error while writing; a dedicated reason would need catalogue v4.
+- The record and the report hold a human's raw path as `file:<name>`, without its folders (D-110, proposed).
+- Build: no geometry file says that its points are the design and not a measurement. `ExportEnv::notes` carries what the project knows and the file cannot say; for nominal points and meshes the report has the warning `role_not_in_file`. The export events are kept in the project state, so that an import recognises the file by its SHA-256.
 
 ## Children
 

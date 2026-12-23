@@ -25,6 +25,7 @@
 //! listed presence provider and a `principal_upgrade` entry on the open project's journal.
 
 pub mod app;
+mod assets;
 mod cli;
 mod compose;
 mod decisions;
@@ -45,6 +46,7 @@ mod reads;
 mod refdata;
 mod reporting;
 mod requests;
+mod role;
 mod run_results;
 mod run_stage;
 mod runs;

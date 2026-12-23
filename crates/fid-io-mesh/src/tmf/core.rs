@@ -9,11 +9,19 @@ const CORE: &str = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02";
 const OPC: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 const REL: &str = "http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel";
 
+/// The meshes that a file places may take this much for each byte of the file and of what it unpacks to, and
+/// [`PLACED_BY_ANY_FILE`]. A vertex and a triangle take 24 bytes each and have about 30 in XML. So a scan of
+/// any size passes, while a small file that places one mesh again and again does not grow without end.
+const PLACED_PER_BYTE: u64 = 2;
+const PLACED_BY_ANY_FILE: u64 = 256 << 20;
+
 pub type Transform = [f64; 12];
 pub const IDENTITY: Transform = [1., 0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0.];
 #[derive(Clone, Debug)]
 pub struct Item {
     pub object: u32,
+    /// The name of the object, or of the nearest one that holds it. Untrusted, empty when none has one.
+    pub name: Arc<str>,
     pub geometry: Arc<BuiltMesh>,
     /// Build transform and outward-to-inward component transforms, translations in m.
     pub frames: Vec<Transform>,
@@ -51,12 +59,17 @@ pub struct Model {
     /// Foreign optional elements and attributes skipped by this core reader.
     pub ignored_extensions: u64,
 }
+/// Most placed meshes of one package, and most frames on the way to all of them.
+const MAX_ITEMS: usize = 100_000;
+const MAX_FRAMES: usize = 1_000_000;
+
 struct Component {
     object: u32,
     frame: Transform,
 }
 #[derive(Default)]
 struct Object {
+    name: Arc<str>,
     mesh: Option<Arc<BuiltMesh>>,
     parts: Vec<Component>,
 }
@@ -168,6 +181,8 @@ fn model_path(data: &[u8], budget: &mut Budget) -> TmfResult<String> {
 }
 pub(super) fn read(data: &[u8], caller: Option<LengthUnit>, replace: bool, budget: &mut Budget) -> TmfResult<Model> {
     let archive = package::Package::open(data, budget)?;
+    let size = archive.unpacked.saturating_add(data.len() as u64);
+    let most = size.saturating_mul(PLACED_PER_BYTE).saturating_add(PLACED_BY_ANY_FILE);
     let name = model_path(&archive.part("_rels/.rels", budget)?, budget)?;
     let bytes = archive.part(&name, budget)?;
     let mut declared = LengthUnit::Mm;
@@ -218,14 +233,21 @@ pub(super) fn read(data: &[u8], caller: Option<LengthUnit>, replace: bool, budge
                             return Err("unsupported_extension".into());
                         }
                         declared = to_unit(attr(&e, "unit").unwrap_or("millimeter"))?;
-                        unit = resolve_unit(Some(declared), caller, replace)?.unit();
+                        unit = resolve_unit(Some(declared), caller, replace)
+                            .map_err(|e| Error {
+                                text: caller.map(|given| fid_io_reg::env::import::unit_differs(declared, given)),
+                                ..e.into()
+                            })?
+                            .unit();
                     }
                     ("model", "resources") if !resources && !built => resources = true,
                     ("model", "build") if resources && !built => built = true,
                     ("resources", "object") => {
                         current = object_id(&e, "id")?;
-                        budget.charge_alloc(256, at)?;
-                        if objects.insert(current, Object::default()).is_some() {
+                        let name = attr(&e, "name").unwrap_or_default().trim();
+                        budget.charge_alloc(256 + name.len() as u64, at)?;
+                        let object = Object { name: name.into(), ..Object::default() };
+                        if objects.insert(current, object).is_some() {
                             return Err("malformed".into());
                         }
                     }
@@ -298,10 +320,11 @@ pub(super) fn read(data: &[u8], caller: Option<LengthUnit>, replace: bool, budge
     if build.is_empty() {
         return Err("malformed".into());
     }
-    let mut items = Vec::new();
+    let mut items: Vec<Item> = Vec::new();
+    let (mut placed, mut geometry) = (0, 0u64);
     for root in &build {
-        let mut pending = vec![(root, vec![], BTreeSet::new())];
-        while let Some((link, mut frames, mut visited)) = pending.pop() {
+        let mut pending = vec![(root, vec![], BTreeSet::new(), Arc::<str>::from(""))];
+        while let Some((link, mut frames, mut visited, mut name)) = pending.pop() {
             if frames.len() >= 64 {
                 return Err(Error::limit("depth"));
             }
@@ -311,16 +334,28 @@ pub(super) fn read(data: &[u8], caller: Option<LengthUnit>, replace: bool, budge
             let obj = objects.get(&link.object).ok_or("malformed")?;
             budget.charge_elements(1, Position::byte(0))?;
             frames.push(link.frame);
+            if !obj.name.is_empty() {
+                name = Arc::clone(&obj.name);
+            }
             if let Some(mesh) = &obj.mesh {
+                // A few objects that hold each other several times stand for any number of items.
+                placed += frames.len();
+                if items.len() >= MAX_ITEMS || placed > MAX_FRAMES {
+                    return Err(Error::limit("elements"));
+                }
+                geometry = geometry.saturating_add((mesh.counts.vertices + mesh.counts.faces).saturating_mul(24));
+                if geometry > most {
+                    return Err(Error::limit("alloc"));
+                }
                 budget.charge_alloc(160 + frames.len() as u64 * 96, Position::byte(0))?;
-                items.push(Item { object: link.object, geometry: Arc::clone(mesh), frames });
+                items.push(Item { object: link.object, name, geometry: Arc::clone(mesh), frames });
             } else {
                 if obj.parts.is_empty() {
                     return Err("malformed".into());
                 }
                 budget.charge_alloc((256 + frames.len() as u64 * 192) * obj.parts.len() as u64, Position::byte(0))?;
                 for part in obj.parts.iter().rev() {
-                    pending.push((part, frames.clone(), visited.clone()));
+                    pending.push((part, frames.clone(), visited.clone(), Arc::clone(&name)));
                 }
             }
         }

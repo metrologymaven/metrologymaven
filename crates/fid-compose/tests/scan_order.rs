@@ -39,7 +39,11 @@ fn file(points: &[V3], triangles: &[[u64; 3]]) -> Vec<u8> {
         unreferenced_vertices: 0,
     };
     let geometry = BuiltMesh { mesh, source_precision: SourcePrecision::F64, counts, custom_attrs: BTreeMap::new() };
-    tmf::write(&[tmf::Item { object: 1, geometry: Arc::new(geometry), frames: vec![tmf::IDENTITY] }], None).unwrap()
+    tmf::write(
+        &[tmf::Item { object: 1, name: "".into(), geometry: Arc::new(geometry), frames: vec![tmf::IDENTITY] }],
+        None,
+    )
+    .unwrap()
 }
 /// A plate of 100 x 100 x 5 mm with its top at z = 0.
 fn plate() -> Vec<u8> {

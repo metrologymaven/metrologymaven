@@ -34,7 +34,7 @@ use fid_geo_frame::LengthUnit;
 use fid_geo_types::{FrameRef, PointSet};
 use fid_io_reg::detect::{FormatDescriptor, Matcher, Origin, Phase, Registry, Signature, VersionRange};
 use fid_io_reg::env::export::{self, ByteSink, ExportCommand, ExportError, Writer};
-use fid_io_reg::env::import::{self, ImportCommand, ImportError, Reader, StageSink};
+use fid_io_reg::env::import::{self, Counted, ElementSize, ImportCommand, ImportError, Reader, StageSink};
 use fid_io_reg::prov::{to_metres, ReaderId, ReaderInfo, VersionToken};
 use fid_io_reg::report::{Code, FormatId, ReportBuilder, ReportPos, TypeName};
 use fid_io_reg::roots::Direction;
@@ -1572,7 +1572,7 @@ fn encode_staged_point_set_payload(ps: &PointSet) -> Vec<u8> {
     let n = ps.len();
     let cap = 16usize.saturating_add(usize::try_from(n).unwrap_or(0).saturating_mul(24));
     let mut out = Vec::with_capacity(cap);
-    out.extend_from_slice(b"FIDPTS01");
+    out.extend_from_slice(crate::staged::POINTS_MAGIC);
     out.extend_from_slice(&n.to_le_bytes());
     for i in 0..n {
         if let Some(p) = ps.point(i) {
@@ -1796,7 +1796,17 @@ impl Reader for PlyReader {
             sink.declare_format_version(ver);
         }
         sink.declare("encoding", UntrustedText::new(decoded.header.format.as_str()));
+        for said in decoded.header.comments.iter().chain(&decoded.header.obj_info) {
+            sink.free_text(said);
+        }
 
+        let size = match &decoded.geometry {
+            BuiltGeometry::Mesh(bm) => crate::staged::mesh_size(&bm.mesh),
+            BuiltGeometry::PointSet(bp) => {
+                let points = (0..bp.points.len()).filter_map(|i| bp.points.point(i));
+                ElementSize::around(Counted::Points, bp.points.len(), points)
+            }
+        };
         let (prec, counts, type_id, payload) = match &decoded.geometry {
             BuiltGeometry::Mesh(bm) => {
                 (bm.source_precision, bm.counts, STL_ELEMENT_TYPE, encode_staged_mesh_payload(&bm.mesh))
@@ -1847,8 +1857,8 @@ impl Reader for PlyReader {
             }
         }
 
-        let name = if type_id == PLY_POINT_SET_ELEMENT_TYPE { "ply-point-set" } else { "ply-mesh" };
-        sink.add_entity(type_id, &UntrustedText::new(name), &payload, Position::byte(0), report)?;
+        sink.add_entity(type_id, &UntrustedText::new(""), &payload, Position::byte(0), report)?;
+        sink.size_in_file_unit(size);
         Ok(())
     }
 }
@@ -1924,12 +1934,16 @@ impl Writer for PlyWriter {
 
     fn options(&self, given: &CValue) -> Result<CValue, &'static str> {
         let parsed = parse_export_opts(given)?;
-        Ok(CValue::Obj(BTreeMap::from([
+        let mut all = BTreeMap::from([
             ("encoding".to_string(), CValue::Str(parsed.encoding.as_str().to_string())),
             ("precision".to_string(), CValue::Str(parsed.precision.as_str().to_string())),
             ("properties".to_string(), CValue::Arr(parsed.properties.into_iter().map(CValue::Str).collect())),
-            ("unit".to_string(), CValue::Str(parsed.unit.symbol().to_string())),
-        ])))
+        ]);
+        // Without a unit the numbers are metres, and the report says so: see `unit_assumed`.
+        if let Some(unit) = crate::given_unit(given) {
+            all.insert("unit".to_string(), unit);
+        }
+        Ok(CValue::Obj(all))
     }
 
     fn write(
@@ -1941,6 +1955,7 @@ impl Writer for PlyWriter {
     ) -> Result<(), IoError> {
         let parsed = parse_export_opts(opts)
             .map_err(|_| IoError::Malformed { at: Position::byte(0), reason: "invalid_export_options" })?;
+        crate::unit_assumed(opts, report);
         let summary = write_ply(src, &parsed, sink)?;
         for (name, ty) in &summary.omitted_columns {
             if let Ok(tn) = TypeName::new("ply.custom_column") {

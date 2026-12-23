@@ -169,7 +169,7 @@ fn every_oracle_case_matches() {
             blocks.last_mut().unwrap().1.push(line.to_string());
         }
     }
-    assert_eq!(blocks.len(), 45);
+    assert_eq!(blocks.len(), 48);
     for (head, want) in &blocks {
         let mut it = head.split(' ');
         let name = it.next().unwrap();
@@ -446,7 +446,7 @@ fn overridden_contexts_with_different_declared_units_are_separate_groups() {
 
 #[test]
 fn factor_warnings_reach_the_import_report() {
-    let info = resolve("ap203e2_foot_warn.stp", None, false).unwrap();
+    let info = resolve("foot_rounded.stp", None, false).unwrap();
     assert_eq!(info.contexts[&30].length_factor_m, 0.3048, "the exact factor is used");
     assert_eq!(info.warnings.len(), 2);
     let mut report = ReportBuilder::new();
@@ -607,6 +607,7 @@ const CODES: &[&str] = &[
     "unit_required",
     "unit_conflict",
     "step_unit_unsupported",
+    "step_unit_contradiction",
     "malformed",
     "limit_exceeded",
 ];
@@ -674,7 +675,7 @@ fn fuzz_mutations_of_every_fixture_never_panic() {
         .filter(|n| n.ends_with(".stp"))
         .collect();
     names.sort();
-    assert_eq!(names.len(), 29);
+    assert_eq!(names.len(), 32);
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
     let mut resolved = 0;
     for name in &names {
@@ -1078,4 +1079,112 @@ fn a_negative_zero_uncertainty_reads_as_zero() {
     assert_eq!(&*u.authored, "-0.");
     assert_eq!(u.value.to_bits(), 0);
     assert_eq!(info.unit_groups().len(), 2);
+}
+
+/// A context whose length unit is the conversion of `factor` over the millimetre.
+fn converted(name: &str, factor: &str) -> Result<StepHeaderInfo, HeaderError> {
+    let text = std::fs::read_to_string(dir().join("mm_conversion.stp")).unwrap();
+    let text = text.replace("'MILLIMETRE'", &format!("'{name}'")).replace("(1.)", &format!("({factor})"));
+    resolve_header(&parse(text.as_bytes()).unwrap(), &HeaderOptions::default())
+}
+
+#[test]
+fn ac6_ac7_units_are_read_by_their_factor() {
+    for (name, factor, metres) in [
+        ("MILLIMETRE", "1.", 0.001),
+        ("millimeter", "1.", 0.001),
+        ("Centimetre", "10.", 0.01),
+        ("CENTIMETER", "10.", 0.01),
+        ("METRE", "1000.", 1.0),
+        ("meter", "1000.", 1.0),
+        ("MICROMETRE", "0.001", 1e-6),
+        ("MICROMETER", "1.E-3", 1e-6),
+        ("NANOMETRE", "1.E-6", 1e-9),
+        ("NANOMETER", "1.E-6", 1e-9),
+        ("INCH", "25.4", 0.0254),
+        ("Foot", "304.8", 0.3048),
+    ] {
+        let info = converted(name, factor).unwrap();
+        assert_eq!((info.contexts[&30].length_factor_m, info.warnings.len()), (metres, 0), "{name}");
+        // The other context keeps its own unit.
+        assert_eq!(info.contexts[&31].length_factor_m, 0.0254);
+    }
+    for (name, factor) in [("MILLIMETRE", "1000."), ("INCH", "1."), ("METRE", "1.")] {
+        let e = converted(name, factor).unwrap_err();
+        assert_eq!(e.code(), "step_unit_contradiction");
+        let said = format!("the unit #23 is named \"{name}\", but the file gives it {factor} mm");
+        assert!(e.to_string().ends_with(&said), "{e}");
+    }
+    for (name, factor) in [("YARD", "914.4"), ("", "3.")] {
+        assert_eq!(converted(name, factor).unwrap_err().code(), "step_unit_unsupported", "{name}");
+    }
+    for (name, factor, unit) in
+        [("FOOT", "304.8006096", "foot"), ("US SURVEY FOOT", "304.8006", "foot"), ("INCH", "25.40005080", "inch")]
+    {
+        let e = converted(name, factor).unwrap_err();
+        let said = format!("step_unit_unsupported: the unit #23 is the US survey {unit}, which is not supported");
+        assert_eq!((e.to_string(), e.code(), e.entity()), (said, "step_unit_unsupported", Some(23)));
+    }
+    // The names of a review and of further languages, each with its own factor and with a wrong one.
+    for (name, factor) in [
+        ("MM", "1."),
+        ("MILLIMETERS", "1."),
+        ("MILLIMETRE ", "1."),
+        ("milli-metre", "1."),
+        ("MILIMETRO", "1."),
+        ("Millimetri", "1."),
+        ("HAOMI", "1."),
+        ("MIRI", "1."),
+        ("Zentimeter", "10."),
+        ("SENCHIMEETORU", "10."),
+        ("CM", "10."),
+        ("M", "1000."),
+        ("MIKRON", "1.E-3"),
+        ("INCHES", "25.4"),
+        ("in.", "25.4"),
+        ("\"", "25.4"),
+        ("Zoll", "25.4"),
+        ("POUCE", "25.4"),
+        ("POLLICI", "25.4"),
+        ("PULGADA", "25.4"),
+        ("POLEGADAS", "25.4"),
+        ("FEET", "304.8"),
+        ("''", "304.8"),
+        ("PIEDS", "304.8"),
+    ] {
+        let info = converted(name, factor).unwrap();
+        assert_eq!(info.warnings, [], "{name}");
+        assert_eq!(info.contexts[&30].length_factor_m, factor.parse::<f64>().unwrap() / 1000.0, "{name}");
+        for wrong in ["1000.", "1.", "25.4"].into_iter().filter(|w| *w != factor) {
+            assert_eq!(converted(name, wrong).unwrap_err().code(), "step_unit_contradiction", "{name} {wrong}");
+        }
+    }
+    assert_eq!(converted("M\\X\\C8TRE", "1.").unwrap_err().code(), "step_unit_contradiction");
+    assert_eq!(converted("DECIMETRE", "1000.").unwrap_err().code(), "step_unit_contradiction");
+    assert_eq!(converted("DECIMETRE", "100.").unwrap_err().code(), "step_unit_unsupported");
+    let info = converted("a \"unit\"", "25.4").unwrap();
+    let codes: Vec<_> = info.warnings.iter().map(|w| (w.entity, w.code)).collect();
+    assert_eq!((info.contexts[&30].length_factor_m, codes), (0.0254, vec![(23, "length_unit_by_factor")]));
+    let mut report = ReportBuilder::new();
+    info.record_warnings(&mut report).unwrap();
+    assert_eq!(report.warnings_total(), 1);
+    // The debug form escapes what is escaped already.
+    let shown = format!("{report:?}").replace('\\', "");
+    let said = r#"#23: the unit "a "unit"" is not known and is taken as in, because the file gives it 25.4 mm"#;
+    assert!(shown.contains(said), "{shown}");
+}
+
+#[test]
+fn ac9_a_degree_that_is_none() {
+    let text = std::fs::read_to_string(dir().join("ap214_inch.stp")).unwrap();
+    assert!(text.contains("0.017453292519943295") || text.contains("DEGREE"));
+    let factor = text.split("PLANE_ANGLE_MEASURE(").nth(1).unwrap().split(')').next().unwrap().to_string();
+    let with = |f: &str| {
+        let text = text.replace(&format!("PLANE_ANGLE_MEASURE({factor})"), &format!("PLANE_ANGLE_MEASURE({f})"));
+        resolve_header(&parse(text.as_bytes()).unwrap(), &HeaderOptions::default())
+    };
+    let e = with("1.").unwrap_err();
+    assert_eq!(e.code(), "step_unit_contradiction");
+    assert!(e.to_string().ends_with("is named \"DEGREE\", but the file gives it 1. rad"), "{e}");
+    assert!(with("0.01745").is_ok());
 }
