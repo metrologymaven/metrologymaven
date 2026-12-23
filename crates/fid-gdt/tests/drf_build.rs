@@ -1067,6 +1067,7 @@ fn a_lying_shaft_is_a_datum_and_its_document_conforms() {
         said.starts_with("proven") && said.contains("within the searched region") && said.contains("axis"),
         "{said}"
     );
+    assert!(said.contains("`axis_lean`") && !said.contains("not known"), "{said}");
     // And how far the axis may lean, as a number and in words that give no less.
     let lean = obj(&fit["axis_lean"]);
     let bits = u64::from_str_radix(st(&lean["angle"]).trim_start_matches("0x"), 16).unwrap();
@@ -1074,6 +1075,7 @@ fn a_lying_shaft_is_a_datum_and_its_document_conforms() {
     let shown: f64 =
         says.strip_prefix("the axis may lean by up to ").unwrap().split(' ').next().unwrap().parse().unwrap();
     assert!(degrees > 0.0 && shown >= degrees && shown < degrees + 0.0101, "{says} for {degrees}");
+    assert!(says.ends_with("none that leans farther fits the measured points as well"), "{says}");
     // An upright one is proven without a region.
     let built = w.build(&mut DrfStore::new(), H, &["B"], false).unwrap();
     let document = fid_canon::parse(built.drf_bytes()).unwrap();

@@ -639,18 +639,20 @@ fn digest_or_null(d: Option<Digest>) -> CValue {
 }
 
 /// What the document says of the size of a cylinder: whether another one can be smaller, where that was looked for,
-/// and that it is not about the axis.
-pub(crate) const OPTIMA: [&str; 3] = [
+/// and where the document says how far its axis may lean.
+pub(crate) const OPTIMA: [&str; 4] = [
     "proven to be the smallest one; how far its axis can be from one as good is not known",
     "proven to be the smallest one within the searched region; how far its axis can be from one as good is not known",
     "not proven to be the smallest one",
+    "proven to be the smallest one within the searched region; `axis_lean` says how far its axis may lean",
 ];
 
 fn optimum(e: &DatumEvidence) -> &'static str {
-    match (e.proven, e.optimality) {
-        (true, "global_in_region") => OPTIMA[1],
-        (true, _) => OPTIMA[0],
-        (false, _) => OPTIMA[2],
+    match (e.proven, e.optimality, e.lean) {
+        (false, ..) => OPTIMA[2],
+        (true, "global_in_region", AxisLean::NotAsked) => OPTIMA[1],
+        (true, "global_in_region", _) => OPTIMA[3],
+        (true, ..) => OPTIMA[0],
     }
 }
 
@@ -658,7 +660,7 @@ fn optimum(e: &DatumEvidence) -> &'static str {
 pub(crate) const LEAN_UNKNOWN: &str = "the measured points do not show how far the axis may lean: measure more points, all around and over a longer part of the feature";
 /// The sentence with a bound, before and after the degrees.
 pub(crate) const LEAN_SAYS: [&str; 2] =
-    ["the axis may lean by up to ", " degrees: another one that far away fits the measured points as well"];
+    ["the axis may lean by up to ", " degrees: none that leans farther fits the measured points as well"];
 
 /// The member `axis_lean` of a cylinder that is free to turn about the normal of the first plane: the bound in radians,
 /// `null` if there is none, and the same in words, in degrees rounded up to hundredths.
