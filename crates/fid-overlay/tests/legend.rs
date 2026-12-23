@@ -61,6 +61,7 @@ fn rows_are_the_committed_edges_and_the_kernel_counts() {
         lower: lower.map(Into::into),
         upper: upper.map(Into::into),
         count,
+        metal: false,
     };
     assert_eq!(
         l.rows,

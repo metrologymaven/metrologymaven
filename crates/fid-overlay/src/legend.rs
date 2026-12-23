@@ -6,6 +6,7 @@
 //! percentages, the histogram and the IDs of palette and formatter of `VIZ.OVERLAY.LEGEND` are not built: a
 //! visitor of a published picture cannot make anything of an ID, and the manifest has them.
 use crate::cmap::{
+    metal::Metal,
     shade::{Class, Limits, Shade, Shading, NO_DATA_COLOURS},
     spec::{self, ColorMapSpec, Mode},
 };
@@ -51,6 +52,8 @@ pub struct Row {
     pub lower: Option<String>,
     pub upper: Option<String>,
     pub count: u64,
+    /// Drawn as metal in place of the colour, in the realistic look.
+    pub metal: bool,
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct Legend {
@@ -340,7 +343,7 @@ impl Legend {
         for (i, band) in shading.key.iter().enumerate() {
             let lower = i.checked_sub(1).and_then(|k| edges.get(k)).cloned();
             let count = band.count.ok_or(Error::Mode)?;
-            rows.push(Row { colour: band.colour, lower, upper: edges.get(i).cloned(), count });
+            rows.push(Row { colour: band.colour, lower, upper: edges.get(i).cloned(), count, metal: false });
         }
         rows.reverse();
         let mut content = spec.content_json().map_err(|_| Error::Stale)?;
@@ -368,6 +371,14 @@ impl Legend {
         })
     }
 
+    /// Says which band is metal in the realistic look. The words name the band and judge nothing.
+    pub fn show_metal(&mut self, metal: Metal) {
+        for row in &mut self.rows {
+            row.metal = metal == Metal::Band(row.colour);
+        }
+        self.remarks.extend(metal_words(metal, &self.rows, self.unit));
+    }
+
     pub fn to_value(&self) -> V {
         let text = |s: &str| V::Str(s.to_owned());
         let opt = |s: &Option<String>| s.as_ref().map_or(V::Null, |s| text(s));
@@ -376,12 +387,16 @@ impl Legend {
             .rows
             .iter()
             .map(|r| {
-                V::Obj(BTreeMap::from([
+                let mut row = BTreeMap::from([
                     ("colour".into(), hex(r.colour)),
                     ("lower".into(), opt(&r.lower)),
                     ("upper".into(), opt(&r.upper)),
                     ("count".into(), V::Str(r.count.to_string())),
-                ]))
+                ]);
+                if r.metal {
+                    row.insert("shown_as".into(), text("metal"));
+                }
+                V::Obj(row)
             })
             .collect();
         let mut out = BTreeMap::from([
@@ -415,6 +430,30 @@ impl Legend {
         let bytes = to_canonical_bytes(&self.to_value()).map_err(|_| Error::Stale)?;
         Ok(Digest::from_bytes(digest_bytes(&bytes).0))
     }
+}
+
+/// "Within -0.02 to +0.02 mm: shown as metal".
+fn metal_words(metal: Metal, rows: &[Row], unit: LengthUnit) -> Option<String> {
+    let what = match metal {
+        Metal::Limits => "the limits".to_owned(),
+        Metal::Band(colour) => format!("{} {}", rows.iter().find(|r| r.colour == colour)?.label(), unit.symbol()),
+        Metal::Nothing => return None,
+    };
+    Some(format!("Within {what}: shown as metal"))
+}
+/// The same words for a picture without a legend.
+pub fn metal_line(metal: Metal, spec: &ColorMapSpec, shading: &Shading) -> Result<Option<String>, Error> {
+    let input = spec.input();
+    let edges = input.edges_m.iter().map(|e| edge(e, input.display_unit)).collect::<Result<Vec<_>, _>>()?;
+    let row = |(i, b): (usize, &crate::cmap::shade::KeyBand)| Row {
+        colour: b.colour,
+        lower: i.checked_sub(1).and_then(|k| edges.get(k)).cloned(),
+        upper: edges.get(i).cloned(),
+        count: b.count.unwrap_or(0),
+        metal: false,
+    };
+    let rows: Vec<Row> = shading.key.iter().enumerate().map(row).collect();
+    Ok(metal_words(metal, &rows, input.display_unit))
 }
 
 /// The digest of what is shown: where each sample is, its value and its status, and the corners of the
@@ -651,6 +690,15 @@ impl NotePanel {
     }
 }
 
+/// A field that looks like metal: grey, with a bright streak across.
+fn sheen(panel: &mut Panel, [left, top, wide, high]: [f64; 4]) {
+    const STRIPES: [u8; 12] = [0x6c, 0x78, 0x8a, 0xa2, 0xc4, 0xee, 0xf6, 0xd0, 0xac, 0x92, 0x80, 0x72];
+    let each = wide / STRIPES.len() as f64;
+    for (i, grey) in STRIPES.iter().enumerate() {
+        panel.rect([left + i as f64 * each, top, each, high], linear([*grey; 3]));
+    }
+}
+
 impl Row {
     /// A band holds its upper edge and not its lower one.
     fn label(&self) -> String {
@@ -737,7 +785,11 @@ impl<'a> Layout<'a> {
         y += size * 0.7;
         let count = Look { right: true, ..PLAIN };
         for row in &legend.rows {
-            panel.rect([inner, y, size * 1.7, step], linear(row.colour));
+            if row.metal {
+                sheen(&mut panel, [inner, y, size * 1.7, step]);
+            } else {
+                panel.rect([inner, y, size * 1.7, step], linear(row.colour));
+            }
             let base = y + step / 2. + label * 0.35;
             pen.write(&mut panel, &row.label(), [inner + size * 2.4, base], label, PLAIN)?;
             pen.write(&mut panel, &grouped(row.count), [right, base], label, count)?;

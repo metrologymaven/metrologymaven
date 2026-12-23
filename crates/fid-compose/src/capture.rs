@@ -44,6 +44,7 @@ use fid_geo_frame::Transform;
 use fid_geo_ooc::ChunkStore;
 use fid_overlay::{
     cmap::{
+        metal::{self, Metal},
         shade::{shade_field, Limits, Shade, Shading, MAP_BACKGROUND},
         spec::{self, Catalogue, Mode, Resolution},
     },
@@ -56,6 +57,7 @@ use fid_project_cmd::SharedSource;
 use fid_render::{
     headless::{HeadlessError, Renderer},
     scene::idtab::IdTable,
+    shade::real::{self, Look, Material},
 };
 use fid_scan_cmd::Element;
 use fid_store::settings::FileStore;
@@ -171,6 +173,20 @@ impl<'a> Args<'a> {
             Some(_) => Err(bad("InvalidParams")),
         }
     }
+    fn look(&self) -> Result<Look, BusError> {
+        match self.text("look")? {
+            None | Some("measuring") => Ok(Look::Measuring),
+            Some("realistic") => Ok(Look::Realistic),
+            Some(_) => Err(bad("InvalidParams")),
+        }
+    }
+    /// Whether the realistic look has all colours of the key, and no metal within the middle band.
+    fn all_colours(&self, look: Look) -> Result<bool, BusError> {
+        match self.flag("all_colours")? {
+            true if look == Look::Measuring => Err(bad("all_colours needs look realistic: the other has them always")),
+            all => Ok(all),
+        }
+    }
     fn count(&self, key: &str) -> Result<Option<u32>, BusError> {
         match self.0.get(key) {
             None => Ok(None),
@@ -201,6 +217,9 @@ struct Subject {
     legend: Option<(Legend, Pen)>,
     /// What the picture has to say when it has no legend.
     notes: Option<Notes>,
+    /// What of each coloured element is metal in the realistic look, and the words for it.
+    metal: BTreeMap<Uuid, Metal>,
+    metal_words: Vec<String>,
     about: BTreeMap<String, V>,
     /// Whether it shows a colour map.
     mapped: bool,
@@ -340,13 +359,47 @@ impl Subject {
         Ok(())
     }
 
+    /// Makes this ready for the realistic look: metal within the band, or `all` colours, and what the picture
+    /// then has to say.
+    fn realistic(&mut self, all: bool) -> Result<(), Refusal> {
+        let mut said = real::notes(&Material::default(), self.mapped);
+        if all {
+            self.metal.values_mut().for_each(|m| *m = Metal::Nothing);
+        }
+        metal::dress(&mut self.scene, &self.metal);
+        match (&mut self.legend, &mut self.notes) {
+            (Some((legend, _)), _) => {
+                if let Some(metal) = self.metal.values().next() {
+                    legend.show_metal(*metal);
+                }
+                legend.remarks.append(&mut said);
+                self.about.insert("legend".into(), legend.to_value());
+                self.about.insert("legend_digest".into(), text(legend.digest()?.as_str()));
+            }
+            (None, notes) => {
+                if !all {
+                    said.splice(0..0, std::mem::take(&mut self.metal_words));
+                }
+                match notes {
+                    Some(notes) => notes.facts.append(&mut said),
+                    None => *notes = Some(Notes { said: Vec::new(), facts: said, pen: Pen::new()? }),
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// How many times larger than `size` this has to be rendered, so that no stroke of its text is lost.
-    fn supersample(&self, view: &ViewState) -> Result<u32, Refusal> {
+    /// The realistic look needs none: it adds up many pictures that are shifted by parts of a pixel.
+    fn supersample(&self, view: &ViewState, look: Look) -> Result<u32, Refusal> {
         let px = match (&self.legend, &self.notes) {
             (Some((legend, pen)), _) => legend::Layout::new(legend, pen, view)?.smallest_px(),
             (None, Some(Notes { said, facts, pen })) => NotePanel::new(said, facts, pen, view)?.smallest_px(),
             _ => return Ok(1),
         };
+        if look == Look::Realistic {
+            return Ok(1);
+        }
         let labels = self.labels.as_ref().and_then(labels::Labels::smallest_px);
         Ok(legend::supersample(labels.map_or(px, |l| l.min(px))))
     }
@@ -420,6 +473,8 @@ fn field_subject(
     let mut legend = Legend::new(map, &binned, &shading, field.digest(), samples, surface)?;
     legend.facts.unjudged = state.unjudged.get(&id).copied();
     let shown = maps::record([actual, &id], field.digest(), map, &shading, &legend.facts, &state.project);
+    let metal = Metal::of(&shading);
+    let metal_words = legend::metal_line(metal, map, &shading)?.into_iter().collect();
     let mut said = placed.notes;
     let mut hints = Vec::new();
     if let Some(points) = legend.facts.unjudged {
@@ -465,6 +520,8 @@ fn field_subject(
         colormap: Some(map.digest()),
         legend,
         notes,
+        metal: BTreeMap::from([(*actual, metal)]),
+        metal_words,
         about,
         mapped: true,
         hints: Vec::new(),
@@ -523,6 +580,25 @@ fn notes_of<'a>(parts: impl IntoIterator<Item = &'a Subject>) -> V {
         }
     }
     V::Arr(all.into_iter().map(|n| text(n)).collect())
+}
+
+/// What the manifest says about the light of a picture in the realistic look.
+fn lit(still: &shot::Still) -> Vec<(String, V)> {
+    let Some(light) = still.light else { return Vec::new() };
+    let m = Material::default();
+    let material = obj([
+        ("base_linear", V::Arr(m.base.iter().map(|x| V::Num(f64::from(*x))).collect())),
+        ("metal", V::Num(f64::from(m.metal))),
+        ("roughness", V::Num(f64::from(m.rough))),
+        ("normals_averaged", V::Bool(m.averaged)),
+        ("measured", V::Bool(false)),
+    ]);
+    vec![
+        ("look".to_owned(), text("realistic")),
+        ("material".to_owned(), material),
+        ("light_level".to_owned(), text(light.level.as_str())),
+        ("light_directions".to_owned(), V::Num(light.done.into())),
+    ]
 }
 
 /// The event of a dry run. Nothing is rendered or stored, so there is no digest in it, but what is
@@ -629,11 +705,12 @@ impl Shared {
         let shown = |(id, _): &(&Uuid, &Vec<Shade>)| coloured(id);
         let mapped = colours.iter().any(|c| shown(&c));
         let (mut notes, mut hints) = (None, Vec::new());
+        let (mut metal, mut metal_words) = (BTreeMap::new(), Vec::new());
         if let (Some(host), true) = (&self.scan, mapped) {
             let snapshot = host.snapshot(state, ctx.cancel())?;
             let (mut said, records) = placed::of_all(&snapshot, &coloured, &self.poses, state, ctx)?;
             about.insert("alignments".to_owned(), records);
-            let (mut facts, mut maps) = (Vec::new(), Vec::new());
+            let (mut facts, mut maps, mut words) = (Vec::new(), Vec::new(), Vec::new());
             for (id, shades) in colours.iter().filter(shown) {
                 let surface = scene.meshes.iter().any(|m| m.entity == *id);
                 let of = |field: &&Uuid| matches!(snapshot.project.elements.get(field), Some(Element::Field { actual, .. }) if actual == id);
@@ -645,6 +722,9 @@ impl Shared {
                 let shown = maps::record([id, field], digest, map, &shading, &counted, &snapshot.project);
                 maps.push(shown.ok_or_else(|| missing("unknown_color_map"))?);
                 facts.push((id, name_of(id, state), counted, map.input().display_unit));
+                let of = Metal::of(&shading);
+                metal.insert(*id, of);
+                words.push(legend::metal_line(of, map, &shading).map_err(Refusal::from)?);
             }
             about.insert("maps".to_owned(), V::Arr(maps));
             let pen = Pen::new().map_err(Refusal::from)?;
@@ -660,11 +740,25 @@ impl Shared {
                     hints.push(Unjudged::COMPARE_AGAIN.to_owned());
                 }
             }
+            for ((name, ..), line) in named.iter().zip(words) {
+                metal_words.extend(line.map(|l| if named.len() > 1 { format!("{name}: {l}") } else { l }));
+            }
             let facts = legend::fact_lines(&named).map_err(Refusal::from)?;
             notes = Some(Notes { said, facts, pen });
         }
-        let mut subject =
-            Subject { scene, ids, colormap: None, legend: None, notes, about, mapped, hints: Vec::new(), labels: None };
+        let mut subject = Subject {
+            scene,
+            ids,
+            colormap: None,
+            legend: None,
+            notes,
+            metal,
+            metal_words,
+            about,
+            mapped,
+            hints: Vec::new(),
+            labels: None,
+        };
         hints.iter().for_each(|h| subject.hint(h));
         Ok(subject)
     }
@@ -737,7 +831,9 @@ impl Animation {
             background: Background::parse(args.text("background")?.unwrap_or("theme"))
                 .ok_or_else(|| bad("bad background"))?,
             supersample: args.count("supersample")?.unwrap_or(1),
+            look: args.look()?,
         };
+        let all_colours = args.all_colours(format.look)?;
         if !size.iter().all(|v| shot::SIDE_PX.contains(v)) {
             return Err(bad("SizeExceedsAdapterLimit").into());
         }
@@ -789,6 +885,9 @@ impl Animation {
             .iter()
             .map(|f| self.0.subject(*f, &looks, [legend, false], state, ctx, &mut read))
             .collect::<Result<Vec<_>, _>>()?;
+        if format.look == Look::Realistic {
+            parts.iter_mut().try_for_each(|p| p.realistic(all_colours))?;
+        }
         let framed = match &path {
             None => args.text("start_view")?.is_some_and(|n| n.starts_with("fit:")),
             Some(names) => names.iter().any(|n| n.starts_with("fit:")),
@@ -834,7 +933,7 @@ impl Animation {
         }
         format.background = background(args.text("background")?, parts.iter().any(|p| p.mapped))?;
         for (part, view) in parts.iter().flat_map(|p| cameras.first().map(|v| (p, v))) {
-            format.supersample = format.supersample.max(part.supersample(view)?);
+            format.supersample = format.supersample.max(part.supersample(view, format.look)?);
         }
         let [w, h] = size.map(|v| v.saturating_mul(format.supersample));
         anim::check_size(total, w, h).map_err(Refusal::from)?;
@@ -880,7 +979,7 @@ impl Animation {
             subject.bind(&mut view)?;
             let fixed = subject.scene.meshes.len();
             subject.draw_legend(&view)?;
-            let still = shot::still(&mut renderer, &subject.scene, &view, format).map_err(Refusal::from)?;
+            let still = shot::still(&mut renderer, &subject.scene, fixed, &view, format).map_err(Refusal::from)?;
             subject.scene.meshes.truncate(fixed);
             let image = put(&shot::png(&still).map_err(Refusal::from)?)?;
             frames.push(Frame { image, render: still.render.image_sha256, view });
@@ -899,7 +998,9 @@ impl Animation {
                 segments.push(keep(s, &mut put)?);
             }
         }
-        let first = base.ok_or_else(|| bad("NoFrames"))?.render;
+        let first = base.ok_or_else(|| bad("NoFrames"))?;
+        let light = lit(&first);
+        let first = first.render;
         let scenes = parts.iter().map(|p| p.scene.digest()).collect::<Vec<_>>();
         let mut about = if parts.len() == 1 {
             parts.pop().map(|p| p.about).unwrap_or_default()
@@ -929,6 +1030,7 @@ impl Animation {
             ("adapter".to_owned(), text(&first.adapter)),
             ("tier".to_owned(), text(&format!("{:?}", first.tier))),
         ]);
+        about.extend(light);
         let bytes = anim::manifest(about, &frames).ok_or_else(|| storage("manifest"))?;
         let manifest = put(&bytes)?;
         let mut result = BTreeMap::from([
@@ -1342,11 +1444,17 @@ mod tests {
             assert_eq!(said.len(), 2);
             assert!(said[0].contains("0.0000") && said[1].contains("+0.4000"), "{name}: {said:?}");
             assert_eq!([0, 1].map(|i| said[i].contains("behind the surface")), [!cloud, false], "{name}: {said:?}");
+            let over = subject.scene.meshes.len();
             subject.draw_legend(&view).unwrap();
             subject.enlarge_points(2);
-            let format =
-                Format { width: 1600, height: 900, background: Background::Solid(MAP_BACKGROUND), supersample: 2 };
-            let still = shot::still(&mut renderer, &subject.scene, &view, format).unwrap();
+            let format = Format {
+                width: 1600,
+                height: 900,
+                background: Background::Solid(MAP_BACKGROUND),
+                supersample: 2,
+                look: Look::Measuring,
+            };
+            let still = shot::still(&mut renderer, &subject.scene, over, &view, format).unwrap();
             // Every point is as large as in the window: about five by five pixels.
             // Right of the legend.
             let part = still.rgba.chunks_exact(4).enumerate().filter(|(i, _)| i % 1600 > 700);
