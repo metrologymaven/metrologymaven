@@ -199,7 +199,9 @@ fn notices(result: &CValue, s: &mut String) {
             s.push_str(&format!("advice: {advice}\n"));
         }
     }
-    if let Some(weakness) = text(o.get("weakness")) {
+    // The scan commands have it in their `report`.
+    let report = if let Some(CValue::Obj(r)) = o.get("report") { r } else { o };
+    if let Some(weakness) = text(report.get("weakness")) {
         s.push_str(&format!("warning: {weakness}\n"));
     }
     let Some(CValue::Arr(warnings)) = o.get("warnings") else { return };

@@ -649,10 +649,13 @@ impl BestfitOutput {
         self.advice
     }
 
-    /// The steps of a run that did not converge came to rest within the tolerances, and only a direction that nothing holds
-    /// kept it from ending `ok`. A caller that says so to its user can take [`BestfitOutput::not_converged_pose`].
-    pub fn rests_where_open(&self) -> bool {
-        self.open && self.verdict == Verdict::Stopped(Stopped::Stalled)
+    /// The steps of a run that did not converge came to rest within the tolerances, and no step of Newton confirmed it: a
+    /// direction is open, or the part can tip to either side. [`BestfitOutput::not_converged_pose`] is that place then: it
+    /// is the best one of the run, and `false` is returned where that has other points than the last one.
+    pub fn rests_unconfirmed(&self) -> bool {
+        let eligible = |k: u64| self.iterations.iter().find(|s| s.iteration == k).map(|s| s.eligible);
+        let same = eligible(self.pose_iteration).is_some_and(|n| eligible(self.last_iteration) == Some(n));
+        self.open && same && self.verdict == Verdict::Stopped(Stopped::Stalled)
     }
 
     /// The parameters `tx, ty, tz, a, b, c` of the returned pose in the lock frame, relative to the start, as

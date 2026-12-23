@@ -196,6 +196,10 @@ pub const WEAK_POSE: &str = "weak_pose";
 /// The `leverage` from which it is given [unverified: a choice of this program].
 pub const MAX_LEVERAGE: f64 = 1.0;
 
+/// The `leverage` from which a direction counts as open [unverified: a choice of this program]. Good scans have less than
+/// 1, and the shallow surface of `three_scans_known` 144 and more.
+pub const OPEN_LEVERAGE: f64 = 100.0;
+
 /// [`SPACING_FACTOR`] times the median nearest-neighbour distance of `c`; coincident points count.
 fn default_distance(c: &PointCloud) -> Result<f64, RegError> {
     let index = PointIndex::build(c.buffer(), 1).map_err(RegError::Index)?;
@@ -315,8 +319,9 @@ pub fn register_pair(
     let (leverage, weakest) = leverage(&rows, &pose, &target, limit, params)?;
     let weak = leverage.is_none_or(|l| l > MAX_LEVERAGE);
     // The steps came to rest and only an open direction is left: the scans lie on each other as well as they can, and a
-    // warning says which way they can move (AC-6). Where the system names no such direction, it is no registration.
-    let open = out.rests_where_open() && weak && weakest.is_some();
+    // warning says which way they can move (AC-6). Where the points hold every direction the pose can still tip to a side:
+    // that is no registration.
+    let open = out.rests_unconfirmed() && leverage.is_none_or(|l| l > OPEN_LEVERAGE) && weakest.is_some();
     let solver = SolverSummary {
         algorithm: AlgorithmId::parse(out.algorithm_id()).map_err(|_| RegError::Inconsistent)?,
         verdict: if open { Verdict::Converged(Converged::Objective) } else { out.verdict() },
@@ -381,7 +386,7 @@ impl Weakest {
         };
         let far = if open {
             ". Nothing in the scans stops it that way, or says how far it can move. Scan a place that does, or lock the \
-             direction with --dof-locks"
+             shifts and turns that have no meaning with --dof-locks"
         } else {
             ""
         };

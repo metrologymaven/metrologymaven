@@ -131,6 +131,18 @@ By the start, for both sets together:
 
 The last two count the places where the part looks the same as wrong.
 
+**New random cases** of a review's generator with parts of its own, seeds 411 to 417, at 98ab05926, on x86-64. It has a limit of its own for "right", and does not count those between right and wrong.
+
+| Cases | Right | of these with a warning | Wrong | of these without one |
+|---|---|---|---|---|
+| broad | 197 | 50 | 19 | 0 |
+| near symmetries | 122 | 41 | 28 | 0 |
+| something foreign, or another state of the part | 64 | 33 | 22 | 0 |
+| two of these at once | 47 | 29 | 20 | 0 |
+| a wrong lock | 4 | 4 | 75 | 0 |
+| a real fault on a near symmetry | 35 | 33 | 8 | 0 |
+| the search | 25 | 14 | 5 | 0 |
+
 **Fits to chosen faces,** 240 made-up cases: noise of 5 to 50 µm, an error of 0.1 to 0.5 mm on a face that is not chosen, sheets of 1 to 3 mm, a chosen face that was not scanned or only to a fifth, starts of up to 10 mm and 5 degrees. 234 are right and 6 were refused because nothing holds the part. None is wrong. All 21 fits with a face that was not scanned say so, and 7 of 24 with a fifth of it. Another 240 with random faces: 226 right, 14 refused.
 
 **Condition number.** Parts with edges 1.4 to 9, a square rod 60 times as long as it is wide 42, both well held. A stepped shaft whose turn only the facets of its mesh hold: 10 with 16 facets, 41 with 64, 57 with 90, 114 with 180. So the number finds only finer meshes, and the count of the points that hold the motion finds the others.

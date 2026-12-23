@@ -412,9 +412,10 @@ fn warnings_and_a_failed_run_have_lines_of_their_own() {
     let lines: Vec<&str> = text.lines().filter(|l| l.starts_with("warning: ")).collect();
     assert_eq!((lines.len(), lines[0], lines[1]), (21, "warning: plain", "warning: rows 0\u{fffd}[2K"));
     assert_eq!(lines[20], "warning: and 3 more, in the result");
-    // The words for what holds a pose badly come before the codes.
-    env.result = Some(parse(br#"{"warnings":["weak_pose"],"weakness":"nothing holds it along x"}"#).unwrap());
-    assert!(render_human(&env).ends_with("\nwarning: nothing holds it along x\nwarning: weak_pose\n"));
+    // What a registration says of a pose that little holds, as `cloud register-pair` answers.
+    env.result =
+        Some(parse(br#"{"outputs":[],"report":{"warnings":["weak_pose"],"weakness":"held by little"}}"#).unwrap());
+    assert!(render_human(&env).ends_with("\nwarning: held by little\n"));
     let failed = r#"{"error":{"advice":null,"code":"x","text":"The run\nstopped."},"outcome":"failed"}"#;
     env.result = Some(parse(failed.as_bytes()).unwrap());
     assert!(render_human(&env).ends_with("outcome: failed\nreason: The run\u{fffd}stopped.\n"));
