@@ -88,11 +88,6 @@ impl Budget {
     pub fn limits(&self) -> &Limits {
         &self.limits
     }
-    /// Lowers the allocation limit to `max`, for a reader that knows from the size of its input how much
-    /// reading it may take. Never raises it.
-    pub fn lower_alloc(&mut self, max: u64) {
-        self.limits.lower_alloc(max);
-    }
     /// Bytes charged so far (the byte offset reached by a [`crate::BoundedSource`]).
     pub fn bytes_used(&self) -> u64 {
         self.bytes

@@ -63,44 +63,6 @@ fn packages() {
         }
     }
 }
-/// A ZIP file with these parts, not compressed.
-fn zip(parts: &[(&str, &str)]) -> Vec<u8> {
-    let (mut out, mut central) = (Vec::new(), Vec::new());
-    for (name, text) in parts {
-        let offset = out.len() as u32;
-        let mut fields = [20u16, 0, 0, 0, 33].map(u16::to_le_bytes).concat();
-        let size = text.len() as u32;
-        fields.extend([crc32fast::hash(text.as_bytes()), size, size].map(u32::to_le_bytes).concat());
-        fields.extend([name.len() as u16, 0].map(u16::to_le_bytes).concat());
-        out.extend([b"PK\x03\x04", fields.as_slice(), name.as_bytes(), text.as_bytes()].concat());
-        central.extend(
-            [b"PK\x01\x02\x14\0", fields.as_slice(), &[0; 10], &offset.to_le_bytes(), name.as_bytes()].concat(),
-        );
-    }
-    let (at, count) = (out.len() as u32, parts.len() as u16);
-    out.extend(&central);
-    out.extend(b"PK\x05\x06\0\0\0\0");
-    out.extend([count, count].map(u16::to_le_bytes).concat());
-    out.extend([central.len() as u32, at].map(u32::to_le_bytes).concat());
-    out.extend([0, 0]);
-    out
-}
-/// A plate of n x n points, placed `times` times.
-fn plate(n: usize, times: usize) -> Vec<u8> {
-    let vertex = |i: usize| format!(r#"<vertex x="{}" y="{}" z="0"/>"#, i % n, i / n);
-    let vertices: String = (0..n * n).map(vertex).collect();
-    let cell = |a: usize| {
-        let (b, c, d) = (a + 1, a + n + 1, a + n);
-        format!(r#"<triangle v1="{a}" v2="{b}" v3="{c}"/><triangle v1="{a}" v2="{c}" v3="{d}"/>"#)
-    };
-    let triangles: String = (0..n * (n - 1)).filter(|a| a % n + 1 < n).map(cell).collect();
-    let items = r#"<item objectid="1"/>"#.repeat(times);
-    let model = format!(
-        r#"<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources><object id="1"><mesh><vertices>{vertices}</vertices><triangles>{triangles}</triangles></mesh></object></resources><build>{items}</build></model>"#
-    );
-    let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/a.model" Id="r" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>"#;
-    zip(&[("_rels/.rels", rels), ("3D/a.model", &model)])
-}
 #[test]
 fn registered() {
     let mut reg = Registry::new();
@@ -136,17 +98,6 @@ fn registered() {
     let error = reader.prepare(&env, &denied, None).unwrap_err();
     assert_eq!(error.code(), "limit_exceeded");
     assert!(error.to_string().contains("compression_ratio"));
-    // What the size of the file bounds: a payload may have more than one blob, but a small file that
-    // places its mesh again and again is refused.
-    fs::write(out.join("large.3mf"), plate(450, 1)).unwrap();
-    fs::write(out.join("again.3mf"), plate(100, 1000)).unwrap();
-    let mut made = RootSet::new();
-    made.insert(RootId::new("in").unwrap(), RootAccess::Import, &out);
-    let own = ImportEnv::new(&reg, &made, Principal::Agent, commitment, &tree, p);
-    let large = prepare(&own, &parse(r#"{"source":"root://in/large.3mf"}"#), None).unwrap();
-    assert_eq!(large.event().entities.len(), 1);
-    let again = prepare(&own, &parse(r#"{"source":"root://in/again.3mf"}"#), None).unwrap_err();
-    assert_eq!((again.code, again.limit), ("limit_exceeded", Some("alloc")));
     let plan = input(r#"{"source":"root:in/cube_mm.3mf","unit":"in","override_unit":true}"#).unwrap();
     assert!(String::from_utf8(plan.event().to_json().unwrap()).unwrap().contains("\"override\""));
     plan.commit(&mut tree.clone()).unwrap();

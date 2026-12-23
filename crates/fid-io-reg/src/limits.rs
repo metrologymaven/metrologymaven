@@ -207,9 +207,6 @@ impl Limits {
     pub fn depth(&self) -> u32 {
         self.depth
     }
-    pub(crate) fn lower_alloc(&mut self, max: u64) {
-        self.alloc = self.alloc.min(max);
-    }
     /// Tracked allocation limit, in bytes.
     pub fn alloc(&self) -> u64 {
         self.alloc

@@ -2,7 +2,7 @@
 //! bus snapshot. IO.REG prepares writes and the commit hook publishes them.
 mod features;
 use crate::{
-    interop::{bad, file, imports, register, root_set, staged_export, target, who, Fields, Host, Reply},
+    interop::{bad, file, imports, register, root_set, staged_export, who, Fields, Host, Reply},
     FreeParts, ProjectParts,
 };
 use fid_bus::{
@@ -66,11 +66,7 @@ impl Handler for Read {
 
 fn diagnostic(e: tmf::Error) -> BusError {
     match e.limit {
-        Some(kind) => bad(match kind {
-            "alloc" => format!("{} {kind}: reading it would take more memory than a file of this size may", e.code),
-            "compression_ratio" => format!("{} {kind}: it unpacks to more than 200 times its size", e.code),
-            _ => format!("{} {kind}", e.code),
-        }),
+        Some(kind) => bad(format!("{} {kind}", e.code)),
         None => bad(e.code),
     }
 }
@@ -82,13 +78,8 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
         params.insert("dry_run".into(), Bool(true));
     }
     let key = if host.id == tmf::IMPORT { "source" } else { "target" };
-    let overwrite = params.get("overwrite") == Some(&Bool(true));
     let Some(Str(path)) = params.get_mut(key) else { return Err(bad("missing file handle")) };
-    *path = if key == "target" {
-        target(&host.roots, ctx, &host.def, path, overwrite)?
-    } else {
-        file(&host.roots, ctx, &host.def, key, path)?
-    };
+    *path = file(&host.roots, ctx, &host.def, key, path)?;
     let value = Obj(params);
     if host.id == stepw::COMMAND {
         stepw::register(&mut reg).map_err(|e| bad(e.code))?;
@@ -101,7 +92,7 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
         let env = ImportEnv::new(&reg, &roots, who(ctx), ctx.entry_principal()?, tree, host.namespace);
         let mut blobs = MemoryBlobs::default();
         let plan = tmf::prepare(&env, &value, Some(&mut blobs)).map_err(diagnostic)?;
-        return imports::staged_import(&plan, blobs, Some(host.store()?));
+        return imports::staged_import(&plan, blobs);
     }
     let env = ExportEnv::new(&reg, &roots, who(ctx));
     let p = tmf::export_params(&value).map_err(diagnostic)?;
@@ -110,7 +101,7 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
     for id in tmf::export_ids(&p) {
         let id = Uuid::parse(id).map_err(|_| bad("invalid mesh ID"))?;
         let (_, body) = fid_geo_cmd::valued::current_value(view, &id, "geo.mesh", &tree.active_stage())?;
-        let bytes = imports::mesh_blob(host.store()?, body)?;
+        let bytes = imports::mesh_blob(body)?;
         budget.charge_bytes(bytes.len() as u64).map_err(bad)?;
         items.push(tmf::decode_item(&bytes, &mut budget).map_err(diagnostic)?);
     }

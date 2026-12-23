@@ -30,7 +30,6 @@ use fid_geo_index::PrimitiveBvh;
 use fid_geo_types::{FrameRef, GeometryElement, Mesh, PointSet};
 use fid_project::{Tree, Uuid};
 use fid_scan_cmd::Element;
-use fid_store::Store;
 use fid_types::Digest;
 use std::sync::Arc;
 
@@ -76,7 +75,7 @@ fn extent(feature: &FittedFeature, points: &PointSet) -> Option<f64> {
 }
 
 /// The value the project keeps under `digest`.
-fn value(store: Option<&Store>, view: &dyn StateView, digest: &Digest) -> Result<Option<Loaded>, BusError> {
+fn value(view: &dyn StateView, digest: &Digest) -> Result<Option<Loaded>, BusError> {
     let Some(entity) = view.entity(&EntityId::new(digest.as_str())?) else { return Ok(None) };
     Ok(match entity.kind {
         POINT_SET_VALUE_KIND => {
@@ -90,16 +89,15 @@ fn value(store: Option<&Store>, view: &dyn StateView, digest: &Digest) -> Result
             let feature = fid_fit_cmd::shape::feature_of(o.get("feature")).map_err(|_| broken("feature"))?;
             // A fit names the points it was made from; a constructed feature has none.
             let points = o.get("input").and_then(|i| text(i, "digest")).and_then(|d| Digest::parse(d).ok());
-            let points = points.map(|d| value(store, view, &d)).transpose()?.flatten();
+            let points = points.map(|d| value(view, &d)).transpose()?.flatten();
             let extent = match points {
                 Some(Loaded::Points(points)) => extent(&feature, &points),
                 _ => None,
             };
             Some(Loaded::Feature(feature, extent))
         }
-        "ImportedValue" if crate::interop::imports::is_mesh(entity.body) => {
-            let store = store.ok_or_else(|| broken("no project store"))?;
-            Some(Loaded::Mesh(crate::scan_mesh::decode(store, entity.body)?))
+        "ImportedValue" if matches!(entity.body, V::Str(_)) => {
+            Some(Loaded::Mesh(crate::scan_mesh::decode(entity.body)?))
         }
         _ => None,
     })
@@ -211,7 +209,7 @@ impl Elements {
                 let why = format!("element_unsupported: {id} is of type {}", element.type_id());
                 BusError::Precondition(PreconditionReason::False, Detail::new(&why))
             };
-            (digest, value(self.scan.as_ref().map(|s| s.store()), view, &digest)?.ok_or_else(why)?)
+            (digest, value(view, &digest)?.ok_or_else(why)?)
         } else {
             let found = self.outside(view, Some(ctx), &id)?.ok_or_else(|| unknown(&id.to_string()))?;
             if at.is_some_and(|at| at != found.0) {

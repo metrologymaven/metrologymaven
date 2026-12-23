@@ -15,7 +15,6 @@ use fid_io_mesh::tmf;
 use fid_io_reg::{Budget, Principal};
 use fid_project::{StageListing, Uuid};
 use fid_project_cmd::BusView;
-use fid_store::Store;
 use fid_types::Digest;
 
 pub(crate) const MESH_TYPE: &str = "geo.mesh";
@@ -35,8 +34,8 @@ pub(crate) fn active_stage(view: &dyn StateView, namespace: Uuid) -> Result<Uuid
 
 /// The mesh of an imported value, placed by the build transforms of its file. The project's
 /// geometry is in metres in the frame of the file.
-pub(crate) fn decode(store: &Store, body: &V) -> Result<Mesh, BusError> {
-    let bytes = imports::mesh_blob(store, body)?;
+pub(crate) fn decode(body: &V) -> Result<Mesh, BusError> {
+    let bytes = imports::mesh_blob(body)?;
     let mut budget = Budget::new(Principal::Script, &Default::default()).map_err(|e| bad(e.code()))?;
     let item = tmf::decode_item(&bytes, &mut budget).map_err(|e| bad(e.code))?;
     let mesh = &item.geometry.mesh;
@@ -65,9 +64,9 @@ pub(crate) fn decode(store: &Store, body: &V) -> Result<Mesh, BusError> {
 }
 
 /// The value with this digest.
-pub(crate) fn stored(store: &Store, view: &dyn StateView, key: &str) -> Result<Mesh, BusError> {
+pub(crate) fn stored(view: &dyn StateView, key: &str) -> Result<Mesh, BusError> {
     let value = view.entity(&EntityId::new(key)?).filter(|e| e.kind == VALUE_KIND);
-    decode(store, value.ok_or_else(|| missing("imported mesh unavailable"))?.body)
+    decode(value.ok_or_else(|| missing("imported mesh unavailable"))?.body)
 }
 
 /// The digest an imported mesh has in the active stage; `None` for any other element.

@@ -458,9 +458,7 @@ impl Projection<'_> {
             let key = if written_from.is_some() { member(key, "digest").ok_or_else(mismatch)? } else { key };
             let V::Str(key) = key else { return Err(mismatch()) };
             if view.entity(&EntityId::new(key)?).is_some_and(|e| e.kind == scan_mesh::VALUE_KIND) {
-                self.project
-                    .elements
-                    .insert(handle, Element::Mesh(Box::new(scan_mesh::stored(&self.host.store, view, key)?)));
+                self.project.elements.insert(handle, Element::Mesh(Box::new(scan_mesh::stored(view, key)?)));
                 let Some(file) = Self::file_of(view, &handle) else { continue };
                 let Some(V::Arr(ids)) = written_from else {
                     self.project.origins.insert(handle, format!("imported from {file}, earlier processing unknown"));

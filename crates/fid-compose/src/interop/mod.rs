@@ -6,7 +6,7 @@ pub(crate) mod imports;
 pub(crate) mod records;
 use crate::ProjectParts;
 use fid_bus::{
-    error::{BusError, Detail, InternalReason, PolicyReason, PreconditionReason, ValidationReason},
+    error::{BusError, Detail, InternalReason, PreconditionReason, ValidationReason},
     handler::{
         EntityId, Event, EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet,
         PreparedFile, StateView, ValidParams,
@@ -109,29 +109,7 @@ pub(crate) fn root_set(roots: &Roots) -> Result<RootSet, BusError> {
 pub(crate) fn file(roots: &Roots, ctx: &HandlerCtx, def: &CommandDef, k: &str, path: &str) -> Result<String, BusError> {
     let path = path.replacen("root://", "root:", 1);
     fs::resolve(ctx.principal(), def, k, &path, roots)?;
-    Ok(slashed(&path))
-}
-/// The same for the file that an export writes. The policy knows no `overwrite`, which the caller asks for by
-/// name; IO.REG then replaces an ordinary file and refuses a link, a folder and a file that is read-only.
-pub(crate) fn target(
-    roots: &Roots,
-    ctx: &HandlerCtx,
-    def: &CommandDef,
-    path: &str,
-    overwrite: bool,
-) -> Result<String, BusError> {
-    match file(roots, ctx, def, "target", path) {
-        Err(BusError::Policy(PolicyReason::WouldOverwrite, _)) if overwrite => Ok(slashed(path)),
-        checked => checked,
-    }
-}
-/// A handle in the form of IO.REG.
-fn slashed(path: &str) -> String {
-    if path.starts_with("root:") && !path.starts_with("root://") {
-        path.replacen("root:", "root://", 1)
-    } else {
-        path.into()
-    }
+    Ok(if path.starts_with("root:") { path.replacen("root:", "root://", 1) } else { path })
 }
 pub(crate) fn payload<'a>(view: &'a dyn StateView, key: &fid_types::Digest) -> Result<&'a CValue, BusError> {
     view.entity(&EntityId::new(key.as_str())?)
@@ -148,15 +126,8 @@ pub(crate) struct Host {
     pub(crate) namespace: Uuid,
     pub(crate) def: CommandDef,
     pub(crate) id: String,
-    /// Holds the store of the project; none when only the registration is checked.
-    pub(crate) scan: Option<Arc<crate::scan::Host>>,
 }
 pub(crate) type Run = fn(&Host, &dyn StateView, &Tree, &HandlerCtx, &Fields, bool) -> Reply;
-impl Host {
-    pub(crate) fn store(&self) -> Result<&fid_store::Store, BusError> {
-        self.scan.as_ref().map(|s| s.store()).ok_or_else(|| missing("no project store"))
-    }
-}
 struct Adapter(Host, Run);
 impl Handler for Adapter {
     fn run(&self, _: &dyn StateView, _: &ValidParams, _: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
@@ -191,7 +162,6 @@ pub(crate) fn register(
             namespace: parts.namespace,
             def: def.clone(),
             id,
-            scan: parts.scan.clone(),
         };
         set.register(def, Box::new(Adapter(host, run)))?;
     }
@@ -261,12 +231,12 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
             command::prepare(&host.id, &env, &Obj(values), input, Some(&mut blobs))
         }
         .map_err(bad)?;
-        return imports::staged_import(&plan, blobs, None);
+        return imports::staged_import(&plan, blobs);
     }
     let env = ExportEnv::new(&reg, &roots, who(ctx));
     let plan = if host.id == cmd::EXPORT {
         let mut params = ExportParams::from_value(&Obj(values), false).map_err(bad)?;
-        params.target = target(&host.roots, ctx, &host.def, &params.target, params.overwrite)?;
+        params.target = file(&host.roots, ctx, &host.def, "target", &params.target)?;
         let SourceRef::One(id) = &params.source else { return Err(bad("one QIF document required")) };
         let id = Uuid::parse(id).map_err(|_| bad("bad document ID"))?;
         let element = tree
@@ -297,7 +267,7 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
         } else {
             host.def.clone()
         };
-        target(&host.roots, ctx, &def, &params.target, params.overwrite)?;
+        file(&host.roots, ctx, &def, "target", &params.target)?;
         writer.prepare(&env, &params, &rows).map_err(bad)?
     };
     staged_export(plan)

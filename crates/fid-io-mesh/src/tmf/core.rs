@@ -9,13 +9,6 @@ const CORE: &str = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02";
 const OPC: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 const REL: &str = "http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel";
 
-/// What reading a file may allocate: this much for each byte of the file and of what it unpacks to, and
-/// [`ALLOC_OF_ANY_FILE`]. The shortest vertex and triangle in XML have about 30 bytes, and take less than 300
-/// from the first byte to the stored payload. So a scan of any size passes, while a small file that places
-/// one mesh again and again does not grow without end.
-const ALLOC_PER_BYTE: u64 = 12;
-const ALLOC_OF_ANY_FILE: u64 = 256 << 20;
-
 pub type Transform = [f64; 12];
 pub const IDENTITY: Transform = [1., 0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0.];
 #[derive(Clone, Debug)]
@@ -175,8 +168,6 @@ fn model_path(data: &[u8], budget: &mut Budget) -> TmfResult<String> {
 }
 pub(super) fn read(data: &[u8], caller: Option<LengthUnit>, replace: bool, budget: &mut Budget) -> TmfResult<Model> {
     let archive = package::Package::open(data, budget)?;
-    let size = archive.unpacked.saturating_add(data.len() as u64);
-    budget.lower_alloc(size.saturating_mul(ALLOC_PER_BYTE).saturating_add(ALLOC_OF_ANY_FILE));
     let name = model_path(&archive.part("_rels/.rels", budget)?, budget)?;
     let bytes = archive.part(&name, budget)?;
     let mut declared = LengthUnit::Mm;
