@@ -330,14 +330,13 @@ fn what_cannot_be_read_can_be_made_again() {
     if shop.made(&[&["compare", "point-evaluate", "--points", &places[0]], &on[..]].concat()).is_none() {
         wrong.push("one place alone cannot be read again");
     }
-
-    // The other one as well: now both have a value that can be read, and neither needs what was read first.
+    // Then the other one, and both can be used.
     if shop.made(&[&["compare", "point-evaluate", "--points", &places[1]], &on[..]].concat()).is_none() {
-        wrong.push("the other place alone cannot be read again");
+        wrong.push("the other place cannot be read again");
     }
     for place in &places {
         if shop.made(&["compare", "point-add-label", "--source", place]).is_none() {
-            wrong.push("a place that was read again gets no label, because of the other one");
+            wrong.push("a place that was read again cannot get a label");
         }
     }
 

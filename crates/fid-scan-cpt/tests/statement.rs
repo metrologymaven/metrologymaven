@@ -665,3 +665,40 @@ fn what_lies_under_a_sheet_is_not_the_sheet() {
         assert!(could_miss(row(&report, &point)) >= 3., "{:?}", row(&report, &point));
     }
 }
+
+/// A step of 3 mm in a CAD part, scanned from above without any deviation. One row of points lies right beside the
+/// riser on the lower face: the search along it does not come to an end, so they are unclear and said to be. The
+/// place on the upper face keeps its right value.
+#[test]
+fn points_right_beside_a_riser_take_no_value_away() {
+    let profile = [[-10., -5.], [10., -5.], [10., 3.], [0., 3.], [0., 0.], [-10., 0.]];
+    let mut corners = Vec::new();
+    for y in [-10., 10.] {
+        corners.extend(profile.map(|[x, z]: [f64; 2]| [x * 1e-3, y * 1e-3, z * 1e-3]));
+    }
+    let mut faces: Vec<Vec<usize>> = vec![(0..6).collect(), (6..12).rev().collect()];
+    faces.extend((0..6).map(|k| vec![k, k + 6, (k + 1) % 6 + 6, (k + 1) % 6]));
+    let run = |beside: f64| {
+        let mut p = Project::default();
+        p.elements.insert(id(1), Element::Cad { body: Box::new(planar_body(&corners, &faces)), frame: FRAME });
+        let mut points = Vec::new();
+        for i in -30..30 {
+            for j in -30..30 {
+                let (x, y) = (0.25 * f64::from(i + 1) - beside, 0.25 * f64::from(j) + 0.03);
+                points.push([x * 1e-3, y * 1e-3, if x > 0. { 0.003 } else { 0. }]);
+            }
+        }
+        p.elements.insert(id(2), oriented(&points, &vec![[0., 0., 1.]; points.len()]));
+        let mut w = World::new(p);
+        let at = place([0.0003, 0., 0.003], [0., 0., 1.]);
+        let point = w.create(&format!("{at} --upper 0.1mm --lower -0.1mm --search-radius 5mm")).remove(0);
+        let report = w.run(&format!("{EVALUATE} {point} --actual {}", id(2))).unwrap();
+        row(&report, &point).clone()
+    };
+    for (beside, unclear) in [(0.1, false), (0.005, true), (0.001, true)] {
+        let r = run(beside);
+        assert!(num(field(&r, "value")).abs() < 1e-8, "{beside}: {r:?}");
+        assert_eq!(count(&r, "unclear", "count") > 0., unclear, "{beside}: {r:?}");
+        assert_eq!(against(&r), if unclear { vec!["points_unclear"] } else { vec![] }, "{beside}");
+    }
+}
