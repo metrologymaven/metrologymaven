@@ -70,6 +70,8 @@ jobs:
       CARGO_INCREMENTAL: "0"
       # Without a graphics adapter 35 tests of pictures passed without looking at one (run 51323746039).
       FID_REQUIRE_GPU: "1"
+      # The test of a full disk (fid-compose programs) mounts a small one, which this machine may do.
+      FID_NEEDS_SMALL_DISK: "1"
     steps:
       - name: Room for the build
         # The whole workspace with its tests does not fit beside what GitHub installs on the machine (run
