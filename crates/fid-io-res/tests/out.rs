@@ -167,11 +167,36 @@ fn ac3_formula_text_is_neutralised_and_decimals_are_not() {
         (" =1", " =1"),
         ("'=1", "'=1"),
         ("", ""),
+        ("1,-2", "1,'-2"),
+        ("x;=1+1", "x;'=1+1"),
+        ("x\t@a\n=b\r\n+c", "x\t'@a\n'=b\r\n'+c"),
+        ("\t=1", "'\t'=1"),
+        ("x;\"=1\"", "x;\"'=1\""),
+        ("a; b, c-d", "a; b, c-d"),
     ] {
         assert_eq!(neutralise(text), want, "{text:?}");
         if !text.starts_with('\'') {
             assert_eq!(unneutralise(&neutralise(text)), text, "{text:?}");
         }
+    }
+    // Whatever separator a program splits this file at, no cell of a text starts a formula for it.
+    let evil = "x,=1+1;=2+2\t=3+3\n=4+4\r\n@5;\"=6+6\"";
+    for of_file in [&map, &user_map("semicolon_comma.json")] {
+        let row = ResultRow::new("R4")
+            .with(Field::CharacteristicId, "C4")
+            .with(Field::Comment, evil)
+            .with(Field::Actual, "1")
+            .with(Field::Unit, "mm");
+        let bytes = render(&[row], of_file).unwrap().bytes;
+        let text = String::from_utf8(bytes.clone()).unwrap();
+        for separator in [';', ',', '\t'] {
+            for cell in text.split(['\r', '\n']).flat_map(|line| line.split(separator)) {
+                let cell = cell.trim_start_matches('"');
+                assert!(!cell.starts_with(['=', '+', '-', '@']), "{separator:?}: {cell:?} in {text:?}");
+            }
+        }
+        let table = read_table(&bytes, of_file).unwrap();
+        assert!(table[1].iter().any(|cell| unneutralise(cell) == evil), "{table:?}");
     }
     // Text already led by an apostrophe is left alone (it is not a formula).
     assert_eq!(unneutralise("'=1"), "=1");

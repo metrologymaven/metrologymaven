@@ -202,7 +202,9 @@ fn field(text: &str, mark: DecimalMark) -> String {
         if start && starts_formula(c) {
             safe.push('\'');
         }
-        start = matches!(c, ';' | '\t' | '\r' | '\n') || (start && (is_invisible(c) || c == '"'));
+        // A comma of a file that has another separator is not in quotes for that reason alone.
+        let splits = matches!(c, ';' | '\t' | '\r' | '\n') || (c == ',' && mark.separator() != ',');
+        start = splits || (start && (is_invisible(c) || c == '"'));
         safe.push(c);
     }
     if safe.contains([mark.separator(), '"', '\r', '\n']) {
