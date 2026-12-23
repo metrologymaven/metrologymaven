@@ -40,7 +40,7 @@ interpretation: provisional
 - **REQ-UNC.INST.MPE.CMM.MODEL-003** If the task is a diameter and the size error is not given, or it is a length and the size error is given, then the command shall be refused.
 - **REQ-UNC.INST.MPE.CMM.MODEL-004** If the repeatability is missing or not greater than zero, then the command shall be refused, and no value shall be suggested.
 - **REQ-UNC.INST.MPE.CMM.MODEL-005** The answer shall name each term with its clause and assumption, what is not in the model, and shall show the limit and the standard uncertainty for a length that the caller names.
-- **REQ-UNC.INST.MPE.CMM.MODEL-007** If a measured value or its lower limit is negative, then an evaluation with this model shall be refused, because the value is then no length and the length error would shrink with it. The answer shall say that the value has to be the whole length.
+- **REQ-UNC.INST.MPE.CMM.MODEL-007** If a measured value or its lower limit is negative, or the value is less than half of a nominal one that the file states, then an evaluation with this model shall be refused, because the value is then no length and the length error would shrink with it. The answer shall say that the value has to be the whole length.
 - **REQ-UNC.INST.MPE.CMM.MODEL-006** The command shall store nothing.
 
 ## Acceptance criteria
