@@ -75,6 +75,7 @@ pub const CARRIED: [&str; 22] = [
     FACES_NOT_SCANNED,
     COVERS_PART,
     WEAKLY_HELD,
+    CAN_SLIDE,
     NOT_CHECKED,
     NOT_JUDGED,
     UNSURE_ORIGIN,
@@ -82,7 +83,6 @@ pub const CARRIED: [&str; 22] = [
     PLACE_IGNORED,
     // The notes, see [`is_note`].
     MOVED,
-    CAN_SLIDE,
     PART_NOT_SCANNED,
     NOT_TRIED,
     SYMMETRIC,
@@ -94,7 +94,7 @@ pub const CARRIED: [&str; 22] = [
 /// Whether `code` is a note: true and worth a line, and by itself no reason to act. All others are warnings: the part
 /// probably lies wrong, or nobody can tell, and there is something to do about it.
 pub fn is_note(code: &str) -> bool {
-    [MOVED, CAN_SLIDE, PART_NOT_SCANNED, NOT_JUDGED, NOT_TRIED, SYMMETRIC, FEW_POINTS, HELD_BY_LOCK, FEW_DIRECTIONS]
+    [MOVED, PART_NOT_SCANNED, NOT_JUDGED, NOT_TRIED, SYMMETRIC, FEW_POINTS, HELD_BY_LOCK, FEW_DIRECTIONS]
         .contains(&code)
 }
 /// Whether a comparison says it before its figures: a warning, and that the fit left the place where it settled first,
@@ -205,7 +205,7 @@ pub(crate) fn of_slide(f: &Fitted) -> Option<V> {
     ]))
 }
 
-/// The note that a scan can slide a little. What the tries found is no bound: one of 1.2 m slid by 1.2 mm where they
+/// The doubt that a scan can slide a little. What the tries found is no bound: one of 1.2 m slid by 1.2 mm where they
 /// allowed 0.3, so no figure is given.
 pub(crate) fn of_little_slide(f: &Fitted) -> Option<V> {
     let l = f.slides_little()?;
@@ -438,8 +438,9 @@ pub fn words(doubt: &Fields) -> Option<String> {
             num("points")
         ),
         CAN_SLIDE => format!(
-            "The scan can move a little by a {} without lying worse. How far is not known from these points, so its place in \
-             that way is not exact",
+            "The scan can slide on the part, by a {}, and lie about as well. So it does not determine its place in that way, \
+             and nobody knows how far it is off. Look across that way at no edge or hole before you have scanned places that \
+             hold it, or lock it with `--dof-locks`",
             said("weakest").unwrap_or("shift")
         ),
         PART_NOT_SCANNED => format!(

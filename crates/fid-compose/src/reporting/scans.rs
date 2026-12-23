@@ -189,6 +189,9 @@ fn doubt(code: &str) -> String {
         fid_align::doubts::NOT_CHECKED => {
             "The scan has too few points to tell whether it lies on the right faces of the part.".to_owned()
         }
+        fid_align::doubts::CAN_SLIDE => {
+            "The scan can slide on the part in one direction, so its position along it is not determined.".to_owned()
+        }
         fid_align::doubts::WEAKLY_HELD => {
             "The points hardly hold the part in one direction, so its position in that direction says little."
                 .to_owned()

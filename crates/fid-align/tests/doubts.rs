@@ -878,8 +878,8 @@ fn a_scan_of_another_part_is_a_poor_fit() {
     assert!(w.stamp(key(0x10)).unwrap().warnings().contains(&POOR_FIT));
 }
 
-/// A sheet that only some points at its rim hold: that it can slide without lying worse is said, as a warning
-/// with how far from 0.2 % of its size on, and as a note below.
+/// A sheet that only some points at its rim hold: that it can slide without lying worse is said, with how far from
+/// 0.2 % of its size on, and without a figure below.
 #[test]
 fn how_far_a_sheet_can_slide_is_said() {
     let all = scan(&plate(0.0016), 12000, 44, 2e-6);
@@ -891,7 +891,12 @@ fn how_far_a_sheet_can_slide_is_said() {
         let warp = |p: &P3| [p[0], p[1], p[2] + bent * (p[0] / 0.05 - 1.0).powi(2)];
         let mut few: Vec<P3> = all.iter().filter(|p| p[2] > 0.00158).map(warp).collect();
         few.extend(all.iter().filter(|p| p[2] < 0.0015 && p[2] > 1e-4).take(20).map(warp));
-        let made = run(&mut Workspace::default(), BESTFIT_CMD, 0x10, "", &project(plate(0.0016), &few));
+        let mut w = Workspace::default();
+        let made = run(&mut w, BESTFIT_CMD, 0x10, "", &project(plate(0.0016), &few));
+        // Every warning goes along to a comparison and its report.
+        let carried = w.stamp(key(0x10)).unwrap().warnings();
+        let said = codes(&made).into_iter().filter(|c| !is_note(c));
+        assert_eq!(said.collect::<Vec<_>>(), carried);
         let doubt = &list(&made, "doubts")[0];
         let by = match doubt {
             V::Obj(o) => o.get("beside_m").map_or(0.0, |x| if let V::Num(x) = x { *x } else { panic!() }),
@@ -906,8 +911,8 @@ fn how_far_a_sheet_can_slide_is_said() {
     };
     // The more a sheet is bent against its reference, the less a few points at the rim tell.
     let (code, level, by, text) = slides(1e-4);
-    assert_eq!((code.as_str(), level.as_str(), by), ("can_slide", "note", 0.0), "{text}");
-    assert!(text.contains("shift along (") && text.contains("How far is not known"), "{text}");
+    assert_eq!((code.as_str(), level.as_str(), by), ("can_slide", "warning", 0.0), "{text}");
+    assert!(text.contains("shift along (") && text.contains("nobody knows how far"), "{text}");
     let (code, level, by, text) = slides(4e-4);
     assert_eq!((code.as_str(), level.as_str(), (by * 1e4).round()), (WEAKLY_HELD, "warning", 50.0), "{text}");
     assert!(text.contains("0.58 mm beside this place"), "{text}");
