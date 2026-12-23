@@ -390,6 +390,16 @@ fn a_table_a_scanner_file_and_a_las_file_become_clouds() {
     commit(&base, "export.cloud_las@1", &[source, target]);
     fs::rename(base.join("copy.las"), base.join("in/copy.las")).unwrap();
     commit(&base, "import.file@1", &[("source", s("root:src/copy.las"))]);
+    // Compressed by LASzip itself. It does not say its unit.
+    let laz = cloud_fixture(&base, "las/laz/format6.laz");
+    let laz = imported(&commit(&base, "import.file@1", &[("source", laz), ("unit", s("m"))]));
+    let sample = commit(&base, "cloud.subsample_count@1", &[("cloud", s(&laz)), ("target", V::Num(300.))]);
+    commit(&base, "export.cloud_ascii@1", &in_mm(&output(&sample), "laz.csv"));
+    assert_eq!(table(&base.join("laz.csv")).len(), 300);
+    // An uncompressed file that some program named so.
+    fs::copy(base.join("in/small_mm.las"), base.join("in/plain.laz")).unwrap();
+    let plain = [("source", s("root:src/plain.laz"))];
+    assert!(refusal(call(&base, "import.cloud_las@1", &plain)).contains("already imported"));
     let unnamed = [("source", cloud_fixture(&base, "las/cmd/no_crs.las"))];
     assert!(refusal(call(&base, "import.cloud_las@1", &unnamed)).contains("unit_required"));
     fs::remove_dir_all(base).unwrap();

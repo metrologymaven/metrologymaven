@@ -1,5 +1,5 @@
 //! `IO.CLOUD.LAS.CMD`: AC-1, AC-3, AC-4, AC-5, AC-7 and the LAS half of AC-2. LAZ and COPC are not
-//! written or read yet, and AC-6 needs `corpus/las.toml`, which is not in the repository.
+//! written yet, and AC-6 needs `corpus/las.toml`, which is not in the repository.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
@@ -11,7 +11,9 @@ use fid_geo_types::{AttributeSet, PointBuffer, PointCloud};
 use fid_io_cloud::ascii::CloudExport;
 use fid_io_cloud::doc::{self, CloudDoc, WORLD};
 use fid_io_cloud::las::{export_command, import_command};
-use fid_io_las::{AttributeColumns, LasHeader, LasWriter, PointFormat, RawPointBatch, Vlr, USER_LASF_PROJECTION};
+use fid_io_las::{
+    AttributeColumns, LasHeader, LasReader, LasWriter, LazWriter, PointFormat, RawPointBatch, Vlr, USER_LASF_PROJECTION,
+};
 use fid_io_reg::env::export::{ExportEnv, ExportError, ExportParams, ExportRun, SourceRef};
 use fid_io_reg::env::import::{ImportParams, ImportRun, PreparedImport};
 use fid_io_reg::Principal;
@@ -152,6 +154,54 @@ fn ac5_a_file_that_ends_early() {
     let e = bench.prepare(&command, &p).unwrap_err();
     assert!(format!("{e:?}").contains("truncated_file"), "{e:?}");
     assert!(bench.blobs.blobs.is_empty());
+}
+
+/// The same records with LASzip's coding.
+fn compressed(las: Vec<u8>) -> Vec<u8> {
+    let mut from = LasReader::open(std::io::Cursor::new(las)).unwrap();
+    let mut to = LazWriter::new(std::io::Cursor::new(Vec::new()), from.header(), from.vlrs()).unwrap();
+    while let Some(batch) = from.next_batch().unwrap() {
+        to.write_batch(&batch).unwrap();
+    }
+    to.finish().unwrap().into_inner()
+}
+
+#[test]
+fn a_compressed_file_gives_the_points_of_the_uncompressed_one() {
+    let command = import_command().unwrap();
+    let mut bench = Bench::new("laz", &[&command]);
+    let laz = compressed(small_mm());
+    assert!(laz.len() < small_mm().len());
+    bench.put("small.las", &small_mm());
+    bench.put("small.laz", &laz);
+    bench.put("cut.laz", &laz[..laz.len() / 2]);
+    let plan = bench.prepare(&command, &params("small.las")).unwrap();
+    let plain = read(&bench, &plan).1;
+    let plan = bench.prepare(&command, &params("small.laz")).unwrap();
+    let back = read(&bench, &plan).1;
+    assert_eq!(points(&back), points(&plain));
+    assert_eq!(back.attributes(), plain.attributes());
+    let e = bench.prepare(&command, &params("cut.laz")).unwrap_err();
+    assert_eq!(e.code(), "truncated_file", "{e}");
+}
+
+/// A file of LASzip itself, without a unit: it is asked for as with LAS.
+#[test]
+fn a_file_of_laszip_is_imported() {
+    let command = import_command().unwrap();
+    let mut bench = Bench::new("laszip", &[&command]);
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/io/cloud/las/laz/chunks6.laz");
+    bench.put("scan.laz", &std::fs::read(file).unwrap());
+    let mut p = params("scan.laz");
+    assert_eq!(bench.prepare(&command, &p).unwrap_err().code(), "unit_required");
+    p.unit = Some(LengthUnit::M);
+    let plan = bench.prepare(&command, &p).unwrap();
+    let (_, back) = read(&bench, &plan);
+    assert_eq!(back.len(), 50_100);
+    // Point 301 of the grid in steps of 2.5 mm from (10, 20).
+    let [x, y, z] = points(&back)[301];
+    let height = (400.0 * (301.0f64 / 97.0).sin()).round() * 1e-4;
+    assert!((x - 10.0025).abs() < 1e-12 && (y - 20.0025).abs() < 1e-12 && (z - height).abs() < 1e-12, "{x} {y} {z}");
 }
 
 fn cloud(size: f64) -> CloudExport {

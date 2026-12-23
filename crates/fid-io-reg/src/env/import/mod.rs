@@ -1613,7 +1613,7 @@ fn choose_format(
         let by_ext: Vec<&FormatId> = reg
             .list(Direction::Import, crate::detect::OriginFilter::Any)
             .into_iter()
-            .filter(|d| d.accepts(&ext))
+            .filter(|d| d.extensions().contains(&ext))
             .map(|d| d.id())
             .collect();
         if !by_ext.is_empty() && !by_ext.contains(&named) {
@@ -1826,8 +1826,12 @@ fn prepare_with<R: Reader + ?Sized>(
     // 5. Read, under the one budget.
     let inner = CancelRead { inner: &mut file.file, cancel: env.cancel };
     let src = HashingSource::new(BoundedSource::new(inner, budget))?;
-    let known =
-        |ending: &str| env.registry.list(Direction::Import, OriginFilter::Any).iter().any(|d| d.accepts(ending));
+    let known = |ending: &str| {
+        env.registry
+            .list(Direction::Import, OriginFilter::Any)
+            .iter()
+            .any(|d| d.extensions().iter().any(|e| e == ending))
+    };
     let mut sink = StageSink {
         src,
         blobs: if params.dry_run { None } else { blobs },

@@ -150,7 +150,7 @@ fn check_definition(cmd: &dyn ImportRun, def: &CommandDef, reg: &Registry) -> Re
         .list(Direction::Import, OriginFilter::Any)
         .into_iter()
         .filter(|d| cmd.fixed_format().map_or(true, |f| d.id() == f))
-        .flat_map(|d| d.accepted().cloned())
+        .flat_map(|d| d.extensions().iter().cloned())
         .collect();
     if str_list(source.get("x-extensions")) != want {
         return Err(fail("definition", "x-extensions are not exactly the command's formats' extensions"));

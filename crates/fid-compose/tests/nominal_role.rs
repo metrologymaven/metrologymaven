@@ -332,35 +332,6 @@ fn a_file_that_the_project_wrote_from_the_design_comes_back_as_the_design() {
     assert_eq!(text_at(&list(&back, "created")[0], &["role"]).as_deref(), Some("not_stated"));
 }
 
-/// Some programs name an uncompressed LAS file `.laz`. A compressed one gets the advice what to do.
-#[test]
-fn a_laz_file_is_read_or_gets_advice() {
-    let mut bench = Bench::new("role-laz");
-    let cloud = bench.points("scan", "actual", &part());
-    bench.export("cloud_las", &cloud, "copy.las");
-    fs::copy(bench.base.join("in/copy.las"), bench.base.join("in/plain.laz")).unwrap();
-    bench.commit("import.cloud_las@1", &[("source", s("root:src/plain.laz"))]);
-    let said = bench.refusal("import.file@1", &[("source", s("root:src/plain.laz"))]);
-    assert!(said.contains("already imported"), "{said}");
-    let mut bytes = fs::read(bench.base.join("in/copy.las")).unwrap();
-    bytes[104] |= 0x80;
-    fs::write(bench.base.join("in/small.laz"), bytes).unwrap();
-    for command in ["import.cloud_las@1", "import.file@1"] {
-        let said = bench.refusal(command, &[("source", s("root:src/small.laz"))]);
-        assert!(
-            said.contains("container_unsupported") && said.contains("convert it to LAS first"),
-            "{command}: {said}"
-        );
-    }
-    // It is not listed as a format that works.
-    let V::Arr(formats) = bench.call("import.list_formats@1", &[]).result.unwrap() else { panic!() };
-    assert!(!formats.iter().any(|f| list(f, "extensions").contains(&s("laz"))), "{formats:?}");
-    let files = bench.call("import.list_files@1", &[]).result.unwrap();
-    let small = list(&files, "files").iter().find(|f| text_at(f, &["name"]).as_deref() == Some("small.laz")).unwrap();
-    assert_eq!(text_at(small, &["kind"]).as_deref(), Some("not_readable"));
-    assert!(text_at(small, &["reason"]).unwrap().contains("convert it to LAS first"), "{small:?}");
-}
-
 /// Every import of points or meshes takes the role, and a comparison refuses the two the wrong way round.
 #[test]
 fn a_scan_and_a_design_are_not_swapped_without_a_word() {

@@ -35,6 +35,10 @@ pub enum LasField {
     ExtraBytesDescriptor,
     /// Bytes follow the last EVLR.
     TrailingBytes,
+    /// The record that describes the compression is missing, unreadable, or of other records.
+    LazRecord,
+    /// The table of the compressed chunks is missing or unreadable.
+    LazChunkTable,
     /// Writer input: a point batch column is missing, unexpected or of the wrong length.
     Column,
     /// Writer input: a decoded value does not fit its bit field.
@@ -63,6 +67,8 @@ impl LasField {
             LasField::EvlrLength => "evlr_length",
             LasField::ExtraBytesDescriptor => "extra_bytes_descriptor",
             LasField::TrailingBytes => "trailing_bytes",
+            LasField::LazRecord => "laz_record",
+            LasField::LazChunkTable => "laz_chunk_table",
             LasField::Column => "column",
             LasField::ValueRange => "value_range",
             LasField::PointCount => "point_count",
@@ -117,6 +123,13 @@ pub enum LasError {
         /// The field.
         field: LasField,
     },
+    /// A compressed chunk lies outside the point data, or does not give the records it must hold.
+    MalformedChunk {
+        /// The chunk, counted from 0.
+        chunk: u64,
+    },
+    /// The points are compressed in a way that is not known here.
+    LazCompressorUnsupported,
     /// A configured limit was exceeded. Record payloads beyond the per-record bound are
     /// reported as [`LimitKind::Alloc`] with the bound as `value`.
     LimitExceeded {
@@ -148,7 +161,8 @@ impl LasError {
     pub fn code(&self) -> &'static str {
         match self {
             LasError::TruncatedFile { .. } => "truncated_file",
-            LasError::Malformed { .. } => "malformed",
+            LasError::Malformed { .. } | LasError::MalformedChunk { .. } => "malformed",
+            LasError::LazCompressorUnsupported => "laz_compressor_unsupported",
             LasError::LimitExceeded { .. } => "limit_exceeded",
             LasError::LasVersionUnsupported { .. } => "las_version_unsupported",
             LasError::Io { .. } => "io",
@@ -171,6 +185,8 @@ impl fmt::Display for LasError {
                 write!(f, "truncated_file: header declares {declared} {u}, file holds {actual} {u}", u = unit.as_str())
             }
             LasError::Malformed { field } => write!(f, "malformed: field {field}"),
+            LasError::MalformedChunk { chunk } => write!(f, "malformed: chunk {chunk}"),
+            LasError::LazCompressorUnsupported => write!(f, "laz_compressor_unsupported"),
             LasError::LimitExceeded { limit, value, at } => {
                 write!(f, "limit_exceeded: {limit} limit {value} {} at byte {at}", limit.unit())
             }

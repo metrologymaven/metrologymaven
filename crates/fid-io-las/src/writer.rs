@@ -155,6 +155,14 @@ impl<W: Write> LasWriter<W> {
         Ok(())
     }
 
+    /// What was written since the last call.
+    pub(crate) fn take_sink(&mut self) -> W
+    where
+        W: Default,
+    {
+        std::mem::take(&mut self.out)
+    }
+
     /// The header as written (layout fields computed).
     pub fn header(&self) -> &LasHeader {
         &self.header

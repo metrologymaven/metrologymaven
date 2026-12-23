@@ -130,7 +130,7 @@ fn import(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args
 /// or all of them when the caller named one that does not exist.
 fn unknown_format(reg: &fid_io_reg::Registry, params: &ImportParams) -> BusError {
     let extension = fid_io_reg::detect::extension_of(&params.source).filter(|_| params.format.is_none());
-    let fits = |d: &&fid_io_reg::FormatDescriptor| extension.as_ref().is_none_or(|e| d.accepts(e));
+    let fits = |d: &&fid_io_reg::FormatDescriptor| extension.as_ref().is_none_or(|e| d.extensions().contains(e));
     let found = reg.list(Direction::Import, OriginFilter::Any).into_iter().filter(fits).map(|d| d.id().as_str());
     let command = |id: &str| fid_io_formats::OWN_COMMAND_ONLY.iter().find(|(f, _)| *f == id).map(|(_, c)| *c);
     let (other, own): (Vec<&str>, Vec<&str>) = found.partition(|id| command(id).is_some());
