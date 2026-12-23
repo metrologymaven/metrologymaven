@@ -151,7 +151,7 @@ fn what_is_written_as_a_text_needs_the_unit_too() {
         assert!(why.contains(".5") && why.contains("such as"), "{id} {name}: {why}");
     }
     // Names that mean a length, an area or an angle, and what these are here instead.
-    const OTHER: [(&str, &str, &str); 10] = [
+    const OTHER: [(&str, &str, &str); 12] = [
         (
             "report.enter_reading@1",
             "value",
@@ -161,6 +161,8 @@ fn what_is_written_as_a_text_needs_the_unit_too() {
         ("settings.set_value@1", "value", "JSON"),
         ("unc.derive_instrument_model@1", "values", "a file"),
         ("report.enter_series_reading@1", "values", "as in report.enter_reading"),
+        ("compare.edge_trim@1", "nominal", "an element"),
+        ("compare.section_create@1", "nominal", "an element"),
         ("compare.surface_cad@1", "nominal", "an element"),
         ("compare.surface_cad@1", "nominal_selection", "a selection"),
         ("compare.surface_preview@1", "nominal", "an element"),
@@ -184,6 +186,7 @@ fn what_is_written_as_a_text_needs_the_unit_too() {
         "merge_",
     ];
     let short = ["x", "y", "z", "w", "h", "dx", "dy", "dw", "dh", "angle", "value", "values"];
+    let mut unknown = Vec::new();
     for (_, major) in majors() {
         let id = major.command_id.as_str();
         for p in &major.params {
@@ -198,10 +201,13 @@ fn what_is_written_as_a_text_needs_the_unit_too() {
             let nested = inside.names().iter().any(|n| ["array", "object"].contains(n));
             if named && !nested && !declared && !unit_or_count {
                 let known = |all: &[(&str, &str, &str)]| all.iter().any(|(c, n, _)| *c == id && *n == p.name);
-                assert!(known(&WRITTEN) || known(&OTHER), "{id} {}: a length? Then it belongs in WRITTEN", p.name);
+                if !known(&WRITTEN) && !known(&OTHER) {
+                    unknown.push(format!("{id} {}", p.name));
+                }
             }
         }
     }
+    assert!(unknown.is_empty(), "lengths? Then they belong in WRITTEN: {unknown:?}");
 }
 
 #[test]
@@ -232,13 +238,13 @@ fn what_else_was_taken_without_a_unit() {
     let trs = |by: &str| said(&tree, &[&motion[..], &["--rotation", turn, "--translation", by]].concat());
     assert_eq!(trs("0,0,0"), None);
     assert!(trs("0,5,0").unwrap().contains("Say the unit: --length-unit mm"));
-    // A length with a unit of its own would be read a second time in the unit beside it.
+    // `unit` is for the numbers in a document; the command looks at one that contradicts a typed length.
     let nested = |more: &[&str]| {
         let start = ["align", "create-frame", "--name", "a", "--mode", "nested", "--translate", "10mm"];
         said(&tree, &[&start[..], &["--translate", "0", "--translate", "0"], more].concat())
     };
     assert_eq!(nested(&[]), None);
-    assert!(nested(&["--unit", "mm"]).unwrap().contains("has its own unit"));
+    assert_eq!(nested(&["--unit", "mm"]), None);
 
     // What goes with a typed value may stand in the document.
     let with = |document: &str, argv: &[&str]| {

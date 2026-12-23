@@ -10,7 +10,7 @@ use fid_num::kdec::Decimal;
 use crate::args::{escaped, quantity_value, split_quantity, without_unit};
 
 /// Command, parameter and kind. The kind of `value` is that of the relation in `variant`.
-pub const WRITTEN: [(&str, &str, &str); 31] = [
+pub const WRITTEN: [(&str, &str, &str); 33] = [
     ("align.set_matrix@1", "matrix", "length"),
     ("align.set_matrix@1", "translation", "length"),
     ("construct.relate_elements@1", "lower_deviation", "value"),
@@ -25,7 +25,9 @@ pub const WRITTEN: [(&str, &str, &str); 31] = [
     ("geo.query_radius@1", "radius", "length"),
     ("geo.set_transform@1", "translation", "length"),
     ("geo.validate_body@1", "tolerance", "length"),
+    ("mesh.check_defects@1", "degenerate_area", "area"),
     ("mesh.remove_noise@1", "min_area", "area"),
+    ("mesh.repair@1", "degenerate_area", "area"),
     ("report.move_block_layout@1", "dh", "length"),
     ("report.move_block_layout@1", "dw", "length"),
     ("report.move_block_layout@1", "dx", "length"),
@@ -49,27 +51,11 @@ pub(crate) fn takes(cmd: &str) -> bool {
     WRITTEN.iter().any(|(c, ..)| *c == cmd)
 }
 
-/// The commands that take lengths with their own unit and, beside them, `unit` for others in a list. They
-/// would read the typed lengths a second time, in that unit.
-const ONE_UNIT: [(&str, &[&str]); 3] = [
-    ("align.create_frame@1", &["translate"]),
-    ("align.run_321_iterative@1", &["threshold"]),
-    ("align.run_rps_vector@1", &["search_length", "threshold"]),
-];
-
 /// Checks the texts among `values` whose parameter is `typed` on the command line, and gives a zero its
 /// unit. The other values come from a JSON document; they say what goes with a typed one.
 pub(crate) fn check(cmd: &str, typed: &BTreeSet<String>, values: &mut BTreeMap<String, CValue>) -> Result<(), String> {
     if cmd == "align.set_matrix@1" {
         return motion(typed, values);
-    }
-    if let Some((_, lengths)) = ONE_UNIT.iter().find(|(c, _)| *c == cmd) {
-        let metres = values.get("unit").is_none_or(|unit| *unit == CValue::Str("m".into()));
-        if let Some(name) = lengths.iter().find(|name| typed.contains(**name)).filter(|_| !metres) {
-            return Err(format!(
-                "`{name}` has its own unit, and this command would read it again in `unit`. Leave `unit` out, or use m"
-            ));
-        }
     }
     let angle = matches!(values.get("variant"), Some(CValue::Str(v)) if v.contains("angle"));
     for (_, name, kind) in WRITTEN.iter().filter(|(c, name, _)| *c == cmd && typed.contains(*name)) {
