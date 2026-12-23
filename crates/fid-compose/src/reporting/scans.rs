@@ -107,7 +107,12 @@ pub(super) fn read(
         Element::Field { actual, field } => Some(facts(actual, field, elements, tree)),
         _ => None,
     });
-    fields.collect()
+    // What could not be read is named, so that nobody takes the report for complete.
+    let unread = state
+        .unread
+        .iter()
+        .map(|(id, why)| Ok(vec![("Result".to_owned(), id.to_string()), ("Not shown".to_owned(), format!("{why}."))]));
+    fields.chain(unread).collect()
 }
 
 #[cfg(test)]

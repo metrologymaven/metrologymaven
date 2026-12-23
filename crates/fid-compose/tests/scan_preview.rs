@@ -150,6 +150,7 @@ fn viewport_bins_match_a_cancellable_project_command_and_are_cached() {
         color_maps: BTreeMap::from([(field, maps.get(&key).unwrap().clone())]),
         map_order: vec![field],
         chunks: Default::default(),
+        unread: Default::default(),
     });
     let jobs = Jobs::new(JobsConfig { max_running: 1, ..Default::default() }, Arc::new(NullLifecycleSink)).unwrap();
     let mut viewport = Viewport::default();
