@@ -1,5 +1,6 @@
 //! Resolve transcriptions and their immutable source identity at this head.
 use super::*;
+use fid_io_res::csv::units::is_known_unit;
 pub(super) type Rows = BTreeMap<Uuid, Vec<ResultRow>>;
 
 type Characteristics = (BTreeSet<String>, BTreeMap<String, String>);
@@ -100,6 +101,14 @@ pub(super) fn rows(tree: &Tree, view: &dyn StateView) -> Result<Rows, BusError> 
     rows_in(tree, view, None)
 }
 
+/// An earlier version of this program let a value conform whose unit nobody knows.
+fn decided<'a>(unit: Option<&CValue>, outcome: &'a str) -> &'a str {
+    match unit {
+        Some(Str(unit)) if outcome == "CONFORMS" && !is_known_unit(unit) => "NOT_DECIDABLE",
+        _ => outcome,
+    }
+}
+
 /// [`rows`], of one stage only if `only` names one: what is wrong in another stage is not its business.
 fn rows_in(tree: &Tree, view: &dyn StateView, only: Option<&Uuid>) -> Result<Rows, BusError> {
     let mut rows = Rows::new();
@@ -117,10 +126,11 @@ fn rows_in(tree: &Tree, view: &dyn StateView, only: Option<&Uuid>) -> Result<Row
                 return Err(failure("transcription record mismatch"));
             }
             let decision = fields(get(result, "decision")?)?;
+            let outcome = decided(value.get("unit"), text(decision, "outcome")?);
             let mut row = ResultRow::new(text(result, "id")?)
                 .with(Field::CharacteristicId, text(result, "characteristic")?)
                 .with(Field::Actual, text(value, "text")?)
-                .with(Field::Status, text(decision, "outcome")?)
+                .with(Field::Status, outcome)
                 .with(Field::DecisionRule, text(decision, "rule")?)
                 .with(Field::Uec, "UEC-0")
                 .with(Field::RecordStatus, text(result, "status")?)
@@ -205,4 +215,18 @@ pub(super) fn stages<'a>(
         stages.push(command::Stage { name, rows: input.get(id).map_or(&[], Vec::as_slice) });
     }
     Ok((stages, own.unwrap_or_else(|| run.unwrap_or(lo).to_string())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_value_in_an_unknown_unit_conforms_in_no_export() {
+        let unit = |unit: &str| Str(unit.to_owned());
+        assert_eq!(decided(Some(&unit("Hundertstel")), "CONFORMS"), "NOT_DECIDABLE");
+        assert_eq!(decided(Some(&unit("Hundertstel")), "NONCONFORMS"), "NONCONFORMS");
+        assert_eq!(decided(Some(&unit("mm")), "CONFORMS"), "CONFORMS");
+        assert_eq!(decided(None, "CONFORMS"), "CONFORMS");
+    }
 }

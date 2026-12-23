@@ -2,7 +2,7 @@
 use crate::{
     csv::{
         map::{self, ColumnMap, Field, FieldType, Layout},
-        out, xlsx,
+        out, units, xlsx,
     },
     exchange::*,
     trans::model::{SkippedRow, SourceText},
@@ -114,6 +114,11 @@ pub fn import(
             slots.push((c, pos))
         }
     }
+    let numbers = slots.iter().filter(|(c, _)| c.field.field_type() == FieldType::Decimal);
+    let named = units::Named::new(numbers.filter_map(|(c, i)| Some((c.field, *hdr.get(*i)?))));
+    if let Some(column) = named.contradiction() {
+        return Err(Error { code: "units_contradict", at: "1".to_owned(), column });
+    }
     let mut dropped = vec![];
     let mut skipped = vec![];
     let mut values = vec![];
@@ -163,6 +168,10 @@ pub fn import(
                     return Err(Error::malformed(row.line, "source_software"));
                 }
                 software = Some(name.clone())
+            }
+            let unit = fields.get(&Field::Unit);
+            if let Some(column) = unit.and_then(|unit| named.against(unit, |f| fields.contains_key(&f))) {
+                return Err(Error { code: "unit_not_of_heading", at: row.line.to_string(), column });
             }
             Ok(source_row(&fields, char_id))
         };

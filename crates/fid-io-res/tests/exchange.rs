@@ -324,3 +324,59 @@ fn command_roundtrip() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Nothing is converted, so a value is held against limits in its own unit or against none.
+#[test]
+fn a_limit_in_another_unit_is_no_limit_of_the_row() {
+    let map = {
+        let fields = ["characteristic_name", "actual", "unit", "lower_limit", "upper_limit", "status"];
+        let column = |(i, f): (usize, &&str)| format!(r#"{{"field":"{f}","index":{i},"required":{}}}"#, i < 2);
+        let columns: Vec<String> = fields.iter().enumerate().map(column).collect();
+        let text = format!(
+            r#"{{"schema":"colmap@1","id":"m","version":"1.0.0","layout":"long","dialect":{{"delimiter":"semicolon","decimal_mark":".","header":true,"quote":"rfc4180","encoding":"utf-8","line_ending":"lf"}},"columns":[{}]}}"#,
+            columns.join(",")
+        );
+        load_user_map_bytes(text.as_bytes()).unwrap()
+    };
+    let req = Input { software: Some("S"), ..input() };
+    let read = |head: &str, unit: &str, skip| {
+        let text = format!("{head}\nBore;5.1;{unit};1;10;CONFORMS\n");
+        csv::import(text.as_bytes(), Some(&map), None, skip, &req)
+    };
+    let said = |head: &str, unit: &str| match read(head, unit, false) {
+        Err(e) => format!("{} {}", e.code, e.column),
+        Ok(batch) => {
+            let one = &batch.transcription.results()[0];
+            format!("{} {}", one.outcome().as_str(), one.side().as_str())
+        }
+    };
+    const LIMITS: &str = "Name;Actual;Unit;Lower limit [mm];Upper limit [mm];Status";
+    const VALUE: &str = "Name;Actual [mm];Unit;Lower limit;Upper limit;Status";
+    const BARE: &str = "Name;Actual;Unit;Lower limit;Upper limit;Status";
+    for head in [LIMITS, VALUE, "Name;Actual;Unit;LSL (mm);USL mm;Status"] {
+        for unit in ["dm", "nm", "um", "\u{b5}m", "in", "inch", "cm", "m", "uin", "km", "Hundertstel", "mmm"] {
+            let said = said(head, unit);
+            assert!(said.starts_with("unit_not_of_heading") && said.contains("names the unit mm"), "{unit}: {said}");
+            assert!(
+                said.contains(&format!("the unit of the row is {unit}.")) && said.contains("in the file"),
+                "{said}"
+            );
+            // With bad rows left out it is named, and nothing of it is stored.
+            let batch = read(head, unit, true).unwrap();
+            assert_eq!((batch.transcription.results().len(), batch.dropped.len()), (0, 1));
+        }
+        for unit in ["mm", "MM", "[mm]", "Millimeter", "deg", "\u{b0}", "N", "Nm", "N\u{b7}m", "%", "HRC", "-", ""] {
+            assert_eq!(said(head, unit), "CONFORMS INSIDE", "{unit}");
+        }
+    }
+    for unit in ["mm", "in", "dm", "deg", "N/mm2", "\u{b5}m\u{b2}", ""] {
+        assert_eq!(said(BARE, unit), "CONFORMS INSIDE", "{unit}");
+    }
+    for unit in ["Hundertstel", "widgets", "m\u{200b}m"] {
+        assert_eq!(said(BARE, unit), "NOT_DECIDABLE UNDECIDABLE", "{unit}");
+    }
+    let batch = read(BARE, "widgets", false).unwrap();
+    assert_eq!(batch.transcription.results()[0].reason().unwrap().as_str(), "unit_unknown");
+    let two = said("Name;Actual [in];Unit;Lower limit [mm];Upper limit [mm];Status", "");
+    assert!(two.starts_with("units_contradict") && two.contains("in and mm"), "{two}");
+}

@@ -239,6 +239,8 @@ pub enum NotDecidableReason {
     StatusUnrecognized,
     /// The source says pass but the value lies outside its own limits.
     PassOutsideLimit,
+    /// The source passes a value whose unit nobody knows.
+    UnitUnknown,
 }
 
 impl NotDecidableReason {
@@ -248,6 +250,7 @@ impl NotDecidableReason {
             NotDecidableReason::NoSourceStatus => "no_source_status",
             NotDecidableReason::StatusUnrecognized => "status_unrecognized",
             NotDecidableReason::PassOutsideLimit => "pass_outside_limit",
+            NotDecidableReason::UnitUnknown => "unit_unknown",
         }
     }
 }
@@ -815,7 +818,8 @@ pub fn transcribe_with_fields(
             dropped.push(drop(DropReason::DuplicateRowKey));
             continue;
         }
-        let side = side_of(&value, &row.lower_limit, &row.upper_limit);
+        let known = row.unit.as_deref().is_none_or(crate::csv::units::is_known_unit);
+        let side = if known { side_of(&value, &row.lower_limit, &row.upper_limit) } else { Side::Undecidable };
         let worded = !blank(&row.status_text);
         let not_decidable = |r| (Outcome::NotDecidable, Some(r));
         let (outcome, reason) = match row.status {
@@ -825,6 +829,7 @@ pub fn transcribe_with_fields(
             }
             SourceStatus::Unrecognized => not_decidable(NotDecidableReason::StatusUnrecognized),
             SourceStatus::Pass if side.is_violation() => not_decidable(NotDecidableReason::PassOutsideLimit),
+            SourceStatus::Pass if !known => not_decidable(NotDecidableReason::UnitUnknown),
             SourceStatus::Pass => (Outcome::Conforms, None),
             SourceStatus::Fail => (Outcome::Nonconforms, None),
             SourceStatus::Undecided => (Outcome::Indeterminate, None),

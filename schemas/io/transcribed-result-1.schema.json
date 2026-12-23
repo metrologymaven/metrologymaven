@@ -155,7 +155,8 @@
             null,
             "no_source_status",
             "status_unrecognized",
-            "pass_outside_limit"
+            "pass_outside_limit",
+            "unit_unknown"
           ]
         }
       }

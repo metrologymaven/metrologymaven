@@ -352,6 +352,14 @@ fn first_facts(all: &[Imported], files: &[SourceFile]) -> Vec<String> {
         &bad,
     );
     line(
+        all.iter().filter(|i| i.place == Place::UnitUnknown).collect(),
+        [
+            "has a unit that is not known, so it is not compared",
+            "have units that are not known, so they are not compared",
+        ],
+        &bad,
+    );
+    line(
         all.iter().filter(|i| i.place == Place::Unknown).collect(),
         ["has limits that cannot be read", "have limits that cannot be read"],
         &bad,
@@ -698,12 +706,19 @@ mod tests {
     /// first, and a word of the file that is not known as "in order" is repeated.
     #[test]
     fn the_first_lines_never_make_a_part_look_better() {
-        use Place::{Above, Below, Contradiction, Inside, NoLimits, Unknown};
+        use Place::{Above, Below, Contradiction, Inside, NoLimits, UnitUnknown, Unknown};
         let ok = Some("OK");
         const OTHER: &str = "the source file gives it another status than OK";
         for (values, lines) in [
             (&[("A", Inside, ok)][..], &["The only value is inside its limits."][..]),
             (&[("A", Inside, ok), ("B", Inside, None)], &["All 2 values are inside their limits."]),
+            (
+                &[("A", UnitUnknown, ok), ("B", Inside, ok)],
+                &[
+                    "1 of 2 values has a unit that is not known, so it is not compared: A.",
+                    "1 value is inside its limits.",
+                ],
+            ),
             (&[("A", NoLimits, None)], &["The only value has no limits to compare with."]),
             (&[("A", Below, None)], &["The only value is outside its limits: A."]),
             (

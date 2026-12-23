@@ -173,7 +173,7 @@ fn pinned_outcome_side_and_basis_rules() {
     let t = fixture("rows_edge");
     let by_row = |n: usize| t.results().iter().find(|r| r.source_row() == n).unwrap();
     use EvaluationBasis::{Features, Points, ResultsOnly};
-    use NotDecidableReason::{NoSourceStatus, PassOutsideLimit, StatusUnrecognized};
+    use NotDecidableReason::{NoSourceStatus, PassOutsideLimit, StatusUnrecognized, UnitUnknown};
     use Outcome::{Conforms, Indeterminate, Nonconforms, NotDecidable};
     let expect = [
         (0, NotDecidable, Side::Inside, Some(NoSourceStatus), ResultsOnly),
@@ -188,7 +188,8 @@ fn pinned_outcome_side_and_basis_rules() {
         (12, NotDecidable, Side::BelowLower, Some(PassOutsideLimit), ResultsOnly),
         (13, Conforms, Side::Undecidable, None, ResultsOnly),
         (15, NotDecidable, Side::Undecidable, Some(NoSourceStatus), ResultsOnly),
-        (20, Conforms, Side::Undecidable, None, ResultsOnly),
+        // Its unit has a sign between the letters that nobody sees, so it is no known one.
+        (20, NotDecidable, Side::Undecidable, Some(UnitUnknown), ResultsOnly),
         (21, NotDecidable, Side::Undecidable, Some(NoSourceStatus), ResultsOnly),
         (24, Indeterminate, Side::Undecidable, None, ResultsOnly),
     ];
