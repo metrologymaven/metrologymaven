@@ -10,7 +10,7 @@ updated: 2026-12-23
 
 # D-134: What a damaged project still allows, and when the layout number rises
 
-**Status: ACCEPTED 2026-12-23, autonomous under D-052. Parts 1, 2 and 5 are built first; "Order of the work" says what is not built.**
+**Status: ACCEPTED 2026-12-23, autonomous under D-052. Parts 1 to 3 are built; "Order of the work" says what is not.**
 
 ## Question
 
@@ -55,8 +55,10 @@ So the command that is there to name the damage is the first one that stops, and
 
 ### Part 3: reading a damaged project
 
-10. **A damaged project opens for reading.** Its state is what the sound entries give. An entry whose payload or header is damaged is left out, and so is each one that depends on it. If one more does not apply without them, it is left out as well and counts as a dependant.
-11. **Nobody is given such a state as if it were whole.** Every answer from a damaged project carries the warning that it is damaged, with the first damaged entry and the number of entries left out. A command that names something which a left-out entry wrote is refused with that entry, and not with "not found". Reports, certificates and packages of results say so on the document, or are refused if a value they need was left out.
+10. **A damaged project opens for reading, for somebody who asks for it** (`--damaged` on the command line). Its state is what the sound entries give. Left out is an entry whose payload is damaged or gone, one that names something which such an entry wrote, and one that does not apply without them. If a header is lost, the state is the one before it: nobody knows what came next on that branch.
+11. **Nobody is given such a state as if it were whole.** An answer has no place for a warning today, so a state with gaps is never shown without having been asked for. The warning on standard error names the first damaged entry and the number of entries left out. Without `--damaged` each command is refused with the damage. A command that names something which a left-out entry wrote is refused with that entry, and not with "not found". Reports, packages, result lists, statistics, copies of the project and a program made from its journal are refused, since none of them can say yet that something is missing.
+    - If the entry that made the project is damaged, or its place in the chain cannot be told, only the history can be looked at.
+    - An agent's session and the desktop app do not offer it yet. An agent can look at the history.
 12. Nothing is recalculated without a word. A value whose source file is damaged is still the recorded value; the replay says that it cannot be repeated (`NOT_REPLAYABLE`).
 13. A stored file that no entry names, whole or cut short, is no damage and closes nothing. An import that brings the same file again writes it whole.
 
@@ -79,7 +81,7 @@ So the command that is there to name the damage is the first one that stops, and
 
 ## Order of the work
 
-Built with this decision: part 1. Then part 2, then part 3, then part 4. Until part 3 is built, a project whose state cannot be read refuses every other command, with the damage in the refusal. Until part 4 is built, such a project cannot be written, and the refusal says that a sound copy is the way.
+Built on 2026-12-23: parts 1, 2 and 3. Then part 4. Until that is built, a project whose state cannot be read cannot be written either, and the refusal says that a sound copy is the way. So nothing can be exported from it, since an export is an entry too. A project whose damage the state does not meet still opens for writing, as it did before.
 
 ## Options
 
