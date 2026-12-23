@@ -41,6 +41,7 @@ use fid_canon::{digest_bytes, parse, parse_with_limits, to_canonical_bytes, CVal
 use fid_types::{CommandId, Digest};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::{Mutex, PoisonError};
 
 /// The manifest format version written in `format`.
 pub const MANIFEST_FORMAT: u32 = 1;
@@ -157,16 +158,27 @@ pub fn export(decls: &[CommandDecl]) -> Result<(Vec<u8>, Digest), ManifestError>
     export_with(decls, &catalogue).map(|e| (e.bytes, e.digest))
 }
 
+/// The last export of this process with what it was made from. A program needs the manifest of its commands more
+/// than once, as for the command line and for the bus, and it is the same each time.
+static LAST: Mutex<Option<(Vec<CommandDecl>, Digest, Export)>> = Mutex::new(None);
+
 /// Validates `decls` against `catalogue` and exports the manifest (see the module docs).
 pub fn export_with(decls: &[CommandDecl], catalogue: &Catalogue) -> Result<Export, ManifestError> {
     if decls.len() > MAX_COMMANDS {
         return Err(ManifestError::TooManyCommands(decls.len()));
     }
+    let last = || LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    let same = |(of, with, _): &&(Vec<CommandDecl>, Digest, Export)| *with == catalogue.digest() && of == decls;
+    if let Some((_, _, export)) = last().as_ref().filter(same) {
+        return Ok(export.clone());
+    }
     let errors = validate_with(decls, &Limits::default(), catalogue);
     if !errors.is_empty() {
         return Err(ManifestError::DeclarationsInvalid(errors));
     }
-    export_validated(decls, catalogue)
+    let export = export_validated(decls, catalogue)?;
+    *last() = Some((decls.to_vec(), catalogue.digest(), export.clone()));
+    Ok(export)
 }
 
 /// Steps 3 to 5 of the export. Private: callers reach it only through [`export_with`] or

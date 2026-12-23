@@ -552,10 +552,17 @@ fn an_unknown_quantity_kind_is_a_typed_error_until_a_catalogue_holds_it() {
     // With a catalogue that holds `time`, the same declaration exports, and the manifest
     // names that catalogue.
     let cat = with_time();
-    let e = export_with(&[job], &cat).unwrap();
+    let e = export_with(std::slice::from_ref(&job), &cat).unwrap();
     let CValue::Obj(top) = parse(&e.bytes).unwrap() else { panic!() };
     assert_eq!(top.get("quantity_catalogue_digest"), Some(&CValue::Str(cat.digest().to_string())));
     assert_ne!(cat.digest(), geo().digest());
+    // The last export is kept for the same declarations and catalogue only.
+    assert_eq!(export_with(std::slice::from_ref(&job), &cat).unwrap(), e);
+    assert_eq!(export(&[job]).unwrap_err().code(), "declarations_invalid");
+    let (one, all) = (export_with(&d[..1], &cat).unwrap(), export_with(&d, &cat).unwrap());
+    assert_ne!(one.digest, all.digest);
+    assert_eq!(export_with(&d[..1], &cat).unwrap(), one);
+    assert_ne!(export_with(&d[..1], &geo()).unwrap().digest, one.digest);
 }
 
 #[test]

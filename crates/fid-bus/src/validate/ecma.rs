@@ -29,6 +29,8 @@
 //!   [`MAX_PATTERN_BYTES`] bytes or beyond the compiled-size and nesting limits.
 
 use regex::{Regex, RegexBuilder};
+use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
 
 /// Longest accepted pattern, in bytes.
 pub const MAX_PATTERN_BYTES: usize = 1024;
@@ -47,6 +49,13 @@ const DIGIT: &str = "0-9";
 const WORD: &str = "0-9A-Za-z_";
 /// `.`: anything but the line terminators LF, CR, LS and PS.
 const DOT: &str = "[^\\x{A}\\x{D}\\x{2028}\\x{2029}]";
+
+/// The patterns that this process has compiled. The schemas of all commands have a few patterns in common, as
+/// those of an ID and of a digest, and compiling them again for each schema took a quarter of the time that a
+/// small command needs. At most [`MAX_KEPT`]; a pattern that comes later is compiled each time.
+static KEPT: Mutex<BTreeMap<String, Pattern>> = Mutex::new(BTreeMap::new());
+/// Most patterns that are kept.
+const MAX_KEPT: usize = 1_024;
 
 /// A compiled pattern.
 #[derive(Debug, Clone)]
@@ -74,8 +83,21 @@ fn refusal(e: &regex::Error) -> String {
 impl Pattern {
     /// Translates and compiles `source`; the error says why it is refused. The program size
     /// is measured as the smallest power-of-two size limit (1 KiB up to
-    /// [`REGEX_SIZE_LIMIT`]) the pattern compiles under; done once per schema.
+    /// [`REGEX_SIZE_LIMIT`]) the pattern compiles under; done once per process ([`KEPT`]).
     pub fn compile(source: &str) -> Result<Pattern, String> {
+        let kept = || KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(pattern) = kept().get(source) {
+            return Ok(pattern.clone());
+        }
+        let pattern = Pattern::compile_anew(source)?;
+        let mut kept = kept();
+        if kept.len() < MAX_KEPT {
+            kept.insert(source.to_string(), pattern.clone());
+        }
+        Ok(pattern)
+    }
+
+    fn compile_anew(source: &str) -> Result<Pattern, String> {
         let translated = Pattern::translate_checked(source)?;
         let mut limit = MIN_PROGRAM_BYTES;
         loop {
