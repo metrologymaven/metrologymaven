@@ -222,7 +222,7 @@ fn opt_string(ch: &[(Key, E57Node)], name: &str) -> Result<Option<XmlText>, &'st
 }
 
 /// The value of `Float` child `name`; `missing` when the child is absent, `wrong` when it is
-/// not a `Float`, `value_missing` when it has no value.
+/// not a `Float`. An element without a value is zero: libE57, which most programs use, writes zero so.
 fn float_child(
     ch: &[(Key, E57Node)],
     name: &str,
@@ -231,7 +231,7 @@ fn float_child(
 ) -> Result<f64, &'static str> {
     match find(ch, name) {
         Some(E57Node::Float { value: Some(v), .. }) => Ok(*v),
-        Some(E57Node::Float { value: None, .. }) => Err("value_missing"),
+        Some(E57Node::Float { value: None, .. }) => Ok(0.0),
         Some(_) => Err(wrong),
         None => Err(missing),
     }
@@ -282,12 +282,12 @@ fn spherical(node: &E57Node) -> Result<SphericalBounds, &'static str> {
 
 fn scalar(ch: &[(Key, E57Node)], name: &str) -> Result<Scalar, &'static str> {
     match find(ch, name) {
-        Some(E57Node::Integer { value: Some(v), .. }) => Ok(Scalar::Integer(*v)),
-        Some(E57Node::ScaledInteger { raw: Some(raw), scale, offset, .. }) => {
-            Ok(Scalar::ScaledInteger { raw: *raw, scale: *scale, offset: *offset })
+        // Zero, when there is no value (see `float_child`).
+        Some(E57Node::Integer { value, .. }) => Ok(Scalar::Integer(value.unwrap_or(0))),
+        Some(E57Node::ScaledInteger { raw, scale, offset, .. }) => {
+            Ok(Scalar::ScaledInteger { raw: raw.unwrap_or(0), scale: *scale, offset: *offset })
         }
-        Some(E57Node::Float { value: Some(v), .. }) => Ok(Scalar::Float(*v)),
-        Some(E57Node::Integer { .. } | E57Node::ScaledInteger { .. } | E57Node::Float { .. }) => Err("value_missing"),
+        Some(E57Node::Float { value, .. }) => Ok(Scalar::Float(value.unwrap_or(0.0))),
         Some(_) => Err("limits_type"),
         None => Err("limits_incomplete"),
     }

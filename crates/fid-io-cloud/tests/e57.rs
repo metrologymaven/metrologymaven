@@ -210,6 +210,22 @@ fn ac1_ac6_two_scans_keep_their_points_and_their_poses() {
     assert_eq!(again, ReplayOutcome::Identical);
 }
 
+/// libE57, which most scanner programs use, writes zero as an element without a value.
+#[test]
+fn a_file_of_libe57_has_its_zeros() {
+    let command = import_command().unwrap();
+    let mut bench = Bench::new("zeros", &[&command]);
+    bench.fixture("e57/read/zeros_pye57.e57");
+    let plan = bench.prepare(&command, &params("zeros_pye57.e57")).unwrap();
+    let scans = read(&bench, &plan);
+    let [(doc, cloud)] = &scans[..] else { panic!("{}", scans.len()) };
+    assert_eq!(bits(cloud), bits_of(&[[0.0; 3], [1.5, 0.0, 0.0], [0.0, 2.25, -0.5]]));
+    assert_eq!(cloud.attributes().intensity.as_ref().unwrap()[..], [0.0, 0.5, 1.0]);
+    let pose = doc.meta.pose.unwrap();
+    assert_eq!((pose.t, pose.r), ([0.0; 3], [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]));
+    assert!(plan.event().to_json().is_ok() && report(&plan).contains("\"warnings\":[]"), "{}", report(&plan));
+}
+
 #[test]
 fn one_scan_and_one_attribute_when_asked() {
     let command = import_command().unwrap();
