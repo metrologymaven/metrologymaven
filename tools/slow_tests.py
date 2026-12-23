@@ -84,7 +84,16 @@ def main(argv: list[str] | None = None) -> int:
     if not tests:
         print("slow_tests: no test", file=sys.stderr)
         return 2
-    table, wrong = ["| Test | Seconds | Result |", "|---|---|---|"], 0
+    wrong = 0
+
+    def tell(line: str) -> None:
+        # At once, so that it stands there also when the job runs out of time.
+        if args.summary:
+            with args.summary.open("a", encoding="utf-8") as f:
+                f.write(line + "\n")
+
+    if not args.list:
+        tell("### Slow tests\n\n| Test | Seconds | Result |\n|---|---|---|")
     for file, test in tests:
         cmd = command(file, test)
         if args.list:
@@ -103,15 +112,13 @@ def main(argv: list[str] | None = None) -> int:
         print(output)
         print("::endgroup::")
         print(f"{file} {test}: {bad or 'passed'}, {took:.0f} s", flush=True)
-        table.append(f"| `{file}` `{test}` | {took:.0f} | {bad or 'passed'} |")
+        tell(f"| `{file}` `{test}` | {took:.0f} | {bad or 'passed'} |")
         wrong += bool(bad)
     if args.list:
         return 0
-    text = "\n".join([f"### Slow tests: {len(tests) - wrong} of {len(tests)} passed", "", *table]) + "\n"
+    text = f"{len(tests) - wrong} of {len(tests)} slow tests passed"
     print(text)
-    if args.summary:
-        with args.summary.open("a", encoding="utf-8") as f:
-            f.write(text)
+    tell(f"\n{text}")
     return 1 if wrong else 0
 
 

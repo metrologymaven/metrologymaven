@@ -1114,6 +1114,7 @@ fn a_planted_symlink_at_the_target_name_is_never_followed() {
     let target = w.share.0.join(w.digest.hex());
     if !file_symlink(&target, &outside) {
         // Windows without the symbolic-link privilege; the junction test still runs.
+        eprintln!("skipped: cannot create a link here");
         return;
     }
     let t = NetworkRootTransport::new();

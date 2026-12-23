@@ -4,7 +4,7 @@
 Some tests return early where the machine lacks something: a graphics adapter, IPv6, a tool. They say so in their
 output, which cargo and nextest hide when a test passes, and count as passed. This reads what nextest wrote
 (`.config/nextest.toml`, profile `ci`) and lists them. One that is not in `ci/not-checked.txt` for this system is an
-error, so that no check goes missing unseen.
+error. It sees only what a test says: one that returns without a word cannot be told from one that checked.
 
 Usage:
     python3 tools/not_checked.py --system linux|macos|windows [--junit FILE] [--allowed FILE] [--summary FILE]
@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SYSTEMS = ("linux", "macos", "windows")
 # What the tests say. New ones say "skipped: <why>" or use fid_render_oracle::gate::unchecked.
 SAID = re.compile(
-    r"^(\S+: )?skipp(ed|ing)\b|check skipped|\bnot checked\b|nothing drawn|adapter unavailable|unavailable adapter",
+    r"^(\[\S+\] |\S+: )?skipp(ed|ing)\b|: skipp(ed|ing)$|check skipped|\bnot checked\b|nothing drawn|adapter unavailable|unavailable adapter",
     re.IGNORECASE,
 )
 

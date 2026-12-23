@@ -545,6 +545,7 @@ fn link_at_the_target_is_never_written_through() {
     let root = t.root();
     fs::write(root.join("real.stl"), OLD).unwrap();
     if !symlink_file(Path::new("real.stl"), &root.join("out.stl")) {
+        eprintln!("skipped: cannot create a link here");
         return;
     }
     let s = t.set();
@@ -567,6 +568,7 @@ fn dangling_link_at_the_target_is_not_followed() {
     let t = Tmp::new("dangle");
     let root = t.root();
     if !symlink_file(Path::new("nowhere.stl"), &root.join("out.stl")) {
+        eprintln!("skipped: cannot create a link here");
         return;
     }
     let s = t.set();
@@ -594,6 +596,7 @@ fn link_swapped_in_before_commit_is_refused() {
     w.write_bytes(b"abc").unwrap();
     fs::remove_file(&out).unwrap();
     if !symlink_file(Path::new("real.stl"), &out) {
+        eprintln!("skipped: cannot create a link here");
         return;
     }
     let e = w.commit().unwrap_err();

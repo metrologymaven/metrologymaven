@@ -32,6 +32,12 @@ class NotChecked(unittest.TestCase):
         self.assertEqual(count, 4)
         self.assertEqual(set(said), {("fid-a::net", "six"), ("fid-b", "gpu")})
 
+    def test_the_ways_to_say_it(self):
+        for said in ("skipped: x", "[test] skipped: x", "doc_run: skipped, no python", "no adapter: skipping", "NOT CHECKED: x"):
+            self.assertTrue(nc.SAID.search(said), said)
+        for other in ("3 rows skipped, 0 errors", "skippedness", "2 skipped", "checked"):
+            self.assertFalse(nc.SAID.search(other), other)
+
     def test_only_a_listed_one_is_accepted_and_only_on_its_system(self):
         text, ok = nc.report("linux", JUNIT, SIX + GPU)
         self.assertTrue(ok, text)

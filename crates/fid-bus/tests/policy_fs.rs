@@ -956,6 +956,7 @@ fn fifo_is_refused_on_unix() {
     let fifo = tree.p("imports/pipe.stl");
     let made = std::process::Command::new("mkfifo").arg(&fifo).status().map(|s| s.success()).unwrap_or(false);
     if !made {
+        eprintln!("skipped: no mkfifo here");
         return;
     }
     let mut table = SessionTable::new();
