@@ -16,14 +16,26 @@ use fid_overlay::{
 use fid_project::Uuid;
 use fid_scan_cmd::{Judged, Label};
 use fid_view::{
-    draw::{cross, dot, sub, unit, Mesh, Point, Scene},
+    draw::{cross, dot, sub, unit, Mesh, Point, Scene, Sprite},
     state::{Projection, ViewState},
 };
+use std::collections::BTreeSet;
 
 pub(super) struct Labels {
     contents: Vec<Content>,
     pen: Pen,
     placed: Option<Placed>,
+    /// Whether a point of a cloud hides what lies behind it.
+    solid_points: bool,
+    /// The labels of the project that each letter of a report stands for, by the place of the letter in `contents`.
+    lettered: Vec<Vec<Uuid>>,
+}
+
+/// A place of a field that a report names by a letter.
+pub(super) struct Mark {
+    pub letter: String,
+    pub at: Point,
+    pub deviation: f64,
 }
 
 /// A limit as it was typed: the shortest decimal that is this f64.
@@ -95,7 +107,73 @@ impl Labels {
             let template = Template::new(vec![number]).map_err(|_| legend::Error::Stale)?;
             contents.push(resolve(&source, &template, unit, &pen)?);
         }
-        Ok(Self { contents, pen, placed: None })
+        Ok(Self { contents, pen, placed: None, solid_points: false, lettered: Vec::new() })
+    }
+
+    /// The letters of `marks` with the deviation at each, then the labels among `all` that were read from `field`, which
+    /// has the digest `digest`. A label at the place of a letter with the same deviation is not drawn beside it: the
+    /// letter stands for both.
+    pub fn with_marks(
+        marks: &[Mark],
+        (field, digest): (Uuid, fid_types::Digest),
+        all: impl Iterator<Item = (Uuid, Label)>,
+        unit: LengthUnit,
+        place: &dyn Fn(Point) -> Option<Point>,
+    ) -> Result<Self, Refusal> {
+        // A label keeps the coordinates of the point that it was read from. This is only for rounding, in metres.
+        const SAME: f64 = 1e-9;
+        let mut own: Vec<(Uuid, Label)> = all.filter(|(_, l)| l.source == field).collect();
+        let pen = Pen::new()?;
+        let template = Template::new(vec![Field::Name, Field::Deviation]).map_err(|_| legend::Error::Stale)?;
+        let (mut contents, mut lettered) = (Vec::new(), Vec::new());
+        for (n, mark) in (0..).zip(marks) {
+            let id = Uuid::from_u128(MARK_ID + n);
+            let at_mark = |p: Point| p.iter().zip(mark.at).all(|(a, b)| (a - b).abs() <= SAME);
+            let here = |l: &Label| {
+                !l.stale
+                    && l.value == Some(mark.deviation)
+                    && l.quantity == "deviation"
+                    && place(l.anchor).is_some_and(at_mark)
+            };
+            let (at_it, others): (Vec<_>, Vec<_>) = own.into_iter().partition(|(_, label)| here(label));
+            own = others;
+            let notes: BTreeSet<&str> = at_it.iter().filter_map(|(_, label)| label.note.as_deref()).collect();
+            let notes = notes.into_iter().collect::<Vec<_>>().join("; ");
+            lettered.push(at_it.iter().map(|(id, _)| *id).collect());
+            let deviation = Some(Quantity { metres: mark.deviation, from: Provenance::Computed });
+            let source = Source {
+                id,
+                digest,
+                name: Some(mark.letter.clone()),
+                anchor_m: mark.at,
+                reading: Reading::Values(Values { deviation, ..Values::default() }),
+                state: None,
+                evidence: Evidence::default(),
+                interpretation: None,
+                note: Some(notes).filter(|notes| !notes.is_empty()),
+            };
+            contents.push(resolve(&source, &template, unit, &pen)?);
+        }
+        contents.extend(Self::of(field, own.into_iter(), unit, place)?.contents);
+        Ok(Self { contents, pen, placed: None, solid_points: true, lettered })
+    }
+
+    /// Whether the letter at the place `n` of the list stands for a label of the project too.
+    pub fn is_labelled(&self, n: usize) -> bool {
+        self.lettered.get(n).is_some_and(|labels| !labels.is_empty())
+    }
+
+    /// The labels of the project that can be read in the picture, itself or by the letter that stands for them.
+    pub fn readable(&self) -> BTreeSet<Uuid> {
+        let Some(placed) = &self.placed else { return BTreeSet::new() };
+        let gone: BTreeSet<Uuid> = placed.hidden().chain(placed.covered()).collect();
+        let shown = self.contents.iter().enumerate().filter(|(_, c)| !gone.contains(&c.id));
+        shown.flat_map(|(n, c)| self.lettered.get(n).cloned().unwrap_or_else(|| vec![c.id])).collect()
+    }
+
+    /// Which labels, by their place in the list, have their point behind something in the view that they were placed in.
+    pub fn behind(&self) -> Vec<bool> {
+        self.contents.iter().map(|c| c.behind).collect()
     }
     fn size(view: &ViewState) -> f64 {
         legend::text_px(view) * 0.8
@@ -138,7 +216,8 @@ impl Labels {
     ) -> Result<Option<String>, Refusal> {
         for c in &mut self.contents {
             c.remarks.retain(|r| r != FAR);
-            c.behind = behind(c.anchor_m, view, &scene.meshes);
+            c.behind =
+                behind(c.anchor_m, view, &scene.meshes) || (self.solid_points && covered(c.anchor_m, view, scene));
             if c.behind {
                 c.remarks.push(FAR.to_owned());
             }
@@ -195,10 +274,68 @@ impl Labels {
         V::Arr(self.contents.iter().map(one).collect())
     }
 }
+/// Of the first mark. It names no project entity. The smallest ID gets its place in the picture first.
+const MARK_ID: u128 = 0x0000_0000_0000_8000_8000_0000_0000_0001;
 const LABELS_ID: Uuid = Uuid::from_u128(0x4c61_6265_6c73_8000_8000_0000_0000_0001);
 const FAR: &str = "behind the surface";
 /// The key of the open mark.
 pub(super) const OPEN_MARK: &str = "Open mark: point behind the surface";
+
+/// Whether something that is drawn hides the point at `p` in this view.
+pub(super) fn hidden(p: Point, view: &ViewState, scene: &Scene) -> bool {
+    behind(p, view, &scene.meshes) || covered(p, view, scene)
+}
+
+/// Whether points of a cloud stand before the one at `p`. A cloud has no surface: what lies nearer to the viewer by more
+/// than a fiftieth of the depth of all points belongs to another side. It hides `p` if it is drawn at the same place, or
+/// if `p` is as close to its line of sight as the points of the cloud are to each other: a wall is no window because its
+/// points are far apart.
+fn covered(p: Point, view: &ViewState, scene: &Scene) -> bool {
+    let c = &view.camera;
+    let ahead = unit(sub(c.target_m, c.eye_m));
+    let depth = |p: Point| dot(sub(p, c.eye_m), ahead);
+    let Some([x, y]) = project(view, p) else { return false };
+    let all = || scene.points.iter().flat_map(|(_, sprites)| sprites);
+    let (near, far) = all()
+        .map(|s| depth(s.position))
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(near, far), d| (near.min(d), far.max(d)));
+    let apart = spacing(p, || all().map(|s| s.position));
+    let nearer = |s: &&Sprite| depth(p) - depth(s.position);
+    // The surface of `p` itself comes nearer beside it, the more the flatter it is seen.
+    const FLATTEST: f64 = 4.;
+    let between = |s: &&Sprite| {
+        let off = sub(s.position, p);
+        let along = dot(off, ahead);
+        dot(off, off) - along * along <= apart * apart && nearer(s) > apart * FLATTEST
+    };
+    all().filter(|s| nearer(s) > (far - near) / 50.).any(|s| {
+        let half = f64::from(s.size_px) / 2.;
+        between(&s) || project(view, s.position).is_some_and(|[u, v]| (u - x).abs() <= half && (v - y).abs() <= half)
+    })
+}
+
+/// How far the points of a cloud are from each other near `p`: the distance of the fourth nearest one, or that of the
+/// neighbour of `p`, if `p` is a stray point. Zero for a cloud of less than five points.
+fn spacing<I: Iterator<Item = Point>>(p: Point, all: impl Fn() -> I) -> f64 {
+    let nearest = |to: Point| {
+        let mut four = [(f64::INFINITY, to); 4];
+        for q in all() {
+            let off = sub(q, to);
+            let mut found = (dot(off, off), q);
+            if found.0 > 0. {
+                for kept in &mut four {
+                    if found.0 < kept.0 {
+                        std::mem::swap(kept, &mut found);
+                    }
+                }
+            }
+        }
+        four
+    };
+    let [(_, neighbour), .., (own, _)] = nearest(p);
+    let [.., (others, _)] = nearest(neighbour);
+    Some(own.min(others).sqrt()).filter(|apart| apart.is_finite()).unwrap_or(0.)
+}
 
 /// Whether a surface that is drawn lies between the sample at `p` and the viewer (Möller and Trumbore). The
 /// triangles that touch the sample are its own surface: their plane meets the line of sight only there, so they

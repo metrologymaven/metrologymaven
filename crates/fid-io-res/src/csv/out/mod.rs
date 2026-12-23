@@ -14,7 +14,8 @@
 //! - **Lossy (REQ-002):** the report and the event list the lossy-check fields the map
 //!   omits ([`ColumnMap::lossy`]).
 //! - **Formula injection (REQ-003):** text and enumeration cells (and header cells)
-//!   starting with `=`, `+`, `-`, `@`, tab or CR get a leading `'` ([`neutralise`]);
+//!   starting with `=`, `+`, `-`, `@`, tab or CR get a leading `'` ([`neutralise`]), also where
+//!   another separator inside of them starts a cell for a program that splits there;
 //!   decimal cells never do.
 //! - **Transcription marking (REQ-004):** with a map holding `record_status` and
 //!   `source_software`, the export fails `transcription_unmarked` rather than write a

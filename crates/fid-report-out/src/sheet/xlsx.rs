@@ -5,14 +5,16 @@
 //! fixed order and time, so the same report gives the same bytes everywhere.
 
 use crate::meta::{ExportMeta, RendererVersion};
-use crate::sheet::cell::{tables, valid_number, Cell, SheetError, SheetTable, LEFT_OUT_TABLE};
+use crate::sheet::cell::{tables, valid_number, Cell, SafeText, SheetError, SheetTable, LEFT_OUT_TABLE};
 use crate::sheet::{event, SheetExportError};
 use crate::sink::{ExportError, ExportName, ExportReceipt, ExportSink, PreparedFile};
 use fid_canon::CValue;
 use fid_io_reg::Principal;
 use fid_report::bind::ResolvedReport;
+use fid_report_pdf::layout::content::{read, Content, Picture};
+use fid_report_pdf::picture::{Pictures, Png};
 use fid_types::Digest;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 /// The command of this export.
@@ -48,6 +50,8 @@ const CONTENT: &str = "application/vnd.openxmlformats-officedocument.spreadsheet
 #[derive(Debug, Clone, Copy)]
 pub struct XlsxRequest<'a> {
     pub report: &'a ResolvedReport,
+    /// The files of the pictures that the report names. A sentence stands in the place of one that is missing.
+    pub pictures: &'a Pictures,
     /// `root://<root-id>`.
     pub root: &'a str,
     /// The file name, a valid [`ExportName`](crate::sink::ExportName) that ends with `.xlsx`.
@@ -58,15 +62,42 @@ pub struct XlsxRequest<'a> {
 }
 
 /// The workbook of `report`.
-pub fn workbook(report: &ResolvedReport, si: bool) -> Result<Vec<u8>, SheetExportError> {
+///
+/// A picture stands below the table that follows it in the report, on the sheet of that table.
+pub fn workbook(report: &ResolvedReport, si: bool, pictures: &Pictures) -> Result<Vec<u8>, SheetExportError> {
     let tables = tables(report, si)?;
+    let (mut shown, mut before) = (BTreeMap::new(), Vec::new());
+    for block in report.pages.iter().flat_map(|page| &page.blocks) {
+        let id = block.id.to_string();
+        match block.kind.as_str() {
+            "picture" => match read(&id, "picture", &block.payload, report.digest.as_str()) {
+                Ok(Content::Picture(picture)) => {
+                    let file = picture.file(pictures);
+                    before.push((picture, file));
+                }
+                _ => {
+                    let reason = "a picture that is not as its schema says";
+                    return Err(SheetError::UnsupportedBlock { block: Some(id), reason }.into());
+                }
+            },
+            "table" if !before.is_empty() => drop(shown.insert(id, std::mem::take(&mut before))),
+            _ => {}
+        }
+    }
     let meta = ExportMeta::new(report, RendererVersion::new(RENDERER.0, RENDERER.1)?);
     let meta = String::from_utf8(meta.to_canonical_bytes()?).map_err(|_| ExportError::Io { kind: "canonical_json" })?;
-    Ok(render(&tables, &meta)?)
+    Ok(book(&tables, &shown, &meta)?)
 }
 
 /// The workbook of `tables` and the metadata record `meta`.
 pub fn render(tables: &[SheetTable], meta: &str) -> Result<Vec<u8>, SheetError> {
+    book(tables, &BTreeMap::new(), meta)
+}
+
+/// Pictures with their files, by the block of the table that they belong to.
+type Shown = BTreeMap<String, Vec<(Picture, Option<Png>)>>;
+
+fn book(tables: &[SheetTable], shown: &Shown, meta: &str) -> Result<Vec<u8>, SheetError> {
     if tables.len() > MAX_TABLES {
         return Err(SheetError::UnsupportedBlock { block: None, reason: "too many tables" });
     }
@@ -81,8 +112,8 @@ pub fn render(tables: &[SheetTable], meta: &str) -> Result<Vec<u8>, SheetError> 
         .map(|(n, table)| if table.name == LEFT_OUT_TABLE { LEFT_OUT_SHEET.to_owned() } else { format!("T{n:02}") })
         .collect();
     names.push("meta".to_owned());
+    let mut drawings = Vec::new();
     let mut parts = vec![
-        ("[Content_Types].xml".to_owned(), content_types(names.len())),
         ("_rels/.rels".to_owned(), relations(&[("officeDocument", "xl/workbook.xml".to_owned())])),
         ("xl/workbook.xml".to_owned(), workbook_part(&names)),
         ("xl/_rels/workbook.xml.rels".to_owned(), workbook_relations(names.len())),
@@ -91,10 +122,33 @@ pub fn render(tables: &[SheetTable], meta: &str) -> Result<Vec<u8>, SheetError> 
     let sheet_name = |n: usize| format!("xl/worksheets/sheet{n}.xml");
     for (i, table) in tables.iter().enumerate() {
         let refused = |reason| SheetError::UnsupportedBlock { block: Some(table.block.clone()), reason };
-        parts.push((sheet_name(i + 1), sheet(table, &decimals).map_err(refused)?));
+        let pictures = shown.get(&table.block).map_or(&[][..], Vec::as_slice);
+        let part = sheet(table, &decimals, pictures).map_err(refused)?;
+        if pictures.iter().any(|(_, file)| file.is_some()) {
+            let n = drawings.len() + 1;
+            let to = relations(&[("drawing", format!("../drawings/drawing{n}.xml"))]);
+            parts.push((format!("xl/worksheets/_rels/sheet{}.xml.rels", i + 1), to));
+            drawings.push((table.rows.len(), pictures));
+        }
+        parts.push((sheet_name(i + 1), part));
     }
     let refused = |reason| SheetError::UnsupportedBlock { block: None, reason };
     parts.push((sheet_name(names.len()), meta_sheet(meta).map_err(refused)?));
+    let types = content_types(names.len(), drawings.len());
+    parts.insert(0, ("[Content_Types].xml".to_owned(), types));
+    let mut parts: Vec<(String, Vec<u8>)> = parts.into_iter().map(|(name, part)| (name, part.into_bytes())).collect();
+    let mut images = 0;
+    for (n, (rows, pictures)) in (1_usize..).zip(drawings) {
+        let files: Vec<_> = pictures.iter().filter_map(|(_, file)| file.as_ref()).collect();
+        let targets: Vec<_> =
+            (images + 1..).zip(&files).map(|(i, _)| ("image", format!("../media/image{i}.png"))).collect();
+        parts.push((format!("xl/drawings/drawing{n}.xml"), drawing(rows, pictures).into_bytes()));
+        parts.push((format!("xl/drawings/_rels/drawing{n}.xml.rels"), relations(&targets).into_bytes()));
+        for file in files {
+            images += 1;
+            parts.push((format!("xl/media/image{images}.png"), file.file.to_vec()));
+        }
+    }
     zip(&parts).map_err(refused)
 }
 
@@ -142,7 +196,7 @@ fn is_kept(canonical: &str, decimals: usize) -> bool {
 
 /// A sheet with the header in bold and columns wide enough for every number. One that is too wide for
 /// its column would be shown as `###`.
-fn sheet(table: &SheetTable, decimals: &[usize]) -> Result<String, &'static str> {
+fn sheet(table: &SheetTable, decimals: &[usize], pictures: &[(Picture, Option<Png>)]) -> Result<String, &'static str> {
     let widest = |s: &str| s.lines().map(|l| l.chars().count()).max().unwrap_or(0).min(MAX_TEXT_WIDTH);
     let columns: Vec<String> = (0..table.header.len()).map(column_name).collect();
     let mut widths: Vec<usize> = table.header.iter().map(|h| widest(h.text.safe())).collect();
@@ -165,7 +219,7 @@ fn sheet(table: &SheetTable, decimals: &[usize]) -> Result<String, &'static str>
                         widest(canonical)
                     }
                 },
-                Cell::Text(text) => {
+                Cell::Text(text) | Cell::Quantities(text) => {
                     text_cell(&mut rows, column, r, 0, text.safe())?;
                     widest(text.safe())
                 }
@@ -173,6 +227,15 @@ fn sheet(table: &SheetTable, decimals: &[usize]) -> Result<String, &'static str>
             };
             *width = (*width).max(shown);
         }
+        rows.push_str("</row>");
+    }
+    // They do not make the first column wider: the cells beside them are empty.
+    for (row, line) in captions(table.rows.len(), pictures) {
+        if row > MAX_ROWS {
+            return Err("too many rows");
+        }
+        let _ = write!(rows, "<row r=\"{row}\">");
+        text_cell(&mut rows, "A", row, 0, SafeText::new(&line).safe())?;
         rows.push_str("</row>");
     }
     let mut columns = String::new();
@@ -183,7 +246,72 @@ fn sheet(table: &SheetTable, decimals: &[usize]) -> Result<String, &'static str>
             (width + 3).min(MAX_WIDTH)
         );
     }
-    Ok(format!("{XML}<worksheet xmlns=\"{MAIN}\"><cols>{columns}</cols><sheetData>{rows}</sheetData></worksheet>"))
+    let (space, drawing) = match pictures.iter().any(|(_, file)| file.is_some()) {
+        true => (format!(" xmlns:r=\"{RELATIONSHIPS}\""), "<drawing r:id=\"rId1\"/>"),
+        false => (String::new(), ""),
+    };
+    Ok(format!(
+        "{XML}<worksheet xmlns=\"{MAIN}\"{space}><cols>{columns}</cols><sheetData>{rows}</sheetData>{drawing}</worksheet>"
+    ))
+}
+
+/// Of a picture on a sheet, in English Metric Units: 17 cm, as on an A4 page.
+const PICTURE_WIDTH: u64 = 6_120_000;
+/// The least height of a row that a program shows, 12 points. So a picture covers no text, whatever the program is.
+const LEAST_ROW: u64 = 152_400;
+
+fn picture_height(file: &Png) -> u64 {
+    PICTURE_WIDTH * u64::from(file.height) / u64::from(file.width.max(1))
+}
+
+/// For each picture the first row of its lines, its lines, and the row below them, where it starts. The table has a
+/// header and `rows` rows, and an empty row stands before every picture.
+fn places(rows: usize, pictures: &[(Picture, Option<Png>)]) -> Vec<(usize, Vec<String>, usize)> {
+    let mut next = rows + 3;
+    let place = |(picture, file): &(Picture, Option<Png>)| {
+        let mut lines = picture.lines.clone();
+        if file.is_none() {
+            lines.insert(0, picture.absent());
+        }
+        let (first, start) = (next, next + lines.len());
+        next = start + 1;
+        if let Some(file) = file {
+            next += usize::try_from(picture_height(file).div_ceil(LEAST_ROW)).unwrap_or_default();
+        }
+        (first, lines, start)
+    };
+    pictures.iter().map(place).collect()
+}
+
+fn captions(rows: usize, pictures: &[(Picture, Option<Png>)]) -> Vec<(usize, String)> {
+    places(rows, pictures).into_iter().flat_map(|(first, lines, _)| (first..).zip(lines)).collect()
+}
+
+/// The pictures of a sheet, each from its row on, and with its description for a reader who cannot see it.
+fn drawing(rows: usize, pictures: &[(Picture, Option<Png>)]) -> String {
+    const DRAWING: &str = "http://schemas.openxmlformats.org/drawingml/2006";
+    let mut out = format!(
+        "{XML}<xdr:wsDr xmlns:xdr=\"{DRAWING}/spreadsheetDrawing\" xmlns:a=\"{DRAWING}/main\" xmlns:r=\"{RELATIONSHIPS}\">"
+    );
+    let placed = places(rows, pictures).into_iter().zip(pictures);
+    let placed = placed.filter_map(|((.., start), (picture, file))| Some((start, picture, file.as_ref()?)));
+    for (n, (start, picture, file)) in (1_usize..).zip(placed) {
+        let (height, about) = (picture_height(file), escaped(&picture.alt).replace('"', "&quot;"));
+        // Rows are counted from 0 here.
+        let _ = write!(
+            out,
+            "<xdr:oneCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{}</xdr:row>\
+             <xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:ext cx=\"{PICTURE_WIDTH}\" cy=\"{height}\"/><xdr:pic>\
+             <xdr:nvPicPr><xdr:cNvPr id=\"{}\" name=\"Picture {n}\" descr=\"{about}\"/><xdr:cNvPicPr>\
+             <a:picLocks noChangeAspect=\"1\"/></xdr:cNvPicPr></xdr:nvPicPr><xdr:blipFill><a:blip r:embed=\"rId{n}\"/>\
+             <a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/>\
+             <a:ext cx=\"{PICTURE_WIDTH}\" cy=\"{height}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>\
+             </xdr:spPr></xdr:pic><xdr:clientData/></xdr:oneCellAnchor>",
+            start - 1,
+            n + 1
+        );
+    }
+    out + "</xdr:wsDr>"
 }
 
 /// The sheet with the metadata record as one text.
@@ -250,16 +378,24 @@ fn column_name(index: usize) -> String {
     letters.iter().rev().collect()
 }
 
-fn content_types(sheets: usize) -> String {
+fn content_types(sheets: usize, drawings: usize) -> String {
+    let images = if drawings > 0 { "<Default Extension=\"png\" ContentType=\"image/png\"/>" } else { "" };
     let mut out = format!(
         "{XML}<Types xmlns=\"{PACKAGE}/content-types\">\
-         <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\
+         <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>{images}\
          <Override PartName=\"/xl/workbook.xml\" ContentType=\"{CONTENT}.sheet.main+xml\"/>\
          <Override PartName=\"/xl/styles.xml\" ContentType=\"{CONTENT}.styles+xml\"/>"
     );
     for n in 1..=sheets {
         let _ =
             write!(out, "<Override PartName=\"/xl/worksheets/sheet{n}.xml\" ContentType=\"{CONTENT}.worksheet+xml\"/>");
+    }
+    for n in 1..=drawings {
+        let _ = write!(
+            out,
+            "<Override PartName=\"/xl/drawings/drawing{n}.xml\" \
+             ContentType=\"application/vnd.openxmlformats-officedocument.drawing+xml\"/>"
+        );
     }
     out + "</Types>"
 }
@@ -319,7 +455,7 @@ fn styles(decimals: &[usize]) -> String {
 
 /// A ZIP archive of `parts` in their order: not compressed, every time 1980-01-01 00:00, no extra fields
 /// and no comments. The names are ASCII.
-fn zip(parts: &[(String, String)]) -> Result<Vec<u8>, &'static str> {
+fn zip(parts: &[(String, Vec<u8>)]) -> Result<Vec<u8>, &'static str> {
     let size = |n: usize| u32::try_from(n).map_err(|_| "a workbook of more than 4 GiB");
     let short = |n: usize| u16::try_from(n).map_err(|_| "too many tables");
     let (mut out, mut directory) = (Vec::new(), Vec::new());
@@ -327,7 +463,7 @@ fn zip(parts: &[(String, String)]) -> Result<Vec<u8>, &'static str> {
         let offset = size(out.len())?;
         // Version 1.0, no flags, stored, 00:00, 1980-01-01.
         let mut entry: Vec<u8> = [10_u16, 0, 0, 0, 0x21].iter().flat_map(|v| v.to_le_bytes()).collect();
-        for v in [crc32(part.as_bytes()), size(part.len())?, size(part.len())?] {
+        for v in [crc32(part), size(part.len())?, size(part.len())?] {
             entry.extend(v.to_le_bytes());
         }
         entry.extend(short(name.len())?.to_le_bytes());
@@ -335,7 +471,7 @@ fn zip(parts: &[(String, String)]) -> Result<Vec<u8>, &'static str> {
         out.extend(b"PK\x03\x04");
         out.extend(&entry);
         out.extend(name.as_bytes());
-        out.extend(part.as_bytes());
+        out.extend(part);
         directory.extend(b"PK\x01\x02");
         directory.extend(10_u16.to_le_bytes());
         directory.extend(&entry);
@@ -363,7 +499,7 @@ fn crc32(bytes: &[u8]) -> u32 {
 fn bytes(request: &XlsxRequest<'_>) -> Result<Vec<u8>, SheetExportError> {
     // Programs refuse a workbook with another ending.
     ExportName::ending(request.name, ".xlsx")?;
-    workbook(request.report, request.si)
+    workbook(request.report, request.si, request.pictures)
 }
 
 /// A dry run: the receipt that the export would give. Nothing is created or changed.
@@ -412,7 +548,7 @@ impl PreparedXlsx {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sheet::cell::{HeaderCell, SafeText};
+    use crate::sheet::cell::HeaderCell;
 
     #[test]
     fn direct_render_rejects_malformed_rows_and_numeric_payloads() {

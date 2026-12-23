@@ -4,6 +4,7 @@
 use super::about::{count, listed, MAX_NAMES};
 use super::measured::name;
 use super::run::OfRun;
+use super::scans::Comparisons;
 use fid_construct_cmd::relate::RELATION_TYPES;
 use fid_geo_cmd::given::POINT_SET_TYPE;
 use fid_project::{Tree, Uuid};
@@ -115,19 +116,20 @@ impl Why {
         };
         let how_many = if what.ends_with('s') { format!("{n} {what}") } else { count(n, what) };
         format!("{how_many} {} not in this report{why}: {names}.", if one { "is" } else { "are" })
+            .replace(": \n", ":\n")
     }
 }
 
 /// The elements that no part of a report shows. Distances, angles and imported results are
-/// not among them, since `Data` knows which of those it shows, nor are the scans `known`. A report of a run names
+/// not among them, since `Data` knows which of those it shows, nor are the elements that `scans` knows. A report of a run names
 /// only what the run has, and shows its features.
-pub(super) fn elements(tree: &Tree, known: &BTreeSet<Uuid>, only: Option<&OfRun>) -> Vec<LeftOut> {
+pub(super) fn elements(tree: &Tree, scans: &Comparisons, only: Option<&OfRun>) -> Vec<LeftOut> {
     let kind = |id: &Uuid| {
         let element = tree.element(id)?;
         if only.is_some_and(|only| !only.others.contains(id)) {
             return None;
         }
-        if known.contains(id) || !element.slots().values().any(|slot| slot.digest.is_some()) {
+        if scans.elements.contains(id) || !element.slots().values().any(|slot| slot.digest.is_some()) {
             return None;
         }
         let why = match element.type_id() {
@@ -140,7 +142,7 @@ pub(super) fn elements(tree: &Tree, known: &BTreeSet<Uuid>, only: Option<&OfRun>
             "qif.document" => Why::Plan,
             _ => Why::Other,
         };
-        Some(LeftOut::new(why, name(tree, id)))
+        Some(LeftOut::new(why, scans.names.get(id).cloned().unwrap_or_else(|| name(tree, id))))
     };
     tree.tree_order().iter().filter_map(kind).collect()
 }
@@ -158,15 +160,49 @@ pub(super) fn lines(all: &[LeftOut], values: bool) -> Vec<String> {
             let why = of.first()?.why;
             let bad = of.iter().filter(|l| l.bad.is_some()).count();
             let most = bad.max(if values { MAX_NAMES } else { MAX_ALL });
+            // Several of them with numbers in their notes cannot be read in one sentence.
+            let (long, short): (Vec<&LeftOut>, Vec<&LeftOut>) =
+                of.iter().partition(|l| l.bad.as_ref().is_some_and(|bad| bad.contains(": ")));
+            if long.len() > 1 {
+                let mut items: Vec<String> = long.iter().map(|l| (l.name.as_str(), l.note())).map(item).collect();
+                if !short.is_empty() {
+                    let rows = short.iter().map(|l| (Some(l.name.as_str()), l.note()));
+                    items.push(listed(rows, short.len(), why.several(), most));
+                }
+                return Some(why.said(&format!("\n- {}", items.join("\n- ")), of.len()));
+            }
             let names = listed(of.iter().map(|l| (Some(l.name.as_str()), l.note())), of.len(), why.several(), most);
             Some(why.said(&names, of.len()))
         })
         .collect()
 }
 
+fn item((name, note): (&str, Option<String>)) -> String {
+    format!("{name}, {}", note.unwrap_or_default())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn several_results_with_numbers_have_a_line_each() {
+        let of = |bad: Option<&str>| LeftOut {
+            bad: bad.map(str::to_owned),
+            ..LeftOut::new(Why::ScanResult, "statistics of a wall thickness".to_owned())
+        };
+        let mut all = vec![of(Some("outside its limits: 4 points are below 1.0 mm")), of(None)];
+        let one =
+            "2 other scan results are not in this report: statistics of a wall thickness (2 of this kind, outside \
+                   its limits: 4 points are below 1.0 mm).";
+        assert_eq!(lines(&all, true), [one]);
+        all.push(of(Some("outside its limits: 1 point is above 3.0 mm")));
+        let list = "3 other scan results are not in this report:\n\
+                    - statistics of a wall thickness, outside its limits: 4 points are below 1.0 mm\n\
+                    - statistics of a wall thickness, outside its limits: 1 point is above 3.0 mm\n\
+                    - statistics of a wall thickness.";
+        assert_eq!(lines(&all, true), [list]);
+    }
 
     #[test]
     fn everything_left_out_is_counted_and_named() {

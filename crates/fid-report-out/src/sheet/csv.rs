@@ -80,6 +80,21 @@ impl DecimalMark {
             DecimalMark::Comma => canonical.replace('.', ","),
         }
     }
+
+    /// `text` with the decimal points of its numbers written this way.
+    fn quantities(self, text: &str) -> String {
+        if self == DecimalMark::Point {
+            return text.to_owned();
+        }
+        let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
+        let mut out = String::with_capacity(text.len());
+        let mut chars = text.chars().peekable();
+        while let Some(c) = chars.next() {
+            let point = c == '.' && digit(out.chars().next_back()) && digit(chars.peek().copied());
+            out.push(if point { ',' } else { c });
+        }
+        out
+    }
 }
 
 /// What to export and where to.
@@ -164,6 +179,7 @@ fn render_table(table: &SheetTable, allow_plus: bool, mark: DecimalMark) -> Stri
             Cell::Number { canonical, decimals } if numeric(canonical, *decimals) => mark.number(canonical),
             Cell::Number { canonical, .. } => field(&format!("'{canonical}"), mark),
             Cell::Text(text) => field(text.safe(), mark),
+            Cell::Quantities(text) => field(&mark.quantities(text.safe()), mark),
             Cell::Empty => String::new(),
         }));
         line(&mut out, &row, mark);
@@ -190,7 +206,9 @@ fn field(text: &str, mark: DecimalMark) -> String {
         if start && starts_formula(c) {
             safe.push('\'');
         }
-        start = matches!(c, ';' | '\t' | '\r' | '\n') || (start && (is_invisible(c) || c == '"'));
+        // A comma of a file that has another separator is not in quotes for that reason alone.
+        let splits = matches!(c, ';' | '\t' | '\r' | '\n') || (c == ',' && mark.separator() != ',');
+        start = splits || (start && (is_invisible(c) || c == '"'));
         safe.push(c);
     }
     if safe.contains([mark.separator(), '"', '\r', '\n']) {

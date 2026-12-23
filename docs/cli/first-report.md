@@ -376,6 +376,16 @@ that `fid` measured itself in step 6. For each value, the report says where it c
 - **The report does not decide whether the block is good**, because the uncertainty of the values is not known.
 - At its end it names what the project has and the report does not show, such as the points and the fitted planes.
 
+The first page also names what nobody stated yet: the drawing, the serial number, who measured and the measuring device.
+Say it once for the project, for example with
+`fid project set-metadata --target project --set '{"drawing_number":"D-12","drawing_revision":"C","serial_number":"SN 8","measured_by":"M. Weber","device":"CMM 3"}'`.
+There is also `part_number`. In PowerShell before version 7.3, put the text after `--set` into a file instead:
+`fid project set-metadata --help` shows how.
+
+To leave a value out of the report, for example one from a wrong file, name it and say why:
+`fid report exclude-result --result "Width" --reason "wrong file"`. The value stays in the project, and the first page
+says who left out what and why. `fid report include-result --result "Width"` puts it back.
+
 The same report for other programs:
 
 - `fid report export-html --root root:work --name block.html --resolved <report>` for a browser.

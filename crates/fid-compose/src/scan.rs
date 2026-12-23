@@ -531,6 +531,14 @@ impl ChunkStore for Storage {
     }
 }
 
+/// The import that brought an element, by the record that its provenance names.
+pub(crate) fn import_of(view: &dyn StateView, handle: &Uuid) -> Option<ImportEvent> {
+    let entity = view.entity(&EntityId::new(&handle.to_string()).ok()?)?;
+    let named = string(member(member(entity.body, "meta")?, "provenance")?, "provenance_sha256").ok()?;
+    let record = view.entity(&EntityId::new(named).ok()?).filter(|e| e.kind == crate::interop::IMPORT_RECORD)?;
+    ImportEvent::from_value(record.body).ok()
+}
+
 impl Projection<'_> {
     fn poll(&self) -> Result<(), HandlerError> {
         if self.cancel.is_cancelled() {
@@ -667,21 +675,14 @@ impl Projection<'_> {
         Ok(())
     }
 
-    /// The import that brought an element, by the record that its provenance names.
-    fn import_of(view: &dyn StateView, handle: &Uuid) -> Option<ImportEvent> {
-        let entity = view.entity(&EntityId::new(&handle.to_string()).ok()?)?;
-        let named = string(member(member(entity.body, "meta")?, "provenance")?, "provenance_sha256").ok()?;
-        let record = view.entity(&EntityId::new(named).ok()?).filter(|e| e.kind == crate::interop::IMPORT_RECORD)?;
-        ImportEvent::from_value(record.body).ok()
-    }
     /// The name of the file it came from. A path would say more of the computer than of the part.
     fn file_of(view: &dyn StateView, handle: &Uuid) -> Option<String> {
-        let source = Self::import_of(view, handle)?.source.to_string();
+        let source = import_of(view, handle)?.source.to_string();
         source.rsplit(['/', '\\', ':']).next().map(str::to_owned)
     }
     /// The elements that an export of this project wrote into the file that `handle` was read from.
     fn written_from(view: &dyn StateView, handle: &Uuid) -> Option<V> {
-        let import = Self::import_of(view, handle)?;
+        let import = import_of(view, handle)?;
         let sha256 = member(&import.provenance, "sha256")?;
         let exports = view.project_events().iter().filter(|(_, e)| e.type_id().as_str().starts_with("export."));
         let same = |e: &Event| {

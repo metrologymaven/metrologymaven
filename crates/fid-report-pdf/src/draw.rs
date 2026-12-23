@@ -6,10 +6,14 @@
 use crate::layout::{Item, LaidPage, Rect, Tone};
 use crate::text::pdf::{check_coord, fmt_milli, milli_points, text_object};
 use crate::text::{FontId, Subset, TextError};
+use fid_types::Digest;
 use std::collections::BTreeMap;
 
 /// The subset and the resource name of each font.
 pub(crate) type Fonts = BTreeMap<FontId, (String, Subset)>;
+
+/// The resource name of each picture.
+pub(crate) type Names = BTreeMap<Digest, String>;
 
 /// `height` is the height of the page: PDF counts from the bottom left corner.
 fn rule(height: i64, r: &Rect) -> Result<String, TextError> {
@@ -18,6 +22,15 @@ fn rule(height: i64, r: &Rect) -> Result<String, TextError> {
     }
     let [x, y, w, h] = [r.x, height - r.y - r.height, r.width, r.height].map(|n| fmt_milli(milli_points(n)));
     Ok(format!("{x} {y} {w} {h} re f\n"))
+}
+
+/// An image fills the unit square, which the matrix makes as large as `r`.
+fn picture(height: i64, r: &Rect, name: &str) -> Result<String, TextError> {
+    for length in [r.x, r.y, r.width, r.height] {
+        check_coord(length)?;
+    }
+    let [x, y, w, h] = [r.x, height - r.y - r.height, r.width, r.height].map(|n| fmt_milli(milli_points(n)));
+    Ok(format!("q\n{w} 0 0 {h} {x} {y} cm /{name} Do\nQ\n"))
 }
 
 /// Round absolute edges so adjacent frames share a boundary even at fractional points.
@@ -38,7 +51,7 @@ fn clip(height: i64, r: &Rect) -> Result<String, TextError> {
     Ok(format!("q\n{x} {y} {w} {h} re W n\n"))
 }
 
-pub(crate) fn content(page: &LaidPage, fonts: &Fonts) -> Result<Vec<u8>, TextError> {
+pub(crate) fn content(page: &LaidPage, fonts: &Fonts, pictures: &Names) -> Result<Vec<u8>, TextError> {
     check_coord(page.height)?;
     let mut out = Vec::new();
     for b in &page.boxes {
@@ -53,6 +66,11 @@ pub(crate) fn content(page: &LaidPage, fonts: &Fonts) -> Result<Vec<u8>, TextErr
                     Tone::Light => b"0.9 g\n",
                 }),
                 Item::Rule(rect) => out.extend_from_slice(rule(page.height, rect)?.as_bytes()),
+                Item::Picture { rect, png } => {
+                    let name =
+                        pictures.get(&png.digest).ok_or(TextError::Limit { what: "a picture without a name" })?;
+                    out.extend_from_slice(picture(page.height, rect, name)?.as_bytes());
+                }
                 Item::Line { x, y, runs } => {
                     check_coord(*y)?;
                     let mut x = *x;

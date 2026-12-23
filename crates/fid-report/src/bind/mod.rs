@@ -38,6 +38,7 @@ pub mod expand;
 pub mod gen;
 pub mod journal;
 pub mod model;
+pub mod omit;
 pub mod resolve;
 #[cfg(feature = "test-kinds")]
 pub mod stub;
@@ -71,6 +72,7 @@ pub use model::{
     Binding, FieldId, JournalHead, Quantity, QuantityUnit, Ref, RefKind, ValueBinding, BINDING_KEY, BINDING_SCHEMA,
     MAX_REFS,
 };
+pub use omit::{omit_command_defs, EXCLUDE_RESULT, INCLUDE_RESULT};
 pub use resolve::{
     find_field, find_value, is_bit_pattern, is_number_text, resolve_block, BlockResolver, FieldSource, FieldValue,
     ResolveContext, Resolved, ResolvedBlock, ResolvedRef, ResolvedValue, ResolverRegistry, RowSource,

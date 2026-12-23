@@ -4,7 +4,9 @@
 //! sign such as `[a]`, and the notes after the block say what it stands for.
 
 use super::LayoutError;
+use crate::picture::{Pictures, Png, MAX_SIDE};
 use fid_canon::CValue;
+use fid_types::Digest;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
@@ -25,6 +27,7 @@ pub enum Part {
 pub enum Content {
     Text { parts: Vec<Part>, heading: bool, notes: Vec<String> },
     Table(Table),
+    Picture(Picture),
 }
 
 /// How a cell looks besides its type. None of these says anything that the text does not say.
@@ -85,6 +88,13 @@ pub struct Table {
     pub form: Option<Form>,
 }
 
+impl Table {
+    /// Whether it has names with what they are: such a table needs no titles.
+    pub fn is_facts(&self) -> bool {
+        self.form.is_none() && self.titles.len() == 2 && self.titles.iter().all(|title| title.text.is_empty())
+    }
+}
+
 /// A table with a ruled box around every cell.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Form {
@@ -135,10 +145,54 @@ pub fn read(block: &str, kind: &str, payload: &CValue, report: &str) -> Result<C
         ("table", Some("resolved_column_group@1")) => column_group(payload).map(Content::Table),
         ("table", Some("resolved_table@1")) if payload.contains_key("stages") => by_stage(payload).map(Content::Table),
         ("table", Some("resolved_table@1")) => plain(payload).map(Content::Table),
+        ("picture", Some("resolved_picture@1")) => picture(payload).map(Content::Picture),
         ("table", None) => Err("a table without a repeated row is not supported"),
         _ => Err("no layout for this kind"),
     });
     content.map_err(|reason| LayoutError::UnsupportedBlock { block: block.to_owned(), reason: reason.into() })
+}
+
+/// A picture by its digest. A report never holds the bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Picture {
+    pub digest: Digest,
+    pub width: u32,
+    pub height: u32,
+    /// What it shows, for a reader who cannot see it.
+    pub alt: String,
+    /// What stands below it.
+    pub lines: Vec<String>,
+}
+
+impl Picture {
+    /// The file of this picture, if `pictures` has one that a page can show.
+    pub fn file(&self, pictures: &Pictures) -> Option<Png> {
+        let png = Png::read(pictures.get(&self.digest)?)?;
+        ((png.width, png.height) == (self.width, self.height)).then_some(png)
+    }
+
+    /// What stands in the place of a picture whose file is not there.
+    pub fn absent(&self) -> String {
+        format!("The picture is missing here, because its file {} was not found. It shows: {}", self.digest, self.alt)
+    }
+}
+
+fn picture(payload: &Object) -> Result<Picture, Refusal> {
+    let side = |key| match text(payload, key)?.parse::<u32>() {
+        Ok(n) if (1..=MAX_SIDE).contains(&n) => Ok(n),
+        _ => Err("a side of a picture that is no number of pixels"),
+    };
+    let line = |line: &CValue| match line {
+        CValue::Str(line) => Ok(line.clone()),
+        _ => Err("a line of a picture that is no text"),
+    };
+    Ok(Picture {
+        digest: text(payload, "digest")?.parse().map_err(|_| "a picture without a digest")?,
+        width: side("width")?,
+        height: side("height")?,
+        alt: text(payload, "alt")?.to_owned(),
+        lines: list(payload, "lines")?.iter().map(line).collect::<Result<_, _>>()?,
+    })
 }
 
 fn text_block(payload: &Object, report: &str) -> Result<Content, Refusal> {

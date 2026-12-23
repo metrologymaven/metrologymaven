@@ -60,7 +60,8 @@ fn workspace_manifest_projects() {
         assert_eq!(cmd.mcp_name, format!("report_{verb}"));
         assert_eq!(cmd.mcp_projection, McpProjection::Named);
         assert_eq!(cmd.side_effect.as_str(), class);
-        assert_eq!(cmd.determinism.as_str(), "D0");
+        // An export draws the pictures of the comparisons, which are the same on one kind of computer only.
+        assert_eq!(cmd.determinism.as_str(), if verb.starts_with("export_") { "D1" } else { "D0" });
     }
     // Requests are optional and anybody may file, reject or withdraw one (D-072).
     assert_eq!(find("request.reject_request@1").mcp_projection, McpProjection::Named);

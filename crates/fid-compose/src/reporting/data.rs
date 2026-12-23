@@ -17,6 +17,7 @@
 
 use super::left_out::{LeftOut, Why};
 use super::measured::Relation;
+use super::omit::{Omissions, Shown};
 use super::run::OfRun;
 use crate::interop::{bad, fields, get, payload, text, Fields};
 use fid_bus::error::BusError;
@@ -69,6 +70,8 @@ pub(super) struct Value {
     pub deviation: Option<String>,
     pub limits: String,
     pub place: Place,
+    /// How far the value is beyond the limit, if that can be calculated.
+    pub beyond: Option<String>,
     pub status: Option<String>,
     pub uncertainty: Option<String>,
     /// Whether the project has an uncertainty for the value, which the report does not show yet.
@@ -100,10 +103,11 @@ impl Value {
     }
 
     /// Where the value is, in words.
-    pub(super) fn compared(&self) -> &'static str {
-        match self.place {
-            Place::NoLimits if self.imported() => "no limits in the file",
-            place => place.words(),
+    pub(super) fn compared(&self) -> String {
+        match (self.place, &self.beyond) {
+            (Place::NoLimits, _) if self.imported() => "no limits in the file".to_owned(),
+            (place, Some(beyond)) => format!("{beyond} {}", place.words()),
+            (place, None) => place.words().to_owned(),
         }
     }
 }
@@ -137,6 +141,10 @@ pub(super) struct Data {
     /// The results that were deleted and not imported again, with the reason (D-114).
     pub deleted: Vec<(Value, String)>,
     pub left_out: Vec<LeftOut>,
+    /// The results among `values`, and those that somebody left out.
+    pub results: [Vec<Shown>; 2],
+    /// The lines about the part and who measured it with what ([`super::stated`]).
+    pub stated: Vec<String>,
     /// What the report is of: `this project`, or `this run` on the branch of a program run.
     pub here: &'static str,
     /// The records of the values that the project has an uncertainty for ([`Value::evaluated`]).
@@ -336,6 +344,16 @@ pub(super) fn difference(a: &str, b: &str) -> Option<String> {
     Some(if places == 0 { format!("{sign}{before}") } else { format!("{sign}{before}.{after}") })
 }
 
+/// How far `value` is beyond the limit that `place` names. Nothing if the digits do not show it.
+fn beyond(place: Place, value: &str, [lower, upper]: [Option<&str>; 2]) -> Option<String> {
+    let by = match place {
+        Place::Above => difference(value, upper?)?,
+        Place::Below => difference(lower?, value)?,
+        _ => return None,
+    };
+    (!by.starts_with('-') && by.chars().any(|c| ('1'..='9').contains(&c))).then_some(by)
+}
+
 /// `number` with the other sign.
 pub(super) fn negated(number: &str) -> String {
     match number.strip_prefix('-') {
@@ -413,6 +431,8 @@ fn measured(relation: &Relation, name: &str, how: String, stage: Uuid) -> Value 
         deviation: relation.deviation.as_ref().map(with_unit),
         limits: relation.asked.clone().unwrap_or_else(|| limits(sums)),
         place: relation.place,
+        beyond: beyond(relation.place, &relation.value, [relation.lower.as_deref(), relation.upper.as_deref()])
+            .map(|by| with_unit(&by)),
         status: None,
         uncertainty: None,
         evaluated: false,
@@ -448,6 +468,8 @@ fn imported(result: &Fields, file: usize, name: &str, stage: Uuid) -> Result<Val
             .map(|n| with_unit(&n)),
         limits,
         place,
+        beyond: beyond(place, text(value, "text")?, ["lower_limit", "upper_limit"].map(|key| optional(reported, key)))
+            .map(|by| with_unit(&by)),
         status: optional(reported, "status").map(str::to_owned),
         uncertainty: optional(reported, "uncertainty").map(str::to_owned),
         evaluated: false,
@@ -566,16 +588,18 @@ fn bytes(value: &CValue) -> Result<Vec<u8>, BusError> {
 }
 
 impl Data {
-    /// The results at the head of `view`, of every stage or of the run that `only` is about. `scans` are the elements
-    /// that [`super::scans`] takes care of.
+    /// The results at the head of `view`, of every stage or of the run that `only` is about. `scans` is what
+    /// [`super::scans`] takes care of.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn read(
         view: &dyn StateView,
         tree: &Tree,
         head: &Digest,
         namespace: Uuid,
         project: Uuid,
-        scans: &BTreeSet<Uuid>,
+        scans: &super::scans::Comparisons,
         only: Option<&OfRun>,
+        omitted: &Omissions,
     ) -> Result<Data, BusError> {
         let mut runs: Vec<Uuid> = Vec::new();
         let mut stages = Vec::new();
@@ -611,6 +635,8 @@ impl Data {
             files: vec![],
             deleted: vec![],
             left_out: vec![],
+            results: Default::default(),
+            stated: vec![],
             here: if only.is_some() { "this run" } else { "this project" },
             evaluated: BTreeSet::new(),
             order: BTreeMap::new(),
@@ -619,7 +645,7 @@ impl Data {
             entities: BTreeMap::new(),
             statements: BTreeMap::new(),
         };
-        data.results(view, tree, head, only)?;
+        data.results(view, tree, head, only, omitted)?;
         data.left_out.extend(super::left_out::elements(tree, scans, only));
         Ok(data)
     }
@@ -630,6 +656,7 @@ impl Data {
         tree: &Tree,
         head: &Digest,
         only: Option<&OfRun>,
+        omitted: &Omissions,
     ) -> Result<(), BusError> {
         let live: BTreeSet<Uuid> = self.stages.iter().map(|(id, _)| *id).collect();
         let uncertain = crate::decisions::Uncertain::read(tree, view)?;
@@ -667,6 +694,12 @@ impl Data {
                     continue;
                 }
                 let of_record = fields(get(result, "record")?)?;
+                if omitted.has(id) {
+                    let name = name(result)?;
+                    let bad = super::about::reason(&imported(result, 0, &name, *stage)?);
+                    self.results[1].push(Shown { id: *id, name, also: None, bad });
+                    continue;
+                }
                 let digest = Digest::parse(text(of_record, "digest")?).map_err(bad)?;
                 let record = fields(payload(view, &digest)?)?;
                 let file = match files.get(&digest) {
@@ -683,10 +716,11 @@ impl Data {
                 }
                 let mut value = imported(result, file, &name, *stage)?;
                 value.evaluated = uncertain.has(stage, text(result, "characteristic")?, text(result, "id")?);
+                self.results[0].push(Shown { id: *id, name: name.clone(), also: None, bad: None });
                 self.values.push(value);
             }
         }
-        found.extend(self.relations(view, tree, &live, only)?);
+        found.extend(self.relations(view, tree, &live, only, omitted)?);
         let mut taken: BTreeSet<(Uuid, Requirement)> = BTreeSet::new();
         for (one, _) in &mut found {
             while !taken.insert((one.stage, one.requirement.clone())) {
@@ -752,6 +786,7 @@ impl Data {
         tree: &Tree,
         live: &BTreeSet<Uuid>,
         only: Option<&OfRun>,
+        omitted: &Omissions,
     ) -> Result<Vec<(Found, usize)>, BusError> {
         let mut found = Vec::new();
         for id in tree.tree_order() {
@@ -798,6 +833,12 @@ impl Data {
                     self.left_out.push(left_out(Why::Unreadable));
                     continue;
                 };
+                let out = omitted.has(id);
+                let bad = if out { was_outside(view, slot.digest)? } else { None };
+                self.results[usize::from(out)].push(Shown { id: *id, name: shown.clone(), also: None, bad });
+                if out {
+                    continue;
+                }
                 let between: Vec<String> = relation.between.iter().map(|id| super::measured::name(tree, id)).collect();
                 let how = format!("{}: {}", relation.what, between.join(" and "));
                 if relation.asked.is_none() {
@@ -945,6 +986,22 @@ mod tests {
             ("oval", "8", None),
         ] {
             assert_eq!(super::difference(value, nominal).as_deref(), deviation, "{value} {nominal}");
+        }
+    }
+
+    #[test]
+    fn how_far_a_value_is_beyond_a_limit_is_said_only_if_its_digits_show_it() {
+        use super::Place::{Above, Below, Inside};
+        for (place, value, lower, upper, by) in [
+            (Above, "20.074", Some("19.95"), Some("20.05"), Some("0.024")),
+            (Below, "-0.3", Some("0.1"), None, Some("0.4")),
+            (Above, "20.05", None, Some("20.05"), None),
+            (Above, "20.04", None, Some("20.05"), None),
+            (Below, "19", None, Some("20"), None),
+            (Inside, "20", Some("19"), Some("21"), None),
+            (Above, "oval", None, Some("20"), None),
+        ] {
+            assert_eq!(super::beyond(place, value, [lower, upper]).as_deref(), by, "{value}");
         }
     }
 }

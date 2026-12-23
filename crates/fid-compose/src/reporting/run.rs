@@ -3,6 +3,7 @@
 
 use super::bad;
 use super::data::was_outside;
+use super::omit::{Omissions, Shown};
 use super::scans::{length, Facts};
 use crate::run_stage::OwnRun;
 use fid_bus::error::BusError;
@@ -45,10 +46,17 @@ pub(super) struct RunPart {
     /// The distances and angles of `features` that have a value and are not among the values of the report, since it is
     /// not known that they were measured on this part. Each with a note if it is outside its limits, those first.
     not_values: Vec<(String, Option<String>)>,
+    /// Those distances and angles, and the ones that somebody left out.
+    pub results: [Vec<Shown>; 2],
 }
 
 impl RunPart {
-    pub(super) fn read(run: OwnRun, tree: &Tree, view: &dyn StateView) -> Result<RunPart, BusError> {
+    pub(super) fn read(
+        run: OwnRun,
+        tree: &Tree,
+        view: &dyn StateView,
+        omitted: &Omissions,
+    ) -> Result<RunPart, BusError> {
         let features = crate::run_results::elements(tree, view, &run)?;
         // Clouds are in no stage: what a scan command made before the run is another part's or shared.
         let earlier = view.project_events().get(..run.before).unwrap_or_default();
@@ -66,21 +74,43 @@ impl RunPart {
         }
         let missing = missing(tree, view, &run.stage)?;
         let (of_run, features) = shared_out(run.stage, features);
-        let features = listed(features);
+        let mut features = listed(features);
+        let mut results = [vec![], vec![]];
+        for e in features.iter().filter(|e| e.kind.starts_with("relation.")) {
+            let Ok(id) = Uuid::parse(&e.element) else { continue };
+            let slot = tree.element(&id).and_then(|element| element.slots().get(&run.stage));
+            let bad = was_outside(view, slot.and_then(|slot| slot.digest))?;
+            results[usize::from(omitted.has(&id))].push(Shown { id, name: e.name.clone(), also: None, bad });
+        }
+        features.retain(|e| !Uuid::parse(&e.element).is_ok_and(|id| omitted.has(&id)));
         let mut not_values = Vec::new();
         for e in features.iter().filter(|e| e.kind.starts_with("relation.") && e.current && e.value.is_some()) {
             let element = Uuid::parse(&e.element).ok().and_then(|id| tree.element(&id));
             let slot = element.and_then(|element| element.slots().get(&run.stage));
             let outside = was_outside(view, slot.and_then(|slot| slot.digest))?;
+            // What the program has written into it is the same in every run. Only a bad one is worth a line in each.
+            if outside.is_none() && origin(e, given).is_some_and(|remark| remark.ends_with(NOT_MEASURED)) {
+                continue;
+            }
             not_values.push((e.name.clone(), outside));
         }
         not_values.sort_by_key(|(_, outside)| outside.is_none());
-        Ok(RunPart { run, features, remarks, of_run, missing, given, not_values })
+        Ok(RunPart { run, features, remarks, of_run, missing, given, not_values, results })
     }
 
     /// One feature in the words of [`HEADER`].
     pub(super) fn row(&self, e: &Made) -> Result<[String; 5], BusError> {
-        row(e, self.given)
+        let mut row = row(e, self.given)?;
+        // The first page says it of the same value.
+        let [shown, _] = &self.results;
+        let outside = |one: &&Shown| one.id.to_string() == e.element && one.bad.is_some();
+        if shown.iter().any(|one| outside(&one)) {
+            row = row.map(|text| match text.strip_suffix(NOT_COMPARED) {
+                Some(asked) => format!("{asked}Outside its limits."),
+                None => text,
+            });
+        }
+        Ok(row)
     }
 
     /// Why the points of `scan` were perhaps not measured on this part.
@@ -173,7 +203,7 @@ impl RunPart {
                     .to_owned(),
             ),
         ]
-        .map(|(what, is)| (what.to_owned(), is))
+        .map(|(what, is)| (what.to_owned(), is.into()))
         .into()
     }
 }
@@ -317,6 +347,9 @@ fn degrees(radians: f64) -> Result<String, BusError> {
     Ok(format!("{} deg", shown.value))
 }
 
+/// The end of [`asked`].
+const NOT_COMPARED: &str = "Not compared.";
+
 /// What a step asked for of a distance or an angle, in the words of the step.
 fn asked(target: Option<&CValue>) -> String {
     let Some(CValue::Obj(target)) = target else { return String::new() };
@@ -325,7 +358,7 @@ fn asked(target: Option<&CValue>) -> String {
         _ => None,
     };
     let given = [one("nominal", "nominal"), one("lower_deviation", "from"), one("upper_deviation", "to")];
-    format!("Asked for: {}. Not compared.", given.into_iter().flatten().collect::<Vec<_>>().join(", "))
+    format!("Asked for: {}. {NOT_COMPARED}", given.into_iter().flatten().collect::<Vec<_>>().join(", "))
 }
 
 /// The sizes of a feature and where it is. A direction is no size: it is in the project.
@@ -452,6 +485,7 @@ mod tests {
             missing: vec![],
             given: false,
             not_values: vec![],
+            results: Default::default(),
         };
         let rows: Vec<_> = part.features.iter().map(|e| part.row(e).unwrap()).collect();
         let lost = "No valid value: a step failed, or something it depends on changed.";

@@ -13,13 +13,12 @@ use fid_bus::handler::{
 use fid_canon::CValue;
 use fid_project::container::ID_PATTERN;
 use fid_project::meta::{
-    plan_set_metadata, plan_set_tags, run_find_elements_by_tag, MetaError, MetaStore, FIND_ELEMENTS_BY_TAG,
+    plan_set_metadata, plan_set_tags, run_find_elements_by_tag, MetaError, MetaEvent, MetaStore, FIND_ELEMENTS_BY_TAG,
     MAX_TAGS_PER_TARGET, MAX_TAG_CHARS, MAX_VALUE_BYTES, METADATA_SET, META_KEY_PATTERN, SET_METADATA, SET_TAGS,
     TAGS_SET,
 };
 use fid_project::Uuid;
 use fid_registry::{CommandDef, DefError};
-use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
@@ -27,10 +26,28 @@ const LIFECYCLE_SINCE: &str = "2026-11-23";
 
 /// Read source supplying the projected [`MetaStore`] to the bus handlers.
 pub trait MetaSource: Send + Sync {
-    fn store(&self) -> Result<MetaStore, String>;
+    fn store(&self, view: &dyn StateView) -> Result<MetaStore, String>;
     /// Returns `true` if `id` exists as an element in the project.
     fn element_exists(&self, view: &dyn StateView, id: &Uuid) -> bool {
         EntityId::new(&id.to_string()).ok().and_then(|k| view.entity(&k)).is_some()
+    }
+}
+
+/// What the events at the head of a project say.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AtHead;
+
+impl MetaSource for AtHead {
+    fn store(&self, view: &dyn StateView) -> Result<MetaStore, String> {
+        let mut store = MetaStore::new();
+        for (_, event) in view.project_events() {
+            let id = event.type_id().as_str();
+            if [TAGS_SET, METADATA_SET].contains(&id) {
+                let event = MetaEvent::from_wire(id, event.body()).map_err(|e| e.detail().to_owned())?;
+                store.apply(&event, None).map_err(|e| e.detail().to_owned())?;
+            }
+        }
+        Ok(store)
     }
 }
 
@@ -76,7 +93,7 @@ pub fn run_meta(
     source: &dyn MetaSource,
     params: &CValue,
 ) -> Result<(Vec<Event>, CValue), BusError> {
-    let store = source.store().map_err(|e| invariant(&format!("meta store: {e}")))?;
+    let store = source.store(view).map_err(|e| invariant(&format!("meta store: {e}")))?;
     match op {
         MetaOp::SetTags => {
             let (ev, res) =
@@ -117,11 +134,43 @@ impl fmt::Debug for MetaHandler {
 
 impl Handler for MetaHandler {
     fn run(&self, view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        Ok(self.run_with_result(view, params, ctx)?.0)
+    }
+
+    fn run_with_result(
+        &self,
+        view: &dyn StateView,
+        params: &ValidParams,
+        ctx: &HandlerCtx,
+    ) -> Result<(Vec<Event>, Option<CValue>), HandlerError> {
         if ctx.cancel().is_cancelled() {
             return Err(HandlerError::Cancelled);
         }
-        Ok(run_meta(self.op, view, self.source.as_ref(), params.value())?.0)
+        let (events, result) = run_meta(self.op, view, self.source.as_ref(), params.value())?;
+        Ok((events, Some(result)))
     }
+}
+
+/// Registers `project.set_metadata@1` alone, which reports read. Tags are shown nowhere yet.
+pub fn register_metadata(set: &mut HandlerSet) -> Result<(), BusError> {
+    for def in metadata_def().map_err(|e| invariant(&format!("meta definitions: {e}")))? {
+        set.register(def, Box::new(MetaHandler::new(MetaOp::SetMetadata, Arc::new(AtHead))))?;
+    }
+    Ok(())
+}
+
+/// The definition of `project.set_metadata@1`.
+pub fn metadata_def() -> Result<Vec<CommandDef>, DefError> {
+    let mut defs = command_defs()?;
+    defs.retain(|def| def.id == SET_METADATA);
+    let set = obj([("part_number", text("4711")), ("drawing_number", text("D-12")), ("measured_by", text("M. Weber"))]);
+    for def in &mut defs {
+        if let CValue::Obj(schema) = &mut def.params_schema {
+            let example = obj([("target", text("project")), ("set", set.clone())]);
+            schema.insert("examples".to_owned(), CValue::Arr(vec![example]));
+        }
+    }
+    Ok(defs)
 }
 
 /// Registers `project.set_tags@1`, `project.set_metadata@1` and `project.find_elements_by_tag@1`.
@@ -297,7 +346,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         ("title", text("Set metadata")),
         (
             "description",
-            text("Sets key-value untrusted metadata and removes unset/null keys on an element or the project in one commit."),
+            text("Sets and removes texts by their key on an element or the project in one commit. The first page of a report shows these keys of the project: part_number, serial_number, drawing_number, drawing_revision, measured_by, device."),
         ),
         (
             "params_schema",
@@ -406,6 +455,5 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         ("cli_bare", CValue::Bool(false)),
     ]))?;
 
-    let _ = BTreeMap::<String, CValue>::new();
     Ok(vec![set_tags_def, set_meta_def, find_def])
 }

@@ -3175,6 +3175,7 @@ dependencies = [
 name = "fid-report-out"
 version = "0.0.1"
 dependencies = [
+ "base64",
  "fid-canon",
  "fid-gdt",
  "fid-io-reg",

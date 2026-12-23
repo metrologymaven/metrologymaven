@@ -9,6 +9,7 @@ use fid_report_out::sheet::csv::{
 };
 use fid_report_out::sheet::SheetExportError;
 use fid_report_out::{ExportError, ExportMeta, ExportReceipt, ExportSink, ExportedFile, RendererVersion};
+use fid_report_pdf::picture::NO_PICTURES;
 use fid_types::Digest;
 use std::collections::BTreeSet;
 use std::fs;
@@ -311,7 +312,7 @@ fn ac5_every_number_matches_the_corresponding_pdf_text() {
             csv.extend(columns.iter().map(|&c| fields[c].clone()));
         }
     }
-    let layout = lay_out(&report.to_value(), &Setup::default(), &FontSet::bundled().unwrap()).unwrap();
+    let layout = lay_out(&report.to_value(), &Setup::default(), &FontSet::bundled().unwrap(), &NO_PICTURES).unwrap();
     let golden = include_str!("../../../fixtures/rpt/output/layout/bracket_3stage.layout.json");
     assert!(layout.to_canonical_bytes().unwrap() == golden.trim_end().as_bytes());
     let ids: Vec<_> = report
@@ -561,6 +562,12 @@ fn ac8_numbers_with_decimal_commas() {
     };
     let csv = render(&table, DecimalMark::Comma);
     assert_eq!(csv, "Value [mm];Note;Limits;Points\r\n20,013;\"a;b\";min 19.95 mm, max 20.05 mm;1200\r\n");
+    // A cell that the report marks as nothing but quantities, as it does with limits, follows the option.
+    let mut marked = table.clone();
+    marked.rows[0][2] = Cell::Quantities(SafeText::new("min 19.95 mm, max 20.05 mm"));
+    let csv = render(&marked, DecimalMark::Comma);
+    assert_eq!(csv, "Value [mm];Note;Limits;Points\r\n20,013;\"a;b\";min 19,95 mm, max 20,05 mm;1200\r\n");
+    assert_eq!(render(&marked, DecimalMark::Point), render(&table, DecimalMark::Point));
     let first = "Value [mm],Note,Limits,Points\r\n20.013,a;b,\"min 19.95 mm, max 20.05 mm\",1200\r\n";
     assert_eq!(render(&table, DecimalMark::Point), first);
     // A row that starts with a negative number has its own number in front here too.
@@ -571,4 +578,20 @@ fn ac8_numbers_with_decimal_commas() {
     let comma = CsvRequest { decimal_mark: DecimalMark::Comma, ..request(&report, false) };
     let CValue::Obj(event) = prepare(&comma, &root.sink(), Principal::Agent).unwrap().event() else { panic!() };
     assert_eq!(event["decimal_mark"], CValue::Str("comma".into()));
+}
+
+/// A plus and groups of digits are for a reader. A file for a program has the number without them.
+#[test]
+fn a_number_has_no_plus_and_no_groups_in_a_file() {
+    for header in [r#""","""#, r#""Name","Is""#] {
+        let row = |shown: &str, number: &str| {
+            format!(r#"[{{"kind":"text","text":"A"}},{{"kind":"source_value","number":"{number}","text":"{shown}"}}]"#)
+        };
+        let rows = [row("19 980", "19980"), row("1 234 567", "1234567")].join(",");
+        let csv = csv_of(&format!(r#"{{"header":[{header}],"rows":[{rows}],"schema":"resolved_table@1"}}"#));
+        assert!(csv.contains("A,19980") && csv.contains("A,1234567") && !csv.contains(' '), "{csv}");
+        let rows = row("+0.2030 mm", "0.2030 mm");
+        let csv = csv_of(&format!(r#"{{"header":[{header}],"rows":[{rows}],"schema":"resolved_table@1"}}"#));
+        assert!(csv.contains("A,0.2030") && !csv.contains('+'), "{csv}");
+    }
 }

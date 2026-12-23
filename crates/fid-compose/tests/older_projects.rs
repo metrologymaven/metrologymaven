@@ -66,7 +66,7 @@ fn reported(pc: &Computer, what: &str) {
     let page = pc.base.join("work/older.html");
     let html = std::fs::read_to_string(&page).unwrap();
     std::fs::remove_file(page).unwrap();
-    assert!(html.contains("Points compared") && html.contains("Largest deviation"), "{what}: {html}");
+    assert!(html.contains("Points compared") && html.contains("Highest deviation"), "{what}: {html}");
     assert!(!html.contains("cannot be read") && !html.contains("Not shown"), "{what}: {html}");
 }
 

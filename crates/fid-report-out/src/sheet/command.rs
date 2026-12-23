@@ -7,6 +7,7 @@ use fid_canon::{digest_bytes, parse_with_budget, to_canonical_bytes, CValue};
 use fid_io_reg::Principal;
 use fid_report::bind::{GenError, MemoryResolvedStore, MemoryScratch, ResolvedReport, ScratchStore, UnitOverrideMode};
 use fid_report::doc::ReportId;
+use fid_report_pdf::picture::NO_PICTURES;
 use fid_types::Digest;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -185,6 +186,8 @@ impl Request {
         }
         let overwrite = flag(&mut p, "overwrite")?;
         let dry_run = flag(&mut p, "preview")?;
+        // Of no effect here: this command only writes reports that are filled in already.
+        flag(&mut p, "pictures")?;
         let output = match command {
             csv::EXPORT_CSV => {
                 let base = ExportName::base(&string(&mut p, "base")?, csv::LEFT_OUT_FILE.len())?;
@@ -233,7 +236,15 @@ impl Request {
             }
             Output::Spreadsheet { name, units } => {
                 let si = units == UnitOverrideMode::Si;
-                let req = xlsx::XlsxRequest { report: &report, root: &root, name: name.as_str(), overwrite, si };
+                let req = xlsx::XlsxRequest {
+                    report: &report,
+                    // This command has no store. A sentence says which file is missing.
+                    pictures: &NO_PICTURES,
+                    root: &root,
+                    name: name.as_str(),
+                    overwrite,
+                    si,
+                };
                 let receipt = if self.dry_run {
                     xlsx::check(&req, &env.sink, env.principal)?
                 } else {

@@ -5,8 +5,9 @@ use super::data::{end_of, Data, Origin, Place, SourceFile, Value};
 use super::left_out;
 use super::places::{self, Points};
 use super::run::{self, RunPart};
-use super::scans::Comparisons;
+use super::scans::{Comparisons, Fact};
 use super::{bad, obj, State};
+use crate::capture::report::Picture;
 use fid_bus::error::BusError;
 use fid_bus::handler::StateView;
 use fid_canon::CValue::{self, Arr, Str};
@@ -66,6 +67,22 @@ fn verdict(text: &str) -> CValue {
     number(text)
 }
 
+/// Where a value is, such as `0.024 mm above the upper limit`. The number follows the decimal mark of the file.
+fn compared(i: &Value) -> CValue {
+    if i.beyond.is_none() {
+        return verdict(&i.compared());
+    }
+    obj([("kind", string("text")), ("text", string(&i.compared())), ("quantities", CValue::Bool(true))])
+}
+
+/// The limits of a value. In a file with decimal commas these numbers have them too.
+fn limits(text: &str) -> CValue {
+    if text.is_empty() {
+        return cell("none");
+    }
+    obj([("kind", string("text")), ("text", string(text)), ("quantities", CValue::Bool(true))])
+}
+
 /// The same in bold type.
 pub(super) fn strong(cell: CValue) -> CValue {
     let CValue::Obj(mut cell) = cell else { return cell };
@@ -74,7 +91,7 @@ pub(super) fn strong(cell: CValue) -> CValue {
 }
 
 /// `2026-12-22 08:14:05 UTC` of a time in RFC 3339.
-fn time(utc: &str) -> String {
+pub(super) fn time(utc: &str) -> String {
     let seconds = utc.trim_end_matches('Z').split('.').next().unwrap_or(utc);
     format!("{} UTC", seconds.replace('T', " "))
 }
@@ -126,6 +143,22 @@ impl Blocks {
 
     fn add_text(&mut self, name: &str, text: &str) -> Result<(), BusError> {
         let block = self.text(name, text)?;
+        self.made.push(block);
+        Ok(())
+    }
+
+    /// The picture by its digest. Whoever writes a file needs the bytes too.
+    fn add_picture(&mut self, name: &str, picture: &Picture) -> Result<(), BusError> {
+        let payload = obj([
+            ("schema", string("resolved_picture@1")),
+            ("key", Str(format!("rpt.about.{name}"))),
+            ("digest", string(picture.digest.as_str())),
+            ("width", Str(picture.width.to_string())),
+            ("height", Str(picture.height.to_string())),
+            ("alt", string(&picture.alt)),
+            ("lines", Arr(picture.lines.iter().map(|line| string(line)).collect())),
+        ]);
+        let block = self.block(name, "picture", payload)?;
         self.made.push(block);
         Ok(())
     }
@@ -185,6 +218,42 @@ fn say_not_used(of: &mut CValue) {
         Arr(all) => all.iter_mut().for_each(say_not_used),
         Str(s) if s == "not evaluated" => *s = "not used here".to_owned(),
         Str(s) if s == "uncertainty not evaluated" => *s = "uncertainty not used here".to_owned(),
+        _ => {}
+    }
+}
+
+/// What the record of a result calls a decision that nobody made, and what a person reads instead.
+const NO_VERDICT: [(&str, &str); 2] = [
+    ("rule_missing", "no verdict: no uncertainty and no decision rule was applied here"),
+    ("label_only", "no verdict here: taken over from another program"),
+];
+
+/// Says in plain words why there is no verdict, and puts the names that only a specialist knows at the end of a note.
+fn plainly(of: &mut CValue) {
+    let plain = |s: &mut String| {
+        let known = |code: &str| fid_types::reason_text(code).map(|why| format!("not decidable ({why})"));
+        if let Some((_, words)) = NO_VERDICT.iter().find(|(code, _)| known(code).as_deref() == Some(s)) {
+            (*words).clone_into(s);
+        }
+    };
+    let technical =
+        |label: &CValue| matches!(label, Str(s) if s.starts_with("interpretation: ") || s.starts_with("dr:"));
+    match of {
+        CValue::Obj(o) => {
+            if let Some(Str(text)) = o.get_mut("text") {
+                plain(text);
+            }
+            if let Some(Arr(labels)) = o.get_mut("labels") {
+                labels.iter_mut().for_each(|label| {
+                    if let Str(s) = label {
+                        plain(s)
+                    }
+                });
+                labels.sort_by_key(technical);
+            }
+            o.values_mut().for_each(plainly);
+        }
+        Arr(all) => all.iter_mut().for_each(plainly),
         _ => {}
     }
 }
@@ -281,7 +350,7 @@ fn source_table<'a>(
             let deviation = i.deviation.as_deref().map_or_else(|| cell(unknown), number);
             row.extend([i.nominal.as_deref().map_or_else(|| cell("none"), number), deviation]);
         }
-        row.extend([cell(if i.limits.is_empty() { "none" } else { &i.limits }), bold(verdict(i.compared()))]);
+        row.extend([limits(&i.limits), bold(compared(i))]);
         row.extend(status.then(|| if i.imported() { bold(verdict(said(&i.status))) } else { cell("no file") }));
         row.extend(uncertainty.then(|| cell(said(&i.uncertainty))));
         row.extend(measured.then(|| cell(said(&i.measured))));
@@ -502,16 +571,23 @@ fn one_of(names: BTreeSet<&str>, plural: &str, none: &str) -> String {
 }
 
 /// What the report is about, and of when.
-fn subject(data: &Data, run: Option<&RunPart>, state: &State) -> String {
+///
+/// `titled` says that the title above it is the name of the project.
+fn subject(data: &Data, comparisons: &Comparisons, run: Option<&RunPart>, state: &State, titled: bool) -> String {
     let parts = data.values.iter().filter_map(|i| i.part.as_deref()).collect();
     let mut measured: Vec<&str> = data.values.iter().filter_map(|i| i.measured.as_deref()).collect();
     measured.sort_unstable();
-    let mut lines = vec![format!("Project: {}", state.label)];
+    let project = (!titled).then(|| format!("Project: {}", state.label));
+    let mut lines: Vec<String> = project.into_iter().collect();
     lines.extend(run.map(RunPart::subject));
+    lines.extend(data.stated.iter().cloned());
+    lines.extend(comparisons.subject());
     if !data.files.is_empty() {
         let parts: BTreeSet<&str> = parts;
         let other = parts.first().filter(|_| parts.len() == 1).and_then(|part| run?.named(part)).unwrap_or_default();
-        lines.push(format!("Part: {}{other}", one_of(parts, "parts", "not named in the source file")));
+        let part = one_of(parts, "parts", "not named in the source file");
+        let known = data.stated.first().is_some_and(|line| line.starts_with("Part: "));
+        lines.push(format!("{}: {part}{other}", if known { "Part in the source file" } else { "Part" }));
         lines.push(match (measured.first(), measured.last()) {
             (Some(first), Some(last)) if first == last => format!("Measured: {first}"),
             (Some(first), Some(last)) => format!("Measured: {first} to {last}"),
@@ -531,8 +607,15 @@ fn subject(data: &Data, run: Option<&RunPart>, state: &State) -> String {
     lines.join("\n")
 }
 
-fn fact_rows(facts: &[(String, String)]) -> Vec<Vec<CValue>> {
-    facts.iter().map(|(what, is)| vec![cell(what), number(is)]).collect()
+fn fact_rows(facts: &[(String, Fact)]) -> Vec<Vec<CValue>> {
+    let is = |fact: &Fact| match (number(&fact.shown), &fact.number) {
+        (CValue::Obj(mut cell), Some(number)) => {
+            cell.insert("number".to_owned(), string(number));
+            CValue::Obj(cell)
+        }
+        (cell, _) => cell,
+    };
+    facts.iter().map(|(what, fact)| vec![cell(what), is(fact)]).collect()
 }
 
 fn alignment(view: &dyn StateView, run: Option<&RunPart>, data: &Data, compared: bool) -> String {
@@ -638,6 +721,47 @@ fn uncertain(values: &[Value]) -> Option<String> {
     Some(format!("The project has an uncertainty for {of} that this report does not use yet: {named}.{others}"))
 }
 
+/// Every scan comparison with its pictures and its numbers.
+fn add_comparisons(blocks: &mut Blocks, comparisons: &Comparisons) -> Result<(), BusError> {
+    for (i, facts) in comparisons.all.iter().enumerate() {
+        let title = format!("Scan comparison {} of {}", i + 1, comparisons.all.len());
+        blocks.add_text(&format!("scan.{i}.heading"), &title)?;
+        match comparisons.pictures.get(&i) {
+            Some(Ok(pictures)) => {
+                for (n, picture) in pictures.iter().enumerate() {
+                    blocks.add_picture(&format!("scan.{i}.picture.{n}"), picture)?;
+                }
+            }
+            Some(Err(why)) => {
+                blocks.add_text(&format!("scan.{i}.picture"), &format!("No picture of this comparison: {why}."))?;
+            }
+            None => {}
+        }
+        blocks.add_table(&format!("scan.{i}"), &["", ""], fact_rows(facts))?;
+    }
+    Ok(())
+}
+
+/// Takes out the tables of a template that have no rows, each with its heading. A table that a person put in stays.
+fn without_empty_tables(blocks: Vec<GeneratedBlock>) -> Vec<GeneratedBlock> {
+    let member = |block: &GeneratedBlock, name: &str| match &block.payload {
+        CValue::Obj(o) => o.get(name).cloned(),
+        _ => None,
+    };
+    let is_heading = |block: &GeneratedBlock| matches!(member(block, "key"), Some(Str(key)) if key.starts_with("rpt.starter.") && key.ends_with("heading"));
+    let is_empty = |block: &GeneratedBlock| {
+        block.kind.as_str() == "table" && matches!(member(block, "rows"), Some(Arr(rows)) if rows.is_empty())
+    };
+    let mut out = Vec::with_capacity(blocks.len());
+    let mut blocks = blocks.into_iter().peekable();
+    while let Some(block) = blocks.next() {
+        if !is_heading(&block) || blocks.next_if(|next| is_empty(next)).is_none() {
+            out.push(block);
+        }
+    }
+    out
+}
+
 /// `report` with what it is about and what stands out above the results, with its sources below them and with
 /// a footer on every page. The title that a person gave it is above all, if it was made from the report `of`.
 #[allow(clippy::too_many_arguments)]
@@ -645,7 +769,7 @@ pub(super) fn add(
     report: ResolvedReport,
     of: Option<(Uuid, String)>,
     data: &Data,
-    (comparisons, points): (&Comparisons, &Points),
+    (comparisons, points, omitted): (&Comparisons, &Points, &[String]),
     run: Option<&RunPart>,
     view: &dyn StateView,
     state: &State,
@@ -666,6 +790,7 @@ pub(super) fn add(
         as_listed(&mut block.payload, &data.order);
         label_stages(&mut block.payload, &labels);
         not_used(&mut block.payload, &data.evaluated);
+        plainly(&mut block.payload);
     }
 
     let undecided = match run {
@@ -680,9 +805,13 @@ pub(super) fn add(
     };
     for page in &mut pages {
         let sentence = blocks.text(&format!("undecided.{}", page.id), undecided)?;
-        page.blocks = without_decisions(std::mem::take(&mut page.blocks), &sentence);
+        page.blocks = without_empty_tables(without_decisions(std::mem::take(&mut page.blocks), &sentence));
     }
 
+    let title = of.as_ref().map(|(_, title)| title.clone()).filter(|title| !title.trim().is_empty());
+    let title = title.unwrap_or_else(|| "Measurement report".to_owned());
+    // A name that is the title and the project at once is said once.
+    let titled = title.trim() == state.label.trim();
     let imported = data.values.iter().any(Value::imported);
     let measured = data.values.iter().any(|i| !i.imported());
     let heading = match (measured, imported) {
@@ -690,12 +819,14 @@ pub(super) fn add(
         (true, false) => &format!("Measured in {}", data.here),
         (true, true) => "All values, and where they come from",
     };
-    blocks.add_text("subject", &subject(data, run, state))?;
+    blocks.add_text("subject", &subject(data, comparisons, run, state, titled))?;
     let known = !(data.values.is_empty() && data.deleted.is_empty()) || data.files.iter().any(|f| f.skipped_count > 0);
     let mut first = run.map(RunPart::first).unwrap_or_default();
+    first.extend(comparisons.largest());
     first.extend(comparisons.first());
     first.extend(points.first());
     first.extend(deleted_fact(data));
+    first.extend(omitted.iter().cloned());
     first.extend(left_out::lines(&data.left_out, true));
     first.extend(first_facts(&data.values, &data.files));
     let undecided = |what| match uncertain(&data.values) {
@@ -705,7 +836,7 @@ pub(super) fn add(
     first.push(match (known, comparisons.all.is_empty() && points.is_empty()) {
         (false, true) if run.is_some_and(|part| !part.features.is_empty()) => undecided("part"),
         (false, true) if run.is_some() => "This run has no results so far.".to_owned(),
-        (false, true) if data.left_out.is_empty() => {
+        (false, true) if data.left_out.is_empty() && omitted.is_empty() => {
             "Nothing has been measured in this project yet. Import a file with measured values or measure something, \
              and export this report again."
                 .to_owned()
@@ -755,6 +886,10 @@ pub(super) fn add(
             let more = count(data.deleted.len() - MAX_FIRST, "more deleted result");
             blocks.add_text("deleted.more", &format!("{more} not listed here."))?;
         }
+    }
+    // Without other values the comparisons are what the report is about.
+    if data.values.is_empty() {
+        add_comparisons(&mut blocks, comparisons)?;
     }
     let above = std::mem::take(&mut blocks.made);
 
@@ -806,17 +941,16 @@ pub(super) fn add(
                     those points. Uncertainty was not evaluated.";
         blocks.add_text("features.note", note)?;
     }
-    for (i, facts) in comparisons.all.iter().enumerate() {
-        let title = format!("Scan comparison {} of {}", i + 1, comparisons.all.len());
-        blocks.add_text(&format!("scan.{i}.heading"), &title)?;
-        blocks.add_table(&format!("scan.{i}"), &["", ""], fact_rows(facts))?;
+    if !data.values.is_empty() {
+        add_comparisons(&mut blocks, comparisons)?;
     }
     if !points.is_empty() {
         blocks.add_text("places.heading", "Places on scans")?;
         blocks.add_table("places", &points.header(), points.rows()?)?;
         blocks.add_text("places.note", places::NOTE)?;
     }
-    let left_out = left_out::lines(&data.left_out, false);
+    let mut left_out = omitted.to_vec();
+    left_out.extend(left_out::lines(&data.left_out, false));
     if !left_out.is_empty() {
         blocks.add_text("left_out.heading", "Not in this report")?;
         let name = ResolvedReport::LEFT_OUT_KEY.trim_start_matches("rpt.about.");
@@ -827,7 +961,7 @@ pub(super) fn add(
         true => "Not evaluated. What a source file states stands with its values.",
         false => "Not evaluated.",
     };
-    let mut facts = vec![
+    let mut facts: Vec<(String, String)> = vec![
         ("Alignment".to_owned(), alignment(view, run, data, !comparisons.all.is_empty())),
         ("Uncertainty".to_owned(), uncertain(&data.values).unwrap_or_else(|| stated.to_owned())),
         ("Signed".to_owned(), signed(view)),
@@ -842,13 +976,12 @@ pub(super) fn add(
     for (id, label) in &data.stages {
         facts.push((format!("ID of {}", labels.get(id).unwrap_or(label)), id.to_string()));
     }
+    let mut facts: Vec<(String, Fact)> = facts.into_iter().map(|(what, is)| (what, is.into())).collect();
     facts.extend(run.map(RunPart::facts).unwrap_or_default());
     blocks.add_table("facts", &["", ""], fact_rows(&facts))?;
     let below = std::mem::take(&mut blocks.made);
 
-    let title = of.map(|(_, title)| title).filter(|title| !title.trim().is_empty());
-    let title = title.unwrap_or_else(|| "Measurement report".to_owned());
-    let footer = format!("{title}, {}", state.label);
+    let footer = if titled { title.clone() } else { format!("{title}, {}", state.label) };
     let title = blocks.text("title.heading", &title)?;
     // The first page gets what the report is about, and the last one its sources. Any other page that nobody put
     // anything on, not even a header or a footer, would come out blank.
@@ -905,6 +1038,7 @@ mod tests {
             value: "8.4 mm".to_owned(),
             nominal: None,
             deviation: None,
+            beyond: None,
             limits: String::new(),
             place,
             status: status.map(str::to_owned),
