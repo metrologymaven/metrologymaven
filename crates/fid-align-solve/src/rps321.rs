@@ -4,6 +4,23 @@
 //! Pure KNP-1 closed-form kernel math: SI metres and radians, no I/O, no `unsafe`, no panics,
 //! no `HashMap`/`HashSet`, no FMA, `fid_num::f::{sqrt, atan2}`, fixed-order reductions, NaN is
 //! an error.
+//!
+//! # The origin (algorithm 1.1.0)
+//!
+//! With `u1` the primary axis, `u2` the secondary one and `u3` across both, every element fixes the coordinates of the
+//! origin that its shape determines, and only those. The point that a fit gives for a plane, or along the axis of a
+//! line, a cylinder or a cone, is somewhere in the middle of what was probed, so it never gets into the result.
+//!
+//! | Element | As a plane | As a line, a cylinder or a cone | As a circle, a point or a sphere |
+//! |---|---|---|---|
+//! | primary | the coordinate along `u1` | those along `u2` and `u3`: the origin is on the axis | along `u1`, at the centre |
+//! | secondary (below a primary plane or circle) | along `u2`, where both planes meet: its normal is `u2` | along `u3` | along `u3`, at the centre |
+//! | tertiary | the one that is left, where the plane meets what the others fix | the one that is left, where the line meets it | the one that is left, at the centre |
+//!
+//! Below a primary axis the secondary element gives its direction only. A tertiary element that runs along what is left
+//! fixes nothing and is refused (`tertiary_fixes_nothing`). Version 1.0.0 took the coordinate along `u2` always from a
+//! point of the tertiary element, that along `u3` from one of the secondary and that along `u1` from one of the primary.
+//! That is the same for a plane, a line and a point, and wrong by the place of the probed points for others.
 
 use crate::report::{Disposition, Entry, EntryKind, EntryRef, ReportBuilder, ResidualReport};
 use core::cmp::Ordering;
@@ -12,7 +29,9 @@ use fid_geo_frame::{Matrix3, Rigid};
 use fid_num::f as numf;
 
 /// Algorithm ID recorded on alignments created by `align.run_321@1`.
-pub const RPS321_ALGORITHM_ID: &str = "align.rps.classic@1.0.0";
+pub const RPS321_ALGORITHM_ID: &str = "align.rps.classic@1.1.0";
+/// The version whose origin depends on where the elements were probed, for others than a plane, a line and a point.
+pub const RPS321_ALGORITHM_ID_1_0: &str = "align.rps.classic@1.0.0";
 /// Default minimum angle (radians) between secondary direction and primary axis (`0.1 deg`, `REQ-004`).
 pub const DEFAULT_PARALLEL_TOL_RAD: f64 = 0.1 * core::f64::consts::PI / 180.0;
 /// Default minimum distance (metres) of tertiary point from secondary line (`1e-6 m`, `REQ-005`).
@@ -179,10 +198,22 @@ pub struct Rps321Solution {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Rps321Error {
     InvalidAxisAssignment,
-    SecondaryParallelToPrimary { angle_rad: f64 },
-    TertiaryOnSecondary { distance_m: f64 },
-    CollinearPoints { distance_m: f64 },
-    NoDirection { role: &'static str },
+    SecondaryParallelToPrimary {
+        angle_rad: f64,
+    },
+    TertiaryOnSecondary {
+        distance_m: f64,
+    },
+    /// The tertiary plane or line runs along the direction in which the origin is still open; `angle_rad` between them.
+    TertiaryFixesNothing {
+        angle_rad: f64,
+    },
+    CollinearPoints {
+        distance_m: f64,
+    },
+    NoDirection {
+        role: &'static str,
+    },
     NanInput,
     SolveFailed(&'static str),
 }
@@ -193,6 +224,7 @@ impl Rps321Error {
             Rps321Error::InvalidAxisAssignment => "invalid_axis_assignment",
             Rps321Error::SecondaryParallelToPrimary { .. } => "secondary_parallel_to_primary",
             Rps321Error::TertiaryOnSecondary { .. } => "tertiary_on_secondary",
+            Rps321Error::TertiaryFixesNothing { .. } => "tertiary_fixes_nothing",
             Rps321Error::CollinearPoints { .. } => "collinear_points",
             Rps321Error::NoDirection { .. } => "no_direction",
             Rps321Error::NanInput => "nan_input",
@@ -211,6 +243,11 @@ impl fmt::Display for Rps321Error {
             Rps321Error::TertiaryOnSecondary { distance_m } => {
                 write!(f, "tertiary_on_secondary{{distance_m={distance_m:e}}}")
             }
+            Rps321Error::TertiaryFixesNothing { angle_rad } => write!(
+                f,
+                "tertiary_fixes_nothing: the tertiary element runs along the direction in which the origin is still \
+                 open ({angle_rad:e} rad between them); choose one that lies across it"
+            ),
             Rps321Error::CollinearPoints { distance_m } => {
                 write!(f, "collinear_points{{distance_m={distance_m:e}}}")
             }
@@ -241,7 +278,7 @@ pub fn solve_321_elements(
 
     let s1 = primary.extract()?;
     let s2 = secondary.extract()?;
-    let _s3 = tertiary.extract()?;
+    let s3 = tertiary.extract()?;
 
     let u1 = s1.direction.ok_or(Rps321Error::NoDirection { role: "primary" })?;
     let d2 = s2.direction.ok_or(Rps321Error::NoDirection { role: "secondary" })?;
@@ -257,9 +294,9 @@ pub fn solve_321_elements(
     let u2 = unit_vec(v2)?;
     let u3 = unit_vec(cross(u1, u2))?;
 
-    // REQ-005: if secondary has a line locus, reject tertiary point within tol of secondary line.
-    let p3 = tertiary.locus_point();
-    if let Locus::Line { point: p2_line, direction: d2_line } = s2.locus {
+    // REQ-005: if secondary has a line locus, reject tertiary point within tol of secondary line. The point of a plane
+    // or a line is where it was probed and says nothing.
+    if let (Locus::Line { point: p2_line, direction: d2_line }, Locus::Point(p3)) = (s2.locus, s3.locus) {
         let rel = sub(p3, p2_line);
         let perp = sub(rel, scale(d2_line, dot(rel, d2_line)));
         let dist = norm3(perp)?;
@@ -268,14 +305,46 @@ pub fn solve_321_elements(
         }
     }
 
-    // REQ-002: origin components in orthonormal basis (u1, u2, u3).
-    // Along u1: primary locus; along u3 (in-plane normal to secondary): secondary locus; along u2: tertiary point.
-    let p1 = primary.locus_point();
-    let p2 = secondary.locus_point();
-    let o1 = dot(p1, u1);
-    let o3 = dot(p2, u3);
-    let o2 = dot(p3, u2);
-    let origin = add(add(scale(u1, o1), scale(u2, o2)), scale(u3, o3));
+    // REQ-002: the coordinates of the origin along (u1, u2, u3), each from the element that fixes it.
+    let axes = [u1, u2, u3];
+    let on = |p: [f64; 3], k: usize| dot(p, axes[k]);
+    let (mut o, left) = match (s1.locus, s2.locus) {
+        (Locus::Line { point, .. }, _) => ([0.0, on(point, 1), on(point, 2)], 0),
+        (Locus::Plane { point, .. } | Locus::Point(point), Locus::Plane { point: p2, normal }) => {
+            // Where the two planes meet. The angle between them was checked above.
+            let o1 = on(point, 0);
+            ([o1, (dot(normal, p2) - on(normal, 0) * o1) / on(normal, 1), 0.0], 2)
+        }
+        (Locus::Plane { point, .. } | Locus::Point(point), Locus::Line { point: p2, .. } | Locus::Point(p2)) => {
+            ([on(point, 0), 0.0, on(p2, 2)], 1)
+        }
+    };
+    let (a, b) = match left {
+        0 => (1, 2),
+        1 => (0, 2),
+        _ => (0, 1),
+    };
+    let across = |sine: f64| {
+        let angle = numf::asin(sine.abs().min(1.0)).map_err(|_| Rps321Error::NanInput)?;
+        match angle.total_cmp(&tol.parallel_tol_rad) {
+            Ordering::Less => Err(Rps321Error::TertiaryFixesNothing { angle_rad: angle }),
+            _ => Ok(()),
+        }
+    };
+    o[left] = match s3.locus {
+        Locus::Point(p3) => on(p3, left),
+        Locus::Plane { point, normal } => {
+            across(on(normal, left))?;
+            ((dot(normal, point) - on(normal, a) * o[a]) - on(normal, b) * o[b]) / on(normal, left)
+        }
+        Locus::Line { point, direction } => {
+            // Where it gets to the known coordinate that it runs to more steeply.
+            let k = if on(direction, a).abs().total_cmp(&on(direction, b).abs()) == Ordering::Less { b } else { a };
+            across(norm3([on(direction, a), on(direction, b), 0.0])?)?;
+            on(point, left) + ((o[k] - on(point, k)) / on(direction, k)) * on(direction, left)
+        }
+    };
+    let origin = add(add(scale(u1, o[0]), scale(u2, o[1])), scale(u3, o[2]));
     let origin = [canonical_zero(origin[0]), canonical_zero(origin[1]), canonical_zero(origin[2])];
 
     let r = build_frame_rotation(u1, u2, primary_axis, secondary_axis)?;
@@ -284,10 +353,8 @@ pub fn solve_321_elements(
     let transform = Rigid::new(r, t).map_err(|_| Rps321Error::SolveFailed("non_rigid_321"))?;
 
     // Locus residual distances (0 by construction).
-    let res0 = canonical_zero((dot(origin, u1) - o1).abs());
-    let res1 = canonical_zero((dot(origin, u3) - o3).abs());
-    let res2 = canonical_zero((dot(origin, u2) - o2).abs());
-    let report = build_report([res0, res1, res2])?;
+    let off = |k: usize| canonical_zero((dot(origin, axes[k]) - o[k]).abs());
+    let report = build_report([off(a), off(b), off(left)])?;
     Ok(Rps321Solution { transform, origin_world: origin, report })
 }
 
