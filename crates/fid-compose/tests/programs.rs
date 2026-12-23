@@ -4627,6 +4627,38 @@ fn a_run_that_goes_past_a_step_does_not_hide_that_it_may_have_changed() {
     assert_eq!(run(&mut t, true), "");
 }
 
+/// D-125, 13: a new version of the program has the same steps under new IDs, and another `fid` runs it.
+#[test]
+fn a_new_version_of_a_program_does_not_hide_that_a_step_may_have_changed() {
+    let base = two_parts("programs-new-ids");
+    let param = file_param("input_1", "part1");
+    let version = |first: u32| {
+        let main = format!("{},{}", importing(first, INPUT_1), exporting_to(first + 1, OUT));
+        format!(r#"{MAPPED},"params":[{param}],"variables":[],"subroutines":[],"main":[{main}]"#)
+    };
+    let run = |t: &mut Track| {
+        let ran = done(send(t, "program.run@1", obj(&[input("part2"), ("program", s(WRITTEN)), ("serial", s("S"))])));
+        assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+        text_in(&ran, "warnings", "message").concat()
+    };
+    let mut t = open(&base, true);
+    let digest = written(&mut t, &base, &version(1));
+    release(&mut t, &digest);
+    drop(t);
+    assert_eq!(run(&mut open_older(&base, Script::default())), "");
+    let mut t = open(&base, true);
+    done(life(&mut t, "open_draft", WRITTEN, &digest));
+    let shared = format!(r#""shared_files":{{"root:in/map.json":"{}"}}"#, held(&base, "in/map.json"));
+    let next = version(11).replacen(r#""title":"T""#, &format!(r#"{shared},"title":"T""#), 1);
+    let file = format!(r#"{{"format":"fid-program","format_version":1,"program_id":"{WRITTEN}",{next}}}"#);
+    std::fs::write(base.join("in/prog.json"), file).unwrap();
+    let import = [("expected_digest", s(&digest)), ("source", s("root:in/prog.json"))];
+    let digest = text(&go(&mut t, "program.import_draft@1", &import).1, "draft_digest");
+    release(&mut t, &digest);
+    assert!(run(&mut t).contains("whether steps 1, 2 still calculate as then"));
+    assert_eq!(run(&mut t), "");
+}
+
 /// D-125, 14: what an operator entered and what the caller gave are inputs of this part. A value of a variant was
 /// written with the program and is none.
 #[test]

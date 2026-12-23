@@ -284,6 +284,23 @@ impl Calculated {
     }
 }
 
+/// What a step that no run has carried out yet is compared with: all others. A new version of the program can have the
+/// same step under a new ID, and then a change of `fid` would go by in silence. So it counts as made by another `fid`
+/// if one of the others was, and has a calculation in the version of the others, in that of `now` if one has it.
+fn of_other_steps(last: &Calculated, now: &Way) -> Way {
+    let mut out = Way { fid: now.fid, ..Way::default() };
+    if last.steps.values().any(|way| way.fid.is_none() || way.fid != now.fid) {
+        out.fid = None;
+    }
+    for (name, version) in last.steps.values().flat_map(|way| &way.algorithms) {
+        let known = out.algorithms.entry(name.clone()).or_insert_with(|| version.clone());
+        if now.algorithms.get(name) == Some(version) {
+            known.clone_from(version);
+        }
+    }
+    out
+}
+
 /// What of `now` is not as when its steps were last carried out, of which `last` is known. `place` gives the number of
 /// a step.
 pub(crate) fn compare(last: &Calculated, now: &Calculated, place: &BTreeMap<Uuid7, usize>) -> Changed {
@@ -295,8 +312,10 @@ pub(crate) fn compare(last: &Calculated, now: &Calculated, place: &BTreeMap<Uuid
     });
     for (id, way) in &now.steps {
         let Some(index) = place.get(id) else { continue };
-        // A step that no run has carried out yet has nothing to be compared with.
-        let Some(was) = last.steps.get(id).or(older.as_ref()) else { continue };
+        let was = match last.steps.get(id).or(older.as_ref()) {
+            Some(was) => was,
+            None => &of_other_steps(last, way),
+        };
         let same_program = was.fid.is_some() && was.fid == way.fid;
         let mut told = false;
         let mut open = way.unnamed && !same_program;
@@ -414,10 +433,24 @@ mod tests {
         assert_eq!(seen(&last, &with(2, &other)), (String::new(), vec![1, 3]));
         // That a step changed is enough to know.
         assert_eq!(seen(&last, &with(2, &[(2, "geo.c.d@1.1.0?"), (3, "?")])), (told(), vec![3]));
-        // A new step has nothing to be compared with.
-        assert_eq!(seen(&last, &with(2, &[(4, "?")])), none());
+        // The first run at all has nothing to be compared with.
+        assert_eq!(seen(&with(1, &[]), &with(2, &[(4, "?")])), none());
         // A run that does not know its program is not taken for one of the same.
         assert_eq!(seen(&with(0, &[(1, "?")]), &with(0, &[(1, "?")])).1, [1]);
+    }
+
+    /// A new version of the program can have its steps under new IDs. They are compared with all that is known.
+    #[test]
+    fn a_step_with_a_new_id_hides_no_change() {
+        let last = with(1, &[(1, "?"), (2, "fit.a.b@1.0.0"), (3, "fit.a.b@1.0.0")]);
+        let anew = with(2, &[(11, "?"), (12, "fit.a.b@1.1.0"), (13, "fit.a.b@1.1.0?")]);
+        assert_eq!(seen(&last, &anew), ("fit.a.b 1.0.0 1.1.0 {12, 13}".into(), vec![11]));
+        // With the same program nothing is said, and later nothing again.
+        assert_eq!(seen(&last, &with(1, &[(11, "?"), (12, "fit.a.b@1.0.0")])), (String::new(), vec![]));
+        let known = last.after(&anew);
+        assert_eq!(seen(&known, &anew), (String::new(), vec![]));
+        // One that comes later still says it once, though the runs before had the new program already.
+        assert_eq!(seen(&known, &with(2, &[(14, "?"), (15, "fit.a.b@1.1.0")])), (String::new(), vec![14]));
     }
 
     /// A run that goes past a step says nothing of it, so the step is compared with the run that carried it out.
