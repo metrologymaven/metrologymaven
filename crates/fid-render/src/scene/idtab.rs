@@ -416,6 +416,7 @@ impl IdTable {
     /// with no live IDs in this table) using a single `by_entity` insertion. Fails closed
     /// without modifying the table if the entity already has live IDs, exceeds
     /// [`MAX_IDS_PER_ENTITY`], contains duplicates/mismatched entities, or exceeds `limit`.
+    #[cfg(test)]
     pub(super) fn register_fresh_entity(
         &mut self,
         entity: EntityId,
@@ -466,6 +467,82 @@ impl IdTable {
                 Ok(())
             }
         }
+    }
+
+    /// Bulk-registers an entire empty table (`allocated == 0`, `by_entity.is_empty()`) from:
+    /// - `identities`: all live identities in exact monotonic `RenderId` order (`1..=N`);
+    /// - `sorted_entities`: `(EntityId, start_idx, count)` strictly ascending by `EntityId` with
+    ///   disjoint `[start_idx, start_idx + count)` spans into `identities`.
+    ///
+    /// Constructs `by_entity` in O(E) via `BTreeMap::from_iter` (eliminating E per-entity B-tree
+    /// probes) while failing closed without mutating `self` on any invariant violation.
+    pub(super) fn register_fresh_sorted_bulk(
+        &mut self,
+        identities: &[Identity],
+        entity_count_hint: usize,
+        sorted_entities: impl Iterator<Item = (EntityId, usize, usize)>,
+        out_rids: &mut Vec<RenderId>,
+    ) -> Result<(), IdError> {
+        let total = identities.len();
+        if self.allocated() != 0 || !self.by_entity.is_empty() {
+            return Err(IdError::MissingIdentity);
+        }
+        if u64::try_from(total).unwrap_or(u64::MAX) > u64::from(self.limit) {
+            return Err(IdError::IdSpaceExhausted);
+        }
+        let mut pairs: Vec<(EntityId, EntityIds)> = Vec::new();
+        pairs.try_reserve(entity_count_hint).map_err(|_| IdError::AllocationFailed)?;
+        let mut prev_entity: Option<EntityId> = None;
+        let mut covered = 0usize;
+        for (entity, start, count) in sorted_entities {
+            if count == 0 {
+                continue;
+            }
+            if prev_entity.is_some_and(|p| entity <= p) {
+                return Err(IdError::MissingIdentity);
+            }
+            prev_entity = Some(entity);
+            if count > MAX_IDS_PER_ENTITY {
+                return Err(IdError::EntityFull(entity));
+            }
+            let end = start.checked_add(count).ok_or(IdError::MissingIdentity)?;
+            let slice = identities.get(start..end).ok_or(IdError::MissingIdentity)?;
+            let mut eids = EntityIds::default();
+            for (k, &ident) in slice.iter().enumerate() {
+                if ident.entity() != entity {
+                    return Err(IdError::MissingIdentity);
+                }
+                if slice[..k].contains(&ident) {
+                    return Err(IdError::EntityFull(entity));
+                }
+                let raw =
+                    u32::try_from(start + k).ok().and_then(|v| v.checked_add(1)).ok_or(IdError::IdSpaceExhausted)?;
+                let rid = RenderId::new(raw).ok_or(IdError::IdSpaceExhausted)?;
+                if !eids.push(rid) {
+                    return Err(IdError::EntityFull(entity));
+                }
+            }
+            covered = covered.checked_add(count).ok_or(IdError::MissingIdentity)?;
+            pairs.try_reserve(1).map_err(|_| IdError::AllocationFailed)?;
+            pairs.push((entity, eids));
+        }
+        if covered != total {
+            return Err(IdError::MissingIdentity);
+        }
+
+        let mut by_render = Vec::new();
+        by_render.try_reserve_exact(total).map_err(|_| IdError::AllocationFailed)?;
+        out_rids.try_reserve_exact(total).map_err(|_| IdError::AllocationFailed)?;
+        for (i, &ident) in identities.iter().enumerate() {
+            let raw = u32::try_from(i).ok().and_then(|v| v.checked_add(1)).ok_or(IdError::IdSpaceExhausted)?;
+            let rid = RenderId::new(raw).ok_or(IdError::IdSpaceExhausted)?;
+            by_render.push(Slot::Live(ident));
+            out_rids.push(rid);
+        }
+        self.by_render = by_render;
+        self.by_entity = pairs.into_iter().collect();
+        self.live = total;
+        Ok(())
     }
 
     fn slot(&self, id: RenderId) -> Option<Slot> {
@@ -777,5 +854,90 @@ mod tests {
         );
         assert_eq!(b, before);
         assert!(extra.is_empty());
+    }
+
+    #[test]
+    fn register_fresh_sorted_bulk_matches_scalar_and_fails_closed() {
+        let e1 = eid(10);
+        let e2 = eid(20);
+        let e3 = eid(30);
+        // Document tree order is e3, e1, e2 (out of EntityId order); sorted_entities is e1, e2, e3.
+        let idents = [
+            Identity::Entity(e3),
+            Identity::Derived(DerivedId { source: e3, op: ViewOp::Label }),
+            Identity::Entity(e1),
+            Identity::Entity(e2),
+            Identity::Derived(DerivedId { source: e2, op: ViewOp::Leader }),
+        ];
+        let mut scalar = IdTable::new();
+        let mut scalar_rids = Vec::new();
+        for &id in &idents {
+            scalar_rids.push(scalar.register(Some(id)).unwrap());
+        }
+
+        let mut bulk = IdTable::new();
+        let mut bulk_rids = Vec::new();
+        let sorted = [(e1, 2, 1), (e2, 3, 2), (e3, 0, 2)];
+        bulk.register_fresh_sorted_bulk(&idents, 3, sorted.into_iter(), &mut bulk_rids).unwrap();
+        assert_eq!(bulk_rids, scalar_rids);
+        assert_eq!(bulk, scalar);
+
+        // Fail-closed: non-empty table refuses without mutating.
+        let snapshot = bulk.clone();
+        let mut scratch = Vec::new();
+        assert_eq!(
+            bulk.register_fresh_sorted_bulk(&idents, 3, sorted.into_iter(), &mut scratch),
+            Err(IdError::MissingIdentity)
+        );
+        assert_eq!(bulk, snapshot);
+
+        // Fail-closed: non-ascending sorted_entities order.
+        let mut empty = IdTable::new();
+        assert_eq!(
+            empty.register_fresh_sorted_bulk(
+                &idents,
+                3,
+                [(e2, 3, 2), (e1, 2, 1), (e3, 0, 2)].into_iter(),
+                &mut scratch
+            ),
+            Err(IdError::MissingIdentity)
+        );
+        assert_eq!(empty.allocated(), 0);
+        assert!(scratch.is_empty());
+
+        // Fail-closed: uncovered total count.
+        assert_eq!(
+            empty.register_fresh_sorted_bulk(&idents, 2, [(e1, 2, 1), (e2, 3, 2)].into_iter(), &mut scratch),
+            Err(IdError::MissingIdentity)
+        );
+        assert_eq!(empty.allocated(), 0);
+
+        // Fail-closed: mismatched entity identity in span.
+        assert_eq!(
+            empty.register_fresh_sorted_bulk(
+                &idents,
+                3,
+                [(e1, 0, 2), (e2, 2, 1), (e3, 3, 2)].into_iter(),
+                &mut scratch
+            ),
+            Err(IdError::MissingIdentity)
+        );
+        assert_eq!(empty.allocated(), 0);
+
+        // Fail-closed: duplicate identity inside entity span.
+        let dup_idents = [Identity::Entity(e1), Identity::Entity(e1)];
+        assert_eq!(
+            empty.register_fresh_sorted_bulk(&dup_idents, 1, [(e1, 0, 2)].into_iter(), &mut scratch),
+            Err(IdError::EntityFull(e1))
+        );
+        assert_eq!(empty.allocated(), 0);
+
+        // Fail-closed: limit exceeded.
+        let mut limited = IdTable::with_limit(4);
+        assert_eq!(
+            limited.register_fresh_sorted_bulk(&idents, 3, sorted.into_iter(), &mut scratch),
+            Err(IdError::IdSpaceExhausted)
+        );
+        assert_eq!(limited.allocated(), 0);
     }
 }
