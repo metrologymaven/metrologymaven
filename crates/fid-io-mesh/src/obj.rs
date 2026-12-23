@@ -18,13 +18,14 @@
 
 use crate::builder::{BuiltMesh, MeshBuilder, SourcePrecision};
 use crate::error::MeshBuildError;
+use crate::ply::{encode_staged_points, PLY_POINT_SET_ELEMENT_TYPE};
 use crate::stl::{encode_staged_mesh_payload, STL_ELEMENT_TYPE};
 use fid_canon::CValue;
 use fid_geo_frame::LengthUnit;
 use fid_geo_types::{FrameRef, Mesh};
 use fid_io_reg::detect::{FormatDescriptor, Matcher, Origin, Phase, Predicate, Registry, Signature, VersionRange};
 use fid_io_reg::env::export::{self, unitless, ByteSink, ExportCommand, ExportError, Writer};
-use fid_io_reg::env::import::{self, ImportCommand, ImportError, Reader, StageSink};
+use fid_io_reg::env::import::{self, Counted, ElementSize, ImportCommand, ImportError, Reader, StageSink};
 use fid_io_reg::prov::{to_metres, ReaderId, ReaderInfo, VersionToken};
 use fid_io_reg::report::{Code, FormatId, ReportBuilder, ReportPos, TypeName};
 use fid_io_reg::roots::Direction;
@@ -585,7 +586,7 @@ impl ObjReader {
     pub fn new() -> Result<Self, ImportError> {
         let format = obj_format_id().map_err(|_| ImportError::Internal("invalid mesh-obj format id"))?;
         let id = ReaderId::new("fid-io-mesh-obj").map_err(|_| ImportError::Internal("invalid obj reader id"))?;
-        let version = VersionToken::new("1.1.0").map_err(|_| ImportError::Internal("invalid obj reader version"))?;
+        let version = VersionToken::new("1.2.0").map_err(|_| ImportError::Internal("invalid obj reader version"))?;
         Ok(ObjReader { format, info: ReaderInfo { id, version } })
     }
 }
@@ -629,6 +630,14 @@ impl Reader for ObjReader {
 
         let frame = FrameRef::from_bytes([0u8; 16]);
         let decoded = read_obj_bytes(&raw, LengthUnit::M, frame, sink.source().budget_mut())?;
+        if decoded.built.counts.vertices == 0 {
+            // The format has no beginning by which it is known, so that any other file is one with nothing in it.
+            return Err(if raw.is_empty() {
+                IoError::TruncatedFile { at: Position::byte(0) }
+            } else {
+                IoError::Malformed { at: Position::byte(0), reason: "no_points" }
+            });
+        }
         // Comments are not read otherwise. A unit is named at the top, if at all.
         for line in raw.split(|b| *b == b'\n').take(COMMENT_LINES) {
             if let Some(at) = line.iter().position(|b| *b == b'#') {
@@ -701,9 +710,24 @@ impl Reader for ObjReader {
         }
 
         let entity_name = decoded.object_names.first().cloned().unwrap_or_else(|| UntrustedText::new(""));
-        let payload = encode_staged_mesh_payload(&decoded.built.mesh);
-        sink.add_entity(STL_ELEMENT_TYPE, &entity_name, &payload, Position::byte(0), report)?;
-        sink.size_in_file_unit(crate::staged::mesh_size(&decoded.built.mesh));
+        let mesh = &decoded.built.mesh;
+        if decoded.built.counts.faces > 0 {
+            let payload = encode_staged_mesh_payload(mesh);
+            sink.add_entity(STL_ELEMENT_TYPE, &entity_name, &payload, Position::byte(0), report)?;
+            sink.size_in_file_unit(crate::staged::mesh_size(mesh));
+            return Ok(());
+        }
+        // Several programs write a point cloud as an OBJ file without a triangle.
+        let points = mesh.vertices();
+        sink.add_entity(
+            PLY_POINT_SET_ELEMENT_TYPE,
+            &entity_name,
+            &encode_staged_points(points),
+            Position::byte(0),
+            report,
+        )?;
+        let all = (0..points.len()).filter_map(|i| points.point(i));
+        sink.size_in_file_unit(ElementSize::around(Counted::Points, points.len(), all));
         Ok(())
     }
 }

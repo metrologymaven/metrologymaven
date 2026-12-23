@@ -15,7 +15,7 @@
 //!   but whitespace (ASCII) or nothing (binary) after the last element (`malformed`).
 //! - Checks that the body can hold the declared counts at their smallest encoding before
 //!   reserving memory for them (`truncated_file`).
-//! - Produces a GEO [`PointSet`] when no `face` element is present or face count is zero,
+//! - Produces a GEO [`PointSet`](fid_geo_types::PointSet) when no `face` element is present or face count is zero,
 //!   and a GEO [`Mesh`] otherwise with fan triangulation `(0, i, i + 1)` counted in the
 //!   report (`REQ-003`).
 //! - Skips elements other than `vertex` and `face` and reports them with counts (`REQ-006`).
@@ -31,7 +31,7 @@ use crate::error::MeshBuildError;
 use crate::stl::{encode_staged_mesh_payload, STL_ELEMENT_TYPE};
 use fid_canon::CValue;
 use fid_geo_frame::LengthUnit;
-use fid_geo_types::{is_unit_normal, FrameRef, PointSet};
+use fid_geo_types::{is_unit_normal, FrameRef, PointBuffer};
 use fid_io_reg::detect::{FormatDescriptor, Matcher, Origin, Phase, Registry, Signature, VersionRange};
 use fid_io_reg::env::export::{self, unitless, ByteSink, ExportCommand, ExportError, Writer};
 use fid_io_reg::env::import::{self, Counted, ElementSize, ImportCommand, ImportError, Reader, StageSink};
@@ -261,7 +261,7 @@ pub struct PlyHeader {
     pub body_offset: usize,
 }
 
-/// Output of direct PLY decoding into either a GEO [`Mesh`] or GEO [`PointSet`].
+/// Output of direct PLY decoding into either a GEO [`Mesh`] or GEO [`PointSet`](fid_geo_types::PointSet).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlyImportResult {
     pub header: PlyHeader,
@@ -760,7 +760,7 @@ fn push_normal(builder: &mut MeshBuilder, n: [f64; 3], budget: &mut Budget, at: 
     Ok(true)
 }
 
-/// Decodes PLY bytes (ASCII, binary LE, or binary BE) into a GEO [`Mesh`] or [`PointSet`]
+/// Decodes PLY bytes (ASCII, binary LE, or binary BE) into a GEO [`Mesh`] or [`PointSet`](fid_geo_types::PointSet)
 /// (`REQ-001..006`). Element counts are charged to `budget` before allocating (`AC-6`).
 pub fn read_ply_bytes(
     bytes: &[u8],
@@ -1221,7 +1221,7 @@ fn format_shortest_f64(v: f64) -> String {
     format!("{v}")
 }
 
-/// Writes a [`BuiltGeometry`] (GEO [`Mesh`] or [`PointSet`] plus custom scalar columns) as
+/// Writes a [`BuiltGeometry`] (GEO [`Mesh`] or [`PointSet`](fid_geo_types::PointSet) plus custom scalar columns) as
 /// ASCII or binary little-endian PLY (`REQ-005`).
 pub fn write_ply(
     geom: &BuiltGeometry,
@@ -1584,18 +1584,15 @@ fn write_custom_ascii(col: &ScalarColumn, idx: usize, out: &mut String) {
     }
 }
 
-fn encode_staged_point_set_payload(ps: &PointSet) -> Vec<u8> {
-    let n = ps.len();
+/// The staged form of points without a triangle.
+pub(crate) fn encode_staged_points(points: &PointBuffer) -> Vec<u8> {
+    let n = points.len();
     let cap = 16usize.saturating_add(usize::try_from(n).unwrap_or(0).saturating_mul(24));
     let mut out = Vec::with_capacity(cap);
     out.extend_from_slice(crate::staged::POINTS_MAGIC);
     out.extend_from_slice(&n.to_le_bytes());
-    for i in 0..n {
-        if let Some(p) = ps.point(i) {
-            out.extend_from_slice(&p[0].to_le_bytes());
-            out.extend_from_slice(&p[1].to_le_bytes());
-            out.extend_from_slice(&p[2].to_le_bytes());
-        }
+    for p in (0..n).filter_map(|i| points.point(i)) {
+        p.iter().for_each(|c| out.extend_from_slice(&c.to_le_bytes()));
     }
     out
 }
@@ -1817,12 +1814,9 @@ impl Reader for PlyReader {
             BuiltGeometry::Mesh(bm) => {
                 (bm.source_precision, bm.counts, STL_ELEMENT_TYPE, encode_staged_mesh_payload(&bm.mesh))
             }
-            BuiltGeometry::PointSet(bp) => (
-                bp.source_precision,
-                bp.counts,
-                PLY_POINT_SET_ELEMENT_TYPE,
-                encode_staged_point_set_payload(&bp.points),
-            ),
+            BuiltGeometry::PointSet(bp) => {
+                (bp.source_precision, bp.counts, PLY_POINT_SET_ELEMENT_TYPE, encode_staged_points(bp.points.buffer()))
+            }
         };
         sink.declare("source_precision", UntrustedText::new(prec.as_str()));
 

@@ -39,7 +39,11 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let Some(Obj(props)) = schema.get_mut("properties") else { return Err(err()) };
     props.insert(
         "override_unit".into(),
-        Obj(BTreeMap::from([("type".into(), Str("boolean".into())), ("default".into(), Bool(false))])),
+        Obj(BTreeMap::from([
+            ("type".into(), Str("boolean".into())),
+            ("default".into(), Bool(false)),
+            ("description".into(), Str("Read the file in `unit`, although it says another one.".into())),
+        ])),
     );
     let Obj(schema) = &mut write.params_schema else { return Err(err()) };
     let Some(Obj(props)) = schema.get_mut("properties") else { return Err(err()) };
@@ -58,9 +62,17 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         "unit".into(),
         Obj(BTreeMap::from([
             ("type".into(), Str("string".into())),
+            ("description".into(), Str("The unit of the numbers in the file, which says it (default: mm).".into())),
             ("enum".into(), Arr(["mm", "m", "in", "um", "cm", "ft"].into_iter().map(|x| Str(x.into())).collect())),
         ])),
     );
+    if let Some(Arr(examples)) = schema.get_mut("examples") {
+        for example in examples {
+            let Obj(example) = example else { return Err(err()) };
+            let mesh = example.remove("source").ok_or_else(err)?;
+            example.insert("meshes".into(), mesh);
+        }
+    }
     schema.insert("required".into(), Arr(vec![Str("meshes".into()), Str("target".into())]));
     Ok(vec![read, write])
 }
