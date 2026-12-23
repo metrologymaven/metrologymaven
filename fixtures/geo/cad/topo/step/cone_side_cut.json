@@ -1,0 +1,49 @@
+{
+ "description": "the body of cone_side_cut.stp of IO.CAD.STEP.BREP, in metres",
+ "license": "CC-BY-4.0",
+ "tolerance_m": 1e-7,
+ "body_id": "0f000000000000005757575757575757",
+ "vertices": [
+  {"point": [0.005, -1.224646799147e-18, 0.016666666666667]},
+  {"point": [0.004, -9.797174393178998e-19, 0.02]},
+  {"point": [0.005, 0.008660254037844, 0.0]},
+  {"point": [0.005, -0.008660254037844, 0.0]}
+ ],
+ "edges": [
+  {"start": 0, "end": 1, "range": [0.01740051084818457, 0.020880613017821105], "curve": {"type": "line", "origin": [0.01, -2.449293598295e-18, 0.0], "axis": [-0.957826285221234, 0.0, -0.2873478855660702], "ref_dir": [-0.2873478855660702, 7.037993366013719e-17, 0.957826285221234]}},
+  {"start": 1, "end": 1, "range": [0.0, 6.283185307179586], "curve": {"type": "circle", "radius": 0.004, "origin": [0.0, 0.0, 0.02], "axis": [0.0, 0.0, 1.0], "ref_dir": [1.0, 0.0, 0.0]}},
+  {"start": 0, "end": 2, "range": [0.0, 1.0], "curve": {"type": "nurbs", "degree": 2, "periodic": false, "knots": [0.0, 0.0, 0.0, 1.0, 1.0, 1.0], "ctrl": [[0.005, -1.224646799147e-18, 0.016666666666666], [0.005, 0.0028867513459480635, 0.016666666666666004], [0.005, 0.008660254037844, 1.1796119636642288e-16]], "weights": [1.0, 1.2247448713915754, 1.0]}},
+  {"start": 2, "end": 3, "range": [1.0471975511965783, 5.2359877559830075], "curve": {"type": "circle", "radius": 0.01, "origin": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0], "ref_dir": [1.0, 0.0, 0.0]}},
+  {"start": 3, "end": 0, "range": [0.0, 1.0], "curve": {"type": "nurbs", "degree": 2, "periodic": false, "knots": [0.0, 0.0, 0.0, 1.0, 1.0, 1.0], "ctrl": [[0.005, -0.008660254037844, 1.1796119636642288e-16], [0.005, -0.0028867513459480652, 0.016666666666666], [0.005, -1.224646799147e-18, 0.016666666666666]], "weights": [1.0, 1.2247448713915752, 1.0]}},
+  {"start": 3, "end": 2, "range": [0.0013397459621560005, 0.018660254037844], "curve": {"type": "line", "origin": [0.005, -0.01, 0.0], "axis": [0.0, 0.0, -1.0], "ref_dir": [0.0, 1.0, 0.0]}}
+ ],
+ "coedges": [
+  {"edge": 0, "sense": "same", "pcurve": null},
+  {"edge": 1, "sense": "reversed", "pcurve": null},
+  {"edge": 0, "sense": "reversed", "pcurve": null},
+  {"edge": 2, "sense": "same", "pcurve": null},
+  {"edge": 3, "sense": "same", "pcurve": null},
+  {"edge": 4, "sense": "same", "pcurve": null},
+  {"edge": 4, "sense": "reversed", "pcurve": null},
+  {"edge": 5, "sense": "same", "pcurve": null},
+  {"edge": 2, "sense": "reversed", "pcurve": null},
+  {"edge": 3, "sense": "reversed", "pcurve": null},
+  {"edge": 5, "sense": "reversed", "pcurve": null},
+  {"edge": 1, "sense": "same", "pcurve": null}
+ ],
+ "loops": [
+  {"coedges": [0, 1, 2, 3, 4, 5], "outer": false},
+  {"coedges": [6, 7, 8], "outer": false},
+  {"coedges": [9, 10], "outer": false},
+  {"coedges": [11], "outer": false}
+ ],
+ "faces": [
+  {"sense": "same", "loops": [0], "surface": {"type": "cone", "radius": 0.01, "half_angle": 0.291456794478, "origin": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, -1.0], "ref_dir": [1.0, 0.0, 0.0]}},
+  {"sense": "same", "loops": [1], "surface": {"type": "plane", "origin": [0.005, -0.02, -0.001], "axis": [1.0, 0.0, 0.0], "ref_dir": [0.0, 0.0, 1.0]}},
+  {"sense": "reversed", "loops": [2], "surface": {"type": "plane", "origin": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0], "ref_dir": [1.0, 0.0, 0.0]}},
+  {"sense": "same", "loops": [3], "surface": {"type": "plane", "origin": [0.0, 0.0, 0.02], "axis": [0.0, 0.0, 1.0], "ref_dir": [1.0, 0.0, 0.0]}}
+ ],
+ "shells": [
+  {"faces": [0, 1, 2, 3], "closed": true}
+ ]
+}

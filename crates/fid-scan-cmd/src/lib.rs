@@ -6,8 +6,9 @@ mod cloud;
 mod compare;
 mod cut;
 mod decim;
+mod earlier;
 mod edge;
-pub use compare::{behind, not_judged, SURFACE_BIN};
+pub use compare::{behind, SURFACE_BIN};
 mod group;
 mod help;
 mod index;
@@ -79,7 +80,8 @@ fn wrong(why: impl Into<String>) -> Error {
 fn hash(v: &CValue) -> Result<Digest> {
     Ok(Digest::from_bytes(digest_bytes(&to_canonical_bytes(v).map_err(|_| bad())?).0))
 }
-fn specs() -> impl Iterator<Item = &'static Spec> {
+/// Every command, with the kinds of its parameters.
+pub fn specs() -> impl Iterator<Item = &'static Spec> {
     cloud::SPECS
         .iter()
         .chain([&poly::SPEC])
@@ -434,7 +436,6 @@ impl Project {
             .collect::<Result<Vec<_>>>()?;
         let command = CommandId::parse(&format!("{}@1", spec.id)).map_err(|_| bad())?;
         let mut outputs = Vec::new();
-        let mut results = Vec::new();
         let params_hash = hash(&params)?;
         for (i, out) in pending.outputs.iter().enumerate() {
             let id = derive_id(
@@ -452,11 +453,15 @@ impl Project {
             }
             let d = out.digest();
             outputs.push((id, d));
-            results.push(obj([("element", text(&id.to_string())), ("digest", text(d.as_str()))]));
         }
-        let result = obj([("outputs", CValue::Arr(results)), ("report", pending.report)]);
+        let answer = |outputs: &[(Uuid, Digest)], report: CValue| {
+            let row =
+                |(id, d): &(Uuid, Digest)| obj([("element", text(&id.to_string())), ("digest", text(d.as_str()))]);
+            obj([("outputs", CValue::Arr(outputs.iter().map(row).collect())), ("report", report)])
+        };
+        let mut result = answer(&outputs, pending.report.clone());
         let result_digest = hash(&result)?;
-        let entry = JournalEntry { command, params, inputs, outputs, result_digest };
+        let mut entry = JournalEntry { command, params, inputs, outputs, result_digest };
         // A repeat of the same derivation names the same immutable elements.
         // Only reuse a complete, journalled output set. Never replace an import
         // or silently repair a missing or modified member of a previous set.
@@ -466,16 +471,9 @@ impl Project {
                 old.outputs.iter().any(|(id, _)| entry.outputs.iter().any(|(candidate, _)| candidate == id))
             });
         if occupied || prior.is_some() {
-            let unchanged = prior == Some(&entry)
-                && entry.outputs.iter().zip(&pending.outputs).all(|((id, digest), output)| {
-                    match self.elements.get(id) {
-                        Some(old) => old.same_output(output, *digest),
-                        None => self.forgotten.contains(id),
-                    }
-                });
-            if !unchanged {
-                return Err(Error::new("scan.id_collision"));
-            }
+            let stands = prior.and_then(|prior| self.repeated(prior, &entry, &pending.outputs));
+            entry = stands.ok_or_else(|| Error::new("scan.id_collision"))?;
+            result = answer(&entry.outputs, pending.report);
         }
         for ((id, _), el) in entry.outputs.iter().zip(pending.outputs) {
             self.forgotten.remove(id);

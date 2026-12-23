@@ -1,0 +1,27 @@
+{
+ "description": "the body of cone_vertex_loop.stp of IO.CAD.STEP.BREP, in metres",
+ "license": "CC-BY-4.0",
+ "tolerance_m": 1e-7,
+ "body_id": "20000000000000005757575757575757",
+ "vertices": [
+  {"point": [0.01, 0.0, 0.0]}
+ ],
+ "edges": [
+  {"start": 0, "end": 0, "range": [0.0, 6.283185307179586], "curve": {"type": "circle", "radius": 0.01, "origin": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0], "ref_dir": [1.0, 0.0, 0.0]}}
+ ],
+ "coedges": [
+  {"edge": 0, "sense": "same", "pcurve": null},
+  {"edge": 0, "sense": "reversed", "pcurve": null}
+ ],
+ "loops": [
+  {"coedges": [0], "outer": true},
+  {"coedges": [1], "outer": true}
+ ],
+ "faces": [
+  {"sense": "same", "loops": [0], "surface": {"type": "cone", "radius": 0.01, "half_angle": 0.4636476090008061, "origin": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, -1.0], "ref_dir": [1.0, 0.0, 0.0]}},
+  {"sense": "same", "loops": [1], "surface": {"type": "plane", "origin": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, -1.0], "ref_dir": [1.0, 0.0, 0.0]}}
+ ],
+ "shells": [
+  {"faces": [0, 1], "closed": true}
+ ]
+}
