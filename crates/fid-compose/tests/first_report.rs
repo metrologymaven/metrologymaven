@@ -1110,6 +1110,8 @@ fn a_place_outside_its_limits_is_on_the_first_page() {
     assert!(all.contains("1 point set is not in this report: scan."), "{all}");
     assert!(!all.contains("comparison point"), "{all}");
 
+    // The stage in use cannot be removed.
+    pc.done(&["project", "set-active-stage", "--stage", &stages[1]]);
     pc.done(&["project", "remove-stage", "--stage", &stages[0]]);
     let pages = shown("gone");
     let gone = "1 value is not in this report because its stage was removed: Foot (outside its limits in Op 10).";
