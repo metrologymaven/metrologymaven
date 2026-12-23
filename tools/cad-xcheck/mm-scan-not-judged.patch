@@ -1,0 +1,340 @@
+Not for the base: a change for claude/mm-scan, written against 494926071.
+It needs DevError::of_the_point from the commit "a point without an answer does
+not end the job". Tested on a merge of both: fid-scan-cpt --test statement 19/19.
+Delete it once claude/mm-scan has taken it.
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 80b761846..4dc9f38c6 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -3250,6 +3250,7 @@ dependencies = [
+  "fid-gdt",
+  "fid-geo-cad",
+  "fid-geo-frame",
++ "fid-geo-nurbs",
+  "fid-geo-types",
+  "fid-gps",
+  "fid-io-reg",
+diff --git a/crates/fid-scan-cmd/src/around.rs b/crates/fid-scan-cmd/src/around.rs
+index e5383bfb8..b8a8b6d1d 100644
+--- a/crates/fid-scan-cmd/src/around.rs
++++ b/crates/fid-scan-cmd/src/around.rs
+@@ -67,6 +67,8 @@ pub struct Around {
+     pub elsewhere: u64,
+     /// Points of a scan whose registration to the others did not settle or is too uncertain for the limits.
+     pub unplaced: u64,
++    /// Points for which the search for the nearest point of the nominal had no answer.
++    pub no_answer: u64,
+     /// Points of this face that were left out by name, those of them outside the limits, and the worst.
+     pub left_out: u64,
+     pub left_out_outside: u64,
+@@ -268,7 +270,11 @@ impl Source<'_> {
+             let near = self.index.knn(self.points, at, 2).map_err(|e| Error::new(e.code()))?;
+             let Some(other) = near.iter().find(|h| h.index != i) else { continue };
+             let (at, other) = (self.place(i)?, self.place(other.index)?);
+-            if let Some(n) = nearest(at, surface, ANYWHERE).map_err(cmp)?.and_then(|n| n.normal) {
++            let near = match nearest(at, surface, ANYWHERE) {
++                Err(e) if e.of_the_point().is_some() => continue,
++                near => near.map_err(cmp)?,
++            };
++            if let Some(n) = near.and_then(|n| n.normal) {
+                 apart.push(dot([0, 1, 2].map(|k| at[k] - other[k]), n).abs());
+             }
+         }
+@@ -363,12 +369,15 @@ impl<'a> Site<'a> {
+             Crossing::Unknown => false,
+         })
+     }
+-    /// How thick the part is behind a point of the face, where it is thinner than `reach`.
+-    fn thickness(&self, at: V3, reach: f64) -> Result<Option<f64>> {
++    /// The next face behind a point of the face, no further than `reach`.
++    fn behind(&self, at: V3, reach: f64) -> Result<Crossing> {
+         let back = self.probe.direction.map(|x| 0. - x);
+         let from = 2. * TOGETHER;
+-        let found = crossing(at, back, self.surface, [from, reach], -1.).map_err(cmp)?;
+-        Ok(if let Crossing::At(t) = found { Some(t) } else { None })
++        crossing(at, back, self.surface, [from, reach], -1.).map_err(cmp)
++    }
++    /// How thick the part is behind a point of the face, where it is thinner than `reach`.
++    fn thickness(&self, at: V3, reach: f64) -> Result<Option<f64>> {
++        Ok(if let Crossing::At(t) = self.behind(at, reach)? { Some(t) } else { None })
+     }
+     fn facing(&self, normal: Option<(V3, bool)>) -> Facing {
+         match normal.map(|(n, guessed)| (dot(n, self.probe.direction), guessed)) {
+@@ -382,13 +391,17 @@ impl<'a> Site<'a> {
+     /// says.
+     fn may_be_behind(&self, foot: V3, d: f64, noise: f64) -> Result<bool> {
+         let most = CLEAR * noise + 2. * if d < 0. { 0. - d } else { 0. };
+-        Ok(self.thickness(foot, most)?.is_some())
++        // Where the search has no answer, it may be one.
++        Ok(!matches!(self.behind(foot, most)?, Crossing::Nothing))
+     }
+     /// What a measured point belongs to: the face of the place only when its nearest nominal point is one of that
+     /// face. With the place that it counts for. `near` is the most that a point of another face may be off it.
+     fn of(&self, at: V3, normal: Option<(V3, bool)>, near: f64) -> Result<(V3, Of)> {
+-        let Some(n) = nearest(at, self.surface, ANYWHERE).map_err(cmp)? else {
+-            return Ok((at, Of::Nothing(f64::INFINITY)));
++        let n = match nearest(at, self.surface, ANYWHERE) {
++            Ok(Some(n)) => n,
++            Ok(None) => return Ok((at, Of::Nothing(f64::INFINITY))),
++            Err(e) if e.of_the_point().is_some() => return Ok((at, Of::NoAnswer)),
++            Err(e) => return Err(cmp(e)),
+         };
+         let facing = self.facing(normal);
+         let (d, off) = (n.distance, n.distance.abs());
+@@ -512,6 +525,8 @@ enum Of {
+     Behind(f64),
+     /// Nobody can say, with its distance from the nominal.
+     Nothing(f64),
++    /// The search for the nearest point of the nominal had no answer.
++    NoAnswer,
+ }
+ 
+ /// Two unit vectors across `d` and across each other.
+@@ -706,6 +721,9 @@ impl Project {
+                             Of::Face(d) if site.may_be_behind(foot, d, noise)? => Of::Nothing(d.abs()),
+                             of => of,
+                         };
++                        if matches!(of, Of::NoAnswer) && !left_out(i) {
++                            seen.doubt(&site, foot, usual);
++                        }
+                         let id = (*root, i);
+                         let judge = Judge { share: site.share(allowed), allowed, slack, inside: site.holds(foot) };
+                         if seen.take(&judge, foot, of, id, left_out(i)) {
+@@ -867,7 +885,8 @@ impl Seen {
+                 t.unclear_farthest = farther(t.unclear_farthest, d);
+                 name(&mut t.unclear_points, (root, index, d));
+             }
+-            Of::Nothing(_) => t.left_out += 1,
++            Of::NoAnswer if !left_out => t.no_answer += 1,
++            Of::Nothing(_) | Of::NoAnswer => t.left_out += 1,
+         }
+         false
+     }
+diff --git a/crates/fid-scan-cmd/src/told.rs b/crates/fid-scan-cmd/src/told.rs
+index aef299382..1562fc7b2 100644
+--- a/crates/fid-scan-cmd/src/told.rs
++++ b/crates/fid-scan-cmd/src/told.rs
+@@ -21,7 +21,7 @@ pub struct Told {
+ }
+ 
+ /// Every code against a value with its sentence and what helps, in the order in which they are told.
+-pub const AGAINST: [(&str, &str, Option<&str>); 10] = [
++pub const AGAINST: [(&str, &str, Option<&str>); 11] = [
+     (
+         "no_match",
+         "nothing was measured at the place that the value can be taken from",
+@@ -39,6 +39,11 @@ pub const AGAINST: [(&str, &str, Option<&str>); 10] = [
+              out by name with a reason; else the part may have a defect there",
+         ),
+     ),
++    (
++        "points_not_judged",
++        "the search for the nearest point of the nominal had no answer for points around the place",
++        Some("look at these points: the part may have a defect there"),
++    ),
+     (
+         "part_thinner_than_limits",
+         "the limits reach through the part here, so that what lies behind it can be taken for the part",
+@@ -93,7 +98,7 @@ fn words(around: Option<&Around>, radius: f64) -> String {
+     let all = a.within + a.outside;
+     let mut said = Vec::new();
+     said.push(match (a.within, a.outside) {
+-        (0, 0) if a.unplaced > 0 => "No point of this face could be judged.".to_owned(),
++        (0, 0) if a.unplaced + a.no_answer > 0 => "No point of this face could be judged.".to_owned(),
+         (0, 0) => format!("No point of this face was measured within {} of the place.", mm(radius)),
+         (_, 0) if all == 1 => "The only measured point of this face is within the limits.".to_owned(),
+         (_, 0) => format!("All {all} measured points of this face are within the limits."),
+@@ -123,6 +128,13 @@ fn words(around: Option<&Around>, radius: f64) -> String {
+             were(a.unplaced)
+         ));
+     }
++    if a.no_answer > 0 {
++        said.push(format!(
++            "{} {} not judged: the search for the nearest point of the nominal had no answer there.",
++            points(a.no_answer),
++            were(a.no_answer)
++        ));
++    }
+     if a.left_out > 0 {
+         let outside = match a.left_out_outside {
+             0 => String::new(),
+@@ -247,6 +259,7 @@ impl Told {
+                         ("farthest", some(a.behind > 0, a.behind_farthest)),
+                         ("other_faces", count(a.elsewhere)),
+                         ("scan_in_doubt", count(a.unplaced)),
++                        ("no_answer", count(a.no_answer)),
+                         ("left_out", count(a.left_out)),
+                         ("left_out_outside_limits", count(a.left_out_outside)),
+                         ("left_out_worst", some(a.left_out_outside > 0, a.left_out_worst)),
+@@ -293,6 +306,8 @@ impl Told {
+                     behind_farthest: read(other.get("farthest")).unwrap_or(0.),
+                     elsewhere: n(other, "other_faces")?,
+                     unplaced: n(other, "scan_in_doubt")?,
++                    // Not in what was kept before there was such a count.
++                    no_answer: n(other, "no_answer").unwrap_or(0),
+                     left_out: n(other, "left_out")?,
+                     left_out_outside: n(other, "left_out_outside_limits")?,
+                     left_out_worst: read(other.get("left_out_worst")).unwrap_or(0.),
+@@ -335,6 +350,7 @@ mod tests {
+             unclear_farthest: 0.0003,
+             behind: 34,
+             behind_farthest: 0.01,
++            no_answer: 2,
+             could_miss: Some(0.000591),
+             thin: None,
+             ..Around::default()
+@@ -349,7 +365,8 @@ mod tests {
+             told.words(),
+             "1 of 212 measured points of this face is outside the limits. 1 point lies up to 0.30 mm off, and the \
+              program cannot tell whether it belongs to this face. 34 points were not judged: they lie beside or \
+-             behind the part. A defect narrower than about 0.60 mm could be missed. The alignment states neither an \
++             behind the part. 2 points were not judged: the search for the nearest point of the nominal had no answer \
++             there. A defect narrower than about 0.60 mm could be missed. The alignment states neither an \
+              uncertainty nor whether the part also fits another way."
+         );
+         told.pose = Some(vec!["fits_another_way".to_owned()]);
+diff --git a/crates/fid-scan-cmd/tests/synth/mod.rs b/crates/fid-scan-cmd/tests/synth/mod.rs
+index bd1ec69d4..038a4d468 100644
+--- a/crates/fid-scan-cmd/tests/synth/mod.rs
++++ b/crates/fid-scan-cmd/tests/synth/mod.rs
+@@ -90,7 +90,7 @@ const PLAIN: &str = "above added_points added_triangles against actual_points b
+     components components_removed condition_number count created degenerate_triangles degenerates_removed \
+     discarded duplicates_removed edge_limited edge_limited_count excluded fins_removed flipped fraction ids index \
+     indices input_points invalid inverted_triangles inward kept labels layers left_out left_out_outside_limits leverage loop_id n negated_normals \
+-    negative no_data_count no_match nonmanifold_edges normal of other_faces output_points outside_limits overlap persistence point points \
++    negative no_answer no_data_count no_match nonmanifold_edges normal of other_faces output_points outside_limits overlap persistence point points \
+     points_far_from_mesh positive relocated removed removed_points removed_triangles rings scan scan_id scan_in_doubt share \
+     shared_scan_ids skipped_triangles t triangles triangles_after triangles_before triangles_removed u \
+     unscored_cells v valid vertices vertices_split welded_vertices within within_limits";
+diff --git a/crates/fid-scan-cmp/src/dev/place.rs b/crates/fid-scan-cmp/src/dev/place.rs
+index e6cc75d69..7e3df52ae 100644
+--- a/crates/fid-scan-cmp/src/dev/place.rs
++++ b/crates/fid-scan-cmp/src/dev/place.rs
+@@ -21,7 +21,8 @@ fn failed(error: PointError) -> DevError {
+ ///
+ /// # Errors
+ ///
+-/// As [`deviation`]; `scan.cmp.invalid_parameter` for a nominal that is neither a mesh nor a CAD body.
++/// As [`deviation`], but a search without an answer for this point is an error here too
++/// ([`DevError::of_the_point`]); `scan.cmp.invalid_parameter` for a nominal that is neither a mesh nor a CAD body.
+ pub fn nearest(point: [f64; 3], nominal: NominalRef<'_, '_>, reach: f64) -> Result<Option<Nearest>, DevError> {
+     DevParams { method: Method::Normal, max_distance: reach, max_angle: PI }.check()?;
+     check_point(point, None)?;
+@@ -56,7 +57,8 @@ pub enum Crossing {
+     /// At this parameter.
+     At(f64),
+     Nothing,
+-    /// The search along the line did not come to an end.
++    /// The search along the line did not come to an end, or the search for the nearest point had no answer at one
++    /// of its steps.
+     Unknown,
+ }
+ 
+@@ -151,7 +153,13 @@ fn walk(
+         }
+         let q = [0, 1, 2].map(|k| point[k] + t * way[k]);
+         let left = to - t + TOUCHES;
+-        let Some(near) = nearest(q, nominal, left)? else { return Ok(Crossing::Nothing) };
++        let near = match nearest(q, nominal, left) {
++            Ok(Some(near)) => near,
++            Ok(None) => return Ok(Crossing::Nothing),
++            // Nobody knows how far the next step may go.
++            Err(e) if e.of_the_point().is_some() => return Ok(Crossing::Unknown),
++            Err(e) => return Err(e),
++        };
+         let d = near.distance.abs();
+         if d <= TOUCHES {
+             if near.normal.is_some_and(|n| dot(&n, &direction) >= least) {
+diff --git a/crates/fid-scan-cpt/Cargo.toml b/crates/fid-scan-cpt/Cargo.toml
+index 304c0d87d..2a592435c 100644
+--- a/crates/fid-scan-cpt/Cargo.toml
++++ b/crates/fid-scan-cpt/Cargo.toml
+@@ -26,6 +26,8 @@ fid-uuid = { path = "../fid-uuid" }
+ [dev-dependencies]
+ fid-geo-cad = { path = "../fid-geo-cad" }
+ fid-geo-frame = { path = "../fid-geo-frame" }
++# The project-authored solids of fid-geo-cad's tests.
++fid-geo-nurbs = { path = "../fid-geo-nurbs" }
+ 
+ [lints]
+ workspace = true
+diff --git a/crates/fid-scan-cpt/src/against.rs b/crates/fid-scan-cpt/src/against.rs
+index cda30d53b..816cda8e8 100644
+--- a/crates/fid-scan-cpt/src/against.rs
++++ b/crates/fid-scan-cpt/src/against.rs
+@@ -32,6 +32,7 @@ pub(crate) fn of(item: &Item, b: &Before) -> Vec<String> {
+         item.value.is_none(),
+         a.is_some_and(|a| a.outside > 0),
+         a.is_some_and(|a| a.unclear > 0),
++        a.is_some_and(|a| a.no_answer > 0),
+         a.is_some_and(|a| a.thin.is_some()),
+         a.is_none(),
+         b.removed && !b.followed,
+diff --git a/crates/fid-scan-cpt/src/eval.rs b/crates/fid-scan-cpt/src/eval.rs
+index 069a8cb49..3be3c8424 100644
+--- a/crates/fid-scan-cpt/src/eval.rs
++++ b/crates/fid-scan-cpt/src/eval.rs
+@@ -484,7 +484,7 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
+         // scan that may lie elsewhere shows neither.
+         let within = |v: &f64| (q.point.lower..=q.point.upper).contains(v);
+         let nothing = around.as_ref().is_some_and(|o| o.nothing_here && o.left_out == 0);
+-        let doubted = around.as_ref().is_some_and(|o| o.unplaced > 0);
++        let doubted = around.as_ref().is_some_and(|o| o.unplaced + o.no_answer > 0);
+         let value = value.filter(|v| !(nothing && (doubted || within(v))));
+         let statement = match env.statements.get(&q.id) {
+             Some(s) => s.clone(),
+diff --git a/crates/fid-scan-cpt/tests/statement.rs b/crates/fid-scan-cpt/tests/statement.rs
+index a364b789b..9b9f17f4b 100644
+--- a/crates/fid-scan-cpt/tests/statement.rs
++++ b/crates/fid-scan-cpt/tests/statement.rs
+@@ -2,6 +2,8 @@
+ //! counts, in what nobody can attribute, or in the size of a defect that could have been missed, and never does
+ //! the program say that a place is good.
+ #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
++#[path = "../../fid-geo-cad/tests/common/solids.rs"]
++mod solids;
+ #[path = "../../fid-scan-cmd/tests/synth/mod.rs"]
+ mod synth;
+ mod world;
+@@ -665,3 +667,40 @@ fn what_lies_under_a_sheet_is_not_the_sheet() {
+         assert!(could_miss(row(&report, &point)) >= 3., "{:?}", row(&report, &point));
+     }
+ }
++
++/// Below the middle of the dome of a CAD body a whole circle of it is equally near, and the search has no answer. A
++/// point there, as on the bottom of a deep hole, is told as not judged, and no missed defect gets smaller by it.
++#[test]
++fn a_point_without_an_answer_is_told_as_not_judged() {
++    let top = |x: f64, y: f64| 0.018 - 100. * (x * x + y * y);
++    let run = |deep: Option<f64>| {
++        let (mut points, mut normals) = (Vec::new(), Vec::new());
++        for i in 0..169 {
++            let (x, y) = ((f64::from(i % 13) - 6.) * 5e-4, (f64::from(i / 13) - 6.) * 5e-4);
++            points.push(match deep {
++                Some(z) if i == 84 => [0., 0., z],
++                _ => [x, y, top(x, y)],
++            });
++            let slope = (200. * x, 200. * y);
++            let long = 1f64.hypot(slope.0).hypot(slope.1);
++            normals.push([slope.0 / long, slope.1 / long, 1. / long]);
++        }
++        let mut p = Project::default();
++        let body = solids::Shape::Dome(8., 18., 0.1, 12.).body(solids::IDENTITY).unwrap().body;
++        p.elements.insert(id(1), Element::Cad { body: Box::new(body), frame: FRAME });
++        p.elements.insert(id(2), oriented(&points, &normals));
++        let (mut w, point) = world(p, |q| if q[2] == 0. { [0., 0., 0.018] } else { q }, TOLERANCE);
++        let report = w.run(&format!("{EVALUATE} {point} --actual {}", id(2))).unwrap();
++        row(&report, &point).clone()
++    };
++    let whole = run(None);
++    assert_eq!(count(&whole, "not_judged", "no_answer"), 0., "{whole:?}");
++    assert!(!words(&whole).contains("no answer"), "{}", words(&whole));
++    let lost = run(Some(0.012));
++    assert_eq!(count(&lost, "not_judged", "no_answer"), 1., "{lost:?}");
++    let sentence = "1 point was not judged: the search for the nearest point of the nominal had no answer there.";
++    assert!(words(&lost).contains(sentence), "{}", words(&lost));
++    assert!(against(&lost).contains(&"points_not_judged".to_owned()), "{lost:?}");
++    // The hole it leaves is 1 mm wide.
++    assert!(could_miss(&lost) >= 0.99 && could_miss(&lost) > could_miss(&whole), "{lost:?} {whole:?}");
++}
