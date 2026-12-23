@@ -250,6 +250,25 @@ fn files_that_were_left_out_come_in_later() {
         [("source", s("root:src/history/good.csv")), ("map", s("root:src/map.json")), ("source_software", s("CMM"))];
     h.0.ok("import.results_csv@1", &[&single[..], &[("create_missing", Bool(true))]].concat());
     assert_eq!(left_out(), 1.0);
+    // One file that is changed again and again is one file, and its readings may come in under a new name.
+    for n in 0..3 {
+        h.write("good.csv", &table(&format!("P50{n}"), &["2"]));
+        h.write(&format!("day{n}.csv"), &table(&format!("P60{n}"), &["2"]));
+        h.take(&[]);
+        assert_eq!(left_out(), 2.0, "{n}");
+    }
+    h.write("day9.csv", &table("P502", &["2"]));
+    h.take(&[]);
+    assert_eq!(left_out(), 1.0);
+    // An imported file that is damaged and then repaired under its name.
+    h.write("day9.csv", &bad(700));
+    h.write("day10.csv", &table("P701", &["2"]));
+    h.take(&[]);
+    assert_eq!(left_out(), 2.0);
+    h.write("day9.csv", &table("P700", &["2"]));
+    let single = [("source", s("root:src/history/day9.csv")), single[1].clone(), single[2].clone()];
+    h.0.ok("import.results_csv@1", &[&single[..], &[("create_missing", Bool(true))]].concat());
+    assert_eq!(left_out(), 1.0);
 }
 
 /// Bad files beside so many good ones that an entry is full are counted once.

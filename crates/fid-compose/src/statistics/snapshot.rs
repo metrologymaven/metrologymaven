@@ -274,9 +274,14 @@ pub(crate) fn mark_of(place: &str) -> String {
     digest.hex().get(..12).unwrap_or_default().to_owned()
 }
 
-/// The same for one content of a file, so that an earlier one under the same name does not stand for it.
-pub(crate) fn mark_of_content(place: &str, content: &Digest) -> String {
-    mark_of(&format!("{place}\u{1f}{}", content.as_str()))
+/// The place of a file that came again with other readings, and these. The content counts under any name.
+pub(crate) fn mark_of_change(place: &str, content: &Digest) -> String {
+    mark_of(place) + &mark_of(content.as_str())
+}
+
+/// The mark of the content behind that of the place.
+fn change_in(mark: &str) -> Option<(&str, &str)> {
+    mark.split_at_checked(12).filter(|(_, content)| !content.is_empty())
 }
 
 /// The files that were left out at the imports into each of these stages and have not come in since under the same
@@ -289,6 +294,8 @@ pub(crate) fn files_missing(
     let broken = || failed("an import without a record");
     let mut out: BTreeMap<Uuid, (BTreeSet<String>, u32)> = BTreeMap::new();
     let mut imported = BTreeSet::new();
+    // The files that came again with other readings: the last content that was seen at each place.
+    let mut changed: BTreeMap<Uuid, BTreeMap<String, String>> = BTreeMap::new();
     for (_, event) in view.project_events() {
         if !IMPORTS.contains(&event.type_id().as_str()) {
             continue;
@@ -300,7 +307,12 @@ pub(crate) fn files_missing(
         }
         let source = text(body, &["record", "source"]).ok_or_else(broken)?;
         let content = text(body, &["record", "provenance", "sha256"]).and_then(|d| Digest::parse(d).ok());
-        imported.extend([mark_of(source), mark_of_content(source, &content.ok_or_else(broken)?)]);
+        let place = mark_of(source);
+        // What came in from this place later stands for what was seen there before.
+        for places in changed.values_mut() {
+            places.remove(&place);
+        }
+        imported.extend([place, mark_of(content.ok_or_else(broken)?.as_str())]);
         let CValue::Obj(fields) = body else { return Err(broken()) };
         let Some(CValue::Obj(left)) = fields.get(FILES_LEFT_OUT) else { continue };
         let Some(CValue::Arr(files)) = left.get("files") else { return Err(broken()) };
@@ -314,10 +326,18 @@ pub(crate) fn files_missing(
         let (known, unnamed) = out.entry(stage).or_default();
         // The command is repeated for a large folder, and has the same files each time.
         *unnamed = (*unnamed).max(count.saturating_sub(u32::try_from(marks.len()).unwrap_or(u32::MAX)));
-        known.extend(marks);
+        for mark in marks {
+            if let Some((place, content)) = change_in(&mark) {
+                changed.entry(stage).or_default().insert(place.to_owned(), content.to_owned());
+            } else {
+                known.insert(mark);
+            }
+        }
     }
-    for (known, _) in out.values_mut() {
+    for (stage, (known, _)) in &mut out {
         known.retain(|mark| !imported.contains(mark));
+        let again = changed.remove(stage).unwrap_or_default().into_iter();
+        known.extend(again.filter(|(_, content)| !imported.contains(content)).map(|(place, content)| place + &content));
     }
     Ok(out)
 }

@@ -553,7 +553,7 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
     };
     // One that was changed under the name of an imported file holds readings that are not in the project either.
     let marks =
-        changed.iter().filter_map(|name| Some(crate::statistics::mark_of_content(&place_of(name), digests.get(name)?)));
+        changed.iter().filter_map(|name| Some(crate::statistics::mark_of_change(&place_of(name), digests.get(name)?)));
     let marks: Vec<String> = marks.collect();
     let mut all_kept = (!events.is_empty()).then_some(true);
     if let Some(first) = events.first_mut().filter(|_| !faulty.is_empty() || !marks.is_empty()) {
@@ -848,7 +848,8 @@ const LEFT_OUT_BYTES: usize = 512 << 10;
 
 /// Every faulty file with its reason, as far as a message can hold them.
 fn refusal(faulty: &[(String, String)]) -> String {
-    let shown: Vec<_> = faulty.iter().take(NAMED).map(|(name, why)| format!("{name}: {why}")).collect();
+    let shown: Vec<_> =
+        faulty.iter().take(NAMED).map(|(name, why)| format!("{name}: {}", why.trim_end_matches('.'))).collect();
     let more = match faulty.len().saturating_sub(NAMED) {
         0 => String::new(),
         n => format!("; and {n} more"),

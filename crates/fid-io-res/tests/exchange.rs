@@ -1625,6 +1625,10 @@ fn a_row_left_out_is_noted_beside_its_own_results() {
         by_name: [("A", "A"), ("B", "B")].map(|(n, i)| (n.to_owned(), i.to_owned())).into(),
         ..shop()
     };
+    // One that has no result at all is named by the import itself.
+    let gone = csv::import(format!("{head}A;1;1;mm\nB;1;bad;mm\nB;2;;mm\n").as_bytes(), None, None, true, &shop());
+    let record = String::from_utf8(gone.unwrap().transcription.record().to_canonical_json().unwrap()).unwrap();
+    assert!(record.contains("\"characteristics_left_out\":[{\"characteristic\":\"B\",\"rows\":\"2\"}]"), "{record}");
     let slot = format!("{head}A;1;1;mm\nB;1;1;mm\nSlot;2;1;mm\nA;3;1;mm\n");
     assert_eq!(of(&slot, &known), ["-", "-", "-"]);
 }

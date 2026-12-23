@@ -64,7 +64,10 @@ fn input<'a>() -> Input<'a> {
 
 /// Characteristic, value, unit, lower limit, upper limit and status in these columns.
 fn map() -> ColumnMap {
-    let fields = ["characteristic_name", "actual", "unit", "lower_limit", "upper_limit", "status"];
+    map_of(&["characteristic_name", "actual", "unit", "lower_limit", "upper_limit", "status"])
+}
+
+fn map_of(fields: &[&str]) -> ColumnMap {
     let column = |(i, f): (usize, &&str)| format!(r#"{{"field":"{f}","index":{i},"required":{}}}"#, i < 2);
     let columns: Vec<String> = fields.iter().enumerate().map(column).collect();
     let text = format!(
@@ -233,6 +236,13 @@ fn an_unclear_heading_is_asked_about_without_units_too() {
     let given = Input { unit: Some("mm"), ..input() };
     let batch = read(["Actual", "Unit", "LSL", "USL (max)"], "", &given, true).unwrap();
     assert!(batch.warnings.iter().any(|w| w.0 == "unit_of_heading_unclear" && w.1.contains("USL (max)")));
+    let batch = read(["Actual", "Unit", "LSL", "USL"], "mm", &input(), false).unwrap();
+    assert!(batch.warnings.iter().any(|w| w.0 == "limits_in_row_unit" && w.1.contains("Unit")), "{:?}", batch.warnings);
+    let many = "Characteristic;Actual (a);Unit;LSL (b);USL (c);Nominal (d);Status\nBore;5.1;mm;1;10;5;OK\n";
+    let word = Input { limit_unit: Some("row"), ..input() };
+    let all = map_of(&["characteristic_name", "actual", "unit", "lower_limit", "upper_limit", "nominal"]);
+    let batch = csv::import(many.as_bytes(), Some(&all), None, false, &word).unwrap();
+    assert!(batch.warnings.iter().any(|w| w.0 == "unit_of_heading_unclear" && w.1.contains("and 1 more")));
 }
 
 /// A report of this program and a workbook can have the unit beside each number.
@@ -659,13 +669,28 @@ fn what_names_a_unit_is_counted_once_and_a_measurement_is_none() {
         said(mapped("Characteristic;Actual;Unit;LSL;USL (max);Status\nB;5.1;mm;1;10;OK\n", &given)),
         JUDGED,
     );
-    for above in
-        ["Limits in Hundertstel\n", "Limits in Hundertstel mm\n", "Limits_um\n", "Limits 'um'\n", "Limits in <um>\n"]
-    {
+    for above in [
+        "Limits in Hundertstel\n",
+        "Limits in Hundertstel mm\n",
+        "Limits_um\n",
+        "Limits USL2 um\n",
+        "Limits_in_um_abs\n",
+        "Limits 'um'\n",
+        "Limits in <um>\n",
+    ] {
         is(above, said(shown(&table(above, ""), &input())), "limit_unit_unknown");
     }
     // Harmless.
-    for above in ["MPE_E = 0.9 + L/350 um\n", "Probe 3 um\n", "Stylus ruby 3 mm x 50 mm\n"] {
+    for above in [
+        "MPE_E = 0.9 + L/350 um\n",
+        "Probe 3 um\n",
+        "Stylus ruby 3 mm x 50 mm\n",
+        "Program: Deckel_in_Vorrichtung\n",
+        "Program: Halter_um_90_Grad\n",
+        "Program: Platte_m_Bohrung\n",
+        "Ball R5 um\n",
+        "Ball \u{d8}3 um\n",
+    ] {
         is(above, said(shown(&table(above, ""), &input())), JUDGED);
     }
     for cell in ["0.1 mm", "3 um", "-0.02 mm"] {

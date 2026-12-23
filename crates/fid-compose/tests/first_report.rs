@@ -274,6 +274,13 @@ fn rows_that_were_not_imported_are_named() {
                 ),
                 "{format}: {shown}"
             );
+            // The limits have no unit of their own, so the report says where it is from.
+            assert!(
+                shown.contains(
+                    "The limits and nominals of 1 source file are read in the unit of their row, from the column of units"
+                ),
+                "{format}: {shown}"
+            );
         }
     }
 }

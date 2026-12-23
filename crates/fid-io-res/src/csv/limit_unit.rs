@@ -360,8 +360,9 @@ fn named_in(text: &str) -> Vec<String> {
     if !text.contains(|c: char| c.is_alphabetic() || "\u{b0}%\"'\u{2032}\u{2033}\u{2030}".contains(c)) {
         return found;
     }
-    let text: String = text.chars().take(400).collect();
-    for part in text.split([':', '=', ',', ';', '(', ')', '[', ']', '{', '}', '|', '_', '<', '>', '\'']) {
+    // In `Deckel_in_Vorrichtung` a word is a word as in `Deckel in Vorrichtung`.
+    let text: String = text.chars().take(400).map(|c| if c == '_' { ' ' } else { c }).collect();
+    for part in text.split([':', '=', ',', ';', '(', ')', '[', ']', '{', '}', '|', '<', '>', '\'']) {
         let part = part.trim().trim_end_matches('.');
         if is_size(part) && !part.starts_with(|c: char| c.is_ascii_digit()) {
             found.push(part.to_owned());
@@ -372,7 +373,7 @@ fn named_in(text: &str) -> Vec<String> {
             let one = one.trim_matches(['.', '!', '?', '*']);
             let before = i.checked_sub(1).and_then(|i| words.get(i)).copied().unwrap_or_default();
             // `3 mm`, and `0.9 + L/350 um`.
-            let number = before.contains(|c: char| c.is_ascii_digit());
+            let number = is_number(before);
             if is_part(one) {
                 // `Hundertstel` counts a length, whose name is often left out.
                 let next = words.get(i + 1).copied().unwrap_or_default();
@@ -391,6 +392,15 @@ fn named_in(text: &str) -> Vec<String> {
         }
     }
     found
+}
+
+/// `3`, `-0.02`, `\u{d8}3`, `R5`, `L/350`, but not the name `USL2`.
+fn is_number(word: &str) -> bool {
+    let last = word.rsplit(['/', '*', '+', '(', '=']).next().unwrap_or_default();
+    let last = last.trim_start_matches(['-', '.', ',', '\u{b1}', '\u{2212}']);
+    let mut chars = last.chars();
+    let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
+    digit(chars.next()) || digit(chars.next())
 }
 
 fn is_part(word: &str) -> bool {
@@ -590,9 +600,11 @@ impl<'a> Headings<'a> {
     pub(super) fn others(&self) -> Option<String> {
         let others =
             self.all.iter().filter(|(_, _, says)| *says == Says::Other).map(|(_, shown, _)| format!("{shown:?}"));
-        let others: Vec<String> = others.take(3).collect();
+        let all: Vec<String> = others.collect();
+        let more = if all.len() > 3 { format!(" and {} more", all.len() - 3) } else { String::new() };
+        let others: Vec<String> = all.into_iter().take(3).collect();
         let text = "not plainly a unit or a name, so the numbers were taken in the unit of their rows. Check it";
-        (!others.is_empty()).then(|| format!("{}: {text}", others.join(", ")))
+        (!others.is_empty()).then(|| format!("{}{more}: {text}", others.join(", ")))
     }
 
     /// Whether the limits are in the unit of their rows because nothing else is said of them.
