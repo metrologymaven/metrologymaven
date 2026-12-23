@@ -13,7 +13,7 @@ correlate 1 1
 decide 0 7
 device 0 1
 doctor 0 2
-export 11 0
+export 9 0
 expr 2 1
 fit 0 28
 geo 91 37

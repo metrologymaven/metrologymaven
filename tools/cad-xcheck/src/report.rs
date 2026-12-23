@@ -48,7 +48,6 @@ struct Row {
 /// passes only when each still fails somewhere and nothing untagged does, so a fix on either side
 /// shows up as a stale entry.
 pub const KNOWN: &[(&str, &str)] = &[
-    ("O9", "ours: a B-spline face search that does not converge refuses the body, even when it cannot win"),
     ("O10", "ours: no sign beyond a cone's apex (a documented gap)"),
     ("S1", "springrep: nearest point on an ellipse beside its major axis"),
     ("S2", "springrep: mesh leaves the promised chord"),
