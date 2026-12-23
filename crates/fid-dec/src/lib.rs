@@ -74,7 +74,12 @@ pub enum DecError {
     /// The rule cannot be evaluated on this result; the code of the kernel.
     NotEvaluable { code: &'static str },
     /// The value and its limits do not belong together: one is a size and the other a deviation.
-    Mismatch(Mismatch),
+    Mismatch {
+        /// The characteristic.
+        characteristic: String,
+        /// Which is which.
+        which: Mismatch,
+    },
     /// The journal did not take the event.
     Journal(String),
     /// Recorded bytes do not hold together.
@@ -100,7 +105,7 @@ impl DecError {
             DecError::NotAProposal => "not_a_proposal",
             DecError::TooManyResults => "too_many_results",
             DecError::NotEvaluable { .. } => "not_evaluable",
-            DecError::Mismatch(which) => which.code(),
+            DecError::Mismatch { which, .. } => which.code(),
             DecError::Journal(_) => "journal_failed",
             DecError::BadEvent(_) => "bad_event",
             DecError::Internal(_) => "internal",
@@ -125,7 +130,7 @@ impl fmt::Display for DecError {
             DecError::ResultsExist { characteristic } => {
                 write!(f, "{code}: {characteristic} has results, or had some in a stage that was removed; decide.change_rule@1 changes its rule")
             }
-            DecError::Mismatch(which) => {
+            DecError::Mismatch { characteristic, which } => {
                 let (looks, instead) = match which {
                     Mismatch::LimitsAreDeviations => (
                         "the value looks like a size and the limits like deviations from the nominal value",
@@ -140,15 +145,16 @@ impl fmt::Display for DecError {
                     Mismatch::Unclear => (
                         "the file does not say whether value and limits are both sizes or both deviations, and with \
                          the wrong guess a bad part would be good",
-                        "with the nominal value of each row, 0 for a deviation or a form, and limits of the same \
-                         kind as the value",
+                        "with the nominal size of each row and limits that are sizes, if the value is a size. If this \
+                         is a form such as flatness, or a deviation, and its limit is one for that form or \
+                         deviation, put 0 into the nominal column",
                     ),
                 };
                 write!(
                     f,
-                    "{code}: {looks}, so nothing is decided. Import the file {instead}: into a new project, or into this \
-                     one after the first import is undone (journal.undo@1, first for what came after it). With both \
-                     files in one project nothing of it can be released"
+                    "{code}: {characteristic}: {looks}, so nothing is decided. Undo the import (journal.undo@1, first for \
+                     what came after it) or take a new project, and import the file {instead}. With both files in one \
+                     project nothing of it can be released"
                 )
             }
             DecError::Journal(x) => write!(f, "{code}: {x}"),
