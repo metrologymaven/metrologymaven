@@ -304,8 +304,8 @@ impl Server {
         self.shutdown()
     }
 
-    /// Tells every thread that the server stops. That alone ends them all: the shutdown of the sockets only makes it
-    /// quicker where it wakes a waiting read ([`crate::wake`]).
+    /// Tells every thread that the server stops. That alone ends each one that reads or waits ([`crate::wake`]). One that
+    /// writes to a client that does not read ends by the shutdown of its socket, or by the write timeout.
     fn tell(&self) {
         self.shared.stop.store(true, Ordering::SeqCst);
         for (_, over) in lock(&self.shared.conns).values() {

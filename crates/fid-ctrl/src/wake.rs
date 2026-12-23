@@ -14,7 +14,8 @@ const LOOK: Duration = Duration::from_millis(100);
 
 /// Reads into `buf` as soon as there is something. `TimedOut` after `deadline`, `ConnectionAborted` once `over` is set.
 ///
-/// It waits with `peek`, so a wait that is given up takes no bytes with it.
+/// It waits with `peek`, so a wait that is given up takes no bytes with it. Windows does not promise what a socket does
+/// after a receive that timed out, and may take half a second for a short one; the tests below are what is known of it.
 pub(crate) fn read(
     stream: &mut TcpStream,
     buf: &mut [u8],
