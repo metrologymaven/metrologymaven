@@ -150,6 +150,7 @@ fn string<'a>(v: &'a V, k: &str) -> &'a str {
     let V::Str(s) = get(v, k) else { panic!("{k}: {v:?}") };
     s
 }
+const STAY: &str = r#","stay":true"#;
 fn codes(v: &V) -> Vec<&str> {
     list(v, "doubts").iter().map(|d| string(d, "code")).collect()
 }
@@ -163,9 +164,18 @@ fn a_fit_that_settles_in_the_wrong_place_says_so_and_so_does_all_that_follows() 
     let part = part();
     let points: Vec<P3> = scan(&part, 4000, 1, 1e-5).iter().map(half_turn).collect();
     let s = project(part, &points);
+    // It finds the way back itself, says so, and names the place that it left.
+    let made = run(&mut Workspace::default(), BESTFIT_CMD, 0x10, "", &s);
+    assert_eq!((string(&made, "status"), codes(&made)), ("ok", vec!["moved_to_better_place"]));
+    let V::Num(rms) = get(&made, "rms_m") else { panic!() };
+    let V::Num(was) = get(&list(&made, "replaced")[0], "rms_m") else { panic!() };
+    assert!(*rms < 1e-5 && *was > 1e-3, "{rms} {was}");
+    let said = string(&list(&made, "doubts")[0], "text");
+    assert!(said.contains("turned by 180 degrees") && said.contains("--stay"), "{said}");
+
     let mut w = Workspace::default();
-    let made = run(&mut w, BESTFIT_CMD, 0x10, "", &s);
-    assert_eq!((string(&made, "status"), codes(&made)), ("ok", vec![POOR_FIT]));
+    let made = run(&mut w, BESTFIT_CMD, 0x10, STAY, &s);
+    assert_eq!((string(&made, "status"), codes(&made)), ("ok", vec![POOR_FIT, "better_place"]));
     let said = string(&list(&made, "doubts")[0], "text");
     assert!(said.contains("wrong place") && said.contains("fid align run-prealign"), "{said}");
     assert!(w.is_poor_fit(key(0x10)) && w.stamp(key(0x10)).unwrap().warnings().contains(&POOR_FIT));
@@ -182,8 +192,8 @@ fn a_fit_that_settles_in_the_wrong_place_says_so_and_so_does_all_that_follows() 
     );
     w.run_solver(SET_MATRIX, Some(key(0x13)), &parse(p.as_bytes()).unwrap(), &s, ACTOR).unwrap();
     assert!(w.is_poor_fit(key(0x13)));
-    let again = run(&mut w, BESTFIT_CMD, 0x14, &format!(r#","parent":"{}""#, key(0x13)), &s);
-    assert_eq!(codes(&again), [POOR_FIT]);
+    let again = run(&mut w, BESTFIT_CMD, 0x14, &format!(r#"{STAY},"parent":"{}""#, key(0x13)), &s);
+    assert_eq!(codes(&again), [POOR_FIT, "better_place"]);
     // What it says later is what it said at once, with the run it comes from.
     let shown = w.statement(key(0x13));
     let warnings = list(&shown, "warnings");
@@ -226,7 +236,9 @@ fn a_dent_a_hole_and_a_warp_are_no_doubt() {
     ];
     for (name, points) in cases {
         let made = run(&mut Workspace::default(), BESTFIT_CMD, 0x10, "", &project(part(), &points));
-        assert_eq!((string(&made, "status"), codes(&made)), ("ok", vec![]), "{name}: {made:?}");
+        // A dent is named, and is no doubt about the place.
+        let said = if name == "dent" { vec!["far_points"] } else { vec![] };
+        assert_eq!((string(&made, "status"), codes(&made)), ("ok", said), "{name}: {made:?}");
         assert!(list(&made, "warnings").is_empty(), "{name}: {made:?}");
     }
 }
@@ -343,7 +355,7 @@ fn a_thin_plate_is_no_poor_fit_and_says_when_it_can_slide() {
     let all = scan(&plate(0.0016), 8000, 8, 5e-6);
     let above: Vec<P3> = all.iter().filter(|p| p[2] > 8e-4).take(600).copied().collect();
     let made = run(&mut Workspace::default(), BESTFIT_CMD, 0x10, "", &project(plate(0.0016), &above));
-    assert_eq!((string(&made, "status"), codes(&made)), ("ok", vec![]));
+    assert_eq!((string(&made, "status"), codes(&made)), ("ok", vec!["few_points_hold"]), "sideways");
     let warp = |p: &P3| [p[0], p[1], p[2] + 2e-4 * (p[0] / 0.05 - 1.0).powi(2)];
     let mut few: Vec<P3> = all.iter().filter(|p| p[2] > 0.00158).map(warp).collect();
     few.extend(all.iter().filter(|p| p[2] < 0.0015 && p[2] > 1e-4).take(20).map(warp));
@@ -399,7 +411,7 @@ fn a_fit_to_some_faces_takes_their_points() {
         let mut w = Workspace::default();
         let made = run(&mut w, BESTFIT_CMD, 0x10, &format!(r#"{chosen},"metric":"{metric}""#), &s);
         assert_eq!((string(&made, "status"), codes(&made)), ("ok", vec![]), "{by} {metric}: {made:?}");
-        assert_eq!(string(&made, "algorithm"), format!("align.bestfit.faces_{metric}@1.0.0"));
+        assert_eq!(string(&made, "algorithm"), format!("align.bestfit.{metric}@1.2.0"));
         let pose = w.model.get(&key(0x10)).unwrap().transform();
         for (p, q) in points.iter().zip(&moved) {
             let r = pose.apply_point(q).unwrap();
@@ -443,7 +455,7 @@ fn a_doubt_follows_the_place_and_nothing_else() {
     let far: Vec<P3> = scan(&part(), 4000, 1, 1e-5).iter().map(half_turn).collect();
     let far = project(part(), &far);
     let mut w = Workspace::default();
-    run(&mut w, BESTFIT_CMD, 0x10, "", &far);
+    run(&mut w, BESTFIT_CMD, 0x10, STAY, &far);
     let mut turned = Workspace::default();
     std::mem::swap(&mut turned, &mut w);
     let place = r#"{"form":"matrix4","order":"row_major","direction":"data_to_reference","length_unit":"mm","matrix":[-1,0,0,101.6,0,-1,0,76.2,0,0,1,0,0,0,0,1]}"#;
@@ -506,7 +518,7 @@ fn a_part_that_fits_in_several_ways_says_so() {
     let made = run(&mut w, BESTFIT_CMD, 0x10, "", &s);
     assert_eq!((string(&made, "status"), codes(&made)), ("ok", vec!["fits_another_way"]));
     let said = string(&list(&made, "doubts")[0], "text");
-    assert!(said.contains("at least 3 other ways") && said.contains("cannot be told from its shape"), "{said}");
+    assert!(said.contains("other ways") && said.contains("cannot be told from its shape"), "{said}");
     assert!(w.fits_another_way(key(0x10)) && w.stamp(key(0x10)).unwrap().warnings().contains(&"fits_another_way"));
     // A plate with a shallow groove off its middle: turned round, few points show it, and the way back does.
     let groove = || {
@@ -534,11 +546,55 @@ fn a_part_that_fits_in_several_ways_says_so() {
     let seen = scan(&groove(), 6000, 15, 1e-5);
     let round: Vec<P3> = seen.iter().map(|p| [0.08 - p[0], 0.05 - p[1], p[2]]).collect();
     let made = run(&mut Workspace::default(), BESTFIT_CMD, 0x10, "", &project(groove(), &round));
-    assert_eq!((string(&made, "status"), codes(&made)), ("ok", vec!["fits_another_way"]));
-    assert!(string(&list(&made, "doubts")[0], "text").contains("this is the wrong place"));
+    assert_eq!((string(&made, "status"), codes(&made)), ("ok", vec!["moved_to_better_place"]));
     let made = run(&mut Workspace::default(), BESTFIT_CMD, 0x10, "", &project(groove(), &seen));
     assert_eq!(codes(&made), Vec::<&str>::new());
     let s = project(shaft(64), &scan(&shaft(64), 4000, 14, 1e-5));
     let locked = run(&mut Workspace::default(), BESTFIT_CMD, 0x10, r#","dof_locks":["rx"]"#, &s);
     assert_eq!(codes(&locked), Vec::<&str>::new());
+}
+
+/// A round bar of 20 mm with a flat, `m` facets around it: only the flat holds the turn.
+fn bar(m: usize, flat: f64) -> Surface {
+    let from = flat.asin();
+    let turn = std::f64::consts::TAU - 2.0 * from;
+    let ring = |y: f64| {
+        (0..m).map(move |k| {
+            let (s, c) = (from + turn * k as f64 / (m - 1) as f64).sin_cos();
+            [0.01 * c, y, 0.01 * s]
+        })
+    };
+    let v: Vec<P3> = ring(0.0).chain(ring(0.05)).collect();
+    let n = m as u64;
+    let mut f: Vec<[u64; 3]> = (1..n - 1).flat_map(|i| [[0, i, i + 1], [n, n + i + 1, n + i]]).collect();
+    for i in 0..n {
+        let j = (i + 1) % n;
+        f.extend([[i, j + n, j], [i, i + n, j + n]]);
+    }
+    surface(&v, &f)
+}
+
+/// What holds the turn of a round part is said: nothing but the facets of the mesh, also where they are so few that the
+/// condition number does not show it, or some points on a flat. With a wide flat there is nothing to say.
+#[test]
+fn a_turn_that_rests_on_few_points_is_said() {
+    let fit = |part: &dyn Fn() -> Surface| {
+        let s = project(part(), &scan(&part(), 6000, 16, 1e-5));
+        run(&mut Workspace::default(), BESTFIT_CMD, 0x10, "", &s)
+    };
+    let round = fit(&|| shaft(48));
+    assert_eq!(codes(&round), [WEAKLY_HELD]);
+    assert_eq!(string(&list(&round, "doubts")[0], "lock"), "rx");
+    let narrow = fit(&|| bar(90, 0.3));
+    // It can stand on either end, too.
+    let both = vec!["few_points_hold", "fits_another_way"];
+    assert_eq!((string(&narrow, "status"), codes(&narrow)), ("ok", both), "{narrow:?}");
+    let said = &list(&narrow, "doubts")[0];
+    let V::Num(n) = get(said, "held_by") else { panic!() };
+    assert!((20.0..300.0).contains(n), "{n}");
+    assert!(
+        string(said, "text").contains("rotation about y") && string(said, "text").contains("can be right"),
+        "{said:?}"
+    );
+    assert_eq!(codes(&fit(&|| bar(90, 0.8))), ["fits_another_way"]);
 }

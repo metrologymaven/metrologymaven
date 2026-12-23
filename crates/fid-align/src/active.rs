@@ -39,10 +39,8 @@ pub struct AlignmentStamp {
     pub fits_another_way: bool,
     /// The place comes from a 3-2-1 of version 1.0.0: the result carries [`crate::OLD_321_ORIGIN`].
     pub old_origin: bool,
-    /// See [`crate::doubts`]: a motion that is weakly held, a scan of a small part, a fit that could not be checked.
-    pub weakly_held: bool,
-    pub covers_part: bool,
-    pub not_checked: bool,
+    /// Which of [`doubts::CARRIED`] it has: bit `k` for the one at `k`.
+    pub doubts: u32,
 }
 
 impl AlignmentStamp {
@@ -61,12 +59,7 @@ impl AlignmentStamp {
         if self.old_origin {
             out.push(crate::OLD_321_ORIGIN);
         }
-        let more = [
-            (self.weakly_held, doubts::WEAKLY_HELD),
-            (self.covers_part, doubts::COVERS_PART),
-            (self.not_checked, doubts::NOT_CHECKED),
-        ];
-        out.extend(more.into_iter().filter(|m| m.0).map(|m| m.1));
+        out.extend(doubts::CARRIED.iter().enumerate().filter(|(k, _)| self.doubts >> k & 1 == 1).map(|(_, c)| *c));
         out
     }
     pub fn to_value(&self) -> V {
@@ -123,9 +116,7 @@ impl Workspace {
             poor_fit: self.is_poor_fit(key),
             fits_another_way: self.fits_another_way(key),
             old_origin: self.has_old_origin(key),
-            weakly_held: self.has_doubt(key, doubts::WEAKLY_HELD),
-            covers_part: self.has_doubt(key, doubts::COVERS_PART),
-            not_checked: self.has_doubt(key, doubts::NOT_CHECKED),
+            doubts: (0u32..).zip(doubts::CARRIED).fold(0, |all, (k, c)| all | u32::from(self.has_doubt(key, c)) << k),
         })
     }
 }

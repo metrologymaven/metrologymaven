@@ -6,7 +6,7 @@
 
 use crate::{
     element::obj,
-    runs::{fitted::Fitted, POOR_FIT},
+    runs::{fitted::Fitted, places::Places, POOR_FIT},
     workspace::{text, Fields},
 };
 use fid_align_solve::{cond::MotionKind, AlignmentDiagnostics};
@@ -19,8 +19,42 @@ pub const WEAKLY_HELD: &str = "weakly_held";
 /// The scan covers a small part of the reference only.
 pub const COVERS_PART: &str = "covers_part";
 
+/// Some of the chosen faces have no points of the scan.
+pub const FACES_NOT_SCANNED: &str = "faces_not_scanned";
+/// The best-fit or the search is of a version that did not look whether the scan lies in the right place.
+pub const NOT_JUDGED: &str = "not_judged";
+/// What [`NOT_JUDGED`] means, for a person.
+pub const NOT_JUDGED_WORDS: &str =
+    "An earlier version of the program made this fit and did not look whether the part also lies elsewhere, or whether the \
+     scan lies on the right faces. Run it again to know";
+/// Another place that was found fits clearly better, and the fit could not go there.
+pub const BETTER_PLACE: &str = "better_place";
+/// The fit went to a better place than the one where it settled first.
+pub const MOVED: &str = "moved_to_better_place";
+/// A group of points is far off.
+pub const FAR_POINTS: &str = "far_points";
+/// One motion rests on few of the points. That is no fault, and worth knowing.
+pub const FEW_POINTS: &str = "few_points_hold";
+/// Below this part of the points a motion rests on few of them, and below that one on none: what is left is the facets of a
+/// mesh and single points. `[unverified]`
+const FEW: f64 = 0.05;
+const NONE: f64 = 0.002;
+
 /// The doubts that a frame and a comparison show besides `poor_fit`.
-pub const CARRIED: [&str; 6] = [WEAKLY_HELD, COVERS_PART, NOT_CHECKED, UNSURE_ORIGIN, UNSURE_DIRECTION, PLACE_IGNORED];
+pub const CARRIED: [&str; 12] = [
+    FACES_NOT_SCANNED,
+    BETTER_PLACE,
+    MOVED,
+    FAR_POINTS,
+    WEAKLY_HELD,
+    FEW_POINTS,
+    COVERS_PART,
+    NOT_CHECKED,
+    NOT_JUDGED,
+    UNSURE_ORIGIN,
+    UNSURE_DIRECTION,
+    PLACE_IGNORED,
+];
 
 /// The origin of a 3-2-1 hangs on elements that hardly fix it: nearly parallel ones, or a line that misses the others.
 pub const UNSURE_ORIGIN: &str = "unsure_origin";
@@ -50,7 +84,7 @@ pub(crate) fn of_ignored(role: &str, by: f64) -> V {
 /// from a part that is held.
 const WEAK: f64 = 50.0;
 /// A scan that covers less than this of its reference.
-const PART: f64 = 0.4;
+const PART: f64 = 0.6;
 
 /// The doubt about how a scan lies on its reference, if there is one.
 pub(crate) fn of_fit(f: &Fitted, by: &str) -> Option<V> {
@@ -74,10 +108,13 @@ pub(crate) fn solved_again() -> V {
     obj([("code", text(NOT_CHECKED)), ("solved_again", V::Bool(true))])
 }
 
-/// The doubt about how well the points hold the part, if there is one.
-pub(crate) fn of_hold(d: &AlignmentDiagnostics) -> Option<V> {
+/// The doubt about how well the points hold the part, if there is one. `held` are the points that were used and the part of
+/// them that holds the weakest motion, where nothing is locked.
+pub(crate) fn of_hold(d: &AlignmentDiagnostics, held: Option<(f64, f64)>) -> Option<V> {
     let number = d.condition_number();
-    if number.is_some_and(|c| c <= WEAK) {
+    let few = held.filter(|(_, part)| *part < FEW);
+    let weak = number.is_none_or(|c| c > WEAK) || few.is_some_and(|(_, part)| part < NONE);
+    if !weak && few.is_none() {
         return None;
     }
     let weakest = d.weakest_dof();
@@ -86,12 +123,14 @@ pub(crate) fn of_hold(d: &AlignmentDiagnostics) -> Option<V> {
         MotionKind::Rotation(a) => text(&format!("r{}", a.as_str())),
         MotionKind::Twist => V::Null,
     };
-    Some(obj([
-        ("code", text(WEAKLY_HELD)),
+    let mut doubt = vec![
+        ("code", text(if weak { WEAKLY_HELD } else { FEW_POINTS })),
         ("condition_number", number.map_or(V::Null, V::Num)),
         ("weakest", text(&weakest.name())),
         ("lock", lock),
-    ]))
+    ];
+    doubt.extend(few.map(|(n, part)| ("held_by", V::Num((n * part).round()))));
+    Some(V::Obj(doubt.into_iter().map(|(k, v)| (k.to_string(), v)).collect()))
 }
 
 /// The same for a shift that hardly any point holds. The condition number takes the pairs of points for right; this asks
@@ -108,20 +147,40 @@ pub(crate) fn of_slide(f: &Fitted) -> Option<V> {
     ]))
 }
 
-/// The doubt about a part whose shape does not tell which of several places is the right one.
-///
-/// An axis about which the part fits after every turn is no matter of several places where the turn is locked, or known to
-/// be weakly held, as for a shaft.
-pub(crate) fn of_turns(f: &Fitted, turn_known: bool) -> Option<V> {
-    let n: usize = f.turns?.into_iter().filter(|n| !(turn_known && *n == 3)).sum();
-    if n == 0 {
-        return None;
+/// What is known of the other places of the scan.
+pub(crate) fn of_places(found: &Places, locked: bool) -> Option<V> {
+    if let Some(p) = found.better() {
+        return Some(obj([
+            ("code", text(BETTER_PLACE)),
+            ("here_m", V::Num(found.here_m)),
+            ("there_m", V::Num(p.rms_m)),
+            ("locked", V::Bool(locked)),
+        ]));
     }
-    Some(obj([
-        ("code", text(crate::FITS_ANOTHER_WAY)),
-        ("ways", V::Num(n as f64)),
-        ("better", V::Bool(f.better_turned)),
-    ]))
+    let ways = found.others.len();
+    (ways > 0).then(|| obj([("code", text(crate::FITS_ANOTHER_WAY)), ("ways", V::Num(ways as f64))]))
+}
+/// The doubt about chosen faces of which the scan has the part `part`.
+pub(crate) fn of_scanned(part: f64) -> Option<V> {
+    /// A strip along the edges is always missing, and scans have holes.
+    const ALL: f64 = 0.5;
+    (part < ALL).then(|| obj([("code", text(FACES_NOT_SCANNED)), ("scanned_part", V::Num(part))]))
+}
+/// The fit left the place where it had settled first for one that fits clearly better.
+pub(crate) fn of_move(here_m: f64, there_m: f64, (turn, by): (f64, f64)) -> V {
+    obj([
+        ("code", text(MOVED)),
+        ("here_m", V::Num(here_m)),
+        ("there_m", V::Num(there_m)),
+        ("turned_rad", V::Num(turn)),
+        ("moved_m", V::Num(by)),
+    ])
+}
+/// The doubt about a group of points far off, unless the fit is poor as a whole.
+pub(crate) fn of_cluster(f: &Fitted) -> Option<V> {
+    let c = f.cluster.filter(|_| f.poor() != Some(true))?;
+    let at = V::Arr(c.at.iter().map(|x| V::Num(*x)).collect());
+    Some(obj([("code", text(FAR_POINTS)), ("part", V::Num(c.part)), ("largest_m", V::Num(c.largest_m)), ("at_m", at)]))
 }
 
 /// The doubt about a scan that covers the part `covered` of its reference, if that is little.
@@ -223,17 +282,57 @@ pub fn words(doubt: &Fields) -> Option<String> {
                 "below a primary axis the secondary one gives a direction, not a place"
             }
         ),
-        crate::FITS_ANOTHER_WAY if doubt.get("better") == Some(&V::Bool(true)) => {
-            "The part fits clearly better after half a turn or a quarter about one of its main axes, so this is the wrong \
-             place. Find the right one with `fid align run-prealign`, or start with `fid align run-pick-pairs`"
-                .to_string()
+        BETTER_PLACE => format!(
+            "Another place fits clearly better: the distances are {:.3} mm there and {:.3} mm here (RMS), so this is most \
+             likely the wrong one. {}",
+            1e3 * num("there_m"),
+            1e3 * num("here_m"),
+            if doubt.get("locked") == Some(&V::Bool(true)) {
+                "A lock keeps the part here. If the locked direction has a meaning for this part, a groove or a hole for \
+                 example, run the fit without the lock"
+            } else {
+                "The fit was told to stay (`--stay`). Leave that out, and it goes there"
+            }
+        ),
+        MOVED => format!(
+            "The fit settled in one place first ({:.3} mm, RMS) and then went to another that fits clearly better \
+             ({:.3} mm), turned by {:.0} degrees and moved by {:.1} mm from it. The first one is in `replaced`. If it was \
+             the right one, because the part itself differs from its reference, give `--stay`",
+            1e3 * num("here_m"),
+            1e3 * num("there_m"),
+            num("turned_rad").to_degrees(),
+            1e3 * num("moved_m")
+        ),
+        FACES_NOT_SCANNED => format!(
+            "One of the chosen faces, or one side of them, was scanned only to some {:.0} %. What it should hold rests on the \
+             others: scan it, or choose faces that were scanned",
+            100.0 * num("scanned_part")
+        ),
+        FAR_POINTS => {
+            let at = match doubt.get("at_m") {
+                Some(V::Arr(a)) => a.iter().map(|x| if let V::Num(x) = x { format!("{:.1}", 1e3 * x) } else { String::new() }),
+                _ => return None,
+            };
+            format!(
+                "{:.1} % of the points are far off, up to {:.3} mm, most of all near ({}) mm on the reference. That is a \
+                 defect of the part, something that lies on it, or the sign that the scan lies in a wrong place: look there",
+                100.0 * num("part"),
+                1e3 * num("largest_m"),
+                at.collect::<Vec<_>>().join(", ")
+            )
         }
         crate::FITS_ANOTHER_WAY => format!(
-            "The part also fits in at least {:.0} other {}, turned about its main axes, about as well. Which one is right \
+            "The part also fits in at least {:.0} other {} about as well, turned or moved. Which one is right \
              cannot be told from its shape. If you started from picked points or a known position, that has decided it; \
              else name something that tells them apart, or start with `fid align run-pick-pairs`",
             num("ways"),
             if num("ways") == 1.0 { "way" } else { "ways" }
+        ),
+        FEW_POINTS => format!(
+            "One motion, the {}, rests on some {:.0} of the points only, for example on the walls of one groove. That can \
+             be right, but an error of these few goes fully into it: look at them in the comparison, or measure more there",
+            said("weakest").unwrap_or("weakest one"),
+            num("held_by")
         ),
         COVERS_PART => format!(
             "The scan covers about {} of its reference only. A piece of a part often fits in several places, and the \

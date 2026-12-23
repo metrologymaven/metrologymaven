@@ -16,7 +16,7 @@ use fid_geo_types::{FrameRef, PointSet};
 use fid_num::la::{sym_eig, Mat};
 use std::{collections::BTreeSet, sync::atomic::AtomicBool};
 
-fn refused(code: &str, message: &str) -> EditError {
+pub(super) fn refused(code: &str, message: &str) -> EditError {
     EditError::with(code, text(message))
 }
 
@@ -37,6 +37,13 @@ const FLAT: f64 = 0.1;
 const ELSEWHERE: f64 = 0.866_025_403_784_438_6;
 /// A distance above this part of the size of the scan is far.
 const FAR: f64 = 2e-3;
+/// And above so many times the scatter of the scan: on a small part the noise alone reaches further.
+const FAR_NOISE: f64 = 6.0;
+/// Points that are this far off, as a part of the size and in times of the scatter, are no small error of the part.
+const OFF: f64 = 5e-3;
+const OFF_NOISE: f64 = 12.0;
+/// So many of the points looked at make a group.
+const GROUP: usize = 4;
 /// More than this part of the points on a face that looks elsewhere, or far away, is a poor fit.
 const TURNED_POOR: f64 = 0.02;
 const FAR_POOR: f64 = 0.2;
@@ -48,11 +55,9 @@ const ASKED: usize = 100;
 /// A direction that less than this part of the points holds is tried beside the place, too.
 const LITTLE: f64 = 0.05;
 
-/// Points that are tried in the turns of the part, and how much larger their distances (RMS) may be there: by a factor,
-/// and by this part of the size of the scan, for scans without noise.
-const TRIED: usize = 300;
-const AS_WELL: f64 = 1.1;
-const SAME: f64 = 1e-6;
+/// A point holds a motion when this part of its way goes into the face or out of it. The facets of a mesh of a round part
+/// give less from 16 of them on.
+const HOLDS: f64 = 0.2;
 /// The place has to be better than one beside it by this in the mean squared distance.
 const CLEARLY: f64 = 1.1;
 
@@ -64,6 +69,16 @@ pub struct Loose {
     pub share: f64,
     /// The mean squared distance beside the place, by [`FAR`] of the size of the scan, over that in the place.
     pub gain: f64,
+}
+
+/// A group of points far off: a defect of the part, something that lies on it, or the sign of a wrong place.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Cluster {
+    /// The part of the points that are far off.
+    pub part: f64,
+    pub largest_m: f64,
+    /// Where the furthest one lies, in the coordinates of the reference.
+    pub at: [f64; 3],
 }
 
 /// What was found.
@@ -84,11 +99,18 @@ pub struct Fitted {
     pub noise_m: f64,
     /// The direction that is held worst of those that few points hold.
     pub loose: Option<Loose>,
-    /// How many of a half and two quarter turns about each main axis of the reference let the scan lie on it as well: `None`
-    /// where that was not tried, on a CAD body or on some faces only.
-    pub turns: Option<[usize; 3]>,
-    /// After one of them the distances (RMS) are less than half as large: this is the wrong place.
-    pub better_turned: bool,
+    /// The part of the points that hold the motion that is held worst; see [`holding`].
+    pub holding: Option<f64>,
+    /// Points that are far off together, when they are not so many that the whole fit is poor.
+    pub cluster: Option<Cluster>,
+}
+
+/// At most [`LOOKED_AT`] of `n` indexes: one of every so many, and not always the same one, because a scan can go round the
+/// faces in that rhythm.
+pub(super) fn spread_indices(n: u64) -> impl Iterator<Item = u64> {
+    let step = n.div_ceil(LOOKED_AT).max(1);
+    let at = move |k: u64| k * step + (k.wrapping_mul(SCATTER) >> 32) % step;
+    (0..n.div_ceil(step)).map(at).filter(move |i| *i < n)
 }
 
 /// Looks at the points `of` of `cloud`, all without it, where `pose` puts them on
@@ -101,16 +123,10 @@ pub fn look(
 ) -> R<Fitted> {
     let failed = |e: String| refused("not_judged", &e);
     let n = of.map_or(cloud.len(), |of| of.len() as u64);
-    let step = n.div_ceil(LOOKED_AT).max(1);
     let index = PointIndex::build(cloud.buffer(), 1).map_err(|e| failed(e.to_string()))?;
     let (mut points, mut normals, mut noise) = (Vec::new(), Vec::new(), Vec::new());
     let mut beside: Vec<Vec<[f64; 3]>> = Vec::new();
-    for (k, from) in (0..n).step_by(step as usize).enumerate() {
-        // One of every `step` points, and not always the same one: a scan can go round the faces in that rhythm.
-        let i = from + ((k as u64).wrapping_mul(SCATTER) >> 32) % step;
-        if i >= n {
-            continue;
-        }
+    for i in spread_indices(n) {
         let i = of.map_or(Some(i), |of| of.get(i as usize).copied());
         let Some(p) = i.and_then(|i| cloud.point(i)) else { continue };
         let (mut near, mut plane) = (Vec::new(), None);
@@ -118,12 +134,12 @@ pub fn look(
             let found = index.knn(p, k).map_err(|e| failed(e.to_string()))?;
             near = found.iter().filter_map(|x| cloud.point(x.index)).collect();
             match shape_of(&near) {
-                Shape::Line => {}
+                // Along one line, or so close together that the noise is as large: more of them show it.
+                Shape::Line | Shape::Neither => {}
                 Shape::Plane(d, scatter) => {
                     plane = Some((d, scatter));
                     break;
                 }
-                Shape::Neither => break,
             }
         }
         if let Some((_, scatter)) = plane {
@@ -146,10 +162,22 @@ pub fn look(
     };
     let found = feet(&points)?;
     let c = found.correspondences();
+    noise.sort_by(f64::total_cmp);
+    let noise_m = noise.get(noise.len() / 2).copied().unwrap_or(0.0);
+    // On a thin sheet with few points the scatter is that of both sides. Half of the points are never far off in a fit that
+    // is right, so their distance bounds it.
+    let mut near: Vec<f64> =
+        c.dist.iter().zip(&c.reason).filter(|(_, r)| **r == CorrReason::Hit).map(|(d, _)| d.abs()).collect();
+    near.sort_by(f64::total_cmp);
+    let noise_m = near.get(near.len() / 2).map_or(noise_m, |d| noise_m.min(1.5 * d));
+    let is_far = (FAR * size_m).max(FAR_NOISE * noise_m);
+    let is_off = (OFF * size_m).max(OFF_NOISE * noise_m);
+    let mut off: Vec<(f64, [f64; 3])> = Vec::new();
     let (mut seen, mut far, mut with, mut sum) = (0usize, 0usize, 0usize, 0.0);
     let mut elsewhere = Vec::new();
     // How much of the points looks along each direction.
     let mut held = [0.0; 6];
+    let mut held_by = Vec::new();
     // Where the fit was to some faces only, the points that belong to others say nothing about it.
     let patches: Option<BTreeSet<u64>> = patches.map(|p| p.iter().copied().collect());
     let mut on = Vec::new();
@@ -164,9 +192,13 @@ pub fn look(
         on.extend(points.get(i).copied());
         seen += 1;
         sum += d * d;
-        far += usize::from(d.abs() > FAR * size_m);
+        far += usize::from(d.abs() > is_far);
+        if d.abs() > is_off {
+            off.extend(points.get(i).map(|p| (d.abs(), *p)));
+        }
         let (CorrReason::Hit, Some(foot)) = (reason, c.normal.get(i)) else { continue };
         let [x, y, z] = *foot;
+        held_by.extend(points.get(i).map(|p| (*p, *foot)));
         for (h, v) in held.iter_mut().zip([x * x, x * y, x * z, y * y, y * z, z * z]) {
             *h += v;
         }
@@ -177,18 +209,21 @@ pub fn look(
             }
         }
     }
-    // A point of a narrow face, next to a broad one, seems to look where the broad one does. The points around it tell:
-    // they lie on the broad face where the scan is in its place, and on the wrong one with it where it is not.
-    let each = (elsewhere.len() / ASKED).max(1);
+    // What the points around a point show is not always its face: they reach round an edge, to the back of a sheet or to
+    // the next line of the scan. The feet of the same points show the same then, when the scan is in its place. So the two
+    // are held against each other, and only what differs counts.
+    let each = elsewhere.len().div_ceil(ASKED).max(1);
     let (mut asked, mut turned) = (0usize, 0usize);
     for (i, own) in elsewhere.iter().step_by(each) {
         let near = beside.get(*i).into_iter().flatten();
         let near = near.map(|p| Transform::Rigid(*pose).apply_point(p).map_err(|e| failed(e.to_string())));
         let around = feet(&near.collect::<R<Vec<_>>>()?)?;
-        let a = around.correspondences();
-        let hits: Vec<_> = a.reason.iter().zip(&a.normal).filter(|(r, _)| **r == CorrReason::Hit).collect();
         asked += 1;
-        turned += usize::from(2 * hits.iter().filter(|(_, n)| across(own, n)).count() > hits.len());
+        turned += usize::from(match shape_of(&around.correspondences().foot) {
+            Shape::Plane(d, _) => across(own, &d),
+            // The feet lie on an edge or in a corner, and the points in a plane beside it.
+            Shape::Line | Shape::Neither => true,
+        });
     }
     let mean = |c: &fid_align_solve::Correspondences| {
         let (mut n, mut sum) = (0usize, 0.0);
@@ -200,22 +235,6 @@ pub fn look(
         }
         sum / n.max(1) as f64
     };
-    // Where the part fits after a turn as well, its shape does not tell which place is the right one.
-    let (mut turns, mut better_turned) = (None, false);
-    if let (None, Some((middle, axes))) = (&patches, main_axes(target)) {
-        let few: Vec<_> = on.iter().step_by((on.len() / TRIED).max(1)).copied().collect();
-        let here = fid_num::f::sqrt(mean(feet(&few)?.correspondences())).unwrap_or(0.0);
-        let mut found = [0; 3];
-        for (axis, found) in axes.into_iter().zip(&mut found) {
-            for [cos, sin] in [[-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]] {
-                let there: Vec<_> = few.iter().map(|p| about(*p, middle, axis, [cos, sin])).collect();
-                let there = fid_num::f::sqrt(mean(feet(&there)?.correspondences())).unwrap_or(f64::INFINITY);
-                better_turned |= there < 0.5 * here - SAME * size_m;
-                *found += usize::from(there <= AS_WELL * here + SAME * size_m);
-            }
-        }
-        turns = Some(found);
-    }
     let turned = part(turned, asked) * part(elsewhere.len(), with);
     let mut loose: Option<Loose> = None;
     for (share, d) in ways(held, seen).into_iter().filter(|(share, _)| *share < LITTLE) {
@@ -228,7 +247,6 @@ pub fn look(
             }
         }
     }
-    noise.sort_by(f64::total_cmp);
     Ok(Fitted {
         points: seen,
         directed: with,
@@ -237,9 +255,9 @@ pub fn look(
         rms_m: fid_num::f::sqrt(sum / seen.max(1) as f64).unwrap_or(0.0),
         size_m,
         loose,
-        turns,
-        better_turned,
-        noise_m: noise.get(noise.len() / 2).copied().unwrap_or(0.0),
+        holding: holding(&held_by),
+        noise_m,
+        cluster: cluster(&off, seen, size_m),
     })
 }
 
@@ -323,7 +341,7 @@ fn ways([a, b, c, d, e, g]: [f64; 6], n: usize) -> Vec<(f64, [f64; 3])> {
 }
 
 /// The centre of the surface of a mesh and its three main directions; `None` for another reference.
-fn main_axes(target: Reference<'_, '_, '_>) -> Option<([f64; 3], [[f64; 3]; 3])> {
+pub(super) fn main_axes(target: Reference<'_, '_, '_>) -> Option<([f64; 3], [[f64; 3]; 3])> {
     let Reference::Mesh(t) = target else { return None };
     let mesh = t.target().mesh();
     let corners = |t: [u64; 3]| {
@@ -358,15 +376,59 @@ fn main_axes(target: Reference<'_, '_, '_>) -> Option<([f64; 3], [[f64; 3]; 3])>
     Some((middle, axes.try_into().ok()?))
 }
 /// Twice the area of a triangle.
-fn weight(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> f64 {
-    let (u, v) = ([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
-    length([u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]])
+pub(super) fn weight(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> f64 {
+    length(side(a, b, c))
 }
-/// `p` turned about the axis `d` through `middle` by the angle with this cosine and sine.
-fn about(p: [f64; 3], middle: [f64; 3], d: [f64; 3], [cos, sin]: [f64; 2]) -> [f64; 3] {
-    let q = [p[0] - middle[0], p[1] - middle[1], p[2] - middle[2]];
-    let along = (q[0] * d[0] + q[1] * d[1] + q[2] * d[2]) * (1.0 - cos);
-    let side = [d[1] * q[2] - d[2] * q[1], d[2] * q[0] - d[0] * q[2], d[0] * q[1] - d[1] * q[0]];
-    let at = |k: usize| middle[k] + cos * q[k] + sin * side[k] + along * d[k];
-    [at(0), at(1), at(2)]
+/// The direction in which it looks, unless it has no area.
+pub(super) fn normal(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> Option<[f64; 3]> {
+    let (n, l) = (side(a, b, c), weight(a, b, c));
+    (l > 0.0).then(|| n.map(|x| x / l))
+}
+fn side(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> [f64; 3] {
+    let (u, v) = ([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
+    [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
+}
+
+/// Of the motion that the faces, given as a point and its normal each, hold worst: the part of the points that do hold it.
+/// A round part with one groove can turn but for the walls of that.
+fn holding(faces: &[([f64; 3], [f64; 3])]) -> Option<f64> {
+    let n = faces.len() as f64;
+    let sum = faces.iter().fold([0.0; 3], |c, (p, _)| [c[0] + p[0], c[1] + p[1], c[2] + p[2]]);
+    let from = |p: &[f64; 3]| [p[0] - sum[0] / n, p[1] - sum[1] / n, p[2] - sum[2] / n];
+    let wide = fid_num::f::sqrt(faces.iter().map(|(p, _)| from(p).iter().map(|x| x * x).sum::<f64>()).sum::<f64>() / n);
+    let wide = wide.ok().filter(|w| *w > 0.0)?;
+    let cross =
+        |a: [f64; 3], b: [f64; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    // A turn counts by the way of a point at the mean distance.
+    let row = |(p, d): &([f64; 3], [f64; 3])| {
+        let t = cross(from(p), *d);
+        [d[0], d[1], d[2], t[0] / wide, t[1] / wide, t[2] / wide]
+    };
+    let mut m = vec![0.0; 36];
+    for r in faces.iter().map(row) {
+        for (h, v) in m.iter_mut().zip(r.iter().flat_map(|a| r.iter().map(move |b| a * b))) {
+            *h += v;
+        }
+    }
+    let eig = sym_eig(&Mat::new(6, 6, m).ok()?, 1e-15).ok()?;
+    let v = eig.vectors();
+    let mut way = [0.0; 6];
+    for (k, w) in way.iter_mut().enumerate() {
+        *w = v.get(k, 0).ok()?;
+    }
+    let [x, y, z, a, b, c] = way;
+    let holds = |f: &&([f64; 3], [f64; 3])| {
+        let turn = cross([a / wide, b / wide, c / wide], from(&f.0));
+        let go = [x + turn[0], y + turn[1], z + turn[2]];
+        let into = go[0] * f.1[0] + go[1] * f.1[1] + go[2] * f.1[2];
+        into.abs() > HOLDS * length(go)
+    };
+    Some(faces.iter().filter(holds).count() as f64 / n)
+}
+
+/// The group of the points `off`, of `seen` ones, about the one that is furthest off.
+fn cluster(off: &[(f64, [f64; 3])], seen: usize, size: f64) -> Option<Cluster> {
+    let (largest_m, at) = off.iter().copied().fold((0.0, [0.0; 3]), |m, p| if p.0 > m.0 { p } else { m });
+    let near = |p: &&(f64, [f64; 3])| length([p.1[0] - at[0], p.1[1] - at[1], p.1[2] - at[2]]) < 0.1 * size;
+    (off.iter().filter(near).count() >= GROUP).then(|| Cluster { part: part(off.len(), seen), largest_m, at })
 }

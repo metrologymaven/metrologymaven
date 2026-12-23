@@ -504,7 +504,7 @@ fn the_options_of_a_surface_best_fit() {
         with(&[("outlier_gate", V::Num(0.009))]).into_iter().filter(|(k, _)| *k != "metric").collect();
     let default = done(&base, run, &without);
     assert_eq!(at(&default, &["transform"]), at(&gated, &["transform"]));
-    assert_eq!(text_at(&default, &["algorithm"]).as_deref(), Some("align.bestfit.point_to_plane@1.1.0"));
+    assert_eq!(text_at(&default, &["algorithm"]).as_deref(), Some("align.bestfit.point_to_plane@1.2.0"));
     let locks = V::Arr(vec![s("tz")]);
     let gate = V::Num(0.009);
     let pointed = with(&[("metric", s("point_to_point")), ("outlier_gate", gate), ("dof_locks", locks)]);

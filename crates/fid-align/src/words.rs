@@ -210,6 +210,7 @@ pub fn warning(code: &str) -> Option<&'static str> {
         }
         "coarse_alignment" => "This is a rough position. Run a best-fit that starts from it before you measure",
         crate::OLD_321_ORIGIN => crate::OLD_321_ORIGIN_WORDS,
+        crate::doubts::NOT_JUDGED => crate::doubts::NOT_JUDGED_WORDS,
         "poor_fit" => "The scan is far from its reference in this position. Check that both are the same part",
         "no_descriptor_matches" => {
             "The surface has too little shape for the search by features, so it went by the main directions only"

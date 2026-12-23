@@ -108,6 +108,7 @@ impl Workspace {
         let marks = [
             (crate::runs::COARSE_WARNING, self.is_coarse(ka) || self.is_coarse(kb)),
             (crate::runs::POOR_FIT, self.is_poor_fit(ka) || self.is_poor_fit(kb)),
+            (crate::FITS_ANOTHER_WAY, self.fits_another_way(ka) || self.fits_another_way(kb)),
             (crate::OLD_321_ORIGIN, self.has_old_origin(ka) || self.has_old_origin(kb)),
         ]
         .into_iter()

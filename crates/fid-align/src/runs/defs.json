@@ -230,10 +230,10 @@
    "title": "Fit a scan to its reference surface",
    "description": "Surface best-fit of measured points to a mesh or a CAD body, over all points or over a selection. Iterates from the parent alignment, so bring a scan near its reference first. A run that does not converge is kept with status not_converged.",
    "algorithms": [
-    "align.bestfit.faces_point_to_plane@1.0.0",
-    "align.bestfit.faces_point_to_point@1.0.0",
     "align.bestfit.point_to_plane@1.1.0",
-    "align.bestfit.point_to_point@1.1.0"
+    "align.bestfit.point_to_plane@1.2.0",
+    "align.bestfit.point_to_point@1.1.0",
+    "align.bestfit.point_to_point@1.2.0"
    ],
    "params": {
     "measured": {
@@ -360,6 +360,10 @@
     "parent": {
      "type": "string",
      "description": "The alignment to start from and to be placed in, by ID."
+    },
+    "stay": {
+     "type": "boolean",
+     "description": "Stay in the place where the fit settles, also when the part fits clearly better turned or moved (default: go there and say so). For a part that differs a lot from its reference."
     }
    },
    "required": [
@@ -485,6 +489,13 @@
      "type": "integer",
      "minimum": 1,
      "description": "With reference_selection: how often the points that belong to these faces were looked up and fitted."
+    },
+    "replaced": {
+     "type": "array",
+     "items": {
+      "type": "object"
+     },
+     "description": "The places that the fit left for one that fits clearly better, each with its root_transform and rms_m."
     }
    }
   },

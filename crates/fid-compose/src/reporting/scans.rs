@@ -36,13 +36,15 @@ pub(super) fn length(metres: f64) -> Result<String, BusError> {
 pub(super) enum Open {
     Deleted,
     Outdated,
+    /// The scan does not lie on the reference as one of the part would, or another place fits better.
+    WrongPlace,
     /// Its 3-2-1 is of a version that could put the origin elsewhere.
     OldOrigin,
     Unfollowed,
 }
 
 impl Open {
-    const ALL: [Self; 4] = [Self::Deleted, Self::Outdated, Self::OldOrigin, Self::Unfollowed];
+    const ALL: [Self; 5] = [Self::Deleted, Self::Outdated, Self::WrongPlace, Self::OldOrigin, Self::Unfollowed];
 
     /// All that is open about a comparison in the alignment `id`. "identity" stands for none.
     fn of(id: &str, behind: Option<&Behind>) -> Vec<Self> {
@@ -74,6 +76,12 @@ impl Open {
             (Self::Outdated, false) => format!(
                 "Scan comparisons {of} are outdated: their alignments, or what went into them, have changed since. \
                  Do not use the deviations; compare again."
+            ),
+            (Self::WrongPlace, one) => format!(
+                "Scan comparison{} {of} {} most likely made in a wrong place of the part: the alignment fits badly, or \
+                 better elsewhere. Do not use the deviations; align and compare again.",
+                if one { "" } else { "s" },
+                if one { "was" } else { "were" },
             ),
             (Self::OldOrigin, one) => format!(
                 "The origin of {} of scan comparison{} {of} can be wrong by centimetres: an earlier version of the \
@@ -116,6 +124,19 @@ fn doubt(code: &str) -> String {
     match code {
         "coarse_alignment" => "It is only a rough one.".to_owned(),
         "poor_fit" => "The parts fit badly in it.".to_owned(),
+        fid_align::doubts::BETTER_PLACE => {
+            "ANOTHER PLACE FITS CLEARLY BETTER, so this one is most likely wrong.".to_owned()
+        }
+        fid_align::doubts::FACES_NOT_SCANNED => {
+            "Some of the faces that were chosen for it have no points of the scan.".to_owned()
+        }
+        fid_align::doubts::MOVED => {
+            "The fit left the place where it settled first for one that fits clearly better.".to_owned()
+        }
+        fid_align::doubts::FAR_POINTS => {
+            "A group of points is far off: a defect, something that lies on the part, or a wrong place.".to_owned()
+        }
+        fid_align::doubts::NOT_JUDGED => format!("{}.", fid_align::doubts::NOT_JUDGED_WORDS),
         fid_align::doubts::NOT_CHECKED => {
             "The scan has too few points to tell whether it lies on the right faces of the part.".to_owned()
         }
@@ -132,6 +153,7 @@ fn doubt(code: &str) -> String {
         fid_align::doubts::PLACE_IGNORED => {
             "Its origin is beside one of its elements, which gives a direction only.".to_owned()
         }
+        fid_align::doubts::FEW_POINTS => "One direction of its position rests on few of the points.".to_owned(),
         fid_align::doubts::COVERS_PART => {
             "The scan covers a small part of the reference, which can fit in several places.".to_owned()
         }
@@ -315,7 +337,9 @@ pub(super) fn read(
         }
         out.all.push(said);
         let open = Open::of(&field.provenance().alignment_id, applied.behind.as_ref());
-        out.open.extend(open.into_iter().map(|open| (open, out.all.len())));
+        let wrong = [fid_align::runs::POOR_FIT, fid_align::doubts::BETTER_PLACE];
+        let wrong = applied.doubts.iter().any(|d| wrong.contains(&d.as_str())).then_some(Open::WrongPlace);
+        out.open.extend(open.into_iter().chain(wrong).map(|open| (open, out.all.len())));
     }
     Ok(out)
 }

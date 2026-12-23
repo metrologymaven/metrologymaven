@@ -455,7 +455,7 @@ impl Workspace {
         let name = &stage.new_name(name, command, Some(string(field(asked, "name")?)?))?;
         let run = if runs::is_run(command) {
             let mut named = runs::Recorded::new(name);
-            named.own_points = runs::takes_own_points(&plan.algorithm);
+            named.looks_around = runs::looks_around(&plan.algorithm);
             stage.run_named(command, key, params, sources, actor, named)?
         } else {
             stage.run_rps_named(command, key, params, sources, actor, name)?

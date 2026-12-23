@@ -153,7 +153,7 @@ fn exact_replay_restore_and_reports_on_demand() {
     let written: Vec<u8> = live.journal().iter().flat_map(|e| common::unnamed(e)).collect();
     assert_eq!(
         fid_canon::digest_bytes(&written).to_string(),
-        "sha256:df9000c561b2d42b206dcb04a800171da2051a995d3b245285fe1034c2f5671b"
+        "sha256:96744a8e15e56591ad2d06d6493b87efae12fbf14b1aa7d71ac58d577f9cfcff"
     );
     assert_eq!(restored.journal(), live.journal());
     assert!(restored.reports.is_empty());
@@ -181,6 +181,26 @@ fn exact_replay_restore_and_reports_on_demand() {
     let mut fresh = Workspace::default();
     fresh.restore_run(event.as_bytes()).unwrap();
     assert_eq!(fresh.rehydrate(key(0x40), &moved).unwrap_err().code, "report_changed");
+}
+
+/// The events of a project whose best-fits are of version 1.1.0 (recorded at commit 5d69d1289): solved again, they give the
+/// same bytes, and nothing of what version 1.2.0 does besides.
+#[test]
+fn best_fits_of_version_1_1_are_solved_as_they_were() {
+    let recorded = include_str!("../../../fixtures/aln/model/recorded/runs-5d69d1289.jsonl");
+    let s = sources([1e-4, -2e-4, 3e-4]);
+    let mut w = Workspace::default();
+    for line in recorded.lines() {
+        w.replay_run(line.as_bytes(), &s).unwrap();
+    }
+    let mut opened = Workspace::default();
+    for line in recorded.lines() {
+        opened.restore_run(line.as_bytes()).unwrap();
+    }
+    for a in opened.model.clone().iter() {
+        opened.rehydrate(a.id(), &s).unwrap();
+    }
+    assert_eq!(recorded.matches("align.bestfit.point_to_plane@1.1.0").count(), 2);
 }
 
 /// The events of a project from before D-092 (recorded at commit 366946e56): it opens with the same bytes and the

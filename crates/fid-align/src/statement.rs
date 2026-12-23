@@ -11,7 +11,7 @@ use crate::{
     element::{id_value, obj},
     rps_run::{ITERATIVE, VECTOR},
     runs::PREALIGN_CMD,
-    runs::{BESTFIT_CMD, ELEMENTS_CMD, FEATURES_CMD, POOR_FIT},
+    runs::{BESTFIT_CMD, COARSE_WARNING, ELEMENTS_CMD, FEATURES_CMD, POOR_FIT},
     workspace::{optional, text, vector, Fields, Workspace},
 };
 use fid_align_solve::pre_ambig::{
@@ -47,6 +47,8 @@ pub(crate) struct Past {
     warnings: Vec<String>,
     /// The doubts, when the run was judged.
     doubts: Option<Vec<V>>,
+    /// A best-fit or a search that has none, because its version did not look.
+    unjudged: bool,
     /// See [`Workspace::has_old_origin`], as it was when this was last placed.
     old_origin: bool,
 }
@@ -225,7 +227,8 @@ impl Workspace {
         let old_origin = self.has_old_origin(key);
         let (placed, below) = self.past.get(&key).map_or_else(Default::default, |p| (p.placed.clone(), p.below));
         let (keeps, doubts) = (self.keeps_its_parent(key), self.judged.get(&key).cloned());
-        self.past.insert(key, Past { follows, placed, below, keeps, search, warnings, doubts, old_origin });
+        let unjudged = doubts.is_none() && [BESTFIT_CMD, PREALIGN_CMD].contains(&command.as_str());
+        self.past.insert(key, Past { follows, placed, below, keeps, search, warnings, doubts, unjudged, old_origin });
     }
 
     /// The same for a frame that was taken from or hangs on `follows`.
@@ -240,6 +243,7 @@ impl Workspace {
             search: None,
             warnings: Vec::new(),
             doubts: None,
+            unjudged: false,
             old_origin,
         };
         self.past.insert(key, past);
@@ -293,6 +297,7 @@ impl Workspace {
         while let Some(k) = next.pop() {
             let Some(past) = self.past.get(&k).filter(|_| seen.insert(k)) else { continue };
             let own = past.doubts.iter().flatten().any(|d| doubts::code(d) == code);
+            let own = own || past.unjudged && code == doubts::NOT_JUDGED;
             if own || past.warnings.iter().any(|w| w == code) {
                 return true;
             }
@@ -359,6 +364,10 @@ impl Workspace {
         let twice = |c: &str, k: &Uuid| judged(k).into_iter().flatten().any(|d| doubts::code(d) == c);
         let said = said.filter(|(code, k)| !twice(code, k));
         let said = said.filter(|(code, _)| *code != POOR_FIT || self.has_doubt(key, POOR_FIT));
+        // The rough place of a search is behind a fit that has settled, and no more than that.
+        let said = said.filter(|(code, _)| *code != COARSE_WARNING || self.is_coarse(key));
+        let unjudged = behind.iter().filter(|(_, p)| p.unjudged).map(|(k, _)| (doubts::NOT_JUDGED, *k));
+        let unjudged = unjudged.filter(|_| self.has_doubt(key, doubts::NOT_JUDGED));
         let another = found.filter(|(_, s)| s.is_some_and(Search::another)).map(|(k, _)| (FITS_ANOTHER_WAY, k));
         let doubts = behind.iter().flat_map(|(k, p)| p.doubts.iter().flatten().map(move |d| (d, *k)));
         // A poor start that a better fit has left behind is no doubt any more.
@@ -383,7 +392,10 @@ impl Workspace {
             ("other_poses", other_poses),
             // No method of this version states one, and the residuals of a fit are none.
             ("uncertainty", obj([("state", text("not_stated"))])),
-            ("warnings", V::Arr(another.into_iter().chain(old).chain(said).map(warning).chain(doubts).collect())),
+            (
+                "warnings",
+                V::Arr(another.into_iter().chain(old).chain(unjudged).chain(said).map(warning).chain(doubts).collect()),
+            ),
         ])
     }
 }

@@ -20,9 +20,10 @@ mod features;
 pub mod fitted;
 mod locks;
 mod pick;
+pub mod places;
 mod prealign;
 
-pub(crate) use bestfit::takes_own_points;
+pub(crate) use bestfit::looks_around;
 pub use bestfit::{BESTFIT_CMD, POLICY_FRACTION};
 pub use elements::ELEMENTS_CMD;
 pub use features::FEATURES_CMD;
@@ -84,8 +85,8 @@ pub(crate) struct Call<'a> {
     pub place: Place,
     /// Whether to look at how the scan lies, too. An event of an earlier version did not.
     pub judged: bool,
-    /// Whether a fit to some faces finds out which points belong to them, see [`bestfit::takes_own_points`].
-    pub own_points: bool,
+    /// Whether a best-fit does what is new in version 1.2.0, see [`bestfit::looks_around`].
+    pub looks_around: bool,
 }
 
 /// Where a run stands in the frames of the project. It is recorded with the run: a frame that moves
@@ -166,11 +167,11 @@ pub(crate) struct Recorded<'a> {
     /// Whether the event is of a version that judges a fit. All new ones are.
     pub judged: bool,
     /// As in [`Call`].
-    pub own_points: bool,
+    pub looks_around: bool,
 }
 impl<'a> Recorded<'a> {
     pub fn new(name: &'a str) -> Self {
-        Recorded { name: Some(name), lock_frame_adopted: None, judged: true, own_points: true }
+        Recorded { name: Some(name), lock_frame_adopted: None, judged: true, looks_around: true }
     }
 }
 const LOCK_FRAME_ADOPTED: &str = "lock_frame_adopted";
@@ -406,7 +407,7 @@ impl Workspace {
         let lock = lock.map(|l| l.0);
         let doubt = self.lock_frame_doubt(lock)?;
         let solved =
-            solve(command, &Call { p, sources, place, judged: recorded.judged, own_points: recorded.own_points })?;
+            solve(command, &Call { p, sources, place, judged: recorded.judged, looks_around: recorded.looks_around })?;
         let report = report_reference(&solved.report, solved.diagnostics.as_ref());
         let mut result = solved.result;
         // Beside the result in the event, as the name is.
@@ -602,7 +603,8 @@ impl Workspace {
 
     /// The doubts of [`crate::doubts::CARRIED`] that `key` has.
     pub(crate) fn carried(&self, key: Uuid) -> impl Iterator<Item = &'static str> + '_ {
-        crate::doubts::CARRIED.into_iter().filter(move |c| self.has_doubt(key, c))
+        let another = self.fits_another_way(key).then_some(crate::FITS_ANOTHER_WAY);
+        another.into_iter().chain(crate::doubts::CARRIED.into_iter().filter(move |c| self.has_doubt(key, c)))
     }
 
     /// What a list shows of `key` besides the element itself.
@@ -792,8 +794,8 @@ impl Workspace {
                     _ => None,
                 },
                 judged: o.contains_key("doubts"),
-                own_points: match field(&o, "result")? {
-                    V::Obj(r) => r.get("algorithm").is_none_or(|a| string(a).is_ok_and(bestfit::takes_own_points)),
+                looks_around: match field(&o, "result")? {
+                    V::Obj(r) => r.get("algorithm").is_none_or(|a| string(a).is_ok_and(bestfit::looks_around)),
                     _ => true,
                 },
             },
@@ -835,7 +837,7 @@ impl Workspace {
                 sources,
                 place: recipe.place,
                 judged: false,
-                own_points: bestfit::takes_own_points(&made),
+                looks_around: bestfit::looks_around(&made),
             },
         )?;
         if report_reference(&solved.report, solved.diagnostics.as_ref()) != report {
@@ -976,7 +978,7 @@ impl AlignmentSolver for Recipes {
                 lock: lock_frame(&recipe.params, &self.tree).map_err(|e| SolverError::from_run(&e.code))?,
             },
             judged: false,
-            own_points: bestfit::takes_own_points(&self.algorithm.to_string()),
+            looks_around: bestfit::looks_around(&self.algorithm.to_string()),
         };
         let solved = solve(&recipe.command, &call).map_err(|e| SolverError::from_run(&e.code))?;
         if solved.inputs != inputs || solved.params != *params {
