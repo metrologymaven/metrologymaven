@@ -28,8 +28,8 @@
 //! row is made.
 
 use super::model::{
-    json, key_form, AsReported, Decimal, EvaluationBasis, NotDecidableReason, Outcome, Side, SourceText, TransError,
-    TranscribedResult, Transcription, MAX_ROWS, MAX_TEXT_BYTES,
+    json, key_form, AsReported, Decimal, EvaluationBasis, LeftOut, NotDecidableReason, Outcome, Side, SourceText,
+    TransError, TranscribedResult, Transcription, MAX_ROWS, MAX_TEXT_BYTES,
 };
 use fid_canon::CValue::{self, Arr, Null, Num, Obj, Str};
 use fid_kunc::{EvidenceClass, UncertaintyStatement};
@@ -112,13 +112,15 @@ enum Kind {
 }
 
 /// Every member that a table stores, in the order of its names.
-const MEMBERS: [(&str, Kind); 21] = [
+const MEMBERS: [(&str, Kind); 23] = [
     ("characteristic", Kind::Name),
     ("evaluation_basis", Kind::Basis),
     ("measurand", Kind::Free),
     ("outcome", Kind::Outcome),
     ("part", Kind::Part),
     ("reason", Kind::Reason),
+    ("rows_left_out.after", Kind::Number),
+    ("rows_left_out.before", Kind::Number),
     ("as_reported.decision_rule", Kind::Free),
     ("as_reported.lower_limit", Kind::Free),
     ("as_reported.measured_at", Kind::Free),
@@ -471,6 +473,7 @@ fn member_of(r: &TranscribedResult, member: &str) -> Text {
     let own = |t: Option<&SourceText>| t.map(|t| t.raw().into());
     let name = |t: &str| Some(t.into());
     let flag = |b: bool| Some(if b { "true" } else { "false" }.into());
+    let counted = |n: u32| (n > 0).then(|| n.to_string().into());
     let a = &r.as_reported;
     match member {
         "characteristic" => name(r.characteristic.raw()),
@@ -478,6 +481,8 @@ fn member_of(r: &TranscribedResult, member: &str) -> Text {
         "measurand" => own(r.measurand.as_ref()),
         "outcome" => name(r.outcome.as_str()),
         "part" => own(r.part.as_ref()),
+        "rows_left_out.after" => counted(r.left_out.after),
+        "rows_left_out.before" => counted(r.left_out.before),
         "reason" => r.reason.and_then(|c| name(c.as_str())),
         "as_reported.decision_rule" => own(a.decision_rule.as_ref()),
         "as_reported.lower_limit" => own(a.lower_limit.as_ref()),
@@ -687,7 +692,10 @@ impl Table {
             record_digest: self.record_digest,
             source_row: get("source_row").and_then(|n| n.parse().ok()).ok_or_else(none)?,
             source_line: small("source_line"),
-            left_out: Default::default(),
+            left_out: LeftOut {
+                before: small("rows_left_out.before").unwrap_or(0),
+                after: small("rows_left_out.after").unwrap_or(0),
+            },
             characteristic: own("characteristic").ok_or_else(none)?,
             part: own("part"),
             source_occurrence: small("source_occurrence"),

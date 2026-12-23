@@ -16,6 +16,8 @@
       "outcome": "CONFORMS",
       "part": "1",
       "reason": null,
+      "rows_left_out.after": null,
+      "rows_left_out.before": null,
       "side": "INSIDE",
       "source_line": "2",
       "source_occurrence": null,
@@ -41,6 +43,8 @@
       "outcome": "CONFORMS",
       "part": "1",
       "reason": null,
+      "rows_left_out.after": null,
+      "rows_left_out.before": null,
       "side": "INSIDE",
       "source_line": "3",
       "source_occurrence": null,
@@ -66,6 +70,8 @@
       "outcome": "NONCONFORMS",
       "part": "2",
       "reason": null,
+      "rows_left_out.after": null,
+      "rows_left_out.before": null,
       "side": "ABOVE_UPPER",
       "source_line": "4",
       "source_occurrence": null,
@@ -91,6 +97,8 @@
       "outcome": "NOT_DECIDABLE",
       "part": "2",
       "reason": "no_source_status",
+      "rows_left_out.after": null,
+      "rows_left_out.before": null,
       "side": "INSIDE",
       "source_line": "5",
       "source_occurrence": null,
@@ -102,8 +110,8 @@
     }
   ],
   "large": {
-    "bytes": 1824956,
-    "sha256": "sha256:8ac88adb8bf4f73efbef5b9dbcc883b01dfad65c13c8705556eaae75750ead12",
+    "bytes": 1825027,
+    "sha256": "sha256:067a2644b719891094e9874d5f1163f92841c9087bbbcf8e706f33c50a3fcada",
     "lines_sha256": "sha256:b9fc944e448526e95d9daf77859cec72311ff26998e01b164f6443a80b8184c7"
   }
 }

@@ -28,7 +28,7 @@ MEMBERS = [
     "as_reported.decision_rule", "as_reported.lower_limit", "as_reported.measured_at", "as_reported.nominal",
     "as_reported.outcome", "as_reported.status", "as_reported.time_unplaced", "as_reported.uncertainty",
     "as_reported.upper_limit", "characteristic", "evaluation_basis", "measurand", "outcome", "part", "reason",
-    "side", "source_line", "source_occurrence", "source_row", "unit", "unit_given", "value",
+    "rows_left_out.after", "rows_left_out.before", "side", "source_line", "source_occurrence", "source_row", "unit", "unit_given", "value",
 ]
 
 
@@ -118,6 +118,8 @@ SMALL = {
         "outcome": {"each": ["CONFORMS", "CONFORMS", "NONCONFORMS", "NOT_DECIDABLE"]},
         "part": {"each": ["1", "1", "2", "2"]},
         "reason": {"each": [None, None, None, "no_source_status"]},
+        "rows_left_out.after": {"all": None},
+        "rows_left_out.before": {"all": None},
         "side": {"of": [0, 0, 1, 0], "texts": ["INSIDE", "ABOVE_UPPER"]},
         "source_line": {"from": "2"},
         "source_occurrence": {"all": None},
