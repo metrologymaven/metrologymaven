@@ -94,6 +94,7 @@ pub(crate) fn result_schema(id: &str, reads: bool) -> CValue {
             if let Some(CValue::Obj(properties)) = o.get_mut("properties") {
                 let kind = |k: &str| CValue::Obj(BTreeMap::from([("type".into(), text(k))]));
                 properties.insert("warnings".into(), kind("array"));
+                properties.insert("attention".into(), kind("array"));
                 properties.insert("warnings_total".into(), kind("string"));
             }
         }

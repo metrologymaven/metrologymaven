@@ -37,7 +37,7 @@ use fid_overlay::legend::Unjudged;
 use fid_project::Uuid;
 use fid_registry::{CommandDef, DefError};
 use fid_render::frame::graph::{Backend, FrameGraph, WgpuSource};
-use fid_scan_cmd::{Cloud, Element, Project};
+use fid_scan_cmd::{Cloud, Element, Project, INSIDE_OUT};
 use fid_store::{Cache, Store};
 use fid_types::Digest;
 use std::{
@@ -108,6 +108,9 @@ pub struct Snapshot {
     pub map_order: Vec<Uuid>,
     /// The points that a comparison did not judge, by its field. A field without any is not here.
     pub unjudged: BTreeMap<Uuid, Unjudged>,
+    /// Results with the sentence [`INSIDE_OUT`]: the mesh that they were compared with faces into what it encloses.
+    /// If it is a body, every sign is wrong. Also what was made from them.
+    pub reversed: BTreeSet<Uuid>,
     /// Committed storage representations keyed by scan element.
     pub chunks: BTreeMap<Uuid, Version>,
     /// Results that are left out, because computed again they are not what the project recorded, each with a
@@ -188,6 +191,7 @@ impl Host {
             color_maps: state.maps,
             map_order: state.map_order,
             unjudged: state.unjudged,
+            reversed: state.reversed,
             chunks: state.chunks.versions,
             unread: state.unread,
         })
@@ -213,6 +217,8 @@ impl Host {
             maps: BTreeMap::new(),
             map_order: Vec::new(),
             unjudged: BTreeMap::new(),
+            reversed: BTreeSet::new(),
+            facing: BTreeMap::new(),
             poses: BTreeMap::new(),
             points: GdtState::default(),
             unread: BTreeMap::new(),
@@ -397,6 +403,9 @@ struct Projection<'a> {
     maps: BTreeMap<Uuid, ColorMapSpec>,
     map_order: Vec<Uuid>,
     unjudged: BTreeMap<Uuid, Unjudged>,
+    reversed: BTreeSet<Uuid>,
+    /// Whether a mesh is inside out, for each that was asked about.
+    facing: BTreeMap<Uuid, bool>,
     /// Poses of committed alignments, as bound by the call or its record.
     poses: BTreeMap<Uuid, Rigid>,
     /// The definitions of the comparison points.
@@ -559,6 +568,10 @@ impl Projection<'_> {
     /// Notes where an imported element comes from. When this project wrote its file itself, the answer has
     /// the elements it was written from: it keeps their history.
     fn origin(&mut self, view: &dyn StateView, handle: Uuid, written_from: Option<&V>) -> Option<(Uuid, Vec<Uuid>)> {
+        let decided = |i: ImportEvent| member(&i.options, "flip").is_some();
+        if Self::import_of(view, &handle).is_some_and(decided) {
+            self.project.facing_decided.insert(handle);
+        }
         let file = Self::file_of(view, &handle)?;
         let Some(V::Arr(ids)) = written_from else {
             self.project.origins.insert(handle, format!("imported from {file}, earlier processing unknown"));
@@ -620,6 +633,27 @@ impl Projection<'_> {
         let alignment = Element::Alignment { from: frame(actual)?, to, pose };
         self.project.elements.insert(handle, alignment);
         Ok(())
+    }
+
+    /// Whether what `command` makes gets the sentence [`INSIDE_OUT`]: it compares with a mesh that is inside out, or
+    /// it was made from such a result. A thickness has no sign. Each mesh is looked at once.
+    fn is_reversed(&mut self, command: &str, params: &V) -> bool {
+        if !["compare.", "view."].iter().any(|start| command.starts_with(start)) {
+            return false;
+        }
+        // Whatever a parameter is called that names a result: field, extremes, element and others.
+        let of = |v: &V| matches!(v, V::Str(s) if Uuid::parse(s).is_ok_and(|i| self.reversed.contains(&i)));
+        let from = |v: &V| if let V::Arr(all) = v { all.iter().any(of) } else { of(v) };
+        if matches!(params, V::Obj(all) if all.values().any(from)) {
+            return true;
+        }
+        if command.starts_with("compare.thickness") {
+            return false;
+        }
+        ["nominal", "reference"].iter().filter_map(|key| id(params, key).ok()).any(|mesh| {
+            let project = &self.project;
+            *self.facing.entry(mesh).or_insert_with(|| project.inside_out(mesh))
+        })
     }
 
     /// The report of a comparison says how many points it did not judge, and why; the field does not.
@@ -732,7 +766,18 @@ impl Projection<'_> {
             self.project.namespace = namespace;
             match again {
                 // A command that was run again replaces what could not be read.
-                Ok(()) => made.iter().for_each(|i| drop(self.unread.remove(i))),
+                Ok(()) => {
+                    let command = string(body, "command")?;
+                    let reversed = member(body, "params").is_some_and(|params| self.is_reversed(command, params));
+                    for i in &made {
+                        self.unread.remove(i);
+                        // Made again, it may be right now.
+                        self.reversed.remove(i);
+                        if reversed {
+                            self.reversed.insert(*i);
+                        }
+                    }
+                }
                 Err(HandlerError::Cancelled) => return Err(HandlerError::Cancelled),
                 Err(e) => {
                     self.project.journal = journal;
@@ -743,6 +788,7 @@ impl Projection<'_> {
                         self.project.selections.remove(i);
                         self.project.effects.remove(i);
                         self.unjudged.remove(i);
+                        self.reversed.remove(i);
                     }
                     let command = string(body, "command")?;
                     if let (COLORMAP, Some(Ok(field))) = (command, member(body, "params").map(|p| id(p, "field"))) {
@@ -773,6 +819,7 @@ impl Projection<'_> {
                 self.maps.remove(&gone);
                 self.unread.remove(&gone);
                 self.unjudged.remove(&gone);
+                self.reversed.remove(&gone);
             }
         }
         Ok(())
@@ -1088,7 +1135,12 @@ pub(crate) fn made(event: &Event) -> Option<(&V, Vec<Uuid>)> {
 /// The results of the scan commands of a project, for a list of its elements. To know whether one can be read all
 /// of them are computed again, which takes as long as they did the first time; that is done only when `check`.
 pub(crate) fn list(host: &Host, view: &dyn StateView, check: bool, stop: &CancelToken) -> Result<V, HandlerError> {
-    let unread = if check { Some(host.snapshot(view, stop)?.unread) } else { None };
+    let (unread, reversed) = if check {
+        let now = host.snapshot(view, stop)?;
+        (Some(now.unread), now.reversed)
+    } else {
+        (None, BTreeSet::new())
+    };
     let mut rows: BTreeMap<Uuid, V> = BTreeMap::new();
     let mut order: Vec<Uuid> = Vec::new();
     for (_, event) in view.project_events() {
@@ -1110,6 +1162,9 @@ pub(crate) fn list(host: &Host, view: &dyn StateView, check: bool, stop: &Cancel
             ]);
             if let Some(why) = why {
                 row.insert("why".to_owned(), text(why));
+            }
+            if reversed.contains(&made) {
+                row.insert("attention".to_owned(), text(INSIDE_OUT));
             }
             order.retain(|i| *i != made);
             order.push(made);
@@ -1333,6 +1388,8 @@ impl Command {
                 maps: BTreeMap::new(),
                 map_order: Vec::new(),
                 unjudged: BTreeMap::new(),
+                reversed: BTreeSet::new(),
+                facing: BTreeMap::new(),
                 poses: BTreeMap::new(),
                 points: GdtState::default(),
                 unread: BTreeMap::new(),
@@ -1457,6 +1514,19 @@ impl Command {
             };
             of.insert("warnings_total".into(), text(&doubts.len().to_string()));
             of.insert("warnings".into(), V::Arr(doubts));
+        }
+        // The same of a reference that is inside out: whoever reads a sign reads this beside it.
+        if state.is_reversed(&self.id, params) {
+            if let V::Obj(o) = &mut result {
+                let place = match o.get_mut("report") {
+                    Some(V::Obj(report)) => report,
+                    _ => o,
+                };
+                match place.entry("attention".into()).or_insert_with(|| V::Arr(Vec::new())) {
+                    V::Arr(said) if !said.contains(&text(INSIDE_OUT)) => said.insert(0, text(INSIDE_OUT)),
+                    _ => {}
+                }
+            }
         }
         // Bins of a field say what the field was placed with, and whether that still holds.
         if self.id == fid_scan_cmd::SURFACE_BIN {
