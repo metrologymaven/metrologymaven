@@ -81,6 +81,7 @@ updated: 2026-11-17
 - REQ-003 needs the control-channel `hello` reply to carry the app's manifest digest; `AUTO.CTRL.WIRE` lists protocol versions only. If WIRE does not add it, the bridge can call `registry.get_manifest_digest`-style R0 query instead (owner `CORE.REG`).
 
 - **Built 2026-12-22.** REQ-003 uses the `manifest_digest` the app tells after authentication (`AUTO.CTRL.EXEC`). AC-3 is tested with `fixtures/manifest/human-only.json` as the other manifest. The app names the agent branch (`agent/ctrl/<n>`), so the client is not told one. A bridge looks at its connection four times a second while the client is silent, so it ends soon after the app does, and says something every minute, because the server closes a connection that is silent for five. The runtime directory and token file come from `FID_CTRL_RUNTIME_DIR` and `FID_CTRL_TOKEN_FILE` until `PLAT` fixes their places. The overhead per call is not measured.
+- **Measured 2026-12-23.** Without an app `fid mcp --bridge` ends after 0.45 to 0.55 s on Windows Server 2025, release build, with or without the virus scanner (runs 51238599961 and 51253241919).
 
 ## Children
 

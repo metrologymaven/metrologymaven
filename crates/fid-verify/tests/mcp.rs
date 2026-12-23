@@ -5,6 +5,7 @@
 use fid_canon::{parse, to_canonical_bytes, CValue};
 use fid_pkg::reader::{FileOpener, PackageReader};
 use fid_pkg::{build_package, MemberInput, PackageInput, PkgPath};
+use fid_testkit::spawn_new_program;
 use fid_types::SideEffect;
 use fid_verify::mcp::roots::{Roots, MAX_ROOTS};
 use fid_verify::mcp::trust::Trust;
@@ -42,7 +43,7 @@ impl Drop for Folder {
 
 fn talk(mut command: Command, lines: &[u8]) -> (i32, Vec<u8>, String) {
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = command.spawn().unwrap();
+    let mut child = spawn_new_program(&mut command).unwrap();
     let mut to = child.stdin.take().unwrap();
     let lines = lines.to_vec();
     // A program that has refused to start reads nothing.

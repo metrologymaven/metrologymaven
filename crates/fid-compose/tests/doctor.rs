@@ -15,8 +15,9 @@ use fid_doctor::cmd::{run_check, Install, Options};
 use fid_doctor::probe::FakeEnv;
 use fid_doctor::report::{DoctorReport, Identity, InstallSection, InstallUnknown};
 use fid_surface::{ErrorCode, Outcome};
+use fid_testkit::spawn_new_program;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 fn plat(name: &str) -> PathBuf {
@@ -138,15 +139,17 @@ fn ac5_the_commands_are_on_both_surfaces() {
 }
 
 fn fid(program: &Path, home: &Path, args: &[&str]) -> Output {
-    Command::new(program)
-        .args(args)
+    let mut c = Command::new(program);
+    c.args(args)
         .current_dir(home)
         .env("HOME", home)
         .env("USERPROFILE", home)
         .env("USER", "doctor-test-user")
         .env("USERNAME", "doctor-test-user")
-        .output()
-        .unwrap()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    spawn_new_program(&mut c).unwrap().wait_with_output().unwrap()
 }
 
 /// Everything below `folder`, with the size of each file.
