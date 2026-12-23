@@ -18,6 +18,7 @@ use fid_bus::pipeline::{AppendFailure, AppendOutcome, RecordJournal};
 use fid_canon::{CValue, Digest};
 use fid_journal::append::{AppendRequest, EntryHash};
 use fid_journal::undo::UndoTree;
+use fid_journal::verify::loss::{lost_end, LostEnd};
 use fid_journal::verify::{
     list_store, read_damaged_store, verify_whole_store, ListPage, ListQuery, ReadError, Reading, Standing,
     VerifyOptions, VerifyReport, Walked,
@@ -28,18 +29,31 @@ use fid_project::lifecycle::{IdentityReader, JournalEntry, PROJECT_COPIED_FROM, 
 use fid_project::Uuid;
 use fid_store::Store;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 /// The history of a project of which nothing else can be read.
-struct OnlyHistory(Arc<Store>);
+struct OnlyHistory {
+    store: Arc<Store>,
+    warnings: crate::lifecycle::Warnings,
+    /// Why nothing else can be read, in words, until somebody was told.
+    said: Mutex<Option<String>>,
+}
 
 impl HistorySource for OnlyHistory {
+    fn lost_end(&self) -> Result<Option<LostEnd>, ReadError> {
+        lost_end(&self.store, RECORD_STREAM)
+    }
+
     fn verify(&self, opts: &VerifyOptions) -> Result<VerifyReport, ReadError> {
-        verify_whole_store(&self.0, RECORD_STREAM, opts)
+        verify_whole_store(&self.store, RECORD_STREAM, opts)
     }
 
     fn list(&self, query: &ListQuery) -> Result<ListPage, ReadError> {
-        list_store(&self.0, RECORD_STREAM, query)
+        // What is lost at the end, or before the first entry that is asked for, is not in the list.
+        if let Some(said) = self.said.lock().unwrap_or_else(PoisonError::into_inner).take() {
+            self.warnings.damaged(said);
+        }
+        list_store(&self.store, RECORD_STREAM, query)
     }
 }
 
@@ -82,6 +96,18 @@ pub(crate) fn tell(store: &Store, e: BusError, rest: &Rest) -> BusError {
     if !matches!(e, BusError::Internal(..)) {
         return e;
     }
+    if let Ok(Some(lost)) = lost_end(store, RECORD_STREAM) {
+        let known = lost.known_to.map_or_else(String::new, |seq| format!(", and there were {seq} at least"));
+        let last = lost.last.0;
+        let text = format!(
+            "the last entries of the project are lost: the journal ends at entry {last}, and other parts of the \
+             project name entries after it{known}; `fid journal verify-chain` shows what names them. Nothing was \
+             changed. The way back is a sound copy of the project. With --damaged, a reading command of fid shows \
+             the project as it was at entry {last}; `fid journal accept-loss --last-entry {last}` records the \
+             loss, and then the project can be written again"
+        );
+        return BusError::Internal(InternalReason::InvariantViolated, Detail::new(&text));
+    }
     let Ok(report) = verify_whole_store(store, RECORD_STREAM, &VerifyOptions::default()) else { return e };
     let Some(damage) = &report.damage else { return e };
     let what = match &report.failure {
@@ -112,7 +138,7 @@ impl Composition {
     /// The bus of what is left of the project in `store`, which is open for reading and is damaged,
     /// and what is damaged, in words.
     pub(crate) fn rest_of(&self, store: Arc<Store>) -> Result<(ComposedProject, String), BusError> {
-        let composed = self.read_project(super::OpenedProject::of_store(store), None, true)?;
+        let composed = self.read_project(super::OpenedProject::of_store(store), None, super::Damage::LeftOut)?;
         let said = composed.open.left.as_ref().map(|left| left.said.clone()).unwrap_or_default();
         Ok((self.compose_as(composed)?, said))
     }
@@ -125,7 +151,15 @@ impl Composition {
         rest: Rest,
     ) -> Result<ComposedProject, BusError> {
         let mut set = self.free_sources()?;
-        let history: Arc<dyn HistorySource> = Arc::new(OnlyHistory(Arc::clone(&store)));
+        let history: Arc<dyn HistorySource> = Arc::new(OnlyHistory {
+            store: Arc::clone(&store),
+            warnings: self.warnings().clone(),
+            said: Mutex::new(Some(format!(
+                "The project is damaged, and this list may not be all of its history ({}). `fid journal \
+                 verify-chain` names what is damaged",
+                error.detail().as_untrusted_str()
+            ))),
+        });
         register_history(&mut set, &history)?;
         let reason = Arc::new(Reason { store: Arc::clone(&store), error, rest, told: OnceLock::new() });
         for (id, def) in &self.defs {
@@ -449,8 +483,14 @@ impl OnTheRest {
             return refuse(&format!("{name} was written by entry {seq}, which is left out. {}", self.left.said));
         }
         run(self.handler.as_ref()).map_err(|e| match e {
+            // It reads all of the journal, not what is left of it, as the lists of branches and of runs do.
             HandlerError::Refused(BusError::Internal(reason, detail)) => {
-                HandlerError::Refused(BusError::Internal(reason, self.also(&detail)))
+                let text = format!(
+                    "this command cannot answer for a damaged project, with --damaged either: {}. {}",
+                    detail.as_untrusted_str(),
+                    self.left.said
+                );
+                HandlerError::Refused(BusError::Internal(reason, Detail::new(&text)))
             }
             // It may be in what is missing.
             HandlerError::Refused(BusError::NotFound(reason, detail)) => {

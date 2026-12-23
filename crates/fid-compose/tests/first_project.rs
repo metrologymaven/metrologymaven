@@ -678,6 +678,42 @@ fn a_damaged_project_is_read_with_the_flag_and_a_warning() {
     assert!(matches!(&checked, CValue::Obj(o) if o["ok"] == CValue::Bool(false)), "{checked:?}");
 }
 
+/// CORE.JRN.CHAIN.VERIFY, REQ-017 and REQ-018: the refusal of a project without its last entry names the
+/// command to go on, and that command works as it is written there.
+#[test]
+fn a_project_that_lost_its_last_entry_says_how_to_go_on() {
+    let pc = Computer::new("lost-end");
+    let work = pc.base.join("work");
+    pc.approve(&[("work", "export", &work)]);
+    let p = Some("root:work/p");
+    pc.done(None, &["project", "create-project", "--target", "root:work/p", "--label", "P"]);
+    pc.done(p, &["project", "create-part", "--label", "One"]);
+    pc.done(p, &["project", "create-part", "--label", "Two"]);
+    {
+        use fid_store::{schema::open_write, OpenMode, ProjectLocation};
+        let (location, lock) = ProjectLocation::open(&work.join("p"), OpenMode::Write).unwrap();
+        let db = open_write(&location, &lock.unwrap()).unwrap();
+        let of = |what: &str| -> String {
+            let query = format!("SELECT group_concat({what}, ';') FROM sqlite_master WHERE type = 'trigger'");
+            db.connection().query_row(&query, [], |r| r.get(0)).unwrap()
+        };
+        let (drop, make) = (of("'DROP TRIGGER ' || name"), of("sql"));
+        let lose = "DELETE FROM entries WHERE seq = (SELECT max(seq) FROM entries)";
+        db.connection().execute_batch(&format!("PRAGMA foreign_keys = OFF; {drop}; {lose}; {make}")).unwrap();
+    }
+    let (_, said) = pc.refused(p, &["project", "create-part", "--label", "Three"]);
+    let (_, way) = said.split_once("`fid journal accept-loss ").unwrap_or_else(|| panic!("{said}"));
+    let words: Vec<&str> = way.split('`').next().unwrap().split(' ').collect();
+    assert_eq!(words[0], "--last-entry", "{said}");
+    pc.done(p, &["project", "list-elements", "--damaged"]);
+    let (_, wrong) = pc.refused(p, &["journal", "accept-loss", "--last-entry", "1"]);
+    assert!(wrong.contains(&format!("is {}, not 1", words[1])), "{wrong}");
+    pc.done(p, &[&["journal", "accept-loss"], &words[..]].concat());
+    pc.done(p, &["project", "create-part", "--label", "Three"]);
+    let (_, checked) = pc.done(p, &["journal", "verify-chain"]);
+    assert!(matches!(&checked, CValue::Obj(o) if o["ok"] == CValue::Bool(false)), "{checked:?}");
+}
+
 /// The results of a user are in one store and one catalog beside it, which the first command makes. Commands
 /// at the same time wait for each other, and a store that an interruption left half made says what to do.
 #[test]

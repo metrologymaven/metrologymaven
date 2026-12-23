@@ -500,7 +500,6 @@ mod tests {
         assert_eq!((again.result.steps.len(), again.result.taken.len()), (0, 3), "{:?}", again.result);
     }
 
-    /// AC-7 (REQ-004): an ID that is on the target already is a conflict, also when nothing says why.
     /// D-126, 13: both have renamed the same cloud. The step gives what it gave, and the name of the target is
     /// lost with it, so the person is told.
     #[test]
@@ -519,6 +518,7 @@ mod tests {
         assert!(steps[1].over.is_empty() && trial.result.to_show());
     }
 
+    /// AC-7 (REQ-004): an ID that is on the target already is a conflict, also when nothing says why.
     #[test]
     fn ac7_an_id_that_is_there_already_is_a_conflict() {
         let lab = Lab::new("twice");

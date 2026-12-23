@@ -578,6 +578,12 @@ pub fn lock_warning(w: &StoreWarning) -> String {
                                       version puts nothing there. If a later version did, its files are missing \
                                       now: compare the project with the original"
             .to_owned(),
+        StoreWarning::LogLost => "the last changes of this project are lost: the file project.db-wal, in which they \
+                                  were, is missing or was cut. It belongs to the project as long as a program has \
+                                  it open or ended without closing it, so copy the whole folder. What is there is \
+                                  sound. If you still have that file, put it back before anybody opens the project \
+                                  again"
+            .to_owned(),
     }
 }
 

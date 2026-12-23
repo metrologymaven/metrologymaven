@@ -1125,17 +1125,20 @@ fn an_appended_and_checkpointed_journal_verifies() {
 // ------------------------------------------------------------------ registry definitions
 
 #[test]
-fn both_commands_are_declared_r0_d0_on_cli_and_mcp() {
+fn the_commands_are_declared_with_their_effects() {
     let defs = command_defs().unwrap();
     let ids: Vec<String> = defs.iter().map(|d| d.id.clone()).collect();
-    assert_eq!(ids, [VERIFY_CHAIN, LIST_ENTRIES]);
+    assert_eq!(ids, [VERIFY_CHAIN, LIST_ENTRIES, "journal.accept_loss"]);
     assert_eq!((VERIFY_CHAIN, LIST_ENTRIES), ("journal.verify_chain", "journal.list_entries"));
     for d in &defs {
         let v = d.to_value();
         let o = obj(&v);
-        assert_eq!(st(o, "side_effect"), "R0");
         assert_eq!(st(o, "determinism"), "D0");
-        assert_eq!(arr(o, "effects").len(), 0);
+        // Two only read; the third writes one entry, which nobody can undo.
+        let writes = d.id == "journal.accept_loss";
+        assert_eq!(st(o, "side_effect"), if writes { "W2" } else { "R0" });
+        assert_eq!(arr(o, "effects").len(), usize::from(writes));
+        assert!(!writes || st(o, "undo") == "not_undoable");
     }
 }
 

@@ -1154,6 +1154,7 @@ const NOT_RUN: &[(&str, &str)] = &[
     ("compare.surface_cad@1", NO_CAD),
     ("report.set_header_ppap@1", "it needs the revisions of parts, which `fid` supplies to no project"),
     ("agent.attach_brief@1", NOBODY_LOOKED),
+    ("journal.accept_loss@1", "it tells what the project lacked when it ran, which no later one can show"),
     ("journal.promote_branch@1", MOVES_BRANCHES),
     ("journal.promote_protected_branch@1", MOVES_BRANCHES),
     ("journal.request_promote_branch@1", MOVES_BRANCHES),

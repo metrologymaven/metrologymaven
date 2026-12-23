@@ -36,7 +36,7 @@ pub struct Named {
 }
 
 impl Named {
-    fn add(&mut self, seq: u64) {
+    pub(super) fn add(&mut self, seq: u64) {
         self.count = self.count.saturating_add(1);
         if self.first.len() < MAX_NAMED {
             self.first.push(seq);
@@ -62,14 +62,16 @@ pub struct Damage {
     pub dependants: Named,
     /// Sound entries whose payload is not there. That is no failure (REQ-007), and still nobody can read them.
     pub without_payload: Named,
+    /// Entries that accept a loss ([`super::loss`]).
+    pub accepted: Named,
     /// `false` if a bound or the storage ended the walk: there may be more.
     pub complete: bool,
 }
 
 impl Damage {
     pub(super) fn new() -> Damage {
-        let (dependants, without_payload) = (Named::default(), Named::default());
-        Damage { count: 0, first: Vec::new(), dependants, without_payload, complete: true }
+        let (dependants, without_payload, accepted) = (Named::default(), Named::default(), Named::default());
+        Damage { count: 0, first: Vec::new(), dependants, without_payload, accepted, complete: true }
     }
 
     pub(super) fn add(&mut self, failure: Failure, entries: u64) {
@@ -82,6 +84,7 @@ impl Damage {
     /// The member `damage` of the result.
     pub fn to_value(&self) -> CValue {
         CValue::Obj(BTreeMap::from([
+            ("accepted".to_string(), self.accepted.to_value()),
             ("complete".to_string(), CValue::Bool(self.complete)),
             ("count".to_string(), CValue::Str(self.count.to_string())),
             ("dependants".to_string(), self.dependants.to_value()),

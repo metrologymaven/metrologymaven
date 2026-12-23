@@ -46,6 +46,7 @@ use fid_canon::{CValue, Digest};
 use fid_registry::{CommandDef, DefError};
 use fid_store::{cas::CasError, Store, TxnError};
 use fid_types::Digest as StoreDigest;
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::Read;
 
@@ -65,33 +66,40 @@ pub(crate) fn text_of(v: Option<Vec<u8>>) -> String {
 }
 
 /// `seq, hash, stream, branch, kind, prev_hash, header (if within the bound), length(header)`.
-/// Every unverified column is cast to bytes (a value of another type cannot fail the read) and
+/// Every unverified column is cast to bytes (a value of another type cannot fail the read, and is read as
+/// empty: the queries of the state compare text and would pass over such a row without a word) and
 /// cut one byte past its longest valid length, so an over-long value stays longer than any
 /// valid one and never matches: digests 71 bytes, stream 64, kind 16, branch at most the
 /// header bound (a branch is part of its header).
 pub(crate) const ROWS_SQL: &str = concat!(
-    "SELECT seq, substr(CAST(hash AS BLOB), 1, 72), substr(CAST(stream AS BLOB), 1, 65), ",
-    "substr(CAST(branch AS BLOB), 1, 1048577), substr(CAST(kind AS BLOB), 1, 17), ",
-    "substr(CAST(prev_hash AS BLOB), 1, 72), ",
-    "CASE WHEN length(CAST(header AS BLOB)) <= ?2 THEN CAST(header AS BLOB) ELSE NULL END, ",
+    "SELECT seq, ",
+    "CASE typeof(hash) WHEN 'text' THEN substr(CAST(hash AS BLOB), 1, 72) ELSE X'' END, ",
+    "CASE typeof(stream) WHEN 'text' THEN substr(CAST(stream AS BLOB), 1, 65) ELSE X'' END, ",
+    "CASE typeof(branch) WHEN 'text' THEN substr(CAST(branch AS BLOB), 1, 1048577) ELSE X'' END, ",
+    "CASE typeof(kind) WHEN 'text' THEN substr(CAST(kind AS BLOB), 1, 17) ELSE X'' END, ",
+    "CASE typeof(prev_hash) WHEN 'text' THEN substr(CAST(prev_hash AS BLOB), 1, 72) WHEN 'null' THEN NULL ELSE X'' END, ",
+    "CASE WHEN typeof(header) = 'blob' AND length(header) <= ?2 THEN header ELSE NULL END, ",
     "length(CAST(header AS BLOB)) FROM entries WHERE seq >= ?1 ORDER BY seq LIMIT ?3"
 );
 /// At most `MAX_ENTRY_REFS` + 1 rows; role cut at 17 bytes, digest at 72.
 const REFS_SQL: &str = concat!(
-    "SELECT substr(CAST(role AS BLOB), 1, 17), substr(CAST(digest AS BLOB), 1, 72) FROM entry_blobs ",
+    "SELECT CASE typeof(role) WHEN 'text' THEN substr(CAST(role AS BLOB), 1, 17) ELSE X'' END, ",
+    "CASE typeof(digest) WHEN 'text' THEN substr(CAST(digest AS BLOB), 1, 72) ELSE X'' END FROM entry_blobs ",
     "WHERE entry_hash = ?1 ORDER BY role, digest LIMIT 4098"
 );
 /// Every row; stream cut at 65 bytes, entry hash at 72, body after
 /// `MAX_CHECKPOINT_BYTES` + 1.
 const CHECKPOINTS_SQL: &str = concat!(
-    "SELECT id, substr(CAST(stream AS BLOB), 1, 65), substr(CAST(entry_hash AS BLOB), 1, 72), ",
+    "SELECT id, CASE typeof(stream) WHEN 'text' THEN substr(CAST(stream AS BLOB), 1, 65) ELSE X'' END, ",
+    "CASE typeof(entry_hash) WHEN 'text' THEN substr(CAST(entry_hash AS BLOB), 1, 72) ELSE X'' END, ",
     "substr(CAST(body AS BLOB), 1, 4097) FROM checkpoints ORDER BY id"
 );
 /// The same rows in the order of their sequence numbers, which are decimal strings without a
 /// leading zero. Only read once every body has passed the checks of a checkpoint. SQLite sorts
 /// them in a temporary file if they are many.
 const ORDERED_CHECKPOINTS_SQL: &str = concat!(
-    "SELECT id, substr(CAST(stream AS BLOB), 1, 65), substr(CAST(entry_hash AS BLOB), 1, 72), ",
+    "SELECT id, CASE typeof(stream) WHEN 'text' THEN substr(CAST(stream AS BLOB), 1, 65) ELSE X'' END, ",
+    "CASE typeof(entry_hash) WHEN 'text' THEN substr(CAST(entry_hash AS BLOB), 1, 72) ELSE X'' END, ",
     "CAST(body AS BLOB), json_extract(CAST(body AS TEXT), '$.seq') AS s FROM checkpoints ",
     "ORDER BY length(s), s, id"
 );
@@ -162,9 +170,13 @@ impl BlobSource for StoreBlobs<'_> {
             Err(CasError::NotFound(_)) => Ok(BlobState::Missing),
             Err(CasError::Integrity(_)) => Ok(BlobState::Corrupt),
             Err(CasError::Io(e)) if e.kind() == std::io::ErrorKind::Interrupted => Err(ReadError::Cancelled),
-            // What the user may not read is no damage. Anything else in its place is not the blob.
-            Err(CasError::Io(e)) if e.kind() != std::io::ErrorKind::PermissionDenied => Ok(BlobState::Corrupt),
-            Err(e) => Err(storage(&format!("check blob {digest}"), e)),
+            Err(e) => {
+                let path = self.store.blobs().path_of(&StoreDigest::from_bytes(digest.0));
+                match e {
+                    CasError::Io(e) if holds_nothing(&path, &e) => Ok(BlobState::Corrupt),
+                    e => Err(storage(&format!("check blob {digest}"), e)),
+                }
+            }
         }
     }
 
@@ -175,22 +187,29 @@ impl BlobSource for StoreBlobs<'_> {
             // A link, directory or device where the blob should be: not the blob's content.
             Ok(_) => return Ok(Some(Vec::new())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                return Err(storage(&format!("stat payload {digest}"), e))
-            }
-            Err(_) => return Ok(Some(Vec::new())),
+            Err(e) if holds_nothing(&path, &e) => return Ok(Some(Vec::new())),
+            Err(e) => return Err(storage(&format!("stat payload {digest}"), e)),
         }
         let mut bytes = Vec::new();
         let limit = u64::try_from(MAX_PAYLOAD_BYTES).unwrap_or(u64::MAX).saturating_add(1);
         match fs::File::open(&path).and_then(|file| file.take(limit).read_to_end(&mut bytes)) {
             Ok(_) => Ok(Some(bytes)),
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                Err(storage(&format!("read payload {digest}"), e))
-            }
-            // The disk gives no content for it.
-            Err(_) => Ok(Some(Vec::new())),
+            Err(e) if holds_nothing(&path, &e) => Ok(Some(Vec::new())),
+            Err(e) => Err(storage(&format!("read payload {digest}"), e)),
         }
     }
+}
+
+/// Whether `e`, met when the file of a blob was read, says that there is no content: something else than a file
+/// is there, or the disk cannot read this part of itself. Everything else, as too many open files, a computer
+/// that does not answer or a missing permission, can be over the next time and is no damage.
+fn holds_nothing(path: &std::path::Path, e: &std::io::Error) -> bool {
+    /// `EIO` everywhere but on Windows; there `ERROR_CRC`, `ERROR_SECTOR_NOT_FOUND`, `ERROR_IO_DEVICE` and
+    /// `ERROR_DISK_CORRUPT`.
+    const UNREADABLE: &[i32] = if cfg!(windows) { &[23, 27, 1117, 1393] } else { &[5] };
+    let other = fs::symlink_metadata(path).is_ok_and(|m| !m.is_file());
+    let no_folder = e.kind() == std::io::ErrorKind::NotADirectory;
+    other || no_folder || e.raw_os_error().is_some_and(|code| UNREADABLE.contains(&code))
 }
 
 /// Verifies the chain of `stream` in `store` (module documentation; [`super::verify_rows`]).
@@ -317,7 +336,7 @@ pub fn verify_whole_store(store: &Store, stream: &str, opts: &VerifyOptions) -> 
         if damage.count == 0 {
             return first;
         }
-        others(store, stream, &mut damage).map_err(|e| storage("check the other tables", e))?;
+        others(store, stream, &mut damage, false).map_err(|e| storage("check the other tables", e))?;
         return Ok(VerifyReport {
             stream: stream.to_string(),
             from_seq: 1,
@@ -340,7 +359,7 @@ pub fn verify_whole_store(store: &Store, stream: &str, opts: &VerifyOptions) -> 
             Err(_) => damage.complete = false,
         }
     }
-    others(store, stream, &mut damage).map_err(|e| storage("check the other tables", e))?;
+    others(store, stream, &mut damage, false).map_err(|e| storage("check the other tables", e))?;
     if report.ok() {
         report.failure = damage.first.first().cloned();
     }
@@ -354,7 +373,7 @@ pub fn verify_whole_store(store: &Store, stream: &str, opts: &VerifyOptions) -> 
 pub fn read_damaged_store(store: &Store, stream: &str, reading: &mut Reading<'_>) -> Result<Damage, ReadError> {
     let mut damage = Damage::new();
     walk_all(store, stream, &VerifyOptions::default(), &mut damage, Some(reading))?;
-    others(store, stream, &mut damage).map_err(|e| storage("check the other tables", e))?;
+    others(store, stream, &mut damage, false).map_err(|e| storage("check the other tables", e))?;
     Ok(damage)
 }
 
@@ -362,32 +381,75 @@ pub fn read_damaged_store(store: &Store, stream: &str, reading: &mut Reading<'_>
 /// or a link that does not fit, an entry without the row of its payload, a checkpoint or a head that names an
 /// entry which is not there. No blob is read, so this takes as long as opening the project for writing.
 pub fn first_failure(store: &Store, stream: &str) -> Result<Option<super::Failure>, ReadError> {
+    if let (Some(f), _) = first_damage(store, stream)? {
+        return Ok(Some(f));
+    }
+    let mut damage = Damage::new();
+    others(store, stream, &mut damage, true).map_err(|e| storage("check the other tables", e))?;
+    Ok(damage.first.into_iter().next())
+}
+
+/// The last entry of a journal: its sequence and its hash.
+type Last = Option<(u64, Digest)>;
+
+/// The entries' part of [`first_failure`], and the last entry if there is no failure.
+pub(super) fn first_damage(store: &Store, stream: &str) -> Result<(Option<super::Failure>, Last), ReadError> {
     let header_cap = to_i64(u64::try_from(MAX_HEADER_BYTES).unwrap_or(1 << 20));
     let found = store.read(|conn| {
-        let mut payload = conn.prepare("SELECT 1 FROM entry_blobs WHERE entry_hash = ?1 AND role = 'payload'")?;
+        let mut payload = conn.prepare(
+            "SELECT count(*), coalesce(sum(typeof(digest) = 'text'), 0) FROM entry_blobs \
+             WHERE entry_hash = ?1 AND role = 'payload'",
+        )?;
         let mut st = conn.prepare(ROWS_SQL)?;
         let mut rows = st.query([i64::MIN, header_cap, i64::MAX])?;
-        let (mut seq, mut prev) = (1u64, crate::entry::GENESIS_PREV);
+        let (mut seq, mut prev, mut last) = (1u64, crate::entry::GENESIS_PREV, None);
         while let Some(r) = rows.next()? {
             let row = stored((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?));
             match super::check_linked(&row, seq, stream, &prev) {
                 Ok((_, hash)) => prev = hash,
-                Err(f) => return Ok(Some(f)),
+                Err(f) => return Ok((Some(f), None)),
             }
-            if !payload.exists([row.hash.as_str()])? {
-                let f = super::found(FailureKind::Blob, "payload_ref_missing", "no payload blob row");
-                return Ok(Some(super::located(stream, Some(seq), f)));
+            let rows: (i64, i64) = payload.query_row([row.hash.as_str()], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            if rows != (1, 1) {
+                let f = match rows.0 {
+                    1 => super::found(FailureKind::Blob, "bad_ref", "the payload row names no digest"),
+                    0 => super::found(FailureKind::Blob, "payload_ref_missing", "no payload blob row"),
+                    _ => super::found(FailureKind::Blob, "payload_ref_duplicate", "several payload rows"),
+                };
+                return Ok((Some(super::located(stream, Some(seq), f)), None));
             }
+            last = Some((seq, prev));
             seq = seq.saturating_add(1);
         }
-        Ok(None)
+        Ok((None, last))
     });
-    if let Some(f) = found.map_err(|e| storage("read entries", e))? {
-        return Ok(Some(f));
-    }
-    let mut damage = Damage::new();
-    others(store, stream, &mut damage).map_err(|e| storage("check the other tables", e))?;
-    Ok(damage.first.into_iter().next())
+    found.map_err(|e| storage("read entries", e))
+}
+
+/// Every checkpoint row.
+pub(super) fn checkpoint_rows(store: &Store) -> Result<Vec<CheckpointRow>, TxnError> {
+    store.read(|conn| {
+        let mut st = conn.prepare(CHECKPOINTS_SQL)?;
+        let rows = st.query_map([], |r| Ok(checkpoint_row((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))))?;
+        rows.collect()
+    })
+}
+
+/// At most `max` and one more of the hashes that a row names and that no entry has, each once.
+pub(super) fn orphans(store: &Store, max: usize) -> Result<Vec<[u8; 32]>, TxnError> {
+    let one = |table: &str| {
+        format!("SELECT entry_hash AS h FROM {table} t WHERE NOT EXISTS (SELECT 1 FROM entries e WHERE e.hash = t.entry_hash)")
+    };
+    let tables: Vec<String> = NAMING.iter().map(|(table, _)| *table).chain(["heads"]).map(one).collect();
+    let sql = format!("SELECT DISTINCT substr(CAST(h AS BLOB), 1, 72) FROM ({}) LIMIT ?1", tables.join(" UNION ALL "));
+    let limit = to_i64(u64::try_from(max).unwrap_or(u64::MAX).saturating_add(1));
+    let found: Vec<Bytes> = store.read(|conn| {
+        let mut st = conn.prepare(&sql)?;
+        let rows = st.query_map([limit], |r| r.get(0))?;
+        rows.collect()
+    })?;
+    // One that is no digest never named an entry.
+    Ok(found.into_iter().filter_map(|h| crate::entry::parse_digest(&text_of(h)).map(|d| d.0)).collect())
 }
 
 /// The entries, for [`verify_whole_store`].
@@ -420,9 +482,62 @@ fn walk_all(
     walked.map_err(|e| storage("verify", e))?
 }
 
-/// The checkpoints, the heads and the other rows that name an entry, for [`verify_whole_store`].
-fn others(store: &Store, stream: &str, damage: &mut Damage) -> Result<(), TxnError> {
-    let mut add = |seq, f| damage.add(super::located(stream, seq, f), 1);
+/// Most hashes of entries that are not there which are compared with the accepted ones.
+const MAX_ORPHANS: usize = 1_000_000;
+
+/// The checkpoints, the heads and the other rows that name an entry, for [`verify_whole_store`]. With
+/// `leave_out`, what somebody has accepted is no failure.
+fn others(store: &Store, stream: &str, damage: &mut Damage, leave_out: bool) -> Result<(), TxnError> {
+    let mut found = Vec::new();
+    other_tables(store, stream, &mut found)?;
+    if found.is_empty() && leave_out {
+        return Ok(());
+    }
+    // Somebody may have accepted that the entries which these name are lost.
+    let accepted = super::loss::accepted(store)?;
+    let mut by = BTreeSet::new();
+    let named = |hash: &[u8; 32]| accepted.get(hash);
+    let left = if accepted.is_empty() { Vec::new() } else { orphans(store, MAX_ORPHANS)? };
+    let all_rows_accepted =
+        !accepted.is_empty() && left.len() <= MAX_ORPHANS && left.iter().all(|hash| named(hash).is_some());
+    for (seq, names, f) in found {
+        let accepted_by = match names {
+            Names::Entry(hash) => named(&hash.0).copied(),
+            Names::Rows if all_rows_accepted => left.first().and_then(&named).copied(),
+            Names::Rows | Names::Nothing => None,
+        };
+        by.extend(accepted_by);
+        if accepted_by.is_none() || !leave_out {
+            damage.add(super::located(stream, seq, f), 1);
+        }
+    }
+    if !leave_out {
+        // A row that names the lost entry can be written again, as a head is. The entry that accepted the loss
+        // stays, so the project never verifies as a whole one again.
+        for entry in accepted.values().copied().collect::<BTreeSet<u64>>() {
+            if by.insert(entry) {
+                let f = "the entries after the one before this were lost, and this entry accepted that".to_string();
+                damage.add(super::located(stream, Some(entry), super::found(FailureKind::Link, "lost_end", f)), 1);
+            }
+        }
+    }
+    for entry in by {
+        damage.accepted.add(entry);
+    }
+    Ok(())
+}
+
+/// What a failure of [`other_tables`] is about.
+enum Names {
+    /// This entry, which is not there or is another one.
+    Entry(Digest),
+    /// Some rows of a table, whose entries are not there.
+    Rows,
+    Nothing,
+}
+
+/// The failures of [`others`], whether somebody has accepted them or not.
+fn other_tables(store: &Store, stream: &str, found: &mut Vec<(Option<u64>, Names, Found)>) -> Result<(), TxnError> {
     store.read(|conn| {
         let tail: i64 = conn.query_row("SELECT coalesce(max(seq), 0) FROM entries", [], |r| r.get(0))?;
         let mut hash_at = conn.prepare(HASH_AT_SQL)?;
@@ -431,7 +546,7 @@ fn others(store: &Store, stream: &str, damage: &mut Damage) -> Result<(), TxnErr
             let cp = match super::decode_checkpoint(&checkpoint_row(row?), stream) {
                 Ok(cp) => cp,
                 Err(f) => {
-                    add(None, f);
+                    found.push((None, Names::Nothing, f));
                     continue;
                 }
             };
@@ -439,9 +554,13 @@ fn others(store: &Store, stream: &str, damage: &mut Damage) -> Result<(), TxnErr
             let mut there = hash_at.query_map([to_i64(cp.seq)], |r| r.get::<_, Bytes>(0))?;
             match there.next().transpose()?.map(text_of) {
                 Some(hash) if hash == cp.head.to_string() => {}
-                Some(_) => add(Some(cp.seq), at("forked_head", format!("checkpoint head {}", cp.head))),
+                Some(_) => {
+                    let f = at("forked_head", format!("checkpoint head {}", cp.head));
+                    found.push((Some(cp.seq), Names::Entry(cp.head), f));
+                }
                 None if to_i64(cp.seq) > tail => {
-                    add(Some(cp.seq), at("truncated", format!("the journal ends at {tail}")));
+                    let f = at("truncated", format!("the journal ends at {tail}"));
+                    found.push((Some(cp.seq), Names::Entry(cp.head), f));
                 }
                 // The entry is gone from the middle, which is named already.
                 None => {}
@@ -455,14 +574,20 @@ fn others(store: &Store, stream: &str, damage: &mut Damage) -> Result<(), TxnErr
                 Some(of) if of != branch => "head_branch",
                 Some(_) => continue,
             };
-            add(None, super::found(FailureKind::Link, reason, format!("head of branch {:?}", super::echo(&branch))));
+            let names = if reason == "head_branch" { Names::Nothing } else { Names::Rows };
+            found.push((
+                None,
+                names,
+                super::found(FailureKind::Link, reason, format!("head of branch {:?}", super::echo(&branch))),
+            ));
         }
         for (table, reason) in NAMING {
             let sql = format!(
                 "SELECT EXISTS (SELECT 1 FROM {table} t WHERE NOT EXISTS (SELECT 1 FROM entries e WHERE e.hash = t.entry_hash))"
             );
             if conn.query_row(&sql, [], |r| r.get::<_, bool>(0))? {
-                add(None, super::found(FailureKind::Link, reason, format!("a row of {table} names no entry")));
+                let f = super::found(FailureKind::Link, reason, format!("a row of {table} names no entry"));
+                found.push((None, Names::Rows, f));
             }
         }
         Ok(())
@@ -626,8 +751,16 @@ fn damage_schema() -> CValue {
         out
     };
     object(
-        &["complete", "count", "dependants", "first", "without_payload"],
+        &["accepted", "complete", "count", "dependants", "first", "without_payload"],
         obj([
+            (
+                "accepted",
+                entries(
+                    "How many entries accepted a loss.",
+                    "Entries of journal.accept_loss that name some of the lost entries. The project can be \
+                     written, and what is lost stays lost.",
+                ),
+            ),
             (
                 "complete",
                 obj([
@@ -832,7 +965,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             list_result(),
         ),
     ];
-    specs
+    let reads: Result<Vec<_>, _> = specs
         .into_iter()
         .map(|(id, title, description, params, result)| {
             CommandDef::from_value(obj([
@@ -859,5 +992,73 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                 ("cli_bare", CValue::Bool(false)),
             ]))
         })
-        .collect()
+        .collect();
+    let mut defs = reads?;
+    defs.push(accept_loss_def()?);
+    Ok(defs)
+}
+
+fn accept_loss_def() -> Result<CommandDef, DefError> {
+    let last = string(SEQ, "The last entry that is there, as the refusal of the project names it.");
+    let result = object(
+        &["known_lost", "last_entry"],
+        obj([
+            ("known_lost", string(COUNT, "How many lost entries something in the project still names.")),
+            ("last_entry", string(SEQ, "The last entry that was there.")),
+        ]),
+    );
+    CommandDef::from_value(obj([
+        ("id", text(super::loss::ACCEPT_LOSS)),
+        ("major", CValue::Num(1.0)),
+        ("title", text("Go on without lost entries")),
+        (
+            "description",
+            text(
+                "For a project whose last entries are lost, so that it is not written to: records what is known of \
+                 them in a new entry, after which the project can be written again. Nothing is restored. A sound \
+                 copy of the project is the better way.",
+            ),
+        ),
+        ("params_schema", object(&["last_entry"], obj([("last_entry", last)]))),
+        ("result_schema", result),
+        ("side_effect", text("W2")),
+        ("mcp_projection", text("exposed")),
+        ("determinism", text("D0")),
+        ("idempotency", text("none")),
+        ("fs_effect", text("none")),
+        ("undo", text("not_undoable")),
+        ("preconditions", CValue::Arr(Vec::new())),
+        ("effects", strs(&[super::loss::LOST_ENTRIES_ACCEPTED])),
+        ("algorithms", CValue::Arr(Vec::new())),
+        ("exposure", strs(&["cli", "mcp"])),
+        ("lifecycle", obj([("state", text("active")), ("since", text("2026-12-23"))])),
+        ("human_only", CValue::Bool(false)),
+        ("network", text("none")),
+        ("web", text("available")),
+        ("cli_bare", CValue::Bool(false)),
+    ]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::holds_nothing;
+    use std::io::{Error, ErrorKind};
+    use std::path::Path;
+
+    /// What can be over the next time is not called damage, which would send somebody to look for a sound copy.
+    #[test]
+    fn a_file_that_cannot_be_read_now_is_not_damaged() {
+        let file = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"));
+        for kind in
+            [ErrorKind::PermissionDenied, ErrorKind::TimedOut, ErrorKind::OutOfMemory, ErrorKind::HostUnreachable]
+        {
+            assert!(!holds_nothing(file, &Error::from(kind)), "{kind}");
+        }
+        #[cfg(unix)]
+        for (code, damaged) in [(24, false), (23, false), (12, false), (5, true)] {
+            assert_eq!(holds_nothing(file, &Error::from_raw_os_error(code)), damaged, "{code}");
+        }
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert!(holds_nothing(folder, &Error::from(ErrorKind::Other)));
+    }
 }

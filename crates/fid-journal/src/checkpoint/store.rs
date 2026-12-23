@@ -13,7 +13,9 @@
 //!   read transaction as the cache row. Before it is returned, the cache is put right: a row that
 //!   an append left behind, naming an earlier entry of its branch, is written alone, and so is the
 //!   first row of a new branch; a cache without rows, or a row naming anything else, is rebuilt
-//!   whole. Schema v1
+//!   whole. A row naming an entry that the journal does not have is left as it is, until an append
+//!   writes it or somebody asks for [`Journal::rebuild_heads`]: it is not an old copy but a trace of a
+//!   lost entry, and it can be the only one (`super::super::verify::loss`). Schema v1
 //!   has no `digest` column on `heads`, so the "stored digest" of the spec is this
 //!   comparison of the cached entry hash with the journal's, which is at least as strong.
 //!   `fid-store` offers no delete, so a stale row for a branch that has no entry cannot be
@@ -72,6 +74,9 @@ pub struct StoredCheckpoint {
 /// One branch's journal head and its cached entry hash (if any).
 type HeadRow = (String, i64, String, Option<String>);
 
+/// Whether the journal has an entry with this hash.
+const HAS_ENTRY: &str = "SELECT 1 FROM entries WHERE hash = ?1";
+
 /// The last entry of every branch, with the cache row joined.
 const HEADS_SQL: &str = "SELECT e.branch, e.seq, e.hash, h.entry_hash FROM entries e \
      JOIN (SELECT max(seq) AS m FROM entries GROUP BY branch) t ON e.seq = t.m \
@@ -120,13 +125,18 @@ impl Core<'_> {
     /// That is for a row left behind: `cached` is an earlier entry of the branch, or the branch is new to
     /// a cache that has others. A cache without any row is missing, and a row that names anything else is
     /// wrong: then the whole cache is rebuilt (REQ-004), for the other rows may be wrong too.
+    ///
+    /// A row that names an entry which is not there is left alone (module documentation).
     fn cache_head(&self, branch: &str, cached: Option<&str>) -> Result<(), JournalError> {
+        if cached.map_or(Ok(false), |hash| self.is_trace(hash))? {
+            return Ok(());
+        }
         let left_behind = self.store.read(|conn| match cached {
             None => conn.prepare("SELECT 1 FROM heads LIMIT 1")?.exists([]),
             Some(hash) => conn.prepare("SELECT 1 FROM entries WHERE hash = ?1 AND branch = ?2")?.exists([hash, branch]),
         });
         if !left_behind.map_err(|e| failed("read head cache", e))? {
-            return self.rebuild_heads().map(|_| ());
+            return self.write_heads(false).map(|_| ());
         }
         let _gate = guard(self.gate);
         self.check_poison()?;
@@ -153,9 +163,18 @@ impl Core<'_> {
         let rows = self.read_heads()?;
         let stale = rows.iter().any(|(_, _, hash, cached)| cached.as_deref() != Some(hash.as_str()));
         if stale {
-            self.rebuild_heads()?;
+            self.write_heads(false)?;
         }
         rows.into_iter().map(|(branch, seq, hash, _)| branch_head(branch, seq, &hash)).collect()
+    }
+
+    /// Whether a cache row with this hash is the trace of a lost entry.
+    fn is_trace(&self, hash: &str) -> Result<bool, JournalError> {
+        if parse_digest(hash).is_none() {
+            return Ok(false);
+        }
+        let there = self.store.read(|conn| conn.prepare(HAS_ENTRY)?.exists([hash]));
+        there.map(|there| !there).map_err(|e| failed("read head cache", e))
     }
 
     fn read_heads(&self) -> Result<Vec<HeadRow>, JournalError> {
@@ -197,6 +216,11 @@ impl Core<'_> {
 
     /// Rebuilds the head cache from the entries: one row per branch, in one transaction.
     pub(crate) fn rebuild_heads(&self) -> Result<HeadsRebuilt, JournalError> {
+        self.write_heads(true)
+    }
+
+    /// Writes every row that differs; those naming a lost entry only with `traces`.
+    fn write_heads(&self, traces: bool) -> Result<HeadsRebuilt, JournalError> {
         self.check_poison()?;
         let _gate = guard(self.gate);
         self.check_poison()?;
@@ -207,6 +231,9 @@ impl Core<'_> {
             // Checked before writing: the cache only ever names well-formed rows.
             branch_head(branch.clone(), *seq, hash)?;
             if cached.as_ref() == Some(hash) {
+                continue;
+            }
+            if !traces && cached.as_deref().map_or(Ok(false), |hash| self.is_trace(hash))? {
                 continue;
             }
             behind = true;

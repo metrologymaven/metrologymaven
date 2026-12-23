@@ -301,6 +301,8 @@ pub struct Store {
     /// Opened read-only from an import root with SQLite `immutable=1` (`open_at`): the
     /// project's `lock` must stay free of writers while it is read.
     immutable: bool,
+    /// What was found when the project was opened for reading.
+    found: Vec<StoreWarning>,
     /// State of the journal append claim ([`Store::claim_append`]): [`CLAIM_FREE`],
     /// [`CLAIM_HELD`] or [`CLAIM_POISONED`].
     append_claim: AtomicU8,
@@ -332,9 +334,9 @@ impl Store {
         Store::finish_open(location, lock, mode)
     }
 
-    /// What was found when the write lock was taken; nothing if the project is open for reading.
+    /// What was found when the project was opened, the write lock included if there is one.
     pub fn lock_warnings(&self) -> &[StoreWarning] {
-        self.lock.as_ref().map(Locked::warnings).unwrap_or_default()
+        self.lock.as_ref().map_or(&self.found, Locked::warnings)
     }
 
     /// Opens the project database for writing with a write lock the caller already holds
@@ -382,6 +384,7 @@ impl Store {
                 blobs,
                 mode: OpenMode::Read,
                 immutable: true,
+                found: Vec::new(),
                 append_claim: AtomicU8::new(CLAIM_FREE),
                 db: Mutex::new(db),
                 #[cfg(any(test, feature = "test-probe"))]
@@ -395,6 +398,9 @@ impl Store {
     }
 
     fn finish_open(location: ProjectLocation, mut lock: Option<Locked>, mode: OpenMode) -> Result<Store, TxnError> {
+        // Before SQLite looks at the files, for it leaves no trace of this.
+        let lost = !location.created() && crate::lost_log::is_lost(&location.root().join(crate::layout::DB_FILE));
+        let found = if lost { vec![StoreWarning::LogLost] } else { Vec::new() };
         let db = match (mode, lock.as_ref()) {
             (OpenMode::Write, Some(l)) => schema::open_write(&location, l)?,
             (OpenMode::Write, None) => return Err(StoreError::LockLost.into()),
@@ -409,6 +415,7 @@ impl Store {
         };
         if let Some(lock) = &mut lock {
             location.make_absent(lock)?;
+            ProjectLocation::warn(lock, &found);
         }
         Ok(Store {
             location,
@@ -416,6 +423,7 @@ impl Store {
             blobs,
             mode,
             immutable: false,
+            found,
             append_claim: AtomicU8::new(CLAIM_FREE),
             db: Mutex::new(db),
             #[cfg(any(test, feature = "test-probe"))]

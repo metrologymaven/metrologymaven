@@ -56,6 +56,7 @@ use fid_journal::diff::{diff_store, BranchDiff, DiffError, DiffOptions};
 use fid_journal::promote::{Mode, PromoEvent, BRANCH_PROMOTED, PROTECTED_BRANCH_PROMOTED};
 use fid_journal::stream::{format_utc, ActivityLog, ActivityLogConfig, Streams};
 use fid_journal::undo::{head_path, undo_store, UndoError, UndoTree, HEAD_MOVED};
+use fid_journal::verify::loss::{lost_end, LostEnd};
 use fid_journal::verify::{
     first_failure, list_store, verify_whole_store, ListPage, ListQuery, ReadError, VerifyOptions, VerifyReport,
 };
@@ -319,6 +320,16 @@ impl fmt::Debug for Composition {
             .field("unwired", &self.unwired.len())
             .finish()
     }
+}
+
+/// What [`Composition::read_project`] does with a damaged project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Damage {
+    Refused,
+    /// It reads what is left ([`damaged::Left`]).
+    LeftOut,
+    /// It lets a lost end pass, and nothing else.
+    EndLost,
 }
 
 impl Composition {
@@ -635,6 +646,12 @@ impl Composition {
         self.compose_as(self.open_with(project, None)?)
     }
 
+    /// The same for a project whose last entries may be lost, for the command that accepts that
+    /// ([`fid_journal::verify::loss`]) and for no other: the next entry covers the loss.
+    pub(crate) fn compose_with_a_lost_end(&self, project: OpenedProject) -> Result<ComposedProject, BusError> {
+        self.compose_as(self.read_project(project, None, Damage::EndLost)?)
+    }
+
     fn compose_as(&self, composed: Composed) -> Result<ComposedProject, BusError> {
         let Composed { open, held, at, hold } = composed;
         let (bus, state) = self.branch_bus(&open, WORKING_BRANCH, held, at, None)?;
@@ -649,15 +666,14 @@ impl Composition {
     /// Reads `project`; with `again` it is the scratch project of a replay.
     fn open_with(&self, project: OpenedProject, again: Option<replay::Again>) -> Result<Composed, BusError> {
         let scan = project.scan_store();
-        self.read_project(project, again, false).map_err(|e| crate::newer::or(&scan, e))
+        self.read_project(project, again, Damage::Refused).map_err(|e| crate::newer::or(&scan, e))
     }
 
-    /// With `rest`, a damaged project is read as far as it can be ([`damaged::Left`]).
     fn read_project(
         &self,
         project: OpenedProject,
         again: Option<replay::Again>,
-        rest: bool,
+        damage: Damage,
     ) -> Result<Composed, BusError> {
         let scan = project.scan_store();
         // No state comes before the entry that made the project, whatever its definition says.
@@ -674,7 +690,7 @@ impl Composition {
             }
             Ok(Arc::new(base))
         };
-        let (at, held, base, (namespace, project_id, identified), left) = if rest {
+        let (at, held, base, (namespace, project_id, identified), left) = if damage == Damage::LeftOut {
             let read = |namespace, payloads| fold(&scan, payloads)?.held(namespace, base_of(namespace)?);
             let (left, held) = self.left(&scan, &undoable, &read)?;
             let base = base_of(left.namespace)?;
@@ -683,7 +699,9 @@ impl Composition {
             if again.is_none() {
                 // What the fold below does not meet, as a lost end, must not look like the whole either.
                 let first = first_failure(&scan, RECORD_STREAM).map_err(|e| invariant(&e.to_string()))?;
-                if let Some(f) = first {
+                let accepting = damage == Damage::EndLost
+                    && lost_end(&scan, RECORD_STREAM).map_err(|e| invariant(&e.to_string()))?.is_some();
+                if let Some(f) = first.filter(|_| !accepting) {
                     return Err(invariant(&f.to_string()));
                 }
             }
@@ -717,7 +735,15 @@ impl Composition {
         // damage the fold above does not meet, as on another branch, still opens that way, so that
         // `journal.verify_chain@1` can name it.
         let table = match &project.inner {
-            Inner::Writable { .. } => Some(Arc::new(BranchHook::new(history.branches()?))),
+            Inner::Writable { journal, .. } => {
+                if damage == Damage::Refused {
+                    // Commands ask for the head of their own branch only. A cache row that is wrong for a branch
+                    // nobody writes to any more is put right here, once it is known that none of them tells of a
+                    // lost entry. It is a cache: whoever needs a head reads the journal.
+                    let _ = journal.heads();
+                }
+                Some(Arc::new(BranchHook::new(history.branches()?)))
+            }
             Inner::ReadOnly { .. } => None,
         };
         let mut inputs = crate::scan::Inputs::default();
@@ -1134,9 +1160,6 @@ impl OpenedProject {
         })?;
         let lock_warnings = journal.lock_warnings().to_vec();
         journal.location().check_identity(id).map_err(|e| crate::HostError::from_store(&e))?;
-        // Commands ask for the head of their own branch only. A cache row that is wrong for a branch nobody
-        // writes to any more is put right here. It is a cache: whoever needs a head reads the journal.
-        let _ = journal.heads();
         let scan = Store::open(path, OpenMode::Read).map_err(store_error)?;
         scan.location().check_identity(id).map_err(|e| crate::HostError::from_store(&e))?;
         let inner = Inner::Writable { journal: Arc::new(journal), scan: Arc::new(scan) };
@@ -1694,6 +1717,10 @@ impl UndoSource for History {
 }
 
 impl HistorySource for History {
+    fn lost_end(&self) -> Result<Option<LostEnd>, ReadError> {
+        lost_end(&self.store, RECORD_STREAM)
+    }
+
     fn verify(&self, opts: &VerifyOptions) -> Result<VerifyReport, ReadError> {
         verify_whole_store(&self.store, RECORD_STREAM, opts)
     }
@@ -2469,6 +2496,10 @@ impl UndoSource for NoProjectJournal {
 }
 
 impl HistorySource for NoProjectJournal {
+    fn lost_end(&self) -> Result<Option<LostEnd>, ReadError> {
+        Err(ReadError::Storage(NO_PROJECT_OPEN.to_string()))
+    }
+
     fn verify(&self, _: &VerifyOptions) -> Result<VerifyReport, ReadError> {
         Err(ReadError::Storage(NO_PROJECT_OPEN.to_string()))
     }

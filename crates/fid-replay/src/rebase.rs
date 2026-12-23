@@ -171,8 +171,8 @@ pub struct RebaseStep {
     pub undone_on_target: bool,
     /// Its arguments were chosen after a reading of the branch, which the target may answer differently.
     pub used_a_reading: bool,
-    /// The entries of the target since the ancestor that wrote an element which this step writes as well: the
-    /// step goes over what they did, also if its result is the same as on the branch.
+    /// For each element that this step writes and that the target has written since the ancestor, the last entry
+    /// of the target that did: the step goes over what is there, also if its result is the same as on the branch.
     pub over: Vec<Digest>,
 }
 

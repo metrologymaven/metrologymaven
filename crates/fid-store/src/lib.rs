@@ -3,6 +3,7 @@
 pub mod cache;
 pub mod cas;
 pub mod layout;
+mod lost_log;
 pub mod privacy;
 pub mod schema;
 pub mod settings;

@@ -274,6 +274,32 @@ fn the_verification_runs_on_every_project_whose_database_opens() {
             }),
             format!("blob/payload_ref_missing@{a}"),
         ),
+        // A value of another type is equal in the eyes of a reader and not in those of a query.
+        (
+            "branch_type",
+            Box::new(|p| sql(p, &format!("UPDATE entries SET branch = CAST(branch AS BLOB) WHERE seq = {a}"))),
+            format!("hash/column_mismatch@{a}"),
+        ),
+        (
+            "kind_type",
+            Box::new(|p| sql(p, &format!("UPDATE entries SET kind = CAST(kind AS BLOB) WHERE seq = {a}"))),
+            format!("hash/column_mismatch@{a}"),
+        ),
+        (
+            "header_type",
+            Box::new(|p| sql(p, &format!("UPDATE entries SET header = CAST(header AS TEXT) WHERE seq = {a}"))),
+            format!("@{a}"),
+        ),
+        (
+            "two_payload_rows",
+            Box::new(|p| {
+                let first = "(SELECT hash FROM entries WHERE seq = 1)";
+                let other = format!("(SELECT digest FROM entry_blobs WHERE role = 'payload' AND entry_hash = {first})");
+                let of = format!("(SELECT hash FROM entries WHERE seq = {a})");
+                sql(p, &format!("INSERT INTO entry_blobs (entry_hash, role, digest) SELECT {of}, 'payload', {other}"));
+            }),
+            format!("blob/payload_ref_duplicate@{a}"),
+        ),
         (
             "branch",
             Box::new(|p| sql(p, &format!("UPDATE entries SET branch = 'x' WHERE seq = {a}"))),
@@ -315,12 +341,14 @@ fn the_verification_runs_on_every_project_whose_database_opens() {
         let before = content(&root);
         let v = verify(&lab.base, name);
         assert_eq!(member(&v, &["ok"]), &CValue::Bool(false), "{name}");
-        assert!(damage(&v).contains(first), "{name}: {:?}", damage(&v));
+        assert!(damage(&v).iter().any(|d| d.ends_with(first.as_str())), "{name}: {:?}", damage(&v));
         let failure = member(&v, &["failure"]);
         assert!(items(&v, &["damage", "first"]).contains(failure), "{name}: {failure:?} is not in {:?}", damage(&v));
         let refused = send(&mut session(&lab.base, Some((name, OpenMode::Read))), "project.list_elements@1", obj(&[]));
         let said = refused.error.as_ref().unwrap_or_else(|| panic!("{name}: {refused:?}")).message.clone();
-        assert!(said.contains("the project is damaged") && said.contains("fid journal verify-chain"), "{name}: {said}");
+        // A lost end has its own words, for there is a way on (REQ-018).
+        let what = if *name == "tail" { "the last entries of the project are lost" } else { "the project is damaged" };
+        assert!(said.contains(what) && said.contains("fid journal verify-chain"), "{name}: {said}");
         let listed = send(
             &mut session(&lab.base, Some((name, OpenMode::Read))),
             "journal.list_entries@1",
@@ -331,6 +359,35 @@ fn the_verification_runs_on_every_project_whose_database_opens() {
         assert!(written.is_err(), "{name} opened for writing");
         assert_eq!(content(&root), before, "{name}");
     }
+}
+
+/// A list with a gap says so, and one of a damaged project comes with a warning, also without the entries that
+/// are damaged.
+#[test]
+fn a_list_of_a_damaged_history_does_not_look_whole() {
+    let lab = Lab::new("damaged-list");
+    let a = lab.at[1];
+    lab.changed("gap", |p| sql(p, &format!("DELETE FROM entries WHERE seq = {a}")));
+    lab.changed("end", |p| sql(p, "DELETE FROM entries WHERE seq = (SELECT max(seq) FROM entries)"));
+    let list = |name: &str, params: CValue| {
+        let mut h = new_host(&lab.base).reading_damaged();
+        h.open_project(handle(name), OpenMode::Read).unwrap();
+        let transport = h.into_transport();
+        assert!(transport.take_warnings().is_empty());
+        let mut t = tracker(transport);
+        let listed = send(&mut t, "journal.list_entries@1", params);
+        (listed, t.transport().take_warnings().join("\n"))
+    };
+    let (listed, _) = list("gap", obj(&[]));
+    assert_eq!(listed.outcome, Outcome::Failed);
+    let said = listed.error.unwrap().message;
+    assert!(said.contains("gap") && said.contains(&a.to_string()), "{said}");
+    for (name, params) in [("gap", obj(&[("to_seq", s("2"))])), ("end", obj(&[]))] {
+        let (listed, warned) = list(name, params);
+        assert_eq!(listed.outcome, Outcome::Computed, "{name}: {listed:?}");
+        assert!(warned.contains("may not be all of its history") && warned.contains("verify-chain"), "{warned}");
+    }
+    assert_eq!(list("p", obj(&[])).1, "");
 }
 
 /// AC-12: a row that names an entry which was never there.
@@ -461,6 +518,12 @@ fn what_does_not_depend_on_the_damage_can_be_read() {
     }
     let lost = describe(&mut t, a).error.unwrap().message;
     assert!(lost.contains(&format!("written by entry {of_a}")), "{lost}");
+    // These two read all of the journal.
+    for id in ["journal.list_branches@1", "program.list_runs@1"] {
+        let failed = send(&mut t, id, obj(&[]));
+        let said = failed.error.unwrap_or_else(|| panic!("{id} answered {:?}", failed.result)).message;
+        assert!(said.contains("cannot answer for a damaged project, with --damaged either"), "{id}: {said}");
+    }
     // The history says all of it, and a list of the whole is not made.
     let checked = send(&mut t, VERIFY, obj(&[])).result.unwrap();
     assert_eq!(damage(&checked), [format!("blob/corrupt@{of_a}")]);
@@ -660,4 +723,78 @@ fn several_losses_after_an_undo_and_a_lost_end_are_told() {
     let (mut t, said) = rest(&lab.base, "end");
     assert!(said.contains("truncated") || said.contains("head_past_chain"), "{said}");
     assert_eq!(elements(&mut t).len(), 4);
+}
+
+/// D-134, 14 to 17: a project whose last entries are lost is not written to, however often somebody tries, until
+/// they accept the loss. That is an entry, and the verification goes on naming what is lost.
+#[test]
+fn somebody_goes_on_without_the_lost_entries() {
+    let base = temp_dir("damaged-end");
+    measured(&base);
+    let lab = Lab { at: Vec::new(), base };
+    let last = rows(&lab.base.join("p"), "SELECT max(seq), '' FROM entries")[0].0;
+    let cases = [
+        ("one", last - 1, "DELETE FROM entries WHERE seq = (SELECT max(seq) FROM entries)".to_string()),
+        ("three", last - 3, format!("DELETE FROM entries WHERE seq > {}", last - 3)),
+        // Only a head still names it.
+        (
+            "head",
+            last - 1,
+            "DELETE FROM checkpoints; DELETE FROM entry_blobs WHERE entry_hash = (SELECT hash FROM entries ORDER BY \
+             seq DESC LIMIT 1); DELETE FROM entries WHERE seq = (SELECT max(seq) FROM entries)"
+                .to_string(),
+        ),
+    ];
+    for (name, end, change) in &cases {
+        let root = lab.changed(name, |p| sql(p, change));
+        for _ in 0..3 {
+            let refused = new_host(&lab.base).open_project(handle(name), OpenMode::Write).unwrap_err().to_string();
+            assert!(refused.contains(&format!("the journal ends at entry {end}")), "{name}: {refused}");
+            assert!(refused.contains(&format!("fid journal accept-loss --last-entry {end}")), "{name}: {refused}");
+        }
+        let accept = |last: u64| {
+            let mut h = new_host(&lab.base);
+            h.accepting_a_loss();
+            h.open_project(handle(name), OpenMode::Write).unwrap();
+            send(
+                &mut tracker(h.into_transport()),
+                "journal.accept_loss@1",
+                obj(&[("last_entry", s(&last.to_string()))]),
+            )
+        };
+        assert_eq!(accept(end + 1).outcome, Outcome::Failed, "{name}: another loss than the one that was told");
+        let done = accept(*end);
+        assert_eq!(done.outcome, Outcome::Committed, "{name}: {done:?}");
+        assert_eq!(text(done.result.as_ref().unwrap(), &["last_entry"]), end.to_string());
+
+        // Work goes on, and reading needs no flag any more.
+        run(&mut session(&lab.base, Some((name, OpenMode::Write))), "project.create_group@1", &[("name", s("on"))]);
+        elements(&mut session(&lab.base, Some((name, OpenMode::Read))));
+        let v = verify(&lab.base, name);
+        let by = numbers(&v, &["damage", "accepted", "first"]);
+        let entry = commands(&root).into_iter().find(|(_, id)| id == "journal.accept_loss").unwrap().0;
+        assert_eq!((member(&v, &["ok"]), by), (&CValue::Bool(false), vec![entry]), "{name}: {v:?}");
+        if *name == "head" {
+            // The head of the branch is the new one now, so the entry alone tells of the loss.
+            assert_eq!(damage(&v), vec![format!("link/lost_end@{entry}")]);
+            continue;
+        }
+        // Another loss is another one.
+        sql(&root, "DELETE FROM entries WHERE seq = (SELECT max(seq) FROM entries)");
+        assert!(new_host(&lab.base).open_project(handle(name), OpenMode::Write).is_err(), "{name}");
+        assert!(accept(entry + 1).outcome == Outcome::Failed || accept(entry).outcome == Outcome::Failed);
+    }
+    // A sound project has nothing to accept, and one with other damage does not open this way.
+    let mut h = new_host(&lab.base);
+    h.accepting_a_loss();
+    h.open_project(handle("p"), OpenMode::Write).unwrap();
+    let e = send(&mut tracker(h.into_transport()), "journal.accept_loss@1", obj(&[("last_entry", s("1"))]));
+    assert_eq!(e.outcome, Outcome::Failed);
+    lab.changed("both", |p| {
+        sql(p, &cases[0].2);
+        sql(p, "UPDATE entries SET branch = 'x' WHERE seq = 4");
+    });
+    let mut h = new_host(&lab.base);
+    h.accepting_a_loss();
+    assert!(h.open_project(handle("both"), OpenMode::Write).is_err());
 }

@@ -136,8 +136,23 @@ fn damage(dir: &std::path::Path) {
     std::fs::write(&file, bytes).unwrap();
 }
 
+/// A session that reads a damaged project as the command line and the agent's server do.
+fn looking(base: &Path) -> Track {
+    on(host(plain_host(), PortKind::Cli, roots("work", "export", base)).reading_damaged(), OpenMode::Read)
+}
+
+/// Without having asked for what is left, nobody sees a list that looks whole (D-134, 11).
+fn is_refused_as_damaged(t: &mut Track) {
+    for command in ["project.list_elements@1", "journal.list_branches@1"] {
+        let envelope = ask(t, command, &[]);
+        assert_eq!(refused(envelope.clone()), ErrorCode::InternalError, "{command}");
+        let said = envelope.error.unwrap().message;
+        assert!(said.contains("the project is damaged") && said.contains("--damaged"), "{command}: {said}");
+    }
+}
+
 /// A journal whose older entries do not verify is not opened for writing. It opens for reading, so
-/// that the damage can be looked for, but has no branch table to show.
+/// that the damage can be looked for, and shows nothing else.
 #[test]
 fn ac11_a_damaged_journal_is_for_reading_only() {
     let base = temp_dir("damaged");
@@ -151,13 +166,13 @@ fn ac11_a_damaged_journal_is_for_reading_only() {
     assert!(h.open_project(ProjectRef::Handle("root:work/p".to_string()), OpenMode::Write).is_err());
     assert_eq!(lock_record(&dir).trim(), "");
 
-    let mut reader = script(&base, OpenMode::Read);
-    assert_eq!(ask(&mut reader, "project.list_elements@1", &[]).outcome, Outcome::Computed);
-    assert_eq!(refused(ask(&mut reader, "journal.list_branches@1", &[])), ErrorCode::InternalError);
+    let mut reader = looking(&base);
+    is_refused_as_damaged(&mut reader);
+    let listed = ask(&mut reader, "journal.list_entries@1", &[("from_seq", "2")]);
+    assert_eq!(listed.outcome, Outcome::Computed, "{listed:?}");
 }
 
-/// The same with an undo in the journal: the state at the moved head is shown, and the check names
-/// the damage.
+/// The same with an undo in the journal, and the check names the damage.
 #[test]
 fn ac11_a_damaged_journal_with_an_undo_is_for_reading_only() {
     let base = temp_dir("damaged-undo");
@@ -170,9 +185,8 @@ fn ac11_a_damaged_journal_with_an_undo_is_for_reading_only() {
     damage(&dir);
     let mut h = host(plain_host(), PortKind::Cli, roots("work", "export", &base));
     assert!(h.open_project(ProjectRef::Handle("root:work/p".to_string()), OpenMode::Write).is_err());
-    let mut reader = script(&base, OpenMode::Read);
-    let parts = ask(&mut reader, "project.list_elements@1", &[]);
-    assert_eq!(parts.outcome, Outcome::Computed, "{parts:?}");
+    let mut reader = looking(&base);
+    is_refused_as_damaged(&mut reader);
     let report = ask(&mut reader, "journal.verify_chain@1", &[]).result.unwrap();
     assert!(format!("{report:?}").contains("\"ok\": Bool(false)"), "{report:?}");
 }

@@ -105,6 +105,8 @@
 
 pub mod damage;
 #[cfg(feature = "store")]
+pub mod loss;
+#[cfg(feature = "store")]
 pub(crate) mod store;
 
 #[cfg(feature = "store")]
@@ -191,7 +193,7 @@ impl fmt::Display for FailureKind {
 }
 
 /// Every failure reason, by kind (module documentation, Pinned rules).
-pub const REASONS: [(FailureKind, &str); 37] = [
+pub const REASONS: [(FailureKind, &str); 38] = [
     (FailureKind::Hash, "oversize"),
     (FailureKind::Hash, "malformed"),
     (FailureKind::Hash, "non_canonical"),
@@ -229,6 +231,7 @@ pub const REASONS: [(FailureKind, &str); 37] = [
     (FailureKind::Link, "key_without_entry"),
     (FailureKind::Link, "setting_without_entry"),
     (FailureKind::Link, "snapshot_without_entry"),
+    (FailureKind::Link, "lost_end"),
 ];
 
 /// The first verification failure: where and what (REQ-002).
@@ -1737,17 +1740,14 @@ where
         if headers.len() >= MAX_PAGE || scanned >= MAX_SCAN {
             return Ok(ListPage { headers, next: Some(plan.token(seq)) });
         }
+        let corrupt = |seq: u64, f: Found| ReadError::Corrupt(located(&plan.stream, Some(seq), f));
+        // A list that passes over a lost entry would look whole.
+        let want = last.map_or(plan.start, |l| l.saturating_add(1));
+        if seq != want {
+            return Err(corrupt(want, found(FailureKind::Sequence, "gap", format!("the next entry is {seq}"))));
+        }
         last = Some(seq);
-        let (o, hash) = check_row(&row, seq, &plan.stream).map_err(|f| {
-            ReadError::Corrupt(Failure {
-                stream: plan.stream.clone(),
-                seq: Some(seq),
-                kind: f.kind,
-                reason: f.reason,
-                checkpoint: None,
-                detail: f.detail,
-            })
-        })?;
+        let (o, hash) = check_row(&row, seq, &plan.stream).map_err(|f| corrupt(seq, f))?;
         if plan.matches(&o) {
             headers.push(ListedEntry { seq, hash, header: CValue::Obj(o) });
         }

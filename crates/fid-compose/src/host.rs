@@ -372,6 +372,8 @@ pub struct InProcessHost {
     catalog_settings: Option<PathBuf>,
     desk: Box<dyn RunDesk>,
     damaged: Damaged,
+    /// The next project is opened for `journal.accept_loss@1`.
+    accepts_loss: bool,
 }
 
 impl fmt::Debug for InProcessHost {
@@ -430,6 +432,12 @@ impl InProcessHost {
     pub fn reading_damaged(mut self) -> InProcessHost {
         self.damaged = Damaged::History;
         self
+    }
+
+    /// Opens a project for writing also if its last entries are lost. Only for a session that runs
+    /// `journal.accept_loss@1` and nothing else: any other entry would cover the loss.
+    pub fn accepting_a_loss(&mut self) {
+        self.accepts_loss = true;
     }
 
     /// Reads what is left of a damaged project (D-134, part 3). Only for somebody who has asked for it and is
@@ -499,6 +507,7 @@ impl InProcessHost {
             catalog_settings: None,
             desk: Box::new(Quiet),
             damaged: Damaged::Refused,
+            accepts_loss: false,
         })
     }
 
@@ -635,7 +644,12 @@ impl InProcessHost {
         self.composition.warnings().lock_taken(uuid, found);
         let store = opened.scan_store();
         let read = (mode == OpenMode::Read).then_some(self.damaged);
-        let composed = self.composition.compose_project(opened).or_else(|e| match read {
+        let composed = if self.accepts_loss && mode == OpenMode::Write {
+            self.composition.compose_with_a_lost_end(opened)
+        } else {
+            self.composition.compose_project(opened)
+        };
+        let composed = composed.or_else(|e| match read {
             Some(Damaged::Rest) if matches!(e, BusError::Internal(..)) => {
                 match self.composition.rest_of(Arc::clone(&store)) {
                     Ok((composed, said)) => {

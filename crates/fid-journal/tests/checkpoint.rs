@@ -312,6 +312,33 @@ fn stale_cache_row_loses_to_the_journal() {
     assert_eq!(cache(&root)["feature/bore-check"], want["feature/bore-check"].1);
 }
 
+/// AC-5: a row naming an entry that is not there can be the only trace of a lost one, so a question leaves it.
+#[test]
+fn a_row_that_names_a_lost_entry_stays() {
+    let want = expected_heads();
+    let (_t, root, j) = project("trace", 50, 1_893_456_000);
+    j.rebuild_heads().unwrap();
+    drop(j);
+    // As a program leaves it that does not keep the foreign keys.
+    let lost = format!("sha256:{}", "3".repeat(64));
+    let other = &want["agent/claude-code/3"].1;
+    raw(&root, &format!("PRAGMA foreign_keys = OFF; UPDATE heads SET entry_hash = '{lost}' WHERE branch = 'main'"));
+    raw(&root, &format!("UPDATE heads SET entry_hash = '{other}' WHERE branch = 'feature/bore-check'"));
+    let j = open_journal(&root, 1_893_456_000);
+    assert_eq!(j.head("main").unwrap().unwrap().hash.to_string(), want["main"].1);
+    let got: BTreeMap<String, (u64, String)> =
+        j.heads().unwrap().into_iter().map(|h| (h.branch, (h.seq, h.hash.to_string()))).collect();
+    assert_eq!(got, want);
+    drop(j);
+    // The other row is only wrong, and is put right.
+    assert_eq!(cache(&root)["main"], lost);
+    assert_eq!(cache(&root)["feature/bore-check"], want["feature/bore-check"].1);
+    let j = open_journal(&root, 1_893_456_000);
+    j.rebuild_heads().unwrap();
+    drop(j);
+    assert_eq!(cache(&root)["main"], want["main"].1);
+}
+
 /// An append writes the row of its branch with the entry, so that asking for a head writes nothing.
 #[test]
 fn a_question_for_a_head_writes_nothing() {
@@ -383,6 +410,28 @@ fn heads_follow_appends() {
     // Entry 4 (index 3) is on main: the cached row is now stale and the journal wins.
     assert_eq!(j.head("main").unwrap().unwrap().hash.to_string(), st(&fx[3], "hash"));
     assert_eq!(j.head("main").unwrap().unwrap().seq, 4);
+}
+
+/// AC-5: the next entry of the branch takes the place of the trace.
+#[test]
+fn an_append_writes_the_row_that_named_a_lost_entry() {
+    let (_t, root, j) = project("trace-append", 3, 1_893_456_000);
+    let fx = chain_fixture();
+    drop(j);
+    raw(
+        &root,
+        &format!(
+            "PRAGMA foreign_keys = OFF; UPDATE heads SET entry_hash = 'sha256:{}' WHERE branch = 'main'",
+            "3".repeat(64)
+        ),
+    );
+    let j = open_journal(&root, 1_893_456_000);
+    for b in arr(&fx[3], "blobs") {
+        j.blobs().put_bytes(st(obj(b), "content").as_bytes(), PutOpts { durable: true }).unwrap();
+    }
+    j.append(request(&fx[3])).unwrap();
+    drop(j);
+    assert_eq!(cache(&root)["main"], st(&fx[3], "hash"));
 }
 
 // ------------------------------------------------------------------ AC-3

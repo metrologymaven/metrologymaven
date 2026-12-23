@@ -161,6 +161,8 @@ pub enum StoreWarning {
     /// A folder beside a new project has the name of a leftover copy, and holds something that the store did
     /// not put there. It was left as it is. Carries its name.
     ForeignFolder(String),
+    /// The write-ahead log of the database was lost, and with it the last commits.
+    LogLost,
 }
 
 impl StoreWarning {
@@ -170,6 +172,7 @@ impl StoreWarning {
             StoreWarning::UnknownDrive(_) => "unknown_drive",
             StoreWarning::ForeignFolder(_) => "foreign_folder",
             StoreWarning::KernelsMade => "kernels_made",
+            StoreWarning::LogLost => "log_lost",
         }
     }
 }
@@ -586,6 +589,11 @@ impl ProjectLocation {
             }
         }
         Ok(())
+    }
+
+    /// Adds `found` to what was found when the lock was taken.
+    pub(crate) fn warn(locked: &mut Locked, found: &[StoreWarning]) {
+        locked.warnings.extend_from_slice(found);
     }
 
     /// Fails with `not_permitted` if the operating system does not let the user read the file `name` of the
