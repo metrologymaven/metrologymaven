@@ -912,3 +912,27 @@ fn a_negative_zero_is_a_zero_for_the_handler_too() {
         assert_eq!(entry, to_canonical_bytes(&value).unwrap(), "an entry has the bytes that it had before");
     }
 }
+
+/// The entry of a call keeps no sign of a zero, so its handler sees none, wherever the number came from. The
+/// smallest numbers get through as they are, and what is no number at all does not.
+#[test]
+fn a_handler_sees_the_numbers_that_the_entry_keeps() {
+    let schema = r#"{"type":"object","properties":{"n":{"type":"number"},
+        "q":{"type":"number","x-quantity":"length","x-unit":"m"},"list":{"type":"array"}}}"#;
+    let t =
+        CommandTable::build(DIGEST, vec![def_with("t.zero", schema, "[]")], catalogue(), &ContextTypes::new()).unwrap();
+    let r = t.resolve("t.zero", 1, &principal("human")).unwrap();
+    let document = br#"{"n":-0.0,"q":{"value":"-0","unit":"mm"},"list":[-0,{"deep":[-0.0]},5e-324,-0.1]}"#;
+    let v = r.validate_json(document, &view()).unwrap();
+    let again = parse(&fid_canon::to_canonical_bytes(v.entry_params()).unwrap()).unwrap();
+    let again = r.validate_value(&again, &view()).unwrap();
+    // `==` holds for both zeros; the text of the numbers does not.
+    assert_eq!(format!("{:?}", v.params().value()), format!("{:?}", again.params().value()));
+    assert_eq!(format!("{:?}", v.params().entered()), format!("{:?}", again.params().entered()));
+    let seen = format!("{:?}", v.params().value());
+    assert!(!seen.contains("-0.0") && seen.contains("5e-324") && seen.contains("-0.1"), "{seen}");
+    for none in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(fid_canon::to_canonical_bytes(&obj(&[("n", CValue::Num(none))])).is_err());
+        assert!(fid_canon::to_canonical_bytes(&obj(&[("n", CValue::F64Bits(none))])).is_err());
+    }
+}

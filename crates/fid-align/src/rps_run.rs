@@ -632,7 +632,7 @@ impl Workspace {
             actor,
             (earlier, event.get("name").map(string).transpose()?),
         )?;
-        if stage.journal.last().map(Vec::as_slice) != Some(bytes) {
+        if !stage.journal.last().is_some_and(|own| w::same_entry(own, bytes)) {
             return Err(EditError::new("replay_mismatch"));
         }
         *self = stage;
