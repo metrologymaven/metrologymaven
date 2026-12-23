@@ -16,7 +16,7 @@
 //! same bytes (D1). Nothing here uses the network and nothing is signed.
 
 pub mod archive;
-mod notices;
+pub mod notices;
 mod pe;
 
 use crate::rel::sbom::is_valid_time;
@@ -290,6 +290,8 @@ pub struct Build {
     pub metadata: Option<PathBuf>,
     /// `--require-signed yes`: refuse a Windows program without an Authenticode signature.
     pub require_signed: bool,
+    /// `--not-for-release yes`: a package for a test may lack a licence text, and says so.
+    pub not_for_release: bool,
     /// One target only, so a flat `--bin` folder is unambiguous.
     single_target: bool,
 }
@@ -370,6 +372,7 @@ impl Build {
             toolset: None,
             metadata,
             require_signed: false,
+            not_for_release: false,
             single_target: true,
         }
     }
@@ -464,7 +467,12 @@ pub fn registration(path: &Path, id: &str) -> Result<Registration, String> {
     })
 }
 
-/// `packaging/package.toml`, for one package kind.
+/// The icon of an app for each system (`packaging/icon/make_icon.py`).
+pub fn icon(ws: &Path, kind: &str) -> Result<Vec<u8>, String> {
+    read(&ws.join(format!("packaging/icon/app.{kind}")), 1 << 20)
+}
+
+/// `packaging/package.toml`, for one package.
 #[derive(Debug, Clone)]
 pub struct Meta {
     pub vendor: String,
@@ -477,11 +485,16 @@ pub struct Meta {
     pub description: String,
     pub depends_deb: Vec<String>,
     pub depends_rpm: Vec<String>,
+    pub recommends_deb: Vec<String>,
+    pub recommends_rpm: Vec<String>,
+    /// Whether the program takes the path of a project, so that the system may offer it for one.
+    pub opens_files: bool,
 }
 
 /// Reads `packaging/package.toml`. Values are one line and hold no character that XML, a Debian
 /// control file or a desktop entry would read as markup (only `contact` may hold `<` and `>`).
-pub fn meta(ws: &Path, kind: Kind) -> Result<Meta, String> {
+pub fn meta(ws: &Path, entry: &Entry) -> Result<Meta, String> {
+    let kind = entry.kind;
     let path = ws.join("packaging/package.toml");
     let table = read_toml(&path)?;
     let bad = |key: &str| format!("{}: bad `{key}`", path.display());
@@ -501,6 +514,20 @@ pub fn meta(ws: &Path, kind: Kind) -> Result<Meta, String> {
         let items = table.get(key).and_then(toml::Value::as_array).ok_or_else(|| bad(key))?;
         items.iter().map(|v| line(Some(v), key)).collect::<Result<Vec<_>, _>>()
     };
+    // An app needs what every program needs, and more.
+    let for_app = |every: Option<&str>, app: &str| -> Result<Vec<String>, String> {
+        let mut all = every.map_or(Ok(Vec::new()), list)?;
+        if kind == Kind::App {
+            all.extend(list(app)?);
+        }
+        Ok(all)
+    };
+    // An app says what it is for.
+    let own = table.get("summary_of").and_then(|t| t.get(&entry.package)).filter(|_| kind == Kind::App);
+    let summary = match own {
+        Some(_) => line(own, "summary_of")?,
+        None => by_kind("summary")?,
+    };
     let project_extension = top("project_extension")?;
     if !project_extension.bytes().all(|b| b.is_ascii_alphanumeric()) {
         return Err(bad("project_extension"));
@@ -511,10 +538,13 @@ pub fn meta(ws: &Path, kind: Kind) -> Result<Meta, String> {
         homepage: top("homepage")?,
         licence: top("licence")?,
         project_extension,
-        summary: by_kind("summary")?,
+        summary,
         description: by_kind("description")?,
-        depends_deb: list("depends_deb")?,
-        depends_rpm: list("depends_rpm")?,
+        depends_deb: for_app(Some("depends_deb"), "depends_app_deb")?,
+        depends_rpm: for_app(Some("depends_rpm"), "depends_app_rpm")?,
+        recommends_deb: for_app(None, "recommends_app_deb")?,
+        recommends_rpm: for_app(None, "recommends_app_rpm")?,
+        opens_files: kind == Kind::App && list("opens_files")?.contains(&entry.package),
     })
 }
 
@@ -549,7 +579,8 @@ pub struct Command<'a> {
 /// Runs a builder: `--plan <json> --bin <dir> --out <dir>`, optionally `--workspace <dir>`,
 /// `--registration <toml>`, `--results <dir>` (default `<out>/results`), `--commit-time <time>`,
 /// `--arch <arch>`, `--package <id>` and `--toolset <name>` (Windows: `wix3` or
-/// `wixl`), `--metadata <json>` (see [`Build::metadata`]) and, on Windows entries, `--require-signed yes`. Writes one result record per package. Exit 0: all built;
+/// `wixl`), `--metadata <json>` (see [`Build::metadata`]) and, on Windows entries, `--require-signed yes`; for tests
+/// `--not-for-release yes` (see [`Build::not_for_release`]). Writes one result record per package. Exit 0: all built;
 /// 1: a package failed; 2: bad usage or input.
 pub fn run(cmd: &Command<'_>, args: &[String]) -> ExitCode {
     match try_run(cmd, args) {
@@ -562,7 +593,7 @@ pub fn run(cmd: &Command<'_>, args: &[String]) -> ExitCode {
     }
 }
 
-const FLAGS: [&str; 12] = [
+const FLAGS: [&str; 13] = [
     "--plan",
     "--bin",
     "--out",
@@ -575,6 +606,7 @@ const FLAGS: [&str; 12] = [
     "--toolset",
     "--metadata",
     "--require-signed",
+    "--not-for-release",
 ];
 
 fn try_run(cmd: &Command<'_>, args: &[String]) -> Result<bool, String> {
@@ -618,15 +650,26 @@ fn try_run(cmd: &Command<'_>, args: &[String]) -> Result<bool, String> {
         Some("yes") if entries.iter().all(|e| e.os == OsFamily::Windows) => true,
         Some(_) => return Err("--require-signed takes yes, and only for Windows packages".into()),
     };
+    let not_for_release = match opts.get("--not-for-release").copied() {
+        None => false,
+        Some("yes") if !require_signed => true,
+        Some(_) => return Err("--not-for-release takes yes, and not together with --require-signed".into()),
+    };
     let bin = PathBuf::from(need("--bin")?);
-    let build = Build { plan, workspace, bin, out, time, toolset, metadata, require_signed, single_target };
+    let build =
+        Build { plan, workspace, bin, out, time, toolset, metadata, require_signed, not_for_release, single_target };
     let mut all = true;
     for e in &entries {
         let done = (cmd.build)(&build, e, &registration);
         let status = match &done {
             Ok(files) => {
                 files.iter().for_each(|f| println!("{f}"));
-                "success"
+                // The gate of a release counts a "success" only.
+                if build.not_for_release {
+                    "not_for_release"
+                } else {
+                    "success"
+                }
             }
             Err(why) => {
                 all = false;

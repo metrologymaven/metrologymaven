@@ -146,6 +146,8 @@ fn entry(os: &str, arch: &str, package: &str, tier: Tier, version: &str) -> Resu
     let (kind, binary) = match package {
         "fid" => ("cli", package.to_owned()),
         "fid-verify" => ("verify", package.to_owned()),
+        // The window of the first release is a crate of its own name (VIZ.SHELL.DOCK.WINDOW).
+        "inspect" => ("app", "fid-desktop".to_owned()),
         id if app_id(id) => ("app", format!("fid-app-{id}")),
         _ => return Err("invalid package".into()),
     };
