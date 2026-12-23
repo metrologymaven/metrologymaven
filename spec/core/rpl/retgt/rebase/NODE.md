@@ -88,6 +88,8 @@ When a human promotes a branch whose target has moved on, `CORE.JRN.BR` needs th
 - Built: the engine (`fid_replay::rebase`), the scratch state of the composed program (`fid-compose`, `compose/replay/rebase.rs`, with drafts from `RecordedRun::draft`) and AC-1 to AC-12. Not reachable from any program yet: `CORE.JRN.BR.PROMO` REQ-002 needs a `Rebaser` that carries the whole result, and the commit stage that writes the drafts.
 - If the confirmation of a person's session is the first entry of a branch, without a logical parent, and the next command names it as its own, the undo tree does not know the fork, and the ancestor is the empty state. No program writes that today: upgrades go to `main` only, and a session header leaves the parent of the next command at the fork. It has to be settled in `CORE.JRN.UNDO` before upgrades are written on other branches.
 
+- A trial keeps the outputs of every command of the journal in memory, although only those on the two paths are used. About 100 bytes for each; not bounded.
+
 ## Children
 
 _Leaf: none._

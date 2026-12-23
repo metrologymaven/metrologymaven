@@ -127,6 +127,8 @@ Synthetic projects under `fixtures/core/rpl/exec/report/` from the seeded fixtur
 
 - **Why the entries of a new project are not carried out again.** `project.create_project@1` and `project.save_project_as@1` append their own entry (`CORE.PRJ.CONT.LIFE`), a copy even in another project, and they draw the IDs that they write. What they write follows from these IDs and their parameters, and that is what is compared, with the same reading of the identity that opening the project uses (`fid_project::lifecycle`). It cannot tell whether the source of a copy still exists or still holds these entries.
 
+- **A version in a digest (2026-12-23).** `compare.surface_actual@1` put the version of the program into the digest of its field. A replay by the next version was `DIVERGENT`, and every scan command of the project failed with `scan.replay_mismatch`, since it calculates the fields again. The field now has the version of its calculation (`fid_scan_cmd::FIELD_VERSION`). A test lists every file that uses the version of its crate and why that is in no compared digest.
+
 ## Children
 
 _Leaf: none._
