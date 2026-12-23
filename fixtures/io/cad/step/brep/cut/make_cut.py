@@ -6,6 +6,9 @@ Such a part is hard when a flag is wrong: the other part of the ball is a sound 
 program (Open CASCADE through the Python package `cadquery-ocp`, 7.8.1.1; a tool, never linked) makes and
 writes them. `python3 make_cut.py [DIR]` writes the files and `values.json` with points as
 `[x, y, z, signed distance]` in mm, positive outside of the material.
+
+`patches_overlap.stp` is not from here: STEP text written by the project itself, two halves of a ball of radius
+1 mm as loose faces that overlap by 0.01 mm at their common circle.
 """
 import json
 import math

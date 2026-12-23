@@ -458,3 +458,11 @@ fn two_halves_with_a_wrong_sense_are_refused() {
         assert!(faces.iter().all(|&at| got.turned.contains(&number(&good[at]))), "{name}: {:?}", got.turned);
     }
 }
+
+/// Loose faces of one ball that overlap a little where they meet are common, and no fault.
+#[test]
+fn patches_of_a_ball_that_overlap_a_little_are_none_of_them_turned() {
+    let [got] = &read(&records("cut/patches_overlap.stp"))[..] else { panic!() };
+    assert_eq!(got.body.faces().len(), 2);
+    assert!(!refused(got), "{:?} {:?} {:?}", got.turned, got.unsure, got.blind);
+}
