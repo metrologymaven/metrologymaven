@@ -166,12 +166,96 @@ fn balloons_are_carried_to_the_next_revision() {
         p.lab.ok("report.add_char_balloon@1", &p.callout(&b, &sheets[0], x));
     }
     let (c, _) = p.import("carry_two_revs/rev_c.pdf", "C");
-    p.lab.ok("report.carry_drawing_balloon@1", &[("from", s(&b)), ("to", s(&c))]);
+    let done = p.lab.ok("report.carry_drawing_balloon@1", &[("from", s(&b)), ("to", s(&c))]);
+    // There is no text at these places, so nobody can say that the new drawing asks for the same.
+    let notes: Vec<String> = list(&done, &["not_compared"]).iter().map(|n| text_at(n, &["note"]).unwrap()).collect();
+    assert!(notes.len() == 2 && notes[0].contains("no text can be read at the balloon there"), "{done:?}");
+    assert!(list(&done, &["changed"]).is_empty());
     assert_eq!(p.numbers(&c), ["1", "2"]);
     assert_eq!(p.numbers(&b), ["1", "2"]);
     p.lab.refused("report.carry_drawing_balloon@1", &[("from", s(&b)), ("to", s(&c))]);
     let all = p.lab.ok("report.list_drawing_balloon@1", &[("part_rev", s(&p.revision))]);
     assert_eq!(list(&all, &["revisions"]).len(), 2);
+}
+
+/// A carried balloon has the characteristic of the earlier revision. Where the new drawing says something else, no
+/// table states the old requirement as that of the new one.
+#[test]
+fn a_changed_callout_does_not_keep_its_old_requirement() {
+    let p = Part::new("balloons-changed");
+    let lab = &p.lab;
+    let propose = |rev: &str| {
+        let how = [("drawing_rev", s(rev)), ("dialect", s("ISO")), ("default_unit", s("mm"))];
+        list(&lab.ok("report.propose_balloons@1", &how), &["proposals"]).to_vec()
+    };
+    let read = |proposal: &CValue| text_at(proposal, &["callout", "raw_text", "text"]).unwrap();
+    let of =
+        |text: &str, all: &[CValue]| all.iter().find(|p| read(p) == text).unwrap_or_else(|| panic!("{all:?}")).clone();
+    let add = |rev: &str, proposal: &CValue| {
+        let at = |key: &str| at(proposal, &[key]).clone();
+        let given = [
+            ("plan", s(&p.plan)),
+            ("dialect", s("ISO")),
+            ("characteristic", at("characteristic")),
+            ("drawing_rev", s(rev)),
+            ("sheet", at("sheet")),
+            ("anchor", at("anchor")),
+            ("label", at("label")),
+        ];
+        text_at(&lab.ok("report.add_char_balloon@1", &given), &["balloon", "characteristic"]).unwrap()
+    };
+    let (a, _) = p.import("auto/vector_bracket.pdf", "A");
+    let first = propose(&a);
+    let texts = ["60.00 \u{b1}0.05", "18.50 \u{b1}0.05", "2X \u{d8}6.50 H7"];
+    for text in texts {
+        add(&a, &of(text, &first));
+    }
+    let export = |rev: &str, base: &str| [("drawing_rev", s(rev)), ("out_dir", s("root:work")), ("base", s(base))];
+    let table = |base: &str| fs::read_to_string(lab.0.join(format!("{base}-form3-starter.csv"))).unwrap();
+    lab.ok("report.export_balloon_pack@1", &export(&a, "a"));
+    // Two bores are two, also if the proposal was added by hand.
+    assert!(table("a").contains("number of features: 2"), "{}", table("a"));
+    assert!(!table("a").contains("taken from"), "{}", table("a"));
+
+    let b = p.import("auto/vector_bracket_b.pdf", "B").0;
+    let done = lab.ok("report.carry_drawing_balloon@1", &[("from", s(&a)), ("to", s(&b))]);
+    let [changed] = list(&done, &["changed"]) else { panic!("{done:?}") };
+    let note = text_at(changed, &["note"]).unwrap();
+    assert!(note.contains("60.00 \u{b1}0.05") && note.contains("60.30 \u{b1}0.02"), "{note}");
+    assert!(list(&done, &["not_compared"]).is_empty(), "{done:?}");
+    for base in ["b", "again"] {
+        let why = lab.refused("report.export_balloon_pack@1", &export(&b, base));
+        assert!(why.contains("report.callout_changed") && why.contains("60.30 \u{b1}0.02"), "{why}");
+    }
+    let now = propose(&b);
+    let new = of("60.30 \u{b1}0.02", &now);
+    let remarks = format!("{:?}", at(&new, &["remarks"]));
+    assert!(remarks.contains("callout_changed") && remarks.contains("balloon_at_same_place"), "{remarks}");
+    assert!(!now.iter().any(|p| read(p) == texts[1]), "{now:?}");
+
+    // The balloon gets the characteristic of the new callout, and keeps its number.
+    let made = add(&b, &new);
+    let all = lab.ok("report.list_balloon@1", &[("drawing_rev", s(&b))]);
+    let id = |n: &str| {
+        let of = |x: &&CValue| text_at(x, &["number"]).unwrap() == n;
+        text_at(list(&all, &["balloons"]).iter().find(of).unwrap(), &["id"]).unwrap()
+    };
+    lab.ok("report.remove_balloon@1", &[("balloon", s(&id("4")))]);
+    lab.ok("report.relink_balloon@1", &[("balloon", s(&id("1"))), ("characteristic", s(&made))]);
+    lab.ok("report.export_balloon_pack@1", &export(&b, "b"));
+    let text = table("b");
+    let row = |n: &str| text.lines().find(|l| l.starts_with(&format!("{n},"))).unwrap().to_owned();
+    assert!(row("1").contains("60.30") && !row("1").contains("taken from"), "{text}");
+    let same = "taken from drawing revision A, where the callout reads the same";
+    assert!(row("2").contains(same) && row("3").contains(same), "{text}");
+
+    // Over two revisions the text is still that of the first one, or of the one where it was linked.
+    let c = p.import("auto/vector_bracket_c.pdf", "C").0;
+    let done = lab.ok("report.carry_drawing_balloon@1", &[("from", s(&b)), ("to", s(&c))]);
+    let notes: Vec<String> = list(&done, &["changed"]).iter().map(|c| text_at(c, &["note"]).unwrap()).collect();
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(notes[0].contains("revision B, where the callout is 60.30"), "{notes:?}");
+    assert!(notes[1].contains("revision A, where the callout is 18.50"), "{notes:?}");
 }
 
 /// The preview of a carry writes nothing, and the carry can follow.

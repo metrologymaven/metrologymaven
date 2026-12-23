@@ -2,8 +2,9 @@
 
 use super::command::{is_on, ProposeEvent};
 use super::error::ProposeError;
-use super::model::{Proposal, Proposals};
+use super::model::{Origin, Proposal, Proposals};
 use crate::balloon::auto_export::COUNT_ATTRIBUTE;
+use crate::balloon::auto_parse::ParsedCallout;
 use crate::balloon::char::{add_char_balloon, AddCharBalloon, CharBalloon, CharBalloonEnv, CharBalloonError};
 use crate::balloon::register::{Balloon, BalloonRegister, Placement};
 use crate::balloon::sheet::SheetPoint;
@@ -80,7 +81,7 @@ pub fn adopt(
         let dialect = dialect.ok_or_else(|| refused(CharBalloonError::DialectMissing))?;
         let characteristic = a.characteristic.or_else(|| proposal.characteristic.clone());
         let mut characteristic = characteristic.ok_or(ProposeError::Incomplete { number })?;
-        let source = source(proposal);
+        let source = source(&proposal.callout, proposal.origin);
         characteristic.ext_attrs.retain(|a| source.iter().all(|s| s.name != a.name));
         characteristic.ext_attrs.extend(source);
         let place = Placement {
@@ -113,15 +114,15 @@ fn is_stale(register: &BalloonRegister, list: &Proposals, p: &Proposal) -> bool 
 
 /// Where the characteristic comes from, as attributes that go with it into every export: the text as
 /// drawn, the area it has on the sheet, its origin, and how many features it names.
-fn source(p: &Proposal) -> Vec<ExtAttribute> {
-    let area = p.callout.bbox;
+pub(super) fn source(callout: &ParsedCallout, origin: Origin) -> Vec<ExtAttribute> {
+    let area = callout.bbox;
     let mut out = vec![
-        ("drawing_text", p.callout.raw_text.untrusted_value().as_str().to_string()),
+        ("drawing_text", callout.raw_text.untrusted_value().as_str().to_string()),
         ("drawing_area", format!("{} {} {} {}", area.x0, area.y0, area.x1, area.y1)),
-        ("drawing_origin", p.origin.as_str().to_string()),
+        ("drawing_origin", origin.as_str().to_string()),
     ];
-    if p.callout.count > 1 {
-        out.push((COUNT_ATTRIBUTE, p.callout.count.to_string()));
+    if callout.count > 1 {
+        out.push((COUNT_ATTRIBUTE, callout.count.to_string()));
     }
     let attribute = |(name, value): (&str, String)| {
         // A text with control characters is kept in its escaped form.

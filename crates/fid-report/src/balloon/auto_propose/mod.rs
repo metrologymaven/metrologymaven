@@ -9,6 +9,7 @@
 //! through the same parser and are marked.
 
 pub mod adopt;
+mod carried;
 pub mod command;
 mod convert;
 pub mod defs;
@@ -18,6 +19,7 @@ mod place;
 pub mod zone;
 
 pub use adopt::{adopt, Accepted, Adoption};
+pub use carried::{carried, AtBalloon, Carried};
 pub use command::{execute, propose_balloons, ProposeEnv, ProposeEvent};
 pub use defs::command_defs;
 pub use error::ProposeError;

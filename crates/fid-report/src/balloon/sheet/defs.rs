@@ -317,6 +317,17 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
 
     let pair = |from: &str, to: &str| object(&["from", "to"], obj([("from", id(from)), ("to", id(to))]));
     let reasons: Vec<&str> = NotCarriedReason::ALL.iter().map(|r| r.as_str()).collect();
+    let callouts = |description: &str| {
+        let row = object(
+            &["from_revision", "note", "number"],
+            obj([
+                ("from_revision", obj([("type", text("string"))])),
+                ("note", obj([("type", text("string"))])),
+                ("number", obj([("type", text("string")), ("pattern", text(POS_INT_STR_PATTERN))])),
+            ]),
+        );
+        obj([("type", text("array")), ("description", text(description)), ("items", row)])
+    };
     let carry = def(Spec {
         name: "report.carry_drawing_balloon",
         title: "Carry balloons forward to a new drawing revision",
@@ -346,6 +357,8 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                         ("items", pair("Source balloon ID (UUIDv7).", "New balloon ID (UUIDv7).")),
                     ]),
                 ),
+                ("changed", callouts("The balloons at which this drawing says something else than the one that they are from. Their characteristics are not what it asks for, and no table is made with them.")),
+                ("not_compared", callouts("The balloons for which nobody knows whether this drawing asks for the same, and why. Compare the two drawings.")),
                 ("committed", obj([("type", text("boolean"))])),
                 (
                     "not_carried",

@@ -2,6 +2,7 @@
 
 use super::draw::ballooned_pdf;
 use super::require::Requirement;
+use crate::balloon::auto_propose::carried;
 use crate::balloon::auto_text::AutoTextError;
 use crate::balloon::block::{resolve, DrawingPayload, Sources};
 use crate::balloon::register::{BalloonEvent, BalloonRegister};
@@ -32,6 +33,13 @@ pub enum PackError {
     OutsideSheet {
         number: u32,
     },
+    /// The drawing has another text at a balloon of an earlier revision than that revision.
+    CalloutChanged {
+        number: u32,
+        note: String,
+        /// How many more there are.
+        more: usize,
+    },
     Pdf(AutoTextError),
     Sheet(SheetError),
     Report(ReportError),
@@ -44,6 +52,7 @@ impl PackError {
             PackError::NoBalloons => "report.no_balloons",
             PackError::NotPdf => "report.drawing_not_pdf",
             PackError::OutsideSheet { .. } => "report.balloon_outside_sheet",
+            PackError::CalloutChanged { .. } => "report.callout_changed",
             PackError::Pdf(e) => e.code(),
             PackError::Sheet(e) => e.code(),
             PackError::Report(e) => e.code(),
@@ -56,6 +65,16 @@ impl fmt::Display for PackError {
         match self {
             PackError::NotFound(what) => write!(f, "{}{{{what}}}", self.code()),
             PackError::OutsideSheet { number } => write!(f, "{}{{{number}}}", self.code()),
+            PackError::CalloutChanged { number, note, more } => {
+                write!(f, "{}{{{number}}}: balloon {number} is {note}", self.code())?;
+                if *more > 0 {
+                    write!(f, "; {more} more balloons are such")?;
+                }
+                f.write_str(
+                    ". Make the characteristic that this drawing asks for and link the balloon to it, or remove the \
+                     balloon and add one from the proposals for this drawing",
+                )
+            }
             PackError::NoBalloons | PackError::NotPdf => f.write_str(self.code()),
             PackError::Pdf(e) => e.fmt(f),
             PackError::Sheet(e) => e.fmt(f),
@@ -158,6 +177,12 @@ pub fn pack(from: PackSources<'_>, options: &PackOptions) -> Result<Pack, PackEr
             _ => None,
         })
         .collect();
+    let taken = carried(from.drawings, from.blobs, from.register, revision.id);
+    let mut changed = taken.iter().filter(|c| c.is_changed());
+    if let Some(first) = changed.next() {
+        return Err(PackError::CalloutChanged { number: first.number, note: first.note(), more: changed.count() });
+    }
+    let taken: BTreeMap<_, _> = taken.iter().map(|c| (c.balloon, c.note())).collect();
     let mut rows = Vec::new();
     for b in &balloons {
         let id = &b.characteristic;
@@ -168,11 +193,13 @@ pub fn pack(from: PackSources<'_>, options: &PackOptions) -> Result<Pack, PackEr
         }
         let spec = from.characteristics.specs.governing_spec(from.branch, id).flatten();
         let standards = spec.map_or(&[][..], |s| s.standards()).iter();
+        let mut requirement = Requirement::of(stored.characteristic());
+        requirement.more.extend(taken.get(&b.id).cloned());
         rows.push(Form3Row {
             number: b.number,
             sheet: sheet(b.sheet)?.index.saturating_add(1),
             zone: b.zone.as_ref().map(|z| z.untrusted_value().as_str().to_string()),
-            requirement: Requirement::of(stored.characteristic()),
+            requirement,
             standards: match (standards.len(), stated.get(id)) {
                 (0, Some(dialect)) => vec![format!("{} (edition not stated)", dialect.as_str().to_uppercase())],
                 _ => standards.map(standard).collect(),

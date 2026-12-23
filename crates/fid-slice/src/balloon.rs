@@ -366,11 +366,7 @@ fn read_as(p: &Proposal) -> String {
     let Some(c) = &p.characteristic else {
         return "       NOT READY: cannot be accepted here".to_owned();
     };
-    let mut r = Requirement::of_input(c);
-    if p.callout.count > 1 {
-        // Adopting the proposal adds this to the characteristic.
-        r.more.push(Requirement::features(&p.callout.count.to_string()));
-    }
+    let r = Requirement::of_input(c);
     format!("       read as: {}", reading(&r))
 }
 

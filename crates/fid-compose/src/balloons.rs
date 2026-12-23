@@ -35,12 +35,13 @@ use fid_project::{uuid_v7, Container, ObservationSource as _, SystemSource, Uuid
 use fid_registry::{CommandDef, DefError};
 use fid_replay::ReplayOutcome;
 use fid_report::balloon::auto_export::{PackSources, EXPORT_BALLOON_PACK};
-use fid_report::balloon::auto_propose::{ProposeEnv, PROPOSE_BALLOONS};
+use fid_report::balloon::auto_propose::{carried, AtBalloon, Carried, ProposeEnv, PROPOSE_BALLOONS};
 use fid_report::balloon::char::{self, CharBalloonEnv, CharsOn, ReplaySources, ADD_CHAR_BALLOON};
 use fid_report::balloon::register::{self, BalloonEvent, BalloonRegister, RegisterEnv, RegisterSink};
 use fid_report::balloon::sheet::{
-    self, DrawingBlobBackend as _, DrawingEvent, DrawingSheet, DrawingStore, ImportEnv, MemoryDrawingBlobs, SheetError,
-    UuidV7Gen, ADD_DRAWING_BALLOON, CARRY_DRAWING_BALLOON, LIST_DRAWING_BALLOON, SET_SIZE_DRAWING_BALLOON,
+    self, DrawingBlobBackend as _, DrawingEvent, DrawingRevId, DrawingSheet, DrawingStore, ImportEnv,
+    MemoryDrawingBlobs, SheetError, UuidV7Gen, ADD_DRAWING_BALLOON, CARRY_DRAWING_BALLOON, LIST_DRAWING_BALLOON,
+    SET_SIZE_DRAWING_BALLOON,
 };
 use fid_report::fmt::Catalog;
 use fid_report_out::balloon_pack::{self, PackRequest, PreparedPack};
@@ -99,6 +100,7 @@ fn refused(code: &str, e: impl Display) -> BusError {
         | "report.no_balloons"
         | "report.drawing_not_pdf"
         | "report.export_exists"
+        | "report.callout_changed"
         | "report.carry_target_invalid" => not_now(e),
         _ => invalid(e),
     }
@@ -235,6 +237,20 @@ fn text<'a>(params: &'a CValue, key: &str) -> Option<&'a str> {
     }
 }
 
+/// What the new drawing says at the balloons that were carried to it.
+fn add_compared(done: &mut CValue, state: &State, params: &CValue) -> Result<(), BusError> {
+    let to = Uuid::parse(text(params, "to").unwrap_or_default()).map_err(failed)?;
+    let to = DrawingRevId::new(to).ok_or_else(|| failed("no drawing revision"))?;
+    let all = carried(&state.drawings, &state.blobs, &state.register, to);
+    let rows =
+        |of: &dyn Fn(&Carried) -> bool| CValue::Arr(all.iter().filter(|c| of(c)).map(Carried::to_value).collect());
+    if let CValue::Obj(done) = done {
+        done.insert("changed".into(), rows(&|c| c.is_changed()));
+        done.insert("not_compared".into(), rows(&|c| matches!(c.at, AtBalloon::NotCompared(_))));
+    }
+    Ok(())
+}
+
 impl Adapter {
     /// Runs the command on `state`, which is a copy in memory, also in a dry run. What it changed is in
     /// the journals of `state`.
@@ -276,7 +292,9 @@ impl Adapter {
             }
             CARRY_DRAWING_BALLOON => {
                 let mut sink = RegisterSink { register: &mut state.register, chars: &CharsOn(&state.gdt, SEEN) };
-                refuse!(sheet::execute_carry(params, &mut state.drawings, &mut sink, &mut NewIds))
+                let mut done = refuse!(sheet::execute_carry(params, &mut state.drawings, &mut sink, &mut NewIds))?;
+                add_compared(&mut done, state, params)?;
+                Ok(done)
             }
             ADD_CHAR_BALLOON => {
                 let mut source = SystemSource;

@@ -4,6 +4,8 @@
 Generates:
 - vector_bracket.pdf        (AC-1: A3 landscape vector PDF with 12 dimensions and 3 GD&T frames + ToUnicode CMap)
 - vector_bracket.truth.json (AC-1: ground-truth integer 0.01 mm SheetRect bounds for all 15 callouts)
+- vector_bracket_b.pdf      (RPT.BALLOON.SHEET.CARRY: the same with 60.30 +-0.02 in place of 60.00 +-0.05)
+- vector_bracket_c.pdf      (RPT.BALLOON.SHEET.CARRY: the same with 18.55 +-0.05 in place of 18.50 +-0.05)
 - scanned_only.pdf          (AC-2: A4 PDF containing a raster Image XObject and zero vector text runs)
 - two_sheets.pdf            (RPT.BALLOON.AUTO.PROPOSE: two sheets, and a text beyond the edge)
 - empty_sheet.pdf           (RPT.BALLOON.AUTO.PROPOSE: a sheet without anything on it)
@@ -117,7 +119,8 @@ def encode_pdf_hex_string(text: str) -> str:
     return "<" + out.hex().upper() + ">"
 
 
-def make_vector_bracket() -> tuple[bytes, bytes]:
+def make_vector_bracket(changed: dict[str, str] | None = None) -> tuple[bytes, bytes]:
+    """`changed` has the callouts that a later revision of the drawing states otherwise."""
     # 12 dimensions + 3 GD&T feature control frames = 15 callouts on A3 landscape (420 x 297 mm).
     # Coordinates given in top-left sheet millimetres (x_mm, y_baseline_mm, font_mm, angle_deg, text, boxed)
     # Note: in PDF user space (origin bottom-left), y_pdf_pt = (A3_H_MM - y_baseline_mm) * PT_PER_MM.
@@ -140,6 +143,8 @@ def make_vector_bracket() -> tuple[bytes, bytes]:
         (185.0, 212.0, 3.5, 0, "\u22a5 | 0.02 | A", True),
         (295.0, 212.0, 3.5, 0, "\u23e5 | 0.01", True),
     ]
+
+    callouts = [(*c[:4], (changed or {}).get(c[4], c[4]), c[5]) for c in callouts]
 
     lines = [
         "0.5 w",
@@ -514,6 +519,8 @@ def main() -> int:
     files = {
         "vector_bracket.pdf": vec_pdf,
         "vector_bracket.truth.json": truth_json,
+        "vector_bracket_b.pdf": make_vector_bracket({"60.00 \u00b10.05": "60.30 \u00b10.02"})[0],
+        "vector_bracket_c.pdf": make_vector_bracket({"18.50 \u00b10.05": "18.55 \u00b10.05"})[0],
         "scanned_only.pdf": scan_pdf,
         "two_sheets.pdf": make_two_sheets(),
         "empty_sheet.pdf": make_sheets([([], [])]),

@@ -48,6 +48,9 @@ words!(
         OcrText = "ocr_text",
         /// A balloon of the register points at this callout already, for another of its requirements.
         BalloonAtSamePlace = "balloon_at_same_place",
+        /// The balloon at this callout is from an earlier revision of the drawing, where the text was another one.
+        /// Its characteristic is not this requirement.
+        CalloutChanged = "callout_changed",
         /// The balloon covers something, because no free place was found near the callout.
         NoFreePlace = "no_free_place",
         /// No ready characteristic: the callout has the confidence `low`.

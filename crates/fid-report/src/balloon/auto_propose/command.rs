@@ -1,6 +1,8 @@
 //! `report.propose_balloons@1`: reads the drawing and works out the proposals. It changes neither the
 //! register nor the characteristics.
 
+use super::adopt::source;
+use super::carried::carried;
 use super::convert::characteristic;
 use super::error::ProposeError;
 use super::model::{
@@ -52,12 +54,14 @@ pub fn propose_balloons(env: &ProposeEnv<'_>, p: &ProposeBalloons) -> Result<Pro
     }
 
     let balloons = env.register.list(p.drawing_rev);
+    let changed = carried(env.drawings, env.blobs, env.register, p.drawing_rev);
+    let changed: BTreeSet<BalloonId> = changed.iter().filter(|c| c.is_changed()).map(|c| c.balloon).collect();
     let mut number = env.register.max_number(p.drawing_rev);
     let mut out =
         Proposals { drawing_rev: p.drawing_rev, dialect: p.dialect, proposals: Vec::new(), sheets: Vec::new() };
     for sheet in sheets {
         let here: Vec<&Balloon> = balloons.iter().filter(|b| b.sheet == sheet).collect();
-        let summary = propose_sheet(env, p, sheet, &here, &mut number, &mut out.proposals)?;
+        let summary = propose_sheet(env, p, sheet, (&here, &changed), &mut number, &mut out.proposals)?;
         out.sheets.push(summary);
     }
     Ok(out)
@@ -106,7 +110,7 @@ fn propose_sheet(
     env: &ProposeEnv<'_>,
     p: &ProposeBalloons,
     sheet: SheetId,
-    balloons: &[&Balloon],
+    (balloons, changed): (&[&Balloon], &BTreeSet<BalloonId>),
     number: &mut u32,
     proposals: &mut Vec<Proposal>,
 ) -> Result<SheetSummary, ProposeError> {
@@ -149,7 +153,9 @@ fn propose_sheet(
         board.add(b.anchor, b.label);
     }
     let lines = by_line(parsed.callouts);
-    let done = already_there(&lines, balloons);
+    // One of an earlier revision with another text is no balloon of this callout.
+    let own: Vec<&Balloon> = balloons.iter().filter(|b| !changed.contains(&b.id)).copied().collect();
+    let done = already_there(&lines, &own);
     for (line, done) in lines.into_iter().zip(done) {
         if done {
             summary.already_ballooned += count(line.callouts.len());
@@ -179,8 +185,15 @@ fn propose_sheet(
             remarks.extend(from_ocr.then_some(Remark::OcrText));
             remarks.extend((!there.is_empty()).then_some(Remark::BalloonAtSamePlace));
             remarks.extend((!place.free).then_some(Remark::NoFreePlace));
+            let other = there.iter().any(|b| changed.contains(b));
+            remarks.extend(other.then_some(Remark::CalloutChanged));
             remarks.sort_unstable();
             remarks.dedup();
+            let origin = if from_ocr { Origin::OcrCandidate } else { Origin::VectorParse };
+            // Whoever adds it as it is keeps the text of the drawing and for how many features it stands.
+            if let Some(characteristic) = &mut characteristic {
+                characteristic.ext_attrs.extend(source(&callout, origin));
+            }
             *number =
                 number.checked_add(1).ok_or(ProposeError::LimitExceeded { limit: "number", max: MAX_PROPOSALS })?;
             proposals.push(Proposal {
@@ -189,7 +202,7 @@ fn propose_sheet(
                 anchor: place.anchor,
                 label: place.label,
                 zone: p.zone_grid.and_then(|g| g.zone(middle(area), bounds)),
-                origin: if from_ocr { Origin::OcrCandidate } else { Origin::VectorParse },
+                origin,
                 callout,
                 characteristic,
                 remarks,
@@ -243,7 +256,7 @@ fn already_there(lines: &[CalloutLine], balloons: &[&Balloon]) -> Vec<bool> {
 
 /// Whether a text is so close to a callout that it may belong to it: one letter height away, or four along
 /// the text.
-fn is_near(callout: SheetRect, text: SheetRect) -> bool {
+pub(super) fn is_near(callout: SheetRect, text: SheetRect) -> bool {
     let (a, b) = (cut(callout), cut(text));
     let h = a.width().min(a.height());
     let (dx, dy) = if a.width() >= a.height() { (4 * h, h) } else { (h, 4 * h) };
