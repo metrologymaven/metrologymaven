@@ -407,10 +407,9 @@ jobs:
           share=$(mktemp -d /tmp/mm-page.XXXXXX)
           cp -R dist packaging docs target/debug/fid-xtask "$share"
           chmod -R a+rX "$share"
-          page="$share/docs/cli/first-report.md" folder=/Users/mmsmoke/metrology
-          sudo "$share/fid-xtask" page-run --page "$page" --folder "$folder" --settings
           cd /tmp
-          sudo -u mmsmoke -H "$share/packaging/macos/page.sh" "$share/dist" "$share/fid-xtask" "$page" "$folder"
+          sudo -u mmsmoke -H "$share/packaging/macos/page.sh" "$share/dist" "$share/fid-xtask" \
+            "$share/docs/cli/first-report.md"
       - name: Install and remove with nobody there to answer
         run: |
           set -euo pipefail
