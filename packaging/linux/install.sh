@@ -14,6 +14,7 @@ binary='@BINARY@'
 version='@VERSION@'
 desktop='@DESKTOP@'
 mime='@MIME@'
+icon='@ICON_FILE@'
 
 fail() {
     echo "install.sh: $1" >&2
@@ -127,7 +128,9 @@ done <"$here/FILES"
 if [ -n "$desktop" ]; then
     sed "s|@EXE@|$(printf '%s' "$link" | sed 's/[&|]/\\&/g')|" "$here/integration/app.desktop" >"$work/entry"
     add "$work/entry" "$data/applications/$desktop"
-    add "$here/integration/mime.xml" "$data/mime/packages/$mime"
+    add "$here/integration/icon.png" "$data/icons/hicolor/256x256/apps/$icon"
+    # Only an app that opens files has a type for them.
+    [ -z "$mime" ] || add "$here/integration/mime.xml" "$data/mime/packages/$mime"
     {
         printf 'id = "%s"\n' "$package"
         printf 'version = "%s"\n' "$version"

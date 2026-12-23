@@ -384,6 +384,69 @@ fn an_imported_pcurve_that_cannot_be_evaluated_disagrees_without_bound() {
     );
 }
 
+/// The PcurveMismatch deviations when the bottom pcurve of the pcurve_mismatch sheet runs along
+/// `v = at` of a bilinear patch over [0, 1]^2, on which one unit of a parameter is 1 m. The edge runs
+/// along the end `v = 0` of the patch.
+fn off_a_bottom_pcurve_at(at: f64) -> Vec<f64> {
+    let mut script = load("defects/pcurve_mismatch.json");
+    let J::Obj(ref mut top) = script else { panic!() };
+    let nums = |xs: &[f64]| J::Arr(xs.iter().map(|&x| J::Num(x)).collect());
+    let J::Arr(ref mut coedges) = top.get_mut("coedges").unwrap() else { panic!() };
+    let J::Obj(ref mut bottom) = coedges[0] else { panic!() };
+    let J::Obj(ref mut line) = bottom.get_mut("pcurve").unwrap() else { panic!() };
+    line.insert("origin".to_string(), nums(&[0.0, at]));
+    let J::Arr(ref mut faces) = top.get_mut("faces").unwrap() else { panic!() };
+    let J::Obj(ref mut face) = faces[0] else { panic!() };
+    let corners = [[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]];
+    let patch = [
+        ("type", J::Str("nurbs".to_string())),
+        ("degree_u", J::Num(1.0)),
+        ("degree_v", J::Num(1.0)),
+        ("knots_u", nums(&[0.0, 0.0, 1.0, 1.0])),
+        ("knots_v", nums(&[0.0, 0.0, 1.0, 1.0])),
+        ("n_u", J::Num(2.0)),
+        ("n_v", J::Num(2.0)),
+        ("ctrl", J::Arr(corners.iter().map(|c| nums(c)).collect())),
+        ("weights", J::Null),
+        ("periodic_u", J::Bool(false)),
+        ("periodic_v", J::Bool(false)),
+    ];
+    face.insert("surface".to_string(), J::Obj(patch.map(|(k, v)| (k.to_string(), v)).into_iter().collect()));
+    let r = validate(&builder(&script).build().unwrap(), TOL, None).unwrap();
+    let bottom = TopologyId::Imported(fid_geo_cad::Label::new("c-bottom").unwrap());
+    let far = r.defects.into_iter().filter_map(|d| match d {
+        Defect::PcurveMismatch { coedge, deviation_m } => {
+            assert_eq!(coedge, bottom);
+            Some(deviation_m)
+        }
+        _ => None,
+    });
+    far.collect()
+}
+
+#[test]
+fn a_pcurve_rounded_beyond_the_end_of_a_spline_surface_is_no_defect() {
+    // CAD systems round the pcurve of an edge along the side of a patch.
+    assert!(off_a_bottom_pcurve_at(-(2f64.powi(-30))).is_empty());
+}
+
+#[test]
+fn how_far_a_pcurve_runs_beyond_a_spline_surface_counts_in_metres() {
+    // The image is the end of the patch, on the edge: all of the deviation is what lies beyond. Inside
+    // of the patch the same distance is that of the image.
+    assert_eq!(off_a_bottom_pcurve_at(-(2f64.powi(-20))), [2f64.powi(-20)]);
+    assert_eq!(off_a_bottom_pcurve_at(2f64.powi(-20)), [2f64.powi(-20)]);
+}
+
+#[test]
+fn a_pcurve_far_outside_of_a_spline_surface_has_no_deviation() {
+    // 1/1024 of the range is still measured; more is no rounding.
+    assert_eq!(off_a_bottom_pcurve_at(-(2f64.powi(-10))), [2f64.powi(-10)]);
+    for past in [2f64.powi(-9), 0.25, 3.0] {
+        assert_eq!(off_a_bottom_pcurve_at(-past), [f64::INFINITY], "{past:e}");
+    }
+}
+
 #[test]
 fn a_flipped_seamed_band_is_measured_and_reported() {
     // Hand-labelled: the capped cylinder with a seam (its side loop winds zero periods, so its

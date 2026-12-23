@@ -53,7 +53,7 @@ use fid_registry::{
     compile_command, evaluate, CommandDef, ContextTypes, DefError, FieldPath, PredContext, PredError, Predicate, Type,
     Value, Verdict,
 };
-use fid_types::CommandId;
+use fid_types::{is_principal_id, CommandId};
 use fid_uuid::Uuid;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -80,7 +80,7 @@ pub const MAX_PARAMS_BYTES: usize = 4096;
 /// Deepest accepted nesting of a parameter document.
 pub const MAX_PARAMS_DEPTH: usize = 4;
 /// Longest principal ID, in bytes (same bound as the roster's principal identities, #165).
-pub const MAX_PRINCIPAL_ID_BYTES: usize = 128;
+pub const MAX_PRINCIPAL_ID_BYTES: usize = fid_types::MAX_PRINCIPAL_ID_BYTES;
 
 /// The cancel precondition, in FPL: the caller is a human, or the caller is the job's own
 /// principal (same kind and ID). Same rule as the leaf's
@@ -156,24 +156,20 @@ fn canon_error(e: CanonError) -> BusError {
 
 // ------------------------------------------------------------------ principals
 
-/// A principal ID as the bus derived it from the channel: 1..=[`MAX_PRINCIPAL_ID_BYTES`]
-/// printable ASCII characters with no spaces and no upper-case letters. As decided for the
-/// roster's principal identities (#165), an ID that is not already lowercase is refused
-/// rather than folded, so case variants of one identity can never pass as separate
-/// principals; IDs then compare exactly.
+/// A principal ID as the bus derived it from the channel: one of [`is_principal_id`]. As
+/// decided for the roster's principal identities (#165), an ID in another spelling is refused
+/// rather than folded, so variants of one identity can never pass as separate principals; IDs
+/// then compare exactly.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PrincipalId(String);
 
 impl PrincipalId {
     /// Parses a principal ID; anything else is `validation/name`.
     pub fn parse(s: &str) -> Result<PrincipalId, BusError> {
-        let ok = !s.is_empty()
-            && s.len() <= MAX_PRINCIPAL_ID_BYTES
-            && s.bytes().all(|b| b.is_ascii_graphic() && !b.is_ascii_uppercase());
-        if !ok {
+        if !is_principal_id(s) {
             return Err(validation(
                 ValidationReason::Name,
-                "principal ID must be 1..=128 printable ASCII characters, no spaces, no upper case",
+                "principal ID must be 1..=128 printable ASCII characters, no spaces, no upper case, or a Windows SID (S-1-...)",
             ));
         }
         Ok(PrincipalId(s.to_string()))

@@ -182,6 +182,31 @@ impl Writer for StepWriter {
 fn prop(kind: &str) -> CValue {
     Obj(BTreeMap::from([("type".into(), Str(kind.into()))]))
 }
+const MARGIN_TEXT: &str = "How far to widen the extents taken from fitted points, on every side: a length with its \
+     unit, never a plain number. `unit` is the unit of the file and does not apply here.";
+const EXTENTS_TEXT: &str =
+    "Where to cut lines, planes, cylinders and cones that have no ends of their own, by element ID. \
+     Each bound is a length with its unit, as in {\"unit\": \"mm\", \"value\": \"-5\"}, never a plain number; \
+     `unit` is the unit of the file and does not apply here. Bounds are measured from the element's own \
+     origin: [from, to] along the axis of a line, cylinder or cone, [from, to, from, to] along the first \
+     and the second axis of a plane.";
+fn length() -> CValue {
+    Obj(BTreeMap::from([
+        ("type".into(), Str("number".into())),
+        ("x-quantity".into(), Str("length".into())),
+        ("x-unit".into(), Str("m".into())),
+    ]))
+}
+/// The bounds of each element, each of them `item`.
+fn map_of_bounds(item: CValue) -> CValue {
+    let bounds = Obj(BTreeMap::from([
+        ("type".into(), Str("array".into())),
+        ("items".into(), item),
+        ("minItems".into(), Num(2.0)),
+        ("maxItems".into(), Num(4.0)),
+    ]));
+    Obj(BTreeMap::from([("type".into(), Str("object".into())), ("additionalProperties".into(), bounds)]))
+}
 pub fn command_defs() -> std::result::Result<Vec<fid_registry::CommandDef>, fid_registry::DefError> {
     let bad = || fid_registry::DefError::BadId(FORMAT.into());
     let mut reg = Registry::new();
@@ -216,17 +241,28 @@ pub fn command_defs() -> std::result::Result<Vec<fid_registry::CommandDef>, fid_
         ])),
     );
     props.insert("frame".into(), prop("string"));
-    props.insert(
-        "margin".into(),
-        Obj(BTreeMap::from([
-            ("type".into(), Str("number".into())),
-            ("x-quantity".into(), Str("length".into())),
-            ("x-unit".into(), Str("m".into())),
-            ("minimum".into(), Num(0.0)),
-        ])),
-    );
-    props.insert("extents".into(), prop("object"));
+    let described = |schema: CValue, text: &str| match schema {
+        Obj(mut o) => {
+            o.insert("description".into(), Str(text.into()));
+            Obj(o)
+        }
+        other => other,
+    };
+    let Obj(mut margin) = length() else { return Err(bad()) };
+    margin.insert("minimum".into(), Num(0.0));
+    props.insert("margin".into(), described(Obj(margin), MARGIN_TEXT));
+    props.insert("extents".into(), described(map_of_bounds(length()), EXTENTS_TEXT));
     props.insert("skip_unsupported".into(), prop("boolean"));
+    // A quantity that is a plain number means metres on the bus, whatever `unit` says. Both lengths
+    // are refused in that form: these see the value as it was entered.
+    let only = |key: &str, schema: CValue| {
+        Obj(BTreeMap::from([("properties".into(), Obj(BTreeMap::from([(key.to_string(), schema)])))]))
+    };
+    let entered = BTreeMap::from([
+        ("margin".to_string(), only("margin", prop("object"))),
+        ("extents".to_string(), only("extents", map_of_bounds(prop("object")))),
+    ]);
+    schema.insert("dependentSchemas".into(), Obj(entered));
     schema.insert("required".into(), Arr(["elements", "unit", "target"].into_iter().map(|s| Str(s.into())).collect()));
     Ok(vec![def])
 }

@@ -9,6 +9,7 @@ use fid_xtask::rel::keys::{check, KeyRow, KeysError, TEST_KEYS};
 use fid_xtask::rel::sign::{self, presign_digest, sign, Key, KeyClass, Published, Request, SignFail, Source, SOURCES};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/rel/sign")
@@ -19,7 +20,10 @@ struct Temp(PathBuf);
 impl Temp {
     /// A copy of the fixtures to change.
     fn new(name: &str) -> Temp {
-        let dir = std::env::temp_dir().join(format!("fid-rel-sign-{name}-{}", std::process::id()));
+        // The number keeps two tests that chose the same name apart; they run at the same time.
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        let n = COUNT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("fid-rel-sign-{name}-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         for file in files(&fixtures()) {
             let to = dir.join(&file);

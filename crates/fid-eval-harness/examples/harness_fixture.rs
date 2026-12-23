@@ -327,6 +327,8 @@ fn leaver() {
     let locked = std::path::Path::new("../roots/write/out/locked");
     std::fs::create_dir(locked).unwrap();
     std::fs::write(locked.join("a"), "x").unwrap();
+    // The tests that start this run on Unix only; elsewhere it has to compile.
+    #[cfg(unix)]
     std::fs::set_permissions(locked, std::os::unix::fs::PermissionsExt::from_mode(0o555)).unwrap();
 }
 
