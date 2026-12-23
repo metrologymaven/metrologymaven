@@ -27,7 +27,7 @@
         "source": {
           "type": "string"
         },
-        "unit": {
+        "unit": {"description": "The unit of the lengths in this call that are plain numbers, such as mm or in. A length that has its own unit keeps it.", 
           "type": "string"
         },
         "translate": {
@@ -380,19 +380,19 @@
         "tertiary"
       ],
       "properties": {
-        "primary": {
+        "primary": {"description": "The points of the primary direction, at least 3. Each has `point`, the ID of a hit or of a point set with one point, and, unless it is a hit that has them, its `nominal` place [x, y, z] and its `direction` [x, y, z]. Plain numbers of a place are in the unit that `unit` names, or metres without it.", 
           "type": "array",
           "items": {
             "type": "object"
           }
         },
-        "secondary": {
+        "secondary": {"description": "The points of the secondary direction, at least 2. Each has `point`, the ID of a hit or of a point set with one point, and, unless it is a hit that has them, its `nominal` place [x, y, z] and its `direction` [x, y, z]. Plain numbers of a place are in the unit that `unit` names, or metres without it.", 
           "type": "array",
           "items": {
             "type": "object"
           }
         },
-        "tertiary": {
+        "tertiary": {"description": "The points of the tertiary direction, at least 1. Each has `point`, the ID of a hit or of a point set with one point, and, unless it is a hit that has them, its `nominal` place [x, y, z] and its `direction` [x, y, z]. Plain numbers of a place are in the unit that `unit` names, or metres without it.", 
           "type": "array",
           "items": {
             "type": "object"
@@ -401,7 +401,7 @@
         "parent": {
           "type": "string"
         },
-        "unit": {
+        "unit": {"description": "The unit of the lengths in this call that are plain numbers, such as mm or in. A length that has its own unit keeps it.", 
           "type": "string"
         },
         "threshold": {
@@ -553,7 +553,7 @@
         "points"
       ],
       "properties": {
-        "points": {
+        "points": {"description": "The points. Each has a `name`, its `nominal` place [x, y, z], its `vector` [x, y, z], `locked`, which is true when it holds the part, and `source`: {\"Hit\": {\"element\": ID}} or {\"Surface\": {\"mesh\": ID}}. Plain numbers of a place are in the unit that `unit` names, or metres without it.", 
           "type": "array",
           "items": {
             "type": "object"
@@ -566,7 +566,7 @@
         "parent": {
           "type": "string"
         },
-        "unit": {
+        "unit": {"description": "The unit of the lengths in this call that are plain numbers, such as mm or in. A length that has its own unit keeps it.", 
           "type": "string"
         },
         "threshold": {

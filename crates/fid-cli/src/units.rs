@@ -299,6 +299,17 @@ impl<'s> Walk<'s> {
                     .map(|(i, x)| self.typed(x, &self.of_item(schemas, i, x), say, depth + 1))
                     .collect::<Result<_, _>>()?,
             ),
+            // As people write it: `{"value": 1, "unit": "mm"}`; the bus takes the decimal as a text.
+            (CValue::Obj(o), Some(kind)) if o.len() == 2 => match (o.get("value"), o.get("unit")) {
+                (Some(CValue::Num(x)), Some(CValue::Str(own))) => {
+                    let x = fid_canon::format_number(*x).unwrap_or_default();
+                    say(&CValue::Str(format!("{x}{own}")), kind, unit)?
+                }
+                (Some(CValue::Str(x)), Some(CValue::Str(own))) if !own.is_ascii() || kind == "area" => {
+                    say(&CValue::Str(format!("{x}{own}")), kind, unit)?
+                }
+                _ => v.clone(),
+            },
             (CValue::Obj(o), None) => CValue::Obj(
                 o.iter()
                     .map(|(k, x)| Ok((k.clone(), self.typed(x, &self.of_member(schemas, k, x), say, depth + 1)?)))

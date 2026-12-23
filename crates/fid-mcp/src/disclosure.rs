@@ -806,6 +806,14 @@ fn strs(items: &[&str]) -> CValue {
     CValue::Arr(items.iter().map(|x| s(x)).collect())
 }
 
+/// What a command ID is, for a client that has not seen one.
+const COMMAND_TEXT: &str = "A command ID as tools_search_tools gives it, such as fit.ls_plane@1.";
+
+/// The schema of a parameter with what it means.
+fn told(description: &str, ty: CValue) -> CValue {
+    obj([("description", s(description)), ("type", ty)])
+}
+
 fn def_value(
     id: &str,
     title: &str,
@@ -845,9 +853,19 @@ fn search_tools_def() -> CValue {
         (
             "properties",
             obj([
-                ("cursor", obj([("type", strs(&["string", "null"]))])),
-                ("domain", obj([("type", strs(&["string", "null"]))])),
-                ("keyword", obj([("type", strs(&["string", "null"])), ("x-untrusted", CValue::Bool(true))])),
+                ("cursor", told("The `next` of the page before, for the same search.", strs(&["string", "null"]))),
+                ("domain", told("The first part of a command ID, such as fit in fit.ls_plane@1.", strs(&["string", "null"]))),
+                (
+                    "keyword",
+                    obj([
+                        (
+                            "description",
+                            s("One word, or a part of one, in the ID, title or description of a tool, such as cylinder."),
+                        ),
+                        ("type", strs(&["string", "null"])),
+                        ("x-untrusted", CValue::Bool(true)),
+                    ]),
+                ),
             ]),
         ),
         ("type", s("object")),
@@ -895,7 +913,7 @@ fn search_tools_def() -> CValue {
 fn describe_tool_def() -> CValue {
     let params_schema = obj([
         ("additionalProperties", CValue::Bool(false)),
-        ("properties", obj([("command", obj([("type", s("string"))]))])),
+        ("properties", obj([("command", told(COMMAND_TEXT, s("string")))])),
         ("required", strs(&["command"])),
         ("type", s("object")),
     ]);
@@ -973,7 +991,13 @@ fn invoke_readonly_def() -> CValue {
         ("additionalProperties", CValue::Bool(false)),
         (
             "properties",
-            obj([("args", obj([("type", strs(&["object", "null"]))])), ("command", obj([("type", s("string"))]))]),
+            obj([
+                (
+                    "args",
+                    told("The command's own parameters, as tools_describe_tool shows them.", strs(&["object", "null"])),
+                ),
+                ("command", told(COMMAND_TEXT, s("string"))),
+            ]),
         ),
         ("required", strs(&["command"])),
         ("type", s("object")),
@@ -997,7 +1021,7 @@ fn enable_tools_def() -> CValue {
             obj([(
                 "commands",
                 obj([
-                    ("items", obj([("type", s("string"))])),
+                    ("items", told(COMMAND_TEXT, s("string"))),
                     ("maxItems", CValue::Num(MAX_ENABLE_BATCH_SIZE as f64)),
                     ("minItems", CValue::Num(1.0)),
                     ("type", s("array")),

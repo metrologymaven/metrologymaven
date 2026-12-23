@@ -156,16 +156,29 @@ pub fn authorise_class(principal: &Principal, def: &CommandDef) -> Result<(), Bu
     let kind = principal.kind();
     match class_rule(kind, def.side_effect, def.human_only) {
         ClassRule::Allow => Ok(()),
-        ClassRule::Refuse(reason) => Err(BusError::Policy(
-            reason,
-            Detail::new(&format!(
-                "a person has to confirm the command {}@{} (class {}); this is {}",
-                def.id,
-                def.major,
-                def.side_effect.as_str(),
-                super::fs::caller(kind)
-            )),
-        )),
+        ClassRule::Refuse(reason) => {
+            // A person at the command line is a script to the bus, and has to learn why.
+            let way_on = match (reason, kind) {
+                (PolicyReason::HumanOnly, PrincipalKind::Script) if def.id == "journal.promote_branch" => {
+                    ", and this version cannot take that confirmation yet (docs/cli/connect-an-agent.md says what you \
+                     can do instead)"
+                }
+                (PolicyReason::HumanOnly, PrincipalKind::Script) => {
+                    ", and this version cannot take that confirmation yet"
+                }
+                _ => "",
+            };
+            Err(BusError::Policy(
+                reason,
+                Detail::new(&format!(
+                    "a person has to confirm the command {}@{} (class {}); this is {}{way_on}",
+                    def.id,
+                    def.major,
+                    def.side_effect.as_str(),
+                    super::fs::caller(kind)
+                )),
+            ))
+        }
     }
 }
 

@@ -5,8 +5,8 @@ use crate::{
     ConversionRecord, ElementTree, SelectionRegistry, TreeEntry,
 };
 use fid_geo_dist::{
-    batch::project_batch_checked, summary, BatchConfig, BatchSummary, BodyTarget, FaceSetTarget, MeshTarget,
-    Projection, ProjectionOptions, ProjectionTarget, SignTarget, TriangleSubset,
+    batch::project_batch_checked, summary, BatchConfig, BatchSummary, BodyTarget, FaceSetTarget, HitSign, MeshTarget,
+    Projection, ProjectionOptions, ProjectionTarget, SignStatus, SignTarget, TriangleSubset,
 };
 use fid_geo_frame::{AuthoredQuantity, Unit};
 use fid_geo_index::PrimitiveBvh;
@@ -49,6 +49,18 @@ pub struct Projected {
     pub conversion: Option<ConversionRecord>,
 }
 
+/// Why a hit has no sign (a stable code), or `None` when it has one.
+fn no_sign(sign: HitSign) -> Option<&'static str> {
+    match sign {
+        HitSign::Mesh(SignStatus::Undefined(why)) | HitSign::Cad(SignStatus::Undefined(why)) => Some(why.code()),
+        HitSign::Mesh(SignStatus::Undecidable) | HitSign::Cad(SignStatus::Undecidable) => Some("undecidable"),
+        HitSign::Mesh(SignStatus::Outside | SignStatus::Inside | SignStatus::OnSurface)
+        | HitSign::Cad(SignStatus::Outside | SignStatus::Inside | SignStatus::OnSurface)
+        | HitSign::Along
+        | HitSign::PointNormal => None,
+    }
+}
+
 impl Projected {
     pub fn to_value(&self) -> V {
         let s = self.summary;
@@ -69,12 +81,18 @@ impl Projected {
             .iter()
             .map(|r| match r {
                 Projection::NoHit => text("no_hit"),
-                Projection::Hit(h) => obj([
-                    ("foot", V::Arr(h.foot.map(V::Num).to_vec())),
-                    ("signed_distance_m", V::Num(h.signed_distance)),
-                    ("sign_defined", V::Bool(h.sign_defined())),
-                    ("entity_id", V::Num(h.entity_id as f64)),
-                ]),
+                Projection::Hit(h) => {
+                    let reason = no_sign(h.sign);
+                    obj([
+                        ("foot", V::Arr(h.foot.map(V::Num).to_vec())),
+                        ("distance_m", V::Num(h.distance)),
+                        // Without a sign of record the kernel's field holds the unsigned distance.
+                        ("signed_distance_m", if reason.is_none() { V::Num(h.signed_distance) } else { V::Null }),
+                        ("sign_defined", V::Bool(reason.is_none())),
+                        ("sign_undefined_reason", reason.map_or(V::Null, text)),
+                        ("entity_id", V::Num(h.entity_id as f64)),
+                    ])
+                }
             })
             .collect();
         obj([("summary", summary), ("results", V::Arr(results))])
@@ -238,15 +256,35 @@ pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
         ("points", ty("integer")),
         ("sign_undefined", ty("integer")),
     ]);
-    let hit = obj([("entity_id", ty("integer")), ("sign_defined", ty("boolean"))]);
+    let described = |mut schema: V, what: &str| {
+        if let V::Obj(fields) = &mut schema {
+            fields.insert("description".to_owned(), text(what));
+        }
+        schema
+    };
+    let or_null = |schema: V| obj([("oneOf", V::Arr(vec![schema, ty("null")]))]);
+    let hit = schema(
+        &["foot", "distance_m", "signed_distance_m", "sign_defined", "sign_undefined_reason", "entity_id"],
+        obj([
+            ("foot", array_of(length_schema())),
+            ("distance_m", described(length_schema(), "The distance to the foot point, without a sign.")),
+            (
+                "signed_distance_m",
+                described(or_null(length_schema()), "Positive outside, negative inside. Null if no sign is defined."),
+            ),
+            ("sign_defined", ty("boolean")),
+            (
+                "sign_undefined_reason",
+                described(or_null(ty("string")), "Why there is no sign, for example degenerate at the tip of a cone."),
+            ),
+            ("entity_id", ty("integer")),
+        ]),
+    );
     let result = schema(
         &["summary"],
         obj([
             ("summary", lengths(&["max_signed", "mean_signed", "min_signed"], &[], counts)),
-            (
-                "results",
-                array_of(obj([("oneOf", V::Arr(vec![lengths(&["signed_distance_m"], &["foot"], hit), ty("string")]))])),
-            ),
+            ("results", array_of(obj([("oneOf", V::Arr(vec![hit, ty("string")]))]))),
         ]),
     );
     Ok(vec![build_cmd(PROJECT_POINTS,"Project points","Project points onto a mesh or CAD body. Return foot points and signed distances, or a summary for large inputs.","R1","not_undoable",&[],params,result)?])

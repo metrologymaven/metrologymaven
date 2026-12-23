@@ -47,7 +47,7 @@ const PURE: (&str, &str) = ("dimensionless", "1");
 /// The kinds of which zero needs no unit (REQ-008), each with the unit that is sent for it and with the
 /// units that a message proposes for any other number.
 const ZERO: [(&str, &str, &[&str]); 3] =
-    [("angle", "rad", &["deg", "rad"]), ("area", "m2", &["m2"]), ("length", "m", &["mm", "in"])];
+    [("angle", "rad", &["deg", "rad"]), ("area", "m2", &["mm2", "m2"]), ("length", "m", &["mm", "in"])];
 
 /// Longest part of a typed text that a message repeats, in characters.
 const SHOWN_CHARS: usize = 60;
@@ -255,14 +255,18 @@ fn sent(value: &str, unit: &str) -> CValue {
 
 pub(crate) fn quantity_value(raw: &str, kind: &str, declared_unit: Option<&str>) -> Result<CValue, String> {
     let accepted = || match (UNITS.iter().find(|(k, _)| *k == kind), declared_unit) {
+        (Some(("area", _)), _) => "accepted units: cm2, ft2, in2, m2, mm2, um2".to_string(),
         (Some((_, units)), _) => format!("accepted units: {}", units.join(", ")),
         (None, Some(unit)) => format!("declared unit: {unit}"),
         (None, None) => "its declaration names no unit".to_string(),
     };
     // Not where the manifest declares another unit for the kind than this program knows.
     let pure = kind == PURE.0 && matches!(declared_unit, None | Some("1"));
-    if let Some((_, unit)) = split_quantity(raw) {
-        crate::written::ascii(unit).map_err(|why| format!("{}: {why}", shown(raw)))?;
+    let raw = &crate::written::letters(raw);
+    // The bus knows square metres only, and takes a number in them.
+    let area = split_quantity(raw).filter(|(_, unit)| kind == "area" && !unit.is_empty() && *unit != "m2");
+    if let Some(value) = area.and_then(|(value, unit)| crate::written::in_square_metres(value, unit)) {
+        return Ok(sent(&value, "m2"));
     }
     match split_quantity(raw).map(|(value, unit)| (value, if unit.is_empty() && pure { PURE.1 } else { unit })) {
         Some((value, "")) => match without_unit(value, kind) {

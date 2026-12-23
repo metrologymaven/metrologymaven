@@ -13,13 +13,12 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
-use fid_bus::error::{BusError, ConflictReason, Detail, NotFoundReason, PolicyReason, ValidationReason};
+use fid_bus::error::{BusError, ConflictReason, Detail, NotFoundReason, ValidationReason};
 use fid_bus::handler::{Event, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams};
 use fid_bus::pipeline::{CommitHook, CommitRecord, StagedFold, Watch};
 use fid_bus::policy::projection::{
-    self, list_requests, params_commitment, EntryOrigin, RejectHandler, RequestBook, WithdrawHandler, FILE_REQUEST,
-    LIST_REQUESTS, REJECT_REQUEST, REQUEST_APPROVED, REQUEST_FILED, REQUEST_REJECTED, REQUEST_WITHDRAWN,
-    WITHDRAW_REQUEST,
+    params_commitment, EntryOrigin, RequestBook, REJECT_REQUEST, REQUEST_APPROVED, REQUEST_FILED, REQUEST_REJECTED,
+    REQUEST_WITHDRAWN, WITHDRAW_REQUEST,
 };
 use fid_bus::principal::{PrincipalId, PrincipalRef};
 use fid_canon::CValue;
@@ -256,59 +255,6 @@ impl Handler for Read {
         }
         Ok((Vec::new(), Some((self.read)(&self.ledger, params.value(), ctx)?)))
     }
-}
-
-/// A handler of `fid-bus` that looks for the request it is about in the view it gets.
-struct OnRequest<H> {
-    ledger: Arc<Ledger>,
-    inner: H,
-}
-
-impl<H: Handler> Handler for OnRequest<H> {
-    fn run(&self, view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
-        let book = self.ledger.book()?;
-        self.inner.run(&book.requests.view(view.head()), params, ctx)
-    }
-
-    fn run_with_result(
-        &self,
-        view: &dyn StateView,
-        params: &ValidParams,
-        ctx: &HandlerCtx,
-    ) -> Result<(Vec<Event>, Option<CValue>), HandlerError> {
-        Ok((self.run(view, params, ctx)?, Some(CValue::Obj(Default::default()))))
-    }
-}
-
-/// `request.file_request@1` is the name of the entry that the bus writes when it does not run what
-/// an agent asked for. Nobody calls it.
-struct WrittenByTheBus;
-
-impl Handler for WrittenByTheBus {
-    fn run(&self, _: &dyn StateView, _: &ValidParams, _: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
-        let d = "a request is filed by calling the command that needs a person, not by this one; approving one is not \
-                 possible in this program yet";
-        Err(BusError::Policy(PolicyReason::ClassForbidden, Detail::new(d)).into())
-    }
-}
-
-/// `fid-bus`: the requests of agents.
-pub(crate) fn requests(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
-    let ledger = || Arc::clone(&parts.ledger);
-    for def in projection::command_defs().map_err(|e| invariant(&e.to_string()))? {
-        let handler: Box<dyn Handler> = match def.id.as_str() {
-            LIST_REQUESTS => Box::new(Read {
-                ledger: ledger(),
-                read: |ledger, params, ctx| list_requests(&ledger.book()?.requests, ctx.principal(), params),
-            }),
-            WITHDRAW_REQUEST => Box::new(OnRequest { ledger: ledger(), inner: WithdrawHandler }),
-            REJECT_REQUEST => Box::new(OnRequest { ledger: ledger(), inner: RejectHandler }),
-            FILE_REQUEST => Box::new(WrittenByTheBus),
-            other => return Err(invariant(&format!("no handler for {other}"))),
-        };
-        set.register(def, handler)?;
-    }
-    Ok(())
 }
 
 /// `fid-profile-cmd`: the governance profile of the project.

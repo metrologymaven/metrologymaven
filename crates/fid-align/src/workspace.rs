@@ -766,5 +766,5 @@ pub fn command_defs() -> Result<Vec<fid_registry::CommandDef>, fid_registry::Def
     };
     let mut defs = defs.into_iter().map(CommandDef::from_value).collect::<Result<Vec<_>, _>>()?;
     defs.extend(crate::runs::command_defs()?);
-    Ok(defs)
+    Ok(defs.into_iter().map(fid_registry::say_units).collect())
 }

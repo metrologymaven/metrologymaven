@@ -115,9 +115,10 @@ fn a_quantity_is_sent_as_typed() {
         assert_eq!(sent(&["--offset", raw], b""), Ok(want.clone()), "{raw}");
         assert_eq!(sent(&[&format!("--offset={raw}")], b""), Ok(want), "{raw}");
     }
-    // The bus reads no sign beyond ASCII, so the refusal says what to type.
+    // The bus reads no sign beyond ASCII, so the two that look like the one for micro are written as it is there.
     for micro in ["3 \u{b5}m", "3\u{3bc}m"] {
-        assert!(sent(&["--offset", micro], b"").unwrap_err().contains("write the unit as `um`"), "{micro}");
+        let want = r#"{"offset":{"unit":"um","value":"3"}}"#;
+        assert_eq!(sent(&["--offset", micro], b""), Ok(want.to_string()), "{micro}");
     }
 }
 

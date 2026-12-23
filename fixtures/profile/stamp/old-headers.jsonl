@@ -1,0 +1,5 @@
+{"header":{"branch":"main","kind":"session_header","seq":"1","session":{"app_version":"0.0.1","session_id":"s-1"}}}
+{"header":{"branch":"main","command":{"id":"project.create_group","major":1},"kind":"command","seq":"2"},"payload":{"events":[]}}
+{"header":{"branch":"main","command":{"id":"sign.set_profile","major":1},"kind":"command","seq":"3"},"payload":{"events":[{"body":{"new_digest":"sha256:5fa245641b8498d5598fd9f9581a4422de594e7e6b450c6be08d7e8bb5ef5200"},"type":"ProfileSet"}]}}
+{"header":{"branch":"main","kind":"session_header","seq":"4","session":{"app_version":"0.0.1","session_id":"s-4"}}}
+{"header":{"branch":"main","command":{"id":"project.create_group","major":1},"kind":"command","seq":"5"},"payload":{"events":[]}}
