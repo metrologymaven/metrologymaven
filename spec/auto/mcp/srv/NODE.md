@@ -20,14 +20,14 @@ mcp: []
 journal: []
 built_in: [fid-mcp]
 built_pr: 460
-updated: 2026-12-22
+updated: 2026-12-23
 ---
 
 # AUTO.MCP.SRV: Server partitioning and front-door tool sets
 
 ## Purpose
 
-Decides which commands each MCP server profile serves and which at most 15 of them are front-door tools listed at connection time. Following D-004 (one shared `fid` MCP surface over a family of apps), there is one `core` profile plus one profile per app (Inspect, Probe, Network, Report), all served by the same `fid mcp` binary and selected with `--server <profile>`. This node owns the profile file format, the generator that resolves profiles against the manifest, and the CI check.
+Decides which commands each MCP server profile lists and which at most 15 of them are front-door tools listed at connection time. Following D-004 (one shared `fid` MCP surface over a family of apps), there is one `core` profile plus one profile per app (Inspect, Probe, Network, Report), all served by the same `fid mcp` binary and selected with `--server <profile>`. This node owns the profile file format, the generator that resolves profiles against the manifest, and the CI check.
 
 ## Scope
 
@@ -55,6 +55,7 @@ Decides which commands each MCP server profile serves and which at most 15 of th
 - **REQ-AUTO.MCP.SRV-006** The generator shall write `mcp-profiles.json` as RFC 8785 canonical JSON, ordered by profile name and command ID, with the manifest digest.
 - **REQ-AUTO.MCP.SRV-007** When `fid mcp --server <profile>` names an unknown profile, `fid mcp` shall exit 2 with `unknown_profile` listing the known profiles, before any MCP handshake.
 - **REQ-AUTO.MCP.SRV-008** When `fid mcp` starts without `--server`, it shall use the `core` profile.
+- **REQ-AUTO.MCP.SRV-009** A profile shall decide only what a server lists: a session shall find, enable and call every command that any profile serves, and shall refuse what the bus refuses in the same way under every profile.
 
 ## Acceptance criteria
 
@@ -64,6 +65,7 @@ Decides which commands each MCP server profile serves and which at most 15 of th
 - **AC-4** (error path) Given a profile front door naming `demo.move_axis@1` (M1), then generation fails with `profile_invalid` naming it.
 - **AC-5** (error path) Given a manifest with projectable `demo.orphan@1` in a domain no profile serves, then the CI check fails with `command_unserved` naming it.
 - **AC-6** Given `fid mcp --server nosuch`, then exit 2 with `unknown_profile` listing `core` and `inspect`, and nothing is written to stdout as MCP traffic.
+- **AC-8** (REQ-009) See AC-10 of `AUTO.MCP.DISC`.
 - **AC-7** (determinism) Given the same inputs on Windows and Linux, the generated `mcp-profiles.json` is byte-identical.
 
 ## Design
