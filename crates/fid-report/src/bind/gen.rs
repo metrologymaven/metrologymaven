@@ -2527,6 +2527,10 @@ pub struct GenerateReportParams {
     pub stages: Option<Vec<String>>,
     #[fid(description = "Optional ordered list of run IDs (UUIDs).")]
     pub runs: Option<Vec<String>>,
+    #[fid(
+        description = "Whether every scan comparison gets a picture in the colours of its deviations. It does if this is left out."
+    )]
+    pub pictures: Option<bool>,
 }
 
 /// Parameters of `report.save_report@1` (W2, D0).
@@ -2577,7 +2581,8 @@ pub struct SaveReportOutput {
     description = "Expands and resolves a report or template at an explicit journal head into scratch storage without writing to the Record Journal.",
     side_effect = R1,
     mcp_projection = Exposed,
-    determinism = D0,
+    // Another graphics adapter can draw a picture of the report with other bytes (D-138).
+    determinism = D1,
     idempotency = None,
     fs_effect = None,
     undo = NotUndoable,
@@ -2843,6 +2848,11 @@ pub fn invoke_generate_cli(args: &[&str], env: &mut GenerateCmdEnv<'_>) -> Resul
             "--run" => {
                 let val = args.get(i + 1).ok_or(GenError::BadParams("missing_run_arg"))?;
                 params.runs.get_or_insert_default().push((*val).to_string());
+                i += 2;
+            }
+            "--pictures" => {
+                let val = args.get(i + 1).ok_or(GenError::BadParams("missing_pictures_arg"))?;
+                params.pictures = Some(val.parse().map_err(|_| GenError::BadParams("invalid_pictures"))?);
                 i += 2;
             }
             _ => return Err(GenError::BadParams("unknown_cli_flag")),

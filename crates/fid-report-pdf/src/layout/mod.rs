@@ -14,14 +14,17 @@ pub mod content;
 mod frames;
 mod lines;
 
+use crate::picture::{Pictures, Png, NO_PICTURES};
 use crate::text::{DefaultStyle, FontSet, ShapedRun, TextError};
-use content::{Content, Look, Part, Shown, Table};
+use content::{Content, Look, Part, Picture, Shown, Table};
 use fid_canon::{to_canonical_bytes, CValue};
+use fid_types::Digest;
 use lines::{Shaper, Style};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Range;
+use std::sync::Arc;
 
 /// Schema of [`Layout::to_value`]. The version changes whenever the same report gives another list.
 pub const LAYOUT_SCHEMA: &str = "page_layout@1";
@@ -163,8 +166,17 @@ pub enum Item {
     Line { x: i64, y: i64, runs: Vec<ShapedRun> },
     /// A filled rectangle, the ruled line of a table.
     Rule(Rect),
+    /// A picture that fills this rectangle.
+    Picture { rect: Rect, png: Arc<Placed> },
     /// What comes after it on the page has this tone. A page starts in black, and every cell ends in it.
     Tone(Tone),
+}
+
+/// The file of a picture on a page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Placed {
+    pub digest: Digest,
+    pub png: Png,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -236,7 +248,9 @@ pub struct Layout {
 }
 
 /// Lays out `report`, the canonical JSON of a resolved report.
-pub fn lay_out(report: &CValue, setup: &Setup, fonts: &FontSet) -> Result<Layout, LayoutError> {
+///
+/// `pictures` has the files that the report names. A sentence stands in the place of one that is not among them.
+pub fn lay_out(report: &CValue, setup: &Setup, fonts: &FontSet, pictures: &Pictures) -> Result<Layout, LayoutError> {
     let invalid = LayoutError::Report;
     let report = content::object(report).map_err(invalid)?;
     if content::text(report, "schema").map_err(invalid)? != "resolved_report@1" {
@@ -251,7 +265,7 @@ pub fn lay_out(report: &CValue, setup: &Setup, fonts: &FontSet) -> Result<Layout
     if sections.is_empty() {
         return Err(invalid("no pages"));
     }
-    let (layout, missing) = set(&sections, fonts)?;
+    let (layout, missing) = set(&sections, fonts, pictures)?;
     if missing.is_empty() {
         return Ok(layout);
     }
@@ -268,7 +282,7 @@ pub fn lay_out(report: &CValue, setup: &Setup, fonts: &FontSet) -> Result<Layout
         let content = Content::Text { parts: vec![Part::Text(boxes(&missing))], heading: false, notes: vec![] };
         first.blocks.insert(at, Block { id, frame: None, content });
     }
-    Ok(set(&sections, fonts)?.0)
+    Ok(set(&sections, fonts, pictures)?.0)
 }
 
 /// Says that a box stands for each of these characters.
@@ -296,8 +310,12 @@ fn boxes(missing: &BTreeMap<u32, String>) -> String {
 }
 
 /// The pages of `sections`, and the characters that no font has, each with the first block that has it.
-fn set(sections: &[Section], fonts: &FontSet) -> Result<(Layout, BTreeMap<u32, String>), LayoutError> {
-    let mut shaper = Shaper::new(fonts);
+fn set(
+    sections: &[Section],
+    fonts: &FontSet,
+    pictures: &Pictures,
+) -> Result<(Layout, BTreeMap<u32, String>), LayoutError> {
+    let mut shaper = Shaper::new(fonts, pictures);
     let mut warnings = Vec::new();
     let mut overflow = std::collections::BTreeSet::new();
     let mut pages: Vec<(LaidPage, &Section, Margins)> = Vec::new();
@@ -556,6 +574,21 @@ impl Flow {
                 let notes = self.notes(notes, shaper)?;
                 self.lines(id, notes, &SMALL)
             }
+            Content::Picture(picture) => {
+                let Some(png) = picture.file(shaper.pictures) else {
+                    let lines = shaper.wrap(&picture.absent(), &[], &BODY, self.body.width)?;
+                    return self.lines(id, lines, &BODY);
+                };
+                let lines = self.notes(&picture.lines, shaper)?;
+                let (width, height) = self.picture(picture, &lines);
+                if !self.at_top() && self.room() < height + self.below(&lines) {
+                    self.next_page()?;
+                }
+                let rect = Rect { x: self.body.x + (self.body.width - width) / 2, y: self.y, width, height };
+                let png = Arc::new(Placed { digest: picture.digest, png });
+                self.take(id, height).push(Item::Picture { rect, png });
+                self.lines(id, lines, &SMALL)
+            }
             Content::Table(table) => {
                 let lines = self.notes(&table.notes, shaper)?;
                 let after = if self.at_foot(&lines) {
@@ -596,6 +629,11 @@ impl Flow {
                     height += lines.len() as i64 * HEADING.line + GAP;
                 }
                 Content::Text { .. } => return Ok((height + BODY.line, height + BODY.line)),
+                Content::Picture(picture) => {
+                    let lines = self.notes(&picture.lines, shaper)?;
+                    height += self.picture(picture, &lines).1 + self.below(&lines);
+                    return Ok((height, height));
+                }
                 Content::Table(table) => {
                     let notes = self.notes(&table.notes, shaper)?;
                     if self.at_foot(&notes) {
@@ -619,6 +657,22 @@ impl Flow {
             }
         }
         Ok((height, height))
+    }
+
+    /// The room that the lines below a picture need on its page. Many of them go on on the next one.
+    fn below(&self, lines: &[Vec<ShapedRun>]) -> i64 {
+        (lines.len() as i64 * SMALL.line).min(self.body.height / FOOT)
+    }
+
+    /// The size of a picture over the width of the page, or smaller if it would be higher than what a page has
+    /// for it. A page also has room for a heading of two lines above it.
+    fn picture(&self, picture: &Picture, lines: &[Vec<ShapedRun>]) -> (i64, i64) {
+        let (across, down) = (i64::from(picture.width), i64::from(picture.height));
+        let most = (self.body.height - self.below(lines) - 2 * HEADING.line - GAP).max(1);
+        match self.body.width.saturating_mul(down) / across.max(1) {
+            height if height <= most => (self.body.width, height.max(1)),
+            _ => ((most.saturating_mul(across) / down.max(1)).max(1), most),
+        }
     }
 
     /// Headers or footers of page `n` of `count`.
@@ -958,7 +1012,13 @@ fn plan(table: &Table, room: i64, shaper: &mut Shaper) -> Result<Vec<Vec<Column>
             used += c.good;
             group.push(c);
         }
-        groups.push(fit(&group, room).ok_or_else(|| widest.refused("columns that are", shaper))?.0);
+        let mut group = fit(&group, room).ok_or_else(|| widest.refused("columns that are", shaper))?.0;
+        let all: i64 = group.iter().map(|column| column.width).sum();
+        // Names with what they are, as a table without titles has them, are as wide as the text and the pictures.
+        if let (Some(last), true) = (group.last_mut(), table.is_facts() && all < room) {
+            last.width += room - all;
+        }
+        groups.push(group);
     }
     Ok(groups)
 }
@@ -980,7 +1040,7 @@ pub fn on_paper(block: &str, table: &Table, extra: i64, fonts: &FontSet) -> Resu
     const WORD: usize = 24;
     /// The mean width of a character in thousandths of the size of the type.
     const CHARACTER: i64 = 620;
-    let mut shaper = Shaper::new(fonts);
+    let mut shaper = Shaper::new(fonts, &NO_PICTURES);
     shaper.block = block.to_owned();
     let setup = PageSetup::default();
     let room = (setup.width - setup.left - setup.right) * UM;
@@ -1105,6 +1165,11 @@ impl Item {
                 object(vec![("runs", CValue::Arr(runs.collect())), ("x", CValue::I64(*x)), ("y", CValue::I64(*y))])
             }
             Item::Rule(rect) => object(rect_members(rect)),
+            Item::Picture { rect, png } => {
+                let mut o = rect_members(rect);
+                o.push(("picture", text(png.digest.as_str())));
+                object(o)
+            }
             Item::Tone(tone) => object(vec![("tone", text(tone.as_str()))]),
         }
     }

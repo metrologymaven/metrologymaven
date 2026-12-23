@@ -10,6 +10,7 @@ mod framing;
 mod labels;
 mod maps;
 mod placed;
+pub(crate) mod report;
 pub(crate) mod session;
 mod shape;
 mod still;
@@ -623,11 +624,24 @@ fn field_subject(
     placed: Placed,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Subject, Refusal> {
+    let map = state.color_maps.get(&id).ok_or_else(|| Refusal(missing("unknown_color_map")))?;
+    mapped_subject(id, map, with_legend, with_labels, state, placed, cancelled)
+}
+
+/// The same in the colours of `map`.
+fn mapped_subject(
+    id: Uuid,
+    map: &spec::ColorMapSpec,
+    with_legend: bool,
+    with_labels: bool,
+    state: &Snapshot,
+    placed: Placed,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Subject, Refusal> {
     let refuse = |s: &str| Refusal(missing(s));
     let Some(Element::Field { actual, field }) = state.project.elements.get(&id) else {
         return Err(refuse("unknown_field"));
     };
-    let map = state.color_maps.get(&id).ok_or_else(|| refuse("unknown_color_map"))?;
     let input = map.input();
     if input.mode != Mode::Stepped {
         return Err(refuse("a continuous colour map has no bands to show"));
@@ -1001,24 +1015,7 @@ impl Shared {
         let subject = parts.first().ok_or_else(|| missing(&format!("nothing to show: {NOTHING}")))?;
         let mut view = if let Some(which) = name.strip_prefix("fit:") {
             let which = StdView::ALL.into_iter().find(|v| v.as_str() == which).ok_or_else(|| bad("UnknownView"))?;
-            let mut view = default_view_state(size[0], size[1]);
-            let (dir, up) = which.local_dir_and_up();
-            view.camera.eye_m = dir.map(|d| -d);
-            view.camera.target_m = [0.; 3];
-            view.camera.up = up;
-            let points: Vec<_> = parts.iter().flat_map(Subject::points).collect();
-            let sphere =
-                BoundingSphere::from_points(&points).ok_or_else(|| missing(&format!("nothing to show: {NOTHING}")))?;
-            let c = &mut view.camera;
-            *c = fit_camera(c, sphere, view.viewport);
-            let seen = [*c];
-            let cloud = if loose {
-                framing::Cloud::of(framing::around(sphere.center_m, sphere.radius_m))
-            } else {
-                framing::Cloud::of(points.into_iter())
-            };
-            framing::closer(c, &seen, &cloud, size, reserved(parts, size).map_err(|r| r.0)?);
-            view
+            fitted(which.local_dir_and_up(), parts, size, loose)?
         } else {
             views::interactive::view_state(store, &obj([("view", text(name))]))?.1
         };
@@ -1027,6 +1024,32 @@ impl Shared {
         subject.bind(&mut view)?;
         Ok(view)
     }
+}
+
+/// Everything shown fills the part of the picture that the legend leaves free, seen along `dir` with `up` above.
+fn fitted((dir, up): (Point, Point), parts: &[Subject], size: [u32; 2], loose: bool) -> Result<ViewState, BusError> {
+    let points: Vec<_> = parts.iter().flat_map(Subject::points).collect();
+    let sphere = BoundingSphere::from_points(&points).ok_or_else(|| missing(&format!("nothing to show: {NOTHING}")))?;
+    let mut view = around((dir, up), sphere, size);
+    let c = &mut view.camera;
+    let seen = [*c];
+    let cloud = if loose {
+        framing::Cloud::of(framing::around(sphere.center_m, sphere.radius_m))
+    } else {
+        framing::Cloud::of(points.into_iter())
+    };
+    framing::closer(c, &seen, &cloud, size, reserved(parts, size).map_err(|r| r.0)?);
+    Ok(view)
+}
+
+/// A view of a sphere along `dir`.
+fn around((dir, up): (Point, Point), sphere: BoundingSphere, size: [u32; 2]) -> ViewState {
+    let mut view = default_view_state(size[0], size[1]);
+    view.camera.eye_m = dir.map(|d| -d);
+    view.camera.target_m = [0.; 3];
+    view.camera.up = up;
+    view.camera = fit_camera(&view.camera, sphere, view.viewport);
+    view
 }
 
 struct Animation(Shared);
@@ -1318,7 +1341,7 @@ fn digest_name(d: &fid_canon::Digest) -> String {
 }
 
 /// The entry names every stored object, in groups when there are too many for one entry.
-fn references(all: &[Digest], blobs: &dyn ChunkStore) -> Result<V, BusError> {
+pub(crate) fn references(all: &[Digest], blobs: &dyn ChunkStore) -> Result<V, BusError> {
     let mut all = all.to_vec();
     all.sort_unstable();
     all.dedup();

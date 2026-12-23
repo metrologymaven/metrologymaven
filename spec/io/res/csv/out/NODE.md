@@ -34,7 +34,7 @@ updated: 2026-11-17
 **In:**
 - `export.results_csv@1` (W1, `fs_effect: write_root`) on the export skeleton
 - Long and wide layouts from the map
-- Formula-injection neutralisation for text cells (leading `=`, `+`, `-`, `@`, tab, carriage return), never for decimal fields
+- Formula-injection neutralisation for text cells (leading `=`, `+`, `-`, `@`, tab, carriage return), also after a separator inside a text, never for decimal fields
 - Transcription marking through `IO.RES.TRANS.VIEW` columns
 
 **Out:**
@@ -45,7 +45,7 @@ updated: 2026-11-17
 
 - **REQ-IO.RES.CSV.OUT-001** Each value shall be written in its authored decimal text, converted only for the map's decimal mark, with its unit in the column the map names.
 - **REQ-IO.RES.CSV.OUT-002** When the export map is lossy per `IO.RES.CSV.MAP`, the export report and journal event shall carry `lossy` with the omitted fields.
-- **REQ-IO.RES.CSV.OUT-003** Every text cell beginning with `=`, `+`, `-`, `@`, tab or carriage return shall be written with a leading apostrophe, and decimal fields shall never be altered this way.
+- **REQ-IO.RES.CSV.OUT-003** Every text cell beginning with `=`, `+`, `-`, `@`, tab or carriage return shall be written with a leading apostrophe, and so shall `=`, `+`, `-` and `@` where a comma, semicolon, tab or line break inside a text would start a new cell for a program that splits there, and decimal fields shall never be altered this way.
 - **REQ-IO.RES.CSV.OUT-004** With a map that includes record status and source software, every transcribed result shall carry its marking and the export shall pass the `IO.RES.TRANS.VIEW` conformance kit.
 - **REQ-IO.RES.CSV.OUT-005** Exporting the same records with the same map twice shall give byte-identical files.
 

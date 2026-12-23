@@ -8,6 +8,7 @@ use fid_report::doc::BlockKindId;
 use fid_report_out::pdf::{check, prepare, PdfRequest};
 use fid_report_out::ExportSink;
 use fid_report_pdf::layout::{PageSetup, Setup};
+use fid_report_pdf::picture::NO_PICTURES;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
@@ -55,7 +56,7 @@ fn bracket() -> ResolvedReport {
 }
 
 fn request<'a>(report: &'a ResolvedReport, setup: &'a Setup) -> PdfRequest<'a> {
-    PdfRequest { report, setup, root: "root://exports", name: "bracket.pdf", overwrite: false }
+    PdfRequest { report, pictures: &NO_PICTURES, setup, root: "root://exports", name: "bracket.pdf", overwrite: false }
 }
 
 /// AC-1, AC-5: each export gives the recorded file and one event, and a dry run gives the same receipt.

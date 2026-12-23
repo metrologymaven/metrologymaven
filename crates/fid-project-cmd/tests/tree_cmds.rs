@@ -468,9 +468,9 @@ fn registry_definitions_and_bus_registration() {
         assert_eq!(o.get("exposure"), Some(&CValue::Arr(vec![text("cli"), text("mcp")])));
     }
     let all = fid_project_cmd::command_defs().unwrap();
-    // 16 of the containers, stages, tree and values, 2 of the deletion, 5 of the lifecycle and the list of
+    // 17 of the containers, stages, tree, values and metadata, 2 of the deletion, 5 of the lifecycle and the list of
     // templates.
-    assert_eq!(all.len(), 24);
+    assert_eq!(all.len(), 25);
     let decls: Vec<CommandDecl> = all.iter().map(CommandDecl::from_def).collect();
     // The kind `area` comes with the constructions; the catalogue of the whole program has it. Only the
     // squares of a tangential fit are one.
@@ -481,7 +481,7 @@ fn registry_definitions_and_bus_registration() {
     let source = make_source(4);
     let mut set = HandlerSet::new();
     fid_project_cmd::register(&mut set, Uuid::from_u128(1), &source).unwrap();
-    assert_eq!(set.len(), 16);
+    assert_eq!(set.len(), 17);
     for op in TreeOp::ALL {
         assert!(set.get(&format!("{}@1", op.command())).is_ok());
     }

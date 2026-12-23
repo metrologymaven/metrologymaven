@@ -9,29 +9,57 @@ use std::collections::BTreeMap;
 /// Leading characters that make a spreadsheet read a text cell as a formula
 /// (REQ-IO.RES.CSV.OUT-003).
 pub const FORMULA_TRIGGERS: &[char] = &['=', '+', '-', '@', '\t', '\r'];
-/// What is put in front of a text cell that starts with a [`FORMULA_TRIGGERS`] character.
+/// What is put in front of a [`FORMULA_TRIGGERS`] character at the start of a cell.
 pub const NEUTRALISER: char = '\'';
 
-/// A text cell as written: with a leading [`NEUTRALISER`] when it starts with one of
-/// [`FORMULA_TRIGGERS`], otherwise unchanged. Never applied to decimal fields.
+/// Where a program can start a new cell inside a text, whatever separator this file has: many take the one of
+/// their language setting, and do not see quotes that start in the middle of what they take for a cell.
+const fn splits(c: char) -> bool {
+    matches!(c, ',' | ';' | '\t' | '\r' | '\n')
+}
+
+/// A text cell as written: with a [`NEUTRALISER`] before each of [`FORMULA_TRIGGERS`] that starts the text, or that
+/// starts a cell for a program that splits at another separator ([`splits`]). Otherwise unchanged. Never applied to
+/// decimal fields.
 pub fn neutralise(text: &str) -> Cow<'_, str> {
-    if text.starts_with(FORMULA_TRIGGERS) {
-        let mut s = String::with_capacity(text.len().saturating_add(1));
-        s.push(NEUTRALISER);
-        s.push_str(text);
-        Cow::Owned(s)
-    } else {
+    let mut out = String::with_capacity(text.len());
+    let mut start = false;
+    for (at, c) in text.char_indices() {
+        // A tab or a line break inside of the text is a separator itself.
+        if (at == 0 || (start && !splits(c))) && FORMULA_TRIGGERS.contains(&c) {
+            out.push(NEUTRALISER);
+        }
+        start = splits(c) || (start && c == '"');
+        out.push(c);
+    }
+    if out.len() == text.len() {
         Cow::Borrowed(text)
+    } else {
+        Cow::Owned(out)
     }
 }
 
-/// Drops the [`NEUTRALISER`] that [`neutralise`] added, for readers of exported tables.
-/// Not an exact inverse: text that itself starts with `'` and a trigger character (which
+/// Drops each [`NEUTRALISER`] that [`neutralise`] added, for readers of exported tables.
+/// Not an exact inverse: a text that has `'` and a trigger character itself in such a place (which
 /// [`neutralise`] leaves alone) loses its apostrophe too.
-pub fn unneutralise(cell: &str) -> &str {
-    match cell.strip_prefix(NEUTRALISER) {
-        Some(rest) if rest.starts_with(FORMULA_TRIGGERS) => rest,
-        _ => cell,
+pub fn unneutralise(cell: &str) -> Cow<'_, str> {
+    let mut out = String::with_capacity(cell.len());
+    let mut start = false;
+    let mut chars = cell.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        let next = chars.peek().map(|(_, next)| *next);
+        let added = |next: char| (at == 0 || (start && !splits(next))) && FORMULA_TRIGGERS.contains(&next);
+        if c == NEUTRALISER && next.is_some_and(added) {
+            start = false;
+            continue;
+        }
+        start = splits(c) || (start && c == '"');
+        out.push(c);
+    }
+    if out.len() == cell.len() {
+        Cow::Borrowed(cell)
+    } else {
+        Cow::Owned(out)
     }
 }
 

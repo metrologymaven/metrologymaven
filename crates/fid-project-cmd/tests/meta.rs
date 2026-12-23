@@ -43,7 +43,7 @@ struct MemMetaSource {
 }
 
 impl MetaSource for MemMetaSource {
-    fn store(&self) -> Result<MetaStore, String> {
+    fn store(&self, _: &dyn StateView) -> Result<MetaStore, String> {
         Ok(self.store.read().unwrap().clone())
     }
 }

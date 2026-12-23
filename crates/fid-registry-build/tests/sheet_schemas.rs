@@ -32,7 +32,8 @@ fn table_exports_are_bounded_root_writes_with_closed_receipts() {
         assert_eq!(def.major, 1);
         assert_eq!(def.side_effect, SideEffect::W1);
         assert_eq!(def.fs_effect.as_str(), "write_root");
-        assert_eq!(def.determinism.as_str(), "D0");
+        // The picture of a comparison is the same on one kind of computer only.
+        assert_eq!(def.determinism.as_str(), "D1");
         assert_eq!(tool_name(&def.id, def.major), format!("report_{name}"));
         assert_eq!(def.effects, [format!("report.{name}@1")]);
         let params = Compiled::compile(&def.params_schema).unwrap();

@@ -48,7 +48,7 @@ fn words(s: &str) -> String {
 fn shown(t: &SheetTable) -> Vec<String> {
     let cell = |c: &Cell| match c {
         Cell::Number { canonical, decimals } => format!("#{canonical}/{decimals}"),
-        Cell::Text(t) => t.safe().to_owned(),
+        Cell::Text(t) | Cell::Quantities(t) => t.safe().to_owned(),
         Cell::Empty => String::new(),
     };
     let header = t.header.iter().map(|h| h.text.safe().to_owned()).collect::<Vec<_>>().join(" | ");

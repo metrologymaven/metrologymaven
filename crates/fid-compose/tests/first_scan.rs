@@ -209,7 +209,7 @@ fn a_first_scan_with_only_the_program() {
     // A number and its unit stay on one line, in a tag of their own.
     let shown = shown.replace("<span class=\"w\">", "").replace("</span>", "");
     for text in [
-        "1 of 2 places on a scan is outside its limits: Bump.",
+        "1 of 2 places on a scan is outside its limits: Bump at ",
         "Scan comparison 1 of 1",
         "Places on scans",
         "Top at 15.000, 15.000, 20.000 mm",

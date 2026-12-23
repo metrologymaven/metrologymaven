@@ -5,7 +5,6 @@ use fid_bus::error::BusError;
 use fid_canon::CValue::{self, Arr, Obj, Str};
 use fid_project::Uuid;
 use fid_report::bind::{GeneratedBlock, ResolvedReport};
-use std::collections::BTreeMap;
 use std::fmt::Display;
 
 /// Most characters of a text that stand for it.
@@ -31,12 +30,12 @@ fn first_text(v: &CValue) -> Option<&str> {
     }
 }
 
-/// The numbers of the pages in the reports of the project, as `report.show_report` lists them. An export leaves out
-/// pages without anything on them, so its own numbers are of no use to a person who edits the report.
-pub(super) type PageNumbers = BTreeMap<Uuid, usize>;
+/// Gives the number of a page in the report that a person edits, as `report.show_report` lists it. An export leaves out
+/// pages without anything on them, so its own numbers are of no use there. It is asked only when a block is refused.
+pub(super) type PageNumber<'a> = &'a dyn Fn(&Uuid) -> Option<usize>;
 
 /// The kind of the block, its first text and its page.
-fn described(block: &GeneratedBlock, page: Option<&usize>) -> String {
+fn described(block: &GeneratedBlock, page: Option<usize>) -> String {
     // A report that an earlier export kept can have a page that was taken out since.
     let page = page.map_or_else(|| "of the report".to_owned(), |page| format!("on page {page} of the report"));
     let kind = block.kind.as_str();
@@ -51,7 +50,7 @@ fn described(block: &GeneratedBlock, page: Option<&usize>) -> String {
 }
 
 /// `error` with the words of the block in place of its ID, and what to do about it.
-pub(super) fn refused(report: &ResolvedReport, pages: &PageNumbers, error: impl Display) -> BusError {
+pub(super) fn refused(report: &ResolvedReport, page_number: PageNumber<'_>, error: impl Display) -> BusError {
     let error = error.to_string();
     let mut blocks = report.pages.iter().flat_map(|page| page.blocks.iter().map(|block| (page.id, block)));
     let Some((page, block)) = blocks.find(|(_, block)| error.contains(&block.id.to_string())) else {
@@ -64,7 +63,7 @@ pub(super) fn refused(report: &ResolvedReport, pages: &PageNumbers, error: impl 
     bad(format!(
         "{code}: {} cannot be written in this format: {reason}. Try another format (PDF, HTML, CSV or XLSX), or take \
          it out of the report with report.remove_block",
-        described(block, pages.get(&page))
+        described(block, page_number(&page))
     ))
 }
 
@@ -81,12 +80,12 @@ mod tests {
         let content = fid_canon::to_canonical_bytes(&Obj(content)).unwrap();
         let report = ResolvedReport::from_cas_bytes(&content).unwrap();
         // The report that is edited has a page before this one.
-        let pages: PageNumbers = [(report.pages[0].id, 2)].into();
+        let number = |page: &Uuid| (*page == report.pages[0].id).then_some(2);
         let blocks: Vec<_> = report.pages.iter().flat_map(|p| &p.blocks).collect();
         for (block, words) in [(blocks[0], "the text \"Multi-Stage"), (blocks[2], "the table \"C01\"")] {
             // As the layout and the tables for a spreadsheet write it.
             for error in [format!("x.y{{{}}}: too wide", block.id), format!("x.y{{{}: too wide}}", block.id)] {
-                let refusal = refused(&report, &pages, error);
+                let refusal = refused(&report, &number, error);
                 let message = refusal.detail().as_untrusted_str();
                 assert!(message.contains(words) && message.contains("on page 2 of the report"), "{message}");
                 assert!(message.contains("x.y: ") && message.contains(": too wide. "), "{message}");
@@ -94,10 +93,10 @@ mod tests {
                 assert!(!message.contains(&block.id.to_string()), "{message}");
             }
         }
-        let gone = refused(&report, &PageNumbers::new(), format!("x.y{{{}}}: too wide", blocks[0].id));
+        let gone = refused(&report, &|_| None, format!("x.y{{{}}}: too wide", blocks[0].id));
         let gone = gone.detail().as_untrusted_str();
         assert!(gone.contains("\" of the report cannot be written") && !gone.contains("on page"), "{gone}");
-        let other = refused(&report, &pages, "report.too_many_pages{5000}");
+        let other = refused(&report, &number, "report.too_many_pages{5000}");
         assert_eq!(other.detail().as_untrusted_str(), "report.too_many_pages{5000}");
     }
 }

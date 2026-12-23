@@ -3,11 +3,15 @@
 
 use fid_canon::CValue;
 use fid_io_reg::{Principal, RootAccess, RootId, RootSet};
+use fid_project::uuid_v5;
 use fid_report::bind::ResolvedReport;
+use fid_report::doc::BlockKindId;
 use fid_report_out::html::{check, html, prepare, HtmlRequest};
 use fid_report_out::ExportSink;
 use fid_report_pdf::layout::{lay_out, Item, Setup};
+use fid_report_pdf::picture::{Pictures, NO_PICTURES};
 use fid_report_pdf::text::FontSet;
+use fid_types::Digest;
 use std::collections::BTreeSet;
 
 const BRACKET: &[u8] = include_bytes!("../../../fixtures/rpt/model/golden/bracket_3stage.resolved.json");
@@ -17,7 +21,7 @@ fn bracket() -> ResolvedReport {
 }
 
 fn text(report: &ResolvedReport) -> String {
-    String::from_utf8(html(report).unwrap().0).unwrap()
+    String::from_utf8(html(report, &NO_PICTURES).unwrap().0).unwrap()
 }
 
 fn with_first_text(value: &str) -> ResolvedReport {
@@ -35,7 +39,7 @@ fn every_value_of_the_pdf_is_in_the_html() {
     let page = text(&report);
     // Without the marks that keep a number and its unit on one line.
     let plain = page.replace("<span class=\"w\">", "").replace("</span>", "");
-    let layout = lay_out(&report.to_value(), &Setup::default(), &FontSet::bundled().unwrap()).unwrap();
+    let layout = lay_out(&report.to_value(), &Setup::default(), &FontSet::bundled().unwrap(), &NO_PICTURES).unwrap();
     let mut lines = 0;
     for block in layout.pages.iter().flat_map(|p| &p.boxes) {
         for item in &block.items {
@@ -79,7 +83,13 @@ fn the_file_and_the_event_have_the_receipt_of_the_dry_run() {
     let local: BTreeSet<RootId> = [id].into();
     let sink = ExportSink::new(&set, &local);
     let report = bracket();
-    let request = HtmlRequest { report: &report, root: "root://exports", name: "bracket.html", overwrite: false };
+    let request = HtmlRequest {
+        report: &report,
+        pictures: &NO_PICTURES,
+        root: "root://exports",
+        name: "bracket.html",
+        overwrite: false,
+    };
 
     let (dry, warnings) = check(&request, &sink, Principal::Agent).unwrap();
     assert!(warnings.is_empty() && std::fs::read_dir(&dir).unwrap().next().is_none());
@@ -88,7 +98,7 @@ fn the_file_and_the_event_have_the_receipt_of_the_dry_run() {
     assert_eq!(event["type"], CValue::Str("report.export_html@1".into()));
     assert_eq!(event["files"], CValue::Arr(vec![dry.to_value()]));
     assert_eq!(prepared.place().unwrap(), dry);
-    assert_eq!(std::fs::read(dir.join("bracket.html")).unwrap(), html(&report).unwrap().0);
+    assert_eq!(std::fs::read(dir.join("bracket.html")).unwrap(), html(&report, &NO_PICTURES).unwrap().0);
 
     // Neither over a file nor under a name with another ending.
     assert!(prepare(&request, &sink, Principal::Agent).is_err());
@@ -126,7 +136,9 @@ fn a_form_has_its_looks() {
 #[test]
 fn a_report_without_a_form_stays_as_it_was() {
     let digest = |report: &ResolvedReport| {
-        fid_types::Digest::from_bytes(fid_canon::digest_bytes(&html(report).unwrap().0).0).as_str().to_owned()
+        fid_types::Digest::from_bytes(fid_canon::digest_bytes(&html(report, &NO_PICTURES).unwrap().0).0)
+            .as_str()
+            .to_owned()
     };
     assert_eq!(digest(&bracket()), "sha256:b6feda1de9b45b6689027997908a2bb88d7685e76598b84d019ce044d498eca7");
     let ResolvedReport { provenance, mut pages, warnings, .. } = bracket();
@@ -323,7 +335,7 @@ fn every_cell_is_on_the_paper() {
         };
         let rows: Vec<_> = names.iter().map(row).collect();
         let report = with_table(&titles[..columns], &rows);
-        let (bytes, warnings) = html(&report).unwrap();
+        let (bytes, warnings) = html(&report, &NO_PICTURES).unwrap();
         assert!(warnings.is_empty(), "{columns}: {warnings:?}");
         let shown = printed(&String::from_utf8(bytes).unwrap());
         let all = without_blanks(&shown.concat());
@@ -349,14 +361,14 @@ fn a_table_that_is_too_wide_is_not_silent() {
     let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
     let row = vec![("source_value", "123456789012.12345678 mm".to_owned()); 12];
     let mut report = with_table(&titles, &[row]);
-    let warnings = html(&report).unwrap().1;
+    let warnings = html(&report, &NO_PICTURES).unwrap().1;
     assert_eq!(warnings.iter().map(|w| w.code()).collect::<Vec<_>>(), ["report.table_wide"]);
     let fid_canon::CValue::Obj(payload) = &mut report.pages[0].blocks[0].payload else { panic!() };
     payload.insert("form_look".to_owned(), fid_canon::CValue::Obj(Default::default()));
     let ResolvedReport { provenance, pages, warnings, .. } = report;
     let report = ResolvedReport::finalize(provenance, pages, warnings).unwrap();
-    let refused = html(&report).unwrap_err().to_string();
-    assert_eq!(refused, fid_report_out::pdf::pdf(&report, &Default::default()).unwrap_err().to_string());
+    let refused = html(&report, &NO_PICTURES).unwrap_err().to_string();
+    assert_eq!(refused, fid_report_out::pdf::pdf(&report, &Default::default(), &NO_PICTURES).unwrap_err().to_string());
     assert!(refused.contains("a form with values too wide for the page"), "{refused}");
 }
 
@@ -368,7 +380,7 @@ fn a_short_word_stays_whole_in_a_wide_table() {
     let mut row = vec![("source_value", "123456789012.12345678 mm".to_owned()); 10];
     row.push(("text", "NOK".to_owned()));
     row.push(("source_value", "below the lower limit".to_owned()));
-    let (bytes, warnings) = html(&with_table(&titles, &[row])).unwrap();
+    let (bytes, warnings) = html(&with_table(&titles, &[row]), &NO_PICTURES).unwrap();
     assert_eq!(warnings.len(), 1);
     let file = String::from_utf8(bytes).unwrap();
     // Only a word in a span of the class `b` can be broken.
@@ -376,4 +388,46 @@ fn a_short_word_stays_whole_in_a_wide_table() {
     let said = fid_canon::to_canonical_bytes(&fid_report_out::commands::warning_value(&warnings[0])).unwrap();
     let said = String::from_utf8(said).unwrap();
     assert!(said.contains("prints the page smaller or without the last columns"), "{said}");
+}
+
+/// A PNG in RGB of 2 by 1, without its pixels: an export does not look at them.
+fn small_png() -> Vec<u8> {
+    let chunk = |kind: &[u8], data: &[u8]| [&(data.len() as u32).to_be_bytes()[..], kind, data, &[0; 4]].concat();
+    let header = [0, 0, 0, 2, 0, 0, 0, 1, 8, 2, 0, 0, 0];
+    [b"\x89PNG\r\n\x1a\n".to_vec(), chunk(b"IHDR", &header), chunk(b"IDAT", b"pixels"), chunk(b"IEND", b"")].concat()
+}
+
+/// The report with a picture before its first table, and the file of it.
+fn with_picture() -> (ResolvedReport, Pictures) {
+    let file = small_png();
+    let digest = Digest::from_bytes(fid_canon::digest_bytes(&file).0);
+    let ResolvedReport { provenance, mut pages, warnings, .. } = bracket();
+    let blocks = &mut pages[0].blocks;
+    let at = blocks.iter().position(|b| b.kind.as_str() == "table").unwrap();
+    let mut picture = blocks[at].clone();
+    picture.id = uuid_v5(&picture.id, b"picture");
+    picture.kind = BlockKindId::new("picture").unwrap();
+    let payload = format!(
+        r#"{{"alt":"The scan \"a<b\"","digest":"{}","height":"1","key":"k","lines":["Seen from +x & +y."],"schema":"resolved_picture@1","width":"2"}}"#,
+        digest.as_str()
+    );
+    picture.payload = fid_canon::parse(payload.as_bytes()).unwrap();
+    blocks.insert(at, picture);
+    (ResolvedReport::finalize(provenance, pages, warnings).unwrap(), Pictures::from([(digest, file.into())]))
+}
+
+/// `RPT.MODEL.BLOCKS.CMPVIEW`: the picture is within the file, which still loads nothing from elsewhere.
+#[test]
+fn a_picture_is_in_the_file_itself() {
+    let (report, files) = with_picture();
+    let page = String::from_utf8(html(&report, &files).unwrap().0).unwrap();
+    let src = page.split_once("src=\"data:image/png;base64,").unwrap().1.split_once('"').unwrap().0;
+    // `\x89PNG`, as every such file starts, and the length that three bytes in four letters give.
+    assert!(src.starts_with("iVBORw0KGgo"));
+    assert_eq!(src.len(), small_png().len().div_ceil(3) * 4);
+    assert!(page.contains(r#"alt="The scan &quot;a&lt;b&quot;""#));
+    assert!(page.contains("Seen from +x &amp; +y."));
+    assert!(page.contains("default-src 'none'; img-src data:; style-src 'unsafe-inline'"));
+    let lost = String::from_utf8(html(&report, &NO_PICTURES).unwrap().0).unwrap();
+    assert!(lost.contains("The picture is missing here") && !lost.contains("<img") && !lost.contains("img-src"));
 }

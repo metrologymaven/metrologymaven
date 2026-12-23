@@ -6,6 +6,7 @@ use fid_canon::{parse, CValue};
 use fid_report_pdf::layout::{
     lay_out, Item, LaidBox, LaidPage, Layout, LayoutError, LayoutWarning, PageSetup, Rect, Setup, Tone, MAX_PAGES,
 };
+use fid_report_pdf::picture::NO_PICTURES;
 use fid_report_pdf::text::{DefaultStyle, FontSet};
 
 const BRACKET: &str = include_str!("../../../fixtures/rpt/model/golden/bracket_3stage.resolved.json");
@@ -15,7 +16,7 @@ const GOLDEN: &str = include_str!("../../../fixtures/rpt/output/layout/bracket_3
 const BODY: Rect = Rect { x: 20_000, y: 20_000, width: 170_000, height: 257_000 };
 
 fn laid(report: &str, setup: &Setup) -> Result<Layout, LayoutError> {
-    lay_out(&parse(report.as_bytes()).unwrap(), setup, &FontSet::bundled().unwrap())
+    lay_out(&parse(report.as_bytes()).unwrap(), setup, &FontSet::bundled().unwrap(), &NO_PICTURES)
 }
 
 fn lay(report: &str) -> Layout {
@@ -81,7 +82,7 @@ fn value(display: &str, unit: &str, markers: &[&str], labels: &[&str]) -> String
 fn texts(page: &LaidPage) -> Vec<(i64, i64, String)> {
     let line = |item: &Item| match item {
         Item::Line { x, y, runs } => Some((*x, *y, runs.iter().map(|r| r.text.as_str()).collect())),
-        Item::Rule(_) | Item::Tone(_) => None,
+        Item::Rule(_) | Item::Tone(_) | Item::Picture { .. } => None,
     };
     page.boxes.iter().flat_map(|b| &b.items).filter_map(line).collect()
 }
@@ -109,6 +110,7 @@ fn sound(layout: &Layout, setup: &PageSetup) {
                         continue;
                     }
                     Item::Rule(rule) => *rule,
+                    Item::Picture { rect, .. } => *rect,
                     Item::Line { x, y, runs } => {
                         let (size, width) = (runs[0].size_um, runs.iter().map(|r| r.advance_um()).sum());
                         Rect { x: *x, y: y - size * 4 / 5, width, height: size }
@@ -1374,7 +1376,7 @@ fn a_form_has_boxes_and_marks() {
             Item::Line { runs, .. } => {
                 toned.push((runs[0].text.clone(), tone, runs[0].font == strong));
             }
-            Item::Rule(_) => {}
+            Item::Rule(_) | Item::Picture { .. } => {}
         }
     }
     assert_eq!(tone, Tone::Black, "what comes after the form is black");

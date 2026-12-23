@@ -199,7 +199,8 @@ pub fn register_with(
     stage::register(set, namespace, source)?;
     tree_cmds::register(set, namespace, source)?;
     query::register_with(set, namespace, scans)?;
-    value::register_with(set, namespace, beside)
+    value::register_with(set, namespace, beside)?;
+    meta::register_metadata(set)
 }
 
 /// Registers the four container create handlers only, each with its definition from
@@ -262,6 +263,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     defs.extend(delete::command_defs()?);
     defs.extend(query::command_defs()?);
     defs.extend(value::command_defs()?);
+    defs.extend(meta::metadata_def()?);
     defs.extend(lifecycle::command_defs()?);
     defs.extend(template_pkg::command_defs()?);
     Ok(defs)

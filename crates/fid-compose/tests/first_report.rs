@@ -50,6 +50,10 @@ impl Computer {
     }
 
     fn fid(&self, args: &[&str]) -> (i32, Envelope) {
+        self.fid_with(args, &[])
+    }
+
+    fn fid_with(&self, args: &[&str], more: &[(&str, &str)]) -> (i32, Envelope) {
         let out = Command::new("unshare")
             .args(self.unshare)
             .args(["sh", "-c", r#"mount --bind "$0" /etc && exec "$@""#])
@@ -60,6 +64,7 @@ impl Computer {
             .env_remove("XDG_CONFIG_HOME")
             .env("HOME", self.base.join("home"))
             .env("FID_PROJECT", "root:work/p")
+            .envs(more.iter().copied())
             .stdin(Stdio::null())
             .output()
             .unwrap();
@@ -414,7 +419,12 @@ fn imported_results_become_a_pdf_and_an_html_report() {
         let deviation = millimetres(micrometres(actual) - micrometres(nominal));
         let numbers = format!(",{name},{nominal},{lower},{upper},");
         assert!(line.contains(&numbers), "{line}");
-        assert!(line.contains(&format!(",{actual},{deviation},not evaluated,not decidable (taken over from another program and not decided here),")), "{line}");
+        assert!(
+            line.contains(&format!(
+                ",{actual},{deviation},not evaluated,no verdict here: taken over from another program,"
+            )),
+            "{line}"
+        );
     }
     let sheet = run(export("export-spreadsheet", &digest, "housing.xlsx", &[]));
     assert_eq!(text(&sheet, &["report"]), digest);
@@ -463,8 +473,8 @@ fn the_first_page_says_what_stands_out() {
         "State of the project: 20",
         "2 of 62 values are outside their limits: Z9, Z10 (file says OK).",
         "60 values are inside their limits.",
-        "Z9 8.031 mm 8.000 mm 0.031 mm min 7.975 mm, max 8.025 mm above the upper limit NOK",
-        "Z10 8.032 mm 8.000 mm 0.032 mm min 7.975 mm, max 8.025 mm above the upper limit OK",
+        "Z9 8.031 mm 8.000 mm 0.031 mm min 7.975 mm, max 8.025 mm 0.006 mm above the upper limit NOK",
+        "Z10 8.032 mm 8.000 mm 0.032 mm min 7.975 mm, max 8.025 mm 0.007 mm above the upper limit OK",
     ] {
         assert!(first.contains(fact), "{fact}: {first}");
     }
@@ -487,7 +497,10 @@ fn the_first_page_says_what_stands_out() {
     // Neither line of a characteristic repeats what holds for all of them.
     let once = |text: &str| cells.iter().filter(|c| c.contains(text)).count();
     assert_eq!(
-        (once("Uncertainty of every value: not evaluated."), once("Decision of every value: not decidable (")),
+        (
+            once("Uncertainty of every value: not evaluated."),
+            once("Decision of every value: no verdict here: taken over from another program")
+        ),
         (1, 1),
         "{cells:?}"
     );
@@ -605,6 +618,14 @@ fn what_the_pdf_cannot_show_is_said_on_the_page() {
     }
 }
 
+/// The payload of an image that the project does not have, which no PDF can show.
+fn unknown_image() -> String {
+    format!(
+        r#"{{"caption":null,"digest":"sha256:{}","height_px":"10","mime":"image/png","schema":"image_block@1","width_px":"10"}}"#,
+        "0".repeat(64)
+    )
+}
+
 /// What a person wrote above or below a page is not left out because nothing else is on it. A refusal calls a page by the
 /// number that `show-report` gives it, also when a page before it is left out.
 #[test]
@@ -638,15 +659,44 @@ fn a_page_with_only_a_header_or_a_footer_stays() {
     assert_eq!(pages.len(), 4, "{pages:?}");
 
     let id = new_report(&pc);
-    let image = format!(
-        r#"{{"caption":null,"digest":"sha256:{}","height_px":"10","mime":"image/png","schema":"image_block@1","width_px":"10"}}"#,
-        "0".repeat(64)
-    );
+    let image = unknown_image();
     add(&id, &[]);
     add(&id, &[]);
     add(&id, &[("image", &image)]);
     let refusal = pc.refused(&["report", "export-pdf", "--resolved", &id, "--root", "root:out", "--name", "i.pdf"]);
     assert!(refusal.contains("on page 4 of the report cannot be written"), "{refusal}");
+}
+
+/// Reports from one saved template have the same page IDs. A refusal counts the pages of the report that is exported. A
+/// digest does not say which report that is, so there it names no page if the reports count differently.
+#[test]
+fn a_refusal_counts_the_pages_of_its_own_report() {
+    let pc = Computer::new("twins");
+    let source = text(&pc.done(&["report", "create-report", "--title", "Source"]), &["report_id"]);
+    let [second, third] = [(); 2].map(|()| text(&pc.done(&["report", "add-page", "--report", &source]), &["page_id"]));
+    let template = "01900000-0000-7000-8000-000000000001";
+    pc.done(&["report", "save-template", "--template", template, "--from-report", &source]);
+    let [one, other] = ["One", "Other"].map(|title| {
+        text(&pc.done(&["report", "apply-template", "--template", template, "--title", title]), &["report_id"])
+    });
+    let image = unknown_image();
+    let add = ["report", "add-block", "--report", &one, "--page", &third, "--kind", "image", "--payload", &image];
+    pc.done(&add);
+    let export = |of: &str, name: &str| {
+        pc.refused(&["report", "export-pdf", "--resolved", of, "--root", "root:out", "--name", name])
+    };
+    // A workbook has the tables only.
+    let book = ["report", "export-spreadsheet", "--resolved", &one, "--root", "root:out", "--name", "one.xlsx"];
+    let digest = text(&pc.done(&book), &["report"]);
+    for of in [&one, &digest] {
+        let refusal = export(of, "before.pdf");
+        assert!(refusal.contains("on page 3 of the report cannot be written"), "{refusal}");
+    }
+    pc.done(&["report", "remove-page", "--report", &other, "--page", &second]);
+    let refusal = export(&one, "after.pdf");
+    assert!(refusal.contains("on page 3 of the report cannot be written"), "{refusal}");
+    let refusal = export(&digest, "digest.pdf");
+    assert!(refusal.contains("image") && !refusal.contains("on page"), "{refusal}");
 }
 
 /// A report of a project without anything to show says what to do.
@@ -743,9 +793,9 @@ fn a_scan_comparison_is_in_the_report() {
             "Reference points calculated in this project (",
             "Points compared 3",
             "Points without a match 0",
-            "Smallest deviation -0.0100 mm",
-            "Largest deviation 0.0150 mm",
-            "Mean deviation 0.0030 mm",
+            "Lowest deviation (B in the picture) -0.0100 mm",
+            "Highest deviation (A in the picture) +0.0150 mm",
+            "Mean deviation +0.0030 mm",
             "Uncertainty not evaluated",
             "Alignment None. The scan was compared in the coordinates that it came in.",
             "so this report does not decide whether a part conforms.",
@@ -756,10 +806,123 @@ fn a_scan_comparison_is_in_the_report() {
         for id in [&compared, &scan] {
             assert!(!shown.contains(id.as_str()), "{id}: {shown}");
         }
+        // Which scan, the largest deviations with their places, the picture, and then the rest. The template has no rows.
+        let order = [
+            "Scan: scan",
+            "Reference: points calculated in this project (",
+            "The scan was not aligned: its deviations are in the coordinates that it came in.",
+            "Highest deviation +0.0150 mm at x 1.2000 mm, y 1.3000 mm, z 0.0150 mm (A in the picture), lowest -0.0100 mm",
+            "Scan comparison 1 of 1",
+            "Isometric view, seen from",
+            "Points compared 3",
+            "About this report",
+        ];
+        let at = order.map(|part| shown.find(part).unwrap_or_else(|| panic!("{part}: {shown}")));
+        assert!(at.is_sorted(), "{at:?}: {shown}");
+        assert!(!shown.contains("Characteristic Table"), "{shown}");
         for decided in ["CONFORMS", "Pass", "PASS", "Fail", "FAIL"] {
             assert!(!shown.contains(decided), "{decided}: {shown}");
         }
     }
+}
+
+/// The first picture is taken from outside of the material: from behind, a bump would look like a hollow. A deviation
+/// has the sign of its label, and the tables for a program have it without a plus.
+#[test]
+fn a_picture_shows_the_front_of_the_scan() {
+    let pc = Computer::new("front");
+    let other = wedge(&pc);
+    let mesh = elements(&pc).into_iter().find(|id| *id != other).unwrap();
+    // On the lower face of the wedge, which faces down, a bump at (40, 20) and a dent at (80, 40).
+    let under = |x: f64, y: f64| match (x, y) {
+        (40., 20.) => -0.2,
+        (80., 40.) => 0.3,
+        _ => 0.,
+    };
+    // The same on a triangle of the upper face, which leans to -x and -y.
+    let over = |x: f64, y: f64| 30. + x / 8. + (60. - 30. - 110. / 8.) / 65. * y - under(x, y);
+    let grid = |z: &dyn Fn(f64, f64) -> f64| {
+        let at = |i: usize| (f64::from(i as u32 % 11) * 10. + 10., f64::from(i as u32 / 11) * 10. + 10.);
+        let inside = (0..55).map(at).filter(|(x, y)| *x <= 90. && y / x < 0.55);
+        inside.map(|(x, y)| format!("{x} {y} {:.9}", z(x, y))).collect::<Vec<_>>().join("; ")
+    };
+    for (name, points, from) in [("under", grid(&under), "+x, +y and -z"), ("over", grid(&over), "-x, -y and +z")] {
+        let scan = element(&pc, &["geo", "create-point-set", "--name", name, "--unit", "mm", "--coordinates", &points]);
+        let compare = ["compare", "surface-actual", "--actual", &scan, "--reference", &mesh, "--method", "normal"];
+        let CValue::Obj(made) = pc.done(&[&compare[..], &["--max-distance", "1 mm"]].concat()) else { panic!() };
+        let CValue::Arr(made) = &made["outputs"] else { panic!() };
+        let field = text(&made[0], &["element"]);
+        let id = new_report(&pc);
+        for (format, shown) in all_formats(&pc, &id, name) {
+            match format {
+                "PDF" | "HTML" => {
+                    let said =
+                        format!("Isometric view, seen from {from}. A is the highest deviation, B the lowest one.");
+                    assert!(shown.contains(&said), "{format}: {shown}");
+                    assert!(!shown.contains("the next picture shows"), "{format}: {shown}");
+                    assert!(shown.contains("Highest deviation (A in the picture) +0."), "{format}: {shown}");
+                }
+                // A program finds the number without a plus and without a sign for a text in front of it.
+                "XLSX" => assert!(shown.contains("Highest deviation (A in the picture) 0."), "{shown}"),
+                _ => assert!(shown.contains("Highest deviation (A in the picture),0."), "{shown}"),
+            }
+        }
+        pc.done(&["report", "exclude-result", "--result", &field, "--reason", "seen"]);
+    }
+}
+
+/// A report that is called as its project says the name once in its head and once in its footer.
+#[test]
+fn a_name_of_the_project_and_the_report_is_said_once() {
+    let pc = Computer::new("name");
+    let exported = |title: &str, name: &str| {
+        let made = pc.done(&["report", "apply-template", "--template", "tmpl:char-table", "--title", title]);
+        let id = text(&made, &["report_id"]);
+        let file = |command: &str, end: &str| {
+            let name = format!("{name}.{end}");
+            pc.done(&["report", command, "--resolved", &id, "--root", "root:out", "--name", &name]);
+            std::fs::read(pc.base.join("out").join(name)).unwrap()
+        };
+        let html = html_texts(&String::from_utf8(file("export-html", "html")).unwrap());
+        // What the first page says, the HTML in lines, since a name can have blanks.
+        (html.join("\n"), pdf_pages(&file("export-pdf", "pdf")).remove(0))
+    };
+    let (html, page) = exported("Housing", "other");
+    let label = html.lines().find_map(|line| line.strip_prefix("Project: ")).unwrap().to_owned();
+    assert!(page.contains(&format!("Housing, {label} · Page 1 of")), "{page}");
+    let (html, page) = exported(&label, "same");
+    assert_eq!(html.matches(&label).count(), 1, "{html}");
+    // Once in the head and once in the footer.
+    assert_eq!(page.matches(&label).count(), 2, "{page}");
+    assert!(page.contains(&format!("{label} · Page 1 of")), "{page}");
+}
+
+/// Without anything that can draw, the report says so in the place of the picture and is written all the same.
+#[test]
+fn a_computer_that_cannot_draw_still_gets_its_report() {
+    let pc = Computer::new("undrawn-report");
+    let scan = wedge(&pc);
+    let mesh = elements(&pc).into_iter().find(|id| *id != scan).unwrap();
+    pc.done(&[
+        "compare",
+        "surface-actual",
+        "--actual",
+        &scan,
+        "--reference",
+        &mesh,
+        "--method",
+        "normal",
+        "--max-distance",
+        "1 mm",
+    ]);
+    let id = new_report(&pc);
+    let none = [("VK_DRIVER_FILES", "/nowhere.json"), ("VK_ICD_FILENAMES", "/nowhere.json")];
+    let export = ["report", "export-html", "--resolved", &id, "--root", "root:out", "--name", "a.html"];
+    let (code, envelope) = pc.fid_with(&export, &none);
+    assert_eq!(code, 0, "{:?}", envelope.error);
+    let shown = html_texts(&std::fs::read_to_string(pc.base.join("out/a.html")).unwrap()).join(" ");
+    let why = "No picture of this comparison: this computer has nothing that can draw it, not even in software.";
+    assert!(shown.contains(why) && shown.contains("Highest deviation"), "{shown}");
 }
 
 /// A typed length in millimetres, as a picked point has three of them.
@@ -814,7 +977,7 @@ fn a_comparison_in_an_outdated_alignment_is_named_first() {
     let told =
         format!("Alignment by picked point pairs ({on}). An agent or a script made or changed it. It is a proposal");
     let now = shown("now");
-    for fact in [&told, "It was made from numbers only", "Largest deviation 0.0150 mm"] {
+    for fact in [&told, "It was made from numbers only", "Highest deviation (A in the picture) +0.0150 mm"] {
         assert!(now.contains(fact), "{fact}: {now}");
     }
     assert!(!now.contains("utdated") && !now.contains("OUTDATED"), "{now}");
@@ -868,6 +1031,84 @@ fn elements(pc: &Computer) -> Vec<String> {
     let CValue::Obj(list) = pc.done(&["project", "list-elements"]) else { panic!() };
     let CValue::Arr(all) = &list["elements"] else { panic!() };
     all.iter().map(|e| text(e, &["id"])).collect()
+}
+
+/// A program calls the first part of every file the same. The report names a scan by its file, also if it is the only
+/// one. It names no folder, which can hold the name of a customer, also if two files have one name.
+#[test]
+fn scans_are_named_by_their_files() {
+    let pc = Computer::new("same-name");
+    let scan = wedge(&pc);
+    let mesh = elements(&pc).into_iter().find(|id| *id != scan).unwrap();
+    pc.done(&[
+        "compare",
+        "surface-actual",
+        "--actual",
+        &scan,
+        "--reference",
+        &mesh,
+        "--method",
+        "normal",
+        "--max-distance",
+        "1 mm",
+    ]);
+    let id = new_report(&pc);
+    let import = |to: &str| {
+        let to = pc.base.join("in").join(to);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        // The project refuses the same file twice, and a comment in the archive makes it another one.
+        let mut bytes = std::fs::read(pc.base.join("in/wedge.3mf")).unwrap();
+        let n = u8::try_from(to.as_os_str().len()).unwrap();
+        let at = bytes.len() - 2;
+        assert_eq!(&bytes[at..], [0, 0], "an archive without a comment");
+        bytes[at] = n;
+        bytes.extend(vec![b'x'; usize::from(n)]);
+        std::fs::write(&to, bytes).unwrap();
+        let known = elements(&pc);
+        pc.done(&[
+            "import",
+            "mesh-3mf",
+            "--source",
+            &format!("root:in/{}", to.strip_prefix(pc.base.join("in")).unwrap().display()),
+        ]);
+        elements(&pc).into_iter().find(|id| !known.contains(id)).unwrap()
+    };
+    for (format, shown) in all_formats(&pc, &id, "alone") {
+        assert!(shown.contains("wedge.3mf") && !shown.contains("3mf-1-0"), "{format}: {shown}");
+    }
+    let second = import("second wedge.3mf");
+    let missing = |pc: &Computer| left_out(&pc.done(&["report", "generate-report", "--report", &id])).join(" ");
+    assert!(missing(&pc).contains("1 mesh is not in this report: second wedge.3mf."), "{}", missing(&pc));
+    let third = import("tuesday/second wedge.3mf");
+    let said = missing(&pc);
+    // By the time of the import, or by the ID if both came in the same second.
+    let told: Vec<&str> = said.split("second wedge.3mf (").skip(1).filter_map(|s| s.split(')').next()).collect();
+    assert_eq!(told.len(), 2, "{said}");
+    assert_ne!(told[0], told[1], "{said}");
+    assert!(told.iter().all(|t| t.starts_with("imported 20") || t.starts_with("ID ending ")), "{said}");
+    pc.done(&[
+        "compare",
+        "surface-actual",
+        "--actual",
+        &third,
+        "--reference",
+        &mesh,
+        "--method",
+        "normal",
+        "--max-distance",
+        "1 mm",
+    ]);
+    for (format, shown) in all_formats(&pc, &id, "third") {
+        assert!(shown.contains("second wedge.3mf ("), "{format}: {shown}");
+        assert!(!shown.contains("tuesday") && !shown.contains("root:"), "{format}: {shown}");
+    }
+    // What a person called it is its name.
+    pc.done(&["project", "rename-element", "--id", &second, "--name", "Left half"]);
+    let said = missing(&pc);
+    assert!(said.contains("Left half") && !said.contains("wedge.3mf"), "{said}");
+    for (format, shown) in all_formats(&pc, &id, "renamed") {
+        assert!(shown.contains("second wedge.3mf") && !shown.contains("second wedge.3mf ("), "{format}: {shown}");
+    }
 }
 
 const FIT: [&str; 8] =
@@ -1027,10 +1268,7 @@ fn made(pc: &Computer, args: &[&str]) -> String {
 fn what_was_made_from_a_scan_is_named_by_its_kind() {
     let pc = Computer::new("scan-kinds");
     let scan = wedge(&pc);
-    let list = pc.done(&["project", "list-elements"]);
-    let CValue::Obj(list) = list else { panic!() };
-    let CValue::Arr(all) = &list["elements"] else { panic!() };
-    let mesh = all.iter().map(|e| text(e, &["id"])).find(|id| *id != scan).unwrap();
+    let mesh = elements(&pc).into_iter().find(|id| *id != scan).unwrap();
     let compare = ["compare", "surface-actual", "--actual", &scan, "--reference", &mesh, "--method", "normal"];
     let fields = ["1 mm", "2 mm"].map(|d| made(&pc, &[&compare[..], &["--max-distance", d]].concat()));
     let missing = |pc: &Computer| left_out(&pc.done(&["report", "generate-report", "--report", &new_report(pc)]));
@@ -1041,8 +1279,9 @@ fn what_was_made_from_a_scan_is_named_by_its_kind() {
         let extremes = made(&pc, &search);
         pc.done(&["compare", "point-add-labels-extremes", "--extremes", &extremes]);
     }
-    // Each search finds the largest and the smallest deviation, and each of them gets a label.
-    let details = "6 things made from scans are not in this report: label (4 of this kind), largest deviations (2 of \
+    // Each search finds the largest and the smallest deviation, and each of them gets a label. The pictures have
+    // these: A and B stand for them.
+    let details = "2 things made from scans are not in this report: largest deviations (2 of \
                    this kind).";
     assert_eq!(missing(&pc), [details]);
     for (format, shown) in all_formats(&pc, &new_report(&pc), "kinds") {
@@ -1067,8 +1306,7 @@ fn what_was_made_from_a_scan_is_named_by_its_kind() {
         "3 other scan results are not in this report: section comparison, statistics of a wall thickness, wall thickness.",
         "1 point set is not in this report: spare.",
         "1 scan or model is not in this report because no scan comparison used it: points calculated in this project (",
-        "8 things made from scans are not in this report: label (4 of this kind), largest deviations (2 of this kind), \
-         section, slice.",
+        "4 things made from scans are not in this report: largest deviations (2 of this kind), section, slice.",
     ];
     assert_eq!(missing.len(), expected.len(), "{missing:#?}");
     assert!(missing.iter().zip(expected).all(|(line, start)| line.starts_with(start)), "{missing:#?}");
@@ -1156,7 +1394,11 @@ fn a_place_outside_its_limits_is_on_the_first_page() {
         pdf_pages(&std::fs::read(pc.base.join("out").join(file)).unwrap())
     };
     let pages = shown("there");
-    assert!(pages[0].contains("1 of 1 place on a scan is outside its limits: Foot."), "{}", pages[0]);
+    assert!(
+        pages[0].contains("1 of 1 place on a scan is outside its limits: Foot at 60.000, 35.000, 0.000 mm."),
+        "{}",
+        pages[0]
+    );
     let all = pages.join(" ");
     assert!(all.contains("Foot at 60.000, 35.000, 0.000 mm") && all.contains("below the lower limit"), "{all}");
     // The points of the wedge were used for nothing.
@@ -1171,6 +1413,135 @@ fn a_place_outside_its_limits_is_on_the_first_page() {
     assert!(pages[0].contains(gone), "{}", pages[0]);
     let all = pages.join(" ");
     assert!(!all.contains("Places on scans") && !all.contains("comparison point"), "{all}");
+}
+
+/// Whoever compared with the wrong file leaves the result out of the report. It is in none of its tables, the first page
+/// says who left out what and why, and it can come back.
+#[test]
+fn a_result_that_was_left_out_is_named_and_can_come_back() {
+    let pc = Computer::new("omitted");
+    let scan = wedge(&pc);
+    let mesh = elements(&pc).into_iter().find(|id| *id != scan).unwrap();
+    let compare = |more: &[&str]| {
+        let args = ["compare", "surface-actual", "--actual", &scan, "--reference", &mesh, "--method", "normal"];
+        let CValue::Obj(made) = pc.done(&[&args[..], more].concat()) else { panic!() };
+        let CValue::Arr(outputs) = &made["outputs"] else { panic!() };
+        text(&outputs[0], &["element"])
+    };
+    let [first, second] = [&["--max-distance", "0.7"][..], &["--max-distance", "0.3"]].map(compare);
+    let foot = low_place(&pc, "Foot", [&mesh, &mesh]);
+    let planes = block(&pc);
+    let limits = ["--nominal", "19 mm", "--lower-deviation", "-0.05 mm", "--upper-deviation", "0.05 mm"];
+    distance(&pc, "Height", &planes, &limits);
+    results_file(&pc);
+    import(&pc, "results", &[]);
+    let report = new_report(&pc);
+    let whole = all_formats(&pc, &report, "whole");
+    for (format, shown) in &whole {
+        for what in ["700", "300", "Foot", "20.010", "25.012"] {
+            assert!(shown.contains(what), "{format}: {what}: {shown}");
+        }
+    }
+
+    // Nothing is guessed, and what is refused leaves no trace.
+    let entries = pc.entries();
+    let refused = |command: &str, name: &str| pc.refused(&["report", command, "--result", name]);
+    let said = refused("exclude-result", "scan");
+    assert!(said.contains("report.result_ambiguous") && said.contains(&first) && said.contains(&second), "{said}");
+    let said = refused("exclude-result", "No such thing");
+    assert!(said.contains("report.result_not_found"), "{said}");
+    let said = refused("include-result", "Foot");
+    assert!(said.contains("report.result_state") && said.contains("is not left out"), "{said}");
+    assert_eq!(pc.entries(), entries);
+
+    let done = pc.done(&["report", "exclude-result", "--result", &second, "--reason", "wrong file"]);
+    assert_eq!(text(&done, &["name"]), "deviations of scan from wedge.3mf");
+    assert!(refused("exclude-result", &second).contains("is left out already"));
+    for name in ["Foot", "Height", "C1"] {
+        pc.done(&["report", "exclude-result", "--result", name]);
+    }
+    let sentences = [
+        "4 results were left out of this report by a script (",
+        "C1 (no reason given)",
+        "Foot (outside its limits; no reason given)",
+        "Height (outside its limits; no reason given)",
+        "deviations of scan from wedge.3mf (wrong file).",
+    ];
+    for (format, shown) in all_formats(&pc, &report, "part") {
+        for what in ["Foot at", "20.010", "25.012", "Scan comparison 2", "300.0000"] {
+            assert!(!shown.contains(what), "{format}: {what}: {shown}");
+        }
+        assert!(shown.contains("700"), "{format}: {shown}");
+        for said in sentences {
+            assert!(shown.contains(said), "{format}: {said}: {shown}");
+        }
+        assert!(!shown.contains("a person ("), "{format}: {shown}");
+    }
+    let pages = pdf_pages(&std::fs::read(pc.base.join("out/part.pdf")).unwrap());
+    assert!(sentences.iter().all(|said| pages[0].contains(said)), "{}", pages[0]);
+    // The scan and its nominal are still those of a result.
+    let missing = left_out(&pc.done(&["report", "generate-report", "--report", &report]));
+    assert!(!missing.iter().any(|line| line.contains("no scan comparison used it")), "{missing:?}");
+
+    // Undo and redo work on it like on any other change.
+    let height = |name: &str| {
+        let file = format!("{name}.html");
+        pc.done(&["report", "export-html", "--resolved", &report, "--root", "root:out", "--name", &file]);
+        std::fs::read_to_string(pc.base.join("out").join(file)).unwrap().contains("25.012")
+    };
+    pc.done(&["journal", "undo"]);
+    assert!(height("undone"));
+    pc.done(&["journal", "redo"]);
+    assert!(!height("redone"));
+
+    for name in [&second, "Height", "C1"] {
+        pc.done(&["report", "include-result", "--result", name]);
+    }
+    let done = pc.done(&["report", "include-result", "--result", &foot]);
+    assert_eq!(text(&done, &["name"]), "Foot");
+    let CValue::Obj(done) = done else { panic!() };
+    assert_eq!(done["excluded"], CValue::Arr(vec![]));
+    let tables = |name: &str| {
+        let files = (1..).map_while(|n| std::fs::read_to_string(pc.base.join(format!("out/{name}-{n:02}.csv"))).ok());
+        files.filter(|table| !table.contains("Journal head")).collect::<Vec<_>>()
+    };
+    all_formats(&pc, &report, "back");
+    assert_eq!(tables("back"), tables("whole"));
+    assert!(tables("whole").len() > 2);
+}
+
+/// The first page has what a customer looks for first, and says what nobody stated.
+#[test]
+fn the_first_page_says_which_part_who_measured_and_with_what() {
+    let pc = Computer::new("stated");
+    let planes = block(&pc);
+    distance(&pc, "Height", &planes, &LIMITS);
+    let report = new_report(&pc);
+    let first = |name: &str| {
+        let file = format!("{name}.pdf");
+        pc.done(&["report", "export-pdf", "--resolved", &report, "--root", "root:out", "--name", &file]);
+        pdf_pages(&std::fs::read(pc.base.join("out").join(file)).unwrap()).remove(0)
+    };
+    let page = first("nothing");
+    let missing = "Not stated: the part, the drawing, the serial number, who measured and the measuring device.";
+    assert!(page.contains(missing), "{page}");
+
+    let set = |json: &str| pc.done(&["project", "set-metadata", "--target", "project", "--set", json]);
+    set(r#"{"part_number":"4711","drawing_number":"D-12","drawing_revision":"C","serial_number":"SN 8"}"#);
+    let done = set(r#"{"measured_by":"M. Weber","customer":"ACME"}"#);
+    assert_eq!(text(&done, &["metadata", "customer", "text"]), "ACME");
+    let page = first("some");
+    for line in ["Part: 4711", "Drawing: D-12, revision C", "Serial number: SN 8", "Measured by: M. Weber"] {
+        assert!(page.contains(line), "{line}: {page}");
+    }
+    assert!(page.contains("Not stated: the measuring device.") && !page.contains("ACME"), "{page}");
+
+    set(r#"{"device":"CMM 3, probe 2 mm","part_number":null}"#);
+    pc.done(&["journal", "undo"]);
+    assert!(first("undone").contains("Not stated: the measuring device."));
+    pc.done(&["journal", "redo"]);
+    let page = first("redone");
+    assert!(page.contains("Measured with: CMM 3, probe 2 mm") && page.contains("Not stated: the part."), "{page}");
 }
 
 /// A place on a wall thickness is a value like the others: the table has its stage, neither the thickness nor its scan is
@@ -1205,7 +1576,8 @@ fn a_place_on_a_wall_goes_with_the_stage_of_its_scan() {
     let shown = html_texts(&std::fs::read_to_string(pc.base.join("out/second.html")).unwrap()).join(" ");
     assert!(shown.contains("place 2 at ") && !shown.contains("place 1"), "{shown}");
     pc.done(&["compare", "point-evaluate", "--points", first]);
-    let places = "2 of 2 places on a scan are outside their limits: place 1, place 2.";
+    let places = "2 of 2 places on a scan are outside their limits: place 1 at 60.000, 35.000, 0.000 mm; place 2 at \
+                  90.000, 35.000, 0.000 mm.";
     for (format, shown) in all_formats(&pc, &report, "there") {
         assert!(shown.contains("place 1 at ") && shown.contains("place 2 at "), "{format}: {shown}");
         assert!(shown.contains("below the lower limit") && shown.contains("Op 10"), "{format}: {shown}");
@@ -1240,10 +1612,7 @@ fn a_comparison_belongs_to_the_stage_of_its_scan() {
         ["Op 10", "Op 20"].map(|label| id("stage", &["project", "add-stage", "--run", &run, "--label", label]));
     pc.done(&["project", "set-active-stage", "--stage", &stages[0]]);
     let scan = wedge(&pc);
-    let list = pc.done(&["project", "list-elements"]);
-    let CValue::Obj(list) = list else { panic!() };
-    let CValue::Arr(all) = &list["elements"] else { panic!() };
-    let mesh = all.iter().map(|e| text(e, &["id"])).find(|id| *id != scan).unwrap();
+    let mesh = elements(&pc).into_iter().find(|id| *id != scan).unwrap();
     let fit = text(&pc.done(&FIT), &["alignment"]);
     let compare = ["compare", "surface-actual", "--actual", &scan, "--reference", &mesh, "--method", "normal"];
     let compared = pc.done(&[&compare[..], &["--max-distance", "1 mm", "--alignment", &fit]].concat());
@@ -1252,7 +1621,7 @@ fn a_comparison_belongs_to_the_stage_of_its_scan() {
     for (at, stage) in [(0, &stages[0]), (1, &stages[1])] {
         pc.done(&["project", "set-active-stage", "--stage", stage]);
         for (format, shown) in all_formats(&pc, &report, &format!("stage{at}")) {
-            assert!(shown.contains("Largest deviation"), "{format}: {shown}");
+            assert!(shown.contains("Highest deviation"), "{format}: {shown}");
             assert!(!shown.contains("utdated") && !shown.contains("OUTDATED"), "{format}: {shown}");
         }
     }
@@ -1261,7 +1630,7 @@ fn a_comparison_belongs_to_the_stage_of_its_scan() {
     let missing = left_out(&pc.done(&["report", "generate-report", "--report", &report]));
     assert!(missing.contains(&gone.to_owned()), "{missing:?}");
     for (format, shown) in all_formats(&pc, &report, "gone") {
-        assert!(shown.contains(gone) && !shown.contains("Largest deviation"), "{format}: {shown}");
+        assert!(shown.contains(gone) && !shown.contains("Highest deviation"), "{format}: {shown}");
     }
 }
 

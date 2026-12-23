@@ -498,6 +498,8 @@ pub struct Element {
     type_id: String,
     parent: Uuid,
     name: ElementName,
+    /// Whether somebody gave it this name after it was made. The body does not say so.
+    renamed: bool,
     slots: BTreeMap<Uuid, Slot>,
     visible: bool,
     meta: CValue,
@@ -520,6 +522,11 @@ impl Element {
 
     pub fn name(&self) -> &ElementName {
         &self.name
+    }
+
+    /// Whether somebody gave it its name after it was made.
+    pub fn is_renamed(&self) -> bool {
+        self.renamed
     }
 
     /// The slots, in ascending stage ID order.
@@ -1423,6 +1430,7 @@ impl Tree {
                 if let Some(e) = self.elements.get_mut(&id) {
                     undo.push(Undo::Element(id, Some(e.clone())));
                     e.name = name;
+                    e.renamed = true;
                     e.rebuild_body();
                 } else if let Some(g) = self.groups.get_mut(&id) {
                     undo.push(Undo::Group(id, Some(g.clone())));
@@ -1614,8 +1622,17 @@ impl Tree {
         self.existing_group(parent)?;
         let id = self.import_id(id)?;
         let slots = self.live_stages().into_iter().map(|s| (s, Slot::NEW)).collect();
-        let mut e =
-            Element { id, type_id: type_id.to_string(), parent, name, slots, visible, meta, body: CValue::Null };
+        let mut e = Element {
+            id,
+            type_id: type_id.to_string(),
+            parent,
+            name,
+            renamed: false,
+            slots,
+            visible,
+            meta,
+            body: CValue::Null,
+        };
         e.rebuild_body();
         Ok(e)
     }
