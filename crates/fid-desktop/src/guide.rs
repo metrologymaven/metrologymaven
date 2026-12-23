@@ -161,6 +161,16 @@ pub(crate) fn fit_of<'a>(fits: &'a [Fitted], scan: &str, target: &str) -> Option
     fits.iter().rev().find(|f| f.kin.contains(scan) && f.reference.as_deref() == Some(target))
 }
 
+/// The one part that others were fitted to and that was never fitted itself.
+fn only_target(fits: &[Fitted]) -> Option<&str> {
+    let once = |of: fn(&Fitted) -> &Option<String>| -> BTreeSet<&str> {
+        fits.iter().filter_map(|f| of(f).as_deref()).collect()
+    };
+    let (targets, scans) = (once(|f| &f.reference), once(|f| &f.measured));
+    let mut known = targets.difference(&scans);
+    known.next().filter(|_| known.next().is_none()).copied()
+}
+
 /// Parameters that name one of the elements.
 const ELEMENTS: &[&str] =
     &["mesh", "cloud", "field", "measured", "actual", "reference", "nominal", "alignment", "parent"];
@@ -284,6 +294,15 @@ pub(crate) fn help(
         help.hints.insert("alignment".into(), FIT_HINT.into());
         help.hints.insert("max_distance".into(), "A point that is further away from its target is not judged".into());
     }
+    if command.name() == "align.run_prealign" && !args.contains_key("measured") && !args.contains_key("reference") {
+        // The selected scan, where the project has one target only.
+        if let Some((scan, target)) =
+            only_selected().zip(only_target(fits_made)).filter(|(scan, target)| scan != target)
+        {
+            filled.insert("measured".into(), scan.to_string());
+            filled.insert("reference".into(), target.to_string());
+        }
+    }
     if command.name() == "align.run_bestfit" {
         let ways = [("point_to_plane", "Distance to the surface"), ("point_to_point", "Distance to the nearest point")];
         let ways = ways.map(|(value, label)| FormChoice { value: value.into(), label: label.into() });
@@ -292,11 +311,6 @@ pub(crate) fn help(
         help.given.insert("metric".into());
         help.order = ["measured", "reference", "parent"].map(String::from).into();
         // A part that others were fitted to is the target, and a selected one that never was is the scan.
-        let once = |of: fn(&Fitted) -> &Option<String>| -> BTreeSet<&str> {
-            fits_made.iter().filter_map(|f| of(f).as_deref()).collect()
-        };
-        let (targets, scans) = (once(|f| &f.reference), once(|f| &f.measured));
-        let mut known = targets.iter().filter(|t| !scans.contains(*t));
         // Who has just moved a scan roughly goes on with that one.
         let begun = fits_made.last().filter(|f| f.coarse && only_selected().is_none_or(|id| f.kin.contains(id)));
         let is_free = !args.contains_key("measured") && !args.contains_key("reference");
@@ -305,8 +319,8 @@ pub(crate) fn help(
         {
             filled.insert("measured".into(), scan);
             filled.insert("reference".into(), target);
-        } else if let (Some(target), None, false) = (known.next(), known.next(), args.contains_key("reference")) {
-            let selected = only_selected().filter(|id| id != target);
+        } else if let (Some(target), false) = (only_target(fits_made), args.contains_key("reference")) {
+            let selected = only_selected().filter(|id| *id != target);
             if let Some(scan) = selected.filter(|_| !args.contains_key("measured")) {
                 filled.insert("measured".into(), scan.to_string());
                 filled.insert("reference".into(), target.to_string());

@@ -610,7 +610,7 @@ fn a_project_that_is_locked_or_damaged_is_explained_in_the_window() {
     second.activate("viz.start/open_0");
     assert!(second.open_chosen().is_none());
     let said = name(&seen(&mut second, "start-damaged"), "problem").unwrap();
-    assert!(said.contains("may be sound") && !said.contains("backup"), "{said}");
+    assert!(said.contains("the data is still there") && !said.contains("backup"), "{said}");
 }
 
 /// A sound project that a copy, a stray file or a lack of access keeps from opening: nobody is told to
@@ -641,10 +641,14 @@ fn a_project_that_may_be_sound_is_never_replaced_by_a_backup() {
         session.activate("viz.start/open_0");
         assert_eq!(session.open_chosen().expect(state).tree().len(), 1, "{state}");
     };
-    // A copy that leaves out empty folders.
+    // A copy that leaves out empty folders is whole, and they are made again.
     std::fs::remove_dir(part.join("tmp")).unwrap();
-    tries("tmp");
-    std::fs::create_dir(part.join("tmp")).unwrap();
+    opens("tmp");
+    assert!(part.join("tmp").is_dir());
+    // A copy without what the project holds is not.
+    std::fs::rename(part.join("blobs"), base.0.join("aside")).unwrap();
+    tries("blobs");
+    std::fs::rename(base.0.join("aside"), part.join("blobs")).unwrap();
     // A stray file of another program or of an older copy.
     std::fs::write(part.join("project.db-journal"), b"stray").unwrap();
     tries("journal");

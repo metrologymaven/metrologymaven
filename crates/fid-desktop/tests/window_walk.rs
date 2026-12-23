@@ -187,8 +187,10 @@ const HIGHEST: [u8; 3] = [0x87, 0x3d, 0x02];
 const GROUND: [u8; 3] = [0xc8; 3];
 
 fn shows_body(s: &[[u8; 3]]) -> bool {
-    let blue = |p: &&[u8; 3]| p[2] > 180 && p[2] > p[0].saturating_add(40);
-    part(s, VIEW).iter().filter(blue).count() > 20_000
+    // One that is selected, as after its import, is yellow.
+    let blue = |p: &[u8; 3]| p[2] > 180 && p[2] > p[0].saturating_add(40);
+    let yellow = |p: &[u8; 3]| p[0] > 180 && p[1] > 140 && p[2] < 100;
+    part(s, VIEW).iter().filter(|p| blue(p) || yellow(p)).count() > 20_000
 }
 fn shows_colours(s: &[[u8; 3]]) -> bool {
     count(s, GROUND) > 20_000 && count(s, HIGHEST) > 150
@@ -457,9 +459,8 @@ fn ac29_a_turned_scan_and_a_second_one_end_in_the_right_place() {
     person.press(RETURN);
     person.see("first compared", |s| shows_colours(s) && shows_key(s));
 
-    // The second scan: its fit, and its comparison, which needs no entry.
+    // The second scan, which was imported last: its fit and its comparison need no entry.
     person.click(415, 20);
-    choose(person, 2);
     person.see("second fit ready", has_bar);
     person.press(RETURN);
     let alone = |s: &[[u8; 3]]| !red(s) && !shows_colours(s) && shows_body(s);
@@ -499,7 +500,9 @@ fn ac29_a_turned_scan_and_a_second_one_end_in_the_right_place() {
     assert!(one.len() == 1 && one[0].0.starts_with("second.3mf: Deviation from nominal.3mf"), "{one:?}");
     assert!((0.32..=0.36).contains(&one[0].1) && one[0].2.abs() < 0.03, "{one:?}");
     let two = keys("");
-    let first = two.iter().find(|k| k.0.starts_with("turned.3mf")).unwrap();
-    assert!(two.len() == 2 && (0.17..=0.21).contains(&first.1) && first.2.abs() < 0.03, "{two:?}");
+    // They lie in one place, so the first is shown instead of the second (REQ-036).
+    assert!(two.len() == 1 && two[0].0.starts_with("turned.3mf: Deviation from nominal.3mf"), "{two:?}");
+    let first = &two[0];
+    assert!((0.17..=0.21).contains(&first.1) && first.2.abs() < 0.03, "{two:?}");
     eprintln!("the pictures are in {}", stage.person.pictures.display());
 }

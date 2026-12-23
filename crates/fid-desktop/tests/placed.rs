@@ -397,7 +397,7 @@ fn a_second_scan_takes_the_place_of_the_first_and_has_its_own_fit() {
     let ax = see(&mut session, "placed-second-fitted");
     let said = ax.iter().find(|n| n.id.as_str().starts_with("viz.notice/said")).unwrap().name.clone();
     assert!(said.starts_with("scan2.3mf was moved onto block.3mf"), "{said}");
-    assert!(said.contains("Not shown now, because another scan lies in the same place: scan.3mf."), "{said}");
+    assert!(said.contains("scan.3mf: not shown now, because another scan lies in the same place."), "{said}");
     assert!(drawn(&session, &scan2) && !drawn(&session, &scan));
     // The step that comes next means the scan that was fitted, although the other one is selected.
     form(&mut session, COMPARE);

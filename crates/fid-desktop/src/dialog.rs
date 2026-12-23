@@ -59,7 +59,8 @@ fn explain(form: &mut CommandForm, reply: &Envelope, names: &[(String, String)],
     let id = match error.code {
         _ if said("id_collision") => "already_there",
         _ if said("does not exist") => "no_file",
-        _ if said("root is not configured") => "no_folder",
+        // "the root `x` is not configured": the policy names the folder that was asked for.
+        _ if said("the root ") && said(" is not configured") => "no_folder",
         _ if said("extension is not allowed") => "ending",
         _ if error.message == "malformed" => "malformed",
         ErrorCode::RawPathRefused | ErrorCode::RootEscape => "path",

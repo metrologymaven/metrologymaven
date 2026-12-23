@@ -857,21 +857,26 @@ fn keys_of_scans_with_one_name_say_which_scan() {
         scans.push((cloud, field));
     }
     // The eye of a group acts on all in it, with what was made from its scan: it hides it all, and
-    // then shows what was shown before, so that nothing covers the colours.
+    // then shows what was shown before, so that nothing covers the colours. Scans in one place change
+    // places (REQ-036).
     let group = session.tree().row(&scans[0].0).and_then(|r| r.parent.clone());
     let group = session.tree().row(&group.unwrap()).and_then(|r| r.parent.clone()).unwrap();
     let all = |session: &fid_desktop::Session| session.scene().0.points.len();
-    // The second scan took the place of the first, whose group brings it back, and nothing that would cover it.
+    // The second scan took the place of the first. The group of the first brings it back in the place of the second.
     let one = all(&session);
     session.activate(&format!("viz.tree/{group}/visibility"));
     let before = all(&session);
-    assert_eq!(before, one + 1);
+    assert_eq!(before, one);
+    let shown = |session: &fid_desktop::Session, id: &str| session.tree().row(id).unwrap().visible;
+    assert_eq!((shown(&session, &scans[0].0), shown(&session, &scans[1].0)), (true, false));
     let mut seen = Vec::new();
     for _ in 0..3 {
         session.activate(&format!("viz.tree/{group}/visibility"));
-        seen.push((before as i64 - all(&session) as i64, session.tree().row(&group).unwrap().visible));
+        let second = shown(&session, &scans[1].0);
+        seen.push((all(&session) == before, session.tree().row(&group).unwrap().visible, second));
     }
-    assert_eq!(seen, [(1, false), (0, true), (1, false)]);
+    // With the first hidden, nothing lies where the second is.
+    assert_eq!(seen, [(true, false, true), (true, true, false), (true, false, true)]);
     session.activate(&format!("viz.tree/{group}/visibility"));
     // In a group of its own the nominal is kept back too, and there the eye does show it.
     let reply = session.submit("project.create_group@1", obj(&[("name", s("Nominals"))])).unwrap();
@@ -885,11 +890,17 @@ fn keys_of_scans_with_one_name_say_which_scan() {
     assert!(all(&session) > before, "the nominal is shown");
     session.activate(&format!("viz.tree/{group}/visibility"));
     assert_eq!((all(&session), session.tree().row(group).unwrap().visible), (before, false));
-    let shown = still(&mut session, &mut View3d::cpu(), [1280, 800]);
-    let ax = session.ax_tree(&shown.frame).unwrap();
-    let title = |id: &str| ax.get_str(&format!("viz.viewport/{id}")).unwrap().name.clone();
-    let titles = [title("key"), title("key_2")];
-    assert_eq!(titles, ["Line 1 / Scan: Deviation from Nominal (mm)", "Line 2 / Scan: Deviation from Nominal (mm)"]);
+    // They lie in one place, so one is on show at a time, and its key says whose it is.
+    for ((cloud, _), line) in scans.iter().zip(["Line 1", "Line 2"]) {
+        if !shown(&session, cloud) {
+            session.activate(&format!("viz.tree/{cloud}/visibility"));
+        }
+        let picture = still(&mut session, &mut View3d::cpu(), [1280, 800]);
+        let ax = session.ax_tree(&picture.frame).unwrap();
+        let title = |id: &str| ax.get_str(&format!("viz.viewport/{id}")).map(|n| n.name.clone());
+        assert_eq!(title("key"), Some(format!("{line} / Scan: Deviation from Nominal (mm)")));
+        assert_eq!(title("key_2"), None);
+    }
 
     // The caveats of a deviation stand in the details without a click, for the field and its cloud.
     for (id, size) in [(&scans[0].0, [1280, 800]), (&scans[0].1, [900, 600])] {

@@ -3,6 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod common;
 use common::*;
+use fid_desktop::input::Key;
 use fid_desktop::view3d::View3d;
 use fid_desktop::Session;
 use fid_types::CommandId;
@@ -84,7 +85,7 @@ fn the_newest_scan_that_is_switched_on_is_shown_alone() {
     // One press brings back one that is older than what is shown.
     eye(session, &c);
     assert_eq!(drawn(session, [&a, &b, &c]), [false, false, true]);
-    let told = said(session, "one-place-back", "Not shown now, because another scan lies in the same place: a.3mf.");
+    let told = said(session, "one-place-back", "a.3mf: not shown now, because another scan lies in the same place.");
     assert_eq!(told.len(), 1);
     eye(session, &a);
     assert_eq!(drawn(session, [&a, &b, &c]), [true, false, false]);
@@ -177,7 +178,7 @@ fn a_part_on_another_one_stays() {
     let session = &mut session;
     compare(session, &base, &sheet, "none");
     assert_eq!(drawn(session, [&base, &sheet, &table]), [true, false, true]);
-    assert!(said(session, "one-place-stack", "Not shown now").is_empty());
+    assert!(said(session, "one-place-stack", "not shown now").is_empty());
     session.activate("viz.viewport/reference");
     assert_eq!(drawn(session, [&base, &sheet, &table]), [true; 3]);
 }
@@ -200,7 +201,8 @@ fn two_sides_of_a_part_and_a_fixture_stay_beside_each_other() {
     let [one, two] = [&front, &back].map(|scan| fit(session, scan, &block));
     assert_eq!(drawn(session, [&block, &front, &back, &fixture, &block2]), [true; 5]);
     compare(session, &front, &block, &one);
-    let told = said(session, "one-place-sides", "because it would cover the colours of front.3mf: block2.3mf.");
+    let told =
+        said(session, "one-place-sides", "block2.3mf: not shown now, because it would cover the colours of front.3mf.");
     assert_eq!(told.len(), 1);
     compare(session, &back, &block, &two);
     assert_eq!(drawn(session, [&block, &front, &back, &fixture, &block2]), [false, true, true, true, false]);
@@ -223,7 +225,7 @@ fn nothing_is_drawn_into_colours() {
     let (one, two) = (smooth(session, 0.0002), smooth(session, 0.0001));
     let by = fit(session, &one, &block);
     compare(session, &one, &block, &by);
-    let words = "colours of a.3mf / Smoothed 1: a.3mf / Smoothed 2.";
+    let words = "a.3mf / Smoothed 2: not shown now, because it would cover the colours of a.3mf / Smoothed 1.";
     assert_eq!(said(session, "one-place-colours", words).len(), 1);
     assert_eq!(drawn(session, [&a, &one, &two]), [false, true, false]);
     // The scan that was fitted last is seen, and without the colours that it would cover.
@@ -264,7 +266,6 @@ fn a_form_means_what_was_selected_after_the_last_fit() {
 /// Where a fit begins is said as it is, and a place of another scan is refused.
 #[test]
 fn a_fit_does_not_begin_where_another_scan_was_put() {
-    use fid_desktop::input::Key;
     let (project, mut session, [block, a, b]) = opened("one-place-start", ["block", "a", "b"], blocks);
     let session = &mut session;
     fit(session, &a, &block);
@@ -288,4 +289,35 @@ fn a_fit_does_not_begin_where_another_scan_was_put() {
     let before = project.entries();
     session.key(Key::Enter, Default::default());
     assert_eq!((project.entries(), session.dialog().is_some()), (before, true));
+}
+
+/// Whoever brings the next scan and goes on means that one, and the scale is that of the map on show.
+#[test]
+fn the_next_step_means_the_part_that_was_just_imported() {
+    let (_project, mut session, [block, a]) = opened("one-place-next", ["block", "a"], blocks);
+    let session = &mut session;
+    session.activate(&format!("viz.tree/{a}"));
+    let by = fit(session, &a, &block);
+    compare(session, &a, &block, &by);
+    // In the window the answer comes first, and what it brought later.
+    session.run_in_background(|| {});
+    let import = CommandId::parse("import.mesh_3mf@1").unwrap();
+    session.open_form(&import, &BTreeMap::from([("source".to_string(), s("root:part/b.3mf"))]));
+    session.key(Key::Enter, Default::default());
+    session.finish();
+    assert_eq!(session.selection().len(), 1);
+    let b = session.selection().iter().next().unwrap().clone();
+    let is = |label: &str| Some(label.to_string());
+    let names = ["measured", "reference", "parent"];
+    assert_eq!(entries(session, FIT, names)[..2], [is("b.3mf"), is("block.3mf")]);
+    assert_eq!(entries(session, ROUGH, names)[..2], [is("b.3mf"), is("block.3mf")]);
+    let by = fit(session, &b, &block);
+    session.finish();
+    compare(session, &b, &block, &by);
+    session.finish();
+    // Two maps, of which one is on show: with nothing, its scan or its part selected.
+    session.open_form(&CommandId::parse("view.set_colormap@1").unwrap(), &BTreeMap::new());
+    let limit = session.form().unwrap().is_entered("limit");
+    session.close_dialog();
+    assert!(limit);
 }

@@ -41,7 +41,13 @@ fn the_palette_shows_the_next_step_first_and_finds_few() {
     let mut session = project.open(OpenMode::Write);
     let (empty, all) = listed(&mut session, "");
     assert!(empty[0].starts_with("import."), "{empty:?}");
-    assert!(all < 300, "{all}");
+    // The list grows with the registry, but never by what is for developers.
+    let catalogue = fid_registry_build::workspace_catalogue().unwrap();
+    let manifest = fid_registry_build::build_workspace(&catalogue).unwrap();
+    let known = fid_surface::project(&manifest.bytes).unwrap().commands;
+    let areas = ["accept.", "agent.", "expr.", "migrate.", "program.", "registry.", "script.", "validate."];
+    let technical = known.iter().filter(|c| areas.iter().any(|a| c.command_id.name().starts_with(a))).count();
+    assert!(technical > 0 && all as usize + technical < known.len(), "{all} and {technical} of {}", known.len());
     compared(&mut session);
     let (after, _) = listed(&mut session, "");
     // The comparison has its colours already, so the report is next.
@@ -51,7 +57,8 @@ fn the_palette_shows_the_next_step_first_and_finds_few() {
     );
 
     let (smooth, count) = listed(&mut session, "smooth");
-    assert_eq!((smooth.as_slice(), count), (&["mesh.smooth@1".to_string()][..], 1));
+    // Selecting a patch speaks of a smooth one, and comes after what smooths.
+    assert!(smooth[0] == "mesh.smooth@1" && count <= 2, "{count} {smooth:?}");
     for (query, first, most) in [
         ("pdf", "report.export_pdf@1", 3),
         ("best fit", "align.run_bestfit@1", 4),

@@ -410,6 +410,8 @@ pub struct Session {
     /// What was selected when a fit was made, until something is selected again: that is not chosen for the step
     /// after it.
     before_fit: Option<BTreeSet<String>>,
+    /// The elements that were listed and those that were selected when the last import was answered.
+    imported: Option<(BTreeSet<String>, BTreeSet<String>)>,
     fit_is_usable: bool,
     /// The names of the rows of the tree, alone and with what they stand in, to tell cut ones apart.
     names: Vec<String>,
@@ -671,6 +673,7 @@ impl Session {
             first: Vec::new(),
             rooms: fid_compose::Rooms::default(),
             before_fit: None,
+            imported: None,
             fit_is_usable: false,
             names: Vec::new(),
             has_changed: false,
@@ -865,7 +868,8 @@ impl Session {
     }
 
     /// Gives each colour key the names that its scan and its field have in the tree. Where two would
-    /// read alike, the groups of the scan come before it, and then the coloured element after it.
+    /// read alike, the groups of the scan come before it, and then the coloured element after it. A coloured
+    /// scan that another one keeps from being shown counts too: only one of the two is ever in the view.
     fn name_keys(&self) {
         let tree = lock(&self.tree);
         let keys = &mut lock(&self.chrome).keys;
@@ -879,22 +883,29 @@ impl Session {
                 groups.insert(0, tree.label(&group.entity_id)?);
                 above = group.parent.as_deref();
             }
-            Some((groups, tree.label(&scan.entity_id)?, tree.label(id)?))
+            Some((groups, tree.label(&scan.entity_id)?, tree.label(id)?, scan.entity_id.clone()))
         };
         let places: Vec<_> = keys.iter().map(|k| place(&k.element)).collect();
+        let coloured = self.frame.iter().flat_map(|f| f.fields.iter()).map(|f| f.element.to_string());
+        let aside: Vec<_> = coloured.filter(|id| self.aside.contains_key(id)).filter_map(|id| place(&id)).collect();
+        let is_on_show = |scan: &String| places.iter().flatten().any(|p| p.3 == *scan);
+        let aside: Vec<_> = aside.into_iter().filter(|p| !is_on_show(&p.3)).collect();
         for how in 0..3 {
-            for (key, place) in keys.iter_mut().zip(&places) {
-                let Some((groups, scan, element)) = place else { continue };
-                let mut words = if how > 0 { groups.clone() } else { Vec::new() };
-                words.push(scan.clone());
+            let title = |(groups, scan, element, _): &(Vec<_>, _, _, _)| {
+                let mut words: Vec<String> = if how > 0 { groups.clone() } else { Vec::new() };
+                words.push(String::clone(scan));
                 if how == 2 && element != scan {
-                    words.push(element.clone());
+                    words.push(String::clone(element));
                 }
-                key.scan = words.join(" / ");
+                words.join(" / ")
+            };
+            for (key, place) in keys.iter_mut().zip(&places) {
+                let Some(place) = place else { continue };
+                key.scan = title(place);
                 key.name = tree.label(&key.field).unwrap_or_default();
             }
             let titles: BTreeSet<_> = keys.iter().map(|k| &k.scan).collect();
-            if titles.len() == keys.len() {
+            if titles.len() == keys.len() && !aside.iter().any(|p| titles.contains(&title(p))) {
                 break;
             }
         }
@@ -970,6 +981,7 @@ impl Session {
         }
         self.place_rows();
         self.tell_fit();
+        self.select_new();
     }
 
     /// Takes the colours of a map away until the view is read again: after an undo they may be of a comparison
@@ -1140,6 +1152,36 @@ impl Session {
         self.met.extend(all.chain(frame.hidden.keys()).map(ToString::to_string));
     }
 
+    /// Selects what an import has brought, once the rows and the view have it: the next step means it. They can
+    /// come later than the answer of the import, and whoever has selected something else meanwhile keeps that.
+    fn select_new(&mut self) {
+        let Some((before, selection)) = &self.imported else { return };
+        let mut tree = lock(&self.tree);
+        let is_new = |id: &&String| !before.contains(*id) && tree.row(id).is_some();
+        let new: Vec<String> = self
+            .listed
+            .iter()
+            .flatten()
+            .filter(|r| r.kind != "group")
+            .map(|r| &r.entity_id)
+            .filter(is_new)
+            .cloned()
+            .collect();
+        let is_same = tree.selection() == selection;
+        if new.is_empty() && is_same {
+            return;
+        }
+        if is_same {
+            tree.set_selection(new.iter().map(String::as_str));
+        }
+        drop(tree);
+        self.imported = None;
+        if is_same {
+            self.before_fit = None;
+            self.publish();
+        }
+    }
+
     /// Whether an element is left out of the view although it is switched on.
     fn is_kept_back(&self, id: &str) -> bool {
         self.behind.contains(id) || self.aside.contains_key(id)
@@ -1276,7 +1318,9 @@ impl Session {
             return;
         };
         let args = Args::new().with_text("text", text);
-        let severity = ProblemSeverity::Info;
+        // A fit that failed is one of these; everything else that is told here stops nobody.
+        let is_failure = source == fid_shell::ProblemSource::CataloguedState;
+        let severity = if is_failure { ProblemSeverity::Error } else { ProblemSeverity::Info };
         let note =
             fid_shell::Problem::new(severity, None, reason, message, args, source, FixContext::new(), None, false);
         let _ = lock(&self.problems).push_problem(note);
@@ -1365,6 +1409,10 @@ impl Session {
                 }
                 // What was listed before may not hold, also when the new head cannot be read.
                 lock(&self.findings).project_changed();
+                self.imported = reply.command_id.starts_with("import.").then(|| {
+                    let listed = self.listed.iter().flatten().map(|r| r.entity_id.clone()).collect();
+                    (listed, lock(&self.tree).selection().clone())
+                });
                 self.refresh();
             }
             Outcome::Failed => {
@@ -2720,8 +2768,11 @@ impl Session {
         self.dialogs.set_context(picked, self.read_only);
         let elements: Vec<Offered> = {
             let tree = lock(&self.tree);
-            // Who has fitted a scan and goes on to compare means that one, and not what was selected before.
-            let compares = command.name().starts_with("compare.") || command.name() == "align.run_bestfit";
+            // Who has fitted a scan and goes on to compare means that one, and not what was selected before. So
+            // does who has moved one roughly and goes on to fit; after a whole fit the next one is of another.
+            let is_rough = self.frame.iter().flat_map(|f| f.fits.last()).any(|f| f.coarse);
+            let compares =
+                command.name().starts_with("compare.") || (is_rough && command.name() == "align.run_bestfit");
             let is_old = compares && self.fit_is_usable && self.before_fit.as_ref() == Some(tree.selection());
             let offered = |r: &fid_shell::TreeRowModel| Offered {
                 id: r.entity_id.clone(),
@@ -2750,13 +2801,22 @@ impl Session {
             // The scale that is on show: of the field that is given or selected, or else of the only one.
             let fields = || self.frame.iter().flat_map(|f| f.fields.iter());
             let given = args.get("field").cloned();
+            let keys: BTreeSet<String> = lock(&self.chrome).keys.iter().map(|k| k.field.clone()).collect();
             let is_given = |f: &&fid_compose::MappedField| {
                 let id = f.field.to_string();
                 given.as_ref().is_some_and(|g| *g == CValue::Str(id.clone()))
                     || (given.is_none() && lock(&self.tree).selection().contains(&id))
             };
-            let only = || if given.is_none() && fields().count() == 1 { fields().next() } else { None };
-            if let Some(field) = fields().find(is_given).or_else(only) {
+            let on_show = |f: &&fid_compose::MappedField| keys.contains(&f.field.to_string());
+            let of_scan = |f: &&fid_compose::MappedField| {
+                on_show(f) && lock(&self.tree).selection().contains(&f.element.to_string())
+            };
+            let only = || {
+                let mut all = fields().filter(on_show);
+                all.next().filter(|_| given.is_none() && all.next().is_none())
+            };
+            let scan = || if given.is_none() { fields().find(of_scan) } else { None };
+            if let Some(field) = fields().find(is_given).or_else(scan).or_else(only) {
                 // In the unit of its key: a scale in inches does not become another by looking at it.
                 units = units.with_unit("length", field.unit());
                 for (name, value) in crate::scale::entries(field) {
