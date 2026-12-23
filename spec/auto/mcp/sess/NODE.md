@@ -106,7 +106,7 @@ Recorded JSON-RPC transcripts under `fixtures/mcp/` (project-authored); fake bus
 - **No resource links (2026-12-22).** The server declares `tools` only. No result carries a `resource_link`, and `resources/list` is an unknown method.
 - **A job over one hour (2026-12-22, by reading).** The session gives up a call after `MAX_WAIT` and can then no longer cancel it. The bus of the program runs a command inside the send, so nothing is lost today. Before a bus with real jobs is connected, the session has to wait on as REQ-AUTO.CTRL.EXEC-011 does.
 - **Conformance:** `make_modern.py --schema` checks the expected answers of AC-6 against the published JSON Schema (13 of 13). The schema is not kept in this repository.
-- A command inside the bus cannot be interrupted, so a cancelled one that has begun still commits to the agent's branch. That needs a cancellation token in `CORE.BUS`.
+- A running command is asked to stop (`fid_mcp::modes::worker::RunningCall`, `fid_compose::CallControl`), when the client cancels it or has closed the connection and the time for answers is over. It ends where its handler looks at the wish, and one that has begun to commit still commits to the agent's branch. `journal.replay_exact@1` and programs look between their steps; most other commands do not yet, and run to their end. In a session through the app (`--bridge`) only a command that has not begun can be cancelled.
 
 ## Children
 
