@@ -35,6 +35,10 @@ pub(super) fn events<'a>(
             if string(body, "command").ok() == Some(COLORMAP) {
                 return false;
             }
+            // Limits cost nothing to set again, and the comparison that they are of is wanted by itself or not at all.
+            if string(body, "command").is_ok_and(|c| LIMITS.contains(&c)) {
+                return true;
+            }
             let mut made = BTreeSet::new();
             if let Some(V::Arr(rows)) = member(body, "project_outputs") {
                 made.extend(rows.iter().filter_map(|row| id(row, "element").ok()));

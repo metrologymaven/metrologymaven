@@ -4715,7 +4715,16 @@ fn a_report_of_a_run_says_what_is_open_about_its_alignment() {
         go(t, "compare.surface_cad@1", &args)
     };
     compare(&mut t, "none");
-    compare(&mut t, &alignment);
+    // The limits are of the comparison that the step before made, in the run as well (SCAN.CMP.BAND).
+    let compared = compare(&mut t, &alignment).1;
+    let mut made = Vec::new();
+    uuids(&field(&compared, "outputs").unwrap(), &mut made);
+    let limits = |t: &mut Track, command: &str, more: &[(&str, CValue)]| {
+        go(t, command, &[&[("field", s(&made[0]))], more].concat());
+    };
+    limits(&mut t, "compare.set_limits@1", &[("lower", CValue::Num(-1.0))]);
+    limits(&mut t, "compare.remove_limits@1", &[]);
+    limits(&mut t, "compare.set_limits@1", &[("upper", CValue::Num(-0.5))]);
     let export = [("name", s("cube.html")), ("resolved", s(&report)), ("root", s("root:work"))];
     let (to, _) = go(&mut t, "report.export_html@1", &export);
     let shared = CValue::Arr(vec![s(&cube), s(&report)]);
@@ -4725,7 +4734,10 @@ fn a_report_of_a_run_says_what_is_open_about_its_alignment() {
     assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
     let file = format!("cube-{}.html", text(&ran, "run_id"));
     let shown = words_of(&std::fs::read(base.join(file)).unwrap());
-    assert!(shown.contains("Scan comparison 2 of 2") && !shown.contains("of 4"), "{shown}");
+    assert!(shown.contains("Scan comparison 2 of 2") && !shown.contains("Scan comparison 1 of 4"), "{shown}");
+    // All four points are above that limit. The comparison without an alignment has none.
+    assert_eq!(shown.matches("Points outside the limits").count(), 1, "{shown}");
+    assert!(shown.contains("at most -500 mm") && shown.contains("4 of 4 (4 above, 0 below)"), "{shown}");
     for expected in ["made from numbers only", "None. The scan was compared in the coordinates", "Remark on the scan"] {
         assert!(shown.contains(expected), "{expected}: {shown}");
     }

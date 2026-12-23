@@ -7,6 +7,7 @@ use fid_bus::handler::{HandlerCtx, HandlerError, StateView};
 use fid_canon::CValue::{Arr, Obj, Str};
 use fid_num::fmt::{format, FormatSpec, FormatterId, Precision, Unit};
 use fid_project::{Tree, Uuid};
+use fid_scan_cmd::limits::{Band, Counts};
 use fid_scan_cmd::Element;
 use fid_scan_cmp::DeviationField;
 use std::collections::{BTreeMap, BTreeSet};
@@ -223,6 +224,7 @@ fn facts(
     elements: &BTreeMap<Uuid, Element>,
     tree: &Tree,
     applied: &Applied,
+    limits: Option<(Band, Counts)>,
 ) -> Result<Facts, BusError> {
     let stats = field.stats().map_err(|_| bad("the deviations cannot be summed up"))?;
     let from = field.provenance();
@@ -255,6 +257,11 @@ fn facts(
         ("Method", from.algorithm_id.to_string()),
         ("Search distance", millimetres(Some(from.max_distance_m))?),
     ];
+    // Without limits nothing is said of any.
+    if let Some((band, points)) = limits {
+        let after = what.iter().position(|(what, _)| *what == "Uncertainty").unwrap_or(what.len());
+        what.splice(after..after, [("Limits", band.stated()), ("Points outside the limits", points.outside_words())]);
+    }
     // Said only where it is so, right below the points that they are among.
     let below = what.iter().position(|(what, _)| *what == "Points left out").unwrap_or(what.len());
     what.splice(below..below, unsure(field)?);
@@ -333,7 +340,7 @@ pub(super) fn read(
         };
         let doubts = doubts.into_iter().flatten().filter_map(|w| if let Str(w) = w { Some(w.clone()) } else { None });
         let applied = Applied { behind: behind.remove(id), doubts: doubts.collect() };
-        let mut said = facts(actual, field, elements, tree, &applied)?;
+        let mut said = facts(actual, field, elements, tree, &applied, state.project.within_limits(*id))?;
         // Right below the name of the scan, before any number.
         if let Some(what) = remark(actual) {
             said.insert(said.len().min(1), ("Remark on the scan".to_owned(), what));

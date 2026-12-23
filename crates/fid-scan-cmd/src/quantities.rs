@@ -12,6 +12,9 @@ const LENGTHS: &[(&str, &str)] = &[
         "changed_inputs[].max_displacement changed_inputs[].steps[].max_displacement \
          changed_inputs[].steps[].removed_distance",
     ),
+    ("compare.surface_", "limits.limits.lower limits.limits.upper"),
+    ("compare.set_limits", "limits.lower limits.upper"),
+    ("compare.show_limits", "limits.lower limits.upper"),
     ("compare.surface_actual", "max mean min not_judged.largest_distance not_judged.largest_distance_at_least"),
     (
         "compare.surface_cad",
@@ -84,7 +87,7 @@ pub(crate) fn result_schema(id: &str, reads: bool) -> CValue {
         }
     }
     let report = CValue::Obj(report);
-    if reads || id == "compare.point_evaluate" {
+    if reads || matches!(id, "compare.point_evaluate" | "compare.set_limits" | "compare.remove_limits") {
         return report;
     }
     if id == "compare.point_create" || id.ends_with("_create_points") {

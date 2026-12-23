@@ -81,6 +81,20 @@ const HELP: &[(&str, &str)] = &[
          single point, for up to a million points.",
     ),
     (
+        "compare.set_limits",
+        "Gives a comparison limits and counts its points above, below and within them. Give --lower, --upper or both, \
+         each with its unit, for example --lower -0.1mm --upper 0.1mm; a value on a limit is within. Set again, \
+         the new ones replace both. Points without a deviation are counted apart and are never within. The \
+         deviations stay as they are, and nothing is decided about the part. compare surface-cad and \
+         compare surface-actual take --lower and --upper too.",
+    ),
+    ("compare.remove_limits", "Takes the limits of a comparison away. The comparison stays as it is."),
+    (
+        "compare.show_limits",
+        "Says which limits a comparison has and how many of its points lie above, below and within them and how many \
+         have no deviation. It changes nothing.",
+    ),
+    (
         "compare.extreme_search",
         "Finds the --count largest positive and the --count largest negative values of a comparison, each at \
          least --separation from the others; of a thickness the thickest and the thinnest places. For the worst place of each side: --count 1 --separation 5mm. \
@@ -252,6 +266,12 @@ const EXAMPLES: &[(&str, &str)] = &[
         "compare.edge_trim",
         r#"{"actual":"SCAN_ID","edges":"EDGE_ID","face":"FACE_ID","nominal":"CAD_ID","search":{"unit":"mm","value":"2"},"spacing":{"unit":"mm","value":"5"}}"#,
     ),
+    (
+        "compare.set_limits",
+        r#"{"field":"COMPARISON_ID","lower":{"unit":"mm","value":"-0.1"},"upper":{"unit":"mm","value":"0.1"}}"#,
+    ),
+    ("compare.remove_limits", r#"{"field":"COMPARISON_ID"}"#),
+    ("compare.show_limits", r#"{"field":"COMPARISON_ID"}"#),
     ("compare.extreme_search", r#"{"count":1,"field":"COMPARISON_ID","separation":{"unit":"mm","value":"5"}}"#),
     (
         "compare.point_add_label",

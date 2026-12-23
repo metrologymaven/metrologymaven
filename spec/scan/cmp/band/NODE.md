@@ -14,12 +14,12 @@ built_pr: 931
 satisfies: [REQ-SCAN.CMP-007]
 covers: [GOM.SRF.10]
 depends_on: [SCAN.CMP.DEV]
-side_effect: R1
+side_effect: W2
 determinism: D0
-cli: [fid compare surface-bin]
-mcp: [compare_surface_bin]
-journal: [compare.surface_bin@1]
-updated: 2026-11-16
+cli: [fid compare surface-bin, fid compare set-limits, fid compare remove-limits, fid compare show-limits]
+mcp: [compare_surface_bin, compare_set_limits, compare_remove_limits, compare_show_limits]
+journal: [compare.surface_bin@1, compare.set_limits@1, compare.remove_limits@1, compare.show_limits@1]
+updated: 2026-12-23
 ---
 
 # SCAN.CMP.BAND: Tolerance bands and kernel colour binning
@@ -50,6 +50,11 @@ Assigns every value of a deviation field (or thickness field) to a band from a s
 - **REQ-SCAN.CMP.BAND-004** If band boundaries are not strictly increasing or contain a non-finite value, then the command shall fail with a typed error.
 - **REQ-SCAN.CMP.BAND-005** The bin array and summary shall be determinism class D0, and their canonical serialisation shall be byte-identical for the same field digest and band-set digest.
 - **REQ-SCAN.CMP.BAND-006** Binning a 10⁸-value field shall complete within 5 s on reference hardware [unverified].
+- **REQ-SCAN.CMP.BAND-007** When `compare.set_limits@1` runs with a comparison and a lower limit, an upper limit or both, each with its unit, the system shall keep them with the comparison in place of earlier ones, and shall say which earlier limit is gone.
+- **REQ-SCAN.CMP.BAND-008** The answer of `compare.set_limits@1` and `compare.show_limits@1` shall give the limits and the number of compared points above, below, outside and within them and without a deviation, and of these how many had no answer; a value on a limit is within, and a point without a deviation never is.
+- **REQ-SCAN.CMP.BAND-009** Where `compare.surface_cad@1` or `compare.surface_actual@1` is given limits, the system shall record the same comparison as without them and the limits beside it in one journal entry, so that one undo takes both back.
+- **REQ-SCAN.CMP.BAND-010** If no limit is given, or the lower one is above the upper one, then the command shall be refused before anything is measured.
+- **REQ-SCAN.CMP.BAND-011** The sentences about limits shall speak of points and shall not judge the part (D-130); where fewer than half of the compared points have a deviation they shall say that first.
 
 ## Acceptance criteria
 
@@ -58,10 +63,15 @@ Assigns every value of a deviation field (or thickness field) to a band from a s
 - **AC-3** Given a field with 100 `NO_MATCH` values, they appear in the no-data bin and data fractions still sum to 1.
 - **AC-4** Given bands `0.1,0.1`, the command fails with `scan.cmp.bad_band_set`.
 - **AC-5** Given the same field and band set run twice on different thread counts, the canonical outputs are byte-identical, and VIZ.OVERLAY's legend test can compare against them (REQ-VIZ.OVERLAY-002).
+- **AC-6** Given eleven points of known height over a flat nominal, as drawn and turned, of which three are out of reach, the counts for −0.12 to +0.12 mm are 2 above, 1 below, 5 within and 3 without a deviation, and the element and its digest are the same with and without the limits (`crates/fid-scan-cmd/tests/limits.rs`).
+- **AC-7** Given a comparison made with limits over the bus, one undo takes both back, one redo brings both, the limits stay when the comparison is run again and when the project is opened again (`crates/fid-compose/tests/scan_cad.rs`).
+- **AC-8** Given a project of `468a48c95`, `--lower -0.1mm` and `--lower "-0.1 mm"` set the same limits, a bare number is refused, and the report names the limits and the points outside (`crates/fid-compose/tests/older_projects.rs`).
+- **AC-9** Given a program whose step compares and whose next steps set, remove and set limits, a run sets them on its own comparison (`crates/fid-compose/tests/programs.rs`).
 
 ## Design
 
 - **Registry command:** `compare.surface_bin@1`, R1 (pure compute, scratch result, cached by (field digest, band-set digest)), D0. Parameters: `field` (any field element with values and statuses: deviation or thickness), `bands` (`BandSet`), `selection?`. Result: `{ bins: compact u8/u16 array, summary: [ { bin, lower, upper, count, fraction } ], no_data_count, band_set_digest }`.
+- **Limits:** `compare.set_limits@1` and `compare.remove_limits@1`, W2, D0; `compare.show_limits@1`, R1. Kept by the ID of the comparison; the counts are made from the stored values whenever they are asked for, by `scan.cmp_limits.count@1.0.0`. The texts are in millimetres, because a project has no unit of its own.
 - **Data:** `BandSet { boundaries: [f64], tolerance_lower?, tolerance_upper? }` with canonical digest; VIZ.OVERLAY maps its ColorMapSpec onto a `BandSet` and requests re-binning through this command.
 - **Algorithm:** binary search per value over the boundaries; weights accumulated in fixed index order with pairwise summation (KNP-1).
 - **Errors:** `scan.cmp.bad_band_set`, `scan.cmp.field_not_found`, `geo.selection.stale`.

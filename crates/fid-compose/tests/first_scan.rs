@@ -91,7 +91,7 @@ fn a_first_scan_with_only_the_program() {
     let (work, scans) = (pc.base.join("work"), pc.base.join("in"));
     pc.approve(&[("work", "export", &work), ("scans", "import", &scans)]);
     std::fs::write(scans.join("nominal.3mf"), boxed(1., |p| p)).unwrap();
-    std::fs::write(scans.join("scan.3mf"), boxed(0.0005, measured)).unwrap();
+    std::fs::write(scans.join("scan.3mf"), boxed(0.001, measured)).unwrap();
 
     pc.done(None, &["project", "create-project", "--target", "root:work/first", "--label", "First"]);
     let project = Some("root:work/first");

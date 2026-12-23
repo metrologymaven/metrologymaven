@@ -14,6 +14,7 @@ mod help;
 mod index;
 pub use index::Indexes;
 mod label;
+pub mod limits;
 pub use label::{frame_text, Judged, Label, PointResult};
 mod mesh;
 mod overlap_view;
@@ -89,6 +90,7 @@ fn specs() -> impl Iterator<Item = &'static Spec> {
         .chain(sect::SPECS)
         .chain(thk::SPECS)
         .chain(label::SPECS)
+        .chain(limits::SPECS)
         .chain(cut::SPECS)
         .chain(select::SPECS)
         .chain(decim::SPECS)
@@ -303,6 +305,8 @@ pub struct Project {
     /// Whether a statement about a place says how large a defect could be missed, inside the region that D-130
     /// names. A host can switch it off.
     pub sizes: bool,
+    /// The limits of comparisons, by the ID of the comparison.
+    pub limits: BTreeMap<Uuid, limits::Band>,
 }
 
 /// What meshing a cloud, or taking points out of it, did to the shape.
@@ -364,6 +368,15 @@ impl Project {
     }
     fn execute(&mut self, spec: &Spec, params: CValue) -> Result<CValue> {
         let a = Args::new(spec, &params)?;
+        if limits::SPECS.iter().any(|s| s.id == spec.id) {
+            return self.run_limits(spec.id, &a);
+        }
+        if let (true, (rest, Some(CValue::Obj(limits)))) = (limits::takes(spec.id), limits::split(&params)) {
+            // Refused before anything is measured.
+            limits::given(&a)?;
+            let mut result = self.execute(spec, rest)?;
+            return self.limit_result(&mut result, limits).map(|_| result);
+        }
         let pending = self.compute(spec, &a, None)?;
         self.publish(spec, params, pending)
     }
@@ -491,6 +504,7 @@ impl Default for Project {
             copies: BTreeMap::new(),
             indexes: Indexes::default(),
             sizes: true,
+            limits: BTreeMap::new(),
         }
     }
 }

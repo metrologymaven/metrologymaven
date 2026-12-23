@@ -246,3 +246,68 @@ fn the_nominal_turns_a_patch_that_was_guessed_wrong() {
     assert_eq!(commit(&mut t, "cloud.orient_normals@1", &orient), made);
     assert_eq!(journal_headers(&dir).len(), 3);
 }
+
+/// Limits given with a comparison are a step of the same command: the comparison is the one that it is without them,
+/// undo takes both back at once, and a replay gives the same (SCAN.CMP.BAND).
+#[test]
+fn a_comparison_takes_limits_with_it() {
+    let base = temp_dir("scan-limits");
+    new_project(&base);
+    let id = |k| text(&Uuid::from_u128(k).to_string());
+    let mut t = session(&base, true);
+    let surface = [
+        ("actual", id(2)),
+        ("nominal", id(1)),
+        ("alignment", text("none")),
+        ("method", text("normal")),
+        ("max_distance", V::Num(1e-4)),
+        ("max_angle", V::Num(0.5)),
+    ];
+    // There has to be something before what is undone.
+    commit(&mut t, "project.create_group@1", &[("name", text("first"))]);
+    let limits = [("lower", V::Num(-1e-5)), ("upper", V::Num(1e-5))];
+    let both = [&surface[..], &limits].concat();
+    // Limits that cross are refused before anything is measured.
+    let crossed = [&surface[..], &[("lower", V::Num(1.)), ("upper", V::Num(0.))]].concat();
+    assert!(format!("{:?}", send(&mut t, "compare.surface_cad@1", obj(&crossed))).contains("--lower is above --upper"));
+    let made = commit(&mut t, "compare.surface_cad@1", &both);
+    let field = [("field", element(&made))];
+    let told = at(at(&made, "report"), "limits").clone();
+    // The top is 0.02 mm too high, everything else fits.
+    let points = at(&told, "points");
+    let [of, above] = ["of", "above"].map(|k| number(points, k));
+    assert!(above > 100. && above < of && number(points, "below") == 0., "{told:?}");
+    assert_eq!(number(points, "within") + above, of);
+    let show = |t: &mut Track| send(t, "compare.show_limits@1", obj(&field)).result;
+    assert_eq!(show(&mut t), Some(told.clone()));
+    commit(&mut t, "journal.undo@1", &[]);
+    assert!(show(&mut t).is_none(), "the comparison is still there");
+    commit(&mut t, "journal.redo@1", &[]);
+    assert_eq!(show(&mut t), Some(told.clone()));
+    // Without the limits it is the same comparison, and that keeps them.
+    let without = commit(&mut t, "compare.surface_cad@1", &surface);
+    assert_eq!(at(&without, "outputs"), at(&made, "outputs"));
+    let V::Obj(mut report) = at(&made, "report").clone() else { panic!() };
+    report.remove("limits");
+    assert_eq!(at(&without, "report"), &V::Obj(report));
+    assert_eq!(show(&mut t), Some(told.clone()));
+    // One limit replaces both, and the other one is said to be gone.
+    let upper = commit(&mut t, "compare.set_limits@1", &[field[0].clone(), ("upper", V::Num(1e-4))]);
+    let said = text_at(&upper, &["text"]).unwrap();
+    assert!(said.starts_with("The lower limit -0.01 mm was removed. None of the "), "{said}");
+    commit(&mut t, "compare.remove_limits@1", &field);
+    assert_eq!(at(&show(&mut t).unwrap(), "limits"), &V::Null);
+    let again = format!("{:?}", send(&mut t, "compare.remove_limits@1", obj(&field)));
+    assert!(again.contains("scan.cmp.no_limits"), "{again}");
+    commit(&mut t, "journal.undo@1", &[("steps", V::Num(2.))]);
+    drop(t);
+    // Opened again, and run again from the journal.
+    let mut t = session(&base, true);
+    assert_eq!(show(&mut t), Some(told));
+    let report = send(&mut t, "journal.replay_exact@1", obj(&[])).result.unwrap();
+    let V::Arr(entries) = at(&report, "entries") else { panic!() };
+    for entry in entries {
+        let not_yet = text_at(entry, &["reason"]).is_some_and(|r| r.ends_with("are not replayed yet"));
+        assert!(not_yet || text_at(entry, &["outcome"]).as_deref() == Some("IDENTICAL"), "{entry:?}");
+    }
+}

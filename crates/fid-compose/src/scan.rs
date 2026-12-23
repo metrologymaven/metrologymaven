@@ -52,6 +52,9 @@ const ORIENT: &str = "cloud.orient_normals@1";
 /// The points stay where they were measured.
 const NONE: &str = "none";
 const COLORMAP: &str = "view.set_colormap@1";
+const SET_LIMITS: &str = "compare.set_limits@1";
+/// The commands that change limits and nothing else.
+const LIMITS: [&str; 2] = [SET_LIMITS, "compare.remove_limits@1"];
 
 /// The host can inspect and cancel a job through the native scheduler.
 /// Integrity failures arrive here before any size cap on a status message.
@@ -316,7 +319,7 @@ fn named(params: &V) -> Vec<&V> {
 /// Names the members that the reports of the scan commands have. Before the first release it changes
 /// whenever a member is added or changed; from then on such a change needs a new major of the command or
 /// a stated default, so that a saved project still opens (`SCAN.CMP.CPT`).
-const REPORTS: &str = "2026-12-23.35";
+const REPORTS: &str = "2026-12-23.37";
 
 /// Whether an event is one of the scan commands.
 fn of_scans(e: &&Event) -> bool {
@@ -700,6 +703,9 @@ impl Projection<'_> {
             return self.replay_points(body);
         }
         let params = member(body, "params").ok_or_else(mismatch)?;
+        if self.project.restore_limits(command.trim_end_matches("@1"), params).map_err(|e| told(&e))? {
+            return Ok(());
+        }
         // The same command, run again by another version, can have recorded the same elements in another form. From
         // there on they are named by that one.
         for (made, digest) in rows(body) {
@@ -817,6 +823,7 @@ impl Projection<'_> {
         for (_, event) in view.project_events() {
             for gone in deleted_with(event.body()) {
                 self.project.elements.remove(&gone);
+                self.project.limits.remove(&gone);
                 self.maps.remove(&gone);
                 self.unread.remove(&gone);
                 self.unjudged.remove(&gone);
@@ -1336,14 +1343,27 @@ impl Command {
             bound.insert(id.to_string(), scan_mesh::pose_value(pose));
         }
         state.bind(view, &bindings)?;
+        let (mut compared, mut limited) = (None, None);
         let (mut result, kept) = if points::is(&self.id) {
             let [result, event, outputs] =
                 state.point_command(view, &self.id, params, evaluated.as_ref().map(|e| &e.record))?;
             (result, Some((event, outputs)))
         } else {
-            let mut result = state.apply(&self.id, params, !dry_run, None)?;
+            // The comparison is the same with and without limits, so these are an operation of their own beside it.
+            let compares = fid_scan_cmd::limits::takes(self.id.trim_end_matches("@1"));
+            let (rest, limits) = if compares { fid_scan_cmd::limits::split(params) } else { (V::Null, None) };
+            if let Some(V::Obj(limits)) = &limits {
+                fid_scan_cmd::limits::check(limits).map_err(|e| told(&e))?;
+            }
+            let of = if limits.is_some() { &rest } else { params };
+            let mut result = state.apply(&self.id, of, !dry_run, None)?;
             if self.write {
                 state.as_it_stands(view, &mut result);
+            }
+            if let Some(V::Obj(limits)) = limits {
+                compared = Some((rest, digest(&result)?));
+                let params = state.project.limit_result(&mut result, limits).map_err(|e| told(&e))?;
+                limited = Some(params);
             }
             (result, None)
         };
@@ -1393,17 +1413,34 @@ impl Command {
                 ("manifest", manifest),
                 ("domain", text(DOMAIN)),
                 ("command", text(&self.id)),
-                ("params", params.clone()),
+                ("params", compared.as_ref().map_or_else(|| params.clone(), |(rest, _)| rest.clone())),
                 ("bindings", bindings),
                 ("alignment", evaluated.as_ref().map_or(V::Null, |e| e.record.clone())),
                 ("reports", text(REPORTS)),
-                ("result_digest", digest(&result)?),
+                ("result_digest", compared.map_or_else(|| digest(&result), |(_, digest)| Ok(digest))?),
             ]);
             if let (Some((event, outputs)), V::Obj(o)) = (kept, &mut body) {
                 o.insert("project_outputs".into(), outputs);
                 o.insert(points::EVENT.into(), event);
             }
             events.push(Event::new(EventType::new(OPERATION)?, body));
+            if let Some(params) = limited {
+                let answer = member(&result, "report").and_then(|r| member(r, "limits")).ok_or_else(mismatch)?;
+                let body = obj([
+                    ("namespace", text(&state.project.namespace.to_string())),
+                    ("project_outputs", V::Arr(Vec::new())),
+                    ("blob_refs", V::Arr(Vec::new())),
+                    ("manifest", V::Null),
+                    ("domain", text(DOMAIN)),
+                    ("command", text(SET_LIMITS)),
+                    ("params", params),
+                    ("bindings", obj([])),
+                    ("alignment", V::Null),
+                    ("reports", text(REPORTS)),
+                    ("result_digest", digest(answer)?),
+                ]);
+                events.push(Event::new(EventType::new(OPERATION)?, body));
+            }
         }
         // The report says what the points were placed with, after the digest that replay checks.
         if let (Some(e), V::Obj(o)) = (&evaluated, &mut result) {
