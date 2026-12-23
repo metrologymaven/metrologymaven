@@ -532,6 +532,27 @@ fn ac2_only_a_person_starts_a_recording() {
     std::fs::remove_dir_all(base).unwrap();
 }
 
+/// The same for the stop: the recording of a person is over when a person says so.
+#[test]
+fn only_a_person_stops_a_recording() {
+    let base = temp_dir("recording-stop");
+    let dir = new_project(&base);
+    let track = Fake::new(SourceKind::ViewTrack, 1);
+    let mut t = session(&base, PortKind::Cli, true, Recording::Allowed, std::slice::from_ref(&track));
+    assert_eq!(send(&mut t, START, sources(&["view_track"])).outcome, Outcome::Committed);
+    drop(t);
+    for kind in [PortKind::Mcp, PortKind::Cli] {
+        let mut t = session(&base, kind, false, Recording::Allowed, std::slice::from_ref(&track));
+        let e = send(&mut t, STOP, obj(&[]));
+        assert_eq!(detail(&e, "bus_reason").as_deref(), Some("human_only"), "{e:?}");
+        assert!(!commands(&dir).contains(&"capture.stop_recording".to_owned()));
+    }
+    let mut t = session(&base, PortKind::Cli, true, Recording::Allowed, std::slice::from_ref(&track));
+    assert_eq!(send(&mut t, STOP, obj(&[])).outcome, Outcome::Committed);
+    drop(t);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
 #[test]
 fn ac3_a_refused_start_journals_nothing() {
     let base = temp_dir("recording-policy");

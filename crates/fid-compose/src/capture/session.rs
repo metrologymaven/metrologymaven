@@ -334,8 +334,15 @@ impl Handler for Session {
         &self,
         view: &dyn StateView,
         p: &ValidParams,
-        _: &HandlerCtx,
+        ctx: &HandlerCtx,
     ) -> Result<(Vec<Event>, Option<V>), HandlerError> {
+        // Their definitions say `human_only`, which the bus alone does not hold everybody to. It does count here:
+        // whether a recording runs is a person's decision, and only a person's session feeds one.
+        let decides = matches!(self.id.as_str(), START_RECORDING | STOP_RECORDING);
+        if decides && ctx.principal().kind() != fid_bus::principal::PrincipalKind::Human {
+            let why = format!("{}: only a person starts and stops a recording", self.id);
+            return Err(BusError::Policy(PolicyReason::HumanOnly, Detail::new(&why)).into());
+        }
         let args = Args::of(p.value())?;
         let result = match self.id.as_str() {
             START_RECORDING => self.start(&args)?,
