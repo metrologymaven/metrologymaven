@@ -612,7 +612,7 @@ fn ac4_card_and_command_row() {
 /// AC-3, digest part: the canonical encoding of every result (and every error) is pinned,
 /// recorded from a local x86-64 run and checked by CI on x86-64 Linux and Windows, ARM64 macOS
 /// and wasm32 under wasmtime.
-const OUTPUT_PIN: &str = "sha256:87a43a0910e9197c63aeed1066308ff9e2291e9dbabc29e086a9649ea7994b05";
+const OUTPUT_PIN: &str = "sha256:88b299ce1120c9e89437c273f989c3548bb120bd97c70c1c49f01adb52737ec6";
 
 #[test]
 fn ac3_output_digest_pinned() {

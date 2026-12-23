@@ -4,12 +4,13 @@ use super::*;
 use fid_geo_frame::Transform;
 use fid_geo_index::PointTree;
 use fid_geo_types::{PointBuffer, PointCloud, PointSource};
+use std::sync::Arc;
 #[derive(Debug)]
 pub struct OrientedCloud {
     pub(super) frame: FrameRef,
     points: PointBuffer,
     normals: Vec<V3>,
-    index: PointTree,
+    index: Arc<PointTree>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloudError {
@@ -45,15 +46,34 @@ impl OrientedCloud {
             return Err(CloudError::Missing);
         }
         let points = PointBuffer::from_points(&pts);
-        let index = PointTree::build(&points, 1).map_err(|_| CloudError::Index)?;
+        let index = Arc::new(PointTree::build(&points, 1).map_err(|_| CloudError::Index)?);
         Ok(Self { frame: cloud.frame(), points, normals, index })
     }
-    pub(super) fn compare(&self, p: &V3, normal: Option<&V3>, params: &DevParams) -> Result<DevResult, PointError> {
+    /// As [`OrientedCloud::new`] for a cloud whose every point has a normal, with the index of its points
+    /// that somebody built before. The answers are the same.
+    pub fn with_index(cloud: &PointCloud, index: Arc<PointTree>) -> Result<Self, CloudError> {
+        if cloud.is_empty() || index.len() != cloud.len() {
+            return Err(CloudError::Index);
+        }
+        let normals: Option<Vec<V3>> = (0..cloud.len()).map(|i| cloud.attributes().normal_at(i)).collect();
+        let normals = normals.ok_or(CloudError::Missing)?;
+        Ok(Self { frame: cloud.frame(), points: cloud.buffer().clone(), normals, index })
+    }
+    /// Whether `p`, `height` above the tangent plane of its nearest neighbour, is beside the data.
+    pub(super) fn is_beside(&self, p: &V3, height: f64) -> Result<bool, PointError> {
+        let near = |q: V3, n: usize| self.index.knn(&self.points, q, n).map_err(|_| PointError::Inconsistent);
+        let hits = near(*p, 1)?;
+        let hit = hits.first().ok_or(PointError::Inconsistent)?;
+        let q = self.points.point(hit.index).ok_or(PointError::Inconsistent)?;
+        let spacing2 = near(q, 5)?.last().map_or(0.0, |r| r.dist2);
+        Ok(hit.dist2 - height * height > spacing2)
+    }
+    pub(super) fn compare(&self, p: &V3, normal: Option<&V3>, params: &DevParams) -> Result<AtFoot, PointError> {
         let hits = self.index.knn(&self.points, *p, 1).map_err(|_| PointError::Inconsistent)?;
         let hit = hits.first().ok_or(PointError::Inconsistent)?;
         let distance = fid_num::f::sqrt(hit.dist2).map_err(|_| PointError::NonFinite)?;
         if distance > params.max_distance {
-            return Ok(DevResult::NoMatch(NoMatchReason::BeyondDistance));
+            return Ok((DevResult::NoMatch(NoMatchReason::BeyondDistance), None));
         }
         let q = self.points.point(hit.index).ok_or(PointError::Inconsistent)?;
         let n = *self.normals.get(hit.index as usize).ok_or(PointError::Inconsistent)?;

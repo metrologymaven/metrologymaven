@@ -402,7 +402,16 @@ impl Fit for Line3Mz {
         id()
     }
 
-    fn fit(&self, pts: &PointsView<'_>, params: &FitParams, _seed: Option<u64>) -> Result<FitResult, FitError> {
+    fn fit(&self, pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>) -> Result<FitResult, FitError> {
+        self.fit_flagged(pts, params, seed).map(|(r, _)| r)
+    }
+
+    fn fit_flagged(
+        &self,
+        pts: &PointsView<'_>,
+        params: &FitParams,
+        _seed: Option<u64>,
+    ) -> Result<(FitResult, bool), FitError> {
         let res = fit_mz_line3(pts, params, &MzLine3Params::default())?;
         let (stop, cert) = if res.diameter > 0.0 {
             let support = res.critical_points.iter().map(|&i| i as usize).collect();
@@ -413,7 +422,8 @@ impl Fit for Line3Mz {
         };
         let rank = if params.constraints.is_empty() { 4 } else { 2 };
         let diag = FitDiagnostics { grad_norm: 0.0, rank, cond: 0.0, iterations: 0, stop };
-        FitResult::assemble(&res.feature, res.residuals, diag, cert, res.algorithm)
+        let flag = res.local_optimum_only;
+        Ok((FitResult::assemble(&res.feature, res.residuals, diag, cert, res.algorithm)?, flag))
     }
 }
 

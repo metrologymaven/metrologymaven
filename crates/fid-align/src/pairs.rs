@@ -1,7 +1,7 @@
 //! Rigid point-pair alignment command `align.run_point_pairs@1` (W2, D0; spec node
 //! `ALN.XFM.PAIRS`, `REQ-001`..`REQ-006`, `AC-1`..`AC-6`).
 
-use crate::command::{ID_PATTERN, MAX_PARAMS_BYTES, MAX_PARAMS_DEPTH};
+use crate::command::{MAX_PARAMS_BYTES, MAX_PARAMS_DEPTH};
 use crate::element::{
     id_value, obj, parse_id, Alignment, AlignmentStatus, ElementRef, ParamSet, ParentRef, PrincipalKind, Provenance,
 };
@@ -12,7 +12,9 @@ use crate::store::{ensure_room, store_new, usable_parent};
 use fid_align_solve::constr::{
     validate as validate_constraints, ConstrError, Dof, DofLocks, FrameContext, LockFrameRef, WeightSpec,
 };
-use fid_align_solve::pairs::{point_pairs_rigid, PairSolution, PairsError, PAIRS_ALGORITHM_ID};
+use fid_align_solve::pairs::{
+    point_pairs_rigid, point_pairs_similarity, PairSolution, PairsError, SimilaritySolution, PAIRS_ALGORITHM_ID,
+};
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue, CanonError};
 use fid_dep::{EdgeError, EdgeIndex, EdgesSet};
 use fid_geo_frame::{FrameTree, Rigid, Transform};
@@ -37,7 +39,6 @@ const MAX_CLI_ARGS: usize = 32;
 /// A pair takes at most 185 bytes, so [`MAX_PAIRS`] of them fit.
 pub const MAX_PAIRS_EVENT_BYTES: usize = 32 * 1024 * 1024;
 const MAX_EVENT_DEPTH: usize = 12;
-const LIFECYCLE_SINCE: &str = "2026-11-23";
 const REPORT_NS: Uuid =
     Uuid::from_bytes([0x7b, 0x11, 0x44, 0x92, 0x20, 0x3e, 0x4d, 0x12, 0x9b, 0x55, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77]);
 
@@ -373,25 +374,36 @@ fn prepare(
     let provenance = Provenance::for_creation(&params.principal, params.principal_kind)?;
 
     let parent_ref = params.parent.map(|pid| usable_parent(model, edges, pid)).transpose()?;
+    let (solution, locks_digest) = solve(tree, params)?;
+    Ok(Prepared { provenance, parent_ref, locks_digest, solution })
+}
 
-    let mut measured = Vec::with_capacity(params.pairs.len());
-    let mut reference = Vec::with_capacity(params.pairs.len());
-    let mut weights = Vec::with_capacity(params.pairs.len());
-    let mut any_weight = false;
-    for p in &params.pairs {
-        measured.push(p.measured);
-        reference.push(p.reference);
-        if let Some(w) = p.weight {
-            any_weight = true;
-            weights.push(w);
-        } else {
-            weights.push(1.0);
-        }
-    }
-    let weight_slice = if any_weight { Some(weights.as_slice()) } else { None };
+/// The measured and the reference points, and the weights if a pair has one.
+#[allow(clippy::type_complexity)]
+fn columns(params: &RunPointPairsParams) -> (Vec<[f64; 3]>, Vec<[f64; 3]>, Option<Vec<f64>>) {
+    let measured = params.pairs.iter().map(|p| p.measured).collect();
+    let reference = params.pairs.iter().map(|p| p.reference).collect();
+    let weighted = params.pairs.iter().any(|p| p.weight.is_some());
+    let weights = weighted.then(|| params.pairs.iter().map(|p| p.weight.unwrap_or(1.0)).collect());
+    (measured, reference, weights)
+}
 
-    let (solution, locks_digest) = if params.dof_locks.is_empty() {
-        (point_pairs_rigid(&measured, &reference, weight_slice, None)?, None)
+/// The solve with a uniform scale (ALN.XFM.SCALE).
+pub(crate) fn solve_similarity(params: &RunPointPairsParams) -> Result<SimilaritySolution, RunPointPairsError> {
+    let (measured, reference, weights) = columns(params);
+    Ok(point_pairs_similarity(&measured, &reference, weights.as_deref())?)
+}
+
+/// The solution alone, without a project, and the digest of the locks and their frame.
+pub(crate) fn solve(
+    tree: &FrameTree,
+    params: &RunPointPairsParams,
+) -> Result<(PairSolution, Option<Digest>), RunPointPairsError> {
+    let (measured, reference, weights) = columns(params);
+    let weight_slice = weights.as_deref();
+
+    if params.dof_locks.is_empty() {
+        Ok((point_pairs_rigid(&measured, &reference, weight_slice, None)?, None))
     } else {
         let mut bits = 0u8;
         for &d in &params.dof_locks {
@@ -408,10 +420,8 @@ fn prepare(
         let start = params.start_pose.unwrap_or(Rigid::IDENTITY);
         let wspec = WeightSpec { per_point: None, per_region: Vec::new() };
         let cs = validate_constraints(locks, lframe, &ctx, &start, &wspec, measured.len())?;
-        (point_pairs_rigid(&measured, &reference, weight_slice, Some(&cs))?, Some(cs.locks_digest()))
-    };
-
-    Ok(Prepared { provenance, parent_ref, locks_digest, solution })
+        Ok((point_pairs_rigid(&measured, &reference, weight_slice, Some(&cs))?, Some(cs.locks_digest())))
+    }
 }
 
 /// Builds everything the command commits, without changing any state.
@@ -533,85 +543,12 @@ pub fn invoke_point_pairs_cli(
 
 /// Returns the validated [`CommandDef`] for `align.run_point_pairs@1`.
 pub fn run_point_pairs_command_def() -> Result<CommandDef, DefError> {
-    let text = |s: &str| CValue::Str(s.to_owned());
-    let strs = |items: &[&str]| CValue::Arr(items.iter().map(|s| text(s)).collect());
-    let params_schema = obj([
-        ("additionalProperties", CValue::Bool(false)),
-        (
-            "properties",
-            obj([
-                ("dof_locks", obj([("type", text("array"))])),
-                ("lock_frame", obj([("type", text("string"))])),
-                ("pairs", obj([("type", text("array"))])),
-                ("parent", obj([("pattern", text(ID_PATTERN)), ("type", text("string"))])),
-            ]),
-        ),
-        ("required", strs(&["pairs"])),
-        ("type", text("object")),
-    ]);
-    let result_schema = obj([
-        ("additionalProperties", CValue::Bool(false)),
-        (
-            "properties",
-            obj([
-                ("alignment_digest", obj([("type", text("string"))])),
-                ("command", obj([("enum", strs(&[RUN_POINT_PAIRS])), ("type", text("string"))])),
-                ("id", obj([("pattern", text(ID_PATTERN)), ("type", text("string"))])),
-                ("iterations", obj([("type", text("integer"))])),
-                ("max_len_m", obj([("pattern", text("^0x[0-9a-f]{16}$")), ("type", text("string"))])),
-                ("report_digest", obj([("type", text("string"))])),
-                ("residuals", obj([("type", text("array"))])),
-                ("transform", obj([("type", text("object"))])),
-                ("weighted_rms_m", obj([("pattern", text("^0x[0-9a-f]{16}$")), ("type", text("string"))])),
-            ]),
-        ),
-        (
-            "required",
-            strs(&[
-                "alignment_digest",
-                "command",
-                "id",
-                "iterations",
-                "max_len_m",
-                "report_digest",
-                "residuals",
-                "transform",
-                "weighted_rms_m",
-            ]),
-        ),
-        ("type", text("object")),
-    ]);
-    CommandDef::from_value(obj([
-        ("algorithms", strs(&[PAIRS_ALGORITHM_ID])),
-        ("cli_bare", CValue::Bool(false)),
-        (
-            "description",
-            text("Solves for the rigid transform mapping measured points onto reference points in weighted least squares, with optional per-axis DoF locks."),
-        ),
-        ("determinism", text("D0")),
-        ("effects", strs(&[RUN_POINT_PAIRS])),
-        ("exposure", strs(&["cli", "mcp"])),
-        ("fs_effect", text("none")),
-        ("human_only", CValue::Bool(false)),
-        ("id", text("align.run_point_pairs")),
-        ("idempotency", text("none")),
-        ("lifecycle", obj([("since", text(LIFECYCLE_SINCE)), ("state", text("active"))])),
-        ("major", CValue::Num(1.0)),
-        ("mcp_projection", text("exposed")),
-        ("network", text("none")),
-        ("params_schema", params_schema),
-        ("preconditions", CValue::Arr(Vec::new())),
-        ("result_schema", result_schema),
-        ("side_effect", text("W2")),
-        ("title", text("Solve rigid point-pair alignment")),
-        ("undo", text("head_move")),
-        ("web", text("available")),
-    ]))
+    crate::runs::command_def("align.run_point_pairs")
 }
 
 // ------------------------------------------------------------------ helpers
 
-fn parse_params_value(
+pub(crate) fn parse_params_value(
     v: &CValue,
     principal: &str,
     principal_kind: PrincipalKind,

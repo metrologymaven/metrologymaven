@@ -405,7 +405,8 @@ fn condition_check_semantics_are_pinned() {
             "no_intersection",
             "skew",
             "not_supported",
-            "not_parallel"
+            "not_parallel",
+            "plane_misses_surface",
         ]
     );
 }
@@ -837,8 +838,8 @@ fn a_stored_feature_gives_its_digest_again() {
     assert!(moved > 0, "to normalise twice never changed a bit, so this test says nothing");
 
     let line = |d: [f64; 3]| ConstructedElement::restored(&FittedFeature::Line3 { p: [0.0; 3], d });
-    assert!(line([0.6, 0.0, 0.8]).is_ok());
-    for bad in [[-0.6, 0.0, 0.8], [1.2, 0.0, 1.6], [0.6, 0.0, 0.8 + 1e-14]] {
+    assert!(line([0.6, 0.0, 0.8]).is_ok() && line([-0.6, 0.0, 0.8]).is_ok());
+    for bad in [[0.6, 0.0, -0.8], [1.2, 0.0, 1.6], [0.6, 0.0, 0.8 + 1e-14]] {
         let error = line(bad).unwrap_err();
         assert_eq!(error, ConstructError::InvalidFeature { index: None, code: "not_canonical" }, "{bad:?}");
     }

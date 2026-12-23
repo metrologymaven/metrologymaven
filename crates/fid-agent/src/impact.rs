@@ -70,7 +70,7 @@
 
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue, CanonError, MAX_DEPTH};
 use fid_journal::branch::Branches;
-use fid_journal::branch::{Owner, NAME_PATTERN};
+use fid_journal::branch::{Owner, MAIN, NAME_PATTERN};
 use fid_journal::diff::{diff_rows, DiffError, DiffOptions, EntityDelta};
 use fid_journal::verify::{StoredEntry, MAX_HEADER_BYTES};
 use fid_journal::PrincipalKind;
@@ -87,7 +87,7 @@ pub const CLI_COMPUTE_IMPACT: &str = "compute-impact";
 /// MCP tool name.
 pub const MCP_COMPUTE_IMPACT: &str = "agent_compute_impact";
 /// Wire schema of a [`ProposalImpact`].
-pub const IMPACT_SCHEMA: &str = "fid.proposal-impact/1";
+pub const IMPACT_SCHEMA: &str = "fid.proposal-impact/2";
 /// Largest object read as a possible ResultRecord, in bytes (`fid_gdt`'s label reader bound).
 pub const MAX_RECORD_BYTES: usize = 16 * 1024 * 1024;
 /// Deepest JSON nesting of a ResultRecord.
@@ -104,17 +104,17 @@ const DIGEST_PATTERN: &str = "^sha256:[0-9a-f]{64}$";
 const BITS_PATTERN: &str = "^0x[0-9a-f]{16}$";
 const LIFECYCLE_SINCE: &str = "2026-11-26";
 /// Most rows a result schema admits (the diff's own list bound).
-const MAX_ROWS: f64 = 1_000_000.0;
+pub(crate) const MAX_ROWS: f64 = 1_000_000.0;
 
-fn obj<const N: usize>(pairs: [(&str, CValue); N]) -> CValue {
+pub(crate) fn obj<const N: usize>(pairs: [(&str, CValue); N]) -> CValue {
     CValue::Obj(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
 }
 
-fn text(s: &str) -> CValue {
+pub(crate) fn text(s: &str) -> CValue {
     CValue::Str(s.to_string())
 }
 
-fn strs(items: &[&str]) -> CValue {
+pub(crate) fn strs(items: &[&str]) -> CValue {
     CValue::Arr(items.iter().map(|s| text(s)).collect())
 }
 
@@ -126,7 +126,7 @@ fn count(n: u32) -> CValue {
     CValue::Num(f64::from(n))
 }
 
-fn truncate(s: &str) -> String {
+pub(crate) fn truncate(s: &str) -> String {
     s.chars().take(120).collect()
 }
 
@@ -214,7 +214,7 @@ impl fmt::Display for ImpactError {
 
 impl std::error::Error for ImpactError {}
 
-fn invariant(why: impl Into<String>) -> ImpactError {
+pub(crate) fn invariant(why: impl Into<String>) -> ImpactError {
     ImpactError::Journal(DiffError::Tampered(why.into()))
 }
 
@@ -685,6 +685,9 @@ pub struct ProposalImpact {
     pub added: u32,
     pub removed: u32,
     pub entry_count: u32,
+    /// Entities that the branch changed and that are no ResultRecords, so they are not in `characteristics`:
+    /// geometry, names, and also results that were imported and not computed here.
+    pub other_changes: u32,
     pub classes: BTreeSet<SideEffect>,
 }
 
@@ -704,7 +707,7 @@ impl ProposalImpact {
         Some(if any { Label::Provisional } else { Label::SignedOff })
     }
 
-    /// The wire form (`fid.proposal-impact/1`).
+    /// The wire form (`fid.proposal-impact/2`).
     pub fn to_value(&self) -> CValue {
         let head = |d: Option<Digest>| d.map_or(CValue::Null, |d| text(d.as_str()));
         let moves =
@@ -714,6 +717,7 @@ impl ProposalImpact {
             ("branch", text(&self.branch)),
             ("characteristics", CValue::Arr(self.characteristics.iter().map(ImpactRow::to_value).collect())),
             ("classes", CValue::Arr(self.classes.iter().map(|c| text(c.as_str())).collect())),
+            ("other_changes", count(self.other_changes)),
             ("entry_count", count(self.entry_count)),
             ("interpretation", text(self.interpretation().map_or("none", Label::as_str))),
             ("moves", moves),
@@ -743,6 +747,10 @@ fn bump(n: &mut u32, what: &'static str) -> Result<(), ImpactError> {
 fn target_of(project: &ImpactProject<'_>, branch: &str) -> Result<(String, i64), ImpactError> {
     let b = project.branches.get(branch).ok_or_else(|| ImpactError::UnknownBranch(truncate(branch)))?;
     let from = b.created_from.ok_or_else(|| ImpactError::NoTarget(truncate(branch)))?;
+    // An agent that starts in an empty project forks before the first entry; it can only want to go to `main`.
+    if from.to_bytes() == [0; 32] && b.owner() == Owner::Agent {
+        return Ok((MAIN.to_string(), 0));
+    }
     let row = project
         .rows
         .iter()
@@ -803,13 +811,29 @@ fn entries_of(
 
 /// The row of one delta, `None` when it is not listed.
 pub fn row_of(project: &ImpactProject<'_>, d: &EntityDelta) -> Result<Option<ImpactRow>, ImpactError> {
+    Ok(match effect_of(project, d)? {
+        Effect::Listed(row) => Some(*row),
+        Effect::None | Effect::Other => None,
+    })
+}
+
+/// What a delta means for the results.
+enum Effect {
+    /// Not of this branch, or a record that says the same as before.
+    None,
+    /// The branch changed something that is no ResultRecord.
+    Other,
+    Listed(Box<ImpactRow>),
+}
+
+fn effect_of(project: &ImpactProject<'_>, d: &EntityDelta) -> Result<Effect, ImpactError> {
     if d.source_commands.is_empty() {
-        return Ok(None);
+        return Ok(Effect::None);
     }
     let old = d.target_digest.map(|x| read_record(project.objects, x).map(|r| (x, r))).transpose()?;
     let new = d.source_digest.map(|x| read_record(project.objects, x).map(|r| (x, r))).transpose()?;
     let (old, new) = match (old, new) {
-        (None | Some((_, None)), None | Some((_, None))) => return Ok(None),
+        (None | Some((_, None)), None | Some((_, None))) => return Ok(Effect::Other),
         (Some((x, None)), Some((_, Some(_)))) | (Some((_, Some(_))), Some((x, None))) => {
             return Err(invalid(x, "a record replaced by an object that is not a record"))
         }
@@ -824,14 +848,14 @@ pub fn row_of(project: &ImpactProject<'_>, d: &EntityDelta) -> Result<Option<Imp
             }
             let flags = (o.value != n.value, o.interpretation != n.interpretation, o.evidence != n.evidence);
             if !(flags.0 || flags.1 || flags.2 || o.outcome != n.outcome || o.uec != n.uec || o.stage != n.stage) {
-                return Ok(None);
+                return Ok(Effect::None);
             }
             (Change::Changed, flags, n.characteristic.clone())
         }
-        (None, None) => return Ok(None),
+        (None, None) => return Ok(Effect::Other),
     };
     let (value_changed, interpretation_changed, evidence_changed) = flags;
-    Ok(Some(ImpactRow {
+    Ok(Effect::Listed(Box::new(ImpactRow {
         id: d.id.clone(),
         characteristic,
         change,
@@ -840,7 +864,7 @@ pub fn row_of(project: &ImpactProject<'_>, d: &EntityDelta) -> Result<Option<Imp
         value_changed,
         interpretation_changed,
         evidence_changed,
-    }))
+    })))
 }
 
 /// `agent.compute_impact@1` (module documentation, Pinned rules).
@@ -886,9 +910,16 @@ fn impact_through(
 
     let mut characteristics = Vec::new();
     let mut moves = [[0u32; 4]; 4];
-    let (mut added, mut removed) = (0u32, 0u32);
+    let (mut added, mut removed, mut other_changes) = (0u32, 0u32, 0u32);
     for d in deltas {
-        let Some(row) = row_of(project, d)? else { continue };
+        let row = match effect_of(project, d)? {
+            Effect::Listed(row) => *row,
+            Effect::Other => {
+                bump(&mut other_changes, "count of other changes")?;
+                continue;
+            }
+            Effect::None => continue,
+        };
         match (&row.change, &row.old, &row.new) {
             (Change::Added, _, _) => bump(&mut added, "added count")?,
             (Change::Removed, _, _) => bump(&mut removed, "removed count")?,
@@ -914,6 +945,7 @@ fn impact_through(
         added,
         removed,
         entry_count,
+        other_changes,
         classes,
     })
 }
@@ -929,6 +961,10 @@ pub fn invoke_compute_impact_cli(
     caller: PrincipalKind,
     args: &[&str],
 ) -> Result<Vec<u8>, ImpactError> {
+    compute_impact(project, cli_branch(args)?, &DiffOptions::for_caller(caller))?.to_json()
+}
+
+pub(crate) fn cli_branch<'a>(args: &[&'a str]) -> Result<&'a str, ImpactError> {
     if args.len() > MAX_CLI_ARGS {
         return Err(ImpactError::InputLimit("cli args"));
     }
@@ -946,14 +982,17 @@ pub fn invoke_compute_impact_cli(
             other => return Err(ImpactError::BadParams(format!("unknown option {:?}", truncate(other)))),
         }
     }
-    let branch = branch.ok_or_else(|| ImpactError::BadParams("missing --branch".into()))?;
-    compute_impact(project, branch, &DiffOptions::for_caller(caller))?.to_json()
+    branch.ok_or_else(|| ImpactError::BadParams("missing --branch".into()))
 }
 
 /// MCP handler for `agent_compute_impact` on bounded JSON `{"branch": "..."}`. MCP callers
 /// are agents (D-035), so the diff runs with the agent bounds. Same logic and bytes as the
 /// CLI.
 pub fn invoke_compute_impact_mcp(project: &ImpactProject<'_>, params_json: &[u8]) -> Result<Vec<u8>, ImpactError> {
+    compute_impact(project, &mcp_branch(params_json)?, &DiffOptions::for_caller(PrincipalKind::Agent))?.to_json()
+}
+
+pub(crate) fn mcp_branch(params_json: &[u8]) -> Result<String, ImpactError> {
     let val = parse_with_limits(params_json, MAX_IMPACT_PARAMS_BYTES, MAX_PARAMS_DEPTH).map_err(|e| match e {
         CanonError::InputLimit => ImpactError::InputLimit("params"),
         CanonError::DuplicateKey(_) => ImpactError::BadParams("duplicate parameter key".into()),
@@ -968,12 +1007,12 @@ pub fn invoke_compute_impact_mcp(project: &ImpactProject<'_>, params_json: &[u8]
     let Some(CValue::Str(branch)) = o.get("branch") else {
         return Err(ImpactError::BadParams("missing or non-string branch".into()));
     };
-    compute_impact(project, branch, &DiffOptions::for_caller(PrincipalKind::Agent))?.to_json()
+    Ok(branch.clone())
 }
 
 // ------------------------------------------------------------------ registry definition
 
-fn object(required: &[&str], properties: CValue) -> CValue {
+pub(crate) fn object(required: &[&str], properties: CValue) -> CValue {
     obj([
         ("type", text("object")),
         ("additionalProperties", CValue::Bool(false)),
@@ -989,7 +1028,7 @@ fn described(mut v: CValue, description: &str) -> CValue {
     v
 }
 
-fn or_null(v: CValue, description: &str) -> CValue {
+pub(crate) fn or_null(v: CValue, description: &str) -> CValue {
     obj([("anyOf", CValue::Arr(vec![v, obj([("type", text("null"))])])), ("description", text(description))])
 }
 
@@ -997,7 +1036,7 @@ fn pattern(p: &str, max: f64) -> CValue {
     obj([("type", text("string")), ("pattern", text(p)), ("maxLength", CValue::Num(max))])
 }
 
-fn one_of(items: &[&str]) -> CValue {
+pub(crate) fn one_of(items: &[&str]) -> CValue {
     obj([("type", text("string")), ("enum", strs(items))])
 }
 
@@ -1124,6 +1163,7 @@ pub fn result_schema() -> CValue {
             "entry_count",
             "interpretation",
             "moves",
+            "other_changes",
             "outcomes",
             "removed",
             "schema",
@@ -1136,6 +1176,13 @@ pub fn result_schema() -> CValue {
             ("branch", described(pattern(NAME_PATTERN, 100.0), "The branch.")),
             ("characteristics", array(row_schema(), MAX_ROWS, "Changed characteristics, sorted by entity ID.")),
             ("classes", array(one_of(&classes), 11.0, "Side-effect classes of the branch's commands, in class order.")),
+            (
+                "other_changes",
+                counter(
+                    "Entities the branch changed that are no result records and are not listed, among them imported \
+                     results. Only with 0 does an empty list mean that nothing changes.",
+                ),
+            ),
             ("entry_count", counter("Command entries on the branch since its fork point.")),
             (
                 "interpretation",
@@ -1167,7 +1214,8 @@ pub fn compute_impact_command_def() -> Result<CommandDef, DefError> {
                 "Computes from the branch diff against its promotion target which characteristics an agent \
                  branch would change in value, decision outcome or uncertainty class, the decision-move matrix, \
                  the command count and side-effect classes since the fork point, and both heads. Reports stored \
-                 values only and changes nothing.",
+                 values only and changes nothing. Imported results and all other entities are not listed but \
+                 counted as other changes.",
             ),
         ),
         ("params_schema", params_schema()),

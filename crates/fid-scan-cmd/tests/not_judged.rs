@@ -34,16 +34,18 @@ fn a_point_that_is_not_judged_is_told_first() {
     // On its axis below the dome alone, a whole circle of the dome is equally near.
     let body = Shape::Dome(11.0, 18.0, 0.03, 16.0).body(IDENTITY).unwrap().body;
     let mask: Vec<bool> = body.faces().iter().map(|f| f.surface().as_nurbs().is_some()).collect();
+    // The scan lies elsewhere: places are told as on the nominal.
+    let pose = Rigid::new(Rigid::IDENTITY.r(), metres([5.0, 0.0, -2.0])).unwrap();
     let run = |lost: usize| {
-        let mut points = vec![metres([0.0, 0.0, 19.0]); 40];
+        let mut points = vec![metres([-5.0, 0.0, 21.0]); 40];
         for p in points.iter_mut().skip(7).take(lost) {
-            *p = metres([0.0, 0.0, -1.0]);
+            *p = metres([-5.0, 0.0, 1.0]);
         }
         let cloud = PointCloud::from_points(frame, &points).unwrap();
         let mut p = Project::default();
         p.elements.insert(actual, Element::Cloud(Box::new(Cloud::new(cloud))));
         p.elements.insert(nominal, Element::Cad { body: Box::new(body.clone()), frame });
-        p.elements.insert(alignment, Element::Alignment { from: frame, to: frame, pose: Rigid::IDENTITY });
+        p.elements.insert(alignment, Element::Alignment { from: frame, to: frame, pose });
         let digest = p.elements[&nominal].digest();
         p.selections.insert(faces, Selection { target: nominal, digest, mask: mask.clone() });
         let raw = format!(
@@ -54,16 +56,23 @@ fn a_point_that_is_not_judged_is_told_first() {
     };
     let (_, sound) = run(0);
     let CValue::Obj(sound) = get(&sound.unwrap(), &["report"]).unwrap().clone() else { panic!() };
-    assert_eq!(sound.keys().collect::<Vec<_>>(), ["excluded", "no_match", "valid"]);
+    // The elements were put in without a journal entry: hence `history_not_known`.
+    assert_eq!(
+        sound.keys().collect::<Vec<_>>(),
+        ["excluded", "history_not_known", "max", "mean", "min", "no_match", "not_judged", "valid"]
+    );
+    assert_eq!(sound["not_judged"], CValue::Null);
 
     let (mut p, got) = run(2);
     let got = got.unwrap();
     let CValue::Obj(report) = get(&got, &["report"]).unwrap() else { panic!() };
     assert_eq!(report.keys().next().unwrap(), "attention");
     let Some(CValue::Str(first)) = get(&got, &["report", "attention", "0"]) else { panic!("{got:?}") };
-    assert!(first.starts_with("2 of 40 points were not judged"), "{first}");
-    assert!(first.contains("More than 2 ") && first.contains("(0.000, 0.000, -1.000) mm"), "{first}");
-    let lost = ["report", "not_judged"];
+    let why = "the search for the nearest point of a face did not come to an end (2)";
+    assert!(first.starts_with(&format!("2 of 40 points (5.00 %) were not judged: {why}. ")), "{first}");
+    assert!(first.contains("More than 2 ") && first.contains("(0.000, 0.000, -1.000) mm in the"), "{first}");
+    assert_eq!(num(&got, &["report", "not_judged", "count"]), 2.0);
+    let lost = ["report", "not_judged", "no_answer"];
     let at = |rest: &[&str]| num(&got, &[&lost[..], rest].concat());
     assert_eq!((at(&["count"]), at(&["limit"])), (2.0, 2.0));
     assert_eq!((at(&["places", "0", "count"]), at(&["places", "0", "size"])), (2.0, 0.0));

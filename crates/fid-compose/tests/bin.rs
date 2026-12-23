@@ -140,3 +140,189 @@ fn documented_scan_forms_reach_the_real_project_boundary() {
         assert!(err.message.starts_with("no_project_selected"), "{args:?} {err:?}");
     }
 }
+
+/// Every start of the program prepares the settings of the catalog of results. They go beside the user's
+/// settings file: a folder in its place would keep it from ever being written.
+#[test]
+#[cfg(target_os = "linux")]
+fn the_settings_file_of_the_user_stays_free() {
+    let home = std::env::temp_dir().join(format!("fid-home-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    for args in [&["registry", "list-commands", "--json"][..], &["stats", "query-results", "--json"]] {
+        let mut fid = std::process::Command::new(env!("CARGO_BIN_EXE_fid"));
+        fid.args(args).env_clear().env("HOME", &home).output().unwrap();
+    }
+    let config = home.join(".config/fiducial");
+    assert!(!config.join("settings.json").exists());
+    assert!(config.join("catalog-settings").is_dir());
+    std::fs::remove_dir_all(&home).unwrap();
+}
+
+/// What older versions left. Every case through the program itself, whose answer is never disturbed.
+#[cfg(target_os = "linux")]
+struct Home(std::path::PathBuf);
+
+#[cfg(target_os = "linux")]
+impl Home {
+    /// A home in which `settings.json` is a folder with the settings of the catalog in it.
+    fn new(name: &str) -> Home {
+        let home = Home(std::env::temp_dir().join(format!("fid-leftover-{name}-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&home.0);
+        std::fs::create_dir_all(home.at("settings.json/catalog-settings")).unwrap();
+        std::fs::write(home.at("settings.json/catalog-settings/mine"), "old").unwrap();
+        home
+    }
+
+    fn at(&self, rel: &str) -> std::path::PathBuf {
+        self.0.join(".config/fiducial").join(rel)
+    }
+
+    fn start(&self) -> std::process::Child {
+        let mut fid = Command::new(env!("CARGO_BIN_EXE_fid"));
+        fid.args(["registry", "list-commands", "--json"]).env_clear().env("HOME", &self.0);
+        fid.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()
+    }
+
+    /// What one start says on standard error.
+    fn run(&self) -> String {
+        Home::end(self.start())
+    }
+
+    fn end(fid: std::process::Child) -> String {
+        let out = fid.wait_with_output().unwrap();
+        assert!(Envelope::decode(String::from_utf8(out.stdout).unwrap().trim_end().as_bytes()).is_ok());
+        String::from_utf8(out.stderr).unwrap()
+    }
+
+    fn mine(&self, folder: &str) -> Option<String> {
+        std::fs::read_to_string(self.at(folder).join("mine")).ok()
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Home {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn leftover_catalog_settings_move_to_their_place() {
+    let h = Home::new("only");
+    assert_eq!(h.run(), "");
+    assert!(!h.at("settings.json").exists());
+    assert_eq!(h.mine("catalog-settings").as_deref(), Some("old"));
+
+    // Two at the same moment, several times: the settings are there once, and nobody complains.
+    for n in 0..5 {
+        let h = Home::new(&format!("two-{n}"));
+        let both = [h.start(), h.start()];
+        assert_eq!(both.map(Home::end), ["", ""]);
+        assert!(!h.at("settings.json").exists());
+        assert_eq!(h.mine("catalog-settings").as_deref(), Some("old"));
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_leftover_that_is_not_ours_alone_is_not_touched() {
+    let said = |h: &Home, what: &str| {
+        let said = h.run();
+        assert_eq!(said.matches("warning:").count(), 1, "{said}");
+        assert!(said.contains("cannot be read or saved") && said.contains(what), "{said}");
+        assert_eq!(h.mine("settings.json/catalog-settings").as_deref(), Some("old"));
+    };
+    let h = Home::new("both");
+    std::fs::create_dir(h.at("catalog-settings")).unwrap();
+    std::fs::write(h.at("catalog-settings/mine"), "new").unwrap();
+    said(&h, "are there twice");
+    assert_eq!(h.mine("catalog-settings").as_deref(), Some("new"));
+
+    let h = Home::new("more");
+    std::fs::write(h.at("settings.json/notes.txt"), "x").unwrap();
+    said(&h, "more in it");
+    assert!(h.at("settings.json/notes.txt").exists());
+
+    // Somebody's own link is left alone.
+    let h = Home::new("link");
+    std::fs::rename(h.at("settings.json"), h.at("elsewhere")).unwrap();
+    std::os::unix::fs::symlink(h.at("elsewhere"), h.at("settings.json")).unwrap();
+    h.run();
+    assert!(h.at("settings.json").symlink_metadata().unwrap().is_symlink());
+    assert_eq!(h.mine("elsewhere/catalog-settings").as_deref(), Some("old"));
+}
+
+/// Without the right to write, `fid` still answers and says what is wrong. Root may always write.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_leftover_that_cannot_be_removed_is_named() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Home::new("fixed");
+    let set = |mode| std::fs::set_permissions(h.at(""), std::fs::Permissions::from_mode(mode)).unwrap();
+    set(0o555);
+    let free = std::fs::write(h.at("probe"), "").is_ok();
+    let said = h.run();
+    set(0o755);
+    if free {
+        eprintln!("skipped: this account may write everywhere");
+        return;
+    }
+    assert!(said.contains("check that you may write"), "{said}");
+    assert_eq!(h.mine("settings.json/catalog-settings").as_deref(), Some("old"));
+}
+
+/// MIG.SRC.REG as typed with `--json`: the program answers with what the command gives for its
+/// register, for the filter and the format that were typed. What the command gives for a register
+/// with entries is tested in `fid-mig` (`tests/src_reg.rs`). This is not AC-6, which asks for the
+/// page itself on stdout.
+#[test]
+fn the_migration_sources_as_typed() {
+    use fid_mig::src::reg::{run_list_sources, EMBEDDED};
+    let answer = |typed: &[&str], params: &str| {
+        let r = fid(&[&["migrate", "list-sources"], typed, &["--json"]].concat(), b"");
+        assert_eq!(r.code, 0, "stderr: {}", r.stderr);
+        let env = one_envelope(&r.stdout);
+        assert_eq!((env.command_id.as_str(), env.outcome), ("migrate.list_sources@1", Outcome::Computed));
+        let want = run_list_sources(EMBEDDED, &fid_canon::parse(params.as_bytes()).unwrap()).unwrap();
+        assert_eq!(env.result.unwrap(), want, "{typed:?}");
+        r.stdout
+    };
+    answer(&["--status", "NOT_ADMITTED"], r#"{"status":"NOT_ADMITTED"}"#);
+    let page = answer(&["--format", "md"], r#"{"format":"md"}"#);
+    assert_eq!(answer(&["--format", "md"], r#"{"format":"md"}"#), page);
+    // The filter is not dropped on the way: a wrong one is refused.
+    failed_with(
+        &fid(&["migrate", "list-sources", "--status", "nonsense", "--json"], b""),
+        ErrorCode::ValidationError,
+        4,
+    );
+}
+
+/// D-090: `fid kernel-call` answers the golden calls of the kernel as the kernel alone does, to the byte, and
+/// says which kernel it is without a project.
+#[test]
+fn kernel_calls() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/man/asm/golden-v1.txt");
+    let text = std::fs::read_to_string(path).unwrap();
+    let mut n = 0;
+    for row in text.lines().filter(|l| !l.starts_with('#')) {
+        let f: Vec<&str> = row.split('\t').collect();
+        let r = fid_with(Some("root:no-such-root/p"), &["kernel-call"], f[2].as_bytes());
+        assert_eq!((r.code.to_string().as_str(), r.stdout.as_str(), r.stderr.as_str()), (f[3], f[4], ""), "{}", f[0]);
+        n += 1;
+    }
+    assert!(n > 20, "{n}");
+    let query = br#"{"algorithm":"kernel.manifest.core_digest@1.0.0","inputs":[],"params":""}"#;
+    let r = fid(&["kernel-call"], query);
+    assert_eq!((r.code, r.stdout.as_str()), (1, r#"{"error":"manifest_core_digest_unset"}"#));
+    let r = fid(&["kernel-call"], b"nonsense");
+    assert_eq!((r.code, r.stdout.as_str()), (2, r#"{"error":"malformed_call"}"#));
+
+    let help = fid(&["kernel-call", "--help"], b"");
+    assert!(help.code == 0 && help.stdout.contains("unreleased kernel, described by no manifest"), "{}", help.stdout);
+    assert!(fid(&["--help"], b"").stdout.contains("RELEASE CHECKS:\n    kernel-call "));
+    failed_with(&fid(&["kernel-call", "--bogus", "--json"], b""), ErrorCode::UsageError, 2);
+    assert_eq!(fid(&["kernel-call", "a.json"], b"").code, 2);
+}

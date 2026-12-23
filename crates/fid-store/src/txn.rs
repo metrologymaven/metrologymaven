@@ -39,7 +39,7 @@
 //! WAL discards the uncommitted transaction on the next open (REQ-005).
 
 use crate::cas::{self, Address, BlobStore, CasError, PutOpts, Stored};
-use crate::layout::{OpenMode, ProjectLocation, StoreError, VerifiedFolder, BLOBS_DIR};
+use crate::layout::{OpenMode, ProjectLocation, ReadOnlyCause, StoreError, StoreWarning, VerifiedFolder, BLOBS_DIR};
 use crate::schema::{self, Database, SchemaError, MUTABLE_TABLES, TABLES};
 use crate::Locked;
 use fid_types::Digest;
@@ -332,6 +332,11 @@ impl Store {
         Store::finish_open(location, lock, mode)
     }
 
+    /// What was found when the write lock was taken; nothing if the project is open for reading.
+    pub fn lock_warnings(&self) -> &[StoreWarning] {
+        self.lock.as_ref().map(Locked::warnings).unwrap_or_default()
+    }
+
     /// Opens the project database for writing with a write lock the caller already holds
     /// (from [`ProjectLocation::create`] or [`ProjectLocation::open`] in `Write` mode), for
     /// callers such as `fid-journal` whose API hands over the location and the lock.
@@ -364,12 +369,12 @@ impl Store {
         let (location, lock) = ProjectLocation::open_at(folder, mode)?;
         let store = if folder.read_only() {
             if location.writer_present()? {
-                return Err(StoreError::ReadOnlyUnavailable.into());
+                return Err(StoreError::ReadOnlyUnavailable(ReadOnlyCause::Writer).into());
             }
             let db = schema::open_read_immutable(&location)?;
             let blobs = BlobStore::open_existing(&location.root().join(BLOBS_DIR))?;
             if location.writer_present()? {
-                return Err(StoreError::ReadOnlyUnavailable.into());
+                return Err(StoreError::ReadOnlyUnavailable(ReadOnlyCause::Writer).into());
             }
             Store {
                 location,
@@ -389,7 +394,7 @@ impl Store {
         Ok(store)
     }
 
-    fn finish_open(location: ProjectLocation, lock: Option<Locked>, mode: OpenMode) -> Result<Store, TxnError> {
+    fn finish_open(location: ProjectLocation, mut lock: Option<Locked>, mode: OpenMode) -> Result<Store, TxnError> {
         let db = match (mode, lock.as_ref()) {
             (OpenMode::Write, Some(l)) => schema::open_write(&location, l)?,
             (OpenMode::Write, None) => return Err(StoreError::LockLost.into()),
@@ -398,7 +403,13 @@ impl Store {
         if mode == OpenMode::Write {
             set_durability(db.connection())?;
         }
-        let blobs = BlobStore::for_project(&location)?;
+        let blobs = match mode {
+            OpenMode::Write => BlobStore::for_project(&location)?,
+            OpenMode::Read => BlobStore::open_existing(&location.root().join(BLOBS_DIR))?,
+        };
+        if let Some(lock) = &mut lock {
+            location.make_absent(lock)?;
+        }
         Ok(Store {
             location,
             lock,

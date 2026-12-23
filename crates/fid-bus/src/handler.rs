@@ -39,6 +39,7 @@ use fid_canon::{parse_with_limits, CValue, CanonError, Digest, MAX_DEPTH, MAX_IN
 use fid_journal::{Field as JournalField, OsSalts, SaltSource};
 use fid_registry::CommandDef;
 use fid_types::{CommandId, CommandName};
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::OpenOptions;
@@ -193,12 +194,16 @@ pub trait StateView {
 /// Parameters that passed schema validation (`CORE.BUS.PIPE.VALID`). Only this crate builds
 /// one (the validation stage lands in `fid-bus`); the handler reads it.
 #[derive(Debug, Clone, PartialEq)]
-pub struct ValidParams(CValue);
+pub struct ValidParams {
+    value: CValue,
+    /// The same as entered, when a value in it states its unit.
+    entered: Option<CValue>,
+}
 
 impl ValidParams {
     /// Wraps parameters the validation stage accepted (`validate`).
-    pub(crate) fn from_validated(value: CValue) -> Self {
-        ValidParams(value)
+    pub(crate) fn from_validated(value: CValue, entered: Option<CValue>) -> Self {
+        ValidParams { value, entered }
     }
 
     /// Test-only constructor for handler tests outside this crate; not part of the API.
@@ -207,12 +212,19 @@ impl ValidParams {
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
     pub fn for_tests(value: CValue) -> Self {
-        ValidParams(value)
+        ValidParams { value, entered: None }
     }
 
-    /// The parameters.
+    /// The parameters. A value that was entered with a unit is a number in the SI unit here, and does not show that
+    /// it had one.
     pub fn value(&self) -> &CValue {
-        &self.0
+        &self.value
+    }
+
+    /// The parameters as they were entered, with `{"value", "unit"}` where a value states its unit. For a command that
+    /// also takes a unit for its plain numbers: it has to know which ones are in SI units already.
+    pub fn entered(&self) -> &CValue {
+        self.entered.as_ref().unwrap_or(&self.value)
     }
 }
 
@@ -262,6 +274,11 @@ impl CancelToken {
         CancelToken { flag: None }
     }
 
+    /// The flag itself, for a kernel loop that polls one; `None` for a token that is never cancelled.
+    pub fn flag(&self) -> Option<Arc<AtomicBool>> {
+        self.flag.clone()
+    }
+
     /// True once cancellation was requested.
     pub fn is_cancelled(&self) -> bool {
         self.flag.as_ref().is_some_and(|f| f.load(Ordering::Acquire))
@@ -293,6 +310,8 @@ impl fmt::Debug for EntryReservation {
 pub struct HandlerCtx {
     principal: Principal,
     review_branch: Option<fid_journal::branch::BranchName>,
+    commit_branch: Option<String>,
+    before_request: bool,
     seed: u64,
     cancel: CancelToken,
     reservation: Arc<EntryReservation>,
@@ -316,6 +335,8 @@ impl HandlerCtx {
             seed,
             cancel,
             review_branch: None,
+            commit_branch: None,
+            before_request: false,
             reservation: Arc::default(),
             session: channel.session().number(),
         })
@@ -358,6 +379,29 @@ impl HandlerCtx {
     /// router. A read never reserves a branch or infers one from a client name.
     pub fn review_branch(&self) -> Option<&str> {
         self.review_branch.as_ref().map(|b| b.as_str())
+    }
+
+    /// The branch the route stage chose for what this call commits (CORE.BUS.ROUTE), also when
+    /// that is an agent branch its first entry has yet to create. `None` for a read.
+    pub fn commit_branch(&self) -> Option<&str> {
+        self.commit_branch.as_deref()
+    }
+
+    /// Whether the bus only wants to know if a person could approve this call (`Bus::check_before_filing`). It is a dry run, and its events and result are thrown away. The principal is the one who
+    /// asks, so a handler that allows only a person passes over that one check and makes every other. Never set when
+    /// something can be written.
+    pub fn before_request(&self) -> bool {
+        self.before_request
+    }
+
+    pub(crate) fn for_request(mut self) -> Self {
+        self.before_request = true;
+        self
+    }
+
+    pub(crate) fn with_commit_branch(mut self, branch: Option<&str>) -> Self {
+        self.commit_branch = branch.map(str::to_owned);
+        self
     }
 
     pub(crate) fn with_review_branch(mut self, branch: Option<fid_journal::branch::BranchName>) -> Self {
@@ -551,6 +595,21 @@ impl From<BusError> for HandlerError {
     }
 }
 
+/// The commands whose entry the bus cannot append itself (`CORE.PRJ.CONT.LIFE` REQ-001, REQ-011):
+/// the first entries of a new project belong to that project's journal, not to the one this bus
+/// commits to, and the source's entry of a save-as is only valid between the rename of the copy
+/// and the end of the same commit lock. Their handlers append and call [`ExecCaps::set_committed`].
+/// The pipeline runs every earlier stage and the effects check as for any other command, and holds
+/// the bus's commit lock around the handler. `true` marks a command allowed on branch `main` only.
+pub const OWN_ENTRY_COMMANDS: [(&str, bool); 2] =
+    [("project.create_project@1", false), ("project.save_project_as@1", true)];
+
+/// Whether `name@major` is one of [`OWN_ENTRY_COMMANDS`], and if so its `main`-only mark.
+pub(crate) fn own_entry(name: &str, major: u32) -> Option<bool> {
+    let id = format!("{name}@{major}");
+    OWN_ENTRY_COMMANDS.iter().find(|(c, _)| *c == id).map(|(_, main_only)| *main_only)
+}
+
 /// Scoped execution capabilities granted by the pipeline for Stage 6 (`CORE.BUS.PIPE.STAGE`
 /// REQ-011, `CORE.BUS.POL.EGRESS` REQ-004, REQ-010).
 ///
@@ -560,6 +619,8 @@ pub struct ExecCaps<'a, 's> {
     dry_run: bool,
     net_permit: Option<&'a NetPermit<'s>>,
     handshake_permit: Option<&'a HandshakePermit<'s>>,
+    committed: Cell<Option<Digest>>,
+    unknown: Cell<bool>,
 }
 
 impl<'a, 's> ExecCaps<'a, 's> {
@@ -568,7 +629,7 @@ impl<'a, 's> ExecCaps<'a, 's> {
         net_permit: Option<&'a NetPermit<'s>>,
         handshake_permit: Option<&'a HandshakePermit<'s>>,
     ) -> Self {
-        ExecCaps { dry_run, net_permit, handshake_permit }
+        ExecCaps { dry_run, net_permit, handshake_permit, committed: Cell::new(None), unknown: Cell::new(false) }
     }
 
     /// True when the invocation is a dry run (`REQ-008`, `REQ-011`, `REQ-012`). Then a handler
@@ -589,6 +650,28 @@ impl<'a, 's> ExecCaps<'a, 's> {
     /// runs and on every other command class.
     pub fn handshake_permit(&self) -> Option<&'a HandshakePermit<'s>> {
         self.handshake_permit
+    }
+
+    /// Reports that the handler itself appended the command's entry, whose hash is `entry`. Only
+    /// the commands of [`OWN_ENTRY_COMMANDS`] may, and they must: the pipeline then appends
+    /// nothing. From any other command this is `internal/invariant_violated`.
+    pub fn set_committed(&self, entry: Digest) {
+        self.committed.set(Some(entry));
+    }
+
+    pub(crate) fn committed(&self) -> Option<Digest> {
+        self.committed.get()
+    }
+
+    /// Reports that the handler of one of [`OWN_ENTRY_COMMANDS`] cannot tell whether its append went
+    /// through ([`crate::AppendOutcome::Unknown`]). The bus is then poisoned, as after a commit of its
+    /// own that ended so.
+    pub fn set_append_unknown(&self) {
+        self.unknown.set(true);
+    }
+
+    pub(crate) fn append_unknown(&self) -> bool {
+        self.unknown.get()
     }
 }
 
@@ -1033,6 +1116,8 @@ pub(crate) struct Ran<'s> {
     events: Vec<Event>,
     result: Option<CValue>,
     prepared: Vec<Box<dyn PreparedFile>>,
+    /// The entry the handler appended itself ([`ExecCaps::set_committed`]).
+    committed: Option<Digest>,
 }
 
 impl Drop for Ran<'_> {
@@ -1067,16 +1152,27 @@ pub(crate) fn run_stage_extended<'s>(
 ) -> Result<Ran<'s>, BusError> {
     let entry = set.entry(id)?;
     let outcome = entry.handler.run_extended(view, params, ctx, caps).map_err(HandlerError::into_bus_error)?;
-    if ctx.cancel.is_cancelled() {
+    // What the handler has appended itself cannot be cancelled any more.
+    if ctx.cancel.is_cancelled() && caps.committed().is_none() {
         for file in outcome.prepared {
             file.discard();
         }
         return Err(BusError::Cancelled(CancelledReason::Requested, Detail::new("cancel requested during handler")));
     }
-    Ok(Ran { entry, events: outcome.events, result: outcome.result, prepared: outcome.prepared })
+    Ok(Ran {
+        entry,
+        events: outcome.events,
+        result: outcome.result,
+        prepared: outcome.prepared,
+        committed: caps.committed(),
+    })
 }
 
 impl Ran<'_> {
+    pub(crate) fn committed(&self) -> Option<Digest> {
+        self.committed
+    }
+
     pub(crate) fn unchanged(&self) -> bool {
         self.events.is_empty()
             && self.prepared.is_empty()

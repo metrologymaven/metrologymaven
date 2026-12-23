@@ -9,14 +9,14 @@
 //!
 //! No registry command path is hard-coded here (REQ-AUTO.CLI.TREE-002, AC-5).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
 use fid_surface::{ArrayInput, ItemSpec, JsonTypes, ParamSpec, Projection};
 use fid_types::{CommandId, CommandName, Determinism, Digest, SideEffect};
 
-use crate::dispatch::{flag_of, has_flag, params_only};
+use crate::dispatch::params_only;
 
 /// Surface name owned by the CLI emitter.
 pub const SURFACE: &str = "cli";
@@ -307,9 +307,16 @@ pub struct CliTree {
     pub schema: String,
     pub manifest_digest: Digest,
     pub domains: BTreeMap<String, Vec<CliCommand>>,
+    /// Commands that this program knows and cannot carry out yet. The program fills it in; it is no part of
+    /// the emitted file. Help marks them.
+    pub not_available: BTreeSet<CommandId>,
 }
 
 impl CliTree {
+    fn missing(&self, major: &CliMajor) -> bool {
+        self.not_available.contains(&major.command_id)
+    }
+
     /// Looks up a command by `(domain, verb-object)`.
     pub fn find(&self, domain: &str, verb: &str) -> Option<&CliCommand> {
         self.domains.get(domain)?.iter().find(|c| c.verb() == Some(verb))
@@ -346,6 +353,9 @@ impl CliTree {
                     .insert("path".to_string(), CValue::Arr(cmd.path.iter().map(|s| CValue::Str(s.clone())).collect()));
                 entry.insert("side_effect".to_string(), CValue::Str(latest.side_effect.as_str().to_string()));
                 entry.insert("summary".to_string(), CValue::Str(latest.summary.clone()));
+                if self.not_available.contains(&latest.command_id) {
+                    entry.insert("available".to_string(), CValue::Bool(false));
+                }
                 commands.push(CValue::Obj(entry));
             }
         }
@@ -375,7 +385,9 @@ impl CliTree {
         out.push_str("    fid --help [--json]\n\n");
         out.push_str("DOMAINS:\n");
         for (domain, cmds) in &self.domains {
-            out.push_str(&format!("    {domain:<16} {} command(s)\n", cmds.len()));
+            let missing = cmds.iter().filter(|c| c.default_major().is_some_and(|m| self.missing(m))).count();
+            let missing = if missing == 0 { String::new() } else { format!(", {missing} not available yet") };
+            out.push_str(&format!("    {domain:<16} {} command(s){missing}\n", cmds.len()));
         }
         out.push_str("\nHOST SUBCOMMANDS:\n");
         for host in RESERVED_HOST_SUBCOMMANDS {
@@ -398,16 +410,25 @@ impl CliTree {
         for cmd in cmds {
             let Some(verb) = cmd.verb() else { continue };
             let Some(latest) = cmd.default_major() else { continue };
-            out.push_str(&format!("    {verb:<24} [{}] {}\n", latest.side_effect.as_str(), latest.summary));
+            let mark = if self.missing(latest) { "(not available yet) " } else { "" };
+            out.push_str(&format!("    {verb:<24} [{}] {mark}{}\n", latest.side_effect.as_str(), latest.summary));
+        }
+        if let Some(note) = domain_note(domain) {
+            out.push_str(&format!("\nNOTE:\n{note}"));
         }
         Some(out)
     }
 
     /// Renders `fid <domain> <verb-object> [--major <N>] --help` text (REQ-AUTO.CLI.TREE-004, AC-2).
-    pub fn render_command_help(&self, cmd: &CliCommand, major: &CliMajor) -> String {
+    /// `schema` is the parameter schema of that major in the manifest of this tree. With it the help says
+    /// what each parameter means; the tree alone has only their types.
+    pub fn render_command_help(&self, cmd: &CliCommand, major: &CliMajor, schema: Option<&CValue>) -> String {
         let mut out = String::new();
         out.push_str(&format!("{}\n", cmd.path.join(" ")));
         out.push_str(&format!("{}\n\n", major.summary));
+        if self.missing(major) {
+            out.push_str("Not available yet: this version of fid knows the command and cannot carry it out.\n\n");
+        }
         out.push_str(&format!("{}\n\n", major.help));
         out.push_str(&format!("Command: {}\n", major.command_id.as_str()));
         out.push_str(&format!("Manifest: {}\n", self.manifest_digest.as_str()));
@@ -420,42 +441,36 @@ impl CliTree {
             majors_list.join(", "),
             cmd.default_major().map_or(major.major, |m| m.major)
         ));
+        if let Some(schema) = schema {
+            out.push_str(&crate::help::params(cmd, major, schema));
+            return out;
+        }
         out.push_str("\nParameters:\n");
         if major.params.is_empty() {
             out.push_str("    (none)\n");
-        } else {
-            for p in &major.params {
-                let mut meta = vec![p.ty.clone()];
-                if let Some(qk) = &p.quantity_kind {
-                    meta.push(format!("quantity={qk}"));
-                }
-                if let Some(u) = &p.unit {
-                    meta.push(format!("unit={u}"));
-                }
-                if p.required {
-                    meta.push("required".to_string());
-                }
-                if let Some(d) = &p.default {
-                    if let Ok(raw) = to_canonical_bytes(d) {
-                        if let Ok(s) = std::str::from_utf8(&raw) {
-                            meta.push(format!("default={s}"));
-                        }
-                    }
-                }
-                let (flag, meta) = (flag_of(&p.name), meta.join(", "));
-                if has_flag(&p.name) {
-                    out.push_str(&format!("    {flag} ({meta})\n"));
-                } else {
-                    out.push_str(&format!("    {} ({meta}; only through --params)\n", p.name));
-                }
-            }
         }
+        major.params.iter().for_each(|p| out.push_str(&crate::help::heading(p)));
         out
     }
 
     /// Formats `fid --version` output (REQ-AUTO.CLI.TREE-005).
     pub fn render_version(&self, version: &str) -> String {
         format!("fid {version} (manifest {})", self.manifest_digest.as_str())
+    }
+}
+
+/// What a person has to know before the commands of a domain are of use to them.
+fn domain_note(domain: &str) -> Option<&'static str> {
+    match domain {
+        "unc" => Some(
+            "    The calculations of a version of fid can be relied on once they have been released together\n    \
+             with reviewed reference data. In any other version create-model, bind-model, propagate-lpu\n    \
+             and propagate-mcm work, so that a budget can be tried out. Everything they give is marked\n    \
+             kernel_unreleased: no decision is made with it (NOT_DECIDABLE), and nothing of it can be\n    \
+             released. A released version calculates it again. For a decision until then, give a known\n    \
+             expanded uncertainty with declare-uncertainty.\n",
+        ),
+        _ => None,
     }
 }
 
@@ -551,7 +566,12 @@ pub fn build(p: &Projection) -> Result<(CliTree, Vec<CommandId>), CliTreeError> 
         domains.entry(domain).or_default().push(cli_cmd);
     }
 
-    let tree = CliTree { schema: TREE_SCHEMA.to_string(), manifest_digest: p.manifest_digest, domains };
+    let tree = CliTree {
+        schema: TREE_SCHEMA.to_string(),
+        manifest_digest: p.manifest_digest,
+        domains,
+        not_available: BTreeSet::new(),
+    };
     Ok((tree, covered))
 }
 
@@ -583,7 +603,7 @@ pub fn parse_tree(bytes: &[u8]) -> Result<CliTree, CliTreeError> {
         }
         domains.insert(dom.clone(), cmds);
     }
-    Ok(CliTree { schema, manifest_digest, domains })
+    Ok(CliTree { schema, manifest_digest, domains, not_available: BTreeSet::new() })
 }
 
 /// Result of resolving CLI arguments against a [`CliTree`].

@@ -41,7 +41,7 @@ A pure function that turns a comparison of recorded and replayed outputs into on
 - **REQ-CORE.RPL.CLASS-004** When a step's differing outputs are each within the tolerance for their quantity kind and no decision or status changed, the classifier shall return `EQUIVALENT`.
 - **REQ-CORE.RPL.CLASS-005** If the tolerance table has no entry for a differing output's quantity kind, then the classifier shall return `DIVERGENT` for that step and report `tolerance_missing` with the kind.
 - **REQ-CORE.RPL.CLASS-006** When a step input is marked missing, the classifier shall return `NOT_REPLAYABLE` for that step.
-- **REQ-CORE.RPL.CLASS-007** The classifier shall aggregate a replay as `DIVERGENT` if any step is `DIVERGENT`, else `NOT_REPLAYABLE` if any step is, else `EQUIVALENT` if any step is, else `IDENTICAL`.
+- **REQ-CORE.RPL.CLASS-007** The classifier shall aggregate a replay as `DIVERGENT` if any step is `DIVERGENT`, else `NOT_REPLAYABLE` if any step is, else `EQUIVALENT` if any step is, else `IDENTICAL`; a replay without a step is `NOT_REPLAYABLE`.
 - **REQ-CORE.RPL.CLASS-008** When a replayed value lies within the equivalence tolerance of a decision limit, the classifier shall add a `MARGINAL` annotation and shall not change the outcome.
 
 ## Acceptance criteria

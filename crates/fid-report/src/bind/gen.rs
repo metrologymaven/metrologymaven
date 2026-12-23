@@ -21,31 +21,39 @@ use super::expand::{
 };
 use super::journal::{AtHead, HeadLookup, JournalReads, Lookup, LookupFault, Outcome as RecordOutcome};
 use super::model::{Binding, JournalHead, QuantityUnit, Ref, ValueBinding};
-use super::resolve::{resolve_block, BlockResolver, FieldSource, ResolveContext, Resolved, ResolverRegistry};
+use super::resolve::{
+    resolve_block, resolve_block_with_fmt, BlockResolver, FieldSource, ResolveContext, Resolved, ResolvedBlock,
+    ResolverRegistry,
+};
+use crate::blocks::chart::CHART_KIND_ID;
 use crate::blocks::table::{resolve_table_cells, CellText, TablePayload, TableRowInput};
 use crate::blocks::text::{
     resolve_chrome_runs, resolve_text_runs, ImagePayload, ResolvedRun, RunBlockKind, RunBlockPayload,
 };
+use crate::blocks::view::ViewPayload;
 use crate::doc::defs::ID_PATTERN;
 use crate::doc::kind::{BlockKind, PayloadError};
 use crate::doc::model::parse_canonical_uuid;
 use crate::doc::{
-    Block, BlockId, BlockKindId, CanonicalJson, KindRegistry, Op, Report, ReportBackend, ReportError, ReportEvent,
-    ReportId, StoredReport, TemplateRef, MAX_REPLAY_EVENTS,
+    Block, BlockId, BlockKindId, CanonicalJson, KindRegistry, Op, PageId, Report, ReportBackend, ReportError,
+    ReportEvent, ReportId, StoredReport, TemplateRef, MAX_REPLAY_EVENTS,
 };
 use crate::fmt::{
     self as rpt_fmt, Catalog, Characteristic, DefaultDecimals, FmtContext, FmtError, GaugeId, InterpretationStatus,
-    LimitSet, LimitUnit, LocaleError, LocaleRules, OutcomeText, SiValue, UnitOverride, ValueKind, ValueRecord,
-    ValueText,
+    LimitSet, LimitUnit, LocaleError, LocaleRules, OutcomeText, RecordDecision, SiValue, UnitOverride, ValueKind,
+    ValueRecord, ValueText,
 };
-use crate::tmpl::format::{parse_template, serialise as serialise_template, Template, TemplateId};
+use crate::tmpl::format::{
+    parse_template, serialise as serialise_template, Template, TemplateBlock, TemplateId, TemplateJson, TemplatePage,
+};
 use crate::tmpl::starter::{lookup_label as starter_lookup_label, resolve_starter_name};
 use crate::tmpl::ver::{BuiltinRegistry, ObjectRead};
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue};
 use fid_io_res::trans::model::TranscriptionRecord;
 use fid_kdec::{Catalog as RuleCatalog, Decision, EvidenceBasis, NotDecidableReason, Outcome as DecOutcome, RuleRef};
+use fid_kunc::statement::{StmtError, UNKNOWN_MARK};
 use fid_kunc::uec::RecordTable;
-use fid_kunc::UncertaintyStatement;
+use fid_kunc::{EvidenceClass, StatementParts, Uec0Reason, UncertaintyStatement};
 use fid_num::fmt::{FormatterId, Unit};
 use fid_num::kdec::Decimal;
 use fid_project::Uuid;
@@ -96,6 +104,8 @@ const EMBEDDED_BYTES_KEYS: [&str; 6] =
 pub enum GenError {
     /// `report.resolved_not_found`: scratch holds no resolved report with this digest (`REQ-005`).
     ResolvedNotFound(Digest),
+    /// The pinned PNG could not be retrieved and verified in this project.
+    SnapshotMissing(Digest),
     /// `report.not_found`: named report, template, or journal head does not exist.
     NotFound(String),
     /// `report.embedded_bytes_refused`: a block payload or layout tried to embed raw image/snapshot bytes (`REQ-006`).
@@ -153,6 +163,7 @@ impl GenError {
     pub fn code(&self) -> &'static str {
         match self {
             GenError::ResolvedNotFound(_) => "report.resolved_not_found",
+            GenError::SnapshotMissing(_) => "report.snapshot_missing",
             GenError::NotFound(_) => "report.not_found",
             GenError::EmbeddedBytesRefused(_) => "report.embedded_bytes_refused",
             GenError::BadParams(_) => "report.bad_params",
@@ -176,7 +187,7 @@ impl GenError {
                 let mut o = BTreeMap::new();
                 o.insert("code".to_string(), CValue::Str(other.code().to_string()));
                 match other {
-                    GenError::ResolvedNotFound(d) => {
+                    GenError::ResolvedNotFound(d) | GenError::SnapshotMissing(d) => {
                         o.insert("digest".to_string(), CValue::Str(d.as_str().to_string()));
                     }
                     GenError::NotFound(id) => {
@@ -205,7 +216,9 @@ impl GenError {
 impl fmt::Display for GenError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            GenError::ResolvedNotFound(d) => write!(f, "{}: {}", self.code(), d.as_str()),
+            GenError::ResolvedNotFound(d) | GenError::SnapshotMissing(d) => {
+                write!(f, "{}: {}", self.code(), d.as_str())
+            }
             GenError::NotFound(id) => write!(f, "{}: {id}", self.code()),
             GenError::EmbeddedBytesRefused(field) => write!(f, "{}: {field}", self.code()),
             GenError::BadParams(r) | GenError::StoreInvalid(r) | GenError::LimitExceeded(r) => {
@@ -691,6 +704,9 @@ impl BlockKind for ViewBlockKind {
     }
 
     fn validate(&self, payload: &CanonicalJson) -> Result<(), PayloadError> {
+        if ViewPayload::is_pinned(payload.value()) {
+            return ViewPayload::from_value(payload.value()).map(|_| ());
+        }
         let CValue::Obj(o) = payload.value() else {
             return Err(PayloadError::new("", "not_object"));
         };
@@ -707,6 +723,8 @@ impl BlockKind for ViewBlockKind {
             _ => return Err(PayloadError::new("/view_id", "invalid_uuid")),
         }
         if let Some(cap) = o.get("caption") {
+            // The reference-only schema predates pinned captures and their
+            // caption bound. Preserve exact replay of existing documents.
             if !matches!(cap, CValue::Null | CValue::Str(_)) {
                 return Err(PayloadError::new("/caption", "not_string"));
             }
@@ -734,6 +752,9 @@ impl BlockResolver for ViewBlockResolver {
         binding: &Binding,
         _values: &[ValueBinding],
     ) -> Result<CValue, PayloadError> {
+        if ViewPayload::is_pinned(payload.value()) {
+            return Err(PayloadError::new("/binding", "pinned_view_requires_capture"));
+        }
         let CValue::Obj(mut o) = payload.value().clone() else {
             return Err(PayloadError::new("", "not_object"));
         };
@@ -745,6 +766,9 @@ impl BlockResolver for ViewBlockResolver {
     }
 
     fn resolve(&self, view: &Resolved, _ctx: &ResolveContext<'_>, _lookup: &dyn Lookup) -> Result<CValue, BindError> {
+        if let Some(pinned) = view.pinned_view() {
+            return Ok(pinned.to_value());
+        }
         let refs: Vec<CValue> = view
             .refs()
             .iter()
@@ -775,6 +799,18 @@ pub fn view_block_payload(view_id: Uuid, caption: Option<&str>) -> Result<Canoni
 /// Extra per-record and per-view metadata consulted during generation (transcriptions for
 /// `RESULTS_ONLY`, gauges for `DIRECT_READING`, snapshot digests for `view` blocks).
 pub trait GenMetadata {
+    /// State digest in a NamedView record at the generation head. A journal
+    /// that stores raw ViewState bytes uses the entity digest directly.
+    fn view_state_digest(&self, _view_id: &Uuid) -> Option<Digest> {
+        None
+    }
+
+    /// True only after checking the pinned image bytes against their digest.
+    /// Without a project store, a pinned snapshot cannot be verified.
+    fn has_snapshot(&self, _digest: &Digest) -> bool {
+        false
+    }
+
     /// Transcription record for a `RESULTS_ONLY` ResultRecord, if available.
     fn transcription(&self, _record_id: &Uuid) -> Option<&TranscriptionRecord> {
         None
@@ -984,10 +1020,75 @@ struct LoadedResult {
     value: SiValue,
     unit: QuantityUnit,
     basis: fid_gdt::chars::record::EvaluationBasis,
-    decision: Decision,
+    decision: LoadedDecision,
     statement: UncertaintyStatement,
     interpretation: InterpretationStatus,
     kernel_version: Option<String>,
+}
+
+/// What the record says about its decision.
+enum LoadedDecision {
+    Rule(Decision),
+    Undecided { code: String, rule: Option<RuleRef> },
+}
+
+impl LoadedDecision {
+    fn of(
+        ev: &super::journal::Evidence,
+        statement: &UncertaintyStatement,
+        rule_catalog: &RuleCatalog,
+    ) -> Result<LoadedDecision, GenError> {
+        let bound = ev.rule().map(RuleRef::parse).transpose();
+        let bound = bound.map_err(|_| GenError::StoreInvalid("decision rule ref"))?;
+        let rule = bound.as_ref().map(|r| rule_catalog.resolve(r)).transpose();
+        let basis =
+            (ev.decision_source() == "unc" || bound.is_some()).then(|| EvidenceBasis::of(statement)).transpose();
+        let decide = |outcome| -> Result<Decision, GenError> {
+            let rule = rule.as_ref().map_err(|_| GenError::StoreInvalid("decision rule unknown"))?;
+            let basis = basis.as_ref().map_err(|_| GenError::StoreInvalid("decision evidence basis"))?;
+            Decision::new(rule.as_ref(), outcome, basis.clone())
+                .map_err(|_| GenError::StoreInvalid("decision construct"))
+        };
+        let outcome = match ev.outcome() {
+            RecordOutcome::Conforms => DecOutcome::Conforms,
+            RecordOutcome::Nonconforms => DecOutcome::Nonconforms,
+            RecordOutcome::Indeterminate => DecOutcome::Indeterminate,
+            RecordOutcome::NotDecidable => {
+                // GD&T has another code for the same reason. Every other code of its own stays what it is, and
+                // so does one that the rules would not give for this record.
+                let code = match (ev.reason(), &bound) {
+                    (Some("no_rule_bound"), None) => NotDecidableReason::RuleMissing.wire(),
+                    (code, _) => code.unwrap_or_default(),
+                };
+                let of_rules = NotDecidableReason::from_wire(code);
+                let of_rules = of_rules.and_then(|reason| decide(DecOutcome::NotDecidable(reason)).ok());
+                return Ok(match of_rules {
+                    Some(decision) => LoadedDecision::Rule(decision),
+                    None => LoadedDecision::Undecided { code: code.to_owned(), rule: bound },
+                });
+            }
+        };
+        decide(outcome).map(LoadedDecision::Rule)
+    }
+
+    fn shown(&self) -> RecordDecision<'_> {
+        match self {
+            LoadedDecision::Rule(decision) => decision.into(),
+            LoadedDecision::Undecided { code, rule } => RecordDecision::Undecided { code, rule: rule.as_ref() },
+        }
+    }
+}
+
+/// Why the record has no uncertainty.
+fn uec0_reason(record: &BTreeMap<String, CValue>) -> Uec0Reason {
+    let stated = match record.get("uncertainty") {
+        Some(CValue::Obj(u)) => match u.get("uec0_reason") {
+            Some(CValue::Str(s)) => Uec0Reason::from_wire(s),
+            _ => None,
+        },
+        _ => None,
+    };
+    stated.unwrap_or(Uec0Reason::UMissing)
 }
 
 fn load_result(
@@ -1002,61 +1103,35 @@ fn load_result(
     let vf = rv.values().first().ok_or(GenError::StoreInvalid("result has no value field"))?;
     let empty_table = RecordTable::default();
     let src_records = journal.source_records().unwrap_or(&empty_table);
+    let stored = match journal.entity(&rid, seq) {
+        AtHead::Committed(j) => match parse_with_limits(&j.bytes, 1024 * 1024, 32) {
+            Ok(CValue::Obj(o)) => o,
+            _ => BTreeMap::new(),
+        },
+        _ => BTreeMap::new(),
+    };
     let statement = match vf.statement() {
         Some(sd) => {
             let sb = lookup.statement(&sd).map_err(|f| map_lookup_fault(block_id, &rid.to_string(), f))?;
-            UncertaintyStatement::parse_canonical_verified(sb.as_bytes(), src_records)
-                .map_err(|_| GenError::StoreInvalid("statement verify"))?
+            UncertaintyStatement::parse_canonical_verified(sb.as_bytes(), src_records).map_err(|e| {
+                GenError::StoreInvalid(if e == StmtError::UnknownMark { UNKNOWN_MARK } else { "statement verify" })
+            })?
         }
-        None => {
-            // UEC-0: construct canonical UEC-0 statement bytes without touching floats.
-            return Err(GenError::StoreInvalid("result_missing_statement"));
+        // A record of class UEC-0 needs no statement, since there is nothing to state but the reason.
+        None if rv.evidence().class().as_str() == EvidenceClass::Uec0.wire() => {
+            let mut parts = StatementParts::new(EvidenceClass::Uec0);
+            parts.uec0_reason = Some(uec0_reason(&stored));
+            UncertaintyStatement::new(parts).map_err(|_| GenError::StoreInvalid("uec0 statement"))?
         }
+        None => return Err(GenError::StoreInvalid("result_missing_statement")),
     };
     let ev = rv.evidence();
-    let rule = match ev.rule() {
-        Some(r) => {
-            let rr = RuleRef::parse(r).map_err(|_| GenError::StoreInvalid("decision rule ref"))?;
-            Some(rule_catalog.resolve(&rr).map_err(|_| GenError::StoreInvalid("decision rule unknown"))?)
-        }
-        None => None,
-    };
-    let outcome = match ev.outcome() {
-        RecordOutcome::Conforms => DecOutcome::Conforms,
-        RecordOutcome::Nonconforms => DecOutcome::Nonconforms,
-        RecordOutcome::Indeterminate => DecOutcome::Indeterminate,
-        RecordOutcome::NotDecidable => {
-            let reason = if rule.is_none() {
-                NotDecidableReason::RuleMissing
-            } else {
-                match ev.reason() {
-                    Some("label_only") => NotDecidableReason::LabelOnly,
-                    Some("u_missing" | "unc_no_decision") => NotDecidableReason::UMissing,
-                    Some("pdf_unavailable") => NotDecidableReason::PdfUnavailable,
-                    _ => NotDecidableReason::RuleMissing,
-                }
-            };
-            DecOutcome::NotDecidable(reason)
-        }
-    };
-    let basis = if ev.decision_source() == "unc" || ev.rule().is_some() {
-        Some(EvidenceBasis::of(&statement).map_err(|_| GenError::StoreInvalid("decision evidence basis"))?)
-    } else {
-        None
-    };
-    let decision =
-        Decision::new(rule.as_ref(), outcome, basis).map_err(|_| GenError::StoreInvalid("decision construct"))?;
+    let decision = LoadedDecision::of(ev, &statement, rule_catalog)?;
     let interpretation = InterpretationStatus::of_result(&rv);
 
     // Optional kernel_version extracted from the stored canonical record bytes.
-    let kernel_version = match journal.entity(&rid, seq) {
-        AtHead::Committed(j) => parse_with_limits(&j.bytes, 1024 * 1024, 32).ok().and_then(|v| match v {
-            CValue::Obj(o) => match o.get("kernel_version") {
-                Some(CValue::Str(s)) => Some(s.clone()),
-                _ => None,
-            },
-            _ => None,
-        }),
+    let kernel_version = match stored.get("kernel_version") {
+        Some(CValue::Str(s)) => Some(s.clone()),
         _ => None,
     };
 
@@ -1073,7 +1148,9 @@ fn load_result(
     })
 }
 
-fn value_text_to_value(
+/// Project a formatted value into a resolved block, retaining its labels,
+/// markers, formatter version and any warnings from the formatter.
+pub fn value_text_to_value(
     vt: &ValueText,
     block_id: Uuid,
     formatters: &mut BTreeSet<FormatterVersion>,
@@ -1101,11 +1178,13 @@ fn value_text_to_value(
     ])
 }
 
-fn outcome_text_to_value(ot: &OutcomeText) -> CValue {
+/// Project an outcome and its evidence labels into a resolved block.
+pub fn outcome_text_to_value(ot: &OutcomeText) -> CValue {
     let shown = ot.text();
     let labels: Vec<CValue> = shown.labels.iter().map(|l| CValue::Str(l.text.clone())).collect();
     obj([
         ("labels", CValue::Arr(labels)),
+        ("outcome", CValue::Str(ot.outcome.map_or("NOT_DECIDABLE", DecOutcome::wire).to_string())),
         ("rule", shown.rule_text.map_or(CValue::Null, |r| CValue::Str(r.to_string()))),
         ("text", CValue::Str(shown.text.to_string())),
     ])
@@ -1166,6 +1245,26 @@ fn resolve_view_block(
         _ => return Err(GenError::StoreInvalid("view_id missing")),
     };
     let vid = parse_canonical_uuid(vid_str).ok_or(GenError::StoreInvalid("view_id invalid"))?;
+    if ViewPayload::is_pinned(payload) {
+        let pinned = ViewPayload::from_value(payload).map_err(ReportError::InvalidBlockPayload)?;
+        if !metadata.has_snapshot(&pinned.snapshot_digest) {
+            return Err(GenError::SnapshotMissing(pinned.snapshot_digest));
+        }
+        // A newly saved revision under the same ID cannot replace the original
+        // scene. Keep the authorized image and warn as for a deleted revision.
+        let available = match lookup.named_view(&vid) {
+            Ok(ev) => metadata.view_state_digest(&vid).unwrap_or_else(|| ev.digest()) == pinned.view_digest,
+            Err(LookupFault::NotFound) => false,
+            Err(other) => return Err(map_lookup_fault(source_block, vid_str, other)),
+        };
+        if !available {
+            warnings.push(GenWarning { block_id, code: WARN_VIEW_MISSING.to_string(), detail: Some(vid.to_string()) });
+        }
+        let mut resolved = o.clone();
+        resolved.insert("schema".into(), CValue::Str(RESOLVED_VIEW_SCHEMA.into()));
+        resolved.insert("name".into(), CValue::Str(String::new()));
+        return Ok(CValue::Obj(resolved));
+    }
     let caption = match o.get("caption") {
         Some(CValue::Str(s)) => Some(s.clone()),
         _ => None,
@@ -1383,7 +1482,7 @@ pub fn generate(
                     }
                     let pages = generate_from_template(
                         tmpl,
-                        Some(report.id()),
+                        Some(report),
                         &resolve_ctx,
                         &fmt_ctx,
                         ctx,
@@ -1582,7 +1681,7 @@ fn resolve_authored_block(
                             id: lr.id.to_string(),
                             value: lr.value,
                             basis: lr.basis,
-                            decision: &lr.decision,
+                            decision: lr.decision.shown(),
                             statement: &lr.statement,
                             acceptance: None,
                             transcription: if lr.basis == fid_gdt::chars::record::EvaluationBasis::ResultsOnly {
@@ -1635,17 +1734,76 @@ fn resolve_authored_block(
             }
         }
         _ => {
-            let rb = resolve_block(block, resolve_ctx, kinds, resolvers, journal)?;
-            reject_embedded_bytes(rb.layout())?;
-            Ok(rb.layout().clone())
+            let rb = resolve_block_with_fmt(block, resolve_ctx, kinds, resolvers, journal, Some(fmt_ctx))?;
+            generated_payload(&rb, block.id().uuid(), formatters, warnings)
         }
     }
+}
+
+/// A report that was made from a template and may have been edited since: its own pages, in which every block
+/// that is still the template's has the slot of the template.
+struct Edited<'a> {
+    template: Template,
+    /// The blocks that somebody added or changed. They are filled in as they stand in the report.
+    own: BTreeMap<BlockId, &'a Block>,
+}
+
+impl<'a> Edited<'a> {
+    fn of(report: &'a Report, template: &Template) -> Result<Edited<'a>, GenError> {
+        let of_template: BTreeMap<BlockId, &TemplateBlock> =
+            template.pages.iter().flat_map(|p| &p.blocks).map(|b| (b.id, b)).collect();
+        let mut own = BTreeMap::new();
+        let mut pages = Vec::with_capacity(report.pages().len());
+        for page in report.pages() {
+            let mut blocks = Vec::with_capacity(page.blocks().len());
+            for block in page.blocks() {
+                let same = |b: &&&TemplateBlock| {
+                    b.kind == *block.kind()
+                        && b.kind_version == block.kind_version()
+                        && b.payload.value() == block.payload().value()
+                };
+                if let Some(b) = of_template.get(&block.id()).filter(same) {
+                    blocks.push((*b).clone());
+                    continue;
+                }
+                own.insert(block.id(), block);
+                // The payload of a report may have what a template must not have, so it stays out of here.
+                blocks.push(TemplateBlock {
+                    id: block.id(),
+                    kind: block.kind().clone(),
+                    kind_version: block.kind_version(),
+                    payload: TemplateJson::new(&obj([]), "").map_err(|_| GenError::StoreInvalid("empty payload"))?,
+                    slot: None,
+                    repeat_header_rows: 0,
+                    continuation_block: None,
+                });
+            }
+            pages.push(TemplatePage { id: page.id(), blocks });
+        }
+        Ok(Edited { template: Template { pages, ..template.clone() }, own })
+    }
+}
+
+/// Authored and expanded charts use the same series contract and FMT evidence.
+fn generated_payload(
+    rb: &ResolvedBlock,
+    block_id: Uuid,
+    formatters: &mut BTreeSet<FormatterVersion>,
+    warnings: &mut Vec<GenWarning>,
+) -> Result<CValue, GenError> {
+    reject_embedded_bytes(rb.layout())?;
+    let Some(chart) = rb.chart() else { return Ok(rb.layout().clone()) };
+    let opts = rb.view().chart_payload().ok_or(GenError::StoreInvalid("missing chart options"))?;
+    let labels = chart.bindings.to_value_with(opts.legend, |v| value_text_to_value(v, block_id, formatters, warnings));
+    let series = chart.series_value()?;
+    reject_embedded_bytes(&series)?;
+    Ok(obj([("layout", rb.layout().clone()), ("series", series), ("labels", labels)]))
 }
 
 #[allow(clippy::too_many_arguments)]
 fn generate_from_template(
     template: &Template,
-    report_id: Option<ReportId>,
+    report: Option<&Report>,
     resolve_ctx: &ResolveContext<'_>,
     fmt_ctx: &FmtContext<'_>,
     ctx: &GenContext<'_>,
@@ -1660,11 +1818,24 @@ fn generate_from_template(
     warnings: &mut Vec<GenWarning>,
     observed_kernel_version: &mut Option<String>,
 ) -> Result<Vec<ResolvedPage>, GenError> {
+    let report_id = report.map(Report::id);
+    let edited = report.map(|r| Edited::of(r, template)).transpose()?;
+    let own = edited.as_ref().map(|e| &e.own);
+    let template = edited.as_ref().map_or(template, |e| &e.template);
     let expanded = expand(template, resolve_ctx, model, journal, ctx.query_provider)?;
     // Map template block ID -> (kind, kind_version, payload value) for fast O(log N) lookup.
     let mut tmpl_blocks: BTreeMap<BlockId, (&BlockKindId, u32, &CValue)> = BTreeMap::new();
     for p in &template.pages {
         for b in &p.blocks {
+            if own.is_some_and(|own| own.contains_key(&b.id)) {
+                // Checked and filled in as a block of the report.
+            } else if b.kind.as_str() == CHART_KIND_ID
+                || (b.kind.as_str() == VIEW_KIND_ID && ViewPayload::is_pinned(b.payload.value()))
+            {
+                let payload = CanonicalJson::new(b.payload.value())
+                    .ok_or(GenError::StoreInvalid("template block payload canonical"))?;
+                crate::doc::model::check_block(kinds, &b.kind, b.kind_version, &payload)?;
+            }
             tmpl_blocks.insert(b.id, (&b.kind, b.kind_version, b.payload.value()));
         }
     }
@@ -1674,13 +1845,23 @@ fn generate_from_template(
 
     // Group expanded blocks by expanded page UUID preserving first-seen page order.
     let mut page_order: Vec<Uuid> = Vec::new();
+    let mut sources: Vec<PageId> = Vec::new();
     let mut page_buckets: BTreeMap<Uuid, Vec<usize>> = BTreeMap::new();
     for (idx, eb) in expanded.iter().enumerate() {
         let bucket = page_buckets.entry(eb.page).or_insert_with(|| {
             page_order.push(eb.page);
+            sources.push(eb.source_page);
             Vec::new()
         });
         bucket.push(idx);
+    }
+
+    // An empty page has no blocks to expand, but it is a page of the report.
+    let place = |page: &PageId| template.pages.iter().position(|p| p.id == *page);
+    for (i, page) in template.pages.iter().enumerate().filter(|(_, page)| page.blocks.is_empty()) {
+        let at = sources.iter().rposition(|source| place(source) < Some(i)).map_or(0, |last| last + 1);
+        page_order.insert(at, page.id.uuid());
+        sources.insert(at, page.id);
     }
 
     let mut pages = Vec::with_capacity(page_order.len());
@@ -1694,9 +1875,38 @@ fn generate_from_template(
                 .get(&eb.source_block)
                 .copied()
                 .ok_or(GenError::StoreInvalid("expanded source block missing"))?;
+            // Table and column expansion would otherwise silently replace a chart
+            // with a synthetic table payload, skipping the series provider.
+            if kind.as_str() == CHART_KIND_ID && !matches!(eb.role, Role::Copy) {
+                return Err(GenError::BadParams("chart_slot_requires_copy"));
+            }
+            if kind.as_str() == VIEW_KIND_ID && ViewPayload::is_pinned(src_payload) && !matches!(eb.role, Role::Copy) {
+                return Err(GenError::BadParams("view_slot_requires_copy"));
+            }
             match eb.role {
                 Role::Copy => {
                     let payload = match kind.as_str() {
+                        _ if own.is_some_and(|own| own.contains_key(&eb.source_block)) => {
+                            let block = own
+                                .and_then(|own| own.get(&eb.source_block))
+                                .ok_or(GenError::StoreInvalid("block of the report missing"))?;
+                            resolve_authored_block(
+                                block,
+                                report_id,
+                                resolve_ctx,
+                                fmt_ctx,
+                                ctx,
+                                journal,
+                                seq,
+                                lookup,
+                                rule_catalog,
+                                kinds,
+                                resolvers,
+                                formatters,
+                                warnings,
+                                observed_kernel_version,
+                            )?
+                        }
                         "text" | "header" | "footer" => resolve_starter_or_text_payload(
                             eb.id,
                             src_payload,
@@ -1718,12 +1928,21 @@ fn generate_from_template(
                             warnings,
                         )?,
                         _ => {
-                            if resolvers.get(kind).is_ok() && kinds.get(kind).is_some() {
+                            if kind.as_str() == CHART_KIND_ID
+                                || (resolvers.get(kind).is_ok() && kinds.get(kind).is_some())
+                            {
                                 let cj = CanonicalJson::new(src_payload)
                                     .ok_or(GenError::StoreInvalid("template block payload canonical"))?;
                                 let tmp_block = Block::new(eb.source_block, kind.clone(), kind_version, cj);
-                                let rb = resolve_block(&tmp_block, resolve_ctx, kinds, resolvers, journal)?;
-                                rb.layout().clone()
+                                let rb = resolve_block_with_fmt(
+                                    &tmp_block,
+                                    resolve_ctx,
+                                    kinds,
+                                    resolvers,
+                                    journal,
+                                    Some(fmt_ctx),
+                                )?;
+                                generated_payload(&rb, eb.id, formatters, warnings)?
                             } else {
                                 src_payload.clone()
                             }
@@ -1793,12 +2012,31 @@ fn generate_from_template(
                         warnings,
                         observed_kernel_version,
                     )?;
+                    let of_starter = |key: &str| match src_payload {
+                        CValue::Obj(o) if o.contains_key("starter_id") => match o.get(key) {
+                            Some(CValue::Str(s)) => Some(s.as_str()),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if let Some(key) = of_starter("heading_key") {
+                        out_blocks.push(label_block(&table_block_id, "heading", key)?);
+                    }
+                    if of_starter("section") == Some("nonconforming_rows") && row_indices.is_empty() {
+                        // An empty table would not say why it is empty.
+                        out_blocks.push(label_block(&table_block_id, "none", NONE_NONCONFORMING)?);
+                        continue;
+                    }
+                    let payload = match of_starter("section") {
+                        Some("outcome_counts") => outcome_counts(&table_payload, fmt_ctx.catalog)?,
+                        _ => table_payload,
+                    };
                     out_blocks.push(GeneratedBlock {
                         id: table_block_id,
                         kind: kind.clone(),
                         kind_version,
                         frame: None,
-                        payload: table_payload,
+                        payload,
                     });
                 }
                 Role::Row => {
@@ -1810,6 +2048,110 @@ fn generate_from_template(
         pages.push(ResolvedPage { id: pid, blocks: out_blocks });
     }
     Ok(pages)
+}
+
+/// The text of a starter that stands in place of a list of nonconforming characteristics without rows.
+const NONE_NONCONFORMING: &str = "rpt.starter.deviation_summary.none_nonconforming";
+
+/// A text of the starters that belongs to the table block `table`.
+fn label_block(table: &Uuid, name: &str, key: &str) -> Result<GeneratedBlock, GenError> {
+    Ok(GeneratedBlock {
+        id: fid_project::uuid_v5(table, name.as_bytes()),
+        kind: BlockKindId::new("text").ok_or(GenError::StoreInvalid("text kind"))?,
+        kind_version: 1,
+        frame: None,
+        payload: obj([
+            ("key", CValue::Str(key.to_owned())),
+            ("schema", CValue::Str("resolved_text@1".to_owned())),
+            ("text", CValue::Str(starter_lookup_label(key).unwrap_or(key).to_owned())),
+        ]),
+    })
+}
+
+/// The results of the resolved `table` counted by their outcome, with one column for each stage. The outcomes
+/// of a decision are always there, also with no result. "Not decidable" has a row for each reason. A
+/// characteristic without a result at a stage is counted as such, so every column has the same sum.
+///
+/// The labels and rules of the decisions stay with their outcome (REQ-RPT.MODEL.FMT-007).
+fn outcome_counts(table: &CValue, catalog: &Catalog) -> Result<CValue, GenError> {
+    let invalid = || GenError::StoreInvalid("table of outcomes");
+    let object = |v: &CValue| match v {
+        CValue::Obj(o) => Ok(o.clone()),
+        _ => Err(invalid()),
+    };
+    let items = |o: &BTreeMap<String, CValue>, key: &str| match o.get(key) {
+        Some(CValue::Arr(items)) => Ok(items.clone()),
+        _ => Err(invalid()),
+    };
+    let table = object(table)?;
+    let stages = items(&table, "stages")?;
+    let titles = items(&table, "columns")?;
+    let titles = titles.iter().map(|c| Ok(req_str(&object(c)?, "title")?.to_owned()));
+    let titles = titles.collect::<Result<Vec<String>, GenError>>()?;
+    let [outcome_title, count_title] = titles.as_slice() else { return Err(invalid()) };
+
+    let undecidable = catalog.text("report.outcome.not_decidable");
+    let decided = ["report.outcome.conforms", "report.outcome.nonconforms", "report.outcome.indeterminate"];
+    let decided = decided.map(|key| catalog.text(key));
+    // The place of the outcome, its text, and the counts and labels.
+    type Tally = (Vec<usize>, BTreeSet<String>);
+    let none = || (vec![0; stages.len()], BTreeSet::new());
+    let mut tallies: BTreeMap<(usize, String), Tally> =
+        decided.iter().enumerate().map(|(i, text)| ((i, (*text).to_owned()), none())).collect();
+    for row in items(&table, "rows")? {
+        for (at, cell) in items(&object(&row)?, "cells")?.iter().enumerate() {
+            let cell = object(cell)?;
+            let (key, labels) = if cell.contains_key("status") {
+                ((decided.len() + 1, req_str(&cell, "status")?.to_owned()), vec![])
+            } else {
+                let decision = object(cell.get("decision").ok_or_else(invalid)?)?;
+                let text = req_str(&decision, "text")?;
+                let place = match req_str(&decision, "outcome")? {
+                    "CONFORMS" => 0,
+                    "NONCONFORMS" => 1,
+                    "INDETERMINATE" => 2,
+                    "NOT_DECIDABLE" => decided.len(),
+                    _ => return Err(invalid()),
+                };
+                let mut labels = items(&decision, "labels")?;
+                labels.extend(decision.get("rule").filter(|rule| *rule != &CValue::Null).cloned());
+                ((place, text.to_owned()), labels)
+            };
+            let (counts, seen) = tallies.entry(key).or_insert_with(none);
+            *counts.get_mut(at).ok_or_else(invalid)? += 1;
+            for label in labels {
+                let CValue::Str(label) = label else { return Err(invalid()) };
+                seen.insert(label);
+            }
+        }
+    }
+    if !tallies.keys().any(|(place, _)| *place == decided.len()) {
+        tallies.insert((decided.len(), undecidable.to_owned()), none());
+    }
+
+    let text = |text: String| obj([("kind", CValue::Str("text".to_owned())), ("text", CValue::Str(text))]);
+    let rows = tallies.into_iter().map(|((_, outcome), (counts, labels))| {
+        let outcome = obj([
+            ("labels", CValue::Arr(labels.into_iter().map(CValue::Str).collect())),
+            ("rule", CValue::Null),
+            ("text", CValue::Str(outcome)),
+        ]);
+        let outcome = obj([("kind", CValue::Str("outcome".to_owned())), ("outcome", outcome)]);
+        CValue::Arr(std::iter::once(outcome).chain(counts.iter().map(|n| text(n.to_string()))).collect())
+    });
+    let mut header = vec![CValue::Str(outcome_title.clone())];
+    for (i, stage) in stages.iter().enumerate() {
+        let CValue::Str(id) = stage else { return Err(invalid()) };
+        header.push(CValue::Str(match stages.len() {
+            1 => count_title.clone(),
+            _ => format!("{count_title} at stage {} {id}", i + 1),
+        }));
+    }
+    Ok(obj([
+        ("header", CValue::Arr(header)),
+        ("rows", CValue::Arr(rows.collect())),
+        ("schema", CValue::Str("resolved_table@1".to_owned())),
+    ]))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1923,7 +2265,7 @@ fn resolve_expanded_table(
                         id: lr.id.to_string(),
                         value: lr.value,
                         basis: lr.basis,
-                        decision: &lr.decision,
+                        decision: lr.decision.shown(),
                         statement: &lr.statement,
                         acceptance: None,
                         transcription: if lr.basis == fid_gdt::chars::record::EvaluationBasis::ResultsOnly {
@@ -2164,9 +2506,9 @@ pub struct GenerateReportParams {
     #[fid(description = "Optional unit override ('authored' or 'si').")]
     pub units: Option<String>,
     #[fid(description = "Optional ordered list of stage IDs (UUIDs).")]
-    pub stages: Vec<String>,
+    pub stages: Option<Vec<String>>,
     #[fid(description = "Optional ordered list of run IDs (UUIDs).")]
-    pub runs: Vec<String>,
+    pub runs: Option<Vec<String>>,
 }
 
 /// Parameters of `report.save_report@1` (W2, D0).
@@ -2310,12 +2652,12 @@ pub fn generate_report(
         None => None,
         Some(u) => Some(UnitOverrideMode::parse(u).ok_or(GenError::BadParams("invalid_units"))?),
     };
-    let mut stages = Vec::with_capacity(params.stages.len());
-    for s in &params.stages {
+    let mut stages = Vec::new();
+    for s in params.stages.iter().flatten() {
         stages.push(parse_canonical_uuid(s).ok_or(GenError::BadParams("invalid_stage_id"))?);
     }
-    let mut runs = Vec::with_capacity(params.runs.len());
-    for r in &params.runs {
+    let mut runs = Vec::new();
+    for r in params.runs.iter().flatten() {
         runs.push(parse_canonical_uuid(r).ok_or(GenError::BadParams("invalid_run_id"))?);
     }
 
@@ -2472,12 +2814,12 @@ pub fn invoke_generate_cli(args: &[&str], env: &mut GenerateCmdEnv<'_>) -> Resul
             }
             "--stage" => {
                 let val = args.get(i + 1).ok_or(GenError::BadParams("missing_stage_arg"))?;
-                params.stages.push((*val).to_string());
+                params.stages.get_or_insert_default().push((*val).to_string());
                 i += 2;
             }
             "--run" => {
                 let val = args.get(i + 1).ok_or(GenError::BadParams("missing_run_arg"))?;
-                params.runs.push((*val).to_string());
+                params.runs.get_or_insert_default().push((*val).to_string());
                 i += 2;
             }
             _ => return Err(GenError::BadParams("unknown_cli_flag")),

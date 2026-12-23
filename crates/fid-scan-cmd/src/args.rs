@@ -11,16 +11,27 @@ pub struct Spec {
     pub fields: &'static [(&'static str, &'static str)],
 }
 impl Spec {
+    /// Whether the command only reads (side-effect class R1).
+    pub fn reads(&self) -> bool {
+        matches!(self.id, "compare.surface_bin" | "mesh.check_defects")
+    }
     pub fn definition(&self) -> std::result::Result<CommandDef, DefError> {
-        let read = self.id == "compare.surface_bin";
-        definition(
+        let read = self.reads();
+        let mut params = schema(self.fields);
+        params::describe(self.id, &mut params);
+        if let (CValue::Obj(schema), Some(example)) = (&mut params, help::example(self)) {
+            schema.insert("examples".to_owned(), CValue::Arr(vec![example]));
+        }
+        let mut def = definition(
             self.id,
             self.title,
             if read { "R1" } else { "W2" },
             if self.id == "cloud.subsample_random" { "D2" } else { "D0" },
-            schema(self.fields),
-            if read { obj([("type", text("object"))]) } else { schema(&[("outputs", "array"), ("report", "object")]) },
-        )
+            params,
+            quantities::result_schema(self.id, read),
+        )?;
+        def.description = help::help(self).to_owned();
+        Ok(def)
     }
     fn kind(&self, key: &str) -> Result<&str> {
         self.fields.iter().find(|(k, _)| k.trim_end_matches('?') == key).map(|(_, kind)| *kind).ok_or_else(bad)
@@ -33,7 +44,8 @@ impl<'a> Args<'a> {
         for (k, x) in map {
             let kind = spec.kind(k)?;
             match (kind, x) {
-                ("id", CValue::Str(s)) => {
+                ("alignment|active" | "alignment|none", CValue::Str(s)) if s == "none" => {}
+                ("id" | "alignment|active" | "alignment|none", CValue::Str(s)) => {
                     Uuid::parse(s).map_err(|_| bad())?;
                 }
                 ("integer", CValue::Num(n)) if (0.0..=9007199254740991.).contains(n) && n.fract() == 0. => {}
@@ -110,16 +122,31 @@ pub fn quantity(key: &str, s: &str) -> Result<f64> {
     if let Ok(x) = s.parse::<f64>() {
         return Ok(x);
     }
-    if key == "max_angle" {
+    if matches!(key, "max_angle" | "max_dihedral" | "rotation_tol" | "theta") {
         for u in AngleUnit::ALL {
             if let Some(n) = s.strip_suffix(u.symbol()) {
                 return Ok(AuthoredQuantity::parse(n.trim(), Unit::Angle(u)).map_err(|_| bad())?.si());
             }
         }
     }
+    if matches!(key, "upper" | "lower") {
+        // Tolerances can be zero or below.
+        let digits = s.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+        let Some(unit @ Unit::Length(_)) = Unit::from_symbol(s.get(digits.len()..).unwrap_or("")) else {
+            return Err(bad());
+        };
+        return Ok(AuthoredQuantity::parse(digits.trim(), unit).map_err(|_| bad())?.si());
+    }
     if matches!(
         key,
         "resolution"
+            | "cell"
+            | "max_offset"
+            | "translation"
+            | "polyline"
+            | "search"
+            | "slab_half_width"
+            | "translation_tol"
             | "max_gap"
             | "max_deviation"
             | "max_distance"
@@ -133,6 +160,25 @@ pub fn quantity(key: &str, s: &str) -> Result<f64> {
             | "max_edge_length"
             | "overlap_distance"
             | "max_corr_distance"
+            | "thickness"
+            | "slab_thickness"
+            | "chordal_tolerance"
+            | "max_thickness"
+            | "epsilon"
+            | "separation"
+            | "point"
+            | "half_extents"
+            | "distance"
+            | "eye"
+            | "max_edge"
+            | "direction"
+            | "weld_tolerance"
+            | "at"
+            | "snap"
+            | "corridor"
+            | "min"
+            | "max"
+            | "search_radius"
     ) {
         return Ok(AuthoredLength::parse_str(s).map_err(|_| bad())?.metres);
     }
@@ -140,7 +186,7 @@ pub fn quantity(key: &str, s: &str) -> Result<f64> {
 }
 
 pub fn cli(spec: &Spec, flags: &[&str]) -> Result<CValue> {
-    if flags.len() > 2048 || flags.iter().any(|s| s.len() > 8192) {
+    if flags.len() > 2048 || flags.iter().any(|s| s.len() > 65536) {
         return Err(bad());
     }
     let mut map = BTreeMap::new();
@@ -152,15 +198,27 @@ pub fn cli(spec: &Spec, flags: &[&str]) -> Result<CValue> {
             "edge" => Some("boundary_edge"),
             "sensor_origin" => Some("origin"),
             "no_sharp_edges" => Some("sharp_edges"),
-            "propagate" => Some("mode"),
+            "propagate" | "keep" | "remove" => Some("mode"),
+            "def" => Some("definition"),
+            "weld" => Some("weld_tolerance"),
+            // Only where the command has no parameter of the short name itself.
+            "seed" if spec.kind("seed").is_err() => Some("seed_triangle"),
+            "angle" => Some("max_dihedral"),
+            "target" if spec.kind("target").is_err() => Some("target_triangles"),
             _ => None,
         };
         if let Some(k) = alias {
             key = k.into();
         }
+        // `--no-<flag>` turns a flag off.
+        let mut on = flag != "--no-sharp-edges";
+        if let Some(name) = key.strip_prefix("no_").filter(|k| spec.kind(k) == Ok("boolean")) {
+            on = false;
+            key = name.into();
+        }
         let kind = spec.kind(&key)?;
         let value = match kind {
-            "boolean" => CValue::Bool(flag != "--no-sharp-edges"),
+            "boolean" => CValue::Bool(on),
             "ids" => {
                 let mut ids = vec![];
                 while iter.peek().is_some_and(|s| !s.starts_with("--")) {
@@ -168,7 +226,7 @@ pub fn cli(spec: &Spec, flags: &[&str]) -> Result<CValue> {
                 }
                 CValue::Arr(ids)
             }
-            _ if flag == "--propagate" => text("propagate"),
+            _ if matches!(flag, "--propagate" | "--keep" | "--remove") => text(&flag[2..]),
             _ => {
                 let s = iter.next().ok_or_else(bad)?;
                 match kind {

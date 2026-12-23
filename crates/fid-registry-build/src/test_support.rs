@@ -64,7 +64,6 @@ pub fn all_defs() -> Result<Vec<(String, CommandDef)>, String> {
     }
     let mut extra = |krate: &str, ds: Vec<CommandDef>| defs.extend(ds.into_iter().map(|d| (krate.to_string(), d)));
     extra("fid-bus (egress)", fid_bus::policy::egress::command_defs().map_err(|e| err("fid-bus (egress)", e))?);
-    extra("fid-rdl", fid_rdl::command_defs().map_err(|e| err("fid-rdl", e))?);
     extra(
         "fid-gdt",
         vec![
@@ -80,6 +79,8 @@ pub fn all_defs() -> Result<Vec<(String, CommandDef)>, String> {
     extra("fid-pkg", fid_pkg::reader::declarations().into_iter().map(|d| d.def).collect());
     extra("fid-sign-core", fid_sign_core::troot::declarations().into_iter().map(|d| d.def).collect());
     extra("fid-verify", fid_verify::command::declarations().into_iter().map(|d| d.def).collect());
+    extra("fid-verify (replay)", fid_verify::replay::declarations().into_iter().map(|d| d.def).collect());
+    extra("fid-verify (mcp)", fid_verify::mcp::list::declarations().into_iter().map(|d| d.def).collect());
     extra("fid-report (bind)", fid_report::bind::declarations().into_iter().map(|d| d.def).collect());
     let reg = io_registry()?;
     let format = FormatId::new(TEST_EXPORT_FORMAT).map_err(|e| err("format id", e))?;

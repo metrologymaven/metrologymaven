@@ -86,8 +86,8 @@
 mod check;
 pub(crate) mod infer;
 
-pub(crate) use check::param_types;
 pub use check::{assignable, check_types, value_of_record, MAX_TYPE_DEPTH};
+pub(crate) use check::{param_types, parse_type, schema_type, visible_types};
 pub use infer::{type_of, LIBRARY};
 
 use crate::fmt::Uuid7;
@@ -223,7 +223,7 @@ impl fmt::Display for Kind {
 }
 
 /// A command result shape (or a nested object of one). `None` marks a field whose schema
-/// has no static type (`$ref`, a type union, ...); using it is `type_unknown`.
+/// has no static type (`$ref`, a type union, ...) or which not every answer has; using it is `type_unknown`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RecordType {
     /// `command@major`, then `.field` for each nested object.

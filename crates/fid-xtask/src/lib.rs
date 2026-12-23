@@ -16,6 +16,9 @@
 //! `plat-deploy netlist`: the network-feature list generated from the registry manifest
 //! (spec node `PLAT.DEPLOY.OFFLINE.NETLIST`), in [`plat_deploy_netlist`].
 //!
+//! `plat-deploy silent-contract`, `silent-jobs` and `silent-unix`: unattended installs (spec node
+//! `PLAT.DEPLOY.SILENT.UNIX`), in [`plat_deploy_silent`] and [`plat_deploy_silent_unix`].
+//!
 //! `rel version-check` and `rel version-compare`: the product version scheme and tag check
 //! (spec node `ECO.REL.PROC.VERSION`), in [`rel::version`].
 //!
@@ -80,10 +83,14 @@ pub mod convergence;
 pub mod crate_graph;
 pub mod deny_scope;
 pub mod fmt;
+pub mod help_gaps;
 pub mod kernel_allow;
 pub mod licence_check;
 pub mod lint_gate;
+pub mod page_run;
 pub mod plat_deploy_netlist;
+pub mod plat_deploy_silent;
+pub mod plat_deploy_silent_unix;
 pub mod plat_gpu_invar;
 pub mod plat_matrix_tiers;
 pub mod qual;

@@ -15,10 +15,10 @@ depends_on: [CORE.PRJ.CONT.ID, CORE.BUS.PIPE.HANDLER, CORE.BUS.POL.FS, CORE.REG.
 side_effect: [W2, R0, R0, W1, R0]
 determinism: D0
 cli: [fid project create-project, fid project open-project, fid project close-project, fid project save-project-as, fid project list-projects]
-mcp: [project_create_project, project_open_project, project_close_project, project_save_project_as, project_list_projects]
+mcp: [project_open_project]
 journal: [project.create_project@1, project.open_project@1, project.close_project@1, project.save_project_as@1, project.list_projects@1]
 built_in: [fid-project, fid-project-cmd]
-updated: 2026-11-23
+updated: 2026-12-22
 ---
 
 # CORE.PRJ.CONT.LIFE: Project lifecycle
@@ -35,7 +35,7 @@ The project as a file-system object, the CORE answer to the incumbents' project 
 ## Requirements
 
 - **REQ-CORE.PRJ.CONT.LIFE-001** When `project.create_project@1` runs with a target handle and a label, the system shall create an empty project with a new UUIDv7 project ID and a new random namespace UUID, and the first entries shall be its session header and the creation entry.
-- **REQ-CORE.PRJ.CONT.LIFE-002** When `project.open_project@1` runs, the system shall acquire the project lock, append a `session_header` entry, and return the project ID, branches and head; if the lock is held, then it shall return `precondition` with reason `project_locked`.
+- **REQ-CORE.PRJ.CONT.LIFE-002** When `project.open_project@1` runs, the system shall acquire the project lock, append a `session_header` entry, and return the project ID, branches and head; if the lock is held, then it shall return `precondition` with reason `project_locked`. For an agent, REQ-013 applies instead.
 - **REQ-CORE.PRJ.CONT.LIFE-003** When `project.close_project@1` runs, the system shall create a `close` checkpoint, release the lock, and end the session.
 - **REQ-CORE.PRJ.CONT.LIFE-004** When `project.save_project_as@1` runs, the system shall write a complete copy into the target handle's approved export root with a new project ID, the same namespace UUID and every entity ID unchanged, and the source project shall be unchanged apart from the save-as entry.
 - **REQ-CORE.PRJ.CONT.LIFE-005** If the save-as target exists, then the command shall fail with `policy` / `would_overwrite` and write nothing.
@@ -46,13 +46,15 @@ The project as a file-system object, the CORE answer to the incumbents' project 
 - **REQ-CORE.PRJ.CONT.LIFE-010** The identity effects `ProjectIdentified`, `ProjectCopiedFrom` and `ProjectSavedAs` shall be reserved in `fid_registry::RESERVED_EFFECTS` to their owning commands.
 - **REQ-CORE.PRJ.CONT.LIFE-011** Each identity event shall be bound to the state it was decided against (the empty journal for create; the source head for save-as), and the commit shall check that binding as a compare-and-swap; on a mismatch, save-as shall return `conflict/head_moved` and write nothing in the source or at the target.
 - **REQ-CORE.PRJ.CONT.LIFE-012** When `project.open_project@1` opens a project resolved in an import root, the system shall open it read-only, taking no lock, appending no session header and writing no file, and every write command on it shall be refused.
+- **REQ-CORE.PRJ.CONT.LIFE-013** If an agent principal, on any surface, opens a project that REQ-012 does not open read-only, then the system shall return `policy/agent_write_forbidden` and write nothing.
+- **REQ-CORE.PRJ.CONT.LIFE-014** To an agent principal, on any surface, the commands `project.create_project@1`, `project.save_project_as@1`, `project.close_project@1` and `project.list_projects@1` shall not exist (`not_found/unknown_command`).
 
 ## Acceptance criteria
 
 - **AC-1** Given an approved test root, when `fid project create-project --target root:work/p1 --label "P1" --json` runs, then the folder exists, its journal begins with a session header and a `project.create_project@1` entry, and the project ID is a UUIDv7.
 - **AC-2** Given fixture `fixtures/core/prj/cont/life/p_small` (20 entities), when opened, closed and reopened, then every entity ID is identical, a `close` checkpoint exists, and a second open while the first holds the lock returns `project_locked`.
 - **AC-3** Given p_small, when `fid project save-project-as --target root:exports/p_copy --json` runs, then the copy has a new project ID, the same 20 entity IDs, and `fid journal verify-chain` passes in both.
-- **AC-4** (error path) Given an existing target folder, then `policy` / `would_overwrite`; given an agent passing a raw path, then `policy` / `raw_path_refused`.
+- **AC-4** (error path) Given an existing target folder, then `policy` / `would_overwrite`; given an agent passing a raw path to `open_project`, then `policy` / `raw_path_refused`; to create and save-as, the bus answers an agent `not_found/unknown_command` before it looks at the path (REQ-014), and the file policy below it refuses the raw path as well.
 - **AC-5** Given three projects opened in order, then `fid project list-projects --json` returns them newest first.
 - **AC-6** Given p_small and its save-as copy, when the identity is read from each, then the source reads its create genesis, the copy reads its own save-as genesis with a new project ID, the same namespace, the source project ID and the source head digest, the copy's genesis follows a session header whose previous entry is that source head, and the source's `ProjectSavedAs` entry names the copy's project ID.
 - **AC-7** (forged events) Given the journals of `fixtures/core/prj/cont/life/make_identity_cases.py`, when the identity is read, then each forged case is refused, naming the entry. The cases:
@@ -68,6 +70,7 @@ The project as a file-system object, the CORE answer to the incumbents' project 
   - an identity entry also carrying a `Request*` event.
   The valid create and save-as journals are read correctly. Given a save-as whose source head moves before the commit, then `conflict/head_moved`, the source journal is unchanged and nothing exists at the target.
 - **AC-8** Given p_small in an import root, when an agent runs `open_project` there, then it succeeds read-only, the project folder is byte-for-byte unchanged, no lock is held, and `create-part` on that session is refused.
+- **AC-9** (error path) Given an agent over MCP and an agent in a session of the control channel, when each of the five commands runs on a project in an export root, then `open_project` gives `policy/agent_write_forbidden`, the other four give `not_found/unknown_command`, and every file is unchanged.
 
 ## Design
 
@@ -79,7 +82,7 @@ The project as a file-system object, the CORE answer to the incumbents' project 
   - `project.list_projects@1` R0; params `{}`.
 - **Data structures:** `ProjectInfo { id, namespace, label: Untrusted<String>, root }`; recent list in user settings.
 - **Algorithm:** create: resolve handle, make layout, write session header and creation entry; save-as: checkpoint, copy database and blobs through the store's atomic copy, rewrite only the project ID record in the copy, append the save-as entry in the source.
-  - **Superseded 2026-11-21 (maintainer decision):** "rewrite only the project ID record" is replaced by the genesis rule below. The store has no mutable project ID record, and journal tables are append-only. Handles are `CORE.BUS.POL.FS` folder targets (`resolve_folder`): create and save-as use `FolderTarget::create_new`, open uses `FolderTarget::open_project`. The store opens them with `ProjectLocation::create_at` / `open_at`, and save-as copies with `ProjectLocation::copy_to` (`CORE.STO.LAYOUT` REQ-011 to REQ-013).
+  - **Superseded 2026-11-21 (maintainer decision):** "rewrite only the project ID record" is replaced by the genesis rule below. The store has no mutable project ID record, and journal tables are append-only. Handles are `CORE.BUS.POL.FS` folder targets (`resolve_folder`): create and save-as use `FolderTarget::into_copy_target` (`create_new` until D-083), open uses `FolderTarget::open_project`. The store opens them with `ProjectLocation::create_at` / `open_at`, and save-as copies with `ProjectLocation::copy_to` (`CORE.STO.LAYOUT` REQ-011 to REQ-013).
 - **Project identity (REQ-008 to REQ-011, added 2026-11-21, maintainer decision, revised after review of #402):**
   - **Records.** The identity record is the RFC 8785 object `{"format": "fid-project-identity/1", "namespace": <uuid>, "project": <uuidv7>, "source"?: {"head": <sha256 digest>, "project": <uuidv7>}}`. The source-side save-as record is `{"format": "fid-project-saved-as/1", "copy": <uuidv7>, "head": <sha256 digest>, "project": <uuidv7>}`. Each is stored as a CAS blob attached to its entry with role `payload`.
   - **Header-level marker.** A command entry's header outputs hold exactly one output, whose `entity` is a project ID and whose `digest` is the SHA-256 of one of these records. The record is read only after its blob re-hashes to that digest. Only a genesis carries a `fid-project-identity/1` record. A `fid-project-identity/1` record in any other entry is a forgery (REQ-009).
@@ -119,7 +122,7 @@ The project as a file-system object, the CORE answer to the incumbents' project 
 
 ## Build prompt
 
-> In crate `fid-project-cmd` (handlers, definitions, store calls), with the store-free identity record and verifier in `fid-project`, add module `lifecycle` and register `project.create_project@1` (W2, write_root), `project.open_project@1` (R0), `project.close_project@1` (R0), `project.save_project_as@1` (W1, write_root, long-running) and `project.list_projects@1` (R0); CLI `fid project create-project | open-project | close-project | save-project-as | list-projects`, MCP `project_*`. Create: new UUIDv7 project ID and random namespace UUID; session header then creation entry. Open (except a read-only open in an import root, REQ-012, which takes no lock and writes nothing): take the store lock (`project_locked` if held), append a session header, return ID, branches and head. Close: `close` checkpoint, release lock. Save-as: copy atomically into the approved export root (never overwrite), new project ID, same namespace and entity IDs; append the save-as entry in the source. List: recent projects from user settings, newest first, at most 100. All paths are handles resolved by the bus file policy as folder targets (`resolve_folder`; save-as through `into_copy_target` and `copy_to`). Identity per the Design's genesis rule, following REQ-CORE.RPL.RECON.FOLD-008; reserve `ProjectIdentified`, `ProjectCopiedFrom` and `ProjectSavedAs`. Tests: AC-1..AC-8 with `fixtures/core/prj/cont/life/p_small`; the forged-identity cases of AC-7 come from the independent stdlib reference script `fixtures/core/prj/cont/life/make_identity_cases.py` with hand-labelled outcomes. Constraints: CONSTITUTION §3.1 (write to a local root is W1), §5 (stable IDs), C7, §8.
+> In crate `fid-project-cmd` (handlers, definitions, store calls), with the store-free identity record and verifier in `fid-project`, add module `lifecycle` and register `project.create_project@1` (W2, write_root), `project.open_project@1` (R0), `project.close_project@1` (R0), `project.save_project_as@1` (W1, write_root, long-running) and `project.list_projects@1` (R0); CLI `fid project create-project | open-project | close-project | save-project-as | list-projects`, MCP `project_open_project` only: the other four are `never` for an agent, and open is for a project of an import root (REQ-013, REQ-014, D-083). Create: new UUIDv7 project ID and random namespace UUID; session header then creation entry. Open (except a read-only open in an import root, REQ-012, which takes no lock and writes nothing): take the store lock (`project_locked` if held), append a session header, return ID, branches and head. Close: `close` checkpoint, release lock. Save-as: copy atomically into the approved export root (never overwrite), new project ID, same namespace and entity IDs; append the save-as entry in the source. List: recent projects from user settings, newest first, at most 100. All paths are handles resolved by the bus file policy as folder targets (`resolve_folder`; save-as through `into_copy_target` and `copy_to`). Identity per the Design's genesis rule, following REQ-CORE.RPL.RECON.FOLD-008; reserve `ProjectIdentified`, `ProjectCopiedFrom` and `ProjectSavedAs`. Tests: AC-1..AC-9 with `fixtures/core/prj/cont/life/p_small`; the forged-identity cases of AC-7 come from the independent stdlib reference script `fixtures/core/prj/cont/life/make_identity_cases.py` with hand-labelled outcomes. Constraints: CONSTITUTION §3.1 (write to a local root is W1), §5 (stable IDs), C7, §8.
 
 ## Open questions
 
@@ -135,6 +138,7 @@ The project as a file-system object, the CORE answer to the incumbents' project 
 - 2026-11-21: REQ-008 to REQ-011 and AC-6, AC-7 added. The project identity is the verified genesis entry, read from its header and committed record (never event bodies), with reserved effects and decided-against binding per REQ-CORE.RPL.RECON.FOLD-008. Save-as starts the copy's own journal with a genesis that names the source project ID and head. The Algorithm's "rewrite the project ID record" is superseded by this rule. Handlers move to `fid-project-cmd`. Maintainer decisions. No existing requirement is renumbered or reworded.
 
 - 2026-11-21 (review of #402): the genesis chaining is fixed (`G.prev = S`, `S.prev = source.head = H`). Genesis uniqueness rests on the header-level record marker (`fid-project-identity/1` only in a genesis; `fid-project-saved-as/1` on the source side), on a genesis directly after a session header, and on at most one genesis per session with the session's principal. The save-as commit order is single-phase: precommit, build, source compare-and-swap, rename, then the source entry, so a refusal writes nothing. REQ-012 and AC-8 add the read-only open for import roots. AC-7 gains the source re-identification and wrong-principal cases, and the reference script is named. The Build prompt now names `fid-project-cmd` and AC-1..AC-8, and `depends_on` adds `CORE.JRN.CHAIN.VERIFY`, `CORE.STO.CAS` and `CORE.RPL.RECON.FOLD`. These rewordings touch only requirements this PR adds; nothing is renumbered.
+- 2026-12-22 (D-083, review of the command wiring): REQ-013, REQ-014 and AC-9 added; REQ-002, AC-4, the `mcp` list and the Build prompt name the exception for agents.
 
 ## Children
 

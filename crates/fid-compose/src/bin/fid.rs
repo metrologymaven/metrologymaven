@@ -8,6 +8,8 @@
 //! (`AUTO.CLI.TARGET.HEADLESS`). What needs no project is answered without one: help, the version
 //! and the two diagnostics. `fid canon` exposes the canonical-JSON crate (CORE.JRN.CANON) so
 //! people, agents and CI can hash journal-style JSON exactly the way the kernel will.
+//! `fid kernel-call` answers one call of the kernel (D-090), so that a release can check which kernel
+//! this very file has in it; it opens no project and is no registry command.
 //! `fid ctrl status` / `fid ctrl ping` are control-channel diagnostics (AUTO.CTRL.CLIENT).
 //! The registry-driven command surface (AUTO.SURF) replaces this hand-written parser later.
 //! Exit codes and `--json` output follow AUTO.CLI.OUT (`fid_cli::ExitCode`, `fid_cli::Output`):
@@ -20,27 +22,33 @@ use fid_cli::gate::PreSend;
 use fid_cli::target::{self, PROJECT_VARIABLE};
 use fid_cli::tree::CliTree;
 use fid_cli::{ExitCode as Fx, Output, ResolveOutcome, CLI_COMMAND_ID};
-use fid_compose::{port_kind_for, workspace_tree, HostConnector, InProcessHost};
+use fid_compose::{port_kind_for, workspace_params, workspace_tree, HostConnector, InProcessHost};
 use fid_surface::jobs::{InstantClock, SystemKeySource};
 use fid_surface::roots::PrincipalKind;
 use fid_surface::{Envelope, ErrorCode};
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::process::ExitCode;
 use std::time::Duration;
 
 const CANON: &str = "canon.canonicalize@1";
-const MCP_HELP: &str = "\
-fid mcp: Model Context Protocol host subcommand (AUTO.MCP)
-
-USAGE:
-    fid mcp --help    Print this help
+const KERNEL_CALL: &str = "kernel-call";
+/// Below the help of the command tree: it is no command of a project.
+const RELEASE_CHECKS: &str = "
+RELEASE CHECKS:
+    kernel-call      answer one kernel call from standard input (fid kernel-call --help)
 ";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("canon") {
         return canon(&args[1..]);
+    }
+    if fid_doctor::cmd::is_cli(&args) {
+        return doctor(&args);
+    }
+    if args.first().map(String::as_str) == Some(KERNEL_CALL) {
+        return kernel_call(&args[1..]);
     }
     let full = match workspace_tree() {
         Ok(t) => t,
@@ -72,7 +80,7 @@ fn main() -> ExitCode {
             }
         },
         ResolveOutcome::RootHelp { json: false } => {
-            print!("{}", tree.render_root_help(version));
+            print!("{}{RELEASE_CHECKS}", tree.render_root_help(version));
             ExitCode::SUCCESS
         }
         ResolveOutcome::DomainHelp { domain } => match tree.render_domain_help(&domain) {
@@ -88,7 +96,8 @@ fn main() -> ExitCode {
         ResolveOutcome::CommandHelp { domain, verb, major } => {
             if let Some(cmd) = tree.find(&domain, &verb) {
                 if let Some(maj) = cmd.major(major) {
-                    print!("{}", tree.render_command_help(cmd, maj));
+                    let schema = workspace_params(&maj.command_id);
+                    print!("{}", tree.render_command_help(cmd, maj, schema.as_ref()));
                     return ExitCode::SUCCESS;
                 }
             }
@@ -102,20 +111,7 @@ fn main() -> ExitCode {
                 let mut stderr = std::io::stderr().lock();
                 fid_cli::ctrl::run(&rest, &env, &mut stdout, &mut stderr).into()
             }
-            "mcp" => {
-                if rest.is_empty() || matches!(rest.first().map(String::as_str), Some("--help" | "-h")) {
-                    print!("{MCP_HELP}");
-                    ExitCode::SUCCESS
-                } else {
-                    let msg = format!("unknown mcp option `{}`", rest[0]);
-                    if rest.iter().any(|a| a == "--json") {
-                        emit(true, &Envelope::failed(CLI_COMMAND_ID, ErrorCode::UsageError, &msg, None))
-                    } else {
-                        eprintln!("error: {msg}");
-                        Fx::Usage.into()
-                    }
-                }
-            }
+            "mcp" => fid_compose::mcp::run(&rest),
             other => {
                 eprintln!("error: unknown host subcommand `{other}`");
                 Fx::Usage.into()
@@ -133,30 +129,95 @@ fn main() -> ExitCode {
     }
 }
 
+/// `fid doctor` (PLAT.DOCTOR.CMD, D-084): answered here, before the command tree and the session,
+/// so that it works when they do not.
+fn doctor(args: &[String]) -> ExitCode {
+    let mut stderr = std::io::stderr().lock();
+    match fid_doctor::cmd::Install::of_this_program(env!("CARGO_PKG_VERSION")) {
+        Ok(install) => {
+            let (mut stdin, mut stdout) = (std::io::stdin().lock(), std::io::stdout().lock());
+            fid_doctor::cmd::cli(args, &install, &mut stdin, &mut stdout, &mut stderr).into()
+        }
+        Err(e) => {
+            let _ = writeln!(stderr, "error: {e}");
+            fid_doctor::cmd::EXIT_INTERNAL.into()
+        }
+    }
+}
+
+/// The kernel of this program, as `fid-kernel-wasm` is the kernel alone: the same call, answer and exit
+/// codes.
+fn kernel_call(args: &[String]) -> ExitCode {
+    match args {
+        [] => {
+            // A person who only typed the name is not left with a program that waits.
+            if std::io::stdin().is_terminal() {
+                eprintln!("error: a kernel call is read from standard input; see `fid kernel-call --help`");
+                return Fx::Usage.into();
+            }
+            ExitCode::from(fid_kernel_wasm::shim::serve(std::io::stdin().lock(), std::io::stdout().lock()))
+        }
+        [a] if a == "--help" || a == "-h" => {
+            let kernel = fid_kernel::identity().map_or_else(|e| e.to_string(), |i| i.to_string());
+            println!(
+                "\
+fid kernel-call: answer one kernel call (a tool for release checks)
+
+USAGE:
+    fid kernel-call < call.json
+
+Reads one canonical kernel call from standard input and writes the canonical result to
+standard output. It opens no project and changes nothing.
+
+KERNEL:
+    {kernel}
+
+EXIT CODES:
+    0  the kernel gave a result
+    1  the kernel refused the call; the reason is on standard output
+    2  the input is no call, or is too long
+    3  standard output could not be written"
+            );
+            ExitCode::SUCCESS
+        }
+        [a, ..] => {
+            let msg = format!("unknown kernel-call option `{a}`");
+            if args.iter().any(|a| a == "--json") {
+                return emit(true, &Envelope::failed(CLI_COMMAND_ID, ErrorCode::UsageError, &msg, None));
+            }
+            eprintln!("error: {msg}");
+            Fx::Usage.into()
+        }
+    }
+}
+
 /// The deadline of one command. A call in this process has answered when it returns, so this only
 /// bounds a fault.
 const TIMEOUT: Duration = Duration::from_secs(3600);
 
-/// Parameter documents remain stdin-only. Explicit array file inputs
-/// must pass the bus import-root, extension and safe-open checks.
+/// Parameter documents and array inputs in files must pass the bus import-root, extension and
+/// safe-open checks.
 struct CliInputs;
 
 impl HandleReader for CliInputs {
     fn open_array(&mut self, handle: &str) -> Result<Box<dyn Read + '_>, String> {
-        let file = fid_bus::policy::fs::open_json_input(&fid_compose::roots_from_settings(), handle)
-            .map_err(|_| "the approved JSON input could not be opened".to_owned())?;
-        Ok(Box::new(file))
+        Ok(Box::new(fid_compose::open_json_input(handle)?))
     }
     fn open(&mut self, handle: &str) -> Result<Box<dyn Read + '_>, String> {
         if handle == "root:builtins/cmap-5bin.json" {
             return Ok(Box::new(&include_bytes!("../../../../fixtures/viz/devfield-10k/cmap-5bin.json")[..]));
         }
-        Err("this build reads parameters only from standard input (`--params -`)".to_owned())
+        fid_bus::policy::fs::open_json_input(&fid_compose::roots_from_settings(), handle)
+            .map(|file| Box::new(file) as Box<dyn Read>)
+            .map_err(|_| {
+                "it has to be a .json file in an approved import folder, such as root:in/params.json".to_owned()
+            })
     }
 }
 
 /// Runs a registry command (`fid_cli::target::run`) over the in-process host.
 fn invoke(tree: &CliTree, version: &str, args: &[String]) -> ExitCode {
+    fid_compose::leftover::check();
     let host = InProcessHost::for_process(port_kind_for(args)).and_then(HostConnector::new);
     let connector = match host {
         Ok(connector) => Box::new(connector),

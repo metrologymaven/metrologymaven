@@ -20,6 +20,30 @@ const MAX_ECHO: usize = 64;
 /// units of `catalogue` (REQ-AUTO.PROG.EXPR.TYPES-001 to -007). See the module docs for the
 /// rules and the diagnostic order. Never fails; a malformed part is a diagnostic.
 pub fn check_types(program: &Program, manifest: &Manifest, catalogue: &dyn QuantityCatalogue) -> TypeReport {
+    check_and_probe(program, manifest, catalogue, None).0
+}
+
+/// The names visible before step `step` runs, each with the source of its type; `None` for a type
+/// that is unknown or has no source form.
+pub(crate) fn visible_types(
+    program: &Program,
+    manifest: &Manifest,
+    catalogue: &dyn QuantityCatalogue,
+    step: Uuid7,
+) -> BTreeMap<String, Option<String>> {
+    let Ok(kinds) = Kinds::new(catalogue) else { return BTreeMap::new() };
+    let source = |t: &Type| Some(t.to_string()).filter(|s| parse_type(s, &kinds, manifest, 0).as_ref() == Some(t));
+    let (_, seen) = check_and_probe(program, manifest, catalogue, Some(step));
+    seen.into_iter().map(|(n, v)| (n, v.ty.as_ref().and_then(source))).collect()
+}
+
+/// [`check_types`], and what is visible at the step `probe`.
+fn check_and_probe(
+    program: &Program,
+    manifest: &Manifest,
+    catalogue: &dyn QuantityCatalogue,
+    probe: Option<Uuid7>,
+) -> (TypeReport, Frame) {
     // The catalogue must be the one the manifest was built against, and its unit symbols
     // must name one kind each; otherwise nothing is typed.
     let digest = catalogue.digest();
@@ -27,7 +51,7 @@ pub fn check_types(program: &Program, manifest: &Manifest, catalogue: &dyn Quant
         let names = vec![manifest.quantity_catalogue_digest.to_string(), digest.to_string()];
         let diagnostics =
             vec![Diag { code: DiagCode::CatalogueMismatch, step: None, slot: "catalogue".into(), span: None, names }];
-        return TypeReport { types: BTreeMap::new(), diagnostics };
+        return (TypeReport { types: BTreeMap::new(), diagnostics }, Frame::new());
     }
     let kinds = match Kinds::new(catalogue) {
         Ok(k) => k,
@@ -40,10 +64,18 @@ pub fn check_types(program: &Program, manifest: &Manifest, catalogue: &dyn Quant
                 span: None,
                 names,
             }];
-            return TypeReport { types: BTreeMap::new(), diagnostics };
+            return (TypeReport { types: BTreeMap::new(), diagnostics }, Frame::new());
         }
     };
-    let mut w = Walker { kinds, manifest, scopes: Vec::new(), subs: BTreeMap::new(), report: TypeReport::default() };
+    let mut w = Walker {
+        kinds,
+        manifest,
+        scopes: Vec::new(),
+        subs: BTreeMap::new(),
+        report: TypeReport::default(),
+        probe,
+        seen: Frame::new(),
+    };
     w.globals(program);
     w.signatures(program);
     w.block(&program.main, &Ret::Main, None);
@@ -62,7 +94,7 @@ pub fn check_types(program: &Program, manifest: &Manifest, catalogue: &dyn Quant
         };
         w.block(&sub.body, &ret, Some(frame));
     }
-    w.report
+    (w.report, w.seen)
 }
 
 /// What a `return` in this body must yield: nothing (`main`), or the subroutine's declared
@@ -105,6 +137,9 @@ struct Walker<'a> {
     scopes: Vec<Frame>,
     subs: BTreeMap<String, Sig>,
     report: TypeReport,
+    /// The step whose visible names are asked for, and those names.
+    probe: Option<Uuid7>,
+    seen: Frame,
 }
 
 fn echo(s: &str) -> String {
@@ -221,6 +256,9 @@ impl Walker<'_> {
     fn block(&mut self, steps: &[Step], ret: &Ret, frame: Option<Frame>) {
         self.scopes.push(frame.unwrap_or_default());
         for s in steps {
+            if self.probe == Some(s.step_id) {
+                self.seen = self.scopes.iter().flat_map(|f| f.clone()).collect();
+            }
             self.step(s, ret);
         }
         self.scopes.pop();
@@ -345,6 +383,8 @@ impl Walker<'_> {
                 Some(p) if p.value_of_record => {
                     self.step_diag(DiagCode::ExpressionValueOfRecord, id, &slot, v.span, vec![echo(name)]);
                 }
+                Some(ParamInfo { ty: Some(pt), .. })
+                    if v.literal.is_none() && v.ty.as_ref().is_some_and(|t| names_it(pt, t)) => {}
                 Some(ParamInfo { ty: Some(pt), .. }) => self.assign_check(id, &slot, pt, &v),
                 _ => {}
             }
@@ -506,15 +546,26 @@ fn obj(v: &CValue) -> Option<&BTreeMap<String, CValue>> {
     }
 }
 
+/// Whether a computed text goes into a parameter that takes the ID of an element, or such an ID into one that
+/// takes a text. A text written into the expression is no ID (AC-4). Most commands declare the IDs in their answers as texts, so their type cannot say what they name:
+/// the command looks the ID up and refuses one of another kind, and a run refuses what is not its own. A
+/// file is no such ID.
+fn names_it(target: &Type, value: &Type) -> bool {
+    let id = |t: &Type| matches!(t, Type::Element(e) if e != "data_handle");
+    (id(target) && *value == Type::Str) || (*target == Type::Str && id(value))
+}
+
 fn is_entity(e: &str) -> bool {
     EntityType::parse(e).is_some() || e == "data_handle"
 }
 
 /// The static type of a manifest JSON Schema, or `None` when it has none: `x-quantity` (a
-/// catalogue kind) is a quantity, `x-ref` an element, `boolean`/`integer`/`number`/`string`
+/// catalogue kind) is a quantity, `x-ref` an element, `path_like` a data handle, `boolean`/`integer`/`number`/`string`
 /// the scalar types, a `string` (or untyped) schema whose `enum` holds only strings an
 /// `enum`, `array` with `items` a list, `object` a record of its `properties`. `$ref`, type
-/// unions and anything else have no static type.
+/// unions and anything else have no static type. Nor has a property that is not in the list `required` of its
+/// object, or whose object has no such list: an answer may come without it, and a step that uses it would
+/// stop there although the check has passed.
 pub(crate) fn schema_type(s: &CValue, name: &str, kinds: &Kinds, depth: usize) -> Option<Type> {
     if depth > MAX_TYPE_DEPTH {
         return None;
@@ -531,6 +582,10 @@ pub(crate) fn schema_type(s: &CValue, name: &str, kinds: &Kinds, depth: usize) -
             CValue::Str(e) if is_entity(e) => Some(Type::Element(e.clone())),
             _ => None,
         };
+    }
+    // A file parameter takes a data handle: a program parameter of that type, or its default.
+    if m.get("path_like") == Some(&CValue::Bool(true)) {
+        return Some(Type::Element("data_handle".into()));
     }
     let enum_of = || -> Option<Type> {
         let CValue::Arr(items) = m.get("enum")? else { return None };
@@ -559,7 +614,10 @@ pub(crate) fn schema_type(s: &CValue, name: &str, kinds: &Kinds, depth: usize) -
                 if let Some(CValue::Obj(props)) = m.get("properties") {
                     for (k, v) in props {
                         let child = format!("{name}.{k}");
-                        fields.insert(k.clone(), schema_type(v, &child, kinds, depth.saturating_add(1)));
+                        let always = matches!(m.get("required"), Some(CValue::Arr(names))
+                            if names.iter().any(|n| matches!(n, CValue::Str(n) if n == k)));
+                        let ty = always.then(|| schema_type(v, &child, kinds, depth.saturating_add(1)));
+                        fields.insert(k.clone(), ty.flatten());
                     }
                 }
                 Some(Type::Record(Arc::new(RecordType { name: name.to_string(), fields })))
@@ -615,5 +673,30 @@ pub(crate) fn parse_type(src: &str, kinds: &Kinds, manifest: &Manifest, depth: u
             }
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    /// What an answer may leave out has no type, at every depth: the check refuses a step that uses it.
+    #[test]
+    fn only_a_required_property_has_a_type() {
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/program/types/catalogue.json");
+        let catalogue = fid_registry::Catalogue::from_json(&std::fs::read(file).unwrap()).unwrap();
+        let kinds = Kinds::new(&catalogue).unwrap();
+        let schema = r#"{"type":"object","required":["a","list","none"],"properties":{
+            "a":{"type":"string"},"b":{"type":"string"},
+            "list":{"type":"array","items":{"type":"object","required":["x"],"properties":{"x":{"type":"integer"},"y":{"type":"integer"}}}},
+            "none":{"type":"object","properties":{"z":{"type":"string"}}}}}"#;
+        let schema = fid_canon::parse(schema.as_bytes()).unwrap();
+        let record = |t: &Type| if let Type::Record(r) = t { r.fields.clone() } else { panic!("{t}") };
+        let top = record(&schema_type(&schema, "demo@1", &kinds, 0).unwrap());
+        assert_eq!((&top["a"], &top["b"]), (&Some(Type::Str), &None));
+        let Some(Type::List(item)) = &top["list"] else { panic!() };
+        assert_eq!((&record(item)["x"], &record(item)["y"]), (&Some(Type::Int), &None));
+        assert_eq!(record(top["none"].as_ref().unwrap())["z"], None);
     }
 }

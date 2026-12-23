@@ -3,10 +3,36 @@
 mod args;
 mod cloud;
 mod compare;
-pub use compare::SURFACE_BIN;
+mod cover;
+mod cut;
+mod decim;
+mod edge;
+pub use compare::{behind, not_judged, SURFACE_BIN};
+mod group;
+mod help;
+mod index;
+pub use index::Indexes;
+mod label;
+pub use label::{frame_text, Judged, Label};
 mod mesh;
+mod nearby;
+mod overlap_view;
+mod pair;
+mod params;
+mod place;
+mod point;
+pub use overlap_view::ChunkedScan;
 mod poly;
-use args::{Args, Spec};
+mod quantities;
+mod recompute;
+mod record;
+mod repair;
+mod scans;
+mod sect;
+mod select;
+mod thk;
+pub mod trace;
+pub use args::{cli as parse_flags, Args, Spec};
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue};
 use fid_geo_cmd::{
     derive_id,
@@ -18,8 +44,14 @@ use fid_registry::{CommandDef, DefError};
 pub use fid_scan_cloud::process::normals::Normals;
 use fid_types::{CommandId, Digest};
 use fid_uuid::Uuid;
+pub use nearby::{gap_limit, Allowed, Excluded, Outside};
+pub use place::Displacement;
+pub use point::{FieldPlace, Probe, POINT_RESULT};
 pub use poly::reconstruct_chunks;
-use std::collections::BTreeMap;
+pub use record::Record;
+pub use sect::Section;
+pub use select::{Region, Rows};
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Error {
@@ -42,13 +74,28 @@ fn hash(v: &CValue) -> Result<Digest> {
     Ok(Digest::from_bytes(digest_bytes(&to_canonical_bytes(v).map_err(|_| bad())?).0))
 }
 fn specs() -> impl Iterator<Item = &'static Spec> {
-    cloud::SPECS.iter().chain([&poly::SPEC]).chain(mesh::SPECS).chain(compare::SPECS)
+    cloud::SPECS
+        .iter()
+        .chain([&poly::SPEC])
+        .chain(mesh::SPECS)
+        .chain(compare::SPECS)
+        .chain(sect::SPECS)
+        .chain(thk::SPECS)
+        .chain(label::SPECS)
+        .chain(cut::SPECS)
+        .chain(select::SPECS)
+        .chain(decim::SPECS)
+        .chain(repair::SPECS)
+        .chain(group::SPECS)
+        .chain([&scans::SPEC, &pair::SPEC, &edge::SPEC])
 }
 pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
     specs().map(Spec::definition).collect()
 }
 
-/// Immutable evidence retained on a registered cloud version.
+/// Immutable evidence retained on a registered cloud version. A merge of versions of one registration
+/// keeps it: the marker, whose pose is then that of the first merged version, and the digest of the
+/// merged data in both places.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Registration {
     /// GEO content digest as recorded in the registration report.
@@ -56,6 +103,38 @@ pub struct Registration {
     /// Identity of the source version, including any partial normal channel.
     pub source_digest: Digest,
     pub marker: fid_scan_cloud::RegisteredMarker,
+    /// What the pair registration said about the pose; `None` for a global one.
+    pub fit: Option<PairFit>,
+}
+
+impl Registration {
+    /// What is known of the pose. A pose that nothing was said about, and one accepted although the solver
+    /// had not settled, are in doubt as well.
+    pub fn fits(&self) -> Vec<PairFit> {
+        let doubt = |code, words: &str| PairFit {
+            warnings: vec![code],
+            condition_number: None,
+            pose_uncertainty: None,
+            weakness: Some(words.into()),
+        };
+        let unknown = "it is not known how well this registration fixes the pose of the scans";
+        let mut out = vec![self.fit.clone().unwrap_or_else(|| doubt("pose_not_known", unknown))];
+        if self.marker.status().as_str() != "converged" {
+            out.push(doubt("not_converged", "the registration was accepted before it had settled"));
+        }
+        out
+    }
+}
+
+/// How well a pair registration fixes the pose.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PairFit {
+    pub warnings: Vec<&'static str>,
+    pub condition_number: Option<f64>,
+    /// Predicted standard deviation in metres of the point that the pose places worst.
+    pub pose_uncertainty: Option<f64>,
+    /// The warning about a weak pose in words, with the direction it is weak in.
+    pub weakness: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -100,12 +179,35 @@ impl Cloud {
 
 #[derive(Clone, Debug)]
 pub enum Element {
-    Cad { body: Box<fid_geo_cad::Body>, frame: fid_geo_types::FrameRef },
-    Alignment { from: fid_geo_types::FrameRef, to: fid_geo_types::FrameRef, pose: fid_geo_frame::Rigid },
-    Field { actual: Uuid, field: Box<fid_scan_cmp::DeviationField> },
+    Cad {
+        body: Box<fid_geo_cad::Body>,
+        frame: fid_geo_types::FrameRef,
+    },
+    Alignment {
+        from: fid_geo_types::FrameRef,
+        to: fid_geo_types::FrameRef,
+        pose: fid_geo_frame::Rigid,
+    },
+    Field {
+        actual: Uuid,
+        field: Box<fid_scan_cmp::DeviationField>,
+    },
     Cloud(Box<Cloud>),
     Mesh(Box<fid_geo_types::Mesh>),
     DerivedMesh(Box<fid_scan_mesh::MeshOpOutput>),
+    Section(Box<Section>),
+    SectionComparison {
+        section: Uuid,
+        comparison: Box<fid_scan_sect::whisk::SectionComparison>,
+    },
+    Slice(Box<fid_scan_sect::slice::SliceElement>),
+    Thickness {
+        source: Uuid,
+        field: Box<fid_scan_thk::ThicknessField>,
+    },
+    Record(Box<Record>),
+    /// A selection made by a command.
+    Region(Box<Region>),
 }
 impl Element {
     fn same_output(&self, output: &Self, digest: Digest) -> bool {
@@ -115,7 +217,13 @@ impl Element {
             (Self::Field { actual: a, .. }, Self::Field { actual: b, .. }) => a == b,
             (Self::Cloud(a), Self::Cloud(b)) => a.registration == b.registration && a.sparse == b.sparse,
             (Self::DerivedMesh(a), Self::DerivedMesh(b)) => a.record_digest() == b.record_digest(),
-            (Self::Mesh(_), Self::Mesh(_)) => true,
+            (Self::Mesh(_), Self::Mesh(_))
+            | (Self::Section(_), Self::Section(_))
+            | (Self::Slice(_), Self::Slice(_))
+            | (Self::Record(_), Self::Record(_))
+            | (Self::Region(_), Self::Region(_)) => true,
+            (Self::Thickness { source: a, .. }, Self::Thickness { source: b, .. }) => a == b,
+            (Self::SectionComparison { section: a, .. }, Self::SectionComparison { section: b, .. }) => a == b,
             _ => false,
         };
         same_metadata && self.digest() == digest
@@ -129,6 +237,12 @@ impl Element {
             Self::Field { field, .. } => field.digest(),
             Self::DerivedMesh(m) => m.output_digest(),
             Self::Mesh(m) => fid_geo_types::digest_mesh(m).into(),
+            Self::Section(s) => s.digest(),
+            Self::SectionComparison { comparison, .. } => comparison.digest(),
+            Self::Slice(s) => s.digest(),
+            Self::Thickness { field, .. } => field.digest(),
+            Self::Record(r) => r.digest(),
+            Self::Region(r) => r.identity(),
         }
     }
 }
@@ -148,17 +262,53 @@ pub struct Selection {
     pub mask: Vec<bool>,
 }
 
+/// Asked by long commands now and then; by default nothing cancels.
+#[derive(Clone, Default)]
+pub struct Cancel(Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>);
+impl Cancel {
+    pub fn when(asked: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        Self(Some(std::sync::Arc::new(asked)))
+    }
+    pub fn is_cancelled(&self) -> bool {
+        self.0.as_ref().is_some_and(|f| f())
+    }
+}
+
 #[derive(Clone)]
 pub struct Project {
     pub namespace: Uuid,
     pub elements: BTreeMap<Uuid, Element>,
     pub selections: BTreeMap<Uuid, Selection>,
     pub journal: Vec<JournalEntry>,
+    pub cancel: Cancel,
+    /// Worker threads of the thickness methods, 1 to 256; the results do not depend on it.
+    pub threads: usize,
+    /// What a command did to the shape of measured points, by the cloud or mesh it made.
+    pub effects: BTreeMap<Uuid, Effect>,
+    /// Where elements that no scan command made come from, as `imported from part.3mf`. The host fills it in.
+    pub origins: BTreeMap<Uuid, String>,
+    /// Elements that hold the data of others and that no scan command made: a cloud stored in another way,
+    /// or a file that this project wrote and read again. They keep the history of those others. The host
+    /// fills it in.
+    pub copies: BTreeMap<Uuid, Vec<Uuid>>,
+    pub indexes: Indexes,
+}
+
+/// What meshing a cloud, or taking points out of it, did to the shape.
+#[derive(Debug, Clone)]
+pub struct Effect {
+    pub change: fid_scan_mesh::ShapeChange,
+    /// The largest distance in metres of a removed point from the nearest one that was kept.
+    pub removed_distance: f64,
+    /// The displacement by triangle.
+    pub shifts: std::sync::Arc<[fid_scan_mesh::Shift]>,
 }
 struct Pending {
     inputs: Vec<Uuid>,
     outputs: Vec<Element>,
     report: CValue,
+    /// Only when points were meshed or removed.
+    effect: Option<Effect>,
 }
 
 impl Project {
@@ -168,15 +318,18 @@ impl Project {
             _ => Err(Error::new("scan.cloud.not_found")),
         }
     }
-    fn selection(&self, args: &Args, key: &str, id: Uuid, stale: &'static str) -> Result<Option<&[bool]>> {
+    fn selection(&self, args: &Args, key: &str, id: Uuid, stale: &'static str, rows: Rows) -> Result<Option<&[bool]>> {
         if !args.has(key) {
             return Ok(None);
         }
-        let s = self.selections.get(&args.id(key)?).ok_or_else(|| Error::new(stale))?;
-        if s.target != id || self.elements.get(&id).is_none_or(|v| v.digest() != s.digest) {
+        let chosen = args.id(key)?;
+        let (target, digest, mask) = self
+            .chosen(chosen, rows)
+            .ok_or_else(|| Error::with("geo.selection.not_found", format!("there is no selection {chosen}")))?;
+        if target != id || self.elements.get(&id).is_none_or(|v| v.digest() != digest) {
             return Err(Error::new(stale));
         }
-        Ok(Some(&s.mask))
+        Ok(Some(mask))
     }
     pub fn invoke_cli(&mut self, group: &str, sub: &str, flags: &[&str]) -> Result<CValue> {
         let name = format!("{group}.{}", sub.replace('-', "_"));
@@ -200,20 +353,52 @@ impl Project {
     }
     fn execute(&mut self, spec: &Spec, params: CValue) -> Result<CValue> {
         let a = Args::new(spec, &params)?;
-        let pending = if spec.id == poly::SPEC.id {
-            poly::run(self, &a, None)?
-        } else if spec.id.starts_with("compare.") {
-            compare::run(self, spec.id, &a, None)?
-        } else if spec.id.starts_with("mesh.") {
-            mesh::run(self, spec.id, &a)?
-        } else {
-            cloud::run(self, spec.id, &a, None)?
-        };
+        let pending = self.compute(spec, &a, None)?;
         self.publish(spec, params, pending)
     }
-    fn publish(&mut self, spec: &Spec, params: CValue, pending: Pending) -> Result<CValue> {
+    /// Resolves and computes a command without changing the project. `stream` replaces the points of
+    /// the cloud a comparison reads.
+    fn compute(&self, spec: &Spec, a: &Args, stream: Option<&mut dyn fid_geo_types::PointSource>) -> Result<Pending> {
+        if spec.id == poly::SPEC.id {
+            poly::run(self, a, None)
+        } else if spec.id.starts_with("compare.section_") {
+            sect::run(self, spec.id, a, stream)
+        } else if spec.id.starts_with("compare.thickness_") {
+            thk::run(self, spec.id, a, stream)
+        } else if spec.id.starts_with("compare.extreme_") || spec.id.starts_with("compare.point_") {
+            label::run(self, spec.id, a)
+        } else if spec.id == edge::SPEC.id {
+            edge::run(self, a)
+        } else if spec.id.starts_with("compare.") {
+            compare::run(self, spec.id, a, stream)
+        } else if cut::SPECS.iter().any(|s| s.id == spec.id) {
+            cut::run(self, spec.id, a)
+        } else if select::SPECS.iter().any(|s| s.id == spec.id) {
+            select::run(self, spec.id, a)
+        } else if decim::SPECS.iter().any(|s| s.id == spec.id) {
+            decim::run(self, spec.id, a)
+        } else if repair::SPECS.iter().any(|s| s.id == spec.id) {
+            repair::run(self, spec.id, a)
+        } else if group::SPECS.iter().any(|s| s.id == spec.id) {
+            group::run(self, spec.id, a)
+        } else if spec.id == scans::SPEC.id {
+            scans::run(self, a)
+        } else if spec.id == pair::SPEC.id {
+            pair::run(self, a)
+        } else if spec.id.starts_with("mesh.") {
+            mesh::run(self, spec.id, a)
+        } else {
+            cloud::run(self, spec.id, a, None)
+        }
+    }
+    fn publish(&mut self, spec: &Spec, params: CValue, mut pending: Pending) -> Result<CValue> {
+        self.name_changed(spec, &mut pending);
         if pending.outputs.is_empty() {
-            return Ok(pending.report);
+            // A read returns its answer; a write that made nothing says so.
+            if spec.reads() {
+                return Ok(pending.report);
+            }
+            return Ok(obj([("outputs", CValue::Arr(Vec::new())), ("report", pending.report)]));
         }
         let inputs = pending
             .inputs
@@ -272,6 +457,9 @@ impl Project {
         } else {
             for ((id, _), el) in entry.outputs.iter().zip(pending.outputs) {
                 self.elements.insert(*id, el);
+                if let Some(effect) = &pending.effect {
+                    self.effects.insert(*id, effect.clone());
+                }
             }
         }
         self.journal.push(entry);
@@ -281,7 +469,18 @@ impl Project {
 
 impl Default for Project {
     fn default() -> Self {
-        Self { namespace: Uuid::NIL, elements: BTreeMap::new(), selections: BTreeMap::new(), journal: Vec::new() }
+        Self {
+            namespace: Uuid::NIL,
+            elements: BTreeMap::new(),
+            selections: BTreeMap::new(),
+            journal: Vec::new(),
+            cancel: Cancel::default(),
+            threads: 1,
+            effects: BTreeMap::new(),
+            origins: BTreeMap::new(),
+            copies: BTreeMap::new(),
+            indexes: Indexes::default(),
+        }
     }
 }
 

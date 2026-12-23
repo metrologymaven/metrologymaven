@@ -62,7 +62,7 @@ use fid_fit::contract::{FittedFeature, Primitive};
 use fid_fit_cmd::shape::{feature_of, feature_value};
 use fid_fit_cmd::{element_type, num, nums, obj, text, FEATURE_VALUE_KIND};
 use fid_geo_cmd::valued::{self, Place};
-use fid_project::{ElementTypeDef, ElementTypeRegistry, ObservationSource, StageListing, TreeError, TreeEvent, Uuid};
+use fid_project::{ElementTypeRegistry, ObservationSource, StageListing, TreeError, TreeEvent, Uuid};
 use fid_project_cmd::tree::to_bus_error;
 use fid_project_cmd::{BusView, SharedSource};
 use fid_types::Digest;
@@ -517,20 +517,9 @@ fn translate(op: Op, body: &CValue) -> Result<Vec<TreeEvent>, TreeError> {
     valued::tree_events(op.command(), body, &element_type(shape::check(op, value)?))
 }
 
-/// Registers the events and the element types that no fit makes. The others are those of
-/// `fid_fit_cmd::register_types`.
+/// Registers the events. Every type of element that they make is one of a fit too:
+/// `fid_fit_cmd::register_types` has them.
 pub fn register_types(registry: &mut ElementTypeRegistry) -> Result<(), TreeError> {
-    let about = [
-        (Primitive::Ellipse, "The value of KRN.CONS.OPS.CMD."),
-        (Primitive::Cylinder, "The value of KRN.CONS.ELEM.SHAPE."),
-        (Primitive::Cone, "The value of KRN.CONS.ELEM.SHAPE."),
-        (Primitive::Slot, "The value of KRN.CONS.ELEM.SHAPE."),
-        (Primitive::Rectangle, "The value of KRN.CONS.ELEM.SHAPE."),
-    ];
-    for (p, about) in about {
-        let schema = obj([("type", text("object")), ("description", text(about))]);
-        registry.register(ElementTypeDef::new(&element_type(p), schema, p.slug())?)?;
-    }
     registry.register_event(Op::Bisect.command(), |b| translate(Op::Bisect, b))?;
     registry.register_event(Op::Intersect.command(), |b| translate(Op::Intersect, b))?;
     registry.register_event(Op::Midpoint.command(), |b| translate(Op::Midpoint, b))?;
@@ -583,8 +572,7 @@ impl Handler for ConstructHandler {
         if ctx.cancel().is_cancelled() {
             return Err(HandlerError::Cancelled);
         }
-        let mut source =
-            self.source.lock().map_err(|_| HandlerError::Failed(Detail::new("observation source lock poisoned")))?;
+        let mut source = fid_project_cmd::lock_source(&self.source);
         let made = run_construct(self.op, view, params.value(), self.namespace, &mut *source)?;
         let result = result_of(self.op, &made.body)?;
         Ok((vec![Event::new(EventType::new(&made.event_type)?, made.body)], Some(result)))

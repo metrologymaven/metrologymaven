@@ -52,8 +52,9 @@
 //! `plat-deploy bundle-schemas` writes `platform/offline-bundle.schema.json` and
 //! `platform/install-manifest.schema.json` (exit 0, or 2 if it cannot).
 
+use fid_platform::matrix::Phase;
 use fid_platform::{
-    bench_schema, gpu_policy, hw_profile, install_manifest, kiosk_display, matrix, matrix_policy, os_eol, page,
+    bench_schema, ci, gpu_policy, hw_profile, install_manifest, kiosk_display, matrix, matrix_policy, os_eol, page,
     peruser_layout,
 };
 use std::io::{Read, Write};
@@ -65,6 +66,8 @@ const USAGE: &str = "usage: fid-platform plat-matrix validate <file>\n       \
                      fid-platform plat-matrix eol-check --today <YYYY-MM-DD> [--matrix <file>] [--eol <file>]\n       \
                      fid-platform plat-matrix window-check --phase <P> [--matrix <file>] [--window <file>]\n       \
                      fid-platform plat-matrix promote-check --old <matrix> --new <matrix> --verdicts <dir>\n       \
+                     fid-platform plat-matrix jobs --phase <P> [--matrix <file>] [--runners <file>]\n       \
+                     fid-platform plat-matrix gate --jobs <file> --results <file>\n       \
                      fid-platform plat-hw validate [--file <path>]\n       \
                      fid-platform plat-hw validate-suite [--file <path>]\n       \
                      fid-platform plat-hw result-schema\n       \
@@ -90,6 +93,7 @@ fn main() -> ExitCode {
         }
         [group, cmd, file] if group == "plat-matrix" && cmd == "validate" => validate(file),
         [group, cmd, rest @ ..] if group == "plat-matrix" && cmd == "page" => page_cmd(rest),
+        [group, cmd, rest @ ..] if group == "plat-matrix" && (cmd == "jobs" || cmd == "gate") => ci_cmd(cmd, rest),
         [group, cmd, rest @ ..] if group == "plat-matrix" && cmd == "eol-check" => eol_check_cmd(rest),
         [group, cmd, rest @ ..] if group == "plat-matrix" && cmd == "window-check" => window_check_cmd(rest),
         [group, cmd, rest @ ..] if group == "plat-matrix" && cmd == "promote-check" => promote_check_cmd(rest),
@@ -126,6 +130,56 @@ fn read_capped(path: &str, max: usize, cmd: &str) -> Option<Vec<u8>> {
         Err(e) => {
             eprintln!("{cmd}: cannot read {path}: {e}");
             None
+        }
+    }
+}
+
+/// `plat-matrix jobs` prints the CI job list, `plat-matrix gate` the verdict on its results (exit 0
+/// for PASS, 1 for BLOCK or an error in the inputs, 2 for bad usage).
+fn ci_cmd(cmd: &str, args: &[String]) -> ExitCode {
+    let name = format!("plat-matrix {cmd}");
+    let mut opts = std::collections::BTreeMap::new();
+    let keys: &[&str] = if cmd == "jobs" { &["--phase", "--matrix", "--runners"] } else { &["--jobs", "--results"] };
+    for pair in args.chunks(2) {
+        match pair {
+            [k, v] if keys.contains(&k.as_str()) && opts.insert(k.as_str(), v.as_str()).is_none() => {}
+            _ => {
+                eprintln!("{USAGE}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let read = |path: &str| read_capped(path, ci::MAX_BYTES, &name);
+    let run = || -> Option<Result<(Vec<u8>, bool), String>> {
+        if cmd == "jobs" {
+            let phase = opts.get("--phase").and_then(|p| Phase::from_name(p))?;
+            let matrix = read(opts.get("--matrix").copied().unwrap_or(gpu_policy::MATRIX_PATH))?;
+            let runners = read(opts.get("--runners").copied().unwrap_or(ci::RUNNERS_PATH))?;
+            Some(matrix::parse(&matrix).map_err(|e| e.to_string()).and_then(|m| {
+                let runners = ci::parse_runners(&runners).map_err(|e| e.to_string())?;
+                let jobs = ci::jobs(&m, &runners, phase).map_err(|e| e.to_string())?;
+                ci::jobs_json(&jobs).map(|b| (b, true)).map_err(|e| e.to_string())
+            }))
+        } else {
+            let (jobs, results) = (read(opts.get("--jobs")?)?, read(opts.get("--results")?)?);
+            Some(ci::gate(&jobs, &results).map_err(|e| e.to_string()).and_then(|v| {
+                v.unknown.iter().for_each(|id| eprintln!("warning: UnknownJob {{ id: {id} }}"));
+                v.to_json().map(|b| (b, v.passes())).map_err(|e| e.to_string())
+            }))
+        }
+    };
+    match run() {
+        None => {
+            eprintln!("{USAGE}");
+            ExitCode::from(2)
+        }
+        Some(Err(e)) => {
+            eprintln!("{e}");
+            ExitCode::from(1)
+        }
+        Some(Ok((json, pass))) => {
+            println!("{}", String::from_utf8_lossy(&json));
+            ExitCode::from(u8::from(!pass))
         }
     }
 }

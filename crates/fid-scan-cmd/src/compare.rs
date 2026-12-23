@@ -3,11 +3,13 @@ use super::*;
 use fid_geo_cad::EntityIx;
 use fid_geo_dist::{
     places::{places, Place},
-    BatchConfig, FaceSetTarget, MeshTarget, SignTarget,
+    BatchConfig, FaceSetTarget, MeshTarget, SignTarget, Unanswered,
 };
 use fid_geo_frame::{Rigid, Transform};
 use fid_geo_index::PrimitiveBvh;
-use fid_geo_types::{FrameRef, Mesh, PointSource};
+use fid_geo_types::{FrameRef, Mesh, PointBuffer, PointSource};
+use fid_scan_cmp::dev::{deviation, DevParams, DevResult, NoMatchReason};
+use fid_scan_cmp::DevStatus;
 use fid_scan_cmp::{
     band,
     dev::stream::{surface, Actual, Alignment, OrientedCloud},
@@ -22,7 +24,7 @@ pub const SPECS: &[Spec] = &[
         fields: &[
             ("actual", "id"),
             ("nominal", "id"),
-            ("alignment", "id"),
+            ("alignment?", "alignment|active"),
             ("method", "normal|shortest"),
             ("max_distance", "number"),
             ("max_angle", "number"),
@@ -36,7 +38,7 @@ pub const SPECS: &[Spec] = &[
         fields: &[
             ("actual", "id"),
             ("reference", "id"),
-            ("alignment?", "id"),
+            ("alignment?", "alignment|none"),
             ("method", "normal|shortest"),
             ("max_distance", "number"),
             ("max_angle?", "number"),
@@ -47,7 +49,7 @@ pub const SPECS: &[Spec] = &[
     Spec {
         id: "compare.surface_bin",
         title: "Assign CPU tolerance bins with area fractions",
-        fields: &[("field", "id"), ("bands", "numbers"), ("selection?", "id")],
+        fields: &[("field", "id"), ("bands", "numbers"), ("selection?", "id"), ("summary_only?", "boolean")],
     },
 ];
 fn invalid() -> Error {
@@ -56,8 +58,43 @@ fn invalid() -> Error {
 fn selection_digest(s: Option<&[bool]>) -> Option<Digest> {
     s.map(|v| Digest::from_bytes(digest_bytes(&v.iter().copied().map(u8::from).collect::<Vec<_>>()).0))
 }
+/// A deviation or thickness field as plain columns, one row per point of `source`.
+#[derive(Clone, Copy)]
+pub struct Scalar<'a> {
+    /// The cloud or mesh whose points or vertices the rows are.
+    pub source: Uuid,
+    pub digest: Digest,
+    pub values: &'a [f64],
+    pub status: &'a [fid_scan_cmp::DevStatus],
+    /// Points kept out of the bands, for a field that can have them.
+    pub marked: Option<&'a [bool]>,
+    /// Points where the comparison had no answer, and why.
+    pub not_judged: &'a [(u64, Unanswered)],
+}
 pub const SURFACE_BIN: &str = "compare.surface_bin@1";
 impl Project {
+    pub fn scalar(&self, id: Uuid) -> Option<Scalar<'_>> {
+        match self.elements.get(&id)? {
+            Element::Field { actual, field } => Some(Scalar {
+                source: *actual,
+                digest: field.digest(),
+                values: field.values(),
+                status: field.statuses(),
+                marked: None,
+                not_judged: field.not_judged(),
+            }),
+            Element::Thickness { source, field } => Some(Scalar {
+                source: *source,
+                digest: field.digest(),
+                values: field.values(),
+                status: field.statuses(),
+                marked: (field.provenance().definition == fid_scan_thk::Definition::Sphere)
+                    .then_some(field.edge_limited()),
+                not_judged: &[],
+            }),
+            _ => None,
+        }
+    }
     /// Typed command entry point shared by the viewer scheduler and the
     /// serialized CLI/MCP handler. Resolve the field and mesh weights here,
     /// so display jobs cannot substitute arbitrary scalar data.
@@ -72,21 +109,22 @@ impl Project {
         if cancel() {
             return Err(band::Error::Cancelled);
         }
-        let Some(Element::Field { actual, field }) = self.elements.get(&id) else {
+        let Some(scalar) = self.scalar(id) else {
             return Err(band::Error::InvalidField);
         };
-        if field.digest() != expected {
+        if scalar.digest != expected {
             return Err(band::Error::Stale);
         }
         let weights =
-            self.mesh(*actual).ok().map(|m| band::vertex_weights_cancellable(m.mesh(), cancel)).transpose()?;
+            self.mesh(scalar.source).ok().map(|m| band::vertex_weights_cancellable(m.mesh(), cancel)).transpose()?;
+        let marked = scalar.marked;
         let scalar = band::ScalarField {
             digest: expected,
-            values: field.values(),
-            status: field.statuses(),
+            values: scalar.values,
+            status: scalar.status,
             weights: weights.as_deref(),
         };
-        band::surface_bin_cancellable(scalar, bands, selected, cancel)
+        band::surface_bin_marked(scalar, marked, bands, selected, cancel)
     }
 
     pub fn invoke_surface_bin(&self, raw: &[u8], cancel: &dyn Fn() -> bool) -> Result<CValue> {
@@ -98,29 +136,80 @@ impl Project {
 
 fn bin(p: &Project, a: &Args, cancel: &dyn Fn() -> bool) -> Result<Pending> {
     let id = a.id("field")?;
-    let Some(Element::Field { actual, field }) = p.elements.get(&id) else {
-        return Err(Error::new("scan.cmp.field_not_found"));
-    };
+    let scalar = p.scalar(id).ok_or_else(|| Error::new("scan.cmp.field_not_found"))?;
     let bands = band::BandSet::new(a.numbers("bands").map_err(|_| Error::new("scan.cmp.bad_band_set"))?, None, None)
         .map_err(|e| Error::new(e.code()))?;
-    let selected = p.selection(a, "selection", *actual, "geo.selection.stale")?;
+    let selected = p.selection(a, "selection", scalar.source, "geo.selection.stale", Rows::Points)?;
     let binned =
-        p.compare_surface_bin(id, field.digest(), &bands, selected, cancel).map_err(|e| Error::new(e.code()))?;
+        p.compare_surface_bin(id, scalar.digest, &bands, selected, cancel).map_err(|e| Error::new(e.code()))?;
     let bytes = binned.canonical_json().map_err(|e| Error::new(e.code()))?;
     let mut report = fid_canon::parse_with_limits(&bytes, bytes.len(), 8).map_err(|_| invalid())?;
     let chosen = |i: u64| selected.is_none_or(|s| s.get(i as usize) == Some(&true));
-    let lost = field.not_judged().iter().filter(|x| chosen(x.0)).count() as u64;
+    let lost = scalar.not_judged.iter().filter(|x| chosen(x.0)).count() as u64;
     if let (CValue::Obj(entries), true) = (&mut report, lost > 0) {
         let sentence = format!(
-            "{lost} of the points without data were not judged: they are in no bin, within no limits, and not \
-             part of the fractions."
+            "{lost} of the points without data were not judged: the search for the nearest point of the nominal \
+             had no answer there. They are in no bin, within no limits, and not part of the fractions."
         );
         entries.insert("attention".into(), CValue::Arr(vec![text(&sentence)]));
         entries.insert("not_judged".into(), num(lost));
     }
-    Ok(Pending { inputs: vec![], outputs: vec![], report })
+    if let (true, CValue::Obj(members)) = (a.flag("summary_only"), &mut report) {
+        members.remove("bins");
+    }
+    Ok(Pending { inputs: vec![], outputs: vec![], report, effect: None })
 }
-fn run_target<T>(
+/// The faces of a body that `mask` selects, or all of them, as a target for closest points.
+pub(super) fn face_set<'a>(
+    body: &'a fid_geo_cad::Body,
+    frame: FrameRef,
+    mask: Option<&[bool]>,
+) -> Result<FaceSetTarget<'a>> {
+    if mask.is_some_and(|m| m.len() != body.faces().len()) {
+        return Err(invalid());
+    }
+    let mut faces = Vec::new();
+    for (i, face) in body.faces().iter().enumerate() {
+        if mask.is_some_and(|m| !m[i]) {
+            continue;
+        }
+        let Some(EntityIx::Face(ix)) = body.lookup(face.id()) else { return Err(invalid()) };
+        faces.push(ix);
+    }
+    FaceSetTarget::new(body, frame, &faces).map_err(|_| invalid())
+}
+/// The least share of a cloud that must have a normal, unless a command says otherwise.
+pub(super) const MIN_NORMALS: f64 = 0.95;
+impl Project {
+    /// How many triangles of a mesh are left out when it is read, because they are joined wrongly.
+    pub fn badly_joined(&self, id: Uuid) -> u64 {
+        self.mesh(id).map_or(0, |m| badly_joined(m.mesh()).len() as u64)
+    }
+}
+
+/// The triangles on an edge that more than two triangles share or along which two run the same way, so that
+/// one of them faces inwards. Ascending; empty for a sound mesh.
+pub(super) fn badly_joined(mesh: &Mesh) -> Vec<u64> {
+    if mesh.facts().oriented {
+        return Vec::new();
+    }
+    let mut edges = Vec::new();
+    for (i, [a, b, c]) in (0u64..).zip(mesh.triangles()) {
+        edges.extend([[a, b], [b, c], [c, a]].map(|[a, b]| if a < b { (a, b, true, i) } else { (b, a, false, i) }));
+    }
+    edges.sort_unstable();
+    let mut out: Vec<u64> = edges
+        .chunk_by(|x, y| (x.0, x.1) == (y.0, y.1))
+        .filter(|e| e.len() > 2 || matches!(e, [x, y] if x.2 == y.2))
+        .flatten()
+        .map(|e| e.3)
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+pub(super) fn run_target<T>(
     p: &Project,
     id: Uuid,
     mask: Option<&[bool]>,
@@ -131,18 +220,7 @@ fn run_target<T>(
     let element = p.elements.get(&id).ok_or_else(invalid)?;
     match element {
         Element::Cad { body, frame } if !actual => {
-            if mask.is_some_and(|m| m.len() != body.faces().len()) {
-                return Err(invalid());
-            }
-            let mut faces = Vec::new();
-            for (i, face) in body.faces().iter().enumerate() {
-                if mask.is_some_and(|m| !m[i]) {
-                    continue;
-                }
-                let Some(EntityIx::Face(ix)) = body.lookup(face.id()) else { return Err(invalid()) };
-                faces.push(ix);
-            }
-            let target = FaceSetTarget::new(body, *frame, &faces).map_err(|_| invalid())?;
+            let target = face_set(body, *frame, mask)?;
             run(NominalRef::Cad(&target))
         }
         Element::Cloud(c) if actual => {
@@ -158,14 +236,31 @@ fn run_target<T>(
             } else {
                 (c.data.as_ref(), None)
             };
-            let reference = OrientedCloud::new(cloud, bits, minimum).map_err(|e| Error::new(e.code()))?;
+            let whole = bits.is_none() && !cloud.is_empty() && cloud.attributes().normal.is_some();
+            let reference = if whole && (0.0..=1.).contains(&minimum) {
+                OrientedCloud::with_index(cloud, p.index(id)?)
+            } else {
+                OrientedCloud::new(cloud, bits, minimum)
+            };
+            let reference = reference.map_err(|e| Error::new(e.code()))?;
             run(NominalRef::OrientedCloud(&reference))
         }
         _ => {
             let view = p.mesh(id)?;
             let m = view.mesh();
             let restricted;
-            let mesh = if let Some(s) = mask {
+            // One bad edge would otherwise leave the whole surface it is on without a side.
+            let bad = if actual { badly_joined(m) } else { Vec::new() };
+            let mut sound = Vec::new();
+            if !bad.is_empty() {
+                sound = mask.map_or_else(|| vec![true; m.triangle_count() as usize], <[bool]>::to_vec);
+                for t in bad {
+                    if let Some(s) = sound.get_mut(t as usize) {
+                        *s = false;
+                    }
+                }
+            }
+            let mesh = if let Some(s) = if sound.is_empty() { mask } else { Some(sound.as_slice()) } {
                 if s.len() as u64 != m.triangle_count() {
                     return Err(invalid());
                 }
@@ -204,23 +299,43 @@ fn vector(p: [f64; 3]) -> CValue {
     CValue::Arr(p.map(CValue::Num).to_vec())
 }
 
-/// The sentence and the numbers for the points that were not judged.
-fn not_judged(field: &DeviationField, compared: u64, place: impl Fn(u64) -> Option<[f64; 3]>) -> (String, CValue) {
+/// Why a point has no answer.
+fn in_words(why: Unanswered) -> &'static str {
+    match why {
+        Unanswered::Search => "the search for the nearest point of a face did not come to an end",
+        Unanswered::Narrow => "a face is too narrow there",
+        Unanswered::EdgeOffFace => "an edge of the nominal lies too far off its faces",
+    }
+}
+
+/// The sentence and the numbers for the points where the search for the nearest point had no answer.
+fn no_answer(field: &DeviationField, compared: u64, place: impl Fn(u64) -> Option<[f64; 3]>) -> (String, CValue) {
     let lost = field.not_judged();
     let limit = field.not_judged_limit();
+    let share = lost.len() as f64 / compared.max(1) as f64;
+    let mut why: Vec<(Unanswered, u64)> = Vec::new();
+    for &(_, w) in lost {
+        match why.iter_mut().find(|x| x.0 == w) {
+            Some(x) => x.1 += 1,
+            None => why.push((w, 1)),
+        }
+    }
     let at: Vec<(u64, [f64; 3])> = lost.iter().filter_map(|&(i, _)| Some((i, place(i)?))).collect();
     let whole = places(at.iter().copied(), f64::MAX).first().map_or(0.0, Place::size);
     let reach = if whole * PLACE_REL > 1e-3 { whole * PLACE_REL } else { 1e-3 };
     let found = places(at.iter().copied(), reach);
     let mut sentence = format!(
-        "{} of {compared} points were not judged: no deviation is known there and they are within no limits. \
-         More than {limit} would have ended the comparison.",
-        lost.len()
+        "{} of {compared} points ({:.2} %) were not judged: {}. No deviation is known there and they are within no \
+         limits. More than {limit} would have ended the comparison.",
+        lost.len(),
+        share * 100.0,
+        why.iter().map(|(w, n)| format!("{} ({n})", in_words(*w))).collect::<Vec<_>>().join(", ")
     );
     if let Some(most) = found.first() {
         let [x, y, z] = most.centre().map(|c| c * 1e3);
         sentence.push_str(&format!(
-            " Places: {}; the one with the most points has {}, is {:.3} mm wide, and lies at ({x:.3}, {y:.3}, {z:.3}) mm.",
+            " Places: {}; the one with the most points has {}, is {:.3} mm wide, and lies at \
+             ({x:.3}, {y:.3}, {z:.3}) mm in the coordinates of the nominal.",
             found.len(),
             most.count,
             most.size() * 1e3
@@ -244,6 +359,8 @@ fn not_judged(field: &DeviationField, compared: u64, place: impl Fn(u64) -> Opti
         ("limit", num(limit)),
         ("places", CValue::Arr(list.collect())),
         ("points", CValue::Arr(points.collect())),
+        ("reasons", object(why.iter().map(|&(w, n)| (w.code(), num(n))).collect())),
+        ("share", CValue::Num(share)),
     ]);
     (sentence, told)
 }
@@ -278,21 +395,41 @@ pub(super) fn run(p: &Project, id: &str, a: &Args, stream: Option<&mut dyn Point
     if id == "compare.surface_bin" {
         return bin(p, a, &|| false);
     }
+    surface_field(p, id, a, stream, false)
+}
+
+/// `opposite` compares with the far side of a wall: the measured normals are turned round before the
+/// angle to the nominal normal is tested.
+pub(super) fn surface_field(
+    p: &Project,
+    id: &str,
+    a: &Args,
+    stream: Option<&mut dyn PointSource>,
+    opposite: bool,
+) -> Result<Pending> {
     let actual = a.id("actual")?;
     let is_actual = id == "compare.surface_actual";
-    let nominal = a.id(if is_actual { "reference" } else { "nominal" })?;
+    let role = if is_actual { "reference" } else { "nominal" };
+    let nominal = a.id(role)?;
+    let refused = |why: String| Error::with("scan.cmp.invalid_parameter", why);
     let mut inputs = a.inputs(actual)?;
     inputs.push(nominal);
-    let element = p.elements.get(&actual).ok_or_else(invalid)?;
+    let missing = |flag: &str, id: Uuid| refused(format!("--{flag}: the project has no scan or part {id}"));
+    let element = p.elements.get(&actual).ok_or_else(|| missing("actual", actual))?;
+    if !p.elements.contains_key(&nominal) {
+        return Err(missing(role, nominal));
+    }
     let stale = "scan.cmp.stale_selection";
-    let selected = p.selection(a, "actual_selection", actual, stale)?;
-    let target_sel = p.selection(a, "nominal_selection", nominal, stale)?;
+    let selected = p.selection(a, "actual_selection", actual, stale, Rows::Points)?;
+    let target_sel = p.selection(a, "nominal_selection", nominal, stale, Rows::Faces)?;
     let block = NonZeroUsize::new(16384).ok_or_else(invalid)?;
     let points;
+    let positions: &PointBuffer;
     let mut memory;
     let mut measured = None;
     let (attrs, sparse) = if let Element::Cloud(c) = element {
         memory = c.data.source(block);
+        positions = c.data.buffer();
         (c.data.attributes(), c.sparse.as_deref())
     } else {
         let view = p.mesh(actual)?;
@@ -309,6 +446,7 @@ pub(super) fn run(p: &Project, id: &str, a: &Args, stream: Option<&mut dyn Point
             measured = Some(flags);
         }
         points = m.vertices_to_point_set();
+        positions = m.vertices();
         memory = points.source(block);
         (m.vertex_attrs(), None)
     };
@@ -321,11 +459,17 @@ pub(super) fn run(p: &Project, id: &str, a: &Args, stream: Option<&mut dyn Point
     }
     let normal =
         |i: u64| if let Some(n) = sparse { n.vectors.get(i as usize).copied().flatten() } else { attrs.normal_at(i) };
+    let normal = |i: u64| normal(i).map(|n| if opposite { n.map(|v| 0. - v) } else { n });
+    // Asked for every point, so it is a good place to look whether to stop.
+    let stop = AtomicBool::new(false);
     let included = |i: u64| {
+        if i.is_multiple_of(1024) && p.cancel.is_cancelled() {
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         selected.is_none_or(|s| s.get(i as usize) == Some(&true))
             && measured.as_ref().is_none_or(|s| s.get(i as usize) == Some(&true))
     };
-    let (alignment, alignment_id, alignment_digest) = if a.has("alignment") {
+    let (alignment, alignment_id, alignment_digest) = if a.has("alignment") && a.string("alignment")? != "none" {
         let key = a.id("alignment")?;
         inputs.push(key);
         let el = p.elements.get(&key).ok_or_else(invalid)?;
@@ -340,8 +484,14 @@ pub(super) fn run(p: &Project, id: &str, a: &Args, stream: Option<&mut dyn Point
         )
     };
     let method = if a.string("method")? == "normal" { Method::Normal } else { Method::Shortest };
-    let (field, edges_off) =
-        run_target(p, nominal, target_sel, is_actual, a.num("min_valid_normal_fraction").unwrap_or(0.95), |target| {
+    let aligned = alignment.transform;
+    let (field, (far, farthest), edges_off) = run_target(
+        p,
+        nominal,
+        target_sel,
+        is_actual,
+        a.num("min_valid_normal_fraction").unwrap_or(MIN_NORMALS),
+        |target| {
             let provenance = FieldProvenance {
                 method,
                 max_distance_m: a.num("max_distance")?,
@@ -365,30 +515,54 @@ pub(super) fn run(p: &Project, id: &str, a: &Args, stream: Option<&mut dyn Point
                 target,
                 provenance,
                 &BatchConfig::default(),
-                &AtomicBool::new(false),
+                &stop,
             )
             .map_err(|e| Error::with(e.code(), e.to_string()))?;
+            let far = beyond(p, &field, positions, &aligned, target, a.num("max_distance")?)?;
             let told = !field.at_loose_edges().is_empty();
             let off = edges.filter(|_| told).and_then(|c| c.largest_gap()).map(|g| g.0);
-            Ok((field, off))
-        })?;
+            Ok((field, far, off))
+        },
+    )?;
+    if actual == nominal {
+        return Err(refused(format!("--actual and --{role} are the same element")));
+    }
     let stats = field.stats().map_err(|e| Error::new(e.code()))?;
     let mut entries = vec![
         ("valid", CValue::Num(stats.valid as f64)),
+        ("min", sect::optional(stats.min)),
+        ("max", sect::optional(stats.max)),
+        ("mean", sect::optional(stats.mean)),
         ("excluded", CValue::Num(stats.excluded as f64)),
         ("no_match", CValue::Num(stats.no_match as f64)),
     ];
-    let place = |i: u64| match element {
-        Element::Cloud(c) => c.data.point(i),
-        _ => p.mesh(actual).ok().and_then(|m| m.mesh().vertex(i)),
+    // Where the point lies on the nominal, not where the scanner had it.
+    let place = |i: u64| {
+        let point = match element {
+            Element::Cloud(c) => c.data.point(i),
+            _ => p.mesh(actual).ok().and_then(|m| m.mesh().vertex(i)),
+        };
+        aligned.apply_point(&point?).ok()
     };
     let mut attention = Vec::new();
     // What was always sound gets the report it always had, so a journal of before can be replayed.
+    let mut told = not_judged(far, farthest);
     if !field.not_judged().is_empty() {
-        let (text, told) = not_judged(&field, stats.valid + stats.no_match, place);
-        attention.push(text);
-        entries.push(("not_judged", told));
+        let compared = stats.valid + stats.no_match;
+        let (sentence, lost) = no_answer(&field, compared, place);
+        attention.push(sentence);
+        let count = field.not_judged().len() as u64;
+        let mut all = vec![
+            ("count", num(count + far)),
+            ("no_answer", lost),
+            ("note", text("no_answer says where and why no deviation is known; the others are too far away")),
+        ];
+        if far > 0 {
+            all.push(("largest_distance", CValue::Num(farthest)));
+        }
+        told = object(all);
     }
+    entries.push(("not_judged", told));
     if let Some((text, told)) = loose_edges(&field, edges_off) {
         attention.push(text);
         entries.push(("loose_edges", told));
@@ -397,7 +571,65 @@ pub(super) fn run(p: &Project, id: &str, a: &Args, stream: Option<&mut dyn Point
         entries.push(("attention", CValue::Arr(attention.iter().map(|t| text(t)).collect())));
     }
     let report = object(entries);
-    Ok(Pending { inputs, outputs: vec![Element::Field { actual, field: Box::new(field) }], report })
+    Ok(Pending { inputs, outputs: vec![Element::Field { actual, field: Box::new(field) }], report, effect: None })
+}
+/// Of the points without a match those that are further from the nominal than `limit`, and the largest
+/// distance. Only these are looked at again.
+fn beyond(
+    p: &Project,
+    field: &fid_scan_cmp::DeviationField,
+    points: &PointBuffer,
+    place: &Transform,
+    nominal: NominalRef<'_, '_>,
+    limit: f64,
+) -> Result<(u64, f64)> {
+    let (mut count, mut most) = (0, 0.);
+    for (i, _) in (0u64..).zip(field.statuses()).filter(|(_, s)| **s == DevStatus::NoMatch) {
+        if i.is_multiple_of(1024) && p.cancel.is_cancelled() {
+            return Err(Error::new("scan.cmp.cancelled"));
+        }
+        let q = place.apply_point(&points.point(i).ok_or_else(invalid)?).map_err(|_| invalid())?;
+        if let Some(d) = further_than(limit, q, nominal)? {
+            count += 1;
+            most = if d > most { d } else { most };
+        }
+    }
+    Ok((count, most))
+}
+
+/// The largest distance from the nominal that is looked for, in metres.
+const FAR: f64 = 1e3;
+
+/// The distance of `q` from the nominal when it is more than `limit`. Where the nominal has no side at the
+/// closest point only `limit` is known of it.
+pub(super) fn further_than(limit: f64, q: [f64; 3], nominal: NominalRef<'_, '_>) -> Result<Option<f64>> {
+    let within = |max_distance| {
+        let params = DevParams { method: Method::Shortest, max_distance, max_angle: std::f64::consts::PI };
+        deviation(q, None, nominal, &params).map_err(|e| Error::with(e.code(), e.to_string()))
+    };
+    if within(limit)? != DevResult::NoMatch(NoMatchReason::BeyondDistance) {
+        return Ok(None);
+    }
+    Ok(Some(if let DevResult::Valid(d) = within(FAR)? { d.abs() } else { limit }))
+}
+
+/// Says how many measured points are too far from the nominal to be judged; null when there is none.
+pub fn not_judged(count: u64, farthest: f64) -> CValue {
+    if count == 0 {
+        return CValue::Null;
+    }
+    let note = "these measured points are further from the nominal than the search radius and were not judged: \
+                use a larger search radius, or they belong to the table or a fixture";
+    obj([("count", CValue::Num(count as f64)), ("largest_distance", CValue::Num(farthest)), ("note", text(note))])
+}
+/// Says how many measured points lie behind the opposite face of the nominal; null when there is none.
+pub fn behind(count: u64, farthest: f64) -> CValue {
+    if count == 0 {
+        return CValue::Null;
+    }
+    let note = "these measured points lie behind the opposite face of the part, as those of a table do, and were not \
+                judged";
+    obj([("count", CValue::Num(count as f64)), ("largest_distance", CValue::Num(farthest)), ("note", text(note))])
 }
 pub(super) fn alignment_digest(from: FrameRef, to: FrameRef, pose: Rigid) -> Digest {
     let mut bytes = b"fid.scan.rigid@1".to_vec();

@@ -24,9 +24,14 @@ pub use bestfit::{
     Scope, BESTFIT_DETERMINISM, BESTFIT_SIDE_EFFECT, MAX_DISTANCE_REL, MIN_ROWS,
 };
 
+/// The steps of the loop that the feature best-fit takes too.
+pub(crate) mod loop_steps {
+    pub(crate) use super::bestfit::{increments, solve_step, TwistMap};
+}
+
 pub use corr::{
-    correspond, CadReference, CorrError, CorrNote, CorrOptions, CorrOutput, CorrSummary, NoteKind, PointError,
-    Reference, MAX_DISTANCE_FLOOR_M,
+    correspond, CadReference, CorrError, CorrNote, CorrOptions, CorrOutput, CorrSummary, NoteKind, OrientedFoot,
+    OrientedReference, PointError, Reference, MAX_DISTANCE_FLOOR_M,
 };
 
 pub use metric::{

@@ -8,7 +8,7 @@
 //! | `x-quantity` | a decimal with a unit, `12.700mm` or `12.700 mm` |
 //! | `x-quantity` of kind `dimensionless` | a decimal; its one unit, `1`, may be left out |
 //! | text only | taken as it is |
-//! | boolean only | `true` or `false` |
+//! | boolean only | `true` or `false`; the flag alone is `true` |
 //! | integer or number only | a decimal without a unit |
 //! | array only | one element per occurrence, read by the declaration of the elements |
 //! | anything else | JSON, so a text needs its quotes: `"mm"` |
@@ -310,8 +310,15 @@ impl Fault {
     }
 }
 
-/// Reads one JSON text of at most 1 MiB and depth 32 whose numbers all keep their value.
+/// Reads one JSON text of at most 1 MiB and depth 32 whose numbers all keep their value. It may begin with
+/// the byte order mark of UTF-8, which editors and PowerShell write on Windows.
 pub(crate) fn read_json(bytes: &[u8]) -> Result<CValue, Fault> {
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
+        // What `>` writes in Windows PowerShell 5.1.
+        let how = "is UTF-16; save it as UTF-8, in PowerShell with `Set-Content -Encoding utf8` instead of `>`";
+        return Err(Fault::Parse(how.to_string()));
+    }
     if bytes.len() > MAX_OBJECT_BYTES {
         return Err(Fault::TooLarge(format!("is larger than {MAX_OBJECT_BYTES} bytes")));
     }

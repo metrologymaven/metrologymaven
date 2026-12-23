@@ -31,6 +31,22 @@ pub const CLASSES: [&str; 3] = ["release", "nightly", "packaging"];
 pub const STATUSES: [&str; 2] = ["active", "retired"];
 /// The required table header cells.
 pub const HEADER: [&str; 6] = ["File", "Class", "Fingerprint", "Valid from", "Valid until", "Status"];
+/// Fingerprints of keys whose private half everybody has: the examples of the standards, which the
+/// fixtures of this repository use. None of them can ever be a key of the project.
+pub const TEST_KEYS: [&str; 6] = [
+    // RFC 8032 section 7.1, TEST 1
+    "06e3fd8fda29bb60ab59557de61edb0aecdb231134be30e75b455f8e1b792fa9",
+    // TEST 2
+    "deb2ded39dc26fce0e6085b6fc34bf6b5941913bbfe2ea614113cff9e004c170",
+    // TEST 3
+    "8d39ba50abe50f77b6bb8ae7b6927aff7ffbeba35ad2837c0e51e82bcbcc60d5",
+    // TEST 1024
+    "e4f982b51ad0bdd87be820b259fe80337ef636e72b9fa7a8867a6949eb610fd6",
+    // TEST SHA(abc)
+    "e77db4a9572e9f6552c22bc751d5499ad218a73bdf7e15dc6ea0fc69246a44de",
+    // RFC 6979 appendix A.2.5, P-256
+    "5a7a78cca4a0f420d9bc62bb669c3c2759e39f723d3ae10dcbe0f0815a07ecd4",
+];
 /// Largest key file or `KEYS.md` read, in bytes.
 pub const MAX_FILE_BYTES: u64 = 1 << 20;
 
@@ -51,6 +67,8 @@ pub enum KeysError {
     Missing(String),
     /// `KEYS-PEM <file>: <reason>`: a listed key that is not one PEM public key.
     Pem { file: String, reason: String },
+    /// `KEYS-TEST-KEY <file>`: one of [`TEST_KEYS`].
+    TestKey(String),
     /// `KEYS-DOC: <reason>`: `KEYS.md` has no valid key table, or a row is malformed.
     Doc(String),
     /// `KEYS-IO <path>: <reason>`: a file or directory could not be read.
@@ -67,6 +85,7 @@ impl KeysError {
             KeysError::NotYetValid { .. } => "KEYS-NOT-YET-VALID",
             KeysError::Missing(_) => "KEYS-MISSING",
             KeysError::Pem { .. } => "KEYS-PEM",
+            KeysError::TestKey(_) => "KEYS-TEST-KEY",
             KeysError::Doc(_) => "KEYS-DOC",
             KeysError::Io(_) => "KEYS-IO",
         }
@@ -84,7 +103,7 @@ impl KeysError {
 impl fmt::Display for KeysError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            KeysError::Unlisted(n) | KeysError::Missing(n) => write!(f, "{} {n}", self.code()),
+            KeysError::Unlisted(n) | KeysError::Missing(n) | KeysError::TestKey(n) => write!(f, "{} {n}", self.code()),
             KeysError::Fingerprint { file, listed, actual } => {
                 write!(f, "{} {file} (listed {listed}, actual {actual})", self.code())
             }
@@ -391,6 +410,9 @@ pub fn check(keys_dir: &Path, doc: &Path, date: &str) -> Result<usize, Vec<KeysE
                 Err(reason) => findings.push((file.clone(), KeysError::Pem { file: file.clone(), reason })),
                 Ok(der) => {
                     let actual = fingerprint(&der);
+                    if TEST_KEYS.contains(&actual.as_str()) {
+                        findings.push((file.clone(), KeysError::TestKey(file.clone())));
+                    }
                     if actual != row.fingerprint {
                         findings.push((
                             file.clone(),

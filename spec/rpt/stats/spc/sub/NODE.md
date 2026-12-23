@@ -17,6 +17,8 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
+built_in: [fid-stats]
+built_pr: 829
 updated: 2026-11-17
 ---
 
@@ -82,6 +84,7 @@ Splits the ordered entries of one characteristic into the subgroups a control ch
 ## Open questions
 
 - Variable subgroup sizes (limits that vary per subgroup) are not supported; the upper bound 25 follows the extent of the constants table in `RPT.STATS.SPC.CONST`. Needs SPC expert review [unverified].
+- **An exclusion moves the later subgroups.** Fixed subgroups are consecutive blocks of the pieces that remain (`crates/fid-stats/src/subgroup.rs`, the `step_by` loop). Example with n = 5: excluding piece 3 makes the first subgroup 1, 2, 4, 5, 6 and shifts every later one by a piece. Subgroups then mix pieces of different production times, which widens the limits and can hide a signal. The alternative is to keep the blocks of the original sequence and drop the incomplete one. No requirement decides it; needs an SPC decision [unverified].
 
 ## Children
 

@@ -94,6 +94,13 @@
 //! 13. **Trait (fail closed).** [`Fit::fit`] refuses a `local_optimum_only` result as
 //!     [`FitError::FlaggedFit`] (`suspect_axis` false, `rms_ratio` 0: no ratio applies);
 //!     [`fit_mic_circle2d`] and [`fit_mic_sphere`] return it with its flags.
+//! 14. **Without a vertex.** Form below about a millionth of the radius, or evenly spaced and symmetric
+//!     points, give no certified start, or one that leaves a point inside (rule 10). The centre is then
+//!     that of `radial` from the least-squares centre: no certificate, and at most 16 of the points at
+//!     the radius as contacts. Rules 9 and 11 hold as for the others, a better centre of rule 11 being
+//!     another start; where rule 11 is inconclusive with `CROSS_TOL` it is asked again with
+//!     [`FORM_TOL`] of the form. Such a result stands only if rule 11 passes, else it is `SeqFailed`
+//!     with the first start's cause (`SideViolation` for rule 10's).
 //!
 //! # Agreement job (REQ-004)
 //!
@@ -131,6 +138,7 @@ use crate::contract::{
 use crate::ls_lin::projection_frame;
 use crate::ls_rnd::{Circle2Ls, SphereLs};
 use crate::mic_tr::{TrustRegion, DIRS2};
+use crate::radial::{Goal, Radial, Region, Shape};
 use crate::xchk::Inscribed;
 use problem::{Mic, Row};
 
@@ -167,6 +175,8 @@ pub const WORKING_CAP: usize = 16384;
 pub const WORKING_MARGIN: f64 = 1.0 / 1_048_576.0;
 /// Most working-set rounds (rule 8).
 pub const MAX_ROUNDS: u32 = 16;
+/// The wider tolerance of rule 14, as a fraction of the spread of the distances.
+pub const FORM_TOL: f64 = 0.01;
 /// Most cross-check rescues (rule 11).
 pub const MAX_RESCUES: u32 = 4;
 
@@ -240,8 +250,13 @@ pub struct MicFit {
     pub contacts: Vec<u32>,
     /// `max(0, -min_i residual)`, metres.
     pub max_violation: f64,
-    /// The certificate of the selected start, `local_optimum_only` set when flagged.
-    pub certificate: Certificate,
+    /// The certificate of the selected start, `local_optimum_only` set when flagged; `None` for a
+    /// result of rule 14.
+    pub certificate: Option<Certificate>,
+    /// How far the radius can be from the largest one in the region, metres: the certificate's
+    /// bound, or the tolerance with which rule 11 proved it, and `max_violation`, by which the centre falls
+    /// short of the radius of its contacts.
+    pub gap: f64,
     /// What is proven: a strict local maximum, or the global one (cross-check passed).
     pub optimality: Optimality,
     /// The certified starts agree within `AGREE_TOL` (`mstart`).
@@ -609,7 +624,10 @@ fn run(
                 Ok(o) => o,
                 Err(MultiStartError::AllFailed(errs)) => {
                     let cause = errs.first().map_or("no_starts", seq_cause);
-                    return Err(FitError::SeqFailed { cause, starts: mic.starts });
+                    let per_start = errs.into_iter().map(StartSummary::Failed).collect();
+                    let refused = FitError::SeqFailed { cause, starts: mic.starts };
+                    let at = Setting { prim, c: &c, tr, tr_s, tol: mic.boundary_tol, r0 };
+                    return uncertified(&at, starts, per_start, refused);
                 }
                 Err(MultiStartError::InvalidSpec(_)) => return Err(FitError::InvalidParams { field: "start_spec" }),
             };
@@ -662,7 +680,9 @@ fn run(
             res.push(e);
         }
         if f::total_cmp(worst.1, INSIDE_TOL)? == Ordering::Greater {
-            return Err(FitError::SideViolation { index: worst.0, violation: worst.1 });
+            let refused = FitError::SideViolation { index: worst.0, violation: worst.1 };
+            let at = Setting { prim, c: &c, tr, tr_s, tol: mic.boundary_tol, r0 };
+            return uncertified(&at, out.starts, out.per_start, refused);
         }
         let feature_s =
             if dim == 2 { FittedFeature::Circle2 { c: [cs[0], cs[1]], r } } else { FittedFeature::Sphere { c: cs, r } };
@@ -691,9 +711,9 @@ fn run(
                 continue;
             }
         }
-        break (out, contacts, boundary_distance_m, res, worst, feature, cross_check);
+        break (out, contacts, boundary_distance_m, res, worst, feature, (cross_check, tol));
     };
-    let s = cross_check;
+    let (s, tol) = cross_check;
 
     // Rule 12.
     let passed = s.outcome == CrossOutcome::Passed;
@@ -710,11 +730,12 @@ fn run(
         residuals: res,
         contacts,
         max_violation: worst.1,
-        certificate,
+        gap: map.inverse_length(if passed { tol } else { certificate.value_bound() })? + worst.1,
+        certificate: Some(certificate),
         optimality: if passed { Optimality::Global } else { Optimality::StrictLocal },
         agreement: out.agreement,
         local_optimum_only,
-        cross_check,
+        cross_check: s,
         rescue_starts: rescues,
         trust_region: tr,
         boundary_distance_m,
@@ -726,47 +747,113 @@ fn run(
     })
 }
 
+/// What [`uncertified`] works on.
+struct Setting<'a> {
+    prim: Primitive,
+    c: &'a Centred,
+    /// The region in metres and in scaled units.
+    tr: TrustRegion,
+    tr_s: TrustRegion,
+    /// `boundary_tol`.
+    tol: f64,
+    /// The empty radius about the least-squares centre, scaled.
+    r0: f64,
+}
+
+/// Rule 14. `refused` is the error of the certified path, returned when this one proves nothing.
+fn uncertified(
+    at: &Setting<'_>,
+    starts: Vec<Vec<f64>>,
+    per_start: Vec<StartSummary<SolverError>>,
+    refused: FitError,
+) -> Result<MicFit, FitError> {
+    let (q, map, dim) = (at.c.xyz(), *at.c.map(), if at.prim == Primitive::Circle2 { 2 } else { 3 });
+    let rows = at.tr_s.rows()?;
+    let centre = at.tr_s.centre();
+    let region = Some(Region { centre, inradius: at.tr_s.inradius_m() });
+    let fit = Radial { shape: Shape::Ball { q, dim }, goal: Goal::Inner, region };
+    let bad = || FitError::Num(NumError::Domain { op: OP, detail: "start" });
+    let mut from = centre;
+    for rescue_starts in 0..=MAX_RESCUES {
+        let b = fit.best(from.get(..dim).ok_or_else(bad)?)?;
+        let mut cs = [0.0; 3];
+        cs[..dim].copy_from_slice(b.x.get(..dim).ok_or_else(bad)?);
+        let mut centre_si = map.inverse(cs)?;
+        if dim == 2 {
+            centre_si[2] = 0.0;
+        }
+        let boundary_distance_m = at.tr.check_boundary(centre_si, at.tol)?;
+        let r = b.span.lo;
+        let region = global::Region { q, dim, a: &rows.a, b: &rows.b, centre, radius: at.tr_s.radius_m() };
+        let mut tol = CROSS_TOL * r;
+        let mut s = global::search(&region, r, tol)?;
+        if s.outcome == CrossOutcome::Inconclusive {
+            tol = f::total_max(tol, FORM_TOL * (b.span.hi - r))?;
+            s = global::search(&region, r, tol)?;
+        }
+        if let Some((m, _)) = s.better {
+            from = m;
+            continue;
+        }
+        if s.outcome != CrossOutcome::Passed {
+            return Err(refused);
+        }
+        let feature =
+            if dim == 2 { FittedFeature::Circle2 { c: [cs[0], cs[1]], r } } else { FittedFeature::Sphere { c: cs, r } };
+        let mut residuals = alloc(q.len() / 3)?;
+        for d in dists_all(q, dim, cs)? {
+            residuals.push(map.inverse_length(d - r)?);
+        }
+        return Ok(MicFit {
+            algorithm: own_id(at.prim),
+            feature: map.inverse_feature(&feature)?.canonical()?,
+            residuals,
+            contacts: b.inner,
+            max_violation: 0.0,
+            certificate: None,
+            gap: map.inverse_length(tol)?,
+            optimality: Optimality::Global,
+            agreement: false,
+            local_optimum_only: false,
+            cross_check: CrossCheck { outcome: s.outcome, cells: s.cells, work: s.work, depth: s.depth, better: None },
+            rescue_starts,
+            trust_region: at.tr,
+            boundary_distance_m,
+            start_radius: map.inverse_length(at.r0)?,
+            starts,
+            per_start,
+            best_index: 0,
+            origin: StartOrigin::Listed,
+        });
+    }
+    Err(refused)
+}
+
 /// Rule 13: the contract summary of a fit, refusing one whose global optimality is not proven
 /// ([`FitError::FlaggedFit`]). `scale` is the centring scale of the fitted points
 /// (`Normalisation::scale`), for the certificate's value bound in metres. Diagnostics: rank
 /// the parameter count, `cond` the certificate's condition estimate, `grad_norm` 0 and
 /// `iterations` 0 (iterates are not values of record), stop `exchange`; the contract
-/// certificate has the contacts as support and the value bound as gap.
+/// certificate has the contacts as support and as gap the tolerance of the cross-check that passed.
 ///
 /// # Errors
 ///
 /// [`FitError::FlaggedFit`] for a flagged fit, and the contract's assembly errors.
-pub fn to_fit_result(m: MicFit, scale: f64) -> Result<FitResult, FitError> {
+pub fn to_fit_result(m: MicFit) -> Result<FitResult, FitError> {
     if m.local_optimum_only || m.optimality != Optimality::Global {
         return Err(FitError::FlaggedFit { local_optimum_only: true, suspect_axis: false, rms_ratio: 0.0 });
     }
     let diagnostics = FitDiagnostics {
         grad_norm: 0.0,
-        rank: m.certificate.params().len(),
-        cond: m.certificate.cond(),
+        rank: if m.feature.primitive() == Primitive::Circle2 { 3 } else { 4 },
+        cond: m.certificate.as_ref().map_or(0.0, Certificate::cond),
         iterations: 0,
         stop: StopReason::Exchange,
     };
     let mut support = alloc(m.contacts.len())?;
     support.extend(m.contacts.iter().map(|&i| i as usize));
-    let cert = contract::Certificate { support, gap: m.certificate.value_bound() * scale };
+    let cert = contract::Certificate { support, gap: m.gap };
     FitResult::assemble(&m.feature, m.residuals, diagnostics, Some(cert), m.algorithm)
-}
-
-/// The centring scale of the points a fit of `p` runs on.
-fn fit_scale(p: Primitive, pts: &PointsView<'_>, params: &FitParams) -> Result<f64, FitError> {
-    if p == Primitive::Sphere {
-        return Ok(Centred::new(pts)?.map().scale());
-    }
-    let (p0, e1, e2) = projection_frame(params)?;
-    let mut buf = alloc(pts.xyz().len())?;
-    for x in pts.xyz().chunks_exact(3) {
-        let dx = [x[0] - p0[0], x[1] - p0[1], x[2] - p0[2]];
-        buf.push(flush(red::dot(&dx, &e1)?));
-        buf.push(flush(red::dot(&dx, &e2)?));
-        buf.push(0.0);
-    }
-    Ok(Centred::new(&PointsView::new(&buf, None)?)?.map().scale())
 }
 
 impl Fit for MicCircle2Fit {
@@ -777,7 +864,7 @@ impl Fit for MicCircle2Fit {
     /// Rule 13: fails closed on a flagged fit ([`to_fit_result`]).
     fn fit(&self, pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>) -> Result<FitResult, FitError> {
         let m = fit_mic_circle2d(pts, params, &self.mic, seed)?;
-        to_fit_result(m, fit_scale(Primitive::Circle2, pts, params)?)
+        to_fit_result(m)
     }
 }
 
@@ -789,7 +876,7 @@ impl Fit for MicSphereFit {
     /// Rule 13: fails closed on a flagged fit ([`to_fit_result`]).
     fn fit(&self, pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>) -> Result<FitResult, FitError> {
         let m = fit_mic_sphere(pts, params, &self.mic, seed)?;
-        to_fit_result(m, fit_scale(Primitive::Sphere, pts, params)?)
+        to_fit_result(m)
     }
 }
 

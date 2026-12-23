@@ -4,6 +4,7 @@
 
 use fid_bus::validate::Compiled;
 use fid_canon::{digest_bytes, parse, to_canonical_bytes, CValue};
+use fid_io_reg::{Principal, RootSet};
 use fid_io_res::trans::model::{load_rows, transcribe, TranscriptionRecord};
 use fid_project::{Bits, IdError, IdService, ObservationSource, ReplaySource, Uuid};
 use fid_registry::validate as validate_registry;
@@ -12,17 +13,19 @@ use fid_report::bind::*;
 use fid_report::blocks::table::{TableBlockKind, TableBlockResolver};
 use fid_report::blocks::text::{
     FooterBlockKind, FooterBlockResolver, HeaderBlockKind, HeaderBlockResolver, ImageBlockKind, ImageBlockResolver,
-    TextBlockKind, TextBlockResolver,
+    Run, RunBlockKind, RunBlockPayload, TextBlockKind, TextBlockResolver,
 };
 use fid_report::doc::{
-    add_block, create_report, AddBlock, BlockKindId, CreateReport, KindRegistry, MemoryBackend, ReportId, Text,
-    Untrusted,
+    add_block, add_page, create_report, remove_block, AddBlock, AddPage, BlockKindId, CreateReport, KindRegistry,
+    MemoryBackend, RemoveBlock, ReportId, Text, Untrusted,
 };
 use fid_report::fmt::{Catalog, DefaultDecimals};
-use fid_report::tmpl::starter::{MULTISTAGE_TABLE_ID, MULTISTAGE_TABLE_NAME};
-use fid_report::tmpl::ver::BuiltinRegistry;
+use fid_report::tmpl::starter::{
+    resolve_starter_name, DEVIATION_SUMMARY_NAME, MULTISTAGE_TABLE_ID, MULTISTAGE_TABLE_NAME, STARTERS,
+};
+use fid_report::tmpl::ver::{apply_template, ApplyTemplate, BuiltinRegistry, Env, MemoryTemplateBackend};
 use fid_types::Digest;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -694,9 +697,87 @@ fn bracket_changed(
         custom_locales: BTreeMap::new(),
         scratch: &mut MemoryScratch::new(),
     };
-    let mut args = vec!["--template", MULTISTAGE_TABLE_NAME, "--head", &head, "--json"];
+    let mut args = vec!["--head", &head, "--json"];
+    if !further.contains(&"--template") {
+        args.extend(["--template", MULTISTAGE_TABLE_NAME]);
+    }
     args.extend(further);
     invoke_generate_cli(&args, &mut env).map(|(report, _)| report).map_err(|e| format!("{e:?}"))
+}
+
+/// Every starter can be applied, and the report is filled in like the template. What somebody adds to it later
+/// is in it, and what somebody removes is not.
+#[test]
+fn a_report_from_a_starter_is_the_template_and_every_edit() {
+    let (project, model) = bracket_model();
+    let journal = bracket_journal();
+    let (kinds, builtins) = (full_kinds(), BuiltinRegistry::with_starters().unwrap());
+    let metadata =
+        MemoryGenMetadata { default_transcription: Some(sample_transcription()), ..MemoryGenMetadata::default() };
+    let generate = |backend: &MemoryTemplateBackend, report: Option<ReportId>, template: Option<&str>| {
+        let mut env = GenerateCmdEnv {
+            backend,
+            builtins: &builtins,
+            kinds: &kinds,
+            resolvers: &full_resolvers(),
+            model: &model,
+            journal: &journal,
+            catalog: &Catalog::english(),
+            default_decimals: DefaultDecimals::initial(),
+            kernel_version: String::new(),
+            metadata: &metadata,
+            query_provider: None,
+            field_sources: Vec::new(),
+            custom_locales: BTreeMap::new(),
+            scratch: &mut MemoryScratch::new(),
+        };
+        let params = GenerateReportParams {
+            report: report.map(|r| r.uuid().to_string()),
+            template: template.map(str::to_owned),
+            ..GenerateReportParams::default()
+        };
+        generate_report(&params, &mut env).unwrap()
+    };
+    let title = || Untrusted::text("Bracket").unwrap();
+    for starter in &STARTERS {
+        let mut backend = MemoryTemplateBackend::new(project);
+        let mut ids = Counter::new();
+        let template = resolve_starter_name(starter.name).unwrap();
+        let apply = ApplyTemplate { template, version: None, builtin: true, title: title() };
+        let env = Env { kinds: &kinds, builtins: &builtins, roots: &RootSet::new(), principal: Principal::Script };
+        let report =
+            apply_template(&mut backend, &env, &mut ids, &apply).unwrap_or_else(|e| panic!("{}: {e:?}", starter.name));
+        let plain = generate(&backend, Some(report.id()), None);
+        let direct = generate(&backend, None, Some(starter.name));
+        assert_eq!(plain.pages, direct.pages, "{}", starter.name);
+
+        let note = |text: &str| {
+            let text = Run::Literal(Untrusted::text(text).unwrap());
+            RunBlockPayload::new(RunBlockKind::Text, vec![text]).unwrap().to_value()
+        };
+        let id = report.id().uuid();
+        let mut add = |backend: &mut MemoryTemplateBackend, page, after, text: &str| {
+            let kind = BlockKindId::new("text");
+            add_block(backend, &kinds, &mut ids, &AddBlock { report: id, page, after, kind, payload: note(text) })
+                .unwrap()
+        };
+        let first = &report.pages()[0];
+        let last = first.blocks().last().map(|b| b.id().uuid());
+        add(&mut backend, first.id().uuid(), last, "Measured after heat treatment");
+        let mut page_ids = Counter { next: 0x900 };
+        let after = Some(first.id().uuid());
+        let page = add_page(&mut backend, &kinds, &mut page_ids, &AddPage { report: id, after }).unwrap();
+        add(&mut backend, page.uuid(), None, "Second page");
+        let heading = first.blocks()[0].id().uuid();
+        remove_block(&mut backend, &kinds, &RemoveBlock { report: id, block: heading }).unwrap();
+
+        let edited = generate(&backend, Some(report.id()), None);
+        assert_eq!(edited.pages.len(), plain.pages.len() + 1);
+        let (before, after) = (&plain.pages[0].blocks, &edited.pages[0].blocks);
+        assert_eq!(after[..after.len() - 1], before[1..], "{}", starter.name);
+        assert!(format!("{:?}", after.last().unwrap().payload).contains("Measured after heat treatment"));
+        assert!(format!("{:?}", edited.pages.last().unwrap().blocks[0].payload).contains("Second page"));
+    }
 }
 
 /// REQ-009: each row has the limits of its characteristic, and says when there are none.
@@ -730,6 +811,180 @@ fn rows_have_the_limits_of_their_characteristic() {
             "C01" => assert_eq!([text("lower"), text("upper")], ["10.985 mm", "11.015 mm"]),
             "C02" => assert_eq!([text("lower"), text("upper")], ["-", "1000.000 mm"]),
             _ => assert_eq!(limits, &CValue::Null),
+        }
+    }
+}
+
+/// The deviation summary counts the results of the journal by their outcome and stage, and lists what does not
+/// conform. If there is nothing to list, it says so and points at the counts.
+#[test]
+fn the_deviation_summary_counts_outcomes_and_lists_what_does_not_conform() {
+    // C02 gets an upper limit of 1 mm, which its values exceed, and its results that conform turn around.
+    let turned = |text: String| match text.contains(r#""measurand":"bracket C02"#) {
+        true => text.replace(r#""outcome":"CONFORMS""#, r#""outcome":"NONCONFORMS""#),
+        false => text,
+    };
+    let same = |text: String| text;
+    let words = ["conforms", "nonconforms", "indeterminate", "not decidable"];
+    let wire = ["CONFORMS", "NONCONFORMS", "INDETERMINATE", "NOT_DECIDABLE"];
+    for (change, listed) in [(&same as &dyn Fn(String) -> String, false), (&turned, true)] {
+        let limits = |name: &str| match listed && name == "C02" {
+            true => r#","limits":{"lower":null,"unit":"si","upper":"0.001"}"#.to_owned(),
+            false => String::new(),
+        };
+        let report = bracket_changed(&limits, change, &["--template", DEVIATION_SUMMARY_NAME]).unwrap();
+        let blocks: Vec<_> = report.pages.iter().flat_map(|p| &p.blocks).collect();
+        let kinds: Vec<_> = blocks.iter().map(|b| b.kind.as_str()).collect();
+        assert_eq!(kinds, ["text", "text", "table", "text", if listed { "table" } else { "text" }]);
+        assert_eq!(st(&blocks[1].payload, "text"), "Outcome Counts");
+        assert_eq!(st(&blocks[3].payload, "text"), "Nonconforming Characteristics");
+        let ids: BTreeSet<_> = blocks.iter().map(|b| b.id).collect();
+        assert_eq!(ids.len(), blocks.len());
+
+        // The same counts straight from the journal, for the results that the model has.
+        let (_, model) = bracket_model();
+        let stages: Vec<_> = model.stages.iter().filter(|s| !s.removed).collect();
+        let mut expected = vec![vec![0usize; stages.len()]; wire.len()];
+        for e in arr(get(&rpt_fixture("bracket_3stage/journal.json"), "entries")) {
+            let Some(item) = model.results.iter().find(|r| matches!(get(e, "id"), CValue::Str(id) if uuid(id) == r.id))
+            else {
+                continue;
+            };
+            let record = parse(change(st(e, "text").to_owned()).as_bytes()).unwrap();
+            let outcome = st(get(&record, "decision"), "outcome");
+            let place = wire.iter().position(|w| *w == outcome).unwrap();
+            expected[place][stages.iter().position(|s| s.id == item.stage).unwrap()] += 1;
+        }
+        let counts = &blocks[2].payload;
+        assert_eq!(arr(get(counts, "header")).len(), 1 + stages.len());
+        let mut found = vec![vec![0usize; stages.len()]; wire.len()];
+        for row in arr(get(counts, "rows")) {
+            let cells = arr(row);
+            let shown = get(&cells[0], "outcome");
+            let word = st(shown, "text");
+            let place = words.iter().position(|w| word == *w || word.starts_with(&format!("{w} ("))).unwrap();
+            for (sum, cell) in found[place].iter_mut().zip(&cells[1..]) {
+                *sum += st(cell, "text").parse::<usize>().unwrap();
+            }
+            if word == "conforms" {
+                assert!(format!("{shown:?}").contains("dr:simple-acceptance@1"), "{shown:?}");
+            }
+        }
+        assert_eq!(found, expected);
+        assert_eq!(expected.iter().flatten().sum::<usize>(), 150);
+        if listed {
+            let rows = arr(get(&blocks[4].payload, "rows"));
+            assert_eq!(rows.iter().map(|r| st(r, "name")).collect::<Vec<_>>(), ["C02"]);
+        } else {
+            assert!(st(&blocks[4].payload, "text").starts_with("No result was decided as nonconforming."));
+        }
+    }
+}
+
+/// A record of class UEC-0 has no statement. Its value is shown, with the reason why nothing was decided, and
+/// the report does not fail. A record of another class whose statement is missing is refused.
+#[test]
+fn a_result_without_an_uncertainty_is_shown_and_not_decided() {
+    let digest = "sha256:9ba2d4ce99018327c0a64a59797edc207b6acba51f7ccce6aa939e1043580129";
+    let of_first = |text: &str| text.contains(r#""measurand":"bracket C01"#) && text.contains("019a9a9b-0003-7001");
+    let not_evaluated = |text: String| {
+        if !of_first(&text) {
+            return text;
+        }
+        let CValue::Obj(mut record) = parse(text.as_bytes()).unwrap() else { panic!("a record") };
+        let undecided = r#"{"basis":null,"outcome":"NOT_DECIDABLE","reason":"unc_no_decision","rule":null,"source":"gdt_not_decidable"}"#;
+        let none = r#"{"claimed":false,"class":"UEC-0","declared_input":false,"expanded":null,"interval":null,"method":null,"statement":null,"u_std":null,"uec0_reason":"u_missing","uncharacterized_input":false,"unit":null}"#;
+        record.insert("decision".to_owned(), parse(undecided.as_bytes()).unwrap());
+        record.insert("uncertainty".to_owned(), parse(none.as_bytes()).unwrap());
+        String::from_utf8(to_canonical_bytes(&CValue::Obj(record)).unwrap()).unwrap()
+    };
+    let report = bracket_changed(&|_| String::new(), &not_evaluated, &[]).unwrap();
+    let rows = report.pages.iter().flat_map(|p| &p.blocks).filter_map(|b| match &b.payload {
+        CValue::Obj(o) => o.get("rows"),
+        _ => None,
+    });
+    let row = rows.flat_map(arr).find(|row| st(row, "name") == "C01").unwrap();
+    let cell = &arr(get(row, "cells"))[0];
+    let shown = String::from_utf8(to_canonical_bytes(cell).unwrap()).unwrap();
+    assert_eq!(st(get(cell, "measured"), "canonical"), "11.001", "{shown}");
+    assert!(shown.contains("not evaluated") && shown.contains("not decidable"), "{shown}");
+    assert!(!shown.contains("CONFORMS"), "{shown}");
+
+    let lost = |text: String| match of_first(&text) {
+        true => text.replace(&format!("\"{digest}\""), "null"),
+        false => text,
+    };
+    assert!(bracket_changed(&|_| String::new(), &lost, &[]).is_err());
+}
+
+/// A record that says why nothing was decided never stops the report, whatever its uncertainty and its rule are.
+/// The report shows the words for that very reason. A reason that it does not know is no other reason: it says
+/// that it does not know it, with the code beside it. Nothing of it is a decision.
+#[test]
+fn every_reason_for_no_decision_is_shown_as_what_it_is() {
+    use fid_gdt::chars::record::NotDecidableReason;
+
+    let of_first = |text: &str| text.contains(r#""measurand":"bracket C01"#) && text.contains("019a9a9b-0003-7001");
+    let known = NotDecidableReason::ALL.iter().map(|r| r.wire());
+    let by_rules = fid_types::REASONS.iter().map(|(code, _)| *code);
+    let codes: BTreeSet<&str> = known.chain(by_rules).chain(["from_a_newer_program", "odd <b>\u{202e}code"]).collect();
+    let none = r#"{"claimed":false,"class":"UEC-0","declared_input":false,"expanded":null,"interval":null,"method":null,"statement":null,"u_std":null,"uec0_reason":"u_missing","uncharacterized_input":false,"unit":null}"#;
+    for code in codes {
+        for rule in [Some("dr:simple-acceptance@1"), Some("dr:as-reported-by-source@1"), None] {
+            for evaluated in [true, false] {
+                let undecided = |text: String| {
+                    if !of_first(&text) {
+                        return text;
+                    }
+                    let CValue::Obj(mut record) = parse(text.as_bytes()).unwrap() else { panic!("a record") };
+                    let text = |s: &str| CValue::Str(s.to_owned());
+                    let decision = BTreeMap::from([
+                        ("basis".to_owned(), CValue::Null),
+                        ("outcome".to_owned(), text("NOT_DECIDABLE")),
+                        ("reason".to_owned(), text(code)),
+                        ("rule".to_owned(), rule.map_or(CValue::Null, text)),
+                        ("source".to_owned(), text("gdt_not_decidable")),
+                    ]);
+                    record.insert("decision".to_owned(), CValue::Obj(decision));
+                    if !evaluated {
+                        record.insert("uncertainty".to_owned(), parse(none.as_bytes()).unwrap());
+                    }
+                    String::from_utf8(to_canonical_bytes(&CValue::Obj(record)).unwrap()).unwrap()
+                };
+                let case = format!("{code}, rule {rule:?}, uncertainty {evaluated}");
+                let report =
+                    bracket_changed(&|_| String::new(), &undecided, &[]).unwrap_or_else(|e| panic!("{case}: {e}"));
+                let rows = report.pages.iter().flat_map(|p| &p.blocks).filter_map(|b| match &b.payload {
+                    CValue::Obj(o) => o.get("rows"),
+                    _ => None,
+                });
+                let row = rows.flat_map(arr).find(|row| st(row, "name") == "C01").unwrap();
+                let cell = &arr(get(row, "cells"))[0];
+                assert_eq!(st(get(cell, "measured"), "canonical"), "11.001", "{case}");
+                let decision = get(cell, "decision");
+                assert_eq!(st(decision, "outcome"), "NOT_DECIDABLE", "{case}");
+                let labels: Vec<_> = arr(get(decision, "labels")).iter().map(|l| format!("{l:?}")).collect();
+                match fid_types::reason_text(code) {
+                    Some(words) => assert_eq!(st(decision, "text"), format!("not decidable ({words})"), "{case}"),
+                    None => {
+                        let words = "not decidable (the reason is not known to this version of the program)";
+                        assert_eq!(st(decision, "text"), words, "{case}");
+                        let start = code.split(' ').next().unwrap();
+                        assert!(
+                            labels.iter().any(|l| l.contains(&format!("reason code: {start}"))),
+                            "{case}: {labels:?}"
+                        );
+                        assert!(!labels.iter().any(|l| l.contains('\u{202e}')), "{case}: {labels:?}");
+                    }
+                }
+                match rule {
+                    Some(rule) => assert_eq!(st(decision, "rule"), rule, "{case}"),
+                    None => assert_eq!(get(decision, "rule"), &CValue::Null, "{case}"),
+                }
+                // The counts have a row for it too.
+                bracket_changed(&|_| String::new(), &undecided, &["--template", DEVIATION_SUMMARY_NAME])
+                    .unwrap_or_else(|e| panic!("{case}: {e}"));
+            }
         }
     }
 }

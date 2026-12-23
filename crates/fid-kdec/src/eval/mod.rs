@@ -150,6 +150,20 @@ pub struct EvalInput<'a> {
     pub warn_ratio: Decimal,
 }
 
+/// The exact decimals behind the numbers of an [`EvalInput`], where a person or another program
+/// wrote them down. `25.01 mm` has no binary64, so against a limit of `25.01 mm` its nearest one is
+/// inside or outside by chance; the decimal itself is on the limit. Each must have the binary64 of
+/// the input as its nearest one (`invalid_number`). A computed number has no decimal and is compared
+/// as the binary64 it is: nothing is ever moved towards a limit. The probability `p` is that of the
+/// binary64.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Authored {
+    /// The value.
+    pub value: Option<Decimal>,
+    /// The expanded uncertainty of the statement.
+    pub expanded_u: Option<Decimal>,
+}
+
 /// Where `p` came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PSource {
@@ -442,14 +456,21 @@ impl Brackets {
 }
 
 /// `LSL <= y <= USL`, exactly.
-fn within(y: f64, t: &Tolerance) -> Result<bool, EvalError> {
+fn within(y: Factor, t: &Tolerance) -> Result<bool, EvalError> {
+    let compare = |d: &Decimal| -> Result<Ordering, EvalError> {
+        match y {
+            Factor::D(y) => Ok(kdec::cmp_dec(&y, d)),
+            Factor::F(y) => Ok(kdec::cmp(y, d)?),
+            Factor::I(_) => Err(EvalError::Capacity),
+        }
+    };
     if let Some(l) = &t.lsl {
-        if kdec::cmp(y, l)? == Ordering::Less {
+        if compare(l)? == Ordering::Less {
             return Ok(false);
         }
     }
     if let Some(u) = &t.usl {
-        if kdec::cmp(y, u)? == Ordering::Greater {
+        if compare(u)? == Ordering::Greater {
             return Ok(false);
         }
     }
@@ -659,16 +680,32 @@ fn basis_flags(basis: &EvidenceBasis, flags: &mut Vec<Flag>) {
 /// Evaluates a rule without Monte Carlo samples (see the module documentation for the
 /// pinned order).
 pub fn evaluate(input: &EvalInput<'_>) -> Result<DecisionRecord, EvalError> {
-    run(input, None)
+    run(input, None, &Authored::default())
+}
+
+/// Evaluates a rule on numbers that somebody wrote down as decimals ([`Authored`]).
+pub fn evaluate_authored(input: &EvalInput<'_>, authored: &Authored) -> Result<DecisionRecord, EvalError> {
+    let same = |d: &Option<Decimal>, x: Option<f64>, field| match d {
+        None => Ok(()),
+        Some(d) if d.to_f64().ok() == x => Ok(()),
+        Some(_) => Err(EvalError::InvalidNumber { field }),
+    };
+    same(&authored.value, Some(input.value), "value")?;
+    same(&authored.expanded_u, input.statement.expanded().map(|e| e.value), "expanded.U")?;
+    run(input, None, authored)
 }
 
 /// Evaluates a rule with encoded Monte Carlo samples whose SHA-256 must equal the
 /// statement's `samples_digest` (see the module documentation).
 pub fn evaluate_with_samples(input: &EvalInput<'_>, samples: &SampleBytes<'_>) -> Result<DecisionRecord, EvalError> {
-    run(input, Some(samples))
+    run(input, Some(samples), &Authored::default())
 }
 
-fn run(input: &EvalInput<'_>, samples: Option<&SampleBytes<'_>>) -> Result<DecisionRecord, EvalError> {
+fn run(
+    input: &EvalInput<'_>,
+    samples: Option<&SampleBytes<'_>>,
+    authored: &Authored,
+) -> Result<DecisionRecord, EvalError> {
     let y = input.value;
     if !y.is_finite() {
         return Err(EvalError::InvalidNumber { field: "value" });
@@ -701,6 +738,11 @@ fn run(input: &EvalInput<'_>, samples: Option<&SampleBytes<'_>>) -> Result<Decis
     }
     if basis.class() == EvidenceClass::Uec0 {
         return undecided(rule, NotDecidableReason::UMissing, flags, basis);
+    }
+    // Before the rule looks at a number: a rule that needs no uncertainty would give an outcome that looks as
+    // if it rested on one (D-108 rule 4).
+    if stmt.marks().contains(&fid_kunc::Mark::KernelUnreleased) {
+        return undecided(rule, NotDecidableReason::KernelUnreleased, flags, basis);
     }
 
     let pb = match counts {
@@ -736,12 +778,14 @@ fn run(input: &EvalInput<'_>, samples: Option<&SampleBytes<'_>>) -> Result<Decis
     };
 
     let u_exp = stmt.expanded().map(|e| e.value);
-    match (u_exp, &tol.lsl, &tol.usl) {
+    let y_exact = authored.value.map_or(Factor::F(y), Factor::D);
+    let u_exact = authored.expanded_u.map(Factor::D).or(u_exp.map(Factor::F));
+    match (u_exact, &tol.lsl, &tol.usl) {
         (Some(u), Some(l), Some(h)) => {
             let w = input.warn_ratio;
             // U - warn * USL + warn * LSL > 0
             if positive(&[
-                (false, &[Factor::F(u)]),
+                (false, &[u]),
                 (true, &[Factor::D(w), Factor::D(*h)]),
                 (false, &[Factor::D(w), Factor::D(*l)]),
             ])? {
@@ -780,7 +824,7 @@ fn run(input: &EvalInput<'_>, samples: Option<&SampleBytes<'_>>) -> Result<Decis
             }
         }
         RuleParams::SimpleAcceptance => {
-            if within(y, tol)? {
+            if within(y_exact, tol)? {
                 Outcome::Conforms
             } else {
                 Outcome::Nonconforms
@@ -788,8 +832,8 @@ fn run(input: &EvalInput<'_>, samples: Option<&SampleBytes<'_>>) -> Result<Decis
         }
         RuleParams::GuardBand { .. } => {
             let r = r.ok_or(DecError::InvalidRule { param: "r" })?;
-            let u = u_exp.ok_or(EvalError::UncertaintyMissing { field: "expanded.U" })?;
-            guard_band(y, u, r, tol, &mut flags)?
+            let u = u_exact.ok_or(EvalError::UncertaintyMissing { field: "expanded.U" })?;
+            guard_band(y_exact, u, r, tol, &mut flags)?
         }
         RuleParams::LabelOnly => Outcome::NotDecidable(NotDecidableReason::LabelOnly),
     };
@@ -819,15 +863,12 @@ fn pick(conforms: bool, nonconforms: bool) -> Outcome {
     }
 }
 
-fn guard_band(y: f64, u: f64, r: Decimal, tol: &Tolerance, flags: &mut Vec<Flag>) -> Result<Outcome, EvalError> {
-    let w = [Factor::D(r), Factor::F(u)];
+fn guard_band(y: Factor, u: Factor, r: Decimal, tol: &Tolerance, flags: &mut Vec<Flag>) -> Result<Outcome, EvalError> {
+    let w = [Factor::D(r), u];
     if let (Some(l), Some(h)) = (&tol.lsl, &tol.usl) {
         // USL - LSL - 2 r U <= 0: the acceptance zone is empty (or a single point).
-        let open = positive(&[
-            (false, &[Factor::D(*h)]),
-            (true, &[Factor::D(*l)]),
-            (true, &[Factor::I(2), Factor::D(r), Factor::F(u)]),
-        ])?;
+        let open =
+            positive(&[(false, &[Factor::D(*h)]), (true, &[Factor::D(*l)]), (true, &[Factor::I(2), Factor::D(r), u])])?;
         if !open {
             flags.push(Flag::EmptyAcceptanceZone);
             return Ok(Outcome::Nonconforms);
@@ -835,13 +876,13 @@ fn guard_band(y: f64, u: f64, r: Decimal, tol: &Tolerance, flags: &mut Vec<Flag>
     }
     if let Some(l) = &tol.lsl {
         // y - LSL - r U >= 0
-        if !nonneg(&[(false, &[Factor::F(y)]), (true, &[Factor::D(*l)]), (true, &w)])? {
+        if !nonneg(&[(false, &[y]), (true, &[Factor::D(*l)]), (true, &w)])? {
             return Ok(Outcome::Nonconforms);
         }
     }
     if let Some(h) = &tol.usl {
         // USL - r U - y >= 0
-        if !nonneg(&[(false, &[Factor::D(*h)]), (true, &w), (true, &[Factor::F(y)])])? {
+        if !nonneg(&[(false, &[Factor::D(*h)]), (true, &w), (true, &[y])])? {
             return Ok(Outcome::Nonconforms);
         }
     }

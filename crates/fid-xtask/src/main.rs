@@ -1,5 +1,7 @@
 //! `cargo xtask <task>` (alias in `.cargo/config.toml`).
 
+mod apps_check;
+mod parity;
 mod pins;
 
 use fid_xtask::plat_deploy_netlist as netlist;
@@ -23,11 +25,19 @@ const USAGE: &str = "usage: cargo xtask layers [--workspace <dir>] [--map <layer
                      cargo xtask plat-matrix page [--check] [--matrix <file>] --out <file>\n       \
                      cargo xtask plat-matrix eol-check --today <YYYY-MM-DD> [--matrix <file>] [--eol <file>]\n       \
                      cargo xtask plat-matrix lint-tiers [<file>]\n       \
+                     cargo xtask plat-matrix jobs --phase <P> [--matrix <file>] [--runners <file>]\n       \
+                     cargo xtask plat-matrix gate --jobs <file> --results <file>\n       \
                      cargo xtask plat-hw validate [--file <path>]\n       \
                      cargo xtask plat-hw validate-suite [--file <path>]\n       \
                      cargo xtask plat-hw result-schema\n       \
                      cargo xtask plat-deploy netlist --manifest <registry manifest json> \
                      --settings <settings-manifest.json> [--json <out>] [--md <out>] [--check]\n       \
+                     cargo xtask plat-deploy silent-contract [--check] [--contract <file>] [--plan <file>] \
+                     [--page <file>]\n       \
+                     cargo xtask plat-deploy silent-contract --msi-json [--contract <file>]\n       \
+                     cargo xtask plat-deploy silent-jobs --phase <P> [--matrix <file>] [--runners <file>]\n       \
+                     cargo xtask plat-deploy silent-unix --package <file> --logs <dir> [--contract <file>] \
+                     [--wrapper <file>] [--timeout <seconds>] [--machine-dir <dir>]\n       \
                      cargo xtask plat-gpu invariance --backends <a,b,...> [--sequence <toml>] \
                      [--examples <dir>] [--work <dir>] [--fid <path>]\n       \
                      cargo xtask plat-gpu invariance --recorded <dir>\n       \
@@ -51,7 +61,15 @@ const USAGE: &str = "usage: cargo xtask layers [--workspace <dir>] [--map <layer
        \n                     cargo xtask rel runbook-render [--dir <release dir>] [--out <file>]
        \n                     cargo xtask rel sbom --plan <package-plan.json> [--workspace <dir>] --native <toml> \
                      --out <dir> [--artefacts <dir>] [--commit-time <YYYY-MM-DDThh:mm:ssZ>]
-       \n                     cargo xtask rel keys-check [--keys <dir>] [--doc <KEYS.md>] [--date <YYYY-MM-DD>]";
+       \n                     cargo xtask rel reg-check --apps <file> --registration <file> [--installed <dir> | --win-export <file>]
+       \n                     cargo xtask rel pkg-plan --matrix <file> --apps <file> --status <file> --phase <phase> --out <dir> [--check]
+       \n                     cargo xtask rel pkg-gate --plan <file> --matrix <file> --apps <file> --status <file> --phase <phase> --results <dir> --channel <channel> --branding <file> --out <dir>
+       \n                     cargo xtask rel keys-check [--keys <dir>] [--doc <KEYS.md>] [--date <YYYY-MM-DD>]
+       \n                     cargo xtask rel pkg-linux --plan <package-plan.json> --bin <dir> --out <dir> \
+                     [--workspace <dir>] [--registration <toml>] [--results <dir>] \
+                     [--commit-time <YYYY-MM-DDThh:mm:ssZ>] [--arch <arch>] [--package <id>] [--toolset wix3|wixl]\n                            \
+                     cargo xtask rel pkg-win (same options)\n                            \
+                     cargo xtask rel pkg-mac (same options)";
 const APPS_POLICY_USAGE: &str = "usage: cargo xtask apps-policy --workspace <dir> --registry-manifests <dir> \
                                  --apps-status <json> [--config apps-policy.toml]";
 const KERNEL_ALLOW_USAGE: &str =
@@ -84,6 +102,8 @@ fn main() -> ExitCode {
         Some("kernel-allow") => kernel_allow(&args[1..]),
         Some("datasets-check" | "data") => datasets_check(&args),
         Some("bench") => fid_xtask::bench::cli(&args[1..]),
+        Some("help-gaps") => fid_xtask::help_gaps::cli(&args[1..]),
+        Some("page-run") => fid_xtask::page_run::cli(&args[1..]),
         Some("bots-check") => bots_check(&args[1..]),
         Some("ci-plan") => fid_xtask::ci_plan::cli(&args[1..]),
         Some("bot-blocking") => bot_blocking(&args[1..]),
@@ -91,6 +111,12 @@ fn main() -> ExitCode {
         Some("plat-matrix") => fid_platform(&args, "plat-matrix"),
         Some("plat-hw") => fid_platform(&args, "plat-hw"),
         Some("plat-deploy") if args.get(1).map(String::as_str) == Some("netlist") => plat_deploy_netlist(&args[2..]),
+        Some("plat-deploy") if args.get(1).map(String::as_str) == Some("silent-unix") => {
+            fid_xtask::plat_deploy_silent_unix::cli(&args[2..])
+        }
+        Some("plat-deploy") if matches!(args.get(1).map(String::as_str), Some("silent-contract" | "silent-jobs")) => {
+            fid_xtask::plat_deploy_silent::cli(&args[1], &args[2..])
+        }
         Some("plat-gpu") if args.get(1).map(String::as_str) == Some("invariance") => plat_gpu_invariance(&args[2..]),
         Some("plat-gpu") if args.get(1).map(String::as_str) == Some("validate") => fid_platform(&args, "plat-gpu"),
         Some("plat-deploy")
@@ -158,10 +184,15 @@ fn main() -> ExitCode {
         {
             fid_xtask::qual::cra::class::status_cli(&args[3..])
         }
+        Some("qual") if args.get(1).map(String::as_str) == Some("sbom-check") => {
+            fid_xtask::qual::sbom_complete::cli(&args[2..])
+        }
         Some("qual") if args.get(1).map(String::as_str) == Some("vex") => fid_xtask::qual::vex::cli(&args[2..]),
         Some("qual") if args.get(1).map(String::as_str) == Some("vuln-scan") => {
             fid_xtask::qual::vuln_scan::cli(&args[2..])
         }
+        Some("apps-check") => apps_check::run(&args[1..]),
+        Some("parity") => parity::run(&args[1..]),
         Some("apps-policy") => apps_policy_check(&args[1..]),
         Some("study-tasks-check") => study_tasks_check(&args[1..]),
         Some("rel") if args.get(1).map(String::as_str) == Some("version-check") => version_check(&args[2..]),
@@ -172,11 +203,39 @@ fn main() -> ExitCode {
         Some("rel") if args.get(1).map(String::as_str) == Some("sbom") => rel_sbom(&args[2..]),
         Some("rel") if args.get(1).map(String::as_str) == Some("keys-check") => keys_check(&args[2..]),
         Some("rel") if args.get(1).map(String::as_str) == Some("gate") => fid_xtask::rel::gates::cli(&args[2..]),
+        Some("rel") if matches!(args.get(1).map(String::as_str), Some("os-check" | "os-readiness")) => {
+            fid_xtask::rel::ossign::cli(&args[1..])
+        }
+        Some("rel") if args.get(1).map(String::as_str) == Some("same") => fid_xtask::rel::same::cli(&args[2..]),
+        Some("rel") if matches!(args.get(1).map(String::as_str), Some("sign" | "sign-check" | "presign-digest")) => {
+            fid_xtask::rel::sign::cli(&args[1..])
+        }
+        Some("rel")
+            if matches!(
+                args.get(1).map(String::as_str),
+                Some("custody-check" | "approvers-check" | "approval-record")
+            ) =>
+        {
+            fid_xtask::rel::custody::cli(&args[1..])
+        }
+        Some("rel") if args.get(1).map(String::as_str) == Some("reg-check") => fid_xtask::rel::reg::run(&args[2..]),
+        Some("rel") if args.get(1).map(String::as_str) == Some("pkg-plan") => fid_xtask::rel::pkgplan::plan(&args[2..]),
+        Some("rel") if args.get(1).map(String::as_str) == Some("pkg-gate") => fid_xtask::rel::pkgplan::gate(&args[2..]),
         Some("rel") if args.get(1).map(String::as_str) == Some("notes") => fid_xtask::rel::notes::cli(&args[2..]),
+        Some("rel") if args.get(1).map(String::as_str) == Some("pkg-linux") => {
+            fid_xtask::rel::pkg_linux::cli(&args[2..])
+        }
+        Some("rel") if matches!(args.get(1).map(String::as_str), Some("promote-check" | "manifest" | "feed")) => {
+            fid_xtask::rel::channel::cli(&args[1..])
+        }
+        Some("rel") if args.get(1).map(String::as_str) == Some("pkg-mac") => fid_xtask::rel::pkg_mac::cli(&args[2..]),
+        Some("rel") if args.get(1).map(String::as_str) == Some("pkg-win") => fid_xtask::rel::pkg_win::cli(&args[2..]),
         _ => {
             eprintln!("{USAGE}");
             eprintln!("{LINT_USAGE}");
             eprintln!("{KERNEL_ALLOW_USAGE}");
+            eprintln!("{}", apps_check::USAGE);
+            eprintln!("{}", parity::USAGE);
             eprintln!("{APPS_POLICY_USAGE}");
             eprintln!("{MIG_LADDER_USAGE}");
             eprintln!("{MIG_SOURCES_USAGE}");
@@ -196,9 +255,17 @@ fn main() -> ExitCode {
             eprintln!("{}", fid_xtask::qual::threat::trigger::USAGE);
             eprintln!("{}", fid_xtask::qual::cra::support::USAGE);
             eprintln!("{}", fid_xtask::qual::cra::class::USAGE);
+            eprintln!("{}", fid_xtask::qual::sbom_complete::USAGE);
             eprintln!("{}", fid_xtask::qual::vex::USAGE);
             eprintln!("{}", fid_xtask::qual::vuln_scan::USAGE);
+            eprintln!("{}", fid_xtask::help_gaps::USAGE);
+            eprintln!("{}", fid_xtask::page_run::USAGE);
             eprintln!("{}", fid_xtask::rel::gates::USAGE);
+            eprintln!("{}", fid_xtask::rel::ossign::USAGE);
+            eprintln!("{}", fid_xtask::rel::same::USAGE);
+            eprintln!("{}", fid_xtask::rel::sign::USAGE);
+            eprintln!("{}", fid_xtask::rel::custody::USAGE);
+            eprintln!("{}", fid_xtask::rel::channel::USAGE);
             eprintln!("{}", fid_xtask::rel::notes::USAGE);
             eprintln!("{}", fid_xtask::fmt::USAGE);
             eprintln!("{}", fid_xtask::lint_gate::USAGE);

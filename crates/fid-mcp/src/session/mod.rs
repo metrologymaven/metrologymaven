@@ -2,8 +2,9 @@
 //! (spec node `AUTO.MCP.SESS`).
 //!
 //! Responsibilities:
-//! - Pinned MCP protocol revision ([`MCP_PROTOCOL_VERSION`] = `"2025-06-18"`) over bounded
-//!   line-delimited JSON-RPC 2.0 ([`crate::framing`]).
+//! - MCP 2026-07-28 per request ([`modern`]), and 2025-11-25 and 2025-06-18 for clients that begin
+//!   with `initialize`, over bounded line-delimited JSON-RPC 2.0 ([`crate::framing`], D-070). A
+//!   [`Session`] is one server process; it is not a conversation.
 //! - Single immutable [`AgentPrincipal`] bound at session start from the configured agent name
 //!   and a fresh RFC 9562 UUIDv7 session ID, paired with an immutable [`BranchRef`]
 //!   (`REQ-AUTO.MCP.SESS-001`, `CORE.BUS.PRIN`, `CORE.BUS.ROUTE`).
@@ -21,13 +22,14 @@
 
 #![deny(clippy::todo, clippy::unimplemented, clippy::unreachable)]
 
+pub mod modern;
 mod rpc;
 mod sanitize;
 
 pub use fid_surface::jobs::Uuid;
 pub use rpc::{
     ProgressToken, RequestId, ERR_INTERNAL, ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_METHOD_NOT_FOUND,
-    ERR_NOT_INITIALIZED, ERR_PARSE, MAX_MESSAGE_DEPTH, MAX_MESSAGE_ELEMENTS,
+    ERR_NOT_INITIALIZED, ERR_PARSE, ERR_UNSUPPORTED_VERSION, MAX_MESSAGE_DEPTH, MAX_MESSAGE_ELEMENTS,
 };
 pub use sanitize::{
     strip_override_args, strip_override_args_for_schema, MAX_ECHO_PATH_LEN, MAX_SANITIZE_DEPTH, MAX_SANITIZE_WARNINGS,
@@ -35,9 +37,9 @@ pub use sanitize::{
 
 use crate::adapter::{nothing_ran, AgentSession, AuditSink, Severity, Violation, CHANNEL};
 use crate::disclosure::{
-    cmp_command_id, default_result_schema, describe_tool, not_found_envelope, parse_enable_commands,
-    resolve_invoke_readonly, resolve_visible_command, search_tools, tool_cap_reached_envelope, EnableResult,
-    ReadonlyTarget, CMD_DESCRIBE_TOOL, CMD_ENABLE_TOOLS, CMD_INVOKE_READONLY, CMD_SEARCH_TOOLS,
+    cmp_command_id, default_result_schema, describe_tool, no_mcp_session_envelope, not_found_envelope,
+    parse_enable_commands, resolve_invoke_readonly, resolve_visible_command, search_tools, tool_cap_reached_envelope,
+    EnableResult, ReadonlyTarget, CMD_DESCRIBE_TOOL, CMD_ENABLE_TOOLS, CMD_INVOKE_READONLY, CMD_SEARCH_TOOLS,
     MAX_ENABLED_BEYOND_FRONT_DOOR,
 };
 use crate::framing::{write_canonical_line, FrameLine, FrameWriteError, LineReader, MAX_MESSAGE_BYTES};
@@ -45,6 +47,7 @@ use crate::profiles::ResolvedProfile;
 use crate::taint::{escape_delimiters, render_untrusted_text, taint_and_render, taint_envelope};
 use crate::text::first_forbidden;
 use crate::tools::{tool_for, McpError, McpTool, ToolKind};
+use crate::watch::ClientWatch;
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue};
 use fid_surface::jobs::{
     classify, BusEvent, BusRequest, BusTransport, CancelState, CancelStatus, InvocationId, KeySource, MonotonicClock,
@@ -53,6 +56,7 @@ use fid_surface::jobs::{
 use fid_surface::roots::{admit, is_root_config, PrincipalKind as RootsPrincipalKind};
 use fid_surface::{Envelope, ErrorCode, Outcome, Projection, SurfaceProjection};
 use fid_types::{CommandId, PrincipalKind};
+use modern::{neither_era, request_era, Era, MCP_HANDSHAKE_VERSIONS};
 use rpc::{error_response, notification, ok_response, parse_rpc_message, RpcMessage};
 use sanitize::safe_echo_tool_name;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -62,8 +66,19 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
 
-/// Pinned MCP specification protocol revision served by this crate (`AUTO.MCP.SESS`).
+/// The oldest protocol revision served to clients that begin with `initialize`.
 pub const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
+
+/// Most calls whose answer the client still waits for; a further one is not run.
+pub const MAX_PENDING_CALLS: usize = 64;
+/// Most cancelled calls that one result names.
+const MAX_NOTICES: usize = 16;
+
+/// The kind of the read error that says that the operator stopped the session.
+pub const STOPPED: io::ErrorKind = io::ErrorKind::ConnectionAborted;
+
+/// How long the calls that are under way may still take when the client has closed its input.
+pub const END_GRACE: Duration = Duration::from_secs(30);
 
 /// Default configured agent name when none is supplied.
 pub const DEFAULT_AGENT_NAME: &str = "fid-mcp";
@@ -106,6 +121,9 @@ const MAX_STUCK_TICKS: usize = 64;
 
 /// Sleep quantum used during bounded backoff once fast yields are exhausted.
 const WAIT_SLEEP_QUANTUM: Duration = Duration::from_millis(1);
+
+/// How often a session with a silent client looks at a transport that can end by itself, and at the client.
+const WATCH_INTERVAL: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone, Copy)]
 struct WaitBackoff {
@@ -158,6 +176,39 @@ impl WaitBackoff {
             }
         }
     }
+}
+
+/// A call that the bus has and the client waits for.
+#[derive(Debug, Clone)]
+struct PendingCall {
+    id: RequestId,
+    entry: CatalogEntry,
+    warnings: Vec<String>,
+    era: Era,
+    /// Only by revision 2026-07-28, where progress belongs to the open request.
+    progress_token: Option<ProgressToken>,
+    last_progress: f64,
+    /// The client cancelled the request, so nothing more is sent for it.
+    cancelled: bool,
+    /// A handshake client is told `accepted` if this turns out to be a job.
+    tell_job: bool,
+}
+
+/// What wakes the live loop.
+enum Live {
+    Frame(io::Result<FrameLine>),
+    /// The transport has something to receive.
+    Bus,
+}
+
+/// What a client sends to answer a question of the server. This server asks a client for nothing, so
+/// an answer is to nothing it asked. Above all it is not a person's approval (REQ-AUTO.MCP-013).
+const INPUT_KEYS: [&str; 2] = ["inputResponses", "requestState"];
+const NO_INPUT: &str = "this server asks for no input, so `inputResponses` and `requestState` are refused; a person \
+                        decides a filed request in the application";
+
+fn answers_input(params: Option<&CValue>) -> bool {
+    matches!(params, Some(CValue::Obj(p)) if INPUT_KEYS.iter().any(|k| p.contains_key(*k)))
 }
 
 struct LongRunningCall<'a> {
@@ -376,7 +427,7 @@ fn sanitize_branch_client(agent_name: &str) -> String {
         if ch.is_ascii_alphanumeric() {
             slug.push(ch.to_ascii_lowercase());
             prev_dash = false;
-        } else if (ch == '-' || ch == '_' || ch == ' ') && !prev_dash {
+        } else if !prev_dash {
             slug.push('-');
             prev_dash = true;
         }
@@ -400,6 +451,10 @@ pub struct SessionConfig {
     pub agent_name: String,
     /// Positive sequence number `n` in `agent/<client>/<n>` (default `1`).
     pub branch_index: u64,
+    /// Whether the client is told the branch: false where the app behind the transport names it.
+    pub tell_branch: bool,
+    /// List only the front door to clients of revision 2026-07-28, instead of all served tools.
+    pub list_front_door: bool,
     /// Value of `serverInfo.name` in the `initialize` response.
     pub server_name: String,
     /// Value of `serverInfo.version` in the `initialize` response.
@@ -416,6 +471,12 @@ pub struct SessionConfig {
     /// `AUTO.MCP.MODES.SELECT`). Reserved session keys (`agentPrincipal`, `branch`, `profile`,
     /// `sessionId`) cannot be overridden.
     pub init_meta: BTreeMap<String, CValue>,
+    /// Added to the `instructions` of the server: what the client should know of this session, and tell its person,
+    /// before the first call (REQ-AUTO.MCP.SESS-019). Text of the program, never of a project.
+    pub notice: Option<String>,
+    /// Asked while the session waits, so that no job runs on and no project stays locked for a client that has gone
+    /// (REQ-AUTO.MCP.SESS-018).
+    pub watch: ClientWatch,
 }
 
 impl Default for SessionConfig {
@@ -423,6 +484,8 @@ impl Default for SessionConfig {
         Self {
             agent_name: DEFAULT_AGENT_NAME.to_string(),
             branch_index: 1,
+            tell_branch: true,
+            list_front_door: false,
             server_name: DEFAULT_SERVER_NAME.to_string(),
             server_version: DEFAULT_SERVER_VERSION.to_string(),
             call_timeout: DEFAULT_CALL_TIMEOUT,
@@ -430,6 +493,8 @@ impl Default for SessionConfig {
             long_running_timeout: DEFAULT_LONG_RUNNING_TIMEOUT,
             long_running_commands: BTreeSet::new(),
             init_meta: BTreeMap::new(),
+            notice: None,
+            watch: ClientWatch::default(),
         }
     }
 }
@@ -471,7 +536,7 @@ pub struct SessionCatalog {
     by_command: BTreeMap<CommandId, usize>,
 }
 
-fn manifest_major(v: &CValue) -> Option<u32> {
+pub(crate) fn manifest_major(v: &CValue) -> Option<u32> {
     match v {
         CValue::U64(n) => u32::try_from(*n).ok(),
         CValue::I64(n) => u32::try_from(*n).ok(),
@@ -620,7 +685,7 @@ impl SessionCatalog {
     }
 
     /// Pre-lowercased ASCII search haystacks parallel to [`SessionCatalog::entries_by_command`].
-    pub(crate) fn search_haystacks(&self) -> &[String] {
+    pub fn search_haystacks(&self) -> &[String] {
         &self.search_haystacks
     }
 
@@ -678,8 +743,40 @@ pub trait McpTransport: BusTransport {
         false
     }
 
+    /// Whether the connection can end by itself while no call is under way, so that the session has to
+    /// look at it although its client is silent.
+    fn watched(&self) -> bool {
+        false
+    }
+
     /// Optional progress/yield hook invoked while the session waits for pending bus events.
     fn idle(&mut self) {}
+
+    /// Takes a function to call, from any thread, when there is something to receive. A transport
+    /// that never calls it is looked at regularly instead.
+    fn set_waker(&mut self, _wake: Box<dyn Fn() + Send>) {}
+
+    /// True if an accepted command need not be a job of the bus: it may be waiting, or run inside the
+    /// send. The session then tells a client `accepted` only once [`McpTransport::is_job`] says so,
+    /// because the result of anything else comes to nobody but the caller.
+    fn accepts_early(&self) -> bool {
+        false
+    }
+
+    /// Whether the bus runs the command sent under `key` as a job of its own.
+    fn is_job(&self, _key: Uuid) -> bool {
+        true
+    }
+
+    /// Takes back the command sent under `key`. True if it had not begun and never will.
+    fn withdraw(&mut self, _key: Uuid) -> bool {
+        false
+    }
+
+    /// Why the bus ended although nobody ended it.
+    fn failure(&self) -> Option<String> {
+        None
+    }
 }
 
 impl McpTransport for fid_surface::inproc::InProcTransport {
@@ -784,7 +881,10 @@ pub struct Session<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> {
     principal: AgentPrincipal,
     profile: ResolvedProfile,
     front_door_tools: BTreeSet<String>,
+    /// Tools listed to a handshake client.
     enabled_tools: BTreeSet<String>,
+    /// Every tool the profile serves.
+    served_tools: BTreeSet<String>,
     branch: BranchRef,
     catalog: SessionCatalog,
     tracker: Tracker<T, C, K>,
@@ -798,7 +898,16 @@ pub struct Session<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> {
     active_req_to_inv: BTreeMap<RequestId, InvocationId>,
     in_flight_invs: BTreeSet<InvocationId>,
     abandoned_invs: BTreeSet<InvocationId>,
+    /// What cancelled calls did all the same, for the next result (REQ-AUTO.MCP.SESS-016).
+    notices: Vec<String>,
+    /// Those beyond [`MAX_NOTICES`], which are only counted.
+    unnamed: usize,
     job_reports: VecDeque<CompletedJob>,
+    /// The revision by which the request being handled is served.
+    era: Era,
+    pending: BTreeMap<InvocationId, PendingCall>,
+    /// Open `subscriptions/listen` requests.
+    subscriptions: BTreeSet<RequestId>,
 }
 
 impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> fmt::Debug for Session<T, C, K> {
@@ -854,6 +963,8 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             }
         }
         let front_door_tools = enabled_tools.clone();
+        let served_tools =
+            profile.served.iter().filter_map(|c| catalog.tool_name_for_command(c)).map(str::to_string).collect();
 
         let tracker = Tracker::new(transport, clock.clone(), keys);
 
@@ -863,6 +974,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             profile,
             front_door_tools,
             enabled_tools,
+            served_tools,
             branch,
             catalog,
             tracker,
@@ -876,7 +988,12 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             active_req_to_inv: BTreeMap::new(),
             in_flight_invs: BTreeSet::new(),
             abandoned_invs: BTreeSet::new(),
+            notices: Vec::new(),
+            unnamed: 0,
             job_reports: VecDeque::new(),
+            era: Era::Handshake,
+            pending: BTreeMap::new(),
+            subscriptions: BTreeSet::new(),
         })
     }
 
@@ -1056,6 +1173,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
         let count = self.tracker.pump(&mut updates);
         self.emit_progress_updates(&updates, out)?;
         self.reap_finished_jobs(out)?;
+        self.settle_calls(out)?;
         Ok(count)
     }
 
@@ -1064,8 +1182,24 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
     /// tests. Always cancels any remaining active jobs before returning, including on `BrokenPipe`.
     pub fn serve_stdio_sync<R: BufRead, W: Write>(&mut self, reader: R, mut writer: W) -> Result<(), SessionError> {
         let res = self.serve_stdio_sync_loop(reader, &mut writer);
+        self.finish(res, &mut writer)
+    }
+
+    /// Ends a served session: what is still unanswered is answered with what is certain, jobs are
+    /// cancelled and subscriptions closed. A bus that ended by itself is an error.
+    fn finish<W: Write>(&mut self, res: Result<(), SessionError>, out: &mut W) -> Result<(), SessionError> {
         let _ = self.cancel_active_jobs();
-        res
+        if res.is_ok() {
+            for inv in self.pending.keys().copied().collect::<Vec<_>>() {
+                self.settle(inv, out)?;
+            }
+        }
+        self.close_subscriptions(out);
+        res?;
+        match self.tracker.transport().failure() {
+            Some(why) => Err(SessionError::Io(why)),
+            None => Ok(()),
+        }
     }
 
     fn serve_stdio_sync_loop<R: BufRead, W: Write>(&mut self, reader: R, writer: &mut W) -> Result<(), SessionError> {
@@ -1076,7 +1210,9 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
                 break;
             }
             let frame = lines.read_line().map_err(|e| SessionError::Io(e.to_string()))?;
-            if !self.dispatch_frame(frame, writer)? {
+            let more = self.dispatch_frame(frame, writer)?;
+            self.wait_for_calls(None, writer)?;
+            if !more {
                 break;
             }
             let _ = self.pump_bus(writer)?;
@@ -1089,7 +1225,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
 
     /// Runs the interactive stdio session loop using a dedicated bounded reader thread so
     /// asynchronous `notifications/progress` messages are emitted every `poll_interval` while
-    /// stdin is idle, with zero idle CPU burn when no long-running jobs are active. Always cancels
+    /// stdin is idle, and without polling when nothing runs and no [`ClientWatch`] is set. Always cancels
     /// any remaining active jobs before returning (on EOF, transport disconnect, reader error, or
     /// stdout `BrokenPipe`).
     pub fn serve_stdio_live<R: Read + Send + 'static, W: Write>(
@@ -1099,8 +1235,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
         poll_interval: Duration,
     ) -> Result<(), SessionError> {
         let res = self.serve_stdio_live_loop(reader, &mut writer, poll_interval);
-        let _ = self.cancel_active_jobs();
-        res
+        self.finish(res, &mut writer)
     }
 
     fn serve_stdio_live_loop<R: Read + Send + 'static, W: Write>(
@@ -1110,7 +1245,10 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
         poll_interval: Duration,
     ) -> Result<(), SessionError> {
         let poll = if poll_interval.is_zero() { Duration::from_millis(5) } else { poll_interval };
-        let (tx, rx) = mpsc::sync_channel::<io::Result<FrameLine>>(LIVE_READER_CHANNEL_CAP);
+        let (tx, rx) = mpsc::sync_channel::<Live>(LIVE_READER_CHANNEL_CAP);
+        let wake = tx.clone();
+        // If the channel is full, the loop is awake already.
+        self.tracker.transport_mut().set_waker(Box::new(move || drop(wake.try_send(Live::Bus))));
 
         let _reader_thread = thread::spawn(move || {
             let mut lines = LineReader::new(BufReader::new(reader));
@@ -1120,7 +1258,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
                     &res,
                     Ok(FrameLine::Eof | FrameLine::PartialEof | FrameLine::OversizedBudgetExceeded { .. }) | Err(_)
                 );
-                if tx.send(res).is_err() || is_terminal {
+                if tx.send(Live::Frame(res)).is_err() || is_terminal {
                     break;
                 }
             }
@@ -1131,40 +1269,51 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             if self.tracker.transport().is_disconnected() {
                 break;
             }
-            if self.has_active_jobs() {
-                match rx.recv_timeout(poll) {
-                    Ok(Ok(frame)) => {
-                        if !self.dispatch_frame(frame, writer)? {
-                            break;
-                        }
-                    }
-                    Ok(Err(e)) => return Err(SessionError::Io(e.to_string())),
-                    Err(RecvTimeoutError::Timeout) => {
-                        self.tracker.transport_mut().idle();
-                    }
-                    Err(RecvTimeoutError::Disconnected) => break,
-                }
-            } else {
-                match rx.recv() {
-                    Ok(Ok(frame)) => {
-                        if !self.dispatch_frame(frame, writer)? {
-                            break;
-                        }
-                    }
-                    Ok(Err(e)) => return Err(SessionError::Io(e.to_string())),
-                    Err(_) => break,
-                }
+            let busy = self.has_active_jobs() || !self.pending.is_empty();
+            if self.config.watch.is_gone() {
+                // As the next write would find out, if there were one.
+                return Err(FrameWriteError::Io(std::io::ErrorKind::BrokenPipe.into()).into());
             }
-            let _ = self.pump_bus(writer)?;
-            if self.tracker.transport().is_disconnected() {
-                break;
+            let received = if busy || self.tracker.transport().watched() || self.config.watch.is_on() {
+                let wait = if busy { poll } else { WATCH_INTERVAL.max(poll) };
+                rx.recv_timeout(wait)
+            } else {
+                rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            };
+            match received {
+                Ok(Live::Frame(Ok(frame))) => {
+                    if !self.dispatch_frame(frame, writer)? {
+                        // The client sends no more, but may still read what it asked for.
+                        let deadline = self.now().saturating_add(END_GRACE);
+                        self.wait_for_calls(Some(deadline), writer)?;
+                        break;
+                    }
+                }
+                // The operator ends the session: nothing more begins, and what runs is waited for.
+                Ok(Live::Frame(Err(e))) if e.kind() == STOPPED => {
+                    let _ = self.cancel_active_jobs();
+                    let deadline = self.now().saturating_add(END_GRACE);
+                    self.wait_for_calls(Some(deadline), writer)?;
+                    break;
+                }
+                Ok(Live::Frame(Err(e))) => return Err(SessionError::Io(e.to_string())),
+                Ok(Live::Bus) => {}
+                Err(RecvTimeoutError::Timeout) => self.tracker.transport_mut().idle(),
+                Err(RecvTimeoutError::Disconnected) => break,
             }
         }
         Ok(())
     }
 
-    /// Processes a single complete JSON-RPC line (without trailing newline).
+    /// Processes a single complete JSON-RPC line (without trailing newline) and waits for the answer.
     pub fn handle_line<W: Write>(&mut self, line: &[u8], out: &mut W) -> Result<(), SessionError> {
+        self.dispatch_line(line, out)?;
+        self.wait_for_calls(None, out)
+    }
+
+    /// Processes a line. A call that the bus is still running is answered later, by
+    /// [`Session::pump_bus`].
+    fn dispatch_line<W: Write>(&mut self, line: &[u8], out: &mut W) -> Result<(), SessionError> {
         let msg = match parse_rpc_message(line) {
             Ok(m) => m,
             Err(err) => {
@@ -1184,7 +1333,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
     fn dispatch_frame<W: Write>(&mut self, frame: FrameLine, out: &mut W) -> Result<bool, SessionError> {
         match frame {
             FrameLine::Line(bytes) => {
-                self.handle_line(&bytes, out)?;
+                self.dispatch_line(&bytes, out)?;
                 Ok(true)
             }
             FrameLine::Oversized { .. } => {
@@ -1226,10 +1375,32 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
         params: Option<CValue>,
         out: &mut W,
     ) -> Result<(), SessionError> {
-        if self.active_req_to_inv.contains_key(&id) {
-            let resp = error_response(Some(&id), ERR_INVALID_REQUEST, "duplicate in-flight request id");
-            write_canonical_line(out, &resp)?;
-            return Ok(());
+        if self.active_req_to_inv.contains_key(&id)
+            || self.subscriptions.contains(&id)
+            || self.pending.values().any(|c| c.id == id)
+        {
+            return self.refuse(&id, ERR_INVALID_REQUEST, "duplicate in-flight request id", out);
+        }
+        self.era = match request_era(&id, params.as_ref()) {
+            Ok(era) => era,
+            Err(error) => return Ok(write_canonical_line(out, &error)?),
+        };
+        if self.era == Era::Modern {
+            if answers_input(params.as_ref()) {
+                return self.refuse(&id, ERR_INVALID_PARAMS, NO_INPUT, out);
+            }
+            return match method {
+                "server/discover" => self.handle_discover(&id, out),
+                "tools/list" => self.handle_modern_list(&id, params, out),
+                "tools/call" => self.handle_tools_call(id, params, out),
+                "subscriptions/listen" => self.handle_listen(id, params, out),
+                _ => self.refuse(&id, ERR_METHOD_NOT_FOUND, "method not found", out),
+            };
+        }
+        if self.handshake == HandshakeState::Uninitialised
+            && matches!(method, "server/discover" | "tools/list" | "tools/call" | "subscriptions/listen")
+        {
+            return Ok(write_canonical_line(out, &neither_era(&id))?);
         }
         match method {
             "initialize" => self.handle_initialize(&id, params, out),
@@ -1276,11 +1447,18 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             write_canonical_line(out, &resp)?;
             return Ok(());
         }
+        // The version asked for if it is known, else the newest of the handshake revisions.
+        let [mut version, _] = MCP_HANDSHAKE_VERSIONS;
         if let Some(p) = params {
             if !matches!(p, CValue::Obj(_)) {
                 let resp = error_response(Some(id), ERR_INVALID_PARAMS, "initialize params must be an object");
                 write_canonical_line(out, &resp)?;
                 return Ok(());
+            }
+            if let CValue::Obj(p) = &p {
+                if let Some(CValue::Str(v)) = p.get("protocolVersion") {
+                    version = MCP_HANDSHAKE_VERSIONS.iter().find(|known| *known == v).copied().unwrap_or(version);
+                }
             }
             // Note (CORE.BUS.PRIN REQ-007, C6): `clientInfo` is untrusted display data and is
             // intentionally never read for principal identity, role, approval, or branch.
@@ -1288,12 +1466,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
 
         self.handshake = HandshakeState::AwaitingInitialized;
 
-        let mut meta = self.config.init_meta.clone();
-        // Reserved session identity fields are authoritative and never overridable via init_meta.
-        meta.insert("agentPrincipal".to_string(), CValue::Str(self.principal.identity().to_string()));
-        meta.insert("branch".to_string(), CValue::Str(self.branch.as_str().to_string()));
-        meta.insert("profile".to_string(), CValue::Str(self.profile.name.clone()));
-        meta.insert("sessionId".to_string(), CValue::Str(self.id.to_string()));
+        let meta = self.configuration_meta();
 
         let mut tools_cap = BTreeMap::new();
         tools_cap.insert("listChanged".to_string(), CValue::Bool(true));
@@ -1308,12 +1481,42 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
         let mut result = BTreeMap::new();
         result.insert("_meta".to_string(), CValue::Obj(meta));
         result.insert("capabilities".to_string(), CValue::Obj(capabilities));
-        result.insert("protocolVersion".to_string(), CValue::Str(MCP_PROTOCOL_VERSION.to_string()));
+        result.insert("instructions".to_string(), CValue::Str(self.instructions(Era::Handshake)));
+        result.insert("protocolVersion".to_string(), CValue::Str(version.to_string()));
         result.insert("serverInfo".to_string(), CValue::Obj(server_info));
 
         let resp = ok_response(id, CValue::Obj(result));
         write_canonical_line(out, &resp)?;
         Ok(())
+    }
+
+    /// How the operator configured this server, for the client to show. Neither `initialize` nor
+    /// any other request changes it.
+    fn configuration_meta(&self) -> BTreeMap<String, CValue> {
+        let mut meta = self.config.init_meta.clone();
+        // Reserved session identity fields are authoritative and never overridable via init_meta.
+        meta.insert("agentPrincipal".to_string(), CValue::Str(self.principal.identity().to_string()));
+        meta.remove("branch");
+        if self.config.tell_branch {
+            meta.insert("branch".to_string(), CValue::Str(self.branch.as_str().to_string()));
+        }
+        meta.insert("profile".to_string(), CValue::Str(self.profile.name.clone()));
+        meta.insert("sessionId".to_string(), CValue::Str(self.id.to_string()));
+        meta
+    }
+
+    /// Answers a request with `result`, in the form of the revision it is served by.
+    fn reply<W: Write>(&self, id: &RequestId, result: CValue, out: &mut W) -> Result<(), SessionError> {
+        self.reply_as(self.era, id, result, out)
+    }
+
+    fn reply_as<W: Write>(&self, era: Era, id: &RequestId, result: CValue, out: &mut W) -> Result<(), SessionError> {
+        let result = if era == Era::Modern { self.modern_result(result) } else { result };
+        Ok(write_canonical_line(out, &ok_response(id, result))?)
+    }
+
+    fn refuse<W: Write>(&self, id: &RequestId, code: i32, message: &str, out: &mut W) -> Result<(), SessionError> {
+        Ok(write_canonical_line(out, &error_response(Some(id), code, message))?)
     }
 
     fn handle_ping<W: Write>(
@@ -1385,7 +1588,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
         params: Option<CValue>,
         out: &mut W,
     ) -> Result<(), SessionError> {
-        if self.handshake != HandshakeState::Initialized {
+        if self.era == Era::Handshake && self.handshake != HandshakeState::Initialized {
             let resp = error_response(Some(&id), ERR_NOT_INITIALIZED, "session not initialized");
             write_canonical_line(out, &resp)?;
             return Ok(());
@@ -1396,6 +1599,12 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             write_canonical_line(out, &resp)?;
             return Ok(());
         };
+
+        for key in INPUT_KEYS {
+            if obj.contains_key(key) {
+                return self.refuse(&id, ERR_INVALID_PARAMS, NO_INPUT, out);
+            }
+        }
 
         let Some(CValue::Str(tool_name)) = obj.remove("name") else {
             let resp = error_response(Some(&id), ERR_INVALID_PARAMS, "tools/call requires string `name`");
@@ -1438,13 +1647,14 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
         };
 
         // Step 1 (D-035): unknown, disabled/unserved, and forbidden M1/S1/A0/root-config tools
-        // return the exact same -32602 error shape and message format.
-        let entry = if self.enabled_tools.contains(&tool_name) { self.catalog.get(&tool_name).cloned() } else { None };
+        // return the exact same -32602 error shape and message format, with the same way on.
+        let callable = if self.era == Era::Modern { &self.served_tools } else { &self.enabled_tools };
+        let entry = if callable.contains(&tool_name) { self.catalog.get(&tool_name).cloned() } else { None };
         let Some(entry) = entry else {
             let resp = error_response(
                 Some(&id),
                 ERR_INVALID_PARAMS,
-                format!("unknown tool: {}", safe_echo_tool_name(&tool_name)),
+                format!("unknown tool: {}{}", safe_echo_tool_name(&tool_name), self.era.how_to_find_a_tool()),
             );
             write_canonical_line(out, &resp)?;
             return Ok(());
@@ -1465,8 +1675,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
         if let Err(root_err) = admit(RootsPrincipalKind::Agent, &entry.projection, &cleaned_args) {
             let env = root_err.to_envelope(entry.tool.command.as_str());
             let result = format_call_tool_result(&env, entry.result_schema.as_ref(), &warnings);
-            let resp = ok_response(&id, result);
-            write_canonical_line(out, &resp)?;
+            self.reply(&id, result, out)?;
             return Ok(());
         }
 
@@ -1487,10 +1696,10 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             || self.config.long_running_commands.contains(&call.entry.tool.command))
             && call.entry.tool.kind == ToolKind::Direct;
 
-        if is_long_running {
+        if is_long_running && self.era == Era::Handshake && !self.tracker.transport().accepts_early() {
             self.run_long_running_call(call, out)
         } else {
-            self.run_normal_call(&call.id, call.tool_name, call.entry, call.cleaned_args, call.warnings, out)
+            self.start_call(call, is_long_running, out)
         }
     }
 
@@ -1506,18 +1715,21 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
         let result_schema = effective_disclosure_result_schema(entry);
         match kind {
             LocalDisclosure::SearchTools => {
-                let env = search_tools(&self.catalog, &self.profile, Some(&self.enabled_tools), cleaned_args);
+                let callable = if self.era == Era::Modern { &self.served_tools } else { &self.enabled_tools };
+                let env = search_tools(&self.catalog, &self.profile, Some(callable), cleaned_args);
                 let result = format_call_tool_result(&env, result_schema.as_ref(), warnings);
-                let resp = ok_response(id, result);
-                write_canonical_line(out, &resp)?;
+                self.reply(id, result, out)?;
                 Ok(())
             }
             LocalDisclosure::DescribeTool => {
                 let env = describe_tool(&self.catalog, &self.profile, cleaned_args);
                 let result = format_call_tool_result(&env, result_schema.as_ref(), warnings);
-                let resp = ok_response(id, result);
-                write_canonical_line(out, &resp)?;
+                self.reply(id, result, out)?;
                 Ok(())
+            }
+            LocalDisclosure::EnableTools if self.era == Era::Modern => {
+                let result = format_call_tool_result(&no_mcp_session_envelope(), result_schema.as_ref(), warnings);
+                self.reply(id, result, out)
             }
             LocalDisclosure::EnableTools => {
                 self.handle_enable_tools_call(id, result_schema.as_ref(), cleaned_args, warnings, out)
@@ -1537,8 +1749,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             Ok(cmds) => cmds,
             Err(env) => {
                 let result = format_call_tool_result(&env, result_schema, warnings);
-                let resp = ok_response(id, result);
-                write_canonical_line(out, &resp)?;
+                self.reply(id, result, out)?;
                 return Ok(());
             }
         };
@@ -1549,8 +1760,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             let Some(target) = resolve_visible_command(&self.catalog, &self.profile, raw_cmd) else {
                 let env = not_found_envelope(CMD_ENABLE_TOOLS);
                 let result = format_call_tool_result(&env, result_schema, warnings);
-                let resp = ok_response(id, result);
-                write_canonical_line(out, &resp)?;
+                self.reply(id, result, out)?;
                 return Ok(());
             };
             resolved_names.insert(target.tool.name.clone());
@@ -1565,8 +1775,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
         if current_beyond.saturating_add(new_beyond) > MAX_ENABLED_BEYOND_FRONT_DOOR {
             let env = tool_cap_reached_envelope(MAX_ENABLED_BEYOND_FRONT_DOOR, current_beyond, new_beyond);
             let result = format_call_tool_result(&env, result_schema, warnings);
-            let resp = ok_response(id, result);
-            write_canonical_line(out, &resp)?;
+            self.reply(id, result, out)?;
             return Ok(());
         }
 
@@ -1580,8 +1789,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
         let enabled: Vec<String> = resolved_names.into_iter().collect();
         let env = Envelope::computed(CMD_ENABLE_TOOLS, EnableResult { enabled }.to_value());
         let result = format_call_tool_result(&env, result_schema, warnings);
-        let resp = ok_response(id, result);
-        write_canonical_line(out, &resp)?;
+        self.reply(id, result, out)?;
         if added > 0 {
             let notif = notification("notifications/tools/list_changed", None);
             write_canonical_line(out, &notif)?;
@@ -1606,8 +1814,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             ReadonlyTarget::Allowed { entry, inner_args } => (entry.clone(), inner_args),
             ReadonlyTarget::Rejected(env) => {
                 let result = format_call_tool_result(&env, outer_entry.result_schema.as_ref(), &outer_warnings);
-                let resp = ok_response(&id, result);
-                write_canonical_line(out, &resp)?;
+                self.reply(&id, result, out)?;
                 return Ok(());
             }
         };
@@ -1619,8 +1826,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
         if let Err(root_err) = admit(RootsPrincipalKind::Agent, &target.projection, &cleaned_inner_args) {
             let env = root_err.to_envelope(target.tool.command.as_str());
             let result = format_call_tool_result(&env, target.result_schema.as_ref(), &warnings);
-            let resp = ok_response(&id, result);
-            write_canonical_line(out, &resp)?;
+            self.reply(&id, result, out)?;
             return Ok(());
         }
 
@@ -1642,78 +1848,193 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
         )
     }
 
-    fn run_normal_call<W: Write>(
+    /// Gives a call to the bus. [`Session::settle_calls`] answers it when the bus has finished.
+    fn start_call<W: Write>(
         &mut self,
-        id: &RequestId,
-        tool_name: &str,
-        entry: &CatalogEntry,
-        cleaned_args: CValue,
-        warnings: Vec<String>,
+        call: LongRunningCall<'_>,
+        long_running: bool,
         out: &mut W,
     ) -> Result<(), SessionError> {
-        let inv_id = match self.tracker.submit(entry.tool.command.clone(), cleaned_args, self.config.call_timeout) {
-            Ok(inv_id) => inv_id,
-            Err(_tracker_err) => {
-                // Submission failed before anything left the surface -> honest NotRun.
-                let env = Envelope::bare(entry.tool.command.as_str(), Outcome::NotRun);
-                let result = format_call_tool_result(&env, entry.result_schema.as_ref(), &warnings);
-                let resp = ok_response(id, result);
-                write_canonical_line(out, &resp)?;
-                return Ok(());
-            }
+        let LongRunningCall { id, tool_name: _, entry, cleaned_args, warnings, progress_token } = call;
+        let command = entry.tool.command.clone();
+        let timeout = if long_running { self.config.long_running_timeout } else { self.config.call_timeout };
+        let submitted = if self.pending.len() < MAX_PENDING_CALLS {
+            self.tracker.submit(command, cleaned_args, timeout).ok()
+        } else {
+            None
+        };
+        let Some(inv_id) = submitted else {
+            // Nothing left the surface, or too much is under way: honestly not run.
+            let env = Envelope::bare(entry.tool.command.as_str(), Outcome::NotRun);
+            let result = format_call_tool_result(&env, entry.result_schema.as_ref(), &warnings);
+            return self.reply(&id, result, out);
         };
         self.in_flight_invs.insert(inv_id);
+        let tell_job = long_running && self.era == Era::Handshake;
+        let progress_token = progress_token.filter(|_| self.era == Era::Modern || tell_job);
+        let call = PendingCall {
+            id,
+            entry: entry.clone(),
+            warnings,
+            era: self.era,
+            progress_token,
+            last_progress: -1.0,
+            cancelled: false,
+            tell_job,
+        };
+        self.pending.insert(inv_id, call);
+        Ok(())
+    }
 
-        let start = self.now();
-        let deadline = self.tracker.deadline(inv_id).unwrap_or_else(|| start.saturating_add(self.config.call_timeout));
-        let mut backoff = WaitBackoff::new(start);
+    /// Answers every pending call that has finished, or all of them if the bus is gone.
+    fn settle_calls<W: Write>(&mut self, out: &mut W) -> Result<(), SessionError> {
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        let gone = self.tracker.transport().is_disconnected();
+        let over: Vec<InvocationId> = self
+            .pending
+            .keys()
+            .copied()
+            .filter(|inv| gone || matches!(self.tracker.state(*inv), Some(State::Finished(_)) | None))
+            .collect();
+        for inv in over {
+            self.settle(inv, out)?;
+        }
+        let jobs: Vec<InvocationId> = self
+            .pending
+            .iter()
+            .filter(|(inv, call)| {
+                let key = self.tracker.key(**inv);
+                call.tell_job && !call.cancelled && key.is_some_and(|k| self.tracker.transport().is_job(k))
+            })
+            .map(|(inv, _)| *inv)
+            .collect();
+        for inv in jobs {
+            self.tell_accepted(inv, out)?;
+        }
+        Ok(())
+    }
 
+    /// Answers a handshake client that its call has become a job, which is tracked from here on.
+    fn tell_accepted<W: Write>(&mut self, inv_id: InvocationId, out: &mut W) -> Result<(), SessionError> {
+        let Some(State::Accepted { job }) = self.tracker.state(inv_id).cloned() else { return Ok(()) };
+        let Some(call) = self.pending.remove(&inv_id) else { return Ok(()) };
+        self.in_flight_invs.remove(&inv_id);
+        self.active_req_to_inv.insert(call.id.clone(), inv_id);
+        let command = call.entry.tool.command.clone();
+        let envelope =
+            Envelope { job_id: Some(job.to_string()), ..Envelope::bare(command.as_str(), Outcome::Accepted) };
+        self.active_jobs_by_inv.insert(
+            inv_id,
+            ActiveJob {
+                job_id: job,
+                req_id: call.id.clone(),
+                tool_name: call.entry.tool.name.clone(),
+                command,
+                kind: call.entry.tool.kind,
+                progress_token: call.progress_token,
+                last_progress: call.last_progress.max(0.0),
+                cancel_requested: false,
+            },
+        );
+        let result = format_call_tool_result(&envelope, call.entry.result_schema.as_ref(), &call.warnings);
+        self.reply_as(call.era, &call.id, result, out)
+    }
+
+    /// Answers one pending call with its result, or with what is certain if it has none.
+    fn settle<W: Write>(&mut self, inv_id: InvocationId, out: &mut W) -> Result<(), SessionError> {
+        let Some(call) = self.pending.remove(&inv_id) else { return Ok(()) };
+        self.in_flight_invs.remove(&inv_id);
+        let command = call.entry.tool.command.as_str();
+        // A call that ran out of time must not begin after the client was told so.
+        let late = self.tracker.report(inv_id).is_some_and(|r| r.reason == Reason::Deadline);
+        let key = self.tracker.key(inv_id);
+        let withdrawn = late && key.is_some_and(|k| self.tracker.transport_mut().withdraw(k));
+        let env = if matches!(self.tracker.state(inv_id), Some(State::Finished(_)) | None) {
+            match self.tracker.take(inv_id) {
+                Some(_) if withdrawn => Envelope::bare(command, Outcome::NotRun),
+                Some(report) => {
+                    let tool = call.entry.tool.name.as_str();
+                    self.record_protocol_violation_if_any(tool, &call.entry.tool.command, &report);
+                    self.verify_post_call_envelope(tool, &call.entry, report.envelope)
+                }
+                None => Envelope::bare(command, Outcome::NoReply),
+            }
+        } else {
+            self.abandoned_invs.insert(inv_id);
+            self.honest_unfinished_envelope(inv_id, command)
+        };
+        if call.cancelled {
+            self.note_cancelled(command, &env);
+            return Ok(());
+        }
+        let warnings = self.with_notices(&call.warnings);
+        let result = format_call_tool_result(&env, call.entry.result_schema.as_ref(), &warnings);
+        self.reply_as(call.era, &call.id, result, out)
+    }
+
+    /// Remembers what a cancelled call did all the same, or may have done: the client may send it again and
+    /// has to know that the first one counted, or that nobody knows.
+    fn note_cancelled(&mut self, command: &str, env: &Envelope) {
+        let what = match (&env.outcome, &env.journal_entry_hash, &env.request_id) {
+            (Outcome::Committed, Some(entry), _) => {
+                format!("had already begun; it committed its change as entry {entry}")
+            }
+            (Outcome::RequestFiled, _, Some(request)) => format!("had already begun; it filed request {request}"),
+            (Outcome::NoReply, _, _) => {
+                "gave no reply and may have been carried out; read the journal before you repeat it".to_string()
+            }
+            _ => return,
+        };
+        if self.notices.len() < MAX_NOTICES {
+            self.notices.push(format!("a call of {command} that you cancelled {what}"));
+        } else {
+            self.unnamed += 1;
+        }
+    }
+
+    /// The notices on cancelled calls, each told once, and then `warnings`.
+    fn with_notices(&mut self, warnings: &[String]) -> Vec<String> {
+        let mut all = std::mem::take(&mut self.notices);
+        match std::mem::take(&mut self.unnamed) {
+            0 => {}
+            n => all.push(format!(
+                "{n} more calls that you cancelled changed something all the same, or may have; read the journal"
+            )),
+        }
+        all.extend(warnings.iter().cloned());
+        all
+    }
+
+    /// Waits until every pending call is answered, or `deadline`. Ends early, with honest answers,
+    /// if the bus is gone or the clock stands still.
+    fn wait_for_calls<W: Write>(&mut self, deadline: Option<Duration>, out: &mut W) -> Result<(), SessionError> {
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        let mut backoff = WaitBackoff::new(self.now());
         loop {
             let events = self.pump_bus(out)?;
-            if matches!(self.tracker.state(inv_id), Some(State::Finished(_))) {
-                break;
-            }
-            if self.tracker.transport().is_disconnected() {
-                let env = self.honest_unfinished_envelope(inv_id, entry.tool.command.as_str());
-                self.in_flight_invs.remove(&inv_id);
-                self.abandoned_invs.insert(inv_id);
-                let result = format_call_tool_result(&env, entry.result_schema.as_ref(), &warnings);
-                let resp = ok_response(id, result);
-                write_canonical_line(out, &resp)?;
+            if self.pending.is_empty() {
                 return Ok(());
             }
-
+            let now = self.now();
             if events > 0 {
-                backoff.note_events(self.now());
+                backoff.note_events(now);
                 continue;
             }
-
             self.tracker.transport_mut().idle();
-            let cur_now = self.now();
-            let remaining = deadline.saturating_sub(cur_now);
-            if matches!(backoff.step_idle(cur_now, remaining), WaitStep::ClockFrozen) {
-                let env = self.honest_unfinished_envelope(inv_id, entry.tool.command.as_str());
-                self.in_flight_invs.remove(&inv_id);
-                self.abandoned_invs.insert(inv_id);
-                let result = format_call_tool_result(&env, entry.result_schema.as_ref(), &warnings);
-                let resp = ok_response(id, result);
-                write_canonical_line(out, &resp)?;
+            let own = self.pending.keys().filter_map(|inv| self.tracker.deadline(*inv)).min();
+            let end = own.into_iter().chain(deadline).min().unwrap_or(now);
+            let late = deadline.is_some_and(|d| now >= d);
+            if late || matches!(backoff.step_idle(self.now(), end.saturating_sub(now)), WaitStep::ClockFrozen) {
+                for inv in self.pending.keys().copied().collect::<Vec<_>>() {
+                    self.settle(inv, out)?;
+                }
                 return Ok(());
             }
         }
-
-        self.in_flight_invs.remove(&inv_id);
-        let env = match self.tracker.take(inv_id) {
-            Some(report) => {
-                self.record_protocol_violation_if_any(tool_name, &entry.tool.command, &report);
-                self.verify_post_call_envelope(tool_name, entry, report.envelope)
-            }
-            None => Envelope::bare(entry.tool.command.as_str(), Outcome::NoReply),
-        };
-        let result = format_call_tool_result(&env, entry.result_schema.as_ref(), &warnings);
-        let resp = ok_response(id, result);
-        write_canonical_line(out, &resp)?;
-        Ok(())
     }
 
     fn run_long_running_call<W: Write>(&mut self, call: LongRunningCall<'_>, out: &mut W) -> Result<(), SessionError> {
@@ -1724,8 +2045,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
                 Err(_tracker_err) => {
                     let env = Envelope::bare(entry.tool.command.as_str(), Outcome::NotRun);
                     let result = format_call_tool_result(&env, entry.result_schema.as_ref(), &warnings);
-                    let resp = ok_response(&id, result);
-                    write_canonical_line(out, &resp)?;
+                    self.reply(&id, result, out)?;
                     return Ok(());
                 }
             };
@@ -1783,9 +2103,9 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
                         job_id: Some(job.to_string()),
                         ..Envelope::bare(entry.tool.command.as_str(), Outcome::Accepted)
                     };
+                    let warnings = self.with_notices(&warnings);
                     let result = format_call_tool_result(&env, entry.result_schema.as_ref(), &warnings);
-                    let resp = ok_response(&id, result);
-                    write_canonical_line(out, &resp)?;
+                    self.reply(&id, result, out)?;
 
                     // Immediately flush any early progress updates in order.
                     if let Some(ref tok) = progress_token {
@@ -1810,9 +2130,9 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
                     }
                     self.reap_finished_jobs(out)?;
 
+                    let warnings = self.with_notices(&warnings);
                     let result = format_call_tool_result(&env, entry.result_schema.as_ref(), &warnings);
-                    let resp = ok_response(&id, result);
-                    write_canonical_line(out, &resp)?;
+                    self.reply(&id, result, out)?;
                     return Ok(());
                 }
                 Some(State::Created | State::Sent) | None => {
@@ -1828,9 +2148,9 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
                 let env = self.honest_unfinished_envelope(inv_id, entry.tool.command.as_str());
                 self.in_flight_invs.remove(&inv_id);
                 self.abandoned_invs.insert(inv_id);
+                let warnings = self.with_notices(&warnings);
                 let result = format_call_tool_result(&env, entry.result_schema.as_ref(), &warnings);
-                let resp = ok_response(&id, result);
-                write_canonical_line(out, &resp)?;
+                self.reply(&id, result, out)?;
                 return Ok(());
             }
 
@@ -1846,9 +2166,9 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
                 let env = self.honest_unfinished_envelope(inv_id, entry.tool.command.as_str());
                 self.in_flight_invs.remove(&inv_id);
                 self.abandoned_invs.insert(inv_id);
+                let warnings = self.with_notices(&warnings);
                 let result = format_call_tool_result(&env, entry.result_schema.as_ref(), &warnings);
-                let resp = ok_response(&id, result);
-                write_canonical_line(out, &resp)?;
+                self.reply(&id, result, out)?;
                 return Ok(());
             }
         }
@@ -1864,6 +2184,17 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
         let Some(req_id) = RequestId::from_cvalue(raw_req_id) else {
             return Ok(());
         };
+        // Closing a subscription needs no answer.
+        if self.subscriptions.remove(&req_id) {
+            return Ok(());
+        }
+        if let Some((&inv_id, call)) = self.pending.iter_mut().find(|(_, c)| c.id == req_id) {
+            call.cancelled = true;
+            // The bus drops the call if it has not begun. One that runs is waited for in silence.
+            let _ = self.tracker.request_cancel(inv_id);
+            let _ = self.pump_bus(out)?;
+            return Ok(());
+        }
         let Some(&inv_id) = self.active_req_to_inv.get(&req_id) else {
             return Ok(());
         };
@@ -1961,7 +2292,14 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
         out: &mut W,
     ) -> Result<(), SessionError> {
         for (inv_id, upd) in updates {
-            let token = if let Some(job) = self.active_jobs_by_inv.get_mut(inv_id) {
+            let token = if let Some(call) = self.pending.get_mut(inv_id) {
+                // Progress of a request has to rise, and nothing is sent for a cancelled one.
+                let rises = upd.fraction > call.last_progress && !call.cancelled;
+                if rises {
+                    call.last_progress = upd.fraction;
+                }
+                call.progress_token.clone().filter(|_| rises)
+            } else if let Some(job) = self.active_jobs_by_inv.get_mut(inv_id) {
                 job.last_progress = upd.fraction;
                 job.progress_token.clone()
             } else {
@@ -2000,6 +2338,9 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             self.active_req_to_inv.remove(&job.req_id);
             let Some(report) = self.tracker.take(inv_id) else { continue };
             self.record_protocol_violation_if_any(&job.tool_name, &job.command, &report);
+            if job.cancel_requested {
+                self.note_cancelled(job.command.as_str(), &report.envelope);
+            }
 
             // Check request-only invariant defensively if applicable.
             if job.kind == ToolKind::RequestOnly && !nothing_ran(&report.envelope.outcome) {
@@ -2045,6 +2386,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
                 let envelope = self.honest_unfinished_envelope(inv_id, job.command.as_str());
                 self.abandoned_invs.insert(inv_id);
                 if job.cancel_requested {
+                    self.note_cancelled(job.command.as_str(), &envelope);
                     if let Some(ref tok) = job.progress_token {
                         write_progress_notification(out, tok, job.last_progress, envelope.outcome.as_str())?;
                     }
@@ -2077,6 +2419,8 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             .in_flight_invs
             .iter()
             .copied()
+            // A pending call is taken when it is answered.
+            .filter(|id| !self.pending.contains_key(id))
             .filter(|id| matches!(self.tracker.state(*id), Some(State::Finished(_)) | None))
             .collect();
         for inv_id in finished_in_flight {
@@ -2096,6 +2440,9 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             self.active_req_to_inv.remove(&job.req_id);
             let Some(report) = self.tracker.take(inv_id) else { continue };
             self.record_protocol_violation_if_any(&job.tool_name, &job.command, &report);
+            if job.cancel_requested {
+                self.note_cancelled(job.command.as_str(), &report.envelope);
+            }
             self.push_job_report(CompletedJob {
                 request_id: job.req_id,
                 job_id: job.job_id,
@@ -2185,7 +2532,7 @@ fn merge_sanitize_warnings(outer: Vec<String>, inner: Vec<String>) -> Vec<String
 
 // ------------------------------------------------------------------ MCP wire formatting helpers
 
-/// Converts an [`McpTool`] into the MCP `2025-06-18` `tools/list` wire JSON shape.
+/// Converts an [`McpTool`] into the MCP `tools/list` wire JSON shape.
 fn mcp_wire_tool(tool: &McpTool) -> CValue {
     let mut ann = BTreeMap::new();
     ann.insert("destructiveHint".to_string(), CValue::Bool(tool.annotations.destructive_hint));
@@ -2202,7 +2549,11 @@ fn mcp_wire_tool(tool: &McpTool) -> CValue {
     CValue::Obj(obj)
 }
 
-/// Formats an MCP `2025-06-18` `CallToolResult` with `AUTO.MCP.TAINT` untrusted-content marking,
+/// Before the answer of a call that filed a request. A model that reads only `request_filed` may report the work as
+/// done. The third sentence goes when requests can be approved (D-072).
+const REQUEST_FILED_TEXT: &str = "Nothing has changed: a person has to decide on this request first. If it is approved, everything is checked again. This version cannot approve requests yet, so tell the person what you asked for.\n";
+
+/// Formats an MCP `CallToolResult` with `AUTO.MCP.TAINT` untrusted-content marking,
 /// `isError`, `structuredContent`, `content`, and optional `_meta.warnings`.
 fn format_call_tool_result(envelope: &Envelope, result_schema: Option<&CValue>, warnings: &[String]) -> CValue {
     let empty_schema = CValue::Obj(BTreeMap::new());
@@ -2241,7 +2592,8 @@ fn format_call_tool_result(envelope: &Envelope, result_schema: Option<&CValue>, 
         }
         out
     } else {
-        match tainted.text {
+        let filed = if tainted.envelope.outcome == Outcome::RequestFiled { REQUEST_FILED_TEXT } else { "" };
+        let said = match tainted.text {
             Some(text) => text,
             None => {
                 let raw = to_canonical_bytes(&structured)
@@ -2250,7 +2602,8 @@ fn format_call_tool_result(envelope: &Envelope, result_schema: Option<&CValue>, 
                     .unwrap_or_else(|| format!("outcome={}", tainted.envelope.outcome.as_str()));
                 escape_delimiters(&raw)
             }
-        }
+        };
+        format!("{filed}{said}")
     };
 
     let mut content = Vec::new();

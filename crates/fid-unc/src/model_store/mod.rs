@@ -218,9 +218,13 @@ impl fmt::Display for StoreError {
             | StoreError::BlobStore { detail }
             | StoreError::Journal { detail } => write!(f, "{code}: {detail}"),
             StoreError::ModelUnreadable { detail, .. } => write!(f, "{code}: {detail}"),
-            StoreError::KernelManifestUnset => {
-                write!(f, "{code}: the running kernel reports no manifest core digest (not a release build)")
-            }
+            StoreError::KernelManifestUnset => write!(
+                f,
+                "{code}: uncertainty models cannot be checked or stored in this version of fid yet, because its \
+                 calculations have not been released together with reviewed reference data. Your model is not the \
+                 cause, and nothing was stored. Until then, give a known expanded uncertainty with \
+                 `fid unc declare-uncertainty`."
+            ),
             StoreError::KernelUnavailable { code: c } | StoreError::KernelManifestInvalid { code: c } => {
                 write!(f, "{code}: {c}")
             }
@@ -296,6 +300,8 @@ pub struct StoredModel {
     pub blob: BlobKey,
     /// Digest of the kernel manifest it was validated against at creation.
     pub kernel_manifest_digest: Digest,
+    /// That manifest is of a program that has not been released (D-108).
+    pub kernel_unreleased: bool,
 }
 
 impl StoredModel {
@@ -369,6 +375,16 @@ impl ModelStore {
                 self.by_digest(d).ok_or_else(|| StoreError::ModelNotFound { model: d.as_str().to_owned() })
             }
         }
+    }
+
+    /// Takes over a committed event when a host rebuilds the store of a branch from its journal.
+    /// The bytes are read back and re-verified ([`read_back`]) and must be of the model the event
+    /// names. The model is not validated against the running release manifest: a store stays
+    /// readable after a kernel update, and [`resolve`] refuses a model the new kernel cannot use.
+    pub fn restore(&mut self, event: &CreateModelEvent, entry: u64, blobs: &dyn ModelBlobs) -> Result<(), StoreError> {
+        let stored = command::stored_from(event, entry);
+        read_back(&stored, blobs)?;
+        self.insert(stored)
     }
 
     /// Adds a version after its event was committed. A key or digest that is already

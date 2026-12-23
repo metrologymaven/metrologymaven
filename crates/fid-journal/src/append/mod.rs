@@ -100,7 +100,7 @@ use crate::ledger::{
 };
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue, Digest, MAX_DEPTH};
 use fid_store::cas::{address_of, Address, BlobStore, CasError, CHUNK_SIZE};
-use fid_store::{Locked, ProjectLocation, Store, Txn, TxnError, Value};
+use fid_store::{Locked, ProjectLocation, Store, StoreWarning, Txn, TxnError, Value};
 use fid_types::Digest as StoreDigest;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -187,6 +187,8 @@ pub enum JournalError {
     /// [`Journal::on_store`]: the lent store is not opened for writing, or no longer holds
     /// its project write lock.
     ReadOnly(String),
+    /// The store of the project does not open; `code` is the store's.
+    NotOpened { code: &'static str, detail: String },
 }
 
 impl JournalError {
@@ -203,6 +205,7 @@ impl JournalError {
             JournalError::InputLimit(_) => "input_limit",
             JournalError::EmptyStream(_) => "empty_stream",
             JournalError::ReadOnly(_) => "read_only",
+            JournalError::NotOpened { code, .. } => code,
         }
     }
 }
@@ -227,6 +230,7 @@ impl fmt::Display for JournalError {
             JournalError::InputLimit(m) => write!(f, "input_limit: {m}"),
             JournalError::EmptyStream(s) => write!(f, "empty_stream: stream {s:?} has no entries"),
             JournalError::ReadOnly(m) => write!(f, "read_only: {m}"),
+            JournalError::NotOpened { detail, .. } => f.write_str(detail),
         }
     }
 }
@@ -647,7 +651,8 @@ impl Journal {
         clock: Arc<dyn Clock>,
     ) -> Result<Journal, JournalError> {
         check_stream_name(stream)?;
-        let store = Store::open_locked(location, lock).map_err(|e| failed("open project", e))?;
+        let store = Store::open_locked(location, lock)
+            .map_err(|e| JournalError::NotOpened { code: e.code(), detail: e.to_string() })?;
         check_chain(&store, stream)?;
         Ok(Journal {
             stream: stream.to_string(),
@@ -684,6 +689,11 @@ impl Journal {
     /// The project.
     pub fn location(&self) -> &ProjectLocation {
         self.store.location()
+    }
+
+    /// What was found when the project was opened for writing.
+    pub fn lock_warnings(&self) -> &[StoreWarning] {
+        self.store.lock_warnings()
     }
 
     /// The project's blob store (callers put referenced blobs here before appending).
@@ -825,7 +835,9 @@ impl Journal {
     }
 
     /// Verify only the suffix after a previously verified (sequence, hash)
-    /// cursor. Reject gaps and broken links before handing entries to the caller.
+    /// cursor. Reject gaps and broken links before handing entries to the caller, and
+    /// a journal in which the cursor's own entry is gone or another one, also when
+    /// nothing follows it. What lies before the cursor is not read again.
     /// An inclusive upper bound pins a reader to its original snapshot head.
     pub fn visit_verified_range<E>(
         store: &Store,
@@ -843,6 +855,14 @@ impl Journal {
         type GuardedRow = (i64, String, String, String, String, Option<String>, String, Option<Vec<u8>>);
         store
             .read(|conn| {
+                if after.is_some() {
+                    let mut st = conn.prepare("SELECT hash FROM entries WHERE seq = ?1")?;
+                    let mut rows = st.query_map([lower_bound], |r| r.get::<_, String>(0))?;
+                    if rows.next().transpose()?.as_deref() != Some(prev.to_string().as_str()) {
+                        let what = format!("entry {lower}: it is not the one that was read before");
+                        return Ok(Err(JournalError::ChainInvalid(what)));
+                    }
+                }
                 let mut st = conn.prepare(
                     "SELECT seq, hash, stream, branch, kind, prev_hash, \
                             typeof(header), \

@@ -17,7 +17,7 @@ determinism: D0
 cli: [fid decide evaluate-rule, fid decide list-rule, fid decide explain-decision]
 mcp: [decide_evaluate_rule, decide_list_rule, decide_explain_decision]
 journal: [decide.evaluate_rule@1, decide.list_rule@1, decide.explain_decision@1]
-updated: 2026-11-16
+updated: 2026-12-22
 ---
 
 # UNC.DEC.DEFAULT: Rule resolution, dialect defaults and decide queries
@@ -47,6 +47,9 @@ Decides which rule applies to a characteristic and exposes the decision engine a
 - **REQ-UNC.DEC.DEFAULT-004** Every decision record returned by `decide.evaluate_rule@1` shall carry the rule ID and version and the resolution level.
 - **REQ-UNC.DEC.DEFAULT-005** When `decide.explain_decision@1` is called on a result, the system shall return the rule, its resolution level, the inputs used (value, U, p, limits), the outcome, risk figures if any, and for NOT_DECIDABLE the reason with a suggested fix (`decide.bind_rule@1` for `rule_missing`, `unc.propagate_auto@1` for `u_missing`).
 - **REQ-UNC.DEC.DEFAULT-006** When `decide.list_rule@1` is called, the system shall return the built-in catalog and the tenant's customer rules with IDs, versions, kinds and parameters.
+- **REQ-UNC.DEC.DEFAULT-007** If people do not answer for the model of an evaluated uncertainty or for what bound it to the characteristic, then the decision shall have the flag `model_not_answered_for` and shall not be releasable.
+- **REQ-UNC.DEC.DEFAULT-008** If result files of one plan give different limits for the characteristic, or one gives a limit that another does not, or a limit of one of several cannot be read, then the decision shall have the flag `limits_differ` and shall not be releasable.
+- **REQ-UNC.DEC.DEFAULT-009** While the tolerances of the plan are not compared with the limits in a result file, every decision with such limits shall say so (`limits_checked: result_files_only`).
 
 ## Acceptance criteria
 
@@ -56,6 +59,9 @@ Decides which rule applies to a characteristic and exposes the decision engine a
 - **AC-4** Given `P-1` from AC-1, when `fid decide explain-decision --result P-1 --json` runs, then the reason is `rule_missing` and the fix names `decide.bind_rule@1`.
 - **AC-5** Given a transcribed result with basis `RESULTS_ONLY` and source status "OK", then the record uses `dr:as-reported-by-source@1` with `NOT_DECIDABLE(label_only)` and the source status as a label.
 - **AC-6** (replay) Given a journal of the calls above, when replayed in exact mode, then the outcome is `IDENTICAL`.
+- **AC-7** Given a decision that conforms, when the model of its uncertainty, or the map of the binding that its statement names, was chosen by an agent or a script only, then the decision has the flag `model_not_answered_for` and is not releasable. For a statement that names no binding, this holds for every map that ever connected this model to the characteristic.
+- **AC-9** Given a statement with a mark of D-089, then the mark is a flag of the decision, and with any mark but `reaches_below_zero` the decision is not releasable.
+- **AC-8** Given two files of one plan of which one has no lower limit, when a part is decided that only the other file fails, then the decision has the flag `limits_differ` and is not releasable.
 
 ## Design
 
@@ -80,6 +86,8 @@ Decides which rule applies to a characteristic and exposes the decision engine a
 
 ## Open questions
 
+- **A statement names the binding it was made under since 2026-12-22** (`UNC.UEC.STMT`), and only that one counts. Statements from before it was recorded are treated as AC-7 says.
+- **Limits are compared among the result files of one plan only**, not with the tolerances and nominals in the plan itself, which the program does not read yet. A single file with a wrong limit is not flagged. The decision says `limits_checked: result_files_only`.
 - Current edition and reaffirmation status of ASME B89.7.3.1 (which concerns stating decision rules) needs confirmation [unverified]; it does not change the "no implicit ASME default" behaviour.
 
 ## Children

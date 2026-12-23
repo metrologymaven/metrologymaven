@@ -68,27 +68,46 @@
 //!   tessellations), principal-component normals oriented only when the sign is certified, and
 //!   a 33-bin rigid-motion-invariant descriptor per sample (provisional, D-045), with
 //!   `insufficient_data` below 100 measured samples.
+//! - `ALN.RPS.LOCK`: [`rps_lock`], reference points with locked axes: the count and rank of the locks and the
+//!   pose that meets six of them or balances more.
+//! - `ALN.PRE.GLOBAL.HYPO`: [`pre_hypo`], pose hypotheses without a start: a seeded consensus over mutually
+//!   nearest descriptors and the 24 matches of the principal axes.
+//! - `ALN.PRE.GLOBAL.SCORE`: [`pre_score`], their refinement on the reference surface, the inlier score, the
+//!   merging of equal poses and the ranked candidates.
+//! - `ALN.DATUM.ELEM.LEVELS`: [`elements`], the alignment of features by priority, where a lower level moves
+//!   only in the directions that the higher ones leave free.
+//! - `ALN.BFIT.FEAT.SOLVE`: [`bestfit_features`] in [`feat_solve`], the weighted best-fit of features in 3D
+//!   or in a working plane, with the refusal of feature sets that leave a direction open.
+//! - `ALN.QA.CMP`: [`cmp`], how far two alignments are apart: the relative transform in closed form, the
+//!   shift of an evaluation point in the frame of the first, the rotation angle and axis, the scale ratio.
 //! - `ALN.BFIT.BENCH`: not in this library: the seeded best-fit accuracy and timing corpus, its
 //!   harness and the generated results file are test utilities (`tests/bench/`, test
 //!   `bfit_bench`), checked against the digests of the independent Python generator.
 
+pub mod cmp;
 pub mod cond;
 pub mod constr;
 pub mod dof;
+pub mod elements;
 pub mod feat_dev;
+pub mod feat_solve;
 pub mod hist;
 pub mod icp;
 pub mod matrix;
 pub mod pairs;
 mod pairs_locked;
 pub mod pre_ambig;
+pub mod pre_hypo;
 pub mod pre_sample;
+pub mod pre_score;
 pub mod report;
 pub mod rps321;
+pub mod rps_lock;
 pub mod rps_surface;
 pub mod rps_vector;
 pub mod stop;
 
+pub use cmp::{compare, Comparison};
 pub use cond::{
     diagnose, diagnose_reduced, AlignmentDiagnostics, Axis, CondError, CondWarning, MotionKind, PivotKind, Threshold,
     ThresholdBasis, WeakestDof, AXIS_COMPONENT, DEFAULT_ILL_THRESHOLD, MAX_COND_ROWS, MAX_SCALE_POINTS,
@@ -111,6 +130,9 @@ pub use feat_dev::{
     deviation, perp_basis, DevError, DevLabel, DevOptions, Deviation, FeaturePair, FittedFeature, TwistJacobian, Vec3,
     WorkingPlane, MIN_DIR_NORM, WORKING_PLANE_TOL,
 };
+pub use feat_solve::{
+    bestfit_features, FeatError, FeatMode, FeatOutput, FeatParams, FreeDirection, WeightedPair, FEATURES_ALGORITHM_ID,
+};
 pub use hist::{
     ConvergenceHistory, HistError, HistoryRecorder, IterationRow, Outcome, StoppedBy, MAX_CRITERION_BYTES,
     MAX_ITERATIONS,
@@ -118,17 +140,17 @@ pub use hist::{
 pub use icp::{
     bestfit, build_rows, correspond, BestfitError, BestfitOutput, BestfitParams, CadReference, CorrError, CorrNote,
     CorrOptions, CorrOutput, CorrReason, CorrSummary, Correspondences, InputField, IterationStatus, LoopExclusion,
-    LoopWarning, Metric, MetricError, NoteKind, PointError, ProvisionalRule, Reference, Rows, Scope,
-    BESTFIT_DETERMINISM, BESTFIT_SIDE_EFFECT, MAX_DISTANCE_FLOOR_M, MAX_DISTANCE_REL, MIN_ROWS, NORMAL_TOL,
-    POINT_TO_PLANE_ALGORITHM_ID, POINT_TO_POINT_ALGORITHM_ID,
+    LoopWarning, Metric, MetricError, NoteKind, OrientedFoot, OrientedReference, PointError, ProvisionalRule,
+    Reference, Rows, Scope, BESTFIT_DETERMINISM, BESTFIT_SIDE_EFFECT, MAX_DISTANCE_FLOOR_M, MAX_DISTANCE_REL, MIN_ROWS,
+    NORMAL_TOL, POINT_TO_PLANE_ALGORITHM_ID, POINT_TO_POINT_ALGORITHM_ID,
 };
 pub use matrix::{
     solve_matrix, MatrixError, MatrixInput, MatrixOrder, MatrixSolution, RotationInput, TransformDirection, DET_TOL,
     MATRIX_ALGORITHM_ID, ORTHONORMAL_TOL, QUAT_UNIT_TOL,
 };
 pub use pairs::{
-    point_pairs_rigid, PairResidual, PairSolution, PairsError, AMBIGUOUS_GAP_MIN, COLLINEAR_RATIO_MIN,
-    MAX_LOCKED_ITERS, PAIRS_ALGORITHM_ID,
+    point_pairs_rigid, point_pairs_similarity, PairResidual, PairSolution, PairsError, SimilaritySolution,
+    AMBIGUOUS_GAP_MIN, COLLINEAR_RATIO_MIN, MAX_LOCKED_ITERS, PAIRS_ALGORITHM_ID, SIMILARITY_ALGORITHM_ID,
 };
 pub use pre_ambig::{
     filter_candidates, validate_hints, AmbigError, AmbigKind, AmbigOptions, AmbigOutcome, PrealignHints, AMBIG_SCHEMA,

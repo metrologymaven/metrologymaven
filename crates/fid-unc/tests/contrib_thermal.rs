@@ -15,12 +15,13 @@ use fid_kci::kci::json::Json;
 use fid_kci::kci::sha256_digest;
 use fid_kci::manifest::{AlgorithmEntry, KernelManifest, ManifestCore};
 use fid_kci::{AlgorithmId, CardRegistry};
-use fid_kunc::contrib::thermal::{ThermalTangent, ALGORITHM_ID, INPUT_PORTS};
+use fid_kunc::contrib::thermal::{length_deviation, ThermalParams, ThermalTangent, ALGORITHM_ID, INPUT_PORTS};
 use fid_kunc::dist::{Distribution, Quantity, UnitCode};
 use fid_kunc::model::{
     Edge, Endpoint, InPort, InputSourceKind, ModelParts, OperatorNode, OutPort, SourceRef, UncertaintyModel,
 };
-use fid_kunc::prop::lpu::tan::{input_sources, ScalarView, TangentTable};
+use fid_kunc::prop::lpu::tan::{input_sources, TangentTable};
+use fid_kunc::prop::lpu::{combine, LpuProfile};
 use fid_unc::contrib::thermal::{
     expand_thermal, thermal, thermal_no_scale, ThermalInputs, UncertainBody, THERMAL_ID, THERMAL_NO_SCALE_ID,
 };
@@ -111,20 +112,27 @@ fn expected_digest(key: &str) -> String {
     line.split('"').nth(3).unwrap().to_owned()
 }
 
-/// The LPU standard uncertainty of the sub-graph's deviation: the operator's Jacobian at the
-/// inputs' means, combined with their standard uncertainties in quadrature.
+/// The standard uncertainty the LPU engine (`UNC.PROP.LPU.COMB`) gives the sub-graph's
+/// deviation: the estimates, the value of the operator at them, and the registered tangent.
 fn combined(sub: &SubGraph) -> f64 {
     let mut table = TangentTable::new();
     table.register(Box::new(ThermalTangent::new().unwrap())).unwrap();
     let model = sub.model();
     let [op] = model.operators() else { panic!("one operator") };
-    let inputs: Vec<_> =
-        input_sources(model, op).iter().map(|e| model.inputs().iter().find(|i| i.id == e.node).unwrap()).collect();
-    let x: Vec<ScalarView> =
-        inputs.iter().map(|i| ScalarView { value: i.distribution.expectation().unwrap(), unit: i.unit }).collect();
-    let out = table.operator_jacobian(op, &x).unwrap();
-    let terms = out.jac.data().iter().zip(&inputs).map(|(c, i)| c * i.distribution.std_uncertainty().unwrap());
-    terms.map(|t| t * t).sum::<f64>().sqrt()
+    let [out] = model.outputs() else { panic!("one output") };
+    let mean = |id: &str| {
+        let i = model.inputs().iter().find(|i| i.id == id).unwrap();
+        i.distribution.expectation().unwrap()
+    };
+    let x: Vec<f64> = input_sources(model, op).iter().map(|e| mean(&e.node)).collect();
+    let deviation = length_deviation(&ThermalParams::from_json(&op.params).unwrap().with_inputs(&x).unwrap()).unwrap();
+    // The value slots: the inputs in ID order, then the one output port of the operator.
+    let mut values: Vec<f64> = model.inputs().iter().map(|i| mean(&i.id)).collect();
+    values.push(deviation);
+    let r = combine(sub.valid_model(), &values, &table, &[], &LpuProfile::DEFAULT).unwrap();
+    let [y] = r.outputs.as_slice() else { panic!("one result") };
+    assert_eq!((y.id.as_str(), y.y.to_bits()), (out.id.as_str(), deviation.to_bits()));
+    y.u_c
 }
 
 fn expand_both(inputs: &ThermalInputs) -> Result<SubGraph, ContribError> {
@@ -213,8 +221,14 @@ fn four_terms_with_a_scale() {
     assert_eq!(sub.contributor_id(), THERMAL_ID);
     assert_eq!(sub.digest().as_str(), expected_digest("scale"));
     assert_eq!(sub.model().inputs().len(), 4);
-    let source = |id: &str| sub.model().inputs().iter().find(|i| i.id == id).unwrap().source.clone();
-    assert_eq!(source("temp1.alpha_scale"), all_sources().get("alpha_scale").cloned());
+    // Every supplied source is attached: four to the input nodes, that of the length, which is
+    // a parameter of the operator, beside the model.
+    let mut attached = sub.parameter_sources().clone();
+    assert_eq!(attached.keys().collect::<Vec<_>>(), ["length"]);
+    for i in sub.model().inputs() {
+        attached.insert(i.id.strip_prefix("temp1.").unwrap().to_owned(), i.source.clone().unwrap());
+    }
+    assert_eq!(attached, all_sources());
     let terms: [f64; 4] = [11.5e-6 * 0.2, 2.0 * 1e-6, 8.0e-6 * 0.1, 1.0 * 0.5e-6];
     let want = 0.1 * terms.iter().map(|t| t * t).sum::<f64>().sqrt();
     let got = combined(&sub);

@@ -2,8 +2,8 @@
 //! Source geometry is supplied by the project. Its ID and digest, the original
 //! recipe and all SI conversions are recorded, never a machine-local file path.
 use crate::{
-    element::{id_value, obj, parse_id, transform_value},
-    store::{ensure_room, store_new, usable_parent},
+    element::{id_value, obj, parse_id, transform_from, transform_value},
+    store::{ensure_room, recorded_parent, store_new, usable_parent},
     workspace::{
         self as w, arr, field, id, invalid, length, lengths, optional, string, text, vector, EditError, Fields,
         Workspace, R,
@@ -12,20 +12,22 @@ use crate::{
     PrincipalKind, Provenance, SolveStatus, SolverError, SolverOutput, SolverRegistry, Transform,
 };
 use fid_align_solve::{
+    rps321::RpsElement,
     rps_surface::{MeasuredSource, SurfaceParams, SurfaceProvider},
     rps_vector::*,
 };
 use fid_canon::{to_canonical_bytes, CValue as V};
 use fid_dep::{EdgesSet, ElementState};
+use fid_fit::contract::FittedFeature;
 use fid_geo_dist::{MeshTarget, SignTarget};
 use fid_geo_frame::Rigid;
 use fid_geo_index::PrimitiveBvh;
-use fid_geo_types::{FrameRef, Mesh};
+use fid_geo_types::{FrameRef, Mesh, PointSet};
 use fid_types::Digest;
 use fid_uuid::Uuid;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    sync::{atomic::AtomicBool, Arc},
 };
 pub const ITERATIVE: &str = "align.run_321_iterative@1";
 pub const VECTOR: &str = "align.run_rps_vector@1";
@@ -45,16 +47,115 @@ pub struct Surface {
     pub bvh: PrimitiveBvh,
     pub frame: FrameRef,
 }
+/// The points of a measured element: a point set, a cloud, or the vertices of a mesh.
+pub struct Cloud {
+    pub digest: Digest,
+    pub points: PointSet,
+}
+/// A fitted or constructed feature.
+#[derive(Clone)]
+pub struct Feature {
+    pub digest: Digest,
+    pub feature: FittedFeature,
+    /// The largest distance from the feature's point to a point it was fitted to, metres.
+    pub extent: Option<f64>,
+}
+/// A CAD body with its topology.
+pub struct CadSource {
+    pub digest: Digest,
+    pub body: Box<fid_geo_cad::Body>,
+    pub frame: FrameRef,
+}
+/// The elements a command names, as they are in the project now or were when it ran.
 #[derive(Clone, Default)]
 pub struct Sources {
+    pub points: BTreeMap<Uuid, Arc<Cloud>>,
+    pub features: BTreeMap<Uuid, Feature>,
+    pub bodies: BTreeMap<Uuid, Arc<CadSource>>,
     pub hits: BTreeMap<Uuid, Hit>,
     /// None indicates a build without a surface provider. An empty map
     /// distinguishes a missing mesh from that case.
     pub surfaces: Option<BTreeMap<Uuid, Arc<Surface>>>,
+    /// Set by whoever wants the run to end; the run then fails with `cancelled` and stores nothing.
+    pub cancel: Option<Arc<AtomicBool>>,
+}
+impl Sources {
+    pub(crate) fn stop_flag(&self) -> &AtomicBool {
+        static NEVER: AtomicBool = AtomicBool::new(false);
+        self.cancel.as_deref().unwrap_or(&NEVER)
+    }
 }
 impl crate::model::ElementLookup for Sources {
     fn digest_of(&self, key: &Uuid) -> Option<Digest> {
-        self.hits.get(key).map(|h| h.digest).or_else(|| self.surfaces.as_ref()?.get(key).map(|m| m.digest))
+        self.hits
+            .get(key)
+            .map(|h| h.digest)
+            .or_else(|| self.surfaces.as_ref()?.get(key).map(|m| m.digest))
+            .or_else(|| self.points.get(key).map(|c| c.digest))
+            .or_else(|| self.features.get(key).map(|f| f.digest))
+            .or_else(|| self.bodies.get(key).map(|b| b.digest))
+    }
+}
+impl Sources {
+    /// The only point of a one-point set.
+    fn single(&self, key: &Uuid) -> Option<(Digest, Option<Point>)> {
+        let cloud = self.points.get(key)?;
+        Some((cloud.digest, if cloud.points.len() == 1 { cloud.points.point(0) } else { None }))
+    }
+    /// A probed point: a hit with its nominal, or a one-point set, whose nominal the call must state.
+    fn touch(&self, key: &Uuid) -> Option<(Digest, Point, Option<&Hit>)> {
+        if let Some(h) = self.hits.get(key) {
+            return Some((h.digest, h.measured, Some(h)));
+        }
+        self.single(key).and_then(|(d, p)| Some((d, p?, None)))
+    }
+    /// What a classic 3-2-1 takes from an element: a feature or a one-point set. The axis of a cone keeps
+    /// its sense, which is part of the cone; see [`sense`] for the others.
+    pub(crate) fn rps_element(&self, key: &Uuid) -> Option<(Digest, Option<RpsElement>)> {
+        if let Some(f) = self.features.get(key) {
+            let element = match f.feature {
+                FittedFeature::Point { c } => Some(RpsElement::Point { position: c }),
+                FittedFeature::Line3 { p, d } => Some(RpsElement::Line { point: p, direction: sense(d) }),
+                FittedFeature::Plane { p, n } => Some(RpsElement::Plane { point: p, normal: sense(n) }),
+                FittedFeature::Circle3 { c, n, .. } => Some(RpsElement::Circle { center: c, normal: sense(n) }),
+                FittedFeature::Sphere { c, .. } => Some(RpsElement::Sphere { center: c }),
+                FittedFeature::Cylinder { p, d, .. } => Some(RpsElement::Cylinder { point: p, axis: sense(d) }),
+                FittedFeature::Cone { apex, d, .. } => Some(RpsElement::Cone { point: apex, axis: d }),
+                _ => None,
+            };
+            return Some((f.digest, element));
+        }
+        self.single(key).map(|(d, p)| (d, p.map(|position| RpsElement::Point { position })))
+    }
+    /// The one point that stands for an element: a fitted point or a centre, or a one-point set.
+    pub(crate) fn nominal_point(&self, key: &Uuid) -> Option<(Digest, Option<Point>)> {
+        if let Some(f) = self.features.get(key) {
+            let point = match f.feature {
+                FittedFeature::Point { c }
+                | FittedFeature::Circle3 { c, .. }
+                | FittedFeature::Sphere { c, .. }
+                | FittedFeature::Ellipse { c, .. }
+                | FittedFeature::Slot { c, .. }
+                | FittedFeature::Rectangle { c, .. } => Some(c),
+                _ => None,
+            };
+            return Some((f.digest, point));
+        }
+        self.single(key)
+    }
+}
+/// The sense in which an alignment takes the direction of a fitted plane, line, circle or cylinder: its
+/// largest component is positive, the first of equals.
+///
+/// A fit has no sense to give. It makes the first component that is not zero positive
+/// (REQ-KRN.LSQ.TRAIT-007), and for a face that lies along the axes that component is noise: the next scan
+/// of the same face would turn the part upside down.
+fn sense(d: Point) -> Point {
+    let largest = d.iter().fold(0.0f64, |m, x| if x.abs() > m.abs() { *x } else { m });
+    if largest < 0.0 {
+        d.map(|x| if x == 0.0 { 0.0 } else { -x })
+    } else {
+        d
     }
 }
 enum Slot<'a, 'b> {
@@ -132,7 +233,9 @@ fn flattened<'a>(cmd: &str, p: &'a Fields) -> R<Vec<(&'static str, &'a Fields)>>
 fn prepare(cmd: &str, p: &Fields, sources: &Sources, parent: Transform) -> R<Prepared> {
     let iterative = cmd == ITERATIVE;
     let Transform::Rigid(start) = parent else { return Err(EditError::new("non_rigid_parent")) };
-    let unit = p.get("unit").map(string).transpose()?.unwrap_or("m");
+    let rows = flattened(cmd, p)?;
+    let nominals = rows.iter().filter_map(|(_, row)| row.get("nominal")).filter_map(|v| w::arr(v).ok()).flatten();
+    let unit = w::unit_for(p, nominals.chain(p.get("threshold")).chain(p.get("search_length")))?;
     let mut conversions = Vec::new();
     let mut params = ParamSet::new();
     let mut quantity = |k: &str, default: &str| -> R<f64> {
@@ -191,8 +294,8 @@ fn prepare(cmd: &str, p: &Fields, sources: &Sources, parent: Transform) -> R<Pre
             }
             (m.digest, None)
         } else {
-            let hit = sources.hits.get(&key).ok_or_else(|| miss(key))?;
-            (hit.digest, Some(hit))
+            let (digest, _, hit) = sources.touch(&key).ok_or_else(|| miss(key))?;
+            (digest, hit)
         };
         if seen.insert(key) {
             inputs.push(ElementRef { id: key, digest: source_digest })
@@ -228,7 +331,7 @@ fn prepare(cmd: &str, p: &Fields, sources: &Sources, parent: Transform) -> R<Pre
     let mut slots = vec![];
     for (pt, key) in points.iter().zip(keys) {
         slots.push(match pt.source {
-            SourceRef::Hit(_) => Slot::Hit(sources.hits.get(&key).ok_or_else(|| miss(key))?.measured),
+            SourceRef::Hit(_) => Slot::Hit(sources.touch(&key).ok_or_else(|| miss(key))?.1),
             SourceRef::Surface(_) => {
                 let (target, frame) = targets.get(&key).ok_or_else(|| miss(key))?;
                 let provider =
@@ -261,11 +364,6 @@ fn prepare(cmd: &str, p: &Fields, sources: &Sources, parent: Transform) -> R<Pre
     Ok(Prepared { inputs, params, output, local, resolved, conversions, rms })
 }
 
-fn report_reference(output: &VectorOutput) -> ElementRef {
-    let digest = output.report().digest();
-    let id = fid_uuid::uuid_v5(&Uuid::from_u128(0xd09ad52e_4b54_4820_a9d3_417ab2250c81), digest.as_str().as_bytes());
-    ElementRef { id, digest }
-}
 impl Prepared {
     fn summary(&self, cmd: &str) -> R<Fields> {
         let o = &self.output;
@@ -312,16 +410,41 @@ impl Prepared {
 pub struct Actor<'a> {
     pub principal: &'a str,
     pub kind: PrincipalKind,
+    /// The session of an agent. A person is known without one.
+    pub session: Option<u64>,
 }
 impl Workspace {
     /// For live execution, supply the UUID assigned by the project's observation
     /// source. A preview needs no ID. The stored transform is parent-relative.
     pub fn run_rps(&mut self, cmd: &str, key: Option<Uuid>, v: &V, sources: &Sources, actor: Actor<'_>) -> R<V> {
+        if let V::Obj(p) = v {
+            let parent = optional(p.get("parent"))?.map(|k| usable_parent(&self.model, &self.edges, k));
+            parent.transpose().map_err(|e| EditError::new(e.code()))?;
+        }
+        let mut result = self.run_recorded(cmd, key, v, sources, actor)?;
+        // Not in the event, which older projects have without it.
+        if let (V::Obj(p), V::Obj(o)) = (v, &mut result) {
+            // The numbers are texts in the written form only, which is what a transform is read from.
+            let written = to_canonical_bytes(field(o, "transform")?).map_err(w::graph)?;
+            let local = fid_canon::parse(&written).map_err(w::graph)?;
+            let local = transform_from(&local).map_err(|e| EditError::new(e.code()))?;
+            let root = match optional(p.get("parent"))? {
+                Some(k) => {
+                    let parent = crate::compose_to_root(&self.model, k).map_err(|e| EditError::new(e.code()))?;
+                    parent.compose(&local).map_err(w::graph)?
+                }
+                None => local,
+            };
+            o.insert("root_transform".into(), transform_value(&root));
+        }
+        Ok(result)
+    }
+    fn run_recorded(&mut self, cmd: &str, key: Option<Uuid>, v: &V, sources: &Sources, actor: Actor<'_>) -> R<V> {
         let V::Obj(p) = v else { return Err(invalid()) };
         let alg = algorithm(cmd)?;
         let parent_id = optional(p.get("parent"))?;
         let parent = parent_id
-            .map(|k| usable_parent(&self.model, &self.edges, k))
+            .map(|k| recorded_parent(&self.model, &self.edges, k))
             .transpose()
             .map_err(|e| EditError::new(e.code()))?;
         let pose = parent_id
@@ -347,7 +470,7 @@ impl Workspace {
             AlignmentStatus::NotConverged
         };
         let provenance = Provenance::for_creation(actor.principal, actor.kind).map_err(|_| invalid())?;
-        let report = report_reference(&prep.output);
+        let report = crate::runs::report_reference(prep.output.report(), Some(prep.output.diagnostics()));
         let mut from: BTreeSet<_> = prep.inputs.iter().map(|r| r.id).collect();
         from.extend(parent_id);
         let edges = EdgesSet::from_set(key, &from).map_err(w::graph)?;
@@ -367,15 +490,14 @@ impl Workspace {
         result.insert("id".into(), id_value(&key));
         result.insert("digest".into(), text(a.digest().as_str()));
         let result = V::Obj(result);
-        let event = obj([
-            ("command", text(cmd)),
-            ("entity", id_value(&key)),
-            ("principal", text(actor.principal)),
-            ("kind", text(actor.kind.as_str())),
-            ("params", v.clone()),
-            ("result", result.clone()),
+        let mut event = Fields::from([
+            ("command".to_string(), text(cmd)),
+            ("entity".into(), id_value(&key)),
+            ("params".into(), v.clone()),
+            ("result".into(), result.clone()),
         ]);
-        let bytes = to_canonical_bytes(&event).map_err(w::graph)?;
+        event.extend(actor.members());
+        let bytes = to_canonical_bytes(&V::Obj(event)).map_err(w::graph)?;
         let mut stage = self.clone();
         store_new(&mut stage.model, &mut stage.edges, &mut stage.reports, &a, &edges, prep.output.report())
             .map_err(|e| EditError::new(e.code()))?;
@@ -384,7 +506,9 @@ impl Workspace {
             .insert_diagnostics(report.id, prep.output.diagnostics().clone())
             .map_err(|e| EditError::new(e.code()))?;
         stage.states.insert(key, ElementState::Current);
+        stage.custody.insert(key, crate::Custody { session: actor.session, adopted: None });
         stage.runs.insert(key, (cmd.into(), p.clone(), result.clone()));
+        stage.made(key, None);
         stage.journal.push(bytes);
         *self = stage;
         Ok(result)
@@ -394,12 +518,9 @@ impl Workspace {
     }
     pub fn replay_rps(&mut self, bytes: &[u8], sources: &Sources) -> R<V> {
         let V::Obj(event) = fid_canon::parse(bytes).map_err(w::graph)? else { return Err(invalid()) };
-        let actor = Actor {
-            principal: string(field(&event, "principal")?)?,
-            kind: PrincipalKind::parse(string(field(&event, "kind")?)?).map_err(|_| invalid())?,
-        };
+        let actor = crate::adopt::recorded(&event)?;
         let mut stage = self.clone();
-        let result = stage.run_rps(
+        let result = stage.run_recorded(
             string(field(&event, "command")?)?,
             Some(id(field(&event, "entity")?)?),
             field(&event, "params")?,
@@ -456,7 +577,7 @@ impl AlignmentSolver for Registered {
         }
         Ok(SolverOutput {
             transform: prep.local,
-            report: report_reference(&prep.output),
+            report: crate::runs::report_reference(prep.output.report(), Some(prep.output.diagnostics())),
             status: if prep.output.status() == VectorStatus::Converged {
                 SolveStatus::Ok
             } else {

@@ -24,7 +24,7 @@ pub(crate) fn execute(args: &[String]) -> Result<u8, String> {
     let mut list = vec![];
     for row in cap_check::check_book(root, &parity)?.findings {
         let file = row.file.split_once('/').map_or(row.file.as_str(), |(_, s)| s);
-        issue(&mut list, file, row.line, row.kind, &row.id)
+        issue(&mut list, file, usize::try_from(row.line).unwrap_or(usize::MAX), row.kind, &row.id)
     }
     for file in build::files(root)?.into_iter().filter(|s| s.ends_with(".md")) {
         let text = build::read(&root.join(&file))?;

@@ -9,6 +9,7 @@ phase: P0
 size: M
 owners: []
 claimed_by:
+built_in: [fid-num]
 satisfies: [REQ-KRN.NUM.PRED-001, REQ-KRN.NUM.PRED-002]
 covers: []
 depends_on: [KRN.NUM.ERR, KRN.NUM.PRED.EXPAN]

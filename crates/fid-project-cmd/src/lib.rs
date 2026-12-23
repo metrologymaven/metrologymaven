@@ -35,7 +35,7 @@ use fid_project::{
 };
 use fid_registry::{CommandDef, DefError};
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 pub mod lifecycle;
 pub mod meta;
@@ -120,6 +120,13 @@ pub fn run_create(
 /// replay source). Locked for the length of one handler call.
 pub type SharedSource = Arc<Mutex<dyn ObservationSource + Send>>;
 
+/// Locks `source`, also after a handler that held it has panicked. A source only hands out times and random
+/// bits, so there is no half-made state that a panic could leave; what that handler drew is lost, and its
+/// command committed nothing. Without this, one panic would stop every command that makes an ID.
+pub fn lock_source(source: &SharedSource) -> MutexGuard<'_, dyn ObservationSource + Send + 'static> {
+    source.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// The bus handler of one create command.
 pub struct CreateHandler {
     kind: ContainerKind,
@@ -161,15 +168,15 @@ impl Handler for CreateHandler {
         }
         let refused = |e: ContainerError| HandlerError::Refused(to_bus_error(&e));
         let by = created_by(ctx.principal()).map_err(refused)?;
-        let mut source =
-            self.source.lock().map_err(|_| HandlerError::Failed(Detail::new("observation source lock poisoned")))?;
+        let mut source = lock_source(&self.source);
         let made = create(self.kind, &BusView(view), params.value(), &by, self.namespace, &mut *source);
         let container = made.map_err(refused)?;
         Ok((vec![created_event(&container)?], Some(result_of(&container))))
     }
 }
 
-/// Registers every handler of this crate: the four container commands
+/// Registers the handlers of this crate, but for the project lifecycle and the template list, which need
+/// the approved folders of the program: the four container commands
 /// ([`register_containers`]), the five stage commands ([`stage::register`]), the four tree
 /// group commands ([`tree_cmds::register`]), the two tree query commands
 /// ([`query::register`]) and the value query ([`value::register`]), each with its definition from [`command_defs`]. A handler already in
@@ -233,13 +240,16 @@ const IMPORTED: &str = "Imported ID, kept unchanged; omit it to get a new UUIDv7
 /// Every command definition of this crate: the four container commands in
 /// [`ContainerKind::ALL`] order, the five stage commands ([`stage::command_defs`]), the four
 /// tree group commands ([`tree_cmds::command_defs`]), the two tree query commands
-/// ([`query::command_defs`]) and the value query ([`value::command_defs`]).
+/// ([`query::command_defs`]), the value query ([`value::command_defs`]), the project lifecycle
+/// ([`lifecycle::command_defs`]) and the template list ([`template_pkg::command_defs`]).
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let mut defs = container_defs()?;
     defs.extend(stage::command_defs()?);
     defs.extend(tree_cmds::command_defs()?);
     defs.extend(query::command_defs()?);
     defs.extend(value::command_defs()?);
+    defs.extend(lifecycle::command_defs()?);
+    defs.extend(template_pkg::command_defs()?);
     Ok(defs)
 }
 

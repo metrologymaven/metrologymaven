@@ -69,7 +69,7 @@ pub(crate) fn monotone_hull(pts: &[[f64; 2]]) -> Result<Vec<u32>, FitError> {
         while lower.len() >= 2 {
             let a = pts[lower[lower.len() - 2] as usize];
             let b = pts[lower[lower.len() - 1] as usize];
-            if orient2d(a, b, p) <= 0 {
+            if orient2d(a, b, p)? <= 0 {
                 lower.pop();
             } else {
                 break;
@@ -82,7 +82,7 @@ pub(crate) fn monotone_hull(pts: &[[f64; 2]]) -> Result<Vec<u32>, FitError> {
         while upper.len() >= 2 {
             let a = pts[upper[upper.len() - 2] as usize];
             let b = pts[upper[upper.len() - 1] as usize];
-            if orient2d(a, b, p) <= 0 {
+            if orient2d(a, b, p)? <= 0 {
                 upper.pop();
             } else {
                 break;
@@ -163,7 +163,7 @@ pub(crate) fn delaunay_nearest(pts: &[[f64; 2]]) -> Result<Vec<Tri>, FitError> {
         for k in 0..3 {
             let a = all_pts[st.v[k] as usize];
             let b = all_pts[st.v[(k + 1) % 3] as usize];
-            if orient2d(a, b, p) == 0 {
+            if orient2d(a, b, p)? == 0 {
                 let nb = st.adj[k];
                 if nb != NONE && tris[nb as usize].alive && stamp[nb as usize] != cur_stamp {
                     stamp[nb as usize] = cur_stamp;
@@ -190,7 +190,7 @@ pub(crate) fn delaunay_nearest(pts: &[[f64; 2]]) -> Result<Vec<Tri>, FitError> {
                 let a = all_pts[nt.v[0] as usize];
                 let b = all_pts[nt.v[1] as usize];
                 let c = all_pts[nt.v[2] as usize];
-                if incircle(a, b, c, p) > 0 {
+                if incircle(a, b, c, p)? > 0 {
                     stamp[nb_idx] = cur_stamp;
                     queue.push(nb);
                 }
@@ -291,7 +291,7 @@ pub(crate) fn delaunay_nearest(pts: &[[f64; 2]]) -> Result<Vec<Tri>, FitError> {
     }
 
     // Verify/legalize all surviving interior edges for nearest-point Delaunay (`incircle <= 0`).
-    legalize_mesh(&mut tris, pts, true);
+    legalize_mesh(&mut tris, pts, true)?;
 
     Ok(compact_mesh(&tris))
 }
@@ -309,7 +309,7 @@ fn locate_triangle(tris: &[Tri], pts: &[[f64; 2]], start: u32, p: [f64; 2]) -> R
         for k in 0..3 {
             let a = pts[t.v[k] as usize];
             let b = pts[t.v[(k + 1) % 3] as usize];
-            if orient2d(a, b, p) < 0 {
+            if orient2d(a, b, p)? < 0 {
                 let nb = t.adj[k];
                 if nb != NONE && tris[nb as usize].alive {
                     cur = nb;
@@ -323,7 +323,7 @@ fn locate_triangle(tris: &[Tri], pts: &[[f64; 2]], start: u32, p: [f64; 2]) -> R
             let a = pts[t.v[0] as usize];
             let b = pts[t.v[1] as usize];
             let c = pts[t.v[2] as usize];
-            if orient2d(a, b, p) >= 0 && orient2d(b, c, p) >= 0 && orient2d(c, a, p) >= 0 {
+            if orient2d(a, b, p)? >= 0 && orient2d(b, c, p)? >= 0 && orient2d(c, a, p)? >= 0 {
                 return Ok(cur);
             }
             break;
@@ -338,7 +338,7 @@ fn locate_triangle(tris: &[Tri], pts: &[[f64; 2]], start: u32, p: [f64; 2]) -> R
         let a = pts[t.v[0] as usize];
         let b = pts[t.v[1] as usize];
         let c = pts[t.v[2] as usize];
-        if orient2d(a, b, p) >= 0 && orient2d(b, c, p) >= 0 && orient2d(c, a, p) >= 0 {
+        if orient2d(a, b, p)? >= 0 && orient2d(b, c, p)? >= 0 && orient2d(c, a, p)? >= 0 {
             return Ok(idx as u32);
         }
     }
@@ -383,17 +383,17 @@ pub(crate) fn delaunay_farthest(pts: &[[f64; 2]], hull: &[u32]) -> Result<Vec<Tr
         }
     }
 
-    legalize_mesh(&mut tris, pts, false);
+    legalize_mesh(&mut tris, pts, false)?;
     Ok(tris)
 }
 
 /// Runs a bounded Lawson flip pass over all interior edges of `tris`.
 /// - `nearest == true`: legal iff `incircle(a, b, c, d) <= 0` (flips when `> 0`).
 /// - `nearest == false`: legal iff `incircle(a, b, c, d) >= 0` (flips when `< 0`).
-fn legalize_mesh(tris: &mut [Tri], pts: &[[f64; 2]], nearest: bool) {
+fn legalize_mesh(tris: &mut [Tri], pts: &[[f64; 2]], nearest: bool) -> Result<(), FitError> {
     let m = tris.len();
     if m < 2 {
-        return;
+        return Ok(());
     }
     let mut work: Vec<(u32, usize)> = Vec::with_capacity(m * 3);
     for (ti, t) in tris.iter().enumerate() {
@@ -438,14 +438,14 @@ fn legalize_mesh(tris: &mut [Tri], pts: &[[f64; 2]], nearest: bool) {
         };
         let d = t2.v[(e2 + 2) % 3];
 
-        let ic = incircle(pts[a as usize], pts[b as usize], pts[c as usize], pts[d as usize]);
+        let ic = incircle(pts[a as usize], pts[b as usize], pts[c as usize], pts[d as usize])?;
         let illegal = if nearest { ic > 0 } else { ic < 0 };
         if !illegal {
             continue;
         }
         // Only flip strictly convex quads (c, a, d, b) so orientation stays CCW.
-        if orient2d(pts[c as usize], pts[d as usize], pts[b as usize]) <= 0
-            || orient2d(pts[d as usize], pts[c as usize], pts[a as usize]) <= 0
+        if orient2d(pts[c as usize], pts[d as usize], pts[b as usize])? <= 0
+            || orient2d(pts[d as usize], pts[c as usize], pts[a as usize])? <= 0
         {
             continue;
         }
@@ -485,6 +485,7 @@ fn legalize_mesh(tris: &mut [Tri], pts: &[[f64; 2]], nearest: bool) {
         }
         flips += 1;
     }
+    Ok(())
 }
 
 fn find_edge(t: &Tri, u: u32, v: u32) -> Option<usize> {
@@ -519,14 +520,14 @@ fn compact_mesh(tris: &[Tri]) -> Vec<Tri> {
 
 /// Computes the circumcenter of a non-collinear triangle `(a, b, c)`. The area has its exact sign, so
 /// the center of a triangle that is almost a line is never on the wrong side of it.
-pub(crate) fn circumcenter(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> Option<[f64; 2]> {
+pub(crate) fn circumcenter(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> Result<Option<[f64; 2]>, FitError> {
     let bx = b[0] - a[0];
     let by = b[1] - a[1];
     let cx = c[0] - a[0];
     let cy = c[1] - a[1];
-    let d = 2.0 * orient2d_value(a, b, c);
+    let d = 2.0 * orient2d_value(a, b, c)?;
     if d == 0.0 || !d.is_finite() {
-        return None;
+        return Ok(None);
     }
     let b2 = bx * bx + by * by;
     let c2 = cx * cx + cy * cy;
@@ -534,11 +535,7 @@ pub(crate) fn circumcenter(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> Option<[f64
     let uy = (bx * c2 - cx * b2) / d;
     let x = a[0] + ux;
     let y = a[1] + uy;
-    if x.is_finite() && y.is_finite() {
-        Some([x, y])
-    } else {
-        None
-    }
+    Ok((x.is_finite() && y.is_finite()).then_some([x, y]))
 }
 
 /// Builds the dual Voronoi diagram from a compacted Delaunay mesh (`nearest` controls ray direction:
@@ -556,7 +553,7 @@ pub(crate) fn build_voronoi_dual(
         let a = pts[t.v[0] as usize];
         let b = pts[t.v[1] as usize];
         let c = pts[t.v[2] as usize];
-        if let Some([x, y]) = circumcenter(a, b, c) {
+        if let Some([x, y]) = circumcenter(a, b, c)? {
             tri_to_vtx[ti] = vertices.len();
             vertices.push(VoronoiVertex {
                 x,

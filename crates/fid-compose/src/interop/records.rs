@@ -46,16 +46,7 @@ pub(super) fn characteristics(tree: &Tree, view: &dyn StateView, args: &Fields) 
                 };
                 add(text(r, "characteristic")?, name);
             } else {
-                let model = fid_qif::json::proj::from_json(data).map_err(|e| bad(e.code))?;
-                let mut stack = vec![&model.root];
-                while let Some(node) = stack.pop() {
-                    if node.ty.local.ends_with("CharacteristicItemType") {
-                        let id = node.attrs.get("id").ok_or_else(|| failure("missing QIF characteristic ID"))?;
-                        let name = node.children.iter().find(|c| c.name == "Name").map(|c| c.text.as_str());
-                        add(id, name);
-                    }
-                    stack.extend(&node.children);
-                }
+                qif_items(data, &mut |id, name, _| add(id, name))?;
             }
         }
     }
@@ -63,11 +54,58 @@ pub(super) fn characteristics(tree: &Tree, view: &dyn StateView, args: &Fields) 
     Ok((ids, names))
 }
 
+/// The characteristics of a stored QIF document: ID, name and the name of the QIF type.
+fn qif_items(data: &CValue, add: &mut dyn FnMut(&str, Option<&str>, &str)) -> Result<(), BusError> {
+    let model = fid_qif::json::proj::from_json(data).map_err(|e| bad(e.code))?;
+    let mut stack = vec![&model.root];
+    while let Some(node) = stack.pop() {
+        if node.ty.local.ends_with("CharacteristicItemType") {
+            let id = node.attrs.get("id").ok_or_else(|| failure("missing QIF characteristic ID"))?;
+            let name = node.children.iter().find(|c| c.name == "Name").map(|c| c.text.as_str());
+            add(id, name, &node.ty.local);
+        }
+        stack.extend(&node.children);
+    }
+    Ok(())
+}
+
+/// A QIF document: the stage it is in, and ID and QIF type of each of its characteristics.
+pub(crate) type PlanDocument = (Uuid, Vec<(String, String)>);
+
+/// The characteristics of the imported QIF documents, whether or not anything has been measured: for
+/// each document the stage it is in, and ID and QIF type of each. Removed stages are left out.
+pub(crate) fn planned(
+    tree: &Tree,
+    view: &dyn StateView,
+    stopped: &dyn Fn() -> bool,
+) -> Result<Vec<PlanDocument>, BusError> {
+    let live: BTreeSet<Uuid> = tree.live_stages().into_iter().collect();
+    let mut out = Vec::new();
+    for id in tree.tree_order() {
+        let Some(e) = tree.element(id).filter(|e| e.type_id() == "qif.document") else { continue };
+        for (stage, slot) in e.slots() {
+            let Some(digest) = slot.digest.filter(|_| live.contains(stage)) else { continue };
+            if stopped() {
+                return Err(failure("cancelled"));
+            }
+            let mut items = Vec::new();
+            qif_items(payload(view, &digest)?, &mut |id, _, kind| items.push((id.to_owned(), kind.to_owned())))?;
+            out.push((*stage, items));
+        }
+    }
+    Ok(out)
+}
+
 pub(super) fn rows(tree: &Tree, view: &dyn StateView) -> Result<Rows, BusError> {
+    rows_in(tree, view, None)
+}
+
+/// [`rows`], of one stage only if `only` names one: what is wrong in another stage is not its business.
+fn rows_in(tree: &Tree, view: &dyn StateView, only: Option<&Uuid>) -> Result<Rows, BusError> {
     let mut rows = Rows::new();
     for id in tree.tree_order() {
         let Some(element) = tree.element(id).filter(|e| e.type_id() == "results.transcribed_result") else { continue };
-        for (stage, slot) in element.slots() {
+        for (stage, slot) in element.slots().iter().filter(|(s, _)| only.is_none_or(|o| o == *s)) {
             let Some(digest) = slot.digest else { continue };
             let result = fields(payload(view, &digest)?)?;
             let value = fields(get(result, "value")?)?;
@@ -109,7 +147,31 @@ pub(super) fn rows(tree: &Tree, view: &dyn StateView) -> Result<Rows, BusError> 
     }
     Ok(rows)
 }
+/// The results of `stage`, for whoever shows them ([`fid_run::play::results`]).
+pub(crate) fn measured(
+    tree: &Tree,
+    view: &dyn StateView,
+    stage: &Uuid,
+) -> Result<Vec<fid_run::play::results::Measured>, BusError> {
+    let one = |r: ResultRow| {
+        let get = |f: Field| r.get(f).map(str::to_owned);
+        fid_run::play::results::Measured {
+            characteristic: get(Field::CharacteristicId).unwrap_or_default(),
+            name: get(Field::CharacteristicName),
+            part: get(Field::PartId),
+            value: get(Field::Actual).unwrap_or_default(),
+            unit: get(Field::Unit),
+            lower_limit: get(Field::LowerLimit),
+            upper_limit: get(Field::UpperLimit),
+            reported_outcome: get(Field::Status),
+            source_software: get(Field::SourceSoftware),
+        }
+    };
+    Ok(rows_in(tree, view, Some(stage))?.remove(stage).unwrap_or_default().into_iter().map(one).collect())
+}
+
 pub(super) fn stages<'a>(
+    namespace: Uuid,
     tree: &'a Tree,
     input: &'a Rows,
     range: &'a str,
@@ -126,6 +188,8 @@ pub(super) fn stages<'a>(
     let pos = |id| ordered.iter().position(|s| *s == id).ok_or_else(|| missing("stage unavailable"));
     let selected = ordered.get(pos(lo)?..=pos(hi)?).ok_or_else(|| bad("invalid stage range"))?;
     let run = tree.stage(&lo).map(|s| s.run());
+    // The stages of program runs share a Run container; a file is named by the run itself.
+    let own = tree.stage(&lo).and_then(|s| crate::run_stage::run_of(namespace, &lo, s.label().as_untrusted_str()));
     let mut stages = vec![];
     for id in selected {
         if tree.stage(id).map(|s| s.run()) != run {
@@ -140,5 +204,5 @@ pub(super) fn stages<'a>(
         };
         stages.push(command::Stage { name, rows: input.get(id).map_or(&[], Vec::as_slice) });
     }
-    Ok((stages, run.unwrap_or(lo).to_string()))
+    Ok((stages, own.unwrap_or_else(|| run.unwrap_or(lo).to_string())))
 }

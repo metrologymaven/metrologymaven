@@ -29,7 +29,7 @@ Read-only queries that answer "what is this result's uncertainty and why": the f
 ## Scope
 
 **In:**
-- `unc.show_statement@1`: the stored statement, rendered as structured data
+- `unc.show_statement@1`: the stored statement, rendered as structured data, of a result or by its digest
 - `unc.explain_result@1`: label, class meaning, top contributors, method facts, and for UEC-0 the reason and suggested fixes
 - The suggested-fix catalogue `uec-fix@1` mapping each UEC-0 reason to one or more fix actions (command IDs)
 
@@ -44,6 +44,8 @@ Read-only queries that answer "what is this result's uncertainty and why": the f
 - **REQ-UNC.UEC.EXPL-003** The system shall never return a numeric uncertainty value for a UEC-0 result from either command.
 - **REQ-UNC.UEC.EXPL-004** The suggested-fix catalogue shall map `model_missing` to `unc.bind_model@1`, `instrument_missing` to `unc.bind_instrument_model@1` or `unc.list_profile@1`, and `u_missing` to `unc.propagate_auto@1` or `unc.declare_uncertainty@1`.
 - **REQ-UNC.UEC.EXPL-005** When the result ID does not exist, both commands shall fail with `result_not_found`.
+- **REQ-UNC.UEC.EXPL-006** When `unc.show_statement@1` is called with the digest that a decision names, the system shall return the statement with this digest from the results and declarations of the project, also when another declaration has replaced it.
+- **REQ-UNC.UEC.EXPL-007** If no statement of the project has the digest, then `unc.show_statement@1` shall fail with `statement_not_found`.
 
 ## Acceptance criteria
 
@@ -52,13 +54,14 @@ Read-only queries that answer "what is this result's uncertainty and why": the f
 - **AC-3** Given R1, when `fid unc show-statement --result R1 --json` runs, then the output equals the stored statement's canonical JSON.
 - **AC-4** (error path) Given result ID `R9`, when either command runs, then it fails with `result_not_found`.
 - **AC-5** (replay) Given a journal containing the calls from AC-1..3, when replayed in exact mode, then the outcome is `IDENTICAL`.
+- **AC-6** Given a decision under a declared uncertainty that was replaced later, when `fid unc show-statement --digest <digest>` runs with the digest in that decision, then the output is the statement of the decision; an unknown digest fails with `statement_not_found`.
 
 ## Design
 
-- **Registry command(s):** `unc.show_statement@1` (R0; `result_id`; returns the statement) and `unc.explain_result@1` (R0; `result_id`, `top: u32 = 5`; returns `Explanation`).
+- **Registry command(s):** `unc.show_statement@1` (R0; either `result` or `digest`; returns the statement) and `unc.explain_result@1` (R0; `result_id`, `top: u32 = 5`; returns `Explanation`).
 - **Data structures:** `Explanation { label, class, class_meaning, method_facts: Option<{method, k_or_interval, model, lpu_validated_by_mc, nonlinearity}>, contributors: Vec<Contributor>, uec0: Option<{reason, fixes: Vec<FixAction{command_id, hint_key}>}> }`. Text is returned as message keys plus parameters, not prose, so surfaces localize it.
-- **Algorithm:** load the result, read its statement, sort contributors by descending `variance_share` with ties broken by `input_id`, truncate to `top`, look up fixes in the static catalogue `uec-fix@1`.
-- **Errors:** `result_not_found`, `top_out_of_range` (top must be 1..100).
+- **Algorithm:** load the result, read its statement, sort contributors by descending `variance_share` with ties broken by `input_id`, truncate to `top`, look up fixes in the static catalogue `uec-fix@1`. An evaluated statement without contributors has `contributors_not_stated`, so that an empty list is not read as nothing contributing.
+- **Errors:** `result_not_found`, `statement_not_found`, `top_out_of_range` (top must be 1..100).
 - **Determinism:** D0 (read and sort only).
 - **Performance budget:** under 5 ms per call on a 10,000-result project [unverified until measured].
 - **Crate:** `fid-unc`.

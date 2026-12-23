@@ -7,7 +7,7 @@
 //! `KRN_MAN_ASM_WRITE=1`.
 
 /// Every card, sorted by file name.
-pub const CARDS: [&str; 25] = [
+pub const CARDS: [&str; 39] = [
     r#"# Spec card (KRN.LSQ.RND). Cite designators and clause numbers only; never paste standards text.
 id = "fit.circle2.ls@1.0.0"
 title = "Least-squares circle in a projection plane"
@@ -27,11 +27,30 @@ failure_modes = [
 ]
 validation = "Decimal (60-digit) Gauss-Newton reference of the same least-squares problem: fixtures/fit/rnd-partial-v1 (make_rnd_fixtures.py), checked on x86-64, ARM64 and wasm32. Pending: NIST ATS circle sets through UNC.RDL (D-038)."
 "#,
+    r#"# Spec card (KRN.ENV.MCC.CVX). Cite designators and clause numbers only; never paste standards text.
+id = "fit.circle2.mc@1.0.0"
+title = "Minimum circumscribed circle in a plane"
+method = "The smallest radius r with every point within r of the centre, a convex second-order cone program. An interior-point solve gives the first contact set (a far pair of points when it ends without a solution, as on an exact ring); an exchange over all points finishes it: the farthest point enters and the smallest ball of at most dim + 2 points is found by enumeration. The radius is recomputed from the contacts, and a duality gap from the contacts' barycentric weights bounds it above the global minimum."
+applicability = "At least 3 points that are not collinear, projected into the given plane. Any angular coverage: the problem is well posed on an arc or a cap, where the contacts lie on a diameter. No probe or form correction."
+references = [
+  "Boyd, S. and Vandenberghe, L. (2004). Convex Optimization, section 8.7 (centering) [unverified section].",
+  "ISO 14405-1:2016, Geometrical product specifications (GPS) - Dimensional tolerancing - Part 1: Linear sizes (minimum circumscribed associated size) [unverified].",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "Too few points, or points of too low a rank: TooFewPoints, Collinear, Coplanar.",
+  "The duality gap is above 1e-12 m, as with coordinates so large that rounding exceeds it: NotConverged, reason duality_gap.",
+  "A point is outside the recomputed radius by more than 1e-12 m: SideViolation.",
+  "An outlier outside the surface is a contact and sets the size: remove it before the fit.",
+]
+validation = "fixtures/fit/mcc-cvx-v1 (make_mcc_cvx_fixtures.py): circles and spheres of 4 to 100 000 points, full and partial, up to 2.7 km from the origin, with 2, 3 and 4 contacts, against an exact rational oracle, and against the Welzl ball of KRN.ENV.XCHK within 1e-9 m. Output bits pinned on x86-64, ARM64 and wasm32."
+"#,
     r#"# Spec card (KRN.ENV.MIC.CIRSPH). Cite designators and clause numbers only; never paste standards text.
 id = "fit.circle2.mi@1.0.0"
 title = "Maximum inscribed 2D circle in a trust region"
-method = "The largest circle in the projection plane containing no point, with its centre held in the trust region of KRN.ENV.MIC.TR (fraction tr_fraction of the least-squares radius, fit.circle2.ls, 32-gon or 26-facet polyhedron). Parameters: centre and radius on centred, scaled data; rows r - |q_i - c| <= 0 and the region's facets; objective -r. Sequential linear programming (fid_solv::seq): each step linearises |q_i - c| about the current centre, which is conservative because the distance is convex, so every step is feasible. Seeded multi-start (fid_solv::mstart, 8 starts in half the region's inradius), each start certified by the active-set certificate pipeline (fid_solv::cert: 3 independent active rows with positive multipliers, a strict local maximum). The radius is recomputed from the contacts. A branch and bound over the region on the 1-Lipschitz empty-ball radius, with candidate lists and rounding margins, then proves that no centre in the region beats the radius by more than 1e-9 relative plus the certificate's value bound (global), finds one (which then joins the starts and the solve is repeated, at most 4 times), or runs out of its limits."
-applicability = "Points in SI metres, projected onto a plane (default z = 0); the least-squares circle must succeed (count, rank, coverage, conditioning). tr_fraction is required (no default) and boundary_tol must be at least the trust region's rounding floor. An optimum with fewer than 3 contacts (symmetric ovality) or with tied contacts beyond the certificate's candidate cap is not certifiable and is refused. Global optimality is proven only inside the trust region."
+method = "The largest circle in the projection plane containing no point, with its centre held in the trust region of KRN.ENV.MIC.TR (fraction tr_fraction of the least-squares radius, fit.circle2.ls, 32-gon or 26-facet polyhedron). Parameters: centre and radius on centred, scaled data; rows r - |q_i - c| <= 0 and the region's facets; objective -r. Sequential linear programming (fid_solv::seq): each step linearises |q_i - c| about the current centre, which is conservative because the distance is convex, so every step is feasible. Seeded multi-start (fid_solv::mstart, 8 starts in half the region's inradius), each start certified by the active-set certificate pipeline (fid_solv::cert: 3 independent active rows with positive multipliers, a strict local maximum). The radius is recomputed from the contacts. A branch and bound over the region on the 1-Lipschitz empty-ball radius, with candidate lists and rounding margins, then proves that no centre in the region beats the radius by more than 1e-9 relative plus the certificate's value bound (global), finds one (which then joins the starts and the solve is repeated, at most 4 times), or runs out of its limits. When no start is certified (fewer or more contacts than a vertex has), form-scaled linear programs and Newton steps on the optimality conditions find the centre, and it stands on that same branch and bound alone, without a certificate."
+applicability = "Points in SI metres, projected onto a plane (default z = 0); the least-squares circle must succeed (count, rank, coverage, conditioning). tr_fraction is required (no default) and boundary_tol must be at least the trust region's rounding floor. An optimum with fewer than 3 contacts (symmetric ovality) or with tied contacts has no certificate; it is returned when the branch and bound proves it. Global optimality is proven only inside the trust region."
 references = [
   "Toussaint, G. T. (1983). Computing largest empty circles with location constraints. International Journal of Computer and Information Sciences 12(5), 347-358 [unverified citation details].",
   "Conn, A. R., Gould, N. I. M. and Toint, Ph. L. (2000). Trust-Region Methods. SIAM.",
@@ -41,7 +60,7 @@ determinism = "D0"
 input_arity = "1"
 failure_modes = [
   "Partial coverage (an arc or cap): the empty circle grows away from the data and its centre reaches the trust region's boundary: unbounded_envelope with the boundary distance, never a result.",
-  "Fewer than 3 contacts at the optimum (for example a two-lobed oval) or near-tied contacts: no certifiable active set: solver (seq cause cert), fail closed.",
+  "Fewer than 3 contacts at the optimum (for example a two-lobed oval) or near-tied contacts, and the branch and bound cannot prove the centre within its limits: solver (seq cause cert), fail closed.",
   "Non-convex: starts can certify different local maxima (agreement false). The branch and bound decides global optimality; if it finds a better centre or exhausts its limits (very large or near-degenerate data) the result is local_optimum_only and the Fit trait refuses it (flagged_fit).",
   "A point inside the recomputed envelope by more than 1e-12 m: side_violation.",
   "tr_fraction missing or not positive, boundary_tol below the floor, a method other than mi, weights or constraints other than a projection plane: invalid_params.",
@@ -51,7 +70,7 @@ validation = "fixtures/fit/mic-cirsph-v1 (make_mic_cirsph_fixtures.py): seeded t
     r#"# Spec card (KRN.MZ.RND.CIRC). Cite designators and clause numbers only; never paste standards text.
 id = "fit.circle2.mz@1.0.0"
 title = "Minimum-zone 2D circle (Chebyshev roundness)"
-method = "Projects 3D points into the caller's projection plane (default XY), checks point count, rank and explicit angular coverage, and starts from the orthogonal least-squares 2D circle. In centred power-of-two scaled coordinates, parameterises concentric bounding circles by (cx, cy, r_outer, r_inner) with linear objective r_outer - r_inner and nonlinear radial constraints rho_i <= r_outer and r_inner <= rho_i. Runs sequential LP (KRN.SOLV.SEQ) from deterministic seeded multi-start perturbations (KRN.SOLV.MSTART), certifies a 4-row active-set KKT vertex (KRN.SOLV.CERT, CertKind::Zone), reports the mean circle and recomputed zone width, and flags local_optimum_only if starts disagree."
+method = "Projects 3D points into the caller's projection plane (default XY), checks point count, rank and explicit angular coverage, and starts from the orthogonal least-squares 2D circle. In centred power-of-two scaled coordinates, parameterises concentric bounding circles by (cx, cy, r_outer, r_inner) with linear objective r_outer - r_inner and nonlinear radial constraints rho_i <= r_outer and r_inner <= rho_i. Runs sequential LP (KRN.SOLV.SEQ) from deterministic seeded multi-start perturbations (KRN.SOLV.MSTART), certifies a 4-row active-set KKT vertex (KRN.SOLV.CERT, CertKind::Zone), reports the mean circle and recomputed zone width, and, when no start gives a certified vertex (equally spaced points, form of a few micrometres on a large part) or the starts disagree, takes the exact global optimum from the Voronoi diagrams of KRN.MZ.VOR instead; local_optimum_only is set only when that cannot decide either."
 applicability = "At least 3 non-collinear points in a plane meeting the explicit angular coverage threshold (at least 4 for non-zero zone certification; 3 points or exact circles yield width 0.0 closed-form). Finite, non-subnormal SI metre coordinates."
 references = [
   "ISO 12181-1:2011, Geometrical product specifications (GPS) - Roundness - Part 1: Vocabulary and parameters of roundness.",
@@ -62,10 +81,10 @@ input_arity = "1"
 failure_modes = [
   "Angular coverage below thresholds.min_coverage: InsufficientCoverage.",
   "Fewer than 3 points or collinear points: TooFewPoints or Collinear.",
-  "Every start fails certification: SeqFailed (fail closed).",
+  "No start is certified and the Voronoi diagrams give no optimum either: SeqFailed (fail closed).",
   "Any point falls outside [r_inner, r_outer] beyond SIDE_TOL: SideViolation (fail closed).",
 ]
-validation = "Seeded lobed circles far from origin fixtures/fit/mz-circ-v1 (make_mz_circ_fixtures.py) verified against the exact Voronoi global optimum (KRN.MZ.VOR, fit.circle2d.mz_vor@1.0.0) within 1e-9 m with injected-shift negative test, partial-arc coverage check, and an output-digest pin checked in CI on x86-64, ARM64 and wasm32."
+validation = "Seeded lobed circles far from origin fixtures/fit/mz-circ-v1 (make_mz_circ_fixtures.py) verified against the exact Voronoi global optimum (KRN.MZ.VOR, fit.circle2d.mz_vor@1.0.0) within 1e-9 m with injected-shift negative test, partial-arc coverage check, 24 seeded rings of small form (1e-9 to 1e-7 m on a radius of 12.5 mm, even and uneven spacing) equal to the Voronoi optimum, and an output-digest pin checked in CI on x86-64, ARM64 and wasm32."
 "#,
     r#"# Spec card (KRN.ENV.XCHK). Cite designators and clause numbers only; never paste standards text.
 id = "fit.circle2d.mcc_welzl@1.0.0"
@@ -167,7 +186,7 @@ validation = "Decimal (60-digit) Gauss-Newton reference of the same least-square
     r#"# Spec card (KRN.LSQ.AXIS.CYL). Cite designators and clause numbers only; never paste standards text.
 id = "fit.cylinder.ls@1.0.0"
 title = "Least-squares cylinder"
-method = "Minimises the sum of squared orthogonal distances r_i = dist(p_i, axis) - R on centred, scaled data by Levenberg-Marquardt (fid_solv::nlls) with an analytic Jacobian. The axis is two tangent-plane parameters about the current axis plus the axis point in the normal plane; after each converged solve the axis is re-anchored at the foot of the perpendicular from the centroid and the solve repeated (at most 8 rounds). Every start of the KRN.LSQ.INIT StartSpec (8 seeded starts in a 15 degree, 10 percent box) runs through fid_solv::mstart; the lowest objective wins and local_optimum_only is set when the converged starts disagree. Unless a direction or a start is given, the three principal axes and 49 fixed directions are then tried with at most 80 of the points, and the starts run again about the best cylinder if it is better on all points. Optional fixed radius (R is not a parameter) and fixed axis direction (a circle fit of the projected points)."
+method = "Minimises the sum of squared orthogonal distances r_i = dist(p_i, axis) - R on centred, scaled data by Levenberg-Marquardt (fid_solv::nlls) with an analytic Jacobian. The axis is two tangent-plane parameters about the current axis plus the axis point in the normal plane; after each converged solve the axis is re-anchored at the foot of the perpendicular from the centroid and the solve repeated (at most 8 rounds). Every start of the KRN.LSQ.INIT StartSpec (8 seeded starts in a 15 degree, 10 percent box) runs through fid_solv::mstart; the lowest objective wins and local_optimum_only is set when the converged starts disagree. Unless a direction or a start is given, the three principal axes and 49 fixed directions are then tried with at most 80 of the points, and the starts run again about the best cylinder if it is better on all points. Optional fixed radius (R is not a parameter) and fixed axis direction (a circle fit of the projected points). With at least 512 points each start first takes up to 8 steps on 128 of them, kept only when they lower the sum over all points."
 applicability = "At least 5 points, not coplanar. A converged fit whose residual RMS is not below (1 + 1e-9) times that of the best plane its family tends to as the radius grows (the least-squares plane; with a fixed axis direction the best plane containing it; none with a fixed radius) is refused with implausible_fit: it is not the global optimum, or none exists. suspect_axis (axis weakly determined or wrong) is set when the RMS exceeds 0.3 times the least-squares plane's [unverified]; points on two rings have wrong minima below that, which the search is for. The Fit trait refuses flagged fits (flagged_fit); fit_cylinder returns them with their flags. Short noisy arcs can be ambiguous; they are flagged or refused, not returned unflagged through the trait."
 references = [
   "Forbes, A. B. (1989). Least-squares best-fit geometric elements. NPL Report DITC 140/89. [unverified citation]",
@@ -188,8 +207,8 @@ validation = "Decimal (60-digit) Gauss-Newton reference of the same least-square
     r#"# Spec card (KRN.ENV.MCC.CYL). Cite designators and clause numbers only; never paste standards text.
 id = "fit.cylinder.mc@1.0.0"
 title = "Minimum circumscribed cylinder"
-method = "The smallest cylinder containing every point. Parameters: two tangent-plane axis parameters, two axis offsets and the radius about the least-squares cylinder's axis (fit.cylinder.ls, anchored at mid-height). Each step of fid_solv::seq solves the LP of the linearised rows dist(p_i, axis) - R <= 0 with a trust-region bound; every start's final active set is certified by fid_solv::cert (recomputed optimum with proven bounds, proven KKT check). 8 seeded starts in the tilt and offset box the least-squares zone allows run through fid_solv::mstart; local_optimum_only is set when the certified starts disagree, a start converged without a certificate, or the least-squares start was flagged. The radius is recomputed from the contacts and the final axis. With a fixed axis direction the convex 2D problem is solved and its certified optimum is global. Global cross-check of a free-direction fit: a branch and bound over a cap cover of every axis direction (icosahedral faces split into four, best first), with lower bounds over each cap from a farthest projected pair and from support sets (Lipschitz in the direction) and upper bounds from feasible cylinders at cap centres (convex hull, rotating calipers, smallest enclosing circle); a smaller feasible cylinder, or a cap left undecided at the depth or work limit, makes the fit local_optimum_only."
-applicability = "At least 5 points, not coplanar, not a disc (axial thickness at least 0.01 of the half width). The certificate proves a strict local minimum, not a global one (free direction). Fits refused: a certified radius above the feasible least-squares-axis radius (implausible_fit: not the global optimum) and a point outside the recomputed radius by more than 1e-12 m (side_violation). suspect_axis (axis weakly determined or wrong) is set when the zone about the fitted axis exceeds 3 times the zone about the least-squares axis [unverified]. The Fit trait refuses flagged fits and strict local minima whose global cross-check did not pass (flagged_fit). Oval cross-sections (a degenerate active set: four contacts for a free direction, two for a fixed one) are refused (solver): the certificate needs as many independent active rows as parameters."
+method = "The smallest cylinder containing every point. Parameters: two tangent-plane axis parameters, two axis offsets and the radius about the least-squares cylinder's axis (fit.cylinder.ls, anchored at mid-height). Each step of fid_solv::seq solves the LP of the linearised rows dist(p_i, axis) - R <= 0 with a trust-region bound; every start's final active set is certified by fid_solv::cert (recomputed optimum with proven bounds, proven KKT check). 8 seeded starts in the tilt and offset box the least-squares zone allows run through fid_solv::mstart; local_optimum_only is set when the certified starts disagree, a start converged without a certificate, or the least-squares start was flagged. The radius is recomputed from the contacts and the final axis. With a fixed axis direction the convex 2D problem is solved and its certified optimum is global. Global cross-check of a free-direction fit: a branch and bound over a cap cover of every axis direction (icosahedral faces split into four, best first), with lower bounds over each cap from a farthest projected pair and from support sets (Lipschitz in the direction) and upper bounds from feasible cylinders at cap centres (convex hull, rotating calipers, smallest enclosing circle); a smaller feasible cylinder, or a cap left undecided at the depth or work limit, makes the fit local_optimum_only. When no start is certified (even, oval or exact sections, whose contacts are no vertex) form-scaled linear programs and Newton steps on the optimality conditions find the axis, which has no certificate and is returned only when the cross-check passes; a neighbourhood bound about the contacts helps that check. The check asks for 1e-9 of the radius first and 1 % of the zone about the axis when that cannot be decided; the tolerance that it passed is reported. The fixed direction falls back to the smallest circle with its duality gap."
+applicability = "At least 5 points, not coplanar, not a disc (axial thickness at least 0.01 of the half width). The certificate proves a strict local minimum, not a global one (free direction). Fits refused: a certified radius above the feasible least-squares-axis radius (implausible_fit: not the global optimum) and a point outside the recomputed radius by more than 1e-12 m (side_violation). suspect_axis (axis weakly determined or wrong) is set when the zone about the fitted axis exceeds 3 times the zone about the least-squares axis [unverified]. The Fit trait refuses flagged fits and strict local minima whose global cross-check did not pass (flagged_fit). Oval cross-sections (four contacts for a free direction, two for a fixed one) have no certificate and stand on the cross-check. Their axis is determined only to about sqrt(2 r e) for a rounding e of the points, because the envelope is flat across the line of the contacts."
 references = [
   "Anthony, G. T. et al. (1996). Reference software for finding Chebyshev best-fit geometric elements. Precision Engineering 19. [unverified citation]",
   "Conn, A. R., Gould, N. I. M. and Toint, Ph. L. (2000). Trust-Region Methods. SIAM.",
@@ -199,12 +218,74 @@ input_arity = "1"
 failure_modes = [
   "Non-convex in the axis: different starts can certify different local minima (two near-equal envelope axes): local_optimum_only.",
   "Data that only covers half the circumference or a short arc has an enclosing cylinder unrelated to the measured surface: refused or flagged.",
-  "Contacts tied with the active set (more than five points on the envelope): the nonlinear certificate tries the first candidate sets only; it certifies one of them or fails closed.",
+  "Contacts tied with the active set (more than five points on the envelope): the nonlinear certificate tries the first candidate sets only; it certifies one of them, or the fit stands on the global cross-check alone, or it fails closed.",
   "A short, wide feature (a pilot diameter) can have a certified near-axis local minimum that a tilted or crosswise cylinder beats: the global cross-check finds it and sets local_optimum_only. When the cap cover cannot decide within its limits the fit is also local_optimum_only (fail closed).",
   "Oval or otherwise symmetric cross-sections give a degenerate active set (fewer contacts than parameters): refused (solver), fail closed.",
   "A disc of points has no axial extent to fix the tilt: IllConditioned with width / thickness.",
 ]
 validation = "Planted envelopes with five KKT contacts and positive multipliers, recomputed exactly in 60-digit Decimal on the rounded points: fixtures/fit/mcc-cyl-v1 (make_mcc_cyl_fixtures.py), including an axis 1 km from the origin, 200-degree coverage, 2 000 points, short oval pilot diameters (2.5 and 5 mm long) whose near-axis local minimum is not global, and oval cross-sections; checked on x86-64, ARM64 and wasm32. Pending: open RDL reference cases (UNC.RDL.FREEZE)."
+"#,
+    r#"# Spec card (KRN.ENV.MCC.CYL). Cite designators and clause numbers only; never paste standards text.
+id = "fit.cylinder.mc_held@1.0.0"
+title = "Minimum circumscribed cylinder held by other datums"
+method = "The smallest radius r with every point at most r from an axis that is held: square to a given direction (and at a given height), along a given direction through a line or at a given distance from a parallel axis, or given wholly. At most three variables are left. A branch and bound over boxes of them, each within a required fraction of the least-squares radius: the distances are bounded by their tangents and a term of the second order, a linear program gives the best weights, and the bound is computed from the weights. It ends when the radius is proven to 1e-9 of itself or at its limits; what is left open is the gap."
+applicability = "At least 5 points of rank 3 of a shaft, for an axis square to a direction of a half length of at least 0.05 radii, near the given place or direction."
+references = [
+  "ISO 5459:2011, Geometrical product specifications (GPS) - Geometrical tolerancing - Datums and datum systems (associated features under constraints) [unverified].",
+  "Horst, R. and Tuy, H. (1996). Global Optimization: Deterministic Approaches. Springer [unverified chapter].",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "The best axis is at the end of the region: UnboundedEnvelope, and no cylinder.",
+  "The limits of the search are reached, for example when one point decides and the axis can slide: the result has a larger gap.",
+  "Points of one section, or a cross pin without length: Coplanar, IllConditioned (length_over_radius).",
+  "A hold that is not about the feature still gives a cylinder: compare radius with seen_radius, the least-squares one.",
+  "Directions that are nearly parallel where they must be square: InvalidDirection; a circle of less than 0.01 radii: InvalidParams.",
+  "The radius is proven and not the axis: several axes can be as good, which axis_span::held_axis_span tells.",
+]
+validation = "crates/fid-fit/tests/held_cyl.rs: dense scans of the one free variable, random walks in two and three. No reference data of a national institute exists [unverified]."
+"#,
+    r#"# Spec card (KRN.ENV.MIC.CYL). Cite designators and clause numbers only; never paste standards text.
+id = "fit.cylinder.mi@1.0.0"
+title = "Maximum inscribed cylinder"
+method = "The largest radius r with every point at least r from an axis that stays, over the whole length of the points, within a trust region about the least-squares axis (a prism of 32 facets, its radius a required fraction of the least-squares radius). Sequential linear programs from seeded starts on the places where the axis crosses the end planes; the vertex of five contacts is recomputed and certified, or where evenly spaced points give no such vertex the axis follows from the contacts and rests on the proof alone. An inequality about the contacts proves the optimum in a neighbourhood, and a branch and bound in the rest of the region. With a fixed direction: the maximum inscribed circle of the projected points."
+applicability = "At least 5 points of rank 3 around a bore, of a half length of at least 0.05 radii. The points must surround the axis: on a sector of the bore the envelope is unbounded."
+references = [
+  "ISO 14405-1:2016, Geometrical product specifications (GPS) - Dimensional tolerancing - Part 1: Linear sizes (maximum inscribed associated size) [unverified].",
+  "Conn, A. R., Gould, N. I. M. and Toint, P. L. (2000). Trust-Region Methods. SIAM [unverified chapter].",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "The axis ends on the boundary of the region: UnboundedEnvelope, and no envelope.",
+  "Bores of negligible length: IllConditioned (length_over_radius); too few or coplanar points: TooFewPoints, Coplanar.",
+  "The optimum is no vertex of five contacts (even or exact points) and the axis found from the contacts cannot be proven: SeqFailed.",
+  "The branch and bound runs out of its limits, or the least-squares start is flagged: local_optimum_only, refused by the Fit trait (flagged_fit).",
+  "A single point inside the bore, such as dust, is a contact and sets the size: remove it before the fit.",
+]
+validation = "fixtures/fit/mic-cyl-v1 (make_mic_cyl_fixtures.py): bores of 60 to 200 000 points with five planted contacts, form, taper, tilted axes and one 700 m from the origin: radius, axis and contacts, each proven global; quarter bores refused. No reference data of a national institute exists [unverified]. Output bits pinned on x86-64, ARM64 and wasm32."
+"#,
+    r#"# Spec card (KRN.ENV.MIC.CYL). Cite designators and clause numbers only; never paste standards text.
+id = "fit.cylinder.mi_held@1.0.0"
+title = "Maximum inscribed cylinder held by other datums"
+method = "The largest radius r with every point at least r from an axis that is held: square to a given direction (and at a given height), along a given direction through a line or at a given distance from a parallel axis, or given wholly. At most three variables are left. A branch and bound over boxes of them, each within a required fraction of the least-squares radius: the distances are bounded by their tangents and a term of the second order, a linear program gives the best weights, and the bound is computed from the weights. It ends when the radius is proven to 1e-9 of itself or at its limits; what is left open is the gap."
+applicability = "At least 5 points of rank 3 around a bore, for an axis square to a direction of a half length of at least 0.05 radii, near the given place or direction."
+references = [
+  "ISO 5459:2011, Geometrical product specifications (GPS) - Geometrical tolerancing - Datums and datum systems (associated features under constraints) [unverified].",
+  "Horst, R. and Tuy, H. (1996). Global Optimization: Deterministic Approaches. Springer [unverified chapter].",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "The best axis is at the end of the region: UnboundedEnvelope, and no cylinder.",
+  "The limits of the search are reached, for example when one point decides and the axis can slide: the result has a larger gap.",
+  "Points of one section, or a cross bore without length: Coplanar, IllConditioned (length_over_radius).",
+  "A hold that is not about the feature still gives a cylinder: compare radius with seen_radius, the least-squares one.",
+  "Directions that are nearly parallel where they must be square: InvalidDirection; a circle of less than 0.01 radii: InvalidParams.",
+  "The radius is proven and not the axis: several axes can be as good, which axis_span::held_axis_span tells.",
+]
+validation = "crates/fid-fit/tests/held_cyl.rs: dense scans of the one free variable, random walks in two and three, and bores with contacts planted square to the given direction, whose free fit agrees. No reference data of a national institute exists [unverified]."
 "#,
     r#"# Spec card (KRN.MZ.RND.CYL). Cite designators and clause numbers only; never paste standards text.
 id = "fit.cylinder.mz@1.0.0"
@@ -226,6 +307,60 @@ failure_modes = [
   "The local solver fails: SeqFailed.",
 ]
 validation = "Planted zones with six contacts and positive multipliers found in exact rational arithmetic: fixtures/fit/mz-cyl-v1 (make_mz_cyl_fixtures.py), with lobing, taper and bending, full and half circumference, and an axis 1 km from the origin; oval sections whose least width follows from symmetry; an output-digest pin checked on x86-64, ARM64 and wasm32. Pending: open RDL reference cases (UNC.RDL.FREEZE)."
+"#,
+    r#"# Spec card (KRN.ENV.TAN.CYL). Cite designators and clause numbers only; never paste standards text.
+id = "fit.cylinder.tan_l1@1.0.0"
+title = "Constrained L1 tangential cylinder"
+method = "The cylinder inside a bore or around a shaft that every point leaves on its material side, with the smallest sum of the depths. Linear programs on the places where the axis crosses two planes, inside a box that grows and shrinks, from the least-squares axis and seeded starts near it; a free radius is that of the point that decides it. The radius and the direction can be given. With a fixed direction a branch and bound proves the optimum to a millionth of the objective; with a free one it is the best of the starts and not proven."
+applicability = "Points that have a least-squares cylinder, and the side. The axis stays within half the radius of the least-squares one; a result on that limit is refused. The objective is in metres. Which variant a datum needs is a question of the standard and its edition; there is no default."
+references = [
+  "Shakarji, C. M. and Srinivasan, V. (2012 to 2015). Papers on datum establishment by constrained least squares and L1 fitting [unverified citation].",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "A given radius that is proven to be too large for the bore or too small for the shaft: undefined, no_feasible_tangent.",
+  "A given radius with room at the optimum: undefined, no_contact.",
+  "Without a proof the result is marked local_optimum_only, and the Fit trait refuses it (flagged_fit).",
+  "A burr on the material-free side carries the cylinder, as it carries a gauge.",
+]
+validation = "tests/tan_cyl.rs: three-lobed bores and shafts of 48 to 960 points in a leaning axis, whose optimum follows from their symmetry, in all variants, sides, and with a free and a fixed direction; 160 random clouds that neither 4000 random steps from the result nor, with a fixed direction, a grid over half the radius beat. Output bits pinned on x86-64 and wasm32."
+"#,
+    r#"# Spec card (KRN.ENV.TAN.CYL). Cite designators and clause numbers only; never paste standards text.
+id = "fit.cylinder.tan_l2@1.0.0"
+title = "Constrained L2 tangential cylinder"
+method = "The cylinder inside a bore or around a shaft that every point leaves on its material side, with the smallest sum of the squared depths. Linear and quadratic programs on the places where the axis crosses two planes, inside a box that grows and shrinks, from the least-squares axis and seeded starts near it; a free radius is that of the point that decides it. The radius and the direction can be given. With a fixed direction a branch and bound proves the optimum to a millionth of the objective; with a free one it is the best of the starts and not proven."
+applicability = "Points that have a least-squares cylinder, and the side. The axis stays within half the radius of the least-squares one; a result on that limit is refused. The objective is in square metres. Which variant a datum needs is a question of the standard and its edition; there is no default."
+references = [
+  "Shakarji, C. M. and Srinivasan, V. (2012 to 2015). Papers on datum establishment by constrained least squares and L1 fitting [unverified citation].",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "A given radius that is proven to be too large for the bore or too small for the shaft: undefined, no_feasible_tangent.",
+  "A given radius with room at the optimum: undefined, no_contact.",
+  "Without a proof the result is marked local_optimum_only, and the Fit trait refuses it (flagged_fit).",
+  "A burr on the material-free side carries the cylinder, as it carries a gauge.",
+]
+validation = "tests/tan_cyl.rs: three-lobed bores and shafts of 48 to 960 points in a leaning axis, whose optimum follows from their symmetry, in all variants, sides, and with a free and a fixed direction; 160 random clouds that neither 4000 random steps from the result nor, with a fixed direction, a grid over half the radius beat. Output bits pinned on x86-64 and wasm32."
+"#,
+    r#"# Spec card (KRN.ENV.TAN.CYL). Cite designators and clause numbers only; never paste standards text.
+id = "fit.cylinder.tan_minimax@1.0.0"
+title = "External minimax tangential cylinder"
+method = "The cylinder inside a bore or around a shaft that every point leaves on its material side, with the smallest largest depth. Linear programs on the places where the axis crosses two planes, inside a box that grows and shrinks, from the least-squares axis and seeded starts near it; a free radius is that of the point that decides it. The radius and the direction can be given. It is the minimum zone, laid on its inner or outer cylinder, and with a free radius and direction proven as far as that is. With a fixed direction a branch and bound proves it to a millionth. With a given radius and a free direction it is not proven."
+applicability = "Points that have a least-squares cylinder, and the side. The axis stays within half the radius of the least-squares one; a result on that limit is refused. The objective is in metres. Which variant a datum needs is a question of the standard and its edition; there is no default."
+references = [
+  "Shakarji, C. M. and Srinivasan, V. (2012 to 2015). Papers on datum establishment by constrained least squares and L1 fitting [unverified citation].",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "A given radius that is proven to be too large for the bore or too small for the shaft: undefined, no_feasible_tangent.",
+  "A given radius with room at the optimum: undefined, no_contact.",
+  "Without a proof the result is marked local_optimum_only, and the Fit trait refuses it (flagged_fit).",
+  "A burr on the material-free side carries the cylinder, as it carries a gauge.",
+]
+validation = "tests/tan_cyl.rs: three-lobed bores and shafts of 48 to 960 points in a leaning axis, whose optimum follows from their symmetry, in all variants, sides, and with a free and a fixed direction; 160 random clouds that neither 4000 random steps from the result nor, with a fixed direction, a grid over half the radius beat. Output bits pinned on x86-64 and wasm32."
 "#,
     r#"# Spec card (KRN.LSQ.PLAN2D.ELL). Cite designators and clause numbers only; never paste standards text.
 id = "fit.ellipse.ls@1.0.0"
@@ -285,6 +420,60 @@ failure_modes = [
   "No certified start within GLOBAL_TOL of the caliper width: the smallest certified width is returned with local_optimum_only = true (not proven global).",
 ]
 validation = "Exact rational analytical generator fixtures/fit/mz-flat-v1 (make_mz_flat_fixtures.py) including 1 km offset from origin, independent active-set width recomputation bit-identity check, an acute-triangle case whose least-squares start is a non-global local minimum checked against a brute force over pair directions, and an output-digest pin checked in CI on x86-64, ARM64 and wasm32."
+"#,
+    r#"# Spec card (KRN.ENV.TAN.LINE). Cite designators and clause numbers only; never paste standards text.
+id = "fit.line2.tan_l1@1.0.0"
+title = "Constrained L1 tangential line in a plane"
+method = "The line in the projection plane (default z = 0) that touches the points from their material-free side with the smallest sum of depths. The sum is the number of points times the distance of their centroid from the line and concave between the normals of the outer edges of the convex hull (monotone chain, exact orientation predicate), so every edge is evaluated and the best is the global optimum over all outward normals. With a fixed direction: the line through the extreme point."
+applicability = "At least 2 projected points that are not one place, and an outward direction that is not perpendicular to the plane. The objective is in metres. Which variant a datum needs is a question of the standard and its edition; there is no default."
+references = [
+  "Shakarji, C. M. and Srinivasan, V. (2012 to 2015). Papers on datum establishment by constrained least squares and L1 fitting [unverified citation].",
+  "Shewchuk, J. R. (1997). Adaptive precision floating-point arithmetic and fast robust geometric predicates. Discrete and Computational Geometry 18(3).",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "Points seen along the edge: no outward side (ill_conditioned, measure side).",
+  "A burr or an outlier on the material-free side carries the line, as it carries a straight edge.",
+  "Two optima that are equal within rock_tol: the rocking report names both contact sets.",
+]
+validation = "fixtures/fit/tan-line-v1 (make_tan_line_fixtures.py): the definition of the objective in 60-digit Decimal over every normal that can hold an optimum, ten profiles of 3 to 40 points, rough, stepped, convex, concave, in a tilted plane and 100 m out: objective, normal and contacts. Edges of up to 20 000 points against turned lines. Output bits pinned on x86-64, ARM64 and wasm32."
+"#,
+    r#"# Spec card (KRN.ENV.TAN.LINE). Cite designators and clause numbers only; never paste standards text.
+id = "fit.line2.tan_l2@1.0.0"
+title = "Constrained L2 tangential line in a plane"
+method = "The line in the projection plane (default z = 0) that touches the points from their material-free side with the smallest sum of squared depths. It rests on one or two points; they are found by exchange on a strictly convex quadratic program whose data are turned to the unit normal by repeated solution, and a dual bound proves the optimum over all outward normals. With a fixed direction: the line through the extreme point."
+applicability = "At least 2 projected points that are not one place, and an outward direction that is not perpendicular to the plane. Points that are as thick as they are long have no proof and are refused (NotCertifiable). The objective is in square metres. Which variant a datum needs is a question of the standard and its edition; there is no default."
+references = [
+  "Shakarji, C. M. and Srinivasan, V. (2012 to 2015). Papers on datum establishment by constrained least squares and L1 fitting [unverified citation].",
+  "Shewchuk, J. R. (1997). Adaptive precision floating-point arithmetic and fast robust geometric predicates. Discrete and Computational Geometry 18(3).",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "Points seen along the edge: no outward side (ill_conditioned, measure side).",
+  "A burr or an outlier on the material-free side carries the line, as it carries a straight edge.",
+  "Two optima that are equal within rock_tol: the rocking report names both contact sets.",
+]
+validation = "fixtures/fit/tan-line-v1 (make_tan_line_fixtures.py): the definition of the objective in 60-digit Decimal over every normal that can hold an optimum, ten profiles of 3 to 40 points, rough, stepped, convex, concave, in a tilted plane and 100 m out: objective, normal and contacts. Edges of up to 20 000 points against turned lines. Output bits pinned on x86-64, ARM64 and wasm32."
+"#,
+    r#"# Spec card (KRN.ENV.TAN.LINE). Cite designators and clause numbers only; never paste standards text.
+id = "fit.line2.tan_minimax@1.0.0"
+title = "External minimax tangential line in a plane"
+method = "The line in the projection plane (default z = 0) that touches the points from their material-free side with the smallest largest depth: the outer side of the narrowest strip that holds them. The width across a direction is concave between the normals of the edges of the convex hull (monotone chain, exact orientation predicate), so every edge normal is evaluated and the best is the global optimum over all outward normals. With a fixed direction: the line through the extreme point."
+applicability = "At least 2 projected points that are not one place, and an outward direction that is not perpendicular to the plane. The objective is in metres. Which variant a datum needs is a question of the standard and its edition; there is no default."
+references = [
+  "Shakarji, C. M. and Srinivasan, V. (2012 to 2015). Papers on datum establishment by constrained least squares and L1 fitting [unverified citation].",
+  "Shewchuk, J. R. (1997). Adaptive precision floating-point arithmetic and fast robust geometric predicates. Discrete and Computational Geometry 18(3).",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "Points seen along the edge: no outward side (ill_conditioned, measure side).",
+  "A burr or an outlier on the material-free side carries the line, as it carries a straight edge.",
+  "Two optima that are equal within rock_tol: the rocking report names both contact sets.",
+]
+validation = "fixtures/fit/tan-line-v1 (make_tan_line_fixtures.py): the definition of the objective in 60-digit Decimal over every normal that can hold an optimum, ten profiles of 3 to 40 points, rough, stepped, convex, concave, in a tilted plane and 100 m out: objective, normal and contacts. Edges of up to 20 000 points against turned lines. Output bits pinned on x86-64, ARM64 and wasm32."
 "#,
     r#"# Spec card (KRN.LSQ.LIN). Cite designators and clause numbers only; never paste standards text.
 id = "fit.line3.ls@1.0.0"
@@ -378,8 +567,8 @@ validation = "Exact rational oracle fixtures/fit/tan-plane-v1 (make_tan_plane_fi
     r#"# Spec card (KRN.ENV.TAN.PLANE). Cite designators and clause numbers only; never paste standards text.
 id = "fit.plane.tan_l2@1.0.0"
 title = "Constrained L2 tangential plane"
-method = "The plane on the material-free side of the points with the smallest sum of squared depths, every point on the material side. Implemented for a fixed normal only: the plane with that normal through the extreme point, which is the exact optimum for that normal. With a free normal the optimum generally touches fewer points than it has parameters, so it is not a vertex and the vertex certificate (KRN.SOLV.CERT) cannot prove it; the call is refused (NotCertifiable) rather than answered with an uncertified iterate."
-applicability = "Fixed normal only (orientation to a higher-precedence datum); at least 1 point; the fixed normal not perpendicular to the material side. The objective is in square metres."
+method = "The plane on the material-free side of the points with the smallest sum of squared depths, every point on the material side. With a fixed normal: the plane with that normal through the extreme point. With a free normal it rests on one to three points; they are found by exchange on a strictly convex quadratic program about the least-squares plane, whose data are turned to the unit normal by repeated solution, and a dual bound proves the optimum over every normal on the material-free side."
+applicability = "Free normal: at least 3 points that are not collinear, and a form that is small against the extent. Fixed normal: at least 1 point, the normal not perpendicular to the material side. The objective is in square metres."
 references = [
   "Shakarji, C. M. and Srinivasan, V. (2012 to 2015). Papers on datum plane establishment by constrained least squares and L1 fitting [unverified citation].",
   "Conn, A. R., Gould, N. I. M. and Toint, P. L. (2000). Trust-Region Methods. SIAM [unverified chapter].",
@@ -387,9 +576,10 @@ references = [
 determinism = "D0"
 input_arity = "1"
 failure_modes = [
-  "A free normal: NotCertifiable, no value.",
+  "Points as thick as they are wide: no proof, NotCertifiable.",
+  "A burr or an outlier on the material-free side carries the plane, as it carries a surface plate.",
 ]
-validation = "Exact rational oracle fixtures/fit/tan-plane-v1 (make_tan_plane_fixtures.py: global optimum by enumeration over hull supports, isqrt rounding), checked on x86-64, ARM64 and wasm32 with an output-bit pin."
+validation = "Fixed normal: exact rational oracle fixtures/fit/tan-plane-v1 (make_tan_plane_fixtures.py). Free normal: fixtures/fit/tan-l2-v1 (make_tan_line_fixtures.py), the definition of the objective in 60-digit Decimal over the normals of every point, pair and triple, eight plates of 4 to 18 points: objective, normal and contacts, and the proven bound. Output bits pinned on x86-64, ARM64 and wasm32."
 "#,
     r#"# Spec card (KRN.ENV.TAN.PLANE). Cite designators and clause numbers only; never paste standards text.
 id = "fit.plane.tan_minimax@1.0.0"
@@ -424,6 +614,44 @@ failure_modes = [
 ]
 validation = "Bit-exact model and 80-digit exact reference: fixtures/fit/lin-synth-v1 (make_lin_fixtures.py), checked on x86-64, ARM64 and wasm32."
 "#,
+    r#"# Spec card (KRN.LSQ.PLAN2D.RECT). Cite designators and clause numbers only; never paste standards text.
+id = "fit.rectangle.ls@1.0.0"
+title = "Least-squares rectangle with sharp or rounded corners in a plane"
+method = "Projects the points orthogonally onto the projection plane (default z = 0) and minimises the sum of squared in-plane distances to the nearest of four sides and, unless the corners are sharp, four equal corner arcs by Levenberg-Marquardt (fid_solv::nlls) on centred, scaled data over centre, direction, length, width and, when it is free, the corner radius. The distance is the closed form of a rounded box, which is the distance to the nearest segment for every point at every evaluation, so the points are assigned anew each time. The start is the best of 64 bounding boxes over the range of directions, refined twice. The final assignment and the statistics of each segment are those of fid-fit plan2d_assign. The result has length >= width and the direction of the long side in [0, pi)."
+applicability = "At least 5 projected points, not collinear, on every side (2) and every requested corner arc (3, or 2 with a given radius), not counting feet in the first or last hundredth of a segment [unverified]. The corner radius must stay below half the width. Of a square either pair of sides can be the long one; the choice is the same on every machine. Only the projection-plane constraint and uniform weights are accepted."
+references = [
+  "More, J. J. (1978). The Levenberg-Marquardt algorithm: implementation and theory. Lecture Notes in Mathematics 630.",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "Points near a corner can count for either segment, so there can be several local minima. Above a root mean square distance of 0.001 of the shorter half side the fit starts again from twelve neighbouring shapes, at most four rounds; that is evidence and no proof of the least sum.",
+  "A side or a requested corner arc without enough points: UnderSampled with the number of the segment.",
+  "A free corner radius that is not positive or reaches half the width (a slot): ill_conditioned (measure corner_radius).",
+  "Rounded corners fitted as sharp ones, or the reverse: large residuals at the corners.",
+  "Outliers far beyond the outline shift the bounding boxes of the start and pull the fit, as in every least-squares fit.",
+]
+validation = "fixtures/fit/rect-v1 (make_plan2d_fixtures.py): Gauss-Newton in 60-digit Decimal over the nearest foot on every segment with a differenced Jacobian; ten cases of 50 to 300 points with 1 um noise, among them a tilted plane, a centre 100 m out and a noise-free one: every parameter within 2e-13 m of the reference (a free corner radius 5e-12 m) and within 3 standard deviations of the planted shape, the points of every segment counted alike; hand-labelled refusals. Planted shapes of up to 50 000 points. Output bits pinned on x86-64, ARM64 and wasm32. No reference data of a national institute exists [unverified]."
+"#,
+    r#"# Spec card (KRN.LSQ.PLAN2D.SLOT). Cite designators and clause numbers only; never paste standards text.
+id = "fit.slot.ls@1.0.0"
+title = "Least-squares slot with round ends in a plane"
+method = "Projects the points orthogonally onto the projection plane (default z = 0) and minimises the sum of squared in-plane distances to the nearest of two parallel sides and two half circles by Levenberg-Marquardt (fid_solv::nlls) on centred, scaled data over centre, direction, distance of the end centres and width (which can be given). The distance is the closed form of a rounded box, which is the distance to the nearest segment for every point at every evaluation, so the points are assigned anew each time. The start is the best of 64 bounding boxes over the range of directions, refined twice. The final assignment and the statistics of each segment are those of fid-fit plan2d_assign."
+applicability = "At least 5 projected points, not collinear, on both sides and both ends: 2 on each side and 3 on each end (2 with a given width), not counting feet in the first or last hundredth of a segment [unverified]. The end centres must be at least min_length_ratio of the width apart (0.05 by default [unverified]). The length of the feature is the distance of the end centres; the overall length is that and the width. Only the projection-plane constraint and uniform weights are accepted."
+references = [
+  "More, J. J. (1978). The Levenberg-Marquardt algorithm: implementation and theory. Lecture Notes in Mathematics 630.",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "Points near a corner can count for either segment, so there can be several local minima. Above a root mean square distance of 0.001 of the shorter half side the fit starts again from twelve neighbouring shapes, at most four rounds; that is evidence and no proof of the least sum.",
+  "A side or an end without enough points: UnderSampled with the number of the segment.",
+  "A nearly round slot, whose direction is undefined: ill_conditioned (measure length_over_width).",
+  "Outliers far beyond the outline shift the bounding boxes of the start and pull the fit, as in every least-squares fit.",
+  "A given width far from that of the points: the fit has large residuals, or none of the start's boxes is long enough (ill_conditioned).",
+]
+validation = "fixtures/fit/slot-v1 (make_plan2d_fixtures.py): Gauss-Newton in 60-digit Decimal over the nearest foot on every segment with a differenced Jacobian; ten cases of 50 to 300 points with 1 um noise, among them a tilted plane, a centre 100 m out and a noise-free one: every parameter within 2e-13 m of the reference and within 3 standard deviations of the planted shape, the points of every segment counted alike; hand-labelled refusals. Planted shapes of up to 50 000 points. Output bits pinned on x86-64, ARM64 and wasm32. No reference data of a national institute exists [unverified]."
+"#,
     r#"# Spec card (KRN.LSQ.RND). Cite designators and clause numbers only; never paste standards text.
 id = "fit.sphere.ls@1.0.0"
 title = "Least-squares sphere"
@@ -443,6 +671,25 @@ failure_modes = [
   "Coplanar points: Coplanar; fewer than 4 points: TooFewPoints; a degenerate algebraic start: IllConditioned.",
 ]
 validation = "Decimal (60-digit) Gauss-Newton reference of the same least-squares problem: fixtures/fit/rnd-partial-v1 (make_rnd_fixtures.py), including centres 1 km from the origin, checked on x86-64, ARM64 and wasm32. Pending: PTB TraCIM Gaussian and NIST ATS sphere sets through UNC.RDL (D-038)."
+"#,
+    r#"# Spec card (KRN.ENV.MCC.CVX). Cite designators and clause numbers only; never paste standards text.
+id = "fit.sphere.mc@1.0.0"
+title = "Minimum circumscribed sphere"
+method = "The smallest radius r with every point within r of the centre, a convex second-order cone program. An interior-point solve gives the first contact set (a far pair of points when it ends without a solution, as on an exact ring); an exchange over all points finishes it: the farthest point enters and the smallest ball of at most dim + 2 points is found by enumeration. The radius is recomputed from the contacts, and a duality gap from the contacts' barycentric weights bounds it above the global minimum."
+applicability = "At least 4 points that are not coplanar. Any angular coverage: the problem is well posed on an arc or a cap, where the contacts lie on a diameter. No probe or form correction."
+references = [
+  "Boyd, S. and Vandenberghe, L. (2004). Convex Optimization, section 8.7 (centering) [unverified section].",
+  "ISO 14405-1:2016, Geometrical product specifications (GPS) - Dimensional tolerancing - Part 1: Linear sizes (minimum circumscribed associated size) [unverified].",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "Too few points, or points of too low a rank: TooFewPoints, Collinear, Coplanar.",
+  "The duality gap is above 1e-12 m, as with coordinates so large that rounding exceeds it: NotConverged, reason duality_gap.",
+  "A point is outside the recomputed radius by more than 1e-12 m: SideViolation.",
+  "An outlier outside the surface is a contact and sets the size: remove it before the fit.",
+]
+validation = "fixtures/fit/mcc-cvx-v1 (make_mcc_cvx_fixtures.py): circles and spheres of 4 to 100 000 points, full and partial, up to 2.7 km from the origin, with 2, 3 and 4 contacts, against an exact rational oracle, and against the Welzl ball of KRN.ENV.XCHK within 1e-9 m. Output bits pinned on x86-64, ARM64 and wasm32."
 "#,
     r#"# Spec card (KRN.ENV.XCHK). Cite designators and clause numbers only; never paste standards text.
 id = "fit.sphere.mcc_welzl@1.0.0"
@@ -466,8 +713,8 @@ validation = "fixtures/fit/xchk-mcc-v1 (make_xchk_fixtures.py): 450 spatial sets
     r#"# Spec card (KRN.ENV.MIC.CIRSPH). Cite designators and clause numbers only; never paste standards text.
 id = "fit.sphere.mi@1.0.0"
 title = "Maximum inscribed sphere in a trust region"
-method = "The largest sphere containing no point, with its centre held in the trust region of KRN.ENV.MIC.TR (fraction tr_fraction of the least-squares radius, fit.sphere.ls, 32-gon or 26-facet polyhedron). Parameters: centre and radius on centred, scaled data; rows r - |q_i - c| <= 0 and the region's facets; objective -r. Sequential linear programming (fid_solv::seq): each step linearises |q_i - c| about the current centre, which is conservative because the distance is convex, so every step is feasible. Seeded multi-start (fid_solv::mstart, 8 starts in half the region's inradius), each start certified by the active-set certificate pipeline (fid_solv::cert: 4 independent active rows with positive multipliers, a strict local maximum). The radius is recomputed from the contacts. A branch and bound over the region on the 1-Lipschitz empty-ball radius, with candidate lists and rounding margins, then proves that no centre in the region beats the radius by more than 1e-9 relative plus the certificate's value bound (global), finds one (which then joins the starts and the solve is repeated, at most 4 times), or runs out of its limits."
-applicability = "Points in SI metres; the least-squares sphere must succeed (count, rank, coverage, conditioning). tr_fraction is required (no default) and boundary_tol must be at least the trust region's rounding floor. An optimum with fewer than 4 contacts (symmetric ovality) or with tied contacts beyond the certificate's candidate cap is not certifiable and is refused. Global optimality is proven only inside the trust region."
+method = "The largest sphere containing no point, with its centre held in the trust region of KRN.ENV.MIC.TR (fraction tr_fraction of the least-squares radius, fit.sphere.ls, 32-gon or 26-facet polyhedron). Parameters: centre and radius on centred, scaled data; rows r - |q_i - c| <= 0 and the region's facets; objective -r. Sequential linear programming (fid_solv::seq): each step linearises |q_i - c| about the current centre, which is conservative because the distance is convex, so every step is feasible. Seeded multi-start (fid_solv::mstart, 8 starts in half the region's inradius), each start certified by the active-set certificate pipeline (fid_solv::cert: 4 independent active rows with positive multipliers, a strict local maximum). The radius is recomputed from the contacts. A branch and bound over the region on the 1-Lipschitz empty-ball radius, with candidate lists and rounding margins, then proves that no centre in the region beats the radius by more than 1e-9 relative plus the certificate's value bound (global), finds one (which then joins the starts and the solve is repeated, at most 4 times), or runs out of its limits. When no start is certified (fewer or more contacts than a vertex has), form-scaled linear programs and Newton steps on the optimality conditions find the centre, and it stands on that same branch and bound alone, without a certificate."
+applicability = "Points in SI metres; the least-squares sphere must succeed (count, rank, coverage, conditioning). tr_fraction is required (no default) and boundary_tol must be at least the trust region's rounding floor. An optimum with fewer than 4 contacts (symmetric ovality) or with tied contacts has no certificate; it is returned when the branch and bound proves it. Global optimality is proven only inside the trust region."
 references = [
   "Toussaint, G. T. (1983). Computing largest empty circles with location constraints. International Journal of Computer and Information Sciences 12(5), 347-358 [unverified citation details].",
   "Conn, A. R., Gould, N. I. M. and Toint, Ph. L. (2000). Trust-Region Methods. SIAM.",
@@ -477,11 +724,31 @@ determinism = "D0"
 input_arity = "1"
 failure_modes = [
   "Partial coverage (an arc or cap): the empty sphere grows away from the data and its centre reaches the trust region's boundary: unbounded_envelope with the boundary distance, never a result.",
-  "Fewer than 4 contacts at the optimum (for example a two-lobed oval) or near-tied contacts: no certifiable active set: solver (seq cause cert), fail closed.",
+  "Fewer than 4 contacts at the optimum (for example a two-lobed oval) or near-tied contacts, and the branch and bound cannot prove the centre within its limits: solver (seq cause cert), fail closed.",
   "Non-convex: starts can certify different local maxima (agreement false). The branch and bound decides global optimality; if it finds a better centre or exhausts its limits (very large or near-degenerate data) the result is local_optimum_only and the Fit trait refuses it (flagged_fit).",
   "A point inside the recomputed envelope by more than 1e-12 m: side_violation.",
   "tr_fraction missing or not positive, boundary_tol below the floor, a method other than mi, weights or constraints other than none: invalid_params.",
 ]
 validation = "fixtures/fit/mic-cirsph-v1 (make_mic_cirsph_fixtures.py): seeded tetrahedrally lobed sockets of 50 to 20 000 points with outward-only form, whose inscribed sphere is fixed by four planted valley points (exact rational circumsphere, separation of every other point checked, centre strictly inside the contacts' tetrahedron): radius within 1e-11 m of the oracle and 1e-8 m of the analytic R - A, centre within 1e-11 m, contacts exact, global cross-check passed. Output bits pinned on x86-64, ARM64 and wasm32. No independent 3D Voronoi path exists (KRN.ENV.XCHK Open questions); the branch and bound is the global check."
+"#,
+    r#"# Spec card (KRN.MZ.RND.SPH). Cite designators and clause numbers only; never paste standards text.
+id = "fit.sphere.mz@1.0.0"
+title = "Minimum-zone sphere"
+method = "Two concentric spheres that hold every point between them, with the smallest difference of radii. Sequential linear programs on centre and both radii from the least-squares sphere and seeded starts near it; the vertex of five critical points is recomputed and certified, and every point is checked against it. Clouds above 1024 points are solved on a growing working set. When no start is certified or the starts disagree, form-scaled linear programs and Newton steps on the optimality conditions find the centre. A proof over the centres within a radius of the least-squares one along each axis (a neighbourhood bound about the result and a branch and bound outside it) then shows that no zone is narrower by more than a millionth of the width."
+applicability = "At least 4 points that are not coplanar, with an angular coverage of at least thresholds.min_coverage: pi less the half-angle of the largest cap, seen from the least-squares centre, that holds no point."
+references = [
+  "ISO 1101:2017, Geometrical product specifications (GPS) - Geometrical tolerancing [unverified: no sphericity clause is relied on].",
+  "Conn, A. R., Gould, N. I. M. and Toint, P. L. (2000). Trust-Region Methods. SIAM [unverified chapter].",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "Too few or coplanar points: TooFewPoints, Collinear, Coplanar.",
+  "Coverage below the threshold: InsufficientCoverage.",
+  "No start gives a certified vertex (more than five equally critical points) and the centre found without one cannot be proven: SeqFailed.",
+  "The certified starts disagree, or a start converged without a certificate, and that proof does not succeed: local_optimum_only, refused by the Fit trait (flagged_fit).",
+  "A single outlier is a critical point and sets the width: remove it before the fit.",
+]
+validation = "fixtures/fit/mz-sph-v1 (make_mz_sph_fixtures.py): full and half spheres of 60 to 100 000 points with five planted critical points, zone, centre and critical points against a 60-digit oracle; a 20 degree cap refused; nine seeded spheres with a form of 1e-9 to 1e-7 m, none beaten by a random descent. The TraCIM Chebyshev sets are not run [unverified]. Output bits pinned on x86-64, ARM64 and wasm32."
 "#,
 ];

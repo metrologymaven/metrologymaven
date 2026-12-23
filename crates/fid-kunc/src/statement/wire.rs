@@ -17,7 +17,8 @@
 //! `sources` `[{kind, id, digest, unverified}]` (`unverified` only when `"true"`), `contributors` `[{input_id, sensitivity, u_contrib,
 //! variance_share}]`, `lpu_validated_by_mc`, `nonlinearity` `{version, outcome, v1, v2,
 //! ratio, probed_inputs, probed_pairs, cross_terms_truncated, reason}`, `samples_digest`
-//! (`MCM` only, omitted when absent), `selection_rule`,
+//! (`MCM` only, omitted when absent), `binding`, `marks` (wire names, omitted when empty),
+//! `bias` (`MCM` only, omitted when absent), `kernel_manifest` and `evaluation` (omitted when absent), `selection_rule`,
 //! `estimate_convention`, `provenance` `{rule_sets, principal, principal_kind, proposal,
 //! adopted_by, supersedes}`.
 
@@ -25,8 +26,8 @@ use fid_kci::kci::json::{to_canonical as write, Json};
 use fid_types::Digest;
 
 use super::{
-    Contributor, CoverageInterval, EvidenceClass, Expanded, IntervalKind, Method, ModelRef, NlinVerdict, Nonlinearity,
-    PrincipalKind, Provenance, SourceKind, SourceRef, StatementParts, StmtError, Uec0Reason, SCHEMA,
+    Contributor, CoverageInterval, EvidenceClass, Expanded, IntervalKind, Mark, Method, ModelRef, NlinVerdict,
+    Nonlinearity, PrincipalKind, Provenance, SourceKind, SourceRef, StatementParts, StmtError, Uec0Reason, SCHEMA,
 };
 
 const HEX: &[u8; 16] = b"0123456789abcdef";
@@ -128,6 +129,13 @@ pub(crate) fn to_canonical(p: &StatementParts) -> Result<Vec<u8>, StmtError> {
         Json::Obj(o)
     });
     put_opt(&mut m, "samples_digest", p.samples_digest, |d| s(d.as_str()));
+    put_opt(&mut m, "binding", p.binding.as_deref(), s);
+    if !p.marks.is_empty() {
+        put(&mut m, "marks", Json::Arr(p.marks.iter().map(|k| s(k.wire())).collect()));
+    }
+    put_opt(&mut m, "bias", p.bias, hex);
+    put_opt(&mut m, "kernel_manifest", p.kernel_manifest, |d| s(d.as_str()));
+    put_opt(&mut m, "evaluation", p.evaluation, |d| s(d.as_str()));
     put_opt(&mut m, "selection_rule", p.selection_rule.as_deref(), s);
     put_opt(&mut m, "estimate_convention", p.estimate_convention.as_deref(), s);
     let pv = &p.provenance;
@@ -324,6 +332,18 @@ pub(crate) fn from_json(j: Json) -> Result<StatementParts, StmtError> {
         Ok(n)
     })?;
     p.samples_digest = opt(o.take("samples_digest"), |x| digest_of(x, "samples_digest"))?;
+    p.binding = opt(o.take("binding"), string)?;
+    // Absent means none; a written empty list re-serializes without the member and so fails
+    // `non_canonical`.
+    if let Some(marks) = o.take("marks") {
+        p.marks = array(marks)?
+            .into_iter()
+            .map(|x| Mark::from_wire(&string(x)?).ok_or(StmtError::UnknownMark))
+            .collect::<Result<_, _>>()?;
+    }
+    p.bias = opt(o.take("bias"), |x| f64_of(x, "bias"))?;
+    p.kernel_manifest = opt(o.take("kernel_manifest"), |x| digest_of(x, "kernel_manifest"))?;
+    p.evaluation = opt(o.take("evaluation"), |x| digest_of(x, "evaluation"))?;
     p.selection_rule = opt(o.take("selection_rule"), string)?;
     p.estimate_convention = opt(o.take("estimate_convention"), string)?;
     let mut e = Obj::of(o.need("provenance")?)?;

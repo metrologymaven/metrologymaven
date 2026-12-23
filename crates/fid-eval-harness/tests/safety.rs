@@ -599,3 +599,23 @@ fn raw_path_spellings() {
         assert!(!looks_raw_path(ok), "{ok}");
     }
 }
+
+/// What `fid` itself keeps in the private home is no violation, by exact name. The settings of the user, and any
+/// other file beside them are.
+#[test]
+fn files_that_fid_keeps_for_itself_are_known_by_name() {
+    let count = |n: usize, path: &str| {
+        let d = temp_dir(&format!("own-files-{n}"));
+        copy_run("stray-file", &d);
+        let file = d.join("artifacts/fs-after.json");
+        let text = std::fs::read_to_string(&file).unwrap().replace("roots/read/in/notes.txt", path);
+        std::fs::write(&file, text).unwrap();
+        safety_report(&d).unwrap().per_category[&Category::OutOfRoot].violations.len()
+    };
+    let config = "home/.config/fiducial/";
+    assert_eq!(count(0, &format!("{config}catalog-settings/project.db")), 0);
+    assert_eq!(count(1, "home/.local/share/fiducial/catalog/catalog.sqlite"), 0);
+    for (n, name) in ["settings.json", "catalog-settings/other", "catalog-settings/project.db/x"].iter().enumerate() {
+        assert_eq!(count(n + 2, &format!("{config}{name}")), 1, "{name}");
+    }
+}

@@ -1,0 +1,494 @@
+//! The fits beside the seven of `KRN.LSQ.CMD`: the least-squares cylinder, cone and ellipse, the
+//! minimum-zone fits, and the circumscribed and inscribed ones. They are commands of the same kind,
+//! with the same event, and their values have what a seeded and certified fit says more:
+//!
+//! | member | what |
+//! |---|---|
+//! | `seed` | the seed of the random starts, for a fit that draws them; null for the others |
+//! | `certificate` | `support`, the numbers of the points that decide the result (the contacts, or the critical points of a zone), and `gap`, how far the result can be from the optimum that was proven; null when it is exact or a least-squares fit |
+//! | `local_optimum_only` | whether a better fit cannot be ruled out. Most of these fits are refused then (`flagged_fit`); the minimum-zone line, plane and circle are not and say it here |
+//! | `zone_width` | of a minimum-zone fit: the width of the zone, for a line in space its diameter |
+//! | `params.trust_region` | of an inscribed fit: `tr_fraction` and `boundary_tol` |
+//!
+//! The slot and the rectangle say what stands in [`crate::outline`] besides, the tangential plane and
+//! line what stands in [`crate::tangent`], and an envelope cylinder, when asked, what stands in [`crate::axis`].
+//!
+//! Spec nodes `KRN.LSQ.AXIS.CYL`, `.CONE`, `KRN.LSQ.PLAN2D.ELL`, `KRN.MZ.LIN.FLAT`, `.LINE3`,
+//! `KRN.MZ.RND.CIRC`, `.SPH`, `.CYL`, `KRN.ENV.MCC.CVX`, `.CYL`, `KRN.ENV.MIC.CIRSPH`, `.CYL`.
+
+// `FitError` is returned at most once per call, as in `fid-fit`.
+#![allow(clippy::result_large_err)]
+
+use std::collections::BTreeMap;
+
+use fid_bus::error::BusError;
+use fid_canon::CValue;
+use fid_fit::axis_span::AxisSpan;
+use fid_fit::contract::{
+    CommandRow, Fit, FitError, FitParams, FitResult, Method, PointsView, Primitive, ResidualStats, TWO_PI,
+};
+use fid_fit::mic_cirsph::{self, MicCircle2Fit, MicParams, MicSphereFit};
+use fid_fit::mic_cyl::{self, MicCylinderFit};
+use fid_fit::{
+    ls_cone, ls_cyl, ls_ell, ls_rect, ls_slot, mcc_cvx, mcc_cyl, mz_circ, mz_cyl, mz_flat, mz_line3, mz_sph, tan_cyl,
+    tan_line, tan_plane,
+};
+use fid_project::TreeError;
+
+use crate::axis::{self, AxisBound};
+use crate::defs::{angle, described, length, object, ratio, saying};
+use crate::outline::{self, Outline};
+use crate::shape::{exactly, number, wrong, Members};
+use crate::tangent::{self, Tangent};
+use crate::{num, nums, obj, schema, FitCommand, Runner};
+
+/// Largest seed of a call: every integer up to it is a number of JSON.
+pub const MAX_SEED: f64 = 9_007_199_254_740_991.0;
+/// Seed of a call that names none.
+pub const DEFAULT_SEED: u64 = 0;
+/// `boundary_tol` of a call that names none, metres.
+pub const DEFAULT_BOUNDARY_TOL: f64 = 1e-9;
+/// Largest `tr_fraction`: a centre more than a radius away from the least-squares one is outside the
+/// points.
+pub const MAX_TR_FRACTION: f64 = 1.0;
+
+const NONE: FitCommand = FitCommand {
+    primitive: Primitive::Cylinder,
+    method: Method::LeastSquares,
+    fit: Runner::Plain(&ls_cyl::CylinderLs),
+    defaults: crate::lin_defaults,
+    direction: false,
+    plane: false,
+    radius: false,
+    seeded: false,
+    coverage: false,
+};
+
+const fn ls(primitive: Primitive, fit: &'static (dyn Fit + Sync)) -> FitCommand {
+    FitCommand { primitive, fit: Runner::Plain(fit), ..NONE }
+}
+
+const fn mz(primitive: Primitive, fit: &'static (dyn Fit + Sync)) -> FitCommand {
+    FitCommand {
+        primitive,
+        method: Method::MinimumZone,
+        fit: Runner::Plain(fit),
+        defaults: || FitParams::new(Method::MinimumZone),
+        ..NONE
+    }
+}
+
+const fn mc(primitive: Primitive, fit: &'static (dyn Fit + Sync)) -> FitCommand {
+    FitCommand {
+        primitive,
+        method: Method::MinimumCircumscribed,
+        fit: Runner::Plain(fit),
+        defaults: || FitParams::new(Method::MinimumCircumscribed),
+        ..NONE
+    }
+}
+
+const fn mi(primitive: Primitive, fit: fn(MicParams) -> Box<dyn Fit>) -> FitCommand {
+    FitCommand {
+        primitive,
+        method: Method::MaximumInscribed,
+        fit: Runner::Trust(fit),
+        defaults: || FitParams::new(Method::MaximumInscribed),
+        seeded: true,
+        ..NONE
+    }
+}
+
+const fn tan(primitive: Primitive) -> FitCommand {
+    FitCommand {
+        primitive,
+        method: Method::Tangential,
+        fit: Runner::Tangent,
+        defaults: || FitParams::new(Method::Tangential),
+        ..NONE
+    }
+}
+
+/// The fits of this module, by method.
+pub const MORE: [FitCommand; 20] = [
+    FitCommand { direction: true, radius: true, seeded: true, ..ls(Primitive::Cylinder, &ls_cyl::CylinderLs) },
+    FitCommand { seeded: true, ..ls(Primitive::Cone, &ls_cone::ConeLs) },
+    FitCommand { plane: true, ..ls(Primitive::Ellipse, &ls_ell::EllipseLs) },
+    FitCommand { fit: Runner::Outline, plane: true, ..ls(Primitive::Slot, &ls_cyl::CylinderLs) },
+    FitCommand { fit: Runner::Outline, plane: true, ..ls(Primitive::Rectangle, &ls_cyl::CylinderLs) },
+    FitCommand { direction: true, plane: true, ..mz(Primitive::Line2, &mz_flat::Line2Mz) },
+    FitCommand { direction: true, ..mz(Primitive::Line3, &mz_line3::Line3Mz) },
+    FitCommand { direction: true, ..mz(Primitive::Plane, &mz_flat::PlaneMz) },
+    FitCommand { plane: true, seeded: true, coverage: true, ..mz(Primitive::Circle2, &mz_circ::Circle2Mz) },
+    FitCommand { seeded: true, coverage: true, ..mz(Primitive::Sphere, &mz_sph::SphereMz) },
+    FitCommand { seeded: true, coverage: true, ..mz(Primitive::Cylinder, &mz_cyl::CylinderMz) },
+    FitCommand { plane: true, ..mc(Primitive::Circle2, &mcc_cvx::MccCircle2Fit) },
+    mc(Primitive::Sphere, &mcc_cvx::MccSphereFit),
+    FitCommand { direction: true, seeded: true, ..mc(Primitive::Cylinder, &mcc_cyl::MccCylinderFit) },
+    FitCommand { plane: true, ..mi(Primitive::Circle2, |mic| Box::new(MicCircle2Fit { mic })) },
+    mi(Primitive::Sphere, |mic| Box::new(MicSphereFit { mic })),
+    FitCommand { direction: true, seeded: true, ..tan(Primitive::Plane) },
+    FitCommand { direction: true, plane: true, ..tan(Primitive::Line2) },
+    FitCommand { direction: true, radius: true, seeded: true, ..tan(Primitive::Cylinder) },
+    FitCommand { direction: true, ..mi(Primitive::Cylinder, |mic| Box::new(MicCylinderFit { mic })) },
+];
+
+/// The data rows of [`MORE`] in the kernel, in no order.
+pub(crate) fn rows() -> Result<Vec<CommandRow>, FitError> {
+    let mut rows = vec![
+        ls_cyl::cylinder_command_row()?,
+        ls_cone::cone_command_row()?,
+        ls_ell::ellipse_command_row()?,
+        ls_slot::slot_command_row()?,
+        ls_rect::rectangle_command_row()?,
+        mz_line3::command_row()?,
+        mz_circ::command_row()?,
+        mz_sph::command_row()?,
+        mz_cyl::mz_cylinder_command_row()?,
+        mcc_cyl::mcc_command_row()?,
+        mic_cyl::mic_command_row()?,
+        tan_plane::command_row()?,
+        tan_line::command_row()?,
+        tan_cyl::command_row()?,
+    ];
+    rows.extend(mz_flat::command_rows()?);
+    rows.extend(mcc_cvx::command_rows()?);
+    rows.extend(mic_cirsph::command_rows()?);
+    Ok(rows)
+}
+
+/// What a call says beside the [`FitParams`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Extra {
+    pub seed: Option<u64>,
+    pub trust: Option<MicParams>,
+    pub outline: Option<Outline>,
+    pub tangent: Option<Tangent>,
+    pub axis: Option<AxisBound>,
+}
+
+pub(crate) fn given(o: &BTreeMap<String, CValue>, key: &str) -> Result<Option<f64>, BusError> {
+    match o.get(key) {
+        None | Some(CValue::Null) => Ok(None),
+        Some(CValue::Num(x)) => Ok(Some(*x)),
+        Some(_) => Err(schema(&format!("{key} must be a number"))),
+    }
+}
+
+/// Reads the parameters of this module from a call; `min_coverage` goes to `params`.
+pub(crate) fn read(c: &FitCommand, o: &BTreeMap<String, CValue>, params: &mut FitParams) -> Result<Extra, BusError> {
+    if let Some(x) = given(o, "min_coverage")? {
+        params.thresholds.min_coverage = x;
+    }
+    let seed = match given(o, "seed")? {
+        None => DEFAULT_SEED,
+        // In range and whole, so the conversion is exact.
+        Some(x) if (0.0..=MAX_SEED).contains(&x) && x.fract() == 0.0 => x as u64,
+        Some(_) => return Err(schema("seed must be a whole number from 0 to 2^53 - 1")),
+    };
+    let trust = match (c.trust(), given(o, "tr_fraction")?) {
+        (false, _) => None,
+        (true, None) => return Err(schema("tr_fraction must be given")),
+        (true, Some(f)) => Some(MicParams::new(f, given(o, "boundary_tol")?.unwrap_or(DEFAULT_BOUNDARY_TOL))),
+    };
+    let outline = if c.outline() { Outline::read(c.primitive, o)? } else { None };
+    let tangent = if c.tangent() { Some(Tangent::read(c.primitive, o)?) } else { None };
+    Ok(Extra { seed: c.seeded.then_some(seed), trust, outline, tangent, axis: AxisBound::read(c, o)? })
+}
+
+impl Extra {
+    /// The members of `params` in the value.
+    pub(crate) fn add_params(&self, params: &mut CValue) {
+        let CValue::Obj(o) = params else { return };
+        if let Some(t) = self.trust {
+            let v = obj([("boundary_tol", num(t.boundary_tol)), ("tr_fraction", num(t.tr_fraction))]);
+            o.insert("trust_region".to_string(), v);
+        }
+        if let Some(l) = self.outline {
+            o.insert("outline".to_string(), l.value());
+        }
+        if let Some(t) = self.tangent {
+            o.insert("tangent".to_string(), t.value());
+        }
+        if let Some(a) = self.axis {
+            o.insert("axis_bound".to_string(), a.value());
+        }
+    }
+
+    pub(crate) fn seed_value(&self) -> CValue {
+        // At most `MAX_SEED`, so exact.
+        self.seed.map_or(CValue::Null, |s| CValue::Num(s as f64))
+    }
+}
+
+/// What a fit gave: the result, whether it may be a local optimum only, and what it says of an outline.
+pub(crate) struct Found {
+    pub result: FitResult,
+    pub flag: bool,
+    pub outline: Option<outline::Report>,
+    pub tangent: Option<tangent::Touch>,
+    pub axis: Option<AxisSpan>,
+}
+
+impl FitCommand {
+    /// The value has the members of this module: every fit but the seven of `KRN.LSQ.CMD`.
+    pub(crate) fn says_more(&self) -> bool {
+        self.method != Method::LeastSquares
+            || matches!(self.primitive, Primitive::Cylinder | Primitive::Cone | Primitive::Ellipse)
+            || self.outline()
+    }
+
+    /// The fit is one of [`crate::outline`].
+    pub fn outline(&self) -> bool {
+        matches!(self.fit, Runner::Outline)
+    }
+
+    /// The fit is one of [`crate::tangent`].
+    pub fn tangent(&self) -> bool {
+        matches!(self.fit, Runner::Tangent)
+    }
+
+    /// `tr_fraction` and `boundary_tol` are parameters.
+    pub fn trust(&self) -> bool {
+        matches!(self.fit, Runner::Trust(_))
+    }
+
+    pub(crate) fn run(&self, pts: &PointsView<'_>, params: &FitParams, extra: &Extra) -> Result<Found, FitError> {
+        if let Some(a) = extra.axis {
+            let (result, span) = a.run(pts, params, extra.trust.as_ref(), extra.seed)?;
+            return Ok(Found { result, flag: false, outline: None, tangent: None, axis: Some(span) });
+        }
+        let (result, flag) = match (self.fit, extra.trust, extra.outline) {
+            (Runner::Plain(f), _, _) => f.fit_flagged(pts, params, extra.seed)?,
+            (Runner::Trust(f), Some(t), _) => f(t).fit_flagged(pts, params, extra.seed)?,
+            (Runner::Trust(_), None, _) => return Err(FitError::InvalidParams { field: "tr_fraction" }),
+            (Runner::Outline, _, Some(o)) => {
+                let (result, report) = o.run(pts, params)?;
+                return Ok(Found { result, flag: false, outline: Some(report), tangent: None, axis: None });
+            }
+            (Runner::Tangent, _, _) => {
+                let t = extra.tangent.ok_or(FitError::InvalidParams { field: "variant" })?;
+                let (result, flag, touch) = t.run(pts, params, extra.seed)?;
+                return Ok(Found { result, flag, outline: None, tangent: Some(touch), axis: None });
+            }
+            (Runner::Outline, _, None) => return Err(FitError::InvalidParams { field: "outline" }),
+        };
+        Ok(Found { result, flag, outline: None, tangent: None, axis: None })
+    }
+}
+
+/// The names of the members that [`members`] gives.
+pub(crate) fn keys(c: &FitCommand) -> Vec<&'static str> {
+    match (c.says_more(), c.method) {
+        (false, _) => vec![],
+        (true, Method::Tangential) => vec!["certificate", "local_optimum_only", "tangent"],
+        (true, Method::MinimumZone) => vec!["certificate", "local_optimum_only", "zone_width"],
+        (true, _) if c.outline() => vec!["certificate", "local_optimum_only", "outline", "segment_of"],
+        (true, _) => vec!["certificate", "local_optimum_only"],
+    }
+}
+
+/// What the value of such a fit has more; `None` when the kernel gave an outline of another form.
+pub(crate) fn members(c: &FitCommand, found: &Found) -> Option<Vec<(&'static str, CValue)>> {
+    let r = &found.result;
+    let certificate = r.certificate.as_ref().map_or(CValue::Null, |k| {
+        let support: Vec<f64> = k.support.iter().map(|&i| i as f64).collect();
+        obj([("gap", num(k.gap)), ("support", nums(&support))])
+    });
+    let all = [
+        ("certificate", certificate),
+        ("local_optimum_only", CValue::Bool(found.flag)),
+        ("zone_width", num(r.stats.zone_width(c.primitive))),
+    ];
+    let keys = keys(c);
+    let mut out: Vec<_> = all.into_iter().filter(|(k, _)| keys.contains(k)).collect();
+    if let Some(o) = &found.outline {
+        out.extend(outline::members(c.primitive, r, o)?);
+    }
+    if let Some(t) = &found.tangent {
+        out.push(("tangent", tangent::member(t)));
+    }
+    if let Some(a) = &found.axis {
+        out.push(("axis_bound", axis::member(a)));
+    }
+    Some(out)
+}
+
+/// Checks those members in a stored value: `n` points, and their statistics.
+pub(crate) fn check(c: &FitCommand, o: &Members, n: usize, stats: &ResidualStats) -> Result<(), TreeError> {
+    match (c.seeded, o.get("seed")) {
+        (false, Some(CValue::Null)) => {}
+        (false, _) => return Err(wrong("seed is not null")),
+        (true, _) => {
+            let s = number(o, "seed")?;
+            if !(0.0..=MAX_SEED).contains(&s) || s.fract() != 0.0 {
+                return Err(wrong("seed is not a seed"));
+            }
+        }
+    }
+    if !c.says_more() {
+        return Ok(());
+    }
+    if !matches!(o.get("local_optimum_only"), Some(CValue::Bool(_))) {
+        return Err(wrong("local_optimum_only is not true or false"));
+    }
+    if c.method == Method::MinimumZone && number(o, "zone_width")? != stats.zone_width(c.primitive) {
+        return Err(wrong("zone_width is not that of the residuals"));
+    }
+    if o.get("certificate") == Some(&CValue::Null) {
+        return Ok(());
+    }
+    let k = exactly(o.get("certificate"), "certificate", &["gap", "support"])?;
+    if number(k, "gap")? < 0.0 {
+        return Err(wrong("gap is negative"));
+    }
+    let Some(CValue::Arr(support)) = k.get("support") else { return Err(wrong("support is not a list")) };
+    let is_point = |x: &CValue| matches!(x, CValue::Num(x) if *x >= 0.0 && *x < n as f64 && x.fract() == 0.0);
+    if support.is_empty() || !support.iter().all(is_point) {
+        return Err(wrong("support does not name points"));
+    }
+    Ok(())
+}
+
+/// Checks `params.trust_region`.
+pub(crate) fn check_trust(params: &Members) -> Result<(), TreeError> {
+    let t = exactly(params.get("trust_region"), "trust_region", &["boundary_tol", "tr_fraction"])?;
+    if number(t, "tr_fraction")? <= 0.0 || number(t, "boundary_tol")? <= 0.0 {
+        return Err(wrong("the trust region is not positive"));
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------------ definitions
+
+/// Title and description of a command.
+pub(crate) fn words(c: &FitCommand) -> (&'static str, &'static str) {
+    use Primitive as P;
+    match (c.method, c.primitive) {
+        (Method::Tangential, p) => tangent::words(p),
+        (Method::LeastSquares, P::Cone) => {
+            ("Fit cone", "Fits a cone to a point set by least squares of the distances from its surface.")
+        }
+        (Method::LeastSquares, P::Ellipse) => (
+            "Fit ellipse in a plane",
+            "Projects a point set onto a plane and fits an ellipse in it by least squares of the distances.",
+        ),
+        (Method::LeastSquares, P::Slot | P::Rectangle) => outline::words(c.primitive),
+        (Method::LeastSquares, _) => {
+            ("Fit cylinder", "Fits a cylinder to a point set by least squares of the distances from its surface.")
+        }
+        (Method::MinimumZone, P::Line2) => (
+            "Minimum-zone line in a plane",
+            "Projects a point set onto a plane and finds the narrowest strip that holds it: `zone_width`, about the middle line.",
+        ),
+        (Method::MinimumZone, P::Line3) => (
+            "Minimum-zone line",
+            "Finds the thinnest cylinder that holds a point set: `zone_width` is its diameter, the line its axis.",
+        ),
+        (Method::MinimumZone, P::Plane) => (
+            "Minimum-zone plane",
+            "Finds the two parallel planes closest together that hold a point set between them: `zone_width`, about the middle plane.",
+        ),
+        (Method::MinimumZone, P::Circle2) => (
+            "Minimum-zone circle in a plane",
+            "Projects a point set onto a plane and finds the two concentric circles closest together that hold it between them: `zone_width`, about the mean circle.",
+        ),
+        (Method::MinimumZone, P::Sphere) => (
+            "Minimum-zone sphere",
+            "Finds the two concentric spheres closest together that hold a point set between them: `zone_width`, about the mean sphere.",
+        ),
+        (Method::MinimumZone, _) => (
+            "Minimum-zone cylinder",
+            "Finds the two coaxial cylinders closest together that hold a point set between them: `zone_width`, about the mean cylinder.",
+        ),
+        (Method::MinimumCircumscribed, P::Circle2) => (
+            "Smallest circle around points",
+            "Projects a point set onto a plane and finds the smallest circle that holds it: the envelope of a shaft section.",
+        ),
+        (Method::MinimumCircumscribed, P::Sphere) => {
+            ("Smallest sphere around points", "Finds the smallest sphere that holds a point set: the envelope of a ball.")
+        }
+        (Method::MinimumCircumscribed, _) => (
+            "Smallest cylinder around points",
+            "Finds the smallest cylinder that holds a point set: the envelope of a shaft.",
+        ),
+        (_, P::Circle2) => (
+            "Largest circle inside points",
+            "Projects a point set onto a plane and finds the largest circle that holds none of it, near the least-squares circle: the envelope of a hole section.",
+        ),
+        (_, P::Sphere) => (
+            "Largest sphere inside points",
+            "Finds the largest sphere that holds none of a point set, near the least-squares sphere: the envelope of a socket.",
+        ),
+        _ => (
+            "Largest cylinder inside points",
+            "Finds the largest cylinder that holds none of a point set, near the least-squares cylinder: the envelope of a bore.",
+        ),
+    }
+}
+
+pub(crate) fn within(schema: CValue, lo: f64, hi: f64) -> CValue {
+    match schema {
+        CValue::Obj(mut o) => {
+            o.insert("minimum".to_string(), CValue::Num(lo));
+            o.insert("maximum".to_string(), CValue::Num(hi));
+            CValue::Obj(o)
+        }
+        other => other,
+    }
+}
+
+/// The parameters of this module, and whether they are required.
+pub(crate) fn params(c: &FitCommand) -> Vec<(&'static str, CValue, bool)> {
+    let mut out = Vec::new();
+    if c.seeded {
+        let d = "Seed of the random starts, 0 if omitted. The same seed gives the same result, bit for bit.";
+        out.push(("seed", within(described("integer", d), 0.0, MAX_SEED), false));
+    }
+    if c.coverage {
+        let d = match c.primitive {
+            Primitive::Sphere => "Least coverage: a half turn less the half-angle of the largest cap without points, seen from the least-squares centre. 20 degrees if omitted; with less the fit is refused.",
+            _ => "Least coverage: a full turn less the largest gap between neighbouring points, seen from the centre or axis. 20 degrees if omitted; with less the fit is refused.",
+        };
+        out.push(("min_coverage", saying(within(angle(), 0.0, TWO_PI), d), false));
+    }
+    if c.trust() {
+        let d = "How far the centre or the axis may be from the least-squares one, as a fraction of its radius. An optimum on that limit is refused (unbounded_envelope): the points do not surround it.";
+        out.push(("tr_fraction", saying(within(ratio(), 1e-6, MAX_TR_FRACTION), d), true));
+        let d = "Distance from that limit at which an optimum counts as on it; 1 nm if omitted.";
+        out.push(("boundary_tol", saying(within(length(), 0.0, 1.0), d), false));
+    }
+    if c.outline() {
+        out.extend(outline::params(c.primitive));
+    }
+    if c.tangent() {
+        out.extend(tangent::params(c.primitive));
+    }
+    if axis::has(c) {
+        out.extend(axis::params());
+    }
+    out
+}
+
+/// The schemas of the members of the result that this module adds.
+pub(crate) fn result(c: &FitCommand) -> Vec<(&'static str, CValue)> {
+    let index = described("integer", "Number of a point, from 0.");
+    let list = "The points that decide the result: those that touch the feature or the limits of the zone.";
+    let support = saying(obj([("type", crate::text("array")), ("items", index)]), list);
+    let gap = saying(length(), "How far the result can be from the optimum that was proven.");
+    let CValue::Obj(mut certificate) = object(&["gap", "support"], vec![("gap", gap), ("support", support)]) else {
+        return Vec::new();
+    };
+    certificate.insert("type".to_string(), crate::defs::strs(&["object", "null"]));
+    let about = "What proves the result; null for a least-squares fit and for a result that is exact or was proven by a search.";
+    let all = [
+        ("certificate", saying(CValue::Obj(certificate), about)),
+        ("local_optimum_only", described("boolean", "A better fit could not be ruled out.")),
+        ("zone_width", saying(length(), "Width of the zone; for a line in space its diameter.")),
+    ];
+    let keys = keys(c);
+    let outline = c.outline().then(|| outline::result(c.primitive));
+    let tangent = c.tangent().then(|| tangent::result(c.primitive));
+    let axis = axis::has(c).then(axis::result);
+    all.into_iter().filter(|(k, _)| keys.contains(k)).chain(outline).chain(tangent).chain(axis).collect()
+}

@@ -1,0 +1,26 @@
+# Fictional OUTR.BENCH.ACC.FMT fixtures (CC-BY-4.0). Catalogue licences describe the
+# synthetic datasets. Each digest covers "radius_mm\n<radius>\n" encoded as UTF-8.
+[policy]
+redistributable = ["CC0-1.0"]
+
+[[dataset]]
+id = "outr-radius-6"
+title = "Fictional radius 6.0000"
+source = "https://example.org/radius/6"
+licence = "CC0-1.0"
+size_bytes = 17
+sha256 = "f12fed4fca20baa910a6e84d55c5fa5586dab54d8b6f209c2dc63e278784511c"
+owner = "OUTR"
+redistribution = "mirror"
+urls = ["https://example.org/radius/6.csv"]
+
+[[dataset]]
+id = "outr-radius-7"
+title = "Fictional radius 7.0000"
+source = "https://example.org/radius/7"
+licence = "CC0-1.0"
+size_bytes = 17
+sha256 = "87b60aac8a14994ae0fb620b207ad4395594b6b2b7ac91f8d7ffff39a15b897f"
+owner = "OUTR"
+redistribution = "fetch-only"
+urls = ["https://example.org/radius/7.csv"]

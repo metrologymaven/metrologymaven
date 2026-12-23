@@ -823,7 +823,15 @@ fn list_requests_shows_own_or_all_by_filing_sequence() {
     assert_eq!(seqs, [1, 2, 3]);
     // A script on the CLI with the same name as the agent sees nothing of the agent's.
     let script = w.channel(ChannelKind::Cli, "claude-a");
-    assert!(ids(w.list(&script, &json("{}")).unwrap()).is_empty());
+    // It hears how many it does not see, since a person who did not confirm is a script here. An agent does not.
+    let hidden = |v: CValue| obj(&v).get("not_shown").cloned();
+    let seen = w.list(&script, &json("{}")).unwrap();
+    assert_eq!(hidden(seen.clone()), Some(CValue::Num(3.0)));
+    conforms(&def(&format!("{LIST_REQUESTS}@1")).result_schema, &seen, "hidden requests").unwrap();
+    assert!(ids(seen).is_empty());
+    assert_eq!(hidden(w.list(&script, &json(r#"{"state":"pending"}"#)).unwrap()), Some(CValue::Num(2.0)));
+    assert_eq!(hidden(w.list(&b, &json("{}")).unwrap()), None);
+    assert_eq!(hidden(w.list(&alice, &json("{}")).unwrap()), None);
     for bad in [r#"{"state":"open"}"#, r#"{"state":1}"#, r#"{"principal":"human"}"#, "[]"] {
         assert_err(w.list(&alice, &json(bad)), Code::Validation, "schema");
     }

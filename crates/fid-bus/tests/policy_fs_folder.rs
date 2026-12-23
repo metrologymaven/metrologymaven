@@ -256,6 +256,35 @@ fn ac5_create_new_and_refusals() {
     assert_eq!(reason(&e), "policy/bad_root");
 }
 
+/// A new folder inside a project is refused, however deep and under whichever root: what is not the
+/// store's own in a project folder makes every later copy of that project fail. Beside a project, and
+/// below a folder whose `format` file is something else, it is not.
+#[test]
+fn a_target_inside_a_project_is_refused() {
+    let t = Tree::new();
+    let roots = t.roots();
+    let agent = principal(PrincipalKind::Agent);
+    project(&t.p("work/h"));
+    let target = |h: &str| resolve_folder(&agent, &write_def(), "target", h, &roots);
+    std::fs::create_dir(t.p("work/h/kernels/deep")).unwrap();
+    for h in ["h/inner", "h/tmp/inner", "h/kernels/inner", "h/kernels/deep/inner"] {
+        let e = target(&format!("root:work/{h}")).unwrap_err();
+        assert_eq!(reason(&e), "policy/bad_handle", "{h}");
+        assert!(!e.to_string().contains(&*t.0.to_string_lossy()), "{e}");
+    }
+    let human = principal(PrincipalKind::Human);
+    let raw = t.p("work/h/inner").to_string_lossy().to_string();
+    assert_eq!(reason(&resolve_folder(&human, &write_def(), "target", &raw, &roots).unwrap_err()), "policy/bad_handle");
+    // An approved root that lies in a project is no way around it.
+    let inside = Roots::from_value(&CValue::Arr(vec![t.root("w", "export", "work/h/kernels/deep", None)])).unwrap();
+    let e = resolve_folder(&agent, &write_def(), "target", "root:w/inner", &inside).unwrap_err();
+    assert_eq!(reason(&e), "policy/bad_handle");
+    target("root:work/beside").unwrap();
+    std::fs::create_dir(t.p("work/plain")).unwrap();
+    std::fs::write(t.p("work/plain/format"), b"notes on the format").unwrap();
+    target("root:work/plain/p").unwrap();
+}
+
 /// AC-6: a link at the last component is `outside_root` wherever it points, also when it is
 /// swapped in after resolution; nothing is created or opened.
 #[test]
@@ -322,6 +351,59 @@ fn ac7_open_project_needs_a_format_file() {
     }
     let e = resolve_folder(&agent, &open_def(), "target", "root:work/missing", &roots).unwrap_err();
     assert_eq!(reason(&e), "precondition/false");
+}
+
+/// The cause is named: nothing there, a part that was not copied, a `format` file that was changed, and
+/// what the system does not let the user read. Root may read everything, so root runs it as another user.
+#[test]
+fn ac7_open_project_names_the_cause() {
+    #[cfg(unix)]
+    if std::fs::metadata("/proc/self").is_ok_and(|m| std::os::unix::fs::MetadataExt::uid(&m) == 0) {
+        use std::os::unix::{fs::PermissionsExt, process::CommandExt};
+        let t = Tree::new();
+        std::fs::set_permissions(&t.0, PermissionsExt::from_mode(0o777)).unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child.args(["--exact", "ac7_open_project_names_the_cause"]).env("TMPDIR", &t.0).uid(65534).gid(65534);
+        let out = child.output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+        return;
+    }
+    let t = Tree::new();
+    for name in ["no_format", "changed", "secret", "locked"] {
+        project(&t.p(&format!("work/{name}")));
+    }
+    std::fs::remove_file(t.p("work/no_format/format")).unwrap();
+    std::fs::write(t.p("work/changed/format"), b"not-a-layout\n").unwrap();
+    std::fs::create_dir(t.p("work/empty")).unwrap();
+    let cases = [
+        ("empty", "not_a_project: "),
+        ("no_format", "part_missing: the file `format`"),
+        ("changed", "format_invalid: "),
+    ];
+    let told = |name: &str| {
+        let agent = principal(PrincipalKind::Agent);
+        let target = resolve_folder(&agent, &open_def(), "target", &format!("root:work/{name}"), &t.roots()).unwrap();
+        let e = target.open_project().unwrap_err();
+        assert_eq!(reason(&e), "precondition/false", "{name}");
+        e.detail().as_untrusted_str().to_owned()
+    };
+    for (name, start) in cases {
+        assert!(told(name).starts_with(start), "{name}: {}", told(name));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let deny = |path: &str| std::fs::set_permissions(t.p(path), PermissionsExt::from_mode(0o000)).unwrap();
+        deny("work/secret/format");
+        deny("work/locked");
+        // Root may read everything.
+        if std::fs::read(t.p("work/secret/format")).is_err() {
+            let may_not = "not_permitted: the operating system does not permit this user to read";
+            assert!(told("secret").starts_with(&format!("{may_not} the file `format`")), "{}", told("secret"));
+            assert!(told("locked").starts_with(&format!("{may_not} the project folder")), "{}", told("locked"));
+        }
+        std::fs::set_permissions(t.p("work/locked"), PermissionsExt::from_mode(0o755)).unwrap();
+    }
 }
 
 /// AC-8: a project in an import root opens read-only and nothing in it changes; a write
@@ -499,7 +581,18 @@ fn ac10_read_folder_refusals() {
         assert_eq!(refused(&t, resolve(&read_def(), h)), "policy/bad_root", "{h}");
     }
     // An unknown root, and a command that declares no file effect.
-    assert_eq!(refused(&t, resolve(&read_def(), "root:nowhere/pkg")), "policy/bad_root");
+    let unknown = resolve(&read_def(), "root:nowhere/pkg");
+    let told = unknown.as_ref().unwrap_err().detail().as_untrusted_str();
+    assert!(told.contains("approved roots: shared, shop, work") && !told.contains("nowhere"), "{told}");
+    assert_eq!(refused(&t, unknown), "policy/bad_root");
+    let script =
+        resolve_read_folder(&principal(PrincipalKind::Script), &read_def(), "target", "root:nowhere/pkg", &roots);
+    let script = script.unwrap_err();
+    let told = script.detail().as_untrusted_str();
+    assert!(
+        told.contains("the root `nowhere`") && told.contains("shared (import), shop (import), work (export)"),
+        "{told}"
+    );
     assert_eq!(refused(&t, resolve(&def("test.none", "R0", "none"), "root:shared/pkg")), "policy/bad_root");
     // An agent's raw path.
     let raw = t.p("shared/pkg").to_string_lossy().to_string();

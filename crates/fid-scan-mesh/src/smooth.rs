@@ -123,6 +123,7 @@ pub fn run(input: VerifiedMeshView<'_>, params: &Params, mask: Option<&[bool]>) 
                     return Err(BAD);
                 }
                 for _ in 0..iterations {
+                    input.poll()?;
                     for weight in [lambda, mu] {
                         let prev = plan.vertices.clone();
                         for i in 0..n {

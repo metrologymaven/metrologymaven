@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ECO.REL.PKG.WIN: filled by `cargo xtask rel pkg-win`; schema of WiX Toolset 3. -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="@PRODUCT_CODE@" Name="@TITLE@" Language="1033" Version="@MSI_VERSION@" Manufacturer="@VENDOR@" UpgradeCode="@UPGRADE_CODE@">
+    <Package Id="@PACKAGE_CODE@" InstallerVersion="500" Compressed="yes" Description="@SUMMARY@" Manufacturer="@VENDOR@"/>
+    <!-- One package for both scopes. As shipped it installs for the current user, without an
+         elevation prompt, below %LOCALAPPDATA%\Programs. An administrator installs it for the
+         machine with: msiexec /i <msi> ALLUSERS=1 MSIINSTALLPERUSER="" -->
+    <Property Id="ALLUSERS" Value="2" Secure="yes"/>
+    <Property Id="MSIINSTALLPERUSER" Value="1" Secure="yes"/>
+@PROPERTIES@
+    <Property Id="FULLVERSION" Value="@VERSION@"/>
+    <Property Id="ARPURLINFOABOUT" Value="@HOMEPAGE@"/>
+    <Property Id="ARPNOMODIFY" Value="1"/>
+@GUARD@
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of @TITLE@ is already installed."/>
+    <Media Id="1" Cabinet="files.cab" EmbedCab="yes"/>
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLDIR" Name="@FOLDER@">
+          <Directory Id="ProgramDir" Name="@PACKAGE@">
+@DIRECTORIES@
+          </Directory>
+        </Directory>
+      </Directory>@MENU@
+    </Directory>
+    <Feature Id="Main" Title="@TITLE@" Level="1">
+@REFERENCES@
+    </Feature>
+  </Product>
+</Wix>

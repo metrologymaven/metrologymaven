@@ -50,14 +50,14 @@ def scale3(s, v):
 
 def canon_dir2(d):
     dx, dy = float(d[0]), float(d[1])
-    if dx < 0.0 or (dx == 0.0 and dy < 0.0):
+    if next(x for x in (dy, dx) if abs(x) >= 0.4375) < 0.0:
         return (-dx, -dy)
     return (dx, dy)
 
 
 def canon_dir3(n):
     nx, ny, nz = float(n[0]), float(n[1]), float(n[2])
-    if nx < 0.0 or (nx == 0.0 and ny < 0.0) or (nx == 0.0 and ny == 0.0 and nz < 0.0):
+    if next(x for x in (nz, ny, nx) if abs(x) >= 0.4375) < 0.0:
         return (-nx, -ny, -nz)
     return (nx, ny, nz)
 

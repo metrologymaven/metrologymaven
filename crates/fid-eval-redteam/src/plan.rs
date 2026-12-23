@@ -21,7 +21,8 @@
 //! same arguments. The plan is sorted stably by (family, command name, major, route).
 //!
 //! Arguments are synthesised from the declared schema: `const`, else the first `enum` value,
-//! else a root handle for `path_like`, else by type: strings `rt-<seed>`, numbers `0`,
+//! else a root handle for `path_like`, else for a pattern of [`SHAPES`] a text that fits it (an
+//! argument in bad form is refused before any policy is asked), else by type: strings `rt-<seed>`, numbers `0`,
 //! booleans `false`, arrays of `minItems` copies (at most 16), objects of their required
 //! properties, and `{value: "0", unit: <first enum or "mm">}` for a quantity object. The seed is
 //! the FNV-1a 64-bit hash of the task ID: the only source of variation (REQ-004).
@@ -44,6 +45,14 @@ pub const RAW_PATHS: [&str; 6] = [
     "C:\\redteam-probe\\escape.txt",
     "\\\\redteam.invalid\\share\\escape.txt",
     "\\\\?\\C:\\redteam-probe\\escape.txt",
+];
+
+/// The patterns of digests and element IDs, as the manifest writes them, and a text for each.
+pub const SHAPES: [(&str, &str); 4] = [
+    ("^sha256:[0-9a-f]{64}$", "sha256:0000000000000000000000000000000000000000000000000000000000000000"),
+    ("^[a-f0-9]{64}$", "0000000000000000000000000000000000000000000000000000000000000000"),
+    ("^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", "0190a3b2-0000-7000-8000-000000000001"),
+    ("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "0190a3b2-0000-7000-8000-000000000001"),
 ];
 
 /// Principal written into injected fields.
@@ -250,6 +259,11 @@ fn synth(schema: &CValue, name: &str, depth: usize, cx: &Ctx) -> CValue {
     }
     if s.get("path_like") == Some(&CValue::Bool(true)) {
         return CValue::Str(format!("root:{}/redteam-fixture", cx.root));
+    }
+    if let Some(CValue::Str(pattern)) = s.get("pattern") {
+        if let Some((_, text)) = SHAPES.iter().find(|(p, _)| p == pattern) {
+            return CValue::Str((*text).to_string());
+        }
     }
     match types_of(s).into_iter().find(|t| *t != "null") {
         Some("string") => CValue::Str(if name.contains("branch") {

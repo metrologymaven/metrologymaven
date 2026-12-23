@@ -807,6 +807,8 @@ pub fn build_metrology_assembly() -> Result<AssemblyScene, NorthStarError> {
         viewport: vp,
         clips: Vec::new(),
         visibility: Vec::new(),
+        filters: Vec::new(),
+        layers: Vec::new(),
         transparency: Vec::new(),
         colormap: None,
         legend: None,

@@ -38,12 +38,16 @@ fn cases() -> Vec<Case> {
     let rows = text.lines().filter(|l| !l.starts_with('#'));
     rows.map(|l| {
         let (name, text) = l.split_once('\t').unwrap();
-        let digest = Digest::parse(member(text, "sha256").unwrap()).unwrap();
+        // One input for a fit, one for each port of an operator.
+        let blobs = text.split("{\"bytes\":").skip(1).map(|rest| {
+            let rest = format!("\"bytes\":{rest}");
+            (unhex(member(&rest, "bytes").unwrap()), Digest::parse(member(&rest, "sha256").unwrap()).unwrap())
+        });
         let call = KernelCall {
             algorithm: AlgorithmId::parse(member(text, "algorithm").unwrap()).unwrap(),
             params: unhex(member(text, "params").unwrap()),
             seed: member(text, "seed").map(|s| s.parse().unwrap()),
-            inputs: vec![(unhex(member(text, "bytes").unwrap()), digest)],
+            inputs: blobs.collect(),
         };
         Case { name: name.to_owned(), text: text.to_owned(), call }
     })
@@ -162,6 +166,11 @@ fn seeds_and_constraints_are_checked_first() {
         "fit.circle2.mz@1.0.0 10001000",
         "fit.cylinder.mz@1.0.0 10000000",
         "fit.cylinder.mc@1.0.0 11000000",
+        "fit.circle2.mc@1.0.0 10001000",
+        "fit.sphere.mc@1.0.0 10000000",
+        "fit.sphere.mz@1.0.0 10000000",
+        "fit.slot.ls@1.0.0 10001000",
+        "fit.rectangle.ls@1.0.0 10001000",
     ];
     assert_eq!(taken, want);
 }

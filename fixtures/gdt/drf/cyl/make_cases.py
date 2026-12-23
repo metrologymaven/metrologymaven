@@ -218,7 +218,7 @@ def free_envelope(floats, contact_order, d_local, p0_local, r):
     return rd, mcc.foot(c, rp, rd), rr
 
 
-def mec_fixed(floats, u):
+def mec_fixed(floats, u, oval=False):
     """The smallest circle enclosing the points projected along unit `u` (Decimal): returns
     (centre on the plane through the world origin normal to u, radius, contacts) or None when it
     is not a well-posed three-point circle (module documentation)."""
@@ -250,9 +250,12 @@ def mec_fixed(floats, u):
             break
     else:
         raise SystemExit("no enclosing circle")
+    r = r2.sqrt()
+    if oval:
+        # Two opposite points hold it (or three, when the ends do not line up along u).
+        return [c[0] * a[k] + c[1] * b[k] for k in range(3)], r, sorted(who)
     if len(who) != 3:
         return None
-    r = r2.sqrt()
     # Barycentric weights of the centre in the contact triangle (the multipliers).
     (x1, y1), (x2, y2), (x3, y3) = (q[k] for k in who)
     det = (y2 - y3) * (x1 - x3) + (x3 - x2) * (y1 - y3)
@@ -314,9 +317,10 @@ def boss_datum(label, cx, cy, r, tilt, n, need_free, fixed_dirs):
 def oval_datum(label, n):
     """An oval boss on A (axis exactly the local z through (0.05, 0.06), radius 5 mm, two-lobe
     ovality 20 um, 2 mm to 12 mm above A): four exact contacts at the major-axis ends of both end
-    faces, every other point inside by 0.5 to 2 um. Its envelope's active set is degenerate (four
-    rows for five parameters, two in projection for three), so `KRN.ENV.MCC.CYL` refuses it
-    (`solver`, the leaf's documented fail-closed outcome; hand-labelled)."""
+    faces, every other point inside by 0.5 to 2 um. No cylinder is smaller than the one through the
+    four, whose axis is the planted one: each pair of opposite points is a diameter apart. Four
+    contacts are no vertex for five parameters; `KRN.ENV.MCC.CYL` finds the envelope without a
+    certificate (its rule 12) and refused it until 2026-12."""
     rng = random.Random(f"gdt-drf-cyl/{label}")
     r, amp = Decimal("0.005"), 20 * UM
     pts = []
@@ -332,12 +336,25 @@ def oval_datum(label, n):
         pts.append([Decimal("0.05") + rr * c, Decimal("0.06") + rr * s, t])
     floats, _ = placed(pts)
     nom, nom_f = nominal_axis()
-    DATA[label] = {"kind": "cylinder", "side": "external", "floats": floats, "nominal": nom, "nominal_f": nom_f}
+    z_a = dunit(dv(free_plane("A")["n"]))
+    axis = dunit(dv(world_dir((F(0), F(0), F(1)))))
+    pts = [[D(c) for c in p] for p in floats]
+    p0 = dv(meas.place(to_frac([Decimal("0.05"), Decimal("0.06"), Decimal("0.007")])))
+    DATA[label] = {
+        "kind": "cylinder",
+        "side": "external",
+        "floats": floats,
+        "nominal": nom,
+        "nominal_f": nom_f,
+        "free": (axis, mcc.foot(mcc.centroid(pts), p0, axis), r + amp),
+        "free_contacts": [0, 1, 2, 3],
+        "fixed": {"zA": (z_a, mec_fixed(floats, z_a, oval=True))},
+    }
 
 
 def arbitrary_cylinder(label, source, nominal_local, side):
     """A refusal case's cylinder: the points of `source` with another nominal axis or side
-    (the refusal happens before any fit)."""
+    (refused before a fit, or by what the fit gives)."""
     nom = world_dir(nominal_local)
     DATA[label] = {
         "kind": "cylinder",
@@ -443,12 +460,12 @@ P_A = ["tz", "rx", "ry"]
 P_AXIS = ["tx", "ty", "rx", "ry"]
 
 
-def frame_b():
-    """AC-4: a single primary axis. Origin the foot of B's centroid on its axis; free tz, rz."""
-    rd, foot, rr = DATA["B"]["free"]
-    z = sign_toward(dunit(rd), dv(DATA["B"]["nominal"]))
+def frame_b(label="B"):
+    """AC-4: a single primary axis. Origin the foot of the boss's centroid on its axis; free tz, rz."""
+    rd, foot, rr = DATA[label]["free"]
+    z = sign_toward(dunit(rd), dv(DATA[label]["nominal"]))
     x, y = default_clock(z)
-    row = cyl_row("free", "strict_local_cross_checked", rr, DATA["B"]["free_contacts"], foot, z)
+    row = cyl_row("free", "strict_local_cross_checked", rr, DATA[label]["free_contacts"], foot, z)
     return result(foot, x, y, z, [P_AXIS], ["tz", "rz"], [row]), (foot, z)
 
 
@@ -467,8 +484,8 @@ def frame_a_cyl(second):
     return o, z, rows
 
 
-def frame_ab():
-    o, z, rows = frame_a_cyl("B")
+def frame_ab(second="B"):
+    o, z, rows = frame_a_cyl(second)
     x, y = default_clock(z)
     return result(o, x, y, z, [P_A, ["tx", "ty"]], ["rz"], rows)
 
@@ -602,12 +619,13 @@ def build():
         case("bac", ["B", "A", "C"], bac),
         case("abs", ["A", "B", "S"], frame_abs()),
         case("bs", ["B", "S"], frame_bs()),
-        # Hand-labelled refusals (the leaf's rules, and KRN.ENV.MCC.CYL's documented outcomes).
+        case("o_oval", ["O"], frame_b("O")[0]),
+        case("a_o_oval", ["A", "O"], frame_ab("O")),
+        # Hand-labelled refusals (the leaf's rules).
         case("h_internal", ["H"], {"error": "unsupported_datum_type_p1a", "label": "H"}),
         case("a_h_internal", ["A", "H"], {"error": "unsupported_datum_type_p1a", "label": "H"}),
-        case("o_oval", ["O"], {"code": "solver", "error": "simulation_failed", "label": "O"}),
-        case("a_o_oval", ["A", "O"], {"code": "solver", "error": "simulation_failed", "label": "O"}),
-        case("a_l_lying", ["A", "L"], {"error": "orientation_constraint_unsupported", "label": "L"}),
+        # L has the points of the standing boss B and is said to lie: no lying cylinder looks like that.
+        case("a_l_lying", ["A", "L"], {"error": "flagged_fit", "label": "L"}),
         case("a_k_oblique", ["A", "K"], {"error": "oblique_datum_unsupported", "label": "K"}),
         case("abe_parallel", ["A", "B", "E"], {"error": "degenerate_datum_pair", "first": "A", "second": "E"}),
     ]

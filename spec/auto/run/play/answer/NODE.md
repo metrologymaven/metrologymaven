@@ -78,6 +78,11 @@ New `fixtures/program/operator/temp-check-run.json` and a three-field form progr
 ## Open questions
 
 - Requires `AUTO.PROG.INTERP` (open) to expose `RunHandle::submit_operator_input(step_key, ValidAnswer)` and a `waiting_operator` event carrying the descriptor; its REQ-AUTO.PROG.INTERP-004 already says the interpreter journals the validated answer.
+- Partial build (2026-12-22): `fid-run` module `play::answer`. The process that runs the program asks its `RunDesk` (`fid-compose`) and commits the accepted answer as `program.answer_step@1` on the run's branch, under the run's own principal. AC-2, AC-4 and AC-5 have passing tests. Open:
+  - AC-1 is tested with a gap in millimetres: the shipped unit catalogue has no `temperature` kind, so a program that asks for one is refused at release.
+  - AC-3 is covered for one field here and for several in `AUTO.PROG.OPER`, not through a run.
+  - AC-6: one desk answers on the thread that runs the program, so two answers cannot meet. The handler refuses a second answer to the same step.
+- A run that is not a person's stops at the step with `human_required`, and nobody is asked.
 
 ## Children
 

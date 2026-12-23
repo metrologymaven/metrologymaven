@@ -17,7 +17,8 @@ determinism: N
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+built_in: [fid-cli, fid-compose]
+updated: 2026-12-22
 ---
 
 # AUTO.CLI.TARGET.APP: Running-app target over the control channel
@@ -50,7 +51,7 @@ Runs a `fid` command inside a running app: find and authenticate to it with the 
 
 - **AC-1** Given the test app running with fixture project `fixtures/projects/min.fid` open, when `fid --app demo show-thing --json` runs, then the envelope equals, field for field, the one the same command returns under the headless target except for timing fields declared volatile by `AUTO.SURF.ENV`.
 - **AC-2** (error path) Given no app, when `fid --app demo show-thing` runs, then it exits 6 with reason `app_not_found` within 6 s.
-- **AC-3** Given a fake server that accepts the invocation and then drops the connection, then exit 7 and the output names the job ID; given one that drops before acceptance, exit 6.
+- **AC-3** Given a fake server that accepts the invocation and then drops the connection, then exit 7 and the output names the job ID; given one that drops before acceptance, exit 7 without a job ID, because the command may have run (REQ-AUTO.CTRL.CLIENT-003); given one that refuses the request, exit 6.
 - **AC-4** (error path) Given `--confirm-human` and a test app whose confirmation is declined, then exit 3 with `human_confirmation_failed` and the fake server receives no invocation.
 
 ## Design
@@ -69,10 +70,12 @@ The `AUTO.CTRL` test app and fake server; `fixtures/projects/min.fid`.
 
 ## Build prompt
 
-> In crate `fid-cli`, implement `AppTransport`, a `TargetTransport` backed by `fid_ctrl_client::CtrlClient`. Connect and authenticate with a 5 s deadline; on failure exit 6 with reason `app_not_found` or `server_auth_failed`. If `--confirm-human` is set, ask the app for its human-confirmation prompt first and exit 3 `human_confirmation_failed` if declined or unsupported, sending nothing. Send the invocation, render the returned envelope unchanged, and map the client's disconnect classification to exit 6 (`not_run`) or 7 (`no_reply`, with job ID). Acceptance: AC-1..AC-4 with the control-channel test app and fake server. Constraints: no panic, no `unsafe`, deny `unwrap`/`expect`/`panic`/`todo`/`unimplemented`/`unreachable`; connect only via the discovery file to loopback.
+> In crate `fid-cli`, implement `AppTransport`, a `TargetTransport` backed by `fid_ctrl_client::CtrlClient`. Connect and authenticate with a 5 s deadline; on failure exit 6 with reason `app_not_found` or `server_auth_failed`. The session is an `agent`. If `--confirm-human` is set, ask the app for its human-confirmation prompt first and exit 3 `human_confirmation_failed` if declined or unsupported, sending nothing. Send the invocation, render the returned envelope unchanged, and map the client's disconnect classification to exit 6 (`not_run`) or 7 (`no_reply`, with job ID). Acceptance: AC-1..AC-4 with the control-channel test app and fake server. Constraints: no panic, no `unsafe`, deny `unwrap`/`expect`/`panic`/`todo`/`unimplemented`/`unreachable`; connect only via the discovery file to loopback.
 
 ## Open questions
 
+- **Who `--app` acts as (2026-12-22, the reading with less authority).** Every session of the control channel is an `agent`, also for the command line. So `fid --app` is checked and shown as an agent's: commits go to a branch `agent/ctrl/<n>`, releases and `human_only` commands become requests, and commands that are never offered to an agent are not found. `script` with a confirmation in the app, as `CORE.BUS.PRIN` REQ-003 has it for the command line, would give more; it needs a way to tell a command line from an agent on the same channel, which nothing on one machine can prove (D-072). Until that is decided `--confirm-human` is always `human_confirmation_failed` with `--app`, and nothing is sent.
+- **Built 2026-12-22** (`fid-cli`, module `app`; tested with the program in `fid-compose/tests/app_target.rs`). An app with another manifest is refused as `not_run` with reason `manifest_mismatch`. The runtime directory and token file come from the environment until `PLAT` fixes their places. No shipped app starts the server yet, so there is nothing to reach outside the tests.
 - `AUTO.CTRL.EXEC` currently binds every control-channel client as principal `agent`, while `CORE.BUS.PRIN` (REQ-003) and D-012 treat CLI sessions as `script` with an in-app confirmation upgrade to `human`. The CLI app target needs CTRL to bind it as `script` and to expose a confirmation request; until CTRL is aligned, AC-4 can be tested only against the fake server. Cross-domain issue for `AUTO.CTRL.EXEC` and `CORE.BUS.PRIN`.
 
 ## Children

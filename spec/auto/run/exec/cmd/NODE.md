@@ -86,6 +86,13 @@ updated: 2026-11-17
 ## Open questions
 
 - Requires the pre-step hook on `AUTO.PROG.INTERP` (open): `Interpreter::start` must accept a hook called before every `invoke` with step ID, iteration path and command class. Recorded on the parent; to be added when INTERP is split.
+- Partial build (2026-12-22, [D-081](../../../../../decisions/D-081-one-run-entity-and-a-synchronous-program-run.md)): `fid-run` modules `exec::cmd` (`execute_run`) and `bus` (`program.run@1`, `project.finalise_run@1`), run by the caller's port in `fid-compose` module `runs`. Not marked built. Open acceptance criteria:
+  - AC-1: the run is synchronous and returns no job ID; the bracket fixtures do not exist, and the tests use other project-authored programs.
+  - AC-2: progress reaches `RunHost`, not `job.*`. AC-5: cancellation is tested through the token, not `fid job cancel-job`.
+  - AC-3: the guard is tested on the library, not on the shifted bracket scan. AC-7: `program.compare_runs@1` does not exist.
+  - AC-4 and AC-6 have passing tests.
+- **Not reachable by a person yet (2026-12-22).** The shipped `fid` has no presence provider, so no caller is a confirmed person there. A run is therefore refused, with or without `trial`. The tests use a fake provider. How a person is confirmed is an owner decision (D-072), so this is not worked around.
+- A part that is imported already can be inspected again: every run has a stage of its own ([D-099](../../../../../decisions/D-099-one-stage-per-program-run.md)).
 
 ## Children
 

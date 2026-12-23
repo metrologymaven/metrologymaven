@@ -1,0 +1,365 @@
+{
+ "comment": "AUTO.MCP.MODES.SELECT AC-1. Project-authored, CC-BY-4.0. With app unreachable and setting launch, the launcher starts an app that answers.",
+ "cases": [
+  {
+   "flags": [
+    "--headless"
+   ],
+   "app": "reachable",
+   "setting": "headless",
+   "expect": "headless flag"
+  },
+  {
+   "flags": [
+    "--project",
+    "root:a/b"
+   ],
+   "app": "reachable",
+   "setting": "headless",
+   "expect": "headless flag"
+  },
+  {
+   "flags": [
+    "--bridge",
+    "--headless"
+   ],
+   "app": "reachable",
+   "setting": "headless",
+   "expect": "error mode_conflict"
+  },
+  {
+   "flags": [
+    "--bridge"
+   ],
+   "app": "reachable",
+   "setting": "headless",
+   "expect": "bridge flag"
+  },
+  {
+   "flags": [],
+   "app": "reachable",
+   "setting": "headless",
+   "expect": "bridge app_reachable"
+  },
+  {
+   "flags": [
+    "--headless"
+   ],
+   "app": "reachable",
+   "setting": "launch",
+   "expect": "headless flag"
+  },
+  {
+   "flags": [
+    "--project",
+    "root:a/b"
+   ],
+   "app": "reachable",
+   "setting": "launch",
+   "expect": "headless flag"
+  },
+  {
+   "flags": [
+    "--bridge",
+    "--headless"
+   ],
+   "app": "reachable",
+   "setting": "launch",
+   "expect": "error mode_conflict"
+  },
+  {
+   "flags": [
+    "--bridge"
+   ],
+   "app": "reachable",
+   "setting": "launch",
+   "expect": "bridge flag"
+  },
+  {
+   "flags": [],
+   "app": "reachable",
+   "setting": "launch",
+   "expect": "bridge app_reachable"
+  },
+  {
+   "flags": [
+    "--headless"
+   ],
+   "app": "reachable",
+   "setting": "refuse",
+   "expect": "headless flag"
+  },
+  {
+   "flags": [
+    "--project",
+    "root:a/b"
+   ],
+   "app": "reachable",
+   "setting": "refuse",
+   "expect": "headless flag"
+  },
+  {
+   "flags": [
+    "--bridge",
+    "--headless"
+   ],
+   "app": "reachable",
+   "setting": "refuse",
+   "expect": "error mode_conflict"
+  },
+  {
+   "flags": [
+    "--bridge"
+   ],
+   "app": "reachable",
+   "setting": "refuse",
+   "expect": "bridge flag"
+  },
+  {
+   "flags": [],
+   "app": "reachable",
+   "setting": "refuse",
+   "expect": "bridge app_reachable"
+  },
+  {
+   "flags": [
+    "--headless"
+   ],
+   "app": "unreachable",
+   "setting": "headless",
+   "expect": "headless flag"
+  },
+  {
+   "flags": [
+    "--project",
+    "root:a/b"
+   ],
+   "app": "unreachable",
+   "setting": "headless",
+   "expect": "headless flag"
+  },
+  {
+   "flags": [
+    "--bridge",
+    "--headless"
+   ],
+   "app": "unreachable",
+   "setting": "headless",
+   "expect": "error mode_conflict"
+  },
+  {
+   "flags": [
+    "--bridge"
+   ],
+   "app": "unreachable",
+   "setting": "headless",
+   "expect": "error app_unreachable"
+  },
+  {
+   "flags": [],
+   "app": "unreachable",
+   "setting": "headless",
+   "expect": "headless setting"
+  },
+  {
+   "flags": [
+    "--headless"
+   ],
+   "app": "unreachable",
+   "setting": "launch",
+   "expect": "headless flag"
+  },
+  {
+   "flags": [
+    "--project",
+    "root:a/b"
+   ],
+   "app": "unreachable",
+   "setting": "launch",
+   "expect": "headless flag"
+  },
+  {
+   "flags": [
+    "--bridge",
+    "--headless"
+   ],
+   "app": "unreachable",
+   "setting": "launch",
+   "expect": "error mode_conflict"
+  },
+  {
+   "flags": [
+    "--bridge"
+   ],
+   "app": "unreachable",
+   "setting": "launch",
+   "expect": "error app_unreachable"
+  },
+  {
+   "flags": [],
+   "app": "unreachable",
+   "setting": "launch",
+   "expect": "bridge setting"
+  },
+  {
+   "flags": [
+    "--headless"
+   ],
+   "app": "unreachable",
+   "setting": "refuse",
+   "expect": "headless flag"
+  },
+  {
+   "flags": [
+    "--project",
+    "root:a/b"
+   ],
+   "app": "unreachable",
+   "setting": "refuse",
+   "expect": "headless flag"
+  },
+  {
+   "flags": [
+    "--bridge",
+    "--headless"
+   ],
+   "app": "unreachable",
+   "setting": "refuse",
+   "expect": "error mode_conflict"
+  },
+  {
+   "flags": [
+    "--bridge"
+   ],
+   "app": "unreachable",
+   "setting": "refuse",
+   "expect": "error app_unreachable"
+  },
+  {
+   "flags": [],
+   "app": "unreachable",
+   "setting": "refuse",
+   "expect": "error app_unreachable"
+  },
+  {
+   "flags": [
+    "--headless"
+   ],
+   "app": "mismatch",
+   "setting": "headless",
+   "expect": "headless flag"
+  },
+  {
+   "flags": [
+    "--project",
+    "root:a/b"
+   ],
+   "app": "mismatch",
+   "setting": "headless",
+   "expect": "headless flag"
+  },
+  {
+   "flags": [
+    "--bridge",
+    "--headless"
+   ],
+   "app": "mismatch",
+   "setting": "headless",
+   "expect": "error mode_conflict"
+  },
+  {
+   "flags": [
+    "--bridge"
+   ],
+   "app": "mismatch",
+   "setting": "headless",
+   "expect": "error manifest_mismatch"
+  },
+  {
+   "flags": [],
+   "app": "mismatch",
+   "setting": "headless",
+   "expect": "error manifest_mismatch"
+  },
+  {
+   "flags": [
+    "--headless"
+   ],
+   "app": "mismatch",
+   "setting": "launch",
+   "expect": "headless flag"
+  },
+  {
+   "flags": [
+    "--project",
+    "root:a/b"
+   ],
+   "app": "mismatch",
+   "setting": "launch",
+   "expect": "headless flag"
+  },
+  {
+   "flags": [
+    "--bridge",
+    "--headless"
+   ],
+   "app": "mismatch",
+   "setting": "launch",
+   "expect": "error mode_conflict"
+  },
+  {
+   "flags": [
+    "--bridge"
+   ],
+   "app": "mismatch",
+   "setting": "launch",
+   "expect": "error manifest_mismatch"
+  },
+  {
+   "flags": [],
+   "app": "mismatch",
+   "setting": "launch",
+   "expect": "error manifest_mismatch"
+  },
+  {
+   "flags": [
+    "--headless"
+   ],
+   "app": "mismatch",
+   "setting": "refuse",
+   "expect": "headless flag"
+  },
+  {
+   "flags": [
+    "--project",
+    "root:a/b"
+   ],
+   "app": "mismatch",
+   "setting": "refuse",
+   "expect": "headless flag"
+  },
+  {
+   "flags": [
+    "--bridge",
+    "--headless"
+   ],
+   "app": "mismatch",
+   "setting": "refuse",
+   "expect": "error mode_conflict"
+  },
+  {
+   "flags": [
+    "--bridge"
+   ],
+   "app": "mismatch",
+   "setting": "refuse",
+   "expect": "error manifest_mismatch"
+  },
+  {
+   "flags": [],
+   "app": "mismatch",
+   "setting": "refuse",
+   "expect": "error manifest_mismatch"
+  }
+ ]
+}

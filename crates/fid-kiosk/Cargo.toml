@@ -1,0 +1,25 @@
+[package]
+name = "fid-kiosk"
+description = "Metrology Maven shop-floor kiosk logic without a UI toolkit (VIZ.KIOSK): the program chooser and serial entry, operator forms, the step host with its allow-list, the overall status and the cycle summary"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+# Canonical JSON values of command results and answers (CORE.JRN.CANON). Layer model.
+fid-canon = { path = "../fid-canon" }
+# The six display states and their glyphs (VIZ.OVERLAY.STATUS). Layer viewer.
+fid-overlay = { path = "../fid-overlay" }
+# Operator descriptors, answers and step keys (AUTO.PROG.OPER, AUTO.PROG.INTERP). Layer services.
+fid-program = { path = "../fid-program" }
+# Serial patterns with the linear-time engine of the parameter schemas; already in the lock.
+regex = { version = "1", default-features = false, features = ["std", "unicode"] }
+
+[dev-dependencies]
+# The unit catalogue descriptors are read with.
+fid-registry = { path = "../fid-registry" }
+
+[lints]
+workspace = true

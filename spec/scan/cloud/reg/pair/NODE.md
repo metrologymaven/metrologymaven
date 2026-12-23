@@ -9,6 +9,7 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
+built_in: [fid-scan-cloud, fid-scan-cmd]
 satisfies: [REQ-SCAN.CLOUD.REG-001, REQ-SCAN.CLOUD.REG-002, REQ-SCAN.CLOUD.REG-003, REQ-SCAN.CLOUD.REG-005, REQ-SCAN.CLOUD.REG-007, REQ-SCAN.CLOUD.REG-008]
 covers: [PW.PCL.05]
 depends_on: [SCAN.CLOUD.REG.CTGT, SCAN.CLOUD.REG.RREP, ALN.BFIT.ICP.LOOP, ALN.BFIT.STOP, ALN.MODEL.ELEM, GEO.FRAME.XFORM]
@@ -40,21 +41,23 @@ Registers one moving scan to one fixed scan by calling ALN's best-fit loop with 
 
 ## Requirements
 
-- **REQ-SCAN.CLOUD.REG.PAIR-001** When `cloud.register_pair@1` runs, the system shall call ALN's `bestfit` with the stride-sampled moving points, an `OrientedCloudTarget` of the fixed scan, the stated metric, stop criteria and maximum correspondence distance, starting from the stated initial pose.
+- **REQ-SCAN.CLOUD.REG.PAIR-001** When `cloud.register_pair@1` runs, the system shall call ALN's `bestfit` with the stride-sampled moving points, an `OrientedCloudTarget` of the fixed scan, the stated metric, stop criteria and maximum correspondence distance, starting from the stated initial pose; if that distance is above the overlap distance, it shall call `bestfit` once more from the pose found, with the overlap distance as the limit, and report the second run.
 - **REQ-SCAN.CLOUD.REG.PAIR-002** The result shall record the solver's algorithm ID, status and stop reason, and the report shall hold the pair's overlap fraction at overlap distance d and the RMS and maximum absolute point-to-plane residual in metres at the final pose.
-- **REQ-SCAN.CLOUD.REG.PAIR-003** When the solver returns status `converged`, the command shall write a registered version of the moving scan through `write_registered`, and shall not create a version for the fixed scan.
+- **REQ-SCAN.CLOUD.REG.PAIR-003** When the solver returns status `converged`, the command shall write registered versions of both scans through `write_registered`: the moving scan at its pose and the fixed scan with identical coordinates, so that both carry the marker of one group.
 - **REQ-SCAN.CLOUD.REG.PAIR-004** If the solver returns `not_converged`, then the command shall create no element unless the parameter `accept_not_converged` is true, and shall return the report in either case.
 - **REQ-SCAN.CLOUD.REG.PAIR-005** If the two scans are in different frames and no initial pose maps between them, then the command shall fail with `geo.frame.mismatch` and create no element.
-- **REQ-SCAN.CLOUD.REG.PAIR-006** On fixture `three_scans_known` with noise σ = 10 µm and a start within 2 mm and 2°, the recovered relative pose shall lie within 5 µm and 2e-5 rad of the true pose [unverified].
+- **REQ-SCAN.CLOUD.REG.PAIR-006** On fixture `two_scans_relief` with noise σ = 10 µm and a start within 2 mm and 2°, the recovered relative pose shall lie within 5 µm and 2e-5 rad of the true pose [unverified].
 - **REQ-SCAN.CLOUD.REG.PAIR-007** The command shall be determinism class D0, inheriting ALN's D0 declaration.
+- **REQ-SCAN.CLOUD.REG.PAIR-008** The result shall state the predicted standard deviation in metres of the point of the moving scan that the pose places worst, and shall warn `weak_pose` when it exceeds the RMS residual or cannot be computed. The warnings, the condition number and this uncertainty shall be kept with both registered versions, and merging and meshing registered scans shall repeat the warnings.
 
 ## Acceptance criteria
 
-- **AC-1** Given fixture `fixtures/scan/reg/three_scans_known`, scans 0 (fixed) and 1 (moving), when `fid cloud register-pair --moving <s1> --fixed <s0> --metric point_to_plane --json` runs, then the pose error meets REQ-006, one registered version of s1 is created with a marker, and s0 and s1 inputs are unchanged.
+- **AC-1** Given fixture `two_scans_relief` (two scans of one part whose surface fixes all six motions, seed 71, σ = 10 µm), when `fid cloud register-pair --moving <s1> --fixed <s0> --metric point_to_plane --json` runs, then the pose error meets REQ-006, registered versions of both scans are created with the marker of one group, and the inputs are unchanged. Given `fixtures/scan/reg/three_scans_known` without noise and with `--max-corr-distance 3mm --overlap-distance 1mm`, the pose comes back within 1e-9 m and rad.
 - **AC-2** Given the same run, the report lists overlap in [0.3, 0.4] (fixture design value 0.35), RMS within 2σ of the noise level, and the ALN algorithm ID `align.bestfit.point_to_plane@1.0.0`.
 - **AC-3** Given `--max-iterations 1` from a 5° start, then status is `not_converged`, no element is created, and the report is returned.
 - **AC-4** (error path) Given scans in two unrelated frames and no initial pose, the command fails with `geo.frame.mismatch` and journals nothing.
 - **AC-5** (replay) Given the journal of AC-1, replay in exact mode gives `IDENTICAL`.
+- **AC-6** Given `three_scans_known`, the result warns `weak_pose`, also with the default distances, with which the pose of so sparse a scan is wrong; merging the two versions and meshing them repeats the warning. Given `two_scans_relief`, there is no warning.
 
 ## Design
 
@@ -67,17 +70,23 @@ Registers one moving scan to one fixed scan by calling ALN's best-fit loop with 
 
 ## Test fixtures
 
-`fixtures/scan/reg/three_scans_known` (shared), CC0.
+`fixtures/scan/reg/three_scans_known` (shared), CC0; `two_scans_relief`, generated from its closed-form surface and seed by the test, with the attainable pose uncertainty computed by `fixtures/scan/reg/two_scans_relief.py`.
 
 ## Build prompt
 
-> In the Rust crate `fid-scan-cloud`, register `cloud.register_pair@1` (W2, D0; CLI `fid cloud register-pair --moving <h> --fixed <h> [--initial identity|<4x4>|--alignment <h>] [--metric point_to_plane|point_to_point] [--max-corr-distance M] [--max-samples N] [--overlap-distance M] [--max-iterations N] [--accept-not-converged] [--json]`, MCP `cloud_register_pair`). Resolve the start pose; build `OrientedCloudTarget` of the fixed scan (module `reg::target`); stride-sample the moving scan; call `fid_align_solve::bestfit(measured, reference, params, start, cancel)` from ALN.BFIT.ICP.LOOP; compute overlap (`overlap_fraction`) and point-to-plane RMS and max residual at the final pose; build `RegistrationReport` (module `reg::report`) recording ALN's algorithm ID, status and stop reason; when converged (or `accept_not_converged`), call `write_registered` for the moving scan only. Frame mismatch without an initial pose fails `geo.frame.mismatch` and creates nothing.
+> In the Rust crate `fid-scan-cloud`, register `cloud.register_pair@1` (W2, D0; CLI `fid cloud register-pair --moving <h> --fixed <h> [--initial identity|<4x4>|--alignment <h>] [--metric point_to_plane|point_to_point] [--max-corr-distance M] [--max-samples N] [--overlap-distance M] [--max-iterations N] [--accept-not-converged] [--json]`, MCP `cloud_register_pair`). Resolve the start pose; build `OrientedCloudTarget` of the fixed scan (module `reg::target`); stride-sample the moving scan; call `fid_align_solve::bestfit(measured, reference, params, start, cancel)` from ALN.BFIT.ICP.LOOP; compute overlap (`overlap_fraction`) and point-to-plane RMS and max residual at the final pose; build `RegistrationReport` (module `reg::report`) recording ALN's algorithm ID, status and stop reason; when converged (or `accept_not_converged`), call `write_registered` for both scans. Frame mismatch without an initial pose fails `geo.frame.mismatch` and creates nothing.
 >
 > Constraints: CONSTITUTION §3 (generated CLI/MCP, `--json`), §8 (no panic/unwrap/unsafe), KNP-1; inputs never modified. Tests: AC-1..AC-5.
 
 ## Open questions
 
 - If ALN later offers a general data-to-data alignment command, this command may become a thin wrapper over it (parent question).
+- As built: ALN could only align to a mesh or CAD faces. `Reference::Oriented` with the trait `OrientedReference` was added to `fid-align-solve` for the cloud target.
+- As built: the start pose is `rotation` (nine numbers by row) with `translation` in metres, or `alignment`; the stop criteria offered are `max_iterations`, `translation_tol` and `rotation_tol`. The default correspondence limit is 5 mm, as in global registration, but at least the overlap distance. A run that looks further than the overlap distance only finds the start of the reported run; it need not converge. Both scans need normals, for the overlap in both directions.
+- As built: tests `crates/fid-scan-cmd/tests/pair.rs`. On `two_scans_relief` with the default settings the worst of twenty noise seeds was 1.6 µm at the point farthest off and 1.6e-5 rad, so the 2e-5 rad of REQ-006 is about twice the usual error, not a wide margin; the design allows standard deviations of 0.2 µm and 3e-6, 6e-6 and 7e-6 rad about x, y and z.
+- As built: a weak pose is also said in words (`weakness`) with the direction and the place where the moving scan is held worst; the words go with both versions and into every later `registration_warnings`. A motion that the first, wider run found hardly fixed stays among the warnings; what that run says of its iterations is apart in `first_run_warnings`. A comparison point on such data is `NOT_DECIDABLE` (SCAN.CMP.CPT).
+- As built: on `three_scans_known`, whose surface is shallow and quadratic, a shift is made up for by a tilt: with 10 µm noise the standard deviation of the in-plane position is above 0.3 m. ALN does not warn (condition number 1.3e6, unverified default threshold 1e8), so the command reports `condition_number` and warns `weak_pose` by a measure of its own (the limit of one RMS residual is [unverified]). With the default distances the pose on this fixture is 22 mm off, although it converges: its points are 4 mm apart, so the overlap distance is 12 mm.
+- As built: the command returns the moving version first and the fixed one second. The performance budget was not measured.
 
 ## Children
 

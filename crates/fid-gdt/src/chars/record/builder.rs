@@ -10,6 +10,7 @@ use crate::chars::spec::GoverningSpec;
 use crate::dmt_flow::status::Purpose;
 use fid_canon::CValue;
 use fid_gps::dmt::{DmtKey, DmtRow};
+use fid_io_reg::Principal;
 use fid_kdec::{Decision, EvidenceBasis, NotDecidableReason as UncReason, Outcome, RuleId, RuleRef};
 use fid_kunc::{CoverageInterval, EvidenceClass, Expanded, Method, Uec0Reason, UncertaintyStatement};
 use fid_types::Digest;
@@ -64,6 +65,8 @@ pub struct Uncertainty {
     claimed: bool,
     declared_input: bool,
     uncharacterized_input: bool,
+    /// What is doubtful about the numbers (`fid_kunc::Mark`).
+    marks: Vec<&'static str>,
 }
 
 impl Uncertainty {
@@ -81,6 +84,7 @@ impl Uncertainty {
             claimed: stmt.is_claimed(),
             declared_input: stmt.rests_on_declared_input(),
             uncharacterized_input: stmt.rests_on_uncharacterized_input(),
+            marks: stmt.marks().iter().map(|m| m.wire()).collect(),
         }
     }
 
@@ -98,7 +102,13 @@ impl Uncertainty {
             claimed: false,
             declared_input: false,
             uncharacterized_input: false,
+            marks: Vec::new(),
         }
+    }
+
+    /// What is doubtful about the numbers. Whoever shows one has to show this too.
+    pub fn marks(&self) -> &[&'static str] {
+        &self.marks
     }
 
     /// The evidence class.
@@ -153,6 +163,11 @@ impl Uncertainty {
         m.insert("claimed".to_owned(), CValue::Bool(self.claimed));
         m.insert("declared_input".to_owned(), CValue::Bool(self.declared_input));
         m.insert("uncharacterized_input".to_owned(), CValue::Bool(self.uncharacterized_input));
+        // Written only if there is one, so the record of an uncertainty without doubts keeps its bytes.
+        if !self.marks.is_empty() {
+            let marks = self.marks.iter().map(|m| CValue::Str((*m).to_owned()));
+            m.insert("marks".to_owned(), CValue::Arr(marks.collect()));
+        }
         CValue::Obj(m)
     }
 }
@@ -163,23 +178,52 @@ fn opt_str(s: Option<&str>) -> CValue {
 
 // ------------------------------------------------------------------ decision
 
-/// Why GDT records `NOT_DECIDABLE` itself (REQ-GDT.CHAR.RECORD-003).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum NotDecidableReason {
-    /// No decision rule is bound to the characteristic.
-    NoRuleBound,
-    /// A rule is bound, but UNC returned no decision.
-    UncNoDecision,
-}
-
-impl NotDecidableReason {
-    /// The wire name.
-    pub const fn wire(self) -> &'static str {
-        match self {
-            NotDecidableReason::NoRuleBound => "no_rule_bound",
-            NotDecidableReason::UncNoDecision => "unc_no_decision",
+/// Makes [`NotDecidableReason`] with its list and its wire names from one table, so that none can be missing.
+macro_rules! reasons {
+    ($($(#[$doc:meta])* $name:ident = $wire:literal,)+) => {
+        /// Why GDT records `NOT_DECIDABLE` itself (REQ-GDT.CHAR.RECORD-003, -011). What it means in plain words
+        /// is in [`fid_types::reason_text`].
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum NotDecidableReason {
+            $($(#[$doc])* $name,)+
         }
-    }
+
+        impl NotDecidableReason {
+            /// Every reason, in declaration order.
+            pub const ALL: &'static [NotDecidableReason] = &[$(NotDecidableReason::$name),+];
+
+            /// The wire name.
+            pub const fn wire(self) -> &'static str {
+                match self {
+                    $(NotDecidableReason::$name => $wire,)+
+                }
+            }
+        }
+    };
+}
+reasons! {
+    /// No decision rule is bound to the characteristic.
+    NoRuleBound = "no_rule_bound",
+    /// A rule is bound, but UNC returned no decision.
+    UncNoDecision = "unc_no_decision",
+    /// A rule is bound, but an earlier step changed the shape of the data too much for it.
+    ShapeChanged = "shape_changed",
+    /// A rule is bound, but the pose of the data is in doubt or not known.
+    DoubtfulRegistration = "doubtful_registration",
+    /// A rule is bound, but measured points beside the evaluated place are outside the tolerance.
+    PointsOutsideTolerance = "points_outside_tolerance",
+    /// A rule is bound, but data was removed that this kind of value is not checked against.
+    PointsNotChecked = "points_not_checked",
+    /// A rule is bound, but too much of the data at the evaluated place was left out.
+    TooFewPointsLeft = "too_few_points_left",
+    /// A rule is bound, but an agent or a script left data out and no person has accepted that.
+    ExclusionNotAccepted = "exclusion_not_accepted",
+    /// A rule is bound, but another face is near and which side the points are on was not measured.
+    SideNotMeasured = "side_not_measured",
+    /// A rule is bound, but a point is missing on the evaluated face and one too many on another.
+    PointsSwapped = "points_swapped",
+    /// A rule is bound, but the program does not decide this kind of data yet.
+    DecisionNotReleased = "decision_not_released",
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -312,6 +356,37 @@ struct Chain {
     dmt_digest: Digest,
 }
 
+/// Measured points at the evaluated place that somebody left out by name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LeftOut {
+    pub count: u64,
+    /// All points at the place, with those.
+    pub of: u64,
+    /// Who left them out.
+    pub by: Principal,
+}
+
+impl LeftOut {
+    /// What a reader must know of it, in one sentence.
+    pub fn note(&self) -> String {
+        let who = match self.by {
+            Principal::Human => "a person",
+            Principal::Agent => "an agent",
+            Principal::Script => "a script",
+        };
+        format!("after {} of {} points were left out by {who}", self.count, self.of)
+    }
+
+    fn to_cvalue(self) -> CValue {
+        let number = |v: u64| CValue::Str(v.to_string());
+        CValue::Obj(BTreeMap::from([
+            ("count".to_owned(), number(self.count)),
+            ("note".to_owned(), CValue::Str(self.note())),
+            ("of".to_owned(), number(self.of)),
+        ]))
+    }
+}
+
 /// A finished ResultRecord: every CONSTITUTION §5 field plus the three DMT identifiers, the
 /// interpretation block of `GDT.CHAR.INTERP` (`interpretation`, `interpretation_rules`,
 /// `interpretation_register`), its canonical JSON and the SHA-256 of that JSON. Built only by
@@ -339,6 +414,8 @@ pub struct ResultRecord {
     interpretation_rules: Vec<RuleUse>,
     interpretation_register: Option<Digest>,
     interpretation_pin: InterpretationPin,
+    /// In the canonical JSON only when something was left out.
+    left_out: Option<LeftOut>,
     canonical: Vec<u8>,
     digest: Digest,
 }
@@ -425,6 +502,10 @@ impl ResultRecord {
     pub fn interpretation_pin(&self) -> &InterpretationPin {
         &self.interpretation_pin
     }
+    /// The measured points at the place that were left out by name.
+    pub fn points_left_out(&self) -> Option<LeftOut> {
+        self.left_out
+    }
     /// The canonical RFC 8785 bytes.
     pub fn canonical_json(&self) -> &[u8] {
         &self.canonical
@@ -473,6 +554,9 @@ impl ResultRecord {
             CValue::Arr(self.interpretation_rules.iter().map(RuleUse::to_cvalue).collect()),
         );
         m.insert("interpretation_register".to_owned(), register_cvalue(self.interpretation_register));
+        if let Some(left_out) = self.left_out {
+            m.insert("points_left_out".to_owned(), left_out.to_cvalue());
+        }
         CValue::Obj(m)
     }
 }
@@ -508,6 +592,7 @@ pub struct ResultRecordBuilder<I = Uninterpreted> {
     dmt_row: Option<DmtKey>,
     operator_chain_digest: Option<Digest>,
     dmt_digest: Option<Digest>,
+    left_out: Option<LeftOut>,
     error: Option<RecordError>,
     interp: I,
 }
@@ -548,6 +633,7 @@ impl ResultRecordBuilder<Uninterpreted> {
             dmt_row: None,
             operator_chain_digest: None,
             dmt_digest: None,
+            left_out: None,
             error: None,
             interp: Uninterpreted,
         }
@@ -598,6 +684,7 @@ impl ResultRecordBuilder<Uninterpreted> {
             dmt_row: self.dmt_row,
             operator_chain_digest: self.operator_chain_digest,
             dmt_digest: self.dmt_digest,
+            left_out: self.left_out,
             error: self.error,
             interp,
         }
@@ -626,6 +713,7 @@ impl ResultRecordBuilder<Uninterpreted> {
             dmt_row: self.dmt_row,
             operator_chain_digest: self.operator_chain_digest,
             dmt_digest: self.dmt_digest,
+            left_out: self.left_out,
             error: self.error,
             interp,
         }
@@ -691,13 +779,34 @@ impl<I> ResultRecordBuilder<I> {
     ///
     /// A decision stating `CONFORMS`, `NONCONFORMS` or `INDETERMINATE` must rest on an
     /// evaluated (UEC-1..3) basis and a bound rule (`invalid_decision{basis | unbound_rule}`);
-    /// `fid-kdec` already refuses both, the record checks again. There is no other way to
-    /// set a decision, and no way to set an outcome.
+    /// `fid-kdec` already refuses both, the record checks again. The only other way
+    /// is [`doubt`](Self::doubt), which withholds one; there is no way to set an outcome.
     pub fn bind_decision(mut self, bound: Option<&RuleRef>, unc: Option<Decision>) -> Self {
         match RecordDecision::bind(bound, unc) {
             Ok(d) => put(&mut self.decision, d, RecordError::FieldChanged { field: "decision" }, &mut self.error),
             Err(e) => self.fail(e),
         }
+        self
+    }
+
+    /// Instead of [`bind_decision`](Self::bind_decision): records `NOT_DECIDABLE` under the bound rule
+    /// because the evaluating command doubts its data (REQ-GDT.CHAR.RECORD-011). Every reason
+    /// but [`NotDecidableReason::NoRuleBound`] and [`NotDecidableReason::UncNoDecision`] is a doubt
+    /// (`invalid_decision{doubt}` otherwise); an outcome cannot be set here.
+    pub fn doubt(mut self, bound: &RuleRef, reason: NotDecidableReason) -> Self {
+        let is_doubt = !matches!(reason, NotDecidableReason::NoRuleBound | NotDecidableReason::UncNoDecision);
+        if !is_doubt || !canonical_rule(bound) {
+            self.fail(RecordError::InvalidDecision { reason: if is_doubt { "rule" } else { "doubt" } });
+            return self;
+        }
+        let d = RecordDecision { kind: Kind::NotDecidable { reason, rule: Some(bound.clone()) } };
+        put(&mut self.decision, d, RecordError::FieldChanged { field: "decision" }, &mut self.error);
+        self
+    }
+
+    /// The measured points at the place that were left out (REQ-GDT.CHAR.RECORD-012).
+    pub fn points_left_out(mut self, l: LeftOut) -> Self {
+        put(&mut self.left_out, l, RecordError::FieldChanged { field: "points_left_out" }, &mut self.error);
         self
     }
 
@@ -764,7 +873,7 @@ impl ResultRecordBuilder<Interpreted> {
     /// `unit_mismatch` when the statement's unit differs from the value's; and
     /// `decision_basis_mismatch` when the UNC decision rests on a statement other than the
     /// record's, or rests on none while the record carries one (except `NOT_DECIDABLE` with
-    /// `rule_missing` or `label_only`; GDT's own `no_rule_bound` and `unc_no_decision` carry
+    /// `rule_missing` or `label_only`; GDT's own reasons carry
     /// no UNC decision and so no basis). Then the interpretation checks of `GDT.CHAR.INTERP`:
     /// `incomplete_result{interpretation_rules}` when no rows were passed, the primary row
     /// (`dmt_row`) is not among them, or the defaults profile is missing or is not the spec's;
@@ -839,6 +948,7 @@ impl ResultRecordBuilder<Interpreted> {
             interpretation_rules: block.rules,
             interpretation_register: block.register,
             interpretation_pin: block.pin,
+            left_out: self.left_out,
             canonical: Vec::new(),
             digest: Digest::TOMBSTONE,
         };

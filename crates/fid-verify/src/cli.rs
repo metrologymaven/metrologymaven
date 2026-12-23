@@ -24,11 +24,14 @@ Checks a Result Package: files, signatures, journal chain and result links. Work
   --revoked <file>     keys that were revoked
   --keys <file>        keys you know but do not trust, to tell their signatures from unknown ones
   --as-of <time>       report keys whose validity ended before this time (like 2026-03-01T00:00:00Z)
-  --replay             also compute the results again (this version cannot yet: exit code 8)
+  --replay             also compute the results again, see `fid-verify replay --help`
   --fail-fast          skip the sections after the first one that fails
   --json               print the whole report as JSON, or the error
   --version            alone or with --json: the versions of program, report and package format
   --help               alone: print this text
+  mcp                  as the first word: serve the checks to an AI client, see `fid-verify mcp --help`;
+                       a package of that name is checked as ./mcp
+  replay               as the first word: only compute the results again, see `fid-verify replay --help`
   --                   what follows is the package, even if it begins with a hyphen; scripts
                        that do not choose the file name themselves need this
 
@@ -51,7 +54,7 @@ fn usage_line(program: &str) -> String {
     )
 }
 
-fn failure(e: &VerifyError, json: bool) -> Output {
+pub(crate) fn failure(e: &VerifyError, json: bool) -> Output {
     let stderr = if json {
         let mut b = e.to_canonical_bytes();
         b.push(b'\n');

@@ -8,7 +8,8 @@
 
 use fid_bus::error::{BusError, Code};
 use fid_bus::policy::fs::{
-    check_raw_paths, fs_settings, path_like_params, resolve, test_hooks, FileHandle, Roots, MAX_REL_BYTES, ROOTS_KEY,
+    check_handles, check_raw_paths, fs_settings, path_like_params, resolve, test_hooks, FileHandle, Roots,
+    MAX_REL_BYTES, ROOTS_KEY,
 };
 use fid_bus::principal::{
     Channel, ChannelKind, ConfirmMethod, HumanPresence, Identity, JournalAppend, OsUser, PresenceOutcome, Principal,
@@ -429,6 +430,47 @@ fn ac2_raw_paths_by_principal() {
     // A GUI human too.
     let gui = principal_as(&mut table, PrincipalKind::Human);
     resolve(&gui, &def, "source", &existing, &roots).unwrap();
+}
+
+/// The second whole-call check looks at the form of the handles, and at nothing else.
+#[test]
+fn check_handles_refuses_what_can_name_nothing() {
+    let def = read_def();
+    let mut params = BTreeMap::new();
+    params.insert("note".to_string(), CValue::Str("root:imports/../x".into()));
+    // A request keeps its parameters and nobody resolves them, so a way out is refused here already.
+    for out in ["root:imports/../a.stl", "root:imports/x/../../a.stl", "root:imports/..", "root:imports/x\\..\\a.stl"] {
+        params.insert("source".to_string(), CValue::Str(out.into()));
+        assert_reason(check_handles(&def, &CValue::Obj(params.clone())), Code::Policy, "outside_root");
+    }
+    // Nor one that can name nothing.
+    for none in [
+        "root:imports//etc/x",
+        "root:imports/C:\\x",
+        "root:imports/a:b",
+        "root:imports/a\0b",
+        "root:imports/./a.stl",
+        "root:imports/",
+        "root:Imports/a.stl",
+        "root:/etc/x",
+        "root:",
+        "root://",
+        "root:///etc/x",
+        "root://imports//etc/x",
+    ] {
+        params.insert("source".to_string(), CValue::Str(none.into()));
+        let got = check_handles(&def, &CValue::Obj(params.clone()));
+        assert!(got.is_err(), "{none:?}");
+        assert_reason(got, Code::Policy, "bad_handle");
+    }
+    // A root itself, for a command that takes a folder, and the form in which reports name one.
+    for good in ["root:imports/a..b/..c.stl", "root:imports", "root://imports", "root://imports/a.stl"] {
+        params.insert("source".to_string(), CValue::Str(good.into()));
+        check_handles(&def, &CValue::Obj(params.clone())).unwrap();
+    }
+    // Not its business: a raw path is for the first check, and a person may send one.
+    params.insert("source".to_string(), CValue::Str("/etc/passwd".into()));
+    check_handles(&def, &CValue::Obj(params)).unwrap();
 }
 
 /// REQ-001: the whole-call check looks at `path_like` parameters only, and refuses a
@@ -964,4 +1006,104 @@ fn array_documents_are_checked_at_the_import_root() {
         assert!(open_json_input(&roots, handle).is_err(), "{handle}");
     }
     assert!(open_json_input(&roots, tree.p("imports/sub/good.json").to_str().unwrap()).is_err());
+}
+
+/// A guard sees every file read by a handle before its reader does. It may refuse it or put another
+/// one in its place, a write does not ask it, and the roots without it stay as they were.
+#[test]
+fn a_guard_stands_before_every_read() {
+    let tree = Tree::new();
+    let mut table = SessionTable::new();
+    let agent = principal_as(&mut table, PrincipalKind::Agent);
+    let folder = tree.p("imports");
+    std::fs::write(folder.join("guarded.stl"), "one").unwrap();
+    std::fs::write(folder.join("refused.stl"), "two").unwrap();
+    std::fs::write(folder.join("other.stl"), "other").unwrap();
+    let plain = tree.roots();
+    let id = plain.iter().find(|r| r.path() == folder).unwrap().id().to_string();
+    let (replaced, refused) = (format!("root:{id}/guarded.stl"), format!("root:{id}/refused.stl"));
+    let (a, b, other) = (replaced.clone(), refused.clone(), folder.join("other.stl"));
+    let guarded = plain.guarded(fid_bus::policy::fs::ReadGuard::new(move |handle, file| {
+        if handle == a {
+            std::fs::File::open(&other)
+        } else if handle == b {
+            Err(std::io::Error::other("changed: not the file it was"))
+        } else {
+            Ok(file)
+        }
+    }));
+    let read = |roots: &Roots, handle: &str| {
+        let mut text = String::new();
+        let mut file = resolve(&agent, &read_def(), "source", handle, roots)?.open_read()?;
+        file.read_to_string(&mut text).unwrap();
+        Ok::<_, BusError>(text)
+    };
+    assert_eq!(read(&guarded, &replaced).unwrap(), "other");
+    assert_eq!(read(&plain, &replaced).unwrap(), "one");
+    assert_eq!(read(&guarded, &format!("root:{id}/other.stl")).unwrap(), "other");
+    let e = read(&guarded, &refused).unwrap_err();
+    assert_eq!((e.code().as_str(), e.reason()), ("precondition", "false"));
+    assert_eq!(e.detail().as_untrusted_str(), "changed: not the file it was");
+    assert!(guarded != plain && guarded == guarded.clone());
+}
+
+/// If the machine settings are not used, every handle is refused with the reason, not as if only this
+/// folder were missing (D-101).
+#[test]
+fn refused_machine_settings_are_the_reason_of_each_refusal() {
+    use fid_bus::policy::fs::open_json_input;
+    let why = "/etc/fiducial/settings.json is not used: users who are not administrators can change it.";
+    let roots = Roots::refused(why);
+    assert!(roots.is_empty() && roots.refusal() == Some(why));
+    let mut table = SessionTable::new();
+    let agent = principal_as(&mut table, PrincipalKind::Agent);
+    let resolved = resolve(&agent, &read_def(), "source", "root:imports/part.stl", &roots).map(|_| ());
+    let opened = open_json_input(&roots, "root:imports/a.json").map(|_| ());
+    for refused in [resolved, opened] {
+        let e = refused.unwrap_err();
+        assert_eq!((e.code(), e.reason()), (Code::Policy, "bad_root"));
+        assert!(e.detail().as_untrusted_str().contains(why), "{e:?}");
+    }
+}
+
+/// One folder does not serve both ways. Who meets that has often approved one folder only, so the refusal
+/// names the approved folder that serves, or says who can approve one, and where. An agent does not read
+/// what the other roots are for.
+#[test]
+fn a_root_of_the_wrong_kind_says_what_is_needed() {
+    let tree = Tree::new();
+    let both = tree.roots();
+    let one = |id: &str, kind: &str, folder: &str| {
+        let entry = [("id", id), ("kind", kind), ("path", &tree.p(folder).to_string_lossy())]
+            .map(|(k, v)| (k.to_owned(), CValue::Str(v.to_owned())));
+        Roots::from_value(&CValue::Arr(vec![CValue::Obj(entry.into())])).unwrap()
+    };
+    let mut table = SessionTable::new();
+    let agent = principal_as(&mut table, PrincipalKind::Agent);
+    let script = principal_as(&mut table, PrincipalKind::Script);
+    let of = |e: BusError| {
+        assert_eq!((e.code(), e.reason()), (Code::Policy, "bad_root"));
+        e.detail().as_untrusted_str().to_owned()
+    };
+    let read = |by, roots: &Roots| of(resolve(by, &read_def(), "source", "root:exports/a.stl", roots).unwrap_err());
+    let write = |by, roots: &Roots| of(resolve(by, &write_def(), "target", "root:imports/a.csv", roots).unwrap_err());
+
+    let text = read(&script, &both);
+    assert!(text.contains("root exports is an export root") && text.contains("kind import: root:"), "{text}");
+    assert!(text.contains("root:imports/...") && !text.contains("bus.fs_roots"), "{text}");
+    let text = write(&script, &both);
+    assert!(
+        text.contains("root imports is an import root") && text.contains("kind export: root:exports/..."),
+        "{text}"
+    );
+    for (text, kind) in [
+        (read(&script, &one("exports", "export", "exports")), "import"),
+        (write(&script, &one("imports", "import", "imports")), "export"),
+    ] {
+        assert!(text.contains(&format!("approved with the kind {kind}")) && text.contains("bus.fs_roots"), "{text}");
+    }
+    let listed = fid_bus::policy::fs::resolve_root_folders(&read_def(), "exports", &both).map(|_| ());
+    for text in [read(&agent, &both), of(listed.unwrap_err())] {
+        assert!(text.contains("a root of the kind import") && !text.contains("root:"), "{text}");
+    }
 }

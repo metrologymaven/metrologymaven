@@ -4,7 +4,7 @@
 
 use core::fmt;
 
-use fid_geo_dist::{BodyError, DistError, IncidError, SignError};
+use fid_geo_dist::{BodyError, DistError, IncidError, SignError, Unanswered};
 use fid_geo_frame::GeoError;
 
 /// What is wrong with the index named by [`FieldError::Incomplete`].
@@ -106,6 +106,16 @@ impl PointError {
             PointError::Inconsistent => "inconsistent",
         }
     }
+
+    /// Why the search has no answer for the point, where only this point is concerned: it is then not judged.
+    /// `None` for an error of the nominal or of the program.
+    pub fn of_the_point(&self) -> Option<Unanswered> {
+        match self {
+            PointError::Body(e) => e.of_the_point(),
+            PointError::Incid(e) => e.of_the_point(),
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for PointError {
@@ -154,6 +164,15 @@ impl DevError {
         match error {
             PointError::NonFinite => DevError::NonFinite { index },
             error => DevError::Point { index, error },
+        }
+    }
+
+    /// As [`PointError::of_the_point`].
+    pub fn of_the_point(&self) -> Option<Unanswered> {
+        if let DevError::Point { error, .. } = self {
+            error.of_the_point()
+        } else {
+            None
         }
     }
 

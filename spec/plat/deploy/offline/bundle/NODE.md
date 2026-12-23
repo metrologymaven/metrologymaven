@@ -9,7 +9,7 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
-built_in: [fid-platform]
+built_in: [fid-install, fid-platform]
 built_pr: 166
 satisfies: [REQ-PLAT.DEPLOY.OFFLINE-001, REQ-PLAT.DEPLOY.OFFLINE-002]
 covers: []

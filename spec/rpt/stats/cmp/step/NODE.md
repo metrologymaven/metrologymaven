@@ -77,6 +77,7 @@ Lets a user move through the pieces of a multi-piece data set one at a time (fir
 ## Open questions
 
 - Recording the current piece on the presentation track (CONSTITUTION §6) is VIZ's job; VIZ (L3) consumes `PieceCursor`. The previous dependency of `RPT.STATS.CMP` on `VIZ.VIEW` was removed because RPT (L2) may not depend on L3 (D-034).
+- **Not marked built (2026-12-22):** the command `stats.step_dataset@1` has no project handler, so a user cannot run it: `crates/fid-compose/src/sources.rs` lists it in `UNWIRED` (no project data-set reader adapter). The library functions and their tests exist.
 
 ## Children
 
