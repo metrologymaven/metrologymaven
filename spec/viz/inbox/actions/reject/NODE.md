@@ -51,7 +51,7 @@ Closes a proposal without applying it. CORE has no branch-close command, so reje
 ## Design
 
 - **Registry command(s):** `view.reject_proposal@1`, W2, D0; params `{ id: ProposalId, head: EntryHash, reason: String (1..=2000) }`; result `{ entry }`.
-- **Algorithm:** resolve the proposal; compare head; append the entry on the target branch.
+- **Algorithm:** resolve the proposal; compare head; append the entry on the branch that the caller writes to.
 - **Errors:** `UnknownProposal`, `HeadMismatch`, `ReasonLength`.
 - **Determinism:** D0.
 - **Performance budget:** < 10 ms excluding commit [unverified].
@@ -63,11 +63,11 @@ Closes a proposal without applying it. CORE has no branch-close command, so reje
 
 ## Build prompt
 
-> In crate `fid-inbox`, add module `actions::reject` with registry command `view.reject_proposal@1` (W2; CLI `fid view reject-proposal`, MCP `view_reject_proposal`). Journal one entry with proposal ID, branch, span, head and reason (1–2,000 chars) on the target branch; fail with `HeadMismatch` if the head is not the proposal's current head. Delete nothing; expose `is_rejected(proposal)` for the list module (rejected while a reject entry names the current head). Tests AC-1..AC-4. Rules: humans adopt or reject agent work (C5); no panics or `unsafe`; deny unwrap/expect/panic/todo/unimplemented/unreachable.
+> In crate `fid-inbox`, add module `actions::reject` with registry command `view.reject_proposal@1` (W2; CLI `fid view reject-proposal`, MCP `view_reject_proposal`). Journal one entry with proposal ID, branch, span, head and reason (1–2,000 chars) on the branch that the caller writes to; fail with `HeadMismatch` if the head is not the proposal's current head. Delete nothing; the list module reads the entry from every branch (rejected while an entry that was not undone names the current head). Tests AC-1..AC-4. Rules: humans adopt or reject agent work (C5); no panics or `unsafe`; deny unwrap/expect/panic/todo/unimplemented/unreachable.
 
 ## Open questions
 
-- `VIZ.INBOX.LIST` (leaf) must read `is_rejected` for its closed state; if CORE later adds a branch-close command, this command should map onto it.
+- `VIZ.INBOX.LIST` (leaf) reads the rejections for its closed state; if CORE later adds a branch-close command, this command should map onto it.
 
 ## Children
 
