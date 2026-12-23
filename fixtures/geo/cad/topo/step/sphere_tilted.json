@@ -1,0 +1,24 @@
+{
+ "description": "the body of sphere_tilted.stp of IO.CAD.STEP.BREP, in metres",
+ "license": "CC-BY-4.0",
+ "tolerance_m": 1e-7,
+ "body_id": "0f000000000000005757575757575757",
+ "vertices": [
+  
+ ],
+ "edges": [
+  
+ ],
+ "coedges": [
+  
+ ],
+ "loops": [
+  
+ ],
+ "faces": [
+  {"sense": "same", "loops": [], "surface": {"type": "sphere", "radius": 0.012, "origin": [0.005, 0.006, 0.007], "axis": [0.47936940210014667, -0.411859982181126, 0.7749686002722371], "ref_dir": [0.8773578871481872, 0.24620010750638807, -0.411859982181702]}}
+ ],
+ "shells": [
+  {"faces": [0], "closed": true}
+ ]
+}
