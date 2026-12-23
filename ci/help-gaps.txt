@@ -19,7 +19,7 @@ fit 0 28
 geo 88 37
 import 12 5
 job 5 4
-journal 0 15
+journal 0 14
 mesh 0 6
 migrate 16 7
 program 0 30

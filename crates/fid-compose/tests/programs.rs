@@ -5041,12 +5041,12 @@ const REFUSED_WITH_RESULTS: [(&str, &str); 10] = [
     ("export.results_piweb", "part_required"),
     ("unc.bind_instrument_model", "model_not_found: im:x@1.0.0"),
     ("unc.bind_model", "model_not_valid: model_not_found: um:x@1.0.0"),
+    // The result of the run is found, and no model is bound to its characteristic.
+    ("unc.compare_methods", "model_missing: no model is bound to C01; bind one with unc.bind_model@1"),
     (
         "unc.derive_circle_model",
         "not_least_squares: the circle comes from construct.build_circle.centre_axis_radius@1.0.0; only the diameter of a least-squares circle follows from its points in a straight line",
     ),
-    // The result of the run is found, and no model is bound to its characteristic.
-    ("unc.compare_methods", "model_missing: no model is bound to C01; bind one with unc.bind_model@1"),
     ("unc.propagate_lpu", "model_missing: no model is bound to C01; bind one with unc.bind_model@1"),
     ("unc.propagate_mcm", "model_missing: no model is bound to C01; bind one with unc.bind_model@1"),
     ("unc.show_contributor", "no such contributor"),

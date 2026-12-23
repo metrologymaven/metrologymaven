@@ -481,8 +481,9 @@ fn set_admin_value_has_no_mcp_exposure_in_the_exported_manifest() {
         .filter(|(_, o)| on_mcp(o) && matches!(o.get("side_effect"), Some(CValue::Str(c)) if c == "A0"))
         .map(|(id, _)| id.as_str())
         .collect();
-    // The class alone closes nothing (D-072). A new one needs a look here.
-    assert_eq!(a0_on_mcp, ["decide.set_default_rule@1"]);
+    // The class alone closes nothing (D-072), but no command of it has MCP among its surfaces now. A new one needs
+    // a look here.
+    assert_eq!(a0_on_mcp, Vec::<&str>::new());
 }
 
 // ------------------------------------------------------------------ settings manifest

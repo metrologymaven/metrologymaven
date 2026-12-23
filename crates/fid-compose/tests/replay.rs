@@ -644,6 +644,46 @@ fn an_entry_that_its_principal_cannot_have_made_is_found() {
     }
 }
 
+/// An entry of another version of the program: a call that this one refuses says nothing about it, and a difference
+/// names the version. Under the version of this program both are differences.
+#[test]
+fn an_entry_of_another_version_is_not_accused() {
+    let base = temp_dir("replay-version");
+    let dir = new_project(&base);
+    points(&mut open(&base, OpenMode::Write), "ring", &ring(0.0));
+    let last = journal_all(&dir);
+    let like = entries(&dir, last).pop().unwrap();
+    let (now, other) = (like.header.manifests.registry, fid_canon::Digest([9; 32]));
+    const VERSIONS: &str = "the difference may be one between the versions";
+    let cases = [
+        ("unknown-now", true, now, "DIVERGENT", "the command fails", false),
+        ("unknown-then", true, other, "NOT_REPLAYABLE", "another version of the program recorded the call", false),
+        ("event-now", false, now, "DIVERGENT", "", false),
+        ("event-then", false, other, "DIVERGENT", VERSIONS, true),
+    ];
+    for (name, parameter, registry, outcome, why, versions) in cases {
+        std::fs::create_dir(base.join(name)).unwrap();
+        let copy = base.join(name).join("p");
+        copy_dir(&dir, &copy);
+        let mut like = like.clone();
+        let payload = like.payload.as_mut().unwrap();
+        if parameter {
+            let Some(CValue::Obj(args)) = payload.values.get_mut(&Field::Args) else { panic!() };
+            args.insert("gone_since".to_string(), CValue::Bool(true));
+        }
+        let record = payload.values.get(&Field::Replay).cloned();
+        append_as(&copy, "main", &like, record.as_ref(), by(PrincipalKind::Script, &like), registry, |events| {
+            // The same point set twice would be damage.
+            *events = CValue::Arr(vec![]);
+        });
+        let report = replay(&mut open(&base.join(name), OpenMode::Read), &[]);
+        let item = list(&report, "entries").last().unwrap();
+        assert_eq!(at(item, &["outcome"]), outcome, "{name}: {item:?}");
+        let reason = at(item, &["reason"]);
+        assert!(reason.contains(why) && reason.contains(VERSIONS) == versions, "{name}: {reason}");
+    }
+}
+
 fn journal_all(dir: &Path) -> u64 {
     all_headers(dir).len() as u64
 }

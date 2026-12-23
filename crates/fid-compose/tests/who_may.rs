@@ -29,8 +29,8 @@ fn name(d: &CommandDef) -> String {
 }
 
 const NOT_WIRED: &str = "nobody can call it yet, neither a person: whoever wires it has to open it";
-const RECORDING: &str = "it records the session of the person at the computer: an agent asks for it";
-const RELEASE: &str = "an agent asks for a release of reference data; a script and a person make one";
+const RECORDING: &str = "it records the session of the person at the computer; its handler refuses everybody else";
+const RELEASE: &str = "its definition still says so, and it keeps nobody out (REQ-UNC.RDL.FREEZE-004)";
 
 /// The commands whose definition still says that they are for a person, or that an agent only asks for them.
 const KEPT_BY_DEFINITION: &[(&str, &str)] = &[
@@ -99,7 +99,8 @@ fn answer(t: &mut Track, command: &str, params: &CValue) -> String {
 }
 
 /// The commands whose handler refuses a script or an agent because they are no person.
-const KEPT_BY_HANDLER: &[(&str, &str)] = &[];
+const KEPT_BY_HANDLER: &[(&str, &str)] =
+    &[("capture.start_recording@1", RECORDING), ("capture.stop_recording@1", RECORDING)];
 
 /// The commands for which an MCP client has no tool: its session holds one project, a run writes them itself, or they
 /// work on a catalogue outside of any project (`fid-registry-build/tests/surface_projection.rs` has the reasons). A
@@ -330,7 +331,7 @@ const PLACES: &[(&str, usize, &str)] = &[
     ("fid-bus/src/validate/mod.rs", 1, "what an agent is told of a parameter that is wrong"),
     ("fid-catalog/src/register.rs", 1, PATH),
     ("fid-cli/src/dispatch.rs", 1, "the settings of the administrator are not shown to a script"),
-    ("fid-compose/src/capture/session.rs", 1, "what is recorded is the session of a person: a call of anybody else runs without a segment"),
+    ("fid-compose/src/capture/session.rs", 3, RECORDING),
     ("fid-compose/src/compose.rs", 1, NAMES),
     ("fid-compose/src/compose/proof.rs", 1, PATH),
     ("fid-compose/src/host.rs", 3, PATH),
@@ -361,17 +362,18 @@ const PLACES: &[(&str, usize, &str)] = &[
     ("fid-io-reg/src/limits.rs", 1, "a higher limit for a file, which no command of `fid` can ask for"),
     ("fid-journal-cmd/src/lib.rs", 1, SERVICE),
     ("fid-journal-cmd/src/promote.rs", 1, SERVICE),
-    ("fid-kunc/src/statement/mod.rs", 1, STATE),
+    ("fid-kunc/src/statement/mod.rs", 1, NAMED),
     ("fid-mcp/src/session/mod.rs", 1, "a session of MCP has to be that of an agent"),
     ("fid-mig/src/explain/cat.rs", 1, NAMES),
     ("fid-mig/src/parallel/pair.rs", 1, NOT_REACHED),
     ("fid-mig/src/templ/adopt.rs", 1, "not to name the kind of an adopter who is a person, as before D-072"),
     ("fid-profile-cmd/src/lib.rs", 3, NOT_REACHED),
     ("fid-program-rec/src/adopt/event.rs", 1, "an entry names a person as entries did before D-072"),
-    ("fid-program-rec/src/adopt/mod.rs", 4, OF_PROGRAMS),
+    ("fid-program-rec/src/adopt/mod.rs", 5, OF_PROGRAMS),
     ("fid-program-rec/src/bus.rs", 7, OF_PROGRAMS),
     ("fid-program-rec/src/edit.rs", 2, OF_PROGRAMS),
     ("fid-program-rec/src/life/command.rs", 2, OF_PROGRAMS),
+    ("fid-program-rec/src/life/replay.rs", 1, OF_PROGRAMS),
     ("fid-qual/src/golden.rs", 2, NOT_REACHED),
     ("fid-registry/src/manifest.rs", 1, "which commands a list is for: a person sees also those without a tool"),
     ("fid-registry/src/query.rs", 1, "which commands a list is for: a person sees also those without a tool"),
@@ -379,6 +381,7 @@ const PLACES: &[(&str, usize, &str)] = &[
     ("fid-report/src/balloon/entry/command.rs", 2, NOT_REACHED),
     ("fid-report/src/balloon/entry/series.rs", 1, NOT_REACHED),
     ("fid-report/src/bind/command.rs", 2, "a person does not write on the branch of an agent"),
+    ("fid-run/src/play/going.rs", 1, "to say on which branch the results of an agent are"),
     ("fid-shell/src/tree/problems.rs", 2, SCREEN),
     ("fid-store/src/privacy.rs", 2, "the two reserved commands"),
     ("fid-store/src/settings/commands.rs", 3, "the reserved commands, and settings, which no command of `fid` reaches yet"),

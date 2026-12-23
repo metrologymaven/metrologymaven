@@ -100,7 +100,8 @@ pub(crate) struct Outside {
 }
 
 /// The caller in the events of an alignment or a form. Up to 2026-12-23 they named a script as an agent with a
-/// session, and a replay of such an entry has to give the same. The header has the true kind, and is compared.
+/// session, and a replay of such an entry has to give the same. The header has the true kind, and is compared. An entry
+/// that names the commands of this very program gets no such leave.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct NamedActor {
     pub(crate) agent: bool,
