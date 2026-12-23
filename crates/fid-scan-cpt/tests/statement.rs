@@ -604,3 +604,64 @@ fn one_turned_triangle_costs_only_its_place() {
         assert_eq!(verdict(&report, point), clean(), "{:?}", row(&report, point));
     }
 }
+
+/// A box between two corners, closed, its faces out of the material.
+fn block(low: V3, high: V3) -> (Vec<V3>, Vec<[u64; 3]>) {
+    let corner = |i: usize| [0, 1, 2].map(|k| if i >> k & 1 == 0 { low[k] } else { high[k] });
+    let quads: [[u64; 4]; 6] = [[1, 3, 7, 5], [0, 4, 6, 2], [2, 6, 7, 3], [0, 1, 5, 4], [4, 5, 7, 6], [0, 2, 3, 1]];
+    let faces = quads.iter().flat_map(|q| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]);
+    ((0..8).map(corner).collect(), faces.collect())
+}
+/// A nominal of several of them.
+fn blocks(put: fn(V3) -> V3, all: &[(V3, V3)]) -> Element {
+    let (mut points, mut faces) = (Vec::new(), Vec::new());
+    for (low, high) in all {
+        let (p, f) = block(*low, *high);
+        let first = points.len() as u64;
+        faces.extend(f.into_iter().map(|t| t.map(|v| v + first)));
+        points.extend(p.into_iter().map(put));
+    }
+    mesh(Mesh::from_points(FRAME, &points, &faces).unwrap())
+}
+/// A scan from above with a point every 0.2 mm, `z` high; in millimetres.
+fn seen_from_above(put: fn(V3) -> V3, half: i32, z: impl Fn(f64, f64) -> f64) -> Element {
+    let rows = (0 - half..=half).flat_map(|i| (0 - half..=half).map(move |j| (0.2 * f64::from(i), 0.2 * f64::from(j))));
+    let points: Vec<V3> = rows.map(|(x, y)| put([x, y, z(x, y)].map(|v| v * 1e-3))).collect();
+    oriented(&points, &vec![put([0., 0., 1.]); points.len()])
+}
+
+/// AC-36: a sheet on a table that is in the nominal too, and a lap joint whose upper sheet ends too early. The
+/// limits reach through the sheet, and what lies under it is there and faces the same way. It is not the sheet.
+#[test]
+fn what_lies_under_a_sheet_is_not_the_sheet() {
+    let table = |z: f64| ([-0.02, -0.02, z - 0.005], [0.02, 0.02, z]);
+    for put in [same, turned] {
+        for (thick, limit, radius) in [(0.5, 0.52, 2.), (0.3, 0.5, 2.), (0.3, 0.5, 4.)] {
+            let t = thick * 1e-3;
+            let mut p = Project::default();
+            p.elements.insert(id(1), blocks(put, &[([-0.008, -0.008, 0. - t], [0.008, 0.008, 0.]), table(0. - t)]));
+            let hole = |x: f64, y: f64| if x.hypot(y) < 3. { 0. - thick } else { 0. };
+            p.elements.insert(id(2), seen_from_above(put, 40, hole));
+            let limits = format!("--upper {limit}mm --lower -{limit}mm --search-radius {radius}mm");
+            let (mut w, point) = world(p, put, &limits);
+            let report = w.run(&format!("{EVALUATE} {point} --actual {}", id(2))).unwrap();
+            let r = row(&report, &point);
+            // The hole is 6 mm wide. A search radius of 2 mm sees none of the sheet.
+            let size = field(field(r, "statement"), "could_miss");
+            assert!(if radius < 3. { size == &V::Null } else { could_miss(r) >= 6. }, "{r:?}");
+            assert!(against(r).contains(&"part_thinner_than_limits".to_owned()), "{r:?}");
+        }
+        // The upper sheet is 0.8 mm thick and should reach x = 3; it ends at 0.
+        let sheets =
+            [([-0.008, -0.008, -0.0008], [0.003, 0.008, 0.]), ([-0.008, -0.008, -0.0018], [0.008, 0.008, -0.0008])];
+        let mut p = Project::default();
+        p.elements.insert(id(1), blocks(put, &sheets));
+        p.elements.insert(id(2), seen_from_above(put, 40, |x, _| if x <= 0. { 0. } else { -0.8 }));
+        let mut w = World::new(p);
+        let at = place(put([0.0015, 0., 0.]), put([0., 0., 1.]));
+        let point = w.create(&format!("{at} --upper 1mm --lower -1mm --search-radius 2.5mm")).remove(0);
+        let report = w.run(&format!("{EVALUATE} {point} --actual {}", id(2))).unwrap();
+        // The strip without the upper sheet is 3 mm wide; beyond it the lower sheet is rightly seen.
+        assert!(could_miss(row(&report, &point)) >= 3., "{:?}", row(&report, &point));
+    }
+}

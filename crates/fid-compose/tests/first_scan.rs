@@ -213,7 +213,7 @@ fn a_first_scan_with_only_the_program() {
         "Top at 15.000, 15.000, 20.000 mm",
         "above the upper limit",
         "All ",
-        " measured points of this face are within the limits. A defect smaller than about ",
+        " measured points of this face are within the limits. A defect narrower than about ",
         "no standard is named that says how the value has to be measured; no uncertainty was evaluated",
         "A scan samples a surface, so no place is decided.",
     ] {

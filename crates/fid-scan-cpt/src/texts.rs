@@ -14,7 +14,9 @@ const HELP: &[(&str, &str)] = &[
         "compare.point_evaluate",
         "Reads comparison points on a scan (--actual) and compares each value with its limits. statement says how \
          many points of the face were measured around the place, how many of them are outside the limits, what \
-         nobody can attribute, and how large a defect could have been missed. speaks_against lists why not to rely \
+         nobody can attribute, and how large a defect could have been missed. \
+         That size holds when the scan lies in the right place and its noise is small against the limits. \
+         speaks_against lists why not to rely \
          on a value. None of this decides whether the part conforms. Without --alignment the active alignment is \
          used. Points on a thickness or an edge take no --actual.",
     ),
