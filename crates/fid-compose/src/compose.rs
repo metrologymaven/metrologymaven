@@ -1950,6 +1950,13 @@ impl StateView for ProjectView {
         })
     }
 
+    fn is_element(&self, id: &EntityId) -> bool {
+        self.held.tree.is_element(id)
+            || Uuid::parse(id.as_str()).is_ok_and(|id| {
+                self.held.geometry.tree.get(&id).is_some() || crate::scan::made(&self.held.operations, &id)
+            })
+    }
+
     fn head(&self) -> Digest {
         self.head
     }

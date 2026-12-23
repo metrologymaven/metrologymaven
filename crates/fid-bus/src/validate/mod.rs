@@ -656,6 +656,10 @@ impl Hooks for BusHooks<'_> {
             Some(e) => RefLookup::Kind(e.kind.to_string()),
         }
     }
+
+    fn element(&self, id: &str) -> bool {
+        EntityId::new(id).is_ok_and(|id| self.view.is_element(&id))
+    }
 }
 
 struct ResultHooks<'a> {
