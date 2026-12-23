@@ -1234,6 +1234,29 @@ fn rows(t: &mut Track, id: &str) -> Vec<(String, Option<String>)> {
     items(&show(t, id, "command")).iter().map(|r| (text(r, "kind"), tag(r))).collect()
 }
 
+/// The entry of an edit in the window of the app names a person, so it claims the one step that it is about, and what a
+/// script wrote around it stays the script's.
+#[test]
+fn an_edit_in_the_window_claims_only_its_step() {
+    let base = temp_dir("programs-window-edit");
+    new_project(&base);
+    let mut t = open(&base, false);
+    let (from, to) = record(&mut t);
+    let made = done(send(&mut t, "program.from_journal@1", obj(&[("from", s(&from)), ("to", s(&to))])));
+    let (id, digest) = (text(&made, "program_id"), text(&made, "draft_digest"));
+    let step = text(&items(&show(&mut t, &id, "command"))[0], "step_id");
+    let script = || Some("script".to_string());
+    assert_eq!(rows(&mut t, &id), [("invoke".into(), script()), ("invoke".into(), script())]);
+    drop(t);
+    let mut h = host(plain_host(), PortKind::Gui, both_roots(&base));
+    h.open_project(ProjectRef::Handle("root:work/p".to_string()), OpenMode::Write).unwrap();
+    let mut t = tracker(h.into_transport());
+    let patch = obj(&[("args", obj(&[("name", obj(&[("literal", s("B"))]))]))]);
+    done(edit(&mut t, "update_step", &id, &digest, &[("patch", patch), ("step", s(&step))]));
+    assert_eq!(rows(&mut t, &id), [("invoke".into(), None), ("invoke".into(), script())]);
+    assert_eq!(text_at(&show(&mut t, &id, "command"), &["provenance", "kind"]), script());
+}
+
 /// AUTO.PROG.EDIT.OPS AC-1, AC-3, AC-4 (a script's edit), AC-7; AUTO.PROG.EDIT.VIEWS AC-3.
 #[test]
 fn a_draft_is_edited_shown_and_adopted_and_a_registered_program_is_not_edited() {
