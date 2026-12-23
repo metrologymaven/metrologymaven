@@ -9,6 +9,7 @@ use crate::guide::Offered;
 use crate::input::{Key, Mods};
 use crate::notice::NOTICE_PANEL_ID;
 use crate::paint::{paint_window, Fonts, Frame, Hit, Layers, Look, PanelContent, Pattern, Rect, Target};
+use crate::remove::REMOVE_PANEL_ID;
 use crate::start::START_PANEL_ID;
 use crate::view3d::View3d;
 use crate::worker::{Worker, WorkerPort};
@@ -391,6 +392,8 @@ pub struct Session {
     pub(crate) files: Arc<Mutex<crate::files::Files>>,
     pub(crate) findings: Arc<Mutex<crate::findings::Findings>>,
     pub(crate) lister: Option<crate::files::Lister>,
+    pub(crate) removal: Arc<Mutex<crate::remove::Removal>>,
+    pub(crate) remover: Option<crate::remove::Remover>,
     why: Arc<Mutex<WhyPanel>>,
     rail: Arc<Mutex<WorkflowRail>>,
     pub(crate) read_only: bool,
@@ -610,6 +613,8 @@ impl Session {
         dock.register(crate::findings::panel(Arc::clone(&findings))?)?;
         let files = Arc::new(Mutex::new(files));
         dock.register(crate::files::panel(Arc::clone(&files))?)?;
+        let removal = Arc::new(Mutex::new(crate::remove::Removal::default()));
+        dock.register(crate::remove::panel(Arc::clone(&removal))?)?;
         let notice = Arc::new(Mutex::new(crate::notice::Notice::default()));
         dock.register(crate::notice::panel(Arc::clone(&notice))?)?;
         for panel in dialogs.panels()? {
@@ -681,6 +686,8 @@ impl Session {
             notice_floats: false,
             findings,
             lister: None,
+            removal,
+            remover: None,
             why,
             rail,
             read_only: false,
@@ -1430,7 +1437,7 @@ impl Session {
     }
 
     /// Says something at the place where the person just acted.
-    fn say(&self, text: &str) {
+    pub(crate) fn say(&self, text: &str) {
         let mut notice = lock(&self.notice);
         notice.said = Some(text.into());
         notice.outcome = false;
@@ -1501,6 +1508,16 @@ impl Session {
                 });
                 self.refresh();
                 self.tell_file(reply);
+                if Self::is_removal(&reply.command_id) {
+                    let count = match &reply.result {
+                        Some(CValue::Obj(o)) => match o.get("ids") {
+                            Some(CValue::Arr(ids)) => ids.len(),
+                            _ => 1,
+                        },
+                        _ => 1,
+                    };
+                    self.removed(count);
+                }
             }
             Outcome::Failed => {
                 self.refused.insert(reply.command_id.clone());
@@ -2173,7 +2190,14 @@ impl Session {
             });
             Selected { row: row.clone(), label, file, fit, state, made, from, caveats, extent }
         });
-        *lock(&self.details) = details::Shown { selected, answer: self.answer_lines() };
+        *lock(&self.details) = details::Shown {
+            // A report is no element of the tree of the project.
+            removable: !self.read_only
+                && self.can_remove()
+                && selected.as_ref().is_some_and(|s: &Selected| s.row.kind != "report"),
+            selected,
+            answer: self.answer_lines(),
+        };
     }
 
     /// What a reader must know about a deviation before trusting its colours, as lines of the
@@ -2531,6 +2555,11 @@ impl Session {
         } else if let Some(part) = id.strip_prefix("viz.files/") {
             let part = part.to_string();
             self.press_files(&part);
+        } else if let Some(part) = id.strip_prefix("viz.remove/") {
+            let part = part.to_string();
+            self.press_remove(&part);
+        } else if id == "viz.details/remove" {
+            self.ask_to_remove();
         } else if let Some(part) = id.strip_prefix("viz.start/") {
             let part = part.to_string();
             self.press_start(&part);
@@ -2817,6 +2846,20 @@ impl Session {
         self.text.as_ref()
     }
     /// Sends a command and waits for its answer, whatever is shown of it.
+    /// Runs a command while the window goes on.
+    pub(crate) fn run_apart(&mut self, command: &str, args: BTreeMap<String, CValue>) {
+        let done = self.later(|s| s.ask(command, args));
+        match done {
+            Ok(reply) => self.after(&reply),
+            Err(e) => self.fail(e.code(), &e.to_string()),
+        }
+    }
+
+    /// Whether the registry in force has a command.
+    pub(crate) fn knows(&self, command: &CommandId) -> bool {
+        self.dialogs.knows(command)
+    }
+
     pub(crate) fn ask(&mut self, command: &str, args: BTreeMap<String, CValue>) -> Result<Envelope, DesktopError> {
         let command = CommandId::parse(command).map_err(|e| DesktopError::Shell(e.to_string()))?;
         Ok(self.bus.submit(command, CValue::Obj(args)))
@@ -2986,14 +3029,14 @@ impl Session {
         if key == Key::Enter && self.must_wait() {
             return;
         }
-        if self.dialog() == Some(FILES_PANEL_ID) {
+        if let Some(list) = [FILES_PANEL_ID, REMOVE_PANEL_ID].into_iter().find(|id| self.dialog() == Some(*id)) {
             match key {
                 Key::Escape => self.close_dialog(),
                 Key::Enter | Key::Char(' ') => {
                     self.press_focused();
                 }
                 _ => {
-                    self.scroll_key(FILES_PANEL_ID, key);
+                    self.scroll_key(list, key);
                 }
             }
             return;

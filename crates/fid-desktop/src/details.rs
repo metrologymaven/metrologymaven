@@ -81,6 +81,8 @@ pub(crate) struct Shown {
     pub selected: Option<Selected>,
     /// The last answer of a command: its name and the whole of it.
     pub answer: Option<(String, String)>,
+    /// The selected element can be removed.
+    pub removable: bool,
 }
 
 /// The most lines of an answer that the panel holds.
@@ -127,6 +129,7 @@ pub(crate) fn panel(shown: Arc<Mutex<Shown>>, status: Arc<Mutex<StatusBar>>) -> 
     let id = |id: &str| MessageId::parse(id);
     let (title, none, project) =
         (id("desktop.details.title")?, id("desktop.details.none")?, id("desktop.details.project")?);
+    let remove = id("desktop.remove.ask")?;
     Ok(PanelDecl {
         id: PanelId::parse(DETAILS_PANEL_ID)?,
         owning_crate: "fid-desktop".into(),
@@ -143,6 +146,9 @@ pub(crate) fn panel(shown: Arc<Mutex<Shown>>, status: Arc<Mutex<StatusBar>>) -> 
                 None => ui.ax_list("element", title.clone(), LINES, |ui| {
                     ui.text("none", none.clone(), UiStyleToken::TextSecondary, UiStyleToken::SurfaceRaised);
                 }),
+            }
+            if shown.removable {
+                ui.button("remove", remove.clone(), None, "enabled");
             }
             if let Some((name, whole)) = &shown.answer {
                 let title = say(ui.ui_text(), "desktop.details.answer", &Args::new().with_text("name", name));

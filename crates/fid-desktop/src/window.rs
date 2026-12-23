@@ -495,6 +495,7 @@ fn keys(key: &WinitKey) -> Vec<Key> {
         NamedKey::Enter => Key::Enter,
         NamedKey::Escape => Key::Escape,
         NamedKey::Backspace => Key::Backspace,
+        NamedKey::Delete => Key::Delete,
         NamedKey::Tab => Key::Tab,
         NamedKey::ArrowUp => Key::Up,
         NamedKey::ArrowDown => Key::Down,

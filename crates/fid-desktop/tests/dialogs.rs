@@ -510,3 +510,51 @@ fn closing_and_late_cancels_say_what_happened() {
     drop(session);
     assert_eq!(project.entries(), entries + 1);
 }
+
+/// REQ-VIZ.SHELL.DOCK.WINDOW-041, with a stand-in for the two commands: what goes with an element is named first.
+#[test]
+fn a_scan_is_removed_with_what_was_made_from_it() {
+    use std::sync::{Arc, Mutex};
+    let project = Project::new("remove");
+    let mut session = project.open(OpenMode::Write);
+    compared(&mut session);
+    let scan = {
+        let tree = session.tree();
+        let id = tree.rows().find(|r| tree.label(&r.entity_id).as_deref() == Some("Scan")).unwrap().entity_id.clone();
+        id
+    };
+    session.activate(&format!("viz.tree/{scan}"));
+    let there = |session: &mut Session, name: &str, id: &str| {
+        let shown = see(session, name);
+        session.ax_tree(&shown.frame).unwrap().get_str(id).is_some()
+    };
+    // Without the command nothing offers it.
+    assert!(!there(&mut session, "remove-none", "viz.details/remove"));
+    session.key(Key::Delete, Mods::default());
+    assert_eq!(session.dialog(), None);
+
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let (seen, all) = (Arc::clone(&asked), session.tree().rows().map(|r| r.entity_id.clone()).collect::<Vec<_>>());
+    let with: Vec<String> = all.iter().filter(|id| **id != scan).take(2).cloned().collect();
+    let would = [vec![scan.clone()], with].concat();
+    let answer = would.clone();
+    session.set_remover(Box::new(move |command, ids| {
+        seen.lock().unwrap().push((command.to_string(), ids.to_vec()));
+        Ok(obj(&[("would_work", V::Arr(answer.iter().map(|id| s(id)).collect())), ("note", s("One thing needs it."))]))
+    }));
+    session.activate(&format!("viz.tree/{scan}"));
+    assert!(there(&mut session, "remove-offered", "viz.details/remove"));
+    session.key(Key::Delete, Mods::default());
+    let shown = see(&mut session, "remove-asked");
+    let ax = session.ax_tree(&shown.frame).unwrap();
+    assert_eq!(ax.get_str("viz.remove/what").unwrap().name, "Remove Scan?");
+    assert!(ax.get_str("viz.remove/with_1").is_some() && ax.get_str("viz.remove/with_2").is_none());
+    // The key that comes first changes nothing.
+    session.key(Key::Enter, Mods::default());
+    assert_eq!((session.dialog(), asked.lock().unwrap().len()), (None, 1));
+    session.activate("viz.details/remove");
+    see(&mut session, "remove-again");
+    session.activate("viz.remove/go");
+    let calls = asked.lock().unwrap().clone();
+    assert_eq!(calls.last().unwrap(), &("project.delete_element@1".to_string(), would));
+}

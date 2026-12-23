@@ -14,6 +14,7 @@ pub enum Key {
     Enter,
     Escape,
     Backspace,
+    Delete,
     Tab,
     Up,
     Down,
@@ -191,11 +192,17 @@ impl Session {
                 return true;
             }
             Key::Enter => return self.press_focused(),
+            Key::Delete => return self.remove_key(),
             _ => return self.view_key(key),
         };
         let mode = if mods.shift { SelectMode::Extend } else { SelectMode::Replace };
         self.tree().step(step, mode);
         self.selection_changed();
+        true
+    }
+
+    fn remove_key(&mut self) -> bool {
+        self.ask_to_remove();
         true
     }
 
@@ -216,6 +223,7 @@ impl Session {
             Key::Up => self.drag(Drag::Orbit, 0., -NUDGE),
             Key::Down => self.drag(Drag::Orbit, 0., NUDGE),
             Key::Enter => return self.press_focused(),
+            Key::Delete => return self.remove_key(),
             _ => return false,
         }
         true
