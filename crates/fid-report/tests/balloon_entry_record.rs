@@ -410,7 +410,8 @@ fn the_uncertainty_and_the_decision_are_not_made_here() {
     assert_eq!(p.state(), before);
 }
 
-/// AC-5: the bus refuses an agent and a script because of the definitions, and the handlers too.
+/// AC-5: the handlers refuse an agent and a script. The bus does not since D-072: whoever wires these commands decides
+/// whether the handlers still do.
 #[test]
 fn ac5_only_a_person_enters_or_voids() {
     let defs = command_defs().unwrap();
@@ -421,8 +422,7 @@ fn ac5_only_a_person_enters_or_voids() {
         assert_eq!(d.human_only, human_only, "{}", d.id.as_str());
         assert_eq!(d.side_effect, if human_only { SideEffect::W2 } else { SideEffect::R0 });
         for kind in [PrincipalKind::Agent, PrincipalKind::Script] {
-            let refused = !matches!(class_rule(kind, d.side_effect, d.human_only), ClassRule::Allow);
-            assert_eq!(refused, human_only, "{} {kind:?}", d.id.as_str());
+            assert_eq!(class_rule(kind, d.side_effect, d.human_only), ClassRule::Allow, "{} {kind:?}", d.id.as_str());
         }
     }
     let mut p = Project::new();
