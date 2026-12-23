@@ -23,7 +23,7 @@ use fid_bus::handler::{
     ValidParams,
 };
 use fid_bus::pipeline::{CommitHook, CommitRecord, StagedFold, Watch};
-use fid_bus::policy::fs::{Folders, OWN_FOLDERS_KEY, ROOTS_KEY};
+use fid_bus::policy::fs::{Folders, LIMIT_KEY, OWN_FOLDERS_KEY, ROOTS_KEY};
 use fid_bus::principal::Principal;
 use fid_bus::PrincipalKind;
 use fid_bus_api::{BusCall, PortKind};
@@ -311,7 +311,7 @@ fn without_paths(row: &mut ListedValue) {
     for detail in row.ignored.iter_mut().flatten().filter_map(|i| i.detail.as_mut()) {
         crate::managed::FOR_AN_AGENT.clone_into(detail);
     }
-    if row.key == ROOTS_KEY {
+    if row.key == ROOTS_KEY || row.key == OWN_FOLDERS_KEY {
         let CValue::Arr(roots) = &mut row.value.0 else { return };
         for root in roots {
             let CValue::Obj(o) = root else { continue };
@@ -321,6 +321,8 @@ fn without_paths(row: &mut ListedValue) {
             };
             o.insert("usable".to_string(), CValue::Bool(there));
         }
+    } else if row.key == LIMIT_KEY && matches!(&row.value.0, CValue::Arr(folders) if !folders.is_empty()) {
+        row.value.0 = text("(set; the folders are not shown to an agent)");
     } else if row.key == fid_catalog::CATALOG_PATH_KEY && row.source_scope != Source::Default {
         row.value.0 = text("(set; the folder is not shown to an agent)");
     }
@@ -657,7 +659,16 @@ mod tests {
         };
         without_paths(&mut row);
         assert_eq!(row.locked_by, None);
-        let detail = row.ignored.unwrap().remove(0).detail.unwrap();
+        let detail = row.ignored.take().unwrap().remove(0).detail.unwrap();
         assert!(detail.contains("not used") && !detail.contains("ada"), "{detail}");
+        // Nor where the folders are, whoever has set them.
+        let folder = r#"[{"id":"mine","kind":"import","path":"/home/ada/in"}]"#;
+        for (key, value) in [(ROOTS_KEY, folder), (OWN_FOLDERS_KEY, folder), (LIMIT_KEY, r#"["/home/ada"]"#)] {
+            row.key = key.to_string();
+            row.value.0 = fid_canon::parse(value.as_bytes()).unwrap();
+            without_paths(&mut row);
+            let shown = format!("{:?}", row.value.0);
+            assert!(!shown.contains("ada") && shown.contains("mine") == (key != LIMIT_KEY), "{key}: {shown}");
+        }
     }
 }

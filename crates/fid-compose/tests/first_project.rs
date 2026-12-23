@@ -604,7 +604,8 @@ fn an_assistant_makes_a_project() {
 #[test]
 fn a_running_session_sees_a_new_folder() {
     let pc = Computer::new("live");
-    let commands = r#"["settings.add_folder@1","settings.list_folders@1","project.list_templates@1"]"#;
+    let commands =
+        r#"["settings.add_folder@1","settings.list_folders@1","settings.list_values@1","project.list_templates@1"]"#;
     let mut session = Session::start(&pc, commands);
     let templates =
         |session: &mut Session, root: &str| session.call("project_list_templates", &format!(r#"{{"root":"{root}"}}"#));
@@ -625,6 +626,8 @@ fn a_running_session_sees_a_new_folder() {
     assert!(list.contains("theirs") && list.contains("script ") && !list.contains("root:mine/"), "{list}");
     // It works with the handles, and is told no path (D-101).
     assert!(!list.contains(&pc.base.display().to_string()) && list.contains("not shown to an agent"), "{list}");
+    let settings = session.call("settings_list_values", "{}");
+    assert!(settings.contains("theirs") && !settings.contains(&pc.base.display().to_string()), "{settings}");
 }
 
 /// A second session can only read the project that the first one has open. The user's folders are none of the
