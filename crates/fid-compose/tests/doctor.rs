@@ -149,6 +149,22 @@ fn fid(program: &Path, home: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
+/// Everything below `folder`, with the size of each file.
+fn below(folder: &Path) -> Vec<(PathBuf, u64)> {
+    let (mut found, mut folders) = (Vec::new(), vec![folder.to_path_buf()]);
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap().map(Result::unwrap) {
+            let folder = entry.file_type().unwrap().is_dir();
+            if folder {
+                folders.push(entry.path());
+            }
+            found.push((entry.path(), if folder { 0 } else { entry.metadata().unwrap().len() }));
+        }
+    }
+    found.sort();
+    found
+}
+
 /// AC-3 on this machine: the installed program answers in its own folder layout, inside the budget,
 /// and writes nothing. That no connection is attempted is `net_guard_suite`'s to prove: it runs
 /// every wired command, these among them, in a sandbox without a network.
@@ -160,6 +176,12 @@ fn ac3_the_program_checks_this_machine_and_writes_nothing() {
     let program = root.join("bin").join(format!("fid{}", std::env::consts::EXE_SUFFIX));
     std::fs::copy(env!("CARGO_BIN_EXE_fid"), &program).unwrap();
     let home = temp_dir("doctor-home");
+    if cfg!(windows) {
+        // Every home folder of Windows has these; the test is about what comes to them.
+        std::fs::create_dir_all(home.join("AppData/Roaming")).unwrap();
+        std::fs::create_dir_all(home.join("AppData/Local")).unwrap();
+    }
+    let before = below(&home);
     let start = Instant::now();
     let run = fid(&program, &home, &["doctor", "--json"]);
     assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
@@ -168,16 +190,8 @@ fn ac3_the_program_checks_this_machine_and_writes_nothing() {
     assert_eq!(report.to_json().unwrap(), run.stdout);
     assert!(run.stderr.is_empty(), "{}", String::from_utf8_lossy(&run.stderr));
     assert!(report.redacted && !String::from_utf8_lossy(&run.stdout).contains("doctor-test-user"));
-    let (mut written, mut folders) = (Vec::new(), vec![home.clone()]);
-    while let Some(folder) = folders.pop() {
-        for entry in std::fs::read_dir(folder).unwrap().map(Result::unwrap) {
-            if entry.file_type().unwrap().is_dir() {
-                folders.push(entry.path());
-            }
-            written.push(entry.path());
-        }
-    }
-    assert!(written.is_empty(), "the home folder was written to: {written:?}");
+    let after = below(&home);
+    assert_eq!(after, before, "the home folder was written to");
     assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
     let text = fid(&program, &home, &["doctor"]);
     assert!(String::from_utf8_lossy(&text.stdout).starts_with("Metrology Maven doctor report\n"));
