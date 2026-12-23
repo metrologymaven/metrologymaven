@@ -470,4 +470,5 @@ fn command(
         ("web", text("available")),
         ("cli_bare", CValue::Bool(false)),
     ]))
+    .map(fid_registry::say_units)
 }
