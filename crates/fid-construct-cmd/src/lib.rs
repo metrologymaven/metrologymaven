@@ -25,7 +25,7 @@
 //! | member | what |
 //! |---|---|
 //! | `algorithm` | the algorithm ID, `construct.intersect.plane_plane@1.0.0` |
-//! | `inputs` | for each input the element, the digest of its value, and its role, in the order in which the algorithm took them |
+//! | `inputs` | for each input the element, the digest of its value, and its role, in the order in which the algorithm took them; and `optimum` for a fit that is not proven to be the best one and for a feature made from one |
 //! | `swapped` | whether that is the other order than in the call |
 //! | `params`, `params_digest` | the two thresholds, defaults too, `toward` or null, the named `values` of the call, and the digest of it all |
 //! | `reversed` | whether the stored direction that decides points away from `toward`: then the algorithm got the other sign of `distance` or the other `branch`, or the distance of a projection was given the other sign |
@@ -317,6 +317,8 @@ struct Input {
     element: Uuid,
     digest: Digest,
     feature: FittedFeature,
+    /// What has to go on with the feature ([`shape::doubt`]).
+    doubt: Option<&'static str>,
 }
 
 fn input(view: &dyn StateView, element: &Uuid, stage: &Uuid) -> Result<Input, BusError> {
@@ -336,9 +338,10 @@ fn input(view: &dyn StateView, element: &Uuid, stage: &Uuid) -> Result<Input, Bu
         return Err(schema(&m));
     }
     let (digest, value) = valued::current_value(view, element, kind, stage)?;
+    let doubt = shape::doubt(value);
     let feature = if let CValue::Obj(o) = value { o.get("feature") } else { None };
     let feature = feature_of(feature).map_err(|e| internal(&format!("{element}: {e}")))?;
-    Ok(Input { element: *element, digest, feature })
+    Ok(Input { element: *element, digest, feature, doubt })
 }
 
 /// The inputs as the kernel took them, as they stand in a value.
@@ -348,11 +351,15 @@ fn used(decl: &DependencyDecl, inputs: &[Input]) -> Result<CValue, BusError> {
     for r in decl.inputs() {
         let id = r.id().to_text();
         let of = by_id.get(&id).ok_or_else(|| internal("the operation names an input that it did not get"))?;
-        used.push(obj([
-            ("digest", text(of.digest.as_str())),
-            ("element", text(&id)),
-            ("role", text(r.role().as_str())),
-        ]));
+        let mut one = BTreeMap::from([
+            ("digest".to_string(), text(of.digest.as_str())),
+            ("element".to_string(), text(&id)),
+            ("role".to_string(), text(r.role().as_str())),
+        ]);
+        if let Some(says) = of.doubt {
+            one.insert(shape::OPTIMUM.to_string(), text(says));
+        }
+        used.push(CValue::Obj(one));
     }
     Ok(CValue::Arr(used))
 }

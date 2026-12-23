@@ -11,6 +11,7 @@ use fid_canon::CValue;
 use fid_construct::contract::{ConstructAlgorithmId, ConstructedElement};
 use fid_construct::ops_table::Op;
 use fid_fit::contract::Primitive;
+use fid_fit::proof::NOT_PROVEN;
 use fid_fit_cmd::shape::{digest, exactly, feature_of, number, text, wrong, Members};
 use fid_geo_cmd::valued::digest_of;
 use fid_project::{TreeError, Uuid};
@@ -35,10 +36,40 @@ pub const DIAGNOSTICS: [&str; 7] =
 /// Most inputs of an operation.
 pub const MAX_INPUTS: usize = 3;
 
+/// What an input says that is itself made from a feature without a proof.
+pub(crate) const FROM_NOT_PROVEN: &str = "made from a feature that is not proven to be the best one";
+
+/// The words that go on with a feature of the value `value`, when it is a fit that is not proven to be the best one or
+/// was made from such a feature; `None` for any other.
+pub(crate) fn doubt(value: &CValue) -> Option<&'static str> {
+    let CValue::Obj(o) = value else { return None };
+    if o.get("algorithm").is_some_and(|a| matches!(a, CValue::Str(a) if a.starts_with("fit."))) {
+        return fid_fit_cmd::proof::not_proven(o);
+    }
+    let Some(CValue::Arr(inputs)) = o.get("inputs") else { return None };
+    let marked = |i: &CValue| matches!(i, CValue::Obj(i) if i.contains_key(OPTIMUM));
+    inputs.iter().any(marked).then_some(FROM_NOT_PROVEN)
+}
+
+/// The member of an input that says so. An input without a doubt does not have it.
+pub(crate) const OPTIMUM: &str = "optimum";
+
+/// The members of one input of a value.
+pub(crate) fn one_input(i: &CValue) -> Result<&Members, TreeError> {
+    let CValue::Obj(all) = i else { return Err(wrong("an input is not an object")) };
+    if let Some(says) = all.get(OPTIMUM) {
+        if !matches!(says, CValue::Str(s) if s == NOT_PROVEN || s == FROM_NOT_PROVEN) {
+            return Err(wrong("an input says something unknown of its optimum"));
+        }
+        return exactly(Some(i), "an input", &["digest", "element", OPTIMUM, "role"]);
+    }
+    exactly(Some(i), "an input", &["digest", "element", "role"])
+}
+
 /// Whether these are inputs as a value names them.
 pub(crate) fn check_inputs(inputs: &[CValue]) -> Result<(), TreeError> {
     for i in inputs {
-        let i = exactly(Some(i), "an input", &["digest", "element", "role"])?;
+        let i = one_input(i)?;
         digest(i, "digest")?;
         Uuid::parse(text(i, "element")?).map_err(|_| wrong("the element of an input is not a UUID"))?;
         if text(i, "role")?.is_empty() {

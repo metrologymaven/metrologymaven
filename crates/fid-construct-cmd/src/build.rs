@@ -531,7 +531,7 @@ fn check_roles(build: &Build, inputs: &[CValue], params: &ConstructParams) -> Re
     let mut ids = Vec::new();
     let mut roles = Vec::new();
     for i in inputs {
-        let i = exactly(Some(i), "an input", &["digest", "element", "role"])?;
+        let i = crate::shape::one_input(i)?;
         let id =
             ElementId::parse(text_of(i, "element")?).map_err(|_| wrong("the element of an input is not a UUID"))?;
         if ids.contains(&id) {
@@ -828,6 +828,7 @@ fn result_schema(makes: Primitive) -> CValue {
         vec![
             ("digest", digest_schema("The digest of the value that was used.")),
             ("element", id("The feature.")),
+            crate::defs::input_optimum(),
             ("role", described("string", "What it was to the algorithm.")),
         ],
     );

@@ -184,7 +184,7 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
     }
     let mut seen = BTreeSet::new();
     for i in inputs {
-        let i = exactly(Some(i), "an input", &["digest", "element", "role"])?;
+        let i = crate::shape::one_input(i)?;
         if text_of(i, "role")? != ROLE {
             return Err(wrong("an input is not a centre"));
         }
@@ -312,6 +312,7 @@ fn result_schema() -> CValue {
         vec![
             ("digest", digest_schema("The digest of the value that was used.")),
             ("element", id("The feature.")),
+            crate::defs::input_optimum(),
             ("role", described("string", "What it was to the algorithm: a centre.")),
         ],
     );

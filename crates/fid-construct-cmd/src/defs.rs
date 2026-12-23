@@ -155,6 +155,13 @@ fn thresholds(op: Op) -> (String, String) {
     }
 }
 
+/// The words that an input has only when it is in doubt.
+pub(crate) fn input_optimum() -> (&'static str, CValue) {
+    let d = "Only there when it has to be passed on: the input is a fit that is not proven to be the best one, or was made from such a feature. A better answer can exist, and this result would move with it.";
+    let says = [fid_fit::proof::NOT_PROVEN, crate::shape::FROM_NOT_PROVEN];
+    (crate::shape::OPTIMUM, obj([("description", text(d)), ("enum", strs(&says)), ("type", text("string"))]))
+}
+
 /// The ID of a feature, as a parameter.
 pub(crate) fn feature_input() -> CValue {
     obj([("type", text("string")), ("pattern", text(ID_PATTERN)), ("x-ref", text("feature"))])
@@ -272,6 +279,7 @@ fn result_schema() -> CValue {
         vec![
             ("digest", digest("The digest of the value that was used.")),
             ("element", id("The feature.")),
+            crate::defs::input_optimum(),
             ("role", described("string", "What it was to the algorithm.")),
         ],
     );

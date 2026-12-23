@@ -45,6 +45,12 @@ pub(crate) fn words(value: &Members) -> CValue {
     text(claim(value).map_or(NOT_PROVEN, |c| fid_fit::proof::words(&c)))
 }
 
+/// The words for the value of a fit that is not proven to be the best one, for whatever is made from its feature; `None`
+/// for any other.
+pub fn not_proven(value: &Members) -> Option<&'static str> {
+    (words(value) == text(NOT_PROVEN)).then_some(NOT_PROVEN)
+}
+
 /// What the rule looks at; `None` for a value that lacks a part.
 fn claim(value: &Members) -> Option<Claim<'_>> {
     let Some(CValue::Str(algorithm)) = value.get("algorithm") else { return None };

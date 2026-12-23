@@ -562,6 +562,7 @@ fn result_schema() -> CValue {
         vec![
             ("digest", digest_schema("The digest of the value that was used.")),
             ("element", id("The feature.")),
+            crate::defs::input_optimum(),
             ("role", described("string", "`first` or `second`.")),
         ],
     );
