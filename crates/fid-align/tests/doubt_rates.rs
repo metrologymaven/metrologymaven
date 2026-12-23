@@ -1,7 +1,7 @@
 //! The figures of D-131: how often a best-fit ends in a wrong place, and what it says then and when it is right.
 //!
 //! `cargo test --release -p fid-align --test doubt_rates -- --ignored --nocapture`; `EACH=n` for the number of scans of each
-//! part and kind, `SET=a` or `SET=b` for one set of parts. The parts are in `fixtures/aln/parts`: those of set a come from
+//! part and kind, `SET=a` or `SET=b` for one set of parts, `KINDS=dent,bent` for some kinds of scans. The parts are in `fixtures/aln/parts`: those of set a come from
 //! the reviews and were used to choose the rules, those of set b were made before and never looked at for it.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -126,6 +126,10 @@ fn scan(part: &Surface, kind: &str, start: &str, i: u64, seed: u64) -> Scan {
             let level = up[long].abs() < 1e-6 * length(up);
             if level {
                 x[long] += along;
+                // Over a hole or a step the line has no point.
+                if !faces.iter().any(|(t, _)| beside(x, *t) < 1e-7) {
+                    continue;
+                }
             }
         }
         let far = length(sub(x, spot)) / size;
@@ -218,16 +222,20 @@ fn how_often_a_fit_is_wrong_and_what_it_says() {
     files.retain(|p| p.file_name().unwrap().to_str().unwrap().starts_with(&set));
     files.sort();
     let each: u64 = std::env::var("EACH").map_or(3, |n| n.parse().unwrap());
+    let kinds = std::env::var("KINDS").unwrap_or_default();
     let mut jobs = Vec::new();
     for (f, kind, start) in
         (0..files.len()).flat_map(|f| SCANS.iter().flat_map(move |k| STARTS.iter().map(move |s| (f, *k, *s))))
     {
         jobs.extend((0..each).map(|i| (f, kind, start, i)));
     }
+    let all: Vec<(usize, _)> = jobs.into_iter().enumerate().collect();
+    let jobs: Vec<_> =
+        all.into_iter().filter(|(_, j)| kinds.is_empty() || kinds.split(',').any(|k| k == j.1)).collect();
     let (next, counts) = (AtomicUsize::new(0), Mutex::new(BTreeMap::<String, usize>::new()));
     let work = || loop {
         let n = next.fetch_add(1, Ordering::Relaxed);
-        let Some(&(f, kind, start, i)) = jobs.get(n) else { break };
+        let Some(&(n, (f, kind, start, i))) = jobs.get(n) else { break };
         let name = files[f].file_stem().unwrap().to_str().unwrap();
         // The number of the scan goes round the noises and the numbers of points for every part and kind.
         let (found, line) = one(&part(&files[f]), kind, start, i + n as u64 / each, n as u64);

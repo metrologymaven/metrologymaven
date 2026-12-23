@@ -79,6 +79,14 @@ pub struct Loose {
     pub free_m: f64,
 }
 
+impl Loose {
+    /// Whether it is further than the noise moves a fit, and than anybody asks about.
+    fn says(&self, noise_m: f64) -> bool {
+        const LEAST_M: f64 = 5e-5;
+        self.free_m > LEAST_M.max(3.0 * noise_m)
+    }
+}
+
 /// A group of points far off: a defect of the part, something that lies on it, or the sign of a wrong place.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Cluster {
@@ -289,21 +297,34 @@ pub fn look(
     let worst = holds.iter().map(|h| (h.free, [0.0; 3], h.worst));
     for (share, direction, motion) in shifts.chain(worst).filter(|w| w.0 < LITTLE) {
         // A shift is easier to understand, so the other one is asked only where no shift says anything.
-        if direction == [0.0; 3] && loose.as_ref().is_some_and(|l| l.free_m > 0.0) {
+        if direction == [0.0; 3] && loose.as_ref().is_some_and(|l| l.says(noise_m)) {
             break;
         }
         let most = on.iter().map(|p| length(motion.of(p))).fold(0.0, f64::max);
         if most <= 0.0 {
             continue;
         }
+        // Where only a turn with a shift is free, the points that go into their faces or out of them are asked too: a dent
+        // or a bend makes the mean of all so large that it does not show what these say.
+        let turns = direction == [0.0; 3];
+        let holds = |f: &&([f64; 3], [f64; 3])| {
+            let d = motion.of(&f.0);
+            turns && (d[0] * f.1[0] + d[1] * f.1[1] + d[2] * f.1[2]).abs() > HOLDS * length(d)
+        };
+        let holding: Vec<[f64; 3]> = held_by.iter().filter(holds).map(|f| f.0).collect();
+        let held_here = if holding.is_empty() { 0.0 } else { mean(feet(&holding)?.correspondences()) };
         // The point that moves most moves by this much.
         let gain = |by: f64| -> R<f64> {
             let to = |p: &[f64; 3]| {
                 let d = motion.of(p);
                 [0, 1, 2].map(|k| p[k] + by / most * d[k])
             };
-            let there = mean(feet(&on.iter().map(to).collect::<Vec<_>>())?.correspondences());
-            Ok(if here > 0.0 { there / here } else { f64::INFINITY })
+            let of = |points: &[[f64; 3]], here: f64| -> R<f64> {
+                let there = mean(feet(&points.iter().map(to).collect::<Vec<_>>())?.correspondences());
+                Ok(if here > 0.0 { there / here } else { f64::INFINITY })
+            };
+            let all = of(&on, here)?;
+            Ok(if holding.is_empty() { all } else { all.max(of(&holding, held_here)?) })
         };
         for way in [1.0, -1.0] {
             let worst = gain(way * FAR * size_m)?;
@@ -346,9 +367,7 @@ impl Fitted {
     }
     /// The same for a place so near that it is no other one, and further than the noise moves a fit.
     pub fn slides_little(&self) -> Option<&Loose> {
-        /// Nobody asks about less.
-        const LEAST_M: f64 = 5e-5;
-        self.loose.as_ref().filter(|l| l.gain >= CLEARLY && l.free_m > LEAST_M.max(3.0 * self.noise_m))
+        self.loose.as_ref().filter(|l| l.gain >= CLEARLY && l.says(self.noise_m))
     }
     /// Whether the scan lies badly on its reference; `None` when too few points show a direction to tell, and none are
     /// far either.

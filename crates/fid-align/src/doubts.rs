@@ -437,12 +437,20 @@ pub fn words(doubt: &Fields) -> Option<String> {
              were left out, and with them the part could lie elsewhere. Compare with a fit to a mesh of the part",
             num("points")
         ),
-        CAN_SLIDE => format!(
-            "The scan can slide on the part, by a {}, and lie about as well. So it does not determine its place in that way, \
-             and nobody knows how far it is off. Look across that way at no edge or hole before you have scanned places that \
-             hold it, or lock it with `--dof-locks`",
-            said("weakest").unwrap_or("shift")
-        ),
+        CAN_SLIDE => {
+            let what = match said("weakest").and_then(|w| w.strip_prefix("shift along ")) {
+                Some(way) => format!(
+                    "The scan does not fix where the part lies along {way}: shifted that way it fits about as well. Do not \
+                     judge edges or holes in that direction"
+                ),
+                None => "The scan does not fix a turn of the part together with a shift: moved that way it fits about as well. \
+                         Do not judge edges or holes that this moves"
+                    .to_string(),
+            };
+            format!(
+                "{what}. Scan a place that stops it (an edge, a hole, a step), or lock the direction with `--dof-locks`"
+            )
+        }
         PART_NOT_SCANNED => format!(
             "The scan has points on some {} of the reference; the rest was not scanned, or is missing on the part",
             part("covered_part")
