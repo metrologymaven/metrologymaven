@@ -206,11 +206,185 @@ fn supports_cylinder_cone_circle_and_sphere_elements() {
     let sph = RpsElement::Sphere { center: [0.03, 0.10, 0.0] };
     let sol =
         solve_321_elements(&cyl, &cone, &sph, SignedAxis::PosZ, SignedAxis::PosX, Rps321Tolerances::default()).unwrap();
-    assert!(dist(sol.origin_world, [0.03, 0.02, 0.05]) <= 1e-15);
+    // The origin is on the axis of the cylinder, at the height of the sphere. Version 1.0.0 gave (0.03, 0.02, 0.05), with
+    // the height at which the cylinder was probed, and passed over the place of its axis.
+    assert!(dist(sol.origin_world, [0.0, 0.0, 0.0]) <= 1e-15);
 
     let circle = RpsElement::Circle { center: [0.0, 0.0, 0.05], normal: [0.0, 0.0, 1.0] };
     let sol2 =
         solve_321_elements(&circle, &cone, &sph, SignedAxis::PosZ, SignedAxis::PosX, Rps321Tolerances::default())
             .unwrap();
     assert!(dist(sol2.origin_world, [0.03, 0.02, 0.05]) <= 1e-15);
+}
+
+/// A generator of numbers in -1..1 (splitmix64).
+struct Dice(u64);
+impl Dice {
+    fn side(&mut self) -> f64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        2.0 * ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64 - 1.0
+    }
+    fn vec(&mut self, size: f64) -> [f64; 3] {
+        [self.side() * size, self.side() * size, self.side() * size]
+    }
+    /// A rotation: a random unit quaternion.
+    fn turn(&mut self) -> [[f64; 3]; 3] {
+        let q = [self.side(), self.side(), self.side(), self.side()];
+        let n = q.iter().map(|x| x * x).sum::<f64>().sqrt();
+        let [w, x, y, z] = q.map(|v| v / n);
+        [
+            [1. - 2. * (y * y + z * z), 2. * (x * y - w * z), 2. * (x * z + w * y)],
+            [2. * (x * y + w * z), 1. - 2. * (x * x + z * z), 2. * (y * z - w * x)],
+            [2. * (x * z - w * y), 2. * (y * z + w * x), 1. - 2. * (x * x + y * y)],
+        ]
+    }
+}
+
+/// An element of the part, anywhere that its shape allows it to be probed: in the plane through the origin across
+/// `axis`, on the line along `axis`, or a point with the free coordinates at random.
+fn probed(d: &mut Dice, kind: &str, axis: usize, free: &[usize]) -> RpsElement {
+    let mut p = [0.0; 3];
+    let mut n = [0.0; 3];
+    n[axis] = 1.0;
+    let open: Vec<usize> = match kind {
+        "plane" => (0..3).filter(|k| *k != axis).collect(),
+        "line" | "cylinder" | "cone" => free.iter().copied().chain([axis]).collect(),
+        _ => free.to_vec(),
+    };
+    for k in open {
+        p[k] = 0.08 * d.side() + 0.05;
+    }
+    match kind {
+        "plane" => RpsElement::Plane { point: p, normal: n },
+        "line" => RpsElement::Line { point: p, direction: n },
+        "cylinder" => RpsElement::Cylinder { point: p, axis: n },
+        "cone" => RpsElement::Cone { point: p, axis: n },
+        "circle" => RpsElement::Circle { center: p, normal: n },
+        "sphere" => RpsElement::Sphere { center: p },
+        _ => RpsElement::Point { position: p },
+    }
+}
+/// The element where the part lies: `r` times it, plus `t`.
+fn moved(e: RpsElement, r: &[[f64; 3]; 3], t: [f64; 3]) -> RpsElement {
+    let at = |p| apply(r, t, p);
+    let to = |v| apply(r, [0.0; 3], v);
+    match e {
+        RpsElement::Plane { point, normal } => RpsElement::Plane { point: at(point), normal: to(normal) },
+        RpsElement::Line { point, direction } => RpsElement::Line { point: at(point), direction: to(direction) },
+        RpsElement::Cylinder { point, axis } => RpsElement::Cylinder { point: at(point), axis: to(axis) },
+        RpsElement::Cone { point, axis } => RpsElement::Cone { point: at(point), axis: to(axis) },
+        RpsElement::Circle { center, normal } => RpsElement::Circle { center: at(center), normal: to(normal) },
+        RpsElement::Point { position } => RpsElement::Point { position: at(position) },
+        RpsElement::Sphere { center } => RpsElement::Sphere { center: at(center) },
+    }
+}
+
+/// The part frame does not depend on where an element was probed, for every mix of them. The frame is planted: Z from the
+/// primary, X from the secondary, and every element passes through the origin in the directions that it fixes.
+#[test]
+fn the_origin_is_where_the_elements_meet_for_every_mix() {
+    let (mut d, mut n) = (Dice(321), 0);
+    let mut check = |d: &mut Dice, what: &str, e: [RpsElement; 3]| {
+        let (r, t) = (d.turn(), d.vec(0.3));
+        let e = e.map(|e| moved(e, &r, t));
+        let tol = Rps321Tolerances::default();
+        let s = solve_321_elements(&e[0], &e[1], &e[2], SignedAxis::PosZ, SignedAxis::PosX, tol)
+            .unwrap_or_else(|x| panic!("{what}: {x}"));
+        for corner in [[0.0; 3], [0.1, 0.0, 0.0], [0.0, 0.1, 0.0], [0.0, 0.0, 0.1]] {
+            let back = apply(&s.transform.r(), s.transform.t(), apply(&r, t, corner));
+            assert!(dist(back, corner) < 1e-14, "{what}: {corner:?} at {back:?}");
+        }
+        assert!(s.report.stats().max_abs().unwrap().value() < 1e-15);
+        n += 1;
+    };
+    let lines = ["line", "cylinder", "cone"];
+    let points = ["point", "sphere", "circle"];
+    for _ in 0..8 {
+        for first in ["plane", "circle"] {
+            // The circle lies in the face Z = 0, anywhere.
+            let one = |d: &mut Dice| probed(d, first, 2, &[0, 1]);
+            // A plane gives X, so that Y is left; an axis along X, or a circle across it, gives Y, so that X is left.
+            for second in ["plane", "line", "cylinder", "cone", "circle"] {
+                let (left, two) = if second == "plane" { (1, vec![1, 2]) } else { (0, vec![0, 2]) };
+                let given = 1 - left;
+                for third in ["plane", "line", "cylinder", "cone", "point", "sphere", "circle"] {
+                    let what = format!("{first} {second} {third}");
+                    let a = one(&mut d);
+                    let b = probed(&mut d, second, 0, &two);
+                    if lines.contains(&third) {
+                        // Down through the face, and along it.
+                        let c = probed(&mut d, third, 2, &[given]);
+                        check(&mut d, &format!("{what} down"), [a, b, c]);
+                        let c = probed(&mut d, third, given, &[2]);
+                        check(&mut d, &format!("{what} along"), [a, b, c]);
+                    } else {
+                        let free = if points.contains(&third) { vec![given, 2] } else { vec![] };
+                        let c = probed(&mut d, third, left, &free);
+                        check(&mut d, &what, [a, b, c]);
+                    }
+                }
+            }
+        }
+        for first in lines {
+            // The origin is on the axis; the secondary turns the frame only, and the tertiary gives the height.
+            for second in ["plane", "line", "cylinder", "circle"] {
+                for third in ["plane", "line", "cylinder", "point", "sphere", "circle"] {
+                    let a = probed(&mut d, first, 2, &[]);
+                    let mut b = probed(&mut d, second, 0, &[1, 2]);
+                    if let RpsElement::Plane { point, .. } = &mut b {
+                        point[0] = 0.03 * d.side();
+                    }
+                    let c = if lines.contains(&third) {
+                        probed(&mut d, third, 1, &[])
+                    } else {
+                        probed(&mut d, third, 2, &[0, 1])
+                    };
+                    check(&mut d, &format!("{first} {second} {third}"), [a, b, c]);
+                }
+            }
+        }
+    }
+    assert_eq!(n, 8 * (2 * 5 * 10 + 3 * 4 * 6));
+}
+
+/// The case of the review: a block with its top at Z = 6, its front at Y = 0 and its end at X = 80, in mm, whose faces
+/// were probed in part. The corner is (80, 0, 6) wherever that was. Also where the faces are not at right angles.
+#[test]
+fn three_planes_meet_in_their_corner() {
+    let mm = |p: [f64; 3]| p.map(|x| x * 1e-3);
+    let solve = |p: [RpsElement; 3]| {
+        let tol = Rps321Tolerances::default();
+        solve_321_elements(&p[0], &p[1], &p[2], SignedAxis::PosZ, SignedAxis::NegY, tol)
+    };
+    let plane = |point, normal| RpsElement::Plane { point: mm(point), normal };
+    for front in [40.0, 20.0, 5.0] {
+        let top = plane([40.0, 25.0, 6.0], [0.0, 0.0, 1.0]);
+        let s = solve([top, plane([front, 0.0, 3.0], [0.0, -1.0, 0.0]), plane([80.0, 11.0, 2.0], [1.0, 0.0, 0.0])]);
+        assert!(dist(s.unwrap().origin_world, mm([80.0, 0.0, 6.0])) < 1e-15, "{front}");
+    }
+    // Planes through a corner that was chosen, at random angles.
+    let mut d = Dice(7);
+    for _ in 0..200 {
+        let (corner, tilt) = (d.vec(100.0), 0.3);
+        let mut face = |axis: usize| {
+            let mut n = d.vec(tilt);
+            n[axis] = 1.0;
+            // Anywhere in it: a step across its normal.
+            let v = d.vec(50.0);
+            let along = (v[0] * n[0] + v[1] * n[1] + v[2] * n[2]) / (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+            plane(std::array::from_fn(|k| corner[k] + v[k] - along * n[k]), n)
+        };
+        let s = solve([face(2), face(1), face(0)]).unwrap();
+        assert!(dist(s.origin_world, mm(corner)) < 1e-15, "{:?} {corner:?}", s.origin_world);
+    }
+    // One that runs along what is left fixes nothing, and is refused.
+    let top = plane([0.0; 3], [0.0, 0.0, 1.0]);
+    let front = plane([0.0; 3], [0.0, 1.0, 0.0]);
+    let line = RpsElement::Line { point: [0.0, 0.0, 0.0], direction: [1.0, 0.0, 0.0] };
+    for third in [plane([1.0; 3], [0.0, 1.0, 0.0]), plane([1.0; 3], [0.0, 1.0, 1.0]), line] {
+        assert_eq!(solve([top, front, third]).unwrap_err().code(), "tertiary_fixes_nothing");
+    }
 }

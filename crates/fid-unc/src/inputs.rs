@@ -31,7 +31,7 @@ use fid_kci::kci::json::Json;
 use fid_kunc::contrib::operators::{traits, Operator};
 use fid_kunc::contrib::product::ProductParams;
 use fid_kunc::dist::{Params, UnitCode};
-use fid_kunc::model::{InputNode, InputSourceKind, OperatorNode, UncertaintyModel};
+use fid_kunc::model::{Edge, InPort, InputNode, InputSourceKind, OperatorNode, UncertaintyModel};
 use fid_kunc::prop::estimates::{reaches_below_zero, ONE_SIDED};
 use fid_kunc::{EvidenceClass, Mark};
 use fid_types::Digest;
@@ -112,6 +112,8 @@ pub struct Inputs {
     pub correlated_shapes: Vec<String>,
     /// The operators that hold a size or correct the value, in the order of the model.
     pub operators: Vec<OperatorNote>,
+    /// Where a factor of a sum turns another unit into metres: the operator and the port.
+    pub into_metres: Vec<String>,
     /// The operators whose result depends on the form of the part, which is not in the model.
     pub form_missing: Vec<String>,
 }
@@ -155,6 +157,14 @@ impl Inputs {
                 "{id}: which points carry a minimum-zone, circumscribed or inscribed circle depends on the form of the part, and so does a roundness. The model starts from a perfect circle, so for a real part the uncertainty can be too small and the interval in the wrong place. Use the diameter of a least-squares circle (unc.derive_circle_model@1), or declare the uncertainty from another source"
             )
         }));
+        if !self.into_metres.is_empty() {
+            let some: Vec<&str> = self.into_metres.iter().take(3).map(String::as_str).collect();
+            let more = if self.into_metres.len() > some.len() { " and others" } else { "" };
+            out.push(format!(
+                "{}{more}: the factor turns another unit into a length. If the size of the part is in this number, it does not follow the part, and the uncertainty holds for that one size only: use a product with the measured length (unc.op.product@1.0.0). A sensitivity or an error limit of the instrument has no size in it",
+                some.join(", ")
+            ));
+        }
         out
     }
 
@@ -354,6 +364,11 @@ pub fn inputs_for(
             .iter()
             .filter_map(|op| note(op).or_else(|| length_inside(op, model, &fixed, &inputs)))
             .collect(),
+        into_metres: model
+            .operators()
+            .iter()
+            .flat_map(|op| into_metres(op).map(|p| format!("{}.{}", op.id, p.name)))
+            .collect(),
         form_missing: model.operators().iter().filter(|op| needs_form(op)).map(|op| op.id.clone()).collect(),
         inputs,
     })
@@ -393,32 +408,67 @@ fn note(op: &OperatorNode) -> Option<OperatorNote> {
 
 /// Whether the result of the operator depends on the form of the part, which the model does not have.
 fn needs_form(op: &OperatorNode) -> bool {
-    let algorithm = format!("{}@{}", op.algorithm_id, op.algorithm_version);
-    Operator::find(&algorithm) == Some(Operator::FitCircle) && fid_kunc::contrib::circle::needs_form(&op.params)
+    is(op, Operator::FitCircle) && fid_kunc::contrib::circle::needs_form(&op.params)
+}
+
+/// Whether the operator is this one.
+fn is(op: &OperatorNode, which: Operator) -> bool {
+    Operator::find(&format!("{}@{}", op.algorithm_id, op.algorithm_version)) == Some(which)
+}
+
+/// The ports where a sum turns a value in another unit into metres, by its factor.
+fn into_metres(op: &OperatorNode) -> impl Iterator<Item = &InPort> {
+    let turns = is(op, Operator::Linear) && op.ports_out.iter().all(|p| p.unit == UnitCode::Metre);
+    op.ports_in.iter().filter(move |p| turns && p.unit != UnitCode::Metre)
 }
 
 /// The nodes that a length of the model reaches which stays as the model has it, with that input, whatever operators it
-/// goes through. One with the mean zero is a deviation and no length.
+/// goes through. One with the mean zero is a deviation and no length. A length can also be a number in another unit
+/// that a sum turns into metres, such as 25 with the factor 0.001.
 fn fixed_lengths<'a>(model: &'a UncertaintyModel, inputs: &[Input]) -> BTreeMap<&'a str, usize> {
-    let mut after: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut after: BTreeMap<&str, Vec<&Edge>> = BTreeMap::new();
+    let mut before: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for e in model.edges() {
-        after.entry(&e.from.node).or_default().push(&e.to.node);
+        after.entry(&e.from.node).or_default().push(e);
+        before.entry(&e.to.node).or_default().push(&e.from.node);
     }
-    let mut found = BTreeMap::new();
+    let operators: BTreeMap<&str, &OperatorNode> = model.operators().iter().map(|op| (op.id.as_str(), op)).collect();
+    // The lengths, and the other fixed values. What was reached before was followed before.
+    let (mut lengths, mut others) = (BTreeMap::new(), BTreeMap::new());
     for (i, (node, input)) in model.inputs().iter().zip(inputs).enumerate() {
-        if node.unit != UnitCode::Metre || input.measured.is_some() || input.mean == 0.0 {
+        if input.measured.is_some() || input.mean == 0.0 {
             continue;
         }
-        let mut open = vec![node.id.as_str()];
-        while let Some(node) = open.pop() {
-            // What was reached before was followed before.
-            if let std::collections::btree_map::Entry::Vacant(e) = found.entry(node) {
-                e.insert(i);
-                open.extend(after.get(node).into_iter().flatten());
+        let mut open = vec![(node.id.as_str(), node.unit == UnitCode::Metre)];
+        while let Some((node, length)) = open.pop() {
+            if (if length { &mut lengths } else { &mut others }).insert(node, i).is_some() {
+                continue;
+            }
+            for e in after.get(node).into_iter().flatten() {
+                let to = e.to.node.as_str();
+                let mut next = |length: bool| {
+                    if !(if length { &lengths } else { &others }).contains_key(to) {
+                        open.push((to, length));
+                    }
+                };
+                let Some(op) = operators.get(to).filter(|_| !length) else {
+                    if length {
+                        next(true);
+                    }
+                    continue;
+                };
+                if is(op, Operator::Linear) {
+                    next(into_metres(op).any(|p| p.name == e.to.port));
+                } else if is(op, Operator::Product) {
+                    // Fixed only if everything in it is.
+                    if before.get(to).into_iter().flatten().all(|n| others.contains_key(n)) {
+                        next(false);
+                    }
+                }
             }
         }
     }
-    found
+    lengths
 }
 
 /// A product with a length of the model in it, such as `L alpha dT` with L as an input that stays as the model has it:
@@ -436,8 +486,7 @@ fn length_inside(
     fixed: &BTreeMap<&str, usize>,
     inputs: &[Input],
 ) -> Option<OperatorNote> {
-    let algorithm = format!("{}@{}", op.algorithm_id, op.algorithm_version);
-    if Operator::find(&algorithm) != Some(Operator::Product) {
+    if !is(op, Operator::Product) {
         return None;
     }
     if ProductParams::from_json(&op.params).is_ok_and(|p| matches!(p.terms(), [only] if only.power == 1)) {
@@ -447,7 +496,7 @@ fn length_inside(
     let input = sources.find_map(|node| inputs.get(*fixed.get(node)?))?;
     Some(OperatorNote {
         id: op.id.clone(),
-        algorithm,
+        algorithm: format!("{}@{}", op.algorithm_id, op.algorithm_version),
         holds_size: true,
         size: Some((input.id.clone(), input.mean)),
         corrects_value: false,

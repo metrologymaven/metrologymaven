@@ -35,7 +35,7 @@ use crate::solver::code_ok;
 use fid_canon::{parse_with_limits, CValue, CanonError};
 use fid_geo_frame::{AuthoredQuantity, Rigid, Similarity, Transform, Unit, UnitsError, XformError};
 use fid_kci::AlgorithmId;
-use fid_types::Digest;
+use fid_types::{is_principal_id, Digest};
 use fid_uuid::Uuid;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -46,7 +46,7 @@ pub const MAX_PARAMS: usize = 64;
 /// Longest parameter name, in bytes.
 pub const MAX_PARAM_NAME: usize = 64;
 /// Longest principal ID, in bytes.
-pub const MAX_PRINCIPAL_BYTES: usize = 128;
+pub const MAX_PRINCIPAL_BYTES: usize = fid_types::MAX_PRINCIPAL_ID_BYTES;
 /// Largest serialised alignment [`Alignment::from_json`] reads, in bytes.
 pub const MAX_ELEMENT_BYTES: usize = 1024 * 1024;
 /// Deepest nesting [`Alignment::from_json`] reads (the element form needs 4).
@@ -428,15 +428,13 @@ pub struct Provenance {
 }
 
 impl Provenance {
-    /// Validated construction. The principal ID is 1..=[`MAX_PRINCIPAL_BYTES`] printable
-    /// ASCII characters, no space, no upper case (the bus's principal ID rule). An agent
+    /// Validated construction. The principal ID is one of [`is_principal_id`]. An agent
     /// principal can never carry state `human`.
     pub fn new(principal: &str, kind: PrincipalKind, state: ProvenanceState) -> Result<Provenance, AlignError> {
-        let ok = !principal.is_empty()
-            && principal.len() <= MAX_PRINCIPAL_BYTES
-            && principal.bytes().all(|b| b.is_ascii_graphic() && !b.is_ascii_uppercase());
-        if !ok {
-            return Err(AlignError::BadParams("principal must be 1..=128 printable ASCII, no space, no upper case"));
+        if !is_principal_id(principal) {
+            return Err(AlignError::BadParams(
+                "principal must be 1..=128 printable ASCII, no space, no upper case, or a Windows SID (S-1-...)",
+            ));
         }
         if kind == PrincipalKind::Agent && state == ProvenanceState::Human {
             return Err(AlignError::BadParams("an agent principal cannot have provenance state human"));

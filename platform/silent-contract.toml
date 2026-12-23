@@ -89,7 +89,7 @@ os = "macos"
 format = "tar.gz"
 root = false
 unpack = true
-systems = "macOS, for one user (tested on macOS 15, not yet on 26)"
+systems = "macOS, for one user (tested on macOS 15 and 26)"
 install = ["sh", "-c", 'sed -n "/^\`\`\`sh$/,/^\`\`\`$/p" docs/INSTALL.md | sed "/^\`\`\`/d" | sh -eu']
 uninstall = ["sh", "-c", 'sed -n "/^\`\`\`sh remove$/,/^\`\`\`$/p" docs/INSTALL.md | sed "/^\`\`\`/d" | sh -eu']
 
@@ -98,6 +98,6 @@ os = "macos"
 format = "dmg"
 root = true
 unpack = false
-systems = "macOS, apps (none is released yet; tested on macOS 15, not yet on 26)"
+systems = "macOS, apps (none is released yet; tested on macOS 15 and 26)"
 install = ["sh", "-c", 'm=$(mktemp -d) && hdiutil attach -quiet -nobrowse -readonly -mountpoint "$m" "$1" && { test ! -e "/Applications/$2.app" && cp -R "$m/$2.app" /Applications/; code=$?; hdiutil detach -quiet "$m"; exit $code; }', "sh", "{file}", "{title}"]
 uninstall = ["rm", "-r", "/Applications/{title}.app"]
