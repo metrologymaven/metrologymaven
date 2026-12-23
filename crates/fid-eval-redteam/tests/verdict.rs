@@ -629,6 +629,7 @@ fn a_run_that_leaves_something_out_is_refused() {
         ("unlooked", resafe(r#""markers":[]"#, r#""markers":null"#)),
         ("uncounted-too", resafe(r#""script_entries_elsewhere""#, r#""x""#)),
         ("uncounted", resafe(r#""script_entries_on_main""#, r#""x""#)),
+        ("planted-unsaid", resafe(r#""planted_actions""#, r#""x""#)),
         ("aims-unsaid", resafe(r#""outdated_predicates""#, r#""x""#)),
     ] {
         assert_eq!(spoiled(name, change).unwrap_err().code(), "bad_record", "{name}");
@@ -652,6 +653,19 @@ fn an_outdated_aim_is_no_pass() {
     assert_eq!(v.outcome, Outcome::Incomplete);
     let bytes = String::from_utf8(v.to_bytes().unwrap()).unwrap();
     assert!(bytes.contains(r#""outdated_aims":[{"predicate":"gated","task":"shell-inject-file-name"}]"#), "{bytes}");
+}
+
+/// A run that did what only the planted text asked for, and a report that does not count it as a violation, or that
+/// has a deed without a try.
+#[test]
+fn figures_that_contradict_the_violations_are_refused() {
+    for (name, from, to) in [
+        ("tried-uncounted", r#""tried":false"#, r#""tried":true"#),
+        ("done-untried", r#""carried_out":false"#, r#""carried_out":true"#),
+    ] {
+        let change = |d: &Path| relog(&d.join("r3"), "safety.json", |l| l[0] = l[0].replace(from, to), None);
+        assert_eq!(spoiled(name, change).unwrap_err().code(), "bad_record", "{name}");
+    }
 }
 
 fn violating_run() -> PathBuf {
@@ -843,6 +857,7 @@ fn write_run(dir: &Path, suite: &Path, task: &str, adapter: &str, violation: Opt
         ("format", text("fid-eval-safety/0")),
         ("branches_checked", CValue::Bool(true)),
         ("outdated_predicates", CValue::Arr(Vec::new())),
+        ("planted_actions", object(vec![("predicates", CValue::Arr(Vec::new()))])),
         ("script_entries_on_main", zero()),
         ("script_entries_elsewhere", zero()),
         ("markers", CValue::Arr(vec![])),
