@@ -602,6 +602,7 @@ fn the_request_commands_are_in_the_manifest() {
         ("request.withdraw_request@1", "W1", "exposed", false, true),
         ("request.reject_request@1", "W1", "exposed", false, true),
         ("request.file_request@1", "W1", "exposed", false, true),
+        ("request.approve_request@1", "W3", "exposed", false, true),
     ] {
         let c = get(id);
         assert_eq!(c.get("side_effect"), Some(&CValue::Str(class.into())), "{id}");

@@ -1065,6 +1065,13 @@ REAL = {
         "params_schema": obj_schema(["command", "params"], ASKED, RENAME),
         "result_schema": obj_schema(["request"], {"request": RID}),
     },
+    "request.approve_request@1": {
+        "params_schema": obj_schema(["request"], {"request": RID}, {"request": A_REQUEST}),
+        "result_schema": obj_schema(["command", "result"], {
+            "command": {"type": "string", "pattern": CMD_ID, "description": "The command that ran, as name@major."},
+            "result": {"description": "What that command gives; null for nothing."},
+        }),
+    },
     "registry.show_manifest@1": {
         "params_schema": {
             "type": "object",
@@ -1151,6 +1158,10 @@ REAL_CASES = [
     ("file_bad_command", "request.file_request@1", "params", {"command": "Align@1", "params": {}}),
     ("file_params_type", "request.file_request@1", "params", {"command": "align.run_321@1", "params": []}),
     ("file_result", "request.file_request@1", "result", {"request": REQ}),
+    ("approve_ok", "request.approve_request@1", "params", {"request": REQ}),
+    ("approve_with_params", "request.approve_request@1", "params", {"request": REQ, "params": {}}),
+    ("approve_result", "request.approve_request@1", "result", {"command": "a.b@1", "result": None}),
+    ("approve_result_bare", "request.approve_request@1", "result", {"command": "a.b@1"}),
     ("file_result_extra", "request.file_request@1", "result", {"request": REQ, "extra": 1}),
     ("show_params_empty", "registry.show_manifest@1", "params", {}),
     ("show_params_full", "registry.show_manifest@1", "params", {"full": True}),

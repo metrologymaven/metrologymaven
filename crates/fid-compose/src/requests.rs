@@ -10,13 +10,16 @@ use crate::sources::NO_PROJECT_OPEN;
 use crate::ProjectParts;
 use fid_bus::error::{BusError, Detail, InternalReason, PreconditionReason};
 use fid_bus::handler::{Event, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams};
-use fid_bus::pipeline::{CommitHook, CommitRecord, StagedFold, Watch};
+use fid_bus::pipeline::{CommitHook, CommitRecord, RequestSource, StagedFold, Watch};
 use fid_bus::policy::projection::{
-    command_defs, list_requests, RejectHandler, RequestBook, WithdrawHandler, FILE_REQUEST, LIST_REQUESTS,
+    command_defs, list_requests, RejectHandler, RequestBook, RequestId, WithdrawHandler, FILE_REQUEST, LIST_REQUESTS,
     REJECT_REQUEST, REQUEST_APPROVED, REQUEST_FILED, REQUEST_REJECTED, REQUEST_WITHDRAWN, WITHDRAW_REQUEST,
 };
 use fid_canon::CValue;
 use fid_journal::{Field, HeaderBody, VerifiedEntry};
+use fid_run::batch::{RESUME_BATCH, RUN_BATCH};
+use fid_run::bus::PROGRAM_RUN;
+use fid_types::CommandId;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -126,6 +129,26 @@ pub(crate) fn register(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(),
         set.register(def, Box::new(host))?;
     }
     Ok(())
+}
+
+/// The requests, for the one who approves one by its ID.
+pub(crate) struct Asked(pub(crate) Arc<Seen>);
+
+impl RequestSource for Asked {
+    fn book(&self) -> Result<RequestBook, BusError> {
+        Ok(self.0.requests()?.book.clone())
+    }
+
+    fn asked(&self, request: &RequestId) -> Result<Option<CValue>, BusError> {
+        Ok(self.0.requests()?.params.get(&request.to_string()).cloned())
+    }
+
+    /// A program runs on a branch of its own, in many entries, which no approval reaches yet.
+    fn refused(&self, command: &CommandId) -> Option<String> {
+        [PROGRAM_RUN, RUN_BATCH, RESUME_BATCH].contains(&command.as_str()).then(|| {
+            format!("a request for {command} cannot be approved in one step yet: run the command, then withdraw it")
+        })
+    }
 }
 
 /// Refuses a commit that would answer a request twice. Two sessions may have looked at the same
