@@ -388,7 +388,9 @@ fn an_older_value_does_not_stand_in_for_one_that_cannot_be_read() {
     let export = [("resolved", text(&report)), ("root", text("root:work")), ("name", text("older.html"))];
     run(3e-4, "report.export_html@1", &export).unwrap();
     let shown = std::fs::read_to_string(base.join("older.html")).unwrap();
-    assert!(shown.contains("1 result of a scan command cannot be read and is not in this report"), "{shown}");
+    // A number and its unit stay on one line, in a tag of their own.
+    let words = shown.replace("<span class=\"w\">", "").replace("</span>", "");
+    assert!(words.contains("1 result of a scan command cannot be read and is not in this report"), "{shown}");
     assert!(!shown.contains("Places on scans") && shown.contains("Not shown"), "{shown}");
     // The point itself is there and can be evaluated again.
     evaluate(3e-4, bad);

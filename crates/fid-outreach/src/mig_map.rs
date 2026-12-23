@@ -163,6 +163,7 @@ fn check_root(root: &Path, seeds: &Path, evidence: &Evidence) -> Result<Vec<Find
     io::directory(seeds)?;
     let exclusions = input::exclusions(&seeds.join("out-of-scope.md"))?;
     let mut findings = Vec::new();
+    let mut guides = 0;
     for path in io::markdown(root)? {
         let file = shown(path.strip_prefix(root).map_err(|_| invalid(&path, "outside guide root"))?);
         let body = io::read(&path)?;
@@ -170,10 +171,12 @@ fn check_root(root: &Path, seeds: &Path, evidence: &Evidence) -> Result<Vec<Find
         let Some(name) = binding(&guide.path, &guide.body)? else {
             // A table that nothing binds to an inventory would never be compared again.
             if guide.body.contains(BEGIN) || guide.body.contains(END) {
+                guides += 1;
                 findings.push(guide.finding("inventory_unknown", "a table without kind: migration"));
             }
             continue;
         };
+        guides += 1;
         let source = seeds.join(name);
         if !permitted_name(name)
             || std::fs::symlink_metadata(&source).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
@@ -183,6 +186,10 @@ fn check_root(root: &Path, seeds: &Path, evidence: &Evidence) -> Result<Vec<Find
             let inventory = Inventory::read(&source, name, &exclusions)?;
             findings.extend(guide.process(&inventory, evidence, false)?);
         }
+    }
+    if guides == 0 {
+        // A moved folder or a wrong --root would pass, although nothing was compared.
+        return Err(Error { code: "InputUnreadable", path: shown(root), detail: "no migration guide found" });
     }
     findings.sort();
     Ok(findings)

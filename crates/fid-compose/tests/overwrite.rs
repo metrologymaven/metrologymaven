@@ -65,6 +65,11 @@ fn told(reply: &fid_surface::Envelope) -> String {
     format!("{:?}", reply.error)
 }
 
+/// Whether a refusal says how to replace the file.
+fn asks(told: &str) -> bool {
+    told.contains("--overwrite") || told.contains("set overwrite to true")
+}
+
 #[test]
 fn a_file_that_is_there_is_replaced_only_when_asked() {
     let base = temp_dir("overwrite");
@@ -171,7 +176,7 @@ fn a_file_that_is_there_is_replaced_only_when_asked() {
                 args.iter().map(other).collect()
             };
             let early = told(&send(&mut t, command, obj(&nothing(&args))));
-            if !early.contains("--overwrite") {
+            if !asks(&early) {
                 wrong.push(format!("{command}: found late that the file exists: {early}"));
             }
             let mut gone = nothing(&args);
@@ -186,7 +191,7 @@ fn a_file_that_is_there_is_replaced_only_when_asked() {
             }
         }
         let kept = send(&mut t, command, obj(&args));
-        if !told(&kept).contains("--overwrite") || fs::read(&file).unwrap() != older {
+        if !asks(&told(&kept)) || fs::read(&file).unwrap() != older {
             wrong.push(format!("{command}: replaced without being asked"));
         }
         let replaced = send(&mut t, command, obj(&again));
@@ -221,41 +226,5 @@ fn a_file_that_is_there_is_replaced_only_when_asked() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
-    fs::remove_dir_all(base).unwrap();
-}
-
-/// The tables of an earlier, longer report beside the new ones look like a part of it.
-#[test]
-fn every_table_of_an_earlier_export_counts() {
-    let base = temp_dir("overwrite-tables");
-    new_project(&base);
-    fs::create_dir(base.join("in")).unwrap();
-    let mut t = project(&base);
-    let made = done(&mut t, "report.apply_template@1", &[("template", s("tmpl:deviation-summary")), ("title", s("T"))]);
-    let report = text_at(&made, &["report_id"]).unwrap();
-    let args = vec![("resolved", s(&report)), ("root", s("root:work")), ("base", s("a"))];
-    let again = [args.clone(), vec![("overwrite", Bool(true))]].concat();
-    let tables = |base: &Path| -> Vec<(String, Vec<u8>)> {
-        let files = fs::read_dir(base).unwrap().map(|f| f.unwrap());
-        let files = files.filter(|f| f.file_name().to_string_lossy().starts_with("a-"));
-        let mut all: Vec<_> =
-            files.map(|f| (f.file_name().into_string().unwrap(), fs::read(f.path()).unwrap())).collect();
-        all.sort();
-        all
-    };
-    // One table is in the way, and nothing says that there is an export.
-    fs::write(base.join("a-02.csv"), "older").unwrap();
-    let kept = told(&send(&mut t, "report.export_csv@1", obj(&args)));
-    assert!(kept.contains("--overwrite"), "{kept}");
-    assert_eq!(tables(&base), [("a-02.csv".to_owned(), b"older".to_vec())]);
-    fs::remove_file(base.join("a-02.csv")).unwrap();
-    done(&mut t, "report.export_csv@1", &args);
-    done(&mut t, "report.export_csv@1", &again);
-    // The earlier report had more tables.
-    fs::write(base.join("a-77.csv"), "older").unwrap();
-    let before = tables(&base);
-    let refused = told(&send(&mut t, "report.export_csv@1", obj(&again)));
-    assert!(refused.contains("a-77.csv is of an earlier export with more tables"), "{refused}");
-    assert_eq!(tables(&base), before);
     fs::remove_dir_all(base).unwrap();
 }

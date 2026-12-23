@@ -297,7 +297,9 @@ impl ColumnMap {
                     index
                 }
             };
-            if let Some((other, _)) = map.0.iter().find(|(f, c)| *c == index && *f != Field::Label) {
+            // A grey value can stand for all three colours.
+            let place = |f: Field| [Field::X, Field::Y, Field::Z].contains(&f);
+            if let Some((other, _)) = map.0.iter().find(|(f, c)| *c == index && place(*f)) {
                 if field != Field::Label {
                     return Err(format!("column {index} is given for {} and for {name}", other.as_str()));
                 }

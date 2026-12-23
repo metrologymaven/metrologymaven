@@ -49,7 +49,7 @@ Imports delimited text point tables, from a dozen nominal points typed in a spre
 - **REQ-IO.CLOUD.ASCII-005** By default the exporter shall write the shortest decimal form that re-imports to the identical f64; when `digits=n` is given, it shall write n decimals and record `n` in the journal.
 - **REQ-IO.CLOUD.ASCII-006** The exporter shall write exactly the selected attribute columns in the requested order, with an optional header row.
 - **REQ-IO.CLOUD.ASCII-007** If two headings of a table fit the same field other than the label, such as the x of the nominal and of the measured points, then the command shall propose no mapping and refuse with `mapping_required`, naming both headings.
-- **REQ-IO.CLOUD.ASCII-008** If `map` names a heading that two columns have, or gives one column to two fields other than the label, then the command shall refuse with `mapping_required`.
+- **REQ-IO.CLOUD.ASCII-008** If `map` names a heading that two columns have, or gives a column of a coordinate to another field than the label, then the command shall refuse with `mapping_required`.
 
 ## Acceptance criteria
 

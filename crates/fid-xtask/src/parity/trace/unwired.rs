@@ -10,11 +10,11 @@ const SOURCE: &str = "crates/fid-compose/src/sources.rs";
 const LIMIT: u64 = 1 << 20;
 
 /// The table of the tree at `root`. A tree without a `crates` folder is a specification only
-/// (the fixtures) and has no table. In any other tree a missing or unreadable table is an error,
+/// (the fixtures) and has no table: `None`. In any other tree a missing or unreadable table is an error,
 /// since the trace would otherwise report commands as live that no user can run.
-pub(super) fn read(root: &Path) -> Result<BTreeSet<CommandId>, String> {
+pub(super) fn read(root: &Path) -> Result<Option<BTreeSet<CommandId>>, String> {
     if !root.join("crates").exists() {
-        return Ok(BTreeSet::new());
+        return Ok(None);
     }
     let path = root.join(SOURCE);
     let meta = std::fs::metadata(&path).map_err(|_| format!("TRACE-TREE cannot read {SOURCE}"))?;
@@ -22,7 +22,7 @@ pub(super) fn read(root: &Path) -> Result<BTreeSet<CommandId>, String> {
         return Err(format!("TRACE-TREE {SOURCE} is too large"));
     }
     let source = std::fs::read_to_string(&path).map_err(|_| format!("TRACE-TREE cannot read {SOURCE}"))?;
-    parse(&source).ok_or_else(|| format!("TRACE-TREE cannot find the UNWIRED table in {SOURCE}"))
+    parse(&source).map(Some).ok_or_else(|| format!("TRACE-TREE cannot find the UNWIRED table in {SOURCE}"))
 }
 
 /// The first string of every `("name@major", "reason")` row of `const UNWIRED ... = &[...]`.
@@ -80,8 +80,8 @@ mod tests {
     #[test]
     fn this_repository_has_a_table() -> Result<(), String> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        assert!(!read(&root)?.is_empty());
-        assert!(read(Path::new(env!("CARGO_MANIFEST_DIR"))).is_ok_and(|ids| ids.is_empty()));
+        assert!(read(&root)?.is_some_and(|ids| !ids.is_empty()));
+        assert!(read(Path::new(env!("CARGO_MANIFEST_DIR"))).is_ok_and(|ids| ids.is_none()));
         Ok(())
     }
 }

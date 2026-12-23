@@ -106,7 +106,7 @@ fn the_event_has_the_page_set_up() {
     let (portrait, landscape) = (page(21_000, 29_700, 0), page(29_700, 21_000, 500));
     let first = export(&setup);
     assert_eq!(first.1, format!(r#"{{"default":{portrait},"pages":{{}}}}"#));
-    assert_eq!(first.2, r#"{"id":"pdf","version":"1.1.0"}"#);
+    assert_eq!(first.2, r#"{"id":"pdf","version":"1.2.0"}"#);
     setup.pages.insert(id.clone(), wide);
     let second = export(&setup);
     assert_eq!(second.1, format!(r#"{{"default":{portrait},"pages":{{"{id}":{landscape}}}}}"#));

@@ -80,7 +80,7 @@ Defines, once, which side of a surface a point is on: positive along the outward
 
 ## Open questions
 
-- Build: `SignTarget::of_surface` is the rule of REQ-007 (`crate::surface`); `SignTarget::new` takes the borders that the numbers of the vertices give, as before. The surface comparisons and `geo` distances ask for the surface. Alignment to a mesh (`fid-align`) and the selection near an element (`fid-geo-sel`) still take the numbers.
+- Build: `SignTarget::of_surface` is the rule of REQ-007 (`crate::surface`); `SignTarget::new` takes the borders that the numbers of the vertices give, as before. The surface comparisons and `geo` distances ask for the surface. An edge that a file closes on both sides, and that lies at one place with that of another part once the ends are joined, is undecided too, and its parts keep their sides. Alignment to a mesh (`fid-align`) and the selection near an element (`fid-geo-sel`) still take the numbers.
 
 ## Children
 

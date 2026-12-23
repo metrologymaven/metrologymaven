@@ -326,17 +326,25 @@ fn named(params: &V) -> Vec<&V> {
 /// Names the members that the reports of the scan commands have. Before the first release it changes
 /// whenever a member is added or changed; from then on such a change needs a new major of the command or
 /// a stated default, so that a saved project still opens (`SCAN.CMP.CPT`).
-const REPORTS: &str = "2026-12-23.21";
+const REPORTS: &str = "2026-12-23.28";
 
-/// Says in an event that the pieces of a split surface were joined to tell inside from outside. An event without it
-/// was computed without that, and is computed again so: the project keeps the values it has.
-const SURFACES: &str = "surfaces";
+/// Whether an event is one of the scan commands.
+fn of_scans(e: &&Event) -> bool {
+    e.type_id().as_str() == OPERATION && string(e.body(), "domain").ok() == Some(DOMAIN)
+}
+/// The elements that an event names as made, with their digests.
+fn rows(body: &V) -> impl Iterator<Item = (Uuid, Digest)> + '_ {
+    let rows = if let Some(V::Arr(rows)) = member(body, "project_outputs") { rows.as_slice() } else { &[] };
+    rows.iter().filter_map(|row| Some((id(row, "element").ok()?, Digest::parse(string(row, "digest").ok()?).ok()?)))
+}
 
 /// Whether a command run again gave what the project recorded. An event of an earlier development version
 /// can differ although nothing is damaged.
 fn same_result(body: &V, result: &V) -> Result<(), HandlerError> {
-    let outputs = member(body, "project_outputs").is_none_or(|saved| saved == &output_rows(result));
-    if outputs && member(body, "result_digest") == Some(&digest(result)?) {
+    let outputs = member(body, "project_outputs") == Some(&output_rows(result));
+    // Of the same elements another version can say more or less.
+    let said = string(body, "reports").ok() != Some(REPORTS) || member(body, "result_digest") == Some(&digest(result)?);
+    if outputs && said {
         return Ok(());
     }
     Err(differs(body))
@@ -346,22 +354,27 @@ fn differs(body: &V) -> HandlerError {
     if string(body, "reports").ok() == Some(REPORTS) {
         return mismatch();
     }
-    refused(
-        "scan.earlier_version: an earlier development version computed it and reported it differently; the project is \
-         not damaged",
-    )
+    refused("scan.earlier_version: another version of the program recorded it, and this one computes something else")
 }
 
-/// Says which result is left out and why.
-fn unread(command: &str, made: &[Uuid], e: HandlerError) -> String {
+/// Says which result is left out and why, and what can be done. `from` is what it was made from, if that is left out
+/// too: then the same command gives a result of its own, because it is one of another comparison.
+fn unread(command: &str, made: &[Uuid], from: Option<&Uuid>, e: HandlerError) -> String {
     let e = e.into_bus_error();
     let ids: Vec<String> = made.iter().map(Uuid::to_string).collect();
+    let (ids, command) = (ids.join(", "), command.split('@').next().unwrap_or(command));
     // The names first: a long text is cut at its end.
+    if let Some(from) = from {
+        return format!(
+            "the results {ids} of {command} cannot be read: they were made from {from} as it was recorded, and that \
+             cannot be computed so any more. Run the command of {from} again if you have not yet, then this one: it \
+             gives new results, and the old ones stay in the list as not readable. The rest of the project is not \
+             affected."
+        );
+    }
     format!(
-        "the results {} of {} cannot be read. Run that command again to replace them; the rest of the project is not \
-         affected. {}",
-        ids.join(", "),
-        command.split('@').next().unwrap_or(command),
+        "the results {ids} of {command} cannot be read. Run that command again to replace them, and then make again \
+         what was made from them, such as labels; the rest of the project is not affected. {}",
         e.detail().as_untrusted_str()
     )
 }
@@ -618,7 +631,10 @@ impl Projection<'_> {
         let report = member(result, "report");
         let of_far = |key: &str| report.and_then(|r| member(r, "not_judged")).and_then(|f| number(member(f, key)));
         let all = report.and_then(|r| number(member(r, "no_match"))).filter(|n| *n > 0.);
-        let (far, farthest_m) = (of_far("count").unwrap_or(0.), of_far("largest_distance").unwrap_or(0.));
+        let (far, farthest_m) = (
+            of_far("count").unwrap_or(0.),
+            of_far("largest_distance").or((of_far("distance_unknown").is_none()).then_some(0.)),
+        );
         for made in rows.iter().filter_map(|r| id(r, "element").ok()) {
             // Made again, the field may have none any more.
             self.unjudged.remove(&made);
@@ -626,7 +642,11 @@ impl Projection<'_> {
                 continue;
             };
             let radius_m = field.provenance().max_distance_m;
-            let unjudged = Unjudged { far: far as u64, farthest_m, radius_m, unmatched: (all - far).max(0.) as u64 };
+            // The report counts these together with those that are too far away.
+            let no_answer = field.not_judged().len() as u64;
+            let far = (far as u64).saturating_sub(no_answer);
+            let unmatched = (all as u64).saturating_sub(far).saturating_sub(no_answer);
+            let unjudged = Unjudged { far, farthest_m, radius_m, unmatched, no_answer };
             self.unjudged.insert(made, unjudged);
         }
     }
@@ -647,18 +667,55 @@ impl Projection<'_> {
             return self.replay_points(body);
         }
         let params = member(body, "params").ok_or_else(mismatch)?;
-        let result = self.apply(command, params, false, member(body, "manifest"))?;
+        // The same command, run again by another version, can have recorded the same elements in another form. From
+        // there on they are named by that one.
+        for (made, digest) in rows(body) {
+            self.project.replaced_by(made, digest);
+        }
+        let mut result = self.apply(command, params, false, member(body, "manifest"))?;
+        self.as_recorded(body, &mut result);
         same_result(body, &result)?;
         self.keep_unjudged(&result);
         Ok(())
+    }
+
+    /// Takes what was made now back to the form in which an earlier version recorded it, where that is proven. An
+    /// event of this version can name that form too: it repeats a command of the earlier one.
+    fn as_recorded(&mut self, body: &V, result: &mut V) {
+        let V::Obj(result) = result else { return };
+        let Some(V::Arr(made)) = result.get_mut("outputs") else { return };
+        let recorded: BTreeMap<Uuid, Digest> = rows(body).collect();
+        for made in made {
+            let Ok(i) = id(made, "element") else { return };
+            let Some(digest) = recorded.get(&i).filter(|digest| self.project.as_recorded(i, **digest)) else {
+                continue;
+            };
+            if let V::Obj(made) = made {
+                made.insert("digest".into(), text(digest.as_str()));
+            }
+        }
+    }
+
+    /// Takes what a call made back to the form in which it stands in the project already, where an earlier version ran
+    /// the same command: what was made from it names it so.
+    fn as_it_stands(&mut self, view: &dyn StateView, result: &mut V) {
+        let V::Obj(answer) = &*result else { return };
+        let Some(V::Arr(all)) = answer.get("outputs") else { return };
+        let mut made: BTreeSet<Uuid> = all.iter().filter_map(|row| id(row, "element").ok()).collect();
+        for body in view.project_events().iter().rev().map(|(_, e)| e.as_ref()).filter(of_scans).map(Event::body) {
+            if made.is_empty() {
+                return;
+            }
+            if rows(body).filter(|(i, _)| made.remove(i)).count() > 0 {
+                self.as_recorded(body, result);
+            }
+        }
     }
 
     /// Computes the recorded scan commands again, with `call` those that it depends on. One that does not give
     /// what the project recorded takes nothing else with it: its results, and what was made from them, are
     /// left out and named in [`Projection::unread`]. A call that depends on them is refused with their name.
     fn restore(&mut self, view: &dyn StateView, call: Option<&Call>) -> Result<(), HandlerError> {
-        let of_scans =
-            |e: &&Event| e.type_id().as_str() == OPERATION && string(e.body(), "domain").ok() == Some(DOMAIN);
         let events: Vec<&V> =
             view.project_events().iter().map(|(_, e)| e.as_ref()).filter(of_scans).map(Event::body).collect();
         let needed = call.map(|call| needed::events(events.iter().copied(), &call.names, &call.replaces));
@@ -667,21 +724,19 @@ impl Projection<'_> {
                 continue;
             }
             // Before `again` changes it: an event of a copied store has the namespace of its own command.
-            let (namespace, done) = (self.project.namespace, self.project.journal.len());
+            let (namespace, journal) = (self.project.namespace, self.project.journal.clone());
             let made: Vec<Uuid> = match member(body, "project_outputs") {
                 Some(V::Arr(rows)) => rows.iter().filter_map(|row| id(row, "element").ok()).collect(),
                 _ => Vec::new(),
             };
-            self.project.pieces = member(body, SURFACES).is_none();
             let again = self.again(view, body);
-            self.project.pieces = false;
             self.project.namespace = namespace;
             match again {
                 // A command that was run again replaces what could not be read.
                 Ok(()) => made.iter().for_each(|i| drop(self.unread.remove(i))),
                 Err(HandlerError::Cancelled) => return Err(HandlerError::Cancelled),
                 Err(e) => {
-                    self.project.journal.truncate(done);
+                    self.project.journal = journal;
                     // An earlier result of the same element goes too: shown in place of this one it would look
                     // like the latest.
                     for i in &made {
@@ -695,7 +750,10 @@ impl Projection<'_> {
                         self.maps.remove(&field);
                         self.map_order.retain(|of| *of != field);
                     }
-                    let why = unread(command, &made, e);
+                    let mut names = BTreeSet::new();
+                    member(body, "params").into_iter().for_each(|p| needed::ids(p, &mut names));
+                    let from = names.iter().find(|i| self.unread.contains_key(i) && !made.contains(i));
+                    let why = unread(command, &made, from, e);
                     self.unread.extend(made.into_iter().map(|i| (i, why.clone())));
                 }
             }
@@ -1080,13 +1138,52 @@ pub(crate) fn worked_on(body: &V) -> Vec<Uuid> {
     let Some(params) = member(body, "params").filter(|_| string(body, "domain").ok() == Some(DOMAIN)) else {
         return Vec::new();
     };
-    let one = ["cloud", "element", "actual", "mesh"].iter().filter_map(|key| id(params, key).ok());
-    let many = match member(params, "scans") {
-        Some(V::Arr(scans)) => scans.as_slice(),
-        _ => &[],
-    };
-    let many = many.iter().filter_map(|v| if let V::Str(s) = v { Uuid::parse(s).ok() } else { None });
+    let one = ["cloud", "element", "actual", "mesh", "moving"].iter().filter_map(|key| id(params, key).ok());
+    let many = ["scans", "clouds", "meshes"].iter().filter_map(|key| match member(params, key) {
+        Some(V::Arr(scans)) => Some(scans),
+        _ => None,
+    });
+    let many = many.flatten().filter_map(|v| if let V::Str(s) = v { Uuid::parse(s).ok() } else { None });
     one.chain(many).collect()
+}
+
+/// `used` and every scan that one of them was made from.
+pub(crate) fn with_sources(view: &dyn StateView, mut used: BTreeSet<Uuid>) -> BTreeSet<Uuid> {
+    for (_, event) in view.project_events().iter().rev() {
+        if outputs(event.body()).iter().any(|made| used.contains(made)) {
+            used.extend(worked_on(event.body()));
+        }
+    }
+    used
+}
+
+/// The elements of the tree that the scan `result` was made from, each with the digest that it had then: a point set
+/// has a value in every stage.
+pub(crate) fn measured_from(view: &dyn StateView, result: Uuid) -> Vec<(Uuid, Digest)> {
+    let events = view.project_events();
+    let mut found = Vec::new();
+    let mut seen = BTreeSet::from([result]);
+    // What has to be followed yet, and before which event it was made.
+    let mut open = vec![(result, events.len())];
+    while let Some((made, before)) = open.pop() {
+        let earlier = events.get(..before).unwrap_or_default();
+        let by = earlier.iter().rposition(|(_, e)| outputs(e.body()).contains(&made));
+        let Some((at, body)) = by.and_then(|at| Some((at, earlier.get(at)?.1.body()))) else { continue };
+        for from in worked_on(body) {
+            let bound = member(body, "bindings").and_then(|b| member(b, &from.to_string()));
+            let digest = match bound {
+                Some(V::Str(digest)) => Some(digest.as_str()),
+                Some(bound) => string(bound, "digest").ok(),
+                None => None,
+            };
+            match digest.and_then(|d| Digest::parse(d).ok()) {
+                Some(digest) => found.push((from, digest)),
+                None if seen.insert(from) => open.push((from, at)),
+                None => {}
+            }
+        }
+    }
+    found
 }
 
 /// The results of a scan event and the alignment or frame of the project they were evaluated in.
@@ -1250,7 +1347,11 @@ impl Command {
                 state.point_command(view, &self.id, params, evaluated.as_ref().map(|e| &e.record))?;
             (result, Some((event, outputs)))
         } else {
-            (state.apply(&self.id, params, !dry_run, None)?, None)
+            let mut result = state.apply(&self.id, params, !dry_run, None)?;
+            if self.write {
+                state.as_it_stands(view, &mut result);
+            }
+            (result, None)
         };
         let mut events = Vec::new();
         if self.write {
@@ -1302,7 +1403,6 @@ impl Command {
                 ("bindings", bindings),
                 ("alignment", evaluated.as_ref().map_or(V::Null, |e| e.record.clone())),
                 ("reports", text(REPORTS)),
-                (SURFACES, text("joined")),
                 ("result_digest", digest(&result)?),
                 (
                     role::KEY,
@@ -1387,11 +1487,20 @@ mod tests {
         };
         for reports in [None, Some("2026-01-01"), Some(REPORTS)] {
             assert!(same_result(&event(reports), &result(1.)).is_ok());
-            let refusal = format!("{:?}", same_result(&event(reports), &result(2.)).unwrap_err());
             let earlier = reports != Some(REPORTS);
+            // It may say more of the same elements, but not give others.
+            assert_eq!(same_result(&event(reports), &result(2.)).is_ok(), earlier);
+            let made = obj([("element", text("x")), ("digest", text("y"))]);
+            let other = obj([("outputs", V::Arr(vec![made])), ("report", obj([]))]);
+            let refusal = format!("{:?}", same_result(&event(reports), &other).unwrap_err());
             assert_eq!(refusal.contains("scan.earlier_version"), earlier, "{refusal}");
-            assert_eq!(refusal.contains("not damaged"), earlier);
+            // Nobody can tell whether it was changed since.
+            assert!(!refusal.contains("damaged"));
             assert_eq!(refusal.contains("scan.replay_mismatch"), !earlier);
+            // An event that does not name what it made is not taken for good.
+            let V::Obj(mut unnamed) = event(reports) else { panic!() };
+            unnamed.remove("project_outputs");
+            assert!(same_result(&V::Obj(unnamed), &result(1.)).is_err());
         }
     }
 

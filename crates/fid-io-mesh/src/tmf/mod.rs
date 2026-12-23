@@ -41,6 +41,13 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         "override_unit".into(),
         Obj(BTreeMap::from([("type".into(), Str("boolean".into())), ("default".into(), Bool(false))])),
     );
+    let flip =
+        "Turns the mesh round as a whole (true) or leaves it as it is in the file (false). Without it, a closed \
+                mesh that is inside out is turned, and one in doubt is refused.";
+    props.insert(
+        "flip".into(),
+        Obj(BTreeMap::from([("type".into(), Str("boolean".into())), ("description".into(), Str(flip.into()))])),
+    );
     let Obj(schema) = &mut write.params_schema else { return Err(err()) };
     let Some(Obj(props)) = schema.get_mut("properties") else { return Err(err()) };
     let mut source = props.remove("source").ok_or_else(err)?;
@@ -159,7 +166,7 @@ impl import::Reader for Codec {
     }
     fn options(&self, given: &CValue) -> Result<CValue, &'static str> {
         let Obj(map) = given else { return Err("bad_options") };
-        if map.iter().any(|(k, v)| k != "override_unit" || !matches!(v, Bool(_))) {
+        if map.iter().any(|(k, v)| !["flip", "override_unit"].contains(&k.as_str()) || !matches!(v, Bool(_))) {
             return Err("bad_options");
         }
         Ok(given.clone())
@@ -209,6 +216,7 @@ impl import::Reader for Codec {
                     &item.geometry.mesh,
                     Default::default(),
                     &format!(" m in object {}", item.object),
+                    crate::outward::Asked::of(sink),
                     sink,
                     report,
                 )?),
@@ -304,11 +312,12 @@ pub fn prepare(
 ) -> TmfResult<import::PreparedImport> {
     use import::ImportRun;
     let Obj(mut params) = value.clone() else { return Err("bad_params".into()) };
-    if let Some(v) = params.remove("override_unit") {
+    for key in ["override_unit", "flip"] {
+        let Some(v) = params.remove(key) else { continue };
         let Obj(options) = params.entry("options".into()).or_insert_with(|| Obj(BTreeMap::new())) else {
             return Err("bad_options".into());
         };
-        if options.insert("override_unit".into(), v).is_some() {
+        if options.insert(key.into(), v).is_some() {
             return Err("bad_options".into());
         }
     }

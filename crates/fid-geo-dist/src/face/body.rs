@@ -129,7 +129,7 @@ use fid_geo_index::{BvhError, PrimitiveBvh};
 use fid_geo_nurbs::{AnalyticCurve, AnalyticSurface, Curve, Placement};
 use fid_geo_types::{Aabb, FrameRef};
 
-use super::incid::{Incid, IncidError};
+use super::incid::{Incid, IncidError, Unanswered};
 use super::one::{cone_nappe, FaceError, FaceHit, FaceProjection, FaceProjector, FaceQueryOptions};
 use crate::batch::{HitSign, ProjectError, Projection, ProjectionHit, ProjectionOptions, ProjectionTarget};
 use crate::mesh::COORD_LIMIT;
@@ -223,9 +223,26 @@ pub enum BodyError {
 }
 
 impl BodyError {
-    /// A face search that ended without an answer, which a nearer bound may give.
-    fn unconverged(&self) -> bool {
-        matches!(self, BodyError::Face { error, .. } if matches!(**error, FaceError::NonConvergence { .. }))
+    /// A face that has no answer for this point, which a nearer bound may give.
+    fn left_open(&self) -> bool {
+        matches!(self, BodyError::Face { .. }) && self.of_the_point().is_some()
+    }
+
+    /// The reason, when only this point has no answer. Every other error is one of the target or of the
+    /// query, and other points meet it too. A job over many points can go on without such a point, if it
+    /// says so.
+    pub fn of_the_point(&self) -> Option<Unanswered> {
+        match self {
+            BodyError::Incid(e) => e.of_the_point(),
+            BodyError::Face { error, .. } => match **error {
+                // The budget is that of one point's search; it runs out beside the pole of a spline face.
+                FaceError::NonConvergence { .. } | FaceError::Trim(TrimError::Budget) => Some(Unanswered::Search),
+                FaceError::Side => Some(Unanswered::Narrow),
+                _ => None,
+            },
+            BodyError::Trim { error: TrimError::Budget, .. } => Some(Unanswered::Search),
+            _ => None,
+        }
     }
 
     /// A stable machine-readable code.
@@ -995,13 +1012,13 @@ impl<'b> FaceSetTarget<'b> {
         let fopts = FaceQueryOptions { max_distance: max, topo_tol_m: self.tol };
         let mut hits: Hits = Vec::new();
         let mut best = f64::INFINITY;
-        // Faces whose search did not converge, with their errors.
+        // Faces without an answer, with their errors.
         let mut open: Vec<(usize, BodyError)> = Vec::new();
         if brute {
             for m in 0..self.members.len() {
                 if self.allowed(m, opts) {
                     match self.eval(m, p, fopts, &mut hits, &mut best) {
-                        Err(e) if e.unconverged() => open.push((m, e)),
+                        Err(e) if e.left_open() => open.push((m, e)),
                         r => r?,
                     }
                 }
@@ -1032,7 +1049,7 @@ impl<'b> FaceSetTarget<'b> {
                     }
                     match self.eval(m, p, fopts, &mut hits, &mut best) {
                         Ok(()) => {}
-                        Err(e) if e.unconverged() => open.push((m, e)),
+                        Err(e) if e.left_open() => open.push((m, e)),
                         Err(e) => {
                             fail = Some(e);
                             return ControlFlow::Break(());

@@ -369,6 +369,20 @@ impl Normals {
     }
 }
 
+/// What the caller said about a mesh.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Asked {
+    /// It is a measurement.
+    pub(crate) scan: bool,
+    /// Whether to turn it round, or leave it as it is in the file.
+    pub(crate) flip: Option<bool>,
+}
+impl Asked {
+    pub(crate) fn of(sink: &StageSink<'_, '_>) -> Asked {
+        Asked { scan: sink.role() == Some("actual"), flip: sink.flip() }
+    }
+}
+
 /// Decides about a mesh that was read, and says so in the report: the mesh turned round, or `None` when it stays
 /// as it is in the file. A nominal in which a shell seems to be inside out is refused, and so is one whose own
 /// normals say the opposite where nothing else tells; a scan never is. `place` says what the coordinates are.
@@ -376,12 +390,13 @@ pub(crate) fn outward(
     mesh: &Mesh,
     normals: Normals,
     place: &str,
+    asked: Asked,
     sink: &mut StageSink<'_, '_>,
     report: &mut ReportBuilder,
 ) -> Result<Option<Mesh>, IoError> {
     const DECIDE: &str = "Look at the part, or export it again. If it is right as it is, import it with `flip`: \
                           false; to turn the whole file round, with `flip`: true. A measurement has the role actual";
-    let (scan, flip) = (sink.role() == Some("actual"), sink.flip());
+    let Asked { scan, flip } = asked;
     // Refuses, or only says it when the caller has decided or it is a scan.
     let asks = !scan && flip.is_none();
     let mut say = |code: &str, words: &str| {
@@ -432,7 +447,11 @@ pub(crate) fn outward(
     }
     let turn = flip.unwrap_or(seen.inside_out);
     if turn {
-        let why = if flip.is_some() { "as asked for" } else { "its triangles faced into the material" };
+        let why = if flip.is_some() {
+            "as asked for"
+        } else {
+            "its triangles faced into what it encloses. If it is meant as a hollow, import it with `flip`: false"
+        };
         say(
             "mesh_turned",
             &format!("the whole mesh was turned round: {why}. Look at the sign of the first comparison"),

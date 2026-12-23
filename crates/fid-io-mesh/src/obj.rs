@@ -673,7 +673,14 @@ impl Reader for ObjReader {
             }
         }
 
-        if let Some(turned) = crate::outward::outward(&decoded.built.mesh, Default::default(), "", sink, report)? {
+        if let Some(turned) = crate::outward::outward(
+            &decoded.built.mesh,
+            Default::default(),
+            "",
+            crate::outward::Asked::of(sink),
+            sink,
+            report,
+        )? {
             decoded.built.mesh = turned;
         }
         let entity_name = decoded.object_names.first().cloned().unwrap_or_else(|| UntrustedText::new(""));

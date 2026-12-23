@@ -4,7 +4,7 @@
 
 use fid_canon::{parse, CValue};
 use fid_report_pdf::layout::{
-    lay_out, Item, LaidBox, LaidPage, Layout, LayoutError, LayoutWarning, PageSetup, Rect, Setup, MAX_PAGES,
+    lay_out, Item, LaidBox, LaidPage, Layout, LayoutError, LayoutWarning, PageSetup, Rect, Setup, Tone, MAX_PAGES,
 };
 use fid_report_pdf::text::{DefaultStyle, FontSet};
 
@@ -81,7 +81,7 @@ fn value(display: &str, unit: &str, markers: &[&str], labels: &[&str]) -> String
 fn texts(page: &LaidPage) -> Vec<(i64, i64, String)> {
     let line = |item: &Item| match item {
         Item::Line { x, y, runs } => Some((*x, *y, runs.iter().map(|r| r.text.as_str()).collect())),
-        Item::Rule(_) => None,
+        Item::Rule(_) | Item::Tone(_) => None,
     };
     page.boxes.iter().flat_map(|b| &b.items).filter_map(line).collect()
 }
@@ -100,8 +100,14 @@ fn sound(layout: &Layout, setup: &PageSetup) {
             let r = b.rect;
             assert!(r.x >= setup.left * 10 && r.y >= setup.top * 10, "{r:?}");
             assert!(r.x + r.width <= right && r.y + r.height <= bottom, "{r:?}");
+            // A light ground lies under the texts and lines of its cell.
+            let mut ground = false;
             for item in &b.items {
                 let of_item = match item {
+                    Item::Tone(tone) => {
+                        ground = *tone == Tone::Light;
+                        continue;
+                    }
                     Item::Rule(rule) => *rule,
                     Item::Line { x, y, runs } => {
                         let (size, width) = (runs[0].size_um, runs.iter().map(|r| r.advance_um()).sum());
@@ -110,6 +116,9 @@ fn sound(layout: &Layout, setup: &PageSetup) {
                 };
                 assert!(of_item.x >= r.x && of_item.x + of_item.width <= r.x + r.width, "{of_item:?} in {r:?}");
                 assert!(of_item.y >= r.y && of_item.y + of_item.height <= r.y + r.height, "{of_item:?} in {r:?}");
+                if ground {
+                    continue;
+                }
                 let apart = |t: &Rect| {
                     t.x + t.width <= of_item.x
                         || of_item.x + of_item.width <= t.x
@@ -266,7 +275,10 @@ fn a_table_that_its_frame_would_cut_is_refused() {
     for (x, y, width, height) in [(200, 600, 9_000, 1_440), (200, 27_000, 9_000, 9_000), (-9_000, 600, 9_000, 9_000)] {
         match try_frame(x, y, width, height).unwrap_err() {
             LayoutError::UnsupportedBlock { block, reason } => {
-                assert_eq!((block.as_str(), reason), ("grid", "the table does not fit into its designer frame"));
+                assert_eq!(
+                    (block.as_str(), reason.as_ref()),
+                    ("grid", "the table does not fit into its designer frame")
+                );
             }
             other => panic!("{other}"),
         }
@@ -452,7 +464,7 @@ fn invalid_resolved_frame_shapes_and_lengths_are_refused_by_block_id() {
     ];
     for input in bad {
         let e = laid(&report(&[&[input]]), &Setup::default()).unwrap_err();
-        assert_eq!(e, LayoutError::UnsupportedBlock { block: "bad".into(), reason: "invalid designer frame" });
+        assert_eq!(e, LayoutError::UnsupportedBlock { block: "bad".into(), reason: "invalid designer frame".into() });
     }
 }
 
@@ -861,7 +873,9 @@ fn by_stage(stages: usize, names: &[&str], digits: impl Fn(usize, usize) -> Stri
 }
 
 /// REQ-011: a value keeps its digits on one line, however long the names next to it are and however narrow
-/// the page is, or the table is refused. Nothing touches or leaves the page.
+/// the page is, or the table is refused. Nothing touches or leaves the page. Of the widths, 105 mm is that of A6,
+/// 148 mm that of A5 and 210 mm that of A4. A page of 100 mm had such a table when the unit of a value could still stand
+/// on a line of its own.
 #[test]
 fn digits_are_never_torn_apart() {
     let (mut shown_, mut refused) = (0, 0);
@@ -869,7 +883,7 @@ fn digits_are_never_torn_apart() {
         let name = "N".repeat(length);
         let table = by_stage(2, &[&name, "Pin"], |i, s| format!("-12.34{i}{s}"), "");
         let report = report(&[&[block("t", "table", &table)]]);
-        for width in [7_000, 8_000, 10_000, 14_000, 21_000] {
+        for width in [7_000, 8_000, 10_000, 10_500, 14_000, 14_800, 21_000] {
             let mut setup = Setup::default();
             setup.default.width = width;
             match laid(&report, &setup) {
@@ -884,8 +898,12 @@ fn digits_are_never_torn_apart() {
                     shown_ += 1;
                 }
                 Err(e) => {
-                    assert!(width < 10_000, "{length} {width}");
-                    assert_eq!(e.to_string(), "report.unsupported_block{t}: columns that are too wide for the page");
+                    // On a page of 100 mm the unit of a value would have to stand on a line of its own.
+                    assert!(width < 14_000, "{length} {width}");
+                    let e = e.to_string();
+                    let start =
+                        "report.unsupported_block{t}: columns that are too wide for the page; the widest value is \"";
+                    assert!(e.starts_with(start) && e.contains("in the column \"Stage 1 s0\" of \"N"), "{e}");
                     refused += 1;
                 }
             }
@@ -907,7 +925,10 @@ fn digits_are_never_torn_apart() {
         assert_eq!(texts[lines..], ["x".repeat(60), format!("{long} mm")]);
     }
     let e = laid(&report(&[&[text(&run(&"5".repeat(400)))]]), &Setup::default()).unwrap_err();
-    assert_eq!(e.to_string(), "report.unsupported_block{b}: a value wider than its line");
+    assert_eq!(
+        e.to_string(),
+        "report.unsupported_block{b}: \"5555555555555555555555555555555555555555\u{2026}\" is wider than its line"
+    );
 }
 
 /// REQ-003: a page that starts within the rows of a characteristic says again which one it is.
@@ -1056,6 +1077,37 @@ fn limits_are_shown() {
     assert_eq!(of(&[row("")]).unwrap().warnings.len(), 2);
     for rows in [[row(&both), row("")], [row(""), row(&both)]] {
         assert_eq!(of(&rows).unwrap_err().to_string(), "report.unsupported_block{t}: a member is missing");
+    }
+}
+
+/// Both limits stay in the table, whichever rows of results it leaves out because all of them say the same.
+#[test]
+fn a_limit_does_not_go_with_a_row_that_is_left_out() {
+    let of = |uncertainty: [&str; 2], decision: [&str; 2]| {
+        let row = |i: usize| {
+            let uncertainty = format!(r#"{{"kind":"uncertainty_{}","text":"{}"}}"#, uncertainty[i], uncertainty[i]);
+            let decision = format!(r#"{{"labels":[],"outcome":"NOT_DECIDABLE","rule":null,"text":"{}"}}"#, decision[i]);
+            let cells = format!(
+                r#"{{"stage_id":"s","measured":{},"deviation":null,"uncertainty":{uncertainty},"decision":{decision}}}"#,
+                value("1", "mm", &[], &[])
+            );
+            let [nominal, lower, upper] = ["10", "9", "11"].map(|n| value(n, "mm", &[], &[]));
+            let limits = format!(r#"{{"lower":{lower},"upper":{upper}}}"#);
+            format!(
+                r#"{{"name":"A{i}","characteristic_id":"i{i}","limits":{limits},"nominal":{nominal},"cells":[{cells}]}}"#
+            )
+        };
+        let rows = [row(0), row(1)].join(",");
+        let table = format!(r#"{{"schema":"resolved_table@1","stages":["s"],"rows":[{rows}]}}"#);
+        shown(&laid(&report(&[&[block("t", "table", &table)]]), &Setup::default()).unwrap().pages[0]).join(" | ")
+    };
+    for uncertainty in [["not_evaluated"; 2], ["not_evaluated", "class"]] {
+        for decision in [["one"; 2], ["one", "other"]] {
+            let texts = of(uncertainty, decision);
+            for limit in ["10 mm", "min 9 mm", "max 11 mm"] {
+                assert_eq!(texts.matches(limit).count(), 2, "{limit}: {texts}");
+            }
+        }
     }
 }
 
@@ -1293,4 +1345,320 @@ fn a_row_higher_than_a_page_starts_at_once() {
             }
         }
     }
+}
+
+/// A form: a bar with its heading, a box around every cell, and cells that look as they say.
+fn form(look: &str, rows: &str) -> String {
+    let payload = format!(
+        r#"{{"schema":"resolved_table@1","header":["","Value"],"rows":{rows},"form_look":{look},"none":"nothing"}}"#
+    );
+    block("f", "table", &payload)
+}
+
+#[test]
+fn a_form_has_boxes_and_marks() {
+    const LOOK: &str = r#"{"band":"Part","widths":["40","60"]}"#;
+    const ROWS: &str = r#"[[{"kind":"text","text":"Name","look":"label"},{"kind":"text","text":"not given","look":"faint"}],
+        [{"kind":"text","text":"Size","look":"label"},{"kind":"text","text":"8.031 mm","look":"marked"}]]"#;
+    let layout = lay(&report(&[&[form(LOOK, ROWS)]]));
+    assert_eq!(shown(&layout.pages[0]), ["Part", "Value", "Name", "not given", "Size", "8.031 mm"]);
+    let fonts = FontSet::bundled().unwrap();
+    let strong = fonts.default_style(DefaultStyle::Strong).unwrap().clone();
+    let mut tone = Tone::Black;
+    let (mut grounds, mut toned, mut upright) = (vec![], vec![], std::collections::BTreeSet::new());
+    for item in layout.pages[0].boxes.iter().flat_map(|b| &b.items) {
+        match item {
+            Item::Tone(t) => tone = *t,
+            Item::Rule(rect) if tone == Tone::Light => grounds.push((rect.x - BODY.x, rect.width)),
+            Item::Rule(rect) if rect.height > rect.width => drop(upright.insert(rect.x - BODY.x)),
+            Item::Line { runs, .. } => {
+                toned.push((runs[0].text.clone(), tone, runs[0].font == strong));
+            }
+            Item::Rule(_) => {}
+        }
+    }
+    assert_eq!(tone, Tone::Black, "what comes after the form is black");
+    // The bar, both titles, the label and the label with the marked value.
+    let (all, left, right) = ((100, 169_800), (100, 67_900), (68_100, 101_800));
+    assert_eq!(grounds, [all, left, right, left, left, right]);
+    assert_eq!(upright.into_iter().collect::<Vec<_>>(), [0, 68_000, 169_900]);
+    let of = |text: &str| toned.iter().find(|(t, ..)| t == text).map(|(_, tone, strong)| (*tone, *strong)).unwrap();
+    assert_eq!(of("not given"), (Tone::Grey, false));
+    assert_eq!(of("8.031 mm"), (Tone::Black, true), "a mark is in bold type too");
+    assert_eq!(of("Name"), (Tone::Black, false));
+
+    let empty = lay(&report(&[&[form(LOOK, "[]")]]));
+    assert_eq!(shown(&empty.pages[0]), ["Part", "Value", "nothing"]);
+    // The widths are a wish: a value that does not fit gets the room that it needs.
+    let long = format!(r#"[[{{"kind":"source_value","text":"{}"}},{{"kind":"text","text":"x"}}]]"#, "8".repeat(60));
+    assert!(shown(&lay(&report(&[&[form(LOOK, &long)]])).pages[0]).contains(&"8".repeat(60)));
+
+    for bad in
+        [r#"{"widths":["40"]}"#, r#"{"widths":["40","61"]}"#, r#"{"widths":["0","9"]}"#, r#"{"widths":["x","9"]}"#]
+    {
+        let refused = laid(&report(&[&[form(bad, ROWS)]]), &Setup::default());
+        assert!(matches!(refused, Err(LayoutError::UnsupportedBlock { .. })), "{bad}");
+    }
+    let odd = ROWS.replace("faint", "tiny");
+    assert!(laid(&report(&[&[form(LOOK, &odd)]]), &Setup::default()).is_err());
+}
+
+/// A form that has no room for its heading and its first row starts on the next page.
+#[test]
+fn the_heading_of_a_form_stays_with_its_first_row() {
+    let row = r#"[[{"kind":"text","text":"Name","look":"label"},{"kind":"text","text":"x"}]]"#;
+    let heading = block("h", "text", r#"{"schema":"resolved_text@1","key":"a.heading","text":"Heading"}"#);
+    let of = |lines: usize, band: &str| {
+        let above = words("w", &vec!["w"; lines].join("\\n"));
+        let look = format!(r#"{{"band":"{band}"}}"#);
+        laid(&report(&[&[above, heading.clone(), form(&look, row)]]), &Setup::default())
+    };
+    // The bar has one line, two or a part number without a break.
+    for band in ["Part", "Part\\nof two lines", &format!("Part\\n{}", "8".repeat(200))] {
+        for lines in 1..60 {
+            let layout = of(lines, band).unwrap();
+            let with = |text: &str| layout.pages.iter().position(|p| shown(p).iter().any(|t| t == text)).unwrap();
+            assert_eq!((with("Heading"), with("Part")), (with("Name"), with("Name")), "{lines} {band}");
+        }
+    }
+    let e = of(1, &vec!["Part"; 100].join("\\n")).unwrap_err();
+    assert_eq!(e.to_string(), "report.unsupported_block{f}: a heading of a form that leaves no room for a row");
+}
+
+/// The label, value, label and value of a form stay beside each other, whatever is in them.
+#[test]
+fn a_form_is_never_split_into_groups() {
+    let cell = |kind: &str, text: &str| format!(r#"{{"kind":"{kind}","text":"{text}"}}"#);
+    let of = |kind: &str, first: &str, second: &str| {
+        let row = [cell("text", "Part number"), cell(kind, first), cell("text", "Serial number"), cell(kind, second)];
+        let payload = format!(
+            r#"{{"schema":"resolved_table@1","header":["","","",""],"rows":[[{}]],"form_look":{{"band":"Part","widths":["24","26","24","26"]}}}}"#,
+            row.join(",")
+        );
+        laid(&report(&[&[block("f", "table", &payload)]]), &Setup::default())
+    };
+    // Where each text starts, and how far down.
+    let lines = |layout: &Layout| -> Vec<(String, i64, i64)> {
+        let items = layout.pages[0].boxes.iter().flat_map(|b| &b.items);
+        let line = |item: &Item| match item {
+            Item::Line { x, y, runs } => Some((runs.iter().map(|r| r.text.as_str()).collect(), *x, *y)),
+            _ => None,
+        };
+        items.filter_map(line).collect()
+    };
+    let long = "8".repeat(200);
+    // A text without a break is broken in its cell; a value is not, and the labels make room for it.
+    for (kind, value, whole) in [("text", long.as_str(), false), ("source_value", &long[..60], true)] {
+        let layout = of(kind, value, "SN").unwrap();
+        let lines = lines(&layout);
+        let at = |text: &str| lines.iter().find(|(t, ..)| t.starts_with(text)).map(|(_, x, y)| (*x, *y)).unwrap();
+        let (part, serial, own) = (at("Part "), at("Serial"), at("SN"));
+        assert!(part.0 < serial.0 && serial.0 < own.0 && part.1 == serial.1 && serial.1 == own.1, "{lines:?}");
+        let digits: Vec<_> = lines.iter().filter(|(t, ..)| t.starts_with('8')).collect();
+        assert!(digits.iter().all(|(_, x, _)| part.0 < *x && *x < serial.0));
+        assert_eq!(digits.iter().map(|(t, ..)| t.len()).sum::<usize>(), value.len());
+        assert_eq!(digits.len() == 1, whole);
+    }
+    let refused = of("source_value", &long[..60], &long[..60]).unwrap_err();
+    assert_eq!(refused.to_string(), "report.unsupported_block{f}: a form with values too wide for the page; the widest value is \"8888888888888888888888888888888888888888\u{2026}\" of \"Part number\"");
+}
+
+/// The texts of the lines of a page, in the order in which they are drawn.
+fn all_lines(layout: &Layout) -> Vec<String> {
+    let items = layout.pages.iter().flat_map(|page| page.boxes.iter().flat_map(|b| &b.items));
+    let line = |item: &Item| match item {
+        Item::Line { runs, .. } => Some(runs.iter().map(|run| run.text.as_str()).collect::<String>()),
+        _ => None,
+    };
+    items.filter_map(line).collect()
+}
+
+/// No line ends within a number, between a number and its unit, or within the number of a balloon, also where a
+/// table gives them as texts and is too narrow for all its words.
+#[test]
+fn a_number_is_never_broken() {
+    const VALUE: &str = "-12500.012345 mm";
+    let cell = |kind: &str, text: &str| format!(r#"{{"kind":"{kind}","text":"{text}"}}"#);
+    let row = [
+        cell("source_value", "C1021"),
+        cell("text", "Diameter: 12500.000000 mm +0.025000 / 0\\nOther limits in the source file: min 12499.950000 mm"),
+        cell("text", "-12500.012345 mm, below min"),
+        cell("text", "not decided"),
+        cell("source_value", "SN-2026-000123-A"),
+        cell("text", &"transcribed".repeat(6)),
+    ];
+    let header = ["Balloon", "Design requirement", "Measured result [a]", "Conformance decision", "Serial", "Tool"];
+    let table = |form: &str, times: usize| {
+        let row = row.join(",");
+        let more = vec![cell("text", VALUE); times].join(",");
+        let header: Vec<_> =
+            header.iter().copied().chain(vec!["Measured"; times]).map(|h| format!("\"{h}\"")).collect();
+        let row = if times == 0 { row } else { format!("{row},{more}") };
+        format!(r#"{{"schema":"resolved_table@1","header":[{}],"rows":[[{row}]]{form}}}"#, header.join(","))
+    };
+    let look = r#","form_look":{"widths":["8","26","18","18","15","15"]}"#;
+    for payload in [table(look, 0), table("", 0), table("", 8)] {
+        let lines = all_lines(&lay(&report(&[&[block("t", "table", &payload)]])));
+        for kept in ["C1021", "12500.000000 mm", "+0.025000 / 0", "12499.950000 mm", VALUE, "SN-2026-000123-A"] {
+            assert!(lines.iter().any(|line| line.contains(kept)), "{kept}: {lines:?}");
+        }
+        for title in ["Balloon", "requirement", "Conformance"] {
+            assert!(lines.iter().any(|line| line.contains(title)), "{title}: {lines:?}");
+        }
+    }
+    // Other ways to write a number or an identifier, with more and more columns until there is no room for all.
+    for (kept, least) in [
+        ("\u{d8}12500.000", 10),
+        ("R12500.0005", 10),
+        ("12500.001-12500.025", 10),
+        ("12500.001\u{2013}12500.025", 10),
+        ("12500.0005mm", 10),
+        ("1.2500005e-6", 10),
+        ("1.25x10^-5", 10),
+        ("2.5E-05 / mm", 10),
+        ("12.5 cm", 10),
+        ("12.5 inch", 10),
+        ("12.5 kg", 10),
+        ("12.5 \u{b0}C", 10),
+        ("25 N / mm\u{b2}", 10),
+        ("0.1234567890123456789012345678901234567890 mm", 4),
+        ("1234567890123456.000001\u{2013}1234567890123456.000002", 3),
+    ] {
+        let refused = (1..40).find(|more| {
+            let cells = [vec![cell("text", kept)], vec![cell("source_value", "of"); *more]].concat().join(",");
+            let header = vec!["\"x\""; 1 + more].join(",");
+            let payload =
+                format!(r#"{{"schema":"resolved_table@1","header":[{header}],"rows":[[{cells}]],"form_look":{{}}}}"#);
+            let Ok(layout) = laid(&report(&[&[block("t", "table", &payload)]]), &Setup::default()) else { return true };
+            let lines = all_lines(&layout);
+            assert!(lines.iter().any(|line| line == kept), "{kept}: {lines:?}");
+            false
+        });
+        assert!(refused.is_some_and(|more| more > least), "{kept}: {refused:?}");
+    }
+    // A paragraph, too, and a page that has no room for a number has no report.
+    for blanks in 0..40 {
+        let text = format!("{} {VALUE} and \u{b1}0.020 mm", "x".repeat(60 + blanks));
+        let lines = all_lines(&lay(&report(&[&[words("w", &text)]])));
+        assert!(lines.iter().any(|line| line.contains(VALUE)), "{lines:?}");
+        assert!(lines.iter().any(|line| line.contains("\u{b1}0.020 mm")), "{lines:?}");
+    }
+    let wide = table(r#","form_look":{}"#, 6);
+    let refused = laid(&report(&[&[block("t", "table", &wide)]]), &Setup::default()).unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "report.unsupported_block{t}: a form with values too wide for the page; the widest value is \"-12500.012345 mm, \
+         below min\" in the column \"Measured result [a]\" of \"C1021\""
+    );
+}
+
+/// The name of a part or an order in a text is broken only where its column has no room for it.
+#[test]
+fn an_identifier_in_a_text_stays_whole_where_it_can() {
+    let table = |more: usize| {
+        let cells = [
+            vec![r#"{"kind":"text","text":"SN-HOUSING-2026-0001 / 23"}"#.to_owned()],
+            vec![r#"{"kind":"text","text":"some words of free text in the way"}"#.to_owned(); more],
+        ];
+        let header = vec!["\"x\""; 1 + more].join(",");
+        format!(r#"{{"schema":"resolved_table@1","header":[{header}],"rows":[[{}]]}}"#, cells.concat().join(","))
+    };
+    for more in 1..5 {
+        let lines = all_lines(&lay(&report(&[&[block("t", "table", &table(more))]])));
+        assert!(lines.iter().any(|line| line.contains("SN-HOUSING-2026-0001")), "{more}: {lines:?}");
+    }
+}
+
+/// A note of a table with its own signs is below it once, and no sign can have two meanings.
+#[test]
+fn a_table_with_signs_of_its_own() {
+    let labelled = format!(r#"{{"kind":"value","value":{}}}"#, value("8.031", "mm", &[], &["claimed"]));
+    let of = |cell: &str, notes: &str| {
+        let rows = format!(r#"[{cell}],[{{"kind":"text","text":"2 mm [a]"}}]"#);
+        let payload = format!(r#"{{"schema":"resolved_table@1","header":["T"],"rows":[{rows}],{notes}}}"#);
+        laid(&report(&[&[block("t", "table", &payload)]]), &Setup::default())
+    };
+    let plain = r#"{"kind":"text","text":"1 mm [b]"}"#;
+    let both = r#""row_notes":[["[b] rounded","[a] claimed"],["[a] claimed"]]"#;
+    let layout = of(plain, both).unwrap();
+    assert_eq!(shown(&layout.pages[0]), ["T", "1 mm [b]", "2 mm [a]", "[a] claimed", "[b] rounded"]);
+    for (cell, notes, why) in [
+        (labelled.as_str(), both, "a table with signs of its own and values with labels"),
+        (plain, r#""row_notes":[["[a] claimed"],["[a] rounded"]]"#, "a sign with two meanings"),
+        (plain, r#""row_notes":[["claimed"],[]]"#, "a note without a sign"),
+        (plain, r#""notes":["[a] claimed"]"#, "notes that do not say to which rows they belong"),
+    ] {
+        let e = of(cell, notes).unwrap_err();
+        assert_eq!(e.to_string(), format!("report.unsupported_block{{t}}: {why}"));
+    }
+}
+
+/// The looks of forms change nothing for a table that does not ask for them. The digest is the one of the
+/// layout before there were forms.
+#[test]
+fn a_table_that_is_no_form_stays_as_it_was() {
+    let labelled = value("8.031", "mm", &[], &["interpretation: provisional"]);
+    let rows = format!(
+        r#"[[{{"kind":"text","text":"Bore"}},{{"kind":"value","value":{labelled}}},{{"kind":"missing","text":"not provided"}}]]"#
+    );
+    let plain = format!(r#"{{"schema":"resolved_table@1","header":["Name","Value",""],"rows":{rows}}}"#);
+    let empty = r#"{"schema":"resolved_table@1","header":["Name"],"rows":[]}"#;
+    let layout = lay(&report(&[&[words("w", "Above"), block("t", "table", &plain), block("e", "table", empty)]]));
+    let digest = fid_canon::digest_bytes(&layout.to_canonical_bytes().unwrap());
+    assert_eq!(
+        fid_types::Digest::from_bytes(digest.0).as_str(),
+        "sha256:666dbf58ca049aab5fd95563d8d6a2f0f14f61f10062adafd632e8f014155655"
+    );
+}
+
+/// A table by stage that is too wide for the page has the stage in front of each group of its columns.
+#[test]
+fn a_split_table_repeats_the_stage() {
+    let titles = ["Characteristic", "Stage", "Value", "Nominal", "Limits", "Compared", "Status", "Source"];
+    let long = "a rather long text of a cell";
+    let row = |stage: &str| {
+        let cells = ["Height", stage, "20.010 mm", long, long, long, long, long];
+        let cells: Vec<String> = cells.iter().map(|c| format!(r#"{{"kind":"source_value","text":"{c}"}}"#)).collect();
+        format!("[{}]", cells.join(","))
+    };
+    let table = |named: &str| {
+        let titles: Vec<String> = titles.iter().map(|t| format!("\"{t}\"")).collect();
+        let rows = ["Op 10", "Op 20"].map(row).join(",");
+        format!(r#"{{"schema":"resolved_table@1","header":[{}],{named}"rows":[{rows}]}}"#, titles.join(","))
+    };
+    let times = |payload: &str, text: &str| {
+        let layout = lay(&report(&[&[block("t", "table", payload)]]));
+        all_lines(&layout).iter().filter(|line| *line == text).count()
+    };
+    let both = table(r#""named":"2","#);
+    let groups = times(&both, "Characteristic");
+    assert!(groups > 1, "the table has to be split");
+    for text in ["Stage", "Op 10", "Op 20"] {
+        assert_eq!(times(&both, text), groups, "{text}");
+        assert_eq!(times(&table(""), text), 1, "{text}");
+    }
+    for named in ["0", "3", "two"] {
+        let payload = table(&format!(r#""named":"{named}","#));
+        assert!(laid(&report(&[&[block("t", "table", &payload)]]), &Setup::default()).is_err(), "{named}");
+    }
+}
+
+/// `1 000 mm` is one number, also in the name of a characteristic. Numbers of a list are not.
+#[test]
+fn a_number_with_blanks_is_whole() {
+    use fid_report_pdf::layout::content::unbroken;
+    let kept = |text: &str| -> Vec<String> { unbroken(text, false).into_iter().map(|r| text[r].to_owned()).collect() };
+    for (text, whole) in [
+        ("Bore at 1 000 mm depth", "1 000 mm"),
+        ("(-12 500.25 um)", "(-12 500.25 um)"),
+        ("Length 1 000 000 mm, left", "1 000 000 mm,"),
+        ("at most 1 250, then", "1 250,"),
+    ] {
+        assert!(kept(text).iter().any(|k| k == whole), "{text}: {:?}", kept(text));
+    }
+    for apart in ["Bore 12 25", "Bore 1000 250", "Bore 1 0000", "Bore 1, 250"] {
+        assert!(kept(apart).iter().all(|k| !k.contains(' ')), "{apart}: {:?}", kept(apart));
+    }
+    let list = ["100"; 40].join(" ");
+    assert!(kept(&list).iter().all(|k| k.len() <= 19), "a list of numbers has room on every page");
 }

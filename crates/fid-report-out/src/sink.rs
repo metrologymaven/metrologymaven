@@ -16,9 +16,64 @@ use fid_store::layout::is_network_folder;
 use fid_types::Digest;
 use std::collections::BTreeSet;
 use std::fmt;
+use unicode_normalization::UnicodeNormalization as _;
 
 /// Most bytes of an [`ExportName`].
 pub const MAX_EXPORT_NAME_BYTES: usize = 128;
+
+/// Why something is no [`ExportName`]. A person reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NameProblem {
+    Empty,
+    /// In bytes: how long it is, and how long it may be.
+    TooLong(usize, usize),
+    Character(char),
+    Start(char),
+    End(char),
+    /// The name of a Windows device.
+    Reserved(String),
+    /// The ending that the file has to have.
+    Ending(&'static str),
+}
+
+/// `c` in a sentence. One that nobody sees is given by its number.
+fn shown(c: char) -> String {
+    match c {
+        ' ' => "a blank".to_owned(),
+        '.' => "a dot".to_owned(),
+        c if hidden(c) || c.is_whitespace() => format!("the invisible character U+{:04X}", u32::from(c)),
+        c => format!("the character {c}"),
+    }
+}
+
+impl fmt::Display for NameProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NameProblem::Empty => f.write_str("the file has no name."),
+            NameProblem::TooLong(is, most) => write!(
+                f,
+                "the file name is too long. It has {is} bytes, and {most} are allowed; a letter that is not a to z takes \
+                 2 to 4."
+            ),
+            NameProblem::Character(c) => {
+                write!(f, "a file name cannot have {} in it: not every computer allows it.", shown(*c))
+            }
+            NameProblem::Start(c) => write!(f, "a file name cannot start with {}.", shown(*c)),
+            NameProblem::End(c) => write!(f, "a file name cannot end with {}.", shown(*c)),
+            NameProblem::Reserved(name) => {
+                write!(f, "no file can have the name {name}: Windows keeps it for a device. Take another one.")
+            }
+            NameProblem::Ending(ending) => write!(f, "the name of this file has to end with {ending}."),
+        }
+    }
+}
+
+/// Characters that a person does not see: controls, line ends, and those that turn the direction of the text, so that
+/// `gpj.exe` could look like `exe.jpg`. The joiners stay, since words of some languages have them.
+const fn hidden(c: char) -> bool {
+    matches!(c, '\0'..='\u{1f}' | '\u{7f}'..='\u{9f}' | '\u{ad}' | '\u{61c}' | '\u{200b}' | '\u{200e}' | '\u{200f}'
+        | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff0}'..='\u{ffff}')
+}
 
 /// Errors of the export envelope. [`ExportError::code`] is stable.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,7 +85,7 @@ pub enum ExportError {
     /// The caller did not name the root as local, or it is on a network file system.
     RootNotLocal { root: RootId },
     /// The file name breaks the rule of [`ExportName`].
-    NameInvalid,
+    NameInvalid(NameProblem),
     /// The file exists and overwriting was not asked for.
     Exists { name: ExportName },
     /// [`crate::RendererVersion`] with an ID or a version that is not allowed.
@@ -45,7 +100,7 @@ impl ExportError {
             ExportError::RawPathForbidden => "raw_path_forbidden",
             ExportError::RootNotFound => "root_not_found",
             ExportError::RootNotLocal { .. } => "report.export_root_not_local",
-            ExportError::NameInvalid => "report.export_name_invalid",
+            ExportError::NameInvalid(_) => "report.export_name_invalid",
             ExportError::Exists { .. } => "report.export_exists",
             ExportError::RendererInvalid => "report.export_renderer_invalid",
             ExportError::Io { .. } => "report.export_io",
@@ -59,6 +114,7 @@ impl fmt::Display for ExportError {
             ExportError::RootNotLocal { root } => write!(f, "{}{{{root}}}", self.code()),
             ExportError::Exists { name } => write!(f, "{}{{{}}}", self.code(), name.as_str()),
             ExportError::Io { kind } => write!(f, "{}{{{kind}}}", self.code()),
+            ExportError::NameInvalid(problem) => write!(f, "{}: {problem}", self.code()),
             _ => f.write_str(self.code()),
         }
     }
@@ -66,24 +122,69 @@ impl fmt::Display for ExportError {
 
 impl std::error::Error for ExportError {}
 
-/// The file name of an export: 1 to 128 ASCII letters, digits, `.`, `_` and `-`, not starting with
-/// `.`, and a name that means the same file on every platform (`CON.pdf` and `a.` do not).
+/// The file name of an export: letters of every language, digits, blanks and signs, up to [`MAX_EXPORT_NAME_BYTES`]. It
+/// is one that Windows, macOS and Linux all take and that means the same file on each (`CON.pdf` and `a.` do not), and it
+/// starts with no dot, which would hide the file. A letter with a mark on it can be written as one character or as two;
+/// both are the same name, which is kept in the first form (NFC).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportName(String);
 
 impl ExportName {
     pub fn parse(text: &str) -> Result<ExportName, ExportError> {
-        let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-');
-        let ok = !text.is_empty()
-            && text.len() <= MAX_EXPORT_NAME_BYTES
-            && !text.starts_with('.')
-            && text.bytes().all(plain)
-            && fid_io_reg::RelPath::parse(text).is_ok();
-        if ok {
-            Ok(ExportName(text.to_owned()))
-        } else {
-            Err(ExportError::NameInvalid)
+        ExportName::within(text, MAX_EXPORT_NAME_BYTES).map_err(ExportError::NameInvalid)
+    }
+
+    /// The start of the names of several files, each of which ends with something of at most `more` bytes.
+    pub fn base(text: &str, more: usize) -> Result<ExportName, ExportError> {
+        ExportName::within(text, MAX_EXPORT_NAME_BYTES.saturating_sub(more)).map_err(ExportError::NameInvalid)
+    }
+
+    /// `text`, which has to end with `ending`.
+    pub fn ending(text: &str, ending: &'static str) -> Result<ExportName, ExportError> {
+        let name = ExportName::parse(text)?;
+        match name.0.ends_with(ending) {
+            true => Ok(name),
+            false => Err(ExportError::NameInvalid(NameProblem::Ending(ending))),
         }
+    }
+
+    fn within(text: &str, most: usize) -> Result<ExportName, NameProblem> {
+        let name: String = text.nfc().collect();
+        let edge = |c: char| c == '.' || c.is_whitespace();
+        let (Some(first), Some(last)) = (name.chars().next(), name.chars().next_back()) else {
+            return Err(NameProblem::Empty);
+        };
+        if let Some(c) = name.chars().find(|c| hidden(*c) || r#"/\:*?"<>|"#.contains(*c)) {
+            return Err(NameProblem::Character(c));
+        }
+        if edge(first) {
+            return Err(NameProblem::Start(first));
+        }
+        if edge(last) {
+            return Err(NameProblem::End(last));
+        }
+        if name.len() > most {
+            return Err(NameProblem::TooLong(name.len(), most));
+        }
+        // What is left of what the writer refuses is a device.
+        if fid_io_reg::RelPath::parse(&name).is_err() {
+            return Err(NameProblem::Reserved(name.split('.').next().unwrap_or(&name).to_owned()));
+        }
+        Ok(ExportName(name))
+    }
+
+    /// The name as `folder` has it: of a file whose name is composed in another way, that one. Else there would be two
+    /// files that nobody can tell apart.
+    fn spelled(self, folder: &std::path::Path) -> std::io::Result<ExportName> {
+        if self.0.is_ascii() || folder.join(&self.0).symlink_metadata().is_ok() {
+            return Ok(self);
+        }
+        for entry in std::fs::read_dir(folder)? {
+            if let Some(name) = entry?.file_name().to_str().filter(|name| name.nfc().eq(self.0.chars())) {
+                return Ok(ExportName(name.to_owned()));
+            }
+        }
+        Ok(self)
     }
 
     pub fn as_str(&self) -> &str {
@@ -212,6 +313,21 @@ impl<'a> ExportSink<'a> {
         Ok(ExportReceipt { root, name, bytes: size, sha256, replaced })
     }
 
+    /// The file `name` of the root, if it is a plain file of at most `max` bytes.
+    pub(crate) fn existing(&self, root: &str, name: &str, max: u64) -> Result<Option<Vec<u8>>, ExportError> {
+        let folder = self.roots.export_folder(ExportRoot::parse(root)?.id()).ok_or(ExportError::RootNotFound)?;
+        let name = ExportName::parse(name)?.spelled(folder);
+        let path = folder.join(name.map_err(|e| ExportError::Io { kind: kind_name(e.kind()) })?.as_str());
+        // A link can lead anywhere.
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() && meta.len() <= max => {}
+            Ok(_) => return Ok(None),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(ExportError::Io { kind: kind_name(e.kind()) }),
+        }
+        std::fs::read(path).map(Some).map_err(|e| ExportError::Io { kind: kind_name(e.kind()) })
+    }
+
     fn target(
         &self,
         principal: Principal,
@@ -228,6 +344,7 @@ impl<'a> ExportSink<'a> {
         if !local {
             return Err(ExportError::RootNotLocal { root: root.0 });
         }
+        let name = name.spelled(folder).map_err(|e| ExportError::Io { kind: kind_name(e.kind()) })?;
         let target = self.roots.resolve_export(principal, &format!("{root}/{}", name.as_str()));
         let target = target.map_err(|e| refusal(e, &name))?;
         Ok((root, name, target))

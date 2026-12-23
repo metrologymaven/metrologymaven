@@ -3,7 +3,7 @@
 //! The texts are those of [`crate::layout`], which takes them unchanged from the formatter; nothing here
 //! formats, rounds or converts a value.
 
-use crate::layout::{Item, LaidPage, Rect};
+use crate::layout::{Item, LaidPage, Rect, Tone};
 use crate::text::pdf::{check_coord, fmt_milli, milli_points, text_object};
 use crate::text::{FontId, Subset, TextError};
 use std::collections::BTreeMap;
@@ -47,6 +47,11 @@ pub(crate) fn content(page: &LaidPage, fonts: &Fonts) -> Result<Vec<u8>, TextErr
         }
         for item in &b.items {
             match item {
+                Item::Tone(tone) => out.extend_from_slice(match tone {
+                    Tone::Black => b"0 g\n",
+                    Tone::Grey => b"0.4 g\n",
+                    Tone::Light => b"0.9 g\n",
+                }),
                 Item::Rule(rect) => out.extend_from_slice(rule(page.height, rect)?.as_bytes()),
                 Item::Line { x, y, runs } => {
                     check_coord(*y)?;

@@ -6,8 +6,9 @@ mod cloud;
 mod compare;
 mod cut;
 mod decim;
+mod earlier;
 mod edge;
-pub use compare::{behind, not_judged, SURFACE_BIN};
+pub use compare::{behind, SURFACE_BIN};
 mod group;
 mod help;
 mod index;
@@ -302,9 +303,6 @@ pub struct Project {
     /// Whether a statement about a place says how large a defect could be missed. Off: two readers found cases in
     /// which the size was too small (D-130).
     pub sizes: bool,
-    /// Takes every piece of a mesh whose file splits its surface for a surface with a border, as versions did that
-    /// did not join them. The host sets it only to compute again what such a version recorded.
-    pub pieces: bool,
 }
 
 /// What meshing a cloud, or taking points out of it, did to the shape.
@@ -428,23 +426,14 @@ impl Project {
             .collect::<Result<Vec<_>>>()?;
         let command = CommandId::parse(&format!("{}@1", spec.id)).map_err(|_| bad())?;
         let mut outputs = Vec::new();
-        let mut results = Vec::new();
         let params_hash = hash(&params)?;
-        // The same call to a version that did not join the pieces of a surface gave other values. Its result stays
-        // in the project, so this one has another name.
-        let split = |id: &Uuid| {
-            self.elements.get(id).is_some_and(|e| !matches!(e, Element::Cloud(_)))
-                && self.mesh(*id).is_ok_and(|m| fid_geo_dist::surface::joined(m.mesh()).is_some_and(|j| j.in_pieces()))
-        };
-        let joined = !self.pieces && spec.id.starts_with("compare.") && pending.inputs.iter().any(split);
-        let kind = if joined { "surface" } else { "scan" };
         for (i, out) in pending.outputs.iter().enumerate() {
             let id = derive_id(
                 self.namespace,
                 &Derivation {
                     command: command.clone(),
                     params: params_hash,
-                    output: format!("{kind}_{i}"),
+                    output: format!("scan_{i}"),
                     inputs: inputs.clone(),
                 },
             )
@@ -454,11 +443,15 @@ impl Project {
             }
             let d = out.digest();
             outputs.push((id, d));
-            results.push(obj([("element", text(&id.to_string())), ("digest", text(d.as_str()))]));
         }
-        let result = obj([("outputs", CValue::Arr(results)), ("report", pending.report)]);
+        let answer = |outputs: &[(Uuid, Digest)], report: CValue| {
+            let row =
+                |(id, d): &(Uuid, Digest)| obj([("element", text(&id.to_string())), ("digest", text(d.as_str()))]);
+            obj([("outputs", CValue::Arr(outputs.iter().map(row).collect())), ("report", report)])
+        };
+        let mut result = answer(&outputs, pending.report.clone());
         let result_digest = hash(&result)?;
-        let entry = JournalEntry { command, params, inputs, outputs, result_digest };
+        let mut entry = JournalEntry { command, params, inputs, outputs, result_digest };
         // A repeat of the same derivation names the same immutable elements.
         // Only reuse a complete, journalled output set. Never replace an import
         // or silently repair a missing or modified member of a previous set.
@@ -468,13 +461,9 @@ impl Project {
                 old.outputs.iter().any(|(id, _)| entry.outputs.iter().any(|(candidate, _)| candidate == id))
             });
         if occupied || prior.is_some() {
-            let unchanged = prior == Some(&entry)
-                && entry.outputs.iter().zip(&pending.outputs).all(|((id, digest), output)| {
-                    self.elements.get(id).is_some_and(|old| old.same_output(output, *digest))
-                });
-            if !unchanged {
-                return Err(Error::new("scan.id_collision"));
-            }
+            let stands = prior.and_then(|prior| self.repeated(prior, &entry, &pending.outputs));
+            entry = stands.ok_or_else(|| Error::new("scan.id_collision"))?;
+            result = answer(&entry.outputs, pending.report);
         } else {
             for ((id, _), el) in entry.outputs.iter().zip(pending.outputs) {
                 self.elements.insert(*id, el);
@@ -502,7 +491,6 @@ impl Default for Project {
             copies: BTreeMap::new(),
             indexes: Indexes::default(),
             sizes: false,
-            pieces: false,
         }
     }
 }

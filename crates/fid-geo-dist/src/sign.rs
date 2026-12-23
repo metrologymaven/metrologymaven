@@ -648,14 +648,13 @@ impl PseudoNormals {
         let mut parent: Vec<u64> = Vec::new();
         reserve(&mut parent, nt)?;
         parent.extend(0..nt);
+        let doubt = |h: &[u64; 3]| doubtful.binary_search_by_key(&(h[0], h[1]), |d| (d.0.into(), d.1.into())).is_ok();
         let mut edges: Vec<EdgeNormal> = Vec::new();
         reserve(&mut edges, half.len() as u64)?;
         for run in half.chunk_by(|x, y| x[0] == y[0] && x[1] == y[1]) {
             let (first, rest) = run.split_first().ok_or(SignError::Inconsistent)?;
-            let doubt =
-                |h: &[u64; 3]| doubtful.binary_search_by_key(&(h[0], h[1]), |d| (d.0.into(), d.1.into())).is_ok();
             let status = match run {
-                [h] if doubt(h) => Some(SignUndefined::NonManifold),
+                [h, ..] if doubt(h) => Some(SignUndefined::NonManifold),
                 [_] => Some(SignUndefined::Boundary),
                 [x, y] if (x[2] & 1) == (y[2] & 1) => Some(SignUndefined::Misoriented),
                 [_, _] => None,
@@ -663,7 +662,8 @@ impl PseudoNormals {
             };
             let t0 = first[2] >> 1;
             let t1 = rest.first().map_or(t0, |h| h[2] >> 1);
-            for h in rest {
+            // What only touches there keeps a side of its own.
+            for h in rest.iter().filter(|_| !doubt(first)) {
                 union(&mut parent, t0, h[2] >> 1);
             }
             let feature = FeatureNormal { status, ..ZERO_NORMAL };
@@ -676,6 +676,7 @@ impl PseudoNormals {
         for run in half.chunk_by(|x, y| x[0] == y[0] && x[1] == y[1]) {
             let status = match run {
                 [_] => None,
+                [h, ..] if doubt(h) => None,
                 [x, y] if (x[2] & 1) == (y[2] & 1) => Some(SignUndefined::Misoriented),
                 [_, _] => None,
                 _ => Some(SignUndefined::NonManifold),
@@ -1037,6 +1038,31 @@ impl<'m> SignTarget<'m> {
     pub fn new(target: MeshTarget<'m>) -> Result<SignTarget<'m>, SignError> {
         let normals = PseudoNormals::build(target.mesh())?;
         Ok(SignTarget { target, normals })
+    }
+
+    /// How many triangles have no side, because they or others of their surface contradict each other about it.
+    pub fn without_side(&self) -> u64 {
+        let bad = |t: &&Topology| matches!(t, Some(SignUndefined::NonManifold | SignUndefined::Misoriented));
+        self.normals.triangle.iter().filter(bad).count() as u64
+    }
+
+    /// Whether the mesh is closed and its triangles face into it, so that every sign is the opposite of what the
+    /// surface of a body has. Six times the volume is summed as it comes; what rounding could turn is not said.
+    pub fn inside_out(&self) -> bool {
+        let closed = |e: &EdgeNormal| matches!(e.feature.status, None | Some(SignUndefined::Degenerate));
+        let mesh = self.target.mesh();
+        let Some(o) = mesh.vertex(0).filter(|_| self.normals.edge.iter().all(closed)) else { return false };
+        let (mut volume, mut size) = (0.0, 0.0);
+        for t in mesh.triangles() {
+            let [Some(a), Some(b), Some(c)] = t.map(|v| mesh.vertex(v)) else { return false };
+            let [a, b, c] = [a, b, c].map(|p| [p[0] - o[0], p[1] - o[1], p[2] - o[2]]);
+            let x = a[0] * (b[1] * c[2] - b[2] * c[1]);
+            let y = a[1] * (b[2] * c[0] - b[0] * c[2]);
+            let z = a[2] * (b[0] * c[1] - b[1] * c[0]);
+            volume += (x + y) + z;
+            size += (x.abs() + y.abs()) + z.abs();
+        }
+        volume < -1e-9 * size
     }
 
     /// The pseudo-normals.

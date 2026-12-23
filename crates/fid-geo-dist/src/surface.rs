@@ -11,9 +11,10 @@ use fid_geo_types::Mesh;
 pub struct Joined {
     /// For each vertex the first one that is the same corner of the surface.
     pub same: Vec<u32>,
-    /// Edges with one triangle, by the first vertices of their ends, at a place where the loose edges of several
-    /// surfaces meet, and it cannot be told which of them belong together: loose triangles of bodies that touch
-    /// with a whole side, for example. They are no borders, but which side of them is inside is not known.
+    /// Edges, by the first vertices of their ends, at a place where the loose edges of several surfaces meet, and it
+    /// cannot be told which of them belong together: loose triangles of bodies that touch with a whole side, for
+    /// example. They have one triangle, or more than two where their ends were joined on the way of other edges.
+    /// They are no borders, but which side of them is inside is not known. Sorted.
     pub doubtful: Vec<(u32, u32)>,
     /// Whether any vertex is the same as another.
     pub split: bool,
@@ -23,6 +24,28 @@ impl Joined {
     pub fn in_pieces(&self) -> bool {
         self.split || !self.doubtful.is_empty()
     }
+}
+
+/// So many vertices of other places are passed at most to find one in the table; a file made to fill one end of it
+/// is sorted instead.
+const MOST_PASSED: usize = 256;
+
+/// The same as [`places`] by sorting, which takes as long for every file.
+fn sorted_places(mesh: &Mesh, n: u32) -> Option<Vec<u32>> {
+    let key = |i: u32| mesh.vertex(u64::from(i)).map(|p| p.map(|x| (x + 0.).to_bits()));
+    let mut order: Vec<([u64; 3], u32)> = Vec::with_capacity(n as usize);
+    for i in 0..n {
+        order.push((key(i)?, i));
+    }
+    order.sort_unstable();
+    let mut first = vec![0; n as usize];
+    for run in order.chunk_by(|x, y| x.0 == y.0) {
+        let start = run.first()?.1;
+        for (_, i) in run {
+            *first.get_mut(*i as usize)? = start;
+        }
+    }
+    Some(first)
 }
 
 /// The first vertex at the place of each, so that triangles that share no vertex by number are joined.
@@ -35,7 +58,12 @@ fn places(mesh: &Mesh) -> Option<Vec<u32>> {
         let bits = mesh.vertex(u64::from(i))?.map(|x| (x + 0.).to_bits());
         let mixed = bits.iter().fold(0u64, |h, b| (h ^ b).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(29));
         let mut at = (mixed ^ (mixed >> 32)) as usize & (size - 1);
+        let mut passed = 0;
         first.push(loop {
+            passed += 1;
+            if passed > MOST_PASSED {
+                return sorted_places(mesh, n);
+            }
             let slot = slots.get_mut(at)?;
             if *slot == u32::MAX {
                 *slot = i;
@@ -180,6 +208,33 @@ pub fn joined(mesh: &Mesh) -> Option<Joined> {
         let (x, y) = (*same.get(*a as usize)?, *same.get(*b as usize)?);
         (*a, *b) = (x.min(y), x.max(y));
     }
+    // Loose edges that ended up as one with others, because their neighbours joined their ends.
+    let mut start = 0;
+    let mut here: Vec<((u32, u32), (u32, u32))> = Vec::new();
+    for (low, end) in (0u32..).zip(&ends) {
+        for group in edges.get(start..*end as usize)?.chunk_by(|x, y| x.0 == y.0) {
+            start += group.len();
+            if group.len() < 3 {
+                continue;
+            }
+            here.clear();
+            for (high, x) in group {
+                let t = faces.get((x / 2) as usize)?;
+                let of = |p: u32| t.iter().copied().find(|v| place(*v) == Some(p));
+                let (a, b) = (of(low)?, of(*high)?);
+                let (x, y) = (*same.get(a as usize)?, *same.get(b as usize)?);
+                here.push(((x.min(y), x.max(y)), (a, b)));
+            }
+            here.sort_unstable();
+            for one in here.chunk_by(|x, y| x.0 == y.0) {
+                // An edge that has more than two triangles by the numbers of the file is what the file says it is.
+                let by_file = one.chunk_by(|x, y| x.1 == y.1).any(|own| own.len() > 2);
+                if one.len() > 2 && !by_file {
+                    doubtful.extend(one.first().map(|e| e.0));
+                }
+            }
+        }
+    }
     doubtful.sort_unstable();
     doubtful.dedup();
     let split = same.iter().zip(0u32..).any(|(s, i)| *s != i);
@@ -234,15 +289,19 @@ mod tests {
 
     /// The cube of side 1 at `low`, each side of 2 by 2 squares.
     fn cube(low: V3) -> Faces {
+        cube_of(low, 2)
+    }
+    /// The same with `n` by `n` squares.
+    fn cube_of(low: V3, n: usize) -> Faces {
         let mut out = Vec::new();
         for axis in 0..3 {
             let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
-            for (top, i, j) in (0..8).map(|k| (k / 4, k / 2 % 2, k % 2)) {
+            for (top, i, j) in (0..2 * n * n).map(|k| (k / n / n, k / n % n, k % n)) {
                 let at = |i: usize, j: usize| {
                     let mut p = low;
                     p[axis] += top as f64;
-                    p[u] += i as f64 / 2.;
-                    p[v] += j as f64 / 2.;
+                    p[u] += i as f64 / n as f64;
+                    p[v] += j as f64 / n as f64;
                     p
                 };
                 let [a, b, c, d] = [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)];
@@ -323,6 +382,37 @@ mod tests {
         assert!(signed(&apart, [0.98, 0.3, 0.99]).unwrap() < 0.);
         // Inside of the one is outside of the other.
         assert_eq!(signed(&apart, [0.99, 0.3, 0.9]), None);
+    }
+
+    /// Parts that touch along an edge, in a file that gives every plane vertices of its own.
+    #[test]
+    fn only_the_edge_where_parts_touch_is_doubtful() {
+        let both: Faces = cube_of([0.; 3], 1).into_iter().chain(cube_of([1., 1., 0.], 1)).collect();
+        let plane = |t: &[V3; 3]| {
+            let k = (0..3).find(|k| t[0][*k] == t[1][*k] && t[1][*k] == t[2][*k]).unwrap();
+            (k, (t[0][k] * 2.) as i32)
+        };
+        let mut planes: Vec<((usize, i32), Faces)> = Vec::new();
+        for t in &both {
+            match planes.iter_mut().find(|p| p.0 == plane(t)) {
+                Some(p) => p.1.push(*t),
+                None => planes.push((plane(t), vec![*t])),
+            }
+        }
+        let m = grouped(planes.iter().map(|p| p.1.as_slice()));
+        assert!(!joined(&m).unwrap().doubtful.is_empty());
+        let normals = crate::sign::PseudoNormals::of_surface(&m).unwrap();
+        // Every triangle has a side, and only the edge where they touch has none.
+        assert!((0..m.triangle_count()).all(|t| normals.triangle(t) == Some(None)));
+        assert_eq!(normals.edges().iter().filter(|e| e.feature.status.is_some()).count(), 1);
+    }
+
+    #[test]
+    fn the_table_and_sorting_find_the_same() {
+        let points: Vec<V3> = (0..3000).map(|i: i32| [f64::from(i % 37), f64::from(i % 11) * -0., 0.1]).collect();
+        let faces: Vec<[u64; 3]> = (0..1000).map(|t| [3 * t, 3 * t + 1, 3 * t + 2]).collect();
+        let m = Mesh::from_points(FrameRef::from_bytes([1; 16]), &points, &faces).unwrap();
+        assert_eq!(places(&m), sorted_places(&m, 3000));
     }
 
     #[test]

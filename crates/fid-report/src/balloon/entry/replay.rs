@@ -7,7 +7,6 @@ use super::model::ManualReading;
 use super::series::{commit_series, enter_series, EnterSeries, SeriesStamp};
 use super::store::ReadingStore;
 use fid_gdt::chars::record::ResultStore;
-use fid_io_reg::Principal;
 use fid_replay::ReplayOutcome;
 use fid_types::Digest;
 
@@ -70,7 +69,7 @@ fn step(
                 gauge: Some(r.gauge),
                 note: r.note.map(|n| n.untrusted_value().as_str().to_string()),
             };
-            let entered = enter_reading(readings, results, env, Principal::Human, stamp, req, false)?;
+            let entered = enter_reading(readings, results, env, stamp, req, false)?;
             commit_reading(readings, results, &entered, recorded.journal_entry)?;
             entered.event()?.ok_or(EntryError::Event("a dry run"))?.canonical_bytes()
         }
@@ -91,7 +90,7 @@ fn step(
                 gauge: Some(first.gauge.clone()),
                 values: all.iter().map(typed).collect::<Result<_, EntryError>>()?,
             };
-            let entered = enter_series(readings, results, env, Principal::Human, stamp, &req, false)
+            let entered = enter_series(readings, results, env, stamp, &req, false)
                 .map_err(|_| EntryError::Event("the series is refused"))?;
             commit_series(readings, results, &entered, recorded.journal_entry)?;
             entered.event()?.ok_or(EntryError::Event("a dry run"))?.canonical_bytes()
@@ -99,7 +98,7 @@ fn step(
         Event::Void(v) => {
             let reason = v.void.reason.untrusted_value().as_str().to_string();
             let req = VoidReading { reading: v.reading, reason };
-            let done = void_reading(readings, results, Principal::Human, v.void.by, v.void.at, &req, false)?;
+            let done = void_reading(readings, results, v.void.by, v.void.at, &req, false)?;
             done.event().ok_or(EntryError::Event("a dry run"))?.canonical_bytes()
         }
     }
