@@ -87,6 +87,8 @@ GEO.DIST.SIGN defines one pseudo-normal rule for meshes and CAD; for CAD the cal
 - **Uncertainty there.** Beside such an edge a value is uncertain by the gap. Nearer than the gap no side is sure: `signed` gives `Undecidable`, and `incident_from` tells twice the gap (`Incident::gap_m`).
 - **Limit.** Where convex and concave edges meet in a vertex and a far wall can cross, points near it have no sign (`edge_off_face`), never a guessed one. The gap of an edge is measured at 33 places; a larger one between them is not seen.
 - **Knife edges.** Where the normals of the two faces of an edge are opposite (sine up to 1e-3) their sum is rounding noise. The edge is a tip of material or a slit, told by a step off the edge between the faces. The step comes from the part: 64 x (1e-8 m + twice the gaps of the edge), four times longer each try, at most the reach of the narrower face. If no step tells it there is no side. Normals that add up to less than 1e-12 of their sizes tell no side at any edge or corner. Limit: a corner in the cap of a knife edge stays `Degenerate`.
+- **A corner on the seam.** A wall drawn as one closed spline, like the section of a wing, can have a corner where its ends meet. Each use of the seam then has the normal of its own end of the surface: the end from which the face goes on beside it, told by the loop's direction along the seam, so also where a file gives both uses the same trimming curve. At a vertex on such a seam the face counts once for each end, with that corner's angle.
+- **Known, not solved.** Two faces of a solid that touch along a line where the file has no edge: near that line a few points have the wrong side (8 of 720 on a test part that the import reports as invalid).
 
 ## Children
 
