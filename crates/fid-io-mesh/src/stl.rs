@@ -126,7 +126,7 @@ pub struct StlExportSummary {
 
 // ------------------------------------------------------------------ unit helpers
 
-pub(crate) fn unit_scale_to_metres(unit: LengthUnit) -> f64 {
+fn unit_scale_to_metres(unit: LengthUnit) -> f64 {
     to_metres(1.0, unit).unwrap_or(1.0)
 }
 
@@ -979,7 +979,6 @@ impl Reader for StlReader {
         sink.declare("source_precision", UntrustedText::new(decoded.built.source_precision.as_str()));
         if decoded.header_text.len() > 0 {
             sink.declare("header", decoded.header_text.clone());
-            sink.free_text(&decoded.header_text);
         }
 
         if let Ok(tn) = TypeName::new("mesh.face") {
@@ -999,14 +998,10 @@ impl Reader for StlReader {
             }
         }
 
-        // The header of a binary file says which program wrote it, not what the part is.
-        let entity_name = match decoded.encoding {
-            StlEncoding::Ascii => decoded.header_text.clone(),
-            StlEncoding::Binary => UntrustedText::new(""),
-        };
+        let entity_name =
+            if decoded.header_text.len() == 0 { UntrustedText::new("stl-mesh") } else { decoded.header_text.clone() };
         let payload = encode_staged_mesh_payload(&decoded.built.mesh);
         sink.add_entity(STL_ELEMENT_TYPE, &entity_name, &payload, Position::byte(0), report)?;
-        sink.size_in_file_unit(crate::staged::mesh_size(&decoded.built.mesh));
         Ok(())
     }
 }
@@ -1060,12 +1055,10 @@ impl Writer for StlWriter {
 
     fn options(&self, given: &CValue) -> Result<CValue, &'static str> {
         let parsed = parse_export_opts(given)?;
-        let mut all = BTreeMap::from([("encoding".to_string(), CValue::Str(parsed.encoding.as_str().to_string()))]);
-        // Without a unit the numbers are metres, and the report says so: see `unit_assumed`.
-        if let Some(unit) = crate::given_unit(given) {
-            all.insert("unit".to_string(), unit);
-        }
-        Ok(CValue::Obj(all))
+        Ok(CValue::Obj(BTreeMap::from([
+            ("encoding".to_string(), CValue::Str(parsed.encoding.as_str().to_string())),
+            ("unit".to_string(), CValue::Str(parsed.unit.symbol().to_string())),
+        ])))
     }
 
     fn write(
@@ -1077,7 +1070,6 @@ impl Writer for StlWriter {
     ) -> Result<(), IoError> {
         let parsed = parse_export_opts(opts)
             .map_err(|_| IoError::Malformed { at: Position::byte(0), reason: "invalid_export_options" })?;
-        crate::unit_assumed(opts, report);
         let summary = write_stl(src, &parsed, sink)?;
         if summary.precision.max_abs_m > 0.0 {
             if let Ok(tn) = TypeName::new("f64_precision") {

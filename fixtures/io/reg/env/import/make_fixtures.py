@@ -33,8 +33,7 @@ Pinned choices (mirrored by crates/fid-io-reg env::import, stated in the PR):
   {"index": "<i>", "kind": "io.reg.import.entity", "source": <file sha256>, "stage": <stage>}
   (the 64-bit index as a decimal string, the fid-canon rule); its ElementCreated is
   {id, meta, name, parent: root, type, visible: true} with meta the provenance marker
-  {"provenance": {"claimed": true, "evidence": <provenance evidence>, "provenance_sha256",
-  "source_file": <the name of the file, so that a list of elements can show it>}};
+  {"provenance": {"claimed": true, "evidence": <provenance evidence>, "provenance_sha256"}};
   its ElementSlotSet puts the payload digest, state `current`, in the target stage only;
 - the report is IO.REG.ENV.REPORT's canonical JSON; the record's report digest is the SHA-256
   of it without the `dry_run` key;
@@ -280,8 +279,7 @@ def case(fname, stage):
     p = project()
     prov = provenance(fname, data, unit)
     prov_sha = sha_b(canon(prov))
-    meta = {"provenance": {"claimed": True, "evidence": "uncharacterized", "provenance_sha256": prov_sha,
-                           "source_file": fname}}
+    meta = {"provenance": {"claimed": True, "evidence": "uncharacterized", "provenance_sha256": prov_sha}}
     ids, payloads, events = [], [], []
     for i, (name, payload) in enumerate(ents):
         eid = entity_id(src_sha, stage, i)

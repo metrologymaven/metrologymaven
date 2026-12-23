@@ -69,9 +69,7 @@ fn qif_export_after_reopen_does_not_reread_the_source() {
     source(&base, "io/qif/json/cmd/ok.json", "data.json");
     let import = send(&mut project(&base), "import.qif_json@1", obj(&[("source", s("root:src/data.json"))]));
     assert_eq!(import.outcome, Outcome::Committed, "{import:?}");
-    let made = import.result.unwrap();
-    assert!(!created(&made, "qif.").is_empty());
-    let expected = text_at(&made, &["metadata", "qif_digest", "text"]).unwrap();
+    let expected = text_at(&import.result.unwrap(), &["metadata", "qif_digest", "text"]).unwrap();
     let id = import_record(&base, "import.qif_json@1");
     fs::remove_file(base.join("in/data.json")).unwrap();
     let params = obj(&[("source", s(&id)), ("target", s("root:work/copy.json"))]);
@@ -112,9 +110,7 @@ fn import_transcriptions_check_and_fill_stored_template() {
         ]),
     );
     assert_eq!(import.outcome, Outcome::Committed, "{import:?}");
-    let made = import.result.unwrap();
-    assert!(created(&made, "results.").len() > 1);
-    assert_eq!(text_at(&made, &["metadata", "normalized_decimals", "text"]).unwrap(), "40");
+    assert_eq!(text_at(&import.result.unwrap(), &["metadata", "normalized_decimals", "text"]).unwrap(), "40");
     import_record(&base, "import.results_csv@1");
     fs::remove_file(base.join("in/measurements.csv")).unwrap();
     let save = send(
@@ -182,9 +178,8 @@ fn dfq_history_keeps_part_identity_and_links_by_id_then_name_after_reopen() {
     write("C1", "Bore", 1, "3.500");
     assert!(import(false).error.is_some());
     assert!(journal_headers(&base.join("p")).is_empty());
-    let first = import(true);
-    assert_eq!(first.outcome, Outcome::Committed, "{first:?}");
-    assert!(created(&first.result.unwrap(), "results.").len() > 1);
+    let created = import(true);
+    assert_eq!(created.outcome, Outcome::Committed, "{created:?}");
     let one = export("one.dfq");
     assert!(one.lines().any(|l| l == "K1001 P1"), "{one}");
     assert!(one.contains("K0001/1/1 3.500"));

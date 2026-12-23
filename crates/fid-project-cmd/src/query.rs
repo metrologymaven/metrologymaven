@@ -189,9 +189,6 @@ fn state_enum_schema(description: &str) -> CValue {
     ])
 }
 
-const SOURCE_FILE: &str =
-    "The file that the element was imported from, without its folder (untrusted text). Absent for other elements.";
-
 /// The `result_schema` of `project.list_elements@1` (matches `schema/element-list.schema.json`).
 pub fn element_list_schema() -> CValue {
     let summary = object(
@@ -200,7 +197,6 @@ pub fn element_list_schema() -> CValue {
             ("id", id_schema("Element ID.")),
             ("name", untrusted_text_schema("Element display name (untrusted text).")),
             ("parent", id_schema("Parent group ID.")),
-            ("source_file", untrusted_text_schema(SOURCE_FILE)),
             ("stage", id_schema("Stage ID in which `state` was evaluated.")),
             ("state", state_enum_schema("Element slot state in `stage`.")),
             ("type", obj([("type", text("string")), ("description", text("Registered element type ID."))])),
@@ -284,7 +280,6 @@ pub fn element_detail_schema() -> CValue {
                     ("description", text("Per-stage slots keyed by stage UUID.")),
                 ]),
             ),
-            ("source_file", untrusted_text_schema(SOURCE_FILE)),
             (
                 "tags",
                 obj([

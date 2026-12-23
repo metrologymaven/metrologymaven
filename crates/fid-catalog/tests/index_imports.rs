@@ -65,7 +65,6 @@ fn at_stage(command: &str, stage: Uuid) -> (V, Value) {
         source: Location::handle(RootHandle::parse("root://lab/measurements").unwrap()).unwrap(),
         format: FormatId::new(if command == CSV { "results-csv" } else { "results-aqdef" }).unwrap(),
         format_named: true,
-        name: None,
         unit: None,
         stage,
         options: V::Obj(BTreeMap::new()),

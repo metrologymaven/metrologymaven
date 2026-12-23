@@ -682,12 +682,10 @@ pub(crate) fn invariant(detail: &str) -> BusError {
 
 /// Project handlers name their immutable content in the signed event body.
 /// Attach it to the same journal append so copy and garbage collection see
-/// the references. Only the top-level list of a project operation, or of the record of an import
-/// (the event of `import.<format>@1`), is trusted.
+/// the references. Only the top-level list in a project operation is trusted.
 fn project_blob_refs(events: &[Event]) -> Result<Vec<Digest>, BusError> {
     let mut addresses = BTreeSet::new();
-    let names_blobs = |kind: &str| kind == "ProjectOperation" || kind.starts_with("import.");
-    for e in events.iter().filter(|e| names_blobs(e.type_id().as_str())) {
+    for e in events.iter().filter(|e| e.type_id().as_str() == "ProjectOperation") {
         let CValue::Obj(fields) = e.body() else { continue };
         let Some(value) = fields.get("blob_refs") else { continue };
         let CValue::Arr(list) = value else { return Err(invariant("malformed blob reference list")) };

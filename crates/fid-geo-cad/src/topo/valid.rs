@@ -121,13 +121,13 @@ use core::cmp::Ordering;
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
 
-use fid_geo_nurbs::InvertError;
+use fid_geo_nurbs::{invert_surface, InvertError};
 
 use super::geom::CurveDef;
 use super::model::{Body, CoedgeIx, EdgeIx, FaceIx, LoopIx, Sense, TopologyId};
 use super::pcurve::{
-    curve_point, derive_pcurves, dist3, grid, larger, pcurve_disagreement, DisagreementError, FailReason, Inverter,
-    PcurveError, Pcurves, Surf, TrimCurve,
+    curve_point, derive_pcurves, dist3, grid, larger, pcurve_disagreement, DisagreementError, FailReason, PcurveError,
+    Pcurves, Surf, TrimCurve,
 };
 use super::trim::exact::{cmp, orient, Shifted};
 use super::trim::{TrimIndex, TrimSeg, Undecidable};
@@ -948,10 +948,10 @@ fn orientation(body: &Body, indexes: &[TrimIndex], acc: &mut Acc) {
 // ---------------------------------------------------------------- REQ-005 deviations
 
 /// Distance from `q` to the surface, or `None` when it cannot be measured.
-fn surface_distance(on: &Inverter<'_>, q: [f64; 3]) -> Option<f64> {
-    let d = match on {
-        Inverter::A(a) => a.invert(q).ok()?.distance,
-        Inverter::N(n) => match n.invert(q) {
+fn surface_distance(s: Surf<'_>, q: [f64; 3]) -> Option<f64> {
+    let d = match s {
+        Surf::A(a) => a.invert(q).ok()?.distance,
+        Surf::N(n) => match invert_surface(n, q) {
             Ok(i) => i.distance,
             Err(InvertError::NonConvergence { best }) => best.distance,
             Err(_) => return None,
@@ -964,18 +964,18 @@ fn surface_distance(on: &Inverter<'_>, q: [f64; 3]) -> Option<f64> {
 /// fault). A curve that cannot be evaluated is infinitely far. Where one of the trimming curves
 /// `known` of the edge on the surface leads to a point within `tol` of the curve, the surface is no
 /// farther than that and is not searched for the closest point.
-fn curve_deviation(on: &Inverter<'_>, c: &CurveDef, range: [f64; 2], known: &[&TrimCurve], tol: f64) -> (f64, bool) {
+fn curve_deviation(s: Surf<'_>, c: &CurveDef, range: [f64; 2], known: &[&TrimCurve], tol: f64) -> (f64, bool) {
     let mut worst = 0.0;
     let mut measured_all = true;
     for k in 0..EDGE_SAMPLES {
         let t = grid(range[0], range[1], k, EDGE_SAMPLES - 1);
         let Ok(q) = curve_point(c, t) else { return (f64::INFINITY, measured_all) };
-        let beside = |p: &&TrimCurve| p.at(t).and_then(|uv| on.surf().point(uv).ok()).and_then(|x| dist3(x, q));
+        let beside = |p: &&TrimCurve| p.at(t).and_then(|uv| s.point(uv).ok()).and_then(|x| dist3(x, q));
         if let Some(d) = known.iter().filter_map(beside).find(|&d| d <= tol) {
             worst = larger(worst, d);
             continue;
         }
-        match surface_distance(on, q) {
+        match surface_distance(s, q) {
             Some(d) => worst = larger(worst, d),
             None => measured_all = false,
         }
@@ -984,7 +984,6 @@ fn curve_deviation(on: &Inverter<'_>, c: &CurveDef, range: [f64; 2], known: &[&T
 }
 
 fn off_surface(body: &Body, pcurves: &Pcurves, tol: f64, stop: Stop<'_>, acc: &mut Acc) -> Result<(), ValidError> {
-    let mut inverters: BTreeMap<FaceIx, Inverter<'_>> = BTreeMap::new();
     for (ei, cs) in edge_coedges(body).iter().enumerate() {
         let Some(edge) = body.edge(EdgeIx::at(ei)) else { continue };
         let eid = Some(edge.id().clone());
@@ -1004,8 +1003,7 @@ fn off_surface(body: &Body, pcurves: &Pcurves, tol: f64, stop: Stop<'_>, acc: &m
                 .filter(|&&c| face_of(body, c) == Some(f))
                 .filter_map(|c| pcurves.curves.get(c.index())?.as_ref().ok())
                 .collect();
-            let on = inverters.entry(f).or_insert_with(|| Inverter::of(s));
-            let (dev, measured_all) = curve_deviation(on, curve, edge.param_range(), &known, tol);
+            let (dev, measured_all) = curve_deviation(s, curve, edge.param_range(), &known, tol);
             if !measured_all {
                 acc.skip(DefectKind::EdgeOffSurface, eid.clone(), "SurfaceInversion");
             }
@@ -1101,7 +1099,7 @@ mod tests {
         let s = Surf::of(&plane).unwrap();
         let beside = |v: f64| TrimCurve::Derived { uv: vec![[1.0, v], [0.0, v]], t: vec![1.0, 0.0], max_dev_m: v };
         let (near, far) = (beside(0.75), beside(1.25));
-        let deviation = |known: &[&TrimCurve]| curve_deviation(&Inverter::of(s), &line, [0.0, 1.0], known, 1.0);
+        let deviation = |known: &[&TrimCurve]| curve_deviation(s, &line, [0.0, 1.0], known, 1.0);
         assert_eq!(deviation(&[]), (0.0, true));
         assert_eq!(deviation(&[&far]), (0.0, true));
         assert_eq!(deviation(&[&near]), (0.75, true));

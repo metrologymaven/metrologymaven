@@ -113,7 +113,6 @@ use fid_geo_cad::{
 };
 use fid_geo_nurbs::{
     invert_surface, AnalyticCurve, AnalyticSurface, Circle, Curve, InvertError, Line, NurbsSurface, Surface,
-    SurfaceInverter,
 };
 
 use crate::FACE_TIE_WINDOW_M;
@@ -391,7 +390,6 @@ pub struct FaceProjector<'a> {
     face_id: TopologyId,
     trim: TrimIndex,
     surf: SurfRef<'a>,
-    inverter: Option<SurfaceInverter<'a>>,
     patches: Option<patch::Patches>,
     edges: Vec<BEdge<'a>>,
     vertices: Vec<(TopologyId, [f64; 3])>,
@@ -728,9 +726,7 @@ impl<'a> FaceProjector<'a> {
             SurfRef::Analytic(AnalyticSurface::Cone(c)) => cone_nappe(&trim, c.radius(), c.half_angle()),
             _ => None,
         };
-        let inverter = f.surface().as_nurbs().map(SurfaceInverter::new);
-        let face_id = f.id().clone();
-        Ok(FaceProjector { face_id, trim, surf, inverter, patches, edges, vertices, seams, poles, nappe })
+        Ok(FaceProjector { face_id: f.id().clone(), trim, surf, patches, edges, vertices, seams, poles, nappe })
     }
 
     /// The face's topology ID.
@@ -1035,13 +1031,11 @@ impl<'a> FaceProjector<'a> {
                 let f = s.invert(foot).map_err(|_| FaceError::NonFinite)?;
                 Ok([f.u, f.v])
             }
-            SurfRef::Nurbs(s) => {
-                match self.inverter.as_ref().map_or_else(|| invert_surface(s, foot), |i| i.invert(foot)) {
-                    Ok(i) => Ok([i.u, i.v]),
-                    Err(InvertError::NonConvergence { best }) => Ok([best.u, best.v]),
-                    Err(_) => Err(FaceError::NonFinite),
-                }
-            }
+            SurfRef::Nurbs(s) => match invert_surface(s, foot) {
+                Ok(i) => Ok([i.u, i.v]),
+                Err(InvertError::NonConvergence { best }) => Ok([best.u, best.v]),
+                Err(_) => Err(FaceError::NonFinite),
+            },
         }
     }
 

@@ -341,7 +341,6 @@ pub struct FormatDescriptor {
     versions: VersionRange,
     signatures: Vec<Signature>,
     extensions: Vec<String>,
-    partly: Vec<(String, String)>,
     options_schema: CValue,
     phase: Phase,
     origin: Origin,
@@ -390,8 +389,7 @@ impl FormatDescriptor {
             Ok(_) => return Err(DetectError::invalid("options_schema", "options schema too large")),
             Err(_) => return Err(DetectError::invalid("options_schema", "options schema is not canonical JSON")),
         }
-        let partly = Vec::new();
-        Ok(FormatDescriptor { id, versions, signatures, extensions, partly, options_schema, phase, origin, direction })
+        Ok(FormatDescriptor { id, versions, signatures, extensions, options_schema, phase, origin, direction })
     }
 
     /// The format ID.
@@ -412,31 +410,6 @@ impl FormatDescriptor {
     /// The extensions, sorted, without the dot.
     pub fn extensions(&self) -> &[String] {
         &self.extensions
-    }
-
-    /// Adds an extension of files that the reader takes but often has to refuse, with what a person
-    /// can do about it. No listing names it as readable.
-    pub fn with_partly(mut self, extension: &str, advice: &str) -> Result<FormatDescriptor, DetectError> {
-        if !is_extension(extension) || self.accepts(extension) {
-            return Err(DetectError::invalid("extensions", "invalid or repeated extension"));
-        }
-        self.partly.push((extension.into(), advice.into()));
-        Ok(self)
-    }
-
-    /// The extensions of [`FormatDescriptor::with_partly`] with their advice.
-    pub fn partly(&self) -> &[(String, String)] {
-        &self.partly
-    }
-
-    /// Whether the reader takes files with this extension, even if it often refuses them.
-    pub fn accepts(&self, extension: &str) -> bool {
-        self.accepted().any(|e| e == extension)
-    }
-
-    /// Every extension that the reader takes.
-    pub fn accepted(&self) -> impl Iterator<Item = &String> {
-        self.extensions.iter().chain(self.partly.iter().map(|(e, _)| e))
     }
 
     /// The options JSON Schema.

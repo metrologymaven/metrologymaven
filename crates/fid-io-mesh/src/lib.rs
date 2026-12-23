@@ -23,7 +23,6 @@ pub mod error;
 pub mod obj;
 pub mod ply;
 pub mod precision;
-pub mod staged;
 pub mod stl;
 
 pub use attrs::{AttrTable, CustomScalarType, ScalarColumn};
@@ -35,50 +34,8 @@ pub use precision::{f32_rounding_report, f32_rounding_report_buffer, f32_roundin
 
 pub mod score_command;
 pub mod tmf;
-
-/// Registers the import and export formats of this crate: STL, PLY, OBJ and 3MF.
-pub fn register(reg: &mut fid_io_reg::Registry) -> Result<(), fid_io_reg::IoError> {
-    stl::register_stl(reg)?;
-    ply::register_ply(reg)?;
-    obj::register_obj(reg)?;
-    tmf::register(reg)
-}
-
-/// The import and export commands of STL, PLY and OBJ (`import.mesh_stl@1`, ...).
-pub fn mesh_command_defs() -> Result<Vec<fid_registry::CommandDef>, fid_registry::DefError> {
-    let mut reg = fid_io_reg::Registry::new();
-    register(&mut reg).map_err(|_| fid_registry::DefError::BadId("mesh formats".into()))?;
-    let mut defs = Vec::new();
-    for made in [stl::stl_command_defs(&reg), ply::ply_command_defs(&reg), obj::obj_command_defs(&reg)] {
-        defs.extend(made.map_err(fid_registry::DefError::BadId)?);
-    }
-    defs.iter_mut().for_each(fid_io_reg::env::export::command::single_source);
-    Ok(defs)
-}
-
-/// Every command this crate declares.
 pub fn command_defs() -> Result<Vec<fid_registry::CommandDef>, fid_registry::DefError> {
     let mut defs = tmf::command_defs()?;
-    defs.extend(mesh_command_defs()?);
     defs.extend(score_command::command_defs()?);
     Ok(defs)
-}
-
-/// The `unit` option of an export as the caller gave it.
-fn given_unit(options: &fid_canon::CValue) -> Option<fid_canon::CValue> {
-    match options {
-        fid_canon::CValue::Obj(o) => o.get("unit").cloned(),
-        _ => None,
-    }
-}
-
-/// These formats do not say what their numbers are. When the caller did not choose, they are metres,
-/// and the report says so. The recorded options stay as given, so that a replay reports the same.
-fn unit_assumed(options: &fid_canon::CValue, report: &mut fid_io_reg::report::ReportBuilder) {
-    if given_unit(options).is_none() {
-        if let Ok(code) = fid_io_reg::report::Code::new("unit_assumed") {
-            let what = "m: the file does not hold its unit, and none was chosen";
-            report.warn(&code, None, &fid_io_reg::UntrustedText::new(what));
-        }
-    }
 }

@@ -87,10 +87,9 @@ pub use nominal::{
     SampleRef, Skip, TieNote, Trial, TubeChoice, UnsupportedKind,
 };
 pub use tess::{
-    mesh_face, refine_face, sample_curve, tessellate, tessellate_edges, CoedgeUv, CurveSamples, EdgeReport,
-    EdgeSamples, EdgeTess, EdgeTessError, EdgeTessParams, FaceChecks, FaceFailReason, FaceFailed, FaceIssue, FaceMesh,
-    FaceMeshParams, FaceNote, FaceProblem, FaceTolerance, RefineParams, RefineReport, SampleError, SeedReport,
-    TessError, TessTolerance, Tessellation, ToleranceCause, UvError, VertexRef,
+    mesh_face, sample_curve, tessellate_edges, CoedgeUv, CurveSamples, EdgeReport, EdgeSamples, EdgeTess,
+    EdgeTessError, EdgeTessParams, FaceChecks, FaceFailReason, FaceFailed, FaceMesh, FaceMeshParams, FaceNote,
+    SampleError, SeedReport, UvError, VertexRef,
 };
 pub use topo::{
     body_digest, classify_uv, decode, derive_coedge, derive_pcurves, encode, pcurve_disagreement, AdjError, Adjacency,

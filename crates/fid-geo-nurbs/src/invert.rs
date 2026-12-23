@@ -29,10 +29,6 @@
 //!    `|S_x|` vanishes in the interior (a cusp) cannot be certified. An uncertified winner is
 //!    `NonConvergence { best }`.
 //!
-//! What does not depend on the query (step 1, the lines, their breakpoints and the boxes of the
-//! pieces) is worked out once in a [`SurfaceInverter`]. Pieces whose bound is over the best distance
-//! by the rule of step 3 are not looked at, which changes no answer: the best distance only falls.
-//!
 //! Determinism (D0, KNP-1): binary64 `+ - * /` written out one operation at a time, square
 //! roots through `fid_num::f::sqrt`, comparisons instead of `f64::min`/`max`, no hash maps, a
 //! binary heap keyed by bit patterns and sequence numbers, every loop bounded. The bit
@@ -41,7 +37,6 @@
 use core::cmp::Reverse;
 use core::fmt;
 use std::collections::BinaryHeap;
-use std::sync::OnceLock;
 
 use crate::bezier::{bez1, bez1_pos, bez2, bez2_pos, g_poly, insert_all, segments, Arr, Binom, Net, H};
 use crate::data::{NurbsCurve, NurbsSurface};
@@ -379,11 +374,6 @@ impl Ctx {
         Ok(())
     }
 
-    /// Whether nothing beyond the lower bound `lb` can be nearer than the best point so far.
-    fn over(&self, lb: f64) -> bool {
-        lb - PRUNE_REL * self.m > self.best + TIE
-    }
-
     /// A surface point that only lowers the pruning bound; it is never an answer.
     fn bound(&mut self, foot: [f64; 3]) -> Result<(), Fail> {
         let r = sub3(foot, self.q);
@@ -713,21 +703,10 @@ fn unique_2d(gu: &Arr, gum: &Arr, gv: &Arr, gvm: &Arr) -> bool {
 
 // ---------------------------------------------------------------- branch and bound
 
-#[derive(Debug, Clone)]
 struct Root {
     net: Net,
     x: (f64, f64),
     y: (f64, f64),
-    /// The box of the projected control points.
-    lo: [f64; 3],
-    hi: [f64; 3],
-}
-
-impl Root {
-    fn new(net: Net, x: (f64, f64), y: (f64, f64)) -> Root {
-        let (lo, hi) = net_box(&net);
-        Root { net, x, y, lo, hi }
-    }
 }
 
 struct Node {
@@ -753,12 +732,17 @@ fn projected_all(net: &Net) -> Vec<[f64; 3]> {
     out
 }
 
-fn net_box(net: &Net) -> ([f64; 3], [f64; 3]) {
+/// Box lower bound and the closest control point (first in row-major order).
+fn box_lb_seed(net: &Net, q: [f64; 3]) -> Result<(f64, usize, usize), Fail> {
     let first = net.projected(0, 0);
     let (mut lo, mut hi) = (first, first);
+    let mut best = f64::INFINITY;
+    let mut have = false;
+    let (mut bi, mut bj) = (0, 0);
     for i in 0..=net.m() {
         for j in 0..=net.n() {
-            for (c, &xc) in net.projected(i, j).iter().enumerate() {
+            let x = net.projected(i, j);
+            for (c, &xc) in x.iter().enumerate() {
                 if xc < lo[c] {
                     lo[c] = xc;
                 }
@@ -766,19 +750,7 @@ fn net_box(net: &Net) -> ([f64; 3], [f64; 3]) {
                     hi[c] = xc;
                 }
             }
-        }
-    }
-    (lo, hi)
-}
-
-/// The closest control point (first in row-major order).
-fn seed(net: &Net, q: [f64; 3]) -> (usize, usize) {
-    let mut best = f64::INFINITY;
-    let mut have = false;
-    let (mut bi, mut bj) = (0, 0);
-    for i in 0..=net.m() {
-        for j in 0..=net.n() {
-            let r = sub3(net.projected(i, j), q);
+            let r = sub3(x, q);
             let d2 = dot(r, r);
             if !have || d2 < best {
                 have = true;
@@ -788,11 +760,6 @@ fn seed(net: &Net, q: [f64; 3]) -> (usize, usize) {
             }
         }
     }
-    (bi, bj)
-}
-
-/// Lower bound of the distance from `q` to a box.
-fn box_lb(lo: [f64; 3], hi: [f64; 3], q: [f64; 3]) -> Result<f64, Fail> {
     let mut dl = [0.0; 3];
     for (c, d) in dl.iter_mut().enumerate() {
         if q[c] < lo[c] {
@@ -805,14 +772,12 @@ fn box_lb(lo: [f64; 3], hi: [f64; 3], q: [f64; 3]) -> Result<f64, Fail> {
     if !lb.is_finite() {
         return Err(Fail::NonFinite);
     }
-    Ok(lb)
+    Ok((lb, bi, bj))
 }
 
 #[allow(clippy::too_many_arguments)]
 fn make_node(net: Net, root: usize, s: (f64, f64), t: (f64, f64), depth: usize, ctx: &Ctx) -> Result<Node, Fail> {
-    let (lo, hi) = net_box(&net);
-    let lb = box_lb(lo, hi, ctx.q)?;
-    let (si, sj) = seed(&net, ctx.q);
+    let (lb, si, sj) = box_lb_seed(&net, ctx.q)?;
     Ok(Node { net, root, s0: s.0, s1: s.1, t0: t.0, t1: t.1, depth, lb, si, sj })
 }
 
@@ -855,11 +820,7 @@ struct Heap {
 }
 
 impl Heap {
-    /// A node that [`bnb`] would never come to is left out.
     fn push(&mut self, node: Node, ctx: &mut Ctx) {
-        if ctx.over(node.lb) {
-            return;
-        }
         let key = (node.lb.to_bits(), node.depth);
         self.arena.push(Some(node));
         self.heap.push(Reverse((key.0, key.1, ctx.seq, self.arena.len() - 1)));
@@ -883,14 +844,11 @@ fn bnb(
 ) -> Result<(), Fail> {
     let mut heap = Heap { heap: BinaryHeap::new(), arena: Vec::new() };
     for (k, r) in roots.iter().enumerate() {
-        if ctx.over(box_lb(r.lo, r.hi, ctx.q)?) {
-            continue;
-        }
         let nd = make_node(r.net.clone(), k, (0.0, 1.0), (0.0, 1.0), 0, ctx)?;
         heap.push(nd, ctx);
     }
     while let Some(nd) = heap.pop() {
-        if ctx.over(nd.lb) {
+        if nd.lb - PRUNE_REL * ctx.m > ctx.best + TIE {
             break;
         }
         let Some(root) = roots.get(nd.root) else { return Err(Fail::NonFinite) };
@@ -958,30 +916,16 @@ fn bnb(
     Ok(())
 }
 
-/// Upper bound before any search: Newton over each Bézier piece (the one with the lowest bound first,
-/// then in order) from its closest control point; the evaluated point only lowers the pruning bound. A
-/// piece that cannot lower it is left out.
+/// Upper bound before any search: Newton over each Bézier piece (in order) from its closest
+/// control point; the evaluated point only lowers the pruning bound.
 fn prebound(
     roots: &[Root],
     two: bool,
     ctx: &mut Ctx,
     point: &dyn Fn([f64; 2]) -> Result<[f64; 3], EvalError>,
 ) -> Result<(), Fail> {
-    let mut bounds = Vec::with_capacity(roots.len());
-    let mut first = (f64::INFINITY, 0);
-    for (k, root) in roots.iter().enumerate() {
-        let lb = box_lb(root.lo, root.hi, ctx.q)?;
-        if lb < first.0 {
-            first = (lb, k);
-        }
-        bounds.push(lb);
-    }
-    let order = core::iter::once(first.1).chain((0..roots.len()).filter(|&k| k != first.1));
-    for (root, &lb) in order.filter_map(|k| Some((roots.get(k)?, bounds.get(k)?))) {
-        if lb - PRUNE_REL * ctx.m > ctx.best {
-            continue;
-        }
-        let (si, sj) = seed(&root.net, ctx.q);
+    for root in roots {
+        let (_, si, sj) = box_lb_seed(&root.net, ctx.q)?;
         let ss = si as f64 / root.net.m() as f64;
         let params = if two {
             let st = sj as f64 / root.net.n() as f64;
@@ -1052,7 +996,7 @@ fn push_children(heap: &mut Heap, nd: Node, two: bool, ctx: &mut Ctx) -> Result<
     Ok(())
 }
 
-fn degenerate_line<'a>(nets: impl IntoIterator<Item = &'a Net>, x: f64) -> bool {
+fn degenerate_line(nets: &[Net], x: f64) -> bool {
     let mut p0: Option<[f64; 3]> = None;
     for net in nets {
         for p in projected_all(net) {
@@ -1116,7 +1060,7 @@ fn curve_search(c: &NurbsCurve, q: [f64; 3]) -> Result<CurveInversion, Fail> {
             ctx.add([t, 0.0], pos(t)?)?;
         }
         let roots: Vec<Root> =
-            nets.into_iter().zip(&segs).map(|(net, (_, x0, x1))| Root::new(net, (*x0, *x1), (0.0, 0.0))).collect();
+            nets.into_iter().zip(&segs).map(|(net, (_, x0, x1))| Root { net, x: (*x0, *x1), y: (0.0, 0.0) }).collect();
         prebound(&roots, false, &mut ctx, &|pr| pos(pr[0]))?;
         bnb(&roots, false, &mut ctx, &|pr| pos(pr[0]), &|t| [t, 0.0])?;
     }
@@ -1142,128 +1086,19 @@ fn curve_search(c: &NurbsCurve, q: [f64; 3]) -> Result<CurveInversion, Fail> {
 // ---------------------------------------------------------------- surfaces
 
 /// Globally closest point on the untrimmed surface `s` to `q`, including its boundary
-/// (REQ-GEO.NURBS.INVERT-001). For many points on one surface make a [`SurfaceInverter`] once.
+/// (REQ-GEO.NURBS.INVERT-001).
 pub fn invert_surface(s: &NurbsSurface, q: [f64; 3]) -> Result<Inversion, InvertError<Inversion>> {
-    SurfaceInverter::new(s).invert(q)
-}
-
-/// A line of constant parameter: a boundary or a crease.
-#[derive(Debug, Clone)]
-struct Line {
-    /// `u` is constant.
-    along_v: bool,
-    x: f64,
-    roots: Vec<Root>,
-    /// The parameters of its breakpoints and the surface there.
-    breaks: Vec<([f64; 2], [f64; 3])>,
-}
-
-/// The parts of a surface that every search on it needs.
-#[derive(Debug, Clone)]
-struct Pieces {
-    patches: Vec<Root>,
-    lines: Vec<Line>,
-    /// The ends of the domain and the crease lines, `u` then `v`.
-    ends: [(f64, f64); 2],
-    creases: [Vec<f64>; 2],
-}
-
-/// [`invert_surface`] for many points on one surface: the surface is taken apart once, at the first point.
-#[derive(Debug, Clone)]
-pub struct SurfaceInverter<'a> {
-    s: &'a NurbsSurface,
-    pieces: OnceLock<Result<Pieces, Fail>>,
-}
-
-impl<'a> SurfaceInverter<'a> {
-    pub fn new(s: &'a NurbsSurface) -> SurfaceInverter<'a> {
-        SurfaceInverter { s, pieces: OnceLock::new() }
+    if !check_query(q) {
+        return Err(InvertError::NonFiniteQuery);
     }
-
-    /// The surface.
-    pub fn surface(&self) -> &'a NurbsSurface {
-        self.s
-    }
-
-    /// Globally closest point on the untrimmed surface to `q`, including its boundary
-    /// (REQ-GEO.NURBS.INVERT-001).
-    pub fn invert(&self, q: [f64; 3]) -> Result<Inversion, InvertError<Inversion>> {
-        if !check_query(q) {
-            return Err(InvertError::NonFiniteQuery);
-        }
-        let pieces = self.pieces.get_or_init(|| Pieces::of(self.s));
-        let res = surface_search(self.s, pieces.as_ref().map_err(|e| *e)?, q)?;
-        match res.status {
-            Status::Certified { .. } => Ok(res),
-            Status::Unresolved { .. } => Err(InvertError::NonConvergence { best: res }),
-        }
+    let res = surface_search(s, q)?;
+    match res.status {
+        Status::Certified { .. } => Ok(res),
+        Status::Unresolved { .. } => Err(InvertError::NonConvergence { best: res }),
     }
 }
 
-impl Pieces {
-    fn of(s: &NurbsSurface) -> Result<Pieces, Fail> {
-        let (p, qd) = (s.degree_u(), s.degree_v());
-        let (nu, nv) = s.shape();
-        let pw = homogeneous(s.ctrl(), s.weights());
-        // u insertion on every column of the net, then v insertion on every row
-        let mut cols: Vec<Vec<H>> =
-            (0..nv).map(|j| (0..nu).map(|i| pw.get(i * nv + j).copied().unwrap_or([0.0; 4])).collect()).collect();
-        let (u2, uvals) = insert_all(s.knots_u().as_slice(), p, &mut cols);
-        let nu2 = cols.first().map_or(0, Vec::len);
-        let mut rows: Vec<Vec<H>> =
-            (0..nu2).map(|i| cols.iter().map(|c| c.get(i).copied().unwrap_or([0.0; 4])).collect()).collect();
-        let (v2, vvals) = insert_all(s.knots_v().as_slice(), qd, &mut rows);
-        let useg = segments(&u2, p, &uvals);
-        let vseg = segments(&v2, qd, &vvals);
-        let mut patches: Vec<Root> = Vec::with_capacity(useg.len() * vseg.len());
-        for &(iu, u0, u1) in &useg {
-            for &(iv, v0, v1) in &vseg {
-                let mut pts = Vec::with_capacity((p + 1) * (qd + 1));
-                for i in 0..=p {
-                    for j in 0..=qd {
-                        let pt = rows.get(iu + i).and_then(|r| r.get(iv + j)).copied().ok_or(Fail::NonFinite)?;
-                        pts.push(pt);
-                    }
-                }
-                patches.push(Root::new(Net::from_points(p, qd, &pts), (u0, u1), (v0, v1)));
-            }
-        }
-        let nvs = vseg.len();
-        let first_last = |v: &[f64]| (v.first().copied().unwrap_or(0.0), v.last().copied().unwrap_or(0.0));
-        let ((ulo, uhi), (vlo, vhi)) = (first_last(&uvals), first_last(&vvals));
-        let ucre = crease_values(s.knots_u().as_slice(), p, &uvals);
-        let vcre = crease_values(s.knots_v().as_slice(), qd, &vvals);
-        let mut lines = Vec::new();
-        // u fixed (start, creases, end), then v fixed
-        for along_v in [true, false] {
-            let (vals, own, own_seg, other_vals, other_seg) = if along_v {
-                ([vec![ulo], ucre.clone(), vec![uhi]].concat(), &uvals, &useg, &vvals, &vseg)
-            } else {
-                ([vec![vlo], vcre.clone(), vec![vhi]].concat(), &vvals, &vseg, &uvals, &useg)
-            };
-            for x in vals {
-                let k = own.iter().position(|y| *y == x).ok_or(Fail::NonFinite)?;
-                let (kk, edge) = if k < own_seg.len() { (k, 0) } else { (k - 1, if along_v { p } else { qd }) };
-                let mut roots: Vec<Root> = Vec::with_capacity(other_seg.len());
-                for (ko, &(_, a, b)) in other_seg.iter().enumerate() {
-                    let idx = if along_v { kk * nvs + ko } else { ko * nvs + kk };
-                    let net = &patches.get(idx).ok_or(Fail::NonFinite)?.net;
-                    let line = if along_v { net.row(edge) } else { net.col(edge) };
-                    roots.push(Root::new(line, (a, b), (0.0, 0.0)));
-                }
-                let mut breaks = Vec::with_capacity(other_vals.len() + 1);
-                for t in other_vals.iter().copied().chain(other_vals.is_empty().then_some(0.0)) {
-                    let pr = if along_v { [x, t] } else { [t, x] };
-                    breaks.push((pr, s.eval(pr[0], pr[1], 0)?.p));
-                }
-                lines.push(Line { along_v, x, roots, breaks });
-            }
-        }
-        Ok(Pieces { patches, lines, ends: [(ulo, uhi), (vlo, vhi)], creases: [ucre, vcre] })
-    }
-}
-
-fn surface_search(s: &NurbsSurface, pieces: &Pieces, q: [f64; 3]) -> Result<Inversion, Fail> {
+fn surface_search(s: &NurbsSurface, q: [f64; 3]) -> Result<Inversion, Fail> {
     let (m, l2, x_ext) = scale(s.ctrl(), q);
     let mut ctx = Ctx {
         q,
@@ -1275,36 +1110,86 @@ fn surface_search(s: &NurbsSurface, pieces: &Pieces, q: [f64; 3]) -> Result<Inve
         unresolved: Vec::new(),
         seq: 0,
     };
+    let (p, qd) = (s.degree_u(), s.degree_v());
+    let (nu, nv) = s.shape();
+    let pw = homogeneous(s.ctrl(), s.weights());
+    // u insertion on every column of the net, then v insertion on every row
+    let mut cols: Vec<Vec<H>> =
+        (0..nv).map(|j| (0..nu).map(|i| pw.get(i * nv + j).copied().unwrap_or([0.0; 4])).collect()).collect();
+    let (u2, uvals) = insert_all(s.knots_u().as_slice(), p, &mut cols);
+    let nu2 = cols.first().map_or(0, Vec::len);
+    let mut rows: Vec<Vec<H>> =
+        (0..nu2).map(|i| cols.iter().map(|c| c.get(i).copied().unwrap_or([0.0; 4])).collect()).collect();
+    let (v2, vvals) = insert_all(s.knots_v().as_slice(), qd, &mut rows);
+    let useg = segments(&u2, p, &uvals);
+    let vseg = segments(&v2, qd, &vvals);
+    let mut patches: Vec<Root> = Vec::with_capacity(useg.len() * vseg.len());
+    for &(iu, u0, u1) in &useg {
+        for &(iv, v0, v1) in &vseg {
+            let mut pts = Vec::with_capacity((p + 1) * (qd + 1));
+            for i in 0..=p {
+                for j in 0..=qd {
+                    let pt = rows.get(iu + i).and_then(|r| r.get(iv + j)).copied().ok_or(Fail::NonFinite)?;
+                    pts.push(pt);
+                }
+            }
+            patches.push(Root { net: Net::from_points(p, qd, &pts), x: (u0, u1), y: (v0, v1) });
+        }
+    }
+    let nvs = vseg.len();
+    let first_last = |v: &[f64]| (v.first().copied().unwrap_or(0.0), v.last().copied().unwrap_or(0.0));
+    let ((ulo, uhi), (vlo, vhi)) = (first_last(&uvals), first_last(&vvals));
+    let ucre = crease_values(s.knots_u().as_slice(), p, &uvals);
+    let vcre = crease_values(s.knots_v().as_slice(), qd, &vvals);
     let pos = |pr: [f64; 2]| -> Result<[f64; 3], EvalError> { Ok(s.eval(pr[0], pr[1], 0)?.p) };
     let mut degen_u: Vec<f64> = Vec::new();
     let mut degen_v: Vec<f64> = Vec::new();
-    prebound(&pieces.patches, true, &mut ctx, &pos)?;
-    for Line { along_v, x, roots, breaks } in &pieces.lines {
-        if degenerate_line(roots.iter().map(|r| &r.net), x_ext) {
-            if *along_v {
-                degen_u.push(*x);
-            } else {
-                degen_v.push(*x);
+    prebound(&patches, true, &mut ctx, &pos)?;
+    // lines: u fixed (start, creases, end), then v fixed
+    for along_v in [true, false] {
+        let (vals, own, own_seg, other_vals, other_seg) = if along_v {
+            ([vec![ulo], ucre.clone(), vec![uhi]].concat(), &uvals, &useg, &vvals, &vseg)
+        } else {
+            ([vec![vlo], vcre.clone(), vec![vhi]].concat(), &vvals, &vseg, &uvals, &useg)
+        };
+        for x in vals {
+            let k = own.iter().position(|y| *y == x).ok_or(Fail::NonFinite)?;
+            let (kk, edge) = if k < own_seg.len() { (k, 0) } else { (k - 1, if along_v { p } else { qd }) };
+            let mut roots: Vec<Root> = Vec::with_capacity(other_seg.len());
+            for (ko, &(_, a, b)) in other_seg.iter().enumerate() {
+                let idx = if along_v { kk * nvs + ko } else { ko * nvs + kk };
+                let net = &patches.get(idx).ok_or(Fail::NonFinite)?.net;
+                let line = if along_v { net.row(edge) } else { net.col(edge) };
+                roots.push(Root { net: line, x: (a, b), y: (0.0, 0.0) });
             }
-            let &(pr, foot) = breaks.first().ok_or(Fail::NonFinite)?;
-            ctx.add_kind(pr, foot, true)?;
-            continue;
+            let lift = |t: f64| if along_v { [x, t] } else { [t, x] };
+            let nets: Vec<Net> = roots.iter().map(|r| r.net.clone()).collect();
+            if degenerate_line(&nets, x_ext) {
+                if along_v {
+                    degen_u.push(x);
+                } else {
+                    degen_v.push(x);
+                }
+                let pr = lift(other_vals.first().copied().unwrap_or(0.0));
+                ctx.add_kind(pr, pos(pr)?, true)?;
+                continue;
+            }
+            for &t in other_vals.iter() {
+                let pr = lift(t);
+                ctx.add(pr, pos(pr)?)?;
+            }
+            bnb(&roots, false, &mut ctx, &pos, &lift)?;
         }
-        for &(pr, foot) in breaks {
-            ctx.add(pr, foot)?;
-        }
-        bnb(roots, false, &mut ctx, &pos, &|t| if *along_v { [*x, t] } else { [t, *x] })?;
     }
-    bnb(&pieces.patches, true, &mut ctx, &pos, &|t| [t, 0.0])?;
+    bnb(&patches, true, &mut ctx, &pos, &|t| [t, 0.0])?;
     let Some(w) = select(&ctx) else { return Err(Fail::NonFinite) };
     let [u, v] = w.params;
-    let ([(ulo, uhi), (vlo, vhi)], [ucre, vcre]) = (pieces.ends, &pieces.creases);
     let d = s.eval(u, v, 1)?;
     let (su, sv) = (d.su.unwrap_or([0.0; 3]), d.sv.unwrap_or([0.0; 3]));
     let r = sub3(w.foot, q);
     let mut cert = true;
     for (x, lo, hi, d1, cre, skip) in
-        [(u, ulo, uhi, su, ucre, degen_v.contains(&v)), (v, vlo, vhi, sv, vcre, degen_u.contains(&u))]
+        [(u, ulo, uhi, su, &ucre, degen_v.contains(&v)), (v, vlo, vhi, sv, &vcre, degen_u.contains(&u))]
     {
         if skip || cre.contains(&x) {
             continue;

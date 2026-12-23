@@ -104,7 +104,7 @@
 //! up to 1e-3) the faces themselves are asked: a step from the edge into each of them, until each place is clearly
 //! apart from the other face, by more than `s` = [`DEFAULT_TOL_M`] and twice the gaps. The first step is 64 `s`,
 //! each next one four times as long, and none is longer than the narrower of the two faces reaches from there (its
-//! edges at five places each). If each place lies behind the other face, the material runs out there. It is thinner
+//! edges at places closer and closer to their ends). If each place lies behind the other face, the material runs out there. It is thinner
 //! there than any distance, so the edge is the nearest place of outer points only. If each lies before the other
 //! face, it is a slit, and its edge is the nearest place of inner points. At a vertex the edges with such faces count
 //! with that kind among the others, looked up 1/64 of the edge away from it. A foot inside a face counts as on the
@@ -114,8 +114,9 @@
 //! point ahead of the knife has none: [`Incid::incident_from`] then gives the side alone, [`FootSide::Known`].
 //! Where the steps do not tell the kind, or the point is nearer than 16 gaps and [`DEFAULT_TOL_M`], the status is
 //! [`SignStatus::Undecidable`], and so it is wherever the normals add up to less than 1e-12 of their sizes. That the
-//! faces do not cross between two steps is \[unverified\]. A vertex where a face itself has a corner of angle 0
-//! stays [`SignUndefined::Degenerate`].
+//! faces do not cross between two steps is \[unverified\]. At a vertex a face itself can have a corner of angle 0.
+//! Where that is the end of one skin's knife the seam or the rim there tells the side; any other stays
+//! [`SignUndefined::Degenerate`].
 //!
 //! # Degenerate normals (surface poles and apexes)
 //!
@@ -159,7 +160,7 @@ use fid_geo_cad::{
     derive_pcurves, AdjError, Adjacency, Body, Coedge, CoedgeIx, CurveDef, Edge, EdgeIx, EntityIx, Face, FaceIx,
     PcurveError, Pcurves, Sense, TopologyId, TrimCurve, TrimIndex, VertexIx, DEFAULT_TOL_M,
 };
-use fid_geo_nurbs::{invert_curve, invert_surface, AnalyticSurface, Curve, NurbsSurface, Surface, SurfaceInverter};
+use fid_geo_nurbs::{invert_curve, invert_surface, AnalyticSurface, Curve, NurbsSurface, Surface};
 
 use super::one::{normals_of, ConeNormals, FaceFeature, FaceHit};
 use crate::sign::{cad_sign, SignError, SignStatus, SignUndefined, Signed};
@@ -549,14 +550,12 @@ impl<'a> Surf<'a> {
     }
 
     /// Certified surface parameters of a point on (or next to) the surface.
-    fn invert(&self, q: V3, face: &TopologyId, inverter: Option<&SurfaceInverter<'_>>) -> Result<[f64; 2], IncidError> {
+    fn invert(&self, q: V3, face: &TopologyId) -> Result<[f64; 2], IncidError> {
         let fail = || IncidError::Inversion { face: face.clone() };
         match *self {
             Surf::Analytic(s) => s.invert(q).map(|f| [f.u, f.v]).map_err(|_| fail()),
             // GEO.NURBS.INVERT returns `Ok` only for a certified answer (fail closed).
-            Surf::Nurbs(s) => {
-                inverter.map_or_else(|| invert_surface(s, q), |i| i.invert(q)).map(|i| [i.u, i.v]).map_err(|_| fail())
-            }
+            Surf::Nurbs(s) => invert_surface(s, q).map(|i| [i.u, i.v]).map_err(|_| fail()),
         }
     }
 }
@@ -569,8 +568,6 @@ impl<'a> Surf<'a> {
 pub struct Incid<'b> {
     adj: Adjacency<'b>,
     pcurves: Pcurves,
-    /// Per face: the inversion of a NURBS surface.
-    inverters: Vec<Option<SurfaceInverter<'b>>>,
     gap_limit_m: f64,
     /// Per face, of a cone where it has normals ([`normals_of`]).
     cones: Vec<Option<ConeNormals>>,
@@ -643,7 +640,6 @@ impl<'b> Incid<'b> {
         if pcurves.curves.len() != body.coedges().len() || pcurves.charts.len() != body.faces().len() {
             return Err(IncidError::BadPcurves);
         }
-        let inverters = body.faces().iter().map(|f| f.surface().as_nurbs().map(SurfaceInverter::new)).collect();
         let mut size = 0.0;
         if let Some(first) = body.vertices().first().map(|v| v.point()) {
             let (mut lo, mut hi) = (first, first);
@@ -664,7 +660,7 @@ impl<'b> Incid<'b> {
             normals_of(&trim, c.radius(), c.half_angle())
         };
         let cones = body.faces().iter().map(cone).collect();
-        Ok(Incid { adj, pcurves, inverters, gap_limit_m, cones, loose: OnceLock::new() })
+        Ok(Incid { adj, pcurves, gap_limit_m, cones, loose: OnceLock::new() })
     }
 
     /// How far an edge may lie off its face here (module docs, [`GAP_REL`]).
@@ -720,7 +716,18 @@ impl<'b> Incid<'b> {
     /// result has status [`SignStatus::Undefined`] and the unsigned distance; that is not an
     /// error.
     pub fn signed(&self, p: [f64; 3], hit: &FaceHit) -> Result<Signed, IncidError> {
-        match self.judged(p, hit) {
+        self.signed_among(p, hit, &|_| true)
+    }
+
+    /// [`Incid::signed`] for a closest point among those faces of the body that `held` names: inside one of them
+    /// the side is that face's own beside a knife whose other face is not held.
+    pub fn signed_among(
+        &self,
+        p: [f64; 3],
+        hit: &FaceHit,
+        held: &dyn Fn(FaceIx) -> bool,
+    ) -> Result<Signed, IncidError> {
+        match self.judged(p, hit, held) {
             Ok(Judged { list, clear, near, told, .. }) => {
                 // With `told` only the distance and its bound are asked for: they do not depend on the normals.
                 let pairs: Vec<(V3, f64)> = match told {
@@ -769,7 +776,17 @@ impl<'b> Incid<'b> {
     /// them that `p` lies over when the edge or vertex at the foot lies off its faces, or beside a knife the side
     /// itself (module docs). [`IncidError::Mapping`] where they do not tell it.
     pub fn incident_from(&self, p: [f64; 3], hit: &FaceHit) -> Result<FootSide, Undefined> {
-        let Judged { list, clear, told, ahead, gap, .. } = self.judged(p, hit)?;
+        self.incident_among(p, hit, &|_| true)
+    }
+
+    /// [`Incid::incident_from`] for a closest point among the faces that `held` names, as [`Incid::signed_among`].
+    pub fn incident_among(
+        &self,
+        p: [f64; 3],
+        hit: &FaceHit,
+        held: &dyn Fn(FaceIx) -> bool,
+    ) -> Result<FootSide, Undefined> {
+        let Judged { list, clear, told, ahead, gap, .. } = self.judged(p, hit, held)?;
         if clear {
             return Ok(match told {
                 Some(outside) if ahead => FootSide::Known { outside, faces: list },
@@ -787,9 +804,9 @@ impl<'b> Incid<'b> {
     }
 
     /// The faces that tell the side of `p`, and whether they do.
-    fn judged(&self, p: V3, hit: &FaceHit) -> Result<Judged, Undefined> {
+    fn judged(&self, p: V3, hit: &FaceHit, held: &dyn Fn(FaceIx) -> bool) -> Result<Judged, Undefined> {
         let own = self.around(hit)?;
-        let (around, inside) = match self.beside_a_knife(hit)? {
+        let (around, inside) = match self.beside_a_knife(hit, held)? {
             Some(knife) => (knife, own.list.first().copied()),
             None => (own, None),
         };
@@ -839,8 +856,9 @@ impl<'b> Incid<'b> {
     }
 
     /// What lies around the knife that a foot inside a face is beside, within the first step from it. The other face
-    /// is as near there, and which of the two has the foot does not tell the side.
-    fn beside_a_knife(&self, hit: &FaceHit) -> Result<Option<Around>, Undefined> {
+    /// is as near there, and which of the two has the foot does not tell the side. With the other face not `held` the
+    /// foot is the closest point of this face alone, whose normal does.
+    fn beside_a_knife(&self, hit: &FaceHit, held: &dyn Fn(FaceIx) -> bool) -> Result<Option<Around>, Undefined> {
         let f = self.face_ix(&hit.face)?;
         if !matches!(hit.feature, FaceFeature::Interior) {
             return Ok(None);
@@ -848,7 +866,7 @@ impl<'b> Incid<'b> {
         for &e in self.loose_edges().knives.get(f.index()).into_iter().flatten() {
             if let Some((id, at, t)) = self.place_on(e, KNIFE_STEP * DEFAULT_TOL_M, hit.foot)? {
                 let around = self.at_edge(f, id, at, Some(t), self.gap_limit_m)?;
-                if around.has_knife() {
+                if around.has_knife() && around.faces.iter().all(|&f| held(f)) {
                     return Ok(Some(around));
                 }
             }
@@ -1121,8 +1139,11 @@ impl<'b> Incid<'b> {
         let face = self.face_ix(&hit.face)?;
         match &hit.feature {
             FaceFeature::Interior => self.interior(face, &hit.face, hit),
-            FaceFeature::Edge(id) => self.at_edge(face, id, hit.foot, None, self.gap_limit_m),
-            FaceFeature::Vertex(id) => self.at_vertex(&hit.face, id),
+            FaceFeature::Edge(id) => match self.at_its_corner(id, hit.foot) {
+                Some(vertex) => self.at_corner(&hit.face, vertex, hit.foot),
+                None => self.at_edge(face, id, hit.foot, None, self.gap_limit_m),
+            },
+            FaceFeature::Vertex(id) => self.at_corner(&hit.face, id, hit.foot),
         }
     }
 
@@ -1246,16 +1267,29 @@ impl<'b> Incid<'b> {
         if let Some((uv, _)) = t.and_then(|t| self.trim_at(c, t)) {
             let dev = deviation(&surf, uv, point)?;
             if dev <= MAP_TOL_M {
-                return Ok((self.own_end(c, t, point, uv).unwrap_or(uv), dev));
+                return self.at_own_end(c, t, point, (uv, dev));
             }
         }
-        let (uv, dev) = self.inversion(&surf, id, point)?;
-        Ok((self.own_end(c, t, point, uv).unwrap_or(uv), dev))
+        let found = self.inversion(&surf, id, point)?;
+        self.at_own_end(c, t, point, found)
+    }
+
+    /// `found` or [`Incid::own_end`] of it, with the distance from there to `point`.
+    fn at_own_end(
+        &self,
+        c: CoedgeIx,
+        t: Option<f64>,
+        point: V3,
+        found: ([f64; 2], f64),
+    ) -> Result<([f64; 2], f64), IncidError> {
+        match self.own_end(c, t, point, found.0) {
+            Some(uv) if uv != found.0 => Ok((uv, deviation(&self.surface(self.coedge(c)?.2)?.0, uv, point)?)),
+            _ => Ok(found),
+        }
     }
 
     fn inversion(&self, surf: &Surf<'_>, id: &TopologyId, point: V3) -> Result<([f64; 2], f64), IncidError> {
-        let inverter = self.inverters.get(self.face_ix(id)?.index()).and_then(Option::as_ref);
-        let uv = surf.invert(point, id, inverter)?;
+        let uv = surf.invert(point, id)?;
         Ok((uv, deviation(surf, uv, point)?))
     }
 

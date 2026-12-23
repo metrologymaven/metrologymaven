@@ -256,15 +256,6 @@ impl Location {
         Ok(Location(Loc::HumanPath(UntrustedText::new(path))))
     }
 
-    /// The file of a raw path that a human gave, as `file:<name>`. The folders are left out: they can
-    /// name a person or a customer, and a record in a journal is never changed (D-110).
-    pub fn file_of(path: &str) -> Result<Location, ReportError> {
-        match path.rsplit(['/', '\\']).next() {
-            Some(name) if !name.is_empty() => Location::human_path(&format!("file:{name}")),
-            _ => Err(invalid("location", "a path without a file name")),
-        }
-    }
-
     pub(crate) fn wire(&self) -> String {
         match &self.0 {
             Loc::Handle(h) => h.to_string(),

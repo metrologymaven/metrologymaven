@@ -319,62 +319,11 @@ fn human_rendering() {
     assert!(!text.contains('\u{1b}'));
 }
 
-/// What an import left out or doubts is not hidden in one long line, and cannot forge a line.
-#[test]
-fn a_report_has_a_line_for_each_thing() {
-    let s = |t: &str| CValue::Str(t.into());
-    let obj = |f: Vec<(&str, CValue)>| CValue::Obj(f.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
-    let detail = |t: &str| obj(vec![("text", s(t)), ("truncated", CValue::Bool(false))]);
-    let new = |kind: &str, name: &str| obj(vec![("id", s("the-id")), ("name", s(name)), ("type", s(kind))]);
-    let pos = obj(vec![("byte", s("90")), ("col", CValue::Null), ("line", CValue::Num(7.0))]);
-    let mut env = Envelope::bare("import.cloud_las@1", Outcome::Computed);
-    env.result = Some(obj(vec![
-        ("entity_counts", obj(vec![("cloud.point", s("997"))])),
-        ("created", CValue::Arr(vec![new("geo.point_set", "scan\n1"), new("other.kind", "b")])),
-        (
-            "dropped",
-            CValue::Arr(vec![obj(vec![
-                ("detail", detail("")),
-                ("kind", s("mesh.face")),
-                ("pos", pos),
-                ("reason", s("degenerate")),
-            ])]),
-        ),
-        ("dropped_total", s("5")),
-        (
-            "warnings",
-            CValue::Arr(vec![obj(vec![
-                ("code", s("withheld_points_skipped")),
-                ("detail", detail("3\nerror[x]: no")),
-                ("pos", CValue::Null),
-            ])]),
-        ),
-        ("warnings_total", s("1")),
-    ]));
-    let text = render_human(&env);
-    let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(
-        lines[..8],
-        [
-            "import.cloud_las@1: computed",
-            "created point cloud \"scan\\u{a}1\" (ID the-id)",
-            "created other.kind \"b\" (ID the-id)",
-            "next: fid compare surface-cad --actual the-id --nominal NOMINAL --alignment ALIGNMENT --method shortest \
-             --max-distance \"1 mm\" --max-angle \"45 deg\"",
-            "cloud.point: 997",
-            "left out[degenerate]: mesh.face, line 7",
-            "left out: 4 more",
-            "warning[withheld_points_skipped]: 3\\u{a}error[x]: no",
-        ]
-    );
-    assert!(lines.len() == 9 && lines[8].starts_with("result: {"), "{text}");
-}
-
 /// The ID of a project is needed as a parameter, so a person does not have to look for it in the JSON.
 #[test]
 fn the_projects_of_a_result_have_a_line_of_their_own() {
     let row = r#"{"handle":"root:work/p","label":"P\nproject\u202e x","project":"01a2"}"#;
-    let line = "project 01a2 in root:work/p: P\\u{a}project\\u{202e} x";
+    let line = "project 01a2 in root:work/p: P\u{fffd}project\u{fffd} x";
     for (result, lines) in [
         (row.to_owned(), 1),
         (format!(r#"{{"projects":[{row},{row}]}}"#), 2),
@@ -422,184 +371,6 @@ fn guided_fixes_preserve_diagnostics_and_use_the_check_status() {
     }
 }
 
-fn report(created: Vec<CValue>, warning: &str) -> Envelope {
-    let s = |t: &str| CValue::Str(t.into());
-    let obj = |f: Vec<(&str, CValue)>| CValue::Obj(f.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
-    let warning = obj(vec![("code", s("w")), ("detail", obj(vec![("text", s(warning))])), ("pos", CValue::Null)]);
-    let mut env = Envelope::bare("import.cloud_ascii@1", Outcome::Computed);
-    env.result = Some(obj(vec![("created", CValue::Arr(created)), ("warnings", CValue::Arr(vec![warning]))]));
-    env
-}
-fn cloud(name: &str, role: Option<&str>) -> CValue {
-    let fields = [("id", Some("the-id")), ("name", Some(name)), ("role", role), ("type", Some("geo.point_set"))];
-    CValue::Obj(fields.into_iter().filter_map(|(k, v)| Some((k.into(), CValue::Str(v?.into())))).collect())
-}
-
-/// A person tells two scans apart by how large they are, and sees a wrong unit.
-#[test]
-fn a_new_element_has_its_size_and_role() {
-    let line = |count: (&str, &str), extent: &str, role: &str| {
-        let mut item = cloud("a", Some(role));
-        if let CValue::Obj(o) = &mut item {
-            o.insert(count.0.into(), CValue::Str(count.1.into()));
-            o.insert("extent_text".into(), CValue::Str(extent.into()));
-        }
-        let text = render_human(&report(vec![item], "x"));
-        text.lines().find(|l| l.starts_with("created ")).unwrap().to_string()
-    };
-    let start = "point cloud \"a\" (ID the-id)";
-    let large = line(("points", "1200"), "100.05 x 60 x 0 mm", "actual");
-    assert_eq!(large, format!("created measured {start}, 1200 points, 100.05 x 60 x 0 mm"));
-    let small = line(("points", "1"), "1 x 2 x 3 m", "not_stated");
-    assert_eq!(small, format!("created {start}, 1 point, 1 x 2 x 3 m, role not stated"));
-}
-
-/// Reference points are not a measurement, so nothing offers them as one.
-#[test]
-fn reference_points_are_not_offered_as_a_measurement() {
-    let text = render_human(&report(vec![cloud("points", Some("nominal"))], "x"));
-    assert!(text.contains("created nominal point cloud \"points\" (ID the-id)\n"), "{text}");
-    assert!(!text.contains("next:") && !text.contains("--actual"), "{text}");
-    // A CAD body is the design as well, and is what a scan is compared with.
-    let mut body = cloud("part", Some("nominal"));
-    if let CValue::Obj(o) = &mut body {
-        o.insert("type".into(), CValue::Str("geo.cad_body".into()));
-    }
-    let text = render_human(&report(vec![body], "x"));
-    assert!(text.contains("created nominal CAD body \"part\" (ID the-id)\n"), "{text}");
-    assert!(text.contains("\nnext: fid compare surface-cad --actual SCAN --nominal the-id "), "{text}");
-    // The measured one of two is offered.
-    let both = [cloud("points", Some("nominal")), cloud("scan", Some("actual"))];
-    let text = render_human(&report(both.into(), "x"));
-    assert!(text.contains("\nnext: fid compare surface-cad --actual the-id "), "{text}");
-    assert!(render_human(&report(vec![cloud("scan", None)], "x")).contains("\nnext: "));
-}
-
-/// A STEP file often has single surfaces beside its part. The part is offered, and when nothing can be compared
-/// with it, none of the others is.
-#[test]
-fn the_part_is_offered_and_not_a_surface_beside_it() {
-    let body = |id: &str, faces: &str, comparable: Option<bool>| {
-        let mut item = cloud(id, Some("nominal"));
-        if let CValue::Obj(o) = &mut item {
-            o.insert("id".into(), CValue::Str(id.into()));
-            o.insert("type".into(), CValue::Str("geo.cad_body".into()));
-            o.insert("faces".into(), CValue::Str(faces.into()));
-            o.extend(comparable.map(|yes| ("comparable".to_string(), CValue::Bool(yes))));
-        }
-        item
-    };
-    let text =
-        render_human(&report(vec![body("fill", "1", None), body("part", "635", None), body("cut", "9", None)], "x"));
-    assert!(text.contains("\nnext: fid compare surface-cad --actual SCAN --nominal part "), "{text}");
-    let text = render_human(&report(vec![body("fill", "1", None), body("part", "635", Some(false))], "x"));
-    assert!(text.contains("(ID part), 635 faces, CANNOT BE COMPARED WITH: the warnings say why\n"), "{text}");
-    assert!(!text.contains("next:"), "{text}");
-}
-
-/// Of a mesh nobody knows whether it is the scan or the design, unless it is said: both ways are shown then.
-#[test]
-fn a_mesh_without_a_role_is_offered_both_ways() {
-    let mesh = |role: &str| {
-        let mut item = cloud("part", Some(role));
-        if let CValue::Obj(o) = &mut item {
-            o.insert("type".into(), CValue::Str("geo.mesh".into()));
-        }
-        render_human(&report(vec![item], "x"))
-    };
-    let (scan, design) = ("--actual the-id --nominal NOMINAL ", "--actual SCAN --nominal the-id ");
-    let text = mesh("not_stated");
-    assert!(text.contains("--role actual for a scan, --role nominal for the design"), "{text}");
-    let next: Vec<&str> = text.lines().filter(|l| l.starts_with("next: ")).collect();
-    assert!(next.len() == 2 && next[0].contains(scan) && next[1].contains(design), "{text}");
-    assert!(next[0].ends_with(" (a scan)") && next[1].ends_with(" (the design)"), "{text}");
-    for (role, right, wrong) in [("actual", scan, design), ("nominal", design, scan)] {
-        let text = mesh(role);
-        assert!(text.contains(right) && !text.contains(wrong) && !text.contains("--role"), "{text}");
-    }
-}
-
-/// The warnings of a comparison are in its own report.
-#[test]
-fn a_comparison_shows_its_warnings() {
-    let s = |t: &str| CValue::Str(t.into());
-    let obj = |f: Vec<(&str, CValue)>| CValue::Obj(f.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
-    let warning = obj(vec![("code", s("role_not_stated")), ("detail", obj(vec![("text", s("which is which"))]))]);
-    let inner = obj(vec![("valid", CValue::Num(8.0)), ("warnings", CValue::Arr(vec![warning]))]);
-    let mut env = Envelope::bare("compare.surface_cad@1", Outcome::Committed);
-    env.result = Some(obj(vec![("outputs", CValue::Arr(vec![])), ("report", inner)]));
-    let text = render_human(&env);
-    assert!(text.contains("\nwarning[role_not_stated]: which is which\n"), "{text}");
-}
-
-/// Text of a file cannot turn the line around, hide in it, or stand for the ID after the name.
-#[test]
-fn hidden_characters_and_quotes_of_a_file_are_shown() {
-    let hidden = ['\u{202e}', '\u{2066}', '\u{200b}', '\u{2028}', '\u{feff}', '\u{1b}', '\u{85}'];
-    let all: String = hidden.iter().collect();
-    let forged = "good\" (ID 0000)";
-    let mut env = report(vec![cloud(&format!("{forged}{all}\\"), None)], &all);
-    env.error = Envelope::failed("x.y@1", ErrorCode::NotFound, &all, None).error;
-    let text = render_human(&env);
-    assert!(!text.contains(hidden), "{text:?}");
-    let shown = r"\u{202e}\u{2066}\u{200b}\u{2028}\u{feff}\u{1b}\u{85}";
-    assert!(text.contains(&format!("warning[w]: {shown}\n")), "{text}");
-    assert!(text.contains(&format!("]: {shown}\n")), "{text}");
-    assert!(text.contains(&format!("created point cloud \"good\\\" (ID 0000){shown}\\\\\" (ID the-id)\n")), "{text}");
-    // The result is still the same JSON.
-    let json = text.lines().find_map(|l| l.strip_prefix("result: ")).unwrap();
-    assert_eq!(Some(fid_canon::parse(json.as_bytes()).unwrap()), env.result);
-}
-
-/// The files of an import folder are a table, with the form of an import at its end.
-#[test]
-fn files_to_import_are_a_table() {
-    let s = |t: &str| CValue::Str(t.into());
-    let obj = |f: Vec<(&str, CValue)>| CValue::Obj(f.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
-    let list = |v: &[&str]| CValue::Arr(v.iter().map(|t| s(t)).collect());
-    let answer = |files: Vec<CValue>, folders: Vec<CValue>, note: &str| {
-        let mut env = Envelope::bare("import.list_files@1", Outcome::Computed);
-        env.result = Some(obj(vec![
-            ("files", CValue::Arr(files)),
-            ("folders", CValue::Arr(folders)),
-            ("kinds_from", s("extension")),
-            ("notes", list(&[note])),
-            ("folder", s("root:in")),
-        ]));
-        render_human(&env)
-    };
-    let file = |name: &str, more: Vec<(&str, CValue)>| {
-        let changed = ("modified", s("2026-12-22T09:30:00Z"));
-        obj([vec![("name", s(name)), ("folder", s("root:in")), changed], more].concat())
-    };
-    let files = vec![
-        file("a.stl", vec![("size", s("1234567")), ("kind", s("mesh-stl")), ("handle", s("root:in/a.stl"))]),
-        file(
-            "b.csv",
-            vec![
-                ("size", s("12")),
-                ("kind", s("cloud-ascii")),
-                ("other_kinds", list(&["results-csv"])),
-                ("handle", s("root:in/b.csv")),
-            ],
-        ),
-        file("c\u{202e}.pdf", vec![("size", s("999")), ("kind", s("not_readable")), ("reason", s("no import"))]),
-    ];
-    let folder = obj(vec![("name", s("old")), ("folder", s("root:in/old"))]);
-    assert_eq!(
-        answer(files, vec![folder], "No file was opened."),
-        "import.list_files@1: computed\n\
-         KIND                          SIZE  CHANGED                  FILE\n\
-         folder                                                       root:in/old\n\
-         mesh-stl                    1.2 MB  2026-12-22 09:30:00 UTC  root:in/a.stl\n\
-         cloud-ascii or results-csv    12 B  2026-12-22 09:30:00 UTC  root:in/b.csv\n\
-         not readable                 999 B  2026-12-22 09:30:00 UTC  root:in/c\\u{202e}.pdf (no import)\n\
-         No file was opened.\n\
-         next: fid import KIND --source FILE\n"
-    );
-    assert_eq!(answer(vec![], vec![], "There are no files."), "import.list_files@1: computed\nThere are no files.\n");
-}
-
 /// Decision D-081: a program run commits whatever its outcome is, so the exit code reads the
 /// outcome; one it cannot read is no success.
 #[test]
@@ -639,11 +410,11 @@ fn warnings_and_a_failed_run_have_lines_of_their_own() {
     env.result = Some(parse(format!(r#"{{"warnings":["plain",{}]}}"#, many.join(",")).as_bytes()).unwrap());
     let text = render_human(&env);
     let lines: Vec<&str> = text.lines().filter(|l| l.starts_with("warning: ")).collect();
-    assert_eq!((lines.len(), lines[0], lines[1]), (21, "warning: plain", "warning: rows 0\\u{1b}[2K"));
+    assert_eq!((lines.len(), lines[0], lines[1]), (21, "warning: plain", "warning: rows 0\u{fffd}[2K"));
     assert_eq!(lines[20], "warning: and 3 more, in the result");
     let failed = r#"{"error":{"advice":null,"code":"x","text":"The run\nstopped."},"outcome":"failed"}"#;
     env.result = Some(parse(failed.as_bytes()).unwrap());
-    assert!(render_human(&env).ends_with("outcome: failed\nreason: The run\\u{a}stopped.\n"));
+    assert!(render_human(&env).ends_with("outcome: failed\nreason: The run\u{fffd}stopped.\n"));
     env.result = Some(parse(br#"{"error":null,"outcome":"cancelled"}"#).unwrap());
     assert!(render_human(&env).ends_with("\noutcome: cancelled\n"));
     env.result = Some(parse(br#"{"error":null,"outcome":"succeeded","warnings":[]}"#).unwrap());

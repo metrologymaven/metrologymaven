@@ -71,7 +71,7 @@ pub mod command;
 pub mod conformance;
 
 use crate::budget::Budget;
-use crate::detect::{read_prefix, DetectError, OriginFilter, Registry, DETECT_PREFIX_LEN};
+use crate::detect::{read_prefix, DetectError, Registry, DETECT_PREFIX_LEN};
 use crate::error::{IoError, Position};
 use crate::limits::{LimitKind, LimitRequest, Principal};
 use crate::prov::{
@@ -87,22 +87,19 @@ use fid_project::{ElementName, ElementTypeRegistry, Tree, TreeError, TreeEvent, 
 use fid_replay::ReplayOutcome;
 use fid_types::{CommandId, Digest};
 use sha2::{Digest as _, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, Ordering};
-use unicode_normalization::UnicodeNormalization;
 
 /// Command ID of the generic import command.
 pub const IMPORT_FILE: &str = "import.file@1";
 /// Import command names no format command may take.
 pub const RESERVED_IMPORT_NAMES: &[&str] = &["import.file", "import.list_formats"];
-/// Largest single content-addressed blob, in bytes (`CORE.STO.CAS` `CHUNK_SIZE`). The blob
-/// manifest of an import is one blob. A larger payload is a chunked object ([`content_address`]).
+/// Largest payload of one entity, in bytes: one content-addressed blob (`CORE.STO.CAS`
+/// `CHUNK_SIZE`), the most a value read (`CORE.PRJ.STAGE.SWITCH`) resolves. The blob manifest
+/// of an import is bounded by the same size.
 pub const MAX_PAYLOAD_BYTES: u64 = 8 * 1024 * 1024;
-/// Largest payload of one entity, in bytes. The caller's allocation limit usually stops an import
-/// earlier: every payload byte is charged to it.
-pub const MAX_ENTITY_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 /// Most entities one import stages: an `IO.REG.LIMITS` element bound of this command (it
 /// fails `limit_exceeded{elements}` with this value), below the caller's element limit and
 /// not raisable. It keeps the record's entity ID list and the blob manifest (one blob, at
@@ -184,20 +181,6 @@ pub enum ImportError {
     Provenance(String),
     /// The tree refused the commit (an unregistered element type, an ID already taken).
     Tree(TreeError),
-    /// The file declares no unit and names one in a text, which is not enough to go by.
-    UnitOnlyInText {
-        /// The text, cut to a length for a sentence.
-        said: String,
-        /// The unit that it names.
-        unit: LengthUnit,
-    },
-    /// The stage has this import already.
-    AlreadyImported {
-        /// The first element of it.
-        id: Uuid,
-        /// What that element is called now.
-        name: String,
-    },
     /// A per-format command ID is reserved or already registered.
     CommandIdTaken,
     /// A broken invariant (a bug, never a caller mistake).
@@ -223,8 +206,6 @@ impl ImportError {
             ImportError::Io(e) => e.code(),
             ImportError::Reader(e) => match e {
                 IoError::Malformed { .. } | IoError::TruncatedFile { .. } | IoError::LimitExceeded { .. } => e.code(),
-                // A reader that needs the unit to read at all finds this before the stage does.
-                IoError::UnitRequired | IoError::UnitConflict | IoError::ReaderCrashed => e.code(),
                 _ => "reader_failed",
             },
             ImportError::Diagnostic { code, .. } => code,
@@ -236,8 +217,6 @@ impl ImportError {
             ImportError::BadEvent(_) => "bad_event",
             ImportError::Provenance(_) => "bad_provenance",
             ImportError::Tree(e) => e.code(),
-            ImportError::AlreadyImported { .. } => "id_collision",
-            ImportError::UnitOnlyInText { .. } => "unit_required",
             ImportError::CommandIdTaken => "command_id_taken",
             ImportError::Internal(_) => "internal",
         }
@@ -252,7 +231,6 @@ impl ImportError {
         match self {
             ImportError::Io(e) | ImportError::Reader(e) => io_bus_code(e, matches!(self, ImportError::Reader(_))),
             ImportError::Diagnostic { code: "limit_exceeded", .. } => ("validation", "effect_limit"),
-            ImportError::Diagnostic { code: "unit_required" | "unit_conflict", .. } => ("precondition", "false"),
             ImportError::Diagnostic { .. } => ("validation", "bad_artifact"),
             ImportError::Cancelled => ("cancelled", "requested"),
             ImportError::StageNotFound | ImportError::StageAmbiguous => ("validation", "bad_stage"),
@@ -261,8 +239,6 @@ impl ImportError {
             }
             ImportError::Provenance(_) => ("validation", "bad_artifact"),
             ImportError::Tree(e) => tree_bus_code(e),
-            ImportError::AlreadyImported { .. } => ("conflict", "id_collision"),
-            ImportError::UnitOnlyInText { .. } => ("precondition", "false"),
             ImportError::CommandIdTaken | ImportError::Internal(_) => ("internal", "invariant_violated"),
         }
     }
@@ -288,16 +264,6 @@ fn io_bus_code(e: &IoError, from_reader: bool) -> (&'static str, &'static str) {
     }
 }
 
-/// What to do about a file that does not say its unit.
-const UNIT_HELP: &str = "the file does not say its unit of length. Give it as `unit`, for example `mm`";
-
-/// What to do about a second import of the same thing into the same stage.
-pub const REPEATED_IMPORT_HELP: &str = "To import it again, for example with another unit, undo that import first. \
-                                        To keep both, or when it can no longer be undone, import it into another stage";
-
-/// The most of an element's name that a sentence quotes.
-const MAX_NAME_IN_TEXT: usize = 80;
-
 fn tree_bus_code(e: &TreeError) -> (&'static str, &'static str) {
     match e {
         TreeError::UnregisteredType(_) => ("validation", "unregistered_type"),
@@ -313,14 +279,6 @@ fn tree_bus_code(e: &TreeError) -> (&'static str, &'static str) {
 impl fmt::Display for ImportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ImportError::Io(IoError::UnitRequired) | ImportError::Reader(IoError::UnitRequired) => {
-                f.write_str(UNIT_HELP)
-            }
-            ImportError::Io(
-                e @ IoError::LimitExceeded { limit: LimitKind::Bytes | LimitKind::Alloc | LimitKind::Elements, .. },
-            ) => {
-                write!(f, "{e}. Export the file again with fewer points or triangles, or in several parts")
-            }
             ImportError::Io(e) => write!(f, "{e}"),
             ImportError::Reader(e) => write!(f, "{}: {e}", self.code()),
             ImportError::Diagnostic { code, at, details } => {
@@ -328,9 +286,8 @@ impl fmt::Display for ImportError {
                 if let Some(pos) = at {
                     write!(f, " at {pos}")?;
                 }
-                for (i, detail) in details.iter().enumerate() {
-                    let between = if i == 0 { ": " } else { " " };
-                    write!(f, "{between}{}", detail.text().as_display())?;
+                for detail in details {
+                    write!(f, " {}", detail.text().as_display())?;
                 }
                 Ok(())
             }
@@ -338,18 +295,6 @@ impl fmt::Display for ImportError {
                 write!(f, "{}: {r}", self.code())
             }
             ImportError::Provenance(c) => write!(f, "bad_provenance: {c}"),
-            ImportError::UnitOnlyInText { said, unit } => write!(
-                f,
-                "the file has no unit of its own, but it says \"{said}\". If that is right, give the unit as `unit`: `{}`",
-                unit.symbol()
-            ),
-            ImportError::AlreadyImported { id, name } => {
-                let name: String = name.chars().take(MAX_NAME_IN_TEXT).collect();
-                write!(
-                    f,
-                    "this file is already imported into this stage, as \"{name}\" (element {id}). {REPEATED_IMPORT_HELP}"
-                )
-            }
             ImportError::Tree(e) => write!(f, "{e}"),
             ImportError::Internal(r) => write!(f, "internal: {r}"),
             _ => f.write_str(self.code()),
@@ -377,16 +322,15 @@ pub struct MemoryBlobs {
 
 impl BlobSink for MemoryBlobs {
     fn put(&mut self, bytes: &[u8]) -> Result<Digest, IoError> {
-        let d =
-            content_address(bytes).ok_or(IoError::Malformed { at: Position::byte(0), reason: "payload address" })?;
+        let d = sha256_of(bytes);
         self.blobs.entry(d).or_insert_with(|| bytes.to_vec());
         Ok(d)
     }
 }
 
-/// [`BlobSink`] over the project blob store (feature `cas`). A payload of at most
-/// [`MAX_PAYLOAD_BYTES`] is one blob; a larger one is a chunked object, named by the digest of
-/// its chunk manifest. Both are read back with `BlobStore::read_object`.
+/// [`BlobSink`] over the project blob store (feature `cas`). A payload above
+/// [`MAX_PAYLOAD_BYTES`] never reaches it (the sink refuses it first), so every blob is a
+/// single blob and its address is the SHA-256 of its bytes.
 #[cfg(feature = "cas")]
 #[derive(Debug)]
 pub struct CasBlobs<'a>(pub &'a fid_store::cas::BlobStore);
@@ -396,7 +340,9 @@ impl BlobSink for CasBlobs<'_> {
     fn put(&mut self, bytes: &[u8]) -> Result<Digest, IoError> {
         match self.0.put_bytes(bytes, fid_store::cas::PutOpts::default()) {
             Ok(fid_store::cas::Address::Blob(b)) => Ok(b.digest),
-            Ok(fid_store::cas::Address::Object(o)) => Ok(o.manifest_digest),
+            Ok(fid_store::cas::Address::Object(_)) => {
+                Err(IoError::LimitExceeded { limit: LimitKind::Alloc, value: MAX_PAYLOAD_BYTES, at: Position::byte(0) })
+            }
             Err(e) => Err(IoError::Io { kind: e.io_kind().unwrap_or(io::ErrorKind::Other), at: Position::byte(0) }),
         }
     }
@@ -404,25 +350,6 @@ impl BlobSink for CasBlobs<'_> {
 
 fn sha256_of(bytes: &[u8]) -> Digest {
     Digest::from_bytes(Sha256::digest(bytes).into())
-}
-
-/// The address `CORE.STO.CAS` gives `bytes`, without a store: the SHA-256 of one blob, or, above
-/// [`MAX_PAYLOAD_BYTES`], the SHA-256 of the canonical `fid-chunks@1` manifest. A dry run and a
-/// replay name a payload as the commit does. Tested against `fid_store::cas::address_of`.
-pub fn content_address(bytes: &[u8]) -> Option<Digest> {
-    let size = len64(bytes.len());
-    if size <= MAX_PAYLOAD_BYTES {
-        return Some(sha256_of(bytes));
-    }
-    let chunk = usize::try_from(MAX_PAYLOAD_BYTES).ok()?;
-    let chunks = bytes.chunks(chunk).map(|c| CValue::Str(sha256_of(c).as_str().to_string())).collect();
-    let manifest = CValue::Obj(BTreeMap::from([
-        ("chunk_size".to_string(), CValue::U64(MAX_PAYLOAD_BYTES)),
-        ("chunks".to_string(), CValue::Arr(chunks)),
-        ("format".to_string(), CValue::Str("fid-chunks@1".to_string())),
-        ("size".to_string(), CValue::U64(size)),
-    ]));
-    Some(sha256_of(&fid_canon::to_canonical_bytes(&manifest).ok()?))
 }
 
 fn len64(n: usize) -> u64 {
@@ -464,180 +391,6 @@ pub struct StagedEntity {
     pub name: ElementName,
     /// Content address of the payload.
     pub payload: Digest,
-    /// Its place in the file, which its ID comes from.
-    pub index: u64,
-    /// Whether the file has no name for it, so that its name is that of the file.
-    unnamed: bool,
-}
-
-/// `text` in NFC, as macOS does not write the names of files, and without the characters that a name
-/// cannot hold.
-fn clean(text: &str) -> String {
-    text.nfc().filter(|c| !fid_types::text::is_forbidden_char(*c)).collect::<String>().nfc().collect()
-}
-
-/// The name of an element after the file called `name`: without its ending when that is the ending of a
-/// format that is read here, so that `part.v2.stl` is called `part.v2`. Empty when nothing is left.
-fn file_label(name: &str, known: impl Fn(&str) -> bool) -> String {
-    let ending = crate::detect::extension_of(name).filter(|e| known(e.as_str()));
-    let stem = match (ending, name.rfind('.')) {
-        (Some(_), Some(dot)) if dot > 0 => name.get(..dot).unwrap_or(name),
-        _ => name,
-    };
-    clean(stem).trim().chars().take(MAX_LABEL_CHARS).collect::<String>().trim_end().to_string()
-}
-
-/// Room for a space and a number after the name of a file.
-const MAX_LABEL_CHARS: usize = MAX_NAME_CHARS - 24;
-
-/// The type names of geometry, whose names a person picks elements by.
-const GEOMETRY: &str = "geo.";
-
-/// Gives every new element a name that tells it apart. Several of a file without names of their own are
-/// numbered from 1. A mesh, a cloud or a body whose name another element of the project or of the file has
-/// already gets a number after it, from 2 on. Entities of a document keep the names that it gives them.
-fn unique_names<'a>(entities: &mut [StagedEntity], project: impl Iterator<Item = &'a str>) -> Result<(), ImportError> {
-    let several = entities.iter().filter(|e| e.unnamed).count() > 1;
-    let named = entities.iter().any(|e| e.type_id.starts_with(GEOMETRY));
-    if !several && !named {
-        return Ok(());
-    }
-    let mut taken: BTreeSet<String> = project.map(str::to_string).collect();
-    // A number is not given when another element of the file is called that already.
-    let own: BTreeSet<String> =
-        entities.iter().filter(|e| !e.unnamed).map(|e| e.name.as_untrusted_str().to_string()).collect();
-    // The last number of each name, so that many equal names do not take many rounds.
-    let mut last = BTreeMap::<String, u64>::new();
-    for e in entities.iter_mut() {
-        let name = e.name.as_untrusted_str().to_string();
-        let alone = !(several && e.unnamed);
-        if alone && (!e.type_id.starts_with(GEOMETRY) || taken.insert(name.clone())) {
-            continue;
-        }
-        let base: String = name.chars().take(MAX_LABEL_CHARS).collect();
-        let number = last.entry(name).or_insert(u64::from(alone));
-        let numbered = loop {
-            *number = number.saturating_add(1);
-            let numbered = format!("{} {number}", base.trim_end());
-            if !own.contains(&numbered) && taken.insert(numbered.clone()) {
-                break numbered;
-            }
-        };
-        e.name = ElementName::new(&numbered).map_err(|_| ImportError::Internal("numbered name"))?;
-    }
-    Ok(())
-}
-
-/// Gives the name of the caller to the one element of the import. In an import of several it is only for
-/// those to which the file gives no name, and the report says that the others keep theirs.
-fn call_it(name: &str, entities: &mut [StagedEntity], report: &mut ReportBuilder) -> Result<(), ImportError> {
-    if let [only] = entities {
-        only.name = ElementName::new(name).map_err(|_| ImportError::BadParams(BAD_NAME))?;
-        only.unnamed = true;
-        return Ok(());
-    }
-    let kept = entities.iter().filter(|e| !e.unnamed).count();
-    if kept > 0 {
-        let code = Code::new(NAME_NOT_FOR_ALL).map_err(|_| ImportError::Internal("warning code"))?;
-        let all = entities.len();
-        let said = format!("{kept} of the {all} new elements keep the names that the file gives them");
-        report.warn(&code, None, &UntrustedText::new(&said));
-    }
-    Ok(())
-}
-
-/// Names the elements that are empty, or larger than anything that is measured: the file was cut or damaged,
-/// or its unit is another one.
-fn doubt_sizes(
-    sizes: &BTreeMap<usize, (SizeIn, ElementSize)>,
-    entities: &[StagedEntity],
-    length: LengthUnit,
-    report: &mut ReportBuilder,
-) -> Result<(), ImportError> {
-    for (place, (unit, size)) in sizes {
-        let metres =
-            if *unit == SizeIn::File { f64::from(length.ratio().0) / f64::from(length.ratio().1) } else { 1.0 };
-        let long = size.extent.map_or(0.0, |e| e.into_iter().fold(0.0, f64::max)) * metres;
-        let (code, why) = match size.count {
-            0 => ("element_empty", "has nothing in it".to_string()),
-            _ if long > MAX_LIKELY_M => ("size_unlikely", format!("is {long:.1e} m long. Check the file and its unit")),
-            _ => continue,
-        };
-        let code = Code::new(code).map_err(|_| ImportError::Internal("warning code"))?;
-        let name = entities.get(*place).map_or("", |e| e.name.as_untrusted_str());
-        report.warn(&code, None, &UntrustedText::new(&format!("\"{name}\" {why}")));
-    }
-    Ok(())
-}
-/// The longest element that is not doubted, in metres.
-const MAX_LIKELY_M: f64 = 1e5;
-
-/// The sentence about a file that declares another unit than the caller gave.
-pub fn unit_differs(declared: LengthUnit, given: LengthUnit) -> String {
-    let (declared, given) = (declared.symbol(), given.symbol());
-    format!("leave the unit out: the file says that it is in `{declared}`, and the unit given is `{given}`")
-}
-
-/// The warning about a unit in a comment or a title that is not the one the caller gave.
-const UNIT_TEXT_DIFFERS: &str = "unit_text_differs";
-
-/// The warning of an import of several elements, some of which keep their names.
-const NAME_NOT_FOR_ALL: &str = "name_not_for_all";
-
-/// What the size of an element counts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Counted {
-    Points,
-    Triangles,
-    Faces,
-}
-
-impl Counted {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Counted::Points => "points",
-            Counted::Triangles => "triangles",
-            Counted::Faces => "faces",
-        }
-    }
-}
-
-/// How large an element is: what a person tells two of them apart by, and sees a wrong unit from.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ElementSize {
-    pub of: Counted,
-    pub count: u64,
-    /// The box around it along the axes of the file, when it has one.
-    pub extent: Option<[f64; 3]>,
-}
-
-impl ElementSize {
-    /// The size of `count` things around `points`.
-    pub fn around(of: Counted, count: u64, points: impl IntoIterator<Item = [f64; 3]>) -> ElementSize {
-        let mut points = points.into_iter();
-        let extent = points.next().map(|first| {
-            let (mut min, mut max) = (first, first);
-            for p in points {
-                for ((low, high), x) in min.iter_mut().zip(max.iter_mut()).zip(p) {
-                    if x < *low {
-                        *low = x;
-                    }
-                    if x > *high {
-                        *high = x;
-                    }
-                }
-            }
-            [max[0] - min[0], max[1] - min[1], max[2] - min[2]]
-        });
-        ElementSize { of, count, extent }
-    }
-}
-
-/// The unit in which a reader gives the size of an element.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SizeIn {
-    File,
-    Metres,
 }
 
 /// A fault injected for the conformance kit and tests (feature `test-hooks`): the real
@@ -680,9 +433,6 @@ impl Hooks {
     }
 }
 
-/// Tracked allocation of one part: its address in the import and in the event of the commit.
-const PART_COST: u64 = 512;
-
 /// Tracked allocation of one staged entity with `text` bytes of name and type and a payload
 /// of `payload` bytes (see [`COMMIT_ENTITY_COST`]).
 pub fn entity_cost(text: u64, payload: u64) -> u64 {
@@ -712,13 +462,6 @@ pub struct StageSink<'s, 'b> {
     src: ImportSource<'s>,
     blobs: Option<&'b mut dyn BlobSink>,
     entities: Vec<StagedEntity>,
-    /// By the place of the entity in `entities`.
-    sizes: BTreeMap<usize, (SizeIn, ElementSize)>,
-    /// The places of the entities that a comparison refuses.
-    not_comparable: BTreeSet<usize>,
-    parts: BTreeSet<Digest>,
-    /// What the reader needs to know first.
-    asks: Option<(&'static str, crate::ReportText)>,
     declared_unit: Option<LengthUnit>,
     caller_unit: Option<LengthUnit>,
     format_version: Option<VersionToken>,
@@ -727,11 +470,6 @@ pub struct StageSink<'s, 'b> {
     cancel: Option<&'s AtomicBool>,
     hooks: Hooks,
     cancelled: bool,
-    file_label: String,
-    /// Bytes of the file's name, which every element keeps.
-    file_name_bytes: u64,
-    /// The first text of the file that names a unit, and that unit.
-    named_unit: Option<(String, LengthUnit)>,
 }
 
 impl fmt::Debug for StageSink<'_, '_> {
@@ -741,12 +479,6 @@ impl fmt::Debug for StageSink<'_, '_> {
 }
 
 impl<'s> StageSink<'s, '_> {
-    /// The name for what the file itself gives no name: that of the caller, or else that of the file
-    /// without its folder and its ending.
-    pub fn file_label(&self) -> &str {
-        &self.file_label
-    }
-
     /// The caller's requested length unit, for readers that materialise SI geometry before staging.
     pub fn caller_unit(&self) -> Option<LengthUnit> {
         self.caller_unit
@@ -765,11 +497,6 @@ impl<'s> StageSink<'s, '_> {
         self.refusal = Some(ImportError::Diagnostic { code, at, details });
         IoError::Malformed { at: at.unwrap_or_default(), reason: code }
     }
-    /// The flag that cancels the import, for work that reads no file and stages nothing.
-    pub fn cancel_flag(&self) -> Option<&'s AtomicBool> {
-        self.cancel
-    }
-
     /// The file, through the cancellable, hashing, bounded source. Its budget
     /// ([`HashingSource::budget_mut`]) is the one budget of the import.
     pub fn source(&mut self) -> &mut ImportSource<'s> {
@@ -780,28 +507,9 @@ impl<'s> StageSink<'s, '_> {
     /// The payload goes to the store (hashed only on a dry run). The entity and its texts and
     /// payload are charged to the budget first ([`entity_cost`], one element). A name that
     /// cannot be an element name keeps the entity under `unnamed-<index>`, with a report
-    /// warning holding the position, the reason and the original text. An empty name says that the
-    /// file has none: the entity is called after the file, with a number when there are several.
-    ///
-    /// The ID of the entity comes from its position among those staged. A reader that can leave
-    /// something out of the import uses [`Self::add_entity_at`].
+    /// warning holding the position, the reason and the original text.
     pub fn add_entity(
         &mut self,
-        type_id: &str,
-        name: &UntrustedText,
-        payload: &[u8],
-        at: Position,
-        report: &mut ReportBuilder,
-    ) -> Result<(), IoError> {
-        self.add_entity_at(len64(self.entities.len()), type_id, name, payload, at, report)
-    }
-
-    /// [`Self::add_entity`] for the entity at place `index` of the file. Its ID comes from that place,
-    /// so it is the same whatever else is selected: two selections of one file can both be
-    /// imported into a stage, and the same thing twice cannot. Two entities at one place are refused.
-    pub fn add_entity_at(
-        &mut self,
-        index: u64,
         type_id: &str,
         name: &UntrustedText,
         payload: &[u8],
@@ -820,18 +528,13 @@ impl<'s> StageSink<'s, '_> {
             return Err(IoError::LimitExceeded { limit: LimitKind::Elements, value: MAX_IMPORT_ENTITIES, at });
         }
         let size = len64(payload.len());
-        if size > MAX_ENTITY_BYTES {
-            return Err(IoError::LimitExceeded { limit: LimitKind::Alloc, value: MAX_ENTITY_BYTES, at });
+        if size > MAX_PAYLOAD_BYTES {
+            return Err(IoError::LimitExceeded { limit: LimitKind::Alloc, value: MAX_PAYLOAD_BYTES, at });
         }
         let kind =
             TypeName::new(type_id).map_err(|_| IoError::Malformed { at, reason: "entity type is not a type name" })?;
-        let unnamed = name.raw().trim().is_empty() && !self.file_label.is_empty();
-        let after_file = UntrustedText::new(&self.file_label);
-        let name = if unnamed { &after_file } else { name };
         let placeholder = format!("{PLACEHOLDER_PREFIX}{n}");
-        let text =
-            len64(name.raw().len().saturating_add(24).max(placeholder.len())).saturating_add(len64(type_id.len()));
-        let text = text.saturating_add(self.file_name_bytes);
+        let text = len64(name.raw().len().max(placeholder.len())).saturating_add(len64(type_id.len()));
         let budget = self.src.budget_mut();
         budget.charge_elements(1, at)?;
         budget.charge_alloc(entity_cost(text, size), at)?;
@@ -846,75 +549,15 @@ impl<'s> StageSink<'s, '_> {
         };
         let payload = match self.blobs.as_deref_mut() {
             Some(b) => b.put(payload)?,
-            None => content_address(payload).ok_or(IoError::Malformed { at, reason: "payload address" })?,
+            None => sha256_of(payload),
         };
         self.entities.try_reserve(1).map_err(|_| IoError::Io { kind: io::ErrorKind::OutOfMemory, at })?;
-        self.entities.push(StagedEntity { type_id: type_id.to_string(), name: element_name, payload, index, unnamed });
+        self.entities.push(StagedEntity { type_id: type_id.to_string(), name: element_name, payload });
         report.count(&kind, 1);
         if self.hooks.cancel_after(len64(self.entities.len())) {
             self.cancelled = true;
         }
         Ok(())
-    }
-
-    /// Says how large the entity is that was staged last, with lengths in the unit of the file.
-    pub fn size_in_file_unit(&mut self, size: ElementSize) {
-        self.size(SizeIn::File, size);
-    }
-
-    /// Says how large the entity is that was staged last, with lengths in metres.
-    pub fn size_in_metres(&mut self, size: ElementSize) {
-        self.size(SizeIn::Metres, size);
-    }
-
-    /// Says that a comparison refuses the entity that was staged last. A warning says why.
-    pub fn not_comparable(&mut self) {
-        self.not_comparable.extend(self.entities.len().checked_sub(1));
-    }
-
-    fn size(&mut self, unit: SizeIn, size: ElementSize) {
-        if let Some(last) = self.entities.len().checked_sub(1) {
-            self.sizes.insert(last, (unit, size));
-        }
-    }
-
-    /// Stores bytes that the payload of an entity names by their address, such as one chunk of a
-    /// large cloud. They become reachable with the entities of the import
-    /// ([`PreparedImport::parts`]). The caller charges the memory it holds them in; a part itself
-    /// does not stay in memory.
-    pub fn add_part(&mut self, bytes: &[u8]) -> Result<Digest, IoError> {
-        let at = Position::byte(self.src.bytes_hashed());
-        if self.cancelled || is_set(self.cancel) {
-            self.cancelled = true;
-            return Err(IoError::Io { kind: io::ErrorKind::Interrupted, at });
-        }
-        if len64(bytes.len()) > MAX_ENTITY_BYTES {
-            return Err(IoError::LimitExceeded { limit: LimitKind::Alloc, value: MAX_ENTITY_BYTES, at });
-        }
-        let address = match self.blobs.as_deref_mut() {
-            Some(b) => b.put(bytes)?,
-            None => content_address(bytes).ok_or(IoError::Malformed { at, reason: "payload address" })?,
-        };
-        if self.parts.insert(address) {
-            self.src.budget_mut().charge_alloc(PART_COST, at)?;
-        }
-        Ok(address)
-    }
-
-    /// The reader needs an answer from the caller first. A dry run reports what it has found so far. Any
-    /// other import is refused with `code` and `why`, because it would look as if something was imported.
-    /// Call it before anything is staged.
-    pub fn ask(&mut self, code: &'static str, why: &str) {
-        self.asks = Some((code, crate::ReportText::new(&UntrustedText::new(why))));
-    }
-
-    /// A comment or a title of a file whose format has no unit. When it names one that is not the one the
-    /// caller gave, the report says so.
-    pub fn free_text(&mut self, text: &UntrustedText) {
-        if self.named_unit.is_none() {
-            let said = || clean(text.raw()).trim().replace('"', "'").chars().take(MAX_NAME_IN_TEXT).collect();
-            self.named_unit = crate::unit_text::named_unit(text.raw()).map(|unit| (said(), unit));
-        }
     }
 
     /// The length unit the file declares.
@@ -984,11 +627,6 @@ pub struct ImportParams {
     pub format: Option<FormatId>,
     /// The caller's length unit.
     pub unit: Option<LengthUnit>,
-    /// Whether points or a mesh are the design or a measurement: one of [`ROLES`]. It is kept among the
-    /// effective options, as the option `role` of a reader that has one.
-    pub role: Option<String>,
-    /// What to call the new element, in place of the name in the file or of the file.
-    pub name: Option<String>,
     /// The target stage: a stage ID or label; the active stage when absent.
     pub stage: Option<String>,
     /// Reader options; `{}` when not given.
@@ -1001,69 +639,6 @@ fn unit_of(symbol: &str) -> Option<LengthUnit> {
     LengthUnit::ALL.into_iter().find(|u| u.symbol() == symbol)
 }
 
-/// The parameter, and the option, that says what points and meshes are.
-const ROLE: &str = "role";
-/// What points and meshes are: the design, or a measurement.
-pub const ROLES: [&str; 2] = ["nominal", "actual"];
-const BAD_ROLE: &str = "role: nominal or actual";
-
-fn role_of(v: &CValue) -> Option<String> {
-    match v {
-        CValue::Str(s) if ROLES.contains(&s.as_str()) => Some(s.clone()),
-        _ => None,
-    }
-}
-
-/// Whether what is read from `format` is either the design or a measurement. A CAD body is always the
-/// design, and results say themselves what they are.
-pub fn takes_role(format: &FormatId) -> bool {
-    ["mesh-", "cloud-"].iter().any(|kind| format.as_str().starts_with(kind))
-}
-
-/// The options for the reader, and the role when the reader has no option for it. A recorded import has the
-/// role among its options, so a replay finds it there.
-fn split_role(
-    params: &ImportParams,
-    format: &FormatId,
-    reg: &Registry,
-) -> Result<(CValue, Option<String>), ImportError> {
-    let mut options = params.options.clone();
-    if !takes_role(format) {
-        return match params.role {
-            None => Ok((options, None)),
-            Some(_) => Err(ImportError::BadParams("role: only points and meshes take one; a CAD body is the design")),
-        };
-    }
-    let schema = reg.get(format, Direction::Import).map(|d| d.options_schema());
-    let own = matches!(schema, Some(CValue::Obj(s)) if matches!(s.get("properties"), Some(CValue::Obj(p)) if p.contains_key(ROLE)));
-    let CValue::Obj(o) = &mut options else { return Err(ImportError::BadParams("options must be an object")) };
-    let given = match o.remove(ROLE) {
-        None => params.role.clone(),
-        Some(v) => {
-            let role = role_of(&v).ok_or(ImportError::BadOptions(BAD_ROLE))?;
-            if params.role.as_ref().is_some_and(|other| *other != role) {
-                return Err(ImportError::BadParams("role: the option of that name says something else"));
-            }
-            Some(role)
-        }
-    };
-    match given {
-        Some(role) if own => {
-            o.insert(ROLE.to_string(), CValue::Str(role));
-            Ok((options, None))
-        }
-        role => Ok((options, role)),
-    }
-}
-
-const BAD_NAME: &str = "name: 1 to 232 characters that can be seen, in Unicode NFC, with no space at the ends";
-
-/// A name that the caller gives, when an element can have it with a number after it.
-fn element_name(s: &str) -> Option<String> {
-    let fits = !s.is_empty() && s.trim() == s && s.chars().count() <= MAX_LABEL_CHARS;
-    (fits && clean(s) == s && ElementName::new(s).is_ok()).then(|| s.to_string())
-}
-
 impl ImportParams {
     /// Parameters with the given source and every optional field at its default.
     pub fn new(source: &str) -> ImportParams {
@@ -1071,8 +646,6 @@ impl ImportParams {
             source: source.to_string(),
             format: None,
             unit: None,
-            role: None,
-            name: None,
             stage: None,
             options: CValue::Obj(BTreeMap::new()),
             dry_run: false,
@@ -1083,7 +656,7 @@ impl ImportParams {
     /// `with_format` is true for `import.file@1`; per-format commands refuse `format`.
     pub fn from_value(v: &CValue, with_format: bool) -> Result<ImportParams, ImportError> {
         let CValue::Obj(o) = v else { return Err(ImportError::BadParams("params must be an object")) };
-        const KEYS: [&str; 8] = ["dry_run", "format", "name", "options", "role", "source", "stage", "unit"];
+        const KEYS: [&str; 6] = ["dry_run", "format", "options", "source", "stage", "unit"];
         if o.keys().any(|k| !KEYS.contains(&k.as_str()) || (k == "format" && !with_format)) {
             return Err(ImportError::BadParams("unknown field"));
         }
@@ -1098,22 +671,10 @@ impl ImportParams {
             }
             Some(_) => return Err(ImportError::BadParams("format must be a string")),
         };
-        let unit =
-            match o.get("unit") {
-                None => None,
-                Some(CValue::Str(s)) => Some(unit_of(s).ok_or(ImportError::BadParams(
-                    "unit: give one of `m`, `cm`, `mm`, `um`, `nm`, `in`, `ft`, `thou`",
-                ))?),
-                Some(_) => return Err(ImportError::BadParams("unit must be a string")),
-            };
-        let role = match o.get(ROLE) {
+        let unit = match o.get("unit") {
             None => None,
-            Some(v) => Some(role_of(v).ok_or(ImportError::BadParams(BAD_ROLE))?),
-        };
-        let name = match o.get("name") {
-            None => None,
-            Some(CValue::Str(s)) => Some(element_name(s).ok_or(ImportError::BadParams(BAD_NAME))?),
-            Some(_) => return Err(ImportError::BadParams("name must be a string")),
+            Some(CValue::Str(s)) => Some(unit_of(s).ok_or(ImportError::BadParams("unit: not a length unit"))?),
+            Some(_) => return Err(ImportError::BadParams("unit must be a string")),
         };
         let stage = match o.get("stage") {
             None => None,
@@ -1130,7 +691,7 @@ impl ImportParams {
             Some(CValue::Bool(b)) => *b,
             Some(_) => return Err(ImportError::BadParams("dry_run must be a boolean")),
         };
-        Ok(ImportParams { source, format, unit, role, name, stage, options, dry_run })
+        Ok(ImportParams { source, format, unit, stage, options, dry_run })
     }
 
     /// Parses params JSON (bounded, duplicate keys refused), then [`ImportParams::from_value`].
@@ -1165,8 +726,6 @@ pub struct ImportEvent {
     pub format_named: bool,
     /// The caller's unit, if given.
     pub unit: Option<LengthUnit>,
-    /// The name that the caller gave, if any (`name` is absent from the record otherwise).
-    pub name: Option<String>,
     /// The stage the entities went to.
     pub stage: Uuid,
     /// The effective options.
@@ -1202,9 +761,6 @@ const EVENT_KEYS: [&str; 14] = [
     "stage",
     "unit",
 ];
-
-/// In a record only when the caller gave a name.
-const NAME_KEY: &str = "name";
 
 fn bad_event(r: &'static str) -> ImportError {
     ImportError::BadEvent(r)
@@ -1251,9 +807,6 @@ impl ImportEvent {
         o.insert("entities".to_string(), CValue::Arr(self.entities.iter().map(|u| s(&u.to_string())).collect()));
         o.insert("format".to_string(), s(self.format.as_str()));
         o.insert("format_named".to_string(), CValue::Bool(self.format_named));
-        if let Some(name) = &self.name {
-            o.insert(NAME_KEY.to_string(), s(name));
-        }
         o.insert("options".to_string(), self.options.clone());
         o.insert("principal".to_string(), s(self.principal.as_str()));
         o.insert("provenance".to_string(), self.provenance.clone());
@@ -1290,8 +843,7 @@ impl ImportEvent {
     /// Reads a record value strictly (see [`ImportEvent::from_json`]).
     pub fn from_value(v: &CValue) -> Result<ImportEvent, ImportError> {
         let CValue::Obj(o) = v else { return Err(bad_event("must be an object")) };
-        let named = usize::from(o.contains_key(NAME_KEY));
-        if o.len() != EVENT_KEYS.len() + named || o.keys().any(|k| !EVENT_KEYS.contains(&k.as_str()) && k != NAME_KEY) {
+        if o.len() != EVENT_KEYS.len() || o.keys().any(|k| !EVENT_KEYS.contains(&k.as_str())) {
             return Err(bad_event("unknown or missing field"));
         }
         let command = CommandId::parse(str_field(o, "command")?).map_err(|_| bad_event("invalid command ID"))?;
@@ -1306,11 +858,6 @@ impl ImportEvent {
             Some(CValue::Null) => None,
             Some(CValue::Str(s)) => Some(unit_of(s).ok_or(bad_event("invalid unit"))?),
             _ => return Err(bad_event("unit must be a string or null")),
-        };
-        let name = match o.get(NAME_KEY) {
-            None => None,
-            Some(CValue::Str(s)) => Some(element_name(s).ok_or(bad_event("invalid name"))?),
-            Some(_) => return Err(bad_event("name must be a string")),
         };
         let stage = canonical_uuid(str_field(o, "stage")?).ok_or(bad_event("stage"))?;
         let options = match o.get("options") {
@@ -1353,7 +900,6 @@ impl ImportEvent {
             format,
             format_named,
             unit,
-            name,
             stage,
             options,
             provenance,
@@ -1456,10 +1002,6 @@ pub struct ImportOutput {
 pub struct PreparedImport {
     events: Vec<TreeEvent>,
     out: ImportOutput,
-    unit: LengthUnit,
-    sizes: BTreeMap<usize, ElementSize>,
-    not_comparable: BTreeSet<usize>,
-    parts: Vec<Digest>,
     manifest: Vec<u8>,
     alloc_charged: u64,
 }
@@ -1480,32 +1022,9 @@ impl PreparedImport {
         &self.events
     }
 
-    /// The unit of the lengths of the file: the one it declares, or the one the caller gave.
-    pub fn unit(&self) -> LengthUnit {
-        self.unit
-    }
-
-    /// How large the entity at `place` of [`ImportEvent::entities`] is, with lengths in [`Self::unit`].
-    /// `None` when its reader does not say it.
-    pub fn size(&self, place: usize) -> Option<&ElementSize> {
-        self.sizes.get(&place)
-    }
-
-    /// Whether the entity at `place` can be compared with, as far as its reader knows
-    /// ([`StageSink::not_comparable`]).
-    pub fn comparable(&self, place: usize) -> bool {
-        !self.not_comparable.contains(&place)
-    }
-
     /// The bytes of the blob manifest (stored unless a dry run).
     pub fn manifest(&self) -> &[u8] {
         &self.manifest
-    }
-
-    /// The addresses of what the payloads refer to ([`StageSink::add_part`]), sorted. A commit must
-    /// keep them reachable together with the payloads.
-    pub fn parts(&self) -> &[Digest] {
-        &self.parts
     }
 
     /// The tracked allocation the import charged to its budget, in bytes.
@@ -1561,7 +1080,7 @@ fn confine(principal: Principal, source: &str) -> Result<(), ImportError> {
 fn location_of(source: &str) -> Result<Location, ImportError> {
     let loc = match RootHandle::parse(source) {
         Ok(h) => Location::handle(h),
-        Err(_) => Location::file_of(source),
+        Err(_) => Location::human_path(source),
     };
     loc.map_err(|_: ReportError| ImportError::BadParams("source: not a representable location"))
 }
@@ -1613,7 +1132,7 @@ fn choose_format(
         let by_ext: Vec<&FormatId> = reg
             .list(Direction::Import, crate::detect::OriginFilter::Any)
             .into_iter()
-            .filter(|d| d.accepts(&ext))
+            .filter(|d| d.extensions().contains(&ext))
             .map(|d| d.id())
             .collect();
         if !by_ext.is_empty() && !by_ext.contains(&named) {
@@ -1647,9 +1166,7 @@ fn is_set(flag: Option<&AtomicBool>) -> bool {
     flag.is_some_and(|f| f.load(Ordering::SeqCst))
 }
 
-/// The ID of the entity at place `index` of the file `source`, imported into `stage`. It says what the
-/// element is and never how often or with which options it was imported: a second import of the same
-/// thing into the same stage is a conflict, not a silent copy or a replacement.
+/// The ID of the `index`-th entity of an import of `source` into `stage`.
 pub fn entity_id(namespace: Uuid, source: &Digest, stage: &Uuid, index: u64) -> Result<Uuid, ImportError> {
     let mut o = BTreeMap::new();
     o.insert("index".to_string(), CValue::U64(index));
@@ -1660,16 +1177,12 @@ pub fn entity_id(namespace: Uuid, source: &Digest, stage: &Uuid, index: u64) -> 
     Ok(fid_project::uuid_v5(&namespace, &bytes))
 }
 
-/// The provenance marker of an imported element's `meta` (see [`PROVENANCE_META_KEY`]). `file` is the
-/// name of the file, never with its folder, which can name a person or a customer.
-pub fn provenance_meta(evidence: &str, provenance_sha256: &Digest, file: Option<&str>) -> CValue {
+/// The provenance marker of an imported element's `meta` (see [`PROVENANCE_META_KEY`]).
+pub fn provenance_meta(evidence: &str, provenance_sha256: &Digest) -> CValue {
     let mut marker = BTreeMap::new();
     marker.insert("claimed".to_string(), CValue::Bool(true));
     marker.insert("evidence".to_string(), CValue::Str(evidence.to_string()));
     marker.insert("provenance_sha256".to_string(), CValue::Str(provenance_sha256.as_str().to_string()));
-    if let Some(file) = file {
-        marker.insert(fid_project::SOURCE_FILE_META_KEY.to_string(), CValue::Str(clean(file)));
-    }
     let mut meta = BTreeMap::new();
     meta.insert(PROVENANCE_META_KEY.to_string(), CValue::Obj(marker));
     CValue::Obj(meta)
@@ -1705,16 +1218,6 @@ fn entity_events(
         out.push(TreeEvent::new(fid_project::ELEMENT_SLOT_SET, CValue::Obj(set)));
     }
     Ok(out)
-}
-
-/// `size` with its lengths in `unit`, that of the file.
-fn in_file_unit(given: SizeIn, size: ElementSize, unit: LengthUnit) -> ElementSize {
-    if given == SizeIn::File {
-        return size;
-    }
-    let (metres, parts) = unit.ratio();
-    let extent = size.extent.map(|e| e.map(|x| x * f64::from(parts) / f64::from(metres)));
-    ElementSize { extent, ..size }
 }
 
 /// A rough upper bound of the heap a value holds (BTreeMap nodes counted at twice the entry
@@ -1775,13 +1278,7 @@ fn prepare_with<R: Reader + ?Sized>(
     if env.registry.get(&format, Direction::Import).is_none() {
         return Err(IoError::FormatUnknown.into());
     }
-    let (asked, role) = split_role(params, &format, env.registry)?;
-    let for_reader = normalise(&reader.options(&asked).map_err(ImportError::BadOptions)?)?;
-    // What the record keeps: the options of the reader, with the role.
-    let mut options = for_reader.clone();
-    if let (Some(role), CValue::Obj(o)) = (role, &mut options) {
-        o.insert(ROLE.to_string(), CValue::Str(role));
-    }
+    let options = normalise(&reader.options(&params.options).map_err(ImportError::BadOptions)?)?;
     if is_set(env.cancel) {
         return Err(ImportError::Cancelled);
     }
@@ -1826,16 +1323,10 @@ fn prepare_with<R: Reader + ?Sized>(
     // 5. Read, under the one budget.
     let inner = CancelRead { inner: &mut file.file, cancel: env.cancel };
     let src = HashingSource::new(BoundedSource::new(inner, budget))?;
-    let known =
-        |ending: &str| env.registry.list(Direction::Import, OriginFilter::Any).iter().any(|d| d.accepts(ending));
     let mut sink = StageSink {
         src,
         blobs: if params.dry_run { None } else { blobs },
         entities: Vec::new(),
-        sizes: BTreeMap::new(),
-        not_comparable: BTreeSet::new(),
-        parts: BTreeSet::new(),
-        asks: None,
         declared_unit: None,
         caller_unit: params.unit,
         format_version: None,
@@ -1844,14 +1335,8 @@ fn prepare_with<R: Reader + ?Sized>(
         cancel: env.cancel,
         hooks: env.hooks,
         cancelled: false,
-        file_label: params.name.clone().unwrap_or_else(|| file_label(name.as_deref().unwrap_or_default(), known)),
-        file_name_bytes: len64(name.as_ref().map_or(0, String::len)),
-        named_unit: None,
     };
-    // A panic is a defect of a reader. It fails this import, which has staged nothing yet, and
-    // not the program that has the project open.
-    let work = std::panic::AssertUnwindSafe(|| reader.read(&for_reader, &mut sink, &mut report));
-    let r = std::panic::catch_unwind(work).unwrap_or(Err(IoError::ReaderCrashed));
+    let r = reader.read(&options, &mut sink, &mut report);
     if sink.cancelled || is_set(env.cancel) {
         return Err(ImportError::Cancelled);
     }
@@ -1863,57 +1348,13 @@ fn prepare_with<R: Reader + ?Sized>(
         Err(e @ (IoError::LimitExceeded { .. } | IoError::Io { .. })) => return Err(e.into()),
         Err(e) => return Err(ImportError::Reader(e)),
     }
-    let StageSink {
-        src,
-        blobs,
-        mut entities,
-        sizes,
-        not_comparable,
-        parts,
-        asks,
-        declared_unit,
-        format_version,
-        declared,
-        named_unit,
-        ..
-    } = sink;
-    if let Some(name) = &params.name {
-        call_it(name, &mut entities, &mut report)?;
-    }
-    unique_names(&mut entities, env.tree.elements().map(|e| e.name().as_untrusted_str()))?;
-    let dry_run = params.dry_run;
-    if let Some((code, why)) = asks.filter(|_| !dry_run) {
-        return Err(ImportError::Diagnostic { code, at: None, details: vec![why] });
-    }
-    let blobs = blobs.filter(|_| !dry_run);
+    let StageSink { src, blobs, entities, declared_unit, format_version, declared, .. } = sink;
     let (digest, mut budget) = finished(env, src.finish())?;
     // The checked copy of the tree, before it is made.
     finished(env, budget.charge_alloc(tree_copy_cost(env.tree), Position::byte(digest.bytes())))?;
 
     // 6./7. Provenance, report, manifest, events, record.
-    let unit =
-        match (crate::prov::resolve_unit(declared_unit, params.unit, reader.override_unit(&for_reader)), &named_unit) {
-            (Err(IoError::UnitConflict), _) => {
-                let why = declared_unit.zip(params.unit).map(|(declared, given)| unit_differs(declared, given));
-                let details = why.iter().map(|why| crate::ReportText::new(&UntrustedText::new(why))).collect();
-                return Err(ImportError::Diagnostic { code: "unit_conflict", at: None, details });
-            }
-            (Err(IoError::UnitRequired), Some((said, unit))) if declared_unit.is_none() => {
-                return Err(ImportError::UnitOnlyInText { said: said.clone(), unit: *unit })
-            }
-            (unit, _) => unit?,
-        };
-    let length = unit.unit();
-    if let Some((said, named)) = named_unit.filter(|(_, named)| *named != length && declared_unit.is_none()) {
-        let code = Code::new(UNIT_TEXT_DIFFERS).map_err(|_| ImportError::Internal("warning code"))?;
-        let (read, named) = (length.symbol(), named.symbol());
-        let said = format!(
-            "the file says \"{said}\", and its numbers were read in {read}. If the file is right, undo \
-                            this import and give the unit {named}"
-        );
-        report.warn(&code, None, &UntrustedText::new(&said));
-    }
-    doubt_sizes(&sizes, &entities, length, &mut report)?;
+    let unit = crate::prov::resolve_unit(declared_unit, params.unit, reader.override_unit(&options))?;
     let effective = EffectiveOptions::new(options.clone())?;
     let mut b = SourceProvenance::builder(digest, detection, reader.info().clone(), auth.commit, effective, unit);
     if let Some(n) = &name {
@@ -1931,7 +1372,7 @@ fn prepare_with<R: Reader + ?Sized>(
     let provenance_value = fid_canon::parse_with_limits(&provenance.canonical_bytes()?, MAX_JSON_BYTES, MAX_JSON_DEPTH)
         .map_err(|_| ImportError::Internal("provenance does not read back"))?;
     let provenance_sha256 = provenance.digest()?;
-    let report = report.finish_import(format.clone(), location.clone(), dry_run);
+    let report = report.finish_import(format.clone(), location.clone(), params.dry_run);
     let report_sha256 = report_digest(&report)?;
     let payloads: Vec<Digest> = entities.iter().map(|e| e.payload).collect();
     let manifest = blob_manifest(&payloads)?;
@@ -1942,13 +1383,8 @@ fn prepare_with<R: Reader + ?Sized>(
         Some(b) => b.put(&manifest)?,
         None => sha256_of(&manifest),
     };
-    let places: BTreeSet<u64> = entities.iter().map(|e| e.index).collect();
-    if places.len() != entities.len() {
-        return Err(ImportError::Internal("two entities at one place of the file"));
-    }
-    let ids = entities
-        .iter()
-        .map(|e| entity_id(env.namespace, &digest.sha256(), &stage, e.index))
+    let ids = (0..entities.len())
+        .map(|i| entity_id(env.namespace, &digest.sha256(), &stage, len64(i)))
         .collect::<Result<Vec<_>, _>>()?;
     let event = ImportEvent {
         command: command.clone(),
@@ -1957,7 +1393,6 @@ fn prepare_with<R: Reader + ?Sized>(
         format,
         format_named: params.format.is_some(),
         unit: params.unit,
-        name: params.name.clone(),
         stage,
         options,
         provenance: provenance_value,
@@ -1967,9 +1402,6 @@ fn prepare_with<R: Reader + ?Sized>(
         blob_manifest,
         blob_count: len64(payloads.len()),
     };
-    if let Some(e) = event.entities.iter().find_map(|id| env.tree.element(id)) {
-        return Err(ImportError::AlreadyImported { id: e.id(), name: e.name().as_untrusted_str().to_string() });
-    }
     // Every committed record must read back: check it now, on the bytes the journal keeps.
     let json = event.to_json()?;
     finished(env, budget.charge_alloc(len64(json.len()).saturating_mul(4), Position::byte(digest.bytes())))?;
@@ -1978,7 +1410,7 @@ fn prepare_with<R: Reader + ?Sized>(
         _ => return Err(ImportError::Internal("the record does not read back")),
     }
     drop(json);
-    let meta = provenance_meta(provenance.evidence().as_str(), &provenance_sha256, name.as_deref());
+    let meta = provenance_meta(provenance.evidence().as_str(), &provenance_sha256);
     let mut events = entity_events(&env.tree.root(), &stage, &event.entities, &entities, &meta)?;
     drop(entities);
     events.push(event.tree_event());
@@ -1988,12 +1420,8 @@ fn prepare_with<R: Reader + ?Sized>(
         return Err(ImportError::Cancelled);
     }
     Ok(PreparedImport {
-        events: if dry_run { Vec::new() } else { events },
+        events: if params.dry_run { Vec::new() } else { events },
         out: ImportOutput { report, event },
-        unit: length,
-        sizes: sizes.into_iter().map(|(place, (unit, size))| (place, in_file_unit(unit, size, length))).collect(),
-        not_comparable,
-        parts: parts.into_iter().collect(),
         manifest,
         alloc_charged: budget.alloc_used(),
     })
@@ -2036,7 +1464,6 @@ pub fn replay_import<R: Reader + ?Sized>(
     let mut params = ImportParams::new(&handle.to_string());
     params.format = if event.format_named { Some(event.format.clone()) } else { None };
     params.unit = event.unit;
-    params.name = event.name.clone();
     params.stage = Some(event.stage.to_string());
     params.options = event.options.clone();
     let auth = Authority { record_as: event.principal, commit: env.principal_commit };
@@ -2239,59 +1666,6 @@ impl<R: Reader> ImportRun for ImportCommand<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_name_of_a_file_is_an_element_name() {
-        let file_label = |name: &str| file_label(name, |ending| ["stl", "ply"].contains(&ending));
-        assert_eq!(file_label("part 1.stl"), "part 1");
-        assert_eq!(file_label("Gehäuse.PLY"), "Gehäuse");
-        // Only the ending of a format goes, and only one.
-        assert_eq!(file_label("part.v2.stl"), "part.v2");
-        assert_eq!(file_label("part.v2"), "part.v2");
-        assert_eq!(file_label(".stl"), ".stl");
-        assert_eq!(file_label(" .stl"), "");
-        // A control character, a direction override, and an accent that is not composed.
-        assert_eq!(file_label("a\u{7}b\u{202e}c.stl"), "abc");
-        assert_eq!(file_label("Geha\u{308}use.stl"), "Gehäuse");
-        assert_eq!(file_label("a\u{200d}\u{308}.stl"), "ä");
-        let long = file_label(&"x".repeat(5000));
-        assert_eq!(long.len(), MAX_LABEL_CHARS);
-        assert!(ElementName::new(&format!("{long} {MAX_IMPORT_ENTITIES}")).is_ok());
-        assert_eq!(file_label(""), "");
-    }
-
-    #[test]
-    fn new_geometry_has_a_name_of_its_own() {
-        let names = |project: &[&str], file: &[(&str, &str)]| -> Vec<String> {
-            let mut entities: Vec<StagedEntity> = file
-                .iter()
-                .filter_map(|(type_id, name)| {
-                    Some(StagedEntity {
-                        type_id: (*type_id).to_string(),
-                        // A name that begins with `=` is that of the file.
-                        name: ElementName::new(name.trim_start_matches('=')).ok()?,
-                        payload: sha256_of(b"x"),
-                        index: 0,
-                        unnamed: name.starts_with('='),
-                    })
-                })
-                .collect();
-            assert_eq!(unique_names(&mut entities, project.iter().copied()), Ok(()));
-            entities.iter().map(|e| e.name.as_untrusted_str().to_string()).collect()
-        };
-        let mesh = |name| ("geo.mesh", name);
-        assert_eq!(names(&[], &[mesh("=a.stl")]), ["a.stl"]);
-        assert_eq!(names(&["a.stl"], &[mesh("=a.stl")]), ["a.stl 2"]);
-        assert_eq!(names(&["a.stl", "a.stl 2"], &[mesh("=a.stl")]), ["a.stl 3"]);
-        assert_eq!(names(&[], &[mesh("=b"), mesh("=b")]), ["b 1", "b 2"]);
-        assert_eq!(names(&["b 1", "b 2"], &[mesh("=b"), mesh("=b")]), ["b 3", "b 4"]);
-        assert_eq!(names(&["Lid"], &[mesh("Lid"), mesh("Lid"), mesh("Lid 2")]), ["Lid 3", "Lid 4", "Lid 2"]);
-        // A long name keeps room for its number.
-        let long = "x".repeat(MAX_NAME_CHARS);
-        assert_eq!(names(&[&long], &[mesh(&long)]), [format!("{} 2", "x".repeat(MAX_LABEL_CHARS))]);
-        // A measured value is called what its document calls it.
-        assert_eq!(names(&["Dia 1"], &[("qif.entity", "Dia 1"), ("qif.entity", "Dia 1")]), ["Dia 1", "Dia 1"]);
-    }
 
     #[test]
     fn staged_entity_cost_covers_its_size() {

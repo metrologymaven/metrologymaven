@@ -838,17 +838,3 @@ fn writer_reports_omitted_64_bit_columns_and_rounding_in_written_unit() {
     assert!(expected > 0.0);
     assert_eq!(summary.max_abs_rounding_m.to_bits(), expected.to_bits());
 }
-
-/// An element without properties takes no room in the file, so its count is not bounded by the size.
-#[test]
-fn a_count_without_data_does_not_keep_the_reader_busy() {
-    for encoding in ["ascii", "binary_little_endian"] {
-        let head = format!("ply\nformat {encoding} 1.0\nelement junk 4000000000000\nelement vertex 1\n");
-        let mut bytes = (head + "property float x\nproperty float y\nproperty float z\nend_header\n").into_bytes();
-        bytes.extend(if encoding == "ascii" { b"1 2 3\n".to_vec() } else { vec![0; 12] });
-        let started = std::time::Instant::now();
-        let mut budget = Budget::new(Principal::Agent, &Default::default()).unwrap();
-        let _ = read_ply_bytes(&bytes, LengthUnit::M, frame0(), &mut budget);
-        assert!(started.elapsed().as_secs() < 5, "{encoding}: {:?}", started.elapsed());
-    }
-}

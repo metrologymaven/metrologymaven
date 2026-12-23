@@ -6,10 +6,10 @@
 //! of an analytic surface. The normal of the result may point against the normal of the
 //! file's surface; `flipped` says so and the face turns its sense.
 
-use fid_geo_cad::{CurveDef, SurfaceDef, SurfaceParams};
+use fid_geo_cad::{SurfaceDef, SurfaceParams};
 use fid_geo_nurbs::{
-    invert_surface, surface_normal, AnalyticSurface, Cone, Curve, Cylinder, InvertError, NurbsSurface,
-    NurbsSurfaceParts, Placement, Plane, Sphere, Surface, Torus,
+    surface_normal, AnalyticSurface, Cone, Cylinder, NurbsSurface, NurbsSurfaceParts, Placement, Plane, Sphere,
+    Surface, Torus,
 };
 
 use super::edge::{dist, frame_of, resolve, Shape};
@@ -22,13 +22,6 @@ use crate::P21File;
 
 /// Opposite rows of control points closer than this make a surface closed.
 const CLOSED_M: f64 = 1e-9;
-/// Ends of a surface this close, in metres, are one seam unless the face has an edge of its own along each
-/// of them. The same bound holds for an edge off its face.
-const NEARLY_CLOSED_M: f64 = 1e-4;
-/// How much wider than the gap between them a surface is that its two ends close.
-const CLOSED_REL: f64 = 10.0;
-/// Where an edge is looked at, as fractions of its range: whether it runs along an end of the surface.
-const LOOKS: [f64; 5] = [0.03, 0.27, 0.5, 0.73, 0.97];
 /// Sine of the angle below which two directions count as parallel, and cosine below which they
 /// count as perpendicular. A sweep is replaced by the analytic surface only then.
 const PARALLEL: f64 = 1e-12;
@@ -53,23 +46,12 @@ fn exact(def: Def) -> Resolved {
     Resolved { def, flipped: false, approx: None }
 }
 
-/// An edge of a face, and whether the face uses it twice.
-pub(crate) struct Side<'a> {
-    pub curve: &'a CurveDef,
-    pub range: [f64; 2],
-    pub twice: bool,
-}
-
 impl Resolved {
-    /// The surface of the face with these edges, and how far its ends are apart where it was closed.
-    pub(crate) fn definition(self, at: u64, sides: &[Side<'_>]) -> Result<(SurfaceDef, f64), Fail> {
+    pub(crate) fn definition(self, at: u64) -> Result<SurfaceDef, Fail> {
         let bad = |_| Fail::Malformed { at, what: "surface" };
         match self.def {
-            Def::Analytic(a) => SurfaceDef::analytic(params(&a)).map(|s| (s, 0.0)).map_err(bad),
-            Def::Nurbs(n) => {
-                let (n, gap) = closed(n, at, sides)?;
-                SurfaceDef::nurbs(n).map(|s| (s, gap)).map_err(bad)
-            }
+            Def::Analytic(a) => SurfaceDef::analytic(params(&a)).map_err(bad),
+            Def::Nurbs(n) => SurfaceDef::nurbs(closed(n)?).map_err(bad),
         }
     }
 }
@@ -89,103 +71,34 @@ fn params(a: &AnalyticSurface) -> SurfaceParams {
     }
 }
 
-/// A B-spline surface at `s` across and `t` along its ends in one direction.
-fn across(n: &NurbsSurface, along_u: bool, s: f64, t: f64) -> Result<[f64; 3], Fail> {
-    let d = if along_u { n.eval(s, t, 0) } else { n.eval(t, s, 0) };
-    Ok(d.map_err(|_| Fail::NonFinite)?.p)
-}
-
-/// The largest distance between the two ends of the surface in one direction. `None` when they are farther
-/// apart than [`NEARLY_CLOSED_M`], are a single point, or the surface between them is not much wider than
-/// their distance: that is a narrow strip.
-fn gap(n: &NurbsSurface, along_u: bool) -> Result<Option<f64>, Fail> {
-    let (u, v) = n.domain();
-    let (nu, nv) = n.shape();
-    let ((a, b), (lo, hi), steps) = if along_u { (u, v, 2 * nv) } else { (v, u, 2 * nu) };
-    let mut first: Option<[f64; 3]> = None;
-    let (mut extent, mut worst, mut width) = (0.0f64, 0.0f64, 0.0f64);
-    for k in 0..=steps {
-        let t = if k == steps { hi } else { lo + (hi - lo) * k as f64 / steps as f64 };
-        let (p, q) = (across(n, along_u, a, t)?, across(n, along_u, b, t)?);
-        worst = worst.max(dist(p, q));
-        if worst > NEARLY_CLOSED_M {
-            return Ok(None);
-        }
-        extent = extent.max(dist(p, *first.get_or_insert(p)));
-        for part in [0.25, 0.5, 0.75] {
-            width = width.max(dist(p, across(n, along_u, a + part * (b - a), t)?));
-        }
-    }
-    let far = CLOSED_REL * worst;
-    Ok((extent > CLOSED_M && (worst <= CLOSED_M || (extent > far && width > far))).then_some(worst))
-}
-
-/// Which end of the surface the edge runs along, everywhere within `within`: 0, 1, or none.
-fn end_of(n: &NurbsSurface, along_u: bool, side: &Side<'_>, within: f64) -> Result<Option<usize>, Fail> {
-    let (u, v) = n.domain();
-    let (a, b) = if along_u { u } else { v };
-    let mut sum = [0.0f64; 2];
-    for part in LOOKS {
-        let t = side.range[0] + part * (side.range[1] - side.range[0]);
-        let p = match (side.curve.as_analytic(), side.curve.as_nurbs()) {
-            (Some(c), _) => c.eval(t, 0).map(|d| d.p).map_err(|_| Fail::NonFinite)?,
-            (_, Some(c)) => c.eval(t, 0).map(|d| d.p).map_err(|_| Fail::NonFinite)?,
-            _ => return Ok(None),
-        };
-        let foot = match invert_surface(n, p) {
-            Ok(i) | Err(InvertError::NonConvergence { best: i }) => i,
-            Err(_) => return Ok(None),
-        };
-        let along = if along_u { foot.v } else { foot.u };
-        let d = [dist(p, across(n, along_u, a, along)?), dist(p, across(n, along_u, b, along)?)];
-        if d[0] > within && d[1] > within {
-            return Ok(None);
-        }
-        sum = [sum[0] + d[0], sum[1] + d[1]];
-    }
-    Ok(Some(usize::from(sum[1] < sum[0])))
-}
-
-/// Marks a B-spline surface periodic in each direction in which its two ends are one curve that is not a
-/// single point; with it the largest distance that is left between such ends.
-///
-/// The digits of a file or the tolerance of its writer can leave a gap. Then the edges of the face decide:
-/// a slot has an edge along each end, a seam has one that the face uses twice, and a face that is only a
-/// part of the way round has one at most. An edge used twice along the end of a surface that is not closed has
-/// the face on one side only, so the outline has no inside: that face is refused.
-fn closed(n: NurbsSurface, at: u64, sides: &[Side<'_>]) -> Result<(NurbsSurface, f64), Fail> {
-    let mut left = 0.0f64;
-    let mut ends = |along_u: bool| -> Result<bool, Fail> {
-        let Some(gap) = gap(&n, along_u)? else {
-            for s in sides.iter().filter(|s| s.twice) {
-                if end_of(&n, along_u, s, NEARLY_CLOSED_M)?.is_some() {
-                    return Err(Fail::Malformed { at, what: "surface that is not closed at its seam" });
-                }
-            }
-            return Ok(false);
-        };
-        if gap > CLOSED_M {
-            let mut own = [false; 2];
-            let mut seam = false;
-            for s in sides {
-                if let Some(end) = end_of(&n, along_u, s, 2.0 * gap)? {
-                    seam |= s.twice;
-                    own[end] = true;
-                }
-            }
-            if own == [true; 2] && !seam {
+/// Marks a B-spline surface periodic in each direction in which its two ends are one curve that
+/// is not a single point.
+fn closed(n: NurbsSurface) -> Result<NurbsSurface, Fail> {
+    let ((u0, u1), (v0, v1)) = n.domain();
+    let ends = |along_u: bool| -> Result<bool, Fail> {
+        let (nu, nv) = n.shape();
+        let steps = 2 * if along_u { nv } else { nu };
+        let (lo, hi) = if along_u { (v0, v1) } else { (u0, u1) };
+        let mut first: Option<[f64; 3]> = None;
+        let mut extent = 0.0f64;
+        for k in 0..=steps {
+            let t = if k == steps { hi } else { lo + (hi - lo) * k as f64 / steps as f64 };
+            let at = |s: f64| if along_u { n.eval(s, t, 0) } else { n.eval(t, s, 0) };
+            let (a, b) = if along_u { (u0, u1) } else { (v0, v1) };
+            let (p, q) = (at(a).map_err(|_| Fail::NonFinite)?.p, at(b).map_err(|_| Fail::NonFinite)?.p);
+            if dist(p, q) > CLOSED_M {
                 return Ok(false);
             }
-            left = left.max(gap);
+            extent = extent.max(dist(p, *first.get_or_insert(p)));
         }
-        Ok(true)
+        Ok(extent > CLOSED_M)
     };
     let (periodic_u, periodic_v) = (ends(true)?, ends(false)?);
     if !periodic_u && !periodic_v {
-        return Ok((n, 0.0));
+        return Ok(n);
     }
     let parts = NurbsSurfaceParts { periodic_u, periodic_v, ..n.into_parts() };
-    Ok((NurbsSurface::new(parts).map_err(|err| Fail::Nurbs { at: 0, err })?, left))
+    NurbsSurface::new(parts).map_err(|err| Fail::Nurbs { at: 0, err })
 }
 
 /// Whether the normal of `a` at `p` is opposed to `n`.

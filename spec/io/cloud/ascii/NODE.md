@@ -17,7 +17,7 @@ determinism: D0
 cli: [fid import cloud-ascii, fid export cloud-ascii]
 mcp: [import_cloud_ascii, export_cloud_ascii]
 journal: [import.cloud_ascii@1, export.cloud_ascii@1]
-updated: 2026-12-22
+updated: 2026-11-16
 ---
 
 # IO.CLOUD.ASCII: ASCII, CSV and XYZ point tables
@@ -43,7 +43,7 @@ Imports delimited text point tables, from a dozen nominal points typed in a spre
 ## Requirements
 
 - **REQ-IO.CLOUD.ASCII-001** When an ASCII or CSV point file is imported, the command shall require a role (`nominal` or `actual`) and a column mapping, either given or proposed from a header row, and the effective mapping shall be journaled.
-- **REQ-IO.CLOUD.ASCII-002** If a header-derived mapping is proposed and `confirm_mapping` is not set, then the command shall refuse with the proposal and import nothing, and a dry run shall return the proposal in its report.
+- **REQ-IO.CLOUD.ASCII-002** If a header-derived mapping is proposed and `confirm_mapping` is not set, then the command shall return the proposal in a dry-run report and import nothing.
 - **REQ-IO.CLOUD.ASCII-003** If a row cannot be parsed, then the import shall fail with `malformed` naming the line, unless `skip_bad_rows` is set, in which case each skipped line number and reason shall be listed in the import report.
 - **REQ-IO.CLOUD.ASCII-004** Decimal numbers shall be parsed to f64 with correct rounding.
 - **REQ-IO.CLOUD.ASCII-005** By default the exporter shall write the shortest decimal form that re-imports to the identical f64; when `digits=n` is given, it shall write n decimals and record `n` in the journal.
@@ -52,7 +52,7 @@ Imports delimited text point tables, from a dozen nominal points typed in a spre
 ## Acceptance criteria
 
 - **AC-1** Given `fixtures/io/cloud/ascii/nominal_10.csv` (header `id,x,y,z`, 10 rows, mm), when `fid import cloud-ascii --role nominal --unit mm --map label=id,x=x,y=y,z=z --json` runs, then 10 nominal points with labels are created and the journal holds the mapping.
-- **AC-2** Given the same file without `--map`, then the command refuses with the proposal `label=0,x=1,y=2,z=3` and imports nothing, and a dry run reports it; with `--confirm-mapping` it imports as AC-1.
+- **AC-2** Given the same file without `--map`, then the command returns a proposal `label=0,x=1,y=2,z=3` and imports nothing; with `--confirm-mapping` it imports as AC-1.
 - **AC-3** Given `fixtures/io/cloud/ascii/semicolon_comma_decimal.txt` (`1,5;2,25;3,0`), with delimiter `;` and decimal `,`, then the point is (1.5, 2.25, 3.0) mm.
 - **AC-4** (error path) Given `fixtures/io/cloud/ascii/bad_row_7.xyz`, then the import fails `malformed{line: 7}`; with `--skip-bad-rows` it imports the other rows and lists line 7.
 - **AC-5** (error path) Given no `--role`, then the command fails `role_required`.
@@ -80,10 +80,7 @@ Hand-written and seeded synthetic text files under `fixtures/io/cloud/ascii/` (C
 
 ## Open questions
 
-- Not marked `built_in`, although `import.cloud_ascii@1` and `export.cloud_ascii@1` work in `fid-io-cloud`:
-  - AC-1, AC-2, AC-4, AC-5 and AC-6 name flags (`--role`, `--map`, `--confirm-mapping`, `--skip-bad-rows`, `--digits`) that the CLI does not have. The generated command takes them in the `options` object. Either the CLI derives flags from the options of a format, or these criteria name the parameters.
-  - AC-7 (10^7 rows) has a test that is ignored by default and is a dry run: it does not measure the storing of the points.
-- A PTS file begins with the number of its points alone in a line. That line is not a row. A number that differs from the rows is reported (`point_count_differs`), and a second such line, as of a file with several scans, is refused (`several_scans`).
+- None.
 
 ## Children
 

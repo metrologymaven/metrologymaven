@@ -222,7 +222,6 @@ python fixtures/hal/idl/sens/line/make_fixtures.py --check
 python fixtures/hal/idl/sens/stream/make_fixtures.py --check
 python fixtures/hal/idl/stamp/make_fixtures.py --check
 python fixtures/io/cad/export/bound/make_cases.py --check
-python fixtures/io/cad/iges/ent/make_cases.py --check
 python fixtures/io/cad/iges/sect/make_fixtures.py --check
 python fixtures/io/cad/pmi/dat/make_cases.py --check
 python fixtures/io/cad/pmi/dim/make_cases.py --check

@@ -46,9 +46,8 @@ use crate::detect::{extension_of, OriginFilter, Registry};
 use crate::error::{IoError, Position};
 use crate::limits::{LimitKind, Principal, DEFAULT_BYTES};
 use crate::prov::VersionToken;
-use crate::report::{Code, ExportReport, FormatId, Location, ReportBuilder, ReportError, TypeName, MAX_LOSSY};
+use crate::report::{ExportReport, FormatId, Location, ReportBuilder, ReportError, TypeName, MAX_LOSSY};
 use crate::roots::{plain_name, Direction, RootHandle, RootSet};
-use crate::untrusted::UntrustedText;
 use crate::write::{AtomicWriter, TargetRefusal, WriteOptions, WriteReceipt};
 use fid_canon::CValue;
 use fid_replay::ReplayOutcome;
@@ -785,16 +784,13 @@ pub struct ExportEnv<'a> {
     pub max_bytes: u64,
     /// An injected sink fault (conformance kit and tests); `None` in production.
     pub fault: Option<Fault>,
-    /// What the project knows about the source and the file cannot say, as codes and texts of
-    /// warnings.
-    pub notes: &'a [(&'a str, &'a str)],
 }
 
 impl<'a> ExportEnv<'a> {
     /// An environment with no cancel flag, no fault and the default size bound
     /// ([`DEFAULT_BYTES`]).
     pub fn new(registry: &'a Registry, roots: &'a RootSet, principal: Principal) -> ExportEnv<'a> {
-        ExportEnv { registry, roots, principal, cancel: None, max_bytes: DEFAULT_BYTES, fault: None, notes: &[] }
+        ExportEnv { registry, roots, principal, cancel: None, max_bytes: DEFAULT_BYTES, fault: None }
     }
 }
 
@@ -917,11 +913,11 @@ fn report_digest(report: &ExportReport) -> Result<Digest, ExportError> {
     Ok(Digest::from_bytes(Sha256::digest(&bytes).into()))
 }
 
-/// The report location of a target text: a handle in its normal form, or the file name of a raw path.
+/// The report location of a target text, as given (normal form for a handle).
 fn location_of(target: &str) -> Result<Location, ExportError> {
     let loc = match RootHandle::parse(target) {
         Ok(h) => Location::handle(h),
-        Err(_) => Location::file_of(target),
+        Err(_) => Location::human_path(target),
     };
     loc.map_err(|_: ReportError| ExportError::BadParams("target: not a representable location"))
 }
@@ -1014,10 +1010,6 @@ fn prepare_with<W: Writer + ?Sized>(
     })?;
 
     let mut report = ReportBuilder::new();
-    for (code, text) in env.notes {
-        let code = Code::new(code).map_err(|_| ExportError::Internal("the code of a note"))?;
-        report.warn(&code, None, &UntrustedText::new(text));
-    }
     let (receipt, file) = if params.dry_run {
         drop(target);
         let mut sink = CountingSink::new(env.max_bytes);

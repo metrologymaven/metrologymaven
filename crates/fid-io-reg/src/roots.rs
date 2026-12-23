@@ -564,11 +564,7 @@ impl RootSet {
 
     /// Looks up the root, opens it, and walks the handle's path to a link-free path below
     /// it.
-    pub(crate) fn resolve(
-        &self,
-        dir: Direction,
-        handle: &RootHandle,
-    ) -> Result<(Dir, PathBuf, Vec<OsString>), IoError> {
+    fn resolve(&self, dir: Direction, handle: &RootHandle) -> Result<(Dir, PathBuf, Vec<OsString>), IoError> {
         let entry = self.roots.get(&handle.root).filter(|e| e.access.allows(dir)).ok_or(IoError::RootNotFound)?;
         self.tick();
         let canon = std::fs::canonicalize(&entry.path).map_err(io_err)?;
@@ -580,7 +576,7 @@ impl RootSet {
 
     /// Walks `rel` below `root` (canonical) without following links, expanding each link in
     /// place and refusing any whose target leaves the root.
-    pub(crate) fn walk(&self, root: &Path, rel: &[String]) -> Result<Vec<OsString>, IoError> {
+    fn walk(&self, root: &Path, rel: &[String]) -> Result<Vec<OsString>, IoError> {
         let root_key = path_key(root).ok_or_else(|| io_err(io::Error::from(io::ErrorKind::InvalidInput)))?;
         let mut done: Vec<OsString> = Vec::new();
         // Leading components of `done` that were seen on disk; below a missing folder
@@ -690,7 +686,7 @@ const NO_BLOCK_FLAGS: i32 = libc::O_NONBLOCK | libc::O_NOCTTY;
 /// True for `cap-std`'s refusal of a path that would leave the directory it was opened
 /// through (`PermissionDenied`, "a path led outside of the filesystem"), and for Linux's
 /// `EXDEV` from `openat2(RESOLVE_BENEATH)`.
-pub(crate) fn is_escape(e: &io::Error) -> bool {
+fn is_escape(e: &io::Error) -> bool {
     let cap_std_escape =
         e.kind() == io::ErrorKind::PermissionDenied && e.to_string().contains("outside of the filesystem");
     #[cfg(target_os = "linux")]

@@ -43,8 +43,6 @@ const MAX_META_NAMES: usize = 256;
 /// Maximum distinct ignored keywords counted by name; statements with further distinct
 /// keywords are counted together in [`ObjImportResult::ignored_statements_other`].
 pub const MAX_IGNORED_KEYWORDS: usize = 64;
-/// Lines from the start whose comments may name a unit.
-const COMMENT_LINES: usize = 200;
 /// Bytes charged to the budget per newly listed ignored keyword, on top of its length
 /// (map node and counter).
 const IGNORED_KEYWORD_OVERHEAD_BYTES: u64 = 64;
@@ -606,12 +604,6 @@ impl Reader for ObjReader {
 
         let frame = FrameRef::from_bytes([0u8; 16]);
         let decoded = read_obj_bytes(&raw, LengthUnit::M, frame, sink.source().budget_mut())?;
-        // Comments are not read otherwise. A unit is named at the top, if at all.
-        for line in raw.split(|b| *b == b'\n').take(COMMENT_LINES) {
-            if let Some(at) = line.iter().position(|b| *b == b'#') {
-                sink.free_text(&UntrustedText::new(&String::from_utf8_lossy(line.get(at..).unwrap_or_default())));
-            }
-        }
         drop(raw);
 
         if let Ok(ver) = VersionToken::new("1.0") {
@@ -673,10 +665,9 @@ impl Reader for ObjReader {
             }
         }
 
-        let entity_name = decoded.object_names.first().cloned().unwrap_or_else(|| UntrustedText::new(""));
+        let entity_name = decoded.object_names.first().cloned().unwrap_or_else(|| UntrustedText::new("obj-mesh"));
         let payload = encode_staged_mesh_payload(&decoded.built.mesh);
         sink.add_entity(STL_ELEMENT_TYPE, &entity_name, &payload, Position::byte(0), report)?;
-        sink.size_in_file_unit(crate::staged::mesh_size(&decoded.built.mesh));
         Ok(())
     }
 }
@@ -730,12 +721,10 @@ impl Writer for ObjWriter {
 
     fn options(&self, given: &CValue) -> Result<CValue, &'static str> {
         let parsed = parse_export_opts(given)?;
-        let mut all = BTreeMap::from([("normals".to_string(), CValue::Bool(parsed.normals))]);
-        // Without a unit the numbers are metres, and the report says so: see `unit_assumed`.
-        if let Some(unit) = crate::given_unit(given) {
-            all.insert("unit".to_string(), unit);
-        }
-        Ok(CValue::Obj(all))
+        Ok(CValue::Obj(BTreeMap::from([
+            ("normals".to_string(), CValue::Bool(parsed.normals)),
+            ("unit".to_string(), CValue::Str(parsed.unit.symbol().to_string())),
+        ])))
     }
 
     fn write(
@@ -743,11 +732,10 @@ impl Writer for ObjWriter {
         src: &Mesh,
         opts: &CValue,
         sink: &mut dyn ByteSink,
-        report: &mut ReportBuilder,
+        _report: &mut ReportBuilder,
     ) -> Result<(), IoError> {
         let parsed = parse_export_opts(opts)
             .map_err(|_| IoError::Malformed { at: Position::byte(0), reason: "invalid_export_options" })?;
-        crate::unit_assumed(opts, report);
         let _ = write_obj(src, &parsed, sink)?;
         Ok(())
     }

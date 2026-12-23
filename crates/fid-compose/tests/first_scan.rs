@@ -51,11 +51,7 @@ fn boxed(cell: f64, put: impl Fn(V3) -> V3) -> Vec<u8> {
         unreferenced_vertices: 0,
     };
     let geometry = BuiltMesh { mesh, source_precision: SourcePrecision::F64, counts, custom_attrs: BTreeMap::new() };
-    tmf::write(
-        &[tmf::Item { object: 1, name: "".into(), geometry: Arc::new(geometry), frames: vec![tmf::IDENTITY] }],
-        None,
-    )
-    .unwrap()
+    tmf::write(&[tmf::Item { object: 1, geometry: Arc::new(geometry), frames: vec![tmf::IDENTITY] }], None).unwrap()
 }
 
 /// Where the scanner saw a place of the part.

@@ -426,7 +426,7 @@ impl Workspace {
     }
 
     /// The edges of `a`, with a node for every input the project did not register itself.
-    pub(crate) fn edges_of(&mut self, a: &Alignment) -> R<EdgesSet> {
+    fn edges_of(&mut self, a: &Alignment) -> R<EdgesSet> {
         let mut from: BTreeSet<_> = a.inputs().iter().map(|r| r.id).collect();
         for &input in &from {
             if !self.edges.contains(&input) {

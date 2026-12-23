@@ -1643,12 +1643,6 @@ impl TrimIndex {
         }
     }
 
-    /// How many runs and segments one [`classify_uv`] looks at, about: every run, and the segments of a few.
-    pub(crate) fn effort(&self) -> u64 {
-        let n = self.segments().len();
-        n.min(n / RUN + 4 * RUN) as u64
-    }
-
     /// Periods that loop `j` of [`TrimIndex::segments`] winds.
     pub(crate) fn turns(&self, j: usize) -> [i64; DIM] {
         self.asm.as_ref().ok().and_then(|a| a.winds.get(j)).copied().unwrap_or([0, 0])

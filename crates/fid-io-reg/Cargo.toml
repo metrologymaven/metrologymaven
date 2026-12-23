@@ -47,8 +47,6 @@ fid-journal = { path = "../fid-journal" }
 # IO.REG.ENV.EXPORT: the registry definitions of `export.file@1` and `export.<format>@1`
 # (CORE.REG.DEF, model layer; already in this crate's tree through fid-replay).
 fid-registry = { path = "../fid-registry" }
-# IO.REG.ENV.IMPORT: the name of a file in NFC, for the name of an element. Already in the lock (fid-project).
-unicode-normalization = "0.1.24"
 
 [target.'cfg(unix)'.dependencies]
 # O_NONBLOCK, O_NOCTTY and EXDEV constants only.
