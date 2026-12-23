@@ -107,10 +107,23 @@ fn records_are_not_judged() {
 /// The later entry is named, and the value itself is what the kernel gave.
 #[test]
 fn a_later_value_is_named() {
-    let r = replay("later", &Options::default(), None);
-    let values = r.values.unwrap();
-    assert_eq!(values.values[0].later, values.until);
-    assert!(values.until.is_some() && matches!(values.values[0].answer, Answer::Same { .. }));
+    for name in ["later", "later-fitted", "later-run-stage", "later-together"] {
+        let r = replay(name, &Options::default(), None);
+        let values = r.values.unwrap();
+        assert_eq!(values.values[0].later, values.until, "{name}");
+        assert!(values.until.is_some() && matches!(values.values[0].answer, Answer::Same { .. }), "{name}");
+    }
+}
+
+/// A step after the value that cannot be read is named: the package does not show what it did to the value.
+#[test]
+fn a_later_step_without_its_record_is_named() {
+    for (name, changed) in [("later-removed", false), ("later-salted", true)] {
+        let values = replay(name, &Options::default(), None).values.unwrap();
+        let entry = values.until.unwrap();
+        assert_eq!(values.values[0].answer, Answer::Cannot(Reason::LaterUnread { entry, changed }), "{name}");
+        assert_eq!((values.values[0].later, values.unread), (None, 1), "{name}");
+    }
 }
 
 /// No time: nothing is calculated, and nothing is said against the value.

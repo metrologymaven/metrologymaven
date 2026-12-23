@@ -102,9 +102,9 @@ class Journal(sel.Journal):
     def _add(self, kind, body_key, body, payload, kernel=KERNEL_DIGEST, tamper=None):
         return super()._add(kind, body_key, body, payload, kernel=kernel, tamper=tamper)
 
-    def step(self, cid, event, body, kernel):
+    def step(self, cid, event, body, kernel, after=()):
         salt = sel.salt(f"events {len(self.lines)}")
-        events = [{"body": body, "type": event}]
+        events = [{"body": b, "type": t} for t, b in [(event, body), *after]]
         command = {"id": cid, "major": 1, "class": "W1", "determinism": "D0", "seed": "0",
                    "args_commit": sel.label_digest("args"), "events_commit": sel.commitment(salt, events),
                    "inputs": [], "outputs": [], "algorithms": []}
@@ -115,8 +115,46 @@ def digest(v):
     return sel.sha(sel.cbytes(v))
 
 
-def case(kernel=KERNEL_DIGEST, named=KERNEL_DIGEST, change=None, records=(), later=False):
-    """`kernel` is in the entries and `named` in the package. `change` edits the value before the digests are made."""
+def set_slot(j, kernel):
+    return j.step("test.set_slot", "ElementSlotSet",
+                  {"digest": digest(None), "element": ELEMENT, "stage": STAGE, "state": "current"}, kernel)
+
+
+def edited(edit):
+    """A later value, and then `edit` of the line with it: its header stays as it is, so the chain does too."""
+    def later(j, kernel, _):
+        set_slot(j, kernel)
+        line = json.loads(j.lines[-1])
+        edit(line)
+        j.lines[-1] = canon(line)
+    return later
+
+
+def no_payload(line):
+    del line["payload"]
+
+
+def other_salt(line):
+    line["payload"]["salts"]["events"] = sel.salt("another one")
+
+
+def fitted_again(j, kernel, body):
+    j.step("test.fit_again", "FeatureFitted", dict(body, digest=digest(None), value=None), kernel)
+
+
+def run_opened(j, kernel, _):
+    j.step("test.open_stage", "RunStageOpened", {"adopts": None, "id": STAGE, "label": "a", "run": OTHER, "serial": None,
+                                                 "shared": [{"digest": digest(None), "element": ELEMENT}]}, kernel)
+
+
+def renamed(j, kernel, _):
+    j.step("test.rename", "Renamed", {"id": ELEMENT, "name": "Bore 2"}, kernel)
+
+
+def case(kernel=KERNEL_DIGEST, named=KERNEL_DIGEST, change=None, records=(), later=None, between=None, together=False):
+    """`kernel` is in the entries and `named` in the package. `change` edits the value before the digests are made.
+    `later(journal, kernel, body of the fit)` adds what comes after the value, `between` what comes before it, and with
+    `together` the entry of the value sets another one right after it."""
     j = Journal()
     points = {"frame": OTHER, "kind": "point_set", "points": [[0.105, 0.05, 0], [0.1, 0.055, 0], [0.095, 0.05, 0.004]]}
     j.step("geo.create_point_set", "PointSetCreated",
@@ -134,11 +172,15 @@ def case(kernel=KERNEL_DIGEST, named=KERNEL_DIGEST, change=None, records=(), lat
     if change:
         change(value)
     d = digest(value)
-    entry = j.step("fit.ls_cylinder", "FeatureFitted",
-                   {"digest": d, "id": ELEMENT, "name": "Bore", "parent": OTHER, "stage": STAGE, "value": value}, kernel)
+    if between:
+        other = {"frame": OTHER, "kind": "point_set", "points": [[1, 1, 1]]}
+        j.step("geo.create_point_set", "PointSetCreated", {"digest": digest(other), "id": POINTS, "name": "p",
+                                                           "parent": OTHER, "stage": OTHER, "value": other}, kernel)
+    fitted = {"digest": d, "id": ELEMENT, "name": "Bore", "parent": OTHER, "stage": STAGE, "value": value}
+    after = [("ElementSlotSet", {"digest": digest(None), "element": ELEMENT, "stage": STAGE, "state": "current"})]
+    entry = j.step("fit.ls_cylinder", "FeatureFitted", fitted, kernel, after if together else ())
     if later:
-        j.step("test.set_slot", "ElementSlotSet",
-               {"digest": digest(None), "element": ELEMENT, "stage": STAGE, "state": "current"}, kernel)
+        later(j, kernel, fitted)
     rows = [{"digest": d, "element": ELEMENT, "entry": entry, "stage": STAGE}]
 
     def edit(contents):
@@ -167,7 +209,14 @@ NONE, ANOTHER = sel.NO_KERNEL, sel.OTHER_KERNEL_DIGEST
 CASES = {
     "same": (case(), "IDENTICAL", "IDENTICAL", None, None),
     "changed": (case(change=radius), "DIVERGENT", "DIVERGENT", None, "feature.r"),
-    "later": (case(later=True), "DIVERGENT", "DIVERGENT", None, None),
+    "later": (case(later=lambda j, k, _: set_slot(j, k)), "DIVERGENT", "DIVERGENT", None, None),
+    "later-fitted": (case(later=fitted_again), "DIVERGENT", "DIVERGENT", None, None),
+    "later-run-stage": (case(later=run_opened), "DIVERGENT", "DIVERGENT", None, None),
+    "later-together": (case(together=True), "DIVERGENT", "DIVERGENT", None, None),
+    "later-removed": (case(later=edited(no_payload)), "NOT_REPLAYABLE", "NOT_REPLAYABLE", "LATER_STEPS_UNREAD", None),
+    "later-salted": (case(later=edited(other_salt)), "NOT_REPLAYABLE", "NOT_REPLAYABLE", "LATER_STEPS_CHANGED", None),
+    "later-renamed": (case(later=renamed), "IDENTICAL", "IDENTICAL", None, None),
+    "other-points": (case(between=True), "IDENTICAL", "IDENTICAL", None, None),
     "newer": (case(change=newer), "NOT_REPLAYABLE", "NOT_REPLAYABLE", "NEWER_FORM", None),
     "with-record": (case(records=[sel.record("hole-1", "POINTS", FIT, sel.label_digest("entry"))]),
                     "NOT_REPLAYABLE", "IDENTICAL", None, None),

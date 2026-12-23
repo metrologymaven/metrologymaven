@@ -16,9 +16,11 @@
 //!
 //! # A later value
 //!
-//! [`Judged::later`] is the last entry that sets the slot of the element to another digest. Entries are looked at in the
-//! order of the stream, up to [`Judgement::until`]. Those whose events are not there or were changed are counted in
-//! [`Judgement::unread`]: a later value could be in one of them. Undo and branches are not followed.
+//! [`Judged::later`] is the last entry that sets the slot of the element to another digest: by itself, by making the
+//! element (again), or by opening the stage of a run with it. The events are looked at in the order of the stream, up to
+//! [`Judgement::until`]. A later value could be in an entry whose events are not there or were changed, so a value
+//! before one of those is at best [`Reason::LaterUnread`]; [`Judgement::unread`] counts them. Undo and branches are not
+//! followed.
 //!
 //! # What cannot be calculated again
 //!
@@ -45,6 +47,10 @@ pub const MAX_POINTS: usize = 10_000;
 pub const FEATURE_FITTED: &str = "FeatureFitted";
 pub const POINT_SET_CREATED: &str = "PointSetCreated";
 const ELEMENT_SLOT_SET: &str = "ElementSlotSet";
+const RUN_STAGE_OPENED: &str = "RunStageOpened";
+
+/// Largest output of the kernel that is read. That of a fit through 10,000 points has some 200 kB.
+const MAX_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
 
 /// First bytes of `points@1`, with the flags for no normals.
 const POINTS_HEAD: [u8; 8] = *b"FIDPTS\x01\x00";
@@ -124,6 +130,9 @@ pub enum Reason {
     Kernel(String),
     /// The time was over before this value.
     Late,
+    /// The kernel calculates the value, but the project may have another one since: the events of a later entry are not
+    /// in the package, or (`changed`) are not those of its commitment.
+    LaterUnread { entry: Digest, changed: bool },
 }
 
 impl Reason {
@@ -139,6 +148,8 @@ impl Reason {
             Reason::KernelUnavailable(_) => "KERNEL_UNAVAILABLE",
             Reason::Kernel(_) => "KERNEL",
             Reason::Late => "BUDGET",
+            Reason::LaterUnread { changed: false, .. } => "LATER_STEPS_UNREAD",
+            Reason::LaterUnread { changed: true, .. } => "LATER_STEPS_CHANGED",
         }
     }
 
@@ -161,6 +172,10 @@ impl Reason {
             }
             Reason::Kernel(why) => format!("The kernel gave no result: {why}."),
             Reason::Late => "The time for the replay was over before this value.".into(),
+            Reason::LaterUnread { entry, changed } => {
+                let what = if *changed { "was changed after the project wrote it" } else { "is not in the package" };
+                format!("The record of the later step {entry} {what}, and that step may have given it another value.")
+            }
         }
     }
 }
@@ -277,22 +292,33 @@ fn is_uuid(s: &str) -> bool {
 
 // ------------------------------------------------------------------ the journal
 
+/// Why the events of an entry cannot be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Gone {
+    /// They are not in the package.
+    Missing,
+    /// They are not those of the commitment.
+    Changed,
+}
+
 /// `[{"body", "type"}]` of an entry of a command, if the package has them as they were committed; `None` for another
 /// kind of entry.
-fn events_of(index: usize, line: &Obj) -> Result<Option<Result<Vec<Obj>, ()>>, SelectError> {
+fn events_of(index: usize, line: &Obj) -> Result<Option<Result<Vec<Obj>, Gone>>, SelectError> {
     let m = SEGMENT_PATH;
     let h = as_obj(m, get(m, line, "header", "shape")?, "header")?;
     let Some(command) = h.get("command") else { return Ok(None) };
     let commit = get_digest(m, as_obj(m, command, "command")?, "events_commit", "shape")?;
-    let Some(CValue::Obj(payload)) = line.get("payload") else { return Ok(Some(Err(()))) };
+    let Some(CValue::Obj(payload)) = line.get("payload") else { return Ok(Some(Err(Gone::Missing))) };
     let salt = match payload.get("salts") {
         Some(CValue::Obj(s)) => s.get("events"),
         _ => None,
     };
-    let (Some(events), Some(CValue::Str(salt))) = (payload.get("events"), salt) else { return Ok(Some(Err(()))) };
-    let Some(salt) = parse_salt(salt) else { return Ok(Some(Err(()))) };
+    let (Some(events), Some(CValue::Str(salt))) = (payload.get("events"), salt) else {
+        return Ok(Some(Err(Gone::Missing)));
+    };
+    let Some(salt) = parse_salt(salt) else { return Ok(Some(Err(Gone::Changed))) };
     if sha256(&[&salt[..], &canonical(m, events)?].concat()) != commit {
-        return Ok(Some(Err(())));
+        return Ok(Some(Err(Gone::Changed)));
     }
     let CValue::Arr(events) = events else {
         return Err(bad(m, "shape", format!("line {index}: events: not an array")));
@@ -327,19 +353,44 @@ fn body_of<'a>(event: &'a Obj, kind: &str) -> Option<&'a Obj> {
     (text(event, "type") == Some(kind)).then(|| object(event, "body")).flatten()
 }
 
-/// The line that sets a slot, and the digest it sets.
-type SlotSet = (usize, Option<String>);
+/// Where a slot is set, by line and event of the line, and the digest it is set to.
+struct SlotSet {
+    at: (usize, usize),
+    digest: Option<String>,
+}
+
+/// Every `(element, stage, digest)` that an event sets, whatever its type calls it.
+fn slots_of(event: &Obj) -> Vec<(&str, &str, Option<&str>)> {
+    let Some(body) = object(event, "body") else { return Vec::new() };
+    let one = |element: &str| match (text(body, element), text(body, "stage")) {
+        (Some(e), Some(s)) => vec![(e, s, text(body, "digest"))],
+        _ => Vec::new(),
+    };
+    match text(event, "type") {
+        Some(ELEMENT_SLOT_SET) => one("element"),
+        Some(FEATURE_FITTED | POINT_SET_CREATED) => one("id"),
+        Some(RUN_STAGE_OPENED) => {
+            let (Some(stage), Some(CValue::Arr(shared))) = (text(body, "id"), body.get("shared")) else {
+                return Vec::new();
+            };
+            let objects = shared.iter().filter_map(|s| if let CValue::Obj(s) = s { Some(s) } else { None });
+            objects.filter_map(|s| Some((text(s, "element")?, stage, text(s, "digest")))).collect()
+        }
+        _ => Vec::new(),
+    }
+}
 
 /// What is kept of the segment: not the entries, which can be large, but where to find them.
 struct Segment<'a> {
     lines: Vec<&'a [u8]>,
     by_hash: BTreeMap<Digest, usize>,
-    /// For each point set the lines that make it.
-    points: BTreeMap<String, Vec<usize>>,
-    /// For each element and stage the lines that set its slot, with the digest there.
+    /// For each point set the lines that make it, with the digest that the event says.
+    points: BTreeMap<String, Vec<(usize, String)>>,
+    /// For each element and stage where its slot is set, in the order of the stream.
     slots: BTreeMap<(String, String), Vec<SlotSet>>,
     hashes: Vec<Digest>,
-    unread: usize,
+    /// The commands whose events cannot be read.
+    unread: Vec<(usize, Gone)>,
 }
 
 impl<'a> Segment<'a> {
@@ -351,7 +402,7 @@ impl<'a> Segment<'a> {
             points: BTreeMap::new(),
             slots: BTreeMap::new(),
             hashes: Vec::new(),
-            unread: 0,
+            unread: Vec::new(),
         };
         for (i, line) in s.lines.iter().enumerate() {
             let (hash, o) = checked_line(i, line)?;
@@ -361,21 +412,20 @@ impl<'a> Segment<'a> {
             s.hashes.push(hash);
             let events = match events_of(i, &o)? {
                 None => continue,
-                Some(Err(())) => {
-                    s.unread += 1;
+                Some(Err(gone)) => {
+                    s.unread.push((i, gone));
                     continue;
                 }
                 Some(Ok(events)) => events,
             };
-            for e in &events {
-                if let Some(id) = body_of(e, POINT_SET_CREATED).and_then(|b| text(b, "id")) {
-                    s.points.entry(id.to_string()).or_default().push(i);
+            for (n, e) in events.iter().enumerate() {
+                if let Some((id, b)) = body_of(e, POINT_SET_CREATED).and_then(|b| Some((text(b, "id")?, b))) {
+                    let digest = text(b, "digest").unwrap_or_default().to_string();
+                    s.points.entry(id.to_string()).or_default().push((i, digest));
                 }
-                if let Some(b) = body_of(e, ELEMENT_SLOT_SET) {
-                    if let (Some(element), Some(stage)) = (text(b, "element"), text(b, "stage")) {
-                        let digest = text(b, "digest").map(str::to_string);
-                        s.slots.entry((element.to_string(), stage.to_string())).or_default().push((i, digest));
-                    }
+                for (element, stage, digest) in slots_of(e) {
+                    let set = SlotSet { at: (i, n), digest: digest.map(str::to_string) };
+                    s.slots.entry((element.to_string(), stage.to_string())).or_default().push(set);
                 }
             }
         }
@@ -383,24 +433,35 @@ impl<'a> Segment<'a> {
     }
 
     /// The entry in a line that was checked before.
-    fn entry(&self, index: usize) -> Result<(Obj, Result<Vec<Obj>, ()>), SelectError> {
+    fn entry(&self, index: usize) -> Result<(Obj, Result<Vec<Obj>, Gone>), SelectError> {
         let line = self.lines.get(index).copied().unwrap_or_default();
         let (_, o) = checked_line(index, line)?;
         let events = events_of(index, &o)?.unwrap_or(Ok(Vec::new()));
         Ok((o, events))
     }
 
-    /// The last entry after `index` that gives the element of `row` another value.
+    /// The entry that gives the element of `row`, made in the line `index`, the value it has at the end of the segment,
+    /// if that is another one.
     fn later(&self, index: usize, row: &Row) -> Option<Digest> {
-        let sets = self.slots.get(&(row.element.clone(), row.stage.clone()))?;
-        let last = sets.iter().rev().find(|(i, _)| *i > index)?;
-        (last.1.as_deref() != Some(row.digest.as_str())).then(|| self.hashes.get(last.0).copied()).flatten()
+        let last = self.slots.get(&(row.element.clone(), row.stage.clone()))?.last()?;
+        let other = last.at.0 >= index && last.digest.as_deref() != Some(row.digest.as_str());
+        other.then(|| self.hashes.get(last.at.0).copied()).flatten()
+    }
+
+    /// The first later entry that cannot be read; one that was changed before one that is missing.
+    fn later_unread(&self, index: usize) -> Option<Reason> {
+        let of = |kind: Gone| self.unread.iter().find(|(i, gone)| *i > index && *gone == kind);
+        let (i, gone) = of(Gone::Changed).or_else(|| of(Gone::Missing))?;
+        Some(Reason::LaterUnread { entry: *self.hashes.get(*i)?, changed: *gone == Gone::Changed })
     }
 
     /// The value of the point set that the fit in the line `before` names.
     fn points(&self, element: &str, digest: &str, before: usize) -> Result<Result<CValue, Stop>, SelectError> {
         let made = self.points.get(element).map(Vec::as_slice).unwrap_or_default();
-        let Some(&index) = made.iter().rev().find(|i| **i < before) else {
+        // The latest one with the digest that the fit names, so that a point set of the same ID elsewhere does not count.
+        let mut earlier = made.iter().rev().filter(|(i, _)| *i < before);
+        let last = earlier.clone().next();
+        let Some(&(index, _)) = earlier.find(|(_, d)| d == digest).or(last) else {
             // Points that are made after the value are not those it was calculated from.
             let after = !made.is_empty();
             let missing = Stop::Cannot(Reason::PointsMissing);
@@ -408,7 +469,9 @@ impl<'a> Segment<'a> {
         };
         let (_, events) = self.entry(index)?;
         let events = events.unwrap_or_default();
-        let body = events.iter().filter_map(|e| body_of(e, POINT_SET_CREATED)).find(|b| text(b, "id") == Some(element));
+        let of_it =
+            || events.iter().filter_map(|e| body_of(e, POINT_SET_CREATED)).filter(|b| text(b, "id") == Some(element));
+        let body = of_it().find(|b| text(b, "digest") == Some(digest)).or_else(|| of_it().next());
         let Some(value) = body.and_then(|b| b.get("value")) else {
             return Ok(Err(Stop::Cannot(Reason::PointsMissing)));
         };
@@ -420,7 +483,7 @@ impl<'a> Segment<'a> {
             .slots
             .iter()
             .filter(|((e, _), _)| e == element)
-            .any(|(_, sets)| sets.iter().any(|(i, _)| *i > index && *i < before));
+            .any(|(_, sets)| sets.iter().any(|s| s.at.0 > index && s.at.0 < before));
         Ok(Err(if changed {
             Stop::Cannot(Reason::PointsMissing)
         } else {
@@ -605,6 +668,9 @@ fn same(at: &str, given: &CValue, value: Option<&CValue>, whole_numbers: &[&str]
 /// The first member of `value` that is another one than in the output of the kernel.
 fn compare(value: &Obj, output: &[u8]) -> Result<(), Stop> {
     let unreadable = || Stop::Cannot(Reason::Kernel("an output of another form".into()));
+    if output.len() > MAX_OUTPUT_BYTES {
+        return Err(Stop::Cannot(Reason::Kernel("a much larger output than a fit has".into())));
+    }
     let Ok(CValue::Obj(given)) = parse_json(VALUES_PATH, output) else { return Err(unreadable()) };
     let whole_numbers = |key: &str| -> &[&str] {
         match key {
@@ -742,7 +808,12 @@ pub fn judge(rows: &[u8], segment: &[u8], kernel: &mut dyn Kernel) -> Result<Jud
             Err(Stop::Cannot(reason)) => Answer::Cannot(reason),
         };
         let later = segment.later(index, &row);
+        // What the project says about it at the end is not known.
+        let answer = match (answer, segment.later_unread(index)) {
+            (Answer::Same { .. }, Some(reason)) if later.is_none() => Answer::Cannot(reason),
+            (answer, _) => answer,
+        };
         values.push(Judged { row, name, answer, later });
     }
-    Ok(Judgement { values, until: segment.hashes.last().copied(), unread: segment.unread })
+    Ok(Judgement { values, until: segment.hashes.last().copied(), unread: segment.unread.len() })
 }
