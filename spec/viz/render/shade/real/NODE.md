@@ -45,9 +45,9 @@ Show a part as a thing of metal in a lit room, for people who want to see what t
 - **REQ-VIZ.RENDER.SHADE.REAL-003** The renderer shall take the shape from the triangles of the scene alone, and shall say it in the notes of the picture when it averages normals between them.
 - **REQ-VIZ.RENDER.SHADE.REAL-004** While camera and scene stand still, the renderer shall add light directions and shifts below one pixel in a fixed order up to a fixed number, and shall say whether it is still refining.
 - **REQ-VIZ.RENDER.SHADE.REAL-005** When the adapter is of a lower tier or is a software adapter, the renderer shall take fewer directions and a smaller shadow map by itself, and shall name the level in its statistics.
-- **REQ-VIZ.RENDER.SHADE.REAL-006** The IDs and the depth of a frame shall be those of the measuring look with the same scene, view and size.
+- **REQ-VIZ.RENDER.SHADE.REAL-006** The IDs of a frame shall be those of the measuring look with the same scene, view and size, and its depth shall be the same to one part in a million of the range.
 - **REQ-VIZ.RENDER.SHADE.REAL-007** The notes of a picture in this look shall say that it is the realistic view, that its material is chosen and not measured, and that the colours of a comparison are not changed by light.
-- **REQ-VIZ.RENDER.SHADE.REAL-008** Where a comparison is on show, the look shall draw as metal only triangles whose value lies within the limits, or without limits within the middle band, and the key shall say so; values that were not judged and bodies without a comparison shall never be metal beside it.
+- **REQ-VIZ.RENDER.SHADE.REAL-008** Where a comparison is on show, the look shall draw as metal only triangles whose value lies within the limits and the scale of the key, or without limits within the middle band, and the key shall say so; values that were not judged and bodies without a comparison shall never be metal beside it.
 
 ## Interfaces
 

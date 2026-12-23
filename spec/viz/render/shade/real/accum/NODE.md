@@ -49,7 +49,7 @@ Turn hard light into soft light and stepped edges into smooth ones, without a ca
 - **AC-5** Given the same scene, view and size, then the IDs of both looks are the same, and their depths are the same to one part in a million of the range.
 - **AC-6** Given a software adapter, then the level is the lowest and is named, and a run writes the time per frame for 1, 5 and 12.5 million triangles into a report that names the adapter.
 - **AC-7** Given the first frame and the finished picture of the plate over the floor, then no pixel that is wholly in one body differs by more than a quarter of the range.
-- **AC-8** Given a part over nothing and the shadow under it chosen, then the background near it is darker, the part has the same bytes, IDs and depth are the same, and from below there is none; a transparent background stays transparent.
+- **AC-8** Given a part over nothing and the shadow under it chosen, then the background near it is darker, the part has the same bytes, IDs and depth are those without the shadow, and from below there is none; a transparent background stays transparent.
 
 ## Design
 
