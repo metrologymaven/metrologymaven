@@ -55,6 +55,7 @@
     "desktop.key.no_limits": "No tolerance given",
     "desktop.key.outdated": "Out of date: compare again",
     "desktop.key.outside": "Outside the tolerance: {count} of {all} points",
+    "desktop.key.reversed": "The reference faces inwards: signs can be wrong",
     "desktop.key.title": "{scan}: {name} ({unit})",
     "desktop.key.up_to": "Up to {to}",
     "desktop.key.worst": "A triangle shows its worst corner",

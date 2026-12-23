@@ -21,6 +21,8 @@ pub struct MappedField {
     pub element: Uuid,
     pub field: Uuid,
     pub spec: ColorMapSpec,
+    /// The signs can be wrong, because the reference faces into what it encloses ([`Snapshot::reversed`]).
+    pub reversed: bool,
     /// The bands of the key, from the lowest to the highest.
     pub bands: Vec<KeyBand>,
     /// Samples without a deviation.
@@ -258,6 +260,7 @@ pub(crate) fn of(snapshot: &Snapshot, cancelled: &dyn Fn() -> bool) -> Result<Ma
             element: *actual,
             field: *id,
             spec: spec.clone(),
+            reversed: snapshot.reversed.contains_key(id),
             bands: shading.key,
             no_data: shading.no_data,
             samples,

@@ -106,6 +106,8 @@ struct Key3d {
     /// The alignment of the comparison has changed since, and whether there were doubts about it.
     outdated: bool,
     doubtful: bool,
+    /// Its signs can be wrong.
+    reversed: bool,
     /// The highest and the lowest deviation as text, and their places.
     extremes: Vec<(String, Extreme)>,
 }
@@ -188,8 +190,8 @@ struct ViewportText {
     limits: [MessageId; 3],
     /// A place that nothing shows.
     hidden: MessageId,
-    /// A comparison that is out of date, and one in a doubtful alignment.
-    doubt: [MessageId; 2],
+    /// A comparison that is out of date, one in a doubtful alignment, and one whose signs can be wrong.
+    doubt: [MessageId; 3],
     /// The count outside the limits, the highest and the lowest deviation.
     worst: [MessageId; 3],
 }
@@ -688,6 +690,7 @@ impl Session {
                     limits,
                     outdated: applied.is_some_and(|a| a.current == Some(false)),
                     doubtful: applied.and_then(|a| a.warnings.as_ref()).is_some_and(|w| !w.is_empty()),
+                    reversed: f.reversed,
                     // A point without a value is neither inside nor outside.
                     outside: f.outside.map(|n| [n, f.samples.saturating_sub(f.no_data)]),
                     extremes: f.extremes.iter().filter_map(|e| Some((f.text(e.value).ok()?, e.clone()))).collect(),
@@ -2109,7 +2112,7 @@ fn viewport_panel(chrome: Arc<Mutex<ViewportChrome>>) -> Result<PanelDecl, Deskt
         ],
         limits: [msg("desktop.key.no_limits")?, msg("desktop.key.limits")?, msg("desktop.key.worst")?],
         hidden: msg("desktop.key.hidden")?,
-        doubt: [msg("desktop.key.outdated")?, msg("desktop.key.doubtful")?],
+        doubt: [msg("desktop.key.outdated")?, msg("desktop.key.doubtful")?, msg("desktop.key.reversed")?],
         worst: [msg("desktop.key.outside")?, msg("desktop.key.highest")?, msg("desktop.key.lowest")?],
         modes: [
             ("shaded", MeshDisplayMode::Shaded, msg("desktop.view.mode_shaded")?),
@@ -2201,7 +2204,9 @@ fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d, id: &str) {
             ui.text(name, label, UiStyleToken::TextPrimary, UiStyleToken::SurfaceRaised);
         };
         // Before the colours, what makes them unfit to judge by.
-        for (is, name, message) in [(key.outdated, "outdated", 0), (key.doubtful, "doubtful", 1)] {
+        for (is, name, message) in
+            [(key.outdated, "outdated", 0), (key.doubtful, "doubtful", 1), (key.reversed, "reversed", 2)]
+        {
             if let (true, Some(message)) = (is, text.doubt.get(message)) {
                 line(ui, &format!("{id}_{name}"), ui.message(message, &Args::new()));
             }
@@ -2313,6 +2318,7 @@ mod tests {
             outside: Some([3, 40]),
             outdated: true,
             doubtful: true,
+            reversed: true,
             extremes: Vec::new(),
         }];
         let mut fonts = Fonts::bundled().unwrap();
@@ -2320,8 +2326,11 @@ mod tests {
         let ax = session.ax_tree(&still.frame).unwrap();
         let line = ax.get_str("viz.viewport/key_outside").unwrap();
         assert_eq!(line.name, "Outside the tolerance: 3 of 40 points");
-        for (id, text) in [("outdated", "Out of date: compare again"), ("doubtful", "Doubtful alignment, see Details")]
-        {
+        for (id, text) in [
+            ("outdated", "Out of date: compare again"),
+            ("doubtful", "Doubtful alignment, see Details"),
+            ("reversed", "The reference faces inwards: signs can be wrong"),
+        ] {
             assert_eq!(ax.get_str(&format!("viz.viewport/key_{id}")).unwrap().name, text);
         }
         assert_eq!(ax.get_str("viz.viewport/key_limits").unwrap().name, "Tolerance -0.1 to ...");
