@@ -114,13 +114,15 @@ fn index_one(c: &mut Catalog, p: &ProjectRow, source: Option<&dyn JournalView>) 
         tx.commit()?;
         return Ok(result);
     };
-    let known: Option<i64> =
-        tx.query_row("SELECT number FROM project_content WHERE project_id=?", [&pid], |r| r.get(0)).optional()?;
-    // Also when a newer program took something else: this one does not know what its rows leave out.
-    let indexed = p.indexed.filter(|_| known == Some(CONTENT));
-    if known != Some(CONTENT) {
+    let known: Option<(i64, i64)> = tx
+        .query_row("SELECT number,seq FROM project_content WHERE project_id=?", [&pid], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    // Also when a newer program took something else: this one does not know what its rows leave out. And when an
+    // older one, which had the catalog open since before it was converted, went on by its own rules.
+    let ours = known == Some((CONTENT, p.indexed.map_or(0, |h| h.0 as i64)));
+    let indexed = p.indexed.filter(|_| ours);
+    if !ours {
         forget(&tx, &pid)?;
-        tx.execute("INSERT OR REPLACE INTO project_content (project_id,number) VALUES (?,?)", params![&pid, CONTENT])?;
     }
     let start = indexed.map_or(0, |h| h.0);
     let end = j.head();
@@ -216,6 +218,12 @@ fn index_one(c: &mut Catalog, p: &ProjectRow, source: Option<&dyn JournalView>) 
         tx.execute(
             "UPDATE project SET availability='available',last_seq=?,head_hash=? WHERE project_id=?",
             params![hash.map(|_| end as i64), hash.map(|h| h.to_string()), pid],
+        )?;
+    }
+    if !ours || start != end {
+        tx.execute(
+            "INSERT OR REPLACE INTO project_content (project_id,number,seq) VALUES (?,?,?)",
+            params![&pid, CONTENT, end as i64],
         )?;
     }
     tx.commit()?;

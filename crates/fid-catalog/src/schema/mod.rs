@@ -39,7 +39,8 @@
 //!
 //! **Content.** `project_content` has the number of what the indexer took from the journal of each project
 //! ([`crate::index::CONTENT`]). A project with another number, or with none, is read again from its first entry
-//! by the next command that brings the index up to date. So whoever takes more from a journal raises that
+//! by the next command that brings the index up to date. So is one that an older program went on with, which had the
+//! catalog open when it was converted: the entry up to which the content goes is then not that of the project. So whoever takes more from a journal raises that
 //! number, and no user has to rebuild anything.
 //!
 //! **Creation.** A write open of a missing file creates its directory, creates the file

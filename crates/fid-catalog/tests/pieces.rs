@@ -153,6 +153,41 @@ fn another_content_number_reads_the_project_again() {
     }
 }
 
+/// A program of schema 3 that had the catalog open when it was converted can still write, by its own rules: it lets
+/// the check of the next piece replace the one before. The next command of this program reads the project again.
+#[test]
+fn what_an_open_older_program_writes_is_read_again() {
+    use RecordStatus::{Active, Superseded};
+    let dir = folder("open");
+    let path = dir.join("c.sqlite");
+    older(&path, 1);
+    // What the older program does when it checks the head and goes on with the second entry.
+    let old = rusqlite::Connection::open(&path).unwrap();
+    old.execute_batch("UPDATE entry SET record_status='active'").unwrap();
+    let mut c = Catalog::open(&path, Mode::ReadWrite).unwrap();
+    catch_up(&mut c, &Log(1)).unwrap();
+    let columns = "part,revision,plan,run,characteristic,timestamp,decision_outcome,rule_id,\
+                   evaluation_basis,uec_class,claimed,declared_input,uncharacterized_input,interpretation,\
+                   journal_entry_hash,entry_status";
+    old.execute_batch(&format!(
+        "BEGIN IMMEDIATE;
+         INSERT INTO entry (project_id,record_id,stage,record_status,journal_seq,{columns})
+         SELECT project_id,'r2','second','active',2,{columns} FROM entry WHERE record_id='r1';
+         UPDATE entry SET record_status='superseded' WHERE record_id='r1';
+         UPDATE project SET availability='available',last_seq=2,head_hash='{}';
+         COMMIT;",
+        hash(2)
+    ))
+    .unwrap();
+    assert_eq!(status(&c), [Superseded, Active]);
+    assert_eq!(catch_up(&mut c, &Log(2)).unwrap()[0].added, 2);
+    assert_eq!(status(&c), [Active, Active]);
+    // Once, and not again.
+    assert_eq!(catch_up(&mut c, &Log(2)).unwrap()[0].added, 0);
+    drop((c, old));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 // ------------------------------------------------- the way from version 3 to 4
 
 fn folder(tag: &str) -> std::path::PathBuf {
