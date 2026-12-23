@@ -4,7 +4,7 @@ struct Camera {
     eye_offset:vec4f, right:vec4f, up:vec4f, forward:vec4f,
     projection:vec4f, screen:vec4f, planes:array<vec4f,8>,
 }
-struct Cluster { sphere:vec4f, cone:vec4f, draw:vec4u }
+struct Cluster { sphere:vec4f, draw:vec4u }
 struct Command { count:u32, instances:u32, first:u32, base:i32, start:u32 }
 @group(0) @binding(0) var<uniform> eye:Camera;
 @group(0) @binding(1) var<storage,read> bounds:array<Cluster>;
@@ -32,9 +32,6 @@ fn visible(cluster:Cluster)->bool{
     let persp=eye.screen.z>0.;
     if(z+r<proj.z || (!persp && z-r>proj.w)){return false;}
     if(persp && z-r<=proj.z){return true;}
-    let direction=select(-eye.forward.xyz,-normalize(d),persp);
-    let slack=select(0.,r/max(length(d),r),persp);
-    if(dot(cluster.cone.xyz,direction)< -cluster.cone.w-slack){return false;}
     let xy=vec2f(dot(d,eye.right.xyz),dot(d,eye.up.xyz));
     let w=select(1.,z,persp);
     let centre=xy*proj.xy/w;
