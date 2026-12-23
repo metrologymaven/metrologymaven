@@ -699,7 +699,8 @@ pub(super) fn recognise(
     let under: Vec<&Heading> =
         [Field::LowerLimit, Field::UpperLimit].iter().filter_map(|f| columns.get(f).copied()).collect();
     let actual = columns.get(&Field::Actual).copied();
-    let judged = limits::judge(data, &|field| columns.get(&field).map(|h| h.column));
+    let column_of = |field| columns.get(&field).map(|h| h.column);
+    let judged = limits::judge(data.iter().filter(|r| !limits::sums_up(r, &column_of)), &column_of);
     if let limits::Judged::Both(deviation, limit) = judged {
         return Err(refused(limits::both(deviation, limit)));
     }
@@ -866,7 +867,7 @@ pub(super) fn recognise(
     if let Some((line, names)) = unclear {
         let why = format!(
             "limits or allowed deviations, which the numbers do not show, for example in line {line}, so not read. \
-             Add a column with the nominals, or say with --map that they are limits"
+             Write the limits themselves, with the nominals beside them, or say with --map that these are limits"
         );
         say("tolerances_not_read", names, &why);
     }

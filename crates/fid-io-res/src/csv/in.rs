@@ -622,14 +622,14 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
     let unclear = |lines: &[usize]| {
         lines.first().map(|first| {
             let text = format!(
-                "the numbers under the limits of {} rows can be allowed deviations from the nominal, too, the first in line \
-                 {first}. They are read as limits. Check them",
+                "the numbers under the limits can be allowed deviations from the nominal, too, in {} of the lines, the first \
+                 is line {first}. They are read as limits. Check them",
                 lines.len()
             );
             ("limits_unclear", text)
         })
     };
-    let why = match limits::judge(&rows, &place_of) {
+    let why = match limits::judge(rows.iter(), &place_of) {
         Judged::Limits(lines) => {
             warnings.extend(unclear(&lines));
             None
@@ -644,7 +644,7 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
         if guessed {
             return Err(Error { code: "limits_are_deviations", at: String::new(), column: why });
         }
-        let why = why.split('\n').next().unwrap_or_default();
+        let why = why.split('\n').next().unwrap_or_default().trim_end_matches('.');
         warnings.push(("limits_unclear", format!("{why}. The map says that they are limits, and so they are read")));
     }
     // Text with a comma among numbers of the same column is 1.234 or 1234, and nothing says which.

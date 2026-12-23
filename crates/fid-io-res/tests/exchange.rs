@@ -1284,7 +1284,7 @@ fn no_reading_stores_deviations_as_limits() {
         "Len;1;20;19.9;;20.1\nLen;2;20;19.9;20.1;20.1\nGap;1;;-0.05;0.05;0.31",
     ] {
         let said = notes(&shown(rows).unwrap(), "limits_unclear");
-        let line = format!("the first in line {}.", rows.lines().count() + 1);
+        let line = format!("the first is line {}.", rows.lines().count() + 1);
         assert!(said.len() == 1 && said[0].contains(&line), "{rows}: {said:?}");
     }
     // No row shows limits.
@@ -1380,6 +1380,7 @@ fn what_is_in_doubt_is_never_kept_without_a_word() {
             }
         }
     };
+    let mut wrong = Vec::new();
     for (head, rows, want) in [
         // One deviation of a small size.
         (N, "Chamfer;0.4;-0.05;;0.41", LeftOut),
@@ -1398,7 +1399,7 @@ fn what_is_in_doubt_is_never_kept_without_a_word() {
         (N, "X;0.5;-1;1;1.2", KeptAndSaid),
         (N, "Y;0.1;0;0.2;0.25", KeptAndSaid),
         (N, "Y;-0.1;-0.2;0;-0.25", KeptAndSaid),
-        (N, "Y;0.1;0;0.2;0.15", Kept),
+        (N, "Y;0.1;0;0.2;0.15", KeptAndSaid),
         (N, "P;0.2;0;0.2;0.9", Kept),
         (N, "Rough;0.8;;1.6;1.5", Kept),
         (N, "Rough;0.8;;1.6;2.2", KeptAndSaid),
@@ -1422,13 +1423,62 @@ fn what_is_in_doubt_is_never_kept_without_a_word() {
         (S, "1;Len;9.9;10.1;10.0\n1;Flat;0;0.02;0.01\nCount;Flat;0;0.02;5", Kept),
         (S, "1;Bore;-0.05;0.05;3.01\n2;Bore;-0.05;0.05;3.02\nStd dev;Bore;-0.05;0.05;0.01", LeftOut),
         (S, "1;Flat;0;0.02;0.01\n2;Flat;0;0.02;0.012\nCount;Flat;0;0.02;5", Kept),
-        (S, "1;Flat;0;0.02;0.01\n2;Flat;0;0.02;2.5", KeptAndSaid),
+        (S, "1;Flat;0;0.02;0.01\n2;Flat;0;0.02;2.5", LeftOut),
+        (S, "1;Flat;0;0.02;0.01\n2;Flat;0;0.02;0.012\n3;Flat;0;0.02;2.5", KeptAndSaid),
+        // The second look. One limit alone, without a nominal or with a 0 for it.
+        (W, "Shaft;-0.05;;0.4", LeftOut),
+        (W, "Shaft;-0.3;;2.9\nShaft 2;-0.5;;4.8", LeftOut),
+        (W, "Len;19.9;20.1;20\nShaft;-0.3;;2.9", KeptAndSaid),
+        (W, "Y;;0.3;-2.9", LeftOut),
+        (N, "Bore;0;;0.05;10.01", LeftOut),
+        (N, "Len;20;19.9;20.1;20.0\nBore;0;;0.05;10.01", KeptAndSaid),
+        (N, "Shaft;0;-0.05;;9.96", LeftOut),
+        (N, "Bore;0;-0.05;0.05;3.01", KeptAndSaid),
+        // One bad part among good ones.
+        (N, "F 1;0;0;0.02;0.01\nF 2;0;0;0.02;0.01\nF 3;0;0;0.02;2.5", KeptAndSaid),
+        (W, "F 1;;0.02;0.01\nF 2;;0.02;0.015\nF 3;;0.02;0.25", KeptAndSaid),
+        (W, "F 1;0;0.02;0.01\nF 2;0;0.02;0.012\nF 3;0;0.02;999.999", LeftOut),
+        (N, "Rough;0.8;;1.6;1.2\nRough 2;0.8;;1.6;1.3\nFlat;;0;0.02;0.25", KeptAndSaid),
+        (N, "Len;10;9.9;;10.0\nLen 2;20;;20.1;20.0\nFlat;0;0;0.02;2.5", KeptAndSaid),
+        (W, "Hardness;58;;62\nHardness 2;58;;61\nRough;;1.6;1.1\nFlat;;0.02;0.25", KeptAndSaid),
+        (W, "Force;5;;62\nRough;;1.6;1.2", KeptAndSaid),
+        (W, "Temp;-40;85;23\nTemp 2;-40;85;95", KeptAndSaid),
+        // The value shows that they are no deviations from this nominal.
+        (N, "Len;20;19.9;20.1;20.05\nPosition;10;0;0.2;0.05", KeptAndSaid),
+        (N, "Len;20;19.9;20.1;20.05\nRough;1.6;;0.8;0.7", KeptAndSaid),
+        (N, "Len;20;19.9;20.1;20.05\nForce;100;5;;102", KeptAndSaid),
+        (N, "Len;20;19.9;20.1;20.05\nRef;35;0;0;35.02", KeptAndSaid),
+        (N, "Flat;0.1;;0.05;0.02", KeptAndSaid),
+        (N, "Bore;10;-0.05;0.05;0\nBore 2;10;-0.05;0.05;10.01", LeftOut),
+        (N, "Bore;10;-0.05;;9.9", LeftOut),
+        // Nothing was measured.
+        (S, "1;Bore;-0.05;0.05;10.01\n2;Bore;-0.05;0.05;0", LeftOut),
+        (S, "1;Bore;0;0.05;10.01\n2;Bore;0;0.05;10.02\n3;Bore;0;0.05;0\n4;Bore;0;0.05;0", LeftOut),
+        (W, "Len;9.9;10.1;0", Kept),
+        // Both meanings fit.
+        (N, "R;0.5;0;0.5;0.5", KeptAndSaid),
+        (N, "Y;-0.1;-0.2;0;-0.15", KeptAndSaid),
+        (W, "Bore;0.02;0.05;0.08", KeptAndSaid),
+        (N, "D;1;0.8;0.9;1.85", KeptAndSaid),
+        (N, "Len;10;;10.1;10.2\nHRC;60;;62;66", Kept),
         (S, "1;Bore;-0.05;0.05;3.01\n2;Bore;-0.05;0.05;3.02\n3;Bore;-0.05;0.05;0", LeftOut),
     ] {
-        assert_eq!(is(head, rows), want, "{rows}");
+        let found = is(head, rows);
+        if found != want {
+            wrong.push(format!("{rows}: {found:?} and not {want:?}"));
+        }
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
     // What is said is true: 10 and 9.9 are no deviations, but nothing in the table shows what they are.
     let batch = csv::import(format!("{W}\nLen;9.9;10.1;2540\n").as_bytes(), None, None, false, &shop()).unwrap();
     let said = notes(&batch, "tolerances_not_read");
     assert!(said.len() == 1 && said[0].contains("limits or allowed deviations"), "{said:?}");
+    // A map reads rows that sum up others, so they are judged as well.
+    let map = fid_io_res::csv::map::load_user_map_bytes(
+        br#"{"schema":"colmap@1","id":"t.t","version":"1.0.0","layout":"long","dialect":{"delimiter":"semicolon","decimal_mark":".","header":true,"quote":"rfc4180","encoding":"utf-8"},"columns":[{"field":"part_id","index":0,"required":true},{"field":"characteristic_name","index":1,"required":true},{"field":"lower_limit","index":2,"required":true},{"field":"upper_limit","index":3,"required":true},{"field":"actual","index":4,"required":true}]}"#,
+    )
+    .unwrap();
+    let table = format!("{S}\nMean;Bore;-0.05;0.05;10.01\n");
+    let said = csv::import(table.as_bytes(), Some(&map), None, false, &shop()).unwrap();
+    assert!(notes(&said, "limits_unclear")[0].contains("in line 2 can be allowed deviations"), "{:?}", said.warnings);
 }
