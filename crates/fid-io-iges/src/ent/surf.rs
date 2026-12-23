@@ -229,6 +229,10 @@ fn same_course(a: &Piece, b: &Piece) -> bool {
     [0.0, 0.3, 0.5, 0.8, 1.0].iter().all(|&s| dist(a.part(s), b.part(s)) <= SAME_M)
 }
 
+/// A row of a surface that is no longer than this, or a point that lies so near to the axis, is a
+/// pole: ends are joined over at least as much.
+const POLE_GAP_M: f64 = 1e-6;
+
 /// The boundary of a B-spline surface over a part of its domain.
 fn net_boundary(n: &NurbsSurface, [u0, u1]: [f64; 2], [v0, v1]: [f64; 2], from: u32) -> Natural {
     let side = |fixed_v: bool, at: f64, r: [f64; 2]| iso(n, fixed_v, at, r).map(|c| Piece::nurbs(c, from));
@@ -240,8 +244,8 @@ fn net_boundary(n: &NurbsSurface, [u0, u1]: [f64; 2], [v0, v1]: [f64; 2], from: 
     };
     let closed_u = same_course(&left, &right);
     let closed_v = same_course(&low, &high);
-    let poles = low.is_point(SAME_M) && high.is_point(SAME_M);
-    let poles_u = left.is_point(SAME_M) && right.is_point(SAME_M);
+    let poles = low.is_point(POLE_GAP_M) && high.is_point(POLE_GAP_M);
+    let poles_u = left.is_point(POLE_GAP_M) && right.is_point(POLE_GAP_M);
     if closed_u && closed_v && !poles && !poles_u {
         return Natural::Whole(None);
     }
@@ -258,7 +262,7 @@ fn net_boundary(n: &NurbsSurface, [u0, u1]: [f64; 2], [v0, v1]: [f64; 2], from: 
     };
     let mut all = Vec::new();
     for (p, turn) in [(low, false), (right, false), (high, true), (left, true)] {
-        if !p.is_point(SAME_M) {
+        if !p.is_point(POLE_GAP_M) {
             all.extend(if turn { back(p) } else { straight(p) });
         }
     }
@@ -532,7 +536,7 @@ impl Reader<'_> {
         let t = c.range[0] + 0.37 * (c.range[1] - c.range[0]);
         let p = c.at(t);
         let wanted = scale(m.det().signum(), cross(c.tangent(t), cross(d, sub(p, foot))));
-        let on_axis = |q: P3| norm(cross(sub(q, foot), d)) <= SAME_M;
+        let on_axis = |q: P3| norm(cross(sub(q, foot), d)) <= POLE_GAP_M;
         let natural = if full && on_axis(c.start()) && on_axis(c.end()) {
             let seam = turned(&c, foot, d, sa);
             Natural::Whole(Some(vec![seam.reversed(), seam]))

@@ -525,12 +525,26 @@ fn a_solid_with_edges_that_begin_where_they_end() {
     let b = case("solid_with_a_loop_named_twice");
     assert!(b.bodies.iter().all(|b| b.built.kind == BodyKind::SurfaceModel));
     assert_eq!(b.left_out.iter().filter(|l| (l.cause, l.detail) == ("malformed", "repeated")).count(), 2);
-    let b = case("solid_with_a_hair");
-    let [body] = b.bodies.as_slice() else { panic!("{}", b.bodies.len()) };
-    assert_eq!((body.built.kind, body.open_edges, codes(&b).len()), (BodyKind::Solid, 0, 0));
-    // The wall between the two corners has no size, so nothing is decided about it.
-    let m = measure::measure(&body.built.body, [0.0; 3]);
-    near(m.volume * 1e9, 1000.0, 1e-6);
+    for name in ["solid_with_a_hair", "solid_with_a_hair_of_an_arc"] {
+        let b = case(name);
+        let [body] = b.bodies.as_slice() else { panic!("{name}: {}", b.bodies.len()) };
+        assert_eq!((body.built.kind, body.open_edges, codes(&b).len()), (BodyKind::Solid, 0, 0), "{name}");
+        // The wall between the two corners has no size, so nothing is decided about it.
+        let m = measure::measure(&body.built.body, [0.0; 3]);
+        near(m.volume * 1e9, 1000.0, 1e-6);
+    }
+}
+
+/// A face of a solid whose loop and flag forget which way its surface looks, and a ball that is not
+/// quite a point at its poles.
+#[test]
+fn solids_of_surfaces_with_a_pole() {
+    let b = case("solid_cone_that_looks_the_wrong_way");
+    one_solid(&b, 125.0 * PI / 3.0);
+    assert_eq!(codes(&b), ["solid_rejoined"]);
+    let b = case("ball_with_rounded_poles");
+    one_solid(&b, 500.0 * PI / 3.0);
+    assert!(codes(&b).is_empty(), "{:?}", codes(&b));
 }
 
 /// Voids far from the edges of a slender cone, whose wall has a hole.

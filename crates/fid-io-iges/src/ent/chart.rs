@@ -59,6 +59,9 @@ struct Way<'a> {
     area: f64,
     /// It passes two poles, so its direction was taken as it is.
     trusted: bool,
+    /// It runs along a seam both ways, so it is closed in the parameter plane and goes round the
+    /// face and nothing else.
+    seam: bool,
 }
 
 impl Way<'_> {
@@ -385,6 +388,7 @@ impl<'a> Chart<'a> {
             turns,
             area,
             trusted,
+            seam: coedges.iter().any(|c| coedges.iter().any(|d| c.edge() == d.edge() && c.sense() != d.sense())),
         })
     }
 
@@ -510,6 +514,13 @@ impl<'a> Chart<'a> {
             },
             _ => self.certain = false,
         }
+    }
+
+    /// Whether the body has a loop the wrong way round where nothing but the face can be meant: one
+    /// that is cut open by a seam, or a single ring about a pole.
+    pub fn against(&self) -> bool {
+        let clear = |w: &Way<'_>| (w.seam && !w.trusted && w.turns == [0, 0]) || (self.at_pole && w.turns[0] != 0);
+        self.certain && self.ways.iter().zip(&self.flips).any(|(w, &f)| f && clear(w))
     }
 
     /// The directions as the body has them: a solid keeps those of the file.

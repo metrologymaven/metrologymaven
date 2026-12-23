@@ -137,15 +137,17 @@ class File:
 
     # Solids.
 
-    def solid(self, shells, flags=None, matrix=0, back=(), wrong=(), free=False):
+    def solid(self, shells, flags=None, matrix=0, back=(), wrong=(), free=False, curve=None, place=None):
         """A solid (186) of shells of flat faces, each a list of points that runs counterclockwise
         as seen from outside of the shell. The faces of `back` are written against their shell,
-        with the flag 0; those of `wrong` as well, but with the flag 1. `free` leaves out the 186."""
+        with the flag 0; those of `wrong` as well, but with the flag 1. `free` leaves out the 186.
+        `curve` may give another curve than a line, and `place` another place to a vertex."""
         numbers = []
         for faces in shells:
             points = sorted({p for f in faces for p in f})
             at = {p: i + 1 for i, p in enumerate(points)}
-            vertices = self.add(502, len(points), *[float(c) for p in points for c in p], form=1)
+            vertices = self.add(502, len(points), *[float(c) for p in points for c in (place(p) if place else p)],
+                                form=1)
             edges, uses = [], []
             for f in faces:
                 loop = []
@@ -157,7 +159,7 @@ class File:
                         edges.append((a, b))
                         loop.append((len(edges), 1))
                 uses.append(loop)
-            curves = [self.line(a, b) for a, b in edges]
+            curves = [(curve and curve(a, b)) or self.line(a, b) for a, b in edges]
             row = [v for c, (a, b) in zip(curves, edges) for v in (c, vertices, at[a], vertices, at[b])]
             listed = self.add(504, len(edges), *row, form=1)
             made = []
@@ -562,6 +564,65 @@ def solid_pin_past_its_start():
              f.add(510, f.level((0, 0, 0), (0, 0, -1)), 1, 1, loop(1, 0), form=1),
              f.add(510, f.level((0, 0, 10), (0, 0, 1)), 1, 1, loop(2, 1), form=1)]
     f.add(186, f.add(514, 3, *[v for n in faces for v in (n, 1)], form=1), 1, 0)
+    return f
+
+
+@case
+def solid_with_a_hair_of_an_arc():
+    """The same with arcs of 0.00001 there, whose vertices were put at one place."""
+    h = 0.00001
+    flat = [(0.0, 0.0), (10.0, 0.0), (10.0, h), (10.0, 10.0), (0.0, 10.0)]
+    f = File()
+
+    def curve(a, b):
+        if a[0] == b[0] == 10.0 and a[2] == b[2] and abs(a[1] - b[1]) < 1.0:
+            # Always counterclockwise; the edge may be named the other way.
+            return f.arc(a[2], (5, 0), (10, 0), (10, h)) if a[1] < b[1] else None
+        return None
+
+    walls = [[(*p, 0.0), (*q, 0.0), (*q, 10.0), (*p, 10.0)] for p, q in zip(flat, flat[1:] + flat[:1])]
+    f.solid([walls[1:2] + [[(*p, 10.0) for p in flat], [(*p, 0.0) for p in flat[::-1]]] + walls[:1] + walls[2:]],
+            curve=curve, place=lambda p: (p[0], 0.0, p[2]) if p[1] == h else p)
+    return f
+
+
+@case
+def solid_cone_that_looks_the_wrong_way():
+    """A cone (120) of 5 and 5 in a solid. The normal of a 120 goes with the way that its curve runs; here
+    that is inwards, and neither the flag nor the loop says so."""
+    f = File()
+    cone = f.add(120, f.line((0, 0, 0), (0, 0, 1)), f.line((5, 0, 0), (0, 0, 5)), 0.0, 2 * PI)
+    vertices = f.add(502, 2, 5.0, 0.0, 0.0, 0.0, 0.0, 5.0, form=1)
+    edges = f.add(504, 2, f.circle(0.0, 5), vertices, 1, vertices, 1, f.line((5, 0, 0), (0, 0, 5)), vertices, 1,
+                  vertices, 2, form=1)
+
+    def loop(*uses):
+        return f.add(508, len(uses), *[v for e, forward in uses for v in (0, edges, e, forward, 0)], form=1)
+
+    faces = [f.add(510, cone, 1, 1, loop((1, 1), (2, 1), (2, 0)), form=1),
+             f.add(510, f.level((0, 0, 0), (0, 0, -1)), 1, 1, loop((1, 0)), form=1)]
+    f.add(186, f.add(514, 2, *[v for n in faces for v in (n, 1)], form=1), 1, 0)
+    return f
+
+
+@case
+def ball_with_rounded_poles():
+    """A ball of 5 as a B-spline (128) in a solid with its seam alone; the rows at its poles have a
+    radius of 0.000002."""
+    f = File()
+    w = math.sqrt(0.5)
+    round_ = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1), (1, 0)]
+    half = [(2e-6, -5, 1.0), (5, -5, w), (5, 0, 1.0), (5, 5, w), (2e-6, 5, 1.0)]
+    knots_u = [0.0] * 3 + [0.25] * 2 + [0.5] * 2 + [0.75] * 2 + [1.0] * 3
+    knots_v = [0.0] * 3 + [0.5] * 2 + [1.0] * 3
+    weights = [a * (w if i % 2 else 1.0) for _, _, a in half for i in range(9)]
+    points = [float(c) for r, z, _ in half for x, y in round_ for c in (r * x, r * y, z)]
+    ball = f.add(128, 8, 4, 2, 2, 1, 0, 0, 0, 0, *knots_u, *knots_v, *weights, *points, 0.0, 1.0, 0.0, 1.0)
+    seam = f.arc(0.0, (0, 0), (0, -5), (0, 5), matrix=f.flat())
+    vertices = f.add(502, 2, 0.0, 0.0, -5.0, 0.0, 0.0, 5.0, form=1)
+    edges = f.add(504, 1, seam, vertices, 1, vertices, 2, form=1)
+    l = f.add(508, 2, 0, edges, 1, 1, 0, 0, edges, 1, 0, 0, form=1)
+    f.add(186, f.add(514, 1, f.add(510, ball, 1, 1, l, form=1), 1, form=1), 1, 0)
     return f
 
 

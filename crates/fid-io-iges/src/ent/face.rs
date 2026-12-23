@@ -149,7 +149,11 @@ impl Reader<'_> {
             faces.push(face);
         }
         if faces.is_empty() {
-            return out("malformed", "empty_shell", shell);
+            // The reason is with its faces, where it had any.
+            return match keys.lost.last() {
+                Some((_, why)) => Err(Stop::Out(*why)),
+                None => out("malformed", "empty_shell", shell),
+            };
         }
         Ok(faces)
     }
@@ -174,9 +178,25 @@ impl Reader<'_> {
             let Some((_, a)) = args(face, 510).filter(|_| faces.insert(face)) else { continue };
             loops.extend((0..a.count(1, 1).unwrap_or(0)).filter_map(|i| a.must(3 + i).ok()));
         }
-        // Each edge, and whether it is a ring in some loop: the only edge there, or between the two
-        // uses of a seam.
-        let mut edges: BTreeMap<(u32, i64), bool> = BTreeMap::new();
+        // Each edge, and what its loops say. It is a ring where it is the only edge or stands
+        // between the two uses of a seam; it is none where its neighbours do not run there and
+        // back; and between two edges that lie together nobody can tell.
+        let mut edges: BTreeMap<(u32, i64), [bool; 2]> = BTreeMap::new();
+        let ends = |(list, place): (u32, i64), forward: bool| {
+            let (_, a) = args(list, 504)?;
+            let at = 1 + 5 * usize::try_from(place).ok()?.checked_sub(1)?;
+            let point = |i: usize| {
+                let (_, v) = args(a.must(i).ok()?, 502)?;
+                v.point(1 + 3 * usize::try_from(a.int(i + 1).ok()?).ok()?.checked_sub(1)?).ok()
+            };
+            let (p, q) = (point(at + 1)?, point(at + 3)?);
+            Some(if forward { (p, q) } else { (q, p) })
+        };
+        let k = self.k;
+        let back = |a: ((u32, i64), bool), b: ((u32, i64), bool)| match (ends(a.0, a.1), ends(b.0, b.1)) {
+            (Some(a), Some(b)) => dist(a.0, b.1).max(dist(a.1, b.0)) * k <= 2.0 * CLOSED_ARC_M,
+            _ => true,
+        };
         for l in loops {
             self.step(0).map_err(Stop::Fatal)?;
             let Some((_, a)) = args(l, 508) else { continue };
@@ -191,14 +211,19 @@ impl Reader<'_> {
             }
             let n = uses.len();
             for (i, (edge, _)) in uses.iter().enumerate() {
-                let ring = match (uses.get((i + n - 1) % n), uses.get((i + 1) % n)) {
-                    (Some(before), Some(after)) => n == 1 || (before.0 == after.0 && before.1 != after.1),
-                    _ => false,
+                let (Some(&before), Some(&after)) = (uses.get((i + n - 1) % n), uses.get((i + 1) % n)) else {
+                    continue;
                 };
-                *edges.entry(*edge).or_default() |= ring;
+                let said = edges.entry(*edge).or_default();
+                if n == 1 || (before.0 == after.0 && before.1 != after.1) {
+                    said[0] = true;
+                } else if n == 2 || !back(before, after) {
+                    said[1] = true;
+                }
             }
         }
-        for ((list, place), ring) in edges {
+        for ((list, place), [is_ring, is_none]) in edges {
+            let ring = is_ring || !is_none;
             let Some((_, a)) = args(list, 504) else { continue };
             let Some(at) = usize::try_from(place).ok().and_then(|i| i.checked_sub(1)).map(|i| 1 + 5 * i) else {
                 continue;
@@ -212,7 +237,7 @@ impl Reader<'_> {
             let (Some((from, t, p)), Some((to, w, q))) = (vertex(at + 1), vertex(at + 3)) else { continue };
             // Matrices of two lists may bring points together; those are left as they are.
             let gap = dist(p, q) * self.k;
-            if from == to || t != w || gap.is_nan() || gap > CLOSED_ARC_M {
+            if t != w || gap.is_nan() || gap > CLOSED_ARC_M || (from == to && ring) {
                 continue;
             }
             let Ok(curve) = a.must(at) else { continue };
@@ -227,19 +252,19 @@ impl Reader<'_> {
                 Err(e) => return Err(e),
             };
             let far = |c: &Piece| (1..8).map(|i| dist(c.start(), c.part(f64::from(i) / 8.0))).fold(0.0, f64::max);
-            let round = match pieces.as_slice() {
-                // An arc whose ends lie together may be short or go round: its loop says which, or
-                // vertices that lie closer than its ends.
+            let (round, short) = match pieces.as_slice() {
+                // An arc whose ends lie together may be short or go round: its loops say which. A
+                // short one between vertices that were made one has no place.
                 [c] => match self.gap_of_arc(c) {
-                    Some(own) => ring || gap <= 0.5 * own,
-                    None => far(c) > 2.0 * gap + SAME_M,
+                    Some(own) => (ring, gap <= POINT_M.max(0.5 * own)),
+                    None => (far(c) > 2.0 * gap + SAME_M, gap <= POINT_M),
                 },
-                [] => false,
+                [] => (false, gap <= POINT_M),
                 _ => continue,
             };
             if round {
                 keys.join(to, from);
-            } else if gap <= POINT_M {
+            } else if short {
                 keys.join(to, from);
                 keys.points.insert((list, place));
             }

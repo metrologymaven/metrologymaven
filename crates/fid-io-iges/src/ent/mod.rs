@@ -1293,6 +1293,9 @@ impl<'a> Skin<'a> {
     fn of(b: &'a StepBody, shell: &fid_geo_cad::Shell) -> Option<Skin<'a>> {
         Skin::new(shell.faces().iter().map(|f| {
             let mut c = Chart::new(&b.body, f.index(), &Hints::default())?;
+            if c.against() {
+                return None;
+            }
             c.as_given();
             Some((c, false))
         }))
