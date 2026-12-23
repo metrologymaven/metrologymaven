@@ -700,7 +700,7 @@ fn the_search_leaves_a_good_fit_alone() {
 /// Re-recorded for the search of `ls_cyl::rivals` (previous value
 /// `sha256:6cfb457901e6cf4160e764675229e1e3e3d9f4999e490e1b40f11f0019fd795d`): short arcs that also lie on other
 /// cylinders are refused, and `local_optimum_only` is no longer set where that search finds no other one.
-const OUTPUT_PIN: &str = "sha256:09ef8e920b1ecfc6a62cf5b7887135ee5286f48d3cc414228e539d413bfe2115";
+const OUTPUT_PIN: &str = "sha256:ad30585ea6ca6ba424d45a2b2965f927b7ca02351681b0935e3a19e8be87c61b";
 
 #[test]
 fn ac3_output_bits_pinned() {

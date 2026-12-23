@@ -298,12 +298,13 @@ fn no_set_gets_another_cylinder_without_a_word() {
     nothing_wrong_without_a_word(0..if cfg!(debug_assertions) { 150 } else { 2000 });
 }
 
-/// As the test before, with `SETS` of them (30 000).
+/// As the test before, with `SETS` of them (30 000) from number `FROM` on (0).
 #[test]
 #[ignore = "takes minutes; run by hand in a release build after a change of the limits"]
 fn no_set_of_many_gets_another_cylinder_without_a_word() {
     let sets = std::env::var("SETS").ok().and_then(|x| x.parse().ok()).unwrap_or(30_000);
-    nothing_wrong_without_a_word(0..sets);
+    let from = std::env::var("FROM").ok().and_then(|x| x.parse().ok()).unwrap_or(0);
+    nothing_wrong_without_a_word(from..from + sets);
 }
 
 /// The deviation of the radius is that of the covariance, worked out here in the coordinates of the cylinder itself.
@@ -401,4 +402,134 @@ fn a_long_pin_keeps_its_diameter() {
         Ok((_, r, _)) => assert!((r - 2.34e-3).abs() < 1e-5, "{r}"),
         Err(e) => assert_eq!(e.code(), "axis_ambiguous", "{e}"),
     }
+}
+
+/// Sets of a reviewer (`near` is exactly the axis): sweeps of 17 to 100 points over 60 to 110 degrees of a hole, along
+/// which the probe moves by 3 to 5 diameters, with a form of 4 um in whole um.
+#[test]
+fn no_slanted_sweep_is_another_cylinder_without_a_word() {
+    let mut u = Rng(4);
+    let (mut answered, mut refused) = (0, 0);
+    let sets = if cfg!(debug_assertions) { 1 } else { 3 };
+    for n in [17, 20, 40, 100] {
+        for d in [50.0, 100.0] {
+            for arc in [60.0_f64, 75.0, 90.0, 110.0] {
+                for k in 0..3 * sets {
+                    let points: Vec<V3> = (0..n)
+                        .map(|i| {
+                            let f = f64::from(i) / f64::from(n - 1);
+                            let r = 0.5 * d + ((5.0 * u.next()).floor() - 2.0) * 1e-3;
+                            let t = arc.to_radians() * f;
+                            let q = [r * t.cos(), r * t.sin(), f64::from(3 + k % 3) * d * f];
+                            q.map(|x: f64| (1e3 * x).round() * 1e-6)
+                        })
+                        .collect();
+                    for near in [None, Some([0.0, 0.0, 1.0])] {
+                        match ls(&points, near) {
+                            Ok((axis, r, false)) => {
+                                answered += 1;
+                                let off = (2e3 * r / d - 1.0).abs();
+                                assert!(off < 0.03 && axis[2].abs() > 0.996, "{n} {d} {arc} {k}: {r} {axis:?}");
+                            }
+                            _ => refused += 1,
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!("{answered} answered, {refused} refused or in doubt");
+}
+
+/// Two rings of 32 points on 36 degrees of a hole of 50.58 mm, from a reviewer, 1e-8 m. The least-squares cylinder
+/// through them has 25.65 mm and lies across.
+const TWO_RINGS: &str = "
+    7730947 12728140 8059240 7741527 12751200 8015392 7751593 12774841 7971764 7763507 12796349 7927395 7771734 12822099 7884519
+    7781027 12846635 7841197 7789345 12872263 7798304 7798249 12897290 7755090 7803724 12925958 7713608 7809016 12954771 7672274
+    7814586 12983284 7630805 7820629 13011351 7589033 7825673 13040439 7547812 7827242 13072834 7508774 7832138 13102112 7467588
+    7831427 13136519 7430162 7835816 13166350 7389215 7836324 13199637 7350975 7836820 13232937 7312742 7833278 13269563 7277627
+    7834184 13302537 7239062 7831578 13338338 7203285 7829143 13373994 7167380 7827002 13409452 7131199 7820454 13448121 7098890
+    7817442 13484238 7063447 7812244 13521906 7029971 7805174 13560814 6998280 7800217 13598349 6964546 7793288 13637171 6932711
+    7784095 13677357 6903189 7775030 13717426 6873579 9648955 13998430 9190035 9660371 14020480 9145903 9670868 14043621 9102104
+    9680246 14068050 9058758 9690854 14091080 9014896 9698411 14117543 8972358 9707171 14142665 8929283 9714397 14169455 8886937
+    9723917 14193864 8843373 9728141 14223797 8802593 9733332 14252698 8761332 9737751 14282355 8720530 9743013 14311203 8679208
+    9745786 14342442 8639424 9749569 14372740 8598984 9751176 14405041 8559985 9753670 14436557 8520364 9754509 14469545 8481899
+    9754621 14503157 8443968 9754876 14536664 8405910 9752985 14571926 8369524 9749736 14608229 8334274 9747952 14643382 8297828
+    9743118 14680825 8263988 9739466 14717370 8229149 9736265 14753626 8193871 9730317 14791804 8161096 9724682 14829761 8128038
+    9717768 14868553 8096213 9709628 14908093 8065628 9702847 14946804 8033667 9693151 14987235 8004722";
+
+#[test]
+fn sets_of_a_reviewer() {
+    let numbers: Vec<f64> = TWO_RINGS.split_whitespace().map(|x| 1e-8 * x.parse::<f64>().unwrap()).collect();
+    let rings: Vec<V3> = numbers.chunks_exact(3).map(|q| [q[0], q[1], q[2]]).collect();
+    assert_eq!(rings.len(), 64);
+    // A rod of 10 mm and 1 500 mm length, and a pin of 3.38 mm and 507 mm, touched at both ends.
+    let rod = [
+        [5.0, 0.0, 0.0],
+        [0.0, 5.0, 0.0],
+        [-5.001, 0.0, 0.0],
+        [0.0, -5.002, 0.0],
+        [4.998, 0.0, 1500.0],
+        [0.0, 4.998, 1500.0],
+        [-5.002, 0.0, 1500.0],
+        [0.0, -5.002, 1500.0],
+    ];
+    let pin = [
+        [0.071_58, -1.235_41, 1.152_22],
+        [1.682_62, 0.154_49, 0.061_11],
+        [-0.071_61, 1.235_79, -1.152_58],
+        [-1.681_64, -0.1544, -0.061_08],
+        [-44.914_87, 342.023_05, 371.988_78],
+        [-43.304_56, 343.413_09, 370.897_46],
+        [-45.058_04, 344.493_88, 369.684_33],
+        [-46.669_85, 343.104_09, 370.775_23],
+    ];
+    let mm = |points: [V3; 8]| points.map(|q| q.map(|x| 1e-3 * x)).to_vec();
+    for (name, points, d) in [("rings", rings, 50.58e-3), ("rod", mm(rod), 0.01), ("pin", mm(pin), 3.38e-3)] {
+        let got = ls(&points, None);
+        println!("{name}: {got:?}");
+        if let Ok((_, r, false)) = got {
+            assert!((2.0 * r / d - 1.0).abs() < 0.01, "{name}: {r}");
+        }
+    }
+}
+
+/// What people measure most: three or more full rings or a sweep of more than a turn, 0.5 to 5 diameters long, form up
+/// to 5 um, no stray point. Nearly all are answered without a word.
+#[test]
+fn the_usual_holes_are_answered() {
+    let mut u = Rng(88_172_645_463_325_252);
+    let sets = if cfg!(debug_assertions) { 100 } else { 3000 };
+    let mut other = [[0; 2]; 2];
+    for k in 0..sets {
+        let (r, form) = (u.between(1.5e-3, 0.1), 5e-6 * u.next());
+        let length = 2.0 * r * u.between(0.5, 5.0);
+        let (lobes, phase, smooth) = ((2.0 + 4.0 * u.next()).floor(), TAU * u.next(), u.next());
+        let rings = 3 + (3.0 * u.next()) as usize;
+        let per = 4 + (13.0 * u.next()) as usize;
+        let (turns, turn) = (1.0 + 4.0 * u.next(), u.next());
+        let points: Vec<V3> = (0..rings * per)
+            .map(|i| {
+                let ring = i / per;
+                let (t, z) = if k % 2 == 0 {
+                    let t = TAU * ((i % per) as f64 + turn * ring as f64) / per as f64;
+                    (t, ring as f64 / (rings - 1) as f64)
+                } else {
+                    let f = i as f64 / (rings * per - 1) as f64;
+                    (TAU * turns * f, f)
+                };
+                let e = form * (0.5 * smooth * (lobes * t + phase).cos() + (1.0 - smooth) * (u.next() - 0.5));
+                [(r + e) * t.cos(), (r + e) * t.sin(), length * z]
+            })
+            .collect();
+        for (w, near) in [None, Some([0.1, 0.0, 1.0])].into_iter().enumerate() {
+            match ls(&points, near) {
+                Ok((d, got, false)) => assert!((got / r - 1.0).abs() < 0.01 && d[2].abs() > 0.99, "{k}: {got} for {r}"),
+                _ => other[k % 2][w] += 1,
+            }
+        }
+    }
+    let part = other.map(|x| x.map(|x| 200.0 * f64::from(x) / sets as f64));
+    println!("refused or in doubt, %, without and with a direction: rings {:.1?}, sweeps {:.1?}", part[0], part[1]);
+    assert!(part[0].iter().all(|x| *x <= 1.0) && part[1].iter().all(|x| *x <= 5.0), "{part:?}");
 }

@@ -660,7 +660,8 @@ mod tests {
             let pts = PointsView::new(&p, None).unwrap();
             let (c, _) = check_points(Primitive::Cylinder, &pts, &params.thresholds).unwrap();
             let q = c.xyz();
-            let (axis, _) = start(&pts, &params, &c, None).unwrap();
+            // So rough a set can also lie on a cylinder across it.
+            let Ok((axis, _)) = start(&pts, &params, &c, None) else { continue };
             let (angle, along) = axis.places(q).unwrap();
             let cell = cells(&angle, &along).unwrap();
             let Ok(local) = solve_local(q, &axis, &cell, &mut Vec::new(), &seq_config()) else { continue };

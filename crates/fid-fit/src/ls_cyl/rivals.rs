@@ -15,7 +15,8 @@
 //! 3. **Score.** With `n` the number of places (closer together than [`PLACE`] of the size of the cloud is one place;
 //!    [`PLACES`] at the most, because the form of a part is no new accident at each point) and `m` the mean of the
 //!    squares, `G = (n + PLACES) / 2 * ln(n m + PLACES FORM^2)`: the marginal likelihood for points whose scatter is
-//!    not known, but is of the size [`FORM`] on real parts. A cylinder without one place pays for it with the chance of
+//!    not known, but is of the size [`FORM`] on real parts.
+//!    For a cylinder across the answer it is at least [`ROUGH`] times the lowest RMS: a rough part shows that it is one. A cylinder without one place pays for it with the chance of
 //!    a stray point somewhere within [`STRAY`].
 //! 4. **Doubt.** The points allow each cylinder whose `G` is within [`LIMIT`] of the lowest, also one that the answer
 //!    becomes when its radius is held at another value and the rest is fitted again (a flat arc; the ends of that range
@@ -45,6 +46,8 @@ const PLACES: usize = 25;
 /// within it: a wire is rounder.
 const FORM: f64 = 7e-6;
 const FORM_PART: f64 = 0.01;
+/// For a cylinder across the answer, no less than this many times the lowest RMS.
+const ROUGH: f64 = 3.0;
 /// Metres.
 const STRAY: f64 = 0.05;
 const LIMIT: f64 = 16.0;
@@ -457,13 +460,20 @@ fn is_one(a: &V3, b: &V3, same: f64) -> bool {
     dot(w, w) <= same * same
 }
 
+/// The sum of the squares of a cylinder over `of` points.
+struct Residuals {
+    sum: f64,
+    of: f64,
+    without_one: bool,
+}
+
 impl Cloud {
-    /// Rule 3. `of` points had the sum.
-    fn score(&self, sum: f64, of: f64, without_one: bool) -> Result<f64, FitError> {
+    /// Rule 3, with `form` as the size of the scatter.
+    fn score(&self, r: &Residuals, form: f64) -> Result<f64, FitError> {
         let most = PLACES as f64;
-        let n = if without_one { self.places - 1.0 } else { self.places };
-        let g = 0.5 * (n + most) * f::ln(sum / of * n + most * self.form * self.form)?;
-        if !without_one {
+        let n = if r.without_one { self.places - 1.0 } else { self.places };
+        let g = 0.5 * (n + most) * f::ln(r.sum / r.of * n + most * form * form)?;
+        if !r.without_one {
             return Ok(g);
         }
         Ok(g + 0.5 * f::ln((self.places + most) / core::f64::consts::TAU)? + f::ln(self.stray)?)
@@ -571,11 +581,13 @@ pub(super) fn others(
     cloud.form = f::total_min(cloud.form, FORM_PART * widest)?;
     let cloud = cloud;
     let points = &cloud.points[..];
-    let mut all: Vec<(f64, Bent)> = Vec::new();
+    // Score, cylinder, and the sum of its squares over so many points, without one place or not.
+    let mut all: Vec<(f64, Bent, Residuals)> = Vec::new();
     for (sum, c) in found {
-        all.push((cloud.score(sum, count, false)?, c));
+        let of = Residuals { sum, of: count, without_one: false };
+        all.push((cloud.score(&of, cloud.form)?, c, of));
     }
-    let order = |a: &(f64, Bent), b: &(f64, Bent)| a.0.total_cmp(&b.0);
+    let order = |a: &(f64, Bent, Residuals), b: &(f64, Bent, Residuals)| a.0.total_cmp(&b.0);
     all.sort_by(order);
 
     if cloud.places > if near.is_some() { 6.0 } else { 5.0 } {
@@ -598,7 +610,8 @@ pub(super) fn others(
             }
             for c in without {
                 if let Some(sum) = c.sum(points, &out) {
-                    all.push((cloud.score(sum, left as f64, true)?, c));
+                    let of = Residuals { sum, of: left as f64, without_one: true };
+                    all.push((cloud.score(&of, cloud.form)?, c, of));
                 }
             }
         }
@@ -607,8 +620,19 @@ pub(super) fn others(
 
     let Some(lowest) = all.first().map(|x| x.0) else { return Ok(Some(Doubt { others: Vec::new(), wide: true })) };
     let mut differ: Vec<Bent> = Vec::new();
-    for (score, c) in &all {
-        if *score > lowest + LIMIT || !c.differs(&own, RATIO)? {
+    // A rough part shows it in the best of them all.
+    let mut rough = f64::INFINITY;
+    for (.., of) in &all {
+        rough = f::total_min(rough, of.sum / of.of)?;
+    }
+    let rough = f::total_max(cloud.form, ROUGH * f::sqrt(rough)?)?;
+    let mut lowest_rough = f64::INFINITY;
+    for (.., of) in &all {
+        lowest_rough = f::total_min(lowest_rough, cloud.score(of, rough)?)?;
+    }
+    for (score, c, of) in &all {
+        let across = apart(c.d, own.d)? && cloud.score(of, rough)? <= lowest_rough + LIMIT;
+        if !(across || *score <= lowest + LIMIT) || !c.differs(&own, RATIO)? {
             continue;
         }
         let mut new = true;
@@ -676,7 +700,9 @@ fn end_of_valley(cloud: &Cloud, own: Bent, up: bool, lowest: f64) -> Result<Opti
         from.k = if up { own.k / by } else { own.k * by };
         let Some(c) = solve(from, &cloud.points, &[], 4, 40) else { break };
         let Some(sum) = c.sum(&cloud.points, &[]) else { break };
-        if cloud.score(sum, cloud.points.len() as f64, false)? > lowest + LIMIT {
+        if cloud.score(&Residuals { sum, of: cloud.points.len() as f64, without_one: false }, cloud.form)?
+            > lowest + LIMIT
+        {
             break;
         }
         (end, from) = (Some(c), c);
