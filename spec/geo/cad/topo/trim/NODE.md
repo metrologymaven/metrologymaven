@@ -32,6 +32,7 @@ Decides whether a surface parameter (u, v) lies inside, outside or on the bounda
 **In:**
 - `TrimIndex` per face: loop trimming curves (from GEO.CAD.TOPO.PCURVE) split into monotone segments with bounding boxes in the face chart
 - `classify_uv(face, u, v, tol_m) -> TrimClass { Inside, Outside, OnBoundary }`
+- `inside_uv(face, u, v) -> bool` for a caller that has the boundary already and does not ask how near it is
 - Crossing-number test with a horizontal ray in the face chart, half-open segment rule, and periodic charts
 - Boundary band: a point is `OnBoundary` when its surface image is within `tol_m` of the boundary's surface image
 - Faces with no loops (the whole surface domain) and multiple inner loops
@@ -47,6 +48,7 @@ Decides whether a surface parameter (u, v) lies inside, outside or on the bounda
 - **REQ-GEO.CAD.TOPO.TRIM-003** If `tol_m` is not finite or not positive, or (u, v) is outside the surface domain, then the system shall return `BadTolerance` or `OutsideDomain`.
 - **REQ-GEO.CAD.TOPO.TRIM-004** Classification shall be deterministic class D0: the same face, point and tolerance give the same result on every platform and thread count.
 - **REQ-GEO.CAD.TOPO.TRIM-005** A point whose u differs by a whole period on a periodic surface shall classify identically.
+- **REQ-GEO.CAD.TOPO.TRIM-006** When asked only on which side of the trimming curves (u, v) lies, the system shall answer inside or outside without measuring the distance to the boundary; within the flattening tolerance of the boundary either answer is right, and everywhere else it shall be that of `classify_uv`.
 
 ## Acceptance criteria
 
@@ -55,6 +57,7 @@ Decides whether a surface parameter (u, v) lies inside, outside or on the bounda
 - **AC-3** Given points exactly on loop vertices and on horizontal segments, then each returns `OnBoundary` and never an inconsistent `Inside`/`Outside`.
 - **AC-4** (error path) Given `tol_m = 0`, then `BadTolerance`.
 - **AC-5** Given AC-1 run on three OSes, then the result vectors are identical.
+- **AC-6** Given the points of AC-1 and AC-2 and those on the closed surfaces of the test files, then `inside_uv` agrees with `classify_uv` wherever that says `Inside` or `Outside`.
 
 ## Design
 
