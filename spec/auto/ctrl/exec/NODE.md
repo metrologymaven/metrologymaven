@@ -18,7 +18,7 @@ cli: []
 mcp: []
 journal: []
 built_in: [fid-ctrl, fid-compose]
-updated: 2026-12-15
+updated: 2026-12-23
 ---
 
 # AUTO.CTRL.EXEC: Command listing, execution and jobs over the channel
@@ -44,7 +44,7 @@ The command operations of the control channel: list commands with an enabled fla
 ## Requirements
 
 - **REQ-AUTO.CTRL.EXEC-001** `commands.list` shall return every command the session may invoke with its enabled flag, and for each disabled one the failed precondition or class rule as a typed reason.
-- **REQ-AUTO.CTRL.EXEC-002** `command.execute` shall invoke the command through the bus with principal kind `agent`, so M1, S1, W3 and A0 are refused and X1 and D1 become requests exactly as for an MCP agent.
+- **REQ-AUTO.CTRL.EXEC-002** `command.execute` shall invoke the command through the bus with principal kind `agent`, so M1, S1 and the reserved commands are refused, and every other class runs, exactly as for an MCP agent (D-072).
 - **REQ-AUTO.CTRL.EXEC-003** If an `execute` request carries a raw value for a `path_like` parameter, then the server shall reply `raw_path_refused` before contacting the bus.
 - **REQ-AUTO.CTRL.EXEC-004** For every `execute`, the server shall send an acceptance event with the job ID as soon as the bus accepts the command, and then exactly one final envelope.
 - **REQ-AUTO.CTRL.EXEC-005** `jobs.list` shall list jobs of the session's principal, and `job.cancel` shall cancel only those, replying `policy_refused` for any other job.

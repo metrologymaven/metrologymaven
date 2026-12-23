@@ -17,7 +17,7 @@ determinism: D0
 cli: [fid unc declare-uncertainty]
 mcp: [unc_declare_uncertainty]
 journal: [unc.declare_uncertainty@1]
-updated: 2026-11-16
+updated: 2026-12-23
 ---
 
 # UNC.UEC.DECL: Declared uncertainty command
@@ -43,7 +43,7 @@ Lets a person state an uncertainty for a characteristic (for example from a gaug
 - **REQ-UNC.UEC.DECL-001** When a person runs `unc.declare_uncertainty@1` with a characteristic ID, expanded uncertainty U, coverage factor k (default 2), unit and source text, the system shall attach a UEC-1 statement with method `DECLARED`, the author principal and the journal timestamp, and commit one journal event.
 - **REQ-UNC.UEC.DECL-002** The source text shall be stored as an untrusted string of at most 2,000 characters and never interpreted.
 - **REQ-UNC.UEC.DECL-003** If U is not finite and positive, k is not finite and positive, or the unit is not a length, angle or dimensionless unit compatible with the characteristic, then the command shall fail with a typed error and commit nothing.
-- **REQ-UNC.UEC.DECL-004** When the principal is an agent, the system shall set the statement's provenance to `agent_proposal` with `adopted_by` empty, so that the release gate refuses results using it until a human adopts it.
+- **REQ-UNC.UEC.DECL-004** When the principal is an agent, the system shall set the statement's provenance to `agent_proposal` with `adopted_by` empty, so that the release gate refuses results using it until somebody answers for it: a person who declares it, or an agent or a script that declares it with `adopt`, whom `adopted_by` names then (D-072).
 - **REQ-UNC.UEC.DECL-005** When a declaration replaces an earlier one on the same characteristic, the system shall keep the earlier statement in the journal and reference it from the new one (`supersedes`).
 - **REQ-UNC.UEC.DECL-006** The declared statement shall carry a synthetic model reference `um:declared/<characteristic id>@1.0.0` whose digest is computed over the declared values, so that REQ-UNC.UEC.STMT-003 holds.
 
