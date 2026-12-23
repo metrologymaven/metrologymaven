@@ -9,6 +9,12 @@ const CORE: &str = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02";
 const OPC: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 const REL: &str = "http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel";
 
+/// The meshes that a file places may take this much for each byte of the file and of what it unpacks to, and
+/// [`PLACED_BY_ANY_FILE`]. A vertex and a triangle take 24 bytes each and have about 30 in XML. So a scan of
+/// any size passes, while a small file that places one mesh again and again does not grow without end.
+const PLACED_PER_BYTE: u64 = 2;
+const PLACED_BY_ANY_FILE: u64 = 256 << 20;
+
 pub type Transform = [f64; 12];
 pub const IDENTITY: Transform = [1., 0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0.];
 #[derive(Clone, Debug)]
@@ -175,6 +181,8 @@ fn model_path(data: &[u8], budget: &mut Budget) -> TmfResult<String> {
 }
 pub(super) fn read(data: &[u8], caller: Option<LengthUnit>, replace: bool, budget: &mut Budget) -> TmfResult<Model> {
     let archive = package::Package::open(data, budget)?;
+    let size = archive.unpacked.saturating_add(data.len() as u64);
+    let most = size.saturating_mul(PLACED_PER_BYTE).saturating_add(PLACED_BY_ANY_FILE);
     let name = model_path(&archive.part("_rels/.rels", budget)?, budget)?;
     let bytes = archive.part(&name, budget)?;
     let mut declared = LengthUnit::Mm;
@@ -313,7 +321,7 @@ pub(super) fn read(data: &[u8], caller: Option<LengthUnit>, replace: bool, budge
         return Err("malformed".into());
     }
     let mut items: Vec<Item> = Vec::new();
-    let mut placed = 0;
+    let (mut placed, mut geometry) = (0, 0u64);
     for root in &build {
         let mut pending = vec![(root, vec![], BTreeSet::new(), Arc::<str>::from(""))];
         while let Some((link, mut frames, mut visited, mut name)) = pending.pop() {
@@ -334,6 +342,10 @@ pub(super) fn read(data: &[u8], caller: Option<LengthUnit>, replace: bool, budge
                 placed += frames.len();
                 if items.len() >= MAX_ITEMS || placed > MAX_FRAMES {
                     return Err(Error::limit("elements"));
+                }
+                geometry = geometry.saturating_add((mesh.counts.vertices + mesh.counts.faces).saturating_mul(24));
+                if geometry > most {
+                    return Err(Error::limit("alloc"));
                 }
                 budget.charge_alloc(160 + frames.len() as u64 * 96, Position::byte(0))?;
                 items.push(Item { object: link.object, name, geometry: Arc::clone(mesh), frames });

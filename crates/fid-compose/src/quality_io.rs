@@ -70,7 +70,13 @@ pub(crate) fn diagnostic(e: tmf::Error) -> BusError {
         return conflict.unwrap_or_else(|| bad(&text));
     }
     match e.limit {
-        Some(kind) => bad(format!("{} {kind}", e.code)),
+        Some(kind) => bad(match kind {
+            "alloc" => {
+                format!("{} {kind}: the parts that it places are larger than a file of this size may hold", e.code)
+            }
+            "compression_ratio" => format!("{} {kind}: it unpacks to more than 200 times its size", e.code),
+            _ => format!("{} {kind}", e.code),
+        }),
         None => bad(e.code),
     }
 }
