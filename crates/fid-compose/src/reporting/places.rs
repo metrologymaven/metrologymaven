@@ -40,32 +40,37 @@ pub(super) struct Points {
 }
 
 /// What a report calls each place of `created`, in the order in which they were made: the name that a person gave it, or
-/// its number. A number is not given if an earlier place is called so, and a later place never changes it: if a person
-/// calls that one "place 2" too, it says that this is a name.
+/// its number. No two are called the same, as a reader sees it. A later place never changes what an earlier one is called:
+/// the later one says that "place 2" is a name, or gets a number behind its name.
 fn names(created: &[(Uuid, Option<String>)]) -> BTreeMap<Uuid, String> {
     let mut found = BTreeMap::new();
-    let mut given: BTreeSet<&str> = BTreeSet::new();
+    let mut taken = BTreeSet::new();
     let mut numbered = BTreeSet::new();
     let mut last = 0;
     for (id, name) in created {
-        let called = match name {
-            Some(name) => {
-                given.insert(name);
-                if numbered.contains(name) {
-                    format!("{name} (named)")
-                } else {
-                    name.clone()
-                }
-            }
-            None => {
-                last = (last + 1..).find(|n| !given.contains(unnamed(*n).as_str())).unwrap_or(last);
-                numbered.insert(unnamed(last));
-                unnamed(last)
-            }
+        let name = name.as_deref().map(str::trim).filter(|name| !name.is_empty());
+        let called = if let Some(name) = name {
+            let (first, of) = match numbered.contains(&as_seen(name)) {
+                true => (format!("{name} (named)"), "named "),
+                false => (name.to_owned(), ""),
+            };
+            let others = (2_usize..).map(|n| format!("{name} ({of}{n})"));
+            std::iter::once(first).chain(others).find(|name| !taken.contains(&as_seen(name)))
+        } else {
+            last = (last + 1..).find(|n| !taken.contains(&unnamed(*n))).unwrap_or(last);
+            numbered.insert(unnamed(last));
+            Some(unnamed(last))
         };
+        let called = called.unwrap_or_else(|| format!("place {id}"));
+        taken.insert(as_seen(&called));
         found.entry(*id).or_insert(called);
     }
     found
+}
+
+/// Two names with the same result look the same to a reader: neither blanks nor capital letters tell them apart.
+fn as_seen(name: &str) -> String {
+    name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
 
 fn unnamed(number: usize) -> String {
@@ -95,6 +100,12 @@ impl Points {
 
     fn name(&self, id: &Uuid, of: &PointResult) -> String {
         self.names.get(id).or(of.name.as_ref()).cloned().unwrap_or_else(|| format!("place {id}"))
+    }
+
+    /// Its name and where it is.
+    fn at(&self, id: &Uuid, of: &PointResult) -> String {
+        let at = of.position.map(|x| format!("{:.3}", x * 1e3 + 0.)).join(", ");
+        format!("{} at {at} mm", self.name(id, of))
     }
 
     pub fn header(&self) -> Vec<&'static str> {
@@ -158,7 +169,6 @@ impl Points {
         let row = |(id, of): &(Uuid, PointResult)| {
             let place = compared(of);
             let bold = |cell| if place == Some(Place::Inside) { cell } else { strong(cell) };
-            let at = of.position.map(|x| format!("{:.3}", x * 1e3 + 0.)).join(", ");
             let value = match of.value {
                 Some(value) => millimetres(Some(value))?,
                 None => "no value".to_owned(),
@@ -166,7 +176,7 @@ impl Points {
             let limits = [of.judged.lower, of.judged.upper].map(|limit| millimetres(Some(limit)));
             let [lower, upper] = limits;
             let mut row = vec![
-                bold(cell(&format!("{} at {at} mm", self.name(id, of)))),
+                bold(cell(&self.at(id, of))),
                 bold(number(&value)),
                 cell(&format!("min {}, max {}", lower?, upper?)),
                 bold(cell(place.map_or("nothing to compare", Place::words))),
@@ -185,10 +195,9 @@ impl Points {
     pub fn first(&self) -> Vec<String> {
         let all = self.results.len();
         let line = |what: [&str; 2], is: &dyn Fn(&PointResult) -> bool| {
-            let found: Vec<String> =
-                self.results.iter().filter(|(_, r)| is(r)).map(|(id, r)| self.name(id, r)).collect();
+            let found: Vec<String> = self.results.iter().filter(|(_, r)| is(r)).map(|(id, r)| self.at(id, r)).collect();
             let more = found.len().checked_sub(NAMED).filter(|n| *n > 0).map(|n| format!(" and {n} more"));
-            let named = found.get(..NAMED).unwrap_or(&found).join(", ");
+            let named = found.get(..NAMED).unwrap_or(&found).join("; ");
             let verb = if found.len() == 1 { what[0] } else { what[1] };
             let places = if all == 1 { "place" } else { "places" };
             let line =
@@ -222,5 +231,22 @@ mod tests {
             of(&all),
             ["place 1", "place 2", "place 3", "Foot", "place 4", "place 3 (named)", "place 5", "place 6"]
         );
+        // Names that look the same are told apart, whatever anybody called an earlier place.
+        let given = ["Place 3 ", "place  3", "place 1 (named)", "PLACE 1", "foot", "Foot (2)", " "];
+        all.extend(given.iter().zip(20..).map(|(name, id)| place(id, Some(name))));
+        let called = of(&all);
+        assert_eq!(
+            called[8..],
+            [
+                "Place 3 (named 2)",
+                "place  3 (named 3)",
+                "place 1 (named)",
+                "PLACE 1 (named 2)",
+                "foot (2)",
+                "Foot (2) (2)",
+                "place 7"
+            ]
+        );
+        assert_eq!(called.iter().map(|name| as_seen(name)).collect::<BTreeSet<_>>().len(), called.len());
     }
 }
