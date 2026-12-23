@@ -12,12 +12,12 @@ with the outcome of the check. `fid doctor --help` lists its codes.
 
 | Code | Name | Meaning |
 |---:|---|---|
-| 0 | `success` | The command committed, computed or completed a dry run (outcome `committed`, `computed` or `dry_run`). |
+| 0 | `success` | The command committed, computed or completed a dry run (outcome `committed`, `computed` or `dry_run`); a program run or batch also succeeded. |
 | 1 | `internal_error` | Internal error: outcome `failed` with `internal_error`, an envelope that could not be encoded or written, or an outcome the CLI cannot end on (`accepted` or unknown). |
 | 2 | `usage_error` | Usage error: the invocation was malformed (`usage_error`, `dry_run_unsupported`). Nothing ran. |
 | 3 | `policy_refused` | Refused by side-effect policy (`policy_refused`, `raw_path_refused`), including M1, S1 and A0 commands refused at the CLI. Nothing ran. |
-| 4 | `failed` | The command failed with any other error code. |
-| 5 | `cancelled` | The command was cancelled (outcome `cancelled`, or `failed` with `cancelled`). |
+| 4 | `failed` | The command failed with any other error code, or a program run or an entry of a batch did not succeed. |
+| 5 | `cancelled` | The command, or the program run it started, was cancelled (outcome `cancelled`, or `failed` with `cancelled`). |
 | 6 | `not_run` | Timeout with outcome `not_run`: the command did not start. |
 | 7 | `no_reply` | Timeout with outcome `no_reply`: the command may or may not have run; check the journal. |
 | 8 | `request_filed` | A request was filed for a human (outcome `request_filed`); the command has not run yet. |

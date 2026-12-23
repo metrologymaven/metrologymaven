@@ -9,6 +9,7 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
+built_in: [fid-scan-thk, fid-scan-cmd]
 satisfies: [REQ-SCAN.THK-003, REQ-SCAN.THK-005, REQ-SCAN.THK-006, REQ-SCAN.THK-007]
 covers: [GOM.SRF.07]
 depends_on: [SCAN.THK.RAY, SCAN.THK.TFIELD, GEO.INDEX, GEO.DIST]
@@ -45,15 +46,18 @@ The alternative wall-thickness definition: at each surface point, the diameter o
 - **REQ-SCAN.THK.SPHERE-003** If 2r exceeds the maximum thickness after convergence, or the iteration does not converge within 64 iterations, then the point shall be `NO_MATCH` with no value.
 - **REQ-SCAN.THK.SPHERE-004** Nearest-point queries shall exclude the start point's incident triangles within ε of p and all synthesized triangles.
 - **REQ-SCAN.THK.SPHERE-005** The method shall be determinism class D0 and shall record definition ID `thk.sphere.v1` with the field.
+- **REQ-SCAN.THK.SPHERE-007** Where no ball fits, because the point lies on a sharp edge, or where a ball that rests on a side is no larger than the local mesh pitch, the point shall be `NO_MATCH`; where the last contact of the ball lies less than 110 degrees from the outward normal of the point, seen from the centre of the ball, the point shall keep its value and be marked `edge_limited` ([D-095](../../../../decisions/D-095-edge-limited-ball-thickness.md)).
 - **REQ-SCAN.THK.SPHERE-006** On the stepped-plate fixture the method shall report the known thicknesses within 1 µm at points at least 3 mm from a step [unverified tolerance].
 
 ## Acceptance criteria
 
-- **AC-1** Given fixture `fixtures/scan/thk_step_plate` (seed 59), when `fid compare thickness-wall --method sphere --max-thickness 0.01` runs, then points ≥ 3 mm from a step report 2.000, 3.000 and 4.000 mm within 1 µm.
+- **AC-1** Given fixture `fixtures/scan/thk_step_plate` (seed 59), when `fid compare thickness-wall --method sphere --max-thickness 0.01` runs, then points at least 3 mm from a step and from the outer rim report 2.000, 3.000 and 4.000 mm within 1 µm, and the headline minimum of the whole plate is 2.000 mm within 1 µm.
 - **AC-2** Given fixture `fixtures/scan/thk_sphere_shell` (hollow sphere, outer radius 50 mm, inner 47 mm), every outer-surface point reports 3.000 mm ± 1 µm.
 - **AC-3** Given fixture `fixtures/scan/thk_rib` (a 1 mm rib on a 5 mm base), points on the rib flank report 1.0 mm ± 2 µm while the ray method at 30° tilt over-reports; the test documents both.
 - **AC-4** Given `--max-thickness 0.0025` on the stepped plate, the 3 and 4 mm regions are `NO_MATCH`.
 - **AC-5** Given the same input on 1 and 16 threads, field digests are identical.
+- **AC-6** Given a block gridded with 1, 0.5 and 0.2 mm cells on all faces, straight and rotated, then every vertex on an edge is `NO_MATCH`, every value equals the smaller of the wall and twice the distance to the nearest side within 1e-9 m, and exactly the points limited by a side are marked `edge_limited`.
+- **AC-7** Given a 10 mm plate with a 30 degree notch, a 60 degree notch and a 0.3 mm slot that each leave 2 mm, then the bottom under the notch reads 2 mm and is not marked `edge_limited`; given a block as a cloud, straight and turned, the values and marks beside its edges are the same.
 
 ## Design
 
@@ -76,7 +80,9 @@ The alternative wall-thickness definition: at each surface point, the diameter o
 
 ## Open questions
 
-- None.
+- As built: REQ-004 is read as leaving out every triangle that touches the start vertex: the facets of a curved surface cut into any ball at their common vertex, so with them no curved wall would have a thickness. A first ball that is already empty is `NO_MATCH`, as the thickness is not known to be within the maximum.
+- As built: the pitch is the longest edge at the point, or in a cloud the distance to its sixth neighbour; an own face may turn 20 degrees from the tangent plane before it counts as a sharp edge [unverified]. In a colour map the marked points are the bin `EDGE_LIMITED`, neutral and hatched.
+- As built: `max_angle` and `corridor` are refused with this method.
 
 ## Children
 

@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Deletes the policy of the machine when it is removed. For the test of unattended installs (spec node PLAT.DEPLOY.SILENT.WIN). -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="6d1c1b52-6f1e-4f0e-9a53-7c2e0a4b1201" Name="Metrology Maven test deletes-policy" Language="1033" Version="1.0.0" Manufacturer="Test" UpgradeCode="6d1c1b52-6f1e-4f0e-9a53-7c2e0a4b1202">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine"/>
+    <Media Id="1" Cabinet="files.cab" EmbedCab="yes"/>
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLDIR" Name="Metrology Maven test deletes-policy">
+          <Component Id="c1" Guid="6d1c1b52-6f1e-4f0e-9a53-7c2e0a4b1203" Win64="yes">
+            <File Id="f1" Name="program.txt" Source="window.cs" KeyPath="yes"/>
+          </Component>
+        </Directory>
+      </Directory>
+      <Directory Id="CommonAppDataFolder">
+        <Directory Id="POLICYDIR" Name="Fiducial">
+          <Component Id="c2" Guid="6d1c1b52-6f1e-4f0e-9a53-7c2e0a4b1204" Win64="yes">
+            <RemoveFile Id="r1" Name="policy.toml" On="uninstall"/>
+            <RegistryValue Root="HKLM" Key="Software\Metrology Maven test" Name="policy" Type="string" Value="yes" KeyPath="yes"/>
+          </Component>
+        </Directory>
+      </Directory>
+    </Directory>
+    <Feature Id="Main" Level="1">
+      <ComponentRef Id="c1"/>
+      <ComponentRef Id="c2"/>
+    </Feature>
+  </Product>
+</Wix>

@@ -143,7 +143,8 @@ impl Command {
         }
         let mut sources = self.inputs.measurements.clone();
         sources.cancel = ctx.cancel().flag();
-        let params = self.elements.resolve(view, ctx, params, &mut sources)?;
+        let named = if command == "align.edit_group@1" { self.elements.members(view, &ws, params)? } else { None };
+        let params = self.elements.resolve(view, ctx, named.as_ref().unwrap_or(params), &mut sources)?;
         if command == fid_align::COMPARE_ALIGNMENTS {
             self.outdated(view, &mut ws)?;
             return Ok((Vec::new(), ws.compare(&params, &sources).map_err(refused)?));
@@ -252,6 +253,39 @@ impl Placed {
     }
 }
 
+/// The alignment or frame that a result was evaluated in, as a person knows it.
+pub(crate) struct Behind {
+    /// How it was made, or the name of the frame.
+    pub kind: String,
+    /// The saved method that it was made with.
+    pub recalled: Option<String>,
+    /// The elements that it was made from.
+    pub from: Vec<Uuid>,
+    /// Something that an agent or a script made went into the result, and nobody has adopted that.
+    pub proposed: bool,
+    /// Nothing behind the result has changed since.
+    pub current: bool,
+    /// The alignment or frame itself is not in the project any more.
+    pub deleted: bool,
+}
+
+/// How a person says what `command` makes.
+fn method_words(command: &str) -> &'static str {
+    match command {
+        "align.run_bestfit@1" => "Best fit",
+        "align.run_bestfit_features@1" => "Best fit of features to their nominals",
+        "align.run_321@1" => "3-2-1 alignment",
+        ITERATIVE => "Iterative 3-2-1 alignment",
+        "align.run_rps@1" | VECTOR => "Reference point alignment (RPS)",
+        "align.run_point_pairs@1" => "Alignment by point pairs",
+        "align.run_pick_pairs@1" => "Alignment by picked point pairs",
+        "align.run_prealign@1" => "Automatic rough alignment",
+        "align.run_elements@1" => "Alignment by elements",
+        "align.set_matrix@1" => "Typed transformation",
+        _ => "Alignment",
+    }
+}
+
 impl Poses {
     pub(crate) fn of(parts: &ProjectParts) -> Self {
         Self(Command { id: String::new(), inputs: Arc::clone(&parts.free.inspection), elements: Elements::of(parts) })
@@ -320,6 +354,40 @@ impl Poses {
         Ok(self.states(view, ctx)?.remove(&result))
     }
 
+    /// What a report says of the alignment or frame behind every result that was evaluated in one.
+    pub(crate) fn behind(
+        &self,
+        view: &dyn StateView,
+        ctx: &HandlerCtx,
+    ) -> Result<BTreeMap<Uuid, Behind>, HandlerError> {
+        let mut ws = self.0.fold(view, ctx)?;
+        self.0.outdated(view, &mut ws)?;
+        let made = entities(view.project_events());
+        let mut out = BTreeMap::new();
+        for (result, on) in view.project_events().iter().flat_map(|(_, e)| crate::scan::evaluated_in(e.body())) {
+            let deleted = ws.model.get(&on).is_none() && ws.frame(on).is_none();
+            // A result that was deleted together with its alignment has no state any more.
+            let state = ws.states.get(&result);
+            if state.is_none() && !deleted {
+                continue;
+            }
+            let method = EntityId::new(&on.to_string()).ok().and_then(|id| made.get(&id));
+            let kind = match (ws.frame(on), method.and_then(|data| text(data, "command"))) {
+                (Some(named), _) => format!("Frame \"{}\"", named.frame.name),
+                (None, command) => method_words(command.unwrap_or_default()).to_owned(),
+            };
+            let recalled = ws.recalled_from(on).and_then(|from| text(from, "name")).map(str::to_owned);
+            let from = ws.model.get(&on).map(|a| a.inputs().iter().map(|r| r.id).collect()).unwrap_or_default();
+            let proposed = match state {
+                Some(_) => ws.release_block(result).map_err(|e| refusal(&e))?.iter().any(|b| b.proposed),
+                None => false,
+            };
+            let current = !deleted && state.is_some_and(|state| state == fid_project::ElementState::Current);
+            out.insert(result, Behind { kind, recalled, from, proposed, current, deleted });
+        }
+        Ok(out)
+    }
+
     /// The same for every result that was evaluated in an alignment.
     pub(crate) fn states(
         &self,
@@ -345,7 +413,9 @@ impl Handler for Command {
         if ctx.cancel().is_cancelled() {
             return Err(HandlerError::Cancelled);
         }
-        let done = self.execute(view, params.value(), ctx);
+        // These take a unit for their plain numbers, so they have to know which values stated one of their own.
+        let with_unit = fid_align::WITH_UNIT.contains(&self.id.as_str());
+        let done = self.execute(view, if with_unit { params.entered() } else { params.value() }, ctx);
         if ctx.cancel().is_cancelled() {
             return Err(HandlerError::Cancelled);
         }

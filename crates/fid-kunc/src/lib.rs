@@ -38,7 +38,8 @@
 //! uncertainty from a probe qualification, `unc.contrib.stylus_radius@1.0.0`, see
 //! [`contrib::stylus`]) and `UNC.MODEL.CONTRIB.THERM` (the thermal expansion deviation of a
 //! length, `unc.contrib.thermal@1.0.0`, see [`contrib::thermal`]) and `UNC.MODEL.CONTRIB.LIN` (the weighted
-//! sum of a budget, `unc.op.linear@1.0.0`, see [`contrib::linear`]).
+//! sum of a budget, `unc.op.linear@1.0.0`, see [`contrib::linear`]) and `UNC.MODEL.CONTRIB.PROD`
+//! (`unc.op.product@1.0.0`, see [`contrib::product`]).
 //!
 //! The `statement` module never computes an uncertainty. It holds what other nodes computed
 //! or a person declared, and refuses any statement that breaks the invariants.

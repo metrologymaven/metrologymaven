@@ -74,6 +74,7 @@
 //! Binary64 `+ - * /` one operation at a time, no FMA, `fid_num::f` for `sqrt`, `acos` and the
 //! clamp, no hash containers. Nothing panics.
 
+pub mod curve;
 pub mod stream;
 use core::f64::consts::PI;
 use core::fmt;
@@ -86,6 +87,7 @@ use fid_geo_dist::{
     ProjectionTarget, SignStatus, SignTarget, SignUndefined, Undefined, FOOT_ERROR_M,
 };
 use fid_geo_frame::require_same_frame_ref;
+use fid_geo_index::RayShear;
 use fid_geo_types::points::is_unit_normal;
 use fid_geo_types::{ElementKind, FrameRef, PointSet};
 
@@ -192,8 +194,7 @@ impl DevParams {
     }
 }
 
-/// The nominal surface. More kinds follow (an oriented cloud with SCAN.CMP.ACT, a planar curve
-/// with SCAN.SECT.WHISK).
+/// The nominal surface, or one station of a planar nominal curve (SCAN.SECT.WHISK).
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub enum NominalRef<'r, 'n> {
@@ -203,6 +204,8 @@ pub enum NominalRef<'r, 'n> {
     Mesh(&'r SignTarget<'n>),
     ActualMesh(&'r SignTarget<'n>),
     OrientedCloud(&'r stream::OrientedCloud),
+    /// One station of a planar curve cut from a nominal, for sections.
+    PlanarCurve(&'r curve::CurveStation),
 }
 
 impl NominalRef<'_, '_> {
@@ -218,6 +221,7 @@ impl NominalRef<'_, '_> {
         match self {
             NominalRef::Cad(c) => ProjectionTarget::frame(*c),
             NominalRef::OrientedCloud(c) => c.frame,
+            NominalRef::PlanarCurve(c) => c.frame(),
             NominalRef::Mesh(m) | NominalRef::ActualMesh(m) => ProjectionTarget::frame(*m),
         }
     }
@@ -225,7 +229,7 @@ impl NominalRef<'_, '_> {
     /// The element kind a field's provenance records for this nominal.
     pub fn kind(&self) -> ElementKind {
         match self {
-            NominalRef::Cad(_) => ElementKind::CadBodyRef,
+            NominalRef::Cad(_) | NominalRef::PlanarCurve(_) => ElementKind::CadBodyRef,
             NominalRef::OrientedCloud(_) => ElementKind::PointCloud,
             NominalRef::Mesh(_) | NominalRef::ActualMesh(_) => ElementKind::Mesh,
         }
@@ -389,6 +393,9 @@ fn signed(d: f64, off: &V3, normal: &V3, status: SignStatus) -> DevResult {
     }
 }
 
+/// A result with the outward normal at the foot, where there is one.
+type AtFoot = (DevResult, Option<V3>);
+
 /// The result at a foot. `sign` gives the GEO.DIST.SIGN status; only method `shortest` asks
 /// for it, and only where the nominal has a side.
 fn at_foot(
@@ -397,29 +404,30 @@ fn at_foot(
     foot: &Foot,
     params: &DevParams,
     sign: impl FnOnce() -> Result<SignStatus, PointError>,
-) -> Result<DevResult, PointError> {
+) -> Result<AtFoot, PointError> {
     let (n_f, border) = match &foot.side {
         Side::Normal(n) => (n, false),
         Side::Border(n) => (n, true),
-        Side::None => return Ok(DevResult::NoMatch(NoMatchReason::NoSide)),
+        Side::None => return Ok((DevResult::NoMatch(NoMatchReason::NoSide), None)),
     };
     if border && params.method == Method::Normal {
-        return Ok(DevResult::NoMatch(NoMatchReason::OffEdge));
+        return Ok((DevResult::NoMatch(NoMatchReason::OffEdge), Some(*n_f)));
     }
     if let Some(n) = normal {
         // The type of the point set allows a small error of the length, the angle must not.
         let n = unit(n).ok_or(PointError::Inconsistent)?;
         let c = fid_num::f::total_clamp(dot(&n, n_f), -1.0, 1.0).map_err(|_| PointError::Inconsistent)?;
         if fid_num::f::acos(c).map_err(|_| PointError::Inconsistent)? > params.max_angle {
-            return Ok(DevResult::NoMatch(NoMatchReason::Angle));
+            return Ok((DevResult::NoMatch(NoMatchReason::Angle), Some(*n_f)));
         }
     }
     let off = sub(p, &foot.point);
-    Ok(match params.method {
+    let result = match params.method {
         Method::Normal => DevResult::Valid(dot(&off, n_f)),
         Method::Shortest if border => DevResult::Valid(foot.distance),
         Method::Shortest => signed(foot.distance, &off, n_f, sign()?),
-    })
+    };
+    Ok((result, Some(*n_f)))
 }
 
 fn evaluate(
@@ -428,9 +436,19 @@ fn evaluate(
     nominal: &NominalRef<'_, '_>,
     params: &DevParams,
 ) -> Result<DevResult, PointError> {
-    let beyond = DevResult::NoMatch(NoMatchReason::BeyondDistance);
-    let result = match nominal {
+    evaluate_at(p, normal, nominal, params).map(|(result, _)| result)
+}
+
+fn evaluate_at(
+    p: &V3,
+    normal: Option<&V3>,
+    nominal: &NominalRef<'_, '_>,
+    params: &DevParams,
+) -> Result<AtFoot, PointError> {
+    let beyond = (DevResult::NoMatch(NoMatchReason::BeyondDistance), None);
+    let (result, n_f) = match nominal {
         NominalRef::OrientedCloud(c) => c.compare(p, normal, params)?,
+        NominalRef::PlanarCurve(c) => c.compare(p, normal, params)?,
         NominalRef::Mesh(t) | NominalRef::ActualMesh(t) => {
             let query = MeshQuery { max_distance: Some(params.max_distance), subset: None };
             let hit = match t.target().closest(*p, &query).map_err(PointError::Dist)? {
@@ -462,11 +480,12 @@ fn evaluate(
             })?
         }
     };
-    Ok(match result {
+    let result = match result {
         DevResult::Valid(v) if !v.is_finite() => return Err(PointError::NonFinite),
         DevResult::Valid(0.0) => DevResult::Valid(0.0),
         r => r,
-    })
+    };
+    Ok((result, n_f))
 }
 
 fn in_range(p: &V3) -> bool {
@@ -488,6 +507,11 @@ pub fn deviation(
     params: &DevParams,
 ) -> Result<DevResult, DevError> {
     params.check()?;
+    check_point(point, normal)?;
+    evaluate(&point, normal.as_ref(), &nominal, params).map_err(|error| DevError::of_point(0, error))
+}
+
+fn check_point(point: V3, normal: Option<V3>) -> Result<(), DevError> {
     if !point.iter().all(|x| x.is_finite()) {
         return Err(DevError::NonFinite { index: 0 });
     }
@@ -497,7 +521,95 @@ pub fn deviation(
     if normal.is_some_and(|n| !is_unit_normal(n)) {
         return Err(DevError::InvalidNormal);
     }
-    evaluate(&point, normal.as_ref(), &nominal, params).map_err(|error| DevError::of_point(0, error))
+    Ok(())
+}
+
+/// The parameter, nearest to zero, at which the line `point + t direction` meets the mesh within `reach`.
+fn line_to_mesh(point: V3, direction: V3, mesh: &SignTarget<'_>, reach: f64) -> Result<Option<f64>, DevError> {
+    let failed = |_| DevError::of_point(0, PointError::Inconsistent);
+    let inconsistent = || DevError::of_point(0, PointError::Inconsistent);
+    let target = mesh.target();
+    let shear = RayShear::new(direction).ok_or_else(inconsistent)?;
+    let mut best: Option<f64> = None;
+    for t in target.bvh().ray(point, direction, 0.0 - reach, reach).map_err(failed)? {
+        let tri = target.mesh().triangle(t).ok_or_else(inconsistent)?;
+        let mut corners = [[0.0; 3]; 3];
+        for (c, v) in corners.iter_mut().zip(tri) {
+            *c = target.mesh().vertex(v).ok_or_else(inconsistent)?;
+        }
+        if let Some(s) = shear.hit(point, corners) {
+            if s.abs() <= reach && best.is_none_or(|b| s.abs() < b.abs()) {
+                best = Some(s);
+            }
+        }
+    }
+    Ok(best)
+}
+
+/// The least cosine between a nominal direction and an actual normal: about 84 degrees [unverified: a
+/// choice of this program].
+const EDGE_ON: f64 = 0.1;
+
+/// How far an actual surface lies from one nominal point, as a vector: the primitive with the two
+/// surfaces exchanged. With `f` the closest point of `actual` and `n_f` its outward normal there, it
+/// goes from the point along `direction`, the outward nominal one, to the plane through `f` with normal
+/// `n_f`: its component along `direction` is `((f - point) . n_f) / (direction . n_f)`, positive where
+/// there is material outside the nominal. (Its length along `n_f` alone would be too small wherever the
+/// actual surface is tilted.) `direction` is tested against `n_f` with the angle of `params`, whose
+/// method must be `normal`; a surface within six degrees of edge-on is never a match.
+///
+/// On a mesh the end of that vector is where the line really meets the surface, nearest to the point and
+/// within `max_distance`: the plane at the foot is only a guess of it where the surface bends. When the
+/// line meets nothing there is no match.
+///
+/// Only data at the point counts. On the border of an open mesh there is no match
+/// ([`NoMatchReason::OffEdge`]): beside a rim or over a hole the extended plane of the last triangle says
+/// nothing. A cloud has no border; there the point must not be further beside its nearest neighbour than
+/// that neighbour is from its own fourth [unverified on real scans].
+///
+/// # Errors
+///
+/// As [`deviation`].
+pub fn deviation_vector(
+    point: [f64; 3],
+    direction: [f64; 3],
+    actual: NominalRef<'_, '_>,
+    params: &DevParams,
+) -> Result<Result<[f64; 3], NoMatchReason>, DevError> {
+    params.check()?;
+    if params.method != Method::Normal {
+        return Err(DevError::InvalidParameter { name: "method" });
+    }
+    check_point(point, Some(direction))?;
+    // As an actual a mesh would be continued beyond its border.
+    let actual = match actual {
+        NominalRef::ActualMesh(m) => NominalRef::Mesh(m),
+        other => other,
+    };
+    let at = evaluate_at(&point, Some(&direction), &actual, params).map_err(|error| DevError::of_point(0, error))?;
+    if let (NominalRef::OrientedCloud(c), (DevResult::Valid(v), _)) = (&actual, &at) {
+        if c.is_beside(&point, *v).map_err(|error| DevError::of_point(0, error))? {
+            return Ok(Err(NoMatchReason::OffEdge));
+        }
+    }
+    match at {
+        (DevResult::Valid(v), Some(n)) => {
+            let facing = (n[0] * direction[0] + n[1] * direction[1]) + n[2] * direction[2];
+            if facing.abs() < EDGE_ON {
+                return Ok(Err(NoMatchReason::Angle));
+            }
+            let along = match &actual {
+                NominalRef::Mesh(m) => match line_to_mesh(point, direction, m, params.max_distance)? {
+                    Some(t) => t,
+                    None => return Ok(Err(NoMatchReason::OffEdge)),
+                },
+                _ => 0.0 - v / facing,
+            };
+            Ok(Ok(direction.map(|x| along * x)))
+        }
+        (DevResult::NoMatch(why), _) => Ok(Err(why)),
+        _ => Err(DevError::of_point(0, PointError::Inconsistent)),
+    }
 }
 
 // ------------------------------------------------------------------ batch

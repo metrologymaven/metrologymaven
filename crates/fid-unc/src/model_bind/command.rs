@@ -103,6 +103,10 @@ pub struct BindResult {
     #[fid(description = "The kernel manifest the model was validated against when it was stored. A newer kernel may refuse the model.", pattern = Digest::PATTERN)]
     pub kernel_manifest_digest: String,
     #[fid(
+        description = "True, and otherwise missing, when the model was validated by a version that has not been released. A released version checks it again before it uses it."
+    )]
+    pub kernel_unreleased: Option<bool>,
+    #[fid(
         description = "The characteristics whose quantity the project does not say, or says in two ways. Nobody has checked that the units of the model fit them."
     )]
     pub units_unchecked: Vec<String>,
@@ -301,6 +305,7 @@ pub fn bind_model(ctx: &mut BindCtx<'_>, params: BindParams) -> Result<BindResul
         model_releasable: ctx.bindings.releasable(ctx.models, &model.digest),
         proposal: author_kind != AuthorKind::Human,
         kernel_manifest_digest: stored.kernel_manifest_digest.as_str().to_owned(),
+        kernel_unreleased: stored.kernel_unreleased.then_some(true),
         units_unchecked: units_unchecked.into_iter().collect(),
     })
 }
@@ -384,7 +389,7 @@ pub fn dispatch(ctx: &mut BindCtx<'_>, command: &str, params: &CValue) -> Result
                 let row = row.into_iter().chain(b.replaces.iter().map(|r| ("replaces", r)));
                 CValue::Obj(row.map(|(k, v)| (k.to_owned(), text(v))).collect())
             });
-            Ok(CValue::Obj(BTreeMap::from([
+            let mut out = BTreeMap::from([
                 ("bindings".to_owned(), CValue::Arr(rows.collect())),
                 ("kernel_manifest_digest".to_owned(), text(&r.kernel_manifest_digest)),
                 ("proposal".to_owned(), CValue::Bool(r.proposal)),
@@ -392,7 +397,9 @@ pub fn dispatch(ctx: &mut BindCtx<'_>, command: &str, params: &CValue) -> Result
                 ("model".to_owned(), text(&r.model)),
                 ("model_digest".to_owned(), text(&r.model_digest)),
                 ("model_releasable".to_owned(), CValue::Bool(r.model_releasable)),
-            ])))
+            ]);
+            out.extend(r.kernel_unreleased.map(|u| ("kernel_unreleased".to_owned(), CValue::Bool(u))));
+            Ok(CValue::Obj(out))
         }
         ADOPT_MODEL => {
             known(&["model"])?;

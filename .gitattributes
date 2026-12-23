@@ -291,6 +291,13 @@ fixtures/outr/content/** -text
 fixtures/outr/repro/** -text
 fixtures/outr/launch/kit/** -text
 fixtures/outr/tut/** -text
+# TRUST.PKG.CONTENT.JSEG journals: compared byte for byte by fixtures/journal/golden/make_fixtures.py --check.
+fixtures/journal/golden/** -text
+fixtures/pkg/content/redacted/** -text
+# AGENT.REDTEAM.VERDICT run sets: digested and compared byte for byte by make_fixtures.py --check.
+fixtures/agent/redteam/verdict/** -text
+# AUTO.MCP.SESS transcripts of revision 2026-07-28: compared byte for byte by make_modern.py --check.
+fixtures/mcp/modern*.jsonl -text
 
 # ECO.REL.PKG notice fixtures: line ends are part of the case.
 fixtures/rel/notices/crates/** -text

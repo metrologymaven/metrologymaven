@@ -144,7 +144,7 @@ fn work(args: &[String]) -> Result<bool, Failure> {
         std::fs::write(file, bytes).map_err(|e| Failure::Work(format!("{file}: {e}")))?;
     }
     if record.kernel_manifest_digest.is_none() {
-        println!("the record names no kernel");
+        println!("{}", fid_rdl::selftest::NOT_RELEASED);
     }
     for (suite, s) in record.stats() {
         println!(

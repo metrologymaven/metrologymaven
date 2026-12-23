@@ -37,6 +37,7 @@ use super::model::{JournalHead, Quantity, QuantityUnit};
 use crate::fmt::SiValue;
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue};
 use fid_gdt::chars::record::EvaluationBasis;
+use fid_kunc::statement::{StmtError, UNKNOWN_MARK};
 use fid_kunc::uec::{RecordTable, SourceRecords};
 use fid_kunc::UncertaintyStatement;
 use fid_project::Uuid;
@@ -521,8 +522,9 @@ impl Lookup for HeadLookup<'_> {
             let stored = self.statement(&d)?;
             let empty = RecordTable::default();
             let records = self.journal.source_records().unwrap_or(&empty);
-            let stmt = UncertaintyStatement::parse_canonical_verified(stored.as_bytes(), records)
-                .map_err(|_| LookupFault::Invalid("statement"))?;
+            let stmt = UncertaintyStatement::parse_canonical_verified(stored.as_bytes(), records).map_err(|e| {
+                LookupFault::Invalid(if e == StmtError::UnknownMark { UNKNOWN_MARK } else { "statement" })
+            })?;
             let agrees = stmt.class().wire() == evidence.class.as_str()
                 && stmt.method().map(|m| m.wire()) == evidence.method.as_deref()
                 && stmt.is_claimed() == evidence.claimed

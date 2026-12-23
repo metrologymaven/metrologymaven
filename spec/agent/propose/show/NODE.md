@@ -5,6 +5,7 @@ level: 3
 parent: AGENT.PROPOSE
 kind: feature
 status: leaf
+built_in: [fid-agent]
 phase: P0
 size: S
 owners: []
@@ -18,7 +19,7 @@ determinism: D0
 cli: [fid agent show-brief]
 mcp: [agent_show_brief]
 journal: [agent.show_brief@1]
-updated: 2026-11-17
+updated: 2026-12-22
 ---
 
 # AGENT.PROPOSE.SHOW: Brief completeness, staleness and claim mismatch
@@ -76,7 +77,8 @@ Project-authored synthetic projects `show-complete`, `show-stale`, `show-missing
 ## Open questions
 
 - The verdict is the completeness contract consumed by `VIZ.INBOX` and by `AGENT.HARNESS.SCORE` (via `fid agent show-brief --json`).
-- **Not marked built (2026-12-22):** the command `agent.show_brief@1` has no project handler, so a user cannot run it: `crates/fid-compose/src/sources.rs` lists it in `UNWIRED` (no project brief and impact adapter). The library functions and their tests exist.
+- **Build choices (2026-12-22).** `stale` comes before `fields_missing`. Every entry on the branch after the brief makes it stale, also a command that is taken back and a filed request, since REQ-002 says "any entry": an agent has to attach its brief last. The texts of the brief are marked in the result itself, on every surface.
+- **`complete` says nothing about imported results.** The mismatches compare the claims with the rows of the impact. An imported result is no row, so a claim about one is shown as `claimed_not_changed`; `other_changes` of the impact says that there is more.
 
 ## Children
 

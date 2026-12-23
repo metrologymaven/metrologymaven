@@ -14,6 +14,8 @@
 //!   shipped code;
 //! - [`HostConnector`]: the targets of the command line (`AUTO.CLI.TARGET.HEADLESS`) over the
 //!   in-process host;
+//! - [`app`]: the control channel of an app over its open project (`AUTO.CTRL.EXEC`);
+//! - [`mcp`]: `fid mcp`, the sessions of AI clients (`AUTO.MCP.MODES`), over the in-process host;
 //! - the `fid` executable (bin target `fid`).
 //!
 //! Surfaces never compose a bus: `fid-cli` and `fid-mcp` link no CORE crate but the bus API
@@ -22,7 +24,7 @@
 //! `control` or `mcp` port starts as `script` or `agent`, and becomes `human` only through a
 //! listed presence provider and a `principal_upgrade` entry on the open project's journal.
 
-mod cad;
+pub mod app;
 mod cli;
 mod compose;
 mod decisions;
@@ -30,18 +32,27 @@ pub mod doctor;
 mod host;
 pub mod inspection;
 mod interop;
+pub mod leftover;
 mod lifecycle;
+pub mod mcp;
+mod pins;
 pub mod presence;
+mod programs;
+mod proposals;
 mod quality;
 mod quality_io;
 mod reads;
 mod refdata;
 mod reporting;
+mod run_stage;
+mod runs;
 pub mod scan;
 mod scan_mesh;
+mod seen;
 mod sources;
 pub mod suites;
 pub mod uncertainty;
+mod unreleased;
 mod views;
 
 pub use cli::{workspace_params, workspace_tree, HostConnector};
@@ -57,6 +68,9 @@ pub use host::{
 };
 pub use interop::TreeSnapshot;
 pub use reads::Commands;
+pub use runs::RunDesk;
+#[doc(hidden)]
+pub use seen::compare_with_full_reads;
 pub use sources::{
     coverage, not_wired_detail, unwired_list, FreeParts, FreeRegister, HandlerSource, ProjectParts, ProjectRegister,
     Revision, RevisionSource, HANDLER_SOURCES, NO_PROJECT_OPEN, UNWIRED,

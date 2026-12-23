@@ -69,6 +69,10 @@ pub struct PropagateMcmParams {
 pub struct PropagateMcmResult {
     #[fid(description = "The result that was evaluated.")]
     pub result: String,
+    #[fid(
+        description = "What every surface has to show in the same place as the numbers. Missing if there is nothing to say."
+    )]
+    pub notice: Option<String>,
     #[fid(description = "Its characteristic.")]
     pub characteristic: String,
     #[fid(description = "The measured value.")]
@@ -113,6 +117,8 @@ pub struct PropagateMcmResult {
     pub profile_digest: String,
     #[fid(description = "What is doubtful about the inputs.")]
     pub marks: Vec<String>,
+    #[fid(description = "What to know about the model or to change in it, one sentence each.")]
+    pub advice: Vec<String>,
     #[fid(
         description = "Everything that keeps a release from resting on this uncertainty. Empty does not mean released: this command attaches nothing to the result."
     )]
@@ -121,6 +127,10 @@ pub struct PropagateMcmResult {
         description = "The uncertainty that the result has now. This command does not change it; a new one would take its place."
     )]
     pub in_force: Option<InForceRow>,
+    #[fid(
+        description = "A calculated uncertainty that was not used, because a declared one goes before what a version that is not released calculated, and one that a person declared before a proposal."
+    )]
+    pub calculated_not_used: Option<InForceRow>,
     #[fid(
         description = "True when the results file says something about the uncertainty of this result that nothing here reads."
     )]
@@ -188,14 +198,35 @@ pub fn propagate_mcm(
         return bad("max_trials is at most 10000000");
     }
     let cap = params.max_trials.map_or(DEFAULT_CAP, u64::from);
-    let profile = AdaptProfile::new(GumSuiteProfile::default(), COVERAGE_P, DEFAULT_N_DIG, cap);
-    let Ok(profile) = profile else { return bad("max_trials is at least 20000") };
+    let Ok(profile) = profile(cap) else { return bad("max_trials is at least 20000") };
     let threads = match params.threads {
         Some(n) if (1..=MAX_THREADS).contains(&n) => n as usize,
         Some(_) => return bad("threads is 1 to 64"),
-        None => std::thread::available_parallelism().map_or(1, |n| n.get().min(AUTO_THREADS)),
+        None => auto_threads(),
     };
     let prepared = prepare(ctx, &params.result)?;
+    report(&prepared, &run(ctx, &prepared, u64::from(params.seed), profile, false, threads)?)
+}
+
+/// The number of threads if nobody says.
+pub(super) fn auto_threads() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get().min(AUTO_THREADS))
+}
+
+/// The profile with at most `cap` trials.
+pub(super) fn profile(cap: u64) -> Result<AdaptProfile, McmError> {
+    AdaptProfile::new(GumSuiteProfile::default(), COVERAGE_P, DEFAULT_N_DIG, cap)
+}
+
+/// The run.
+pub(super) fn run(
+    ctx: &PropagateCtx<'_>,
+    prepared: &Prepared,
+    seed: u64,
+    profile: AdaptProfile,
+    steady: bool,
+    threads: usize,
+) -> Result<Found, PropagateError> {
     let sampling = SamplingPlan::at(&prepared.model, &prepared.estimates).map_err(engine)?;
     let plan = Plan {
         model: &prepared.model,
@@ -203,34 +234,34 @@ pub fn propagate_mcm(
         kernel: ctx.kernel,
         estimates: &prepared.estimates,
         sampling: &sampling,
-        seed: u64::from(params.seed),
+        seed,
         profile: &profile,
         output: prepared.output,
         threads,
+        steady,
         // Leaving trials out would cut the distribution off after all (D-089 rule 5).
         all_have_to_work: prepared.inputs.marks().contains(&Mark::ReachesBelowZero),
     };
     let run = trials::run(&plan, ctx.cancelled)?;
     ctx.go_on()?;
-    let profile_digest = digest_of(&profile_document(&profile))?;
+    let profile_digest = digest_of(&profile_document(&profile, steady))?;
     let outputs = prepared.model.model().outputs();
     let header = SampleSetHeader {
         model_digest: sampling.model_digest(),
         inputs_digest: sampling.digest(),
-        seed: plan.seed,
+        seed,
         profile_digest,
         outputs: outputs.iter().map(|o| o.id.clone()).collect(),
         trials: run.step.trials,
         failed: run.failed,
     };
-    let set = match run.blocks.as_ref().map(|blocks| samples::encode(blocks, &header, samples::DEFAULT_CAP)) {
+    let samples = match run.blocks.as_ref().map(|blocks| samples::encode(blocks, &header, samples::DEFAULT_CAP)) {
         Some(Ok(set)) => Some(set.digest),
         None | Some(Err(McmError::SamplesNotRetained { .. })) => None,
         Some(Err(e)) => return Err(engine(e)),
     };
     ctx.go_on()?;
-    let found = Found { seed: plan.seed, profile: &profile, profile_digest, sampling: &sampling, run: &run };
-    report(&prepared, &found, set)
+    Ok(Found { seed, profile, profile_digest, sampling, run, samples })
 }
 
 fid_commands![propagate_mcm];
@@ -258,8 +289,8 @@ fn digest_of(document: &CValue) -> Result<Digest, PropagateError> {
 }
 
 /// All that decides how many trials there are and how they are put together.
-fn profile_document(profile: &AdaptProfile) -> CValue {
-    document([
+fn profile_document(profile: &AdaptProfile, steady: bool) -> CValue {
+    let mut out = document([
         ("block_size", text(profile.block_size())),
         ("cap", text(profile.cap())),
         ("failure_limit", text(trials::FAILURE_LIMIT)),
@@ -268,23 +299,26 @@ fn profile_document(profile: &AdaptProfile) -> CValue {
         ("p", hex(profile.p())),
         ("rule", text(profile.version())),
         ("version", text(PROFILE)),
-    ])
+    ]);
+    if let (CValue::Obj(o), true) = (&mut out, steady) {
+        o.insert("ends_within".to_owned(), text("a third of the tolerance"));
+    }
+    out
 }
 
-struct Found<'a> {
+/// A run and what it was made from.
+pub(super) struct Found {
     seed: u64,
-    profile: &'a AdaptProfile,
+    profile: AdaptProfile,
     profile_digest: Digest,
-    sampling: &'a SamplingPlan,
-    run: &'a trials::Run,
+    sampling: SamplingPlan,
+    pub(super) run: trials::Run,
+    /// Digest of the sample set.
+    samples: Option<Digest>,
 }
 
-fn report(
-    prepared: &Prepared,
-    found: &Found<'_>,
-    samples: Option<Digest>,
-) -> Result<PropagateMcmResult, PropagateError> {
-    let (run, inputs) = (found.run, &prepared.inputs);
+pub(super) fn report(prepared: &Prepared, found: &Found) -> Result<PropagateMcmResult, PropagateError> {
+    let (run, inputs, samples) = (&found.run, &prepared.inputs, found.samples);
     let (summary, step) = (&run.summary, &run.step);
     let node = prepared.model.model().outputs().get(prepared.output).ok_or(PropagateError::Internal("output"))?;
     let ends = |i: &CoverageInterval| CValue::Arr(vec![hex(i.low), hex(i.high)]);
@@ -304,6 +338,7 @@ fn report(
             ("trials", text(step.trials)),
             ("u", hex(summary.u)),
             ("y", hex(run.fx)),
+            ("kernel_manifest", text(prepared.released.manifest_digest())),
             ("ended", text(step.decision.code())),
         ]
         .map(|(k, v)| (k.to_owned(), v)),
@@ -319,6 +354,7 @@ fn report(
     let model = prepared.model.model().model_ref();
     Ok(PropagateMcmResult {
         result: inputs.result.clone(),
+        notice: prepared.notice(),
         characteristic: inputs.characteristic.clone(),
         value: shortest(prepared.value),
         y: shortest(run.fx),
@@ -338,7 +374,9 @@ fn report(
         profile_digest: found.profile_digest.as_str().to_owned(),
         marks: prepared.marks(run.fx).iter().map(|m| m.wire().to_owned()).collect(),
         held_back_by: prepared.held_back_by(run.fx, step.not_converged().then_some(FLAG_NOT_CONVERGED)),
+        advice: inputs.advice(),
         in_force: prepared.in_force.clone(),
+        calculated_not_used: prepared.not_used.clone(),
         uncertainty_in_file: prepared.reported,
         inputs: rows(prepared, None)?,
         inputs_digest: found.sampling.digest().as_str().to_owned(),
@@ -382,13 +420,14 @@ impl PropagateMcmResult {
                 ("mcm_digest", &self.mcm_digest),
                 ("interpretation", &self.interpretation),
             ],
-            &[("tolerance", &self.tolerance), ("samples_digest", &self.samples_digest)],
+            &[("notice", &self.notice), ("tolerance", &self.tolerance), ("samples_digest", &self.samples_digest)],
         );
         out.extend([
             ("converged".to_owned(), CValue::Bool(self.converged)),
             ("interval".to_owned(), texts(&self.interval)),
             ("shortest_interval".to_owned(), texts(&self.shortest_interval)),
             ("marks".to_owned(), texts(&self.marks)),
+            ("advice".to_owned(), texts(&self.advice)),
             ("uncertainty_in_file".to_owned(), CValue::Bool(self.uncertainty_in_file)),
             ("held_back_by".to_owned(), texts(&self.held_back_by)),
             ("inputs".to_owned(), CValue::Arr(self.inputs.iter().map(InputRow::to_value).collect())),
@@ -397,6 +436,7 @@ impl PropagateMcmResult {
             ("mcm_result".to_owned(), self.mcm_result.0.clone()),
         ]);
         out.extend(self.in_force.as_ref().map(|f| ("in_force".to_owned(), f.to_value())));
+        out.extend(self.calculated_not_used.as_ref().map(|f| ("calculated_not_used".to_owned(), f.to_value())));
         CValue::Obj(out)
     }
 }

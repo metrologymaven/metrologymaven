@@ -83,7 +83,7 @@ try {
     $entry = Get-ItemProperty @($keys)[0]
     if ($entry.exe -ne $exe -or $entry.scope -ne $Scope) { Fail "registration: $($entry.exe) $($entry.scope)" }
     $path = [Environment]::GetEnvironmentVariable('PATH', $target)
-    if (@($keys)[0] -like '*Packages*' -and ($path -split ';') -notcontains (Split-Path $exe)) { Fail "PATH: $path" }
+    if (@($keys)[0] -like '*Packages*' -and ($path -split ';' | ForEach-Object { $_.TrimEnd('\') }) -notcontains (Split-Path $exe)) { Fail "PATH: $path" }
     if ($Next) {
         $old = $Msi
         $Msi = $Next

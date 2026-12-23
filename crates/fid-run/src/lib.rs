@@ -18,29 +18,46 @@
 //!   returns `Stop(not_retargetable)` before a step marked `retargetable: false` when any
 //!   bound input differs from its recorded default.
 //!
-//! No command is declared here: `program.run@1` and `program.run_batch@1` (`AUTO.RUN.EXEC`,
-//! `AUTO.RUN.BATCH`) call this library. Nothing here panics, uses floating point in a
+//! - [`exec::cmd`]: [`execute_run`], the run from its opened target to its written outcome.
+//! - [`bus`]: `program.run@1` and `project.finalise_run@1`, the first and last entry of a run's
+//!   branch; the process that runs a program (`fid-compose`) issues them around [`execute_run`].
+//!
+//! - [`play`]: operator answers, pause and cancel, and the operator's list of programs
+//!   (`AUTO.RUN.PLAY`).
+//! - [`batch`]: one program over many bindings (`AUTO.RUN.BATCH`), issued in the same way.
+//!
+//! Nothing here panics, uses floating point in a
 //! decision, or converts a unit.
 
+pub mod batch;
+pub mod bus;
 pub mod exec;
 pub mod ledger;
+pub mod play;
 pub mod prepare;
 pub mod record;
+pub mod steps;
 pub mod table;
-pub use table::{bindings_from_table, results_table, CellError, ResultRow, Table};
+pub use table::{bindings_from_table, results_table, take_serials, CellError, ResultRow, Table};
 
 pub use exec::branch::{
     finalise, open_run_target, step_allowed, ExecError, FinalOutcome, RunBus, RunTarget, SetupCause, SetupStage,
-    CREATE_BRANCH_COMMAND, CREATE_RUN_COMMAND, FINALISE_RUN_COMMAND,
+    UnrecordedFile, CREATE_BRANCH_COMMAND, CREATE_RUN_COMMAND, FINALISE_RUN_COMMAND,
+};
+pub use exec::cmd::{
+    execute_run, Progress, RunCtx, RunHost, RunOutcome, HUMAN_REQUIRED, MOTION_UNAVAILABLE, OPERATOR_UNAVAILABLE,
 };
 pub use exec::retarget::{
     GateDecision, NotRetargetable, RetargetGuard, StepGate, StepInfo, StepKey, StepResult, NOT_RETARGETABLE,
 };
 pub use ledger::{run_started, Applied, RunEntry, RunLedger, RUN_COMMAND, RUN_STARTED};
+pub use play::live::{BatchPlace, Live};
+pub use play::said::Said;
 pub use prepare::{
-    decided_lifecycle, prepare_run, BindCtx, BindingSource, InputSource, ProgramRef, RunError, RunFlags, RunIds,
-    RunPlan,
+    decided_lifecycle, prepare_run, sha256_stream, BindCtx, BindingSource, InputSource, ProgramRef, RunError, RunFlags,
+    RunIds, RunPlan,
 };
 pub use record::{
-    record_schema, run_branch, run_params, InputDigest, Outcome, RecordError, RunRecord, RECORD_KEYS, RECORD_SCHEMA,
+    record_schema, run_branch, run_params, run_stage, InputDigest, Outcome, RecordError, RunRecord, RECORD_KEYS,
+    RECORD_SCHEMA,
 };

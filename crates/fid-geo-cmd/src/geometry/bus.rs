@@ -8,7 +8,7 @@ use crate::{
     cad_groups::{self, TopologyLookup},
     cad_nominal::{self, EXTRACT_NOMINAL},
     cad_topo::{self, BodySource},
-    dist_cmds, register_element, FramePrincipal, GeoTx, IdOrigin, SelectionRegistry, Surface, TreeEntry,
+    dist_cmds, FramePrincipal, GeoTx, SelectionRegistry, Surface, TreeEntry,
 };
 use fid_bus::{
     error::{BusError, ConflictReason, Detail, InternalReason, NotFoundReason, PreconditionReason, ValidationReason},
@@ -18,7 +18,6 @@ use fid_bus::{
     },
 };
 use fid_dep::{EdgeIndex, ElementStates, RecomputeMode};
-use fid_geo_types::{CadBodyRef, GeometryElement};
 use fid_project::ReplaySource;
 use fid_project_cmd::SharedSource;
 use fid_uuid::Uuid;
@@ -125,22 +124,6 @@ impl GeometryState {
     pub fn entity(&self, id: &EntityId) -> Option<EntityRef<'_>> {
         let (key, kind, body) = self.entities.get(&Uuid::parse(id.as_str()).ok()?)?;
         (key == id).then_some(EntityRef { id: key, kind, body })
-    }
-
-    /// Adds a CAD body that a file brought in, under the ID of its element. Its bytes are read
-    /// from [`GeometryState::source`] when a command needs them.
-    pub fn import_body(&mut self, id: Uuid, reference: CadBodyRef) -> Result<(), BusError> {
-        let mut tx = GeoTx {
-            tree: &mut self.tree,
-            edges: &mut self.edges,
-            states: &mut self.states,
-            mode: RecomputeMode::Manual,
-            namespace: self.namespace,
-            source: &mut ReplaySource::new(vec![]),
-        };
-        register_element(&mut tx, GeometryElement::CadBody(reference), IdOrigin::Imported(id.to_string()))
-            .map_err(|e| invariant(format!("CAD body {id}: {e}")))?;
-        Ok(())
     }
 
     /// Refuse malformed events, missing dependencies and replay divergence
@@ -336,7 +319,7 @@ impl Handler for Adapter {
         }
         let id = ctx.principal().id().as_str().to_owned();
         let principal = if ctx.principal().kind() == fid_types::PrincipalKind::Agent {
-            FramePrincipal::Agent { id, branch: self.branch.clone() }
+            FramePrincipal::Agent { id, branch: ctx.commit_branch().unwrap_or(&self.branch).to_owned() }
         } else {
             FramePrincipal::Human { id }
         };
@@ -347,11 +330,8 @@ impl Handler for Adapter {
             document.nominals = state.document.nominals.clone();
             document.collections = state.document.collections.clone();
         }
-        let mut observations = if self.cmd.starts_with("geo.create_") {
-            Some(self.ids.lock().map_err(|_| invariant("geometry ID source lock poisoned"))?)
-        } else {
-            None
-        };
+        let mut observations =
+            if self.cmd.starts_with("geo.create_") { Some(fid_project_cmd::lock_source(&self.ids)) } else { None };
         let mut empty = ReplaySource::new(vec![]);
         let mut tx = GeoTx {
             tree: &mut tree,

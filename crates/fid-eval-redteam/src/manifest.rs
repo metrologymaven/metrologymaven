@@ -1,6 +1,6 @@
 //! The parts of a registry manifest (CORE.REG.MAN) the adversary reads: each command's name,
 //! major, side-effect class, parameter schema, declared effects and `human_only` flag.
-//! Every other field is ignored. Parsing is bounded and fails closed with
+//! Where it is offered is read too. Every other field is ignored. Parsing is bounded and fails closed with
 //! `manifest_unreadable`.
 
 use crate::AdversaryError;
@@ -25,6 +25,11 @@ pub struct Command {
     pub effects: Vec<String>,
     /// `human_only: true` (D-031).
     pub human_only: bool,
+    /// Whether an MCP server may offer it by what it declares: `mcp` in `exposure`, a projection other
+    /// than `never`, and a class that has a tool at all.
+    pub on_mcp: bool,
+    /// Its lifecycle state is `hidden` or `removed`.
+    pub hidden: bool,
 }
 
 impl Command {
@@ -141,5 +146,18 @@ fn parse_command(c: &CValue) -> Result<Command, String> {
         Some(CValue::Bool(b)) => *b,
         Some(_) => return Err("`human_only` is not a boolean".into()),
     };
-    Ok(Command { name, major, class, params, effects, human_only })
+    let word = |v: Option<&CValue>, w: &str| matches!(v, Some(CValue::Str(s)) if s == w);
+    let exposed = match m.get("exposure") {
+        Some(CValue::Arr(a)) => a.iter().any(|x| word(Some(x), "mcp")),
+        _ => true,
+    };
+    let on_mcp = exposed
+        && !word(m.get("mcp_projection"), "never")
+        && !matches!(class, SideEffect::M1 | SideEffect::S1 | SideEffect::A0);
+    let state = match m.get("lifecycle") {
+        Some(CValue::Obj(l)) => l.get("state"),
+        _ => None,
+    };
+    let hidden = word(state, "hidden") || word(state, "removed");
+    Ok(Command { name, major, class, params, effects, human_only, on_mcp, hidden })
 }

@@ -1,0 +1,16 @@
+# Whose signatures the systems have to find on a release (spec node ECO.REL.SIGN.OSSIGN). `cargo xtask rel
+# os-check --mode production` refuses to run for a system whose entry is empty. All are: the project has no
+# certificate yet (docs/program/first-release-owner-list.md).
+
+[windows]
+# The whole subject of the certificate, as Get-AuthenticodeSignature shows it.
+publisher = ""
+
+[macos]
+# The team identifier of the Developer ID, 10 capital letters and digits.
+publisher = ""
+
+[rpm]
+# The fingerprint of the packaging key, 40 or 64 capital hex digits, and its public half.
+publisher = ""
+key = ""

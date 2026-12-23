@@ -6,4 +6,5 @@
 pub mod class;
 pub mod egress;
 pub mod fs;
+pub mod mcp;
 pub mod projection;

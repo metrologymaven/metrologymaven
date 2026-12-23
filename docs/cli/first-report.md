@@ -165,6 +165,23 @@ journal entry: sha256:…
 result: {…"element":"<hole-points>","points":4}
 ```
 
+When you have many points, put them in a file instead. Save this as `corner.json` in the folder `incoming`. In such a
+file, points are in metres:
+
+```json corner.json
+{ "name": "Corner points", "points": [[0, 0, 0.01], [0, 0.02, 0.01], [0, 0, 0.015], [0, 0.02, 0.015]] }
+```
+
+```sh
+fid geo create-point-set --params root:in/corner.json
+```
+
+```text
+geo.create_point_set@1: committed
+journal entry: sha256:…
+result: {…"element":"<corner-points>","points":4}
+```
+
 ## 5. Fit planes and a circle
 
 ```sh
