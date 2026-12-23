@@ -258,9 +258,11 @@ pub fn frame_text(frame: fid_geo_types::FrameRef) -> CValue {
     text(&Uuid::from_bytes(frame.to_bytes()).to_string())
 }
 
+/// `asked` is the place that was typed and its distance from the point that was read, in metres.
 fn label_value(
     [frame, quantity]: [(&'static str, CValue); 2],
     anchor: &[f64],
+    asked: Option<([f64; 3], Option<f64>)>,
     field: Digest,
     hit: Option<(u64, f64)>,
     limited: bool,
@@ -268,6 +270,8 @@ fn label_value(
     obj([
         ("edge_limited", CValue::Bool(limited)),
         ("anchor", sect::numbers(anchor)),
+        ("asked_at_m", asked.map_or(CValue::Null, |(at, _)| sect::numbers(&at))),
+        ("asked_distance_m", asked.and_then(|(_, d)| d).map_or(CValue::Null, CValue::Num)),
         frame,
         quantity,
         ("point", hit.map_or(CValue::Null, |(i, _)| CValue::Num(i as f64))),
@@ -293,6 +297,8 @@ fn label(p: &Project, a: &Args) -> Result<Pending> {
         let status = if value == CValue::Null { DevStatus::NoMatch } else { DevStatus::Valid };
         let value = obj([
             ("anchor", member("position")?),
+            ("asked_at_m", CValue::Null),
+            ("asked_distance_m", CValue::Null),
             ("edge_limited", CValue::Bool(false)),
             ("frame", member("frame")?),
             ("quantity", member("quantity")?),
@@ -316,6 +322,8 @@ fn label(p: &Project, a: &Args) -> Result<Pending> {
     }
     let points = points(p, field.source, field.values.len())?;
     let mut hit = None;
+    // A value stands where it was measured. Without one the label stays where it was asked for.
+    let (mut anchor, mut distance) = (at, None);
     if !points.is_empty() {
         let tree = PointTree::build(points, 1).map_err(|_| invalid())?;
         // Nearest first, ties by lowest index.
@@ -326,8 +334,12 @@ fn label(p: &Project, a: &Args) -> Result<Pending> {
             field.values.get(i).filter(|_| valid).map(|v| (n.index, *v))
         });
     }
+    if let Some((i, _)) = hit {
+        anchor = points.point(i).ok_or_else(invalid)?;
+        distance = Some(at.iter().zip(anchor).map(|(a, b)| (a - b) * (a - b)).sum::<f64>().sqrt());
+    }
     let limited = hit.is_some_and(|(i, _)| field.marked.is_some_and(|m| m.get(i as usize) == Some(&true)));
-    let value = label_value(p.field_kind(id)?, &at, field.digest, hit, limited);
+    let value = label_value(p.field_kind(id)?, &anchor, Some((at, distance)), field.digest, hit, limited);
     let inputs = vec![id, field.source];
     Ok(Pending { inputs, outputs: vec![Record::element("label", id, value.clone())?], report: value, effect: None })
 }
@@ -349,7 +361,7 @@ fn labels(p: &Project, a: &Args) -> Result<Pending> {
             };
             let at: Vec<f64> = at.iter().filter_map(|v| if let CValue::Num(x) = v { Some(*x) } else { None }).collect();
             let v = field.values.get(*i as usize).ok_or_else(invalid)?;
-            let value = label_value(p.field_kind(found.source)?, &at, field.digest, Some((*i as u64, *v)), false);
+            let value = label_value(p.field_kind(found.source)?, &at, None, field.digest, Some((*i as u64, *v)), false);
             placed.push(obj([("anchor", sect::numbers(&at)), ("value", CValue::Num(*v))]));
             outputs.push(Record::element("label", found.source, value)?);
         }

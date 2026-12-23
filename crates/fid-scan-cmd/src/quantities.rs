@@ -16,7 +16,7 @@ const LENGTHS: &[(&str, &str)] = &[
     ("compare.surface_cad", "max mean min not_judged.largest_distance"),
     ("compare.surface_bin", "summary[].lower summary[].upper"),
     ("compare.extreme_search", "negative[].position[] negative[].value positive[].position[] positive[].value"),
-    ("compare.point_add_label", "anchor[] value"),
+    ("compare.point_add_label", "anchor[] asked_at_m[] asked_distance_m value"),
     ("compare.point_add_labels_extremes", "placed[].anchor[] placed[].value"),
     ("compare.thickness_wall", "max mean min min_with_edges"),
     ("compare.thickness_material", "max mean min min_with_edges"),
@@ -87,9 +87,9 @@ pub(crate) fn result_schema(id: &str, reads: bool) -> CValue {
         // The project adds what it doubts, such as a nominal of which nobody said that it is the design.
         if let CValue::Obj(o) = &mut whole {
             if let Some(CValue::Obj(properties)) = o.get_mut("properties") {
-                properties.insert("warnings".into(), CValue::Obj(BTreeMap::from([("type".into(), text("array"))])));
-                properties
-                    .insert("warnings_total".into(), CValue::Obj(BTreeMap::from([("type".into(), text("string"))])));
+                let kind = |k: &str| CValue::Obj(BTreeMap::from([("type".into(), text(k))]));
+                properties.insert("warnings".into(), kind("array"));
+                properties.insert("warnings_total".into(), kind("string"));
             }
         }
         return whole;

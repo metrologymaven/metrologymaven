@@ -105,6 +105,12 @@ pub struct FreeParts {
     pub viewport: Arc<fid_view::named::Store>,
     pub roots: Arc<fid_bus::policy::fs::Roots>,
     pub commands: Arc<Commands>,
+    /// The org recording policy the capture commands ask first.
+    pub capture_policy: fid_capture::rec::policy::RecordingPolicy,
+    /// Makes the encoder for videos, in a host that has one.
+    pub video_encoder: Option<crate::capture::VideoEncoder>,
+    /// The recording of the open project.
+    pub live: crate::capture::session::Live,
     pub(crate) life: crate::lifecycle::LifeParts,
 }
 
@@ -204,7 +210,7 @@ macro_rules! reads {
 }
 
 /// One entry per `fid_registry_build::SOURCES` entry, same crates, same order (REQ-001).
-pub const HANDLER_SOURCES: [HandlerSource; 46] = [
+pub const HANDLER_SOURCES: [HandlerSource; 47] = [
     HandlerSource {
         krate: "fid-accept",
         project: |set, parts| crate::quality::accept(set, &parts.free, true),
@@ -213,6 +219,7 @@ pub const HANDLER_SOURCES: [HandlerSource; 46] = [
     src("fid-agent", crate::proposals::agent),
     src("fid-align", crate::inspection::align::register),
     src("fid-bus", crate::requests::register),
+    src("fid-capture", crate::capture::register),
     src("fid-catalog", crate::inspection::catalog),
     src("fid-construct-cmd", construct_cmd),
     src("fid-dec", crate::decisions::register),

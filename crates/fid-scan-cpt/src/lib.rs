@@ -19,7 +19,7 @@
 //! # Statements and records
 //!
 //! No place on a scan is decided (D-130): a scan samples a surface. Each gets its value, a comparison with
-//! its limits, a statement of what was measured around it and how large a defect could have been missed
+//! its limits, a statement of how many measured points around it lie within the limits
 //! ([`fid_scan_cmd::Around`]), and a list of what speaks against relying on the value.
 //!
 //! The record goes through the builder of `GDT.CHAR.RECORD`, with the outcome `NOT_DECIDABLE(sampled_only)`. The

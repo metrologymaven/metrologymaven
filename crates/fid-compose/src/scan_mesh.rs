@@ -12,6 +12,8 @@ use fid_geo_frame::Rigid;
 use fid_geo_types::Mesh;
 use fid_io_mesh::tmf;
 use fid_io_reg::{Budget, Principal};
+use fid_project::{StageListing, Uuid};
+use fid_project_cmd::BusView;
 
 /// Kind of a value that an import brought in.
 pub(crate) const VALUE_KIND: &str = "ImportedValue";
@@ -52,6 +54,10 @@ pub(crate) fn decode(body: &V) -> Result<Mesh, BusError> {
     }
     let triangles: Vec<_> = mesh.triangles().map(|[a, b, c]| if inside_out { [a, c, b] } else { [a, b, c] }).collect();
     Mesh::from_points(mesh.frame(), &points, &triangles).map_err(|_| bad("mesh"))
+}
+
+pub(crate) fn active_stage(view: &dyn StateView, namespace: Uuid) -> Result<Uuid, BusError> {
+    Ok(StageListing::read(&BusView(view), namespace).map_err(|e| fid_project_cmd::tree::to_bus_error(&e))?.active_stage)
 }
 
 /// The value with this digest.

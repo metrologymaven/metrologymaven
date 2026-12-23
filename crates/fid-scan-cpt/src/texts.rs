@@ -31,6 +31,23 @@ const HELP: &[(&str, &str)] = &[
     ),
 ];
 
+/// One call of each command that shows how its values are written.
+const EXAMPLES: &[(&str, &str)] = &[
+    (
+        "compare.point_create",
+        r#"{"direction":[0,0,1],"lower":{"unit":"mm","value":"-0.1"},"nominal":"CAD_ID","position":[{"unit":"mm","value":"15"},{"unit":"mm","value":"15"},{"unit":"mm","value":"20"}],"search_radius":{"unit":"mm","value":"1"},"upper":{"unit":"mm","value":"0.1"}}"#,
+    ),
+    ("compare.point_evaluate", r#"{"actual":"SCAN_ID","points":["POINT_ID"]}"#),
+    (
+        "compare.edge_create_points",
+        r#"{"component":"trim","edge_comparison":"EDGE_COMPARISON_ID","lower":{"unit":"mm","value":"-0.5"},"stations":[0,5],"upper":{"unit":"mm","value":"0.5"}}"#,
+    ),
+    (
+        "compare.thickness_create_points",
+        r#"{"field":"THICKNESS_ID","indices":[0,25],"lower":{"unit":"mm","value":"2.9"},"upper":{"unit":"mm","value":"3.1"}}"#,
+    ),
+];
+
 /// Every parameter, or `command parameter` where one command needs its own text.
 const PARAMS: &[(&str, &str)] = &[
     ("actual", "The scan to read, a cloud or a mesh; needed for points on a nominal."),
@@ -73,7 +90,9 @@ pub(crate) fn describe(def: &mut CommandDef) {
     if let Some(help) = of(HELP, def.id.as_str()) {
         def.description = help.to_owned();
     }
+    let example = of(EXAMPLES, def.id.as_str()).and_then(|e| fid_canon::parse(e.as_bytes()).ok());
     let CValue::Obj(schema) = &mut def.params_schema else { return };
+    schema.extend(example.map(|e| ("examples".to_owned(), CValue::Arr(vec![e]))));
     let Some(CValue::Obj(properties)) = schema.get_mut("properties") else { return };
     for (name, property) in properties {
         // The common text of an alignment says what holds without one.
@@ -94,6 +113,7 @@ mod tests {
         for def in command_defs().unwrap() {
             assert_eq!(def.description, of(HELP, def.id.as_str()).unwrap());
             let CValue::Obj(schema) = &def.params_schema else { panic!() };
+            assert!(schema.contains_key("examples"), "{}", def.id);
             let Some(CValue::Obj(properties)) = schema.get("properties") else { panic!() };
             for (name, p) in properties {
                 let CValue::Obj(p) = p else { panic!() };

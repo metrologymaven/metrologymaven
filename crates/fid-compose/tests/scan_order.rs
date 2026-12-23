@@ -176,7 +176,7 @@ impl Shop {
             self.past.last_mut().unwrap().values.insert(text(point, "char"), value);
         }
         if let Some(now) = self.past.last_mut() {
-            now.unread.retain(|id| !made.contains(id));
+            made.iter().for_each(|id| _ = now.unread.remove(id));
         }
         Some(made)
     }

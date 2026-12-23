@@ -26,6 +26,7 @@
 
 pub mod app;
 mod assets;
+mod capture;
 mod cli;
 mod compose;
 mod decisions;

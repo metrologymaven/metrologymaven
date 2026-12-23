@@ -135,9 +135,9 @@ commands:
   content-status --report <file> --root <dir> --out <dir> [--update-manifests] [--json]
   tut-check --root <dir> --apps <file> --app-status <file> [--fid <binary> --examples <dir> --run] [--json]
   book-check --src <dir> --apps <file> --parity <file> --rules <file> [--fid <binary> --examples <dir> --run] [--json]
-  video-edl --package <dir> [--json]
+  video-edl --package <dir> [--frames <dir> --compare <program> | --decoder <dav1d>] [--timeout <s>] [--json]
   video-captions --package <dir> --roster <file> --author <id> [--json]
-  video-package --package <dir> --roster <file> --author <id> [--json]
+  video-package --package <dir> --roster <file> --author <id> [--frames <dir> --compare <program> | --decoder <dav1d>] [--timeout <s>] [--json]
   video-embed --package <dir> --status <file> --out <file>
   shot-check --root <dir> [--json]
   chan-check <inventory> [--json]
