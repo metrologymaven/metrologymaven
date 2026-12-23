@@ -16,7 +16,7 @@ const LENGTHS: &[(&str, &str)] = &[
     ("compare.surface_cad", "max mean min not_judged.largest_distance"),
     ("compare.surface_bin", "summary[].lower summary[].upper"),
     ("compare.extreme_search", "negative[].position[] negative[].value positive[].position[] positive[].value"),
-    ("compare.point_add_label", "anchor[] value"),
+    ("compare.point_add_label", "anchor[] asked_at_m[] asked_distance_m value"),
     ("compare.point_add_labels_extremes", "placed[].anchor[] placed[].value"),
     ("compare.thickness_wall", "max mean min min_with_edges"),
     ("compare.thickness_material", "max mean min min_with_edges"),
