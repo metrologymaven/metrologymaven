@@ -977,6 +977,8 @@ struct Seen {
     unsure: Vec<V3>,
     /// A point of a scan that is not judged at all lies right at the place.
     doubtful: bool,
+    /// How far, squared, points without an answer near the place are beside its line, with the spacing of their scan.
+    lost: Vec<(f64, f64)>,
     /// The smallest distance between the points of the face in one scan.
     spacing: f64,
     /// The largest noise of the scans.
@@ -993,6 +995,7 @@ impl Default for Seen {
             face: Vec::new(),
             unsure: Vec::new(),
             doubtful: false,
+            lost: Vec::new(),
             spacing: f64::INFINITY,
             noise: 0.,
             placed: false,
@@ -1006,12 +1009,22 @@ impl Seen {
         let here = HERE * spacing;
         self.doubtful |= u * u + v * v <= here * here && up.abs() <= site.probe.search_radius;
     }
-    /// Notes a point without an answer: at the place it takes the value away at any height, as on the bottom of a
-    /// deep hole, because the value would be read from the points beside it.
+    /// Notes a point without an answer, at any height, as on the bottom of a deep hole ([`Seen::hidden`]).
     fn lost(&mut self, site: &Site<'_>, at: V3, spacing: f64) {
         let ([u, v], _) = site.seen(at);
-        let here = HERE * spacing;
-        self.doubtful |= u * u + v * v <= here * here;
+        if u * u + v * v <= HERE * spacing * HERE * spacing {
+            self.lost.push((u * u + v * v, spacing));
+        }
+    }
+    /// Whether a point without an answer takes the value away, because the value would be read from the points
+    /// beside it: it is within one spacing of the line through the place, or no point of the face is nearer.
+    fn hidden(&self, site: &Site<'_>) -> bool {
+        let beside = |q: &V3| {
+            let ([u, v], _) = site.seen(*q);
+            u * u + v * v
+        };
+        let nearest = self.face.iter().map(beside).fold(f64::INFINITY, |a, b| if b < a { b } else { a });
+        self.lost.iter().any(|(b, spacing)| *b < spacing * spacing || *b <= nearest)
     }
     /// Counts a point; whether it is one of the face that was not left out.
     fn take(&mut self, by: &Judge<'_>, foot: V3, of: Of, (root, index): (Uuid, u64), left_out: bool) -> bool {
@@ -1076,6 +1089,7 @@ impl Seen {
     }
 
     fn done(self, site: &Site<'_>, allowed: &Allowed, closed: Option<bool>) -> Result<Around> {
+        let hidden = self.hidden(site);
         let mut told = self.told;
         let mut d = self.deviations;
         d.sort_by(f64::total_cmp);
@@ -1088,7 +1102,7 @@ impl Seen {
             dot(v, v)
         };
         let near = |all: &[V3]| all.iter().any(|q| off(q) <= here * here);
-        told.nothing_here = self.doubtful || near(&self.unsure) || !near(&self.face);
+        told.nothing_here = self.doubtful || hidden || near(&self.unsure) || !near(&self.face);
         let reach = 0. - allowed.lower - TOGETHER;
         told.thin = if reach > 0. { site.thickness(site.probe.position, reach)? } else { None };
         // Whether the nominal is closed matters only for the size.
