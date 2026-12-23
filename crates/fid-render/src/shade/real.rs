@@ -15,10 +15,11 @@ use crate::{
 use bytemuck::{Pod, Zeroable};
 use fid_types::Digest;
 use fid_view_state::{
-    draw::{cross, dot, opacity, sub, unit, Mesh, MeshDisplayMode, Paint, Point, Scene, Vertex},
+    draw::{cross, dot, opacity, sub, unit, Mesh, MeshDisplayMode, Paint, Point, Scene, Triangle, Vertex},
     state::ViewState,
 };
-use wgpu::{self as g, util::DeviceExt as _};
+use std::collections::BTreeMap;
+use wgpu::{self as g};
 
 /// How a scene is drawn.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -61,12 +62,31 @@ pub fn notes(material: &Material, compared: bool, contact: bool) -> Vec<String> 
         out.push("Smoother than the data: normals averaged");
     }
     if contact {
-        out.push("Shadow below the part added");
+        out.push(SHADOW_WORDS);
     }
     if compared {
         out.push("The colours are not lit");
     }
     out.into_iter().map(str::to_owned).collect()
+}
+
+pub const SHADOW_WORDS: &str = "Shadow below the part added";
+/// Whether a shadow that is asked for under the parts can be there: not from below, not where a part is cut, not
+/// over a transparent background and not under points, which keep no light off.
+pub fn has_shadow(scene: &Scene, view: &ViewState, alpha: f64) -> bool {
+    let c = &view.camera;
+    let down = unit(sub(c.target_m, c.eye_m))[2] < -0.05;
+    let solid = |m: &Mesh| !m.triangles.is_empty() && opacity(view, m.entity) > 0.;
+    alpha >= 1. && view.clips.is_empty() && down && scene.meshes.iter().any(solid)
+}
+/// The least share of its light that is left of a triangle in a hollow.
+fn share(hollows: Hollows, t: &Triangle) -> f32 {
+    let code = t.colour.map(|x| (coded(x) * 255.).round() as u8);
+    hollows.iter().find(|h| h.0 == code && t.paint == Paint::Flat).map_or(1., |h| h.1)
+}
+/// Whether any colour of the scene may be darker in a hollow.
+pub fn has_hollows(scene: &Scene, hollows: Hollows) -> bool {
+    scene.meshes.iter().flat_map(|m| &m.triangles).any(|t| share(hollows, t) < 1.)
 }
 
 /// Why the measuring look was drawn although the realistic one was asked for.
@@ -87,7 +107,8 @@ impl Instead {
             Self::Room => "Measuring view: too large for this graphics card",
         }
     }
-    pub(crate) fn of(scene: &Scene, view: &ViewState) -> Option<Self> {
+    /// What is known before anything is drawn.
+    pub fn of(scene: &Scene, view: &ViewState) -> Option<Self> {
         let seen = |id| opacity(view, id);
         let all = scene.meshes.iter().map(|m| m.entity).chain(scene.points.iter().map(|p| p.0));
         if all.map(seen).any(|a| a > 0. && a < 1.) {
@@ -259,6 +280,23 @@ pub(crate) struct Real {
     has_floor: bool,
     /// The picture that the sums belong to, and the frames in them.
     picture: Option<(Vec<u8>, u32)>,
+    /// What the card had no room for, so that it is not sent again for every frame.
+    too_large: Option<(Key, Key, [u32; 2])>,
+}
+
+/// Runs `f`, and says it when the card has no memory left for what it makes.
+fn on_card<T>(d: &g::Device, f: impl FnOnce() -> Result<T, HeadlessError>) -> Result<T, HeadlessError> {
+    d.push_error_scope(g::ErrorFilter::Validation);
+    d.push_error_scope(g::ErrorFilter::OutOfMemory);
+    let made = f();
+    let full = pollster::block_on(d.pop_error_scope());
+    // What is made of something that had no memory is invalid too, which says nothing more.
+    let invalid = pollster::block_on(d.pop_error_scope());
+    match (full, invalid) {
+        (Some(_), _) => Err(HeadlessError::MeshTooLarge),
+        (None, Some(e)) => Err(HeadlessError::Gpu(e.to_string())),
+        (None, None) => made,
+    }
 }
 
 /// The directions of the light and what comes from everywhere on a surface.
@@ -538,6 +576,9 @@ impl Room {
         if bytes > d.limits().max_buffer_size.min(d.limits().max_storage_buffer_binding_size.into()) {
             return Err(HeadlessError::SizeExceedsAdapterLimit);
         }
+        on_card(d, || Ok(Self::fill(d, pipes, size, bytes)))
+    }
+    fn fill(d: &g::Device, pipes: &Pipes, size: [u32; 2], bytes: u64) -> Self {
         let maps = [(); 4].map(|()| texture(d, "light", size, MAP));
         let sums = [(); 4].map(|()| {
             d.create_buffer(&g::BufferDescriptor {
@@ -562,7 +603,7 @@ impl Room {
         };
         let add = bind("add", &pipes.maps, &maps, sums_from(24));
         let mean = bind("mean", &pipes.done, &[], sums_from(28));
-        Ok(Self { size, maps, depth: texture(d, "depth", size, DEPTH_FORMAT), add, mean })
+        Self { size, maps, depth: texture(d, "depth", size, DEPTH_FORMAT), add, mean }
     }
 }
 
@@ -573,57 +614,78 @@ fn drawn(mesh: &Mesh, v: Vertex, origin: Point) -> [f32; 3] {
     std::array::from_fn(|k| p[k] + v.normal[k] as f32 * by)
 }
 
+/// Triangles or points near an origin.
+struct Bin {
+    origin: Point,
+    words: Vec<u32>,
+}
 struct Packer<'a> {
-    device: &'a g::Device,
+    on: (&'a g::Device, &'a g::Queue),
     layout: &'a g::BindGroupLayout,
     chunks: Vec<Chunk>,
-    words: Vec<u32>,
-    origin: Point,
+    /// What is not yet sent, by its place in space, and the bin that is being filled.
+    bins: BTreeMap<Cell, Bin>,
+    now: Cell,
     /// Words of one triangle or point, and its vertices.
     item: usize,
     corners: usize,
 }
-impl Packer<'_> {
-    /// Closes the chunk when it is full or these points are too far from its origin for a short float.
-    fn begin(&mut self, points: &[Point]) -> Result<(), HeadlessError> {
-        let near = |o: Point| points.iter().all(|p| sub(*p, o).iter().all(|x| x.abs() <= 1.));
-        if !near(self.origin) || self.words.len() >= CHUNK * WORDS {
-            self.flush()?;
-            self.origin = points.first().copied().unwrap_or([0.; 3]);
+/// Size of a cell as a power of two in metres, and its place.
+type Cell = (i32, [i64; 3]);
+impl<'a> Packer<'a> {
+    fn new(on: (&'a g::Device, &'a g::Queue), layout: &'a g::BindGroupLayout, item: usize, corners: usize) -> Self {
+        Self { on, layout, chunks: vec![], bins: BTreeMap::new(), now: (0, [0; 3]), item, corners }
+    }
+    /// The bin for these points, and its origin. No point is much further from the origin than a metre, or than
+    /// the size of its own triangle, because a short float has only so many digits.
+    fn bin(&mut self, points: &[Point]) -> Result<&mut Bin, HeadlessError> {
+        let first = points.first().copied().unwrap_or([0.; 3]);
+        let far = |o: Point| points.iter().flat_map(|p| sub(*p, o)).fold(0f64, |a, x| a.max(x.abs()));
+        if self.bins.get(&self.now).is_none_or(|b| far(b.origin) > 1.) {
+            let level = far(first).max(1.).log2().ceil() as i32;
+            let cell = f64::from(level).exp2();
+            self.now = (level, first.map(|x| (x / cell).floor() as i64));
         }
-        Ok(())
+        if self.bins.get(&self.now).is_some_and(|b| b.words.len() >= CHUNK * WORDS) {
+            if let Some(full) = self.bins.remove(&self.now) {
+                self.send(full)?;
+            }
+        }
+        Ok(self.bins.entry(self.now).or_insert(Bin { origin: first, words: vec![] }))
     }
     fn flush(&mut self) -> Result<(), HeadlessError> {
-        if self.words.is_empty() {
+        std::mem::take(&mut self.bins).into_values().try_for_each(|b| self.send(b))
+    }
+    fn send(&mut self, Bin { origin, words }: Bin) -> Result<(), HeadlessError> {
+        if words.is_empty() {
             return Ok(());
         }
-        let words = std::mem::take(&mut self.words);
         let count = u32::try_from(words.len() / self.item * self.corners).map_err(|_| HeadlessError::MeshTooLarge)?;
-        let limits = self.device.limits();
-        let bytes = words.len() as u64 * 4;
-        if bytes > limits.max_buffer_size.min(limits.max_storage_buffer_binding_size.into()) {
+        let (d, queue) = self.on;
+        let (limits, size) = (d.limits(), words.len() as u64 * 4);
+        if size > limits.max_buffer_size.min(limits.max_storage_buffer_binding_size.into()) {
             return Err(HeadlessError::MeshTooLarge);
         }
-        let triangles = self.device.create_buffer_init(&g::util::BufferInitDescriptor {
-            label: Some("kept triangles"),
-            contents: bytemuck::cast_slice(&words),
-            usage: g::BufferUsages::STORAGE,
-        });
-        let camera = self.device.create_buffer(&g::BufferDescriptor {
-            label: Some("chunk camera"),
-            size: std::mem::size_of::<ChunkUniform>() as u64,
-            usage: g::BufferUsages::UNIFORM | g::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let group = self.device.create_bind_group(&g::BindGroupDescriptor {
-            label: Some("chunk"),
-            layout: self.layout,
-            entries: &[
-                g::BindGroupEntry { binding: 0, resource: camera.as_entire_binding() },
-                g::BindGroupEntry { binding: 1, resource: triangles.as_entire_binding() },
-            ],
-        });
-        self.chunks.push(Chunk { origin: self.origin, camera, group, count });
+        let buffer = |label, size, usage| {
+            let usage = usage | g::BufferUsages::COPY_DST;
+            d.create_buffer(&g::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false })
+        };
+        let chunk = on_card(d, || {
+            let triangles = buffer("kept triangles", size, g::BufferUsages::STORAGE);
+            let uniform = std::mem::size_of::<ChunkUniform>() as u64;
+            let camera = buffer("chunk camera", uniform, g::BufferUsages::UNIFORM);
+            let group = d.create_bind_group(&g::BindGroupDescriptor {
+                label: Some("chunk"),
+                layout: self.layout,
+                entries: &[
+                    g::BindGroupEntry { binding: 0, resource: camera.as_entire_binding() },
+                    g::BindGroupEntry { binding: 1, resource: triangles.as_entire_binding() },
+                ],
+            });
+            queue.write_buffer(&triangles, 0, bytemuck::cast_slice(&words));
+            Ok(Chunk { origin, camera, group, count })
+        })?;
+        self.chunks.push(chunk);
         Ok(())
     }
 }
@@ -633,7 +695,7 @@ const POINT_WORDS: usize = 9;
 const CONTACT: f32 = 0.6;
 impl Store {
     fn new(
-        d: &g::Device,
+        on: (&g::Device, &g::Queue),
         pipes: &Pipes,
         (scene, over): (&Scene, usize),
         of: Of,
@@ -645,7 +707,6 @@ impl Store {
         let mut parts = Vec::with_capacity(scene.meshes.len());
         let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
         let mut bytes = 0;
-        let origin = [f64::NAN; 3];
         for (place, mesh) in scene.meshes.iter().enumerate().filter(|(i, _)| (*i >= over) == (of == Of::Writing)) {
             let unlit = of == Of::Parts && mesh.triangles.iter().any(|t| t.paint != Paint::Lit);
             let features = if unlit && mesh.mode == MeshDisplayMode::ShadedEdges {
@@ -653,8 +714,12 @@ impl Store {
             } else {
                 &[]
             };
-            let mut p = Packer { device: d, layout, chunks: vec![], words: vec![], origin, item: WORDS, corners: 3 };
+            if !(1..=500).contains(&mesh.exaggeration) {
+                return Err(HeadlessError::InvalidGeometry);
+            }
+            let mut p = Packer::new(on, layout, WORDS, 3);
             for t in &mesh.triangles {
+                finite(t.colour)?;
                 let tri = mesh.triangle(t).ok_or(HeadlessError::InvalidGeometry)?;
                 for v in &tri {
                     if v.normal.iter().chain([&v.deviation_m]).any(|x| !x.is_finite()) {
@@ -662,37 +727,35 @@ impl Store {
                     }
                     reach(&mut lo, &mut hi, v.position)?;
                 }
-                p.begin(&tri.map(|v| v.position))?;
+                let Bin { origin, words } = p.bin(&tri.map(|v| v.position))?;
                 for v in tri {
-                    p.words.extend(drawn(mesh, v, p.origin).map(f32::to_bits));
+                    words.extend(drawn(mesh, v, *origin).map(f32::to_bits));
                 }
-                p.words.extend(tri.map(|v| packed(v.normal)));
-                p.words.extend(t.colour.map(f32::to_bits));
+                words.extend(tri.map(|v| packed(v.normal)));
+                words.extend(t.colour.map(f32::to_bits));
                 let mut mask = 0;
                 for k in 0..3 {
                     let mut pair = [t.corners[(k + 1) % 3], t.corners[(k + 2) % 3]];
                     pair.sort_unstable();
                     mask |= u32::from(features.binary_search(&pair).is_ok()) << k;
                 }
-                let code = t.colour.map(|x| (coded(x) * 255.).round() as u8);
-                let share = hollows.iter().find(|h| h.0 == code && t.paint == Paint::Flat).map_or(1., |h| h.1);
                 // Bit 7: as it is, without lines.
-                p.words.extend([t.id[0], t.id[1], mask | (t.paint as u32) << 3 | u32::from(of == Of::Writing) << 7]);
-                p.words.push((1. - share).to_bits());
+                words.extend([t.id[0], t.id[1], mask | (t.paint as u32) << 3 | u32::from(of == Of::Writing) << 7]);
+                words.push((1. - share(hollows, t)).to_bits());
             }
             p.flush()?;
             bytes += (mesh.triangles.len() * WORDS * 4) as u64;
             parts.push(Kept { entity: mesh.entity, points: false, chunks: p.chunks });
         }
         for (entity, sprites) in scene.points.iter().filter(|_| of == Of::Parts) {
-            let (item, corners) = (POINT_WORDS, 6);
-            let mut p = Packer { device: d, layout, chunks: vec![], words: vec![], origin, item, corners };
+            let mut p = Packer::new(on, layout, POINT_WORDS, 6);
             for s in sprites {
+                finite(s.colour)?;
                 reach(&mut lo, &mut hi, s.position)?;
-                p.begin(&[s.position])?;
-                p.words.extend(sub(s.position, p.origin).map(|x| (x as f32).to_bits()));
-                p.words.extend(s.colour.map(f32::to_bits));
-                p.words.extend([s.id[0], s.id[1], f32::from(s.size_px).to_bits()]);
+                let Bin { origin, words } = p.bin(&[s.position])?;
+                words.extend(sub(s.position, *origin).map(|x| (x as f32).to_bits()));
+                words.extend(s.colour.map(f32::to_bits));
+                words.extend([s.id[0], s.id[1], f32::from(s.size_px).to_bits()]);
             }
             p.flush()?;
             bytes += (sprites.len() * POINT_WORDS * 4) as u64;
@@ -704,21 +767,25 @@ impl Store {
         let floor = if of == Of::Parts && lo[2] <= hi[2] {
             // A square under the lowest place. Only the shadow on it is drawn.
             let (origin, r) = ([centre[0], centre[1], lo[2]], (radius * 2.3) as f32);
-            let mut p = Packer { device: d, layout, chunks: vec![], words: vec![], origin, item: WORDS, corners: 3 };
+            let mut p = Packer::new(on, layout, WORDS, 3);
+            let mut words = Vec::new();
             let at = [[-r, -r, 0.], [r, -r, 0.], [r, r, 0.], [-r, r, 0.]];
             for corners in [[0, 1, 2], [0, 2, 3]] {
-                p.words.extend(corners.iter().flat_map(|c: &usize| at[*c]).map(f32::to_bits));
-                p.words.extend([packed([0., 0., 1.]); 3]);
-                p.words.extend([0; 5]);
-                p.words.extend([256, CONTACT.to_bits()]);
+                words.extend(corners.iter().flat_map(|c: &usize| at[*c]).map(f32::to_bits));
+                words.extend([packed([0., 0., 1.]); 3]);
+                words.extend([0; 5]);
+                words.extend([256, CONTACT.to_bits()]);
             }
-            p.flush()?;
+            p.send(Bin { origin, words })?;
             p.chunks.pop()
         } else {
             None
         };
         Ok(Self { key, hollows, parts, floor, centre, radius, bytes })
     }
+}
+fn finite(colour: [f32; 3]) -> Result<(), HeadlessError> {
+    colour.iter().all(|x| x.is_finite()).then_some(()).ok_or(HeadlessError::InvalidGeometry)
 }
 /// Linear light as sRGB, 0 to 1.
 fn coded(x: f32) -> f32 {
@@ -762,8 +829,31 @@ impl Real {
     pub fn forget(&mut self) {
         self.picture = None;
     }
+    /// Lets everything go that belongs to a scene or a size. Nothing of a frame that failed is used again.
+    pub fn clear(&mut self) {
+        (self.parts, self.writing, self.room, self.picture) = (None, None, None, None);
+    }
     /// Makes ready one more frame of the picture that is asked for.
     pub fn prepare(
+        &mut self,
+        on: (&g::Device, &g::Queue),
+        targets: &FrameTargets,
+        edges: &mut EdgeCache,
+        asked: &Asked<'_>,
+    ) -> Result<Progress, HeadlessError> {
+        let what = (asked.key, asked.writing, [targets.width(), targets.height()]);
+        if self.too_large == Some(what) {
+            return Err(HeadlessError::MeshTooLarge);
+        }
+        let made = self.make_ready(on, targets, edges, asked);
+        if made.is_err() {
+            self.clear();
+        }
+        let is_full = matches!(made, Err(HeadlessError::MeshTooLarge | HeadlessError::SizeExceedsAdapterLimit));
+        self.too_large = is_full.then_some(what);
+        made
+    }
+    fn make_ready(
         &mut self,
         (d, queue): (&g::Device, &g::Queue),
         targets: &FrameTargets,
@@ -783,7 +873,7 @@ impl Real {
         let what = (asked.scene, asked.over);
         if !kept {
             self.parts = None;
-            let store = Store::new(d, pipes, what, Of::Parts, asked.key, asked.hollows, edges)?;
+            let store = Store::new((d, queue), pipes, what, Of::Parts, asked.key, asked.hollows, edges)?;
             sent += store.bytes;
             self.parts = Some(store);
         }
@@ -796,7 +886,7 @@ impl Real {
         if !same {
             self.writing = None;
             if writing.is_some() {
-                let store = Store::new(d, pipes, what, Of::Writing, asked.writing, &[], edges)?;
+                let store = Store::new((d, queue), pipes, what, Of::Writing, asked.writing, &[], edges)?;
                 sent += store.bytes;
                 self.writing = Some(store);
             }
@@ -880,7 +970,7 @@ impl Real {
             diffuse: studio.diffuse,
         };
         queue.write_buffer(&pipes.frame, 0, bytemuck::bytes_of(&u));
-        self.has_floor = asked.contact && c.a >= 1. && asked.view.clips.is_empty() && forward[2] < -0.05;
+        self.has_floor = asked.contact && has_shadow(asked.scene, asked.view, c.a);
         self.picture = Some((picture, before + 1));
         Ok(Progress { done: before + 1, of, level, sent })
     }

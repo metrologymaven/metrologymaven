@@ -1,7 +1,7 @@
 //! Which part of a comparison the realistic look draws as metal (D-135, VIZ.RENDER.SHADE.REAL.PICT): what lies
 //! within the limits, or without limits within the middle band of the key. It says where a value lies and judges
 //! nothing.
-use super::shade::{Limits, Pattern, Shading};
+use super::shade::{KeyBand, Limits, Pattern, Shading};
 use crate::legend::linear;
 use fid_uuid::Uuid;
 use fid_view_state::draw::{Paint, Rgb, Scene};
@@ -9,17 +9,24 @@ use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Metal {
-    /// What lies within these tolerance limits, which the picture marks.
-    Limits(Limits),
+    /// What lies within these tolerance limits and within the scale. A triangle shows its worst corner, and a value
+    /// beyond the scale comes before a corner without any, so what has one of the colours beyond the scale could
+    /// have a corner that was not judged.
+    Limits(Limits, [Option<[u8; 3]>; 2]),
     /// The band of the key with zero inside, by its colour.
     Band([u8; 3]),
     /// No band has zero inside, so nothing is metal.
     Nothing,
 }
 impl Metal {
-    pub fn of(shading: &Shading) -> Self {
+    /// `surface` when the element has triangles: points are never metal.
+    pub fn of(shading: &Shading, surface: bool) -> Self {
+        if !surface {
+            return Self::Nothing;
+        }
         if shading.limits.are_known() {
-            return Self::Limits(shading.limits);
+            let open = |b: Option<&KeyBand>| b.filter(|b| b.pattern == Pattern::Plain).map(|b| b.colour);
+            return Self::Limits(shading.limits, [open(shading.key.first()), open(shading.key.last())]);
         }
         let has_zero = |a: Option<f64>, b: Option<f64>| a.is_some_and(|a| a < 0.) && b.is_some_and(|b| b > 0.);
         let mut same = shading.key.iter().filter(|b| b.pattern == Pattern::Plain && has_zero(b.from, b.to));
@@ -34,7 +41,8 @@ impl Metal {
     /// Whether all of a band of the key is metal, so that its colour is nowhere on the part.
     pub fn has_band(self, colour: [u8; 3], [from, to]: [Option<f64>; 2]) -> bool {
         match self {
-            Self::Limits(l) => {
+            Self::Limits(_, ends) if from.is_none() || to.is_none() || ends.contains(&Some(colour)) => false,
+            Self::Limits(l, _) => {
                 l.lower.is_none_or(|x| from.is_some_and(|f| f >= x))
                     && l.upper.is_none_or(|x| to.is_some_and(|t| t <= x))
             }
@@ -42,10 +50,17 @@ impl Metal {
             Self::Nothing => false,
         }
     }
-    /// Whether a triangle that is drawn so lies within. It has the colour of its worst corner, so all of them do.
+    /// Whether a limit lies beyond the scale or is not given, so that not all that is within the limits is metal.
+    pub fn ends_with_scale(self, edges: &[[Option<f64>; 2]]) -> bool {
+        let Self::Limits(l, _) = self else { return false };
+        let ends = |pick: fn(f64, f64) -> f64| edges.iter().flatten().flatten().copied().reduce(pick);
+        let (low, high) = (ends(f64::min), ends(f64::max));
+        l.lower.is_none_or(|x| low.is_some_and(|e| x < e)) || l.upper.is_none_or(|x| high.is_some_and(|e| x > e))
+    }
+    /// Whether a triangle that is drawn so lies within with all its corners.
     fn takes(self, paint: Paint, colour: Rgb) -> bool {
         match self {
-            Self::Limits(_) => matches!(paint, Paint::Flat | Paint::Hatched),
+            Self::Limits(_, ends) => paint == Paint::Flat && !ends.iter().flatten().any(|c| is_same(colour, *c)),
             Self::Band(c) => paint == Paint::Flat && is_same(colour, c),
             Self::Nothing => false,
         }

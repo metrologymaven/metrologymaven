@@ -5,7 +5,7 @@ use fid_render::{
     headless::{HeadlessError, ImageManifest, Options, Renderer},
     shade::{
         oit::Quality,
-        real::{Hollows, Look, Progress},
+        real::{Hollows, Instead, Look, Progress},
     },
 };
 use fid_view_state::{draw::Scene, state::ViewState};
@@ -82,6 +82,9 @@ pub enum ShotError {
     SizeExceedsAdapterLimit,
     BadFormat,
     Render(HeadlessError),
+    /// The realistic look was asked for and cannot be drawn. The picture would have the words and the key of a
+    /// look that it does not have.
+    NotRealistic(Instead),
     Encode(String),
 }
 impl std::fmt::Display for ShotError {
@@ -90,6 +93,10 @@ impl std::fmt::Display for ShotError {
             Self::SizeExceedsAdapterLimit => f.write_str("SizeExceedsAdapterLimit"),
             Self::BadFormat => f.write_str("BadFormat"),
             Self::Render(e) => write!(f, "Render: {e:?}"),
+            Self::NotRealistic(why) => {
+                let why = why.as_str().trim_start_matches("Measuring view: ");
+                write!(f, "the realistic look cannot draw this: {why}; use the measuring look")
+            }
             Self::Encode(e) => write!(f, "Encode: {e}"),
         }
     }
@@ -181,6 +188,9 @@ pub fn still(
         HeadlessError::SizeExceedsAdapterLimit => ShotError::SizeExceedsAdapterLimit,
         e => ShotError::Render(e),
     })?;
+    if let Some(why) = renderer.instead() {
+        return Err(ShotError::NotRealistic(why));
+    }
     let rgba = if format.supersample == 1 {
         image.rgba.concat()
     } else {

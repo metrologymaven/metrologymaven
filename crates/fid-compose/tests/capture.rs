@@ -1078,9 +1078,20 @@ fn the_realistic_look_keeps_the_colours_and_names_itself() {
     let has = |what: &str| said.iter().any(|w| w.contains(what));
     assert!(has("shown as metal") && has("Realistic view") && has("not lit"), "{said:?}");
 
+    assert!(has("darker in hollows") && !has("below the part"), "{said:?}");
+    // The shadow is said where it is, and only there.
+    for (view, there) in [("fit:isometric", true), ("fit:bottom", false)] {
+        let (m, ..) = shot(&[real.clone(), ("contact_shadow", V::Bool(true)), ("view", text(view))]);
+        let V::Obj(legend) = &m["legend"] else { panic!() };
+        assert_eq!(words(&legend["remarks"]).iter().any(|w| w.contains("below the part")), there, "{view}");
+        let bytes = fid_canon::to_canonical_bytes(&m["legend"]).unwrap();
+        let digest = Digest::from_bytes(fid_canon::digest_bytes(&bytes).0);
+        assert_eq!(m["legend_digest"], text(digest.as_str()));
+    }
+
     // A film: each frame is the same bytes again, and its manifest says the look.
     let film = || {
-        let e = send(&mut files(&base), RENDER, turntable(3., &[real.clone(), ("field", text(&field))]));
+        let e = send(&mut files(&base), RENDER, turntable(8., &[real.clone(), ("field", text(&field))]));
         assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
         manifest(&dir, &e)
     };
@@ -1113,6 +1124,39 @@ fn a_realistic_picture_has_to_have_room_for_its_words() {
     assert!(refused.contains("make it larger"), "{refused}");
     assert!(ask(&[("all_colours", V::Bool(true))]).contains("look realistic"));
     assert!(ask(&[("look", text("shiny"))]).contains("Failed"));
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+/// `PICT` AC-7: what the realistic look cannot draw is refused with the reason. A picture in the other look with
+/// the words and the key of this one would mislead.
+#[test]
+fn a_transparent_part_has_no_realistic_picture() {
+    let base = temp_dir("capture-realistic-transparent");
+    let dir = new_project(&base);
+    std::fs::create_dir(base.join("in")).unwrap();
+    corner(&base.join("in/nominal.3mf"), 5, |_, _| 0., [0.; 3]);
+    corner(&base.join("in/scan.3mf"), 21, |_, _| 0.0002, [0.; 3]);
+    let (nominal, scan) = (import(&base, "nominal.3mf"), import(&base, "scan.3mf"));
+    let field = field_in(&base, (&scan, &nominal), "none", 0.001).0;
+    let faint = obj(&[("viewport", text("main")), ("entities", V::Arr(vec![text(&scan)])), ("opacity", text("0.5"))]);
+    let e = send(&mut files(&base), "view.set_transparency@1", faint);
+    assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+    let entries = journal_headers(&dir).len();
+    let real = ("look", text("realistic"));
+    let mut shot = picture(None, false);
+    let V::Obj(p) = &mut shot else { panic!() };
+    p.extend([("view".to_owned(), text("main")), ("look".to_owned(), text("realistic"))]);
+    for (command, params) in [
+        (SHOT, shot),
+        (RENDER, turntable(3., &[real.clone(), ("start_view", text("main"))])),
+        (RENDER, turntable(3., &[real, ("start_view", text("main")), ("field", text(&field))])),
+    ] {
+        let refused = send(&mut files(&base), command, params);
+        let said = format!("{refused:?}");
+        assert!(refused.outcome == Outcome::Failed && said.contains("a part is transparent"), "{said}");
+        assert!(said.contains("use the measuring look"), "{said}");
+    }
+    assert_eq!(journal_headers(&dir).len(), entries, "nothing is journalled");
     std::fs::remove_dir_all(base).unwrap();
 }
 

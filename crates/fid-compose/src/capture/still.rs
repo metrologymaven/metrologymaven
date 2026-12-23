@@ -55,7 +55,7 @@ impl Screenshot {
         let looks = self.0.named(&[name], &store)?;
         let mut subject = self.0.subject(args.text("field")?, &looks, with, state, ctx, &mut None)?;
         if format.look == Look::Realistic {
-            subject.realistic(all_colours, format.contact_shadow)?;
+            subject.realistic(all_colours)?;
         }
         if name.starts_with("fit:") {
             subject.look_for_strays();
@@ -65,8 +65,11 @@ impl Screenshot {
         if !name.starts_with("fit:") {
             subject.look_behind_panel(std::slice::from_ref(&view))?;
         }
-        subject.bind(&mut view)?;
         format.background = super::background(args.text("background")?, subject.mapped)?;
+        if format.look == Look::Realistic {
+            subject.realistic_in(std::slice::from_ref(&view), &format)?;
+        }
+        subject.bind(&mut view)?;
         format.supersample = format.supersample.max(subject.supersample(&view, format.look)?);
         let notes = super::notes_of([&subject]);
         if dry_run {

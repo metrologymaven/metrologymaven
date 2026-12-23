@@ -249,7 +249,8 @@ impl Renderer {
         let progress = self.real.borrow_mut().prepare(on, targets, &mut self.edge_cache, &asked)?;
         self.progress = Some(progress);
         let total = scene.meshes.iter().map(|m| m.triangles.len() as u64).sum();
-        let stats = ShadeStats { tri_displayed: total, tri_total: total, ..Default::default() };
+        let exaggerated = scene.meshes.iter().map(|m| m.exaggeration).rfind(|e| *e > 1);
+        let stats = ShadeStats { tri_displayed: total, tri_total: total, exaggerated, ..Default::default() };
         if before == Some(progress) && !progress.is_refining() {
             return Ok(stats);
         }
@@ -264,7 +265,12 @@ impl Renderer {
         let begun = std::time::Instant::now();
         let submitted = self.graph.render(targets, clear);
         self.graph.reset_passes();
-        submitted?;
+        if let Err(e) = submitted {
+            // Nothing of a frame that failed may be taken for a part of the picture.
+            self.real.borrow_mut().clear();
+            self.progress = None;
+            return Err(e.into());
+        }
         let pace = self.pace.clone();
         self.graph.queue().on_submitted_work_done(move || {
             let micros = u64::try_from(begun.elapsed().as_micros()).unwrap_or(u64::MAX);
