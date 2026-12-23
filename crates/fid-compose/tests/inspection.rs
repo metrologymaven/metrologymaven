@@ -151,7 +151,7 @@ fn catalog_follows_user_across_projects_and_registration_is_a_noop_on_repeat() {
     let Some(V::Obj(updated)) = updated.result else { panic!() };
     assert_eq!(updated["version"], V::Num(2.));
     assert!(common::journal_headers(&other).is_empty());
-    let register = || send(&mut session(false), "stats.register_catalog@1", obj(&[("project", s("root://work/p"))]));
+    let register = || send(&mut session(false), "stats.register_catalog@1", obj(&[("project", s("root:work/p"))]));
     let created = register();
     assert_eq!(created.outcome, Outcome::Committed, "{created:?}");
     let user_dir = root.join("settings");

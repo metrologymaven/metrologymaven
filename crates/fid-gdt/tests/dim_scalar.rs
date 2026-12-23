@@ -552,12 +552,12 @@ fn ac6_exact_replay_and_divergence() {
     assert_eq!(replay_into(&w, &one), (ReplayOutcome::Divergent, 0));
 }
 
-/// An agent's result goes to the agent branch and replays as the agent's.
+/// An agent's result is one of the common state (D-105), keeps its author and replays as the agent's.
 #[test]
-fn agent_results_stay_on_the_agent_branch() {
+fn agent_results_keep_their_author() {
     let w = fixture_world(&["ch-a"]);
     let ev = cli(&w, &ResultStore::new(), Principal::Agent, CYL).unwrap();
-    assert_eq!(st(&obj(&ev.to_value())["branch"]), "agent");
+    assert_eq!(st(&obj(&ev.to_value())["branch"]), "working");
     let bytes = ev.event().unwrap().to_canonical_bytes().unwrap();
     let hash = entry_digest("entry", &bytes);
     assert!(commit(&mut ResultStore::new(), H, &ev, hash).is_err());

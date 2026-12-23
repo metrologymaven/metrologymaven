@@ -141,7 +141,7 @@ fn ac2_same_version_different_digest_is_profile_immutable_and_journals_nothing()
     assert_eq!(publish(&mut st, Principal::Agent, A100).unwrap_err().code(), "profile_immutable");
     // Its adoption conflicts with the working branch's 1.0.0 and changes nothing.
     let before = st.clone();
-    let err = st.adopt(Principal::Human, agent.reference()).unwrap_err();
+    let err = st.adopt(agent.reference()).unwrap_err();
     assert_eq!(err.code(), "adopt_conflict");
     assert_eq!(err.to_string(), "adopt_conflict{dp:asme-y14.5-2018@1.0.0}");
     assert_eq!(st, before);
@@ -266,7 +266,7 @@ fn repoint_error_paths() {
 // ------------------------------------------------------------------ AC-6
 
 #[test]
-fn ac6_agent_publish_lands_on_agent_branch_until_a_human_adopts_it() {
+fn ac6_agent_publish_lands_on_agent_branch_until_it_is_adopted() {
     let mut st = DprofState::new();
     let p = publish(&mut st, Principal::Agent, A100).unwrap();
     assert_eq!(p.branch(), Branch::Agent);
@@ -288,40 +288,39 @@ fn ac6_agent_publish_lands_on_agent_branch_until_a_human_adopts_it() {
     assert_eq!((again.status(), again.branch()), (PublishStatus::Existing, Branch::Agent));
     assert!(again.event().is_none());
     assert!(st.resolve(Branch::Working, p.reference()).is_err());
-    // Adoption is human only.
-    assert_eq!(st.adopt(Principal::Agent, p.reference()).unwrap_err().code(), "human_only");
-    assert_eq!(st.adopt(Principal::Script, p.reference()).unwrap_err().code(), "human_only");
-    st.adopt(Principal::Human, p.reference()).unwrap();
+    st.adopt(p.reference()).unwrap();
     assert!(st.resolve(Branch::Working, p.reference()).is_ok());
     let adopted = st.get(Branch::Working, p.reference().id()).unwrap();
     assert_eq!((adopted.author(), adopted.adopted()), (Principal::Agent, true));
     // Adopting again changes nothing; after adoption the version is taken on the working
     // branch, so a different human 1.0.0 is immutable there.
     let before = st.clone();
-    st.adopt(Principal::Human, p.reference()).unwrap();
+    st.adopt(p.reference()).unwrap();
     assert_eq!(st, before);
     assert_eq!(publish(&mut st, Principal::Human, A100_MOD).unwrap_err().code(), "profile_immutable");
     // A working-branch-only reference cannot be adopted.
     let mut st2 = DprofState::new();
     let human = publish(&mut st2, Principal::Human, A110).unwrap().reference().clone();
-    assert_eq!(st2.adopt(Principal::Human, &human).unwrap_err().code(), "defaults_profile_unknown");
+    assert_eq!(st2.adopt(&human).unwrap_err().code(), "defaults_profile_unknown");
 }
 
 #[test]
-fn agent_repoint_writes_the_agent_overlay_only() {
+fn a_repoint_by_an_agent_holds_for_everybody_and_needs_an_adopted_profile() {
     let (mut st, r100, r110, _, _) = three_chars_on_100();
     let out = st.repoint(Principal::Agent, &["c1"], &r110.to_string(), false).unwrap();
-    assert_eq!(out.branch(), Branch::Agent);
-    assert_eq!(st.binding(Branch::Working, &cid("c1")), Some(&r100));
-    assert_eq!(st.binding(Branch::Agent, &cid("c1")), Some(&r110));
-    assert_eq!(st.binding(Branch::Agent, &cid("c2")), Some(&r100));
-    // A human cannot re-point onto an unadopted agent profile.
+    assert_eq!(out.branch(), Branch::Working);
+    assert_eq!(st.binding(Branch::Working, &cid("c1")), Some(&r110));
+    assert_eq!(st.binding(Branch::Working, &cid("c2")), Some(&r100));
+    // Neither a human nor an agent can re-point onto an unadopted agent profile.
     let mut st2 = DprofState::new();
     let r = publish(&mut st2, Principal::Human, A100).unwrap().reference().clone();
     st2.bind(Principal::Human, &cid("c1"), Dialect::Asme, &r).unwrap();
     let agent = publish(&mut st2, Principal::Agent, A110).unwrap().reference().clone();
-    let err = st2.repoint(Principal::Human, &["c1"], &agent.to_string(), false).unwrap_err();
-    assert_eq!(err.code(), "defaults_profile_unknown");
+    for who in [Principal::Human, Principal::Agent] {
+        let err = st2.repoint(who, &["c1"], &agent.to_string(), false).unwrap_err();
+        assert_eq!(err.code(), "defaults_profile_unknown");
+    }
+    st2.adopt(&agent).unwrap();
     assert!(st2.repoint(Principal::Agent, &["c1"], &agent.to_string(), false).is_ok());
 }
 
@@ -530,7 +529,7 @@ fn the_vocabulary_is_pinned_at_publish() {
     // An adopted profile keeps the vocabulary its agent published under.
     let mut st = DprofState::new();
     let r = publish(&mut st, Principal::Agent, A110).unwrap().reference().clone();
-    st.adopt(Principal::Human, &r).unwrap();
+    st.adopt(&r).unwrap();
     assert_eq!(st.resolve(Branch::Working, &r).unwrap().doc().vocabulary(), v.digest());
 }
 
@@ -538,7 +537,7 @@ fn the_vocabulary_is_pinned_at_publish() {
 fn snapshot_with_adopted_profile_round_trips() {
     let mut st = DprofState::new();
     let r = publish(&mut st, Principal::Agent, A100).unwrap().reference().clone();
-    st.adopt(Principal::Human, &r).unwrap();
+    st.adopt(&r).unwrap();
     st.bind(Principal::Human, &cid("c1"), Dialect::Asme, &r).unwrap();
     let bytes = st.to_canonical_bytes().unwrap();
     assert_eq!(DprofState::from_canonical_bytes(&bytes, &vocab()).unwrap(), st);
@@ -690,7 +689,6 @@ fn reference_grammar() {
 fn errors_display_their_code() {
     let e = DprofError::BadRequest { reason: "no_chars" };
     assert_eq!(e.to_string(), "bad_request{no_chars}");
-    assert_eq!(DprofError::HumanOnly.to_string(), "human_only");
     let long = "x".repeat(1000);
     let e = DprofState::new().resolve_text(Branch::Working, &long).unwrap_err();
     assert_eq!(e.code(), "bad_profile_ref");

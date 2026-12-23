@@ -178,6 +178,11 @@ const PROJECT_OPERATIONS: &[&str] = &[
     "sign.export_package@1",
 ];
 
+/// Whether an event of this type is one of the [`PROJECT_OPERATIONS`] or of GD&T.
+fn in_project(kind: &str) -> bool {
+    PROJECT_OPERATIONS.contains(&kind) || crate::gdt::EVENTS.contains(&kind)
+}
+
 /// The events that change the element tree: its groups, its stages, the point sets and the
 /// fitted features.
 const TREE_EVENTS: [&str; 11] = [
@@ -1516,6 +1521,11 @@ pub(crate) fn newest_state(store: &Store) -> Result<Option<String>, BusError> {
     found.map_err(storage)
 }
 
+/// The commands that lead to the state at the entry `head`, whichever branch that is on.
+pub(crate) fn path_to(store: &Store, head: fid_types::Digest) -> Result<Vec<fid_types::Digest>, BusError> {
+    undo_tree(store)?.entry_path(head).map_err(|e| undo_bus_error(&e))
+}
+
 /// The payload digests of the commands in `path`.
 fn payloads_of(store: &Store, path: &[fid_types::Digest]) -> Result<Vec<(String, String)>, BusError> {
     store
@@ -1701,7 +1711,7 @@ fn fold(store: &Store, payloads: Vec<(String, String)>) -> Result<Folded, BusErr
                 }
             } else if kind == PROJECT_IDENTIFIED {
                 out.identified = true;
-            } else if PROJECT_OPERATIONS.contains(&kind) {
+            } else if in_project(kind) {
                 checked_operation(&event)?;
                 let entry = entry_hash(&hash)?;
                 if let std::collections::btree_map::Entry::Vacant(slot) = out.origins.entry(entry.0) {
@@ -2029,7 +2039,7 @@ impl Held {
     /// Notes the operations among the `events` of the entry with `hash`, which [`Held::apply`] leaves
     /// out because an event does not know its entry, nor who wrote it.
     fn note_operations(&mut self, hash: Digest, origin: &EventOrigin, events: &[Event]) -> Result<(), BusError> {
-        let noted = |kind: &str| PROJECT_OPERATIONS.contains(&kind) || kind == ELEMENTS_DELETED;
+        let noted = |kind: &str| in_project(kind) || kind == ELEMENTS_DELETED;
         for event in events.iter().filter(|e| noted(e.type_id().as_str())) {
             checked_operation(event)?;
             if event.type_id().as_str() == ELEMENTS_DELETED {
@@ -2560,7 +2570,7 @@ impl CommitHook for StateHook {
         match state_events() {
             Watch::Effects(mut kinds) => {
                 kinds.insert(HEAD_MOVED.to_string());
-                kinds.extend(PROJECT_OPERATIONS.iter().copied().map(str::to_owned));
+                kinds.extend(PROJECT_OPERATIONS.iter().chain(crate::gdt::EVENTS).copied().map(str::to_owned));
                 kinds.extend(crate::settings::EVENTS.map(str::to_owned));
                 Watch::Effects(kinds)
             }

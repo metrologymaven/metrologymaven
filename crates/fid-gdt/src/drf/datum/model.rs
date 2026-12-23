@@ -2,14 +2,9 @@
 //!
 //! [`DatumModel`] holds, for one plan, what a datum may be bound to (the nominal CAD faces,
 //! the measured features with their type and nominal faces, and the geometry datum targets
-//! may refer to) and the declared datums on the working branch and the agent overlay.
+//! may refer to) and the declared datums.
 //!
-//! **Branches (CONSTITUTION §3 W2).** The branch is derived from the principal
-//! ([`Branch::for_principal`]). A person writes and reads the working branch only, so
-//! nothing an agent declares ever reaches or blocks it. An agent or a script writes the
-//! agent overlay, which sees the working branch beneath it: its label check covers both, and
-//! its `replace` of a working-branch datum writes a shadowing overlay entry while the
-//! working branch stays unchanged.
+//! **One state (D-105).** Everybody reads and writes the same datums, whoever makes the call.
 
 use super::event::DatumEvent;
 use super::types::{DatumDefinition, DatumLabel, DatumTargetRef, FeatureType, LabelPattern, RefId, TargetKind};
@@ -17,6 +12,7 @@ use super::DatumError;
 use crate::chars::dprof::{Branch, DprofState, ProfileValue};
 use crate::chars::spec::{PlanId, SpecState};
 use fid_canon::CValue;
+use fid_gps::drf::cyl_sim::CylinderSide;
 use fid_io_reg::Principal;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -32,10 +28,10 @@ pub const MAX_FEATURE_FACES: usize = 4_096;
 
 /// The label pattern of the plan's active defaults profile, as `principal` sees it: the
 /// plan's default governing spec, else the tenant default (the inheritance rule of
-/// `GDT.CHAR.SPEC`), resolved in `dprof` on the principal's branch, then its
+/// `GDT.CHAR.SPEC`), resolved in `dprof`, then its
 /// [`LABEL_PATTERN_KEY`]. Fails closed with `label_pattern_unavailable{reason}`:
-/// `bad_plan_id`, `no_governing_spec`, `profile_unknown` (not selectable on that branch, for
-/// example an agent-published profile seen from the working branch), `key_missing`; a value
+/// `bad_plan_id`, `no_governing_spec`, `profile_unknown` (not selectable, for
+/// example published by an agent and not yet adopted), `key_missing`; a value
 /// that is not text is `label_pattern_invalid{not_text}`, a malformed one
 /// `label_pattern_invalid{reason}`.
 pub fn active_label_pattern(
@@ -83,6 +79,8 @@ pub struct DefineRequest<'a> {
     pub targets: &'a [TargetRequest<'a>],
     /// `replace`: replace an existing datum with this label.
     pub replace: bool,
+    /// `side`: `external` (a shaft) or `internal` (a bore), for a cylinder.
+    pub side: Option<&'a str>,
 }
 
 /// The result of `gdt.define_datum@1`.
@@ -226,6 +224,24 @@ impl DatumModel {
         Ok(())
     }
 
+    /// Makes sure that `id` is a feature of the plan with at least `faces`, for a host whose features
+    /// and nominal faces are elements that exist before the plan refers to them. A feature that is
+    /// there keeps its type (`feature_type_mismatch{feature}`) and gains the faces it lacks.
+    pub fn ensure_feature(&mut self, id: &str, feature_type: &str, faces: &[&str]) -> Result<(), DatumError> {
+        for face in faces {
+            if !RefId::parse(face).is_some_and(|f| self.faces.contains(&f)) {
+                self.add_face(face)?;
+            }
+        }
+        let known = RefId::parse(id).and_then(|id| self.features.get_mut(&id));
+        let Some(feature) = known else { return self.add_feature(id, feature_type, faces) };
+        if FeatureType::parse(feature_type) != Some(feature.feature_type) {
+            return Err(DatumError::FeatureTypeMismatch { feature: id.to_owned() });
+        }
+        feature.faces.extend(faces.iter().filter_map(|f| RefId::parse(f)));
+        Ok(())
+    }
+
     /// Adds a geometry a datum target may refer to: its kind
     /// (`invalid_field{kind:unknown}`) and the nominal face it lies on, already added
     /// (`reference_missing{face}`).
@@ -240,9 +256,8 @@ impl DatumModel {
         Ok(())
     }
 
-    /// The datum with this label as `principal` sees it: a person the working branch only;
-    /// an agent or a script the overlay first, then the working branch. This is the lookup a
-    /// DRF build uses: a label that is not declared has no datum.
+    /// The datum with this label the same one for every `principal`. This is the lookup a DRF
+    /// build uses: a label that is not declared has no datum.
     pub fn datum(&self, principal: Principal, label: &str) -> Option<&DatumDefinition> {
         let label = DatumLabel::parse(label).ok()?;
         self.visible(Branch::for_principal(principal), &label)
@@ -334,7 +349,11 @@ impl DatumModel {
         }
         let targets =
             req.targets.iter().map(|t| DatumTargetRef::new(t.id, t.kind, t.geometry)).collect::<Result<Vec<_>, _>>()?;
-        let new = DatumDefinition::new(label.clone(), feature, faces, feature_type, targets)?;
+        let side = req
+            .side
+            .map(|s| CylinderSide::parse(s).ok_or_else(|| DatumError::invalid("side", "unknown")))
+            .transpose()?;
+        let new = DatumDefinition::new(label.clone(), feature, faces, feature_type, targets)?.with_side(side)?;
         self.check_references(&new)?;
         let branch = Branch::for_principal(principal);
         let old = self.visible(branch, &label).cloned();

@@ -142,6 +142,10 @@ pub struct DecisionView {
     #[fid(description = "provisional: no metrologist has reviewed how the rules read their standards.")]
     pub interpretation: String,
     #[fid(
+        description = "What the result rests on that the program cannot check, a sentence each. Empty for a result that another program gave."
+    )]
+    pub judged_on: Vec<String>,
+    #[fid(
         description = "What every surface has to show in the same place as the numbers. Missing if there is nothing to say."
     )]
     pub notice: Option<String>,
@@ -232,6 +236,7 @@ impl DecisionView {
             ),
             ("flags".to_owned(), texts(&self.flags)),
             ("interpretation".to_owned(), text(&self.interpretation)),
+            ("judged_on".to_owned(), texts(&self.judged_on)),
             ("outcome".to_owned(), text(&self.outcome)),
             ("releasable".to_owned(), CValue::Bool(self.releasable)),
             ("result".to_owned(), text(&self.result)),
@@ -597,7 +602,11 @@ pub fn evaluate(
         risk,
         source_status: match &result.basis {
             Basis::Transcribed { status } => status.clone(),
-            Basis::Evaluated => None,
+            Basis::Evaluated { .. } => None,
+        },
+        judged_on: match &result.basis {
+            Basis::Transcribed { .. } => Vec::new(),
+            Basis::Evaluated { judged_on } => judged_on.clone(),
         },
         characteristic_changes: changes.iter().map(CharacteristicChange::of).collect(),
         rule_changes: inputs.rules.marks(&result.id, &result.known_as).map(change).collect(),

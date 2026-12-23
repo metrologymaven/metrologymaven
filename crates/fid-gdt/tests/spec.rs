@@ -260,7 +260,7 @@ fn the_gate_checks_the_store_it_is_given() {
 fn ac6_changing_the_plan_default_leaves_existing_characteristics_unchanged() {
     let (mut st, mut dp, _) = ac1();
     let iso = spec_of(Dialect::Iso, &[ISO_STD], &iso_ref(), InheritedFrom::Explicit);
-    st.set_plan_default(&dp, H, "plan-1", Some(iso.clone())).unwrap();
+    st.set_plan_default(&dp, "plan-1", Some(iso.clone())).unwrap();
     let still = st.require_governing_spec(H, "flat-1", &dp).unwrap();
     assert_eq!(still.dialect(), Dialect::Asme);
     assert_eq!(still.defaults_profile().to_string(), asme_ref());
@@ -273,14 +273,14 @@ fn ac6_changing_the_plan_default_leaves_existing_characteristics_unchanged() {
 fn req005_changing_the_tenant_default_leaves_existing_characteristics_unchanged() {
     let (mut st, mut dp) = load("plan_asme.fidproj");
     let asme = spec_of(Dialect::Asme, &[ASME_STD], &asme_ref(), InheritedFrom::Explicit);
-    st.set_tenant_default(&dp, H, Some(asme)).unwrap();
+    st.set_tenant_default(&dp, Some(asme)).unwrap();
     let c = st.create_characteristic(&mut dp, H, "plan-2", "t-1", false).unwrap();
     assert_eq!(c.spec().unwrap().inherited_from(), InheritedFrom::Tenant);
     let e = c.event().unwrap();
     assert_eq!(e.inherited_from(), InheritedFrom::Tenant);
     assert_eq!(e.plan().unwrap().as_str(), "plan-2");
     let iso = spec_of(Dialect::Iso, &[ISO_STD], &iso_ref(), InheritedFrom::Explicit);
-    st.set_tenant_default(&dp, H, Some(iso)).unwrap();
+    st.set_tenant_default(&dp, Some(iso)).unwrap();
     assert_eq!(st.require_governing_spec(H, "t-1", &dp).unwrap().dialect(), Dialect::Asme);
     // The plan default wins over the tenant default.
     let c = st.create_characteristic(&mut dp, H, "plan-1", "p-1", false).unwrap();
@@ -325,7 +325,7 @@ fn replay_detects_divergence_and_unreadable_events() {
     let journal = vec![exp(&["ac1_event"]).into_bytes(), exp(&["ac2_event"]).into_bytes()];
     // Changing the plan default before replay makes the inherited copy differ.
     let iso = spec_of(Dialect::Iso, &[ISO_STD], &iso_ref(), InheritedFrom::Explicit);
-    start_st.set_plan_default(&start_dp, H, "plan-1", Some(iso)).unwrap();
+    start_st.set_plan_default(&start_dp, "plan-1", Some(iso)).unwrap();
     let out = replay(&start_st, &start_dp, &journal, &start_dp, &vocab());
     assert_eq!(out.outcome, ReplayOutcome::Divergent);
     assert_eq!(out.steps.len(), 1);
@@ -340,59 +340,42 @@ fn replay_detects_divergence_and_unreadable_events() {
 // ------------------------------------------------------------------ DPROF AC-6 through SPEC
 
 #[test]
-fn dprof_ac6_agent_profiles_are_refused_on_the_working_branch_until_adopted() {
+fn dprof_ac6_agent_profiles_are_refused_until_adopted() {
     let (mut st, mut dp, _) = ac1();
     let agent_ref = publish_doc(&mut dp, A, &read("dprof", "asme_placeholder_1.1.0.json"));
     let r = agent_ref.to_string();
     let (st0, dp0) = (st.clone(), dp.clone());
-    let e = set(&mut st, &mut dp, H, "flat-1", "ASME", &[ASME_STD], &r).unwrap_err();
-    assert_eq!(e.code(), "defaults_profile_unknown");
-    assert_eq!((&st, &dp), (&st0, &dp0));
-    // The agent may select it on its own branch; the working branch is untouched.
-    let a = set(&mut st, &mut dp, A, "flat-1", "ASME", &[ASME_STD], &r).unwrap();
-    assert_eq!(a.branch(), Branch::Agent);
-    assert_eq!(a.event().unwrap().branch(), Branch::Agent);
-    assert_eq!(st.require_governing_spec(A, "flat-1", &dp).unwrap().defaults_profile(), &agent_ref);
-    let w = st.require_governing_spec(H, "flat-1", &dp).unwrap();
-    assert_eq!(w.defaults_profile().to_string(), asme_ref());
-    assert_eq!(dp.binding(Branch::Working, &cid("flat-1")).unwrap().to_string(), asme_ref());
-    // A human cannot set a plan default to it either; after adoption, both work.
+    // Nobody selects it before it is adopted (D-105).
+    for who in [H, A] {
+        let e = set(&mut st, &mut dp, who, "flat-1", "ASME", &[ASME_STD], &r).unwrap_err();
+        assert_eq!(e.code(), "defaults_profile_unknown");
+        assert_eq!((&st, &dp), (&st0, &dp0));
+    }
+    // Nor is it the default of a plan; after adoption, both work.
     let agent_spec = spec_of(Dialect::Asme, &[ASME_STD], &r, InheritedFrom::Explicit);
     assert_eq!(
-        st.set_plan_default(&dp, H, "plan-1", Some(agent_spec.clone())).unwrap_err().code(),
+        st.set_plan_default(&dp, "plan-1", Some(agent_spec.clone())).unwrap_err().code(),
         "defaults_profile_unknown"
     );
-    dp.adopt(H, &agent_ref).unwrap();
-    set(&mut st, &mut dp, H, "flat-1", "ASME", &[ASME_STD], &r).unwrap();
-    st.set_plan_default(&dp, H, "plan-1", Some(agent_spec)).unwrap();
+    dp.adopt(&agent_ref).unwrap();
+    let a = set(&mut st, &mut dp, A, "flat-1", "ASME", &[ASME_STD], &r).unwrap();
+    assert_eq!((a.branch(), a.event().unwrap().branch()), (Branch::Working, Branch::Working));
+    assert_eq!(st.require_governing_spec(H, "flat-1", &dp).unwrap().defaults_profile(), &agent_ref);
+    st.set_plan_default(&dp, "plan-1", Some(agent_spec)).unwrap();
 }
 
 #[test]
-fn agent_work_never_changes_or_blocks_the_working_branch() {
+fn a_person_and_an_agent_have_the_same_characteristics() {
     let (mut st, mut dp, _) = ac1();
-    let (w_st, w_dp) = (
-        st.characteristics(Branch::Working).map(|(c, s)| (c.clone(), s.cloned())).collect::<Vec<_>>(),
-        dp.binding(Branch::Working, &cid("flat-1")).cloned(),
-    );
     let c = st.create_characteristic(&mut dp, A, "plan-1", "agent-1", false).unwrap();
-    assert_eq!(c.branch(), Branch::Agent);
-    assert_eq!(c.event().unwrap().branch(), Branch::Agent);
-    assert_eq!(st.require_governing_spec(H, "agent-1", &dp).unwrap_err().code(), "char_unknown");
-    assert!(st.require_governing_spec(A, "agent-1", &dp).is_ok());
-    assert_eq!(dp.binding(Branch::Working, &cid("agent-1")), None);
-    let after: Vec<_> = st.characteristics(Branch::Working).map(|(c, s)| (c.clone(), s.cloned())).collect();
-    assert_eq!(after, w_st);
-    assert_eq!(dp.binding(Branch::Working, &cid("flat-1")).cloned(), w_dp);
-    // A human may still create the same ID, or a case variant of it, on the working branch.
-    st.create_characteristic(&mut dp, H, "plan-1", "AGENT-1", false).unwrap();
-    // The agent may not re-create a working characteristic.
-    assert_eq!(st.create_characteristic(&mut dp, A, "plan-1", "flat-1", false).unwrap_err().code(), "char_exists");
-    // Seen from the agent branch, `agent-1` and `AGENT-1` now collide: refused, not guessed.
-    assert_eq!(st.require_governing_spec(A, "AGENT-1", &dp).unwrap_err().code(), "char_case_conflict");
-    assert!(st.require_governing_spec(H, "AGENT-1", &dp).is_ok());
-    // Defaults are human-only.
-    assert_eq!(st.set_plan_default(&dp, A, "plan-1", None).unwrap_err(), SpecError::HumanOnly);
-    assert_eq!(st.set_tenant_default(&dp, Principal::Script, None).unwrap_err(), SpecError::HumanOnly);
+    assert_eq!((c.branch(), c.event().unwrap().branch()), (Branch::Working, Branch::Working));
+    for who in [H, A] {
+        assert!(st.require_governing_spec(who, "agent-1", &dp).is_ok());
+        // Nobody creates one that is there, nor one that differs in case only.
+        let mut again = |id: &str| st.create_characteristic(&mut dp, who, "plan-1", id, false).unwrap_err();
+        assert_eq!((again("flat-1").code(), again("agent-1").code()), ("char_exists", "char_exists"));
+        assert_eq!(again("AGENT-1").code(), "char_case_conflict");
+    }
 }
 
 // ------------------------------------------------------------------ case-only duplicates
@@ -409,7 +392,7 @@ fn case_only_duplicates_are_refused() {
     let e = st.create_characteristic(&mut dp, H, "PLAN-1", "x-1", false).unwrap_err();
     assert_eq!(e, SpecError::BadRequest { reason: "plan_case_conflict" });
     let asme = spec_of(Dialect::Asme, &[ASME_STD], &asme_ref(), InheritedFrom::Explicit);
-    assert_eq!(st.set_plan_default(&dp, H, "Plan-1", Some(asme)).unwrap_err().reason(), Some("plan_case_conflict"));
+    assert_eq!(st.set_plan_default(&dp, "Plan-1", Some(asme)).unwrap_err().reason(), Some("plan_case_conflict"));
 }
 
 #[test]
@@ -585,15 +568,12 @@ fn dry_runs_change_nothing_and_journal_nothing() {
 fn defaults_must_be_explicit_and_resolve_on_the_working_branch() {
     let (mut st, dp) = load("plan_asme.fidproj");
     let planned = spec_of(Dialect::Asme, &[ASME_STD], &asme_ref(), InheritedFrom::Plan);
-    assert_eq!(
-        st.set_plan_default(&dp, H, "plan-2", Some(planned)).unwrap_err().reason(),
-        Some("default_not_explicit")
-    );
+    assert_eq!(st.set_plan_default(&dp, "plan-2", Some(planned)).unwrap_err().reason(), Some("default_not_explicit"));
     let modified = spec_of(Dialect::Asme, &[ASME_STD], &asme_mod_ref(), InheritedFrom::Explicit);
-    let e = st.set_tenant_default(&dp, H, Some(modified)).unwrap_err();
+    let e = st.set_tenant_default(&dp, Some(modified)).unwrap_err();
     assert_eq!(e.code(), "defaults_profile_digest_mismatch");
-    assert_eq!(st.set_plan_default(&dp, H, "plan 2", None).unwrap_err().reason(), Some("bad_plan_id"));
-    st.set_plan_default(&dp, H, "plan-1", None).unwrap();
+    assert_eq!(st.set_plan_default(&dp, "plan 2", None).unwrap_err().reason(), Some("bad_plan_id"));
+    st.set_plan_default(&dp, "plan-1", None).unwrap();
     assert!(st.plan_default(&PlanId::parse("plan-1").unwrap()).is_none());
     assert!(st.tenant_default().is_none());
 }
@@ -752,7 +732,6 @@ fn events_round_trip_strictly() {
 
 #[test]
 fn errors_display_their_code() {
-    assert_eq!(SpecError::HumanOnly.to_string(), "human_only");
     assert_eq!(SpecError::BadProfileRef.to_string(), "bad_profile_ref");
     assert_eq!(SpecError::GoverningSpecMissing { field: "standards" }.to_string(), "governing_spec_missing{standards}");
     assert_eq!(SpecError::CharExists { char: "a\"b".into() }.to_string(), "char_exists{a\\\"b}");
@@ -857,10 +836,10 @@ fn mixed_journal_of_create_publish_repoint_and_set_replays_identical() {
 }
 
 #[test]
-fn the_gate_takes_its_branch_from_the_principal() {
+fn the_gate_is_the_same_for_everybody() {
     let (mut st, mut dp, _) = ac1();
     set(&mut st, &mut dp, A, "flat-1", "ISO", &[ISO_STD], &iso_ref()).unwrap();
-    assert_eq!(st.require_governing_spec(H, "flat-1", &dp).unwrap().dialect(), Dialect::Asme);
-    assert_eq!(st.require_governing_spec(A, "flat-1", &dp).unwrap().dialect(), Dialect::Iso);
-    assert_eq!(st.require_governing_spec(Principal::Script, "flat-1", &dp).unwrap().dialect(), Dialect::Iso);
+    for who in [H, A, Principal::Script] {
+        assert_eq!(st.require_governing_spec(who, "flat-1", &dp).unwrap().dialect(), Dialect::Iso);
+    }
 }

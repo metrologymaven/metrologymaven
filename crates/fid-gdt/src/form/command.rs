@@ -272,7 +272,7 @@ fn command_def(
         ("human_only", CValue::Bool(false)),
         ("id", text(id)),
         ("idempotency", text("none")),
-        ("lifecycle", obj([("since", text("0.1.0")), ("state", text("active"))])),
+        ("lifecycle", obj([("since", text("2026-12-22")), ("state", text("active"))])),
         ("major", CValue::Num(1.0)),
         ("mcp_projection", text("exposed")),
         ("network", text("none")),

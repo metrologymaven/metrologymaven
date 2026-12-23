@@ -32,7 +32,7 @@ pub mod store;
 
 pub use command::{
     commit_reading, enter_reading, execute_enter, execute_list, execute_void, void_reading, EnterReading, Entered,
-    EntryEnv, EntryWarning, ReadingUnc, RunStages, Stamp, VoidReading, Voided,
+    EntryEnv, EntryWarning, ReadingUnc, RunStages, Stamp, Stated, VoidReading, Voided,
 };
 pub use defs::command_defs;
 pub use error::EntryError;

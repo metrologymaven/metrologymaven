@@ -1,12 +1,13 @@
 //! The project-local defaults-profile store, the per-characteristic profile bindings, and
 //! the two W2 commands that change them.
 //!
-//! **Branches (REQ-006, CONSTITUTION §3 W2 and C5).** A human principal writes to the
-//! working branch. Any other principal (agent or script) writes to the agent branch: its
-//! profiles carry its principal as provenance and are not selectable on the working branch
-//! until a human adopts them ([`DprofState::adopt`]); its re-points go to an agent-branch
-//! overlay of the bindings and leave the working bindings untouched. The agent branch sees
-//! the working branch's profiles too.
+//! **One state (D-105).** The state of a journal branch is the same for everybody who reads it,
+//! so every principal writes to and reads from [`Branch::Working`]. What keeps the work of an
+//! agent apart is a journal branch of its own.
+//!
+//! **Adoption (REQ-006).** One thing depends on who did it: a profile that a program published
+//! stays on [`Branch::Agent`], with its author, and no characteristic can select it until a
+//! anybody adopts it ([`DprofState::adopt`]). That is a permission, not a view.
 //!
 //! **Uniqueness (per branch, C5).** One digest per (dialect, edition, version) on each
 //! branch: a version taken on the same branch with another digest is `profile_immutable`,
@@ -38,12 +39,13 @@ pub const MAX_STORE_BYTES: usize = fid_canon::MAX_INPUT_BYTES;
 /// Deepest snapshot nesting: document, `profiles`, entry, profile document, `keys`, list.
 const MAX_STORE_DEPTH: usize = 6;
 
-/// The branch a principal writes to.
+/// Where something is held within the state of one journal branch (D-105).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Branch {
-    /// The working branch.
+    /// The state that everybody reads and writes.
     Working,
-    /// The agent branch.
+    /// Profiles that a program published and nobody has adopted. Entries that were written before
+    /// D-105 also name it for the other changes of a program.
     Agent,
 }
 
@@ -65,8 +67,13 @@ impl Branch {
         }
     }
 
-    /// The branch `p` writes to: humans the working branch, everyone else the agent branch.
-    pub fn for_principal(p: Principal) -> Branch {
+    /// What `_p` reads and changes: the same for everybody (D-105).
+    pub fn for_principal(_p: Principal) -> Branch {
+        Branch::Working
+    }
+
+    /// Where a profile is held that `p` publishes: that of a program waits for its adoption.
+    pub fn of_author(p: Principal) -> Branch {
         match p {
             Principal::Human => Branch::Working,
             Principal::Agent | Principal::Script => Branch::Agent,
@@ -117,7 +124,7 @@ impl StoredProfile {
         self.author
     }
 
-    /// Whether this working-branch entry came from a human adopting an agent-branch
+    /// Whether this working-branch entry came from adopting an agent-branch
     /// profile (always `false` on the agent branch).
     pub fn adopted(&self) -> bool {
         self.adopted
@@ -395,7 +402,7 @@ impl DprofState {
         }
         let id = doc.profile().id();
         let reference = doc.reference();
-        let branch = Branch::for_principal(principal);
+        let branch = Branch::of_author(principal);
         if let Some(existing) = self.profiles.get(&(branch, id.clone())) {
             if existing.doc.digest() != doc.digest() {
                 return Err(DprofError::ProfileImmutable { id: id.to_string() });
@@ -476,15 +483,12 @@ impl DprofState {
 
     /// Adopts an agent-branch profile so working-branch characteristics may select it: the
     /// profile is copied onto the working branch with its agent provenance and
-    /// `adopted: true`. Checks, in order: human only (`human_only`); the reference names
+    /// `adopted: true`. Anybody may do it (D-072). Checks, in order: the reference names
     /// an agent-branch profile with that digest (`defaults_profile_unknown`); the working
     /// branch holds that version with another digest (`adopt_conflict`). If the working
     /// branch already holds the identical profile, nothing changes. Under D-037 this runs
     /// as an item of the H2 release batch, which journals it.
-    pub fn adopt(&mut self, principal: Principal, r: &ProfileRef) -> Result<(), DprofError> {
-        if principal != Principal::Human {
-            return Err(DprofError::HumanOnly);
-        }
+    pub fn adopt(&mut self, r: &ProfileRef) -> Result<(), DprofError> {
         let agent = match self.profiles.get(&(Branch::Agent, r.id().clone())) {
             Some(p) if p.doc.digest() == r.digest() => p.clone(),
             _ => return Err(DprofError::unknown_ref(&r.to_string())),
@@ -596,7 +600,7 @@ impl DprofState {
                 _ => return Err(store_err("wrong_type")),
             };
             // Working: a human's own entry, or an adopted agent profile. Agent: never adopted.
-            let author_branch = Branch::for_principal(author);
+            let author_branch = Branch::of_author(author);
             let consistent = match branch {
                 Branch::Working => (author_branch == Branch::Agent) == adopted,
                 Branch::Agent => author_branch == Branch::Agent && !adopted,

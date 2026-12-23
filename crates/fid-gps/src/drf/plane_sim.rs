@@ -576,6 +576,78 @@ fn end_values_uv(variant: TanVariant, uv: &[[f64; 2]]) -> (f64, f64) {
     }
 }
 
+/// How much deeper (m) another plane may lie on the points and still count as fitting them equally well.
+pub const EQUAL_FIT: f64 = 1e-9;
+/// The greatest slope against the plane found at which [`equal_planes`] looks.
+const EQUAL_REACH: f64 = 0.1;
+/// Most cuts of [`equal_planes`].
+const EQUAL_CUTS: usize = 4096;
+
+/// The normals of the outermost planes that lie on the points as well as the one with the unit normal `n`: with a
+/// greatest depth that is no more than [`EQUAL_FIT`] greater. On the points of a regular grid the best plane is often
+/// one of many. `None` if the search does not end, which no caller may read as "there is only one".
+///
+/// With the coordinates `(u, v)` in the plane and `w` along `n`, the depth under the slopes `(a, b)` is the greatest
+/// difference of `w - a u - b v` over the points. That is convex in `(a, b)`, so the slopes in question are a convex
+/// polygon. It starts as a square and is cut at the corner that lies outside the most, by the two points that say
+/// so, until every corner is inside.
+pub fn equal_planes(xyz: &[f64], n: V3) -> Option<Vec<V3>> {
+    let first = xyz.get(..3).map(|o| [o[0], o[1], o[2]])?;
+    let least = (0..3).min_by(|i, j| n[*i].abs().total_cmp(&n[*j].abs()))?;
+    let e = [0, 1, 2].map(|i| if i == least { 1.0 } else { 0.0 });
+    let e1 = unit(reject(e, n))?;
+    let e2 = cross(n, e1);
+    let local: Vec<V3> = xyz
+        .chunks_exact(3)
+        .map(|p| [p[0] - first[0], p[1] - first[1], p[2] - first[2]])
+        .map(|d| [dot(d, e1), dot(d, e2), dot(d, n)])
+        .collect();
+    // The highest and the lowest point under the slopes, and the depth.
+    let depth = |[a, b]: [f64; 2]| {
+        let (mut hi, mut lo) = ((f64::NEG_INFINITY, [0.0; 3]), (f64::INFINITY, [0.0; 3]));
+        for p in &local {
+            let w = p[2] - a * p[0] - b * p[1];
+            if w > hi.0 {
+                hi = (w, *p);
+            }
+            if w < lo.0 {
+                lo = (w, *p);
+            }
+        }
+        (hi.0 - lo.0, hi.1, lo.1)
+    };
+    let most = depth([0.0; 2]).0 + EQUAL_FIT;
+    if !most.is_finite() {
+        return None;
+    }
+    let r = EQUAL_REACH;
+    let with = |c: [f64; 2]| (c, depth(c));
+    let mut corners = [[-r, -r], [r, -r], [r, r], [-r, r]].map(with).to_vec();
+    for _ in 0..EQUAL_CUTS {
+        let (_, worst) = corners.iter().max_by(|a, b| a.1 .0.total_cmp(&b.1 .0))?;
+        if worst.0 <= most + 1e-3 * EQUAL_FIT {
+            let normal = |([a, b], _): &([f64; 2], _)| unit([0, 1, 2].map(|i| n[i] - a * e1[i] - b * e2[i]));
+            return corners.iter().map(normal).collect();
+        }
+        let (_, p, q) = *worst;
+        let over = |[a, b]: [f64; 2]| (p[2] - q[2]) - a * (p[0] - q[0]) - b * (p[1] - q[1]) - most;
+        let mut cut = Vec::with_capacity(corners.len() + 1);
+        for (k, corner) in corners.iter().enumerate() {
+            let (c, next) = (corner.0, corners[(k + 1) % corners.len()].0);
+            let (here, there) = (over(c), over(next));
+            if here <= 0.0 {
+                cut.push(*corner);
+            }
+            if (here < 0.0 && there > 0.0) || (here > 0.0 && there < 0.0) {
+                let t = here / (here - there);
+                cut.push(with([c[0] + t * (next[0] - c[0]), c[1] + t * (next[1] - c[1])]));
+            }
+        }
+        corners = cut;
+    }
+    None
+}
+
 /// A plane held perpendicular to `z` and free about it (module documentation).
 pub(super) fn about_z(
     ctx: &Ctx<'_>,
@@ -686,6 +758,65 @@ mod tests {
         let pts = PointsView::new(&xyz, None).unwrap();
         let ctx = Ctx { label: "A", variant: TanVariant::ExternalMinimax };
         ctx.fit(&pts, Some([0.0, 0.0, 1.0]), [0.0, 0.0, 1.0]).unwrap()
+    }
+
+    /// Heights in um over 100 x 60 mm from the review of the checks: the best planes are many. Every corner of them
+    /// lies on the points as deep as the best, a search over a fine net of slopes finds no such plane outside, and
+    /// points that have one best plane give one.
+    #[test]
+    fn the_planes_that_fit_equally_well_are_found() {
+        let grid = |h: [f64; 9]| -> Vec<f64> {
+            let at = |(i, h): (usize, f64)| [0.05 * (i / 3) as f64, 0.03 * (i % 3) as f64, h * 1e-6];
+            h.into_iter().enumerate().flat_map(at).collect()
+        };
+        let depth = |xyz: &[f64], n: V3| {
+            let along: Vec<f64> = xyz.chunks_exact(3).map(|p| dot([p[0], p[1], p[2]], n)).collect();
+            along.iter().copied().fold(f64::MIN, f64::max) - along.iter().copied().fold(f64::MAX, f64::min)
+        };
+        let free = |xyz: &[f64]| {
+            let ctx = Ctx { label: "A", variant: TanVariant::ExternalMinimax };
+            let r = ctx.fit(&PointsView::new(xyz, None).unwrap(), None, [0.0, 0.0, 1.0]).unwrap();
+            match r.feature {
+                FittedFeature::Plane { n, .. } => (n, r.objective),
+                f => panic!("{f:?}"),
+            }
+        };
+        let many = grid([16.3, 2.7, -12.3, -9.6, 16.0, 2.0, -17.3, -0.8, -11.6]);
+        let (n, best) = free(&many);
+        let all = equal_planes(&many, n).unwrap();
+        for m in &all {
+            assert!((depth(&many, *m) - best).abs() < 2.0 * EQUAL_FIT, "{} {best}", depth(&many, *m));
+        }
+        let slopes = |m: &V3| [m[0] / m[2], m[1] / m[2]];
+        let wide = |k: usize| {
+            let of: Vec<f64> = all.iter().map(|m| slopes(m)[k]).collect();
+            (of.iter().copied().fold(f64::MAX, f64::min), of.iter().copied().fold(f64::MIN, f64::max))
+        };
+        let [x, y] = [wide(0), wide(1)];
+        // The ends of the slopes from linear programs over all pairs of points (scipy, HiGHS).
+        let want = [2.799e-5, 1.5404e-4, -3.668333333e-5, 1.7336666667e-4];
+        for (got, want) in [x.0, x.1, y.0, y.1].into_iter().zip(want) {
+            assert!((got - want).abs() < 1e-10, "{x:?} {y:?}");
+        }
+        for i in -400..=400 {
+            for j in -400..=400 {
+                let [a, b] = [i, j].map(|k| f64::from(k) * 2e-6);
+                let m = unit([a, b, 1.0]).unwrap();
+                if depth(&many, m) <= best + 0.5 * EQUAL_FIT {
+                    assert!(a >= x.0 - 1e-9 && a <= x.1 + 1e-9 && b >= y.0 - 1e-9 && b <= y.1 + 1e-9, "{a} {b}");
+                }
+            }
+        }
+        // A linear program (scipy, HiGHS) finds one plane here, with a depth of 14.69496 um.
+        let at = [(3, 2, -52), (48, 5, 9), (97, 1, -26), (5, 33, 21), (52, 28, 25), (94, 31, -87)];
+        let at = at.into_iter().chain([(1, 58, -97), (47, 55, 67), (99, 61, -48)]);
+        let one: Vec<f64> =
+            at.flat_map(|(x, y, h)| [f64::from(x) * 1e-3, f64::from(y) * 1e-3, f64::from(h) * 1e-7]).collect();
+        let (n, best) = free(&one);
+        assert!((best - 14.694959982695215e-6).abs() < 1e-12, "{best}");
+        for m in equal_planes(&one, n).unwrap() {
+            assert!(norm(cross(m, n)).unwrap() < 1e-6, "{m:?} {n:?}");
+        }
     }
 
     #[test]

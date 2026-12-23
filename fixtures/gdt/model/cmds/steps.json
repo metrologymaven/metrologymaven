@@ -1886,7 +1886,7 @@
    "command": "gdt.edit_characteristic@1",
    "dry_run": false,
    "event": {
-    "branch": "agent",
+    "branch": "working",
     "characteristic": {
      "definition": {
       "description": "Seen from side B.\nCheck the datum.",
@@ -1977,7 +1977,7 @@
    },
    "principal": "agent",
    "result": {
-    "branch": "agent",
+    "branch": "working",
     "characteristic": {
      "definition": {
       "description": "Seen from side B.\nCheck the datum.",
@@ -2060,7 +2060,7 @@
    "command": "gdt.edit_characteristic@1",
    "dry_run": false,
    "event": {
-    "branch": "agent",
+    "branch": "working",
     "characteristic": {
      "definition": {
       "description": "Seen from side B.\nCheck the datum.",
@@ -2115,7 +2115,7 @@
     "command": "gdt.edit_characteristic@1",
     "principal": "agent"
    },
-   "name": "agent_edits_its_own_copy",
+   "name": "agent_removes_a_segment",
    "params": {
     "char": "019b15f5-f800-7d89-a157-73ce054bc78b",
     "set": [
@@ -2127,7 +2127,7 @@
    },
    "principal": "agent",
    "result": {
-    "branch": "agent",
+    "branch": "working",
     "characteristic": {
      "definition": {
       "description": "Seen from side B.\nCheck the datum.",
@@ -2189,6 +2189,7 @@
     "branch": "working",
     "characteristic": {
      "definition": {
+      "description": "Seen from side B.\nCheck the datum.",
       "designator": "12.1",
       "free_state": true
      },
@@ -2265,10 +2266,37 @@
     "command": "gdt.edit_characteristic@1",
     "principal": "human"
    },
-   "name": "human_sees_no_agent_edit",
+   "name": "human_puts_it_back",
    "params": {
     "char": "019b15f5-f800-7d89-a157-73ce054bc78b",
     "set": [
+     {
+      "path": "fcf/segments/1",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
      {
       "path": "definition/free_state",
       "value": true
@@ -2280,6 +2308,7 @@
     "branch": "working",
     "characteristic": {
      "definition": {
+      "description": "Seen from side B.\nCheck the datum.",
       "designator": "12.1",
       "free_state": true
      },
@@ -2360,7 +2389,7 @@
    "command": "gdt.create_characteristic@1",
    "dry_run": false,
    "event": {
-    "branch": "agent",
+    "branch": "working",
     "characteristic": {
      "definition": {},
      "dimension": {
@@ -2442,7 +2471,7 @@
    },
    "principal": "agent",
    "result": {
-    "branch": "agent",
+    "branch": "working",
     "characteristic": {
      "definition": {},
      "dimension": {
@@ -2488,8 +2517,45 @@
   {
    "command": "gdt.edit_characteristic@1",
    "dry_run": false,
-   "error": "not_found",
-   "name": "human_sees_no_agent_characteristic",
+   "event": {
+    "branch": "working",
+    "characteristic": {
+     "definition": {},
+     "dimension": {
+      "limits": {
+       "linear": {
+        "as_limits": false,
+        "max": {
+         "text": "0.018",
+         "unit": "mm"
+        },
+        "min": {
+         "text": "0",
+         "unit": "mm"
+        }
+       }
+      }
+     },
+     "id": "019b15f5-f800-7133-baa9-84e4f825670f",
+     "item": {
+      "designator": "1"
+     },
+     "kind": {
+      "qif": "Diameter"
+     },
+     "nominal": {
+      "target": {
+       "length": {
+        "text": "12.000",
+        "unit": "mm"
+       }
+      }
+     }
+    },
+    "command": "gdt.edit_characteristic@1",
+    "principal": "human"
+   },
+   "name": "human_edits_what_an_agent_created",
    "params": {
     "char": "019b15f5-f800-7133-baa9-84e4f825670f",
     "set": [
@@ -2501,7 +2567,44 @@
      }
     ]
    },
-   "principal": "human"
+   "principal": "human",
+   "result": {
+    "branch": "working",
+    "characteristic": {
+     "definition": {},
+     "dimension": {
+      "limits": {
+       "linear": {
+        "as_limits": false,
+        "max": {
+         "text": "0.018",
+         "unit": "mm"
+        },
+        "min": {
+         "text": "0",
+         "unit": "mm"
+        }
+       }
+      }
+     },
+     "id": "019b15f5-f800-7133-baa9-84e4f825670f",
+     "item": {
+      "designator": "1"
+     },
+     "kind": {
+      "qif": "Diameter"
+     },
+     "nominal": {
+      "target": {
+       "length": {
+        "text": "12.000",
+        "unit": "mm"
+       }
+      }
+     }
+    },
+    "dry_run": false
+   }
   },
   {
    "command": "gdt.create_characteristic@1",

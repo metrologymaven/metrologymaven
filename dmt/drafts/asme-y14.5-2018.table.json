@@ -1,0 +1,1376 @@
+{
+  "schema": "fid.dmt-table/1",
+  "version": "0.1.0",
+  "rows": [
+    {
+      "key": "dmt:asme/angle/none@1",
+      "dialect": "asme",
+      "editions": [
+        "y14.5-2018"
+      ],
+      "characteristic": "angle",
+      "modifiers": [],
+      "clauses": [
+        {
+          "designator": "asme-y14.5",
+          "edition": "2018",
+          "clause": "5"
+        }
+      ],
+      "variants": [
+        {
+          "variant": "dir_atan2",
+          "steps": [
+            {
+              "kind": "evaluation",
+              "alg": "eval.dim.angle@1.0.0",
+              "params": {}
+            }
+          ]
+        }
+      ],
+      "default_variant": "dir_atan2",
+      "actual_value": "av.asme.angle@1",
+      "decision_rule_hint": "dr.asme.unspecified@1",
+      "ors_cases": [],
+      "status": "partial",
+      "limitations": [
+        "agent_draft_unreviewed",
+        "clause_at_section_level_unverified"
+      ],
+      "review": {
+        "state": "draft"
+      },
+      "notes": "Agent-written draft. No expert has reviewed it. Angle between the directions of two features.",
+      "synthetic": false
+    },
+    {
+      "key": "dmt:asme/angularity/lmc@1",
+      "dialect": "asme",
+      "editions": [
+        "y14.5-2018"
+      ],
+      "characteristic": "angularity",
+      "modifiers": [
+        "lmc"
+      ],
+      "clauses": [
+        {
+          "designator": "asme-y14.5",
+          "edition": "2018",
+          "clause": "9"
+        }
+      ],
+      "variants": [
+        {
+          "variant": "axis_ls_cylinder",
+          "steps": [
+            {
+              "kind": "association",
+              "alg": "fit.cylinder.ls@1.0.0",
+              "params": {}
+            },
+            {
+              "kind": "reduction",
+              "alg": "gps.derive.axis@1.0.0",
+              "params": {}
+            },
+            {
+              "kind": "evaluation",
+              "alg": "gdt.loc.orient@1.0.0",
+              "params": {
+                "free_rotation": "optimize",
+                "actual_size_def": "about_the_axis_smaller_bonus",
+                "bonus_cap": "opposite_limit"
+              }
+            }
+          ]
+        }
+      ],
+      "default_variant": "axis_ls_cylinder",
+      "actual_value": "av.asme.angularity@1",
+      "decision_rule_hint": "dr.asme.unspecified@1",
+      "ors_cases": [],
+      "status": "partial",
+      "limitations": [
+        "agent_draft_unreviewed",
+        "axis_is_least_squares_not_mating",
+        "bonus_from_size_about_the_axis",
+        "clause_at_section_level_unverified",
+        "one_feature_one_segment"
+      ],
+      "review": {
+        "state": "draft"
+      },
+      "notes": "Agent-written draft. No expert has reviewed it. The orientation of the axis; the departure of the size from least material is a bonus, reported apart.",
+      "synthetic": false
+    },
+    {
+      "key": "dmt:asme/angularity/mmc@1",
+      "dialect": "asme",
+      "editions": [
+        "y14.5-2018"
+      ],
+      "characteristic": "angularity",
+      "modifiers": [
+        "mmc"
+      ],
+      "clauses": [
+        {
+          "designator": "asme-y14.5",
+          "edition": "2018",
+          "clause": "9"
+        }
+      ],
+      "variants": [
+        {
+          "variant": "axis_ls_cylinder",
+          "steps": [
+            {
+              "kind": "association",
+              "alg": "fit.cylinder.ls@1.0.0",
+              "params": {}
+            },
+            {
+              "kind": "reduction",
+              "alg": "gps.derive.axis@1.0.0",
+              "params": {}
+            },
+            {
+              "kind": "evaluation",
+              "alg": "gdt.loc.orient@1.0.0",
+              "params": {
+                "free_rotation": "optimize",
+                "actual_size_def": "about_the_axis_smaller_bonus",
+                "bonus_cap": "opposite_limit"
+              }
+            }
+          ]
+        }
+      ],
+      "default_variant": "axis_ls_cylinder",
+      "actual_value": "av.asme.angularity@1",
+      "decision_rule_hint": "dr.asme.unspecified@1",
+      "ors_cases": [],
+      "status": "partial",
+      "limitations": [
+        "agent_draft_unreviewed",
+        "axis_is_least_squares_not_mating",
+        "bonus_from_size_about_the_axis",
+        "clause_at_section_level_unverified",
+        "one_feature_one_segment"
+      ],
+      "review": {
+        "state": "draft"
+      },
+      "notes": "Agent-written draft. No expert has reviewed it. The orientation of the axis; the departure of the size from maximum material is a bonus, reported apart.",
+      "synthetic": false
+    },
+    {
+      "key": "dmt:asme/angularity/none@1",
+      "dialect": "asme",
+      "editions": [
+        "y14.5-2018"
+      ],
+      "characteristic": "angularity",
+      "modifiers": [],
+      "clauses": [
+        {
+          "designator": "asme-y14.5",
+          "edition": "2018",
+          "clause": "9"
+        }
+      ],
+      "variants": [
+        {
+          "variant": "axis_ls_cylinder",
+          "steps": [
+            {
+              "kind": "association",
+              "alg": "fit.cylinder.ls@1.0.0",
+              "params": {}
+            },
+            {
+              "kind": "reduction",
+              "alg": "gps.derive.axis@1.0.0",
+              "params": {}
+            },
+            {
+              "kind": "evaluation",
+              "alg": "gdt.loc.orient@1.0.0",
+              "params": {
+                "free_rotation": "optimize"
+              }
+            }
+          ]
+        },
+        {
+          "variant": "surface",
+          "steps": [
+            {
+              "kind": "evaluation",
+              "alg": "gdt.loc.orient@1.0.0",
+              "params": {
+                "free_rotation": "optimize"
+              }
+            }
+          ]
+        }
+      ],
+      "default_variant": "surface",
+      "actual_value": "av.asme.angularity@1",
+      "decision_rule_hint": "dr.asme.unspecified@1",
+      "ors_cases": [],
+      "status": "partial",
+      "limitations": [
+        "agent_draft_unreviewed",
+        "axis_is_least_squares_not_mating",
+        "clause_at_section_level_unverified",
+        "one_feature_one_segment"
+      ],
+      "review": {
+        "state": "draft"
+      },
+      "notes": "Agent-written draft. No expert has reviewed it. Smallest zone at the basic angle to the primary datum that holds the surface or the axis. The zone turns only over what the datums leave free.",
+      "synthetic": false
+    },
+    {
+      "key": "dmt:asme/caliper/none@1",
+      "dialect": "asme",
+      "editions": [
+        "y14.5-2018"
+      ],
+      "characteristic": "caliper",
+      "modifiers": [],
+      "clauses": [
+        {
+          "designator": "asme-y14.5",
+          "edition": "2018",
+          "clause": "5"
+        }
+      ],
+      "variants": [
+        {
+          "variant": "projected_extent",
+          "steps": [
+            {
+              "kind": "evaluation",
+              "alg": "gdt.dim.caliper@1.0.0",
+              "params": {}
+            }
+          ]
+        }
+      ],
+      "default_variant": "projected_extent",
+      "actual_value": "av.asme.caliper@1",
+      "decision_rule_hint": "dr.asme.unspecified@1",
+      "ors_cases": [],
+      "status": "partial",
+      "limitations": [
+        "agent_draft_unreviewed",
+        "clause_at_section_level_unverified"
+      ],
+      "review": {
+        "state": "draft"
+      },
+      "notes": "Agent-written draft. No expert has reviewed it. Extent of the measured points along one direction.",
+      "synthetic": false
+    },
+    {
+      "key": "dmt:asme/circularity/none@1",
+      "dialect": "asme",
+      "editions": [
+        "y14.5-2018"
+      ],
+      "characteristic": "circularity",
+      "modifiers": [],
+      "clauses": [
+        {
+          "designator": "asme-y14.5",
+          "edition": "2018",
+          "clause": "8"
+        }
+      ],
+      "variants": [
+        {
+          "variant": "least_squares",
+          "steps": [
+            {
+              "kind": "association",
+              "alg": "fit.circle2.ls@1.0.0",
+              "params": {}
+            }
+          ]
+        },
+        {
+          "variant": "minimum_zone",
+          "steps": [
+            {
+              "kind": "association",
+              "alg": "fit.circle2d.mz_vor@1.0.0",
+              "params": {}
+            }
+          ]
+        }
+      ],
+      "default_variant": "minimum_zone",
+      "actual_value": "av.asme.circularity@1",
+      "decision_rule_hint": "dr.asme.unspecified@1",
+      "ors_cases": [],
+      "status": "partial",
+      "limitations": [
+        "agent_draft_unreviewed",
+        "clause_at_section_level_unverified",
+        "sections_given_by_caller",
+        "sections_projected_onto_their_plane"
+      ],
+      "review": {
+        "state": "draft"
+      },
+      "notes": "Agent-written draft. No expert has reviewed it. Radial width between two concentric circles of each section given; the worst section is the value.",
+      "synthetic": false
+    },
+    {
+      "key": "dmt:asme/cylindricity/none@1",
+      "dialect": "asme",
+      "editions": [
+        "y14.5-2018"
+      ],
+      "characteristic": "cylindricity",
+      "modifiers": [],
+      "clauses": [
+        {
+          "designator": "asme-y14.5",
+          "edition": "2018",
+          "clause": "8"
+        }
+      ],
+      "variants": [
+        {
+          "variant": "least_squares",
+          "steps": [
+            {
+              "kind": "association",
+              "alg": "fit.cylinder.ls@1.0.0",
+              "params": {}
+            }
+          ]
+        },
+        {
+          "variant": "minimum_zone",
+          "steps": [
+            {
+              "kind": "association",
+              "alg": "fit.cylinder.mz@1.0.0",
+              "params": {}
+            }
+          ]
+        }
+      ],
+      "default_variant": "minimum_zone",
+      "actual_value": "av.asme.cylindricity@1",
+      "decision_rule_hint": "dr.asme.unspecified@1",
+      "ors_cases": [],
+      "status": "partial",
+      "limitations": [
+        "agent_draft_unreviewed",
+        "clause_at_section_level_unverified"
+      ],
+      "review": {
+        "state": "draft"
+      },
+      "notes": "Agent-written draft. No expert has reviewed it. Radial width between two coaxial cylinders that hold every measured point.",
+      "synthetic": false
+    },
+    {
+      "key": "dmt:asme/datum_frame/rmb@1",
+      "dialect": "asme",
+      "editions": [
+        "y14.5-2018"
+      ],
+      "characteristic": "datum_frame",
+      "modifiers": [
+        "rmb"
+      ],
+      "clauses": [
+        {
+          "designator": "asme-y14.5",
+          "edition": "2018",
+          "clause": "7"
+        }
+      ],
+      "variants": [
+        {
+          "variant": "planar_cylindrical",
+          "steps": [
+            {
+              "kind": "association",
+              "alg": "fit.plane.tan_minimax@1.0.0",
+              "params": {}
+            },
+            {
+              "kind": "association",
+              "alg": "fit.cylinder.mc@1.0.0",
+              "params": {}
+            }
+          ]
+        }
+      ],
+      "default_variant": "planar_cylindrical",
+      "actual_value": "av.asme.datum_frame@1",
+      "decision_rule_hint": "dr.asme.unspecified@1",
+      "ors_cases": [],
+      "status": "partial",
+      "limitations": [
+        "agent_draft_unreviewed",
+        "clause_at_section_level_unverified",
+        "planes_and_cylinders_only"
+      ],
+      "review": {
+        "state": "draft"
+      },
+      "notes": "Agent-written draft. No expert has reviewed it. Tangent plane outside the material and smallest circumscribed cylinder, in datum precedence order.",
+      "synthetic": false
+    },
+    {
+      "key": "dmt:asme/deviation/none@1",
+      "dialect": "asme",
+      "editions": [
+        "y14.5-2018"
+      ],
+      "characteristic": "deviation",
+      "modifiers": [],
+      "clauses": [
+        {
+          "designator": "asme-y14.5",
+          "edition": "2018",
+          "clause": "5"
+        }
+      ],
+      "variants": [
+        {
+          "variant": "material_side_positive",
+          "steps": [
+            {
+              "kind": "evaluation",
+              "alg": "gdt.dim.ptdev@1.0.0",
+              "params": {}
+            }
+          ]
+        }
+      ],
+      "default_variant": "material_side_positive",
+      "actual_value": "av.asme.deviation@1",
+      "decision_rule_hint": "dr.asme.unspecified@1",
+      "ors_cases": [],
+      "status": "partial",
+      "limitations": [
+        "agent_draft_unreviewed",
+        "clause_at_section_level_unverified"
+      ],
+      "review": {
+        "state": "draft"
+      },
+      "notes": "Agent-written draft. No expert has reviewed it. Deviation of measured points or of a feature from the nominal; positive away from the material.",
+      "synthetic": false
+    },
+    {
+      "key": "dmt:asme/diameter/none@1",
+      "dialect": "asme",
+      "editions": [
+        "y14.5-2018"
+      ],
+      "characteristic": "diameter",
+      "modifiers": [],
+      "clauses": [
+        {
+          "designator": "asme-y14.5",
+          "edition": "2018",
+          "clause": "5"
+        }
+      ],
+      "variants": [
+        {
+          "variant": "ls_circle2",
+          "steps": [
+            {
+              "kind": "association",
+              "alg": "fit.circle2.ls@1.0.0",
+              "params": {}
+            }
+          ]
+        },
+        {
+          "variant": "ls_circle3",
+          "steps": [
+            {
+              "kind": "association",
+              "alg": "fit.circle3.ls@1.0.0",
+              "params": {}
+            }
+          ]
+        },
+        {
+          "variant": "ls_cone",
+          "steps": [
+            {
+              "kind": "association",
+              "alg": "fit.cone.ls@1.0.0",
+              "params": {}
+            }
+          ]
+        },
+        {
+          "variant": "ls_cylinder",
+          "steps": [
+            {
+              "kind": "association",
+              "alg": "fit.cylinder.ls@1.0.0",
+              "params": {}
+            }
+          ]
+        },
+        {
+          "variant": "ls_sphere",
+          "steps": [
+            {
+              "kind": "association",
+              "alg": "fit.sphere.ls@1.0.0",
+              "params": {}
+            }
+          ]
+        }
+      ],
+      "default_variant": "ls_circle3",
+      "actual_value": "av.asme.diameter@1",
+      "decision_rule_hint": "dr.asme.unspecified@1",
+      "ors_cases": [],
+      "status": "partial",
+      "limitations": [
+        "agent_draft_unreviewed",
+        "clause_at_section_level_unverified",
+        "least_squares_size_is_not_a_mating_size"
+      ],
+      "review": {
+        "state": "draft"
+      },
+      "notes": "Agent-written draft. No expert has reviewed it. Diameter of the least-squares feature.",
+      "synthetic": false
+    },
+    {
+      "key": "dmt:asme/distance/none@1",
+      "dialect": "asme",
+      "editions": [
+        "y14.5-2018"
+      ],
+      "characteristic": "distance",
+      "modifiers": [],
+      "clauses": [
+        {
+          "designator": "asme-y14.5",
+          "edition": "2018",
+          "clause": "5"
+        }
+      ],
+      "variants": [
+        {
+          "variant": "closed_form",
+          "steps": [
+            {
+              "kind": "evaluation",
+              "alg": "gdt.dim.distance@1.0.0",
+              "params": {}
+            }
+          ]
+        }
+      ],
+      "default_variant": "closed_form",
+      "actual_value": "av.asme.distance@1",
+      "decision_rule_hint": "dr.asme.unspecified@1",
+      "ors_cases": [],
+      "status": "partial",
+      "limitations": [
+        "agent_draft_unreviewed",
+        "clause_at_section_level_unverified"
+      ],
+      "review": {
+        "state": "draft"
+      },
+      "notes": "Agent-written draft. No expert has reviewed it. Distance between two features.",
+      "synthetic": false
+    },
+    {
+      "key": "dmt:asme/flatness/none@1",
+      "dialect": "asme",
+      "editions": [
+        "y14.5-2018"
+      ],
+      "characteristic": "flatness",
+      "modifiers": [],
+      "clauses": [
+        {
+          "designator": "asme-y14.5",
+          "edition": "2018",
+          "clause": "8"
+        }
+      ],
+      "variants": [
+        {
+          "variant": "least_squares",
+          "steps": [
+            {
+              "kind": "association",
+              "alg": "fit.plane.ls@1.0.0",
+              "params": {}
+            }
+          ]
+        },
+        {
+          "variant": "minimum_zone",
+          "steps": [
+            {
+              "kind": "association",
+              "alg": "fit.plane.mz@1.0.0",
+              "params": {}
+            }
+          ]
+        }
+      ],
+      "default_variant": "minimum_zone",
+      "actual_value": "av.asme.flatness@1",
+      "decision_rule_hint": "dr.asme.unspecified@1",
+      "ors_cases": [],
+      "status": "partial",
+      "limitations": [
+        "agent_draft_unreviewed",
+        "clause_at_section_level_unverified"
+      ],
+      "review": {
+        "state": "draft"
+      },
+      "notes": "Agent-written draft. No expert has reviewed it. Width between two parallel planes that hold every measured point.",
+      "synthetic": false
+    },
+    {
+      "key": "dmt:asme/minmax/none@1",
+      "dialect": "asme",
+      "editions": [
+        "y14.5-2018"
+      ],
+      "characteristic": "minmax",
+      "modifiers": [],
+      "clauses": [
+        {
+          "designator": "asme-y14.5",
+          "edition": "2018",
+          "clause": "5"
+        }
+      ],
+      "variants": [
+        {
+          "variant": "total_order_scan",
+          "steps": [
+            {
+              "kind": "evaluation",
+              "alg": "gdt.dim.minmax@1.0.0",
+              "params": {}
+            }
+          ]
+        }
+      ],
+      "default_variant": "total_order_scan",
+      "actual_value": "av.asme.minmax@1",
+      "decision_rule_hint": "dr.asme.unspecified@1",
+      "ors_cases": [],
+      "status": "partial",
+      "limitations": [
+        "agent_draft_unreviewed",
+        "clause_at_section_level_unverified"
+      ],
+      "review": {
+        "state": "draft"
+      },
+      "notes": "Agent-written draft. No expert has reviewed it. Smallest and largest of a set of results.",
+      "synthetic": false
+    },
+    {
+      "key": "dmt:asme/parallelism/lmc@1",
+      "dialect": "asme",
+      "editions": [
+        "y14.5-2018"
+      ],
+      "characteristic": "parallelism",
+      "modifiers": [
+        "lmc"
+      ],
+      "clauses": [
+        {
+          "designator": "asme-y14.5",
+          "edition": "2018",
+          "clause": "9"
+        }
+      ],
+      "variants": [
+        {
+          "variant": "axis_ls_cylinder",
+          "steps": [
+            {
+              "kind": "association",
+              "alg": "fit.cylinder.ls@1.0.0",
+              "params": {}
+            },
+            {
+              "kind": "reduction",
+              "alg": "gps.derive.axis@1.0.0",
+              "params": {}
+            },
+            {
+              "kind": "evaluation",
+              "alg": "gdt.loc.orient@1.0.0",
+              "params": {
+                "free_rotation": "optimize",
+                "actual_size_def": "about_the_axis_smaller_bonus",
+                "bonus_cap": "opposite_limit"
+              }
+            }
+          ]
+        }
+      ],
+      "default_variant": "axis_ls_cylinder",
+      "actual_value": "av.asme.parallelism@1",
+      "decision_rule_hint": "dr.asme.unspecified@1",
+      "ors_cases": [],
+      "status": "partial",
+      "limitations": [
+        "agent_draft_unreviewed",
+        "axis_is_least_squares_not_mating",
+        "bonus_from_size_about_the_axis",
+        "clause_at_section_level_unverified",
+        "one_feature_one_segment"
+      ],
+      "review": {
+        "state": "draft"
+      },
+      "notes": "Agent-written draft. No expert has reviewed it. The orientation of the axis; the departure of the size from least material is a bonus, reported apart.",
+      "synthetic": false
+    },
+    {
+      "key": "dmt:asme/parallelism/mmc@1",
+      "dialect": "asme",
+      "editions": [
+        "y14.5-2018"
+      ],
+      "characteristic": "parallelism",
+      "modifiers": [
+        "mmc"
+      ],
+      "clauses": [
+        {
+          "designator": "asme-y14.5",
+          "edition": "2018",
+          "clause": "9"
+        }
+      ],
+      "variants": [
+        {
+          "variant": "axis_ls_cylinder",
+          "steps": [
+            {
+              "kind": "association",
+              "alg": "fit.cylinder.ls@1.0.0",
+              "params": {}
+            },
+            {
+              "kind": "reduction",
+              "alg": "gps.derive.axis@1.0.0",
+              "params": {}
+            },
+            {
+              "kind": "evaluation",
+              "alg": "gdt.loc.orient@1.0.0",
+              "params": {
+                "free_rotation": "optimize",
+                "actual_size_def": "about_the_axis_smaller_bonus",
+                "bonus_cap": "opposite_limit"
+              }
+            }
+          ]
+        }
+      ],
+      "default_variant": "axis_ls_cylinder",
+      "actual_value": "av.asme.parallelism@1",
+      "decision_rule_hint": "dr.asme.unspecified@1",
+      "ors_cases": [],
+      "status": "partial",
+      "limitations": [
+        "agent_draft_unreviewed",
+        "axis_is_least_squares_not_mating",
+        "bonus_from_size_about_the_axis",
+        "clause_at_section_level_unverified",
+        "one_feature_one_segment"
+      ],
+      "review": {
+        "state": "draft"
+      },
+      "notes": "Agent-written draft. No expert has reviewed it. The orientation of the axis; the departure of the size from maximum material is a bonus, reported apart.",
+      "synthetic": false
+    },
+    {
+      "key": "dmt:asme/parallelism/none@1",
+      "dialect": "asme",
+      "editions": [
+        "y14.5-2018"
+      ],
+      "characteristic": "parallelism",
+      "modifiers": [],
+      "clauses": [
+        {
+          "designator": "asme-y14.5",
+          "edition": "2018",
+          "clause": "9"
+        }
+      ],
+      "variants": [
+        {
+          "variant": "axis_ls_cylinder",
+          "steps": [
+            {
+              "kind": "association",
+              "alg": "fit.cylinder.ls@1.0.0",
+              "params": {}
+            },
+            {
+              "kind": "reduction",
+              "alg": "gps.derive.axis@1.0.0",
+              "params": {}
+            },
+            {
+              "kind": "evaluation",
+              "alg": "gdt.loc.orient@1.0.0",
+              "params": {
+                "free_rotation": "optimize"
+              }
+            }
+          ]
+        },
+        {
+          "variant": "surface",
+          "steps": [
+            {
+              "kind": "evaluation",
+              "alg": "gdt.loc.orient@1.0.0",
+              "params": {
+                "free_rotation": "optimize"
+              }
+            }
+          ]
+        }
+      ],
+      "default_variant": "surface",
+      "actual_value": "av.asme.parallelism@1",
+      "decision_rule_hint": "dr.asme.unspecified@1",
+      "ors_cases": [],
+      "status": "partial",
+      "limitations": [
+        "agent_draft_unreviewed",
+        "axis_is_least_squares_not_mating",
+        "clause_at_section_level_unverified",
+        "one_feature_one_segment"
+      ],
+      "review": {
+        "state": "draft"
+      },
+      "notes": "Agent-written draft. No expert has reviewed it. Smallest zone parallel to the primary datum that holds the surface or the axis. The zone turns only over what the datums leave free.",
+      "synthetic": false
+    },
+    {
+      "key": "dmt:asme/perpendicularity/lmc@1",
+      "dialect": "asme",
+      "editions": [
+        "y14.5-2018"
+      ],
+      "characteristic": "perpendicularity",
+      "modifiers": [
+        "lmc"
+      ],
+      "clauses": [
+        {
+          "designator": "asme-y14.5",
+          "edition": "2018",
+          "clause": "9"
+        }
+      ],
+      "variants": [
+        {
+          "variant": "axis_ls_cylinder",
+          "steps": [
+            {
+              "kind": "association",
+              "alg": "fit.cylinder.ls@1.0.0",
+              "params": {}
+            },
+            {
+              "kind": "reduction",
+              "alg": "gps.derive.axis@1.0.0",
+              "params": {}
+            },
+            {
+              "kind": "evaluation",
+              "alg": "gdt.loc.orient@1.0.0",
+              "params": {
+                "free_rotation": "optimize",
+                "actual_size_def": "about_the_axis_smaller_bonus",
+                "bonus_cap": "opposite_limit"
+              }
+            }
+          ]
+        }
+      ],
+      "default_variant": "axis_ls_cylinder",
+      "actual_value": "av.asme.perpendicularity@1",
+      "decision_rule_hint": "dr.asme.unspecified@1",
+      "ors_cases": [],
+      "status": "partial",
+      "limitations": [
+        "agent_draft_unreviewed",
+        "axis_is_least_squares_not_mating",
+        "bonus_from_size_about_the_axis",
+        "clause_at_section_level_unverified",
+        "one_feature_one_segment"
+      ],
+      "review": {
+        "state": "draft"
+      },
+      "notes": "Agent-written draft. No expert has reviewed it. The orientation of the axis; the departure of the size from least material is a bonus, reported apart.",
+      "synthetic": false
+    },
+    {
+      "key": "dmt:asme/perpendicularity/mmc@1",
+      "dialect": "asme",
+      "editions": [
+        "y14.5-2018"
+      ],
+      "characteristic": "perpendicularity",
+      "modifiers": [
+        "mmc"
+      ],
+      "clauses": [
+        {
+          "designator": "asme-y14.5",
+          "edition": "2018",
+          "clause": "9"
+        }
+      ],
+      "variants": [
+        {
+          "variant": "axis_ls_cylinder",
+          "steps": [
+            {
+              "kind": "association",
+              "alg": "fit.cylinder.ls@1.0.0",
+              "params": {}
+            },
+            {
+              "kind": "reduction",
+              "alg": "gps.derive.axis@1.0.0",
+              "params": {}
+            },
+            {
+              "kind": "evaluation",
+              "alg": "gdt.loc.orient@1.0.0",
+              "params": {
+                "free_rotation": "optimize",
+                "actual_size_def": "about_the_axis_smaller_bonus",
+                "bonus_cap": "opposite_limit"
+              }
+            }
+          ]
+        }
+      ],
+      "default_variant": "axis_ls_cylinder",
+      "actual_value": "av.asme.perpendicularity@1",
+      "decision_rule_hint": "dr.asme.unspecified@1",
+      "ors_cases": [],
+      "status": "partial",
+      "limitations": [
+        "agent_draft_unreviewed",
+        "axis_is_least_squares_not_mating",
+        "bonus_from_size_about_the_axis",
+        "clause_at_section_level_unverified",
+        "one_feature_one_segment"
+      ],
+      "review": {
+        "state": "draft"
+      },
+      "notes": "Agent-written draft. No expert has reviewed it. The orientation of the axis; the departure of the size from maximum material is a bonus, reported apart.",
+      "synthetic": false
+    },
+    {
+      "key": "dmt:asme/perpendicularity/none@1",
+      "dialect": "asme",
+      "editions": [
+        "y14.5-2018"
+      ],
+      "characteristic": "perpendicularity",
+      "modifiers": [],
+      "clauses": [
+        {
+          "designator": "asme-y14.5",
+          "edition": "2018",
+          "clause": "9"
+        }
+      ],
+      "variants": [
+        {
+          "variant": "axis_ls_cylinder",
+          "steps": [
+            {
+              "kind": "association",
+              "alg": "fit.cylinder.ls@1.0.0",
+              "params": {}
+            },
+            {
+              "kind": "reduction",
+              "alg": "gps.derive.axis@1.0.0",
+              "params": {}
+            },
+            {
+              "kind": "evaluation",
+              "alg": "gdt.loc.orient@1.0.0",
+              "params": {
+                "free_rotation": "optimize"
+              }
+            }
+          ]
+        },
+        {
+          "variant": "surface",
+          "steps": [
+            {
+              "kind": "evaluation",
+              "alg": "gdt.loc.orient@1.0.0",
+              "params": {
+                "free_rotation": "optimize"
+              }
+            }
+          ]
+        }
+      ],
+      "default_variant": "surface",
+      "actual_value": "av.asme.perpendicularity@1",
+      "decision_rule_hint": "dr.asme.unspecified@1",
+      "ors_cases": [],
+      "status": "partial",
+      "limitations": [
+        "agent_draft_unreviewed",
+        "axis_is_least_squares_not_mating",
+        "clause_at_section_level_unverified",
+        "one_feature_one_segment"
+      ],
+      "review": {
+        "state": "draft"
+      },
+      "notes": "Agent-written draft. No expert has reviewed it. Smallest zone at a right angle to the primary datum that holds the surface or the axis. The zone turns only over what the datums leave free.",
+      "synthetic": false
+    },
+    {
+      "key": "dmt:asme/position/lmc@1",
+      "dialect": "asme",
+      "editions": [
+        "y14.5-2018"
+      ],
+      "characteristic": "position",
+      "modifiers": [
+        "lmc"
+      ],
+      "clauses": [
+        {
+          "designator": "asme-y14.5",
+          "edition": "2018",
+          "clause": "10"
+        }
+      ],
+      "variants": [
+        {
+          "variant": "axis_ls_cylinder",
+          "steps": [
+            {
+              "kind": "association",
+              "alg": "fit.cylinder.ls@1.0.0",
+              "params": {}
+            },
+            {
+              "kind": "reduction",
+              "alg": "gps.derive.axis@1.0.0",
+              "params": {}
+            },
+            {
+              "kind": "evaluation",
+              "alg": "gdt.loc.position@1.0.0",
+              "params": {
+                "actual_size_def": "about_the_axis_smaller_bonus",
+                "bonus_cap": "opposite_limit"
+              }
+            }
+          ]
+        }
+      ],
+      "default_variant": "axis_ls_cylinder",
+      "actual_value": "av.asme.position@1",
+      "decision_rule_hint": "dr.asme.unspecified@1",
+      "ors_cases": [],
+      "status": "partial",
+      "limitations": [
+        "agent_draft_unreviewed",
+        "axis_is_least_squares_not_mating",
+        "bonus_from_size_about_the_axis",
+        "clause_at_section_level_unverified",
+        "one_feature_one_segment"
+      ],
+      "review": {
+        "state": "draft"
+      },
+      "notes": "Agent-written draft. No expert has reviewed it. The position of the axis; the departure of the size from least material is a bonus, reported apart.",
+      "synthetic": false
+    },
+    {
+      "key": "dmt:asme/position/mmc@1",
+      "dialect": "asme",
+      "editions": [
+        "y14.5-2018"
+      ],
+      "characteristic": "position",
+      "modifiers": [
+        "mmc"
+      ],
+      "clauses": [
+        {
+          "designator": "asme-y14.5",
+          "edition": "2018",
+          "clause": "10"
+        }
+      ],
+      "variants": [
+        {
+          "variant": "axis_ls_cylinder",
+          "steps": [
+            {
+              "kind": "association",
+              "alg": "fit.cylinder.ls@1.0.0",
+              "params": {}
+            },
+            {
+              "kind": "reduction",
+              "alg": "gps.derive.axis@1.0.0",
+              "params": {}
+            },
+            {
+              "kind": "evaluation",
+              "alg": "gdt.loc.position@1.0.0",
+              "params": {
+                "actual_size_def": "about_the_axis_smaller_bonus",
+                "bonus_cap": "opposite_limit"
+              }
+            }
+          ]
+        }
+      ],
+      "default_variant": "axis_ls_cylinder",
+      "actual_value": "av.asme.position@1",
+      "decision_rule_hint": "dr.asme.unspecified@1",
+      "ors_cases": [],
+      "status": "partial",
+      "limitations": [
+        "agent_draft_unreviewed",
+        "axis_is_least_squares_not_mating",
+        "bonus_from_size_about_the_axis",
+        "clause_at_section_level_unverified",
+        "one_feature_one_segment"
+      ],
+      "review": {
+        "state": "draft"
+      },
+      "notes": "Agent-written draft. No expert has reviewed it. The position of the axis; the departure of the size from maximum material is a bonus, reported apart.",
+      "synthetic": false
+    },
+    {
+      "key": "dmt:asme/position/none@1",
+      "dialect": "asme",
+      "editions": [
+        "y14.5-2018"
+      ],
+      "characteristic": "position",
+      "modifiers": [],
+      "clauses": [
+        {
+          "designator": "asme-y14.5",
+          "edition": "2018",
+          "clause": "10"
+        }
+      ],
+      "variants": [
+        {
+          "variant": "axis_ls_cylinder",
+          "steps": [
+            {
+              "kind": "association",
+              "alg": "fit.cylinder.ls@1.0.0",
+              "params": {}
+            },
+            {
+              "kind": "reduction",
+              "alg": "gps.derive.axis@1.0.0",
+              "params": {}
+            },
+            {
+              "kind": "evaluation",
+              "alg": "gdt.loc.position@1.0.0",
+              "params": {}
+            }
+          ]
+        }
+      ],
+      "default_variant": "axis_ls_cylinder",
+      "actual_value": "av.asme.position@1",
+      "decision_rule_hint": "dr.asme.unspecified@1",
+      "ors_cases": [],
+      "status": "partial",
+      "limitations": [
+        "agent_draft_unreviewed",
+        "axis_is_least_squares_not_mating",
+        "clause_at_section_level_unverified",
+        "one_feature_one_segment"
+      ],
+      "review": {
+        "state": "draft"
+      },
+      "notes": "Agent-written draft. No expert has reviewed it. Diameter of the smallest cylinder about the true axis that holds the axis of the feature over its measured length.",
+      "synthetic": false
+    },
+    {
+      "key": "dmt:asme/radius/none@1",
+      "dialect": "asme",
+      "editions": [
+        "y14.5-2018"
+      ],
+      "characteristic": "radius",
+      "modifiers": [],
+      "clauses": [
+        {
+          "designator": "asme-y14.5",
+          "edition": "2018",
+          "clause": "5"
+        }
+      ],
+      "variants": [
+        {
+          "variant": "ls_circle2",
+          "steps": [
+            {
+              "kind": "association",
+              "alg": "fit.circle2.ls@1.0.0",
+              "params": {}
+            }
+          ]
+        },
+        {
+          "variant": "ls_circle3",
+          "steps": [
+            {
+              "kind": "association",
+              "alg": "fit.circle3.ls@1.0.0",
+              "params": {}
+            }
+          ]
+        },
+        {
+          "variant": "ls_cone",
+          "steps": [
+            {
+              "kind": "association",
+              "alg": "fit.cone.ls@1.0.0",
+              "params": {}
+            }
+          ]
+        },
+        {
+          "variant": "ls_cylinder",
+          "steps": [
+            {
+              "kind": "association",
+              "alg": "fit.cylinder.ls@1.0.0",
+              "params": {}
+            }
+          ]
+        },
+        {
+          "variant": "ls_sphere",
+          "steps": [
+            {
+              "kind": "association",
+              "alg": "fit.sphere.ls@1.0.0",
+              "params": {}
+            }
+          ]
+        }
+      ],
+      "default_variant": "ls_circle3",
+      "actual_value": "av.asme.radius@1",
+      "decision_rule_hint": "dr.asme.unspecified@1",
+      "ors_cases": [],
+      "status": "partial",
+      "limitations": [
+        "agent_draft_unreviewed",
+        "clause_at_section_level_unverified",
+        "not_controlled_radius"
+      ],
+      "review": {
+        "state": "draft"
+      },
+      "notes": "Agent-written draft. No expert has reviewed it. Radius of the least-squares feature.",
+      "synthetic": false
+    },
+    {
+      "key": "dmt:asme/scalar/none@1",
+      "dialect": "asme",
+      "editions": [
+        "y14.5-2018"
+      ],
+      "characteristic": "scalar",
+      "modifiers": [],
+      "clauses": [
+        {
+          "designator": "asme-y14.5",
+          "edition": "2018",
+          "clause": "5"
+        }
+      ],
+      "variants": [
+        {
+          "variant": "registry_property",
+          "steps": [
+            {
+              "kind": "evaluation",
+              "alg": "gdt.dim.scalar@1.0.0",
+              "params": {}
+            }
+          ]
+        }
+      ],
+      "default_variant": "registry_property",
+      "actual_value": "av.asme.scalar@1",
+      "decision_rule_hint": "dr.asme.unspecified@1",
+      "ors_cases": [],
+      "status": "partial",
+      "limitations": [
+        "agent_draft_unreviewed",
+        "clause_at_section_level_unverified"
+      ],
+      "review": {
+        "state": "draft"
+      },
+      "notes": "Agent-written draft. No expert has reviewed it. A size of one feature.",
+      "synthetic": false
+    }
+  ]
+}

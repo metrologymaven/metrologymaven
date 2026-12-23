@@ -22,7 +22,9 @@ pub struct DatumReplayed {
     pub model: DatumModel,
 }
 
-fn step(model: &mut DatumModel, recorded: &[u8]) -> ReplayOutcome {
+/// Runs one recorded event again, for a host that keeps the model of a journal. The model is only good
+/// for the next event when this one is `IDENTICAL`.
+pub fn step(model: &mut DatumModel, recorded: &[u8]) -> ReplayOutcome {
     let Ok(e) = DatumEvent::from_canonical_bytes(recorded) else {
         return ReplayOutcome::NotReplayable;
     };
@@ -43,6 +45,7 @@ fn step(model: &mut DatumModel, recorded: &[u8]) -> ReplayOutcome {
         feature_type: def.feature_type().as_str(),
         targets: &targets,
         replace: e.replace(),
+        side: def.side().map(|s| s.as_str()),
     };
     let derived = model.define_datum(e.principal(), e.label_pattern(), &req, false).ok();
     match derived.as_ref().and_then(|d| d.event()).and_then(|d| d.canonical_bytes().ok()) {

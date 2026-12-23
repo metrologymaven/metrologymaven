@@ -24,10 +24,12 @@
 use crate::chars::dprof::{Branch, CharId, DprofState, ProfileValue};
 use crate::chars::spec::{SpecError, SpecState};
 use crate::dmt_flow::roster::Dialect;
+use crate::rules::{definition, Shape};
 use fid_canon::CValue;
 use fid_gps::dmt::{Dialect as GpsDialect, DmtRow, DmtTable};
 use fid_gps::resolve::{Resolution, ResolveError, ResolveInput};
 use fid_io_reg::Principal;
+use fid_registry::{CommandDef, DefError};
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -264,4 +266,58 @@ pub fn resolve_chain(
 pub fn get_dmt_row<'t>(table: Option<&'t DmtTable>, key: &str) -> Result<&'t DmtRow, CommandError> {
     let table = table.ok_or(CommandError::DmtNotLoaded)?;
     Ok(fid_gps::resolve::get_dmt_row(table, key)?)
+}
+
+/// `gdt.resolve_chain@1` (R1) and `gdt.get_dmt_row@1` (R0).
+pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
+    let text = |s: &str| CValue::Str(s.to_owned());
+    let obj = |items: Vec<(&str, CValue)>| CValue::Obj(items.into_iter().map(|(k, v)| (k.to_owned(), v)).collect());
+    let strs = |items: &[&str]| CValue::Arr(items.iter().map(|s| text(s)).collect());
+    let string = |max: usize, d: &str| {
+        obj(vec![("description", text(d)), ("maxLength", CValue::Num(max as f64)), ("type", text("string"))])
+    };
+    let object = |required: &[&str], properties: Vec<(&str, CValue)>| {
+        obj(vec![
+            ("additionalProperties", CValue::Bool(false)),
+            ("properties", obj(properties)),
+            ("required", strs(required)),
+            ("type", text("object")),
+        ])
+    };
+    let modifiers = obj(vec![
+        ("description", text("Modifiers of the callout, such as mmc or rfs.")),
+        ("items", string(MAX_CHAR_FIELD, "One modifier.")),
+        ("maxItems", CValue::Num(fid_gps::dmt::ident::MAX_MODIFIERS as f64)),
+        ("type", text("array")),
+    ]);
+    let any = |d: &str| obj(vec![("description", text(d)), ("type", text("object"))]);
+    Ok(vec![
+        definition(Shape {
+            id: RESOLVE_CHAIN_COMMAND,
+            title: "Resolve the evaluation of a characteristic",
+            description:
+                "Says which rule and which steps a check of this characteristic would run, without running them.",
+            params: object(
+                &["char", "characteristic"],
+                vec![
+                    ("char", string(MAX_CHAR_FIELD, "The characteristic whose governing spec applies.")),
+                    ("characteristic", string(MAX_CHAR_FIELD, "The kind of check, such as position or flatness.")),
+                    ("modifiers", modifiers),
+                    ("variant", string(MAX_CHAR_FIELD, "A variant of the rule other than its default.")),
+                ],
+            ),
+            result: object(&["resolution"], vec![("resolution", any("The outcome, with the rule and its steps."))]),
+            class: "R1",
+            also: &[],
+        })?,
+        definition(Shape {
+            id: GET_DMT_ROW_COMMAND,
+            title: "Get an evaluation rule",
+            description: "Shows one rule of the table the project uses.",
+            params: object(&["key"], vec![("key", string(256, "The key of the rule, as gdt.show_rules prints it."))]),
+            result: object(&["row"], vec![("row", any("The rule."))]),
+            class: "R0",
+            also: &[],
+        })?,
+    ])
 }

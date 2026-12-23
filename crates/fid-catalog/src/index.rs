@@ -3,13 +3,16 @@
 use crate::{Catalog, CatalogEntryRow, CatalogError, CatalogText, ProjectRow, RecordStatus};
 use fid_project::Uuid;
 use fid_types::Digest;
-use rusqlite::{params, TransactionBehavior};
+use rusqlite::{params, OptionalExtension, TransactionBehavior};
 
 mod imports;
 pub use imports::{transcription_changes, Transcription};
 
 pub const COMMAND: &str = "stats.reindex_catalog@1";
 pub const CLI: &str = "fid stats reindex-catalog";
+/// The tag of an entry on whose result a decision is stored. `decision_outcome` is that of the record,
+/// which was made before anybody decided.
+pub const DECIDED_TAG: &str = "a decision was stored, see the project";
 pub enum Change {
     Commit(Box<CatalogEntryRow>),
     /// All changes from one journal entry share one position and transaction.
@@ -21,8 +24,26 @@ pub enum Change {
         digest: Digest,
     },
     SupersedeDigest(Digest),
+    /// Somebody decided on the result with this digest after it was made. The entry keeps the outcome
+    /// of its record and gets the tag [`DECIDED_TAG`].
+    Decided(Digest),
     Void(CatalogText),
     Supersede(CatalogText),
+    /// `new` is a later result of the same characteristic. It supersedes `old` if both are of the same stage:
+    /// each stage is a piece, and a check of the next piece leaves the result of this one as it is.
+    Replace {
+        old: CatalogText,
+        new: CatalogText,
+    },
+    /// The project was taken back or forward to another state by undo or redo. Its entries are forgotten, and
+    /// the [`Change::At`] that follow bring in those of the new state.
+    Restart,
+    /// A change of the earlier journal entry at `position`, which the row keeps as its place.
+    At {
+        position: u64,
+        hash: Digest,
+        change: Box<Change>,
+    },
     Other,
 }
 pub struct JournalEntry {
@@ -67,6 +88,10 @@ pub fn reindex(c: &mut Catalog, sources: &dyn Sources, only: Option<Uuid>) -> Re
     }
     Ok(out)
 }
+/// The number of what is taken from a journal. Raise it when that changes, such as when the catalog keeps
+/// something more of an entry: every project is then read again from its first entry, once and by itself.
+pub const CONTENT: i64 = 1;
+
 fn index_one(c: &mut Catalog, p: &ProjectRow, source: Option<&dyn JournalView>) -> Result<Indexed, CatalogError> {
     let mut result = Indexed { project_id: p.project_id, added: 0, updated: 0, status: Status::Available };
     let pid = p.project_id.to_string();
@@ -89,9 +114,19 @@ fn index_one(c: &mut Catalog, p: &ProjectRow, source: Option<&dyn JournalView>) 
         tx.commit()?;
         return Ok(result);
     };
-    let start = p.indexed.map_or(0, |h| h.0);
+    let known: Option<(i64, i64)> = tx
+        .query_row("SELECT number,seq FROM project_content WHERE project_id=?", [&pid], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    // Also when a newer program took something else: this one does not know what its rows leave out. And when an
+    // older one, which had the catalog open since before it was converted, went on by its own rules.
+    let ours = known == Some((CONTENT, p.indexed.map_or(0, |h| h.0 as i64)));
+    let indexed = p.indexed.filter(|_| ours);
+    if !ours {
+        forget(&tx, &pid)?;
+    }
+    let start = indexed.map_or(0, |h| h.0);
     let end = j.head();
-    let mut hash = p.indexed.map(|h| h.1);
+    let mut hash = indexed.map(|h| h.1);
     if end > i64::MAX as u64 {
         return Err(CatalogError::Constraint("journal head".into()));
     }
@@ -100,11 +135,15 @@ fn index_one(c: &mut Catalog, p: &ProjectRow, source: Option<&dyn JournalView>) 
         hash = Some(e.hash);
         // Iterate, preserving event order even for multi-result imports. The
         // cursor is advanced once only after every action has been applied.
-        let mut pending = vec![e.change];
-        while let Some(change) = pending.pop() {
+        let mut pending = vec![(seq, e.hash, e.change)];
+        while let Some((seq, hash, change)) = pending.pop() {
             match change {
                 Change::Other => {}
-                Change::Batch(batch) => pending.extend(batch.into_iter().rev()),
+                Change::Batch(batch) => pending.extend(batch.into_iter().rev().map(|c| (seq, hash, c))),
+                Change::Restart => {
+                    result.updated += forget(&tx, &pid)?;
+                }
+                Change::At { position, hash, change } => pending.push((position, hash, *change)),
                 Change::Output { record, digest } => {
                     if digest != Digest::TOMBSTONE {
                         tx.execute(
@@ -132,11 +171,19 @@ fn index_one(c: &mut Catalog, p: &ProjectRow, source: Option<&dyn JournalView>) 
                     )?;
                     result.updated += updated as u64;
                 }
-                Change::Commit(row) => insert(&tx, &mut result, *row, seq, e.hash)?,
+                Change::Decided(digest) => {
+                    let updated = tx.execute(
+                        "INSERT OR IGNORE INTO entry_tag(project_id,record_id,tag)
+                         SELECT project_id,record_id,?3 FROM entry_output WHERE project_id=?1 AND digest=?2",
+                        params![&pid, digest.as_str(), DECIDED_TAG],
+                    )?;
+                    result.updated += updated as u64;
+                }
+                Change::Commit(row) => insert(&tx, &mut result, *row, seq, hash)?,
                 Change::Transcribed(source) => {
                     let Transcription { row, document, digest, result_entity, source_entity, source_digest } = *source;
                     let key = row.record_id.clone();
-                    insert(&tx, &mut result, row, seq, e.hash)?;
+                    insert(&tx, &mut result, row, seq, hash)?;
                     tx.execute(
                         "INSERT INTO entry_transcription (project_id,record_id,document,result_entity,source_entity) VALUES(?1,?2,?3,?4,?5)",
                         params![&pid, key.raw(), document,result_entity.to_string(),source_entity.to_string()],
@@ -149,6 +196,15 @@ fn index_one(c: &mut Catalog, p: &ProjectRow, source: Option<&dyn JournalView>) 
                 }
                 Change::Void(id) => status(&tx, &mut result, id, RecordStatus::Voided)?,
                 Change::Supersede(id) => status(&tx, &mut result, id, RecordStatus::Superseded)?,
+                Change::Replace { old, new } => {
+                    let updated = tx.execute(
+                        "UPDATE entry SET record_status='superseded'
+                         WHERE project_id=?1 AND record_id=?2 AND record_status<>'superseded' AND
+                         stage=(SELECT stage FROM entry WHERE project_id=?1 AND record_id=?3)",
+                        params![&pid, old.raw(), new.raw()],
+                    )?;
+                    result.updated += updated as u64;
+                }
             }
         }
     }
@@ -164,8 +220,20 @@ fn index_one(c: &mut Catalog, p: &ProjectRow, source: Option<&dyn JournalView>) 
             params![hash.map(|_| end as i64), hash.map(|h| h.to_string()), pid],
         )?;
     }
+    if !ours || start != end {
+        tx.execute(
+            "INSERT OR REPLACE INTO project_content (project_id,number,seq) VALUES (?,?,?)",
+            params![&pid, CONTENT, end as i64],
+        )?;
+    }
     tx.commit()?;
     Ok(result)
+}
+
+/// Removes everything that was taken from the journal of the project, before it is read again.
+fn forget(tx: &rusqlite::Transaction<'_>, pid: &str) -> Result<u64, CatalogError> {
+    // The other tables go with their entry.
+    Ok(tx.execute("DELETE FROM entry WHERE project_id=?", [pid])? as u64)
 }
 
 fn insert(

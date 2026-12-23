@@ -23,6 +23,8 @@ use fid_unc::uec::{Declarations, DeclareEvent, DeclareJournal, UecCtx, DECLARE_U
 use std::path::Path;
 
 const ISO: &str = "dr:iso14253-1:2017/default@1";
+/// What the results evaluated here rest on.
+const UNCHECKED: &str = "Between its points the surface has no dent.";
 const SIMPLE: &str = "dr:simple-acceptance@1";
 const GUARD: &str = "dr:guard-band(r=1)@1";
 const MAIN: &str = "main";
@@ -125,7 +127,7 @@ impl Results for Project {
         let mm = |t: &str| to_si(t, "mm", Quantity::Length, &c);
         let basis = match id {
             "T-1" => Basis::Transcribed { status: Some("OK".to_owned()) },
-            _ => Basis::Evaluated,
+            _ => Basis::Evaluated { judged_on: vec![UNCHECKED.to_owned()] },
         };
         Ok(ResultFacts {
             nominal: None,
@@ -297,6 +299,18 @@ fn default_ac1_iso_gps_has_a_default_and_asme_has_none() {
     assert_eq!(summary(&w.decide("X-1")), ["NOT_DECIDABLE", "rule_missing", "", ""]);
     assert_eq!(summary(&w.decide("N-1")), ["NOT_DECIDABLE", "u_missing", ISO, "dialect_default"]);
     assert!(w.journal.events.is_empty());
+}
+
+/// A decision says what its result rests on and the program cannot check. A result of another program
+/// has nothing to say about that.
+#[test]
+fn a_decision_names_what_was_not_checked() {
+    let mut w = World::default();
+    w.person(SET_DEFAULT_RULE, &format!(r#"{{"rule":"{SIMPLE}","reason":"tenant policy"}}"#)).unwrap();
+    let own = w.decide("P-1");
+    assert_eq!(summary(&own)[0], "CONFORMS");
+    assert_eq!(arr(&own, "judged_on"), [CValue::Str(UNCHECKED.to_owned())]);
+    assert_eq!(arr(&w.decide("T-1"), "judged_on"), []);
 }
 
 #[test]

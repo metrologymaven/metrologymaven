@@ -172,7 +172,7 @@ fn geo_frame_alone_still_refuses_the_domain_kinds() {
     expected.sort();
     let (features, mut got): (Vec<_>, Vec<_>) = errors(build_workspace(&geo()).unwrap_err())
         .into_iter()
-        .partition(|(c, _, _)| c.starts_with("fit.") || c.starts_with("construct."));
+        .partition(|(c, _, _)| ["fit.", "construct.", "gdt.", "check."].iter().any(|d| c.starts_with(d)));
     assert!(!features.is_empty() && features.iter().all(|(_, r, _)| *r == RuleCode::UnknownQuantity), "{features:?}");
     got.sort();
     assert_eq!(got, expected);

@@ -765,15 +765,15 @@ fn an_image_cannot_be_drawn_on() {
     assert_eq!(p.files(), []);
 }
 
-/// A characteristic that an agent proposes is on the agent's branch only.
+/// A characteristic that an agent made is in the pack of a person too (D-105).
 #[test]
-fn the_pack_is_of_one_branch() {
+fn the_pack_has_what_an_agent_made() {
     let mut p = Project::new("branch", "vector_bracket.pdf");
     p.add_as(Principal::Agent, p.sheet, &[balloon_at(1, 5000, 5000)]);
-    assert_eq!(p.run(&[]).unwrap_err().to_string(), "report.not_found{characteristic}");
-    let from = PackSources { branch: Branch::Agent, ..p.from() };
-    let made = check(&p.request(&[]), from, &p.sink(), Principal::Agent).unwrap();
-    assert_eq!(made.row_count, 1);
+    for (branch, who) in [(Branch::Working, Principal::Human), (Branch::Agent, Principal::Agent)] {
+        let from = PackSources { branch, ..p.from() };
+        assert_eq!(check(&p.request(&[]), from, &p.sink(), who).unwrap().row_count, 1);
+    }
 }
 
 /// What the bracket does not have: the cells by hand.

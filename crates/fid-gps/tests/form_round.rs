@@ -224,6 +224,25 @@ fn positions_do_not_depend_on_the_sense_of_the_fitted_axis() {
     }
 }
 
+/// AC-6: positions belong to the frame of the points. A part moved along the axis, or tilted, is
+/// cut at other places.
+#[test]
+fn a_part_that_moves_along_the_axis_or_tilts_is_cut_elsewhere() {
+    let (points, planted, _) = cloud();
+    let same = |r: Result<RoundPayload, RoundError>| {
+        r.is_ok_and(|r| r.sections.iter().zip(&planted).all(|(s, want)| (s.form.value_si - want.width).abs() <= 1e-12))
+    };
+    let cut_at = |points: &[Point], first: f64| on_cloud(points, vec![cut(&[("first", Some(m(first)))]), mz()]);
+    assert!(same(cut_at(&points, 0.005)));
+    let up: Vec<Point> = points.iter().map(|p| [p[0], p[1], p[2] + 0.002]).collect();
+    assert!(!same(cut_at(&up, 0.005)));
+    assert!(same(cut_at(&up, 0.007)));
+    // Turned by atan(3/40) about x.
+    let (sin, cos) = (3.0 / 1609f64.sqrt(), 40.0 / 1609f64.sqrt());
+    let tilted: Vec<Point> = points.iter().map(|p| [p[0], p[1] * cos - p[2] * sin, p[1] * sin + p[2] * cos]).collect();
+    assert!(!same(cut_at(&tilted, 0.005)));
+}
+
 /// The band decides which points count: the cloud has points 0.11 mm from each section plane that
 /// are 0.5 mm out of round.
 #[test]

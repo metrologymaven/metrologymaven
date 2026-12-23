@@ -62,7 +62,7 @@ def event(principal, replace, old, new):
     return {
         "command": "gdt.define_datum@1",
         "principal": principal,
-        "branch": "working" if principal == "human" else "agent",
+        "branch": "working",
         "plan": "block-1",
         "label_pattern": PATTERN,
         "replace": replace,
@@ -100,7 +100,7 @@ def main():
         "replace": True,
     }
 
-    # An agent declaring B on f2 with a point target: agent branch.
+    # An agent declares B on f2 with a point target. Everybody has one state (D-105).
     b = definition("B", "f2", ["face:13"], "plane", [("B1", "point", "pt:3")])
     agent_event = event("agent", False, None, b)
 

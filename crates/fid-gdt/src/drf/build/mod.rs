@@ -19,7 +19,7 @@
 //!    (`bad_params`, `no_datums`, `too_many_datums`, `bad_datum_reference`,
 //!    `duplicate_datum_label`);
 //! 2. every reference at RMB (`unsupported_material_boundary{label}`);
-//! 3. every label declared on the principal's branch (`GDT.DRF.DATUM`; `datum_undefined{label}`),
+//! 3. every label declared (`GDT.DRF.DATUM`; `datum_undefined{label}`),
 //!    planar or cylindrical (`unsupported_datum_type_p1a{label}`) and without targets;
 //! 4. the interpretation chain: `gdt.resolve_chain@1`'s resolver for the characteristic type
 //!    [`FRAME_CHARACTERISTIC`] with the modifier `rmb`, behind the governing-spec gate (errors
@@ -41,7 +41,7 @@
 //!    builder's, such as `degenerate_datum_pair{A,B}`, `flagged_fit{B}` or, for an oval
 //!    cross-section, `simulation_failed{B:solver}`, pass through);
 //! 7. the document ([`DRF_SCHEMA`]), its ID (the `sha256:` digest of its canonical bytes),
-//!    the store on the principal's branch and the event.
+//!    the store and the event.
 //!
 //! **Values.** Every value in a DRF comes from measured points through a certified (free
 //! normal or free axis direction, the latter globally cross-checked), closed-form (constrained
@@ -57,8 +57,7 @@
 //! `fid.gdt-result` records only, so today every DRF shows `interpretation: provisional`
 //! (fail closed; see the leaf's Open questions).
 //!
-//! **Branches.** As for datums: a person writes and reads the working branch only; an agent or
-//! a script writes the agent overlay and reads it over the working branch.
+//! **One state (D-105).** As for datums: everybody reads and writes the same frames.
 //!
 //! Floats in the document are written as `0x` + 16 lowercase hex digits of their bits, so the
 //! bytes are exact and the same on every target (D0).
@@ -151,7 +150,7 @@ pub enum BuildError {
         /// `mmb` or `lmb`.
         boundary: &'static str,
     },
-    /// `datum_undefined{label}`: no datum with this label on the principal's branch.
+    /// `datum_undefined{label}`: no datum with this label.
     DatumUndefined {
         /// The label.
         label: String,
@@ -454,6 +453,11 @@ impl FeaturePoints {
         Ok(digest)
     }
 
+    /// The coordinates of a feature's points.
+    pub fn coordinates(&self, feature: &str) -> Option<&[f64]> {
+        RefId::parse(feature).and_then(|id| self.map.get(&id)).map(|m| m.xyz.as_slice())
+    }
+
     /// The digest of a feature's points.
     pub fn digest(&self, feature: &str) -> Option<Digest> {
         RefId::parse(feature).and_then(|id| self.map.get(&id)).map(|m| m.digest)
@@ -473,8 +477,7 @@ impl DrfStore {
         DrfStore::default()
     }
 
-    /// The bytes of DRF `id` as `principal` sees it: a person the working branch only; an
-    /// agent or a script the overlay first, then the working branch.
+    /// The bytes of DRF `id` the same for every `principal`.
     pub fn get(&self, principal: Principal, id: &str) -> Option<&[u8]> {
         match Branch::for_principal(principal) {
             Branch::Working => self.working.get(id),
@@ -491,6 +494,17 @@ impl DrfStore {
     /// Whether `branch` holds no DRF.
     pub fn is_empty(&self, branch: Branch) -> bool {
         self.own(branch).is_empty()
+    }
+
+    /// Puts back the frame a committed event holds, without simulating it again. The event's reader
+    /// has checked the frame against its ID; whether the frame can be built again from its points is
+    /// what [`replay`] shows.
+    pub fn restore(&mut self, event: &DrfEvent) -> Result<(), BuildError> {
+        let bytes = fid_canon::to_canonical_bytes(event.drf()).map_err(|_| BuildError::Encode)?;
+        let id = event.drf_id();
+        self.room(event.branch(), id.as_str())?;
+        self.put(event.branch(), id.as_str().to_owned(), bytes);
+        Ok(())
     }
 
     fn own(&self, branch: Branch) -> &BTreeMap<String, Vec<u8>> {
@@ -544,6 +558,7 @@ pub struct Built {
     doc: CValue,
     bytes: Vec<u8>,
     event: Option<DrfEvent>,
+    axes_said: String,
 }
 
 impl Built {
@@ -571,12 +586,13 @@ impl Built {
     pub fn event(&self) -> Option<&DrfEvent> {
         self.event.as_ref()
     }
-    /// The `--json` / MCP result: `{branch, drf, dry_run, id, label}`.
+    /// The `--json` / MCP result: `{branch, drf, dry_run, frame_axes, id, label}`.
     pub fn to_cvalue(&self) -> CValue {
         let mut m = BTreeMap::new();
         m.insert("branch".to_owned(), s(self.branch.as_str()));
         m.insert("drf".to_owned(), self.doc.clone());
         m.insert("dry_run".to_owned(), CValue::Bool(self.dry_run));
+        m.insert("frame_axes".to_owned(), s(&self.axes_said));
         m.insert("id".to_owned(), s(self.id.as_str()));
         m.insert("label".to_owned(), s(self.label()));
         CValue::Obj(m)
@@ -601,6 +617,33 @@ pub fn drf_label(bytes: &[u8]) -> &'static str {
 
 fn s(v: &str) -> CValue {
     CValue::Str(v.to_owned())
+}
+
+/// To four places, for a person; never a zero with a sign.
+pub(crate) fn rounded(x: f64) -> f64 {
+    (x * 1e4).round() / 1e4 + 0.0
+}
+
+/// `(x, y, z)`, [`rounded`].
+pub(crate) fn vector_said(v: [f64; 3]) -> String {
+    let [x, y, z] = v.map(rounded);
+    format!("({x}, {y}, {z})")
+}
+
+/// Where the axes of a frame point in the coordinates of the project, for a person who gives basic dimensions, and what
+/// the datums leave open.
+pub(crate) fn axes_said(axes: [[f64; 3]; 3], origin: [f64; 3], free: DofSet) -> String {
+    let [x, y, z] = axes.map(vector_said);
+    let mut said = format!(
+        "In the coordinates of the project the axis x of the datum reference frame points along {x}, y along {y} and z \
+         along {z}; its origin is at {} mm.",
+        vector_said(origin.map(|x| x * 1e3))
+    );
+    if !free.is_empty() {
+        let names: Vec<&str> = free.dofs().into_iter().map(Dof::name).collect();
+        said.push_str(&format!(" The datums do not fix {}, so there the program chose it.", names.join(", ")));
+    }
+    said
 }
 
 /// `0x` + 16 lowercase hex digits of the bits.
@@ -713,7 +756,7 @@ fn simulators(chain: &fid_gps::dmt::OperatorChain) -> Result<Simulators, BuildEr
 }
 
 /// `gdt.build_drf@1` (W2; dry run R1): the pipeline of the module documentation. Returns the
-/// DRF and, unless `dry_run`, stores it on the principal's branch and returns its event.
+/// DRF and, unless `dry_run`, stores it and returns its event.
 pub fn build_drf(
     store: &mut DrfStore,
     inp: &BuildInputs<'_>,
@@ -900,15 +943,16 @@ pub(crate) fn build_for(
     let id = Digest::from_bytes(fid_canon::digest_bytes(&bytes).0);
     let branch = Branch::for_principal(principal);
     store.room(branch, id.as_str())?;
+    let axes_said = axes_said(drf.axes(), drf.origin(), drf.free());
     if dry_run {
-        return Ok(Built { id, branch, dry_run, doc, bytes, event: None });
+        return Ok(Built { id, branch, dry_run, doc, bytes, event: None, axes_said });
     }
     let refs_text: Vec<String> = refs.iter().map(DatumRef::text).collect();
     let digests: Vec<(String, Digest)> =
         defs.iter().zip(&measured).map(|(d, m)| (d.feature_ref().as_str().to_owned(), m.digest)).collect();
     let event = DrfEvent::new(principal, char, refs_text, digests, doc.clone(), id, block.pin);
     store.put(branch, id.as_str().to_owned(), bytes.clone());
-    Ok(Built { id, branch, dry_run, doc, bytes, event: Some(event) })
+    Ok(Built { id, branch, dry_run, doc, bytes, event: Some(event), axes_said })
 }
 
 /// `gdt.get_drf@1` (R0): the stored canonical bytes of DRF `id` as `principal` sees it,

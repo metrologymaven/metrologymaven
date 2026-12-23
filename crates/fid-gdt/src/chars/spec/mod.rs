@@ -6,23 +6,23 @@
 //!   [`Standards`], [`InheritedFrom`] and [`PlanId`]. Every field is private and every
 //!   constructor applies the same rules as the loaders, so no value of these types can
 //!   hold something a loader would refuse.
-//! - [`state`]: [`SpecState`], the per-characteristic governing specs on the working branch
-//!   and the agent overlay, the plan and tenant defaults, the command
+//! - [`state`]: [`SpecState`], the governing specs of the characteristics, the plan and tenant
+//!   defaults, the command
 //!   `gdt.set_governing_spec@1`, creation-time inheritance, the gate
 //!   [`SpecState::require_governing_spec`] and [`SpecState::evaluate`], and the re-point
 //!   wrapper that keeps governing specs and `GDT.CHAR.DPROF` bindings in step.
 //! - [`event`]: the `gdt.set_governing_spec@1` journal event (canonical JSON, strict reader).
+//! - [`plan`]: `gdt.set_plan_spec@1`, the default of a plan, and the definitions of both commands.
 //! - [`project`]: the `fid.gdt-spec-project/2` project file (`.fidproj`): profile store plus
 //!   governing specs and defaults.
 //! - [`replay`]: exact replay of the events (`IDENTICAL` when every re-derived event matches
 //!   byte for byte).
 //!
 //! The defaults profiles themselves, their store and their branch rules come from
-//! [`super::dprof`]: a governing spec may only name a profile selectable on the principal's
-//! branch, so an agent-branch profile is refused on the working branch until a human adopts
-//! it. No floating point is used anywhere (D0), and nothing here panics.
+//! [`super::dprof`]: a governing spec may only name a profile that a person published or that was adopted. No floating point is used anywhere (D0), and nothing here panics.
 
 pub mod event;
+pub mod plan;
 pub mod project;
 pub mod replay;
 pub mod state;
@@ -113,8 +113,6 @@ pub enum SpecError {
         /// The characteristic as given.
         char: String,
     },
-    /// `human_only`: only a human principal may do this.
-    HumanOnly,
     /// `bad_request{reason}`: a malformed command parameter.
     BadRequest {
         /// Static reason.
@@ -149,7 +147,6 @@ impl SpecError {
             SpecError::CharUnknown { .. } => "char_unknown",
             SpecError::CharExists { .. } => "char_exists",
             SpecError::CharCaseConflict { .. } => "char_case_conflict",
-            SpecError::HumanOnly => "human_only",
             SpecError::BadRequest { .. } => "bad_request",
             SpecError::ProjectInvalid { .. } => "project_invalid",
             SpecError::Event { .. } => "event_invalid",

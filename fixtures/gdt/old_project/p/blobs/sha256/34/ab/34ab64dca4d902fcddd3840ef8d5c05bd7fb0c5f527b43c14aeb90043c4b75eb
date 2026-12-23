@@ -1,0 +1,1 @@
+{"args":{"label":"Housing"},"events":[{"body":{"created_by":{"id":"uid:0","kind":"script"},"id":"01a2a29c-7d03-722c-9a1b-abe8b1302103","kind":"project.part","label":"Housing","parent":null},"type":"ContainerCreated"}],"identity":"uid:0","salts":{"args":"68e2587aa07b20ef3c63de894f2f626d","events":"c9294da313f6a0d495d3c158aa874ff9","identity":"aeb0f57574a4049db3f5b59e2bf142fc"}}

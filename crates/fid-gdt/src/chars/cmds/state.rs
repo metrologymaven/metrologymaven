@@ -170,7 +170,8 @@ impl GdtState {
         if !env.plans.has_plan(&plan) {
             return Err(CharError::PlanNotFound);
         }
-        self.add(principal, plan.clone(), CharIdentity::placeholder(), req.characteristic.clone(), true)?;
+        let tried = self.add(principal, plan.clone(), CharIdentity::placeholder(), req.characteristic.clone(), true)?;
+        check_tolerances(tried.characteristic())?;
         let imported = req.qpid.as_deref().map(Qpid::parse).transpose()?;
         let identity = env.ids.assign(imported)?;
         self.add(principal, plan, identity, req.characteristic, dry_run)
@@ -228,8 +229,8 @@ impl GdtState {
         Ok(made.spec().cloned())
     }
 
-    /// `gdt.edit_characteristic@1`: sets fields of a characteristic on the caller's branch. An
-    /// agent's edit of a working characteristic goes to its overlay. The identity stays: a path
+    /// `gdt.edit_characteristic@1`: sets fields of a characteristic for everybody who reads
+    /// the state. The identity stays: a path
     /// `id` with another value is `identity_immutable`, with the same value it has no effect.
     pub fn edit(
         &mut self,
@@ -247,6 +248,7 @@ impl GdtState {
             check_edit(&old.identity, Some(text))?;
         }
         let new = Characteristic::from_value(&patch.apply(old.characteristic.to_value())?)?;
+        check_tolerances(&new)?;
         self.replace(principal, new, dry_run)
     }
 
@@ -298,6 +300,11 @@ impl GdtState {
         let patch = FieldPatch::from_value(m.get("set").ok_or_else(|| bad("set_not_a_list"))?)?;
         self.edit(principal, char, &patch, dry_run)
     }
+}
+
+/// Not asked in replay: a journal can hold what an earlier version took.
+fn check_tolerances(characteristic: &Characteristic) -> Result<(), CharError> {
+    characteristic.parts().fcf.as_ref().map_or(Ok(()), |fcf| Ok(fcf.check_tolerances()?))
 }
 
 fn object<'a>(v: &'a CValue, known: &[&str]) -> Result<&'a BTreeMap<String, CValue>, CharError> {

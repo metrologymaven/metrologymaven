@@ -78,7 +78,7 @@ impl Results for Project {
             limits: Ok((None, None)),
             statement: statement.map(stored),
             missing: Uec0Reason::UMissing,
-            basis: Basis::Evaluated,
+            basis: Basis::Evaluated { judged_on: Vec::new() },
         })
     }
 }

@@ -34,6 +34,8 @@ pub fn read(bytes: &[u8], b: &mut Budget) -> Result<History> {
         version: None,
         by_id: BTreeSet::new(),
         by_name: BTreeMap::new(),
+        ambiguous: BTreeSet::new(),
+        plan: None,
         create_missing: true,
     };
     let Batch { transcription, .. } = aqdef::r#in::import(bytes, &input).map_err(|e| e.code)?;

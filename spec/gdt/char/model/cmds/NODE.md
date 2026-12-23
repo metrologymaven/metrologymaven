@@ -9,7 +9,6 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
-built_in: [fid-gdt]
 built_pr: 808
 satisfies: [REQ-GDT.CHAR.MODEL-002, REQ-GDT.CHAR.MODEL-005]
 covers: [PCD.DIM.02]
@@ -56,7 +55,8 @@ The calls, results, events and errors are steps of `fixtures/gdt/model/cmds/step
 ## Design
 
 - **Registry commands:** `gdt.create_characteristic@1` (W2; params `plan`, `characteristic`, optional `qpid`; result `{branch, characteristic, dry_run, governing_spec, plan}`) and `gdt.edit_characteristic@1` (W2; params `char`, `set`; result `{branch, characteristic, dry_run}`). Both `--json` and `--dry-run`. The schemas of the characteristic come from `GDT.CHAR.MODEL.TYPES`.
-- **State:** `GdtState` holds the characteristics with the governing specs (`GDT.CHAR.SPEC`) and defaults profiles (`GDT.CHAR.DPROF`), so that a create changes all of them or none. Branches follow `GDT.CHAR.SPEC`: humans write the working branch; agents and scripts write an overlay that sees the working branch beneath it. An agent's edit of a working characteristic is a copy in the overlay.
+- **State:** `GdtState` holds the characteristics with the governing specs (`GDT.CHAR.SPEC`) and defaults profiles (`GDT.CHAR.DPROF`), so that a create changes all of them or none. Everybody reads and writes the same state of a branch ([D-105](../../../../../decisions/D-105-one-gdt-state-for-each-branch.md)); a change by a program is named wherever the characteristic is read.
+- **Reading (D-105):** `gdt.list_characteristics@1` (R0; params `plan`, `char`, both optional) lists the characteristics and datums of the project, each with its last changes and what a person should look at first.
 - **Identity:** a new UUIDv7, or the QPId given in `qpid`, kept as written. The characteristic's `id` is always the lowercase UUID; `char` takes any spelling of it. An id that the caller's branch or the project's ID index holds is `id_collision`. So is an id that already has a governing spec. The identity is drawn only after everything else was checked: the plan, the characteristic, its governing spec and the size of the event. A dry run draws one too, so the next call gives another.
 - **Edit:** `set` is a list of `{path, value}`. A path names a field of the JSON form of the characteristic, for example `fcf/segments/0/tolerance`; each step is a member name or a list index. `null` removes an optional field or a list entry, and the index after the last entry adds one, so index 0 starts a list that is not there; a list that loses its last entry is gone, because the model leaves out empty lists. Paths are checked against the model's own schema, so every field the types have can be set and no other (`unknown_field`). The fields are set in order and the characteristic is checked once, at the end, so a kind and its frame can change together. There are no short names: `--set tolerance=0.10mm` would be ambiguous for a composite frame, so the CLI takes full paths. A payload of an `Extension` is set as a whole.
 - **Events:** create `{branch, characteristic, command, governing_spec, plan, principal, qpid: {source, text}}`, edit `{branch, characteristic, command, principal}`. The create event holds the inherited governing spec (with `inherited_from`), so a create is one event and no `gdt.set_governing_spec@1` event goes with it.
@@ -79,12 +79,13 @@ The calls, results, events and errors are steps of `fixtures/gdt/model/cmds/step
 
 ## Open questions
 
+- **Built flag taken back.** AC-7 needs `GDT.CHAR.MODEL.QIFMAP`, which is not built.
 - AC-7 waits for `GDT.CHAR.MODEL.QIFMAP`. The half that needs no QIF mapping is tested: an imported QPId keeps its text through create and replay.
 - The commands are library entry points with registry definitions. They are not in the workspace registry yet, and `fid-compose` has no handler for them: that needs characteristics in the bus's state view. Plans are known through the `PlanIndex` trait until then.
 - The default governing specs of plans and tenant (`GDT.CHAR.SPEC`) and adopted profiles (`GDT.CHAR.DPROF`) change without a journal event. Until those nodes journal them, a journal with such a change in the middle replays `DIVERGENT` though nothing was tampered with.
 - `GdtState` cannot be loaded from a saved project or saved to one yet. `GDT.CHAR.SPEC` saves the governing specs alone; the project format has no place for characteristics.
 - The frame holds the IDs of its simultaneous requirement groups. The groups themselves (`SimultaneousGroup`) are not part of a characteristic, and no command creates one.
-- A human adopts agent work by promoting the agent branch (`CORE.JRN.BR`); this module has no command that moves one characteristic from the overlay to the working branch.
+- The work of an agent gets into `main` by promoting its journal branch (`CORE.JRN.BR`), which the agent may do itself ([D-072](../../../../../decisions/D-072-who-counts-as-a-person.md)). The list says who gave each value.
 - No command deletes a characteristic.
 
 ## Children

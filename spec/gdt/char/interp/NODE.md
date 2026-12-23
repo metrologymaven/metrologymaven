@@ -9,8 +9,6 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
-built_in: [fid-gdt]
-built_pr: 332
 satisfies: [REQ-GDT.CHAR-010, REQ-GDT.CHAR-011]
 covers: []
 depends_on: [GDT.CHAR.RECORD, GDT.CHAR.DPROF]
@@ -93,6 +91,7 @@ Synthetic rows, records, registers, journals, rosters and `gdt-published/v1` fil
 
 ## Open questions
 
+- **Built flag taken back.** A project holds no register of signed-off rules, so in `fid` every rule is provisional with `no_register`: AC-1 to AC-4, AC-8, AC-11 and AC-13, which read a register, pass in the crate only.
 - Stored records are immutable: a rule signed off later does not relabel an older provisional record. Re-evaluation produces a new record with the new status. Whether report views also show "rule since signed off" next to an old record is for `RPT`.
 - The ResultRecord types move to an L0 schema crate (D-035, noted on `GDT.CHAR.RECORD`); the three fields move with them.
 - Registers are stored by digest in the project's register store so replay can find them; the store is the same content-addressed store that holds pinned DMT tables. As built, `RegisterStore` is an in-memory, content-addressed stand-in with the same lookup contract; wiring it to the project store is for the evaluating commands.

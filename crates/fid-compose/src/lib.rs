@@ -34,6 +34,7 @@ mod decisions;
 mod delete;
 mod depend;
 pub mod doctor;
+mod gdt;
 mod geometry;
 mod host;
 pub mod inspection;
@@ -88,6 +89,7 @@ pub use control::CallControl;
 pub use control::CallControl as CallCanceller;
 pub use fid_overlay::cmap::shade::{MAP_BACKGROUND, NEIGHBOUR_COLOUR, NO_DATA_COLOURS};
 pub use fid_scan_cmd::default_number;
+pub use gdt::{project_result, project_results, tolerances, ProjectResult, ProjectResults, Tolerances};
 pub use host::{
     is_folder_name, open_json_input, port_kind_for, presence_provider, process_label, process_os_user,
     roots_from_settings, HostError, HostMessages, HostPort, HostTransport, InProcessHost, Platform, ProjectRef,

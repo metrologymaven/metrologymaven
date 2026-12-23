@@ -17,8 +17,6 @@ determinism: D0
 cli: [fid check eval-deviation]
 mcp: [check_eval_deviation]
 journal: [check.eval_deviation@1]
-built_in: [fid-gps, fid-gdt]
-built_pr: 620
 updated: 2026-11-25
 ---
 
@@ -69,7 +67,7 @@ Synthetic planes, cylinders and point sets generated in-repo with exact offsets;
 
 ## Open questions
 
-- None.
+- **Built flag taken back.** `fid` as shipped cannot confirm a person (D-072), and without one nobody can adopt the rules that every check needs, so AC-1, AC-2 and AC-5 cannot be shown with it; and for AC-4 the host does not store the columnar attachment, so 1 M points leave no payload to read.
 
 ## Children
 

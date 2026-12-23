@@ -64,18 +64,6 @@ pub fn all_defs() -> Result<Vec<(String, CommandDef)>, String> {
     }
     let mut extra = |krate: &str, ds: Vec<CommandDef>| defs.extend(ds.into_iter().map(|d| (krate.to_string(), d)));
     extra("fid-bus (egress)", fid_bus::policy::egress::command_defs().map_err(|e| err("fid-bus (egress)", e))?);
-    extra(
-        "fid-gdt",
-        vec![
-            fid_gdt::chars::record::command_def().map_err(|e| err("fid-gdt record", e))?,
-            fid_gdt::dmt_flow::status::command_def().map_err(|e| err("fid-gdt status", e))?,
-            fid_gdt::drf::datum::command_def().map_err(|e| err("fid-gdt datum", e))?,
-            fid_gdt::drf::build::build_command_def().map_err(|e| err("fid-gdt build_drf", e))?,
-            fid_gdt::drf::build::get_command_def().map_err(|e| err("fid-gdt get_drf", e))?,
-            fid_gdt::dim::radial::diameter_command_def().map_err(|e| err("fid-gdt eval_diameter", e))?,
-            fid_gdt::dim::radial::radius_command_def().map_err(|e| err("fid-gdt eval_radius", e))?,
-        ],
-    );
     extra("fid-pkg", fid_pkg::reader::declarations().into_iter().map(|d| d.def).collect());
     extra("fid-sign-core", fid_sign_core::troot::declarations().into_iter().map(|d| d.def).collect());
     extra("fid-verify", fid_verify::command::declarations().into_iter().map(|d| d.def).collect());

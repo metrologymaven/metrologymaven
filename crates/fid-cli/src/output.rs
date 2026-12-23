@@ -257,6 +257,8 @@ const MAX_WARNINGS: usize = 20;
 /// `warning: <text>` for each of its `warnings`, for an answer that may not be the best one and for points
 /// that were left out ([`quiet`]), `doubt: <text>` for each of its `doubts` and `advice: <text>` for each entry of
 /// a list `advice`. None of these lines stands twice.
+/// A decision on a part has its reason and each sentence about what is not proven, what it rests on and what else to
+/// know on a line of its own.
 pub(crate) fn notices(result: &CValue, s: &mut String) {
     let CValue::Obj(o) = result else { return };
     let text = |v: Option<&CValue>| match v {
@@ -266,7 +268,9 @@ pub(crate) fn notices(result: &CValue, s: &mut String) {
     let outcome = text(o.get("outcome"));
     let error = o.get("error").filter(|e| matches!(e, CValue::Obj(_)));
     if let Some(outcome) = outcome {
-        s.push_str(&format!("outcome: {outcome}\n"));
+        // A decision on a part stands with what has to be true for it.
+        let holds = text(o.get("holds_if")).map_or_else(String::new, |t| format!(", if {t}"));
+        s.push_str(&format!("outcome: {outcome}{holds}\n"));
     }
     if let Some(CValue::Obj(e)) = error {
         for (label, key) in [("reason", "text"), ("advice", "advice")] {
@@ -274,6 +278,28 @@ pub(crate) fn notices(result: &CValue, s: &mut String) {
                 s.push_str(&format!("{label}: {t}\n"));
             }
         }
+    }
+    if let Some(CValue::Arr(rests)) = o.get("judged_on") {
+        let mut line = |label: &str, t: Option<String>| {
+            if let Some(t) = t {
+                s.push_str(&format!("{label}: {t}\n"));
+            }
+        };
+        line("reason", text(o.get("reason")));
+        let list = |k: &str| if let Some(CValue::Arr(a)) = o.get(k) { a.as_slice() } else { &[] };
+        for gap in list("not_proven") {
+            let CValue::Obj(gap) = gap else { continue };
+            line("not proven", text(gap.get("text")));
+            line("next", text(gap.get("next")));
+        }
+        line("advice", text(o.get("advice")));
+        for sentence in rests {
+            line("judged on", text(Some(sentence)));
+        }
+        for sentence in list("notice") {
+            line("note", text(Some(sentence)));
+        }
+        line("note", text(o.get("notice")));
     }
     let mut found = Vec::new();
     quiet(result, 0, &mut found);

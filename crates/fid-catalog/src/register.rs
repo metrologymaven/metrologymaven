@@ -49,6 +49,16 @@ impl Error {
         }
     }
 }
+/// The code, and what the user can do about it where there is more to say.
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Query(e) => e.fmt(f),
+            Self::Catalog(e) => e.fmt(f),
+            _ => f.write_str(self.code()),
+        }
+    }
+}
 impl From<CatalogError> for Error {
     fn from(e: CatalogError) -> Self {
         Self::Catalog(e)

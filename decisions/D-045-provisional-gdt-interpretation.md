@@ -121,3 +121,5 @@ off? And how is engine work kept from running ahead of expert review?
   `D-045` in `amends:`.
 
 **Amended 2026-11-22 by D-052:** Rule 5's hard build-pacing stop is lifted so GD&T work is never blocked on external human recruitment; rules 1–4 and 6 remain binding so every unreviewed rule stays visibly labelled `interpretation: provisional` everywhere it goes.
+
+**Amended 2026-12-22 by [D-072](D-072-who-counts-as-a-person.md):** Rule 4 kept a draft out of every evaluation until a person proposed it again. A project may now use the drafts that the program ships once anybody, also a script or an agent, has accepted them for that project ([D-071](D-071-shipped-draft-gdt-rules.md)). The results say `interpretation: provisional` and who accepted the rules. The status `signed_off` still needs the signatures of the reviewers.

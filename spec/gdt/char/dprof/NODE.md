@@ -9,8 +9,6 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
-built_in: [fid-gdt]
-built_pr: 220
 satisfies: [REQ-GDT.CHAR-004]
 covers: []
 depends_on: [CORE.JRN, CORE.STO]
@@ -40,7 +38,7 @@ A defaults profile names the default choices that apply under one dialect and ed
 - **REQ-GDT.CHAR.DPROF-003** If a publish request reuses an existing version with an identical digest, then the system shall return the existing profile and journal nothing.
 - **REQ-GDT.CHAR.DPROF-004** When a profile is published, existing characteristics shall keep their current profile reference.
 - **REQ-GDT.CHAR.DPROF-005** When `gdt.repoint_defaults_profile@1` runs, the system shall change only the named characteristics, journal one event listing each characteristic with its old and new reference, and refuse the change if any named characteristic's dialect differs from the target profile's dialect.
-- **REQ-GDT.CHAR.DPROF-006** While the principal is an agent, the publish command shall write the profile to the agent branch with agent provenance, and the profile shall not be selectable by a working-branch characteristic until a human adopts it.
+- **REQ-GDT.CHAR.DPROF-006** While the principal is an agent or a script, the publish command shall store the profile with its author as not adopted, and the profile shall not be selectable by any characteristic until it is adopted.
 
 ## Acceptance criteria
 
@@ -49,7 +47,7 @@ A defaults profile names the default choices that apply under one dialect and ed
 - **AC-3** Given AC-1 re-published unchanged, then the existing ID is returned and the journal length is unchanged.
 - **AC-4** Given three characteristics on 1.0.0 and a published 1.1.0, when `fid gdt repoint-defaults-profile --chars c1,c2 --to <1.1.0 ref> --json` runs, then c1 and c2 reference 1.1.0, c3 still references 1.0.0, and one event lists both changes.
 - **AC-5** (error path) Given an ISO profile as target and an ASME characteristic, when re-pointed, then it fails with `dialect_mismatch` and nothing changes.
-- **AC-6** (agent) Given principal `agent`, when a profile is published, then it exists only on the agent branch with agent provenance and `gdt.set_governing_spec@1` on the working branch rejects it with `defaults_profile_unknown`.
+- **AC-6** (agent) Given principal `agent`, when a profile is published, then it is stored with agent provenance as not adopted (`branch: agent`) and `gdt.set_governing_spec@1` rejects it with `defaults_profile_unknown` for every principal until it is adopted.
 - **AC-7** (replay) Given the journal of AC-1 and AC-4, when replayed in exact mode, then the outcome is `IDENTICAL`.
 
 ## Design
@@ -66,14 +64,14 @@ A defaults profile names the default choices that apply under one dialect and ed
   - *Values:* string (at most 280 characters), boolean, integer with magnitude at most 2^53 - 1, or a flat list of at most 256 of these. Every number must be written as an integer literal in the source text (an optional minus and digits; no `.` and no exponent), so `1.0`, `1e2` and `7.0000000000000001` are `malformed_profile{bad_number}` even though their values are integral. The same check applies to store snapshots. The magnitude is checked on the RFC 8785 text, with no float arithmetic. Null, objects and nested lists are `malformed_profile`. At most 4096 keys.
   - *Keys:* grammar `[a-z0-9][a-z0-9_.:/+@-]{0,127}`; the allowed set and the value each key allows come from `GDT.RES.SCHEMA` (`fid_gps::dmt::profile_vocabulary`, built with `KeyVocabulary::from_dmt_table(table, dialect)`); `KeyVocabulary::new` remains for explicit key lists that accept any value (tests). All structure is checked before the vocabulary; the first unknown key in byte order is named in `unknown_key`. With a schema vocabulary, after all structural checks (fields, schema, dialect, edition, version, keys and values), a profile of another dialect is `malformed_profile{vocabulary_dialect}`, and after the key check a value its key does not allow (a variant the row lacks, or a non-text value) is `malformed_profile{value_not_allowed}`.
   - *Grammars:* dialect `asme` or `iso`; edition 1 to 32 bytes of `[a-z0-9.-]`, alphanumeric at both ends, no two separators in a row; version `x.y.z`, each part `0` or up to nine digits without a leading zero, no pre-release or build suffix; the dialect ends at the first `-` of the reference.
-  - *Uniqueness (per branch, C5):* each branch holds at most one digest per (dialect, edition, version). An agent publish never blocks or changes anything on the working branch. An identical re-publish on the same branch is a no-op with no event.
-  - *Branches:* a human writes the working branch. Agents and scripts write the agent branch, which holds profiles with the author as provenance plus an overlay of characteristic bindings. The agent branch can also select working-branch profiles; the working branch can select only its own. `adopt` (human only, otherwise `human_only`) copies an agent-branch profile onto the working branch, keeping its agent provenance and marking it `adopted`. It is refused with `adopt_conflict` when the working branch already holds that version with a different digest; if the working branch holds the identical profile, nothing changes.
+  - *Uniqueness (C5):* there is at most one selectable digest per (dialect, edition, version), and at most one that a program published and nobody adopted. A publish by a program never blocks or changes a selectable profile. An identical re-publish is a no-op with no event.
+  - *Adoption ([D-105](../../../../decisions/D-105-one-gdt-state-for-each-branch.md)):* a profile that a person publishes can be selected at once. One that an agent or a script publishes is held apart, with its author as provenance, and nobody can select it. `adopt`, which anybody may do ([D-072](../../../../decisions/D-072-who-counts-as-a-person.md)), makes it selectable, keeps its agent provenance and marks it `adopted`. It is refused with `adopt_conflict` when a selectable profile of that version with a different digest exists; if the identical one exists, nothing changes. Bindings of characteristics are the same for everybody.
   - *Re-point:* checks run in this order and all run before any change: list (`bad_request`: empty, more than 10 000, bad ID, duplicate), reference (`bad_profile_ref`, then `defaults_profile_unknown` on the principal's branch, digest included), then each characteristic in ID order (`char_unknown`, `dialect_mismatch`). The event lists every named characteristic sorted by ID, including any already on the target.
   - *Events:* canonical JSON without the profile content; replay fetches content by digest and compares re-derived event bytes (`IDENTICAL` / `DIVERGENT` / `NOT_REPLAYABLE`), stopping at the first step that is not identical.
   - *Vocabulary pin (#241 review):* every `KeyVocabulary` has a digest, SHA-256 over the RFC 8785 form `{schema: "fid.dprof-vocabulary/1", dialect: "asme"|"iso"|null, keys: {<key>: "any"|"text"|[<variants ascending>]}}`. A parsed profile records the digest of the vocabulary that admitted it (`ProfileDoc::vocabulary`, not part of the profile digest), and the store snapshot (`fid.dprof-store/2`) writes it per profile as `vocabulary`. Loading looks each pin up in a `VocabularySource` (one vocabulary answers for its own digest; a map answers by digest) and re-checks the profile against exactly that vocabulary: `store_invalid{bad_vocabulary}` for a malformed pin, `store_invalid{vocabulary_unknown}` when the source lacks it. Publish event bytes are unchanged, so replay takes the pin from its content source (the snapshot or project the journal belongs to) and the vocabulary from a `VocabularySource`; a missing vocabulary makes the step `NOT_REPLAYABLE`, never a silent re-pin. Version 1 snapshots are `store_invalid{bad_schema}`.
   - *Types (#241 review):* `SemVer`, `ProfileId`, `ProfileRef`, `DefaultsProfile`, `ProfileDoc`, `PublishEvent`, `RepointEvent`, `Change`, `StoredProfile`, `Published` and `Repointed` keep their fields private behind getters (`PublishEvent::new` and `RepointEvent::new` apply the event reader's rules and derive the branch from the principal; wire formats unchanged); `SemVer::new` caps each part at 999 999 999 like the parser, so every reference round-trips through its text. Documents come only from the parser, and `publish` re-checks the digest against the canonical bytes (`malformed_profile{digest_mismatch}`).
   - *Snapshot:* the writer refuses output over the loader's 64 MiB limit with `store_invalid{too_large}`, so every snapshot it writes can be loaded again.
-  - *Added error codes:* `adopt_conflict`, `bad_profile_ref`, `bad_request`, `char_unknown`, `char_exists`, `human_only`, `bad_vocabulary`, `store_invalid` and `event_invalid`, plus the import-handle codes of `fid-io-reg`.
+  - *Added error codes:* `adopt_conflict`, `bad_profile_ref`, `bad_request`, `char_unknown`, `char_exists`, `bad_vocabulary`, `store_invalid` and `event_invalid`, plus the import-handle codes of `fid-io-reg`.
 
 ## Test fixtures
 
@@ -85,6 +83,7 @@ Synthetic placeholder profiles whose keys are drawn from the DMT schema test voc
 
 ## Open questions
 
+- **Built flag taken back.** `gdt.publish_defaults_profile@1` and `gdt.repoint_defaults_profile@1` are not registered, so AC-1 to AC-7 cannot be shown with `fid`; a project gets its profile with `gdt.adopt_rules@1` only.
 - Who may adopt a published profile on the working branch (any human, or only a DMT reviewer per D-009)? This leaf requires a human; a stricter role check can be added by `TRUST.PROFILE` without changing the command.
 
 ## Children

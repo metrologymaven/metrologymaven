@@ -144,7 +144,7 @@ impl Results for Project {
             limits: Ok((None, None)),
             statement,
             missing,
-            basis: Basis::Evaluated,
+            basis: Basis::Evaluated { judged_on: Vec::new() },
         })
     }
 }

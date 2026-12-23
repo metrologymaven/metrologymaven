@@ -158,8 +158,15 @@ fn world(table_name: &str) -> World {
         datums.add_face(&face_id).unwrap();
         let face_ids = [face_id.as_str()];
         datums.add_feature(feature, "plane", &face_ids).unwrap();
-        let req =
-            DefineRequest { label, feature, faces: &face_ids, feature_type: "plane", targets: &[], replace: false };
+        let req = DefineRequest {
+            label,
+            feature,
+            faces: &face_ids,
+            feature_type: "plane",
+            targets: &[],
+            replace: false,
+            side: None,
+        };
         datums.define_datum(H, &pat, &req, false).unwrap();
         let (xyz, nominal) = faces[*face].clone();
         points.insert(feature, xyz, nominal).unwrap();
@@ -173,6 +180,7 @@ fn world(table_name: &str) -> World {
         feature_type: "cylinder",
         targets: &[],
         replace: false,
+        side: None,
     };
     datums.define_datum(H, &pat, &req, false).unwrap();
     // A planar datum without measured points.
@@ -185,6 +193,7 @@ fn world(table_name: &str) -> World {
         feature_type: "plane",
         targets: &[],
         replace: false,
+        side: None,
     };
     datums.define_datum(H, &pat, &req, false).unwrap();
     // A planar datum with a point datum target (GDT.DRF.COMMON's job, refused here).
@@ -199,6 +208,7 @@ fn world(table_name: &str) -> World {
         feature_type: "plane",
         targets: &targets,
         replace: false,
+        side: None,
     };
     datums.define_datum(H, &pat, &req, false).unwrap();
     let (xyz, nominal) = faces["A"].clone();
@@ -610,14 +620,14 @@ fn every_drf_carries_the_interpretation_block_and_shows_the_provisional_label() 
 // ------------------------------------------------------------------ branches
 
 #[test]
-fn agent_drfs_stay_on_the_overlay() {
+fn everybody_has_the_same_frames() {
     let w = world("minimax");
     let mut store = DrfStore::new();
     let mine = w.build(&mut store, H, &["A", "B"], false).unwrap();
     let theirs = w.build(&mut store, A, &["A", "B", "C"], false).unwrap();
-    assert_eq!(theirs.branch(), fid_gdt::chars::dprof::Branch::Agent);
-    assert_eq!(store.len(fid_gdt::chars::dprof::Branch::Working), 1);
-    assert!(get_drf(&store, H, theirs.id().as_str()).is_err());
+    assert_eq!(theirs.branch(), fid_gdt::chars::dprof::Branch::Working);
+    assert_eq!(store.len(fid_gdt::chars::dprof::Branch::Working), 2);
+    assert_eq!(get_drf(&store, H, theirs.id().as_str()).unwrap(), theirs.drf_bytes());
     assert_eq!(get_drf(&store, A, theirs.id().as_str()).unwrap(), theirs.drf_bytes());
     assert_eq!(get_drf(&store, A, mine.id().as_str()).unwrap(), mine.drf_bytes());
 }
@@ -761,7 +771,15 @@ fn cyl_world() -> World {
         datums.add_face(&face).unwrap();
         let faces = [face.as_str()];
         datums.add_feature(&feature, feature_type, &faces).unwrap();
-        let req = DefineRequest { label, feature: &feature, faces: &faces, feature_type, targets: &[], replace: false };
+        let req = DefineRequest {
+            label,
+            feature: &feature,
+            faces: &faces,
+            feature_type,
+            targets: &[],
+            replace: false,
+            side: None,
+        };
         datums.define_datum(H, &pat, &req, false).unwrap();
         match side {
             Some(side) => points.insert_cylinder(&feature, xyz, nominal, side).unwrap(),

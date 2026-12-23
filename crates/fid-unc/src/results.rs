@@ -120,8 +120,9 @@ pub struct Si {
 /// Where a result comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Basis {
-    /// Evaluated here.
-    Evaluated,
+    /// Evaluated here. `judged_on` says in sentences what the result rests on and the program cannot
+    /// check, for example how many waves the part has at most. A decision repeats them.
+    Evaluated { judged_on: Vec<String> },
     /// Read from a file of another program, with the status that program gave, as untrusted text.
     Transcribed { status: Option<String> },
 }

@@ -26,9 +26,14 @@ fn send(
     actor: Principal,
     ids: &mut dyn ObservationSource,
 ) -> Result<V, BusError> {
-    let value =
-        commands.dispatch(cmd, &to_canonical_bytes(args).map_err(invalid)?, actor, ids).map_err(|e| bad(e.code()))?;
+    let value = commands
+        .dispatch(cmd, &to_canonical_bytes(args).map_err(invalid)?, actor, ids)
+        .map_err(|e| bad(&e.to_string()))?;
     parse(&serde_json::to_vec(&value).map_err(invalid)?).map_err(invalid)
+}
+/// The code of a catalog that cannot be used, and what can be done about it.
+fn of_catalog(e: fid_catalog::CatalogError) -> BusError {
+    bad(&e.to_string())
 }
 pub(super) fn dispatch(a: &Adapter, view: &dyn StateView, args: &V, c: &HandlerCtx, preview: bool) -> Reply {
     let fallback = CatalogHost::new(Arc::new(super::registered::Approved(a.roots.clone(), a.warnings.clone())));
@@ -56,7 +61,10 @@ pub(super) fn dispatch(a: &Adapter, view: &dyn StateView, args: &V, c: &HandlerC
                 let id =
                     Uuid::parse(text(response, "project_id").ok_or_else(|| bad("project id"))?).map_err(invalid)?;
                 let handle = text(params, "project").ok_or_else(|| bad("handle"))?;
-                registered.entry(id).or_insert_with(|| CatalogText::new(handle));
+                // The catalog keeps `root://id/..` and finds a project by nothing else; people write `root:id/..` too.
+                let short = handle.strip_prefix("root:").filter(|rest| !rest.starts_with("//"));
+                let kept = short.map_or_else(|| handle.to_owned(), |rest| format!("root://{rest}"));
+                registered.entry(id).or_insert_with(|| CatalogText::new(&kept));
                 handles.entry(id).or_insert(handle);
             }
             Some(UNREGISTER) => {
@@ -89,11 +97,11 @@ pub(super) fn dispatch(a: &Adapter, view: &dyn StateView, args: &V, c: &HandlerC
                 Some(Ok(path)) if !preview => Catalog::open(path, fid_catalog::Mode::ReadWrite),
                 _ => Catalog::scratch(),
             }
-            .map_err(invalid)?,
+            .map_err(of_catalog)?,
         );
     }
     let catalog = target.as_mut().ok_or_else(|| bad("no catalog"))?;
-    catalog.reconcile_projects(&registered).map_err(invalid)?;
+    catalog.reconcile_projects(&registered).map_err(of_catalog)?;
     let mut settings = UserSettings::default();
     let mut commands = Commands { catalog, settings: &mut settings, sources: host.sources.as_ref() };
     if cmd == saved::COMMAND {

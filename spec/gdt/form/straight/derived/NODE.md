@@ -18,6 +18,7 @@ cli: []
 mcp: []
 journal: []
 updated: 2026-12-13
+built_in: [fid-gps]
 ---
 
 # GDT.FORM.STRAIGHT.DERIVED: Straightness of a derived median line with optional MMC

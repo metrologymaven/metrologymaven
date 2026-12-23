@@ -9,8 +9,7 @@
 //!   `GDT.CHAR.DPROF`.
 //! - [`defs`]: the registry definitions.
 //!
-//! Humans write the working branch, agents and scripts an overlay on it ([`super::dprof::Branch`]), as for
-//! governing specs. A refused command and a dry run change nothing and journal nothing.
+//! Everybody reads and writes the same characteristics (D-105), as for governing specs. A refused command and a dry run change nothing and journal nothing.
 
 pub mod defs;
 pub mod event;

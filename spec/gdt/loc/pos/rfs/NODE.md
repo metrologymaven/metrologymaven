@@ -68,7 +68,19 @@ Analytic holes and pins with planted offsets and tilts (CC0); ORS-GDT suite from
 
 ## Open questions
 
-- None.
+- **Planned, not built: the mating axis of a hole or shaft** (`interpretation: provisional`; it also holds for `GDT.LOC.ORIENT.ZONE`). Today the axis is that of a least-squares cylinder, and nobody knows how far it is from the axis that counts. So position and orientation of a hole or shaft are `NOT_DECIDABLE`, whatever the value is.
+  1. **Axis.** The largest inscribed cylinder for a hole and the smallest circumscribed one for a shaft, with a proven bound of how far another axis that is as good can be from the reported one (`fid_fit::axis_span`, not yet merged).
+  2. **Bound `s`.** It is taken at the ends of the feature, or of its projected zone, which are given to `axis_span` as its two places (`projected_shift_m`). `shift_m` holds only over the probed length. Without known ends there is no `CONFORMS`.
+  3. **Range of the value.** The value is a diameter, so it lies in [value - 2s, value + 2s], and not below 0. This holds for two planes and for a zone that is free to move. For an orientation it is the smaller one of 2s and the length times the tangent of the tilt bound. The bound is measured across the reported axis and the value across the true one, which adds a term of second order.
+  4. **Decision.** The chosen rule runs at both ends of the range: `CONFORMS` when it accepts the upper end, `NONCONFORMS` when it rejects the lower end, else `NOT_DECIDABLE`. The uncertainty is in the rule and is not added again.
+  5. **Uncertainty.** `CONFORMS` needs an uncertainty that is stated for this position or orientation value. With few contacts an error of the points moves the axis by much more than itself, so one that is stated for the diameter or for a single point is far too small. With such a one the answer is `NOT_DECIDABLE`: "the uncertainty stated is that of the diameter". A bound from the uncertainty of a point, the contacts and the length may supply it later.
+     Errors of the points come in as a quantity of its own, which the user states: no measured point is farther than U from the surface, for all points at once. It is not the expanded uncertainty of one point. Then the bound is computed with `gap + 2U` in place of `gap` (`KRN.ENV.MIC.CYL`, not yet merged). With two opposite contacts it grows as the root of `2 r (gap + 2U)`, 0.14 mm for 1 um at r = 10 mm, so the next step asks for contacts all round. No `CONFORMS` rests on `gap` or `proven` of the bore simulator, which are about the radius.
+  6. **A hole or shaft as a datum** moves the whole frame: its shift, and its tilt times the distance to the feature, are added to `s`. Until then a frame with such a datum is `NOT_DECIDABLE`.
+  7. **Material condition** (`GDT.LOC.POS.MMC`). The bonus uses the end of the radius `gap` that is unfavourable for the decision.
+  8. **`region_limited`** blocks both decisions: an axis that is as good may lie outside the region that was searched.
+  9. **ISO.** This is for the ASME rows only. ISO describes the axis of a hole in another way, which no evaluator here computes [unverified], so an ISO result stays `NOT_DECIDABLE` and says so.
+  10. **Not covered:** the surface between the measured points. Result and decision say so.
+  11. **Tests:** a hole with an axis known by hand, once well within the zone, once well outside and once within 2s of the limit; a short hole with few points; ends beyond the probed length; an uncertainty that is stated for the diameter; a hole as a datum; an ISO characteristic.
 
 ## Children
 

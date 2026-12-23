@@ -71,6 +71,7 @@ Answers `stats.query_results@1`: a typed `CatalogQuery` (filters, sort keys, pag
 
 ## Open questions
 
+- **Built beyond the requirements: the characteristic with its plan.** An ID belongs to its plan, so the same ID in two plans of a project is two characteristics. The filter takes `<plan>/<ID>` or the ID alone. An ID alone that more than one plan of one project has, within the part and revision of the query, is refused with `stats.characteristic_ambiguous`, and the message names each of them with its plan. Imported results have the import in place of a plan and are never the reason for a refusal. Between projects there is no refusal, because nothing says whether two plans are the same drawing: each row shows its plan.
 - 2026-12-22 (D-083, item 12): the catalog covers every project that the user registered, so no agent has these commands. The `mcp` list still has the reserved name, because `tools/scope.py` wants one for every feature leaf (CONSTITUTION C3 and C4); no such tool exists.
 - `query_results` is R0, but the first call of a user makes files: the user's catalog settings journal and the index beside it.
 

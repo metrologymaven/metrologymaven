@@ -1,6 +1,7 @@
 //! The part of a report that says where its numbers come from. The program adds it to every report, so
 //! nobody can leave it out of a template.
 
+use super::checks::{words, Checks};
 use super::data::{end_of, Data, Origin, Place, SourceFile, Value};
 use super::left_out;
 use super::places::{self, Points};
@@ -617,6 +618,8 @@ fn fact_rows(facts: &[(String, Fact)]) -> Vec<Vec<CValue>> {
     facts.iter().map(|(what, fact)| vec![cell(what), is(fact)]).collect()
 }
 
+const NO_ALIGNMENT: &str = "None was used.";
+
 fn alignment(view: &dyn StateView, run: Option<&RunPart>, data: &Data, compared: bool) -> String {
     let values = &data.values;
     let mut used = Vec::new();
@@ -637,7 +640,7 @@ fn alignment(view: &dyn StateView, run: Option<&RunPart>, data: &Data, compared:
     let used = match (used.is_empty(), compared) {
         (false, _) => used.join(" "),
         (true, true) => "See the scan comparisons.".to_owned(),
-        (true, false) => "None was used.".to_owned(),
+        (true, false) => NO_ALIGNMENT.to_owned(),
     };
     let own = run.map_or(0, |part| part.run.before);
     let has = if run.is_some() { "The run made" } else { "The project has" };
@@ -701,6 +704,33 @@ fn without_decisions(blocks: Vec<GeneratedBlock>, sentence: &GeneratedBlock) -> 
     blocks.into_iter().enumerate().filter_map(kept).collect()
 }
 
+/// The columns and rows of the checks, with the part and the run only where they differ.
+fn check_table(checks: &Checks) -> (Vec<&'static str>, Vec<Vec<CValue>>) {
+    let several = |of: fn(&super::checks::Check) -> &str| checks.all.iter().map(of).collect::<BTreeSet<_>>().len() > 1;
+    let (part, run) = (several(|c| &c.part), several(|c| &c.run));
+    let piece = checks.pieces() > 1;
+    let mut header = vec!["Characteristic"];
+    header.extend(piece.then_some("Piece"));
+    header.extend(part.then_some("Part"));
+    header.extend(run.then_some("Run"));
+    header.extend(["Value", "Uncertainty U", "Limits", "Decision", "Why"]);
+    let row = |c: &super::checks::Check| {
+        let mut row = vec![strong(cell(&c.name))];
+        row.extend(piece.then(|| cell(&c.piece)));
+        row.extend(part.then(|| cell(&c.part)));
+        row.extend(run.then(|| cell(&c.run)));
+        row.extend([
+            number(&c.value),
+            cell(&c.uncertainty),
+            cell(&c.limits),
+            strong(cell(&words(&c.outcome, c.holds_if.as_deref()))),
+        ]);
+        row.push(cell(&c.why.join(" ")));
+        row
+    };
+    (header, checks.all.iter().map(row).collect())
+}
+
 /// Which `values` the project has an uncertainty for that the report does not show. None if it has none for them.
 fn uncertain(values: &[Value]) -> Option<String> {
     let with: Vec<&Value> = values.iter().filter(|i| i.evaluated).collect();
@@ -761,6 +791,20 @@ fn without_empty_tables(blocks: Vec<GeneratedBlock>) -> Vec<GeneratedBlock> {
     out
 }
 
+/// What stands beside the decisions on tolerances about everything else in the report. None if there is nothing else.
+fn beside_checks(values: &[Value], scans: bool) -> Option<String> {
+    let what = match (values.is_empty(), scans) {
+        (true, false) => return None,
+        (true, true) => "the scan comparisons",
+        (false, false) => "the other values",
+        (false, true) => "the other values and the scan comparisons",
+    };
+    Some(match uncertain(values) {
+        Some(said) => format!("Beside the checks: {said} So this report does not decide on them."),
+        None => format!("The uncertainty of {what} was not evaluated, so this report does not decide on them."),
+    })
+}
+
 /// `report` with what it is about and what stands out above the results, with its sources below them and with
 /// a footer on every page. The title that a person gave it is above all, if it was made from the report `of`.
 #[allow(clippy::too_many_arguments)]
@@ -768,7 +812,7 @@ pub(super) fn add(
     report: ResolvedReport,
     of: Option<(Uuid, String)>,
     data: &Data,
-    (comparisons, points, omitted): (&Comparisons, &Points, &[String]),
+    (comparisons, points, omitted, checks): (&Comparisons, &Points, &[String], &Checks),
     run: Option<&RunPart>,
     view: &dyn StateView,
     state: &State,
@@ -793,6 +837,7 @@ pub(super) fn add(
     }
 
     let undecided = match run {
+        _ if !checks.all.is_empty() => "The decisions of this project are under \"Checks of tolerances\".",
         Some(_) => {
             "Nothing was decided in this run, so this report cannot say which characteristics conform and which do \
              not."
@@ -832,7 +877,9 @@ pub(super) fn add(
         Some(said) => format!("{said} So this report does not decide whether a {what} conforms."),
         None => format!("Uncertainty was not evaluated, so this report does not decide whether a {what} conforms."),
     };
-    first.push(match (known, comparisons.all.is_empty() && points.is_empty()) {
+    let scans = !comparisons.all.is_empty() || !points.is_empty();
+    if checks.all.is_empty() {
+        first.push(match (known, !scans) {
         (false, true) if run.is_some_and(|part| !part.features.is_empty()) => undecided("part"),
         (false, true) if run.is_some() => "This run has no results so far.".to_owned(),
         (false, true) if data.left_out.is_empty() && omitted.is_empty() => {
@@ -846,7 +893,16 @@ pub(super) fn add(
         (false, false) => undecided("part"),
         (true, _) => undecided("value"),
     });
+    } else {
+        first.splice(0..0, checks.first());
+        first.extend(beside_checks(&data.values, scans));
+    }
     blocks.add_text("uncertainty", &first.join("\n"))?;
+    if !checks.all.is_empty() {
+        blocks.add_text("checks.heading", "Checks of tolerances")?;
+        let (header, rows) = check_table(checks);
+        blocks.add_table("checks", &header, rows)?;
+    }
     let mut out: Vec<&Value> = data.values.iter().filter(|i| stands_out(i)).collect();
     // What is outside of its limits comes first, so that no number of other words can push it off the page.
     out.sort_by_key(|i| !misplaced(i));
@@ -891,6 +947,15 @@ pub(super) fn add(
         add_comparisons(&mut blocks, comparisons)?;
     }
     let above = std::mem::take(&mut blocks.made);
+
+    if !checks.all.is_empty() {
+        blocks.add_text("checks.rests.heading", "What the checks rest on")?;
+        let rows = checks.all.iter().flat_map(|c| c.rests.iter().map(|s| vec![cell(&c.name), cell(s)]));
+        blocks.add_table("checks.rests", &["Characteristic", "It rests on"], rows.collect())?;
+    }
+    if !checks.notes.is_empty() {
+        blocks.add_text("checks.notes", &checks.notes.join("\n"))?;
+    }
 
     if !data.values.is_empty() {
         blocks.add_text("source.heading", heading)?;
@@ -960,9 +1025,21 @@ pub(super) fn add(
         true => "Not evaluated. What a source file states stands with its values.",
         false => "Not evaluated.",
     };
+    let scans = !comparisons.all.is_empty();
+    let mut aligned = alignment(view, run, data, scans);
+    let mut uncertainty = uncertain(&data.values).unwrap_or_else(|| stated.to_owned());
+    if !checks.all.is_empty() {
+        let datums = "Checks of tolerances: each in the datums that its characteristic names.";
+        aligned = if aligned == NO_ALIGNMENT { datums.to_owned() } else { format!("{datums} {aligned}") };
+        let with = "Checks of tolerances: it stands with each.";
+        uncertainty = match beside_checks(&data.values, scans || !points.is_empty()) {
+            None => with.to_owned(),
+            Some(_) => format!("{with} Everything else: {uncertainty}"),
+        };
+    }
     let mut facts: Vec<(String, String)> = vec![
-        ("Alignment".to_owned(), alignment(view, run, data, !comparisons.all.is_empty())),
-        ("Uncertainty".to_owned(), uncertain(&data.values).unwrap_or_else(|| stated.to_owned())),
+        ("Alignment".to_owned(), aligned),
+        ("Uncertainty".to_owned(), uncertainty),
         ("Signed".to_owned(), signed(view)),
         ("Software".to_owned(), format!("Metrology Maven (fid) {}", state.version)),
         ("Journal head".to_owned(), state.head.as_str().to_owned()),

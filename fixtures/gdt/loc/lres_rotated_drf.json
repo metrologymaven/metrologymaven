@@ -1,0 +1,43 @@
+{
+ "about": "GDT.LOC.LRES AC-1: hole centre off its nominal in a frame turned 30 degrees (make_value_fixtures.py). CC0.",
+ "actual": [
+  "0x3fbb23049d228f18",
+  "0x3fcff447dd23427f",
+  "0x3fd3333333333333"
+ ],
+ "dev_drf": [
+  "0x3ef4f8b588e368f1",
+  "0xbee4f8b588e368f1",
+  "0x0000000000000000"
+ ],
+ "drf": {
+  "axes": [
+   [
+    "0x3febb67ae8584caa",
+    "0x3fe0000000000000",
+    "0x0000000000000000"
+   ],
+   [
+    "0xbfe0000000000000",
+    "0x3febb67ae8584caa",
+    "0x0000000000000000"
+   ],
+   [
+    "0x0000000000000000",
+    "0x0000000000000000",
+    "0x3ff0000000000000"
+   ]
+  ],
+  "free": [],
+  "origin": [
+   "0x3fb999999999999a",
+   "0x3fc999999999999a",
+   "0x3fd3333333333333"
+  ]
+ },
+ "nominal": [
+  "0x3fbb218e23486452",
+  "0x3fcff43ca00e20bf",
+  "0x3fd3333333333333"
+ ]
+}

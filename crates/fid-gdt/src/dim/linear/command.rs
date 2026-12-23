@@ -24,7 +24,7 @@ pub const EVAL_CALIPER_MCP: &str = "check_eval_caliper";
 const MAX_PARAMS_BYTES: usize = 64 * 1024;
 const MAX_PARAMS_DEPTH: usize = 16;
 const MAX_CLI_ARGS: usize = 32;
-const LIFECYCLE_SINCE: &str = "0.1.0";
+const LIFECYCLE_SINCE: &str = "2026-12-22";
 const ID_PATTERN: &str = "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$";
 
 fn bad(reason: &'static str) -> EvalError {

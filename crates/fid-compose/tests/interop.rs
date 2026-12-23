@@ -304,6 +304,22 @@ fn catalog_reads_every_transcription_from_the_committed_batch_without_the_csv() 
         values.insert(text_at(row, &["transcription", "result", "value", "text"]).unwrap());
     }
     assert_eq!(values, ["0.0100".to_owned(), "0.0200".to_owned()].into_iter().collect());
+    // The table of results has them too, marked as the claims of a file: their numbers are only under
+    // `reported`, and their digests are those of the stored documents.
+    let listed = send(&mut project(&base), "gdt.list_results@1", obj(&[]));
+    assert_eq!(listed.outcome, Outcome::Computed, "{listed:?}");
+    let Some(Obj(listed)) = listed.result else { panic!() };
+    let Arr(claims) = &listed["results"] else { panic!() };
+    assert_eq!(claims.len(), 2, "{claims:?}");
+    for claim in claims {
+        let Obj(o) = claim else { panic!() };
+        assert_eq!((&o["claimed"], &o["imported"]), (&CValue::Bool(true), &CValue::Bool(true)));
+        assert_eq!(o["value"], CValue::Null);
+        assert_eq!(text_at(claim, &["part"]).as_deref(), Some("not known"));
+        assert!(values.contains(&text_at(claim, &["reported", "value"]).unwrap()), "{claim:?}");
+        let id = text_at(claim, &["id"]);
+        assert!(rows.iter().any(|r| text_at(r, &["record_id"]) == id), "{claim:?}");
+    }
     let refresh = send(&mut session(), "stats.reindex_catalog@1", obj(&[]));
     assert_eq!(refresh.outcome, Outcome::Committed, "{refresh:?}");
     assert_eq!(query(2), rows);

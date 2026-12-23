@@ -7,6 +7,7 @@ disallowed-types = [
 disallowed-methods = [
     { path = "fid_gdt::chars::record::Quantity::value", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
     { path = "fid_gdt::dim::radial::event::RadialEvent::value", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
+    { path = "fid_gdt::loc::bonus_of", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
     { path = "fid_kdec::eval::DecisionRecord::expanded_u", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
     { path = "fid_kdec::eval::DecisionRecord::p_bounds", reason = "returns floats (RPT.MODEL.FMT REQ-002)" },
     { path = "fid_kdec::eval::DecisionRecord::p_conformance", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },

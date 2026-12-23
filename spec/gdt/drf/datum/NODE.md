@@ -9,8 +9,6 @@ phase: P1a
 size: S
 owners: []
 claimed_by:
-built_in: [fid-gdt]
-built_pr: 265
 satisfies: [REQ-GDT.DRF-001]
 covers: [GOM.GDT.14, SA.GDT.03]
 depends_on: [GDT.CHAR.MODEL]
@@ -68,7 +66,7 @@ Lets a user (or an adopted PMI proposal) declare a datum: its label, the datum f
 
 ## Open questions
 
-- None.
+- **Built flag taken back.** AC-4 fails in the product also with a person: the host adds the faces that a call names (`ensure_feature`), so an unknown face is never `reference_missing`; it needs the faces of a CAD model. The others need a person too, because the label pattern comes from the governing spec of the plan.
 
 ## Children
 

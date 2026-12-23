@@ -205,12 +205,17 @@ pub struct RadialValue {
     value: f64,
     radius: f64,
     primitive: Primitive,
+    feature: FittedFeature,
     algorithm: String,
     fit_digest: Digest,
     points: usize,
 }
 
 impl RadialValue {
+    /// The fitted feature.
+    pub fn feature(&self) -> &FittedFeature {
+        &self.feature
+    }
     /// Diameter or radius.
     pub fn measure(&self) -> Measure {
         self.measure
@@ -350,6 +355,7 @@ pub fn evaluate(inp: &RadialInput<'_>) -> Result<RadialValue, RadialError> {
         value,
         radius,
         primitive,
+        feature: result.feature,
         algorithm: feature_alg.to_owned(),
         fit_digest,
         points: pts.len(),

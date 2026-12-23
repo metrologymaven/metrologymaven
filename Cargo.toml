@@ -32,3 +32,7 @@ chunks_exact_to_as_chunks = "allow"
 # build 800-point cases (UNC.RDL.GEN.STRESS). Overflow checks and debug assertions stay on.
 [profile.dev.package.fid-rdl-gen]
 opt-level = 2
+
+# Its random search over parts (tests/conform) takes many minutes without.
+[profile.dev.package.fid-gdt]
+opt-level = 2

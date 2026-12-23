@@ -11,9 +11,11 @@
 //! frame types after the QIF 3.0 schema, and [`cmds`] (`GDT.CHAR.MODEL.CMDS`), the commands that
 //! create and edit a characteristic.
 
+pub mod changes;
 pub mod cmds;
 pub mod dprof;
 pub mod interp;
+pub mod list;
 pub mod model;
 pub mod qpid;
 pub mod record;

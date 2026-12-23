@@ -383,19 +383,19 @@ fn events_read_back() {
     }
 }
 
-/// An agent's characteristic goes to its overlay, and its balloon to the register of its branch.
+/// An agent's characteristic and its balloon are there for everybody (D-105).
 #[test]
-fn an_agent_works_on_its_branch() {
+fn a_person_and_an_agent_work_on_one_state() {
     let mut p = Project::new();
     let params = p.params("diameter");
     let human = p.call(Principal::Human, &params, false).unwrap();
     let theirs = p.register.clone();
     let agent = p.call(Principal::Agent, &params, false).unwrap();
-    assert_eq!(obj(&agent.to_value())["branch"], text("agent"));
+    assert_eq!(obj(&agent.to_value())["branch"], text("working"));
     let on = |b, c: &CharId| p.gdt.get(b, c).is_some();
     let (h, a) = (&human.balloon().characteristic, &agent.balloon().characteristic);
     assert_eq!([on(Branch::Working, h), on(Branch::Agent, h)], [true, true]);
-    assert_eq!([on(Branch::Working, a), on(Branch::Agent, a)], [false, true]);
+    assert_eq!([on(Branch::Working, a), on(Branch::Agent, a)], [true, true]);
     assert_eq!((theirs.list(p.sheets.0).len(), p.register.list(p.sheets.0).len()), (1, 2));
     p.assert_replays();
 

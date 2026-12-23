@@ -31,7 +31,7 @@ const MAX_PARAMS_DEPTH: usize = 3;
 const MAX_CLI_ARGS: usize = 2 * MAX_TARGETS + 16;
 const LIFECYCLE_SINCE: &str = "2026-11-19";
 const ID_PATTERN: &str = "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$";
-const PARAMS: [&str; 7] = ["dry_run", "faces", "feature", "feature_type", "label", "replace", "targets"];
+const PARAMS: [&str; 8] = ["dry_run", "faces", "feature", "feature_type", "label", "replace", "side", "targets"];
 
 fn bad(reason: &'static str) -> DatumError {
     DatumError::BadParams { reason }
@@ -100,6 +100,7 @@ fn run(
         feature_type: string(o, "feature_type")?,
         targets: &targets,
         replace: flag(o, "replace")?,
+        side: o.contains_key("side").then(|| string(o, "side")).transpose()?,
     };
     let dry_run = flag(o, "dry_run")?;
     model.define_datum(principal, pattern, &req, dry_run)
@@ -179,6 +180,7 @@ pub fn invoke_cli(
             "--feature" => "feature",
             "--faces" => "faces",
             "--type" => "feature_type",
+            "--side" => "side",
             s if s.starts_with('-') => return Err(bad("unknown option")),
             _ => return Err(bad("unexpected argument")),
         };
@@ -245,6 +247,14 @@ fn definition_schema() -> CValue {
         ("feature", id_schema("The measured feature the datum is bound to.")),
         ("faces", faces),
         ("feature_type", obj([("type", text("string")), ("enum", strs(&["cylinder", "plane"]))])),
+        (
+            "side",
+            obj([
+                ("type", text("string")),
+                ("enum", strs(&["external", "internal"])),
+                ("description", text("For a cylinder: external for a shaft or pin, internal for a bore.")),
+            ]),
+        ),
         ("targets", targets),
     ])
 }
@@ -256,7 +266,7 @@ pub fn command_def() -> Result<CommandDef, DefError> {
     let CValue::Obj(mut params) = definition_schema() else {
         return Err(DefError::BadType { field: "params_schema".into(), expected: "an object" });
     };
-    params.insert("replace".to_owned(), flag_schema("Replace an existing datum with this label."));
+    params.insert("replace".to_owned(), flag_schema("Replace an existing datum with this label. For the same datum on the next piece, in a stage of its own, it is not needed."));
     params.insert("dry_run".to_owned(), flag_schema("Validate only; change and journal nothing."));
     let def = obj([
         ("type", text("object")),

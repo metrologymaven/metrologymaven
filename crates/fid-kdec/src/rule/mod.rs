@@ -174,6 +174,12 @@ impl Outcome {
         matches!(self, Outcome::Conforms | Outcome::Nonconforms)
     }
 
+    /// Whether the rule accepts the item. A caller that knows more about the value than the rule
+    /// does, such as that too few points were measured, asks this before it passes an outcome on.
+    pub const fn accepts(self) -> bool {
+        matches!(self, Outcome::Conforms)
+    }
+
     /// The parse boundary: an outcome name and an optional reason. Order: unknown name
     /// (`unknown_outcome`), `NOT_DECIDABLE` without a reason (`reason_required`), unknown
     /// reason (`unknown_reason`), a reason on any other outcome (`unexpected_reason`).
@@ -593,6 +599,7 @@ mod tests {
     #[test]
     fn outcome_wire_round_trips() {
         for o in [Outcome::Conforms, Outcome::Nonconforms, Outcome::Indeterminate] {
+            assert_eq!(o.accepts(), o == Outcome::Conforms);
             assert_eq!(Outcome::from_wire(o.wire(), None), Ok(o));
         }
         for r in NotDecidableReason::ALL {

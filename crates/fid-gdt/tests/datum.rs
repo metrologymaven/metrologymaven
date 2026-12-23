@@ -84,7 +84,7 @@ fn define(
     faces: &[&str],
     t: &str,
 ) -> Result<Defined, DatumError> {
-    let req = DefineRequest { label, feature, faces, feature_type: t, targets: &[], replace: false };
+    let req = DefineRequest { label, feature, faces, feature_type: t, targets: &[], replace: false, side: None };
     m.define_datum(p, &pat(), &req, false)
 }
 
@@ -96,6 +96,7 @@ fn with_targets(m: &mut DatumModel, targets: &[TargetRequest<'_>]) -> Result<Def
         feature_type: "plane",
         targets,
         replace: false,
+        side: None,
     };
     m.define_datum(H, &pat(), &req, false)
 }
@@ -212,11 +213,11 @@ fn ac5_exact_replay_of_ac1_and_ac3_is_identical() {
     // Another plan.
     let other = String::from_utf8(e1.clone()).unwrap().replace("block-1", "block-2");
     assert_eq!(replay(&start, &[other.into_bytes()]).outcome, ReplayOutcome::Divergent);
-    // The agent event replays onto the agent branch.
+    // The event of an agent is read, and its datum is there for everybody (D-105).
     let r = replay(&start, &[exp("agent_event").into_bytes()]);
     assert_eq!(r.outcome, ReplayOutcome::Identical);
-    assert!(r.model.datum(H, "B").is_none());
-    assert!(r.model.datum(A, "B").is_some());
+    assert!(r.model.datum(H, "B").is_some());
+    assert_eq!(r.model.datum(H, "B"), r.model.datum(A, "B"));
 }
 
 // ------------------------------------------------------------------ REQ-003, feature type
@@ -336,6 +337,7 @@ fn labels_are_one_to_three_ascii_capitals_matching_the_pattern() {
         feature_type: "plane",
         targets: &[],
         replace: false,
+        side: None,
     };
     assert_eq!(m.define_datum(H, &p, &req, false).unwrap_err().to_string(), "bad_label{pattern}");
     assert!(DatumLabel::parse("ABC").is_ok());
@@ -401,7 +403,7 @@ fn the_label_pattern_comes_from_the_plans_active_defaults_profile() {
         active_label_pattern(&st, &dp, H, "block-1").unwrap_err().to_string(),
         "label_pattern_unavailable{no_governing_spec}"
     );
-    st.set_plan_default(&dp, H, "block-1", Some(spec_for(&r.to_string()))).unwrap();
+    st.set_plan_default(&dp, "block-1", Some(spec_for(&r.to_string()))).unwrap();
     let p = active_label_pattern(&st, &dp, H, "block-1").unwrap();
     assert_eq!(p.as_str(), "[A-H]{1,2}");
     assert_eq!(active_label_pattern(&st, &dp, A, "block-1").unwrap(), p);
@@ -410,14 +412,14 @@ fn the_label_pattern_comes_from_the_plans_active_defaults_profile() {
         "label_pattern_unavailable{bad_plan_id}"
     );
     // The tenant default applies to plans without their own default.
-    st.set_tenant_default(&dp, H, Some(spec_for(&r.to_string()))).unwrap();
+    st.set_tenant_default(&dp, Some(spec_for(&r.to_string()))).unwrap();
     assert_eq!(active_label_pattern(&st, &dp, H, "plan-2").unwrap(), p);
 
     // A profile without the key fails closed.
     let doc = br#"{"schema":"fid.defaults-profile/1","dialect":"asme","edition":"y14.5-2018","version":"1.1.0","keys":{"placeholder.synthetic":true}}"#;
     let r2 = dp.publish(parse_profile(doc, &vocab()).unwrap(), H, "root://imports/x.json", false).unwrap();
     let mut st2 = SpecState::new();
-    st2.set_plan_default(&dp, H, "block-1", Some(spec_for(&r2.reference().to_string()))).unwrap();
+    st2.set_plan_default(&dp, "block-1", Some(spec_for(&r2.reference().to_string()))).unwrap();
     assert_eq!(
         active_label_pattern(&st2, &dp, H, "block-1").unwrap_err().to_string(),
         "label_pattern_unavailable{key_missing}"
@@ -432,7 +434,7 @@ fn the_label_pattern_comes_from_the_plans_active_defaults_profile() {
         let r3 =
             dp.publish(parse_profile(doc.as_bytes(), &vocab()).unwrap(), H, "root://imports/y.json", false).unwrap();
         let mut st3 = SpecState::new();
-        st3.set_plan_default(&dp, H, "block-1", Some(spec_for(&r3.reference().to_string()))).unwrap();
+        st3.set_plan_default(&dp, "block-1", Some(spec_for(&r3.reference().to_string()))).unwrap();
         assert_eq!(active_label_pattern(&st3, &dp, H, "block-1").unwrap_err().to_string(), want);
     }
 }
@@ -444,7 +446,7 @@ fn an_agent_published_profile_is_not_active_for_a_person() {
     let r = dp.publish(doc, A, "root://imports/datum_profile.json", false).unwrap().reference().clone();
     // A person cannot even make it a plan default, so it never becomes their active profile.
     let mut st = SpecState::new();
-    assert!(st.set_plan_default(&dp, H, "block-1", Some(spec_for(&r.to_string()))).is_err());
+    assert!(st.set_plan_default(&dp, "block-1", Some(spec_for(&r.to_string()))).is_err());
     assert_eq!(
         active_label_pattern(&st, &dp, H, "block-1").unwrap_err().to_string(),
         "label_pattern_unavailable{no_governing_spec}"
@@ -456,7 +458,7 @@ fn an_agent_published_profile_is_not_active_for_a_person() {
 // ------------------------------------------------------------------ branches
 
 #[test]
-fn agent_work_never_reaches_or_blocks_the_persons_branch() {
+fn a_person_and_an_agent_have_the_same_datums() {
     let mut m = plan();
     let b = cli(
         &mut m,
@@ -464,41 +466,29 @@ fn agent_work_never_reaches_or_blocks_the_persons_branch() {
         &["--label", "B", "--feature", "f2", "--faces", "face:13", "--type", "plane", "--target", "B1,point,pt:3"],
     )
     .unwrap();
-    assert_eq!(b.branch(), Branch::Agent);
+    assert_eq!(b.branch(), Branch::Working);
     assert_eq!(ev(&b), exp("agent_event"));
-    assert!(m.datum(H, "B").is_none());
-    assert_eq!(m.datums(Branch::Working).count(), 0);
-    // The person can still declare B on the working branch, and sees their own.
-    let hb = define(&mut m, H, "B", "f3", &["face:14"], "plane").unwrap();
-    assert_eq!(hb.branch(), Branch::Working);
-    assert_eq!(m.datum(H, "B").unwrap().feature_ref().as_str(), "f3");
-    // The agent sees its overlay first.
-    assert_eq!(m.datum(A, "B").unwrap().feature_ref().as_str(), "f2");
-
-    // The agent sees the person's A: no silent duplicate.
+    assert_eq!(m.datum(H, "B"), m.datum(A, "B"));
+    // Nobody declares a label twice without saying so.
+    for who in [H, A, Principal::Script] {
+        assert_eq!(err(define(&mut m, who, "B", "f3", &["face:14"], "plane")), "datum_label_exists{B}");
+    }
     cli(&mut m, H, &AC1).unwrap();
-    assert_eq!(err(define(&mut m, A, "A", "f2", &["face:13"], "plane")), "datum_label_exists{A}");
-    // An agent replace shadows A in the overlay; the working branch is unchanged.
-    let working_before: Vec<_> = m.datums(Branch::Working).cloned().collect();
+    // An agent replaces what a person declared, and the event says who did.
     let req = DefineRequest {
         label: "A",
-        feature: "f2",
-        faces: &["face:13"],
+        feature: "f3",
+        faces: &["face:14"],
         feature_type: "plane",
         targets: &[],
         replace: true,
+        side: None,
     };
     let d = m.define_datum(A, &pat(), &req, false).unwrap();
-    assert_eq!(d.branch(), Branch::Agent);
     assert_eq!(d.old().unwrap().feature_ref().as_str(), "f1");
-    assert_eq!(m.datum(H, "A").unwrap().feature_ref().as_str(), "f1");
-    assert_eq!(m.datum(A, "A").unwrap().feature_ref().as_str(), "f2");
-    let working_after: Vec<_> = m.datums(Branch::Working).cloned().collect();
-    assert_eq!(working_before, working_after);
-    // Scripts are agents for branch purposes.
-    let s = define(&mut m, Principal::Script, "C", "f3", &["face:14"], "plane").unwrap();
-    assert_eq!(s.branch(), Branch::Agent);
-    assert_eq!(s.event().unwrap().branch(), Branch::Agent);
+    assert!(ev(&d).contains(r#""principal":"agent""#), "{}", ev(&d));
+    assert_eq!(m.datum(H, "A").unwrap().feature_ref().as_str(), "f3");
+    assert_eq!((m.datums(Branch::Working).count(), m.datums(Branch::Agent).count()), (2, 0));
 }
 
 #[test]

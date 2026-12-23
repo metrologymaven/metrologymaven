@@ -369,6 +369,55 @@ fn a_rule_is_bound_to_a_planned_characteristic_before_it_is_measured() {
     assert_eq!(p.commands(), before);
 }
 
+/// A characteristic ID in a file is that of the plan of the run. It may have that plan before it, but
+/// not another one, and two documents that count from 1 do not say which of theirs it is.
+#[test]
+fn imported_results_go_by_the_plan_of_their_run() {
+    let p = Project::empty("exchange-plan");
+    // Each file has another value: the same file a second time is refused.
+    let files = std::cell::Cell::new(0);
+    let import = |id: &str, create: bool| {
+        files.set(files.get() + 1);
+        let file = format!("characteristic_id;actual;unit\n{id};3,{};mm\n", 50 + files.get());
+        std::fs::write(p.0.join("in/results.csv"), file).unwrap();
+        let params = [
+            ("source", s("root:in/results.csv")),
+            ("map", s("root:in/map.json")),
+            ("source_software", s("Gauge")),
+            ("create_missing", CValue::Bool(create)),
+        ];
+        p.script("import.results_csv@1", &params)
+    };
+    let (one, stage_1) = p.stage("P1");
+    let (two, stage_2) = p.stage("P2");
+    for (plan, stage) in [(&one, &stage_1), (&two, &stage_2)] {
+        p.done(true, "project.set_active_stage@1", &[("stage", s(stage))]);
+        assert!(refused(import("7", false)).1.contains("characteristic_not_found"));
+        let done = import(&format!("{plan}/7"), true);
+        assert_eq!(done.outcome, Outcome::Committed, "{done:?}");
+        // It is the 7 of this plan now, with and without the plan before it.
+        for id in ["7".to_owned(), format!("{plan}/7")] {
+            let done = import(&id, false);
+            assert_eq!(done.outcome, Outcome::Committed, "{id} {done:?}");
+        }
+    }
+    assert!(refused(import(&format!("{one}/7"), false)).1.contains("characteristic_not_found"));
+
+    for (file, name) in [("bore", "Bore"), ("pin", "Pin")] {
+        let plan = format!(
+            r#"{{"$form":"qif-json/lossless@1","DiameterCharacteristicItem":{{"@id":42,"Name":"{name}","CharacteristicNominalId":{{"$value":1}}}}}}"#
+        );
+        std::fs::write(p.0.join(format!("in/{file}.json")), plan).unwrap();
+        p.done(false, "import.qif_json@1", &[("source", s(&format!("root:in/{file}.json"))), ("unit", s("mm"))]);
+        let sent = import("42", false);
+        if name == "Bore" {
+            assert_eq!(sent.outcome, Outcome::Committed, "{sent:?}");
+        } else {
+            assert!(refused(sent).1.contains("characteristic_ambiguous"));
+        }
+    }
+}
+
 /// A hint names a command this program has.
 #[test]
 fn every_suggested_command_exists() {

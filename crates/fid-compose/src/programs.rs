@@ -356,7 +356,8 @@ impl RunProject for Host {
         let stage = Uuid::parse(&run_stage(self.namespace, id)).map_err(|_| invariant("the stage of a run"))?;
         let own = crate::run_stage::own_run(view, self.namespace)?.ok_or_else(|| invariant("no run on its branch"))?;
         let results = crate::interop::records::measured(tree, view, &stage)?;
-        Ok(RunResults { results, elements: crate::run_results::elements(tree, view, &own)? })
+        let checks = crate::gdt::checks_of(view, self.entries.as_ref(), &stage)?;
+        Ok(RunResults { checks, results, elements: crate::run_results::elements(tree, view, &own)? })
     }
 
     fn is_writable(&self) -> bool {

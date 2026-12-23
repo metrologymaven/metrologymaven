@@ -344,6 +344,63 @@ fn historical_map_preserves_source_and_reuses_keys() {
 }
 
 #[test]
+fn the_same_id_in_two_plans_is_two_characteristics() {
+    let dir = Dir::new();
+    let mut catalog = dir.open();
+    let sources = Projects::new();
+    seeded(&mut catalog, &sources, 0);
+    let mut settings = UserSettings::default();
+    let mut api = Commands { catalog: &mut catalog, sources: &sources, settings: &mut settings };
+    api.register(Principal::Script, "root://projects/p2").unwrap();
+    let ids: Vec<Uuid> = catalog.projects().unwrap().iter().map(|p| p.project_id).collect();
+    // Project, plan, characteristic and part of each entry.
+    let rows = [
+        (0, "A", "1", "P1"),
+        (0, "B", "1", "P2"),
+        (0, "import.results_csv@1", "1", "P1"),
+        (0, "A", "2", "P1"),
+        (0, "import.results_csv@1", "2", "P1"),
+        (1, "B", "2", "P1"),
+        // Both a plan and an ID may have a slash in them.
+        (1, "C", "x/1", "P1"),
+        (1, "C/x", "3", "P1"),
+    ];
+    for (i, (project, plan, characteristic, part)) in rows.into_iter().enumerate() {
+        let mut row = record(ids[project], i as u64 + 1);
+        (row.plan, row.characteristic, row.part) = (text(plan), text(characteristic), text(part));
+        catalog.insert_entry(&row).unwrap();
+    }
+    let find = |name: &str, part: Option<&str>| {
+        let mut q = CatalogQuery::default();
+        (q.filters.characteristic, q.filters.part) = (Some(name.into()), part.map(Into::into));
+        let mut found: Vec<_> =
+            execute(&catalog, &q)?.entries.into_iter().map(|e| e.record_id.as_display().to_string()).collect();
+        found.sort();
+        Ok::<_, QueryError>(found)
+    };
+    let records = |ids: &[usize]| ids.iter().map(|i| format!("r{:09}", i + 1)).collect::<Vec<_>>();
+    for (name, part, want) in [
+        ("A/1", None, &[0][..]),
+        ("B/1", None, &[1]),
+        ("import.results_csv@1/1", None, &[2]),
+        // One plan of this part has it; the import may be of that plan.
+        ("1", Some("P1"), &[0, 2]),
+        ("1", Some("P2"), &[1]),
+        // Two projects may have plans of their own for it.
+        ("2", None, &[3, 4, 5]),
+        ("C/x/1", None, &[6]),
+        ("x/1", None, &[6]),
+        ("C/x/3", None, &[7]),
+        ("D/1", None, &[]),
+        ("/", None, &[]),
+    ] {
+        assert_eq!(find(name, part).unwrap(), records(want), "{name} {part:?}");
+    }
+    let refused = find("1", None).unwrap_err();
+    assert_eq!(refused.code(), "stats.characteristic_ambiguous");
+    assert!(refused.to_string().ends_with("Name it with its plan: A/1 or B/1"), "{refused}");
+}
+#[test]
 fn mixed_timestamp_precision_has_consistent_bounds_and_cursor_order() {
     let dir = Dir::new();
     let mut catalog = dir.open();

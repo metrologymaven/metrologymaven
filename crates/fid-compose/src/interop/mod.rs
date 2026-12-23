@@ -278,14 +278,16 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
             cmd::import_command().map_err(|e| bad(e.code))?.prepare(&env, &params, Some(&mut blobs))
         } else {
             let now = observe::utc_now()?;
-            let (by_id, by_name) = records::characteristics(tree, view, args)?;
+            let known = records::characteristics(tree, view, args)?;
             let input = exchange::Input {
                 project: host.namespace,
                 imported_at: &now,
                 software: None,
                 version: None,
-                by_id,
-                by_name,
+                by_id: known.by_id,
+                by_name: known.by_name,
+                ambiguous: known.ambiguous,
+                plan: known.plan,
                 create_missing: false,
             };
             command::prepare(&host.id, &env, &Obj(values), input, Some(&mut blobs))

@@ -194,9 +194,11 @@ pub const REPORT_NOT_LAST: &str = "report_not_last";
 
 /// The parameters that take coordinates as they are, by command. Of a scan command, those in the coordinates of
 /// the scan: they are the same place of another part only if it lay in the same way.
-const DATA: [(&str, &[&str]); 15] = [
+const DATA: [(&str, &[&str]); 17] = [
     ("align.run_321", &["points"]),
     ("align.set_matrix", &["matrix", "rotation", "translation"]),
+    ("check.decide_result", &["expanded_uncertainty", "point_error"]),
+    ("check.record_decision", &["expanded_uncertainty", "point_error"]),
     ("compare.point_add_label", &["at"]),
     ("compare.section_slice_cloud", &["definition"]),
     ("compare.thickness_create_points", &["at"]),

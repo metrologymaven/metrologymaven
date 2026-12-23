@@ -10,6 +10,7 @@ use crate::balloon::sheet::digest_bytes;
 use crate::doc::model::obj;
 use crate::doc::text::{Text, Untrusted};
 use crate::fmt::GaugeId;
+use fid_bus::principal::PrincipalKind;
 use fid_bus::unit::{normalise, AuthoredLiteral};
 use fid_canon::CValue;
 use fid_gdt::chars::cmds::GdtState;
@@ -24,11 +25,35 @@ use fid_gdt::chars::spec::SpecError;
 use fid_gdt::dmt_flow::roster::Date;
 use fid_gdt::dmt_flow::status::Utc;
 use fid_io_reg::Principal;
-use fid_kdec::{Decision, RuleRef};
+use fid_kdec::{Decision, Outcome, RuleRef};
 use fid_kunc::{Uec0Reason, UncertaintyStatement};
 use fid_registry::QuantityCatalogue;
 use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
+
+/// What a decision on a typed value rests on: whoever entered it states that this value is that of the whole
+/// feature. The program sees no points of it and cannot check that. The kernel says only on which side
+/// of a limit a number is, so its answer alone is no basis (`fid_gdt::conform`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stated(Actor);
+
+impl Stated {
+    /// For a value that `who` stated for the whole feature: a person, an agent or a script (D-072).
+    pub fn by(who: &Actor) -> Stated {
+        Stated(who.clone())
+    }
+
+    /// What has to stand beside the decision wherever it is shown. An assistant gives its name itself.
+    pub fn text(&self) -> String {
+        let who = match self.0 .0.kind {
+            PrincipalKind::Human => "a person".to_owned(),
+            PrincipalKind::Agent => format!("the assistant {}", self.0 .0.id),
+            PrincipalKind::Script => "a script".to_owned(),
+            other => format!("a {}", other.as_str()),
+        };
+        format!("stated by {who}, not checked by the program")
+    }
+}
 
 /// What UNC says about a reading. Nothing of it is computed or checked here beyond what the record
 /// itself refuses.
@@ -38,13 +63,18 @@ pub trait ReadingUnc {
 
     /// The decision rule bound to the characteristic, and what it says. `statement` is `None` for
     /// UEC-0. No rule: the record says `NOT_DECIDABLE(no_rule_bound)`; a rule without a decision:
-    /// `NOT_DECIDABLE(unc_no_decision)`.
+    /// `NOT_DECIDABLE(unc_no_decision)`, and so it does when the decision is CONFORMS or NONCONFORMS and
+    /// [`ReadingUnc::rests_on`] gives nothing for it.
     fn decide(
         &self,
         characteristic: &Characteristic,
         value: &Quantity,
         statement: Option<&UncertaintyStatement>,
     ) -> (Option<RuleRef>, Option<Decision>);
+
+    /// What a decision on this value rests on. Whoever forwards the answer of the kernel has nothing to
+    /// give here.
+    fn rests_on(&self, characteristic: &Characteristic, operator: &Actor) -> Option<Stated>;
 }
 
 /// What [`enter_reading`] reads.
@@ -331,6 +361,8 @@ pub(super) fn plan(
     let profile = env.gdt.dprof.resolve(branch, spec.defaults_profile()).map_err(SpecError::from)?;
     let statement = statement(env.unc, checked.uncertainty, &value)?;
     let (rule, decision) = env.unc.decide(characteristic, &value, statement.as_ref());
+    let stated = env.unc.rests_on(characteristic, &reading.operator).is_some();
+    let decision = decision.filter(|d| stated || !matches!(d.outcome(), Outcome::Conforms | Outcome::Nonconforms));
     let CharacteristicKind::Qif(name) = &characteristic.parts().kind else { return Err(EntryError::Event("kind")) };
     let input = fid_canon::to_canonical_bytes(&reading.to_value()).map_err(|_| EntryError::Event("not canonical"))?;
     let uncertainty = statement.as_ref().map_or(Uncertainty::uec0(Uec0Reason::UMissing), Uncertainty::of);

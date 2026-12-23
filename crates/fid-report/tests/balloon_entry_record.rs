@@ -32,7 +32,7 @@ use fid_replay::ReplayOutcome;
 use fid_report::balloon::char as from_balloon;
 use fid_report::balloon::entry::{
     command_defs, commit_reading, execute_enter, execute_list, execute_void, replay, Actor, Entered, EntryEnv,
-    EntryError, Reading, ReadingId, ReadingStore, ReadingUnc, RecordedEntry, RunStages, Stamp, Voided,
+    EntryError, Reading, ReadingId, ReadingStore, ReadingUnc, RecordedEntry, RunStages, Stamp, Stated, Voided,
 };
 use fid_report::balloon::gauge::{GaugeRecordView, GaugeRegister, GaugeStatus, ModelLink, Resolution};
 use fid_report::balloon::sheet::{DrawingRevId, SheetId, SheetInfo};
@@ -166,6 +166,8 @@ struct Unc {
     ruled: CharId,
     outcome: Outcome,
     silent: bool,
+    /// Whether whoever entered it stated the value for the whole feature.
+    stated: bool,
 }
 
 impl ReadingUnc for Unc {
@@ -189,6 +191,10 @@ impl ReadingUnc for Unc {
         let basis = statement.map(|s| EvidenceBasis::of(s).unwrap());
         let outcome = if basis.is_some() { self.outcome } else { Outcome::NotDecidable(NotDecidableReason::UMissing) };
         (Some(rule), Some(Decision::new(Some(&resolved), outcome, basis).unwrap()))
+    }
+
+    fn rests_on(&self, _: &Characteristic, operator: &Actor) -> Option<Stated> {
+        self.stated.then(|| Stated::by(operator))
     }
 }
 
@@ -237,7 +243,7 @@ impl Project {
             stages: Stages(BTreeMap::new()),
             gauges: Gauges::read(),
             units: Catalogue::geo_frame().unwrap(),
-            unc: Unc { ruled, outcome: Outcome::Conforms, silent: false },
+            unc: Unc { ruled, outcome: Outcome::Conforms, silent: false, stated: true },
             register: RegisterView::none(&journal),
             operator: Actor::parse(st(&obj(&f)["operator"])).unwrap(),
             steps,
@@ -375,6 +381,28 @@ fn every_step_gives_what_the_reference_says() {
             let want = String::from_utf8(to_canonical_bytes(&kernel(want.clone())).unwrap()).unwrap();
             assert_eq!(got, want, "{name}");
         }
+    }
+}
+
+/// The answer of the kernel for a typed number is no proof about the part: nothing is decided until a
+/// somebody states what the number stands for, and it says who that was (D-072).
+#[test]
+fn a_decision_needs_a_statement_and_names_who_made_it() {
+    for outcome in [Outcome::Conforms, Outcome::Nonconforms] {
+        let mut p = Project::new();
+        p.unc = Unc { outcome, stated: false, ..p.unc };
+        let (_, r) = p.enter("ac1");
+        let decision = r.record().decision();
+        assert_eq!((decision.outcome(), decision.reason()), ("NOT_DECIDABLE", Some("unc_no_decision")));
+        p = Project::new();
+        p.unc = Unc { outcome, ..p.unc };
+        assert_ne!(p.enter("ac1").1.record().decision().outcome(), "NOT_DECIDABLE");
+    }
+    for (who, by) in
+        [("human:kim", "a person"), ("agent:helper", "the assistant helper"), ("script:nightly", "a script")]
+    {
+        let said = Stated::by(&Actor::parse(who).unwrap()).text();
+        assert_eq!(said, format!("stated by {by}, not checked by the program"));
     }
 }
 

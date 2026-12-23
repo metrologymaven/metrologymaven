@@ -9,6 +9,7 @@
 //! On the branch of a program run a report shows the part of the run alone ([`run`], decision D-125).
 
 mod about;
+mod checks;
 mod data;
 mod left_out;
 mod measured;
@@ -148,6 +149,7 @@ struct Host {
     project: Uuid,
     undo: Arc<dyn UndoSource>,
     version: Arc<str>,
+    entries: Arc<dyn fid_inbox::EntrySource>,
 }
 
 /// Why the bus refuses the name of a file that an export would take: a character that looks like one that no file name
@@ -426,12 +428,21 @@ impl Host {
             }
             _ => None,
         };
+        let checks = checks::read(view, self.entries.as_ref(), own.as_ref().map(|own| own.run.before))?;
         let run_results = own.as_ref().map(|own| &own.results);
         let left = [Some(&comparisons.results), Some(&data.results), run_results].into_iter().flatten();
         let left: Vec<Shown> = left.flat_map(|[_, out]| out).cloned().collect();
         let left = omitted.lines(&left);
-        let report =
-            about::add(report, of, &data, (&comparisons, &points, &left), own.as_ref(), view, &at, self.namespace)?;
+        let report = about::add(
+            report,
+            of,
+            &data,
+            (&comparisons, &points, &left, &checks),
+            own.as_ref(),
+            view,
+            &at,
+            self.namespace,
+        )?;
         let drawn = std::mem::take(&mut comparisons.pictures).into_values().filter_map(Result::ok).flatten();
         Ok((report, drawn.collect()))
     }
@@ -776,6 +787,7 @@ fn register(
             project: parts.project,
             undo: Arc::clone(&parts.undo),
             version: Arc::clone(&parts.free.version),
+            entries: Arc::clone(&parts.entries),
         };
         set.register(def, Box::new(host))?;
     }

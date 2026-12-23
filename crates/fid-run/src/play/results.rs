@@ -81,18 +81,48 @@ pub struct Made {
     pub value: Option<CValue>,
 }
 
+/// A characteristic that a step of the run evaluated, and what the run decided on it. The numbers are decimal
+/// texts in `unit`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Checked {
+    /// The characteristic as `<plan>/<ID>`.
+    pub characteristic: String,
+    pub name: Option<String>,
+    /// Such as `Flatness`.
+    pub kind: Option<String>,
+    pub value: Option<String>,
+    pub unit: Option<String>,
+    pub lower_limit: Option<String>,
+    pub upper_limit: Option<String>,
+    pub uncertainty: Option<String>,
+    pub coverage_factor: Option<String>,
+    /// The outcome of the decision, or `NOT_EVALUATED` when the run made none.
+    pub decision: String,
+    /// What has to be true for the decision.
+    pub holds_if: Option<String>,
+    /// The two in one line.
+    pub verdict: String,
+    /// Why there is none.
+    pub reason: Option<String>,
+    /// Whether the rules behind the value were not reviewed.
+    pub provisional: bool,
+}
+
 /// What a run left in its stage.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RunResults {
+    pub checks: Vec<Checked>,
     pub results: Vec<Measured>,
     pub elements: Vec<Made>,
 }
 
 const DEF: &str = r#"{
  "id":"program.show_results","major":1,"title":"Show run results",
- "description":"Shows what a program run measured: the characteristics with their values and limits, and the elements it made, such as fitted features. The values of a run are in a stage of its own and do not appear in the working state of the project. Clouds, meshes, alignments, comparisons and reports have no stage and are not listed here. Nothing is decided here: an outcome is the one that was stored with an imported result.",
+ "description":"Shows what a program run measured: the characteristics that it evaluated, each with the decision of the run and what has to be true for it, the imported values with their limits, and the elements it made, such as fitted features. The values of a run are in a stage of its own and do not appear in the working state of the project. Clouds, meshes, alignments, comparisons and reports have no stage and are not listed here. Nothing is decided here: a decision is one that a step of the run recorded, and a reported outcome is the one that was stored with an imported result.",
  "params_schema":{"type":"object","additionalProperties":false,"examples":[{"run":"RUN_ID"}],"required":["run"],"properties":{"run":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","description":"The run: run_id in the answer of the run itself or of program.list_runs@1."}}},
- "result_schema":{"type":"object","additionalProperties":false,"required":["elements","elements_total","results","results_total","run_id","serial","stage","state","trial","warnings","why"],"properties":{
+ "result_schema":{"type":"object","additionalProperties":false,"required":["checks","checks_total","elements","elements_total","results","results_total","run_id","serial","stage","state","trial","warnings","why"],"properties":{
+  "checks":{"type":"array","maxItems":500,"items":{"type":"object","additionalProperties":false,"required":["characteristic","coverage_factor","decision","holds_if","kind","lower_limit","name","provisional","reason","uncertainty","unit","upper_limit","value","verdict"],"properties":{"characteristic":{"type":"string"},"coverage_factor":{"type":["string","null"]},"decision":{"type":"string","description":"The outcome of the decision that the run recorded: CONFORMS, NONCONFORMS, INDETERMINATE or NOT_DECIDABLE. NOT_EVALUATED when it recorded none."},"holds_if":{"type":["string","null"],"description":"What has to be true for the decision, to be read after \"if\". Whoever shows the decision shows this beside it."},"kind":{"type":["string","null"]},"lower_limit":{"type":["string","null"]},"name":{"x-untrusted":true},"provisional":{"type":"boolean","description":"The rules behind the value were not reviewed by an expert."},"reason":{"type":["string","null"],"description":"Why there is no decision, as a code."},"uncertainty":{"type":["string","null"]},"unit":{"type":["string","null"],"description":"The unit of every number here."},"upper_limit":{"type":["string","null"]},"value":{"type":["string","null"]},"verdict":{"type":"string","description":"The decision with what has to be true for it in one line. Show this and not the bare decision."}}}},
+  "checks_total":{"type":"integer","minimum":0},
   "elements":{"type":"array","maxItems":500,"items":{"type":"object","additionalProperties":false,"required":["current","element","name","origin","same_outside","type","value"],"properties":{"current":{"type":"boolean"},"origin":{"enum":["run","caller","program"],"description":"run: a step of the run made it. caller: it was named for this run. program: the program shares it, such as a nominal, and it says nothing of this part."},"same_outside":{"type":"boolean","description":"Something outside the run has just this value, or everything it is fitted to or constructed from is such a value and the construction has no number of its own. If the origin is run, the value was written into the program, such as coordinates typed in while recording, or follows from what the program shares: then it was not measured on this part. False proves nothing: program.check@1 names the steps with values that were typed in."},"element":{"type":"string"},"name":{"x-untrusted":true},"type":{"type":"string"},"value":{"description":"A fitted or constructed feature without the residual of each point, or a distance or an angle between two of them. Null if it is none of these or has no value, and if there was no room for it, which a warning says."}}}},
   "elements_total":{"type":"integer","minimum":0},
   "results":{"type":"array","maxItems":500,"items":{"type":"object","additionalProperties":false,"required":["characteristic","lower_limit","name","part","reported_outcome","source_software","unit","upper_limit","value"],"properties":{"characteristic":{"x-untrusted":true},"lower_limit":{"type":["string","null"]},"name":{"x-untrusted":true},"part":{"x-untrusted":true},"reported_outcome":{"type":["string","null"],"description":"The outcome stored with the result when it was imported: what its source reported, or that it cannot be said, as NOT_DECIDABLE. It is no decision of this program."},"source_software":{"x-untrusted":true},"unit":{"type":["string","null"]},"upper_limit":{"type":["string","null"]},"value":{"type":"string"}}}},
@@ -115,12 +145,14 @@ fn warned() -> String {
 /// What this answer does not show.
 fn left_out(found: &RunResults) -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
-    for (what, n) in [("results", found.results.len()), ("elements", found.elements.len())] {
+    for (what, n) in
+        [("checks", found.checks.len()), ("results", found.results.len()), ("elements", found.elements.len())]
+    {
         if n > MAX_ROWS {
             out.push(("cut", format!("only the first {MAX_ROWS} of {n} {what} are listed")));
         }
     }
-    if found.results.is_empty() && found.elements.is_empty() {
+    if found.checks.is_empty() && found.results.is_empty() && found.elements.is_empty() {
         let what = "the run left no result and no element with a value; clouds, meshes, alignments, comparisons and reports are not listed here";
         out.push(("nothing_listed", what.to_owned()));
     }
@@ -159,6 +191,24 @@ fn answer(run: &RunRecord, writable: bool, stage: String, found: &RunResults) ->
             ("value", s(&r.value)),
         ])
     };
+    let check = |c: &Checked| {
+        obj([
+            ("characteristic", s(&c.characteristic)),
+            ("coverage_factor", opt(&c.coverage_factor)),
+            ("decision", s(&c.decision)),
+            ("holds_if", opt(&c.holds_if)),
+            ("kind", opt(&c.kind)),
+            ("lower_limit", opt(&c.lower_limit)),
+            ("name", untrusted(c.name.as_deref())),
+            ("provisional", CValue::Bool(c.provisional)),
+            ("reason", opt(&c.reason)),
+            ("uncertainty", opt(&c.uncertainty)),
+            ("unit", opt(&c.unit)),
+            ("upper_limit", opt(&c.upper_limit)),
+            ("value", opt(&c.value)),
+            ("verdict", s(&c.verdict)),
+        ])
+    };
     let (mut room, mut no_room) = (MAX_VALUES_BYTES, 0usize);
     let element = |e: &Made| {
         let mut short = |v: &&CValue| {
@@ -187,6 +237,8 @@ fn answer(run: &RunRecord, writable: bool, stage: String, found: &RunResults) ->
     }
     let count = |n: usize| CValue::Num(n as f64);
     obj([
+        ("checks", CValue::Arr(found.checks.iter().take(MAX_ROWS).map(check).collect())),
+        ("checks_total", count(found.checks.len())),
         ("elements", CValue::Arr(elements)),
         ("elements_total", count(found.elements.len())),
         ("results", CValue::Arr(found.results.iter().take(MAX_ROWS).map(result).collect())),
@@ -261,7 +313,8 @@ mod tests {
             value: long.clone(),
         };
         let row = |n: usize| Measured { characteristic: format!("C{n}"), value: "1.0".into(), ..Measured::default() };
-        let found = RunResults { results: (0..501).map(row).collect(), elements: (0..700).map(made).collect() };
+        let found =
+            RunResults { checks: vec![], results: (0..501).map(row).collect(), elements: (0..700).map(made).collect() };
         let show = |found: &RunResults| {
             let v = answer(&run, true, "stage".into(), found);
             let text = String::from_utf8(to_canonical_bytes(&v).unwrap()).unwrap();

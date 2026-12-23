@@ -17,7 +17,6 @@ determinism: D0
 cli: [fid check eval-angle]
 mcp: [check_eval_angle]
 journal: [check.eval_angle@1]
-built_in: [fid-gps, fid-gdt]
 updated: 2026-11-22
 ---
 
@@ -68,7 +67,7 @@ Synthetic direction pairs generated in-repo with exact expected angles (CC0).
 
 ## Open questions
 
-- None.
+- **Built flag taken back.** `fid` as shipped cannot confirm a person (D-072), and without one nobody can adopt the rules that every check needs, so AC-1, AC-2 and AC-5 cannot be shown with it, and AC-4 asks for identical bits on every platform of the CI, of which only Linux has run.
 
 ## Children
 
