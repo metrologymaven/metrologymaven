@@ -1539,7 +1539,7 @@ fn a_comparison_in_an_old_321_says_that_its_origin_can_be_wrong() {
     copy(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(recorded), &pc.base.join("work/p"));
     let old = "01a2a126-58c0-72e3-bf87-86220631be6d";
     let field = "88efeedf-f31b-5920-8ceb-af2d81d0b0b6";
-    // The project opens. Its one comparison says something else in this version, so it is left out and named.
+    // The project opens, and its one comparison can be read: made again, it is the same as the recorded one.
     let results = || {
         let made = pc.done(&["project", "list-elements", "--check-scan-results"]);
         let CValue::Obj(all) = &made else { panic!("an object") };
@@ -1548,20 +1548,20 @@ fn a_comparison_in_an_old_321_says_that_its_origin_can_be_wrong() {
         let unread = rows.iter().filter(|r| text(r, &["readable"]) != "yes").map(|r| text(r, &["id"]));
         (all["cannot_be_read"].clone(), unread.collect::<Vec<_>>())
     };
-    assert_eq!(results(), (CValue::Num(1.0), vec![field.to_owned()]));
+    assert_eq!(results(), (CValue::Num(0.0), vec![]));
     // Its alignment is there, and the comparison can be made again.
     let CValue::Arr(alignments) = pc.done(&["align", "list-alignments"]) else { panic!("a list") };
     assert!(alignments.len() == 1 && format!("{alignments:?}").contains(old), "{alignments:?}");
-    let compare = ["--method", "normal", "--max-distance", "0.5", "--alignment", old];
+    let compare = ["--method", "normal", "--max-distance", "0.5m", "--alignment", old];
     let pair =
         ["--actual", "01a2a125-ec3f-725b-9ff9-8e65c6f7a7ad", "--reference", "ad240f6f-befb-5e71-a212-e98b242d4e6d"];
     let made = pc.done(&[&["compare", "surface-actual"], &pair[..], &compare].concat());
     // The same one as the program of that time gave, under the same ID.
-    let digest = "sha256:ab07b1eb09278968b24afe4bb039f3650ca2ab1cce66dd97927ed9f17b3274a2";
+    let digest = "sha256:32234c5ac924cf3d61f00d11e36978a4d1536c3d933a44467f98235ef9fdb40a";
     assert!(format!("{made:?}").contains(field) && format!("{made:?}").contains(digest), "{made:?}");
     assert_eq!(results(), (CValue::Num(0.0), vec![]));
     let bins = || {
-        let bins = ["compare", "surface-bin", "--field", field, "--bands", "0,1"];
+        let bins = ["compare", "surface-bin", "--field", field, "--bands", "0,1m"];
         let CValue::Obj(made) = pc.done(&bins) else { panic!("an object") };
         made.get("alignment_warnings").cloned()
     };
