@@ -7,7 +7,7 @@ mod common;
 mod computer;
 
 use common::text_at;
-use computer::Computer;
+use computer::{items, text, Computer};
 use fid_canon::CValue;
 
 const WORLD: [&str; 2] = ["--parent", "world"];
@@ -124,8 +124,21 @@ fn the_geometry_finds_the_frames_of_the_alignments() {
     assert!(why.contains("unknown_frame"), "{why}");
 
     // The journal gives the same project again.
-    let replay = pc.read(&["journal", "replay-exact", "--json"]);
-    assert!(!replay.contains("DIVERGENT"), "{replay}");
+    let not_checked = "the entry says that it lacks an input: reads.unaudited".to_string();
+    assert_eq!(replayed(&pc), ("7".to_string(), vec![("geo.apply_transform@1".to_string(), not_checked); 3]));
+}
+
+/// Replays the project: nothing differs. How many entries are the same, and which cannot be replayed, with the reason:
+/// nobody has checked yet that the new commands on geometry read nothing that their entry lacks.
+fn replayed(pc: &Computer) -> (String, Vec<(String, String)>) {
+    let (code, envelope) = pc.fid(Some("root:work/p"), &["journal", "replay-exact"]);
+    let report = envelope.result.unwrap();
+    assert_eq!(text_at(&report, &["counts", "divergent"]).as_deref(), Some("0"), "{report:?}");
+    // REQ-AUTO.CLI.OUT-018: not everything was checked.
+    assert_eq!(code, 10, "{report:?}");
+    let left = items(&report, "entries").iter().filter(|e| text(e, "outcome") != "IDENTICAL");
+    let left = left.map(|e| (text(e, "command"), text(e, "reason"))).collect();
+    (text_at(&report, &["counts", "identical"]).unwrap(), left)
 }
 
 fn copy(from: &std::path::Path, to: &std::path::Path) {
@@ -152,10 +165,14 @@ fn an_old_project_with_the_name_twice_stays_what_it_was() {
     }
     pc.approve(&[("work", "export", &pc.base.join("work"))]);
     let (own, aligned) = ("01a2a1bc-5945-773c-bc0f-a83d3c3b0cd4", "01a2a1bc-4d19-7e28-abb3-2ed7710b6abe");
-    // First the replay: there the name means the frame that it meant.
-    let replay = pc.read(&["journal", "replay-exact", "--json"]);
-    assert!(!replay.contains("DIVERGENT"), "{replay}");
-    assert!(replay.matches("IDENTICAL").count() >= 3, "{replay}");
+    // First the replay. That program did not keep the inputs of its commands, so what made the frames is not repeated.
+    let (same, left) = replayed(&pc);
+    let commands: Vec<&str> = left.iter().map(|(command, _)| command.as_str()).collect();
+    assert_eq!(
+        (same.as_str(), commands),
+        ("1", vec!["align.create_frame@1", "geo.create_frame@1", "geo.apply_transform@1"])
+    );
+    assert!(left.iter().all(|(_, why)| why.contains("did not keep its inputs")), "{left:?}");
 
     for args in [
         &["geo", "resolve-transform", "--from", "fr", "--to", "world"][..],
