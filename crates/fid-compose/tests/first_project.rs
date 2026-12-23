@@ -331,15 +331,13 @@ fn a_creation_without_room_leaves_nothing() {
     let work = pc.base.join("work");
     pc.approve(&[("work", "export", &work)]);
     let script = r#"
-        mount --bind "$1/etc" /etc && mount -t tmpfs -o size=1m tmpfs "$1/work" || exit 90
+        mount --bind "$1/etc" /etc || exit 90
         create() { "$2" project create-project --target root:work/p --label P --json; echo "exit $?"; }
-        head -c 900k /dev/zero > "$1/work/filler"
+        mount -t tmpfs -o ro tmpfs "$1/work" && create "$@" && umount "$1/work" || exit 91
+        mount -t tmpfs -o size=64m tmpfs "$1/work" && head -c 65412k /dev/zero > "$1/work/filler" || exit 92
         create "$@"
         ls -A "$1/work"
         rm "$1/work/filler"
-        mount -o remount,ro "$1/work" && create "$@"
-        mount -o remount,rw,size=64m "$1/work"
-        ls -A "$1/work"
         create "$@"
         ls -A "$1/work"
         "$2" journal verify-chain --project root:work/p --json; echo "exit $?"
@@ -357,11 +355,11 @@ fn a_creation_without_room_leaves_nothing() {
     let text = String::from_utf8(out.stdout).unwrap();
     let lines: Vec<&str> = text.lines().collect();
     let code = |line: &str| Envelope::decode(line.as_bytes()).unwrap().error.map(|e| e.code);
-    let [full, one, filler, read_only, four, made, zero, p, checked, zero_too] = lines[..] else {
+    let [read_only, four, full, one, filler, made, zero, p, checked, zero_too] = lines[..] else {
         panic!("{text}\n{}", String::from_utf8_lossy(&out.stderr))
     };
-    assert_eq!((code(full), one, filler), (Some(ErrorCode::InternalError), "exit 1", "filler"));
     assert_eq!((code(read_only), four), (Some(ErrorCode::PreconditionFailed), "exit 4"));
+    assert_eq!((code(full), one, filler), (Some(ErrorCode::InternalError), "exit 1", "filler"));
     assert_eq!((code(made), zero, p), (None, "exit 0", "p"));
     assert_eq!((code(checked), zero_too), (None, "exit 0"));
 }
