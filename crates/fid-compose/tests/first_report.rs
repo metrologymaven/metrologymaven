@@ -612,6 +612,10 @@ fn what_the_pdf_cannot_show_is_said_on_the_page() {
     for page in &pages {
         assert!(!page.contains("empty") && page.split_whitespace().count() > 20, "{pages:?}");
     }
+    // A browser shows all pages below each other, so the word would stand above what the next one has.
+    for (format, shown) in all_formats(&pc, &id, "pages") {
+        assert!(!shown.contains("is empty"), "{format}: {shown}");
+    }
 }
 
 /// A report of a project without anything to show says what to do.
@@ -687,6 +691,12 @@ fn a_scan_comparison_is_in_the_report() {
     let shown = pdf_words(&std::fs::read(pc.base.join("out/bare.pdf")).unwrap());
     assert!(shown.contains("Scan comparison 1 of 1"), "{shown}");
     assert!(!shown.contains("This page of the report is empty") && !shown.contains("Nothing has been"), "{shown}");
+    // Nor is the page of a template that is for something else.
+    let made = pc.done(&["report", "apply-template", "--template", "tmpl:deviation-summary", "--title", "Scan"]);
+    for (format, shown) in all_formats(&pc, &text(&made, &["report_id"]), "summary") {
+        assert!(shown.contains("Scan comparison 1 of 1") || matches!(format, "CSV" | "XLSX"), "{format}: {shown}");
+        assert!(!shown.contains("is empty") && !shown.contains("Nothing has been"), "{format}: {shown}");
+    }
 
     let made = pc.done(&["report", "apply-template", "--template", "tmpl:char-table", "--title", "Cover"]);
     let report = text(&made, &["report_id"]);

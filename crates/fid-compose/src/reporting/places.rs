@@ -31,23 +31,39 @@ const NAMED: usize = 5;
 #[derive(Default)]
 pub(super) struct Points {
     results: Vec<(Uuid, PointResult)>,
-    /// The numbers of the places without a name, which count all that were ever made in the project. So a place keeps its
-    /// number from one report to the next.
-    numbers: BTreeMap<Uuid, usize>,
+    /// What each is called. The numbers count all places that were ever made in the project, so a place keeps its number
+    /// from one report to the next.
+    names: BTreeMap<Uuid, String>,
     /// In which stage the scan of each was measured, if the project has several.
     pub stages: Option<BTreeMap<Uuid, String>>,
     pub states: BTreeMap<Uuid, &'static str>,
 }
 
-/// The number of each place of `created` that nobody named, in the order in which they were made. The number in a name
-/// such as "place 2" is given to none of them.
-fn numbers(created: &[(Uuid, Option<String>)]) -> BTreeMap<Uuid, usize> {
-    let names: BTreeSet<&str> = created.iter().filter_map(|(_, name)| name.as_deref()).collect();
+/// What a report calls each place of `created`, in the order in which they were made: the name that a person gave it, or
+/// its number. A number is not given if an earlier place is called so, and a later place never changes it: if a person
+/// calls that one "place 2" too, it says that this is a name.
+fn names(created: &[(Uuid, Option<String>)]) -> BTreeMap<Uuid, String> {
     let mut found = BTreeMap::new();
+    let mut given: BTreeSet<&str> = BTreeSet::new();
+    let mut numbered = BTreeSet::new();
     let mut last = 0;
-    for (id, _) in created.iter().filter(|(_, name)| name.is_none()) {
-        last = (last + 1..).find(|n| !names.contains(unnamed(*n).as_str())).unwrap_or(last);
-        found.entry(*id).or_insert(last);
+    for (id, name) in created {
+        let called = match name {
+            Some(name) => {
+                given.insert(name);
+                if numbered.contains(name) {
+                    format!("{name} (named)")
+                } else {
+                    name.clone()
+                }
+            }
+            None => {
+                last = (last + 1..).find(|n| !given.contains(unnamed(*n).as_str())).unwrap_or(last);
+                numbered.insert(unnamed(last));
+                unnamed(last)
+            }
+        };
+        found.entry(*id).or_insert(called);
     }
     found
 }
@@ -70,16 +86,15 @@ fn compared(of: &PointResult) -> Option<Place> {
 impl Points {
     /// Takes over what `project` has, or those among `only`. `created` are all that were ever made.
     pub fn fill(&mut self, project: &Project, created: &[(Uuid, Option<String>)], only: Option<&BTreeSet<Uuid>>) {
-        self.numbers = numbers(created);
+        self.names = names(created);
         self.results = project.point_results().filter(|(id, _)| only.is_none_or(|only| only.contains(id))).collect();
         // In the order in which they were made. Their IDs have none.
         let order: BTreeMap<Uuid, usize> = created.iter().zip(0..).map(|((id, _), at)| (*id, at)).collect();
         self.results.sort_by_key(|(id, _)| order.get(id).copied().unwrap_or(usize::MAX));
     }
 
-    /// The name that a person gave the place, or else its number.
     fn name(&self, id: &Uuid, of: &PointResult) -> String {
-        of.name.clone().unwrap_or_else(|| self.numbers.get(id).map_or_else(|| format!("place {id}"), |n| unnamed(*n)))
+        self.names.get(id).or(of.name.as_ref()).cloned().unwrap_or_else(|| format!("place {id}"))
     }
 
     pub fn header(&self) -> Vec<&'static str> {
@@ -94,8 +109,8 @@ impl Points {
         self.results.is_empty()
     }
 
-    /// The places that the report has.
-    pub fn ids(&self) -> BTreeSet<Uuid> {
+    /// The places that the report has, in the order in which they were made.
+    pub fn ids(&self) -> Vec<Uuid> {
         self.results.iter().map(|(id, _)| *id).collect()
     }
 
@@ -196,12 +211,16 @@ mod tests {
     fn places_without_a_name_have_a_number_of_their_own() {
         let place = |id: u128, name: Option<&str>| (Uuid::from_u128(id), name.map(str::to_owned));
         let mut all = vec![place(9, None), place(4, Some("place 2")), place(3, None), place(6, Some("Foot"))];
-        let of = |all: &[(Uuid, Option<String>)]| -> Vec<(u128, usize)> {
-            numbers(all).into_iter().map(|(id, number)| (id.as_u128(), number)).collect()
+        let of = |all: &[(Uuid, Option<String>)]| {
+            let names = names(all);
+            all.iter().map(|(id, _)| names[id].clone()).collect::<Vec<_>>()
         };
-        assert_eq!(of(&all), [(3, 3), (9, 1)]);
-        // Whatever ID the next one has, the others keep their numbers.
-        all.push(place(1, None));
-        assert_eq!(of(&all), [(1, 4), (3, 3), (9, 1)]);
+        assert_eq!(of(&all), ["place 1", "place 2", "place 3", "Foot"]);
+        // Whatever ID and whatever name the next ones have, the others keep their numbers.
+        all.extend([place(1, None), place(2, Some("place 3")), place(8, Some("place 5")), place(7, None)]);
+        assert_eq!(
+            of(&all),
+            ["place 1", "place 2", "place 3", "Foot", "place 4", "place 3 (named)", "place 5", "place 6"]
+        );
     }
 }
