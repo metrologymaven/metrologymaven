@@ -475,7 +475,7 @@ fn registry_definitions_and_bus_registration() {
     let source = make_source(4);
     let mut set = HandlerSet::new();
     fid_project_cmd::register(&mut set, Uuid::from_u128(1), &source).unwrap();
-    assert_eq!(set.len(), 16);
+    assert_eq!(set.len(), 17);
     for op in TreeOp::ALL {
         assert!(set.get(&format!("{}@1", op.command())).is_ok());
     }

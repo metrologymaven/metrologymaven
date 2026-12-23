@@ -328,8 +328,10 @@ fn told_apart(
     out
 }
 
-/// The file and the folder in `source`, the location that an import has.
+/// The file and the folder in `source`, the location that an import has. An approved folder is written as a person types
+/// it, `root:in`.
 fn imported(source: &str) -> Import {
+    let source = source.replacen("root://", "root:", 1);
     let at = source.rfind(['/', '\\', ':']).map_or(0, |at| at + 1);
     let (folder, file) = source.split_at(at);
     Import { file: file.to_owned(), folder: folder.trim_end_matches(['/', '\\', ':']).to_owned() }
