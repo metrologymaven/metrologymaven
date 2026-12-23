@@ -1672,6 +1672,8 @@ struct Script {
     gone_at: Option<(usize, std::path::PathBuf)>,
     /// The process dies at the start of this step.
     die_at: Option<usize>,
+    /// It dies when this step has written its entry and its file, before anything else is written.
+    die_after: Option<usize>,
     /// Cancel instead of answering.
     cancel_at_operator: bool,
     /// What a screen beside the runs was told.
@@ -1714,7 +1716,11 @@ impl RunHost for Desk {
         }
     }
     fn show(&mut self, live: Live) {
-        self.0.lock().unwrap().shown.push(live);
+        let mut s = self.0.lock().unwrap();
+        let dies = matches!(&live, Live::Done(done) if s.die_after == Some(done.index));
+        s.shown.push(live);
+        drop(s);
+        assert!(!dies, "the process died");
     }
     fn wait(&mut self, reason: &str) {
         assert_eq!(reason, "paused");
@@ -4239,6 +4245,36 @@ fn batch_of(serials: &[&str]) -> CValue {
 
 fn resume(base: &Path) -> CValue {
     done(send(&mut open(base, false), "program.resume_batch@1", obj(&[])))
+}
+
+/// D-125, 11: the last file of a part is written, and the process dies before it writes how the run ended. The part is
+/// measured again, its first file stays as it is, and the batch says which one counts.
+#[test]
+fn a_run_that_died_between_its_last_file_and_its_end_is_resumed() {
+    let base = two_parts("programs-died-at-the-end");
+    let mut t = open(&base, true);
+    let html = ("report.export_html", r#""name":{"literal":"{serial}.html"}"#);
+    let digest = reporting(&mut t, &base, &[html]);
+    release(&mut t, &digest);
+    drop(t);
+    let (mut t, _) = open_desk(&base, false, Script { die_after: Some(2), ..Script::default() });
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        send(&mut t, "program.run_batch@1", batch_of(&["A", "B"]))
+    }));
+    assert!(ran.is_err());
+    let first = std::fs::read(base.join("A.html")).unwrap();
+    let resumed = resume(&base);
+    assert_eq!(states(&resumed), ["succeeded", "succeeded"], "{resumed:?}");
+    assert_eq!(std::fs::read(base.join("A.html")).unwrap(), first);
+    let Some(CValue::Arr(runs)) = field(&resumed, "runs") else { panic!() };
+    let end = text(&runs[0], "run_id").rsplit('-').next().unwrap().to_owned();
+    let own = format!("A-resumed-{end}.html");
+    assert!(base.join(&own).exists() && base.join("B.html").exists());
+    let told = text_in(&resumed, "warnings", "message").concat();
+    assert!(told.contains(&own) && told.contains("still under root:work/A.html"), "{told}");
+    // One for each part, and the one that was cut off.
+    let pages = all_files(&base).into_keys().filter(|p| p.extension().is_some_and(|e| e == "html")).count();
+    assert_eq!(pages, 3);
 }
 
 /// D-125, 11: a run that was cut off before it wrote anything leaves no name that is taken, so its part gets the
