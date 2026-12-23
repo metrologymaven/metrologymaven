@@ -75,19 +75,26 @@ fn points_become_a_flatness_a_position_and_a_report() {
         r#"{{"definition":{{"designator":"2"}},"fcf":{{"segments":[{{"datums":[{datums}],"material":"NONE","tolerance":{{"text":"0.08","unit":"mm"}},"zone_shape":{{"diametrical":{{}}}}}}],"symbol":"Position"}},"kind":{{"qif":"Position"}}}}"#
     ));
 
-    let size = r#"--surfaces={"of":"points","length":{"mm":20},"width":{"mm":20}}"#;
+    // Some numbers are given with a unit of their own; the report has to say the same as with plain ones.
+    let size = r#"--surfaces={"of":"points","length":{"mm":{"value":"2","unit":"cm"}},"width":{"mm":20}}"#;
     let of_flat = ["--char", &flat, "--run", &run];
     let of_position = ["--char", &position, "--run", &run];
     let measured =
         pc.done(&[&["check", "eval-flatness", "--points", &faces[0].1, size, "--one-setup"], &of_flat[..]].concat());
     assert_eq!(text(&measured, &["interpretation"]), "provisional");
-    let place = ["--points", &hole, "--true-position", r#"{"mm":[10,-10,0]}"#];
+    let place = ["--points", &hole, "--true-position", r#"{"mm":[{"value":"1","unit":"cm"},-10,0]}"#];
     pc.done(&[&["check", "eval-position"], &of_position[..], &place[..]].concat());
 
     let decide = |of: &[&str]| {
-        let terms = ["--rule", "dr:simple-acceptance@1", "--expanded-uncertainty", r#"{"mm":0.004}"#];
+        let four = r#"{"mm":{"value":"4","unit":"um"}}"#;
+        let terms = ["--rule", "dr:simple-acceptance@1", "--expanded-uncertainty", four];
         let source = ["--coverage-factor", "2", "--basis", "certificate", "--uncertainty-of", "this_value"];
-        let point = ["--point-error", r#"{"mm":0.002}"#, "--point-error-basis", "certificate of the machine"];
+        let point = [
+            "--point-error",
+            r#"{"mm":{"value":"2","unit":"um"}}"#,
+            "--point-error-basis",
+            "certificate of the machine",
+        ];
         pc.done(&[&["check", "record-decision"], of, &terms[..], &source[..], &point[..]].concat())
     };
     let flat_decision = decide(&of_flat);

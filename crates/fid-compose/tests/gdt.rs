@@ -565,8 +565,8 @@ fn a_number_with_a_unit_of_its_own_means_what_it_says() {
     let with_units = ok(&mut t, "check.eval_flatness@1", &size(own("2", "cm"), own("20", "mm")));
     assert_eq!(member(&plain, &["judged_on"]), member(&with_units, &["judged_on"]));
 
-    let mut decide = |u: CValue, e: CValue| {
-        let params = [
+    let terms = |u: CValue, e: CValue| {
+        [
             ("char", s(&flat)),
             ("run", s(&run)),
             ("rule", s("dr:simple-acceptance@1")),
@@ -575,13 +575,30 @@ fn a_number_with_a_unit_of_its_own_means_what_it_says() {
             ("basis", s("certificate")),
             ("uncertainty_of", s("this_value")),
             ("point_error", mm(e)),
-        ];
-        let d = ok(&mut t, "check.decide_result@1", &params);
-        [number(&d, &["expanded_uncertainty", "mm"]), number(&d, &["point_error", "mm"])]
+            ("point_error_basis", s("certificate")),
+        ]
     };
-    assert_eq!(decide(CValue::Num(0.004), CValue::Num(0.002)), [0.004, 0.002]);
-    let got = decide(own("4", "um"), own("0.002", "mm"));
-    assert!((got[0] - 0.004).abs() < 1e-12 && (got[1] - 0.002).abs() < 1e-12, "{got:?}");
+    let plain = || CValue::Num(0.002);
+    let answers = [
+        ok(&mut t, "check.decide_result@1", &terms(CValue::Num(0.004), plain())),
+        ok(&mut t, "check.decide_result@1", &terms(own("4", "um"), own("0.002", "mm"))),
+        ok(&mut t, "check.record_decision@1", &terms(own("4", "um"), own("0.0002", "cm"))),
+    ];
+    for d in &answers {
+        let got = [number(d, &["expanded_uncertainty", "mm"]), number(d, &["point_error", "mm"])];
+        assert!((got[0] - 0.004).abs() < 1e-12 && (got[1] - 0.002).abs() < 1e-12, "{got:?}");
+    }
+    // What was stored is what the list and the report read.
+    let CValue::Arr(rows) = member(&ok(&mut t, "gdt.list_results@1", &[]), &["results"]) else { panic!("no rows") };
+    assert_eq!(rows.len(), 1);
+    assert_eq!((id(&rows[0], "uncertainty").as_str(), id(&rows[0], "unit").as_str()), ("0.004", "mm"));
+
+    // A unit of another kind is refused, and so is one that nobody knows.
+    for (unit, code) in [("deg", "unit_mismatch"), ("s", "unit_mismatch"), ("furlong", "unit")] {
+        refused(&mut t, "check.decide_result@1", &terms(own("4", unit), plain()), code);
+        refused(&mut t, "check.record_decision@1", &terms(CValue::Num(0.004), own("4", unit)), code);
+        refused(&mut t, "check.eval_flatness@1", &size(own("4", unit), CValue::Num(20.0)), code);
+    }
 
     // Turned by 30 degrees about the edge along x of the face A.
     let (cos, sin) = (0.75_f64.sqrt(), 0.5);
@@ -609,6 +626,14 @@ fn a_number_with_a_unit_of_its_own_means_what_it_says() {
         let value = number(&ok(&mut t, "check.eval_angularity@1", &params), &["measured", "mm"]);
         assert!(value < 1e-6, "{value}");
     }
+    let wrong = [
+        ("char", s(&char)),
+        ("run", s(&run)),
+        ("points", s(&ramp)),
+        ("basic_angle", obj(&[("deg", own("30", "mm"))])),
+        ("direction", CValue::Arr([0.0, 0.5, 0.866].map(CValue::Num).to_vec())),
+    ];
+    refused(&mut t, "check.eval_angularity@1", &wrong, "unit_mismatch");
 }
 
 /// Orientation and position in the frame of the datums A, B and C, from points to a decision. The
