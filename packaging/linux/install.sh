@@ -187,6 +187,11 @@ done <"$work/items"
 echo "Installed @TITLE@ $version in $root"
 case ":${PATH:-}:" in
 *":$bin:"*) echo "Run it with: $binary" ;;
-*) echo "Run it with: $link (add $bin to PATH to use the short name)" ;;
+*)
+    echo "Run it with: $link"
+    # Ubuntu looks for the folder only at a login, so a new terminal window alone does not help.
+    echo "The short name $binary works at the latest after you have logged out and in again."
+    echo "For this terminal: export PATH=\"$bin:\$PATH\""
+    ;;
 esac
 echo "Remove it with: $receipt/uninstall.sh"

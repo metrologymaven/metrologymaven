@@ -15,6 +15,17 @@ It worked if the last line prints the version. Otherwise nothing was replaced: a
 another program of that name, is there already. To upgrade, remove the old version first and then
 install the new one.
 
+## The short name
+
+A new Mac does not look for programs in `~/.local/bin`. Type this once, and open a new terminal; from then on
+`@BINARY@` is enough:
+
+```sh path
+grep -qs '/.local/bin' ~/.zprofile || echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zprofile
+```
+
+## To remove it
+
 To remove the program:
 
 ```sh remove
@@ -27,7 +38,6 @@ rm -r ~/.local/opt/@PACKAGE@
 This deletes the folder `~/.local/opt/@PACKAGE@` with everything in it, so move away anything you put
 there. A program of the same name that is not from this folder stays.
 
-Add `~/.local/bin` to your `PATH` to use the short name. Your projects and settings are elsewhere and
-stay.
+Your projects and settings are elsewhere and stay.
 
 See `VERIFY.md` for how to check the download.
