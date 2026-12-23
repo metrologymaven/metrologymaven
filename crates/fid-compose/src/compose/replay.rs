@@ -301,6 +301,10 @@ fn cannot(why: impl fmt::Display) -> BusStepError {
     BusStepError::new(BusStepError::NOT_REPLAYABLE, why.to_string())
 }
 
+/// What a difference says besides, if another version of the program recorded the entry.
+const OTHER_PROGRAM: &str =
+    ". Another version of the program recorded the entry: the difference may be one between the \
+versions";
 const OF_THE_REPLAY: &str = "This is a limit of the replay, not damage in the project";
 
 /// A bound of this module that stops the replay of an entry. It says nothing against the project.
@@ -554,6 +558,10 @@ impl<'a> Replay<'a> {
                 Err(cannot(CANCELLED))
             }
             (Err(NotRun::NotAllowed(why)), _) => Err(self.not_allowed(entry.header(), record, &why)),
+            // Another version of the program took this call. What this one asks of parameters says nothing about it.
+            (Err(NotRun::Failed(e @ BusError::Validation(..))), _) if self.other_program(entry.header()) => {
+                Err(cannot(format!("another version of the program recorded the call, and this one refuses it: {e}")))
+            }
             // What the command gave means nothing if it did not read what was recorded.
             (Err(NotRun::Failed(e)), Err(_)) => Err(differs("observation_mismatch", failed(&e))),
             (_, Err(e)) => Err(differs("observation_mismatch", format!("the command reads other inputs: {e:?}"))),
@@ -612,6 +620,11 @@ impl<'a> Replay<'a> {
         } else {
             cannot(format!("{why}, by the rules of this program"))
         }
+    }
+
+    /// Whether the entry names other commands than this program has.
+    fn other_program(&self, header: &EntryHeader) -> bool {
+        header.manifests.registry != self.composition.manifests.registry
     }
 
     /// Runs the recorded command of `ctx` and compares all of its entry that the loop does not.
@@ -808,7 +821,15 @@ fn header_differs(names: &[String]) -> BusStepError {
 
 impl ReplayBus for Replay<'_> {
     fn execute(&self, ctx: ReplayDispatchContext<'_, '_>) -> Result<DispatchOutput, BusStepError> {
-        self.step(ctx)
+        let seq = ctx.observations.seq();
+        self.step(ctx).map_err(|mut e| {
+            let other = self.entries.borrow().get(&seq).is_some_and(|entry| self.other_program(&entry.header));
+            if e.code != BusStepError::NOT_REPLAYABLE && other {
+                // It may compute otherwise since, with nobody at fault.
+                e.message.push_str(OTHER_PROGRAM);
+            }
+            e
+        })
     }
 }
 
