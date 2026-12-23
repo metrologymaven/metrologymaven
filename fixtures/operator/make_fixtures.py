@@ -49,7 +49,7 @@ ALLOWED = {
     "text": ["max_length", "required"],
     "choice": ["choices", "required"],
 }
-DESCRIPTOR_KEYS = ["fields", "format", "image", "prompt"]
+DESCRIPTOR_KEYS = ["fields", "format", "image", "prompt", "warning"]
 FIELD_KEYS = ["default", "label", "name", "quantity_kind", "response", "rules", "unit"]
 
 # CONSTITUTION C6 display-text table (fid-types `text::FORBIDDEN_RANGES`, Unicode 16.0),
@@ -242,6 +242,8 @@ def check_descriptor(d):
         top()
     if "image" in d and not (isinstance(d["image"], str) and len(d["image"]) <= 4096 and IMAGE_RE.match(d["image"])):
         top()
+    if "warning" in d and not display_text(d["warning"], 1024, newline=True):
+        top()
     fields = d.get("fields")
     if not isinstance(fields, list):
         top()
@@ -375,6 +377,7 @@ DESCRIPTORS = {
         "format": "operator-v1",
         "prompt": "Remove the part.\nThen continue.",
         "image": "root://shop/img/unload.png",
+        "warning": "The probe moves away first.\nStay outside the yellow line.",
         "fields": [],
     },
 }
@@ -461,6 +464,10 @@ INVALID = {
     "prompt-bidi": (desc([], prompt="Press OK‮"), [err("bad_descriptor")]),
     "prompt-too-long": (desc([], prompt="x" * 8193), [err("bad_descriptor")]),
     "missing-top": ({"fields": []}, [err("bad_descriptor"), err("bad_descriptor")]),
+    "warning-empty": (desc([], warning=""), [err("bad_descriptor")]),
+    "warning-longest": (desc([], warning="x" * 1024), []),
+    "warning-too-long": (desc([], warning="x" * 1025), [err("bad_descriptor")]),
+    "warning-bidi": (desc([], image="nowhere", warning="Stay \u202e"), [err("bad_descriptor"), err("bad_descriptor")]),
     "image-raw-path": (desc([], image="/etc/part.png"), [err("bad_descriptor")]),
     "image-dotdot": (desc([], image="root://shop/../x.png"), [err("bad_descriptor")]),
     "image-no-file": (desc([], image="root://shop"), [err("bad_descriptor")]),

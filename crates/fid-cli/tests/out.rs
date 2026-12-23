@@ -418,5 +418,8 @@ fn warnings_and_a_failed_run_have_lines_of_their_own() {
     env.result = Some(parse(br#"{"error":null,"outcome":"cancelled"}"#).unwrap());
     assert!(render_human(&env).ends_with("\noutcome: cancelled\n"));
     env.result = Some(parse(br#"{"error":null,"outcome":"succeeded","warnings":[]}"#).unwrap());
-    assert_eq!(render_human(&env).lines().count(), 2);
+    assert!(render_human(&env).ends_with("\noutcome: succeeded\n"));
+    let coded = br#"{"warnings":[{"code":"notice","detail":{"text":"not certified","truncated":false}}]}"#;
+    env.result = Some(parse(coded).unwrap());
+    assert!(render_human(&env).ends_with("\nwarning: notice: not certified\n"));
 }

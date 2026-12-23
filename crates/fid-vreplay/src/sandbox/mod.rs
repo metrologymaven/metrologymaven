@@ -50,7 +50,7 @@ fn std_clock() -> Duration {
 
 /// The clock used when the caller set none. `wasm32-unknown-unknown` has no clock
 /// (`Instant::now` panics there), so a wall-clock budget needs [`Sandbox::with_clock`].
-fn default_clock() -> Option<Clock> {
+pub(crate) fn default_clock() -> Option<Clock> {
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     {
         Some(std_clock)

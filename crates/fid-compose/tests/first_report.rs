@@ -967,7 +967,7 @@ fn a_stage_in_which_nothing_was_measured_misses_nothing() {
 
 /// Two stages with the same name stay apart, also where the values of a file have a table of their own.
 #[test]
-fn stages_with_the_same_name_have_their_id() {
+fn stages_with_the_same_name_have_the_end_of_their_id() {
     let pc = Computer::new("same-stages");
     let id = |field: &str, argv: &[&str]| text(&pc.done(argv), &[field]);
     let part = id("part", &["project", "create-part", "--label", "Housing"]);
@@ -983,7 +983,14 @@ fn stages_with_the_same_name_have_their_id() {
     let whole = |s: &str| s.split_whitespace().collect::<String>();
     for (format, shown) in all_formats(&pc, &new_report(&pc), "same") {
         for stage in &stages {
-            assert!(whole(&shown).contains(&whole(&format!("Finished {stage}"))), "{format}: {stage}: {shown}");
+            // Stages that were made one after the other can end alike, so there may be more than 4 digits.
+            let shown = whole(&shown);
+            let ends = (4..36).map(|n| format!("Finished(\u{2026}{})", &stage[36 - n..]));
+            let name =
+                ends.into_iter().find(|name| shown.contains(name)).unwrap_or_else(|| panic!("{format}: {shown}"));
+            assert!(shown.contains(&whole(&format!("ID of {name}"))), "{format}: {shown}");
+            // The whole ID is there once.
+            assert_eq!(shown.matches(stage).count(), 1, "{format}: {shown}");
         }
     }
 }
@@ -1007,27 +1014,123 @@ fn a_file_of_an_earlier_csv_export_is_not_left_without_a_word() {
     let missing = new_report(&pc);
     let list = pc.base.join("out/same-not-in-report.csv");
     assert_eq!(export(&missing, &[]), Vec::<String>::new());
-    assert!(list.is_file());
+    // The list says of which report it is, as the record of the export does.
+    let meta = std::fs::read_to_string(pc.base.join("out/same-meta.json")).unwrap();
+    let said = std::fs::read_to_string(&list).unwrap();
+    let digest = format!("sha256:{}", said.lines().nth(1).unwrap().split_once("sha256:").unwrap().1.split_at(64).0);
+    assert!(meta.contains(&format!("\"report_digest\":\"{digest}\"")), "{meta}: {said}");
+    // The measurements of a person, under a name that an export could have given.
+    let own = pc.base.join("out/same-12.csv");
+    std::fs::write(&own, "part,length\r\n12,20.03\r\n").unwrap();
     let over = ["--overwrite", "true"];
     assert_eq!(export(&clean, &[&over[..], &["--preview", "true"]].concat()), ["same-not-in-report.csv"]);
     assert_eq!(export(&clean, &over), ["same-not-in-report.csv"]);
     assert!(list.is_file());
 }
 
-/// Once somebody has given the project an uncertainty, no report says that there is none.
+/// A report says of which of its values the project has an uncertainty, and calls no other one evaluated. All formats
+/// say it.
 #[test]
-fn an_uncertainty_of_the_project_is_not_denied() {
+fn an_uncertainty_of_the_project_is_neither_denied_nor_given_to_others() {
     let pc = Computer::new("declared");
-    results_file(&pc);
-    import(&pc, "results", &[]);
-    let said = "Uncertainty was not evaluated, so";
-    let first = |name: &str| {
-        let [pdf, html, ..] = all_formats(&pc, &new_report(&pc), name);
-        [pdf.1, html.1]
-    };
-    assert!(first("before").iter().all(|shown| shown.contains(said)));
-    pc.done(&["unc", "declare-uncertainty", "--char", "C1", "--U", "0.004", "--unit", "mm", "--source", "Gauge study"]);
-    for shown in first("after") {
-        assert!(!shown.contains(said) && shown.contains("uncertainties for its values that this report"), "{shown}");
+    write_file(&pc, "two", &["C1,25,25.1,24.9,25.2,mm,OK".to_owned(), "C2,10,10.1,9.9,10.2,mm,OK".to_owned()]);
+    import(&pc, "two", &[]);
+    let none = "Uncertainty was not evaluated, so";
+    let one =
+        "The project has an uncertainty for 1 of 2 values that this report does not use yet: C1. The other one was \
+               not evaluated.";
+    let whole = |s: &str| s.split_whitespace().collect::<String>();
+    let shown = |name: &str| all_formats(&pc, &new_report(&pc), name).map(|(format, shown)| (format, whole(&shown)));
+    let contains = |shown: &str, said: &str| shown.contains(&whole(said));
+    for (format, shown) in shown("before") {
+        assert!(contains(&shown, "Not evaluated.") && !contains(&shown, "has an uncertainty"), "{format}: {shown}");
     }
+    pc.done(&["unc", "declare-uncertainty", "--char", "C1", "--U", "0.004", "--unit", "mm", "--source", "Gauge study"]);
+    for (format, shown) in shown("after") {
+        assert!(contains(&shown, one) && !contains(&shown, none), "{format}: {shown}");
+    }
+    // A height that was measured here has none, and page 1 and the note under the table agree on that.
+    distance(&pc, "Height", &block(&pc), &LIMITS);
+    let [(_, pdf), (_, html), ..] = shown("measured");
+    for shown in [pdf, html] {
+        assert!(
+            contains(&shown, "for 1 of 3 values that this report does not use yet: C1. The others were"),
+            "{shown}"
+        );
+        assert!(
+            contains(&shown, "The uncertainty of the values measured in this project was not evaluated."),
+            "{shown}"
+        );
+    }
+}
+
+/// The commands of a guide as they stand in it, each split as a shell does: by blanks, but not in single quotes.
+fn typed_in(guide: &str) -> Vec<Vec<String>> {
+    let blocks = guide.split("```sh\n").skip(1).filter_map(|rest| rest.split("```").next());
+    let words = |line: &str| {
+        let parts = line.split('\'').enumerate();
+        parts
+            .flat_map(|(i, part)| match i % 2 {
+                0 => part.split_whitespace().map(str::to_owned).collect(),
+                _ => vec![part.to_owned()],
+            })
+            .collect::<Vec<_>>()
+    };
+    blocks.flat_map(str::lines).filter(|line| line.starts_with("fid ")).map(words).collect()
+}
+
+/// docs/cli/first-program.md, every command typed as it is written there, with the IDs that the answers before
+/// gave. What the guide says needs a confirmed person is refused with the reason that it names, and nothing else
+/// is refused but what needs the released program.
+#[test]
+fn the_guide_to_the_first_program_works_as_written() {
+    let pc = Computer::new("first-program");
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+    std::fs::copy(fixtures.join("io/res/csv/in/user_map.json"), pc.base.join("in/map.json")).unwrap();
+    for (part, value) in [("part1", "0,0123"), ("part2", "0,0345")] {
+        let rows = format!("characteristic_id;actual;unit\nC01;{value};mm\n");
+        std::fs::write(pc.base.join(format!("in/{part}.csv")), rows).unwrap();
+    }
+    std::fs::write(pc.base.join("in/batch.csv"), "{serial},input_1\nSN-3,root:in/part2.csv\n").unwrap();
+    let guide = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/cli/first-program.md");
+    let commands = typed_in(&std::fs::read_to_string(guide).unwrap());
+    assert_eq!(commands.len(), 17, "{commands:#?}");
+    let mut known = std::collections::BTreeMap::from([("run_id", "0190d000-0000-7000-8000-000000000001".to_owned())]);
+    let (mut worked, mut refused) = (0, 0);
+    for words in commands {
+        let fill = |word: &String| {
+            let word =
+                known.iter().fold(word.replace("root:parts", "root:in"), |w, (k, v)| w.replace(&format!("<{k}>"), v));
+            assert!(!word.contains('<'), "nobody gave {word}");
+            word
+        };
+        let words: Vec<String> = words.iter().skip(1).map(fill).collect();
+        let args: Vec<&str> = words.iter().map(String::as_str).collect();
+        let (code, envelope) = pc.fid(&args);
+        let said = envelope.error.as_ref().map(|e| e.message.clone()).unwrap_or_default();
+        if args.contains(&"--confirm-human") {
+            assert!(code != 0 && format!("{envelope:?}").contains("no_presence_provider"), "{args:?}: {envelope:?}");
+            refused += 1;
+        } else if ["run", "run-batch", "show-results", "show-batch"].contains(&args[1]) {
+            assert!(
+                code != 0 && ["not_found", "no_batch", "unknown"].iter().any(|c| said.contains(c)),
+                "{args:?}: {said}"
+            );
+            refused += 1;
+        } else {
+            assert_eq!(code, 0, "{args:?}: {envelope:?}");
+            worked += 1;
+            for key in ["draft_digest", "program_id", "report_id"] {
+                known.extend(envelope.result.as_ref().and_then(|r| text_at(r, &[key])).map(|v| (key, v)));
+            }
+            if args[1] == "check" {
+                assert_eq!(
+                    envelope.result.as_ref().map(|r| format!("{r:?}").contains("\"passed\": Bool(true)")),
+                    Some(true)
+                );
+            }
+        }
+    }
+    assert_eq!((worked, refused), (9, 8));
+    assert!(pc.base.join("work/bracket.pdf").exists() && pc.base.join("work/part1.dfq").exists());
 }

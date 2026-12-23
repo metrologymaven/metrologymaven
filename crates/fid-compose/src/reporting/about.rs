@@ -1,8 +1,9 @@
 //! The part of a report that says where its numbers come from. The program adds it to every report, so
 //! nobody can leave it out of a template.
 
-use super::data::{natural, Data, Origin, Place, SourceFile, Value};
+use super::data::{end_of, natural, Data, Origin, Place, SourceFile, Value};
 use super::left_out;
+use super::run::{self, RunPart};
 use super::scans::Comparisons;
 use super::{bad, obj, State, VERSION};
 use fid_bus::error::BusError;
@@ -224,7 +225,7 @@ fn source_table<'a>(
     header.extend(files.then_some("File"));
     header.extend(measured_here.then_some("Source"));
     let source = |i: &Value| match i.origin {
-        Origin::Measured => format!("measured in this project ({})", i.how.as_deref().unwrap_or("no more is known")),
+        Origin::Measured => format!("measured in {} ({})", data.here, i.how.as_deref().unwrap_or("no more is known")),
         Origin::File(n) => format!("file {} ({})", n + 1, data.files.get(n).map_or("", |f| &f.software)),
     };
     let row = |i: &Value| {
@@ -272,7 +273,7 @@ fn skipped_table(files: &[SourceFile]) -> (Vec<&'static str>, Vec<Vec<CValue>>) 
 }
 
 /// A word of a source file as a sentence can repeat it.
-fn claim(status: &str) -> String {
+pub(super) fn claim(status: &str) -> String {
     let words = status.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut short: String = words.chars().take(MAX_CLAIM).collect();
     if short.len() < words.len() {
@@ -437,13 +438,16 @@ fn one_of(names: BTreeSet<&str>, plural: &str, none: &str) -> String {
 }
 
 /// What the report is about, and of when.
-fn subject(data: &Data, state: &State) -> String {
+fn subject(data: &Data, run: Option<&RunPart>, state: &State) -> String {
     let parts = data.values.iter().filter_map(|i| i.part.as_deref()).collect();
     let mut measured: Vec<&str> = data.values.iter().filter_map(|i| i.measured.as_deref()).collect();
     measured.sort_unstable();
     let mut lines = vec![format!("Project: {}", state.label)];
+    lines.extend(run.map(RunPart::subject));
     if !data.files.is_empty() {
-        lines.push(format!("Part: {}", one_of(parts, "parts", "not named in the source file")));
+        let parts: BTreeSet<&str> = parts;
+        let other = parts.first().filter(|_| parts.len() == 1).and_then(|part| run?.named(part)).unwrap_or_default();
+        lines.push(format!("Part: {}{other}", one_of(parts, "parts", "not named in the source file")));
         lines.push(match (measured.first(), measured.last()) {
             (Some(first), Some(last)) if first == last => format!("Measured: {first}"),
             (Some(first), Some(last)) => format!("Measured: {first} to {last}"),
@@ -467,18 +471,21 @@ fn fact_rows(facts: &[(String, String)]) -> Vec<Vec<CValue>> {
     facts.iter().map(|(what, is)| vec![cell(what), number(is)]).collect()
 }
 
-fn alignment(view: &dyn StateView, values: &[Value], compared: bool) -> Result<String, BusError> {
+fn alignment(view: &dyn StateView, run: Option<&RunPart>, data: &Data, compared: bool) -> String {
+    let values = &data.values;
     let mut used = Vec::new();
     if values.iter().any(|i| !i.imported()) {
-        used.push(
-            "Values measured in this project: none was applied. They were calculated in the coordinates of the \
+        used.push(format!(
+            "Values measured in {}: none was applied. They were calculated in the coordinates of the \
              points that they come from.",
-        );
+            data.here
+        ));
     }
     if values.iter().any(Value::imported) {
         used.push(
             "Imported values: none was applied. They are as the source files state them, and the files do not say \
-             which alignment they have.",
+             which alignment they have."
+                .to_owned(),
         );
     }
     let used = match (used.is_empty(), compared) {
@@ -486,11 +493,14 @@ fn alignment(view: &dyn StateView, values: &[Value], compared: bool) -> Result<S
         (true, true) => "See the scan comparisons.".to_owned(),
         (true, false) => "None was used.".to_owned(),
     };
-    Ok(match (crate::inspection::alignments(view), !values.is_empty()) {
+    let own = run.map_or(0, |part| part.run.before);
+    let has = if run.is_some() { "The run made" } else { "The project has" };
+    let made = crate::inspection::alignments(view.project_events().get(own..).unwrap_or_default());
+    match (made, !values.is_empty()) {
         (0, _) | (_, false) => used,
-        (1, true) => format!("{used} The project has 1 alignment, which these values do not use."),
-        (n, true) => format!("{used} The project has {n} alignments, which these values do not use."),
-    })
+        (1, true) => format!("{used} {has} 1 alignment, which these values do not use."),
+        (n, true) => format!("{used} {has} {n} alignments, which these values do not use."),
+    }
 }
 
 /// No command signs a project yet. An entry of a later version must not be hidden, nor passed off as checked.
@@ -547,31 +557,63 @@ fn without_decisions(blocks: Vec<GeneratedBlock>, sentence: &GeneratedBlock) -> 
 
 /// `report` with what it is about and what stands out above the results, with its sources below them and with
 /// a footer on every page. The title that a person gave it is above all, if it was made from the report `of`.
+/// Which `values` the project has an uncertainty for that the report does not show. None if it has none for them. The
+/// other tables call all of them "not evaluated".
+fn uncertain(values: &[Value]) -> Option<String> {
+    let with: Vec<&Value> = values.iter().filter(|i| i.evaluated).collect();
+    let (n, all) = (with.len(), values.len());
+    let named = names(with.iter().map(|i| (Some(i.name.as_str()), None)), n, "values");
+    let of = match (n, all) {
+        (0, _) => return None,
+        (1, 1) => "the only value".to_owned(),
+        (n, all) if n == all => format!("all {all} values"),
+        _ => format!("{n} of {all} values"),
+    };
+    let others = match all.saturating_sub(n) {
+        0 => "",
+        1 => " The other one was not evaluated.",
+        _ => " The others were not evaluated.",
+    };
+    Some(format!("The project has an uncertainty for {of} that this report does not use yet: {named}.{others}"))
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn add(
     report: ResolvedReport,
     of: Option<(Uuid, String)>,
     data: &Data,
     comparisons: &Comparisons,
+    run: Option<&RunPart>,
     view: &dyn StateView,
     state: &State,
     project: Uuid,
 ) -> Result<ResolvedReport, BusError> {
     let ResolvedReport { provenance, mut pages, warnings, .. } = report;
-    let labels: BTreeMap<Uuid, String> = data.stages.iter().cloned().collect();
+    // Two stages can have the same label. Then the end of the ID tells them apart; the whole one is under "About this
+    // report".
+    let label = |(id, label): &(Uuid, String)| {
+        let same: Vec<Uuid> = data.stages.iter().filter(|(_, other)| other == label).map(|(id, _)| *id).collect();
+        (*id, if same.len() > 1 { format!("{label} ({})", end_of(id, &same)) } else { label.clone() })
+    };
+    let labels: BTreeMap<Uuid, String> = data.stages.iter().map(label).collect();
     // A project with one stage has nothing to tell apart.
-    // Two stages can have the same label. Then the ID tells them apart, as in the tables by stage.
-    let same = |label: &String| data.stages.iter().filter(|(_, other)| other == label).count() > 1;
-    let apart = data.stages.iter().map(|(id, l)| (*id, if same(l) { format!("{l}\n{id}") } else { l.clone() }));
-    let apart: BTreeMap<Uuid, String> = apart.collect();
-    let stages = (apart.len() > 1).then_some(&apart);
+    let stages = (labels.len() > 1).then_some(&labels);
     let mut blocks = Blocks { project, head: state.head, made: vec![] };
     for block in pages.iter_mut().flat_map(|page| &mut page.blocks) {
         by_name(&mut block.payload);
         label_stages(&mut block.payload, &labels);
     }
 
-    let undecided = "Nothing was decided in this project, so this report cannot say which characteristics conform \
-                     and which do not.";
+    let undecided = match run {
+        Some(_) => {
+            "Nothing was decided in this run, so this report cannot say which characteristics conform and which do \
+             not."
+        }
+        None => {
+            "Nothing was decided in this project, so this report cannot say which characteristics conform and which \
+             do not."
+        }
+    };
     for page in &mut pages {
         let sentence = blocks.text(&format!("undecided.{}", page.id), undecided)?;
         page.blocks = without_decisions(std::mem::take(&mut page.blocks), &sentence);
@@ -581,24 +623,22 @@ pub(super) fn add(
     let measured = data.values.iter().any(|i| !i.imported());
     let heading = match (measured, imported) {
         (false, _) => "As the source files state it",
-        (true, false) => "Measured in this project",
+        (true, false) => &format!("Measured in {}", data.here),
         (true, true) => "All values, and where they come from",
     };
-    blocks.add_text("subject", &subject(data, state))?;
+    blocks.add_text("subject", &subject(data, run, state))?;
     let known = !data.values.is_empty() || data.files.iter().any(|f| f.skipped_count > 0);
-    let mut first = comparisons.first();
+    let mut first = run.map(RunPart::first).unwrap_or_default();
+    first.extend(comparisons.first());
     first.extend(left_out::lines(&data.left_out, true));
     first.extend(first_facts(&data.values, &data.files));
-    let undecided = |what| {
-        if crate::decisions::has_uncertainties(view) {
-            return format!(
-                "The project has uncertainties for its values that this report does not use yet: \"not evaluated\" \
-                 means not in this report. So it does not decide whether a {what} conforms."
-            );
-        }
-        format!("Uncertainty was not evaluated, so this report does not decide whether a {what} conforms.")
+    let undecided = |what| match uncertain(&data.values) {
+        Some(said) => format!("{said} So this report does not decide whether a {what} conforms."),
+        None => format!("Uncertainty was not evaluated, so this report does not decide whether a {what} conforms."),
     };
     first.push(match (known, comparisons.all.is_empty()) {
+        (false, true) if run.is_some_and(|part| !part.features.is_empty()) => undecided("part"),
+        (false, true) if run.is_some() => "This run has no results so far.".to_owned(),
         (false, true) if data.left_out.is_empty() => "This project has no results.".to_owned(),
         (false, true) => {
             "This report has no results. What the project has is named under \"Not in this report\".".to_owned()
@@ -648,7 +688,7 @@ pub(super) fn add(
             note.push_str(" The files state no uncertainty.");
         }
         if measured {
-            note.push_str(" The uncertainty of the values measured in this project was not evaluated.");
+            note.push_str(&format!(" The uncertainty of the values measured in {} was not evaluated.", data.here));
         }
         blocks.add_text("source.note", &note)?;
     }
@@ -666,6 +706,19 @@ pub(super) fn add(
         let header = ["File", "Made by", "Imported", "Rows not imported", "Digest of the file"];
         blocks.add_table("files", &header, data.files.iter().enumerate().map(row).collect())?;
     }
+    if let Some(part) = run.filter(|part| !part.features.is_empty()) {
+        blocks.add_text("features.heading", "Features, distances and angles")?;
+        let listed = part.features.iter().take(run::MAX_FEATURES);
+        let rows = listed.map(|e| Ok(run::row(e)?.iter().map(|text| cell(text)).collect::<Vec<_>>()));
+        blocks.add_table("features", &run::HEADER, rows.collect::<Result<_, BusError>>()?)?;
+        let left = part.features.len().saturating_sub(run::MAX_FEATURES);
+        if left > 0 {
+            blocks.add_text("features.more", &format!("{} not listed here.", count(left, "more feature")))?;
+        }
+        let note = "Fitted to points or constructed. A position is x, y and z in the coordinates of \
+                    those points. Uncertainty was not evaluated.";
+        blocks.add_text("features.note", note)?;
+    }
     for (i, facts) in comparisons.all.iter().enumerate() {
         let title = format!("Scan comparison {} of {}", i + 1, comparisons.all.len());
         blocks.add_text(&format!("scan.{i}.heading"), &title)?;
@@ -678,8 +731,13 @@ pub(super) fn add(
         blocks.add_text(name, &left_out.join("\n"))?;
     }
     blocks.add_text("about.heading", "About this report")?;
+    let stated = match data.values.iter().any(|i| i.uncertainty.is_some()) {
+        true => "Not evaluated. What a source file states stands with its values.",
+        false => "Not evaluated.",
+    };
     let mut facts = vec![
-        ("Alignment".to_owned(), alignment(view, &data.values, !comparisons.all.is_empty())?),
+        ("Alignment".to_owned(), alignment(view, run, data, !comparisons.all.is_empty())),
+        ("Uncertainty".to_owned(), uncertain(&data.values).unwrap_or_else(|| stated.to_owned())),
         ("Signed".to_owned(), signed(view)),
         ("Software".to_owned(), format!("Metrology Maven (fid) {VERSION}")),
         ("Journal head".to_owned(), state.head.as_str().to_owned()),
@@ -690,8 +748,9 @@ pub(super) fn add(
         facts.insert(0, ("Report ID".to_owned(), id.to_string()));
     }
     for (id, label) in &data.stages {
-        facts.push((format!("ID of {label}"), id.to_string()));
+        facts.push((format!("ID of {}", labels.get(id).unwrap_or(label)), id.to_string()));
     }
+    facts.extend(run.map(RunPart::facts).unwrap_or_default());
     blocks.add_table("facts", &["", ""], fact_rows(&facts))?;
     let below = std::mem::take(&mut blocks.made);
 
@@ -736,6 +795,7 @@ mod tests {
             place,
             status: status.map(str::to_owned),
             uncertainty: None,
+            evaluated: false,
             measured: None,
             origin: Origin::File(0),
             how: None,

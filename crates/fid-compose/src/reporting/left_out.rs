@@ -3,6 +3,7 @@
 
 use super::about::{count, names};
 use super::measured::name;
+use super::run::OfRun;
 use fid_construct_cmd::relate::RELATION_TYPES;
 use fid_geo_cmd::given::POINT_SET_TYPE;
 use fid_project::{Tree, Uuid};
@@ -97,10 +98,14 @@ impl LeftOut {
 }
 
 /// The elements that no part of a report shows. Distances, angles and imported results are
-/// not among them, since `Data` knows which of those it shows, nor are the scans `known`.
-pub(super) fn elements(tree: &Tree, known: &BTreeSet<Uuid>) -> Vec<LeftOut> {
+/// not among them, since `Data` knows which of those it shows, nor are the scans `known`. A report of a run names
+/// only what the run has, and shows its features.
+pub(super) fn elements(tree: &Tree, known: &BTreeSet<Uuid>, only: Option<&OfRun>) -> Vec<LeftOut> {
     let kind = |id: &Uuid| {
         let element = tree.element(id)?;
+        if only.is_some_and(|only| !only.others.contains(id)) {
+            return None;
+        }
         if known.contains(id) || !element.slots().values().any(|slot| slot.digest.is_some()) {
             return None;
         }

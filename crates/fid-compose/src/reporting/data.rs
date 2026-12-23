@@ -17,6 +17,7 @@
 
 use super::left_out::LeftOut;
 use super::measured::Relation;
+use super::run::OfRun;
 use crate::interop::{bad, fields, get, payload, text, Fields};
 use fid_bus::error::BusError;
 use fid_bus::handler::{EntityId, StateView};
@@ -70,6 +71,8 @@ pub(super) struct Value {
     pub place: Place,
     pub status: Option<String>,
     pub uncertainty: Option<String>,
+    /// Whether the project has an uncertainty for the value, which the report does not show yet.
+    pub evaluated: bool,
     pub measured: Option<String>,
     pub origin: Origin,
     /// Of a value measured here: what was measured between which elements.
@@ -124,6 +127,8 @@ pub(super) struct Data {
     pub values: Vec<Value>,
     pub files: Vec<SourceFile>,
     pub left_out: Vec<LeftOut>,
+    /// What the report is of: `this project`, or `this run` on the branch of a program run.
+    pub here: &'static str,
     /// The namespace of the IDs that are made here.
     namespace: Uuid,
     project: Uuid,
@@ -396,6 +401,7 @@ fn measured(relation: &Relation, name: &str, how: String, stage: Uuid) -> Value 
         place: relation.place,
         status: None,
         uncertainty: None,
+        evaluated: false,
         measured: None,
         origin: Origin::Measured,
         how: Some(how),
@@ -430,6 +436,7 @@ fn imported(result: &Fields, file: usize, name: &str, stage: Uuid) -> Result<Val
         place,
         status: optional(reported, "status").map(str::to_owned),
         uncertainty: optional(reported, "uncertainty").map(str::to_owned),
+        evaluated: false,
         measured: optional(reported, "measured_at").map(str::to_owned),
         origin: Origin::File(file),
         how: None,
@@ -507,12 +514,23 @@ fn derived(namespace: &Uuid, value: &CValue) -> Result<Uuid, BusError> {
     Ok(uuid_v5(namespace, &bytes(value)?))
 }
 
-/// What the project calls a stage, also a removed one. Two stages can have the same label: then with the ID.
+/// The end of `id` that no other of `all` has, for things with the same name.
+pub(super) fn end_of(id: &Uuid, all: &[Uuid]) -> String {
+    /// Fewer digits would look like a number of something.
+    const LEAST: usize = 4;
+    let id = id.to_string();
+    let others: Vec<String> = all.iter().map(Uuid::to_string).filter(|other| *other != id).collect();
+    let ends = (LEAST..id.len()).filter_map(|n| id.get(id.len() - n..));
+    let mut own = ends.filter(|end| !others.iter().any(|other| other.ends_with(end)));
+    format!("\u{2026}{}", own.next().unwrap_or(&id))
+}
+
+/// What the project calls a stage, also a removed one. Two stages can have the same label: then with the end of the ID.
 fn label(tree: &Tree, id: &Uuid) -> Option<String> {
     let of = |id: &Uuid| tree.stage(id).map(|stage| stage.label().as_untrusted_str());
     let label = of(id)?;
-    let same = tree.stages().iter().filter(|other| of(other) == Some(label)).count();
-    Some(if same > 1 { format!("{label}, {id}") } else { label.to_owned() })
+    let same: Vec<Uuid> = tree.stages().iter().filter(|other| of(other) == Some(label)).copied().collect();
+    Some(if same.len() > 1 { format!("{label} ({})", end_of(id, &same)) } else { label.to_owned() })
 }
 
 fn bytes(value: &CValue) -> Result<Vec<u8>, BusError> {
@@ -520,7 +538,8 @@ fn bytes(value: &CValue) -> Result<Vec<u8>, BusError> {
 }
 
 impl Data {
-    /// `scans` are the elements that [`super::scans`] takes care of.
+    /// The results at the head of `view`, of every stage or of the run that `only` is about. `scans` are the elements
+    /// that [`super::scans`] takes care of.
     pub(super) fn read(
         view: &dyn StateView,
         tree: &Tree,
@@ -528,11 +547,12 @@ impl Data {
         namespace: Uuid,
         project: Uuid,
         scans: &BTreeSet<Uuid>,
+        only: Option<&OfRun>,
     ) -> Result<Data, BusError> {
         let mut runs: Vec<Uuid> = Vec::new();
         let mut stages = Vec::new();
         let mut labels = Vec::new();
-        for id in tree.stages() {
+        for id in tree.stages().iter().filter(|id| only.is_none_or(|only| only.stage == **id)) {
             // A project without stages of its own has one that nobody named and that belongs to no run.
             let (run, removed, label) = match tree.stage(id) {
                 Some(stage) => (stage.run(), stage.removed(), stage.label().as_untrusted_str()),
@@ -562,18 +582,26 @@ impl Data {
             values: vec![],
             files: vec![],
             left_out: vec![],
+            here: if only.is_some() { "this run" } else { "this project" },
             namespace,
             project,
             entities: BTreeMap::new(),
             statements: BTreeMap::new(),
         };
-        data.results(view, tree, head)?;
-        data.left_out.extend(super::left_out::elements(tree, scans));
+        data.results(view, tree, head, only)?;
+        data.left_out.extend(super::left_out::elements(tree, scans, only));
         Ok(data)
     }
 
-    fn results(&mut self, view: &dyn StateView, tree: &Tree, head: &Digest) -> Result<(), BusError> {
+    fn results(
+        &mut self,
+        view: &dyn StateView,
+        tree: &Tree,
+        head: &Digest,
+        only: Option<&OfRun>,
+    ) -> Result<(), BusError> {
         let live: BTreeSet<Uuid> = self.stages.iter().map(|(id, _)| *id).collect();
+        let uncertain = crate::decisions::Uncertain::read(tree, view)?;
         let mut files: BTreeMap<Digest, usize> = BTreeMap::new();
         // A file whose rows were all left out has a record and no result.
         for id in tree.tree_order() {
@@ -595,6 +623,10 @@ impl Data {
             };
             for (stage, slot) in element.slots() {
                 let Some(digest) = slot.digest else { continue };
+                // Another part, not a stage that was removed.
+                if only.is_some_and(|only| only.stage != *stage) {
+                    continue;
+                }
                 let result = fields(payload(view, &digest)?)?;
                 if !live.contains(stage) {
                     self.left_out.push(LeftOut::Removed(name(result)?, label(tree, stage)));
@@ -615,10 +647,12 @@ impl Data {
                 if let Some(one) = quantity(result, record, &name, *stage)? {
                     found.push((one, self.values.len()));
                 }
-                self.values.push(imported(result, file, &name, *stage)?);
+                let mut value = imported(result, file, &name, *stage)?;
+                value.evaluated = uncertain.has(stage, text(result, "characteristic")?, text(result, "id")?);
+                self.values.push(value);
             }
         }
-        found.extend(self.relations(view, tree, &live)?);
+        found.extend(self.relations(view, tree, &live, only)?);
         let mut taken: BTreeSet<(Uuid, Requirement)> = BTreeSet::new();
         for (one, _) in &mut found {
             while !taken.insert((one.stage, one.requirement.clone())) {
@@ -662,14 +696,19 @@ impl Data {
         view: &dyn StateView,
         tree: &Tree,
         live: &BTreeSet<Uuid>,
+        only: Option<&OfRun>,
     ) -> Result<Vec<(Found, usize)>, BusError> {
         let mut found = Vec::new();
         for id in tree.tree_order() {
             let Some(element) = tree.element(id).filter(|e| RELATION_TYPES.contains(&e.type_id())) else { continue };
+            // What is not measured on the part of the run, or has no value, is among the features of the run.
+            if only.is_some_and(|only| !only.relations.contains(id)) {
+                continue;
+            }
             let shown = super::measured::name(tree, id);
             // Every element has a slot for every stage, also for those in which nobody measured it.
             let mut measured_somewhere = false;
-            for (stage, slot) in element.slots() {
+            for (stage, slot) in element.slots().iter().filter(|(id, _)| only.is_none_or(|only| only.stage == **id)) {
                 if !live.contains(stage) {
                     if slot.digest.is_some() {
                         measured_somewhere = true;
@@ -707,7 +746,7 @@ impl Data {
                     let name = if self.files.is_empty() {
                         shown.clone()
                     } else {
-                        format!("{shown}, measured in this project")
+                        format!("{shown}, measured in {}", self.here)
                     };
                     let requirement = Requirement {
                         name,

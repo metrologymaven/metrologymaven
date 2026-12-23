@@ -149,6 +149,7 @@ impl<'a> Transcribed<'a> {
         tree: &'a fid_project::Tree,
         view: &'a dyn StateView,
         ctx: &'a HandlerCtx,
+        namespace: Uuid,
     ) -> Result<Transcribed<'a>, BusError> {
         let mut out = Transcribed {
             rows: Vec::new(),
@@ -163,9 +164,11 @@ impl<'a> Transcribed<'a> {
             ctx,
         };
         let active = tree.active_stage();
+        // In a program run only its own results are there: an ID never finds one of the recorded part.
+        let own = crate::run_stage::own_run(view, namespace)?.map(|run| run.stage);
         for id in tree.tree_order() {
             let Some(element) = tree.element(id).filter(|e| e.type_id() == TRANSCRIBED) else { continue };
-            for (stage, slot) in element.slots() {
+            for (stage, slot) in element.slots().iter().filter(|(stage, _)| own.is_none_or(|own| own == **stage)) {
                 // The data of a removed stage stays in the project, but it is no result any more.
                 let (Some(digest), Some(plan)) = (slot.digest, out.plans.get(stage).copied()) else { continue };
                 let body = crate::interop::payload(view, &digest)?;
@@ -621,9 +624,38 @@ fn committed(view: &dyn StateView, wanted: fn(&str) -> bool) -> Result<Vec<Vec<u
         .collect()
 }
 
-/// Whether somebody declared an uncertainty in this project, or attached a calculated one to a result.
-pub(crate) fn has_uncertainties(view: &dyn StateView) -> bool {
-    view.project_events().iter().any(|(_, e)| [DECLARE_UNCERTAINTY, PROPAGATE_COMMIT].contains(&e.type_id().as_str()))
+/// The transcribed results that somebody gave an uncertainty in this project, one declared for the characteristic or a
+/// calculated one attached to the result.
+pub(crate) struct Uncertain {
+    plans: BTreeMap<Uuid, Uuid>,
+    /// With their plan.
+    characteristics: BTreeSet<String>,
+    /// With their plan, and the stage.
+    results: BTreeSet<(String, String)>,
+}
+
+impl Uncertain {
+    pub(crate) fn read(tree: &fid_project::Tree, view: &dyn StateView) -> Result<Uncertain, BusError> {
+        let mut out =
+            Uncertain { plans: plans(tree, view)?, characteristics: BTreeSet::new(), results: BTreeSet::new() };
+        for (_, event) in view.project_events() {
+            let of = |path: &[&str]| text(event.body(), path).map(str::to_owned);
+            match event.type_id().as_str() {
+                DECLARE_UNCERTAINTY => out.characteristics.extend(of(&["declared", "characteristic"])),
+                PROPAGATE_COMMIT => out.results.extend(of(&["result"]).zip(of(&["measurement"]))),
+                _ => {}
+            }
+        }
+        Ok(out)
+    }
+
+    /// Whether the result `id` of `characteristic` in `stage` is one of them.
+    pub(crate) fn has(&self, stage: &Uuid, characteristic: &str, id: &str) -> bool {
+        self.plans.get(stage).is_some_and(|plan| {
+            self.characteristics.contains(&wide(plan, characteristic))
+                || self.results.contains(&(wide(plan, id), stage.to_string()))
+        })
+    }
 }
 
 fn declarations(view: &dyn StateView) -> Result<Declarations, BusError> {
@@ -725,6 +757,7 @@ struct Adapter {
     tree: Option<TreeSnapshot>,
     inspection: Arc<crate::inspection::Inputs>,
     working: String,
+    namespace: Uuid,
     run: Run,
 }
 
@@ -740,7 +773,7 @@ impl Adapter {
             return Err(HandlerError::Cancelled);
         }
         let tree = self.tree.as_ref().ok_or_else(|| not_now("no project tree"))?(view)?;
-        let results = Transcribed::read(tree.tree(), view, ctx)?;
+        let results = Transcribed::read(tree.tree(), view, ctx, self.namespace)?;
         let call = Call {
             id: &self.id,
             view,
@@ -935,6 +968,7 @@ fn wire(set: &mut HandlerSet, parts: &ProjectParts, defs: Vec<CommandDef>, run: 
             tree: parts.tree.clone(),
             inspection: Arc::clone(&parts.free.inspection),
             working: parts.branch.clone(),
+            namespace: parts.namespace,
             run,
         };
         set.register(def, Box::new(adapter))?;

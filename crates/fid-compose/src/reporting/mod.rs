@@ -5,12 +5,15 @@
 //! and the report does not show ([`left_out`]), which alignment was used, which program and journal head it comes from, and
 //! whether anyone signed it. An export journals the filled-in report, so its digest names the same report
 //! later, and its file is moved to its name only after that entry is in the journal.
+//!
+//! On the branch of a program run a report shows the part of the run alone ([`run`], decision D-125).
 
 mod about;
 mod data;
 mod left_out;
 mod measured;
 mod refusals;
+mod run;
 mod scans;
 
 use crate::inspection::align::Poses;
@@ -209,12 +212,26 @@ impl Host {
             ));
         }
         let state = self.tree.as_ref().ok_or_else(|| bad("no project tree"))?(view)?;
+        let own = crate::run_stage::own_run(view, self.namespace)?;
+        let own = own.map(|run| run::RunPart::read(run, state.tree(), view)).transpose()?;
         let comparisons = match &self.scan {
-            Some(host) => scans::read(host, &self.poses, view, ctx, state.tree())?,
+            Some(host) => {
+                let only = own.as_ref().map(|own| own.compared(view));
+                let remark = |scan: &Uuid| own.as_ref()?.remark(scan).map(str::to_owned);
+                let of_reference = |scan: &Uuid| own.as_ref()?.of_reference(scan).map(str::to_owned);
+                scans::read(host, &self.poses, view, ctx, state.tree(), only.as_ref(), [&remark, &of_reference])?
+            }
             None => scans::Comparisons::default(),
         };
-        let mut data = Data::read(view, state.tree(), &at.head, self.namespace, self.project, &comparisons.elements)?;
+        let only = own.as_ref().map(|own| &own.of_run);
+        let mut data =
+            Data::read(view, state.tree(), &at.head, self.namespace, self.project, &comparisons.elements, only)?;
         data.left_out.extend(comparisons.not_compared.iter().cloned().map(LeftOut::Scan));
+        // A person knows the part by its serial. The label of the stage is the ID of the run.
+        if let Some(own) = &own {
+            let part = own.run.record.serial().unwrap_or("This run");
+            data.stages.iter_mut().for_each(|(_, label)| part.clone_into(label));
+        }
         let book = crate::inspection::book(self.project, view)?;
         let (resolvers, catalog, mut scratch) = (ResolverRegistry::new(), Catalog::english(), MemoryScratch::new());
         let mut env = GenerateCmdEnv {
@@ -242,7 +259,7 @@ impl Host {
             }
             _ => None,
         };
-        about::add(report, of, &data, &comparisons, view, &at, self.namespace)
+        about::add(report, of, &data, &comparisons, own.as_ref(), view, &at, self.namespace)
     }
 
     /// The report that `resolved` names, and its content if the journal does not have it yet.

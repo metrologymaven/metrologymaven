@@ -145,7 +145,7 @@ def static_type(schema):
     return "type" not in schema and all(isinstance(x, str) for x in schema.get("enum", [None]))
 
 
-ROOT_PLAIN = {"$comment", "$defs", "$id", "$schema", "additionalProperties", "description", "properties", "required", "title", "type"}
+ROOT_PLAIN = {"$comment", "$defs", "$id", "$schema", "additionalProperties", "description", "examples", "properties", "required", "title", "type"}
 
 
 def root_fails(schema, doc):

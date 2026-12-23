@@ -1,0 +1,14 @@
+{"header":{"branch":"main","kind":"session_header","seq":"1","session":{"app_version":"0.0.1","profile_digest":"sha256:77e2aa846c93db01248c2f54179c809926f80c15dc508a6c55208e43be9c9621","session_id":"s-1"}}}
+{"header":{"branch":"main","command":{"id":"project.create_group","major":1},"kind":"command","seq":"2"},"payload":{"events":[]}}
+{"header":{"branch":"main","command":{"id":"project.create_group","major":1},"kind":"command","seq":"3"},"payload":{"events":[]}}
+{"header":{"branch":"main","command":{"id":"project.create_group","major":1},"kind":"command","seq":"4"},"payload":{"events":[]}}
+{"header":{"branch":"main","command":{"id":"project.create_group","major":1},"kind":"command","seq":"5"},"payload":{"events":[]}}
+{"header":{"branch":"main","command":{"id":"project.create_group","major":1},"kind":"command","seq":"6"},"payload":{"events":[]}}
+{"header":{"branch":"main","command":{"id":"project.create_group","major":1},"kind":"command","seq":"7"},"payload":{"events":[]}}
+{"header":{"branch":"main","command":{"id":"project.create_group","major":1},"kind":"command","seq":"8"},"payload":{"events":[]}}
+{"header":{"branch":"main","command":{"id":"project.create_group","major":1},"kind":"command","seq":"9"},"payload":{"events":[]}}
+{"header":{"branch":"main","command":{"id":"project.create_group","major":1},"kind":"command","seq":"10"},"payload":{"events":[]}}
+{"header":{"branch":"main","command":{"id":"project.create_group","major":1},"kind":"command","seq":"11"},"payload":{"events":[]}}
+{"header":{"branch":"agent/a/1","command":{"id":"sign.set_profile","major":1},"kind":"command","seq":"12"},"payload":{"events":[{"body":{"new_digest":"sha256:5fa245641b8498d5598fd9f9581a4422de594e7e6b450c6be08d7e8bb5ef5200"},"type":"ProfileSet"}]}}
+{"header":{"branch":"main","command":{"id":"sign.set_profile","major":1},"kind":"command","seq":"13"},"payload":{"events":[]}}
+{"header":{"branch":"main","kind":"session_header","seq":"14","session":{"app_version":"0.0.1","profile_digest":"sha256:77e2aa846c93db01248c2f54179c809926f80c15dc508a6c55208e43be9c9621","session_id":"s-14"}}}
