@@ -93,10 +93,17 @@ again() {
 }
 again block tmpl:char-table 60.14
 again scan tmpl:deviation-summary 0.2500
+# Each result of a scan command, computed again: the labels are not in the report.
+readable() {
+    window "export FID_PROJECT=root:work/$1; fid project list-elements --check-scan-results true --json" >"$HOME/scans"
+    grep -q '"cannot_be_read":0' "$HOME/scans" || { cat "$HOME/scans"; fail "scan results of $1 cannot be read"; }
+}
+readable scan
 # Projects that were kept from older versions, made in the same way.
 for kept in "$scan"/older/*.tar.gz; do
     tar -xzf "$kept" -C "$folder/projects"
     kept=${kept##*/}
+    readable "${kept%.tar.gz}"
     again "${kept%.tar.gz}" tmpl:deviation-summary 0.2500
     echo "reads the older project ${kept%.tar.gz}"
 done

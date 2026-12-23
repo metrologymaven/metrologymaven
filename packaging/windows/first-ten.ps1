@@ -81,6 +81,12 @@ function Ask {
         fid journal verify-chain --json; Must 'verify-chain'
     }
 }
+# Each result of a scan command, computed again: the labels are not in the report.
+function Readable([string]$Project) {
+    $env:FID_PROJECT = "root:work/$Project"
+    $scans = fid project list-elements --check-scan-results true --json; Must 'list-elements'
+    if ("$scans" -notmatch '"cannot_be_read":0') { throw "scan results of $Project cannot be read: $scans" }
+}
 function Again([string]$Project, [string]$Template, [string]$Value) {
     $env:FID_PROJECT = "root:work/$Project"
     $report = fid report apply-template --template $Template --title Again --json; Must 'apply-template'
@@ -146,12 +152,14 @@ Ask | Set-Content -Encoding utf8 C:\mm-first-ten\after
 if (Compare-Object (Get-Content -Encoding utf8 C:\mm-first-ten\before) (Get-Content -Encoding utf8 C:\mm-first-ten\after)) { throw 'the project is another one after the update' }
 # What was done with the old program: read it, report it again, undo the last step and redo it.
 Again scan tmpl:deviation-summary '0.2500'
+Readable scan
 # Projects that were kept from older versions, made in the same way.
 $kept = @(Get-ChildItem C:\mm-first-ten\scan\older -Filter *.tar.gz)
 if ($kept.Count -lt 1) { throw 'no older project' }
 foreach ($k in $kept) {
     & "$env:SystemRoot\System32\tar.exe" -xzf $k.FullName -C "$folder\projects"; Must 'tar'
     $name = $k.Name -replace '\.tar\.gz$', ''
+    Readable $name
     Again $name tmpl:deviation-summary '0.2500'
     "reads the older project $name"
 }
