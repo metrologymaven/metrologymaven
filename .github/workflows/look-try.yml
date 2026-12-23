@@ -22,20 +22,19 @@ jobs:
         run: cargo build --release --locked -p fid-compose --bin fid
         env:
           RUSTFLAGS: -C target-feature=+crt-static
-      - name: What doctor says and leaves in the home of this person
+      - name: The question for the screen, with the home of this person and with a file as home
         shell: pwsh
         run: |
-          $cache = "$env:LOCALAPPDATA\Microsoft\Windows\PowerShell"
-          function See { Get-ChildItem -Force $cache -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name) $($_.Length) $($_.LastWriteTimeUtc.ToString('o'))" } }
-          "before: $((See) -join '; ')"
-          ./target/release/fid.exe doctor
-          "after: $((See) -join '; ')"
+          $own = $env:USERPROFILE; $file = (Resolve-Path target/release/fid.exe).Path
+          $script = 'Add-Type -AssemblyName System.Windows.Forms; $b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; "$($b.Width)x$($b.Height)"'
+          foreach ($round in 1..8) {
+              foreach ($way in 'file', 'own') {
+                  $env:USERPROFILE = if ($way -eq 'own') { $own } else { $file }
+                  $clock = [Diagnostics.Stopwatch]::StartNew()
+                  $said = powershell -NoProfile -NonInteractive -Command $script
+                  "screen, round $round, home ${way}: $said after $($clock.ElapsedMilliseconds) ms"
+              }
+          }
+          $env:USERPROFILE = $own
+          foreach ($round in 1..5) { "doctor, round ${round}: $((./target/release/fid.exe doctor | Select-String -Context 0,6 '^  display:|display:') -join ' ' -replace '\s+', ' ')" }
           exit 0
-      - name: The tests
-        if: always()
-        shell: pwsh
-        run: |
-          $bad = 0
-          cargo test --locked -p fid-compose --test doctor -- --nocapture; if ($LASTEXITCODE) { $bad = 1 }
-          cargo test --locked -p fid-doctor; if ($LASTEXITCODE) { $bad = 1 }
-          exit $bad
