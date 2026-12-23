@@ -305,6 +305,11 @@ impl Listed<'_> {
             if matches!(d.kind(), DefectKind::PcurveFailed | DefectKind::SeamWinding) {
                 continue;
             }
+            // The outlines are not those of the file: they were made for this import, and how far they are from
+            // their edges is what `trimmed_at_tolerance` says.
+            if d.kind() == DefectKind::PcurveMismatch && distance(d).is_some() {
+                continue;
+            }
             let (_, at, most) = found.entry(d.kind().code()).or_insert((d.kind(), Vec::new(), 0.0));
             at.push(number(d.entity()).unwrap_or(b.entity));
             *most = most.max(distance(d).unwrap_or(0.0));
@@ -435,9 +440,8 @@ fn defect(what: DefectKind, n: usize, most: f64, turned: bool) -> String {
             length(most)
         ),
         DefectKind::PcurveMismatch => format!(
-            "{n} edges lie at most {} beside the outlines that the file has for the same faces. Beside them a \
-             deviation can be off by that much",
-            length(most)
+            "how far {n} edges are from the outlines of their faces could not be measured. Beside them a deviation \
+             can be wrong"
         ),
         DefectKind::InconsistentOrientation if !turned => format!(
             "{n} edges have faces whose outlines do not run as on a flat face. Seen from outside the body is the \

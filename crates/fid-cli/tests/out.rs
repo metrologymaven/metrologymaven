@@ -457,6 +457,28 @@ fn reference_points_are_not_offered_as_a_measurement() {
     assert!(render_human(&report(vec![cloud("scan", None)], "x")).contains("\nnext: "));
 }
 
+/// A STEP file often has single surfaces beside its part. The part is offered, and when nothing can be compared
+/// with it, none of the others is.
+#[test]
+fn the_part_is_offered_and_not_a_surface_beside_it() {
+    let body = |id: &str, faces: &str, comparable: Option<bool>| {
+        let mut item = cloud(id, Some("nominal"));
+        if let CValue::Obj(o) = &mut item {
+            o.insert("id".into(), CValue::Str(id.into()));
+            o.insert("type".into(), CValue::Str("geo.cad_body".into()));
+            o.insert("faces".into(), CValue::Str(faces.into()));
+            o.extend(comparable.map(|yes| ("comparable".to_string(), CValue::Bool(yes))));
+        }
+        item
+    };
+    let text =
+        render_human(&report(vec![body("fill", "1", None), body("part", "635", None), body("cut", "9", None)], "x"));
+    assert!(text.contains("\nnext: fid compare surface-cad --actual SCAN --nominal part "), "{text}");
+    let text = render_human(&report(vec![body("fill", "1", None), body("part", "635", Some(false))], "x"));
+    assert!(text.contains("(ID part), 635 faces, CANNOT BE COMPARED WITH: the warnings say why\n"), "{text}");
+    assert!(!text.contains("next:"), "{text}");
+}
+
 /// Of a mesh nobody knows whether it is the scan or the design, unless it is said: both ways are shown then.
 #[test]
 fn a_mesh_without_a_role_is_offered_both_ways() {

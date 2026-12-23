@@ -347,7 +347,13 @@ fn created_lines(made: &[CValue], out: &mut String) {
              --method shortest --max-distance \"1 mm\" --max-angle \"45 deg\""
         )
     };
-    let next = made.iter().filter(|item| !refused(item)).find_map(|item| {
+    // A file with a part often has single surfaces beside it: the body with the most faces is the part, and
+    // when that one cannot be compared with, one of the others is no answer.
+    let faces = |item: &CValue| raw(item, "faces").parse::<u64>().unwrap_or(0);
+    let part = made.iter().filter(|item| raw(item, "type") == "geo.cad_body").map(faces).max();
+    let part = made.iter().position(|item| raw(item, "type") == "geo.cad_body" && Some(faces(item)) == part);
+    let other = |i: usize| part.is_some_and(|p| p != i) && raw(&made[i], "type") == "geo.cad_body";
+    let next = made.iter().enumerate().filter(|(i, item)| !refused(item) && !other(*i)).find_map(|(_, item)| {
         let id = field(item, "id");
         match (field(item, "type").as_str(), raw(item, "role").as_str()) {
             ("geo.cad_body", _) | ("geo.mesh", "nominal") => Some(compare("SCAN", &id)),

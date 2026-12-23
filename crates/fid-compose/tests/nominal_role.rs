@@ -383,7 +383,9 @@ fn a_scan_and_a_design_are_not_swapped_without_a_word() {
     let [design, scan, open] = [design, scan, open].map(|made| element(&made));
     let compare = |actual: &str, nominal: &str| {
         let far = ("max_distance", V::Num(0.001));
-        [("actual", s(actual)), ("nominal", s(nominal)), ("method", s("shortest")), far, ("max_angle", V::Num(1.0))]
+        let [actual, nominal] = [("actual", s(actual)), ("nominal", s(nominal))];
+        let angle = ("max_angle", V::Num(1.0));
+        [actual, nominal, ("alignment", s("none")), ("method", s("shortest")), far, angle]
     };
     let warned = |made: &V| {
         let V::Obj(report) = made else { panic!("{made:?}") };
