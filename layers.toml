@@ -27,6 +27,7 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 # Kernel assembly (KRN.MAN.ASM): the one algorithm table; KNP-1, only fid-fit, fid-kci and fid-solv.
 "fid-kernel" = "kernel"
 # The name of the sources of a kernel that is not released (KRN.MAN.ASM, D-128): has a build script, so not in the kernel.
+# Its layer stays above the kernel: `cargo xtask layers` then refuses every kernel crate that depends on it.
 "fid-kernel-dev" = "engine"
 # Constructions (KRN.CONS): KNP-1, only fid-fit, fid-kci, fid-num, fid-types, and for nominal geometry
 # (KRN.CONS.DERIV) fid-geo-cad, fid-geo-dist, fid-geo-frame, fid-geo-index, fid-geo-nurbs, fid-geo-types.
