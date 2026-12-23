@@ -32,6 +32,9 @@ pub(crate) enum Does {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Notice {
     pub said: Option<String>,
+    /// What a command wants to be noticed before its numbers are read. It stands above the sentence, and stays when
+    /// another one takes the place of that.
+    pub attention: Option<String>,
     pub next: Option<Next>,
     /// The widget that was pressed. Where it is now is known when the window is painted.
     pub near: Option<String>,
@@ -54,6 +57,15 @@ pub(crate) fn panel(notice: Arc<Mutex<Notice>>) -> Result<PanelDecl, DesktopErro
         redact_in_capture: false,
         render: Box::new(move |ui| {
             let notice = lock(&notice);
+            if let Some(said) = &notice.attention {
+                let said = UntrustedText::from_content(said);
+                ui.text(
+                    "attention",
+                    said,
+                    fid_shell::UiStyleToken::StatusNonconforms,
+                    fid_shell::UiStyleToken::SurfaceRaised,
+                );
+            }
             if let Some(said) = &notice.said {
                 ui.ax_live_status(
                     &format!("said_{}", notice.count),

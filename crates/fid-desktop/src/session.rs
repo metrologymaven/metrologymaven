@@ -1652,15 +1652,17 @@ impl Session {
         self.list(key, text, fid_shell::ProblemSource::Diagnostic);
     }
     fn list(&self, key: &str, text: &str, source: fid_shell::ProblemSource) {
+        // A fit that failed is one of these; everything else that is told here stops nobody.
+        let is_failure = source == fid_shell::ProblemSource::CataloguedState;
+        self.list_as(if is_failure { ProblemSeverity::Error } else { ProblemSeverity::Info }, key, text, source);
+    }
+    fn list_as(&self, severity: ProblemSeverity, key: &str, text: &str, source: fid_shell::ProblemSource) {
         let (Ok(reason), Ok(message)) =
             (fid_shell::ReasonCode::parse(&format!("desktop.{key}")), MessageId::parse("desktop.note"))
         else {
             return;
         };
         let args = Args::new().with_text("text", text);
-        // A fit that failed is one of these; everything else that is told here stops nobody.
-        let is_failure = source == fid_shell::ProblemSource::CataloguedState;
-        let severity = if is_failure { ProblemSeverity::Error } else { ProblemSeverity::Info };
         let note =
             fid_shell::Problem::new(severity, None, reason, message, args, source, FixContext::new(), None, false);
         let _ = lock(&self.problems).push_problem(note);
@@ -1706,15 +1708,15 @@ impl Session {
         let id = if self.read_only { "desktop.read_only.reason" } else { "desktop.saved" };
         self.say(&names::say(self.text.as_ref(), id, &Args::new()));
     }
-    /// Ends it. Returns whether there was something.
     /// Whether the message on show has a button.
     pub(crate) fn offers_step(&self) -> bool {
         lock(&self.notice).next.is_some()
     }
+    /// Ends it. Returns whether there was something.
     pub(crate) fn end_notice(&mut self) -> bool {
         let mut notice = lock(&self.notice);
         (notice.near, notice.next) = (None, None);
-        notice.said.take().is_some()
+        notice.said.take().is_some() | notice.attention.take().is_some()
     }
     /// What a person asked for did not work: it is said where they are, and the problems panel has why.
     pub(crate) fn fail(&self, code: &str, detail: &str) {
@@ -1774,6 +1776,7 @@ impl Session {
                 }
                 self.refresh();
                 self.tell_file(reply);
+                self.say_attention(reply);
                 if Self::is_removal(&reply.command_id) {
                     let count = match &reply.result {
                         Some(CValue::Obj(o)) => match o.get("ids") {
@@ -1818,8 +1821,33 @@ impl Session {
                     self.forget_files();
                 }
                 self.say_result(reply);
+                self.say_attention(reply);
             }
         }
+    }
+
+    /// Says what an answer wants to be noticed before its numbers are read, such as a scan that is 25 times as large as
+    /// its target. The words are those of the command. They stand in the message, before what it says else, and stay in
+    /// the problems panel.
+    fn say_attention(&self, reply: &Envelope) {
+        let Some(CValue::Obj(result)) = &reply.result else { return };
+        let words = match result.get("attention") {
+            Some(CValue::Str(one)) => vec![one.clone()],
+            Some(CValue::Arr(all)) => {
+                all.iter().filter_map(|w| if let CValue::Str(w) = w { Some(w.clone()) } else { None }).collect()
+            }
+            _ => return,
+        };
+        let said = words.iter().filter(|w| !w.trim().is_empty()).map(String::as_str).collect::<Vec<_>>().join(" ");
+        if said.is_empty() {
+            return;
+        }
+        {
+            let mut notice = lock(&self.notice);
+            (notice.attention, notice.outcome) = (Some(said.clone()), true);
+            notice.count += 1;
+        }
+        self.list_as(ProblemSeverity::Warning, "attention", &said, fid_shell::ProblemSource::Diagnostic);
     }
 
     /// Says what a command answered that changed nothing in the project.
@@ -2501,7 +2529,11 @@ impl Session {
     /// The notice is a panel of its own while something is said, so that a screen reader has it too.
     fn float_notice(&mut self) -> Result<(), DesktopError> {
         let id = panel(NOTICE_PANEL_ID)?;
-        let (wanted, there) = (lock(&self.notice).said.is_some(), self.notice_floats);
+        let wanted = {
+            let notice = lock(&self.notice);
+            notice.said.is_some() || notice.attention.is_some()
+        };
+        let there = self.notice_floats;
         if wanted && !there {
             let before = self.dock.focused().cloned();
             self.dock.float_panel(&id, 0, WindowRect { x: 0, y: 0, width: 420, height: 48 })?;
@@ -4305,6 +4337,38 @@ mod tests {
     use super::*;
     use crate::still::compose;
     use fid_view::draw::{Mesh, Paint, Triangle, Vertex};
+
+    /// What an answer wants to be noticed stands above the message that comes later with the view, and in the problems.
+    #[test]
+    fn what_needs_attention_is_said_first_and_stays() {
+        let mut session = Session::over(InProcessHost::for_process(PortKind::Cli).unwrap()).unwrap();
+        let words = "The scan is about 25 times as large as the nominal.";
+        let result = CValue::Obj(BTreeMap::from([("attention".to_string(), CValue::Str(words.into()))]));
+        let reply = Envelope {
+            envelope_version: 1,
+            command_id: "compare.surface_cad@1".into(),
+            outcome: Outcome::Computed,
+            error: None,
+            journal_entry_hash: None,
+            job_id: None,
+            request_id: None,
+            result: Some(result),
+        };
+        session.after(&reply);
+        session.say("It was compared.");
+        let mut fonts = Fonts::bundled().unwrap();
+        let frame = session.paint(&mut fonts, [1000, 700], 1.).unwrap();
+        let ax = session.ax_tree(&frame).unwrap();
+        let above = frame.bounds["viz.notice/attention"];
+        let said = ax.iter().find(|n| n.id.as_str().starts_with("viz.notice/said")).unwrap();
+        assert_eq!(
+            (ax.get_str("viz.notice/attention").unwrap().name.as_str(), said.name.as_str()),
+            (words, "It was compared.")
+        );
+        assert!(above.y < frame.bounds[said.id.as_str()].y);
+        assert!(ax.iter().any(|n| n.id.as_str().starts_with("viz.problems/") && n.name.contains(words)));
+        assert!(session.end_notice() && !session.end_notice());
+    }
 
     /// The project follows no scan results, so they take the state of what they were made from.
     #[test]
