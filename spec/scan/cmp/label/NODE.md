@@ -59,6 +59,7 @@ Deviation labels (annotations) show the value of a deviation field or a comparis
 - **AC-6** Given a position 0.2 mm from a field point and snap 0.5 mm, the label's anchor equals the field point bit for bit and the label records the position asked for and the distance.
 - **AC-5** (replay) Exact replay of AC-1 and AC-4 yields `IDENTICAL`.
 - **AC-7** Given the projects that earlier shared versions wrote (`fixtures/projects/older`), every result of a scan command can be read, a report shows the comparison, and new labels and searches work (`crates/fid-compose/tests/older_projects.rs`).
+- **AC-8** Given one of these projects, each of its scan commands run once and twice more exactly as recorded gives the same elements with the digests that are recorded, and every result stays readable, also after undo and redo; so does a project in which every command was recorded twice, and one that holds a comparison and a label both in their older and in their present form (`crates/fid-compose/tests/older_projects.rs`).
 
 ## Design
 
