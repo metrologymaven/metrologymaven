@@ -44,6 +44,7 @@ use fid_geo_frame::Transform;
 use fid_geo_ooc::ChunkStore;
 use fid_overlay::{
     cmap::{
+        hollow::{self, HOLLOWS},
         metal::{self, Metal},
         shade::{shade_field, Limits, Shade, Shading, MAP_BACKGROUND},
         spec::{self, Catalogue, Mode, Resolution},
@@ -178,6 +179,12 @@ impl<'a> Args<'a> {
             None | Some("measuring") => Ok(Look::Measuring),
             Some("realistic") => Ok(Look::Realistic),
             Some(_) => Err(bad("InvalidParams")),
+        }
+    }
+    fn contact_shadow(&self) -> Result<bool, BusError> {
+        match (self.flag("contact_shadow")?, self.look()?) {
+            (true, Look::Measuring) => Err(bad("contact_shadow needs look realistic")),
+            (on, _) => Ok(on),
         }
     }
     /// Whether the realistic look has all colours of the key, and no metal within the middle band.
@@ -361,8 +368,9 @@ impl Subject {
 
     /// Makes this ready for the realistic look: metal within the band, or `all` colours, and what the picture
     /// then has to say.
-    fn realistic(&mut self, all: bool) -> Result<(), Refusal> {
-        let mut said = real::notes(&Material::default(), self.mapped);
+    fn realistic(&mut self, all: bool, contact: bool) -> Result<(), Refusal> {
+        let mut said = real::notes(&Material::default(), self.mapped, contact);
+        said.extend(self.mapped.then(|| hollow::WORDS.to_owned()));
         if all {
             self.metal.values_mut().for_each(|m| *m = Metal::Nothing);
         }
@@ -370,7 +378,7 @@ impl Subject {
         match (&mut self.legend, &mut self.notes) {
             (Some((legend, _)), _) => {
                 if let Some(metal) = self.metal.values().next() {
-                    legend.show_metal(*metal);
+                    legend.show_metal(*metal)?;
                 }
                 legend.remarks.append(&mut said);
                 self.about.insert("legend".into(), legend.to_value());
@@ -832,6 +840,8 @@ impl Animation {
                 .ok_or_else(|| bad("bad background"))?,
             supersample: args.count("supersample")?.unwrap_or(1),
             look: args.look()?,
+            hollows: HOLLOWS,
+            contact_shadow: args.contact_shadow()?,
         };
         let all_colours = args.all_colours(format.look)?;
         if !size.iter().all(|v| shot::SIDE_PX.contains(v)) {
@@ -886,7 +896,7 @@ impl Animation {
             .map(|f| self.0.subject(*f, &looks, [legend, false], state, ctx, &mut read))
             .collect::<Result<Vec<_>, _>>()?;
         if format.look == Look::Realistic {
-            parts.iter_mut().try_for_each(|p| p.realistic(all_colours))?;
+            parts.iter_mut().try_for_each(|p| p.realistic(all_colours, format.contact_shadow))?;
         }
         let framed = match &path {
             None => args.text("start_view")?.is_some_and(|n| n.starts_with("fit:")),
@@ -1453,6 +1463,8 @@ mod tests {
                 background: Background::Solid(MAP_BACKGROUND),
                 supersample: 2,
                 look: Look::Measuring,
+                hollows: &[],
+                contact_shadow: false,
             };
             let still = shot::still(&mut renderer, &subject.scene, over, &view, format).unwrap();
             // Every point is as large as in the window: about five by five pixels.

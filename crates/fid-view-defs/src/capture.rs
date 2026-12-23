@@ -103,7 +103,7 @@ fn notes() -> V {
         ("items", field("string", "Note.")),
     ])
 }
-fn look() -> [(&'static str, V); 2] {
+fn look() -> [(&'static str, V); 3] {
     [
         (
             "look",
@@ -125,10 +125,18 @@ fn look() -> [(&'static str, V); 2] {
                  middle band of the key is metal, and the key says so.",
             ),
         ),
+        (
+            "contact_shadow",
+            field(
+                "boolean",
+                "With look realistic: a faint shadow on the background under the part. It is not in the data, and the \
+                 picture says so. None from below, over a transparent background or where a part is cut.",
+            ),
+        ),
     ]
 }
 fn animation() -> Spec {
-    let [look, all_colours] = look();
+    let [look, all_colours, contact_shadow] = look();
     let segment = record(
         &["seq", "segment", "manifest"],
         [
@@ -176,6 +184,7 @@ fn animation() -> Spec {
                 ("supersample", count(1., 4., "Render this many times larger and average down. Default 1.")),
                 look,
                 all_colours,
+                contact_shadow,
                 (
                     "field",
                     field("string", "Show the actual geometry of this deviation field in its committed colour map."),
@@ -211,7 +220,7 @@ fn animation() -> Spec {
     }
 }
 fn screenshot() -> Spec {
-    let [look, all_colours] = look();
+    let [look, all_colours, contact_shadow] = look();
     let overlays = obj([
         ("type", s("object")),
         ("additionalProperties", V::Bool(false)),
@@ -250,6 +259,7 @@ fn screenshot() -> Spec {
                 ("supersample", count(1., 4., "Render this many times larger and average down. Default 1.")),
                 look,
                 all_colours,
+                contact_shadow,
                 (
                     "field",
                     field("string", "Show the actual geometry of this deviation field in its committed colour map."),

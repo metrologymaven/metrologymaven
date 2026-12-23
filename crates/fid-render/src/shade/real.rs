@@ -55,10 +55,13 @@ const ROWS: usize = 96;
 const COLUMNS: usize = 2 * ROWS;
 /// What a picture in the realistic look has to say, in the key or beside it. `compared` when it has the colours of
 /// a comparison.
-pub fn notes(material: &Material, compared: bool) -> Vec<String> {
+pub fn notes(material: &Material, compared: bool, contact: bool) -> Vec<String> {
     let mut out = vec!["Realistic view, material chosen"];
     if material.averaged {
         out.push("Smoother than the data: normals averaged");
+    }
+    if contact {
+        out.push("Shadow below the part added");
     }
     if compared {
         out.push("The colours are not lit");
@@ -95,7 +98,7 @@ impl Instead {
     }
 }
 
-const WORDS: usize = 18;
+const WORDS: usize = 19;
 /// Triangles of one chunk.
 const CHUNK: usize = 1 << 19;
 
@@ -122,6 +125,7 @@ struct FrameUniform {
     shift: [f32; 4],
     base: [f32; 4],
     more: [f32; 4],
+    back: [f32; 4],
     lamps: [Lamp; 4],
     diffuse: [[f32; 4]; 9],
 }
@@ -139,6 +143,9 @@ struct Kept {
 }
 struct Store {
     key: Key,
+    hollows: Hollows,
+    /// What catches the shadow under the parts.
+    floor: Option<Chunk>,
     parts: Vec<Kept>,
     centre: Point,
     radius: f64,
@@ -149,6 +156,9 @@ pub(crate) enum Key {
     Revision(u64),
     Content(Digest),
 }
+/// The colours of keys, and the least share of their light that is left where the sky is hidden.
+pub type Hollows = &'static [([u8; 3], f32)];
+
 /// Which meshes a store has: the parts, or the writing over the picture.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Of {
@@ -245,6 +255,8 @@ pub(crate) struct Real {
     writing: Option<Store>,
     room: Option<Room>,
     studio: Option<(bool, Studio)>,
+    /// Whether this picture has a shadow under the parts: not from below, nor where a part is cut.
+    has_floor: bool,
     /// The picture that the sums belong to, and the frames in them.
     picture: Option<(Vec<u8>, u32)>,
 }
@@ -255,6 +267,11 @@ struct Studio {
     /// Directions with a share of the light each, all of the same weight, in the frame of the camera.
     grid: Vec<(Point, f64)>,
     diffuse: [[f32; 4]; 9],
+}
+/// A box of half width `half` with soft edges, as the shader has it.
+fn soft_box(x: f64, half: f64, blur: f64) -> f64 {
+    let step = |x: f64| 0.5 + 0.5 * (1.2 * x / blur).tanh();
+    step(x + half) - step(x - half)
 }
 fn lamp(at: Point, up: Point, half: [f32; 2], light: f32) -> Lamp {
     let c = unit(at);
@@ -267,7 +284,7 @@ impl Studio {
     fn new(even: bool) -> Self {
         // A wide soft lamp above on the left, a strip on the right, one behind, a low fill.
         let lamps = [
-            lamp([-0.55, 0.75, 0.62], [0., 1., 0.], [0.75, 0.5], 4.2),
+            lamp([-0.55, 0.75, 0.62], [0., 1., 0.], [0.75, 0.5], 4.0),
             lamp([1.0, 0.25, 0.35], [0., 1., 0.], [0.2, 0.9], 3.4),
             lamp([0.15, 0.75, -0.9], [0., 1., 0.], [1.1, 0.3], 3.0),
             lamp([-0.95, -0.1, 0.25], [0., 1., 0.], [0.2, 0.7], 1.4),
@@ -331,15 +348,14 @@ impl Studio {
 /// The light from a direction, as the shader has it for a perfect mirror.
 fn shine(lamps: &[Lamp; 4], d: Point) -> f64 {
     let t = ((d[1] + 0.7) / 1.6).clamp(0., 1.);
-    let mut sum = 0.16 + 0.54 * t * t * (3. - 2. * t);
+    let mut sum = 0.08 + 0.54 * t * t * (3. - 2. * t);
     let along = |v: [f32; 4]| d[0] * f64::from(v[0]) + d[1] * f64::from(v[1]) + d[2] * f64::from(v[2]);
     for l in lamps {
         let w = along(l.centre);
-        if w > 0.2
-            && (along(l.across) / w).abs() < f64::from(l.across[3])
-            && (along(l.along) / w).abs() < f64::from(l.along[3])
-        {
-            sum += f64::from(l.centre[3]);
+        if w > 0.001 {
+            let side = |v: [f32; 4]| soft_box(along(v) / w, f64::from(v[3]), 0.12);
+            let t = (w / 0.2).min(1.);
+            sum += f64::from(l.centre[3]) * side(l.across) * side(l.along) * t * t * (3. - 2. * t);
         }
     }
     sum
@@ -366,7 +382,6 @@ fn buffer(ty: g::BufferBindingType) -> g::BindingType {
     g::BindingType::Buffer { ty, has_dynamic_offset: false, min_binding_size: None }
 }
 const MAP: g::TextureFormat = g::TextureFormat::Rgba16Float;
-const SHARES: g::TextureFormat = g::TextureFormat::Rg16Float;
 
 impl Pipes {
     fn new(d: &g::Device, colour: g::TextureFormat, shadow_size: u32) -> Self {
@@ -457,7 +472,7 @@ impl Pipes {
             })
         };
         let greater = Some(g::CompareFunction::Greater);
-        let formats = [MAP, MAP, MAP, SHARES];
+        let formats = [MAP; 4];
         let light = [("vs", "fs"), ("vs_point", "fs_point")]
             .map(|(vs, fs)| draw("light", &[&chunk, &lit_layout], vs, fs, &formats, greater));
         let ids = [("vs_still", "ids"), ("vs_point_still", "ids_point")]
@@ -523,7 +538,7 @@ impl Room {
         if bytes > d.limits().max_buffer_size.min(d.limits().max_storage_buffer_binding_size.into()) {
             return Err(HeadlessError::SizeExceedsAdapterLimit);
         }
-        let maps = [MAP, MAP, MAP, SHARES].map(|f| texture(d, "light", size, f));
+        let maps = [(); 4].map(|()| texture(d, "light", size, MAP));
         let sums = [(); 4].map(|()| {
             d.create_buffer(&g::BufferDescriptor {
                 label: Some("sums"),
@@ -614,6 +629,8 @@ impl Packer<'_> {
 }
 
 const POINT_WORDS: usize = 9;
+/// How much darker the background is at most in the shadow under a part.
+const CONTACT: f32 = 0.6;
 impl Store {
     fn new(
         d: &g::Device,
@@ -621,6 +638,7 @@ impl Store {
         (scene, over): (&Scene, usize),
         of: Of,
         key: Key,
+        hollows: Hollows,
         edges: &mut EdgeCache,
     ) -> Result<Self, HeadlessError> {
         let layout = &pipes.chunk;
@@ -656,8 +674,11 @@ impl Store {
                     pair.sort_unstable();
                     mask |= u32::from(features.binary_search(&pair).is_ok()) << k;
                 }
+                let code = t.colour.map(|x| (coded(x) * 255.).round() as u8);
+                let share = hollows.iter().find(|h| h.0 == code && t.paint == Paint::Flat).map_or(1., |h| h.1);
                 // Bit 7: as it is, without lines.
                 p.words.extend([t.id[0], t.id[1], mask | (t.paint as u32) << 3 | u32::from(of == Of::Writing) << 7]);
+                p.words.push((1. - share).to_bits());
             }
             p.flush()?;
             bytes += (mesh.triangles.len() * WORDS * 4) as u64;
@@ -680,7 +701,31 @@ impl Store {
         let centre = std::array::from_fn(|k| if lo[k] <= hi[k] { (lo[k] + hi[k]) * 0.5 } else { 0. });
         let radius = dot(sub(hi, centre), sub(hi, centre)).sqrt();
         let radius = if radius.is_finite() && radius > 0. { radius * 1.001 } else { 1. };
-        Ok(Self { key, parts, centre, radius, bytes })
+        let floor = if of == Of::Parts && lo[2] <= hi[2] {
+            // A square under the lowest place. Only the shadow on it is drawn.
+            let (origin, r) = ([centre[0], centre[1], lo[2]], (radius * 2.3) as f32);
+            let mut p = Packer { device: d, layout, chunks: vec![], words: vec![], origin, item: WORDS, corners: 3 };
+            let at = [[-r, -r, 0.], [r, -r, 0.], [r, r, 0.], [-r, r, 0.]];
+            for corners in [[0, 1, 2], [0, 2, 3]] {
+                p.words.extend(corners.iter().flat_map(|c: &usize| at[*c]).map(f32::to_bits));
+                p.words.extend([packed([0., 0., 1.]); 3]);
+                p.words.extend([0; 5]);
+                p.words.extend([256, CONTACT.to_bits()]);
+            }
+            p.flush()?;
+            p.chunks.pop()
+        } else {
+            None
+        };
+        Ok(Self { key, hollows, parts, floor, centre, radius, bytes })
+    }
+}
+/// Linear light as sRGB, 0 to 1.
+fn coded(x: f32) -> f32 {
+    if x <= 0.003_130_8 {
+        x * 12.92
+    } else {
+        1.055 * x.powf(1. / 2.4) - 0.055
     }
 }
 fn reach(lo: &mut Point, hi: &mut Point, p: Point) -> Result<(), HeadlessError> {
@@ -703,6 +748,9 @@ pub(crate) struct Asked<'a> {
     pub key: Key,
     pub clear: wgpu::Color,
     pub material: Material,
+    pub hollows: Hollows,
+    /// A shadow on the background under the parts.
+    pub contact: bool,
     /// Light of 1 from everywhere, for tests.
     pub even: bool,
     pub tier: CapabilityTier,
@@ -723,7 +771,7 @@ impl Real {
         asked: &Asked<'_>,
     ) -> Result<Progress, HeadlessError> {
         let size = [targets.width(), targets.height()];
-        let kept = self.parts.as_ref().is_some_and(|s| s.key == asked.key);
+        let kept = self.parts.as_ref().is_some_and(|s| s.key == asked.key && s.hollows == asked.hollows);
         let triangles: u64 = asked.scene.meshes.iter().map(|m| m.triangles.len() as u64).sum();
         let level = Level::of(asked.tier, asked.software);
         let of = level.frames(triangles);
@@ -735,7 +783,7 @@ impl Real {
         let what = (asked.scene, asked.over);
         if !kept {
             self.parts = None;
-            let store = Store::new(d, pipes, what, Of::Parts, asked.key, edges)?;
+            let store = Store::new(d, pipes, what, Of::Parts, asked.key, asked.hollows, edges)?;
             sent += store.bytes;
             self.parts = Some(store);
         }
@@ -748,7 +796,7 @@ impl Real {
         if !same {
             self.writing = None;
             if writing.is_some() {
-                let store = Store::new(d, pipes, what, Of::Writing, asked.writing, edges)?;
+                let store = Store::new(d, pipes, what, Of::Writing, asked.writing, &[], edges)?;
                 sent += store.bytes;
                 self.writing = Some(store);
             }
@@ -771,7 +819,13 @@ impl Real {
             picture.extend(x.to_bits().to_le_bytes());
         }
         let m = asked.material;
-        for x in m.base.into_iter().chain([m.metal, m.rough, f32::from(m.averaged), f32::from(asked.even)]) {
+        for x in m.base.into_iter().chain([
+            m.metal,
+            m.rough,
+            f32::from(m.averaged),
+            f32::from(asked.even),
+            f32::from(asked.contact),
+        ]) {
             picture.extend(x.to_bits().to_le_bytes());
         }
         let before = self.picture.take().filter(|(p, _)| kept && *p == picture).map_or(0, |(_, n)| n);
@@ -781,9 +835,8 @@ impl Real {
         }
         let view = camera(asked.view, size, store.centre, false);
         if before == 0 {
-            for chunk in
-                [&self.parts, &self.writing].into_iter().flatten().flat_map(|s| &s.parts).flat_map(|m| &m.chunks)
-            {
+            let both = [&self.parts, &self.writing].into_iter().flatten();
+            for chunk in both.flat_map(|s| s.floor.iter().chain(s.parts.iter().flat_map(|m| &m.chunks))) {
                 let o = sub(chunk.origin, store.centre).map(|x| x as f32);
                 let u = ChunkUniform {
                     camera: camera(asked.view, size, chunk.origin, false),
@@ -800,6 +853,12 @@ impl Real {
         let lx = unit(cross(helper, world));
         let ly = cross(world, lx);
         let by = |v: Point| [v[0] / store.radius, v[1] / store.radius, v[2] / store.radius, 0.].map(|x| x as f32);
+        // The cones of all directions cover the lamps and the sky together, and each other a little.
+        let cone = 1.6 / f64::from(of).sqrt() * store.radius;
+        let wide = |v: Point| {
+            let [x, y, z, _] = by(v);
+            [x, y, z, (cone / store.radius) as f32]
+        };
         // The first frame is not shifted; the others are spread over the pixel.
         let part = |i: u32, by: f64| (f64::from(i) * by).fract() as f32 - 0.5;
         let shift = if before == 0 {
@@ -811,15 +870,17 @@ impl Real {
         let u = FrameUniform {
             light: [l[0] as f32, l[1] as f32, l[2] as f32, (before + 1) as f32],
             lx: by(lx),
-            ly: by(ly),
+            ly: wide(ly),
             lz: by(world),
             shift: [shift[0], shift[1], (1.5 * texel) as f32, f32::from(m.averaged)],
             base: [m.base[0], m.base[1], m.base[2], m.metal],
+            back: [(c.r * c.a) as f32, (c.g * c.a) as f32, (c.b * c.a) as f32, c.a as f32],
             more: [m.rough, of as f32, f32::from(asked.even), size[0] as f32],
             lamps: studio.lamps,
             diffuse: studio.diffuse,
         };
         queue.write_buffer(&pipes.frame, 0, bytemuck::bytes_of(&u));
+        self.has_floor = asked.contact && c.a >= 1. && asked.view.clips.is_empty() && forward[2] < -0.05;
         self.picture = Some((picture, before + 1));
         Ok(Progress { done: before + 1, of, level, sent })
     }
@@ -849,7 +910,7 @@ impl Real {
             })
         }
         let none = g::Color::TRANSPARENT;
-        let plain = g::Color { a: 0., ..clear };
+        let plain = g::Color { r: clear.r * clear.a, g: clear.g * clear.a, b: clear.b * clear.a, a: 0. };
         let m = &room.maps;
         let light = [target(&m[0], none), target(&m[1], none), target(&m[2], plain), target(&m[3], none)];
         let ids = [target(ctx.targets.id_view(), none)];
@@ -872,6 +933,10 @@ impl Real {
                 let Some(pipe) = pipe else { continue };
                 rp.set_pipeline(pipe);
                 rp.set_bind_group(1, group, &[]);
+                if let (true, false, Some(chunk)) = (label == "light" && self.has_floor, points, &store.floor) {
+                    rp.set_bind_group(0, &chunk.group, &[]);
+                    rp.draw(0..chunk.count, 0..1);
+                }
                 for chunk in shown.iter().filter(|m| m.points == points).flat_map(|m| &m.chunks) {
                     rp.set_bind_group(0, &chunk.group, &[]);
                     rp.draw(0..chunk.count, 0..1);

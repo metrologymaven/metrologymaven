@@ -89,7 +89,7 @@ fn metal_is_the_middle_band_and_the_key_says_which() {
     assert_eq!(paints(&scene.meshes[1]), [Paint::Flat]);
 
     let (before, all) = (legend.to_value(), legend.clone());
-    legend.show_metal(metal);
+    legend.show_metal(metal).unwrap();
     let rows: Vec<bool> = legend.rows.iter().map(|r| r.metal).collect();
     assert_eq!(rows, [false, false, true, false, false]);
     let words = "Within -0.2 to +0.2 mm: shown as metal";
@@ -114,14 +114,29 @@ fn with_limits_metal_is_what_lies_within_them() {
     let limits = Limits { lower: Some(-0.0004), upper: Some(0.0002) };
     let (spec, shading, mut legend) = shaded(FIVE, limits);
     let metal = Metal::of(&shading);
-    assert_eq!(metal, Metal::Limits);
+    assert_eq!(metal, Metal::Limits(limits));
     let mut scene = Scene { meshes: vec![part(1, &corners(&shading.samples))], points: vec![] };
     dress(&mut scene, &BTreeMap::from([(Uuid::from_u128(1), metal)]));
     assert_eq!(paints(&scene.meshes[0]), [Paint::Lit, Paint::Outside, Paint::NoData, Paint::Outside, Paint::Lit]);
-    legend.show_metal(metal);
-    let words = "Within the limits: shown as metal";
+    legend.show_metal(metal).unwrap();
+    // From -0.2 to +0.2 mm all is metal. The band down to -0.5 mm is metal only in part, so its colour can be seen.
+    let rows: Vec<bool> = legend.rows.iter().map(|r| r.metal).collect();
+    assert_eq!(rows, [false, false, true, false, false]);
+    let words = "Within the limits -0.4 mm to +0.2 mm: shown as metal";
     assert_eq!((legend.remarks.as_slice(), judges(words)), ([words.to_owned()].as_slice(), false));
     assert_eq!(metal_line(metal, &spec, &shading).unwrap().as_deref(), Some(words));
+    // Wide limits: every band that lies within them, and one that is open on a side only without a limit there.
+    let has = |lower, upper| {
+        let (_, shading, mut legend) = shaded(FIVE, Limits { lower, upper });
+        legend.show_metal(Metal::of(&shading)).unwrap();
+        (legend.rows.iter().map(|r| r.metal).collect::<Vec<_>>(), legend.remarks.concat())
+    };
+    assert_eq!(has(Some(-0.0005), Some(0.0005)).0, [false, true, true, true, false]);
+    let (rows, words) = has(None, Some(0.0005));
+    assert_eq!(
+        (rows.as_slice(), words.as_str()),
+        ([false, true, true, true, true].as_slice(), "Within the upper limit +0.5 mm: shown as metal")
+    );
 }
 
 #[test]
@@ -131,7 +146,7 @@ fn all_colours_and_a_key_without_a_middle_have_no_metal() {
     let before = paints(&scene.meshes[0]);
     dress(&mut scene, &BTreeMap::from([(Uuid::from_u128(1), Metal::Nothing)]));
     assert_eq!(paints(&scene.meshes[0]), before);
-    legend.show_metal(Metal::Nothing);
+    legend.show_metal(Metal::Nothing).unwrap();
     assert!(legend.remarks.is_empty() && legend.rows.iter().all(|r| !r.metal));
     assert_eq!(metal_line(Metal::Nothing, &spec, &shading).unwrap(), None);
     // Zero is an edge: no band has it inside.

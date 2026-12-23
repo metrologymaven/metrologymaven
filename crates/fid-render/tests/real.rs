@@ -78,13 +78,20 @@ fn sphere(steps: u32) -> Mesh {
 fn scene(meshes: Vec<Mesh>) -> Scene {
     Scene { meshes, points: vec![] }
 }
+fn light_of(code: u8) -> f64 {
+    let x = f64::from(code) / 255.;
+    if x <= 0.04045 {
+        x / 12.92
+    } else {
+        ((x + 0.055) / 1.055).powf(2.4)
+    }
+}
 /// The light before the tone curve.
 fn light(code: u8) -> f64 {
-    let x = f64::from(code) / 255.;
-    let y = if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) };
-    // c (1 + c / 9) / (1 + 3 c / 4) = y
-    let b = 1. - 0.75 * y;
-    (-b + (b * b + 4. / 9. * y).sqrt()) * 4.5
+    let y = light_of(code);
+    // With x = 1.25 c: x (1 + x / 80) / (1 + x) = y
+    let b = 1. - y;
+    40. * (-b + (b * b + y / 20.).sqrt()) / 1.25
 }
 fn at(image: &OffscreenImage, x: u32, y: u32) -> [u8; 4] {
     image.rgba[(y * SIZE[0] + x) as usize]
@@ -223,7 +230,7 @@ fn each_triangle_keeps_its_own_normal() {
     // One tone on each side and a step between them, or many small steps.
     assert!(steps(&own) >= 4 && spread(left) <= 2 && spread(right) <= 2, "{own:?}");
     assert!(steps(&averaged) <= 2 && spread(&averaged) >= 4, "{averaged:?}");
-    let said = |averaged| notes(&Material { averaged, ..REAL.material }, false).join(" ");
+    let said = |averaged| notes(&Material { averaged, ..REAL.material }, false, false).join(" ");
     assert!(said(true).contains("averaged") && !said(false).contains("averaged"));
     assert!(said(false).contains("Realistic view") && said(false).contains("material chosen"));
 }
@@ -325,6 +332,119 @@ fn many_directions_make_the_right_shade() {
     for i in inner(&image, 1) {
         let apart = (i32::from(first[i][1]) - i32::from(image.rgba[i][1])).abs();
         assert!(apart <= 64, "pixel {i}: {} and {}", first[i][1], image.rgba[i][1]);
+    }
+}
+
+/// A coloured hole has to be seen as one, and its colour stays within its limit. On open ground it is as it is.
+#[test]
+fn a_colour_is_darker_in_a_hollow_and_nowhere_else() {
+    const CODE: [u8; 3] = [0xae, 0xce, 0xf1];
+    const LIMIT: f32 = 0.76;
+    let Some(mut r) = software() else { return };
+    let linear = |c: u8| ((f64::from(c) / 255. + 0.055) / 1.055).powf(2.4) as f32;
+    // A square well in a wide plane: four walls and a bottom.
+    let (a, b, deep) = (0.35, 1.6, -0.8);
+    let ring = |h: f64, z: f64| [[-h, -h, z], [h, -h, z], [h, h, z], [-h, h, z]];
+    let points = [ring(b, 0.), ring(a, 0.), ring(a, deep)].concat();
+    let mut faces = Vec::new();
+    for (outer, inner) in [(0, 4), (4, 8)] {
+        for k in 0..4 {
+            let next = (k + 1) % 4;
+            faces.extend([[outer + k, outer + next, inner + next], [outer + k, inner + next, inner + k]]);
+        }
+    }
+    faces.extend([[8, 9, 10], [8, 10, 11]]);
+    let mut well = mesh(1, &points, &faces);
+    for t in &mut well.triangles {
+        (t.paint, t.colour) = (Paint::Flat, CODE.map(linear));
+    }
+    let scene = scene(vec![well]);
+    let mut view = ortho(SIZE[0], SIZE[1]);
+    eye(&mut view, [0.6, -1.2, 3.]);
+    let plain = r.render(&scene, &view, SIZE, REAL).unwrap();
+    let dark = r.render(&scene, &view, SIZE, Options { hollows: &[(CODE, LIMIT)], ..REAL }).unwrap();
+    let (mut open, mut hollow) = (0, 0);
+    for i in inner(&plain, 2).into_iter().filter(|i| plain.ids[*i][0] == 1) {
+        let (is, was) = (dark.rgba[i], plain.rgba[i]);
+        let is_line = was[..3] != CODE;
+        let least = CODE.map(|c| (f64::from(linear(c) * LIMIT).powf(1. / 2.4) * 1.055 - 0.055) * 255.);
+        for k in 0..3 {
+            assert!(is[k] <= was[k] && (is_line || f64::from(is[k]) >= least[k] - 1.), "pixel {i}: {is:?}");
+        }
+        // The plane outside is the first eight triangles.
+        if plain.ids[i][1] < 8 && !is_line {
+            // Away from the hole nothing hides the sky.
+            open += i32::from(is == was);
+        } else if !is_line {
+            hollow += i32::from(is[0] + 8 < was[0]);
+        }
+    }
+    assert!(open > 2000 && hollow > 300, "{open} {hollow}");
+}
+
+/// The shadow under a part is on the background only, says so, and is not there from below. A transparent
+/// background stays transparent.
+#[test]
+fn the_shadow_below_a_part_is_a_choice() {
+    let Some(mut r) = software() else { return };
+    let mut ball = sphere(16);
+    for v in &mut ball.vertices {
+        v.position = v.position.map(|x| x * 0.6);
+    }
+    let scene = scene(vec![ball]);
+    let mut view = ortho(SIZE[0], SIZE[1]);
+    view.camera.up = [0., 0., 1.];
+    let grey = [0.5, 0.5, 0.5, 1.];
+    let on = Options { background: grey, contact_shadow: true, ..REAL };
+    let off = Options { background: grey, ..REAL };
+    let count = |r: &mut Renderer, view: &ViewState| {
+        let (with, without) = (r.render(&scene, view, SIZE, on).unwrap(), r.render(&scene, view, SIZE, off).unwrap());
+        assert!(with.ids == without.ids);
+        let mut darker = 0;
+        for i in inner(&with, 1) {
+            let (a, b) = (with.rgba[i], without.rgba[i]);
+            if with.ids[i][0] != 0 {
+                assert_eq!(a, b);
+            } else {
+                assert!(a[0] <= b[0] && light_of(a[0]) >= 0.5 * 0.4 - 0.01, "{a:?} {b:?}");
+                darker += i32::from(a[0] + 6 < b[0]);
+            }
+        }
+        darker
+    };
+    eye(&mut view, [0., -3., 1.5]);
+    assert!(count(&mut r, &view) > 400);
+    eye(&mut view, [0., -3., -1.5]);
+    assert_eq!(count(&mut r, &view), 0);
+    let said = |on| notes(&REAL.material, false, on).join(" ");
+    assert!(said(true).contains("added") && !said(false).contains("added"));
+
+    let clear = Options { background: [0.; 4], contact_shadow: true, ..REAL };
+    let image = r.render(&scene, &view, SIZE, clear).unwrap();
+    assert_eq!(image.rgba[0], [0; 4]);
+    let solid = Options { background: [0., 0., 0., 1.], ..REAL };
+    let solid = r.render(&scene, &view, SIZE, solid).unwrap();
+    let mut edge = 0;
+    for (a, b) in image.rgba.iter().zip(&solid.rgba) {
+        if a[3] == 255 {
+            assert_eq!(a, b);
+        }
+        // At the edge the colour is that of the part and only the cover is less.
+        edge += i32::from((20..235).contains(&a[3]) && a[0] >= b[0]);
+    }
+    assert!(edge > 60, "{edge}");
+}
+
+/// No face turned any way is only white: what is uneven stays visible.
+#[test]
+fn nothing_is_overexposed() {
+    let Some(mut r) = software() else { return };
+    let (scene, view) = (scene(vec![sphere(32)]), ortho(SIZE[0], SIZE[1]));
+    for rough in [0.2, REAL.material.rough, 0.7] {
+        let material = Material { rough, ..REAL.material };
+        let image = r.render(&scene, &view, SIZE, Options { material, ..REAL }).unwrap();
+        let most = image.rgba.iter().map(|c| c[0]).max().unwrap();
+        assert!((200..=250).contains(&most), "{rough}: {most}");
     }
 }
 

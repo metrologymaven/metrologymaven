@@ -5,7 +5,7 @@ use fid_render::{
     headless::{HeadlessError, ImageManifest, Options, Renderer},
     shade::{
         oit::Quality,
-        real::{Look, Progress},
+        real::{Hollows, Look, Progress},
     },
 };
 use fid_view_state::{draw::Scene, state::ViewState};
@@ -51,7 +51,7 @@ impl Background {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Format {
     pub width: u32,
     pub height: u32,
@@ -59,6 +59,9 @@ pub struct Format {
     /// The render is this many times larger on each side and averaged down in linear light: 1 to 4.
     pub supersample: u32,
     pub look: Look,
+    /// Of the realistic look: colours that are darker in hollows, and a shadow under the part.
+    pub hollows: Hollows,
+    pub contact_shadow: bool,
 }
 
 #[derive(Debug)]
@@ -169,6 +172,8 @@ pub fn still(
         read_ids: false,
         background: format.background.clear(),
         look: format.look,
+        hollows: format.hollows,
+        contact_shadow: format.contact_shadow,
         over,
         ..Default::default()
     };
