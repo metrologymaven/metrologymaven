@@ -1120,6 +1120,60 @@ fn a_place_outside_its_limits_is_on_the_first_page() {
     assert!(!all.contains("Places on scans") && !all.contains("comparison point"), "{all}");
 }
 
+/// A place on a wall thickness is a value like the others: the table has its stage, neither the thickness nor its scan is
+/// called unused, and it leaves the report with the stage in which its scan was measured. Places without a name have
+/// numbers.
+#[test]
+fn a_place_on_a_wall_goes_with_the_stage_of_its_scan() {
+    let pc = Computer::new("wall-places");
+    let id = |field: &str, argv: &[&str]| text(&pc.done(argv), &[field]);
+    let part = id("part", &["project", "create-part", "--label", "Wedge"]);
+    let revision = id("revision", &["project", "create-revision", "--part", &part, "--label", "A"]);
+    let plan = id("plan", &["project", "create-plan", "--revision", &revision]);
+    let run = id("run", &["project", "create-run", "--plan", &plan, "--revision", &revision]);
+    let stages =
+        ["Op 10", "Op 20"].map(|label| id("stage", &["project", "add-stage", "--run", &run, "--label", label]));
+    pc.done(&["project", "set-active-stage", "--stage", &stages[0]]);
+    let scan = wedge(&pc);
+    let mesh = elements(&pc).into_iter().find(|id| *id != scan).unwrap();
+    let fine = made(&pc, &["mesh", "refine", "--mesh", &mesh, "--max-edge", "10mm"]);
+    let wall = made(&pc, &["compare", "thickness-wall", "--source", &fine, "--max-thickness", "200mm"]);
+    let on = ["compare", "thickness-create-points", "--field", &wall, "--snap", "10mm"];
+    // Two places on the lower face. A place in a corner has no value.
+    let at = ["60mm", "35mm", "0mm", "90mm", "35mm", "0mm"].map(|at| ["--at", at]).concat();
+    let limits = ["--lower", "1000mm", "--upper", "1001mm"];
+    let CValue::Obj(done) = pc.done(&[&on[..], &at, &limits].concat()) else { panic!() };
+    let CValue::Arr(outputs) = &done["outputs"] else { panic!("{done:?}") };
+    let [CValue::Str(first), CValue::Str(second)] = outputs.as_slice() else { panic!("{done:?}") };
+    // The numbers are those of the places that were made, whether they have a value yet or not.
+    pc.done(&["compare", "point-evaluate", "--points", second]);
+    let report = new_report(&pc);
+    pc.done(&["report", "export-html", "--resolved", &report, "--root", "root:out", "--name", "second.html"]);
+    let shown = html_texts(&std::fs::read_to_string(pc.base.join("out/second.html")).unwrap()).join(" ");
+    assert!(shown.contains("place 2 at ") && !shown.contains("place 1"), "{shown}");
+    pc.done(&["compare", "point-evaluate", "--points", first]);
+    let places = "2 of 2 places on a scan are outside their limits: place 1, place 2.";
+    for (format, shown) in all_formats(&pc, &report, "there") {
+        assert!(shown.contains("place 1 at ") && shown.contains("place 2 at "), "{format}: {shown}");
+        assert!(shown.contains("below the lower limit") && shown.contains("Op 10"), "{format}: {shown}");
+        assert!(!shown.contains("other scan result") && !shown.contains("scan comparison used"), "{format}: {shown}");
+        if ["PDF", "HTML"].contains(&format) {
+            assert!(shown.contains(places), "{format}: {shown}");
+        }
+    }
+    let table = csv_with(&pc, "there", "What was measured there");
+    assert!(table.contains("Place,Stage,") && table.contains(",Op 10,"), "{table}");
+
+    pc.done(&["project", "set-active-stage", "--stage", &stages[1]]);
+    pc.done(&["project", "remove-stage", "--stage", &stages[0]]);
+    let gone = "2 values are not in this report because their stages were removed: place 1 (outside its limits in \
+                Op 10), place 2 (outside its limits in Op 10).";
+    for (format, shown) in all_formats(&pc, &report, "gone") {
+        assert!(!shown.contains("place 1 at ") && !shown.contains("Places on scans"), "{format}: {shown}");
+        assert!(shown.contains(gone), "{format}: {shown}");
+    }
+}
+
 /// Another stage in use changes no result, and what was measured in a removed stage is named and not shown.
 #[test]
 fn a_comparison_belongs_to_the_stage_of_its_scan() {
@@ -1467,4 +1521,32 @@ fn the_guide_to_the_first_program_works_as_written() {
     }
     assert_eq!((worked, refused), (9, 8));
     assert!(pc.base.join("work/bracket.pdf").exists() && pc.base.join("work/part1.dfq").exists());
+}
+
+/// The worst place of a part can be too far away for a comparison to judge it. The first page says so.
+#[test]
+fn points_beyond_the_search_distance_are_on_the_first_page() {
+    let pc = Computer::new("too-far");
+    let scan = wedge(&pc);
+    let mesh = elements(&pc).into_iter().find(|id| *id != scan).unwrap();
+    // No distance is known beyond a kilometre.
+    let clouds = [("known", "60 37 -5"), ("some", "60 37 -5; 60 39 -2000000"), ("unknown", "60 39 -2000000")];
+    for (name, far) in clouds {
+        let points = format!("60 35 0; 62 35 0.01; 62 37 -3; {far}");
+        let below =
+            element(&pc, &["geo", "create-point-set", "--name", name, "--unit", "mm", "--coordinates", &points]);
+        let compare = ["compare", "surface-actual", "--actual", &below, "--reference", &mesh, "--method", "normal"];
+        pc.done(&[&compare[..], &["--max-distance", if name == "unknown" { "4 mm" } else { "1 mm" }]].concat());
+    }
+    let id = new_report(&pc);
+    pc.done(&["report", "export-pdf", "--resolved", &id, "--root", "root:out", "--name", "a.pdf"]);
+    let shown = pdf_pages(&std::fs::read(pc.base.join("out/a.pdf")).unwrap()).swap_remove(0);
+    let why = "not judged, because the reference is more than";
+    for said in [
+        format!("were {why} 1.0000 mm away: the farthest is 5.0000 mm away. The deviations"),
+        format!("were {why} 1.0000 mm away: the farthest is at least 5.0000 mm away. The deviations"),
+        format!("was {why} 4.0000 mm away. The deviations"),
+    ] {
+        assert_eq!(shown.matches(&said).count(), 1, "{said}: {shown}");
+    }
 }
