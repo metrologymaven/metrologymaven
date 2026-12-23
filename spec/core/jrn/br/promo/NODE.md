@@ -33,7 +33,7 @@ Moves work from a source branch onto a target branch. A fast-forward moves the t
 
 ## Requirements
 
-- **REQ-CORE.JRN.BR.PROMO-001** When the state at which the target is, after any undo or redo on it, is an ancestor of the source head, promotion shall move the target head to the source head with one `head_move` entry and re-execute nothing.
+- **REQ-CORE.JRN.BR.PROMO-001** When the state at which the target is, after any undo or redo on it, is an ancestor of the source head, and nothing between them was undone on the target, promotion shall move the target to the state of the source head with one entry and re-execute nothing.
 - **REQ-CORE.JRN.BR.PROMO-002** When promotion is not a fast-forward, the journal shall obtain re-executed entries from the wired `Rebaser`, append them on the target branch in order, each with `promoted_from` naming the source head, and append nothing if any step's outcome is not `IDENTICAL` or `EQUIVALENT`.
 - **REQ-CORE.JRN.BR.PROMO-003** `journal.promote_branch@1` shall be side-effect class W2, and if the target is protected, then it shall return `policy` with reason `target_protected`.
 - **REQ-CORE.JRN.BR.PROMO-004** `journal.promote_protected_branch@1` shall be side-effect class W3 and need no confirmation (D-072); if the call names an assertion that the wired `AssertionCheck` does not confirm over the promotion's pre-image, then it shall return `policy` with reason `no_assertion` and commit nothing.
