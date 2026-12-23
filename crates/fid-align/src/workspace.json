@@ -595,7 +595,8 @@
             "null"
           ],
           "x-quantity": "length",
-          "description": "What is left of the locked deviations, metres. With six locks the largest deviation itself; with more it is estimated from how the changes shrink, not a proven bound, and null when they do not shrink steadily."
+          "description": "What is left of the locked deviations, metres. With six locks the largest deviation itself; with more it is estimated from how the changes shrink, not a proven bound, and null when they do not shrink steadily.",
+          "x-unit": "m"
         },
         "unsettled": {
           "type": "array",
@@ -852,7 +853,8 @@
             "null"
           ],
           "x-quantity": "length",
-          "description": "What is left of the locked deviations, metres. With six locks the largest deviation itself; with more it is estimated from how the changes shrink, not a proven bound, and null when they do not shrink steadily."
+          "description": "What is left of the locked deviations, metres. With six locks the largest deviation itself; with more it is estimated from how the changes shrink, not a proven bound, and null when they do not shrink steadily.",
+          "x-unit": "m"
         },
         "unsettled": {
           "type": "array",
