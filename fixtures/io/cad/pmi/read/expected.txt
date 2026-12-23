@@ -11,10 +11,24 @@ scan 2
 item 63 class=semantic kind=tolerance reason=- types=FLATNESS_TOLERANCE links=- unresolved=999 refs=- presented_by=- values=62:LENGTH_MEASURE:0.05:10:14:mm
 count 1
 scan 1
+== datum_targets.stp
+item 50 class=semantic kind=datum_feature reason=- types=COMPOSITE_SHAPE_ASPECT+DATUM_FEATURE+SHAPE_ASPECT links=30,31 unresolved=- refs=- presented_by=- values=- defined_by=- placements=- other=- relations=113:50>71:-near
+item 51 class=semantic kind=shape_aspect reason=- types=SHAPE_ASPECT links=30 unresolved=- refs=- presented_by=- values=-
+item 52 class=semantic kind=shape_aspect reason=- types=SHAPE_ASPECT links=31 unresolved=- refs=- presented_by=- values=-
+item 53 class=semantic kind=shape_aspect reason=- types=SHAPE_ASPECT links=32 unresolved=- refs=- presented_by=- values=-
+item 56 class=semantic kind=datum reason=- types=DATUM links=30,31,32 unresolved=- refs=- presented_by=- values=- defined_by=50,70,71 placements=- other=- relations=-
+item 70 class=semantic kind=datum_target reason=- types=PLACED_DATUM_TARGET_FEATURE links=32 unresolved=- refs=- presented_by=- values=80:LENGTH_MEASURE:10.:10:14:mm;81:LENGTH_MEASURE:5.0:10:14:mm defined_by=53 placements=84:1.5/2.E1/3:0./0./1.:-:14:mm other=85 relations=111:110>70:-
+item 71 class=semantic kind=datum_target reason=- types=PLACED_DATUM_TARGET_FEATURE links=- unresolved=- refs=- presented_by=- values=- defined_by=- placements=- other=90 relations=113:50>71:-near
+item 100 class=semantic kind=datum_feature reason=- types=DATUM_FEATURE links=33 unresolved=- refs=- presented_by=- values=- defined_by=- placements=- other=- relations=103:100>101:+datum feature;104:100>53:-other
+item 101 class=semantic kind=shape_aspect reason=- types=SHAPE_ASPECT links=33 unresolved=- refs=- presented_by=- values=-
+item 105 class=semantic kind=datum reason=- types=DATUM links=33 unresolved=- refs=- presented_by=- values=- defined_by=100 placements=- other=- relations=106:100>105:+datum feature
+item 110 class=semantic kind=shape_aspect reason=- types=COMPOSITE_GROUP_SHAPE_ASPECT links=33 unresolved=- refs=- presented_by=- values=-
+count 11
+scan 11
 == datums_dims.stp
 item 74 class=graphic_only kind=presentation reason=- types=ANNOTATION_CURVE_OCCURRENCE links=- unresolved=- refs=- presented_by=- values=-
-item 100 class=semantic kind=datum_feature reason=- types=DATUM_FEATURE links=31 unresolved=- refs=- presented_by=- values=-
-item 102 class=semantic kind=datum reason=- types=DATUM links=31 unresolved=- refs=- presented_by=- values=-
+item 100 class=semantic kind=datum_feature reason=- types=DATUM_FEATURE links=31 unresolved=- refs=- presented_by=- values=- defined_by=- placements=- other=- relations=-
+item 102 class=semantic kind=datum reason=- types=DATUM links=31 unresolved=- refs=- presented_by=- values=- defined_by=100 placements=- other=- relations=-
 item 104 class=semantic kind=datum_reference reason=- types=DATUM_REFERENCE_COMPARTMENT links=- unresolved=- refs=102 presented_by=- values=-
 item 105 class=semantic kind=datum_system reason=- types=DATUM_SYSTEM links=- unresolved=- refs=104 presented_by=- values=-
 item 106 class=semantic kind=shape_aspect reason=- types=SHAPE_ASPECT links=32,33 unresolved=- refs=- presented_by=- values=-
@@ -30,12 +44,12 @@ item 127 class=semantic kind=plus_minus reason=- types=PLUS_MINUS_TOLERANCE link
 item 128 class=semantic kind=limits_and_fits reason=- types=LIMITS_AND_FITS links=- unresolved=- refs=- presented_by=- values=-
 item 130 class=semantic kind=dimension reason=- types=DIMENSIONAL_LOCATION links=31,32,33 unresolved=- refs=100,106 presented_by=- values=-
 item 133 class=semantic kind=dimension_representation reason=- types=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION links=- unresolved=- refs=130 presented_by=- values=131:LENGTH_MEASURE:40:10:14:mm
-item 135 class=unsupported kind=unknown reason=type_not_supported types=ANGULAR_SIZE links=- unresolved=- refs=106 presented_by=- values=-
+item 135 class=semantic kind=dimension reason=- types=ANGULAR_SIZE links=32,33 unresolved=- refs=106 presented_by=- values=-
 item 137 class=semantic kind=tolerance reason=- types=ANGULARITY_TOLERANCE links=32,33 unresolved=- refs=106 presented_by=- values=136:PLANE_ANGLE_MEASURE:0.5:11:14:radian
-item 138 class=unsupported kind=unknown reason=type_not_supported types=TOLERANCE_ZONE links=- unresolved=- refs=109,139 presented_by=- values=-
-item 139 class=unsupported kind=unknown reason=type_not_supported types=TOLERANCE_ZONE_FORM links=- unresolved=- refs=- presented_by=- values=-
-item 140 class=semantic kind=datum_target reason=- types=DATUM_TARGET links=34 unresolved=- refs=- presented_by=- values=-
-item 142 class=semantic kind=datum_feature reason=- types=COMPOSITE_SHAPE_ASPECT+DATUM_FEATURE+SHAPE_ASPECT links=30 unresolved=- refs=- presented_by=- values=-
+item 138 class=semantic kind=tolerance_zone reason=- types=TOLERANCE_ZONE links=- unresolved=- refs=109,139 presented_by=- values=-
+item 139 class=semantic kind=tolerance_zone reason=- types=TOLERANCE_ZONE_FORM links=- unresolved=- refs=- presented_by=- values=-
+item 140 class=semantic kind=datum_target reason=- types=DATUM_TARGET links=34 unresolved=- refs=- presented_by=- values=- defined_by=- placements=- other=- relations=-
+item 142 class=semantic kind=datum_feature reason=- types=COMPOSITE_SHAPE_ASPECT+DATUM_FEATURE+SHAPE_ASPECT links=30 unresolved=- refs=- presented_by=- values=- defined_by=- placements=- other=- relations=-
 item 144 class=unsupported kind=tolerance reason=two_tolerance_types types=FLATNESS_TOLERANCE+GEOMETRIC_TOLERANCE+STRAIGHTNESS_TOLERANCE links=- unresolved=- refs=110 presented_by=- values=-
 item 145 class=unsupported kind=unknown reason=mixed_kinds types=DATUM+DATUM_FEATURE+SHAPE_ASPECT links=- unresolved=- refs=- presented_by=- values=-
 item 150 class=semantic kind=presentation reason=- types=TESSELLATED_ANNOTATION_OCCURRENCE links=- unresolved=- refs=109,120 presented_by=- values=-
@@ -46,9 +60,15 @@ item 157 class=graphic_only kind=presentation reason=- types=ANNOTATION_OCCURREN
 item 160 class=unsupported kind=datum_feature reason=mixed_presentation types=ANNOTATION_OCCURRENCE+DATUM_FEATURE+SHAPE_ASPECT+STYLED_ITEM links=- unresolved=- refs=- presented_by=- values=-
 item 161 class=graphic_only kind=presentation reason=- types=ANNOTATION_CURVE_OCCURRENCE+ANNOTATION_OCCURRENCE+GEOMETRIC_REPRESENTATION_ITEM+REPRESENTATION_ITEM+STYLED_ITEM links=- unresolved=- refs=- presented_by=- values=-
 item 163 class=semantic kind=tolerance reason=- types=STRAIGHTNESS_TOLERANCE links=30 unresolved=995 refs=110 presented_by=- values=162:LENGTH_MEASURE:0.3:995:-:unresolved
-item 166 class=semantic kind=tolerance reason=- types=ROUNDNESS_TOLERANCE links=30 unresolved=- refs=110 presented_by=- values=165:LENGTH_MEASURE:5.E-01:164:-:unresolved
-count 35
-scan 35
+item 166 class=semantic kind=tolerance reason=- types=ROUNDNESS_TOLERANCE links=30 unresolved=- refs=110 presented_by=- values=165:LENGTH_MEASURE:5.E-01:164:-:um
+item 171 class=semantic kind=tolerance_zone reason=- types=PROJECTED_ZONE_DEFINITION links=- unresolved=- refs=106,138 presented_by=- values=170:LENGTH_MEASURE:20.:10:14:mm
+item 172 class=semantic kind=tolerance_relation reason=- types=GEOMETRIC_TOLERANCE_RELATIONSHIP links=- unresolved=- refs=109,118 presented_by=- values=-
+item 173 class=semantic kind=tolerance reason=- types=GEOMETRIC_TOLERANCE+SURFACE_PROFILE_TOLERANCE+UNEQUALLY_DISPOSED_GEOMETRIC_TOLERANCE links=30 unresolved=998 refs=114 presented_by=- values=117:LENGTH_MEASURE:0.02:10:14:mm;108:LENGTH_MEASURE:0.1:10:14:mm
+item 174 class=semantic kind=tolerance_zone reason=- types=RUNOUT_ZONE_DEFINITION links=- unresolved=- refs=138,175 presented_by=- values=-
+item 175 class=semantic kind=tolerance_zone reason=- types=RUNOUT_ZONE_ORIENTATION links=- unresolved=- refs=- presented_by=- values=136:PLANE_ANGLE_MEASURE:0.5:11:14:radian
+item 176 class=unsupported kind=unknown reason=type_not_supported types=NON_UNIFORM_ZONE_DEFINITION links=- unresolved=- refs=138 presented_by=- values=-
+count 41
+scan 41
 == flatness_semantic.stp
 item 60 class=semantic kind=shape_aspect reason=- types=SHAPE_ASPECT links=30 unresolved=- refs=- presented_by=- values=-
 item 63 class=semantic kind=tolerance reason=- types=FLATNESS_TOLERANCE links=30 unresolved=- refs=60 presented_by=74 values=62:LENGTH_MEASURE:0.05:10:14:mm
@@ -61,6 +81,6 @@ count 1
 scan 1
 == unknown_complex.stp
 item 60 class=semantic kind=shape_aspect reason=- types=SHAPE_ASPECT links=30 unresolved=- refs=- presented_by=- values=-
-item 63 class=unsupported kind=tolerance reason=type_not_supported types=GEOMETRIC_TOLERANCE+GEOMETRIC_TOLERANCE_WITH_MAXIMUM_TOLERANCE+GEOMETRIC_TOLERANCE_WITH_MODIFIERS+STRAIGHTNESS_TOLERANCE links=- unresolved=- refs=60 presented_by=- values=-
+item 63 class=unsupported kind=tolerance reason=type_not_supported types=GEOMETRIC_TOLERANCE+GEOMETRIC_TOLERANCE_WITH_MODIFIERS+GEOMETRIC_TOLERANCE_WITH_NO_SUCH_LEAF+STRAIGHTNESS_TOLERANCE links=- unresolved=- refs=60 presented_by=- values=-
 count 2
 scan 2

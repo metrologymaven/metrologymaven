@@ -37,6 +37,7 @@ pub mod geom;
 pub mod header;
 mod parse;
 mod print;
+pub mod product;
 mod real;
 mod text;
 
@@ -49,6 +50,7 @@ pub use header::{
     StepLengthUnit, StepSchema, Uncertainty, UnitContext, WarningDetail,
 };
 pub use print::{print, print_with, PrintOptions, RealStyle};
+pub use product::{products, Products};
 
 use fid_io_reg::{BoundedSource, Budget, LimitRequest, Principal, UntrustedText};
 use std::collections::BTreeMap;

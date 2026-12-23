@@ -525,6 +525,25 @@ fn ac2_cancel_own_job() {
     assert_eq!(journal.entries(), vec![JournalEffect { event_type: "job.cancel_job@1", job: id }]);
 }
 
+/// The ID of a person on Windows has a capital `S`; it owns and cancels a job as any other, and in no other
+/// spelling.
+#[test]
+fn a_windows_user_cancels_their_own_job() {
+    let sid = "S-1-5-21-1-2-3-1001";
+    let svc = service(2, None);
+    let journal = RecordJournal::default();
+    let gate = Arc::new(Gate::default());
+    let owner = caller(PrincipalKind::Script, sid);
+    let id = svc.submit_as(&owner, held(&gate), opts()).unwrap();
+    assert_eq!(svc.owner(id).unwrap(), owner);
+    let other = caller(PrincipalKind::Script, "S-1-5-21-1-2-3-1002");
+    assert!(run(&svc, &journal, &other, CANCEL_JOB, &job_param(id)).is_err());
+    run(&svc, &journal, &owner, CANCEL_JOB, &job_param(id)).unwrap();
+    let waited = run(&svc, &journal, &owner, WAIT_JOB, &format!("{{\"job\":\"{id}\",\"timeout\":60}}")).unwrap();
+    assert_eq!(s(get(&waited, "state")), "cancelled");
+    assert!(PrincipalId::parse(&sid.to_lowercase()).is_err());
+}
+
 /// A repeated cancel while the handler has not yet returned commits nothing more.
 #[test]
 fn cancel_twice_while_running_commits_once() {

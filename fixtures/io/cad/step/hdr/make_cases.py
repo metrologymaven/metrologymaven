@@ -361,8 +361,34 @@ FIXTURES["dup_measure.stp"] = step_file(
         ctx(14, [10], [13]), shape(20, 14),
     ])
 
+FIXTURES["parametric_two.stp"] = step_file(
+    "parametric_two.stp", "AC-5: a model context in millimetre and two contexts of pcurves without units.",
+    one(SCHEMA_242), [
+        POINT, MM, RAD, SR, ctx(14, [10, 11, 12]), shape(20, 14),
+        "#30=CARTESIAN_POINT('',(0.,0.));",
+        PARAMETRIC.format(31, 2), "#32=DEFINITIONAL_REPRESENTATION('',(#30),#31);",
+        PARAMETRIC.format(33, 2), "#34=DEFINITIONAL_REPRESENTATION('',(#30),#33);",
+    ])
+
+FIXTURES["parametric_3d_beside.stp"] = step_file(
+    "parametric_3d_beside.stp", "AC-10: beside a model context in millimetre, a parametric one of three dimensions "
+    "with geometry and without a unit.", one(SCHEMA_242), [
+        POINT, MM, RAD, SR, ctx(14, [10, 11, 12]), shape(20, 14), PARAMETRIC.format(31, 3), shape(21, 31),
+    ])
+
+FIXTURES["parametric_no_dimension.stp"] = step_file(
+    "parametric_no_dimension.stp", "AC-10: beside a model context in millimetre, a parametric one that states no "
+    "dimension.", one(SCHEMA_242), [
+        POINT, MM, RAD, SR, ctx(14, [10, 11, 12]), shape(20, 14), PARAMETRIC.format(31, "$"), shape(21, 31),
+    ])
+
 # (fixture, caller unit or None, override_unit)
 CASES = [
+    ("parametric_two.stp", None, False),
+    ("parametric_two.stp", "mm", False),
+    ("parametric_3d_beside.stp", None, False),
+    ("parametric_3d_beside.stp", "mm", False),
+    ("parametric_no_dimension.stp", None, False),
     ("ap242_mm.stp", None, False),
     ("ap242_mm.stp", "mm", False),
     ("ap242_mm.stp", "in", False),

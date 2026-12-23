@@ -365,10 +365,13 @@ pub struct StepHeaderInfo {
     pub description: FileDescription,
     /// Every context with a length unit (declared or given), by entity number.
     pub contexts: BTreeMap<u64, UnitContext>,
-    /// Contexts that declare no length unit and need none: those that own no geometry (when
-    /// the caller gave no unit), and the two-dimensional parametric contexts of pcurves, whose
-    /// coordinates are surface parameters (a caller unit is not applied to them).
+    /// Contexts that declare no length unit and need none, ascending: those that own no geometry
+    /// (when the caller gave no unit), and the two-dimensional parametric contexts of pcurves,
+    /// whose coordinates are surface parameters (a caller unit is not applied to them).
     pub unitless: Vec<u64>,
+    /// How many of `unitless` are two-dimensional parametric contexts, the parameter space of
+    /// pcurves (REQ-IO.CAD.STEP.HDR-005).
+    pub parametric: u64,
     /// Factor warnings, sorted by entity and code, without repeats.
     pub warnings: Vec<HeaderWarning>,
 }
@@ -1056,6 +1059,8 @@ pub fn resolve_header(file: &P21File, opts: &HeaderOptions) -> Result<StepHeader
     let given = opts.unit.map(StepLengthUnit::from);
 
     let mut context_ids = BTreeSet::new();
+    let mut unitless = Vec::new();
+    let mut parametric = 0u64;
     for (n, inst) in &file.data {
         let mut marks = 0usize;
         for (p, _) in &inst.parts {
@@ -1067,6 +1072,12 @@ pub fn resolve_header(file: &P21File, opts: &HeaderOptions) -> Result<StepHeader
             0 => {}
             1 => {
                 bounded(inst)?;
+                // There is one for every pcurve, so those without any unit count towards no limit.
+                if part(inst, *n, "GLOBAL_UNIT_ASSIGNED_CONTEXT")?.is_none() && is_parameter_space(inst, *n)? {
+                    parametric = parametric.saturating_add(1);
+                    unitless.push(*n);
+                    continue;
+                }
                 if context_ids.len() >= opts.max_contexts {
                     return Err(limit(HeaderBound::Contexts, opts.max_contexts));
                 }
@@ -1079,7 +1090,6 @@ pub fn resolve_header(file: &P21File, opts: &HeaderOptions) -> Result<StepHeader
 
     let mut walk = Walk::new(file);
     let mut contexts = BTreeMap::new();
-    let mut unitless = Vec::new();
     for &c in &context_ids {
         let inst = get(file, c)?;
         let unit_part = part(inst, c, "GLOBAL_UNIT_ASSIGNED_CONTEXT")?;
@@ -1126,6 +1136,7 @@ pub fn resolve_header(file: &P21File, opts: &HeaderOptions) -> Result<StepHeader
         if length.is_none() && is_parameter_space(inst, c)? {
             // Its coordinates are surface parameters: no length to scale, by the file's unit
             // or the caller's.
+            parametric = parametric.saturating_add(1);
             unitless.push(c);
             continue;
         }
@@ -1175,6 +1186,7 @@ pub fn resolve_header(file: &P21File, opts: &HeaderOptions) -> Result<StepHeader
         );
     }
 
+    unitless.sort_unstable();
     Ok(StepHeaderInfo {
         schema,
         raw_schema,
@@ -1183,6 +1195,7 @@ pub fn resolve_header(file: &P21File, opts: &HeaderOptions) -> Result<StepHeader
         description,
         contexts,
         unitless,
+        parametric,
         warnings: walk.warnings.into_iter().collect(),
     })
 }
@@ -1381,6 +1394,15 @@ impl StepHeaderInfo {
     /// `too_large` with field `step.units`, and nothing is declared. A value over
     /// `IO.REG.PROV`'s size limit fails as it does there; nothing is truncated.
     pub fn record_provenance(&self, b: &mut ProvenanceBuilder) -> Result<(), ProvError> {
+        for (key, value) in self.provenance_items()? {
+            b.declare(&key, value)?;
+        }
+        Ok(())
+    }
+
+    /// The items [`StepHeaderInfo::record_provenance`] declares, for a reader that hands them to
+    /// the import skeleton (`IO.REG.ENV.IMPORT`) instead of a builder.
+    pub fn provenance_items(&self) -> Result<Vec<(String, UntrustedText)>, ProvError> {
         let groups = self.unit_groups();
         let affected = self.not_declared();
         let runs = if affected.is_empty() { Vec::new() } else { self.not_declared_runs() };
@@ -1395,38 +1417,40 @@ impl StepHeaderInfo {
         if planned > MAX_DECLARED {
             return Err(ProvError::TooLarge { field: "step.units", limit: MAX_DECLARED as u64 });
         }
-        b.declare("step.schema", mine(self.schema.as_str()))?;
-        b.declare("step.schema_identifier", self.raw_schema.to_untrusted())?;
-        b.declare("step.originating_system", self.originating_system.to_untrusted())?;
-        b.declare("step.file_name", self.file_name.name.to_untrusted())?;
-        b.declare("step.time_stamp", self.file_name.time_stamp.to_untrusted())?;
-        b.declare("step.author", UntrustedText::from_string(json_list(&self.file_name.author)))?;
-        b.declare("step.organization", UntrustedText::from_string(json_list(&self.file_name.organization)))?;
-        b.declare("step.preprocessor_version", self.file_name.preprocessor_version.to_untrusted())?;
-        b.declare("step.authorization", self.file_name.authorization.to_untrusted())?;
-        b.declare("step.description", UntrustedText::from_string(json_list(&self.description.description)))?;
-        b.declare("step.implementation_level", self.description.implementation_level.to_untrusted())?;
-        b.declare("step.contexts", mine(&self.contexts.len().to_string()))?;
+        let mut out: Vec<(String, UntrustedText)> = Vec::with_capacity(planned);
+        let mut declare = |key: &str, value: UntrustedText| out.push((key.to_string(), value));
+        declare("step.schema", mine(self.schema.as_str()));
+        declare("step.schema_identifier", self.raw_schema.to_untrusted());
+        declare("step.originating_system", self.originating_system.to_untrusted());
+        declare("step.file_name", self.file_name.name.to_untrusted());
+        declare("step.time_stamp", self.file_name.time_stamp.to_untrusted());
+        declare("step.author", UntrustedText::from_string(json_list(&self.file_name.author)));
+        declare("step.organization", UntrustedText::from_string(json_list(&self.file_name.organization)));
+        declare("step.preprocessor_version", self.file_name.preprocessor_version.to_untrusted());
+        declare("step.authorization", self.file_name.authorization.to_untrusted());
+        declare("step.description", UntrustedText::from_string(json_list(&self.description.description)));
+        declare("step.implementation_level", self.description.implementation_level.to_untrusted());
+        declare("step.contexts", mine(&self.contexts.len().to_string()));
         if !self.unitless.is_empty() {
-            b.declare("step.unitless_contexts", mine(&self.unitless.len().to_string()))?;
+            declare("step.unitless_contexts", mine(&self.unitless.len().to_string()));
         }
         if mixed {
-            b.declare("step.units.mixed", mine("true"))?;
+            declare("step.units.mixed", mine("true"));
         }
         for (k, (signature, count, first)) in groups.iter().enumerate() {
             let value = format!("{signature} contexts={count} first=#{first}");
-            b.declare(&format!("step.units.group_{}", k + 1), mine(&value))?;
+            declare(&format!("step.units.group_{}", k + 1), mine(&value));
         }
         if !affected.is_empty() {
             let overridden = affected.iter().filter(|c| c.source == UnitSource::Override).count();
             let summary =
                 format!("contexts={} override={} caller={}", affected.len(), overridden, affected.len() - overridden);
-            b.declare("step.units.not_declared", mine(&summary))?;
+            declare("step.units.not_declared", mine(&summary));
             for (k, piece) in runs.iter().enumerate() {
-                b.declare(&format!("step.units.not_declared_{}", k + 1), mine(piece))?;
+                declare(&format!("step.units.not_declared_{}", k + 1), mine(piece));
             }
         }
-        Ok(())
+        Ok(out)
     }
 
     /// `(signature, context count, first context)` per distinct signature, in order of the

@@ -169,7 +169,7 @@ fn every_oracle_case_matches() {
             blocks.last_mut().unwrap().1.push(line.to_string());
         }
     }
-    assert_eq!(blocks.len(), 48);
+    assert_eq!(blocks.len(), 53);
     for (head, want) in &blocks {
         let mut it = head.split(' ');
         let name = it.next().unwrap();
@@ -222,6 +222,52 @@ fn ac3_ap209_is_step_schema_unsupported() {
             assert_eq!(raw, UntrustedText::new("AP209_MULTIDISCIPLINARY_ANALYSIS_AND_DESIGN_MIM_LF"))
         }
         other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn ac5_contexts_of_pcurves_need_no_unit() {
+    let bytes = std::fs::read(dir().join("parametric_two.stp")).unwrap();
+    let file = parse(&bytes).unwrap();
+    for unit in [None, Some(LengthUnit::Mm)] {
+        let info = resolve_header(&file, &HeaderOptions { unit, ..HeaderOptions::default() }).unwrap();
+        assert_eq!((info.contexts.len(), info.parametric, info.unitless.as_slice()), (1, 2, [31, 33].as_slice()));
+        assert_eq!(info.contexts[&14].length_unit, StepLengthUnit::Mm);
+    }
+    // They count towards no limit either.
+    let few = HeaderOptions { max_contexts: 1, ..HeaderOptions::default() };
+    assert!(resolve_header(&file, &few).is_ok());
+}
+
+/// A parametric context of three dimensions, or of none stated, holds lengths. A model context
+/// with a unit beside it does not hide that it has none.
+#[test]
+fn ac10_a_parametric_context_that_is_not_flat_needs_a_unit() {
+    for (name, context) in
+        [("parametric_3d_beside.stp", 31), ("parametric_no_dimension.stp", 31), ("parametric_3d.stp", 14)]
+    {
+        assert_eq!(
+            resolve(name, None, false).unwrap_err(),
+            HeaderError::UnitRequired { context: Some(context) },
+            "{name}"
+        );
+        let info = resolve(name, Some(LengthUnit::Mm), false).unwrap();
+        assert_eq!((info.contexts[&context].source, info.parametric), (UnitSource::Caller, 0), "{name}");
+        assert!(info.unitless.is_empty(), "{name}");
+    }
+}
+
+/// A flat parametric context that assigns only an angle is skipped and counted too.
+#[test]
+fn a_parametric_context_with_an_angle_only_is_counted() {
+    let text = String::from_utf8(read("parametric.stp")).unwrap().replace(
+        "#15=(GEOMETRIC_REPRESENTATION_CONTEXT(2)",
+        "#15=(GEOMETRIC_REPRESENTATION_CONTEXT(2)GLOBAL_UNIT_ASSIGNED_CONTEXT((#11))",
+    );
+    assert!(text.contains("(2)GLOBAL_UNIT"));
+    for unit in [None, Some(LengthUnit::Mm)] {
+        let info = resolve_header(&parse(text.as_bytes()).unwrap(), &opts(unit, false)).unwrap();
+        assert_eq!((info.unitless.as_slice(), info.parametric), ([15].as_slice(), 1));
     }
 }
 
@@ -396,6 +442,7 @@ fn an_override_without_a_declared_unit_is_refused_naming_that_context() {
         description: Default::default(),
         contexts,
         unitless: Vec::new(),
+        parametric: 0,
         warnings: Vec::new(),
     };
     let o = opts(Some(LengthUnit::Mm), true);
@@ -675,7 +722,7 @@ fn fuzz_mutations_of_every_fixture_never_panic() {
         .filter(|n| n.ends_with(".stp"))
         .collect();
     names.sort();
-    assert_eq!(names.len(), 32);
+    assert_eq!(names.len(), 35);
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
     let mut resolved = 0;
     for name in &names {

@@ -635,7 +635,8 @@ fn unitless_2d_context_is_still_parameter_space() {
     let bytes = std::fs::read(dir().join("swept.stp")).unwrap();
     let file = parse(&bytes).unwrap();
     let header = resolve_header(&file, &HeaderOptions::default()).unwrap();
-    assert_eq!(header.unitless, [9205]);
+    assert_eq!((header.unitless.as_slice(), header.parametric), ([9205].as_slice(), 1));
+    assert!(!header.contexts.contains_key(&9205));
     let m = map_geometry(&file, &header, &GeomOptions::default()).unwrap();
     let given = map_with("swept.stp", Some(LengthUnit::Mm), &GeomOptions::default());
     assert_eq!(m.to_records(), given.to_records());
