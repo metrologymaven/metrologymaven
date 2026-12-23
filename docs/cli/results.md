@@ -60,7 +60,7 @@ A size cannot be compared with deviations, nor a deviation with sizes. Where the
 - Statistics leave them out, and give no index for their characteristic until you have excluded them with a reason.
 - What the source file calls bad stays bad.
 
-Forms and positions have the nominal 0. `fid` knows them by their names, such as Flatness, Roundness, True position or Rundlauf, and the answer names them (`read_as_form`). `Position X` is a coordinate and none of them.
+Forms and positions have the nominal 0. `fid` knows them by their names, such as Flatness, Roundness, True position or Rundlauf, and the answer names them (`read_as_form`). `Position` alone is none of them, because it can be a coordinate or the number of a line. If you say `limits_are=sizes` and the numbers look like something else, the answer warns (`limits_said_sizes`).
 
 Two limits without a nominal are compared, and the answer and the report say that nothing confirms them (`limits_not_confirmed`). A table with nominals is safer.
 

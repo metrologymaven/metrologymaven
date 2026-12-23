@@ -266,6 +266,7 @@ fn a_value_that_cannot_be_compared_with_its_limits_is_not_used() {
     let deviation = |i: u32| format!("P{i};Form;0.0{};mm;-0.5;0.5;", i % 4);
     let odd = "P30;Mixed;0.004;mm;299;301;OK".to_owned();
     let rows = (0..30).map(size).chain((0..30).map(deviation)).chain(good("Mixed")).chain([odd]).chain(good("Good"));
+    fs::write(lab.0.join("in/map.json"), MAP).unwrap();
     fs::write(lab.0.join("in/r.csv"), table(rows)).unwrap();
     let files = [("source", s("root:src/r.csv")), ("map", s("root:src/map.json"))];
     let how = [("source_software", s("G")), ("create_missing", CValue::Bool(true))];
@@ -361,7 +362,7 @@ fn no_index_without_enough_values_or_one_tolerance() {
         // The source passes one value beyond its limit, and writes one limit in two ways.
         let (value, upper) = if i == 3 { (25.021, "25.02") } else { (value, "25.020") };
         rows.push(format!("P{i};Judged;{value:.3};mm;24.980;{upper};CONFORMS"));
-        rows.push(format!("P{i};Mixed;{value:.3};{};;25.030;", if i == 4 { "in" } else { "mm" }));
+        rows.push(format!("P{i};Mixed;{value:.3};{};24.970;25.030;", if i == 4 { "in" } else { "mm" }));
         rows.push(format!("P{i};Same;25.020;mm;24.980;25.020;"));
     }
     lab.import("r.csv", &table(rows));

@@ -98,7 +98,8 @@ impl Calculated {
         let near = |deviation: &str| {
             let number = |text: &str| text.trim().parse::<f64>().ok();
             let (Some(deviation), Some(nominal)) = (number(deviation), number(&nominal)) else { return false };
-            deviation != 0.0 && (deviation - nominal).abs() <= nominal.abs() / 10.0
+            // Nearer to the nominal than to 0, as the rule of the kinds has it.
+            deviation != 0.0 && nominal != 0.0 && 2.0 * deviation * nominal.signum() >= nominal.abs()
         };
         let zero = |deviation: &&String| !against_zero(deviation).is_eq();
         let limits: Vec<&String> = [&stated.lower, &stated.upper].into_iter().flatten().filter(zero).collect();
@@ -106,7 +107,7 @@ impl Calculated {
         if sizes || stated.value.as_deref().is_some_and(near) {
             let (what, field) = if sizes { ("tolerances", "lower_limit and upper_limit") } else { ("value", "actual") };
             let column = format!(
-                "the {what} of the row are sizes close to the nominal {nominal}, and no deviations from it. Read them as \
+                "the {what} of the row are nearer to the nominal {nominal} than to 0, as sizes are, and no deviations from it. Read them as \
                  {field}"
             );
             return Err(error("deviations_are_sizes", column));

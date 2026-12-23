@@ -81,7 +81,9 @@ pub fn judge(numbers: Numbers<'_>) -> Kinds {
         }
         (Some(LimitsAre::Deviations), _) => Kinds::Same,
         (_, Kinds::Different(Mismatch::ValueIsDeviation)) if numbers.value_calculated => Kinds::Same,
-        (Some(LimitsAre::Format), Kinds::Unsaid | Kinds::Different(Mismatch::Unclear)) => Kinds::Same,
+        (Some(LimitsAre::Form | LimitsAre::Format), Kinds::Unsaid) => Kinds::Same,
+        // Beside a nominal the numbers say it: 100 for 300 with -0.01 fits no reading.
+        (Some(LimitsAre::Format), Kinds::Different(Mismatch::Unclear)) if nominal.is_none() => Kinds::Same,
         _ => found,
     }
 }
@@ -168,7 +170,14 @@ pub(crate) fn warnings(rows: &[super::SourceRow], table: bool) -> Vec<(&'static 
         name.unwrap_or_default().trim().chars().take(40).collect::<String>()
     };
     let (mut apart, mut unsaid, mut forms) = (Vec::new(), Vec::new(), Vec::new());
+    let mut against = Vec::new();
     for row in rows {
+        let by_numbers = || mismatch(Numbers { limits_are: None, ..row.numbers() });
+        if row.limits_are == Some(LimitsAre::Sizes)
+            && matches!(by_numbers(), Some(Mismatch::LimitsAreDeviations | Mismatch::ValueIsDeviation))
+        {
+            against.push(name(row));
+        }
         match judge(row.numbers()) {
             Kinds::Different(why) => apart.push((name(row), why)),
             Kinds::Unsaid => unsaid.push(name(row)),
@@ -191,13 +200,18 @@ pub(crate) fn warnings(rows: &[super::SourceRow], table: bool) -> Vec<(&'static 
         said.push((
             "limits_not_comparable",
             format!(
-                "{} not compared with their limits: {}. For {first}, {}. They are neither inside nor outside, and no \
+                "{} not compared with the limits of the file: {}. For {first}, {}. They are neither inside nor outside, and no \
                  statistics use them. {what}",
                 results(apart.len()),
                 all(&names),
                 words(*why)
             ),
         ));
+    }
+    if !against.is_empty() {
+        let text =
+            "compared as sizes, as the map or the reading says, and the numbers look like a size beside deviations";
+        said.push(("limits_said_sizes", format!("{} {text}: {}. Check them", results(against.len()), all(&against))));
     }
     if !unsaid.is_empty() {
         said.push((
@@ -218,11 +232,11 @@ pub(crate) fn warnings(rows: &[super::SourceRow], table: bool) -> Vec<(&'static 
 }
 
 /// The names of forms and positions, in English, German, French, Spanish and Italian.
-const FORMS: &str = "flatness|straightness|roundness|circularity|cylindricity|position|true position|positional tolerance|\
+const FORMS: &str = "flatness|straightness|roundness|circularity|cylindricity|true position|positional tolerance|\
     concentricity|coaxiality|symmetry|parallelism|perpendicularity|squareness|angularity|runout|run out|circular runout|\
     total runout|line profile|surface profile|profile of a line|profile of a surface|ebenheit|geradheit|rundheit|\
     kreisform|zylinderform|zylindrizit\u{e4}t|positionstoleranz|konzentrizit\u{e4}t|koaxialit\u{e4}t|symmetrie|\
-    parallelit\u{e4}t|rechtwinkligkeit|neigung|rundlauf|planlauf|gesamtlauf|linienform|fl\u{e4}chenform|plan\u{e9}it\u{e9}|\
+    parallelit\u{e4}t|rechtwinkligkeit|rundlauf|planlauf|gesamtlauf|linienform|fl\u{e4}chenform|plan\u{e9}it\u{e9}|\
     rectitude|circularit\u{e9}|cylindricit\u{e9}|concentricit\u{e9}|coaxialit\u{e9}|parall\u{e9}lisme|perpendicularit\u{e9}|\
     battement|planitud|rectitud|redondez|cilindricidad|concentricidad|coaxialidad|paralelismo|perpendicularidad|\
     planarit\u{e0}|rettilineit\u{e0}|circolarit\u{e0}|cilindricit\u{e0}|concentricit\u{e0}|coassialit\u{e0}|parallelismo|\
@@ -257,6 +271,16 @@ impl super::SourceRow {
         let named = [&self.measurand, &self.characteristic].into_iter().flatten().any(|name| is_form(name));
         // Beside a nominal of its own size a limit is that of a size.
         let zone = nominal.is_none_or(|n| n == 0.0 || Some(n) == upper || upper.is_some_and(|u| u <= n / 10.0));
+        // No zone is wider than 10 mm, and no angle is one.
+        let widest = match self.unit.as_deref().map(str::trim) {
+            Some("mm") | None => 10.0,
+            Some("um" | "\u{b5}m" | "\u{3bc}m") => 10_000.0,
+            Some("in" | "inch" | "\"") => 0.4,
+            Some("cm") => 1.0,
+            Some("m") => 0.01,
+            Some(_) => 0.0,
+        };
+        let zone = zone && upper.is_some_and(|u| u <= widest) && number(&self.value).is_some_and(|v| v >= 0.0);
         if named
             && self.limits_are.is_none()
             && upper.is_some_and(|u| u > 0.0)
@@ -291,6 +315,8 @@ mod tests {
         assert_eq!(judged("9.5", None, Some("9"), None, sizes, false), None);
         assert_eq!(judged("9.5", None, Some("9"), None, format, false), None);
         assert_eq!(judged("299.5", three, Some("-0.01"), None, format, false), Some(LimitsAreDeviations));
+        assert_eq!(judged("100", three, Some("-0.01"), None, format, false), Some(Unclear));
+        assert_eq!(judged("299.5", Some("0"), Some("-0.01"), None, format, false), Some(Unclear));
         assert_eq!(judged("0.01", None, None, Some("0.02"), None, false), Some(Unclear));
         assert_eq!(judged("0.01", None, None, Some("0.02"), form, false), None);
         assert_eq!(judged("0.005", Some("0.1"), None, Some("0.1"), form, false), None);
@@ -308,7 +334,17 @@ mod tests {
         {
             assert!(is_form(name), "{name}");
         }
-        for name in ["Position X", "Bore", "Flatnesses", "Composition", "Profile height", "Diameter position", ""] {
+        for name in [
+            "Position 5",
+            "Neigung 1",
+            "Position X",
+            "Bore",
+            "Flatnesses",
+            "Composition",
+            "Profile height",
+            "Diameter position",
+            "",
+        ] {
             assert!(!is_form(name), "{name}");
         }
         let taken = |nominal: Option<&str>, lower: Option<&str>, upper: Option<&str>| {
@@ -318,6 +354,7 @@ mod tests {
                 nominal: own(nominal),
                 lower_limit: own(lower),
                 upper_limit: own(upper),
+                value: own(Some("0.01")),
                 ..Default::default()
             };
             row.as_form().limits_are == Some(LimitsAre::Form)
@@ -325,7 +362,7 @@ mod tests {
         assert!(taken(None, None, Some("0.02")) && taken(Some("0"), Some("0"), Some("0.02")));
         assert!(taken(Some("0.02"), None, Some("0.02")) && taken(Some("300"), None, Some("0.02")));
         assert!(!taken(Some("300"), None, Some("300.01")) && !taken(None, Some("-0.01"), Some("0.01")));
-        assert!(!taken(None, Some("0.01"), None));
+        assert!(!taken(None, Some("0.01"), None) && !taken(None, None, Some("300.01")));
     }
 
     /// The side and the outcome that an earlier version stored are not asked.

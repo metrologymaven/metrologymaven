@@ -161,6 +161,10 @@ fn a_size_is_not_compared_with_deviations() {
         ("Bore;300;0.5;;300.01;mm;OK", "0.5 in null to 300.01 UNDECIDABLE", "NOT_DECIDABLE"),
         ("Force;;0.5;;300.01;mm;OK", "0.5 in null to 300.01 UNDECIDABLE", "NOT_DECIDABLE"),
         ("Position X;;0.5;;300.01;mm;OK", "0.5 in null to 300.01 UNDECIDABLE", "NOT_DECIDABLE"),
+        ("Position 5;;0.5;;300.01;mm;OK", "0.5 in null to 300.01 UNDECIDABLE", "NOT_DECIDABLE"),
+        ("Position 5;20;-0.5;;20;mm;OK", "-0.5 in null to 20 UNDECIDABLE", "NOT_DECIDABLE"),
+        ("Neigung 1;;0.3;;45.5;deg;OK", "0.3 in null to 45.5 UNDECIDABLE", "NOT_DECIDABLE"),
+        ("Angularity;;0.3;;5;deg;OK", "0.3 in null to 5 UNDECIDABLE", "NOT_DECIDABLE"),
         ("Bore;;300.001;-0.01;0.01;mm;OK", "300.001 in -0.01 to 0.01 UNDECIDABLE", "NOT_DECIDABLE"),
         // What the file rejects stays rejected.
         ("Bore;300;300.001;-0.01;0.01;mm;NOK", "300.001 in -0.01 to 0.01 UNDECIDABLE", "NONCONFORMS"),
@@ -222,11 +226,15 @@ fn what_is_no_deviation_is_refused() {
     let why = |row: &str| read(&TOLERANCES, row).unwrap_err().code;
     assert_eq!(why("Bore;300;305;;300.01;mm"), "deviations_are_sizes");
     assert_eq!(why("Bore;300;305;299.99;300.01;mm"), "deviations_are_sizes");
+    assert_eq!(why("Bore;10;15;;12;mm"), "deviations_are_sizes");
+    assert_eq!(why("Bore;1;1.5;;1.1;mm"), "deviations_are_sizes");
     for row in ["Bore;1e-70000;1;-1e-70000;1e-70000;mm", "Bore;0e-70000;1;-0.1;0.1;mm", "Bore;1;1;-1e-70000;0.1;mm"] {
         assert_eq!(why(row), "malformed", "{row}");
     }
     let fields = ["characteristic_name", "nominal", "deviation", "lower_deviation", "upper_deviation", "unit"];
     assert_eq!(read(&fields, "Bore;300;300.001;-0.01;0.01;mm").unwrap_err().code, "deviations_are_sizes");
+    let lower = ["characteristic_name", "nominal", "deviation", "lower_limit", "unit"];
+    assert_eq!(read(&lower, "Bore;10;8.5;9;mm").unwrap_err().code, "deviations_are_sizes");
     // Position 0.1 off a coordinate of 0.1, and a value far from its nominal that was calculated from its deviation.
     assert_eq!(one(&read(&TOLERANCES, "X;0.1;0.15;-0.1;0.1;mm").unwrap()), "0.15 in 0.0 to 0.2 INSIDE");
     assert_eq!(one(&read(&fields, "Wall;1;-0.95;-0.1;0.1;mm").unwrap()), "0.05 in 0.9 to 1.1 BELOW_LOWER");
