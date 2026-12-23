@@ -7,19 +7,7 @@ use std::collections::BTreeSet;
 
 /// Lengths, angles or directions that still come without a word on what they count. The list only gets shorter:
 /// the registry has to say it.
-const SILENT: [&str; 11] = [
-    "align_create_frame.rotation",
-    "align_create_frame.translate",
-    "align_run_321_iterative.primary",
-    "align_run_321_iterative.secondary",
-    "align_run_321_iterative.tertiary",
-    "align_run_rps_vector.points",
-    "geo_create_frame.rotation",
-    "geo_resolve_selection.camera",
-    "geo_resolve_selection.lasso",
-    "geo_resolve_selection.pick",
-    "geo_set_transform.rotation",
-];
+const SILENT: [&str; 2] = ["geo_resolve_selection.lasso", "geo_resolve_selection.pick"];
 
 /// Objects whose members the registry leaves open, because another schema checks them. Whoever finds a length in
 /// one moves it to [`SILENT`].
@@ -27,6 +15,7 @@ const OPEN: [&str; 18] = [
     "doctor_show_report.report",
     "export_mesh_3mf.options",
     "export_qif_json.options",
+    "geo_query_selection.query",
     "import_mesh_3mf.options",
     "import_qif_json.options",
     "import_score_fidelity.limits",
@@ -40,7 +29,6 @@ const OPEN: [&str; 18] = [
     "report_set_style.font",
     "request_file_request.params",
     "settings_set_value.value",
-    "view_set_colormap.spec",
     "view_set_viewports.layout",
 ];
 
