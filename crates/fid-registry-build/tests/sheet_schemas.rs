@@ -49,7 +49,8 @@ fn table_exports_are_bounded_root_writes_with_closed_receipts() {
         for root in ["/tmp", "root://out/subdir", "root://../outside", "root://"] {
             assert!(!request(report, root, target, ""));
         }
-        assert!(!request(report, "root://out", "../x.xlsx", ""));
+        // The export itself refuses a name, since a pattern would not say what is wrong with it.
+        assert!(request(report, "root://out", "Pr\u{fc}f block.xlsx", ""));
         assert!(!request(report, "root://out", target, r#","principal":"someone""#));
         assert!(!request(report, "root://out", target, r#","units":"other""#));
         assert_eq!(request(report, "root://out", target, r#","units":"si""#), name == "export_spreadsheet");

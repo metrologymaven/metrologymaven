@@ -37,14 +37,8 @@ fn params(extension: &str) -> CValue {
             text("A report ID: the report is filled in now. Or the digest of a report that an earlier export wrote."),
         ),
     ]);
-    let mut file = name(&format!(r"^[A-Za-z0-9_-][A-Za-z0-9._-]*\.{extension}$"), MAX_EXPORT_NAME_BYTES);
-    if let CValue::Obj(fields) = &mut file {
-        let what = format!(
-            "Name of the new file in the folder, for example report.{extension}: \
-             letters, digits, _, - and dots, at most {MAX_EXPORT_NAME_BYTES}."
-        );
-        fields.insert("description".to_owned(), text(&what));
-    }
+    let what = format!("Name of the new file in the folder, for example report.{extension}.");
+    let file = name(&what, MAX_EXPORT_NAME_BYTES);
     closed(
         BTreeMap::from([
             ("resolved", report),

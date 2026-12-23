@@ -93,7 +93,8 @@ fn the_file_and_the_event_have_the_receipt_of_the_dry_run() {
     // Neither over a file nor under a name with another ending.
     assert!(prepare(&request, &sink, Principal::Agent).is_err());
     let other = HtmlRequest { name: "bracket.txt", ..request };
-    assert_eq!(check(&other, &sink, Principal::Agent).unwrap_err().to_string(), ExportError::NameInvalid.to_string());
+    let said = "report.export_name_invalid: the name of this file has to end with .html.";
+    assert_eq!(check(&other, &sink, Principal::Agent).unwrap_err().to_string(), said);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

@@ -1028,6 +1028,40 @@ fn a_file_of_an_earlier_csv_export_is_not_left_without_a_word() {
     assert!(list.is_file());
 }
 
+/// A file has the name that a person gives it, in any language, and a name that no file can have is refused with the
+/// reason.
+#[test]
+fn a_report_has_the_file_name_that_was_asked_for() {
+    let pc = Computer::new("names");
+    results_file(&pc);
+    import(&pc, "results", &[]);
+    let report = new_report(&pc);
+    let export = |command: &str, option: &str, name: &str| {
+        pc.fid(&["report", command, "--resolved", &report, "--root", "root:out", option, name])
+    };
+    let formats = [
+        ("export-pdf", "--name", ".pdf", ".pdf"),
+        ("export-html", "--name", ".html", ".html"),
+        ("export-csv", "--base", "", "-01.csv"),
+        ("export-spreadsheet", "--name", ".xlsx", ".xlsx"),
+    ];
+    for (command, option, ending, written) in formats {
+        for name in ["Pr\u{fc}f block", "\u{691c}\u{67fb}\u{6210}\u{7e3e}\u{66f8} 1"] {
+            let (code, said) = export(command, option, &format!("{name}{ending}"));
+            assert_eq!(code, 0, "{command} {name}: {said:?}");
+            assert!(pc.base.join(format!("out/{name}{written}")).is_file(), "{command} {name}");
+        }
+        for (name, why) in [("a:b", "the character :"), (" a", "cannot start with a blank"), ("CON", "the name CON")] {
+            let (code, said) = export(command, option, &format!("{name}{ending}"));
+            let said = said.error.map(|e| e.message).unwrap_or_default();
+            assert!(code != 0 && said.contains(why), "{command} {name}: {said}");
+        }
+    }
+    // The same letters, composed in another way: the file is there already.
+    let (code, said) = export("export-pdf", "--name", "Pru\u{308}f block.pdf");
+    assert!(code != 0 && format!("{said:?}").contains("report.export_exists"), "{said:?}");
+}
+
 /// A report says of which of its values the project has an uncertainty, and calls no other one evaluated. All formats
 /// say it.
 #[test]

@@ -8,7 +8,7 @@ use crate::meta::{ExportMeta, RendererVersion};
 use crate::pdf::PdfExportError;
 use crate::sheet::cell::turns_text;
 use crate::sheet::event;
-use crate::sink::{ExportError, ExportReceipt, ExportSink, PreparedFile};
+use crate::sink::{ExportError, ExportName, ExportReceipt, ExportSink, PreparedFile};
 use fid_canon::CValue;
 use fid_io_reg::Principal;
 use fid_report::bind::ResolvedReport;
@@ -285,9 +285,7 @@ pub fn html(report: &ResolvedReport) -> Result<(Vec<u8>, Vec<LayoutWarning>), Ht
 }
 
 fn bytes(request: &HtmlRequest<'_>) -> Result<(Vec<u8>, Vec<LayoutWarning>), HtmlExportError> {
-    if !request.name.ends_with(".html") {
-        return Err(ExportError::NameInvalid.into());
-    }
+    ExportName::ending(request.name, ".html")?;
     html(request.report)
 }
 

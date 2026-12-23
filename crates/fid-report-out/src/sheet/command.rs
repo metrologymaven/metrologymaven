@@ -2,7 +2,7 @@
 //! report store, approved roots, caller identity and journal.
 
 use super::{csv, xlsx, SheetExportError};
-use crate::{ExportError, ExportName, ExportReceipt, ExportRoot, ExportSink, MAX_EXPORT_NAME_BYTES};
+use crate::{ExportError, ExportName, ExportReceipt, ExportRoot, ExportSink};
 use fid_canon::{digest_bytes, parse_with_budget, to_canonical_bytes, CValue};
 use fid_io_reg::Principal;
 use fid_report::bind::{GenError, MemoryResolvedStore, MemoryScratch, ResolvedReport, ScratchStore, UnitOverrideMode};
@@ -186,18 +186,9 @@ impl Request {
         let overwrite = flag(&mut p, "overwrite")?;
         let dry_run = flag(&mut p, "preview")?;
         let output = match command {
-            csv::EXPORT_CSV => {
-                let base = ExportName::parse(&string(&mut p, "base")?)?;
-                if base.as_str().len() + csv::LEFT_OUT_FILE.len() > MAX_EXPORT_NAME_BYTES {
-                    return Err(ExportError::NameInvalid.into());
-                }
-                Output::Csv(base)
-            }
+            csv::EXPORT_CSV => Output::Csv(ExportName::base(&string(&mut p, "base")?, csv::LEFT_OUT_FILE.len())?),
             xlsx::EXPORT_SPREADSHEET => {
-                let name = ExportName::parse(&string(&mut p, "name")?)?;
-                if !name.as_str().ends_with(".xlsx") {
-                    return Err(ExportError::NameInvalid.into());
-                }
+                let name = ExportName::ending(&string(&mut p, "name")?, ".xlsx")?;
                 let units = match p.remove("units") {
                     None => UnitOverrideMode::Authored,
                     Some(CValue::Str(s)) => UnitOverrideMode::parse(&s).ok_or_else(|| bad("units"))?,

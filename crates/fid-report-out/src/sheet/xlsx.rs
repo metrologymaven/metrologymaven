@@ -7,7 +7,7 @@
 use crate::meta::{ExportMeta, RendererVersion};
 use crate::sheet::cell::{tables, valid_number, Cell, SheetError, SheetTable, LEFT_OUT_TABLE};
 use crate::sheet::{event, SheetExportError};
-use crate::sink::{ExportError, ExportReceipt, ExportSink, PreparedFile};
+use crate::sink::{ExportError, ExportName, ExportReceipt, ExportSink, PreparedFile};
 use fid_canon::CValue;
 use fid_io_reg::Principal;
 use fid_report::bind::ResolvedReport;
@@ -362,9 +362,7 @@ fn crc32(bytes: &[u8]) -> u32 {
 
 fn bytes(request: &XlsxRequest<'_>) -> Result<Vec<u8>, SheetExportError> {
     // Programs refuse a workbook with another ending.
-    if !request.name.ends_with(".xlsx") {
-        return Err(ExportError::NameInvalid.into());
-    }
+    ExportName::ending(request.name, ".xlsx")?;
     workbook(request.report, request.si)
 }
 

@@ -438,7 +438,7 @@ fn ac3_only_a_local_export_root_is_written_to() {
     }
     for base in ["../x", "a/b", "", ".x", "C:"] {
         let e = p.run(&[("base", text(base))]).unwrap_err();
-        assert_eq!(e, BalloonPackError::Export(ExportError::NameInvalid.into()), "{base}");
+        assert!(e.to_string().contains("report.export_name_invalid: "), "{base}: {e}");
         assert_eq!(p.files(), [], "{base}");
     }
 }

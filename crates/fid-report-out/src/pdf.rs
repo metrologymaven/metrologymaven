@@ -3,7 +3,7 @@
 
 use crate::meta::{ExportMeta, RendererVersion};
 use crate::sheet::event;
-use crate::sink::{ExportError, ExportReceipt, ExportSink, PreparedFile};
+use crate::sink::{ExportError, ExportName, ExportReceipt, ExportSink, PreparedFile};
 use fid_canon::CValue;
 use fid_io_reg::Principal;
 use fid_report::bind::ResolvedReport;
@@ -93,9 +93,7 @@ pub fn pdf(report: &ResolvedReport, setup: &Setup) -> Result<(Vec<u8>, Vec<Layou
 }
 
 fn bytes(request: &PdfRequest<'_>) -> Result<(Vec<u8>, Vec<LayoutWarning>), PdfExportError> {
-    if !request.name.ends_with(".pdf") {
-        return Err(ExportError::NameInvalid.into());
-    }
+    ExportName::ending(request.name, ".pdf")?;
     pdf(request.report, request.setup)
 }
 

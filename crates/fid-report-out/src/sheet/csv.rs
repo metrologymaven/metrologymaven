@@ -55,7 +55,7 @@ pub struct CsvRequest<'a> {
 
 /// The files of an export with their names: the tables, then the metadata record.
 pub fn files(report: &ResolvedReport, base: &str, si: bool) -> Result<Vec<(String, Vec<u8>)>, SheetExportError> {
-    let base = ExportName::parse(base)?;
+    let base = ExportName::base(base, LEFT_OUT_FILE.len())?;
     let base = base.as_str();
     let tables = tables(report, si)?;
     if tables.len() > MAX_TABLES {
@@ -173,15 +173,21 @@ pub fn leftovers(
     sink: &ExportSink<'_>,
     written: &[ExportReceipt],
 ) -> Result<Vec<String>, SheetExportError> {
+    let base = ExportName::base(request.base, LEFT_OUT_FILE.len())?;
+    let base = base.as_str();
     let of_base = |name: &str| {
-        let Some(ending) = name.strip_prefix(request.base) else { return false };
+        let Some(ending) = name.strip_prefix(base) else { return false };
         // No export has a file 0, and 3 is written 03 and in no other way.
         let number = |n: &usize| table_file(*n) == ending;
         let written = || ending.strip_prefix('-')?.strip_suffix(".csv")?.parse().ok();
         ending == LEFT_OUT_FILE || written().filter(number).is_some_and(|n| (1..=MAX_TABLES).contains(&n))
     };
-    let new = |name: &str| written.iter().any(|receipt| receipt.name.as_str() == name);
-    let record = sink.existing(request.root, &format!("{}{META_FILE}", request.base), MAX_META_BYTES)?;
+    // A receipt has the name as the folder has it, which can be composed in another way.
+    let same = |receipt: &ExportReceipt, name: &str| {
+        ExportName::parse(receipt.name.as_str()).is_ok_and(|n| n.as_str() == name)
+    };
+    let new = |name: &str| written.iter().any(|receipt| same(receipt, name));
+    let record = sink.existing(request.root, &format!("{base}{META_FILE}"), MAX_META_BYTES)?;
     let mut found = Vec::new();
     for file in record.and_then(|bytes| ExportMeta::files_in(&bytes)).unwrap_or_default() {
         if !of_base(&file.name) || new(&file.name) || found.contains(&file.name) {
