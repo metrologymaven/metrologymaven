@@ -550,7 +550,7 @@ def writer_xml():
     out += leaf(i1, "guid", "String", [], esc_text(WRITER_GUID))
     out += leaf(i1, "versionMajor", "Integer", [], "1")
     out += leaf(i1, "versionMinor", "Integer", [], "0")
-    out += f'{i1}<data3D type="Vector">\n'
+    out += f'{i1}<data3D type="Vector" allowHeterogeneousChildren="1">\n'
     for s in WRITER_SCANS:
         out += f'{i2}<vectorChild type="Structure">\n'
         out += leaf(i3, "guid", "String", [], esc_text(s["guid"]))
@@ -568,7 +568,7 @@ def writer_xml():
         out += f'{i3}<points type="CompressedVector" fileOffset="{off}" recordCount="{rec}">\n'
         out += f'{i4}<prototype type="Structure">\n'
         out += "".join(wfield(i5, n, k) for n, k in s["fields"])
-        out += f'{i4}</prototype>\n{i4}<codecs type="Vector"/>\n{i3}</points>\n'
+        out += f'{i4}</prototype>\n{i4}<codecs type="Vector" allowHeterogeneousChildren="1"/>\n{i3}</points>\n'
         if "cbounds" in s:
             names = ["xMinimum", "xMaximum", "yMinimum", "yMaximum", "zMinimum", "zMaximum"]
             out += f'{i3}<cartesianBounds type="Structure">\n'
@@ -592,7 +592,7 @@ def writer_xml():
             out += "".join(wscalar(i4, n, v) for n, v in zip(names, s["climits"]))
             out += f"{i3}</colorLimits>\n"
         out += f"{i2}</vectorChild>\n"
-    out += f'{i1}</data3D>\n{i1}<images2D type="Vector"/>\n</e57Root>\n'
+    out += f'{i1}</data3D>\n{i1}<images2D type="Vector" allowHeterogeneousChildren="1"/>\n</e57Root>\n'
     return out
 
 

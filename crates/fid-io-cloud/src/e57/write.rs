@@ -55,7 +55,7 @@ impl E57Out {
     pub fn new() -> Result<E57Out, ExportError> {
         Ok(E57Out {
             format: FormatId::new(FORMAT).map_err(|_| ExportError::Internal("E57 format"))?,
-            version: VersionToken::new("1.0.0").map_err(|_| ExportError::Internal("E57 version"))?,
+            version: VersionToken::new("1.1.0").map_err(|_| ExportError::Internal("E57 version"))?,
         })
     }
 }

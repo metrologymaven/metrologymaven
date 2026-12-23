@@ -4,7 +4,7 @@
   <guid type="String">{F0000000-0000-4000-8000-0000000000aa}</guid>
   <versionMajor type="Integer">1</versionMajor>
   <versionMinor type="Integer">0</versionMinor>
-  <data3D type="Vector">
+  <data3D type="Vector" allowHeterogeneousChildren="1">
     <vectorChild type="Structure">
       <guid type="String">{F0000000-0000-4000-8000-0000000000a1}</guid>
       <name type="String">Scan one</name>
@@ -30,7 +30,7 @@
           <intensity type="Float" precision="single" minimum="0e0" maximum="1e0"/>
           <ext:normalX type="Float"/>
         </prototype>
-        <codecs type="Vector"/>
+        <codecs type="Vector" allowHeterogeneousChildren="1"/>
       </points>
       <cartesianBounds type="Structure">
         <xMinimum type="Float" precision="double">-1.5e0</xMinimum>
@@ -55,7 +55,7 @@
           <rowIndex type="Integer"/>
           <label type="String"/>
         </prototype>
-        <codecs type="Vector"/>
+        <codecs type="Vector" allowHeterogeneousChildren="1"/>
       </points>
       <sphericalBounds type="Structure">
         <rangeMinimum type="Float" precision="double">5e-1</rangeMinimum>
@@ -95,9 +95,9 @@
         <prototype type="Structure">
           <cartesianX type="Float" precision="double"/>
         </prototype>
-        <codecs type="Vector"/>
+        <codecs type="Vector" allowHeterogeneousChildren="1"/>
       </points>
     </vectorChild>
   </data3D>
-  <images2D type="Vector"/>
+  <images2D type="Vector" allowHeterogeneousChildren="1"/>
 </e57Root>

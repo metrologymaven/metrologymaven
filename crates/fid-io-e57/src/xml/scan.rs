@@ -449,7 +449,7 @@ impl ScanDesc {
                 file_offset: self.points.offset,
                 record_count: self.points.records,
                 prototype: Box::new(E57Node::Structure(fields)),
-                codecs: Some(Box::new(E57Node::Vector { allow_heterogeneous: None, children: Vec::new() })),
+                codecs: Some(Box::new(E57Node::Vector { allow_heterogeneous: Some(true), children: Vec::new() })),
             },
         ));
         if let Some(b) = &self.cartesian_bounds {
