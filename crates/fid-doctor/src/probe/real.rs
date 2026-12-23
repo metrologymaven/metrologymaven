@@ -432,12 +432,20 @@ const POWERSHELL_POLL: Duration = Duration::from_millis(20);
 /// outlives [`super::DEFAULT_DEADLINE`] (REQ-PLAT.DOCTOR.PROBE-002), so a slow PowerShell or
 /// WinForms start-up cannot leave a process running after `probe_all` has given up on it.
 /// Its stdout is read only after exit and is bounded; stdin and stderr are null.
+///
+/// Windows PowerShell keeps a cache of its start (`StartupProfileData-NonInteractive`) below the home
+/// folder, and this crate writes nothing (REQ-PLAT.DOCTOR.CMD-003). So the child is told a file as its
+/// home, this program, below which nothing can be made.
 #[cfg(target_os = "windows")]
 fn run_powershell(script: &'static str) -> Result<String, String> {
     use std::process::{Command, Stdio};
     use std::time::Instant;
     let started = Instant::now();
-    let mut child = Command::new("powershell")
+    let mut command = Command::new("powershell");
+    if let Some(file) = std::env::current_exe().ok().filter(|p| p.is_file()) {
+        command.env("USERPROFILE", file);
+    }
+    let mut child = command
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
