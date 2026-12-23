@@ -41,7 +41,7 @@ The keyboard-first entry to everything: a palette that lists every registry comm
 - **REQ-VIZ.SHELL.PALETTE.SEARCH-004** Executing a command from the palette shall submit the same registry command ID and parameters through `ShellBus` as the menu, CLI and MCP would, with no palette-only path.
 - **REQ-VIZ.SHELL.PALETTE.SEARCH-005** The palette shall open within 100 ms of its shortcut and filter 2 000 commands within 16 ms per keystroke on H1 [unverified].
 - **REQ-VIZ.SHELL.PALETTE.SEARCH-006** Every palette entry shall carry the `command` attribute in the accessibility tree.
-- **REQ-VIZ.SHELL.PALETTE.SEARCH-007** Without a query, the palette shall list the commands that the application names for the present state of the project before all others, in that order, where they can run.
+- **REQ-VIZ.SHELL.PALETTE.SEARCH-007** Without a query, the palette shall list the commands that the application names for the present state of the project before all others, in that order, where they can run. With a query, those of them whose title has every word of it shall come first.
 - **REQ-VIZ.SHELL.PALETTE.SEARCH-008** The palette shall leave out the commands that the application names as meant for developers and operators, unless the query begins their ID with its whole area or is their title.
 - **REQ-VIZ.SHELL.PALETTE.SEARCH-009** A query word shall match a command where a word of its title, ID or synonyms begins with it; only when it matches no command so shall a part of such a word, or the beginning of a word of the description, match.
 
