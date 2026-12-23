@@ -116,6 +116,11 @@
 //! [`Incident::fallback`] is set; if they disagree (a cone apex, where the normal turns with
 //! the generator), the sign is [`SignUndefined::Degenerate`], never a guess.
 //!
+//! Past the apex the normal of a cone is that of the other nappe and points the opposite way. A tip vertex or
+//! a rim that a file has there, on a face of the near nappe, gives [`SignUndefined::Degenerate`] as the apex does.
+//! A face with more than a hundredth of its length on the far nappe has no normal of its own anywhere: a solid needs
+//! one face on each nappe.
+//!
 //! # Determinism (D0, KNP-1)
 //!
 //! Binary64 `+ - * /` one operation at a time (no FMA, no `f64::min`/`max`), `hypot` and
@@ -130,12 +135,12 @@ use core::fmt;
 use std::sync::OnceLock;
 
 use fid_geo_cad::{
-    derive_pcurves, AdjError, Adjacency, Body, Coedge, CoedgeIx, CurveDef, Edge, EdgeIx, EntityIx, FaceIx, PcurveError,
-    Pcurves, Sense, TopologyId, TrimCurve, VertexIx, DEFAULT_TOL_M,
+    derive_pcurves, AdjError, Adjacency, Body, Coedge, CoedgeIx, CurveDef, Edge, EdgeIx, EntityIx, Face, FaceIx,
+    PcurveError, Pcurves, Sense, TopologyId, TrimCurve, TrimIndex, VertexIx, DEFAULT_TOL_M,
 };
 use fid_geo_nurbs::{invert_curve, invert_surface, AnalyticSurface, Curve, NurbsSurface, Surface, SurfaceInverter};
 
-use super::one::{FaceFeature, FaceHit};
+use super::one::{normals_of, ConeNormals, FaceFeature, FaceHit};
 use crate::sign::{cad_sign, SignError, SignStatus, SignUndefined, Signed};
 use crate::FACE_REF_FOOT_TOL_M;
 use side::{Around, Corner, Joint, Judge};
@@ -514,6 +519,8 @@ pub struct Incid<'b> {
     /// Per face: the inversion of a NURBS surface.
     inverters: Vec<Option<SurfaceInverter<'b>>>,
     gap_limit_m: f64,
+    /// Per face, of a cone where it has normals ([`normals_of`]).
+    cones: Vec<Option<ConeNormals>>,
     loose: OnceLock<LooseEdges>,
 }
 
@@ -589,7 +596,14 @@ impl<'b> Incid<'b> {
         }
         let limit = GAP_REL * size;
         let gap_limit_m = if limit > MAP_TOL_M { limit } else { MAP_TOL_M };
-        Ok(Incid { adj, pcurves, inverters, gap_limit_m, loose: OnceLock::new() })
+        let cone = |face: &Face| {
+            let Some(AnalyticSurface::Cone(c)) = face.surface().as_analytic() else { return None };
+            let Some(EntityIx::Face(f)) = body.lookup(face.id()) else { return None };
+            let trim = TrimIndex::build(body, &pcurves, f).ok()?;
+            normals_of(&trim, c.radius(), c.half_angle())
+        };
+        let cones = body.faces().iter().map(cone).collect();
+        Ok(Incid { adj, pcurves, inverters, gap_limit_m, cones, loose: OnceLock::new() })
     }
 
     /// How far an edge may lie off its face here (module docs, [`GAP_REL`]).
@@ -1103,6 +1117,12 @@ impl<'b> Incid<'b> {
     /// (module docs); `None` when the normal is degenerate there.
     fn outward(&self, f: FaceIx, uv: [f64; 2]) -> Result<Outward, IncidError> {
         let (surf, sense, _) = self.surface(f)?;
+        // Past the apex of a cone the normal of the surface is that of the other nappe.
+        match self.cones.get(f.index()).copied().flatten() {
+            Some(ConeNormals::On(apex, side)) if (uv[1] - apex) * side < 0.0 => return Ok(None),
+            Some(ConeNormals::Neither) => return Ok(None),
+            _ => {}
+        }
         let orient = |n: V3| match sense {
             Sense::Same => n,
             Sense::Reversed => [-n[0], -n[1], -n[2]],

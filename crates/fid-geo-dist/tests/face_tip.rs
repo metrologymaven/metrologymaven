@@ -154,3 +154,244 @@ fn a_face_on_both_nappes_keeps_both() {
         }
     }
 }
+
+/// Part of a pointed cone on z: the angle `turn` from the x axis, between two walls through the axis.
+#[derive(Debug, Clone, Copy)]
+struct Slice {
+    r: f64,
+    h: f64,
+    turn: f64,
+}
+
+impl Slice {
+    /// Distance in the half plane from the triangle `(0, 0), (r, 0), (0, h)`, from its slope, and whether it holds.
+    fn plane(self, x: f64, z: f64) -> (f64, f64, bool) {
+        let to = |a: [f64; 2], b: [f64; 2]| {
+            let (d, q) = ([b[0] - a[0], b[1] - a[1]], [x - a[0], z - a[1]]);
+            let t = ((q[0] * d[0] + q[1] * d[1]) / (d[0] * d[0] + d[1] * d[1])).clamp(0.0, 1.0);
+            (q[0] - t * d[0]).hypot(q[1] - t * d[1])
+        };
+        let slope = to([self.r, 0.0], [0.0, self.h]);
+        let within = x >= 0.0 && z >= 0.0 && x / self.r + z / self.h <= 1.0;
+        let rest = to([0.0, 0.0], [self.r, 0.0]).min(to([0.0, 0.0], [0.0, self.h]));
+        (if within { 0.0 } else { slope.min(rest) }, slope, within)
+    }
+
+    /// The exact signed distance (mm), negative in the material.
+    fn sdf(self, l: [f64; 3]) -> f64 {
+        let rho = l[0].hypot(l[1]);
+        let a = l[1].atan2(l[0]).rem_euclid(TAU);
+        let between = a <= self.turn;
+        let (_, slope, below) = self.plane(rho, l[2]);
+        // The slope: of a point beside the slice the nearest generator is an edge of a wall.
+        let mut far = if between { slope } else { f64::INFINITY };
+        // The bottom.
+        if between && rho <= self.r {
+            far = far.min(l[2].abs());
+        }
+        // The walls, with the edges of the others.
+        for w in [0.0, self.turn] {
+            let (along, off) = (l[0] * w.cos() + l[1] * w.sin(), l[1] * w.cos() - l[0] * w.sin());
+            far = far.min(self.plane(along, l[2]).0.hypot(off));
+        }
+        // The rim.
+        if between {
+            far = far.min((rho - self.r).hypot(l[2]));
+        }
+        if between && below {
+            -far
+        } else {
+            far
+        }
+    }
+
+    /// The body, its tip this far past the apex along the axis (`along`: the way of the first wall's edge).
+    fn body(self, at: Place, past: f64, along: bool) -> Body {
+        let Slice { r, h, turn } = self;
+        let mut b = BodyBuilder::new([9; 16]);
+        let slant = r.hypot(h);
+        let tip = if along { [-r / slant * past, 0.0, h + h / slant * past] } else { [0.0, 0.0, h + past] };
+        let frame = |o: [f64; 3], axis: [f64; 3], x: [f64; 3]| Frame {
+            origin: metres(at.point(o)),
+            axis: at.dir(axis),
+            ref_dir: at.dir(x),
+        };
+        let (c, s) = (turn.cos(), turn.sin());
+        let ends = [[r, 0.0, 0.0], [r * c, r * s, 0.0]];
+        let [o, a, z, t] = [[0.0; 3], ends[0], ends[1], tip].map(|p| b.add_vertex(metres(at.point(p)), None));
+        let line = |from: [f64; 3], to: [f64; 3], end: [f64; 3]| {
+            let d = [0, 1, 2].map(|i| to[i] - from[i]);
+            let len = d.iter().map(|x| x * x).sum::<f64>().sqrt();
+            let d = d.map(|x| x / len);
+            let across = if d[0].abs() < 0.9 { [0.0, d[2], -d[1]] } else { [-d[2], 0.0, d[0]] };
+            let n = across.iter().map(|x| x * x).sum::<f64>().sqrt();
+            let reach = (0..3).map(|i| (end[i] - from[i]) * d[i]).sum::<f64>();
+            let f = frame(from, across.map(|x| x / n), d);
+            (Some(CurveDef::analytic(CurveParams::Line { frame: f }).unwrap()), [0.0, reach / 1000.0])
+        };
+        let (up, down, x) = ([0.0, 0.0, 1.0], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]);
+        let arc = CurveParams::Circle { frame: frame([0.0; 3], up, x), radius: r / 1000.0 };
+        let arc = b.add_edge(Some(CurveDef::analytic(arc).unwrap()), a, z, [0.0, turn], None);
+        let edge = |b: &mut BodyBuilder, from, to, (curve, range)| b.add_edge(curve, from, to, range, None);
+        let apex = [0.0, 0.0, h];
+        let oa = edge(&mut b, o, a, line([0.0; 3], ends[0], ends[0]));
+        let oz = edge(&mut b, o, z, line([0.0; 3], ends[1], ends[1]));
+        let ot = edge(&mut b, o, t, line([0.0; 3], apex, tip));
+        let (yes, no) = (Sense::Same, Sense::Reversed);
+        let half_angle = (r / h).atan();
+        let cone = SurfaceParams::Cone { frame: frame([0.0; 3], down, x), radius: r / 1000.0, half_angle };
+        let plane = |o, axis, x| SurfaceParams::Plane { frame: frame(o, axis, x) };
+        let (floor, front, back) =
+            (plane([0.0; 3], down, x), plane([0.0; 3], [0.0, -1.0, 0.0], x), plane([0.0; 3], [-s, c, 0.0], up));
+        // The edges of the slope are generators as far as they come nearest to the tip.
+        let at_ = edge(&mut b, a, t, line(ends[0], apex, tip));
+        let zt = edge(&mut b, z, t, line(ends[1], apex, tip));
+        let faces = vec![
+            (cone, vec![(arc, yes), (zt, yes), (at_, no)]),
+            (floor, vec![(oz, yes), (arc, no), (oa, no)]),
+            (front, vec![(oa, yes), (at_, yes), (ot, no)]),
+            (back, vec![(ot, yes), (zt, no), (oz, no)]),
+        ];
+        let faces = faces
+            .into_iter()
+            .map(|(surface, edges)| {
+                let cs = edges.into_iter().map(|(e, s)| b.add_coedge(e, s, None, None)).collect();
+                let l = b.add_loop(cs, true, None);
+                b.add_face(SurfaceDef::analytic(surface).unwrap(), Sense::Same, vec![l], None)
+            })
+            .collect();
+        b.add_shell(faces, true);
+        b.build().unwrap()
+    }
+}
+
+/// Half, quarter and thin slices: on the side of the tip the slope answers with its own nappe or not at all.
+#[test]
+fn a_slice_of_a_cone_keeps_its_side_at_the_tip() {
+    let mut rng = Rng::new("slices");
+    let (mut out, mut asked) = (Vec::new(), 0);
+    for turn in [PI, PI / 2.0, PI / 18.0] {
+        for (r, h) in [(50.0, 50.0), (5.0, 60.0), (40.0, 4.0)] {
+            let shape = Slice { r, h, turn };
+            for past in [0.0, 1e-6, 1e-5, 2e-5, 1e-4, 1e-3, 3e-3, 1e-2, -1e-6, -1e-5, -2e-5, -1e-4, -1e-3, -1e-2] {
+                for along in [false, true] {
+                    for at in [IDENTITY, SKEW].into_iter().chain(turns(1)) {
+                        let body = shape.body(at, past, along);
+                        let t = BodyTarget::new(&body, FrameRef::from_bytes([7; 16])).unwrap();
+                        let mut ask = vec![[5.0, 3.0, h + 10.0], [-1.0, -2.0, h + 1.0], [0.0, 0.0, h + 2.0]];
+                        ask.extend((0..40).map(|k| {
+                            let w = [1.5 * r, 0.1 * r][k % 2];
+                            let z = if k % 2 == 0 { rng.within(-0.5, 1.5) } else { rng.within(0.9, 1.1) };
+                            let a = rng.within(0.0, TAU);
+                            let rho = rng.within(0.0, w);
+                            [rho * a.cos(), rho * a.sin(), z * h]
+                        }));
+                        for l in ask {
+                            let want = shape.sdf(l);
+                            let off = 2.0 * past.abs() + 1e-6;
+                            asked += 1;
+                            let hit = t.project(metres(at.point(l)), &ProjectionOptions::default());
+                            let tip = l[0].hypot(l[1]).hypot(l[2] - h);
+                            let right = match &hit {
+                                Ok(Projection::Hit(hit)) if (hit.distance * 1e3 - want.abs()).abs() > off => false,
+                                Ok(Projection::Hit(hit)) => match hit.sign {
+                                    HitSign::Cad(SignStatus::Inside) => want < off,
+                                    HitSign::Cad(SignStatus::Outside) => want > -off,
+                                    // Only where the tip is nearest there is no side.
+                                    _ => (tip - want.abs()).abs() <= off,
+                                },
+                                // An edge farther off the slope than the limit for a part of this size is refused.
+                                Err(e) => past.abs() == 1e-2 && format!("{e:?}").contains("Mapping"),
+                                _ => false,
+                            };
+                            if !right {
+                                out.push(format!("{shape:?} {past} {along} {at:?} {l:?}: exact {want}, {hit:?}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(out.is_empty(), "{} of {asked} wrong:\n{}", out.len(), out.join("\n"));
+}
+
+/// A cone cut off beside its apex: the small rim a little before it, or past it on the other nappe. With a long part
+/// past it, the one face of both is outward on neither or wrong on one, and nothing is said of the side.
+#[test]
+fn a_rim_beside_the_apex_does_not_turn_the_side() {
+    let mut rng = Rng::new("rims");
+    let (mut out, mut asked) = (Vec::new(), 0);
+    let (yes, no) = (Sense::Same, Sense::Reversed);
+    for (r, h) in [(50.0, 50.0), (5.0, 60.0), (40.0, 4.0)] {
+        for small in [5e-4, 5e-5, 5e-3, -5e-4, -5e-5, -5e-3, -0.1, -0.02 * r, -r] {
+            for at in [IDENTITY, SKEW].into_iter().chain(turns(3)) {
+                let mut b = BodyBuilder::new([9; 16]);
+                let frame = |z: f64, axis: [f64; 3], x: [f64; 3]| Frame {
+                    origin: metres(at.point([0.0, 0.0, z])),
+                    axis: at.dir(axis),
+                    ref_dir: at.dir(x),
+                };
+                let (up, down, x) = ([0.0, 0.0, 1.0], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]);
+                // The radius falls to `small`, below 0 on the other nappe.
+                let top = h - small * h / r;
+                let rims = [(r, 0.0), (small, top)].map(|(rho, z): (f64, f64)| {
+                    let v = b.add_vertex(metres(at.point([rho, 0.0, z])), None);
+                    let c = CurveParams::Circle {
+                        frame: frame(z, up, [rho.signum(), 0.0, 0.0]),
+                        radius: rho.abs() / 1000.0,
+                    };
+                    (v, b.add_edge(Some(CurveDef::analytic(c).unwrap()), v, v, [0.0, TAU], None))
+                });
+                let len = (r - small).hypot(top);
+                let f = Frame {
+                    origin: metres(at.point([r, 0.0, 0.0])),
+                    axis: at.dir([0.0, 1.0, 0.0]),
+                    ref_dir: at.dir([(small - r) / len, 0.0, top / len]),
+                };
+                let line = CurveDef::analytic(CurveParams::Line { frame: f }).unwrap();
+                let seam = b.add_edge(Some(line), rims[0].0, rims[1].0, [0.0, len / 1000.0], None);
+                let cone =
+                    SurfaceParams::Cone { frame: frame(0.0, down, x), radius: r / 1000.0, half_angle: (r / h).atan() };
+                let faces = [
+                    (SurfaceParams::Plane { frame: frame(0.0, down, x) }, vec![(rims[0].1, no)]),
+                    (cone, vec![(rims[0].1, yes), (seam, yes), (rims[1].1, no), (seam, no)]),
+                    (SurfaceParams::Plane { frame: frame(top, up, x) }, vec![(rims[1].1, yes)]),
+                ];
+                let faces = faces
+                    .into_iter()
+                    .map(|(surface, edges)| {
+                        let cs = edges.into_iter().map(|(e, s)| b.add_coedge(e, s, None, None)).collect();
+                        let l = b.add_loop(cs, true, None);
+                        b.add_face(SurfaceDef::analytic(surface).unwrap(), Sense::Same, vec![l], None)
+                    })
+                    .collect();
+                b.add_shell(faces, true);
+                let body = b.build().unwrap();
+                let t = BodyTarget::new(&body, FrameRef::from_bytes([7; 16])).unwrap();
+                for k in 0..60 {
+                    let w = [1.5 * r, 0.1 * r, 0.002 * r][k % 3];
+                    let z = [rng.within(-0.5, 1.5), rng.within(0.9, 1.1), rng.within(0.999, 1.001)][k % 3];
+                    let (a, rho) = (rng.within(0.0, TAU), rng.within(0.0, w));
+                    asked += 1;
+                    let off = 2.0 * small.abs() * (h / r).max(1.0);
+                    let l = [rho * a.cos(), rho * a.sin(), z * h];
+                    if small <= -0.02 * r {
+                        let hit = match t.project(metres(at.point(l)), &ProjectionOptions::default()) {
+                            Ok(Projection::Hit(hit)) => hit,
+                            other => panic!("{other:?}"),
+                        };
+                        // The planes alone have a side.
+                        let flat = hit.entity_id != 1;
+                        if !flat && matches!(hit.sign, HitSign::Cad(SignStatus::Inside | SignStatus::Outside)) {
+                            out.push(format!("r {r} h {h} {small} {at:?} {l:?} {hit:?}"));
+                        }
+                    } else if let Some(f) = fault(Shape::Cone(r, 0.0, h), at, &t, l, off) {
+                        out.push(format!("r {r} h {h} {small} {at:?} {f}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(out.is_empty(), "{} of {asked} wrong:\n{}", out.len(), out.join("\n"));
+}
