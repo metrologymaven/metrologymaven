@@ -39,6 +39,14 @@ fn ac3_frame_9_of_36_is_a_quarter_turn() {
     close(c.eye_m, [3., 4., 2.5], 1e-12);
     close(c.target_m, [-0.2, 0.1, 0.], 1e-12);
     close(c.up, [0., 0., 1.], 1e-12);
+    // Lengths with a unit are the same as in metres, to the bit. The direction has none.
+    let metres = Axis::parse("0.01,-0.0127,0.005:0,0,1").unwrap();
+    for same in ["10mm,-0.5in,5mm:0,0,1", "1 cm, -12.7 mm, 5000um:0,0,1", "0.01m,-12700\u{b5}m,0.005:0,0,2"] {
+        assert_eq!(Axis::parse(same).unwrap(), metres, "{same}");
+    }
+    for bad in ["1mm,2mm,3mm:0mm,0mm,1mm", "1ft,0,0:0,0,1", "mm,0,0:0,0,1", "1 m m,0,0:0,0,1", "1,5mm,0,0:0,0,1"] {
+        assert_eq!(Axis::parse(bad), Err(AnimError::InvalidAxis), "{bad}");
+    }
     // Away from a quarter turn: the angle from a plain library sine, about a shifted, tilted axis.
     let axis = Axis::parse("1,2,3:0,3,4").unwrap();
     let frames = anim::turntable(&s, &axis, -90., 36).unwrap();

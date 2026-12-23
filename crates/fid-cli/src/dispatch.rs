@@ -574,6 +574,9 @@ fn map_flags(
                     read_object(id, flag, &raw)?
                 }
             } else {
+                if let Some(why) = crate::scan_args::refusal(id.as_str(), param, &raw) {
+                    return Err(usage_box(id, why));
+                }
                 args.parse_value(param, &crate::scan_args::quantity(id.as_str(), param, &raw))
                     .map_err(|e| answering(id, e))?
             };

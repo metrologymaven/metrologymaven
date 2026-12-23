@@ -59,7 +59,7 @@ Generates the mapping table that every migration guide embeds: one row per in-sc
 - **Inputs read:** seed tables (rows `| ID | name | notes |`); out-of-scope patterns (first column, `fnmatchcase` semantics); from `trace.json` only `release` and `seeds[] {id, state, commands[]}`; from `COVERAGE.md` only the seed ID and the node IDs in the "Covered by" column.
 - **CLI form:** drop `@major`, split `domain.verb_object` at the first dot, replace `_` with `-` in the second part (`align.run_bestfit@1` -> `fid align run-bestfit`).
 - **Table columns:** Seed | Workflow (seed row name, already in project words) | Our commands | Status (`live` or `gap`) | Spec node(s). Pipes in names are escaped.
-- **Errors:** findings `markers_missing`, `inventory_unknown`, `table_drift`, `seed_not_in_trace` (a non-out-of-scope row absent from the trace); fatal `InputUnreadable`, `InputParse`.
+- **Errors:** findings `markers_missing`, `inventory_unknown`, `table_drift`, `seed_not_in_trace` (a non-out-of-scope row absent from the trace); fatal `InputUnreadable` (also when `check` finds no guide below `--root`), `InputParse`.
 - **Determinism:** D0. Sorted rows, LF line endings, no clock.
 - **Performance budget:** all four guides against 1,000 seed rows in under 2 s [unverified until measured].
 - **Crate:** `fid-outreach`, module `mig_map`.

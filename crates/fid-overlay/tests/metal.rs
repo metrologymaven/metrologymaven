@@ -83,7 +83,7 @@ fn metal_is_the_middle_band_and_the_key_says_which() {
     let colours: Vec<_> = scene.meshes[0].triangles.iter().map(|t| t.colour).collect();
     dress(&mut scene, &BTreeMap::from([(Uuid::from_u128(1), metal)]));
     // One corner outside or without a value is enough.
-    assert_eq!(paints(&scene.meshes[0]), [Paint::Lit, Paint::Flat, Paint::NoData, Paint::Flat, Paint::Flat]);
+    assert_eq!(paints(&scene.meshes[0]), [Paint::Metal, Paint::Flat, Paint::NoData, Paint::Flat, Paint::Flat]);
     assert_eq!(scene.meshes[0].triangles.iter().map(|t| t.colour).collect::<Vec<_>>(), colours);
     // A body beside it has no comparison and must not look as if it lay within the band.
     assert_eq!(paints(&scene.meshes[1]), [Paint::Flat]);
@@ -117,7 +117,7 @@ fn with_limits_metal_is_what_lies_within_them() {
     assert!(matches!(metal, Metal::Limits(l, _) if l == limits));
     let mut scene = Scene { meshes: vec![part(1, &corners(&shading.samples))], points: vec![] };
     dress(&mut scene, &BTreeMap::from([(Uuid::from_u128(1), metal)]));
-    assert_eq!(paints(&scene.meshes[0]), [Paint::Lit, Paint::Outside, Paint::NoData, Paint::Outside, Paint::Lit]);
+    assert_eq!(paints(&scene.meshes[0]), [Paint::Metal, Paint::Outside, Paint::NoData, Paint::Outside, Paint::Metal]);
     legend.show_metal(metal).unwrap();
     // From -0.2 to +0.2 mm all is metal. The band down to -0.5 mm is metal only in part, so its colour can be seen.
     let rows: Vec<bool> = legend.rows.iter().map(|r| r.metal).collect();
@@ -149,7 +149,7 @@ fn a_corner_without_a_value_is_never_hidden_under_metal() {
     let mut scene = Scene { meshes: vec![part(1, &[[s[4], s[4], s[5]], [s[4]; 3], [s[1]; 3]])], points: vec![] };
     let metal = Metal::of(&shading, true);
     dress(&mut scene, &BTreeMap::from([(Uuid::from_u128(1), metal)]));
-    assert_eq!(paints(&scene.meshes[0]), [Paint::Flat, Paint::Flat, Paint::Lit]);
+    assert_eq!(paints(&scene.meshes[0]), [Paint::Flat, Paint::Flat, Paint::Metal]);
     legend.show_metal(metal).unwrap();
     assert_eq!(legend.rows.iter().map(|r| r.metal).collect::<Vec<_>>(), [false, true, true, true, false]);
     assert_eq!(legend.remarks, ["Within the limits -1 mm to +1 mm and the scale: shown as metal"]);

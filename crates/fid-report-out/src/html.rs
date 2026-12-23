@@ -8,27 +8,40 @@ use crate::meta::{ExportMeta, RendererVersion};
 use crate::pdf::PdfExportError;
 use crate::sheet::cell::turns_text;
 use crate::sheet::event;
-use crate::sink::{ExportError, ExportReceipt, ExportSink, PreparedFile};
+use crate::sink::{ExportError, ExportName, ExportReceipt, ExportSink, PreparedFile};
 use fid_canon::CValue;
 use fid_io_reg::Principal;
 use fid_report::bind::ResolvedReport;
-use fid_report_pdf::layout::content::{read, Content, Part, Shown, Table};
-use fid_report_pdf::layout::{LayoutError, LayoutWarning};
+use fid_report_pdf::layout::content::{identifiers, read, unbroken, Content, Look, Part, Shown, Table};
+use fid_report_pdf::layout::{on_paper, LayoutError, LayoutWarning, OnPaper};
+use fid_report_pdf::text::FontSet;
 use fid_types::Digest;
+use std::ops::Range;
 
 /// The command of this export.
 pub const EXPORT_HTML: &str = "report.export_html@1";
 /// The renderer in the metadata record. The version changes whenever the same report gives other bytes.
-const RENDERER: (&str, &str) = ("html", "1.1.0");
+const RENDERER: (&str, &str) = ("html", "1.3.0");
 /// Errors of the export: the blocks are read as for the PDF, and the file is written as every export is.
 pub type HtmlExportError = PdfExportError;
 
+/// On paper a table is as wide as the page. Half of its outer line lies outside of it, so the page keeps a pixel for that.
 const STYLE: &str = "\
 body{font:14px/1.4 sans-serif;color:#111;background:#fff;margin:2em auto;max-width:70em;padding:0 1em}\
 h1{font-size:1.4em}table{border-collapse:collapse;margin:1em 0}\
 th,td{border:1px solid #888;padding:.25em .6em;text-align:left;vertical-align:top}\
 thead th{background:#eee}tbody{border-top:2px solid #555}.w{white-space:nowrap}\
-.s{font-weight:bold}.n{font-size:.85em;margin:.2em 0}.t{white-space:pre-line}@media print{body{margin:0;max-width:none}}";
+.s{font-weight:bold}.n{font-size:.85em;margin:.2em 0}.t{white-space:pre-line}\
+.b,p,h1,caption{overflow-wrap:anywhere}@page{margin:10mm}\
+@media print{body{margin:0;padding:0 1px;max-width:none}table{font-size:7.5pt}th,td{padding:.19em .38em}\
+tr{break-inside:avoid}}";
+
+/// The style of forms, only in a file that has one.
+const FORM_STYLE: &str = "\
+table.f{width:100%;margin:.6em 0}.f th,.f td{border-color:#555}.f caption{font-weight:bold;text-align:left;\
+border:1px solid #555;border-bottom:0;padding:.25em .6em}.l,.f caption,.f thead th{background:#e6e6e6;font-weight:bold}\
+.g{color:#595959;font-weight:normal}.m{background:#e6e6e6;font-weight:bold;outline:2px solid #111;outline-offset:-2px}\
+.f td.n{margin:0}";
 
 /// What to export and where to.
 #[derive(Debug, Clone, Copy)]
@@ -61,26 +74,107 @@ fn escaped(text: &str) -> String {
     out
 }
 
-fn cell(out: &mut String, tag: &str, attributes: &str, shown: &Shown) {
-    let whole = if shown.whole { "w " } else { "" };
+/// The longest word that stays whole in a table that is too wide whatever is broken.
+const SHORT: usize = 6;
+/// The part of a form in percent that the notes of its rows get.
+const ROW_NOTES: i64 = 25;
+
+/// `text` in the markup. A line ends neither within a number nor before its unit, on a screen and on paper, and in a
+/// cell that is `whole` only between two words ([`unbroken`]). A word of more than `longest` characters can be broken
+/// anywhere, so that it pushes no column off the paper. None breaks every word where its line ends.
+fn marked_up(text: &str, longest: Option<usize>, whole: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    let long = |word: &str| longest.is_some_and(|most| word.trim_end().chars().count() > most);
+    let mut put = |piece: &str, class: &str| match class {
+        "" => out.push_str(&escaped(piece)),
+        class => out.push_str(&format!("<span class=\"{class}\">{}</span>", escaped(piece))),
+    };
+    let at = |range: Range<usize>| text.get(range).unwrap_or_default();
+    // Of itself, a browser ends no line within these.
+    let plain = |part: &str| part.chars().all(|c| c.is_alphanumeric() || c == '.');
+    let mut kept = unbroken(text, whole);
+    kept.retain(|part| !plain(at(part.clone())) || long(at(part.clone())));
+    // Another word with digits is a name of something. It is broken only if it is long.
+    let names = identifiers(text).into_iter().filter(|word| !plain(at(word.clone())) && !long(at(word.clone())));
+    let names: Vec<_> = names.filter(|w| !kept.iter().any(|k| k.start < w.end && w.start < k.end)).collect();
+    kept.extend(names.into_iter().filter(|_| longest.is_some()));
+    kept.sort_by_key(|part| part.start);
+    // What comes after the last one, too.
+    kept.push(text.len()..text.len());
+    let mut done = 0;
+    for part in kept {
+        for piece in at(done..part.start).split_inclusive([' ', '\n']) {
+            put(piece, if long(piece) { "b" } else { "" });
+        }
+        if !part.is_empty() {
+            put(at(part.clone()), "w");
+        }
+        done = part.end;
+    }
+    out
+}
+
+fn cell(out: &mut String, tag: &str, attributes: &str, shown: &Shown, longest: usize) {
     let strong = if shown.strong { " s" } else { "" };
-    let class = format!("{whole}t{strong}");
-    out.push_str(&format!("<{tag}{attributes} class=\"{class}\">{}</{tag}>", escaped(&shown.text)));
+    let look = match shown.look {
+        Look::Plain => "",
+        Look::Label => " l",
+        Look::Faint => " g",
+        Look::Marked => " m",
+    };
+    let class = format!("t{strong}{look}");
+    out.push_str(&format!(
+        "<{tag}{attributes} class=\"{class}\">{}</{tag}>",
+        marked_up(&shown.text, Some(longest), shown.whole)
+    ));
 }
 
 fn notes(out: &mut String, notes: &[String]) {
     for note in notes {
-        out.push_str(&format!("<p class=\"n\">{}</p>\n", escaped(note)));
+        out.push_str(&format!("<p class=\"n\">{}</p>\n", marked_up(note, None, false)));
     }
 }
 
 /// The rows of a group are one `tbody`. The name at its head spans the rows that leave theirs empty.
-fn table(out: &mut String, table: &Table) {
-    out.push_str("<table>\n");
+fn table(out: &mut String, table: &Table, longest: usize) {
+    let Some(form) = &table.form else {
+        out.push_str("<table>\n");
+        return rows(out, table, longest);
+    };
+    out.push_str("<table class=\"f\">\n");
+    if let Some(band) = &form.band {
+        out.push_str(&format!("<caption>{}</caption>\n", marked_up(&band.text, None, false)));
+    }
+    if let Some(widths) = &form.widths {
+        let mut widths: Vec<u32> = widths.iter().map(|w| u32::from(*w)).collect();
+        if has_row_notes(table) {
+            widths.iter_mut().for_each(|w| *w = *w * (100 - ROW_NOTES as u32) / 100);
+            widths.push(100_u32.saturating_sub(widths.iter().sum()));
+        }
+        let columns: String = widths.iter().map(|w| format!("<col style=\"width:{w}%\">")).collect();
+        out.push_str(&format!("<colgroup>{columns}</colgroup>\n"));
+    }
+    rows(out, table, longest);
+}
+
+fn has_row_notes(table: &Table) -> bool {
+    table.row_notes.iter().any(|notes| !notes.is_empty())
+}
+
+/// The titles and the rows of a table, its end and its notes.
+///
+/// Who copies a row out of the file must not lose what its signs stand for. So the notes that a table has for
+/// each row stand in the row, in a last column, and not below the table.
+fn rows(out: &mut String, table: &Table, longest: usize) {
+    let (in_rows, form) = (has_row_notes(table), table.form.is_some());
+    let mut of_rows = table.row_notes.iter();
     if table.titles.iter().any(|title| !title.text.is_empty()) {
         out.push_str("<thead><tr>");
         for title in &table.titles {
-            cell(out, "th", " scope=\"col\"", title);
+            cell(out, "th", " scope=\"col\"", title, longest);
+        }
+        if in_rows {
+            out.push_str("<th scope=\"col\" class=\"t s\">Notes</th>");
         }
         out.push_str("</tr></thead>\n");
     }
@@ -92,18 +186,29 @@ fn table(out: &mut String, table: &Table) {
             out.push_str("<tr>");
             for (i, shown) in row.iter().enumerate() {
                 match (i, r, spans) {
-                    (0, 0, true) => cell(out, "th", &format!(" scope=\"rowgroup\" rowspan=\"{}\"", group.len()), shown),
+                    (0, 0, true) => {
+                        cell(out, "th", &format!(" scope=\"rowgroup\" rowspan=\"{}\"", group.len()), shown, longest)
+                    }
                     (0, _, true) => {}
-                    (0, _, false) => cell(out, "th", " scope=\"row\"", shown),
-                    _ => cell(out, "td", "", shown),
+                    // The only cell of a row is no name of it.
+                    (0, _, false) if form && row.len() == 1 => cell(out, "td", "", shown, longest),
+                    (0, _, false) => cell(out, "th", " scope=\"row\"", shown, longest),
+                    _ if shown.look == Look::Label => cell(out, "th", " scope=\"row\"", shown, longest),
+                    _ => cell(out, "td", "", shown, longest),
                 }
+            }
+            if in_rows {
+                let of_row = of_rows.next().map(|notes| notes.join("\n")).unwrap_or_default();
+                out.push_str(&format!("<td class=\"t n\">{}</td>", marked_up(&of_row, Some(longest), false)));
             }
             out.push_str("</tr>\n");
         }
         out.push_str("</tbody>\n");
     }
     out.push_str("</table>\n");
-    notes(out, &table.notes);
+    if !in_rows {
+        notes(out, &table.notes);
+    }
 }
 
 /// The HTML of `report`, and what it does not show as it is.
@@ -113,6 +218,8 @@ pub fn html(report: &ResolvedReport) -> Result<(Vec<u8>, Vec<LayoutWarning>), Ht
     let mut body = String::new();
     let mut title = None;
     let mut warnings = Vec::new();
+    let mut form_style = "";
+    let fonts = FontSet::bundled()?;
     for (i, page) in report.pages.iter().enumerate() {
         body.push_str("<section>\n");
         for block in &page.blocks {
@@ -130,14 +237,26 @@ pub fn html(report: &ResolvedReport) -> Result<(Vec<u8>, Vec<LayoutWarning>), Ht
                         })
                         .collect();
                     let tag = if heading { "h1" } else { "p" };
-                    body.push_str(&format!("<{tag} class=\"t\">{}</{tag}>\n", escaped(&text)));
+                    body.push_str(&format!("<{tag} class=\"t\">{}</{tag}>\n", marked_up(&text, None, false)));
                     notes(&mut body, &of_text);
                     if heading && title.is_none() {
                         title = Some(text);
                     }
                 }
                 Content::Table(of_block) => {
-                    table(&mut body, &of_block);
+                    let extra = if has_row_notes(&of_block) { ROW_NOTES } else { 0 };
+                    let longest = match on_paper(&id, &of_block, extra, &fonts)? {
+                        OnPaper::Fits { word } => word,
+                        OnPaper::TooWide { column } => {
+                            warnings.push(LayoutWarning::TableWide { block: id.clone(), column });
+                            // Breaking the shortest words, too, would not bring it onto the page.
+                            SHORT
+                        }
+                    };
+                    table(&mut body, &of_block, longest);
+                    if of_block.form.is_some() {
+                        form_style = FORM_STYLE;
+                    }
                     warnings.extend(
                         of_block
                             .absent
@@ -158,7 +277,7 @@ pub fn html(report: &ResolvedReport) -> Result<(Vec<u8>, Vec<LayoutWarning>), Ht
         "<!DOCTYPE html>\n<html lang=\"{}\">\n<head>\n<meta charset=\"utf-8\">\n\
          <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">\n\
          <meta name=\"viewport\" content=\"width=device-width\">\n<meta name=\"export-meta\" content=\"{}\">\n\
-         <title>{}</title>\n<style>{STYLE}</style>\n</head>\n<body>\n{body}</body>\n</html>\n",
+         <title>{}</title>\n<style>{STYLE}{form_style}</style>\n</head>\n<body>\n{body}</body>\n</html>\n",
         escaped(&report.provenance.locale),
         escaped(&meta),
         escaped(title.as_deref().unwrap_or("Report")),
@@ -167,9 +286,7 @@ pub fn html(report: &ResolvedReport) -> Result<(Vec<u8>, Vec<LayoutWarning>), Ht
 }
 
 fn bytes(request: &HtmlRequest<'_>) -> Result<(Vec<u8>, Vec<LayoutWarning>), HtmlExportError> {
-    if !request.name.ends_with(".html") {
-        return Err(ExportError::NameInvalid.into());
-    }
+    ExportName::ending(request.name, ".html")?;
     html(request.report)
 }
 

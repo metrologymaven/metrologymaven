@@ -92,7 +92,7 @@ pub fn dress(scene: &mut Scene, maps: &BTreeMap<Uuid, Metal>) {
         let metal = maps.get(&mesh.entity).copied();
         for t in &mut mesh.triangles {
             t.paint = match metal {
-                Some(m) if m.takes(t.paint, t.colour) => Paint::Lit,
+                Some(m) if m.takes(t.paint, t.colour) => Paint::Metal,
                 None if t.paint == Paint::Lit => Paint::Flat,
                 _ => t.paint,
             };

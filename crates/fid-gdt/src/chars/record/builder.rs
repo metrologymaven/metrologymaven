@@ -206,24 +206,8 @@ reasons! {
     NoRuleBound = "no_rule_bound",
     /// A rule is bound, but UNC returned no decision.
     UncNoDecision = "unc_no_decision",
-    /// A rule is bound, but an earlier step changed the shape of the data too much for it.
-    ShapeChanged = "shape_changed",
-    /// A rule is bound, but the pose of the data is in doubt or not known.
-    DoubtfulRegistration = "doubtful_registration",
-    /// A rule is bound, but measured points beside the evaluated place are outside the tolerance.
-    PointsOutsideTolerance = "points_outside_tolerance",
-    /// A rule is bound, but data was removed that this kind of value is not checked against.
-    PointsNotChecked = "points_not_checked",
-    /// A rule is bound, but too much of the data at the evaluated place was left out.
-    TooFewPointsLeft = "too_few_points_left",
-    /// A rule is bound, but an agent or a script left data out and no person has accepted that.
-    ExclusionNotAccepted = "exclusion_not_accepted",
-    /// A rule is bound, but another face is near and which side the points are on was not measured.
-    SideNotMeasured = "side_not_measured",
-    /// A rule is bound, but a point is missing on the evaluated face and one too many on another.
-    PointsSwapped = "points_swapped",
-    /// A rule is bound, but the program does not decide this kind of data yet.
-    DecisionNotReleased = "decision_not_released",
+    /// The evaluating command read samples of a surface, which decide nothing about what lies between them.
+    SampledOnly = "sampled_only",
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -780,7 +764,7 @@ impl<I> ResultRecordBuilder<I> {
     /// A decision stating `CONFORMS`, `NONCONFORMS` or `INDETERMINATE` must rest on an
     /// evaluated (UEC-1..3) basis and a bound rule (`invalid_decision{basis | unbound_rule}`);
     /// `fid-kdec` already refuses both, the record checks again. The only other way
-    /// is [`doubt`](Self::doubt), which withholds one; there is no way to set an outcome.
+    /// is [`sampled_only`](Self::sampled_only), which gives none; there is no way to set an outcome.
     pub fn bind_decision(mut self, bound: Option<&RuleRef>, unc: Option<Decision>) -> Self {
         match RecordDecision::bind(bound, unc) {
             Ok(d) => put(&mut self.decision, d, RecordError::FieldChanged { field: "decision" }, &mut self.error),
@@ -789,17 +773,11 @@ impl<I> ResultRecordBuilder<I> {
         self
     }
 
-    /// Instead of [`bind_decision`](Self::bind_decision): records `NOT_DECIDABLE` under the bound rule
-    /// because the evaluating command doubts its data (REQ-GDT.CHAR.RECORD-011). Every reason
-    /// but [`NotDecidableReason::NoRuleBound`] and [`NotDecidableReason::UncNoDecision`] is a doubt
-    /// (`invalid_decision{doubt}` otherwise); an outcome cannot be set here.
-    pub fn doubt(mut self, bound: &RuleRef, reason: NotDecidableReason) -> Self {
-        let is_doubt = !matches!(reason, NotDecidableReason::NoRuleBound | NotDecidableReason::UncNoDecision);
-        if !is_doubt || !canonical_rule(bound) {
-            self.fail(RecordError::InvalidDecision { reason: if is_doubt { "rule" } else { "doubt" } });
-            return self;
-        }
-        let d = RecordDecision { kind: Kind::NotDecidable { reason, rule: Some(bound.clone()) } };
+    /// Instead of [`bind_decision`](Self::bind_decision): the evaluating command describes a place of a sampled
+    /// surface and decides nothing about it: `NOT_DECIDABLE(sampled_only)` without a rule
+    /// (REQ-GDT.CHAR.RECORD-011).
+    pub fn sampled_only(mut self) -> Self {
+        let d = RecordDecision { kind: Kind::NotDecidable { reason: NotDecidableReason::SampledOnly, rule: None } };
         put(&mut self.decision, d, RecordError::FieldChanged { field: "decision" }, &mut self.error);
         self
     }

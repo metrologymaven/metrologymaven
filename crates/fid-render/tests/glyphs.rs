@@ -3,11 +3,13 @@ use fid_geo_frame::{Frame, FrameId, FrameKind, FrameTree, Rigid, Transform};
 use fid_render::{
     glyph::{
         actor::*,
+        panel::Panel,
         path::*,
         stylus::{self, Display, Element, Glyph, Status, StylusSpec},
     },
     headless::{HeadlessError, Options, Renderer},
     scene::idtab::*,
+    shade::back::is_seen,
 };
 use fid_render_oracle::{fixtures::ortho, raster};
 use fid_uuid::Uuid;
@@ -188,6 +190,38 @@ fn fixture_mesh_ids_are_rebound_at_every_pixel() {
     let image = r.render(&scene, &view, [96, 96], Options::default()).unwrap();
     assert_eq!(image.ids.iter().filter(|&&p| p == [1, 23]).count(), 2048);
     assert!(image.ids.iter().all(|&p| p == [1, 23] || p == [0, 0]));
+}
+
+/// The back of a surface is drawn duller, so whatever is drawn to face the viewer has to show its front.
+#[test]
+fn what_faces_the_viewer_shows_its_front() {
+    let tree = FrameTree::new();
+    for eye in [[0., 0., 1.], [1., 0.4, -0.7], [-0.5, -2., 0.3]] {
+        let mut view = camera(96, 96, 1000.);
+        view.camera.eye_m = eye;
+        view.camera.up = [0.1, 0.9, 0.3];
+        let mut ids = IdTable::new();
+        let mut scene = Scene::default();
+        let kinds = [Kind::Instrument, Kind::Station, Kind::Machine, Kind::Fixture];
+        let nodes: Vec<_> = (8..)
+            .zip(kinds)
+            .map(|(id, kind)| Node {
+                entity: Uuid::from_u128(id),
+                kind,
+                frame: tree.world(),
+                size_px: 48,
+                axes: true,
+                mesh: None,
+            })
+            .collect();
+        assert!(draw(&nodes, &tree, &view, &mut ids, &mut scene).unwrap().is_empty());
+        let mut panel = Panel::new(Uuid::from_u128(9), &view, &mut ids).unwrap();
+        panel.rect([5., 5., 40., 20.], [1.; 3]);
+        panel.fill(&[vec![[50., 50.], [70., 55.], [60., 80.]], vec![[58., 60.], [60., 70.], [63., 58.]]], [1.; 3]);
+        scene.meshes.push(panel.into_mesh());
+        assert!(scene.meshes.iter().all(|m| !m.triangles.is_empty()));
+        assert_eq!(is_seen(&scene.meshes, &view, None, &|| false), Some(false), "{eye:?}");
+    }
 }
 
 fn star() -> (StylusSpec, Vec<Point>) {

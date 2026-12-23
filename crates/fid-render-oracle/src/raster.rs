@@ -212,15 +212,26 @@ fn shaded(
     normal: Point,
     [edge_dist, rim]: [f64; 2],
     curve: f64,
+    back: Option<bool>,
 ) -> Point {
     let base = colour.map(f64::from);
-    let (from, over) = if paint == Paint::Lit { (0.1, 1.15) } else { (0.7, 1.3) };
+    let (from, over) = if paint.is_lit() { (0.1, 1.15) } else { (0.7, 1.3) };
     let s = ((edge_dist - from) / over).clamp(0., 1.);
     let t = s * s * (3. - 2. * s);
-    let r = if paint == Paint::Lit { 1. } else { ((rim - 0.5) / 2.5).clamp(0., 1.) };
+    let r = if paint.is_lit() { 1. } else { ((rim - 0.5) / 2.5).clamp(0., 1.) };
     let outlined = t.min(r * r * (3. - 2. * r));
-    let light = if paint == Paint::Lit { 0.35 + 0.65 * normal[2].max(0.) } else { 1. };
-    let lit = base.map(|v| v * light);
+    let light = if paint.is_lit() { 0.35 + 0.65 * normal[2].max(0.) } else { 1. };
+    let lit = match back {
+        None => base.map(|v| v * light),
+        // The back of a surface: duller, and no colour of a legend but hatched grey.
+        Some(hatch) => {
+            let grey = dot(base, [0.2126, 0.7152, 0.0722]);
+            let own = base.map(|v| 0.25 * (v + grey));
+            let plain = [if hatch { 0.12 } else { 0.3 }; 3];
+            let shape = 0.35 + 0.65 * normal[2].abs();
+            (if paint == Paint::Lit { own } else { plain }).map(|v| v * shape)
+        }
+    };
     match mode {
         // A lit surface has no lines unless they are asked for.
         MeshDisplayMode::Shaded | MeshDisplayMode::ShadedEdges => lit.map(|v| 0.02 * (1. - outlined) + v * outlined),
@@ -309,7 +320,7 @@ fn render_mesh(map: &CameraMap, mesh: &Mesh, view: &ViewState, out: &mut Buffer)
                 [(a, one, true), (b, other, true)] => a != b && one != other,
                 _ => false,
             });
-            if turns && t.paint != Paint::Lit && mesh.mode != MeshDisplayMode::HiddenLine {
+            if turns && !t.paint.is_lit() && mesh.mode != MeshDisplayMode::HiddenLine {
                 return true;
             }
             lines
@@ -357,12 +368,14 @@ fn render_mesh(map: &CameraMap, mesh: &Mesh, view: &ViewState, out: &mut Buffer)
                     (_, true) => [NO_DATA_SECOND; 3],
                     _ => t.colour,
                 };
+                // The front of a triangle runs against the clock, and rows count downwards.
+                let back = (area > 0.).then_some((x + 8 - y % 8) % 8 < 2);
                 let mark = (t.paint == Paint::Outside).then(|| outside_mark(x as u32, y as u32)).flatten();
                 let colour = mark.map_or(colour, |grey| [grey; 3]);
                 let mut curve = 0.;
                 let mut dist = f64::INFINITY;
                 let mut rim = f64::INFINITY;
-                if mesh.mode != MeshDisplayMode::Shaded || t.paint != Paint::Lit {
+                if mesh.mode != MeshDisplayMode::Shaded || !t.paint.is_lit() {
                     let dx = weights([p[0] + if x % 2 == 0 { 1. } else { -1. }, p[1], 0.]);
                     let dy = weights([p[0], p[1] + if y % 2 == 0 { 1. } else { -1. }, 0.]);
                     for k in 0..3 {
@@ -397,7 +410,7 @@ fn render_mesh(map: &CameraMap, mesh: &Mesh, view: &ViewState, out: &mut Buffer)
                     i,
                     Fragment {
                         id: t.id,
-                        c: shaded(mesh.mode, colour, t.paint, n, [dist, rim], curve.min(1.)),
+                        c: shaded(mesh.mode, colour, t.paint, n, [dist, rim], curve.min(1.), back),
                         depth: map.depth(z),
                         alpha,
                     },

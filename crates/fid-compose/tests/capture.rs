@@ -361,6 +361,11 @@ fn the_command_lines_of_the_nodes_work() {
     let image = text_at(&run(shot, Outcome::Committed).result.unwrap(), &["image_digest"]).unwrap();
     assert_eq!(&object(&dir, &image)[1..4], b"PNG");
     run("capture take-screenshot --view fit:front --width 64 --height 48", Outcome::Committed);
+    // A length without a unit is refused with an example, before anything runs.
+    let bare = "capture render-animation --turntable --axis 0.01,0,0:0,0,1 --width 64 --height 48 --frames 2";
+    let said = format!("{:?}", run(bare, Outcome::Failed));
+    assert!(said.contains("the length 0.01 has no unit") && said.contains("10mm,0mm,5mm:0,0,1"), "{said}");
+    run(&bare.replace("0.01,0,0:", "10mm,0,-0.5in:"), Outcome::Committed);
     let turn = "capture render-animation --turntable --axis 0,0,0:0,0,1 --angle 360 --width 320 --height 240";
     let e = run(&format!("{turn} --frames 36"), Outcome::Committed);
     let V::Arr(frames) = &manifest(&dir, &e)["frames"] else { panic!() };
@@ -377,8 +382,8 @@ fn the_command_lines_of_the_nodes_work() {
     let e = run("capture export-media --root exports --items all", Outcome::Committed);
     let V::Obj(result) = e.result.unwrap() else { panic!() };
     let V::Arr(files) = &result["files"] else { panic!() };
-    // Two pictures and two sequences with their manifests, a video segment with its own, the journal.
-    assert_eq!(files.len(), 4 + 37 + 3 + 2 + 1);
+    // Two pictures and three sequences with their manifests, a video segment with its own, the journal.
+    assert_eq!(files.len(), 4 + 37 + 3 + 3 + 2 + 1);
     for f in files {
         let bytes = std::fs::read(base.join("out").join(text_at(f, &["name"]).unwrap())).unwrap();
         let digest = Digest::from_bytes(fid_canon::digest_bytes(&bytes).0);
@@ -638,14 +643,18 @@ fn the_committed_results_are_drawn_each_with_its_own_legend() {
         let shown = [which, ("legend", V::Bool(true)), ("start_view", text("fit:top"))];
         let e = send(&mut files(&base), RENDER, turntable(3., &shown));
         assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
-        manifest(&dir, &e)
+        let said = words(find(e.result.as_ref().unwrap(), "notes").unwrap());
+        (manifest(&dir, &e), said.iter().any(|w| w.contains("no room in the key to say \"Hatched or dull")))
     };
     let images = |m: &std::collections::BTreeMap<String, V>| -> Vec<String> {
         let V::Arr(f) = &m["frames"] else { panic!() };
         f.iter().map(|f| text_at(f, &["image"]).unwrap()).collect()
     };
     let (one, other) = (alone(("field", text(&narrow))), alone(("field", text(&field))));
-    let two = alone(("fields", V::Arr(vec![text(&narrow), text(&field)])));
+    // The key of the first one is full, so the answer says how a back is drawn, and the film is made all the same.
+    assert!(one.1 && !other.1);
+    let ((one, _), (other, _)) = (one, other);
+    let two = alone(("fields", V::Arr(vec![text(&narrow), text(&field)]))).0;
     let (one, other) = (images(&one), images(&other));
     assert_eq!(images(&two), [&one[0], &other[1], &other[2]].map(String::clone));
     assert!(one.iter().all(|i| !other.contains(i)));
@@ -1269,6 +1278,81 @@ fn the_realistic_look_keeps_the_colours_and_names_itself() {
     std::fs::remove_dir_all(base).unwrap();
 }
 
+/// `VIZ.RENDER.SHADE.MESH`: a scan of one side, seen from behind, has no colour of the comparison, and the key says how
+/// a back is drawn. Seen from the front, nothing is said.
+#[test]
+#[ignore = "draws: needs a Vulkan adapter, run with --ignored"]
+fn the_back_of_a_compared_surface_has_no_colour_of_the_legend() {
+    let base = temp_dir("capture-back");
+    let dir = new_project(&base);
+    std::fs::create_dir(base.join("in")).unwrap();
+    corner(&base.join("in/nominal.3mf"), 5, |_, _| 0., [0.; 3]);
+    // The top is nowhere below the edges of the walls, so that no back stands out.
+    let strips = [0., 0.0001, 0.0002, 0.0003, 0.0008, 0.0015];
+    corner(&base.join("in/scan.3mf"), 25, |x, _| strips[((x / 0.04 * 6.) as usize).min(5)], [0.; 3]);
+    let (nominal, scan) = (import(&base, "nominal.3mf"), import(&base, "scan.3mf"));
+    let field = field_in(&base, (&scan, &nominal), "none", 0.001).0;
+    for look in ["measuring", "realistic"] {
+        for (view, back) in [("fit:bottom", true), ("fit:top", false)] {
+            let mut params = picture(Some(&field), true);
+            let V::Obj(p) = &mut params else { panic!() };
+            p.extend([("view".to_owned(), text(view)), ("look".to_owned(), text(look))]);
+            let e = send(&mut files(&base), SHOT, params);
+            assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+            let m = manifest(&dir, &e);
+            let V::Obj(legend) = &m["legend"] else { panic!() };
+            let said = legend.get("remarks").map(words).unwrap_or_default();
+            assert_eq!(said.iter().any(|w| w.contains("back of a surface")), back, "{look} {view}: {said:?}");
+            let png = object(&dir, &text_at(e.result.as_ref().unwrap(), &["image_digest"]).unwrap());
+            let mut reader = png::Decoder::new(std::io::Cursor::new(png)).read_info().unwrap();
+            let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
+            reader.next_frame(&mut rgba).unwrap();
+            // Right of the legend, so on the part.
+            let part = || rgba.chunks_exact(4).enumerate().filter(|(i, _)| i % 640 > 300).map(|(_, p)| p);
+            let coloured = part().filter(|p| p[0].max(p[1]).max(p[2]) - p[0].min(p[1]).min(p[2]) > 24).count();
+            assert_eq!(coloured > 200, !back, "{look} {view}: {coloured} pixels have a colour");
+            let first = &rgba[640 * 4 - 4..640 * 4 - 1];
+            assert!(part().filter(|p| &p[..3] != first).count() > 5000, "{look} {view}: the part is there");
+        }
+    }
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+/// The shadow below the part: where nobody chooses, a part alone has one and a comparison has none (the test above).
+/// A choice always counts, and the picture says the shadow whenever it has one. The measuring look never has it.
+#[test]
+#[ignore = "draws: needs a Vulkan adapter, run with --ignored"]
+fn a_part_alone_has_a_shadow_unless_it_is_chosen_away() {
+    let base = temp_dir("capture-shadow");
+    let dir = new_project(&base);
+    let shot = |look: &str, chosen: Option<bool>| {
+        let mut p = shot("fit:isometric", 640., 480.);
+        let V::Obj(o) = &mut p else { panic!() };
+        o.insert("look".into(), text(look));
+        o.extend(chosen.map(|c| ("contact_shadow".to_owned(), V::Bool(c))));
+        let e = send(&mut session(&base, None), SHOT, p);
+        assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+        let m = manifest(&dir, &e);
+        let says = m.get("facts").is_some_and(|f| words(f).iter().any(|w| w.contains("below the part")));
+        (says, text_at(e.result.as_ref().unwrap(), &["image_digest"]).unwrap())
+    };
+    let [silent, on, off] = [None, Some(true), Some(false)].map(|c| shot("realistic", c));
+    assert_eq!((silent.0, on.0, off.0), (true, true, false));
+    assert!(silent.1 == on.1 && on.1 != off.1);
+    assert!(!shot("measuring", None).0);
+    // A film of the same part.
+    let film = |more: &[(&str, V)]| {
+        let more = [&[("look", text("realistic"))], more].concat();
+        let e = send(&mut session(&base, None), RENDER, turntable(2., &more));
+        assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+        manifest(&dir, &e)["frames"].clone()
+    };
+    let (silent, on, off) =
+        (film(&[]), film(&[("contact_shadow", V::Bool(true))]), film(&[("contact_shadow", V::Bool(false))]));
+    assert!(silent == on && on != off);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
 /// What cannot be is refused before anything is drawn.
 #[test]
 fn a_realistic_picture_has_to_have_room_for_its_words() {
@@ -1459,10 +1543,13 @@ fn a_screenshot_has_the_labels_of_its_field() {
     assert_ne!(picture, shot(&field, false).0);
     let counts = |m: &BTreeMap<String, V>| ["all", "covered", "hidden"].map(|k| find(&m["label_counts"], k).cloned());
     assert_eq!(counts(&m), [labels.len() as f64, 0., 0.].map(|n| Some(V::Num(n))));
-    assert!(find(&m["legend"], "remarks").is_none());
+    // The scan is of the outside only, so its walls are seen from behind.
+    let back = "Hatched or dull: back of a surface";
+    assert_eq!(words(find(&m["legend"], "remarks").unwrap()), [back]);
     // From the front the points lie behind a wall of the part: said at the label and in the legend.
     let (behind, m, _) = shot_from(&field, true, "fit:front");
-    assert_eq!(words(find(&m["legend"], "remarks").unwrap()), ["Open mark: point behind the surface"]);
+    let said = words(find(&m["legend"], "remarks").unwrap());
+    assert_eq!(said.iter().filter(|w| *w != back).collect::<Vec<_>>(), ["Open mark: point behind the surface"]);
     if let Ok(to) = std::env::var("BEHIND_PNG") {
         std::fs::write(to, behind).unwrap();
     }
