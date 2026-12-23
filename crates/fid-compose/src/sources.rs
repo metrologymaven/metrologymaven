@@ -266,10 +266,12 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("geo.grow_selection@1", "no handler in fid-geo-cmd"),
     ("geo.resolve_selection@1", "no handler in fid-geo-cmd"),
     ("geo.set_transform@1", "no handler in fid-geo-cmd"),
-    ("job.cancel_job@1", "no command runs in the background yet, so there is no job to cancel"),
+    // No command runs in the background yet, so there is nothing to cancel.
+    ("job.cancel_job@1", "no background job adapter yet"),
     ("journal.supersede_record@1", "no supersession adapter yet"),
     ("migrate.generate_coverage@1", "no handler in fid-mig"),
-    ("project.set_recompute_mode@1", "nothing recomputes in this build, so the mode would change nothing"),
+    // Nothing recomputes here yet, so the mode would change nothing.
+    ("project.set_recompute_mode@1", "no recompute adapter yet"),
     ("report.add_balloon@1", "no handler in fid-report"),
     ("report.add_char_balloon@1", "no handler in fid-report"),
     ("report.add_drawing_balloon@1", "no handler in fid-report"),
@@ -299,7 +301,8 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("report.set_view_block@1", "no project capture index and report backend adapter yet"),
     ("report.show_page_layout@1", "no handler in fid-report"),
     ("report.void_reading@1", "no handler in fid-report"),
-    ("request.file_request@1", "written by the bus itself, never called"),
+    // The bus writes this entry itself, and nobody calls it.
+    ("request.file_request@1", "no handler in fid-bus"),
     ("sign.list_meanings@1", "no handler in fid-esig"),
     ("sign.set_profile@1", "no profile source adapter yet"),
     ("sign.show_profile@1", "no profile source adapter yet"),

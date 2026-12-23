@@ -387,8 +387,7 @@ fn the_shipped_program_cannot_freeze_yet() {
 }
 
 /// The part of AC-4 that the program meets: neither a script nor an agent freezes, and without a
-/// project, where no journal could say who did it, nobody does. An agent is refused before a request
-/// is filed, because the host has no agent branches yet.
+/// project, where no journal could say who did it, nobody does. An agent files a request.
 #[test]
 fn nobody_but_a_person_freezes() {
     let base = freezing("freeze-who");
@@ -404,6 +403,10 @@ fn nobody_but_a_person_freezes() {
         [(PortKind::Cli, false, true), (PortKind::Mcp, false, true), (PortKind::Cli, true, false)]
     {
         let e = ask(&mut as_who(&base, kind, person, open), FREEZE, &params);
+        if kind == PortKind::Mcp {
+            assert_eq!((e.outcome, e.result), (Outcome::RequestFiled, None));
+            continue;
+        }
         assert_eq!(e.outcome, Outcome::Failed, "{e:?}");
         assert_eq!(e.error.unwrap().code, ErrorCode::PolicyRefused);
     }

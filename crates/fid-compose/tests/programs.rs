@@ -3930,7 +3930,7 @@ fn sample(command: &str, param: &str, schema: &CValue, known: &std::collections:
 
 /// Arguments for the commands whose schema alone does not say what they accept. `$X` stands for a
 /// thing of [`shared_things`].
-const ARGUMENTS: [(&str, &str); 110] = [
+const ARGUMENTS: [(&str, &str); 111] = [
     ("accept.import_timing", r#"{"source":"root:in/timing.json"}"#),
     ("import.qif_json", r#"{"source":"root:in/plan.json","unit":"mm"}"#),
     ("import.results_aqdef", r#"{"create_missing":true,"source":"root:in/r.dfq"}"#),
@@ -4023,6 +4023,7 @@ const ARGUMENTS: [(&str, &str); 110] = [
     ("geo.hide_layer", r#"{"layer":"$LY"}"#),
     ("geo.invert_point", r#"{"def":{"params":{},"type":"plane"},"points":[[0,0,0]]}"#),
     ("geo.project_points", r#"{"points":[[0,0,0]],"target":"$B"}"#),
+    ("geo.query_box", r#"{"element":"$E","max":[1,1,1],"min":[0,0,0]}"#),
     ("geo.rename_group", r#"{"group":"$G","name":"N"}"#),
     ("geo.rename_layer", r#"{"layer":"$LY","name":"N"}"#),
     ("geo.show_layer", r#"{"layer":"$LY"}"#),

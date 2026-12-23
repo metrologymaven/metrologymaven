@@ -140,7 +140,8 @@ fn ac10_these_and_no_others_run_without_a_project() {
         // As in the program, which keeps the catalog in the user's settings folder.
         let host = host(plain_host(), *kind, Roots::default()).with_catalog_settings(base.join("catalog-settings"));
         let free: Vec<String> = host.runs_without_project().unwrap().into_iter().collect();
-        let agent = [PortKind::Mcp, PortKind::Control].contains(kind);
+        // A port of kind `control` that no app made is a script.
+        let agent = *kind == PortKind::Mcp;
         let of_users = |id: &&str| id.starts_with("stats.") || WRITES.contains(id) && id.starts_with("settings.");
         let expected: Vec<&str> = pinned.iter().copied().filter(|id| !agent || !of_users(id)).collect();
         assert_eq!(free, expected, "{kind:?}");
@@ -506,7 +507,9 @@ fn ac10_the_same_with_a_project() {
             assert_eq!(error_of(with).1, "the project is open read-only");
             continue;
         }
-        let without = ask(PortKind::Cli, command, params);
+        // With the same folders: a refused handle is explained by those that there are.
+        let without = host(plain_host(), PortKind::Cli, roots("work", "export", &base));
+        let without = send(&mut tracker(without.into_transport()), command, json(params));
         assert_eq!(with.outcome, without.outcome, "{command}");
         if command == "doctor.run_check@1" {
             // It measures this computer (determinism N): free memory and disk space change from one
