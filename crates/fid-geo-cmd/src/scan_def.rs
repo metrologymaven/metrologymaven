@@ -102,7 +102,7 @@ pub fn definition(
 
 fn quantity(name: &str) -> CValue {
     let (kind, unit) = match name {
-        "max_angle" => ("angle", "rad"),
+        "max_angle" | "max_dihedral" | "rotation_tol" | "theta" => ("angle", "rad"),
         "multiplier"
         | "fraction"
         | "rank_threshold"
@@ -110,7 +110,13 @@ fn quantity(name: &str) -> CValue {
         | "max_invalid_normal_fraction"
         | "min_valid_normal_fraction"
         | "lambda"
-        | "mu" => ("dimensionless", "1"),
+        | "mu"
+        | "normal"
+        | "direction"
+        | "uv"
+        | "stations"
+        | "indices"
+        | "rotation" => ("dimensionless", "1"),
         _ => ("length", "m"),
     };
     obj([("type", text("number")), ("x-quantity", text(kind)), ("x-unit", text(unit))])

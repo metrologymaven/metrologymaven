@@ -300,6 +300,8 @@ pub struct StoredModel {
     pub blob: BlobKey,
     /// Digest of the kernel manifest it was validated against at creation.
     pub kernel_manifest_digest: Digest,
+    /// That manifest is of a program that has not been released (D-108).
+    pub kernel_unreleased: bool,
 }
 
 impl StoredModel {

@@ -206,7 +206,7 @@ macro_rules! reads {
 }
 
 /// One entry per `fid_registry_build::SOURCES` entry, same crates, same order (REQ-001).
-pub const HANDLER_SOURCES: [HandlerSource; 43] = [
+pub const HANDLER_SOURCES: [HandlerSource; 42] = [
     HandlerSource {
         krate: "fid-accept",
         project: |set, parts| crate::quality::accept(set, &parts.free, true),
@@ -251,7 +251,6 @@ pub const HANDLER_SOURCES: [HandlerSource; 43] = [
     src("fid-report-out", crate::reporting::exports),
     src("fid-run", crate::programs::runs),
     src("fid-scan-cmd", crate::scan::commands),
-    src("fid-scan-mesh-cmd", none),
     src("fid-scan-preview", crate::scan::preview),
     src("fid-stats-cmd", none),
     HandlerSource { krate: "fid-store", project: crate::settings::project, free: Some(crate::settings::free) },
@@ -264,7 +263,6 @@ pub const HANDLER_SOURCES: [HandlerSource; 43] = [
 /// (REQ-003). Removing an entry is part of the change that wires its handler.
 pub const UNWIRED: &[(&str, &str)] = &[
     ("journal.supersede_record@1", "no supersession adapter yet"),
-    ("mesh.invert_normals@1", "no handler in fid-scan-mesh-cmd"),
     ("migrate.generate_coverage@1", "no handler in fid-mig"),
     ("report.add_balloon@1", "no handler in fid-report"),
     ("report.add_char_balloon@1", "no handler in fid-report"),

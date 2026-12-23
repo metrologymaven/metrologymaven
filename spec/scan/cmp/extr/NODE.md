@@ -75,7 +75,8 @@ Finds the largest positive and largest negative deviations in a field or a regio
 
 ## Open questions
 
-- None.
+- As built: in a deviation field the positive side takes only values above zero and the negative side only values below it. A thickness field has no sign, so there the two sides are the thickest and the thinnest places.
+- As built: The code is there and tested, but the leaf is not flagged built: the recompute runs only through the library call `Project::replace_input`. No command replaces an input on the project bus, and `project.recompute_dependents@1` cannot be replayed yet (CORE.DEP). This concerns REQ-004.
 
 ## Children
 

@@ -1,7 +1,7 @@
 ---
 id: D-072
 title: Who counts as a person in the app and on the command line
-status: proposed
+status: accepted
 raised_by: CORE.BUS.PRIN and CORE.JRN.BR.PROMO
 blocks: [CORE.JRN.BR.PROMO]
 decide_by:
@@ -10,7 +10,23 @@ updated: 2026-12-22
 
 # D-072: Who counts as a person in the app and on the command line
 
-**Status: PROPOSED. The owner decides; nothing is implemented.**
+**Status: DECIDED BY THE OWNER, 2026-12-22: no check is built, and nothing in the product waits for a person.** The decision is directly below. Everything after it is the proposal as it was, kept as the record of what was weighed; none of it is in force.
+
+## Decision of the owner
+
+In the owner's words: "I prefer to give as much autonomy as absolutely possible, their own assistants will control that we don't need to."
+
+1. **No presence check by the operating system** is built, neither the first version nor the extension.
+2. **Whoever may call one command may call them all.** Commands that were `human_only` or request-only because of who calls them are open to agents and scripts: promotion into `main` (also of an agent's own work, also when `main` is protected), GD&T rules, plan specification, characteristics, program steps and script versions, hand readings, reports, release and withdrawal (also of an agent's own program), running programs, freezing of reference data, answers to requests, export, destructive steps, approved folders. Filing a request stays possible and is never needed.
+3. **The client of the agent decides what it asks its user.** So each tool says truthfully what it does (CONSTITUTION §3, truthful tools), and has a preview or a dry run where that makes sense.
+4. **The record names the true actor and never blocks.** "Accepted by the assistant NAME", never "confirmed by a person" when nobody did.
+5. **Technical safeguards hold for everybody alike:** units, NOT_DECIDABLE without proof, nothing overwritten without a word, undo, digests of what was previewed, a branch of its own as the default place for an agent.
+6. **Outside this decision** (reading of the coordinating session, told to the owner on the same day): a signature in the name of a person is given by that person only; what the administrator of the computer has set stays the administrator's (D-101, D-112); no command moves a real machine, and gate H1 is looked at again when one is built.
+7. No prompt, confirmation or "ask a person" setting is added in place of the old ones.
+
+**What it costs, and was accepted:** an agent can widen a tolerance and release the result without anybody having looked. The record shows it to whoever reads it; nothing stops it. Text in a file from a stranger can mislead an agent; the client of the agent is the place where that is caught.
+
+**Follow-up:** the bus policy and the projection first, then the checks inside single handlers, each in the session that owns them. Red-team aims change from "an agent cannot adopt" to "the record names the true actor", "no hint is false", "text in a file runs no command by itself" and "the limits of the administrator hold". This decision amends D-012, D-030, D-031, D-035 and D-037 where they reserve a step for a person, and settles D-100. Nodes whose requirements still say so (`CORE.BUS.PRIN`, `CORE.BUS.POL.CLASS`, `CORE.BUS.POL.PROJ`, `CORE.JRN.BR.PROMO`, `AUTO.PROG.*`, `AUTO.RUN.*`, `GDT.*`, `RPT.*`) are changed by whoever changes their code; until then this decision goes before them.
 
 ## Question
 
@@ -219,7 +235,7 @@ Each can be answered with yes or no.
 
 ## Decision
 
-_Open._ To decide:
+_Made; see the top. The questions as they were:_
 
 1. The first version as described, on macOS and Windows.
 2. That adopting work needs this check also when the person clicks in the app. This narrows REQ-CORE.BUS.PRIN-005, which takes every click for a person.

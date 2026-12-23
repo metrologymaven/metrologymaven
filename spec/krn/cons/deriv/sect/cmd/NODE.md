@@ -98,6 +98,7 @@ Assembles complete body-level CAD and mesh section constructions in `fid-constru
 ## Open questions
 
 - Live `fid_construct::contract::ElementGeom` (`Feature | Points | Scalar`) and `ConstructedElement` (single feature or scalar) do not yet have mesh, CAD-body or multi-branch set variants; until `KRN.CONS.DECL` is extended, `CutSectionEval` carries `DependencyDecl`, `SectionResult` and `ConstructEvent` directly (matching `fid_construct::auto_pair` and `KRN.CONS.DERIV.{SPT,SYS}`).
+- As built: `cut_cad_body` joins the pieces of a body (`fid-construct` `deriv_sect::stitch`), for bodies of planes and cylinders. Ends at a corner come from different edges and are joined within the distance threshold but at least 1e-9 m; an edge that lies in the plane counts once. The construction entry points, the command row, the events, the cards and the mesh variant are not built.
 
 ## Children
 

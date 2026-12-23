@@ -513,12 +513,12 @@ impl CliTree {
 fn domain_note(domain: &str) -> Option<&'static str> {
     match domain {
         "unc" => Some(
-            "    Uncertainty models can be checked and stored only in a version of fid whose calculations\n    \
-             have been released together with reviewed reference data. In any other version create-model\n    \
-             and validate-model refuse every model with kernel_manifest_unset: the model is not the\n    \
-             cause, and nothing is stored. bind-model and adopt-model cannot be used either, because\n    \
-             they need a stored model. Until then, give a known expanded uncertainty with\n    \
-             declare-uncertainty.\n",
+            "    The calculations of a version of fid can be relied on once they have been released together\n    \
+             with reviewed reference data. In any other version create-model, bind-model, propagate-lpu\n    \
+             and propagate-mcm work, so that a budget can be tried out. Everything they give is marked\n    \
+             kernel_unreleased: no decision is made with it (NOT_DECIDABLE), and nothing of it can be\n    \
+             released. A released version calculates it again. For a decision until then, give a known\n    \
+             expanded uncertainty with declare-uncertainty.\n",
         ),
         _ => None,
     }

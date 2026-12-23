@@ -149,7 +149,8 @@ pub fn orient(c: &PointCloud, q: &dyn Queries, input: &Normals, mode: Orientatio
                     let j = h.index as usize;
                     let Some(m) = vectors[j] else { continue };
                     // Non-negative finite IEEE values have unsigned bit order.
-                    let weight = (1. - dot(*n, m).abs().clamp(0., 1.)).to_bits();
+                    let along = dot(*n, m).abs();
+                    let weight = (1. - if along > 1. { 1. } else { along }).to_bits();
                     let edge = Reverse((weight, i.min(j), i.max(j)));
                     graph[i].push(edge);
                     graph[j].push(edge);

@@ -55,6 +55,10 @@ pub struct PropagateLpuParams {
 pub struct PropagateLpuResult {
     #[fid(description = "The result that was evaluated.")]
     pub result: String,
+    #[fid(
+        description = "What every surface has to show in the same place as the numbers. Missing if there is nothing to say."
+    )]
+    pub notice: Option<String>,
     #[fid(description = "Its characteristic.")]
     pub characteristic: String,
     #[fid(description = "The measured value.")]
@@ -87,6 +91,8 @@ pub struct PropagateLpuResult {
     pub flags: Vec<String>,
     #[fid(description = "What is doubtful about the inputs.")]
     pub marks: Vec<String>,
+    #[fid(description = "What to know about the model or to change in it, one sentence each.")]
+    pub advice: Vec<String>,
     #[fid(
         description = "Everything that keeps a release from resting on this uncertainty. Empty does not mean released: this command attaches nothing to the result."
     )]
@@ -95,6 +101,10 @@ pub struct PropagateLpuResult {
         description = "The uncertainty that the result has now. This command does not change it; a new one would take its place."
     )]
     pub in_force: Option<InForceRow>,
+    #[fid(
+        description = "A calculated uncertainty that was not used, because a declared one goes before what a version that is not released calculated, and one that a person declared before a proposal."
+    )]
+    pub calculated_not_used: Option<InForceRow>,
     #[fid(
         description = "True when the results file says something about the uncertainty of this result that nothing here reads."
     )]
@@ -151,30 +161,43 @@ pub fn propagate_lpu(
         return Err(PropagateError::BadParams { detail: "the only profile is lpu-profile@1" });
     }
     let prepared = prepare(ctx, &params.result)?;
-    let (model, released) = (&prepared.model, &prepared.released);
+    let (lpu, linear) = run(ctx, &prepared)?;
+    report(&prepared, &lpu, &linear)
+}
+
+/// Lends the kernel, with the derivatives of the operators.
+fn with_engine<T>(
+    ctx: &PropagateCtx<'_>,
+    prepared: &Prepared,
+    f: impl Fn(&Engine<'_>) -> Result<T, PropagateError>,
+) -> Result<T, PropagateError> {
     let tangents = tangents().map_err(|_| PropagateError::Internal("the derivatives of the operators"))?;
     ctx.go_on()?;
     let mut done = None;
     let mut compute = |kernel: &fid_kci::AlgorithmTable| {
-        let engine = Engine { manifest: released.manifest(), kernel, tangents: &tangents };
-        let run = || {
-            let lpu = propagate_lpu_at(model, &engine, &prepared.estimates, &[], &LpuProfile::DEFAULT)
-                .map_err(PropagateError::Engine)?;
-            ctx.go_on()?;
-            let linear = assess_nonlinearity_until(model, &engine, &lpu, ctx.cancelled);
-            let linear = linear.map_err(|e| match e {
-                LpuError::Cancelled => PropagateError::Cancelled,
-                e => PropagateError::Engine(e),
-            })?;
-            ctx.go_on()?;
-            Ok((lpu, linear))
-        };
-        done = Some(run());
+        done = Some(f(&Engine { manifest: prepared.released.manifest(), kernel, tangents: &tangents }));
     };
     ctx.kernel.with_table(&mut compute).map_err(unavailable)?;
-    let (lpu, linear) = done.ok_or(PropagateError::Internal("the kernel was not used"))??;
-    let linear = linear.get(prepared.output).ok_or(PropagateError::Internal("linearity"))?;
-    report(&prepared, &lpu, linear)
+    done.ok_or(PropagateError::Internal("the kernel was not used"))?
+}
+
+/// The propagation, and how linear the output is.
+pub(super) fn run(ctx: &PropagateCtx<'_>, prepared: &Prepared) -> Result<(LpuResult, NlinOutcome), PropagateError> {
+    with_engine(ctx, prepared, |engine| {
+        let lpu = propagate_lpu_at(&prepared.model, engine, &prepared.estimates, &[], &LpuProfile::DEFAULT)
+            .map_err(PropagateError::Engine)?;
+        ctx.go_on()?;
+        let linear = assess_nonlinearity_until(&prepared.model, engine, &lpu, ctx.cancelled);
+        let mut linear = linear.map_err(|e| match e {
+            LpuError::Cancelled => PropagateError::Cancelled,
+            e => PropagateError::Engine(e),
+        })?;
+        ctx.go_on()?;
+        if prepared.output >= linear.len() {
+            return Err(PropagateError::Internal("linearity"));
+        }
+        Ok((lpu, linear.swap_remove(prepared.output)))
+    })
 }
 
 fid_commands![propagate_lpu];
@@ -183,7 +206,11 @@ pub(super) fn command_defs() -> Vec<CommandDef> {
     declarations().into_iter().map(|d| d.def).collect()
 }
 
-fn report(prepared: &Prepared, lpu: &LpuResult, linear: &NlinOutcome) -> Result<PropagateLpuResult, PropagateError> {
+pub(super) fn report(
+    prepared: &Prepared,
+    lpu: &LpuResult,
+    linear: &NlinOutcome,
+) -> Result<PropagateLpuResult, PropagateError> {
     let out = lpu.outputs.get(prepared.output).ok_or(PropagateError::Internal("output"))?;
     let bytes = lpu.canonical_json().map_err(|e| PropagateError::Engine(e.into()))?;
     let document = fid_canon::parse(&bytes).map_err(|_| PropagateError::Internal("the result cannot be read back"))?;
@@ -199,6 +226,7 @@ fn report(prepared: &Prepared, lpu: &LpuResult, linear: &NlinOutcome) -> Result<
     let model = prepared.model.model().model_ref();
     Ok(PropagateLpuResult {
         result: inputs.result.clone(),
+        notice: prepared.notice(),
         characteristic: inputs.characteristic.clone(),
         value: shortest(prepared.value),
         y: shortest(out.y),
@@ -217,7 +245,9 @@ fn report(prepared: &Prepared, lpu: &LpuResult, linear: &NlinOutcome) -> Result<
         flags: flags.into_iter().filter(|(_, on)| *on).map(|(flag, _)| flag.to_owned()).collect(),
         marks: prepared.marks(out.y).iter().map(|m| m.wire().to_owned()).collect(),
         held_back_by,
+        advice: inputs.advice(),
         in_force: prepared.in_force.clone(),
+        calculated_not_used: prepared.not_used.clone(),
         uncertainty_in_file: prepared.reported,
         inputs: rows(prepared, Some(&out.sensitivities))?,
         correlation_not_declared: pairs(inputs),
@@ -254,6 +284,7 @@ impl PropagateLpuResult {
                 ("interpretation", &self.interpretation),
             ],
             &[
+                ("notice", &self.notice),
                 ("nu_eff", &self.nu_eff),
                 ("linearity_ratio", &self.linearity_ratio),
                 ("linearity_reason", &self.linearity_reason),
@@ -263,6 +294,7 @@ impl PropagateLpuResult {
             ("reportable".to_owned(), CValue::Bool(self.reportable)),
             ("flags".to_owned(), texts(&self.flags)),
             ("marks".to_owned(), texts(&self.marks)),
+            ("advice".to_owned(), texts(&self.advice)),
             ("uncertainty_in_file".to_owned(), CValue::Bool(self.uncertainty_in_file)),
             ("held_back_by".to_owned(), texts(&self.held_back_by)),
             ("inputs".to_owned(), CValue::Arr(self.inputs.iter().map(InputRow::to_value).collect())),
@@ -271,6 +303,7 @@ impl PropagateLpuResult {
             ("lpu_result".to_owned(), self.lpu_result.0.clone()),
         ]);
         out.extend(self.in_force.as_ref().map(|f| ("in_force".to_owned(), f.to_value())));
+        out.extend(self.calculated_not_used.as_ref().map(|f| ("calculated_not_used".to_owned(), f.to_value())));
         CValue::Obj(out)
     }
 }

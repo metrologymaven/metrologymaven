@@ -54,6 +54,8 @@ use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, ChannelInfo, P
 use fid_cli::dispatch::Advice;
 use fid_cli::units::Units;
 use fid_journal::JournalError;
+use fid_store::cas::SHA256_DIR;
+use fid_store::layout::{BLOBS_DIR, CREATED_ENTRIES, DB_FILE};
 use fid_store::settings::user_config_dir;
 use fid_store::{LockInfo, OpenMode, ProjectLocation, Store, StoreError, TxnError, VerifiedFolder};
 use fid_surface::inproc::InProcTransport;
@@ -61,7 +63,6 @@ use fid_surface::jobs::{BusEvent, BusRequest, BusTransport, SendError, SystemKey
 use std::collections::BTreeSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -805,9 +806,6 @@ impl InProcessHost {
     }
 }
 
-/// Longest wait for another process that has the user's journal.
-const MAX_JOURNAL_WAIT: Duration = Duration::from_secs(5);
-
 // The same authenticated port routes catalog commands to a dedicated user
 // journal. LocalPort::attach retains its cross-journal elevation checks.
 // Keep both guards until the session ends, dropping the port first.
@@ -827,45 +825,6 @@ struct ScopedPort {
     unavailable: ApiError,
 }
 
-/// Makes the folder of the user's journal, whole or not at all: under another name first, so that no
-/// other process sees a part of it, and one that is cut off leaves nothing in the way.
-fn make_journal(root: &Path) -> Result<(), HostError> {
-    static N: AtomicU64 = AtomicU64::new(0);
-    let failed = |e: &dyn fmt::Display| HostError::Internal(format!("the user's journal cannot be made: {e}"));
-    let parent = root.parent().ok_or_else(|| failed(&"it has no folder"))?;
-    // Not the process alone: in a container it has the same number every time.
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let name = format!(".journal-{}-{now}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed));
-    let new = parent.join(name);
-    // A process that only looks whether it can write there removes an empty folder again.
-    let mut made = Err(failed(&"no attempt"));
-    for _ in 0..16 {
-        std::fs::create_dir_all(parent).map_err(|e| failed(&e))?;
-        made = Store::create(&new).map(drop).map_err(|e| failed(&e));
-        if made.is_ok() || parent.is_dir() {
-            break;
-        }
-    }
-    if made.is_err() {
-        let _ = std::fs::remove_dir_all(&new);
-    }
-    made?;
-    // An empty folder in its place is what a first start that was cut off has left.
-    let _ = std::fs::remove_dir(root);
-    let moved = std::fs::rename(&new, root);
-    if moved.is_err() {
-        let _ = std::fs::remove_dir_all(&new);
-        // Another process was first, and its journal is as good.
-        if !root.join(fid_store::layout::FORMAT_FILE).is_file() {
-            // The whole path would show the name of the user.
-            let name = root.file_name().unwrap_or_default().to_string_lossy();
-            let why = "in your settings folder holds something that is no journal; look at it and move it away";
-            return moved.map_err(|e| failed(&format!("the folder {name} {why} ({e})")));
-        }
-    }
-    Ok(())
-}
-
 impl ScopedPort {
     fn settings_bus(&mut self) -> Result<Arc<LocalBus>, HostError> {
         if let Some(s) = &self.settings {
@@ -876,19 +835,7 @@ impl ScopedPort {
             .as_ref()
             .filter(|p| p.is_absolute())
             .ok_or_else(|| HostError::Internal("user settings directory unavailable".into()))?;
-        if !root.join(fid_store::layout::FORMAT_FILE).try_exists().map_err(|e| HostError::Internal(e.to_string()))? {
-            make_journal(root)?;
-        }
-        // Another process has it for the time of a call or two.
-        let end = Instant::now() + MAX_JOURNAL_WAIT;
-        let opened = loop {
-            match OpenedProject::open(root, OpenMode::Write) {
-                Err(HostError::Store { code, .. }) if code == "locked" && Instant::now() < end => {
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                opened => break opened?,
-            }
-        };
+        let opened = open_settings(root)?;
         let settings = self.composition.compose_user_journal(opened).map_err(|e| HostError::bus(&e))?;
         let bus = settings.bus().clone();
         self.settings = Some(settings);
@@ -1094,4 +1041,55 @@ impl BusTransport for HostTransport {
     fn recv(&mut self) -> Option<BusEvent> {
         self.transport.recv()
     }
+}
+
+/// How long a command waits for another program that uses the settings of the same user.
+const SETTINGS_WAIT: Duration = Duration::from_secs(10);
+
+/// Opens the store of the user's settings at `root`, and makes it first if there is none.
+fn open_settings(root: &Path) -> Result<OpenedProject, HostError> {
+    let named =
+        |detail: String| HostError::Internal(format!("the folder of your settings, {}: {detail}", root.display()));
+    // An empty folder is none yet.
+    let is_there = root.try_exists().map_err(|e| named(e.to_string()))?;
+    if !is_there || std::fs::read_dir(root).is_ok_and(|mut entries| entries.next().is_none()) {
+        Store::create_own(root).map_err(|e| named(e.to_string()))?;
+    }
+    let end = Instant::now() + SETTINGS_WAIT;
+    loop {
+        let (code, detail, advice) = match OpenedProject::open(root, OpenMode::Write) {
+            Err(HostError::Store { code, .. }) if code == "locked" && Instant::now() < end => {
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+            Err(HostError::Store { code, detail, advice, .. }) => (code, detail, advice),
+            done => return done,
+        };
+        return Err(named(match code.as_str() {
+            "locked" => format!("another fid is using it ({detail}); wait until it has finished and try again"),
+            // Versions before this one made it in place, and an interruption left it so.
+            "part_missing" | "not_a_project" if is_unfinished(root) => format!(
+                "an earlier fid was interrupted while it made the folder. It holds no settings yet: delete it, and \
+                 the next command makes it again ({detail})"
+            ),
+            "schema_invalid" | "part_missing" | "not_a_project" | "schema_too_new" => format!(
+                "{detail}. Put an earlier copy of the folder in its place; or rename the folder, and the next \
+                 command makes an empty one"
+            ),
+            _ => format!("{detail}. {}", advice.unwrap_or_default()),
+        }));
+    }
+}
+
+/// Whether the folder is what an interrupted creation leaves: no database or an empty one, no stored content
+/// and nothing that this program does not make. False if that cannot be told.
+fn is_unfinished(root: &Path) -> bool {
+    let gone = |e: std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+    let no_database = std::fs::symlink_metadata(root.join(DB_FILE)).map_or_else(gone, |m| m.is_file() && m.len() == 0);
+    let no_objects = std::fs::read_dir(root.join(BLOBS_DIR).join(SHA256_DIR))
+        .map_or_else(gone, |mut entries| entries.next().is_none());
+    let own = |name: &std::ffi::OsStr| CREATED_ENTRIES.iter().any(|own| name == *own);
+    let only_own =
+        std::fs::read_dir(root).is_ok_and(|mut entries| entries.all(|e| e.is_ok_and(|e| own(&e.file_name()))));
+    no_database && no_objects && only_own
 }

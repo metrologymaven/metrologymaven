@@ -11,7 +11,7 @@ use fid_project::Uuid;
 use fid_project_cmd::value::Beside;
 
 use crate::compose::invariant;
-use crate::interop::PROVENANCE_KIND;
+use crate::interop::IMPORT_RECORD;
 
 /// The largest imported value that is shown: a reply is at most 1 MiB, and it has more in it.
 const MAX_SHOWN_BYTES: usize = 900 * 1024;
@@ -46,7 +46,7 @@ impl Origin {
 /// The file that `element` was imported from; `None` for one that was not.
 fn source(view: &dyn StateView, element: &CValue, value: &CValue) -> Result<Option<CValue>, BusError> {
     let Some(CValue::Str(digest)) = at(element, &["meta", "provenance", "provenance_sha256"]) else { return Ok(None) };
-    let Some(record) = view.entity(&EntityId::new(digest)?).filter(|e| e.kind == PROVENANCE_KIND) else {
+    let Some(record) = view.entity(&EntityId::new(digest)?).filter(|e| e.kind == IMPORT_RECORD) else {
         return Ok(None);
     };
     let bytes = to_canonical_bytes(value).map_err(|e| invariant(e.code()))?.len();
@@ -54,7 +54,7 @@ fn source(view: &dyn StateView, element: &CValue, value: &CValue) -> Result<Opti
         let m = format!("the value has {bytes} bytes; at most {MAX_SHOWN_BYTES} are shown. The project holds it whole");
         return Err(BusError::Precondition(PreconditionReason::False, Detail::new(&m)));
     }
-    let part = |key: &str| at(record.body, &[key]).cloned().unwrap_or(CValue::Null);
+    let part = |key: &str| at(record.body, &["provenance", key]).cloned().unwrap_or(CValue::Null);
     let file = match part("source_name") {
         CValue::Str(name) => {
             CValue::Obj([("text".to_string(), CValue::Str(name)), ("untrusted".to_string(), CValue::Bool(true))].into())
@@ -62,8 +62,7 @@ fn source(view: &dyn StateView, element: &CValue, value: &CValue) -> Result<Opti
         _ => CValue::Null,
     };
     let mut out = vec![("file", file), ("format", part("format")), ("sha256", part("sha256"))];
-    let sheet =
-        matches!(at(record.body, &["source_name"]), Some(CValue::Str(n)) if n.to_lowercase().ends_with(".xlsx"));
+    let sheet = matches!(at(record.body, &["provenance", "source_name"]), Some(CValue::Str(n)) if n.to_lowercase().ends_with(".xlsx"));
     out.extend(place(value, sheet));
     Ok(Some(CValue::Obj(out.into_iter().map(|(k, v)| (k.to_string(), v)).collect())))
 }

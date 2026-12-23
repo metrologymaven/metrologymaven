@@ -9,6 +9,7 @@ phase: P1b
 size: S
 owners: []
 claimed_by:
+built_in: [fid-scan-thk, fid-scan-cmd]
 satisfies: [REQ-SCAN.THK-001, REQ-SCAN.THK-004, REQ-SCAN.THK-005, REQ-SCAN.THK-006, REQ-SCAN.THK-007]
 covers: [GOM.SRF.08, PW.CMP.05]
 depends_on: [SCAN.THK.TFIELD, SCAN.CMP.DEV]
@@ -76,7 +77,9 @@ Material thickness when only one side of a sheet part was scanned: the distance 
 
 ## Open questions
 
-- None.
+- As built: the measured normal is turned round before the angle cutoff, since the two sides of a sheet face opposite ways.
+- As built: with the corrected CAD trimming of `fid-geo-cad` the closed-form test on a turned part passes (`material_thickness_of_a_turned_plate`). It has planar faces; cones, tori and spheres wait for a second correction there.
+- As built: `thk.material` takes no cancel token: a cancel is seen only when the command ends, unlike ray and sphere thickness.
 
 ## Children
 

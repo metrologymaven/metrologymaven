@@ -9,6 +9,7 @@ pub mod auto_face;
 pub mod auto_pair;
 pub mod compound;
 pub mod contract;
+pub mod deriv_sect;
 pub mod deriv_sys;
 pub mod elem_fitc;
 pub mod elem_prim;

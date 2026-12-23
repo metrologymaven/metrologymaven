@@ -78,7 +78,6 @@ pub(crate) fn values<'a>(kind: &str, body: &'a CValue) -> Result<Vec<(EntityId, 
         return Err(failure("import provenance mismatch"));
     }
     let held = if kind == tmf::IMPORT { BYTES_KIND } else { VALUE_KIND };
-    let origin = Ok((EntityId::new(digest)?, PROVENANCE_KIND, provenance));
     let values = fields(get(o, "values")?)?.iter().map(|(key, v)| {
         let computed = if kind == tmf::IMPORT {
             let bytes = mesh_blob(v)?;
@@ -91,7 +90,13 @@ pub(crate) fn values<'a>(kind: &str, body: &'a CValue) -> Result<Vec<(EntityId, 
         }
         Ok((EntityId::new(key)?, held, v))
     });
-    values.chain([origin]).collect()
+    values.collect()
+}
+
+/// The record in the event of an import, by the digest of its provenance.
+pub(crate) fn import_record(body: &CValue) -> Result<(EntityId, &CValue), BusError> {
+    let record = get(fields(body)?, "record")?;
+    Ok((EntityId::new(text(fields(record)?, "provenance_sha256")?)?, record))
 }
 
 pub(crate) fn mesh_blob(v: &CValue) -> Result<Vec<u8>, BusError> {
