@@ -145,7 +145,7 @@ fn the_result_is_the_same_on_every_target() {
         }
     }
     let digest = fid_kci::kci::sha256_digest(all.as_bytes());
-    assert_eq!(digest.as_str(), "sha256:69b0c8db143c39dc69c5ae00c9bf0a834dfa456b85f81963cce44501c41193d4");
+    assert_eq!(digest.as_str(), "sha256:c26cb5fb5703f597a9772683f563a5dd2a4a63b611194e7fd5cdc5dfa315be0c");
 }
 
 /// AC-5 and what else is refused.

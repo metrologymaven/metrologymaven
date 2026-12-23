@@ -644,7 +644,7 @@ fn cylinder_ls(view: &PointsView<'_>, points: &[[f64; 3]], params: &FitParams) -
         return Err(FormError::FitRefused { code: "suspect_axis" });
     }
     let residuals = signed_residuals_of(&cyl.result.feature, points)?;
-    let local_optimum_only = cyl.local_optimum_only || is_beaten(view, params, &residuals)?;
+    let local_optimum_only = cyl.local_optimum_only || cyl.doubt.is_some() || is_beaten(view, params, &residuals)?;
     Ok(FitOutcome {
         reference: cyl.result.feature,
         signed_residuals: residuals,
