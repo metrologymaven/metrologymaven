@@ -42,6 +42,8 @@ const HALF: f64 = 0.03;
 pub(super) struct Regions {
     /// Faces that are the wrong part of their surface.
     pub turned: BTreeSet<FaceIx>,
+    /// Those of them that a seam or the end of a tube tells, and not only a fold, which a knife edge is too.
+    pub proven: BTreeSet<FaceIx>,
     /// Faces of which the shape does not say which part is meant.
     pub open: BTreeSet<FaceIx>,
     /// Those of them that are the larger part, or whose part cannot be told.
@@ -298,6 +300,7 @@ pub(super) fn regions(
             None => {}
         }
     }
+    out.proven = out.turned.clone();
     for (&f, with) in fold.iter().filter(|(f, _)| asked(**f)) {
         // Of two endless faces that fold, the one that goes on smoothly elsewhere is right.
         let doubted = |g: &FaceIx| !asked(*g) || sound.contains(g);
