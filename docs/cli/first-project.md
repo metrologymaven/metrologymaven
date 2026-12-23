@@ -32,7 +32,7 @@ If your documents are kept in step with a cloud service such as OneDrive or iClo
 
 If the settings file is damaged, `list-folders` says so. The next `add-folder` starts a new list, keeps the damaged file beside the new one and tells you its name.
 
-The list is no protection against programs that run under your user account. They can read and write your files without `fid`, and can start `fid` with other settings.
+The list is no protection against programs that run under your user account. They can read and write your files without `fid`, and can start `fid` with other settings. A program that exchanges folders while `fid` opens a project can also make it open another folder than the one that you allowed.
 
 ### For administrators: folders for everybody, and limits
 
