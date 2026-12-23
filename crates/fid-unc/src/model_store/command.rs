@@ -115,7 +115,7 @@ const INLINE_DOC: &str = "The model document (uncertainty-model/v1) as JSON text
 /// Parameters of `unc.create_model@1`.
 #[derive(FidSchema, Debug, Clone, Default, PartialEq, Eq)]
 pub struct CreateModelParams {
-    #[fid(description = FILE_DOC, min_length = 1, max_length = MAX_HANDLE_BYTES)]
+    #[fid(description = FILE_DOC, min_length = 1, max_length = MAX_HANDLE_BYTES, path_like, extensions = ["json"])]
     pub file: Option<String>,
     #[fid(description = INLINE_DOC, min_length = 1, max_length = MAX_INPUT_BYTES, untrusted = true)]
     pub inline: Option<String>,
@@ -126,7 +126,7 @@ pub struct CreateModelParams {
 /// Parameters of `unc.validate_model@1`.
 #[derive(FidSchema, Debug, Clone, Default, PartialEq, Eq)]
 pub struct ValidateModelParams {
-    #[fid(description = FILE_DOC, min_length = 1, max_length = MAX_HANDLE_BYTES)]
+    #[fid(description = FILE_DOC, min_length = 1, max_length = MAX_HANDLE_BYTES, path_like, extensions = ["json"])]
     pub file: Option<String>,
     #[fid(description = INLINE_DOC, min_length = 1, max_length = MAX_INPUT_BYTES, untrusted = true)]
     pub inline: Option<String>,

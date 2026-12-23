@@ -1,0 +1,7 @@
+version = 1
+
+[[op]]
+kind = "cut"
+segment = "sha256:acd800342174aeb63c26de3a393f2e59cbebff0598abeae24aa5b5e01a804dd7"
+start_s = 0
+end_s = 2

@@ -1552,11 +1552,27 @@ name = "fid-capture"
 version = "0.0.1"
 dependencies = [
  "fid-canon",
+ "fid-journal",
+ "fid-num",
  "fid-registry",
  "fid-registry-build",
+ "fid-render",
+ "fid-render-oracle",
  "fid-shell",
  "fid-store",
+ "fid-types",
  "fid-view-defs",
+ "fid-view-state",
+ "png",
+ "serde_json",
+]
+
+[[package]]
+name = "fid-capture-video"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-types",
 ]
 
 [[package]]
@@ -1630,6 +1646,8 @@ dependencies = [
  "fid-bus",
  "fid-bus-api",
  "fid-canon",
+ "fid-capture",
+ "fid-capture-video",
  "fid-catalog",
  "fid-cli",
  "fid-construct",
@@ -1637,6 +1655,7 @@ dependencies = [
  "fid-ctrl",
  "fid-ctrl-acl",
  "fid-dec",
+ "fid-dep",
  "fid-doctor",
  "fid-fit",
  "fid-fit-cmd",
@@ -1691,9 +1710,12 @@ dependencies = [
  "fid-surface",
  "fid-types",
  "fid-unc",
+ "fid-unc-fit",
  "fid-unc-inst",
  "fid-uuid",
  "fid-view",
+ "fid-view-defs",
+ "png",
  "rustix 1.1.6",
  "serde_json",
  "tempfile",
@@ -2690,10 +2712,12 @@ dependencies = [
  "base64",
  "crc32fast",
  "fid-canon",
+ "fid-capture-video",
  "fid-types",
  "fid-vocab",
  "flate2",
  "glob",
+ "png",
  "pulldown-cmark",
  "regex",
  "roxmltree 0.21.2",
@@ -2720,6 +2744,7 @@ dependencies = [
  "fid-render",
  "fid-render-oracle",
  "fid-replay",
+ "fid-report-pdf",
  "fid-scan-cmp",
  "fid-types",
  "fid-uuid",
@@ -3009,6 +3034,7 @@ dependencies = [
  "fid-store",
  "fid-surface",
  "fid-unc",
+ "fid-unc-fit",
  "fid-unc-inst",
  "fid-uuid",
  "fid-verify",
@@ -3581,6 +3607,21 @@ dependencies = [
  "fid-replay",
  "fid-store",
  "fid-types",
+]
+
+[[package]]
+name = "fid-unc-fit"
+version = "0.0.1"
+dependencies = [
+ "fid-bus",
+ "fid-canon",
+ "fid-fit",
+ "fid-fit-cmd",
+ "fid-geo-cmd",
+ "fid-kunc",
+ "fid-project",
+ "fid-project-cmd",
+ "fid-registry",
 ]
 
 [[package]]

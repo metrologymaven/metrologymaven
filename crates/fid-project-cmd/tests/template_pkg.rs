@@ -14,7 +14,7 @@ use fid_bus::principal::{
 use fid_bus::unit::Normalised;
 use fid_bus::validate::{CommandTable, Compiled, Hooks, RefLookup};
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue, Digest as CanonDigest};
-use fid_project::template_pkg::{blob_filename, TemplateError, LIST_TEMPLATES, MANIFEST_FILE, UNNAMED_ENTRY_LABEL};
+use fid_project::template_pkg::{blob_filename, TemplateError, LIST_TEMPLATES, MANIFEST_FILE};
 use fid_project_cmd::template_pkg::{
     command_defs, list_templates, list_templates_def, list_templates_with_limit, load_template, load_template_expected,
     open_and_load_template, register_template_pkg, to_bus_error, RootsSource, StaticRoots,
@@ -631,7 +631,7 @@ fn unix_symlinks_hard_links_and_unnamed_entries_are_refused_fail_closed() {
         .unwrap();
     let err_un = load_template(&rf_un).unwrap_err();
     assert_eq!(err_un.code(), "integrity");
-    assert_eq!(err_un.failing_item(), Some(UNNAMED_ENTRY_LABEL));
+    assert_eq!(err_un.failing_item(), Some(fid_project::template_pkg::UNNAMED_ENTRY_LABEL));
     assert!(
         err_un.to_string().contains("unnamed entry(s) (non-handle-safe name or refused by root policy)"),
         "unexpected unnamed diagnostic: {err_un}"

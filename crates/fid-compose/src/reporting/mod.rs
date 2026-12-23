@@ -230,7 +230,7 @@ impl Host {
         }
         let store = self.scan.as_ref().map(|host| host.store());
         let time = store.map(|store| entry_time(store, &head)).transpose()?.flatten();
-        let label = store.map(fid_project_cmd::lifecycle::read_project_label).unwrap_or_default();
+        let label = store.map(|store| fid_project_cmd::lifecycle::read_project_label(store)).unwrap_or_default();
         Ok(State { head, time, label, project: self.project })
     }
 

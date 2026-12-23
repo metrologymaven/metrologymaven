@@ -102,7 +102,7 @@ pub const OUTCOME_REPLAY_KIND: &str = "exact";
 /// Default capability threshold for `U / T` [unverified].
 pub const DEFAULT_WARN_RATIO: &str = "0.25";
 /// The selection rule whose LPU choice permits the normal approximation.
-pub const LPU_SELECTION_RULE: &str = "unc-select@1";
+pub const LPU_SELECTION_RULE: &str = "unc-select@2";
 
 /// A tolerance: exact decimal limits in one unit.
 #[derive(Debug, Clone, PartialEq, Eq)]
