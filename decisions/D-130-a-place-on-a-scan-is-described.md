@@ -32,7 +32,7 @@ A place on a scan gets a statement and never a verdict:
 
 1. How many points of its face were measured, how many of them lie within and outside the limits, and their smallest, middle and largest deviation.
 2. How many points nobody can attribute, and how many were not judged, and why. The three counts stay apart: only a point that is certainly of this face is outside its limits.
-3. The size below which a defect could have been missed: the largest circle on the face, up to its edge, without a point within the limits. A point within the limits proves the part there, so no defect is larger than this; the claim is tested against parts with known defects.
+3. The size below which a defect could have been missed: the largest ball around a spot of the face, up to its edge, without the nearest nominal point of a measured point within the limits. The real surface is no further from that nominal point than the measured point is, so no defect is larger than this as long as the pose is right and the noise is small against the limits and the thickness of the part. The claim is tested against parts with known defects. Where the limits reach through the part, the statement says that something behind it could have been measured in its place.
 4. By which alignment the scan was placed and what is known against it.
 
 The statement is data; its sentences are made where somebody reads them. It blocks nothing. The words conforms, good and passed are not used of a place on a scan. `CONFORMS` stays for features where it can be proven.
