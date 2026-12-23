@@ -11,7 +11,7 @@ owners: []
 claimed_by:
 built_in: [fid-io-res]
 built_pr: 930
-satisfies: [REQ-IO.RES.CSV-001, REQ-IO.RES.CSV-004]
+satisfies: [REQ-IO.RES.CSV-001, REQ-IO.RES.CSV-004, REQ-IO.RES.CSV-005, REQ-IO.RES.CSV-006]
 covers: []
 depends_on: [IO.RES.CSV.MAP, IO.RES.CSV.XLSX, IO.RES.TRANS.MODEL, IO.REG.ENV.IMPORT]
 side_effect: W2
@@ -148,7 +148,6 @@ updated: 2026-12-23
 
 ## Open questions
 
-- **Parent requirement (2026-12-23).** REQ-IO.RES.CSV-001 asks for a column map at every import; REQ-006, 011 and 012 of this node also read tables without one. The parent has to follow; it is not changed here.
 - None.
 
 ## Children

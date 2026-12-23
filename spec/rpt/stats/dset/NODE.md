@@ -15,7 +15,7 @@ depends_on: [RPT.CATALOG.QUERY, CORE.PRJ]
 cli: [fid stats *-dataset]
 mcp: [stats_*_dataset]
 journal: [stats.*_dataset@1]
-updated: 2026-11-17
+updated: 2026-12-23
 ---
 
 # RPT.STATS.DSET: Data sets, ordering and exclusions
@@ -44,6 +44,9 @@ A data set is the exact, ordered input of every statistic: for each characterist
 - **REQ-RPT.STATS.DSET-004** Records with decision `NOT_DECIDABLE`, voided readings and catalog entries marked `STALE` shall be excluded automatically with those reason codes.
 - **REQ-RPT.STATS.DSET-005** When the user excludes a record, the system shall require a reason text and journal the exclusion as a W2 command; the record itself shall not change.
 - **REQ-RPT.STATS.DSET-006** Materialising the same definition against the same project journals and catalog state shall give the same digest.
+- **REQ-RPT.STATS.DSET-007** If an import into the project left out rows or files that belong to the runs and stages of a data set, then the statistics over it shall give the number of these rows and files; their names and reasons are in the answer and, as far as it has room, in the entry of that import.
+- **REQ-RPT.STATS.DSET-008** A row that an import left out shall keep its place in the order of the data set, so that no subgroup and no moving range closes over it.
+- **REQ-RPT.STATS.DSET-009** If the source of a data set does not know what the imports left out, then the system shall refuse subgroups and moving ranges over it.
 
 ## Interfaces
 
@@ -65,4 +68,4 @@ DEF (definition and save), MAT (materialisation, ordering and digest), EXCL (aut
 |---|---|---|---|
 | RPT.STATS.DSET.DEF | Data-set definition and save (leaf) | 001 003 | |
 | RPT.STATS.DSET.EXCL | Automatic and user exclusions (leaf) | 004 005 | |
-| RPT.STATS.DSET.MAT | Data-set materialisation, ordering and digest (leaf) | 001 002 003 006 | PW.MSP.01 |
+| RPT.STATS.DSET.MAT | Data-set materialisation, ordering and digest (leaf) | 001 002 003 006 007 008 009 | PW.MSP.01 |

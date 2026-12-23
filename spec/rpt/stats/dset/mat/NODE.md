@@ -9,7 +9,7 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
-satisfies: [REQ-RPT.STATS.DSET-001, REQ-RPT.STATS.DSET-002, REQ-RPT.STATS.DSET-003, REQ-RPT.STATS.DSET-006]
+satisfies: [REQ-RPT.STATS.DSET-001, REQ-RPT.STATS.DSET-002, REQ-RPT.STATS.DSET-003, REQ-RPT.STATS.DSET-006, REQ-RPT.STATS.DSET-007, REQ-RPT.STATS.DSET-008, REQ-RPT.STATS.DSET-009]
 covers: [PW.MSP.01]
 depends_on: [RPT.STATS.DSET.DEF, RPT.STATS.DSET.EXCL, RPT.CATALOG.QUERY, CORE.PRJ.CONT, CORE.PRJ.STAGE, CORE.JRN.CANON, GDT.CHAR.RECORD]
 side_effect: R1
@@ -115,7 +115,6 @@ Turns a `DataSetDef` into a `DataSet`: per characteristic, the ordered list of u
 
 ## Open questions
 
-- **Parent requirement (2026-12-23).** No requirement of `RPT.STATS.DSET` speaks of rows and files that an import left out (REQ-010 to 016). The parent has to follow; it is not changed here.
 - Piece identity as (project, run) assumes one part instance per run. If a run can measure several part instances (fixtures with many parts), the piece ID needs a part-instance field from `CORE.PRJ`.
 - Run start time and part sequence number are assumed to be run metadata in `CORE.PRJ.CONT`; confirm field names when that node is a leaf.
 - **Not marked built (2026-12-22):** the project handler exists, for projects and for saved catalog queries. Pieces, order and exclusions of transcribed results follow D-104. A `STALE` entry is shown in the library only. Equal digests on ARM64 and wasm32 are not shown: the tests ran on x86-64 only.

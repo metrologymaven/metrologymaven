@@ -15,7 +15,7 @@ depends_on: [IO.RES.TRANS, IO.REG.ENV, IO.REG.WRITE]
 cli: [fid import results-csv, fid export results-csv]
 mcp: [import_results_csv, export_results_csv]
 journal: [import.results_csv@1, export.results_csv@1]
-updated: 2026-11-17
+updated: 2026-12-23
 ---
 
 # IO.RES.CSV: CSV and table result exchange
@@ -38,10 +38,12 @@ Moves characteristic results in and out of delimited tables through versioned co
 
 ## Requirements
 
-- **REQ-IO.RES.CSV-001** When a CSV result file is imported, the command shall require a column map, and the map's ID, version and SHA-256 shall be journaled.
+- **REQ-IO.RES.CSV-001** When a result table is imported through a column map, the map's ID, version and SHA-256 shall be journaled.
 - **REQ-IO.RES.CSV-002** When ResultRecords are exported, each value shall be written in its authored decimal form with its unit in the column the map names.
 - **REQ-IO.RES.CSV-003** Export maps shall include columns for `evaluation_basis`, uncertainty class, decision rule and record status by default, and a map that omits them shall be flagged `lossy` in the export report.
 - **REQ-IO.RES.CSV-004** If an imported row lacks a column the map marks required, then the import shall fail with `malformed` naming the line and column.
+- **REQ-IO.RES.CSV-005** If a result table is imported without a column map and its headings do not show which column is which, then the import shall fail, name the headings and ask for a map.
+- **REQ-IO.RES.CSV-006** Where the headings show which column is which, the import shall read a result table without a column map, but store nothing before the caller has confirmed the reading that it showed; the import entry keeps this reading.
 
 ## Interfaces
 
@@ -62,6 +64,6 @@ MAP (schema, versioning, built-ins), IN, OUT.
 | ID | Title | Satisfies | Covers |
 |---|---|---|---|
 | IO.RES.CSV.MAP | Versioned result column maps and table dialect (leaf) | 001 003 | none |
-| IO.RES.CSV.IN | Result table import through a column map (leaf) | 001 004 | none |
+| IO.RES.CSV.IN | Result table import through a column map or by its headings (leaf) | 001 004 005 006 | none |
 | IO.RES.CSV.OUT | Result table export through a column map (leaf) | 002 003 | GOM.EXP.02, GOM.EXP.06, PW.EXP.02 |
 | IO.RES.CSV.XLSX | Bounded workbook reader for layouts and cell tables (leaf) | 004 | none |
