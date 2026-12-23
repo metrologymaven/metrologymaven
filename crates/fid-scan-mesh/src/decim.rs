@@ -700,7 +700,7 @@ fn distances(
         std::thread::scope(|s| {
             // One that cannot be started leaves its blocks to the others.
             let started: Vec<_> =
-                (1..threads).filter_map(|_| std::thread::Builder::new().spawn_scoped(s, &work).ok()).collect();
+                (1..threads).filter_map(|_| std::thread::Builder::new().spawn_scoped(s, work).ok()).collect();
             let mut all = work();
             for thread in started {
                 all.extend(thread.join().map_err(|_| BAD)?);
