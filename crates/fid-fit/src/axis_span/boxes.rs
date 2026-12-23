@@ -59,7 +59,7 @@ const PLACES: usize = 4;
 
 /// The set of axes and what is asked of it, in scaled units.
 pub(super) struct Set<'a> {
-    pub cloud: &'a Cloud,
+    pub cloud: &'a Cloud<'a>,
     /// No point nearer than `level`, else none farther.
     pub inner: bool,
     pub level: f64,
@@ -461,6 +461,7 @@ pub(super) fn bounds(set: &Set<'_>) -> Result<Bounds, FitError> {
     let mut seq = 0;
     let floor = FLOOR * set.size;
     while let Some(Cell { mut m, mut h, mut ids, .. }) = heap.pop() {
+        set.cloud.stop.go_on()?;
         out.boxes += 1;
         // Nothing here can add to what is known, nor say that the set reaches a wall.
         let adds = |out: &Bounds, m: &[f64; 4], h: &[f64; 4]| -> Result<bool, FitError> {

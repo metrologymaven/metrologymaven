@@ -14,9 +14,8 @@
 //! `fit` is the whole object of [`crate::params`], and `<f>` a number as there. Nothing is filled in. The number of
 //! starts and the settings of the solver belong to the version of the algorithm (`tests/fixed.rs`).
 //!
-//! **A result without a proof** is given, and the member `optimum` of the answer says so, as the fit commands give it
-//! with a flag beside it. Such are all free tangent cylinders: the proof of the minimax one stops at a hundredth of the
-//! form, and the sums have none.
+//! **Every answer says whether it is proven** to be the best one, in the member `optimum` ([`fid_fit::proof`]). No free
+//! tangent cylinder is: the proof of the minimax one stops at a hundredth of the form, and the sums have none.
 
 use fid_fit::contract::{encode as encode_result, Fit, FitError, FitParams, FitResult, Method, PointsView, Primitive};
 use fid_fit::mic_cirsph::{MicCircle2Fit, MicParams, MicSphereFit};
@@ -30,7 +29,7 @@ use fid_kci::kci::json::to_canonical;
 use fid_kci::kci::sha256::sha256_digest;
 use fid_kci::{AlgorithmFailure, AlgorithmId, InputArity, KernelAlgorithm, KernelCall, KernelError};
 
-use crate::fits::{NOT_PROVEN, SEED_NOT_ACCEPTED, SEED_REQUIRED};
+use crate::fits::{SEED_NOT_ACCEPTED, SEED_REQUIRED};
 use crate::params::{self, invalid, number, object, text, vector, Reader, MALFORMED};
 use crate::points;
 
@@ -154,15 +153,15 @@ impl SettingsAlgorithm {
         }
     }
 
-    /// The fit itself, and whether it may be a local optimum only.
+    /// The fit itself, and whether it is proven to be the best one.
     fn result(
         &self,
         pts: &PointsView<'_>,
         params: &FitParams,
         settings: &Settings,
         seed: Option<u64>,
-    ) -> Result<(FitResult, bool), KernelError> {
-        self.with(settings)?.fit_flagged(pts, params, seed).map_err(|e| points::of_fit(&e))
+    ) -> Result<(FitResult, &'static str), KernelError> {
+        self.with(settings)?.fit_judged(pts, params, seed).map_err(|e| points::of_fit(&e))
     }
 }
 
@@ -266,9 +265,9 @@ impl KernelAlgorithm for SettingsAlgorithm {
             return Err(KernelError::InputArityMismatch { expected: self.input_arity(), got: inputs.len() });
         };
         let pts = points::decode(input)?;
-        let (result, flag) = self.result(&pts.view()?, &params, &settings, seed)?;
+        let (result, words) = self.result(&pts.view()?, &params, &settings, seed)?;
         let output = encode_result(&result).map_err(|e| points::of_fit(&e))?;
-        Ok((output, flag.then_some(NOT_PROVEN)))
+        Ok((output, Some(words)))
     }
 }
 

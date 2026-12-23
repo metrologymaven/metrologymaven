@@ -1,6 +1,7 @@
 //! Spec node KRN.LSQ.CMD without a project: what a fit stores, and what its event means.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use fid_bus::error::BusError;
@@ -529,8 +530,8 @@ fn the_definitions_follow_the_rows() {
 }
 
 /// H-1 of D-128 for the fit commands: a command gives the output of the kernel for the same points, parameters and
-/// seed, to the byte, for every fit of the table; it flags exactly the answers that the kernel says are not proven, and
-/// refuses with the kernel. The points and settings are those of the reference calls of `KRN.MAN.ASM`.
+/// seed, to the byte, for every fit of the table; it says the same words of whether that is proven, and refuses with the
+/// kernel. The points and settings are those of the reference calls of `KRN.MAN.ASM`.
 #[test]
 fn every_command_gives_the_bytes_of_the_kernel() {
     use fid_kernel::settings::{self, Settings, SETTINGS_FITS};
@@ -544,8 +545,7 @@ fn every_command_gives_the_bytes_of_the_kernel() {
         (0..h.len() / 2).map(|i| u8::from_str_radix(&h[2 * i..2 * i + 2], 16).unwrap()).collect()
     };
     let table = table().unwrap();
-    let (mut same, mut refused, mut flagged) =
-        (std::collections::BTreeSet::new(), 0, std::collections::BTreeSet::new());
+    let (mut same, mut refused, mut said) = (BTreeSet::new(), 0, BTreeMap::new());
     for row in text.lines().filter(|l| l.contains("\"algorithm\":\"fit.")) {
         let name = row.split_once('\t').unwrap().0;
         let id = AlgorithmId::parse(&member(row, "algorithm").unwrap()).unwrap();
@@ -621,16 +621,9 @@ fn every_command_gives_the_bytes_of_the_kernel() {
                     let value = at(&made.body, &["value"]);
                     assert_eq!(at(&value, &["algorithm"]), s(&id.to_string()), "{name}");
                     assert_eq!(at(&value, &["output_digest"]), s(k.output_digest().as_str()), "{name}");
-                    let CValue::Obj(members) = &value else { panic!() };
-                    if let Some(flag) = members.get("local_optimum_only").cloned() {
-                        let unproven = k.optimum() == Some("not proven to be the best one");
-                        // A least-squares fit that searches is never proven, whatever its marks.
-                        let always = id.method == "ls" && unproven;
-                        assert!(flag == CValue::Bool(unproven) || always, "{name} {few}: {flag:?}");
-                        if flag == CValue::Bool(true) {
-                            flagged.insert(id.to_string());
-                        }
-                    }
+                    let CValue::Str(words) = at(&value, &["optimum"]) else { panic!("{name}") };
+                    assert_eq!(k.optimum(), Some(words.as_str()), "{name} {few}");
+                    said.entry(words).or_insert(BTreeSet::new()).insert(id.to_string());
                     same.insert(id.to_string());
                 }
                 (Err(_), Err(_)) => refused += 1,
@@ -638,8 +631,10 @@ fn every_command_gives_the_bytes_of_the_kernel() {
             }
         }
     }
-    let fits: std::collections::BTreeSet<String> =
-        table.ids().iter().filter(|i| i.module == "fit").map(ToString::to_string).collect();
+    let fits: BTreeSet<String> = table.ids().iter().filter(|i| i.module == "fit").map(ToString::to_string).collect();
     assert_eq!(same, fits);
-    assert!(refused > 30 && flagged.len() >= 3, "{refused} {flagged:?}");
+    assert!(refused > 30, "{refused}");
+    // Each of the three words is said of several fits.
+    assert_eq!(said.len(), 3, "{said:?}");
+    assert!(said.values().all(|ids| ids.len() > 3), "{said:?}");
 }

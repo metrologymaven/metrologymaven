@@ -311,6 +311,22 @@ impl Fit for TanPlane {
         let flag = r.certificate.as_ref().is_some_and(|c| c.flags().local_optimum_only);
         r.summary(pts).map(|r| (r, flag))
     }
+
+    fn fit_judged(
+        &self,
+        pts: &PointsView<'_>,
+        params: &FitParams,
+        seed: Option<u64>,
+    ) -> Result<(FitResult, &'static str), FitError> {
+        let r = fit_tan_plane(pts, params, &self.params, seed)?;
+        let (flag, strict) = (
+            r.certificate.as_ref().is_some_and(|c| c.flags().local_optimum_only),
+            r.optimality == Optimality::StrictLocal,
+        );
+        let r = r.summary(pts)?;
+        let words = crate::proof::of(&r, params, flag, strict);
+        Ok((r, words))
+    }
 }
 
 impl TanPlaneResult {

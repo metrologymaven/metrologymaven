@@ -228,3 +228,25 @@ fn card_and_row() {
     assert_eq!(r.command.as_str(), "fit.mi_cylinder@1");
     assert_eq!((r.side_effect, r.dry_run, r.determinism), (SideEffect::W2, SideEffect::R1, Determinism::D0));
 }
+
+/// An ordinary small hole that was refused for one seed in seven, because a 2 x 2 matrix on the way did not converge
+/// (`KRN.NUM.LA.SVD`, step 2). Every seed and order gives the same cylinder.
+#[test]
+fn a_small_hole_with_repeated_points() {
+    let text = include_str!("../../../fixtures/fit/small-hole-v1.txt");
+    let rows = text.lines().filter(|l| !l.starts_with('#'));
+    let points: Vec<[f64; 3]> =
+        rows.map(|l| l.split(' ').map(|x| x.parse().unwrap()).collect::<Vec<f64>>().try_into().unwrap()).collect();
+    assert_eq!(points.len(), 44);
+    let mic = MicParams::new(0.2, 1e-9);
+    for k in 0..40 {
+        // Another order for each second seed.
+        let mut q = points.clone();
+        q.rotate_left(if k % 2 == 1 { k } else { 0 });
+        let xyz = q.concat();
+        let view = PointsView::new(&xyz, None).unwrap();
+        let m = fit_mic_cylinder(&view, &FitParams::new(Method::MaximumInscribed), &mic, Some(k as u64 / 2)).unwrap();
+        let FittedFeature::Cylinder { r, .. } = m.feature else { panic!() };
+        assert!((r - 0.000_554_872_363_587_485).abs() < 1e-15 && !m.local_optimum_only, "{k}: {r}");
+    }
+}

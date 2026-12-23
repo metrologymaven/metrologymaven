@@ -47,6 +47,7 @@ pub use params::{
     Constraint, FitParams, Thresholds, Weights, DEFAULT_COND_MAX, DEFAULT_EIG_RATIO_MAX, DEFAULT_MIN_COVERAGE,
     DEFAULT_PLANARITY_RATIO_MIN, DEFAULT_RANK_TOL, TWO_PI,
 };
+pub(crate) use points::Stop;
 pub use points::{PointsView, MAX_POINTS, UNIT_NORMAL_TOL};
 pub use primitive::{
     algorithm_id, foot_of_perpendicular, normalize_direction, normalize_direction2, sign_turns, unit_direction,
@@ -140,5 +141,17 @@ pub trait Fit {
         seed: Option<u64>,
     ) -> Result<(FitResult, bool), FitError> {
         self.fit(pts, params, seed).map(|r| (r, false))
+    }
+
+    /// [`Fit::fit_flagged`] with the words of [`crate::proof`] for the result: whether it is proven to be the best one.
+    fn fit_judged(
+        &self,
+        pts: &PointsView<'_>,
+        params: &FitParams,
+        seed: Option<u64>,
+    ) -> Result<(FitResult, &'static str), FitError> {
+        let (r, flag) = self.fit_flagged(pts, params, seed)?;
+        let words = crate::proof::of(&r, params, flag, false);
+        Ok((r, words))
     }
 }

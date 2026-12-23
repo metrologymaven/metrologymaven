@@ -49,7 +49,7 @@ use fid_types::Determinism;
 
 use crate::contract::{
     self, algorithm_id, check_points, normalize_direction, unit_direction, Centred, CommandRow, Constraint, Field, Fit,
-    FitDiagnostics, FitError, FitParams, FitResult, FittedFeature, Method, PointsView, Primitive, ResidualStats,
+    FitDiagnostics, FitError, FitParams, FitResult, FittedFeature, Method, PointsView, Primitive, ResidualStats, Stop,
     StopReason, ValueType, Weights, V3,
 };
 use crate::init;
@@ -294,7 +294,7 @@ fn steepest(low: &[f64], high: &[f64], d: &V3, r: f64) -> Result<Option<f64>, Fi
 }
 
 /// Step 6 of the module documentation.
-fn search(q: &[f64], mut zone: Zone) -> Result<Zone, FitError> {
+fn search(q: &[f64], mut zone: Zone, stop: Stop<'_>) -> Result<Zone, FitError> {
     let full = u32::try_from(MAX_POINTS / (q.len() / 3).max(1)).unwrap_or(u32::MAX).clamp(64, global::MAX_FULL);
     for _ in 0..MAX_RESTARTS {
         let (gap, work) = if zone.is_proven() { (FINE_GAP, FINE_WORK) } else { (GAP, (global::MAX_CAPS, full)) };
@@ -302,7 +302,7 @@ fn search(q: &[f64], mut zone: Zone) -> Result<Zone, FitError> {
             break;
         }
         let contacts: Vec<u32> = zone.contacts.iter().filter_map(|i| u32::try_from(*i).ok()).collect();
-        let found = global::search_within(q, &contacts, zone.radius, gap * zone.radius, work)?;
+        let found = global::search_within((q, stop), &contacts, zone.radius, gap * zone.radius, work)?;
         match (found.outcome, found.better) {
             (CrossOutcome::Passed, _) => zone.lower = zone.rounded((1.0 - gap) * zone.radius)?,
             (CrossOutcome::Better, Some((d, _))) => {
@@ -363,7 +363,7 @@ pub fn fit_mz_line3(
         if spread.is_normal() && high - low < extra.aspect_min * spread {
             return Err(FitError::IllConditionedMeasure { measure: "aspect", value: (high - low) / spread });
         }
-        search(q, descend(q, start, true, margin)?)?
+        search(q, descend(q, start, true, margin)?, pts.stop())?
     };
     if !zone.radius.is_normal() {
         (zone.radius, zone.lower) = (0.0, 0.0);

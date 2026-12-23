@@ -241,6 +241,19 @@ impl Fit for TanCylinder {
         let flag = r.local_optimum_only;
         r.summary(params).map(|r| (r, flag))
     }
+
+    fn fit_judged(
+        &self,
+        pts: &PointsView<'_>,
+        params: &FitParams,
+        seed: Option<u64>,
+    ) -> Result<(FitResult, &'static str), FitError> {
+        let r = fit_tan_cylinder(pts, params, &self.params, seed)?;
+        let (flag, strict) = (r.local_optimum_only, r.optimality == Optimality::StrictLocal);
+        let r = r.summary(params)?;
+        let words = crate::proof::of(&r, params, flag, strict);
+        Ok((r, words))
+    }
 }
 
 impl TanCylinderResult {
@@ -298,18 +311,18 @@ fn check_params(
 }
 
 /// The points about the start axis.
-struct Set {
+struct Set<'a> {
     c: Centred,
     fr: AxisFrame,
-    cloud: Cloud,
+    cloud: Cloud<'a>,
     /// Whether the direction is given.
     held: bool,
     /// The radius of the start, scaled.
     r: f64,
 }
 
-impl Set {
-    fn new(pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>) -> Result<Set, FitError> {
+impl<'a> Set<'a> {
+    fn new(pts: &PointsView<'a>, params: &FitParams, seed: Option<u64>) -> Result<Set<'a>, FitError> {
         let mut lp = FitParams::new(Method::LeastSquares);
         lp.thresholds = params.thresholds;
         lp.nlls = params.nlls;
@@ -319,7 +332,7 @@ impl Set {
         };
         let c = Centred::new(pts)?;
         let (e1, e2) = init::basis(d)?;
-        let (fr, mut cloud) = Cloud::about(c.xyz(), (c.map().forward(p)?, d), (e1, e2))?;
+        let (fr, mut cloud) = Cloud::about(c.xyz(), (c.map().forward(p)?, d), (e1, e2), pts.stop())?;
         let r = c.map().forward_length(r)?;
         let held = params.fixed_axis_direction().is_some();
         if held {
@@ -439,11 +452,13 @@ pub fn fit_tan_cylinder(
                 Side::Inner => (Goal::Inner, Some(Region { centre: [0.0; 3], inradius: K2 * reach })),
                 Side::Outer => (Goal::Outer, None),
             };
-            if let Ok(f) = (Radial { shape: Shape::Axis(&set.cloud), goal, region }).best(&zero) {
+            if let Ok(f) = (Radial { shape: Shape::Axis(&set.cloud), goal, region, stop: pts.stop() }).best(&zero) {
                 starts.push(f.x);
             }
         }
     }
+    // What failed above may have failed because nobody wants it any more.
+    pts.go_on()?;
     let free_minimax = variant == TanVariant::ExternalMinimax && radius.is_none() && !set.held;
     let mut lower_bound = None;
     if free_minimax {
@@ -453,6 +468,7 @@ pub fn fit_tan_cylinder(
             starts.extend(set.crossings(&z.feature)?);
             lower_bound = Some(z.lower_bound);
         }
+        pts.go_on()?;
     }
 
     let side_tol = map.forward_length(tp.side_tol)?;
@@ -485,6 +501,7 @@ pub fn fit_tan_cylinder(
     };
     for x in &starts {
         take(x, &mut found)?;
+        pts.go_on()?;
     }
     // Starts that gave no cylinder do not agree with one.
     let ended = found.len();

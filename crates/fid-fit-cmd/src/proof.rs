@@ -2,37 +2,17 @@
 //! of the result of a command. It follows from the other members of the value, and a value whose words are
 //! others is refused. Values of before 2026-12-22 lack it.
 //!
-//! 1. A fit marked `local_optimum_only` is not proven.
-//! 2. The least-squares point, line and plane have a formula: proven. Every other least-squares fit is a
-//!    search from a few starts, whose agreement is evidence and no proof: not proven.
-//! 3. A tangential fit is as its `optimality` says; `strict_local` is not proven.
-//! 4. A zone or an envelope without a certificate is exact or has a formula: proven. With one it is proven
-//!    when its `gap` is at most [`REL`] of the spread of the residuals, or [`ABS`], whichever is larger.
-//!    A minimum-zone cone, ellipse, slot, rectangle or curve lacks one only when it is perfect to rounding,
-//!    so without one a zone wider than [`ABS`] is not proven.
-//! 5. A curve whose place was given is measured there and nothing is sought: the words are [`GIVEN`].
-//! 6. Some proofs are about a region and no more: an inscribed fit has its trust region, the minimum-zone
-//!    sphere a cube of one radius, a tangential cylinder of a given direction half a radius, all about the
-//!    least-squares feature. Farther away there can be a better answer: a keyhole has a larger circle in its
-//!    other part. The words say so.
+//! The rule is that of [`fid_fit::proof`], which the kernel uses too; here it reads the members of the value. One case is
+//! of the commands alone: a curve whose place was given is measured there and nothing is sought: the words are [`GIVEN`].
 
 use std::collections::BTreeMap;
 
 use fid_canon::CValue;
+use fid_fit::proof::{Claim, NOT_PROVEN, PROVEN, PROVEN_NEAR};
 
 use crate::defs::strs;
 use crate::{obj, text};
 
-/// Largest gap of a proven result, as a part of the spread of the residuals.
-pub const REL: f64 = 1e-4;
-/// The same in metres, for parts whose form is a matter of rounding.
-pub const ABS: f64 = 1e-10;
-
-/// Nothing is better by more than a user would see.
-pub const PROVEN: &str = "proven to be the best one";
-/// The same, among the answers near the least-squares feature.
-pub const PROVEN_NEAR: &str = "proven to be the best one within the searched region";
-pub const NOT_PROVEN: &str = "not proven to be the best one";
 /// Of a zone about a curve that stays where it is.
 pub const GIVEN: &str = "measured where the curve was given, nothing was sought";
 
@@ -52,45 +32,9 @@ fn number(o: &Members, key: &str) -> Option<f64> {
     }
 }
 
-/// The zones without a formula: they lack a certificate only when there is no form.
-const SEARCHED: [&str; 5] = ["fit.cone.mz", "fit.curve2d.mz", "fit.ellipse.mz", "fit.rectangle.mz", "fit.slot.mz"];
-
 fn given(value: &Members) -> bool {
     let curve = member(value, "params").and_then(|p| member(p, "curve"));
     curve.is_some_and(|c| matches!(c.get("placement"), Some(CValue::Str(s)) if s == "fixed"))
-}
-
-fn proven(value: &Members) -> Option<bool> {
-    if value.get("local_optimum_only") == Some(&CValue::Bool(true)) {
-        return Some(false);
-    }
-    let Some(CValue::Str(algorithm)) = value.get("algorithm") else { return None };
-    let (name, _) = algorithm.split_once('@')?;
-    if name.ends_with(".ls") {
-        return Some(matches!(name, "fit.point.ls" | "fit.line2.ls" | "fit.line3.ls" | "fit.plane.ls"));
-    }
-    if let Some(t) = member(value, "tangent") {
-        return Some(!matches!(t.get("optimality"), Some(CValue::Str(s)) if s == "strict_local"));
-    }
-    let stats = member(value, "stats")?;
-    let spread = number(stats, "max")? - number(stats, "min")?;
-    Some(match member(value, "certificate") {
-        None => !SEARCHED.contains(&name) || number(value, "zone_width")? <= ABS,
-        Some(c) => {
-            let gap = number(c, "gap")?;
-            gap <= ABS || gap <= REL * spread
-        }
-    })
-}
-
-/// Whether the proof is about a region only (rule 6).
-fn near(value: &Members) -> bool {
-    let Some(CValue::Str(a)) = value.get("algorithm") else { return true };
-    let held = || {
-        let given = member(value, "params").and_then(|p| member(p, "constraints"));
-        given.is_some_and(|c| c.contains_key("direction"))
-    };
-    a.contains(".mi@") || a.starts_with("fit.sphere.mz@") || a.starts_with("fit.cylinder.tan_") && held()
 }
 
 /// The words for a value; one that lacks a part is not proven.
@@ -98,10 +42,28 @@ pub(crate) fn words(value: &Members) -> CValue {
     if given(value) {
         return text(GIVEN);
     }
-    text(match (proven(value), near(value)) {
-        (Some(true), false) => PROVEN,
-        (Some(true), true) => PROVEN_NEAR,
-        _ => NOT_PROVEN,
+    text(claim(value).map_or(NOT_PROVEN, |c| fid_fit::proof::words(&c)))
+}
+
+/// What the rule looks at; `None` for a value that lacks a part.
+fn claim(value: &Members) -> Option<Claim<'_>> {
+    let Some(CValue::Str(algorithm)) = value.get("algorithm") else { return None };
+    let (feature, method) = algorithm.strip_prefix("fit.")?.split_once('@')?.0.split_once('.')?;
+    let stats = member(value, "stats")?;
+    let spread = number(stats, "max")? - number(stats, "min")?;
+    // A certificate without its gap proves nothing.
+    let gap = member(value, "certificate").map(|c| number(c, "gap").unwrap_or(f64::NAN));
+    let optimality = member(value, "tangent").and_then(|t| t.get("optimality"));
+    let constraints = member(value, "params").and_then(|p| member(p, "constraints"));
+    Some(Claim {
+        feature,
+        method,
+        local_optimum_only: value.get("local_optimum_only") == Some(&CValue::Bool(true)),
+        strict_local: method.starts_with("tan_") && !matches!(optimality, Some(CValue::Str(s)) if s != "strict_local"),
+        gap,
+        spread,
+        width: number(value, "zone_width").unwrap_or(f64::INFINITY),
+        held: constraints.is_some_and(|c| c.contains_key("direction")),
     })
 }
 
@@ -130,7 +92,6 @@ mod tests {
         v.insert("algorithm".to_string(), text(algorithm));
         v.insert("stats".to_string(), stats);
         let w = words(&v);
-        assert_eq!(w == text(PROVEN_NEAR), w != text(NOT_PROVEN) && near(&v));
         w != text(NOT_PROVEN)
     }
 

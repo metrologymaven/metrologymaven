@@ -263,7 +263,7 @@ pub fn mic_axis_span(
         let mut q = params.clone();
         q.constraints = vec![Constraint::ProjectionPlane { p: centroid, n: dir }];
         let (_, e1, e2) = projection_frame(&q)?;
-        let (_, mut cloud) = Cloud::about(c.xyz(), (p, d), (e1, e2))?;
+        let (_, mut cloud) = Cloud::about(c.xyz(), (p, d), (e1, e2), pts.stop())?;
         cloud.h = total_max(cloud.h, r)?;
         let uv = tr.centre();
         let at = [map.forward_length(uv[0])?, map.forward_length(uv[1])?];
@@ -293,7 +293,7 @@ pub fn mic_axis_span(
     let a = tr.axis().ok_or(num("region_axis"))?;
     let rows = tr.rows()?;
     let (Some(&e1), Some(&e2)) = (rows.a.first(), rows.a.get(8)) else { return Err(num("region_rows")) };
-    let (frame, cloud) = Cloud::about(c.xyz(), (map.forward(tr.centre())?, a), (e1, e2))?;
+    let (frame, cloud) = Cloud::about(c.xyz(), (map.forward(tr.centre())?, a), (e1, e2), pts.stop())?;
     if cloud.h <= 0.0 {
         return Err(num("length"));
     }
@@ -345,7 +345,7 @@ pub fn mcc_axis_span(
     let (p, r) = (map.forward(p)?, map.forward_length(r)?);
     let zone = projected.map(|z| Ok::<_, FitError>([map.forward(z[0])?, map.forward(z[1])?])).transpose()?;
     let (e1, e2) = init::basis(d)?;
-    let (frame, mut cloud) = Cloud::about(c.xyz(), (p, d), (e1, e2))?;
+    let (frame, mut cloud) = Cloud::about(c.xyz(), (p, d), (e1, e2), pts.stop())?;
     let parallel = params.fixed_axis_direction().is_some();
     let level = r + gap;
     let mut near = NEAR;
@@ -355,7 +355,7 @@ pub fn mcc_axis_span(
         if cloud.h <= 0.0 {
             return Err(num("length"));
         }
-        let s = global::search_about(c.xyz(), &m.contacts, r, -gap, (d, NEAR), global::MAX_CAPS)?;
+        let s = global::search_about((c.xyz(), pts.stop()), &m.contacts, r, -gap, (d, NEAR), global::MAX_CAPS)?;
         match s.outcome {
             CrossOutcome::Passed => {}
             CrossOutcome::Better => return Ok(AxisSpan::NotProven("other_direction")),
@@ -364,7 +364,14 @@ pub fn mcc_axis_span(
         // Closer, as long as that is quick.
         let full = (NARROW_WORK / pts.len().max(1)).clamp(16, 1024) as u32;
         for _ in 0..MAX_NARROW {
-            let s = global::search_limited(c.xyz(), &m.contacts, r, -gap, (NARROW_CAPS, full), (d, 0.3 * near))?;
+            let s = global::search_limited(
+                (c.xyz(), pts.stop()),
+                &m.contacts,
+                r,
+                -gap,
+                (NARROW_CAPS, full),
+                (d, 0.3 * near),
+            )?;
             if s.outcome != CrossOutcome::Passed {
                 break;
             }

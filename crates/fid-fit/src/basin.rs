@@ -27,7 +27,7 @@
 
 use fid_num::f::{total_max, total_min};
 use fid_num::la::{lstsq, svd, Mat};
-use fid_num::red;
+use fid_num::{red, NumError};
 
 use crate::contract::{FitError, V3};
 use crate::init;
@@ -42,7 +42,11 @@ pub(crate) fn ball_in_hull<const N: usize>(g: &[[f64; N]]) -> Result<f64, FitErr
     let mut pick: Vec<usize> = (0..N).collect();
     while pick.last().is_some_and(|&k| k < g.len()) {
         let set: Vec<[f64; N]> = pick.iter().filter_map(|&i| g.get(i)).copied().collect();
-        let dec = svd(&Mat::from_rows(&set)?, 0.0)?;
+        let dec = match svd(&Mat::from_rows(&set)?, 0.0) {
+            // Nothing is shown then: the proof stays open.
+            Err(NumError::NoConvergence { .. }) => return Ok(0.0),
+            dec => dec?,
+        };
         // The unit normal of the hyperplane through the N points: n . v = b for each of them. When the
         // hyperplane passes 0 the points are dependent and n is the direction they lack.
         let through_0 = dec.sigma().last().is_none_or(|&s| s <= FLAT);

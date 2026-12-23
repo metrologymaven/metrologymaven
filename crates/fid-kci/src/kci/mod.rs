@@ -103,7 +103,7 @@ impl KernelResult {
     pub fn kernel(&self) -> Option<&str> {
         self.kernel.as_deref()
     }
-    /// What the algorithm says of its answers ([`KernelAlgorithm::optimum`]).
+    /// What the algorithm says of its answers ([`KernelAlgorithm::answer`]).
     pub fn optimum(&self) -> Option<&'static str> {
         self.optimum
     }
@@ -236,20 +236,15 @@ pub trait KernelAlgorithm {
     fn validate(&self, params: &[u8]) -> Result<(), KernelError>;
     /// Computes the canonical output bytes.
     fn run(&self, params: &[u8], seed: Option<u64>, inputs: &[&[u8]]) -> Result<Vec<u8>, KernelError>;
-    /// For an algorithm that looks for a best answer: whether all of its answers are proven to be that, in words.
-    /// `None` where the output says so itself (a certificate), or where nothing is sought.
-    fn optimum(&self) -> Option<&'static str> {
-        None
-    }
-    /// [`KernelAlgorithm::run`], and what is to be said of this one answer: for an algorithm that proves some of its
-    /// answers and not others. [`evaluate`] calls this.
+    /// [`KernelAlgorithm::run`], and for an algorithm that looks for a best answer whether this one is proven to be that,
+    /// in words. `None` where nothing is sought. [`evaluate`] calls this.
     fn answer(
         &self,
         params: &[u8],
         seed: Option<u64>,
         inputs: &[&[u8]],
     ) -> Result<(Vec<u8>, Option<&'static str>), KernelError> {
-        self.run(params, seed, inputs).map(|output| (output, self.optimum()))
+        self.run(params, seed, inputs).map(|output| (output, None))
     }
 }
 

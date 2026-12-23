@@ -51,7 +51,7 @@ enum Row {
 
 #[derive(Debug, Clone)]
 pub(super) struct MicCyl<'a> {
-    pub cloud: &'a Cloud,
+    pub cloud: &'a Cloud<'a>,
     /// The working set, ascending.
     pub idx: Vec<u32>,
     /// The distance of the facets from the start axis.
@@ -220,6 +220,10 @@ impl ActiveSetProblem for MicCyl<'_> {
 
     fn constraint_values(&self, p: &[f64]) -> Result<Vec<f64>, CertError> {
         let (x, r) = split(p)?;
+        // The caller of the solver asks again and says so.
+        if self.cloud.stop.asked() {
+            return Err(cb("cancelled"));
+        }
         self.rows().map(|row| Ok(self.value_grad(row, &x, r)?.0)).collect()
     }
 
@@ -279,6 +283,9 @@ impl LinearisableProblem for MicCyl<'_> {
     }
 
     fn local_problem(&self, p: &[f64]) -> Result<(ConicProblem, f64), CertError> {
+        if self.cloud.stop.asked() {
+            return Err(cb("cancelled"));
+        }
         let (x, r) = split(p)?;
         let m = self.idx.len() + 2 * DIRS2.len();
         let mut cols: [Vec<f64>; NP] = core::array::from_fn(|_| Vec::with_capacity(m));

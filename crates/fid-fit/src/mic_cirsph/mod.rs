@@ -133,7 +133,7 @@ use fid_types::Determinism;
 
 use crate::contract::{
     self, algorithm_id, check_points, command_row, Centred, CommandRow, Constraint, Fit, FitDiagnostics, FitError,
-    FitParams, FitResult, FittedFeature, Method, PointsView, Primitive, StopReason, Weights, V2, V3,
+    FitParams, FitResult, FittedFeature, Method, PointsView, Primitive, Stop, StopReason, Weights, V2, V3,
 };
 use crate::ls_lin::projection_frame;
 use crate::ls_rnd::{Circle2Ls, SphereLs};
@@ -410,7 +410,7 @@ pub fn fit_mic_circle2d(
         buf.push(flush(red::dot(&dx, &e2)?));
         buf.push(0.0);
     }
-    let view = PointsView::new(&buf, None)?;
+    let view = PointsView::new(&buf, None)?.asking_as(pts);
     run(Primitive::Circle2, &view, params, mic, seed)
 }
 
@@ -477,7 +477,7 @@ fn min_dist_all(q: &[f64], dim: usize, c: V3) -> Result<f64, FitError> {
 /// Rule 8: every point for a cloud of at most [`WORKING_ALL`] points; otherwise the evenly
 /// strided subsample of [`WORKING_STRIDED`] points and, for every start centre, its
 /// [`WORKING_SEED`] nearest points (ties by index), ascending.
-fn initial_working_set(q: &[f64], dim: usize, centres: &[Vec<f64>]) -> Result<Vec<u32>, FitError> {
+fn initial_working_set((q, stop): (&[f64], Stop<'_>), dim: usize, centres: &[Vec<f64>]) -> Result<Vec<u32>, FitError> {
     let n = q.len() / 3;
     if n <= WORKING_ALL {
         let mut all = alloc(n)?;
@@ -489,6 +489,7 @@ fn initial_working_set(q: &[f64], dim: usize, centres: &[Vec<f64>]) -> Result<Ve
     set.extend((0..n).step_by(stride).map(|i| i as u32));
     let mut order: Vec<(f64, u32)> = alloc(n)?;
     for st in centres {
+        stop.go_on()?;
         let mut cs = [0.0; 3];
         cs[..dim].copy_from_slice(st.get(..dim).ok_or(FitError::InvalidParams { field: "start_spec" })?);
         order.clear();
@@ -506,7 +507,7 @@ fn initial_working_set(q: &[f64], dim: usize, centres: &[Vec<f64>]) -> Result<Ve
 /// Rule 8: the points outside the working set `idx` that lie within `(1 + WORKING_MARGIN) r`
 /// of a converged start's centre `c`, ascending, without repeats.
 fn violators(
-    q: &[f64],
+    (q, stop): (&[f64], Stop<'_>),
     dim: usize,
     idx: &[u32],
     per_start: &[StartSummary<SolverError>],
@@ -514,6 +515,7 @@ fn violators(
     let mut out: Vec<u32> = Vec::new();
     for s in per_start {
         let StartSummary::Converged { params, .. } = s else { continue };
+        stop.go_on()?;
         let (Some(cv), Some(&r)) = (params.get(..dim), params.get(dim)) else {
             return Err(FitError::InvalidParams { field: "start" });
         };
@@ -579,7 +581,7 @@ fn run(
         tolerances: vec![0.0; dim + 1],
     };
     let mut centres = mstart::generate_starts(&spec).map_err(|_| FitError::InvalidParams { field: "start_spec" })?;
-    let mut idx = initial_working_set(c.xyz(), dim, &centres)?;
+    let mut idx = initial_working_set((c.xyz(), view.stop()), dim, &centres)?;
     let mut prob = Mic {
         q: c.xyz(),
         idx: Vec::new(),
@@ -589,6 +591,7 @@ fn run(
         len_scale: tr_s.radius_m(),
         data_scale,
         start: Vec::new(),
+        stop: view.stop(),
     };
     let r0 = min_dist_all(c.xyz(), dim, centre_s)?;
     spec.primary[dim] = r0;
@@ -608,6 +611,7 @@ fn run(
             // Rule 7: the seeded starts, each with a feasible radius (the nearest point distance).
             let mut starts = alloc(centres.len())?;
             for st in &centres {
+                view.go_on()?;
                 let bad = FitError::InvalidParams { field: "start_spec" };
                 let mut cs = [0.0; 3];
                 cs[..dim].copy_from_slice(st.get(..dim).ok_or(bad)?);
@@ -623,18 +627,20 @@ fn run(
             }) {
                 Ok(o) => o,
                 Err(MultiStartError::AllFailed(errs)) => {
+                    view.go_on()?;
                     let cause = errs.first().map_or("no_starts", seq_cause);
                     let per_start = errs.into_iter().map(StartSummary::Failed).collect();
                     let refused = FitError::SeqFailed { cause, starts: mic.starts };
-                    let at = Setting { prim, c: &c, tr, tr_s, tol: mic.boundary_tol, r0 };
+                    let at = Setting { prim, c: &c, tr, tr_s, tol: mic.boundary_tol, r0, stop: view.stop() };
                     return uncertified(&at, starts, per_start, refused);
                 }
                 Err(MultiStartError::InvalidSpec(_)) => return Err(FitError::InvalidParams { field: "start_spec" }),
             };
+            view.go_on()?;
             if idx.len() == n {
                 break out;
             }
-            let added = violators(c.xyz(), dim, &idx, &out.per_start)?;
+            let added = violators((c.xyz(), view.stop()), dim, &idx, &out.per_start)?;
             if added.is_empty() {
                 break out;
             }
@@ -681,7 +687,7 @@ fn run(
         }
         if f::total_cmp(worst.1, INSIDE_TOL)? == Ordering::Greater {
             let refused = FitError::SideViolation { index: worst.0, violation: worst.1 };
-            let at = Setting { prim, c: &c, tr, tr_s, tol: mic.boundary_tol, r0 };
+            let at = Setting { prim, c: &c, tr, tr_s, tol: mic.boundary_tol, r0, stop: view.stop() };
             return uncertified(&at, out.starts, out.per_start, refused);
         }
         let feature_s =
@@ -690,8 +696,15 @@ fn run(
 
         // Rule 11: the global cross-check.
         let tol = CROSS_TOL * r + certified.certificate().value_bound();
-        let region =
-            global::Region { q: c.xyz(), dim, a: &prob.a, b: &prob.b, centre: centre_s, radius: tr_s.radius_m() };
+        let region = global::Region {
+            q: c.xyz(),
+            dim,
+            a: &prob.a,
+            b: &prob.b,
+            centre: centre_s,
+            radius: tr_s.radius_m(),
+            stop: view.stop(),
+        };
         let s = global::search(&region, r, tol)?;
         let better = match s.better {
             Some((m, fb)) => {
@@ -758,6 +771,7 @@ struct Setting<'a> {
     tol: f64,
     /// The empty radius about the least-squares centre, scaled.
     r0: f64,
+    stop: Stop<'a>,
 }
 
 /// Rule 14. `refused` is the error of the certified path, returned when this one proves nothing.
@@ -771,7 +785,7 @@ fn uncertified(
     let rows = at.tr_s.rows()?;
     let centre = at.tr_s.centre();
     let region = Some(Region { centre, inradius: at.tr_s.inradius_m() });
-    let fit = Radial { shape: Shape::Ball { q, dim }, goal: Goal::Inner, region };
+    let fit = Radial { shape: Shape::Ball { q, dim }, goal: Goal::Inner, region, stop: at.stop };
     let bad = || FitError::Num(NumError::Domain { op: OP, detail: "start" });
     let mut from = centre;
     for rescue_starts in 0..=MAX_RESCUES {
@@ -784,7 +798,8 @@ fn uncertified(
         }
         let boundary_distance_m = at.tr.check_boundary(centre_si, at.tol)?;
         let r = b.span.lo;
-        let region = global::Region { q, dim, a: &rows.a, b: &rows.b, centre, radius: at.tr_s.radius_m() };
+        let region =
+            global::Region { q, dim, a: &rows.a, b: &rows.b, centre, radius: at.tr_s.radius_m(), stop: at.stop };
         let mut tol = CROSS_TOL * r;
         let mut s = global::search(&region, r, tol)?;
         if s.outcome == CrossOutcome::Inconclusive {

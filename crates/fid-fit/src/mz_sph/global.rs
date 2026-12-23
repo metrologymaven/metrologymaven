@@ -35,7 +35,7 @@ use fid_solv::conic::{solve_lp, Cone, ConicProblemBuilder, Csc};
 
 use super::num;
 use crate::basin::ball_in_hull;
-use crate::contract::{FitError, V3};
+use crate::contract::{FitError, Stop, V3};
 use crate::mcc_cyl::CrossOutcome;
 
 /// Most cubes, and most distances.
@@ -62,6 +62,7 @@ pub(super) struct Claim<'a> {
     pub tol: f64,
     pub start: V3,
     pub reach: f64,
+    pub stop: Stop<'a>,
 }
 
 pub(super) struct Search {
@@ -197,6 +198,7 @@ pub(super) fn search(c: &Claim<'_>) -> Result<Search, FitError> {
     let mut stack = vec![(c.start, c.reach, 0u32, every)];
     let done = |outcome, better| Ok(Search { outcome, better });
     while let Some((m, h, depth, ids)) = stack.pop() {
+        c.stop.go_on()?;
         cells += 1;
         if cells > MAX_CELLS || work > MAX_WORK || depth > MAX_DEPTH {
             return done(CrossOutcome::Inconclusive, None);

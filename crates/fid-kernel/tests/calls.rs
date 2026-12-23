@@ -6,6 +6,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_fit::contract::{encode, Constraint, FitParams, Method, PointsView, Weights};
+use fid_fit::proof::NOT_PROVEN;
 use fid_kci::kci::sha256::sha256_digest;
 use fid_kci::{evaluate, AlgorithmId, Digest, KernelCall, KernelError};
 use fid_kernel::fits::{call, FITS};
@@ -98,7 +99,9 @@ fn a_call_gives_what_the_function_gives() {
         let pts = points::decode(&c.inputs[0].0).unwrap();
         let p = params::decode(&c.params, f.method()).unwrap();
         let direct = f.fit().fit(&pts.view().unwrap(), &p, c.seed).unwrap();
-        assert_eq!(evaluate(&table, &c).unwrap().output(), encode(&direct).unwrap(), "{id}");
+        let answer = evaluate(&table, &c).unwrap();
+        assert!(answer.optimum().is_some(), "{id}");
+        assert_eq!(answer.output(), encode(&direct).unwrap(), "{id}");
         // And the typed way to a call gives the same call as the fixture's encoder.
         assert_eq!(call(&id, &pts.view().unwrap(), &p, c.seed).unwrap(), c, "{id}");
     }
@@ -120,9 +123,9 @@ fn a_fit_with_settings() {
         assert_eq!(direct.algorithm, id);
         let answer = evaluate(&table, &c).unwrap();
         assert_eq!(answer.output(), encode(&direct).unwrap(), "{id}");
-        assert_eq!(answer.optimum(), flag.then_some("not proven to be the best one"), "{id}");
-        // The free tangent cylinder of the fixture is one without a proof.
-        assert_eq!(flag, id.to_string() == "fit.cylinder.tan_minimax@1.0.0", "{id}");
+        let (_, words) = f.with(&s).unwrap().fit_judged(&view, &p, c.seed).unwrap();
+        assert_eq!(answer.optimum(), Some(words), "{id}");
+        assert!(!flag || words == NOT_PROVEN, "{id}");
         assert_eq!(settings::call(&id, &view, &p, &s, c.seed).unwrap(), c, "{id}");
         assert_eq!(call(&id, &view, &p, c.seed).unwrap_err(), KernelError::UnknownAlgorithm(id.clone()));
 

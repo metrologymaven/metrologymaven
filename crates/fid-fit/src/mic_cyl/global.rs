@@ -63,7 +63,7 @@ const SLACK: f64 = 256.0 * f64::EPSILON;
 
 /// The fit to prove, in scaled units.
 pub(super) struct Claim<'a> {
-    pub cloud: &'a Cloud,
+    pub cloud: &'a Cloud<'a>,
     pub x: [f64; 4],
     pub r: f64,
     pub contacts: &'a [u32],
@@ -158,6 +158,7 @@ pub(super) fn search(c: &Claim<'_>) -> Result<Search, FitError> {
     let mut stack = vec![Node { m: [0.0; 4], h: c.radius, depth: 0, near: None }];
     let mut seen: Vec<(u32, f64)> = Vec::new();
     while let Some(node) = stack.pop() {
+        c.cloud.stop.go_on()?;
         out.cells += 1;
         if out.cells > c.cells || out.work > MAX_WORK {
             out.outcome = CrossOutcome::Inconclusive;

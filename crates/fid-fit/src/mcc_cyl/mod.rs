@@ -116,7 +116,7 @@ use crate::basin;
 use crate::contract::{
     self, algorithm_id, check_points, command_row, data_shape, foot_of_perpendicular, normalize_direction,
     unit_direction, Centred, CommandRow, Constraint, Fit, FitDiagnostics, FitError, FitParams, FitResult,
-    FittedFeature, Method, PointsView, Primitive, StopReason, Weights, V3,
+    FittedFeature, Method, PointsView, Primitive, Stop, StopReason, Weights, V3,
 };
 use crate::init;
 use crate::ls_cyl;
@@ -367,13 +367,13 @@ pub fn fit_mcc_cylinder(pts: &PointsView<'_>, params: &FitParams, seed: Option<u
         None => ls_frame(pts, params, &c, seed)?,
     };
     if fixed.is_some() {
-        return run(&c, fr, false, ls_flagged, seed);
+        return run((&c, pts.stop()), fr, false, ls_flagged, seed);
     }
-    free(&c, fr, ls_flagged, seed)
+    free((&c, pts.stop()), fr, ls_flagged, seed)
 }
 
 /// Rules 11 to 13 about [`run`] for a free direction.
-fn free(c: &Centred, fr: Frame, ls_flagged: bool, seed: u64) -> Result<MccCylinder, FitError> {
+fn free(c: Asked<'_>, fr: Frame, ls_flagged: bool, seed: u64) -> Result<MccCylinder, FitError> {
     let mut m = run(c, fr, true, ls_flagged, seed)?;
     cross_check(c, &mut m)?;
     let better = m.cross_check.filter(|x| x.outcome == CrossOutcome::Better).and_then(|x| x.better);
@@ -389,6 +389,7 @@ fn free(c: &Centred, fr: Frame, ls_flagged: bool, seed: u64) -> Result<MccCylind
                     m = n;
                 }
             }
+            c.1.go_on()?;
         }
     }
     if m.certificate.is_none() && !m.cross_check_passed {
@@ -423,13 +424,13 @@ pub fn fit_mcc_cylinder_from(
     let (e1, e2) = init::basis(a)?;
     let fr = Frame { p0: c.map().forward(point)?, a, e1, e2 };
     let seed = seed.unwrap_or(DEFAULT_SEED);
-    free(&c, fr, false, seed)
+    free((&c, pts.stop()), fr, false, seed)
 }
 
 /// Rule 11: the global cross-check of a free-direction fit `m`. Sets `m.cross_check`,
 /// `m.cross_check_passed` and, when it did not pass, `local_optimum_only` (on the record and
 /// the certificate).
-fn cross_check(c: &Centred, m: &mut MccCylinder) -> Result<(), FitError> {
+fn cross_check((c, stop): Asked<'_>, m: &mut MccCylinder) -> Result<(), FitError> {
     let map = *c.map();
     let (p, d, r) = match m.feature {
         FittedFeature::Cylinder { p, d, r } => (map.forward(p)?, d, map.forward_length(r)?),
@@ -443,10 +444,10 @@ fn cross_check(c: &Centred, m: &mut MccCylinder) -> Result<(), FitError> {
     }
     let wide = f::total_max(tight, FORM_TOL * map.forward_length(zone)?)?;
     let near = basin::circumscribed(c.xyz(), (p, d), r, &m.contacts)?;
-    let mut s = global::search_about(c.xyz(), &m.contacts, r, tight, (d, near), FIRST_CAPS)?;
+    let mut s = global::search_about((c.xyz(), stop), &m.contacts, r, tight, (d, near), FIRST_CAPS)?;
     let mut tol = tight;
     if s.outcome == CrossOutcome::Inconclusive {
-        s = global::search_about(c.xyz(), &m.contacts, r, wide, (d, near), global::MAX_CAPS)?;
+        s = global::search_about((c.xyz(), stop), &m.contacts, r, wide, (d, near), global::MAX_CAPS)?;
         tol = wide;
     }
     let better = match s.better {
@@ -468,13 +469,16 @@ fn cross_check(c: &Centred, m: &mut MccCylinder) -> Result<(), FitError> {
     Ok(())
 }
 
-fn run(c: &Centred, fr: Frame, dir: bool, ls_flagged: bool, seed: u64) -> Result<MccCylinder, FitError> {
+/// The points, and the question whether the fit is still wanted.
+type Asked<'a> = (&'a Centred, Stop<'a>);
+
+fn run((c, stop): Asked<'_>, fr: Frame, dir: bool, ls_flagged: bool, seed: u64) -> Result<MccCylinder, FitError> {
     let map = *c.map();
     let mut data_scale = 0.0_f64;
     for &x in c.xyz() {
         data_scale = f::total_max(data_scale, x.abs())?;
     }
-    let mut prob = Mcc { q: c.xyz(), fr, dir, len_scale: 1.0, data_scale, r0: 1.0 };
+    let mut prob = Mcc { q: c.xyz(), fr, dir, len_scale: 1.0, data_scale, r0: 1.0, stop };
     let zero: Vec<f64> = if dir { vec![0.0; 5] } else { vec![0.0; 3] };
     let (r0, lo0) = prob.extremes(&zero).map_err(cert_err)?;
     let w0 = r0 - lo0;
@@ -530,13 +534,15 @@ fn run(c: &Centred, fr: Frame, dir: bool, ls_flagged: bool, seed: u64) -> Result
     }) {
         Ok(o) => o,
         Err(MultiStartError::AllFailed(errs)) => {
+            stop.go_on()?;
             let cause = errs.first().map_or("no_starts", seq_cause);
             let per_start = errs.into_iter().map(StartSummary::Failed).collect();
             let failed = Failed { cause, starts, per_start };
-            return uncertified(c, fr, dir, ls_flagged, map.inverse_length(r0)?, failed);
+            return uncertified((c, stop), fr, dir, ls_flagged, map.inverse_length(r0)?, failed);
         }
         Err(MultiStartError::InvalidSpec(_)) => return Err(FitError::InvalidParams { field: "start_spec" }),
     };
+    stop.go_on()?;
     // As `seq::solve_multi`: a start that met its stop rule but did not certify found a point
     // the run cannot vouch for, so it never counts as agreeing.
     let converged_but_failed =
@@ -565,7 +571,7 @@ fn run(c: &Centred, fr: Frame, dir: bool, ls_flagged: bool, seed: u64) -> Result
     }
     if f::total_cmp(worst.1, INSIDE_TOL)? == Ordering::Greater {
         let failed = Failed { cause: "side_violation", starts: out.starts, per_start: out.per_start };
-        return uncertified(c, fr, dir, ls_flagged, map.inverse_length(r0)?, failed);
+        return uncertified((c, stop), fr, dir, ls_flagged, map.inverse_length(r0)?, failed);
     }
     let r_si = map.inverse_length(r)?;
     let r0_si = map.inverse_length(r0)?;
@@ -616,7 +622,7 @@ struct Failed {
 
 /// Rule 12: the fit without a certificate from the frame axis.
 fn uncertified(
-    c: &Centred,
+    (c, stop): Asked<'_>,
     fr: Frame,
     dir: bool,
     ls_flagged: bool,
@@ -625,12 +631,12 @@ fn uncertified(
 ) -> Result<MccCylinder, FitError> {
     let map = *c.map();
     let refuse = || FitError::SeqFailed { cause: failed.cause, starts: if dir { DEFAULT_COUNT } else { 1 } };
-    let (frame, cloud) = Cloud::about(c.xyz(), (fr.p0, fr.a), (fr.e1, fr.e2))?;
+    let (frame, cloud) = Cloud::about(c.xyz(), (fr.p0, fr.a), (fr.e1, fr.e2), stop)?;
     let (x, contacts, gap) = if dir {
         if cloud.h <= 0.0 {
             return Err(refuse());
         }
-        let fit = Radial { shape: Shape::Axis(&cloud), goal: Goal::Outer, region: None };
+        let fit = Radial { shape: Shape::Axis(&cloud), goal: Goal::Outer, region: None, stop };
         let b = fit.best(&[0.0; 4])?;
         let x = <[f64; 4]>::try_from(b.x.as_slice()).map_err(|_| refuse())?;
         (x, b.outer, 0.0)

@@ -76,6 +76,7 @@ pub mod mz_plan;
 pub mod mz_sph;
 pub mod mz_table;
 pub mod plan2d_assign;
+pub mod proof;
 mod radial;
 pub mod tan_cyl;
 mod tan_l2;

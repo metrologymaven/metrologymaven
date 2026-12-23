@@ -63,7 +63,7 @@ use fid_types::Determinism;
 
 use crate::contract::{
     self, check_points, command_row, foot_of_perpendicular, Centred, CommandRow, Constraint, Fit, FitDiagnostics,
-    FitError, FitParams, FitResult, FittedFeature, Method, PointsView, Primitive, StopReason, Weights, V3,
+    FitError, FitParams, FitResult, FittedFeature, Method, PointsView, Primitive, Stop, StopReason, Weights, V3,
 };
 use crate::ls_lin::projection_frame;
 use crate::mic_cirsph::{fit_mic_circle2d, CROSS_TOL, MAX_RESCUES};
@@ -260,11 +260,11 @@ fn failures<E>(per_start: &[StartSummary<E>]) -> u32 {
 }
 
 /// Rule 4: the points in the frame of the region's axis.
-fn local(q: &[f64], tr: &TrustRegion) -> Result<(AxisFrame, Cloud), FitError> {
+fn local<'a>(q: &[f64], tr: &TrustRegion, stop: Stop<'a>) -> Result<(AxisFrame, Cloud<'a>), FitError> {
     let (Some(a), rows) = (tr.axis(), tr.rows()?) else { return Err(num("region_axis")) };
     // Facet k has the normal cos(k pi / 16) e1 + sin(k pi / 16) e2.
     let (Some(&e1), Some(&e2)) = (rows.a.first(), rows.a.get(8)) else { return Err(num("region_rows")) };
-    Cloud::about(q, (tr.centre(), a), (e1, e2))
+    Cloud::about(q, (tr.centre(), a), (e1, e2), stop)
 }
 
 /// The at most [`WORKING_ADD`] points nearest to the axis `x` within `lim`, but not those of `known`.
@@ -292,6 +292,7 @@ fn solve(prob: &mut MicCyl<'_>, at: &[[f64; 4]], mic: &MicParams) -> Result<Solv
     let n = prob.cloud.n();
     let mut starts = alloc(at.len())?;
     for x in at {
+        prob.cloud.stop.go_on()?;
         starts.push(vec![x[0], x[1], x[2], x[3], prob.nearest(x).map_err(cert_err)?]);
     }
     let r0 = prob.start.last().copied().ok_or(num("start"))?;
@@ -309,6 +310,7 @@ fn solve(prob: &mut MicCyl<'_>, at: &[[f64; 4]], mic: &MicParams) -> Result<Solv
         }) {
             Ok(o) => o,
             Err(MultiStartError::AllFailed(errs)) => {
+                prob.cloud.stop.go_on()?;
                 let cause = errs.first().map_or("no_starts", seq_cause);
                 let Some(best) = found(prob, at, mic.starts)? else {
                     return Err(FitError::SeqFailed { cause, starts: starts.len() as u32 });
@@ -318,10 +320,12 @@ fn solve(prob: &mut MicCyl<'_>, at: &[[f64; 4]], mic: &MicParams) -> Result<Solv
             }
             Err(MultiStartError::InvalidSpec(_)) => return Err(FitError::InvalidParams { field: "start_spec" }),
         };
+        prob.cloud.stop.go_on()?;
         let mut added = Vec::new();
         if prob.idx.len() < n {
             for s in &out.per_start {
                 let StartSummary::Converged { params, .. } = s else { continue };
+                prob.cloud.stop.go_on()?;
                 let (x, r) = split(params).map_err(cert_err)?;
                 nearest(&prob.cloud.distances(&x)?, r, &prob.idx, &mut added);
             }
@@ -350,7 +354,7 @@ fn seq_cause(e: &StartError<SolverError>) -> &'static str {
 /// without a vertex.
 fn found(prob: &MicCyl<'_>, at: &[[f64; 4]], starts: u32) -> Result<Option<Found>, FitError> {
     let region = Some(Region { centre: [0.0; 3], inradius: prob.inradius });
-    let fit = Radial { shape: Shape::Axis(prob.cloud), goal: Goal::Inner, region };
+    let fit = Radial { shape: Shape::Axis(prob.cloud), goal: Goal::Inner, region, stop: prob.cloud.stop };
     let mut best: Option<Found> = None;
     for (_, x) in at.iter().enumerate().filter(|(i, _)| *i == 0 || *i >= starts as usize) {
         let f = fit.best(x)?;
@@ -382,7 +386,7 @@ fn free(
     let map = *c.map();
     let scaled = FittedFeature::Cylinder { p: map.forward(p)?, d, r: map.forward_length(r)? };
     let tr_s = TrustRegion::from_feature(&scaled, mic.tr_fraction)?;
-    let (frame, cloud) = local(c.xyz(), &tr_s)?;
+    let (frame, cloud) = local(c.xyz(), &tr_s, pts.stop())?;
     let aspect = cloud.h / map.forward_length(r)?;
     if f::total_cmp(aspect, MIN_ASPECT)? == Ordering::Less {
         return Err(FitError::IllConditionedMeasure { measure: "length_over_radius", value: aspect });
@@ -420,6 +424,7 @@ fn free(
     } else {
         prob.idx.extend((0..n).step_by(n.div_ceil(WORKING_ALL)).map(|i| i as u32));
         for x in &at {
+            pts.go_on()?;
             nearest(&cloud.distances(x)?, f64::INFINITY, &[], &mut prob.idx);
         }
     }

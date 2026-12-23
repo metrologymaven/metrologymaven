@@ -22,7 +22,7 @@ const STRIDE: usize = 160;
 /// What is fitted.
 #[derive(Clone, Copy)]
 pub(super) struct Problem<'a> {
-    pub cloud: &'a Cloud,
+    pub cloud: &'a Cloud<'a>,
     /// 4: both crossings are free; 2: the direction is fixed, and they move together.
     pub m: usize,
     /// 1 for a bore, -1 for a shaft.
@@ -264,6 +264,7 @@ impl Problem<'_> {
             if side < super::BOX_MIN {
                 break;
             }
+            self.cloud.stop.go_on()?;
             let Some(step) = self.step(&a, k, side)? else {
                 side *= 0.25;
                 continue;

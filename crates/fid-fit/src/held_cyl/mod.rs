@@ -186,7 +186,7 @@ struct Row {
 }
 
 struct Problem<'a> {
-    cloud: &'a Cloud,
+    cloud: &'a Cloud<'a>,
     map: Map,
     side: Side,
     size: f64,
@@ -407,6 +407,7 @@ impl Problem<'_> {
         // The points that count in the box about `mid` with the half sides `half`.
         let (mut ids, mut mid, mut half) = (every.clone(), v.clone(), h.to_vec());
         for _ in 0..POLISH {
+            self.cloud.stop.go_on()?;
             if box_.iter().all(|h| *h <= 1e-14 * self.size) {
                 break;
             }
@@ -498,6 +499,7 @@ fn search(p: &Problem<'_>, reach: f64, tol: f64) -> Result<Solution, FitError> {
             low = total_min(low, node.low)?;
             break;
         }
+        p.cloud.stop.go_on()?;
         boxes += 1;
         let (rows, keep) = p.rows(&node.m, &node.h, &node.ids, &mut spent)?;
         let mut bound = node.low;
@@ -556,12 +558,12 @@ fn seen_along(pts: &PointsView<'_>, d: V3, centroid: V3) -> Result<(f64, V3), Fi
 }
 
 /// Step 1, in scaled units: the frame, the points in it and the variables.
-fn frame(
-    pts: &PointsView<'_>,
+fn frame<'a>(
+    pts: &PointsView<'a>,
     q: &[f64],
     map: &Normalisation,
     hold: &Hold,
-) -> Result<(AxisFrame, Cloud, Map, f64), FitError> {
+) -> Result<(AxisFrame, Cloud<'a>, Map, f64), FitError> {
     let square = |v: V3, d: V3| -> Result<V3, FitError> {
         // Twice: what rounding leaves of `d` after the first time is as large as what is left of a short `v`.
         let v = unit_direction(v)?;
@@ -620,7 +622,7 @@ fn frame(
         }
     };
     let e2 = unit_direction(cross(axis, e1))?;
-    let (fr, mut cloud) = Cloud::about(q, (map.forward(origin)?, axis), (e1, e2))?;
+    let (fr, mut cloud) = Cloud::about(q, (map.forward(origin)?, axis), (e1, e2), pts.stop())?;
     let r = map.forward_length(seen_along(pts, axis, map.centroid())?.0)?;
     // Points of one section have no length; a held direction needs none.
     if matches!(hold, Hold::Across { .. }) {
@@ -636,11 +638,11 @@ fn frame(
 /// The points, the frame, the variables, the start radius and how far each variable may go; lengths but those
 /// of the points are in scaled units.
 #[allow(clippy::type_complexity)]
-pub(crate) fn place(
-    pts: &PointsView<'_>,
+pub(crate) fn place<'a>(
+    pts: &PointsView<'a>,
     hold: &Hold,
     reach: f64,
-) -> Result<(Centred, AxisFrame, Cloud, Map, f64, f64), FitError> {
+) -> Result<(Centred, AxisFrame, Cloud<'a>, Map, f64, f64), FitError> {
     if !(reach.is_finite() && reach > 0.0 && reach <= 1.0) {
         return Err(FitError::InvalidParams { field: "reach" });
     }

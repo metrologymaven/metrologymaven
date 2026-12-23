@@ -309,6 +309,29 @@ def calls():
     return HEAD + "".join("%s\t%s\n" % row for row in rows())
 
 
+def words_of(name, out):
+    """Whether the answer is proven to be the best one: the rule of `fid_fit::proof`, from its description."""
+    _, feature, method = out["algorithm"].split("@")[0].split(".")
+    number = lambda h: struct.unpack(">d", bytes.fromhex(h))[0]  # noqa: E731
+    gap = number(out["certificate"]["gap"]) if out["certificate"] else None
+    spread = number(out["stats"]["max"]) - number(out["stats"]["min"])
+    if method == "ls":
+        good = feature in ("point", "line2", "line3", "plane")
+    elif method.startswith("tan_"):
+        # The output does not have the optimality; these are the calls without a proof.
+        good = name not in STRICT_LOCAL
+    else:
+        good = gap <= max(1e-10, 1e-4 * spread)
+    if not good:
+        return "not proven to be the best one"
+    held = method.startswith("tan_") and feature == "cylinder"
+    near = " within the searched region" if method == "mi" or (feature, method) == ("sphere", "mz") or held else ""
+    return "proven to be the best one" + near
+
+
+STRICT_LOCAL = ("cylinder-tan", "plane-tan", "plane-tan-l1")
+
+
 def check_golden(text):
     """The calls are those of calls-v1.txt, and the digests of each answer are right."""
     golden = [r.split("\t") for r in text.splitlines() if not r.startswith("#")]
@@ -321,12 +344,8 @@ def check_golden(text):
             assert (got["error"], got["reason"]) == REFUSED[name], name
             continue
         assert got["kernel"] == "unreleased", name
-        least = asked["algorithm"].endswith(".ls@1.0.0")
-        formula = asked["algorithm"].split(".")[1] in ("point", "line2", "line3", "plane")
-        words = {(True, True): "proven to be the best one", (True, False): "not proven to be the best one"}
-        want = "not proven to be the best one" if name == "cylinder-tan" else words.get((least, formula))
-        assert got.get("optimum") == want, name
         out = bytes.fromhex(got["output"])
+        assert got.get("optimum") == (None if name in operators else words_of(name, json.loads(out))), name
         assert got["output_digest"] == sha(out) and got["params_digest"] == sha(bytes.fromhex(asked["params"])), name
         assert got["input_digests"] == [i["sha256"] for i in asked["inputs"]], name
         assert got["algorithm"] == asked["algorithm"], name

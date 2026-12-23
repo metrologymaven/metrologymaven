@@ -515,6 +515,7 @@ fn fit_within(
     let (mut subset, mut restarts, mut iterations) = (Vec::new(), 0, 0_u32);
     let mut check = global::Check::new()?;
     loop {
+        pts.go_on()?;
         let mut local = solve_local(q, &axis, &cell, &mut subset, cfg)?;
         iterations = iterations.saturating_add(local.iterations);
         let mut fitted = Axis::new(q, local.axis.0, local.axis.1)?;

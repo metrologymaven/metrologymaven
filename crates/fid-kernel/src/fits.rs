@@ -117,22 +117,7 @@ impl FitAlgorithm {
     }
 }
 
-/// Words of an answer, as `fid-fit-cmd` has them.
-const PROVEN: &str = "proven to be the best one";
-pub(crate) const NOT_PROVEN: &str = "not proven to be the best one";
-
 impl KernelAlgorithm for FitAlgorithm {
-    /// The least-squares point, line and plane have a formula. The other least-squares fits search from a few starts,
-    /// and their output has no place to say that this proves nothing; that of a zone or an envelope has a certificate.
-    fn optimum(&self) -> Option<&'static str> {
-        let id = self.fit.algorithm_id();
-        match (self.method, id.feature.as_str()) {
-            (Method::LeastSquares, "point" | "line2" | "line3" | "plane") => Some(PROVEN),
-            (Method::LeastSquares, _) => Some(NOT_PROVEN),
-            _ => None,
-        }
-    }
-
     fn id(&self) -> AlgorithmId {
         self.fit.algorithm_id()
     }
@@ -149,7 +134,7 @@ impl KernelAlgorithm for FitAlgorithm {
         self.answer(params, seed, inputs).map(|(output, _)| output)
     }
 
-    /// A result that may be a local optimum only is given, and the answer says so, as the fit commands do.
+    /// Every answer says whether it is proven to be the best one ([`fid_fit::proof`]), as the fit commands do.
     fn answer(
         &self,
         params: &[u8],
@@ -163,9 +148,9 @@ impl KernelAlgorithm for FitAlgorithm {
             return Err(KernelError::InputArityMismatch { expected: self.input_arity(), got: inputs.len() });
         };
         let pts = points::decode(input)?;
-        let (result, flag) = self.fit.fit_flagged(&pts.view()?, &params, seed).map_err(|e| points::of_fit(&e))?;
+        let (result, words) = self.fit.fit_judged(&pts.view()?, &params, seed).map_err(|e| points::of_fit(&e))?;
         let output = encode(&result).map_err(|e| points::of_fit(&e))?;
-        Ok((output, if flag { Some(NOT_PROVEN) } else { self.optimum() }))
+        Ok((output, Some(words)))
     }
 }
 

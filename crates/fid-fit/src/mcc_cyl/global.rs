@@ -67,7 +67,7 @@ use std::collections::BinaryHeap;
 use fid_num::{f, NumError};
 
 use super::CrossOutcome;
-use crate::contract::{FitError, V3};
+use crate::contract::{FitError, Stop, V3};
 use crate::init;
 
 /// Deepest cap level (a face has chord radius about 0.65; level 40 about 6e-13).
@@ -85,6 +85,9 @@ pub const SLACK: f64 = 1e-12;
 pub const MEC3_THIN: f64 = 1e-6;
 /// Seed of the Welzl order.
 pub const ORDER_SEED: u64 = 0x9e37_79b9_7f4a_7c15;
+
+/// The search asks whether to go on once in so many caps.
+const ASK: u32 = 8;
 
 const OP: &str = "fit.mcc_cyl.global";
 
@@ -481,30 +484,30 @@ fn set_bound(
 /// A cap within the chord `near` of the axis `axis` needs no test: `basin` has the proof that the fit's
 /// contacts are enough there.
 pub(crate) fn search_about(
-    q: &[f64],
+    (q, stop): (&[f64], Stop<'_>),
     contacts: &[u32],
     r: f64,
     tol: f64,
     (axis, near): (V3, f64),
     caps: u32,
 ) -> Result<Search, FitError> {
-    search_limited(q, contacts, r, tol, (caps, MAX_FULL), (axis, near))
+    search_limited((q, stop), contacts, r, tol, (caps, MAX_FULL), (axis, near))
 }
 
 /// The search without a known axis and with other limits of cap tests and full tests.
 pub(crate) fn search_within(
-    q: &[f64],
+    (q, stop): (&[f64], Stop<'_>),
     contacts: &[u32],
     r: f64,
     tol: f64,
     limits: (u32, u32),
 ) -> Result<Search, FitError> {
-    search_limited(q, contacts, r, tol, limits, ([0.0; 3], 0.0))
+    search_limited((q, stop), contacts, r, tol, limits, ([0.0; 3], 0.0))
 }
 
 /// [`search_about`] with other limits of cap tests and full tests.
 pub(crate) fn search_limited(
-    q: &[f64],
+    (q, stop): (&[f64], Stop<'_>),
     contacts: &[u32],
     r: f64,
     tol: f64,
@@ -540,6 +543,9 @@ pub(crate) fn search_limited(
     let (mut proj, mut idx, mut hl, mut order) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let (mut wp, mut all) = (Vec::new(), Vec::new());
     while let Some(Pending { tri: t, depth, full_ok, .. }) = heap.pop() {
+        if st.caps.is_multiple_of(ASK) {
+            stop.go_on()?;
+        }
         st.caps = st.caps.saturating_add(1);
         st.depth = st.depth.max(depth);
         if st.caps > max_caps {
