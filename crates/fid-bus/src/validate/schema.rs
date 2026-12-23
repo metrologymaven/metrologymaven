@@ -344,6 +344,21 @@ struct Obj {
     quantity: Option<String>,
     x_ref: Option<EntityType>,
     selector: Option<Selector>,
+    /// What the definition says of it: the text of the program, not of a caller.
+    description: Option<String>,
+}
+
+/// Longest description that a refusal repeats, in characters.
+const MAX_SAID: usize = 240;
+
+impl Obj {
+    /// `what`, and then what the definition says of the value.
+    fn told(&self, what: &str) -> String {
+        match self.description.as_deref().filter(|d| !d.is_empty()) {
+            Some(d) if d.chars().nth(MAX_SAID).is_none() => format!("{what}. What it is: {d}"),
+            _ => what.to_string(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -552,10 +567,14 @@ impl Builder {
                 CValue::Str(s) if at_root && !s.contains('#') => {}
                 _ => return Err(bad("$id must be a string without `#`, at the root only")),
             },
-            "$comment" | "$anchor" | "$dynamicAnchor" | "$vocabulary" | "title" | "description" | "default"
-            | "examples" | "deprecated" | "readOnly" | "writeOnly" | "contentEncoding" | "contentMediaType"
-            | "x-unit" | "x-ui" | "x-untrusted" | "x-standards-ref" | "path_like" | "x-extensions"
-            | "value_of_record" => {}
+            "$comment" | "$anchor" | "$dynamicAnchor" | "$vocabulary" | "title" | "default" | "examples"
+            | "deprecated" | "readOnly" | "writeOnly" | "contentEncoding" | "contentMediaType" | "x-unit" | "x-ui"
+            | "x-untrusted" | "x-standards-ref" | "path_like" | "x-extensions" | "value_of_record" => {}
+            "description" => {
+                if let CValue::Str(says) = v {
+                    o.description = Some(says.clone());
+                }
+            }
             "contentSchema" => {
                 // An annotation: compiled so a `$ref` may land on it, never applied.
                 self.child(v, &mut base, &[k], depth)?;
@@ -1003,8 +1022,14 @@ impl Eval<'_> {
                 (o.exclusive_minimum, "exclusiveMinimum", |x, l| x > l),
             ];
             for (bound, kw, ok) in checks {
-                if bound.is_some_and(|l| !ok(x, l)) {
-                    note(best, Fail::schema(ptr, kw, "value is out of range"));
+                if let Some(l) = bound.filter(|l| !ok(x, *l)) {
+                    let limit = match kw {
+                        "maximum" => "at most",
+                        "exclusiveMaximum" => "less than",
+                        "minimum" => "at least",
+                        _ => "more than",
+                    };
+                    note(best, Fail::schema(ptr, kw, &format!("value is out of range: it must be {limit} {l}")));
                 }
             }
         }
@@ -1012,16 +1037,18 @@ impl Eval<'_> {
             if o.max_length.is_some() || o.min_length.is_some() {
                 self.charge_bytes(ptr, s.len())?;
                 let n = s.chars().count() as u64;
-                if o.max_length.is_some_and(|m| n > m) {
-                    note(best, Fail::schema(ptr, "maxLength", "string is too long"));
+                if let Some(m) = o.max_length.filter(|m| n > *m) {
+                    let why = format!("string is too long: {n} characters, at most {m}");
+                    note(best, Fail::schema(ptr, "maxLength", &why));
                 }
-                if o.min_length.is_some_and(|m| n < m) {
-                    note(best, Fail::schema(ptr, "minLength", "string is too short"));
+                if let Some(m) = o.min_length.filter(|m| n < *m) {
+                    let why = format!("string is too short: {n} characters, at least {m}");
+                    note(best, Fail::schema(ptr, "minLength", &o.told(&why)));
                 }
             }
             if let Some(p) = &o.pattern {
                 if !self.matches(p, s, ptr)? {
-                    note(best, Fail::schema(ptr, "pattern", "string does not match the pattern"));
+                    note(best, Fail::schema(ptr, "pattern", &o.told("string does not match the pattern")));
                 }
             }
             if let Some(f) = o.format {
@@ -1038,11 +1065,11 @@ impl Eval<'_> {
         }
         if let CValue::Arr(a) = inst {
             let n = a.len() as u64;
-            if o.max_items.is_some_and(|m| n > m) {
-                note(best, Fail::schema(ptr, "maxItems", "array has too many items"));
+            if let Some(m) = o.max_items.filter(|m| n > *m) {
+                note(best, Fail::schema(ptr, "maxItems", &format!("array has too many items: {n}, at most {m}")));
             }
-            if o.min_items.is_some_and(|m| n < m) {
-                note(best, Fail::schema(ptr, "minItems", "array has too few items"));
+            if let Some(m) = o.min_items.filter(|m| n < *m) {
+                note(best, Fail::schema(ptr, "minItems", &format!("array has too few items: {n}, at least {m}")));
             }
             if o.unique_items {
                 // One step per element, on top of the bytes canonicalised (re-review of #341).
