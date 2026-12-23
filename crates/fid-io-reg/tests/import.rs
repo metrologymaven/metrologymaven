@@ -1206,6 +1206,8 @@ fn the_file_is_kept_when_that_is_asked_for() {
         let mut blobs = MemoryBlobs::default();
         let p = cmd.prepare(&environment, &params, Some(&mut blobs)).unwrap();
         assert_eq!(blobs.blobs.values().any(|b| *b == file), keep);
+        let said = format!("{:?}", p.report().metadata());
+        assert_eq!(said.contains("the file ok.ftp itself goes into the project too ("), keep, "{said}");
         assert_eq!(cmd.replay(&environment, p.event(), p.events()).unwrap(), ReplayOutcome::Identical);
         assert_eq!(ImportEvent::from_json(&p.event().to_json().unwrap()).unwrap(), *p.event());
         params.dry_run = keep;
@@ -1226,10 +1228,12 @@ fn the_file_is_kept_when_that_is_asked_for() {
     let mut params = ImportParams::new("root://in/ok.ftp");
     let first = cmd.prepare(&environment, &params, None).unwrap();
     let said = |p: &PreparedImport| format!("{:?}", p.report().to_cvalue());
-    assert!(!said(&first).contains("kept"));
+    assert!(!said(&first).contains("file_kept"));
     tree.apply_commit(first.events()).unwrap();
     params.keep_source = true;
-    assert!(said(&cmd.prepare(&environment, &params, None).unwrap()).contains("bytes, is kept in the project"));
+    assert!(
+        said(&cmd.prepare(&environment, &params, None).unwrap()).contains("ok.ftp itself goes into the project too (")
+    );
     let environment = env(&reg, &roots, &tree, Principal::Agent);
     let e = cmd.prepare(&environment, &params, None).unwrap_err();
     assert!(e.code() == "id_collision" && e.to_string().contains("undo that one, then import"), "{e}");

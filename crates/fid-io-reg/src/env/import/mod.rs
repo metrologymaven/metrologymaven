@@ -1009,6 +1009,11 @@ pub trait Reader {
     fn override_unit(&self, _effective: &CValue) -> bool {
         false
     }
+    /// Whether it stores the file itself with what it reads, also when the caller did not ask for that. The
+    /// report says so.
+    fn stores_file(&self) -> bool {
+        false
+    }
     /// The format it reads; must be registered for import.
     fn format(&self) -> &FormatId;
 
@@ -1283,8 +1288,6 @@ const NAME_KEY: &str = "name";
 const KEPT_KEY: &str = "kept_source";
 /// The parameter that keeps the file.
 const KEEP_SOURCE: &str = "keep_source";
-/// What the report says under this name when the file itself was kept.
-const KEPT_SOURCE: &str = "kept_source";
 
 fn bad_event(r: &'static str) -> ImportError {
     ImportError::BadEvent(r)
@@ -2124,9 +2127,6 @@ fn prepare_with<R: Reader + ?Sized>(
         let kept = keep(env, &mut file.file, &digest, blobs.as_mut().map(|b| &mut **b as &mut dyn BlobSink))?;
         parts.insert(kept);
         kept_source = Some(kept);
-        let said = format!("the file itself, {} bytes, is kept in the project", digest.bytes());
-        let code = Code::new(KEPT_SOURCE).map_err(|_| ImportError::Internal("code"))?;
-        report.metadata(code, &UntrustedText::new(&said));
     }
     // The checked copy of the tree, before it is made.
     finished(env, budget.charge_alloc(tree_copy_cost(env.tree), Position::byte(digest.bytes())))?;
@@ -2206,6 +2206,12 @@ fn prepare_with<R: Reader + ?Sized>(
         );
         report.warn(&code, None, &UntrustedText::new(&said));
     }
+    if params.keep_source || reader.stores_file() {
+        let code = Code::new("file_kept").map_err(|_| ImportError::Internal("metadata code"))?;
+        let name = name.as_deref().unwrap_or_default();
+        let said = format!("the file {name} itself goes into the project too ({})", size_text(digest.bytes()));
+        report.metadata(code, &UntrustedText::new(&said));
+    }
     let report = report.finish_import(format.clone(), location.clone(), dry_run);
     let report_sha256 = report_digest(&report)?;
     let payloads: Vec<Digest> = entities.iter().map(|e| e.payload).collect();
@@ -2263,6 +2269,16 @@ fn prepare_with<R: Reader + ?Sized>(
         manifest,
         alloc_charged: budget.alloc_used(),
     })
+}
+
+/// A size as a person reads it: 1 kB is 1000 bytes.
+pub fn size_text(bytes: u64) -> String {
+    for (unit, one) in [("GB", 1_000_000_000), ("MB", 1_000_000), ("kB", 1000)] {
+        if bytes >= one {
+            return format!("{}.{} {unit}", bytes / one, bytes % one / (one / 10));
+        }
+    }
+    format!("{bytes} bytes")
 }
 
 /// Reads the file a second time, in pieces, into `blobs`, or only works out its address.
@@ -2618,6 +2634,12 @@ impl<R: Reader> ImportRun for ImportCommand<R> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_size_is_short() {
+        let shown = [0, 999, 1000, 45_678, 1_250_000, 954_000_000, 20_480_000_000].map(size_text);
+        assert_eq!(shown, ["0 bytes", "999 bytes", "1.0 kB", "45.6 kB", "1.2 MB", "954.0 MB", "20.4 GB"]);
+    }
 
     #[test]
     fn a_file_in_pieces_has_the_address_of_the_whole() {

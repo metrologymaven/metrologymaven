@@ -158,19 +158,17 @@ pub fn params_schema(reg: &Registry, format: Option<&FormatId>) -> Result<CValue
             ("description", text("Read and report only; commit nothing.")),
         ]),
     );
+    let keep = "Store the file itself in the project too, byte for byte. It adds the size of the file. Without \
+                     this the project has all that was read, and the name, size and digest of the file, which has to \
+                     be there only to read it again.";
+    // The reader takes the body from the file and refers to its places.
+    let always = if format.is_none_or(|f| f.as_str() == "cad-step") { " A STEP file is always stored." } else { "" };
     props.insert(
         "keep_source".into(),
         obj([
             ("type", text("boolean")),
             ("default", CValue::Bool(false)),
-            (
-                "description",
-                text(
-                    "Store the file itself in the project too, byte for byte. It adds the size of the file. Without \
-                     this the project has all that was read, and the name, size and digest of the file, which has to \
-                     be there only to read it again.",
-                ),
-            ),
+            ("description", text(&format!("{keep}{always}"))),
         ]),
     );
     Ok(obj([
