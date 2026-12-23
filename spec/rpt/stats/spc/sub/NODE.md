@@ -19,7 +19,7 @@ mcp: []
 journal: []
 built_in: [fid-stats]
 built_pr: 829
-updated: 2026-11-17
+updated: 2026-12-23
 ---
 
 # RPT.STATS.SPC.SUB: Subgrouping of a data set
@@ -43,7 +43,7 @@ Splits the ordered entries of one characteristic into the subgroups a control ch
 ## Requirements
 
 - **REQ-RPT.STATS.SPC.SUB-001** In mode `INDIVIDUALS`, every used entry shall form its own subgroup of size 1, in data-set order.
-- **REQ-RPT.STATS.SPC.SUB-002** In mode `FIXED_SIZE{n}` with 2 ≤ n ≤ 25, consecutive entries in data-set order shall form blocks of n, starting at the first entry, where an entry excluded as `USER` keeps its place in its block (D-097, provisional).
+- **REQ-RPT.STATS.SPC.SUB-002** In mode `FIXED_SIZE{n}` with 2 ≤ n ≤ 25, consecutive entries in data-set order shall form blocks of n, starting at the first entry, where an entry excluded as `USER`, or a row that the import left out, keeps its place in its block (D-097, provisional).
 - **REQ-RPT.STATS.SPC.SUB-003** In mode `BY_PIECE{n}`, the used entries that share a piece ID shall form one subgroup, ordered by the position of their first entry in the data set.
 - **REQ-RPT.STATS.SPC.SUB-004** If a subgroup has fewer than n entries, then it shall be excluded with reason `INCOMPLETE_SUBGROUP` and its entries listed; if a `BY_PIECE` subgroup has more than n entries, then it shall be excluded with reason `OVERSIZED_SUBGROUP`.
 - **REQ-RPT.STATS.SPC.SUB-005** If n is outside 2..25 for `FIXED_SIZE` or `BY_PIECE`, then the function shall fail with `stats.subgroup_size_unsupported`.

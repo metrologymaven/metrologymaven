@@ -55,7 +55,9 @@ Gives job shops immediate Day-1 output from 2D drawing ballooning in a single co
 - **REQ-RPT.BALLOON.AUTO.EXPORT-006** The ballooned PDF shall begin with the imported drawing file, byte for byte.
 - **REQ-RPT.BALLOON.AUTO.EXPORT-007** Where a characteristic asks for something that has no column of its own, its row shall state it as text in `Also required`.
 - **REQ-RPT.BALLOON.AUTO.EXPORT-008** If a file of the pack exists already, then the command shall fail with `report.export_exists` and leave it as it is.
-- **REQ-RPT.BALLOON.AUTO.EXPORT-009** If the drawing has another text at a carried balloon than the drawing that its characteristic was read from, then the command shall fail with `report.callout_changed`, name the balloon and both texts, and write nothing; where the two texts are the same or cannot be compared, the row shall say from which revision the requirement is and which of the two it is.
+- **REQ-RPT.BALLOON.AUTO.EXPORT-009** If a carried balloon is `changed` (REQ-RPT.BALLOON.SHEET.CARRY-006), then the command shall fail with `report.callout_changed`, name the balloon and both texts, and write nothing.
+- **REQ-RPT.BALLOON.AUTO.EXPORT-010** The row of any other carried balloon shall say in `Also required` from which drawing revision the requirement is, and whether the callout reads the same there or was not compared and why.
+- **REQ-RPT.BALLOON.AUTO.EXPORT-011** Where a callout stands for n features (n > 1) and the row has its one result, the row shall say that n - 1 results are missing.
 
 ## Acceptance criteria
 
@@ -100,7 +102,7 @@ Gives job shops immediate Day-1 output from 2D drawing ballooning in a single co
 
 ## Open questions
 
-- Like the other exports, the command has no handler in `fid-compose` yet.
+- `depends_on` does not name `RPT.BALLOON.AUTO.PROPOSE`, whose module compares the carried balloons (REQ-009).
 - The balloon style moves to `UX.REPORT.BALLOON` when that is built.
 - A label at the edge of a sheet is cut off by the page. The result names it in `over_edge`; the balloon is not moved.
 

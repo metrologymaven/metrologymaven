@@ -38,13 +38,15 @@ Under [D-052](D-052-autonomous-zero-human-bottlenecks.md), the second option, pr
 2. A block that loses a reading becomes `INCOMPLETE_SUBGROUP`. Its other readings are listed with that reason. They stay in the overall population of Pp and Ppk.
 3. For individuals, no moving range is formed across an excluded reading. The two readings beside it are not consecutive.
 4. `BY_PIECE{n}` is unchanged. A piece that loses a reading is already `INCOMPLETE_SUBGROUP`.
+5. (Added on 2026-12-23.) A row that an import left out, with `--skip-bad-rows` or because a DMIS result cannot be read, holds its place like an excluded reading.
 
 Readings with an automatic reason, such as `NOT_DECIDABLE` or `NO_VALUE`, are not covered by point 1 (D-104 proposes that a value of another program keeps its place). Whether they also hold their place in a block is open. A reading without an ordering key has no place to hold.
 
 ## Consequences
 
-- Applied on 2026-12-22 in `subgroup_with_gaps` of `fid-stats` and in the data set, limits, chart and capability commands. Their algorithm IDs are at version 2.0.0. Without an exclusion the numbers are those of version 1.0.0.
-- Extended on 2026-12-23: a row that an import left out (`--skip-bad-rows`) keeps its place by the same rule. Before, 25 groups of 5 with one empty value gave other members to every later group, another Cp and signals that were none.
+- Applied on 2026-12-22 in `subgroup_with_gaps` of `fid-stats` and in the data set, limits, chart and capability commands. Their algorithm IDs are at version 2.0.0. Without an exclusion and without a row left out at the import the numbers are those of version 1.0.0.
+- On 2026-12-23 point 5 was added. Before, 25 groups of 5 with one empty value gave other members to every later group, another Cp and signals that were none.
+- Not covered: results imported before point 5 do not say where rows were left out, so their later groups still shift. In the order of time nobody knows the place, and the answers count such rows (`without_place`).
 - Not covered: a file in which every row of a characteristic was left out has no result that could hold their places before the next file.
 - Not covered: a run rule over several points still counts the points on both sides of an excluded reading as consecutive.
 - The requirements and criteria of `RPT.STATS.SPC.SUB` change in the same pull request as the code, so that the leaf never claims what the program does not do.

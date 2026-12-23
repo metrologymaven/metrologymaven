@@ -9,7 +9,7 @@ phase: P1a
 size: S
 owners: []
 claimed_by:
-built_in: [fid-report]
+built_in: [fid-report, fid-compose]
 built_pr: 806
 satisfies: [REQ-RPT.BALLOON.SHEET-006]
 covers: []
@@ -48,7 +48,7 @@ When a drawing is revised, most callouts stay where they were. This leaf copies 
 - **REQ-RPT.BALLOON.SHEET.CARRY-003** If a source balloon's sheet has no mapped target sheet, or its anchor or label lies outside the target sheet bounds, then the system shall not carry it and shall list it in the result as `not_carried` with the reason.
 - **REQ-RPT.BALLOON.SHEET.CARRY-004** If the target revision already has balloons, belongs to a different part revision, or has a sheet that is not ready, then the command shall fail with error `report.carry_target_invalid` and journal nothing.
 - **REQ-RPT.BALLOON.SHEET.CARRY-005** The source revision and its balloons shall remain unchanged.
-- **REQ-RPT.BALLOON.SHEET.CARRY-006** The answer shall name each carried balloon at which the target drawing has another text than the drawing that its characteristic was read from (`changed`), with both texts, and each for which the two cannot be compared (`not_compared`), with the reason.
+- **REQ-RPT.BALLOON.SHEET.CARRY-006** The answer shall name each carried balloon at which the target drawing has another text, or none, where the drawing that its characteristic was read from has one (`changed`), with both texts, and each for which nobody can tell (`not_compared`), with the reason: a sheet without readable text, a balloon beside every text, or the same callout with another text beside it or other notes on units or general tolerances.
 
 ## Acceptance criteria
 
@@ -56,11 +56,11 @@ When a drawing is revised, most callouts stay where they were. This leaf copies 
 - **AC-2** Given revision C whose sheet 2 is 10000 units narrower, then balloons on sheet 2 beyond the new width are listed `not_carried` with reason `off_sheet` and all others are carried.
 - **AC-3** (error path) Given AC-1, when the carry runs again into C, then it fails with `report.carry_target_invalid` and the journal length is unchanged.
 - **AC-4** (replay) Given the journal after AC-1, when replayed in exact mode, then the outcome is `IDENTICAL` and the new balloon IDs are unchanged.
-- **AC-5** Given `vector_bracket.pdf` as revision A with balloons on `60.00 ±0.05` and `18.50 ±0.05`, and `vector_bracket_b.pdf` as revision B, which has `60.30 ±0.02` at the first place, when the balloons are carried from A to B, then `changed` names the first with both texts and `not_compared` is empty; carried on to `vector_bracket_c.pdf`, each balloon is compared with the revision that its characteristic is from.
+- **AC-5** Given `vector_bracket.pdf` as revision A with balloons on `60.00 ±0.05` and `18.50 ±0.05`, and `vector_bracket_b.pdf` as revision B, which has `60.30 ±0.02` at the first place, when the balloons are carried from A to B, then `changed` names the first with both texts and `not_compared` is empty; linked to the characteristic of its new text and carried on to `vector_bracket_c.pdf`, each balloon is compared with the revision that its characteristic is from.
 
 ## Design
 
-- **Registry command:** `report.carry_drawing_balloon@1(from: DrawingRevId, to: DrawingRevId, sheet_map: Option<Vec<(SheetId, SheetId)>>) -> { carried: Vec<(BalloonId, BalloonId)>, not_carried: Vec<(BalloonId, Reason)>, committed: bool }`: W2, `--json`, `--dry-run`. A dry run makes the same checks and returns `committed: false`; the new IDs it shows are not used afterwards.
+- **Registry command:** `report.carry_drawing_balloon@1(from: DrawingRevId, to: DrawingRevId, sheet_map: Option<Vec<(SheetId, SheetId)>>) -> { carried: Vec<(BalloonId, BalloonId)>, not_carried: Vec<(BalloonId, Reason)>, committed: bool, changed: Vec<Compared>, not_compared: Vec<Compared> }`, `Compared { number, from_revision, note }`: W2, `--json`, `--dry-run`. A dry run makes the same checks and returns `committed: false`; the new IDs it shows are not used afterwards.
 - **Trait:** `BalloonSink { fn list(&self, rev) -> Vec<BalloonView>; fn check_add(&self, sheets: &dyn SheetInfo, rev, &[BalloonView]) -> Result<(), SinkError>; fn commit_add(&mut self, Vec<BalloonView>, &CarryEvent); }`. `check_add` changes nothing; `commit_add` takes only balloons that `check_add` accepted and cannot fail. `BalloonView` holds the ID, number, sheet, characteristic, anchor, label and zone.
 - **Algorithm:** validate target → default sheet map by index → per source balloon in number order: map sheet, bounds check through `SheetInfo`, new ID → `check_add` for all → write the predecessor map → `commit_add` → one event. Everything is checked before the first change, so no step needs a rollback.
 - **Compared:** the revision that a characteristic was read from is the first one of the chain of carries, or the last one on which the balloon was linked to another characteristic. The lines of text below the anchor are compared, white space apart, then the texts right beside them and the notes on units and general tolerances of the whole drawing. It is worked out for each answer and is no part of the event.
@@ -73,7 +73,7 @@ When a drawing is revised, most callouts stay where they were. This leaf copies 
 - **Errors:** `report.carry_target_invalid { reason }` with reason `target_has_balloons`, `different_part_revision`, `sheet_not_ready` or `same_revision`; `report.not_found`; `report.bad_params`; `report.store_invalid` (ID generator fault); register errors passed through with their own code.
 - **Determinism:** D0; IDs journaled; processing in number order.
 - **Performance budget:** carry 2000 balloons in under 50 ms [unverified until measured].
-- **Crate:** `fid-report` (module `balloon::sheet::carry`).
+- **Crate:** `fid-report` (modules `balloon::sheet::carry` and, for REQ-006, `balloon::auto_propose::carried`); the handler in `fid-compose` puts both into one answer.
 
 ## Test fixtures
 
@@ -92,7 +92,7 @@ When a drawing is revised, most callouts stay where they were. This leaf copies 
 ## Open questions
 
 - `RPT.BALLOON.REG` depends on the whole `RPT.BALLOON.SHEET`; depending on `RPT.BALLOON.SHEET.IMPORT` only would let this leaf use the register directly instead of the injected sink.
-- No balloon command has a handler in `fid-compose` yet: the four `RPT.BALLOON.SHEET` commands are registered, and calling one answers `handler not wired`.
+- The comparison of REQ-006 reads the drawing with `RPT.BALLOON.AUTO.TEXT` and `RPT.BALLOON.AUTO.PARSE`, which are not in `depends_on`: they depend on the drawings of this branch. Whether it should be a node of its own is open.
 - `RPT.BALLOON.REG`: the events of `report.add_balloon@1` and `report.move_balloon@1` do not hold the sheet size, and the register's replay uses the last one. If the size of a raster sheet is later stated smaller than the position of a balloon, the replay of an honest journal is `DIVERGENT`. Since `RPT.BALLOON.SHEET.IMPORT` REQ-009 that needs a balloon that was removed or moved to another sheet first, or a journal from before that rule. A carry does not have this problem.
 - `default_map`, and pairs of `sheet_map` whose source sheet has no balloons, are in the event for the record only; neither digest covers them. Their integrity rests on the hash chain of the project journal.
 

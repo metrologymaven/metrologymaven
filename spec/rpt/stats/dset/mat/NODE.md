@@ -49,11 +49,14 @@ Turns a `DataSetDef` into a `DataSet`: per characteristic, the ordered list of u
 - **REQ-RPT.STATS.DSET.MAT-003** A candidate with a `USER` exclusion in the definition shall be excluded with reason `USER`, unless an automatic reason applies, in which case the automatic reason shall be recorded.
 - **REQ-RPT.STATS.DSET.MAT-004** Used entries shall be ordered by the ordering key (`STAGE`: stage position in the project, then run start time; `RUN_TIME`: run start time in UTC; `PART_SEQUENCE`: part sequence number), then by record ID compared as 16 bytes, and characteristics shall be ordered by characteristic ID.
 - **REQ-RPT.STATS.DSET.MAT-005** The piece ID of an entry shall be the pair (source project ID, run ID), so that all records of one measured part instance share one piece ID.
-- **REQ-RPT.STATS.DSET.MAT-006** The data-set digest shall be SHA-256 over the RFC 8785 canonical JSON of the definition digest, the ordered entries with values written as their IEEE 754 bit patterns, and the exclusions sorted by record ID.
+- **REQ-RPT.STATS.DSET.MAT-006** The data-set digest shall be SHA-256 over the RFC 8785 canonical JSON of the definition digest, the ordered entries with values written as their IEEE 754 bit patterns, the exclusions sorted by record ID and, where rows were left out at the import, their number and the places of all gaps.
 - **REQ-RPT.STATS.DSET.MAT-007** Materialising the same definition against the same project journal heads and catalog state shall give the same digest on every supported target.
 - **REQ-RPT.STATS.DSET.MAT-008** If the candidate count for one data set exceeds the configured limit (default 10 000 000 [unverified]), then the command shall fail with `stats.dataset_too_large` and return no partial data set.
-- **REQ-RPT.STATS.DSET.MAT-010** A row that the import of a file left out shall keep its place in the order of the readings, as a reading that a user excluded does (D-097); in the order of time, where its place is not known, `without_place` shall count it; every answer shall give the number of such rows (`rows_left_out`), and the digest shall hold their number and places.
 - **REQ-RPT.STATS.DSET.MAT-009** The `DataSet` shall record the journal head of each source project and the catalog snapshot ID it was read from.
+- **REQ-RPT.STATS.DSET.MAT-010** A row that the import of a file left out shall keep its place in the order of the readings, as a reading that a user excluded does (D-097).
+- **REQ-RPT.STATS.DSET.MAT-011** In the order of time, where the place of such a row is not known, `without_place` shall count it.
+- **REQ-RPT.STATS.DSET.MAT-012** The answers of `stats.compute_dataset@1`, `stats.compute_capability@1` and `stats.build_control_chart@1`, and the chart and capability tiles of a dashboard, shall give the number of such rows beside the readings (`rows_left_out`).
+- **REQ-RPT.STATS.DSET.MAT-013** A stated value whose unit is a word that is no known unit shall be excluded like one without a unit.
 
 ## Acceptance criteria
 
@@ -63,6 +66,7 @@ Turns a `DataSetDef` into a `DataSet`: per characteristic, the ordered list of u
 - **AC-4** (determinism) Given AC-1's definition, when materialised on x86-64, ARM64 and wasm32, then the data-set digests are identical, and a golden digest file `fixtures/rpt/stats/three_part_run.dsdigest` matches.
 - **AC-5** (catalog source) Given fixture `fixtures/rpt/stats/catalog_two_projects` (two registered projects, one `STALE` entry), when a catalog-sourced definition is materialised, then the `STALE` entry is excluded with reason `STALE` and the data set records both project journal heads.
 - **AC-6** (error path) Given the limit set to 10 and a source with 11 candidates, when the command runs, then it fails with `stats.dataset_too_large` and nothing beyond the failed call is written to the Activity Log.
+- **AC-7** Given 125 stated values in groups of five and one row that the import left out, then the group of that row is `INCOMPLETE_SUBGROUP`, every other group keeps its members, no moving range spans the place, and `rows_left_out` is 1; with the order of time `without_place` is 1.
 
 ## Design
 
