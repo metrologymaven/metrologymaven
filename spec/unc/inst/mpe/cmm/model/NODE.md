@@ -40,22 +40,24 @@ interpretation: provisional
 - **REQ-UNC.INST.MPE.CMM.MODEL-003** If the task is a diameter and the size error is not given, or it is a length and the size error is given, then the command shall be refused.
 - **REQ-UNC.INST.MPE.CMM.MODEL-004** If the repeatability is missing or not greater than zero, then the command shall be refused, and no value shall be suggested.
 - **REQ-UNC.INST.MPE.CMM.MODEL-005** The answer shall name each term with its clause and assumption, what is not in the model, and shall show the limit and the standard uncertainty for a length that the caller names.
+- **REQ-UNC.INST.MPE.CMM.MODEL-007** If a measured value is negative, then an evaluation with this model shall be refused, because the length error would shrink with it.
 - **REQ-UNC.INST.MPE.CMM.MODEL-006** The command shall store nothing.
 
 ## Acceptance criteria
 
 - **AC-1** Given `1.5 + L/333`, a length and a repeatability of 0.2 um, then for a measured 300 mm the limit is 2.401 um, and after the calls that the answer names `unc.propagate_auto@1` gives a standard uncertainty of sqrt((2.401/sqrt(3))^2 + 0.2^2) um within 1 %; for a measured 30 mm of another result with the same model it follows the shorter length.
 - **AC-2** Given a diameter with a size error of 1.9 um, then that is a second rectangular part.
-- **AC-3** Given `1.5+3L/1000`, `1,5 + L/333`, `1.5`, `2.5 + L / 300 um` and ` 1.5 + L/333 `, then each is read or refused as REQ-002 says, and a decimal comma is refused and not read as another number.
+- **AC-3** Given `1.5+3L/1000`, `1,5 + L/333`, `1.5`, `2.5 + L / 300 um` and ` 1.5 + L/333 `, then each is read or refused as REQ-002 says, also in brackets and with a sign for both sides; a decimal comma and a blank inside a number are refused and not read as another number.
 - **AC-4** (error path) Given a size error for a length, none for a diameter, no repeatability or an unknown task, then each is refused, and the journal has no new entry.
 - **AC-5** Given the answer, then its terms and clauses are those of `mpe-map/cmm-tactile@0.1.0`.
+- **AC-7** Given a measured -300 mm, then `value_negative`; given a repeatability or a size error above 1 mm, then `bad_uncertainty`.
 - **AC-6** Given the model bound to a result, then no mark holds back a release for a size that is fixed, because none is.
 
 ## Design
 
 - **Registry command:** `unc.derive_cmm_model@1` (R1). Parameters: `name`, `e0` (text), `task` (`length` or `diameter`), `u_repeat`, optional `p_size`, `at` (a length to show the numbers for), `source` (the datasheet, at most 200 characters) and `semver`.
 - **Model:** `y = v + e (a + v/d) [+ s p]` with `v` the indication, normal with `u_repeat` and mapped to the measured value; `e` the length error as a part of its limit, rectangular from -1 to 1; `s` the same of the size error `p`. `e v/d` is an `unc.op.product@1.0.0`, the sum an `unc.op.linear@1.0.0`. So one model serves every length, and nothing in it is made for one size.
-- **Double counting:** E0 contains errors of probing already. Adding the size error for a diameter is on the safe side [provisional].
+- **Double counting:** E0 contains errors of probing and a repeatability already. Adding the size error for a diameter and the repeatability on the part is on the safe side, and the answer says so [provisional].
 - **Method:** a rectangle that is the largest part makes `unc.propagate_auto@1` use random trials, which is right here.
 - **Result:** `model`, `reference`, `model_digest`, `map`, `terms`, `limit` and `u` at `at`, `assumptions`, `interpretation`.
 - **Errors:** `bad_e0`, `bad_uncertainty`, `size_error_needed`, `size_error_not_for_a_length`.
