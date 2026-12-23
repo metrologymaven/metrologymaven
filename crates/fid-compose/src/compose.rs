@@ -1328,6 +1328,7 @@ fn fold(store: &Store, payloads: Vec<(String, String)>) -> Result<Folded, BusErr
                     tree.push(TreeEvent::new(kind, event.body().clone()));
                 }
                 if kind == ELEMENTS_DELETED {
+                    crate::scan::check_deleted(&out.operations, &event)?;
                     out.operations.push((entry_hash(&hash)?, Arc::new(event.clone())));
                 }
                 out.geometry.push(Step::Event(event));
@@ -1579,6 +1580,9 @@ impl Held {
         let noted = |kind: &str| PROJECT_OPERATIONS.contains(&kind) || kind == ELEMENTS_DELETED;
         for event in events.iter().filter(|e| noted(e.type_id().as_str())) {
             without_metadata(event)?;
+            if event.type_id().as_str() == ELEMENTS_DELETED {
+                crate::scan::check_deleted(&self.operations, event)?;
+            }
             Arc::make_mut(&mut self.operations).push((hash, Arc::new(event.clone())));
         }
         Ok(())

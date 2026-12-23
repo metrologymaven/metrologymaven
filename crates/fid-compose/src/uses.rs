@@ -48,19 +48,17 @@ pub(crate) struct Uses {
     pub outdated: Vec<Use>,
     /// The smallest larger set that can go as a whole; none when something in the way cannot.
     pub larger: Option<BTreeSet<Uuid>>,
-    /// Colour maps that another one has replaced: nobody sees them, and they go with their field.
-    pub replaced: BTreeSet<Uuid>,
 }
 
 const ALIGNMENT: &str = "delete the alignment first with align.delete_alignment@1";
-const ALIGNED_GROUP: &str = "take it out of the group first with align.edit_group@1; a group keeps at least one member";
+const ALIGNED_GROUP: &str = "take it out of the group first with align.edit_group@1; a group keeps at least one member, so add another before the last";
 const CAD_GROUP: &str = "delete the CAD group first with geo.delete_group@1";
 const CAD_LAYER: &str = "delete the CAD layer first with geo.delete_layer@1";
 const VIEW: &str = "delete the view first with view.delete_view@1";
 const DRAFT: &str = "the draft shares it with every run; change the draft first";
 const VERSION: &str = "a run of this version needs it; deprecate or unregister the version first";
-const BINDING: &str = "nothing else has this characteristic, and it has a rule, a model or a declared \
-                       uncertainty; import the right result first";
+const BINDING: &str = "nothing else in this plan has it, and it has a rule, a model or a declared uncertainty, \
+                       which no command takes back: import another result or a QIF plan that has it, or undo";
 const OTHER: &str = "it has no command that deletes it";
 
 /// Where uses are looked for.
@@ -88,7 +86,13 @@ impl Seen<'_> {
             || EntityId::new(&id.to_string()).is_ok_and(|id| self.made.contains_key(&id))
     }
 
-    /// `id`, which was made from `needs`.
+    /// Whether the project has it. A result can outlive one that it was made from, when that went with
+    /// its alignment.
+    fn exists(&self, id: &Uuid) -> Result<bool, BusError> {
+        Ok(self.deletable(id) || self.view.entity(&EntityId::new(&id.to_string())?).is_some())
+    }
+
+    /// `id`, which was made from `needs` or is in the group `needs`.
     fn made_from(&self, id: Uuid, needs: Uuid) -> Result<Use, BusError> {
         let new = |kind: &str, name: Option<String>| Use {
             kind: kind.to_string(),
@@ -115,6 +119,9 @@ impl Seen<'_> {
                 stages: if elsewhere { current.iter().map(label).collect() } else { Vec::new() },
                 ..new("element", Some(e.name().as_untrusted_str().to_string()))
             });
+        }
+        if let Some(group) = self.tree.group(&id) {
+            return Ok(new("group", Some(group.name().as_untrusted_str().to_string())));
         }
         if self.geometry.selections.get(&id).is_some() {
             return Ok(new("selection", None));
@@ -149,23 +156,28 @@ impl Reader {
         let geometry = self.geometry.snapshot(view)?;
         let seen = Seen { tree: tree.tree(), geometry: &geometry, made: scan::made(view.project_events()), view };
         let mut edges = crate::depend::edges(&geometry, view)?;
-        for (id, needs) in crate::interop::records::members_of(tree.tree(), view, ids)? {
+        // Beside what is made from something: the results of a record, and the content of a group.
+        let mut within = crate::interop::records::members_of(tree.tree(), view, ids)?;
+        let mut groups: Vec<Uuid> = ids.iter().filter(|id| tree.tree().group(id).is_some()).copied().collect();
+        while let Some(group) = groups.pop() {
+            for child in tree.tree().children_of(&group) {
+                within.push((*child, group));
+                groups.extend(tree.tree().group(child).map(|g| g.id()));
+            }
+        }
+        let known = |e: fid_dep::EdgeError| invariant(&format!("dependencies: {e}"));
+        for (id, needs) in within {
             let mut inputs = edges.inputs_of(&id).cloned().unwrap_or_default();
             inputs.insert(needs);
-            let known = |e: fid_dep::EdgeError| invariant(&format!("dependencies: {e}"));
             if !edges.contains(&needs) {
                 edges.apply(&[EdgesSet::new(needs, Vec::new()).map_err(known)?]).map_err(known)?;
             }
             edges.apply(&[EdgesSet::from_set(id, &inputs).map_err(known)?]).map_err(known)?;
         }
-        let maps = scan::colour_maps(view.project_events());
-        let old = |id: &Uuid| maps.get(id) == Some(&false);
 
         let mut out = Uses::default();
         for (id, needs) in dependents(&edges, ids) {
-            if old(&id) {
-                out.replaced.insert(id);
-            } else if !ids.contains(&id) {
+            if !ids.contains(&id) && seen.exists(&id)? {
                 let one = seen.made_from(id, needs)?;
                 if one.stale { &mut out.outdated } else { &mut out.blocking }.push(one);
             }
@@ -176,7 +188,7 @@ impl Reader {
         let mut whole = true;
         while let Some(id) = next.pop() {
             for (made, needs) in dependents(&edges, &BTreeSet::from([id])) {
-                if old(&made) || all.contains(&made) {
+                if all.contains(&made) || !seen.exists(&made)? {
                     continue;
                 }
                 if !seen.deletable(&made) {
@@ -230,8 +242,7 @@ impl Reader {
             }
         }
         for saved in crate::views::snapshot(view, &self.views)?.views().values() {
-            let state = String::from_utf8_lossy(&saved.payload);
-            for needs in ids.iter().filter(|id| state.contains(&id.to_string())) {
+            for needs in ids_in(&saved.payload).intersection(ids) {
                 add("saved view", saved.id.to_string(), Some(&saved.name), *needs, VIEW);
             }
         }
@@ -259,11 +270,17 @@ impl Reader {
                 }
             }
         }
-        for (characteristic, needs) in crate::decisions::bound_by_one(seen.tree, view, ctx, ids)? {
-            add("binding of the characteristic", characteristic, None, needs, BINDING);
+        for (plan, characteristic, needs) in crate::decisions::bound_by_one(seen.tree, view, ctx, ids)? {
+            add("characteristic", plan.to_string(), Some(&characteristic), needs, BINDING);
         }
         Ok(out)
     }
+}
+
+/// Every ID that a canonical document has.
+fn ids_in(document: &[u8]) -> BTreeSet<Uuid> {
+    let words = document.split(|b| !(b.is_ascii_hexdigit() || *b == b'-')).filter(|word| word.len() == 36);
+    words.filter_map(|word| std::str::from_utf8(word).ok().and_then(|word| Uuid::parse(word).ok())).collect()
 }
 
 /// What was made from one of `ids` directly, with the first of them it was made from.

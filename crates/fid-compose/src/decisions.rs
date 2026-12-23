@@ -541,14 +541,14 @@ fn dec_error(e: &DecError) -> BusError {
 }
 
 /// Every characteristic with a rule, a model or a declared uncertainty of its own that nothing but
-/// `ids` still gives a meaning: no other result of its plan has it, and no other QIF plan names it. With
-/// one of `ids` that has it.
+/// `ids` still gives a meaning: no other result of its plan has it, and no other QIF plan names it. The
+/// plan, the characteristic and one of `ids` that has it.
 pub(crate) fn bound_by_one(
     tree: &fid_project::Tree,
     view: &dyn StateView,
     ctx: &HandlerCtx,
     ids: &BTreeSet<Uuid>,
-) -> Result<Vec<(String, Uuid)>, BusError> {
+) -> Result<Vec<(Uuid, String, Uuid)>, BusError> {
     if !ids.iter().any(|id| tree.element(id).is_some_and(|e| [TRANSCRIBED, "qif.document"].contains(&e.type_id()))) {
         return Ok(Vec::new());
     }
@@ -580,11 +580,10 @@ pub(crate) fn bound_by_one(
     }
     let mut out = Vec::new();
     for (plan, characteristic) in bound {
-        let Some(elements) = Uuid::parse(plan).ok().and_then(|plan| have.get(&(plan, characteristic))) else {
-            continue;
-        };
+        let Ok(plan) = Uuid::parse(plan) else { continue };
+        let Some(elements) = have.get(&(plan, characteristic)) else { continue };
         if let Some(one) = elements.first().filter(|_| elements.is_subset(ids)) {
-            out.push((characteristic.to_string(), *one));
+            out.push((plan, characteristic.to_string(), *one));
         }
     }
     Ok(out)

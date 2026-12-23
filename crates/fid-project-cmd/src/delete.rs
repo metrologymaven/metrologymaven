@@ -67,6 +67,7 @@ fn ids_param(description: &str) -> CValue {
         ("minItems", CValue::Num(1.0)),
         ("maxItems", CValue::Num(MAX_BATCH_IDS as f64)),
         ("items", id),
+        ("x-ui", obj([("cli_array", text("csv"))])),
         ("description", text(description)),
     ])
 }

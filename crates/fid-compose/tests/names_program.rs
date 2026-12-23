@@ -126,3 +126,18 @@ fn without_a_project_the_reason_is_that() {
     let (_, why) = pc.refused(None, &["fit", "ls-plane", "--name", "P", "--element", "Top"]);
     assert!(why.contains("this command needs a project"), "{why}");
 }
+
+/// `CORE.DEP.DELETE.CMD` AC-8: what is deleted can be named, and the refusal says what to type next.
+#[test]
+fn elements_are_deleted_by_their_names() {
+    let pc = Computer::with_project("names-delete");
+    let top = points(&pc, "Top");
+    pc.run(&["fit", "ls-plane", "--name", "P", "--element", "Top"]);
+    let (_, why) = pc.no(&["project", "delete-element", "--ids", "Top"]);
+    assert!(why.contains("\"P\"") && why.contains(&top), "{why}");
+    let shown = pc.at_a_terminal(&["project", "show-uses", "--ids", "Top"]);
+    assert!(shown.contains("2 IDs that can be deleted together") && shown.contains("P"), "{shown}");
+    let done = pc.at_a_terminal(&["project", "delete-element", "--ids", "Top,P"]);
+    assert!(done.contains("2 things are out of the current state") && done.contains("undo"), "{done}");
+    println!("{why}\n{shown}\n{done}");
+}

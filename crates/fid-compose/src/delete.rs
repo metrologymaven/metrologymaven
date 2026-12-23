@@ -103,7 +103,8 @@ impl Command {
                 let left = tree.children_of(id).iter().filter(|child| !ids.contains(child)).count();
                 if whole && left > 0 {
                     let why = format!(
-                        "group_not_empty: the group {id} has {} more; name them too, or move them out first",
+                        "group_not_empty: the group {id} has {} more; name them too, or move them out first. project.show_uses@1 \
+                         gives the list that can be deleted",
                         count(left, "member")
                     );
                     return Err(not_now(&why));
@@ -119,7 +120,7 @@ impl Command {
                     return Err(BusError::NotFound(NotFoundReason::UnknownEntity, Detail::new(&why)));
                 };
                 let why = format!(
-                    "not_deletable: {id} is a {} and no element, group, selection or scan result{}",
+                    "not_deletable: {id} is of the kind {} and no element, group, selection or scan result{}",
                     entity.kind.replace('_', " "),
                     other(entity.kind)
                 );
@@ -146,7 +147,7 @@ impl Command {
         if ids.len() != named.len() {
             return Err(bad("ids names something twice").into());
         }
-        let mut lists = self.sort(view, &ids, self.writes)?;
+        let lists = self.sort(view, &ids, self.writes)?;
         if !self.writes {
             return Ok((Vec::new(), V::Obj(shown(&self.reader.uses(view, ctx, &ids)?))));
         }
@@ -159,7 +160,7 @@ impl Command {
         };
         if lists.results > 0 && reason.is_none() {
             let why = format!(
-                "reason_missing: {} of them {} measured or imported; say why with reason, and the reports will say it",
+                "reason_missing: {} of them {} measured or imported; say why with reason, which stays in the history and in reports",
                 lists.results,
                 if lists.results == 1 { "is" } else { "are" }
             );
@@ -172,7 +173,6 @@ impl Command {
         if !found.blocking.is_empty() || !found.outdated.is_empty() {
             return Err(not_now(&in_the_way(&found)).into());
         }
-        lists.scans.extend(&found.replaced);
         let body = obj([
             ("elements", list(&lists.elements)),
             ("reason", reason.clone().map_or(V::Null, V::Str)),
@@ -261,10 +261,13 @@ fn in_the_way(found: &Uses) -> String {
     out.push_str(&match &found.larger {
         Some(all) if all.len() <= IDS_IN_TEXT => {
             let all: Vec<String> = all.iter().map(Uuid::to_string).collect();
-            format!(". This list can be deleted together: {}", all.join(","))
+            format!(
+                ". This list can be deleted together: {}. project.show_uses@1 shows all that is in the way",
+                all.join(",")
+            )
         }
         Some(all) => format!(". project.show_uses@1 gives the list of {} IDs that can be deleted together", all.len()),
-        None => ". Naming more does not help before that".to_string(),
+        None => ". Naming more does not help before that; project.show_uses@1 shows all that is in the way".to_string(),
     });
     out
 }

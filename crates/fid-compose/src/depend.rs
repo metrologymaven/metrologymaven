@@ -79,6 +79,8 @@ fn scanned(index: &mut EdgeIndex, view: &dyn StateView) -> Result<(), BusError> 
             index.remove_all(&Gone::of(body)?.scans).map_err(broken)?;
             continue;
         }
+        // Those that went with their alignment.
+        index.remove_all(&crate::scan::deleted_with(body).into_iter().collect()).map_err(broken)?;
         let Some(CValue::Arr(outputs)) = member(body, "project_outputs") else { continue };
         let Some(params) = member(body, "params") else { continue };
         let mut inputs: BTreeSet<Uuid> = SCAN_INPUTS.iter().filter_map(|key| id(member(params, key))).collect();

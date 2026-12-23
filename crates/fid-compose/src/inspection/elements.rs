@@ -177,6 +177,13 @@ impl Elements {
         Ok(loaded.map(|loaded| (element.digest(), loaded)))
     }
 
+    /// The digest of one content that a deleted result of a scan command had.
+    fn buried_as(&self, view: &dyn StateView, ctx: &HandlerCtx, id: &Uuid) -> Result<Option<Digest>, HandlerError> {
+        let Some(scan) = self.scan.as_ref() else { return Ok(None) };
+        let snapshot = scan.snapshot(view, ctx.cancel())?;
+        Ok(snapshot.buried.keys().find(|(buried, _)| buried == id).map(|(_, digest)| *digest))
+    }
+
     /// A result of a scan command that was deleted, with the content it had.
     fn buried(
         &self,
@@ -423,6 +430,10 @@ impl Elements {
                     .or_else(|| tree.tree().deleted().get(&id).map(|gone| gone.element()))
                     .and_then(|e| current(tree.tree(), &id).or_else(|| e.slots().values().find_map(|s| s.digest)));
                 let mut sources = Sources::default();
+                let any = match any {
+                    None if self.digest(view, &id, &sources).is_none() => self.buried_as(view, ctx, &id)?,
+                    any => any,
+                };
                 self.load(view, ctx, id, any, &mut sources)?;
                 let Some(cloud) = sources.points.get(&id) else { continue };
                 let points = (0..cloud.points.len()).filter_map(|i| cloud.points.point(i)).collect();

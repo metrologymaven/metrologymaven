@@ -443,12 +443,11 @@ impl Projection<'_> {
                 self.buried.insert((*id, element.digest()), element);
             }
             self.chunks.versions.remove(id);
-            // The ID is that of the field or of its map.
-            let field = self.map_ids.iter().find(|(_, map)| *map == id).map_or(*id, |(field, _)| *field);
-            self.map_ids.remove(&field);
-            self.maps.remove(&field);
-            self.map_order.retain(|f| *f != field);
         }
+        // The ID is that of the field or of its map.
+        self.map_ids.retain(|field, map| !gone.contains(field) && !gone.contains(map));
+        self.maps.retain(|field, _| self.map_ids.contains_key(field));
+        self.map_order.retain(|field| self.map_ids.contains_key(field));
     }
 
     fn restore(&mut self, view: &dyn StateView) -> Result<(), HandlerError> {
@@ -790,26 +789,6 @@ pub(crate) fn evaluated_in(body: &V) -> Vec<(Uuid, Uuid)> {
     outputs.iter().filter_map(|o| id(o, "element").ok()).map(|result| (result, on)).collect()
 }
 
-/// Every colour map by its ID, and whether its field still has it: a later one takes its place.
-pub(crate) fn colour_maps(events: &[(fid_canon::Digest, Arc<Event>)]) -> BTreeMap<Uuid, bool> {
-    let (mut all, mut of_field) = (BTreeMap::new(), BTreeMap::new());
-    for (_, event) in events {
-        let body = event.body();
-        if string(body, "command").ok() != Some(COLORMAP) {
-            continue;
-        }
-        let Some(V::Arr(outputs)) = member(body, "project_outputs") else { continue };
-        let field = member(body, "params").and_then(|p| id(p, "field").ok());
-        for spec in outputs.iter().filter_map(|o| id(o, "element").ok()) {
-            if let Some(before) = field.and_then(|field| of_field.insert(field, spec)) {
-                all.insert(before, false);
-            }
-            all.insert(spec, true);
-        }
-    }
-    all
-}
-
 /// What each result says about the alignment that it was evaluated in, as it was recorded.
 pub(crate) fn alignment_records(view: &dyn StateView) -> BTreeMap<Uuid, V> {
     let of = |body: &V| {
@@ -855,7 +834,22 @@ pub(crate) fn made(events: &[(fid_canon::Digest, Arc<Event>)]) -> BTreeMap<Entit
     out
 }
 
-fn deleted_with(body: &V) -> Vec<Uuid> {
+/// That the results of scan commands which `event` deletes are there after `events`.
+pub(crate) fn check_deleted(events: &[(fid_canon::Digest, Arc<Event>)], event: &Event) -> Result<(), BusError> {
+    let gone = Gone::of(event.body())?.scans;
+    if gone.is_empty() {
+        return Ok(());
+    }
+    let made = made(events);
+    for id in gone {
+        if !made.contains_key(&EntityId::new(&id.to_string())?) {
+            return Err(invariant(&format!("the scan result {id} that is deleted does not exist")));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn deleted_with(body: &V) -> Vec<Uuid> {
     let data = member(body, "data").filter(|_| string(body, "inspection").ok() == Some("alignment"));
     match data.and_then(|d| member(d, "result")).and_then(|r| member(r, "deleted")) {
         Some(V::Arr(list)) => {

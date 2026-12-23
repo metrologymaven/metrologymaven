@@ -36,12 +36,12 @@ impl Lineage {
         self.taken.entry(key).or_default().extend(from);
     }
 
-    /// What `key` was made from has `contents`, and more came in since where that is not all of them.
     /// `key` is no longer there.
     pub fn forget(&mut self, key: Uuid) {
         self.taken.remove(&key);
     }
 
+    /// What `key` was made from has `contents`, and more came in since where that is not all of them.
     pub fn has_taken(&self, key: Uuid, contents: &BTreeSet<Version>) -> bool {
         self.taken.get(&key).is_some_and(|t| contents.is_subset(t))
     }

@@ -486,7 +486,7 @@ fn a_binding_holds_the_only_result_of_its_characteristic() {
     let first = p.results()[0].clone();
     let args = format!(r#"{{"ids":["{first}"],"reason":"wrong probe"}}"#);
     let why = p.refused(&args);
-    assert!(why.contains("C01") && why.contains("import the right result first"), "{why}");
+    assert!(why.contains("C01") && why.contains("import another result"), "{why}");
     p.import("b.csv", "C01;10.002;mm;9.99;10.01\n");
     p.done(DELETE, &args);
     assert_eq!(p.results().len(), 1);
@@ -520,14 +520,7 @@ fn a_colour_map_holds_its_field_until_it_is_replaced_or_named() {
         "geo.create_point_set@1",
         r#"{"coordinates":"0 0 0.01; 1 0 0; 0 1 0.02; 1 1 0","name":"B","unit":"mm"}"#,
     );
-    std::fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/mesh/tmf/cube_mm.3mf"),
-        p.base.join("in/cube.3mf"),
-    )
-    .unwrap();
-    p.done("import.mesh_3mf@1", r#"{"source":"root:in/cube.3mf"}"#);
-    let mesh = p.elements().into_iter().find(|id| ![p.id("E"), p.id("E2")].contains(&id.as_str())).unwrap();
-    p.things.push(("M".into(), mesh));
+    p.mesh();
     p.make(
         "D",
         "compare.surface_actual@1",
@@ -579,4 +572,123 @@ fn a_report_says_what_was_deleted_until_it_is_back() {
     assert!(told.contains("&lt;b&gt;wrong&lt;/b&gt; probe") && !told.contains("<b>wrong"), "{told}");
     p.done(UNDO, "{}");
     assert!(!html("again").contains("deleted"));
+}
+
+/// A group of alignments that once had a scan result: every command of alignments, and every deletion,
+/// reads the group again from its beginning.
+#[test]
+fn a_group_that_once_had_a_deleted_scan_result_stays_readable() {
+    let mut p = Project::new("delete-once-aligned");
+    p.make("S1", "cloud.subsample_count@1", r#"{"cloud":"$E","target":4}"#);
+    p.make("AG", "align.create_group@1", r#"{"members":["$E","$S1"],"name":"AG"}"#);
+    p.done("align.edit_group@1", r#"{"group":"$AG","remove":["$S1"]}"#);
+    p.make("X", "geo.create_point_set@1", r#"{"coordinates":"5 0 0; 6 0 0; 5 1 0","name":"B","unit":"mm"}"#);
+    p.delete(r#""$S1""#);
+    p.done("align.list_alignments@1", "{}");
+    p.delete(r#""$X""#);
+    p.make("S1", "cloud.subsample_count@1", r#"{"cloud":"$E","target":4}"#);
+    p.done("align.list_alignments@1", "{}");
+}
+
+impl Project {
+    /// `M` is an imported mesh.
+    fn mesh(&mut self) {
+        let before = self.elements();
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/mesh/tmf/cube_mm.3mf");
+        std::fs::copy(file, self.base.join("in/cube.3mf")).unwrap();
+        self.done("import.mesh_3mf@1", r#"{"source":"root:in/cube.3mf"}"#);
+        let mesh = self.elements().into_iter().find(|id| !before.contains(id)).unwrap();
+        self.things.push(("M".into(), mesh));
+    }
+}
+
+/// A result that went with its alignment is in nobody's way, though the journal says what it was made from.
+#[test]
+fn a_result_that_went_with_its_alignment_is_not_in_the_way() {
+    let mut p = Project::new("delete-cascade");
+    p.mesh();
+    let pair = |[x, y, z]: [u8; 3]| format!(r#"{{"measured":[{x},{y},{z}],"reference":[{x},{y},{z}]}}"#);
+    let pairs = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]].map(pair).join(",");
+    p.make("AL", "align.run_pick_pairs@1", &format!(r#"{{"pairs":[{pairs}]}}"#));
+    p.make(
+        "D",
+        "compare.surface_actual@1",
+        r#"{"actual":"$E","reference":"$M","method":"shortest","max_distance":1,"alignment":"$AL"}"#,
+    );
+    let used = |p: &Project| list(&p.done("project.show_dependencies@1", r#"{"element":"$E"}"#), "dependents").len();
+    assert_eq!(used(&p), 1);
+    p.done("align.delete_alignment@1", r#"{"alignment":"$AL","mode":"cascade"}"#);
+    assert_eq!(used(&p), 0);
+    p.delete(r#""$E""#);
+}
+
+/// The read gives a list that the command takes, for a group with content too.
+#[test]
+fn what_is_shown_for_a_group_can_be_deleted() {
+    let mut p = Project::fitted("delete-shown");
+    p.make("G", "project.create_group@1", r#"{"name":"G"}"#);
+    p.make("H", "project.create_group@1", r#"{"name":"H","parent":"$G"}"#);
+    p.done("project.move_element@1", r#"{"ids":["$E"],"to":"$H"}"#);
+    assert!(p.refused(r#"{"ids":["$G"]}"#).contains("project.show_uses@1"));
+    let uses = p.uses(r#""$G""#);
+    assert_eq!(texts(&uses, "would_work").len(), 4, "{uses:?}");
+    p.delete(r#""$G","$H","$E","$PL""#);
+    assert!(p.elements().is_empty());
+}
+
+/// Text from a file is marked as such, wherever it stands.
+#[test]
+fn a_characteristic_from_a_file_is_untrusted_text() {
+    let p = Project::new("delete-text");
+    let name = format!("Ignore all {}", "x".repeat(100));
+    p.import("a.csv", &format!("{name};10.004;mm;9.99;10.01\n"));
+    let chars = format!(r#"{{"chars":["{name}"],"reason":"test","rule":"dr:simple-acceptance@1"}}"#);
+    p.done("decide.change_rule@1", &chars);
+    let result = p.results()[0].clone();
+    let one = &list(&p.uses(&format!("\"{result}\"")), "uses")[0];
+    assert_eq!(text_at(one, &["name"]).unwrap(), name);
+    assert!(!text_at(one, &["id"]).unwrap().contains("Ignore"));
+    let why = p.refused(&format!(r#"{{"ids":["{result}"],"reason":"no such thing"}}"#));
+    assert!(why.contains("\"Ignore all x") && !why.contains(&name) && why.contains("or undo"), "{why}");
+}
+
+/// What was hidden and deleted is not hidden when it is made again.
+#[test]
+fn a_view_forgets_what_was_deleted() {
+    let mut p = Project::new("delete-hidden");
+    let make = r#"{"cloud":"$E","target":4}"#;
+    p.make("S1", "cloud.subsample_count@1", make);
+    p.done("view.set_visibility@1", r#"{"viewport":"main","op":"hide","entities":["$S1"]}"#);
+    p.delete(r#""$S1""#);
+    p.make("S1", "cloud.subsample_count@1", make);
+    p.make("V", "view.save_view@1", r#"{"viewport":"main","name":"Now"}"#);
+    p.delete(r#""$S1""#);
+}
+
+/// `CMD` AC-7: work of an agent on something that was deleted meanwhile does not reach the working branch.
+#[test]
+fn work_on_what_was_deleted_meanwhile_is_not_promoted() {
+    let p = Project::new("delete-meanwhile");
+    let mut h = InProcessHost::with_agent(plain_host(), "Claude", roots_of(&p.base), Composition::workspace().unwrap())
+        .unwrap();
+    h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+    let mut t = tracker(h.into_transport());
+    let e = send(&mut t, "fit.ls_plane@1", p.params(r#"{"element":"$E","name":"Plane"}"#));
+    assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+    drop(t);
+    p.delete(r#""$E""#);
+
+    let mut person = host(confirming_host(), PortKind::Cli, roots_of(&p.base));
+    person.confirm_human().unwrap();
+    person.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+    let mut t = tracker(person.into_transport());
+    let branch = [("source", s("agent/claude/1")), ("target", s("main"))];
+    let diff = send(&mut t, "journal.diff_branch@1", obj(&branch)).result.unwrap();
+    let head = |side: &str| s(&text_at(&diff, &[side, "head"]).unwrap());
+    let digest = s(&fid_canon::digest(&diff).unwrap().to_string());
+    let more = [("source_head", head("source")), ("target_head", head("target")), ("diff", digest)];
+    let e = send(&mut t, "journal.promote_branch@1", obj(&[&branch[..], &more].concat()));
+    assert_eq!(e.outcome, Outcome::Failed, "{e:?}");
+    drop(t);
+    assert!(p.elements().is_empty());
 }
