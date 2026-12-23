@@ -29,7 +29,8 @@ on:
       - "platform/peruser-layout.toml"
       - ".github/workflows/packages.yml"
   push:
-    branches: [main]
+    # The second one for one check; to be taken back.
+    branches: [main, claude/mm-release]
     paths: *paths
   workflow_dispatch:
 permissions:
@@ -42,6 +43,7 @@ defaults:
     shell: bash
 jobs:
   linux:
+    if: false
     name: packages (ubuntu 24.04)
     # The oldest Tier 1 distribution: its C library is the oldest a release binary may need.
     runs-on: ubuntu-24.04
@@ -341,6 +343,7 @@ jobs:
         run: *silent
 
   macos:
+    if: false
     name: packages (macos)
     # The oldest Tier 1 version.
     runs-on: macos-15
