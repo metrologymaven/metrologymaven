@@ -383,12 +383,11 @@ impl Weakest {
     fn words(&self, leverage: Option<f64>, open: bool) -> String {
         let list = |v: &[f64; 3], digits: usize| v.map(|x| format!("{:.digits$}", x + 0.)).join(", ");
         let how = match leverage {
-            _ if open => "is held by nothing".to_string(),
             Some(l) => format!("can be off by {l:.1} times the residual or more"),
             None => "is not held at all".to_string(),
         };
         let far = if open {
-            ". The scans do not say how far it can move that way. Scan a place that does, or lock the \
+            ". Nothing in the scans stops it that way, or says how far it can move. Scan a place that does, or lock the \
              shifts and turns that have no meaning with --dof-locks"
         } else {
             ""
