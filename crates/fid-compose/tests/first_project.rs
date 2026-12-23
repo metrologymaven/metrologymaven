@@ -647,8 +647,11 @@ fn a_damaged_project_is_read_with_the_flag_and_a_warning() {
     let p = Some("root:work/p");
     pc.done(None, &["project", "create-project", "--target", "root:work/p", "--label", "P"]);
     let cloud = |name: &str| {
-        let points = "0 0 0; 1 0 0; 0 1 0; 1 1 0.5";
-        text(&pc.done(p, &["geo", "create-point-set", "--name", name, "--points", points]).1, "element")
+        let at = "0 0 0; 1 0 0; 0 1 0; 1 1 0.5";
+        text(
+            &pc.done(p, &["geo", "create-point-set", "--name", name, "--coordinates", at, "--unit", "mm"]).1,
+            "element",
+        )
     };
     let (first, second) = (cloud("first"), cloud("second"));
     let find = r#"grep -l "$0" -r p/blobs/sha256 | xargs truncate -s -1"#;
