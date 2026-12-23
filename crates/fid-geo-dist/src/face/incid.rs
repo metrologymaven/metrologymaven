@@ -104,7 +104,7 @@
 //! up to 1e-3) the faces themselves are asked: a step from the edge into each of them, until each place is clearly
 //! apart from the other face, by more than `s` = [`DEFAULT_TOL_M`] and twice the gaps. The first step is 64 `s`,
 //! each next one four times as long, and none is longer than the narrower of the two faces reaches from there (its
-//! edges at five places each). If each place lies behind the other face, the material runs out there. It is thinner
+//! edges at places closer and closer to their ends). If each place lies behind the other face, the material runs out there. It is thinner
 //! there than any distance, so the edge is the nearest place of outer points only. If each lies before the other
 //! face, it is a slit, and its edge is the nearest place of inner points. At a vertex the edges with such faces count
 //! with that kind among the others, looked up 1/64 of the edge away from it. A foot inside a face counts as on the
@@ -114,8 +114,9 @@
 //! point ahead of the knife has none: [`Incid::incident_from`] then gives the side alone, [`FootSide::Known`].
 //! Where the steps do not tell the kind, or the point is nearer than 16 gaps and [`DEFAULT_TOL_M`], the status is
 //! [`SignStatus::Undecidable`], and so it is wherever the normals add up to less than 1e-12 of their sizes. That the
-//! faces do not cross between two steps is \[unverified\]. A vertex where a face itself has a corner of angle 0
-//! stays [`SignUndefined::Degenerate`].
+//! faces do not cross between two steps is \[unverified\]. At a vertex a face itself can have a corner of angle 0.
+//! Where that is the end of one skin's knife the seam or the rim there tells the side; any other stays
+//! [`SignUndefined::Degenerate`].
 //!
 //! # Degenerate normals (surface poles and apexes)
 //!
@@ -1116,8 +1117,11 @@ impl<'b> Incid<'b> {
         let face = self.face_ix(&hit.face)?;
         match &hit.feature {
             FaceFeature::Interior => self.interior(face, &hit.face, hit),
-            FaceFeature::Edge(id) => self.at_edge(face, id, hit.foot, None, self.gap_limit_m),
-            FaceFeature::Vertex(id) => self.at_vertex(&hit.face, id),
+            FaceFeature::Edge(id) => match self.at_its_corner(id, hit.foot) {
+                Some(vertex) => self.at_corner(&hit.face, vertex, hit.foot),
+                None => self.at_edge(face, id, hit.foot, None, self.gap_limit_m),
+            },
+            FaceFeature::Vertex(id) => self.at_corner(&hit.face, id, hit.foot),
         }
     }
 
@@ -1241,11 +1245,25 @@ impl<'b> Incid<'b> {
         if let Some((uv, _)) = t.and_then(|t| self.trim_at(c, t)) {
             let dev = deviation(&surf, uv, point)?;
             if dev <= MAP_TOL_M {
-                return Ok((self.own_end(c, t, point, uv).unwrap_or(uv), dev));
+                return self.at_own_end(c, t, point, (uv, dev));
             }
         }
-        let (uv, dev) = self.inversion(&surf, id, point)?;
-        Ok((self.own_end(c, t, point, uv).unwrap_or(uv), dev))
+        let found = self.inversion(&surf, id, point)?;
+        self.at_own_end(c, t, point, found)
+    }
+
+    /// `found` or [`Incid::own_end`] of it, with the distance from there to `point`.
+    fn at_own_end(
+        &self,
+        c: CoedgeIx,
+        t: Option<f64>,
+        point: V3,
+        found: ([f64; 2], f64),
+    ) -> Result<([f64; 2], f64), IncidError> {
+        match self.own_end(c, t, point, found.0) {
+            Some(uv) if uv != found.0 => Ok((uv, deviation(&self.surface(self.coedge(c)?.2)?.0, uv, point)?)),
+            _ => Ok(found),
+        }
     }
 
     fn inversion(&self, surf: &Surf<'_>, id: &TopologyId, point: V3) -> Result<([f64; 2], f64), IncidError> {

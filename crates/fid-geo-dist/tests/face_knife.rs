@@ -175,14 +175,21 @@ fn small_and_large_and_short() {
     }
 }
 
-/// A blade whose skin is one spline face: its two ends meet in a sharp trailing edge, the seam of the face.
-fn blade(height: f64) -> (Body, NurbsCurve) {
-    let ctrl = [[0.0, 0.0], [0.02, 0.0], [0.08, -0.03], [0.08, 0.03], [0.02, 0.0], [0.0, 0.0]];
-    let knots = [[0.0; 6], [1.0; 6]].concat();
+/// A blade: its skin is one spline face, whose two ends meet in a sharp trailing edge, the seam of the face.
+const BLADE: &[[f64; 2]] = &[[0.0, 0.0], [0.02, 0.0], [0.08, -0.03], [0.08, 0.03], [0.02, 0.0], [0.0, 0.0]];
+/// A round post with a notch that runs out at its seam.
+const NOTCHED: &[[f64; 2]] =
+    &[[0.0, 0.0], [0.02, 0.0], [0.08, 0.06], [-0.1, 0.1], [-0.1, -0.1], [0.08, -0.06], [0.02, 0.0], [0.0, 0.0]];
+
+/// A part of the section `ctrl` whose ends rise by `slope` along x, turned inside out if `hollow`.
+fn blade(ctrl: &[[f64; 2]], height: f64, slope: f64, hollow: bool) -> (Body, NurbsCurve) {
+    let n = ctrl.len();
+    let knots = [vec![0.0; n], vec![1.0; n]].concat();
+    let [same, reversed] = if hollow { [Sense::Reversed, Sense::Same] } else { [Sense::Same, Sense::Reversed] };
     let curve = |z: f64| {
-        let ctrl = ctrl.map(|c| [c[0], c[1], z]).to_vec();
-        NurbsCurve::new(NurbsCurveParts { degree: 5, knots: knots.clone(), ctrl, weights: None, periodic: false })
-            .unwrap()
+        let ctrl = ctrl.iter().map(|c| [c[0], c[1], z + slope * c[0]]).collect();
+        let degree = n - 1;
+        NurbsCurve::new(NurbsCurveParts { degree, knots: knots.clone(), ctrl, weights: None, periodic: false }).unwrap()
     };
     let mut b = BodyBuilder::new([8; 16]);
     let v = [0.0, height].map(|z| b.add_vertex([0.0, 0.0, z], None));
@@ -192,51 +199,64 @@ fn blade(height: f64) -> (Body, NurbsCurve) {
     let line = CurveParams::Line { frame: Frame { origin: [0.0; 3], axis: x, ref_dir: up } };
     let seam = b.add_edge(Some(CurveDef::analytic(line).unwrap()), v[0], v[1], [0.0, height], None);
     let skin = NurbsSurface::new(NurbsSurfaceParts {
-        degree_u: 5,
+        degree_u: n - 1,
         degree_v: 1,
         knots_u: knots.clone(),
         knots_v: vec![0.0, 0.0, 1.0, 1.0],
-        n_u: 6,
+        n_u: n,
         n_v: 2,
-        ctrl: ctrl.iter().flat_map(|c| [0.0, height].map(|z| [c[0], c[1], z])).collect(),
+        ctrl: ctrl.iter().flat_map(|c| [0.0, height].map(|z| [c[0], c[1], z + slope * c[0]])).collect(),
         weights: None,
         periodic_u: false,
         periodic_v: false,
     })
     .unwrap();
     let pc = |at, d| Some(Curve2::line(at, d).unwrap());
-    let cs = [
-        b.add_coedge(rims[0], Sense::Same, pc([0.0, 0.0], [1.0, 0.0]), None),
-        b.add_coedge(seam, Sense::Same, pc([1.0, 0.0], [0.0, 1.0 / height]), None),
-        b.add_coedge(rims[1], Sense::Reversed, pc([0.0, 1.0], [1.0, 0.0]), None),
-        b.add_coedge(seam, Sense::Reversed, pc([0.0, 0.0], [0.0, 1.0 / height]), None),
+    let mut cs = vec![
+        b.add_coedge(rims[0], same, pc([0.0, 0.0], [1.0, 0.0]), None),
+        b.add_coedge(seam, same, pc([1.0, 0.0], [0.0, 1.0 / height]), None),
+        b.add_coedge(rims[1], reversed, pc([0.0, 1.0], [1.0, 0.0]), None),
+        b.add_coedge(seam, reversed, pc([0.0, 0.0], [0.0, 1.0 / height]), None),
     ];
-    let l = b.add_loop(cs.to_vec(), true, None);
-    let mut faces = vec![b.add_face(SurfaceDef::nurbs(skin).unwrap(), Sense::Same, vec![l], None)];
+    if hollow {
+        cs.reverse();
+    }
+    let l = b.add_loop(cs, true, None);
+    let mut faces = vec![b.add_face(SurfaceDef::nurbs(skin).unwrap(), same, vec![l], None)];
+    let long = (1.0 + slope * slope).sqrt();
     for (k, rim) in rims.into_iter().enumerate() {
-        let (s, z) = ([-1.0, 1.0][k], [0.0, height][k]);
-        let c = b.add_coedge(rim, if k == 0 { Sense::Reversed } else { Sense::Same }, None, None);
+        let (s, z) = ([-1.0, 1.0][k] / long, [0.0, height][k]);
+        let c = b.add_coedge(rim, if k == 0 { reversed } else { same }, None, None);
         let l = b.add_loop(vec![c], true, None);
-        let frame = Frame { origin: [0.0, 0.0, z], axis: [0.0, 0.0, s], ref_dir: x };
+        let ref_dir = [1.0 / long, 0.0, slope / long];
+        let frame = Frame { origin: [0.0, 0.0, z], axis: [-slope * s, 0.0, s], ref_dir };
         let plane = SurfaceDef::analytic(SurfaceParams::Plane { frame }).unwrap();
-        faces.push(b.add_face(plane, Sense::Same, vec![l], None));
+        faces.push(b.add_face(plane, same, vec![l], None));
     }
     b.add_shell(faces, true);
     (b.build().unwrap(), curve(0.0))
 }
 
-/// The sharp trailing edge of a blade with one skin.
+/// The knife on the seam of a part with one skin, and its ends, square and oblique, in the solid and in a hollow.
 #[test]
 fn a_seam_met_at_no_angle() {
-    let (body, curve) = blade(0.03);
-    let line: Vec<[f64; 3]> = (0..=20_000).map(|k| curve.eval(f64::from(k) / 20_000.0, 0).unwrap().p).collect();
-    let outside = |p: [f64; 3]| {
-        let crossed = line.windows(2).filter(|w| {
-            let (a, b) = (w[0], w[1]);
-            (a[1] > p[1]) != (b[1] > p[1]) && p[0] < a[0] + (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1])
-        });
-        crossed.count() % 2 == 0 || p[2] < 0.0 || p[2] > 0.03
-    };
-    let c = count(&body, outside, 0.03, 0.05, 2000);
-    assert!(c.wrong == 0 && c.open == 0 && c.right > 1500, "{c:?}");
+    for (what, ctrl) in [("blade", BLADE), ("notched", NOTCHED)] {
+        for slope in [0.0, 0.5, -0.5] {
+            let curve = blade(ctrl, 0.03, slope, false).1;
+            let line: Vec<[f64; 3]> = (0..=20_000).map(|k| curve.eval(f64::from(k) / 20_000.0, 0).unwrap().p).collect();
+            let outside = |p: [f64; 3]| {
+                let crossed = line.windows(2).filter(|w| {
+                    let (a, b) = (w[0], w[1]);
+                    (a[1] > p[1]) != (b[1] > p[1]) && p[0] < a[0] + (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1])
+                });
+                let z = p[2] - slope * p[0];
+                crossed.count() % 2 == 0 || !(0.0..=0.03).contains(&z)
+            };
+            for hollow in [false, true] {
+                let body = blade(ctrl, 0.03, slope, hollow).0;
+                let c = count(&body, |p| outside(p) != hollow, 0.03, 0.05, 1000);
+                assert!(c.wrong == 0 && c.open + c.corner == 0 && c.right > 750, "{what} {slope} {hollow}: {c:?}");
+            }
+        }
+    }
 }
