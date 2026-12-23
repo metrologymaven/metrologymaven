@@ -702,8 +702,8 @@ fn a_scan_comparison_is_in_the_report() {
             "Reference points calculated in this project (",
             "Points compared 3",
             "Points without a match 0",
-            "Smallest deviation -0.0100 mm",
-            "Largest deviation 0.0150 mm",
+            "Smallest deviation (B in the picture) -0.0100 mm",
+            "Largest deviation (A in the picture) 0.0150 mm",
             "Mean deviation 0.0030 mm",
             "Uncertainty not evaluated",
             "Alignment None. The scan was compared in the coordinates that it came in.",
@@ -727,7 +727,18 @@ fn a_computer_that_cannot_draw_still_gets_its_report() {
     let pc = Computer::new("undrawn-report");
     let scan = wedge(&pc);
     let mesh = elements(&pc).into_iter().find(|id| *id != scan).unwrap();
-    pc.done(&["compare", "surface-actual", "--actual", &scan, "--reference", &mesh, "--method", "normal"]);
+    pc.done(&[
+        "compare",
+        "surface-actual",
+        "--actual",
+        &scan,
+        "--reference",
+        &mesh,
+        "--method",
+        "normal",
+        "--max-distance",
+        "1 mm",
+    ]);
     let id = new_report(&pc);
     let none = [("VK_DRIVER_FILES", "/nowhere.json"), ("VK_ICD_FILENAMES", "/nowhere.json")];
     let export = ["report", "export-html", "--resolved", &id, "--root", "root:out", "--name", "a.html"];
@@ -790,7 +801,7 @@ fn a_comparison_in_an_outdated_alignment_is_named_first() {
     let told =
         format!("Alignment by picked point pairs ({on}). An agent or a script made or changed it. It is a proposal");
     let now = shown("now");
-    for fact in [&told, "It was made from numbers only", "Largest deviation 0.0150 mm"] {
+    for fact in [&told, "It was made from numbers only", "Largest deviation (A in the picture) 0.0150 mm"] {
         assert!(now.contains(fact), "{fact}: {now}");
     }
     assert!(!now.contains("utdated") && !now.contains("OUTDATED"), "{now}");
@@ -853,7 +864,18 @@ fn scans_are_named_by_their_files() {
     let pc = Computer::new("same-name");
     let scan = wedge(&pc);
     let mesh = elements(&pc).into_iter().find(|id| *id != scan).unwrap();
-    pc.done(&["compare", "surface-actual", "--actual", &scan, "--reference", &mesh, "--method", "normal"]);
+    pc.done(&[
+        "compare",
+        "surface-actual",
+        "--actual",
+        &scan,
+        "--reference",
+        &mesh,
+        "--method",
+        "normal",
+        "--max-distance",
+        "1 mm",
+    ]);
     let id = new_report(&pc);
     let import = |to: &str| {
         let to = pc.base.join("in").join(to);
@@ -1214,7 +1236,7 @@ fn a_result_that_was_left_out_is_named_and_can_come_back() {
     let report = new_report(&pc);
     let whole = all_formats(&pc, &report, "whole");
     for (format, shown) in &whole {
-        for what in ["0.7", "0.3", "Foot", "20.010", "25.012"] {
+        for what in ["700", "300", "Foot", "20.010", "25.012"] {
             assert!(shown.contains(what), "{format}: {what}: {shown}");
         }
     }
@@ -1244,10 +1266,10 @@ fn a_result_that_was_left_out_is_named_and_can_come_back() {
         "deviations of scan from wedge.3mf (wrong file).",
     ];
     for (format, shown) in all_formats(&pc, &report, "part") {
-        for what in ["Foot at", "20.010", "25.012", "Scan comparison 2", "0.3000"] {
+        for what in ["Foot at", "20.010", "25.012", "Scan comparison 2", "300.0000"] {
             assert!(!shown.contains(what), "{format}: {what}: {shown}");
         }
-        assert!(shown.contains("0.7"), "{format}: {shown}");
+        assert!(shown.contains("700"), "{format}: {shown}");
         for said in sentences {
             assert!(shown.contains(said), "{format}: {said}: {shown}");
         }

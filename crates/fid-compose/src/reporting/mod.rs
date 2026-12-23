@@ -253,10 +253,24 @@ fn earlier_pictures(view: &dyn StateView) -> BTreeMap<Digest, Digest> {
 
 /// When the entry `hash` was made, as the journal has it.
 fn entry_time(store: &Store, hash: &Digest) -> Result<Option<String>, BusError> {
+    time_in(store, "hash = ?2", hash.as_str())
+}
+
+/// When the element `id` was last imported, as the journal has it.
+fn import_time(store: &Store, id: &Uuid) -> Result<Option<String>, BusError> {
+    // The header of a command names what it made.
+    let made = "kind = 'command' AND instr(header, CAST('\"id\":\"import.' AS BLOB)) > 0 \
+                AND instr(header, CAST(?2 AS BLOB)) > 0 ORDER BY seq DESC LIMIT 1";
+    time_in(store, made, &format!("\"entity\":\"{id}\""))
+}
+
+/// The time in the header of the first entry for which `condition` holds of `value`.
+fn time_in(store: &Store, condition: &str, value: &str) -> Result<Option<String>, BusError> {
     let header: Option<Vec<u8>> = store
         .read(|conn| {
-            let mut found = conn.prepare("SELECT CAST(header AS BLOB) FROM entries WHERE stream = ?1 AND hash = ?2")?;
-            let mut rows = found.query_map([crate::RECORD_STREAM, hash.as_str()], |row| row.get(0))?;
+            let query = format!("SELECT CAST(header AS BLOB) FROM entries WHERE stream = ?1 AND {condition}");
+            let mut found = conn.prepare(&query)?;
+            let mut rows = found.query_map([crate::RECORD_STREAM, value], |row| row.get(0))?;
             rows.next().transpose()
         })
         .map_err(|e| BusError::Internal(InternalReason::Storage, Detail::new(&e.to_string())))?;

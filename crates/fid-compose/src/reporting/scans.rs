@@ -200,8 +200,6 @@ struct Import {
     file: String,
     /// The folder of the file, as the import names it.
     folder: String,
-    /// The journal entry of the import.
-    entry: fid_canon::Digest,
 }
 
 /// The names of the elements of a project, as a report writes them.
@@ -213,20 +211,24 @@ struct Names<'a> {
 }
 
 impl<'a> Names<'a> {
-    /// `time` gives the time of a journal entry.
+    /// `time` gives the time when an element was imported.
     fn new(
         tree: &'a Tree,
         elements: &'a BTreeMap<Uuid, Element>,
         view: &dyn StateView,
-        time: &dyn Fn(&fid_canon::Digest) -> Option<String>,
+        time: &dyn Fn(&Uuid) -> Option<String>,
     ) -> Self {
-        let (imports, renamed) = (imports(view), renamed(view));
+        let imports: BTreeMap<Uuid, Import> = elements
+            .keys()
+            .filter_map(|id| Some((*id, imported(&crate::scan::import_of(view, id)?.source.to_string()))))
+            .collect();
+        let renamed = |id: &Uuid| tree.element(id).is_some_and(fid_project::Element::is_renamed);
         let scans = elements.iter().filter(|(_, element)| matches!(kind(element), Some((Why::Scan, _))));
         let all = scans.map(|(id, element)| {
             let object = name(tree, id, Some(element));
             // What a person called it, or its file. The name of an object in a file is often the same in every file.
             let import = imports.get(id);
-            let first = import.filter(|_| !renamed.contains(id)).map_or(&object, |import| &import.file);
+            let first = import.filter(|_| !renamed(id)).map_or(&object, |import| &import.file);
             (*id, (first.clone(), object.clone(), import))
         });
         Self { tree, elements, of_scans: told_apart(all.collect(), time) }
@@ -242,7 +244,7 @@ impl<'a> Names<'a> {
 /// that tells them apart: the object, the folder, the time of the import, the end of the ID.
 fn told_apart(
     all: BTreeMap<Uuid, (String, String, Option<&Import>)>,
-    time: &dyn Fn(&fid_canon::Digest) -> Option<String>,
+    time: &dyn Fn(&Uuid) -> Option<String>,
 ) -> BTreeMap<Uuid, String> {
     let mut same: BTreeMap<&str, Vec<Uuid>> = BTreeMap::new();
     for (id, (first, ..)) in &all {
@@ -261,7 +263,7 @@ fn told_apart(
             import(id)
                 .map(|i| if i.folder.is_empty() { "no folder".to_owned() } else { format!("folder {}", i.folder) })
         };
-        let at = |id: &Uuid| time(&import(id)?.entry).map(|at| format!("imported {}", super::about::time(&at)));
+        let at = |id: &Uuid| time(id).map(|at| format!("imported {}", super::about::time(&at)));
         let ways: [Vec<Option<String>>; 3] =
             [ids.iter().map(object).collect(), ids.iter().map(folder).collect(), ids.iter().map(at).collect()];
         let told = ways.into_iter().find_map(|way| {
@@ -277,35 +279,11 @@ fn told_apart(
     out
 }
 
-/// What each element was imported from.
-fn imports(view: &dyn StateView) -> BTreeMap<Uuid, Import> {
-    let mut found = BTreeMap::new();
-    for (entry, event) in view.project_events() {
-        let Obj(body) = event.body() else { continue };
-        let Some(Obj(record)) = body.get("record") else { continue };
-        let (Some(Str(source)), Some(Arr(made))) = (record.get("source"), record.get("entities")) else { continue };
-        let at = source.rfind(['/', '\\', ':']).map_or(0, |at| at + 1);
-        let (folder, file) = source.split_at(at);
-        for id in made {
-            let Str(id) = id else { continue };
-            if let Ok(id) = Uuid::parse(id) {
-                let folder = folder.trim_end_matches(['/', '\\', ':']).to_owned();
-                found.insert(id, Import { file: file.to_owned(), folder, entry: *entry });
-            }
-        }
-    }
-    found
-}
-
-/// The elements that somebody gave another name.
-fn renamed(view: &dyn StateView) -> BTreeSet<Uuid> {
-    let events = view.project_events().iter().filter(|(_, event)| event.type_id().as_str() == fid_project::RENAMED);
-    let id = |event: &fid_bus::handler::Event| {
-        let Obj(body) = event.body() else { return None };
-        let Some(Str(id)) = body.get("id") else { return None };
-        Uuid::parse(id).ok()
-    };
-    events.filter_map(|(_, event)| id(event)).collect()
+/// The file and the folder in `source`, the location that an import has.
+fn imported(source: &str) -> Import {
+    let at = source.rfind(['/', '\\', ':']).map_or(0, |at| at + 1);
+    let (folder, file) = source.split_at(at);
+    Import { file: file.to_owned(), folder: folder.trim_end_matches(['/', '\\', ':']).to_owned() }
 }
 
 /// The name that a person gave the element. What was calculated has none: then what it is, with the start of
@@ -548,9 +526,7 @@ pub(super) fn read(
         false => BTreeMap::new(),
     };
     let mut out = Comparisons::default();
-    let time = |entry: &fid_canon::Digest| {
-        super::entry_time(host.store(), &fid_types::Digest::from_bytes(entry.0)).ok().flatten()
-    };
+    let time = |id: &Uuid| super::import_time(host.store(), id).ok().flatten();
     let names = Names::new(tree, elements, view, &time);
     for (id, actual, field) in fields() {
         // Its values are not in the report either. The stage of a run is never removed while it runs.
@@ -778,6 +754,9 @@ mod tests {
         };
         let found: BTreeSet<String> = defs.iter().filter_map(|decl| writer(&decl.0)).collect();
         let known = [
+            // When a fit ends, and from which size on something counts as a spike. No result is compared with it.
+            "align.run_321_iterative",
+            "align.run_rps_vector",
             // `places`: every kind of comparison point is a place of its own in the table.
             "compare.edge_create_points",
             "compare.point_create",
@@ -790,6 +769,7 @@ mod tests {
             "geo.extract_nominal",
             // The corners of a box, and what is selected.
             "mesh.clip_box",
+            "mesh.remove_spikes",
             "mesh.select_curvature",
             // What a balloon of a drawing asks for. Its value is a result of its own.
             "report.add_balloon",

@@ -19,7 +19,7 @@
 //! from the journal when the project is opened, then kept current by a commit hook, in both cases
 //! through the rules of `fid_project::Tree`. What is not applied yet is refused, at open and at
 //! commit, because a view without it would give wrong answers: the plain events of elements
-//! ([`UNFOLDED_EVENTS`]; only the events of a point set and of a fitted feature are), metadata and tags, and a branch whose head was moved by an
+//! ([`UNFOLDED_EVENTS`]; only the events of a point set and of a fitted feature are), tags, and a branch whose head was moved by an
 //! undo. A commit that changes project state on another branch is refused too. No wired handler
 //! emits any of it.
 //!
@@ -63,6 +63,7 @@ use fid_journal::{
 use fid_journal_cmd::{undo_bus_error, BranchSource, DiffSource, HistorySource, UndoSource};
 use fid_project::id::{uuid_v7, ObservationSource, SystemSource};
 use fid_project::lifecycle::PROJECT_IDENTIFIED;
+use fid_project::meta::MetaEvent;
 use fid_project::{
     ElementTypeRegistry, Tree, TreeEvent, Uuid, ACTIVE_STAGE_SET, CONTAINER_CREATED, ELEMENTS_MOVED, ELEMENT_CREATED,
     ELEMENT_SLOT_SET, GROUP_CREATED, METADATA_SET, RENAMED, STAGES_REORDERED, STAGE_ADDED, STAGE_REMOVED, TAGS_SET,
@@ -195,7 +196,7 @@ fn brings_value(kind: &str) -> bool {
 
 /// The events that change project state and are not applied here. A project whose working branch
 /// holds one is refused at open, and so is a commit with one (module docs).
-pub const UNFOLDED_EVENTS: [&str; 4] = [ELEMENT_CREATED, ELEMENT_SLOT_SET, METADATA_SET, TAGS_SET];
+pub const UNFOLDED_EVENTS: [&str; 3] = [ELEMENT_CREATED, ELEMENT_SLOT_SET, TAGS_SET];
 
 pub(crate) fn invariant(detail: &str) -> BusError {
     BusError::Internal(InternalReason::InvariantViolated, Detail::new(detail))
@@ -1268,6 +1269,16 @@ fn without_metadata(event: &Event) -> Result<(), BusError> {
     }
 }
 
+/// Refuses an operation that cannot be applied: metadata only as `project.set_metadata@1` writes it.
+fn checked_operation(event: &Event) -> Result<(), BusError> {
+    let kind = event.type_id().as_str();
+    if kind != METADATA_SET {
+        return without_metadata(event);
+    }
+    let read = MetaEvent::from_wire(kind, event.body()).map(|_| ());
+    read.map_err(|e| invariant(&format!("a {kind} event cannot be applied: {}", e.detail())))
+}
+
 /// Reads the state events in `payloads`, one of each command in commit order; refuses an event of
 /// [`UNFOLDED_EVENTS`] and a container created twice.
 fn fold(store: &Store, payloads: Vec<(String, String)>) -> Result<Folded, BusError> {
@@ -1300,7 +1311,7 @@ fn fold(store: &Store, payloads: Vec<(String, String)>) -> Result<Folded, BusErr
             } else if kind == PROJECT_IDENTIFIED {
                 out.identified = true;
             } else if PROJECT_OPERATIONS.contains(&kind) {
-                without_metadata(&event)?;
+                checked_operation(&event)?;
                 out.operations.push((entry_hash(&hash)?, Arc::new(event)));
             } else if is_geometry_event(kind) {
                 without_metadata(&event)?;
@@ -1509,6 +1520,8 @@ impl Held {
                 tree.push(e.clone());
             } else if UNFOLDED_EVENTS.contains(&kind) {
                 return Err(unfolded(kind));
+            } else if PROJECT_OPERATIONS.contains(&kind) {
+                checked_operation(e)?;
             }
         }
         if !tree.is_empty() {
@@ -1527,7 +1540,7 @@ impl Held {
     /// out because an event does not know its entry.
     fn note_operations(&mut self, hash: Digest, events: &[Event]) -> Result<(), BusError> {
         for event in events.iter().filter(|e| PROJECT_OPERATIONS.contains(&e.type_id().as_str())) {
-            without_metadata(event)?;
+            checked_operation(event)?;
             Arc::make_mut(&mut self.operations).push((hash, Arc::new(event.clone())));
         }
         Ok(())
