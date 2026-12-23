@@ -85,6 +85,8 @@ fn creator(ctx: &HandlerCtx) -> PrincipalKind {
     match ctx.principal().kind() {
         fid_types::PrincipalKind::Human => PrincipalKind::Human,
         fid_types::PrincipalKind::Agent => PrincipalKind::Agent,
+        // An entry from when a script was named so ([`crate::observe::NamedActor`]).
+        _ if crate::observe::named_actor().is_some_and(|a| a.agent) => PrincipalKind::Agent,
         _ => PrincipalKind::Script,
     }
 }
@@ -154,7 +156,10 @@ impl Command {
             uuid_v7(ms, &bits).map_err(invalid)
         };
         let kind = creator(ctx);
-        let session = (kind == PrincipalKind::Agent).then(|| ctx.session_number());
+        let session = (kind == PrincipalKind::Agent).then(|| {
+            // The number is no observation of the entry, but it is in the event.
+            crate::observe::named_actor().and_then(|a| a.session).unwrap_or(ctx.session_number())
+        });
         let actor = Actor { principal: ctx.principal().id().as_str(), kind, session };
         let start = ws.journal().len();
         let result = if runs::is_run(command) {

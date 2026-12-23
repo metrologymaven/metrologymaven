@@ -659,7 +659,11 @@ impl<'a> Replay<'a> {
                 return Err(cannot("the entry holds a whole path; the program that recorded it did not shorten it"));
             }
         }
-        let outside = Outside { files, roots: self.roots(steps, def, &ctx.call.args)? };
+        let actor = match entry.payload().values.get(&Field::Events) {
+            Some(CValue::Arr(events)) => events.iter().find_map(crate::observe::NamedActor::of),
+            _ => None,
+        };
+        let outside = Outside { files, roots: self.roots(steps, def, &ctx.call.args)?, actor };
         let writes = def.fs_effect == fid_registry::FsEffect::WriteRoot;
         let made = self.again(steps, &entry, &record, outside, writes, || self.run.command(&entry, self.cancel))?;
         let same = made.outputs == recorded.outputs

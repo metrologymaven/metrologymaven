@@ -254,7 +254,7 @@ fn never(command: &SurfaceProjection) -> Option<DisabledReason> {
         SideEffect::M1 | SideEffect::S1 => reason("class_not_allowed", class.as_str()),
         // The class alone closes nothing (D-072), but a definition may keep such a command from every agent.
         SideEffect::A0 if command.mcp_projection == McpProjection::None => reason("class_not_allowed", class.as_str()),
-        _ if is_root_config(command) => reason("not_offered", "changes the file roots"),
+        _ if is_root_config(command) => reason("not_offered", "is for the person or the administrator of the computer"),
         _ => None,
     }
 }

@@ -472,7 +472,6 @@ fn caller_rules_follow_the_branch_policy() {
     let a = alice(&mut table);
     let mut w = World::new();
     let args = ["unc", "import-instrument-model", "--file", "tracker_example.json"];
-    assert_eq!(code(w.cli(&agent, MAIN, &args)), "policy_refused");
     assert_eq!(code(w.cli(&a, AGENT_BRANCH, &args)), "policy_refused");
     assert_eq!(code(w.cli(&service, MAIN, &args)), "policy_refused");
     let out = w.cli(&agent, AGENT_BRANCH, &args).unwrap();
@@ -830,9 +829,9 @@ fn derive_refusals_and_dry_runs_commit_nothing() {
     }
     assert!(w.journal.entries.is_empty() && w.blobs.len() == 0 && w.store == InstrumentStore::new());
 
-    // An agent on the working branch.
+    // An agent on the working branch: the bus decides whether it gets there, and it is named.
     let agent = principal(&mut table, PrincipalKind::Agent, "claude-client");
-    assert_eq!(w.derive(&agent, false, DERIVE).unwrap_err().code(), "policy_refused");
+    assert_eq!(w.derive(&agent, false, DERIVE).unwrap().author_kind, fid_unc::model_store::AuthorKind::Agent);
 }
 
 /// A model from a draft table is scratch: an event that says otherwise is neither replayed nor

@@ -16,6 +16,9 @@ fn actor(ctx: &HandlerCtx) -> Result<Actor, BusError> {
     Ok(match ctx.principal().kind() {
         PrincipalKind::Human => Actor::Human { user: id },
         PrincipalKind::Agent => Actor::Agent { agent: id, session: observe::session_number(ctx)? },
+        _ if observe::named_actor().is_some_and(|a| a.agent) => {
+            Actor::Agent { agent: id, session: observe::session_number(ctx)? }
+        }
         _ => Actor::Script { user: id },
     })
 }

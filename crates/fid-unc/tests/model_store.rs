@@ -790,10 +790,6 @@ fn agents_create_on_their_branch_and_people_off_agent_branches() {
 
     let mut w = World::toy(&ex);
     assert_eq!(
-        w.cli(&agent, MAIN, &create_args("bore_ls.json")).unwrap_err(),
-        StoreError::PolicyRefused { reason: "not_agent_branch" }
-    );
-    assert_eq!(
         w.cli(&a, AGENT_BRANCH, &create_args("bore_ls.json")).unwrap_err(),
         StoreError::PolicyRefused { reason: "agent_branch" }
     );

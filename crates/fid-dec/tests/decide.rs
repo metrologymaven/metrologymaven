@@ -822,14 +822,12 @@ fn no_way_to_state_u_makes_the_guard_band_narrower() {
     }
 }
 
-/// An agent writes to its agent branch and nowhere else, everybody else never there (CONSTITUTION §3).
+/// Nobody but an agent writes on the branch of an agent. Where else an agent writes the bus decides (CONSTITUTION §3).
 #[test]
-fn an_agent_chooses_rules_on_its_own_branch_only() {
-    for (kind, branch, reason) in [
-        (PrincipalKind::Agent, MAIN, "not_agent_branch"),
-        (PrincipalKind::Script, AGENT_BRANCH, "agent_branch"),
-        (PrincipalKind::Human, AGENT_BRANCH, "agent_branch"),
-    ] {
+fn only_an_agent_chooses_rules_on_its_branch() {
+    for (kind, branch, reason) in
+        [(PrincipalKind::Script, AGENT_BRANCH, "agent_branch"), (PrincipalKind::Human, AGENT_BRANCH, "agent_branch")]
+    {
         let (mut rules, mut journal) = (Rules::default(), Journal::default());
         let mut ctx = DecCtx {
             model_answered: &|_, _, _| true,

@@ -43,7 +43,7 @@ pub struct Skill {
 pub enum SkillError {
     /// A step names a command or major that is not in the manifest (REQ-002).
     UnknownCommand { guide: String, command: String },
-    /// A step names a command an agent can never call or request: M1, S1, A0, or one that is not
+    /// A step names a command an agent can never call or request: M1, S1, or one that is not
     /// offered to agents (REQ-003).
     ForbiddenStep { guide: String, command: String },
     /// The guide's profile does not exist (no command) or does not serve a step's command.

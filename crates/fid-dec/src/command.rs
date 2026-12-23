@@ -76,11 +76,9 @@ impl DecCtx<'_> {
 
     fn author(&self) -> Result<Author, DecError> {
         let kind = AuthorKind::of(self.principal.kind()).ok_or(DecError::PolicyRefused { reason: "author_kind" })?;
-        // The rule of the bus router, checked again here.
-        match (kind == AuthorKind::Agent, is_agent_branch(self.branch)) {
-            (false, true) => return Err(DecError::PolicyRefused { reason: "agent_branch" }),
-            (true, false) => return Err(DecError::PolicyRefused { reason: "not_agent_branch" }),
-            (true, true) | (false, false) => {}
+        // The branch of an agent is the agent's. The router decides where else an agent may write.
+        if kind != AuthorKind::Agent && is_agent_branch(self.branch) {
+            return Err(DecError::PolicyRefused { reason: "agent_branch" });
         }
         Ok(Author { kind, by: self.principal.id().as_str().to_owned(), branch: self.branch.to_owned() })
     }

@@ -407,14 +407,12 @@ fn a_binding_is_answered_for_with_adopt() {
     assert!(w.journal.entries.iter().all(|e| !String::from_utf8_lossy(&e.event).contains("adopted")));
 }
 
-/// An agent writes to its agent branch and nowhere else, everybody else never there (CONSTITUTION §3).
+/// Nobody but an agent writes on the branch of an agent. Where else an agent writes the bus decides (CONSTITUTION §3).
 #[test]
-fn an_agent_binds_on_its_own_branch_only() {
+fn only_an_agent_binds_on_its_branch() {
     let mut w = World::new();
     let params = bind("1.0.0", "\"DIM-1\"", "value");
-    for (kind, branch) in
-        [(PrincipalKind::Agent, "main"), (PrincipalKind::Script, AGENT_BRANCH), (PrincipalKind::Human, AGENT_BRANCH)]
-    {
+    for (kind, branch) in [(PrincipalKind::Script, AGENT_BRANCH), (PrincipalKind::Human, AGENT_BRANCH)] {
         assert_eq!(w.on(kind, branch, BIND_MODEL, &params).unwrap_err().code(), "policy_refused", "{kind:?} {branch}");
     }
     assert!(w.journal.entries.is_empty());

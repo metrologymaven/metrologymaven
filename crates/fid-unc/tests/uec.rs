@@ -286,9 +286,10 @@ fn decl_ac4_what_an_agent_or_a_script_declares_is_a_proposal() {
         assert_eq!(at(&r, "proposal"), &CValue::Bool(true));
         let p = w.declarations.get("C-001").unwrap().statement.provenance().clone();
         assert!(p.proposal && p.adopted_by.is_none());
-        let other = if branch == MAIN { AGENT_BRANCH } else { MAIN };
-        let refused = w.run(&principal(kind, "helper"), other, DECLARE_UNCERTAINTY, CERT).unwrap_err();
-        assert_eq!(refused.code(), "policy_refused");
+        if kind == PrincipalKind::Script {
+            let refused = w.run(&principal(kind, "helper"), AGENT_BRANCH, DECLARE_UNCERTAINTY, CERT).unwrap_err();
+            assert_eq!(refused.code(), "policy_refused");
+        }
         assert_eq!(w.journal.events.len(), 1);
         // They answer for it themselves with `adopt`, and the statement names them (D-072).
         let with = format!(r#"{},"adopt":true}}"#, CERT.trim_end().strip_suffix('}').unwrap());

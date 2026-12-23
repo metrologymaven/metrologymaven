@@ -128,6 +128,24 @@ fn a_person_adopts_what_an_agent_made() {
     replays(&w);
 }
 
+/// An adoption that the version before D-072 recorded, byte for byte: it still reads, and the same call by a person
+/// still gives it.
+#[test]
+fn an_adoption_recorded_before_reads_back() {
+    let mut w = chain();
+    let digest = w.model.get(&key(3)).unwrap().digest();
+    let old = format!(
+        r#"{{"actor":{{"kind":"human","principal":"qa-1"}},"command":"align.adopt_alignment@1","entity":null,"params":{{"alignment":"{0}","expected_digest":"{1}"}},"result":{{"adopted_at":"{AT}","adopted_by":"qa-1","adopted_digest":"{1}","alignment":"{0}","state":"adopted"}}}}"#,
+        key(3),
+        digest.as_str()
+    );
+    let mut opened = w.clone();
+    opened.replay(old.as_bytes()).unwrap();
+    assert_eq!(state(&opened, 3), ProvenanceState::Adopted);
+    w.adopt(&adoption(&w, 3), &PERSON, AT).unwrap();
+    assert_eq!(String::from_utf8(w.journal().last().unwrap().clone()).unwrap(), old);
+}
+
 /// D-072: whoever may make an alignment may adopt it, also their own, and the record says who and what they are.
 #[test]
 fn an_agent_and_a_script_adopt_and_are_named() {

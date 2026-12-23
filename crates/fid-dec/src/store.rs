@@ -489,7 +489,7 @@ pub fn replay(start: &Rules, book: &RuleBook, entries: &[RecordedEntry]) -> (Rep
             | DecEvent::Default { author_kind, branch, .. } => (*author_kind, branch),
         };
         let agent = says == AuthorKind::Agent;
-        if AuthorKind::of(entry.principal_kind) != Some(says) || agent != is_agent_branch(branch) {
+        if AuthorKind::of(entry.principal_kind) != Some(says) || !agent && is_agent_branch(branch) {
             return (ReplayOutcome::Divergent, state);
         }
         let known = match &event {
