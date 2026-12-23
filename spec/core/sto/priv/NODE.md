@@ -38,8 +38,8 @@ Makes CONSTITUTION C7 testable: the core creates, opens, edits and saves project
 - **REQ-CORE.STO.PRIV-001** The core shall create, open, edit and save projects with no network interface available.
 - **REQ-CORE.STO.PRIV-002** No command of the core shall require a user account or sign-in.
 - **REQ-CORE.STO.PRIV-003** The telemetry consent setting shall default to off in every scope.
-- **REQ-CORE.STO.PRIV-004** `settings.set_telemetry_consent@1` shall be side-effect class W3, shall be offered only on the command line and in the app, and shall record the kind of the principal that called it (D-072).
-- **REQ-CORE.STO.PRIV-005** When consent is turned on, the system shall record the digest of the telemetry data description in force, and if that description's digest later changes, then the system shall treat consent as off until consent is given again.
+- **REQ-CORE.STO.PRIV-004** `settings.set_telemetry_consent@1` shall be side-effect class W3, shall turn consent on only for a human principal on the command line or in the app, and shall turn it off for every caller, recording the kind of the principal that called it.
+- **REQ-CORE.STO.PRIV-005** When consent is turned on, the system shall record the digest of the telemetry data description in force, and if that description's digest later changes, then the system shall treat consent as off until a human consents again.
 - **REQ-CORE.STO.PRIV-006** When consent is turned off, the system shall stop any telemetry before the command returns.
 - **REQ-CORE.STO.PRIV-007** `settings.show_privacy@1` shall be side-effect class R0 and shall report the consent state, the time and principal kind of the last change, and the description digest.
 
@@ -48,18 +48,19 @@ Makes CONSTITUTION C7 testable: the core creates, opens, edits and saves project
 - **AC-1** Given fixture script `fixtures/core/sto/priv/offline_session.json` (create project, import a test-kit element, edit, save, close, reopen), when run on Linux inside a network namespace with no interfaces, then every step succeeds and the session completes.
 - **AC-2** Given a fresh installation, when `fid settings show-privacy --json` runs, then it reports consent `off`.
 - **AC-3** (error path) Given an agent principal over MCP, when it tries to set telemetry consent, then no MCP tool exists for it, and a direct bus call returns `policy` and journals nothing.
-- **AC-4** (D-072) Given a call from a `script` principal on the command line, then the consent changes, and the entry, the stored value and `show-privacy` say that a script changed it.
+- **AC-4** (error path) Given a call from a `script` principal on the command line that turns consent on, then it fails with `policy` because the principal is not human, and the refusal says how the user does it.
 - **AC-5** Given consent set on by a human in the GUI test harness, when the telemetry description fixture is changed, then `show-privacy` reports consent `off` with reason `description_changed`.
 - **AC-6** Given consent turned off by a human, then the Record Journal holds one W3 `settings.set_telemetry_consent@1` entry and `show-privacy` reports `off`.
+- **AC-7** Given consent turned on by a human, when a script or an agent turns it off, then `show-privacy` reports `off` and names that kind of principal; a stored consent that names one of them as having turned it on counts as off.
 
 ## Design
 
 - **Registry command(s):**
-  - `settings.set_telemetry_consent@1` W3, MCP projection `request_only`, D0; params `{ consent: bool }`; result `{ consent, description_digest }`; needs no person (D-072).
+  - `settings.set_telemetry_consent@1` W3, MCP projection `request_only`, D0; params `{ consent: bool }`; result `{ consent, description_digest }`; `true` needs a human principal, `false` nobody in particular. Consent to sending data is a person's own and no confirmation in the sense of D-072. The declaration stays `human_only`, so the bus lets only a person call the command at all.
   - `settings.show_privacy@1` R0; result `{ consent, reason?, changed_at?, changed_by_kind?, description_digest }`.
 - **Data structures:** setting key `privacy.telemetry_consent` (user scope, admin flag false, owned by this leaf, written only by its own command); `telemetry-description.json` shipped with the application, hashed with `fid-canon`.
 - **Algorithm:** consent is effective only when the stored value is on and the stored description digest equals the shipped one.
-- **Errors:** `policy` (another surface than the command line and the app).
+- **Errors:** `policy` (turned on by anybody but a human on the command line or in the app).
 - **Determinism:** D0.
 - **Performance budget:** not critical.
 - **Crate:** `fid-store` (module `privacy`).
@@ -70,7 +71,7 @@ Makes CONSTITUTION C7 testable: the core creates, opens, edits and saves project
 
 ## Build prompt
 
-> In crate `fid-store`, add module `privacy`. Declare the user-scope setting `privacy.telemetry_consent` (default off) and register two commands: `settings.set_telemetry_consent@1` (side effect W3, MCP projection request_only, determinism D0; the entry names who called; on `true` record the SHA-256 of the shipped `telemetry-description.json`) and `settings.show_privacy@1` (R0; consent, reason, last change time, principal kind, description digest). Effective consent requires the stored digest to equal the shipped description digest; otherwise report off with reason `description_changed`. No core command may require an account. Add an offline integration test that runs `fixtures/core/sto/priv/offline_session.json` inside a Linux network namespace with no interfaces. CLI `fid settings set-telemetry-consent | show-privacy`; MCP exposes only `settings_show_privacy`. Tests: AC-1..AC-6. Constraints: CONSTITUTION C7 (local first, telemetry off unless opted in), §3 (W3 is human-only), §8 (no panic, no unsafe).
+> In crate `fid-store`, add module `privacy`. Declare the user-scope setting `privacy.telemetry_consent` (default off) and register two commands: `settings.set_telemetry_consent@1` (side effect W3, MCP projection request_only, determinism D0; only a human principal may turn it on, everybody may turn it off, and the entry names who called; on `true` record the SHA-256 of the shipped `telemetry-description.json`) and `settings.show_privacy@1` (R0; consent, reason, last change time, principal kind, description digest). Effective consent requires the stored digest to equal the shipped description digest; otherwise report off with reason `description_changed`. No core command may require an account. Add an offline integration test that runs `fixtures/core/sto/priv/offline_session.json` inside a Linux network namespace with no interfaces. CLI `fid settings set-telemetry-consent | show-privacy`; MCP exposes only `settings_show_privacy`. Tests: AC-1..AC-7. Constraints: CONSTITUTION C7 (local first, telemetry off unless opted in), §3 (W3 is human-only), §8 (no panic, no unsafe).
 
 ## Open questions
 
