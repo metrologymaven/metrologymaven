@@ -1027,7 +1027,7 @@ fn a_size_is_not_compared_with_deviations() {
     };
     // The first step of a project cannot be undone.
     p.points(&[[0.0; 3]]);
-    let ids = ["X5", "X7", "L1", "L2", "D1", "S1", "S2", "S3"];
+    let ids = ["X5", "X7", "L1", "L2", "D1", "C1", "Z1", "S1", "S2", "S3"];
     let decide = |id: &str| [("result", s(id))];
     let certify = || {
         for id in ids {
@@ -1038,21 +1038,25 @@ fn a_size_is_not_compared_with_deviations() {
         let rule = [("chars", chars), ("rule", s("dr:guard-band(r=1)@1")), ("reason", s("drawing"))];
         p.done(false, "decide.change_rule@1", &rule);
     };
-    import("X5;300.001;mm;-0.01;0.01;300\nX7;300.001;mm;-0.01;0.01;\nL1;299.5;mm;-0.01;;300\nL2;299.5;mm;-0.01;;\nD1;0.5;mm;;300.01;300\nS1;299.5;mm;299.99;;300\nS2;300.001;mm;299.99;300.01;300\nS3;300.001;mm;299.99;300.01;\n");
+    import("X5;300.001;mm;-0.01;0.01;300\nX7;300.001;mm;-0.01;0.01;\nL1;299.5;mm;-0.01;;300\nL2;299.5;mm;-0.01;;\nD1;0.5;mm;;300.01;300\nC1;0.45;mm;0;0.5;0.5\nZ1;0.5;mm;;300.01;0\nS1;299.5;mm;299.99;;300\nS2;300.001;mm;299.99;300.01;300\nS3;300.001;mm;299.99;300.01;\n");
     certify();
     for (id, code, helps) in [
         ("X5", "limits_are_deviations", "299.99 and 300.01"),
-        ("X7", "size_or_deviation", "with the nominal value of each row"),
+        ("X7", "size_or_deviation", "put 0 into the nominal column"),
         ("L1", "limits_are_deviations", "299.99 and 300.01"),
         ("L2", "size_or_deviation", "a bad part would be good"),
         ("D1", "value_is_deviation", "with the measured size"),
+        // A chamfer of 0.5 with +0.5 and 0.
+        ("C1", "size_or_deviation", "/C1: the file does not say"),
     ] {
         for command in ["decide.evaluate_rule@1", "decide.explain_decision@1"] {
             let why = p.refused_by(command, &decide(id));
             assert!(why.contains(code) && why.contains(helps) && why.contains("journal.undo@1"), "{id} {why}");
         }
     }
-    for (id, want, warnings) in [("S1", "NONCONFORMS", 0), ("S2", "CONFORMS", 0), ("S3", "CONFORMS", 1)] {
+    for (id, want, warnings) in
+        [("Z1", "CONFORMS", 1), ("S1", "NONCONFORMS", 0), ("S2", "CONFORMS", 0), ("S3", "CONFORMS", 1)]
+    {
         let d = p.done(false, "decide.evaluate_rule@1", &decide(id));
         assert_eq!(text_at(&d, &["outcome"]).as_deref(), Some(want), "{d:?}");
         assert_eq!(texts(&d, "warnings").len(), warnings, "{d:?}");
@@ -1061,9 +1065,11 @@ fn a_size_is_not_compared_with_deviations() {
     for _ in 0..ids.len() + 2 {
         p.done(true, "journal.undo@1", &[]);
     }
-    import("X5;300.001;mm;299.99;300.01;300\nX7;300.001;mm;299.99;300.01;300\nL1;299.5;mm;299.99;;300\nL2;299.5;mm;299.99;;300\nD1;300.5;mm;;300.01;300\nS1;299.5;mm;299.99;;300\nS2;300.001;mm;299.99;300.01;300\nS3;300.001;mm;299.99;300.01;300\n");
+    import("X5;300.001;mm;299.99;300.01;300\nX7;300.001;mm;299.99;300.01;300\nL1;299.5;mm;299.99;;300\nL2;299.5;mm;299.99;;300\nD1;300.5;mm;;300.01;300\nC1;0.45;mm;0.5;1;0.5\nZ1;300.5;mm;;300.01;300\nS1;299.5;mm;299.99;;300\nS2;300.001;mm;299.99;300.01;300\nS3;300.001;mm;299.99;300.01;300\n");
     certify();
-    for (id, want) in [("X5", "CONFORMS"), ("X7", "CONFORMS"), ("L1", "NONCONFORMS"), ("D1", "NONCONFORMS")] {
+    for (id, want) in
+        [("X5", "CONFORMS"), ("X7", "CONFORMS"), ("L1", "NONCONFORMS"), ("D1", "NONCONFORMS"), ("C1", "NONCONFORMS")]
+    {
         let d = p.done(false, "decide.evaluate_rule@1", &decide(id));
         assert_eq!(text_at(&d, &["outcome"]).as_deref(), Some(want), "{d:?}");
         let CValue::Obj(o) = &d else { panic!() };

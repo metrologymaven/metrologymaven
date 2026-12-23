@@ -404,7 +404,7 @@ fn decided(
     // Without an uncertainty there is no verdict anyway, and that is what a person has to see to first.
     if statement.class() != fid_kunc::EvidenceClass::Uec0 {
         if let Kinds::Different(which) = kinds(result) {
-            return Err(DecError::Mismatch(which));
+            return Err(DecError::Mismatch { characteristic: result.characteristic.id.clone(), which });
         }
     }
     let quantity = result.quantity.ok_or(DecError::NotEvaluable { code: "unit_unknown" })?;
@@ -606,7 +606,7 @@ pub fn evaluate(
 }
 
 /// What stands beside a decision about a value and limits that the file does not say the kind of.
-const TWO_WAYS: &str = "The file has no nominal value for this result, so nothing confirms that value and limits are of one kind, both sizes or both deviations. If they are not, this decision is wrong: import the file into a new project with the nominal value and with limits of the kind of the value.";
+const TWO_WAYS: &str = "Nothing in the file confirms that value and limits are of one kind, both sizes or both deviations: it has no nominal value for this result, or 0, or a tolerance that is large for the size. If they are of two kinds, this decision is wrong: undo the import or take a new project, and import the file with limits of the kind of the value.";
 
 /// Whether the value of a result from a file and its limits can be compared ([`fid_types::kinds`]). What is evaluated here
 /// has limits of the kind of its value.
