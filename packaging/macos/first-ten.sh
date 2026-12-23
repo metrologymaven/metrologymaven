@@ -10,10 +10,17 @@
 # Run it as a user who is not an administrator, after an administrator ran `fid-xtask page-run ... --settings`
 # with the same folder.
 #
+# Not on your own computer: it installs and removes fid and writes ~/.zprofile of the user who runs it. It refuses
+# unless MM_THROW_AWAY=yes says that nobody needs this machine afterwards.
+#
 #   packaging/macos/first-ten.sh <package dir> <next package dir> <fid-xtask program> <page> <folder>
 set -eu
 [ $# -eq 5 ] || {
     echo "usage: first-ten.sh <package dir> <next package dir> <fid-xtask program> <page> <folder>" >&2
+    exit 2
+}
+[ "${MM_THROW_AWAY:-}" = yes ] || {
+    echo "first-ten.sh: only on a machine that is thrown away afterwards; then set MM_THROW_AWAY=yes" >&2
     exit 2
 }
 # Nothing of this needs a network, so there is none.

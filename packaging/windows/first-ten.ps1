@@ -3,7 +3,8 @@
 # compare a scan (packaging/scan), update to the next version, go on in the same projects, remove the program by its entry in the list of
 # installed programs. The project and the settings have to be there at every point. The other tests look at one
 # of these steps each. Run it as an administrator on a throw-away machine: it makes an account and deletes it,
-# and it writes the settings of the computer.
+# and it writes the settings of the computer. It refuses unless MM_THROW_AWAY=yes says that nobody needs this
+# machine afterwards.
 #
 #   packaging/windows/first-ten.ps1 -Old <package dir> -New <package dir> -Xtask <fid-xtask program>
 #
@@ -16,6 +17,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+if ($env:MM_THROW_AWAY -ne 'yes') { throw 'first-ten.ps1: only on a machine that is thrown away afterwards; then set MM_THROW_AWAY=yes' }
 $clock = [Diagnostics.Stopwatch]::StartNew()
 function Say([string]$What) { "== $([int]$clock.Elapsed.TotalSeconds) s: $What" | Out-Host }
 $settings = Join-Path $env:ProgramFiles 'Fiducial\settings.json'
