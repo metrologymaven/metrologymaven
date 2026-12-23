@@ -35,7 +35,7 @@ When a human promotes a branch whose target has moved on, `CORE.JRN.BR` needs th
 
 - **REQ-CORE.RPL.RETGT.REBASE-001** When asked to rebase source head S onto target head T, the engine shall find the nearest common ancestor A of S and T in the undo tree of the journal (D-126, 2). The empty state is an ancestor of every entry.
 - **REQ-CORE.RPL.RETGT.REBASE-002** The engine shall re-execute, in order, every W-class entry on the path from A (exclusive) to S, on a scratch state reconstructed at T, with commits sent to a scratch sink.
-- **REQ-CORE.RPL.RETGT.REBASE-003** The result shall hold, per re-executed step, the source entry hash, the draft entry for the target, a comparison outcome of the new result against that of the source entry, and the digests of both results. A result is what the entry says of what the command did (D-126, 10).
+- **REQ-CORE.RPL.RETGT.REBASE-003** The result shall hold, per re-executed step, the source entry hash, the draft entry for the target, a comparison outcome of the new result against that of the source entry, and the digests of both results. A result is what the entry says of what the command did (D-126, 10), without the event with which the bus made the branch of an agent.
 - **REQ-CORE.RPL.RETGT.REBASE-004** If a step fails its precondition, returns a bus error on the target state, reads other inputs than recorded or makes an ID that is on the target already, then the engine shall stop and return `conflict` naming that step and the reason, with the drafts of the steps before it.
 - **REQ-CORE.RPL.RETGT.REBASE-005** The engine shall move no head and append no entry to any journal.
 - **REQ-CORE.RPL.RETGT.REBASE-006** If the path holds an entry that D-126 (3) excludes, then the engine shall run nothing and return `refused` naming the first such entry and the reason.
@@ -85,7 +85,7 @@ When a human promotes a branch whose target has moved on, `CORE.JRN.BR` needs th
 ## Open questions
 
 - Which steps BR accepts is BR's policy; this leaf only reports. D-126 (6) says what has to come first.
-- Built so far: the engine (`fid_replay::rebase`), AC-1 to AC-6 and AC-8 to AC-12. Not reachable from any program yet. Open: `RecordedRun` with a draft; the `Rebaser` interface, whose present form cannot carry the lists of the result; the scratch state of the composed program and AC-7, which need the commit stage for promotions.
+- Built: the engine (`fid_replay::rebase`), the scratch state of the composed program (`fid-compose`, `compose/replay/rebase.rs`, with drafts from `RecordedRun::draft`) and AC-1 to AC-12. Not reachable from any program yet: `CORE.JRN.BR.PROMO` REQ-002 needs a `Rebaser` that carries the whole result, and the commit stage that writes the drafts.
 - If the confirmation of a person's session is the first entry of a branch, without a logical parent, and the next command names it as its own, the undo tree does not know the fork, and the ancestor is the empty state. No program writes that today: upgrades go to `main` only, and a session header leaves the parent of the next command at the fork. It has to be settled in `CORE.JRN.UNDO` before upgrades are written on other branches.
 
 ## Children

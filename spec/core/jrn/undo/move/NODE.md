@@ -46,6 +46,7 @@ Undo and redo without deleting history, the CORE answer to the incumbents' undo 
 - **REQ-CORE.JRN.UNDO.MOVE-010** While the head is a state that REQ-009 does not count, the journal shall take the children of the counted state before it for children of the head when redo runs.
 - **REQ-CORE.JRN.UNDO.MOVE-011** When an undo goes over a promotion, the journal shall take the head that the branch had before the promotion for the logical parent, count the promotion as one step, and refuse the move if the promotion brought an entry of a W3 command or of a `not_undoable` command other than a request (`journal.request_promote_branch@1`, `request.*`); that head shall count the promotion among its children.
 - **REQ-CORE.JRN.UNDO.MOVE-012** When redo runs on a branch, the journal shall move only to a state that was committed on that branch or that a state committed on it follows from, and shall otherwise return `precondition` with reason `nothing_to_redo`, also for a named child.
+- **REQ-CORE.JRN.UNDO.MOVE-013** (D-126) The entries on a branch that are promoted copies with the same `promoted_from` and stand directly before the entry of a promotion shall be one step with it for undo and redo: an undo goes to the head before the first of them, a redo to the entry of the promotion, and none of them is a state that redo stops at.
 
 ## Acceptance criteria
 
@@ -58,6 +59,7 @@ Undo and redo without deleting history, the CORE answer to the incumbents' undo 
 - **AC-7** (MOVE-010) Given an import, an undo and two exports, when redo runs with or without the import as named child, then the head moves from the second export to the import; behind a command that is no export, redo returns `nothing_to_redo`.
 - **AC-8** (MOVE-011) Given a branch with two commands that was promoted into `main` and a command after it, when undo runs twice, then `main` has the head it had before the promotion; when redo runs once, then the promotion is the head again; an exact replay of those moves is `IDENTICAL`. (error path) Given a promoted branch with a W3 release, then undo returns `released_record`.
 - **AC-9** (MOVE-012) (error path) Given a branch of an agent that begins at the head of `main`, when redo runs on `main`, with or without the first state of that branch as named child, then `nothing_to_redo` and `main` does not move; after an undo on `main`, redo goes to the state that was undone there.
+- **AC-10** (MOVE-013) Given a branch of which two commands were copied to `main` with a promotion after them, when undo runs once, then `main` has the head from before the copies; when redo runs once, then the promotion is the head; a copy as named child gives `nothing_to_redo`. (error path) Given a copy of a W3 command among them, then `released_record`. The same holds for a tree that is built from headers alone.
 
 ## Design
 
