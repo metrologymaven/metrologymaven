@@ -95,6 +95,9 @@ The application a person starts. It opens a project through the composition root
 - **REQ-VIZ.SHELL.DOCK.WINDOW-068** A colour key shall not get wider for the names in its title.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-069** In a project without a comparison the step for the report shall say what comes first and make none, and the step shall not count as done.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-070** Where the last step cannot be taken back, the window shall say so in words and list no problem.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-071** Where the graphics allow it, the 3D view shall offer the realistic look (D-135) as one of its ways to draw, keep the choice for the project on this computer, and begin with the measuring look.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-072** While the realistic look is chosen, the key shall say so and which band is shown as metal, and where the measuring look is drawn in its place the window shall say why.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-073** Where a frame of the realistic look takes longer than a person waits, the measuring look shall be drawn while the part is turned, and the realistic one when it stands still.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-027** When the colour scale is to be changed, the form shall ask for its limit and its number of colours, filled in with those of the map on show, also where the project has others, and for nothing else.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-028** The key of a comparison shall say what plus and minus mean; where it would cover more than three tenths of the view, or several together more than 45 percent, it shall leave out counts and notes first, then the bands between the ends and the middle, then the names, and at last all but these bands and the number of points that are not judged. It shall say where the sign means nothing because what was compared with is an open surface, and that its scale is its own when another key on show has another scale. Whatever it leaves out, it shall name the band in which most samples lie, and say it where the parts were compared without an alignment.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-029** When an undo or a redo is done, the window shall take the colours of the view away until it has read the project again.
@@ -168,6 +171,7 @@ The application a person starts. It opens a project through the composition root
 - **AC-62** Given a form that is longer than a window of 1280 by 720, when the wheel is turned over it, then its last button comes into view.
 - **AC-63** Given names of 50 characters and a window of 1280 by 720, then the key has its nine colours in less than two fifths of the width.
 - **AC-64** Given an empty project, when the report or undo is pressed, then a sentence says why nothing happens, without an identifier.
+- **AC-65** Given a comparison on a software adapter, when the realistic look is chosen, then the picture changes, the element under the pointer and the project do not, the colour of the highest band covers the same places, and the key names the metal; when another way to draw is chosen, then the view is the one from before, to the pixel.
 - **AC-24** Given a window of 1024 by 768, one of 1416 by 790, and an enlargement of 200 percent, then the key shows the ends and the middle of the scale and covers less than half of the view.
 
 ## Design
