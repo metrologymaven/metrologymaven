@@ -406,6 +406,8 @@ pub struct Session {
     names: Vec<String>,
     /// Something was committed in this window.
     has_changed: bool,
+    /// The shapes that the view has had.
+    met: BTreeSet<String>,
     /// The commands that were refused and have not succeeded since.
     refused: BTreeSet<String>,
     /// The elements of `behind` and `aside` that are shown.
@@ -659,6 +661,7 @@ impl Session {
             before_fit: None,
             names: Vec::new(),
             has_changed: false,
+            met: BTreeSet::new(),
             refused: BTreeSet::new(),
             uncovered: BTreeSet::new(),
             key_room: None,
@@ -1033,6 +1036,15 @@ impl Session {
         let is_new = |id: &&String| !self.aside.contains(*id);
         let mut gone: Vec<String> = aside.iter().filter(is_new).cloned().collect();
         self.aside = aside;
+        // What has just come into the project is seen, whatever it covers: who brought it looks for it.
+        let ids = frame.scene.meshes.iter().map(|m| &m.entity).chain(frame.scene.points.iter().map(|(id, _)| id));
+        let ids: BTreeSet<String> = ids.map(ToString::to_string).collect();
+        if self.has_changed {
+            let fresh = gone.iter().filter(|id| !self.met.contains(*id)).cloned().collect::<Vec<_>>();
+            gone.retain(|id| !fresh.contains(id));
+            self.uncovered.extend(fresh);
+        }
+        self.met.extend(ids);
         // Who has asked for one sees it, until another scan is put in the same place.
         self.uncovered.retain(|id| self.behind.contains(id) || (self.aside.contains(id) && !gone.contains(id)));
         gone.retain(|id| !self.uncovered.contains(id));
