@@ -2,18 +2,36 @@
 """Makes the bodies of `draw/` with CadQuery: parts whose picture takes long.
 
     python make_draw.py FOLDER
+
+The files are too large for the repository. Each is made the same to the byte with CadQuery 2.8.0, because the date in
+its header is set to a fixed one; the digests are in README.md, and this prints whether they fit.
 """
+import hashlib
 import math
 import os
+import re
 import sys
 
 import cadquery as cq
 
 
+README = os.path.join(os.path.dirname(os.path.abspath(__file__)), "README.md")
+DATE = rb"'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d'"
+
+
 def save(name, body):
-    cq.exporters.export(body, f"{name}.stp", exportType="STEP")
+    file = f"{name}.stp"
+    cq.exporters.export(body, file, exportType="STEP")
+    with open(file, "rb") as f:
+        text = re.sub(DATE, b"'2026-12-23T00:00:00'", f.read(), count=1)
+    with open(file, "wb") as f:
+        f.write(text)
+    digest = hashlib.sha256(text).hexdigest()
+    with open(README, encoding="utf-8") as f:
+        known = digest in f.read()
     solids = body.val()
     print(name, len(body.faces().vals()), "faces", "valid" if solids.isValid() else "NOT VALID")
+    print(" ", digest, "as in README.md" if known else "NOT the body that was measured")
 
 
 def plate():
