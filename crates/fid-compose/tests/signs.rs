@@ -155,6 +155,13 @@ fn a_hollow_that_was_imported_as_one_is_not_called_wrong() {
     let finer = text(&items(&finer, "outputs")[0], "element");
     let (low, high, attention) = compare(&pc, &point, &finer, "shortest");
     assert!(near(high, 50.) && low > 49. && attention.is_empty(), "{low} {high} {attention}");
+    // Together with one of which nobody decided it, nobody has decided it.
+    let (loose, _) = import(&pc, "block_loose.3mf", &[]);
+    let made = |command: &[&str]| text(&items(&pc.done(PROJECT, command).1, "outputs")[0], "element");
+    let inward = made(&["mesh", "invert-normals", "--mesh", &loose]);
+    let both = made(&["mesh", "merge-meshes", "--meshes", &hollow, "--meshes", &inward]);
+    let (_, _, attention) = compare(&pc, &point, &both, "shortest");
+    assert!(attention.contains(REVERSED), "{attention}");
     std::fs::remove_dir_all(&pc.base).unwrap();
 }
 

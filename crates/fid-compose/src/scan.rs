@@ -335,7 +335,7 @@ fn named(params: &V) -> Vec<&V> {
 /// Names the members that the reports of the scan commands have. Before the first release it changes
 /// whenever a member is added or changed; from then on such a change needs a new major of the command or
 /// a stated default, so that a saved project still opens (`SCAN.CMP.CPT`).
-const REPORTS: &str = "2026-12-23.28";
+const REPORTS: &str = "2026-12-23.40";
 
 /// Whether an event is one of the scan commands.
 fn of_scans(e: &&Event) -> bool {
@@ -407,10 +407,12 @@ struct Projection<'a> {
     map_order: Vec<Uuid>,
     unjudged: BTreeMap<Uuid, Unjudged>,
     reversed: BTreeMap<Uuid, Arc<str>>,
-    /// What is said of a mesh that faces inwards, for each that was asked about.
-    facing: BTreeMap<Uuid, Option<Arc<str>>>,
-    /// Meshes of which the caller decided at the import, with `flip`, which way they face, and what was made of them.
-    facing_decided: BTreeSet<Uuid>,
+    /// What is said of a mesh that faces inwards, for each that was asked about. By its content: what has one ID can
+    /// be another mesh in a later entry of the journal.
+    facing: BTreeMap<Digest, Option<Arc<str>>>,
+    /// Meshes of which the caller decided at the import, with `flip`, which way they face, and what was made of them,
+    /// each with its content.
+    facing_decided: BTreeSet<(Uuid, Digest)>,
     /// Poses of committed alignments, as bound by the call or its record.
     poses: BTreeMap<Uuid, Rigid>,
     /// The definitions of the comparison points.
@@ -510,7 +512,7 @@ impl Projection<'_> {
                 self.project.elements.insert(handle, Element::Mesh(Box::new(scan_mesh::stored(view, key)?)));
                 let decided = |i: ImportEvent| member(&i.options, "flip").is_some();
                 if Self::import_of(view, &handle).is_some_and(decided) {
-                    self.facing_decided.insert(handle);
+                    self.facing_decided.extend(self.mesh_of(handle));
                 }
                 let Some(file) = Self::file_of(view, &handle) else { continue };
                 let Some(V::Arr(ids)) = written_from else {
@@ -628,6 +630,18 @@ impl Projection<'_> {
         Ok(())
     }
 
+    /// A mesh with its content, as it is at this place of the journal.
+    fn mesh_of(&self, id: Uuid) -> Option<(Uuid, Digest)> {
+        let element = self.project.elements.get(&id)?;
+        matches!(element, Element::Mesh(_) | Element::DerivedMesh(_)).then(|| (id, element.digest()))
+    }
+
+    /// Whether somebody decided at the import how every mesh faces that these parameters name, and there is one.
+    fn all_decided(&self, params: &V) -> bool {
+        let mut meshes = uuids(params).filter_map(|i| self.mesh_of(i)).peekable();
+        meshes.peek().is_some() && meshes.all(|key| self.facing_decided.contains(&key))
+    }
+
     /// What to say of what `command` makes: it compares with a mesh that faces inwards, or it was made from such a
     /// result. A thickness has no sign. Each mesh is looked at once.
     fn reversed_by(&mut self, command: &str, params: &V) -> Option<Arc<str>> {
@@ -642,11 +656,13 @@ impl Projection<'_> {
             return None;
         }
         ["nominal", "reference"].iter().filter_map(|key| id(params, key).ok()).find_map(|mesh| {
-            if self.facing_decided.contains(&mesh) {
-                return None;
+            let key = self.mesh_of(mesh).filter(|key| !self.facing_decided.contains(key))?;
+            if let Some(said) = self.facing.get(&key.1) {
+                return said.clone();
             }
-            let look = || self.project.mesh(mesh).ok().and_then(|m| fid_io_mesh::facing_inwards(m.mesh()));
-            self.facing.entry(mesh).or_insert_with(|| look().map(Arc::from)).clone()
+            let said = fid_io_mesh::facing_inwards(self.project.mesh(mesh).ok()?.mesh()).map(Arc::from);
+            self.facing.insert(key.1, said.clone());
+            said
         })
     }
 
@@ -764,16 +780,15 @@ impl Projection<'_> {
                     let params = member(body, "params").unwrap_or(&V::Null);
                     let said = self.reversed_by(command, params);
                     // Turned round on purpose is not left as it was decided.
-                    let decided = command.starts_with("mesh.")
-                        && command != "mesh.invert_normals@1"
-                        && uuids(params).any(|i| self.facing_decided.contains(&i));
+                    let decided =
+                        command.starts_with("mesh.") && command != "mesh.invert_normals@1" && self.all_decided(params);
                     for i in &made {
                         self.unread.remove(i);
                         // Made again, it may be right now.
                         self.reversed.remove(i);
                         self.reversed.extend(said.iter().map(|said| (*i, Arc::clone(said))));
                         if decided {
-                            self.facing_decided.insert(*i);
+                            self.facing_decided.extend(self.mesh_of(*i));
                         }
                     }
                 }
@@ -1608,5 +1623,76 @@ mod tests {
         assert_eq!(read(&[true, false]), (vec![2], 0));
         drop(host);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Which way a mesh faces is known by its content: the same ID can hold another one in a later entry.
+    #[test]
+    fn a_mesh_with_the_id_of_another_is_looked_at_again() {
+        let dir = std::env::temp_dir().join(format!("fid-scan-facing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Arc::new(Store::create(&dir).unwrap());
+        let [namespace, nominal, scan, field] = [1, 2, 3, 4].map(Uuid::from_u128);
+        let geometry = Arc::new(GeometryState::new(namespace));
+        let project = Project { namespace, ..Default::default() };
+        let host = Host::new(namespace, Inputs { project, ..Default::default() }, geometry, store).unwrap();
+        let corners = [[0., 0., 0.], [0.1, 0., 0.], [0., 0.1, 0.], [0., 0., 0.1]];
+        let mesh = |inward: bool| {
+            let faces = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
+            let faces = faces.map(|[a, b, c]| if inward { [a, c, b] } else { [a, b, c] });
+            Element::Mesh(Box::new(Mesh::from_points(FrameRef::from_bytes([1; 16]), &corners, &faces).unwrap()))
+        };
+        let (command, cancel) = ("compare.surface_cad@1", CancelToken::never());
+        let params = obj([("actual", text(&scan.to_string())), ("nominal", text(&nominal.to_string()))]);
+        let mut state = host.project(&Journal(Vec::new()), &cancel, None).unwrap();
+        // There is no mesh yet; that says nothing about the one that comes.
+        assert!(state.reversed_by(command, &params).is_none());
+        for inward in [true, false, true] {
+            state.project.elements.insert(nominal, mesh(inward));
+            assert_eq!(state.reversed_by(command, &params).is_some(), inward);
+        }
+        // Somebody decided it for this one, and not for the next one with its ID.
+        let decided = state.mesh_of(nominal);
+        state.facing_decided.extend(decided);
+        assert!(state.reversed_by(command, &params).is_none());
+        assert!(state.all_decided(&params));
+        state.project.elements.insert(scan, mesh(true));
+        assert!(!state.all_decided(&params), "of the other one nobody decided it");
+        state.facing_decided.clear();
+        // A thickness has no sign, and what is made from a result with the sentence has it too.
+        assert!(state.reversed_by("compare.thickness_wall@1", &params).is_none());
+        state.reversed.insert(field, "a sentence".into());
+        let from = obj([("field", text(&field.to_string()))]);
+        assert_eq!(state.reversed_by(COLORMAP, &from).as_deref(), Some("a sentence"));
+        drop(host);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Every answer that can get the sentence may hold it. The schemas say so, and not a list that somebody keeps.
+    #[test]
+    fn every_comparison_may_say_that_its_signs_are_in_doubt() {
+        fn open(schema: &V) -> bool {
+            if let Some(V::Arr(all)) = member(schema, "oneOf") {
+                return all.iter().all(open);
+            }
+            if let Some(report) = member(schema, "properties").and_then(|p| member(p, "report")) {
+                return open(report);
+            }
+            let named = member(schema, "properties").is_some_and(|p| member(p, "attention").is_some());
+            named || !matches!(member(schema, "additionalProperties"), Some(V::Bool(false)))
+        }
+        let all = [
+            ooc_cmds::command_defs(),
+            fid_scan_cmd::command_defs(),
+            spec::command_defs(),
+            fid_scan_preview::command_defs(),
+        ];
+        let mut looked = 0;
+        for def in all.into_iter().flat_map(Result::unwrap) {
+            if ["compare.", "view."].iter().any(|start| def.id.starts_with(start)) {
+                assert!(open(&def.result_schema), "{}: {:?}", def.id, def.result_schema);
+                looked += 1;
+            }
+        }
+        assert!(looked > 15, "{looked}");
     }
 }
