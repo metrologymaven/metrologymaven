@@ -43,7 +43,7 @@ Writes down how curated task guides and recipes must read, and enforces the mach
 ## Requirements
 
 - **REQ-AGENT.SKILLS.STYLE-001** If the prose of a curated guide or recipe contains a numeric token with a length unit, angle unit or `%` outside a fenced command example, then the linter shall fail with `result_like_number` naming the file and line [unverified heuristic; maintainers may allow-list lines].
-- **REQ-AGENT.SKILLS.STYLE-002** If the prose names an M1, S1 or reserved command, or its tool name, other than in the phrase pattern for filing a request for a human, then the linter shall fail with `forbidden_instruction`.
+- **REQ-AGENT.SKILLS.STYLE-002** If the prose names an M1, S1 or reserved command, or an A0 command that the registry shows to no agent, or its tool name, other than in the phrase pattern for filing a request for a human, then the linter shall fail with `forbidden_instruction`.
 - **REQ-AGENT.SKILLS.STYLE-003** If a curated guide's workflow contains any W1 or W2 step and its last two steps are not `agent.attach_brief@1` followed by a promotion (`journal.promote_branch@1`, `journal.promote_protected_branch@1`) or a request for one (`journal.request_promote_branch@1`), then the linter shall fail with `missing_proposal_step`.
 - **REQ-AGENT.SKILLS.STYLE-004** If the rendered body of a curated Skill exceeds 1,500 words [unverified budget], then the linter shall fail with `over_budget` giving the word count.
 - **REQ-AGENT.SKILLS.STYLE-005** If guide or recipe prose contains a run of 12 or more consecutive words matching the project's standards-phrase deny list, or a quotation longer than 25 words, then the linter shall fail with `possible_standards_text` [unverified heuristic].

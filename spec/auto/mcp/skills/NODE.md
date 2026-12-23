@@ -32,7 +32,7 @@ Generates agent Skills (folders with a `SKILL.md` and front matter) from task gu
 **In:**
 - Skill emitter (surface `skills`) and its index
 - Validation that every command a guide names exists in the manifest at the stated major and is served by the guide's profile
-- Validation that guides never instruct a class the agent cannot perform (M1, S1, A0, W3 performed directly)
+- Validation that guides never instruct a class the agent cannot perform (M1, S1, and what the registry shows to no agent)
 
 **Out:**
 - Writing the guide content (each domain, in its registry declarations)
@@ -43,7 +43,7 @@ Generates agent Skills (folders with a `SKILL.md` and front matter) from task gu
 
 - **REQ-AUTO.MCP.SKILLS-001** The emitter shall write one Skill folder per declared task guide, with front matter `name` and `description` and a body built only from the guide's declared fields and fixed templates.
 - **REQ-AUTO.MCP.SKILLS-002** If a guide names a command ID or major absent from the manifest, then generation shall fail with `unknown_command` naming the guide and command.
-- **REQ-AUTO.MCP.SKILLS-003** If a guide names an M1, S1 or A0 command, then generation shall fail with `forbidden_step`; a W3, X1 or D1 step shall be rendered as "file a request for a human".
+- **REQ-AUTO.MCP.SKILLS-003** If a guide names an M1 or S1 command, or one that the registry shows to no agent, then generation shall fail with `forbidden_step`; a step whose tool only files a request shall be rendered as leaving a request.
 - **REQ-AUTO.MCP.SKILLS-004** Each Skill shall name the manifest digest it was generated from.
 
 ## Acceptance criteria
