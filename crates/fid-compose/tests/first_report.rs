@@ -1067,7 +1067,7 @@ fn a_report_has_the_file_name_that_was_asked_for() {
     assert!(code != 0 && format!("{said:?}").contains("has to end with .pdf"), "{said:?}");
     // The same letters, composed in another way: the file is there already.
     let (code, said) = export("export-pdf", "--name", "Pru\u{308}f block.pdf");
-    assert!(code != 0 && format!("{said:?}").contains("report.export_exists"), "{said:?}");
+    assert!(code != 0 && format!("{said:?}").contains("has a file Pr\u{fc}f block.pdf already"), "{said:?}");
 }
 
 /// A report says of which of its values the project has an uncertainty, and calls no other one evaluated. All formats

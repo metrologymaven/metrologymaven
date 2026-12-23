@@ -21,7 +21,7 @@ use crate::interop::{bad, fields, get, root_set, text, who, Fields, Reply, TreeS
 use crate::ProjectParts;
 use data::Data;
 use fid_bus::{
-    error::{BusError, Detail, InternalReason, PreconditionReason},
+    error::{BusError, Detail, InternalReason, PolicyReason, PreconditionReason},
     handler::{
         Event, EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet, PreparedFile,
         StateView, ValidParams,
@@ -348,7 +348,13 @@ impl Host {
         // The policy of the bus: the folder is approved for exports and takes this kind of file.
         let first = if self.def.id == trimmed(csv::EXPORT_CSV) { format!("{name}-meta.json") } else { name.to_owned() };
         match fs::resolve(ctx.principal(), &self.def, "root", &format!("root:{id}/{first}"), &self.roots) {
-            Err(BusError::Policy(fid_bus::error::PolicyReason::WouldOverwrite, _)) if overwrite => {}
+            Err(BusError::Policy(PolicyReason::WouldOverwrite, _)) if overwrite => {}
+            Err(BusError::Policy(reason @ PolicyReason::WouldOverwrite, _)) => {
+                let says = format!(
+                    "the folder has a file {first} already. Take another name, or set overwrite to true to replace it."
+                );
+                return Err(BusError::Policy(reason, Detail::new(&says)));
+            }
             checked => drop(checked?),
         }
         let roots = root_set(&self.roots)?;

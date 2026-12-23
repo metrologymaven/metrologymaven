@@ -2575,9 +2575,9 @@ fn a_new_order_of_the_parameters_is_shown() {
 /// the recorded part's file from its own. Those here are known not to; a new one fails.
 #[test]
 fn every_file_parameter_is_declared() {
-    // Neither is lifted, listed as `recorded_input` or followed. `fill_form` takes only the form that
-    // was imported, by its digest; the other is not wired.
-    const KNOWN: [&str; 2] = ["migrate.fill_form.form", "report.add_drawing_balloon.file"];
+    // It is not lifted, listed as `recorded_input` or followed. `fill_form` takes only the form that
+    // was imported, by its digest.
+    const KNOWN: [&str; 1] = ["migrate.fill_form.form"];
     let later = |_: &str| fid_program::stage::Given::Later;
     let force = fid_registry_build::manifest_in_force(fid_registry_build::workspace_catalogue().unwrap()).unwrap();
     let manifest = fid_registry::Manifest::from_json(&force.export().bytes).unwrap();
@@ -4609,8 +4609,8 @@ fn every_part_that_a_program_measures_has_its_own_values_in_its_report() {
     );
     let digest = written(&mut t, &base, &doc);
     for (serial, z) in [("SN-1", "20.012"), ("SN-2", "20.074")] {
-        let inputs = obj(&[("measured", s(&points(z)))]);
-        let ran = done(try_out(&mut t, &digest, &[("inputs", inputs), ("serial", s(serial))]));
+        let binding = obj(&[("measured", s(&points(z)))]);
+        let ran = done(try_out(&mut t, &digest, &[("binding", binding), ("serial", s(serial))]));
         assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
     }
     let read = |name: &str| std::fs::read(base.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
