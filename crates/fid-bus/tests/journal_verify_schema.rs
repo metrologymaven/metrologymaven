@@ -12,8 +12,9 @@ use fid_bus::unit::Normalised;
 use fid_bus::validate::{Compiled, Hooks, RefLookup};
 use fid_canon::{parse, to_canonical_bytes, CValue, Digest};
 use fid_journal::verify::{
-    list_rows, plan_list, verify_rows, Anchor, BlobSource, BlobState, Checked, CheckpointRow, Failure, ListPage,
-    ListQuery, ReadError, Start, StoredEntry, VerifyOptions, VerifyReport, LIST_ENTRIES, REASONS, VERIFY_CHAIN,
+    damage_of_rows, list_rows, plan_list, verify_rows, Anchor, BlobSource, BlobState, Checked, CheckpointRow, Failure,
+    ListPage, ListQuery, ReadError, Start, StoredEntry, VerifyOptions, VerifyReport, LIST_ENTRIES, REASONS,
+    VERIFY_CHAIN,
 };
 use fid_journal::{
     build, command_defs, AiAssistance, CommandDraft, DraftBody, EntryDraft, EntryTime, Manifests, OsSalts,
@@ -141,6 +142,7 @@ fn report_with(failure: Option<Failure>, anchor: Anchor, from_seq: u64) -> Verif
             after_checkpoint: Some(1),
             without_kernel: 1,
         },
+        damage: None,
     }
 }
 
@@ -184,12 +186,20 @@ fn verify_results_validate_against_the_published_schema() {
         Start::GENESIS,
         &VerifyOptions::default(),
         Vec::new(),
-        tampered.into_iter().map(Ok),
+        tampered.iter().cloned().map(Ok),
         &mut blobs,
     )
     .unwrap();
     assert!(!got.ok());
     assert_valid(&result, &got.to_value(), "real failure");
+
+    // The list of everything that is damaged.
+    let damage =
+        damage_of_rows(STREAM, &VerifyOptions::default(), tampered.into_iter().map(Ok), &mut Blobs(Vec::new()));
+    let damage = damage.unwrap();
+    assert_eq!((damage.count, damage.without_payload.count, damage.dependants.count), (1, 4, 0));
+    let whole = VerifyReport { failure: damage.first.first().cloned(), damage: Some(damage), ..got };
+    assert_valid(&result, &whole.to_value(), "a list of damage");
 
     // Both anchors, and every pinned reason with and without a sequence and with any row id.
     for (anchor, from) in [(Anchor::Genesis, 1), (Anchor::Trusted { seq: 300 }, 301)] {

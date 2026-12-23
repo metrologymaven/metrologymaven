@@ -13,9 +13,9 @@
 use fid_canon::{digest_bytes, parse, to_canonical_bytes, CValue, Digest};
 use fid_journal::checkpoint::{Reason, MAX_CHECKPOINT_BYTES};
 use fid_journal::verify::{
-    check_heads, list_rows, plan_list, resolve_start, verify_rows, Anchor, BlobSource, BlobState, CheckpointRow,
-    FailureKind, ListQuery, ReadError, Start, StoredEntry, TrustedHead, VerifyOptions, VerifyReport, LIST_ENTRIES,
-    MAX_CHECKPOINTS, MAX_ENTRY_REFS, MAX_PAGE, REASONS, VERIFY_CHAIN,
+    check_heads, damage_of_rows, list_rows, plan_list, resolve_start, verify_rows, verify_whole_store, Anchor,
+    BlobSource, BlobState, CheckpointRow, FailureKind, ListQuery, ReadError, Start, StoredEntry, TrustedHead,
+    VerifyOptions, VerifyReport, LIST_ENTRIES, MAX_CHECKPOINTS, MAX_ENTRY_REFS, MAX_PAGE, REASONS, VERIFY_CHAIN,
 };
 use fid_journal::{
     build, command_defs, parse_digest, verify_store, AiAssistance, AppendRequest, Clock, CommandDraft, DraftBody,
@@ -1004,8 +1004,67 @@ fn tamper_cases_through_the_store_reach_the_oracle_outcome() {
         let (_t, root) = project_of(name, &base, &m);
         let store = Store::open(&root, OpenMode::Read).unwrap();
         let got = verify_store(&store, STREAM, &case_opts(case));
-        check_case(&format!("{name} (store)"), got, obj(case.get("expect").unwrap()));
+        check_case(&format!("{name} (store)"), got.clone(), obj(case.get("expect").unwrap()));
+        // The verification that names everything has the same answer, and its list holds the first failure.
+        let whole = verify_whole_store(&store, STREAM, &case_opts(case));
+        let (Ok(got), Ok(whole)) = (got, whole) else { continue };
+        assert_eq!((&whole.failure, whole.checked), (&got.failure, got.checked), "{name}");
+        if let (Some(f), true) = (&whole.failure, whole.from_seq == 1) {
+            let listed = &whole.damage.as_ref().unwrap().first;
+            assert!(
+                listed.iter().any(|d| (d.kind, d.reason, d.seq) == (f.kind, f.reason, f.seq)),
+                "{name}: {listed:?}"
+            );
+        }
     }
+}
+
+/// REQ-013: in every case of the oracle the walk that goes on finds what the walk that stops has found, and it
+/// finds nothing in a journal that verifies.
+#[test]
+fn the_walk_that_goes_on_finds_the_first_failure_of_every_oracle_case() {
+    let base = good();
+    let c = cases();
+    let (mut damaged, mut sound) = (0, 0);
+    for case in arr(&c, "cases").iter().map(obj) {
+        let (name, opts) = (st(case, "name"), case_opts(case));
+        if opts.from_seq.is_some() || opts.trusted.is_some() {
+            continue;
+        }
+        let m = apply(&base, arr(case, "mutations"));
+        let Ok(report) = verify_model(&m, &opts) else { continue };
+        let got = damage_of_rows(STREAM, &opts, m.rows.iter().cloned().map(Ok), &mut MemBlobs(&m.store)).unwrap();
+        match &report.failure {
+            None => {
+                assert_eq!((got.count, got.dependants.count), (0, 0), "{name}: {got:?}");
+                assert_eq!(got.without_payload.count, report.checked.without_payload, "{name}");
+                sound += 1;
+            }
+            Some(f) if f.kind == FailureKind::Checkpoint || f.reason.starts_with("head_") => {}
+            Some(f) if f.newer().is_some() => assert_eq!(got.count, 0, "{name}: {got:?}"),
+            Some(f) => {
+                let first = got.first.first().map(|d| (d.kind, d.reason, d.seq));
+                assert_eq!(first, Some((f.kind, f.reason, f.seq)), "{name}: {got:?}");
+                damaged += 1;
+            }
+        }
+    }
+    assert!(damaged > 50 && sound > 3, "{damaged} damaged and {sound} sound cases");
+}
+
+/// AC-10, the bound: a thousand are named and all are counted.
+#[test]
+fn a_thousand_damaged_entries_are_named_and_all_are_counted() {
+    let mut rows = synthetic(1_001);
+    for row in &mut rows {
+        row.header = b"{}".to_vec();
+        row.header_len = 2;
+    }
+    let got =
+        damage_of_rows(STREAM, &VerifyOptions::default(), rows.into_iter().map(Ok), &mut MemBlobs(&BTreeMap::new()));
+    let got = got.unwrap();
+    assert_eq!((got.count, got.first.len(), got.complete), (1_001, 1_000, true));
+    assert_eq!(got.first.last().unwrap().seq, Some(1_000));
 }
 
 // ------------------------------------------------------------------ appended journals verify

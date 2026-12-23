@@ -56,7 +56,9 @@ use fid_journal::diff::{diff_store, BranchDiff, DiffError, DiffOptions};
 use fid_journal::promote::{Mode, PromoEvent, BRANCH_PROMOTED, PROTECTED_BRANCH_PROMOTED};
 use fid_journal::stream::{format_utc, ActivityLog, ActivityLogConfig, Streams};
 use fid_journal::undo::{head_path, undo_store, UndoError, UndoTree, HEAD_MOVED};
-use fid_journal::verify::{list_store, verify_store, ListPage, ListQuery, ReadError, VerifyOptions, VerifyReport};
+use fid_journal::verify::{
+    list_store, verify_whole_store, ListPage, ListQuery, ReadError, VerifyOptions, VerifyReport,
+};
 use fid_journal::{
     parse_digest, replay_branches_store, AppendRequest, EntryHash, EntryTime, HeaderBody, Journal, Manifests,
     OutputDigest, GENESIS_PREV,
@@ -83,6 +85,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+pub(crate) mod damaged;
 mod proof;
 mod replay;
 mod worker;
@@ -1079,10 +1082,15 @@ impl OpenedProject {
     ) -> Result<OpenedProject, crate::HostError> {
         let id = location.folder_id().map_err(|e| crate::HostError::from_store(&e))?;
         let journal = Journal::open(location, lock, RECORD_STREAM).map_err(|e| {
-            let newer = matches!(e, fid_journal::JournalError::Newer(_));
-            let store = newer.then(|| Store::open(path, OpenMode::Read).ok()).flatten();
-            let about = store.and_then(|store| crate::newer::about(&store));
-            about.map_or_else(|| crate::HostError::from_journal(&e), |e| crate::HostError::bus(&e))
+            let told = crate::HostError::from_journal(&e);
+            let Ok(store) = Store::open(path, OpenMode::Read) else { return told };
+            match e {
+                fid_journal::JournalError::Newer(_) => {
+                    crate::newer::about(&store).map_or(told, |e| crate::HostError::bus(&e))
+                }
+                fid_journal::JournalError::ChainInvalid(_) => told.about_damage(&store),
+                _ => told,
+            }
         })?;
         let lock_warnings = journal.lock_warnings().to_vec();
         journal.location().check_identity(id).map_err(|e| crate::HostError::from_store(&e))?;
@@ -1114,7 +1122,7 @@ impl OpenedProject {
         matches!(self.inner, Inner::Writable { .. })
     }
 
-    fn scan_store(&self) -> Arc<Store> {
+    pub(crate) fn scan_store(&self) -> Arc<Store> {
         match &self.inner {
             Inner::Writable { scan, .. } => Arc::clone(scan),
             Inner::ReadOnly { store } => Arc::clone(store),
@@ -1643,7 +1651,7 @@ impl UndoSource for History {
 
 impl HistorySource for History {
     fn verify(&self, opts: &VerifyOptions) -> Result<VerifyReport, ReadError> {
-        verify_store(&self.store, RECORD_STREAM, opts)
+        verify_whole_store(&self.store, RECORD_STREAM, opts)
     }
 
     fn list(&self, query: &ListQuery) -> Result<ListPage, ReadError> {

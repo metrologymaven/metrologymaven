@@ -12,7 +12,7 @@ use fid_compose::mcp::{served_surface, workspace_surface, AgentHost};
 use fid_compose::{Composition, InProcessHost, OpenedProject, ProjectRef};
 use fid_mcp::modes::{headless, stoppable, ModeFailure, Options, StopHandle};
 use fid_mcp::profiles::check_all_served;
-use fid_store::OpenMode;
+use fid_store::{OpenMode, Store};
 use fid_surface::{Envelope, ErrorCode, Outcome};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, PipeReader, PipeWriter, Write};
@@ -232,6 +232,39 @@ fn ac4_a_locked_project_is_read_only() {
     assert!(!lock_record(&dir).is_empty());
     assert_eq!(journal_headers(&dir).len(), before);
     drop(app);
+}
+
+/// D-134: an agent can find out what is damaged in a project that nobody can read any more. Everything else
+/// says so, and nothing is written.
+#[test]
+fn a_damaged_project_can_be_checked_by_an_agent() {
+    let base = temp_dir("mcp-damaged");
+    let dir = min_project(&base);
+    let store = Store::open(&dir, OpenMode::Read).unwrap();
+    let digest: String = store
+        .read(|c| {
+            let sql = "SELECT digest FROM entry_blobs b JOIN entries e ON e.hash = b.entry_hash \
+                       WHERE e.seq = 2 AND role = 'payload'";
+            c.query_row(sql, [], |r| r.get(0))
+        })
+        .unwrap();
+    drop(store);
+    let hex = digest.strip_prefix("sha256:").unwrap();
+    std::fs::write(dir.join("blobs/sha256").join(&hex[..2]).join(&hex[2..4]).join(hex), b"{").unwrap();
+    let before = journal_headers(&dir).len();
+    let mut c = Client::start(&base, &["--headless", "--project", "root:projects/min.fid"]);
+    let checked = c.run("journal.verify_chain@1", "{}");
+    assert_eq!(checked.outcome, Outcome::Computed, "{checked:?}");
+    let result = checked.result.unwrap();
+    assert_eq!(text_at(&result, &["failure", "seq", "text"]).as_deref(), Some("2"), "{result:?}");
+    assert_eq!(text_at(&result, &["damage", "count", "text"]).as_deref(), Some("1"));
+    let read = c.run("project.list_elements@1", "{}");
+    assert!(message(&read).contains("entry 2 (blob/corrupt)"), "{read:?}");
+    let write = c.run("project.create_group@1", r#"{"name":"mine"}"#);
+    assert_eq!(write.outcome, Outcome::Failed);
+    assert!(message(&write).contains("damaged"), "{write:?}");
+    c.end().unwrap();
+    assert_eq!(journal_headers(&dir).len(), before);
 }
 
 /// REQ-006 without a client that leaves: a stop from outside ends the session and frees the lock.

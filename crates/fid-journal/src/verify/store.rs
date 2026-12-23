@@ -34,16 +34,17 @@
 //!   A bounded-window verification that releases the lock between windows is a follow-up.
 //! - **Branch.** A `branch` filter naming no entry is `not_found/unknown_branch`.
 
+use super::damage::{self, Damage, MAX_NAMED};
 use super::{
     check_heads, is_stream_name, list_rows, plan_list, resolve_start, BlobSource, BlobState, CancelFlag, CheckpointRow,
-    CheckpointScan, ListPage, ListQuery, ReadError, StoredEntry, VerifyOptions, VerifyReport, Walked, MAX_HEADER_BYTES,
-    MAX_PAYLOAD_BYTES, MAX_SCAN,
+    CheckpointScan, FailureKind, Found, ListPage, ListQuery, ReadError, StoredEntry, VerifyOptions, VerifyReport,
+    Walked, MAX_HEADER_BYTES, MAX_PAYLOAD_BYTES, MAX_SCAN,
 };
 use crate::append::Journal;
 use crate::entry::{ObjectShape, COMMAND_ID_PATTERN, DIGEST_PATTERN, HEADER_SHAPE, IDENT_PATTERN, SHAPES, UTC_PATTERN};
 use fid_canon::{CValue, Digest};
 use fid_registry::{CommandDef, DefError};
-use fid_store::{cas::CasError, Store};
+use fid_store::{cas::CasError, Store, TxnError};
 use fid_types::Digest as StoreDigest;
 use std::fs;
 use std::io::Read;
@@ -275,6 +276,122 @@ pub fn verify_store_with(
         .map_err(|e| storage("verify", e))?
 }
 
+/// The tables besides `heads` whose rows name an entry, with the reason if the journal does not have it.
+const NAMING: [(&str, &str); 5] = [
+    ("entry_blobs", "blob_row_without_entry"),
+    ("checkpoints", "checkpoint_without_entry"),
+    ("idempotency", "key_without_entry"),
+    ("settings_current", "setting_without_entry"),
+    ("snapshots", "snapshot_without_entry"),
+];
+/// The stored hash at a sequence.
+const HASH_AT_SQL: &str = "SELECT substr(CAST(hash AS BLOB), 1, 72) FROM entries WHERE seq = ?1";
+/// Every head with the branch of the entry that it names.
+const HEAD_ENTRIES_SQL: &str = concat!(
+    "SELECT substr(CAST(h.branch AS BLOB), 1, 1048577), substr(CAST(e.branch AS BLOB), 1, 1048577) ",
+    "FROM heads h LEFT JOIN entries e ON e.hash = h.entry_hash ORDER BY h.branch"
+);
+
+/// [`verify_store`] that does not end with the first failure: the report names everything that is damaged, what
+/// depends on it and the entries without payload ([`VerifyReport::damage`]), and rows of other tables that name
+/// an entry which is not there count as damage as well (REQ-013 to REQ-016). A verification from a later entry
+/// on, or against a trusted head, is that of [`verify_store`].
+pub fn verify_whole_store(store: &Store, stream: &str, opts: &VerifyOptions) -> Result<VerifyReport, ReadError> {
+    let mut report = verify_store(store, stream, opts)?;
+    if opts.from_seq.is_some_and(|n| n > 1) || opts.trusted.is_some() {
+        return Ok(report);
+    }
+    let mut damage = Damage::new();
+    if !report.ok() || report.checked.without_payload > 0 {
+        match walk_all(store, stream, opts, &mut damage) {
+            Ok(()) => {}
+            Err(ReadError::Cancelled) => return Err(ReadError::Cancelled),
+            // The failure that is known stays the answer.
+            Err(_) => damage.complete = false,
+        }
+    }
+    others(store, stream, &mut damage).map_err(|e| storage("check the other tables", e))?;
+    if report.ok() {
+        report.failure = damage.first.first().cloned();
+    }
+    let said = damage.count > 0 || damage.without_payload.count > 0;
+    report.damage = said.then_some(damage);
+    Ok(report)
+}
+
+/// The entries, for [`verify_whole_store`].
+fn walk_all(store: &Store, stream: &str, opts: &VerifyOptions, damage: &mut Damage) -> Result<(), ReadError> {
+    let mut blobs = StoreBlobs { store, cancel: opts.cancel.clone() };
+    let header_cap = to_i64(u64::try_from(MAX_HEADER_BYTES).unwrap_or(1 << 20));
+    let max_entries = to_i64(opts.max_entries.saturating_add(1));
+    let walked = store.read(|conn| {
+        let mut refs_st = conn.prepare(REFS_SQL)?;
+        let mut st = conn.prepare(ROWS_SQL)?;
+        let rows = st.query_map([i64::MIN, header_cap, max_entries], |r| {
+            Ok(stored((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)))
+        })?;
+        let rows = rows.map(|row| {
+            let mut row = row.map_err(|e| storage("read entries", e))?;
+            row.refs = refs_st
+                .query_map([row.hash.as_str()], |r| Ok((text_of(r.get(0)?), text_of(r.get(1)?))))
+                .and_then(Iterator::collect)
+                .map_err(|e| storage("read entry_blobs", e))?;
+            Ok(row)
+        });
+        Ok(damage::walk(stream, opts, rows, &mut blobs, damage))
+    });
+    walked.map_err(|e| storage("verify", e))?
+}
+
+/// The checkpoints, the heads and the other rows that name an entry, for [`verify_whole_store`].
+fn others(store: &Store, stream: &str, damage: &mut Damage) -> Result<(), TxnError> {
+    let mut add = |seq, f| damage.add(super::located(stream, seq, f), 1);
+    store.read(|conn| {
+        let tail: i64 = conn.query_row("SELECT coalesce(max(seq), 0) FROM entries", [], |r| r.get(0))?;
+        let mut hash_at = conn.prepare(HASH_AT_SQL)?;
+        let mut cps = conn.prepare(CHECKPOINTS_SQL)?;
+        for row in cps.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))? {
+            let cp = match super::decode_checkpoint(&checkpoint_row(row?), stream) {
+                Ok(cp) => cp,
+                Err(f) => {
+                    add(None, f);
+                    continue;
+                }
+            };
+            let at = |reason, detail| Found { kind: FailureKind::Checkpoint, reason, checkpoint: Some(cp.id), detail };
+            let mut there = hash_at.query_map([to_i64(cp.seq)], |r| r.get::<_, Bytes>(0))?;
+            match there.next().transpose()?.map(text_of) {
+                Some(hash) if hash == cp.head.to_string() => {}
+                Some(_) => add(Some(cp.seq), at("forked_head", format!("checkpoint head {}", cp.head))),
+                None if to_i64(cp.seq) > tail => {
+                    add(Some(cp.seq), at("truncated", format!("the journal ends at {tail}")));
+                }
+                // The entry is gone from the middle, which is named already.
+                None => {}
+            }
+        }
+        let mut heads = conn.prepare(HEAD_ENTRIES_SQL)?;
+        for row in heads.query_map([], |r| Ok((text_of(r.get(0)?), r.get::<_, Bytes>(1)?)))? {
+            let (branch, of) = row?;
+            let reason = match of.map(|b| text_of(Some(b))) {
+                None => "head_past_chain",
+                Some(of) if of != branch => "head_branch",
+                Some(_) => continue,
+            };
+            add(None, super::found(FailureKind::Link, reason, format!("head of branch {:?}", super::echo(&branch))));
+        }
+        for (table, reason) in NAMING {
+            let sql = format!(
+                "SELECT EXISTS (SELECT 1 FROM {table} t WHERE NOT EXISTS (SELECT 1 FROM entries e WHERE e.hash = t.entry_hash))"
+            );
+            if conn.query_row(&sql, [], |r| r.get::<_, bool>(0))? {
+                add(None, super::found(FailureKind::Link, reason, format!("a row of {table} names no entry")));
+            }
+        }
+        Ok(())
+    })
+}
+
 /// What to say of the journal in `store`, which has an entry of a newer version of the program, if something is
 /// damaged as well or could not be checked: that entry must hide neither (REQ-012). `None` if everything up to
 /// it is sound.
@@ -378,6 +495,93 @@ fn verify_params() -> CValue {
     )
 }
 
+/// The shape of a failure.
+fn failure_schema() -> CValue {
+    object(
+        &["kind", "reason", "seq", "stream"],
+        obj([
+            ("stream", string(STREAM, "The verified stream.")),
+            (
+                "seq",
+                obj([
+                    ("type", strs(&["string", "null"])),
+                    ("description", text("Sequence of the first failure; null when not at an entry.")),
+                ]),
+            ),
+            (
+                "kind",
+                obj([
+                    ("type", text("string")),
+                    ("enum", strs(&["hash", "link", "sequence", "blob", "checkpoint"])),
+                    ("description", text("What failed.")),
+                ]),
+            ),
+            ("reason", string("^[a-z][a-z_]*$", "Finer reason within the kind.")),
+            ("checkpoint", string(ROW_ID, "Checkpoint row id of a checkpoint failure, as stored (untrusted).")),
+            (
+                "note",
+                obj([
+                    ("type", text("string")),
+                    ("description", text("That a newer version of the program wrote the entry, so it is not damaged.")),
+                ]),
+            ),
+        ]),
+    )
+}
+
+/// The shape of [`Damage::to_value`].
+fn damage_schema() -> CValue {
+    let count = |d: &str| string(COUNT, d);
+    let list = |items: CValue, d: &str| {
+        obj([
+            ("type", text("array")),
+            ("maxItems", CValue::Num(MAX_NAMED as f64)),
+            ("items", items),
+            ("description", text(d)),
+        ])
+    };
+    let entries = |what: &str, d: &str| {
+        let first = list(string(SEQ, "Sequence of the entry."), "The first of them.");
+        let mut out = object(&["count", "first"], obj([("count", count(what)), ("first", first)]));
+        if let CValue::Obj(o) = &mut out {
+            o.insert("description".to_string(), text(d));
+        }
+        out
+    };
+    object(
+        &["complete", "count", "dependants", "first", "without_payload"],
+        obj([
+            (
+                "complete",
+                obj([
+                    ("type", text("boolean")),
+                    (
+                        "description",
+                        text("False when the journal could not be walked to its end, so there may be more."),
+                    ),
+                ]),
+            ),
+            ("count", count("Failures found. An entry that is gone counts as one.")),
+            ("first", list(failure_schema(), "The first of them: entries in their order, then other rows.")),
+            (
+                "dependants",
+                entries(
+                    "How many entries depend on them.",
+                    "Sound entries that name something which a damaged or unreadable entry wrote, or which follow \
+                     from an entry whose header is lost.",
+                ),
+            ),
+            (
+                "without_payload",
+                entries(
+                    "How many entries have no payload any more.",
+                    "Entries that verify and whose content is not in the project, so that nobody can read it.",
+                ),
+            ),
+        ]),
+    )
+}
+
 fn verify_result() -> CValue {
     let count = |d: &str| string(COUNT, d);
     obj([
@@ -406,45 +610,8 @@ fn verify_result() -> CValue {
                         ]),
                     ),
                 ),
-                (
-                    "failure",
-                    object(
-                        &["kind", "reason", "seq", "stream"],
-                        obj([
-                            ("stream", string(STREAM, "The verified stream.")),
-                            (
-                                "seq",
-                                obj([
-                                    ("type", strs(&["string", "null"])),
-                                    ("description", text("Sequence of the first failure; null when not at an entry.")),
-                                ]),
-                            ),
-                            (
-                                "kind",
-                                obj([
-                                    ("type", text("string")),
-                                    ("enum", strs(&["hash", "link", "sequence", "blob", "checkpoint"])),
-                                    ("description", text("What failed.")),
-                                ]),
-                            ),
-                            ("reason", string("^[a-z][a-z_]*$", "Finer reason within the kind.")),
-                            (
-                                "checkpoint",
-                                string(ROW_ID, "Checkpoint row id of a checkpoint failure, as stored (untrusted)."),
-                            ),
-                            (
-                                "note",
-                                obj([
-                                    ("type", text("string")),
-                                    (
-                                        "description",
-                                        text("That a newer version of the program wrote the entry, so it is not damaged."),
-                                    ),
-                                ]),
-                            ),
-                        ]),
-                    ),
-                ),
+                ("failure", failure_schema()),
+                ("damage", damage_schema()),
                 (
                     "checked",
                     object(

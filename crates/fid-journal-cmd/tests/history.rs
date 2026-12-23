@@ -87,6 +87,7 @@ impl HistorySource for Asked {
             anchor: Anchor::Genesis,
             checked: Checked::default(),
             failure: Some(failed()),
+            damage: None,
         })
     }
 

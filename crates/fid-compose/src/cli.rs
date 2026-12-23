@@ -57,7 +57,7 @@ pub struct HostConnector {
 impl HostConnector {
     pub fn new(host: InProcessHost) -> Result<HostConnector, HostError> {
         let free = host.runs_without_project()?;
-        Ok(HostConnector { host, free })
+        Ok(HostConnector { host: host.reading_damaged(), free })
     }
 }
 

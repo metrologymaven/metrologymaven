@@ -103,13 +103,17 @@
 //! query (without the token) and the next sequence. A token that does not parse is
 //! `validation/bad_token`; one minted for another query `validation/stale_token`.
 
+pub mod damage;
 #[cfg(feature = "store")]
 pub(crate) mod store;
 
 #[cfg(feature = "store")]
 pub use store::{
-    command_defs, damage_beside_newer, list_store, verify_store, verify_store_with, LIST_ENTRIES, VERIFY_CHAIN,
+    command_defs, damage_beside_newer, list_store, verify_store, verify_store_with, verify_whole_store, LIST_ENTRIES,
+    VERIFY_CHAIN,
 };
+
+pub use damage::{damage_of_rows, Damage, Named};
 
 use crate::checkpoint::{Checkpoint, CheckpointError};
 use crate::entry::{
@@ -187,7 +191,7 @@ impl fmt::Display for FailureKind {
 }
 
 /// Every failure reason, by kind (module documentation, Pinned rules).
-pub const REASONS: [(FailureKind, &str); 32] = [
+pub const REASONS: [(FailureKind, &str); 37] = [
     (FailureKind::Hash, "oversize"),
     (FailureKind::Hash, "malformed"),
     (FailureKind::Hash, "non_canonical"),
@@ -220,6 +224,11 @@ pub const REASONS: [(FailureKind, &str); 32] = [
     (FailureKind::Checkpoint, "column_mismatch"),
     (FailureKind::Checkpoint, "forked_head"),
     (FailureKind::Checkpoint, "truncated"),
+    (FailureKind::Link, "blob_row_without_entry"),
+    (FailureKind::Link, "checkpoint_without_entry"),
+    (FailureKind::Link, "key_without_entry"),
+    (FailureKind::Link, "setting_without_entry"),
+    (FailureKind::Link, "snapshot_without_entry"),
 ];
 
 /// The first verification failure: where and what (REQ-002).
@@ -652,6 +661,9 @@ pub struct VerifyReport {
     pub failure: Option<Failure>,
     /// Counts up to the failure, or of the whole walk on success.
     pub checked: Checked,
+    /// Everything that is damaged or cannot be read, if it was asked for (`verify_whole_store`) and there is
+    /// something.
+    pub damage: Option<Damage>,
 }
 
 impl VerifyReport {
@@ -661,7 +673,7 @@ impl VerifyReport {
     }
 
     /// The command result `{ok, from_seq, anchor, failure?, checked: {entries, blobs,
-    /// checkpoints, last_checkpoint?, after_checkpoint?, without_payload}}`; sequences and counts are decimal strings.
+    /// checkpoints, last_checkpoint?, after_checkpoint?, without_payload}, damage?}`; sequences and counts are decimal strings.
     pub fn to_value(&self) -> CValue {
         let n = |v: u64| CValue::Str(v.to_string());
         let mut checked = BTreeMap::new();
@@ -680,6 +692,9 @@ impl VerifyReport {
         if let Some(f) = &self.failure {
             o.insert("failure".to_string(), f.to_value());
         }
+        if let Some(d) = &self.damage {
+            o.insert("damage".to_string(), d.to_value());
+        }
         CValue::Obj(o)
     }
 }
@@ -689,6 +704,7 @@ impl VerifyReport {
 type Obj = BTreeMap<String, CValue>;
 
 /// A located failure before the stream name is attached.
+#[derive(Clone)]
 struct Found {
     kind: FailureKind,
     reason: &'static str,
@@ -1188,6 +1204,7 @@ impl<'a> CheckpointScan<'a> {
             anchor: start.anchor,
             failure: None,
             checked: Checked::default(),
+            damage: None,
         };
         CheckpointScan { stream, start, opts, report, before: None }
     }
@@ -1255,6 +1272,103 @@ impl<'a> CheckpointScan<'a> {
         }
         Ok(report)
     }
+}
+
+/// The payload of an entry, if its blob is there, and the digests of its rows of the role [`ROLE_REF`].
+type Content = (Option<Obj>, BTreeSet<[u8; 32]>);
+
+/// Steps 15 to 17 on the row at `p` with the sound header `o`: its blob rows, its payload and what it names.
+fn check_blobs<B: BlobSource + ?Sized>(
+    row: &StoredEntry,
+    p: u64,
+    o: &Obj,
+    opts: &VerifyOptions,
+    blobs: &mut B,
+    seen_blobs: &mut BTreeSet<[u8; 32]>,
+    checked: &mut Checked,
+) -> Result<Result<Content, Found>, ReadError> {
+    // 15. blob rows.
+    if row.refs.len() > MAX_ENTRY_REFS {
+        return Err(ReadError::InputLimit(format!("entry {p} has more than {MAX_ENTRY_REFS} blob rows")));
+    }
+    let mut payloads = Vec::new();
+    let mut refs = Vec::new();
+    let (mut sources, mut named_refs) = (BTreeSet::new(), BTreeSet::new());
+    for (role, d) in &row.refs {
+        if ![ROLE_PAYLOAD, ROLE_REF, ROLE_SOURCE].contains(&role.as_str()) {
+            return Ok(Err(found(FailureKind::Blob, "unknown_role", format!("role {:?}", echo(role)))));
+        }
+        let Some(d) = parse_digest(d) else {
+            return Ok(Err(found(FailureKind::Blob, "bad_ref", "blob digest is not sha256:<hex>")));
+        };
+        if role == ROLE_PAYLOAD {
+            payloads.push(d);
+        } else {
+            refs.push(d);
+            if role == ROLE_SOURCE {
+                sources.insert(d.0);
+            } else {
+                named_refs.insert(d.0);
+            }
+        }
+    }
+    let payload = match payloads.as_slice() {
+        [one] => *one,
+        [] => {
+            return Ok(Err(found(FailureKind::Blob, "payload_ref_missing", "no payload blob row")));
+        }
+        _ => {
+            return Ok(Err(found(FailureKind::Blob, "payload_ref_duplicate", "several payload rows")));
+        }
+    };
+    // 16. payload.
+    let mut content = None;
+    match blobs.payload(&payload)? {
+        None => checked.without_payload += 1,
+        Some(bytes) => {
+            if bytes.len() > MAX_PAYLOAD_BYTES || digest_bytes(&bytes) != payload {
+                return Ok(Err(found(FailureKind::Blob, "corrupt", format!("payload {payload}"))));
+            }
+            let named = match payload_matches(o, &bytes) {
+                Ok((fields, named)) => {
+                    content = Some(fields);
+                    named
+                }
+                Err(why) => {
+                    return Ok(Err(found(FailureKind::Blob, "payload_mismatch", why)));
+                }
+            };
+            // The rows are outside the hash; the record is not.
+            if let Some(d) = named.symmetric_difference(&sources).next() {
+                let what = if sources.contains(d) { "is no source of its record" } else { "has no source row" };
+                let detail = format!("blob {} {what}", Digest(*d));
+                return Ok(Err(found(FailureKind::Blob, "source_ref", detail)));
+            }
+        }
+    }
+    // 17. referenced blobs, each digest once per run.
+    refs.sort_by_key(|d| d.0);
+    refs.dedup();
+    for d in refs {
+        if seen_blobs.contains(&d.0) {
+            continue;
+        }
+        match blobs.check(&d)? {
+            BlobState::Sound => {}
+            BlobState::Missing => {
+                return Ok(Err(found(FailureKind::Blob, "missing", format!("blob {d}"))));
+            }
+            BlobState::Corrupt => {
+                return Ok(Err(found(FailureKind::Blob, "corrupt", format!("blob {d}"))));
+            }
+        }
+        if seen_blobs.len() >= opts.max_blobs {
+            return Err(ReadError::InputLimit(format!("more than {} distinct blobs", opts.max_blobs)));
+        }
+        seen_blobs.insert(d.0);
+        checked.blobs += 1;
+    }
+    Ok(Ok((content, named_refs)))
 }
 
 fn located(stream: &str, seq: Option<u64>, f: Found) -> Failure {
@@ -1338,96 +1452,14 @@ where
             fail(&mut report, Some(p), found(FailureKind::Link, reason, detail));
             return Ok(report);
         }
-        // 15. blob rows.
-        if row.refs.len() > MAX_ENTRY_REFS {
-            return Err(ReadError::InputLimit(format!("entry {p} has more than {MAX_ENTRY_REFS} blob rows")));
-        }
-        let mut payloads = Vec::new();
-        let mut refs = Vec::new();
-        let (mut sources, mut named_refs) = (BTreeSet::new(), BTreeSet::new());
-        for (role, d) in &row.refs {
-            if ![ROLE_PAYLOAD, ROLE_REF, ROLE_SOURCE].contains(&role.as_str()) {
-                fail(&mut report, Some(p), found(FailureKind::Blob, "unknown_role", format!("role {:?}", echo(role))));
-                return Ok(report);
-            }
-            let Some(d) = parse_digest(d) else {
-                fail(&mut report, Some(p), found(FailureKind::Blob, "bad_ref", "blob digest is not sha256:<hex>"));
-                return Ok(report);
-            };
-            if role == ROLE_PAYLOAD {
-                payloads.push(d);
-            } else {
-                refs.push(d);
-                if role == ROLE_SOURCE {
-                    sources.insert(d.0);
-                } else {
-                    named_refs.insert(d.0);
-                }
-            }
-        }
-        let payload = match payloads.as_slice() {
-            [one] => *one,
-            [] => {
-                fail(&mut report, Some(p), found(FailureKind::Blob, "payload_ref_missing", "no payload blob row"));
-                return Ok(report);
-            }
-            _ => {
-                fail(&mut report, Some(p), found(FailureKind::Blob, "payload_ref_duplicate", "several payload rows"));
+        // 15 to 17.
+        let (content, named_refs) = match check_blobs(&row, p, &o, opts, blobs, &mut seen_blobs, &mut report.checked)? {
+            Ok(x) => x,
+            Err(f) => {
+                fail(&mut report, Some(p), f);
                 return Ok(report);
             }
         };
-        // 16. payload.
-        let mut content = None;
-        match blobs.payload(&payload)? {
-            None => report.checked.without_payload += 1,
-            Some(bytes) => {
-                if bytes.len() > MAX_PAYLOAD_BYTES || digest_bytes(&bytes) != payload {
-                    fail(&mut report, Some(p), found(FailureKind::Blob, "corrupt", format!("payload {payload}")));
-                    return Ok(report);
-                }
-                let named = match payload_matches(&o, &bytes) {
-                    Ok((fields, named)) => {
-                        content = Some(fields);
-                        named
-                    }
-                    Err(why) => {
-                        fail(&mut report, Some(p), found(FailureKind::Blob, "payload_mismatch", why));
-                        return Ok(report);
-                    }
-                };
-                // The rows are outside the hash; the record is not.
-                if let Some(d) = named.symmetric_difference(&sources).next() {
-                    let what = if sources.contains(d) { "is no source of its record" } else { "has no source row" };
-                    let detail = format!("blob {} {what}", Digest(*d));
-                    fail(&mut report, Some(p), found(FailureKind::Blob, "source_ref", detail));
-                    return Ok(report);
-                }
-            }
-        }
-        // 17. referenced blobs, each digest once per run.
-        refs.sort_by_key(|d| d.0);
-        refs.dedup();
-        for d in refs {
-            if seen_blobs.contains(&d.0) {
-                continue;
-            }
-            match blobs.check(&d)? {
-                BlobState::Sound => {}
-                BlobState::Missing => {
-                    fail(&mut report, Some(p), found(FailureKind::Blob, "missing", format!("blob {d}")));
-                    return Ok(report);
-                }
-                BlobState::Corrupt => {
-                    fail(&mut report, Some(p), found(FailureKind::Blob, "corrupt", format!("blob {d}")));
-                    return Ok(report);
-                }
-            }
-            if seen_blobs.len() >= opts.max_blobs {
-                return Err(ReadError::InputLimit(format!("more than {} distinct blobs", opts.max_blobs)));
-            }
-            seen_blobs.insert(d.0);
-            report.checked.blobs += 1;
-        }
         // 18. checkpoints and the trusted head at this sequence.
         if let Some((id, head)) = checkpoints.differing(p, hash)? {
             let f = Found {

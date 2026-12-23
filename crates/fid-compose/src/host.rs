@@ -134,6 +134,14 @@ impl HostError {
     pub(crate) fn from_journal(e: &JournalError) -> HostError {
         HostError::Store { code: e.code().to_string(), detail: e.to_string(), holder: None, advice: None }
     }
+
+    /// The same with what is damaged in the journal in `store`, if this is such an error.
+    pub(crate) fn about_damage(mut self, store: &Store) -> HostError {
+        if let HostError::Store { detail, .. } = &mut self {
+            *detail = crate::compose::damaged::tell(store, invariant(detail)).detail().as_untrusted_str().to_string();
+        }
+        self
+    }
 }
 
 impl fmt::Display for HostError {
@@ -351,6 +359,7 @@ pub struct InProcessHost {
     roots: Roots,
     catalog_settings: Option<PathBuf>,
     desk: Box<dyn RunDesk>,
+    reads_damaged: bool,
 }
 
 impl fmt::Debug for InProcessHost {
@@ -401,6 +410,13 @@ impl InProcessHost {
     /// build. Without it the command is refused. Call it before a project is opened.
     pub fn with_verifier(mut self, program: PathBuf) -> InProcessHost {
         self.composition.set_verifier(program);
+        self
+    }
+
+    /// Opens a project for reading also if its state cannot be read because it is damaged. The history can then
+    /// be checked and listed, and every other command that needs the project says what is damaged (D-134).
+    pub fn reading_damaged(mut self) -> InProcessHost {
+        self.reads_damaged = true;
         self
     }
 
@@ -463,6 +479,7 @@ impl InProcessHost {
             roots,
             catalog_settings: None,
             desk: Box::new(Quiet),
+            reads_damaged: false,
         })
     }
 
@@ -597,7 +614,14 @@ impl InProcessHost {
         };
         let (uuid, found) = opened.lock_warnings();
         self.composition.warnings().lock_taken(uuid, found);
-        let (bus, guard) = self.composition.compose_project(opened).map_err(|e| HostError::bus(&e))?.into_parts();
+        let store = opened.scan_store();
+        let composed = self.composition.compose_project(opened).or_else(|e| {
+            if self.reads_damaged && mode == OpenMode::Read {
+                return self.composition.unreadable_project(store, e);
+            }
+            Err(crate::compose::damaged::tell(&store, e))
+        });
+        let (bus, guard) = composed.map_err(|e| HostError::bus(&e))?.into_parts();
         let Some(port) = self.port.as_mut() else { return Err(HostError::Bus(self.closed.clone())) };
         // Attach before the transport is handed out: a pending upgrade is recorded first. A
         // failed attach leaves the port on the no-project bus; the project is released.

@@ -73,7 +73,7 @@ pub struct AgentHost(InProcessHost);
 impl AgentHost {
     /// `host` has to have the port of the agent the session is for ([`InProcessHost::for_agent`]).
     pub fn new(host: InProcessHost) -> AgentHost {
-        AgentHost(host)
+        AgentHost(host.reading_damaged())
     }
 }
 
@@ -129,6 +129,11 @@ impl HeadlessHost for AgentHost {
                 Err(e) if e.reason() == "bad_root" => {
                     access = Access::ReadOnly { reason: "it is below a root for reading only".to_string() };
                     host.open_project(handle, OpenMode::Read).map_err(|e| failure(&e))?;
+                }
+                // An agent may look at the history of a damaged project and say what is damaged.
+                Err(e) if e.code() == "internal" || e.code() == "chain_invalid" => {
+                    host.open_project(handle, OpenMode::Read).map_err(|_| failure(&e))?;
+                    access = Access::ReadOnly { reason: e.to_string() };
                 }
                 Err(e) => return Err(failure(&e)),
             }
