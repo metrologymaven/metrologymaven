@@ -75,7 +75,8 @@ pub struct Around {
     /// a spot of the face without a point within the limits, as a diameter in metres. `None` when there is no such
     /// point.
     pub could_miss: Option<f64>,
-    /// No point of the face was measured right at the place.
+    /// No point of the face that can be judged was measured right at the place, or one that cannot be judged was: a
+    /// value there may come from it.
     pub nothing_here: bool,
     /// The thickness of the part at the place in metres where the limits reach through it.
     pub thin: Option<f64>,
@@ -688,7 +689,9 @@ impl Project {
                             return Err(Error::new("scan.cloud.cancelled"));
                         }
                         if slack.is_none() {
-                            seen.told.unplaced += u64::from(site.holds(source.place(i)?));
+                            let at = source.place(i)?;
+                            seen.told.unplaced += u64::from(site.holds(at));
+                            seen.doubt(&site, at, usual);
                             continue;
                         }
                         found.push((i, site.of(source.place(i)?, source.normal(i)?, allowed.near())?));
@@ -736,7 +739,7 @@ impl Allowed {
     /// How far registrations may have a scan off, by their own word; `None` when one did not settle or cannot say.
     /// Of a global one nothing is known, which speaks against the place as a whole.
     fn slack(fits: &[PairFit]) -> Option<f64> {
-        fits.iter().try_fold(0., |sum, f| match f.pose_uncertainty {
+        fits.iter().try_fold(0., |sum, f| match f.pose_uncertainty_at_least {
             _ if f.warnings.contains(&"not_converged") => None,
             Some(u) => Some(sum + u),
             None if f.warnings.iter().all(|w| *w == "pose_not_known") => Some(sum),
@@ -782,16 +785,33 @@ struct Seen {
     /// The feet of the points within the limits, and those of all points of the face.
     within: Vec<V3>,
     face: Vec<V3>,
+    /// The feet of points that lie on one side of a limit only if their scan is placed well.
+    unsure: Vec<V3>,
+    /// A point of a scan that is not judged at all lies right at the place.
+    doubtful: bool,
     /// The smallest distance between the points of the face in one scan.
     spacing: f64,
 }
 impl Default for Seen {
     fn default() -> Self {
-        let (deviations, within, face) = (Vec::new(), Vec::new(), Vec::new());
-        Seen { told: Around::default(), deviations, within, face, spacing: f64::INFINITY }
+        Seen {
+            told: Around::default(),
+            deviations: Vec::new(),
+            within: Vec::new(),
+            face: Vec::new(),
+            unsure: Vec::new(),
+            doubtful: false,
+            spacing: f64::INFINITY,
+        }
     }
 }
 impl Seen {
+    /// Notes a point of a scan that is not judged.
+    fn doubt(&mut self, site: &Site<'_>, at: V3, spacing: f64) {
+        let ([u, v], up) = site.seen(at);
+        let here = HERE * spacing;
+        self.doubtful |= u * u + v * v <= here * here && up.abs() <= site.probe.search_radius;
+    }
     /// Counts a point; whether it is one of the face that was not left out.
     fn take(&mut self, by: &Judge<'_>, foot: V3, of: Of, (root, index): (Uuid, u64), left_out: bool) -> bool {
         let (lower, upper) = (by.allowed.lower, by.allowed.upper);
@@ -818,6 +838,7 @@ impl Seen {
                 };
                 if !sure {
                     t.unplaced += u64::from(inside);
+                    self.unsure.push(foot);
                     return false;
                 }
                 self.face.push(foot);
@@ -863,7 +884,8 @@ impl Seen {
             let v = [0, 1, 2].map(|k| q[k] - site.probe.position[k]);
             dot(v, v)
         };
-        told.nothing_here = !self.face.iter().any(|q| off(q) <= here * here);
+        let near = |all: &[V3]| all.iter().any(|q| off(q) <= here * here);
+        told.nothing_here = self.doubtful || near(&self.unsure) || !near(&self.face);
         let reach = 0. - allowed.lower - TOGETHER;
         told.thin = if reach > 0. { site.thickness(site.probe.position, reach)? } else { None };
         told.could_miss = site.could_miss(&self.within)?;

@@ -480,10 +480,12 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
             of: o.within + o.outside + o.left_out,
             by: who,
         });
-        // A mesh across a gap is no measurement, unless its value shows that something is wrong.
+        // A mesh across a gap is no measurement, unless its value shows that something is wrong. And a point of a
+        // scan that may lie elsewhere shows neither.
         let within = |v: &f64| (q.point.lower..=q.point.upper).contains(v);
-        let nothing = around.as_ref().is_some_and(|o| o.nothing_here && o.left_out == 0 && o.unplaced == 0);
-        let value = value.filter(|v| !(nothing && within(v)));
+        let nothing = around.as_ref().is_some_and(|o| o.nothing_here && o.left_out == 0);
+        let doubted = around.as_ref().is_some_and(|o| o.unplaced > 0);
+        let value = value.filter(|v| !(nothing && (doubted || within(v))));
         let statement = match env.statements.get(&q.id) {
             Some(s) => s.clone(),
             None => {
@@ -504,7 +506,7 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
         let small = SMALL * (q.point.upper - q.point.lower);
         let mut fits = before.iter().flat_map(|(_, t)| &t.fits);
         let doubtful = (followed && env.pose_doubts.is_some_and(|d| d.iter().any(|d| d != "not_aligned")))
-            || fits.any(|f| !f.warnings.is_empty() || f.pose_uncertainty.is_none_or(|u| u > small));
+            || fits.any(|f| !f.warnings.is_empty() || f.pose_uncertainty_at_least.is_none_or(|u| u > small));
         let no_uncertainty = statement.class() == EvidenceClass::Uec0;
         let mut item = Item {
             char: q.id.clone(),

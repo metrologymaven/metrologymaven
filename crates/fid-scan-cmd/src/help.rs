@@ -15,7 +15,8 @@ const HELP: &[(&str, &str)] = &[
         "cloud.register_pair",
         "Moves one scan onto another and makes a new version of it. Give a start with --alignment, or with \
          --rotation and --translation, when they do not lie near each other already. --dof-locks is a list such \
-         as tz,rx,ry.",
+         as tz,rx,ry. pose_uncertainty_at_least is a lower bound: the real error of the pose is often several times \
+         larger.",
     ),
     (
         "cloud.remove_outliers",

@@ -101,7 +101,8 @@ fn words(around: Option<&Around>, radius: f64) -> String {
         (_, out) => format!("{out} of {all} measured points of this face are outside the limits."),
     });
     if a.nothing_here && all > 0 {
-        said.push("None of them was measured right at the place.".to_owned());
+        let how = if a.unplaced > 0 { "No point that could be judged" } else { "None of them" };
+        said.push(format!("{how} was measured right at the place."));
     }
     if a.unclear > 0 {
         said.push(format!(

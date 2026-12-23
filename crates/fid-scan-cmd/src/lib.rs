@@ -120,7 +120,7 @@ impl Registration {
         let doubt = |code, words: &str| PairFit {
             warnings: vec![code],
             condition_number: None,
-            pose_uncertainty: None,
+            pose_uncertainty_at_least: None,
             weakness: Some(words.into()),
         };
         let unknown = "it is not known how well this registration fixes the pose of the scans";
@@ -137,8 +137,9 @@ impl Registration {
 pub struct PairFit {
     pub warnings: Vec<&'static str>,
     pub condition_number: Option<f64>,
-    /// Predicted standard deviation in metres of the point that the pose places worst.
-    pub pose_uncertainty: Option<f64>,
+    /// At least so large is the standard deviation in metres of the point that the pose places worst. It is a lower
+    /// bound and no uncertainty.
+    pub pose_uncertainty_at_least: Option<f64>,
     /// The warning about a weak pose in words, with the direction it is weak in.
     pub weakness: Option<String>,
 }

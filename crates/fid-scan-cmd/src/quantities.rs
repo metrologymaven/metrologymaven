@@ -45,7 +45,7 @@ const LENGTHS: &[(&str, &str)] = &[
     ("mesh.fill_hole", "holes[].perimeter_m"),
     ("mesh.close", "holes[].perimeter_m"),
     ("cloud.register_", "fit.rms fit.scans[].origin_moved fit.pairs[].rms fit.pairs[].max"),
-    ("cloud.register_pair", "max_corr_distance overlap_distance pose_uncertainty"),
+    ("cloud.register_pair", "max_corr_distance overlap_distance pose_uncertainty_at_least"),
     ("mesh.polygonize_", "largest_deviation largest_point_distance max_gap resolution"),
     ("mesh.polygonize_scans", "grid_origin[] overlap_distance"),
     ("mesh.smooth", "max_displacement rms_displacement"),

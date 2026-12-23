@@ -104,7 +104,7 @@ pub(super) fn run(p: &Project, a: &Args) -> Result<Pending> {
         ("max_corr_distance", CValue::Num(out.max_corr_distance)),
         ("leverage", out.leverage.map_or(CValue::Null, CValue::Num)),
         ("overlap_distance", CValue::Num(out.overlap_distance)),
-        ("pose_uncertainty", out.pose_uncertainty.map_or(CValue::Null, CValue::Num)),
+        ("pose_uncertainty_at_least", out.pose_uncertainty_at_least.map_or(CValue::Null, CValue::Num)),
         ("fit", cloud::fit(&out.report)),
         ("registration", registration),
         ("weakness", out.weakness.as_deref().map_or(CValue::Null, text)),
@@ -114,7 +114,7 @@ pub(super) fn run(p: &Project, a: &Args) -> Result<Pending> {
     let fit = PairFit {
         warnings: out.warnings,
         condition_number: out.condition_number,
-        pose_uncertainty: out.pose_uncertainty,
+        pose_uncertainty_at_least: out.pose_uncertainty_at_least,
         weakness: out.weakness,
     };
     let outputs = match out.versions {

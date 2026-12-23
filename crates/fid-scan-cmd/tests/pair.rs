@@ -212,7 +212,7 @@ fn one_command_registers_two_noisy_scans() {
 
     // The predicted uncertainty is that of the design at the far end of the moving scan: about 14 um of
     // residual with a pose that turns 3, 6 and 7 urad about the overlap, up to 0.11 m away.
-    let predicted = num(field(&report, "pose_uncertainty"));
+    let predicted = num(field(&report, "pose_uncertainty_at_least"));
     assert!((0.5e-6..2e-6).contains(&predicted) && num(field(&report, "leverage")) < 0.2, "{predicted}");
     // From the point spacing: three times about 0.23 mm. The first run looked further.
     assert!((0.0006..0.0008).contains(&num(field(&report, "overlap_distance"))), "{report:?}");
@@ -302,4 +302,42 @@ fn an_alignment_or_a_pose_maps_between_frames() {
     fresh.elements.insert(id(7), to_fixed);
     fresh.elements.insert(id(8), p.elements[&id(8)].clone());
     replays(&p, fresh);
+}
+
+/// A thin plate: many points on its top, a few on its ends. With a part of the points only, too few hold it along x.
+#[test]
+fn a_direction_that_few_points_hold_is_named() {
+    let (mut points, mut normals) = (Vec::new(), Vec::new());
+    let mut add = |q: V3, n: V3| (points.push(q), normals.push(n));
+    for (i, j) in (0..100).flat_map(|i| (0..100).map(move |j| (f64::from(i), f64::from(j)))) {
+        add([4e-4 * i, 4e-4 * j, 0.], [0., 0., 1.]);
+    }
+    for (end, k) in (0..150).flat_map(|k| [(-1., f64::from(k)), (1., f64::from(k))]) {
+        add([0.02 + end * 0.0201, 2.6e-4 * k, -1e-4], [end, 0., 0.]);
+        for row in [-1e-4, -2e-4, -3e-4] {
+            add([2.6e-4 * k, 0.02 + end * 0.0201, row], [0., end, 0.]);
+        }
+    }
+    for turn in [0., 0.7] {
+        let m = Transform::Rigid(motion([0., 0., 1.], turn, [0.; 3], [0.; 3]));
+        let put: Vec<V3> = points.iter().map(|q| m.apply_point(q).unwrap()).collect();
+        let faces: Vec<V3> = normals.iter().map(|n| m.apply_dir(n).unwrap()).collect();
+        let mut p = Project::default();
+        p.elements.insert(id(1), oriented(&put, &faces));
+        let off = Transform::Rigid(motion([0.6, 0., 0.8], 0.001, [0.; 3], [5e-5, 3e-5, 1e-5]));
+        let moved: Vec<V3> = put.iter().map(|q| off.apply_point(q).unwrap()).collect();
+        let faces: Vec<V3> = faces.iter().map(|n| off.apply_dir(n).unwrap()).collect();
+        p.elements.insert(id(2), oriented(&moved, &faces));
+        let line = format!("cloud register-pair --moving {} --fixed {}", id(2), id(1));
+        let warned =
+            |report: &fid_canon::CValue| list(field(report, "warnings")).iter().any(|w| string(w) == "few_points_hold");
+        let (_, report) = cli(&mut p, &line).unwrap();
+        assert!(!warned(&report), "{report:?}");
+        let (_, report) = cli(&mut p, &format!("{line} --max-samples 2500")).unwrap();
+        assert!(warned(&report), "{report:?}");
+        let words = string(field(&report, "weakness")).to_owned();
+        let along: Vec<f64> = words.split(['(', ')']).nth(1).unwrap().split(", ").map(|v| v.parse().unwrap()).collect();
+        assert!((along[0] - turn.cos()).abs() < 0.02 && (along[1] - turn.sin()).abs() < 0.02, "{words}");
+        assert!(words.contains("--max-samples"), "{words}");
+    }
 }
