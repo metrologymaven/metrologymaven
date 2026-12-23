@@ -381,6 +381,45 @@ def metres(s):
     s.finish([s.solid(s.shell(cube(s, b=(0.02, 0.02, 0.02))))])
 
 
+def capped(s, r, h, z0):
+    """A cylinder of radius `r` from z = 0 to `h` (none when `h` is 0) under the part of a ball around
+    (0, 0, z0) that lies above its rim. No face has a seam."""
+    rings = []
+    for z in ([0.0, h] if h else [0.0]):
+        circle = s.add(f"CIRCLE('',#{s.place((0, 0, z))},{num(r)})")
+        v = s.vertex((r, 0, z))
+        rings.append(s.edge(v, v, circle))
+    top = h
+    ball = s.add(f"SPHERICAL_SURFACE('',#{s.place((0, 0, z0))},{num(math.hypot(r, top - z0))})")
+    floor = s.add(f"PLANE('',#{s.place(z=(0, 0, -1))})")
+    faces = [s.face([s.bound(s.loop([(rings[0], False)]))], floor)]
+    if h:
+        side = s.add(f"CYLINDRICAL_SURFACE('',#{s.place()},{num(r)})")
+        faces.append(s.face([s.bound(s.loop([(rings[0], True)])), s.bound(s.loop([(rings[1], False)]), False)], side))
+    faces.append(s.face([s.bound(s.loop([(rings[-1], True)]))], ball))
+    s.finish([s.solid(s.shell(faces))])
+
+
+@case("Half a ball of 20 mm radius on its disc. Neither face has a seam.")
+def half_ball(s):
+    capped(s, 20.0, 0.0, 0.0)
+
+
+@case("A pin of 10 mm radius and 20 mm length with half a ball on its end, which goes on smoothly. No seams.")
+def dome(s):
+    capped(s, 10.0, 20.0, 20.0)
+
+
+@case("A pin of 10 mm radius with a flat cap: the smaller part of a ball of 25 mm radius. No seams.")
+def flat_cap(s):
+    capped(s, 10.0, 20.0, 20.0 - math.sqrt(525.0))
+
+
+@case("A pin of 10 mm radius with a knob: the larger part of a ball of 25 mm radius. No seams.")
+def knob(s):
+    capped(s, 10.0, 20.0, 20.0 + math.sqrt(525.0))
+
+
 def main():
     bad = []
     for name, make in CASES.items():

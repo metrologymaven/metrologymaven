@@ -12,8 +12,10 @@
 //! - Two faces of a closed shell run along a common edge in opposite directions
 //!   (the plan of the body looks at that).
 //! - From far away one sees the outside of the outer shell, and the inside of the shell of a void.
+//!
+//! Faces on surfaces without an end have a rule of their own ([`super::region`]).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use fid_geo_cad::{
     classify_uv, Adjacency, Body, EntityIx, Face, FaceIx, Pcurves, Sense, TopologyId, TrimClass, TrimIndex,
@@ -23,6 +25,7 @@ use fid_geo_dist::{FaceError, FaceHit, FaceProjection, FaceProjector, FaceQueryO
 use fid_geo_nurbs::{AnalyticSurface, Curve, Surface};
 
 use super::extent::Corners;
+use super::region::{regions, Regions};
 use super::{BrepError, Run};
 use crate::geom::place::{dot, sub};
 
@@ -56,6 +59,13 @@ pub(super) struct Sides {
     pub blind: Vec<(u64, &'static str)>,
     /// Faces whose sense and bounds contradict each other.
     pub turned: BTreeSet<u64>,
+    /// Faces that are the larger part of a surface without an end, when the shape does not say that this
+    /// part is meant.
+    pub unsure: BTreeSet<u64>,
+    /// Faces that are half of such a surface, when the shape does not say which half is meant.
+    pub half: BTreeSet<u64>,
+    /// All faces on such a surface of which the shape does not say which part is meant.
+    pub open: BTreeSet<u64>,
     /// Faces that show the wrong side while others of their shell show the right one. The turned one can
     /// be a neighbour, so they are named only when nothing else names it.
     pub shown: BTreeSet<u64>,
@@ -187,6 +197,8 @@ pub(super) fn look(
 ) -> Result<Sides, BrepError> {
     let mut out = Sides::default();
     let mut ready: Vec<(FaceIx, FaceProjector<'_>)> = Vec::new();
+    let mut indexes: BTreeMap<FaceIx, TrimIndex> = BTreeMap::new();
+    let mut against: BTreeSet<FaceIx> = BTreeSet::new();
     for f in body.faces() {
         run.step(number(f.id()).unwrap_or(entity), 0)?;
         let Some(EntityIx::Face(ix)) = body.lookup(f.id()) else { continue };
@@ -206,12 +218,23 @@ pub(super) fn look(
                 if let Ok(index) = TrimIndex::build(body, pcurves, ix) {
                     if contradicts(f, &index) == Some(true) {
                         out.turned.insert(n);
+                        against.insert(ix);
                     }
+                    indexes.insert(ix, index);
                 }
             }
             Err(e) => out.blind.push((n, reason(&e))),
         }
     }
+    run.step(entity, 0)?;
+    let Regions { turned, open, large, half } = regions(body, pcurves, &indexes, &against);
+    let numbers = |set: BTreeSet<FaceIx>| -> Vec<u64> {
+        set.into_iter().filter_map(|ix| Some(body.face(ix).map(|f| number(f.id()))?.unwrap_or(entity))).collect()
+    };
+    out.turned.extend(numbers(turned));
+    out.open.extend(numbers(open));
+    out.unsure.extend(numbers(large));
+    out.half.extend(numbers(half));
     let Ok(incid) = Incid::from_parts(Adjacency::build(body), pcurves.clone()) else { return Ok(out) };
     let middle = [0, 1, 2].map(|k| (lo[k] + hi[k]) * 0.5);
     let d = sub(hi, lo);

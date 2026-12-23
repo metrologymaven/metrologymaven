@@ -153,3 +153,12 @@ fn scans_stay_apart_and_bad_points_are_refused() {
     assert_eq!(e, IoError::Malformed { at: AT, reason: "non_finite_coordinate" });
     assert_eq!((sink.points(one), sink.points(two), sink.points(empty)), (2, 1, 0));
 }
+
+/// A scan that no command could load is told before its chunks are made.
+#[test]
+fn a_scan_larger_than_a_command_can_load_is_told() {
+    // 24 bytes of place, 4 of intensity and 3 of colour.
+    let config = SinkConfig { scan_bytes: 31 * 1000, ..SinkConfig::default() };
+    assert_eq!(pushed(1000, &[300], config).0.too_large(), None);
+    assert_eq!(pushed(1001, &[300], config).0.too_large(), Some([1001, 1000]));
+}

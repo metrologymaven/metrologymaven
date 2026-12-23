@@ -29,7 +29,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 pub(crate) const WORLD: FrameRef = FrameRef::from_bytes([0; 16]);
 /// Entity kind of a stored payload: `{"bytes"}`, keyed by its address.
 pub(crate) const BLOB: &str = "ImportedBlob";
-/// Decoded elements are kept up to this many bytes, and a cloud larger than this is refused.
+/// Decoded elements are kept up to this many bytes.
 const CACHE_BYTES: u64 = 2 << 30;
 
 /// Imported geometry in metres.
@@ -240,7 +240,7 @@ impl Assets {
         }
         if CloudDoc::is(&bytes) {
             let store = Chunks(&self.store);
-            let cloud = doc::read(&bytes, &store, CACHE_BYTES).map_err(storage)?;
+            let cloud = doc::read(&bytes, &store, doc::LOAD_BYTES).map_err(storage)?;
             let cloud = doc::placed(&cloud.0, cloud.1).map_err(storage)?;
             // The payload is a short document: the points are what takes memory.
             let size = (cloud.len() as u64).saturating_mul(ChannelSet::of(cloud.attributes()).record_bytes());

@@ -30,10 +30,12 @@ pub struct SinkConfig {
     pub cap_bytes: u64,
     /// Bytes of points that any import may have, however small its file is.
     pub small_file_bytes: u64,
+    /// The most bytes of points of one scan: a command holds a cloud in memory.
+    pub scan_bytes: u64,
 }
 impl Default for SinkConfig {
     fn default() -> SinkConfig {
-        SinkConfig { memory_bytes: 64 << 20, cap_bytes: 1 << 30, small_file_bytes: 1 << 30 }
+        SinkConfig { memory_bytes: 64 << 20, cap_bytes: 1 << 30, small_file_bytes: 1 << 30, scan_bytes: 2 << 30 }
     }
 }
 impl SinkConfig {
@@ -206,6 +208,12 @@ impl PointSink {
         }
         self.resident = 0;
         Ok(())
+    }
+
+    /// The first scan that no command could load: how many points it has, and how many it could have.
+    pub fn too_large(&self) -> Option<[u64; 2]> {
+        let most = |s: &Scan| self.config.scan_bytes / record_bytes(s.channels).max(1);
+        self.scans.iter().find(|s| s.points > most(s)).map(|s| [s.points, most(s)])
     }
 
     /// Memory that [`PointSink::commit`] needs beyond what `push` charged to its budget. The caller

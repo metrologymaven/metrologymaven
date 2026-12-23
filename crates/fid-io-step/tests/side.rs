@@ -154,3 +154,105 @@ fn an_edge_a_little_off_its_surface_is_trimmed_for_a_comparison() {
     let off = got.adjustments.iter().find(|a| a.code == AdjustmentCode::TrimmedAtTolerance).unwrap();
     assert!((off.value.unwrap() - 5e-8).abs() < 1e-9, "{off:?}");
 }
+
+/// Whether a comparison with this body is refused.
+fn refused(b: &StepBody) -> bool {
+    !(b.turned.is_empty() && b.unsure.is_empty() && b.blind.is_empty() && b.omitted.is_empty())
+}
+
+fn all_files() -> Vec<PathBuf> {
+    let mut names: Vec<PathBuf> = ["hand", "occt"]
+        .iter()
+        .flat_map(|d| std::fs::read_dir(dir().join(d)).unwrap())
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "stp"))
+        .collect();
+    names.sort();
+    names
+}
+
+/// Half a ball without a seam: which half is meant cannot be told, and the import says so.
+fn told(b: &StepBody) -> bool {
+    b.adjustments.iter().any(|a| a.code == AdjustmentCode::SideUnknown)
+}
+
+/// What is known of a face on a ball without a seam.
+#[test]
+fn a_ball_without_a_seam_is_read_when_the_part_is_known() {
+    let of = |name: &str| read(&records(&format!("hand/{name}.stp"))).remove(0);
+    let ball = |r: f64, z: f64| std::f64::consts::PI * z * z * (3.0 * r - z) / 3.0;
+    let pin = std::f64::consts::PI * 100.0 * 20.0;
+    for (name, size) in [
+        ("dome", pin + ball(10.0, 10.0)),
+        ("flat_cap", pin + ball(25.0, 25.0 - 525f64.sqrt())),
+        ("half_ball", ball(20.0, 20.0)),
+    ] {
+        let b = of(name);
+        assert!(!refused(&b), "{name}");
+        assert_eq!(told(&b), name == "half_ball", "{name}");
+        assert!((volume(&b) - size).abs() < 1e-4 * size, "{name}: {} {size}", volume(&b));
+    }
+    // The larger part could be the smaller one with a wrong flag.
+    let knob = of("knob");
+    assert_eq!((knob.turned.len(), knob.unsure.len()), (0, 1));
+}
+
+/// Most faces of one file that are turned: of a larger part they are spread over all of it.
+const MOST_FACES: usize = 16;
+
+/// Turns the faces of a file, one after the other. Returns the number of faces, that of the refused files, and
+/// those that are neither refused, nor right, nor named as unknown.
+fn turned_one_by_one(path: &Path) -> (usize, usize, Vec<String>) {
+    let (mut wrong, mut flags, mut refusals) = (Vec::new(), 0, 0);
+    let name = path.file_name().unwrap().to_str().unwrap().to_string();
+    let good = records(path.to_str().unwrap());
+    let want = read(&good);
+    if want.iter().any(|b| refused(b) || !b.body.shells().iter().all(|s| s.closed())) {
+        return (0, 0, wrong);
+    }
+    let sizes: Vec<f64> = want.iter().map(volume).collect();
+    let faces: Vec<usize> = (0..good.len()).filter(|&i| is_face(&good[i])).collect();
+    for &at in faces.iter().step_by(faces.len().div_ceil(MOST_FACES).max(1)) {
+        let mut bad = good.clone();
+        turn(&mut bad[at]);
+        let got = read(&bad);
+        assert_eq!(got.len(), want.len(), "{name}");
+        flags += 1;
+        if got.iter().any(refused) {
+            refusals += 1;
+            continue;
+        }
+        for (g, w) in got.iter().zip(&sizes) {
+            let g = volume(g);
+            if (g - w).abs() > 1e-6 * w.abs() && !got.iter().any(told) {
+                wrong.push(format!("{name} #{}: {g} mm3, not {w}", number(&good[at])));
+            }
+        }
+    }
+    (flags, refusals, wrong)
+}
+
+/// Faces of every body with one wrong flag, one after the other: the body is refused, or it is the right one.
+#[test]
+fn one_wrong_flag_never_gives_a_wrong_body_in_silence() {
+    // A name with `__` is one of the same parts in another dialect.
+    let files: Vec<PathBuf> =
+        all_files().into_iter().filter(|p| !p.file_name().unwrap().to_str().unwrap().contains("__")).collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let work = || {
+        let mut seen = (0, 0, Vec::new());
+        while let Some(path) = files.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+            let (flags, refusals, wrong) = turned_one_by_one(path);
+            seen = (seen.0 + flags, seen.1 + refusals, [seen.2, wrong].concat());
+        }
+        seen
+    };
+    let all: Vec<_> = std::thread::scope(|s| {
+        let running: Vec<_> = (0..4).map(|_| s.spawn(work)).collect();
+        running.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    let wrong: Vec<String> = all.iter().flat_map(|a| a.2.clone()).collect();
+    let (flags, refusals): (usize, usize) = (all.iter().map(|a| a.0).sum(), all.iter().map(|a| a.1).sum());
+    assert!(wrong.is_empty(), "{} of {flags}:\n{}", wrong.len(), wrong.join("\n"));
+    assert!(refusals > 100, "{refusals} of {flags}");
+}
