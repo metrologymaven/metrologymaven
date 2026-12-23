@@ -56,6 +56,7 @@ if [ "${1:-}" = person ]; then
     update)
         # What is in the projects. A newer version may say more about it.
         elements() { sed 's/.*"elements":\(.*\),"next":.*/\1/'; }
+        # shellcheck disable=SC2016 # for the other shell
         ask='for p in block scan; do
             export FID_PROJECT=root:work/$p; fid project list-elements --json && fid journal verify-chain --json || exit 1
         done'
