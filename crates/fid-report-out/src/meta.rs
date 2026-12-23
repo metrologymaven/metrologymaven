@@ -7,6 +7,7 @@ use crate::sink::ExportError;
 use fid_canon::{to_canonical_bytes, CValue};
 use fid_report::bind::{FormatterVersion, ResolvedReport};
 use fid_types::Digest;
+use std::collections::BTreeMap;
 
 /// The `schema` member of the record.
 pub const EXPORT_META_SCHEMA: &str = "export_meta@1";
@@ -37,6 +38,14 @@ impl RendererVersion {
     }
 }
 
+/// A file that an export of several files wrote beside its record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportedFile {
+    pub name: String,
+    pub bytes: u64,
+    pub sha256: Digest,
+}
+
 /// The metadata record (`REQ-RPT.OUTPUT.META-001`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportMeta {
@@ -47,6 +56,8 @@ pub struct ExportMeta {
     /// Sorted, each once.
     formatters: Vec<FormatterVersion>,
     renderer: RendererVersion,
+    /// Of an export of several files.
+    files: Vec<ExportedFile>,
 }
 
 impl ExportMeta {
@@ -61,7 +72,34 @@ impl ExportMeta {
             kernel_version: from.kernel_version.clone(),
             formatters,
             renderer,
+            files: vec![],
         }
+    }
+
+    /// Names the `files` that the export writes beside the record, so that a later one knows its own again.
+    pub fn with_files(mut self, files: Vec<ExportedFile>) -> ExportMeta {
+        self.files = files;
+        self
+    }
+
+    /// The files that the record `bytes` names. None if it is no record of an export or an older one, which does not
+    /// say what it wrote.
+    pub fn files_in(bytes: &[u8]) -> Option<Vec<ExportedFile>> {
+        let CValue::Obj(record) = fid_canon::parse(bytes).ok()? else { return None };
+        if record.get("schema") != Some(&CValue::Str(EXPORT_META_SCHEMA.to_owned())) {
+            return None;
+        }
+        let Some(CValue::Arr(files)) = record.get("files") else { return None };
+        let file = |file: &CValue| {
+            let CValue::Obj(file) = file else { return None };
+            let text = |key: &str| if let Some(CValue::Str(s)) = file.get(key) { Some(s.as_str()) } else { None };
+            Some(ExportedFile {
+                name: text("name")?.to_owned(),
+                bytes: text("bytes")?.parse().ok()?,
+                sha256: Digest::parse(text("sha256")?).ok()?,
+            })
+        };
+        files.iter().map(file).collect()
     }
 
     /// The record as RFC 8785 canonical JSON.
@@ -69,7 +107,7 @@ impl ExportMeta {
         let text = |s: &str| CValue::Str(s.to_owned());
         let version = |id: &str, version: &str| object([("id", text(id)), ("version", text(version))]);
         let template = self.template.as_ref().map(|(id, v)| version(id, &v.to_string()));
-        let record = object([
+        let mut record = BTreeMap::from([
             ("formatters", CValue::Arr(self.formatters.iter().map(FormatterVersion::to_value).collect())),
             ("kernel_version", text(&self.kernel_version)),
             ("renderer", version(&self.renderer.id, &self.renderer.version)),
@@ -77,6 +115,14 @@ impl ExportMeta {
             ("schema", text(EXPORT_META_SCHEMA)),
             ("template", template.unwrap_or(CValue::Null)),
         ]);
+        let file = |f: &ExportedFile| {
+            let bytes = f.bytes.to_string();
+            object([("bytes", text(&bytes)), ("name", text(&f.name)), ("sha256", text(f.sha256.as_str()))])
+        };
+        if !self.files.is_empty() {
+            record.insert("files", CValue::Arr(self.files.iter().map(file).collect()));
+        }
+        let record = CValue::Obj(record.into_iter().map(|(key, value)| (key.to_owned(), value)).collect());
         to_canonical_bytes(&record).map_err(|_| ExportError::Io { kind: "canonical_json" })
     }
 }

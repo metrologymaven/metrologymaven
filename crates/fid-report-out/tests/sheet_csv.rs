@@ -6,7 +6,8 @@ use fid_io_reg::{Principal, RootAccess, RootId, RootSet};
 use fid_report::bind::{ResolvedPage, ResolvedReport};
 use fid_report_out::sheet::csv::{check, files, leftovers, prepare, CsvRequest, MAX_TABLES};
 use fid_report_out::sheet::SheetExportError;
-use fid_report_out::{ExportError, ExportReceipt, ExportSink};
+use fid_report_out::{ExportError, ExportMeta, ExportReceipt, ExportSink, ExportedFile, RendererVersion};
+use fid_types::Digest;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
@@ -444,36 +445,63 @@ fn what_is_missing_is_in_the_last_file() {
     assert_eq!(after.len(), before.len() + 1);
     let (name, bytes) = &after[tables];
     assert_eq!(name, "b-not-in-report.csv");
-    let expected = "Not in this report\r\n\"1 mesh is not in this report: Scan, first.\"\r\n'=1 other\r\n";
+    // The file can stay beside those of a later export, so it says of which report it is.
+    let of = format!("{},{}\r\n", report.digest.as_str(), report.provenance.head.digest().as_str());
+    let header = "Not in this report,Report,State of the project\r\n";
+    let expected = format!("{header}\"1 mesh is not in this report: Scan, first.\",{of}'=1 other,{of}");
     assert_eq!(String::from_utf8(bytes.clone()).unwrap(), expected);
 }
 
-/// Files of an earlier export that this one does not replace are named, also before anything is written. Files of
-/// other exports are not.
+/// Files that the export before wrote and this one does not replace are named, also before anything is written. A file
+/// that somebody else put there, or changed, is never called one of them, whatever its name is.
 #[test]
-fn files_of_an_earlier_export_are_named() {
+fn only_files_that_the_export_before_wrote_are_named() {
     let root = Root::new("leftovers");
     let report = bracket();
-    let request = request(&report, true);
-    let old = ["bracket-03.csv", "bracket-12.csv", "bracket-not-in-report.csv"];
-    let others = [
-        "bracket-1.csv",
-        "bracket-003.csv",
-        "bracket-+3.csv",
-        "bracket-00.csv",
-        "bracket-201.csv",
-        "bracket-03.csv.txt",
-        "bracket-b-03.csv",
-        "a-03.csv",
-    ];
-    for name in ["bracket-01.csv"].iter().chain(&old).chain(&others) {
-        fs::write(root.dir.join(name), b"old").unwrap();
+    let now = request(&report, true);
+    let none: [&str; 0] = [];
+    for name in ["bracket-01.csv", "bracket-03.csv", "bracket-12.csv", "bracket-not-in-report.csv"] {
+        fs::write(root.dir.join(name), b"part,length\r\n12,20.03\r\n").unwrap();
     }
-    let planned = check(&request, &root.sink(), Principal::Agent).unwrap();
-    assert_eq!(leftovers(&request, &root.sink(), &planned).unwrap(), old);
-    let staged = prepare(&request, &root.sink(), Principal::Agent).unwrap();
-    assert_eq!(leftovers(&request, &root.sink(), &staged.receipts()).unwrap(), old);
-    let placed = staged.place().unwrap();
-    assert_eq!(leftovers(&request, &root.sink(), &placed).unwrap(), old);
-    assert_eq!(fs::read(root.dir.join("bracket-not-in-report.csv")).unwrap(), b"old");
+    let named = || {
+        let planned = check(&now, &root.sink(), Principal::Agent).unwrap();
+        leftovers(&now, &root.sink(), &planned).unwrap()
+    };
+    // No export has been here, and a record that is none or an old one says nothing.
+    assert_eq!(named(), none);
+    let meta = root.dir.join("bracket-meta.json");
+    for record in ["", "{}", "[1]", r#"{"schema":"export_meta@1"}"#, r#"{"files":[{}],"schema":"export_meta@1"}"#] {
+        fs::write(&meta, record).unwrap();
+        assert_eq!(named(), none, "{record}");
+    }
+    // One with 3 tables and a list of what is missing.
+    let old: [(&str, &[u8]); 3] =
+        [("bracket-03.csv", b"three"), ("bracket-04.csv", b"four"), ("bracket-not-in-report.csv", b"missing")];
+    for (name, bytes) in old {
+        fs::write(root.dir.join(name), bytes).unwrap();
+    }
+    let strange =
+        [("../a-03.csv", &b"x"[..]), ("a-03.csv", b"x"), ("bracket-05.csv", b"gone"), ("bracket-1.csv", b"x")];
+    fs::write(root.dir.join("a-03.csv"), b"x").unwrap();
+    fs::write(root.dir.join("bracket-1.csv"), b"x").unwrap();
+    let files =
+        old.iter().chain(&strange).chain(&[("bracket-01.csv", &b"first"[..])]).map(|(name, bytes)| ExportedFile {
+            name: (*name).to_owned(),
+            bytes: bytes.len() as u64,
+            sha256: Digest::from_bytes(fid_canon::digest_bytes(bytes).0),
+        });
+    let renderer = RendererVersion::new("csv", "1.3.0").unwrap();
+    let record = ExportMeta::new(&report, renderer).with_files(files.collect());
+    fs::write(&meta, record.to_canonical_bytes().unwrap()).unwrap();
+    assert_eq!(named(), old.map(|(name, _)| name));
+    // Somebody keeps measurements under the name of an old table.
+    fs::write(root.dir.join("bracket-04.csv"), b"mine").unwrap();
+    let left = ["bracket-03.csv", "bracket-not-in-report.csv"];
+    let staged = prepare(&now, &root.sink(), Principal::Agent).unwrap();
+    assert_eq!(leftovers(&now, &root.sink(), &staged.receipts()).unwrap(), left);
+    staged.place().unwrap();
+    assert_eq!(fs::read(root.dir.join("bracket-12.csv")).unwrap(), b"part,length\r\n12,20.03\r\n");
+    assert_eq!(fs::read(root.dir.join("bracket-04.csv")).unwrap(), b"mine");
+    // The next export finds the record of this one, which replaced all its files.
+    assert_eq!(named(), none);
 }

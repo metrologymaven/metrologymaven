@@ -19,7 +19,7 @@ mcp: []
 journal: []
 built_in: [fid-report-out]
 built_pr: 790
-updated: 2026-12-13
+updated: 2026-12-23
 ---
 
 # RPT.OUTPUT.SHEET.CELL: Table-to-cell model, unit headers and formula-injection neutralisation
@@ -50,7 +50,7 @@ The format-neutral step shared by the CSV and workbook writers: it turns each re
 - **REQ-RPT.OUTPUT.SHEET.CELL-012** If a text has a character that changes the direction of text, then the cell model shall put U+FFFD in its place, as the HTML export does (D-102); the original stays in the cell's untrusted source field.
 - **REQ-RPT.OUTPUT.SHEET.CELL-013** When a table has the look of a form with a heading, every row shall have this heading in a first column `Table`.
 - **REQ-RPT.OUTPUT.SHEET.CELL-014** When a table signs its texts itself, the notes of a row shall be in the notes column of this row, and a table in which one sign could have two meanings shall be refused.
-- **REQ-RPT.OUTPUT.SHEET.CELL-015** When a report with a table has the block `rpt.about.left_out`, the conversion shall add its lines as the rows of a last table `not_in_this_report`, so that a workbook has a sheet and a CSV export a file of its own for what the report does not show.
+- **REQ-RPT.OUTPUT.SHEET.CELL-015** When a report with a table has the block `rpt.about.left_out`, the conversion shall add its lines as the rows of a last table `not_in_this_report`, so that a workbook has a sheet and a CSV export a file of its own for what the report does not show. Each row shall have the digest of the report and that of the state of the project, since the file can stay beside those of a later export.
 
 ## Acceptance criteria
 

@@ -20,7 +20,7 @@ mcp: []
 journal: []
 built_in: [fid-report-out]
 built_pr: 788
-updated: 2026-12-13
+updated: 2026-12-23
 ---
 
 # RPT.OUTPUT.META: Export envelope: metadata and export-root writes
@@ -38,13 +38,14 @@ The shared envelope every RPT export uses: it builds the export metadata record 
 ## Requirements
 
 - **REQ-RPT.OUTPUT.META-001** The system shall build an `ExportMeta` record holding the resolved-report digest, template ID and version, kernel version, every formatter ID and version, and the renderer ID and version, and shall serialise it as RFC 8785 canonical JSON.
-- **REQ-RPT.OUTPUT.META-002** `ExportMeta` shall contain no wall-clock time, host name or user name, so that the same resolved report and renderer give byte-identical metadata.
+- **REQ-RPT.OUTPUT.META-002** `ExportMeta` shall contain no wall-clock time, host name or user name, so that the same resolved report, renderer and file names give byte-identical metadata.
 - **REQ-RPT.OUTPUT.META-003** The export sink shall write only into an approved export root identified by its handle, whoever asks. Anything but the handle of a root fails with error `raw_path_forbidden`, a handle without such a root with `root_not_found`, and nothing is written.
 - **REQ-RPT.OUTPUT.META-004** If the export root is on a network file system (as `CORE.STO.LAYOUT` tells one), or the caller does not name it as local, then the sink shall fail with error `report.export_root_not_local` and write nothing, because such writes are X1 and need separate commands.
 - **REQ-RPT.OUTPUT.META-005** The sink shall accept a file name of at most 128 bytes made only of ASCII letters, digits, `.`, `_` and `-`, not starting with `.` and valid with the same meaning on every platform (not `CON.pdf` or `a.`; names that differ only in case are one file on some platforms), and otherwise fail with error `report.export_name_invalid`.
 - **REQ-RPT.OUTPUT.META-006** If the target file exists and overwrite was not requested, then the sink shall fail with error `report.export_exists` and leave the file unchanged.
 - **REQ-RPT.OUTPUT.META-007** The sink shall write atomically (temporary file in the same root, flush, rename), so that after a crash the target is either the old file or the complete new file.
 - **REQ-RPT.OUTPUT.META-008** After a successful write, the sink shall return an `ExportReceipt` with root handle, file name, byte count and SHA-256 of the written bytes, for the calling command's journal event.
+- **REQ-RPT.OUTPUT.META-009** The `ExportMeta` record of an export of several files shall name each other file of the export with its byte count and SHA-256.
 
 ## Acceptance criteria
 

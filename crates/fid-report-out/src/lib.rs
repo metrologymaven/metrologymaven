@@ -14,5 +14,5 @@ pub mod pdf;
 pub mod sheet;
 pub mod sink;
 
-pub use meta::{ExportMeta, RendererVersion, EXPORT_META_SCHEMA};
+pub use meta::{ExportMeta, ExportedFile, RendererVersion, EXPORT_META_SCHEMA};
 pub use sink::{ExportError, ExportName, ExportReceipt, ExportRoot, ExportSink, PreparedFile, MAX_EXPORT_NAME_BYTES};

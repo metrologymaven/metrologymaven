@@ -18,7 +18,7 @@ determinism: D0
 cli: [fid report export-csv]
 mcp: [report_export_csv]
 journal: [report.export_csv@1]
-updated: 2026-12-22
+updated: 2026-12-23
 ---
 
 # RPT.OUTPUT.SHEET.CSV: CSV export of report tables
@@ -47,7 +47,7 @@ Writes each table block of a resolved report as one CSV file in a stated dialect
 - **REQ-RPT.OUTPUT.SHEET.CSV-010** If a report has more than 200 tables, then the export shall fail with error `report.unsupported_block`, because each file keeps a handle of the folder open until it is in place.
 - **REQ-RPT.OUTPUT.SHEET.CSV-011** If the files were prepared more than `MAX_PREPARED_AGE` of `IO.REG.ENV.EXPORT` (15 minutes) ago, then the export shall fail with error `report.export_io` (`prepared_expired`) before it moves one.
 - **REQ-RPT.OUTPUT.SHEET.CSV-012** The table `not_in_this_report` (REQ-RPT.OUTPUT.SHEET.CELL-015) shall be written as `<base>-not-in-report.csv`, without a number.
-- **REQ-RPT.OUTPUT.SHEET.CSV-013** The result, also of a dry run, shall name in `leftovers` each file in the root that an earlier export with the same base can have written and this one does not replace: `<base>-NN.csv` and `<base>-not-in-report.csv`.
+- **REQ-RPT.OUTPUT.SHEET.CSV-013** The result, also of a dry run, shall name in `leftovers` each file `<base>-NN.csv` or `<base>-not-in-report.csv` in the root that this export does not replace, that the `<base>-meta.json` in place names, and whose bytes are the ones it names. The text about them shall not ask anybody to remove a file.
 
 ## Acceptance criteria
 
@@ -57,7 +57,7 @@ Writes each table block of a resolved report as one CSV file in a stated dialect
 - **AC-4** (error path) Given an existing `bracket-02.csv` without overwrite, then the command fails with `report.export_exists`, `bracket-01.csv` is not there and nothing is journaled.
 - **AC-5** (cross-check) Given AC-1 and the PDF from `RPT.OUTPUT.PDF.WRITE` AC-1, then every numeric CSV field except `Row` equals the canonical form of the corresponding PDF text.
 - **AC-6** (error path) Given a file that appears under the name of the second table after the checks, then the export fails with `report.export_partial`, and that file is unchanged.
-- **AC-7** (CSV-012, CSV-013) Given an export of a report that leaves something out, when a report that leaves nothing out is exported with the same base and overwrite, then `leftovers` names `<base>-not-in-report.csv`, the file is unchanged, and files of other bases are not named.
+- **AC-7** (CSV-012, CSV-013) Given an export of a report that leaves something out, when a report that leaves nothing out is exported with the same base and overwrite, then `leftovers` names `<base>-not-in-report.csv`, the file is unchanged, and no file is named that another person or program wrote or changed, whatever its name is.
 
 ## Design
 
@@ -76,7 +76,6 @@ Golden resolved reports and golden CSV files under `fixtures/rpt/output/sheet/`;
 
 The files, the dry run, the two steps of the write and the event are built. Open before this node counts as built:
 
-- The command `report.export_csv@1` is in the registry, but `crates/fid-compose/src/sources.rs` lists it in `UNWIRED` (no project report resolver and export journal adapter). A user cannot run it, and nothing journals the event yet. Fetching the resolved report by digest or report ID belongs to it.
 - The performance budget has not been measured.
 
 ## Build prompt
@@ -89,7 +88,7 @@ The files, the dry run, the two steps of the write and the event are built. Open
 - **No removal of files in place (maintainer decision, 2026-12-13).** This node asked to remove the files already written when a later one fails. With overwrite the older file is already gone then, so the user would be left with neither. Every file is therefore written before the first is moved, and a failure after that is reported. On Windows such a failure is common: a spreadsheet program that has one of the older files open blocks its replacement, and only the move finds that out. The event is then already journaled. It states what was to be written. Every failure after the preparation, also of the first move and of an export that is too old, therefore comes after the event. Nothing is in place then unless the error is `report.export_partial`, which names the files that are. The command has to record such a failure as well.
 - **Apostrophes inside a text (maintainer decision, 2026-12-13).** Many spreadsheets split at semicolons by their language setting, and RFC 4180 quotes do not protect a text there. The text `a;=1+1` would then give a formula. The original is in the resolved report.
 - The column `Row` depends on the data: the same template gives one file with it and one without it. A program that reads the file should find columns by their title, not by their place.
-- **Files of an earlier export (2026-12-22).** Exporting a report with fewer tables over an older export leaves the older files with higher numbers, and a report that leaves nothing out leaves the older list of what was missing. That list would say something false about the new files. The export removes nothing, because a file with such a name can also be somebody's own; `leftovers` names them, so that whoever exports can remove them or take another base.
+- **Files of an earlier export (2026-12-22).** Exporting a report with fewer tables over an older export leaves the older files with higher numbers, and a report that leaves nothing out leaves the older list of what was missing. That list would say something false about the new files. The export removes nothing, and a file with such a name can be somebody's own measurements. So `leftovers` names only a file that the record of the export before names with the bytes it still has, and asks nobody to remove it. It names it once: the record of this export takes the place of that one and does not know the older files. The list of what was missing says of which report and which state of the project it is (`RPT.OUTPUT.SHEET.CELL` REQ-015).
 
 ## Children
 

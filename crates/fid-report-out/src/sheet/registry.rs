@@ -103,8 +103,9 @@ fn result(workbook: bool) -> CValue {
         ("left_out", left_out()),
     ]);
     if !workbook {
-        let said = "Files of an earlier export with the same base, which this one does not replace. They are old: \
-                    remove them, or export with another base.";
+        let said =
+            "Files that the export before with the same base wrote and this one does not replace, unchanged since. \
+                    They show an earlier report. Any other file of such a name is not named.";
         let names = obj([
             ("type", text("array")),
             ("items", obj([("type", text("string"))])),

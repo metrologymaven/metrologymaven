@@ -1,6 +1,6 @@
 //! The tables of a resolved report as CSV files (spec node `RPT.OUTPUT.SHEET.CSV`): `<base>-01.csv` and
 //! so on in the order of the report, `<base>-not-in-report.csv` if there is something that the report does not show, and
-//! `<base>-meta.json` with the metadata record.
+//! `<base>-meta.json` with the metadata record, which names the other files with their digests.
 //!
 //! UTF-8 without a byte order mark, commas, a header, and CRLF after every line. Numbers are the digits
 //! of the formatter; texts are quoted where RFC 4180 asks for it.
@@ -8,7 +8,7 @@
 //! An export has two steps, so that a command can journal in between: [`prepare`] writes all files under
 //! temporary names, and [`PreparedCsv::place`] moves them to their own.
 
-use crate::meta::{ExportMeta, RendererVersion};
+use crate::meta::{ExportMeta, ExportedFile, RendererVersion};
 use crate::sheet::cell::{
     is_invisible, starts_formula, tables, valid_number, Cell, SheetError, SheetTable, LEFT_OUT_TABLE,
 };
@@ -28,13 +28,17 @@ pub const MAX_TABLES: usize = 200;
 /// What comes after the base in the name of the file that says what the report does not show. No other ending is longer.
 /// It has no number, so that the next export with the same base replaces it.
 pub const LEFT_OUT_FILE: &str = "-not-in-report.csv";
+/// What comes after the base in the name of the metadata record.
+const META_FILE: &str = "-meta.json";
+/// Most bytes of a metadata record that an export looks into: far more than one with [`MAX_TABLES`] files has.
+const MAX_META_BYTES: u64 = 1 << 20;
 /// What comes after the base in the name of the file of the table `n`.
 fn table_file(n: usize) -> String {
     format!("-{n:02}.csv")
 }
 
 /// The renderer in the metadata record. The version changes whenever the same report gives other bytes.
-const RENDERER: (&str, &str) = ("csv", "1.2.0");
+const RENDERER: (&str, &str) = ("csv", "1.3.0");
 
 /// What to export and where to.
 #[derive(Debug, Clone, Copy)]
@@ -65,8 +69,13 @@ pub fn files(report: &ResolvedReport, base: &str, si: bool) -> Result<Vec<(Strin
             (format!("{base}{ending}"), render(table).into_bytes())
         })
         .collect();
-    let meta = ExportMeta::new(report, RendererVersion::new(RENDERER.0, RENDERER.1)?);
-    files.push((format!("{base}-meta.json"), meta.to_canonical_bytes()?));
+    let written = files.iter().map(|(name, bytes)| ExportedFile {
+        name: name.clone(),
+        bytes: bytes.len() as u64,
+        sha256: Digest::from_bytes(fid_canon::digest_bytes(bytes).0),
+    });
+    let meta = ExportMeta::new(report, RendererVersion::new(RENDERER.0, RENDERER.1)?).with_files(written.collect());
+    files.push((format!("{base}{META_FILE}"), meta.to_canonical_bytes()?));
     Ok(files)
 }
 
@@ -155,8 +164,10 @@ pub fn check(
         .collect()
 }
 
-/// The files of an earlier export with the same base that this one, whose files are `written`, does not replace. Who
-/// reads them together with the new ones reads something old.
+/// The files of the export before with the same base that this one, whose files are `written`, does not replace. Who
+/// reads them together with the new ones reads something old. Asked before the files are placed: the record that is still
+/// there says what that export wrote, and a file is one of its own only as long as it holds the same bytes. Any other
+/// file belongs to somebody else, whatever its name is.
 pub fn leftovers(
     request: &CsvRequest<'_>,
     sink: &ExportSink<'_>,
@@ -170,7 +181,19 @@ pub fn leftovers(
         ending == LEFT_OUT_FILE || written().filter(number).is_some_and(|n| (1..=MAX_TABLES).contains(&n))
     };
     let new = |name: &str| written.iter().any(|receipt| receipt.name.as_str() == name);
-    Ok(sink.existing(request.root, |name| of_base(name) && !new(name))?)
+    let record = sink.existing(request.root, &format!("{}{META_FILE}", request.base), MAX_META_BYTES)?;
+    let mut found = Vec::new();
+    for file in record.and_then(|bytes| ExportMeta::files_in(&bytes)).unwrap_or_default() {
+        if !of_base(&file.name) || new(&file.name) || found.contains(&file.name) {
+            continue;
+        }
+        let there = sink.existing(request.root, &file.name, file.bytes)?;
+        if there.is_some_and(|bytes| Digest::from_bytes(fid_canon::digest_bytes(&bytes).0) == file.sha256) {
+            found.push(file.name);
+        }
+    }
+    found.sort();
+    Ok(found)
 }
 
 /// Writes all files under temporary names. Dropping the result removes them.

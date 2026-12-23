@@ -162,8 +162,18 @@ pub fn tables(report: &ResolvedReport, si: bool) -> Result<Vec<SheetTable>, Shee
         tables.push(SheetTable {
             name: LEFT_OUT_TABLE.to_owned(),
             block: block.map(|b| b.id.to_string()).unwrap_or_default(),
-            header: vec![HeaderCell { text: SafeText::new("Not in this report"), unit: None }],
-            rows: left_out.iter().map(|line| vec![Cell::Text(SafeText::new(line))]).collect(),
+            // The file can stay beside the files of a later export. Then this tells that it is not of them.
+            header: ["Not in this report", "Report", "State of the project"]
+                .map(|title| HeaderCell { text: SafeText::new(title), unit: None })
+                .into(),
+            rows: left_out
+                .iter()
+                .map(|line| {
+                    [line, report.digest.as_str(), report.provenance.head.digest().as_str()]
+                        .map(|text| Cell::Text(SafeText::new(text)))
+                        .into()
+                })
+                .collect(),
         });
     }
     Ok(tables)

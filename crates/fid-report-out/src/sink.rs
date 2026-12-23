@@ -198,18 +198,18 @@ impl<'a> ExportSink<'a> {
         Ok(ExportReceipt { root, name, bytes: size, sha256: Digest::from_bytes(digest_bytes(bytes).0) })
     }
 
-    /// The files of the root whose names `wanted` picks, sorted.
-    pub(crate) fn existing(&self, root: &str, wanted: impl Fn(&str) -> bool) -> Result<Vec<String>, ExportError> {
-        let io = |e: std::io::Error| ExportError::Io { kind: kind_name(e.kind()) };
+    /// The file `name` of the root, if it is a plain file of at most `max` bytes.
+    pub(crate) fn existing(&self, root: &str, name: &str, max: u64) -> Result<Option<Vec<u8>>, ExportError> {
         let folder = self.roots.export_folder(ExportRoot::parse(root)?.id()).ok_or(ExportError::RootNotFound)?;
-        let mut found = Vec::new();
-        for entry in std::fs::read_dir(folder).map_err(io)? {
-            if let Some(name) = entry.map_err(io)?.file_name().to_str().filter(|name| wanted(name)) {
-                found.push(name.to_owned());
-            }
+        let path = folder.join(ExportName::parse(name)?.as_str());
+        // A link can lead anywhere.
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() && meta.len() <= max => {}
+            Ok(_) => return Ok(None),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(ExportError::Io { kind: kind_name(e.kind()) }),
         }
-        found.sort();
-        Ok(found)
+        std::fs::read(path).map(Some).map_err(|e| ExportError::Io { kind: kind_name(e.kind()) })
     }
 
     fn target(
