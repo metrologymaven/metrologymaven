@@ -92,6 +92,10 @@ updated: 2026-11-21
 
 - The earlier question "resume as its own command or a flag" is settled: `program.resume_batch@1` is a separate command, so the journal shows the resume as its own entry.
 - How `program.run@1` runs inside the batch's job so that the run's work keeps job class `batch` (REQ-008) rather than `interactive` is for `AUTO.RUN.EXEC.CMD` to state (for example an in-job entry point of the command that still journals as `program.run@1`). Until it does, the batch shall not start runs through any path that emits `RunStarted` outside `program.run@1`.
+- Decision D-125 (11, 15 to 17) changes REQ-004: a row whose run could not write a file is measured again, and a row that was measured again gives its files other names. The text of the requirement is not changed yet.
+- D-125 (13): a run says which steps may calculate otherwise than before. Open, agreed with the coordinating session on 2026-12-23: two levels, a warning only where the named version of a calculation has changed, and one quiet line in the details where only the build is another one. Until then nearly every program gives the full sentence once after each update of `fid`, because it has an import.
+- About 80 commands of programs calculate and do not name their calculation with a version (list in `fid-compose/tests/programs.rs`, `a_command_that_calculates_nothing_names_nothing`). They should, scans first, each with a test that a changed result needs a new version.
+- The fallback for a run of an older build has a test of its function and none of its place at the start of a run. `gives_values` in `fid-compose/src/run_results.rs` is a list of exceptions, so an unknown argument counts as a measured value.
 
 ## Change log
 
