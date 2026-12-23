@@ -18,7 +18,7 @@
 //!
 //! ```text
 //! descriptor: {"fields": [<field>, ...], "format": "operator-v1", "image"?: "root://<id>/<path>",
-//!              "prompt": "<text>"}
+//!              "prompt": "<text>", "warning"?: "<text>"}
 //! field:      {"default"?: <answer value>, "label"?: "<text>", "name": "<ident>",
 //!              "quantity_kind"?: "<kind>", "response": "<type>", "rules"?: <rules>, "unit"?: "<symbol>"}
 //! rules:      {"choices"?: ["<text>", ...], "max"?: "<decimal>", "max_length"?: <count>,
@@ -45,6 +45,8 @@ pub const MAX_FIELDS: usize = 64;
 pub const MAX_NAME: usize = 64;
 /// Longest prompt, in bytes.
 pub const MAX_PROMPT: usize = 8192;
+/// Longest warning, in bytes. It is to be read before anything is touched.
+pub const MAX_WARNING: usize = 1024;
 /// Longest field label or choice, in bytes.
 pub const MAX_LABEL: usize = 256;
 /// Most choices of one `choice` field.
@@ -67,7 +69,7 @@ pub const MAX_DOC_DEPTH: usize = 8;
 pub const MAX_ERROR_FIELD_CHARS: usize = 64;
 
 /// Keys of a descriptor, sorted.
-pub const DESCRIPTOR_KEYS: [&str; 4] = ["fields", "format", "image", "prompt"];
+pub const DESCRIPTOR_KEYS: [&str; 5] = ["fields", "format", "image", "prompt", "warning"];
 /// Keys of a field, sorted.
 pub const FIELD_KEYS: [&str; 7] = ["default", "label", "name", "quantity_kind", "response", "rules", "unit"];
 /// Rule names, sorted.
@@ -371,6 +373,9 @@ pub struct OperatorDescriptor {
     /// `IO.REG.ROOTS` resolver (`RootSet`), which refuse what this check cannot see, and must
     /// never open, join or display it as a file-system path.
     pub image: Option<String>,
+    /// What can hurt the person or the machine at this step, such as a safe distance. It is shown apart from
+    /// the prompt and before it. It is a text only: it stops nothing and replaces no guard.
+    pub warning: Option<AuthoredText>,
     pub fields: Vec<Field>,
 }
 
@@ -866,6 +871,14 @@ impl OperatorDescriptor {
                 None
             }
         };
+        let warning = match m.get("warning") {
+            None => None,
+            Some(CValue::Str(s)) if is_display_text(s, MAX_WARNING, true) => Some(AuthoredText(s.clone())),
+            Some(_) => {
+                c.bad("warning must be a non-empty text of at most 1024 bytes without control characters but newline");
+                None
+            }
+        };
         let items: &[CValue] = match m.get("fields") {
             Some(CValue::Arr(a)) if a.len() <= MAX_FIELDS => a,
             Some(CValue::Arr(_)) => {
@@ -902,7 +915,7 @@ impl OperatorDescriptor {
             }
         }
         match (c.errors.is_empty(), prompt) {
-            (true, Some(prompt)) => Ok(OperatorDescriptor { prompt, image, fields }),
+            (true, Some(prompt)) => Ok(OperatorDescriptor { prompt, image, warning, fields }),
             _ => Err(c.errors),
         }
     }
@@ -1042,6 +1055,7 @@ pub fn operator_schema() -> CValue {
         ("format", obj([("const", s(OPERATOR_FORMAT))])),
         ("prompt", text_schema(MAX_PROMPT)),
         ("image", pattern(IMAGE_PATTERN)),
+        ("warning", text_schema(MAX_WARNING)),
         (
             "fields",
             obj([("type", s("array")), ("maxItems", num(MAX_FIELDS)), ("items", obj([("$ref", s("#/$defs/field"))]))]),

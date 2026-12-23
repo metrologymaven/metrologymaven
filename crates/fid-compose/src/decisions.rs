@@ -149,6 +149,7 @@ impl<'a> Transcribed<'a> {
         tree: &'a fid_project::Tree,
         view: &'a dyn StateView,
         ctx: &'a HandlerCtx,
+        namespace: Uuid,
     ) -> Result<Transcribed<'a>, BusError> {
         let mut out = Transcribed {
             rows: Vec::new(),
@@ -164,9 +165,11 @@ impl<'a> Transcribed<'a> {
             ctx,
         };
         let active = tree.active_stage();
+        // In a program run only its own results are there: an ID never finds one of the recorded part.
+        let own = crate::run_stage::own_run(view, namespace)?.map(|run| run.stage);
         for id in tree.tree_order() {
             let Some(element) = tree.element(id).filter(|e| e.type_id() == TRANSCRIBED) else { continue };
-            for (stage, slot) in element.slots() {
+            for (stage, slot) in element.slots().iter().filter(|(stage, _)| own.is_none_or(|own| own == **stage)) {
                 let Some(digest) = slot.digest else { continue };
                 // The data of a removed stage stays in the project, but it is no result any more.
                 let live = out.plans.get(stage).copied();
@@ -770,6 +773,7 @@ struct Adapter {
     tree: Option<TreeSnapshot>,
     inspection: Arc<crate::inspection::Inputs>,
     working: String,
+    namespace: Uuid,
     run: Run,
 }
 
@@ -785,7 +789,7 @@ impl Adapter {
             return Err(HandlerError::Cancelled);
         }
         let tree = self.tree.as_ref().ok_or_else(|| not_now("no project tree"))?(view)?;
-        let results = Transcribed::read(tree.tree(), view, ctx)?;
+        let results = Transcribed::read(tree.tree(), view, ctx, self.namespace)?;
         let call = Call {
             id: &self.id,
             view,
@@ -979,6 +983,7 @@ fn wire(set: &mut HandlerSet, parts: &ProjectParts, defs: Vec<CommandDef>, run: 
             tree: parts.tree.clone(),
             inspection: Arc::clone(&parts.free.inspection),
             working: parts.branch.clone(),
+            namespace: parts.namespace,
             run,
         };
         set.register(def, Box::new(adapter))?;

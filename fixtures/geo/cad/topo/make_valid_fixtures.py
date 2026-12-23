@@ -786,14 +786,17 @@ def check(s):
     # PcurveFailed
     for ci, reason, best in pcurve_failures(body):
         out.append(("PcurveFailed", body.label("C", ci), reason, best))
-    # SeamWinding: doubly periodic surfaces, or more than one period on a cylinder
+    # SeamWinding: windings on a doubly periodic surface that do not add up to zero over the
+    # face, or more than one period on a cylinder
     for li in range(len(body.L)):
         kind = body.F[body.loop_face[li]]["surface"]["type"]
         if kind == "torus" or (kind == "cylinder" and all(body.C[ci]["pcurve"] is None for ci in body.L[li]["coedges"])
                                and all(body.E[body.C[ci]["edge"]]["curve"]["type"] == "circle"
                                        for ci in body.L[li]["coedges"])):
             w = winding(body, li)
-            if (kind == "torus" and w != [0, 0]) or any(abs(x) > 1 for x in w):
+            same = [winding(body, lj) for lj in range(len(body.L)) if body.loop_face[lj] == body.loop_face[li]]
+            total = [sum(x) for x in zip(*same)]
+            if (kind == "torus" and w != [0, 0] and total != [0, 0]) or any(abs(x) > 1 for x in w):
                 out.append(("SeamWinding", body.label("L", li), w))
     out.sort(key=lambda d: (KINDS.index(d[0]), d[1].encode("utf-8"), d[2].encode("utf-8")
                             if d[0] == "EdgeOffSurface" else b""))

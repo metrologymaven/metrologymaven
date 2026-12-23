@@ -35,6 +35,7 @@ pub fn not_wired_detail(id: &str) -> String {
 /// An isolated, pinned document fold, including untouched imported geometry.
 pub struct Revision {
     pub view: Box<dyn StateView>,
+    pub tree: Arc<fid_project_cmd::tree::TreeState>,
     pub geometry: Arc<fid_geo_cmd::geometry::bus::GeometryState>,
 }
 
@@ -208,7 +209,7 @@ pub const HANDLER_SOURCES: [HandlerSource; 43] = [
     },
     src("fid-agent", crate::proposals::agent),
     src("fid-align", crate::inspection::align::register),
-    src("fid-bus", none),
+    src("fid-bus", crate::requests::register),
     src("fid-catalog", crate::inspection::catalog),
     src("fid-construct-cmd", construct_cmd),
     src("fid-dec", crate::decisions::register),
@@ -307,10 +308,8 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("report.set_view_block@1", "no project capture index and report backend adapter yet"),
     ("report.show_page_layout@1", "no handler in fid-report"),
     ("report.void_reading@1", "no handler in fid-report"),
+    // The bus writes this entry itself, and nobody calls it.
     ("request.file_request@1", "no handler in fid-bus"),
-    ("request.list_requests@1", "no handler in fid-bus"),
-    ("request.reject_request@1", "no request source adapter yet"),
-    ("request.withdraw_request@1", "no request source adapter yet"),
     ("settings.list_values@1", "no handler in fid-store"),
     ("settings.reset_value@1", "no handler in fid-store"),
     ("settings.set_admin_value@1", "no handler in fid-store"),

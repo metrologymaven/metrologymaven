@@ -87,6 +87,8 @@ Gives every expression a static type and every variable a declared type and scop
 - **Literal arguments to value-of-record parameters:** `{"literal": ...}` arguments are not checked here. A literal is recorded program text, not a measured value. Whether a hand-written literal may fill a `value_of_record` parameter (for example a nominal) needs a rule in AUTO.PROG.CHECK or CORE.REG.DEF.
 - **Integer division (maintainer decision on PR #418):** `int / int` is typed `decimal`; integer division is written `floor(a / b)`. AUTO.PROG.EXPR.EVAL must evaluate `/` of two `int`s as an exact decimal quotient (with `decimal_overflow` when it does not terminate within its digits) and agree with this typing.
 - **Jumps over a binding (AUTO.PROG.FLOW):** scoping here is lexical. A forward `jump` over the invoke or call step that binds a name leaves the name in scope but unassigned on that path. AUTO.PROG.FLOW should add a definite-assignment check over its CFG, so that every use is preceded by a binding or assignment on every path.
+- **What an answer promises (2026-12-22, built).** A field that the result schema does not list as `required` has no static type, so using it is `type_unknown`: an answer may come without it. An object without that list promises none.
+- **IDs as texts (2026-12-22, built).** Most commands declare the IDs in their answers as plain strings. So a computed string goes into an `x-ref` parameter, and an ID into a string parameter; the command checks what the ID names. A string literal stays a `type_mismatch` (AC-4), and a file handle is no such ID.
 
 ## Children
 

@@ -197,7 +197,11 @@ impl RunError {
 impl fmt::Display for RunError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            RunError::NotReleased { state } => write!(f, "not_released: the program is {}", state.as_str()),
+            RunError::NotReleased { state } => {
+                let how =
+                    "a person can try it out with trial, confirmed as a person; once it is released anybody can run it, but for a program that asks a person";
+                write!(f, "not_released: the program is {}; {how}", state.as_str())
+            }
             RunError::Deprecated { version } => write!(f, "deprecated: version {version} is deprecated"),
             RunError::BindingInvalid { errors } => {
                 let codes: Vec<String> =
