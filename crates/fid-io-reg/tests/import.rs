@@ -13,7 +13,7 @@ use fid_io_reg::env::import::conformance::{check, Fixture};
 use fid_io_reg::env::import::{
     entity_cost, import_file_id, register_import_events, BlobSink, Fault, ImportCommand, ImportEnv, ImportError,
     ImportEvent, ImportFile, ImportParams, ImportRun, ImportSource, MemoryBlobs, Reader, StageSink,
-    MAX_IMPORT_ENTITIES, MAX_JSON_BYTES, PROVENANCE_META_KEY,
+    MAX_IMPORT_ENTITIES, MAX_JSON_BYTES, PROVENANCE_META_KEY, SETTINGS_META_KEY,
 };
 use fid_io_reg::prov::{
     LengthUnit, PrincipalCommit, PrincipalKind, ReaderId, ReaderInfo, VersionToken, MAX_DECLARED, MAX_OPTIONS_BYTES,
@@ -1111,6 +1111,57 @@ fn a_file_with_other_settings_becomes_a_second_element() {
         assert_eq!(e.code(), "id_collision");
         assert!(e.to_string().contains("With another unit"), "{e}");
     }
+}
+
+/// An entry of a version that did not record the settings replays in its own form, and its file can be
+/// imported again. Real projects of earlier versions: fid-compose `earlier_projects`.
+#[test]
+fn an_entry_without_settings_replays_and_does_not_stop_a_second_import() {
+    let tmp = Tmp::new("earlier");
+    let (reg, roots, tree) = (registry(), tmp.roots(), project());
+    let cmd = generic(test_points(), test_mesh());
+    let environment = env(&reg, &roots, &tree, Principal::Agent);
+    let params = ImportParams::new("root://in/ok.ftp");
+    let p = cmd.prepare(&environment, &params, None).unwrap();
+    let (mut record, mut events) = (p.event().clone(), p.events().to_vec());
+    let outcome = |record: &ImportEvent, events: &[TreeEvent]| cmd.replay(&environment, record, events).unwrap();
+    let created = |events: &mut [TreeEvent], change: &dyn Fn(&mut Obj)| {
+        for e in events.iter_mut().filter(|e| e.event_type == "ElementCreated") {
+            let CValue::Obj(o) = &mut e.body else { panic!() };
+            change(o);
+        }
+    };
+    // In an entry of today a name is compared.
+    let mut renamed = events.clone();
+    created(&mut renamed, &|o| drop(o.insert("name".into(), CValue::Str("3mf-1-0".into()))));
+    assert_eq!(outcome(&record, &renamed), ReplayOutcome::Divergent);
+    let earlier = |o: &mut Obj| {
+        o.insert("name".into(), CValue::Str("3mf-1-0".into()));
+        let Some(CValue::Obj(meta)) = o.get_mut("meta") else { panic!() };
+        let Some(CValue::Obj(marker)) = meta.get_mut(PROVENANCE_META_KEY) else { panic!() };
+        assert!(marker.remove(SETTINGS_META_KEY).is_some() && marker.remove("source_file").is_some());
+    };
+    created(&mut events, &earlier);
+    assert_eq!(outcome(&record, &events), ReplayOutcome::Identical);
+    let mut later = tree.clone();
+    later.apply_commit(&events).unwrap();
+    // Its report had other words.
+    record.report_sha256 = record.blob_manifest;
+    *events.last_mut().unwrap() = TreeEvent::new("import.file@1", record.to_value());
+    assert_eq!(outcome(&record, &events), ReplayOutcome::Equivalent);
+    let mut other = events.clone();
+    let CValue::Obj(slot) = &mut other[1].body else { panic!() };
+    slot.insert("digest".into(), CValue::Str(record.blob_manifest.as_str().into()));
+    assert_eq!(outcome(&record, &other), ReplayOutcome::Divergent);
+
+    let environment = env(&reg, &roots, &later, Principal::Agent);
+    let again = cmd.prepare(&environment, &params, None).unwrap();
+    let said = format!("{:?}", again.report().warnings());
+    assert!(said.contains("imported_again") && said.contains("did not record"), "{said}");
+    assert_eq!(cmd.replay(&environment, again.event(), again.events()).unwrap(), ReplayOutcome::Identical);
+    again.commit(&mut later).unwrap();
+    let e = cmd.prepare(&env(&reg, &roots, &later, Principal::Agent), &params, None).unwrap_err();
+    assert_eq!(e.code(), "id_collision");
 }
 
 /// Params and records are read strictly.

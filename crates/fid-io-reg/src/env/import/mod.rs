@@ -1700,32 +1700,41 @@ fn settings_of(e: &fid_project::Element) -> Option<&str> {
 }
 
 /// The IDs of the entities at `places` of a file. If the file is in the stage already with other settings,
-/// the entities get IDs of their own, and the first of those that are there is the second value.
+/// or with settings that an earlier version did not record, the entities get IDs of their own, and the
+/// first of those that are there is the second value.
 fn entity_ids<'a>(
     env: &ImportEnv<'a>,
     source: &Digest,
     stage: &Uuid,
     places: impl Iterator<Item = u64> + Clone,
-    settings: &Digest,
+    settings: Option<&Digest>,
 ) -> Result<(Vec<Uuid>, Option<&'a fid_project::Element>), ImportError> {
     let all = |settings| {
         places.clone().map(|i| entity_id(env.namespace, source, stage, i, settings)).collect::<Result<Vec<_>, _>>()
     };
     let there = |ids: &[Uuid]| ids.iter().find_map(|id| env.tree.element(id));
-    let (plain, own) = (all(None)?, all(Some(settings))?);
+    let (plain, own) = (all(None)?, all(settings)?);
     let (first, again) = (there(&plain), there(&own));
-    let other = |e: &fid_project::Element| settings_of(e).is_some_and(|s| s != settings.as_str());
-    if let Some(e) = again.or(first.filter(|e| !other(e))) {
+    let same = |e: &&fid_project::Element| settings.is_none_or(|s| settings_of(e) == Some(s.as_str()));
+    if let Some(e) = again.or(first.filter(same)) {
         return Err(ImportError::AlreadyImported { id: e.id(), name: e.name().as_untrusted_str().to_string() });
     }
     Ok(if first.is_some() { (own, first) } else { (plain, None) })
 }
 
 /// The provenance marker of an imported element's `meta` (see [`PROVENANCE_META_KEY`]). `file` is the
-/// name of the file, never with its folder, which can name a person or a customer.
-pub fn provenance_meta(evidence: &str, provenance_sha256: &Digest, settings: &Digest, file: Option<&str>) -> CValue {
+/// name of the file, never with its folder, which can name a person or a customer. Entries of earlier
+/// versions have no `settings`, and the first ones no `file`.
+pub fn provenance_meta(
+    evidence: &str,
+    provenance_sha256: &Digest,
+    settings: Option<&Digest>,
+    file: Option<&str>,
+) -> CValue {
     let mut marker = BTreeMap::new();
-    marker.insert(SETTINGS_META_KEY.to_string(), CValue::Str(settings.as_str().to_string()));
+    if let Some(settings) = settings {
+        marker.insert(SETTINGS_META_KEY.to_string(), CValue::Str(settings.as_str().to_string()));
+    }
     marker.insert("claimed".to_string(), CValue::Bool(true));
     marker.insert("evidence".to_string(), CValue::Str(evidence.to_string()));
     marker.insert("provenance_sha256".to_string(), CValue::Str(provenance_sha256.as_str().to_string()));
@@ -1819,6 +1828,41 @@ fn finished<T>(env: &ImportEnv<'_>, r: Result<T, IoError>) -> Result<T, ImportEr
     }
 }
 
+/// What an entry of an earlier version says by rules that have changed since. The entry shows that by its
+/// marker, which has no [`SETTINGS_META_KEY`]. A replay takes two things from the entry: the names of the
+/// elements, and whether the marker has the name of the file. What was read from the file, and with what,
+/// is compared like in any other entry.
+struct Earlier {
+    names: Vec<ElementName>,
+    file: bool,
+}
+
+impl Earlier {
+    fn of(recorded: &[TreeEvent]) -> Option<Self> {
+        let mut found = Self { names: Vec::new(), file: false };
+        for created in recorded.iter().filter(|e| e.event_type == fid_project::ELEMENT_CREATED) {
+            let CValue::Obj(o) = &created.body else { return None };
+            let Some(CValue::Str(name)) = o.get("name") else { return None };
+            let Some(CValue::Obj(meta)) = o.get("meta") else { return None };
+            let Some(CValue::Obj(marker)) = meta.get(PROVENANCE_META_KEY) else { return None };
+            if marker.contains_key(SETTINGS_META_KEY) {
+                return None;
+            }
+            found.file = marker.contains_key(fid_project::SOURCE_FILE_META_KEY);
+            found.names.push(ElementName::new(name).ok()?);
+        }
+        (!found.names.is_empty()).then_some(found)
+    }
+
+    fn name(&self, entities: &mut [StagedEntity]) {
+        if entities.len() == self.names.len() {
+            for (e, name) in entities.iter_mut().zip(&self.names) {
+                e.name = name.clone();
+            }
+        }
+    }
+}
+
 fn prepare_with<R: Reader + ?Sized>(
     env: &ImportEnv<'_>,
     auth: &Authority,
@@ -1826,6 +1870,7 @@ fn prepare_with<R: Reader + ?Sized>(
     reader: &R,
     params: &ImportParams,
     blobs: Option<&mut dyn BlobSink>,
+    earlier: Option<&Earlier>,
 ) -> Result<PreparedImport, ImportError> {
     // 1. The stage and the limit request, before anything touches the source.
     let stage = target_stage(env.tree, params.stage.as_deref())?;
@@ -1946,7 +1991,10 @@ fn prepare_with<R: Reader + ?Sized>(
     if let Some(name) = &params.name {
         call_it(name, &mut entities, &mut report)?;
     }
-    unique_names(&mut entities, env.tree.elements().map(|e| e.name().as_untrusted_str()))?;
+    match earlier {
+        Some(earlier) => earlier.name(&mut entities),
+        None => unique_names(&mut entities, env.tree.elements().map(|e| e.name().as_untrusted_str()))?,
+    }
     let dry_run = params.dry_run;
     if let Some((code, why)) = asks.filter(|_| !dry_run) {
         return Err(ImportError::Diagnostic { code, at: None, details: vec![why] });
@@ -2002,13 +2050,18 @@ fn prepare_with<R: Reader + ?Sized>(
         return Err(ImportError::Internal("two entities at one place of the file"));
     }
     let settings = settings_digest(&options, length)?;
-    let (ids, first) = entity_ids(env, &digest.sha256(), &stage, entities.iter().map(|e| e.index), &settings)?;
+    let settings = earlier.is_none().then_some(&settings);
+    let (ids, first) = entity_ids(env, &digest.sha256(), &stage, entities.iter().map(|e| e.index), settings)?;
     if let Some(first) = first {
         let code = Code::new(IMPORTED_AGAIN).map_err(|_| ImportError::Internal("warning code"))?;
         let name: String = first.name().as_untrusted_str().chars().take(MAX_NAME_IN_TEXT).collect();
+        let how = match settings_of(first) {
+            Some(_) => "imported with another unit, role or option",
+            None => "imported by an earlier version, which did not record the unit, the role and the options",
+        };
         let said = format!(
-            "this file is in the project already, as \"{name}\" (element {}), imported with another unit, role or \
-             option. That one stays as it is, and this is a second one. {REMOVE_FIRST}",
+            "this file is in the project already, as \"{name}\" (element {}), {how}. That one stays as it is, and \
+             this is a second one. {REMOVE_FIRST}",
             first.id()
         );
         report.warn(&code, None, &UntrustedText::new(&said));
@@ -2049,7 +2102,8 @@ fn prepare_with<R: Reader + ?Sized>(
         _ => return Err(ImportError::Internal("the record does not read back")),
     }
     drop(json);
-    let meta = provenance_meta(provenance.evidence().as_str(), &provenance_sha256, &settings, name.as_deref());
+    let file = name.as_deref().filter(|_| earlier.is_none_or(|e| e.file));
+    let meta = provenance_meta(provenance.evidence().as_str(), &provenance_sha256, settings, file);
     let mut events = entity_events(&env.tree.root(), &stage, &event.entities, &entities, &meta)?;
     drop(entities);
     events.push(event.tree_event());
@@ -2082,7 +2136,7 @@ pub fn prepare_import<R: Reader + ?Sized>(
     params: &ImportParams,
     blobs: Option<&mut dyn BlobSink>,
 ) -> Result<PreparedImport, ImportError> {
-    prepare_with(env, &caller(env), command, reader, params, blobs)
+    prepare_with(env, &caller(env), command, reader, params, blobs, None)
 }
 
 /// Exact-mode replay of a recorded import: the same command, reader, source and parameters
@@ -2093,6 +2147,9 @@ pub fn prepare_import<R: Reader + ?Sized>(
 /// recorded entry header's commitment (the bus reads both from the journal). `IDENTICAL`
 /// when the new record and events equal the recorded ones, `DIVERGENT` otherwise;
 /// `NOT_REPLAYABLE` for another command or format, or a human's raw path.
+///
+/// An entry of an earlier version is replayed in the form that it has. When only the texts
+/// of its report have changed since, it is `EQUIVALENT`.
 pub fn replay_import<R: Reader + ?Sized>(
     env: &ImportEnv<'_>,
     command: &CommandId,
@@ -2111,9 +2168,22 @@ pub fn replay_import<R: Reader + ?Sized>(
     params.stage = Some(event.stage.to_string());
     params.options = event.options.clone();
     let auth = Authority { record_as: event.principal, commit: env.principal_commit };
-    let p = prepare_with(env, &auth, command, reader, &params, None)?;
-    let same = p.out.event == *event && p.events == recorded_events;
-    Ok(if same { ReplayOutcome::Identical } else { ReplayOutcome::Divergent })
+    let earlier = Earlier::of(recorded_events);
+    let mut p = prepare_with(env, &auth, command, reader, &params, None, earlier.as_ref())?;
+    if p.out.event == *event && p.events == recorded_events {
+        return Ok(ReplayOutcome::Identical);
+    }
+    // An earlier version did not warn of all that this one warns of, so its report can have another digest.
+    if earlier.is_some() && p.out.event.report_sha256 != event.report_sha256 {
+        p.out.event.report_sha256 = event.report_sha256;
+        if let (Some(last), true) = (p.events.last_mut(), p.out.event == *event) {
+            *last = event.tree_event();
+            if p.events == recorded_events {
+                return Ok(ReplayOutcome::Equivalent);
+            }
+        }
+    }
+    Ok(ReplayOutcome::Divergent)
 }
 
 /// The command ID `import.<format>@1` of a per-format command (`-` written as `_`); fails

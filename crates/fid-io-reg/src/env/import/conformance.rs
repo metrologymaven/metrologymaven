@@ -200,7 +200,7 @@ fn check_commit(
     };
     let unit = unit.ok_or_else(|| fail(step, "the provenance has no unit"))?;
     let settings = settings_digest(&rec.options, unit).map_err(|e| fail(step, e))?;
-    let meta = provenance_meta(evidence, &rec.provenance_sha256, &settings, file);
+    let meta = provenance_meta(evidence, &rec.provenance_sha256, Some(&settings), file);
     let mut payloads = Vec::with_capacity(n);
     for (i, id) in rec.entities.iter().enumerate() {
         let (c, s) = (&events[2 * i], &events[2 * i + 1]);

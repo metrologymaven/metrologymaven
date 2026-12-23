@@ -244,7 +244,7 @@ fn scans(
                 Staged::Mesh(_) => return Err(bad("this format holds point clouds, not a mesh")),
             },
         };
-        let size = fid_geo_ooc::ChannelSet::of(cloud.attributes()).record_bytes().saturating_mul(cloud.len() as u64);
+        let size = fid_geo_ooc::ChannelSet::of(cloud.attributes()).record_bytes().saturating_mul(cloud.len());
         left = left.checked_sub(size).ok_or_else(|| bad("too many points for one export: export fewer clouds"))?;
         let name = tree.element(&key).map_or_else(|| id.clone(), |e| e.name().as_untrusted_str().to_string());
         out.push(e57::ScanExport { cloud, pose, name });
