@@ -358,7 +358,7 @@ pub fn list_templates_with_limit(
         };
     } else {
         roots.check_usable()?;
-        for root in roots.iter().filter(|r| r.kind() == RootKind::Import) {
+        for root in roots.iter().filter(|r| r.kind() == RootKind::Import && !r.is_not_made_yet()) {
             if cancel.is_cancelled() {
                 return Err(cancelled_err());
             }

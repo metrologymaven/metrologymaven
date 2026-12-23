@@ -71,8 +71,8 @@ nothing. That is planned for the next version.
 On Linux use `apt` or `dnf`, not `dpkg` or `rpm`: they also fetch the libraries that the window needs. With the
 `.tar.gz` the app says which one is missing. No graphics card is needed.
 
-The app needs a folder for projects, which an administrator allows once for the computer:
-see [step 2 of the first report](../cli/first-report.md#2-allow-two-folders-once-as-administrator).
+The app uses the same folders as `fid`: from the start `Metrology Maven` in your documents, and those that you
+allow with `fid settings add-folder`. See [Your first project](../cli/first-project.md).
 
 ## The licences of the software in it
 
@@ -97,5 +97,5 @@ left out. `fid doctor --help` lists the exit codes.
 
 ## Next
 
-[From installation to the first report](../cli/first-report.md) goes on from here: it allows a folder for your
-projects, which takes an administrator once, and measures a first part.
+[From installation to the first report](../cli/first-report.md) goes on from here: it makes a
+project and measures a first part.

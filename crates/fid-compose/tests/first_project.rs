@@ -2,154 +2,21 @@
 //! `AUTO.CLI.TARGET.HEADLESS`): create it, work in it, undo, check the journal, open it again, copy
 //! it and close it. Every step is a process of its own, as a user types them.
 //!
-//! The approved folders are a machine setting, which no variable or flag can move (that would let
-//! any caller approve a folder). So the program runs in a mount namespace of its own, in which
-//! `/etc` is a temporary folder: the machine's `/etc` is neither read nor written.
-#![cfg(target_os = "linux")]
+//! The folders are those of a user (D-131). Only the tests about the settings of an administrator, or with a
+//! disk of their own, need a mount namespace and with it Linux. On Windows they have not been run yet.
+#![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
+mod computer;
 
-use common::{lock_record, temp_dir, text_at};
+use common::{journal_headers, lock_record, text_at};
+use computer::*;
 use fid_canon::CValue;
 use fid_surface::{Envelope, ErrorCode, Outcome};
-use std::io::Write;
+use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-
-/// A computer of its own: `etc`, a home and the folder to be approved.
-struct Computer {
-    base: PathBuf,
-    unshare: &'static [&'static str],
-    /// What the shell in the namespace starts the program with.
-    start: &'static str,
-}
-
-/// The options with which this user gets a mount namespace.
-fn namespace() -> &'static [&'static str] {
-    let options: [&[&str]; 2] = [&["-m"], &["-r", "-m"]];
-    let works = |o: &&&[&str]| {
-        let mount = ["sh", "-c", "mount --bind /tmp /mnt"];
-        let ran = Command::new("unshare").args(**o).args(mount).stderr(Stdio::null()).status();
-        ran.is_ok_and(|s| s.success())
-    };
-    options.iter().find(works).copied().expect(
-        "this test needs a mount namespace (`unshare -rm`) to show the program approved folders without \
-         touching /etc; on a kernel that restricts them, allow unprivileged user namespaces",
-    )
-}
-
-impl Computer {
-    fn new(name: &str) -> Computer {
-        let base = temp_dir(name);
-        for folder in ["etc/fiducial", "home", "work", "in"] {
-            std::fs::create_dir_all(base.join(folder)).unwrap();
-        }
-        // As the system has them, whatever the umask of this user.
-        for folder in ["etc", "etc/fiducial"] {
-            mode(&base.join(folder), 0o755);
-        }
-        Computer { base, unshare: namespace(), start: "exec" }
-    }
-
-    fn approve(&self, roots: &[(&str, &str, &Path)]) {
-        let roots: Vec<String> = roots
-            .iter()
-            .map(|(id, kind, path)| format!(r#"{{"id":"{id}","kind":"{kind}","path":"{}"}}"#, path.display()))
-            .collect();
-        let text = format!(r#"{{"format":"fid-settings/1","values":{{"bus.fs_roots":[{}]}}}}"#, roots.join(","));
-        std::fs::write(self.settings(), text).unwrap();
-        mode(&self.settings(), 0o644);
-    }
-
-    fn settings(&self) -> PathBuf {
-        self.base.join("etc/fiducial/settings.json")
-    }
-
-    /// `fid` on this computer.
-    fn program(&self, args: &[&str]) -> Command {
-        let mut command = Command::new("unshare");
-        command
-            .args(self.unshare)
-            .args(["sh", "-c", &format!(r#"mount --bind "$0" /etc && {} "$@""#, self.start)])
-            .arg(self.base.join("etc"))
-            .arg(env!("CARGO_BIN_EXE_fid"))
-            .args(args)
-            .env("HOME", self.base.join("home"));
-        for name in ["FID_PROJECT", "XDG_CONFIG_HOME", "FID_CTRL_RUNTIME_DIR", "FID_CTRL_TOKEN_FILE"] {
-            command.env_remove(name);
-        }
-        command
-    }
-
-    /// `fid mcp` with the lines that a client sends: how it ends, its answers and what it says to the person.
-    fn mcp(&self, args: &[&str], lines: &[&str]) -> (i32, String, String) {
-        let mut command = self.program(&[&["mcp"], args].concat());
-        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = command.spawn().unwrap();
-        // A program that has refused to start reads nothing.
-        let _ = child.stdin.take().unwrap().write_all((lines.join("\n") + "\n").as_bytes());
-        let out = child.wait_with_output().unwrap();
-        let utf8 = |b: Vec<u8>| String::from_utf8(b).unwrap();
-        (out.status.code().unwrap(), utf8(out.stdout), utf8(out.stderr))
-    }
-
-    /// One `fid` process; `project` is what `FID_PROJECT` names.
-    fn fid(&self, project: Option<&str>, args: &[&str]) -> (i32, Envelope) {
-        let (code, envelope, _) = self.fid_with_messages(project, args);
-        (code, envelope)
-    }
-
-    /// Also with what the process wrote to stderr.
-    fn fid_with_messages(&self, project: Option<&str>, args: &[&str]) -> (i32, Envelope, String) {
-        let out = self
-            .program(args)
-            .arg("--json")
-            .envs(project.map(|p| ("FID_PROJECT", p)))
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
-        let (text, messages) = (String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap());
-        let envelope = Envelope::decode(text.trim_end().as_bytes())
-            .unwrap_or_else(|e| panic!("{args:?}: {e:?}\n{text}\n{messages}"));
-        (out.status.code().unwrap(), envelope, messages)
-    }
-
-    fn done(&self, project: Option<&str>, args: &[&str]) -> (Envelope, CValue) {
-        let (code, envelope) = self.fid(project, args);
-        assert_eq!(code, 0, "{args:?}: {:?}", envelope.error);
-        let result = envelope.result.clone().unwrap_or(CValue::Null);
-        (envelope, result)
-    }
-
-    fn refused(&self, project: Option<&str>, args: &[&str]) -> (ErrorCode, String) {
-        let (code, envelope) = self.fid(project, args);
-        assert_ne!(code, 0, "{args:?}");
-        let e = envelope.error.unwrap();
-        (e.code, e.message)
-    }
-}
-
-impl Drop for Computer {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.base);
-    }
-}
-
-fn mode(path: &Path, mode: u32) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
-}
-
-fn items<'a>(v: &'a CValue, key: &str) -> &'a [CValue] {
-    let CValue::Obj(o) = v else { panic!("{v:?}") };
-    let Some(CValue::Arr(items)) = o.get(key) else { panic!("{key}: {v:?}") };
-    items
-}
-
-fn text(v: &CValue, key: &str) -> String {
-    text_at(v, &[key]).unwrap_or_else(|| panic!("{key}: {v:?}"))
-}
 
 #[test]
 fn a_first_project_with_only_the_program() {
@@ -157,12 +24,12 @@ fn a_first_project_with_only_the_program() {
     let work = pc.base.join("work");
     let create = ["project", "create-project", "--target", "root:work/housing", "--label", "Housing"];
 
-    // Nothing is approved yet, and the refusal says who can change that, and where.
-    let (code, message) = pc.refused(None, &create);
-    assert_eq!(code, ErrorCode::PolicyRefused);
-    assert!(message.contains("bus.fs_roots") && message.contains("/etc/fiducial/settings.json"), "{message}");
-    let (code, message) = pc.refused(Some("root:work/housing"), &["project", "list-elements"]);
-    assert!(code == ErrorCode::PolicyRefused && message.contains("bus.fs_roots"), "{message}");
+    // This folder is not allowed yet, and the refusal says which ones are.
+    for (project, args) in [(None, &create[..]), (Some("root:work/housing"), &["project", "list-elements"])] {
+        let (code, message) = pc.refused(project, args);
+        assert_eq!(code, ErrorCode::PolicyRefused);
+        assert!(message.contains("approved roots: incoming (import), projects (export)"), "{message}");
+    }
     pc.approve(&[("work", "export", &work), ("in", "import", &pc.base.join("in"))]);
 
     // Create. A dry run writes nothing, and no project is replaced.
@@ -295,13 +162,244 @@ fn a_lock_left_by_another_computer_is_explained() {
     pc.done(project, &["journal", "verify-chain"]);
 }
 
+/// The files and folders below `dir`, without those of the program's settings.
+fn below(dir: &Path) -> Vec<String> {
+    let found = Command::new("find")
+        .arg(dir)
+        .args(["-mindepth", "1", "-not", "-path", "*/.config*", "-not", "-path", "*/Library*"])
+        .output()
+        .unwrap();
+    let mut found: Vec<String> = String::from_utf8(found.stdout).unwrap().lines().map(str::to_owned).collect();
+    found.sort();
+    found
+}
+
+/// D-131: the first project needs no setting and no administrator.
+#[test]
+fn a_new_user_needs_no_setup() {
+    let pc = Computer::new("no-setup");
+    let home = pc.base.join("home");
+    let create = ["project", "create-project", "--target", "root:projects/housing", "--label", "Housing"];
+    // Looking makes nothing, and says nothing of folders that are not there yet.
+    pc.done(None, &[&create[..], &["--dry-run"]].concat());
+    let (_, templates) = pc.done(None, &["project", "list-templates"]);
+    assert!(items(&templates, "root_errors").is_empty(), "{templates:?}");
+    let (_, folders) = pc.done(None, &["settings", "list-folders"]);
+    let CValue::Arr(folders) = folders else { panic!("{folders:?}") };
+    let told: Vec<_> = folders.iter().map(|f| (text(f, "handle"), text(f, "allowed_by"))).collect();
+    assert_eq!(told, [("root:incoming/", "program"), ("root:projects/", "program")].map(|(a, b)| (a.into(), b.into())));
+    assert!(below(&home).is_empty() && !home.join(USER_SETTINGS).exists(), "{:?}", below(&home));
+
+    let (_, made) = pc.done(None, &create);
+    let ours = home.join("Documents/Metrology Maven");
+    assert_eq!(text(&made, "folder"), ours.join("projects/housing").to_str().unwrap());
+    assert!(ours.join("projects/housing/format").is_file() && ours.join("incoming").is_dir());
+    pc.done(Some("root:projects/housing"), &["project", "create-part", "--label", "Housing"]);
+    // A file in the other folder is read.
+    std::fs::write(ours.join("incoming/part.json"), r#"{"label":"Lid"}"#).unwrap();
+    let from_file = ["project", "create-part", "--params", "root:incoming/part.json"];
+    pc.done(Some("root:projects/housing"), &from_file);
+}
+
+/// D-131: a user allows a folder, uses it and takes it back, and an administrator can set a limit.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_user_allows_a_folder() {
+    let pc = Computer::administered("folders");
+    let (work, settings) = (pc.base.join("work"), pc.base.join("home").join(USER_SETTINGS));
+    let path = work.join("of 2026");
+    let add = |path: &Path, kind: &str| {
+        let args = ["settings", "add-folder", "--path", path.to_str().unwrap(), "--kind", kind];
+        args.map(str::to_owned)
+    };
+    fn args(a: &[String]) -> Vec<&str> {
+        a.iter().map(String::as_str).collect()
+    }
+    let adding = add(&path, "export");
+    pc.done(None, &[&args(&adding)[..], &["--dry-run"]].concat());
+    assert!(!path.exists() && !settings.join("settings.json").exists());
+    let (envelope, added) = pc.done(None, &args(&adding));
+    assert_eq!(envelope.outcome, Outcome::Committed);
+    assert_eq!((text(&added, "handle"), text(&added, "path")), ("root:of-2026/".into(), path.to_str().unwrap().into()));
+    // The record is an entry of the user's own journal, and is in the file.
+    let entries = journal_headers(&settings.join("catalog-settings"));
+    assert_eq!(entries.len(), 1);
+    assert_eq!(text_at(&entries[0], &["principal", "kind"]).unwrap(), "script");
+    let file = std::fs::read_to_string(settings.join("settings.json")).unwrap();
+    assert!(file.contains(r#""added_at":""#) && file.contains(r#""added_by":"script "#), "{file}");
+
+    let create = ["project", "create-project", "--target", "root:of-2026/p", "--label", "P"];
+    let (_, made) = pc.done(None, &create);
+    assert_eq!(text(&made, "folder"), path.join("p").to_str().unwrap());
+    // Those of the program are still there.
+    pc.done(None, &["project", "create-project", "--target", "root:projects/q", "--label", "Q"]);
+
+    for (folder, why) in [
+        ("/", "whole disk"),
+        ("/usr/share/fid", "belongs to the system"),
+        (pc.base.join("home").to_str().unwrap(), "home folder"),
+        (settings.to_str().unwrap(), "programs keep their settings"),
+    ] {
+        let (code, message) = pc.refused(None, &args(&add(Path::new(folder), "import")));
+        assert!(code == ErrorCode::PolicyRefused && message.contains(why), "{folder}: {message}");
+    }
+
+    // Removing deletes nothing.
+    let before = below(&path);
+    pc.done(None, &["settings", "remove-folder", "--id", "of-2026"]);
+    assert_eq!(below(&path), before);
+    assert!(pc.refused(Some("root:of-2026/p"), &["project", "list-elements"]).1.contains("not configured"));
+
+    // A list of an administrator's that says nothing of others is a limit.
+    pc.approve(&[("team", "export", &work)]);
+    let (_, message) = pc.refused(None, &args(&adding));
+    for part in ["bus.folder_limit", "/etc/fiducial/settings.json", "only an administrator can change that"] {
+        assert!(message.contains(part), "{message}");
+    }
+    assert!(pc.refused(None, &create).1.contains("approved roots: team (export)"));
+    let file = std::fs::read_to_string(pc.settings()).unwrap();
+    std::fs::write(pc.settings(), file.replace(r#""values":{"#, r#""values":{"bus.folder_limit":"any","#)).unwrap();
+    pc.done(None, &args(&adding));
+    // A limit of the administrator's, and a folder outside of it.
+    let limit = format!(r#""bus.folder_limit":["{}"]"#, work.display());
+    std::fs::write(pc.settings(), file.replace(r#""values":{"#, &format!(r#""values":{{{limit},"#))).unwrap();
+    let (code, message) = pc.refused(None, &args(&add(&pc.base.join("in"), "import")));
+    assert_eq!(code, ErrorCode::PolicyRefused);
+    for part in
+        ["only folders in", "bus.folder_limit", "/etc/fiducial/settings.json", "only an administrator can change"]
+    {
+        assert!(message.contains(part), "{message}");
+    }
+    pc.done(None, &args(&add(&work.join("in the limit"), "import")));
+    // It holds for the folders that were there before too, and those of the program are none of its folders.
+    pc.done(Some("root:of-2026/p"), &["project", "list-elements"]);
+    pc.refused(Some("root:projects/q"), &["project", "list-elements"]);
+    std::fs::write(pc.settings(), file.replace(r#""values":{"#, r#""values":{"bus.folder_limit":"any","#)).unwrap();
+    pc.done(Some("root:of-2026/p"), &["project", "list-elements"]);
+    pc.done(Some("root:projects/q"), &["project", "list-elements"]);
+}
+
+/// A session of `fid mcp` that stays open. It ends when it is dropped.
+struct Session {
+    child: std::process::Child,
+    input: Option<std::process::ChildStdin>,
+    output: std::io::BufReader<std::process::ChildStdout>,
+}
+
+impl Session {
+    fn start(pc: &Computer, commands: &str) -> Session {
+        let mut command = pc.program(&["mcp", "--headless", "--agent-name", "claude"]);
+        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let output = std::io::BufReader::new(child.stdout.take().unwrap());
+        let mut session = Session { input: child.stdin.take(), child, output };
+        session.ask(HELLO);
+        writeln!(session.input.as_mut().unwrap(), "{READY}").unwrap();
+        session.call("tools_enable_tools", &format!(r#"{{"commands":{commands}}}"#));
+        session
+    }
+
+    fn ask(&mut self, line: &str) -> String {
+        writeln!(self.input.as_mut().unwrap(), "{line}").unwrap();
+        loop {
+            let mut answer = String::new();
+            assert_ne!(self.output.read_line(&mut answer).unwrap(), 0, "the session has ended");
+            if answer.contains(r#""id":"#) {
+                return answer;
+            }
+        }
+    }
+
+    fn call(&mut self, tool: &str, args: &str) -> String {
+        let params = format!(r#"{{"name":"{tool}","arguments":{args}}}"#);
+        self.ask(&format!(r#"{{"id":2,"jsonrpc":"2.0","method":"tools/call","params":{params}}}"#))
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        drop(self.input.take());
+        let _ = self.child.wait();
+    }
+}
+
+/// D-131: a running `fid mcp` uses a folder that it has allowed itself, or another program.
+#[test]
+fn a_running_session_sees_a_new_folder() {
+    let pc = Computer::new("live");
+    let commands = r#"["settings.add_folder@1","settings.list_folders@1","project.list_templates@1"]"#;
+    let mut session = Session::start(&pc, commands);
+    let templates =
+        |session: &mut Session, root: &str| session.call("project_list_templates", &format!(r#"{{"root":"{root}"}}"#));
+    assert!(templates(&mut session, "mine").contains("bad_root"));
+    let path = |name: &str| pc.base.join("work").join(name).to_str().unwrap().to_owned();
+    let added = session.call("settings_add_folder", &format!(r#"{{"path":"{}","kind":"import"}}"#, path("mine")));
+    assert!(added.contains("root:mine/") && added.contains("agent claude of "), "{added}");
+    let used = templates(&mut session, "mine");
+    assert!(used.contains("unnamed_folders") && !used.contains("bad_root"), "{used}");
+
+    // Another program adds one meanwhile, and takes the first one away.
+    pc.done(None, &["settings", "add-folder", "--path", &path("theirs"), "--kind", "import"]);
+    let used = templates(&mut session, "theirs");
+    assert!(used.contains("unnamed_folders") && !used.contains("bad_root"), "{used}");
+    pc.done(None, &["settings", "remove-folder", "--id", "mine"]);
+    assert!(templates(&mut session, "mine").contains("bad_root"));
+    let list = session.call("settings_list_folders", "{}");
+    assert!(list.contains("theirs") && list.contains("script ") && !list.contains("root:mine/"), "{list}");
+}
+
+/// A session that has changed the user's settings does not keep them from the others, and no change is lost:
+/// neither one after the other nor of several programs at once.
+#[test]
+fn an_open_session_leaves_the_settings_to_others() {
+    let pc = Computer::new("shared-settings");
+    let settings = pc.base.join("home").join(USER_SETTINGS);
+    let mut session = Session::start(&pc, r#"["settings.add_folder@1"]"#);
+    let path = |name: &str| pc.base.join("work").join(name).to_str().unwrap().to_owned();
+    let session_adds = |session: &mut Session, name: &str| {
+        let args = format!(r#"{{"path":"{}","kind":"import"}}"#, path(name));
+        let answer = session.call("settings_add_folder", &args);
+        assert!(answer.contains("committed"), "{answer}");
+    };
+    let other_adds = |name: &str| {
+        pc.done(None, &["settings", "add-folder", "--kind", "import", "--path", &path(name)]);
+    };
+    let stored = || std::fs::read_to_string(settings.join("settings.json")).unwrap();
+    let has = |names: &[&str]| {
+        let stored = stored();
+        assert!(names.iter().all(|n| stored.contains(&format!(r#""id":"{n}""#))), "{names:?}: {stored}");
+    };
+    session_adds(&mut session, "a");
+    other_adds("b");
+    has(&["a", "b"]);
+    session_adds(&mut session, "c");
+    other_adds("d");
+    has(&["a", "b", "c", "d"]);
+    let entries = journal_headers(&settings.join("catalog-settings"));
+    let who: Vec<String> = entries.iter().map(|e| text_at(e, &["principal", "kind"]).unwrap()).collect();
+    assert_eq!(who.iter().filter(|w| *w == "agent").count(), 2, "{who:?}");
+    assert_eq!(who.iter().filter(|w| *w == "script").count(), 2, "{who:?}");
+
+    // At once: each adds to the same list.
+    std::thread::scope(|scope| {
+        for n in 0..4 {
+            let pc = &pc;
+            scope.spawn(move || {
+                let path = pc.base.join("work").join(format!("f{n}"));
+                pc.done(None, &["settings", "add-folder", "--kind", "import", "--path", path.to_str().unwrap()]);
+            });
+        }
+        session_adds(&mut session, "e");
+    });
+    has(&["a", "b", "c", "d", "e", "f0", "f1", "f2", "f3"]);
+}
+
 /// `CORE.PRJ.TPL.PKG` AC-3: the templates of the approved import folders, each with its verdict.
 #[test]
 fn the_templates_of_the_approved_folders_are_listed() {
     let pc = Computer::new("templates");
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/core/prj/tpl/pkg");
     let list = ["project", "list-templates"];
-    assert!(items(&pc.done(None, &list).1, "templates").is_empty(), "no folder is approved");
+    assert!(items(&pc.done(None, &list).1, "templates").is_empty(), "no folder is there");
     for package in ["good", "bad_blob"] {
         let to = pc.base.join("in").join(package);
         std::fs::create_dir(&to).unwrap();
@@ -325,9 +423,10 @@ fn the_templates_of_the_approved_folders_are_listed() {
 /// On a disk that is full, and in a folder that cannot be written, a creation says so and leaves
 /// nothing, and works under the same name as soon as there is room. The file systems are mounted in
 /// one namespace for all steps.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_creation_without_room_leaves_nothing() {
-    let pc = Computer::new("full");
+    let pc = Computer::administered("full");
     let work = pc.base.join("work");
     pc.approve(&[("work", "export", &work)]);
     let script = r#"
@@ -343,7 +442,7 @@ fn a_creation_without_room_leaves_nothing() {
         "$2" journal verify-chain --project root:work/p --json; echo "exit $?"
     "#;
     let out = Command::new("unshare")
-        .args(pc.unshare)
+        .args(pc.unshare.unwrap())
         .args(["sh", "-c", script, "sh"])
         .arg(&pc.base)
         .arg(env!("CARGO_BIN_EXE_fid"))
@@ -366,9 +465,10 @@ fn a_creation_without_room_leaves_nothing() {
 
 /// The machine settings count only if nobody else can change them, and the refusal says that, not that
 /// a folder is missing from them (D-101).
+#[cfg(target_os = "linux")]
 #[test]
 fn machine_settings_that_others_can_change_approve_nothing() {
-    let pc = Computer::new("others");
+    let pc = Computer::administered("others");
     let work = pc.base.join("work");
     pc.approve(&[("work", "export", &work)]);
     let create = ["project", "create-project", "--target", "root:work/housing", "--label", "Housing"];
@@ -433,19 +533,20 @@ fn a_person_who_connects_an_agent_is_told_the_next_step() {
     told(&["--bridge"], 6, &["fid mcp --project root:<root id>/<project>", GUIDE]);
     told(&["--projekt"], 2, &["fid mcp --help"]);
     told(&["--project", "/home/ada/part"], 3, &["root:<root id>/<path>", GUIDE]);
-    told(
-        &["--project", "root:work/part"],
-        3,
-        &["no folder is approved", "bus.fs_roots", "/etc/fiducial/settings.json"],
-    );
+    told(&["--project", "root:work/part"], 3, &["root:work is no allowed folder", "fid settings list-folders"]);
+    told(&["--project", "root:projects/part"], 4, &["root:projects/, ", "is not there", CREATE]);
     let work = pc.base.join("work");
     pc.approve(&[("work", "export", &work)]);
-    told(&["--project", "root:wrok/part"], 3, &["root:wrok is no approved folder", "/etc/fiducial/settings.json"]);
+    told(&["--project", "root:wrok/part"], 3, &["root:wrok is no allowed folder", "fid settings list-folders"]);
     told(&["--project", "root:work/part"], 4, &["root:work/part is no project", CREATE]);
     std::fs::create_dir(work.join("notes")).unwrap();
     told(&["--project", "root:work/notes"], 4, &["root:work/notes is no project", CREATE]);
     pc.approve(&[("work", "export", &work), ("usb", "export", &pc.base.join("unplugged"))]);
-    told(&["--project", "root:usb/part"], 4, &["root_missing", "approved as root:usb cannot be reached", "drive"]);
+    told(
+        &["--project", "root:usb/part"],
+        4,
+        &["root_missing", "the folder of root:usb/", "cannot be reached", "its drive"],
+    );
     told(&["--project", "root:work"], 2, &["root:<root id>/<project>"]);
 
     // Without a project the client is told at once, and again when it tries.
@@ -504,15 +605,16 @@ fn a_person_who_connects_an_agent_is_told_the_next_step() {
 
 /// D-101, point 3: a value of the setting that is not valid stops the program with the reason, without the value. A
 /// setting of another area is no matter of this command.
+#[cfg(target_os = "linux")]
 #[test]
 fn an_invalid_setting_of_what_to_do_without_an_app_is_told() {
-    let pc = Computer::new("first-setting");
+    let pc = Computer::administered("first-setting");
     let write = |path: &Path, value: &str| {
         let values = format!(r#"{{"mcp.app_closed_action":"{value}","view.other":1}}"#);
         std::fs::write(path, format!(r#"{{"format":"fid-settings/1","values":{values}}}"#)).unwrap();
         mode(path, 0o644);
     };
-    let user = pc.base.join("home/.config/fiducial");
+    let user = pc.base.join("home").join(USER_SETTINGS);
     std::fs::create_dir_all(&user).unwrap();
     let user = user.join("settings.json");
     write(&user, "headless");
@@ -529,6 +631,7 @@ fn an_invalid_setting_of_what_to_do_without_an_app_is_told() {
 
 /// LIFE AC-8 as a user meets it: a project that was written, read and closed is copied into an import
 /// folder and read there. Nothing in the folder changes, and nothing is written.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_used_project_opens_from_an_import_folder() {
     let pc = Computer::new("import");
@@ -561,6 +664,7 @@ fn a_used_project_opens_from_an_import_folder() {
 
 /// `CORE.STO.LAYOUT`, "Why a project does not open", as a user meets it: a sound project is not called
 /// missing or damaged, each refusal names its cause, and none changes the folder.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_project_that_does_not_open_says_why() {
     let mut pc = Computer::new("why");
@@ -577,32 +681,30 @@ fn a_project_that_does_not_open_says_why() {
     pc.done(Some("root:work/p"), &["project", "create-part", "--label", "Bracket"]);
     sh("chmod -R a+rwX p ../home");
     let may_not = "not_permitted: the operating system does not permit this user to";
-    // The change to a copy of the project, whether it needs a user who is not root, and the cause.
-    let mut cases = vec![
-        ("rm -r $p/tmp $p/kernels", false, String::new()),
-        ("rm -r $p/blobs", false, "part_missing: the folder `blobs`".to_owned()),
-        ("rm $p/project.db", false, "part_missing: the file `project.db`".to_owned()),
-        ("rm $p/format", false, "part_missing: the file `format`".to_owned()),
-        (": > $p/project.db", false, "part_missing: the file `project.db` of the project is empty".to_owned()),
-        ("truncate -s -1 $p/project.db", false, "schema_invalid: ".to_owned()),
-        ("truncate -s 8192 $p/project.db; rm -r $p/kernels", false, "schema_invalid: ".to_owned()),
-        ("echo x > $p/format", false, "format_invalid: ".to_owned()),
-        ("sed -i s/layout@1/layout@2/ $p/format", false, "layout_too_new: ".to_owned()),
-        ("rm -r $p/*", false, "not_a_project: ".to_owned()),
-        ("echo x > $p/project.db-journal", false, "leftover_journal: the file project.db-journal".to_owned()),
-        ("chmod 0 $p/format", true, format!("{may_not} read the file `format`")),
-        ("chmod 0 $p/blobs", true, format!("{may_not} read the folder `blobs`")),
-        ("chmod 0 $p/project.db", true, format!("{may_not} write the file `project.db`")),
-        ("chmod 555 $p", true, format!("{may_not} write the project folder")),
-        ("chmod 0 $p", true, format!("{may_not} read the project folder")),
+    // The change to a copy of the project, and the cause.
+    let cases = [
+        ("rm -r $p/tmp $p/kernels", String::new()),
+        ("rm -r $p/blobs", "part_missing: the folder `blobs`".to_owned()),
+        ("rm $p/project.db", "part_missing: the file `project.db`".to_owned()),
+        ("rm $p/format", "part_missing: the file `format`".to_owned()),
+        (": > $p/project.db", "part_missing: the file `project.db` of the project is empty".to_owned()),
+        ("truncate -s -1 $p/project.db", "schema_invalid: ".to_owned()),
+        ("truncate -s 8192 $p/project.db; rm -r $p/kernels", "schema_invalid: ".to_owned()),
+        ("echo x > $p/format", "format_invalid: ".to_owned()),
+        ("sed -i s/layout@1/layout@2/ $p/format", "layout_too_new: ".to_owned()),
+        ("rm -r $p/*", "not_a_project: ".to_owned()),
+        ("echo x > $p/project.db-journal", "leftover_journal: the file project.db-journal".to_owned()),
+        ("chmod 0 $p/format", format!("{may_not} read the file `format`")),
+        ("chmod 0 $p/blobs", format!("{may_not} read the folder `blobs`")),
+        ("chmod 0 $p/project.db", format!("{may_not} write the file `project.db`")),
+        ("chmod 555 $p", format!("{may_not} write the project folder")),
+        ("chmod 0 $p", format!("{may_not} read the project folder")),
     ];
     if std::os::unix::fs::MetadataExt::uid(&std::fs::metadata("/proc/self").unwrap()) == 0 {
+        // Root may open everything.
         pc.start = "exec setpriv --reuid 65534 --regid 65534 --clear-groups";
-    } else {
-        // In the namespace this user passes as root, who may open everything of their own.
-        cases.retain(|(_, ordinary, _)| !ordinary);
     }
-    for (i, (change, _, cause)) in cases.iter().enumerate() {
+    for (i, (change, cause)) in cases.iter().enumerate() {
         let name = format!("c{i}");
         sh(&format!("cp -a p {name} && p={name} && {change}"));
         let handle = format!("root:work/{name}");
@@ -772,7 +874,7 @@ fn a_read_of_the_project_commands_writes_nothing() {
     let points = ["geo", "create-point-set", "--name", "Top", "--unit", "mm", "--coordinates", "0 0 0; 1 0 0"];
     let points = id("element", &points);
 
-    let recent = c.base.join("home/.config/fiducial/recent-projects.json");
+    let recent = c.base.join("home").join(USER_SETTINGS).join("recent-projects.json");
     // A reader of a project makes two files of SQLite's own: a log, which stays empty, and an index of the log.
     let state = || {
         let mut files = bytes_below(&work);

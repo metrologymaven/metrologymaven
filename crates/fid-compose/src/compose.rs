@@ -348,6 +348,7 @@ impl Composition {
             video_encoder: None,
             live: Default::default(),
             life: LifeParts::default(),
+            folders: Arc::default(),
         };
         let table = CommandTable::build(
             manifest_digest,
@@ -475,6 +476,14 @@ impl Composition {
     }
 
     /// Where the user's recent projects are kept.
+    pub(crate) fn set_folder_files(&mut self, files: crate::folders::FolderFiles) {
+        self.free.folders = Arc::new(files);
+    }
+
+    pub(crate) fn folders(&self) -> &crate::folders::FolderFiles {
+        &self.free.folders
+    }
+
     pub(crate) fn set_recent_projects(&mut self, path: PathBuf) {
         self.free.life.warnings.remember_in(path.with_file_name(crate::lifecycle::DRIVES_FILE));
         self.free.life.recent = Some(path);

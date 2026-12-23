@@ -439,7 +439,10 @@ fn the_settings_commands_are_in_the_workspace_manifest() {
         .collect();
     settings.sort();
     let expected = [
+        ("settings.add_folder@1", "W2"),
+        ("settings.list_folders@1", "R0"),
         ("settings.list_values@1", "R0"),
+        ("settings.remove_folder@1", "W2"),
         ("settings.reset_value@1", "W2"),
         ("settings.set_admin_value@1", "A0"),
         ("settings.set_telemetry_consent@1", "W3"),
@@ -453,7 +456,8 @@ fn the_settings_commands_are_in_the_workspace_manifest() {
 /// REQ-CORE.STO.SET-006 / AC-5 and REQ-CORE.STO.PRIV-004 / AC-3, read from the exported manifest
 /// itself: both `settings.set_admin_value@1` (A0) and `settings.set_telemetry_consent@1` (W3)
 /// have no MCP exposure (surfaces cli and gui only, projection `never`, `human_only`), the
-/// settings tools an MCP client can see are the three ordinary ones plus `settings.show_privacy@1`,
+/// settings tools an MCP client can see are the three ordinary ones, the three for folders (D-131) and
+/// `settings.show_privacy@1`,
 /// and no A0 command of the workspace is projected to MCP.
 #[test]
 fn set_admin_value_has_no_mcp_exposure_in_the_exported_manifest() {
@@ -474,7 +478,15 @@ fn set_admin_value_has_no_mcp_exposure_in_the_exported_manifest() {
         commands.iter().filter(|(id, o)| id.starts_with("settings.") && on_mcp(o)).map(|(id, _)| id.as_str()).collect();
     assert_eq!(
         settings_on_mcp,
-        ["settings.list_values@1", "settings.reset_value@1", "settings.set_value@1", "settings.show_privacy@1"]
+        [
+            "settings.add_folder@1",
+            "settings.list_folders@1",
+            "settings.list_values@1",
+            "settings.remove_folder@1",
+            "settings.reset_value@1",
+            "settings.set_value@1",
+            "settings.show_privacy@1"
+        ]
     );
     let a0_on_mcp: Vec<&str> = commands
         .iter()
@@ -546,7 +558,7 @@ fn a_setting_declared_twice_is_refused() {
     let twice = [SETTINGS_SOURCES[0], SettingsSource { krate: "fid-other", settings: SETTINGS_SOURCES[0].settings }];
     let e = settings(&twice, &geo()).unwrap_err();
     assert_eq!(e.code(), "settings_invalid");
-    assert_eq!(e, BuildError::Settings { key: Some("bus.fs_roots".into()), settings_code: "duplicate_key" });
+    assert_eq!(e, BuildError::Settings { key: Some("bus.folder_limit".into()), settings_code: "duplicate_key" });
 }
 
 /// AUTO.REC.ADOPT's two adoption commands are collected into the workspace manifest as W2,

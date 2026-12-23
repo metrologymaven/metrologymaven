@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 /// - `project.list_templates`: a template is chosen before its project is made. It reads the import
 ///   roots only, which an agent may read too.
 /// - The others read what is built into the program, or a file in an import root.
-const READS: [&str; 21] = [
+const READS: [&str; 22] = [
     "accept.check_fixes@1",
     "doctor.run_check@1",
     "doctor.show_report@1",
@@ -42,6 +42,7 @@ const READS: [&str; 21] = [
     "registry.diff_manifests@1",
     "registry.list_commands@1",
     "registry.show_manifest@1",
+    "settings.list_folders@1",
     "unc.list_contributor@1",
     "unc.show_contributor@1",
 ];
@@ -56,13 +57,16 @@ const READS: [&str; 21] = [
 ///   `stats.query_results` too, although it changes no result: it reads the registrations from that
 ///   journal and answers from an index beside it (`catalog.sqlite`), which each call first brings in
 ///   line with the registrations.
+/// - The two for the folders of the user (D-131), on that same journal. There is no folder for a project before.
 ///
-/// An agent has none of them but `project.open_project`, and that for a project of an import root,
-/// for reading. `project.save_project_as` copies the open project and `project.close_project` seals
-/// it, so neither runs without one.
-const WRITES: [&str; 7] = [
+/// An agent has the folders too. Of the others it has only `project.open_project`, and that for a project of an
+/// import root, for reading. `project.save_project_as` copies the open project and `project.close_project`
+/// seals it, so neither runs without one.
+const WRITES: [&str; 9] = [
     "project.create_project@1",
     "project.open_project@1",
+    "settings.add_folder@1",
+    "settings.remove_folder@1",
     "stats.query_results@1",
     "stats.register_catalog@1",
     "stats.reindex_catalog@1",

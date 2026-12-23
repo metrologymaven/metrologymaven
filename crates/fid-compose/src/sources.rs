@@ -112,6 +112,7 @@ pub struct FreeParts {
     /// The recording of the open project.
     pub live: crate::capture::session::Live,
     pub(crate) life: crate::lifecycle::LifeParts,
+    pub(crate) folders: Arc<crate::folders::FolderFiles>,
 }
 
 /// Registers a crate's handlers for an open project.
@@ -215,7 +216,7 @@ pub const HANDLER_SOURCES: [HandlerSource; 44] = [
     },
     src("fid-agent", crate::proposals::agent),
     src("fid-align", crate::inspection::align::register),
-    src("fid-bus", crate::requests::register),
+    HandlerSource { krate: "fid-bus", project: crate::folders::project, free: Some(crate::folders::free) },
     src("fid-capture", crate::capture::register),
     src("fid-catalog", crate::inspection::catalog),
     src("fid-construct-cmd", construct_cmd),

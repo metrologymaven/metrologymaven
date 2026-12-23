@@ -35,6 +35,8 @@ use fid_canon::{parse_with_limits, CValue};
 use fid_registry::{fid_command, fid_commands, FidSchema, Surface};
 use std::collections::BTreeMap;
 
+/// The folders that a user allows (D-131), declared by `fid-bus`.
+const OWN_FOLDERS_KEY: &str = "bus.own_folders";
 /// `settings.list_values@1` (R0).
 pub const LIST_VALUES: &str = "settings.list_values@1";
 /// `settings.set_value@1` (W2). Also its journal event type.
@@ -538,6 +540,13 @@ fn change(
         return Err(SettingsError::Policy(format!(
             "{key} changes only through {}",
             crate::privacy::SET_TELEMETRY_CONSENT
+        )));
+    }
+    // The same for a list whose own commands check more than its schema can. A reset empties it.
+    if key == OWN_FOLDERS_KEY && command != RESET_VALUE {
+        return Err(SettingsError::Policy(format!(
+            "{key} is the list of your folders. It changes through its own commands, which check a folder first: \
+             settings.add_folder@1 and settings.remove_folder@1"
         )));
     }
     // 2. Admin flag (REQ-005, REQ-006).

@@ -4,7 +4,7 @@
 //! The part is a box of 60 x 40 x 20 mm with a bump of 0.3 mm, scanned turned and moved, with a scatter of
 //! 5 um. Not here yet: the walk is to end with a report that has the largest deviation, its uncertainty
 //! and its decision. That needs the comparison points of `SCAN.CMP.CPT` as commands of the program.
-#![cfg(target_os = "linux")]
+#![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;

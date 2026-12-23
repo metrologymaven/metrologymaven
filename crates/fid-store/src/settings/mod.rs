@@ -59,7 +59,7 @@ pub use commands::{
     SettingsCtx, SettingsJournal, LIST_VALUES, RESET_VALUE, SET_ADMIN_VALUE, SET_VALUE,
 };
 pub use decl::{DeclError, SettingDecl, SettingSource, SettingsRegistry, MANIFEST_FORMAT};
-pub use files::{user_config_dir, FileStore, FILE_FORMAT, MAX_FILE_BYTES, SETTINGS_FILE};
+pub use files::{documents_dir, user_config_dir, FileStore, FILE_FORMAT, MAX_FILE_BYTES, SETTINGS_FILE};
 #[cfg(all(windows, feature = "test-probe"))]
 #[doc(hidden)]
 pub use machine::read_in_folder;

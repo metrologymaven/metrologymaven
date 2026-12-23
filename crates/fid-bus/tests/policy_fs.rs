@@ -1100,7 +1100,7 @@ fn a_root_of_the_wrong_kind_says_what_is_needed() {
         (read(&script, &one("exports", "export", "exports")), "import"),
         (write(&script, &one("imports", "import", "imports")), "export"),
     ] {
-        assert!(text.contains(&format!("approved with the kind {kind}")) && text.contains("bus.fs_roots"), "{text}");
+        assert!(text.contains(&format!("`fid settings add-folder --kind {kind} --path <folder>`")), "{text}");
     }
     let listed = fid_bus::policy::fs::resolve_root_folders(&read_def(), "exports", &both).map(|_| ());
     for text in [read(&agent, &both), of(listed.unwrap_err())] {

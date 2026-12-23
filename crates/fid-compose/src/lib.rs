@@ -30,6 +30,7 @@ mod cli;
 mod compose;
 mod decisions;
 pub mod doctor;
+mod folders;
 mod host;
 pub mod inspection;
 mod interop;

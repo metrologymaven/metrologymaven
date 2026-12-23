@@ -201,6 +201,10 @@ pub fn create_project_def() -> Result<CommandDef, DefError> {
         (
             "properties",
             obj([
+                (
+                    "folder",
+                    obj([("description", text("Where the project is on this computer.")), ("type", text("string"))]),
+                ),
                 ("handle", folder_prop()),
                 ("head", obj([("type", text("string"))])),
                 ("label", name_prop()),

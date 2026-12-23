@@ -37,7 +37,6 @@ use fid_project::SystemSource;
 use fid_project_cmd::lifecycle::{self as life, RecentProjects, SaveSource};
 use fid_project_cmd::template_pkg::{register_template_pkg, RootsSource, StaticRoots};
 use fid_registry::{CommandDef, DefError};
-use fid_store::settings::machine_config_dir;
 use fid_store::{Store, StoreWarning};
 use std::fmt;
 use std::fs::{File, OpenOptions, TryLockError};
@@ -239,7 +238,7 @@ struct Lifecycle {
 }
 
 /// The text of a parameter the bus has validated.
-fn text<'a>(params: &'a CValue, name: &str) -> Option<&'a str> {
+pub(crate) fn text<'a>(params: &'a CValue, name: &str) -> Option<&'a str> {
     match params {
         CValue::Obj(o) => match o.get(name) {
             Some(CValue::Str(s)) => Some(s),
@@ -257,21 +256,14 @@ fn event(name: &str, body: CValue) -> Result<Event, BusError> {
     Ok(Event::new(EventType::new(name)?, body))
 }
 
-/// A refusal because no folder is approved yet says who can approve one, and where: without that a
-/// first project cannot be made. Every other error stays as it is; if the machine settings are not used,
-/// it already says why ([`Roots::refused`]).
+/// A refusal because no folder is allowed yet says how to allow one, or who can: without that a first project
+/// cannot be made. Every other error stays as it is; if the machine settings are not used, it already says why
+/// ([`Roots::refused`]).
 pub(crate) fn with_first_root_hint(e: BusError, roots: &Roots) -> BusError {
     match e {
         BusError::Policy(PolicyReason::BadRoot, _) if roots.is_empty() && roots.refusal().is_none() => {
-            let file = machine_config_dir();
-            let file = file.map_or_else(|| "the machine settings file".to_owned(), |p| p.display().to_string());
-            BusError::Policy(
-                PolicyReason::BadRoot,
-                Detail::new(&format!(
-                    "no folder is approved on this computer; an administrator approves one with the setting \
-                     bus.fs_roots in {file} (docs/cli/first-project.md)"
-                )),
-            )
+            let how = roots.how_to_allow("export");
+            BusError::Policy(PolicyReason::BadRoot, Detail::new(&format!("no folder is allowed yet. {how}")))
         }
         e => e,
     }
@@ -299,6 +291,10 @@ impl Lifecycle {
             life::validate_label(label)?;
         }
         let handle = text(params, "target").unwrap_or_default();
+        if self.op == Op::Create && self.roots.is_not_made_yet(handle) {
+            // The call that is no dry run makes the folder first.
+            return Ok(());
+        }
         resolve_folder(ctx.principal(), &self.def, "target", handle, &self.roots)?.into_copy_target().map(drop)
     }
 
@@ -307,6 +303,8 @@ impl Lifecycle {
             self.check_target(params, ctx)?;
             return Ok(HandlerOutcome::events_only(Vec::new()));
         }
+        let handle = text(params, "target").unwrap_or_default();
+        self.roots.make_built_in(handle)?;
         let mut touched = RecentProjects::new();
         let (made, published) = life::make_project(
             ctx.principal(),
@@ -321,7 +319,11 @@ impl Lifecycle {
         self.parts.warnings.lock_taken(published.uuid(), published.warnings());
         self.keep(&touched);
         let record = IdentityRecord::create(made.project, made.namespace).map_err(failed)?;
-        Ok(HandlerOutcome::with_result(vec![event(PROJECT_IDENTIFIED, record.to_value())?], Some(made.to_value())))
+        let mut told = made.to_value();
+        if let (CValue::Obj(told), Some(folder)) = (&mut told, self.roots.path_of(handle)) {
+            told.insert("folder".to_owned(), CValue::Str(folder.display().to_string()));
+        }
+        Ok(HandlerOutcome::with_result(vec![event(PROJECT_IDENTIFIED, record.to_value())?], Some(told)))
     }
 
     fn open(&self, params: &CValue, ctx: &HandlerCtx, caps: &ExecCaps<'_, '_>) -> Result<HandlerOutcome, BusError> {

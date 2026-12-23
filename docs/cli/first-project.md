@@ -2,11 +2,39 @@
 
 New here? [From installation to the first report](first-report.md) takes you through one small job.
 
-`fid` reads and writes only in folders that the administrator of the computer has approved. So there is one step to do once, with administrator rights, before the first project.
+## 1. Your folders
 
-## 1. Approve a folder
+`fid` reads and writes only in folders that you have allowed. You have two from the start, below `Metrology Maven` in your documents. The first project makes them:
 
-Choose the folder that will hold your projects and a second one for the files that you want to import, and create both. Then add them to the settings file of the computer:
+| Folder | In commands | For |
+|---|---|---|
+| `projects` | `root:projects/<name>` | Your projects, and files that `fid` writes |
+| `incoming` | `root:incoming/<file>` | Files that `fid` reads, such as scans and CAD models |
+
+To use another folder, allow it. No administrator is needed:
+
+```sh
+fid settings add-folder --kind export --path /data/metrology
+fid settings list-folders
+fid settings remove-folder --id metrology
+```
+
+- `--kind` is `export` for a folder that `fid` writes to, and `import` for one that it only reads. Projects are created in an `export` folder. One folder does not serve both.
+- `--path` is the full path. The folder is made if it is not there.
+- `--id` is the name in commands, here `root:metrology/`. Without it, `fid` makes one from the name of the folder.
+- `remove-folder` deletes nothing on the disk. `fid` only stops using the folder.
+
+An assistant that is connected to `fid` can do the same. Who added a folder, and when, is in your settings, and `list-folders` shows it. An app or an assistant that is running uses a new folder at once.
+
+Some folders cannot be allowed: a whole disk, folders of the system and of programs, your home folder as a whole and the folders in it where programs keep their settings. If a link is put in the place of a folder later, `fid` does not use the folder any more.
+
+If your documents are kept in step with a cloud service such as OneDrive or iCloud, allow a folder outside of them for your projects. The end of this page says why.
+
+The list is no protection against programs that run under your user account. They can read and write your files without `fid`, and can start `fid` with other settings.
+
+### For administrators: folders for everybody, and limits
+
+What is in the settings file of the computer holds for everybody who uses it:
 
 | System | File |
 |---|---|
@@ -19,22 +47,24 @@ Choose the folder that will hold your projects and a second one for the files th
   "format": "fid-settings/1",
   "values": {
     "bus.fs_roots": [
-      { "id": "work", "kind": "export", "path": "/home/ada/metrology" },
-      { "id": "in", "kind": "import", "path": "/home/ada/incoming" }
-    ]
+      { "id": "work", "kind": "export", "path": "/srv/metrology" },
+      { "id": "in", "kind": "import", "path": "/srv/incoming" }
+    ],
+    "bus.folder_limit": "any"
   }
 }
 ```
 
-- `id` is the name you use for the folder. A project in it is then `root:work/<name>`.
-- `kind` is `export` for a folder that `fid` may write to, and `import` for one that it may only read. Projects are created in an `export` folder. Files that you import, such as scans and CAD models, are read from an `import` folder: `root:in/<file>`. One folder does not serve both, so approve two if you want to import.
-- `path` is the full path of a folder that exists.
+`bus.fs_roots` lists folders, with the same meaning of `id`, `kind` and `path` as above. They have to exist. `bus.folder_limit` says which folders users may allow themselves:
 
-If the file exists already, add your folders to its list.
+| `bus.folder_limit` | Users may allow |
+|---|---|
+| `"any"` | every folder, as without a settings file |
+| `["/srv", "/data"]` | folders in these |
+| `[]` | none |
+| not there, but `bus.fs_roots` is | none |
 
-`fid` uses the file only if nobody but an administrator can change it, and says so if that is not the case. No `fid` command changes this setting, so whoever can only run commands of `fid`, such as an agent that is connected to it, cannot approve a folder.
-
-The setting is no protection against programs that run under your user account. They can read and write your files without `fid`, and can start `fid` with other settings.
+`fid` uses the file only if nobody but an administrator can change it, and says so if that is not the case. No `fid` command changes these settings.
 
 **Linux and macOS:** the file and the folder `fiducial` have to belong to `root`, without write permission for a group or for others, and must not be links. What `root` creates there is like that as a rule. On macOS write `/Library/Application Support` in place of `/etc`:
 
@@ -71,13 +101,13 @@ icacls "C:\Program Files\Fiducial" /reset /T
 ## 2. Create the project
 
 ```sh
-fid project create-project --target root:work/housing --label "Housing"
-export FID_PROJECT=root:work/housing
+fid project create-project --target root:projects/housing --label "Housing"
+export FID_PROJECT=root:projects/housing
 ```
 
-In PowerShell on Windows the second line is `$env:FID_PROJECT = "root:work/housing"`.
+In PowerShell on Windows the second line is `$env:FID_PROJECT = "root:projects/housing"`.
 
-`FID_PROJECT` names the project for the commands that follow. You can also give `--project root:work/housing` with each command, which wins over the variable.
+`FID_PROJECT` names the project for the commands that follow. You can also give `--project root:projects/housing` with each command, which wins over the variable.
 
 ## 3. Work in it
 
@@ -97,11 +127,11 @@ fid project list-elements
 
 ### Compare a scan with its nominal
 
-Files are read only from a folder of kind `import`, so approve a second folder as in step 1, for example with the `id` `scans`. This version reads meshes as 3MF.
+Files are read only from a folder of kind `import`, such as `incoming`. Put both files there. This version reads meshes as 3MF.
 
 ```sh
-fid import mesh-3mf --source root:scans/nominal.3mf
-fid import mesh-3mf --source root:scans/scan.3mf
+fid import mesh-3mf --source root:incoming/nominal.3mf
+fid import mesh-3mf --source root:incoming/scan.3mf
 fid project list-elements
 ```
 
@@ -137,8 +167,8 @@ Undo adds an entry to the journal and deletes none. It does not undo the creatio
 ## 5. Open, copy and close
 
 ```sh
-fid project open-project --source root:work/housing
-fid project save-project-as --target root:work/housing-copy
+fid project open-project --source root:projects/housing
+fid project save-project-as --target root:projects/housing-copy
 fid project close-project
 fid project list-projects
 ```
@@ -146,7 +176,7 @@ fid project list-projects
 `create-project`, `open-project`, `save-project-as` and `list-projects` show the ID, the folder and the name of each project in a line of its own:
 
 ```text
-project 01a29cf0-fc87-75b0-873f-d624d8084919 in root:work/housing: Housing
+project 01a29cf0-fc87-75b0-873f-d624d8084919 in root:projects/housing: Housing
 ```
 
 `open-project` checks the project and shows what it is. It does not change which project the next command uses: `FID_PROJECT` and `--project` do. Every command opens the project and closes it again, so `close-project` is only needed to add a checkpoint before you copy or archive the folder.
