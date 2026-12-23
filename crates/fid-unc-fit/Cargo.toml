@@ -20,6 +20,8 @@ fid-fit-cmd = { path = "../fid-fit-cmd" }
 fid-geo-cmd = { path = "../fid-geo-cmd" }
 # The error of its numbers (KRN.NUM). Layer num.
 fid-num = { path = "../fid-num" }
+# The JSON of operator parameters (KRN.MAN). Layer kernel.
+fid-kci = { path = "../fid-kci" }
 # The model, its operators and every number here (UNC.MODEL.GRAPH.SCHEMA, UNC.MODEL.CONTRIB). Layer kernel.
 fid-kunc = { path = "../fid-kunc" }
 # The active stage (CORE.PRJ.STAGE). Layer model.

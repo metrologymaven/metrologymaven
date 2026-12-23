@@ -692,3 +692,81 @@ fn a_pair_that_nobody_can_say_anything_about_is_refused() {
     let linked = [known(0.5), vec![("tilt", 1e-5)]].concat();
     assert!(texts(&p.done(false, DISTANCE, &pair(&centre, &plane, &linked)), "doubts").is_empty());
 }
+
+// ------------------------------------------------------------------ the datasheet of a CMM (UNC.INST.MPE.CMM.MODEL)
+
+const CMM: &str = "unc.derive_cmm_model@1";
+
+fn datasheet(e0: &str, task: &str, more: &[(&'static str, CValue)]) -> Vec<(&'static str, CValue)> {
+    [&[("name", s("cmm")), ("e0", s(e0)), ("task", s(task)), ("u_repeat", n(2e-7))], more].concat()
+}
+
+/// AC-1, AC-2 and AC-6: what stands in every datasheet becomes the uncertainty of two lengths with one model, and each
+/// has the limit of its own length.
+#[test]
+fn from_a_datasheet_to_the_uncertainty_of_a_length() {
+    let p = Project::new("cmm-chain");
+    let made = p.done(false, CMM, &datasheet("1.5 + L/333", "length", &[("at", n(0.3))]));
+    let limit = |mm: f64| (1.5 + mm / 333.0) * 1e-6;
+    let u = |mm: f64| (limit(mm).powi(2) / 3.0 + 4e-14).sqrt();
+    near(number(&made, &["limit"]), limit(300.0), 1e-12);
+    near(number(&made, &["u"]), u(300.0), 1e-12);
+    let terms = texts(&made, "terms");
+    assert!(terms.len() == 1 && terms[0].contains("ISO 10360-2:2009, 3.6") && terms[0].contains("provisional"));
+
+    std::fs::write(p.0.join("map.json"), MAP).unwrap();
+    let csv = "characteristic_id;actual;unit;lsl;usl\nL300;300.001;mm;299.99;300.01\nL30;30.001;mm;29.99;30.01\n";
+    std::fs::write(p.0.join("one.csv"), csv).unwrap();
+    let import = [
+        ("source", s("root:in/one.csv")),
+        ("map", s("root:in/map.json")),
+        ("source_software", s("Other CMM")),
+        ("source_version", s("1")),
+        ("create_missing", CValue::Bool(true)),
+    ];
+    p.done(false, "import.results_csv@1", &import);
+    let member = |v: &CValue, k: &str| if let CValue::Obj(o) = v { o[k].clone() } else { panic!() };
+    p.done(false, "unc.create_model@1", &[("inline", member(&made, "model"))]);
+    let both = CValue::Arr(vec![s("L30"), s("L300")]);
+    let bind = [("model", member(&made, "reference")), ("chars", both), ("map", member(&made, "map"))];
+    p.done(true, "unc.bind_model@1", &bind);
+    for (id, mm) in [("L300", 300.0), ("L30", 30.0)] {
+        let got = p.done(false, "unc.propagate_auto@1", &[("result", s(id)), ("seed", n(7.0))]);
+        assert_eq!(text_at(&got, &["statement", "method"]).as_deref(), Some("MCM"), "{got:?}");
+        assert_eq!(texts(&got, "held_back_by"), ["kernel_unreleased"], "no size is fixed");
+        near(number(&got, &["uncertainty", "u_std"]), u(mm), 0.01);
+    }
+    let round = p.done(false, CMM, &datasheet("1.5 + L/333", "diameter", &[("at", n(0.3)), ("p_size", n(1.9e-6))]));
+    near(number(&round, &["u"]), (u(300.0).powi(2) + 1.9e-6_f64.powi(2) / 3.0).sqrt(), 1e-12);
+    assert_eq!(texts(&round, "map"), ["indication:value", "length_error:model", "size_error:model"]);
+    let inline = [("inline", member(&round, "model"))];
+    assert!(texts(&p.done(false, "unc.validate_model@1", &inline), "findings").is_empty());
+    let def = fid_unc_fit::command_defs().unwrap().into_iter().find(|d| d.id == "unc.derive_cmm_model").unwrap();
+    assert!(conforms(&def.result_schema, &made) && conforms(&def.result_schema, &round));
+}
+
+/// AC-3 to AC-5.
+#[test]
+fn a_datasheet_that_says_too_little_is_refused() {
+    let p = Project::new("cmm-refused");
+    let no = |ask: &[(&str, CValue)], code: &str| {
+        let why = p.refused_by(CMM, ask);
+        assert!(why.contains(code), "{code}: {why}");
+    };
+    no(&datasheet("1,5 + L/333", "length", &[]), "bad_e0");
+    no(&datasheet("1.5 + L/333", "length", &[("p_size", n(1e-6))]), "size_error_not_for_a_length");
+    no(&datasheet("1.5 + L/333", "diameter", &[]), "size_error_needed");
+    no(&datasheet("1.5 + L/333", "position", &[]), "task");
+    no(&datasheet("1.5", "length", &[])[..3], "a required member is missing");
+    let mut silent = datasheet("1.5", "length", &[]);
+    silent[3].1 = n(0.0);
+    no(&silent, "bad_uncertainty");
+    // The terms are those of the table that the program ships, with the same clauses.
+    let table = fid_unc_inst::mpe::shipped(fid_unc_fit::cmm::TABLE).unwrap();
+    assert!(fid_unc_inst::mpe::lint(table.as_bytes()).is_empty());
+    let map = fid_unc_inst::mpe::MpeMap::parse(table.as_bytes()).unwrap();
+    assert!(!map.reviewed);
+    for [symbol, clause, _] in [fid_unc_fit::cmm::LENGTH_TERM, fid_unc_fit::cmm::SIZE_TERM] {
+        assert!(map.terms.iter().any(|t| t.symbol == symbol && t.clause == clause), "{symbol}");
+    }
+}

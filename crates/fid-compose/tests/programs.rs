@@ -3728,7 +3728,7 @@ fn sample(command: &str, param: &str, schema: &CValue, known: &std::collections:
 
 /// Arguments for the commands whose schema alone does not say what they accept. `$X` stands for a
 /// thing of [`shared_things`].
-const ARGUMENTS: [(&str, &str); 106] = [
+const ARGUMENTS: [(&str, &str); 107] = [
     ("accept.import_timing", r#"{"source":"root:in/timing.json"}"#),
     ("import.qif_json", r#"{"source":"root:in/plan.json","unit":"mm"}"#),
     ("import.results_aqdef", r#"{"create_missing":true,"source":"root:in/r.dfq"}"#),
@@ -3864,6 +3864,7 @@ const ARGUMENTS: [(&str, &str); 106] = [
         r#"{"correlation":0,"first":"$PL","name":"m","second":"$PM","tilt_first":0.00001,"tilt_second":0.00001}"#,
     ),
     ("unc.derive_circle_model", r#"{"element":"$C1","name":"m","u_point":0.000001}"#),
+    ("unc.derive_cmm_model", r#"{"e0":"1.5 + L/333","name":"m","task":"length","u_repeat":0.0000002}"#),
     (
         "unc.derive_distance_model",
         r#"{"correlation":0,"first":"$P1","name":"m","second":"$P2","u_first":0.000001,"u_second":0.000001}"#,

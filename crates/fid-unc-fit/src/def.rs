@@ -150,6 +150,37 @@ fn angle_result() -> CValue {
     pair_result(own, &["angle", "u_angle"])
 }
 
+fn cmm_params() -> CValue {
+    let task = obj([
+        ("type", text("string")),
+        ("enum", strs(&["length", "diameter"])),
+        ("description", text("What is measured.")),
+    ]);
+    object(
+        &["e0", "name", "task", "u_repeat"],
+        vec![
+            ("at", uncertainty("A length to show the limit and the standard uncertainty for. It changes nothing in the model, which follows the measured value.")),
+            ("e0", matching("^[^\\x00-\\x1f]{1,64}$", "The length error E0,MPE as the datasheet has it, in um with L in mm: 1.5 or 1.5 + L/333 or 1.5 + 3L/1000.")),
+            ("name", matching("^[a-z0-9][a-z0-9-]{0,63}$", "The name of the new model, for example cmm-2-lengths.")),
+            ("p_size", uncertainty("The size error of the single-stylus test, P_Size.Sph.1x25:SS:Tact,MPE. For a diameter only, and needed there.")),
+            ("semver", matching("^[0-9]{1,9}\\.[0-9]{1,9}\\.[0-9]{1,9}$", "The version of the new model, 1.0.0 if left out. A changed model needs a new one.")),
+            ("source", matching("^[^\\x00-\\x1f]{1,200}$", "Which datasheet or test report the numbers are from.")),
+            ("task", task),
+            ("u_repeat", uncertainty("The standard uncertainty from repeating the measurement on this part, for example the scatter of ten repetitions.")),
+        ],
+    )
+}
+
+fn cmm_result() -> CValue {
+    let own = vec![
+        ("at", saying(length(), "The length of the numbers beside it. Missing if none was given.")),
+        ("limit", saying(length(), "The limit of the length error there.")),
+        ("terms", list("Each term of the datasheet with its clause and what is assumed about it.")),
+        ("u", saying(length(), "The standard uncertainty there.")),
+    ];
+    pair_result(own, &["terms"])
+}
+
 /// The definitions of the commands.
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     [
@@ -174,12 +205,54 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             angle_params(),
             angle_result(),
         ),
+        command(
+            "unc.derive_cmm_model",
+            "Make the uncertainty model of a CMM from its datasheet",
+            "Makes the Uncertainty Model of a length or a diameter measured on a tactile CMM from the length error in its datasheet and the repeatability on the part. One model serves every length, because the error follows the measured value. Returns the text of the model and how to bind it. Nothing is stored. The limits are claims of the maker, and how they are used is provisional.",
+            cmm_params(),
+            cmm_result(),
+        ),
     ]
     .into_iter()
     .collect()
 }
 
-fn command(id: &str, title: &str, description: &str, params: CValue, result: CValue) -> Result<CommandDef, DefError> {
+/// A first call, for the help. The words in capitals stand for the caller's own values.
+fn example(id: &str) -> CValue {
+    let pair = |more: [(&str, CValue); 3]| {
+        let mut call = vec![("first", text("ELEMENT_ID")), ("name", text("NAME")), ("second", text("ELEMENT_ID"))];
+        call.extend(more);
+        CValue::Obj(call.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+    };
+    match id {
+        "unc.derive_circle_model" => {
+            obj([("element", text("ELEMENT_ID")), ("name", text("NAME")), ("u_point", num(1e-6))])
+        }
+        "unc.derive_distance_model" => {
+            pair([("correlation", num(0.0)), ("u_first", num(1e-6)), ("u_second", num(1e-6))])
+        }
+        "unc.derive_angle_model" => {
+            pair([("correlation", num(0.0)), ("tilt_first", num(1e-5)), ("tilt_second", num(1e-5))])
+        }
+        _ => obj([
+            ("e0", text("1.5 + L/333")),
+            ("name", text("NAME")),
+            ("task", text("length")),
+            ("u_repeat", num(2e-7)),
+        ]),
+    }
+}
+
+fn command(
+    id: &str,
+    title: &str,
+    description: &str,
+    mut params: CValue,
+    result: CValue,
+) -> Result<CommandDef, DefError> {
+    if let CValue::Obj(schema) = &mut params {
+        schema.insert("examples".to_owned(), CValue::Arr(vec![example(id)]));
+    }
     CommandDef::from_value(obj([
         ("id", text(id)),
         ("major", num(1.0)),

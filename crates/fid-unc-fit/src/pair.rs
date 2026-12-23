@@ -69,7 +69,7 @@ struct Side {
     plain: bool,
 }
 
-fn numeric(e: NumError) -> BusError {
+pub(crate) fn numeric(e: NumError) -> BusError {
     internal(&e.to_string())
 }
 
@@ -146,7 +146,7 @@ struct Asked {
 }
 
 /// An uncertainty of the call, if it is given.
-fn uncertainty(params: &CValue, key: &str) -> Result<Option<f64>, BusError> {
+pub(crate) fn uncertainty(params: &CValue, key: &str) -> Result<Option<f64>, BusError> {
     match member(params, &[key]) {
         Some(CValue::Num(u)) if u.is_finite() && *u > 0.0 => Ok(Some(*u)),
         None | Some(CValue::Null) => Ok(None),
@@ -154,7 +154,7 @@ fn uncertainty(params: &CValue, key: &str) -> Result<Option<f64>, BusError> {
     }
 }
 
-fn needed(params: &CValue, key: &str) -> Result<f64, BusError> {
+pub(crate) fn needed(params: &CValue, key: &str) -> Result<f64, BusError> {
     uncertainty(params, key)?.ok_or_else(|| schema(&format!("bad_uncertainty: {key} must be given")))
 }
 

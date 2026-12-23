@@ -1,6 +1,6 @@
 //! Uncertainty Models made from the fitted features of a project. Spec nodes `UNC.MODEL.CONTRIB.FEAT`:
 //! `unc.derive_circle_model@1`, the model of the diameter of a least-squares circle, and `UNC.MODEL.CONTRIB.PAIR`: the
-//! models of a distance and of an angle between two features ([`pair`]).
+//! models of a distance and of an angle between two features ([`pair`]). `UNC.INST.MPE.CMM.MODEL` makes one from the datasheet of a CMM ([`cmm`]).
 //!
 //! A person names the circle and gives the standard uncertainty of one point. The rest is in the project: the points
 //! that the circle was fitted to. `fid_kunc::contrib::circle` works out how their errors reach the diameter. The answer
@@ -10,6 +10,7 @@
 //! caller gives a part that they share ([`INDEPENDENT`]), nothing but the points is in the model ([`ONLY_POINTS`]), and
 //! points that scatter more than the given uncertainty explains are named ([`Answer::doubts`]).
 
+pub mod cmm;
 mod def;
 pub mod pair;
 mod sum;
@@ -30,6 +31,7 @@ use fid_kunc::model::UncertaintyModel;
 use fid_project::{StageListing, Uuid};
 use fid_project_cmd::BusView;
 
+use cmm::{derive_cmm_model, DERIVE_CMM_MODEL};
 pub use def::command_defs;
 use pair::{derive_angle_model, derive_distance_model, DERIVE_ANGLE_MODEL, DERIVE_DISTANCE_MODEL};
 use sum::{Named, Part};
@@ -334,6 +336,14 @@ impl Handler for Derive {
         let answer = match self.command.as_str() {
             DERIVE_CIRCLE_MODEL => derive_circle_model(view, params, author, space)?.to_value()?,
             DERIVE_DISTANCE_MODEL => derive_distance_model(view, params, author, space)?.to_value()?,
+            DERIVE_CMM_MODEL => {
+                let (answer, terms) = derive_cmm_model(params, author)?;
+                let mut value = answer.to_value()?;
+                if let CValue::Obj(o) = &mut value {
+                    o.insert("terms".to_owned(), CValue::Arr(terms.iter().map(|t| text(t)).collect()));
+                }
+                value
+            }
             DERIVE_ANGLE_MODEL => derive_angle_model(view, params, author, space)?.to_value()?,
             _ => return Err(internal("a command of another crate").into()),
         };
