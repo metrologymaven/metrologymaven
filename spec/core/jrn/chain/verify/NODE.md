@@ -38,7 +38,7 @@ The two read commands over the physical journal. `journal.verify_chain@1` recomp
 - **REQ-CORE.JRN.CHAIN.VERIFY-002** When verification fails, the result shall name the stream, sequence and kind (`hash`, `link`, `sequence`, `blob`, `checkpoint`) of the first failure.
 - **REQ-CORE.JRN.CHAIN.VERIFY-003** When verification succeeds, the result shall report `ok` with the number of entries, blobs and checkpoints checked.
 - **REQ-CORE.JRN.CHAIN.VERIFY-004** When a checkpoint is present, verification shall check that its head hash and count equal the chain at its sequence.
-- **REQ-CORE.JRN.CHAIN.VERIFY-005** When `journal.list_entries@1` runs, the journal shall return entry headers filtered by stream, branch, sequence range, command ID and principal kind, in sequence order, at most 1,000 per page with a continuation token. If the state of the project cannot be read because it is damaged, the result shall say in its member `incomplete` that entries may be missing.
+- **REQ-CORE.JRN.CHAIN.VERIFY-005** When `journal.list_entries@1` runs, the journal shall return entry headers filtered by stream, branch, sequence range, command ID and principal kind, in sequence order, at most 1,000 per page with a continuation token. If the state of the project cannot be read because it is damaged, or what is left of a damaged project is open, the result shall say in its member `incomplete` that entries may be missing.
 - **REQ-CORE.JRN.CHAIN.VERIFY-006** `journal.verify_chain@1` and `journal.list_entries@1` shall be side-effect class R0 and shall write nothing to the Record Journal.
 - **REQ-CORE.JRN.CHAIN.VERIFY-007** When payloads have been removed, verification shall still pass for headers and blobs and shall report the number of entries without payload.
 
