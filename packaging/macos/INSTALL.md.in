@@ -1,12 +1,12 @@
 # Installing @TITLE@ @VERSION@ on macOS
 
 There is nothing to run as an administrator and no install script. Copy these lines into Terminal, in the unpacked
-folder. The same lines update an older version:
+folder, and into one window only. The same lines update an older version:
 
 ```sh
 app=~/.local/opt/@PACKAGE@ link=~/.local/bin/@BINARY@ work=~/.local/opt/.@PACKAGE@-update
 back() { test -e "$app" || test ! -e "$work/old" || mv "$work/old" "$app"; }
-if test ! -x bin/@BINARY@; then
+if test ! -x bin/@BINARY@ || test ! -f docs/INSTALL.md; then
   echo "Nothing was changed: go to the unpacked folder first, with cd"
   false
 elif test "$(readlink "$link")" = "$app/bin/@BINARY@" ||
@@ -34,7 +34,7 @@ A new Mac does not look for programs in `~/.local/bin`. Type this once, and open
 `@BINARY@` is enough:
 
 ```sh path
-if grep -qs '^[^#]*/\.local/bin' ~/.zprofile; then
+if LC_ALL=C grep -qs '^[^#]*/\.local/bin' ~/.zprofile; then
   echo "Nothing was changed: ~/.zprofile has a line for ~/.local/bin"
 else
   test -z "$(tail -c 1 ~/.zprofile 2>/dev/null)" || echo >> ~/.zprofile
@@ -52,15 +52,21 @@ if test "$(readlink ~/.local/bin/@BINARY@)" = ~/.local/opt/@PACKAGE@/bin/@BINARY
   rm ~/.local/bin/@BINARY@
 fi
 rm -r ~/.local/opt/@PACKAGE@
-if grep -qs ' # Metrology Maven$' ~/.zprofile && ! ls ~/.local/opt | grep -q '^metrologymaven-'; then
-  # The changed file is complete before anything is written to the one of yours.
-  if copy=$(mktemp ~/.zprofile.XXXXXX) && cat ~/.zprofile > "$copy" &&
-    LC_ALL=C sed '/^export PATH="$HOME\/\.local\/bin:$PATH" # Metrology Maven$/d' "$copy" > "$copy.new"; then
-    cat "$copy.new" > ~/.zprofile && rm "$copy" "$copy.new" &&
-      echo "The line for ~/.local/bin was taken out of ~/.zprofile again" ||
+rm -rf ~/.local/opt/.@PACKAGE@-update
+if LC_ALL=C grep -qs ' # Metrology Maven$' ~/.zprofile && ! ls ~/.local/opt | grep -q '^metrologymaven-'; then
+  copy= new=
+  if copy=$(mktemp ~/.zprofile.XXXXXX) && new=$(mktemp ~/.zprofile.XXXXXX) && cat ~/.zprofile > "$copy" &&
+    LC_ALL=C sed '/^export PATH="$HOME\/\.local\/bin:$PATH" # Metrology Maven$/d' "$copy" > "$new"; then
+    if cat "$new" > ~/.zprofile; then
+      rm "$copy"
+      echo "The line for ~/.local/bin was taken out of ~/.zprofile again"
+    else
       echo "Look at ~/.zprofile: its line for Metrology Maven could not be taken out. As it was before: $copy"
+    fi
+    rm "$new"
   else
-    rm -f "$copy" "$copy.new"
+    test -z "$copy" || rm "$copy"
+    test -z "$new" || rm "$new"
     echo "Nothing was changed in ~/.zprofile: take the line for Metrology Maven out by hand if you like"
   fi
 fi
