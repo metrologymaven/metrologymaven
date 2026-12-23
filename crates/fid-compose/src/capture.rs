@@ -8,6 +8,7 @@
 pub(crate) mod best;
 mod export;
 mod framing;
+mod label_set;
 mod labels;
 mod maps;
 mod placed;
@@ -50,7 +51,10 @@ use fid_overlay::{
         shade::{shade_field, Limits, Shade, Shading, MAP_BACKGROUND},
         spec::{self, Catalogue, Mode, Resolution},
     },
-    label::draw::{mark, project, written},
+    label::{
+        draw::{mark, project, written},
+        model::{LabelSet, ViewKey},
+    },
     legend::{self, Facts, Legend, NotePanel, Pen, Unjudged},
 };
 use fid_pick::Target;
@@ -488,11 +492,12 @@ impl Subject {
     }
 
     /// Finds the places of the labels in this view, and says in the picture which are not shown.
-    fn place_labels(&mut self, view: &ViewState) -> Result<(), Refusal> {
+    fn place_labels(&mut self, view: &ViewState, key: Option<&ViewKey>) -> Result<(), Refusal> {
         let points = self.points();
         let left = self.reserved([view.viewport.width_px, view.viewport.height_px]);
         let Some(labels) = &mut self.labels else { return Ok(()) };
-        let missing = labels.place(view, &self.scene, &points, left)?;
+        let missing = labels.place(view, key, &self.scene, &points, left)?;
+        let elsewhere = labels.moved_elsewhere(key);
         self.about.insert("labels".into(), labels.record());
         self.about.insert("label_counts".into(), labels.counts());
         if labels.any_behind() {
@@ -501,6 +506,11 @@ impl Subject {
                 (None, Some(notes)) => notes.facts.push(labels::OPEN_MARK.to_owned()),
                 (None, None) => {}
             }
+        }
+        if elsewhere > 0 {
+            self.hint(&format!(
+                "{elsewhere} labels were put in place for another camera or size of this view, not for this one"
+            ));
         }
         if let Some(why) = missing {
             match (&mut self.legend, &mut self.notes) {
@@ -681,7 +691,7 @@ impl Subject {
 fn field_subject(
     id: Uuid,
     with_legend: bool,
-    with_labels: bool,
+    with_labels: Option<LabelSet>,
     state: &Snapshot,
     placed: Placed,
     cancelled: &dyn Fn() -> bool,
@@ -736,8 +746,8 @@ fn field_subject(
         ("alignment".to_owned(), placed.record),
         ("maps".to_owned(), V::Arr(vec![shown.ok_or_else(|| refuse("unknown_color_map"))?])),
     ]);
-    let labels = with_labels.then(|| {
-        labels::Labels::of(id, state.project.labels(), input.display_unit, &|p| {
+    let labels = with_labels.map(|set| {
+        labels::Labels::of(id, state.project.labels(), set, input.display_unit, &|p| {
             Transform::Rigid(placed.pose).apply_point(&p).ok()
         })
     });
@@ -963,9 +973,8 @@ impl Shared {
             if !placed::is_current(field, snapshot, state)? {
                 return Err(missing(CHANGED).into());
             }
-            return Ok(field_subject(field, with_legend, with_labels, snapshot, placed, &|| {
-                ctx.cancel().is_cancelled()
-            })?);
+            let set = with_labels.then(|| label_set::of(state)).transpose()?;
+            return Ok(field_subject(field, with_legend, set, snapshot, placed, &|| ctx.cancel().is_cancelled())?);
         }
         if with_legend {
             return Err(bad("legend needs field").into());
@@ -1532,6 +1541,7 @@ impl Handler for Verify {
 }
 
 pub(crate) fn register(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
+    label_set::register(set, parts)?;
     for def in fid_view_defs::capture::command_defs().map_err(|_| bad("capture declarations"))? {
         let id = format!("{}@{}", def.id, def.major);
         let handler: Box<dyn Handler> = if id == ATTACH_SEGMENT {
@@ -1812,7 +1822,7 @@ mod tests {
         let view = default_view_state(1600, 900);
         let hints = |view: &ViewState| {
             let placed = Placed { pose: Rigid::IDENTITY, notes: vec![], record: V::Null };
-            let mut subject = field_subject(field, true, false, &state, placed, &|| false).unwrap();
+            let mut subject = field_subject(field, true, None, &state, placed, &|| false).unwrap();
             subject.look_behind_panel(std::slice::from_ref(view)).unwrap();
             subject.hints.len()
         };
@@ -1888,7 +1898,9 @@ mod tests {
         for (name, cloud, ortho) in [("plate", false, false), ("plate-ortho", false, true), ("cloud", true, false)] {
             let (state, field) = plate(cloud);
             let placed = Placed { pose: Rigid::IDENTITY, notes: vec![], record: V::Null };
-            let mut subject = field_subject(field, true, true, &state, placed, &|| false).unwrap();
+            let mut subject =
+                field_subject(field, true, Some(LabelSet::empty(Uuid::from_u128(1))), &state, placed, &|| false)
+                    .unwrap();
             let size = [1600, 900];
             let mut view = default_view_state(size[0], size[1]);
             let points = subject.points();
@@ -1903,7 +1915,7 @@ mod tests {
                 let free = reserved(std::slice::from_ref(&subject), size).unwrap();
                 framing::closer(&mut view.camera, &seen, &framing::Cloud::of(points.into_iter()), size, free);
             }
-            subject.place_labels(&view).unwrap();
+            subject.place_labels(&view, None).unwrap();
             subject.bind(&mut view).unwrap();
             subject.look_behind_panel(std::slice::from_ref(&view)).unwrap();
             // Only the parallel view was not framed beside the legend.
@@ -1957,7 +1969,7 @@ mod tests {
             let (window, _) = views::interactive::scene(&alone(scan, (**mesh).clone()), &colours).unwrap();
             let placed = Placed { pose: Rigid::IDENTITY, notes: vec![], record: V::Null };
             let shown =
-                field_subject(field, true, false, &state, placed, &|| false).unwrap_or_else(|e| panic!("{:?}", e.0));
+                field_subject(field, true, None, &state, placed, &|| false).unwrap_or_else(|e| panic!("{:?}", e.0));
             assert_eq!(look(&shown.scene), look(&window), "{order:?}");
             assert_eq!(shown.scene.meshes[0].mode, window.meshes[0].mode);
             let (legend, _) = shown.legend.as_ref().unwrap();
@@ -2013,7 +2025,7 @@ mod tests {
             let placed = Placed { pose: Rigid::IDENTITY, notes: vec![], record: V::Null };
             shape::READS.set(0);
             let shown =
-                field_subject(field, true, false, &state, placed, &|| false).unwrap_or_else(|e| panic!("{:?}", e.0));
+                field_subject(field, true, None, &state, placed, &|| false).unwrap_or_else(|e| panic!("{:?}", e.0));
             assert_eq!(shape::READS.get(), 1, "{} points", side * side);
             assert_eq!(shown.scene.meshes[0].triangles.len(), 2 * (side - 1) * (side - 1));
         }

@@ -69,7 +69,7 @@ impl Screenshot {
         if format.look == Look::Realistic {
             subject.realistic_in(std::slice::from_ref(&view), &format)?;
         }
-        subject.place_labels(&view)?;
+        subject.place_labels(&view, Some(&super::label_set::key_of(&store, name)?))?;
         // After the labels, whose lines a picture cannot do without.
         let direction = facing.map(|f| subject.tell_corner(&f, &view)).transpose()?.flatten();
         subject.backs_in(std::slice::from_ref(&view), &|| ctx.cancel().is_cancelled())?;

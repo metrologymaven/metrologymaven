@@ -166,3 +166,45 @@ fn a_point_that_is_not_in_the_picture_has_no_label() {
     items[2].anchor = [300., 500.]; // Behind the legend.
     assert_eq!(place(&items, &space), [None; 3]);
 }
+
+/// AC-1, AC-2 and AC-4 on the fixture `dense500`: the labels of one part with mixed decisions. The digest of the places
+/// is the same on every machine. The time is printed and judged by nobody.
+#[test]
+fn the_dense_fixture_is_laid_out_the_same_everywhere() {
+    let text = include_str!("../../../fixtures/viz/labels/dense500/labels.csv");
+    let items: Vec<_> = text
+        .lines()
+        .skip(1)
+        .map(|line| {
+            let c: Vec<_> = line.split(',').collect();
+            let number = |i: usize| c[i].parse::<f64>().unwrap();
+            let rank = match c[1] {
+                "NONCONFORMS" => Rank::Nonconforms,
+                "INDETERMINATE" => Rank::Indeterminate,
+                "NOT_DECIDABLE" => Rank::NotDecidable,
+                "CONFORMS" => Rank::Conforms,
+                _ => Rank::NoDecision,
+            };
+            let id = Uuid::parse(c[0]).unwrap();
+            Item { id, rank, anchor: [number(2), number(3)], size: [number(4), number(5)], pinned: None }
+        })
+        .collect();
+    assert_eq!(items.len(), 500);
+    let (_, space) = scene(1, 1);
+    let start = std::time::Instant::now();
+    let at = place(&items, &space);
+    println!("500 labels placed in {:?}", start.elapsed());
+    check(&items, &space, &at);
+    let mut backwards = items.clone();
+    backwards.reverse();
+    let mut again = place(&backwards, &space);
+    again.reverse();
+    assert_eq!(at, again);
+    assert!(items.iter().zip(&at).all(|(i, a)| i.rank != Rank::Nonconforms || a.is_some()));
+    let bytes: Vec<u8> =
+        at.iter().flat_map(|r| r.map_or([-1.; 2], |r| [r.x, r.y])).flat_map(f64::to_le_bytes).collect();
+    assert_eq!(
+        fid_canon::digest_bytes(&bytes).to_string(),
+        "sha256:742b40756f3c58a3b6103a7b089f76c3396921464326e0f7e9bf72b48ce900d1"
+    );
+}

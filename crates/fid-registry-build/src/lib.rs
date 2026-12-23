@@ -251,7 +251,14 @@ pub const SOURCES: [Source; 45] = [
             Ok(defs)
         },
     },
-    Source { krate: "fid-overlay", defs: fid_view_defs::scan::colormap },
+    Source {
+        krate: "fid-overlay",
+        defs: || {
+            let mut defs = fid_view_defs::scan::colormap()?;
+            defs.extend(fid_view_defs::labels::command_defs()?);
+            Ok(defs)
+        },
+    },
     Source { krate: "fid-pick", defs: fid_view_defs::pick::command_defs },
     Source { krate: "fid-profile-cmd", defs: fid_profile_cmd::command_defs },
     Source { krate: "fid-program", defs: fid_program::command_defs },

@@ -499,14 +499,17 @@ fn files(base: &Path) -> Track {
     tracker(files_host(base).into_transport())
 }
 fn files_host(base: &Path) -> InProcessHost {
+    let mut h = files_closed(base);
+    h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+    h
+}
+fn files_closed(base: &Path) -> InProcessHost {
     let root = |id: &str, kind: &str, path: PathBuf| {
         obj(&[("id", text(id)), ("kind", text(kind)), ("path", text(path.to_str().unwrap()))])
     };
     let roots = V::Arr(vec![root("work", "export", base.into()), root("in", "import", base.join("in"))]);
     let roots = fid_bus::policy::fs::Roots::from_value(&roots).unwrap();
-    let mut h = host(plain_host(), PortKind::Cli, roots);
-    h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
-    h
+    host(plain_host(), PortKind::Cli, roots)
 }
 fn done(base: &Path, command: &str, params: V) -> V {
     // A new process each time, as on the command line: nothing is kept but the journal.
@@ -1463,6 +1466,150 @@ impl Rows for V {
         let V::Obj(mut o) = self else { panic!() };
         o.remove("rows").unwrap()
     }
+}
+
+/// `VIZ.OVERLAY.LABEL.LAYOUT` and `.MODEL` in a project: every label of a comparison gets a stored place, twice the same.
+/// A label that a person puts somewhere stays there and the others make room, for that camera and size and no other.
+/// Returns the folder, the project and the comparison, with one label put in place for 640 by 480 and one pinned there, and
+/// the first of them and the place at the comparison that a label shows.
+fn placed_by_hand(name: &str) -> (std::path::PathBuf, std::path::PathBuf, String, [String; 2]) {
+    let base = temp_dir(name);
+    let dir = new_project(&base);
+    let (_, _, [_, (field, _), _]) = compared(&base);
+    let search = obj(&[("field", text(&field)), ("count", n(3.)), ("separation", n(0.008))]);
+    let found = done(&base, "compare.extreme_search@1", search);
+    let V::Arr(outputs) = find(&found, "outputs").unwrap() else { panic!() };
+    let extremes = text_at(&outputs[0], &["element"]).unwrap();
+    let made = done(&base, "compare.point_add_labels_extremes@1", obj(&[("extremes", text(&extremes))]));
+    let V::Arr(made) = find(&made, "outputs").unwrap() else { panic!() };
+    let source = text_at(&made[0], &["element"]).unwrap();
+    let command = format!(
+        "view layout-labels --field {field} --view fit:isometric --width 640 --height 480 --project root:work/p --json"
+    );
+    let lay_out = || {
+        let e = line(files_closed(&base), &command);
+        assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+        e.result.unwrap()
+    };
+    let list = |v: &V, key: &str| words(find(v, key).unwrap());
+    let first = lay_out();
+    let added = list(&first, "added");
+    assert!((4..=6).contains(&added.len()) && list(&first, "hidden").is_empty(), "{first:?}");
+    assert_eq!((find(&first, "moved"), find(&first, "placed")), (Some(&n(0.)), Some(&n(added.len() as f64))));
+    let again = lay_out();
+    assert!(list(&again, "added").is_empty());
+    assert_eq!(find(&again, "label_set_digest"), find(&first, "label_set_digest"));
+
+    // The edge of the picture is no place that the layout takes.
+    let label = &added[0];
+    let edit =
+        format!("view edit-label --label {label} --view fit:isometric --at 0.62 --at 0.01 --width 640 --height 480");
+    let e = line(files_closed(&base), &format!("{edit} --project root:work/p --json"));
+    assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+    let moved = lay_out();
+    assert_eq!((find(&moved, "moved"), find(&moved, "placed")), (Some(&n(1.)), Some(&n(added.len() as f64 - 1.))));
+    // In no other size and under no other view is it where the person put it.
+    for other in ["--view fit:isometric --width 641 --height 480", "--view fit:top --width 640 --height 480"] {
+        let e = line(
+            files_closed(&base),
+            &format!("view layout-labels --field {field} {other} --project root:work/p --json"),
+        );
+        assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+        let result = e.result.unwrap();
+        assert_eq!(find(&result, "moved"), Some(&n(0.)), "{other}");
+        let elsewhere: &[String] = if other.contains("isometric") { &added[..1] } else { &[] };
+        assert_eq!(list(&result, "elsewhere"), elsewhere, "{other}");
+    }
+    // The layouts since then have not touched it.
+    let after = lay_out();
+    assert_eq!(find(&after, "moved"), Some(&n(1.)));
+    // Another one is pinned where it stands. It stays there too, and nothing else moves.
+    let pin = format!("view edit-label --label {} --view fit:isometric --pinned true", added[1]);
+    let e = line(files_closed(&base), &format!("{pin} --project root:work/p --json"));
+    assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+    let pinned = lay_out();
+    assert_eq!((find(&pinned, "moved"), list(&pinned, "elsewhere").len()), (Some(&n(2.)), 0));
+    assert_eq!(find(&pinned, "label_set_digest"), find(e.result.as_ref().unwrap(), "label_set_digest"));
+    (base, dir, field, [label.clone(), source])
+}
+
+#[test]
+fn a_label_that_a_person_moved_stays_and_the_others_make_room() {
+    let (base, dir, field, [label, source]) = placed_by_hand("labels-by-hand");
+    let before = journal_headers(&dir).len();
+    let refused = |command: &str, why: &str| {
+        let e = line(files_closed(&base), &format!("{command} --project root:work/p --json"));
+        assert_eq!(e.outcome, Outcome::Failed, "{command}: {e:?}");
+        assert!(format!("{e:?}").contains(why), "{command}: {e:?}");
+    };
+    refused(&format!("view add-label --source {field} --template deviation"), "NotLabelable");
+    refused(&format!("view add-label --source {label} --template deviation"), "NotLabelable");
+    refused(&format!("view add-label --source {source} --template name,deviation"), "AlreadyLabelled");
+    refused(&format!("view edit-label --label {field} --view main --at 0.5 --at 0.5"), "UnknownLabel");
+    refused(&format!("view edit-label --label {label} --view fit:top --at 0.5 --at 0.5"), "no size of its own");
+    refused(&format!("view edit-label --label {label} --view main --width 640 --height 480"), "belong to at");
+    refused(&format!("view layout-labels --field {field} --view nowhere --width 640 --height 480"), "UnknownView");
+    assert_eq!(journal_headers(&dir).len(), before);
+    // In a viewport the size is that of the view.
+    let run = |command: &str| {
+        let e = line(files_closed(&base), &format!("{command} --project root:work/p --json"));
+        assert_eq!(e.outcome, Outcome::Committed, "{command}: {e:?}");
+        e.result.unwrap()
+    };
+    let digest = |v: &V| find(v, "label_set_digest").cloned();
+    // A saved view is the same one by its name and by its ID, and after it got another name.
+    let saved = run("view save-view --viewport main --name Front");
+    let id = text_at(&saved, &["view_id"]).unwrap();
+    run(&format!("view edit-label --label {label} --view Front --at 0.5 --at 0.25 --width 640 --height 480"));
+    let moved = |view: &str| {
+        let result = run(&format!("view layout-labels --field {field} --view {view} --width 640 --height 480"));
+        find(&result, "moved").cloned()
+    };
+    assert_eq!((moved("Front"), moved(&id)), (Some(n(1.)), Some(n(1.))));
+    run(&format!("view rename-view --view-id {id} --name Side"));
+    assert_eq!(moved("Side"), Some(n(1.)));
+    // `fit:best` finds the same corner for the layout as for the picture.
+    run(&format!("view edit-label --label {label} --view fit:best --at 0.5 --at 0.25 --width 640 --height 480"));
+    assert_eq!(moved("fit:best"), Some(n(1.)));
+    let there = run(&format!("view edit-label --label {label} --view main --at 0.5 --at 0.25"));
+    let named = run(&format!("view edit-label --label {label} --template name,deviation"));
+    assert_ne!(digest(&there), digest(&named));
+    let gone = run(&format!("view remove-label --label {label}"));
+    assert_ne!(digest(&named), digest(&gone));
+    refused(&format!("view remove-label --label {label}"), "UnknownLabel");
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+/// The picture has the labels where the layout and the person put them.
+#[test]
+#[ignore = "draws: needs a Vulkan adapter, run with --ignored"]
+fn a_picture_has_the_labels_where_they_were_put() {
+    let (base, dir, field, _) = placed_by_hand("labels-by-hand-drawn");
+    let shot = |width: f64| {
+        let overlays = obj(&[("legend", V::Bool(true)), ("labels", V::Bool(true))]);
+        let params = obj(&[
+            ("view", text("fit:isometric")),
+            ("width", n(width)),
+            ("height", n(480.)),
+            ("field", text(&field)),
+            ("overlays", overlays),
+        ]);
+        let e = send(&mut files(&base), SHOT, params);
+        assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+        if let Ok(to) = std::env::var("MOVED_PNG") {
+            let png = object(&dir, &text_at(e.result.as_ref().unwrap(), &["image_digest"]).unwrap());
+            std::fs::write(format!("{to}-{width}.png"), png).unwrap();
+        }
+        let m = manifest(&dir, &e);
+        let V::Arr(labels) = &m["labels"] else { panic!() };
+        let by_hand = labels.iter().filter(|l| text_at(l, &["placed_by"]).as_deref() == Some("person")).count();
+        assert!(labels.iter().all(|l| find(l, "shown") == Some(&V::Bool(true))), "{labels:?}");
+        (by_hand, format!("{:?}", m.get("hints")))
+    };
+    assert_eq!(shot(640.), (2, "None".to_owned()));
+    let (by_hand, hints) = shot(800.);
+    assert!(by_hand == 0 && hints.contains("another camera or size"), "{hints}");
+    std::fs::remove_dir_all(base).unwrap();
 }
 
 /// `overlays.labels`: the labels of the extremes stand beside the part with the values of the field, each with
