@@ -292,6 +292,7 @@ fn skipped(row: &CValue) -> Result<Skipped, BusError> {
     let why = match (text(row, "column")?, text(row, "reason")?) {
         ("actual", _) if said("value").is_none() => "it has no value".to_owned(),
         ("actual", _) => "the value is not a number".to_owned(),
+        (_, "unit_not_of_heading") => "its unit is not the one that a heading of its numbers names".to_owned(),
         ("", "characteristic_not_found") => "the project does not have this characteristic".to_owned(),
         ("", "missing_characteristic") => "it names no characteristic".to_owned(),
         ("", reason) => reason.replace('_', " "),
