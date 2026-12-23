@@ -323,13 +323,6 @@ pub fn register_pair(
     // warning says which way they can move (AC-6). Where the scan can tip to either side the solver says so, and that is no
     // registration.
     let ill = out.diagnostics().condition_number().is_none_or(|c| c > OPEN_CONDITION);
-    eprintln!(
-        "PP {:?} {} {:?} {:?}",
-        out.verdict(),
-        out.rests_where_open(),
-        out.diagnostics().condition_number(),
-        leverage
-    );
     let open = out.rests_where_open() && ill && weakest.is_some();
     let solver = SolverSummary {
         algorithm: AlgorithmId::parse(out.algorithm_id()).map_err(|_| RegError::Inconsistent)?,
