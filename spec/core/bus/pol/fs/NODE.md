@@ -76,6 +76,9 @@ The bus-side guard for file-system parameters. Agents and scripts never pass raw
 - **REQ-CORE.BUS.POL.FS-039** If `bus.own_folders` or the settings file of the user is damaged, then `settings.list_folders@1` and `settings.remove_folder@1` shall fail with the name of the file, and `settings.add_folder@1` shall keep the damaged file beside it, start a new list and name the kept file.
 - **REQ-CORE.BUS.POL.FS-040** When a command imports or exports a file in an approved root, the bus shall open the folder that is at the resolved path of the root and shall refuse a link that has taken the place of a part of that path, and shall reach the file through the folder that it opened and never again by the path. Opening an existing project is not covered (Open questions).
 - **REQ-CORE.BUS.POL.FS-041** If no folder can be used in a folder of `bus.folder_limit`, because it is not there or its path stands for no place, then `settings.list_folders@1`, in the `notes` of its result, and `fid doctor` shall name the file, the folder and the reason.
+- **REQ-CORE.BUS.POL.FS-042** When `settings.list_folders@1` answers an agent, or a principal that acts for one, the answer shall name each folder by its handle and shall hold no path of a folder.
+- **REQ-CORE.BUS.POL.FS-043** While `bus.fs_roots`, `bus.folder_limit` or `bus.own_folders` is locked by the administrator (`PLAT.DEPLOY.MCONF`), the locked value shall hold for the folders of the user, and a locked `bus.own_folders` shall refuse `settings.add_folder@1` and `settings.remove_folder@1`.
+- **REQ-CORE.BUS.POL.FS-044** If the machine settings cannot be used any more while a session runs, then the bus shall refuse every handle in that session with the reason.
 
 ## Acceptance criteria
 
@@ -111,6 +114,7 @@ The bus-side guard for file-system parameters. Agents and scripts never pass raw
 - **AC-30** (error path) Given a misspelled key of the bus in the machine settings, or a damaged settings file of the user, then the user is told as REQ-038 and REQ-039 say, and one `settings.add_folder@1` leaves a list that works.
 - **AC-31** (security) Given a program that exchanges the folder of a root and a link to another place without a pause, when a fixed number of exports, staged files and new projects are written into the root, then nothing is written where the link leads; and a root whose own path goes over a link of the system or of the user is resolved when it is allowed or the program starts, and works.
 - **AC-32** Given a limit whose only folder is not there, when `settings.list_folders@1` or `fid doctor` runs, then the user is told as REQ-041 says.
+- **AC-33** Given a locked list, limit or list of the user, when `settings.add_folder@1` names a folder beyond it, then it is refused and a folder that the user had there before is not used (REQ-043); and given a machine file with a mistake, no project opens, also in a session of an agent that had opened one before, and the agent is told no path (REQ-042, REQ-044).
 
 ## Design
 
@@ -244,6 +248,7 @@ The trees of AC-9 to AC-23 are built by the tests at run time in a temporary fol
 - 2026-12-23 (D-131): REQ-030 to REQ-035 and AC-24 to AC-28 added: folders that a user allows, the administrator's limit and roots that follow the settings; REQ-010 says where the path of a root may be shown.
 - 2026-12-23 (D-131): REQ-036 to REQ-039 and AC-29 and AC-30 added: a link does not move the administrator's limit, a misspelled key and a damaged list are told.
 - 2026-12-23: REQ-040, REQ-041, AC-31 and AC-32 added; REQ-038 has the notes in the result, for every surface, and slips in the first part of a key.
+- 2026-12-23: REQ-042 to REQ-044 and AC-33 added with the locked settings of D-112.
 
 ## Children
 
