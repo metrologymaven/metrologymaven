@@ -1,7 +1,7 @@
 //! The side of a point whose foot is on an edge or a vertex that may lie off its faces (module docs of `incid`,
 //! *Edges off their faces*).
 
-use core::f64::consts::{PI, TAU};
+use core::f64::consts::TAU;
 
 use super::{add3, cross3, dot3, norm3, scale3, sub3, unit3, FaceIx, Incident, DEFAULT_TOL_M, MAP_TOL_M, V3};
 
@@ -69,7 +69,7 @@ pub(super) enum Judge {
     All,
     /// This one alone.
     One(usize),
-    /// A knife is at the foot. The point is outside or not, and the normals there do not say it.
+    /// A knife is at the foot. The point is outside or not, whatever the normals there say together.
     Told(bool),
     /// None: the side cannot be told.
     Unclear,
@@ -182,7 +182,8 @@ impl Around {
         best.map(|b| b.1)
     }
 
-    fn nearest(&self, p: V3, foot: V3, outside: bool, over: bool) -> Option<usize> {
+    /// The entry whose face has `p` on the side `outside`; with `over` only one that `p` lies over.
+    pub fn nearest(&self, p: V3, foot: V3, outside: bool, over: bool) -> Option<usize> {
         let v = sub3(p, foot);
         let agrees = |s: f64| if outside { s > 0.0 } else { s < 0.0 };
         let mut best: Option<(f64, usize)> = None;
@@ -236,26 +237,6 @@ impl Around {
             Shape::Concave => Judge::Told(false),
             Shape::Mixed => self.of_the_cone(v, gap).map_or(Judge::Unclear, Judge::Told),
             Shape::Unknown => Judge::Unclear,
-        }
-    }
-
-    /// The list where [`Judge::Told`] is the side. At a vertex the normals together can still tell a direction;
-    /// where they cancel it is that in which they do so more and more as the angle becomes 0: ahead of the knife.
-    pub fn at_the_knife(&self) -> Vec<Incident> {
-        if !cancel(&self.list, TELLS) {
-            return self.list.clone();
-        }
-        let ahead = self.joints.iter().filter_map(|j| {
-            let into = cross3(self.normal(j.faces[0])?, unit3(j.along)?);
-            match j.knife? {
-                Knife::Material => Some(scale3(into, -1.0)),
-                Knife::Slit => Some(into),
-                Knife::Unsure => None,
-            }
-        });
-        match unit3(ahead.fold([0.0; 3], add3)) {
-            Some(normal) => vec![Incident { normal, angle: PI, fallback: false, gap_m: self.gap() }],
-            None => self.list.clone(),
         }
     }
 
