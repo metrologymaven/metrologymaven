@@ -998,6 +998,22 @@ fn a_flat_part_seen_from_its_edge_is_no_picture() {
     assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
     let said = format!("{:?}", e.result);
     assert!(said.contains("2 of 4 frames show nothing, the first is frame 1"), "{said}");
+    assert_eq!(manifest(&dir, &e)["empty_frames"], V::Arr(vec![n(1.), n(3.)]));
+    // A part that is almost transparent can be seen, though a click goes through it.
+    let faint = [("viewport", text("main")), ("entities", V::Arr(vec![text(&nominal), text(&scan)]))];
+    done(&base, "view.set_transparency@1", obj(&[&faint[..], &[("opacity", text("0.05"))]].concat()));
+    let mut all = picture(Some(&field), false);
+    let V::Obj(p) = &mut all else { panic!() };
+    p.insert("view".to_owned(), text("main"));
+    let e = send(&mut files(&base), SHOT, all);
+    assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+    let png = object(&dir, &text_at(e.result.as_ref().unwrap(), &["image_digest"]).unwrap());
+    let mut reader = png::Decoder::new(std::io::Cursor::new(png)).read_info().unwrap();
+    let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
+    reader.next_frame(&mut rgba).unwrap();
+    let middle: std::collections::BTreeSet<_> =
+        (150..210).flat_map(|y| (300..340).map(move |x| (y * 640 + x) * 4)).map(|i| rgba[i..i + 3].to_vec()).collect();
+    assert!(middle.len() > 1, "the part is in the middle of the picture: {middle:?}");
     // A film that sees nothing else is refused.
     let V::Obj(p) = &mut film else { panic!() };
     p.extend([("axis".to_owned(), text("0.02,0.02,0:0,0,1")), ("start_view".to_owned(), text("fit:front"))]);
