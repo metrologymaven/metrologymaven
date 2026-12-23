@@ -25,7 +25,7 @@ updated: 2026-12-22
 
 ## Purpose
 
-The first page a new user follows after installing `fid`: one small job from the settings that allow a folder to a report, with made-up numbers and no measuring machine. Its command boxes are its test: a tool types them into the shell of the system with the installed program and compares every answer with the one on the page. What the program cannot do yet is said on the page, at the step where the user meets it, so the page also measures how much of the product can be used.
+The first page a new user follows after installing `fid`: one small job from the first project to a report, with made-up numbers and no measuring machine. Its command boxes are its test: a tool types them into the shell of the system with the installed program and compares every answer with the one on the page. What the program cannot do yet is said on the page, at the step where the user meets it, so the page also measures how much of the product can be used.
 
 It needs no published release, no example project and no replay, unlike `OUTR.CONTENT.TUT.CORE`, so it can be kept true from the first package on.
 
@@ -60,9 +60,9 @@ It needs no published release, no example project and no replay, unlike `OUTR.CO
 
 ## Design
 
-- **Registry command(s):** none; repository tool `cargo xtask page-run --page <md> --folder <dir> [--settings]`.
-- **Page format:** fenced blocks; the info string says what a block is: `sh` (one command, or `export`), `powershell` (the same variable), `text` (the answer), `json settings`, `json <file>`, `csv <file>`. In an answer `…` stands for any text within a line and `<name>` for an ID, the same one each time.
-- **Settings:** written only with `--settings`, by an administrator, to the path that the page's own table names, and only if there is none.
+- **Registry command(s):** none; repository tool `cargo xtask page-run --page <md> --folder <dir>`.
+- **Page format:** fenced blocks; the info string says what a block is: `sh` (one command, or `export`), `powershell` (the same variable), `text` (the answer), `json <file>`, `csv <file>`. In an answer `…` stands for any text within a line and `<name>` for an ID, the same one each time.
+- **Folder:** the one that `fid` has from the start (D-131), so the page needs no setting and no administrator.
 - **Determinism:** D1: IDs and digests of the journal differ between runs; the measured values on the page do not.
 - **Crate:** `fid-xtask` (module `page_run`); `packaging/{linux,macos}/page.sh` and `packaging/windows/page.ps1`; workflow `packages.yml`.
 
@@ -72,7 +72,7 @@ None beyond the page itself and a stand-in program written by the test.
 
 ## Build prompt
 
-> Write `docs/cli/first-report.md` for someone who has just installed `fid` and never used it: allow a folder, create a project, enter points, fit two planes and a circle, measure a height with limits, import a CSV table, undo, check the journal, make a report. Plain words, every term explained where it first occurs, and every gap of the program stated where the user meets it. Every command is a fenced `sh` block followed by a `text` block with its answer. Add `cargo xtask page-run --page <md> --folder <dir> [--settings]` to `fid-xtask`, which runs the blocks in order in the shell of the system, binds `<name>` to IDs, treats `…` as any text within a line, and refuses what it does not know. Run the page with the installed packages in the `packages` workflow on all three systems. Tests: AC-1 to AC-5. Constraints: no panics, no network.
+> Write `docs/cli/first-report.md` for someone who has just installed `fid` and never used it: create a project, enter points, fit two planes and a circle, measure a height with limits, import a CSV table, undo, check the journal, make a report. Plain words, every term explained where it first occurs, and every gap of the program stated where the user meets it. Every command is a fenced `sh` block followed by a `text` block with its answer. Add `cargo xtask page-run --page <md> --folder <dir>` to `fid-xtask`, which runs the blocks in order in the shell of the system, binds `<name>` to IDs, treats `…` as any text within a line, and refuses what it does not know. Run the page with the installed packages in the `packages` workflow on all three systems. Tests: AC-1 to AC-5. Constraints: no panics, no network.
 
 ## Open questions
 

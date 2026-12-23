@@ -140,6 +140,7 @@ The project as a file-system object, the CORE answer to the incumbents' project 
 
 - 2026-11-21 (review of #402): the genesis chaining is fixed (`G.prev = S`, `S.prev = source.head = H`). Genesis uniqueness rests on the header-level record marker (`fid-project-identity/1` only in a genesis; `fid-project-saved-as/1` on the source side), on a genesis directly after a session header, and on at most one genesis per session with the session's principal. The save-as commit order is single-phase: precommit, build, source compare-and-swap, rename, then the source entry, so a refusal writes nothing. REQ-012 and AC-8 add the read-only open for import roots. AC-7 gains the source re-identification and wrong-principal cases, and the reference script is named. The Build prompt now names `fid-project-cmd` and AC-1..AC-8, and `depends_on` adds `CORE.JRN.CHAIN.VERIFY`, `CORE.STO.CAS` and `CORE.RPL.RECON.FOLD`. These rewordings touch only requirements this PR adds; nothing is renumbered.
 - 2026-12-22 (D-083, review of the command wiring): REQ-013, REQ-014 and AC-9 added; REQ-002, AC-4, the `mcp` list and the Build prompt name the exception for agents.
+- 2026-12-23 (D-131): the result of `create_project` has `folder`, the path of the project on this computer; the command makes the folders that a user has from the start.
 
 ## Children
 
