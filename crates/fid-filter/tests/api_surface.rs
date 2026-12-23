@@ -113,6 +113,7 @@ const ALLOWED: &[(&str, &str)] = &[
     ("fid-fit/src/ls_cyl.rs::cylinders_through", "the LS cylinders that the points lie on equally well"),
     ("fid-fit/src/ls_cyl.rs::fit_any_cylinder", "LS cylinder fit without a look at other cylinders"),
     ("fid-fit/src/ls_cyl.rs::fit_cylinder_near", "LS cylinder fit from a direction"),
+    ("fid-fit/src/ls_cyl.rs::radius_hold", "how well the points hold the radius of a cylinder; every point counts"),
     ("fid-fit/src/ls_cyl.rs::fit_cylinder_from", "LS cylinder fit from given start values"),
     (
         "fid-fit/src/ls_ell.rs::fit_ellipse",

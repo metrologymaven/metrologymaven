@@ -58,7 +58,7 @@ pub const MPE_TABLE: &str = "rdl-mpe@1";
 /// `schema` of a run record.
 pub const RECORD_SCHEMA: &str = "rdl-selftest-run/v2";
 /// Version of [`STATED_REFUSALS`].
-pub const REFUSALS_TABLE: &str = "rdl-refusals@1";
+pub const REFUSALS_TABLE: &str = "rdl-refusals@2";
 /// A case that a fit is specified to refuse.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StatedRefusal {
@@ -75,11 +75,13 @@ const fn uncovered(id: &'static str) -> StatedRefusal {
 }
 
 /// The stated refusals. The fits of circle and sphere refuse points on less than 20 degrees with their
-/// default parameters, because such a result would be unreliable (`KRN.MAN.VAL.TRUTH`). They are kept
-/// here and not in a release, because they are about the fits and not about the data.
-pub const STATED_REFUSALS: [StatedRefusal; 4] = [
+/// default parameters, because such a result would be unreliable (`KRN.MAN.VAL.TRUTH`). That of the cylinder refuses 5
+/// degrees: with the form of a real part so short an arc lies on cylinders of very different radii (`KRN.ENV.MCC.CYL`,
+/// since version 2 of this table). They are kept here and not in a release, because they are about the fits and not about the data.
+pub const STATED_REFUSALS: [StatedRefusal; 5] = [
     uncovered("rdl:G/fit.circle3.ls/seed20261222-cov10/0001"),
     uncovered("rdl:G/fit.circle3.ls/seed20261222-cov5/0001"),
+    StatedRefusal { id: "rdl:G/fit.cylinder.ls/seed20261222-cov5/0001", version: "1.0.0", reason: "axis_ambiguous" },
     uncovered("rdl:G/fit.sphere.ls/seed20261222-cov10/0001"),
     uncovered("rdl:G/fit.sphere.ls/seed20261222-cov5/0001"),
 ];

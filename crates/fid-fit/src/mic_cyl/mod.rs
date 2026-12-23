@@ -224,7 +224,12 @@ pub fn fit_mic_cylinder_flagged(
     mic: &MicParams,
     seed: Option<u64>,
 ) -> Result<MicCylinder, FitError> {
-    let (mut m, doubt) = ls_cyl::of_one_axis(pts, params, axis, |near| fit(pts, params, (mic, true), near, seed))?;
+    let (mut m, doubt) = ls_cyl::of_one_axis(
+        pts,
+        params,
+        |m: &MicCylinder| &m.feature,
+        |near| fit(pts, params, (mic, true), near, seed),
+    )?;
     m.local_optimum_only |= doubt.is_some();
     Ok(m)
 }
@@ -244,13 +249,6 @@ pub fn fit_mic_cylinder_near(
     seed: Option<u64>,
 ) -> Result<MicCylinder, FitError> {
     fit(pts, params, (mic, false), Some(near), seed)
-}
-
-fn axis(m: &MicCylinder) -> Option<V3> {
-    match m.feature {
-        FittedFeature::Cylinder { d, .. } => Some(d),
-        _ => None,
-    }
 }
 
 /// [`fit_mic_cylinder`]; if `open`, a fit that has neither a certificate nor a proof is given with its flag.
@@ -655,7 +653,7 @@ impl Fit for MicCylinderFit {
 
     fn fit(&self, pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>) -> Result<FitResult, FitError> {
         let one = |near| fit(pts, params, (&self.mic, false), near, seed);
-        match ls_cyl::of_one_axis(pts, params, axis, one)? {
+        match ls_cyl::of_one_axis(pts, params, |m: &MicCylinder| &m.feature, one)? {
             (_, Some(doubt)) => Err(doubt),
             (m, None) => to_fit_result(m),
         }

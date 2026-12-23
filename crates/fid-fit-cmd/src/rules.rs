@@ -6,8 +6,8 @@
 //!    along the normal. So the centre of an ellipse, a slot or a rectangle is among its points, and the frame of a
 //!    circle or a line too. A plane point that the call names is taken as it is: the feature lies in that plane, and
 //!    how far the points are from it is said ([`remarks`]).
-//! 2. **One axis.** A cylinder of a few points is refused where they also lie on another one
-//!    (`fid_fit::ls_cyl::check_one_axis`).
+//! 2. **One axis.** A cylinder is refused where its points also lie on another one, and carries the doubt where they
+//!    allow a somewhat other diameter (`fid_fit::ls_cyl::check_one_axis`, [`crate::hold`]).
 //!
 //! A value has the member `rules` since then, and says in it whether the call named the plane point. A value without it
 //! is older. It stays as it was recorded, nothing is calculated again, and [`remarks`] says what is not known of it.
@@ -29,9 +29,6 @@ pub(crate) const KEY: &str = "rules";
 /// These rules.
 const VERSION: f64 = 2.0;
 
-/// The largest number of points for which an older cylinder is called unchecked \[unverified\]: more points can be few
-/// places that were touched again and again, but the value does not say so.
-const OLD_POINTS: f64 = 200.0;
 /// Below this no distance along the normal is worth a word, metres \[unverified\].
 const LEAST: f64 = 10e-6;
 
@@ -147,14 +144,15 @@ pub fn remarks(value: &Members) -> Vec<String> {
     let cylinder = matches!(value.get("algorithm"), Some(CValue::Str(a)) if a.starts_with("fit.cylinder."));
     let held =
         member(value, "params").and_then(|p| member(p, "constraints")).is_some_and(|c| c.contains_key("direction"));
-    if old && cylinder && !held && stats("n").is_some_and(|n| n <= OLD_POINTS) {
+    if old && cylinder && !held {
         out.push(UNCHECKED.to_owned());
     }
     out
 }
 
-/// Of an older cylinder of a few points.
-pub const UNCHECKED: &str = "made with an older method, not checked: a few points can lie on several cylinders of other diameters, and this version did not look for them; fit it again, with near = the direction of the axis if that is known";
+/// Of an older cylinder without a given direction. However many points it has: they can be at a few places or on a short
+/// arc, and the value does not say so.
+pub const UNCHECKED: &str = "made with an older method, not checked: points at a few places or on a short arc can lie on several cylinders of other diameters, and this version did not look for them; fit it again, with near = the direction of the axis if that is known";
 
 /// In short for whatever is made from the feature of this value; `None` for nothing to say.
 pub fn mark(value: &Members) -> Option<&'static str> {

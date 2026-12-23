@@ -131,6 +131,9 @@ fn the_gates() {
 }
 
 /// AC-4: every bit of the 60 rankings, with and without normals, on every target.
+///
+/// Re-recorded for the search of `fid_fit::ls_cyl::rivals`: 20 of the 120 rankings have another reason or other last
+/// digits for a cylinder that is not eligible; none selects another shape.
 #[test]
 fn the_result_is_the_same_on_every_target() {
     let mut all = String::new();
@@ -142,7 +145,7 @@ fn the_result_is_the_same_on_every_target() {
         }
     }
     let digest = fid_kci::kci::sha256_digest(all.as_bytes());
-    assert_eq!(digest.as_str(), "sha256:af77c9c7c79a289efb5b496787e225abbf1ab26badc897c194af51f934d706b4");
+    assert_eq!(digest.as_str(), "sha256:69b0c8db143c39dc69c5ae00c9bf0a834dfa456b85f81963cce44501c41193d4");
 }
 
 /// AC-5 and what else is refused.

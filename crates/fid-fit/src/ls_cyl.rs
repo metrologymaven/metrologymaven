@@ -2111,22 +2111,23 @@ fn fit_in_doubt(
     params: &FitParams,
     seed: Option<u64>,
 ) -> Result<(CylinderFit, Option<FitError>), FitError> {
-    let axis = |f: &CylinderFit| match f.result.feature {
-        FittedFeature::Cylinder { d, .. } => Some(d),
-        _ => None,
-    };
-    let made = of_one_axis(pts, params, axis, |near| match near {
-        Some(d) => fit_cylinder_near(pts, params, d, seed),
-        None => match fit_any_cylinder(pts, params, seed)? {
-            // Whoever takes it sees the flag, and no other cylinder makes it better.
-            made if made.suspect_axis => Err(FitError::FlaggedFit {
-                local_optimum_only: made.local_optimum_only,
-                suspect_axis: true,
-                rms_ratio: made.rms_ratio,
-            }),
-            made => Ok(made),
+    let made = of_one_axis(
+        pts,
+        params,
+        |f: &CylinderFit| &f.result.feature,
+        |near| match near {
+            Some(d) => fit_cylinder_near(pts, params, d, seed),
+            None => match fit_any_cylinder(pts, params, seed)? {
+                // Whoever takes it sees the flag, and no other cylinder makes it better.
+                made if made.suspect_axis => Err(FitError::FlaggedFit {
+                    local_optimum_only: made.local_optimum_only,
+                    suspect_axis: true,
+                    rms_ratio: made.rms_ratio,
+                }),
+                made => Ok(made),
+            },
         },
-    });
+    );
     match made {
         // Whoever calls this gets the fit with its flags.
         Err(FitError::FlaggedFit { local_optimum_only, suspect_axis, .. }) => {
@@ -2431,7 +2432,7 @@ impl Candidate {
 /// Those of the least-squares fit without that refusal.
 pub fn cylinders_through(pts: &PointsView<'_>) -> Result<Vec<Candidate>, FitError> {
     let lp = FitParams::new(Method::LeastSquares);
-    let own = candidate(pts, &fit_any_cylinder(pts, &lp, None)?)?;
+    let own = candidate(pts, &fit_any_cylinder(pts, &lp, None)?.result.feature)?;
     let mut out = vec![own];
     if let Some(doubt) = rivals::others(pts, &lp.thresholds, (None, None), &own)? {
         out.extend(doubt.others);
@@ -2439,8 +2440,8 @@ pub fn cylinders_through(pts: &PointsView<'_>) -> Result<Vec<Candidate>, FitErro
     Ok(out)
 }
 
-fn candidate(pts: &PointsView<'_>, fit: &CylinderFit) -> Result<Candidate, FitError> {
-    let FittedFeature::Cylinder { p, d, r } = fit.result.feature else {
+fn candidate(pts: &PointsView<'_>, feature: &FittedFeature) -> Result<Candidate, FitError> {
+    let FittedFeature::Cylinder { p, d, r } = *feature else {
         return Err(FitError::InvalidParams { field: "axis" });
     };
     Candidate::of(pts, p, d, r)
@@ -2496,22 +2497,31 @@ pub fn radius_hold(
 /// [`FitError::AxisAmbiguous`], also for a radius that is only somewhat in doubt, and those of the point checks and the
 /// least-squares fit.
 pub fn check_one_axis(pts: &PointsView<'_>, params: &FitParams, axis: V3) -> Result<(), FitError> {
-    look_at_axis(pts, params, axis)?.map_or(Ok(()), Err)
+    look_at_axis(pts, params, axis, None)?.map_or(Ok(()), Err)
 }
 
-/// [`check_one_axis`]; a radius that is only somewhat in doubt is no error but its value.
-fn look_at_axis(pts: &PointsView<'_>, params: &FitParams, axis: V3) -> Result<Option<FitError>, FitError> {
+/// [`check_one_axis`]; a radius that is only somewhat in doubt is no error but its value. `own` is the answer if it is
+/// that of least squares itself: a stray point can have pulled it far from the best one near its axis.
+fn look_at_axis(
+    pts: &PointsView<'_>,
+    params: &FitParams,
+    axis: V3,
+    own: Option<&FittedFeature>,
+) -> Result<Option<FitError>, FitError> {
     let mut lp = FitParams::new(Method::LeastSquares);
     lp.thresholds = params.thresholds;
     let radius = params.fixed_radius();
     lp.constraints.extend(radius.map(Constraint::FixedRadius));
-    let own = match fit_cylinder_near(pts, &lp, axis, None) {
-        Ok(own) => candidate(pts, &own)?,
-        // An envelope whose axis is not near that of any cylinder of the surface.
-        Err(FitError::Undefined { reason: NO_AXIS_NEAR }) => {
-            return Err(FitError::FlaggedFit { local_optimum_only: false, suspect_axis: true, rms_ratio: 0.0 })
-        }
-        Err(e) => return Err(e),
+    let own = match own {
+        Some(own) => candidate(pts, own)?,
+        None => match fit_cylinder_near(pts, &lp, axis, None) {
+            Ok(own) => candidate(pts, &own.result.feature)?,
+            // An envelope whose axis is not near that of any cylinder of the surface.
+            Err(FitError::Undefined { reason: NO_AXIS_NEAR }) => {
+                return Err(FitError::FlaggedFit { local_optimum_only: false, suspect_axis: true, rms_ratio: 0.0 })
+            }
+            Err(e) => return Err(e),
+        },
     };
     let near = params.near_axis_direction();
     let Some(rivals::Doubt { others, wide }) = rivals::others(pts, &lp.thresholds, (radius, near), &own)? else {
@@ -2551,11 +2561,19 @@ fn look_at_axis(pts: &PointsView<'_>, params: &FitParams, axis: V3) -> Result<Op
 pub(crate) fn of_one_axis<T>(
     pts: &PointsView<'_>,
     params: &FitParams,
-    axis: impl Fn(&T) -> Option<V3>,
+    feature: impl Fn(&T) -> &FittedFeature,
     fit: impl Fn(Option<V3>) -> Result<T, FitError>,
 ) -> Result<(T, Option<FitError>), FitError> {
+    let axis = |t: &T| match feature(t) {
+        FittedFeature::Cylinder { d, .. } => Ok(*d),
+        _ => Err(FitError::InvalidParams { field: "feature" }),
+    };
+    let look = |t: &T, params: &FitParams| {
+        let own = (params.method == Method::LeastSquares).then(|| feature(t));
+        look_at_axis(pts, params, axis(t)?, own)
+    };
     let off = |t: &T, near: V3| -> Result<bool, FitError> {
-        let d = axis(t).ok_or(FitError::InvalidParams { field: "feature" })?;
+        let d = axis(t)?;
         apart(unit_direction(d)?, unit_direction(near)?)
     };
     if params.fixed_axis_direction().is_some() {
@@ -2566,12 +2584,11 @@ pub(crate) fn of_one_axis<T>(
         if off(&made, near)? {
             return Err(FitError::Undefined { reason: NO_AXIS_NEAR });
         }
-        let doubt = look_at_axis(pts, params, axis(&made).unwrap_or(near))?;
+        let doubt = look(&made, params)?;
         return Ok((made, doubt));
     }
     let made = fit(None)?;
-    let d = axis(&made).ok_or(FitError::InvalidParams { field: "feature" })?;
-    let e = match look_at_axis(pts, params, d) {
+    let e = match look(&made, params) {
         Ok(doubt) => return Ok((made, doubt)),
         Err(e) => e,
     };
@@ -2587,7 +2604,7 @@ pub(crate) fn of_one_axis<T>(
             known.thresholds = params.thresholds;
             known.constraints.extend(params.fixed_radius().map(Constraint::FixedRadius));
             known.constraints.push(Constraint::NearAxisDirection(near));
-            let doubt = look_at_axis(pts, &known, axis(&made).unwrap_or(near))?;
+            let doubt = look(&made, &known)?;
             Ok((made, doubt))
         }
         _ => Err(e),

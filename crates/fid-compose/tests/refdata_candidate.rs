@@ -65,7 +65,7 @@ fn it_is_complete_and_can_be_frozen() {
     assert_eq!(names, ["DATASETS.md", "REVIEW.md", "oracle.json", "release", "selection.txt"]);
 }
 
-/// The numbers of `REVIEW.md` on the fits: 60 and 4, 5e-13 m and 5e-12 rad.
+/// The numbers of `REVIEW.md` on the fits: 59 and 5, 5e-13 m and 5e-12 rad.
 #[test]
 fn the_kernel_of_this_program_against_it() {
     let files: Arc<dyn ReleaseFiles + Send + Sync> = Arc::new(Files(candidate().join("release")));
@@ -88,8 +88,8 @@ fn the_kernel_of_this_program_against_it() {
     let CValue::Obj(summary) = &record["summary"] else { panic!() };
     let counts = ["passed", "failed", "not_applicable", "refused_as_stated"].map(|k| summary[k].clone());
     let CValue::Arr(cases) = &record["cases"] else { panic!("{:?}", record.keys()) };
-    // Four are refused, as the fits are specified to do with a circle or sphere seen under a small
-    // angle (`KRN.MAN.VAL.TRUTH` AC-2). They are neither passed nor failed, and the record says why.
+    // Five are refused, as the fits are specified to do with a circle, a sphere or a cylinder seen under a
+    // small angle (`KRN.MAN.VAL.TRUTH` AC-2, `KRN.ENV.MCC.CYL`). They are neither passed nor failed, and the record says why.
     let refused: Vec<_> = cases
         .iter()
         .filter(|c| text_at(c, &["verdict"]).as_deref() != Some("passed"))
@@ -97,10 +97,11 @@ fn the_kernel_of_this_program_against_it() {
         .collect();
     let id = |shape: &str, angle: u8| {
         let id = format!("rdl:G/fit.{shape}.ls/seed20261222-cov{angle}/0001");
-        (id, "algorithm_failed: insufficient_coverage".to_owned())
+        let why = if shape == "cylinder" { "axis_ambiguous" } else { "insufficient_coverage" };
+        (id, format!("algorithm_failed: {why}"))
     };
-    assert_eq!(refused, [id("circle3", 10), id("circle3", 5), id("sphere", 10), id("sphere", 5)]);
-    assert_eq!(counts, [60.0, 0.0, 0.0, 4.0].map(CValue::Num));
+    assert_eq!(refused, [id("circle3", 10), id("circle3", 5), id("cylinder", 5), id("sphere", 10), id("sphere", 5)]);
+    assert_eq!(counts, [59.0, 0.0, 0.0, 5.0].map(CValue::Num));
     assert_eq!(record["outcome"], CValue::Str("passed_except_stated_refusals".into()));
     assert_eq!(record["passed"], CValue::Bool(false));
     let mut most = [0.0_f64; 2];
@@ -153,7 +154,8 @@ impl SelfTestKernel for Unchecked {
 #[test]
 fn a_fit_without_its_coverage_check_fails() {
     let files = Files(candidate().join("release"));
-    let stated: Vec<&str> = STATED_REFUSALS.iter().map(|s| s.id).collect();
+    let uncovered = STATED_REFUSALS.iter().filter(|s| s.reason == "insufficient_coverage");
+    let stated: Vec<&str> = uncovered.map(|s| s.id).collect();
     let verdicts = |version| {
         let record = run(&Unchecked(version), NAME, &files, None).unwrap();
         let four: Vec<Verdict> =

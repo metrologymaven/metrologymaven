@@ -2,7 +2,7 @@
 //!
 //! | member | what it is |
 //! |---|---|
-//! | `diameter_range` | the least and the largest diameter that the points allow, if a real part can have a form of 20 um (`fid_fit::ls_cyl::CylinderFit::doubt`); only with a fit that is marked for it |
+//! | `diameter_range` | the least and the largest diameter that the points allow, if a real part can have a form of 20 um; about the same if only the axis is in doubt (`fid_fit::ls_cyl::CylinderFit::doubt`); only with a fit that is marked for it |
 //! | `diameter_deviation` | the standard deviation of the diameter from the scatter of the points, by least squares; only if it is above [`PART`] of the diameter or [`LEAST`] |
 //!
 //! Both in metres. A form with a few lobes is no scatter: it moves the diameter by more than the deviation says.
@@ -49,7 +49,7 @@ pub(crate) fn members(
 pub(crate) fn check(o: &Members) -> Result<(), TreeError> {
     if o.contains_key(RANGE) {
         match numbers(o, RANGE)?[..] {
-            [least, most] if 0.0 < least && least < most => {}
+            [least, most] if 0.0 < least && least <= most => {}
             _ => return Err(wrong("diameter_range is not a range")),
         }
     }
@@ -67,6 +67,13 @@ fn mm(x: f64) -> String {
 /// The range in words, in place of the general warning of [`crate::proof`].
 pub(crate) fn range(value: &Members) -> Option<String> {
     let [least, most] = numbers(value, RANGE).ok()?[..] else { return None };
+    if most <= least * 1.03 {
+        return Some(format!(
+            "not proven: with the form that a real part can have, the points also lie on a cylinder of about the same diameter ({} to {} mm) whose axis is more than 5 degrees from this one; measure over a longer part of the axis before you decide on it",
+            mm(least),
+            mm(most)
+        ));
+    }
     Some(format!(
         "not proven: with the form that a real part can have, the points allow diameters from {} to {} mm; measure more of the circumference, or more points along the axis, before you decide on the diameter or the axis",
         mm(least),

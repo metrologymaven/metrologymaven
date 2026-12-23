@@ -20,7 +20,7 @@
 //! 4. **Doubt.** The points allow each cylinder whose `G` is within [`LIMIT`] of the lowest, also one that the answer
 //!    becomes when its radius is held at another value and the rest is fitted again (a flat arc; the ends of that range
 //!    count). If one of them has its axis more than 30 degrees from that of the answer, or a radius that differs by more
-//!    than [`WIDE`], the answer is refused. If one differs by more than [`RATIO`], the answer carries the doubt.
+//!    than [`WIDE`], the answer is refused. If one differs by more than [`RATIO`] or 5 degrees, the answer carries the doubt.
 //!
 //! With a known direction only cylinders within 30 degrees of it are looked at. Six places near a known direction are
 //! enough for an answer, and too few to notice a stray one among them.
@@ -50,6 +50,8 @@ const STRAY: f64 = 0.05;
 const LIMIT: f64 = 16.0;
 const RATIO: f64 = 1.03;
 const WIDE: f64 = 1.25;
+/// The cosine of 5 degrees.
+const TURNED_COS: f64 = 0.996_194_698_091_745_5;
 
 fn dot(a: V3, b: V3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
@@ -135,7 +137,8 @@ impl Bent {
     /// Whether this is another cylinder than `o`, and not the same one less well known.
     fn differs(&self, o: &Bent, by: f64) -> Result<bool, FitError> {
         let (a, b) = (self.k.abs(), o.k.abs());
-        Ok(apart(self.d, o.d)? || a > by * b || b > by * a)
+        let turned = if by < WIDE { dot(self.d, o.d).abs() < TURNED_COS } else { apart(self.d, o.d)? };
+        Ok(turned || a > by * b || b > by * a)
     }
 }
 

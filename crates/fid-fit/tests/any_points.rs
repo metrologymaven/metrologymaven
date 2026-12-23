@@ -201,9 +201,6 @@ fn one(seed: usize) -> [Answer; 2] {
         match made {
             Err(e) => {
                 a.refused = Some(e.code());
-                if std::env::var_os("SAY").is_some() {
-                    println!("SAY #{seed} near {} {} n{} D{:.3} L/D {:.2} arc {:.0} form {:.1} stray {:.0}: {} {e}", near.is_some(), KINDS[set.kind], set.points.len(), 2e3 * set.r, 0.5 * set.length / set.r, set.arc.to_degrees(), 1e6 * set.form, 1e6 * set.stray, e.code());
-                }
             }
             Ok((_, _, true)) => a.refused = Some("a doubt"),
             Ok((d, r, false)) => {
