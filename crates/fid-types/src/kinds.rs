@@ -69,15 +69,9 @@ pub fn compare(value: f64, nominal: Option<f64>, lower: Option<f64>, upper: Opti
         return if far || near { Kinds::Different(Unclear) } else { Kinds::Unsaid };
     };
     if nominal == 0.0 {
-        // A deviation from zero is the value itself. Some programs write a zero where they know no nominal value.
-        let outside = !within(value, lower, upper);
-        return if single && open {
-            Kinds::Different(Unclear)
-        } else if outside || single && 100.0 * value.abs() < widest {
-            Kinds::Unsaid
-        } else {
-            Kinds::Same
-        };
+        // A deviation from zero is the value itself. But some programs write a zero where they know no nominal value, so
+        // it confirms nothing.
+        return if single && open { Kinds::Different(Unclear) } else { Kinds::Unsaid };
     }
     // Each is taken for what it is nearer to: the nominal value, or zero. A nominal value below zero is seen from the
     // other side.
@@ -152,7 +146,9 @@ mod tests {
             (0.24, Some(0.5), Some(-0.25), Some(0.25), unsaid),
             (0.3, Some(0.5), None, Some(0.65), unsaid),
             (0.14, Some(0.1), Some(0.0), Some(0.2), unsaid),
-            // A zero that can mean not known.
+            // A zero that can mean not known: a chamfer, and a deviation beside a size.
+            (0.45, Some(0.0), Some(0.0), Some(0.5), unsaid),
+            (0.15, Some(0.0), None, Some(1.1), unsaid),
             (0.5, Some(0.0), None, Some(300.01), unsaid),
             (-0.5, Some(0.0), Some(-300.01), None, unsaid),
             (2.01, Some(0.0), Some(-0.25), Some(0.25), unsaid),
@@ -188,8 +184,8 @@ mod tests {
             (0.03, Some(300.0), Some(0.0), Some(0.02), same),
             (0.5, Some(12.0), None, Some(0.02), same),
             // Coordinates and forms about zero.
-            (0.05, Some(0.0), Some(-0.1), Some(0.1), same),
-            (0.01, Some(0.0), None, Some(0.02), same),
+            (0.05, Some(0.0), Some(-0.1), Some(0.1), unsaid),
+            (0.01, Some(0.0), None, Some(0.02), unsaid),
             (0.05, Some(0.05), Some(-0.05), Some(0.15), same),
             (0.4, Some(0.5), Some(-1.0), Some(2.0), same),
             (0.52, Some(0.5), Some(0.45), Some(0.55), same),
@@ -239,6 +235,7 @@ mod tests {
                         let said = compare(value, Some(nominal), l, u);
                         let taken = within(value, l, u) && said == Kinds::Same;
                         assert!(!taken || 2.0 * off.abs() >= f64::abs(nominal), "{value} {nominal} {l:?} {u:?} {off}");
+                        assert!(compare(value, Some(0.0), l, u) != Kinds::Same, "{value} 0 {l:?} {u:?}");
                         if within(value, l, u) && compare(value, None, l, u) == Kinds::Same {
                             assert!(l.is_none() && u.is_none(), "{value} {l:?} {u:?}");
                         }
