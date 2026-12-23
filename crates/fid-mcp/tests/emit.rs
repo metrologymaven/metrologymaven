@@ -227,7 +227,7 @@ fn ac7_units_are_said() {
     );
     let coordinate = get(get(get(props, "points"), "items"), "items");
     assert_eq!(st(coordinate, "type"), "number");
-    assert_eq!(st(coordinate, "description"), "A plain number in m (length).");
+    assert_eq!(st(coordinate, "description"), "A plain number in metres (length).");
     // No unit declared: none is made up.
     let CValue::Obj(shift) = get(get(props, "shift"), "items") else { panic!() };
     assert!(!shift.contains_key("description"));

@@ -133,6 +133,15 @@ fn quantity(p: &ParamSpec, kind: &str, declared: &Obj) -> Result<CValue, String>
     Ok(CValue::Obj(o))
 }
 
+/// The two units in which a mistake is easiest, spelled out: an `m` is read as millimetres too often.
+fn in_words(unit: &str) -> &str {
+    match unit {
+        "m" => "metres",
+        "rad" => "radians",
+        unit => unit,
+    }
+}
+
 /// A declared schema as a client is shown it; `at` names the parameter and the place in it.
 fn shown(schema: &CValue, at: &str) -> Result<CValue, String> {
     let declared = match schema {
@@ -173,7 +182,7 @@ fn shown(schema: &CValue, at: &str) -> Result<CValue, String> {
     if let (Some(kind), Some(unit)) = (text(declared, "x-quantity"), text(declared, "x-unit")) {
         let plain = match unit {
             "1" => UNITLESS.to_string(),
-            _ => PLAIN_TEMPLATE.replace("{kind}", kind).replace("{unit}", unit),
+            _ => PLAIN_TEMPLATE.replace("{kind}", kind).replace("{unit}", in_words(unit)),
         };
         let says: Vec<&str> = text(declared, "description").into_iter().chain([plain.as_str()]).collect();
         o.insert("description".to_string(), CValue::Str(says.join(" ")));

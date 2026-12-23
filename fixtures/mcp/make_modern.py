@@ -25,7 +25,9 @@ SERVER = {P + "serverInfo": {"name": "fid-mcp", "version": "0.0.1"}}
 SERVED = ("align_set_datum", "project_list_features", "rpt_release_report")
 INSTRUCTIONS = (
     "Metrology Maven: inspection of measured parts. Find a command with tools_search_tools and read its "
-    "parameters with tools_describe_tool. What you change goes to your own branch of the project. No step waits "
+    "parameters with tools_describe_tool. What you change goes to your own branch of the project. "
+    "Lengths are in metres and angles in radians wherever a tool takes plain numbers, unless its parameter says "
+    "otherwise: 50 mm is 0.05. No step waits "
     "for a person, though a few commands of this version still refuse you and say so: ask your user yourself where "
     "they want to be asked. The annotations of every tool say whether "
     "it only reads, whether it can change or take away something that is there, and whether data leaves this "
