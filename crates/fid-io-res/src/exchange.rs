@@ -106,12 +106,12 @@ pub fn next_step(e: &Error) -> Option<&'static str> {
     })
 }
 pub type Result<T> = std::result::Result<T, Error>;
-/// The name under which the answer of an import that stored nothing has its reading.
 /// The limits of a table are in the unit of each row, because its column of units says so and nothing else does.
 pub const LIMITS_BY_ROW: &str = "limits_in_row_unit";
 /// What a person said of the limits of a table that a map read: the mark of its headings, a blank and the unit.
 pub const LIMITS_SAID: &str = "limits_said";
 pub use crate::csv::limit_unit::SAY;
+/// The name under which the answer of an import that stored nothing has its reading.
 pub const READING: &str = "reading";
 pub const LINE: usize = 65536;
 pub const MAX_INPUT: usize = 64 << 20;

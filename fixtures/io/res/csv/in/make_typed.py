@@ -84,3 +84,7 @@ write("typed_percent.xlsx", [cell("A2", "Porosity") + styled("B2", "0.005", 7) +
       head=cell("A1", "Merkmal") + cell("B1", "Istwert") + cell("C1", "Einheit"))
 write("typed_percent_text.xlsx", [cell("A2", "Porosity") + styled("B2", "0.5", 14) + cell("C2", "%")],
       head=cell("A1", "Merkmal") + cell("B1", "Istwert") + cell("C1", "Einheit"))
+LIMITS = cell("A1", "Merkmal") + cell("B1", "Istwert") + cell("C1", "USG") + cell("D1", "OSG")
+for name, value, style, limit in (("typed_limits_percent.xlsx", "0.051", 7, 14), ("typed_limits_inch.xlsx", "5.1", 3, 10)):
+    write(name, [cell("A2", "Porosity") + styled("B2", value, style) + styled("C2", "1", limit) + styled("D2", "10", limit)],
+          head=LIMITS)

@@ -403,6 +403,17 @@ fn one(a: &Unit, b: &Unit) -> bool {
     }
 }
 
+/// Whether a text is a unit that has a size, and not a number, a hardness or a count.
+pub(super) fn is_size(text: &str) -> bool {
+    text.contains(|c: char| c.is_alphabetic() || "\u{b0}%\"'\u{2032}\u{2033}\u{2030}".contains(c))
+        && matches!(read(text), Some(Unit::Size(_)))
+}
+
+/// Whether two units measure the same in another size, so that one could be taken for the other: mm and inch, N and kN.
+pub(super) fn differs(a: &str, b: &str) -> bool {
+    matches!((read(a), read(b)), (Some(Unit::Size(a)), Some(Unit::Size(b))) if a.of == b.of && !a.same(b))
+}
+
 /// How numbers in one unit go with a row in another one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Goes {

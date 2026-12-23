@@ -259,6 +259,28 @@ fn a_line_with_another_kind_of_unit_is_not_passed_over() {
     }
 }
 
+/// A UNITS statement that nobody understands leaves values without a unit. Limits from before it can be in another one.
+#[test]
+fn dmis_limits_in_an_unknown_unit_are_none() {
+    let of = |first: &str, second: &str| {
+        let text = format!(
+            "DMISMN/'x',05.3\nFILNAM/'x',05.3\n{first}T(A)=TOL/CORTOL,XAXIS,-0.1,0.1\n{second}TA(A)=TOL/CORTOL,XAXIS,0.05,INTOL\nENDFIL\n"
+        );
+        let how = dmis::Said { sizes: Some(dmis::Sizes::Deviations), limits: Some(dmis::Limits::Deviations) };
+        let batch = dmis::import(text.as_bytes(), how, &input()).unwrap();
+        batch.transcription.results()[0].side().as_str().to_owned()
+    };
+    assert_eq!(of("UNITS/MM,ANGDEC\n", ""), "INSIDE");
+    for (first, second) in [
+        ("UNITS/MM,ANGDEC\n", "UNITS/FURLONG,ANGDEC\n"),
+        ("", "UNITS/FURLONG,ANGDEC\n"),
+        ("UNITS/FURLONG,ANGDEC\n", "UNITS/PARSEC,ANGDEC\n"),
+        ("UNITS/FURLONG,ANGDEC\n", ""),
+    ] {
+        assert_eq!(of(first, second), "UNDECIDABLE", "{first}{second}");
+    }
+}
+
 /// A result in a form that nobody knows is no result, but it was a reading of its characteristic.
 #[test]
 fn a_dmis_line_that_is_not_read_keeps_its_place() {

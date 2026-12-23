@@ -4,10 +4,10 @@
 //! `USL_mm` and `USL-mm`, behind a name that is known as a whole; or it is such a name alone. Of every other one, such
 //! as `USL (max)`, `USL ±0.1` or `USL mm*100`, the unit is not known, and the caller has to say it.
 
-use super::headings::{canonical, is_plain_name, lengths_in, unit_above, unit_as_read};
+use super::headings::{canonical, is_plain_name, unit_as_read};
 use super::map::Field;
-use super::r#in::{is_unit, Row};
-use super::units::{goes, is_known_unit, same, says_none, Goes};
+use super::r#in::is_unit;
+use super::units::{differs, goes, is_known_unit, is_size, same, says_none, Goes};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The word by which the caller says that each row states the unit of its limits too.
@@ -81,8 +81,10 @@ pub(super) struct RowSays<'a> {
     pub given: bool,
     /// The units that stand beside the numbers of the row in their own cells.
     pub own: &'a BTreeMap<Field, String>,
-    /// The rows of the table are in several units.
+    /// The rows of the table are in several units, one of which can be none.
     pub several: bool,
+    /// What names a unit in the row and is not read.
+    pub beside: &'a [Mention],
 }
 
 /// The headings of the numbers that are read, with what the caller says of the limits.
@@ -91,8 +93,10 @@ pub(super) struct Headings<'a> {
     /// What the caller says of the limits. One that was said of an earlier table does not hold where the file itself
     /// says something else beside its headings.
     word: Option<&'a str>,
-    /// What else in the file names a unit that is not taken for that of every number.
-    beside: Option<String>,
+    /// It was said of an earlier table with these headings.
+    remembered: bool,
+    /// What else in the file names a unit.
+    beside: Vec<Mention>,
 }
 
 /// What the numbers of a row are to each other.
@@ -115,6 +119,8 @@ pub(super) struct Ask {
     beside_unit: Option<String>,
     /// The row has no unit, and others do.
     empty: bool,
+    /// What names another unit.
+    beside: Option<String>,
 }
 
 impl Ask {
@@ -130,7 +136,8 @@ pub(super) struct Asked {
     odd: Vec<String>,
     bare: Vec<String>,
     /// The units of the limits beside values without one, with the first line and the number of the rows.
-    beside: Vec<(String, usize, usize)>,
+    limits: Vec<(String, usize, usize)>,
+    beside: Option<String>,
     empty: Option<(usize, usize)>,
     /// Those of the values whose limits are asked about.
     values: BTreeSet<String>,
@@ -164,21 +171,22 @@ impl Asked {
             self.values.insert(unit.map(canonical_name).unwrap_or_default());
         }
         if let Some(unit) = &ask.beside_unit {
-            let has_room = self.beside.len() < NAMED;
-            match self.beside.iter_mut().find(|(known, ..)| known == unit) {
+            let has_room = self.limits.len() < NAMED;
+            match self.limits.iter_mut().find(|(known, ..)| known == unit) {
                 Some((_, _, n)) => *n += 1,
-                None if has_room => self.beside.push((unit.clone(), line, 1)),
+                None if has_room => self.limits.push((unit.clone(), line, 1)),
                 None => {}
             }
         }
+        self.beside = self.beside.take().or_else(|| ask.beside.clone());
         if ask.empty {
             self.empty.get_or_insert((line, 0)).1 += 1;
         }
     }
 
     /// The code and the text with the words that answer all of it. `units`: those that the rows and the headings of
-    /// the table name, `beside`: what else in the file names one.
-    pub(super) fn refusal(&self, units: &BTreeSet<String>, beside: Option<&str>) -> Option<(&'static str, String)> {
+    /// the table name, `can_give`: whether the caller can give one for the rows without.
+    pub(super) fn refusal(&self, units: &BTreeSet<String>, can_give: bool) -> Option<(&'static str, String)> {
         let only = units.first().filter(|_| units.len() == 1);
         let mut why = Vec::new();
         if !self.odd.is_empty() {
@@ -188,18 +196,23 @@ impl Asked {
         }
         if !self.bare.is_empty() {
             let names = listed(&self.bare);
-            why.push(match (beside, only) {
-                (Some(beside), _) => format!("The unit of the numbers under {names} is not certain, because {beside}."),
+            why.push(match (&self.beside, only) {
+                (Some(beside), _) => format!(
+                    "The unit of the numbers under {names} is not certain, because {beside}. If they are in the unit of \
+                     their row all the same, say --limit-unit row."
+                ),
                 (None, Some(unit)) => format!(
-                    "The only unit in this file is {unit}, and nothing says whether the numbers under {names} are in \
-                     {unit} as well."
+                    "The only unit in this file is {0}, and nothing says whether the numbers under {names} are in {0} \
+                     as well.",
+                    shown(unit)
                 ),
                 (None, None) => format!("Nothing says the unit of the numbers under {names}."),
             });
         }
-        for (unit, line, n) in &self.beside {
+        for (unit, line, n) in &self.limits {
             why.push(format!(
-                "Limits or nominals are in {unit}, and nothing says the unit of the value ({}).",
+                "Limits or nominals are in {}, and nothing says the unit of the value ({}).",
+                shown(unit),
                 rows(*line, *n)
             ));
         }
@@ -213,21 +226,25 @@ impl Asked {
         if why.is_empty() {
             return None;
         }
+        if let Some(beside) = self.beside.as_ref().filter(|_| self.bare.is_empty()) {
+            why.push(format!("The unit of the limits is not certain either, because {beside}."));
+        }
         let of_limits = !self.odd.is_empty() || !self.bare.is_empty();
         // The words that are right in most tables. A person decides, so the reason stands before them.
         let mut words = Vec::new();
         if of_limits {
-            let one = self.values.first().filter(|unit| self.values.len() == 1 && !unit.is_empty());
+            let one = self.values.first().filter(|unit| self.values.len() == 1 && is_size(unit));
             words.push(format!("--limit-unit {}", one.map_or(ROW, String::as_str)));
         }
-        let of_rows = !self.beside.is_empty() || self.empty.is_some();
-        let unit = match self.beside.as_slice() {
+        let of_rows = !self.limits.is_empty() || self.empty.is_some();
+        let unit = match self.limits.as_slice() {
             [(unit, ..)] => Some(unit),
             [] => only,
             _ => None,
         };
-        // One unit for all of them, or none can be proposed.
-        let known = !of_rows || unit.is_some();
+        let unit = unit.and_then(|unit| can_be_given(unit)).filter(|_| can_give);
+        // One unit for all of them, or none can be proposed; and nothing where the file says something else.
+        let known = (!of_rows || unit.is_some()) && self.beside.is_none();
         words.extend(unit.filter(|_| of_rows).map(|unit| format!("--unit {unit}")));
         let code = if of_limits { LIMITS } else { VALUES };
         let say = if known { format!("\n{SAY}{}", words.join(" ")) } else { String::new() };
@@ -257,23 +274,78 @@ fn is_limit(field: Field) -> bool {
     matches!(field, Field::LowerLimit | Field::UpperLimit | Field::Nominal)
 }
 
-/// The unit that a text beside a word or alone in its cell names: `Limits: um`, `um`, `Limits [um]`, `Limits in um`.
-fn named_in(cell: &str) -> Option<String> {
-    let cell = cell.trim();
-    let behind = cell.rsplit_once([':', '=']).map(|(_, unit)| unit);
-    let bracket = [('[', ']'), ('(', ')')].iter().find_map(|(a, b)| Some(cell.strip_suffix(*b)?.rsplit_once(*a)?.1));
-    let whole = stated(cell).or_else(|| behind.and_then(stated)).or_else(|| bracket.and_then(stated));
-    whole.or_else(|| lengths_in(cell).into_iter().next())
+/// A unit that stands somewhere in the file beside the headings and the column of units. It matters only for a row
+/// whose unit measures the same in another size, so it is looked for widely: nothing is taken from it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Mention {
+    unit: String,
+    /// Where it stands.
+    place: String,
 }
 
-/// A line above the headings that names a unit and is not `Units: mm` alone.
-pub(super) fn beside_the_unit(rows: &[Row]) -> Option<String> {
-    rows.iter().find_map(|row| {
-        let named: Vec<String> = row.cells.values().filter_map(|cell| named_in(cell)).collect();
-        let is_plain = named.len() == 1 && unit_above(std::slice::from_ref(row)).is_some();
-        let unit = named.last().filter(|_| !is_plain)?;
-        Some(format!("line {} names the unit {} and is not understood", row.line, cut(unit)))
-    })
+impl Mention {
+    pub(super) fn new(unit: &str, place: &str) -> Self {
+        Mention { unit: unit.trim().to_owned(), place: format!("{place} names {}", shown(&canonical_name(unit))) }
+    }
+
+    fn against(&self, value: Value<'_>) -> bool {
+        match value {
+            Value::Unit(unit) => differs(&self.unit, unit),
+            // One letter can be anything where nothing else names a unit.
+            Value::Silent => is_unit(&self.unit) || self.unit.chars().count() > 1,
+            Value::None => false,
+        }
+    }
+}
+
+/// The units that a text names, in any place of it: `Limits: um`, `Limits [um] abs`, `limits in um`, `Limits kN`.
+/// `Probe: 3 mm` says how large something is.
+pub(super) fn named_in(text: &str) -> Vec<String> {
+    // Words of English and German, and names of one letter.
+    let word =
+        |w: &str| w.chars().count() < 2 || matches!(w.to_lowercase().as_str(), "in" | "um" | "min" | "pa" | "st");
+    let text: String = text.chars().take(400).collect();
+    let mut found = Vec::new();
+    for part in text.split([':', '=', ',', ';', '(', ')', '[', ']', '{', '}', '|']) {
+        let part = part.trim().trim_end_matches('.');
+        if is_size(part) && !part.starts_with(|c: char| c.is_ascii_digit()) {
+            found.push(part.to_owned());
+            continue;
+        }
+        let words: Vec<&str> = part.split_whitespace().collect();
+        for (i, one) in words.iter().enumerate() {
+            let one = one.trim_matches(['.', '!', '?', '*']);
+            let before = i.checked_sub(1).and_then(|i| words.get(i)).copied().unwrap_or_default();
+            let number = before.starts_with(|c: char| c.is_ascii_digit());
+            // `1/100 mm` is a unit of its own.
+            let counted = format!("{before} {one}");
+            if number {
+                found.extend((before.contains('/') && is_size(&counted)).then_some(counted));
+            } else if is_size(one) && !one.starts_with(|c: char| c.is_ascii_digit()) {
+                let last = i + 1 == words.len() && i > 0;
+                found.extend((!word(one) || last || before.eq_ignore_ascii_case("in")).then(|| one.to_owned()));
+            }
+        }
+    }
+    found
+}
+
+/// The unit as a person reads it in a sentence.
+fn shown(unit: &str) -> &str {
+    if unit == "in" {
+        "inch"
+    } else {
+        unit
+    }
+}
+
+/// The units that a caller can give for the rows without one, by the schema of the command.
+fn can_be_given(unit: &str) -> Option<&str> {
+    match unit {
+        "mil" => Some("thou"),
+        "m" | "cm" | "mm" | "um" | "nm" | "in" | "ft" | "thou" => Some(unit),
+        _ => None,
+    }
 }
 
 impl<'a> Headings<'a> {
@@ -281,15 +353,14 @@ impl<'a> Headings<'a> {
     pub(super) fn new<'b>(
         columns: impl Iterator<Item = (Field, &'b str, String)>,
         word: Option<&'a str>,
-        beside: Option<String>,
+        beside: Vec<Mention>,
         remembered: bool,
     ) -> Self {
-        let word = word.filter(|_| !remembered || beside.is_none());
         // A deviation is read and not kept, so its unit is that of nothing.
         let kept = columns.filter(|(field, ..)| *field != Field::Deviation);
         let one =
             |(field, text, shown): (Field, &str, String)| (field, shown.trim().chars().take(60).collect(), says(text));
-        Headings { all: kept.map(one).collect(), word, beside }
+        Headings { all: kept.map(one).collect(), word, remembered, beside }
     }
 
     /// The unit that the caller gives for the limits. `None` too if each row states it.
@@ -328,10 +399,6 @@ impl<'a> Headings<'a> {
         self.units().map(|(_, _, unit)| canonical_name(unit))
     }
 
-    pub(super) fn beside(&self) -> Option<&str> {
-        self.beside.as_deref()
-    }
-
     /// The unit in the heading of the measured values.
     pub(super) fn of_values(&self) -> Option<String> {
         self.units().find(|(field, ..)| *field == Field::Actual).map(|(_, _, unit)| unit.to_owned())
@@ -361,15 +428,28 @@ impl<'a> Headings<'a> {
         }
         let numbers = || self.all.iter().filter(|(field, ..)| is_limit(*field) && has(*field));
         if let (Some(own), Value::Unit(unit), true) = (row.own.get(&Field::Actual), row.value, numbers().count() > 0) {
-            if goes(own, unit) == Goes::Not {
+            if !same(own, unit) {
                 return not("the cell of the value", own, unit);
             }
         }
-        let nobody = self.word.is_none() && !row.given;
+        let conflict = self.beside.iter().chain(row.beside).find(|mention| mention.against(row.value));
+        // What was said of an earlier table does not hold where this file names another unit, also in a heading that
+        // nobody interprets.
+        let holds = |word: &&str| {
+            let odd = self.all.iter().filter(|(_, _, says)| *says == Says::Other);
+            let mut named = odd.flat_map(|(_, shown, _)| named_in(shown));
+            let unit = if *word == ROW { row.value } else { Value::Unit(word) };
+            !self.remembered
+                || conflict.is_none() && !named.any(|named| matches!(unit, Value::Unit(u) if differs(&named, u)))
+        };
+        let word = self.word.map(|word| if word.eq_ignore_ascii_case(ROW) { ROW } else { word }).filter(holds);
+        let given = word.filter(|word| *word != ROW);
+        let nobody = word.is_none() && (!row.given || conflict.is_some());
+        let empty = row.value == Value::Silent && row.several;
         let mut ask = Ask::default();
         for (field, shown, says) in numbers() {
             let mut odd = false;
-            let limit = match (row.own.get(field), self.given(), says) {
+            let limit = match (row.own.get(field), given, says) {
                 (Some(own), _, _) => Some((own.as_str(), false)),
                 (_, Some(word), _) => Some((word, true)),
                 (_, _, Says::Unit(unit)) => Some((unit.as_str(), false)),
@@ -385,7 +465,7 @@ impl<'a> Headings<'a> {
                 odd = true;
             }
             match (limit, row.value) {
-                (Some((unit, _)), Value::Silent) => ask.beside_unit = Some(cut(unit)),
+                (Some((unit, _)), Value::Silent) => ask.beside_unit = Some(canonical_name(unit)),
                 (Some((unit, true)), value) => {
                     let of_row = if let Value::Unit(of_row) = value { of_row } else { "none" };
                     if !same(unit, of_row) {
@@ -396,12 +476,22 @@ impl<'a> Headings<'a> {
                         ));
                     }
                 }
+                (Some((unit, false)), Value::Unit(of_row)) if row.own.contains_key(field) && !same(unit, of_row) => {
+                    return not(shown, unit, of_row);
+                }
                 (Some((unit, false)), Value::Unit(of_row)) if goes(unit, of_row) == Goes::Not => {
                     return not(shown, unit, of_row);
                 }
                 (Some(_), _) => {}
+                (None, _) if empty && (odd || !nobody || conflict.is_some()) => {
+                    ask.empty = true;
+                    ask.beside = conflict.map(|mention| mention.place.clone());
+                }
                 (None, _) if !nobody || odd => {}
-                (None, _) if self.beside.is_some() => ask.bare.push(shown.clone()),
+                (None, _) if conflict.is_some() => {
+                    ask.bare.push(shown.clone());
+                    ask.beside = conflict.map(|mention| mention.place.clone());
+                }
                 (None, Value::Unit(_)) if !row.of_all => ask.bare.push(shown.clone()),
                 // Another row has a unit, and this one says nothing.
                 (None, Value::Silent) if row.several || self.units().next().is_some() => ask.empty = true,

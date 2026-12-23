@@ -261,7 +261,11 @@ pub fn import(bytes: &[u8], said: Said, input: &Input<'_>) -> Result<Batch> {
     let budget = Budget::new(Principal::Script, &Default::default()).map_err(|e| e.code())?;
     let tree =
         parse_with(bytes, &registry, &forms, ParseOptions { lenient: true }, budget).map_err(|e| parse_error(&e))?;
-    let output = read_dmis_output(&tree);
+    let mut output = read_dmis_output(&tree);
+    if output.unread.iter().any(|u| u.what == "UNITS") {
+        // Two numbers without a unit can be in two different ones, of which nobody knows either.
+        output.tolerances.iter_mut().filter(|row| row.unit.is_none()).for_each(|row| row.defined = None);
+    }
     let units = output.unread.iter().find(|u| u.what == "UNITS");
     if let (Some(unread), Some(unit)) = (units, input.unit) {
         let text = format!("a UNITS statement is not understood, and the values after it would be taken for {unit}");

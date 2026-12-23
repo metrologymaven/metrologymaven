@@ -101,9 +101,18 @@ pub(super) fn with_command<'a>(
     message: String,
     mut messages: impl Iterator<Item = &'a str>,
 ) -> String {
-    let Some(said) = messages.next().and_then(words) else { return message };
-    if messages.any(|other| words(other).is_some_and(|other| other != said)) {
+    let Some(mut said) = messages.next().and_then(words) else { return message };
+    // The other files of a folder can be in another unit, and each of them has its limits in the one of its rows.
+    let of_folder = command.1 == "folder";
+    let keys = |all: &[(&str, &str)]| all.iter().map(|(key, _)| (*key).to_owned()).collect::<Vec<_>>();
+    let fits = |other: &[(&'static str, &str)]| {
+        other == said || of_folder && keys(other) == keys(&said) && !keys(other).contains(&"unit".to_owned())
+    };
+    if messages.any(|other| words(other).is_some_and(|other| !fits(&other))) {
         return message;
+    }
+    for (_, value) in said.iter_mut().filter(|(key, _)| of_folder && *key == "limit_unit") {
+        *value = "row";
     }
     let mut args = args.clone();
     args.extend(said.iter().map(|(key, value)| ((*key).to_owned(), Str((*value).to_owned()))));

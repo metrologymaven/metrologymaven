@@ -79,7 +79,7 @@ Nothing is converted, so a value has to be in the unit of its limits and its nom
 - from their own headings, if these name it plainly behind a known name: `USL [mm]`, `USL (mm)`, `USL mm`, `USL in mm`, `USL_mm`, `USL-mm`. The units that can stand there are those of lengths and angles;
 - from their own cells, as in `5.05 mm`.
 
-Nothing else is interpreted. The import stops and asks for one word if a heading says something more (`USL (max)`, `USL ±0.1`, `USL 1/100 mm`), if only the value has a unit (`Actual [mm]` beside `LSL` and `USL` in a table without a column of units), or if something else in the file names a unit, such as `Limits: um` above the table or a second column of units. The refusal shows the finished command:
+Nothing else is interpreted. The import stops and asks for one word if a heading says something more (`USL (max)`, `USL ±0.1`, `USL 1/100 mm`), if only the value has a unit (`Actual [mm]` beside `LSL` and `USL` in a table without a column of units), or if something else in the file names a unit that could be taken for that of the row, such as `Limits: um` above or below a table in mm, or a second column of units. A line in the unit of the rows, or about something else, such as `Report in mm` or `Rev: A`, is no matter. All that is unclear in a table comes in one refusal, with the finished command:
 
 ```sh
 fid import results-csv --source root:in/parts.csv --source-software PC-DMIS --create-missing --limit-unit mm
@@ -87,7 +87,7 @@ fid import results-csv --source root:in/parts.csv --source-software PC-DMIS --cr
 
 `--limit-unit mm` says that all limits and nominals are in mm; a row in another unit is then refused. `--limit-unit row` says that every row has them in the unit of its value, for a table with several units. Neither overrules a heading that names another unit. The word is kept with the import: the next table with the same headings, read by the same map or by none, goes in without it, and the answer says so. If a line or a column of that file names another unit, the import asks again.
 
-A row without a unit beside others that have one is refused, too. Write its unit into the row, or a `-` if it has none, or give the unit of all such rows with `--unit`.
+A row without a unit beside others that have one is refused, too. Write its unit into the row, or a `-` if it has none, or give the unit of all such rows with `--unit`, if it is one of length. Where the file itself names another unit, no command is offered: look at the file first.
 
 ## What is refused
 

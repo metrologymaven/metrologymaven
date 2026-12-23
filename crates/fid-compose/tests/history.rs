@@ -152,6 +152,32 @@ fn every_faulty_file_is_named_and_can_be_left_out() {
     assert_eq!((at(&answer, &["faulty_kept"]), left_out()), (&Bool(false), (1 + links).to_string()));
 }
 
+/// A file that was named as unclear is not stored by the command for the others.
+#[test]
+fn a_remembered_word_takes_in_no_file_that_says_something_else() {
+    let h = History::new("history-remembered");
+    let command = "stats.import_history@1";
+    let own = [("source_software", s("CMM")), ("create_missing", Bool(true))];
+    let table =
+        |above: &str, part: &str| format!("{above}Characteristic;Part;Actual [mm];LSL;USL\nBore;{part};5.1;1;10\n");
+    h.write("../first.csv", &table("", "P0"));
+    let first = [&own[..], &[("source", s("root:src/first.csv")), ("limit_unit", s("mm"))]].concat();
+    let seen = h.0.ok("import.results_csv@1", &first);
+    let reading = text_at(&seen, &["metadata", "reading", "text"]).unwrap();
+    h.0.ok("import.results_csv@1", &[&first[..], &[("reading", Str(reading))]].concat());
+
+    h.write("a.csv", &table("", "P1"));
+    h.write("b.csv", &table("Limits: um\n", "P2"));
+    h.write("c.csv", &table("Units;mm;um;um\n", "P3"));
+    let folder = [("folder", s("root:src/history")), own[0].clone(), ("skip_faulty", Bool(true))];
+    let seen = h.0.ok(command, &folder);
+    assert_eq!(files(&seen, "faulty"), ["b.csv", "c.csv"]);
+    let readings = list(&seen, &["readings"]).iter().map(|k| at(k, &["reading"]).clone()).collect();
+    let done = h.0.ok(command, &[&folder[..], &[("reading", CValue::Arr(readings))]].concat());
+    assert_eq!(files(&done, "imported"), ["a.csv"]);
+    assert_eq!(files(&done, "faulty"), ["b.csv", "c.csv"]);
+}
+
 /// More bad files than an entry names count no more when they have come in.
 #[test]
 fn files_that_were_left_out_come_in_later() {

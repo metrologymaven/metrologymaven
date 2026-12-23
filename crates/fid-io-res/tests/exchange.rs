@@ -1255,6 +1255,9 @@ fn every_format_that_shows_more_is_named_or_refused() {
     let e = csv::import(&data("csv/in/typed_given.xlsx"), None, None, false, &given).unwrap_err();
     assert_eq!(e.code, "unit_in_format");
     assert_eq!(typed("typed_percent.xlsx").unwrap_err().code, "unit_in_format");
+    // The value is shown as 5.1 % of 0.051, and the limits are 1 and 10 with a sign behind them; or as mm beside inch.
+    assert_eq!(typed("typed_limits_percent.xlsx").unwrap_err().code, "unit_not_of_heading");
+    assert_eq!(typed("typed_limits_inch.xlsx").unwrap_err().code, "unit_not_of_heading");
     assert!(notes(&typed("typed_percent_text.xlsx").unwrap(), "cell_format").is_empty());
 }
 

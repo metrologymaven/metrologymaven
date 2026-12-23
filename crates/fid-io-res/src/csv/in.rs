@@ -3,7 +3,7 @@ use crate::trans::model::{SourceRow, SourceStatus};
 use crate::{
     csv::{
         headings::{self, canonical},
-        limit_unit::{beside_the_unit, Asked, Headings, Judged as Judging, RowSays, Value, ANOTHER, VALUES},
+        limit_unit::{named_in, Asked, Headings, Judged as Judging, Mention, RowSays, Value, ANOTHER, VALUES},
         limits::{self, Judged},
         map::{self, ColumnMap, Field, FieldType, Layout, LineEnding, Origin},
         out,
@@ -54,6 +54,8 @@ pub struct Plan {
 }
 /// Names that can be angles and are named one by one.
 const MAX_ANGLES: usize = 10;
+/// Units beside the headings that are looked at.
+const MAX_MENTIONS: usize = 200;
 /// Rows that an answer shows first.
 const SHOWN: usize = 3;
 /// The map of a user says which line end the file has.
@@ -546,7 +548,12 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
     let found = reading.map(|reading| reading.found(&rows)).transpose()?;
     let map = map.or(found.as_ref().map(|f| &f.map)).ok_or("colmap_required")?;
     let before = found.as_ref().map_or(0, |f| f.before);
-    let beside = beside_the_unit(rows.get(..before).unwrap_or_default());
+    let of_line = |line: usize, text: &str| {
+        let place = format!("line {line}");
+        named_in(text).into_iter().map(move |unit| Mention::new(&unit, &place))
+    };
+    let above = rows.iter().take(before).flat_map(|row| row.cells.values().map(move |cell| (row.line, cell)));
+    let mut beside: Vec<Mention> = above.flat_map(|(line, cell)| of_line(line, cell)).take(MAX_MENTIONS).collect();
     let unit_above = found.is_some() && headings::unit_above(rows.get(..before).unwrap_or_default()).is_some();
     if let (Some(reading), Some(found)) = (reading, &found) {
         if let Some(why) =
@@ -602,14 +609,39 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
     let shown = |i: usize| header(i).map_or_else(|| format!("column {}", i + 1), |h| h.chars().take(100).collect());
     let of_numbers = slots.iter().filter(|(c, _)| c.field.field_type() == FieldType::Decimal);
     let of_numbers = of_numbers.map(|(c, i)| (c.field, header(*i).unwrap_or_default(), shown(*i)));
-    // A column of units that is not read can be that of the limits.
-    let mut cells: BTreeMap<usize, Vec<&str>> = BTreeMap::new();
-    for (i, cell) in rows.iter().flat_map(|row| &row.cells).filter(|(i, cell)| !read(**i) && !cell.trim().is_empty()) {
-        cells.entry(*i).or_default().push(cell);
+    // Lines without a value: remarks, units below the headings, other headings.
+    let column = |f: Field| slots.iter().find(|(c, _)| c.field == f).map(|(_, i)| *i);
+    let (value_at, unit_at) = (column(Field::Actual).unwrap_or(0), column(Field::Unit));
+    let is_value = |cell: &str| {
+        cell.trim().trim_start_matches(['+', '-', '\'', '.', ',']).starts_with(|c: char| c.is_ascii_digit())
+    };
+    for row in rows.iter().filter(|row| !row.cells.get(&value_at).is_some_and(|cell| is_value(cell))) {
+        let cells = row.cells.iter().filter(|(i, _)| Some(**i) != unit_at);
+        let room = MAX_MENTIONS.saturating_sub(beside.len());
+        beside.extend(cells.flat_map(|(_, cell)| of_line(row.line, cell)).take(room));
+        if room == 0 {
+            break;
+        }
     }
-    let beside = beside.or_else(|| {
-        let (column, _) = cells.iter().find(|(i, cells)| states_units(header(**i), cells.iter().copied()))?;
-        Some(format!("the column {:?} names units and is not read", shown(*column)))
+    // A column of units that is not read can be that of the limits.
+    let mut unread_cells: BTreeMap<usize, Vec<&str>> = BTreeMap::new();
+    for (i, cell) in rows.iter().flat_map(|row| &row.cells).filter(|(i, cell)| !read(**i) && !cell.trim().is_empty()) {
+        unread_cells.entry(*i).or_default().push(cell);
+    }
+    unread_cells.retain(|i, cells| {
+        states_units(header(*i), cells.iter().copied())
+            || cells.iter().all(|cell| units::is_size(cell) || units::says_none(cell))
+            || header(*i).is_some_and(|h| states_units(Some(h), ["mm"].into_iter()))
+                && cells.iter().any(|c| units::is_size(c))
+    });
+    let unit_columns: Vec<(usize, String)> =
+        unread_cells.keys().map(|i| (*i, format!("the column {:?}", shown(*i)))).collect();
+    // Units in the cells of the numbers, or shown by their format.
+    let of_cells = rows.iter().any(|row| {
+        slots.iter().filter(|(c, _)| c.field.field_type() == FieldType::Decimal).any(|(_, i)| {
+            row.cells.get(i).is_some_and(|cell| headings::measure(cell).1.is_some())
+                || row.more.get(i).is_some_and(|shown| shown.split_whitespace().any(units::is_size))
+        })
     });
     // What was said of an earlier table counts for one with the same headings.
     let of_map = (!guessed && map.dialect().header()).then(|| headings_mark(&heading_row));
@@ -617,8 +649,7 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
         let digest = map.identity().digest;
         input.earlier_limits.iter().find(|e| e.map == digest.as_str() && e.headings == *mark)
     });
-    let shows = matches!(how, How::Show(_) | How::Planned(_));
-    let of_reading = reading.and_then(|r| Some((r.limits.as_deref()?, shows || r.file.is_none())));
+    let of_reading = reading.and_then(|r| Some((r.limits.as_deref()?, true)));
     let word = input.limit_unit.map(|word| (word, false)).or(of_reading);
     let word = word.or(earlier.map(|e| (e.word.as_str(), true)));
     let remembered = word.is_some_and(|(_, remembered)| remembered);
@@ -762,7 +793,7 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
             row_units.insert(canonical(cell).0);
         }
     }
-    let several = row_units.len() > 1;
+    let several = row_units.len() > 1 || of_cells;
     if stray > 0 {
         warnings.push(("cells_without_header", format!("{stray}, the first in line {first_stray}")));
     }
@@ -973,8 +1004,10 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
                 let words = shown.split_whitespace().chain([shown.trim()]);
                 // It is held against the units of the other numbers, and not kept.
                 let known: Vec<String> = words.filter_map(headings::unit_as_read).collect();
-                if let Some(unit) = known.first() {
-                    own.entry(field).or_insert_with(|| unit.clone());
+                // 0.05 is shown as 5 %.
+                let unit = if shown == xlsx::PERCENT { Some("100 %".to_owned()) } else { known.first().cloned() };
+                if let Some(unit) = unit {
+                    own.entry(field).or_insert(unit);
                 }
                 let beside = known.into_iter().find(|u| canonical(u).1 || u == "deg" || u == "%");
                 let percent = shown == xlsx::PERCENT;
@@ -1014,6 +1047,11 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
             let stated = result.unit.as_deref().or(own.get(&Field::Actual).map(String::as_str));
             let of_table_too = unit_of_headings.as_deref().filter(|_| !no_unit);
             let unit = stated.or(of_table_too).or(input.unit.filter(|_| !no_unit));
+            let row_mentions: Vec<Mention> = unit_columns
+                .iter()
+                .filter_map(|(i, place)| Some((row.cells.get(i).filter(|cell| units::is_size(cell))?, place)))
+                .map(|(cell, place)| Mention::new(cell, place))
+                .collect();
             let row_says = RowSays {
                 value: match unit {
                     Some(unit) if units::says_none(unit) => Value::None,
@@ -1025,6 +1063,7 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
                 given: unit.zip(input.unit).is_some_and(|(unit, given)| units::same(unit, given)),
                 own: &own,
                 several,
+                beside: &row_mentions,
             };
             let stated = [unit].into_iter().flatten().filter(|unit| !units::says_none(unit));
             for unit in stated.chain(own.values().map(String::as_str)) {
@@ -1108,7 +1147,7 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
             Err(e) => return Err(e),
         }
     }
-    if let Some((code, column)) = asked.refusal(&units_seen, units_named.beside()) {
+    if let Some((code, column)) = asked.refusal(&units_seen, !matches!(unit_place, UnitPlace::Unread(_))) {
         return Err(Error { code, at: heading_row.line.to_string(), column });
     }
     if dates > 0 {
@@ -1159,7 +1198,7 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
         let text = format!("limits and nominals are read in the unit of their row, from the column {:?}", shown(i));
         warnings.push((LIMITS_BY_ROW, text));
     }
-    if let Some((word, true)) = word.filter(|_| units_named.beside().is_none()) {
+    if let Some((word, true)) = word {
         let text =
             format!("limits and nominals are read in {word}, as it was said of an earlier table with these headings");
         warnings.push(("limits_as_before", text.replace("in row", "in the unit of their row")));

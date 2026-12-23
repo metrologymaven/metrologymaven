@@ -429,9 +429,10 @@ fn one_answer_is_enough_for_any_table() {
             format!("{name}{}", forms[n])
         };
         let head = [of("Actual", pick(5)), of("Nominal", pick(7)), of("LSL", pick(7)), of("USL", pick(7))];
-        let above = ["", "", "", "", "Units: mm\n", "Limits: um\n"][pick(6)];
+        let above = ["", "", "", "", "Units: mm\n", "Limits: um\n", "Rev: A;Shift: N\n", "Report in mm\n"][pick(8)];
         let mapped = above.is_empty() && pick(2) == 0;
-        let units = ["mm", "mm", "mm", "", "", "-", "deg", "um"];
+        let units =
+            [["mm", "mm", "mm", "", "", "-", "deg", "um"], ["N", "N", "", "kN", "-", "mm", "NM", "inch"]][pick(2)];
         let most = 1 + pick(units.len());
         let mut text = format!("{above}Characteristic;{};Unit;{};{};{};Status\n", head[0], head[1], head[2], head[3]);
         for i in 0..=pick(5) {
@@ -466,7 +467,7 @@ fn one_answer_is_enough_for_any_table() {
             assert!(!asks(&second), "{text}\n{error:?}\n{second:?}");
         }
     }
-    assert!(asked > 1000 && unanswered < asked / 4, "{asked} {unanswered}");
+    assert!(asked > 1000 && unanswered < asked / 2, "{asked} {unanswered}");
 }
 
 /// What a person said of the limits of one table counts for the next one with the same headings, and never against
@@ -516,4 +517,95 @@ fn the_word_is_remembered() {
     let text = odd("USL (max)", "mm");
     let other = Input { earlier_limits: &other, ..input() };
     assert_eq!(said(csv::import(text.as_bytes(), Some(&map()), None, false, &other)), "limit_unit_unknown");
+}
+
+/// The second round of a review: a unit is a matter wherever it stands, if it measures the same in another size.
+#[test]
+fn a_unit_anywhere_is_held_against_the_rows() {
+    let shown = |text: &str, input: &Input<'_>| said(csv::import(text.as_bytes(), None, None, false, input));
+    let table = |above: &str, unit: &str, below: &str| {
+        format!("{above}Characteristic;Actual;Unit;LSL;USL;Status\nBore;5.1;{unit};1;10;OK\n{below}")
+    };
+    let given = Input { unit: Some("mm"), ..input() };
+    let mut wrong = Vec::new();
+    let mut is = |what: &str, got: String, want: &str| {
+        if got != want {
+            wrong.push(format!("{what:?}: {got}, not {want}"));
+        }
+    };
+    for (above, unit) in [
+        ("Limits: kN\n", "N"),
+        ("Limits [kN]\n", "N"),
+        ("Units;N;kN;kN\n", "N"),
+        ("Limits: 1/100 mm\n", "mm"),
+        ("Limits um\n", "mm"),
+        ("Limits [um] abs\n", "mm"),
+        ("Limits: um (abs)\n", "mm"),
+        ("Unit;MPa;Limits: kPa\n", "MPa"),
+    ] {
+        is(above, shown(&table(above, unit, ""), &input()), "limit_unit_unknown");
+        is(above, shown(&table(above, unit, ""), &Input { limit_unit: Some(unit), ..input() }), JUDGED);
+        // Below the table some of them are no remark but a row that cannot be read.
+        let below = shown(&table("", unit, above), &input());
+        is(above, if below == "malformed" { "limit_unit_unknown".into() } else { below }, "limit_unit_unknown");
+    }
+    for above in ["Limits: um\n", "Units: mm\nLimits: um\n"] {
+        is(above, shown(&table(above, "mm", ""), &given), "limit_unit_unknown");
+        let bare = format!("{above}Characteristic;Actual;LSL;USL;Status\nBore;5.1;1;10;OK\n");
+        is(above, shown(&bare, &given), "limit_unit_unknown");
+    }
+    // What is no matter is not asked about.
+    for (above, unit) in [
+        ("Rev: A;Shift: N;Report in mm\n", "mm"),
+        ("Drawing (mm)\n", "mm"),
+        ("Units;mm;mm;mm\n", "mm"),
+        ("Units: mm / deg\n", "deg"),
+        ("Probe: 3 mm;Temp: 20 \u{b0}C;Raum: 3\n", "um"),
+        ("ISO 2768-m;Teil um die Achse\n", "mm"),
+        ("Machine: M;Max: 5\n", "N"),
+    ] {
+        is(above, shown(&table(above, unit, ""), &input()), JUDGED);
+    }
+    // Columns of units, row by row.
+    let beside = |rows: &str| format!("Characteristic;Actual;Unit;LSL;USL;Limit unit;Status\n{rows}");
+    is("same", shown(&beside("A;5.1;mm;1;10;mm;OK\nB;5.1;um;1;10;um;OK\n"), &input()), JUDGED);
+    is("other", shown(&beside("A;5.1;mm;1;10;mm;OK\nB;5.1;um;1;10;mm;OK\n"), &input()), "limit_unit_unknown");
+    is("kN", shown(&beside("A;5.1;N;1;10;kN;OK\n"), &input()), "limit_unit_unknown");
+    is("part", shown(&beside("A;5.1;mm;1;10;1/100 mm;OK\n"), &input()), "limit_unit_unknown");
+    is("given", shown(&beside("A;5.1;mm;1;10;um;OK\n"), &given), "limit_unit_unknown");
+    // A unit in the cells of one row.
+    is(
+        "cells",
+        shown("Characteristic;Actual;LSL;USL;Status\nA;5.1 mm;1 mm;10 mm;OK\nB;5.1;1;10;OK\n", &input()),
+        "value_unit_unknown",
+    );
+    // A row of units below the headings, or other headings, with bad rows left out.
+    for second in [";mm;;um;um;\n", "Pos;Wert 1;E;UGW [um];OGW [um];S\n"] {
+        let text = table("", "mm", "").replacen("Status\n", &format!("Status\n{second}"), 1);
+        for map in [None, Some(map())] {
+            is(second, said(csv::import(text.as_bytes(), map.as_ref(), None, true, &input())), "limit_unit_unknown");
+        }
+    }
+    // What is remembered: `row` gives no unit to a row without one, and mN is not MN.
+    let word = |word: &str, headings: &str| EarlierLimits {
+        map: map().identity().digest.as_str().to_owned(),
+        headings: headings.to_owned(),
+        word: word.to_owned(),
+    };
+    let by_map = |text: &str, input: &Input<'_>| csv::import(text.as_bytes(), Some(&map()), None, false, input);
+    let head = "Characteristic;Actual;Unit;LSL (max);USL;Status\n";
+    let first = format!("{head}A;5.1;mm;1;10;OK\nB;5;deg;1;10;OK\n");
+    let said_row = by_map(&first, &Input { limit_unit: Some("row"), ..input() }).unwrap().limits_said.unwrap();
+    let known = [word("row", &said_row.0)];
+    let second = format!("{head}A;5.1;mm;1;10;OK\nB;5.1;;1;10;OK\n");
+    is("row", said(by_map(&second, &Input { earlier_limits: &known, ..input() })), "value_unit_unknown");
+    is("row now", said(by_map(&second, &Input { limit_unit: Some("row"), ..input() })), "value_unit_unknown");
+    let force =
+        |unit: &str, row: &str| format!("Characteristic;Actual;Unit;LSL;USL [{unit}];Status\nA;5.1;{row};1;10;OK\n");
+    let first = by_map(&force("mN", "mN"), &Input { limit_unit: Some("mN"), ..input() }).unwrap().limits_said.unwrap();
+    let known = [word("mN", &first.0)];
+    let later = Input { earlier_limits: &known, ..input() };
+    is("mN", said(by_map(&force("mN", "mN"), &later)), JUDGED);
+    is("MN", said(by_map(&force("MN", "mN"), &later)), "limit_unit_unknown");
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
