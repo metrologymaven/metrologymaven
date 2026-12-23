@@ -215,13 +215,18 @@ fn holes(count: usize) {
             );
         }
     };
+    let work = || {
+        while let Some(kind) = kinds.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+            one(*kind);
+        }
+    };
+    if cfg!(target_family = "wasm") {
+        // It has no threads.
+        return work();
+    }
     std::thread::scope(|s| {
         for _ in 0..4 {
-            s.spawn(|| {
-                while let Some(kind) = kinds.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
-                    one(*kind);
-                }
-            });
+            s.spawn(work);
         }
     });
 }
