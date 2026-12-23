@@ -850,7 +850,6 @@ impl InProcessHost {
                 OpenedProject::open(path, mode)?
             }
         };
-        let store = opened.scan_store();
         let (uuid, found) = opened.lock_warnings();
         self.composition.warnings().lock_taken(uuid, found);
         let store = opened.scan_store();
@@ -868,10 +867,12 @@ impl InProcessHost {
                         Ok(composed)
                     }
                     // Then its history is all that is left.
-                    Err(why) => self.composition.unreadable_project(store, e, Rest::None(why)),
+                    Err(why) => self.composition.unreadable_project(Arc::clone(&store), e, Rest::None(why)),
                 }
             }
-            Some(Damaged::History | Damaged::Rest) => self.composition.unreadable_project(store, e, Rest::Unasked),
+            Some(Damaged::History | Damaged::Rest) => {
+                self.composition.unreadable_project(Arc::clone(&store), e, Rest::Unasked)
+            }
             _ => Err(tell(&store, e, if self.accepts_loss { &Rest::Accepting } else { &Rest::Unsaid })),
         });
         let (bus, guard) = composed.map_err(|e| HostError::bus(&e))?.into_parts();

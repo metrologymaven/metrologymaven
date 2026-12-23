@@ -104,7 +104,10 @@ mod tests {
         assert_eq!(other.detail().as_untrusted_str(), "report.too_many_pages{5000}");
         assert!(matches!(other, BusError::Validation(..)));
         for full in ["report.export_io{storage_full}", "io: no storage space at out"] {
-            assert!(matches!(refused(&report, full), BusError::Internal(InternalReason::Storage, _)), "{full}");
+            assert!(
+                matches!(refused(&report, &number, full), BusError::Internal(InternalReason::Storage, _)),
+                "{full}"
+            );
         }
     }
 }

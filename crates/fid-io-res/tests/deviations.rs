@@ -16,6 +16,8 @@ fn input<'a>() -> Input<'a> {
         version: None,
         by_id: BTreeSet::new(),
         by_name: BTreeMap::new(),
+        ambiguous: BTreeSet::new(),
+        plan: None,
         create_missing: true,
     }
 }

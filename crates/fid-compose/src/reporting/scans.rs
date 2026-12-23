@@ -479,7 +479,7 @@ fn alignment(id: &str, behind: Option<&Behind>, from: &[String], doubts: &[Strin
     for code in doubts.iter().map(String::as_str).chain(more) {
         said.push(' ');
         // With its figures, where the project has them still.
-        said.push_str(&behind.said.get(code.as_str()).map_or_else(|| doubt(code), |text| format!("{text}.")));
+        said.push_str(&behind.said.get(code).map_or_else(|| doubt(code), |text| format!("{text}.")));
     }
     if !behind.notes.is_empty() {
         said.push_str(&format!(" Good to know: {}.", behind.notes.join(". ")));

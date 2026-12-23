@@ -271,7 +271,7 @@ impl Snapshot {
         }
         let mut all = vec![Change::Restart];
         for position in 1..position {
-            let header = self.entry(position)?.header;
+            let (header, _) = self.entry(position)?.into_parts();
             let hash = Digest::from_bytes(header.hash.0);
             let is_move = matches!(header.body, HeaderBody::HeadMove(_));
             if is_move || (header.branch == crate::WORKING_BRANCH && !now.contains(&hash)) {

@@ -356,7 +356,7 @@ mod tests {
     fn a_point_beyond_the_scale_is_dark_whatever_the_limits_say() {
         let of = |pattern, clamped| {
             let class = fid_overlay::cmap::shade::Class::OutsideLimits;
-            point(Shade { colour: [200, 100, 50], pattern, class, distance: 1., clamped })
+            point(Shade { colour: [200, 100, 50], pattern, class, value: 1., clamped })
         };
         assert_eq!(of(Pattern::Outside, true), of(Pattern::Beyond, true));
         assert_eq!(of(Pattern::Outside, false), rgb([200, 100, 50]));

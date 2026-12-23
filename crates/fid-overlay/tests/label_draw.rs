@@ -320,7 +320,7 @@ fn twenty_labels_are_drawn_as_in_the_stored_picture() {
     let placed = Placed::new(contents(), &|_| None, &pen, &view, 18., vec![], Some(part)).unwrap();
     assert_eq!(placed.hidden().count(), 0);
     let mesh = placed.draw(&pen, &view, Uuid::from_u128(99), &mut IdTable::new()).unwrap();
-    let scene = Scene { meshes: vec![mesh], points: vec![] };
+    let scene = Scene { meshes: vec![mesh], points: vec![], lines: vec![] };
     let stored = raster::render(&scene, &view, entry.size, raster::Path::Mesh).unwrap();
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/viz/labels/goldens");
     if let Ok(why) = std::env::var("FID_REGEN_LABELS") {

@@ -868,6 +868,7 @@ fn an_agent_on_main_is_named() {
         branch: MAIN,
         results: &Project,
         declarations: &Declarations::default(),
+        was_place: &|_| false,
         book: &book(),
         rules: &mut rules,
         new_id: &mut || Ok("b".to_owned()),

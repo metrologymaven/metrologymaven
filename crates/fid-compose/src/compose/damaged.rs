@@ -218,7 +218,7 @@ impl Composition {
         let router = router_for(WORKING_BRANCH, None)?;
         let activity = ActivityLog::nowhere(self.manifests);
         let bus = self.bus(set, Arc::new(NoProjectJournal), None, router, activity)?;
-        let bus = Arc::new(LocalBus::new(bus, Arc::new(NoProjectParts), None));
+        let bus = Arc::new(LocalBus::new(bus, Arc::new(NoProjectParts(self.free.jobs.clone())), None));
         let uuid = Uuid::parse(store.location().uuid()).map_err(|e| invariant(&format!("layout uuid: {e:?}")))?;
         let guard = ProjectGuard {
             bus: Some(Arc::clone(&bus)),

@@ -5747,7 +5747,7 @@ const NOT_SENT: [(&str, &str); 4] = [
 
 /// What the commands about results, uncertainties and decisions say in the run. It cannot be compared with
 /// the working branch, which has other results.
-const REFUSED_WITH_RESULTS: [(&str, &str); 10] = [
+const REFUSED_WITH_RESULTS: [(&str, &str); 11] = [
     ("export.results_piweb", "part_required"),
     ("unc.bind_instrument_model", "model_not_found: im:x@1.0.0"),
     ("unc.bind_model", "model_not_valid: model_not_found: um:x@1.0.0"),

@@ -510,8 +510,8 @@ fn checked(view: &dyn StateView, entries: &dyn EntrySource) -> Result<ProjectRes
 fn unreleased(entries: &dyn EntrySource) -> Result<BTreeSet<Digest>, BusError> {
     let mut out = BTreeSet::new();
     entries.visit(&mut |entry| {
-        if !entry.header.manifests.kernel_attestation().is_attested() {
-            out.insert(Digest::from_bytes(entry.header.hash.0));
+        if !entry.header().manifests.kernel_attestation().is_attested() {
+            out.insert(Digest::from_bytes(entry.header().hash.0));
         }
         Ok(())
     })?;

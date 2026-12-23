@@ -12,7 +12,7 @@ pub struct Nearest {
     /// Positive on the outside of the material, as far as the nominal has a side there.
     pub distance: f64,
     /// The outward unit normal at the foot, on an edge or a corner that of its faces together; `None` where the
-    /// nominal has no side.
+    /// nominal has no side, and ahead of a knife edge, which has a side but no direction.
     pub normal: Option<[f64; 3]>,
 }
 
@@ -49,11 +49,11 @@ fn check(point: V3, reach: f64) -> Result<(), DevError> {
 }
 
 fn signed_at(point: V3, foot: V3, distance: f64, side: Side) -> Nearest {
-    let normal = match side {
-        Side::Normal(n) | Side::Border(n) => Some(n),
-        Side::None => None,
+    let (inside, normal) = match side {
+        Side::Normal(n) | Side::Border(n) => (dot(&sub(&point, &foot), &n) < 0., Some(n)),
+        Side::Known { outside, .. } => (!outside, None),
+        Side::None => (false, None),
     };
-    let inside = normal.is_some_and(|n| dot(&sub(&point, &foot), &n) < 0.);
     Nearest { foot, distance: if inside { 0. - distance } else { distance }, normal }
 }
 

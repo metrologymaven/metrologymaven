@@ -36,8 +36,7 @@ use fid_overlay::cmap::rebin::{self, Binned};
 use fid_overlay::cmap::spec::{self, Catalogue, ColorMapSpec, Maps, Resolution};
 use fid_overlay::cmap::usual;
 use fid_overlay::legend::Unjudged;
-use fid_project::{StageListing, Uuid, ELEMENTS_DELETED};
-use fid_project_cmd::BusView;
+use fid_project::{Uuid, ELEMENTS_DELETED};
 use fid_registry::{CommandDef, DefError};
 use fid_render::frame::graph::{Backend, FrameGraph, WgpuSource};
 use fid_scan_cmd::{Cloud, Element, Project};
@@ -1375,7 +1374,7 @@ fn output_rows(result: &V) -> V {
 }
 
 /// The parameters of a scan command and the elements it made; `None` for any other event.
-pub(crate) fn made(event: &Event) -> Option<(&V, Vec<Uuid>)> {
+pub(crate) fn made_by(event: &Event) -> Option<(&V, Vec<Uuid>)> {
     let body = event.body();
     if event.type_id().as_str() != OPERATION || string(body, "domain").ok() != Some(DOMAIN) {
         return None;

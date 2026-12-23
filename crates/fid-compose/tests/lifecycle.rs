@@ -4,9 +4,7 @@
 
 mod common;
 
-use common::{
-    all_headers, host, host_of_named, journal_headers, obj, plain_host, roots, send, temp_dir, text_at, tracker, Track,
-};
+use common::{all_headers, host_of_named, obj, roots, send, temp_dir, text_at, tracker, Track};
 use fid_bus_api::PortKind;
 use fid_canon::CValue;
 use fid_compose::ProjectRef;

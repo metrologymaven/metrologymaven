@@ -60,7 +60,6 @@ pub fn record_after(folder: &Path, entry: &VerifiedEntry, events: Vec<V>, parent
             algorithms: h.algorithms.clone(),
             replay: None,
             event_sources: h.event_sources.clone().unwrap_or_else(|| vec![EventSource::Handler]),
-            replay: None,
         }),
     };
     let (location, lock) = ProjectLocation::open(folder, OpenMode::Write).unwrap();

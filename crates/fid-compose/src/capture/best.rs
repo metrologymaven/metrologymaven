@@ -379,7 +379,7 @@ mod tests {
         [[a, b, c], [a, c, d]]
     }
     fn scene(meshes: Vec<Mesh>) -> Scene {
-        Scene { meshes, points: vec![] }
+        Scene { meshes, points: vec![], lines: vec![] }
     }
     fn best(scene: &Scene, places: &[Place], reversed: bool) -> Corner {
         let reversed = scene.meshes.iter().map(|m| m.entity).filter(|_| reversed).collect();
@@ -457,7 +457,11 @@ mod tests {
 
     fn cloud(points: impl IntoIterator<Item = Point>) -> Scene {
         let sprite = |(i, p): (u32, Point)| Sprite { id: [2, i], position: p, colour: [0.5; 3], size_px: 5 };
-        Scene { meshes: vec![], points: vec![(Uuid::from_u128(8), (0..).zip(points).map(sprite).collect())] }
+        Scene {
+            meshes: vec![],
+            points: vec![(Uuid::from_u128(8), (0..).zip(points).map(sprite).collect())],
+            lines: vec![],
+        }
     }
     /// Points without an order, as a scanner gives them: three coordinates between 0 and 1.
     fn scattered(count: u32, seed: u64) -> impl Iterator<Item = Point> {

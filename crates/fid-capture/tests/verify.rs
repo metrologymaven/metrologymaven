@@ -34,7 +34,6 @@ fn entry(seq: u64, prev: fid_canon::Digest, id: &str, args: V, events: Vec<V>) -
         reason: None,
         human_assertion: None,
         agent_coedited: false,
-        promoted: None,
         body: DraftBody::Command(CommandDraft {
             id: id.into(),
             major: 1,
@@ -49,7 +48,6 @@ fn entry(seq: u64, prev: fid_canon::Digest, id: &str, args: V, events: Vec<V>) -
             algorithms: vec![],
             replay: None,
             event_sources: vec![],
-            replay: None,
         }),
     };
     let salts = [Field::Args, Field::Events, Field::Identity].into_iter().map(|f| (f, Salt([seq as u8; 16])));

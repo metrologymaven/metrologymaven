@@ -186,9 +186,9 @@ pub(super) fn times(
     let mut out = BTreeMap::new();
     if !wanted.is_empty() {
         entries.visit(&mut |entry| {
-            let hash = Digest::from_bytes(entry.header.hash.0);
+            let hash = Digest::from_bytes(entry.header().hash.0);
             if wanted.remove(&hash) {
-                out.insert(hash, entry.header.time.utc.clone());
+                out.insert(hash, entry.header().time.utc.clone());
             }
             Ok(())
         })?;

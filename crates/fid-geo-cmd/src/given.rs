@@ -231,6 +231,7 @@ pub fn framed_points_of(value: &CValue) -> Result<(Uuid, Vec<[f64; 3]>), GivenEr
     if o.len() != plain.len() + more || plain.iter().any(|(k, v)| o.get(k) != Some(v)) {
         return Err(wrong());
     }
+    Ok((frame, points))
 }
 
 // ------------------------------------------------------------------ the command

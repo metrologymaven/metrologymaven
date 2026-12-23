@@ -20,7 +20,10 @@ use fid_overlay::cmap::{
     spec::{Catalogue, ColorMapSpec, Input, Maps, Mode, Palette, Resolution, Style},
 };
 use fid_project::Uuid;
-use fid_render::headless::{HeadlessError, Renderer};
+use fid_render::{
+    headless::{HeadlessError, Renderer},
+    shade::real::Look,
+};
 use fid_scan_cmd::Element;
 use fid_scan_cmp::{band, DevStatus, DeviationField};
 use fid_types::Digest;
@@ -395,7 +398,7 @@ impl Drawer<'_> {
         let shown = |n: usize, side: &Side| facing.shows(n, side) && in_sight(marks.get(n), side, sphere, &subject);
         let side = facing.best(farther, &shown);
         let view = fitted((side.dir, side.up), std::slice::from_ref(&subject), SIZE, false).map_err(Refusal)?;
-        subject.place_labels(&view)?;
+        subject.place_labels(&view, None)?;
         let shown = |n: usize, side: &Side| facing.shows(n, side) && in_sight(marks.get(n), side, sphere, &subject);
         labels.extend(subject.labels.iter().flat_map(Labels::readable));
         let hidden = hidden_in(&marks, &subject, &facing, &side);
@@ -405,7 +408,7 @@ impl Drawer<'_> {
         if let Some(side) = look_for(&hidden, farther, &side, &shown) {
             let mut subject = self.subject(&what, placed()?, ctx)?;
             let view = fitted((side.dir, side.up), std::slice::from_ref(&subject), SIZE, false).map_err(Refusal)?;
-            subject.place_labels(&view)?;
+            subject.place_labels(&view, None)?;
             let still = hidden_in(&marks, &subject, &facing, &side);
             let (never, found): (Vec<usize>, Vec<usize>) = hidden.iter().partition(|n| still.contains(n));
             if !found.is_empty() {
@@ -465,7 +468,7 @@ impl Drawer<'_> {
     fn subject(&self, what: &Comparison<'_>, placed: placed::Placed, ctx: &HandlerCtx) -> Result<Subject, Unpictured> {
         let pose = Transform::Rigid(placed.pose);
         let cancelled = || ctx.cancel().is_cancelled();
-        let mut subject = mapped_subject(what.id, what.map, true, false, what.snapshot, placed, &cancelled)
+        let mut subject = mapped_subject(what.id, what.map, true, None, what.snapshot, placed, &cancelled)
             .map_err(|e| if cancelled() { Unpictured::Cancelled } else { e.into() })?;
         if let (Some((legend, _)), true) = (&mut subject.legend, what.own) {
             // A picture can be taken out of the report.
@@ -490,7 +493,7 @@ impl Drawer<'_> {
         ctx: &HandlerCtx,
     ) -> Result<Picture, Unpictured> {
         subject.bind(&mut view).map_err(Refusal)?;
-        let supersample = subject.supersample(&view)?;
+        let supersample = subject.supersample(&view, Look::Measuring)?;
         // Not the view: its camera is computed with functions that computers round differently.
         let about = obj([
             ("format", text(FORMAT)),
@@ -506,14 +509,23 @@ impl Drawer<'_> {
             Some(found) => found,
             None => {
                 subject.enlarge_points(supersample);
+                let over = subject.scene.meshes.len();
                 subject.draw_legend(&view)?;
                 let [width, height] = SIZE;
-                let format = Format { width, height, background: shot::Background::Solid(MAP_BACKGROUND), supersample };
+                let format = Format {
+                    width,
+                    height,
+                    background: shot::Background::Solid(MAP_BACKGROUND),
+                    supersample,
+                    look: Look::Measuring,
+                    hollows: &[],
+                    contact_shadow: false,
+                };
                 let renderer = match &mut self.renderer {
                     Some(renderer) => renderer,
                     none => none.insert(Renderer::new(false).map_err(failed)?),
                 };
-                let still = shot::still(renderer, &subject.scene, &view, format).map_err(|e| match e {
+                let still = shot::still(renderer, &subject.scene, over, &view, format).map_err(|e| match e {
                     ShotError::Render(e) => failed(e),
                     e => Refusal::from(e).into(),
                 })?;

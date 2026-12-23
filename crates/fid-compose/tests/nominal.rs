@@ -274,7 +274,7 @@ fn imported(base: &Path) -> String {
     Journal::on_store(&store, "record")
         .unwrap()
         .for_each_verified_entry::<()>(|entry| {
-            let Some(Arr(events)) = entry.payload.values.get(&Field::Events) else { return Ok(()) };
+            let Some(Arr(events)) = entry.payload().values.get(&Field::Events) else { return Ok(()) };
             for item in events {
                 let event = fid_bus::handler::Event::from_value(item.clone()).unwrap();
                 if event.type_id().as_str() == tmf::IMPORT {

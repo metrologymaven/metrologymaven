@@ -181,10 +181,10 @@ impl Elements {
     /// Imported geometry, whose payload is in the project store. It is the same in every stage.
     fn imported(&self, view: &dyn StateView, ctx: &HandlerCtx, id: &Uuid) -> Result<Option<Loaded>, BusError> {
         let Some(found) = assets::reference(view, id, None)? else { return Ok(None) };
-        self.from_store(view, ctx, &found).map(Some)
+        self.load_stored(view, ctx, &found).map(Some)
     }
 
-    fn from_store(&self, view: &dyn StateView, ctx: &HandlerCtx, found: &Reference) -> Result<Loaded, BusError> {
+    fn load_stored(&self, view: &dyn StateView, ctx: &HandlerCtx, found: &Reference) -> Result<Loaded, BusError> {
         let store = self.scan.as_ref().ok_or_else(|| broken("no project store"))?.assets();
         Ok(match store.load(view, found, ctx.cancel())? {
             Asset::Mesh(_) => Loaded::Surface(store.surface(view, found, ctx.cancel())?),
@@ -315,7 +315,7 @@ impl Elements {
             // An entry from before the deletion has its input as it was then.
             let gone = gone.element();
             let loaded = match assets::reference_as(view, gone.type_id(), gone.body(), at)? {
-                Some(found) => Some(self.from_store(view, ctx, &found)?),
+                Some(found) => Some(self.load_stored(view, ctx, &found)?),
                 None => value(view, &at)?,
             };
             (at, loaded.ok_or_else(|| broken("the value of a deleted element"))?)

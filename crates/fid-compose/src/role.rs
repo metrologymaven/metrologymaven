@@ -82,7 +82,7 @@ impl<'a> Roles<'a> {
             if EXPORTS.contains(&event.type_id().as_str()) {
                 roles.wrote(event.body())?;
             }
-            let Some((params, outputs)) = scan::made(event) else { continue };
+            let Some((params, outputs)) = scan::made_by(event) else { continue };
             let role = match member(event.body(), KEY) {
                 Some(V::Str(s)) => Role::from_wire(s),
                 // Neither points nor a mesh, such as a field.

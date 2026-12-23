@@ -420,7 +420,7 @@ fn write_plate(base: &Path, name: &str, high: f64) {
         unreferenced_vertices: 0,
     };
     let geometry = BuiltMesh { mesh, source_precision: SourcePrecision::F64, counts, custom_attrs: BTreeMap::new() };
-    let item = tmf::Item { object: 1, geometry: Arc::new(geometry), frames: vec![tmf::IDENTITY] };
+    let item = tmf::Item { object: 1, name: Arc::from(""), geometry: Arc::new(geometry), frames: vec![tmf::IDENTITY] };
     std::fs::write(base.join(name), tmf::write(&[item], None).unwrap()).unwrap();
 }
 

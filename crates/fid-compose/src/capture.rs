@@ -734,7 +734,7 @@ fn mapped_subject(
     id: Uuid,
     map: &spec::ColorMapSpec,
     with_legend: bool,
-    with_labels: bool,
+    with_labels: Option<LabelSet>,
     state: &Snapshot,
     placed: Placed,
     cancelled: &dyn Fn() -> bool,

@@ -1412,9 +1412,9 @@ impl Tree {
                             undo.push(Undo::DefaultData(self.default_data));
                             self.default_data = self.default_data.saturating_sub(1);
                         }
-                        undo.push(Undo::Element(id, Some(e.clone())));
+                        undo.push(Undo::Element(id, Some(Element::clone(&e))));
                         undo.push(Undo::Deleted(id, self.deleted.get(&id).cloned()));
-                        self.deleted.insert(id, Deleted { element: e, reason: reason.clone() });
+                        self.deleted.insert(id, Deleted { element: Arc::unwrap_or_clone(e), reason: reason.clone() });
                     } else if let Some(g) = self.groups.remove(&id) {
                         undo.push(Undo::Group(id, Some(g)));
                         self.child_order.remove(&id);

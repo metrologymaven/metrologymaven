@@ -34,8 +34,9 @@ impl Computer {
     }
 
     fn fid_with(&self, args: &[&str], more: &[(&str, &str)]) -> (i32, Envelope) {
-        let out = self.0.program(args).arg("--json").env("FID_PROJECT", "root:work/p").envs(more.iter().copied());
-        let out = out.stdin(std::process::Stdio::null()).output().unwrap();
+        let mut program = self.0.program(args);
+        program.arg("--json").env("FID_PROJECT", "root:work/p").envs(more.iter().copied());
+        let out = program.stdin(std::process::Stdio::null()).output().unwrap();
         let text = String::from_utf8(out.stdout).unwrap();
         let envelope = Envelope::decode(text.trim_end().as_bytes())
             .unwrap_or_else(|e| panic!("{args:?}: {e:?}\n{text}\n{}", String::from_utf8_lossy(&out.stderr)));

@@ -759,11 +759,6 @@ impl Beyond {
     }
 }
 
-/// What every stored comparison has as its kernel version. It is part of the digest that a project compares when it
-/// computes the comparison again, so it is frozen and does not follow the version of the program: otherwise each
-/// release would make all comparisons of before unreadable. The version of the method says what decides the numbers.
-const STORED_KERNEL_VERSION: &str = "0.0.1";
-
 /// The largest distance from the nominal that is looked for, in metres.
 const FAR: f64 = 1e3;
 
