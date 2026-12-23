@@ -288,6 +288,8 @@ jobs:
           ./packaging/windows/upgrade.ps1 -Old dist -New dist-next -Package fid-verify
       - name: The first ten minutes, from the package to a report, an update and the removal
         shell: pwsh
+        env:
+          MM_THROW_AWAY: "yes"
         run: ./packaging/windows/first-ten.ps1 -Old dist -New dist-next -Xtask target/debug/fid-xtask.exe
       - name: Collect what the test without anybody there needs
         run: |
@@ -429,11 +431,12 @@ jobs:
           cp -R dist dist-next packaging docs target/debug/fid-xtask "$share"
           chmod -R a+rX "$share"
           page="$share/docs/cli/first-report.md" folder="/Users/mmten/Meßraum 测量 1"
-          # Those of the step before, for another person.
+          # Those of the step before, for another person. Only here, where the machine is thrown away: on anybody's own
+          # computer this file is what its administrator allowed.
           sudo rm '/Library/Application Support/fiducial/settings.json'
           sudo "$share/fid-xtask" page-run --page "$page" --folder "$folder" --settings
           cd /tmp
-          sudo -u mmten -H "$share/packaging/macos/first-ten.sh" "$share/dist" "$share/dist-next" "$share/fid-xtask" "$page" "$folder"
+          sudo -u mmten -H env MM_THROW_AWAY=yes "$share/packaging/macos/first-ten.sh" "$share/dist" "$share/dist-next" "$share/fid-xtask" "$page" "$folder"
       - name: Install and remove with nobody there to answer
         run: |
           set -euo pipefail
