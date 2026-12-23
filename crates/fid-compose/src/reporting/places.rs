@@ -93,8 +93,8 @@ impl Points {
         self.results.is_empty()
     }
 
-    /// The places that the report has.
-    pub fn ids(&self) -> BTreeSet<Uuid> {
+    /// The places that the report has, in the order in which they were made.
+    pub fn ids(&self) -> Vec<Uuid> {
         self.results.iter().map(|(id, _)| *id).collect()
     }
 
