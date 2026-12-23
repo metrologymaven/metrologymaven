@@ -17,6 +17,7 @@ use fid_kdec::{
 use fid_kunc::UncertaintyStatement;
 use fid_num::kdec::Decimal;
 use fid_registry::FidSchema;
+use fid_types::kinds::{compare, Kinds};
 use fid_types::Digest;
 use fid_unc::propagate::InForceRow;
 use fid_unc::results::{shortest, Basis, ResultFacts, Results, Si};
@@ -400,6 +401,12 @@ fn decided(
     }
     let value = result.value.clone()?;
     let (lower, upper) = result.limits.clone()?;
+    // Without an uncertainty there is no verdict anyway, and that is what a person has to see to first.
+    if statement.class() != fid_kunc::EvidenceClass::Uec0 {
+        if let Kinds::Different(which) = kinds(result) {
+            return Err(DecError::Mismatch(which));
+        }
+    }
     let quantity = result.quantity.ok_or(DecError::NotEvaluable { code: "unit_unknown" })?;
     let tolerance = Tolerance { lsl: limit(&lower), usl: limit(&upper), unit: quantity.si().to_owned() };
     let warn_ratio = Decimal::parse(DEFAULT_WARN_RATIO).map_err(|_| DecError::Internal("warn ratio"))?;
@@ -462,6 +469,9 @@ pub fn evaluate(
         (None, None) => (None, None),
     };
     let (decision, record, mut flags, tolerance) = decided(result, &statement, &guard, rule.as_ref(), of_place)?;
+    if decision.outcome().reason().is_none() && kinds(result) == Kinds::Unsaid {
+        warnings.push(TWO_WAYS.to_owned());
+    }
     let risk = match (&record, &tolerance, &rule) {
         // A risk is a verdict in numbers, so there is none either without a decision (D-108 rule 5).
         (Some(record), Some(tolerance), Some(rule))
@@ -593,6 +603,20 @@ pub fn evaluate(
         rule_changes: inputs.rules.marks(&result.id, &result.known_as).map(change).collect(),
     };
     Ok((view, rule))
+}
+
+/// What stands beside a decision about a value and limits that the file does not say the kind of.
+const TWO_WAYS: &str = "The file has no nominal value for this result, so nothing confirms that value and limits are of one kind, both sizes or both deviations. If they are not, this decision is wrong: import the file into a new project with the nominal value and with limits of the kind of the value.";
+
+/// Whether the value of a result from a file and its limits can be compared ([`fid_types::kinds`]). What is evaluated here
+/// has limits of the kind of its value.
+fn kinds(result: &ResultFacts) -> Kinds {
+    let (Basis::Transcribed { .. }, Ok(value), Ok((lower, upper))) = (&result.basis, &result.value, &result.limits)
+    else {
+        return Kinds::Same;
+    };
+    let near = |x: &Si| x.nearest;
+    compare(value.nearest, result.nominal.as_ref().map(near), lower.as_ref().map(near), upper.as_ref().map(near))
 }
 
 /// What stands beside a decision about a result of another measurement of a characteristic that was scanned as well.

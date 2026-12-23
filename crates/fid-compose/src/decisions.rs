@@ -661,7 +661,8 @@ fn dec_error(e: &DecError) -> BusError {
         | DecError::RuleUnchanged
         | DecError::NotAProposal
         | DecError::TooManyResults
-        | DecError::NotEvaluable { .. } => not_now(e),
+        | DecError::NotEvaluable { .. }
+        | DecError::Mismatch(_) => not_now(e),
         DecError::Journal(_) | DecError::BadEvent(_) | DecError::Internal(_) => failed(e),
     }
 }

@@ -10,6 +10,8 @@
 //!   the importers);
 //! - [`reason_text`]: the plain words for the reason codes of a result (one table for reports, the
 //!   app and the command line);
+//! - [`kinds`]: whether a value and its limits are both sizes or both deviations (one rule for decisions, imports and
+//!   reports);
 //! - [`Untrusted`]: taint wrapper for external/client data crossing the C6 trust boundary.
 //!
 //! No dependencies, no serde: every type has `as_str` / `parse` over its wire string.
@@ -19,6 +21,7 @@ mod class;
 mod command;
 mod digest;
 mod error;
+pub mod kinds;
 mod principal;
 mod reason;
 pub mod text;

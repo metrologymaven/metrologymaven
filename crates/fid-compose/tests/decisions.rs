@@ -19,15 +19,15 @@ use std::path::{Path, PathBuf};
 
 const GUARD: &str = "dr:guard-band(r=1)@1";
 const SIMPLE: &str = "dr:simple-acceptance@1";
-const CSV: &str = "characteristic_id;actual;unit;lsl;usl;status\n\
-                   C01;10,004;mm;9,99;10,01;OK\n\
-                   C02;10,008;mm;9,99;10,01;OK\n";
+const CSV: &str = "characteristic_id;actual;unit;lsl;usl;status;nominal\n\
+                   C01;10,004;mm;9,99;10,01;OK;10\n\
+                   C02;10,008;mm;9,99;10,01;OK;10\n";
 const MAP: &str = r#"{"schema":"colmap@1","id":"example.results","version":"1.0.0","layout":"long",
 "dialect":{"delimiter":"semicolon","decimal_mark":",","header":true,"quote":"rfc4180","encoding":"utf-8","line_ending":"lf"},
 "columns":[{"field":"characteristic_id","header":"characteristic_id","required":true},
 {"field":"actual","header":"actual","required":true},{"field":"unit","header":"unit","required":true},
 {"field":"lower_limit","header":"lsl","required":false},{"field":"upper_limit","header":"usl","required":false},
-{"field":"status","header":"status","required":false}]}"#;
+{"field":"status","header":"status","required":false},{"field":"nominal","header":"nominal","required":false}]}"#;
 
 fn s(t: &str) -> CValue {
     CValue::Str(t.into())
@@ -416,7 +416,7 @@ fn a_file_imported_again_keeps_the_mark_of_a_changed_rule() {
     let p = Project::empty("decide-again");
     let map = MAP.replace(r#""decimal_mark":",""#, r#""decimal_mark":".""#);
     std::fs::write(p.0.join("in/map.json"), &map).unwrap();
-    let csv = "characteristic_id;actual;unit;lsl;usl;status\nC02;10.008;mm;9.99;10.01;OK\n";
+    let csv = "characteristic_id;actual;unit;lsl;usl;status;nominal\nC02;10.008;mm;9.99;10.01;OK;10\n";
     std::fs::write(p.0.join("in/results.csv"), csv).unwrap();
     let make = |command: &str, params: &[(&str, CValue)], name: &str| text(&p.done(true, command, params), name);
     let part = make("project.create_part@1", &[("label", s("P"))], "part");
