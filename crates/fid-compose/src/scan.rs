@@ -9,6 +9,7 @@ use fid_bus::handler::{
 };
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue as V};
 use fid_geo_cmd::{
+    document::deleted::Gone,
     geometry::bus::GeometryState,
     given::{points_of, POINT_SET_TYPE, POINT_SET_VALUE_KIND},
     ooc_cmds::{self, Clouds, Job, Version, BUILD_LOD, CONVERT, VERIFY},
@@ -21,7 +22,7 @@ use fid_geo_types::{FrameRef, GeometryElement, Mesh, PointCloud};
 use fid_jobs::{commands::Caller, JobId, JobOpts, JobState, Jobs, Progress};
 use fid_overlay::cmap::rebin::{self, Binned};
 use fid_overlay::cmap::spec::{self, Catalogue, ColorMapSpec, Maps, Resolution};
-use fid_project::{StageListing, Uuid};
+use fid_project::{StageListing, Uuid, ELEMENTS_DELETED};
 use fid_project_cmd::BusView;
 use fid_registry::{CommandDef, DefError};
 use fid_render::frame::graph::{Backend, FrameGraph, WgpuSource};
@@ -93,6 +94,8 @@ pub struct Snapshot {
     pub map_order: Vec<Uuid>,
     /// Committed storage representations keyed by scan element.
     pub chunks: BTreeMap<Uuid, Version>,
+    /// What was deleted, by ID and content, for entries before the deletion.
+    pub buried: BTreeMap<(Uuid, Digest), Element>,
 }
 
 impl rebin::Command for Snapshot {
@@ -167,6 +170,7 @@ impl Host {
             color_maps: state.maps,
             map_order: state.map_order,
             chunks: state.chunks.versions,
+            buried: state.buried,
         })
     }
 
@@ -184,6 +188,8 @@ impl Host {
             maps: BTreeMap::new(),
             map_order: Vec::new(),
             poses: BTreeMap::new(),
+            buried: BTreeMap::new(),
+            map_ids: BTreeMap::new(),
         };
         state.restore(view)?;
         Ok(state)
@@ -282,6 +288,9 @@ struct Projection<'a> {
     map_order: Vec<Uuid>,
     /// Poses of committed alignments, as bound by the call or its record.
     poses: BTreeMap<Uuid, Rigid>,
+    buried: BTreeMap<(Uuid, Digest), Element>,
+    /// The ID of the map that each field has.
+    map_ids: BTreeMap<Uuid, Uuid>,
 }
 
 // Hash staged writes in a dry run without touching project storage. Replay
@@ -427,9 +436,28 @@ impl Projection<'_> {
         Ok(())
     }
 
+    /// Takes deleted elements out. An older entry of another domain may still name one by its content.
+    fn bury(&mut self, gone: &BTreeSet<Uuid>) {
+        for id in gone {
+            if let Some(element) = self.project.forget(*id) {
+                self.buried.insert((*id, element.digest()), element);
+            }
+            self.chunks.versions.remove(id);
+            // The ID is that of the field or of its map.
+            let field = self.map_ids.iter().find(|(_, map)| *map == id).map_or(*id, |(field, _)| *field);
+            self.map_ids.remove(&field);
+            self.maps.remove(&field);
+            self.map_order.retain(|f| *f != field);
+        }
+    }
+
     fn restore(&mut self, view: &dyn StateView) -> Result<(), HandlerError> {
         for (_, event) in view.project_events() {
             let body = event.body();
+            if event.type_id().as_str() == ELEMENTS_DELETED {
+                self.bury(&Gone::of(body)?.all());
+                continue;
+            }
             if event.type_id().as_str() != OPERATION || string(body, "domain").ok() != Some(DOMAIN) {
                 continue;
             }
@@ -734,6 +762,7 @@ impl Projection<'_> {
         let entry = maps.invoke_mcp("view_set_colormap", raw).map_err(|e| refused(&format!("{e:?}")))?;
         self.map_order.retain(|f| *f != key);
         self.map_order.push(key);
+        self.map_ids.insert(key, entry.spec_id);
         self.maps.insert(key, maps.get(&entry.field).ok_or_else(mismatch)?.clone());
         Ok(obj([("spec_id", text(&entry.spec_id.to_string())), ("digest", text(entry.digest.as_str()))]))
     }
@@ -761,6 +790,26 @@ pub(crate) fn evaluated_in(body: &V) -> Vec<(Uuid, Uuid)> {
     outputs.iter().filter_map(|o| id(o, "element").ok()).map(|result| (result, on)).collect()
 }
 
+/// Every colour map by its ID, and whether its field still has it: a later one takes its place.
+pub(crate) fn colour_maps(events: &[(fid_canon::Digest, Arc<Event>)]) -> BTreeMap<Uuid, bool> {
+    let (mut all, mut of_field) = (BTreeMap::new(), BTreeMap::new());
+    for (_, event) in events {
+        let body = event.body();
+        if string(body, "command").ok() != Some(COLORMAP) {
+            continue;
+        }
+        let Some(V::Arr(outputs)) = member(body, "project_outputs") else { continue };
+        let field = member(body, "params").and_then(|p| id(p, "field").ok());
+        for spec in outputs.iter().filter_map(|o| id(o, "element").ok()) {
+            if let Some(before) = field.and_then(|field| of_field.insert(field, spec)) {
+                all.insert(before, false);
+            }
+            all.insert(spec, true);
+        }
+    }
+    all
+}
+
 /// What each result says about the alignment that it was evaluated in, as it was recorded.
 pub(crate) fn alignment_records(view: &dyn StateView) -> BTreeMap<Uuid, V> {
     let of = |body: &V| {
@@ -779,7 +828,18 @@ pub(crate) const MADE_KIND: &str = "scan.result";
 pub(crate) fn made(events: &[(fid_canon::Digest, Arc<Event>)]) -> BTreeMap<EntityId, V> {
     let mut out = BTreeMap::new();
     let bodies = || events.iter().map(|(_, event)| event.body());
-    for body in bodies().filter(|body| string(body, "domain").ok() == Some(DOMAIN)) {
+    for (_, event) in events {
+        let body = event.body();
+        if event.type_id().as_str() == ELEMENTS_DELETED {
+            for gone in Gone::of(body).into_iter().flat_map(|gone| gone.scans) {
+                if let Ok(id) = EntityId::new(&gone.to_string()) {
+                    out.remove(&id);
+                }
+            }
+        }
+        if string(body, "domain").ok() != Some(DOMAIN) {
+            continue;
+        }
         let Some(V::Arr(outputs)) = member(body, "project_outputs") else { continue };
         for output in outputs {
             if let Some(id) = string(output, "element").ok().and_then(|id| EntityId::new(id).ok()) {
@@ -886,6 +946,8 @@ impl Command {
                 maps: BTreeMap::new(),
                 map_order: Vec::new(),
                 poses: BTreeMap::new(),
+                buried: BTreeMap::new(),
+                map_ids: BTreeMap::new(),
             }
         } else {
             host.project(view, ctx.cancel())?

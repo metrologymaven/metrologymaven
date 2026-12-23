@@ -37,6 +37,7 @@ use fid_registry::{CommandDef, DefError};
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+pub mod delete;
 pub mod lifecycle;
 pub mod meta;
 pub mod query;
@@ -260,6 +261,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let mut defs = container_defs()?;
     defs.extend(stage::command_defs()?);
     defs.extend(tree_cmds::command_defs()?);
+    defs.extend(delete::command_defs()?);
     defs.extend(query::command_defs()?);
     defs.extend(value::command_defs()?);
     defs.extend(lifecycle::command_defs()?);

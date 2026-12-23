@@ -21,7 +21,7 @@ pub use fid_scan_cloud::process::normals::Normals;
 use fid_types::{CommandId, Digest};
 use fid_uuid::Uuid;
 pub use poly::reconstruct_chunks;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Error {
@@ -156,6 +156,8 @@ pub struct Project {
     pub elements: BTreeMap<Uuid, Element>,
     pub selections: BTreeMap<Uuid, Selection>,
     pub journal: Vec<JournalEntry>,
+    /// Outputs of the journal that somebody deleted ([`Project::forget`]): a repeat makes them again.
+    pub forgotten: BTreeSet<Uuid>,
 }
 struct Pending {
     inputs: Vec<Uuid>,
@@ -164,6 +166,13 @@ struct Pending {
 }
 
 impl Project {
+    /// Takes a deleted element out; returns it.
+    pub fn forget(&mut self, id: Uuid) -> Option<Element> {
+        let element = self.elements.remove(&id)?;
+        self.forgotten.insert(id);
+        Some(element)
+    }
+
     pub fn cloud(&self, id: Uuid) -> Result<&Cloud> {
         match self.elements.get(&id) {
             Some(Element::Cloud(c)) => Ok(c),
@@ -266,15 +275,18 @@ impl Project {
         if occupied || prior.is_some() {
             let unchanged = prior == Some(&entry)
                 && entry.outputs.iter().zip(&pending.outputs).all(|((id, digest), output)| {
-                    self.elements.get(id).is_some_and(|old| old.same_output(output, *digest))
+                    match self.elements.get(id) {
+                        Some(old) => old.same_output(output, *digest),
+                        None => self.forgotten.contains(id),
+                    }
                 });
             if !unchanged {
                 return Err(Error::new("scan.id_collision"));
             }
-        } else {
-            for ((id, _), el) in entry.outputs.iter().zip(pending.outputs) {
-                self.elements.insert(*id, el);
-            }
+        }
+        for ((id, _), el) in entry.outputs.iter().zip(pending.outputs) {
+            self.forgotten.remove(id);
+            self.elements.entry(*id).or_insert(el);
         }
         self.journal.push(entry);
         Ok(result)
@@ -283,7 +295,13 @@ impl Project {
 
 impl Default for Project {
     fn default() -> Self {
-        Self { namespace: Uuid::NIL, elements: BTreeMap::new(), selections: BTreeMap::new(), journal: Vec::new() }
+        Self {
+            namespace: Uuid::NIL,
+            elements: BTreeMap::new(),
+            selections: BTreeMap::new(),
+            journal: Vec::new(),
+            forgotten: BTreeSet::new(),
+        }
     }
 }
 

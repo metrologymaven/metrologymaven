@@ -28,6 +28,7 @@ pub mod app;
 mod cli;
 mod compose;
 mod decisions;
+mod delete;
 mod depend;
 pub mod doctor;
 mod geometry;
@@ -59,6 +60,7 @@ mod shown;
 mod sources;
 pub mod suites;
 pub mod uncertainty;
+mod uses;
 mod views;
 
 pub use cli::{workspace_params, workspace_tree, HostConnector};

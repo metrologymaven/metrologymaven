@@ -75,6 +75,7 @@ fn text<'a>(v: &'a CValue, path: &[&str]) -> Option<&'a str> {
 
 /// One stored transcription, not read further before a call asks for it.
 struct Row<'a> {
+    element: Uuid,
     plan: Uuid,
     stage: Uuid,
     id: &'a str,
@@ -162,6 +163,7 @@ impl<'a> Transcribed<'a> {
         let active = tree.active_stage();
         for id in tree.tree_order() {
             let Some(element) = tree.element(id).filter(|e| e.type_id() == TRANSCRIBED) else { continue };
+            let id_of = element.id();
             for (stage, slot) in element.slots() {
                 // The data of a removed stage stays in the project, but it is no result any more.
                 let (Some(digest), Some(plan)) = (slot.digest, out.plans.get(stage).copied()) else { continue };
@@ -172,7 +174,16 @@ impl<'a> Transcribed<'a> {
                 let at = out.rows.len();
                 out.by_characteristic.entry(characteristic).or_default().entry(plan).or_default().push(at);
                 out.by_id.entry(id).or_default().entry(plan).or_default().push(at);
-                out.rows.push(Row { plan, stage: *stage, id, characteristic, body, digest, active: *stage == active });
+                out.rows.push(Row {
+                    element: id_of,
+                    plan,
+                    stage: *stage,
+                    id,
+                    characteristic,
+                    body,
+                    digest,
+                    active: *stage == active,
+                });
             }
         }
         Ok(out)
@@ -185,7 +196,7 @@ impl<'a> Transcribed<'a> {
                     .map_err(|e| e.reason().to_owned())?;
             let mut kinds = BTreeMap::<String, BTreeMap<Uuid, BTreeSet<String>>>::new();
             let (mut once, mut twice) = (BTreeSet::new(), BTreeSet::new());
-            for (stage, items) in documents {
+            for (_, stage, items) in documents {
                 let Some(plan) = self.plans.get(&stage) else { continue };
                 if *plan == self.tree.default_stage_id() {
                     // A document can name a characteristic more than once.
@@ -527,6 +538,56 @@ fn dec_error(e: &DecError) -> BusError {
         | DecError::NotEvaluable { .. } => not_now(e),
         DecError::Journal(_) | DecError::BadEvent(_) | DecError::Internal(_) => failed(e),
     }
+}
+
+/// Every characteristic with a rule, a model or a declared uncertainty of its own that nothing but
+/// `ids` still gives a meaning: no other result of its plan has it, and no other QIF plan names it. With
+/// one of `ids` that has it.
+pub(crate) fn bound_by_one(
+    tree: &fid_project::Tree,
+    view: &dyn StateView,
+    ctx: &HandlerCtx,
+    ids: &BTreeSet<Uuid>,
+) -> Result<Vec<(String, Uuid)>, BusError> {
+    if !ids.iter().any(|id| tree.element(id).is_some_and(|e| [TRANSCRIBED, "qif.document"].contains(&e.type_id()))) {
+        return Ok(Vec::new());
+    }
+    let mut bound = BTreeSet::new();
+    for (_, event) in view.project_events() {
+        let binds = [fid_dec::BIND_RULE, fid_dec::CHANGE_RULE, model_bind::BIND_MODEL, DECLARE_UNCERTAINTY];
+        if !binds.contains(&event.type_id().as_str()) {
+            continue;
+        }
+        let rows = match member(event.body(), &["bindings"]) {
+            Some(CValue::Arr(rows)) => rows.as_slice(),
+            _ => &[],
+        };
+        let all = rows.iter().chain(member(event.body(), &["declared"]));
+        bound.extend(all.filter_map(|v| text(v, &["characteristic"])).filter_map(split_plan));
+    }
+    let results = Transcribed::read(tree, view, ctx)?;
+    let mut have: BTreeMap<(Uuid, &str), BTreeSet<Uuid>> = BTreeMap::new();
+    for row in &results.rows {
+        have.entry((row.plan, row.characteristic)).or_default().insert(row.element);
+    }
+    let documents = crate::interop::records::planned(tree, view, &|| ctx.cancel().is_cancelled())?;
+    for (document, stage, items) in &documents {
+        for (id, _) in items {
+            if let Some(plan) = results.plans.get(stage) {
+                have.entry((*plan, id)).or_default().insert(*document);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (plan, characteristic) in bound {
+        let Some(elements) = Uuid::parse(plan).ok().and_then(|plan| have.get(&(plan, characteristic))) else {
+            continue;
+        };
+        if let Some(one) = elements.first().filter(|_| elements.is_subset(ids)) {
+            out.push((characteristic.to_string(), *one));
+        }
+    }
+    Ok(out)
 }
 
 // ------------------------------------------------------------------ the committed state

@@ -110,6 +110,20 @@ fn current(tree: &Tree, id: &Uuid) -> Option<Digest> {
     }
 }
 
+/// What a scan element is to an alignment or a program.
+fn scanned(element: &Element, derived: impl FnOnce() -> Result<Mesh, BusError>) -> Result<Option<Loaded>, BusError> {
+    Ok(Some(match element {
+        Element::Cloud(c) => {
+            let points = PointSet::new(c.data.frame(), c.data.buffer().clone(), c.data.attributes().clone());
+            Loaded::Points(points.map_err(|_| broken("cloud"))?)
+        }
+        Element::Mesh(m) => Loaded::Mesh((**m).clone()),
+        Element::DerivedMesh(_) => Loaded::Mesh(derived()?),
+        Element::Cad { body, frame } => Loaded::Cad(body.clone(), *frame),
+        Element::Alignment { .. } | Element::Field { .. } => return Ok(None),
+    }))
+}
+
 impl Elements {
     pub(super) fn of(parts: &ProjectParts) -> Self {
         Self { tree: parts.tree.clone(), scan: parts.scan.clone(), geometry: Arc::clone(&parts.geometry) }
@@ -156,20 +170,29 @@ impl Elements {
         let idle = fid_bus::handler::CancelToken::never();
         let snapshot = scan.snapshot(view, ctx.map_or(&idle, HandlerCtx::cancel))?;
         let Some(element) = snapshot.project.elements.get(id) else { return Ok(None) };
-        let loaded = match element {
-            Element::Cloud(c) => {
-                let points = PointSet::new(c.data.frame(), c.data.buffer().clone(), c.data.attributes().clone());
-                Loaded::Points(points.map_err(|_| broken("cloud"))?)
-            }
-            Element::Mesh(m) => Loaded::Mesh((**m).clone()),
-            Element::DerivedMesh(_) => {
-                let mesh = snapshot.project.mesh(*id).map_err(|_| broken("derived mesh"))?;
-                Loaded::Mesh(mesh.mesh().clone())
-            }
-            Element::Cad { body, frame } => Loaded::Cad(body.clone(), *frame),
-            Element::Alignment { .. } | Element::Field { .. } => return Ok(None),
-        };
-        Ok(Some((element.digest(), loaded)))
+        let loaded = scanned(element, || {
+            let mesh = snapshot.project.mesh(*id).map_err(|_| broken("derived mesh"))?;
+            Ok(mesh.mesh().clone())
+        })?;
+        Ok(loaded.map(|loaded| (element.digest(), loaded)))
+    }
+
+    /// A result of a scan command that was deleted, with the content it had.
+    fn buried(
+        &self,
+        view: &dyn StateView,
+        ctx: &HandlerCtx,
+        key: (Uuid, Digest),
+    ) -> Result<Option<(Digest, Loaded)>, HandlerError> {
+        let deleted = view.project_events().iter().any(|(_, e)| e.type_id().as_str() == fid_project::ELEMENTS_DELETED);
+        let Some(scan) = self.scan.as_ref().filter(|_| deleted) else { return Ok(None) };
+        let snapshot = scan.snapshot(view, ctx.cancel())?;
+        let Some(element) = snapshot.buried.get(&key) else { return Ok(None) };
+        let loaded = scanned(element, || match element {
+            Element::DerivedMesh(m) => Ok(m.mesh().clone()),
+            _ => Err(broken("derived mesh")),
+        })?;
+        Ok(loaded.map(|loaded| (key.1, loaded)))
     }
 
     /// Adds `id` to `sources`, as it is now or as it was with the digest `at`.
@@ -198,6 +221,11 @@ impl Elements {
                 BusError::Precondition(PreconditionReason::False, Detail::new(&why))
             };
             (digest, value(view, &digest)?.ok_or_else(why)?)
+        } else if let (Some(at), Some(_)) = (at, tree.tree().deleted().get(&id)) {
+            // An entry from before the deletion has its input as it was then.
+            (at, value(view, &at)?.ok_or_else(|| broken("the value of a deleted element"))?)
+        } else if let Some(buried) = at.map(|at| self.buried(view, ctx, (id, at))).transpose()?.flatten() {
+            buried
         } else {
             let found = self.outside(view, Some(ctx), &id)?.ok_or_else(|| unknown(&id.to_string()))?;
             if at.is_some_and(|at| at != found.0) {
@@ -392,6 +420,7 @@ impl Elements {
                 let any = tree
                     .tree()
                     .element(&id)
+                    .or_else(|| tree.tree().deleted().get(&id).map(|gone| gone.element()))
                     .and_then(|e| current(tree.tree(), &id).or_else(|| e.slots().values().find_map(|s| s.digest)));
                 let mut sources = Sources::default();
                 self.load(view, ctx, id, any, &mut sources)?;

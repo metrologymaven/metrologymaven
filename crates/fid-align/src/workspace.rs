@@ -180,6 +180,10 @@ impl Workspace {
     pub fn frames(&self) -> impl Iterator<Item = (&Uuid, &NamedFrame)> {
         self.frames.iter()
     }
+    /// Every group with its ID.
+    pub fn groups(&self) -> impl Iterator<Item = (&Uuid, &AlignmentGroup)> {
+        self.groups.iter()
+    }
     pub fn group(&self, key: Uuid) -> Option<&AlignmentGroup> {
         self.groups.get(&key)
     }
@@ -227,6 +231,19 @@ impl Workspace {
         let from = self.contents_of(on);
         self.lineage.take(result, from);
         self.set_edges(result, [on])
+    }
+    /// Forgets a result that was registered by [`Workspace::add_result`] and is deleted; anything else is
+    /// left as it is.
+    pub fn remove_result(&mut self, result: Uuid) -> R<()> {
+        let own = self.model.get(&result).is_some()
+            || self.frames.contains_key(&result)
+            || self.groups.contains_key(&result)
+            || self.edges.inputs_of(&result).is_none_or(BTreeSet::is_empty);
+        if !own && self.edges.remove_leaf(&result).map_err(graph)? {
+            self.states.remove(&result);
+            self.lineage.forget(result);
+        }
+        Ok(())
     }
     pub fn source_changed(&self, key: Uuid) -> R<bool> {
         let f = self.frame(key).ok_or_else(missing)?;

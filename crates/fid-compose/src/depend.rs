@@ -18,8 +18,9 @@ use fid_canon::CValue;
 use fid_dep::edge::{self, show_dependencies, EdgeIndex, EdgesSet, ShowDependencies};
 use fid_dep::prop::{self, RecomputeMode, RECOMPUTE_MODE_SET_EVENT};
 use fid_fit_cmd::FEATURE_FITTED;
-use fid_geo_cmd::geometry::bus::GeometryHost;
-use fid_project::Uuid;
+use fid_geo_cmd::document::deleted::Gone;
+use fid_geo_cmd::geometry::bus::{GeometryHost, GeometryState};
+use fid_project::{Uuid, ELEMENTS_DELETED};
 
 use crate::compose::invariant;
 use crate::sources::ProjectParts;
@@ -73,6 +74,11 @@ fn scanned(index: &mut EdgeIndex, view: &dyn StateView) -> Result<(), BusError> 
     let broken = |e: fid_dep::EdgeError| invariant(&format!("dependencies: {e}"));
     for (_, event) in view.project_events() {
         let body = event.body();
+        if event.type_id().as_str() == ELEMENTS_DELETED {
+            // The fold of the geometry has taken the others out, or somebody made them again.
+            index.remove_all(&Gone::of(body)?.scans).map_err(broken)?;
+            continue;
+        }
         let Some(CValue::Arr(outputs)) = member(body, "project_outputs") else { continue };
         let Some(params) = member(body, "params") else { continue };
         let mut inputs: BTreeSet<Uuid> = SCAN_INPUTS.iter().filter_map(|key| id(member(params, key))).collect();
@@ -94,6 +100,13 @@ fn scanned(index: &mut EdgeIndex, view: &dyn StateView) -> Result<(), BusError> 
     Ok(())
 }
 
+/// What was made from what at the head of `view`.
+pub(crate) fn edges(geometry: &GeometryState, view: &dyn StateView) -> Result<EdgeIndex, BusError> {
+    let mut index = geometry.edges.clone();
+    scanned(&mut index, view)?;
+    Ok(index)
+}
+
 struct Show(Arc<dyn GeometryHost>);
 
 impl Handler for Show {
@@ -113,8 +126,7 @@ impl Handler for Show {
         let wrong = |e: fid_dep::EdgeError| BusError::Validation(ValidationReason::Schema, Detail::new(&e.to_string()));
         let asked = ShowDependencies::from_value(params.value()).map_err(wrong)?;
         let geometry = self.0.snapshot(view)?;
-        let mut index = geometry.edges.clone();
-        scanned(&mut index, view)?;
+        let mut index = edges(&geometry, view)?;
         let element = asked.element;
         // The world frame is an input of what is placed, but it is not in the project and never moves.
         let world = Uuid::NIL;

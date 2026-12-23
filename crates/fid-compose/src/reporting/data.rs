@@ -99,6 +99,8 @@ pub(super) struct Data {
     pub stages: Vec<(Uuid, String)>,
     pub imported: Vec<Imported>,
     pub files: Vec<SourceFile>,
+    /// The results that were deleted and not imported again, with the reason (D-114).
+    pub deleted: Vec<(Imported, String)>,
     /// The namespace of the IDs that are made here.
     namespace: Uuid,
     project: Uuid,
@@ -452,6 +454,7 @@ impl Data {
             stages: labels,
             imported: vec![],
             files: vec![],
+            deleted: vec![],
             namespace,
             project,
             entities: BTreeMap::new(),
@@ -505,6 +508,14 @@ impl Data {
                     found.push((one, record, self.imported.len()));
                 }
                 self.imported.push(imported(result, file, &name, *stage)?);
+            }
+        }
+        for gone in crate::delete::results(tree) {
+            for (stage, slot) in gone.element().slots() {
+                let Some(digest) = slot.digest.filter(|_| live.contains(stage)) else { continue };
+                let result = fields(payload(view, &digest)?)?;
+                let one = imported(result, 0, &name(result)?, *stage)?;
+                self.deleted.push((one, gone.reason().unwrap_or("none was given").to_owned()));
             }
         }
         // All values of a row get the same decimals. Where that is more digits than a binary number gives

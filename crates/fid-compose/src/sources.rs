@@ -167,6 +167,7 @@ fn geo_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
 fn project_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     let origin = Arc::new(crate::shown::Origin(Arc::clone(&parts.geometry)));
     fid_project_cmd::register_with(set, parts.namespace, &parts.ids, origin)?;
+    crate::delete::register(set, parts)?;
     crate::lifecycle::project(set, parts)
 }
 

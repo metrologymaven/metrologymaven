@@ -67,9 +67,9 @@ use fid_journal_cmd::{undo_bus_error, BranchSource, DiffSource, HistorySource, U
 use fid_project::id::{uuid_v7, ObservationSource, SystemSource};
 use fid_project::lifecycle::PROJECT_IDENTIFIED;
 use fid_project::{
-    ElementTypeRegistry, Tree, TreeEvent, Uuid, ACTIVE_STAGE_SET, CONTAINER_CREATED, ELEMENTS_MOVED, ELEMENT_CREATED,
-    ELEMENT_SLOT_SET, GROUP_CREATED, METADATA_SET, RENAMED, STAGES_REORDERED, STAGE_ADDED, STAGE_REMOVED, TAGS_SET,
-    VISIBILITY_SET,
+    ElementTypeRegistry, Tree, TreeEvent, Uuid, ACTIVE_STAGE_SET, CONTAINER_CREATED, ELEMENTS_DELETED, ELEMENTS_MOVED,
+    ELEMENT_CREATED, ELEMENT_SLOT_SET, GROUP_CREATED, METADATA_SET, RENAMED, STAGES_REORDERED, STAGE_ADDED,
+    STAGE_REMOVED, TAGS_SET, VISIBILITY_SET,
 };
 use fid_project_cmd::tree::TreeState;
 use fid_project_cmd::SharedSource;
@@ -1327,6 +1327,9 @@ fn fold(store: &Store, payloads: Vec<(String, String)>) -> Result<Folded, BusErr
                 if in_tree(kind) {
                     tree.push(TreeEvent::new(kind, event.body().clone()));
                 }
+                if kind == ELEMENTS_DELETED {
+                    out.operations.push((entry_hash(&hash)?, Arc::new(event.clone())));
+                }
                 out.geometry.push(Step::Event(event));
             } else if in_tree(kind) {
                 without_metadata(&event)?;
@@ -1573,7 +1576,8 @@ impl Held {
     /// Notes the operations among the `events` of the entry with `hash`, which [`Held::apply`] leaves
     /// out because an event does not know its entry.
     fn note_operations(&mut self, hash: Digest, events: &[Event]) -> Result<(), BusError> {
-        for event in events.iter().filter(|e| PROJECT_OPERATIONS.contains(&e.type_id().as_str())) {
+        let noted = |kind: &str| PROJECT_OPERATIONS.contains(&kind) || kind == ELEMENTS_DELETED;
+        for event in events.iter().filter(|e| noted(e.type_id().as_str())) {
             without_metadata(event)?;
             Arc::make_mut(&mut self.operations).push((hash, Arc::new(event.clone())));
         }
@@ -1812,6 +1816,18 @@ impl ProjectState {
             None => Err(invariant(&format!("the project state of {branch} is not held, only that of {}", self.branch))),
         }
     }
+}
+
+/// Every event that changes a project and is applied.
+#[cfg(test)]
+pub(crate) fn every_event() -> BTreeSet<String> {
+    let Watch::Effects(mut kinds) = state_events() else { return BTreeSet::new() };
+    kinds.extend(PROJECT_OPERATIONS.iter().map(|k| k.to_string()));
+    kinds.extend(crate::settings::EVENTS.map(str::to_owned));
+    for other in UNFOLDED_EVENTS.iter().chain(&[BRANCH_PROMOTED, PROTECTED_BRANCH_PROMOTED]) {
+        kinds.remove(*other);
+    }
+    kinds
 }
 
 /// The events that change project state, applied here or not.

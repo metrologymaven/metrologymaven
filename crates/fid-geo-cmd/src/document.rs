@@ -44,7 +44,8 @@ use fid_geo_index::{IndexCache, MemoryBudget};
 use fid_geo_sel::{Domain, IndexSet, Selection, SelectionBody};
 use fid_geo_types::{digest as element_digest, ElementDigest, FrameRef, GeometryElement, PointSet};
 use fid_project::{
-    ElementTypeDef, ElementTypeRegistry, ReplaySource, StageListing, TreeError, TreeEvent, Uuid, ELEMENT_SLOT_SET,
+    ElementTypeDef, ElementTypeRegistry, ReplaySource, StageListing, TreeError, TreeEvent, Uuid, ELEMENTS_DELETED,
+    ELEMENT_SLOT_SET,
 };
 use fid_project_cmd::tree::to_bus_error;
 use fid_project_cmd::{BusView, SharedSource};
@@ -65,14 +66,16 @@ use crate::{
     TreeEntry,
 };
 
+pub mod deleted;
 pub mod query;
 
 /// The event of the commands that make a selection.
 pub const SELECTION_CREATED: &str = "SelectionCreated";
 /// Every event of this module.
-pub const EVENTS: [&str; 5] = [SELECTION_CREATED, CREATE_FRAME, SET_TRANSFORM, DELETE_FRAME, APPLY_TRANSFORM];
+pub const EVENTS: [&str; 6] =
+    [SELECTION_CREATED, CREATE_FRAME, SET_TRANSFORM, DELETE_FRAME, APPLY_TRANSFORM, ELEMENTS_DELETED];
 /// Those that also change the element tree.
-pub const TREE_EVENTS: [&str; 2] = [SET_TRANSFORM, APPLY_TRANSFORM];
+pub const TREE_EVENTS: [&str; 3] = [SET_TRANSFORM, APPLY_TRANSFORM, ELEMENTS_DELETED];
 /// The element type of a point set in a frame other than world.
 pub const PLACED_POINTS_TYPE: &str = "element.placed_points";
 /// The element type of a mesh in a frame of the project.
@@ -849,6 +852,7 @@ pub(crate) fn fold(state: &mut GeometryState, event: &Event) -> Result<(), BusEr
     let kind = event.type_id().as_str();
     let o = fields(event.body())?;
     match kind {
+        ELEMENTS_DELETED => return deleted::fold(state, o),
         SELECTION_CREATED => {
             exact(o, &["command", "inputs", "selection"])?;
             let value = get(o, "selection")?;

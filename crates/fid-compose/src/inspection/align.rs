@@ -101,6 +101,12 @@ impl Command {
             for (result, on) in crate::scan::evaluated_in(e.body()) {
                 ws.add_result(result, on).map_err(|e| refusal(&e))?;
             }
+            if e.type_id().as_str() == fid_project::ELEMENTS_DELETED {
+                for result in fid_geo_cmd::document::deleted::Gone::of(e.body())?.scans {
+                    ws.remove_result(result).map_err(|e| refusal(&e))?;
+                }
+                continue;
+            }
             if text(e.body(), "inspection") != Some(KIND) {
                 continue;
             }
@@ -234,6 +240,14 @@ pub(crate) struct Placed {
     warnings: Vec<&'static str>,
 }
 
+/// An alignment or a group of them that holds an element.
+pub(crate) struct Holder {
+    pub id: Uuid,
+    /// The name, if it is a group.
+    pub group: Option<String>,
+    pub element: Uuid,
+}
+
 /// The points are not among the data that the alignment was made from.
 const NOT_AN_INPUT: &str = "actual_not_an_input";
 /// The alignment was made from numbers only, so nothing says which part it belongs to.
@@ -352,6 +366,15 @@ impl Poses {
         result: Uuid,
     ) -> Result<Option<&'static str>, HandlerError> {
         Ok(self.states(view, ctx)?.remove(&result))
+    }
+
+    /// Every element that an alignment was solved from or a group of them has.
+    pub(crate) fn holders(&self, view: &dyn StateView, ctx: &HandlerCtx) -> Result<Vec<Holder>, HandlerError> {
+        let ws = self.0.fold(view, ctx)?;
+        let of = |id: Uuid, group: Option<&str>, element: Uuid| Holder { id, group: group.map(str::to_owned), element };
+        let inputs = ws.model.iter().flat_map(|a| a.inputs().iter().map(move |i| of(a.id(), None, i.id)));
+        let members = ws.groups().flat_map(|(id, g)| g.members.iter().map(move |m| of(*id, Some(&g.name), *m)));
+        Ok(inputs.chain(members).collect())
     }
 
     /// What a report says of the alignment or frame behind every result that was evaluated in one.

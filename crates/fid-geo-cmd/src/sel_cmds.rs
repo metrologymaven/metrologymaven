@@ -152,6 +152,11 @@ impl SelectionRegistry {
         self.entries.insert(stored.id, stored);
     }
 
+    /// Takes a selection out; returns it.
+    pub fn remove(&mut self, id: &EntityId) -> Option<StoredSelection> {
+        self.entries.remove(id)
+    }
+
     /// Number of stored selections.
     pub fn len(&self) -> usize {
         self.entries.len()
