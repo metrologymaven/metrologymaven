@@ -45,11 +45,11 @@ Then the entries in sequence order, position p = 1, 2, ... For each row:
  4. header bytes not canonical: `hash`/`non_canonical`.
  5. not an object, or `hash` missing or not a digest: `hash`/`schema`.
  6. SHA-256 of the canonical header without `hash` != header.hash: `hash`/`hash_mismatch`.
- 7. schema_version is not the number 1, 2, 3, 4 or 5: `hash`/`unknown_version` (version 2, CORE.JRN.ENTRY
+ 7. schema_version is not the number 1, 2, 3, 4, 5 or 6: `hash`/`unknown_version` (version 2, CORE.JRN.ENTRY
     REQ-013..015, adds `agent_coedited` and `command.event_sources`). A whole number above them is of a
     newer program only where the entry has its place (VERIFY REQ-012). Else: hash column != header.hash is
     `hash`/`column_mismatch`; header.prev != the hash of the entry before, prev_hash column != header.prev,
-    or prev_hash column of the entry after != header.hash is `link`/`broken`.
+    or header.prev or the prev_hash column of the entry after != header.hash is `link`/`broken`.
  8. header fails the entry schema: `hash`/`schema`.
  9. hash column != header.hash: `hash`/`column_mismatch`.
 10. header.seq != column seq: `sequence`/`header_seq`.
@@ -549,6 +549,12 @@ def schema_ok(h):
     # Version 3 (D-076): a command header with the commitment to a replay record.
     # Version 4: a session header that names a profile.
     # Version 5 (D-126): as version 3, with the origin of a promoted copy.
+    # Version 6 (D-128): any header with manifests.kernel_state, see v6_ok.
+    m = h["manifests"]
+    if (isinstance(m, dict) and "kernel_state" in m) != (h["schema_version"] == 6):
+        return False
+    if h["schema_version"] == 6:
+        return v6_ok(h, kind)
     v5 = h["schema_version"] == 5
     if any((k in h) != v5 for k in ("promoted_from", "promoted_entry")):
         return False
@@ -579,6 +585,31 @@ def schema_ok(h):
             return False
     elif kind == "command" and isinstance(h["command"], dict) and "event_sources" in h["command"]:
         return False
+    return common_ok(h)
+
+
+def v6_ok(h, kind):
+    m = h["manifests"]
+    if m["kernel_state"] != "development" or m["kernel"] == sha(b""):
+        return False
+    c = h["command"] if kind == "command" else {}
+    if "replay_commit" in c and not is_digest(c["replay_commit"]):
+        return False
+    sources = ("handler", "bus_route", "bus_release", "bus_approval")
+    if "event_sources" in c and (all(x == "handler" for x in c["event_sources"])
+                                 or any(x not in sources for x in c["event_sources"])):
+        return False
+    origin = [k in h for k in ("promoted_from", "promoted_entry")]
+    if any(origin) and not (all(origin) and "replay_commit" in c):
+        return False
+    if any(k in h and (not is_digest(h[k]) or h[k] == ZERO) for k in ("promoted_from", "promoted_entry")):
+        return False
+    if kind == "session_header" and not is_digest(h["session"].get("profile_digest", ZERO)):
+        return False
+    return isinstance(h.get("agent_coedited"), bool) and common_ok(h)
+
+
+def common_ok(h):
     t = h["time"]
     return (isinstance(h["stream"], str) and IDENT_RE.match(h["stream"]) and parse_seq(h["seq"]) is not None
             and isinstance(h["prev"], str) and DIGEST_RE.match(h["prev"])
@@ -703,7 +734,7 @@ def check_row(r, p, stream):
     if sha(cbytes(bare)) != h["hash"]:
         raise Fail(p, "hash", "hash_mismatch")
     sv = h.get("schema_version")
-    if not (type(sv) in (int, float) and sv in (1, 2, 3, 4, 5)):
+    if not (type(sv) in (int, float) and sv in (1, 2, 3, 4, 5, 6)):
         raise Fail(p, "hash", "unknown_version")
     if not schema_ok(h):
         raise Fail(p, "hash", "schema")
@@ -720,6 +751,13 @@ def check_row(r, p, stream):
     return h
 
 
+def prev_said(r):
+    try:
+        return strict_parse(r["header"], MAX_HEADER).get("prev")
+    except (Malformed, AttributeError):
+        return None
+
+
 def of_newer_program(r):
     """Whether steps 2 to 6 hold for row r and its version is a whole number above those known."""
     try:
@@ -730,7 +768,7 @@ def of_newer_program(r):
         return False
     bare = {k: v for k, v in h.items() if k != "hash"}
     sv = h.get("schema_version")
-    return h.get("hash") == sha(cbytes(bare)) and type(sv) in (int, float) and sv > 5 and sv == int(sv)
+    return h.get("hash") == sha(cbytes(bare)) and type(sv) in (int, float) and sv > 6 and sv == int(sv)
 
 
 def walk(m, stream, first, prev, trusted):
@@ -751,11 +789,18 @@ def walk(m, stream, first, prev, trusted):
             raise Fail(p, "sequence", "gap" if r["seq"] > p else "reorder")
         if of_newer_program(r):
             n = strict_parse(r["header"], MAX_HEADER)
-            after = [x["prev_hash"] for x in rows if x["seq"] > p][:1]
+            after = [x for x in rows if x["seq"] > p][:1]
             if r["hash"] != n["hash"]:
                 raise Fail(p, "hash", "column_mismatch")
-            if n.get("prev") != prev or r["prev_hash"] != prev or after not in ([], [n["hash"]]):
+            if n.get("prev") != prev or r["prev_hash"] != prev or any(
+                    x["prev_hash"] != n["hash"] or prev_said(x) != n["hash"] for x in after):
                 raise Fail(p, "link", "broken")
+            known = [(s, head) for s, _, head in cps] + ([(trusted["seq"], trusted["head"])] if trusted else [])
+            if any(s == p and head != n["hash"] for s, head in known):
+                raise Fail(p, "checkpoint", "forked_head")
+            beyond = [s for s, _ in known if s > p]
+            if not after and beyond:
+                raise Fail(min(beyond), "checkpoint", "truncated")
         h = check_row(r, p, stream)
         if h["prev"] != prev:
             raise Fail(p, "link", "genesis" if p == 1 else "broken")
@@ -951,7 +996,7 @@ def cases(good):
 
     # Header variants with a valid hash.
     for name, edit in [
-        ("unknown_version", lambda h: h.__setitem__("schema_version", 6)),
+        ("unknown_version", lambda h: h.__setitem__("schema_version", 7)),
         ("schema_v3_without_new_fields", lambda h: h.__setitem__("schema_version", 3)),
         ("schema_v2_without_new_fields", lambda h: h.__setitem__("schema_version", 2)),
         ("schema_missing_branch", lambda h: h.pop("branch")),
@@ -962,6 +1007,13 @@ def cases(good):
         h = rehash(h)
         add(name, [{"op": "set_header", "seq": 77, "header": canon(h)},
                    {"op": "set_column", "seq": 77, "column": "hash", "value": h["hash"]}])
+    # The same as unknown_version, with the column of the next row changed as well; its header still says the old.
+    h = header_of(good, 77)
+    h["schema_version"] = 7
+    h = rehash(h)
+    add("newer_next_column", [{"op": "set_header", "seq": 77, "header": canon(h)},
+                              {"op": "set_column", "seq": 77, "column": "hash", "value": h["hash"]},
+                              {"op": "set_column", "seq": 78, "column": "prev_hash", "value": h["hash"]}])
     # Of a newer program (REQ-012): the last entry, and the same where it does not follow from entry 499 or its
     # column names another hash.
     for name, edit, column in [
@@ -971,12 +1023,23 @@ def cases(good):
         ("newer_other_column", lambda h: None, sha(b"another entry")),
     ]:
         h = header_of(good, 500)
-        h["schema_version"] = 6
+        h["schema_version"] = 7
         edit(h)
         h = rehash(h)
-        add(name, [{"op": "set_header", "seq": 500, "header": canon(h)},
-                   {"op": "set_column", "seq": 500, "column": "prev_hash", "value": h["prev"]},
-                   {"op": "set_column", "seq": 500, "column": "hash", "value": column or h["hash"]}])
+        ops = [{"op": "set_header", "seq": 500, "header": canon(h)},
+               {"op": "set_column", "seq": 500, "column": "prev_hash", "value": h["prev"]},
+               {"op": "set_column", "seq": 500, "column": "hash", "value": column or h["hash"]}]
+        add(name, [{"op": "drop_checkpoints"}] + ops)
+        if name == "newer_last":
+            add("newer_against_checkpoint", ops)
+    # The end of the journal cut off and such an entry put there, which the checkpoints show.
+    h = header_of(good, 60)
+    h["schema_version"] = 7
+    h = rehash(h)
+    cut = [{"op": "truncate", "keep": 60}, {"op": "set_header", "seq": 60, "header": canon(h)},
+           {"op": "set_column", "seq": 60, "column": "hash", "value": h["hash"]}]
+    add("newer_after_a_cut", cut)
+    add("newer_after_a_cut_without_checkpoints", cut + [{"op": "drop_checkpoints"}])
     # Versions 4 and 5, each well formed and not. After the well-formed v4 the next entry
     # links to another hash; that v5 commits to a replay record that its payload does not hold.
     def v4(h, profile=sha(b"lean")):
@@ -986,6 +1049,11 @@ def cases(good):
     def v5(h, origin=sha(b"source head"), entry=sha(b"source entry")):
         h.update(schema_version=5, agent_coedited=False, promoted_from=origin, promoted_entry=entry)
         h["command"]["replay_commit"] = sha(b"record")
+
+    def v6(h, state="development"):
+        h.update(schema_version=6, agent_coedited=h.get("agent_coedited", False))
+        h["manifests"]["kernel"] = sha(b"a kernel in development")
+        h["manifests"]["kernel_state"] = state
 
     command = next(e["seq"] for e in good["entries"] if json.loads(e["header"])["kind"] == "command")
     for name, seq, edit in [
@@ -1002,6 +1070,13 @@ def cases(good):
         ("v5_without_record", command, lambda h: (v5(h), h["command"].pop("replay_commit"))),
         ("v5_on_a_session", 1, lambda h: h.update(schema_version=5, agent_coedited=False,
                                                   promoted_from=sha(b"a"), promoted_entry=sha(b"b"))),
+        ("v6_header", command, v6),
+        ("v6_last", 500, v6),
+        ("v6_other_state", command, lambda h: v6(h, "released")),
+        ("v6_without_state", command, lambda h: (v6(h), h["manifests"].pop("kernel_state"))),
+        ("v6_no_kernel", command, lambda h: (v6(h), h["manifests"].update(kernel=sha(b"")))),
+        ("v6_copy_without_record", command, lambda h: (v6(h), h.update(promoted_from=sha(b"a"),
+                                                                       promoted_entry=sha(b"b")))),
     ]:
         h = header_of(good, seq)
         edit(h)

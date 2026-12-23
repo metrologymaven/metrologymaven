@@ -48,8 +48,6 @@ use std::sync::Arc;
 const OUTPUT: &str = "report_output";
 /// Most bytes of a filled-in report in the journal, below the 16 MiB of a command payload.
 const MAX_REPORT_BYTES: usize = 12 << 20;
-/// The version of the program, as `fid --version` gives it.
-const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub(crate) fn obj<const N: usize>(pairs: [(&str, CValue); N]) -> CValue {
     Obj(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
@@ -65,6 +63,8 @@ struct State {
     /// The name of the project.
     label: String,
     project: Uuid,
+    /// The version of the program.
+    version: String,
 }
 fn flag(o: &Fields, key: &str) -> bool {
     o.get(key) == Some(&Bool(true))
@@ -107,6 +107,7 @@ struct Host {
     namespace: Uuid,
     project: Uuid,
     undo: Arc<dyn UndoSource>,
+    version: Arc<str>,
 }
 
 struct Placed<T, E>(T, fn(T) -> Result<(), E>);
@@ -184,7 +185,8 @@ impl Host {
         let store = self.scan.as_ref().map(|host| host.store());
         let time = store.map(|store| entry_time(store, &head)).transpose()?.flatten();
         let label = store.map(fid_project_cmd::lifecycle::read_project_label).unwrap_or_default();
-        Ok(State { head, time, label, project: self.project })
+        let version = crate::observe::program_version(&self.version);
+        Ok(State { head, time, label, project: self.project, version })
     }
 
     fn generate(
@@ -222,7 +224,7 @@ impl Host {
             journal: &data,
             catalog: &catalog,
             default_decimals: DefaultDecimals::initial(),
-            kernel_version: VERSION.to_owned(),
+            kernel_version: crate::observe::program_version(&self.version),
             metadata: &data.metadata,
             query_provider: None,
             field_sources: vec![],
@@ -458,6 +460,7 @@ fn register(
             namespace: parts.namespace,
             project: parts.project,
             undo: Arc::clone(&parts.undo),
+            version: Arc::clone(&parts.free.version),
         };
         set.register(def, Box::new(host))?;
     }

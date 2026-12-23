@@ -82,7 +82,7 @@ impl DocState for ToyKvState {
 }
 
 fn manifests() -> Manifests {
-    Manifests { registry: fid_canon::Digest([0x11; 32]), kernel: fid_canon::Digest([0x22; 32]) }
+    Manifests { registry: fid_canon::Digest([0x11; 32]), kernel: fid_canon::Digest([0x22; 32]), kernel_state: None }
 }
 
 fn make_real_entry(

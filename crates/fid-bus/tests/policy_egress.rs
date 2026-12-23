@@ -200,7 +200,7 @@ fn record_ctx() -> RecordContext {
     RecordContext {
         stream: "record".into(),
         branch: "main".into(),
-        manifests: Manifests { registry: CanonDigest([0x11; 32]), kernel: CanonDigest([0x22; 32]) },
+        manifests: Manifests { registry: CanonDigest([0x11; 32]), kernel: CanonDigest([0x22; 32]), kernel_state: None },
     }
 }
 

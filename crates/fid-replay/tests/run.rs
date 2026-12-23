@@ -313,7 +313,7 @@ fn build_synthetic_command_entry(
             on_behalf_of: None,
         },
         ai_assistance: AiAssistance::None,
-        manifests: Manifests { registry: fid_canon::Digest([0x33; 32]), kernel },
+        manifests: Manifests { registry: fid_canon::Digest([0x33; 32]), kernel, kernel_state: None },
         reason: None,
         human_assertion: None,
         agent_coedited: false,
@@ -1413,7 +1413,7 @@ fn security_observation_substitution_mismatch_and_missing_blob() {
 fn w_class_filtering_replays_w1_w2_w3_and_skips_r0_r1_and_non_command_entries() {
     let kernel = fid_canon::Digest([0x88; 32]);
     let kernel_t = Digest::from_bytes(kernel.0);
-    let manifests = Manifests { registry: fid_canon::Digest([0x33; 32]), kernel };
+    let manifests = Manifests { registry: fid_canon::Digest([0x33; 32]), kernel, kernel_state: None };
 
     let mk_non_cmd = |seq: u64, prev: fid_canon::Digest, body: DraftBody| -> ReplayEntry {
         let draft = EntryDraft {
@@ -2559,7 +2559,7 @@ fn w2_sec_2_payload_commitment_1to1_symmetry_and_on_behalf_of_format() {
             on_behalf_of: Some(req.to_value()),
         },
         ai_assistance: AiAssistance::None,
-        manifests: Manifests { registry: fid_canon::Digest([0x33; 32]), kernel },
+        manifests: Manifests { registry: fid_canon::Digest([0x33; 32]), kernel, kernel_state: None },
         reason: None,
         human_assertion: None,
         agent_coedited: false,
@@ -2626,7 +2626,7 @@ fn w2_sec_2_payload_commitment_1to1_symmetry_and_on_behalf_of_format() {
             on_behalf_of: None,
         },
         ai_assistance: AiAssistance::None,
-        manifests: Manifests { registry: fid_canon::Digest([0x33; 32]), kernel },
+        manifests: Manifests { registry: fid_canon::Digest([0x33; 32]), kernel, kernel_state: None },
         reason: None,
         human_assertion: None,
         agent_coedited: true,
@@ -3314,7 +3314,7 @@ fn build_synthetic_entry_with_body(
             on_behalf_of: None,
         },
         ai_assistance: AiAssistance::None,
-        manifests: Manifests { registry: fid_canon::Digest([0x11; 32]), kernel },
+        manifests: Manifests { registry: fid_canon::Digest([0x11; 32]), kernel, kernel_state: None },
         reason: None,
         human_assertion: None,
         agent_coedited: false,

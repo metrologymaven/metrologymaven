@@ -280,7 +280,7 @@ mod tests {
                 on_behalf_of: None,
             },
             ai_assistance: AiAssistance::None,
-            manifests: Manifests { registry: Digest([7; 32]), kernel: Digest([2; 32]) },
+            manifests: Manifests { registry: Digest([7; 32]), kernel: Digest([2; 32]), kernel_state: None },
             reason: None,
             human_assertion: None,
             agent_coedited: false,

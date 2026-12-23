@@ -95,7 +95,7 @@ fn test_pseudonymiser(seed: u8) -> Pseudonymiser {
 }
 
 fn test_manifests() -> Manifests {
-    Manifests { registry: digest_bytes(b"test-registry-manifest"), kernel: NO_KERNEL_MANIFEST }
+    Manifests { registry: digest_bytes(b"test-registry-manifest"), kernel: NO_KERNEL_MANIFEST, kernel_state: None }
 }
 
 fn sample_ledger_draft(p: &Pseudonymiser, sec_offset: u32) -> LedgerDraft {

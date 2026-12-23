@@ -2609,9 +2609,9 @@
    }
   },
   {
-   "name": "version_6",
+   "name": "version_7",
    "header": {
-    "schema_version": 6,
+    "schema_version": 7,
     "kind": "command",
     "stream": "record",
     "seq": "2",
@@ -2676,7 +2676,7 @@
      "replay_commit": "sha256:d847f12ff1b49f823250b8fca48627b5072181c49c79718744727ce27781553c"
     },
     "agent_coedited": false,
-    "hash": "sha256:d789d7dd53962496c0d99ac8e5aef8687d0153dd8afdbeb9cbe0d6234addbd1f"
+    "hash": "sha256:192895c563194401c4ca0475b5f5b135351a33a1e0d59532bd57385eeff59fe3"
    }
   }
  ],

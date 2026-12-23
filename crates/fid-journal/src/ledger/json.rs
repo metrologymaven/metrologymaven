@@ -730,7 +730,7 @@ fn parse_manifests(o: &Obj, at: &str) -> Result<Manifests, LedgerError> {
     let here = format!("{at}.manifests");
     let m = obj(get(o, "manifests", at)?, &here)?;
     shaped(m, &here, &LEDGER_MANIFESTS_SHAPE)?;
-    Ok(Manifests { registry: digest(m, "registry", &here)?, kernel: digest(m, "kernel", &here)? })
+    Ok(Manifests { registry: digest(m, "registry", &here)?, kernel: digest(m, "kernel", &here)?, kernel_state: None })
 }
 
 fn parse_client(o: &Obj, at: &str) -> Result<Untrusted<SelfAsserted>, LedgerError> {

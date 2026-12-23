@@ -3771,7 +3771,7 @@ fn iter6_fix1_real_fid_bus_error_envelopes_taint_and_balance_delimiters() {
     }"#;
     let cmd_def = CommandDef::from_value(parse(def_json).unwrap()).unwrap();
 
-    let manifests = Manifests { registry: Digest([9; 32]), kernel: Digest([3; 32]) };
+    let manifests = Manifests { registry: Digest([9; 32]), kernel: Digest([3; 32]), kernel_state: None };
     let table =
         CommandTable::build(manifests.registry, vec![cmd_def.clone()], catalogue, &ContextTypes::new()).unwrap();
     assert!(table.compile_errors().is_empty(), "{:?}", table.compile_errors());

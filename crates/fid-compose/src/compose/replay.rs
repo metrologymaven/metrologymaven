@@ -275,6 +275,19 @@ struct Replay<'a> {
     table: Arc<BranchHook>,
     /// Of the entries in the scratch project.
     tree: Arc<Mutex<UndoTree>>,
+    sessions: BTreeMap<u64, Session>,
+}
+
+/// What a session header says that a replay needs of it.
+#[derive(Clone, Default)]
+struct Session {
+    profile: Option<String>,
+    version: Option<String>,
+}
+
+/// The last session header at or before `seq`, on whatever branch.
+fn session_of(sessions: &BTreeMap<u64, Session>, seq: u64) -> Option<&Session> {
+    sessions.range(..=seq).next_back().map(|(_, session)| session)
 }
 
 /// The command writes a file and changes nothing in the project.
@@ -390,6 +403,7 @@ impl<'a> Replay<'a> {
             then,
             table,
             tree,
+            sessions: BTreeMap::new(),
         })
     }
 
@@ -663,7 +677,8 @@ impl<'a> Replay<'a> {
             Some(CValue::Arr(events)) => events.iter().find_map(crate::observe::NamedActor::of),
             _ => None,
         };
-        let outside = Outside { files, roots: self.roots(steps, def, &ctx.call.args)?, actor };
+        let version = session_of(&self.sessions, seq).and_then(|session| session.version.clone());
+        let outside = Outside { files, roots: self.roots(steps, def, &ctx.call.args)?, actor, version };
         let writes = def.fs_effect == fid_registry::FsEffect::WriteRoot;
         let made = self.again(steps, &entry, &record, outside, writes, || self.run.command(&entry, self.cancel))?;
         let same = made.outputs == recorded.outputs
@@ -745,15 +760,22 @@ impl<'a> Replay<'a> {
         {
             *name = "journal.redo@1".to_string();
             if let Some(child) = forth.get(at + 1) {
+                if !tree.is_of(child, &entry.header.branch) {
+                    return Err(cannot(OTHER_RULES));
+                }
                 params.push(("child", text(child.as_str())));
             }
             // The first one is named, and so it counts whatever it is.
             1 + forth.iter().skip(at + 2).filter(|d| counts(d)).count()
         } else if tree.path(&from).is_ok_and(|p| p.contains(&to)) || tree.path(&to).is_ok_and(|p| p.contains(&from)) {
-            return Err(cannot("an earlier version of the program moved the head by other rules for promotions"));
+            return Err(cannot(OTHER_RULES));
         } else {
             return Err(differs("head_move", "the head moved to a state that no undo or redo leads to"));
         };
+        // A redo over more than that names an export first, which only counts when it is named.
+        if distance > fid_journal::undo::MAX_STEPS as usize {
+            return Err(cannot("the head moved by more steps than one call can name"));
+        }
         params.push(("steps", CValue::Num(distance as f64)));
         let command = fid_types::CommandId::parse(name).map_err(cannot)?;
         let entry = verified(entry, payload)?;
@@ -765,6 +787,8 @@ impl<'a> Replay<'a> {
         Err(header_differs(&differing))
     }
 }
+
+const OTHER_RULES: &str = "an earlier version of the program moved the head by other rules for promotions";
 
 /// The entry with its checks, which the loop has made of the same parts.
 fn verified(entry: &ReplayEntry, payload: &EntryPayload) -> Result<VerifiedEntry, BusStepError> {
@@ -877,8 +901,12 @@ struct Findings {
     skipped: Vec<CValue>,
     registries: BTreeSet<String>,
     kernels: BTreeSet<String>,
-    /// The profile that each session header of the journal names, if any, by its sequence.
-    sessions: BTreeMap<u64, Option<String>>,
+    /// Those of them that were in development.
+    unreleased: BTreeSet<String>,
+    /// The session headers of the journal, by sequence.
+    sessions: BTreeMap<u64, Session>,
+    /// The versions of the program that recorded the entries.
+    versions: BTreeSet<String>,
     /// The profiles of the sessions in which the entries were recorded.
     profiles: BTreeSet<String>,
     attested: bool,
@@ -993,16 +1021,19 @@ fn incomplete(entry: &ReplayEntry) -> Option<String> {
 
 impl Findings {
     /// The entries of a window before they are replayed.
-    fn note(&mut self, entries: &[ReplayEntry], kernel: &Digest) {
+    fn note(&mut self, entries: &[ReplayEntry], own: &Manifests) {
         for e in entries {
             let m = &e.header.manifests;
             self.registries.insert(m.registry.to_string());
             self.kernels.insert(m.kernel.to_string());
-            self.attested &= fid_journal::same_attested_kernel(&m.kernel, kernel);
+            if m.kernel_state.is_some() {
+                self.unreleased.insert(m.kernel.to_string());
+            }
+            self.attested &= fid_journal::same_attested_kernel(m, own);
             self.any = true;
-            let session = self.sessions.range(..=e.header.seq).next_back();
-            if let Some((_, Some(profile))) = session {
-                self.profiles.insert(profile.clone());
+            if let Some(session) = session_of(&self.sessions, e.header.seq) {
+                self.profiles.extend(session.profile.clone());
+                self.versions.extend(session.version.clone());
             }
             if matches!(e.header.body, HeaderBody::Command(_) | HeaderBody::HeadMove(_)) {
                 self.kinds.insert(e.header.principal.kind.as_str());
@@ -1410,7 +1441,8 @@ impl Replayer {
         let mut composition = self.composition.clone();
         composition.free.displays = Default::default();
         composition.free.catalog_path = None;
-        let bus = Replay::new(&composition, &self.past, cancel, self.max_reread, span, self.scratch.as_deref())?;
+        let mut bus = Replay::new(&composition, &self.past, cancel, self.max_reread, span, self.scratch.as_deref())?;
+        bus.sessions.clone_from(&found.sessions);
         // No quantity has a tolerance here: exact is exact.
         let exact: BTreeMap<String, Tolerance> = BTreeMap::new();
         let mut sound: BTreeSet<fid_types::Digest> = BTreeSet::new();
@@ -1430,7 +1462,7 @@ impl Replayer {
             for (seq, why) in found.proof.lost.range(from..=to) {
                 damaged.entry(*seq).or_insert_with(|| why.clone());
             }
-            found.note(&entries, &composition.manifests.kernel);
+            found.note(&entries, &composition.manifests);
             let headers = headers(&entries);
             let lacking: BTreeMap<u64, String> =
                 entries.iter().filter_map(|e| Some((e.header.seq, incomplete(e)?))).collect();
@@ -1449,7 +1481,7 @@ impl Replayer {
                 &mut ScratchSink::default(),
                 &Cancelled(cancel),
                 ReplayConfig {
-                    replay_kernel: fid_types::Digest::from_bytes(composition.manifests.kernel.0),
+                    replay_kernel: fid_types::Digest::from_bytes(composition.manifests.attested_or_none().0),
                     // The journal does not say on which platform it was written, so nothing is excused.
                     same_platform_class: true,
                     limits: ReplayLimits::default(),
@@ -1586,7 +1618,7 @@ impl Replayer {
                     break;
                 }
             };
-            found.note(&entries, &self.composition.manifests.kernel);
+            found.note(&entries, &self.composition.manifests);
             let headers = headers(&entries);
             for (seq, entry, command, change) in &headers {
                 if *change {
@@ -1639,25 +1671,28 @@ impl Replayer {
         }
     }
 
-    /// The profile of each session of the journal. A header that does not read is for the check of the
+    /// What each session header of the journal says. A header that does not read is for the check of the
     /// journal to name; here it ends the session before it.
-    fn sessions(&self) -> Result<BTreeMap<u64, Option<String>>, BusError> {
-        let profile = |header: &[u8]| {
+    fn sessions(&self) -> Result<BTreeMap<u64, Session>, BusError> {
+        let said = |header: &[u8]| {
             let value = parse_with_limits(header, fid_journal::MAX_HEADER_BYTES, MAX_DEPTH).ok()?;
             match EntryHeader::from_value(&value).ok()?.body {
-                HeaderBody::SessionHeader(session) => Some(session.profile_digest?.to_string()),
+                HeaderBody::SessionHeader(session) => Some(Session {
+                    profile: session.profile_digest.map(|d| d.to_string()),
+                    version: Some(session.app_version),
+                }),
                 _ => None,
             }
         };
         let kind = EntryKind::SessionHeader.as_str();
-        let rows: Vec<(i64, Option<String>)> = self
+        let rows: Vec<(i64, Session)> = self
             .past
             .store
             .read(|conn| {
                 let mut st =
                     conn.prepare("SELECT seq, header FROM entries WHERE kind = ?1 AND stream = ?2 ORDER BY seq")?;
                 let rows = st.query_map((kind, RECORD_STREAM), |r| {
-                    Ok((r.get(0)?, r.get::<_, Vec<u8>>(1).ok().and_then(|h| profile(&h))))
+                    Ok((r.get(0)?, r.get::<_, Vec<u8>>(1).ok().and_then(|h| said(&h)).unwrap_or_default()))
                 })?;
                 rows.collect()
             })
@@ -1683,7 +1718,7 @@ impl Replayer {
         Ok(self.report(mode, span, query, found))
     }
 
-    fn report(&self, mode: Mode, span: &Span, query: &ReplayQuery, found: Findings) -> CValue {
+    fn report(&self, mode: Mode, span: &Span, query: &ReplayQuery, mut found: Findings) -> CValue {
         let aggregate = found.aggregate();
         let nothing = !found.any_change() && found.skipped.is_empty() && !found.cancelled;
         let (seq, head) = found.head.unwrap_or((0, GENESIS_PREV));
@@ -1708,6 +1743,18 @@ impl Replayer {
             recorded_by.push(("note", text(fid_journal::replay::NOT_CHECKED)));
         }
         let recorded_by = object(recorded_by);
+        let mut kernel = vec![
+            ("recorded", all(&found.kernels)),
+            ("used", text(&used.kernel.to_string())),
+            ("attested", CValue::Bool(found.any && found.attested)),
+        ];
+        // Whoever shows such a kernel says what it is (CORE.JRN.ENTRY REQ-027).
+        let own = used.kernel_state.is_some().then(|| used.kernel.to_string());
+        found.unreleased.extend(own);
+        if !found.unreleased.is_empty() {
+            kernel.push(("development", all(&found.unreleased)));
+            kernel.push(("note", text(fid_journal::replay::UNRELEASED_KERNEL)));
+        }
         let first = found.items.iter().find(|(_, (o, _))| *o == ReplayOutcome::Divergent).map(|(seq, _)| *seq);
         let mut report = vec![
             ("schema", text(REPORT_SCHEMA)),
@@ -1720,14 +1767,8 @@ impl Replayer {
                 "registry",
                 object(vec![("recorded", all(&found.registries)), ("used", text(&used.registry.to_string()))]),
             ),
-            (
-                "kernel",
-                object(vec![
-                    ("recorded", all(&found.kernels)),
-                    ("used", text(&used.kernel.to_string())),
-                    ("attested", CValue::Bool(found.any && found.attested)),
-                ]),
-            ),
+            ("kernel", object(kernel)),
+            ("program", program(all(&found.versions), &self.composition.free.version)),
             ("profile", profile(all(&found.profiles), self.composition.profile)),
             // A replay shows that the results follow from what was recorded, not that the recording is
             // true. Nothing here checks a signature (D-076).
@@ -1757,6 +1798,16 @@ impl Replayer {
         }
         object(report)
     }
+}
+
+/// Which versions of the program recorded the entries, and which one this is.
+pub(super) fn program(recorded: CValue, used: &str) -> CValue {
+    let mut o = vec![];
+    if matches!(&recorded, CValue::Arr(all) if all.iter().any(|v| *v != text(used))) {
+        o.push(("note", text(fid_journal::replay::OTHER_PROGRAM)));
+    }
+    o.extend([("recorded", recorded), ("used", text(used))]);
+    object(o)
 }
 
 /// What session headers say of the profile, and what this program runs under if it knows. No command reads

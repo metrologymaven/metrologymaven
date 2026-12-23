@@ -153,7 +153,7 @@ fn record_ctx() -> RecordContext {
     RecordContext {
         stream: "record".into(),
         branch: "main".into(),
-        manifests: Manifests { registry: Digest([0x11; 32]), kernel: Digest([0x22; 32]) },
+        manifests: Manifests { registry: Digest([0x11; 32]), kernel: Digest([0x22; 32]), kernel_state: None },
     }
 }
 

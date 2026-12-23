@@ -95,6 +95,8 @@ pub(crate) struct Outside {
     pub(crate) roots: BTreeMap<String, PathBuf>,
     /// The caller as the recorded events name it.
     pub(crate) actor: Option<NamedActor>,
+    /// The version of the program that recorded the entry, if its session names one.
+    pub(crate) version: Option<String>,
 }
 
 /// The caller in the events of an alignment or a form. Up to 2026-12-23 they named a script as an agent with a
@@ -137,6 +139,17 @@ pub(crate) fn named_actor() -> Option<NamedActor> {
     let Call::Recorded(r) = current()? else { return None };
     let r = r.lock().ok()?;
     r.outside.as_ref()?.actor.clone()
+}
+
+/// The version of the program that a text of the running command names: `own`, and in a replay the one that
+/// recorded the entry. So another version alone is no difference; the report says that it is another
+/// (`CORE.RPL.EXEC.REPORT` REQ-023).
+pub(crate) fn program_version(own: &str) -> String {
+    let recorded = match current() {
+        Some(Call::Recorded(call)) => call.lock().ok().and_then(|c| c.outside.as_ref()?.version.clone()),
+        _ => None,
+    };
+    recorded.unwrap_or_else(|| own.to_string())
 }
 
 impl Recorded {

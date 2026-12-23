@@ -108,6 +108,9 @@ pub struct FreeParts {
     pub roots: Arc<fid_bus::policy::fs::Roots>,
     pub commands: Arc<Commands>,
     pub(crate) life: crate::lifecycle::LifeParts,
+    /// The version of the program, for session headers and for the texts that name it. A handler asks
+    /// [`crate::observe::program_version`], because a replay has the recorded one.
+    pub(crate) version: Arc<str>,
 }
 
 /// Registers a crate's handlers for an open project.

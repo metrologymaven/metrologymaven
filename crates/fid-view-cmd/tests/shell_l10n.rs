@@ -202,7 +202,7 @@ impl UpgradeClock for TestClock {
 }
 
 fn test_manifests() -> Manifests {
-    Manifests { registry: Digest([0x11; 32]), kernel: Digest([0x22; 32]) }
+    Manifests { registry: Digest([0x11; 32]), kernel: Digest([0x22; 32]), kernel_state: None }
 }
 
 struct RecordingSettingsJournal(Arc<Mutex<Vec<(JournalTarget, ChangeEntry)>>>);

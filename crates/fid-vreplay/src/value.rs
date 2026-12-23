@@ -27,8 +27,8 @@
 //! [`Reason`]. A member that is not known is never passed over: it could say how the value came to be.
 
 use crate::select::{
-    as_obj, bad, canonical, checked_line, get, get_digest, get_str, is_algorithm_id, lines, parse_json, parse_salt,
-    sha256, Obj, SelectError, SEGMENT_PATH,
+    as_obj, attested_kernel, bad, canonical, checked_line, get, get_digest, get_str, is_algorithm_id, lines,
+    parse_json, parse_salt, sha256, Obj, SelectError, SEGMENT_PATH,
 };
 use fid_canon::CValue;
 use fid_types::Digest;
@@ -730,7 +730,7 @@ fn call_from(
     header: &Obj,
 ) -> Result<Result<Call, Stop>, SelectError> {
     let m = SEGMENT_PATH;
-    let kernel = get_digest(m, as_obj(m, get(m, header, "manifests", "shape")?, "manifests")?, "kernel", "shape")?;
+    let kernel = attested_kernel(m, header)?;
     // Two layers of `Result`: a package that cannot be read, and a value about which something can be said.
     macro_rules! say {
         ($e:expr) => {

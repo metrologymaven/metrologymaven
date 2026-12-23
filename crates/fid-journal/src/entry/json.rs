@@ -4,9 +4,10 @@
 
 use super::{
     parse_digest, parse_principal_kind, AiAssistance, CommandDraft, CommandHeader, ConfirmMethod, DraftBody,
-    EntryDraft, EntryError, EntryHeader, EntryKind, EntryTime, EventSource, HeadMove, HeaderBody, Manifests,
-    OutputDigest, PrincipalCommit, PrincipalDraft, Promoted, ReplayRecord, SessionInfo, TaggedDigest, UpgradeDraft,
-    UpgradeHeader, GENESIS_PREV, R1_RESULT_TAG, SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, TOMBSTONE,
+    EntryDraft, EntryError, EntryHeader, EntryKind, EntryTime, EventSource, HeadMove, HeaderBody, KernelState,
+    Manifests, OutputDigest, PrincipalCommit, PrincipalDraft, Promoted, ReplayRecord, SessionInfo, TaggedDigest,
+    UpgradeDraft, UpgradeHeader, GENESIS_PREV, NO_KERNEL_MANIFEST, R1_RESULT_TAG, SCHEMA_V1, SCHEMA_V2, SCHEMA_V3,
+    SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, TOMBSTONE,
 };
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue, Digest};
 use fid_kci::AlgorithmId;
@@ -222,7 +223,7 @@ fn event_sources(c: &Obj, at: &str) -> Result<Vec<EventSource>, EntryError> {
     Ok(out)
 }
 
-/// The schema version of a header: 1 to 5. A higher one is of a newer program.
+/// The schema version of a header: 1 to 6. A higher one is of a newer program.
 fn version(o: &Obj, at: &str) -> Result<u32, EntryError> {
     known_version(get(o, "schema_version", at)?, at)
 }
@@ -234,11 +235,12 @@ pub(crate) fn known_version(version: &CValue, at: &str) -> Result<u32, EntryErro
         CValue::Num(f) if *f == f64::from(SCHEMA_V3) => Ok(SCHEMA_V3),
         CValue::Num(f) if *f == f64::from(SCHEMA_V4) => Ok(SCHEMA_V4),
         CValue::Num(f) if *f == f64::from(SCHEMA_V5) => Ok(SCHEMA_V5),
+        CValue::Num(f) if *f == f64::from(SCHEMA_V6) => Ok(SCHEMA_V6),
         // Exact in an f64, and so in a u64.
-        CValue::Num(f) if *f > f64::from(SCHEMA_V5) && *f <= 9_007_199_254_740_992.0 && f.fract() == 0.0 => {
+        CValue::Num(f) if *f > f64::from(SCHEMA_V6) && *f <= 9_007_199_254_740_992.0 && f.fract() == 0.0 => {
             Err(EntryError::Newer(*f as u64))
         }
-        _ => Err(err(at, "schema_version must be 1, 2, 3, 4 or 5")),
+        _ => Err(err(at, "schema_version must be 1, 2, 3, 4, 5 or 6")),
     }
 }
 
@@ -278,7 +280,13 @@ fn manifests(o: &Obj, at: &str) -> Result<Manifests, EntryError> {
     let here = format!("{at}.manifests");
     let m = obj(get(o, "manifests", at)?, &here)?;
     shaped(m, &here, &MANIFESTS_SHAPE)?;
-    Ok(Manifests { registry: digest(m, "registry", &here)?, kernel: digest(m, "kernel", &here)? })
+    let state = opt_text(m, "kernel_state", &here)?;
+    let kernel_state = state.map(|s| KernelState::parse(&s)).transpose()?;
+    let kernel = digest(m, "kernel", &here)?;
+    if kernel_state.is_some() && kernel == NO_KERNEL_MANIFEST {
+        return Err(err(&here, "kernel_state says something of a kernel, and no kernel is named"));
+    }
+    Ok(Manifests { registry: digest(m, "registry", &here)?, kernel, kernel_state })
 }
 
 fn head_move(o: &Obj, at: &str) -> Result<HeadMove, EntryError> {
@@ -381,8 +389,10 @@ pub fn validate_header_value(v: &CValue) -> Result<(), EntryError> {
         Some(CValue::Bool(true)) => true,
         Some(_) => return Err(err("header.agent_coedited", "expected a boolean")),
     };
-    // Whether some event was added by a bus stage, not by the handler (version 2 only).
+    // Whether some event was added by a bus stage, not by the handler.
     let mut bus_added = false;
+    // Whether the entry has a replay record.
+    let mut recorded = false;
     ident(o, "stream", at)?;
     seq(o, at)?;
     digest(o, "prev", at)?;
@@ -398,7 +408,9 @@ pub fn validate_header_value(v: &CValue) -> Result<(), EntryError> {
     digest(p, "commit", "header.principal")?;
     opt_digest(p, "on_behalf_of_commit", "header.principal")?;
     AiAssistance::parse(string(o, "ai_assistance", at)?)?;
-    manifests(o, at)?;
+    if manifests(o, at)?.kernel_state.is_some() != (version == SCHEMA_V6) {
+        return Err(err(at, "manifests.kernel_state is a field of schema version 6, and required there"));
+    }
     opt_digest(o, "reason_commit", at)?;
     opt_text(o, "human_assertion", at)?;
     digest(o, "hash", at)?;
@@ -426,21 +438,26 @@ pub fn validate_header_value(v: &CValue) -> Result<(), EntryError> {
             }
             algorithms(c, &here)?;
             let replayed = matches!(version, SCHEMA_V3 | SCHEMA_V5);
-            let optional = replayed && !c.contains_key("event_sources");
+            let lean = replayed || version == SCHEMA_V6;
+            let optional = lean && !c.contains_key("event_sources");
             if !optional && v2_field(c, "event_sources", version, &here)?.is_some() {
                 bus_added = event_sources(c, &here)?.iter().any(|e| *e != EventSource::Handler);
             }
-            let recorded = opt_digest(c, "replay_commit", &here)?.is_some();
-            if recorded != replayed {
-                return Err(err(&here, "replay_commit is a field of schema versions 3 and 5, and required there"));
+            recorded = opt_digest(c, "replay_commit", &here)?.is_some();
+            if recorded != replayed && version != SCHEMA_V6 {
+                return Err(err(
+                    &here,
+                    "replay_commit is a field of schema versions 3, 5 and 6, and required in 3 and 5",
+                ));
             }
-            if replayed && !optional && !bus_added {
-                return Err(err(&here, "schema versions 3 and 5 leave out event_sources that are all handler"));
+            if lean && !optional && !bus_added {
+                return Err(err(&here, "schema versions 3, 5 and 6 leave out event_sources that are all handler"));
             }
         }
         EntryKind::SessionHeader => {
-            if session(o, at)?.profile_digest.is_some() != (version == SCHEMA_V4) {
-                return Err(err(&here, "profile_digest is a field of schema version 4, and required there"));
+            let named = session(o, at)?.profile_digest.is_some();
+            if named != (version == SCHEMA_V4) && version != SCHEMA_V6 {
+                return Err(err(&here, "profile_digest is a field of schema versions 4 and 6, and required in 4"));
             }
         }
         EntryKind::PrincipalUpgrade => {
@@ -458,8 +475,15 @@ pub fn validate_header_value(v: &CValue) -> Result<(), EntryError> {
     if matches!(version, SCHEMA_V3 | SCHEMA_V5) && kind != EntryKind::Command {
         return Err(err(at, "only a command header has schema version 3 or 5"));
     }
-    if promoted(o, at)?.is_some() != (version == SCHEMA_V5) {
-        return Err(err(at, "promoted_from and promoted_entry are fields of schema version 5, and required there"));
+    let promoted = promoted(o, at)?.is_some();
+    if promoted != (version == SCHEMA_V5) && version != SCHEMA_V6 {
+        return Err(err(
+            at,
+            "promoted_from and promoted_entry are fields of schema versions 5 and 6, and required in 5",
+        ));
+    }
+    if promoted && !recorded {
+        return Err(err(at, "only a command with a replay record is a promoted copy"));
     }
     if version == SCHEMA_V4 && (kind != EntryKind::SessionHeader || coedited) {
         return Err(err(at, "only a session_header that no agent has co-edited has schema version 4"));

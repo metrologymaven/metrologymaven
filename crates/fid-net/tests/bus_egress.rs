@@ -307,7 +307,7 @@ impl Drop for TempDir {
 }
 
 fn manifests() -> Manifests {
-    Manifests { registry: MANIFEST, kernel: Digest([0x22; 32]) }
+    Manifests { registry: MANIFEST, kernel: Digest([0x22; 32]), kernel_state: None }
 }
 
 fn cid(s: &str) -> CommandId {

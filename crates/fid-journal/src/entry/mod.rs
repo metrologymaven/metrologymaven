@@ -25,6 +25,9 @@
 //! `command.replay_commit`, the commitment to the [replay record](ReplayRecord) in the payload.
 //! It always has `agent_coedited` and `command.event_sources`. A header is version 3 exactly
 //! when its entry has a replay record; without one nothing changes.
+//!
+//! Version 6 (decision D-128, REQ-025..REQ-027) is any header with `manifests.kernel_state`. It always has
+//! `agent_coedited`, and every other member that versions 2 to 5 brought exactly when it says something.
 
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue, CanonError, Digest};
 use fid_kci::AlgorithmId;
@@ -52,7 +55,7 @@ pub use shape::{
 };
 
 /// The highest header schema version this module reads and writes (module docs).
-pub const SCHEMA_VERSION: u32 = 5;
+pub const SCHEMA_VERSION: u32 = 6;
 /// Schema version 1: no `agent_coedited`, no `event_sources` (every event from the handler).
 pub const SCHEMA_V1: u32 = 1;
 /// Schema version 2: `agent_coedited` and, on a `command` entry, `event_sources`.
@@ -63,6 +66,8 @@ pub const SCHEMA_V3: u32 = 3;
 pub const SCHEMA_V4: u32 = 4;
 /// Schema version 5: version 3 with `promoted_from` and `promoted_entry` (D-126).
 pub const SCHEMA_V5: u32 = 5;
+/// Schema version 6: `manifests.kernel_state`, with each other member that says something (D-128).
+pub const SCHEMA_V6: u32 = 6;
 /// Reserved output digest of a deleted entity: `sha256:` followed by 64 zeros (REQ-012).
 /// Only an output that names its entity may carry it.
 pub const TOMBSTONE: Digest = Digest([0; 32]);
@@ -362,11 +367,19 @@ pub struct EntryTime {
     pub sync: String,
 }
 
+wire_enum!(
+    /// What a header says of the kernel that it names, beside its digest (D-128).
+    KernelState, "manifests.kernel_state" { Development => "development" }
+);
+
 /// Registry and kernel manifest digests in force.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Manifests {
     pub registry: Digest,
     pub kernel: Digest,
+    /// [`KernelState::Development`] if `kernel` names a kernel that has not been released (schema version 6).
+    /// `None` for a released one and for [`NO_KERNEL_MANIFEST`].
+    pub kernel_state: Option<KernelState>,
 }
 
 /// What an entry's `manifests.kernel` attests about the kernel it ran under.
@@ -376,11 +389,14 @@ pub enum KernelAttestation {
     Unattested,
     /// The header attests the kernel manifest with this digest.
     Attested(Digest),
+    /// The header names a kernel in development, which attests nothing (REQ-027). Whoever shows it says so.
+    Development(Digest),
 }
 
 impl KernelAttestation {
-    /// Reads a recorded `manifests.kernel` digest: [`NO_KERNEL_MANIFEST`] is
-    /// [`KernelAttestation::Unattested`], anything else an attestation of that digest.
+    /// Reads the `manifests.kernel` digest of a header without `kernel_state`: [`NO_KERNEL_MANIFEST`] is
+    /// [`KernelAttestation::Unattested`], anything else an attestation of that digest. Of a header use
+    /// [`Manifests::kernel_attestation`], which sees the state.
     pub fn of(kernel: &Digest) -> KernelAttestation {
         if *kernel == NO_KERNEL_MANIFEST {
             KernelAttestation::Unattested
@@ -392,7 +408,7 @@ impl KernelAttestation {
     /// The attested kernel manifest digest, `None` when no kernel is attested.
     pub fn digest(&self) -> Option<Digest> {
         match self {
-            KernelAttestation::Unattested => None,
+            KernelAttestation::Unattested | KernelAttestation::Development(_) => None,
             KernelAttestation::Attested(d) => Some(*d),
         }
     }
@@ -404,26 +420,33 @@ impl KernelAttestation {
 }
 
 impl Manifests {
-    /// What `kernel` attests: [`KernelAttestation::Unattested`] for [`NO_KERNEL_MANIFEST`].
+    /// What `kernel` attests: [`KernelAttestation::Unattested`] for [`NO_KERNEL_MANIFEST`], and
+    /// [`KernelAttestation::Development`] for a kernel in development.
     pub fn kernel_attestation(&self) -> KernelAttestation {
-        KernelAttestation::of(&self.kernel)
+        match self.kernel_state {
+            Some(KernelState::Development) => KernelAttestation::Development(self.kernel),
+            None => KernelAttestation::of(&self.kernel),
+        }
     }
 
     /// The attested kernel manifest digest, `None` when the entry attests no kernel.
     pub fn attested_kernel(&self) -> Option<Digest> {
         self.kernel_attestation().digest()
     }
+
+    /// [`Manifests::attested_kernel`] for a reader that knows no state: [`NO_KERNEL_MANIFEST`] if there is none.
+    pub fn attested_or_none(&self) -> Digest {
+        self.attested_kernel().unwrap_or(NO_KERNEL_MANIFEST)
+    }
 }
 
 /// Whether a replay ran under the same attested kernel as its recording: both digests
 /// attest a kernel and they are equal. [`NO_KERNEL_MANIFEST`] on either side is never the
 /// same kernel, not even as itself, because it says nothing about the code that ran; a
-/// replay must then not claim the bit-identity owed to the same kernel.
-pub fn same_attested_kernel(recorded: &Digest, replayed: &Digest) -> bool {
-    match (KernelAttestation::of(recorded), KernelAttestation::of(replayed)) {
-        (KernelAttestation::Attested(a), KernelAttestation::Attested(b)) => a == b,
-        _ => false,
-    }
+/// replay must then not claim the bit-identity owed to the same kernel. The same holds for a kernel in
+/// development (REQ-027).
+pub fn same_attested_kernel(recorded: &Manifests, replayed: &Manifests) -> bool {
+    matches!((recorded.attested_kernel(), replayed.attested_kernel()), (Some(a), Some(b)) if a == b)
 }
 
 /// An input digest with its role tag, e.g. `param`, `entity` or `r1_result`.
@@ -616,7 +639,7 @@ pub struct CommandHeader {
     /// `event_sources` of a version 2 header, one per event; `None` in version 1 (every
     /// event from the handler).
     pub event_sources: Option<Vec<EventSource>>,
-    /// The commitment to the replay record (versions 3 and 5).
+    /// The commitment to the replay record (versions 3, 5 and 6).
     pub replay_commit: Option<Digest>,
 }
 
@@ -655,7 +678,7 @@ pub struct EntryHeader {
     pub human_assertion: Option<String>,
     /// `agent_coedited` (version 2; `false` in version 1).
     pub agent_coedited: bool,
-    /// Where a promoted copy comes from (version 5 only).
+    /// Where a promoted copy comes from (versions 5 and 6).
     pub promoted: Option<Promoted>,
     pub body: HeaderBody,
     pub hash: Digest,
@@ -696,10 +719,13 @@ impl EntryHeader {
         }
     }
 
-    /// The schema version this header is written in: 5 when it is a promoted copy, 4 when it records a
-    /// profile, 3 when it commits to a replay record, else 2 when it records a non-handler event source or `agent_coedited: true` (or holds
-    /// `event_sources` at all), else 1.
+    /// The schema version this header is written in: 6 when it names a kernel in development, 5 when it is a
+    /// promoted copy, 4 when it records a profile, 3 when it commits to a replay record, else 2 when it records
+    /// a non-handler event source or `agent_coedited: true` (or holds `event_sources` at all), else 1.
     pub fn schema_version(&self) -> u32 {
+        if self.manifests.kernel_state.is_some() {
+            return SCHEMA_V6;
+        }
         if self.promoted.is_some() {
             return SCHEMA_V5;
         }
@@ -760,6 +786,10 @@ impl EntryHeader {
         if let Some(c) = &self.principal.on_behalf_of_commit {
             principal.insert("on_behalf_of_commit".into(), dg(c));
         }
+        let mut manifests = obj([("registry", dg(&self.manifests.registry)), ("kernel", dg(&self.manifests.kernel))]);
+        if let Some(state) = self.manifests.kernel_state {
+            manifests.insert("kernel_state".into(), s(state.as_str()));
+        }
         let version = self.schema_version();
         let mut o = obj([
             ("schema_version", CValue::Num(f64::from(version))),
@@ -779,10 +809,7 @@ impl EntryHeader {
             ),
             ("principal", CValue::Obj(principal)),
             ("ai_assistance", s(self.ai_assistance.as_str())),
-            (
-                "manifests",
-                CValue::Obj(obj([("registry", dg(&self.manifests.registry)), ("kernel", dg(&self.manifests.kernel))])),
-            ),
+            ("manifests", CValue::Obj(manifests)),
         ]);
         if let Some(c) = &self.reason_commit {
             o.insert("reason_commit".into(), dg(c));
@@ -980,8 +1007,9 @@ pub fn build(draft: &EntryDraft, seq: u64, prev: Digest, salts: &mut dyn SaltSou
             }
             // Version 2 only when it records something version 1 cannot (module docs).
             let bus_added = c.event_sources.iter().any(|e| *e != EventSource::Handler);
-            // Version 3 leaves them out if the handler made every event (D-076).
-            let event_sources = (bus_added || (draft.agent_coedited && c.replay.is_none())).then(|| {
+            // Version 3 and those after it leave them out if the handler made every event (D-076).
+            let version_2 = draft.agent_coedited && c.replay.is_none() && draft.manifests.kernel_state.is_none();
+            let event_sources = (bus_added || version_2).then(|| {
                 if c.event_sources.is_empty() {
                     vec![EventSource::Handler; c.events.len()]
                 } else {

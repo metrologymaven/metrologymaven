@@ -317,7 +317,7 @@ fn build_bestfit_bus_on_min_copy(
 ) -> BestFitBusHarness {
     let bestfit_def = load_command_def_from_manifest(manifest_bytes, "align.run_bestfit");
     let catalogue = Catalogue::geo_frame().unwrap();
-    let manifests = Manifests { registry: Digest([0x44; 32]), kernel: Digest([0x55; 32]) };
+    let manifests = Manifests { registry: Digest([0x44; 32]), kernel: Digest([0x55; 32]), kernel_state: None };
     let table =
         CommandTable::build(manifests.registry, vec![bestfit_def.clone()], catalogue, &palette_default_context_types())
             .unwrap();

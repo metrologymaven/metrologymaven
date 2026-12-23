@@ -253,7 +253,7 @@ mod tests {
                 on_behalf_of: None,
             },
             ai_assistance: AiAssistance::None,
-            manifests: Manifests { registry: parent, kernel: parent },
+            manifests: Manifests { registry: parent, kernel: parent, kernel_state: None },
             reason: Some(reason.into()),
             human_assertion: None,
             agent_coedited: false,

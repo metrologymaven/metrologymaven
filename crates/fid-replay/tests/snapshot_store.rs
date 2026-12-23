@@ -178,6 +178,7 @@ fn store_end_to_end_ac1_ac2_ac3_ac4() {
     let manifests = Manifests {
         registry: fid_canon::Digest(Digest::TOMBSTONE.to_bytes()),
         kernel: fid_canon::Digest(Digest::TOMBSTONE.to_bytes()),
+        kernel_state: None,
     };
     let alog = ActivityLog::new(&alog_dir, ActivityLogConfig::default(), manifests);
     let mut warnings = ActivityWarningSink::new(&alog, manifests, "2026-11-21T00:00:00Z");

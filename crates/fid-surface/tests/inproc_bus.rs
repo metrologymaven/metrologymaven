@@ -46,7 +46,7 @@ fn root() -> PathBuf {
 }
 
 fn manifests() -> Manifests {
-    Manifests { registry: MANIFEST, kernel: Digest([2; 32]) }
+    Manifests { registry: MANIFEST, kernel: Digest([2; 32]), kernel_state: None }
 }
 
 fn def(major: u32, state: &str) -> CommandDef {

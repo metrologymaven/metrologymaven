@@ -217,7 +217,7 @@ impl File {
     }
 }
 pub(super) fn write(plan: &ExportPlan, opts: &Options<'_>, arcs: &BTreeMap<ElementId, (f64, f64)>) -> Result<Vec<u8>> {
-    let system = text(concat!("fid ", env!("CARGO_PKG_VERSION")));
+    let system = text(&format!("fid {}", opts.program_version));
     let header = vec![
         instance(0, vec![("FILE_DESCRIPTION", vec![List(vec![text("Geometric elements")]), text("2;1")])])?,
         instance(

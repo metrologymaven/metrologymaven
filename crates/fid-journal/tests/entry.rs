@@ -3,12 +3,12 @@
 
 use fid_canon::{parse, to_canonical_bytes, CValue, Digest};
 use fid_journal::{
-    build, commitment, parse_digest, session_start, validate_header_value, verify_commitment, verify_header_value,
-    AiAssistance, CommitError, ConfirmMethod, DraftBody, Entry, EntryDraft, EntryHeader, EntryKind, EntryTime, Field,
-    HeaderBody, Manifests, OsSalts, OutputDigest, PrincipalDraft, PrincipalKind, RecordedSalts, ReplayRecord, Salt,
-    SessionInfo, TaggedDigest, ALGORITHM_PATTERN, BODY_KEYS, BRANCH_PATTERN, COMMAND_ID_PATTERN, DIGEST_PATTERN,
-    FIRST_SEQ, GENESIS_PREV, HEADER_SHAPE, IDENT_PATTERN, R1_RESULT_TAG, SCHEMA_V3, SEQ_PATTERN, SHAPES, TOMBSTONE,
-    U64_PATTERN, UTC_PATTERN,
+    build, commitment, parse_digest, same_attested_kernel, session_start, validate_header_value, verify_commitment,
+    verify_header_value, AiAssistance, CommitError, ConfirmMethod, DraftBody, Entry, EntryDraft, EntryHeader,
+    EntryKind, EntryTime, Field, HeaderBody, KernelAttestation, Manifests, OsSalts, OutputDigest, PrincipalDraft,
+    PrincipalKind, RecordedSalts, ReplayRecord, Salt, SessionInfo, TaggedDigest, ALGORITHM_PATTERN, BODY_KEYS,
+    BRANCH_PATTERN, COMMAND_ID_PATTERN, DIGEST_PATTERN, FIRST_SEQ, GENESIS_PREV, HEADER_SHAPE, IDENT_PATTERN,
+    NO_KERNEL_MANIFEST, R1_RESULT_TAG, SCHEMA_V3, SEQ_PATTERN, SHAPES, TOMBSTONE, U64_PATTERN, UTC_PATTERN,
 };
 use fid_types::{Determinism, SideEffect};
 use std::collections::BTreeMap;
@@ -213,7 +213,8 @@ fn ac4_human_assertion_preimage() {
 /// AC-5: a session starts with a `session_header` entry holding the manifests and app version.
 #[test]
 fn ac5_session_header_first() {
-    let manifests = Manifests { registry: digest(&format!("sha256:{}", "ab".repeat(32))), kernel: TOMBSTONE };
+    let manifests =
+        Manifests { registry: digest(&format!("sha256:{}", "ab".repeat(32))), kernel: TOMBSTONE, kernel_state: None };
     let draft = session_start(
         "record",
         "main",
@@ -494,7 +495,7 @@ fn ac13_malformed_replay_records_and_headers_are_refused() {
     assert_eq!(headers.len(), 10);
     for case in &headers {
         let name = st(case, "name");
-        let want = if name == "version_6" { "newer_version" } else { "schema" };
+        let want = if name == "version_7" { "newer_version" } else { "schema" };
         assert_eq!(validate_header_value(&case["header"]).unwrap_err().code(), want, "{name}");
         assert!(EntryHeader::from_value(&case["header"]).is_err(), "{name}");
     }
@@ -568,7 +569,7 @@ fn ac15_a_newer_version_is_named_as_that() {
     let CValue::Obj(fixture) = parse(&std::fs::read(fixture("profile_digest.json")).unwrap()).unwrap() else {
         panic!()
     };
-    for (case, version) in list(&fixture, "newer").iter().zip(["6", "1000"]) {
+    for (case, version) in list(&fixture, "newer").iter().zip(["7", "1000"]) {
         let mut header = ob(case, "header").clone();
         for round in 0..2 {
             let e = EntryHeader::from_value(&CValue::Obj(header.clone())).unwrap_err();
@@ -629,6 +630,56 @@ fn ac16_a_promoted_copy_says_where_it_comes_from() {
     }
     let invalid = list(&fixture, "invalid_headers");
     assert_eq!(invalid.len(), 14);
+    for case in &invalid {
+        assert_eq!(validate_header_value(&case["header"]).unwrap_err().code(), "schema", "{}", st(case, "name"));
+    }
+}
+
+// ------------------------------------------------------------------ a kernel in development (D-128)
+
+/// AC-17: an entry of any kind that names a kernel in development is version 6 and equals the reference;
+/// without the state it is the entry of its older version, byte for byte.
+#[test]
+fn ac17_a_kernel_in_development_is_named_as_that() {
+    let CValue::Obj(fixture) = parse(&std::fs::read(fixture("development.json")).unwrap()).unwrap() else { panic!() };
+    let vectors = list(&fixture, "vectors");
+    assert_eq!(vectors.len(), 13);
+    let mut older = Vec::new();
+    for vec in &vectors {
+        let name = st(vec, "name");
+        let entry = rebuild(vec);
+        assert_eq!(canon(&entry.header.to_value()), canon(&vec["header"]), "{name}: header");
+        assert_eq!(canon(&entry.payload.to_value()), canon(&vec["payload"]), "{name}: payload");
+        assert_eq!(entry.header.schema_version(), 6, "{name}");
+        assert_eq!(EntryHeader::from_value(&vec["header"]).unwrap(), entry.header, "{name}: reads back");
+
+        // It attests nothing, not even to itself.
+        let manifests = entry.header.manifests;
+        assert_eq!(manifests.kernel_attestation(), KernelAttestation::Development(manifests.kernel), "{name}");
+        assert_eq!((manifests.attested_kernel(), manifests.attested_or_none()), (None, NO_KERNEL_MANIFEST));
+        assert!(!same_attested_kernel(&manifests, &manifests), "{name}");
+        let released = Manifests { kernel_state: None, ..manifests };
+        assert!(!same_attested_kernel(&manifests, &released) && !same_attested_kernel(&released, &manifests));
+
+        let mut draft = EntryDraft::from_value(&vec["draft"]).unwrap();
+        draft.manifests.kernel_state = None;
+        let seq = st(vec, "seq").parse().unwrap();
+        let plain = build(&draft, seq, digest(st(vec, "prev")), &mut recorded_salts(vec)).unwrap();
+        assert_eq!(canon(&plain.header.to_value()), canon(&vec["without"]), "{name}: without");
+        assert_eq!(plain.header.manifests.attested_kernel(), Some(manifests.kernel), "{name}");
+        older.push(plain.header.schema_version());
+
+        // No kernel has no state.
+        let mut draft = EntryDraft::from_value(&vec["draft"]).unwrap();
+        draft.manifests.kernel = NO_KERNEL_MANIFEST;
+        let e = build(&draft, seq, digest(st(vec, "prev")), &mut recorded_salts(vec)).unwrap_err();
+        assert_eq!(e.code(), "schema", "{name}");
+    }
+    older.sort_unstable();
+    older.dedup();
+    assert_eq!(older, [1, 2, 3, 4, 5], "each older version has its counterpart");
+    let invalid = list(&fixture, "invalid_headers");
+    assert_eq!(invalid.len(), 24);
     for case in &invalid {
         assert_eq!(validate_header_value(&case["header"]).unwrap_err().code(), "schema", "{}", st(case, "name"));
     }

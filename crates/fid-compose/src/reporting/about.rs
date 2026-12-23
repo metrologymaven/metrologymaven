@@ -4,7 +4,7 @@
 use super::data::{natural, Data, Imported, Place, SourceFile};
 use super::run::{self, RunPart};
 use super::scans::Comparisons;
-use super::{bad, obj, State, VERSION};
+use super::{bad, obj, State};
 use fid_bus::error::BusError;
 use fid_bus::handler::StateView;
 use fid_canon::CValue::{self, Arr, Str};
@@ -632,7 +632,7 @@ pub(super) fn add(
     let mut facts = vec![
         ("Alignment".to_owned(), alignment(view, run, !data.imported.is_empty(), !comparisons.all.is_empty())),
         ("Signed".to_owned(), signed(view)),
-        ("Software".to_owned(), format!("Metrology Maven (fid) {VERSION}")),
+        ("Software".to_owned(), format!("Metrology Maven (fid) {}", state.version)),
         ("Journal head".to_owned(), state.head.as_str().to_owned()),
         ("Template".to_owned(), template(&provenance)),
         ("Project ID".to_owned(), state.project.to_string()),

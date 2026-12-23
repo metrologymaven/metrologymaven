@@ -88,7 +88,7 @@ fn user(s: &str) -> OsUser {
 }
 
 fn manifests() -> Manifests {
-    Manifests { registry: MANIFEST, kernel: Digest([2; 32]) }
+    Manifests { registry: MANIFEST, kernel: Digest([2; 32]), kernel_state: None }
 }
 
 // ------------------------------------------------------------------ the in-memory journal

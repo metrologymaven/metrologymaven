@@ -27,7 +27,8 @@ fn draft(branch: &str, parent: Option<Digest>, body: DraftBody) -> EntryDraft {
     let info = SessionInfo { session_id: "s".into(), app_version: "1".into(), profile_digest: None };
     let time = EntryTime { utc: "2029-01-01T00:00:00Z".into(), mono_ns: 1, sync: "none".into() };
     let who = PrincipalDraft { kind: PrincipalKind::Human, identity: CValue::Str("ada".into()), on_behalf_of: None };
-    let manifests = Manifests { registry: digest_bytes(b"registry"), kernel: digest_bytes(b"kernel") };
+    let manifests =
+        Manifests { registry: digest_bytes(b"registry"), kernel: digest_bytes(b"kernel"), kernel_state: None };
     let start = session_start("record", branch, time, who, AiAssistance::None, manifests, info);
     EntryDraft { logical_parent: parent, body, ..start }
 }
