@@ -40,7 +40,7 @@ interpretation: provisional
 - **REQ-UNC.INST.MPE.CMM.MODEL-003** If the task is a diameter and the size error is not given, or it is a length and the size error is given, then the command shall be refused.
 - **REQ-UNC.INST.MPE.CMM.MODEL-004** If the repeatability is missing or not greater than zero, then the command shall be refused, and no value shall be suggested.
 - **REQ-UNC.INST.MPE.CMM.MODEL-005** The answer shall name each term with its clause and assumption, what is not in the model, and shall show the limit and the standard uncertainty for a length that the caller names.
-- **REQ-UNC.INST.MPE.CMM.MODEL-007** If a measured value or its lower limit is negative, or the value is less than half of a nominal one that the file states, then an evaluation with this model shall be refused, because the value is then no length and the length error would shrink with it. The answer shall say that the value has to be the whole length.
+- **REQ-UNC.INST.MPE.CMM.MODEL-007** If a measured value or its lower limit is negative, or the value is less than half of a nominal one that the file states, then an evaluation with this model shall be refused, because the value is then no length and the length error would shrink with it; a length error without growth takes every value. Every evaluation shall say that it takes the value for the whole length, because a deviation without a nominal value or limits around zero cannot be told from a short length. The answer shall say that the value has to be the whole length.
 - **REQ-UNC.INST.MPE.CMM.MODEL-006** The command shall store nothing.
 
 ## Acceptance criteria
@@ -57,6 +57,7 @@ interpretation: provisional
 
 - **Registry command:** `unc.derive_cmm_model@1` (R1). Parameters: `name`, `e0` (text), `task` (`length` or `diameter`), `u_repeat`, optional `p_size`, `at` (a length to show the numbers for), `source` (the datasheet, at most 200 characters) and `semver`.
 - **Model:** `y = v + e (a + v/d) [+ s p]` with `v` the indication, normal with `u_repeat` and mapped to the measured value; `e` the length error as a part of its limit, rectangular from -1 to 1; `s` the same of the size error `p`. `e v/d` is an `unc.op.product@1.0.0`, the sum an `unc.op.linear@1.0.0`. So one model serves every length, and nothing in it is made for one size.
+- **Slips in the unit:** a constant part below 0.01 um or above 1 mm, a growth above 1 um for each millimetre, and a repeatability or size error above 1 mm are refused [limits unverified].
 - **Double counting:** E0 contains errors of probing and a repeatability already. Adding the size error for a diameter and the repeatability on the part is on the safe side, and the answer says so [provisional].
 - **Method:** a rectangle that is the largest part makes `unc.propagate_auto@1` use random trials, which is right here.
 - **Result:** `model`, `reference`, `model_digest`, `map`, `terms`, `limit` and `u` at `at`, `assumptions`, `interpretation`.

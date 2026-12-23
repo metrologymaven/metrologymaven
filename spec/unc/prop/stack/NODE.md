@@ -55,7 +55,7 @@ interpretation: provisional
 ## Design
 
 - **Registry command:** `unc.compute_stack@1` (R1). Parameters: `chain`, `unit` (`mm`, `um`, `m`, `in`), optional `lower`, `upper` (texts in `unit`), `distribution` (`normal`, the default, or `rectangular`), `trials` (10 000 to 1 000 000, by default 100 000) and `seed` (by default 1).
-- **A line** is `<+ or -> <name> <nominal> <deviations> [normal|rectangular]`, lines being separated by `;` or a new line. The deviations are `+-T` or two signed numbers, the larger first. A word at the end goes before `distribution`.
+- **A line** is `<+ or -> <name> <nominal> <deviations> [normal|rectangular]`, the name with a letter in it, so that `1 500` is no name and nominal, lines being separated by `;` or a new line. The deviations are `+-T` or two signed numbers, the larger first. A word at the end goes before `distribution`.
 - **Assumptions:** normal means that the middle of the tolerance is the mean and its half width three standard deviations; parts outside are not sorted out. All dimensions are independent.
 - **Root sum of squares:** the middle plus and minus the root of the sum of the squared half widths, whatever the distributions are.
 - **Limits** that are met up to the rounding of binary numbers are met.
