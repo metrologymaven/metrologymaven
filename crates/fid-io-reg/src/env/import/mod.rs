@@ -201,6 +201,8 @@ pub enum ImportError {
         id: Uuid,
         /// What that element is called now.
         name: String,
+        /// Whether this import was to keep the file itself ([`ImportParams::keep_source`]).
+        keep: bool,
     },
     /// A per-format command ID is reserved or already registered.
     CommandIdTaken,
@@ -302,6 +304,9 @@ const UNIT_HELP: &str = "the file does not say its unit of length. Give it as `u
 pub const REPEATED_IMPORT_HELP: &str = "It was imported with the same settings, so use that one. With another \
                                         unit, role or option the file can be imported again; to have the same \
                                         twice, import it into another stage";
+/// What to do when only the file itself is wanted in addition.
+const KEEP_AFTERWARDS: &str = "The file itself can only be kept with its import. If the first import did not keep \
+                               it, undo that one, then import the file again with `keep_source`";
 /// What to do with the first of two imports of one file.
 const REMOVE_FIRST: &str = "If the first was wrong, do not use it any more, or undo its import if nothing was made \
                             from it";
@@ -354,12 +359,10 @@ impl fmt::Display for ImportError {
                 "the file has no unit of its own, but it says \"{said}\". If that is right, give the unit as `unit`: `{}`",
                 unit.symbol()
             ),
-            ImportError::AlreadyImported { id, name } => {
+            ImportError::AlreadyImported { id, name, keep } => {
                 let name: String = name.chars().take(MAX_NAME_IN_TEXT).collect();
-                write!(
-                    f,
-                    "this file is already imported into this stage, as \"{name}\" (element {id}). {REPEATED_IMPORT_HELP}"
-                )
+                let help = if *keep { KEEP_AFTERWARDS } else { REPEATED_IMPORT_HELP };
+                write!(f, "this file is already imported into this stage, as \"{name}\" (element {id}). {help}")
             }
             ImportError::Tree(e) => write!(f, "{e}"),
             ImportError::Internal(r) => write!(f, "internal: {r}"),
@@ -1280,6 +1283,8 @@ const NAME_KEY: &str = "name";
 const KEPT_KEY: &str = "kept_source";
 /// The parameter that keeps the file.
 const KEEP_SOURCE: &str = "keep_source";
+/// What the report says under this name when the file itself was kept.
+const KEPT_SOURCE: &str = "kept_source";
 
 fn bad_event(r: &'static str) -> ImportError {
     ImportError::BadEvent(r)
@@ -1800,7 +1805,11 @@ fn entity_ids<'a>(
     let (first, again) = (there(&plain), there(&own));
     let same = |e: &&fid_project::Element| settings.is_none_or(|s| settings_of(e) == Some(s.as_str()));
     if let Some(e) = again.or(first.filter(same)) {
-        return Err(ImportError::AlreadyImported { id: e.id(), name: e.name().as_untrusted_str().to_string() });
+        return Err(ImportError::AlreadyImported {
+            id: e.id(),
+            name: e.name().as_untrusted_str().to_string(),
+            keep: false,
+        });
     }
     Ok(if first.is_some() { (own, first) } else { (plain, None) })
 }
@@ -2115,6 +2124,9 @@ fn prepare_with<R: Reader + ?Sized>(
         let kept = keep(env, &mut file.file, &digest, blobs.as_mut().map(|b| &mut **b as &mut dyn BlobSink))?;
         parts.insert(kept);
         kept_source = Some(kept);
+        let said = format!("the file itself, {} bytes, is kept in the project", digest.bytes());
+        let code = Code::new(KEPT_SOURCE).map_err(|_| ImportError::Internal("code"))?;
+        report.metadata(code, &UntrustedText::new(&said));
     }
     // The checked copy of the tree, before it is made.
     finished(env, budget.charge_alloc(tree_copy_cost(env.tree), Position::byte(digest.bytes())))?;
@@ -2173,7 +2185,13 @@ fn prepare_with<R: Reader + ?Sized>(
     }
     let settings = settings_digest(&options, length)?;
     let settings = earlier.is_none().then_some(&settings);
-    let (ids, first) = entity_ids(env, &digest.sha256(), &stage, entities.iter().map(|e| e.index), settings)?;
+    let ids = entity_ids(env, &digest.sha256(), &stage, entities.iter().map(|e| e.index), settings);
+    let (ids, first) = ids.map_err(|e| match e {
+        ImportError::AlreadyImported { id, name, .. } => {
+            ImportError::AlreadyImported { id, name, keep: params.keep_source }
+        }
+        e => e,
+    })?;
     if let Some(first) = first {
         let code = Code::new(IMPORTED_AGAIN).map_err(|_| ImportError::Internal("warning code"))?;
         let name: String = first.name().as_untrusted_str().chars().take(MAX_NAME_IN_TEXT).collect();
@@ -2259,7 +2277,10 @@ fn keep(
         false => IoError::Io { kind: e.kind(), at: Position::byte(0) }.into(),
     };
     file.seek(SeekFrom::Start(0)).map_err(failed)?;
-    let mut again = Again { inner: CancelRead { inner: file, cancel: env.cancel }, hash: Sha256::new(), bytes: 0 };
+    // One byte more than was read shows that the file has grown; the rest of it is not wanted.
+    let left = read.bytes().saturating_add(1);
+    let inner = CancelRead { inner: file, cancel: env.cancel };
+    let mut again = Again { inner, hash: Sha256::new(), bytes: 0, left };
     let address = match blobs {
         Some(blobs) => finished(env, blobs.put_from(&mut again))?,
         None => stream_address(&mut again).map_err(failed)?.ok_or(ImportError::Internal("address of the file"))?,
@@ -2276,13 +2297,17 @@ struct Again<'s> {
     inner: CancelRead<'s>,
     hash: Sha256,
     bytes: u64,
+    /// How much may still be read.
+    left: u64,
 }
 
 impl Read for Again<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let n = self.inner.read(buf)?;
+        let most = buf.len().min(usize::try_from(self.left).unwrap_or(usize::MAX));
+        let n = self.inner.read(buf.get_mut(..most).unwrap_or_default())?;
         self.hash.update(buf.get(..n).unwrap_or_default());
         self.bytes = self.bytes.saturating_add(len64(n));
+        self.left = self.left.saturating_sub(len64(n));
         Ok(n)
     }
 }
@@ -2294,8 +2319,12 @@ fn needs_the_file(env: &ImportEnv<'_>, event: &ImportEvent) -> Option<ImportErro
     let Some(CValue::Str(wanted)) = provenance.get("sha256") else { return None };
     let here = || -> Option<bool> {
         let mut file = env.roots.resolve_import(env.principal, &event.source.as_handle()?.to_string()).ok()?.file;
-        let mut again =
-            Again { inner: CancelRead { inner: &mut file, cancel: env.cancel }, hash: Sha256::new(), bytes: 0 };
+        let mut again = Again {
+            inner: CancelRead { inner: &mut file, cancel: env.cancel },
+            hash: Sha256::new(),
+            bytes: 0,
+            left: u64::MAX,
+        };
         io::copy(&mut again, &mut io::sink()).ok()?;
         Some(Digest::from_bytes(again.hash.finalize().into()).as_str() == wanted)
     };
@@ -2597,6 +2626,15 @@ mod tests {
             let bytes: Vec<u8> = (0..n).map(|i| (i % 253) as u8).collect();
             assert_eq!(stream_address(&mut &*bytes).unwrap(), content_address(&bytes), "{n}");
         }
+    }
+
+    #[test]
+    fn a_file_that_grows_is_not_followed() {
+        let mut endless = io::repeat(7);
+        let inner = CancelRead { inner: &mut endless, cancel: None };
+        let mut again = Again { inner, hash: Sha256::new(), bytes: 0, left: 100_001 };
+        assert_eq!(io::copy(&mut again, &mut io::sink()).unwrap(), 100_001);
+        assert_eq!(again.bytes, 100_001);
     }
 
     #[test]

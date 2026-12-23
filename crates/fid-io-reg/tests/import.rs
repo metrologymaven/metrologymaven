@@ -12,7 +12,7 @@ use fid_io_reg::env::import::command::{format_def, import_file_def};
 use fid_io_reg::env::import::conformance::{check, Fixture};
 use fid_io_reg::env::import::{
     entity_cost, import_file_id, register_import_events, BlobSink, Fault, ImportCommand, ImportEnv, ImportError,
-    ImportEvent, ImportFile, ImportParams, ImportRun, ImportSource, MemoryBlobs, Reader, StageSink,
+    ImportEvent, ImportFile, ImportParams, ImportRun, ImportSource, MemoryBlobs, PreparedImport, Reader, StageSink,
     MAX_IMPORT_ENTITIES, MAX_JSON_BYTES, PROVENANCE_META_KEY, SETTINGS_META_KEY,
 };
 use fid_io_reg::prov::{
@@ -1220,6 +1220,22 @@ fn the_file_is_kept_when_that_is_asked_for() {
     let (plain, kept) = (import(false), import(true));
     assert!(plain.0.is_none() && kept.0.is_some());
     assert_eq!(plain.1, kept.1);
+
+    // The answer says it, and wanting it afterwards is refused with what to do then.
+    let mut tree = project();
+    let mut params = ImportParams::new("root://in/ok.ftp");
+    let first = cmd.prepare(&environment, &params, None).unwrap();
+    let said = |p: &PreparedImport| format!("{:?}", p.report().to_cvalue());
+    assert!(!said(&first).contains("kept"));
+    tree.apply_commit(first.events()).unwrap();
+    params.keep_source = true;
+    assert!(said(&cmd.prepare(&environment, &params, None).unwrap()).contains("bytes, is kept in the project"));
+    let environment = env(&reg, &roots, &tree, Principal::Agent);
+    let e = cmd.prepare(&environment, &params, None).unwrap_err();
+    assert!(e.code() == "id_collision" && e.to_string().contains("undo that one, then import"), "{e}");
+    params.keep_source = false;
+    let e = cmd.prepare(&environment, &params, None).unwrap_err();
+    assert!(e.code() == "id_collision" && e.to_string().contains("so use that one"), "{e}");
 }
 
 /// A replay without the file says which file it needs. It does not say that the entry is wrong.

@@ -33,7 +33,7 @@ fn files_of_other_programs_come_in() {
 
     let mut files: Vec<String> =
         fs::read_dir(&from).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
-    files.retain(|f| f != "make.py");
+    files.retain(|f| f != "make.py" && f != "README.md");
     files.sort();
     assert!(files.len() >= 40);
     let mut refused = Vec::new();

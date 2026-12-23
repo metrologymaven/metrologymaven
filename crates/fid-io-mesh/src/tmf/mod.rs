@@ -81,6 +81,10 @@ impl Error {
         Self { code: "limit_exceeded", limit: Some(kind), text: None }
     }
 }
+/// A file that breaks the rules, with what is wrong and what to do.
+fn fault(text: impl Into<String>) -> Error {
+    Error { code: "malformed", limit: None, text: Some(text.into()) }
+}
 impl From<&'static str> for Error {
     fn from(code: &'static str) -> Self {
         Self { code, limit: None, text: None }
@@ -109,7 +113,13 @@ const UNITS: [(LengthUnit, &str); 6] = [
     (LengthUnit::Ft, "foot"),
 ];
 fn to_unit(s: &str) -> TmfResult<LengthUnit> {
-    UNITS.iter().find(|(_, name)| *name == s).map(|p| p.0).ok_or_else(|| "malformed".into())
+    UNITS.iter().find(|(_, name)| *name == s).map(|p| p.0).ok_or_else(|| {
+        let s: String = s.chars().take(40).collect();
+        fault(format!(
+            "the file gives its lengths in \"{s}\", which is no unit of 3MF. Set the unit in the program that wrote \
+             it, for example to millimetres, and export it again"
+        ))
+    })
 }
 fn unit_name(unit: LengthUnit) -> TmfResult<&'static str> {
     UNITS.iter().find(|p| p.0 == unit).map(|p| p.1).ok_or_else(|| "unit_unsupported".into())
@@ -193,6 +203,10 @@ impl import::Reader for Codec {
             return Err(sink.reject("too_many_objects", None, [why]));
         }
         sink.declare_unit(model.declared);
+        if !model.unit_given {
+            let said = "the file gives no unit; 3MF then means millimetres";
+            report.metadata(Code::new("unit").map_err(|_| bad("code"))?, &UntrustedText::new(said));
+        }
         sink.declare("model_unit", UntrustedText::new(model.declared.symbol()));
         if model.ignored_extensions > 0 {
             report.count(&TypeName::new("mesh.ignored_extension").map_err(|_| bad("type"))?, model.ignored_extensions);

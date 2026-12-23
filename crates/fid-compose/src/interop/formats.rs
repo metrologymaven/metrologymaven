@@ -11,7 +11,8 @@ use fid_io_cloud::doc::{Role, LOAD_BYTES};
 use fid_io_cloud::{e57, las, ptx};
 use fid_io_mesh::{obj, ply, staged::Staged, stl, tmf};
 use fid_io_reg::detect::{list, OriginFilter};
-use fid_io_reg::env::import::{PreparedImport, IMPORT_FILE};
+use fid_io_reg::env::import::{ImportError, PreparedImport, IMPORT_FILE};
+use fid_io_reg::report::FormatId;
 use fid_io_reg::roots::Direction;
 use fid_scan_cmd::Element;
 
@@ -85,10 +86,7 @@ pub(crate) fn assets(host: &Host) -> Result<&Assets, BusError> {
 /// The refusal of an import, under the bus code of its kind.
 pub(crate) fn import_refused(e: fid_io_reg::env::import::ImportError) -> BusError {
     let (family, reason) = e.bus_code();
-    // Some texts begin with the code, others are a sentence.
-    let (code, text) = (e.code(), e.to_string());
-    let detail = if text.starts_with(code) { text } else { format!("{code}: {text}") };
-    BusError::from_wire(family, reason, &detail).unwrap_or_else(|| bad(&e))
+    BusError::from_wire(family, reason, &super::refusals::text(&e)).unwrap_or_else(|| bad(&e))
 }
 
 pub(super) fn import(
@@ -131,7 +129,10 @@ pub(super) fn import(
         other => return Err(failure(format!("no reader for {other}"))),
     };
     let plan = command.prepare(&env, &params, Some(&mut blobs)).map_err(|e| match e.code() {
-        "format_unknown" if generic => unknown_format(&reg, &params),
+        "format_unknown" if generic => unknown_format(&reg, &params, |format| {
+            let named = ImportParams { format: Some(format.clone()), dry_run: true, ..params.clone() };
+            command.prepare(&env, &named, None).err()
+        }),
         _ => import_refused(e),
     })?;
     staged(view, &plan, &blobs)
@@ -139,12 +140,29 @@ pub(super) fn import(
 
 /// Many files do not say what they are. The refusal names the formats of files with that extension,
 /// or all of them when the caller named one that does not exist.
-fn unknown_format(reg: &fid_io_reg::Registry, params: &ImportParams) -> BusError {
+///
+/// When only one format has the extension, `read` tries it: a file that was cut off no longer looks like
+/// what it is, and its reader can say what is wrong.
+fn unknown_format(
+    reg: &fid_io_reg::Registry,
+    params: &ImportParams,
+    read: impl FnOnce(&FormatId) -> Option<ImportError>,
+) -> BusError {
     let extension = fid_io_reg::detect::extension_of(&params.source).filter(|_| params.format.is_none());
     let fits = |d: &&fid_io_reg::FormatDescriptor| extension.as_ref().is_none_or(|e| d.extensions().contains(e));
     let found = reg.list(Direction::Import, OriginFilter::Any).into_iter().filter(fits).map(|d| d.id().as_str());
     let command = |id: &str| fid_io_formats::OWN_COMMAND_ONLY.iter().find(|(f, _)| *f == id).map(|(_, c)| *c);
     let (other, own): (Vec<&str>, Vec<&str>) = found.partition(|id| command(id).is_some());
+    if let ([only], [], Some(ending)) = (own.as_slice(), other.as_slice(), &extension) {
+        if let Some(e) = FormatId::new(only).ok().and_then(|f| read(&f)) {
+            if matches!(e.code(), "malformed" | "truncated_file" | "checksum_mismatch") {
+                let detail =
+                    format!("{} The file ends in .{ending} and was read as {only}", dot(super::refusals::text(&e)));
+                let (family, reason) = e.bus_code();
+                return BusError::from_wire(family, reason, &detail).unwrap_or_else(|| bad(&e));
+            }
+        }
+    }
     let mut ways = Vec::new();
     if !own.is_empty() {
         ways.push(format!("give the format: {}", own.join(" or ")));
@@ -154,9 +172,16 @@ fn unknown_format(reg: &fid_io_reg::Registry, params: &ImportParams) -> BusError
     }
     let why = match &params.format {
         Some(format) => format!("there is no format {}", format.as_str()),
-        None => "the file does not say what it is".into(),
+        None => "the file does not begin as a file of a known format does. It may be damaged or cut off".into(),
     };
     bad(format!("format_unknown: {why}; {}", ways.join(", or ")))
+}
+
+fn dot(mut text: String) -> String {
+    if !text.ends_with(['.', ')']) {
+        text.push('.');
+    }
+    text
 }
 
 /// A result file needs more than a reader: name the command that has it.

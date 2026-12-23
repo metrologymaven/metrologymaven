@@ -652,3 +652,27 @@ fn warnings_and_a_failed_run_have_lines_of_their_own() {
     env.result = Some(parse(coded).unwrap());
     assert!(render_human(&env).ends_with("\nwarning: notice: not certified\n"));
 }
+
+/// The warnings of an import are printed with its report, and not a second time with those that any answer can have.
+#[test]
+fn a_warning_of_an_import_is_printed_once() {
+    let detail = r#"{"text":"the unit was not stated","truncated":false}"#;
+    let warnings =
+        format!(r#""warnings":[{{"code":"unit_assumed","detail":{detail},"pos":null}}],"warnings_total":"1""#);
+    let import = format!(r#"{{"created":[],"entity_counts":{{"geo.mesh":"1"}},{warnings}}}"#);
+    let compared = format!(r#"{{"outputs":[],"report":{{"valid":3,{warnings}}}}}"#);
+    for result in [import, compared] {
+        let text = render_human(&Envelope::computed("demo.show_thing@1", parse(result.as_bytes()).unwrap()));
+        let lines: Vec<&str> =
+            text.lines().filter(|l| !l.starts_with("result: ") && l.contains("the unit was not stated")).collect();
+        assert_eq!(lines, ["warning[unit_assumed]: the unit was not stated"], "{text}");
+    }
+}
+
+/// What an export says of its file that is no warning is a line of its own.
+#[test]
+fn a_note_of_an_export_is_a_line() {
+    let result = r#"{"bytes":"84","lossy":[],"notes":["written in millimetres"],"warnings":[],"warnings_total":"0"}"#;
+    let text = render_human(&Envelope::computed("export.mesh_stl@1", parse(result.as_bytes()).unwrap()));
+    assert_eq!(text.lines().filter(|l| *l == "written in millimetres").count(), 1, "{text}");
+}

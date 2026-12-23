@@ -184,3 +184,55 @@ fn components_do_not_multiply_without_limit() {
         assert!(kib < 512 << 10, "{peak}");
     }
 }
+/// The archive with the checks of its parts worked out again. The parts are stored as they are.
+fn resealed(mut file: Vec<u8>) -> Vec<u8> {
+    let number = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+    let (mut at, mut checks) = (0, Vec::new());
+    while file[at..].starts_with(b"PK\x03\x04") {
+        let names = number(&file, at + 26);
+        let from = at + 30 + (names & 0xffff) as usize + (names >> 16) as usize;
+        let to = from + number(&file, at + 18) as usize;
+        checks.push(crc32fast::hash(&file[from..to]).to_le_bytes());
+        file[at + 14..at + 18].copy_from_slice(checks.last().unwrap());
+        at = to;
+    }
+    for check in checks {
+        assert!(file[at..].starts_with(b"PK\x01\x02"));
+        file[at + 16..at + 20].copy_from_slice(&check);
+        at += 46 + [28, 30, 32].map(|i| (number(&file, at + i) & 0xffff) as usize).iter().sum::<usize>();
+    }
+    file
+}
+/// A refusal says what is wrong and what to do, and a file without a unit is said to be in millimetres.
+#[test]
+fn a_refusal_says_what_is_wrong() {
+    // `write` stores the parts as they are, so a text of the same length can take the place of another.
+    let good = write(&load("cube_mm").unwrap().items, Some(LengthUnit::Mm)).unwrap();
+    let open = |bytes: &[u8]| read(bytes, None, false, &mut budget());
+    assert!(open(&good).unwrap().unit_given);
+    let with = |from: &str, to: &str| {
+        assert_eq!(from.len(), to.len());
+        let at = good.windows(from.len()).position(|w| w == from.as_bytes()).unwrap();
+        let mut file = good.clone();
+        file[at..at + to.len()].copy_from_slice(to.as_bytes());
+        resealed(file)
+    };
+    for (file, holds) in [
+        (with("\"millimeter\"", "\"furlongish\""), "gives its lengths in \"furlongish\""),
+        (with("objectid=\"1\"", "objectid=\"9\""), "places the object 9, which is not in it"),
+        (with("v1=\"0\"", "v1=\"9\""), "names the point 9, and the object has 8 points"),
+        (with("x=\"0\"", "x=\",\""), "\",\" stands where a number should be"),
+        (good[..good.len() / 2].to_vec(), "the end of the file is missing"),
+        (b"not a 3MF file, and far too short".to_vec(), "the end of the file is missing"),
+        (fs::read(dir().join("cycle.3mf")).unwrap(), "contains itself"),
+    ] {
+        let e = open(&file).unwrap_err();
+        let text = e.text.clone().unwrap_or_default();
+        assert!(
+            e.code == "malformed" && text.contains(holds) && text.contains("xport") && text.contains("again"),
+            "{holds}: {e:?}"
+        );
+    }
+    let bare = open(&with("unit=\"millimeter\"", "                 ")).unwrap();
+    assert!(!bare.unit_given && bare.unit == LengthUnit::Mm);
+}
