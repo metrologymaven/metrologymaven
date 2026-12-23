@@ -40,7 +40,7 @@ interpretation: provisional
 - **REQ-UNC.INST.MPE.CMM.MODEL-003** If the task is a diameter and the size error is not given, or it is a length and the size error is given, then the command shall be refused.
 - **REQ-UNC.INST.MPE.CMM.MODEL-004** If the repeatability is missing or not greater than zero, then the command shall be refused, and no value shall be suggested.
 - **REQ-UNC.INST.MPE.CMM.MODEL-005** The answer shall name each term with its clause and assumption, what is not in the model, and shall show the limit and the standard uncertainty for a length that the caller names.
-- **REQ-UNC.INST.MPE.CMM.MODEL-007** If a measured value is negative, then an evaluation with this model shall be refused, because the length error would shrink with it.
+- **REQ-UNC.INST.MPE.CMM.MODEL-007** If a measured value or its lower limit is negative, then an evaluation with this model shall be refused, because the value is then no length and the length error would shrink with it. The answer shall say that the value has to be the whole length.
 - **REQ-UNC.INST.MPE.CMM.MODEL-006** The command shall store nothing.
 
 ## Acceptance criteria
@@ -50,7 +50,7 @@ interpretation: provisional
 - **AC-3** Given `1.5+3L/1000`, `1,5 + L/333`, `1.5`, `2.5 + L / 300 um` and ` 1.5 + L/333 `, then each is read or refused as REQ-002 says, also in brackets and with a sign for both sides; a decimal comma and a blank inside a number are refused and not read as another number.
 - **AC-4** (error path) Given a size error for a length, none for a diameter, no repeatability or an unknown task, then each is refused, and the journal has no new entry.
 - **AC-5** Given the answer, then its terms and clauses are those of `mpe-map/cmm-tactile@0.1.0`.
-- **AC-7** Given a measured -300 mm, then `value_negative`; given a repeatability or a size error above 1 mm, then `bad_uncertainty`.
+- **AC-7** Given a measured -300 mm, or a deviation of 4 um with the limits -5 um and 5 um, then `value_negative`; given a repeatability or a size error above 1 mm, then `bad_uncertainty`.
 - **AC-6** Given the model bound to a result, then no mark holds back a release for a size that is fixed, because none is.
 
 ## Design
