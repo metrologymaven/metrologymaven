@@ -269,7 +269,8 @@ fn the_worst_triangle_comes_first() {
         let pc = derive_pcurves(&body, DEFAULT_TOL_M).unwrap();
         let et = tessellate_edges(&body, &pc, &EdgeTessParams::new(5e-6, 0.2).unwrap()).unwrap();
         let Some(EntityIx::Face(f)) = body.lookup(&body.faces()[0].id().clone()) else { panic!() };
-        let mut m = mesh_face(&body, &pc, &et, f, &FaceMeshParams::new(1e-5).unwrap()).unwrap();
+        // Coarse enough that the face mesher does not put its seeds closer for the detail.
+        let mut m = mesh_face(&body, &pc, &et, f, &FaceMeshParams::new(1e-4).unwrap()).unwrap();
         let max_tris_face = m.tris().len() + more;
         let result = refine_face(&mut m, &body, RefineParams { max_tris_face, ..RefineParams::new(1e-5, 0.2) });
         (m, result)

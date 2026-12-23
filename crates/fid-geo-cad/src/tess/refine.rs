@@ -52,7 +52,7 @@ use std::collections::{BTreeMap, BinaryHeap};
 
 use super::cut::Chart;
 use super::edge::angle;
-use super::face::{abs, cross, dot3, eval1, norm3, sub3, Cdt, FaceMesh, VertexRef, DEFAULT_MAX_WORK, NONE};
+use super::face::{abs, cross, dot3, norm3, sub3, unit_normal, Cdt, FaceMesh, VertexRef, DEFAULT_MAX_WORK, NONE};
 use super::hull::Hull;
 use super::predicates::orient;
 use crate::topo::model::{Body, FaceIx, Sense, TopologyId};
@@ -209,11 +209,7 @@ impl Work<'_> {
 
     /// The unit normal of the surface, in the direction of the chart.
     fn surface_normal(&self, uv: [f64; 2]) -> Option<[f64; 3]> {
-        let (_, su, sv) = eval1(self.surf, uv).ok()?;
-        let n = cross(su, sv);
-        let (len, a, b) = (norm3(n)?, norm3(su)?, norm3(sv)?);
-        // Where the lines of one parameter meet in a point there is no normal, but for rounding.
-        (len > 1e-9 * (a * b) && len > 0.0).then(|| n.map(|x| x / len))
+        unit_normal(self.surf, uv, self.metric)
     }
 
     /// The largest angle between a triangle and the surface at its corners and at its middle; infinite for one

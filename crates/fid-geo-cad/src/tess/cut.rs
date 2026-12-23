@@ -37,8 +37,8 @@ use core::cmp::Ordering;
 
 use super::edge::angle;
 use super::face::{
-    abs, cross, dot3, eval1, metric_at, norm3, round_k, seed_grid, spend, sub3, uv_box, BPt, FaceMeshParams, Fail,
-    Poly, JOIN_REL,
+    abs, dot3, metric_at, norm3, round_k, seed_grid, spend, sub3, unit_normal, uv_box, BPt, FaceMeshParams, Fail, Poly,
+    JOIN_REL,
 };
 use super::predicates::orient;
 use crate::topo::pcurve::{hypot, larger, Surf};
@@ -846,6 +846,13 @@ pub(super) fn divide_pole_lines(s: Surf<'_>, poly: &mut Poly, x0: f64, w: f64, n
     }
 }
 
+/// How far the surface at the middle of a line of the chart is from the middle of its chord.
+fn sagitta(s: Surf<'_>, a: [f64; 2], b: [f64; 2]) -> Option<f64> {
+    let middle = s.point(core::array::from_fn(|i| 0.5 * (a[i] + b[i]))).ok()?;
+    let (p, q) = (s.point(a).ok()?, s.point(b).ok()?);
+    norm3(core::array::from_fn(|i| middle[i] - 0.5 * (p[i] + q[i])))
+}
+
 /// Whether `q` is inside the polygon `c`; `None` when it is on it.
 fn holds(c: &[[f64; 2]], q: [f64; 2]) -> Option<bool> {
     let mut inside = false;
@@ -1041,16 +1048,11 @@ fn open_with(job: Job<'_>, loops: &[(Poly, [i64; 2])], aside: &[bool], work: &mu
     let metric = metric_at(s, lo, hi)?;
     let h = seed_grid(s, lo, hi, metric, params, None)?.spacing.map(|x| x.0);
     let apex = matches!(s, Surf::A(AnalyticSurface::Cone(_)));
-    let between = |a: [f64; 2], b: [f64; 2], i: usize, n: usize| -> [f64; 2] {
-        core::array::from_fn(|c| a[c] + ((b[c] - a[c]) * i as f64) / n as f64)
-    };
+    let along = |a: [f64; 2], b: [f64; 2], x: f64| -> [f64; 2] { core::array::from_fn(|c| a[c] + (b[c] - a[c]) * x) };
+    let between = |a: [f64; 2], b: [f64; 2], i: usize, n: usize| along(a, b, i as f64 / n as f64);
     // The largest angle between the normals at the ends of a part.
     let bend = |a: [f64; 2], b: [f64; 2], n: usize| -> f64 {
-        let normal = |i: usize| {
-            let (_, su, sv) = eval1(s, between(a, b, i, n)).ok()?;
-            let n = cross(su, sv);
-            norm3(n).filter(|&l| l > 1e-9 * norm3(su).unwrap_or(0.0) * norm3(sv).unwrap_or(0.0)).map(|_| n)
-        };
+        let normal = |i: usize| unit_normal(s, between(a, b, i, n), metric);
         let normals: Vec<_> = (0..=n).map(normal).collect();
         normals.windows(2).fold(0.0, |most, w| match w {
             [Some(p), Some(q)] => larger(most, angle(*p, *q)),
@@ -1076,18 +1078,41 @@ fn open_with(job: Job<'_>, loops: &[(Poly, [i64; 2])], aside: &[bool], work: &mu
         }
         n
     };
-    // First new point of each cut and its number of parts.
-    let mut lines: Vec<(u64, usize)> = Vec::with_capacity(net.cuts.len());
+    // First new point of each cut, its number of parts, and how much of it the last one is.
+    let mut lines: Vec<(u64, usize, f64)> = Vec::with_capacity(net.cuts.len());
+    let to = |i: usize, n: usize, last: f64| i as f64 / (n - 1).max(1) as f64 * (1.0 - last);
     for c in &net.cuts {
         let ends = (net.uv(At { p: c.a, k: [0, 0] }), net.uv(At { p: c.b, k: c.k }));
         let (Some(a), Some(b)) = ends else {
             return Err(Fail::Cut);
         };
-        let ruling = apex && net.pole.get(c.b).copied().flatten().is_some();
-        let n = if ruling { 1 } else { parts(a, b) };
-        lines.push((first_new + new_points.len() as u64, n));
+        let at_pole = net.pole.get(c.b).copied().flatten().is_some();
+        let long = hypot((b[0] - a[0]) * metric[0], (b[1] - a[1]) * metric[1]).unwrap_or(0.0);
+        let (n, last) = match h {
+            _ if apex && at_pole => (1, 1.0),
+            // Nearer to a pole than the seeds, a point would stand between the cut and the pole's line:
+            // triangles would join the pole with the point before it.
+            Some(h) if at_pole && long > h => {
+                // The chart's lengths are rounded, so the arc itself is measured.
+                let mut last = h / long;
+                for _ in 0..4 {
+                    let off = sagitta(s, along(a, b, 1.0 - last), b).ok_or(Fail::SurfaceEval)?;
+                    if off <= 0.9 * params.chordal_m {
+                        break;
+                    }
+                    last *= 0.8;
+                }
+                (1 + parts(a, along(a, b, 1.0 - last)), last)
+            }
+            _ if at_pole => (1, 1.0),
+            _ => {
+                let n = parts(a, b);
+                (n, 1.0 / n as f64)
+            }
+        };
+        lines.push((first_new + new_points.len() as u64, n, last));
         for i in 1..n {
-            new_points.push(s.point(between(a, b, i, n)).map_err(|_| Fail::SurfaceEval)?);
+            new_points.push(s.point(along(a, b, to(i, n, last))).map_err(|_| Fail::SurfaceEval)?);
         }
     }
     let mut poly: Vec<BPt> = Vec::new();
@@ -1099,11 +1124,12 @@ fn open_with(job: Job<'_>, loops: &[(Poly, [i64; 2])], aside: &[bool], work: &mu
         match step {
             Step::Loop(k) => kind = k,
             Step::Cut(i) => {
-                let &(first, n) = lines.get(i / 2).ok_or(Fail::Cut)?;
+                let &(first, n, tail) = lines.get(i / 2).ok_or(Fail::Cut)?;
                 // Both sides divide the cut from its own first end.
                 for m in 1..n {
                     let q = if i % 2 == 0 { m } else { n - m };
-                    let p = if i % 2 == 0 { between(last, uv, q, n) } else { between(uv, last, q, n) };
+                    let (a, b) = if i % 2 == 0 { (last, uv) } else { (uv, last) };
+                    let p = along(a, b, to(q, n, tail));
                     poly.push(BPt { ix: first + q as u64 - 1, uv: p, tag: (0, 0) });
                     kinds.push(false);
                 }
