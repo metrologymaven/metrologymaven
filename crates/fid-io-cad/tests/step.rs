@@ -224,7 +224,7 @@ fn parts_of_another_cad_kernel_are_imported_whole() {
                     let part = ["torus_cut", "torus_part"].contains(&name.as_str());
                     assert!(!unknown || whole || part, "{name}");
                     let crease = plan.report().warnings().iter().any(|w| w.code.as_str() == "face_not_comparable");
-                    assert_eq!(crease, name.starts_with("revolve") || name == "ellipse_prism", "{name}");
+                    assert_eq!(crease, name.starts_with("revolve") || *name == "ellipse_prism", "{name}");
                     assert_eq!(plan.comparable(0), !unknown && !crease, "{name}");
                     if part && unknown {
                         assert_eq!(plan.size(0).unwrap().extent, None, "{name}");

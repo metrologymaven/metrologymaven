@@ -17,7 +17,7 @@
 
 use crate::doc::{self, BlobRef, CadDoc, ELEMENT_TYPE};
 use fid_canon::CValue;
-use fid_geo_cad::{Defect, DefectKind, EntityIx, TopologyId};
+use fid_geo_cad::{Defect, DefectKind, TopologyId};
 use fid_geo_frame::Rigid;
 use fid_io_reg::detect::{Matcher, Origin, Phase, Signature, VersionRange};
 use fid_io_reg::env::import::{unit_differs, Counted, ElementSize, ImportCommand, ImportError, Reader, StageSink};
@@ -27,7 +27,7 @@ use fid_io_reg::{
     Budget, DetectError, Direction, FormatDescriptor, IoError, LimitKind, LimitRequest, Position, Principal, Registry,
     UntrustedText,
 };
-use fid_io_step::brep::{extent, Adjustment, AdjustmentCode, BrepBuild, BrepError, BrepOptions, Omitted, StepBody};
+use fid_io_step::brep::{extent, AdjustmentCode, BrepBuild, BrepError, BrepOptions, Omitted, StepBody};
 use fid_io_step::{
     build_bodies, parse_with, read_products, resolve_header, AsmError, HeaderError, HeaderOptions, P21File,
     ParseOptions, ProductTree, StepError, StepHeaderInfo,
