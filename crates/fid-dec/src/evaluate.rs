@@ -432,7 +432,7 @@ pub fn evaluate(
     with_risk: bool,
 ) -> Result<(DecisionView, Option<DecisionRule>), DecError> {
     let now = inputs.declarations.in_force(result)?;
-    let warnings = now.warnings();
+    let (warnings, much_smaller) = (now.warnings(), now.much_smaller());
     let InForce { statement, coverage_p, k_assumed, not_used, declared_not_used, replaced } = now;
     let measured = result.value.as_ref().ok().map(|v| v.nearest);
     let guard = guard_uncertainty(&statement, coverage_p, measured)?;
@@ -486,7 +486,7 @@ pub fn evaluate(
     if not_used.is_some() {
         flags.push("calculated_not_used".to_owned());
     }
-    if !warnings.is_empty() {
+    if much_smaller {
         flags.push(MUCH_SMALLER.to_owned());
     }
     if statement.expanded().is_none() && matches!(guard, GuardU::Known { .. }) {

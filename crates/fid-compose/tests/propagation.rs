@@ -907,6 +907,14 @@ fn an_attached_uncertainty_is_that_of_one_measurement() {
         assert!(warnings[0].contains("less than half of another one"), "{warnings:?}");
         assert!(warnings[1].contains("0.000002 mm is smaller than length measuring machines reach"), "{warnings:?}");
     }
+    // The flag is about the first of the two warnings only.
+    let declared = [("char", s("C02")), ("U", s("0.05")), ("unit", s("um")), ("source", s("cert"))];
+    assert_eq!(texts(&p.done(false, "unc.declare_uncertainty@1", &declared), "warnings").len(), 1);
+    let flagged = |id: &str| {
+        let d = p.done(false, "decide.evaluate_rule@1", &[("result", s(id))]);
+        (texts(&d, "warnings").len(), texts(&d, "flags").contains(&"uncertainty_much_smaller".to_owned()))
+    };
+    assert_eq!((flagged("C01"), flagged("C02")), ((2, true), (1, false)));
     // Also once that stage is removed: its data stays in the project.
     p.done(true, "project.remove_stage@1", &[("stage", s(&removed))]);
     assert_eq!(shown(&explain(&p)), first);
