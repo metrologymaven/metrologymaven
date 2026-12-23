@@ -57,7 +57,10 @@ So the command that is there to name the damage is the first one that stops, and
 
 10. **A damaged project opens for reading, for somebody who asks for it** (`--damaged` on the command line). Its state is what the sound entries give. Left out is an entry whose payload is damaged or gone, one that names something which such an entry wrote, and one that does not apply without them. If a header is lost, the state is the one before it: nobody knows what came next on that branch.
 11. **Nobody is given such a state as if it were whole.** An answer has no place for a warning today, so a state with gaps is never shown without having been asked for. The warning on standard error names the first damaged entry and the number of entries left out. Without `--damaged` each command is refused with the damage. A command that names something which a left-out entry wrote is refused with that entry, and not with "not found". Reports, packages, result lists, statistics, copies of the project and a program made from its journal are refused, since none of them can say yet that something is missing.
-    - If the entry that made the project is damaged, or its place in the chain cannot be told, only the history can be looked at.
+    - What a lost entry changed or deleted is shown as it was before. The warning says how many such elements there are and names the first ten. If a header is lost, the warning says that all of it may have changed since.
+    - If the entry that made the project is damaged, or its place in the chain cannot be told, only the history can be looked at. If nothing is left that says what an entry was, the warning says that the project may be a saved copy and this a state of the original.
+    - The branches and the runs cannot be listed, since both are read from whole entries only. A list of the entries ends with an error at the first damaged header; the ones before it can be listed with an upper bound.
+    - Up to 16 times an entry is found that does not apply without the others. With more, only the history can be looked at. The changes of layers and groups of CAD parts count as one, because each holds the digest of all before it: without one of them, no later one applies. Each time the whole journal is read again, and nothing can cancel that, as with every opening.
     - An agent's session and the desktop app do not offer it yet. An agent can look at the history.
 12. Nothing is recalculated without a word. A value whose source file is damaged is still the recorded value; the replay says that it cannot be repeated (`NOT_REPLAYABLE`).
 13. A stored file that no entry names, whole or cut short, is no damage and closes nothing. An import that brings the same file again writes it whole.
@@ -81,7 +84,7 @@ So the command that is there to name the damage is the first one that stops, and
 
 ## Order of the work
 
-Built on 2026-12-23: parts 1, 2 and 3. Then part 4. Until that is built, a project whose state cannot be read cannot be written either, and the refusal says that a sound copy is the way. So nothing can be exported from it, since an export is an entry too. A project whose damage the state does not meet still opens for writing, as it did before.
+Built on 2026-12-23: parts 1, 2 and 3. Then part 4. Until that is built, a project whose state cannot be read cannot be written either, and the refusal says that a sound copy is the way. So nothing can be exported from it, since an export is an entry too. What is not met by reading the state is looked for as well when a project is opened, for reading and for writing: each header with its columns and its link, the row of each payload, the checkpoints, and every row that names an entry. So a project that has lost its last entries is refused, and the next entry cannot cover the loss. Only a file that an entry refers to is not looked at.
 
 ## Options
 
