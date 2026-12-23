@@ -13,11 +13,10 @@ correlate 1 1
 decide 0 7
 device 0 1
 doctor 0 2
-export 9 5
 expr 2 1
 fit 0 28
 geo 88 37
-import 12 5
+import 2 1
 job 5 4
 journal 0 15
 mesh 0 6
