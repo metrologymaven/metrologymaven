@@ -21,10 +21,11 @@ use std::ops::Range;
 /// The command of this export.
 pub const EXPORT_HTML: &str = "report.export_html@1";
 /// The renderer in the metadata record. The version changes whenever the same report gives other bytes.
-const RENDERER: (&str, &str) = ("html", "1.2.0");
+const RENDERER: (&str, &str) = ("html", "1.3.0");
 /// Errors of the export: the blocks are read as for the PDF, and the file is written as every export is.
 pub type HtmlExportError = PdfExportError;
 
+/// On paper a table is as wide as the page. Half of its outer line lies outside of it, so the page keeps a pixel for that.
 const STYLE: &str = "\
 body{font:14px/1.4 sans-serif;color:#111;background:#fff;margin:2em auto;max-width:70em;padding:0 1em}\
 h1{font-size:1.4em}table{border-collapse:collapse;margin:1em 0}\
@@ -32,7 +33,7 @@ th,td{border:1px solid #888;padding:.25em .6em;text-align:left;vertical-align:to
 thead th{background:#eee}tbody{border-top:2px solid #555}.w{white-space:nowrap}\
 .s{font-weight:bold}.n{font-size:.85em;margin:.2em 0}.t{white-space:pre-line}\
 .b,p,h1,caption{overflow-wrap:anywhere}@page{margin:10mm}\
-@media print{body{margin:0;padding:0;max-width:none}table{font-size:7.5pt}th,td{padding:.19em .38em}\
+@media print{body{margin:0;padding:0 1px;max-width:none}table{font-size:7.5pt}th,td{padding:.19em .38em}\
 tr{break-inside:avoid}}";
 
 /// The style of forms, only in a file that has one.

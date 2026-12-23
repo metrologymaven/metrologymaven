@@ -121,13 +121,14 @@ fn a_form_has_its_looks() {
 }
 
 /// The looks of forms change nothing for a report without a form. The digests are new since a value outside a form
-/// is marked to stay on one line, and since no row goes over to the next page on paper.
+/// is marked to stay on one line, since no row goes over to the next page on paper, and since the page keeps a pixel
+/// beside the tables on paper, with version 1.3.0 of the renderer.
 #[test]
 fn a_report_without_a_form_stays_as_it_was() {
     let digest = |report: &ResolvedReport| {
         fid_types::Digest::from_bytes(fid_canon::digest_bytes(&html(report).unwrap().0).0).as_str().to_owned()
     };
-    assert_eq!(digest(&bracket()), "sha256:99adc30009aba563c7e7526539db7b38e3f951f42188cb29dee2ca1d4083292f");
+    assert_eq!(digest(&bracket()), "sha256:b6feda1de9b45b6689027997908a2bb88d7685e76598b84d019ce044d498eca7");
     let ResolvedReport { provenance, mut pages, warnings, .. } = bracket();
     let block = pages[0].blocks.iter_mut().find(|b| b.kind.as_str() == "table").unwrap();
     let payload = r#"{"schema":"resolved_table@1","header":["Name",""],
@@ -135,7 +136,7 @@ fn a_report_without_a_form_stays_as_it_was() {
     block.payload = fid_canon::parse(payload.as_bytes()).unwrap();
     assert_eq!(
         digest(&ResolvedReport::finalize(provenance, pages, warnings).unwrap()),
-        "sha256:3d92bcc61a9ec16448645bc9eb09f7595ae539912bf138f29ca90aaecb28d636"
+        "sha256:2867c7074d82aee19c104f7a7a1b9752296655df0c2cec807cec2e05a8a2614d"
     );
 }
 
