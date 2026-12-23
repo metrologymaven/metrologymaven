@@ -406,7 +406,41 @@ fn an_inverted_scan_is_no_second_surface() {
     // The next right one takes its place as well, and nothing is said twice.
     fit(session, &b, &block);
     assert_eq!(drawn(session, [&a, &b, &x]), [false, true, false]);
-    assert!(said(session, "one-place-inverted-last", "inside out").is_empty());
+    assert!(said(session, "one-place-inverted-last", "Check x.3mf").is_empty());
+    assert_eq!(
+        said(session, "one-place-inverted-last", "This scan is inside out, so its values can be wrong").len(),
+        1
+    );
+    assert!(!said(session, "one-place-inverted-last", "x.3mf was compared although it is inside out").is_empty());
+}
+
+/// The way out of a scan that is inside out: one press turns it, the turned one is what the next steps mean, and its
+/// comparison has no doubt that the first one did not have.
+#[test]
+fn an_inverted_scan_is_turned_and_compared() {
+    let make = |folder: &Path| {
+        block(&folder.join("block.3mf"), None);
+        inverted(&folder.join("x.3mf"), 0.3);
+    };
+    let (_project, mut session, [block, x]) = opened("one-place-turned", ["block", "x"], make);
+    let session = &mut session;
+    let by = fit(session, &x, &block);
+    assert_eq!(said(session, "one-place-turned-fitted", "Check x.3mf: it is inside out.").len(), 1);
+    click(session, &mut View3d::cpu(), [1280, 800], "viz.notice/next");
+    assert_eq!(value(session, "mesh"), Some("x.3mf".into()));
+    session.key(Key::Enter, Default::default());
+    assert_eq!(session.dialog(), None);
+    let turned = "x.3mf / With its faces outwards";
+    let selected = session.selection().iter().next().cloned().unwrap();
+    assert_eq!(drawn(session, [&x, &selected]), [false, true]);
+    let filled = entries(session, COMPARE, ["actual", "nominal", "alignment"]);
+    assert_eq!(filled, [Some(turned.into()), Some("block.3mf".into()), Some("x.3mf / Fitted to block.3mf".into())]);
+    compare(session, &selected, &block, &by);
+    let told = |session: &mut Session, words: &str| said(session, "one-place-turned", words).len();
+    assert_eq!((told(session, "Doubtful alignment"), told(session, "inside out, so its values")), (0, 0));
+    session.activate(&format!("viz.tree/{selected}"));
+    assert_eq!(told(session, "Doubts about the alignment: none recorded"), 1);
+    assert_eq!(told(session, "Inside out: "), 0);
 }
 
 /// A new scale for one comparison goes for all with the same target, and the window names the others.

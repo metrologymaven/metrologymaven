@@ -222,6 +222,9 @@ fn is_cad(kind: &str) -> bool {
     matches!(kind, "scan.cad" | "geo.cad_body")
 }
 
+/// Turns the faces of a mesh round.
+const TURN_CMD: &str = "mesh.invert_normals@1";
+
 /// So long after it was turned a part stands still.
 const STANDS: Duration = Duration::from_millis(250);
 
@@ -490,6 +493,8 @@ pub struct Session {
     report_made: Option<String>,
     /// The elements that were listed and those that were selected when the last import was answered.
     imported: Option<(BTreeSet<String>, BTreeSet<String>)>,
+    /// A mesh that was just turned round, until the view has it.
+    turned_mesh: Option<String>,
     fit_is_usable: bool,
     /// The names of the rows of the tree, alone and with what they stand in, to tell cut ones apart.
     names: Vec<String>,
@@ -806,6 +811,7 @@ impl Session {
             written: BTreeSet::new(),
             report_made: None,
             imported: None,
+            turned_mesh: None,
             fit_is_usable: false,
             names: Vec::new(),
             originals: Mutex::new(BTreeMap::from([("viz.viewport/realistic".to_string(), look_hint)])),
@@ -1154,6 +1160,13 @@ impl Session {
         }
         self.place_rows();
         self.tell_fit();
+        if let Some(id) = self.turned_mesh.take() {
+            // It takes the place of the other one wherever a scan is meant.
+            if lock(&self.tree).select(&id, SelectMode::Replace).is_ok() {
+                self.before_fit = None;
+                self.publish();
+            }
+        }
         self.select_new();
         self.save_report();
     }
@@ -1264,14 +1277,22 @@ impl Session {
                 said.push(names::say(self.text.as_ref(), "desktop.view.scale_shared", &args));
             }
         }
+        // That comes first: the numbers after it can be wrong.
+        let mut turn = None;
         for id in std::mem::take(&mut self.inverted) {
             let name = names::path(&lock(&self.tree), &id).unwrap_or_default();
-            said.push(names::say(self.text.as_ref(), "desktop.view.inside_out", &Args::new().with_text("name", name)));
+            said.insert(
+                0,
+                names::say(self.text.as_ref(), "desktop.view.inside_out", &Args::new().with_text("name", name)),
+            );
+            turn = Some(id);
         }
         if !said.is_empty() {
             self.say(&said.join(". "));
             lock(&self.notice).outcome = true;
-            if let Some(command) = next {
+            if let Some(id) = turn {
+                self.offer(TURN_CMD, BTreeMap::from([("mesh".to_string(), CValue::Str(id))]));
+            } else if let Some(command) = next {
                 self.offer(command, BTreeMap::new());
             }
         }
@@ -1408,6 +1429,18 @@ impl Session {
                 aside = self.rooms.aside(moves, scene, &frame.facings, &self.first);
             }
             self.asked.clear();
+        }
+        // A scan and the same one turned round have the same surface, so that the picture would show some of each.
+        for m in frame.made.iter().filter(|m| m.command == TURN_CMD) {
+            let Some(from) =
+                m.from.first().filter(|from| [*from, &m.element].iter().all(|id| there().any(|t| t == *id)))
+            else {
+                continue;
+            };
+            let (back, front) = if self.first.contains(from) { (m.element, *from) } else { (*from, m.element) };
+            if !aside.contains_key(&back) && !aside.contains_key(&front) {
+                aside.insert(back, front);
+            }
         }
         self.aside = aside.iter().map(|(id, of)| (id.to_string(), of.to_string())).collect();
         self.uncovered.retain(|id| self.behind.contains(id) || self.aside.contains_key(id));
@@ -1609,8 +1642,8 @@ impl Session {
                     straight: f.straight,
                     outdated: applied.is_some_and(|a| a.current == Some(false)),
                     no_fit: made.is_some_and(|m| m.alignment.is_none()),
-                    doubtful: applied
-                        .and_then(|a| a.warnings.as_ref())
+                    doubtful: made
+                        .and_then(|m| fits::doubts(self.frame.as_deref()?, m))
                         .is_some_and(|w| w.iter().any(|w| w != fits::ABOVE_BEST)),
                     // A point without a value is neither inside nor outside.
                     outside: f.outside.map(|n| [n, f.samples.saturating_sub(f.no_data)]),
@@ -1700,6 +1733,13 @@ impl Session {
             let id = if fit.status == "not_converged" { "desktop.fit.failed_to_settle" } else { "desktop.fit.failed" };
             let said = names::say(self.text.as_ref(), id, &args);
             self.list("fit", &said, fid_shell::ProblemSource::CataloguedState);
+        }
+        // The faces of a scan that is inside out can find the wrong side of the target, or none.
+        for f in self.frame.iter().flat_map(|f| f.fields.iter()).filter(|f| self.rooms.is_inside_out(&f.element)) {
+            let name = labels.get(&f.element.to_string()).cloned().unwrap_or_default();
+            let said =
+                names::say(self.text.as_ref(), "desktop.compared_inside_out", &Args::new().with_text("name", name));
+            self.list_as(ProblemSeverity::Warning, "inside_out", &said, fid_shell::ProblemSource::CataloguedState);
         }
     }
 
@@ -1823,6 +1863,17 @@ impl Session {
                 lock(&self.problems).clear_source(fid_shell::ProblemSource::BusError);
                 // What was listed before may not hold, also when the new head cannot be read.
                 lock(&self.findings).project_changed();
+                // A scan that was turned the right way round is what the next step is about.
+                if let (TURN_CMD, Some(CValue::Obj(made))) = (reply.command_id.as_str(), &reply.result) {
+                    let id = |v: &CValue| if let CValue::Str(id) = v { Some(id.clone()) } else { None };
+                    let first = match made.get("outputs") {
+                        Some(CValue::Arr(rows)) => rows.first(),
+                        _ => None,
+                    };
+                    let first =
+                        first.and_then(|row| if let CValue::Obj(row) = row { row.get("element") } else { None });
+                    self.turned_mesh = first.or_else(|| made.get("element")).and_then(id);
+                }
                 self.imported = reply.command_id.starts_with("import.").then(|| {
                     let listed = self.listed.iter().flatten().map(|r| r.entity_id.clone()).collect();
                     (listed, lock(&self.tree).selection().clone())
@@ -2888,7 +2939,8 @@ impl Session {
                     None => "desktop.details.alignment_unknown",
                 };
                 lines.push(("alignment", say(id, &args)));
-                let doubts = match applied.warnings.as_deref() {
+                let doubts = made.and_then(|m| fits::doubts(self.frame.as_deref()?, m));
+                let doubts = match doubts.as_deref() {
                     None => say("desktop.doubt.unknown", &Args::new()),
                     Some([]) => say("desktop.doubt.none", &Args::new()),
                     Some(all) => {

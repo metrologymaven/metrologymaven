@@ -133,6 +133,29 @@ pub(crate) fn offered(frame: Option<&DisplayFrame>) -> Vec<Fitted> {
     .collect()
 }
 
+/// The scan whose points these are: turning the faces of a mesh round moves nothing.
+fn unturned(made: &[Made], id: Uuid) -> Uuid {
+    let mut id = id;
+    // No longer chain than there are elements.
+    for _ in made {
+        let turned = made.iter().find(|m| m.element == id && m.command.starts_with("mesh.invert_normals"));
+        let Some(from) = turned.and_then(|m| m.from.first()) else { break };
+        id = *from;
+    }
+    id
+}
+
+/// What the alignment of a comparison says against itself; none where that is not known. That it was made from another
+/// scan is no doubt where the other one has the same points, only with its faces turned round.
+pub(crate) fn doubts(frame: &DisplayFrame, of: &Made) -> Option<Vec<String>> {
+    let applied = of.alignment.as_ref()?;
+    let fit = frame.fits.iter().find(|f| f.id.to_string() == applied.id);
+    let own = |id: Option<&Uuid>| id.map(|id| unturned(&frame.made, *id));
+    let is_same = fit.is_some_and(|f| f.measured.is_some() && own(f.measured.as_ref()) == own(of.from.first()));
+    let is_doubt = |w: &&String| !(is_same && w.as_str() == "actual_not_an_input");
+    Some(applied.warnings.as_ref()?.iter().filter(is_doubt).cloned().collect())
+}
+
 /// Whether a comparison on show is older than a fit of the same scan to the same target: its colours stay where
 /// they were computed.
 pub(crate) fn is_newer(frame: &DisplayFrame, field: &MappedField, fit: &Fit) -> bool {
