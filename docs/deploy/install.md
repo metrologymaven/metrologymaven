@@ -58,7 +58,7 @@ Metrology Maven Inspect compares scanned parts with their nominal shape (3MF). I
 yet: it reads no STEP, IGES or STL files, and it opens no project by a double click.
 
 **Wait with it: this version has no start screen yet.** Its entry in the menu is there, but a click on it opens
-nothing. On Windows no folder for projects can be allowed yet either. Both are planned for the next version.
+nothing. That is planned for the next version.
 
 | System | File | Its entry is in |
 |---|---|---|
