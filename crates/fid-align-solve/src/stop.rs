@@ -566,6 +566,8 @@ const PART: f64 = 0.125;
 pub const REST_SAFETY: f64 = 2.0;
 /// How many of the last shrink factors an estimate looks at.
 const RATIOS: usize = 3;
+/// A step that is so much shorter than the one before has left every slow part of the motion behind.
+const DROP: f64 = 1e-3;
 /// Steps that shrink by less than this over two steps do not get smaller.
 const STUCK: f64 = 0.999;
 
@@ -699,7 +701,10 @@ impl Track {
         let now = newest.next()?;
         let before = newest.next().unwrap_or(now);
         if self.settled {
-            let q = self.ratios.iter().copied().filter(|q| q.total_cmp(&1.0) == Ordering::Less).fold(0.0, larger);
+            // A slow part of the motion does not end at once: what was before such a drop says nothing about the rest.
+            let drop = self.ratios.iter().rposition(|q| q.total_cmp(&DROP) == Ordering::Less).unwrap_or(0);
+            let since = self.ratios.iter().skip(drop).copied();
+            let q = since.filter(|q| q.total_cmp(&1.0) == Ordering::Less).fold(0.0, larger);
             return Some(REST_SAFETY * larger(before, now) / (1.0 - q));
         }
         let (newest, earlier) = self.ratios.split_last()?;

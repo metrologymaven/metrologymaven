@@ -28,7 +28,7 @@ objective_rel_tol 1e-12, divergence_window 5):
              best = (k, f_k) if f_k < best objective (a tie keeps the earlier iteration)
   rest       (REQ-007) for dt and dr each, with every step below 2^-47 taken as 2^-47:
              two such steps in a row are rounding: 2 s / (1 - q), q the largest known ratio
-             below 1 (0 without one); no ratio is added. Else the ratio to the last step is
+             below 1 (0 without one), from the last ratio below 1e-3 on; no ratio is added. Else the ratio to the last step is
              added, the last three are kept, q is their maximum, and the rest is
              2 s q / (1 - q), at least 2 * 2^-47. There is none with one ratio, unless s is 2^-47; with q >= 1;
              or when the newest ratio exceeds an earlier one by more than (1 - q) / 2.
@@ -149,7 +149,8 @@ class Track:
         now = max(self.steps[-1], LEAST)
         before = max(self.steps[-2], LEAST) if len(self.steps) > 1 else now
         if self.settled:
-            return 2.0 * max(before, now) / (1.0 - max([q for q in self.ratios if q < 1.0], default=0.0))
+            since = max([i for i, q in enumerate(self.ratios) if q < 1e-3], default=0)
+            return 2.0 * max(before, now) / (1.0 - max([q for q in self.ratios[since:] if q < 1.0], default=0.0))
         if not self.ratios or (len(self.ratios) == 1 and s > ROUNDING):
             return None
         q = max(self.ratios)
@@ -285,6 +286,10 @@ TRACES = [
      [[BIG, BIG, 1.0], [BIG, BIG, 0.5], [BIG, BIG, 0.5], [BIG, BIG, 0.4], [BIG, BIG, 0.4], [BIG, BIG, 0.4]],
      ("stopped(stalled)", 6)),
     ("stalled_at_zero", [], 0.0, [[BIG, BIG, 0.0]] * 4, ("stopped(stalled)", 4)),
+    # two equal steps and then nothing but rounding: the equal ones say nothing about what is left
+    ("equal_steps_then_rounding", [], 1.0,
+     [[2e-4, 4.22e-7, 1e-2], [5.5e-7, 4.219999999e-7, 1e-4], [8e-14, 1.6e-16, 1e-12], [3e-19, 7e-18, 1e-12]],
+     ("converged(increment)", 4)),
     # tolerances that the rounding does not allow
     ("tolerances_below_rounding", [("translation_tol", 1e-15), ("rotation_tol", 1e-15)], 1.0,
      [[1e-3, 1e-3, 1e-5], [1e-7, 1e-7, 1e-15], [1e-16, 1e-16, 1e-30], [1e-17, 0.0, 1e-30], [0.0, 0.0, 1e-30]],

@@ -4918,6 +4918,47 @@
    }
   },
   {
+   "name": "equal_steps_then_rounding",
+   "settings": [],
+   "start_objective": 1.0,
+   "steps": [
+    [
+     0.0002,
+     4.22e-07,
+     0.01
+    ],
+    [
+     5.5e-07,
+     4.219999999e-07,
+     0.0001
+    ],
+    [
+     8e-14,
+     1.6e-16,
+     1e-12
+    ],
+    [
+     3e-19,
+     7e-18,
+     1e-12
+    ]
+   ],
+   "expect": {
+    "verdict": "converged(increment)",
+    "iteration": 4,
+    "best_iteration": 3,
+    "best_objective": 1e-12,
+    "status": "ok",
+    "pose_iteration": 4,
+    "pose_objective": 1e-12,
+    "stopped_by": "converged(translation_tol)",
+    "rest": [
+     1.949507926319371e-15,
+     1.776356869309669e-15
+    ]
+   }
+  },
+  {
    "name": "tolerances_below_rounding",
    "settings": [
     [
@@ -4967,8 +5008,8 @@
     "pose_objective": 1e-30,
     "stopped_by": "limit(objective_rel_tol)",
     "rest": [
-     1.7765344928495353e-15,
-     1.7765344928495353e-15
+     1.7763569656180044e-15,
+     1.7763569656180044e-15
     ]
    }
   },

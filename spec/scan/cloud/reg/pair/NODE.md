@@ -53,7 +53,7 @@ Registers one moving scan to one fixed scan by calling ALN's best-fit loop with 
 ## Acceptance criteria
 
 - **AC-1** Given fixture `two_scans_relief` (two scans of one part whose surface fixes all six motions, seed 71, σ = 10 µm), when `fid cloud register-pair --moving <s1> --fixed <s0> --metric point_to_plane --json` runs, then the pose error meets REQ-006, registered versions of both scans are created with the marker of one group, and the inputs are unchanged. Given `fixtures/scan/reg/three_scans_known` without noise and with `--max-corr-distance 3mm --overlap-distance 1mm`, the pose comes back within 1e-9 m and rad.
-- **AC-2** Given the same run, the report lists overlap in [0.3, 0.4] (fixture design value 0.35), RMS within 2σ of the noise level, and the ALN algorithm ID `align.bestfit.point_to_plane@1.0.0`.
+- **AC-2** Given the same run, the report lists overlap in [0.3, 0.4] (fixture design value 0.35), RMS within 2σ of the noise level, and the ALN algorithm ID `align.bestfit.point_to_plane@1.1.0`.
 - **AC-3** Given `--max-iterations 1` from a 5° start, then status is `not_converged`, no element is created, and the report is returned.
 - **AC-4** (error path) Given scans in two unrelated frames and no initial pose, the command fails with `geo.frame.mismatch` and journals nothing.
 - **AC-5** (replay) Given the journal of AC-1, replay in exact mode gives `IDENTICAL`.
