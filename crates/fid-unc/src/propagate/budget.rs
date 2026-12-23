@@ -28,8 +28,8 @@ pub struct ShowBudgetParams {
     #[fid(description = "The ID of the result, or of a characteristic that has exactly one result. If several plans have the ID, it needs its plan: <plan>/<id>.", min_length = 1, max_length = MAX_ID_BYTES)]
     pub result: String,
     #[fid(
-        description = "What printout holds: table, for a person, which is the default, or csv, for a spreadsheet, with all digits and SI units.",
-        pattern = "^(table|csv)$"
+        description = "What printout holds: table, for a person, which is the default, or csv, for a spreadsheet, with all digits and SI units. csv-semicolon is the same with a semicolon between the fields and a decimal comma, for a spreadsheet that expects those, as a German one.",
+        pattern = "^(table|csv|csv-semicolon)$"
     )]
     pub format: Option<String>,
 }
@@ -176,15 +176,16 @@ pub fn show_budget(ctx: &mut PropagateCtx<'_>, params: ShowBudgetParams) -> Resu
     fid_bus::policy::class::authorise_class(ctx.principal, &__fid_command_show_budget().def)
         .map_err(|e| PropagateError::PolicyRefused { reason: e.reason() })?;
     let csv = match params.format.as_deref() {
-        None | Some("table") => false,
-        Some("csv") => true,
-        Some(_) => return bad("format is table or csv"),
+        None | Some("table") => None,
+        Some("csv") => Some(false),
+        Some("csv-semicolon") => Some(true),
+        Some(_) => return bad("format is table, csv or csv-semicolon"),
     };
     let prepared = prepare(ctx, &params.result)?;
     let (line, why) = select::judge(ctx, &prepared, Kind::Auto)?;
     let budget = Budget::new(&prepared, line.as_ref(), why)?;
-    let printout = if csv { budget.csv() } else { budget.table() };
-    Ok(ShowBudgetResult { printout, printout_only: csv, ..budget.result })
+    let printout = csv.map_or_else(|| budget.table(), |commas| budget.csv(commas));
+    Ok(ShowBudgetResult { printout, printout_only: csv.is_some(), ..budget.result })
 }
 
 fid_commands![show_budget];
@@ -331,7 +332,9 @@ fn entries(
     if out.len() != model.inputs().len() {
         return Err(PropagateError::Internal("an input without a number"));
     }
-    let size = |e: &Entry| e.parts.map_or(0.0, |p| p.1);
+    // By the share where there is one: of two inputs that cancel each other neither is what matters.
+    let shared = !shares.is_empty();
+    let size = |e: &Entry| e.parts.map_or(0.0, |p| if shared { p.2.unwrap_or(0.0).abs() } else { p.1 });
     out.sort_by(|a, b| {
         size(b).partial_cmp(&size(a)).unwrap_or(Ordering::Equal).then_with(|| a.row.input.cmp(&b.row.input))
     });
@@ -544,24 +547,35 @@ impl Budget {
             }
             _ => None,
         };
-        let by = now.by.as_ref().map(|b| format!(", by {b}")).unwrap_or_default();
+        // That it was no person has to stand wherever the uncertainty does (REQ-UNC.UEC-008).
+        let kind = match now.author_kind.as_deref() {
+            None | Some("human") => "",
+            Some("agent") => ", an agent",
+            Some(_) => ", a script",
+        };
+        let by = now.by.as_ref().map(|b| format!(", by {b}{kind}")).unwrap_or_default();
         let method = now.method.as_deref().unwrap_or(&now.class);
         let notice = now.notice.as_ref().map(|n| format!("; {n}")).unwrap_or_default();
         format!("{} ({method}{by}){notice}", number.unwrap_or_else(|| now.class.clone()))
     }
 
-    fn csv(&self) -> Vec<String> {
+    /// With semicolons and a decimal comma, or with commas and a point.
+    fn csv(&self, commas: bool) -> Vec<String> {
         let r = &self.result;
         let head = ["row", "name", "value", "unit", "u", "distribution", "dof", "from"];
         let head = head.into_iter().chain(["sensitivity", "contribution", "share"]);
-        let mut lines = vec![head.collect::<Vec<_>>().join(",")];
+        let between = if commas { ";" } else { "," };
+        let mut lines = vec![head.collect::<Vec<_>>().join(between)];
         // The numbers are ours and need no quotes. A text may be anything.
         let mut line = |kind: &str, name: &str, numbers: [&str; 6], from: &str, parts: [&Option<String>; 3]| {
             let [value, unit, u, shape, dof, _] = numbers;
             let [c, contribution, share] = parts.map(|p| p.as_deref().unwrap_or_default());
             let (name, from) = (cell(name), cell(from));
-            let all = [kind, &name, value, unit, u, shape, dof, &from, c, contribution, share];
-            lines.push(all.join(","));
+            let [value, u, dof, c, contribution, share] =
+                [value, u, dof, c, contribution, share]
+                    .map(|x| if commas { x.replace('.', ",") } else { x.to_owned() });
+            let all = [kind, &name, &value, unit, &u, shape, &dof, &from, &c, &contribution, &share];
+            lines.push(all.join(between));
         };
         for e in &self.entries {
             let i = &e.row;
@@ -586,10 +600,19 @@ impl Budget {
     }
 }
 
-/// A text as one field of RFC 4180. A text that a spreadsheet would take for a formula gets an apostrophe.
+/// A text as one field of RFC 4180. A text that a spreadsheet would take for a formula gets an apostrophe, also one that
+/// starts after a character that the spreadsheet may take for the end of a field, whatever the quotes say.
 fn cell(text: &str) -> String {
-    let formula = text.starts_with(['=', '+', '-', '@', '\t', '\r', '\n']);
-    let text = if formula { format!("'{text}") } else { text.to_owned() };
+    let (mut safe, mut starts) = (String::with_capacity(text.len()), true);
+    for c in text.chars() {
+        let blank = safe.is_empty() && matches!(c, '\t' | '\r' | '\n');
+        if blank || (starts && matches!(c, '=' | '+' | '-' | '@')) {
+            safe.push('\'');
+        }
+        starts = matches!(c, ';' | ',' | '\t' | '\r' | '\n' | '|') || (starts && matches!(c, ' ' | '"' | '\''));
+        safe.push(c);
+    }
+    let text = safe;
     if text.contains([',', '"', '\r', '\n', ';']) {
         format!("\"{}\"", text.replace('"', "\"\""))
     } else {
@@ -685,6 +708,19 @@ mod tests {
     use super::*;
 
     /// AC-6.
+    #[test]
+    fn a_text_is_no_formula_wherever_a_field_may_start() {
+        for (text, safe) in [
+            ("a;=1+1;", "\"a;'=1+1;\""),
+            ("a, \"=1+1", "\"a, \"\"'=1+1\""),
+            ("=1", "'=1"),
+            ("a-b", "a-b"),
+            ("x;y", "\"x;y\""),
+        ] {
+            assert_eq!(cell(text), safe);
+        }
+    }
+
     #[test]
     fn a_text_is_one_field_and_no_formula() {
         for (text, want) in [

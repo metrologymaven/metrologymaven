@@ -533,7 +533,140 @@ fn angles_between_planes_and_lines() {
     }
     let square = p.plane(c, 90f64.to_radians() - 5e-5);
     let made = p.done(false, ANGLE, &pair(&plane, &square, &with(0.0)));
-    assert!(texts(&made, "assumptions").iter().any(|a| a.contains("90 degrees")), "{made:?}");
+    assert!(texts(&made, "doubts").iter().any(|a| a.contains("90 degrees")), "{made:?}");
+}
+
+impl Project {
+    /// Eight points of a circle of 5 mm across the third axis of the world, at these heights in turn.
+    fn circle2(&self, [x, y]: [f64; 2], heights: &[f64], more: &[(&str, CValue)]) -> String {
+        let at = |i: usize| {
+            let (sin, cos) = (i as f64 * std::f64::consts::FRAC_PI_4).sin_cos();
+            [x + 5e-3 * cos, y + 5e-3 * sin, heights[i % heights.len()]]
+        };
+        let normal = [("plane_normal", nums(&[0.0, 0.0, 1.0]))];
+        let points = self.points(&(0..8).map(at).collect::<Vec<_>>());
+        text_at(&self.fit("fit.ls_circle2@1", &points, &[&normal, more].concat()), &["element"]).unwrap()
+    }
+
+    /// Four corners about `c` across the axis `k` of the world.
+    fn across(&self, c: [f64; 3], k: usize) -> Vec<[f64; 3]> {
+        let (i, j) = ((k + 1) % 3, (k + 2) % 3);
+        let corner = |(a, b): (f64, f64)| {
+            let mut p = c;
+            (p[i], p[j]) = (c[i] + a, c[j] + b);
+            p
+        };
+        [(0.01, 0.02), (-0.01, 0.02), (-0.01, -0.02), (0.01, -0.02)].map(corner).to_vec()
+    }
+
+    /// Imports one value and evaluates it with the model that a command made.
+    fn evaluated(&self, made: &CValue, id: &str, value: &str) -> CValue {
+        std::fs::write(self.0.join("map.json"), MAP).unwrap();
+        let file = format!("{id}.csv");
+        std::fs::write(self.0.join(&file), format!("characteristic_id;actual;unit;lsl;usl\n{id};{value};0;100\n"))
+            .unwrap();
+        let import = [
+            ("source", s(&format!("root:in/{file}"))),
+            ("map", s("root:in/map.json")),
+            ("source_software", s("Other CMM")),
+            ("source_version", s("1")),
+            ("create_missing", CValue::Bool(true)),
+            // A file of angles alone names no length unit, and the import asks for one.
+            ("unit", s("mm")),
+        ];
+        self.done(false, "import.results_csv@1", &import);
+        let member = |k: &str| if let CValue::Obj(o) = made { o[k].clone() } else { panic!() };
+        self.done(false, "unc.create_model@1", &[("inline", member("model"))]);
+        let bind = [("model", member("reference")), ("chars", CValue::Arr(vec![s(id)])), ("map", member("map"))];
+        self.done(true, "unc.bind_model@1", &bind);
+        self.done(false, "unc.propagate_auto@1", &[("result", s(id)), ("seed", n(7.0))])
+    }
+}
+
+/// REQ-010: the fit in a plane gives no height. The centre is where the points were measured, whatever plane the fit
+/// went through, and where they lie at several heights it is not known.
+#[test]
+fn a_circle_of_a_plane_is_where_its_points_are() {
+    let p = Project::new("pair-circle2");
+    let known = [("u_first", 1e-6), ("u_second", 1e-6), ("correlation", 0.0)];
+    let below = p.fitted("fit.ls_plane@1", &p.across([0.02, 0.01, 0.02], 2));
+    let beside = p.fitted("fit.ls_plane@1", &p.across([0.5, 0.01, 0.0], 0));
+    let through = [("plane_point", nums(&[0.0, 0.0, 0.1]))];
+    let sphere = {
+        let c = [0.05, 0.05, 0.1];
+        let ends = [0, 1, 2].map(|i| [5e-3, -5e-3].map(|r| [0, 1, 2].map(|k| c[k] + if k == i { r } else { 0.0 })));
+        p.fitted("fit.ls_sphere@1", &ends.concat())
+    };
+    for more in [&[][..], &through] {
+        let circle = p.circle2([0.02, 0.01], &[0.1], more);
+        let made = p.done(false, DISTANCE, &pair(&circle, &below, &known));
+        near(number(&made, &["distance"]), 0.08, 1e-9);
+        // 100 mm above the centre of the plane that it is beside.
+        assert!(p.refused_by(DISTANCE, &pair(&circle, &beside, &known)).contains("direction_unknown"));
+        let made = p.done(false, DISTANCE, &pair(&circle, &beside, &[&known[..], &[("tilt", 1e-4)]].concat()));
+        near(number(&made, &["distance"]), 0.48, 1e-9);
+        near(number(&made, &["lever"]), 0.1, 1e-9);
+        near(number(&made, &["u_distance"]), 102f64.sqrt() * 1e-6, 1e-9);
+        // The two numbers of the centre are not mixed up.
+        let made = p.done(false, DISTANCE, &pair(&circle, &sphere, &known));
+        near(number(&made, &["distance"]), 0.05, 1e-9);
+    }
+    // At two heights the distance along the axis is not known, and that across it is.
+    let uneven = p.circle2([0.02, 0.01], &[0.1, 0.101], &[]);
+    let why = p.refused_by(DISTANCE, &pair(&uneven, &below, &known));
+    assert!(why.contains("depth_unknown") && why.contains("fit.ls_circle3@1") && why.contains("5.00e-4 m"), "{why}");
+    let level = p.circle2([0.05, 0.05], &[0.1, 0.101], &[]);
+    near(number(&p.done(false, DISTANCE, &pair(&uneven, &level, &known)), &["distance"]), 0.05, 1e-9);
+}
+
+/// The stored model and not only the number beside it: the factors, their signs and the correlation.
+#[test]
+fn what_the_models_of_a_pair_evaluate_to() {
+    let p = Project::new("pair-evaluated");
+    let c = [0.1, -0.05, 0.02];
+    let (plane, beside) = (p.plane(c, 0.0), p.sphere(moved(c, [0.03, 0.0, 0.05])));
+    let known = [("u_first", 1e-6), ("u_second", 2e-6), ("correlation", 0.5), ("tilt", 1e-4)];
+    let made = p.done(false, DISTANCE, &pair(&beside, &plane, &known));
+    let got = p.evaluated(&made, "D01", "50.004;mm");
+    near(number(&got, &["uncertainty", "U"]), 2.0 * 12f64.sqrt() * 1e-6, 1e-9);
+    let advice = texts(&got, "advice").join(" ");
+    assert!(advice.contains("an arm") && !advice.contains("unc.op.product"), "{advice}");
+
+    // An angle in degrees, as nearly every file has it.
+    let made = [("tilt_first", 1e-5), ("tilt_second", 2e-5), ("correlation", 0.5)];
+    let made = p.done(false, ANGLE, &[pair(&plane, &p.plane(c, 0.3), &made), vec![("semver", s("2.0.0"))]].concat());
+    let got = p.evaluated(&made, "A01", "17.19;deg");
+    near(number(&got, &["uncertainty", "U"]), 2.0 * 3f64.sqrt() * 1e-5, 1e-9);
+    near(number(&got, &["y"]), 17.19f64.to_radians(), 1e-15);
+    let budget = p.done(false, "unc.show_budget@1", &[("result", s("A01"))]);
+    near(number(&budget, &["U"]), 2.0 * 3f64.sqrt() * 1e-5, 1e-9);
+}
+
+/// REQ-009: the place of the distance is named, and a doubt counts over the way between the two planes.
+#[test]
+fn planes_that_were_measured_beside_each_other() {
+    let p = Project::new("pair-planes");
+    let c = [0.1, -0.05, 0.02];
+    let (plane, tilted) = (p.plane(c, 0.0), p.plane(moved(c, [0.2, 0.0, 0.05]), 8.7e-5));
+    let known = [("u_first", 1e-6), ("u_second", 1e-6), ("correlation", 0.0), ("tilt", 1e-5)];
+    let mut distances = Vec::new();
+    for (first, second) in [(&tilted, &plane), (&plane, &tilted)] {
+        let made = p.done(false, DISTANCE, &pair(first, second, &known));
+        distances.push(number(&made, &["distance"]));
+        assert!(texts(&made, "assumptions").iter().any(|a| a.contains("the other way round")), "{made:?}");
+        let [doubt] = texts(&made, "doubts").try_into().unwrap();
+        assert!(doubt.contains("over 200 mm"), "{doubt}");
+    }
+    near((distances[0] - distances[1]).abs(), 0.2 * 8.7e-5, 1e-3);
+    for (tilt, refused) in [(9.9e-3, false), (1.01e-2, true)] {
+        let other = p.plane(moved(c, [0.0, 0.0, 0.05]), tilt);
+        let e = format!("{:?}", p.call(false, DISTANCE, &pair(&other, &plane, &known)));
+        assert_eq!(e.contains("not_parallel"), refused, "{tilt}: {e}");
+    }
+    // Another fit has no centre of points that a tilt is about.
+    let zone = p.fitted("fit.mz_plane@1", &p.across(c, 2));
+    let above = p.sphere(moved(c, [0.0, 0.0, 0.05]));
+    assert!(p.refused_by(DISTANCE, &pair(&above, &zone, &known)).contains("not_least_squares"));
 }
 
 /// Random numbers with a normal distribution, from SplitMix64 and the method of Box and Muller.

@@ -116,6 +116,8 @@ pub struct Inputs {
     pub operators: Vec<OperatorNote>,
     /// Where a factor of a sum turns another unit into metres: the operator and the port.
     pub into_metres: Vec<String>,
+    /// The same for an angle, whose factor is the length of an arm.
+    pub arms: Vec<String>,
     /// The products that take a deviation for a length, with the characteristic that it is the value of.
     pub deviations_as_lengths: Vec<(String, String)>,
     /// The inputs whose value the model takes for the whole length, with the characteristic.
@@ -173,6 +175,12 @@ impl Inputs {
                 "{id}: the value of {characteristic} is taken for the whole length, because the error of the instrument grows with it. If it is only the deviation from the nominal length, this uncertainty is too small"
             )
         }));
+        if !self.arms.is_empty() {
+            out.push(format!(
+                "{}: the factor of an angle is an arm, such as how far from the centre something was measured. The uncertainty holds for this arm only: with another one make a new model",
+                self.arms.join(", ")
+            ));
+        }
         if !self.into_metres.is_empty() {
             let some: Vec<&str> = self.into_metres.iter().take(3).map(String::as_str).collect();
             let more = if self.into_metres.len() > some.len() { " and others" } else { "" };
@@ -368,6 +376,15 @@ pub fn inputs_for(
         }
     }
     let fixed = fixed_lengths(model, &inputs);
+    // How a scan was placed has an advice of its own.
+    let turned = |angle: bool| -> Vec<String> {
+        let of = |op: &'_ OperatorNode| -> Vec<String> {
+            let ports = into_metres(op).filter(|p| (p.unit == UnitCode::Radian) == angle);
+            let ports = ports.filter(|p| !POSE_KINDS.contains(&p.quantity_kind.as_str()));
+            ports.map(|p| format!("{}.{}", op.id, p.name)).collect()
+        };
+        model.operators().iter().flat_map(of).collect()
+    };
     Ok(Inputs {
         result: own.id,
         characteristic: evaluated,
@@ -382,11 +399,8 @@ pub fn inputs_for(
             .iter()
             .filter_map(|op| note(op).or_else(|| length_inside(op, model, &fixed, &inputs)))
             .collect(),
-        into_metres: model
-            .operators()
-            .iter()
-            .flat_map(|op| into_metres(op).map(|p| format!("{}.{}", op.id, p.name)))
-            .collect(),
+        into_metres: turned(false),
+        arms: turned(true),
         deviations_as_lengths: deviations_as_lengths(model, &fixed, &inputs),
         whole_lengths: model
             .inputs()
