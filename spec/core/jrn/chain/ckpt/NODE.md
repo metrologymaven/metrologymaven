@@ -19,7 +19,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-19
+updated: 2026-12-23
 ---
 
 # CORE.JRN.CHAIN.CKPT: Branch heads and checkpoints
@@ -40,6 +40,7 @@ Keeps the derived cache of branch heads and produces checkpoints: small canonica
 - **REQ-CORE.JRN.CHAIN.CKPT-003** The checkpoint's canonical bytes shall be its RFC 8785 form, and its digest the SHA-256 of those bytes.
 - **REQ-CORE.JRN.CHAIN.CKPT-004** When the head cache is missing or its stored digest does not match, the journal shall rebuild it from the entries before answering `head(branch)`.
 - **REQ-CORE.JRN.CHAIN.CKPT-005** If `checkpoint` is called for a stream with no entries, then it shall return a typed `empty_stream` error.
+- **REQ-CORE.JRN.CHAIN.CKPT-006** (D-134) If a row of the head cache names an entry that the journal does not have, then answering a question for a head shall leave that row as it is, because it can be the only trace of a lost entry.
 
 ## Acceptance criteria
 
@@ -47,6 +48,7 @@ Keeps the derived cache of branch heads and produces checkpoints: small canonica
 - **AC-2** Given the head cache file deleted, when `head(main)` is called, then the cache is rebuilt and the head equals the last `main` entry's state.
 - **AC-3** (error path) Given an empty stream, then `empty_stream`.
 - **AC-4** Given a test Access Ledger head, when a checkpoint is made, then both heads are present.
+- **AC-5** (REQ-006) Given a cache row naming an entry that is not there, when the heads are asked for, then the answers come from the entries and the row is unchanged; when the next entry of that branch is appended or the cache is rebuilt on request, then the row names the last entry.
 
 ## Design
 

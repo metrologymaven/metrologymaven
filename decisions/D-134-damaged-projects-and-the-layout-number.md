@@ -67,10 +67,14 @@ So the command that is there to name the damage is the first one that stops, and
 
 ### Part 4: writing after damage
 
-14. **New work needs an explicit repair.** Opening for writing refuses if an entry, a payload, a checkpoint or the end of the journal is damaged, and names the damage and the command below. If only a blob that a payload names is damaged, writing goes on: that is found when something reads the blob, and opening does not read all files.
-15. The repair is a command, `journal.accept_damage@1`, and an entry like any other: anybody may run it whom the project allows to write (D-072). It names the digest of the list of damage that the caller was shown, so that nobody accepts more than they saw. The entry holds that list. It removes and changes nothing.
-16. After it, the entries left out stay left out, and what depends on them stays refused. The work can be done again with new entries. A verification then says `ok: false` as before, and that the damage was accepted, by which entry. A project that was damaged never verifies as sound.
-17. If the header of the **last** entry is lost, or a checkpoint or the head names a later entry than there is, the repair entry follows the last sound entry and names what was there.
+14. **New work needs an explicit repair.** Opening for writing refuses if an entry, a payload, a checkpoint or the end of the journal is damaged, and names the damage and the way on. If only a blob that a payload names is damaged, writing goes on: that is found when something reads the blob, and opening does not read all files.
+15. **The end is lost** (built): the entries that are there are sound, and a checkpoint, a head or another row names later ones. `journal.accept_loss@1` goes on without them. The caller names the last entry that is there, as the refusal gave it, so that nobody accepts another loss than the one they were told of. Its entry follows the last sound one and holds the hashes of the lost entries that are still named, at most 1,000. Anybody may run it whom the project allows to write (D-072).
+    - After it, rows that name exactly these entries are no reason to refuse the project. Any other loss is.
+    - A verification says `ok: false` as before, and which entry accepted the loss (`damage.accepted`), also when the last row that named the lost entries has been written again. So a replay and a signed package of such a project say that it is damaged, for good.
+    - Until it has run, no opening changes a row that tells of the lost entries. Before, opening for writing put the heads right, and the second try found nothing any more.
+    - The command line opens such a project for writing for this command only. An agent's session does not offer it yet.
+16. **Other damage** (not built): a command that accepts a list of damaged entries, named by its digest. The entries left out stay left out, and what depends on them stays refused. The work can be done again with new entries.
+17. If the project was put back to an older copy of `project.db`, everything in it agrees and nothing tells of the later entries, but for files in `blobs/` that no entry names. That is not reported: the same files are left by a commit that failed.
 18. The better repair is a sound copy of the project. If a file with the right hash is put back, the damage is gone, and no entry is needed. The refusal says that first.
 
 ### Part 5: what no digest covers
@@ -84,7 +88,7 @@ So the command that is there to name the damage is the first one that stops, and
 
 ## Order of the work
 
-Built on 2026-12-23: parts 1, 2 and 3. Then part 4. Until that is built, a project whose state cannot be read cannot be written either, and the refusal says that a sound copy is the way. So nothing can be exported from it, since an export is an entry too. What is not met by reading the state is looked for as well when a project is opened, for reading and for writing: each header with its columns and its link, the row of each payload, the checkpoints, and every row that names an entry. So a project that has lost its last entries is refused, and the next entry cannot cover the loss. Only a file that an entry refers to is not looked at.
+Built on 2026-12-23: parts 1, 2 and 3. Of part 4, point 15 is built. Until the rest is, a project whose state cannot be read cannot be written either, and the refusal says that a sound copy is the way. So nothing can be exported from it, since an export is an entry too. What is not met by reading the state is looked for as well when a project is opened, for reading and for writing: each header with its columns and its link, the row of each payload, the checkpoints, and every row that names an entry. So a project that has lost its last entries is refused, and the next entry cannot cover the loss. Only a file that an entry refers to is not looked at.
 
 ## Options
 
