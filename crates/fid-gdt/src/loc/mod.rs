@@ -57,7 +57,8 @@ use fid_gps::drf::build::{Dof, DofSet};
 use fid_gps::drf::check::{datum_mobility, CheckError, Envelope, Frame};
 use fid_gps::loc::derive::axis::AXIS_REDUCTION_ALG;
 use fid_gps::loc::derive::{
-    Axis, DeriveError, DeriveFlag, DeriveRegistry, DeriveRequest, DerivedElement, FeatureKind as Shape,
+    Axis, DerivationReason, DeriveError, DeriveFlag, DeriveRegistry, DeriveRequest, DerivedElement,
+    FeatureKind as Shape,
 };
 use fid_gps::loc::orient::{orientation_value, FreeRotationPolicy, OrientZoneKind, Toleranced};
 use fid_gps::loc::payload::{direction_deviation, DrfView, LocElement, LocError, LocPayload, V3};
@@ -228,6 +229,11 @@ impl EvalError {
     }
 }
 
+/// What to do when no axis was found along the nominal direction.
+const ACROSS: &str = ": no cylinder along the nominal direction of the feature was found in the points; with few \
+                      points a cylinder across the feature can fit them as well. Measure more points, all around the \
+                      feature and at three or more heights, and check that the points are aligned to the part";
+
 impl fmt::Display for EvalError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let c = self.code();
@@ -247,7 +253,14 @@ impl fmt::Display for EvalError {
             }
             EvalError::Chain(e) => e.fmt(f),
             EvalError::Frame(e) => e.fmt(f),
-            EvalError::Derive(e) => e.fmt(f),
+            EvalError::Derive(e) => {
+                e.fmt(f)?;
+                // The nominal direction is always given here, so this is also an axis that lies across it.
+                if let DeriveError::DerivationFailed { reason: DerivationReason::FitFailed } = e {
+                    f.write_str(ACROSS)?;
+                }
+                Ok(())
+            }
             EvalError::Pose(e) => e.fmt(f),
             EvalError::Position(e) => e.fmt(f),
             EvalError::Loc(e) => e.fmt(f),

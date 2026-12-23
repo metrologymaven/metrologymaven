@@ -218,7 +218,7 @@ fn setup_unknown() -> Gap {
     Gap::of(
         "setup_unknown",
         "Nobody has stated that all of these points were measured in one setup. When some were moved or best-fitted to the others, to a CAD model or to nominal points, an error of the part can be hidden in that move, and after scaling a size is another.",
-        "If the part stayed clamped and the points are as the machine gave them, state that with one_setup (an AI agent cannot). Else measure all of the surfaces in one setup.",
+        "If the part stayed clamped and the points are as the machine gave them, state that with one_setup; the record names who stated it. Else measure all of the surfaces in one setup.",
     )
 }
 
@@ -610,7 +610,7 @@ pub fn params(id: &str) -> Vec<(&'static str, CValue)> {
         ("type", text("array")),
     ]);
     let yes = |d: &str| obj(vec![("description", text(d)), ("type", text("boolean"))]);
-    let one_setup = yes("All points of this check, those of its datum included, were measured in one setup of the part, and they are as the machine gave them: not moved, scaled or best-fitted to each other, to a CAD model or to nominal points. An AI agent cannot state it, and without it there is no decision.");
+    let one_setup = yes("All points of this check, those of its datum included, were measured in one setup of the part, and they are as the machine gave them: not moved, scaled or best-fitted to each other, to a CAD model or to nominal points. The program cannot check it, so state it only when it is known; the record names who stated it. Without it there is no decision.");
     let mut out = vec![(SURFACES, surfaces), (ONE_SETUP, one_setup)];
     if tube {
         out.push((WAVES_PER_TURN, count("The most waves in a turn that the part can have. Every part can be oval, which is 2, and a centreless grinder often makes 3 or 5. More waves need more points in each section. Without it: 5.", MIN_WAVES, MAX_WAVES)));
